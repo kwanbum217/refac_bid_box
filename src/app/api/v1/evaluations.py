@@ -3256,14 +3256,32 @@ SERVC_RULE_META_SCOPE_NOTE = (
 )
 
 
-def _serialize_rule_meta(rule: EvaluationRule) -> dict[str, str | None]:
+def _rule_band_rates(rule: EvaluationRule) -> list[str]:
+    """규칙의 추정가격 구간에 인쇄된 낙찰하한율을 중복 없이 내림차순으로 모읍니다.
+
+    대표값(lwlt_rate)이 None 인 지방·기관 규칙은 구간값으로만 하한율을 알 수 있습니다.
+    값은 float 를 거치지 않고 format_decimal_plain 문자열로 내보냅니다.
+    """
+    rates = {
+        format_decimal_plain(band.lwlt_rate)
+        for band in (rule.price_bands or ())
+        if band.lwlt_rate is not None
+    }
+    return sorted(rates, key=Decimal, reverse=True)
+
+
+def _serialize_rule_meta(
+    rule: EvaluationRule, *, include_band_rates: bool = True
+) -> dict[str, str | list[str] | None]:
     """규칙 객체를 산식 표 여섯 열과 식별자, 그리고 선언 배점표로 옮깁니다.
 
     기준비율·낙찰하한율과 배점표(B·k·T)는 float 를 거치지 않고 format_decimal_plain
     문자열로 내거나, 규칙이 확정하지 못한 값은 null 로 냅니다. float 로 바꾸면 표시에
-    반올림 오차가 생깁니다.
+    반올림 오차가 생깁니다. 구간 하한율은 선택 필드 lwlt_band_rates 로 내보내며, 구간
+    값이 없는 규칙은 빈 목록입니다. 조달청 별표 20종 목록은 종전과 같은 키 집합을
+    유지하도록 include_band_rates=False 로 호출합니다(그 20종에는 구간값이 없습니다).
     """
-    return {
+    payload: dict[str, str | list[str] | None] = {
         "rule_id": rule.rule_id,
         "service_type": rule.service_type,
         "table_name": rule.table_name,
@@ -3283,6 +3301,9 @@ def _serialize_rule_meta(rule: EvaluationRule) -> dict[str, str | None]:
         ),
         "score_table_source": rule.score_table_source,
     }
+    if include_band_rates:
+        payload["lwlt_band_rates"] = _rule_band_rates(rule)
+    return payload
 
 
 @router.get("/rules", summary="일반용역 적격심사 별표 규칙 메타 목록")
@@ -3303,7 +3324,7 @@ def list_evaluation_rules_meta(
     않으면 null 로 두고 목록만 돌려줍니다. 규칙 목록은 공개 정보라 인증 없이 열리지만,
     bid_id 로 공고·첨부 판별 정보를 조회하는 경로는 로그인과 API 쿼터를 요구합니다.
     """
-    matched_rule: dict[str, str | None] | None = None
+    matched_rule: dict[str, str | list[str] | None] | None = None
     if bid_id is not None:
         if user is None:
             raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
@@ -3330,7 +3351,9 @@ def list_evaluation_rules_meta(
 
     return {
         "scope_note": SERVC_RULE_META_SCOPE_NOTE,
-        "rules": [_serialize_rule_meta(rule) for rule in POST_20260727_RULES],
+        "rules": [
+            _serialize_rule_meta(rule, include_band_rates=False) for rule in POST_20260727_RULES
+        ],
         "matched_rule": matched_rule,
     }
 
