@@ -4,6 +4,8 @@ import {
   EMPTY_RULE_META,
   asText,
   extractVerdict,
+  formatMatchedRuleLine,
+  formatLwltRate,
   formatPass,
   formatWon,
   isBlank,
@@ -119,6 +121,17 @@ const MATCHED_ROW_STYLE = {
   backgroundColor: '#1e3a5f',
 } as const;
 
+const MATCHED_NOTE_STYLE = {
+  color: '#bfdbfe',
+  backgroundColor: '#1e293b',
+  border: '1px solid #1e40af',
+  borderRadius: '8px',
+  padding: '10px 12px',
+  fontSize: '12px',
+  lineHeight: 1.6,
+  margin: '12px 0 0',
+} as const;
+
 export default function ScoreFormulaCard({
   prediction,
   scoreTable,
@@ -129,6 +142,12 @@ export default function ScoreFormulaCard({
 }: ScoreFormulaCardProps) {
   const [ruleMeta, setRuleMeta] = useState<RuleMetaState>(EMPTY_RULE_META);
   const verdict = extractVerdict(prediction);
+  // 지방계약 시·도·기관 규칙은 조달청 별표 20종 목록에 없어 matched_rule 로만 온다.
+  const matchedRule = ruleMeta.matchedRule;
+  const matchedOnlyRule =
+    matchedRule && !ruleMeta.rules.some((row) => row.ruleId === matchedRule.ruleId)
+      ? matchedRule
+      : null;
 
   // 별표 메타는 카드가 직접 받아 산식 표를 채운다. 실패해도 점수 판정 카드는 그대로 둔다.
   useEffect(() => {
@@ -244,7 +263,7 @@ export default function ScoreFormulaCard({
                       </td>
                       <td style={TD_STYLE}>{row.serviceType}</td>
                       <td style={TD_STYLE}>{row.baseRate}</td>
-                      <td style={TD_STYLE}>{row.lwltRate}</td>
+                      <td style={TD_STYLE}>{formatLwltRate(row)}</td>
                       <td style={TD_STYLE}>{row.effectiveDate}</td>
                       <td style={TD_STYLE}>{row.source}</td>
                     </tr>
@@ -253,6 +272,9 @@ export default function ScoreFormulaCard({
               </tbody>
             </table>
           </div>
+        )}
+        {matchedOnlyRule && (
+          <p style={MATCHED_NOTE_STYLE}>{formatMatchedRuleLine(matchedOnlyRule)}</p>
         )}
         {ruleMeta.scopeNote && <p style={SCOPE_NOTE_STYLE}>{ruleMeta.scopeNote}</p>}
       </div>

@@ -7,6 +7,7 @@ export interface RuleMeta {
   source: string;
   baseRate: string;
   lwltRate: string;
+  lwltBandRates: string[];
 }
 
 export interface RuleMetaState {
@@ -80,6 +81,8 @@ export const normalizeRuleMeta = (value: unknown): RuleMeta | null => {
     source: readText(record, 'source'),
     baseRate: readText(record, 'base_rate'),
     lwltRate: readText(record, 'lwlt_rate'),
+    // 대표 하한율이 None 인 지방·기관 규칙은 추정가격 구간별 값으로만 하한율을 알 수 있다.
+    lwltBandRates: readStringList(record, ['lwlt_band_rates']),
   };
 };
 
@@ -115,6 +118,22 @@ export const readStringList = (source: unknown, keys: string[]): string[] => {
     if (text !== null) out.push(text);
   }
   return out;
+};
+
+export const formatLwltRate = (rule: RuleMeta): string => {
+  if (!isBlank(rule.lwltRate)) return rule.lwltRate;
+  if (rule.lwltBandRates.length === 0) return '';
+  return `구간별 ${rule.lwltBandRates.join(' / ')}`;
+};
+
+export const formatMatchedRuleLine = (rule: RuleMeta): string => {
+  const rate = formatLwltRate(rule);
+  return [
+    `선택 공고 적용 규칙: ${rule.tableName}`,
+    `낙찰하한율 ${rate === '' ? '표시값 없음' : rate}`,
+    `시행일 ${rule.effectiveDate}`,
+    `출처 ${rule.source}`,
+  ].join(' · ');
 };
 
 export const formatWon = (value: unknown): string | null => {

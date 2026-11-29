@@ -401,11 +401,11 @@
                     <div id="lower-bound-warnings" class="hidden space-y-2">
                         <div id="lower-bound-default-warning" class="hidden p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs font-semibold text-blue-700 flex items-start gap-2">
                             <i class="fas fa-info-circle text-blue-500 mt-0.5 shrink-0"></i>
-                            <span>공고에 낙찰하한율이 없어 별표 기본값(<span id="lower-bound-default-value"></span>%)을 사용했습니다. 실제 공고문 확인 필요.</span>
+                            <span>공고에 낙찰하한율이 없어 <span id="lower-bound-default-label">별표 기본값</span>(<span id="lower-bound-default-value"></span>)을 사용했습니다. 실제 공고문 확인 필요.</span>
                         </div>
                         <div id="lower-bound-mismatch-warning" class="hidden p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-700 flex items-start gap-2">
                             <i class="fas fa-triangle-exclamation text-amber-500 mt-0.5 shrink-0"></i>
-                            <span>공고 낙찰하한율(<span id="lower-bound-notice-value"></span>%)이 별표 기본값(<span id="lower-bound-rule-value"></span>%)과 다릅니다. 공고값(<span id="lower-bound-used-value"></span>%)을 적용했습니다.</span>
+                            <span>공고 낙찰하한율(<span id="lower-bound-notice-value"></span>)이 <span id="lower-bound-mismatch-label">별표 기본값</span>(<span id="lower-bound-rule-value"></span>)과 다릅니다. 공고값(<span id="lower-bound-used-value"></span>)을 적용했습니다.</span>
                         </div>
                     </div>
                 </div>
@@ -1654,36 +1654,70 @@ $(document).ready(function() {
     function renderLowerBoundWarnings(warnings, lowerBoundRate) {
         let hasLowerBoundDefault = false;
         let hasLowerBoundMismatch = false;
-        let defaultValue = null;
+        let defaultLabel = '별표 기본값';
+        let defaultText = null;
+        let mismatchLabel = '별표 기본값';
         let noticeValue = null;
         let ruleValue = null;
         let usedValue = null;
 
+        const percentText = function(text) {
+            const trimmed = String(text).trim();
+            return trimmed.slice(-1) === '%' ? trimmed : trimmed + '%';
+        };
+
         (warnings || []).forEach(function(w) {
-            if (w.includes('기본값')) {
+            // 하한율 안내 두 종류만 다룬다. 기본값·구간 하한율 적용 안내는 '공고에 낙찰하한율이'로
+            // 시작하고, 공고값과 별표값의 불일치 안내는 '공고 하한율('로 시작한다. 불일치 안내에도
+            // '별표 기본값'이 들어 있어 기본값 상자를 함께 띄우지 않도록 두 갈래를 나눈다.
+            const isDefaultNotice = w.indexOf('공고에 낙찰하한율이') === 0 || w.includes('기본값');
+            const isMismatchNotice = w.indexOf('공고 하한율(') === 0
+                || w.includes('불일치') || w.includes('다릅니다');
+            if (isDefaultNotice && !isMismatchNotice) {
                 hasLowerBoundDefault = true;
-                const match = w.match(/([\d.]+)%/);
-                if (match) defaultValue = match[1];
-            }
-            if (w.includes('불일치') || w.includes('다릅니다')) {
-                hasLowerBoundMismatch = true;
-                const matches = w.match(/([\d.]+)%/g);
-                if (matches && matches.length >= 2) {
-                    noticeValue = matches[0].replace('%', '');
-                    ruleValue = matches[1].replace('%', '');
-                    if (matches.length >= 3) usedValue = matches[2].replace('%', '');
+                if (w.includes('별표 구간 하한율')) {
+                    defaultLabel = '별표 구간 하한율';
+                    const bandMatch = w.match(/별표 구간 하한율\(([\d.]+)%(?:,\s*([^)]+))?\)/);
+                    if (bandMatch) {
+                        defaultText = percentText(bandMatch[1]);
+                        if (bandMatch[2]) defaultText += ', ' + bandMatch[2].trim();
+                    }
+                } else {
+                    defaultLabel = '별표 기본값';
+                    const match = w.match(/별표 기본값\(([\d.]+)%\)/) || w.match(/([\d.]+)%/);
+                    if (match) defaultText = percentText(match[1]);
                 }
+            }
+            if (isMismatchNotice) {
+                hasLowerBoundMismatch = true;
+                mismatchLabel = w.includes('별표 구간값') ? '별표 구간값' : '별표 기본값';
+                const noticeMatch = w.match(/공고 (?:낙찰)?하한율\(([\d.]+)%\)/);
+                if (noticeMatch) noticeValue = percentText(noticeMatch[1]);
+                const comparisonMatch = w.match(/별표 (?:구간값|기본값)\(([^)]+)\)/);
+                if (comparisonMatch) {
+                    ruleValue = comparisonMatch[1].split(',').map(percentText).join(', ');
+                } else {
+                    const matches = w.match(/([\d.]+)%/g);
+                    if (matches && matches.length >= 2) {
+                        if (!noticeValue) noticeValue = matches[0];
+                        ruleValue = matches[1];
+                        if (matches.length >= 3) usedValue = matches[2];
+                    }
+                }
+                if (!usedValue && noticeValue) usedValue = noticeValue;
             }
         });
 
         $('#lower-bound-warnings').toggleClass('hidden', !(hasLowerBoundDefault || hasLowerBoundMismatch));
         $('#lower-bound-default-warning').toggleClass('hidden', !hasLowerBoundDefault);
         $('#lower-bound-mismatch-warning').toggleClass('hidden', !hasLowerBoundMismatch);
-        if (defaultValue) $('#lower-bound-default-value').text(defaultValue);
+        $('#lower-bound-default-label').text(defaultLabel);
+        $('#lower-bound-mismatch-label').text(mismatchLabel);
+        if (defaultText) $('#lower-bound-default-value').text(defaultText);
         if (noticeValue) $('#lower-bound-notice-value').text(noticeValue);
         if (ruleValue) $('#lower-bound-rule-value').text(ruleValue);
         if (usedValue) $('#lower-bound-used-value').text(usedValue);
-        else if (lowerBoundRate != null) $('#lower-bound-used-value').text(lowerBoundRate);
+        else if (lowerBoundRate != null) $('#lower-bound-used-value').text(percentText(lowerBoundRate));
     }
 
     function renderNegotiationDistribution(data) {
