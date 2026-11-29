@@ -68,6 +68,7 @@ FROM_HANDLE_ENV_VAR = "ORCA_TERMINAL_HANDLE"
 DISPATCH_CAPABILITY_PATTERN = re.compile(r"dcap_[A-Za-z0-9]+")
 DISPATCH_CAPABILITY_DIRNAME = "dispatch_capabilities"
 DISPATCH_IDENTITY_SUFFIX = ".identity"
+CAPSULE_ASSIGNEE_FIELDS = ("assignee_handle", "assignee")
 
 
 def mask_dispatch_capability(token: str) -> str:
@@ -168,6 +169,59 @@ def resolve_dispatch_capability(
     return stored, provenance
 
 
+def read_capsule_assignee(capsule_path: str | Path | None) -> str:
+    """Capsule 이 명시한 Dispatch assignee 핸들을 읽습니다. 없거나 깨졌으면 빈 값입니다.
+
+    Dispatch 신원 기록 파일이 없는 경우의 마지막 대조 근거입니다. Capsule 에
+    assignee 를 적지 않는 기존 Capsule 은 빈 값을 돌려주고 호출부는 기존 동작을
+    유지합니다.
+    """
+    if capsule_path is None:
+        return ""
+    path = Path(capsule_path)
+    try:
+        capsule_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for field in CAPSULE_ASSIGNEE_FIELDS:
+        value = parse_capsule_scalar(capsule_text, field)
+        handle = (value or "").strip()
+        if handle:
+            return handle
+    return ""
+
+
+def build_send_env(
+    resolved_from: str,
+    env: Mapping[str, str] | None = None,
+    *,
+    stderr=None,
+) -> dict[str, str]:
+    """orca 자식 프로세스 환경에서 ORCA_TERMINAL_HANDLE 을 발신 신원으로 확정합니다.
+
+    워커 셸의 환경변수는 다른 워커 값을 물려받을 수 있습니다. 2026-11-29 에는
+    상주 opencode 서비스가 pi 워커 터미널 환경을 그대로 물려주어, --from 을
+    기록 값으로 고쳐도 자식 orca 가 환경변수 쪽 신원을 함께 읽어 거부됐습니다.
+    부모 환경은 건드리지 않고 자식에게 넘길 사본만 고칩니다.
+    """
+    source = env if env is not None else os.environ
+    child_env = dict(source)
+    inherited = str(child_env.get(FROM_HANDLE_ENV_VAR, "") or "").strip()
+    target = (resolved_from or "").strip()
+    if not target:
+        return child_env
+    child_env[FROM_HANDLE_ENV_VAR] = target
+    if inherited and inherited != target:
+        stream = sys.stderr if stderr is None else stderr
+        stream.write(
+            f"경고: 상속된 {FROM_HANDLE_ENV_VAR}({inherited}) 대신 발신 신원({target})으로 "
+            "orca 자식 프로세스 환경을 덮어씁니다\n"
+        )
+        if hasattr(stream, "flush"):
+            stream.flush()
+    return child_env
+
+
 def resolve_sender_identity(
     from_handle: str | None = None,
     dispatch_id: str | None = None,
@@ -175,6 +229,7 @@ def resolve_sender_identity(
     *,
     task_id: str | None = None,
     repo: str | Path | None = None,
+    assignee: str | None = None,
 ) -> tuple[str, str, list[str]]:
     """전송 신원(--from, --dispatch-id)을 해소합니다.
 
@@ -184,6 +239,9 @@ def resolve_sender_identity(
     쓰고 provenance 에 환경변수와 달랐다는 사실을 남깁니다. dispatch-id 는
     환경변수 근거가 없으므로 명시 인자나 신원 기록이 없으면 ValueError 입니다.
     신원 없이 전송하는 경로는 없습니다.
+
+    신원 기록도 없이 환경변수만 있을 때 Capsule assignee 를 알면 두 값을
+    대조합니다. 다르면 남의 핸들로 보내는 경로이므로 ValueError 로 거부합니다.
     """
     source = env if env is not None else os.environ
     provenance: list[str] = []
@@ -210,6 +268,13 @@ def resolve_sender_identity(
             raise ValueError(
                 "--from 미지정이며 ORCA_TERMINAL_HANDLE 환경변수도 비어 있어 "
                 "전송자 신원을 해소할 수 없습니다. --from 으로 명시하십시오."
+            )
+        expected = (assignee or "").strip()
+        if expected and env_from != expected:
+            raise ValueError(
+                f"{FROM_HANDLE_ENV_VAR} 환경변수 값({env_from})이 Capsule assignee({expected})와 "
+                "다르고 Dispatch 신원 기록도 없어 전송하지 않습니다. "
+                "--from 으로 자기 터미널 핸들을 명시하십시오."
             )
         resolved_from = env_from
         provenance.append(
@@ -354,8 +419,14 @@ def execute_orca_send(
     outcome: str = "succeeded",
     files_modified: str | None = None,
     report_path: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, str, str]:
-    """orca orchestration send 명령을 실행합니다."""
+    """orca orchestration send 명령을 실행합니다.
+
+    env 를 주면 부모 셸 환경 대신 그 사본으로 자식을 띄웁니다. 신원 기록에서
+    해소한 핸들을 자식 환경에도 넣어, --from 과 환경변수가 다른 워커를 가리키는
+    상태를 없앱니다.
+    """
     cmd = ["orca", "orchestration", "send", "--type", "worker_done"]
     if from_handle:
         cmd.extend(["--from", from_handle])
@@ -384,6 +455,7 @@ def execute_orca_send(
             capture_output=True,
             text=True,
             check=False,
+            env=dict(env) if env is not None else None,
         )
         return proc.returncode, proc.stdout, proc.stderr
     except Exception as exc:
@@ -465,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
                 dispatch_id=args.dispatch_id,
                 task_id=task_id,
                 repo=repo_path,
+                assignee=read_capsule_assignee(capsule_path),
             )
         except ValueError as exc:
             sys.stderr.write(f"오류 [orca_worker_done_guard]: 전송 신원 해소 실패: {exc}\n")
@@ -520,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
             outcome=args.outcome,
             files_modified=args.files_modified,
             report_path=report_path,
+            env=build_send_env(resolved_from),
         )
         send_result = {
             "code": code,

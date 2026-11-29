@@ -196,6 +196,9 @@ def build_env(
     model·variant 를 고정한 전용 에이전트를 KILO_CONFIG_CONTENT 로 주입합니다.
     단발은 모델이 명령 인자로 나가므로 환경을 바꾸지 않습니다.
     """
+    # pi 확장 변수는 opencode 워커에 쓰이지 않습니다. 상주 서비스가 pi 워커
+    # 환경을 물려주면 남의 상태와 자격 증명이 그대로 넘어오므로 먼저 지웁니다.
+    env = common.strip_pi_env(env)
     if one_shot:
         return env
     if binary == "kilo":

@@ -2716,6 +2716,46 @@ def new_delivery_probe() -> str:
     return f"{DELIVERY_PROBE_PREFIX}{uuid.uuid4().hex[:12]}"
 
 
+CAPSULE_ASSIGNEE_FIELD = "assignee"
+
+
+def set_capsule_assignee(capsule_text: str, handle: str) -> str:
+    """Capsule 최상위 assignee 값을 추가하거나 바꿉니다. 빈 핸들이면 그대로 둡니다."""
+    value = (handle or "").strip()
+    if not value:
+        return capsule_text
+    newline = f'{CAPSULE_ASSIGNEE_FIELD}: "{value}"'
+    lines = capsule_text.splitlines()
+    pattern = re.compile(rf"^{re.escape(CAPSULE_ASSIGNEE_FIELD)}:[ \t]*.*$")
+    for index, line in enumerate(lines):
+        if pattern.match(line):
+            if line == newline:
+                return capsule_text
+            lines[index] = newline
+            return "\n".join(lines) + ("\n" if capsule_text.endswith("\n") else "")
+    separator = "" if capsule_text.endswith("\n") or not capsule_text else "\n"
+    return f"{capsule_text}{separator}{newline}\n"
+
+
+def record_capsule_assignee(capsule_path: Path, handle: str) -> Path | None:
+    """Dispatch 시점의 assignee 핸들을 Capsule 에 기록합니다.
+
+    guard 는 Dispatch 신원 기록 파일이 없을 때 이 값과 워커 셸의
+    ORCA_TERMINAL_HANDLE 을 대조해 다른 워커 핸들로 보내는 경로를 거부합니다.
+    기록 실패는 Dispatch 자체를 막지 않고 경고만 남깁니다.
+    """
+    target = Path(capsule_path)
+    try:
+        original = target.read_text(encoding="utf-8")
+        updated = set_capsule_assignee(original, handle)
+        if updated != original:
+            target.write_text(updated, encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write(f"경고: Capsule assignee 기록 실패: {target} ({exc})\n")
+        return None
+    return target
+
+
 def worktree_relative_capsule_path(capsule_path: Path) -> str:
     """워커에게 줄 Capsule 경로를 워크트리 상대 경로로 바꿉니다.
 
@@ -5389,6 +5429,14 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                         )
                     )
                 return 2
+
+        # Dispatch 시점의 assignee 를 워크트리 Capsule 사본에 남깁니다. 신원
+        # 기록 파일이 없는 워커에서도 guard 가 환경 핸들과 대조해 남의 핸들
+        # 전송을 거부합니다. 코디네이터가 준 정본 파일은 건드리지 않습니다.
+        if worktree_path and worktree_path != repo_root:
+            worktree_capsule = worktree_path / worktree_relative_capsule_path(capsule_path)
+            if worktree_capsule.is_file() and worktree_capsule.resolve() != capsule_path:
+                record_capsule_assignee(worktree_capsule, args.terminal)
 
         # 비감독 Dispatch 영수증(receipt) 기동 전 preflight fail-closed 검증 및 기록 (신규 F)
         skip_receipt = getattr(args, "skip_dispatch_receipt", False)
