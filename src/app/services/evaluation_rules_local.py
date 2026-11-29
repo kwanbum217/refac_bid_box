@@ -632,6 +632,10 @@ def _single_threshold(value: str, label: str, source: str) -> tuple[ThresholdBan
     return (_local_threshold_band(None, value, label, source),)
 
 
+# "인자를 넘기지 않음"과 "대표값 없음"을 구분하는 sentinel 입니다.
+_UNSET = object()
+
+
 def _local_rule(
     rule_id: str,
     *,
@@ -643,12 +647,19 @@ def _local_rule(
     price_bands: tuple[PriceBand, ...],
     threshold_bands: tuple[ThresholdBand, ...],
     description: str,
-    lwlt_rate: str | None = None,
+    lwlt_rate: str | object | None = _UNSET,
     base_rate: str = "0.88",
     superseded_date: str | None = None,
     bounded_price_top: bool = False,
     cdw_exclusion: str | None = None,
 ) -> EvaluationRule:
+    if lwlt_rate is _UNSET:
+        resolved_lwlt: str | None = _LOCAL_LWLT_BY_SERVICE[service_type]
+    elif lwlt_rate is None:
+        resolved_lwlt = None
+    else:
+        assert isinstance(lwlt_rate, str)
+        resolved_lwlt = lwlt_rate
     return EvaluationRule(
         rule_id=rule_id,
         service_type=service_type,
@@ -660,7 +671,7 @@ def _local_rule(
         cdw_exclusion=cdw_exclusion,
         source=source,
         patterns=(),
-        lwlt_rate=Decimal(lwlt_rate or _LOCAL_LWLT_BY_SERVICE[service_type]),
+        lwlt_rate=Decimal(resolved_lwlt) if resolved_lwlt is not None else None,
         base_rate=Decimal(base_rate),
         price_bands=price_bands,
         threshold_bands=threshold_bands,
@@ -1981,6 +1992,8 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         description="서울특별시 일반용역 적격심사 (별표 1~4, 단순노무 외)",
         price_bands=_seoul_five_band_price(_SRC_SEOUL),
         threshold_bands=_threshold_30_10(_SRC_SEOUL),
+        # 5구간 값이 권위이므로 대표 하한율을 두지 않습니다.
+        lwlt_rate=None,
     ),
     _local_rule(
         "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR",

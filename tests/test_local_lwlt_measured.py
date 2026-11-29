@@ -147,8 +147,20 @@ def test_target_rule_band_values(rule_id: str) -> None:
         assert band.upper_bound == (Decimal(upper) if upper is not None else None), (rule_id, upper)
         assert band.lwlt_rate == Decimal(rate), (rule_id, upper)
         assert band.label == label, (rule_id, upper)
-    # 규칙 대표값은 분할 전과 같은 87.995 로 두어 구간 하한율 없는 경로가 바뀌지 않는다.
-    assert rule.lwlt_rate == Decimal("87.995"), rule_id
+    # 서울은 5구간 값이 권위라 대표값을 두지 않는다. 나머지는 분할 전 87.995 그대로다.
+    if rule_id == SEOUL_GENERAL_ID:
+        assert rule.lwlt_rate is None, rule_id
+    else:
+        assert rule.lwlt_rate == Decimal("87.995"), rule_id
+
+
+def test_seoul_general_has_no_single_representative_rate() -> None:
+    """서울 GENERAL 대표값은 없고 5구간 하한율이 그대로 남는다."""
+    rule = _rule(SEOUL_GENERAL_ID)
+    assert rule.lwlt_rate is None
+    assert [band.lwlt_rate for band in rule.price_bands or ()] == [
+        Decimal(rate) for _, rate, _ in FIVE_BANDS
+    ]
 
 
 @pytest.mark.parametrize(("rule_id", "source_token"), tuple(SOURCE_TOKEN_BY_RULE.items()))
@@ -280,7 +292,9 @@ def test_announcement_rate_wins_over_band(rule_id: str) -> None:
     assert result.rule.rule_id == rule_id
     assert result.effective_lwlt_rate == Decimal("89.745")
     assert result.rate_source == "ANNOUNCEMENT"
-    assert not any("구간 하한율" in warning for warning in result.warnings)
+    # 89.745 는 어떤 구간값도 아니므로 구간값과 다르다는 경고가 남는다(대표값 경고는 없음).
+    assert any("공고 하한율(89.745%)이 별표 구간값(" in warning for warning in result.warnings)
+    assert not any("별표 기본값" in warning for warning in result.warnings)
 
 
 # --------------------------------------------------------------------------- #
