@@ -97,6 +97,30 @@ def test_process_list_failure_is_fail_closed(monkeypatch: pytest.MonkeyPatch) ->
     assert overridden["status"] == "unknown_overridden"
 
 
+def test_conftest_isolation_skips_real_process_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """다른 워크트리 pytest 가 도는 호스트에서도 시험은 실제 ps 를 읽지 않습니다.
+
+    tests/conftest.py 의 autouse 격리가 _collect_process_rows 를 빈 목록으로
+    바꾸므로, 실제 수집기가 불렸다면 예외가 나는 상황에서도 검사기는 quiet 입니다.
+    """
+    guard = importlib.import_module("scripts.measurement_quiet_guard")
+
+    def fail_on_real_scan(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("시험이 실제 호스트 프로세스 목록을 읽었습니다.")
+
+    monkeypatch.setattr(guard.subprocess, "run", fail_on_real_scan)
+
+    assert guard._collect_process_rows() == []
+    assert guard.find_busy_processes() == []
+    assert guard.require_quiet_host()["status"] == "quiet"
+
+    # 격리는 수집 경로만 끊습니다. 부하가 확인되면 검사기는 그대로 거부합니다.
+    monkeypatch.setattr(guard, "find_busy_processes", lambda: _busy_rows())
+    with pytest.raises(SystemExit) as exc_info:
+        guard.require_quiet_host(wait_seconds=0)
+    assert exc_info.value.code == 3
+
+
 def test_every_measurement_script_has_guard_or_exemption() -> None:
     guard = importlib.import_module("scripts.measurement_quiet_guard")
     scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
