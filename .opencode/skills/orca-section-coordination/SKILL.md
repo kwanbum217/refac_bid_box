@@ -304,6 +304,20 @@ pytest 하나만 기다리는 것으로는 부족합니다.
 정본 근거가 아닙니다. 새 `benchmark_*`/`measure_*` 스크립트가 검사기를 빠뜨리면
 `tests/test_measurement_quiet_guard_20261129.py` 가 실패합니다.
 
+### 2.9 검사기 import 는 저장소 루트 삽입 뒤에 한다
+
+`python scripts/<x>.py` 로 실행하면 `sys.path[0]` 은 `scripts/` 이므로 저장소 루트가
+경로에 없습니다. 측정 스크립트가 `from scripts.measurement_quiet_guard import ...`
+를 루트 삽입보다 먼저 두면 검사기를 불러오지 못해 호스트 실행을 컨테이너 실행으로
+오판하고 측정을 거부합니다(2026-11-29 `measure_meili_ranking.py`, 종료 코드 3).
+
+저장소 루트 삽입은 `scripts.*` 를 쓰는 첫 import 앞에 둡니다. 컨테이너 표준입력
+실행처럼 `__file__` 이 없는 경우에만 import 실패 분기로 갑니다. 강제 장치는
+`tests/test_measurement_quiet_guard_20261129.py` 의
+`test_guarded_scripts_import_guard_under_script_execution` 이며, 검사기를 적용한
+모든 스크립트를 `sys.path[0]=scripts/` 조건으로 하위 프로세스에서 로드해 검사기
+import 성공을 확인합니다.
+
 ## 3. 감독 절차
 
 1. 각 Task는 **`orca orchestration worker-start --worktree current` 로 Dispatch합니다.** 이것이 감독 경로이며 현재 워크트리에 새 에이전트 터미널을 만들고 readiness·dispatch 를 한 번에 묶고 `launch.effective` 를 receipt 로 돌려줍니다. **기동 실패가 즉시 드러나는 유일한 경로입니다.** 사용자가 왼쪽 하위 세션에서 워커를 보게 하려면 이 기본값을 유지합니다. `--worktree new-child` 는 사용자가 요청하거나 체크아웃 충돌을 말한 뒤에만 씁니다. 사용자 요청에 모델·추론 수준이 있으면 `--model`·`--effort` 로 반영하되, `--effort` 는 `--model` 과 함께여야 하고 둘 다 `--terminal` 과는 못 씁니다.

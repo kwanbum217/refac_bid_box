@@ -33,6 +33,12 @@ from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+# python scripts/x.py 로 실행하면 sys.path[0] 이 scripts/ 이므로 저장소 루트를 먼저 넣습니다.
+if "__file__" in globals():
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    if str(_PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(_PROJECT_ROOT))
+
 try:
     from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
 except (ModuleNotFoundError, ImportError):  # 직접 실행 경로

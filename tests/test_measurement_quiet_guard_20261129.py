@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -132,3 +135,57 @@ def test_new_unregistered_measurement_script_is_caught(tmp_path: Path) -> None:
 
     missing = guard.unguarded_scripts(scripts_dir)
     assert missing == ["benchmark_new_metric.py"]
+
+
+def test_guarded_scripts_import_guard_under_script_execution() -> None:
+    """python scripts/<x>.py 와 같은 sys.path[0]=scripts 조건에서 검사기 import 가 성공해야 합니다.
+
+    기준 코드(7e6a8b2b)에서는 저장소 루트를 sys.path 에 넣기 전에 검사기를 import 해
+    measure_meili_ranking 이 검사기를 None 으로 두고 호스트 실행을 거부합니다.
+    """
+    guard = importlib.import_module("scripts.measurement_quiet_guard")
+    repo_root = Path(__file__).resolve().parent.parent
+    scripts_dir = repo_root / "scripts"
+    targets = [
+        path
+        for path in guard.collect_target_scripts(scripts_dir)
+        if path.name not in guard.QUIET_GUARD_EXEMPT
+    ]
+    assert targets, "검사기를 적용한 측정 스크립트를 찾지 못했습니다."
+
+    probe = (
+        "import json, runpy, sys\n"
+        "from pathlib import Path\n"
+        "script = Path(sys.argv[1]).resolve()\n"
+        "sys.path = [str(script.parent)] + [\n"
+        "    entry\n"
+        "    for entry in sys.path[1:]\n"
+        "    if entry and Path(entry).resolve() != script.parent.parent\n"
+        "]\n"
+        "try:\n"
+        "    module = runpy.run_path(str(script), run_name='__quiet_guard_probe__')\n"
+        "except BaseException as exc:\n"
+        "    print(json.dumps({'available': False, 'detail': type(exc).__name__ + ': ' + str(exc)}))\n"
+        "    raise SystemExit(0)\n"
+        "print(json.dumps({'available': callable(module.get('require_quiet_host')), 'detail': ''}))\n"
+    )
+
+    failures: list[str] = []
+    for script in targets:
+        completed = subprocess.run(  # noqa: S603 - 고정 인자 목록과 현재 인터프리터만 씁니다
+            [sys.executable, "-c", probe, str(script)],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            result = json.loads(completed.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            failures.append(f"{script.name}: 프로브 실행 실패 rc={completed.returncode}")
+            continue
+        if completed.returncode != 0 or not result.get("available"):
+            detail = result.get("detail") or completed.stderr.strip()[-300:]
+            failures.append(f"{script.name}: {detail}")
+
+    assert not failures, "실제 실행 조건에서 검사기 import 가 실패했습니다: " + "; ".join(failures)

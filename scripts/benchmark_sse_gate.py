@@ -23,20 +23,20 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
-from scripts.benchmark_latency import (
-    BuildProvenanceError,
-    verify_provenance_consistency,
-)
-from scripts.benchmark_latency import (
-    _command_output as _latency_command_output,
-)
-from scripts.benchmark_latency import (
-    reproducibility_metadata as latency_reproducibility_metadata,
-)
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.benchmark_latency import (  # noqa: E402, I001
+    BuildProvenanceError,
+    verify_provenance_consistency,
+)
+from scripts.benchmark_latency import (  # noqa: E402
+    _command_output as _latency_command_output,
+)
+from scripts.benchmark_latency import (  # noqa: E402
+    reproducibility_metadata as latency_reproducibility_metadata,
+)
 
 import httpx  # noqa: E402
 

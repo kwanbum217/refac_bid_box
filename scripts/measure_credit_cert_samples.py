@@ -45,6 +45,12 @@ import pdfplumber
 import pypdfium2 as pdfium
 from PIL import Image
 
+# python scripts/x.py 로 실행하면 sys.path[0] 이 scripts/ 이므로 저장소 루트를 먼저 넣습니다.
+if "__file__" in globals():
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    if str(_PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(_PROJECT_ROOT))
+
 from src.app.core.config import settings
 from src.app.services.document_extraction import (
     PdfValidationError,

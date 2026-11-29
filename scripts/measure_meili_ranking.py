@@ -27,6 +27,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+# python scripts/x.py 로 실행하면 sys.path[0] 이 scripts/ 이므로 저장소 루트를 먼저 넣습니다.
+# 컨테이너 표준입력 실행에는 __file__ 이 없어 이 분기를 건너뜁니다.
+if "__file__" in globals():
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    if str(_PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(_PROJECT_ROOT))
+
 try:
     from scripts.measurement_quiet_guard import require_quiet_host
 except (ModuleNotFoundError, ImportError):  # 컨테이너 표준입력 실행 등에서는 불러올 수 없습니다

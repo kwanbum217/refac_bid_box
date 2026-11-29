@@ -2109,3 +2109,21 @@ Meilisearch 재측정 워커가 pytest 종료만 확인하고 측정을 시작�
 강제 장치: `scripts/measurement_quiet_guard.py`,
 `tests/test_measurement_quiet_guard_20261129.py`(새 측정 스크립트 누락 검사),
 orca-section-coordination 스킬 2.8 절.
+
+---
+
+## 27. 측정 스크립트는 python scripts/x.py 실행에서 검사기를 못 찾는다 (2026-11-29)
+
+2026-11-29 코디네이터가 호스트에서 `uv run python scripts/measure_meili_ranking.py
+--wait-quiet 600` 을 돌렸는데 부하가 없는데도 "컨테이너 안에서는 호스트 부하를 볼
+수 없어 측정을 거부합니다" 로 종료 코드 3 이 났습니다. `python scripts/x.py` 의
+`sys.path[0]` 은 `scripts/` 라, 검사기 import 가 저장소 루트 삽입보다 먼저 있으면
+`scripts` 패키지를 찾지 못하고 컨테이너 분기로 빠집니다.
+
+**교훈**: 저장소 루트 `sys.path` 삽입은 `scripts.*` 를 쓰는 첫 import 앞에 둡니다.
+`__file__` 이 없는 컨테이너 표준입력 실행에서만 import 실패 분기로 갑니다.
+
+강제 장치: `tests/test_measurement_quiet_guard_20261129.py` 의
+`test_guarded_scripts_import_guard_under_script_execution`(검사기 적용 21개
+스크립트를 `sys.path[0]=scripts/` 조건으로 하위 프로세스에서 로드),
+orca-section-coordination 스킬 2.9 절.
