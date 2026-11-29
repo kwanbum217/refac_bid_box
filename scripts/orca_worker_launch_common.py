@@ -22,6 +22,7 @@ import re
 import subprocess  # nosec B404 - 자기 자신(런처 스크립트)을 고정 인자로만 재호출합니다
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,11 @@ DEFAULT_PREAMBLE = Path(".orca/preamble.txt")
 WORKER_HANDLE_ENV_VAR = "ORCA_TERMINAL_HANDLE"
 WORKER_HANDLE_SUFFIX = ".handle"
 WORKER_HANDLE_PREFIX = "term_"
+
+# pi 확장이 주입하는 환경변수 접두사입니다. opencode 워커는 이 값을 쓰지 않는데,
+# 상주 opencode 서비스가 pi 워커 터미널 환경을 물려주면 워커가 남의 pi 상태와
+# 자격 증명을 그대로 들고 뜹니다(2026-11-29). 런처가 자식 환경에서 지웁니다.
+PI_ENV_PREFIXES = ("PI_", "ORCA_PI_")
 
 # taskctl 은 .handle 을 preamble 보다 먼저 씁니다. 그 사이에 고아 정리가 돌면
 # 진행 중인 Dispatch 의 .handle 이 짝 preamble 없이 보여 지워질 수 있습니다.
@@ -110,6 +116,15 @@ def read_worker_handle(preamble_path: Path) -> str:
     return text
 
 
+def strip_pi_env(env: Mapping[str, str] | dict[str, str]) -> dict[str, str]:
+    """pi 확장이 주입한 PI_*, ORCA_PI_* 변수를 뺀 환경 사본을 돌려줍니다.
+
+    opencode 워커에는 쓰이지 않는 값입니다. 반대로 ORCA_AGENT_LAUNCH_TOKEN,
+    ORCA_WORKTREE_ID 처럼 워커가 실제로 쓰는 변수는 접두사가 달라 남습니다.
+    """
+    return {key: value for key, value in env.items() if not key.startswith(PI_ENV_PREFIXES)}
+
+
 def apply_worker_handle(
     env: dict[str, str],
     handle: str,
@@ -122,8 +137,9 @@ def apply_worker_handle(
     코디네이터 핸들이 남아 있을 수 있고, 그 값이 에이전트로 넘어가면 worker_done 과
     escalation 이 'not the exact process that owns Dispatch' 로 거부됩니다.
     워커 핸들을 알면 그 값으로 덮어쓰고, 모르면 상속값을 비운 뒤 경고를 남깁니다.
+    pi 확장 변수는 이때 함께 지웁니다.
     """
-    resolved = dict(env)
+    resolved = strip_pi_env(env)
     worker = (handle or "").strip()
     inherited = resolved.get(WORKER_HANDLE_ENV_VAR, "")
     if worker:
