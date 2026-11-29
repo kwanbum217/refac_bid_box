@@ -107,8 +107,8 @@ def test_seoul_general_has_five_formula_bands() -> None:
         assert SEOUL_FORMULA_MARK in (band.source or ""), upper
         assert MEASURED_SOURCE_DOC not in (band.source or ""), upper
         assert "원문 미확인" not in (band.source or ""), upper
-    # 규칙 대표값은 분할 전과 같은 87.995 로 두어 구간 하한율 없는 경로가 바뀌지 않는다.
-    assert rule.lwlt_rate == Decimal("87.995")
+    # 대표값 없음, 5구간 값이 권위.
+    assert rule.lwlt_rate is None
 
 
 def test_seoul_split_bands_keep_pre_split_b_k_base() -> None:
@@ -234,7 +234,64 @@ def test_seoul_announcement_rate_still_wins() -> None:
     assert result.rule is not None
     assert result.effective_lwlt_rate == Decimal("89.745")
     assert result.rate_source == "ANNOUNCEMENT"
-    assert not any("구간 하한율" in warning for warning in result.warnings)
+    # 89.745 는 어떤 구간값도 아니므로 구간값과 다르다는 경고가 남는다(대표값 경고는 없음).
+    assert any(
+        "공고 하한율(89.745%)이 별표 구간값(77.995%)" in warning for warning in result.warnings
+    )
+    assert not any("별표 기본값" in warning for warning in result.warnings)
+
+
+def test_seoul_general_has_no_single_representative_rate() -> None:
+    """서울 GENERAL 은 대표값을 두지 않고 5구간 하한율만 권위로 삼는다."""
+    rule = _rule(SEOUL_GENERAL_ID)
+    assert rule.lwlt_rate is None
+    assert rule.price_bands is not None
+    assert [band.lwlt_rate for band in rule.price_bands] == [
+        Decimal(rate) for _, rate, _ in SEOUL_BANDS
+    ]
+
+
+def test_seoul_announcement_rate_makes_no_base_mismatch_warning() -> None:
+    """공고 하한율과 대표값을 견주는 허위 불일치 경고가 사라진다."""
+    result = _resolve(
+        region_code="11",
+        region_name="서울특별시",
+        method=GENERAL_METHOD,
+        estimated_price="300000000",
+        announcement_rate="87.745",
+    )
+    assert result.effective_lwlt_rate == Decimal("87.745")
+    assert result.rate_source == "ANNOUNCEMENT"
+    assert not any("별표 기본값" in warning for warning in result.warnings)
+    assert not any("일치하지 않아" in warning for warning in result.warnings)
+
+
+def test_seoul_missing_rate_warns_only_band_rates() -> None:
+    """공고값이 없으면 구간 하한율 경고만 남고 대표값 기본값 경고는 남지 않는다."""
+    result = _resolve(
+        region_code="11",
+        region_name="서울특별시",
+        method=GENERAL_METHOD,
+        estimated_price="300000000",
+    )
+    assert result.effective_lwlt_rate == Decimal("86.745")
+    assert not any("기본값(87.995" in warning for warning in result.warnings)
+    assert not any("기본값(89.995" in warning for warning in result.warnings)
+    assert any("구간 하한율(86.745%" in warning for warning in result.warnings)
+
+
+def test_local_stage_drops_previous_stage_lwlt_warning() -> None:
+    """시·도 규칙을 확정하면 앞 단계(조달청)가 남긴 하한율 경고를 지운다."""
+    result = _resolve(
+        region_code="11",
+        region_name="서울특별시",
+        method=GENERAL_METHOD,
+        estimated_price="300000000",
+        announcement_rate="87.745",
+    )
+    assert result.rule is not None
+    assert result.rule.rule_id == SEOUL_GENERAL_ID
+    assert not any("89.995%" in warning for warning in result.warnings)
 
 
 def test_seoul_simple_labor_is_87_745() -> None:

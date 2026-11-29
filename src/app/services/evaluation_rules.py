@@ -3356,6 +3356,17 @@ def _band_lwlt_rate(
 # 별표와 구간 어디에도 낙찰하한율이 인쇄되지 않은 규칙에 남기는 경고입니다.
 _BAND_LWLT_MISSING_WARNING = "별표에 낙찰하한율이 없어 최저 투찰금액을 비웁니다."
 
+# 앞 단계(조달청) 결과가 남긴 하한율 경고를 거를 때 쓰는 접두 문자열입니다.
+_STALE_LWLT_WARNING_PREFIXES = (
+    "공고에 낙찰하한율이 명시되지 않아 별표 기본값(",
+    "공고에 낙찰하한율이 명시되지 않아 별표 구간 하한율(",
+    "공고 하한율(",
+)
+
+
+def _drop_stale_lwlt_warnings(warnings: Sequence[str]) -> list[str]:
+    return [warning for warning in warnings if not warning.startswith(_STALE_LWLT_WARNING_PREFIXES)]
+
 
 def _apply_rule_lwlt(
     result: RuleResolutionResult,
@@ -3423,7 +3434,22 @@ def _apply_rule_lwlt(
             ],
         )
     warnings = list(result.warnings)
-    if rule.lwlt_rate is not None and parsed != rule.lwlt_rate:
+    # 구간 하한율이 있는 규칙은 대표값 대신 구간값과 견줍니다. 공고값이 어느 구간값과도
+    # 같지 않을 때만 알리고, 비교값은 추정가격이 고른 구간값(모르면 구간값 집합)입니다.
+    band_rates = [band.lwlt_rate for band in (rule.price_bands or ()) if band.lwlt_rate is not None]
+    if band_rates:
+        if parsed not in band_rates:
+            band_rate, _, _ = _band_lwlt_rate(rule, _normalized_price(estimated_price))
+            comparison = (
+                f"{band_rate}%"
+                if band_rate is not None
+                else ", ".join(f"{rate}%" for rate in dict.fromkeys(band_rates))
+            )
+            warnings.append(
+                f"공고 하한율({parsed}%)이 별표 구간값({comparison})과 일치하지 않아 "
+                "공고 하한율을 우선 적용합니다."
+            )
+    elif rule.lwlt_rate is not None and parsed != rule.lwlt_rate:
         warnings.append(
             f"공고 하한율({parsed}%)이 별표 기본값({rule.lwlt_rate}%)과 일치하지 않아 "
             "공고 하한율을 우선 적용합니다."
@@ -4273,11 +4299,7 @@ def _narrow_rule_scope(
         if stage_rules:
             selected = stage_rules[0]
             if result.rate_source == "RULE_DEFAULT":
-                warnings = [
-                    warning
-                    for warning in result.warnings
-                    if not warning.startswith("공고에 낙찰하한율이 명시되지 않아 별표 기본값(")
-                ]
+                warnings = _drop_stale_lwlt_warnings(result.warnings)
                 if selected.lwlt_rate is None:
                     warnings.append(_BAND_LWLT_MISSING_WARNING)
                     return (
@@ -4819,7 +4841,15 @@ def resolve_evaluation_rule(
             # 시·도 규칙을 확정했으므로 조달청 매칭 단계에서 세워진 RULE_NOT_FOUND 차단을
             # 해제합니다. 이 플래그를 남기면 아래 조기 반환이 유효한 규칙을 차단합니다.
             result = replace(
-                _apply_rule_lwlt(result, selected, sucsfbid_lwlt_rate, estimated_price),
+                _apply_rule_lwlt(
+                    replace(
+                        result,
+                        warnings=_drop_stale_lwlt_warnings(result.warnings),
+                    ),
+                    selected,
+                    sucsfbid_lwlt_rate,
+                    estimated_price,
+                ),
                 is_blocked=False,
                 block_reason_code=None,
                 block_reason_message=None,
