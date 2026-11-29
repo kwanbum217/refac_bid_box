@@ -33,6 +33,14 @@ from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
 # 구간 이름의 정본은 src/app/core/latency_segments.py 의
 # COMPARE_STATS_SEGMENT_NAMES 이며, 하네스가 앱 설정 없이 단독으로 돌 수 있게
 # 같은 값을 여기도 적어 둡니다. 이름을 바꾸면 양쪽을 함께 바꾸십시오.
@@ -372,6 +380,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="각 회차 전에 비교 통계 캐시 키를 삭제해 미적중을 만듭니다. 기본값은 삭제하지 않음",
     )
     parser.add_argument("--output", type=Path, default=None)
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
@@ -381,6 +390,10 @@ def main(
     request_sender: Any = None,
 ) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     if args.rounds < 1:
         print("회차 수(--rounds)는 1 이상이어야 합니다.", file=sys.stderr)
         return 2
@@ -418,6 +431,7 @@ def main(
     payload = {
         "git_sha": git_sha,
         "measured_at": datetime.now(UTC).isoformat(),
+        "host_quiet_check": quiet_host_check,
         "config": {
             "base_url": args.base_url,
             "rounds": args.rounds,

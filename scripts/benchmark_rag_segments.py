@@ -50,6 +50,10 @@ from scripts.measure_llm_quality import (  # noqa: E402
     CANONICAL_FIXTURE_HASHES,
     evaluate_canonical,
 )
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 __all__ = [
     "CANONICAL_FIXTURE_HASHES",
@@ -894,6 +898,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=False,
         help="Git SHA/dirty 확인 불가(unknown/None)를 허용하되 canonical=false로 표시 (dirty True는 여전히 거부)",
     )
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
@@ -904,6 +909,10 @@ def main(
     host_load_sampler: Any = None,
 ) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     cmd_fn = command_runner or _command_output
     query_fn = query_sender or send_query
 
@@ -1334,6 +1343,7 @@ def main(
         "structured_sql_summary_all": structured_sql_summary["all"],
         "structured_sql_summary_cold": structured_sql_summary["cold"],
         "structured_sql_summary_warm": structured_sql_summary["warm"],
+        "host_quiet_check": quiet_host_check,
     }
 
     text = dump_strict_json(sanitize_nan_to_none(payload), ensure_ascii=False, indent=2)

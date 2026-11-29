@@ -41,6 +41,10 @@ if str(PROJECT_ROOT) not in sys.path:
 import httpx  # noqa: E402
 
 from scripts._strict_json import dump_strict_json  # noqa: E402
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 CHAT_QUERIES = [
     "적격심사 기준이 어떻게 되나요",
@@ -416,8 +420,14 @@ def main() -> int:
         default=os.getenv("BENCHMARK_SESSION_COOKIE"),
         help="인증 요청을 위한 세션 쿠키 값 (bidbox_session)",
     )
+    add_quiet_host_args(parser)
 
     args = parser.parse_args()
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     # 헬스체크 확인
     try:
@@ -478,6 +488,7 @@ def main() -> int:
                 "rounds": args.rounds,
                 "round_num": args.round_num,
                 "warmup": not args.no_warmup,
+                "host_quiet_check": quiet_host_check,
             },
             "summary": summary,
             "records": [asdict(r) for r in records],

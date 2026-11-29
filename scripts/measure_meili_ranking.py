@@ -27,6 +27,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.measurement_quiet_guard import require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 컨테이너 표준입력 실행 등에서는 불러올 수 없습니다
+    require_quiet_host = None  # type: ignore[assignment]
+
 INDEX_UID = "bid_records"
 DEFAULT_ROUNDS = 3
 DEFAULT_LIMIT = 20
@@ -188,9 +193,45 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=None, help="결과 JSON 저장 경로")
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help="검색어당 반복 횟수")
     parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="검색당 결과 수")
+    parser.add_argument(
+        "--wait-quiet", type=float, default=0.0, metavar="SECONDS", help="조용해질 때까지 기다릴 초"
+    )
+    parser.add_argument(
+        "--allow-concurrent-load",
+        action="store_true",
+        default=False,
+        help="부하가 있어도 측정을 강제합니다. 정본 근거가 아닙니다",
+    )
     args = parser.parse_args(argv)
 
+    if require_quiet_host is None:
+        if not args.allow_concurrent_load:
+            print(
+                "컨테이너 안에서는 호스트 부하를 볼 수 없어 측정을 거부합니다. "
+                "호스트에서 실행하거나 호스트 부하를 확인한 뒤 --allow-concurrent-load 로 명시 우회하십시오.",
+                file=sys.stderr,
+            )
+            return 3
+        quiet_host_check: dict[str, Any] = {
+            "status": "unknown_overridden",
+            "busy": [],
+            "error": "measurement_quiet_guard import 실패",
+        }
+    elif Path("/.dockerenv").exists() and not args.allow_concurrent_load:
+        print(
+            "컨테이너 안에서는 호스트 부하를 볼 수 없어 측정을 거부합니다. "
+            "호스트에서 실행하거나 호스트 부하를 확인한 뒤 --allow-concurrent-load 로 명시 우회하십시오.",
+            file=sys.stderr,
+        )
+        return 3
+    else:
+        quiet_host_check = require_quiet_host(
+            wait_seconds=args.wait_quiet,
+            allow_concurrent=args.allow_concurrent_load,
+        )
+
     report = build_report(load_client(), rounds=args.rounds, limit=args.limit)
+    report["host_quiet_check"] = quiet_host_check
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output is None:
         sys.stdout.write(text + "\n")

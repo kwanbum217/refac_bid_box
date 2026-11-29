@@ -78,6 +78,10 @@ from scripts.benchmark_provenance import (  # noqa: E402
 from scripts.benchmark_provenance import (  # noqa: E402
     single_host_load_sample as _default_single_host_load_sample,
 )
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 DEFAULT_DB_CONTAINER = "refac_bid_box-db-1"
 
@@ -831,7 +835,13 @@ def main() -> int:
         default=False,
         help="Docker provenance 조회 실패 시에도 측정을 강제 진행합니다 (기본: 거부)",
     )
+    add_quiet_host_args(parser)
     args = parser.parse_args()
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     print("=" * 62)
     print("refac_bid_box 레이턴시 벤치마크")
@@ -987,6 +997,7 @@ def main() -> int:
             target=args.target,
             target_db_container=args.target_db_container,
         )
+        evidence["host_quiet_check"] = quiet_host_check
         args.output.write_text(
             dump_strict_json(evidence),
             encoding="utf-8",

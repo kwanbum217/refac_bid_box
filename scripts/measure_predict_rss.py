@@ -26,7 +26,15 @@ import time
 import types
 import urllib.request
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import Any, TypedDict
+
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +167,7 @@ def run(
     concurrency: int,
     sample_interval_seconds: float,
     out_path: str,
+    host_quiet_check: dict[str, Any] | None = None,
 ) -> None:
     server_pid = _find_server_pid(base_url)
     if server_pid is None:
@@ -220,6 +229,8 @@ def run(
         },
         "rss_samples": samples,
     }
+    if host_quiet_check is not None:
+        report["host_quiet_check"] = host_quiet_check
 
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
@@ -245,15 +256,21 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--concurrency", type=int, default=10)
     parser.add_argument("--sample-interval-seconds", type=float, default=5.0)
     parser.add_argument("--out", default="rss_report.json")
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = _parse_args()
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     run(
         base_url=args.base_url,
         duration_seconds=args.duration_seconds,
         concurrency=args.concurrency,
         sample_interval_seconds=args.sample_interval_seconds,
         out_path=args.out,
+        host_quiet_check=quiet_host_check,
     )

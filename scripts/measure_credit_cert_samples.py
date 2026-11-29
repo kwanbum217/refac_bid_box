@@ -52,6 +52,14 @@ from src.app.services.document_extraction import (
     ocr,
 )
 
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SAMPLES_DIR = PROJECT_ROOT / ".cache" / "credit_cert_samples"
 RESULT_NAME = "result.csv"
@@ -553,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="실측을 다시 돌리지 않고 result.csv + answers.csv 만으로 적중을 재계산합니다",
     )
+    add_quiet_host_args(parser)
     args = parser.parse_args(argv)
 
     result_path = args.result or (args.samples_dir / RESULT_NAME)
@@ -564,6 +573,10 @@ def main(argv: list[str] | None = None) -> int:
             read_result_csv(result_path), read_answers_csv(result_path.parent / ANSWERS_NAME)
         )
         return 0
+    require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     return run(args.samples_dir, result_path)
 
 

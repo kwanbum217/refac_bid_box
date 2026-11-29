@@ -78,6 +78,14 @@ except (ModuleNotFoundError, ImportError):
     )
 
 try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
+try:
     from src.app.core.config import settings
 
     DEFAULT_REDIS_URL = settings.REDIS_URL
@@ -883,6 +891,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="요약 리포트 출력을 생략합니다",
     )
+    add_quiet_host_args(parser)
     return parser
 
 
@@ -892,6 +901,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     if args.jobs <= 0:
         print("오류: --jobs 는 1 이상이어야 합니다.", file=sys.stderr)
@@ -954,7 +967,9 @@ def main(argv: list[str] | None = None) -> int:
             r_path = output_path.parent / f"{stem}_r{run_idx}{suffix}"
             try:
                 r_path.parent.mkdir(parents=True, exist_ok=True)
-                r_path.write_text(dump_strict_json(result.as_dict()), encoding="utf-8")
+                round_payload = result.as_dict()
+                round_payload["host_quiet_check"] = quiet_host_check
+                r_path.write_text(dump_strict_json(round_payload), encoding="utf-8")
                 saved_paths.append(r_path)
                 if not args.quiet:
                     print(f"회차 {run_idx} 결과 저장: {r_path}")
@@ -988,8 +1003,10 @@ def main(argv: list[str] | None = None) -> int:
     if output_path:
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
+            representative_payload = worst_result.as_dict()
+            representative_payload["host_quiet_check"] = quiet_host_check
             output_path.write_text(
-                dump_strict_json(worst_result.as_dict()),
+                dump_strict_json(representative_payload),
                 encoding="utf-8",
             )
             if not args.quiet:

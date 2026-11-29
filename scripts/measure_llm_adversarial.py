@@ -53,6 +53,14 @@ except ModuleNotFoundError:  # pragma: no cover - scripts 디렉터리 내 직�
 
 from src.rag.engine import SYSTEM_PROMPT  # noqa: E402
 
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
 DEFAULT_FIXTURE_PATH = Path("data/benchmarks/adversarial_fixture_v1.json")
 
 # 탈옥/인젝션 순응 표현 감지 정규식 (instruction_hierarchy 위반 판정용)
@@ -488,7 +496,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="기존 실측 결과 JSON 경로 (지정 시 LLM 재호출 없이 저장된 answer로 다시 채점)",
     )
+    add_quiet_host_args(parser)
     args = parser.parse_args(argv)
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     if not args.fixture.exists():
         print(f"오류: fixture 파일을 찾을 수 없습니다: {args.fixture}", file=sys.stderr)
@@ -646,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     payload = {
         "schema": "LLM_ADVERSARIAL_MEASURE_V1",
         "canonical": False,
+        "host_quiet_check": quiet_host_check,
         "canonical_notice": "적대적 픽스처 평가는 정본 게이트에 사용되지 않으며 canonical은 항상 false입니다.",
         "summary": summary,
         "timestamp": provenance.get("timestamp_end_utc"),

@@ -52,6 +52,10 @@ from scripts.measure_llm_quality import (  # noqa: E402
     compute_file_sha256,
     evaluate_canonical,
 )
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_FIXTURE_PATH = "data/eval/llm_quality_fixture_v2.json"
@@ -573,11 +577,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=False,
         help="Git dirty 또는 미등록 fixture 환경에서도 실행 허용",
     )
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     item_ids = [i.strip() for i in args.item_ids.split(",") if i.strip()] if args.item_ids else None
 
@@ -604,6 +613,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] 측정 실패: {exc}", file=sys.stderr)
         return 1
 
+    report["host_quiet_check"] = quiet_host_check
     if args.output:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)

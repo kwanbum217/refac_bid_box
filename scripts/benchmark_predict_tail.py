@@ -29,6 +29,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
+try:
     from scripts._strict_json import dump_strict_json
 except (ModuleNotFoundError, ImportError):
     from _strict_json import dump_strict_json  # type: ignore[no-redef]
@@ -174,7 +182,13 @@ def main() -> int:
         help="trace 비활성 대조군에서 서버 trace 누락을 허용합니다.",
     )
     parser.add_argument("--output", type=Path, required=True)
+    add_quiet_host_args(parser)
     args = parser.parse_args()
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     with httpx.Client(base_url=args.base_url, timeout=5.0) as client:
         client.get("/api/v1/health/ready").raise_for_status()
@@ -203,6 +217,7 @@ def main() -> int:
         "rounds": args.rounds,
         "concurrency": args.concurrency,
         "warmup_rounds": args.concurrency,
+        "host_quiet_check": quiet_host_check,
         "summary": summarize(records),
         "requests": records,
         "trace_log": str(args.trace_log),

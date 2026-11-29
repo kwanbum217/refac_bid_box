@@ -65,6 +65,10 @@ from sqlalchemy.exc import SQLAlchemyError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from scripts.benchmark_provenance import get_git_status  # noqa: E402
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 from src.app.models.bids import BidAnnouncement  # noqa: E402
 from src.app.services import home_context  # noqa: E402
 from src.app.services.bid_queries import (  # noqa: E402
@@ -629,6 +633,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repeats", type=int, default=30, help="회차당 반복 수")
     parser.add_argument("--warmup", type=int, default=3, help="집계에서 뺄 선행 반복 수")
     parser.add_argument("--output", type=Path, default=None, help="원시 결과 JSON 경로")
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
@@ -661,6 +666,10 @@ def main(
     group_functions: Mapping[str, SelectionFn] | None = None,
 ) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     if args.rounds < 1 or args.repeats < 1:
         print("rounds 와 repeats 는 1 이상이어야 합니다.", file=sys.stderr)
         return 2
@@ -703,6 +712,7 @@ def main(
     payload = {
         "schema": "HOME_RECENT_SELECTION_BENCHMARK_V1",
         "measured_at_utc": datetime.now(UTC).isoformat(),
+        "host_quiet_check": quiet_host_check,
         "config": {
             "scenarios": list(args.scenarios),
             "rounds": args.rounds,
