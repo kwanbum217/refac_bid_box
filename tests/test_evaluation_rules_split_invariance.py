@@ -55,7 +55,8 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # notice_cited 선언(D01~D06)과 합쳐 2fbac87191d73a54 로 다시 계산했습니다.
     # 2026-11-15 광주광역시 구판 별표 1-2 소프트웨어용역(자치구·본청) 2종 추가로 갱신했습니다.
     # 2026-11-29 서울 GENERAL 대표 하한율 삭제(lwlt_rate None)로 갱신
-    "LOCAL_RULES": "254fb4db5ba4e2c9",
+    # 2026-11-29 경기 보험 출처 표기 보강으로 갱신
+    "LOCAL_RULES": "08d9c61c57b5825f",
     "MOIS_ACADEMIC_BAND_RULES": "e7e2960460553ba0",
     "INSTITUTION_RULES": "f37501c91f5cf496",
 }
