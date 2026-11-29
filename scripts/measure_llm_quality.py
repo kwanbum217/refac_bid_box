@@ -39,6 +39,12 @@ from urllib import error as urlerror
 from urllib import parse as urlparse
 from urllib import request as urlrequest
 
+# python scripts/x.py 로 실행하면 sys.path[0] 이 scripts/ 이므로 저장소 루트를 먼저 넣습니다.
+if "__file__" in globals():
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    if str(_PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(_PROJECT_ROOT))
+
 try:
     from scripts._strict_json import dump_strict_json
 except ModuleNotFoundError:  # pragma: no cover - 직접 실행 경로
@@ -56,6 +62,14 @@ except ModuleNotFoundError:  # pragma: no cover - 직접 실행 경로
         _parse_published_host_ports,
         get_git_status,
         verify_provenance_consistency,
+    )
+
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
     )
 
 # 정본 fixture sha256 레지스트리 (현재 정본: data/eval/llm_quality_fixture_v2.json 32문항)
@@ -641,7 +655,13 @@ def main(argv: list[str] | None = None) -> int:
         default=False,
         help="Git SHA/dirty 확인 불가(unknown/None)를 허용하되 canonical=false로 표시 (dirty True는 여전히 거부)",
     )
+    add_quiet_host_args(parser)
     args = parser.parse_args(argv)
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     # 시작 시점 provenance 수집 (정확히 1회)
     start_sha, start_dirty = get_git_status()
@@ -847,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema": "LLM_QUALITY_MEASURE_V2",
         "summary": summary,
         "canonical": is_canonical,
+        "host_quiet_check": quiet_host_check,
         "canonical_failed_gates": failed_gates,
         "timestamp": provenance["timestamp_end_utc"],
         "model_label": args.model_label,

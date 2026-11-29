@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import chromadb
 
+from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
 from src.app.core.config import settings
 from src.rag.embeddings import get_collection
 from src.rag.vector_store import DEFAULT_COLLECTION
@@ -65,7 +66,13 @@ def main() -> int:
     parser.add_argument("--top-k", type=int, default=5, help="적중으로 인정할 순위")
     parser.add_argument("--seed", type=int, default=42, help="표본 추출 시드")
     parser.add_argument("--collection", default=DEFAULT_COLLECTION)
+    add_quiet_host_args(parser)
     args = parser.parse_args()
+
+    require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     client = chromadb.PersistentClient(path=str(settings.CHROMA_DB_PATH))
     collection = get_collection(client, args.collection)

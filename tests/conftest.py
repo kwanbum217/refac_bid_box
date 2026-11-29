@@ -521,6 +521,33 @@ class _InMemoryRateLimitClient:
         return _InMemoryRateLimitPipeline(self)
 
 
+def _empty_process_rows() -> list[dict[str, object]]:
+    """시험용 호스트 프로세스 목록 대역. 부하가 없는 호스트와 같게 봅니다."""
+    return []
+
+
+@pytest.fixture(autouse=True)
+def _isolate_quiet_host_guard(request, monkeypatch):
+    """측정 스크립트 공용 무부하 검사기를 호스트 상태에서 떼어냅니다.
+
+    검사기는 측정을 시작하기 전에 실제 ps(Windows 는 powershell) 목록을 읽어
+    다른 pytest·mypy·vitest 프로세스가 있으면 SystemExit(3) 으로 거부합니다.
+    시험은 측정 본체만 확인하므로, 다른 워크트리가 pytest 를 돌리는 동안
+    benchmark_*/measure_* 의 main 을 부르는 시험이 호스트 사정으로 깨졌습니다.
+    여기서 프로세스 목록 수집 함수를 빈 목록으로 바꿔 시험을 호스트에서
+    분리합니다. 검사기 자체의 판정 규칙은 그대로라, 부하 목록을 인자로 주는
+    시험(tests/test_measurement_quiet_guard_20261129.py)은 영향을 받지 않습니다.
+
+    실제 ps 를 확인해야 하는 시험은 real_quiet_guard 마커로 엽니다.
+    """
+    if request.node.get_closest_marker("real_quiet_guard") is not None:
+        return
+
+    import scripts.measurement_quiet_guard as guard
+
+    monkeypatch.setattr(guard, "_collect_process_rows", _empty_process_rows)
+
+
 @pytest.fixture(autouse=True)
 def _reset_login_rate_limit(monkeypatch):
     """로그인 시도 제한 상태를 인메모리 대역으로 격리합니다.

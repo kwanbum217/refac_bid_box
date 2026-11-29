@@ -55,6 +55,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.benchmark_provenance import get_git_status  # noqa: E402
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 SCHEMA = "ORCA_OFFLOAD_LOOP_LAG_V1"
 
@@ -880,6 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--interval-ms", type=float, default=DEFAULT_INTERVAL_MS, help="탐침 간격 (기본 1ms)"
     )
     parser.add_argument("--output", type=Path, default=None, help="원시 결과 JSON 경로")
+    add_quiet_host_args(parser)
     return parser
 
 
@@ -890,6 +895,10 @@ def default_output_path() -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     specs = build_target_specs()
 
     if args.list:
@@ -936,6 +945,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             interval_ms=args.interval_ms,
         )
     )
+    result["host_quiet_check"] = quiet_host_check
 
     output_path = args.output or default_output_path()
     output_path.parent.mkdir(parents=True, exist_ok=True)

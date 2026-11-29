@@ -2091,3 +2091,39 @@ Wave J 워커 4대가 `worker_done` 을 보낸 뒤에도 터미널과 워크트�
 
 강제 장치: `scripts/orca_settled_session_audit.py`, `taskctl dispatch` 의
 완료 세션 잔류 검사, `orca_worker_watch.py` 의 `[차단:회수 대기]`.
+
+---
+
+## 26. 시간 측정은 pytest 하나만 기다려서는 부족하다 (2026-11-29)
+
+Meilisearch 재측정 워커가 pytest 종료만 확인하고 측정을 시작했는데 다른
+워크트리의 Level 1 게이트(mypy, npm build, vitest)가 같이 돌고 있었습니다.
+2회차(따뜻한 상태)까지 2,314ms 로 오염됐고, 무부하 재측정의 중앙값은 13ms
+였습니다.
+
+**교훈**: 호스트 부하를 재는 검사 없이 시간을 재면 그 수치는 근거가 아닙니다.
+측정 스크립트는 `scripts/measurement_quiet_guard.py` 의 `require_quiet_host`
+를 거치고, 워커 Intent 의 측정 명령에는 `--wait-quiet 2400` 을 붙입니다.
+`--allow-concurrent-load` 우회는 사유를 보고에 적을 때만 씁니다.
+
+강제 장치: `scripts/measurement_quiet_guard.py`,
+`tests/test_measurement_quiet_guard_20261129.py`(새 측정 스크립트 누락 검사),
+orca-section-coordination 스킬 2.8 절.
+
+---
+
+## 27. 측정 스크립트는 python scripts/x.py 실행에서 검사기를 못 찾는다 (2026-11-29)
+
+2026-11-29 코디네이터가 호스트에서 `uv run python scripts/measure_meili_ranking.py
+--wait-quiet 600` 을 돌렸는데 부하가 없는데도 "컨테이너 안에서는 호스트 부하를 볼
+수 없어 측정을 거부합니다" 로 종료 코드 3 이 났습니다. `python scripts/x.py` 의
+`sys.path[0]` 은 `scripts/` 라, 검사기 import 가 저장소 루트 삽입보다 먼저 있으면
+`scripts` 패키지를 찾지 못하고 컨테이너 분기로 빠집니다.
+
+**교훈**: 저장소 루트 `sys.path` 삽입은 `scripts.*` 를 쓰는 첫 import 앞에 둡니다.
+`__file__` 이 없는 컨테이너 표준입력 실행에서만 import 실패 분기로 갑니다.
+
+강제 장치: `tests/test_measurement_quiet_guard_20261129.py` 의
+`test_guarded_scripts_import_guard_under_script_execution`(검사기 적용 21개
+스크립트를 `sys.path[0]=scripts/` 조건으로 하위 프로세스에서 로드),
+orca-section-coordination 스킬 2.9 절.

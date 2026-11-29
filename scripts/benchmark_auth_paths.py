@@ -31,6 +31,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
+
 SESSION_COOKIE_NAME = "bidbox_session"
 
 
@@ -514,12 +519,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=False,
         help="실제 요청 없이 대상 경로, 회차, 동시성을 출력하고 정상 종료",
     )
+    add_quiet_host_args(parser)
     return parser
 
 
 def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     try:
         endpoints = filter_endpoints(args.endpoints)
@@ -639,6 +649,7 @@ def main() -> int:
         output_data = {
             "base_url": args.base_url,
             "mode": args.mode,
+            "host_quiet_check": quiet_host_check,
             "results": [r.to_dict() for r in results],
             "target_endpoints": [
                 {"name": ep.name, "method": ep.method, "path": ep.path} for ep in endpoints

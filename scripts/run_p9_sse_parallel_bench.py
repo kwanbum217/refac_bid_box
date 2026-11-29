@@ -21,6 +21,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.benchmark_arq_throughput import get_git_sha  # noqa: E402
 from scripts.benchmark_sse_gate import run_benchmark  # noqa: E402
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 
 def run_parallel_suite(
@@ -29,6 +33,7 @@ def run_parallel_suite(
     rounds_per_cycle: int = 60,
     num_cycles: int = 3,
     wait_between_cycles: float = 30.0,
+    host_quiet_check: dict[str, object] | None = None,
 ) -> int:
     output_dir = PROJECT_ROOT / "data" / "benchmarks"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -69,6 +74,8 @@ def run_parallel_suite(
             "summary": summary,
             "records": [asdict(r) for r in records],
         }
+        if host_quiet_check is not None:
+            payload["host_quiet_check"] = host_quiet_check
         out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  -> {out_json} 저장 완료")
 
@@ -86,13 +93,20 @@ def main() -> int:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="대상 서버 URL")
     parser.add_argument("--rounds", type=int, default=60, help="회차당 표본 수")
     parser.add_argument("--cycles", type=int, default=3, help="회차 수")
+    add_quiet_host_args(parser)
     args = parser.parse_args()
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     return run_parallel_suite(
         parallel_mode=args.parallel,
         base_url=args.base_url,
         rounds_per_cycle=args.rounds,
         num_cycles=args.cycles,
+        host_quiet_check=quiet_host_check,
     )
 
 

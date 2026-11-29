@@ -62,6 +62,14 @@ try:
 except (ModuleNotFoundError, ImportError):
     from _strict_json import dump_strict_json  # type: ignore[no-redef]
 
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
 logger = logging.getLogger("benchmark_arq_business_e2e")
 
 
@@ -730,6 +738,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="요약 리포트 출력을 생략합니다",
     )
+    add_quiet_host_args(parser)
     return parser
 
 
@@ -771,6 +780,10 @@ def save_result(result: dict[str, Any], output_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     try:
         config = build_business_e2e_config(
             task_names=list(args.tasks),
@@ -817,6 +830,7 @@ def main(argv: list[str] | None = None) -> int:
         started_at=started_at,
         finished_at=finished_at,
     )
+    result["host_quiet_check"] = quiet_host_check
 
     if not args.quiet:
         report_result(result)

@@ -168,6 +168,14 @@ except ModuleNotFoundError:  # pragma: no cover - scripts 디렉터리에서 직
     from db_readonly_query import UnsafeQueryError as UnsafeQueryError  # type: ignore[no-redef]
     from db_readonly_query import assert_read_only, run_query  # type: ignore[no-redef]
 
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
+
 QueryFn = Callable[[str, int], tuple[list[str], list[tuple[Any, ...]]]]
 
 DEFAULT_BASE_URL = "http://localhost:8000"
@@ -2236,6 +2244,7 @@ def run_measurement(
     only_categories: list[str] | None,
     limit: int,
     out_path: Path,
+    host_quiet_check: dict[str, Any] | None = None,
 ) -> int:
     items, errors = load_fixtures(fixtures)
     if errors:
@@ -2298,6 +2307,8 @@ def run_measurement(
         "failures": failures,
         "items": records,
     }
+    if host_quiet_check is not None:
+        payload["host_quiet_check"] = host_quiet_check
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2365,7 +2376,13 @@ def main(argv: list[str] | None = None) -> int:
         help="HTTP 와 DB 를 호출하지 않고 fixture 스키마와 placeholder 만 검사",
     )
     parser.add_argument("--out", type=Path, default=None, help="결과 JSON 경로")
+    add_quiet_host_args(parser)
     args = parser.parse_args(argv)
+
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     fixtures = args.fixture or [DEFAULT_PUBLIC_FIXTURE]
     if args.dry_run:
@@ -2381,7 +2398,14 @@ def main(argv: list[str] | None = None) -> int:
         timeout_sec=args.timeout_sec,
         min_interval_sec=args.min_interval_sec,
     )
-    return run_measurement(fixtures, config, args.only_category, args.limit, out_path)
+    return run_measurement(
+        fixtures,
+        config,
+        args.only_category,
+        args.limit,
+        out_path,
+        host_quiet_check=quiet_host_check,
+    )
 
 
 if __name__ == "__main__":

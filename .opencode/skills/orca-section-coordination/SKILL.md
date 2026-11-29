@@ -284,6 +284,40 @@ review_checklist:
 2026-11-15 에 이 구분 없이 적힌 "준용 근거 확인" 을 믿고 조달청 준용 9건을
 구현했다가 되돌렸습니다. 판정 기록에는 문서 경로와 줄 번호를 남깁니다.
 
+### 2.8 시간 측정은 무부하 확인 뒤에 한다
+
+시간·지연·처리량·메모리(RSS)를 재는 스크립트는 측정을 시작하기 전에
+`scripts/measurement_quiet_guard.py` 의 `require_quiet_host` 를 거칩니다. pytest,
+mypy, 프런트 시험·빌드, Level 1/premerge 게이트, 판정 비교, 다른 측정이 같이
+돌고 있으면 검사기가 측정을 거부합니다(종료 코드 3). 결과를 JSON 으로 쓰는
+스크립트는 판정 내역을 `host_quiet_check` 키로 남깁니다.
+
+워커 Intent 에 적는 측정 명령에는 `--wait-quiet 2400` 을 붙입니다. 다른 검증이
+끝나기를 최대 40분 기다린 뒤 조용해졌을 때만 측정합니다.
+
+2026-11-29 Meilisearch 재측정에서 pytest 종료만 기다리고 측정했는데 다른
+워크트리의 Level 1 게이트(mypy, npm build, vitest)가 같이 돌아 2회차(따뜻한
+상태)까지 2,314ms 로 오염됐습니다. 무부하 재측정의 중앙값은 13ms 였습니다.
+pytest 하나만 기다리는 것으로는 부족합니다.
+
+`--allow-concurrent-load` 는 사유를 완료 보고에 적을 때만 씁니다. 우회한 결과는
+정본 근거가 아닙니다. 새 `benchmark_*`/`measure_*` 스크립트가 검사기를 빠뜨리면
+`tests/test_measurement_quiet_guard_20261129.py` 가 실패합니다.
+
+### 2.9 검사기 import 는 저장소 루트 삽입 뒤에 한다
+
+`python scripts/<x>.py` 로 실행하면 `sys.path[0]` 은 `scripts/` 이므로 저장소 루트가
+경로에 없습니다. 측정 스크립트가 `from scripts.measurement_quiet_guard import ...`
+를 루트 삽입보다 먼저 두면 검사기를 불러오지 못해 호스트 실행을 컨테이너 실행으로
+오판하고 측정을 거부합니다(2026-11-29 `measure_meili_ranking.py`, 종료 코드 3).
+
+저장소 루트 삽입은 `scripts.*` 를 쓰는 첫 import 앞에 둡니다. 컨테이너 표준입력
+실행처럼 `__file__` 이 없는 경우에만 import 실패 분기로 갑니다. 강제 장치는
+`tests/test_measurement_quiet_guard_20261129.py` 의
+`test_guarded_scripts_import_guard_under_script_execution` 이며, 검사기를 적용한
+모든 스크립트를 `sys.path[0]=scripts/` 조건으로 하위 프로세스에서 로드해 검사기
+import 성공을 확인합니다.
+
 ## 3. 감독 절차
 
 1. 각 Task는 **`orca orchestration worker-start --worktree current` 로 Dispatch합니다.** 이것이 감독 경로이며 현재 워크트리에 새 에이전트 터미널을 만들고 readiness·dispatch 를 한 번에 묶고 `launch.effective` 를 receipt 로 돌려줍니다. **기동 실패가 즉시 드러나는 유일한 경로입니다.** 사용자가 왼쪽 하위 세션에서 워커를 보게 하려면 이 기본값을 유지합니다. `--worktree new-child` 는 사용자가 요청하거나 체크아웃 충돌을 말한 뒤에만 씁니다. 사용자 요청에 모델·추론 수준이 있으면 `--model`·`--effort` 로 반영하되, `--effort` 는 `--model` 과 함께여야 하고 둘 다 `--terminal` 과는 못 씁니다.

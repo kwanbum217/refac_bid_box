@@ -45,12 +45,26 @@ import pdfplumber
 import pypdfium2 as pdfium
 from PIL import Image
 
+# python scripts/x.py 로 실행하면 sys.path[0] 이 scripts/ 이므로 저장소 루트를 먼저 넣습니다.
+if "__file__" in globals():
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    if str(_PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(_PROJECT_ROOT))
+
 from src.app.core.config import settings
 from src.app.services.document_extraction import (
     PdfValidationError,
     extract_credit_certificate,
     ocr,
 )
+
+try:
+    from scripts.measurement_quiet_guard import add_quiet_host_args, require_quiet_host
+except (ModuleNotFoundError, ImportError):  # 직접 실행 경로
+    from measurement_quiet_guard import (  # type: ignore[no-redef]
+        add_quiet_host_args,
+        require_quiet_host,
+    )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SAMPLES_DIR = PROJECT_ROOT / ".cache" / "credit_cert_samples"
@@ -553,6 +567,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="실측을 다시 돌리지 않고 result.csv + answers.csv 만으로 적중을 재계산합니다",
     )
+    add_quiet_host_args(parser)
     args = parser.parse_args(argv)
 
     result_path = args.result or (args.samples_dir / RESULT_NAME)
@@ -564,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
             read_result_csv(result_path), read_answers_csv(result_path.parent / ANSWERS_NAME)
         )
         return 0
+    require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
     return run(args.samples_dir, result_path)
 
 

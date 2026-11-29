@@ -35,6 +35,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts._strict_json import dump_strict_json  # noqa: E402
+from scripts.measurement_quiet_guard import (  # noqa: E402
+    add_quiet_host_args,
+    require_quiet_host,
+)
 
 
 @dataclass(frozen=True)
@@ -692,11 +696,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="측정 결과 또는 실행 계획을 JSON 파일로 저장할 경로",
     )
+    add_quiet_host_args(parser)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    quiet_host_check = require_quiet_host(
+        wait_seconds=args.wait_quiet,
+        allow_concurrent=args.allow_concurrent_load,
+    )
 
     if args.sample_count is None:
         sample_count = 30 if args.mode == "warm" else 100
@@ -721,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.json_path:
             json_file = Path(args.json_path)
             json_file.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"dry_run": True, "plan": plan}
+            payload = {"dry_run": True, "plan": plan, "host_quiet_check": quiet_host_check}
             json_file.write_text(dump_strict_json(payload), encoding="utf-8")
             print(f"드라이런 실행 계획을 JSON으로 저장했습니다: {args.json_path}")
         return 0
@@ -795,6 +804,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json_path:
         json_file = Path(args.json_path)
         json_file.parent.mkdir(parents=True, exist_ok=True)
+        results_payload["host_quiet_check"] = quiet_host_check
         json_file.write_text(dump_strict_json(results_payload), encoding="utf-8")
         print(f"\n측정 결과를 JSON으로 저장했습니다: {args.json_path}")
 
