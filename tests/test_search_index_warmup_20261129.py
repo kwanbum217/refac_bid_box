@@ -11,10 +11,13 @@ tests/test_search_index_warmup_20261129.py
 
 고정하는 계약은 네 가지입니다.
 
-1. 검색이 활성화된 환경에서는 목록 기본 경로를 **정확히 한 번** 부릅니다.
+1. 검색이 활성화된 환경에서는 목록 기본 경로(낙찰·공고)를 각각 한 번씩 부릅니다.
 2. 검색이 실패해도 기동을 막지 않고 상태만 failed 로 남깁니다.
 3. Meilisearch 가 꺼져 있거나 예열 설정이 꺼져 있으면 부르지 않고 skipped 입니다.
 4. 예열 결과가 사용자 검색 캐시(`search_ids:v1:`)에 남지 않습니다.
+
+빈 검색어 예열은 효과가 없었으므로, 예열 질의는 모듈 상수
+`SEARCH_WARMUP_QUERY` 의 키워드여야 합니다.
 """
 
 from unittest.mock import Mock
@@ -51,7 +54,7 @@ def _fake_client(calls: list[dict]):
 
 
 @pytest.mark.asyncio
-async def test_search_warmup_calls_index_search_once(monkeypatch):
+async def test_search_warmup_calls_index_search_per_dataset(monkeypatch):
     warm = _warmup_job()
     assert callable(warm), "기동 예열에 Meilisearch 검색 예열이 연결되어야 합니다."
 
@@ -62,16 +65,49 @@ async def test_search_warmup_calls_index_search_once(monkeypatch):
 
     await warm()
 
-    assert len(calls) == 1, "예열은 검색을 한 번만 불러야 합니다."
-    kwargs = calls[0]
-    assert kwargs["dataset"] == "result"
-    assert kwargs["sort"] == ["rl_openg_dt:desc", "source_id:desc"]
-    assert kwargs["limit"] <= 5, "예열은 결과를 버리므로 limit 을 작게 불러야 합니다."
+    assert [call["dataset"] for call in calls] == ["result", "announcement"], (
+        "예열은 낙찰·공고 목록을 각각 한 번씩 불러야 합니다."
+    )
+    assert calls[0]["sort"] == ["rl_openg_dt:desc", "source_id:desc"]
+    assert calls[1]["sort"] == ["bid_clse_dt:asc", "source_id:desc"]
+    for call in calls:
+        assert call["limit"] <= 5, "예열은 결과를 버리므로 limit 을 작게 불러야 합니다."
 
     detail = health.warmup_state.get_summary()["details"].get("search")
     assert detail is not None, "health 의 예열 상세에 search 상태가 있어야 합니다."
     assert detail["ok"] is True
     assert detail["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_warmup_uses_keyword_query(monkeypatch):
+    """예열은 빈 검색어가 아니라 실제 키워드로 검색해야 첫 키워드 비용을 흡수합니다.
+
+    2026-11-29 실측에서 빈 검색어 예열(234ms) 뒤에도 첫 키워드 검색이 1,368ms
+    였습니다. 기준 코드는 query="" 라 이 시험이 단언 실패합니다.
+    """
+    from src.app import main as app_main
+
+    warm = _warmup_job()
+    assert callable(warm), "기동 예열에 Meilisearch 검색 예열이 연결되어야 합니다."
+
+    warmup_query = getattr(app_main, "SEARCH_WARMUP_QUERY", None)
+    assert isinstance(warmup_query, str), (
+        "예열 키워드는 모듈 상수 SEARCH_WARMUP_QUERY 로 두어야 합니다."
+    )
+    assert warmup_query.strip(), "예열 키워드는 비어 있으면 안 됩니다."
+
+    monkeypatch.setattr(settings, "MEILI_ENABLED", True, raising=False)
+    monkeypatch.setattr(settings, "SEARCH_WARMUP_ON_STARTUP", True, raising=False)
+    calls: list[dict] = []
+    monkeypatch.setattr("src.app.services.search_index.MeiliSearchClient", _fake_client(calls))
+
+    await warm()
+
+    assert len(calls) == 2
+    for call in calls:
+        assert call["query"] != "", "예열은 빈 검색어가 아니라 키워드로 검색해야 합니다."
+        assert call["query"] == warmup_query
 
 
 @pytest.mark.asyncio
@@ -153,6 +189,8 @@ async def test_search_warmup_does_not_touch_search_cache(monkeypatch):
 
     await warm()
 
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert touched == [], "예열 검색은 사용자 검색 캐시 키를 읽거나 쓰면 안 됩니다."
-    assert calls[0]["limit"] != 20, "예열 질의는 목록 기본 page 크기와 다른 키여야 합니다."
+    assert all(call["limit"] != 20 for call in calls), (
+        "예열 질의는 목록 기본 page 크기와 다른 키여야 합니다."
+    )

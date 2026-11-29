@@ -162,24 +162,34 @@ async def _warm_vector_search() -> None:
         warmup_state.mark_vector_done(success=False, error=_safe_failure_detail(exc))
 
 
+SEARCH_WARMUP_QUERY = "용역"
+
+
 async def _warm_search_index() -> None:
-    """Meilisearch 검색을 한 번 미리 실행해 색인 첫 적재 비용을 흡수합니다.
+    """Meilisearch 검색을 키워드로 미리 실행해 색인 첫 검색 비용을 흡수합니다.
 
     2026-11-29 Docker Desktop 재시작 직후 무부하 실측입니다. `bid_records` 의 맨 첫
     검색 1건이 1,454ms, 이후 처음 보는 검색어도 최대 357ms, 따뜻한 상태 중앙값은
     6.5ms 였습니다. 비용은 Meilisearch 가 인덱스·정렬 구조를 처음 메모리에 올리는
     데 있으며, 두 번째 요청부터는 사라집니다.
 
+    같은 날 빈 검색어(query="")로 예열한 뒤 첫 키워드 검색 "정보화" 를 재보니
+    1,368ms 로 예열 전(1,454ms)과 같았습니다. 빈 검색어 예열은 234ms 에 성공했지만
+    키워드 질의의 토큰 처리 경로는 데우지 못했습니다. 그 뒤 다른 키워드 "청소" 는
+    190ms 였으므로 비용은 특정 단어가 아니라 첫 키워드 검색 자체에 있습니다.
+
+    그래서 예열도 빈 검색어가 아니라 실제 키워드(`SEARCH_WARMUP_QUERY`)로 부릅니다.
     낙찰 결과 목록(`list_results`)이 캐시 미스일 때 부르는 경로와 같은
     `MeiliSearchClient.search` 를, 같은 dataset·정렬 기본값으로 직접 부릅니다.
     목록의 정렬 기본값이 `rl_openg_dt:desc` 이므로 정렬 가능 속성 적재까지 함께
-    예열됩니다. 결과는 버립니다.
+    예열됩니다. 공고 목록(`list_announcements`)도 같은 `bid_records` 색인을 쓰므로
+    `dataset="announcement"` 로 한 번 더 부릅니다. 결과는 버립니다.
 
     검색 캐시(`search_ids:v1:`)는 `bid_queries._search_index_page` 계층에만 있으므로
     이 직접 호출은 캐시를 읽지도 쓰지도 않습니다. 검색어·limit 도 실제 목록 질의와
     달라, 설령 같은 계층을 지나더라도 사용자 질의 키와 겹치지 않습니다.
 
-    다른 예열과 같은 이유로 배경 태스크이며, 실패해도 기동을 막지 않습니다.
+    다른 예열과 같은 이유로 배경 태스크이며, 호출이 실패해도 기동을 막지 않습니다.
     """
     if not settings.MEILI_ENABLED or not settings.SEARCH_WARMUP_ON_STARTUP:
         warmup_state.mark_search_done(skipped=True)
@@ -187,30 +197,45 @@ async def _warm_search_index() -> None:
 
     from src.app.services.search_index import MeiliSearchClient
 
-    t_start = time.perf_counter()
-    try:
-        await asyncio.to_thread(
-            MeiliSearchClient().search,
-            query="",
-            dataset="result",
-            category=None,
-            region=None,
-            sort=["rl_openg_dt:desc", "source_id:desc"],
-            offset=0,
-            limit=1,
-        )
-        elapsed_ms = max(0.0, (time.perf_counter() - t_start) * 1000.0)
-        logger.info("event=search_warmup, status=success, elapsed_ms=%.2f", elapsed_ms)
+    # (dataset, 목록 기본 정렬) 쌍입니다. 두 목록 모두 같은 색인을 읽습니다.
+    warmups = (
+        ("result", ["rl_openg_dt:desc", "source_id:desc"]),
+        ("announcement", ["bid_clse_dt:asc", "source_id:desc"]),
+    )
+    errors: list[str] = []
+    for dataset, sort in warmups:
+        t_start = time.perf_counter()
+        try:
+            await asyncio.to_thread(
+                MeiliSearchClient().search,
+                query=SEARCH_WARMUP_QUERY,
+                dataset=dataset,
+                category=None,
+                region=None,
+                sort=sort,
+                offset=0,
+                limit=1,
+            )
+            elapsed_ms = max(0.0, (time.perf_counter() - t_start) * 1000.0)
+            logger.info(
+                "event=search_warmup, status=success, dataset=%s, elapsed_ms=%.2f",
+                dataset,
+                elapsed_ms,
+            )
+        # 예열은 부가 기능입니다. 한 목록이 실패해도 다른 목록 예열은 계속합니다.
+        except Exception as exc:
+            elapsed_ms = max(0.0, (time.perf_counter() - t_start) * 1000.0)
+            errors.append(f"{dataset}: {_safe_failure_detail(exc)}")
+            logger.warning(
+                "event=search_warmup, status=failed, dataset=%s, elapsed_ms=%.2f, error=%s",
+                dataset,
+                elapsed_ms,
+                exc,
+            )
+    if errors:
+        warmup_state.mark_search_done(success=False, error="; ".join(errors))
+    else:
         warmup_state.mark_search_done(success=True)
-    # 예열은 부가 기능입니다. 실패해도 첫 검색이 지연 적재로 처리합니다.
-    except Exception as exc:
-        elapsed_ms = max(0.0, (time.perf_counter() - t_start) * 1000.0)
-        logger.warning(
-            "event=search_warmup, status=failed, elapsed_ms=%.2f, error=%s",
-            elapsed_ms,
-            exc,
-        )
-        warmup_state.mark_search_done(success=False, error=_safe_failure_detail(exc))
 
 
 # 구간 계측 로그를 내보내는 로거 이름이다. 새 계측 지점을 추가하면 여기에 넣어야
