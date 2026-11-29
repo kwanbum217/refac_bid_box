@@ -181,8 +181,9 @@ async def _warm_search_index() -> None:
     그래서 예열도 빈 검색어가 아니라 실제 키워드(`SEARCH_WARMUP_QUERY`)로 부릅니다.
     낙찰 결과 목록(`list_results`)이 캐시 미스일 때 부르는 경로와 같은
     `MeiliSearchClient.search` 를, 같은 dataset·정렬 기본값으로 직접 부릅니다.
-    목록의 정렬 기본값이 `rl_openg_dt:desc` 이므로 정렬 가능 속성 적재까지 함께
-    예열됩니다. 공고 목록(`list_announcements`)도 같은 `bid_records` 색인을 쓰므로
+    정렬 값은 손으로 적지 않고 `bid_queries` 의 기본 정렬 키 상수와 정렬 함수로
+    계산합니다. 그래야 목록 기본 정렬이 바뀌어도 예열이 어긋나지 않습니다.
+    공고 목록(`list_announcements`)도 같은 `bid_records` 색인을 쓰므로
     `dataset="announcement"` 로 한 번 더 부릅니다. 결과는 버립니다.
 
     검색 캐시(`search_ids:v1:`)는 `bid_queries._search_index_page` 계층에만 있으므로
@@ -195,12 +196,20 @@ async def _warm_search_index() -> None:
         warmup_state.mark_search_done(skipped=True)
         return
 
+    # bid_queries 가 main 을 간접 import 하므로 순환 import 를 피해 함수 안에서 부릅니다.
+    from src.app.services.bid_queries import (
+        DEFAULT_BID_LIST_SORT,
+        DEFAULT_RESULT_LIST_SORT,
+        _announcement_search_sort,
+        _result_search_sort,
+    )
     from src.app.services.search_index import MeiliSearchClient
 
     # (dataset, 목록 기본 정렬) 쌍입니다. 두 목록 모두 같은 색인을 읽습니다.
+    # 정렬은 목록이 실제로 쓰는 기본 키·함수에서 그대로 계산합니다.
     warmups = (
-        ("result", ["rl_openg_dt:desc", "source_id:desc"]),
-        ("announcement", ["bid_clse_dt:asc", "source_id:desc"]),
+        ("result", _result_search_sort(DEFAULT_RESULT_LIST_SORT)),
+        ("announcement", _announcement_search_sort(DEFAULT_BID_LIST_SORT)),
     )
     errors: list[str] = []
     for dataset, sort in warmups:
