@@ -2743,6 +2743,7 @@ def build_capsule_notice(
     role: str | None = None,
     return_contract: str | None = None,
     capsule_text: str | None = None,
+    assignee_handle: str | None = None,
 ) -> str:
     """Capsule 정본 경로 고지문을 만듭니다.
 
@@ -2822,9 +2823,16 @@ def build_capsule_notice(
             validate_contained_path(report_path, field_name="report_path")
             parts.append(f"보고 JSON 은 {report_path} 에 {eff_contract} 계약으로 씁니다.")
             if eff_contract == "ORCA_WORKER_DONE_V2":
+                guard_args = f"--capsule {relative_capsule} --report {report_path} --send"
+                # 워커 셸의 ORCA_TERMINAL_HANDLE 은 다른 워커 값을 물려받을 수
+                # 있고, dispatchId 는 환경변수에 없습니다. 고지문 명령에 실제
+                # 값을 넣어 워커가 값을 추측하거나 빠뜨리지 않게 합니다.
+                explicit_handle = (assignee_handle or "").strip()
+                if explicit_handle and dispatch_id:
+                    guard_args += f" --from {explicit_handle} --dispatch-id {dispatch_id}"
                 parts.append(
                     f"완료 보고 전송 시에는 직접 orca orchestration send 를 실행하지 말고 "
-                    f"`python3 scripts/orca_worker_done_guard.py --capsule {relative_capsule} --report {report_path} --send` "
+                    f"`python3 scripts/orca_worker_done_guard.py {guard_args}` "
                     "단일 검증 진입점 명령을 실행하십시오."
                 )
         if dispatch_id:
@@ -3683,6 +3691,7 @@ def _deliver_capsule_notice(
             delivery_probe=delivery_probe,
             worktree_path=getattr(args, "worktree", None),
             role=role,
+            assignee_handle=args.terminal,
         )
     except ValueError as err:
         sys.stderr.write(f"경고: Capsule 고지문 작성 실패: {err}\n")
@@ -3977,6 +3986,34 @@ def _dispatch_worktree_from_stdout(stdout: str | None) -> Path | None:
     return None
 
 
+def _dispatch_handle_from_stdout(stdout: str | None) -> str | None:
+    """worker-start 응답 JSON 에서 워커 터미널 핸들을 찾습니다. 없으면 None 입니다."""
+    if not stdout or not stdout.strip():
+        return None
+    try:
+        payload = json.loads(stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    candidates: list[Any] = []
+    result = payload.get("result")
+    if isinstance(result, dict):
+        candidates.append(result.get("handle"))
+        candidates.append(result.get("terminal_handle"))
+        candidates.append(result.get("agent_terminal_handle"))
+        for key in ("terminal", "worker"):
+            nested = result.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested.get("handle"))
+                candidates.append(nested.get("terminal_handle"))
+                candidates.append(nested.get("agent_terminal_handle"))
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 def record_dispatch_capability(
     worktree_path: str | Path | None,
     task_id: str,
@@ -4010,6 +4047,47 @@ def record_dispatch_capability(
         return dest
     except Exception as exc:
         sys.stderr.write(f"경고: dispatch capability 기록 실패: {exc}\n")
+        return None
+
+
+def dispatch_identity_file(worktree_path: str | Path, task_id: str) -> Path:
+    """워크트리 안 task 별 Dispatch 신원 기록 파일 경로를 반환합니다 (.orca 아래)."""
+    safe_task = re.sub(r"[^A-Za-z0-9_-]", "_", (task_id or "unknown").strip() or "unknown")
+    return Path(worktree_path) / ".orca" / DISPATCH_CAPABILITY_DIRNAME / f"{safe_task}.identity"
+
+
+def record_dispatch_identity(
+    worktree_path: str | Path | None,
+    task_id: str,
+    handle: str | None,
+    dispatch_id: str | None,
+) -> Path | None:
+    """Dispatch 때 확정한 워커 핸들과 Dispatch ID 를 워크트리에 기록합니다.
+
+    워커 셸의 ORCA_TERMINAL_HANDLE 은 부모나 다른 워커 값을 물려받을 수 있어
+    완료 보고가 다른 핸들로 나가거나 dispatchId 가 빠져 거부됩니다. 그래서
+    Dispatch 시점에 권위 있는 값을 파일로 남기고 guard 가 그 파일을 먼저 읽게
+    합니다. 기록 실패는 Dispatch 자체를 막지 않고 경고만 남깁니다.
+    """
+    if worktree_path is None:
+        return None
+    clean_handle = (handle or "").strip()
+    clean_dispatch = (dispatch_id or "").strip()
+    if not clean_handle or not clean_dispatch:
+        return None
+    try:
+        dest = dispatch_identity_file(worktree_path, task_id)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"handle": clean_handle, "dispatch_id": clean_dispatch}
+        dest.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        with suppress(OSError):
+            os.chmod(dest, 0o600)
+        sys.stderr.write(
+            f"안내: dispatch 신원 기록 완료: {dest} (task={task_id}, handle={clean_handle})\n"
+        )
+        return dest
+    except Exception as exc:
+        sys.stderr.write(f"경고: dispatch 신원 기록 실패: {exc}\n")
         return None
 
 
@@ -4062,6 +4140,9 @@ def dispatch_with_fallback(
             preamble = _extract_preamble(stdout_p)
             if preamble:
                 record_dispatch_capability(record_worktree, task_id, preamble, stdout_p)
+                record_dispatch_identity(
+                    record_worktree, task_id, terminal, resolve_dispatch_id(task_id)
+                )
                 send_code, send_out, send_err = terminal_send(terminal, preamble, timeout=timeout)
                 if send_code != 0:
                     fallback_info["error"] = f"terminal_send_failed: {send_err or send_out}"
@@ -5635,6 +5716,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         # preamble 파일은 런처가 소비 후 삭제하므로, 별도 capability 파일에
         # dispatch 시점에 토큰을 기록합니다. guard 가 worker_done 전송 시 해소합니다.
         record_dispatch_capability(worktree_path, task_id, preamble_with_marker, stdout)
+        record_dispatch_identity(worktree_path, task_id, args.terminal, dispatch_id)
 
         pickup_ok, launcher_pickup_detail = verify_launcher_pickup(
             args.terminal, timeout_sec=30.0, preamble_file=preamble_file
@@ -5850,11 +5932,17 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             # --inject 경로 등 preamble 원문을 손에 쥐지 못한 경우에도 dispatch
             # 응답 안에 토큰이 있으면 기록합니다. 없으면 무시하고 넘어갑니다.
             record_dispatch_capability(eff_wt, task_id, stdout, stderr)
+            record_dispatch_identity(eff_wt, task_id, args.terminal, eff_disp_id)
         else:
             # worker-start 경로는 새 워크트리가 생기므로 응답에서 워크트리 경로를
             # 찾아 기록하고, 못 찾으면 주 저장소에 남깁니다.
-            record_dispatch_capability(
-                _dispatch_worktree_from_stdout(stdout) or repo_root, task_id, stdout, stderr
+            start_worktree = _dispatch_worktree_from_stdout(stdout) or repo_root
+            record_dispatch_capability(start_worktree, task_id, stdout, stderr)
+            record_dispatch_identity(
+                start_worktree,
+                task_id,
+                _dispatch_handle_from_stdout(stdout),
+                resolve_dispatch_id(task_id),
             )
 
         try:

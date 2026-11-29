@@ -1959,8 +1959,9 @@ def test_cmd_dispatch_worker_start_worktree_path_omits_name(
         ]
     )
     assert code == 0
-    assert len(executed_cmds) == 1
-    cmd = executed_cmds[0]
+    worker_start_cmds = [cmd for cmd in executed_cmds if "worker-start" in cmd]
+    assert len(worker_start_cmds) == 1
+    cmd = worker_start_cmds[0]
     assert "--worktree" in cmd
     wt_idx = cmd.index("--worktree")
     assert cmd[wt_idx + 1] == "path:/Users/test/existing-worktree"
@@ -2001,8 +2002,9 @@ def test_cmd_dispatch_worker_start_worktree_new_child_includes_name(
         ]
     )
     assert code == 0
-    assert len(executed_cmds) == 1
-    cmd = executed_cmds[0]
+    worker_start_cmds = [cmd for cmd in executed_cmds if "worker-start" in cmd]
+    assert len(worker_start_cmds) == 1
+    cmd = worker_start_cmds[0]
     assert "--worktree" in cmd
     wt_idx = cmd.index("--worktree")
     assert cmd[wt_idx + 1] == "new-child"

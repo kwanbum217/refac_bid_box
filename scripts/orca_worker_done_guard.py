@@ -67,6 +67,7 @@ FROM_HANDLE_ENV_VAR = "ORCA_TERMINAL_HANDLE"
 
 DISPATCH_CAPABILITY_PATTERN = re.compile(r"dcap_[A-Za-z0-9]+")
 DISPATCH_CAPABILITY_DIRNAME = "dispatch_capabilities"
+DISPATCH_IDENTITY_SUFFIX = ".identity"
 
 
 def mask_dispatch_capability(token: str) -> str:
@@ -81,6 +82,45 @@ def dispatch_capability_file(repo: str | Path, task_id: str) -> Path:
     """워크트리 안 task 별 capability 기록 파일 경로를 반환합니다 (.orca 아래)."""
     safe_task = re.sub(r"[^A-Za-z0-9_-]", "_", (task_id or "unknown").strip() or "unknown")
     return Path(repo) / ".orca" / DISPATCH_CAPABILITY_DIRNAME / f"{safe_task}.capability"
+
+
+def dispatch_identity_file(repo: str | Path, task_id: str) -> Path:
+    """워크트리 안 task 별 Dispatch 신원 기록 파일 경로를 반환합니다 (.orca 아래)."""
+    safe_task = re.sub(r"[^A-Za-z0-9_-]", "_", (task_id or "unknown").strip() or "unknown")
+    return (
+        Path(repo)
+        / ".orca"
+        / DISPATCH_CAPABILITY_DIRNAME
+        / f"{safe_task}{DISPATCH_IDENTITY_SUFFIX}"
+    )
+
+
+def read_dispatch_identity(
+    task_id: str | None,
+    repo: str | Path | None = None,
+) -> tuple[str, str, Path | None]:
+    """Dispatch 시점에 기록한 신원 파일을 읽습니다.
+
+    워커 셸의 ORCA_TERMINAL_HANDLE 은 다른 워커 값을 물려받을 수 있습니다.
+    2026-11-29 에 실제로 다른 핸들이 섞여 consumer_fenced 거부가 났습니다.
+    그래서 Dispatch 때 기록한 파일을 환경변수보다 먼저 봅니다. 파일이 없거나
+    깨졌으면 빈 값을 돌려주고 호출부가 기존 동작으로 내려갑니다.
+    """
+    tid = (task_id or "").strip()
+    if not tid:
+        return "", "", None
+    identity_file = dispatch_identity_file(repo if repo is not None else Path.cwd(), tid)
+    try:
+        payload = json.loads(identity_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return "", "", identity_file
+    if not isinstance(payload, dict):
+        return "", "", identity_file
+    handle = payload.get("handle")
+    dispatch = payload.get("dispatch_id")
+    stored_handle = handle.strip() if isinstance(handle, str) else ""
+    stored_dispatch = dispatch.strip() if isinstance(dispatch, str) else ""
+    return stored_handle, stored_dispatch, identity_file
 
 
 def resolve_dispatch_capability(
@@ -132,20 +172,38 @@ def resolve_sender_identity(
     from_handle: str | None = None,
     dispatch_id: str | None = None,
     env: Mapping[str, str] | None = None,
+    *,
+    task_id: str | None = None,
+    repo: str | Path | None = None,
 ) -> tuple[str, str, list[str]]:
     """전송 신원(--from, --dispatch-id)을 해소합니다.
 
-    명시 인자가 환경변수보다 우선합니다. --from 미지정 시에만
-    ORCA_TERMINAL_HANDLE 환경변수를 사용합니다. dispatch-id 는
-    워커 터미널 환경에서 대응 근거가 확인되지 않았으므로 인자 필수이며,
-    없으면 ValueError 로 종료합니다. 신원 없이 전송하는 경로는 없습니다.
+    우선순위는 명시 인자 > Dispatch 신원 기록 파일 > ORCA_TERMINAL_HANDLE
+    환경변수(--from 에만 적용) > 오류입니다. 워커 셸의 환경변수는 다른 워커
+    핸들을 물려받을 수 있어, Dispatch 때 기록한 신원 파일이 있으면 그 값을
+    쓰고 provenance 에 환경변수와 달랐다는 사실을 남깁니다. dispatch-id 는
+    환경변수 근거가 없으므로 명시 인자나 신원 기록이 없으면 ValueError 입니다.
+    신원 없이 전송하는 경로는 없습니다.
     """
     source = env if env is not None else os.environ
     provenance: list[str] = []
 
+    stored_from, stored_dispatch, identity_file = read_dispatch_identity(
+        task_id, repo if repo is not None else Path.cwd()
+    )
+
     explicit_from = (from_handle or "").strip()
     if explicit_from:
         resolved_from = explicit_from
+    elif stored_from:
+        resolved_from = stored_from
+        provenance.append(f"--from 값을 Dispatch 신원 기록에서 해소했습니다 ({identity_file})")
+        env_from = str(source.get(FROM_HANDLE_ENV_VAR, "") or "").strip()
+        if env_from and env_from != stored_from:
+            provenance.append(
+                f"{FROM_HANDLE_ENV_VAR} 환경변수 값({env_from})이 Dispatch 신원 기록 값({stored_from})과 "
+                "달라 신원 기록을 씁니다."
+            )
     else:
         env_from = str(source.get(FROM_HANDLE_ENV_VAR, "") or "").strip()
         if not env_from:
@@ -161,6 +219,11 @@ def resolve_sender_identity(
     explicit_dispatch = (dispatch_id or "").strip()
     if explicit_dispatch:
         resolved_dispatch = explicit_dispatch
+    elif stored_dispatch:
+        resolved_dispatch = stored_dispatch
+        provenance.append(
+            f"--dispatch-id 값을 Dispatch 신원 기록에서 해소했습니다 ({identity_file})"
+        )
     else:
         raise ValueError(
             "--dispatch-id 인자가 필요합니다. 워커 터미널 환경에서 "
@@ -400,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
             resolved_from, resolved_dispatch, identity_provenance = resolve_sender_identity(
                 from_handle=args.from_handle,
                 dispatch_id=args.dispatch_id,
+                task_id=task_id,
+                repo=repo_path,
             )
         except ValueError as exc:
             sys.stderr.write(f"오류 [orca_worker_done_guard]: 전송 신원 해소 실패: {exc}\n")
