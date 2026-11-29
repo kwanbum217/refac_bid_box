@@ -122,6 +122,7 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `OLLAMA_KEEP_ALIVE` | 아니오 | `-1` | 모델을 메모리에 붙잡아 두는 시간. `-1` 무기한, `30m` 30분 |
 | `LLM_WARMUP_ON_STARTUP` | 아니오 | `true` | 기동 시 모델을 미리 올립니다 |
 | `VECTOR_WARMUP_ON_STARTUP` | 아니오 | `true` | 기동 시 ChromaDB 컬렉션과 임베딩 연결을 미리 예열합니다 |
+| `SEARCH_WARMUP_ON_STARTUP` | 아니오 | `true` | 기동 시 Meilisearch 검색을 한 번 미리 실행해 색인 첫 적재 비용을 흡수합니다 |
 | `LLM_THINKING` | 아니오 | `false` | 사고(thinking) 단계 사용 여부 |
 | `LLM_TIMEOUT_SECONDS` | 아니오 | `120.0` | LLM 요청 타임아웃(초) |
 | `LLM_TEMPERATURE` | 아니오 | `0.2` | 생성 온도 |

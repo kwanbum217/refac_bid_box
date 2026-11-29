@@ -225,6 +225,9 @@ class Settings(BaseSettings):
     # 기동 시 모델을 미리 올려 첫 질의가 로드 비용을 내지 않게 합니다.
     LLM_WARMUP_ON_STARTUP: bool = True
     VECTOR_WARMUP_ON_STARTUP: bool = True
+    # 기동 시 Meilisearch 검색을 한 번 미리 실행해 인덱스 첫 적재 비용을 흡수합니다.
+    # 2026-11-29 실측: Docker Desktop 재시작 뒤 첫 검색 1,454ms, 이후 최대 357ms.
+    SEARCH_WARMUP_ON_STARTUP: bool = True
     # 챗봇 API(POST /chat, POST /chat/stream)의 프로세스 단위 동시 실행 상한입니다.
     # 상한을 넘으면 LLM 을 호출하지 않고 즉시 503 과 Retry-After 로 거절합니다.
     # 프로세스마다 따로 세므로 WEB_CONCURRENCY 가 1 보다 크면 전체 상한은
