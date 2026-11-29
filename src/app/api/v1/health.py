@@ -80,27 +80,33 @@ class WarmupState:
         self._llm: bool = True
         self._predictor: bool = True
         self._vector: bool = True
+        self._search: bool = True
         self._llm_error: str | None = None
         self._predictor_error: str | None = None
         self._vector_error: str | None = None
+        self._search_error: str | None = None
 
     def start(self) -> None:
         self._started = True
         self._llm = False
         self._predictor = False
         self._vector = False
+        self._search = False
         self._llm_error = None
         self._predictor_error = None
         self._vector_error = None
+        self._search_error = None
 
     def reset(self) -> None:
         self._started = False
         self._llm = True
         self._predictor = True
         self._vector = True
+        self._search = True
         self._llm_error = None
         self._predictor_error = None
         self._vector_error = None
+        self._search_error = None
 
     def mark_llm_done(
         self, success: bool = True, skipped: bool = False, error: str | None = None
@@ -120,6 +126,12 @@ class WarmupState:
         self._vector = success or skipped
         self._vector_error = error
 
+    def mark_search_done(
+        self, success: bool = True, skipped: bool = False, error: str | None = None
+    ) -> None:
+        self._search = success or skipped
+        self._search_error = error
+
     @property
     def is_started(self) -> bool:
         return self._started
@@ -128,7 +140,7 @@ class WarmupState:
     def completed(self) -> bool:
         if not self._started:
             return True
-        return self._llm and self._predictor and self._vector
+        return self._llm and self._predictor and self._vector and self._search
 
     def get_summary(self) -> dict[str, Any]:
         return {
@@ -138,6 +150,7 @@ class WarmupState:
                 "llm": {"ok": self._llm, "error": self._llm_error},
                 "predictor": {"ok": self._predictor, "error": self._predictor_error},
                 "vector_search": {"ok": self._vector, "error": self._vector_error},
+                "search": {"ok": self._search, "error": self._search_error},
             },
         }
 
