@@ -24,11 +24,11 @@ EXPORT_ARGS = [
     "--format",
     "requirements.txt",
     "--no-emit-project",
-    "--no-dev",
+    "--no-default-groups",
     "--no-hashes",
 ]
 REGENERATE_COMMAND = (
-    "uv export --frozen --format requirements.txt --no-emit-project --no-dev --no-hashes "
+    "uv export --frozen --format requirements.txt --no-emit-project --no-default-groups --no-hashes "
     "-o constraints.txt"
 )
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
