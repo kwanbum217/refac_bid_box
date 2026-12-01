@@ -153,6 +153,7 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `G2B_SERVICE_KEY` | **예** | - | 나라장터 공공데이터 serviceKey. 기존 `serviceKey` 와 `SERVICE_KEY` 도 하위 호환으로 읽습니다 |
 | `G2B_USRINFO_SERVICE_KEY` | 아니오 | - | 수요기관 기준정보 수집 전용 키. 일반 `G2B_SERVICE_KEY` 와 별도이며 비면 해당 수집을 건너뜁니다. 부정당제재 조회도 이 키를 재사용합니다 |
 | `NTS_BIZ_STATUS_SERVICE_KEY` | 아니오 | - | 국세청 사업자등록 상태조회 API 키. 비면 상태조회 기능이 꺼지고 사업자번호 체크섬 검증만 동작합니다 (결정 D4-2) |
+| `BIZNO_ENCRYPTION_KEY` | 운영 **예** | - | 사업자번호 암호화 키(Fernet, urlsafe base64 32바이트). 비면 마이페이지 사업자번호 등록을 끄고 화면에 관리자 설정 안내를 표시합니다 (설계서 8.1, 결정 D4-1). 조회용 해시 비밀은 이 키에서 파생하므로 교체하면 기존 등록을 복호화할 수 없습니다 |
 | `G2B_MAX_CONCURRENT` | 아니오 | `16` | G2B OpenAPI 동시 요청 상한. 수집 처리량과 외부 API 차단 위험을 함께 조절합니다 |
 
 ### 2.5 Vector DB / RAG

@@ -182,6 +182,9 @@ class Settings(BaseSettings):
     # 국세청 사업자등록 상태조회 API 키입니다. 비면 상태조회 기능이 꺼지고
     # 체크섬 검증만 동작합니다(결정 D4-2).
     NTS_BIZ_STATUS_SERVICE_KEY: str = ""
+    # 사업자번호 암호화 키입니다. Fernet 키(urlsafe base64 32바이트)이며 비면
+    # 마이페이지 등록 기능을 끕니다(설계서 8.1, 결정 D4-1).
+    BIZNO_ENCRYPTION_KEY: str = ""
     DB_HOST: str = "localhost"
     DB_PORT: int = 3306
     DB_USER: str = "root"

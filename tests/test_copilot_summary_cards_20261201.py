@@ -244,6 +244,12 @@ def test_cards_follow_common_schema() -> None:
     cards = _assemble()
 
     assert [card["card"] for card in cards] == ["qualification", "risk", "market"]
+    assert [item["key"] for item in cards[0]["items"]] == [
+        "license",
+        "region",
+        "performance",
+        "sanction",
+    ]
     for card in cards:
         assert card["version"] == 1
         assert card["notice"] == {

@@ -75,6 +75,18 @@ from src.app.services.bid_preferences import (
     read_closing_soon_notice,
     save_bid_preferences,
 )
+from src.app.services.business.identity import (
+    REASON_CLOSED,
+    REASON_DISABLED,
+    REASON_DUPLICATE,
+    REASON_INVALID,
+    delete_bizno,
+    get_identity,
+    get_user_bizno,
+    is_registration_enabled,
+    mask_bizno,
+    register_bizno,
+)
 from src.app.services.copilot import entitlements
 from src.app.services.copilot.cards import cards_for_facts
 from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
@@ -937,6 +949,97 @@ async def mypage_licenses_submit(
         response.status_code = 200
         return response
     return RedirectResponse(url=MYPAGE_LICENSES_URL, status_code=303)
+
+
+MYPAGE_BUSINESS_URL = "/accounts/mypage/business/"
+
+_BUSINESS_NOTICES = {
+    "saved": "사업자등록번호를 등록했습니다.",
+    "closed": "휴업·폐업 상태로 확인되어 저장했습니다. 확인 완료로 표시되지 않습니다.",
+    "deleted": "사업자등록번호를 삭제했습니다.",
+}
+
+_BUSINESS_ERRORS = {
+    "invalid": "사업자등록번호 형식이 올바르지 않습니다. 10자리 숫자와 체크섬을 확인해 주세요.",
+    "duplicate": "이미 다른 회원이 등록한 사업자등록번호입니다.",
+    "disabled": "관리자 설정 전이라 등록할 수 없습니다.",
+}
+
+_BUSINESS_STATUS_BY_REASON = {
+    None: "saved",
+    REASON_CLOSED: "closed",
+    REASON_INVALID: "invalid",
+    REASON_DUPLICATE: "duplicate",
+    REASON_DISABLED: "disabled",
+}
+
+
+def _mypage_business_context(user: CustomUser, db: Session, *, status: str = "") -> dict[str, Any]:
+    """사업자번호 화면 문맥. 평문 대신 마스킹된 번호와 확인 상태만 넘긴다."""
+    row = get_identity(db, user.id)
+    decrypted = get_user_bizno(db, user.id) if row is not None else None
+    return {
+        "account": _serialize(user),
+        "identity_enabled": is_registration_enabled(),
+        "has_identity": row is not None,
+        "bizno_masked": mask_bizno(decrypted) if decrypted else "",
+        "bizno_verified": bool(row.verified) if row is not None else False,
+        "bizno_method": row.method if row is not None else "",
+        "bizno_verified_at": (
+            row.verified_at.strftime("%Y-%m-%d %H:%M")
+            if row is not None and row.verified_at is not None
+            else ""
+        ),
+        "notice": _BUSINESS_NOTICES.get(status, ""),
+        "business_error": _BUSINESS_ERRORS.get(status, ""),
+    }
+
+
+@router.get("/accounts/mypage/business/", include_in_schema=False)
+def mypage_business(
+    request: Request,
+    status: str = "",
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """로그인 회원이 자기 사업자번호와 확인 상태를 조회합니다."""
+    if user is None:
+        return _login_redirect(request)
+    return _render(
+        request,
+        "accounts/business_identity.html",
+        _mypage_business_context(user, db, status=status),
+        user,
+        "mypage",
+        db=db,
+    )
+
+
+@router.post("/accounts/mypage/business/", include_in_schema=False)
+async def mypage_business_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """사업자번호 등록·삭제. 항상 로그인 user 행만 쓰고 평문은 응답에 돌려주지 않는다."""
+    if user is None:
+        return _login_redirect(request)
+    await _verify_ssr_csrf(request)
+    form_data = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
+    action = _form_value(form_data, "action")
+    if action == "bizno_delete":
+        delete_bizno(db, user.id)
+        return RedirectResponse(url=f"{MYPAGE_BUSINESS_URL}?status=deleted", status_code=303)
+    if action != "bizno_save":
+        raise HTTPException(status_code=400, detail="잘못된 요청입니다.")
+    result = register_bizno(
+        db,
+        user_id=user.id,
+        bizno_text=_form_value(form_data, "bizno"),
+        now=utcnow(),
+    )
+    status = _BUSINESS_STATUS_BY_REASON.get(result.reason, "invalid")
+    return RedirectResponse(url=f"{MYPAGE_BUSINESS_URL}?status={status}", status_code=303)
 
 
 def _mypage_edit_default_form(user: CustomUser, db: Session) -> dict[str, Any]:

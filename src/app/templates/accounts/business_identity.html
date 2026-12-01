@@ -1,0 +1,94 @@
+{% extends 'base.html' %}
+
+{% block title %}사업자등록번호 - BIDBOX{% endblock %}
+
+{% block page_header %}사업자등록번호{% endblock %}
+
+{% block content %}
+<div class="min-h-[calc(100vh-128px)] bg-slate-50 py-12 px-4">
+    <div class="max-w-4xl mx-auto space-y-6">
+
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <div class="flex items-center gap-4 mb-2">
+                <div class="min-w-0">
+                    <h1 class="text-2xl font-bold text-slate-900 tracking-tight">사업자등록번호</h1>
+                    <p class="text-slate-500 text-sm mt-1">AI 입찰 코파일럿이 부정당 제재와 낙찰 실적을 확인할 때 쓰는 사업자 정보입니다.</p>
+                </div>
+                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
+                    <i class="fas fa-arrow-left"></i>
+                    마이페이지
+                </a>
+            </div>
+            <p class="text-xs text-slate-400">사업자번호는 암호화해 저장하며 화면에는 일부만 표시합니다. 국세청 상태조회 키가 설정되어 있으면 계속사업자 여부까지 확인합니다.</p>
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-2">
+                <i class="fas fa-building-columns text-primary"></i>
+                등록 정보
+            </h2>
+            <p class="text-xs text-slate-400 mb-6">번호 전체는 다시 보여 주지 않습니다. 확인 상태는 국세청 상태조회 결과이거나 형식 검증 결과입니다.</p>
+
+            {% if notice %}
+            <div class="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{{ notice }}</div>
+            {% endif %}
+
+            {% if business_error %}
+            <div class="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{{ business_error }}</div>
+            {% endif %}
+
+            {% if has_identity %}
+            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 mb-6">
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0">
+                        <p class="text-sm font-bold text-slate-900">{% if bizno_masked %}{{ bizno_masked }}{% else %}번호 표시 불가{% endif %}</p>
+                        <p class="text-xs text-slate-500 mt-0.5">
+                            {% if bizno_verified %}<span class="font-bold text-emerald-700">확인 완료</span>{% else %}<span class="font-bold text-amber-700">미확인</span>{% endif %}
+                            · {% if bizno_method == 'api' %}국세청 상태조회{% else %}체크섬 검증{% endif %}
+                            {% if bizno_verified_at %} · {{ bizno_verified_at }}{% endif %}
+                        </p>
+                    </div>
+                    <form action="/accounts/mypage/business/" method="POST" class="shrink-0">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="action" value="bizno_delete">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                            <i class="fas fa-trash-can"></i>
+                            삭제
+                        </button>
+                    </form>
+                </div>
+            </div>
+            {% else %}
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-center mb-6">
+                <i class="fas fa-circle-info text-slate-300 text-xl mb-2"></i>
+                <p class="text-sm text-slate-500">등록한 사업자등록번호가 없습니다.</p>
+            </div>
+            {% endif %}
+
+            {% if identity_enabled %}
+            <form action="/accounts/mypage/business/" method="POST" class="space-y-4 border-t border-slate-100 pt-6">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="bizno_save">
+                <h3 class="text-sm font-bold text-slate-700">{% if has_identity %}사업자번호 변경{% else %}사업자번호 등록{% endif %}</h3>
+                <div class="space-y-1.5">
+                    <label for="bizno" class="block text-xs font-bold text-slate-500">사업자등록번호</label>
+                    <input type="text" id="bizno" name="bizno" inputmode="numeric" maxlength="12" autocomplete="off" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="하이픈 포함 또는 10자리 숫자">
+                    <p class="text-xs text-slate-400">하이픈 없이 10자리로 입력해도 됩니다. 등록하면 기존 번호를 교체합니다.</p>
+                </div>
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                    <i class="fas fa-plus"></i>
+                    {% if has_identity %}사업자번호 변경{% else %}사업자번호 등록{% endif %}
+                </button>
+            </form>
+            {% else %}
+            <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-6 text-center">
+                <i class="fas fa-triangle-exclamation text-amber-700 text-xl mb-2"></i>
+                <p class="text-sm text-amber-700">관리자 설정 전이라 등록할 수 없습니다.</p>
+                <p class="text-xs text-amber-700 mt-1">운영 담당자가 BIZNO_ENCRYPTION_KEY 를 설정하면 등록할 수 있습니다.</p>
+            </div>
+            {% endif %}
+        </div>
+
+    </div>
+</div>
+{% endblock %}

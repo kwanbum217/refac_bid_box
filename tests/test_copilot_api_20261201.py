@@ -279,6 +279,11 @@ def test_cards_endpoint_returns_three_cards(api_client, isolated_db, monkeypatch
     assert qualification["verdict"]["code"] == "GO_SCOPE"
     assert qualification["version"] == 1
     assert qualification["notice"] == {"bid_ntce_no": NOTICE_NO, "bid_ntce_ord": "000"}
+    # 사업자번호를 등록하지 않은 회원은 제재를 'ok' 로 단정하지 않습니다(8.2).
+    sanction_item = next(item for item in qualification["items"] if item["key"] == "sanction")
+    assert sanction_item["status"] == "unknown"
+    assert sanction_item["text"] == "마이페이지에서 사업자번호를 등록하면 확인합니다"
+    assert sanction_item["evidence"] == []
     assert risk["status"] == "collecting"
     assert risk["items"][0]["text"] == "원문을 가져오는 중입니다. 잠시 뒤 다시 확인합니다."
     assert market["verdict"]["code"] == "OK"

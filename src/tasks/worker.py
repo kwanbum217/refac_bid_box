@@ -83,6 +83,9 @@ from src.tasks.scheduled_tasks import (
     SANCTION_SYNC_MINUTE,
     WEEKLY_RETRAIN_CATCHUP_JOB_NAME,
     WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS,
+    WIN_RECORDS_REFRESH_HOUR,
+    WIN_RECORDS_REFRESH_JOB_TIMEOUT_SECONDS,
+    WIN_RECORDS_REFRESH_MINUTE,
     attachment_purge_task,
     backup_schedule_task,
     band_regime_daily_task,
@@ -103,6 +106,7 @@ from src.tasks.scheduled_tasks import (
     warm_home_summary_task,
     warm_rag_region_stats_task,
     weekly_retrain_task,
+    win_records_refresh_task,
 )
 from src.tasks.summary_tasks import (
     collect_demand_institutions_task,
@@ -614,6 +618,16 @@ class WorkerSettings:
             minute=SANCTION_SYNC_MINUTE,
             run_at_startup=False,
             timeout=SANCTION_SYNC_JOB_TIMEOUT_SECONDS,
+        ),
+        # 4단계 낙찰 실적 자동 산출(설계서 8.3). 사업자번호를 등록한 회원의
+        # 2025-01-01 이후 낙찰을 하루 한 번 다시 집계합니다. 03:00 주간
+        # 재학습과 04:00 드리프트 감시 사이의 빈 시각입니다.
+        cron(
+            cast(Any, win_records_refresh_task),
+            hour=WIN_RECORDS_REFRESH_HOUR,
+            minute=WIN_RECORDS_REFRESH_MINUTE,
+            run_at_startup=False,
+            timeout=WIN_RECORDS_REFRESH_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(

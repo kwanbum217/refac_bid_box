@@ -45,6 +45,7 @@ dependencies = [
     "rapidocr>=3.10.0",
     "olefile==0.47",
     "reportlab==5.1.2",
+    "cryptography==50.0.0",
 ]
 
 
