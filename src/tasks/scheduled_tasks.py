@@ -3594,3 +3594,63 @@ async def sanction_sync_task(ctx: dict[str, Any]) -> dict[str, Any]:
         "inserted": result.inserted,
         "updated": result.updated,
     }
+
+
+# ============================================================================
+# 4단계 낙찰 실적 자동 산출 (설계서 8.3)
+# ============================================================================
+
+WIN_RECORDS_REFRESH_SCHEDULE_NAME = "win_records_refresh"
+# 03:50 KST. 월요일 03:00 주간 재학습, 04:00 드리프트 감시, 05:20 제재 수집과
+# 겹치지 않으면서 야간 수집(02:00) 결과를 본 뒤에 돕니다.
+WIN_RECORDS_REFRESH_HOUR = 3
+WIN_RECORDS_REFRESH_MINUTE = 50
+WIN_RECORDS_REFRESH_JOB_TIMEOUT_SECONDS = 3600
+
+
+@traced_worker_task
+@_record_schedule(WIN_RECORDS_REFRESH_SCHEDULE_NAME)
+async def win_records_refresh_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 03:50 KST, 등록 회원의 낙찰 실적을 `account_win_records` 에 다시 쓴다.
+
+    사업자번호 암호화 키(D1)나 복호화 모듈이 아직 없으면 DB 를 훑지 않고
+    `disabled` 로 끝난다. 집계 실패는 예외 대신 status 로 드러낸다.
+    """
+    if not str(getattr(settings, "BIZNO_ENCRYPTION_KEY", "")).strip():
+        logger.info("BIZNO_ENCRYPTION_KEY 가 비어 있어 낙찰 실적 산출을 건너뜁니다.")
+        return {"status": "disabled", "reason": "BIZNO_ENCRYPTION_KEY 미설정"}
+
+    def _refresh() -> Any:
+        # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+        from src.app.services.business.win_records import refresh_win_records
+
+        session = SessionLocal()
+        try:
+            return refresh_win_records(session, now=utcnow())
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    try:
+        result = await asyncio.to_thread(_refresh)
+    except ImportError as exc:
+        logger.info("사업자번호 복호화 모듈이 없어 낙찰 실적 산출을 건너뜁니다: %s", exc)
+        return {"status": "disabled", "reason": "identity 모듈 없음"}
+    except Exception as exc:
+        logger.exception("낙찰 실적 산출 실패")
+        return {"status": "failed", **safe_error(exc)}
+
+    logger.info(
+        "낙찰 실적 산출 완료: 사용자 %d명, 훑은 행 %d건, 기록 %d건",
+        result.users,
+        result.rows_scanned,
+        result.records_written,
+    )
+    return {
+        "status": "success",
+        "users": result.users,
+        "rows_scanned": result.rows_scanned,
+        "records_written": result.records_written,
+    }
