@@ -19,6 +19,13 @@
     var summaryEl = section.querySelector('[data-copilot-strategy-summary]');
     var cardsEl = section.querySelector('[data-copilot-strategy-cards]');
     var questionsEl = section.querySelector('[data-copilot-questions]');
+    var reportButton = section.querySelector('[data-copilot-report-print]');
+
+    if (reportButton) {
+        reportButton.addEventListener('click', function () {
+            track('report_print', { bid_ntce_no: bidNtceNo, bid_ntce_ord: bidNtceOrd });
+        });
+    }
 
     var CARD_BASE = 'rounded-lg border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-700 dark:bg-slate-900';
     var BADGE_BASE = 'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold';
@@ -58,6 +65,20 @@
             node.textContent = text;
         }
         return node;
+    }
+
+    function track(event, fields) {
+        if (typeof window.copilotTrack === 'function') {
+            window.copilotTrack(event, fields);
+        }
+    }
+
+    function trackCardView(cardKey) {
+        track('card_view', {
+            bid_ntce_no: bidNtceNo,
+            bid_ntce_ord: bidNtceOrd,
+            card: String(cardKey || '')
+        });
     }
 
     function badge(text, tone) {
@@ -200,6 +221,7 @@
     function renderQualificationCard(card) {
         var shell = element('div', CARD_BASE);
         shell.id = 'copilot-card-qualification';
+        shell.setAttribute('data-copilot-card', 'qualification');
         shell.appendChild(cardHeader('qualification', card.verdict));
         shell.appendChild(renderCardItems(card.items));
         if (Array.isArray(card.notices) && card.notices.length > 0) {
@@ -213,6 +235,7 @@
     function renderRiskCard(card) {
         var shell = element('div', CARD_BASE);
         shell.id = 'copilot-card-risk';
+        shell.setAttribute('data-copilot-card', 'risk');
         shell.appendChild(cardHeader('risk', card.verdict));
         shell.appendChild(renderCardItems(card.items));
         if (Array.isArray(card.notices) && card.notices.length > 0) {
@@ -292,6 +315,7 @@
     function renderMarketCard(card) {
         var shell = element('div', CARD_BASE);
         shell.id = 'copilot-card-market';
+        shell.setAttribute('data-copilot-card', 'market');
         shell.appendChild(cardHeader('market', card.verdict));
         var details = card.details;
         if (!details) {
@@ -360,6 +384,7 @@
     }
 
     function handleQuestion(key) {
+        track('question_click', { bid_ntce_no: bidNtceNo, bid_ntce_ord: bidNtceOrd, card: key });
         if (!cardsEl) {
             return;
         }
@@ -420,9 +445,38 @@
         });
     }
 
+    function observeCardViews() {
+        if (!cardsEl) {
+            return;
+        }
+        var nodes = cardsEl.querySelectorAll('[data-copilot-card]');
+        if (nodes.length === 0) {
+            return;
+        }
+        if (typeof window.IntersectionObserver !== 'function') {
+            for (var index = 0; index < nodes.length; index += 1) {
+                trackCardView(nodes[index].getAttribute('data-copilot-card'));
+            }
+            return;
+        }
+        var observer = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+                if (!entry.isIntersecting) {
+                    return;
+                }
+                trackCardView(entry.target.getAttribute('data-copilot-card'));
+                observer.unobserve(entry.target);
+            });
+        }, { threshold: 0.35 });
+        for (var position = 0; position < nodes.length; position += 1) {
+            observer.observe(nodes[position]);
+        }
+    }
+
     function finish() {
         if (window.location.hash === '#strategy') {
             section.scrollIntoView({ block: 'start' });
+            track('tab_open', { bid_ntce_no: bidNtceNo, bid_ntce_ord: bidNtceOrd });
         }
     }
 
@@ -448,6 +502,7 @@
         if (payload) {
             renderVerdict(payload.verdict_summary);
             renderCards(payload.cards);
+            observeCardViews();
             renderQuestions(payload.questions);
         }
         if (stateEl) {

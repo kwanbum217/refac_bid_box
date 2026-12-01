@@ -151,7 +151,15 @@
                             <i class="fas fa-robot text-primary mr-2"></i>
                             AI 입찰 전략
                         </h2>
-                        <span class="text-[11px] text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-[11px] text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
+                            <a href="/bids/{{ bid.id }}/strategy/print" target="_blank" rel="noopener"
+                               class="inline-flex items-center gap-1 rounded-sm border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                               data-copilot-report-print>
+                                <i class="fas fa-print text-[11px]"></i>
+                                인쇄용 리포트
+                            </a>
+                        </div>
                     </div>
                     <p class="text-sm font-semibold text-slate-800" data-copilot-strategy-verdict></p>
                     <div class="space-y-1" data-copilot-strategy-summary></div>
@@ -2573,5 +2581,6 @@ $(document).ready(function() {
 
 });
 </script>
+<script src="{{ url_for('static', path='js/copilot-events.js') }}"></script>
 <script src="{{ url_for('static', path='js/copilot-strategy.js') }}" defer></script>
 {% endblock %}
