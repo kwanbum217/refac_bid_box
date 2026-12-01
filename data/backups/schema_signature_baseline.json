@@ -73,6 +73,92 @@
       ],
       "hash": "9171a7887b1e3aed1899d4d02437cc95d3026a4bbd1af236e6f0f02f69af7856"
     },
+    "account_business_identities": {
+      "name": "account_business_identities",
+      "columns": [
+        {
+          "name": "bizno_ciphertext",
+          "type": "VARCHAR(512) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bizno_hash",
+          "type": "CHAR(64) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(30) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "verified",
+          "type": "TINYINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "verified_at",
+          "type": "DATETIME",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_account_business_identities_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_account_business_identities_user_id",
+          "column_names": [
+            "user_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "uq_account_business_identities_bizno_hash",
+          "column_names": [
+            "bizno_hash"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "b378c253ea71663d47f525ce64b2b15d01eb52ffbf13f87b4da95c269583d243"
+    },
     "account_company_profiles": {
       "name": "account_company_profiles",
       "columns": [
@@ -273,6 +359,85 @@
       ],
       "hash": "b4932704c09d780c144043f84800528f51a57b302125c31560af0df2ded77298"
     },
+    "account_copilot_entitlements": {
+      "name": "account_copilot_entitlements",
+      "columns": [
+        {
+          "name": "granted_by",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "note",
+          "type": "VARCHAR(255) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "period_end",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "period_start",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "plan_code",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_account_copilot_entitlements_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_account_copilot_entitlements_user_id",
+          "column_names": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "02c0e74cd70188a086cba3e659f066513d3c5e5bd34c343367d0d14f8b000447"
+    },
     "account_emailaddress": {
       "name": "account_emailaddress",
       "columns": [
@@ -418,6 +583,178 @@
       ],
       "hash": "ab604eec0106ffd9f6d39ae3ae515ebd118da93e4abf630fe0e1db064491fbab"
     },
+    "account_held_licenses": {
+      "name": "account_held_licenses",
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "license_code",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "license_name",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "registered_on",
+          "type": "DATE",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_account_held_licenses_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_account_held_licenses_user_id",
+          "column_names": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "5698b5145e8a4065e69ccbfa9f6af4e34c05a3a87ad10153de1df7b930abf9b2"
+    },
+    "account_performance_records": {
+      "name": "account_performance_records",
+      "columns": [
+        {
+          "name": "category",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "client_name",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "contract_amount",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "end_date",
+          "type": "DATE",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "is_public_sector",
+          "type": "TINYINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "start_date",
+          "type": "DATE",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_account_performance_records_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_account_performance_records_user_id",
+          "column_names": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "9a2a8fcf6332623893efb47088bd0bc0e60372cbf6ee14f33deb96e9399c2dbb"
+    },
     "account_qualification_facts": {
       "name": "account_qualification_facts",
       "columns": [
@@ -510,6 +847,94 @@
         }
       ],
       "hash": "d9b99ad29ab31af99f381e676fb43d162296c49a9de00e4550de3efca1d53dc8"
+    },
+    "account_win_records": {
+      "name": "account_win_records",
+      "columns": [
+        {
+          "name": "category",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "period_end",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "period_start",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "refreshed_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "win_amount",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "win_count",
+          "type": "INTEGER",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_account_win_records_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_account_win_records_user_period_category",
+          "column_names": [
+            "user_id",
+            "period_start",
+            "category"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "07e63a4e20bd8d924b07aa33e56edaaa1812aa902dde127658e828210bc8bdcf"
     },
     "accounts_customuser": {
       "name": "accounts_customuser",
@@ -1907,6 +2332,183 @@
       ],
       "hash": "40f449d077d7cd44ab68367ab4b11a593b63e403b143677f842e2172885fd654"
     },
+    "bid_attachment_files": {
+      "name": "bid_attachment_files",
+      "columns": [
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "error",
+          "type": "VARCHAR(500) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "ext",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "fetched_at",
+          "type": "DATETIME",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "file_name",
+          "type": "VARCHAR(255) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "sha256",
+          "type": "CHAR(64) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "size",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "stored_path",
+          "type": "VARCHAR(500) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "uq_bid_attachment_files_notice_seq",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord",
+            "seq"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "2b47cf6f1750a2c3dcb7fffb07a22ceddee253c2a7b3c43e0b73a428d98f6ea8"
+    },
+    "bid_attachment_texts": {
+      "name": "bid_attachment_texts",
+      "columns": [
+        {
+          "name": "extracted_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "extractor",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "file_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "page_or_para",
+          "type": "INTEGER",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "text",
+          "type": "LONGTEXT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_bid_attachment_texts_file_id",
+          "constrained_columns": [
+            "file_id"
+          ],
+          "referred_table": "bid_attachment_files",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_bid_attachment_texts_file_id",
+          "column_names": [
+            "file_id"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "3be1aee2374a0ed32fdd8110c112e93b26a4ea0207d214ef9673434b01069664"
+    },
     "bid_compare_stats_snapshots": {
       "name": "bid_compare_stats_snapshots",
       "columns": [
@@ -3030,6 +3632,142 @@
       ],
       "hash": "a266e790a042c2524096f7a2e3144b25810e16cc506644300d0fb7c473b4944f"
     },
+    "bid_risk_findings": {
+      "name": "bid_risk_findings",
+      "columns": [
+        {
+          "name": "baseline",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "clause",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "file_id",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "level",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "location",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "quote",
+          "type": "TEXT COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "rule_version",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "unit",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "value",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_bid_risk_findings_file_id",
+          "constrained_columns": [
+            "file_id"
+          ],
+          "referred_table": "bid_attachment_files",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_bid_risk_findings_file_id",
+          "column_names": [
+            "file_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_bid_risk_findings_notice",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "88ea1e73518adf32bfbb414f9e23d40935b669c1105095f887d0d9ca4ad19539"
+    },
     "chat_session_states": {
       "name": "chat_session_states",
       "columns": [
@@ -3186,6 +3924,315 @@
         }
       ],
       "hash": "77a97c60bb532b4a5c02ff6b6a50ca7f032e67d42487ee9bb475a653a49cb326"
+    },
+    "copilot_plan_prices": {
+      "name": "copilot_plan_prices",
+      "columns": [
+        {
+          "name": "active",
+          "type": "TINYINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "billing_period",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "effective_from",
+          "type": "DATE",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "effective_to",
+          "type": "DATE",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "plan_code",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "price_krw",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "uq_copilot_plan_prices_effective",
+          "column_names": [
+            "plan_code",
+            "billing_period",
+            "effective_from"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "b615d3c4c279d32a84fe849201c1502a3c4b66c09a02572f15fb6e872f5c8c37"
+    },
+    "copilot_plans": {
+      "name": "copilot_plans",
+      "columns": [
+        {
+          "name": "active",
+          "type": "TINYINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "code",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "features",
+          "type": "JSON",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "monthly_quota",
+          "type": "INTEGER",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "uq_copilot_plans_code",
+          "column_names": [
+            "code"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "792cc855f2ed84d285010f4419fa3ef69850a9c09be6056dc1e0010e56d0ee62"
+    },
+    "copilot_usage_events": {
+      "name": "copilot_usage_events",
+      "columns": [
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "card",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "dwell_ms",
+          "type": "INTEGER",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "event",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_copilot_usage_events_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_copilot_usage_events_notice",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_copilot_usage_events_user_created",
+          "column_names": [
+            "user_id",
+            "created_at"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "6d79537350f8bb985465b45744f5a95a20c9be333ccf2c594317685efbc4126c"
+    },
+    "copilot_usage_ledger": {
+      "name": "copilot_usage_ledger",
+      "columns": [
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "feature",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "period_start",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "units",
+          "type": "INTEGER",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_copilot_usage_ledger_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_copilot_usage_ledger_period_feature",
+          "column_names": [
+            "user_id",
+            "period_start",
+            "bid_ntce_no",
+            "bid_ntce_ord",
+            "feature"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "23ca86a10ddf99363f2c7e3ea7cace87fdc6e1cca787c328bd3fd2abf4feb8df"
     },
     "django_admin_log": {
       "name": "django_admin_log",
@@ -3566,6 +4613,89 @@
       "indexes": [],
       "hash": "1523d89b43b583007c3443a927c956f4b300b23a4bec5eb4f0ff369b2ba97225"
     },
+    "g2b_sanctions": {
+      "name": "g2b_sanctions",
+      "columns": [
+        {
+          "name": "bizno",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "corp_name",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "end_date",
+          "type": "DATE",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "fetched_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "sanction_type",
+          "type": "VARCHAR(50) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "source_ref",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "start_date",
+          "type": "DATE",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "ix_g2b_sanctions_bizno_end_date",
+          "column_names": [
+            "bizno",
+            "end_date"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "f0f5a1de0850d9556c8550517ed62fd0af341a49bdda002fc2d21fd89e19bdd0"
+    },
     "institution_sajeong_rate_stats": {
       "name": "institution_sajeong_rate_stats",
       "columns": [
@@ -3824,6 +4954,133 @@
         }
       ],
       "hash": "40a791e9b54e5942499187c00fcd8ff411e517b51a54c36636ba7d847b50ea61"
+    },
+    "organization_members": {
+      "name": "organization_members",
+      "columns": [
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "org_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "role",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_organization_members_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        },
+        {
+          "name": "fk_organization_members_org_id",
+          "constrained_columns": [
+            "org_id"
+          ],
+          "referred_table": "organizations",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_organization_members_user_id",
+          "column_names": [
+            "user_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "uq_organization_members_org_user",
+          "column_names": [
+            "org_id",
+            "user_id"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "93c98b042e41647749f05b7ae29afcb032c4be91afc61e3159eeba5a8a0b2e64"
+    },
+    "organizations": {
+      "name": "organizations",
+      "columns": [
+        {
+          "name": "bizno_identity_id",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "name",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_organizations_bizno_identity_id",
+          "constrained_columns": [
+            "bizno_identity_id"
+          ],
+          "referred_table": "account_business_identities",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_organizations_bizno_identity_id",
+          "column_names": [
+            "bizno_identity_id"
+          ],
+          "unique": false
+        }
+      ],
+      "hash": "cb2ef223fd5201883a6c6c9943e81a0ac0f00c7c0d700a0d109ab2db63b6b223"
     },
     "pipeline_executions": {
       "name": "pipeline_executions",
@@ -5023,11 +6280,16 @@
   },
   "table_hashes": {
     "account_bid_preferences": "9171a7887b1e3aed1899d4d02437cc95d3026a4bbd1af236e6f0f02f69af7856",
+    "account_business_identities": "b378c253ea71663d47f525ce64b2b15d01eb52ffbf13f87b4da95c269583d243",
     "account_company_profiles": "0d51ff07bdd4dfff28f9e4c4267bda5581f9ce53ed67e602ca7e2b3800328a9a",
     "account_consent_events": "b4932704c09d780c144043f84800528f51a57b302125c31560af0df2ded77298",
+    "account_copilot_entitlements": "02c0e74cd70188a086cba3e659f066513d3c5e5bd34c343367d0d14f8b000447",
     "account_emailaddress": "74a58b4a27cffcb5f5ba91a4a27cbda1f498108f2c3fe66d06bee66d79a58123",
     "account_emailconfirmation": "ab604eec0106ffd9f6d39ae3ae515ebd118da93e4abf630fe0e1db064491fbab",
+    "account_held_licenses": "5698b5145e8a4065e69ccbfa9f6af4e34c05a3a87ad10153de1df7b930abf9b2",
+    "account_performance_records": "9a2a8fcf6332623893efb47088bd0bc0e60372cbf6ee14f33deb96e9399c2dbb",
     "account_qualification_facts": "d9b99ad29ab31af99f381e676fb43d162296c49a9de00e4550de3efca1d53dc8",
+    "account_win_records": "07e63a4e20bd8d924b07aa33e56edaaa1812aa902dde127658e828210bc8bdcf",
     "accounts_customuser": "fb4de17f0132decd4c707042d6d7abbd44aca92da0306ee2fc99e83e0337032f",
     "accounts_customuser_groups": "112e0b43ac0939f40ef8b98f28d1215a980054e2288f7a6e68ceb6ee2f3b83e3",
     "accounts_customuser_user_permissions": "ca52ca0f666c4bc1bfb9f397b25df4d935ef2ced25b978be1dcc730a94b02d22",
@@ -5042,6 +6304,8 @@
     "bid_announcement_participation_regions": "5c661943772b6baf82ed0492577310ead3eed005d697e44fac910fea3ec2389b",
     "bid_announcement_regime": "656be9eafe0497ee1db9687c242bf3c48a3df258a83ac267a90d72115a151cd8",
     "bid_announcements": "40f449d077d7cd44ab68367ab4b11a593b63e403b143677f842e2172885fd654",
+    "bid_attachment_files": "2b47cf6f1750a2c3dcb7fffb07a22ceddee253c2a7b3c43e0b73a428d98f6ea8",
+    "bid_attachment_texts": "3be1aee2374a0ed32fdd8110c112e93b26a4ea0207d214ef9673434b01069664",
     "bid_compare_stats_snapshots": "d9e0fe67e1318a2cdf02ff0b2fc15dd89716a4495bde95d916749105311dac60",
     "bid_dataset_summaries": "db63132629b7fd7a107d4ef8dd88e3b75db7645da6e724d0df92115af9288501",
     "bid_evaluation_evidence": "4664a85be484a7370d271c9681a0a07a0ea5e3c539e5073f2075250925f5a79a",
@@ -5051,16 +6315,24 @@
     "bid_prearng_prices": "e9cfe16810593327143a3d9e03dc2306063dedc08eb66f698c0e0668c008b5b0",
     "bid_ranking_snapshots": "dd386a5dee7f4abf08926b8978dbad4244f5d69cfbf0d062bdf7b827c1ec5dca",
     "bid_results": "a266e790a042c2524096f7a2e3144b25810e16cc506644300d0fb7c473b4944f",
+    "bid_risk_findings": "88ea1e73518adf32bfbb414f9e23d40935b669c1105095f887d0d9ca4ad19539",
     "chat_session_states": "77a97c60bb532b4a5c02ff6b6a50ca7f032e67d42487ee9bb475a653a49cb326",
+    "copilot_plan_prices": "b615d3c4c279d32a84fe849201c1502a3c4b66c09a02572f15fb6e872f5c8c37",
+    "copilot_plans": "792cc855f2ed84d285010f4419fa3ef69850a9c09be6056dc1e0010e56d0ee62",
+    "copilot_usage_events": "6d79537350f8bb985465b45744f5a95a20c9be333ccf2c594317685efbc4126c",
+    "copilot_usage_ledger": "23ca86a10ddf99363f2c7e3ea7cace87fdc6e1cca787c328bd3fd2abf4feb8df",
     "django_admin_log": "2af8eb99ab2beab36069c77b804fb4084d6bafb85c53b828ccddf1d90faac476",
     "django_content_type": "611afda7f77ff97e19b403c350392a3f4c33e75824f71b45b09d2188b582e57b",
     "django_migrations": "dced355995343ee3845de4a8b5f4b23e182c9207483551462f5fc458fb00ce00",
     "django_session": "b3baa1d9244069838f05dcf65b70d64bc57174860afd9b8425832bb0fb7ddce3",
     "django_site": "6f27de8711c6dd55bebfc8dab3d9b72e3813e0ab97f54247b9d286915abe2042",
     "g2b_demand_institutions": "1523d89b43b583007c3443a927c956f4b300b23a4bec5eb4f0ff369b2ba97225",
+    "g2b_sanctions": "f0f5a1de0850d9556c8550517ed62fd0af341a49bdda002fc2d21fd89e19bdd0",
     "institution_sajeong_rate_stats": "12d48a0a949c5a942e941097654489c7f558cd5817443ea4c45f70990d48198d",
     "institution_win_rate_stats": "949ece41bfc66fc2100cefb6574cf873ac4d2f57c9dc770f8daaa065fd74340b",
     "knowledge_base_status": "40a791e9b54e5942499187c00fcd8ff411e517b51a54c36636ba7d847b50ea61",
+    "organization_members": "93c98b042e41647749f05b7ae29afcb032c4be91afc61e3159eeba5a8a0b2e64",
+    "organizations": "cb2ef223fd5201883a6c6c9943e81a0ac0f00c7c0d700a0d109ab2db63b6b223",
     "pipeline_executions": "ef98bd6ef8d384fbdd1c9010d8a374379f17bf5599a33d15af254cc95bebaed2",
     "prediction_results": "e45f1a94754ebd46ef78ef5d6b613b773331de67bb46010d5f4bd4ddf7a2cfa4",
     "retrain_logs": "37f7bdb7bd12c8869ca79b8617fc99b7d2c83c4c7c591235a68744bc0b6b3936",
@@ -5072,12 +6344,17 @@
     "socialaccount_socialtoken": "cc685815f9224b0530e825dcc70ae5468ef4617435605c79a362449b19766c8e",
     "win_interval_stats": "be06ffe56f7ff95d81fb4a32cae5edaa26fa7c1a6289d3ab59bc8388e838d337"
   },
-  "overall_hash": "339687e347ae26aa8e62f1a08c06c7787d903aa93dc1f5453b51369c449b6aec",
+  "overall_hash": "494650c45d5cc6e195d82d73b8b19e3b03180ac113cf6a7b95e56197f0f6930d",
   "orm_tables": [
     "account_bid_preferences",
+    "account_business_identities",
     "account_company_profiles",
     "account_consent_events",
+    "account_copilot_entitlements",
+    "account_held_licenses",
+    "account_performance_records",
     "account_qualification_facts",
+    "account_win_records",
     "accounts_customuser",
     "accounts_session_generation",
     "automation_requests",
@@ -5086,6 +6363,8 @@
     "bid_announcement_participation_regions",
     "bid_announcement_regime",
     "bid_announcements",
+    "bid_attachment_files",
+    "bid_attachment_texts",
     "bid_compare_stats_snapshots",
     "bid_dataset_summaries",
     "bid_evaluation_evidence",
@@ -5095,11 +6374,19 @@
     "bid_prearng_prices",
     "bid_ranking_snapshots",
     "bid_results",
+    "bid_risk_findings",
     "chat_session_states",
+    "copilot_plan_prices",
+    "copilot_plans",
+    "copilot_usage_events",
+    "copilot_usage_ledger",
     "g2b_demand_institutions",
+    "g2b_sanctions",
     "institution_sajeong_rate_stats",
     "institution_win_rate_stats",
     "knowledge_base_status",
+    "organization_members",
+    "organizations",
     "pipeline_executions",
     "prediction_results",
     "retrain_logs",
@@ -5108,11 +6395,16 @@
   ],
   "database_tables": [
     "account_bid_preferences",
+    "account_business_identities",
     "account_company_profiles",
     "account_consent_events",
+    "account_copilot_entitlements",
     "account_emailaddress",
     "account_emailconfirmation",
+    "account_held_licenses",
+    "account_performance_records",
     "account_qualification_facts",
+    "account_win_records",
     "accounts_customuser",
     "accounts_customuser_groups",
     "accounts_customuser_user_permissions",
@@ -5127,6 +6419,8 @@
     "bid_announcement_participation_regions",
     "bid_announcement_regime",
     "bid_announcements",
+    "bid_attachment_files",
+    "bid_attachment_texts",
     "bid_compare_stats_snapshots",
     "bid_dataset_summaries",
     "bid_evaluation_evidence",
@@ -5136,16 +6430,24 @@
     "bid_prearng_prices",
     "bid_ranking_snapshots",
     "bid_results",
+    "bid_risk_findings",
     "chat_session_states",
+    "copilot_plan_prices",
+    "copilot_plans",
+    "copilot_usage_events",
+    "copilot_usage_ledger",
     "django_admin_log",
     "django_content_type",
     "django_migrations",
     "django_session",
     "django_site",
     "g2b_demand_institutions",
+    "g2b_sanctions",
     "institution_sajeong_rate_stats",
     "institution_win_rate_stats",
     "knowledge_base_status",
+    "organization_members",
+    "organizations",
     "pipeline_executions",
     "prediction_results",
     "retrain_logs",
@@ -5158,10 +6460,10 @@
     "win_interval_stats"
   ],
   "metadata": {
-    "generated_at": "2026-11-25T06:56:04.958387+00:00",
+    "generated_at": "2026-12-01T04:42:06.665563+00:00",
     "database_identifier": "mysql+pymysql://root:***@127.0.0.1:3306/procurement",
     "generated_by": "kwanbum",
     "tool_version": "2.0.0",
-    "git_head": "bc3d7023ae25e747e80f244359aa43dfe78bdce8"
+    "git_head": "193b74c397b90ccc0416ea4b955ca6408dc3708f"
   }
 }
