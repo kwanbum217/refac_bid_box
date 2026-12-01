@@ -140,7 +140,7 @@
                     </thead>
                     <tbody>
                         {% for bid in bids %}
-                        <tr class="bid-row cursor-pointer" data-url="{{ url('bids:bid_detail', bid.id) }}">
+                        <tr class="bid-row cursor-pointer" data-url="{{ url('bids:bid_detail', bid.id) }}" data-bid-ntce-no="{{ bid.bid_ntce_no }}" data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
                             <td>
                                 <span class="badge badge-gray">{{ bid.category_label }}</span>
                                 {% if qualification_ids and bid.id in qualification_ids %}
@@ -154,6 +154,7 @@
                                 <div class="list-clip text-[11px] text-slate-400 mt-0.5">
                                     {{ bid.bid_ntce_no }}-{{ bid.bid_ntce_ord }}
                                 </div>
+                                <div class="flex flex-wrap items-center gap-1 mt-1.5" data-copilot-chips></div>
                             </td>
                             <td>
                                 <div class="list-clip text-sm text-slate-600" title="{{ bid.dminstt_nm }}">
@@ -253,4 +254,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', path='js/bid-list.js') }}"></script>
+<script src="{{ url_for('static', path='js/copilot-chips.js') }}" defer></script>
 {% endblock %}
