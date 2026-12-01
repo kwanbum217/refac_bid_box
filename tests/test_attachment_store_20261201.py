@@ -226,9 +226,49 @@ def test_collect_notice_skips_unchanged_file_on_rerun(isolated_db, tmp_path: Pat
     with _client(handler) as client:
         first = collect_notice(isolated_db, client=client, **kwargs)
         fetched_at = isolated_db.scalars(select(BidAttachmentFile)).one().fetched_at
+        calls_after_first = len(calls)
         second = collect_notice(isolated_db, client=client, **kwargs)
+        calls_after_second = len(calls)
 
     assert first.stored == (1,)
+    assert calls_after_first == 1
+    assert second.skipped == (1,)
+    assert second.stored == ()
+    assert calls_after_second == 1
+
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.fetched_at == fetched_at
+    count = isolated_db.scalar(select(func.count()).select_from(BidAttachmentText))
+    assert count == 1
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf
+
+
+def test_collect_notice_force_redownloads_and_skips_unchanged(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import func, select
+
+    from src.app.models.attachments import BidAttachmentFile, BidAttachmentText
+    from src.app.services.attachments.store import collect_notice
+
+    pdf = _build_pdf("Bid Notice Text")
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return _attachment_response(pdf, "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    with _client(handler) as client:
+        first = collect_notice(isolated_db, client=client, **kwargs)
+        fetched_at = isolated_db.scalars(select(BidAttachmentFile)).one().fetched_at
+        second = collect_notice(isolated_db, client=client, force=True, **kwargs)
+
+    assert first.stored == (1,)
+    assert len(calls) == 2
     assert second.skipped == (1,)
     assert second.stored == ()
 
@@ -236,6 +276,147 @@ def test_collect_notice_skips_unchanged_file_on_rerun(isolated_db, tmp_path: Pat
     assert row.fetched_at == fetched_at
     count = isolated_db.scalar(select(func.count()).select_from(BidAttachmentText))
     assert count == 1
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf
+
+
+def test_collect_notice_force_replaces_changed_content(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from src.app.models.attachments import BidAttachmentFile, BidAttachmentText
+    from src.app.services.attachments.store import collect_notice
+
+    old_pdf = _build_pdf("Old Clause Text")
+    new_pdf = _build_pdf("New Clause Text")
+    payloads = [old_pdf, new_pdf]
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return _attachment_response(payloads[len(calls) - 1], "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    with _client(handler) as client:
+        first = collect_notice(isolated_db, client=client, **kwargs)
+        second = collect_notice(isolated_db, client=client, force=True, **kwargs)
+
+    assert first.stored == (1,)
+    assert second.stored == (1,)
+    assert second.skipped == ()
+    assert len(calls) == 2
+
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.status == "stored"
+    assert row.sha256 == hashlib.sha256(new_pdf).hexdigest()
+    assert row.size == len(new_pdf)
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == new_pdf
+    texts = isolated_db.scalars(select(BidAttachmentText)).all()
+    assert len(texts) == 1
+    assert "New Clause Text" in texts[0].text
+
+
+def test_collect_notice_keeps_stored_file_when_force_fails(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.attachments.store import collect_notice
+
+    pdf = _build_pdf("Bid Notice Text")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) > 1:
+            return httpx.Response(500, content=b"boom")
+        return _attachment_response(pdf, "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    with _client(handler) as client:
+        first = collect_notice(isolated_db, client=client, **kwargs)
+        second = collect_notice(isolated_db, client=client, force=True, **kwargs)
+
+    assert first.stored == (1,)
+    assert second.failed == (1,)
+    assert second.stored == ()
+    assert len(calls) == 4
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.status == "stored"
+    assert "HTTP 500" in (row.error or "")
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf
+
+
+def test_collect_notice_refetches_when_stored_file_missing(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.attachments.store import collect_notice
+
+    pdf = _build_pdf("Bid Notice Text")
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return _attachment_response(pdf, "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    with _client(handler) as client:
+        first = collect_notice(isolated_db, client=client, **kwargs)
+        _stored_path(tmp_path, 1, "pdf").unlink()
+        second = collect_notice(isolated_db, client=client, **kwargs)
+
+    assert first.stored == (1,)
+    assert second.stored == (1,)
+    assert second.skipped == ()
+    assert len(calls) == 2
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.status == "stored"
+
+
+def test_collect_notice_retries_after_failed_row(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.attachments.store import collect_notice
+
+    pdf = _build_pdf("Bid Notice Text")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) <= 3:
+            return httpx.Response(500, content=b"boom")
+        return _attachment_response(pdf, "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    with _client(handler) as client:
+        first = collect_notice(isolated_db, client=client, **kwargs)
+        second = collect_notice(isolated_db, client=client, **kwargs)
+
+    assert first.failed == (1,)
+    assert second.stored == (1,)
+    assert len(calls) == 4
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.status == "stored"
     assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf
 
 
@@ -349,3 +530,46 @@ def test_purge_expired_files_removes_old_originals_only(isolated_db, tmp_path: P
     assert _stored_path(tmp_path, 3, "pdf").exists()
     texts = isolated_db.scalars(select(BidAttachmentText)).all()
     assert [text.text for text in texts] == ["보존되는 텍스트"]
+
+
+def test_collect_notice_refetches_expired_row(isolated_db, tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.attachments.store import collect_notice, purge_expired_files
+
+    pdf = _build_pdf("Bid Notice Text")
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return _attachment_response(pdf, "notice.pdf")
+
+    kwargs: dict[str, Any] = {
+        "bid_ntce_no": NOTICE_NO,
+        "bid_ntce_ord": NOTICE_ORD,
+        "raw_data": _raw_data([(f"{G2B}/files/1", "공고문.pdf")]),
+        "storage_root": tmp_path,
+    }
+    now = datetime(2026, 12, 1, 0, 0, 0)
+    with _client(handler) as client:
+        collect_notice(isolated_db, client=client, now=now, **kwargs)
+        purged = purge_expired_files(
+            isolated_db,
+            storage_root=tmp_path,
+            now=now + timedelta(days=91),
+        )
+        again = collect_notice(
+            isolated_db,
+            client=client,
+            now=now + timedelta(days=91),
+            **kwargs,
+        )
+
+    assert purged == 1
+    assert again.stored == (1,)
+    assert len(calls) == 2
+    row = isolated_db.scalars(select(BidAttachmentFile)).one()
+    assert row.status == "stored"
+    assert row.fetched_at == now + timedelta(days=91)
+    assert _stored_path(tmp_path, 1, "pdf").read_bytes() == pdf

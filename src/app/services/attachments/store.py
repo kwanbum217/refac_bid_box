@@ -156,6 +156,20 @@ def _find_row(
     ).one_or_none()
 
 
+def _stored_file(root: Path, row: BidAttachmentFile | None) -> Path | None:
+    """이미 저장된 원본이 디스크에 남아 있으면 그 경로를 돌려줍니다.
+
+    `stored` 상태라도 파일이 사라졌거나 storage_root 밖을 가리키면 없는 것으로
+    보아 다시 받게 합니다.
+    """
+    if row is None or row.status != ATTACHMENT_STATUS_STORED or not row.stored_path:
+        return None
+    path = (root / row.stored_path).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return None
+    return path
+
+
 def _new_row(
     notice_no: str, notice_ord: str, seq: int, file_name: str, ext: str
 ) -> BidAttachmentFile:
@@ -255,11 +269,15 @@ def collect_notice(
     client: httpx.Client,
     storage_root: str | Path = DEFAULT_STORAGE_ROOT,
     now: datetime | None = None,
+    force: bool = False,
 ) -> CollectResult:
     """공고 1건의 첨부를 내려받아 저장하고 상태·텍스트를 기록합니다.
 
-    이미 `stored` 이고 해시가 같은 순번은 다시 쓰지 않고 skipped 로 돌려줍니다.
-    실패는 fetch 계층의 재시도 뒤 `failed` 와 사유(500자 이내)로 남깁니다.
+    `stored` 상태이면서 저장 파일이 디스크에 남아 있는 순번은 내려받지 않고
+    skipped 로 돌려줍니다. `force=True` 이면 다시 받되 내용 해시가 같으면
+    파일·텍스트를 다시 쓰지 않고 skipped 로 셉니다. `failed`·`expired` 이거나
+    파일이 사라진 순번은 force 없이도 다시 받습니다. 실패는 fetch 계층의
+    재시도 뒤 `failed` 와 사유(500자 이내)로 남깁니다.
     """
     notice_no = _safe_segment(bid_ntce_no, label="공고번호", pattern=_SAFE_NOTICE_RE)
     notice_ord = _safe_segment(bid_ntce_ord, label="공고차수", pattern=_SAFE_ORD_RE)
@@ -276,10 +294,18 @@ def collect_notice(
     for index, link in enumerate(links, start=1):
         seq = seq_map.get(link["url"], index)
         row = _find_row(session, notice_no, notice_ord, seq)
+        existing = _stored_file(root, row)
+        if existing is not None and not force:
+            skipped.append(seq)
+            continue
         try:
             data, _content_type, file_name = download_attachment(link["url"], client=client)
             payload, file_name, format_name = _select_payload(data, file_name)
         except AttachmentError as exc:
+            if existing is not None and row is not None:
+                row.error = str(exc)[:500]
+                failed.append(seq)
+                continue
             if row is None:
                 row = _new_row(
                     notice_no,
@@ -296,18 +322,15 @@ def collect_notice(
             continue
 
         digest = hashlib.sha256(payload).hexdigest()
-        if (
-            row is not None
-            and row.status == ATTACHMENT_STATUS_STORED
-            and row.sha256 == digest
-            and row.stored_path
-        ):
+        if existing is not None and row is not None and row.sha256 == digest:
             skipped.append(seq)
             continue
 
         ext = _extension(format_name, file_name)
         target = _notice_target(root, notice_no, notice_ord, seq, ext)
         _write_bytes(target, payload)
+        if existing is not None and existing != target.resolve():
+            existing.unlink(missing_ok=True)
 
         if row is None:
             row = _new_row(notice_no, notice_ord, seq, file_name, ext)
