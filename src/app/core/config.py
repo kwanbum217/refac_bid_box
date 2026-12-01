@@ -179,6 +179,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "mysql+pymysql://root:rootpassword@localhost:3306/procurement"
     # 수요기관 기준정보 수집 API 전용 키입니다. 일반 G2B_SERVICE_KEY 와 별도입니다.
     G2B_USRINFO_SERVICE_KEY: str = ""
+    # 국세청 사업자등록 상태조회 API 키입니다. 비면 상태조회 기능이 꺼지고
+    # 체크섬 검증만 동작합니다(결정 D4-2).
+    NTS_BIZ_STATUS_SERVICE_KEY: str = ""
     DB_HOST: str = "localhost"
     DB_PORT: int = 3306
     DB_USER: str = "root"
