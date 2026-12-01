@@ -14,9 +14,10 @@
 | --- | --- | --- |
 | 1 | `cc9ad876` CI(run 46660727514) 확인. macOS 시험 작업이 1차 `HTTP 618`, 2차 GitHub macOS 러너 용량 부족(러너 미할당 취소), 3차 대기 중에 세션 종료. 성공이 아니면 `gh run rerun 46660727514 --failed`. Linux·Windows 시험은 통과 | 5장 |
 | 2 | 성공 확인 뒤 순서대로 병합: (a) `ci/release-download-fix-20261201`(워크트리 `cp-c1`, Capsule `.orca/capsules/task_b7a290257dc3/capsule.yaml`, 리뷰 `.orca/reviews/ci_c1_release_download_fix_review2_20261201/review_done.json`) (b) `docs/handoff-20261201-evening`(워크트리 `cp-handoff2`, Capsule `.orca/capsules/coord_copilot-handoff-pm-20261201/capsule.yaml`). 각각 Level 1 strict 증거와 premerge 기록부터 다시 한다(증거 파일은 하나라 덮어써졌을 수 있다). 병합 뒤 두 워크트리 제거 | 1장, 6.3 |
-| 3 | 사용자 정답 세트 검수 진행 여부 확인. 끝났으면 내보낸 CSV(`~/Downloads/gold_review_decisions_20261201.csv`)를 받아 2.4 절 순서로 채점 | 2장 |
-| 4 | 사용자 결정 대기 확인(PG, 요금, 권장안으로 구현한 D2-1·D3-2·D3-3 확정) | 3장 |
-| 5 | 1단계 완료 기준 성능 실측: 카드 API P95 300ms, 칩 추가 지연 P95 50ms(무부하, `--wait-quiet 2400`) | 5장 |
+| 3 | CI 시험 작업의 actionlint-py 재빌드 제거 Task(빌더 1대): `.github/workflows/ci.yml` 시험 단계의 `uv run pytest` 를 `uv run --no-group lint pytest` 로 바꾸거나 작업 환경에 `UV_NO_SYNC=1` 을 둔다. 오늘 `cc9ad876` 실패와 같은 HTTP 618 경로를 막는다. 리뷰어는 모든 `uv run`·`uv sync` 사용처를 체크리스트로 확인 | 5장 |
+| 4 | 사용자 정답 세트 검수 진행 여부 확인. 끝났으면 내보낸 CSV(`~/Downloads/gold_review_decisions_20261201.csv`)를 받아 2.4 절 순서로 채점 | 2장 |
+| 5 | 사용자 결정 대기 확인(PG, 요금, 권장안으로 구현한 D2-1·D3-2·D3-3 확정) | 3장 |
+| 6 | 1단계 완료 기준 성능 실측: 카드 API P95 300ms, 칩 추가 지연 P95 50ms(무부하, `--wait-quiet 2400`) | 5장 |
 
 ---
 
@@ -117,7 +118,7 @@ R4 조사(CI 다운로드 실패): main 42회 실행에서 다운로드 실패 6
 | 화면 실기 확인 | 미착수 | 목록 칩, 상세 전략, 인쇄, 마이페이지 사업자번호·보유 면허·사용량. 계산 스타일 대조 |
 | 제재 실사례 20건, 실적 사용자 10명 대조 | 미착수 | 설계서 8.7, 조사 워커 |
 | D4 PG, D5 팀 | 결정 대기 | 3장 |
-| CI 시험 작업의 actionlint-py 소스 빌드 | 후속 | `cc9ad876` CI 의 macOS 시험 작업이 `HTTP 618 jwt:expired` 로 실패(재실행). 시험 작업은 `uv sync --no-group lint` 로 설치하지만 이어지는 `uv run pytest` 가 기본 그룹(lint 포함)을 다시 동기화해 actionlint-py 를 빌드한다. C1 은 lint 작업만 고쳤다. 시험 단계도 `uv run --no-group lint` 또는 `UV_NO_SYNC=1` 로 바꾼다 |
+| CI 시험 작업의 actionlint-py 소스 빌드 | 0절 3 | `cc9ad876` CI 의 macOS 시험 작업이 `HTTP 618 jwt:expired` 로 실패(재실행). 시험 작업은 `uv sync --no-group lint` 로 설치하지만 이어지는 `uv run pytest` 가 기본 그룹(lint 포함)을 다시 동기화해 actionlint-py 를 빌드한다. C1 은 lint 작업만 고쳤다. 시험 단계도 `uv run --no-group lint` 또는 `UV_NO_SYNC=1` 로 바꾼다 |
 | 공백 없는 지역명(예: `부산광역시해운대구`) | 참고 | Q1 이후 unknown/CHECK 로 감. 현재 데이터 0건 |
 | 관리규정외 수기심사 첨부 인용 조사 | 대기 | 첨부 추출 계층 재사용 가능 |
 
