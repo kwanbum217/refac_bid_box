@@ -75,6 +75,7 @@ def _seed_notice(
     ord_: str = "000",
     *,
     institution: str = INSTITUTION,
+    category: str | None = CATEGORY,
     raw_rate: str | None = None,
     attachments: int = 0,
 ) -> BidAnnouncement:
@@ -89,7 +90,7 @@ def _seed_notice(
         bid_ntce_ord=ord_,
         bid_ntce_nm="경비 용역",
         dminstt_nm=institution,
-        category=CATEGORY,
+        category=category,
         presmpt_prce=100_000_000,
         base_amount=100_000_000,
         bid_ntce_dt=now,
@@ -139,14 +140,21 @@ def _seed_attachment(
     return stored
 
 
-def _analyze(db: Any, no: str = NOTICE_NO, ord_: str = "000") -> list[Any]:
+def _analyze(
+    db: Any,
+    no: str = NOTICE_NO,
+    ord_: str = "000",
+    *,
+    contract_kind: str | None = "service",
+    contract_scope: str = "local",
+) -> list[Any]:
     module = _risk_module()
     findings = module.analyze_notice(
         db,
         bid_ntce_no=no,
         bid_ntce_ord=ord_,
-        contract_kind="service",
-        contract_scope="local",
+        contract_kind=contract_kind,
+        contract_scope=contract_scope,
         now=datetime(2026, 12, 1, 10, 0, 0),
     )
     db.commit()
@@ -411,9 +419,11 @@ def test_contract_kind_and_scope_classification() -> None:
     module = _risk_module()
 
     assert module.contract_kind_for_category("Servc") == "service"
-    assert module.contract_kind_for_category("Goods") == "goods"
+    assert module.contract_kind_for_category("Thng") == "goods"
+    assert module.contract_kind_for_category("Frgcpt") == "goods"
     assert module.contract_kind_for_category("Cnstwk") == "construction"
-    assert module.contract_kind_for_category(None) == "service"
+    assert module.contract_kind_for_category("Etc") is None
+    assert module.contract_kind_for_category(None) is None
 
     assert module.contract_scope_for_institution("서울특별시교육청") == "local"
     assert module.contract_scope_for_institution("성남시청") == "local"
@@ -421,3 +431,62 @@ def test_contract_kind_and_scope_classification() -> None:
     assert module.contract_scope_for_institution("전라남도청") == "local"
     assert module.contract_scope_for_institution("행정안전부") == "national"
     assert module.contract_scope_for_institution(None) == "national"
+
+
+def test_goods_notice_delay_penalty_compares_against_goods_baseline(isolated_db) -> None:
+    module = _risk_module()
+    _seed_notice(
+        isolated_db,
+        no="R26BK00000081",
+        category="Thng",
+        institution="행정안전부",
+    )
+    _seed_attachment(
+        isolated_db,
+        no="R26BK00000081",
+        texts=[("pdfplumber", 2, "지체상금률은 지체일수 1일당 1.0/1000로 한다.")],
+    )
+
+    kind = module.contract_kind_for_category("Thng")
+    scope = module.contract_scope_for_institution("행정안전부")
+    findings = _analyze(
+        isolated_db,
+        no="R26BK00000081",
+        contract_kind=kind,
+        contract_scope=scope,
+    )
+
+    delay = {finding.clause: finding for finding in findings}["delay_penalty"]
+    assert kind == "goods"
+    assert scope == "national"
+    assert delay.baseline == "0.75"
+    assert delay.level == "high"
+
+
+def test_unknown_category_keeps_delay_penalty_without_baseline(isolated_db) -> None:
+    module = _risk_module()
+    _seed_notice(
+        isolated_db,
+        no="R26BK00000082",
+        category="Etc",
+        institution="행정안전부",
+    )
+    _seed_attachment(
+        isolated_db,
+        no="R26BK00000082",
+        texts=[("pdfplumber", 2, "지체상금률은 지체일수 1일당 1.5/1000로 한다.")],
+    )
+
+    kind = module.contract_kind_for_category("Etc")
+    findings = _analyze(
+        isolated_db,
+        no="R26BK00000082",
+        contract_kind=kind,
+        contract_scope="national",
+    )
+
+    delay = {finding.clause: finding for finding in findings}["delay_penalty"]
+    assert kind is None
+    assert delay.baseline is None
+    assert delay.level == "info"
+    assert module.finding_text(delay) == "지체상금률 일 1.5‰ — 기준 없음"

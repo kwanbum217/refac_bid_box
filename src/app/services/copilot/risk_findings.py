@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -40,23 +41,29 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.copilot.risk_scan import (
     CLAUSES,
     DEFECT_LIABILITY,
+    DELAY_NO_BASELINE,
     DELAY_PENALTY,
     PERFORMANCE_LIMIT,
     PERIOD,
     RULE_VERSION,
     UNILATERAL_CHANGE,
+    RiskFinding,
     scan_risks,
 )
 
 NoticeKey = tuple[str, str]
 
-# 공고 업종(category)을 스캐너 계약 종류로 옮깁니다.
+# 공고 업종(category)을 스캐너 계약 종류로 옮깁니다. BidAnnouncement.category 의
+# 실제 값은 Thng(물품), Cnstwk(공사), Servc(용역), Frgcpt(외자)이며, 외자는
+# 물품 기준(제조·구매)으로 비교합니다.
 CATEGORY_CONTRACT_KINDS = {
-    "Servc": "service",
-    "Goods": "goods",
+    "Thng": "goods",
+    "Frgcpt": "goods",
     "Cnstwk": "construction",
+    "Servc": "service",
 }
-DEFAULT_CONTRACT_KIND = "service"
+# 업종을 알 수 없을 때 스캐너에 넘기는 임시 값입니다. 비교 기준은 붙이지 않습니다.
+_SCANNER_FALLBACK_CONTRACT_KIND = "service"
 
 # 수요기관명으로 지방자치단체·교육청을 판별하는 보조 표기입니다. 기관 유형
 # 메타데이터가 없는 공고 목록 경로에서 쓰며, 판별 규칙은 7.3 비교 기준과 같습니다.
@@ -115,9 +122,9 @@ _PDF_EXTRACTORS = {EXTRACTOR_PDFPLUMBER, EXTRACTOR_OCR}
 _PARA_EXTRACTORS = {EXTRACTOR_HWP, EXTRACTOR_HWPX}
 
 
-def contract_kind_for_category(category: str | None) -> str:
-    """공고 업종을 스캐너 계약 종류로 바꿉니다. 모르는 값은 용역으로 둡니다."""
-    return CATEGORY_CONTRACT_KINDS.get(str(category or "").strip(), DEFAULT_CONTRACT_KIND)
+def contract_kind_for_category(category: str | None) -> str | None:
+    """공고 업종을 스캐너 계약 종류로 바꿉니다. 모르는 값은 None 입니다."""
+    return CATEGORY_CONTRACT_KINDS.get(str(category or "").strip())
 
 
 def contract_scope_for_institution(name: str | None) -> str:
@@ -133,21 +140,25 @@ def analyze_notice(
     *,
     bid_ntce_no: str,
     bid_ntce_ord: str,
-    contract_kind: str,
+    contract_kind: str | None,
     contract_scope: str,
     now: datetime | None = None,
 ) -> list[BidRiskFinding]:
     """저장된 첨부 텍스트를 스캔해 이 공고의 결과를 다시 기록합니다.
 
     같은 공고·규칙 버전의 기존 결과만 지우고 새 결과를 씁니다. 호출자는 커밋
-    시점을 정합니다(서비스는 flush 까지만 수행).
+    시점을 정합니다(서비스는 flush 까지만 수행). `contract_kind` 가 None 이면
+    업종을 알 수 없다는 뜻이므로 지체상금률 비교 기준을 붙이지 않고 info 로
+    남깁니다.
     """
     units, file_ids = _stored_text_units(session, bid_ntce_no, bid_ntce_ord)
     scanned = scan_risks(
         units,
-        contract_kind=contract_kind,
+        contract_kind=contract_kind or _SCANNER_FALLBACK_CONTRACT_KIND,
         contract_scope=contract_scope,
     )
+    if contract_kind is None:
+        scanned = [_without_contract_baseline(finding) for finding in scanned]
     _detach_stale_findings(session, bid_ntce_no, bid_ntce_ord)
     session.execute(
         delete(BidRiskFinding)
@@ -183,6 +194,13 @@ def analyze_notice(
         created.append(row)
     session.flush()
     return created
+
+
+def _without_contract_baseline(finding: RiskFinding) -> RiskFinding:
+    """업종을 모를 때 지체상금률 비교를 기준 없음(info)으로 낮춥니다."""
+    if finding.clause != DELAY_PENALTY:
+        return finding
+    return replace(finding, baseline=None, level="info", message=DELAY_NO_BASELINE)
 
 
 def load_findings(
@@ -279,6 +297,8 @@ def finding_text(finding: BidRiskFinding) -> str:
         return f"{label} {value} — 기준과 같음"
     if finding.clause == DELAY_PENALTY and baseline:
         return f"{label} {value} — 기준보다 낮음"
+    if finding.clause == DELAY_PENALTY:
+        return f"{label} {value} — 기준 없음"
     if finding.clause == DEFECT_LIABILITY and baseline:
         return f"{label} {value} — 법정 기준({baseline}) 참고"
     return f"{label} {value} — {_INFO_PHRASE.get(finding.clause, '기준 없음')}"
