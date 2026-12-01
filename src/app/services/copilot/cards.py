@@ -6,7 +6,8 @@
 1단계 카드는 세 장입니다.
   - 01 `qualification`: `judge_qualification` 결과를 그대로 싣습니다. 사용자가
     보유 면허를 신고했으면 판정 기준이 보유 면허로 바뀌고(2단계 6.3), 실적 항목은
-    최근 3년 신고 건수만 표시합니다.
+    최근 3년 신고 건수만 표시합니다. 4단계 항목(부정당 제재·낙찰 실적)은
+    `stage4_judgment` 가 사업자번호와 파생 테이블을 읽어 채웁니다(8.2·8.3).
   - 02 `risk`: 저장된 첨부를 스캔한 결과(`bid_risk_findings`)가 있으면 조항별
     대표 항목과 원문 인용·위치를 싣습니다. 결과가 없고 저장된 첨부도 없으면
     `pending`/`준비 중` 자리를 유지합니다(7.3).
@@ -19,14 +20,24 @@ evidence 의 `source` 는 4.2 등록 키만 씁니다. 캐시는 이 단계에�
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.app.models.attachments import RISK_LEVEL_HIGH, BidRiskFinding
+from src.app.models.business import AccountWinRecord, G2BSanction
+from src.app.services.business.bizno import normalize_bizno
+from src.app.services.business.sanction_store import (
+    JUDGEMENT_FAIL,
+    JUDGEMENT_OK,
+    JUDGEMENT_WARN,
+    judge_bizno,
+)
 from src.app.services.copilot.collect_trigger import (
     RESULT_FAILED_RECENT,
     RESULT_IN_PROGRESS,
@@ -38,6 +49,8 @@ from src.app.services.copilot.qualification import (
     INTEREST_BASIS,
     PENDING_TEXT,
     SEOUL_TZ,
+    STATUS_FAIL,
+    VERDICT_NO_GO,
     QualificationJudgment,
 )
 from src.app.services.copilot.risk_findings import (
@@ -79,6 +92,25 @@ RISK_READY_NOTICES = (
 MARKET_VERDICT_DATA = {"code": "OK", "label": "통계 있음", "level": "ok"}
 MARKET_VERDICT_EMPTY = {"code": "NO_DATA", "label": "표본 부족", "level": "unknown"}
 
+# 8.2 부정당 제재·8.3 낙찰 실적(4단계). 판정 문구는 9.1 문구 정책을 따릅니다.
+SANCTION_SOURCE = "sanction"
+STATUS_INFO = "info"
+SANCTION_VERDICT_LABEL = "부정당 제재 기간"
+SANCTION_NO_BIZNO_TEXT = "마이페이지에서 사업자번호를 등록하면 확인합니다"
+SANCTION_NO_DATA_TEXT = "제재 정보 수집 전입니다"
+SANCTION_UNKNOWN_TEXT = "사업자번호를 확인할 수 없습니다"
+SANCTION_FAIL_TEXT = "입찰마감일이 부정당 제재 기간에 포함됩니다"
+SANCTION_WARN_TEXT = "제재 이력이 있습니다(기간 밖)"
+SANCTION_OK_TEXT = "확인된 제재 없음(조달청 공개 정보 기준)"
+SANCTION_FAIL_VALUE = "제재 기간 내"
+SANCTION_WARN_VALUE = "제재 기간 밖"
+SANCTION_OK_VALUE = "제재 이력 없음"
+PERFORMANCE_AUTO_TEMPLATE = "낙찰 실적 {count}건, {amount}억원(2025-01 이후 자동 산출)"
+PERFORMANCE_PENDING_TEXT = "다음 갱신 때 반영됩니다"
+
+WON_PER_EOK = Decimal(100_000_000)
+EOK_QUANTUM = Decimal("0.1")
+
 # 9.2 카드 하단 고정 고지.
 DISCLAIMER = (
     "이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 "
@@ -116,14 +148,13 @@ def assemble_cards(
     market: MarketFacts | None,
     attachment_count: int,
     computed_at: str,
-    performance_count: int | None = None,
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
     collect_status: str | None = None,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
-        _qualification_card(notice, judgment, computed_at, performance_count),
+        _qualification_card(notice, judgment, computed_at),
         _risk_card(
             notice,
             attachment_count,
@@ -144,7 +175,6 @@ def build_cards_response(
     market: MarketFacts | None,
     attachment_count: int,
     computed_at: str,
-    performance_count: int | None = None,
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
     collect_status: str | None = None,
@@ -156,7 +186,6 @@ def build_cards_response(
         market=market,
         attachment_count=attachment_count,
         computed_at=computed_at,
-        performance_count=performance_count,
         risk_findings=risk_findings,
         stored_attachment=stored_attachment,
         collect_status=collect_status,
@@ -192,6 +221,7 @@ def load_cards(
     user_id: int,
     now: datetime | None = None,
     redis: Any = None,
+    bizno_lookup: Callable[[Session, int], str | None] | None = None,
 ) -> dict[str, Any] | None:
     """공고 한 건의 카드 응답을 만듭니다. 공고가 없으면 None 입니다.
 
@@ -228,6 +258,7 @@ def load_cards(
         performance_count=performance_count,
         stored_attachment=stored_attachment,
         collect_status=collect_status,
+        bizno_lookup=bizno_lookup,
     )
 
 
@@ -248,8 +279,14 @@ def cards_for_facts(
     performance_count: int | None = None,
     stored_attachment: bool | None = None,
     collect_status: str | None = None,
+    bizno_lookup: Callable[[Session, int], str | None] | None = None,
 ) -> dict[str, Any]:
-    """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다."""
+    """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다.
+
+    4단계 항목은 이 상세 카드 경로에서만 계산합니다. 목록 칩 경로는 이 함수를
+    부르지 않으므로 제재·실적 질의가 늘지 않습니다.
+    """
+    current = now or datetime.now(SEOUL_TZ)
     market: MarketFacts | None = None
     if facts.lwlt_rate is not None:
         market = market_facts(
@@ -257,39 +294,202 @@ def cards_for_facts(
             institution_name=facts.institution_name or None,
             category=facts.category,
             lwlt_rate=facts.lwlt_rate,
-            now=now or datetime.now(SEOUL_TZ),
+            now=current,
         )
     stored = (
         has_stored_attachments(session, facts.key[0], facts.key[1])
         if stored_attachment is None
         else stored_attachment
     )
+    judgment = stage4_judgment(
+        session,
+        facts.judgment,
+        user_id=facts.user_id,
+        bid_close_date=_bid_close_date(facts, current),
+        performance_count=performance_count,
+        bizno_lookup=bizno_lookup,
+    )
     return build_cards_response(
         notice=facts.notice,
         bid_ntce_nm=facts.bid_ntce_nm,
-        judgment=facts.judgment,
+        judgment=judgment,
         market=market,
         attachment_count=facts.attachment_count,
         computed_at=_computed_at(facts, now),
-        performance_count=performance_count,
         risk_findings=facts.risk_findings,
         stored_attachment=stored,
         collect_status=collect_status,
     )
 
 
+def stage4_judgment(
+    session: Session,
+    judgment: QualificationJudgment,
+    *,
+    user_id: int,
+    bid_close_date: date,
+    performance_count: int | None = None,
+    bizno_lookup: Callable[[Session, int], str | None] | None = None,
+) -> QualificationJudgment:
+    """01 카드의 실적·부정당 항목을 4단계 데이터로 채웁니다(8.2·8.3).
+
+    사업자번호 조회는 주입 가능합니다. 주입이 없으면 지연 import 로
+    `identity.get_user_bizno` 를 쓰고, 아직 병합 전이라 모듈이 없으면 사업자번호
+    없음으로 처리합니다. 실적 항목은 판정을 바꾸지 않고, 부정당 fail 만
+    verdict 를 NO_GO 로 내립니다.
+    """
+    if not user_id:
+        return judgment
+    bizno = _resolve_bizno(session, user_id, bizno_lookup)
+    sanction = _sanction_item(session, bizno=bizno, bid_close_date=bid_close_date)
+    performance = _performance_item(
+        session,
+        user_id=user_id,
+        bizno=bizno,
+        performance_count=performance_count,
+    )
+    items: list[dict[str, Any]] = []
+    for item in judgment.items:
+        key = str(item.get("key", ""))
+        if key == "sanction":
+            items.append(sanction)
+        elif key == "performance" and performance is not None:
+            items.append(performance)
+        else:
+            items.append(dict(item))
+    return replace(
+        judgment,
+        items=items,
+        verdict=_verdict_with_sanction(judgment.verdict, str(sanction.get("status", ""))),
+    )
+
+
+def _bid_close_date(facts: NoticeFacts, now: datetime) -> date:
+    """제재 판정 기준일. 공고 입찰마감일의 날짜, 없으면 오늘입니다."""
+    if facts.bid_clse_dt is not None:
+        return facts.bid_clse_dt.date()
+    return now.date()
+
+
+def _resolve_bizno(
+    session: Session,
+    user_id: int,
+    bizno_lookup: Callable[[Session, int], str | None] | None,
+) -> str | None:
+    """복호화된 사업자번호를 정규화해 돌려줍니다. 없거나 실패하면 None 입니다."""
+    lookup = bizno_lookup
+    if lookup is None:
+        try:
+            from src.app.services.business.identity import get_user_bizno
+        except ImportError:
+            return None
+        lookup = get_user_bizno
+    try:
+        value = lookup(session, user_id)
+    except Exception:
+        logger.warning("코파일럿 사업자번호 조회 실패 (무시됨)", exc_info=True)
+        return None
+    return normalize_bizno(value)
+
+
+def _sanction_item(session: Session, *, bizno: str | None, bid_close_date: date) -> dict[str, Any]:
+    """부정당 제재 항목. 데이터가 없으면 'ok' 로 단정하지 않고 unknown 입니다."""
+    if bizno is None:
+        return _item("sanction", "unknown", SANCTION_NO_BIZNO_TEXT, [])
+    if not _has_sanction_rows(session):
+        return _item("sanction", "unknown", SANCTION_NO_DATA_TEXT, [])
+    status = judge_bizno(session, bizno, bid_close_date=bid_close_date)
+    if status == JUDGEMENT_FAIL:
+        return _item(
+            "sanction",
+            STATUS_FAIL,
+            SANCTION_FAIL_TEXT,
+            _sanction_evidence(bizno, SANCTION_FAIL_VALUE),
+        )
+    if status == JUDGEMENT_WARN:
+        return _item(
+            "sanction", "warn", SANCTION_WARN_TEXT, _sanction_evidence(bizno, SANCTION_WARN_VALUE)
+        )
+    if status == JUDGEMENT_OK:
+        return _item(
+            "sanction", "ok", SANCTION_OK_TEXT, _sanction_evidence(bizno, SANCTION_OK_VALUE)
+        )
+    return _item("sanction", "unknown", SANCTION_UNKNOWN_TEXT, [])
+
+
+def _sanction_evidence(bizno: str, value: str) -> list[dict[str, str]]:
+    """근거에는 마스킹한 사업자번호만 넣습니다(평문 금지)."""
+    return [{"source": SANCTION_SOURCE, "ref": mask_bizno(bizno), "value": value}]
+
+
+def mask_bizno(bizno: str) -> str:
+    """사업자번호를 '123-45-*****' 형식으로 가립니다."""
+    normalized = normalize_bizno(bizno)
+    if normalized is None:
+        return ""
+    return f"{normalized[:3]}-{normalized[3:5]}-*****"
+
+
+def _has_sanction_rows(session: Session) -> bool:
+    """제재 데이터가 한 건이라도 있는지 EXISTS 1회로 확인합니다."""
+    return session.execute(select(G2BSanction.id).limit(1)).first() is not None
+
+
+def _performance_item(
+    session: Session,
+    *,
+    user_id: int,
+    bizno: str | None,
+    performance_count: int | None,
+) -> dict[str, Any] | None:
+    """낙찰 실적 항목. 자동 산출 행이 없으면 자기 신고 문구를 유지합니다."""
+    row_count, win_count, win_amount = session.execute(
+        select(
+            func.count(),
+            func.coalesce(func.sum(AccountWinRecord.win_count), 0),
+            func.coalesce(func.sum(AccountWinRecord.win_amount), 0),
+        ).where(AccountWinRecord.user_id == user_id)
+    ).one()
+    if int(row_count or 0):
+        text = PERFORMANCE_AUTO_TEMPLATE.format(
+            count=int(win_count or 0),
+            amount=_eok_text(int(win_amount or 0)),
+        )
+        return _item("performance", STATUS_INFO, text, [])
+    if bizno is not None:
+        return _item("performance", "unknown", PERFORMANCE_PENDING_TEXT, [])
+    if performance_count is not None:
+        return _item("performance", "unknown", performance_count_text(performance_count), [])
+    return None
+
+
+def _verdict_with_sanction(verdict: dict[str, str], sanction_status: str) -> dict[str, str]:
+    """부정당 fail 만 verdict 를 NO_GO 로 내립니다. warn 은 영향을 주지 않습니다."""
+    if sanction_status != STATUS_FAIL:
+        return dict(verdict)
+    if verdict.get("code") == VERDICT_NO_GO:
+        return dict(verdict)
+    return {"code": VERDICT_NO_GO, "label": SANCTION_VERDICT_LABEL, "level": STATUS_FAIL}
+
+
+def _eok_text(amount: int) -> str:
+    """원 단위 금액을 억원 표기로 바꿉니다. 정수면 소수점을 남기지 않습니다."""
+    value = (Decimal(amount) / WON_PER_EOK).quantize(EOK_QUANTUM)
+    text = format(value, "f")
+    return text[:-2] if text.endswith(".0") else text
+
+
 def _qualification_card(
     notice: dict[str, str],
     judgment: QualificationJudgment,
     computed_at: str,
-    performance_count: int | None = None,
 ) -> dict[str, Any]:
     return {
         "card": CARD_QUALIFICATION,
         "version": CARD_VERSION,
         "notice": dict(notice),
         "verdict": dict(judgment.verdict),
-        "items": [_copy_item(item, performance_count=performance_count) for item in judgment.items],
+        "items": [_copy_item(item) for item in judgment.items],
         "basis": {
             "user_basis": str(judgment.basis.get("user_basis", INTEREST_BASIS)),
             "computed_at": computed_at,
@@ -491,17 +691,18 @@ def _market_details(market: MarketFacts) -> dict[str, Any]:
     }
 
 
-def _copy_item(item: dict[str, Any], *, performance_count: int | None = None) -> dict[str, Any]:
+def _copy_item(item: dict[str, Any]) -> dict[str, Any]:
     evidence = item.get("evidence") or []
-    text = str(item.get("text", ""))
-    if item.get("key") == "performance" and performance_count is not None:
-        text = performance_count_text(performance_count)
     return {
         "key": str(item.get("key", "")),
         "status": str(item.get("status", "")),
-        "text": text,
+        "text": str(item.get("text", "")),
         "evidence": [dict(entry) for entry in evidence],
     }
+
+
+def _item(key: str, status: str, text: str, evidence: list[dict[str, str]]) -> dict[str, Any]:
+    return {"key": key, "status": status, "text": text, "evidence": evidence}
 
 
 def _percent(value: Decimal | None) -> str | None:
