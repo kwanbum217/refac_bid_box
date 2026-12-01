@@ -1,0 +1,293 @@
+"""AI 입찰 코파일럿 1단계 카드 조립.
+
+설계 정본: `docs/design/ai_bid_copilot_stages_design_20261130.md` 4.2(카드 공통
+스키마), 4.3(캐시 없음), 5.7(추천 질문), 5.8(API), 9.2(고지).
+
+1단계 카드는 세 장입니다.
+  - 01 `qualification`: `judge_qualification` 결과를 그대로 싣습니다.
+  - 02 `risk`: 3단계 원문 분석 전이므로 `pending`/`준비 중` 자리만 둡니다.
+  - 03 `market`: `market_facts` 의 지표·evidence 와 막대·낙찰사 상세를 싣습니다.
+
+evidence 의 `source` 는 4.2 등록 키만 씁니다. 캐시는 이 단계에서 넣지 않습니다
+(4.3, 성능 실측 뒤 결정).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from src.app.services.copilot.market import SCOPE_LABELS, MarketFacts, market_facts
+from src.app.services.copilot.qualification import (
+    INTEREST_BASIS,
+    PENDING_TEXT,
+    SEOUL_TZ,
+    QualificationJudgment,
+)
+from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
+
+CARD_VERSION = 1
+TIER_FREE = "free"
+
+CARD_QUALIFICATION = "qualification"
+CARD_RISK = "risk"
+CARD_MARKET = "market"
+
+RISK_CARD_STATUS = "pending"
+RISK_ITEM_TEXT = PENDING_TEXT
+RISK_BASIS = "attachment_pending"
+MARKET_BASIS = "notice_stats"
+
+RISK_VERDICT = {"code": "PENDING", "label": PENDING_TEXT, "level": "unknown"}
+MARKET_VERDICT_DATA = {"code": "OK", "label": "통계 있음", "level": "ok"}
+MARKET_VERDICT_EMPTY = {"code": "NO_DATA", "label": "표본 부족", "level": "unknown"}
+
+# 9.2 카드 하단 고정 고지.
+DISCLAIMER = (
+    "이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 "
+    "참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다."
+)
+
+# 5.7 추천 질문. 독소조항 질문은 3단계 전까지 비활성입니다.
+SUGGESTED_QUESTIONS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "qualification",
+        "label": "이 공고, 우리 회사가 참여 가능한가요?",
+        "enabled": True,
+    },
+    {"key": "evaluation", "label": "적격심사 배점은 어떻게 되나요?", "enabled": True},
+    {"key": "competitor", "label": "경쟁사 투찰 패턴은?", "enabled": True},
+    {"key": "toxicity", "label": "독소조항 보완 협의가 가능한가요?", "enabled": False},
+)
+
+MARKET_MISSING_ITEMS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "win_interval",
+        "status": "unknown",
+        "text": "낙찰하한율 정보가 없어 시장 통계를 조회하지 못했습니다.",
+        "evidence": [],
+    },
+)
+
+PERCENT_QUANTUM = Decimal("0.01")
+
+
+def assemble_cards(
+    *,
+    notice: dict[str, str],
+    judgment: QualificationJudgment,
+    market: MarketFacts | None,
+    attachment_count: int,
+    computed_at: str,
+) -> list[dict[str, Any]]:
+    """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
+    return [
+        _qualification_card(notice, judgment, computed_at),
+        _risk_card(notice, attachment_count, computed_at),
+        _market_card(notice, market, computed_at),
+    ]
+
+
+def build_cards_response(
+    *,
+    notice: dict[str, str],
+    bid_ntce_nm: str | None,
+    judgment: QualificationJudgment,
+    market: MarketFacts | None,
+    attachment_count: int,
+    computed_at: str,
+) -> dict[str, Any]:
+    """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
+    cards = assemble_cards(
+        notice=notice,
+        judgment=judgment,
+        market=market,
+        attachment_count=attachment_count,
+        computed_at=computed_at,
+    )
+    return {
+        "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
+        "verdict_summary": verdict_summary(judgment, cards),
+        "cards": cards,
+        "questions": [dict(question) for question in SUGGESTED_QUESTIONS],
+        "disclaimer": DISCLAIMER,
+        "tier": TIER_FREE,
+    }
+
+
+def verdict_summary(judgment: QualificationJudgment, cards: list[dict[str, Any]]) -> dict[str, Any]:
+    """판정 요약. '근거 N건'은 실제 evidence 개수를 셉니다(5.6)."""
+    evidence_count = sum(
+        len(item.get("evidence") or []) for card in cards for item in card.get("items", [])
+    )
+    return {
+        "code": str(judgment.verdict.get("code", "")),
+        "label": str(judgment.verdict.get("label", "")),
+        "evidence_count": evidence_count,
+        "text": f"나라장터 근거 {evidence_count}건",
+    }
+
+
+def load_cards(
+    session: Session,
+    bid_ntce_no: str,
+    bid_ntce_ord: str = "000",
+    *,
+    user_id: int,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """공고 한 건의 카드 응답을 만듭니다. 공고가 없으면 None 입니다."""
+    key = normalize_notice_keys([(bid_ntce_no, bid_ntce_ord)])[0]
+    facts = load_notice_facts(session, [key], user_id=user_id, now=now).get(key)
+    if facts is None:
+        return None
+    return cards_for_facts(session, facts, now=now)
+
+
+def cards_for_facts(
+    session: Session, facts: NoticeFacts, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다."""
+    market: MarketFacts | None = None
+    if facts.lwlt_rate is not None:
+        market = market_facts(
+            session,
+            institution_name=facts.institution_name or None,
+            category=facts.category,
+            lwlt_rate=facts.lwlt_rate,
+            now=now or datetime.now(SEOUL_TZ),
+        )
+    return build_cards_response(
+        notice=facts.notice,
+        bid_ntce_nm=facts.bid_ntce_nm,
+        judgment=facts.judgment,
+        market=market,
+        attachment_count=facts.attachment_count,
+        computed_at=_computed_at(facts, now),
+    )
+
+
+def _qualification_card(
+    notice: dict[str, str], judgment: QualificationJudgment, computed_at: str
+) -> dict[str, Any]:
+    return {
+        "card": CARD_QUALIFICATION,
+        "version": CARD_VERSION,
+        "notice": dict(notice),
+        "verdict": dict(judgment.verdict),
+        "items": [_copy_item(item) for item in judgment.items],
+        "basis": {
+            "user_basis": str(judgment.basis.get("user_basis", INTEREST_BASIS)),
+            "computed_at": computed_at,
+        },
+        "notices": list(judgment.notices),
+        "tier": TIER_FREE,
+    }
+
+
+def _risk_card(notice: dict[str, str], attachment_count: int, computed_at: str) -> dict[str, Any]:
+    return {
+        "card": CARD_RISK,
+        "version": CARD_VERSION,
+        "status": RISK_CARD_STATUS,
+        "notice": dict(notice),
+        "verdict": dict(RISK_VERDICT),
+        "items": [
+            {
+                "key": "risk_scan",
+                "status": RISK_CARD_STATUS,
+                "text": RISK_ITEM_TEXT,
+                "evidence": [],
+            }
+        ],
+        "basis": {"user_basis": RISK_BASIS, "computed_at": computed_at},
+        "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
+        "tier": TIER_FREE,
+    }
+
+
+def _market_card(
+    notice: dict[str, str], market: MarketFacts | None, computed_at: str
+) -> dict[str, Any]:
+    if market is None:
+        items = [dict(item) for item in MARKET_MISSING_ITEMS]
+        verdict = dict(MARKET_VERDICT_EMPTY)
+        details: dict[str, Any] | None = None
+        notices = ["낙찰하한율이 없어 시장 통계를 계산하지 못했습니다."]
+    else:
+        items = [item.as_dict() for item in market.items]
+        verdict = dict(
+            MARKET_VERDICT_DATA if market.representative is not None else MARKET_VERDICT_EMPTY
+        )
+        details = _market_details(market)
+        notices = ["표본이 부족하면 발주처, 시·도, 업종 순으로 기준을 넓힙니다."]
+    return {
+        "card": CARD_MARKET,
+        "version": CARD_VERSION,
+        "notice": dict(notice),
+        "verdict": verdict,
+        "items": items,
+        "basis": {"user_basis": MARKET_BASIS, "computed_at": computed_at},
+        "notices": notices,
+        "details": details,
+        "tier": TIER_FREE,
+    }
+
+
+def _market_details(market: MarketFacts) -> dict[str, Any]:
+    return {
+        "institution_name": market.institution_name,
+        "category": market.category,
+        "lwlt_rate": _percent(market.lwlt_rate),
+        "scope": market.scope,
+        "scope_label": market.scope_label,
+        "window_days": market.window_days,
+        "sample_count": market.sample_count,
+        "representative": _percent(market.representative),
+        "frequent_low": _percent(market.frequent_low),
+        "frequent_high": _percent(market.frequent_high),
+        "bars": [
+            {"low": _percent(bar.low), "high": _percent(bar.high), "ratio": bar.ratio}
+            for bar in (market.bars or ())
+        ],
+        "quantile_reconstructed": market.quantile_reconstructed,
+        "sajeong_scope_label": SCOPE_LABELS.get(market.sajeong_scope, market.sajeong_scope),
+        "sajeong_rate": _percent(market.sajeong_rate),
+        "sajeong_sample_count": market.sajeong_sample_count,
+        "competition_average": (
+            f"{market.competition_average:.1f}" if market.competition_average is not None else None
+        ),
+        "competition_sample_count": market.competition_sample_count,
+        "competition_text": market.competition_text,
+        "winner_top": [
+            {"bidwinnr_nm": winner.bidwinnr_nm, "count": winner.count} for winner in market.winners
+        ],
+        "winner_average_rate": _percent(market.winner_average_rate),
+        "winner_note": market.winner_note,
+    }
+
+
+def _copy_item(item: dict[str, Any]) -> dict[str, Any]:
+    evidence = item.get("evidence") or []
+    return {
+        "key": str(item.get("key", "")),
+        "status": str(item.get("status", "")),
+        "text": str(item.get("text", "")),
+        "evidence": [dict(entry) for entry in evidence],
+    }
+
+
+def _percent(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return str(value.quantize(PERCENT_QUANTUM))
+
+
+def _computed_at(facts: NoticeFacts, now: datetime | None) -> str:
+    current = facts.judgment.basis.get("computed_at")
+    if isinstance(current, str) and current:
+        return current
+    return (now or datetime.now(SEOUL_TZ)).isoformat(timespec="seconds")

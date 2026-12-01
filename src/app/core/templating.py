@@ -22,6 +22,8 @@ from markupsafe import Markup
 from starlette.datastructures import URL
 from starlette.requests import Request
 
+from src.app.core.config import settings
+
 APP_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = APP_DIR / "templates"
 STATIC_DIR = APP_DIR / "static"
@@ -298,12 +300,23 @@ def url_for_static_versioned(context: dict[str, Any], name: str, /, **path_param
     return URL(f"{url}{separator}{STATIC_VERSION_QUERY}={version}")
 
 
+def chatbot_ui_visible(user: Any = None) -> bool:
+    """챗봇 메뉴·바로가기를 그릴지 판단합니다.
+
+    CHATBOT_UI_ENABLED 가 False 이면 관리자(is_staff)에게만 보입니다.
+    """
+    if settings.CHATBOT_UI_ENABLED:
+        return True
+    return bool(user is not None and getattr(user, "is_staff", False))
+
+
 def _build_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR), context_processors=[csp_nonce_context])
     env = templates.env
     env.globals["url_for"] = url_for_static_versioned
     env.globals["url"] = url
     env.globals["provider_login_url"] = provider_login_url
+    env.globals["chatbot_ui_visible"] = chatbot_ui_visible
     env.filters["intcomma"] = intcomma
     env.filters["add"] = add
     env.filters["floatformat"] = floatformat

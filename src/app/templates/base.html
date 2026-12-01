@@ -94,10 +94,10 @@
                 <span class="text-sm hidden lg:block">비교 분석</span>
             </a>
 
-            <a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-robot w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">AI 어드바이저</span>
-            </a>
+            </a>{% endif %}
 
             <div class="pt-6">
                 <p class="text-[10px] font-bold text-white/20 px-3 mb-4 hidden lg:block">설정</p>
@@ -174,10 +174,10 @@
                 <span class="text-sm">비교 분석</span>
             </a>
 
-            <a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-robot w-5 text-center text-lg"></i>
                 <span class="text-sm">AI 어드바이저</span>
-            </a>
+            </a>{% endif %}
 
             <div class="pt-6">
                 <p class="text-[10px] font-bold text-white/20 px-3 mb-4">설정</p>

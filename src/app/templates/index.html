@@ -23,9 +23,9 @@
                     <a href="{{ url('bids:bid_list') }}" class="h-btn h-btn-primary whitespace-nowrap">
                         입찰 중 공고 보기
                     </a>
-                    <a href="{{ url('chatbot:chat_page') }}" class="inline-flex items-center justify-center whitespace-nowrap rounded border border-white/20 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/15">
+                    {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="inline-flex items-center justify-center whitespace-nowrap rounded border border-white/20 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/15">
                         AI 어드바이저
-                    </a>
+                    </a>{% endif %}
                 </div>
             </div>
         </section>
