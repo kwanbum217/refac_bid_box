@@ -22,7 +22,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48a
 COPY pyproject.toml uv.lock ./
 
 # uv.lock 에서 운영 의존성만 설치하여 빌드 시점의 재해석을 막습니다.
-RUN uv export --frozen --no-dev --no-emit-project --format requirements.txt -o /tmp/requirements.txt \
+RUN uv export --frozen --no-default-groups --no-emit-project --format requirements.txt -o /tmp/requirements.txt \
     && uv pip install --python "$VIRTUAL_ENV/bin/python" -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
