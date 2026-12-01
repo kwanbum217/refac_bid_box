@@ -7,9 +7,10 @@ actionlint-py 를 별도 lint 의존성 그룹으로 두는 계약을 정적으�
      dev 가 아니라 lint 에만 속한다.
   2. [tool.uv].default-groups 에 dev 와 lint 가 함께 있어 로컬 기본 uv sync 는
      지금처럼 actionlint 를 설치한다.
-  3. .github/workflows/ci.yml 에서 actionlint 를 실행하는 작업은 기본 uv sync 를
-     쓰고, 그 밖의 작업은 --no-group lint 로 설치해 릴리스 바이너리 다운로드
-     실패가 시험 작업을 막지 않는다.
+  3. .github/workflows/ci.yml 의 모든 작업은 --no-group lint 로 설치해
+     actionlint-py sdist 빌드의 숨은 릴리스 자산 다운로드(HTTP 618 jwt:expired)를
+     없애고, actionlint 작업은 체크섬으로 검증한 고정 버전 바이너리를 직접
+     준비해 사용한다.
 
 워크플로를 실행하지 않고 파일 내용만 대조합니다.
 """
@@ -68,9 +69,16 @@ def _is_install_step(step: dict[str, Any]) -> bool:
 def _uses_actionlint(job: dict[str, Any]) -> bool:
     for step in _job_steps(job):
         run = str(step.get("run", ""))
-        if ACTIONLINT_COMMAND in run and "uv run actionlint" in run:
+        if ACTIONLINT_COMMAND in run:
             return True
     return False
+
+
+def _step_named(job: dict[str, Any], name: str) -> dict[str, Any]:
+    for step in _job_steps(job):
+        if step.get("name") == name:
+            return step
+    raise AssertionError(f"ci.yml 에 '{name}' 스텝이 없습니다.")
 
 
 def test_actionlint_py_lives_in_lint_group_only() -> None:
@@ -105,25 +113,46 @@ def test_default_groups_keep_actionlint_locally() -> None:
     )
 
 
-def test_lint_job_keeps_default_install() -> None:
-    actionlint_jobs = {name for name, job in _ci_jobs().items() if _uses_actionlint(job)}
+def test_lint_job_installs_checksum_verified_actionlint() -> None:
+    """actionlint 작업은 uv 가 아니라 검증된 고정 버전 바이너리를 직접 준비한다."""
+    jobs = _ci_jobs()
+    actionlint_jobs = {name for name, job in jobs.items() if _uses_actionlint(job)}
     assert actionlint_jobs, "ci.yml 에 actionlint 를 실행하는 작업이 있어야 합니다."
 
     for name in sorted(actionlint_jobs):
-        steps = [s for s in _job_steps(_ci_jobs()[name]) if _is_install_step(s)]
-        assert len(steps) == 1, f"{name} 작업의 의존성 설치 단계 수가 예상과 다릅니다."
-        run = str(steps[0]["run"]).strip()
-        assert run == "uv sync", (
-            f"{name} 작업은 actionlint 를 쓰므로 기본 uv sync(dev+lint)로 설치해야 합니다: {run}"
+        job = jobs[name]
+        install = _step_named(job, "Install actionlint")
+        run = str(install.get("run", ""))
+        assert "--retry-all-errors" in run, f"{name} 의 actionlint 다운로드에 재시도가 없습니다."
+        assert "sha256sum -c -" in run, f"{name} 의 actionlint 다운로드에 체크섬 검증이 없습니다."
+        assert "ACTIONLINT_VERSION" in str(install.get("env", {})), (
+            f"{name} 의 actionlint 버전이 환경변수로 고정되어야 합니다."
         )
+
+        cache = _step_named(job, "Cache actionlint binary")
+        assert cache.get("uses", "").startswith("actions/cache@"), (
+            f"{name} 의 actionlint 캐시는 actions/cache 여야 합니다."
+        )
+        key = str(cache.get("with", {}).get("key", ""))
+        assert key.startswith("actionlint-"), (
+            f"{name} 의 actionlint 캐시 키 접두가 예상과 다릅니다: {key}"
+        )
+        assert "1.7.12" in key, f"{name} 의 actionlint 캐시 키에 고정 버전이 있어야 합니다: {key}"
+
+
+def test_no_job_runs_actionlint_through_uv() -> None:
+    """uv run actionlint 는 lint 그룹 설치를 요구하므로 CI 에서 쓰지 않는다."""
+    for name, job in sorted(_ci_jobs().items()):
+        for step in _job_steps(job):
+            assert "uv run actionlint" not in str(step.get("run", "")), (
+                f"{name} 작업이 uv run actionlint 로 lint 그룹 설치를 다시 요구합니다."
+            )
 
 
 def test_other_jobs_skip_lint_group() -> None:
     jobs = _ci_jobs()
     checked = 0
     for name, job in sorted(jobs.items()):
-        if _uses_actionlint(job):
-            continue
         for step in _job_steps(job):
             if not _is_install_step(step):
                 continue
