@@ -1,12 +1,12 @@
 {
   "schema": "PERF_UNIT_BASELINE_V1",
   "metadata": {
-    "generated_at": "2026-12-01T05:24:02+00:00",
-    "git_head": "208b74725b254c6b5bae093233bafcec17557c05",
+    "generated_at": "2026-12-01T12:43:51+00:00",
+    "git_head": "bdb8b1d7e1021651fff1bf9d4a5e40247624c5b1",
     "generated_by": "uv run python -c 'from tests.test_perf_unit_gate import write_baseline; write_baseline()'"
   },
-  "openapi_paths": 60,
-  "openapi_operations": 68,
+  "openapi_paths": 61,
+  "openapi_operations": 69,
   "feature_map_key_count": 97,
   "feature_map_set_sha256": "20e67f7ee8a2f83619824ec04753e2bc093f7de96ce85a4ee477b8e3b48dd050",
   "training_features_servc_count": 35,
