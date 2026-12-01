@@ -52,9 +52,9 @@ from src.app.core.security import (
     signup_rate_limiter,
 )
 from src.app.core.templating import templates
-from src.app.core.timeutil import utcnow
+from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.accounts import CustomUser
-from src.app.models.bids import BidResult
+from src.app.models.bids import CATEGORY_LABELS, BidResult
 from src.app.models.chatbot import ChatSessionState
 from src.app.services import bid_queries
 from src.app.services.announcement_attachments import describe_announcement_links
@@ -73,6 +73,18 @@ from src.app.services.bid_preferences import (
     get_bid_preferences,
     read_closing_soon_notice,
     save_bid_preferences,
+)
+from src.app.services.copilot.self_report import (
+    SelfReportValidationError,
+    add_held_license,
+    add_performance_record,
+    delete_held_license,
+    delete_performance_record,
+    license_choices,
+    list_held_licenses,
+    list_performance_records,
+    performance_category_choices,
+    recent_performance_count,
 )
 from src.app.services.evaluation_rules import find_reputation_item
 from src.app.services.home_summary import get_home_summary
@@ -595,6 +607,155 @@ def mypage(
         "bid_region_label": _bid_region_label(prefs.region_code) if prefs else "",
     }
     return _render(request, "accounts/mypage.html", context, user, "mypage", db=db)
+
+
+MYPAGE_LICENSES_URL = "/accounts/mypage/licenses/"
+
+
+def _mypage_licenses_context(
+    user: CustomUser,
+    db: Session,
+    *,
+    license_form: dict[str, str] | None = None,
+    performance_form: dict[str, str] | None = None,
+    errors: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """보유 면허·실적 화면의 렌더 문맥입니다. 오류 재렌더는 제출값을 그대로 씁니다."""
+    errors = errors or {}
+    return {
+        "account": _serialize(user),
+        "held_licenses": list_held_licenses(db, user.id),
+        "license_choices": license_choices(),
+        "license_form": license_form
+        or {"license_code": "", "license_name": "", "registered_on": ""},
+        "performance_records": list_performance_records(db, user.id),
+        "performance_count": recent_performance_count(db, user.id, now=kst_now()),
+        "performance_categories": performance_category_choices(),
+        "category_labels": CATEGORY_LABELS,
+        "performance_form": performance_form
+        or {
+            "category": "",
+            "title": "",
+            "client_name": "",
+            "contract_amount": "",
+            "start_date": "",
+            "end_date": "",
+            "is_public_sector": False,
+        },
+        "errors": errors,
+        "non_field_errors": errors.get("__all__", []),
+    }
+
+
+def _mypage_licenses_submitted_forms(
+    form_data: dict[str, list[str]],
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """제출값을 화면 필드 이름으로 평탄화합니다. 오류가 있어도 입력을 잃지 않습니다."""
+    license_form = {
+        "license_code": _form_value(form_data, "license_code"),
+        "license_name": _form_value(form_data, "license_name"),
+        "registered_on": _form_value(form_data, "registered_on"),
+    }
+    performance_form = {
+        "category": _form_value(form_data, "category"),
+        "title": _form_value(form_data, "title"),
+        "client_name": _form_value(form_data, "client_name"),
+        "contract_amount": _form_value(form_data, "contract_amount"),
+        "start_date": _form_value(form_data, "start_date"),
+        "end_date": _form_value(form_data, "end_date"),
+        "is_public_sector": _form_value(form_data, "is_public_sector") in {"1", "on", "true"},
+    }
+    return license_form, performance_form
+
+
+def _form_record_id(form_data: dict[str, list[str]]) -> int:
+    """삭제 폼의 레코드 번호를 읽습니다. 숫자가 아니면 400 입니다."""
+    text = _form_value(form_data, "record_id").strip()
+    try:
+        return int(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="잘못된 요청입니다.") from exc
+
+
+@router.get("/accounts/mypage/licenses/", include_in_schema=False)
+def mypage_licenses(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """로그인 회원이 자기 보유 면허·공공 실적을 등록·삭제합니다."""
+    if user is None:
+        return _login_redirect(request)
+    return _render(
+        request,
+        "accounts/held_licenses.html",
+        _mypage_licenses_context(user, db),
+        user,
+        "mypage",
+        db=db,
+    )
+
+
+@router.post("/accounts/mypage/licenses/", include_in_schema=False)
+async def mypage_licenses_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """보유 면허·실적 등록과 삭제를 한 화면에서 처리합니다. 항상 로그인 user 행만 씁니다."""
+    if user is None:
+        return _login_redirect(request)
+    await _verify_ssr_csrf(request)
+    form_data = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
+    action = _form_value(form_data, "action")
+    try:
+        if action == "license_add":
+            add_held_license(
+                db,
+                user.id,
+                license_code=_form_value(form_data, "license_code"),
+                license_name=_form_value(form_data, "license_name"),
+                registered_on=_form_value(form_data, "registered_on"),
+            )
+        elif action == "license_delete":
+            if not delete_held_license(db, user.id, _form_record_id(form_data)):
+                raise HTTPException(status_code=404, detail="보유 면허를 찾을 수 없습니다.")
+        elif action == "performance_add":
+            add_performance_record(
+                db,
+                user.id,
+                category=_form_value(form_data, "category"),
+                title=_form_value(form_data, "title"),
+                client_name=_form_value(form_data, "client_name"),
+                contract_amount=_form_value(form_data, "contract_amount"),
+                start_date=_form_value(form_data, "start_date"),
+                end_date=_form_value(form_data, "end_date"),
+                is_public_sector=_form_value(form_data, "is_public_sector") in {"1", "on", "true"},
+            )
+        elif action == "performance_delete":
+            if not delete_performance_record(db, user.id, _form_record_id(form_data)):
+                raise HTTPException(status_code=404, detail="공공 실적을 찾을 수 없습니다.")
+        else:
+            raise HTTPException(status_code=400, detail="잘못된 요청입니다.")
+    except SelfReportValidationError as exc:
+        license_form, performance_form = _mypage_licenses_submitted_forms(form_data)
+        response = _render(
+            request,
+            "accounts/held_licenses.html",
+            _mypage_licenses_context(
+                user,
+                db,
+                license_form=license_form,
+                performance_form=performance_form,
+                errors={exc.field: [exc.message]},
+            ),
+            user,
+            "mypage",
+            db=db,
+        )
+        response.status_code = 200
+        return response
+    return RedirectResponse(url=MYPAGE_LICENSES_URL, status_code=303)
 
 
 def _mypage_edit_default_form(user: CustomUser, db: Session) -> dict[str, Any]:
