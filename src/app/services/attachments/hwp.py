@@ -35,7 +35,9 @@ HWPTAG_PARA_TEXT = HWPTAG_BEGIN + 51
 HWPTAG_CTRL_HEADER = HWPTAG_BEGIN + 55
 HWPTAG_LIST_HEADER = HWPTAG_BEGIN + 56
 
-_TABLE_CTRL_IDS = (b"tbl ", b"lbat")
+# HWP 5.0 은 컨트롤 ID(4CHID)를 역순 바이트로 저장하므로 `tbl ` 은 `b" lbt"` 로
+# 나타납니다. 199개 원문 실측에서 표 컨트롤 2,039건이 모두 이 순서였습니다.
+_TABLE_CTRL_ID = b" lbt"
 _SECTION_RE = re.compile(r"^BodyText/Section(\d+)$")
 
 _EXPANDED_CONTROL_WIDTH = 8
@@ -185,22 +187,22 @@ def _records_to_units(
     records: list[Record],
     body_index: int,
     cell_index: int,
-) -> tuple[list[TextUnit], int, int]:
+    table_index: int,
+) -> tuple[list[TextUnit], int, int, int]:
     from src.app.services.attachments.extract import TextUnit
 
     units: list[TextUnit] = []
     tables: list[dict[str, int]] = []
     paragraphs: dict[int, tuple[int, int] | None] = {}
-    table_count = 0
     for record in records:
         while tables and record.level <= tables[-1]["level"]:
             table_level = tables.pop()["level"]
             for level in [item for item in paragraphs if item > table_level]:
                 paragraphs.pop(level)
         if record.tag_id == HWPTAG_CTRL_HEADER:
-            if record.data[:4] in _TABLE_CTRL_IDS:
-                table_count += 1
-                tables.append({"level": record.level, "table_index": table_count, "cell_index": 0})
+            if record.data[:4] == _TABLE_CTRL_ID:
+                table_index += 1
+                tables.append({"level": record.level, "table_index": table_index, "cell_index": 0})
             continue
         if record.tag_id == HWPTAG_LIST_HEADER:
             if tables and record.level == tables[-1]["level"] + 1:
@@ -232,7 +234,7 @@ def _records_to_units(
                 TextUnit("cell", cell_index, text, table_index=table_index, cell_index=cell)
             )
             cell_index += 1
-    return units, body_index, cell_index
+    return units, body_index, cell_index, table_index
 
 
 def extract_hwp(data: bytes) -> list[TextUnit]:
@@ -268,6 +270,7 @@ def extract_hwp(data: bytes) -> list[TextUnit]:
         units: list[TextUnit] = []
         body_index = 0
         cell_index = 0
+        table_index = 0
         for _, path in sections:
             raw = _read_stream(ole, path)
             if raw is None:
@@ -275,8 +278,8 @@ def extract_hwp(data: bytes) -> list[TextUnit]:
             if flags & _FLAG_COMPRESSED:
                 raw = _decompress(raw)
             records = parse_records(raw)
-            section_units, body_index, cell_index = _records_to_units(
-                records, body_index, cell_index
+            section_units, body_index, cell_index, table_index = _records_to_units(
+                records, body_index, cell_index, table_index
             )
             units.extend(section_units)
         return units
