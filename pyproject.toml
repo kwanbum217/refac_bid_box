@@ -63,8 +63,20 @@ dev = [
     "bandit>=1.7.0",
     "pre-commit>=3.7.0",
     "mypy>=1.11.0",
+]
+
+# ==========================================
+# Lint dependencies (워크플로 정적 검사)
+# ==========================================
+# actionlint-py 는 PyPI 에 sdist 만 있어 설치할 때마다 GitHub 릴리스 바이너리를
+# 내려받습니다. 시험 작업은 이 그룹을 빼서(--no-group lint) 네트워크 실패로
+# 간헐 실패하지 않게 하고, 로컬 기본 설치와 lint 작업만 이 그룹을 씁니다.
+lint = [
     "actionlint-py>=1.7.12.24",
 ]
+
+[tool.uv]
+default-groups = ["dev", "lint"]
 
 # ==========================================
 # Ruff (Linter + Formatter)

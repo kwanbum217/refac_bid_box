@@ -299,8 +299,11 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
 
+      # actionlint-py 는 PyPI 에 sdist 만 있어 설치할 때마다 GitHub 릴리스
+      # 바이너리를 내려받습니다. 시험 작업은 이 그룹을 빼서 다운로드 실패로
+      # 간헐 실패하지 않게 합니다(워크플로 정적 검사는 lint-and-validate 담당).
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --no-group lint
 
       - name: Install macOS OpenMP runtime
         if: matrix.os == 'macos-latest'
@@ -385,7 +388,7 @@ jobs:
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --no-group lint
 
       # 전량 pytest 의 경고 수가 예산을 넘으면 CI 를 실패시킵니다.
       # 새 플러그인이나 의존성을 쓰지 않고 pytest 요약 줄의 "N warnings" 만 읽습니다.
@@ -432,7 +435,7 @@ jobs:
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --no-group lint
 
       - name: Install Playwright Chromium
         run: uv run playwright install --with-deps chromium
@@ -529,7 +532,7 @@ jobs:
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --no-group lint
 
       # 격리된 MySQL 8 테스트 컨테이너에 전용 스키마와 ngram 인덱스 픽스처를 주입합니다.
       # 운영 procurement DB나 운영 DDL/Alembic 마이그레이션을 전혀 건드리지 않습니다.
@@ -592,7 +595,7 @@ jobs:
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --no-group lint
 
       # MYSQL_DATABASE 로 스키마를 만들면 MySQL 8 기본 콜레이션
       # utf8mb4_0900_ai_ci 가 적용돼 기준선(utf8mb4_unicode_ci)과 컬럼 타입
