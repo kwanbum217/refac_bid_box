@@ -77,6 +77,7 @@ from src.app.services.bid_preferences import (
 )
 from src.app.services.copilot import entitlements
 from src.app.services.copilot.cards import cards_for_facts
+from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
 from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.self_report import (
     SelfReportValidationError,
@@ -501,6 +502,7 @@ def bid_strategy_print(
             "quota_blocked": True,
             "usage_used": usage.used,
             "usage_quota": usage.quota,
+            "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
         }
         return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
 
@@ -530,8 +532,87 @@ def bid_strategy_print(
         "notice_at": _seoul_label(bid.bid_ntce_dt),
         "close_at": _seoul_label(bid.bid_clse_dt),
         "open_at": _seoul_label(bid.openg_dt),
+        "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
     }
     return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
+
+
+def _pdf_filename(bid: Any) -> str:
+    """Content-Disposition 에 넣을 ASCII 파일명을 공고번호-차수로 만듭니다."""
+    stem = f"{bid.bid_ntce_no}-{bid.bid_ntce_ord}".strip("-")
+    safe = "".join(char for char in stem if char.isascii() and (char.isalnum() or char in "-_"))
+    return f"{safe or 'copilot-report'}.pdf"
+
+
+@router.get("/bids/{pk}/strategy/report.pdf", include_in_schema=False)
+def bid_strategy_pdf(
+    request: Request,
+    pk: int,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """AI 입찰 코파일럿 4단계 서버 PDF 리포트(설계서 8.6).
+
+    인쇄용 리포트(6.4)와 같은 카드 데이터를 요청 시점에 PDF 로 만들고 저장하지
+    않습니다. 한글 글꼴 설정(`COPILOT_PDF_FONT_PATH`)이 비었거나 파일이 없으면
+    기능을 끄고 404 를 돌려줍니다. 이용량은 인쇄 화면과 같이 `deep_report`
+    기능으로 차감하며, 한도를 넘으면 403 과 안내 문구를 돌려줍니다.
+    """
+    if user is None:
+        return _login_redirect(request)
+    if resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is None:
+        raise HTTPException(status_code=404, detail="PDF 리포트를 사용할 수 없습니다.")
+    detail = bid_queries.get_announcement_detail(db, pk)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
+    bid = detail["bid"]
+    now = datetime.now(SEOUL_TZ)
+    key = (bid.bid_ntce_no, bid.bid_ntce_ord)
+    facts = load_notice_facts(db, [key], user_id=user.id, now=now).get(key)
+    if facts is None:
+        raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
+
+    usage = entitlements.consume(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
+    )
+    if not usage.allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"이번 달 심층 리포트 사용량을 모두 사용했습니다({usage.used}/{usage.quota}). "
+                "다음 달 1일에 이용량이 다시 채워집니다."
+            ),
+        )
+
+    payload = cards_for_facts(db, facts, now=now)
+    cards = {card["card"]: card for card in payload["cards"]}
+    pdf_bytes = render_strategy_pdf(
+        notice={
+            "bid_ntce_no": bid.bid_ntce_no,
+            "bid_ntce_ord": bid.bid_ntce_ord,
+            "bid_ntce_nm": bid.bid_ntce_nm,
+            "dminstt_nm": bid.dminstt_nm,
+            "notice_at": _seoul_label(bid.bid_ntce_dt),
+            "close_at": _seoul_label(bid.bid_clse_dt),
+            "open_at": _seoul_label(bid.openg_dt),
+            "presmpt_prce": bid.presmpt_prce,
+        },
+        summary=notice_summary(facts)["lines"],
+        cards=cards,
+        generated_at=now.strftime("%Y.%m.%d %H:%M"),
+        data_as_of=_seoul_label(bid.collected_at),
+        font_path=settings.COPILOT_PDF_FONT_PATH,
+        disclaimer=payload["disclaimer"],
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{_pdf_filename(bid)}"'},
+    )
 
 
 @router.get("/results/", include_in_schema=False)
