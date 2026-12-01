@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 입찰 코파일럿 리포트 - {{ bid.bid_ntce_nm or bid.bid_ntce_no }}</title>
+<style>
+    /* 인쇄 전용 리포트. base.html 의 사이드바·메뉴 없이 독립 문서로 렌더합니다.
+       Tailwind 클래스는 쓰지 않고 이 블록 안에서만 스타일을 정의합니다. */
+    * {
+        box-sizing: border-box;
+    }
+
+    body {
+        margin: 0;
+        background: #eef1f6;
+        color: #1f2937;
+        font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+        font-size: 11pt;
+        line-height: 1.55;
+    }
+
+    .detail-print-toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        justify-content: flex-end;
+        padding: 10px 16px;
+        background: #1f2937;
+    }
+
+    .detail-print-toolbar button {
+        padding: 7px 18px;
+        border: 0;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #1f2937;
+        font-size: 11pt;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .detail-print-report {
+        width: 210mm;
+        min-height: 297mm;
+        margin: 16px auto;
+        padding: 15mm;
+        background: #ffffff;
+        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.12);
+    }
+
+    .detail-print-header {
+        padding-bottom: 12px;
+        border-bottom: 2px solid #1f2937;
+    }
+
+    .detail-print-eyebrow {
+        margin: 0 0 6px;
+        color: #4b5563;
+        font-size: 9.5pt;
+        letter-spacing: 0.08em;
+    }
+
+    h1 {
+        margin: 0 0 12px;
+        font-size: 18pt;
+        line-height: 1.35;
+    }
+
+    h2 {
+        margin: 0 0 8px;
+        font-size: 13pt;
+    }
+
+    h3 {
+        margin: 0 0 4px;
+        font-size: 11pt;
+    }
+
+    section {
+        margin-top: 18px;
+    }
+
+    .detail-print-meta,
+    .detail-print-evidence-table,
+    .detail-print-market {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .detail-print-meta th,
+    .detail-print-meta td,
+    .detail-print-evidence-table th,
+    .detail-print-evidence-table td,
+    .detail-print-market th,
+    .detail-print-market td {
+        padding: 5px 8px;
+        border: 1px solid #d1d5db;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    .detail-print-meta th,
+    .detail-print-evidence-table th,
+    .detail-print-market th {
+        width: 22%;
+        background: #f3f4f6;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .detail-print-evidence-table th {
+        width: auto;
+    }
+
+    .detail-print-summary {
+        margin: 0;
+        padding-left: 20px;
+    }
+
+    .detail-print-summary li {
+        margin-bottom: 5px;
+    }
+
+    .detail-print-summary .detail-print-label {
+        display: inline-block;
+        min-width: 76px;
+        font-weight: 600;
+    }
+
+    .detail-print-card {
+        padding: 12px 14px;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+    }
+
+    .detail-print-card + .detail-print-card {
+        margin-top: 12px;
+    }
+
+    .detail-print-card-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 6px;
+    }
+
+    .detail-print-verdict {
+        padding: 1px 8px;
+        border: 1px solid #6b7280;
+        border-radius: 999px;
+        font-size: 9.5pt;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .detail-print-items {
+        margin: 0;
+        padding-left: 18px;
+    }
+
+    .detail-print-items li {
+        margin-bottom: 5px;
+    }
+
+    .detail-print-status {
+        font-weight: 600;
+    }
+
+    .detail-print-evidence {
+        margin: 3px 0 0;
+        padding-left: 16px;
+        color: #4b5563;
+        font-size: 9.5pt;
+    }
+
+    .detail-print-empty {
+        margin: 0;
+        color: #6b7280;
+    }
+
+    .detail-print-disclaimer {
+        margin-top: 20px;
+        padding: 10px 12px;
+        border: 1px solid #d1d5db;
+        background: #f9fafb;
+        color: #374151;
+        font-size: 9.5pt;
+    }
+
+    .detail-print-footer {
+        margin-top: 14px;
+        padding-top: 8px;
+        border-top: 1px solid #d1d5db;
+        color: #6b7280;
+        font-size: 9pt;
+    }
+
+    .detail-print-footer span + span {
+        margin-left: 12px;
+    }
+
+    @page {
+        size: A4;
+        margin: 15mm;
+    }
+
+    @media print {
+        body {
+            background: #ffffff;
+            font-size: 10.5pt;
+        }
+
+        .detail-print-toolbar {
+            display: none;
+        }
+
+        .detail-print-report {
+            width: auto;
+            min-height: 0;
+            margin: 0;
+            padding: 0;
+            box-shadow: none;
+        }
+
+        .detail-print-card {
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .detail-print-evidence-table {
+            break-inside: auto;
+        }
+
+        a {
+            color: inherit;
+            text-decoration: none;
+        }
+    }
+</style>
+</head>
+<body>
+<div class="detail-print-toolbar">
+    <button type="button" onclick="window.print()">인쇄</button>
+</div>
+
+<main class="detail-print-report">
+    <header class="detail-print-header">
+        <p class="detail-print-eyebrow">AI 입찰 코파일럿 리포트</p>
+        <h1>{{ bid.bid_ntce_nm or "공고명 없음" }}</h1>
+        <table class="detail-print-meta">
+            <tbody>
+                <tr>
+                    <th>공고번호-차수</th>
+                    <td>{{ bid.bid_ntce_no }}-{{ bid.bid_ntce_ord }}</td>
+                </tr>
+                <tr>
+                    <th>수요기관</th>
+                    <td>{{ bid.dminstt_nm or "-" }}</td>
+                </tr>
+                <tr>
+                    <th>게시일</th>
+                    <td>{{ notice_at }}</td>
+                </tr>
+                <tr>
+                    <th>마감일</th>
+                    <td>{{ close_at }}</td>
+                </tr>
+                <tr>
+                    <th>개찰일</th>
+                    <td>{{ open_at }}</td>
+                </tr>
+                <tr>
+                    <th>추정가격</th>
+                    <td>{% if bid.presmpt_prce is not none %}{{ bid.presmpt_prce|intcomma }}원{% else %}-{% endif %}</td>
+                </tr>
+            </tbody>
+        </table>
+    </header>
+
+    <section>
+        <h2>3줄 요약</h2>
+        <ol class="detail-print-summary">
+            {% for line in summary_lines %}
+            <li><span class="detail-print-label">{{ line["label"] }}</span>{{ line.text }}</li>
+            {% endfor %}
+        </ol>
+    </section>
+
+    {% set status_labels = {"ok": "충족", "warn": "확인", "fail": "미충족", "unknown": "준비 중"} %}
+    {% for card_key, card_label in [("qualification", "01 자격 요건"), ("risk", "02 원문 리스크"), ("market", "03 발주처 성향")] %}
+    {% set card = cards[card_key] %}
+    <section class="detail-print-card">
+        <div class="detail-print-card-head">
+            <h2>{{ card_label }}</h2>
+            <span class="detail-print-verdict">{{ card["verdict"]["label"] }}</span>
+        </div>
+        <ul class="detail-print-items">
+            {% for item in card["items"] %}
+            <li>
+                <span class="detail-print-status">[{{ status_labels.get(item.status, item.status) }}]</span>
+                {{ item.text }}
+                {% if item.evidence %}
+                <ul class="detail-print-evidence">
+                    {% for evidence in item.evidence %}
+                    <li>{{ evidence.source }} · {{ evidence.ref }} · {{ evidence.value }}</li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+            </li>
+            {% else %}
+            <li class="detail-print-empty">표시할 항목이 없습니다.</li>
+            {% endfor %}
+        </ul>
+        {% if card_key == "market" and card["details"] %}
+        <table class="detail-print-market">
+            <tbody>
+                <tr>
+                    <th>대표값</th>
+                    <td>{% if card["details"]["representative"] %}{{ card["details"]["representative"] }}%{% else %}-{% endif %}</td>
+                </tr>
+                <tr>
+                    <th>빈출 구간</th>
+                    <td>
+                        {% if card["details"]["frequent_low"] and card["details"]["frequent_high"] %}
+                        {{ card["details"]["frequent_low"] }}% ~ {{ card["details"]["frequent_high"] }}%
+                        {% else %}-{% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th>평균 참가 경쟁사</th>
+                    <td>
+                        {% if card["details"]["competition_average"] %}
+                        평균 참가 {{ card["details"]["competition_average"] }}개사
+                        {% else %}-{% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <th>최근 낙찰사</th>
+                    <td>
+                        {% if card["details"]["winner_top"] %}
+                        {% for winner in card["details"]["winner_top"][:5] %}
+                        {{ winner["bidwinnr_nm"] }}({{ winner["count"] }}건){% if not loop.last %}, {% endif %}
+                        {% endfor %}
+                        {% else %}-{% endif %}
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+        {% endif %}
+    </section>
+    {% endfor %}
+
+    <section>
+        <h2>근거 목록</h2>
+        <table class="detail-print-evidence-table">
+            <thead>
+                <tr>
+                    <th>카드</th>
+                    <th>출처</th>
+                    <th>참조</th>
+                    <th>값</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in evidence_rows %}
+                <tr>
+                    <td>{{ row["card"] }}</td>
+                    <td>{{ row.source }}</td>
+                    <td>{{ row.ref }}</td>
+                    <td>{{ row.value }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="4">표시할 근거가 없습니다.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <p class="detail-print-disclaimer">{{ disclaimer }}</p>
+
+    <footer class="detail-print-footer">
+        <span>생성 시각: {{ generated_at }} (Asia/Seoul)</span>
+        <span>데이터 기준일: {{ data_date }}</span>
+    </footer>
+</main>
+</body>
+</html>

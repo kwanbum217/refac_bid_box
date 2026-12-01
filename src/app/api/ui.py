@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, quote
 
@@ -74,6 +75,9 @@ from src.app.services.bid_preferences import (
     read_closing_soon_notice,
     save_bid_preferences,
 )
+from src.app.services.copilot.cards import cards_for_facts
+from src.app.services.copilot.qualification import SEOUL_TZ
+from src.app.services.copilot.summary import load_notice_facts, notice_summary
 from src.app.services.evaluation_rules import find_reputation_item
 from src.app.services.home_summary import get_home_summary
 from src.app.services.search_index import SearchBackendUnavailable
@@ -427,6 +431,78 @@ def bid_detail(
     detail["announcement_links"] = describe_announcement_links(detail["bid"].raw_data)
     detail["show_followup_bids"] = bid_queries.is_non_pred_price_blocked(detail["bid"])
     return _render(request, "bids/detail.html", detail, user, "bids", db=db)
+
+
+# 인쇄용 리포트(설계서 6.4)의 카드 순서와 제목 표기.
+PRINT_CARD_LABELS: tuple[tuple[str, str], ...] = (
+    ("qualification", "01 자격 요건"),
+    ("risk", "02 원문 리스크"),
+    ("market", "03 발주처 성향"),
+)
+
+
+def _seoul_label(value: datetime | None, fmt: str = "%Y.%m.%d") -> str:
+    """DB 의 naive UTC 시각을 Asia/Seoul 표기로 바꿉니다. 값이 없으면 '-' 입니다."""
+    if value is None:
+        return "-"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(SEOUL_TZ).strftime(fmt)
+
+
+@router.get("/bids/{pk}/strategy/print", include_in_schema=False)
+def bid_strategy_print(
+    request: Request,
+    pk: int,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """AI 입찰 코파일럿 2단계 인쇄용 리포트(설계서 6.4).
+
+    카드·요약 계산은 v1 API 와 같은 서비스 함수를 재사용하고, 인쇄 전용 템플릿에
+    서버 렌더합니다. 이용량 차감(copilot_usage_ledger, deep_report)은 새 테이블이
+    main 에 들어온 뒤 별도 Task 에서 붙입니다.
+    """
+    if user is None:
+        return _login_redirect(request)
+    detail = bid_queries.get_announcement_detail(db, pk)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
+    bid = detail["bid"]
+    now = datetime.now(SEOUL_TZ)
+    key = (bid.bid_ntce_no, bid.bid_ntce_ord)
+    facts = load_notice_facts(db, [key], user_id=user.id, now=now).get(key)
+    if facts is None:
+        raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
+
+    payload = cards_for_facts(db, facts, now=now)
+    cards = {card["card"]: card for card in payload["cards"]}
+    evidence_rows: list[dict[str, str]] = []
+    for card_key, label in PRINT_CARD_LABELS:
+        for item in cards[card_key]["items"]:
+            for evidence in item["evidence"]:
+                evidence_rows.append(
+                    {
+                        "card": label,
+                        "source": evidence["source"],
+                        "ref": evidence["ref"],
+                        "value": evidence["value"],
+                    }
+                )
+
+    context = {
+        "bid": bid,
+        "summary_lines": notice_summary(facts)["lines"],
+        "cards": cards,
+        "evidence_rows": evidence_rows,
+        "disclaimer": payload["disclaimer"],
+        "generated_at": now.strftime("%Y.%m.%d %H:%M"),
+        "data_date": _seoul_label(bid.collected_at),
+        "notice_at": _seoul_label(bid.bid_ntce_dt),
+        "close_at": _seoul_label(bid.bid_clse_dt),
+        "open_at": _seoul_label(bid.openg_dt),
+    }
+    return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
 
 
 @router.get("/results/", include_in_schema=False)
