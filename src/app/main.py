@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
 
+from src.app.api.ui import require_chatbot_ui_access
 from src.app.api.ui import router as ui_router
 from src.app.api.v1.accounts import router as accounts_router
 from src.app.api.v1.automation import router as automation_router
@@ -518,7 +519,13 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     app.include_router(bids_router, prefix="/api/v1")
     app.include_router(predictions_router, prefix="/api/v1")
     app.include_router(evaluations_router, prefix="/api/v1")
-    app.include_router(chatbot_router, prefix="/api/v1")
+    # 챗봇 API 는 CHATBOT_UI_ENABLED 가 False 이면 관리자 외 접근을 404 로 숨깁니다.
+    # 자동화 작업 제어(/api/v1/automation)는 별도 라우터이므로 영향받지 않습니다.
+    app.include_router(
+        chatbot_router,
+        prefix="/api/v1",
+        dependencies=[Depends(require_chatbot_ui_access)],
+    )
     app.include_router(automation_router, prefix="/api/v1")
     app.include_router(accounts_router, prefix="/api/v1")
     app.include_router(documents_router, prefix="/api/v1")

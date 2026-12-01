@@ -212,6 +212,11 @@ class Settings(BaseSettings):
     # 실행 중에는 이 디렉터리만 읽고 인터넷에서 내려받지 않습니다.
     DOCUMENT_OCR_MODEL_DIR: str = str(PROJECT_ROOT / "data" / "ocr_models")
 
+    # 챗봇 화면 노출 여부입니다. False 이면 메뉴·바로가기를 숨기고
+    # /chatbot/·/chat/ 페이지와 /api/v1/chatbot 하위 API 를 404 로 막습니다.
+    # 관리자(is_staff)는 재개 전 검증을 위해 False 에서도 접근할 수 있습니다.
+    CHATBOT_UI_ENABLED: bool = True
+
     # LLM & RAG
     # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b) 또는 "gemini"(원본 경로)
     LLM_PROVIDER: str = "ollama"

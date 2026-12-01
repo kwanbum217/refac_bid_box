@@ -24,6 +24,7 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `DEBUG` | 아니오 | `false` | 디버그 모드 (운영은 `false` 강제) |
 | `LOG_LEVEL` | 아니오 | `INFO` | 애플리케이션·워커 로그 레벨. `DEBUG`·`INFO`·`WARNING`·`ERROR`·`CRITICAL` 만 허용하며 그 외 값은 기동을 거부합니다 |
 | `CSRF_PROTECTION_ENABLED` | 아니오 | `true` | SSR 상태 변경 폼의 CSRF 이중 제출 토큰 검증 여부 |
+| `CHATBOT_UI_ENABLED` | 아니오 | `true` | 챗봇 화면 노출 여부. `false` 이면 메뉴·바로가기를 숨기고 `/chatbot/`·`/chat/` 페이지와 `/api/v1/chatbot` 하위 API 를 404 로 막습니다. 관리자(`is_staff`)는 `false` 에서도 접근할 수 있습니다 |
 | `CORS_ALLOWED_ORIGINS` | 운영·스테이징은 **예** | - | 자격증명 요청을 허용할 오리진 목록. 콤마 구분, 스킴 포함 |
 | `CORS_DEV_ALLOW_ALL` | 아니오 | `false` | `development` 에서만 임의 오리진 허용 여부. `staging`·`production` 에서는 효력이 없고 `CORS_ALLOWED_ORIGINS` 명시가 필수입니다 |
 | `TRUSTED_PROXY_IPS` | 운영 **예** | - | `X-Forwarded-For` 를 신뢰할 리버스 프록시 IP 또는 CIDR 목록 (콤마 구분). 비면 TCP 피어 주소를 클라이언트 IP 로 씁니다. 운영 compose 는 필수로 요구하며 `egress` 고정 서브넷 `172.30.0.0/24` 를 넣습니다 |
