@@ -126,14 +126,16 @@ jobs:
             exit 0
           fi
           base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
+          # 체크섬 파일의 줄은 원래 자산명을 가리키므로 tarball 도 같은 이름으로
+          # 저장합니다. 이름이 다르면 sha256sum -c 가 FAILED open or read 로 실패합니다.
+          asset="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
-            -o /tmp/syft.tar.gz "${base}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+            -o "/tmp/${asset}" "${base}/${asset}"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
             -o /tmp/syft_checksums.txt "${base}/syft_${SYFT_VERSION}_checksums.txt"
-          (cd /tmp && grep " syft_${SYFT_VERSION}_linux_amd64.tar.gz$" \
-            syft_checksums.txt | sha256sum -c -)
+          (cd /tmp && grep " ${asset}$" syft_checksums.txt | sha256sum -c -)
           mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/syft.tar.gz -C "$HOME/.local/bin" syft
+          tar -xzf "/tmp/${asset}" -C "$HOME/.local/bin" syft
           "$HOME/.local/bin/syft" version
 
       # 기존 sbom-action 스텝을 대체합니다. 파일명과 형식(spdx-json)은 그대로이며,
@@ -171,12 +173,14 @@ jobs:
           GITLEAKS_VERSION: '8.30.1'
         run: |
           set -euo pipefail
+          # 체크섬 파일의 줄과 같은 자산명으로 저장해야 sha256sum -c 가 찾습니다.
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
-            -o "/tmp/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+            -o "/tmp/${asset}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${asset}"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
             -o "/tmp/gitleaks_${GITLEAKS_VERSION}_checksums.txt" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
-          (cd /tmp && grep "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -)
-          tar -xzf "/tmp/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -C /tmp
+          (cd /tmp && grep " ${asset}$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -)
+          tar -xzf "/tmp/${asset}" -C /tmp
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
 
@@ -224,16 +228,17 @@ jobs:
             exit 0
           fi
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          # 체크섬 파일의 줄은 원래 자산명을 가리키므로 tarball 도 같은 이름으로
+          # 저장합니다. 이름이 다르면 sha256sum -c 가 FAILED open or read 로 실패합니다.
+          asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
-            -o /tmp/actionlint.tar.gz \
-            "${base}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+            -o "/tmp/${asset}" "${base}/${asset}"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 10 \
             -o /tmp/actionlint_checksums.txt \
             "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
-          (cd /tmp && grep " actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz$" \
-            actionlint_checksums.txt | sha256sum -c -)
+          (cd /tmp && grep " ${asset}$" actionlint_checksums.txt | sha256sum -c -)
           mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/actionlint.tar.gz -C "$HOME/.local/bin" actionlint
+          tar -xzf "/tmp/${asset}" -C "$HOME/.local/bin" actionlint
           "$HOME/.local/bin/actionlint" --version
 
       - name: Run Ruff Lint

@@ -125,6 +125,43 @@ def test_supply_chain_uses_verified_syft_instead_of_sbom_action() -> None:
     assert inputs.get("if-no-files-found") == "error", "SBOM 이 없으면 실패해야 합니다."
 
 
+TARBALL_ASSETS = {
+    "Install actionlint": "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz",
+    "Install syft": "syft_${SYFT_VERSION}_linux_amd64.tar.gz",
+    "Install gitleaks": "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz",
+}
+
+STALE_TARBALL_PATHS = ("/tmp/actionlint.tar.gz", "/tmp/syft.tar.gz", "/tmp/gitleaks.tar.gz")
+
+
+def test_saved_tarball_name_matches_checksum_asset() -> None:
+    """내려받은 tarball 은 체크섬 파일이 가리키는 자산명 그대로 저장해야 한다.
+
+    체크섬 파일의 각 줄은 `<해시>  <자산명>` 형식이므로, tarball 을 다른 이름으로
+    저장하면 `sha256sum -c -` 가 `FAILED open or read` 로 실패한다.
+    """
+    steps = {step.get("name"): step for _, step in _all_steps()}
+    for step_name, asset in TARBALL_ASSETS.items():
+        assert step_name in steps, f"ci.yml 에 '{step_name}' 스텝이 없습니다."
+        run = str(steps[step_name].get("run", ""))
+        assert f'asset="{asset}"' in run, (
+            f"{step_name} 스텝이 자산명을 '{asset}' 로 고정해야 합니다."
+        )
+        assert '-o "/tmp/${asset}"' in run, (
+            f"{step_name} 스텝의 tarball 저장 경로 파일명이 체크섬 대상 자산명과 달라졌습니다."
+        )
+        assert 'grep " ${asset}$"' in run, (
+            f"{step_name} 스텝의 체크섬 추출이 자산명 전체 줄 일치가 아닙니다."
+        )
+        assert 'tar -xzf "/tmp/${asset}"' in run, (
+            f"{step_name} 스텝의 압축 해제 경로가 내려받은 자산명과 다릅니다."
+        )
+        for stale in STALE_TARBALL_PATHS:
+            assert stale not in run, (
+                f"{step_name} 스텝에 자산명을 무시한 저장 경로 {stale} 가 남아 있습니다."
+            )
+
+
 def test_all_actions_are_pinned_to_commit_sha() -> None:
     for _, step in _all_steps():
         uses = step.get("uses")
