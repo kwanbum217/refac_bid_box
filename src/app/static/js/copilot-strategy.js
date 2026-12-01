@@ -3,6 +3,8 @@
  * 설계 정본: docs/design/ai_bid_copilot_stages_design_20261130.md 5.6, 5.7, 9.1, 9.2.
  * 카드 API 는 화면이 열릴 때 한 번만 부르고, 응답 문자열은 textContent 로만
  * 넣습니다(innerHTML 미사용). 로딩에 실패해도 기존 상세 화면은 그대로 씁니다.
+ * 02 카드가 'collecting' 이면 15초 간격으로 최대 8번(2분) 다시 조회합니다
+ * (설계서 7.1, 결정 D3-2).
  */
 (function () {
     'use strict';
@@ -41,7 +43,9 @@
         warn: '주의',
         fail: '불충족',
         unknown: '확인 필요',
-        pending: '준비 중'
+        pending: '준비 중',
+        collecting: '원문 수집 중',
+        unavailable: '원문 없음'
     };
     var STATUS_TONES = {
         ok: 'green',
@@ -445,6 +449,57 @@
         });
     }
 
+    var COLLECT_POLL_DELAY_MS = 15000;
+    var COLLECT_POLL_LIMIT = 8;
+    var COLLECT_STOP_TEXT = '잠시 뒤 새로고침하면 결과를 볼 수 있습니다';
+
+    function riskCardStatus(cards) {
+        if (!Array.isArray(cards)) {
+            return '';
+        }
+        for (var index = 0; index < cards.length; index += 1) {
+            if (cards[index] && cards[index].card === 'risk') {
+                return String(cards[index].status || '');
+            }
+        }
+        return '';
+    }
+
+    function renderPayload(payload, observed) {
+        if (!payload) {
+            return;
+        }
+        renderVerdict(payload.verdict_summary);
+        renderCards(payload.cards);
+        if (!observed) {
+            observeCardViews();
+        }
+        renderQuestions(payload.questions);
+    }
+
+    function pollCards(attempt) {
+        if (attempt > COLLECT_POLL_LIMIT) {
+            if (stateEl) {
+                stateEl.textContent = COLLECT_STOP_TEXT;
+            }
+            return;
+        }
+        window.setTimeout(function () {
+            fetchJson(noticePath('cards')).then(function (payload) {
+                renderPayload(payload, true);
+                if (riskCardStatus(payload.cards) === 'collecting') {
+                    pollCards(attempt + 1);
+                } else if (stateEl) {
+                    stateEl.textContent = '';
+                }
+            }).catch(function () {
+                if (stateEl) {
+                    stateEl.textContent = COLLECT_STOP_TEXT;
+                }
+            });
+        }, COLLECT_POLL_DELAY_MS);
+    }
+
     function observeCardViews() {
         if (!cardsEl) {
             return;
@@ -499,14 +554,12 @@
         if (summary) {
             renderSummary(summary.lines);
         }
-        if (payload) {
-            renderVerdict(payload.verdict_summary);
-            renderCards(payload.cards);
-            observeCardViews();
-            renderQuestions(payload.questions);
-        }
+        renderPayload(payload, false);
         if (stateEl) {
             stateEl.textContent = payload ? '' : '전략 정보를 불러오지 못했습니다.';
+        }
+        if (payload && riskCardStatus(payload.cards) === 'collecting') {
+            pollCards(1);
         }
         finish();
     }).catch(function () {

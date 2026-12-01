@@ -1,0 +1,212 @@
+"""AI 입찰 코파일럿 3단계 첨부 수집 요청.
+
+설계 정본: `docs/design/ai_bid_copilot_stages_design_20261130.md` 7.1,
+결정 D3-2(요청 시점 수집).
+
+| 결과 | 의미 |
+| --- | --- |
+| `stored` | 저장된 첨부가 이미 있어 큐에 넣지 않음 |
+| `queued` | 이번 요청이 수집 작업을 큐에 넣음 |
+| `in_progress` | 다른 요청이 이미 수집 중 |
+| `failed_recent` | 최근 시도가 실패했거나 Redis·큐 장애로 조용히 건너뜀 |
+
+중복 수집은 Redis `SET NX EX 900` 잠금으로 막습니다. 02 카드를 여러 번 열어도
+작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 24시간 안에
+시도한 기록이 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
+`mark_collect_failed` 가 남기는 실패 표시를 먼저 확인하므로 빠르게 실패하는
+공고를 카드 요청마다 다시 큐에 넣지 않습니다. Redis 를 쓸 수 없을 때는 큐에
+넣지 않고 `failed_recent` 로 넘겨 카드 응답 자체는 깨뜨리지 않습니다.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.app.core.cache import RedisConnection
+from src.app.models.attachments import ATTACHMENT_STATUS_FAILED, BidAttachmentFile
+from src.app.services.copilot.risk_findings import has_stored_attachments
+
+logger = logging.getLogger(__name__)
+
+COLLECT_TASK_NAME = "collect_and_analyze_notice"
+COLLECT_KEY_PREFIX = "copilot:collect:"
+COLLECT_FAILED_SUFFIX = ":failed"
+
+# 수집 작업 1회의 상한입니다. 작업이 이보다 오래 걸리면 중복 잠금이 풀려 다음
+# 요청이 다시 큐에 넣을 수 있지만, 카드 재조회 주기(2분)보다 충분히 깁니다.
+COLLECT_LOCK_TTL_SECONDS = 900
+
+# 실패 표시 보존 시간입니다. 최소 24시간 동안은 자동 재시도를 쉬게 합니다.
+COLLECT_FAILED_TTL_SECONDS = 24 * 60 * 60
+
+RESULT_STORED = "stored"
+RESULT_QUEUED = "queued"
+RESULT_IN_PROGRESS = "in_progress"
+RESULT_FAILED_RECENT = "failed_recent"
+
+_collect_conn = RedisConnection(label="copilot_collect_trigger")
+
+
+def get_collect_redis() -> RedisConnection:
+    """카드 API 가 수집 요청에 쓰는 Redis 연결을 주입합니다."""
+    return _collect_conn
+
+
+def lock_key(bid_ntce_no: str, bid_ntce_ord: str) -> str:
+    return f"{COLLECT_KEY_PREFIX}{bid_ntce_no}:{bid_ntce_ord}"
+
+
+def failed_key(bid_ntce_no: str, bid_ntce_ord: str) -> str:
+    return f"{lock_key(bid_ntce_no, bid_ntce_ord)}{COLLECT_FAILED_SUFFIX}"
+
+
+def _normalize(bid_ntce_no: str, bid_ntce_ord: str) -> tuple[str, str] | None:
+    notice_no = str(bid_ntce_no or "").strip()
+    if not notice_no:
+        return None
+    notice_ord = str(bid_ntce_ord or "000").strip() or "000"
+    return notice_no, notice_ord
+
+
+def _redis_client(redis: Any) -> Any:
+    """RedisConnection 또는 Redis 클라이언트에서 클라이언트를 꺼냅니다."""
+    if redis is None:
+        return _collect_conn.client()
+    getter = getattr(redis, "client", None)
+    if callable(getter):
+        return getter()
+    return redis
+
+
+def _safe_delete(client: Any, key: str) -> None:
+    try:
+        client.delete(key)
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 잠금 해제 실패 (무시됨): %s", exc)
+
+
+def _all_attempts_failed(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    statuses = list(
+        session.scalars(
+            select(BidAttachmentFile.status).where(
+                BidAttachmentFile.bid_ntce_no == bid_ntce_no,
+                BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
+            )
+        )
+    )
+    return bool(statuses) and all(status == ATTACHMENT_STATUS_FAILED for status in statuses)
+
+
+def _enqueue_collect_job(bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """Arq 큐에 수집·분석 작업을 넣습니다. 시험은 이 함수를 대체합니다."""
+    from src.app.services.automation_jobs import enqueue_arq_job_reporting_dedupe
+
+    created = enqueue_arq_job_reporting_dedupe(
+        COLLECT_TASK_NAME,
+        bid_ntce_no=bid_ntce_no,
+        bid_ntce_ord=bid_ntce_ord,
+    )
+    return created is True
+
+
+def request_collection(
+    session: Session,
+    redis: Any,
+    *,
+    bid_ntce_no: str,
+    bid_ntce_ord: str = "000",
+    now: datetime | None = None,
+) -> str:
+    """02 카드 첫 요청 시점에 첨부 수집 작업을 한 번만 큐에 넣습니다.
+
+    반환값은 `stored`/`queued`/`in_progress`/`failed_recent` 중 하나입니다.
+    `now` 는 호출 시각을 맞추기 위한 인자이며 잠금 TTL 은 Redis 가 셉니다.
+    """
+    del now  # 시각은 Redis TTL 과 작업 쪽 기록이 담당합니다.
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if normalized is None:
+        return RESULT_FAILED_RECENT
+    notice_no, notice_ord = normalized
+
+    if has_stored_attachments(session, notice_no, notice_ord):
+        return RESULT_STORED
+
+    client: Any = None
+    try:
+        client = _redis_client(redis)
+        if client is None:
+            logger.warning("코파일럿 첨부 수집: Redis 연결이 없어 큐에 넣지 않습니다.")
+            return RESULT_FAILED_RECENT
+        if client.get(failed_key(notice_no, notice_ord)):
+            # 작업이 예외(내려받기·추출·DB 오류)로 끝나도 남는 24시간 억제 표시입니다.
+            return RESULT_FAILED_RECENT
+        if _all_attempts_failed(session, notice_no, notice_ord):
+            # 표시가 만료된 뒤에도 첨부가 모두 실패로 남아 있으면 다시 넣지 않습니다.
+            return RESULT_FAILED_RECENT
+        if not client.set(
+            lock_key(notice_no, notice_ord),
+            "1",
+            ex=COLLECT_LOCK_TTL_SECONDS,
+            nx=True,
+        ):
+            return RESULT_IN_PROGRESS
+    except Exception as exc:
+        if isinstance(redis, RedisConnection) or redis is None:
+            _collect_conn.invalidate(exc)
+        logger.warning("코파일럿 첨부 수집 요청 중 Redis 오류, 큐에 넣지 않습니다: %s", exc)
+        return RESULT_FAILED_RECENT
+
+    try:
+        if not _enqueue_collect_job(notice_no, notice_ord):
+            _safe_delete(client, lock_key(notice_no, notice_ord))
+            return RESULT_FAILED_RECENT
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 작업 등록 실패, 큐에 넣지 않습니다: %s", exc)
+        _safe_delete(client, lock_key(notice_no, notice_ord))
+        return RESULT_FAILED_RECENT
+    return RESULT_QUEUED
+
+
+async def release_collect_lock(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:
+    """작업이 끝난 뒤 중복 방지 잠금을 지웁니다. 실패는 무시합니다."""
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if redis is None or normalized is None:
+        return
+    notice_no, notice_ord = normalized
+    try:
+        await redis.delete(lock_key(notice_no, notice_ord))
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 잠금 해제 실패 (무시됨): %s", exc)
+
+
+async def clear_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:
+    """수집이 성공하면 24시간 재시도 억제 표시를 지웁니다. 실패는 무시합니다."""
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if redis is None or normalized is None:
+        return
+    notice_no, notice_ord = normalized
+    try:
+        await redis.delete(failed_key(notice_no, notice_ord))
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 실패 표시 삭제 실패 (무시됨): %s", exc)
+
+
+async def mark_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:
+    """저장된 첨부 없이 실패만 남았을 때 24시간 재시도 억제 표시를 둡니다."""
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if redis is None or normalized is None:
+        return
+    notice_no, notice_ord = normalized
+    try:
+        await redis.set(
+            failed_key(notice_no, notice_ord),
+            "1",
+            ex=COLLECT_FAILED_TTL_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 실패 표시 기록 실패 (무시됨): %s", exc)

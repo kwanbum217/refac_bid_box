@@ -57,6 +57,10 @@ from src.tasks.scheduled_tasks import (
     BAND_REGIME_DAILY_MINUTE,
     COMPARE_STATS_WARM_JOB_TIMEOUT_SECONDS,
     COMPARE_STATS_WARM_MINUTES,
+    COPILOT_ATTACHMENT_PURGE_DAY,
+    COPILOT_ATTACHMENT_PURGE_HOUR,
+    COPILOT_ATTACHMENT_PURGE_JOB_TIMEOUT_SECONDS,
+    COPILOT_ATTACHMENT_PURGE_MINUTE,
     COPILOT_EVENTS_PURGE_DAY,
     COPILOT_EVENTS_PURGE_HOUR,
     COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
@@ -79,8 +83,10 @@ from src.tasks.scheduled_tasks import (
     SANCTION_SYNC_MINUTE,
     WEEKLY_RETRAIN_CATCHUP_JOB_NAME,
     WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS,
+    attachment_purge_task,
     backup_schedule_task,
     band_regime_daily_task,
+    collect_and_analyze_notice,
     compare_stats_snapshot_warm_task,
     copilot_events_purge_task,
     development_data_refresh_task,
@@ -538,6 +544,7 @@ class WorkerSettings:
         compare_stats_snapshot_warm_task,
         warm_rag_region_stats_task,
         intraday_collect_task,
+        collect_and_analyze_notice,
     ]
     # 원본 Harness 야간 트리거와 Airflow 주간 재학습 DAG 를 같은 시각으로 이식했습니다.
     # 워커가 여러 대여도 arq 는 크론을 한 번만 실행합니다.
@@ -577,6 +584,16 @@ class WorkerSettings:
             minute=COPILOT_EVENTS_PURGE_MINUTE,
             run_at_startup=False,
             timeout=COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
+        ),
+        # 3단계 첨부 원본 90일 보존 정리(설계서 7.1, 결정 D3-3). 주 1회
+        # 일요일 04:40 KST 로, 매일 04:00 드리프트 감시와 겹치지 않습니다.
+        cron(
+            cast(Any, attachment_purge_task),
+            weekday=COPILOT_ATTACHMENT_PURGE_DAY,
+            hour=COPILOT_ATTACHMENT_PURGE_HOUR,
+            minute=COPILOT_ATTACHMENT_PURGE_MINUTE,
+            run_at_startup=False,
+            timeout=COPILOT_ATTACHMENT_PURGE_JOB_TIMEOUT_SECONDS,
         ),
         # 개찰 완료 지 28일 지난 주의 대형 낙찰결과 매칭률 감시. 재학습 크론 뒤인
         # 월요일 05:00 에 돌려 최신 수집 반영분을 본다.

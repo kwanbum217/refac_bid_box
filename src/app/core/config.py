@@ -220,6 +220,11 @@ class Settings(BaseSettings):
     # 관리자(is_staff)는 재개 전 검증을 위해 False 에서도 접근할 수 있습니다.
     CHATBOT_UI_ENABLED: bool = True
 
+    # AI 입찰 코파일럿 PDF 리포트(설계서 8.6)에 임베딩할 한글 글꼴 파일 경로입니다.
+    # TTF/OTF 절대 경로 또는 프로젝트 루트 기준 상대 경로이며 저장소에는 글꼴을
+    # 넣지 않습니다. 비어 있거나 파일이 없으면 PDF 내려받기를 끄고 404 를 돌려줍니다.
+    COPILOT_PDF_FONT_PATH: str = ""
+
     # LLM & RAG
     # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b) 또는 "gemini"(원본 경로)
     LLM_PROVIDER: str = "ollama"

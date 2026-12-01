@@ -250,14 +250,24 @@ def _risk_card(payload: dict[str, Any]) -> dict[str, Any]:
     return payload["cards"][1]
 
 
-def test_risk_card_is_pending_without_stored_attachment(api_client, isolated_db) -> None:
+def test_risk_card_is_collecting_without_stored_attachment(
+    api_client, isolated_db, monkeypatch
+) -> None:
+    from src.app.services.copilot import cards as cards_module
+
+    monkeypatch.setattr(
+        cards_module,
+        "request_collection",
+        lambda *args, **kwargs: "queued",
+        raising=False,
+    )
     _seed_notice(isolated_db, no="R26BK00000041", attachments=2)
 
     payload = api_client.get(_cards_url("R26BK00000041")).json()
 
     risk = _risk_card(payload)
-    assert risk["status"] == "pending"
-    assert risk["items"][0]["text"] == "준비 중"
+    assert risk["status"] == "collecting"
+    assert risk["items"][0]["text"] == "원문을 가져오는 중입니다. 잠시 뒤 다시 확인합니다."
     assert risk["items"][0]["evidence"] == []
     assert "리스크" not in risk["verdict"]["label"]
 

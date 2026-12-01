@@ -49,6 +49,7 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy'
 charset-normalizer==3.4.9
     # via
     #   pdfminer-six
+    #   reportlab
     #   requests
 chroma-hnswlib==0.7.6
     # via chromadb
@@ -327,6 +328,7 @@ pillow==13.0.0
     #   matplotlib
     #   pdfplumber
     #   rapidocr
+    #   reportlab
 plotly==6.9.0
     # via catboost
 posthog==7.37.3
@@ -398,6 +400,8 @@ redis==5.3.1
     # via
     #   arq
     #   refac-bid-box
+reportlab==5.1.2
+    # via refac-bid-box
 requests==2.34.2
     # via
     #   google-auth
