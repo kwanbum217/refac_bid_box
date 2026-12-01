@@ -1,0 +1,74 @@
+{
+  "schema": "ORCA_WORKER_DONE_V2",
+  "version": "2.1.0",
+  "task_id": "task_2ddb86095461",
+  "status": "succeeded",
+  "branch": "feat/copilot-a3-chatbot-hide-20261201",
+  "commit": "0d16028f",
+  "commit_count": 2,
+  "changed_files": [
+    ".env.example",
+    "docs/ops/environment_variables.md",
+    "src/app/api/ui.py",
+    "src/app/core/config.py",
+    "src/app/core/templating.py",
+    "src/app/main.py",
+    "src/app/templates/base.html",
+    "src/app/templates/bids/result_detail.html",
+    "src/app/templates/index.html",
+    "tests/test_chatbot_ui_toggle_20261201.py",
+    ".orca/reports/copilot_a3_chatbot_hide_20261201.json"
+  ],
+  "read_files": [
+    ".orca/capsules/task_2ddb86095461/capsule.yaml",
+    "docs/design/ai_bid_copilot_stages_design_20261130.md",
+    "docs/ops/environment_variables.md",
+    "src/app/core/config.py",
+    "src/app/core/templating.py",
+    "src/app/api/ui.py",
+    "src/app/api/v1/chatbot.py",
+    "src/app/api/v1/accounts.py",
+    "src/app/main.py",
+    "src/app/templates/base.html",
+    "src/app/templates/index.html",
+    "src/app/templates/bids/result_detail.html",
+    ".env.example",
+    "tests/conftest.py",
+    "tests/test_env_doc_parity.py",
+    "tests/test_logging_config.py",
+    "tests/test_chatbot_api_split.py",
+    "tests/test_dark_mode_rest_20261123.py",
+    "tests/test_chatbot_integration.py",
+    "tests/test_ui_auth_hardening.py",
+    "package.json",
+    "pyproject.toml"
+  ],
+  "verification": [
+    {
+      "command": "uv run pytest tests/test_chatbot_ui_toggle_20261201.py tests/test_env_doc_parity.py -q -m 'not data_assets'",
+      "result": "passed: 11 passed"
+    },
+    {
+      "command": "uv run pytest tests/ -q -m 'not data_assets'",
+      "result": "passed: 11923 passed, 41 skipped, 3 deselected, 2 xfailed in 364.80s"
+    },
+    {
+      "command": "uv run mypy src",
+      "result": "passed: Success: no issues found in 157 source files"
+    },
+    {
+      "command": "python3 scripts/validate_agent_rules.py --quiet",
+      "result": "passed: 검증 통과 22/22 건"
+    },
+    {
+      "command": "npm run build:css",
+      "result": "passed: postcss 빌드 성공"
+    },
+    {
+      "command": "git diff --exit-code -- src/app/static/css/tailwind.css",
+      "result": "passed: exit 0, 산출물 diff 없음"
+    }
+  ],
+  "verdict": "candidate",
+  "blocking_issues": []
+}
