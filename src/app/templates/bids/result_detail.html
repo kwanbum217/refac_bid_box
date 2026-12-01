@@ -133,7 +133,7 @@
                     </div>
                 </div>
 
-                <div class="bg-primary p-8 rounded-xl text-white relative overflow-hidden">
+                {% if chatbot_ui_visible(user) %}<div class="bg-primary p-8 rounded-xl text-white relative overflow-hidden">
                     <h4 class="text-lg font-extrabold mb-3 relative z-10">이 낙찰 결과를 더 알아보기</h4>
                     <p class="text-blue-100 text-[13px] leading-relaxed mb-6 font-medium relative z-10">
                         AI 어드바이저가 공고와 낙찰 기록에서 근거를 찾아 출처와 함께 답합니다.
@@ -141,7 +141,7 @@
                     <a href="{{ url('chatbot:chat_page') }}?result_id={{ result.id }}" class="flex items-center justify-center w-full bg-white text-primary py-3 rounded-lg font-bold text-sm hover:bg-blue-50 transition-all shadow-lg shadow-black/5 relative z-10">
                         AI 어드바이저에게 묻기
                     </a>
-                </div>
+                </div>{% endif %}
             </div>
         </div>
     </div>

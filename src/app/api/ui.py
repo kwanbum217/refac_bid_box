@@ -82,6 +82,14 @@ from src.app.services.search_index_parity import count_db_announcements
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ui"])
 
+
+def require_chatbot_ui_access(user: CustomUser | None = Depends(get_current_user)) -> None:
+    """CHATBOT_UI_ENABLED 가 False 이면 관리자 외 접근을 404 로 숨깁니다."""
+    if settings.CHATBOT_UI_ENABLED or (user is not None and user.is_staff):
+        return
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
 # 채팅 화면의 '색인 공고 N건' 은 색인 문서 수, 곧 서로 다른 공고 수입니다
 # (search_index.py 의 색인 문서 정의: 공고번호+카테고리별 최신 차수 1행).
 # 전체 행 수를 세면 같은 공고의 차수만큼 부풀려집니다.
@@ -441,7 +449,7 @@ def compat_compare(request: Request):
     return _compat_redirect(request, "/bids/compare/")
 
 
-@router.get("/chatbot/")
+@router.get("/chatbot/", dependencies=[Depends(require_chatbot_ui_access)])
 def chat_page(
     request: Request,
     result_id: int | None = Query(None),
@@ -489,7 +497,11 @@ def chat_page(
     return _render(request, "chatbot/chat.html", context, user, "chatbot", db=db)
 
 
-@router.get("/chat/", include_in_schema=False)
+@router.get(
+    "/chat/",
+    include_in_schema=False,
+    dependencies=[Depends(require_chatbot_ui_access)],
+)
 def compat_chat_page(request: Request):
     return _compat_redirect(request, "/chatbot/")
 
