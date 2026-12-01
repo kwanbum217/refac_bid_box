@@ -82,6 +82,40 @@ GATE11_FAIL_VERDICTS = frozenset(
     {"not_proven", "collection_only", "branch_failed", "error", "no_tests"}
 )
 
+# 게이트 11 은 대상 시험을 기준·브랜치 트리에서 따로 실행합니다. 그런데 실행
+# 파이썬이 워크트리 venv 이면 site-packages 의 editable finder(.pth 가 설치한
+# __editable__ meta_path finder 와 네임스페이스 path hook)가 임시 트리 밖의
+# 워크트리 src 를 import 경로에 더합니다. src 아래가 __init__.py 없는 네임스페이스
+# 패키지라 두 경로가 합쳐지고, 기준 트리에 없는 새 하위 패키지가 브랜치 사본에서
+# 발견되어 기준 실행이 통과해 버립니다(2026-12-01 not_proven 오판).
+#
+# 그래서 pytest 를 `-m` 이 아니라 `-c` 부트스트랩으로 띄웁니다. 부트스트랩은
+# editable finder·path hook·sys.path 자리표시자·import 캐시만 걷어내고 site 는
+# 그대로 둡니다. -S, -I 로 site 를 끄면 서드파티 패키지와 pytest 플러그인이 함께
+# 사라지므로 쓰지 않습니다. junit xml 경로와 pytest 인자는 호출자가 그대로 넘깁니다.
+GATE11_ISOLATED_PYTEST_BOOTSTRAP = (
+    "import importlib, sys\n"
+    "\n"
+    "\n"
+    "def _editable(obj):\n"
+    "    names = (getattr(obj, '__module__', ''), getattr(type(obj), '__module__', ''))\n"
+    "    return any('__editable__' in (name or '') for name in names)\n"
+    "\n"
+    "\n"
+    "sys.meta_path[:] = [finder for finder in sys.meta_path if not _editable(finder)]\n"
+    "sys.path_hooks[:] = [\n"
+    "    hook for hook in sys.path_hooks if not _editable(getattr(hook, '__func__', hook))\n"
+    "]\n"
+    "sys.path[:] = [entry for entry in sys.path if '__editable__' not in entry]\n"
+    "for cached in [key for key in sys.path_importer_cache if '__editable__' in str(key)]:\n"
+    "    sys.path_importer_cache.pop(cached, None)\n"
+    "for stale in [name for name in list(sys.modules) if name == 'src' or name.startswith('src.')]:\n"
+    "    sys.modules.pop(stale, None)\n"
+    "importlib.invalidate_caches()\n"
+    "import pytest\n"
+    "sys.exit(pytest.main(sys.argv[1:]))\n"
+)
+
 # 병합 판정(--strict) 통과 증거입니다. premerge_full_suite_gate 와 같은 규칙으로
 # 주 저장소 공통 .cache/ 에 기록해 main 병합 훅이 워크트리 기록을 그대로 읽습니다.
 LEVEL1_STRICT_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
@@ -1287,7 +1321,12 @@ def _gate11_run_tree(
     python_executable: str,
     timeout: int,
 ) -> Gate11RunCounts:
-    """ref 트리를 풀고 대상 시험 파일을 test_ref 판으로 덮어 실행합니다."""
+    """ref 트리를 풀고 대상 시험 파일을 test_ref 판으로 덮어 실행합니다.
+
+    실행 파이썬이 워크트리 venv 이면 editable finder 가 임시 트리 밖의 src 를
+    import 경로에 섞습니다. pytest 를 `-m` 대신 `-c` 부트스트랩으로 띄워 그
+    finder 만 걷어내고, 사설 패키지 경로(site)는 그대로 둡니다.
+    """
     _gate11_extract_tree(repo, ref, destination, timeout)
     _gate11_overlay_test_files(repo, test_ref, destination, target_files, timeout)
 
@@ -1298,8 +1337,8 @@ def _gate11_run_tree(
     xml_path = destination / "gate11_junit.xml"
     cmd = [
         python_executable,
-        "-m",
-        "pytest",
+        "-c",
+        GATE11_ISOLATED_PYTEST_BOOTSTRAP,
         "-q",
         "-m",
         "not data_assets and not e2e",

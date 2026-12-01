@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,23 @@ BASE_DIRTY_SOURCE = "def add(a, b):\n    return a - b\n"
 BASE_DIRTY_TEST = "from src.calc import add\n\n\ndef test_add():\n    assert add(1, 2) == -1\n"
 CLEAN_SOURCE = "def add(a, b):\n    return a + b\n"
 CLEAN_TEST = "from src.calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+
+
+# 워크트리 venv 의 editable finder 가 기준 실행에 브랜치 src 를 섞는 결함을
+# 재현하는 최소 저장소입니다. src/app/services 는 __init__.py 가 없는 네임스페이스
+# 패키지이고, 브랜치가 그 아래 새 하위 패키지(copilot)를 추가합니다. 기준 트리에는
+# copilot 이 없으므로 editable finder 가 없으면 시험은 import 오류로 실패합니다.
+NAMESPACE_PRICING_SOURCE = "def base_price():\n    return 0\n"
+NAMESPACE_PRICING_TEST = "def test_placeholder():\n    assert True\n"
+NEW_SUBPACKAGE_SOURCE = "def quote(unit_price, quantity):\n    return unit_price * quantity\n"
+NEW_SUBPACKAGE_TEST = (
+    "def test_quote_multiplies_unit_price():\n"
+    "    from src.app.services.copilot.market import quote\n"
+    "\n"
+    "    assert quote(1000, 3) == 3000\n"
+)
+
+FAKE_EDITABLE_FINDER_MODULE = "__editable___gate11_fake_finder.py"
 
 
 def _write(path: Path, content: str) -> None:
@@ -89,6 +107,73 @@ def _commit_changes(
         _write(repo / rel, content)
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", message)
+
+
+def _init_namespace_repo(repo: Path) -> str:
+    """__init__.py 없는 네임스페이스 패키지 저장소의 기준 커밋을 만듭니다."""
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _write(repo / "pyproject.toml", PYPROJECT_TOML)
+    _write(repo / "src" / "app" / "services" / "pricing.py", NAMESPACE_PRICING_SOURCE)
+    _write(repo / "tests" / "test_pricing.py", NAMESPACE_PRICING_TEST)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "feat: 서비스 기준 트리를 만든다")
+    return _rev(repo)
+
+
+def _write_fake_editable_finder(directory: Path, source_dir: Path) -> None:
+    """워크트리 venv 의 editable finder 를 흉내 내는 sitecustomize 를 만듭니다.
+
+    실제 setuptools editable 설치가 만드는 모양(클래스 모듈 이름에 '__editable__',
+    sys.meta_path finder, 네임스페이스 path hook, sys.path 자리표시자)을 그대로
+    흉내 냅니다. source_dir 는 editable 설치가 가리키는 저장소의 src 입니다.
+    """
+    mapping = repr({"src": str(source_dir)})
+    namespaces = repr({"src": [str(source_dir)]})
+    module_source = (
+        "import sys\n"
+        "from importlib.machinery import ModuleSpec, PathFinder\n"
+        "\n"
+        f"MAPPING = {mapping}\n"
+        f"NAMESPACES = {namespaces}\n"
+        "PATH_PLACEHOLDER = '__editable__.gate11_fake.finder.__path_hook__'\n"
+        "\n"
+        "\n"
+        "class _EditableFinder:\n"
+        "    @classmethod\n"
+        "    def find_spec(cls, fullname, path=None, target=None):\n"
+        "        if fullname in MAPPING:\n"
+        "            return PathFinder.find_spec(fullname, path=[MAPPING[fullname]])\n"
+        "        return None\n"
+        "\n"
+        "\n"
+        "class _EditableNamespaceFinder:\n"
+        "    @classmethod\n"
+        "    def _path_hook(cls, path):\n"
+        "        if path == PATH_PLACEHOLDER:\n"
+        "            return cls\n"
+        "        raise ImportError\n"
+        "\n"
+        "    @classmethod\n"
+        "    def find_spec(cls, fullname, target=None):\n"
+        "        if fullname in NAMESPACES:\n"
+        "            spec = ModuleSpec(fullname, None, is_package=True)\n"
+        "            spec.submodule_search_locations = [*NAMESPACES[fullname], PATH_PLACEHOLDER]\n"
+        "            return spec\n"
+        "        return None\n"
+        "\n"
+        "\n"
+        "def install():\n"
+        "    sys.meta_path.append(_EditableFinder)\n"
+        "    sys.path_hooks.append(_EditableNamespaceFinder._path_hook)\n"
+        "    if PATH_PLACEHOLDER not in sys.path:\n"
+        "        sys.path.append(PATH_PLACEHOLDER)\n"
+        "\n"
+        "\n"
+        "install()\n"
+    )
+    _write(directory / FAKE_EDITABLE_FINDER_MODULE, module_source)
+    _write(directory / "sitecustomize.py", "import __editable___gate11_fake_finder\n")
 
 
 def _write_capsule(tmp_path: Path, body: str) -> Path:
@@ -444,3 +529,39 @@ def test_gate11_removes_temporary_directories(tmp_path: Path, monkeypatch):
     assert result.raw_data["verdict"] == "proven"
     assert created
     assert all(not Path(path).exists() for path in created)
+
+
+def test_gate11_ignores_editable_finder_src_leak(tmp_path: Path, monkeypatch):
+    """워크트리 venv 의 editable finder 가 기준 실행에 브랜치 src 를 섞지 않습니다.
+
+    editable 설치를 흉내 내는 sitecustomize 가 브랜치 저장소의 src 를 import 경로에
+    더하면, 수정 전 게이트는 기준 트리에 없는 새 하위 패키지(copilot)를 브랜치
+    사본에서 찾아 시험을 통과시킵니다. 그 결과가 not_proven 오판입니다.
+    """
+    repo = tmp_path / "repo"
+    base = _init_namespace_repo(repo)
+    _commit_changes(
+        repo,
+        extra={
+            "src/app/services/copilot/market.py": NEW_SUBPACKAGE_SOURCE,
+            "tests/test_copilot_market.py": NEW_SUBPACKAGE_TEST,
+        },
+        message="feat: 코파일럿 시세 모듈을 추가한다",
+    )
+
+    finder_dir = tmp_path / "venv-site"
+    finder_dir.mkdir()
+    _write_fake_editable_finder(finder_dir, repo / "src")
+    existing = os.environ.get("PYTHONPATH", "")
+    leaked_path = f"{finder_dir}{os.pathsep}{existing}" if existing else str(finder_dir)
+    monkeypatch.setenv("PYTHONPATH", leaked_path)
+
+    result = _run(repo, base)
+
+    assert result.raw_data["verdict"] == "proven"
+    assert result.status == "pass"
+    assert result.raw_data["base_counts"]["failed"] >= 1
+    assert result.raw_data["base_counts"]["errors"] == 0
+    assert result.raw_data["branch_counts"]["failed"] == 0
+    assert result.raw_data["branch_counts"]["errors"] == 0
+    assert result.raw_data["branch_counts"]["passed"] >= 1
