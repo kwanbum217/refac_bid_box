@@ -74,6 +74,9 @@ from src.tasks.scheduled_tasks import (
     RAG_STATS_WARM_MINUTE,
     RESULT_COVERAGE_CATCHUP_JOB_NAME,
     RESULT_COVERAGE_JOB_TIMEOUT_SECONDS,
+    SANCTION_SYNC_HOUR,
+    SANCTION_SYNC_JOB_TIMEOUT_SECONDS,
+    SANCTION_SYNC_MINUTE,
     WEEKLY_RETRAIN_CATCHUP_JOB_NAME,
     WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS,
     backup_schedule_task,
@@ -89,6 +92,7 @@ from src.tasks.scheduled_tasks import (
     run_result_coverage_catchup_task,
     run_schedule_catchup_task,
     run_weekly_retrain_catchup_task,
+    sanction_sync_task,
     warm_bid_preference_task,
     warm_home_summary_task,
     warm_rag_region_stats_task,
@@ -583,6 +587,16 @@ class WorkerSettings:
             minute=0,
             run_at_startup=False,
             timeout=RESULT_COVERAGE_JOB_TIMEOUT_SECONDS,
+        ),
+        # 4단계 부정당 제재 일일 수집(설계서 8.2). 만료·해제 건을 API 가
+        # 돌려주지 않으므로 하루 한 번 응답을 누적해 이력을 남깁니다.
+        # 월요일 05:00 낙찰결과 커버리지, 06:00 용역 예비가격과 겹치지 않습니다.
+        cron(
+            cast(Any, sanction_sync_task),
+            hour=SANCTION_SYNC_HOUR,
+            minute=SANCTION_SYNC_MINUTE,
+            run_at_startup=False,
+            timeout=SANCTION_SYNC_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(

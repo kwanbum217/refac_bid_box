@@ -23,13 +23,14 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
 from functools import wraps
 from pathlib import Path
 from typing import Any, cast
 
 import pandas as pd
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from scripts.backup_recovery_core import DEFAULT_SNAPSHOTS_DIR
@@ -39,9 +40,11 @@ from src.app.core.db import SessionLocal
 from src.app.core.observability import traced_worker_task
 from src.app.core.timeutil import kst_now, kst_today, utcnow
 from src.app.models.bids import BidAnnouncement
+from src.app.models.business import G2BSanction
 from src.app.models.chatbot import PipelineExecution
 from src.app.models.prearng_prices import BidPrearngPrice
 from src.app.models.predictions import RetrainLog
+from src.app.models.schedule_run_log import ScheduleRunLog
 from src.app.services.api_collector import (
     RangeCollectionError,
     api_call_counter,
@@ -3362,3 +3365,101 @@ async def warm_rag_region_stats_task(ctx: dict[str, Any]) -> dict[str, Any]:
     메웁니다. 이 크론은 야간 수집 뒤 비는 이른 아침 구간을 담당합니다.
     """
     return await _run_rag_stats_warm()
+
+
+# ============================================================================
+# 4단계 부정당 제재 일일 수집 (설계서 8.2)
+# ============================================================================
+
+SANCTION_SYNC_SCHEDULE_NAME = "sanction_sync"
+# 05:20 KST. 월요일 05:00 낙찰결과 커버리지, 06:00 용역 예비가격 증분과
+# 겹치지 않으면서 야간 수집(02:00) 결과를 본 뒤에 돕니다.
+SANCTION_SYNC_HOUR = 5
+SANCTION_SYNC_MINUTE = 20
+SANCTION_SYNC_JOB_TIMEOUT_SECONDS = 3600
+# 첫 실행에는 직전 성공 기록이 없으므로 최근 30일을 훑습니다. API 가 조회
+# 시점에 유효한 제재만 돌려주므로 이후 회차는 하루치 증분이면 충분합니다.
+SANCTION_SYNC_INITIAL_LOOKBACK_DAYS = 30
+
+
+def _sanction_sync_start_date(session: Session, today: date) -> date:
+    """직전 성공 수집 다음 날을 돌려준다. 기록이 없으면 최근 30일 전이다.
+
+    우선순위는 영구 실행 이력(`schedule_run_log`)이고, 없으면
+    `g2b_sanctions` 의 마지막 수집 시각을 쓴다. 둘 다 없으면 첫 실행으로 본다.
+    오늘 성공 기록이 있어도 오늘을 다시 조회해 공백 없이 멱등하게 upsert 한다.
+    """
+    last_started_at = session.execute(
+        select(ScheduleRunLog.started_at)
+        .where(
+            ScheduleRunLog.schedule_name == SANCTION_SYNC_SCHEDULE_NAME,
+            ScheduleRunLog.success.is_(True),
+        )
+        .order_by(ScheduleRunLog.started_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if last_started_at is not None:
+        return min(kst_now(last_started_at).date() + timedelta(days=1), today)
+
+    last_fetched_at = session.execute(select(func.max(G2BSanction.fetched_at))).scalar_one_or_none()
+    if last_fetched_at is not None:
+        return min(kst_now(last_fetched_at).date() + timedelta(days=1), today)
+
+    return today - timedelta(days=SANCTION_SYNC_INITIAL_LOOKBACK_DAYS)
+
+
+@traced_worker_task
+@_record_schedule(SANCTION_SYNC_SCHEDULE_NAME)
+async def sanction_sync_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 05:20 KST, 부정당제재를 기간 조회해 `g2b_sanctions` 에 누적한다.
+
+    조달청 API 는 만료·해제 건을 돌려주지 않으므로 응답에서 사라진 행을
+    지우지 않는다. 키가 비어 있으면 HTTP 호출 없이 `disabled` 로 끝낸다.
+    """
+    if not settings.G2B_USRINFO_SERVICE_KEY.strip():
+        logger.info("G2B_USRINFO_SERVICE_KEY 가 비어 있어 부정당제재 수집을 건너뜁니다.")
+        return {"status": "disabled", "reason": "G2B_USRINFO_SERVICE_KEY 미설정"}
+
+    def _sync() -> Any:
+        # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+        import httpx
+
+        from src.app.services.business.sanction_store import ingest_sanctions
+
+        session = SessionLocal()
+        try:
+            end_date = kst_today()
+            start_date = _sanction_sync_start_date(session, end_date)
+            with httpx.Client() as client:
+                return ingest_sanctions(
+                    session,
+                    client=client,
+                    service_key=settings.G2B_USRINFO_SERVICE_KEY,
+                    start_date=start_date,
+                    end_date=end_date,
+                    now=utcnow(),
+                )
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    try:
+        result = await asyncio.to_thread(_sync)
+    except Exception as exc:
+        logger.exception("부정당제재 수집 실패")
+        return {"status": "failed", **safe_error(exc)}
+
+    logger.info(
+        "부정당제재 수집 완료: 수집 %d건, 신규 %d건, 갱신 %d건",
+        result.fetched,
+        result.inserted,
+        result.updated,
+    )
+    return {
+        "status": result.status,
+        "fetched": result.fetched,
+        "inserted": result.inserted,
+        "updated": result.updated,
+    }
