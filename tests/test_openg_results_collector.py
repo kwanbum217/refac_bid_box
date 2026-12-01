@@ -52,6 +52,22 @@ LATER_TABLES = frozenset(
         "schedule_run_log",
         "account_bid_preferences",
         "win_interval_stats",
+        # AI 입찰 코파일럿 2~4단계(e2f3a4b5c6d7, e3f4a5b6c7d8, e5f6a7b8c9d0) 테이블 15개
+        "copilot_usage_events",
+        "copilot_plans",
+        "account_copilot_entitlements",
+        "copilot_usage_ledger",
+        "account_held_licenses",
+        "account_performance_records",
+        "copilot_plan_prices",
+        "bid_attachment_files",
+        "bid_attachment_texts",
+        "bid_risk_findings",
+        "account_business_identities",
+        "g2b_sanctions",
+        "account_win_records",
+        "organizations",
+        "organization_members",
     }
 )
 EXPECTED_COLUMNS = (

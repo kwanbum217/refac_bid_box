@@ -12,6 +12,7 @@ G1(데이터 무손실) 전 테이블 스키마 서명 검증 및 보고서 생�
 
 from __future__ import annotations
 
+import importlib
 import json
 
 import pytest
@@ -324,3 +325,57 @@ def test_generate_verification_report(tmp_path):
     saved = json.loads(report_file.read_text(encoding="utf-8"))
     assert saved["overall_verdict"] == "PASS"
     assert saved["results"][0]["name"] == "ML 가중치 4종 무결성"
+
+
+NEW_COPILOT_TABLE_MODELS = (
+    ("copilot_usage_events", "src.app.models.copilot", "CopilotUsageEvent"),
+    ("copilot_plans", "src.app.models.copilot", "CopilotPlan"),
+    (
+        "account_copilot_entitlements",
+        "src.app.models.copilot",
+        "AccountCopilotEntitlement",
+    ),
+    ("copilot_usage_ledger", "src.app.models.copilot", "CopilotUsageLedger"),
+    ("account_held_licenses", "src.app.models.copilot", "AccountHeldLicense"),
+    (
+        "account_performance_records",
+        "src.app.models.copilot",
+        "AccountPerformanceRecord",
+    ),
+    ("copilot_plan_prices", "src.app.models.copilot", "CopilotPlanPrice"),
+    ("bid_attachment_files", "src.app.models.attachments", "BidAttachmentFile"),
+    ("bid_attachment_texts", "src.app.models.attachments", "BidAttachmentText"),
+    ("bid_risk_findings", "src.app.models.attachments", "BidRiskFinding"),
+    (
+        "account_business_identities",
+        "src.app.models.business",
+        "AccountBusinessIdentity",
+    ),
+    ("g2b_sanctions", "src.app.models.business", "G2BSanction"),
+    ("account_win_records", "src.app.models.business", "AccountWinRecord"),
+    ("organizations", "src.app.models.business", "Organization"),
+    ("organization_members", "src.app.models.business", "OrganizationMember"),
+)
+
+
+@pytest.mark.parametrize(("table_name", "module_name", "class_name"), NEW_COPILOT_TABLE_MODELS)
+def test_copilot_tables_are_covered_by_signature(table_name, module_name, class_name):
+    """코파일럿 2~4단계 신규 테이블도 G1 스키마 서명 대상에 포함되어야 합니다."""
+    try:
+        model = getattr(importlib.import_module(module_name), class_name, None)
+    except ImportError:
+        model = None
+    assert model is not None, f"{module_name}.{class_name} 이 없습니다"
+    assert model.__tablename__ == table_name
+
+    engine = create_engine("sqlite:///:memory:")
+    model.__table__.create(engine)
+    try:
+        signature = extract_table_signature(inspect(engine), table_name)
+    finally:
+        engine.dispose()
+
+    assert signature["primary_key"] == ["id"]
+    assert [column["name"] for column in signature["columns"]] == sorted(
+        column.name for column in model.__table__.columns
+    )

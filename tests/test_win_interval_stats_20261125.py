@@ -512,7 +512,10 @@ def test_model_unique_key_and_collation() -> None:
 def test_migration_is_idempotent_and_has_single_head() -> None:
     assert MIGRATION_PATH.exists(), "승리 구간 통계 마이그레이션이 없습니다."
     script = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini")))
-    assert list(script.get_heads()) == [REVISION]
+    assert len(script.get_heads()) == 1
+    head = script.get_current_head()
+    assert head is not None
+    assert REVISION in {revision.revision for revision in script.iterate_revisions(head, "base")}
 
     spec = importlib.util.spec_from_file_location("win_interval_migration", MIGRATION_PATH)
     assert spec is not None
