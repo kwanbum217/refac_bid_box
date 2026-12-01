@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -26,9 +26,9 @@ from sqlalchemy.orm import Session
 
 from src.app.models.bids import BidAnnouncement
 from src.app.services.announcement_attachments import describe_announcement_links
-from src.app.services.bid_preferences import get_bid_preferences
 from src.app.services.copilot.market import HEADLINE_LABEL, market_headlines_bulk
 from src.app.services.copilot.qualification import (
+    INTEREST_NOTICE,
     SEOUL_TZ,
     STATUS_FAIL,
     VERDICT_CHECK,
@@ -39,6 +39,11 @@ from src.app.services.copilot.qualification import (
     judge_qualification,
     load_notice_facts_bulk,
     normalize_region_name,
+)
+from src.app.services.copilot.self_report import (
+    HELD_LICENSE_BASIS,
+    HELD_LICENSE_NOTICE,
+    load_user_license_basis,
 )
 from src.app.services.win_interval_stats import CATEGORY
 from src.app.services.win_interval_stats import DEFAULT_WINDOW_DAYS as WIN_INTERVAL_WINDOW_DAYS
@@ -52,6 +57,7 @@ SUMMARY_LINE_LABELS = {
 # 5.4 1줄: "{면허 요약} 필요, {지역 요약}. 관심 업종 기준 {판정 라벨}".
 # 면허·지역 제한이 없을 때는 "없음" 문구를 그대로 쓰고 "필요"를 붙이지 않습니다.
 QUALIFICATION_LINE_TEMPLATE = "{license}, {region}. 관심 업종 기준 {label}"
+QUALIFICATION_LINE_HELD_TEMPLATE = "{license}, {region}. 보유 면허 기준 {label}"
 LICENSE_NONE_TEXT = "면허 제한 없음"
 LICENSE_UNKNOWN_TEXT = "면허 제한 확인 필요"
 LICENSE_PHRASE_TEMPLATE = "{names} 필요"
@@ -193,10 +199,14 @@ def build_summary_lines(
     market: MarketHeadline | None,
 ) -> list[dict[str, str]]:
     """3줄 요약을 템플릿으로 조립합니다. 문구에 '확률'을 쓰지 않습니다."""
+    held_basis = judgment.basis.get("user_basis") == HELD_LICENSE_BASIS
+    qualification_template = (
+        QUALIFICATION_LINE_HELD_TEMPLATE if held_basis else QUALIFICATION_LINE_TEMPLATE
+    )
     lines = [
         (
             "qualification",
-            QUALIFICATION_LINE_TEMPLATE.format(
+            qualification_template.format(
                 license=_license_phrase(license_rows),
                 region=_region_phrase(region_rows),
                 label=str(judgment.verdict.get("label", "")),
@@ -256,6 +266,20 @@ def notice_chip_entry(facts: NoticeFacts) -> dict[str, Any]:
     }
 
 
+def with_held_license_basis(judgment: QualificationJudgment) -> QualificationJudgment:
+    """보유 면허 기준으로 판정한 결과의 기준값과 고지를 바꿉니다."""
+    notices = [
+        HELD_LICENSE_NOTICE if text == INTEREST_NOTICE else text for text in judgment.notices
+    ]
+    if HELD_LICENSE_NOTICE not in notices:
+        notices.append(HELD_LICENSE_NOTICE)
+    return replace(
+        judgment,
+        basis={**judgment.basis, "user_basis": HELD_LICENSE_BASIS},
+        notices=notices,
+    )
+
+
 def load_notice_facts(
     session: Session,
     notices: Sequence[NoticeKey],
@@ -286,9 +310,9 @@ def load_notice_facts(
         if key in result and key not in announcements:
             announcements[key] = row
 
-    preferences = get_bid_preferences(session, user_id)
-    license_codes = preferences.license_codes if preferences is not None else None
-    region_code = (preferences.region_code or None) if preferences is not None else None
+    basis = load_user_license_basis(session, user_id)
+    license_codes = basis.judgment_codes or None
+    region_code = basis.region_code
 
     restrictions = load_notice_facts_bulk(session, announcements)
 
@@ -316,6 +340,8 @@ def load_notice_facts(
             user_license_codes=license_codes,
             user_region_code=region_code,
         )
+        if basis.held_license_codes:
+            judgment = with_held_license_basis(judgment)
         result[key] = NoticeFacts(
             key=key,
             bid_ntce_nm=row.bid_ntce_nm,

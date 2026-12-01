@@ -1,0 +1,199 @@
+{% extends 'base.html' %}
+
+{% block title %}보유 면허·공공 실적 - BIDBOX{% endblock %}
+
+{% block page_header %}보유 면허·공공 실적{% endblock %}
+
+{% block content %}
+<div class="min-h-[calc(100vh-128px)] bg-slate-50 py-12 px-4">
+    <div class="max-w-4xl mx-auto space-y-6">
+
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <div class="flex items-center gap-4 mb-2">
+                <div class="min-w-0">
+                    <h1 class="text-2xl font-bold text-slate-900 tracking-tight">보유 면허·공공 실적</h1>
+                    <p class="text-slate-500 text-sm mt-1">AI 입찰 코파일럿이 참가자격을 판정할 때 쓰는 자기 신고 자료입니다.</p>
+                </div>
+                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
+                    <i class="fas fa-arrow-left"></i>
+                    마이페이지
+                </a>
+            </div>
+            <p class="text-xs text-slate-400">보유 면허가 1건 이상이면 관심 업종 대신 보유 면허로 판정하며, 카드에 사용자 신고 기준이라고 표시합니다. 실적은 최근 3년 건수만 표시하고 공고 요건과의 비교는 다음 단계에서 더합니다.</p>
+        </div>
+
+        <!-- 보유 면허 -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-2">
+                <i class="fas fa-id-card text-primary"></i>
+                보유 면허
+            </h2>
+            <p class="text-xs text-slate-400 mb-6">공고 탐색 업종과 같은 코드 체계입니다. 여기에 등록한 면허가 있으면 01 참가자격 카드가 보유 면허 기준으로 판정합니다.</p>
+
+            {% if non_field_errors %}
+            <div class="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                {{ non_field_errors|join(', ') }}
+            </div>
+            {% endif %}
+
+            {% if held_licenses %}
+            <div class="space-y-2 mb-6">
+                {% for row in held_licenses %}
+                <div class="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0">
+                        <p class="text-sm font-bold text-slate-900">{{ row.license_name }} <span class="text-xs font-normal text-slate-400">({{ row.license_code }})</span></p>
+                        <p class="text-xs text-slate-500 mt-0.5">
+                            {% if row.registered_on %}등록일 {{ row.registered_on|date("Y-m-d") }}{% else %}등록일 미입력{% endif %}
+                        </p>
+                    </div>
+                    <form action="/accounts/mypage/licenses/" method="POST" class="shrink-0">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="action" value="license_delete">
+                        <input type="hidden" name="record_id" value="{{ row.id }}">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                            <i class="fas fa-trash-can"></i>
+                            삭제
+                        </button>
+                    </form>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-center mb-6">
+                <i class="fas fa-circle-info text-slate-300 text-xl mb-2"></i>
+                <p class="text-sm text-slate-500">등록한 보유 면허가 없습니다. 관심 업종 기준으로 판정합니다.</p>
+            </div>
+            {% endif %}
+
+            <form action="/accounts/mypage/licenses/" method="POST" class="space-y-4 border-t border-slate-100 pt-6">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="license_add">
+                <h3 class="text-sm font-bold text-slate-700">보유 면허 추가</h3>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="space-y-1.5">
+                        <label for="license_code" class="block text-xs font-bold text-slate-500">업종(면허)</label>
+                        <select id="license_code" name="license_code" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                            <option value="">선택</option>
+                            {% for choice in license_choices %}
+                            <option value="{{ choice.code }}" {% if license_form.license_code == choice.code %}selected{% endif %}>{{ choice.label }}</option>
+                            {% endfor %}
+                        </select>
+                        {% if errors.license_code %}<p class="text-xs text-red-600">{{ errors.license_code|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="license_name" class="block text-xs font-bold text-slate-500">면허 이름(선택)</label>
+                        <input type="text" id="license_name" name="license_name" maxlength="200" value="{{ license_form.license_name }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="비우면 업종 이름">
+                        {% if errors.license_name %}<p class="text-xs text-red-600">{{ errors.license_name|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="registered_on" class="block text-xs font-bold text-slate-500">등록일(선택)</label>
+                        <input type="date" id="registered_on" name="registered_on" value="{{ license_form.registered_on }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        {% if errors.registered_on %}<p class="text-xs text-red-600">{{ errors.registered_on|join(', ') }}</p>{% endif %}
+                    </div>
+                </div>
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                    <i class="fas fa-plus"></i>
+                    보유 면허 등록
+                </button>
+            </form>
+        </div>
+
+        <!-- 공공 실적 -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-2">
+                <i class="fas fa-briefcase text-primary"></i>
+                공공 실적
+            </h2>
+            <p class="text-xs text-slate-400 mb-6">신고 실적 {{ performance_count }}건(최근 3년). 01 카드에는 건수만 표시하며 공고의 실적 제한과 비교하지 않습니다.</p>
+
+            {% if performance_records %}
+            <div class="space-y-2 mb-6">
+                {% for row in performance_records %}
+                <div class="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0">
+                        <p class="text-sm font-bold text-slate-900">{{ row.title }}</p>
+                        <p class="text-xs text-slate-500 mt-0.5">
+                            {{ category_labels.get(row.category, row.category) }} · {{ row.client_name }} · {{ row.contract_amount|intcomma }}원
+                            {% if row.is_public_sector %} · 공공{% endif %}
+                        </p>
+                        <p class="text-xs text-slate-400 mt-0.5">
+                            {% if row.start_date %}{{ row.start_date|date("Y-m-d") }}{% else %}기간 미입력{% endif %}
+                            ~ {% if row.end_date %}{{ row.end_date|date("Y-m-d") }}{% else %}미정{% endif %}
+                        </p>
+                    </div>
+                    <form action="/accounts/mypage/licenses/" method="POST" class="shrink-0">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="action" value="performance_delete">
+                        <input type="hidden" name="record_id" value="{{ row.id }}">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                            <i class="fas fa-trash-can"></i>
+                            삭제
+                        </button>
+                    </form>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-center mb-6">
+                <i class="fas fa-circle-info text-slate-300 text-xl mb-2"></i>
+                <p class="text-sm text-slate-500">등록한 공공 실적이 없습니다.</p>
+            </div>
+            {% endif %}
+
+            <form action="/accounts/mypage/licenses/" method="POST" class="space-y-4 border-t border-slate-100 pt-6">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="performance_add">
+                <h3 class="text-sm font-bold text-slate-700">공공 실적 추가</h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="space-y-1.5">
+                        <label for="category" class="block text-xs font-bold text-slate-500">업무구분</label>
+                        <select id="category" name="category" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                            <option value="">선택</option>
+                            {% for choice in performance_categories %}
+                            <option value="{{ choice.code }}" {% if performance_form.category == choice.code %}selected{% endif %}>{{ choice.label }}</option>
+                            {% endfor %}
+                        </select>
+                        {% if errors.category %}<p class="text-xs text-red-600">{{ errors.category|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="title" class="block text-xs font-bold text-slate-500">용역명</label>
+                        <input type="text" id="title" name="title" maxlength="200" value="{{ performance_form.title }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        {% if errors.title %}<p class="text-xs text-red-600">{{ errors.title|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="client_name" class="block text-xs font-bold text-slate-500">발주처</label>
+                        <input type="text" id="client_name" name="client_name" maxlength="200" value="{{ performance_form.client_name }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        {% if errors.client_name %}<p class="text-xs text-red-600">{{ errors.client_name|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="contract_amount" class="block text-xs font-bold text-slate-500">계약 금액(원)</label>
+                        <input type="number" id="contract_amount" name="contract_amount" min="1" step="1" value="{{ performance_form.contract_amount }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="예: 120000000">
+                        {% if errors.contract_amount %}<p class="text-xs text-red-600">{{ errors.contract_amount|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="start_date" class="block text-xs font-bold text-slate-500">계약 시작일</label>
+                        <input type="date" id="start_date" name="start_date" value="{{ performance_form.start_date }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        {% if errors.start_date %}<p class="text-xs text-red-600">{{ errors.start_date|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5">
+                        <label for="end_date" class="block text-xs font-bold text-slate-500">계약 종료일</label>
+                        <input type="date" id="end_date" name="end_date" value="{{ performance_form.end_date }}" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        {% if errors.end_date %}<p class="text-xs text-red-600">{{ errors.end_date|join(', ') }}</p>{% endif %}
+                    </div>
+                    <div class="space-y-1.5 md:col-span-2">
+                        <label class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                            <input type="checkbox" name="is_public_sector" value="1" class="w-4 h-4 rounded-sm border-slate-300 text-primary focus:ring-primary cursor-pointer" {% if performance_form.is_public_sector %}checked{% endif %}>
+                            공공 발주 실적입니다
+                        </label>
+                    </div>
+                </div>
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                    <i class="fas fa-plus"></i>
+                    실적 등록
+                </button>
+            </form>
+        </div>
+
+    </div>
+</div>
+{% endblock %}
