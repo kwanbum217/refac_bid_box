@@ -131,6 +131,8 @@ class NoticeFacts:
     region_rows: tuple[RegionRow, ...]
     market: MarketHeadline | None
     risk_findings: tuple[BidRiskFinding, ...] = ()
+    user_id: int = 0
+    bid_clse_dt: datetime | None = None
 
     @property
     def notice(self) -> dict[str, str]:
@@ -382,6 +384,8 @@ def load_notice_facts(
             region_rows=tuple(region_rows),
             market=to_market_headline(market_rows.get(_market_key(key))),
             risk_findings=findings.get(key, ()),
+            user_id=user_id,
+            bid_clse_dt=row.bid_clse_dt,
         )
     return result
 
