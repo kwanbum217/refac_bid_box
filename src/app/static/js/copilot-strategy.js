@@ -1,0 +1,463 @@
+/* 공고 상세의 'AI 입찰 전략' 영역(코파일럿 1단계).
+ *
+ * 설계 정본: docs/design/ai_bid_copilot_stages_design_20261130.md 5.6, 5.7, 9.1, 9.2.
+ * 카드 API 는 화면이 열릴 때 한 번만 부르고, 응답 문자열은 textContent 로만
+ * 넣습니다(innerHTML 미사용). 로딩에 실패해도 기존 상세 화면은 그대로 씁니다.
+ */
+(function () {
+    'use strict';
+
+    var section = document.querySelector('[data-copilot-strategy]');
+    if (!section) {
+        return;
+    }
+
+    var bidNtceNo = (section.getAttribute('data-bid-ntce-no') || '').trim();
+    var bidNtceOrd = (section.getAttribute('data-bid-ntce-ord') || '000').trim() || '000';
+    var stateEl = section.querySelector('[data-copilot-strategy-state]');
+    var verdictEl = section.querySelector('[data-copilot-strategy-verdict]');
+    var summaryEl = section.querySelector('[data-copilot-strategy-summary]');
+    var cardsEl = section.querySelector('[data-copilot-strategy-cards]');
+    var questionsEl = section.querySelector('[data-copilot-questions]');
+
+    var CARD_BASE = 'rounded-lg border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-700 dark:bg-slate-900';
+    var BADGE_BASE = 'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold';
+    var TONE_CLASSES = {
+        blue: 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300',
+        green: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
+        orange: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-600 dark:bg-amber-500/10 dark:text-amber-200',
+        red: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300',
+        gray: 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300'
+    };
+    var STATUS_LABELS = {
+        ok: '충족',
+        warn: '주의',
+        fail: '불충족',
+        unknown: '확인 필요',
+        pending: '준비 중'
+    };
+    var STATUS_TONES = {
+        ok: 'green',
+        warn: 'orange',
+        fail: 'red',
+        unknown: 'gray',
+        pending: 'gray'
+    };
+    var CARD_TITLES = {
+        qualification: '01 참가자격',
+        risk: '02 리스크',
+        market: '03 발주처 성향'
+    };
+
+    function element(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) {
+            node.className = className;
+        }
+        if (typeof text === 'string') {
+            node.textContent = text;
+        }
+        return node;
+    }
+
+    function badge(text, tone) {
+        return element('span', BADGE_BASE + ' ' + (TONE_CLASSES[tone] || TONE_CLASSES.gray), text);
+    }
+
+    function statusLabel(status) {
+        return STATUS_LABELS[status] || '확인 필요';
+    }
+
+    function scrollToNode(node) {
+        if (!node) {
+            return;
+        }
+        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        node.classList.add('ring-2', 'ring-primary/40');
+        window.setTimeout(function () {
+            node.classList.remove('ring-2', 'ring-primary/40');
+        }, 1600);
+    }
+
+    function fetchJson(path) {
+        return fetch(path, {
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        }).then(function (response) {
+            if (!response.ok) {
+                throw new Error(String(response.status));
+            }
+            return response.json();
+        });
+    }
+
+    function noticePath(suffix) {
+        return '/api/v1/copilot/notices/' + encodeURIComponent(bidNtceNo) + '/' + suffix
+            + '?ord=' + encodeURIComponent(bidNtceOrd);
+    }
+
+    function renderSummary(lines) {
+        if (!summaryEl || !Array.isArray(lines) || lines.length === 0) {
+            return;
+        }
+        summaryEl.textContent = '';
+        lines.forEach(function (line) {
+            var row = element('div', 'flex gap-2 text-xs');
+            row.appendChild(element('span', 'w-16 shrink-0 font-semibold text-slate-500 dark:text-slate-400', String(line.label || '')));
+            row.appendChild(element('span', 'text-slate-600 dark:text-slate-300', String(line.text || '')));
+            summaryEl.appendChild(row);
+        });
+    }
+
+    function renderVerdict(summary) {
+        if (!verdictEl || !summary) {
+            return;
+        }
+        var parts = [];
+        if (summary.label) {
+            parts.push(String(summary.label));
+        }
+        if (summary.text) {
+            parts.push(String(summary.text));
+        }
+        verdictEl.textContent = parts.join(' · ');
+    }
+
+    function renderEvidenceList(evidence) {
+        var list = element('ul', 'mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400');
+        list.hidden = true;
+        list.setAttribute('data-copilot-evidence', '');
+        (evidence || []).forEach(function (entry) {
+            var item = element('li', '', '');
+            var source = entry && entry.source ? String(entry.source) : '';
+            var value = entry && entry.value ? String(entry.value) : '';
+            var ref = entry && entry.ref ? String(entry.ref) : '';
+            item.textContent = [source, value, ref].filter(Boolean).join(' · ');
+            list.appendChild(item);
+        });
+        return list;
+    }
+
+    function renderCardItems(items) {
+        var wrapper = element('div', 'space-y-2');
+        (items || []).forEach(function (item) {
+            if (!item) {
+                return;
+            }
+            var row = element('div', 'rounded-sm border border-slate-100 p-2.5 dark:border-slate-800');
+            var head = element('div', 'flex flex-wrap items-center justify-between gap-2');
+            head.appendChild(element('span', 'text-xs font-semibold text-slate-800 dark:text-slate-200', String(item.text || '')));
+            head.appendChild(badge(statusLabel(item.status), STATUS_TONES[item.status] || 'gray'));
+            row.appendChild(head);
+
+            var evidence = item.evidence || [];
+            if (evidence.length > 0) {
+                var toggle = element(
+                    'button',
+                    'mt-1.5 text-[11px] font-semibold text-primary hover:underline',
+                    '근거 ' + evidence.length + '건 보기'
+                );
+                toggle.type = 'button';
+                toggle.setAttribute('data-copilot-evidence-toggle', '');
+                toggle.setAttribute('aria-expanded', 'false');
+                var list = renderEvidenceList(evidence);
+                toggle.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    var expanded = toggle.getAttribute('aria-expanded') === 'true';
+                    toggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+                    list.hidden = expanded;
+                    toggle.textContent = expanded
+                        ? '근거 ' + evidence.length + '건 보기'
+                        : '근거 접기';
+                });
+                row.appendChild(toggle);
+                row.appendChild(list);
+            }
+            wrapper.appendChild(row);
+        });
+        return wrapper;
+    }
+
+    function cardHeader(cardKey, verdict) {
+        var header = element('div', 'flex flex-wrap items-center justify-between gap-2');
+        var title = element('h3', 'text-xs font-bold text-slate-900 dark:text-slate-100', CARD_TITLES[cardKey] || cardKey);
+        header.appendChild(title);
+        if (verdict && verdict.label) {
+            var tone = STATUS_TONES[verdict.level === 'ok' ? 'ok' : 'unknown'];
+            if (verdict.code === 'NO_GO' || verdict.level === 'fail') {
+                tone = 'red';
+            } else if (verdict.code === 'CHECK' || verdict.level === 'warn') {
+                tone = 'orange';
+            } else if (verdict.code === 'PENDING') {
+                tone = 'gray';
+            }
+            header.appendChild(badge(String(verdict.label), tone));
+        }
+        return header;
+    }
+
+    function renderQualificationCard(card) {
+        var shell = element('div', CARD_BASE);
+        shell.id = 'copilot-card-qualification';
+        shell.appendChild(cardHeader('qualification', card.verdict));
+        shell.appendChild(renderCardItems(card.items));
+        if (Array.isArray(card.notices) && card.notices.length > 0) {
+            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            notes.textContent = card.notices.map(String).join(' ');
+            shell.appendChild(notes);
+        }
+        return shell;
+    }
+
+    function renderRiskCard(card) {
+        var shell = element('div', CARD_BASE);
+        shell.id = 'copilot-card-risk';
+        shell.appendChild(cardHeader('risk', card.verdict));
+        shell.appendChild(renderCardItems(card.items));
+        if (Array.isArray(card.notices) && card.notices.length > 0) {
+            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            notes.textContent = card.notices.map(String).join(' ');
+            shell.appendChild(notes);
+        }
+        return shell;
+    }
+
+    function metricRow(label, value) {
+        var row = element('div', 'flex items-baseline justify-between gap-2 text-xs');
+        row.appendChild(element('span', 'text-slate-500 dark:text-slate-400', label));
+        row.appendChild(element('span', 'font-semibold text-slate-800 dark:text-slate-200', value));
+        return row;
+    }
+
+    function renderBars(details) {
+        if (!Array.isArray(details.bars) || details.bars.length === 0) {
+            return null;
+        }
+        var wrap = element('div', 'space-y-1');
+        var title = details.quantile_reconstructed ? '분위로 재구성한 막대' : '표본 구간 비중';
+        wrap.setAttribute('title', title);
+        details.bars.forEach(function (bar) {
+            if (!bar) {
+                return;
+            }
+            var low = bar.low === null || bar.low === undefined ? '-' : String(bar.low);
+            var high = bar.high === null || bar.high === undefined ? '-' : String(bar.high);
+            var ratio = Number(bar.ratio);
+            var width = isNaN(ratio) ? 0 : Math.max(0, Math.min(100, ratio * 100));
+            var line = element('div', 'flex items-center gap-2');
+            line.appendChild(element('span', 'w-20 shrink-0 text-[10px] text-slate-400', low + '~' + high));
+            var track = element('div', 'h-2 flex-1 rounded-full bg-slate-100 dark:bg-slate-800');
+            var fill = element('div', 'h-2 rounded-full bg-primary');
+            fill.style.width = width + '%';
+            track.appendChild(fill);
+            line.appendChild(track);
+            wrap.appendChild(line);
+        });
+        return wrap;
+    }
+
+    function renderWinners(details) {
+        var winners = Array.isArray(details.winner_top) ? details.winner_top : [];
+        if (winners.length === 0) {
+            return null;
+        }
+        var wrap = element('div', 'rounded-sm border border-slate-100 p-2.5 dark:border-slate-800');
+        wrap.id = 'copilot-winners';
+        wrap.appendChild(element('div', 'text-[11px] font-semibold text-slate-500 dark:text-slate-400', '최근 낙찰사'));
+        var list = element('ul', 'mt-1 space-y-0.5 text-xs text-slate-700 dark:text-slate-300');
+        winners.forEach(function (winner) {
+            if (!winner) {
+                return;
+            }
+            var count = winner.count === null || winner.count === undefined ? '' : ' ' + winner.count + '건';
+            list.appendChild(element('li', '', String(winner.bidwinnr_nm || '') + count));
+        });
+        wrap.appendChild(list);
+        if (details.winner_average_rate) {
+            wrap.appendChild(element(
+                'p',
+                'mt-1 text-[11px] text-slate-500 dark:text-slate-400',
+                '평균 투찰률 ' + details.winner_average_rate + '%'
+            ));
+        }
+        wrap.appendChild(element(
+            'p',
+            'mt-1 text-[11px] text-slate-400 dark:text-slate-500',
+            '개별 업체 투찰률은 제공하지 않습니다.'
+        ));
+        return wrap;
+    }
+
+    function renderMarketCard(card) {
+        var shell = element('div', CARD_BASE);
+        shell.id = 'copilot-card-market';
+        shell.appendChild(cardHeader('market', card.verdict));
+        var details = card.details;
+        if (!details) {
+            shell.appendChild(renderCardItems(card.items));
+        } else {
+            var metrics = element('div', 'space-y-1');
+            var scope = details.scope_label ? String(details.scope_label) : '';
+            metrics.appendChild(metricRow(
+                '대표값',
+                (details.representative ? String(details.representative) + '%' : '-')
+                    + (scope ? ' (' + scope + ')' : '')
+            ));
+            var windowText = details.window_days ? Math.round(Number(details.window_days) / 365) + '년' : '';
+            metrics.appendChild(metricRow(
+                '빈출 구간',
+                (details.frequent_low ? String(details.frequent_low) : '-')
+                    + '~' + (details.frequent_high ? String(details.frequent_high) : '-') + '%'
+            ));
+            metrics.appendChild(metricRow(
+                '표본',
+                String(details.sample_count || 0) + '건' + (windowText ? ' (최근 ' + windowText + ')' : '')
+            ));
+            if (details.competition_text) {
+                metrics.appendChild(metricRow('경쟁', String(details.competition_text)));
+            }
+            shell.appendChild(metrics);
+
+            var bars = renderBars(details);
+            if (bars) {
+                shell.appendChild(bars);
+            }
+            var winners = renderWinners(details);
+            if (winners) {
+                shell.appendChild(winners);
+            }
+        }
+        if (Array.isArray(card.notices) && card.notices.length > 0) {
+            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            notes.textContent = card.notices.map(String).join(' ');
+            shell.appendChild(notes);
+        }
+        return shell;
+    }
+
+    function cardRenderer(cardKey) {
+        if (cardKey === 'qualification') {
+            return renderQualificationCard;
+        }
+        if (cardKey === 'risk') {
+            return renderRiskCard;
+        }
+        return renderMarketCard;
+    }
+
+    function renderCards(cards) {
+        if (!cardsEl || !Array.isArray(cards)) {
+            return;
+        }
+        cardsEl.textContent = '';
+        cards.forEach(function (card) {
+            if (!card || !card.card) {
+                return;
+            }
+            cardsEl.appendChild(cardRenderer(String(card.card))(card));
+        });
+    }
+
+    function handleQuestion(key) {
+        if (!cardsEl) {
+            return;
+        }
+        if (key === 'qualification') {
+            var qualification = section.querySelector('#copilot-card-qualification');
+            if (qualification) {
+                var toggles = qualification.querySelectorAll('[data-copilot-evidence-toggle]');
+                for (var index = 0; index < toggles.length; index += 1) {
+                    if (toggles[index].getAttribute('aria-expanded') !== 'true') {
+                        toggles[index].click();
+                    }
+                }
+            }
+            scrollToNode(qualification);
+            return;
+        }
+        if (key === 'evaluation') {
+            scrollToNode(document.getElementById('evaluation-card'));
+            return;
+        }
+        if (key === 'competitor') {
+            var winners = section.querySelector('#copilot-winners');
+            scrollToNode(winners || section.querySelector('#copilot-card-market'));
+        }
+    }
+
+    function renderQuestions(questions) {
+        if (!questionsEl || !Array.isArray(questions)) {
+            return;
+        }
+        questionsEl.textContent = '';
+        questions.forEach(function (question) {
+            if (!question) {
+                return;
+            }
+            var enabled = question.enabled === true;
+            var button = element(
+                'button',
+                'inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors '
+                    + (enabled
+                        ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
+                        : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-800/60'),
+                String(question.label || '')
+            );
+            button.type = 'button';
+            button.setAttribute('data-copilot-question', String(question.key || ''));
+            if (!enabled) {
+                button.disabled = true;
+                button.appendChild(element('span', 'text-[10px]', '(준비 중)'));
+                questionsEl.appendChild(button);
+                return;
+            }
+            button.addEventListener('click', function (event) {
+                event.preventDefault();
+                handleQuestion(String(question.key || ''));
+            });
+            questionsEl.appendChild(button);
+        });
+    }
+
+    function finish() {
+        if (window.location.hash === '#strategy') {
+            section.scrollIntoView({ block: 'start' });
+        }
+    }
+
+    if (!bidNtceNo) {
+        if (stateEl) {
+            stateEl.textContent = '전략 정보를 불러오지 못했습니다.';
+        }
+        finish();
+        return;
+    }
+
+    var summaryRequest = fetchJson(noticePath('summary')).catch(function () {
+        return null;
+    });
+    var cardsRequest = fetchJson(noticePath('cards'));
+
+    Promise.all([summaryRequest, cardsRequest]).then(function (results) {
+        var summary = results[0];
+        var payload = results[1];
+        if (summary) {
+            renderSummary(summary.lines);
+        }
+        if (payload) {
+            renderVerdict(payload.verdict_summary);
+            renderCards(payload.cards);
+            renderQuestions(payload.questions);
+        }
+        if (stateEl) {
+            stateEl.textContent = payload ? '' : '전략 정보를 불러오지 못했습니다.';
+        }
+        finish();
+    }).catch(function () {
+        if (stateEl) {
+            stateEl.textContent = '전략 정보를 불러오지 못했습니다.';
+        }
+        finish();
+    });
+})();

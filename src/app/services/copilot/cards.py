@@ -4,7 +4,9 @@
 스키마), 4.3(캐시 없음), 5.7(추천 질문), 5.8(API), 9.2(고지).
 
 1단계 카드는 세 장입니다.
-  - 01 `qualification`: `judge_qualification` 결과를 그대로 싣습니다.
+  - 01 `qualification`: `judge_qualification` 결과를 그대로 싣습니다. 사용자가
+    보유 면허를 신고했으면 판정 기준이 보유 면허로 바뀌고(2단계 6.3), 실적 항목은
+    최근 3년 신고 건수만 표시합니다.
   - 02 `risk`: 3단계 원문 분석 전이므로 `pending`/`준비 중` 자리만 둡니다.
   - 03 `market`: `market_facts` 의 지표·evidence 와 막대·낙찰사 상세를 싣습니다.
 
@@ -27,6 +29,7 @@ from src.app.services.copilot.qualification import (
     SEOUL_TZ,
     QualificationJudgment,
 )
+from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
 from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
 
 CARD_VERSION = 1
@@ -82,10 +85,11 @@ def assemble_cards(
     market: MarketFacts | None,
     attachment_count: int,
     computed_at: str,
+    performance_count: int | None = None,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
-        _qualification_card(notice, judgment, computed_at),
+        _qualification_card(notice, judgment, computed_at, performance_count),
         _risk_card(notice, attachment_count, computed_at),
         _market_card(notice, market, computed_at),
     ]
@@ -99,6 +103,7 @@ def build_cards_response(
     market: MarketFacts | None,
     attachment_count: int,
     computed_at: str,
+    performance_count: int | None = None,
 ) -> dict[str, Any]:
     """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
     cards = assemble_cards(
@@ -107,6 +112,7 @@ def build_cards_response(
         market=market,
         attachment_count=attachment_count,
         computed_at=computed_at,
+        performance_count=performance_count,
     )
     return {
         "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
@@ -144,11 +150,18 @@ def load_cards(
     facts = load_notice_facts(session, [key], user_id=user_id, now=now).get(key)
     if facts is None:
         return None
-    return cards_for_facts(session, facts, now=now)
+    performance_count = recent_performance_count(
+        session, user_id, now=now or datetime.now(SEOUL_TZ)
+    )
+    return cards_for_facts(session, facts, now=now, performance_count=performance_count)
 
 
 def cards_for_facts(
-    session: Session, facts: NoticeFacts, *, now: datetime | None = None
+    session: Session,
+    facts: NoticeFacts,
+    *,
+    now: datetime | None = None,
+    performance_count: int | None = None,
 ) -> dict[str, Any]:
     """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다."""
     market: MarketFacts | None = None
@@ -167,18 +180,22 @@ def cards_for_facts(
         market=market,
         attachment_count=facts.attachment_count,
         computed_at=_computed_at(facts, now),
+        performance_count=performance_count,
     )
 
 
 def _qualification_card(
-    notice: dict[str, str], judgment: QualificationJudgment, computed_at: str
+    notice: dict[str, str],
+    judgment: QualificationJudgment,
+    computed_at: str,
+    performance_count: int | None = None,
 ) -> dict[str, Any]:
     return {
         "card": CARD_QUALIFICATION,
         "version": CARD_VERSION,
         "notice": dict(notice),
         "verdict": dict(judgment.verdict),
-        "items": [_copy_item(item) for item in judgment.items],
+        "items": [_copy_item(item, performance_count=performance_count) for item in judgment.items],
         "basis": {
             "user_basis": str(judgment.basis.get("user_basis", INTEREST_BASIS)),
             "computed_at": computed_at,
@@ -270,12 +287,15 @@ def _market_details(market: MarketFacts) -> dict[str, Any]:
     }
 
 
-def _copy_item(item: dict[str, Any]) -> dict[str, Any]:
+def _copy_item(item: dict[str, Any], *, performance_count: int | None = None) -> dict[str, Any]:
     evidence = item.get("evidence") or []
+    text = str(item.get("text", ""))
+    if item.get("key") == "performance" and performance_count is not None:
+        text = performance_count_text(performance_count)
     return {
         "key": str(item.get("key", "")),
         "status": str(item.get("status", "")),
-        "text": str(item.get("text", "")),
+        "text": text,
         "evidence": [dict(entry) for entry in evidence],
     }
 

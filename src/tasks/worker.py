@@ -57,6 +57,10 @@ from src.tasks.scheduled_tasks import (
     BAND_REGIME_DAILY_MINUTE,
     COMPARE_STATS_WARM_JOB_TIMEOUT_SECONDS,
     COMPARE_STATS_WARM_MINUTES,
+    COPILOT_EVENTS_PURGE_DAY,
+    COPILOT_EVENTS_PURGE_HOUR,
+    COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
+    COPILOT_EVENTS_PURGE_MINUTE,
     DRIFT_MONITOR_CATCHUP_JOB_NAME,
     DRIFT_MONITOR_JOB_TIMEOUT_SECONDS,
     HOME_SUMMARY_WARM_JOB_TIMEOUT_SECONDS,
@@ -75,6 +79,7 @@ from src.tasks.scheduled_tasks import (
     backup_schedule_task,
     band_regime_daily_task,
     compare_stats_snapshot_warm_task,
+    copilot_events_purge_task,
     development_data_refresh_task,
     drift_monitor_task,
     intraday_collect_task,
@@ -558,6 +563,16 @@ class WorkerSettings:
             minute=0,
             run_at_startup=False,
             timeout=DRIFT_MONITOR_JOB_TIMEOUT_SECONDS,
+        ),
+        # 코파일럿 이용 이벤트 보존 삭제(설계서 6.1, 결정 D2-1: 13개월). 월 1회,
+        # 매월 1일 04:10 KST 에 돌려 위 04:00 드리프트와 시각이 겹치지 않게 합니다.
+        cron(
+            cast(Any, copilot_events_purge_task),
+            day=COPILOT_EVENTS_PURGE_DAY,
+            hour=COPILOT_EVENTS_PURGE_HOUR,
+            minute=COPILOT_EVENTS_PURGE_MINUTE,
+            run_at_startup=False,
+            timeout=COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
         ),
         # 개찰 완료 지 28일 지난 주의 대형 낙찰결과 매칭률 감시. 재학습 크론 뒤인
         # 월요일 05:00 에 돌려 최신 수집 반영분을 본다.
