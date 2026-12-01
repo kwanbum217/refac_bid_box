@@ -26,10 +26,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from src.app.api.v1.accounts import require_current_user
+from src.app.core.cache import RedisConnection
 from src.app.core.db import get_db
 from src.app.core.timeutil import utcnow
 from src.app.models.accounts import CustomUser
 from src.app.services.copilot.cards import load_cards
+from src.app.services.copilot.collect_trigger import get_collect_redis
 from src.app.services.copilot.events import record_event
 from src.app.services.copilot.qualification import MAX_BULK_NOTICES, SEOUL_TZ
 from src.app.services.copilot.summary import (
@@ -97,8 +99,16 @@ def notice_cards_endpoint(
     ord: str = Query(default="000", max_length=10),
     db: Session = Depends(get_db),
     user: CustomUser = Depends(require_current_user),
+    redis: RedisConnection = Depends(get_collect_redis),
 ) -> dict[str, Any]:
-    payload = load_cards(db, bid_ntce_no, ord, user_id=user.id, now=datetime.now(SEOUL_TZ))
+    payload = load_cards(
+        db,
+        bid_ntce_no,
+        ord,
+        user_id=user.id,
+        now=datetime.now(SEOUL_TZ),
+        redis=redis,
+    )
     if payload is None:
         raise HTTPException(status_code=404, detail=NOTICE_NOT_FOUND)
     return payload

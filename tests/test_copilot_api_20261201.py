@@ -254,7 +254,15 @@ def test_summary_matches_requested_order(api_client, isolated_db) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_cards_endpoint_returns_three_cards(api_client, isolated_db) -> None:
+def test_cards_endpoint_returns_three_cards(api_client, isolated_db, monkeypatch) -> None:
+    from src.app.services.copilot import cards as cards_module
+
+    monkeypatch.setattr(
+        cards_module,
+        "request_collection",
+        lambda *args, **kwargs: "queued",
+        raising=False,
+    )
     _seed_notice(isolated_db, attachments=1)
     _seed_interval(isolated_db)
 
@@ -271,8 +279,8 @@ def test_cards_endpoint_returns_three_cards(api_client, isolated_db) -> None:
     assert qualification["verdict"]["code"] == "GO_SCOPE"
     assert qualification["version"] == 1
     assert qualification["notice"] == {"bid_ntce_no": NOTICE_NO, "bid_ntce_ord": "000"}
-    assert risk["status"] == "pending"
-    assert risk["items"][0]["text"] == "준비 중"
+    assert risk["status"] == "collecting"
+    assert risk["items"][0]["text"] == "원문을 가져오는 중입니다. 잠시 뒤 다시 확인합니다."
     assert market["verdict"]["code"] == "OK"
     assert market["details"]["scope_label"] == "발주처"
     assert market["details"]["sample_count"] == 40

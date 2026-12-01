@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pandas as pd
 from sqlalchemy import func, select
@@ -103,6 +103,15 @@ COPILOT_EVENTS_PURGE_MINUTE = 10
 # 기본 job_timeout(1800초)보다 길어야 한다는 기존 크론 계약을 따릅니다. 배치가
 # 많아도 한 번에 오래 잡지 않도록 상한은 1시간입니다.
 COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS = 3600
+
+# 코파일럿 3단계 첨부 원본 보존 정리(설계서 7.1, 결정 D3-3: 90일). 주 1회
+# 일요일 04:40 KST 로 돌려 매일 04:00 드리프트 감시·월요일 05:00 낙찰결과
+# 커버리지와 시각이 겹치지 않게 합니다.
+COPILOT_ATTACHMENT_PURGE_DAY: Literal["sun"] = "sun"
+COPILOT_ATTACHMENT_PURGE_HOUR = 4
+COPILOT_ATTACHMENT_PURGE_MINUTE = 40
+COPILOT_ATTACHMENT_PURGE_JOB_TIMEOUT_SECONDS = 3600
+ATTACHMENT_RETENTION_DAYS = 90
 
 
 def _record_schedule(
@@ -288,6 +297,122 @@ async def copilot_events_purge_task(ctx: dict[str, Any]) -> dict[str, Any]:
         "status": "success",
         "deleted": deleted,
         "retention_months": EVENT_RETENTION_MONTHS,
+    }
+
+
+@traced_worker_task
+async def collect_and_analyze_notice(
+    ctx: dict[str, Any], bid_ntce_no: str, bid_ntce_ord: str = "000"
+) -> dict[str, Any]:
+    """공고 첨부를 내려받아 저장한 뒤 원문 리스크 분석까지 수행합니다.
+
+    02 카드를 처음 연 요청이 큐에 넣는 작업입니다(설계서 7.1, 결정 D3-2).
+    내려받기는 `store.collect_notice`, 분석은 `risk_findings.analyze_notice` 가
+    담당합니다. 끝나면 중복 방지 잠금을 지우고, 저장된 첨부 없이 실패만 남았으면
+    24시간 재시도 억제 표시를 둡니다. 작업 자체가 실패해도 잠금은 반드시 지웁니다.
+    """
+    from src.app.services.copilot import collect_trigger as trigger
+
+    def _work() -> dict[str, Any]:
+        # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+        import httpx
+
+        from src.app.services.attachments.store import DEFAULT_STORAGE_ROOT, collect_notice
+        from src.app.services.copilot.risk_findings import (
+            analyze_notice,
+            contract_kind_for_category,
+            contract_scope_for_institution,
+        )
+
+        session = SessionLocal()
+        try:
+            announcement = session.execute(
+                select(BidAnnouncement).where(
+                    BidAnnouncement.bid_ntce_no == bid_ntce_no,
+                    BidAnnouncement.bid_ntce_ord == bid_ntce_ord,
+                )
+            ).scalar_one_or_none()
+            if announcement is None:
+                return {"status": "not_found", "stored": 0, "failed": 0, "skipped": 0}
+            with httpx.Client() as client:
+                collected = collect_notice(
+                    session,
+                    bid_ntce_no=bid_ntce_no,
+                    bid_ntce_ord=bid_ntce_ord,
+                    raw_data=announcement.raw_data or {},
+                    client=client,
+                    storage_root=DEFAULT_STORAGE_ROOT,
+                )
+            findings = analyze_notice(
+                session,
+                bid_ntce_no=bid_ntce_no,
+                bid_ntce_ord=bid_ntce_ord,
+                contract_kind=contract_kind_for_category(announcement.category),
+                contract_scope=contract_scope_for_institution(announcement.dminstt_nm),
+            )
+            session.commit()
+            return {
+                "status": "success",
+                "stored": len(collected.stored),
+                "failed": len(collected.failed),
+                "skipped": len(collected.skipped),
+                "findings": len(findings),
+            }
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    redis = ctx.get("redis")
+    try:
+        result = await asyncio.to_thread(_work)
+    except Exception as exc:
+        logger.exception("코파일럿 첨부 수집·원문 분석 실패 (%s/%s)", bid_ntce_no, bid_ntce_ord)
+        await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
+        return {"status": "failed", **safe_error(exc)}
+
+    await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
+    if result["status"] == "success" and result["stored"] == 0 and result["failed"] > 0:
+        await trigger.mark_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
+    return result
+
+
+@traced_worker_task
+@_record_schedule("copilot_attachment_purge")
+async def attachment_purge_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매주 일요일 04:40, 90일 지난 첨부 원본 파일만 지웁니다.
+
+    추출 텍스트와 독소조항 결과는 남기고 원본만 정리합니다(설계서 7.1,
+    결정 D3-3). 기간 경계는 `store.purge_expired_files` 가 담당합니다.
+    """
+    from src.app.services.attachments.store import purge_expired_files
+
+    def _purge() -> int:
+        session = SessionLocal()
+        try:
+            return purge_expired_files(
+                session,
+                now=utcnow(),
+                retention_days=ATTACHMENT_RETENTION_DAYS,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    try:
+        purged = await asyncio.to_thread(_purge)
+    except Exception as exc:
+        logger.exception("코파일럿 첨부 원본 보존 정리 실패")
+        return {"status": "failed", **safe_error(exc)}
+
+    logger.info("코파일럿 첨부 원본 보존 정리 완료 (만료 %d건)", purged)
+    return {
+        "status": "success",
+        "purged": purged,
+        "retention_days": ATTACHMENT_RETENTION_DAYS,
     }
 
 
