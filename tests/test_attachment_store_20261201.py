@@ -476,7 +476,7 @@ def test_collect_notice_keeps_file_when_format_unsupported(isolated_db, tmp_path
     row = isolated_db.scalars(select(BidAttachmentFile)).one()
     assert row.status == "stored"
     assert row.error is not None
-    assert "hwp" in row.error
+    assert "hwp" in row.error.lower()
     count = isolated_db.scalar(select(func.count()).select_from(BidAttachmentText))
     assert count == 0
 
