@@ -19,6 +19,10 @@ PARA_HEADER = 0x10 + 50
 PARA_TEXT = 0x10 + 51
 CTRL_HEADER = 0x10 + 55
 LIST_HEADER = 0x10 + 56
+TABLE = 0x10 + 61
+
+# HWP 5.0 은 컨트롤 ID 를 역순 바이트로 저장하므로 `tbl ` 은 `b" lbt"` 입니다.
+TABLE_CTRL_ID = b" lbt"
 
 
 class _FakeOle:
@@ -89,7 +93,7 @@ def _install_fake(monkeypatch: pytest.MonkeyPatch, streams: dict[str, bytes]) ->
     return hwp_module
 
 
-def _table_body(ctrl_id: bytes) -> bytes:
+def _table_body(ctrl_id: bytes = TABLE_CTRL_ID) -> bytes:
     return b"".join(
         [
             _record(PARA_HEADER, 0),
@@ -97,14 +101,15 @@ def _table_body(ctrl_id: bytes) -> bytes:
             _record(PARA_HEADER, 0),
             _record(PARA_TEXT, 1, b""),
             _record(CTRL_HEADER, 1, ctrl_id + b"\x00" * 22),
+            _record(TABLE, 2, b"\x01\x00\x02\x00" + b"\x00" * 4),
             _record(LIST_HEADER, 2),
-            _record(PARA_HEADER, 3),
-            _record(PARA_TEXT, 4, _text("지체상금률")),
-            _record(PARA_HEADER, 3),
-            _record(PARA_TEXT, 4, b""),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, _text("지체상금률")),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, b""),
             _record(LIST_HEADER, 2),
-            _record(PARA_HEADER, 3),
-            _record(PARA_TEXT, 4, _text("1/1000")),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, _text("1/1000")),
             _record(PARA_HEADER, 0),
             _record(PARA_TEXT, 1, _text("제2조 범위")),
         ]
@@ -154,11 +159,10 @@ def test_decode_para_text_drops_inline_control_payload() -> None:
     assert decode_para_text(raw.encode("utf-16-le")) == "앞뒤"
 
 
-@pytest.mark.parametrize("ctrl_id", [b"tbl ", b"lbat"])
 def test_extract_hwp_separates_body_paragraphs_and_table_cells(
-    monkeypatch: pytest.MonkeyPatch, ctrl_id: bytes
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    hwp_module = _install_fake(monkeypatch, _streams([_table_body(ctrl_id)], compressed=True))
+    hwp_module = _install_fake(monkeypatch, _streams([_table_body()], compressed=True))
 
     units = hwp_module.extract_hwp(OLE_MAGIC + b"\x00" * 8)
 
@@ -170,6 +174,72 @@ def test_extract_hwp_separates_body_paragraphs_and_table_cells(
         ("cell", 1, "1/1000", 1, 2),
         ("para", 1, "제2조 범위", None, None),
     ]
+
+
+def test_extract_hwp_ignores_non_table_control_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = b"".join(
+        [
+            _record(PARA_HEADER, 0),
+            _record(PARA_TEXT, 1, _text("본문")),
+            _record(CTRL_HEADER, 1, b"dces" + b"\x00" * 22),
+            _record(LIST_HEADER, 2),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, _text("구역 정의")),
+        ]
+    )
+    hwp_module = _install_fake(monkeypatch, _streams([body]))
+
+    units = hwp_module.extract_hwp(OLE_MAGIC + b"\x00" * 8)
+
+    assert [(unit.unit_type, unit.text, unit.table_index) for unit in units] == [
+        ("para", "본문", None),
+        ("para", "구역 정의", None),
+    ]
+
+
+def test_extract_hwp_numbers_nested_tables_separately(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = b"".join(
+        [
+            _record(PARA_HEADER, 0),
+            _record(PARA_TEXT, 1, _text("본문")),
+            _record(CTRL_HEADER, 1, TABLE_CTRL_ID + b"\x00" * 22),
+            _record(TABLE, 2, b"\x01\x00\x01\x00" + b"\x00" * 4),
+            _record(LIST_HEADER, 2),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, _text("바깥셀")),
+            _record(CTRL_HEADER, 3, TABLE_CTRL_ID + b"\x00" * 22),
+            _record(TABLE, 4, b"\x01\x00\x01\x00" + b"\x00" * 4),
+            _record(LIST_HEADER, 4),
+            _record(PARA_HEADER, 4),
+            _record(PARA_TEXT, 5, _text("안쪽셀")),
+            _record(PARA_HEADER, 2),
+            _record(PARA_TEXT, 3, _text("계속")),
+            _record(PARA_HEADER, 0),
+            _record(PARA_TEXT, 1, _text("끝")),
+        ]
+    )
+    hwp_module = _install_fake(monkeypatch, _streams([body]))
+
+    units = hwp_module.extract_hwp(OLE_MAGIC + b"\x00" * 8)
+
+    assert [
+        (unit.unit_type, unit.index, unit.text, unit.table_index, unit.cell_index) for unit in units
+    ] == [
+        ("para", 0, "본문", None, None),
+        ("cell", 0, "바깥셀", 1, 1),
+        ("cell", 1, "안쪽셀", 2, 1),
+        ("cell", 2, "계속", 1, 1),
+        ("para", 1, "끝", None, None),
+    ]
+
+
+def test_extract_hwp_numbers_tables_across_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    hwp_module = _install_fake(monkeypatch, _streams([_table_body(), _table_body()]))
+
+    units = hwp_module.extract_hwp(OLE_MAGIC + b"\x00" * 8)
+
+    assert [unit.table_index for unit in units if unit.unit_type == "cell"] == [1, 1, 2, 2]
+    assert [unit.index for unit in units if unit.unit_type == "para"] == [0, 1, 2, 3]
 
 
 def test_extract_hwp_numbers_paragraphs_across_sections(monkeypatch: pytest.MonkeyPatch) -> None:
