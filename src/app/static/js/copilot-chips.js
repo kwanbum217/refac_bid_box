@@ -24,6 +24,12 @@
         return TONE_CLASSES[tone] || TONE_CLASSES.blue;
     }
 
+    function track(event, fields) {
+        if (typeof window.copilotTrack === 'function') {
+            window.copilotTrack(event, fields);
+        }
+    }
+
     function keyOf(row) {
         var no = (row.getAttribute('data-bid-ntce-no') || '').trim();
         if (!no) {
@@ -161,6 +167,7 @@
             button.setAttribute('aria-expanded', 'false');
             return;
         }
+        track('chip_open', { bid_ntce_no: target.key.no, bid_ntce_ord: target.key.ord });
         var url = SUMMARY_BASE + encodeURIComponent(target.key.no) + '/summary?ord=' + encodeURIComponent(target.key.ord);
         fetch(url, {
             credentials: 'same-origin',
