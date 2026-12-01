@@ -91,6 +91,16 @@ SCHEDULER_SOURCE = "local_scheduler"
 # 수집 실행 공백 알림 임계(시간). 3일 이상 수집이 멈추면 사람에게 닿아야 합니다.
 COLLECTION_GAP_ALERT_HOURS = 72
 
+# 코파일럿 이용 이벤트 보존 삭제(설계서 6.1, 결정 D2-1: 13개월).
+# 매월 1일 04:10 KST 에 돌려 같은 날 02:00 수집·03:00 재학습·04:00 드리프트와
+# 시각이 겹치지 않게 합니다.
+COPILOT_EVENTS_PURGE_DAY = 1
+COPILOT_EVENTS_PURGE_HOUR = 4
+COPILOT_EVENTS_PURGE_MINUTE = 10
+# 기본 job_timeout(1800초)보다 길어야 한다는 기존 크론 계약을 따릅니다. 배치가
+# 많아도 한 번에 오래 잡지 않도록 상한은 1시간입니다.
+COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS = 3600
+
 
 def _record_schedule(
     schedule_name: str,
@@ -237,6 +247,45 @@ async def backup_schedule_task(ctx: dict[str, Any]) -> dict[str, Any]:
         logger.exception("정기 백업 실패")
         await notify_task_failure("통합 백업 스케줄", summarize_error(exc))
         return {"status": "failed", **safe_error(exc)}
+
+
+@traced_worker_task
+@_record_schedule("copilot_events_purge")
+async def copilot_events_purge_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매월 1일 04:10, 13개월 지난 코파일럿 이용 이벤트를 배치로 삭제합니다.
+
+    삭제는 `purge_old_events` 가 id 순 배치로 끊어 지우므로 전 행 삭제로 인한
+    긴 잠금이 생기지 않습니다. 보존 기간(13개월)은 결정 D2-1 입니다.
+    """
+    # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+    from src.app.services.copilot.events import EVENT_RETENTION_MONTHS, purge_old_events
+
+    def _purge() -> int:
+        session = SessionLocal()
+        try:
+            return purge_old_events(
+                session,
+                now=utcnow(),
+                retention_months=EVENT_RETENTION_MONTHS,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    try:
+        deleted = await asyncio.to_thread(_purge)
+    except Exception as exc:
+        logger.exception("코파일럿 이용 이벤트 보존 삭제 실패")
+        return {"status": "failed", **safe_error(exc)}
+
+    logger.info("코파일럿 이용 이벤트 보존 삭제 완료 (삭제 %d건)", deleted)
+    return {
+        "status": "success",
+        "deleted": deleted,
+        "retention_months": EVENT_RETENTION_MONTHS,
+    }
 
 
 def _create_scheduled_execution(
