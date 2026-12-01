@@ -1,0 +1,417 @@
+version: "1.0.0"
+generated_on: "2026-12-01"
+
+# AI 입찰 코파일럿 02 카드 독소조항 스캐너의 비교 기준표.
+# 지체상금률은 1일 1,000분의 비율(per_mille_per_day), 하자담보책임기간은 년 단위입니다.
+# 출처와 시행일은 국가법령정보센터 조문 원문 확인 결과입니다.
+entries:
+  # 지체상금률: 국가계약
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: construction
+    value: 0.5
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제1호"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "1. 공사: 1천분의 0.5"
+
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: goods_manufacture_purchase
+    value: 0.75
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제2호"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "2. 물품의 제조ㆍ구매(영 제16조 제3항에 따라 소프트웨어사업시 물품과 용역을 일괄하여 입찰에 부치는 경우를 포함한다. 이하 이 호에서 같다): 1천분의 0.75."
+
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: goods_manufacture_purchase_approved_turnkey
+    value: 0.5
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제2호 단서"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "다만, 계약 이후 설계와 제조가 일괄하여 이루어지고, 그 설계에 대하여 발주한 중앙관서의 장의 승인이 필요한 물품의 제조ㆍ구매의 경우에는 1천분의 0.5로 한다."
+
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: service
+    value: 1.25
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제3호"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "3. 물품의 수리ㆍ가공ㆍ대여,용역(영 제16조 제3항에 따라 소프트웨어사업시 물품과 용역을 일괄하여 입찰에 부치는 경우의 그 용역을 제외한다) 및 기타: 1천분의 1.25"
+
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: military_food_manufacture_purchase
+    value: 1.5
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제4호"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "4. 군용 음ㆍ식료품 제조ㆍ구매: 1천분의 1.5"
+
+  - clause: delay_penalty
+    contract_scope: national
+    contract_kind: transport_storage_grain_processing
+    value: 2.5
+    unit: per_mille_per_day
+    source_title: "국가를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제5호"
+    effective_date: "2026-01-02"
+    url: "https://www.law.go.kr/법령/국가를당사자로하는계약에관한법률시행규칙"
+    quote: "5. 운송ㆍ보관 및 양곡가공: 1천분의 2.5"
+
+  # 지체상금률: 지방계약
+  - clause: delay_penalty
+    contract_scope: local
+    contract_kind: construction
+    value: 0.5
+    unit: per_mille_per_day
+    source_title: "지방자치단체를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제1호"
+    effective_date: "2026-10-25"
+    url: "https://www.law.go.kr/법령/지방자치단체를당사자로하는계약에관한법률시행규칙"
+    quote: "1. 공사: 1000분의 0.5"
+
+  - clause: delay_penalty
+    contract_scope: local
+    contract_kind: goods_manufacture_purchase
+    value: 0.8
+    unit: per_mille_per_day
+    source_title: "지방자치단체를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제2호"
+    effective_date: "2026-10-25"
+    url: "https://www.law.go.kr/법령/지방자치단체를당사자로하는계약에관한법률시행규칙"
+    quote: "2. 물품의 제조ㆍ구매(영 제16조 제3항에 따라 소프트웨어사업 시 물품과 용역을 한꺼번에 입찰에 부치는 경우를 포함한다): 1000분의 0.8."
+
+  - clause: delay_penalty
+    contract_scope: local
+    contract_kind: goods_manufacture_purchase_approved_turnkey
+    value: 0.5
+    unit: per_mille_per_day
+    source_title: "지방자치단체를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제2호 단서"
+    effective_date: "2026-10-25"
+    url: "https://www.law.go.kr/법령/지방자치단체를당사자로하는계약에관한법률시행규칙"
+    quote: "다만, 계약 이후 설계와 제조가 일괄하여 이루어지고, 그 설계에 대하여 발주한 지방자치단체의 장의 승인이 필요한 물품의 제조ㆍ구매의 경우에는 1000분의 0.5로 한다."
+
+  - clause: delay_penalty
+    contract_scope: local
+    contract_kind: service
+    value: 1.3
+    unit: per_mille_per_day
+    source_title: "지방자치단체를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제3호"
+    effective_date: "2026-10-25"
+    url: "https://www.law.go.kr/법령/지방자치단체를당사자로하는계약에관한법률시행규칙"
+    quote: "3. 물품의 수리ㆍ가공ㆍ대여, 용역(영 제16조 제3항에 따라 소프트웨어사업 시 물품과 용역을 한꺼번에 입찰에 부치는 경우 그 용역은 제외한다), 그 밖의 계약: 1000분의 1.3"
+
+  - clause: delay_penalty
+    contract_scope: local
+    contract_kind: transport_storage_grain_processing
+    value: 2.5
+    unit: per_mille_per_day
+    source_title: "지방자치단체를 당사자로 하는 계약에 관한 법률 시행규칙"
+    article: "제75조 제4호"
+    effective_date: "2026-10-25"
+    url: "https://www.law.go.kr/법령/지방자치단체를당사자로하는계약에관한법률시행규칙"
+    quote: "4. 운송ㆍ보관 및 양곡가공: 1000분의 2.5"
+
+  # 하자담보책임기간: 국가계약 공사(건설산업기본법 시행령 별표 4 위임)
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_bridge_rc_large
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①기둥사이의 거리가 50m 이상이거나 길이가 500m 이상인 교량의 철근콘크리트 또는 철골구조부 10년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_bridge_rc_small
+    value: 7
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "②길이가 500m 미만인 교량의 철근콘크리트 또는 철골구조부 7년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_bridge_other
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ③"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "③교량 중 ①ㆍ② 외의 공종(교면포장ㆍ이음부ㆍ난간시설 등) 2년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_tunnel_rc
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제2호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①터널(지하철을 포함한다)의 철근콘크리트 또는 철골구조부 10년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_road_concrete
+    value: 3
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제6호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "① 콘크리트 포장 도로[암거(땅속 또는 구조물 속 도랑) 및 측구(길도랑)를 포함한다] 3년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_road_asphalt
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제6호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "② 아스팔트 포장 도로(암거 및 측구를 포함한다) 2년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_dam_main
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제7호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "① 본체 및 여수로 부분 10년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_water_sewer_rc
+    value: 7
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제8호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①철근콘크리트ㆍ철골구조부 7년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_landscape
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제11호"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "조경시설물 및 조경식재 2년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_building_wall
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①대형공공성 건축물(공동주택, 종합병원, 관광숙박시설, 문화 및 집회시설, 대규모 점포와 16층 이상 기타 용도의 건축물)의 기둥 및 내력벽 10년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_building_structural
+    value: 5
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "②대형공공성 건축물 중 기둥 및 내력벽 외의 구조상 주요부분과 ① 외의 건축물 중 구조상 주요부분 5년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_building_other
+    value: 1
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ③"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "③건축물 중 ①ㆍ②와 제15호의 전문공사를 제외한 기타부분 1년"
+
+  - clause: defect_liability
+    contract_scope: national
+    contract_kind: construction_specialty_waterproofing
+    value: 3
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(국가계약법 시행규칙 제70조 제1항 제1호 위임)"
+    article: "별표 4 제15호 ④"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "④방 수 3년"
+
+  # 하자담보책임기간: 지방계약 공사(같은 별표 4 위임)
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_bridge_rc_large
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①기둥사이의 거리가 50m 이상이거나 길이가 500m 이상인 교량의 철근콘크리트 또는 철골구조부 10년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_bridge_rc_small
+    value: 7
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "②길이가 500m 미만인 교량의 철근콘크리트 또는 철골구조부 7년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_bridge_other
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제1호 ③"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "③교량 중 ①ㆍ② 외의 공종(교면포장ㆍ이음부ㆍ난간시설 등) 2년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_tunnel_rc
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제2호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①터널(지하철을 포함한다)의 철근콘크리트 또는 철골구조부 10년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_road_concrete
+    value: 3
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제6호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "① 콘크리트 포장 도로[암거(땅속 또는 구조물 속 도랑) 및 측구(길도랑)를 포함한다] 3년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_road_asphalt
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제6호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "② 아스팔트 포장 도로(암거 및 측구를 포함한다) 2년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_dam_main
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제7호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "① 본체 및 여수로 부분 10년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_water_sewer_rc
+    value: 7
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제8호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①철근콘크리트ㆍ철골구조부 7년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_landscape
+    value: 2
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제11호"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "조경시설물 및 조경식재 2년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_building_wall
+    value: 10
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ①"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "①대형공공성 건축물(공동주택, 종합병원, 관광숙박시설, 문화 및 집회시설, 대규모 점포와 16층 이상 기타 용도의 건축물)의 기둥 및 내력벽 10년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_building_structural
+    value: 5
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ②"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "②대형공공성 건축물 중 기둥 및 내력벽 외의 구조상 주요부분과 ① 외의 건축물 중 구조상 주요부분 5년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_building_other
+    value: 1
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제14호 ③"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "③건축물 중 ①ㆍ②와 제15호의 전문공사를 제외한 기타부분 1년"
+
+  - clause: defect_liability
+    contract_scope: local
+    contract_kind: construction_specialty_waterproofing
+    value: 3
+    unit: years
+    source_title: "건설산업기본법 시행령 별표 4(지방계약법 시행규칙 제68조 제1항 제1호 위임)"
+    article: "별표 4 제15호 ④"
+    effective_date: "2026-06-23"
+    url: "https://www.law.go.kr/법령/건설산업기본법시행령"
+    quote: "④방 수 3년"
