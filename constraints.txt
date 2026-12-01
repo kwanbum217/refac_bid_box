@@ -223,6 +223,8 @@ numpy==2.5.1 ; python_full_version >= '3.12'
     #   statsmodels
 oauthlib==4.0.1
     # via requests-oauthlib
+olefile==0.47
+    # via refac-bid-box
 omegaconf==2.4.0
     # via rapidocr
 onnxruntime==1.28.0
