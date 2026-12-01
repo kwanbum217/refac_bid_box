@@ -5,11 +5,12 @@
 판정은 `qualification.judge_qualification`, 시장 한 줄은 `market_headlines_bulk`
 결과를 그대로 씁니다.
 
-목록 칩은 공고 수와 무관하게 질의 8회 이하로 계산합니다.
+목록 칩은 공고 수와 무관하게 질의 9회 이하로 계산합니다.
   - 공고 행 IN 1회
   - `load_notice_facts_bulk` 2회(면허 제한·참가 지역)
   - `market_headlines_bulk` 4회 이하
   - 사용자 관심 조건 1회
+  - 3단계 독소조항 결과 IN 1회(`load_findings`)
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
+from src.app.models.attachments import BidRiskFinding
 from src.app.models.bids import BidAnnouncement
 from src.app.services.announcement_attachments import describe_announcement_links
 from src.app.services.copilot.market import HEADLINE_LABEL, market_headlines_bulk
@@ -39,6 +41,11 @@ from src.app.services.copilot.qualification import (
     judge_qualification,
     load_notice_facts_bulk,
     normalize_region_name,
+)
+from src.app.services.copilot.risk_findings import (
+    count_high,
+    high_risk_phrase,
+    load_findings,
 )
 from src.app.services.copilot.self_report import (
     HELD_LICENSE_BASIS,
@@ -64,7 +71,8 @@ LICENSE_PHRASE_TEMPLATE = "{names} 필요"
 REGION_NONE_TEXT = "지역 제한 없음"
 REGION_PHRASE_TEMPLATE = "{names} 지역 제한"
 
-# 5.4 2줄: 1단계는 원문 분석 전이므로 준비 중과 첨부 건수만 씁니다.
+# 5.4 2줄: 원문 분석 결과가 없으면 준비 중과 첨부 건수를 씁니다. 높음 항목이
+# 있으면 7.4 대로 "{높음 항목 요약}" 으로 교체합니다.
 RISK_LINE_TEMPLATE = "원문 리스크 분석 준비 중 · 첨부 {count}건"
 
 # 5.4 3줄: "최근 {창} 유사 공고 {지표명} {값}% (표본 {N}건, {기준})".
@@ -79,6 +87,8 @@ CHIP_QUALIFICATION_CHECK = {"key": "qualification_check", "label": "자격주의
 CHIP_REGION_LIMIT = {"key": "region_limit", "label": "지역제한", "tone": "orange"}
 CHIP_LICENSE_MISMATCH = {"key": "license_mismatch", "label": "면허불일치", "tone": "red"}
 CHIP_HINT_TEMPLATE = "{label} {value}%"
+RISK_CHIP_HINT_TEMPLATE = "리스크 높음 {count}건"
+CHIP_HINT_SEPARATOR = " · "
 
 MAX_BULK_NOTICES = 50
 PERCENT_QUANTUM = Decimal("0.01")
@@ -120,6 +130,7 @@ class NoticeFacts:
     license_rows: tuple[LicenseRow, ...]
     region_rows: tuple[RegionRow, ...]
     market: MarketHeadline | None
+    risk_findings: tuple[BidRiskFinding, ...] = ()
 
     @property
     def notice(self) -> dict[str, str]:
@@ -197,12 +208,14 @@ def build_summary_lines(
     judgment: QualificationJudgment,
     attachment_count: int,
     market: MarketHeadline | None,
+    risk_findings: Sequence[BidRiskFinding] = (),
 ) -> list[dict[str, str]]:
     """3줄 요약을 템플릿으로 조립합니다. 문구에 '확률'을 쓰지 않습니다."""
     held_basis = judgment.basis.get("user_basis") == HELD_LICENSE_BASIS
     qualification_template = (
         QUALIFICATION_LINE_HELD_TEMPLATE if held_basis else QUALIFICATION_LINE_TEMPLATE
     )
+    risk_text = high_risk_phrase(risk_findings) or RISK_LINE_TEMPLATE.format(count=attachment_count)
     lines = [
         (
             "qualification",
@@ -212,20 +225,29 @@ def build_summary_lines(
                 label=str(judgment.verdict.get("label", "")),
             ),
         ),
-        ("risk", RISK_LINE_TEMPLATE.format(count=attachment_count)),
+        ("risk", risk_text),
         ("market", build_market_line(market)),
     ]
     return [{"key": key, "label": SUMMARY_LINE_LABELS[key], "text": text} for key, text in lines]
 
 
 def build_chips(
-    judgment: QualificationJudgment, *, market: MarketHeadline | None = None
+    judgment: QualificationJudgment,
+    *,
+    market: MarketHeadline | None = None,
+    risk_findings: Sequence[BidRiskFinding] = (),
 ) -> list[dict[str, str]]:
     """목록 칩을 판정 결과로 고릅니다. 'AI 요약'은 항상 붙습니다."""
     chips: list[dict[str, str]] = [dict(CHIP_AI_SUMMARY)]
+    hints: list[str] = []
     hint = market.hint if market is not None else None
     if hint is not None:
-        chips[0]["hint"] = hint
+        hints.append(hint)
+    high_count = count_high(risk_findings)
+    if high_count:
+        hints.append(RISK_CHIP_HINT_TEMPLATE.format(count=high_count))
+    if hints:
+        chips[0]["hint"] = CHIP_HINT_SEPARATOR.join(hints)
 
     verdict_code = str(judgment.verdict.get("code", ""))
     if verdict_code == VERDICT_GO_SCOPE:
@@ -251,8 +273,11 @@ def notice_summary(facts: NoticeFacts) -> dict[str, Any]:
             judgment=facts.judgment,
             attachment_count=facts.attachment_count,
             market=facts.market,
+            risk_findings=facts.risk_findings,
         ),
-        "chips": build_chips(facts.judgment, market=facts.market),
+        "chips": build_chips(
+            facts.judgment, market=facts.market, risk_findings=facts.risk_findings
+        ),
         "tier": "free",
     }
 
@@ -262,7 +287,9 @@ def notice_chip_entry(facts: NoticeFacts) -> dict[str, Any]:
     return {
         **facts.notice,
         "found": True,
-        "chips": build_chips(facts.judgment, market=facts.market),
+        "chips": build_chips(
+            facts.judgment, market=facts.market, risk_findings=facts.risk_findings
+        ),
     }
 
 
@@ -331,6 +358,7 @@ def load_notice_facts(
         if market_queries
         else {}
     )
+    findings = load_findings(session, keys)
 
     for key, row in announcements.items():
         license_rows, region_rows = restrictions.get(key, ([], []))
@@ -353,6 +381,7 @@ def load_notice_facts(
             license_rows=tuple(license_rows),
             region_rows=tuple(region_rows),
             market=to_market_headline(market_rows.get(_market_key(key))),
+            risk_findings=findings.get(key, ()),
         )
     return result
 

@@ -7,7 +7,9 @@
   - 01 `qualification`: `judge_qualification` 결과를 그대로 싣습니다. 사용자가
     보유 면허를 신고했으면 판정 기준이 보유 면허로 바뀌고(2단계 6.3), 실적 항목은
     최근 3년 신고 건수만 표시합니다.
-  - 02 `risk`: 3단계 원문 분석 전이므로 `pending`/`준비 중` 자리만 둡니다.
+  - 02 `risk`: 저장된 첨부를 스캔한 결과(`bid_risk_findings`)가 있으면 조항별
+    대표 항목과 원문 인용·위치를 싣습니다. 결과가 없고 저장된 첨부도 없으면
+    `pending`/`준비 중` 자리를 유지합니다(7.3).
   - 03 `market`: `market_facts` 의 지표·evidence 와 막대·낙찰사 상세를 싣습니다.
 
 evidence 의 `source` 는 4.2 등록 키만 씁니다. 캐시는 이 단계에서 넣지 않습니다
@@ -16,18 +18,26 @@ evidence 의 `source` 는 4.2 등록 키만 씁니다. 캐시는 이 단계에�
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.app.models.attachments import RISK_LEVEL_HIGH, BidRiskFinding
 from src.app.services.copilot.market import SCOPE_LABELS, MarketFacts, market_facts
 from src.app.services.copilot.qualification import (
     INTEREST_BASIS,
     PENDING_TEXT,
     SEOUL_TZ,
     QualificationJudgment,
+)
+from src.app.services.copilot.risk_findings import (
+    finding_status,
+    finding_text,
+    has_stored_attachments,
+    highest_by_clause,
 )
 from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
 from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
@@ -39,12 +49,20 @@ CARD_QUALIFICATION = "qualification"
 CARD_RISK = "risk"
 CARD_MARKET = "market"
 
-RISK_CARD_STATUS = "pending"
+RISK_CARD_PENDING = "pending"
+RISK_CARD_READY = "ready"
 RISK_ITEM_TEXT = PENDING_TEXT
-RISK_BASIS = "attachment_pending"
+RISK_NO_FINDINGS_TEXT = "주요 조항에서 통상 기준을 벗어난 값을 찾지 못했습니다"
+RISK_BASIS_PENDING = "attachment_pending"
+RISK_BASIS_ATTACHMENT = "attachment"
 MARKET_BASIS = "notice_stats"
 
 RISK_VERDICT = {"code": "PENDING", "label": PENDING_TEXT, "level": "unknown"}
+RISK_VERDICT_CHECK = {"code": "CHECK", "label": "확인 필요", "level": "warn"}
+RISK_VERDICT_OK = {"code": "OK", "label": "통상 기준 이내", "level": "ok"}
+RISK_READY_NOTICES = (
+    "법적 효력 판단이 아니라 통상 기준과의 비교입니다. 인용과 위치로 원문을 확인하세요."
+)
 MARKET_VERDICT_DATA = {"code": "OK", "label": "통계 있음", "level": "ok"}
 MARKET_VERDICT_EMPTY = {"code": "NO_DATA", "label": "표본 부족", "level": "unknown"}
 
@@ -86,11 +104,19 @@ def assemble_cards(
     attachment_count: int,
     computed_at: str,
     performance_count: int | None = None,
+    risk_findings: Sequence[BidRiskFinding] = (),
+    stored_attachment: bool = False,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
         _qualification_card(notice, judgment, computed_at, performance_count),
-        _risk_card(notice, attachment_count, computed_at),
+        _risk_card(
+            notice,
+            attachment_count,
+            computed_at,
+            findings=risk_findings,
+            stored_attachment=stored_attachment,
+        ),
         _market_card(notice, market, computed_at),
     ]
 
@@ -104,6 +130,8 @@ def build_cards_response(
     attachment_count: int,
     computed_at: str,
     performance_count: int | None = None,
+    risk_findings: Sequence[BidRiskFinding] = (),
+    stored_attachment: bool = False,
 ) -> dict[str, Any]:
     """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
     cards = assemble_cards(
@@ -113,6 +141,8 @@ def build_cards_response(
         attachment_count=attachment_count,
         computed_at=computed_at,
         performance_count=performance_count,
+        risk_findings=risk_findings,
+        stored_attachment=stored_attachment,
     )
     return {
         "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
@@ -181,6 +211,8 @@ def cards_for_facts(
         attachment_count=facts.attachment_count,
         computed_at=_computed_at(facts, now),
         performance_count=performance_count,
+        risk_findings=facts.risk_findings,
+        stored_attachment=has_stored_attachments(session, facts.key[0], facts.key[1]),
     )
 
 
@@ -205,23 +237,96 @@ def _qualification_card(
     }
 
 
-def _risk_card(notice: dict[str, str], attachment_count: int, computed_at: str) -> dict[str, Any]:
+def _risk_card(
+    notice: dict[str, str],
+    attachment_count: int,
+    computed_at: str,
+    *,
+    findings: Sequence[BidRiskFinding] = (),
+    stored_attachment: bool = False,
+) -> dict[str, Any]:
+    if findings:
+        return _risk_card_with_findings(notice, attachment_count, computed_at, findings)
+    if stored_attachment:
+        return {
+            "card": CARD_RISK,
+            "version": CARD_VERSION,
+            "status": RISK_CARD_READY,
+            "notice": dict(notice),
+            "verdict": dict(RISK_VERDICT_OK),
+            "items": [
+                {
+                    "key": "risk_scan",
+                    "status": "ok",
+                    "text": RISK_NO_FINDINGS_TEXT,
+                    "evidence": [],
+                }
+            ],
+            "basis": {
+                "user_basis": RISK_BASIS_ATTACHMENT,
+                "computed_at": computed_at,
+            },
+            "notices": [
+                f"첨부 {attachment_count}건 원문에서 저장된 텍스트를 분석했습니다.",
+                RISK_READY_NOTICES,
+            ],
+            "tier": TIER_FREE,
+        }
     return {
         "card": CARD_RISK,
         "version": CARD_VERSION,
-        "status": RISK_CARD_STATUS,
+        "status": RISK_CARD_PENDING,
         "notice": dict(notice),
         "verdict": dict(RISK_VERDICT),
         "items": [
             {
                 "key": "risk_scan",
-                "status": RISK_CARD_STATUS,
+                "status": RISK_CARD_PENDING,
                 "text": RISK_ITEM_TEXT,
                 "evidence": [],
             }
         ],
-        "basis": {"user_basis": RISK_BASIS, "computed_at": computed_at},
+        "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
         "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
+        "tier": TIER_FREE,
+    }
+
+
+def _risk_card_with_findings(
+    notice: dict[str, str],
+    attachment_count: int,
+    computed_at: str,
+    findings: Sequence[BidRiskFinding],
+) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    for finding in highest_by_clause(findings):
+        items.append(
+            {
+                "key": finding.clause,
+                "status": finding_status(finding),
+                "text": finding_text(finding),
+                "evidence": [
+                    {
+                        "source": "attachment",
+                        "ref": finding.location or "",
+                        "value": finding.quote or "",
+                    }
+                ],
+            }
+        )
+    has_high = any(finding.level == RISK_LEVEL_HIGH for finding in findings)
+    return {
+        "card": CARD_RISK,
+        "version": CARD_VERSION,
+        "status": RISK_CARD_READY,
+        "notice": dict(notice),
+        "verdict": dict(RISK_VERDICT_CHECK if has_high else RISK_VERDICT_OK),
+        "items": items,
+        "basis": {"user_basis": RISK_BASIS_ATTACHMENT, "computed_at": computed_at},
+        "notices": [
+            f"첨부 {attachment_count}건 원문에서 찾은 조항을 인용과 위치로 보여 줍니다.",
+            RISK_READY_NOTICES,
+        ],
         "tier": TIER_FREE,
     }
 
