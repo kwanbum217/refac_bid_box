@@ -245,6 +245,10 @@ node_modules/
 # Orca Capsule 기본 출력 디렉터리 (orca_taskctl.py --capsule-dir 기본값)
 .orca/
 
+# AI 입찰 코파일럿 정답 세트 후보 출력. 공고 원본 첨부와 사람이 라벨링한
+# 정답 값은 저장소에 두지 않습니다.
+data/gold/
+
 # Command Code(cmd) CLI 가 프로젝트마다 남기는 세션·권한 상태
 .commandcode/
 
