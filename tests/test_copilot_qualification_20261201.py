@@ -303,6 +303,64 @@ def test_province_level_name_rule() -> None:
     assert q.is_province_level_region_name("") is False
 
 
+@pytest.mark.parametrize(
+    ("region_name", "expected_codes", "expected_province_level"),
+    [
+        ("부산광역시 해운대구", {"busan"}, False),
+        ("경기도 광주시", {"gyeonggi"}, False),
+        ("대구광역시 중구", {"daegu"}, False),
+        ("광주광역시 광산구", {"gwangju"}, False),
+        ("전남광주통합특별시 광양시", {"jeonnam"}, False),
+        ("전남광주통합특별시 광산구", {"gwangju"}, False),
+        ("전남광주통합특별시", {"gwangju", "jeonnam"}, True),
+        ("서울특별시", {"seoul"}, True),
+        ("세종특별자치시", {"sejong"}, True),
+        ("제주특별자치도", {"jeju"}, True),
+    ],
+)
+def test_region_first_token_mapping(
+    region_name: str,
+    expected_codes: set[str],
+    expected_province_level: bool,
+) -> None:
+    q = _q()
+
+    assert set(q.region_codes_for_name(region_name)) == expected_codes
+    assert q.is_province_level_region_name(region_name) is expected_province_level
+
+
+@pytest.mark.parametrize(
+    ("region_name", "user_region", "expected_status", "expected_verdict"),
+    [
+        ("부산광역시 해운대구", "daegu", "fail", "NO_GO"),
+        ("부산광역시 해운대구", "busan", "warn", "CHECK"),
+        ("경기도 광주시", "gwangju", "fail", "NO_GO"),
+        ("경기도 광주시", "gyeonggi", "warn", "CHECK"),
+        ("대구광역시 중구", "daegu", "warn", "CHECK"),
+        ("광주광역시 광산구", "gwangju", "warn", "CHECK"),
+        ("전남광주통합특별시 광양시", "gwangju", "fail", "NO_GO"),
+        ("전남광주통합특별시 광양시", "jeonnam", "warn", "CHECK"),
+        ("전남광주통합특별시 광산구", "jeonnam", "fail", "NO_GO"),
+        ("전남광주통합특별시 광산구", "gwangju", "warn", "CHECK"),
+        ("전남광주통합특별시", "gwangju", "ok", "GO_SCOPE"),
+        ("전남광주통합특별시", "jeonnam", "ok", "GO_SCOPE"),
+        ("서울특별시", "seoul", "ok", "GO_SCOPE"),
+        ("세종특별자치시", "sejong", "ok", "GO_SCOPE"),
+        ("제주특별자치도", "jeju", "ok", "GO_SCOPE"),
+    ],
+)
+def test_region_subregion_belongs_to_one_province(
+    region_name: str,
+    user_region: str,
+    expected_status: str,
+    expected_verdict: str,
+) -> None:
+    judgment = _judge([], [_region_row("1", region_name)], user_region_code=user_region)
+
+    assert _item(judgment, "region")["status"] == expected_status
+    assert judgment.verdict["code"] == expected_verdict
+
+
 def test_bulk_loader_uses_two_queries_for_fifty_notices(engine: Engine) -> None:
     q = _q()
     notices = [(f"R26BK{i:08d}", "000") for i in range(49)]
