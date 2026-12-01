@@ -141,6 +141,25 @@
                 </div>
 
                 {% include "bids/_attachments.html" %}
+
+                <!-- AI 입찰 전략 (코파일럿 1단계) -->
+                <section id="strategy" class="h-card p-6 space-y-4" data-copilot-strategy
+                         data-bid-ntce-no="{{ bid.bid_ntce_no }}"
+                         data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-xs font-bold text-slate-900 flex items-center">
+                            <i class="fas fa-robot text-primary mr-2"></i>
+                            AI 입찰 전략
+                        </h2>
+                        <span class="text-[11px] text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
+                    </div>
+                    <p class="text-sm font-semibold text-slate-800" data-copilot-strategy-verdict></p>
+                    <div class="space-y-1" data-copilot-strategy-summary></div>
+                    <div class="space-y-3" data-copilot-strategy-cards></div>
+                    <div class="flex flex-wrap gap-2" data-copilot-questions></div>
+                    <p class="text-[11px] leading-relaxed text-slate-400" data-copilot-disclaimer>이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다.</p>
+                </section>
+
                 {% if restrictions and (restrictions.collected or restrictions.industry_limited == 'Y') %}
                 <!-- Participation Restrictions Card -->
                 <div class="h-card p-6 space-y-4" id="participation-restrictions">
@@ -2554,4 +2573,5 @@ $(document).ready(function() {
 
 });
 </script>
+<script src="{{ url_for('static', path='js/copilot-strategy.js') }}" defer></script>
 {% endblock %}
