@@ -332,11 +332,12 @@ def test_chips_bulk_keeps_query_count_constant(api_client, isolated_db) -> None:
         assert [chip["key"] for chip in entry["chips"]] == ["ai_summary", "qualification_ok"]
         assert entry["chips"][0]["hint"] == "낙찰 구간(기초금액 대비) 95.00%"
     # 5.5 질의 예산은 칩 계산 경로만 셉니다. 요청마다 한 번씩 도는 세션 사용자
-    # 조회(accounts_customuser)는 인증 비용이라 제외합니다.
+    # 조회(accounts_customuser)는 인증 비용이라 제외합니다. 3단계 독소조항 결과
+    # 일괄 조회 1회가 더해져 상한은 9회입니다(7.4).
     chip_statements = [
         statement for statement in statements if "accounts_customuser" not in statement
     ]
-    assert len(chip_statements) <= 8, chip_statements
+    assert len(chip_statements) <= 9, chip_statements
 
 
 def test_chips_bulk_marks_missing_notices(api_client, isolated_db) -> None:

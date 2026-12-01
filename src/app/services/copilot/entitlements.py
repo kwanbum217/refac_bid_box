@@ -221,6 +221,24 @@ def _month_units(session: Session, user_id: int, period_start: datetime) -> int:
     return int(session.scalar(stmt) or 0)
 
 
+def monthly_usage(
+    session: Session,
+    user_id: int,
+    *,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """이번 달 사용량과 한도를 `(used, quota)` 로 돌려줍니다.
+
+    `used` 는 `usage_period_start(now)` 가 속한 달의 원장 `units` 합이고,
+    `quota` 는 그 시점에 적용 중인 이용권의 `monthly_quota` 입니다. 마이페이지
+    사용량 막대(설계서 6.2)가 이 값을 읽습니다.
+    """
+    moment = utcnow() if now is None else now
+    used = _month_units(session, user_id, usage_period_start(moment))
+    quota = current_entitlement(session, user_id, now=moment).monthly_quota
+    return used, quota
+
+
 def consume(
     session: Session,
     *,
