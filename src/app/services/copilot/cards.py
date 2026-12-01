@@ -18,6 +18,7 @@ evidence 의 `source` 는 4.2 등록 키만 씁니다. 캐시는 이 단계에�
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -26,6 +27,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.app.models.attachments import RISK_LEVEL_HIGH, BidRiskFinding
+from src.app.services.copilot.collect_trigger import (
+    RESULT_FAILED_RECENT,
+    RESULT_IN_PROGRESS,
+    RESULT_QUEUED,
+    request_collection,
+)
 from src.app.services.copilot.market import SCOPE_LABELS, MarketFacts, market_facts
 from src.app.services.copilot.qualification import (
     INTEREST_BASIS,
@@ -42,6 +49,8 @@ from src.app.services.copilot.risk_findings import (
 from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
 from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
 
+logger = logging.getLogger(__name__)
+
 CARD_VERSION = 1
 TIER_FREE = "free"
 
@@ -51,7 +60,11 @@ CARD_MARKET = "market"
 
 RISK_CARD_PENDING = "pending"
 RISK_CARD_READY = "ready"
+RISK_CARD_COLLECTING = "collecting"
+RISK_CARD_UNAVAILABLE = "unavailable"
 RISK_ITEM_TEXT = PENDING_TEXT
+RISK_COLLECTING_TEXT = "원문을 가져오는 중입니다. 잠시 뒤 다시 확인합니다."
+RISK_UNAVAILABLE_TEXT = "원문을 가져오지 못했습니다."
 RISK_NO_FINDINGS_TEXT = "주요 조항에서 통상 기준을 벗어난 값을 찾지 못했습니다"
 RISK_BASIS_PENDING = "attachment_pending"
 RISK_BASIS_ATTACHMENT = "attachment"
@@ -106,6 +119,7 @@ def assemble_cards(
     performance_count: int | None = None,
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
+    collect_status: str | None = None,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
@@ -116,6 +130,7 @@ def assemble_cards(
             computed_at,
             findings=risk_findings,
             stored_attachment=stored_attachment,
+            collect_status=collect_status,
         ),
         _market_card(notice, market, computed_at),
     ]
@@ -132,6 +147,7 @@ def build_cards_response(
     performance_count: int | None = None,
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
+    collect_status: str | None = None,
 ) -> dict[str, Any]:
     """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
     cards = assemble_cards(
@@ -143,6 +159,7 @@ def build_cards_response(
         performance_count=performance_count,
         risk_findings=risk_findings,
         stored_attachment=stored_attachment,
+        collect_status=collect_status,
     )
     return {
         "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
@@ -174,8 +191,14 @@ def load_cards(
     *,
     user_id: int,
     now: datetime | None = None,
+    redis: Any = None,
 ) -> dict[str, Any] | None:
-    """공고 한 건의 카드 응답을 만듭니다. 공고가 없으면 None 입니다."""
+    """공고 한 건의 카드 응답을 만듭니다. 공고가 없으면 None 입니다.
+
+    상세 카드 요청 경로이므로, 02 카드에 쓸 저장 첨부와 분석 결과가 모두 없으면
+    첨부 수집 작업을 한 번 큐에 넣습니다(설계서 7.1, 결정 D3-2). 목록 칩 일괄
+    경로는 `cards_for_facts` 를 직접 불러 수집을 요청하지 않습니다.
+    """
     key = normalize_notice_keys([(bid_ntce_no, bid_ntce_ord)])[0]
     facts = load_notice_facts(session, [key], user_id=user_id, now=now).get(key)
     if facts is None:
@@ -183,7 +206,38 @@ def load_cards(
     performance_count = recent_performance_count(
         session, user_id, now=now or datetime.now(SEOUL_TZ)
     )
-    return cards_for_facts(session, facts, now=now, performance_count=performance_count)
+    stored_attachment = has_stored_attachments(session, facts.key[0], facts.key[1])
+    collect_status: str | None = None
+    if not facts.risk_findings and not stored_attachment:
+        try:
+            result = request_collection(
+                session,
+                redis,
+                bid_ntce_no=facts.key[0],
+                bid_ntce_ord=facts.key[1],
+                now=now,
+            )
+        except Exception:
+            logger.warning("코파일럿 첨부 수집 요청 실패 (무시됨)", exc_info=True)
+            result = RESULT_FAILED_RECENT
+        collect_status = _collect_card_status(result)
+    return cards_for_facts(
+        session,
+        facts,
+        now=now,
+        performance_count=performance_count,
+        stored_attachment=stored_attachment,
+        collect_status=collect_status,
+    )
+
+
+def _collect_card_status(result: str) -> str | None:
+    """수집 요청 결과를 02 카드 상태로 옮깁니다. None 이면 기존 pending 입니다."""
+    if result in {RESULT_QUEUED, RESULT_IN_PROGRESS}:
+        return RISK_CARD_COLLECTING
+    if result == RESULT_FAILED_RECENT:
+        return RISK_CARD_UNAVAILABLE
+    return None
 
 
 def cards_for_facts(
@@ -192,6 +246,8 @@ def cards_for_facts(
     *,
     now: datetime | None = None,
     performance_count: int | None = None,
+    stored_attachment: bool | None = None,
+    collect_status: str | None = None,
 ) -> dict[str, Any]:
     """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다."""
     market: MarketFacts | None = None
@@ -203,6 +259,11 @@ def cards_for_facts(
             lwlt_rate=facts.lwlt_rate,
             now=now or datetime.now(SEOUL_TZ),
         )
+    stored = (
+        has_stored_attachments(session, facts.key[0], facts.key[1])
+        if stored_attachment is None
+        else stored_attachment
+    )
     return build_cards_response(
         notice=facts.notice,
         bid_ntce_nm=facts.bid_ntce_nm,
@@ -212,7 +273,8 @@ def cards_for_facts(
         computed_at=_computed_at(facts, now),
         performance_count=performance_count,
         risk_findings=facts.risk_findings,
-        stored_attachment=has_stored_attachments(session, facts.key[0], facts.key[1]),
+        stored_attachment=stored,
+        collect_status=collect_status,
     )
 
 
@@ -244,9 +306,12 @@ def _risk_card(
     *,
     findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
+    collect_status: str | None = None,
 ) -> dict[str, Any]:
     if findings:
         return _risk_card_with_findings(notice, attachment_count, computed_at, findings)
+    if collect_status in {RISK_CARD_COLLECTING, RISK_CARD_UNAVAILABLE}:
+        return _risk_card_with_collect_status(notice, attachment_count, computed_at, collect_status)
     if stored_attachment:
         return {
             "card": CARD_RISK,
@@ -288,6 +353,40 @@ def _risk_card(
         ],
         "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
         "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
+        "tier": TIER_FREE,
+    }
+
+
+def _risk_card_with_collect_status(
+    notice: dict[str, str],
+    attachment_count: int,
+    computed_at: str,
+    collect_status: str,
+) -> dict[str, Any]:
+    """첨부 수집이 진행 중이거나 최근 실패한 02 카드를 만듭니다."""
+    collecting = collect_status == RISK_CARD_COLLECTING
+    if collecting:
+        item_text = RISK_COLLECTING_TEXT
+        notices = [f"첨부 {attachment_count}건 원문을 가져오면 자동으로 분석합니다."]
+    else:
+        item_text = RISK_UNAVAILABLE_TEXT
+        notices = ["최근 수집 시도가 실패했습니다. 잠시 뒤 다시 확인해 주세요."]
+    return {
+        "card": CARD_RISK,
+        "version": CARD_VERSION,
+        "status": collect_status,
+        "notice": dict(notice),
+        "verdict": dict(RISK_VERDICT),
+        "items": [
+            {
+                "key": "risk_scan",
+                "status": collect_status,
+                "text": item_text,
+                "evidence": [],
+            }
+        ],
+        "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
+        "notices": notices,
         "tier": TIER_FREE,
     }
 
