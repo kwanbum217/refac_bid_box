@@ -133,3 +133,24 @@ def test_other_jobs_skip_lint_group() -> None:
                 f"{name} 작업의 의존성 설치는 --no-group lint 로 actionlint-py 를 제외해야 합니다: {run}"
             )
     assert checked > 0, "ci.yml 에 uv sync 설치 단계가 있어야 합니다."
+
+
+def test_production_exports_exclude_default_groups() -> None:
+    """운영 의존성 내보내기는 --no-default-groups 로 lint 그룹까지 뺀다.
+
+    --no-dev 는 dev 그룹만 빼고 기본 그룹인 lint 는 남겨, actionlint-py(Go 바이너리)가
+    운영 이미지와 constraints.txt 에 들어가 Trivy 가 Go stdlib CVE 로 실패했다(2026-12-01).
+    """
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    export_lines = [line for line in dockerfile.splitlines() if "uv export" in line]
+    assert export_lines, "Dockerfile 에 uv export 단계가 있어야 합니다."
+    for line in export_lines:
+        assert "--no-default-groups" in line, (
+            f"운영 이미지 내보내기는 --no-default-groups 여야 합니다: {line}"
+        )
+        assert "--no-dev" not in line, f"--no-dev 는 lint 그룹을 남깁니다: {line}"
+
+    constraints = (REPO_ROOT / "constraints.txt").read_text(encoding="utf-8").lower()
+    assert ACTIONLINT_PACKAGE not in constraints, (
+        "운영 constraints.txt 에 actionlint-py 가 있으면 안 됩니다."
+    )
