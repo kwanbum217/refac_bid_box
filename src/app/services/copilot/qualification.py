@@ -16,8 +16,12 @@
 - 행이 없거나 이름이 'None' 뿐이면 지역 제한이 없습니다.
 - 행 사이는 OR 입니다. 시·도 단위 이름과 일치하면 ok, 시·군·구 단위 이름만
   일치하면 본사 소재지 확인이 필요해 warn 입니다.
-- '전남광주통합특별시' 처럼 두 시·도 코드에 걸리는 이름은 코드 집합으로 다루고
-  사용자 코드가 집합에 있으면 시·도 일치로 봅니다.
+- 지역명은 공백으로 나눈 첫 토큰만 시·도 접두로 봅니다. 첫 토큰이 별칭과 같거나
+  별칭 뒤에 행정 접미(특별시·광역시·특별자치시·특별자치도·도)만 붙은 경우에만
+  일치시키므로, 시·군·구 이름 안의 글자로 다른 시·도가 걸리지 않습니다.
+- '전남광주통합특별시' 처럼 두 시·도를 묶은 접두는 둘째 토큰으로 소속을 가릅니다.
+  광주 자치구면 gwangju, 그 밖의 시·군이면 jeonnam, 둘째 토큰이 없으면 두 코드
+  모두로 봅니다.
 
 판정은 면허·지역 범위만 봅니다. 실적·부정당 항목은 항상 unknown('준비 중')으로
 싣되 verdict 계산에서는 제외합니다(설계서 5.2.2 마지막 문단).
@@ -61,7 +65,10 @@ MAX_BULK_NOTICES = 50
 SEOUL_TZ = ZoneInfo("Asia/Seoul")
 
 _LICENSE_CODE_SUFFIX = re.compile(r"/\d{4}(?!\d)")
+_PROVINCE_ADMIN_SUFFIXES = ("특별시", "광역시", "특별자치시", "특별자치도", "도")
 _COMPOSITE_PROVINCE_SUFFIX = "통합특별시"
+_COMPOSITE_PROVINCE_CODES = ("gwangju", "jeonnam")
+_GWANGJU_DISTRICTS = frozenset({"동구", "서구", "남구", "북구", "광산구"})
 
 NoticeKey = tuple[str, str]
 
@@ -140,44 +147,52 @@ def judge_qualification(
 
 
 def region_codes_for_name(name: str | None) -> list[str]:
-    """참가 가능 지역명을 기존 지역 별칭 규칙으로 시·도 코드 목록으로 바꿉니다."""
+    """참가 가능 지역명의 첫 토큰(시·도 접두)을 시·도 코드 목록으로 바꿉니다.
+
+    첫 토큰이 별칭과 같거나 별칭 뒤에 행정 접미만 붙은 경우에만 일치합니다.
+    '부산광역시 해운대구' 는 부산만, '경기도 광주시' 는 경기만 남습니다.
+    '전남광주통합특별시' 접두는 둘째 토큰으로 소속 시·도를 가릅니다.
+    """
     text = normalize_region_name(name)
     if not text:
         return []
-    return [
-        str(item["code"])
-        for item in BID_REGION_CHOICES
-        if any(str(alias) in text for alias in item["aliases"])
-    ]
+    return _region_codes_from_tokens(text.split())
 
 
 def is_province_level_region_name(name: str | None) -> bool:
     """지역명이 시·도 단위인지 판별합니다.
 
-    별칭 자체와 같거나, 공백 뒤에 하위 지명이 없으면 시·도 단위입니다.
-    '전남광주통합특별시' 처럼 두 시·도를 묶은 이름은 통합특별시 접미로 인정합니다.
-    '경기도수원시' 처럼 공백 없이 하위 지명이 붙은 이름은 시·군·구 단위입니다.
+    첫 토큰만 있는 이름이 시·도 접두로 매핑되면 시·도 단위입니다.
+    '전남광주통합특별시' 단독은 시·도 단위이고, 뒤에 시·군·구가 붙으면 아닙니다.
     """
     text = normalize_region_name(name)
     if not text:
         return False
     if len(text.split()) > 1:
         return False
-    if not region_codes_for_name(text):
-        return False
+    return bool(region_codes_for_name(text))
+
+
+def _region_codes_from_tokens(tokens: Sequence[str]) -> list[str]:
+    first = tokens[0]
+    if first.endswith(_COMPOSITE_PROVINCE_SUFFIX):
+        if len(tokens) == 1:
+            return list(_COMPOSITE_PROVINCE_CODES)
+        if tokens[1] in _GWANGJU_DISTRICTS:
+            return ["gwangju"]
+        return ["jeonnam"]
+    codes: list[str] = []
     for item in BID_REGION_CHOICES:
-        if text == item["label"] or text in item["aliases"]:
-            return True
-    if text.endswith(_COMPOSITE_PROVINCE_SUFFIX):
-        return True
-    for item in sorted(BID_REGION_CHOICES, key=lambda entry: -len(entry["label"])):
-        aliases = sorted((str(alias) for alias in item["aliases"]), key=len, reverse=True)
-        for alias in aliases:
-            if text.startswith(alias) and len(text) > len(alias):
-                rest = text[len(alias) :]
-                if rest.endswith(("시", "군", "구")):
-                    return False
-    return True
+        code = str(item["code"])
+        for alias in item["aliases"]:
+            text = str(alias)
+            if first == text or (
+                first.startswith(text) and first[len(text) :] in _PROVINCE_ADMIN_SUFFIXES
+            ):
+                if code not in codes:
+                    codes.append(code)
+                break
+    return codes
 
 
 def normalize_region_name(name: str | None) -> str:
