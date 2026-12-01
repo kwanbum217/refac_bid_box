@@ -1,0 +1,233 @@
+"""공고 첨부 텍스트 추출.
+
+PDF 는 기존 pdfplumber 경로를 쓰되 증명서용 5MB·10쪽 상한 대신 첨부 기준
+상한(50MB·300쪽)을 적용합니다. HWPX 는 표준 라이브러리 zipfile·xml 로 문단과
+표 셀 문단을 순서대로 뽑습니다. HWP 5.x·DOCX·XLSX 는 형식만 판별하고
+`UnsupportedFormatError` 로 알립니다. DB·Redis·디스크를 쓰지 않습니다.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import zipfile
+from xml.etree.ElementTree import (
+    Element,  # nosec B405 - 타입 표기 전용이며 실제 파싱은 defusedxml 로 합니다
+)
+
+import pdfplumber
+from defusedxml import ElementTree as DefusedElementTree
+
+PDF_MAGIC = b"%PDF-"
+MAX_PDF_BYTES = 50 * 1024 * 1024
+MAX_PDF_PAGES = 300
+MAX_HWPX_BYTES = 50 * 1024 * 1024
+MAX_HWPX_XML_BYTES = 100 * 1024 * 1024
+MAX_HWPX_SECTIONS = 50
+
+PDF = "pdf"
+HWPX = "hwpx"
+HWP = "hwp"
+ZIP = "zip"
+DOCX = "docx"
+XLSX = "xlsx"
+UNKNOWN = "unknown"
+
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_HWPX_MIMETYPE = "application/hwp+zip"
+_SECTION_RE = re.compile(r"^Contents/section(\d+)\.xml$")
+
+
+class AttachmentExtractionError(Exception):
+    """첨부 텍스트 추출 실패의 공통 상위 예외."""
+
+
+class UnsupportedFormatError(AttachmentExtractionError):
+    """지원하지 않는 형식. `format` 에 판별 결과가 담깁니다."""
+
+    def __init__(self, format_name: str) -> None:
+        self.format = format_name
+        super().__init__(f"지원하지 않는 첨부 형식입니다: {format_name}")
+
+
+class CorruptAttachmentError(AttachmentExtractionError):
+    """손상·암호화 등으로 내용을 읽을 수 없는 첨부."""
+
+
+class ExtractionLimitError(AttachmentExtractionError):
+    """크기·쪽수·문단 수 등 추출 상한을 넘은 첨부."""
+
+
+class TextUnit:
+    """인용 단위 하나. PDF 는 쪽(`page`), HWPX 는 문단(`para`) 번호를 씁니다."""
+
+    __slots__ = ("index", "text", "unit_type")
+
+    def __init__(self, unit_type: str, index: int, text: str) -> None:
+        self.unit_type = unit_type
+        self.index = index
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TextUnit):
+            return NotImplemented
+        return (
+            self.unit_type == other.unit_type
+            and self.index == other.index
+            and self.text == other.text
+        )
+
+    def __repr__(self) -> str:
+        return f"TextUnit(unit_type={self.unit_type!r}, index={self.index!r}, text={self.text!r})"
+
+
+def _extension(file_name: str) -> str:
+    name = (file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in name:
+        return ""
+    return name.rsplit(".", 1)[-1].lower()
+
+
+def _zip_names(data: bytes) -> list[str] | None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return archive.namelist()
+    except zipfile.BadZipFile:
+        return None
+
+
+def _zip_mimetype(data: bytes) -> str:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if "mimetype" not in archive.namelist():
+                return ""
+            return archive.read("mimetype").decode("utf-8", "replace").strip()
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return ""
+
+
+def detect_format(data: bytes, file_name: str = "") -> str:
+    """매직 바이트 우선, 확장자는 HWP 5.x 판별의 보조로만 씁니다."""
+    if not data:
+        return UNKNOWN
+    if data.startswith(PDF_MAGIC):
+        return PDF
+    if data.startswith(_OLE_MAGIC):
+        return HWP if _extension(file_name) == "hwp" else UNKNOWN
+    if data.startswith(b"PK\x03\x04"):
+        names = _zip_names(data)
+        if names is None:
+            return UNKNOWN
+        if _zip_mimetype(data) == _HWPX_MIMETYPE:
+            return HWPX
+        if any(_SECTION_RE.match(name) for name in names):
+            return HWPX
+        if any(name.startswith("word/") for name in names):
+            return DOCX
+        if any(name.startswith("xl/") for name in names):
+            return XLSX
+        return ZIP
+    return UNKNOWN
+
+
+def _extract_pdf(data: bytes) -> list[TextUnit]:
+    if len(data) > MAX_PDF_BYTES:
+        raise ExtractionLimitError("PDF 크기가 상한을 넘습니다.")
+    if not data.startswith(PDF_MAGIC):
+        raise CorruptAttachmentError("PDF 형식이 아닙니다.")
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if getattr(pdf.doc, "encryption", None) is not None:
+                raise CorruptAttachmentError("암호화된 PDF 는 읽을 수 없습니다.")
+            pages = pdf.pages
+            if len(pages) > MAX_PDF_PAGES:
+                raise ExtractionLimitError("PDF 쪽수가 상한을 넘습니다.")
+            return [
+                TextUnit("page", number, page.extract_text() or "")
+                for number, page in enumerate(pages, start=1)
+            ]
+    except AttachmentExtractionError:
+        raise
+    except Exception as exc:
+        raise CorruptAttachmentError("PDF 를 읽을 수 없습니다.") from exc
+
+
+def _local_name(tag: object) -> str:
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _paragraph_text(paragraph: Element) -> str:
+    """중첩 문단(표 셀)은 건너뛰고 자기 문단의 텍스트만 모읍니다."""
+    parts: list[str] = []
+
+    def walk(node: Element) -> None:
+        for child in node:
+            tag = _local_name(child.tag)
+            if tag == "p":
+                continue
+            if tag == "t":
+                parts.append(child.text or "")
+            elif tag in ("lineBreak", "tab"):
+                parts.append(" ")
+            else:
+                walk(child)
+
+    walk(paragraph)
+    return " ".join("".join(parts).split())
+
+
+def _section_order(name: str) -> int:
+    match = _SECTION_RE.match(name)
+    return int(match.group(1)) if match is not None else 0
+
+
+def _hwpx_units(data: bytes) -> list[TextUnit]:
+    if len(data) > MAX_HWPX_BYTES:
+        raise ExtractionLimitError("HWPX 크기가 상한을 넘습니다.")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise CorruptAttachmentError("HWPX 압축을 열 수 없습니다.") from exc
+    units: list[TextUnit] = []
+    with archive:
+        sections = sorted(
+            (name for name in archive.namelist() if _SECTION_RE.match(name)),
+            key=_section_order,
+        )
+        if not sections:
+            raise CorruptAttachmentError("HWPX 본문 XML 이 없습니다.")
+        if len(sections) > MAX_HWPX_SECTIONS:
+            raise ExtractionLimitError("HWPX 구역 수가 상한을 넘습니다.")
+        for section in sections:
+            info = archive.getinfo(section)
+            if info.file_size > MAX_HWPX_XML_BYTES:
+                raise ExtractionLimitError("HWPX 본문 크기가 상한을 넘습니다.")
+            xml_bytes = archive.read(section)
+            try:
+                root = DefusedElementTree.fromstring(xml_bytes)
+            except Exception as exc:
+                raise CorruptAttachmentError("HWPX 본문 XML 을 해석할 수 없습니다.") from exc
+            for paragraph in root.iter():
+                if _local_name(paragraph.tag) != "p":
+                    continue
+                text = _paragraph_text(paragraph)
+                if not text:
+                    continue
+                units.append(TextUnit("para", len(units) + 1, text))
+    return units
+
+
+def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
+    """첨부 바이트를 인용 단위 목록으로 바꿉니다.
+
+    지원 형식은 PDF 와 HWPX 뿐입니다. 그 밖의 형식은 형식 이름을 담은
+    `UnsupportedFormatError` 를 던집니다. 빈 문서는 빈 목록입니다.
+    """
+    format_name = detect_format(data, file_name)
+    if format_name == PDF:
+        return _extract_pdf(data)
+    if format_name == HWPX:
+        return _hwpx_units(data)
+    raise UnsupportedFormatError(format_name)
