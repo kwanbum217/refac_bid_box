@@ -12,8 +12,10 @@
 
 중복 수집은 Redis `SET NX EX 900` 잠금으로 막습니다. 02 카드를 여러 번 열어도
 작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 24시간 안에
-시도한 기록이 있으면 다시 넣지 않습니다. Redis 를 쓸 수 없을 때는 큐에 넣지
-않고 `failed_recent` 로 넘겨 카드 응답 자체는 깨뜨리지 않습니다.
+시도한 기록이 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
+`mark_collect_failed` 가 남기는 실패 표시를 먼저 확인하므로 빠르게 실패하는
+공고를 카드 요청마다 다시 큐에 넣지 않습니다. Redis 를 쓸 수 없을 때는 큐에
+넣지 않고 `failed_recent` 로 넘겨 카드 응답 자체는 깨뜨리지 않습니다.
 """
 
 from __future__ import annotations
@@ -140,9 +142,11 @@ def request_collection(
         if client is None:
             logger.warning("코파일럿 첨부 수집: Redis 연결이 없어 큐에 넣지 않습니다.")
             return RESULT_FAILED_RECENT
-        if client.get(failed_key(notice_no, notice_ord)) and _all_attempts_failed(
-            session, notice_no, notice_ord
-        ):
+        if client.get(failed_key(notice_no, notice_ord)):
+            # 작업이 예외(내려받기·추출·DB 오류)로 끝나도 남는 24시간 억제 표시입니다.
+            return RESULT_FAILED_RECENT
+        if _all_attempts_failed(session, notice_no, notice_ord):
+            # 표시가 만료된 뒤에도 첨부가 모두 실패로 남아 있으면 다시 넣지 않습니다.
             return RESULT_FAILED_RECENT
         if not client.set(
             lock_key(notice_no, notice_ord),
@@ -178,6 +182,18 @@ async def release_collect_lock(redis: Any, bid_ntce_no: str, bid_ntce_ord: str =
         await redis.delete(lock_key(notice_no, notice_ord))
     except Exception as exc:
         logger.warning("코파일럿 첨부 수집 잠금 해제 실패 (무시됨): %s", exc)
+
+
+async def clear_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:
+    """수집이 성공하면 24시간 재시도 억제 표시를 지웁니다. 실패는 무시합니다."""
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if redis is None or normalized is None:
+        return
+    notice_no, notice_ord = normalized
+    try:
+        await redis.delete(failed_key(notice_no, notice_ord))
+    except Exception as exc:
+        logger.warning("코파일럿 첨부 수집 실패 표시 삭제 실패 (무시됨): %s", exc)
 
 
 async def mark_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:

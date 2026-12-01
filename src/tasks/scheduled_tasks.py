@@ -309,7 +309,9 @@ async def collect_and_analyze_notice(
     02 카드를 처음 연 요청이 큐에 넣는 작업입니다(설계서 7.1, 결정 D3-2).
     내려받기는 `store.collect_notice`, 분석은 `risk_findings.analyze_notice` 가
     담당합니다. 끝나면 중복 방지 잠금을 지우고, 저장된 첨부 없이 실패만 남았으면
-    24시간 재시도 억제 표시를 둡니다. 작업 자체가 실패해도 잠금은 반드시 지웁니다.
+    24시간 재시도 억제 표시를 둡니다. 작업이 예외로 끝나도 실패 표시를 먼저 남긴
+    뒤 잠금을 지워, 빠르게 실패하는 공고가 다음 카드 요청에서 다시 큐에 들어가지
+    않게 합니다.
     """
     from src.app.services.copilot import collect_trigger as trigger
 
@@ -369,12 +371,16 @@ async def collect_and_analyze_notice(
         result = await asyncio.to_thread(_work)
     except Exception as exc:
         logger.exception("코파일럿 첨부 수집·원문 분석 실패 (%s/%s)", bid_ntce_no, bid_ntce_ord)
+        # 실패 표시를 먼저 남겨 다음 카드 요청이 같은 공고를 다시 큐에 넣지 않게 합니다.
+        await trigger.mark_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
         await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
         return {"status": "failed", **safe_error(exc)}
 
     await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
-    if result["status"] == "success" and result["stored"] == 0 and result["failed"] > 0:
+    if result["status"] != "success" or (result["stored"] == 0 and result["failed"] > 0):
         await trigger.mark_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
+    else:
+        await trigger.clear_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
     return result
 
 

@@ -105,11 +105,39 @@ class _AsyncRedis:
 
     async def delete(self, *keys: str) -> int:
         self.deleted.extend(keys)
-        return len(keys)
+        removed = 0
+        for key in keys:
+            if self.values.pop(key, None) is not None:
+                removed += 1
+        return removed
 
     async def set(self, key: str, value: Any, ex: int | None = None) -> bool:
         self.values[key] = (value, ex)
         return True
+
+
+class _SyncRedisView:
+    """비동기 대역의 저장소를 카드 경로용 동기 클라이언트로 보여 줍니다."""
+
+    def __init__(self, async_redis: _AsyncRedis) -> None:
+        self._async_redis = async_redis
+
+    def get(self, key: str) -> Any:
+        entry = self._async_redis.values.get(key)
+        return None if entry is None else entry[0]
+
+    def set(self, key: str, value: Any, ex: int | None = None, nx: bool = False) -> bool | None:
+        if nx and key in self._async_redis.values:
+            return None
+        self._async_redis.values[key] = (value, ex)
+        return True
+
+    def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if self._async_redis.values.pop(key, None) is not None:
+                removed += 1
+        return removed
 
 
 def _seed_notice(
@@ -212,6 +240,7 @@ def test_request_collection_skips_stored_attachment(isolated_db, monkeypatch) ->
 
 
 def test_request_collection_suppresses_failed_notice_for_24_hours(isolated_db, monkeypatch) -> None:
+    """실패 표시만 있어도(첨부 행이 없어도) 24시간 동안 다시 큐에 넣지 않습니다."""
     trigger = _collect_trigger()
     queued: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -219,7 +248,6 @@ def test_request_collection_suppresses_failed_notice_for_24_hours(isolated_db, m
         "_enqueue_collect_job",
         lambda no, ord_: queued.append((no, ord_)) or True,
     )
-    _seed_attachment(isolated_db, status=ATTACHMENT_STATUS_FAILED)
     conn = FakeRedisConnection()
     conn.client().set(trigger.failed_key(NOTICE_NO, NOTICE_ORD), "1", ex=86400)
 
@@ -230,6 +258,25 @@ def test_request_collection_suppresses_failed_notice_for_24_hours(isolated_db, m
     assert recent == "failed_recent"
     assert after_window == "queued"
     assert queued == [(NOTICE_NO, NOTICE_ORD)]
+
+
+def test_request_collection_suppresses_notice_with_all_failed_rows(
+    isolated_db, monkeypatch
+) -> None:
+    """표시가 없어도 첨부가 모두 실패로 남아 있으면 다시 큐에 넣지 않습니다."""
+    trigger = _collect_trigger()
+    queued: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        trigger,
+        "_enqueue_collect_job",
+        lambda no, ord_: queued.append((no, ord_)) or True,
+    )
+    _seed_attachment(isolated_db, status=ATTACHMENT_STATUS_FAILED)
+
+    result = trigger.request_collection(isolated_db, FakeRedisConnection(), bid_ntce_no=NOTICE_NO)
+
+    assert result == "failed_recent"
+    assert queued == []
 
 
 def test_request_collection_degrades_when_redis_missing(isolated_db, monkeypatch) -> None:
@@ -399,7 +446,10 @@ def test_task_collects_then_analyzes_and_releases_lock(isolated_db, monkeypatch)
     assert outcome["status"] == "success"
     assert outcome["stored"] == 1
     trigger = _collect_trigger()
-    assert redis.deleted == [trigger.lock_key(NOTICE_NO, NOTICE_ORD)]
+    assert redis.deleted == [
+        trigger.lock_key(NOTICE_NO, NOTICE_ORD),
+        trigger.failed_key(NOTICE_NO, NOTICE_ORD),
+    ]
     assert redis.values == {}
 
 
@@ -428,6 +478,83 @@ def test_task_marks_failed_when_nothing_stored(isolated_db, monkeypatch) -> None
     assert outcome["failed"] == 1
     assert redis.deleted == [trigger.lock_key(NOTICE_NO, NOTICE_ORD)]
     assert redis.values == {trigger.failed_key(NOTICE_NO, NOTICE_ORD): ("1", 86400)}
+
+
+def test_task_marks_failed_then_request_does_not_reenqueue(isolated_db, monkeypatch) -> None:
+    """작업이 예외로 끝나면 실패 표시를 남기고 잠금을 지우며, 다음 요청은 큐에 넣지 않습니다."""
+    from src.app.services.attachments import store as store_module
+    from src.app.services.copilot import risk_findings as findings_module
+    from src.tasks import scheduled_tasks
+
+    task = getattr(scheduled_tasks, "collect_and_analyze_notice", None)
+    assert task is not None, "collect_and_analyze_notice 작업이 없습니다."
+    _seed_notice(isolated_db)
+    trigger = _collect_trigger()
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("download failed")
+
+    analyzed: list[str] = []
+    monkeypatch.setattr(store_module, "collect_notice", _boom)
+    monkeypatch.setattr(
+        findings_module,
+        "analyze_notice",
+        lambda session, **kwargs: analyzed.append("analyze") or [],
+    )
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", lambda: isolated_db)
+    redis = _AsyncRedis()
+    lock = trigger.lock_key(NOTICE_NO, NOTICE_ORD)
+    redis.values[lock] = ("1", 900)
+
+    outcome = asyncio.run(task({"redis": redis}, NOTICE_NO, NOTICE_ORD))
+
+    failed = trigger.failed_key(NOTICE_NO, NOTICE_ORD)
+    assert outcome["status"] == "failed"
+    assert analyzed == []
+    assert redis.values == {failed: ("1", 86400)}
+    assert lock in redis.deleted
+    assert lock not in redis.values
+
+    queued: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        trigger,
+        "_enqueue_collect_job",
+        lambda no, ord_: queued.append((no, ord_)) or True,
+    )
+    result = trigger.request_collection(isolated_db, _SyncRedisView(redis), bid_ntce_no=NOTICE_NO)
+
+    assert result == "failed_recent"
+    assert queued == []
+
+
+def test_task_success_clears_failed_marker(isolated_db, monkeypatch) -> None:
+    """작업이 성공하면 이전 실패 표시를 지워 다시 수집할 수 있게 합니다."""
+    from types import SimpleNamespace
+
+    from src.app.services.attachments import store as store_module
+    from src.app.services.copilot import risk_findings as findings_module
+    from src.tasks import scheduled_tasks
+
+    task = getattr(scheduled_tasks, "collect_and_analyze_notice", None)
+    assert task is not None, "collect_and_analyze_notice 작업이 없습니다."
+    _seed_notice(isolated_db)
+    monkeypatch.setattr(
+        store_module,
+        "collect_notice",
+        lambda session, **kwargs: SimpleNamespace(stored=(1,), failed=(), skipped=()),
+    )
+    monkeypatch.setattr(findings_module, "analyze_notice", lambda session, **kwargs: [])
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", lambda: isolated_db)
+    trigger = _collect_trigger()
+    redis = _AsyncRedis()
+    failed = trigger.failed_key(NOTICE_NO, NOTICE_ORD)
+    redis.values[failed] = ("1", 86400)
+
+    outcome = asyncio.run(task({"redis": redis}, NOTICE_NO, NOTICE_ORD))
+
+    assert outcome["status"] == "success"
+    assert failed not in redis.values
+    assert failed in redis.deleted
 
 
 def test_purge_task_uses_90_day_retention(isolated_db, monkeypatch) -> None:
