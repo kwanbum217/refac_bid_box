@@ -126,7 +126,6 @@ def test_extract_hwpx_keeps_paragraph_and_table_cell_order() -> None:
 @pytest.mark.parametrize(
     ("data", "name", "format_name"),
     [
-        (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"x" * 8, "공고문.hwp", "hwp"),
         (_build_zip({"word/document.xml": b"<x/>"}), "공고문.docx", "docx"),
         (_build_zip({"xl/workbook.xml": b"<x/>"}), "내역.xlsx", "xlsx"),
         (_build_zip({"readme.txt": b"hi"}), "묶음.zip", "zip"),
@@ -140,6 +139,13 @@ def test_unsupported_formats_are_classified(data: bytes, name: str, format_name:
         extract_text(data, name)
 
     assert excinfo.value.format == format_name
+
+
+def test_broken_hwp_container_is_corrupt_not_unsupported() -> None:
+    from src.app.services.attachments.extract import CorruptAttachmentError, extract_text
+
+    with pytest.raises(CorruptAttachmentError):
+        extract_text(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"x" * 8, "공고문.hwp")
 
 
 def test_corrupt_pdf_is_reported() -> None:

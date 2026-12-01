@@ -1,9 +1,10 @@
 """공고 첨부 텍스트 추출.
 
 PDF 는 기존 pdfplumber 경로를 쓰되 증명서용 5MB·10쪽 상한 대신 첨부 기준
-상한(50MB·300쪽)을 적용합니다. HWPX 는 표준 라이브러리 zipfile·xml 로 문단과
-표 셀 문단을 순서대로 뽑습니다. HWP 5.x·DOCX·XLSX 는 형식만 판별하고
-`UnsupportedFormatError` 로 알립니다. DB·Redis·디스크를 쓰지 않습니다.
+상한(50MB·300쪽)을 적용합니다. HWPX 는 표준 라이브러리 zipfile·xml 로,
+HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습니다. DOCX·XLSX
+는 형식만 판별하고 `UnsupportedFormatError` 로 알립니다. DB·Redis·디스크를
+쓰지 않습니다.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from xml.etree.ElementTree import (
 
 import pdfplumber
 from defusedxml import ElementTree as DefusedElementTree
+
+from src.app.services.attachments import hwp as hwp_decoder
 
 PDF_MAGIC = b"%PDF-"
 MAX_PDF_BYTES = 50 * 1024 * 1024
@@ -59,14 +62,27 @@ class ExtractionLimitError(AttachmentExtractionError):
 
 
 class TextUnit:
-    """인용 단위 하나. PDF 는 쪽(`page`), HWPX 는 문단(`para`) 번호를 씁니다."""
+    """인용 단위 하나. PDF 는 쪽(`page`), HWPX·HWP 는 문단(`para`) 번호를 씁니다.
 
-    __slots__ = ("index", "text", "unit_type")
+    HWP 표 셀 문단은 `unit_type='cell'` 이며, `table_index`(문서에서 1부터)와
+    `cell_index`(표 안에서 1부터)가 붙습니다. 그 밖의 단위는 둘 다 None 입니다.
+    """
 
-    def __init__(self, unit_type: str, index: int, text: str) -> None:
+    __slots__ = ("cell_index", "index", "table_index", "text", "unit_type")
+
+    def __init__(
+        self,
+        unit_type: str,
+        index: int,
+        text: str,
+        table_index: int | None = None,
+        cell_index: int | None = None,
+    ) -> None:
         self.unit_type = unit_type
         self.index = index
         self.text = text
+        self.table_index = table_index
+        self.cell_index = cell_index
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TextUnit):
@@ -75,10 +91,16 @@ class TextUnit:
             self.unit_type == other.unit_type
             and self.index == other.index
             and self.text == other.text
+            and self.table_index == other.table_index
+            and self.cell_index == other.cell_index
         )
 
     def __repr__(self) -> str:
-        return f"TextUnit(unit_type={self.unit_type!r}, index={self.index!r}, text={self.text!r})"
+        return (
+            f"TextUnit(unit_type={self.unit_type!r}, index={self.index!r}, "
+            f"text={self.text!r}, table_index={self.table_index!r}, "
+            f"cell_index={self.cell_index!r})"
+        )
 
 
 def _extension(file_name: str) -> str:
@@ -222,7 +244,7 @@ def _hwpx_units(data: bytes) -> list[TextUnit]:
 def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
     """첨부 바이트를 인용 단위 목록으로 바꿉니다.
 
-    지원 형식은 PDF 와 HWPX 뿐입니다. 그 밖의 형식은 형식 이름을 담은
+    지원 형식은 PDF·HWPX·HWP 5.x 입니다. 그 밖의 형식은 형식 이름을 담은
     `UnsupportedFormatError` 를 던집니다. 빈 문서는 빈 목록입니다.
     """
     format_name = detect_format(data, file_name)
@@ -230,4 +252,6 @@ def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
         return _extract_pdf(data)
     if format_name == HWPX:
         return _hwpx_units(data)
+    if format_name == HWP:
+        return hwp_decoder.extract_hwp(data)
     raise UnsupportedFormatError(format_name)
