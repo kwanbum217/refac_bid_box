@@ -38,8 +38,9 @@ HWPTAG_LIST_HEADER = HWPTAG_BEGIN + 56
 _TABLE_CTRL_IDS = (b"tbl ", b"lbat")
 _SECTION_RE = re.compile(r"^BodyText/Section(\d+)$")
 
-_EXTENDED_CONTROL_WIDTH = 8
+_EXPANDED_CONTROL_WIDTH = 8
 _EXTENDED_CONTROL_CHARS = frozenset((1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23))
+_INLINE_CONTROL_CHARS = frozenset((4, 5, 6, 7, 8, 9, 19, 20))
 
 
 class Record(NamedTuple):
@@ -71,10 +72,11 @@ def _unsupported(reason: str) -> Exception:
 def decode_para_text(data: bytes) -> str:
     """PARA_TEXT 바이트를 문자열로 해독합니다.
 
-    확장·인라인 제어 문자(1~3, 11~12, 14~18, 21~23)는 자기 자신을 포함해
-    8 wchar 를 차지하므로 통째로 건너뜁니다. 탭(9)은 `\\t`, 줄바꿈(10)은
-    `\\n` 으로 바꾸고 문단 끝(13)에서 멈춥니다. 그 밖의 0~31 제어 문자는
-    인용을 오염시키므로 버립니다.
+    확장 제어(1~3, 11~12, 14~18, 21~23)는 코드와 7 wchar 페이로드로 8 wchar 를
+    차지하고, 인라인 제어(4~9, 19, 20)는 코드 + 6 wchar 페이로드 + 같은 코드로
+    8 wchar 를 차지합니다. 둘 다 통째로 건너뛰되 탭(9)만 `\\t` 하나를 남깁니다.
+    줄바꿈(10)은 `\\n` 으로 바꾸고 문단 끝(13)에서 멈춥니다. 그 밖의 0~31
+    문자 제어는 인용을 오염시키므로 버립니다.
     """
     if len(data) % 2:
         data = data[:-1]
@@ -84,12 +86,15 @@ def decode_para_text(data: bytes) -> str:
     while index < len(text):
         code = ord(text[index])
         if code in _EXTENDED_CONTROL_CHARS:
-            index += _EXTENDED_CONTROL_WIDTH
+            index += _EXPANDED_CONTROL_WIDTH
+            continue
+        if code in _INLINE_CONTROL_CHARS:
+            index += _EXPANDED_CONTROL_WIDTH
+            if code == 9:
+                parts.append("\t")
             continue
         index += 1
-        if code == 9:
-            parts.append("\t")
-        elif code == 10:
+        if code == 10:
             parts.append("\n")
         elif code == 13:
             break

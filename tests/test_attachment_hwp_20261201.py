@@ -131,13 +131,27 @@ def test_parse_records_rejects_truncated_stream() -> None:
         parse_records(_record(PARA_TEXT, 1, b"abcd")[:-2])
 
 
+def _inline_control(code: int, payload: str = "") -> str:
+    """인라인 제어 8 wchar: 코드 + 6 wchar 페이로드 + 같은 코드."""
+    return chr(code) + payload.ljust(6, "P")[:6] + chr(code)
+
+
 def test_decode_para_text_skips_extended_controls_and_maps_breaks() -> None:
     from src.app.services.attachments.hwp import decode_para_text
 
-    raw = "가" + chr(1) + "X" * 7 + "나" + "\t" + "다" + "\n" + "라"
+    raw = "가" + chr(1) + "X" * 7 + "나"
+    raw += _inline_control(9, "탭페") + "다" + "\n" + "라"
     raw += chr(24) + chr(31) + "마" + chr(13) + "무시"
 
     assert decode_para_text(raw.encode("utf-16-le")) == "가나\t다\n라마"
+
+
+def test_decode_para_text_drops_inline_control_payload() -> None:
+    from src.app.services.attachments.hwp import decode_para_text
+
+    raw = "앞" + _inline_control(19, "LEAKPA") + "뒤"
+
+    assert decode_para_text(raw.encode("utf-16-le")) == "앞뒤"
 
 
 @pytest.mark.parametrize("ctrl_id", [b"tbl ", b"lbat"])
