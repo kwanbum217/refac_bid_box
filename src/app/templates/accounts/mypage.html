@@ -48,6 +48,25 @@
             </div>
         </div>
 
+        <!-- AI 입찰 코파일럿 이용량 -->
+        <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
+            <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-2">
+                <i class="fas fa-gauge-high text-primary"></i>
+                AI 입찰 코파일럿 이용량
+            </h2>
+            <p class="text-xs text-slate-400 mb-6">이번 달 심층 리포트 열람에 쓴 이용량입니다. 한도를 다 쓰면 다음 달 1일에 다시 채워집니다.</p>
+
+            <div class="space-y-2">
+                <div class="flex items-center justify-between gap-4 text-sm">
+                    <span class="font-bold text-slate-700">이번 달 심층 리포트 사용량 {{ copilot_usage.used }} / {{ copilot_usage.quota }}</span>
+                    <span class="shrink-0 text-xs text-slate-400">{{ copilot_usage.percent }}%</span>
+                </div>
+                <div class="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div class="h-full rounded-full bg-primary" style="width: {{ copilot_usage.percent }}%"></div>
+                </div>
+            </div>
+        </div>
+
         <!-- 회사·담당자 정보 -->
         <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
             <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2 mb-2">

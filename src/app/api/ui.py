@@ -75,6 +75,7 @@ from src.app.services.bid_preferences import (
     read_closing_soon_notice,
     save_bid_preferences,
 )
+from src.app.services.copilot import entitlements
 from src.app.services.copilot.cards import cards_for_facts
 from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.self_report import (
@@ -472,8 +473,8 @@ def bid_strategy_print(
     """AI 입찰 코파일럿 2단계 인쇄용 리포트(설계서 6.4).
 
     카드·요약 계산은 v1 API 와 같은 서비스 함수를 재사용하고, 인쇄 전용 템플릿에
-    서버 렌더합니다. 이용량 차감(copilot_usage_ledger, deep_report)은 새 테이블이
-    main 에 들어온 뒤 별도 Task 에서 붙입니다.
+    서버 렌더합니다. 열람은 `deep_report` 기능으로 정산하며(6.2), 한도를 다 쓴
+    회원에게는 리포트 본문 대신 이용량 안내를 보여 줍니다.
     """
     if user is None:
         return _login_redirect(request)
@@ -486,6 +487,22 @@ def bid_strategy_print(
     facts = load_notice_facts(db, [key], user_id=user.id, now=now).get(key)
     if facts is None:
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
+
+    usage = entitlements.consume(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
+    )
+    if not usage.allowed:
+        context = {
+            "bid": bid,
+            "quota_blocked": True,
+            "usage_used": usage.used,
+            "usage_quota": usage.quota,
+        }
+        return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
 
     payload = cards_for_facts(db, facts, now=now)
     cards = {card["card"]: card for card in payload["cards"]}
@@ -671,6 +688,8 @@ def mypage(
     profile = me_profile(user=user, db=db)
     qualification = profile.qualification
     prefs = get_bid_preferences(db, user.id)
+    usage_used, usage_quota = entitlements.monthly_usage(db, user.id)
+    usage_percent = min(100, round(usage_used / usage_quota * 100)) if usage_quota > 0 else 0
     context = {
         "account": _serialize(user),
         "company": profile.company,
@@ -681,6 +700,11 @@ def mypage(
         "bid_preferences": prefs,
         "bid_industry_labels": _bid_industry_labels(prefs.license_codes) if prefs else [],
         "bid_region_label": _bid_region_label(prefs.region_code) if prefs else "",
+        "copilot_usage": {
+            "used": usage_used,
+            "quota": usage_quota,
+            "percent": usage_percent,
+        },
     }
     return _render(request, "accounts/mypage.html", context, user, "mypage", db=db)
 
