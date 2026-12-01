@@ -1,0 +1,237 @@
+"""조달청 부정당제재 API(getUnptRsttCorpInfo02) 클라이언트와 판정.
+
+설계서 8.2 와 조사 보고서 2절·5.1 매핑을 따른다. API 는 조회 시점에 유효한
+제재만 반환하므로 이력 누적은 호출자 몫이며, 이 모듈은 응답 파싱과 페이지
+순회까지만 담당한다.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+import httpx
+
+from src.app.services.business.bizno import normalize_bizno
+
+logger = logging.getLogger(__name__)
+
+SANCTION_API_URL = "https://apis.data.go.kr/1230000/ao/UsrInfoService02/getUnptRsttCorpInfo02"
+DEFAULT_PAGE_SIZE = 100
+MAX_PAGES = 1000
+MAX_RETRY_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 0.5
+REQUEST_TIMEOUT_SECONDS = 10.0
+JUDGEMENT_FAIL = "fail"
+JUDGEMENT_WARN = "warn"
+JUDGEMENT_OK = "ok"
+
+_DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%Y%m%d%H%M%S")
+
+
+class SanctionClientError(RuntimeError):
+    """부정당제재 조회 호출·응답 오류."""
+
+
+@dataclass(frozen=True)
+class Sanction:
+    bizno: str
+    corp_name: str
+    sanction_type: str
+    start_date: date
+    end_date: date | None
+    reason: str | None
+    source_ref: str
+
+
+def fetch_sanctions(
+    *,
+    client: httpx.Client,
+    service_key: str,
+    start_date: date,
+    end_date: date,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> list[Sanction]:
+    """제재 시작일 구간으로 조회해 페이지를 순회한다. 키가 비면 빈 목록이다."""
+    if start_date > end_date:
+        raise ValueError("start_date 가 end_date 보다 늦습니다.")
+    if page_size < 1:
+        raise ValueError("page_size 는 1 이상이어야 합니다.")
+    if not service_key.strip():
+        return []
+
+    sanctions: list[Sanction] = []
+    for page_no in range(1, MAX_PAGES + 1):
+        payload = _request_page(
+            client,
+            service_key=service_key,
+            start_date=start_date,
+            end_date=end_date,
+            page_no=page_no,
+            page_size=page_size,
+        )
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, dict):
+            raise SanctionClientError("부정당제재 응답에 body 가 없습니다.")
+
+        items = _extract_items(body)
+        sanctions.extend(_parse_items(items))
+
+        total_count = _to_int(body.get("totalCount"))
+        if not items:
+            return sanctions
+        if total_count > 0:
+            if len(sanctions) >= total_count:
+                return sanctions
+        elif len(items) < page_size:
+            return sanctions
+
+    raise SanctionClientError(f"부정당제재 페이지 순회 상한({MAX_PAGES})을 넘었습니다.")
+
+
+def judge_sanction(
+    sanctions_for_bizno: Sequence[Sanction],
+    *,
+    bid_close_date: date,
+) -> str:
+    """입찰마감일이 제재 기간 안이면 fail, 이력만 있으면 warn, 없으면 ok."""
+    for sanction in sanctions_for_bizno:
+        effective_end = sanction.end_date or date.max
+        if sanction.start_date <= bid_close_date <= effective_end:
+            return JUDGEMENT_FAIL
+    return JUDGEMENT_WARN if sanctions_for_bizno else JUDGEMENT_OK
+
+
+def _request_page(
+    client: httpx.Client,
+    *,
+    service_key: str,
+    start_date: date,
+    end_date: date,
+    page_no: int,
+    page_size: int,
+) -> Any:
+    params: dict[str, str | int] = {
+        "ServiceKey": service_key,
+        "numOfRows": page_size,
+        "pageNo": page_no,
+        "type": "json",
+        "inqryBgnDt": f"{start_date:%Y%m%d}0000",
+        "inqryEndDt": f"{end_date:%Y%m%d}2359",
+    }
+    last_error = "응답 없음"
+    for attempt in range(1, MAX_RETRY_ATTEMPTS + 2):
+        try:
+            response = client.get(
+                SANCTION_API_URL,
+                params=params,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except (httpx.TimeoutException, httpx.TransportError):
+            last_error = "연결 실패"
+        else:
+            if response.status_code >= 500:
+                last_error = f"HTTP {response.status_code}"
+            elif response.status_code >= 400:
+                raise SanctionClientError(
+                    f"부정당제재 조회 응답 오류(HTTP {response.status_code})"
+                ) from None
+            else:
+                return _decode_json(response)
+
+        if attempt <= MAX_RETRY_ATTEMPTS:
+            _sleep(RETRY_BACKOFF_SECONDS * attempt)
+
+    raise SanctionClientError(f"부정당제재 조회 호출이 실패했습니다({last_error}).")
+
+
+def _decode_json(response: httpx.Response) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError:
+        raise SanctionClientError("부정당제재 응답을 JSON 으로 해석할 수 없습니다.") from None
+    if not isinstance(payload, dict):
+        raise SanctionClientError("부정당제재 응답 형식이 올바르지 않습니다.")
+    header = payload.get("header")
+    if isinstance(header, dict):
+        result_code = str(header.get("resultCode") or "").strip()
+        if result_code and result_code not in ("00", "0"):
+            raise SanctionClientError(f"부정당제재 조회 오류 응답(resultCode={result_code})")
+    return payload
+
+
+def _extract_items(body: dict[str, Any]) -> list[dict[str, Any]]:
+    items = body.get("items")
+    if isinstance(items, dict):
+        items = items.get("item")
+    if isinstance(items, dict):
+        return [items]
+    if isinstance(items, list):
+        return [item for item in items if isinstance(item, dict)]
+    return []
+
+
+def _parse_items(items: list[dict[str, Any]]) -> list[Sanction]:
+    sanctions: list[Sanction] = []
+    for item in items:
+        start_date = _parse_date(item.get("rsttBgnDate"))
+        if start_date is None:
+            continue
+        bizno = normalize_bizno(item.get("bizno")) or str(item.get("bizno") or "").strip()
+        sanctions.append(
+            Sanction(
+                bizno=bizno,
+                corp_name=str(item.get("corpNm") or "").strip(),
+                sanction_type=str(item.get("unptRsttDocNm") or "").strip(),
+                start_date=start_date,
+                end_date=_parse_date(item.get("rsttEndDate")),
+                reason=_build_reason(item),
+                source_ref=_build_source_ref(
+                    bizno=bizno,
+                    start_date=start_date,
+                    notification_date=item.get("ntfcnDt"),
+                ),
+            )
+        )
+    return sanctions
+
+
+def _build_reason(item: dict[str, Any]) -> str | None:
+    parts = [
+        str(item.get("lawordNm") or "").strip(),
+        str(item.get("lawordArtclClause") or "").strip(),
+    ]
+    reason = " ".join(part for part in parts if part)
+    return reason or None
+
+
+def _build_source_ref(*, bizno: str, start_date: date, notification_date: Any) -> str:
+    notification = str(notification_date or "").strip()
+    return f"{bizno}:{start_date:%Y%m%d}:{notification}"
+
+
+def _to_int(value: Any) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_date(value: Any) -> date | None:
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
