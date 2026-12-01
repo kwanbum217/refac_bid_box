@@ -41,6 +41,15 @@
         cursor: pointer;
     }
 
+    .detail-print-toolbar-link {
+        align-self: center;
+        margin-right: 10px;
+        color: #ffffff;
+        font-size: 11pt;
+        font-weight: 600;
+        text-decoration: underline;
+    }
+
     .detail-print-report {
         width: 210mm;
         min-height: 297mm;
@@ -261,6 +270,9 @@
 </head>
 <body>
 <div class="detail-print-toolbar">
+    {% if pdf_available %}
+    <a class="detail-print-toolbar-link" href="/bids/{{ bid.id }}/strategy/report.pdf">PDF 내려받기</a>
+    {% endif %}
     <button type="button" onclick="window.print()">인쇄</button>
 </div>
 
