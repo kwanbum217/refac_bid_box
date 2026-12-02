@@ -24,6 +24,7 @@ from src.app.services.band_regime_lookup import (
     attachment_regime_key,
     lookup_attachment_regimes,
 )
+from src.app.services.method_reclass_store import lookup_method_reclassifications
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ def announcement_document(
     license_codes: list[str] | None = None,
     participation_region_names: Sequence[str] | None = None,
     attachment_regime: str | None = None,
+    method_reclass: str | None = None,
 ) -> dict[str, Any]:
     # 판정 정본은 bid_queries 에 있고, 이 모듈은 bid_queries 를 지연 import 합니다
     # (bid_queries 가 이 모듈을 함수 안에서 import 하므로 최상단 import 는 순환입니다).
@@ -115,7 +117,9 @@ def announcement_document(
         "dminstt_nm": row.dminstt_nm or "",
         "ntce_instt_nm": row.ntce_instt_nm or "",
         "category": row.category,
-        "qualification_analyzable": is_qualification_analyzable(row, attachment_regime),
+        "qualification_analyzable": is_qualification_analyzable(
+            row, attachment_regime, method_reclass
+        ),
         # 색인에는 (공고번호, 업무구분)마다 최신 차수 행만 들어가므로 이 값은 그
         # 공고번호의 최신 차수 취소 여부입니다. 목록 질의는 재색인 전 옛 문서도
         # 통과하도록 '!= true' 로 거릅니다(필드 없는 문서는 통과).
@@ -484,7 +488,9 @@ def _build_announcement_batch(db: Session, rows: list[BidAnnouncement]) -> list[
 
     # 색인 문서의 적격심사 판정도 목록 배지·분석 API 와 같은 갈래를 쓰도록 배치 단위로
     # 한 번만 조회합니다. 공고별 단건 질의로 늘리지 않습니다.
-    attachment_regimes = lookup_attachment_regimes(db, (attachment_regime_key(row) for row in rows))
+    batch_keys = [attachment_regime_key(row) for row in rows]
+    attachment_regimes = lookup_attachment_regimes(db, batch_keys)
+    method_reclassifications = lookup_method_reclassifications(db, batch_keys)
 
     batch_docs: list[dict[str, Any]] = []
     for row in rows:
@@ -496,6 +502,7 @@ def _build_announcement_batch(db: Session, rows: list[BidAnnouncement]) -> list[
                 license_codes=codes,
                 participation_region_names=regions_by_key.get(key, []),
                 attachment_regime=attachment_regimes.get(attachment_regime_key(row)),
+                method_reclass=method_reclassifications.get(attachment_regime_key(row)),
             )
         )
     return batch_docs

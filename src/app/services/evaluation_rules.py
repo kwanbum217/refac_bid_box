@@ -3885,7 +3885,10 @@ def _select_pps_general_under_2e_rule(announced: date | None) -> EvaluationRule 
 METHOD_NAME_PLACEHOLDER = "공고서참조"
 METHOD_SOURCE_ANNOUNCEMENT = "ANNOUNCEMENT"
 METHOD_SOURCE_CODE = "CODE"
+METHOD_SOURCE_RECLASS = "RECLASS_ATTACHMENT"
 METHOD_FAMILY_QUALIFICATION = "적격심사제"
+# 첨부 문구 재분류 판정값. 이 값일 때만 코드 계열 판정을 적격심사제로 바꿉니다.
+METHOD_RECLASS_QUALIFICATION = "qualification"
 
 # 2025-01 이후 용역 공고 356,655건에서 코드 하나가 계열 하나에만 대응함을 실측했습니다 (2026-09-14).
 METHOD_FAMILY_BY_CODE: dict[str, str] = {
@@ -3936,6 +3939,8 @@ class RuleResolutionResult:
     negotiation_price_eval_rate: Decimal | None = None
     negotiation_variant: str | None = None
     method_source: str | None = None  # "ANNOUNCEMENT" 또는 "CODE"
+    # 첨부 문구 재분류로 코드 계열 판정을 적격심사제로 바꿨을 때 "RECLASS_ATTACHMENT".
+    method_reclass_source: str | None = None
     contract_regime: str | None = None
     institution_code: str | None = None
     institution_name: str | None = None
@@ -4399,6 +4404,7 @@ def resolve_evaluation_rule(
     announcement_institution_name: str | None = None,
     education_institution: bool = False,
     attachment_regime: str | None = None,
+    method_reclass: str | None = None,
 ) -> RuleResolutionResult:
     """낙찰방법 출처를 정하고 별표를 판별한 뒤 공고일과 별표 시행일을 대조합니다.
 
@@ -4486,10 +4492,26 @@ def resolve_evaluation_rule(
     - '추정가격 2억미만 1억이상' 띠는 조달분류가 학술연구 계열이면 행안부 예규
       제2장의2 [별표 4] 학술연구용역 해당 열로 확정합니다. attachment_regime 이 없어도
       됩니다(D25).
+    - method_reclass == "qualification" 이면 코드로 판정한 낙찰방법 계열을 적격심사제로
+      봅니다. 낙030022 같은 비적격 코드 공고도 낙030001 공고와 같은 축 선택·시행일
+      대조를 거치며, 결과에는 method_reclass_source="RECLASS_ATTACHMENT" 를 남깁니다.
+      그 밖의 판정값(not_qualification·undetermined)이나 None 이면 종전과 같습니다.
     """
     method_name, method_source, method_warnings = resolve_method_name(
         sucsfbid_mthd_nm, sucsfbid_mthd_cd
     )
+    # 첨부 문구 판정이 적격심사(qualification)로 재분류한 공고는 코드 계열 판정을
+    # 낙030001 과 같은 적격심사제로 바꿉니다. 이후 기관·지역·시행일 축 선택과 차단
+    # 판정은 낙030001 공고와 똑같이 진행합니다. 다른 판정값이나 판정 행이 없으면
+    # (None) 지금과 같습니다.
+    method_reclass_source: str | None = None
+    if (
+        method_reclass == METHOD_RECLASS_QUALIFICATION
+        and method_source == METHOD_SOURCE_CODE
+        and method_name != METHOD_FAMILY_QUALIFICATION
+    ):
+        method_name = METHOD_FAMILY_QUALIFICATION
+        method_reclass_source = METHOD_SOURCE_RECLASS
     announced = _parse_announcement_date(bid_ntce_dt)
     # 조달청 경로에서만 낙찰방법명 화물 표기를 조달분류 여객 표기로 교정합니다
     # (D16·D19·D21). 시·도 규칙 선택은 원래 낙찰방법명을 그대로 쓰므로, 두 표기를 같은
@@ -5060,6 +5082,7 @@ def resolve_evaluation_rule(
     result = replace(
         result,
         method_source=method_source,
+        method_reclass_source=method_reclass_source,
         warnings=method_warnings + result.warnings,
         contract_regime=contract_regime,
         institution_code=institution_code,
@@ -5368,6 +5391,7 @@ def resolve_evaluation_rule_from_raw_data(
     estimated_price: Decimal | str | float | int | None = None,
     education_institution: bool = False,
     attachment_regime: str | None = None,
+    method_reclass: str | None = None,
 ) -> RuleResolutionResult:
     """raw_data 딕셔너리에서 기관 필드를 추출하여 적격심사 규칙을 판별합니다.
 
@@ -5378,6 +5402,8 @@ def resolve_evaluation_rule_from_raw_data(
     education_institution 은 수요기관이 교육 계열인지이며, 시·도를 산출하지 못한
     교육 계열 공고를 조달청 일반용역 세부기준으로 푸는 데 씁니다.
     attachment_regime 은 첨부 원문 판별 갈래이며 resolve_evaluation_rule 로 넘깁니다.
+    method_reclass 는 첨부 문구 재분류 판정값(qualification 등)이며, 'qualification' 이면
+    코드 계열 판정을 적격심사제로 보고 나머지 축 선택은 낙030001 공고와 같이 진행합니다.
     """
     if raw_data is None:
         raw_data = {}
@@ -5415,6 +5441,7 @@ def resolve_evaluation_rule_from_raw_data(
         estimated_price=estimated_price,
         education_institution=education_institution,
         attachment_regime=attachment_regime,
+        method_reclass=method_reclass,
     )
 
 

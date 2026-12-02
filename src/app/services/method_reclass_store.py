@@ -13,12 +13,15 @@ src/app/services/method_reclass_store.py
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, inspect, select, tuple_
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -27,6 +30,19 @@ from src.app.models.method_reclass import (
     VERDICTS,
     NoticeMethodReclassification,
 )
+
+logger = logging.getLogger(__name__)
+
+# 조회 키. 첨부 판별 갈래와 같은 (공고번호, 차수, 업무구분) 튜플입니다.
+ReclassKey = tuple[str, str, str]
+LookupExecutor = Session | Connection
+
+# 공고번호 IN 조건이 지나치게 길어지지 않도록 한 번에 조회할 번호 수를 제한합니다.
+LOOKUP_CHUNK_SIZE = 500
+
+# 운영 DB 에 아직 테이블이 없을 수 있으므로 존재 여부를 프로세스 안에서 캐시합니다.
+# 엔진 수명에 묶어 두어 엔진 식별자 재사용으로 다른 DB 의 판정을 물려받지 않게 합니다.
+_TABLE_PRESENCE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
 
 # 한 번에 넣는 행 수. MySQL max_allowed_packet 과 플레이스홀더 한도를 피합니다.
 BATCH_ROWS = 500
@@ -156,3 +172,125 @@ def qualification_notice_keys(
         .order_by(ranked.c.bid_ntce_no, ranked.c.bid_ntce_ord)
     )
     return [(row[0], row[1]) for row in db.execute(stmt)]
+
+
+def _reclass_key(bid_ntce_no: Any, bid_ntce_ord: Any, category: Any) -> ReclassKey:
+    """공고 키를 첨부 판별 갈래와 같은 모양의 조회용 튜플로 맞춥니다."""
+    return (
+        str(bid_ntce_no or "").strip(),
+        str(bid_ntce_ord or "").strip(),
+        str(category or "").strip(),
+    )
+
+
+def _bind_engine(bind: Any) -> Any:
+    return getattr(bind, "engine", None) or bind
+
+
+def _table_present(db: LookupExecutor) -> bool:
+    """판정 테이블 존재 여부를 엔진별로 캐시해 돌려줍니다.
+
+    운영 DB 에는 아직 테이블이 없을 수 있습니다. 없는 상태에서 SELECT 를 보내면
+    세션 트랜잭션이 실패 상태가 되어 이어지는 조회까지 막히므로, 먼저 존재를 확인하고
+    없는 동안에는 조회 자체를 보내지 않습니다.
+    """
+    bind = db.get_bind() if isinstance(db, Session) else db
+    engine = _bind_engine(bind)
+    if engine in _TABLE_PRESENCE:
+        return _TABLE_PRESENCE[engine]
+    try:
+        present = inspect(bind).has_table(NoticeMethodReclassification.__tablename__)
+    except Exception:
+        logger.warning("낙찰방법 재분류 테이블 존재 확인에 실패했습니다.", exc_info=True)
+        return False
+    _TABLE_PRESENCE[engine] = present
+    return present
+
+
+def lookup_method_reclassifications(
+    db: LookupExecutor,
+    keys: Iterable[ReclassKey],
+) -> dict[ReclassKey, str]:
+    """공고 키별 최신 판정 verdict 를 한 번에 돌려줍니다.
+
+    키는 첨부 판별 갈래와 같은 (공고번호, 차수, 업무구분) 튜플입니다. 같은 키에 판정이
+    여러 건이면 `latest_verdicts` 와 같은 순위 규칙(판정 시각 내림차순, 같으면 id 내림차순)
+    으로 가장 최근 행의 verdict 를 씁니다. 요청 키와 정확히 일치하는 행만 담고, 없는
+    키는 결과에서 빠집니다. 판정 테이블이 없는 DB 에서는 예외 없이 빈 dict 입니다.
+    """
+    wanted = {_reclass_key(*key) for key in keys}
+    wanted = {key for key in wanted if all(key)}
+    if not wanted or not _table_present(db):
+        return {}
+
+    model = NoticeMethodReclassification
+    numbers = sorted({key[0] for key in wanted})
+    categories = sorted({key[2] for key in wanted})
+    found: dict[ReclassKey, str] = {}
+    for start in range(0, len(numbers), LOOKUP_CHUNK_SIZE):
+        chunk = numbers[start : start + LOOKUP_CHUNK_SIZE]
+        ranked = (
+            select(
+                model.bid_ntce_no.label("bid_ntce_no"),
+                model.bid_ntce_ord.label("bid_ntce_ord"),
+                model.category.label("category"),
+                model.verdict.label("verdict"),
+                func.row_number()
+                .over(
+                    partition_by=(model.bid_ntce_no, model.bid_ntce_ord, model.category),
+                    order_by=(model.judged_at.desc(), model.id.desc()),
+                )
+                .label("rn"),
+            )
+            .where(
+                model.bid_ntce_no.in_(chunk),
+                model.category.in_(categories),
+            )
+            .subquery()
+        )
+        stmt = select(
+            ranked.c.bid_ntce_no,
+            ranked.c.bid_ntce_ord,
+            ranked.c.category,
+            ranked.c.verdict,
+        ).where(ranked.c.rn == 1)
+        for row in db.execute(stmt):
+            key = _reclass_key(row.bid_ntce_no, row.bid_ntce_ord, row.category)
+            if key in wanted:
+                found[key] = row.verdict
+    return found
+
+
+def lookup_method_reclassification(
+    db: LookupExecutor,
+    bid_ntce_no: str | None,
+    bid_ntce_ord: str | None,
+    category: str | None,
+) -> str | None:
+    """같은 차수·업무구분의 최신 판정 verdict 를 돌려줍니다. 행이 없으면 None 입니다."""
+    key = _reclass_key(bid_ntce_no, bid_ntce_ord, category)
+    if not all(key):
+        return None
+    return lookup_method_reclassifications(db, (key,)).get(key)
+
+
+def lookup_method_reclassification_for_bid(db: LookupExecutor, bid: Any) -> str | None:
+    """공고 객체로 최신 재분류 판정을 조회하고, 실패는 None 으로 삼킵니다.
+
+    재분류 판정은 계산을 바꾸는 보조 입력이므로, 조회 실패가 상세 분석 API 자체를
+    깨뜨리지 않도록 기존 해석 경로로 되돌립니다.
+    """
+    try:
+        return lookup_method_reclassification(
+            db,
+            bid_ntce_no=getattr(bid, "bid_ntce_no", None),
+            bid_ntce_ord=getattr(bid, "bid_ntce_ord", None),
+            category=getattr(bid, "category", None),
+        )
+    except Exception:
+        logger.warning(
+            "낙찰방법 재분류 조회에 실패해 재분류 없이 해석합니다: %s",
+            getattr(bid, "bid_ntce_no", None),
+            exc_info=True,
+        )
+        return None

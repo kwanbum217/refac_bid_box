@@ -46,6 +46,10 @@ from src.app.services.evaluation_rules import (
     resolve_evaluation_rule_from_raw_data,
     resolve_method_name,
 )
+from src.app.services.method_reclass_store import (
+    ReclassKey,
+    lookup_method_reclassifications,
+)
 from src.ml.model_registry import (
     CATEGORY_DEFAULT_MODELS,
     UNSUPPORTED_CATEGORY_PREDICTION_MESSAGE,
@@ -670,18 +674,25 @@ def _paginate_without_count(db: Session, stmt, page_number: int) -> OffsetPage:
     )
 
 
-def is_qualification_analyzable(bid: BidAnnouncement, attachment_regime: str | None = None) -> bool:
+def is_qualification_analyzable(
+    bid: BidAnnouncement,
+    attachment_regime: str | None = None,
+    method_reclass: str | None = None,
+) -> bool:
     """공고 상세의 적격심사 분석(점수와 입찰가격 보완)이 계산되는지 단건 판정합니다.
 
     분석 API 와 같은 두 조건을 봅니다. 규칙 판별이 차단되지 않고 예정가격 기준액이
     있어야 합니다. DB 를 조회하지 않으므로 목록 한 페이지분이나 검색 문서 생성에
     쓸 수 있습니다. 목록 뱃지와 qual 필터와 검색 문서가 모두 이 함수 하나를 씁니다.
-    DB 세션이 있는 호출부는 저장된 첨부 판별 갈래를 attachment_regime 으로 넘기고,
-    없는 호출부는 넘기지 않습니다(None).
+    DB 세션이 있는 호출부는 저장된 첨부 판별 갈래와 재분류 판정을 각각
+    attachment_regime·method_reclass 로 넘기고, 없는 호출부는 넘기지 않습니다(None).
     """
     raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
     rule = resolve_evaluation_rule_from_raw_data(
-        category=bid.category, raw_data=raw_data, attachment_regime=attachment_regime
+        category=bid.category,
+        raw_data=raw_data,
+        attachment_regime=attachment_regime,
+        method_reclass=method_reclass,
     )
     if rule.is_blocked:
         return False
@@ -692,16 +703,23 @@ def is_qualification_analyzable(bid: BidAnnouncement, attachment_regime: str | N
 def qualification_analyzable_ids(
     bids: Iterable[BidAnnouncement],
     attachment_regimes: Mapping[RegimeKey, str] | None = None,
+    method_reclassifications: Mapping[ReclassKey, str] | None = None,
 ) -> set[int]:
     """적격심사 분석이 계산되는 공고의 id 집합입니다. 판정은 단건 함수에 위임합니다.
 
     attachment_regimes 는 공고 키별 첨부 판별 갈래이며, 없는 공고는 판별 없이 판정합니다.
+    method_reclassifications 는 같은 키의 최신 재분류 판정값입니다.
     """
     regimes = attachment_regimes or {}
+    reclasses = method_reclassifications or {}
     return {
         bid.id
         for bid in bids
-        if is_qualification_analyzable(bid, regimes.get(attachment_regime_key(bid)))
+        if is_qualification_analyzable(
+            bid,
+            regimes.get(attachment_regime_key(bid)),
+            reclasses.get(attachment_regime_key(bid)),
+        )
     }
 
 
@@ -744,8 +762,15 @@ def _paginate_qualification_only(db: Session, stmt, page_number: int) -> OffsetP
         scanned += len(rows)
         offset += len(rows)
         regimes = lookup_attachment_regimes(db, (attachment_regime_key(row) for row in rows))
+        reclasses = lookup_method_reclassifications(
+            db, (attachment_regime_key(row) for row in rows)
+        )
         for row in rows:
-            if not is_qualification_analyzable(row, regimes.get(attachment_regime_key(row))):
+            if not is_qualification_analyzable(
+                row,
+                regimes.get(attachment_regime_key(row)),
+                reclasses.get(attachment_regime_key(row)),
+            ):
                 continue
             if skip_remaining > 0:
                 skip_remaining -= 1
