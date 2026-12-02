@@ -5,9 +5,16 @@
 함수 계층이며, 판정 규칙은 코드가 아니라 아래 패턴 표(PATTERN_RULES)에 두어
 조사 결과로 보강할 수 있게 했습니다.
 
-2차판은 2026-12-03 조사 보고서 5절의 규칙 초안을 따른다. 적용 순서는 5.5절과
-같다. 중복 문단 제거 -> 문서 종류 표시 -> N1 문단 음성 -> N2~N6 제외 ->
-P1~P6 양성 판정 -> 기준명만이면 보류 -> 텍스트 미확보 보류.
+3차판은 2026-12-03 조사 보고서 5절의 규칙 초안과 2차판 리뷰 관찰을 따른다.
+적용 순서는 5.5절과 같다. 중복 문단 제거 -> 문서 종류 표시 -> N1 문단 음성 ->
+N2~N6 제외 -> P1~P6 양성 판정 -> 기준명만이면 보류 -> 텍스트 미확보 보류.
+
+3차판 변경 요약:
+  - N1 문단 음성: 적격심사에 직접 서술되는 생략·비대상·미적용·제외 어구를
+    문단 안에서도 잡는다. 제출 서류 생략이나 입찰자 제외처럼 다른 대상에 걸린
+    어구는 음성으로 보지 않는다.
+  - D5 혼합: 협상 신호만 있고 적격심사 낙찰자 결정 신호(P1~P6)가 없으면 보류가
+    아니라 음성이다. D5 는 같은 문단에 P 신호와 협상 신호가 함께 있을 때만 쓴다.
 """
 
 from __future__ import annotations
@@ -19,7 +26,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-RULE_VERSION = "r2-20261203"
+RULE_VERSION = "r3-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -354,6 +361,17 @@ _CITATION_VERB = re.compile(
 )
 _CITATION_VERB_WINDOW = 40
 
+# 문단 안에서 적격심사에 직접 서술되는 음성 어구입니다. 입찰자·서류처럼 다른
+# 대상에 걸린 "제외·생략" 은 잡지 않도록 사이에 조사·한정어만 허용합니다.
+_PARAGRAPH_NEGATION = re.compile(
+    r"적격심사(?:는|은|이|가|를|의)?"
+    r"(?:본|이번|금번|해당|당해)?"
+    r"(?:공고|입찰|용역|사업|건|계약)?"
+    r"(?:에서는|에서|에는|에|은|는|이|가)?"
+    r"(?:비대상|미적용|생략|제외대상|제외|대상아님|대상이아님"
+    r"|적용하지않|적용하지아니|실시하지않)"
+)
+
 _PASS_SCORE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"통과점수[^0-9]{0,10}(\d{1,3}(?:\.\d+)?)\s*점"),
     re.compile(r"(\d{1,3}(?:\.\d+)?)\s*점\s*이상"),
@@ -606,6 +624,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     positives: list[_Evidence] = []
     negations: list[_Hit] = []
+    paragraph_negations: list[_Hit] = []
     boilerplate: list[_Hit] = []
     negotiation: list[_Hit] = []
     price_only: list[_Hit] = []
@@ -630,6 +649,18 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         if _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS:
             continue
+        paragraph_match = _PARAGRAPH_NEGATION.search(text.compact)
+        if paragraph_match is not None:
+            paragraph_negations.append(
+                _Hit(
+                    KIND_NEGATION,
+                    REASON_NEGATION,
+                    "N1_explicit_negation",
+                    index,
+                    paragraph_match.start(),
+                    paragraph_match.end(),
+                )
+            )
         segment_positives = _positive_evidence(index, text, priority)
         if segment_positives:
             positives.extend(segment_positives)
@@ -698,6 +729,20 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                 hit.end,
                 rule_id="D4_text_conflict",
             )
+        positive_segments = {item.segment_index for item in positives}
+        mixed_hit = next(
+            (hit for hit in negotiation if hit.segment_index in positive_segments),
+            None,
+        )
+        if mixed_hit is not None:
+            return _verdict_at(
+                VERDICT_UNDETERMINED,
+                REASON_CONFLICT,
+                mixed_hit.segment_index,
+                mixed_hit.start,
+                mixed_hit.end,
+                rule_id="D5_mixed_system",
+            )
         return _verdict_at(
             VERDICT_QUALIFICATION,
             best.reason,
@@ -719,17 +764,19 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             rule_id=hit.rule_id,
         )
 
+    if paragraph_negations:
+        hit = paragraph_negations[0]
+        return _verdict_at(
+            VERDICT_NOT_QUALIFICATION,
+            hit.reason,
+            hit.segment_index,
+            hit.start,
+            hit.end,
+            rule_id=hit.rule_id,
+        )
+
     if negotiation or price_only:
         hit = (negotiation or price_only)[0]
-        if citations:
-            return _verdict_at(
-                VERDICT_UNDETERMINED,
-                REASON_CONFLICT,
-                hit.segment_index,
-                hit.start,
-                hit.end,
-                rule_id="D5_mixed_system",
-            )
         return _verdict_at(
             VERDICT_NOT_QUALIFICATION,
             hit.reason,

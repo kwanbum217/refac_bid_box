@@ -15,10 +15,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r2() -> None:
+def test_rule_version_is_r3() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r2-20261203"
+    assert RULE_VERSION == "r3-20261203"
 
 
 @pytest.mark.parametrize(
@@ -125,7 +125,7 @@ def test_d4_negation_and_positive_conflict_is_undetermined() -> None:
     assert verdict.rule_id == "D4_text_conflict"
 
 
-def test_d5_mixed_institution_is_undetermined() -> None:
+def test_d5_negotiation_only_is_not_qualification() -> None:
     verdict = _judge(
         (
             "입찰공고문.pdf",
@@ -134,9 +134,38 @@ def test_d5_mixed_institution_is_undetermined() -> None:
             "조달청 일반용역 적격심사 세부기준을 적용한다.",
         )
     )
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "negotiation"
+    assert verdict.rule_id == "N3_negotiation_tech_eval"
+
+
+def test_d5_positive_and_negotiation_in_same_paragraph_is_undetermined() -> None:
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "협상에 의한 계약으로 제안서 평가를 실시하되 적격심사를 거쳐 낙찰자를 결정합니다.",
+        )
+    )
     assert verdict.verdict == "undetermined"
     assert verdict.reason == "conflict"
     assert verdict.rule_id == "D5_mixed_system"
+
+
+def test_n1_paragraph_negation_is_not_qualification() -> None:
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", "적격심사는 이번 공고에는 미적용입니다."))
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "explicit_negation"
+    assert verdict.rule_id == "N1_explicit_negation"
+
+
+def test_n1_paragraph_negation_does_not_override_decision_paragraph() -> None:
+    verdict = _judge(
+        ("입찰공고문.pdf", "쪽 1", "적격심사서류 제출을 생략합니다."),
+        ("입찰공고문.pdf", "쪽 2", "적격심사를 거쳐 낙찰자를 결정합니다."),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_id == "P1_lock_decision_context"
 
 
 def test_boilerplate_document_is_not_positive_evidence() -> None:
@@ -162,7 +191,7 @@ def test_standard_fields_are_filled() -> None:
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r2-20261203"
+    assert verdict.rule_version == "r3-20261203"
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:
