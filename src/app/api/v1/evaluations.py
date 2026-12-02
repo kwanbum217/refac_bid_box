@@ -340,7 +340,18 @@ def _selected_flat_zone(
             band = rule.price_bands[resolution.price_band_index]
         except IndexError:
             return None
-        return flat_zone_for(rule.rule_id, band.upper_bound)
+        table_zone = flat_zone_for(rule.rule_id, band.upper_bound)
+        if table_zone is not None:
+            return table_zone
+        # 평탄 표에 아직 올리지 않은 규칙은 규칙 선언(PriceBand.flat_ratio·flat_score)을
+        # 그대로 씁니다. 선언이 없는 기존 규칙은 None 이라 응답이 바뀌지 않습니다.
+        if resolution.flat_ratio is None or resolution.flat_score is None:
+            return None
+        return FlatZone(
+            flat_ratio=resolution.flat_ratio,
+            flat_score=resolution.flat_score,
+            source=band.source or f"{rule.rule_id} 가격 구간 평탄 조항",
+        )
     effective_b = max_price_score if max_price_score is not None else resolution.max_price_score
     effective_k = multiplier if multiplier is not None else resolution.multiplier
     return pps_flat_zone_for(

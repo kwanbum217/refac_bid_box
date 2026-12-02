@@ -621,6 +621,10 @@ class ScoreParamResolution:
     price_band_index: int | None = None
     price_band_label: str | None = None
     threshold_band_label: str | None = None
+    # 선택된 가격 구간의 원문 평탄 조항입니다. 평탄이 없는 규칙·구간은 None 이며, 이때
+    # 호출부의 점수·구간 계산은 종전과 같습니다.
+    flat_ratio: Decimal | None = None
+    flat_score: Decimal | None = None
 
 
 def method_name_500m_side(method_name: str | None) -> bool | None:
@@ -722,6 +726,8 @@ def resolve_score_params(
             price_band_index=price_index,
             price_band_label=price_band.label,
             threshold_band_label=threshold_band.label,
+            flat_ratio=price_band.flat_ratio,
+            flat_score=price_band.flat_score,
             warnings=(),
         )
     name = method_name or ""
