@@ -48,6 +48,7 @@ BASE_REVISION = "c9d0e1f2a3b4"
 STAGE2_REVISION = "e2f3a4b5c6d7"
 STAGE3_REVISION = "e3f4a5b6c7d8"
 STAGE4_REVISION = "e5f6a7b8c9d0"
+METHOD_RECLASS_REVISION = "b3c4d5e6f7a8"
 
 STAGE2_TABLES = (
     "copilot_usage_events",
@@ -228,18 +229,20 @@ def _columns(engine: Engine, table: str) -> tuple[str, ...]:
 
 
 def test_revisions_chain_in_stage_order():
-    """2단계 -> 3단계 -> 4단계 순서로 연결되고 head 가 하나여야 합니다."""
+    """2단계 -> 3단계 -> 4단계 -> 재분류 테이블 순서로 연결되고 head 가 하나여야 합니다."""
     stage2 = _load_migration(STAGE2_REVISION)
     stage3 = _load_migration(STAGE3_REVISION)
     stage4 = _load_migration(STAGE4_REVISION)
+    method_reclass = _load_migration(METHOD_RECLASS_REVISION)
 
     assert stage2.down_revision == BASE_REVISION
     assert stage3.down_revision == STAGE2_REVISION
     assert stage4.down_revision == STAGE3_REVISION
+    assert method_reclass.down_revision == STAGE4_REVISION
 
     script = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini")))
     assert len(script.get_heads()) == 1
-    assert script.get_current_head() == STAGE4_REVISION
+    assert script.get_current_head() == METHOD_RECLASS_REVISION
 
 
 def test_upgrade_head_creates_all_new_tables(tmp_path, monkeypatch):

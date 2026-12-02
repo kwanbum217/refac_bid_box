@@ -47,6 +47,7 @@ from src.app.models.evaluations import (
     BidEvaluationProfile,
     BidEvaluationSnapshot,
 )
+from src.app.models.method_reclass import NoticeMethodReclassification
 from src.app.models.openg_results import BidOpengResult
 from src.app.models.prearng_prices import BidPrearngPrice, InstitutionSajeongRateStat
 from src.app.models.predictions import PredictionResult, RetrainLog
@@ -90,6 +91,7 @@ __all__ = [
     "InstitutionSajeongRateStat",
     "InstitutionWinRateStat",
     "KnowledgeBaseStatus",
+    "NoticeMethodReclassification",
     "Organization",
     "OrganizationMember",
     "PipelineExecution",
