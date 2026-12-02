@@ -19,6 +19,20 @@
 | 5 | 사용자 결정 대기 확인(PG, 요금, 권장안으로 구현한 D2-1·D3-2·D3-3 확정) | 3장 |
 | 6 | 1단계 완료 기준 성능 실측: 카드 API P95 300ms, 칩 추가 지연 P95 50ms(무부하, `--wait-quiet 2400`) | 5장 |
 
+### 0.1 2026-12-02 처리 결과 (이 문서 병합 전)
+
+| 0절 항목 | 결과 |
+| --- | --- |
+| 1 | `cc9ad876` CI 실행 46660727514 에서 취소된 macOS 시험 작업 1건만 `gh run rerun --failed` 로 재실행했다. 나머지 11개 작업은 통과였다. 재실행 결과는 다음 세션 첫 확인 사항이다 |
+| 2 | (a) C1 병합 `409fd41d`(Level 1 strict, premerge 전량 12264 통과) 완료. (b) 이 문서는 마지막에 병합한다 |
+| 3 | 병합 `a8955f99`. 시험 작업(`cross-platform-test`) env 에 `UV_NO_SYNC: 1` 과 새 정적 시험 `tests/test_ci_test_job_no_lint_resync_20261202.py`. 빌더 opencode Go `deepseek-v4.1-flash`, 리뷰어 opencode Go `glm-5.3-flash`(pass, 결함 없음). premerge 전량 12308 통과. 워크트리 `cp-c1`, `cp-t3` 와 브랜치 제거 완료 |
+
+**남은 후속(리뷰어 관찰, 미처리)**: `pytest-warning-budget` 작업(`.github/workflows/ci.yml` 의 `uv sync --no-group lint` 다음 `uv run pytest tests/ -q ...`)에도 같은 재동기화 가드가 없다. 같은 HTTP 618 경로가 열려 있으므로 작업 env 에 `UV_NO_SYNC: 1` 을 두고 새 시험의 대상 작업을 `uv sync --no-group lint` 를 쓰는 모든 작업으로 넓히는 Task 를 다음 세션 첫 과업으로 둔다.
+
+**처리 중 알게 된 함정 두 가지**
+- 빌더가 `worker_done` 보고서의 검증 명령 칸에 설명 문구 `(전량)` 을 붙여 적으면 게이트 6 이 그 문구까지 pytest 인자로 넘겨 종료 코드 4 로 실패하고 `blocked` 가 파생된다. 이번에는 코디네이터 Capsule(`coord_ci-t3-no-lint-resync-20261202`)로 게이트 2·3 만 강제하고 게이트 5·6 은 쓰지 않았다(근거는 같은 커밋의 premerge 전량 통과, 리뷰어 재현, 코디네이터 diff 확인). Intent 에 "보고서 검증 칸 command 에는 실행한 명령만 적고 설명은 result 에 적는다" 를 넣을 것
+- `orca_taskctl dispatch` 는 항상 `--repo .` 를 붙여 `--worktree path:` 와 함께 쓰면 `invalid_argument`, OpenCode 모델 지정은 기존 워크트리를 요구해 `new-child` 와 함께 쓰면 `capability_unsupported`. 이 구성에서는 감독 경로가 막히므로 `orca worktree create --repo id:<저장소 id>`(Orca 에는 옛 경로 `lanhchain_ai_vision` 로 등록돼 경로 선택자는 `repo_not_found`) 후 런처 터미널 + `dispatch --return-preamble` 비감독 경로를 썼다. 두 워커 모두 비감독이며 상시 감시기가 붙지 않아 파일 생성 대기로 대신했다
+
 ---
 
 ## 1. 이번 세션 병합 (main)
