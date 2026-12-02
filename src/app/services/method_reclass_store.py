@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import func, inspect, select, tuple_
@@ -36,6 +36,34 @@ logger = logging.getLogger(__name__)
 # 조회 키. 첨부 판별 갈래와 같은 (공고번호, 차수, 업무구분) 튜플입니다.
 ReclassKey = tuple[str, str, str]
 LookupExecutor = Session | Connection
+
+
+class MethodReclassification(NamedTuple):
+    """공고 키 하나의 최신 재분류 판정과 그 판정이 인용한 규칙 키입니다.
+
+    판정값만 필요하던 호출부는 `.verdict` 를 쓰고, 재분류 공고의 별표 고정이 필요한
+    판별기는 `.rule_key` 를 함께 넘깁니다. 규칙 키가 없는 판정은 None 입니다.
+    """
+
+    verdict: str
+    rule_key: str | None = None
+
+
+def reclass_verdict_and_rule_key(
+    value: MethodReclassification | str | None,
+    rule_key: str | None = None,
+) -> tuple[str | None, str | None]:
+    """저장소 조회 값이나 문자열 판정값에서 판정과 인용 규칙 키를 꺼냅니다.
+
+    판정값 문자열을 그대로 넘기는 기존 호출과 MethodReclassification 을 넘기는 새 호출을
+    모두 받습니다. 명시한 rule_key 가 있으면 그 값을 우선합니다.
+    """
+    verdict = getattr(value, "verdict", value)
+    key = rule_key if rule_key is not None else getattr(value, "rule_key", None)
+    verdict_text = verdict if isinstance(verdict, str) else None
+    key_text = key.strip() if isinstance(key, str) and key.strip() else None
+    return verdict_text, key_text
+
 
 # 공고번호 IN 조건이 지나치게 길어지지 않도록 한 번에 조회할 번호 수를 제한합니다.
 LOOKUP_CHUNK_SIZE = 500
@@ -210,13 +238,13 @@ def _table_present(db: LookupExecutor) -> bool:
 def lookup_method_reclassifications(
     db: LookupExecutor,
     keys: Iterable[ReclassKey],
-) -> dict[ReclassKey, str]:
-    """공고 키별 최신 판정 verdict 를 한 번에 돌려줍니다.
+) -> dict[ReclassKey, MethodReclassification]:
+    """공고 키별 최신 판정 verdict 와 인용 규칙 키를 한 번에 돌려줍니다.
 
     키는 첨부 판별 갈래와 같은 (공고번호, 차수, 업무구분) 튜플입니다. 같은 키에 판정이
     여러 건이면 `latest_verdicts` 와 같은 순위 규칙(판정 시각 내림차순, 같으면 id 내림차순)
-    으로 가장 최근 행의 verdict 를 씁니다. 요청 키와 정확히 일치하는 행만 담고, 없는
-    키는 결과에서 빠집니다. 판정 테이블이 없는 DB 에서는 예외 없이 빈 dict 입니다.
+    으로 가장 최근 행의 verdict·rule_key 를 씁니다. 요청 키와 정확히 일치하는 행만 담고,
+    없는 키는 결과에서 빠집니다. 판정 테이블이 없는 DB 에서는 예외 없이 빈 dict 입니다.
     """
     wanted = {_reclass_key(*key) for key in keys}
     wanted = {key for key in wanted if all(key)}
@@ -226,7 +254,7 @@ def lookup_method_reclassifications(
     model = NoticeMethodReclassification
     numbers = sorted({key[0] for key in wanted})
     categories = sorted({key[2] for key in wanted})
-    found: dict[ReclassKey, str] = {}
+    found: dict[ReclassKey, MethodReclassification] = {}
     for start in range(0, len(numbers), LOOKUP_CHUNK_SIZE):
         chunk = numbers[start : start + LOOKUP_CHUNK_SIZE]
         ranked = (
@@ -235,6 +263,7 @@ def lookup_method_reclassifications(
                 model.bid_ntce_ord.label("bid_ntce_ord"),
                 model.category.label("category"),
                 model.verdict.label("verdict"),
+                model.rule_key.label("rule_key"),
                 func.row_number()
                 .over(
                     partition_by=(model.bid_ntce_no, model.bid_ntce_ord, model.category),
@@ -253,11 +282,12 @@ def lookup_method_reclassifications(
             ranked.c.bid_ntce_ord,
             ranked.c.category,
             ranked.c.verdict,
+            ranked.c.rule_key,
         ).where(ranked.c.rn == 1)
         for row in db.execute(stmt):
             key = _reclass_key(row.bid_ntce_no, row.bid_ntce_ord, row.category)
             if key in wanted:
-                found[key] = row.verdict
+                found[key] = MethodReclassification(row.verdict, row.rule_key)
     return found
 
 
@@ -266,15 +296,17 @@ def lookup_method_reclassification(
     bid_ntce_no: str | None,
     bid_ntce_ord: str | None,
     category: str | None,
-) -> str | None:
-    """같은 차수·업무구분의 최신 판정 verdict 를 돌려줍니다. 행이 없으면 None 입니다."""
+) -> MethodReclassification | None:
+    """같은 차수·업무구분의 최신 판정을 돌려줍니다. 행이 없으면 None 입니다."""
     key = _reclass_key(bid_ntce_no, bid_ntce_ord, category)
     if not all(key):
         return None
     return lookup_method_reclassifications(db, (key,)).get(key)
 
 
-def lookup_method_reclassification_for_bid(db: LookupExecutor, bid: Any) -> str | None:
+def lookup_method_reclassification_for_bid(
+    db: LookupExecutor, bid: Any
+) -> MethodReclassification | None:
     """공고 객체로 최신 재분류 판정을 조회하고, 실패는 None 으로 삼킵니다.
 
     재분류 판정은 계산을 바꾸는 보조 입력이므로, 조회 실패가 상세 분석 API 자체를

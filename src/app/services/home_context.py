@@ -277,8 +277,9 @@ def get_home_page_context(
     ]
 
     home_bids = list(announcement_map.values())
-    # 홈 배지도 상세 분석과 같은 판정을 내리도록 저장된 첨부 판별 갈래와 재분류 판정을
-    # 화면 묶음 단위로 한 번만 조회합니다. 공고별 단건 질의로 늘리지 않습니다.
+    # 홈 배지도 상세 분석과 같은 판정을 내리도록 저장된 첨부 판별 갈래와 재분류
+    # 판정(판정값·인용 규칙 키)을 화면 묶음 단위로 한 번만 조회합니다. 공고별 단건
+    # 질의로 늘리지 않습니다.
     home_keys = [attachment_regime_key(bid) for bid in home_bids]
     attachment_regimes = lookup_attachment_regimes(db, home_keys)
     method_reclassifications = lookup_method_reclassifications(db, home_keys)
@@ -292,7 +293,9 @@ def get_home_page_context(
         "recent_results": recent_results,
         "recent_bid_sections": recent_bid_sections,
         "qualification_ids": qualification_analyzable_ids(
-            home_bids, attachment_regimes, method_reclassifications
+            home_bids,
+            attachment_regimes=attachment_regimes,
+            method_reclassifications=method_reclassifications,
         ),
         "announcement_total": payload["announcement_total"],
         "result_total": payload["result_total"],

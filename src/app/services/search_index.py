@@ -24,7 +24,11 @@ from src.app.services.band_regime_lookup import (
     attachment_regime_key,
     lookup_attachment_regimes,
 )
-from src.app.services.method_reclass_store import lookup_method_reclassifications
+from src.app.services.method_reclass_store import (
+    MethodReclassification,
+    lookup_method_reclassifications,
+    reclass_verdict_and_rule_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +97,8 @@ def announcement_document(
     license_codes: list[str] | None = None,
     participation_region_names: Sequence[str] | None = None,
     attachment_regime: str | None = None,
-    method_reclass: str | None = None,
+    method_reclass: MethodReclassification | str | None = None,
+    method_reclass_rule_key: str | None = None,
 ) -> dict[str, Any]:
     # 판정 정본은 bid_queries 에 있고, 이 모듈은 bid_queries 를 지연 import 합니다
     # (bid_queries 가 이 모듈을 함수 안에서 import 하므로 최상단 import 는 순환입니다).
@@ -102,6 +107,10 @@ def announcement_document(
         filter_amount_value,
         is_private_contract,
         is_qualification_analyzable,
+    )
+
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        method_reclass, method_reclass_rule_key
     )
 
     region_codes = _region_codes(row.dminstt_nm, row.ntce_instt_nm)
@@ -118,7 +127,7 @@ def announcement_document(
         "ntce_instt_nm": row.ntce_instt_nm or "",
         "category": row.category,
         "qualification_analyzable": is_qualification_analyzable(
-            row, attachment_regime, method_reclass
+            row, attachment_regime, method_reclass, method_reclass_rule_key
         ),
         # 색인에는 (공고번호, 업무구분)마다 최신 차수 행만 들어가므로 이 값은 그
         # 공고번호의 최신 차수 취소 여부입니다. 목록 질의는 재색인 전 옛 문서도

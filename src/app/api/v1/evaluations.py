@@ -177,7 +177,10 @@ from src.app.services.evaluation_scoring import (
     resolve_price_compensation,
 )
 from src.app.services.home_summary import load_serving_accuracy
-from src.app.services.method_reclass_store import lookup_method_reclassification_for_bid
+from src.app.services.method_reclass_store import (
+    lookup_method_reclassification_for_bid,
+    reclass_verdict_and_rule_key,
+)
 from src.app.services.negotiation_stats import get_negotiation_stats
 from src.app.services.sajeong_rate_stats import (
     SCOPE_CATEGORY,
@@ -1886,13 +1889,15 @@ def _resolve_evaluation_inputs(
     estimated_price_source: str,
     attachment_regime: str | None = None,
     method_reclass: str | None = None,
+    method_reclass_rule_key: str | None = None,
 ) -> _EvaluationInputs:
     """규칙 판별·정량 점수·배점표를 확정합니다. 막히면 단계와 사유를 담아 돌려줍니다.
 
     /analyze 와 /recommend 가 같은 함수를 쓰며, 판별은 evaluation_rules, 정량 입력 검증은
     _resolve_quant_inputs, 배점표 확정은 _score_table 이 정본입니다. 이 계층은 값을 만들지
-    않고 위임 결과를 조립만 합니다. attachment_regime·method_reclass 는 호출부가 한 번
-    조회한 첨부 판별 갈래와 재분류 판정이며, 여기서 다시 DB 를 보지 않습니다.
+    않고 위임 결과를 조립만 합니다. attachment_regime·method_reclass·method_reclass_rule_key
+    는 호출부가 한 번 조회한 첨부 판별 갈래와 재분류 판정(인용 규칙 키 포함)이며, 여기서
+    다시 DB 를 보지 않습니다.
     """
     sido_code, sido_name = institution_sido(institution)
     rule_result = resolve_evaluation_rule_from_raw_data(
@@ -1908,6 +1913,7 @@ def _resolve_evaluation_inputs(
         education_institution=is_education_institution(institution),
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
     )
     user_input_lwlt_unknown = False
     effective_lwlt: Decimal | None
@@ -2265,6 +2271,7 @@ def _analyze_bid(
     institution_loaded: bool = False,
     attachment_regime: str | None = None,
     method_reclass: str | None = None,
+    method_reclass_rule_key: str | None = None,
 ) -> EvaluationResponse:
     """규칙 판별과 점수 계산을 도메인 모듈에 위임한 채 분석 응답을 조립합니다.
 
@@ -2306,6 +2313,7 @@ def _analyze_bid(
         estimated_price_source=estimated_price_source,
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
     )
     if inputs.is_blocked:
         return with_contract_regime(
@@ -2365,7 +2373,9 @@ def analyze_evaluation(
     institution = _demand_institution_for_bid(db, bid)
     # 같은 요청에서 분석과 스냅샷 문맥이 같은 공고를 두 번 해석하므로 조회는 한 번만 합니다.
     attachment_regime = lookup_attachment_regime_for_bid(db, bid)
-    method_reclass = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        lookup_method_reclassification_for_bid(db, bid)
+    )
     response = _analyze_bid(
         bid,
         payload,
@@ -2375,6 +2385,7 @@ def analyze_evaluation(
         institution_loaded=True,
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
     )
 
     # 차단된 경우도 스냅샷으로 남깁니다. 저장 실패가 응답을 막지는 못합니다.
@@ -2394,6 +2405,7 @@ def analyze_evaluation(
             education_institution=is_education_institution(institution),
             attachment_regime=attachment_regime,
             method_reclass=method_reclass,
+            method_reclass_rule_key=method_reclass_rule_key,
         )
         input_json = {
             "bid_id": payload.bid_id,
@@ -3080,6 +3092,9 @@ def recommend_evaluation(
     rate_source = RATE_SOURCE_MEASURED if measured_rate is not None else RATE_SOURCE_THEORETICAL
     rate_notice = measured_rate.notice if measured_rate is not None else THEORETICAL_RATE_NOTICE
 
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        lookup_method_reclassification_for_bid(db, bid)
+    )
     inputs = _resolve_evaluation_inputs(
         bid=bid,
         qualification=qualification,
@@ -3089,7 +3104,8 @@ def recommend_evaluation(
         estimated_price=estimated_price,
         estimated_price_source=estimated_price_source,
         attachment_regime=lookup_attachment_regime_for_bid(db, bid),
-        method_reclass=lookup_method_reclassification_for_bid(db, bid),
+        method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
     )
     warnings = list(built.warnings)
     if ignored_user_price:
@@ -3357,6 +3373,9 @@ def list_evaluation_rules_meta(
         institution = _demand_institution_for_bid(db, bid)
         institution_regime = classify_contract_regime(institution)
         sido_code, sido_name = institution_sido(institution)
+        method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+            lookup_method_reclassification_for_bid(db, bid)
+        )
         resolution = resolve_evaluation_rule_from_raw_data(
             category=bid.category,
             raw_data=raw_data,
@@ -3367,7 +3386,8 @@ def list_evaluation_rules_meta(
             region_name=sido_name,
             education_institution=is_education_institution(institution),
             attachment_regime=lookup_attachment_regime_for_bid(db, bid),
-            method_reclass=lookup_method_reclassification_for_bid(db, bid),
+            method_reclass=method_reclass,
+            method_reclass_rule_key=method_reclass_rule_key,
         )
         matched = resolution.rule
         if matched is not None:

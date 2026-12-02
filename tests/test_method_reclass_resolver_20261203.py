@@ -34,6 +34,9 @@ def _tech_raw(code: str) -> dict:
         "srvceDivNm": "기술용역",
         "sucsfbidLwltRate": "79.995",
         "bidNtceDt": "2026-07-10 11:30:45",
+        # 조달청 대행 공고는 원래 낙030001 기술용역도 조달청 총괄 규칙을 씁니다.
+        # 기관 공고 재분류의 수동 평가 경로는 별도 시험에서 다룹니다.
+        "ntceInsttNm": "조달청",
     }
 
 
@@ -96,6 +99,7 @@ def _limited_lowest_announcement_raw() -> dict:
         "srvceDivNm": "기술용역",
         "sucsfbidLwltRate": "79.995",
         "bidNtceDt": "2026-07-10 11:30:45",
+        "ntceInsttNm": "조달청",
     }
 
 
@@ -225,6 +229,7 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
                 _reclass_row(),
                 _reclass_row(
                     verdict="qualification",
+                    rule_key="SERVC_QUAL_POST_20260526_ATTACH_01",
                     rule_version="r2",
                     judged_at=datetime(2026, 12, 2, 9, 0, 0),
                 ),
@@ -250,8 +255,9 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
         ]
         found = store.lookup_method_reclassifications(session, keys)
 
-    assert found[("R26BK90000001", "000", "Servc")] == "qualification"
-    assert found[("R26BK90000002", "000", "Servc")] == "undetermined"
+    assert found[("R26BK90000001", "000", "Servc")].verdict == "qualification"
+    assert found[("R26BK90000001", "000", "Servc")].rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
+    assert found[("R26BK90000002", "000", "Servc")].verdict == "undetermined"
     # 업무구분이 다르면 다른 키다.
     assert ("R26BK90000003", "000", "Servc") not in found
     assert store.lookup_method_reclassifications(session, []) == {}

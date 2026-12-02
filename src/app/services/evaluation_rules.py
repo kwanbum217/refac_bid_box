@@ -126,6 +126,10 @@ from src.app.services.evaluation_rules_local import (
     _single_threshold,  # noqa: F401
     _threshold_30_10,  # noqa: F401
 )
+from src.app.services.method_reclass_store import (
+    MethodReclassification,
+    reclass_verdict_and_rule_key,
+)
 from src.ml.notice_amount import notice_amount_for_year
 
 # 배점표(B·k·T) 판정표는 원문 별표 문서에서 확정된 값만 담습니다.
@@ -3890,6 +3894,71 @@ METHOD_FAMILY_QUALIFICATION = "적격심사제"
 # 첨부 문구 재분류 판정값. 이 값일 때만 코드 계열 판정을 적격심사제로 바꿉니다.
 METHOD_RECLASS_QUALIFICATION = "qualification"
 
+# 재분류 공고가 인용한 규칙 키 가운데 조달청 일반용역 적격심사 별표 ID 접두입니다.
+# 행안부(SERVC_LOCAL_*)와 환경부(SERVC_QUAL_MOE_CDW_*) 키는 조달청 별표가 아니므로
+# 고정 대상에서 제외합니다. 근거: docs/analysis 일반용역 적격심사 규칙 레지스트리.
+PPS_RECLASS_RULE_KEY_PREFIXES = ("SERVC_QUAL_POST_", "SERVC_QUAL_PRE_")
+_PPS_RECLASS_RULE_SETS: tuple[tuple[EvaluationRule, ...], ...] = (
+    POST_20260727_RULES,
+    POST_20260526_RULES,
+    PRE_20250901_RULES,
+    PRE_20230501_RULES,
+)
+
+
+def _pps_rule_for_reclass_key(rule_key: str | None) -> EvaluationRule | None:
+    """재분류 판정의 인용 규칙 키를 조달청 일반용역 별표 규칙으로 찾습니다.
+
+    접두가 조달청 일반용역 별표가 아니거나, 등록된 규칙 ID 가 아니면 None 입니다.
+    None 이면 별표를 추정하지 않고 기관 공고의 수동 선택 경로로 보냅니다.
+    """
+    key = (rule_key or "").strip()
+    if not key or not key.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
+        return None
+    for rules in _PPS_RECLASS_RULE_SETS:
+        for rule in rules:
+            if rule.rule_id == key:
+                return rule
+    return None
+
+
+# 재분류 기술용역이 인용할 수 있는 행안부 예규 기술용역 별표 ID 입니다. 별표 1~3 은
+# P.Q 대상·비대상·재난복구를 가르고, SERVC_LOCAL_MOIS_TECH_20250701_1E_2E 는 [별표 2] 의
+# 추정가격 2억미만 1억이상 열만 인쇄한 규칙입니다.
+MOIS_TECH_RECLASS_RULE_IDS = frozenset(
+    {
+        *(rule.rule_id for rule in MOIS_TECH_LOCAL_ANNEX_RULES),
+        *(rule.rule_id for rule in MOIS_TECH_BAND_RULES),
+    }
+)
+_MOIS_TECH_BAND_LOWER_BOUND = Decimal("100000000")
+_MOIS_TECH_BAND_UPPER_BOUND = Decimal("200000000")
+
+
+def _mois_tech_rule_for_reclass_key(
+    rule_key: str | None, estimated_price: Decimal | None
+) -> EvaluationRule | None:
+    """재분류 판정의 인용 규칙 키를 행안부 기술용역 별표로 찾습니다.
+
+    별표 1~3 ID 는 그대로 고정합니다. '2억미만 1억이상' 열 ID 는 인용 근거가 [별표 2]
+    (P.Q 비대상)이므로 추정가격이 그 띠 안이면 해당 열을, 띠 밖이면 같은 [별표 2] 의
+    전 구간 규칙을 씁니다. 추정가격이 없으면 띠를 추정하지 않고 None 입니다.
+    """
+    key = (rule_key or "").strip()
+    if key not in MOIS_TECH_RECLASS_RULE_IDS:
+        return None
+    if key == MOIS_TECH_BAND_RULES[0].rule_id:
+        if estimated_price is None:
+            return None
+        if _MOIS_TECH_BAND_LOWER_BOUND <= estimated_price < _MOIS_TECH_BAND_UPPER_BOUND:
+            return MOIS_TECH_BAND_RULES[0]
+        return MOIS_TECH_LOCAL_ANNEX_02
+    for rule in MOIS_TECH_LOCAL_ANNEX_RULES:
+        if rule.rule_id == key:
+            return rule
+    return None
+
+
 # 2025-01 이후 용역 공고 356,655건에서 코드 하나가 계열 하나에만 대응함을 실측했습니다 (2026-09-14).
 METHOD_FAMILY_BY_CODE: dict[str, str] = {
     "낙030001": METHOD_FAMILY_QUALIFICATION,
@@ -4415,7 +4484,8 @@ def resolve_evaluation_rule(
     announcement_institution_name: str | None = None,
     education_institution: bool = False,
     attachment_regime: str | None = None,
-    method_reclass: str | None = None,
+    method_reclass: str | MethodReclassification | None = None,
+    method_reclass_rule_key: str | None = None,
 ) -> RuleResolutionResult:
     """낙찰방법 출처를 정하고 별표를 판별한 뒤 공고일과 별표 시행일을 대조합니다.
 
@@ -4509,7 +4579,15 @@ def resolve_evaluation_rule(
       선택·시행일 대조를 거치며, 결과에는 method_reclass_source="RECLASS_ATTACHMENT"
       를 남깁니다. 원문이 이미 적격심사 계열이면 이름을 바꾸지 않고, 그 밖의
       판정값(not_qualification·undetermined)이나 None 이면 종전과 같습니다.
+    - 재분류 일반용역의 method_reclass_rule_key 가 조달청 일반용역 별표 ID
+      (SERVC_QUAL_POST_*·SERVC_QUAL_PRE_*)이면 그 별표로 고정하고, 별표 안 추정가격
+      띠는 presmptPrce 로 고릅니다. 추정가격이 없거나 0 이면 띠를 추정하지 않고
+      차단합니다. 조달청이 아닌 기관 공고는 인용 키가 조달청 별표가 아니므로 다른
+      별표를 추정하지 않고 MANUAL_EVALUATION(사용자 선택)으로 남깁니다.
     """
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        method_reclass, method_reclass_rule_key
+    )
     method_name, method_source, method_warnings = resolve_method_name(
         sucsfbid_mthd_nm, sucsfbid_mthd_cd
     )
@@ -4526,6 +4604,50 @@ def resolve_evaluation_rule(
     ):
         method_name = METHOD_FAMILY_QUALIFICATION
         method_reclass_source = METHOD_SOURCE_RECLASS
+    # 재분류 일반용역은 낙찰방법명이 총칭('적격심사제')이라 이름만으로 별표를 고를 수
+    # 없습니다. 인용 규칙 키가 조달청 일반용역 별표 ID 이면 그 규칙으로 고정하고, 그 밖의
+    # 기관 인용은 원래 낙030001 기관 일반용역처럼 사용자 선택(MANUAL_EVALUATION) 경로로
+    # 보냅니다. 근거 없이 다른 별표를 추정하지 않습니다.
+    reclass_pinned_rule: EvaluationRule | None = None
+    reclass_manual_block = False
+    # 재분류 기술용역은 낙찰방법명이 총칭이라 P.Q 대상 여부·금액 띠가 사라집니다. 인용
+    # 규칙 키가 행안부 예규 기술용역 별표이거나, 원문 공고가 행안부 예규를 명시하고
+    # P.Q 표기(pqEvalYn·낙찰방법명)로 별표를 확정할 수 있을 때만 그 별표로 고정합니다.
+    # 확정 근거가 없으면 조달청 총괄 규칙으로 추정하지 않고 MANUAL_EVALUATION 으로 남깁니다.
+    # 원래 공고가 조달청 대행(PPS proxy)이면 원래 낙030001 기술용역도 조달청 총괄 규칙을
+    # 쓰므로 종전 결과를 유지합니다.
+    reclass_tech_rule: EvaluationRule | None = None
+    reclass_tech_manual_block = False
+    reclass_tech_price: Decimal | None = None
+    app_std = (
+        re.sub(r"\s+", "", str(raw_data.get("sucsfbidMthdAppStd") or ""))
+        if isinstance(raw_data, dict)
+        else ""
+    )
+    if method_reclass_source == METHOD_SOURCE_RECLASS:
+        raw_ann_code = raw_data.get("ntceInsttCd") if isinstance(raw_data, dict) else None
+        raw_ann_name = raw_data.get("ntceInsttNm") if isinstance(raw_data, dict) else None
+        pps_proxy = _is_pps_proxy_announcement(
+            announcement_institution_code or raw_ann_code,
+            announcement_institution_name or raw_ann_name,
+        )
+        if srvce_div_nm == "일반용역":
+            reclass_pinned_rule = _pps_rule_for_reclass_key(method_reclass_rule_key)
+            if reclass_pinned_rule is None:
+                reclass_manual_block = not pps_proxy
+        elif srvce_div_nm == "기술용역":
+            reclass_tech_price = _normalized_price(
+                raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
+            )
+            if reclass_tech_price is None:
+                reclass_tech_price = _normalized_price(estimated_price)
+            reclass_tech_rule = _mois_tech_rule_for_reclass_key(
+                method_reclass_rule_key, reclass_tech_price
+            )
+            if reclass_tech_rule is None and MOIS_BIDDER_DECISION_STANDARD_MARKER in app_std:
+                reclass_tech_rule = select_mois_tech_annex_rule(sucsfbid_mthd_nm, raw_data)
+            if reclass_tech_rule is None:
+                reclass_tech_manual_block = not pps_proxy
     announced = _parse_announcement_date(bid_ntce_dt)
     # 조달청 경로에서만 낙찰방법명 화물 표기를 조달분류 여객 표기로 교정합니다
     # (D16·D19·D21). 시·도 규칙 선택은 원래 낙찰방법명을 그대로 쓰므로, 두 표기를 같은
@@ -4546,14 +4668,10 @@ def resolve_evaluation_rule(
         srvce_div_nm=srvce_div_nm,
         announced=announced,
     )
-    app_std = (
-        re.sub(r"\s+", "", str(raw_data.get("sucsfbidMthdAppStd") or ""))
-        if isinstance(raw_data, dict)
-        else ""
-    )
     if (
         result.rule is not None
         and result.rule.rule_id == SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT.rule_id
+        and reclass_tech_rule is None
         and MOIS_BIDDER_DECISION_STANDARD_MARKER in app_std
     ):
         # 기술용역 분기는 공고 명시 기준과 무관하게 조달청 현행 판본을 고릅니다. 공고가
@@ -5083,6 +5201,105 @@ def resolve_evaluation_rule(
                 warnings=[*result.warnings, moe_warning],
             )
             scope_stage = RULE_SCOPE_ALL
+    # 재분류 일반용역의 별표 고정·수동 선택은 위 축 선택·구제 분기보다 우선합니다.
+    # 인용 근거가 조달청 별표 ID 이면 그 별표만 쓰고, 기관 인용이면 별표를 추정하지 않고
+    # 원래 낙030001 기관 일반용역과 같은 사용자 선택 경로로 남깁니다. 비예가처럼 원래
+    # 공고도 막히는 판정은 재분류가 덮어쓰지 않습니다.
+    reclass_hard_block = result.block_reason_code in (
+        BLOCK_CODE_NON_PRED_PRICE,
+        BLOCK_CODE_NOT_SERVC,
+    )
+    if (
+        method_reclass_source == METHOD_SOURCE_RECLASS
+        and srvce_div_nm == "기술용역"
+        and not reclass_hard_block
+        and not result.is_blocked
+        and result.rule is not None
+        and result.rule.rule_id
+        in (
+            SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT.rule_id,
+            SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT_PRE_20260526.rule_id,
+        )
+    ):
+        # 재분류 기술용역이 조달청 총괄 규칙으로 남은 경우입니다. 행안부 별표를 인용했거나
+        # 원문 기준으로 P.Q 별표를 확정할 수 있으면 그 별표로 바꾸고, 확정 근거가 없으면
+        # 엉뚱한 별표로 점수를 내지 않도록 수동 평가로 남깁니다. 조달청 대행 공고는 원래
+        # 낙030001 기술용역도 조달청 총괄 규칙을 쓰므로 종전 결과를 유지합니다.
+        if reclass_tech_rule is not None:
+            result = replace(
+                _apply_rule_lwlt(result, reclass_tech_rule, sucsfbid_lwlt_rate, reclass_tech_price),
+                is_blocked=False,
+                block_reason_code=None,
+                block_reason_message=None,
+            )
+            scope_stage = RULE_SCOPE_ALL
+        elif reclass_tech_manual_block:
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+                block_reason_message=(
+                    "첨부 문구로 적격심사 대상임은 확인했지만 재분류 기술용역의 낙찰방법명에 "
+                    "P.Q 대상 여부와 추정가격 띠가 없고 행안부 지방 기술용역 별표를 인용한 "
+                    "근거도 없어 세부기준을 자동으로 고르지 않습니다. 상세 화면에서 시·도 및 "
+                    "세부유형을 선택해 주십시오."
+                ),
+                warnings=list(result.warnings),
+            )
+            scope_stage = None
+    if reclass_pinned_rule is not None and not reclass_hard_block:
+        reclass_price = _normalized_price(
+            raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
+        )
+        if reclass_price is None:
+            reclass_price = _normalized_price(estimated_price)
+        if reclass_price is None:
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_RULE_NOT_FOUND,
+                block_reason_message=(
+                    "조달청 기준을 인용한 재분류 공고이지만 추정가격(presmptPrce)이 없어 "
+                    "별표 안 추정가격 띠를 정할 수 없습니다."
+                ),
+                warnings=list(result.warnings),
+            )
+        else:
+            pinned_result = _apply_rule_lwlt(
+                RuleResolutionResult(is_blocked=False, warnings=list(result.warnings)),
+                reclass_pinned_rule,
+                sucsfbid_lwlt_rate,
+                reclass_price,
+            )
+            result = replace(
+                pinned_result,
+                is_blocked=False,
+                block_reason_code=None,
+                block_reason_message=None,
+            )
+            scope_stage = RULE_SCOPE_ALL
+    elif (
+        reclass_manual_block
+        and not reclass_hard_block
+        and (
+            result.rule is None
+            or result.block_reason_code
+            in (
+                BLOCK_CODE_RULE_NOT_FOUND,
+                BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
+                BLOCK_CODE_LOCAL_SERVICE_TYPE_UNRESOLVED,
+            )
+        )
+    ):
+        result = RuleResolutionResult(
+            is_blocked=True,
+            block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+            block_reason_message=(
+                "첨부 문구로 적격심사 대상임은 확인했지만 인용 기준이 조달청 일반용역 "
+                "적격심사 별표가 아니어서 세부기준을 자동으로 고르지 않습니다. "
+                "상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
+            ),
+            warnings=list(result.warnings),
+        )
+        scope_stage = None
     if institution_warnings:
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
     # 교차 확인 경고는 조달청 규칙으로 판정했거나 조달청 매칭에서 막힌 결과에만 붙입니다.
@@ -5405,7 +5622,8 @@ def resolve_evaluation_rule_from_raw_data(
     estimated_price: Decimal | str | float | int | None = None,
     education_institution: bool = False,
     attachment_regime: str | None = None,
-    method_reclass: str | None = None,
+    method_reclass: str | MethodReclassification | None = None,
+    method_reclass_rule_key: str | None = None,
 ) -> RuleResolutionResult:
     """raw_data 딕셔너리에서 기관 필드를 추출하여 적격심사 규칙을 판별합니다.
 
@@ -5416,12 +5634,17 @@ def resolve_evaluation_rule_from_raw_data(
     education_institution 은 수요기관이 교육 계열인지이며, 시·도를 산출하지 못한
     교육 계열 공고를 조달청 일반용역 세부기준으로 푸는 데 씁니다.
     attachment_regime 은 첨부 원문 판별 갈래이며 resolve_evaluation_rule 로 넘깁니다.
-    method_reclass 는 첨부 문구 재분류 판정값(qualification 등)이며, 'qualification' 이면
-    코드 계열 판정을 적격심사제로 보고 나머지 축 선택은 낙030001 공고와 같이 진행합니다.
+    method_reclass 는 첨부 문구 재분류 판정값(qualification 등) 또는 저장소의
+    MethodReclassification 이며, 'qualification' 이면 코드 계열 판정을 적격심사제로
+    보고 나머지 축 선택은 낙030001 공고와 같이 진행합니다. method_reclass_rule_key 는
+    그 판정이 인용한 규칙 키이며, 조달청 일반용역 별표 ID 이면 그 별표로 고정합니다.
     """
     if raw_data is None:
         raw_data = {}
 
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        method_reclass, method_reclass_rule_key
+    )
     prearng_mthd = raw_data.get("prearngPrceDcsnMthdNm")
     sucsfbid_mthd = raw_data.get("sucsfbidMthdNm")
     lwlt_rate = raw_data.get("sucsfbidLwltRate")
@@ -5456,6 +5679,7 @@ def resolve_evaluation_rule_from_raw_data(
         education_institution=education_institution,
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
     )
 
 
