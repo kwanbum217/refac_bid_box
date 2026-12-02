@@ -229,10 +229,24 @@ _KAC_INSTITUTION_ALIASES: tuple[str, ...] = (
 )
 _INSTITUTION_NOTICE_AMOUNT = Decimal(str(notice_amount_for_year(2026)))
 
-# (상한, 배점한도 B, 평점계수 k, 기준비율, 통과점수, 하한율, 구간 라벨, 구간 근거)
+# (상한, 배점한도 B, 평점계수 k, 기준비율, 통과점수, 하한율, 구간 라벨, 구간 근거,
+#  평탄 비율, 평탄 점수)
 # 상한 "고시금액" 은 2026년 고시금액, None 은 상한 없음을 뜻합니다. B None 은 원문이 B 를
 # 용역 유형(계량화 정도)별 여러 값으로 인쇄해 하나로 확정하지 않은 구간입니다.
-_InstitutionBand = tuple[str | None, str | None, str, str, str, str | None, str, str]
+# 평탄 비율·점수는 원문이 "입찰가격이 일정 비율 이상이면 평점 X점"을 인쇄한 구간에만 적고,
+# 나머지 구간은 둘 다 None 입니다.
+_InstitutionBand = tuple[
+    str | None,
+    str | None,
+    str,
+    str,
+    str,
+    str | None,
+    str,
+    str,
+    str | None,
+    str | None,
+]
 
 
 def _inst_band(
@@ -244,8 +258,21 @@ def _inst_band(
     lwlt_rate: str | None,
     label: str,
     source: str,
+    flat_ratio: str | None = None,
+    flat_score: str | None = None,
 ) -> _InstitutionBand:
-    return (upper, b, k, base_ratio, pass_score, lwlt_rate, label, source)
+    return (
+        upper,
+        b,
+        k,
+        base_ratio,
+        pass_score,
+        lwlt_rate,
+        label,
+        source,
+        flat_ratio,
+        flat_score,
+    )
 
 
 def _institution_band_bound(upper: str | None) -> Decimal | None:
@@ -292,7 +319,18 @@ def _institution_rule(
     ordered = sorted(bands, key=_institution_band_order)
     price_bands: list[PriceBand] = []
     threshold_bands: list[ThresholdBand] = []
-    for upper, b, k, base_ratio, pass_score, lwlt_rate, label, band_source in ordered:
+    for (
+        upper,
+        b,
+        k,
+        base_ratio,
+        pass_score,
+        lwlt_rate,
+        label,
+        band_source,
+        flat_ratio,
+        flat_score,
+    ) in ordered:
         bound = _institution_band_bound(upper)
         price_bands.append(
             PriceBand(
@@ -300,6 +338,8 @@ def _institution_rule(
                 max_price_score=Decimal(b) if b is not None else None,
                 multiplier=Decimal(k),
                 base_rate=Decimal(base_ratio) / Decimal("100"),
+                flat_ratio=Decimal(flat_ratio) if flat_ratio is not None else None,
+                flat_score=Decimal(flat_score) if flat_score is not None else None,
                 label=label,
                 source=band_source,
                 lwlt_rate=Decimal(lwlt_rate) if lwlt_rate is not None else None,
@@ -4125,3 +4165,88 @@ PREDECESSOR_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     KDHC_OTHER_PREDECESSOR_RULE,
     KDHC_PASSENGER_PREDECESSOR_RULE,
 )
+
+# 국토교통부훈령 제1953호(2026-06-05 시행) 건설엔지니어링 적격심사 부분입니다. 같은 기준의
+# 제2장 적격심사(제4조~제9조)만 등록하며, 제3장 협상용 별표2 는 가격 산식이 아니라 제안서
+# 평가항목·배점한도라 규칙으로 만들지 않습니다. 주택건설공사 감리자지정기준(세대수 축)과
+# 안전점검 수행기관 지정 세부 평가기준(기준금액 축, 낙030033)은 구간 축이 달라 이번 범위가
+# 아닙니다. 별표1 은 추정가격 4구간으로 B·k·T 를 인쇄하고, 각 구간에 "입찰가격이 예정가격의
+# 90.25%/92.5%/95%/97.5% 이상이면 가격평점 65/25/10/5점" 평탄 조항을 함께 인쇄합니다.
+# 낙찰하한율은 원문에 인쇄되지 않아 비우고 통과점수 T 로만 판정합니다.
+# 근거: .cache/r5_ref/unregistered_quant_criteria_survey_20261203.md 3.1, 5
+CE_QUAL_RULE_ID = "SERVC_INST_MOLIT_20260605_CE_QUAL"
+CE_QUAL_NOTICE_BOUNDARY_LABEL = "별표1 ① 고시금액 미만"
+CE_QUAL_NOTICE_AMOUNT_RULE_IDS: frozenset[str] = frozenset({CE_QUAL_RULE_ID})
+_CE_QUAL_SOURCE = (
+    "국토교통부훈령 제1953호(2026-06-05 시행) 제4조제2항·제5조제1항·별표1 "
+    "'적격심사항목 및 배점한도'; "
+    ".cache/r5_ref/unregistered_quant_criteria_survey_20261203.md 3.1, 5"
+)
+
+MOLIT_CE_QUAL_RULE = _institution_rule(
+    CE_QUAL_RULE_ID,
+    institution_name="국토교통부",
+    institution_code="1613000",
+    service_type="CONSTRUCTION_ENGINEERING",
+    table_name="국토교통부 건설엔지니어링 적격심사",
+    description="국토교통부훈령 제1953호 별표1 건설엔지니어링 4구간",
+    effective_date="2026-06-05",
+    source=_CE_QUAL_SOURCE,
+    patterns=("건설엔지니어링",),
+    bands=(
+        _inst_band(
+            "고시금액",
+            "70",
+            "20",
+            "90",
+            "95",
+            None,
+            CE_QUAL_NOTICE_BOUNDARY_LABEL,
+            f"{_CE_QUAL_SOURCE} 별표1 ①",
+            "0.9025",
+            "65",
+        ),
+        _inst_band(
+            "1000000000",
+            "30",
+            "2",
+            "90",
+            "95",
+            None,
+            "별표1 ② 고시금액 이상 10억원 미만",
+            f"{_CE_QUAL_SOURCE} 별표1 ②",
+            "0.925",
+            "25",
+        ),
+        _inst_band(
+            "3000000000",
+            "20",
+            "2",
+            "90",
+            "90",
+            None,
+            "별표1 ③ 10억원 이상 30억원 미만",
+            f"{_CE_QUAL_SOURCE} 별표1 ③",
+            "0.95",
+            "10",
+        ),
+        _inst_band(
+            None,
+            "20",
+            "2",
+            "90",
+            "85",
+            None,
+            "별표1 ④ 30억원 이상",
+            f"{_CE_QUAL_SOURCE} 별표1 ④",
+            "0.975",
+            "5",
+        ),
+    ),
+    quant_table=False,
+)
+
+# YAML 정본(institution_rules_20261013.yaml) 밖의 개별 기준 원문에서 등록한 기관 규칙입니다.
+# INSTITUTION_RULES 는 YAML 값 대조 시험이 전량을 모집단으로 삼으므로 이 튜플을 따로 두고,
+# 규칙 선택 단계에서만 같은 수요기관 축·표기 대조로 함께 봅니다.
+QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (MOLIT_CE_QUAL_RULE,)

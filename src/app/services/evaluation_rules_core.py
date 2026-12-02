@@ -10,7 +10,7 @@ src/app/services/evaluation_rules_core.py
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
@@ -38,6 +38,11 @@ class PriceBand:
     max_price_score: Decimal | None
     multiplier: Decimal
     base_rate: Decimal | None = None
+    # 원문이 "입찰가격이 예정가격의 X% 이상이면 가격평점 Y점" 처럼 인쇄한 평탄 조항입니다.
+    # flat_ratio 는 그 비율(예: 0.9025), flat_score 는 고정 점수입니다. 둘은 함께 선언하며,
+    # None 이면 평탄을 적용하지 않아 기존 규칙 결과가 그대로 유지됩니다. repr 에서는 빼서
+    # 기존 규칙 상수의 지문(repr 기반)이 바뀌지 않게 합니다.
+    flat_ratio: Decimal | None = field(default=None, repr=False)
     flat_score: Decimal | None = None
     label: str = ""
     source: str | None = None
@@ -162,6 +167,23 @@ class EvaluationRule:
                 raise ValueError("price_bands 규칙은 threshold_bands 를 함께 선언해야 합니다.")
             if any(band.multiplier <= 0 for band in self.price_bands):
                 raise ValueError("PriceBand 의 평점계수(k)는 0보다 커야 합니다.")
+            for band in self.price_bands:
+                if (band.flat_ratio is None) != (band.flat_score is None):
+                    raise ValueError(
+                        "PriceBand 의 flat_ratio 와 flat_score 는 함께 선언해야 합니다."
+                    )
+                if (
+                    band.flat_ratio is not None
+                    and band.base_rate is not None
+                    and band.flat_ratio <= band.base_rate
+                ):
+                    raise ValueError("PriceBand 의 flat_ratio 는 기준비율보다 커야 합니다.")
+                if (
+                    band.flat_score is not None
+                    and band.max_price_score is not None
+                    and band.flat_score > band.max_price_score
+                ):
+                    raise ValueError("PriceBand 의 flat_score 는 배점한도(B)보다 클 수 없습니다.")
             _validate_bands(
                 self.price_bands, axis="PriceBand", allow_bounded_top=self.bounded_price_top
             )
