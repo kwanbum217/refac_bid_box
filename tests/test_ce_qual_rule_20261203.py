@@ -60,8 +60,8 @@ def _score(rule, estimated_price: int, rate: str):
         base_rate=resolution.base_rate,
         max_price_score=resolution.max_price_score,
         multiplier=resolution.multiplier,
-        flat_ratio=getattr(band, "flat_ratio", None),
-        flat_score=getattr(band, "flat_score", None),
+        flat_ratio=resolution.flat_ratio,
+        flat_score=resolution.flat_score,
     )
     return resolution, band, result
 
