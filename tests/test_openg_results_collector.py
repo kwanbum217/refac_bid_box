@@ -68,6 +68,8 @@ LATER_TABLES = frozenset(
         "account_win_records",
         "organizations",
         "organization_members",
+        # 낙찰방법 재분류 판정(b3c4d5e6f7a8)
+        "notice_method_reclassifications",
     }
 )
 EXPECTED_COLUMNS = (
