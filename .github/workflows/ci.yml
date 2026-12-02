@@ -363,6 +363,12 @@ jobs:
             python-version: '3.13'
     env:
       PYTHONUTF8: 1
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. 그런데 uv run 은
+      # 기본 그룹(dev, lint)을 기준으로 환경을 재동기화하므로, 그대로 두면 시험 실행
+      # 직전에 actionlint-py 소스 빌드와 GitHub 릴리스 자산 다운로드가 다시 일어납니다
+      # (2026-12-01 HTTP 618 실패). 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는
+      # uv sync 자체에는 적용되지 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
