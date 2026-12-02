@@ -4955,6 +4955,173 @@
       ],
       "hash": "40a791e9b54e5942499187c00fcd8ff411e517b51a54c36636ba7d847b50ea61"
     },
+    "notice_method_reclassifications": {
+      "name": "notice_method_reclassifications",
+      "columns": [
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "category",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "file_id",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "judged_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "location",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "pass_score",
+          "type": "DECIMAL(6, 2)",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "quote",
+          "type": "TEXT COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "rule_key",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "rule_version",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "source_method_code",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "standard_issuer",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "standard_name",
+          "type": "VARCHAR(200) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "standard_ref",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "verdict",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_notice_method_reclassifications_file_id",
+          "constrained_columns": [
+            "file_id"
+          ],
+          "referred_table": "bid_attachment_files",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_notice_method_reclassifications_file_id",
+          "column_names": [
+            "file_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_notice_method_reclassifications_notice",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_notice_method_reclassifications_verdict_category",
+          "column_names": [
+            "verdict",
+            "category"
+          ],
+          "unique": false
+        },
+        {
+          "name": "uq_notice_method_reclassifications_key",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord",
+            "rule_version"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "ca38b6f2a0d99ba5d25eccba8bdda2ca35e32a4aca31a2567a049aa4cc7b4c12"
+    },
     "organization_members": {
       "name": "organization_members",
       "columns": [
@@ -6331,6 +6498,7 @@
     "institution_sajeong_rate_stats": "12d48a0a949c5a942e941097654489c7f558cd5817443ea4c45f70990d48198d",
     "institution_win_rate_stats": "949ece41bfc66fc2100cefb6574cf873ac4d2f57c9dc770f8daaa065fd74340b",
     "knowledge_base_status": "40a791e9b54e5942499187c00fcd8ff411e517b51a54c36636ba7d847b50ea61",
+    "notice_method_reclassifications": "ca38b6f2a0d99ba5d25eccba8bdda2ca35e32a4aca31a2567a049aa4cc7b4c12",
     "organization_members": "93c98b042e41647749f05b7ae29afcb032c4be91afc61e3159eeba5a8a0b2e64",
     "organizations": "cb2ef223fd5201883a6c6c9943e81a0ac0f00c7c0d700a0d109ab2db63b6b223",
     "pipeline_executions": "ef98bd6ef8d384fbdd1c9010d8a374379f17bf5599a33d15af254cc95bebaed2",
@@ -6344,7 +6512,7 @@
     "socialaccount_socialtoken": "cc685815f9224b0530e825dcc70ae5468ef4617435605c79a362449b19766c8e",
     "win_interval_stats": "be06ffe56f7ff95d81fb4a32cae5edaa26fa7c1a6289d3ab59bc8388e838d337"
   },
-  "overall_hash": "494650c45d5cc6e195d82d73b8b19e3b03180ac113cf6a7b95e56197f0f6930d",
+  "overall_hash": "834d5d1fd9a8696853e53fbf09749ec050196a73b54b4eb73bcce19dced27bc7",
   "orm_tables": [
     "account_bid_preferences",
     "account_business_identities",
@@ -6385,6 +6553,7 @@
     "institution_sajeong_rate_stats",
     "institution_win_rate_stats",
     "knowledge_base_status",
+    "notice_method_reclassifications",
     "organization_members",
     "organizations",
     "pipeline_executions",
@@ -6446,6 +6615,7 @@
     "institution_sajeong_rate_stats",
     "institution_win_rate_stats",
     "knowledge_base_status",
+    "notice_method_reclassifications",
     "organization_members",
     "organizations",
     "pipeline_executions",
@@ -6460,10 +6630,10 @@
     "win_interval_stats"
   ],
   "metadata": {
-    "generated_at": "2026-12-01T04:42:06.665563+00:00",
+    "generated_at": "2026-12-02T17:07:52.601861+00:00",
     "database_identifier": "mysql+pymysql://root:***@127.0.0.1:3306/procurement",
     "generated_by": "kwanbum",
     "tool_version": "2.0.0",
-    "git_head": "193b74c397b90ccc0416ea4b955ca6408dc3708f"
+    "git_head": "9a43fe8b8f7bc784329d518273ca11ee16a6b83c"
   }
 }
