@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from src.app.core.config import settings
-from src.app.core.timeutil import utcnow
+from src.app.core.timeutil import kst_today, utcnow
 from src.tasks import scheduled_tasks, worker
 
 LOOKBACK_DAYS = 14
@@ -137,7 +137,7 @@ async def test_daily_task_runs_recent_14_days_with_call_cap(monkeypatch, fake_en
 
     outcome = await scheduled_tasks.band_regime_daily_task({})
 
-    today = utcnow().date()
+    today = kst_today(utcnow())
     assert captured["db"] is session
     assert captured["end"] == today
     assert captured["start"] == today - timedelta(days=LOOKBACK_DAYS - 1)
