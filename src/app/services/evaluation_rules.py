@@ -46,9 +46,12 @@ from src.app.services.evaluation_rules_institution import (
     _SRC_INST_KOEM,  # noqa: F401
     _SRC_INST_KOGAS,  # noqa: F401
     _SRC_INST_RECOVER_A,  # noqa: F401
+    CE_QUAL_NOTICE_AMOUNT_RULE_IDS,
+    CE_QUAL_NOTICE_BOUNDARY_LABEL,
     INSTITUTION_RULE_EXACT_CODES,
     INSTITUTION_RULES,
     PREDECESSOR_INSTITUTION_RULES,
+    QUALIFICATION_STANDARD_INSTITUTION_RULES,
     QUANT_BASIS_INSTITUTION,
     _inst_band,  # noqa: F401
     _institution_band_bound,  # noqa: F401
@@ -687,10 +690,10 @@ def resolve_score_params(
     except ValueError:
         pass
     if rule.price_bands is not None:
-        price_bands = _servc_tech_price_bands_for_announcement(rule, year)
+        price_bands = _price_bands_for_announcement(rule, year)
         price_band, price_index, price_reason = select_price_band(price_bands, price)
         threshold_band, _, threshold_reason = select_threshold_band(
-            rule.threshold_bands or (), price
+            _threshold_bands_for_announcement(rule, year), price
         )
         if price_band is None or threshold_band is None:
             return ScoreParamResolution(
@@ -1274,19 +1277,43 @@ def _servc_tech_threshold_bands(base_source: str) -> tuple[ThresholdBand, ...]:
     )
 
 
-def _servc_tech_price_bands_for_announcement(
-    rule: EvaluationRule, year: int | None
-) -> tuple[PriceBand, ...]:
-    """기술용역이면 고시금액 경계를 공고일 연도 값으로 바꾼 구간을 돌려줍니다."""
+def _boundary_label_for_announcement(rule: EvaluationRule) -> str | None:
+    """고시금액 경계를 공고일 연도 값으로 바꿀 규칙이면 그 구간 라벨을 돌려줍니다.
+
+    기술용역 별표1 은 고시금액 경계 라벨이 따로 있고, 건설엔지니어링 규칙은 첫 구간
+    라벨(별표1 ① 고시금액 미만)이 그 경계입니다. 그 밖의 규칙은 None 이라 종전 동작을
+    그대로 유지합니다.
+    """
+    if rule.rule_id in SERVC_TECH_QUAL_RULE_IDS:
+        return _SERVC_TECH_NOTICE_BOUNDARY_LABEL
+    if rule.rule_id in CE_QUAL_NOTICE_AMOUNT_RULE_IDS:
+        return CE_QUAL_NOTICE_BOUNDARY_LABEL
+    return None
+
+
+def _price_bands_for_announcement(rule: EvaluationRule, year: int | None) -> tuple[PriceBand, ...]:
+    """고시금액 경계가 있는 규칙의 그 구간 상한을 공고일 연도 값으로 바꿉니다."""
     bands = rule.price_bands or ()
-    if year is None or rule.rule_id not in SERVC_TECH_QUAL_RULE_IDS:
+    label = _boundary_label_for_announcement(rule)
+    if year is None or label is None:
         return bands
     notice_amount = Decimal(str(notice_amount_for_year(year)))
     return tuple(
-        replace(band, upper_bound=notice_amount)
-        if band.label == _SERVC_TECH_NOTICE_BOUNDARY_LABEL
-        else band
-        for band in bands
+        replace(band, upper_bound=notice_amount) if band.label == label else band for band in bands
+    )
+
+
+def _threshold_bands_for_announcement(
+    rule: EvaluationRule, year: int | None
+) -> tuple[ThresholdBand, ...]:
+    """통과점수 구간도 고시금액 경계를 공고일 연도 값으로 맞춥니다."""
+    bands = rule.threshold_bands or ()
+    label = _boundary_label_for_announcement(rule)
+    if year is None or label is None:
+        return bands
+    notice_amount = Decimal(str(notice_amount_for_year(year)))
+    return tuple(
+        replace(band, upper_bound=notice_amount) if band.label == label else band for band in bands
     )
 
 
@@ -3236,7 +3263,11 @@ def _select_institution_rule(
     warnings: list[str] = []
     candidates = [
         rule
-        for rule in (*INSTITUTION_RULES, *PREDECESSOR_INSTITUTION_RULES)
+        for rule in (
+            *INSTITUTION_RULES,
+            *PREDECESSOR_INSTITUTION_RULES,
+            *QUALIFICATION_STANDARD_INSTITUTION_RULES,
+        )
         if _axis_matches(
             rule,
             institution_code=institution_code,
