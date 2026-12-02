@@ -4171,6 +4171,17 @@ def resolve_method_name(
     return sucsfbid_mthd_nm, METHOD_SOURCE_ANNOUNCEMENT, warnings
 
 
+def is_qualification_method_name(name: str | None) -> bool:
+    """낙찰방법명이 이미 적격심사 계열인지 확인합니다.
+
+    '적격심사제', '적격심사제-관리규정외 수기심사', '적격심사' 처럼 하이픈 앞 계열명이
+    적격심사로 시작하면 참입니다. 재분류가 이 이름을 '적격심사제' 로 덮어쓰면
+    수기심사 같은 하위 판정이 사라지므로, 원문이 이미 적격심사 계열이면 그대로 둡니다.
+    """
+    family = name.split("-", 1)[0].strip() if name else ""
+    return family.startswith("적격심사")
+
+
 def _parse_announcement_date(value: date | str | None) -> date | None:
     if isinstance(value, datetime):
         return value.date()
@@ -4492,23 +4503,26 @@ def resolve_evaluation_rule(
     - '추정가격 2억미만 1억이상' 띠는 조달분류가 학술연구 계열이면 행안부 예규
       제2장의2 [별표 4] 학술연구용역 해당 열로 확정합니다. attachment_regime 이 없어도
       됩니다(D25).
-    - method_reclass == "qualification" 이면 코드로 판정한 낙찰방법 계열을 적격심사제로
-      봅니다. 낙030022 같은 비적격 코드 공고도 낙030001 공고와 같은 축 선택·시행일
-      대조를 거치며, 결과에는 method_reclass_source="RECLASS_ATTACHMENT" 를 남깁니다.
-      그 밖의 판정값(not_qualification·undetermined)이나 None 이면 종전과 같습니다.
+    - method_reclass == "qualification" 이면 낙찰방법 출처(ANNOUNCEMENT·CODE)와
+      상관없이 낙찰방법을 적격심사제로 봅니다. 낙030022 같은 비적격 코드 공고와
+      원문이 '제한적최저가(낙찰하한율)-...' 인 공고 모두 낙030001 공고와 같은 축
+      선택·시행일 대조를 거치며, 결과에는 method_reclass_source="RECLASS_ATTACHMENT"
+      를 남깁니다. 원문이 이미 적격심사 계열이면 이름을 바꾸지 않고, 그 밖의
+      판정값(not_qualification·undetermined)이나 None 이면 종전과 같습니다.
     """
     method_name, method_source, method_warnings = resolve_method_name(
         sucsfbid_mthd_nm, sucsfbid_mthd_cd
     )
-    # 첨부 문구 판정이 적격심사(qualification)로 재분류한 공고는 코드 계열 판정을
-    # 낙030001 과 같은 적격심사제로 바꿉니다. 이후 기관·지역·시행일 축 선택과 차단
-    # 판정은 낙030001 공고와 똑같이 진행합니다. 다른 판정값이나 판정 행이 없으면
-    # (None) 지금과 같습니다.
+    # 첨부 문구 판정이 적격심사(qualification)로 재분류한 공고는 출처와 상관없이
+    # 낙찰방법명을 낙030001 과 같은 적격심사제로 바꿉니다. 운영 공고의 낙찰방법명은
+    # '제한적최저가(낙찰하한율)-...' 처럼 원문이 실려 있어 출처가 CODE 인 경우가
+    # 드물므로, CODE 로 좁히면 재분류 양성이 거의 적용되지 않습니다. 이후 기관·지역·
+    # 시행일 축 선택과 차단 판정은 낙030001 공고와 똑같이 진행합니다. 원문이 이미
+    # 적격심사 계열이면 이름을 건드리지 않고, 다른 판정값이나 판정 행이 없으면(None)
+    # 종전과 같습니다.
     method_reclass_source: str | None = None
-    if (
-        method_reclass == METHOD_RECLASS_QUALIFICATION
-        and method_source == METHOD_SOURCE_CODE
-        and method_name != METHOD_FAMILY_QUALIFICATION
+    if method_reclass == METHOD_RECLASS_QUALIFICATION and not is_qualification_method_name(
+        method_name
     ):
         method_name = METHOD_FAMILY_QUALIFICATION
         method_reclass_source = METHOD_SOURCE_RECLASS

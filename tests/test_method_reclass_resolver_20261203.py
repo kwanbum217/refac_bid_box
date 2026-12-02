@@ -87,6 +87,72 @@ def test_qualification_reclass_removes_non_qualification_block() -> None:
     assert requalified.method_reclass_source == RECLASS_MARKER
 
 
+def _limited_lowest_announcement_raw() -> dict:
+    """운영 DB 재분류 양성 662건과 같은 모양의 낙찰방법명 원문 raw_data."""
+    return {
+        "prearngPrceDcsnMthdNm": "복수예가",
+        "sucsfbidMthdNm": "제한적최저가(낙찰하한율)-제한적최저가(낙찰하한율)",
+        "sucsfbidMthdCd": "낙030022",
+        "srvceDivNm": "기술용역",
+        "sucsfbidLwltRate": "79.995",
+        "bidNtceDt": "2026-07-10 11:30:45",
+    }
+
+
+def test_qualification_reclass_applies_to_announcement_source() -> None:
+    """원문 낙찰방법명이 실린 공고(ANNOUNCEMENT 출처)에도 재분류가 적용됩니다."""
+    from src.app.models.bids import BidAnnouncement
+    from src.app.services.bid_queries import is_qualification_analyzable
+    from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+
+    raw = _limited_lowest_announcement_raw()
+    without_reclass = resolve_evaluation_rule_from_raw_data("Servc", raw)
+    assert without_reclass.method_source == "ANNOUNCEMENT"
+    assert without_reclass.block_reason_code == BLOCK_NOT_QUALIFICATION
+    assert without_reclass.method_reclass_source is None
+
+    requalified = resolve_evaluation_rule_from_raw_data(
+        "Servc", raw, method_reclass="qualification"
+    )
+    assert requalified.method_source == "ANNOUNCEMENT"
+    assert requalified.is_blocked is False
+    assert requalified.rule is not None
+    assert requalified.method_reclass_source == RECLASS_MARKER
+
+    bid = BidAnnouncement(
+        id=2,
+        bid_ntce_nm="재분류 원문 낙찰방법명 시험 공고",
+        bid_ntce_no="R26BK800000002",
+        bid_ntce_ord="000",
+        dminstt_nm="테스트 수요기관",
+        category="Servc",
+        base_amount=500_000_000,
+        presmpt_prce=500_000_000,
+        raw_data=raw,
+    )
+    assert is_qualification_analyzable(bid, None, None) is False
+    assert is_qualification_analyzable(bid, None, "qualification") is True
+
+
+def test_reclass_leaves_native_qualification_announcement_unchanged() -> None:
+    """원문이 이미 적격심사 계열이면 재분류 판정이 있어도 이름과 차단을 바꾸지 않습니다."""
+    from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+
+    raw = {
+        "prearngPrceDcsnMthdNm": "복수예가",
+        "sucsfbidMthdNm": "적격심사제-관리규정외 수기심사",
+        "bidNtceDt": "2026-07-10 11:30:45",
+    }
+
+    plain = resolve_evaluation_rule_from_raw_data("Servc", raw)
+    requalified = resolve_evaluation_rule_from_raw_data(
+        "Servc", raw, method_reclass="qualification"
+    )
+
+    assert requalified.block_reason_code == plain.block_reason_code == "MANUAL_EVALUATION"
+    assert requalified.method_reclass_source is None
+
+
 # --------------------------------------------------------------------------- #
 # (2) 그 밖의 판정값과 판정 없음은 기존 차단을 유지한다
 # --------------------------------------------------------------------------- #
