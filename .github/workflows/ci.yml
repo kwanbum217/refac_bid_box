@@ -455,6 +455,12 @@ jobs:
   pytest-warning-budget:
     name: pytest 경고 예산 검증
     runs-on: ubuntu-latest
+    env:
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. uv run 은 기본
+      # 그룹 기준으로 환경을 재동기화해 이 그룹을 되살리므로(2026-12-01 HTTP 618),
+      # 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는 uv sync 자체에는 적용되지
+      # 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -504,6 +510,12 @@ jobs:
   e2e-browser-test:
     name: Browser E2E Tests (Playwright Chromium)
     runs-on: ubuntu-latest
+    env:
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. uv run 은 기본
+      # 그룹 기준으로 환경을 재동기화해 이 그룹을 되살리므로(2026-12-01 HTTP 618),
+      # 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는 uv sync 자체에는 적용되지
+      # 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -585,6 +597,12 @@ jobs:
   mysql-ngram-integration:
     name: MySQL 8 Integration Tests
     runs-on: ubuntu-latest
+    env:
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. uv run 은 기본
+      # 그룹 기준으로 환경을 재동기화해 이 그룹을 되살리므로(2026-12-01 HTTP 618),
+      # 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는 uv sync 자체에는 적용되지
+      # 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
     services:
       mysql:
         # docker-compose.yml 의 db 서비스와 같은 다이제스트로 고정합니다.
@@ -650,6 +668,12 @@ jobs:
   g1-schema-signature:
     name: G1 스키마 서명 재현성 검증
     runs-on: ubuntu-latest
+    env:
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. uv run 은 기본
+      # 그룹 기준으로 환경을 재동기화해 이 그룹을 되살리므로(2026-12-01 HTTP 618),
+      # 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는 uv sync 자체에는 적용되지
+      # 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
     services:
       mysql:
         # 빈 DB 에 Alembic 마이그레이션을 올린 결과가 운영 기준선과 같은지 봅니다.
