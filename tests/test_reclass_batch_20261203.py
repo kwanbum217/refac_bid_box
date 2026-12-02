@@ -155,13 +155,15 @@ def test_fetcher_retry_path_keeps_request_interval():
 
 
 def test_resume_skips_done_notice_and_repairs_partial_line(tmp_path: Path):
+    from src.app.services.method_reclass_rules import RULE_VERSION
+
     out_path = tmp_path / "out.jsonl"
     out_path.write_text(
         json.dumps(
             {
                 "bid_ntce_no": "OLD-1",
                 "bid_ntce_ord": "000",
-                "rule_version": "r1-20261203",
+                "rule_version": RULE_VERSION,
                 "verdict": "undetermined",
             },
             ensure_ascii=False,
