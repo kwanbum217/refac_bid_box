@@ -2,8 +2,12 @@
 
 추출 텍스트 문단을 받아 "어떤 기준으로 정량평가·적격심사 배점을 하는가" 를
 결정론적으로 판정합니다. DB·네트워크·파일 I/O·시스템 시각에 접근하지 않는 순수
-함수 계층이며, 판정 규칙은 코드가 아니라 아래 패턴 표(STANDARD_RULES,
-PATTERN_RULES)에 두어 조사 결과로 보강할 수 있게 했습니다.
+함수 계층이며, 판정 규칙은 코드가 아니라 아래 패턴 표(PATTERN_RULES)에 두어
+조사 결과로 보강할 수 있게 했습니다.
+
+2차판은 2026-12-03 조사 보고서 5절의 규칙 초안을 따른다. 적용 순서는 5.5절과
+같다. 중복 문단 제거 -> 문서 종류 표시 -> N1 문단 음성 -> N2~N6 제외 ->
+P1~P6 양성 판정 -> 기준명만이면 보류 -> 텍스트 미확보 보류.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-RULE_VERSION = "r1-20261203"
+RULE_VERSION = "r2-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -26,14 +30,31 @@ KIND_POSITIVE = "positive"
 KIND_NEGOTIATION = "negotiation"
 KIND_PRICE_ONLY = "price_only"
 KIND_BOILERPLATE = "boilerplate"
+KIND_NEGATION = "negation"
+
+DOC_NOTICE = "notice"
+DOC_TASK_SPEC = "task_spec"
+DOC_RFP = "rfp"
+DOC_GUIDE = "guide"
+DOC_CONTRACT = "contract"
+DOC_INSTRUCTIONS = "instructions"
+DOC_INTEGRITY = "integrity"
+DOC_OTHER = "other"
 
 REASON_STANDARD_CITATION = "standard_citation"
+REASON_STANDARD_ONLY = "standard_name_only"
+REASON_TARGET_DECLARATION = "target_declaration"
+REASON_CONTRACT_METHOD = "contract_method"
+REASON_LOWER_LIMIT = "lower_limit_screening"
+REASON_SCORE_TABLE = "score_table"
+REASON_DESIGNATION = "designation_screening"
 REASON_QUANTITATIVE_SCORING = "quantitative_scoring"
 REASON_QUALIFICATION_DECISION = "qualification_decision"
 REASON_THRESHOLD_SCORE = "pass_threshold"
 REASON_NEGOTIATION = "negotiation"
 REASON_PRICE_ONLY = "price_only"
 REASON_BOILERPLATE = "boilerplate"
+REASON_NEGATION = "explicit_negation"
 REASON_CONFLICT = "conflict"
 REASON_VAGUE = "vague_mention"
 REASON_NO_SIGNAL = "no_signal"
@@ -58,6 +79,7 @@ class ReclassVerdict:
     standard_issuer: str | None = None
     standard_ref: str | None = None
     rule_key: str | None = None
+    rule_id: str | None = None
     pass_score: Decimal | None = None
     quote: str | None = None
     file_name: str | None = None
@@ -103,6 +125,7 @@ STANDARD_RULES: tuple[StandardRule, ...] = (
         pattern=(
             r"조달청(?:일반)?용역적격심사세부기준"
             r"|조달청적격심사세부기준"
+            r"|조달청기술용역적격심사세부기준"
             r"|조달청공고제2026-260호"
             r"|조달청공고제2026-390호"
         ),
@@ -140,69 +163,142 @@ STANDARD_RULES: tuple[StandardRule, ...] = (
     ),
 )
 
-# 판정 신호 패턴 표. kind 는 standard 제외 신호 분류입니다.
+# 판정 신호 패턴 표. 5.1 양성(P1~P6), 5.2 음성(N1~N6), 5.3 보류(D1, D5)를
+# 항목으로 옮겼다. kind 가 positive 인 규칙이 하나라도 성립하면 양성 후보다.
 PATTERN_RULES: tuple[PatternRule, ...] = (
     PatternRule(
-        rule_id="positive_quantitative_scoring",
+        rule_id="P1_screening_composite_score",
         kind=KIND_POSITIVE,
-        pattern=r"정량평가(?:배점|표|항목|기준)|정량평가[^.]{0,30}?배점",
-        reason=REASON_QUANTITATIVE_SCORING,
-        weight=70,
+        pattern=r"적격심사[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
+        reason=REASON_QUALIFICATION_DECISION,
+        weight=94,
     ),
     PatternRule(
-        rule_id="positive_qualification_decision",
+        rule_id="P1_lock_decision_context",
         kind=KIND_POSITIVE,
         pattern=(
-            r"적격심사[^.]{0,20}?낙찰자(?:를)?결정"
-            r"|낙찰자(?:를)?결정[^.]{0,20}?적격심사"
+            r"적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
+            r"(?:결정|선정|지정)(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
+            r"|낙찰자(?:로|를|가)?(?:결정|선정|지정)"
+            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?적격심사"
         ),
         reason=REASON_QUALIFICATION_DECISION,
-        weight=75,
+        weight=92,
     ),
     PatternRule(
-        rule_id="positive_pass_threshold",
+        rule_id="P1_pass_threshold",
         kind=KIND_POSITIVE,
-        pattern=r"(?:적격심사)?통과점수[^.]{0,10}?\d+(?:\.\d+)?점이상",
+        pattern=r"적격심사통과점수|통과점수[^.]{0,10}?\d+(?:\.\d+)?점",
         reason=REASON_THRESHOLD_SCORE,
-        weight=76,
+        weight=90,
     ),
     PatternRule(
-        rule_id="positive_composite_score",
+        rule_id="P2_target_declaration",
         kind=KIND_POSITIVE,
         pattern=(
-            r"적격심사[^.]{0,15}?종합평점"
-            r"|종합평점[^.]{0,15}?(?:적격심사|낙찰자)"
+            r"적격심사대상(?=[^가-힣]|입니다|으로서|으로써|이며|이고|용역|입찰|계약|공고)"
+            r"|적격심사대상$"
         ),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=74,
+        reason=REASON_TARGET_DECLARATION,
+        weight=88,
     ),
     PatternRule(
-        rule_id="positive_qualification_evaluation",
+        rule_id="P3_contract_method",
         kind=KIND_POSITIVE,
-        pattern=r"적격심사[^.]{0,20}?(?:평가하여|평가해|평가한다|평가한)",
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=60,
+        pattern=(
+            r"(?:계약|낙찰)방법[^.]{0,12}?적격심사"
+            r"|적격심사(?:에의한)?(?:계약|낙찰제)"
+            r"|적격심사낙찰제"
+        ),
+        reason=REASON_CONTRACT_METHOD,
+        weight=90,
     ),
     PatternRule(
-        rule_id="negative_negotiation",
+        rule_id="P4_lower_limit_screening",
+        kind=KIND_POSITIVE,
+        pattern=r"낙찰하한율[^.]{0,80}?심사[^.]{0,60}?낙찰자",
+        reason=REASON_LOWER_LIMIT,
+        weight=86,
+    ),
+    PatternRule(
+        rule_id="P5_score_table",
+        kind=KIND_POSITIVE,
+        pattern=r"적격심사항목및배점기준|적격심사(?:항목|배점)기준",
+        reason=REASON_SCORE_TABLE,
+        weight=84,
+    ),
+    PatternRule(
+        rule_id="P6_designation_screening",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"적격심사(?:결과|에의한|의한)?종합평점[^.]{0,40}?"
+            r"(?:지정|선정|결정|최고|가장높)"
+        ),
+        reason=REASON_DESIGNATION,
+        weight=86,
+    ),
+    PatternRule(
+        rule_id="N1_explicit_negation",
+        kind=KIND_NEGATION,
+        pattern=(
+            r"적격심사(?:는|를|가|대상|대상은|대상이)?"
+            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제)"
+            r"|적격심사(?:는|를|가)?(?:하지않|하지아니|실시하지않)"
+        ),
+        reason=REASON_NEGATION,
+        weight=90,
+    ),
+    PatternRule(
+        rule_id="N2_contract_boilerplate",
+        kind=KIND_BOILERPLATE,
+        pattern=(
+            r"적격심사관련사항(?:의)?이행"
+            r"|적격심사(?:관련)?사항의이행"
+            r"|계약예규[^.]{0,10}?적격심사기준"
+        ),
+        reason=REASON_BOILERPLATE,
+    ),
+    PatternRule(
+        rule_id="N3_negotiation_tech_eval",
         kind=KIND_NEGOTIATION,
-        pattern=r"협상에의한계약",
+        pattern=(
+            r"협상에의한계약"
+            r"|협상적격자"
+            r"|제안서[^.]{0,10}?(?:정량|기술)평가"
+        ),
         reason=REASON_NEGOTIATION,
-        weight=60,
     ),
     PatternRule(
-        rule_id="negative_price_only",
-        kind=KIND_PRICE_ONLY,
+        rule_id="N4_submission_clause",
+        kind=KIND_BOILERPLATE,
         pattern=(
-            r"최저가격(?:으로)?낙찰"
-            r"|최저가낙찰"
-            r"|최저입찰가격"
-            r"|최저가(?:격)?(?:입찰자|낙찰)"
-            r"|추첨(?:에의|으로|방식)"
-            r"|수의견적"
+            r"기술자보유현황(?:의)?심사"
+            r"|적격심사서류(?:제출마감일|제출일|제출기한)"
+            r"|적격심사(?:신청서|포기서|신청용)"
+            r"|적격심사(?:대상자|대상자는|당시)[^.]{0,40}?"
+            r"(?:본점|소재지|제출일|통보일|제출마감)"
+            r"|적격심사당시제출한내용"
         ),
-        reason=REASON_PRICE_ONLY,
-        weight=60,
+        reason=REASON_BOILERPLATE,
+    ),
+    PatternRule(
+        rule_id="N5_guide_listing",
+        kind=KIND_BOILERPLATE,
+        pattern=(
+            r"낙찰자가없는경우[^.]{0,30}?재공고"
+            r"|입찰(?:관련)?규정을숙지"
+            r"|관련법령에따라입찰관련규정"
+        ),
+        reason=REASON_BOILERPLATE,
+    ),
+    PatternRule(
+        rule_id="N6_post_contract_evaluation",
+        kind=KIND_BOILERPLATE,
+        pattern=(
+            r"계약(?:이행)?(?:완료)?후[^.]{0,20}?적격심사"
+            r"|적격심사[^.]{0,20}?(?:이행평가|성과평가)"
+        ),
+        reason=REASON_BOILERPLATE,
     ),
     PatternRule(
         rule_id="negative_boilerplate_ineligible",
@@ -236,11 +332,26 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         ),
         reason=REASON_BOILERPLATE,
     ),
+    PatternRule(
+        rule_id="negative_price_only",
+        kind=KIND_PRICE_ONLY,
+        pattern=(
+            r"최저가격(?:으로)?낙찰"
+            r"|최저가낙찰"
+            r"|최저입찰가격"
+            r"|최저가(?:격)?(?:입찰자|낙찰)"
+            r"|추첨(?:에의|으로|방식)"
+            r"|수의견적"
+        ),
+        reason=REASON_PRICE_ONLY,
+    ),
 )
 
 # 기준 인용 뒤에 와야 하는 결정 방법 어구입니다. 이 어구 없이 기준 이름만 나오면
-# 양성 근거로 세지 않습니다.
-_CITATION_VERB = re.compile(r"평가|적용|배점|종합평점|낙찰자결정|통과점수|평점")
+# 양성 근거로 세지 않고 보류(D1)로 보냅니다.
+_CITATION_VERB = re.compile(
+    r"평가|적용|배점|종합평점|낙찰자결정|통과점수|평점|심사|따른|따라|따름|의하|의거"
+)
 _CITATION_VERB_WINDOW = 40
 
 _PASS_SCORE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -253,8 +364,39 @@ _ARTICLE_REF = re.compile(r"제\s*(\d+)\s*조")
 _SENTENCE_MARKS = frozenset(".!?。")
 _INVISIBLE_CHARS = frozenset("\u200b\u200c\u200d\ufeff\u00ad")
 
-_NOTICE_FILE_MARKERS = ("입찰공고", "공고문", "공고")
-_TASK_FILE_MARKERS = ("과업지시서", "과업")
+# 문서 종류 표. 앞에서부터 먼저 맞는 표기를 씁니다. 계약일반조건·입찰유의서·
+# 청렴서약 계열은 판정 근거에서 제외합니다(5.2 N2, 5.5 1~3).
+_DOCUMENT_MARKERS: tuple[tuple[str, str], ...] = (
+    ("계약일반조건", DOC_CONTRACT),
+    ("일반조건", DOC_CONTRACT),
+    ("특수조건", DOC_CONTRACT),
+    ("청렴", DOC_INTEGRITY),
+    ("서약", DOC_INTEGRITY),
+    ("하도급", DOC_INTEGRITY),
+    ("입찰유의서", DOC_INSTRUCTIONS),
+    ("유의서", DOC_INSTRUCTIONS),
+    ("과업지시서", DOC_TASK_SPEC),
+    ("과업", DOC_TASK_SPEC),
+    ("지시서", DOC_TASK_SPEC),
+    ("제안요청서", DOC_RFP),
+    ("입찰안내서", DOC_GUIDE),
+    ("안내서", DOC_GUIDE),
+    ("입찰공고", DOC_NOTICE),
+    ("공고문", DOC_NOTICE),
+    ("공고서", DOC_NOTICE),
+    ("공고", DOC_NOTICE),
+)
+_DOC_PRIORITY = {
+    DOC_NOTICE: 3,
+    DOC_TASK_SPEC: 2,
+    DOC_GUIDE: 2,
+    DOC_RFP: 2,
+    DOC_OTHER: 1,
+    DOC_CONTRACT: 0,
+    DOC_INSTRUCTIONS: 0,
+    DOC_INTEGRITY: 0,
+}
+_NON_EVIDENCE_DOCS = frozenset({DOC_CONTRACT, DOC_INSTRUCTIONS, DOC_INTEGRITY})
 
 
 class TextUnitLike(Protocol):
@@ -282,6 +424,7 @@ class _Evidence:
     start: int
     end: int
     reason: str
+    rule_id: str
     standard: StandardRule | None
 
 
@@ -334,13 +477,17 @@ def _quote(text: _NormalizedText, start: int, end: int) -> str:
     return text.display[left:right].strip()
 
 
+def _document_kind(file_name: str) -> str:
+    """첨부 파일명으로 문서 종류를 표시합니다(5.5 1단계)."""
+    for marker, kind in _DOCUMENT_MARKERS:
+        if marker in file_name:
+            return kind
+    return DOC_OTHER
+
+
 def _file_priority(file_name: str) -> int:
     """공고문 계열 파일의 근거를 과업지시서보다 우선합니다."""
-    if any(marker in file_name for marker in _NOTICE_FILE_MARKERS):
-        return 2
-    if any(marker in file_name for marker in _TASK_FILE_MARKERS):
-        return 1
-    return 0
+    return _DOC_PRIORITY[_document_kind(file_name)]
 
 
 def _pass_score(display: str) -> Decimal | None:
@@ -390,25 +537,37 @@ def _best_standard(matches: Sequence[tuple[StandardRule, int, int]]) -> Standard
     return min((item[0] for item in matches), key=lambda rule: rule.priority)
 
 
+def _dedupe_segments(
+    segments: Sequence[TextSegment],
+) -> list[tuple[TextSegment, _NormalizedText]]:
+    """중복 문단을 제거하고 공고문 계열 근거를 앞에 둡니다(5.5 1단계, D3).
+
+    같은 문장이 PDF와 HWP에 겹쳐 수록되어도 근거를 두 번 세지 않습니다. 남길
+    사본은 문서 우선순위가 높은 파일의 것을 씁니다.
+    """
+    ordered = sorted(
+        enumerate(segments),
+        key=lambda item: (-_file_priority(item[1].file_name), item[0]),
+    )
+    seen: set[str] = set()
+    prepared: list[tuple[TextSegment, _NormalizedText]] = []
+    for _index, segment in ordered:
+        text = _normalize(segment.text)
+        if not text.compact or text.compact in seen:
+            continue
+        seen.add(text.compact)
+        prepared.append((segment, text))
+    return prepared
+
+
 def _positive_evidence(
-    segment_index: int, text: _NormalizedText, file_priority: int
+    segment_index: int,
+    text: _NormalizedText,
+    file_priority: int,
 ) -> list[_Evidence]:
     evidence: list[_Evidence] = []
     standards = _standard_matches(text)
     best_standard = _best_standard(standards)
-    if standards:
-        standard_rule, start, end = min(standards, key=lambda item: (item[0].priority, item[1]))
-        evidence.append(
-            _Evidence(
-                segment_index=segment_index,
-                file_priority=file_priority,
-                weight=100 - standard_rule.priority,
-                start=start,
-                end=end,
-                reason=REASON_STANDARD_CITATION,
-                standard=best_standard,
-            )
-        )
     for positive_rule, start, end in _pattern_matches(text, frozenset({KIND_POSITIVE})):
         evidence.append(
             _Evidence(
@@ -418,38 +577,106 @@ def _positive_evidence(
                 start=start,
                 end=end,
                 reason=positive_rule.reason,
+                rule_id=positive_rule.rule_id,
                 standard=best_standard,
             )
         )
     return evidence
 
 
+@dataclass(frozen=True)
+class _Hit:
+    """음성·보류 후보 근거 하나."""
+
+    kind: str
+    reason: str
+    rule_id: str
+    segment_index: int
+    start: int
+    end: int
+
+
 def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
-    """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다."""
+    """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
+
+    적용 순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단
+    음성 확정(2), N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면
+    보류(5), 텍스트 미확보·첨부 불일치 보류(6).
+    """
+    prepared = _dedupe_segments(segments)
     positives: list[_Evidence] = []
-    negatives: list[tuple[str, str, int, int, int]] = []
-    vague: list[tuple[int, int, int]] = []
-    normalized: list[_NormalizedText] = []
+    negations: list[_Hit] = []
+    boilerplate: list[_Hit] = []
+    negotiation: list[_Hit] = []
+    price_only: list[_Hit] = []
+    citations: list[_Hit] = []
+    mentions: list[tuple[int, int, int]] = []
+    texts = [text for _segment, text in prepared]
 
-    for index, segment in enumerate(segments):
-        text = _normalize(segment.text)
-        normalized.append(text)
+    for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
+        negation_hits = _pattern_matches(text, frozenset({KIND_NEGATION}))
+        if negation_hits:
+            rule, start, end = negation_hits[0]
+            negations.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+            continue
+        boilerplate_hits = _pattern_matches(text, frozenset({KIND_BOILERPLATE}))
+        if boilerplate_hits:
+            rule, start, end = boilerplate_hits[0]
+            boilerplate.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+        for rule, start, end in _pattern_matches(text, frozenset({KIND_NEGOTIATION})):
+            negotiation.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+        for rule, start, end in _pattern_matches(text, frozenset({KIND_PRICE_ONLY})):
+            price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+        if _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS:
+            continue
         segment_positives = _positive_evidence(index, text, priority)
-        positives.extend(segment_positives)
-        segment_negatives = _pattern_matches(
-            text,
-            frozenset({KIND_NEGOTIATION, KIND_PRICE_ONLY, KIND_BOILERPLATE}),
-        )
-        for rule, start, end in segment_negatives:
-            negatives.append((rule.kind, rule.reason, index, start, end))
-        if not segment_positives and not segment_negatives and "적격심사" in text.compact:
+        if segment_positives:
+            positives.extend(segment_positives)
+        elif _standard_matches(text):
+            standard_match = min(
+                _standard_matches(text), key=lambda item: (item[0].priority, item[1])
+            )
+            citations.append(
+                _Hit(
+                    KIND_STANDARD,
+                    REASON_STANDARD_CITATION,
+                    "D1_standard_only",
+                    index,
+                    standard_match[1],
+                    standard_match[2],
+                )
+            )
+        elif "적격심사" in text.compact:
             mention = text.compact.find("적격심사")
-            vague.append((index, mention, mention + len("적격심사")))
+            mentions.append((index, mention, mention + len("적격심사")))
 
-    negotiation = [item for item in negatives if item[0] == KIND_NEGOTIATION]
-    price_only = [item for item in negatives if item[0] == KIND_PRICE_ONLY]
-    boilerplate = [item for item in negatives if item[0] == KIND_BOILERPLATE]
+    def _verdict_at(
+        verdict: str,
+        reason: str,
+        index: int,
+        start: int,
+        end: int,
+        *,
+        evidence: _Evidence | None = None,
+        rule_id: str | None = None,
+    ) -> ReclassVerdict:
+        segment = prepared[index][0]
+        text = texts[index]
+        standard = evidence.standard if evidence is not None else None
+        return ReclassVerdict(
+            verdict=verdict,
+            reason=reason,
+            standard_name=standard.name if standard is not None else None,
+            standard_issuer=standard.issuer if standard is not None else None,
+            standard_ref=_standard_ref(text.display) if standard is not None else None,
+            rule_key=standard.rule_key if standard is not None else None,
+            rule_id=rule_id,
+            pass_score=_pass_score(text.display),
+            quote=_quote(text, start, end),
+            file_name=segment.file_name,
+            location=segment.location,
+        )
 
     if positives:
         best = max(
@@ -461,60 +688,95 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                 -item.start,
             ),
         )
-        text = normalized[best.segment_index]
-        segment = segments[best.segment_index]
-        quote = _quote(text, best.start, best.end)
-        pass_score = _pass_score(text.display)
-        if negotiation or price_only:
-            return ReclassVerdict(
-                verdict=VERDICT_UNDETERMINED,
-                reason=REASON_CONFLICT,
-                pass_score=pass_score,
-                quote=quote,
-                file_name=segment.file_name,
-                location=segment.location,
+        if negations:
+            hit = negations[0]
+            return _verdict_at(
+                VERDICT_UNDETERMINED,
+                REASON_CONFLICT,
+                hit.segment_index,
+                hit.start,
+                hit.end,
+                rule_id="D4_text_conflict",
             )
-        standard = best.standard
+        return _verdict_at(
+            VERDICT_QUALIFICATION,
+            best.reason,
+            best.segment_index,
+            best.start,
+            best.end,
+            evidence=best,
+            rule_id=best.rule_id,
+        )
+
+    if negations:
+        hit = negations[0]
+        return _verdict_at(
+            VERDICT_NOT_QUALIFICATION,
+            hit.reason,
+            hit.segment_index,
+            hit.start,
+            hit.end,
+            rule_id=hit.rule_id,
+        )
+
+    if negotiation or price_only:
+        hit = (negotiation or price_only)[0]
+        if citations:
+            return _verdict_at(
+                VERDICT_UNDETERMINED,
+                REASON_CONFLICT,
+                hit.segment_index,
+                hit.start,
+                hit.end,
+                rule_id="D5_mixed_system",
+            )
+        return _verdict_at(
+            VERDICT_NOT_QUALIFICATION,
+            hit.reason,
+            hit.segment_index,
+            hit.start,
+            hit.end,
+            rule_id=hit.rule_id,
+        )
+
+    if boilerplate:
+        hit = boilerplate[0]
+        return _verdict_at(
+            VERDICT_NOT_QUALIFICATION,
+            hit.reason,
+            hit.segment_index,
+            hit.start,
+            hit.end,
+            rule_id=hit.rule_id,
+        )
+
+    if citations:
+        hit = citations[0]
+        text = texts[hit.segment_index]
+        standard = _best_standard(_standard_matches(text))
         return ReclassVerdict(
-            verdict=VERDICT_QUALIFICATION,
-            reason=best.reason,
+            verdict=VERDICT_UNDETERMINED,
+            reason=REASON_STANDARD_ONLY,
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display),
             rule_key=standard.rule_key if standard is not None else None,
-            pass_score=pass_score,
-            quote=quote,
-            file_name=segment.file_name,
-            location=segment.location,
+            rule_id=hit.rule_id,
+            quote=_quote(text, hit.start, hit.end),
+            file_name=prepared[hit.segment_index][0].file_name,
+            location=prepared[hit.segment_index][0].location,
         )
 
-    if negotiation or price_only or boilerplate:
-        _kind, reason, index, start, end = (negotiation or price_only or boilerplate)[0]
-        text = normalized[index]
-        segment = segments[index]
-        return ReclassVerdict(
-            verdict=VERDICT_NOT_QUALIFICATION,
-            reason=reason,
-            quote=_quote(text, start, end),
-            file_name=segment.file_name,
-            location=segment.location,
-        )
-
-    if vague:
-        index, start, end = vague[0]
-        text = normalized[index]
-        segment = segments[index]
-        return ReclassVerdict(
-            verdict=VERDICT_UNDETERMINED,
-            reason=REASON_VAGUE,
-            quote=_quote(text, start, end),
-            file_name=segment.file_name,
-            location=segment.location,
+    if mentions:
+        index, start, end = mentions[0]
+        return _verdict_at(
+            VERDICT_UNDETERMINED, REASON_VAGUE, index, start, end, rule_id="D1_mention_only"
         )
 
     return ReclassVerdict(
         verdict=VERDICT_UNDETERMINED,
         reason=REASON_NO_SIGNAL,
+        rule_id="D2_no_signal",
     )
 
 

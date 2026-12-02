@@ -15,25 +15,146 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_qualification_positive_examples() -> None:
-    examples = (
-        "조달청 용역 적격심사 세부기준에 따라 평가한다.",
-        "지방자치단체 입찰시 낙찰자 결정기준 [별표 2] 적용",
-        "○○공사 (용역) 적격심사 기준에 의한 종합평점",
-        "정량평가 배점표에 따라 평가항목별로 배점한다.",
-        "적격심사 통과점수는 85점 이상으로 한다.",
-    )
-    for text in examples:
-        verdict = _judge(("입찰공고문.pdf", "쪽 1", text))
-        assert verdict.verdict == "qualification", text
+def test_rule_version_is_r2() -> None:
+    from src.app.services.method_reclass_rules import RULE_VERSION
+
+    assert RULE_VERSION == "r2-20261203"
 
 
-def test_qualification_standard_fields() -> None:
+@pytest.mark.parametrize(
+    ("text", "rule_id"),
+    [
+        (
+            "적격심사 결과 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+            "P1_screening_composite_score",
+        ),
+        ("적격심사를 거쳐 낙찰자를 결정합니다.", "P1_lock_decision_context"),
+        ("적격심사 통과점수는 85점 이상으로 한다.", "P1_pass_threshold"),
+        ("본 입찰은 적격심사 대상 용역입니다.", "P2_target_declaration"),
+        ("계약방법 : 적격심사에 의한 계약", "P3_contract_method"),
+        (
+            "낙찰하한율 88% 이상 최저가 입찰자에 대한 심사결과 "
+            "종합평점이 85점 이상이면 낙찰자로 결정함.",
+            "P4_lower_limit_screening",
+        ),
+        (
+            "Ⅱ. 점검비용별 적격심사 항목 및 배점기준 사업수행능력 50점, 입찰가격 50점, 합계 100점",
+            "P5_score_table",
+        ),
+        (
+            "안전점검 수행기관 지정은 적격심사 결과 종합평점이 가장 높은 입찰자를 지정한다.",
+            "P6_designation_screening",
+        ),
+    ],
+)
+def test_positive_rules_p1_to_p6(text: str, rule_id: str) -> None:
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", text))
+    assert verdict.verdict == "qualification", text
+    assert verdict.rule_id == rule_id, text
+
+
+@pytest.mark.parametrize(
+    ("text", "rule_id"),
+    [
+        ("본 용역은 적격심사 비대상입니다.", "N1_explicit_negation"),
+        ("소액견적 대상이므로 적격심사는 하지 않습니다.", "N1_explicit_negation"),
+        ("2.1. 적격심사 제외대상 용역입니다.", "N1_explicit_negation"),
+        (
+            "제38조(적격심사관련사항 이행) 계약상대자는 적격심사 당시 "
+            "제출한 내용대로 이행하여야 한다.",
+            "N2_contract_boilerplate",
+        ),
+        ("협상에 의한 계약으로 제안서 기술평가와 정량평가를 실시한다.", "N3_negotiation_tech_eval"),
+        (
+            "적격심사 대상자는 적격심사서류 제출일까지 본점소재지를 두어야 한다.",
+            "N4_submission_clause",
+        ),
+        ("낙찰자가 없는 경우에는 기준에 따라 재공고 입찰을 진행합니다.", "N5_guide_listing"),
+        ("계약 완료 후 적격심사 성과평가를 실시한다.", "N6_post_contract_evaluation"),
+    ],
+)
+def test_negative_rules_n1_to_n6(text: str, rule_id: str) -> None:
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", text))
+    assert verdict.verdict == "not_qualification", text
+    assert verdict.rule_id == rule_id, text
+
+
+def test_n1_negation_beats_weak_mention() -> None:
     verdict = _judge(
-        ("입찰공고문.pdf", "쪽 1", "조달청 일반용역 적격심사 세부기준에 따라 평가한다.")
+        ("입찰공고문.pdf", "쪽 1", "본 입찰은 적격심사 대상이 아닙니다."),
+        ("입찰공고문.pdf", "쪽 2", "적격심사 관련 서류는 추후 안내합니다."),
+    )
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "explicit_negation"
+
+
+def test_d1_standard_name_only_is_undetermined() -> None:
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", "조달청 일반용역 적격심사 세부기준에 따른다."))
+    assert verdict.verdict == "undetermined"
+    assert verdict.reason == "standard_name_only"
+    assert verdict.rule_id == "D1_standard_only"
+    assert verdict.standard_name == "조달청 일반용역 적격심사 세부기준"
+    assert verdict.rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
+
+
+def test_d2_no_text_is_undetermined() -> None:
+    verdict = _judge()
+    assert verdict.verdict == "undetermined"
+    assert verdict.reason == "no_signal"
+    assert verdict.rule_id == "D2_no_signal"
+
+
+def test_d3_duplicate_paragraph_keeps_notice_copy() -> None:
+    sentence = "적격심사 결과 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    verdict = _judge(
+        ("과업지시서.hwp", "문단 1", sentence),
+        ("입찰공고문.pdf", "쪽 1", sentence),
+        ("과업지시서.hwp", "문단 2", sentence),
     )
     assert verdict.verdict == "qualification"
-    assert verdict.reason == "standard_citation"
+    assert verdict.file_name == "입찰공고문.pdf"
+
+
+def test_d4_negation_and_positive_conflict_is_undetermined() -> None:
+    verdict = _judge(
+        ("입찰공고문.pdf", "쪽 1", "본 입찰은 적격심사 비대상입니다."),
+        ("입찰공고문.pdf", "쪽 2", "적격심사를 거쳐 낙찰자를 결정합니다."),
+    )
+    assert verdict.verdict == "undetermined"
+    assert verdict.reason == "conflict"
+    assert verdict.rule_id == "D4_text_conflict"
+
+
+def test_d5_mixed_institution_is_undetermined() -> None:
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "협상에 의한 계약으로 제안서 평가를 실시하며 "
+            "조달청 일반용역 적격심사 세부기준을 적용한다.",
+        )
+    )
+    assert verdict.verdict == "undetermined"
+    assert verdict.reason == "conflict"
+    assert verdict.rule_id == "D5_mixed_system"
+
+
+def test_boilerplate_document_is_not_positive_evidence() -> None:
+    verdict = _judge(
+        ("용역계약일반조건_23.12.29.hwp", "문단 1", "적격심사 통과점수는 85점 이상으로 한다."),
+    )
+    assert verdict.verdict != "qualification"
+
+
+def test_standard_fields_are_filled() -> None:
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "조달청 일반용역 적격심사 세부기준에 따라 적격심사를 거쳐 낙찰자를 결정한다.",
+        )
+    )
+    assert verdict.verdict == "qualification"
     assert verdict.standard_name == "조달청 일반용역 적격심사 세부기준"
     assert verdict.standard_issuer == "조달청"
     assert verdict.rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
@@ -41,7 +162,7 @@ def test_qualification_standard_fields() -> None:
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r1-20261203"
+    assert verdict.rule_version == "r2-20261203"
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:
@@ -76,13 +197,14 @@ def test_lowest_price_is_not_qualification() -> None:
     assert verdict.reason == "price_only"
 
 
-def test_mixed_signals_are_undetermined() -> None:
+def test_positive_decision_wins_over_negotiation_mention() -> None:
     verdict = _judge(
         ("입찰공고문.pdf", "쪽 1", "적격심사 세부기준에 따라 종합평점을 평가한다."),
         ("입찰공고문.pdf", "쪽 2", "다만 협상에 의한 계약으로 제안서 평가를 병행한다."),
+        ("입찰공고문.pdf", "쪽 3", "적격심사를 거쳐 낙찰자를 결정합니다."),
     )
-    assert verdict.verdict == "undetermined"
-    assert verdict.reason == "conflict"
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_id == "P1_lock_decision_context"
 
 
 def test_vague_mention_is_undetermined() -> None:
@@ -91,18 +213,18 @@ def test_vague_mention_is_undetermined() -> None:
     assert verdict.reason == "vague_mention"
 
 
-def test_empty_input_is_undetermined() -> None:
-    verdict = _judge()
-    assert verdict.verdict == "undetermined"
-    assert verdict.reason == "no_signal"
-
-
 def test_normalization_spaced_and_broken_words() -> None:
-    spaced = _judge(("입찰공고문.pdf", "쪽 1", "적 격 심 사 기 준 에 의 한 종 합 평 점"))
+    spaced = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "적 격 심 사 하 여 종 합 평 점 이 95점 이 상 인 자 를 낙 찰 자 로 결 정 한 다.",
+        )
+    )
     assert spaced.verdict == "qualification"
 
     broken = _judge(("입찰공고문.pdf", "쪽 2", "조달청 용역 적격심\n사 세부기준에 따라 평가"))
-    assert broken.verdict == "qualification"
+    assert broken.verdict == "undetermined"
     assert broken.standard_name == "조달청 일반용역 적격심사 세부기준"
 
 
@@ -113,7 +235,8 @@ def test_normalization_table_variants() -> None:
         "지방자치단체 입찰시 낙찰자 결정기준 <별표 2> 적용",
     ):
         verdict = _judge(("입찰공고문.pdf", "쪽 1", text))
-        assert verdict.verdict == "qualification", text
+        assert verdict.verdict == "undetermined", text
+        assert verdict.reason == "standard_name_only", text
         assert verdict.standard_ref == "별표 2", text
 
 
@@ -157,7 +280,13 @@ def test_rule_key_mapping_matches_registry() -> None:
         assert rule.registry_source in rules[rule.rule_key].source, rule.key
 
     unknown = judge_notice_texts(
-        [TextSegment("입찰공고문.pdf", "쪽 1", "당사 자체 적격심사 기준에 의한 종합평점")]
+        [
+            TextSegment(
+                "입찰공고문.pdf",
+                "쪽 1",
+                "당사 자체 적격심사 기준에 의한 종합평점이 90점 이상인 자를 낙찰자로 결정한다.",
+            )
+        ]
     )
     assert unknown.verdict == "qualification"
     assert unknown.rule_key is None
