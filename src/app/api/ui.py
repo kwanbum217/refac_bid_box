@@ -338,15 +338,18 @@ def bid_list(
             detail="공고 검색 인덱스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
         ) from exc
     bid_queries.load_announcement_region_display(db, page_obj.object_list)
-    # 목록 배지도 상세 분석과 같은 판정을 내리도록 저장된 첨부 판별 갈래와 재분류 판정을
-    # 페이지 단위로 한 번만 조회해 넘깁니다. 공고별 단건 질의로 늘리지 않습니다.
+    # 목록 배지도 상세 분석과 같은 판정을 내리도록 저장된 첨부 판별 갈래와 재분류
+    # 판정(판정값·인용 규칙 키)을 페이지 단위로 한 번만 조회해 넘깁니다. 공고별 단건
+    # 질의로 늘리지 않습니다.
     page_keys = [attachment_regime_key(bid) for bid in page_obj.object_list]
     attachment_regimes = lookup_attachment_regimes(db, page_keys)
     method_reclassifications = lookup_method_reclassifications(db, page_keys)
     context = {
         "bids": page_obj.object_list,
         "qualification_ids": bid_queries.qualification_analyzable_ids(
-            page_obj.object_list, attachment_regimes, method_reclassifications
+            page_obj.object_list,
+            attachment_regimes=attachment_regimes,
+            method_reclassifications=method_reclassifications,
         ),
         "page_obj": page_obj,
         "max_page": bid_queries.MAX_LIST_PAGE,

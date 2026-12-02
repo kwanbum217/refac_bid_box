@@ -225,6 +225,7 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
                 _reclass_row(),
                 _reclass_row(
                     verdict="qualification",
+                    rule_key="SERVC_QUAL_POST_20260526_ATTACH_01",
                     rule_version="r2",
                     judged_at=datetime(2026, 12, 2, 9, 0, 0),
                 ),
@@ -250,8 +251,9 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
         ]
         found = store.lookup_method_reclassifications(session, keys)
 
-    assert found[("R26BK90000001", "000", "Servc")] == "qualification"
-    assert found[("R26BK90000002", "000", "Servc")] == "undetermined"
+    assert found[("R26BK90000001", "000", "Servc")].verdict == "qualification"
+    assert found[("R26BK90000001", "000", "Servc")].rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
+    assert found[("R26BK90000002", "000", "Servc")].verdict == "undetermined"
     # 업무구분이 다르면 다른 키다.
     assert ("R26BK90000003", "000", "Servc") not in found
     assert store.lookup_method_reclassifications(session, []) == {}
