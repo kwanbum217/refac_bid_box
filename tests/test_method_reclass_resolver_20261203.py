@@ -34,6 +34,9 @@ def _tech_raw(code: str) -> dict:
         "srvceDivNm": "기술용역",
         "sucsfbidLwltRate": "79.995",
         "bidNtceDt": "2026-07-10 11:30:45",
+        # 조달청 대행 공고는 원래 낙030001 기술용역도 조달청 총괄 규칙을 씁니다.
+        # 기관 공고 재분류의 수동 평가 경로는 별도 시험에서 다룹니다.
+        "ntceInsttNm": "조달청",
     }
 
 
@@ -96,6 +99,7 @@ def _limited_lowest_announcement_raw() -> dict:
         "srvceDivNm": "기술용역",
         "sucsfbidLwltRate": "79.995",
         "bidNtceDt": "2026-07-10 11:30:45",
+        "ntceInsttNm": "조달청",
     }
 
 

@@ -243,3 +243,21 @@ def test_pinned_rule_respects_announcement_regime_date() -> None:
 
     assert result.is_blocked is True
     assert result.block_reason_code == "RULE_REGIME_MISMATCH"
+
+
+def test_tech_mois_branch_does_not_change_general_service_reclass() -> None:
+    """기술용역 재분류 분기가 일반용역 재분류의 수동 선택 경로를 덮지 않는다."""
+    from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+
+    raw = _general_raw()
+    raw["sucsfbidMthdAppStd"] = "지방자치단체 입찰시 낙찰자 결정기준"
+    raw["pqEvalYn"] = "N"
+
+    result = resolve_evaluation_rule_from_raw_data(
+        "Servc", raw, method_reclass=_reclass(rule_key=MOIS_TECH_RULE_ID)
+    )
+
+    assert result.is_blocked is True
+    assert result.block_reason_code == MANUAL_EVALUATION
+    assert result.rule is None
+    assert result.method_reclass_source == RECLASS_MARKER
