@@ -480,6 +480,39 @@ def test_task_marks_failed_when_nothing_stored(isolated_db, monkeypatch) -> None
     assert redis.values == {trigger.failed_key(NOTICE_NO, NOTICE_ORD): ("1", 86400)}
 
 
+def test_task_suppresses_retry_when_nothing_stored_and_nothing_failed(
+    isolated_db, monkeypatch
+) -> None:
+    """저장 0·실패 0(첨부 링크 없음)으로 끝나도 표시를 남겨 재등록을 막습니다."""
+    from types import SimpleNamespace
+
+    from src.app.services.attachments import store as store_module
+    from src.app.services.copilot import risk_findings as findings_module
+    from src.tasks import scheduled_tasks
+
+    task = getattr(scheduled_tasks, "collect_and_analyze_notice", None)
+    assert task is not None, "collect_and_analyze_notice 작업이 없습니다."
+    _seed_notice(isolated_db, attachments=0)
+    monkeypatch.setattr(
+        store_module,
+        "collect_notice",
+        lambda session, **kwargs: SimpleNamespace(stored=(), failed=(), skipped=(1, 2)),
+    )
+    monkeypatch.setattr(findings_module, "analyze_notice", lambda session, **kwargs: [])
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", lambda: isolated_db)
+    redis = _AsyncRedis()
+
+    outcome = asyncio.run(task({"redis": redis}, NOTICE_NO, NOTICE_ORD))
+
+    trigger = _collect_trigger()
+    failed = trigger.failed_key(NOTICE_NO, NOTICE_ORD)
+    assert outcome["status"] == "success"
+    assert outcome["stored"] == 0
+    assert outcome["failed"] == 0
+    assert redis.values == {failed: ("1", 86400)}
+    assert trigger.lock_key(NOTICE_NO, NOTICE_ORD) not in redis.values
+
+
 def test_task_marks_failed_then_request_does_not_reenqueue(isolated_db, monkeypatch) -> None:
     """작업이 예외로 끝나면 실패 표시를 남기고 잠금을 지우며, 다음 요청은 큐에 넣지 않습니다."""
     from src.app.services.attachments import store as store_module

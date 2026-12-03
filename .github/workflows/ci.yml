@@ -460,6 +460,14 @@ jobs:
       - name: Run copilot credit end-to-end scenario tests
         run: uv run pytest tests/test_copilot_credit_e2e_20261203.py -q -p no:cacheprovider
 
+      # 02 카드 첨부 수집이 저장 0건(첨부 없음, 전부 skipped)으로 끝난 뒤에도
+      # 실패 표시를 남겨 카드 요청마다 다시 큐에 들어가지 않는지, 저장 1건 이상
+      # 경로는 계속 억제하지 않는지 전량 시험과 별도로 좁게 확인합니다.
+      # SQLite 인메모리 DB 와 대역 Redis 만 쓰고 운영 DB·Redis·Docker·네트워크에
+      # 닿지 않습니다.
+      - name: Run copilot collect requeue loop tests
+        run: uv run pytest tests/test_copilot_collect_requeue_loop_20261203.py -q -p no:cacheprovider
+
       # r7 보류 재분류 규칙(R7-1~R7-3)이 r6 확정 판정을 바꾸지 않고 보류만
       # 확정하는지, R7-4 기준명 단독 양성 금지가 지켜지는지 좁게 확인합니다.
       - name: Run reclassification r7 judge tests

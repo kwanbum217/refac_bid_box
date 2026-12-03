@@ -14,8 +14,11 @@
 작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 24시간 안에
 시도한 기록이 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
 `mark_collect_failed` 가 남기는 실패 표시를 먼저 확인하므로 빠르게 실패하는
-공고를 카드 요청마다 다시 큐에 넣지 않습니다. Redis 를 쓸 수 없을 때는 큐에
-넣지 않고 `failed_recent` 로 넘겨 카드 응답 자체는 깨뜨리지 않습니다.
+공고를 카드 요청마다 다시 큐에 넣지 않습니다. 저장된 첨부가 0건인 채로 끝난
+작업도(첨부 링크가 없어 전부 `skipped` 인 경우 포함) 같은 표시를 남겨, 카드를
+열 때마다 수집 작업이 다시 등록되어 카드가 영원히 `collecting` 에 머무는 일을
+막습니다. Redis 를 쓸 수 없을 때는 큐에 넣지 않고 `failed_recent` 로 넘겨
+카드 응답 자체는 깨뜨리지 않습니다.
 """
 
 from __future__ import annotations
@@ -50,6 +53,23 @@ RESULT_IN_PROGRESS = "in_progress"
 RESULT_FAILED_RECENT = "failed_recent"
 
 _collect_conn = RedisConnection(label="copilot_collect_trigger")
+
+
+def should_suppress_retry(result: dict[str, Any]) -> bool:
+    """수집 작업 결과가 재시도 억제 대상인지 판단합니다.
+
+    저장된 첨부가 0건이면 실패·건너뜀 수와 무관하게 억제합니다. 첨부 링크가
+    없어 아무것도 저장하지 못한 공고도 카드 요청마다 다시 큐에 들어가 카드가
+    영원히 `collecting` 에 머무는 일을 막습니다. 저장이 1건이라도 있으면
+    억제하지 않습니다.
+    """
+    if result.get("status") != "success":
+        return True
+    try:
+        stored = int(result.get("stored") or 0)
+    except (TypeError, ValueError):
+        return True
+    return stored <= 0
 
 
 def get_collect_redis() -> RedisConnection:
