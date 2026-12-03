@@ -8,7 +8,7 @@
 | GET | `/api/v1/copilot/notices/{bid_ntce_no}/cards?ord=` | 01·02·03 카드 |
 | POST | `/api/v1/copilot/chips` | 목록 칩 일괄(최대 50건) |
 | POST | `/api/v1/copilot/events` | 화면 동작 이용 이벤트 기록(2단계, 설계서 6.1) |
-| GET | `/api/v1/copilot/admin/metrics?days=7` | 관리자 전용 요청 지표·판정 분포 조회(설계서 9.4) |
+| GET | `/api/v1/copilot/admin/metrics?days=7` | 관리자 전용 요청 지표·판정 분포·첨부 추출 손실 조회(설계서 9.4) |
 
 인증은 기존 v1 과 같습니다. 미인증 401, 공고 없음 404, 50건 초과 422 입니다.
 관리자 지표는 staff 또는 superuser 가 아니면 403 입니다. 코파일럿 v1 요청은
@@ -233,14 +233,20 @@ def record_usage_event_endpoint(
 @router.get("/admin/metrics")
 def copilot_admin_metrics_endpoint(
     days: int = Query(default=7, ge=1, le=copilot_metrics.MAX_DAYS),
+    db: Session = Depends(get_db),
     user: CustomUser = Depends(require_staff_user),
 ) -> dict[str, Any]:
     """관리자 전용 코파일럿 지표 조회(설계서 9.4).
 
     최근 days 일(오늘 포함)의 엔드포인트별 호출 수·오류율·지연 구간과
     일별 01 판정 분포를 돌려줍니다. Redis 를 쓸 수 없으면 available=false 와
-    빈 지표를 돌려주고 200 을 유지합니다.
+    빈 지표를 돌려주고 200 을 유지합니다. 같은 기간의 첨부 수집·추출 손실
+    지표는 Redis 상태와 무관하게 `attachments` 로 덧붙입니다.
     """
-    return copilot_metrics.read_metrics(
+    report = copilot_metrics.read_metrics(
         copilot_metrics.get_metrics_redis(), days=days, now=utcnow()
     )
+    from src.app.services.attachments import metrics as attachment_metrics
+
+    report["attachments"] = attachment_metrics.collect_attachment_loss(db, days=days, now=utcnow())
+    return report
