@@ -2,21 +2,25 @@
 
 사업자번호를 등록한 회원의 낙찰 실적을 `bid_results.raw_data` 의
 `bidwinnrBizno` 로 찾아 `account_win_records` 에 사용자·업무구분 단위로 다시
-쓴다. 조사 보고서 `.orca/reports/copilot_r2_sanction_bizno_20261201.md` 4절에
-따라 2024년 이전 `raw_data` 는 비어 있으므로 2025-01-01 이후 낙찰만 집계하고,
-2024년 이전분은 자기 신고(설계 6.3)를 유지한다. 화면·카드 연결은 D2b 범위다.
+쓴다. 집계 기간은 설계서 8.3 의 "최근 3년" 을 따르되, 조사 보고서
+`.orca/reports/copilot_r2_sanction_bizno_20261201.md` 4절에 따라 2024년 이전
+`raw_data` 가 비어 있으므로 2025-01-01 을 하한으로 둔다. 즉 시작은
+`max(2025-01-01, 기준일 3년 전 같은 날짜)` 이고 끝은 기준일 다음 날 0시
+미만이다. 2024년 이전분은 자기 신고(설계 6.3)를 유지한다. 화면·카드 연결은
+D2b 범위다.
 
 사용자 수와 무관하게 `bid_results` 를 id 순서로 한 번만 훑는다. `raw_data`
-JSON 전체를 파이썬으로 올리지 않고 방언별 JSON 함수로 `bidwinnrBizno` 키만
-꺼낸다. 외국법인 번호(`F` 로 시작)는 `normalize_bizno` 가 None 을 돌려주므로
-집계에서 빠진다.
+JSON 전체를 파이썬으로 올리지 않고 방언별 JSON 함수로 `bidwinnrBizno` 와
+`sucsfbidAmt` 키만 꺼낸다. 낙찰금액 컬럼 `sucsf_bid_amt` 가 NULL 이면 원문
+`sucsfbidAmt` 를 정수로 파싱해 대신 쓴다. 외국법인 번호(`F` 로 시작)는
+`normalize_bizno` 가 None 을 돌려주므로 집계에서 빠진다.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -27,11 +31,12 @@ from src.app.models.bids import BidResult
 from src.app.models.business import AccountBusinessIdentity, AccountWinRecord
 from src.app.services.business.bizno import normalize_bizno
 
-# 조사 결과 2024년 이전 raw_data 가 비어 있어 자동 산출 범위를 2025-01-01
-# 이후로 한정한다. 설계서 8.3 의 "최근 3년" 문구보다 이 값이 우선한다.
+# 조사 결과 2024년 이전 raw_data 가 비어 있어 자동 산출 하한을 2025-01-01 로
+# 둔다. 설계서 8.3 의 "최근 3년" 창과 이 하한 중 늦은 쪽이 실제 시작이 된다.
 WIN_RECORDS_PERIOD_START = datetime(2025, 1, 1)
 WIN_RECORDS_SCAN_CHUNK_SIZE = 20000
 _BIZNO_JSON_PATH = "$.bidwinnrBizno"
+_AMOUNT_JSON_PATH = "$.sucsfbidAmt"
 
 # 사업자번호 복호화 함수 계약. D1 이 만드는 identity 모듈의 get_user_bizno 와
 # 같은 서명이며, 시험에서는 가짜 함수를 넣는다.
@@ -70,6 +75,8 @@ def refresh_win_records(
 
     refreshed_at = (now or utcnow()).replace(microsecond=0)
     period_end = datetime(refreshed_at.year, refreshed_at.month, refreshed_at.day)
+    period_start = _win_records_period_start(period_end)
+    period_end_exclusive = period_end + timedelta(days=1)
 
     user_ids = list(
         session.execute(
@@ -90,6 +97,7 @@ def refresh_win_records(
     rows_scanned = 0
     last_id = 0
     bizno_expression = _bizno_json_expression(session)
+    amount_expression = _amount_json_expression(session)
     while True:
         rows = session.execute(
             select(
@@ -97,11 +105,13 @@ def refresh_win_records(
                 BidResult.category,
                 BidResult.sucsf_bid_amt,
                 bizno_expression.label("bidwinnr_bizno"),
+                amount_expression.label("raw_sucsf_amt"),
             )
             .where(
                 BidResult.id > last_id,
                 BidResult.rl_openg_dt.is_not(None),
-                BidResult.rl_openg_dt >= WIN_RECORDS_PERIOD_START,
+                BidResult.rl_openg_dt >= period_start,
+                BidResult.rl_openg_dt < period_end_exclusive,
             )
             .order_by(BidResult.id)
             .limit(chunk_size)
@@ -119,7 +129,12 @@ def refresh_win_records(
                 continue
             key = (matched_user_id, row.category)
             count, amount = aggregates.get(key, (0, 0))
-            aggregates[key] = (count + 1, amount + int(row.sucsf_bid_amt or 0))
+            win_amount = (
+                row.sucsf_bid_amt
+                if row.sucsf_bid_amt is not None
+                else _parse_amount(row.raw_sucsf_amt)
+            )
+            aggregates[key] = (count + 1, amount + int(win_amount))
 
         last_id = rows[-1].id
         if len(rows) < chunk_size:
@@ -131,16 +146,41 @@ def refresh_win_records(
         records_written=_write_records(
             session,
             aggregates=aggregates,
+            period_start=period_start,
             period_end=period_end,
             refreshed_at=refreshed_at,
         ),
     )
 
 
+def _win_records_period_start(period_end: datetime) -> datetime:
+    """3년 전 같은 날짜와 2025-01-01 하한 중 늦은 쪽을 돌려준다."""
+    try:
+        three_years_ago = period_end.replace(year=period_end.year - 3)
+    except ValueError:
+        # 윤년 2월 29일 기준일은 3년 전에 같은 날짜가 없으므로 2월 28일로 둔다.
+        three_years_ago = period_end.replace(year=period_end.year - 3, day=28)
+    return max(WIN_RECORDS_PERIOD_START, three_years_ago)
+
+
+def _parse_amount(raw: Any) -> int:
+    """원문 낙찰금액 문자열을 정수로 파싱한다. 빈 값·비숫자는 0."""
+    if raw is None:
+        return 0
+    text = str(raw).strip().replace(",", "")
+    if not text:
+        return 0
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+
+
 def _write_records(
     session: Session,
     *,
     aggregates: dict[tuple[int, str], tuple[int, int]],
+    period_start: datetime,
     period_end: datetime,
     refreshed_at: datetime,
 ) -> int:
@@ -148,9 +188,7 @@ def _write_records(
     existing: dict[tuple[int, str], AccountWinRecord] = {
         (row.user_id, row.category): row
         for row in session.execute(
-            select(AccountWinRecord).where(
-                AccountWinRecord.period_start == WIN_RECORDS_PERIOD_START
-            )
+            select(AccountWinRecord).where(AccountWinRecord.period_start == period_start)
         )
         .scalars()
         .all()
@@ -167,7 +205,7 @@ def _write_records(
             session.add(
                 AccountWinRecord(
                     user_id=user_id,
-                    period_start=WIN_RECORDS_PERIOD_START,
+                    period_start=period_start,
                     period_end=period_end,
                     category=category,
                     win_count=count,
@@ -190,6 +228,15 @@ def _bizno_json_expression(session: Session) -> Any:
     """`raw_data` 에서 `bidwinnrBizno` 값만 꺼내는 방언별 SQL 식."""
     dialect = session.get_bind().dialect.name
     extracted = func.json_extract(BidResult.raw_data, _BIZNO_JSON_PATH)
+    if dialect == "mysql":
+        return func.json_unquote(extracted)
+    return extracted
+
+
+def _amount_json_expression(session: Session) -> Any:
+    """`raw_data` 에서 `sucsfbidAmt` 원문만 꺼내는 방언별 SQL 식."""
+    dialect = session.get_bind().dialect.name
+    extracted = func.json_extract(BidResult.raw_data, _AMOUNT_JSON_PATH)
     if dialect == "mysql":
         return func.json_unquote(extracted)
     return extracted

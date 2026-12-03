@@ -414,6 +414,12 @@ jobs:
       - name: Run migration downgrade foreign key order gate
         run: uv run pytest tests/test_migration_downgrade_fk_order_20261203.py -q -p no:cacheprovider
 
+      # 낙찰 실적 자동 산출의 금액 원문 대체(NULL 컬럼)와 최근 3년 창 경계는
+      # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리와 MySQL 방언
+      # 컴파일만 쓰고 운영 DB·네트워크에는 닿지 않습니다.
+      - name: Run win records amount and window tests
+        run: uv run pytest tests/test_win_records_amount_window_20261204.py -q -p no:cacheprovider
+
       # 첨부 재분류 판정이 목록 필터·공고 상세·홈 집계·평가 API·색인 문서 다섯
       # 경로에서 같은 결론인지 전량 시험과 별도로 빠르게 확인합니다. 운영 DB·Redis·
       # Meilisearch 에 닿지 않고 SQLite 인메모리와 문서 생성 함수 출력만 씁니다.
