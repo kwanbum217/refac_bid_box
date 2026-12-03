@@ -502,6 +502,14 @@ jobs:
       - name: Run copilot collect transient retry tests
         run: uv run pytest tests/test_copilot_collect_transient_retry_20261204.py -q -p no:cacheprovider
 
+      # 02 카드 첨부 수집이 저장 0건으로 끝났을 때 첫 실패 사유별로 재시도 억제
+      # 기간을 나누는지(내려받기·추출 실패 1시간, 첨부 없음·전부 건너뜀 24시간),
+      # 저장 1건 이상은 억제하지 않는지 전량 시험과 별도로 좁게 확인합니다.
+      # SQLite 인메모리 DB 와 대역 Redis 만 쓰고 운영 DB·Redis·Docker·네트워크에
+      # 닿지 않습니다.
+      - name: Run copilot collect suppression ttl by reason tests
+        run: uv run pytest tests/test_copilot_collect_suppress_ttl_by_reason_20261204.py -q -p no:cacheprovider
+
       # 02 독소조항 카드가 24시간 재시도 억제 중인 공고와 Redis·큐 일시 장애를
       # 구분하는지 좁게 확인합니다. 억제 중이면 재시도 예정 시각(KST)과 첨부 부재
       # 가능성을 안내하고 retry_after 를 덧붙이며, 표시가 없거나 TTL 을 읽을 수
