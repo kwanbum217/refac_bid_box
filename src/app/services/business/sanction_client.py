@@ -21,6 +21,13 @@ from src.app.services.business.bizno import normalize_bizno
 logger = logging.getLogger(__name__)
 
 SANCTION_API_URL = "https://apis.data.go.kr/1230000/ao/UsrInfoService02/getUnptRsttCorpInfo02"
+# 조회구분(inqryDiv). 명세상 1 은 사업자등록번호 단건 조회이고, 2 는
+# 제재시작일자(rsttBgnDate) 기간 조회다. 실제 응답으로 확인했다: 2 로
+# 2026-11-20~21 창을 조회하면 rsttBgnDate 가 그 구간인 행이 오고,
+# 같은 창을 1·3 으로 조회하면 0건이다. 3 의 날짜 축은 명세에 없고
+# 제재 시작·통보·종료일 창 모두 0건이라 쓰지 않는다. 일일 수집은
+# 제재시작일 구간을 이어 붙이는 방식이므로 2 를 쓴다.
+SANCTION_INQUIRY_DIV_START_DATE = "2"
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGES = 1000
 MAX_RETRY_ATTEMPTS = 3
@@ -117,6 +124,9 @@ def _request_page(
         "numOfRows": page_size,
         "pageNo": page_no,
         "type": "json",
+        # inqryDiv 누락 시 게이트웨이가 resultCode=04(HTTP_ERROR) 오류 봉투를
+        # 200 으로 돌려주고, 예전 코드는 이를 "body 없음" 으로만 보고했다.
+        "inqryDiv": SANCTION_INQUIRY_DIV_START_DATE,
         "inqryBgnDt": f"{start_date:%Y%m%d}0000",
         "inqryEndDt": f"{end_date:%Y%m%d}2359",
     }

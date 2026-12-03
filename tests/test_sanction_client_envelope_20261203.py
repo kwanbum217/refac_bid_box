@@ -152,3 +152,91 @@ def test_missing_body_with_normal_header_returns_empty_list() -> None:
     payload = {"response": {"header": {"resultCode": "00", "resultMsg": "NORMAL SERVICE."}}}
 
     assert _fetch(payload) == []
+
+
+def test_request_sends_start_date_inquiry_division() -> None:
+    """inqryDiv 누락이 실제 장애 원인이었다.
+
+    실제 키로 확인한 사실: inqryDiv 없이 호출하면 HTTP 200 에
+    OpenAPI_ServiceResponse(cmmMsgHeader returnReasonCode=04, HTTP_ERROR)
+    오류 봉투가 오고, inqryDiv=2 로 호출하면 제재시작일 구간의 정상 응답이
+    온다. 1 은 사업자등록번호 단건 조회다.
+    """
+    calls: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(dict(request.url.params))
+        payload = {
+            "response": {
+                "header": {"resultCode": "00", "resultMsg": "정상"},
+                "body": {"numOfRows": 0, "pageNo": 1, "totalCount": 0},
+            }
+        }
+        return httpx.Response(200, json=payload, headers={"content-type": "application/json"})
+
+    with _client(handler) as client:
+        from src.app.services.business.sanction_client import fetch_sanctions
+
+        result = fetch_sanctions(
+            client=client,
+            service_key="unit-key",
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+        )
+
+    assert result == []
+    assert calls[0].get("inqryDiv") == "2"
+    assert calls[0].get("inqryBgnDt") == "202601010000"
+    assert calls[0].get("inqryEndDt") == "202601312359"
+
+
+def test_real_items_list_shape_is_parsed() -> None:
+    """실제 성공 응답은 body.items 가 목록이고 날짜가 YYYY-MM-DD 형식이다."""
+    payload = {
+        "response": {
+            "header": {"resultCode": "00", "resultMsg": "정상"},
+            "body": {
+                "numOfRows": 1,
+                "pageNo": 1,
+                "totalCount": 1,
+                "items": [
+                    {
+                        "bizno": FAKE_BIZNO,
+                        "corpNm": "가짜산업",
+                        "rsttBgnDate": "2026-11-20",
+                        "rsttEndDate": "2027-05-19",
+                        "unptRsttDocNm": "가짜-18149",
+                        "lawordNm": "국가계약법-부정당제재근거법령",
+                        "lawordArtclClause": "법27조제1항1호",
+                        "ntfcnDt": "2026-11-12 13:51",
+                    }
+                ],
+            },
+        }
+    }
+
+    result = _fetch(payload)
+
+    assert [item.bizno for item in result] == [FAKE_BIZNO]
+    assert result[0].start_date == date(2026, 11, 20)
+    assert result[0].end_date == date(2027, 5, 19)
+
+
+def test_http_200_error_envelope_reports_gateway_reason() -> None:
+    """inqryDiv 누락 시 게이트웨이는 200 으로 오류 봉투를 돌려준다."""
+    import pytest
+
+    from src.app.services.business.sanction_client import SanctionClientError
+
+    payload = {
+        "OpenAPI_ServiceResponse": {
+            "cmmMsgHeader": {"errMsg": "HTTP_ERROR", "returnReasonCode": "04"}
+        }
+    }
+
+    with pytest.raises(SanctionClientError) as exc_info:
+        _fetch(payload)
+
+    message = str(exc_info.value)
+    assert "returnReasonCode=04" in message
+    assert "errMsg=HTTP_ERROR" in message
