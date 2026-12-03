@@ -32,6 +32,7 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 _EXECUTABLE_MAGIC = (b"MZ", b"\x7fELF")
 _EXECUTABLE_EXTENSIONS = frozenset({"exe", "dll", "bat", "cmd", "sh", "js", "msi"})
 _CHUNK_BYTES = 64 * 1024
+_PERCENT_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
 
 
 class AttachmentError(Exception):
@@ -132,17 +133,27 @@ def _check_url(url: str) -> None:
         raise AttachmentHostError("허용되지 않은 첨부 URL 입니다.")
 
 
+def _decode_file_name(value: str) -> str:
+    """퍼센트 인코딩(%XX)이 있으면 UTF-8 로 풉니다. 실패하면 원래 값을 씁니다."""
+    if _PERCENT_ESCAPE_RE.search(value) is None:
+        return value
+    try:
+        return unquote(value, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return value
+
+
 def _file_name(response: httpx.Response, url: str) -> str:
     """Content-Disposition 우선, 없으면 URL 경로의 마지막 조각을 씁니다."""
     disposition = response.headers.get("content-disposition", "")
     name = ""
     extended = re.search(r"filename\*\s*=\s*(?:utf-8'')?\"?([^;\"]+)", disposition, re.IGNORECASE)
     if extended is not None:
-        name = unquote(extended.group(1).strip())
+        name = _decode_file_name(extended.group(1).strip())
     else:
         plain = re.search(r'filename\s*=\s*"?([^";]+)"?', disposition, re.IGNORECASE)
         if plain is not None:
-            name = plain.group(1).strip()
+            name = _decode_file_name(plain.group(1).strip())
     if not name:
         name = unquote(urlparse(url).path.rsplit("/", 1)[-1])
     name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
