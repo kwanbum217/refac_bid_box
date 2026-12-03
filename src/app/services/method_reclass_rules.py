@@ -46,10 +46,10 @@ from typing import Protocol
 # 버리던 회귀를 고칩니다. 줄 안에 낙찰 방식이 드러나는 결정 표현이 있으면
 # 머리글이 아니라 본문으로 판정합니다.
 #
-# r10 은 두 위음성을 고칩니다. P1_lock_decision_context 의 '부' 후방탐색이
+# r10 은 r9 의 위음성을 고칩니다. P1_lock_decision_context 의 '부' 후방탐색이
 # '부적격'뿐 아니라 '제2부' 같은 편·부 번호 뒤 적격심사까지 막던 문제를 숫자 뒤
-# '부'는 번호 표기로 보아 풀고, 업체·자·입찰자 조건문 안의 '비대상'은 같은
-# 문서에 결정 양성이 있을 때만 문서 수준 부정에서 제외합니다.
+# '부'는 번호 표기로 보아 풉니다. 조건문 비대상 예외는 근거 없이 공고 수준
+# 부정을 뒤집어 제거했습니다.
 RULE_VERSION = "r10-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
@@ -986,77 +986,6 @@ def _document_negation(compact: str, start: int, end: int) -> bool:
     return _DOCUMENT_NEGATION_CONTEXT.search(before) is not None or "실격" in after
 
 
-# r10: '비대상'이 업체·자·입찰자 주어의 조건문 안에 있으면 공고 전체가 아니라
-# 그 조건에 해당하는 대상만 제외하는 문장입니다. 같은 문서에 결정 양성이 있으면
-# 음성으로 확정하지 않습니다.
-_CONDITIONAL_SUBJECT = re.compile(
-    r"업체|입찰자|응모자|신청인|사업자|공급자|참가자|대상자|수급자|계약자"
-    r"|(?:인|한|하는|않은|받은)자(?:는|은|가|이)"
-)
-_CONDITIONAL_MARKER = re.compile(r"않은|않는|않을|하지않|경우|때")
-
-# r10c: 부정 어구에 가장 가까운 '은/는' 주어가 공고 자체를 가리키면, 연결어미가
-# 무엇이든 그 부정은 조건문 부정이 아닙니다. 되므로·하므로·한하여처럼 목록에 없는
-# 종결에서 앞선 업체 조건절이 공고 수준 비대상을 흡수하지 않게 합니다.
-_NOTICE_LEVEL_SUBJECT = re.compile(
-    r"(?:본|이번|금번|해당|당해|이|금)\s*(?:입찰|공고|용역|사업|계약|건)"
-)
-
-# r10b 는 조건절이 조건 마커 뒤 연결어미·쉼표에서 끝나는 경우를 보조로 가립니다.
-# 주어 뒤 쉼표('업체는,')는 조건 내부 표기이므로 경계로 보지 않습니다.
-_NOTICE_LEVEL_CLAUSE = r"(?:본|이번|금번|해당|당해)(?:입찰|공고|용역|사업|계약)(?:은|는)"
-_CONDITION_CLAUSE_BOUNDARY = re.compile(
-    r"(?<![는은가이]),"
-    r"|(?:하며|되며|이며|하고|되고|이고|않고|없고|있고|받고)"
-    r"|(?:며|고|나)(?=" + _NOTICE_LEVEL_CLAUSE + r"|적격심사)"
-)
-
-
-def _notice_level_subject_governs(compact: str, start: int) -> bool:
-    """부정 어구 앞 가장 가까운 '은/는' 주어가 공고 수준인지 판정합니다."""
-    sentence_start = max(0, start - 120)
-    for mark in _SENTENCE_MARKS:
-        position = compact.rfind(mark, sentence_start, start)
-        if position >= 0:
-            sentence_start = max(sentence_start, position + 1)
-    prefix = compact[sentence_start:start]
-    last_marker = None
-    for marker in re.finditer(r"[은는]", prefix):
-        last_marker = marker
-    if last_marker is None:
-        return False
-    tail = prefix[: last_marker.start()][-16:]
-    match = _NOTICE_LEVEL_SUBJECT.search(tail)
-    if match is None:
-        return False
-    return tail[match.end() :].strip() == ""
-
-
-def _conditional_subject_negation(compact: str, start: int, end: int) -> bool:
-    """업체·자·입찰자 조건문 안의 '비대상'인지 판정합니다.
-
-    r10c 는 부정 어구의 주어가 공고 수준이면 연결어미와 무관하게 조건문으로
-    보지 않습니다. 주어가 업체·자·입찰자일 때만 조건문 부정으로 봅니다.
-    """
-    phrase = compact[start:end]
-    if "비대상" not in phrase and "대상아님" not in phrase and "대상이아님" not in phrase:
-        return False
-    if _notice_level_subject_governs(compact, start):
-        return False
-    clause_start = max(0, start - 80)
-    for mark in _SENTENCE_MARKS:
-        position = compact.rfind(mark, clause_start, start)
-        if position >= 0:
-            clause_start = position + 1
-    clause = compact[clause_start:start]
-    markers = list(_CONDITIONAL_MARKER.finditer(clause))
-    if not markers:
-        return False
-    if _CONDITION_CLAUSE_BOUNDARY.search(clause[markers[-1].end() :]) is not None:
-        return False
-    return _CONDITIONAL_SUBJECT.search(clause) is not None
-
-
 def _declared_cost(compact: str) -> int | None:
     match = _DECLARED_COST.search(compact)
     if match is None:
@@ -1620,7 +1549,6 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     positives: list[_Evidence] = []
     negations: list[_Hit] = []
-    conditional_negations: list[_Hit] = []
     paragraph_negations: list[_Hit] = []
     boilerplate: list[_Hit] = []
     negotiation: list[_Hit] = []
@@ -1654,16 +1582,11 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                 if evidence.rule_id in _STRONG_DECISION_RULES
             )
             continue
-        negation_hits: list[tuple[PatternRule, int, int]] = []
-        for rule, start, end in _pattern_matches(text, frozenset({KIND_NEGATION})):
-            if _document_negation(text.compact, start, end):
-                continue
-            if _conditional_subject_negation(text.compact, start, end):
-                conditional_negations.append(
-                    _Hit(rule.kind, rule.reason, rule.rule_id, index, start, end)
-                )
-                continue
-            negation_hits.append((rule, start, end))
+        negation_hits = [
+            hit
+            for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
+            if not _document_negation(text.compact, hit[1], hit[2])
+        ]
         if negation_hits:
             rule, start, end = negation_hits[0]
             negations.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
@@ -1689,20 +1612,16 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
         if paragraph_match is not None and not _document_negation(
             text.compact, paragraph_match.start(), paragraph_match.end()
         ):
-            paragraph_hit = _Hit(
-                KIND_NEGATION,
-                REASON_NEGATION,
-                "N1_explicit_negation",
-                index,
-                paragraph_match.start(),
-                paragraph_match.end(),
+            paragraph_negations.append(
+                _Hit(
+                    KIND_NEGATION,
+                    REASON_NEGATION,
+                    "N1_explicit_negation",
+                    index,
+                    paragraph_match.start(),
+                    paragraph_match.end(),
+                )
             )
-            if _conditional_subject_negation(
-                text.compact, paragraph_match.start(), paragraph_match.end()
-            ):
-                conditional_negations.append(paragraph_hit)
-            else:
-                paragraph_negations.append(paragraph_hit)
         segment_positives = _positive_evidence(index, text, priority, segment.text)
         if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
             # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
@@ -1754,11 +1673,6 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             file_name=segment.file_name,
             location=segment.location,
         )
-
-    # 조건문 안 '비대상'은 같은 문서에 결정 양성이 있을 때만 문서 수준 부정에서
-    # 빼고, 그런 양성이 없으면 종전처럼 음성 근거로 남깁니다.
-    if not any(evidence.rule_id in _STRONG_DECISION_RULES for evidence in positives):
-        negations.extend(conditional_negations)
 
     if positives:
         best = max(
