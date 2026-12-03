@@ -39,15 +39,27 @@ JUDGEMENT_WARN = "warn"
 JUDGEMENT_OK = "ok"
 
 # g2b_sanctions 모델의 String 길이 상한. 실제 응답의 unptRsttDocNm 은 처분 문서명
-# 전체라 50자를 넘기므로, 제재 구분에는 대괄호 안 처분명(없으면 고정값)만 넣는다.
+# 전체라 50자를 넘으므로, 제재 구분에는 문서명에서 뽑은 짧은 처분 유형만 넣는다.
 SANCTION_TYPE_MAX_LENGTH = 50
 CORP_NAME_MAX_LENGTH = 200
 BIZNO_MAX_LENGTH = 20
 SOURCE_REF_MAX_LENGTH = 200
-DEFAULT_SANCTION_TYPE = "입찰참가자격 제한"
+# 처분 유형을 문서명에서 뽑지 못하고 응답의 진행 구분도 비었을 때 쓰는 값.
+DEFAULT_SANCTION_TYPE = "부정당제재"
 
 _DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%Y%m%d%H%M%S")
-_DOC_NAME_BRACKET = re.compile(r"\[([^\[\]]*)\]")
+_WHITESPACE = re.compile(r"\s+")
+# 실제 응답 문서명에 나타나는 처분 유형 표기. 왼쪽 규칙부터 먼저 맞춘다.
+# '입찰참가자격 제한'을 '입찰참가 제한'보다 먼저 두어 부분 일치로 새지 않게 한다.
+_SANCTION_TYPE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"입찰\s*참가\s*자격\s*제한"), "입찰참가자격 제한"),
+    (re.compile(r"입찰\s*참가\s*제한"), "입찰참가자격 제한"),
+    (re.compile(r"과징금"), "과징금"),
+    (re.compile(r"영업\s*정지"), "영업정지"),
+    (re.compile(r"등록\s*취소"), "등록취소"),
+    (re.compile(r"자격\s*정지"), "자격정지"),
+    (re.compile(r"부정당\s*업자\s*제재|부정당\s*제재"), "부정당제재"),
+)
 
 
 class SanctionClientError(RuntimeError):
@@ -77,17 +89,26 @@ def fetch_sanctions(
     start_date: date,
     end_date: date,
     page_size: int = DEFAULT_PAGE_SIZE,
+    request_interval_seconds: float = 0.0,
 ) -> list[Sanction]:
-    """제재 시작일 구간으로 조회해 페이지를 순회한다. 키가 비면 빈 목록이다."""
+    """제재 시작일 구간으로 조회해 페이지를 순회한다. 키가 비면 빈 목록이다.
+
+    `request_interval_seconds` 가 0보다 크면 다음 페이지를 요청하기 전에 그만큼
+    쉽니다. 대량 백필처럼 호출 간격을 지켜야 하는 경로가 쓴다.
+    """
     if start_date > end_date:
         raise ValueError("start_date 가 end_date 보다 늦습니다.")
     if page_size < 1:
         raise ValueError("page_size 는 1 이상이어야 합니다.")
+    if request_interval_seconds < 0:
+        raise ValueError("request_interval_seconds 는 0 이상이어야 합니다.")
     if not service_key.strip():
         return []
 
     sanctions: list[Sanction] = []
     for page_no in range(1, MAX_PAGES + 1):
+        if page_no > 1 and request_interval_seconds > 0:
+            _sleep(request_interval_seconds)
         payload = _request_page(
             client,
             service_key=service_key,
@@ -300,7 +321,10 @@ def _parse_items(items: list[dict[str, Any]]) -> list[Sanction]:
         raw_bizno = normalize_bizno(item.get("bizno")) or str(item.get("bizno") or "").strip()
         bizno = fit_column(raw_bizno, BIZNO_MAX_LENGTH)
         doc_name = str(item.get("unptRsttDocNm") or "").strip()
-        sanction_type = _sanction_type_from_doc(doc_name)
+        sanction_type = _sanction_type_from_doc(
+            doc_name,
+            progress_name=str(item.get("rsttProgrsNm") or ""),
+        )
         sanctions.append(
             Sanction(
                 bizno=bizno,
@@ -319,17 +343,22 @@ def _parse_items(items: list[dict[str, Any]]) -> list[Sanction]:
     return sanctions
 
 
-def _sanction_type_from_doc(doc_name: str) -> str:
+def _sanction_type_from_doc(doc_name: str, *, progress_name: str = "") -> str:
     """처분 문서명에서 짧은 제재 구분을 뽑는다.
 
-    실제 응답의 unptRsttDocNm 은 '기관-문서번호(날짜)[처분명]' 형태다. 대괄호
-    안 처분명을 쓰고, 없으면 문서명 자체(비어 있으면 고정값)를 쓴다. 어떤
-    경우든 컬럼 상한(50자)을 넘지 않게 자른다.
+    실제 응답의 unptRsttDocNm 은 '기관-문서번호(날짜)' 처럼 문서명만 오는 경우가
+    대부분이고, 일부만 '입찰참가자격 제한처분' 같은 처분 유형을 포함한다. 문서명
+    전체를 제재 구분으로 쓰면 값이 문서마다 달라져 통계에 쓸 수 없으므로, 알려진
+    처분 유형 표기를 먼저 찾는다. 못 찾으면 응답의 진행 구분(rstmtProgrsNm)을,
+    그것도 없으면 고정 기본값을 쓴다. 원문서명은 호출부가 reason 에 보존한다.
     """
-    matches = [match.strip() for match in _DOC_NAME_BRACKET.findall(doc_name)]
-    candidate = next((match for match in reversed(matches) if match), "")
-    if not candidate:
-        candidate = doc_name or DEFAULT_SANCTION_TYPE
+    normalized = _WHITESPACE.sub(" ", doc_name)
+    for pattern, label in _SANCTION_TYPE_RULES:
+        if pattern.search(normalized):
+            return fit_column(label, SANCTION_TYPE_MAX_LENGTH)
+
+    progress = _WHITESPACE.sub(" ", progress_name).strip()
+    candidate = progress or DEFAULT_SANCTION_TYPE
     return fit_column(candidate, SANCTION_TYPE_MAX_LENGTH)
 
 

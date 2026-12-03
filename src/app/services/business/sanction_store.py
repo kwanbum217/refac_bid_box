@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.app.core.cache import cache
 from src.app.core.timeutil import utcnow
 from src.app.models.business import G2BSanction
 from src.app.services.business.bizno import is_valid_bizno, normalize_bizno
@@ -43,6 +44,12 @@ JUDGEMENT_UNKNOWN = "unknown"
 # source_ref IN 조회를 한 번에 보내는 상한. MySQL max_allowed_packet 과
 # 플레이스홀더 한도를 넘지 않도록 1,000건 단위로 나눈다.
 SOURCE_REF_BATCH_SIZE = 1000
+
+# 수집 범위(가장 이른 수집 창 시작일)를 카드 판정에 쓰기 위한 캐시 키. 스키마를
+# 바꾸지 않고 기록·조회하려고 기존 CacheLayer(Redis, 미가용 시 프로세스 메모리)를
+# 쓴다. 값은 ISO 날짜 문자열 하나다.
+SANCTION_COVERAGE_CACHE_KEY = "sanction:coverage:start:v1"
+SANCTION_COVERAGE_TTL_SECONDS = 10 * 365 * 24 * 60 * 60
 
 _COMPARED_COLUMNS = (
     "bizno",
@@ -72,11 +79,13 @@ def ingest_sanctions(
     start_date: date,
     end_date: date,
     now: datetime | None = None,
+    request_interval_seconds: float = 0.0,
 ) -> IngestResult:
     """제재 기간 조회 결과를 `g2b_sanctions` 에 누적 저장한다.
 
     키가 비어 있으면 HTTP 를 호출하지 않고 `disabled` 를 돌려준다. 응답에서
-    사라진 기존 행은 삭제하지 않는다.
+    사라진 기존 행은 삭제하지 않는다. `request_interval_seconds` 는 대량
+    백필에서 페이지 요청 간격을 지키기 위해 클라이언트로 넘긴다.
     """
     if not service_key.strip():
         return IngestResult(fetched=0, inserted=0, updated=0, status=INGEST_STATUS_DISABLED)
@@ -88,6 +97,7 @@ def ingest_sanctions(
             service_key=service_key,
             start_date=start_date,
             end_date=end_date,
+            request_interval_seconds=request_interval_seconds,
         )
     ]
     fetched_at = now or utcnow()
@@ -147,6 +157,40 @@ def judge_bizno(
         sanctions_for_bizno(session, normalized),
         bid_close_date=bid_close_date,
     )
+
+
+def record_coverage_start(start_date: date) -> None:
+    """수집 범위의 가장 이른 시작일을 기록한다. 기존 값보다 이르면 갱신한다.
+
+    첫 수집(또는 백필)이 닿은 범위를 남겨, 카드가 그 이전에 시작한 제재를
+    '없음'으로 단정하지 않도록 안내 근거로 쓴다. 캐시를 쓸 수 없어도 호출자의
+    수집을 막지 않는다.
+    """
+    current = get_coverage_start()
+    if current is not None and current <= start_date:
+        return
+    try:
+        cache.set(
+            SANCTION_COVERAGE_CACHE_KEY,
+            start_date.isoformat(),
+            SANCTION_COVERAGE_TTL_SECONDS,
+        )
+    except Exception:
+        return
+
+
+def get_coverage_start() -> date | None:
+    """기록된 수집 범위 시작일. 없거나 형식이 깨졌으면 None 이다."""
+    try:
+        raw = cache.get(SANCTION_COVERAGE_CACHE_KEY)
+    except Exception:
+        return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 def _load_existing(
@@ -226,8 +270,11 @@ __all__ = [
     "JUDGEMENT_OK",
     "JUDGEMENT_UNKNOWN",
     "JUDGEMENT_WARN",
+    "SANCTION_COVERAGE_CACHE_KEY",
     "IngestResult",
+    "get_coverage_start",
     "ingest_sanctions",
     "judge_bizno",
+    "record_coverage_start",
     "sanctions_for_bizno",
 ]

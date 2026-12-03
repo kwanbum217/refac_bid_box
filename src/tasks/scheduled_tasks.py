@@ -3508,17 +3508,21 @@ SANCTION_SYNC_SCHEDULE_NAME = "sanction_sync"
 SANCTION_SYNC_HOUR = 5
 SANCTION_SYNC_MINUTE = 20
 SANCTION_SYNC_JOB_TIMEOUT_SECONDS = 3600
-# 첫 실행에는 직전 성공 기록이 없으므로 최근 30일을 훑습니다. API 가 조회
-# 시점에 유효한 제재만 돌려주므로 이후 회차는 하루치 증분이면 충분합니다.
-SANCTION_SYNC_INITIAL_LOOKBACK_DAYS = 30
+# 첫 실행에는 직전 성공 기록이 없으므로 최근 3년을 훑습니다. API 가 조회 시점에
+# 유효한 제재만 돌려주므로 이후 회차는 하루치 증분이면 충분하지만, 첫 회차가
+# 30일만 보면 그 전에 시작해 아직 유효한 제재가 영구 누락됩니다. 부정당업자
+# 입찰참가자격 제한의 법정 상한이 2년(국가계약법 시행령 제76조)이므로 공고
+# 마감 여유를 더해 3년(윤년 포함 1,096일)을 최소 범위로 둡니다.
+SANCTION_SYNC_INITIAL_LOOKBACK_DAYS = 365 * 3 + 1
 
 
-def _sanction_sync_start_date(session: Session, today: date) -> date:
-    """직전 성공 수집 다음 날을 돌려준다. 기록이 없으면 최근 30일 전이다.
+def _sanction_sync_start_date(session: Session, today: date) -> tuple[date, bool]:
+    """직전 성공 수집 다음 날과 첫 실행 여부를 돌려준다.
 
     우선순위는 영구 실행 이력(`schedule_run_log`)이고, 없으면
-    `g2b_sanctions` 의 마지막 수집 시각을 쓴다. 둘 다 없으면 첫 실행으로 본다.
-    오늘 성공 기록이 있어도 오늘을 다시 조회해 공백 없이 멱등하게 upsert 한다.
+    `g2b_sanctions` 의 마지막 수집 시각을 쓴다. 둘 다 없으면 첫 실행으로 보고
+    3년 전부터 훑는다. 오늘 성공 기록이 있어도 오늘을 다시 조회해 공백 없이
+    멱등하게 upsert 한다.
     """
     last_started_at = session.execute(
         select(ScheduleRunLog.started_at)
@@ -3530,13 +3534,13 @@ def _sanction_sync_start_date(session: Session, today: date) -> date:
         .limit(1)
     ).scalar_one_or_none()
     if last_started_at is not None:
-        return min(kst_now(last_started_at).date() + timedelta(days=1), today)
+        return min(kst_now(last_started_at).date() + timedelta(days=1), today), False
 
     last_fetched_at = session.execute(select(func.max(G2BSanction.fetched_at))).scalar_one_or_none()
     if last_fetched_at is not None:
-        return min(kst_now(last_fetched_at).date() + timedelta(days=1), today)
+        return min(kst_now(last_fetched_at).date() + timedelta(days=1), today), False
 
-    return today - timedelta(days=SANCTION_SYNC_INITIAL_LOOKBACK_DAYS)
+    return today - timedelta(days=SANCTION_SYNC_INITIAL_LOOKBACK_DAYS), True
 
 
 @traced_worker_task
@@ -3555,14 +3559,17 @@ async def sanction_sync_task(ctx: dict[str, Any]) -> dict[str, Any]:
         # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
         import httpx
 
-        from src.app.services.business.sanction_store import ingest_sanctions
+        from src.app.services.business.sanction_store import (
+            ingest_sanctions,
+            record_coverage_start,
+        )
 
         session = SessionLocal()
         try:
             end_date = kst_today()
-            start_date = _sanction_sync_start_date(session, end_date)
+            start_date, is_initial = _sanction_sync_start_date(session, end_date)
             with httpx.Client() as client:
-                return ingest_sanctions(
+                result = ingest_sanctions(
                     session,
                     client=client,
                     service_key=settings.G2B_USRINFO_SERVICE_KEY,
@@ -3570,6 +3577,11 @@ async def sanction_sync_task(ctx: dict[str, Any]) -> dict[str, Any]:
                     end_date=end_date,
                     now=utcnow(),
                 )
+            # 첫 수집만 전체 범위를 대표한다. 증분 회차의 시작일로 범위를 덮으면
+            # 아직 백필하지 않은 과거를 수집한 것처럼 보이게 된다.
+            if is_initial and result.status == "success":
+                record_coverage_start(start_date)
+            return result
         except Exception:
             session.rollback()
             raise
