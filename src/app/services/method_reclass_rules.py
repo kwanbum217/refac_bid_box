@@ -995,9 +995,24 @@ _CONDITIONAL_SUBJECT = re.compile(
 )
 _CONDITIONAL_MARKER = re.compile(r"않은|않는|않을|하지않|경우|때")
 
+# r10b: 조건절은 조건 마커 뒤에서 그 조건의 서술어가 끝나는 연결어미(며·고·나)나
+# 쉼표 앞까지만입니다. 뒤에 이어지는 '본 입찰은 적격심사 비대상' 같은 공고 수준
+# 주어 절은 조건문으로 흡수하지 않습니다. 주어 바로 뒤 쉼표('업체는,')는 조건
+# 내부 표기이므로 경계로 보지 않습니다.
+_NOTICE_LEVEL_CLAUSE = r"(?:본|이번|금번|해당|당해)(?:입찰|공고|용역|사업|계약)(?:은|는)"
+_CONDITION_CLAUSE_BOUNDARY = re.compile(
+    r"(?<![는은가이]),"
+    r"|(?:하며|되며|이며|하고|되고|이고|않고|없고|있고|받고)"
+    r"|(?:며|고|나)(?=" + _NOTICE_LEVEL_CLAUSE + r"|적격심사)"
+)
+
 
 def _conditional_subject_negation(compact: str, start: int, end: int) -> bool:
-    """업체·자·입찰자 조건문 안의 '비대상'인지 판정합니다."""
+    """업체·자·입찰자 조건문 안의 '비대상'인지 판정합니다.
+
+    r10b 는 조건 마커 뒤 연결어미·쉼표로 조건절이 끝나면, 그 뒤에 오는 공고
+    수준 '비대상'을 조건문으로 보지 않습니다.
+    """
     phrase = compact[start:end]
     if "비대상" not in phrase and "대상아님" not in phrase and "대상이아님" not in phrase:
         return False
@@ -1007,10 +1022,12 @@ def _conditional_subject_negation(compact: str, start: int, end: int) -> bool:
         if position >= 0:
             clause_start = position + 1
     clause = compact[clause_start:start]
-    return (
-        _CONDITIONAL_SUBJECT.search(clause) is not None
-        and _CONDITIONAL_MARKER.search(clause) is not None
-    )
+    markers = list(_CONDITIONAL_MARKER.finditer(clause))
+    if not markers:
+        return False
+    if _CONDITION_CLAUSE_BOUNDARY.search(clause[markers[-1].end() :]) is not None:
+        return False
+    return _CONDITIONAL_SUBJECT.search(clause) is not None
 
 
 def _declared_cost(compact: str) -> int | None:

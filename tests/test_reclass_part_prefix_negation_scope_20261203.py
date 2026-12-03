@@ -134,3 +134,45 @@ def test_price_only_decision_does_not_revive_conditional_package() -> None:
     )
 
     assert verdict.verdict == "not_qualification"
+
+
+# r10b: 조건절은 조건 마커 뒤 연결어미·쉼표 앞까지만 봅니다. 같은 문장 앞쪽의
+# 무관한 '않은 업체' 조건이 뒤의 공고 수준 비대상 선언을 흡수하면 안 됩니다.
+NOTICE_LEVEL_AFTER_CONDITION = (
+    "사전등록을 하지 않은 업체는 참가가 제한되며 본 입찰은 적격심사 비대상입니다."
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        NOTICE_LEVEL_AFTER_CONDITION,
+        "사전등록을 하지 않은 업체는 참가가 제한되고 본 공고는 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한되며, 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한되고, 적격심사 비대상입니다.",
+    ],
+)
+def test_conditional_clause_does_not_absorb_notice_level_negation(line: str) -> None:
+    """조건절 뒤 공고 수준 비대상은 결정 양성이 있어도 음성을 유지합니다."""
+    verdict = _judge(
+        ("입찰공고문.pdf", "문단 1", line),
+        ("입찰공고문.pdf", "문단 2", DECISION_SENTENCE),
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert verdict.rule_id == "N1_explicit_negation"
+
+
+def test_notice_level_negation_after_non_marker_condition_stays_negative() -> None:
+    """'아닌 업체' 조건 뒤 공고 수준 비대상도 결정 양성을 이기지 못합니다."""
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "문단 1",
+            "중소기업이 아닌 업체는 참가할 수 없으며 본 공고는 적격심사 비대상입니다.",
+        ),
+        ("입찰공고문.pdf", "문단 2", DECISION_SENTENCE),
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert verdict.rule_id == "N1_explicit_negation"
