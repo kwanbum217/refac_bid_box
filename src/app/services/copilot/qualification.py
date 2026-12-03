@@ -214,7 +214,7 @@ def load_notice_facts_bulk(
     `notices` 는 `(bid_ntce_no, bid_ntce_ord)` 순서쌍이며 최대 50건입니다.
     요청한 모든 키를 결과에 넣고, 행이 없는 공고는 빈 목록을 돌려줍니다.
     """
-    keys = _normalize_notice_keys(notices)
+    keys = normalize_notice_keys(notices)
     if len(keys) > MAX_BULK_NOTICES:
         raise ValueError(f"공고는 한 번에 {MAX_BULK_NOTICES}건까지 조회합니다")
     result: dict[NoticeKey, tuple[list[LicenseRow], list[RegionRow]]] = {
@@ -274,9 +274,9 @@ def load_notice_facts_bulk(
     for key, (licenses, regions) in result.items():
         result[key] = (
             sorted(
-                licenses, key=lambda row: (_numeric_key(row.lmt_grp_no), _numeric_key(row.lmt_sno))
+                licenses, key=lambda row: (numeric_key(row.lmt_grp_no), numeric_key(row.lmt_sno))
             ),
-            sorted(regions, key=lambda row: _numeric_key(row.lmt_sno)),
+            sorted(regions, key=lambda row: numeric_key(row.lmt_sno)),
         )
     return result
 
@@ -284,7 +284,7 @@ def load_notice_facts_bulk(
 def _judge_license(rows: Sequence[LicenseRow], user_codes: set[str]) -> dict[str, Any]:
     normalized = sorted(
         rows,
-        key=lambda row: (_numeric_key(row.lmt_grp_no), _numeric_key(row.lmt_sno)),
+        key=lambda row: (numeric_key(row.lmt_grp_no), numeric_key(row.lmt_sno)),
     )
     if not normalized:
         return _item("license", STATUS_OK, "면허 제한 없음", [])
@@ -303,7 +303,7 @@ def _judge_license(rows: Sequence[LicenseRow], user_codes: set[str]) -> dict[str
         grouped.setdefault(row.lmt_grp_no or "1", []).append(row)
 
     statuses: list[tuple[str, str, list[LicenseRow]]] = []
-    for group_no in sorted(grouped, key=_numeric_key):
+    for group_no in sorted(grouped, key=numeric_key):
         group_rows = grouped[group_no]
         row_statuses = [_license_row_status(row, user_codes) for row in group_rows]
         statuses.append((group_no, _group_status(row_statuses), group_rows))
@@ -335,7 +335,7 @@ def _judge_license(rows: Sequence[LicenseRow], user_codes: set[str]) -> dict[str
 
 def _judge_region(rows: Sequence[RegionRow], user_region_code: str) -> dict[str, Any]:
     named: list[tuple[RegionRow, str]] = []
-    for row in sorted(rows, key=lambda entry: _numeric_key(entry.lmt_sno)):
+    for row in sorted(rows, key=lambda entry: numeric_key(entry.lmt_sno)):
         name = normalize_region_name(row.prtcpt_psbl_rgn_nm)
         if name:
             named.append((row, name))
@@ -464,7 +464,7 @@ def _unique_names(values: Iterable[str]) -> list[str]:
     return names
 
 
-def _normalize_notice_keys(notices: Iterable[NoticeKey]) -> list[NoticeKey]:
+def normalize_notice_keys(notices: Iterable[NoticeKey]) -> list[NoticeKey]:
     keys: list[NoticeKey] = []
     for notice in notices:
         number, order = notice
@@ -477,7 +477,8 @@ def _normalize_notice_keys(notices: Iterable[NoticeKey]) -> list[NoticeKey]:
     return keys
 
 
-def _numeric_key(value: str | None) -> tuple[int, str]:
+def numeric_key(value: str | None) -> tuple[int, str]:
+    """문자열 번호를 숫자 우선으로 정렬하는 키로 바꿉니다. 숫자가 아니면 뒤로 보냅니다."""
     text = (value or "").strip()
     try:
         return (int(text), text)

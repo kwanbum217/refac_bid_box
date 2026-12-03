@@ -176,7 +176,13 @@ def notice_chips_endpoint(
     user: CustomUser = Depends(require_current_user),
 ) -> dict[str, Any]:
     requested = normalize_notice_keys([(item.no, item.ord) for item in payload.notices])
-    facts_map = load_notice_facts(db, requested, user_id=user.id, now=datetime.now(SEOUL_TZ))
+    facts_map = load_notice_facts(
+        db,
+        requested,
+        user_id=user.id,
+        now=datetime.now(SEOUL_TZ),
+        include_risk_details=False,
+    )
     entries: list[dict[str, Any]] = []
     for key in requested:
         facts = facts_map.get(key)

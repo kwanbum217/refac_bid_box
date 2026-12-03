@@ -5,12 +5,14 @@
 판정은 `qualification.judge_qualification`, 시장 한 줄은 `market_headlines_bulk`
 결과를 그대로 씁니다.
 
-목록 칩은 공고 수와 무관하게 질의 9회 이하로 계산합니다.
+목록 칩은 공고 수와 무관하게 질의 3회로 계산합니다(설계 5.5).
   - 공고 행 IN 1회
-  - `load_notice_facts_bulk` 2회(면허 제한·참가 지역)
-  - `market_headlines_bulk` 4회 이하
-  - 사용자 관심 조건 1회
-  - 3단계 독소조항 결과 IN 1회(`load_findings`)
+  - 면허 제한·참가 지역·관심 조건·보유 면허·독소조항 높음 건수 UNION ALL 1회
+    (`bulk_facts.load_notice_scope_bulk`)
+  - `market_headline_bulk` 1회(대표값만)
+
+공고 상세·카드처럼 독소조항 원문 행이 필요한 경로는 `load_findings` 를 한 번 더
+읽어 질의 4회가 됩니다.
 """
 
 from __future__ import annotations
@@ -28,7 +30,8 @@ from sqlalchemy.orm import Session
 from src.app.models.attachments import BidRiskFinding
 from src.app.models.bids import BidAnnouncement
 from src.app.services.announcement_attachments import describe_announcement_links
-from src.app.services.copilot.market import HEADLINE_LABEL, market_headlines_bulk
+from src.app.services.copilot.bulk_facts import load_notice_scope_bulk
+from src.app.services.copilot.market import HEADLINE_LABEL, market_headline_bulk
 from src.app.services.copilot.qualification import (
     INTEREST_NOTICE,
     SEOUL_TZ,
@@ -39,7 +42,6 @@ from src.app.services.copilot.qualification import (
     QualificationJudgment,
     RegionRow,
     judge_qualification,
-    load_notice_facts_bulk,
     normalize_region_name,
 )
 from src.app.services.copilot.risk_findings import (
@@ -50,7 +52,6 @@ from src.app.services.copilot.risk_findings import (
 from src.app.services.copilot.self_report import (
     HELD_LICENSE_BASIS,
     HELD_LICENSE_NOTICE,
-    load_user_license_basis,
 )
 from src.app.services.win_interval_stats import CATEGORY
 from src.app.services.win_interval_stats import DEFAULT_WINDOW_DAYS as WIN_INTERVAL_WINDOW_DAYS
@@ -131,6 +132,7 @@ class NoticeFacts:
     region_rows: tuple[RegionRow, ...]
     market: MarketHeadline | None
     risk_findings: tuple[BidRiskFinding, ...] = ()
+    risk_high_count: int | None = None
     user_id: int = 0
     bid_clse_dt: datetime | None = None
 
@@ -238,14 +240,18 @@ def build_chips(
     *,
     market: MarketHeadline | None = None,
     risk_findings: Sequence[BidRiskFinding] = (),
+    risk_high_count: int | None = None,
 ) -> list[dict[str, str]]:
-    """목록 칩을 판정 결과로 고릅니다. 'AI 요약'은 항상 붙습니다."""
+    """목록 칩을 판정 결과로 고릅니다. 'AI 요약'은 항상 붙습니다.
+
+    일괄 경로는 원문 행 대신 미리 센 높음 건수(`risk_high_count`)를 넘깁니다.
+    """
     chips: list[dict[str, str]] = [dict(CHIP_AI_SUMMARY)]
     hints: list[str] = []
     hint = market.hint if market is not None else None
     if hint is not None:
         hints.append(hint)
-    high_count = count_high(risk_findings)
+    high_count = risk_high_count if risk_high_count is not None else count_high(risk_findings)
     if high_count:
         hints.append(RISK_CHIP_HINT_TEMPLATE.format(count=high_count))
     if hints:
@@ -290,7 +296,10 @@ def notice_chip_entry(facts: NoticeFacts) -> dict[str, Any]:
         **facts.notice,
         "found": True,
         "chips": build_chips(
-            facts.judgment, market=facts.market, risk_findings=facts.risk_findings
+            facts.judgment,
+            market=facts.market,
+            risk_findings=facts.risk_findings,
+            risk_high_count=facts.risk_high_count,
         ),
     }
 
@@ -315,9 +324,12 @@ def load_notice_facts(
     *,
     user_id: int,
     now: datetime | None = None,
+    include_risk_details: bool = True,
 ) -> dict[NoticeKey, NoticeFacts | None]:
-    """공고 여러 건의 1단계 사실을 질의 8회 이하로 읽습니다.
+    """공고 여러 건의 1단계 사실을 읽습니다.
 
+    목록 칩 경로는 `include_risk_details=False` 로 독소조항 원문 조회를 건너뛰고
+    미리 센 높음 건수만 씁니다(질의 3회). 상세·카드 경로는 원문 행까지 읽습니다.
     같은 공고번호·차수가 업종별로 여러 행이면 id 가 가장 작은 행을 씁니다.
     이 선택은 공고 상세의 행 선택과 무관한 코파일럿 전용 규칙입니다.
     """
@@ -339,11 +351,12 @@ def load_notice_facts(
         if key in result and key not in announcements:
             announcements[key] = row
 
-    basis = load_user_license_basis(session, user_id)
+    scope = load_notice_scope_bulk(session, announcements, user_id=user_id)
+    basis = scope.user_basis
     license_codes = basis.judgment_codes or None
     region_code = basis.region_code
 
-    restrictions = load_notice_facts_bulk(session, announcements)
+    restrictions = scope.restrictions
 
     market_queries: list[tuple[str, str | None, str, Decimal]] = []
     rates: dict[NoticeKey, Decimal | None] = {}
@@ -356,11 +369,11 @@ def load_notice_facts(
             (_market_key(key), row.dminstt_nm, str(row.category or CATEGORY), rate)
         )
     market_rows = (
-        market_headlines_bulk(session, market_queries, now=now or datetime.now(SEOUL_TZ))
+        market_headline_bulk(session, market_queries, now=now or datetime.now(SEOUL_TZ))
         if market_queries
         else {}
     )
-    findings = load_findings(session, keys)
+    findings = load_findings(session, keys) if include_risk_details else {}
 
     for key, row in announcements.items():
         license_rows, region_rows = restrictions.get(key, ([], []))
@@ -384,6 +397,7 @@ def load_notice_facts(
             region_rows=tuple(region_rows),
             market=to_market_headline(market_rows.get(_market_key(key))),
             risk_findings=findings.get(key, ()),
+            risk_high_count=None if include_risk_details else scope.high_risk_counts.get(key, 0),
             user_id=user_id,
             bid_clse_dt=row.bid_clse_dt,
         )

@@ -116,3 +116,10 @@
   border-color: var(--color-slate-700);
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
 }
+
+/* 탭 선택 표시. aria-selected 유틸리티는 속성 선택자가 클래스 뒤에 붙어
+   빌드 CSS 검사기의 접미사 판정을 통과하지 못하므로 규칙으로 직접 지정한다. */
+[data-copilot-tabs] [role='tab'][aria-selected='true'] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}

@@ -47,7 +47,7 @@ QUANTILE_COLUMNS = tuple(f"p{percentile:02d}" for percentile in range(5, 100, 5)
 DISCLOSURE_PHRASE = (
     "이 추천가는 과거 낙찰 실적으로 측정한 낙찰 가능 구간 안에서 고른 지점입니다. "
     "같은 공고라도 사용자마다 다른 지점이 제시되며, 구간 안 지점들의 과거 낙찰 "
-    "확률에는 유의한 차이가 없습니다."
+    "실적 분포에는 유의한 차이가 없습니다."
 )
 AI_COMMON_PHRASE = "모든 사용자에게 같은 공통 예측값"
 
