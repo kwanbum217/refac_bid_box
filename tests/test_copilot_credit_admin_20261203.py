@@ -294,3 +294,9 @@ def test_grant_script_execute(
     assert module.main(args) == 0
     isolated_db.expire_all()
     assert _ledger_rows(isolated_db) == 1
+
+
+def test_admin_history_default_limit_matches_design() -> None:
+    from src.app.api.v1 import copilot as copilot_api
+
+    assert copilot_api.ADMIN_CREDIT_HISTORY_DEFAULT_LIMIT == 20

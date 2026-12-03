@@ -205,11 +205,15 @@ def _existing_credit_entry(
     return existing
 
 
+# 설계서 3.8: 관리자 조회 기본 20건. 마이페이지 최근 내역(10건)과 따로 둔다.
+ADMIN_CREDIT_HISTORY_DEFAULT_LIMIT = 20
+
+
 @router.get("/admin/credits")
 def copilot_admin_credits_endpoint(
     user_id: int = Query(ge=1),
     limit: int = Query(
-        default=credit_ledger.DEFAULT_HISTORY_LIMIT, ge=1, le=credit_ledger.MAX_HISTORY_LIMIT
+        default=ADMIN_CREDIT_HISTORY_DEFAULT_LIMIT, ge=1, le=credit_ledger.MAX_HISTORY_LIMIT
     ),
     db: Session = Depends(get_db),
     user: CustomUser = Depends(require_staff_user),
