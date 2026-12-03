@@ -110,6 +110,7 @@ class BatchStats:
     positive: int = 0
     failed: int = 0
     skipped: int = 0
+    skipped_uncached: int = 0
     attachments_used: int = 0
 
     def as_dict(self) -> dict[str, int]:
@@ -118,6 +119,7 @@ class BatchStats:
             "positive": self.positive,
             "failed": self.failed,
             "skipped": self.skipped,
+            "skipped_uncached": self.skipped_uncached,
             "attachments_used": self.attachments_used,
         }
 
@@ -505,8 +507,12 @@ def process_notice(
     text_cache: TextCache,
     work_dir: Path,
     rejudge: bool = False,
-) -> dict[str, Any]:
-    """공고 한 건을 내려받기·추출·판정해 JSONL 레코드로 만듭니다."""
+) -> dict[str, Any] | None:
+    """공고 한 건을 내려받기·추출·판정해 JSONL 레코드로 만듭니다.
+
+    재판정에서 텍스트 캐시가 없으면 판정할 수 없으므로 레코드를 만들지 않고
+    None 을 돌려줍니다. 호출부가 건너뜀으로 집계합니다.
+    """
     raw = target.raw_data
     all_attachments = notice_attachments(raw)
     chosen = select_attachments(raw, max_files)
@@ -516,8 +522,7 @@ def process_notice(
     if rejudge:
         pairs = text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
         if pairs is None:
-            pairs = []
-            errors.append("text_cache_missing")
+            return None
     else:
         pairs = text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
         if pairs is None:
@@ -679,6 +684,15 @@ def run_batch(
                 work_dir=work_dir,
                 rejudge=rejudge,
             )
+            if record is None:
+                stats.skipped_uncached += 1
+                if progress_every > 0 and stats.skipped_uncached % progress_every == 0:
+                    progress_log(
+                        f"진행 {stats.processed}건 양성 {stats.positive} "
+                        f"실패 {stats.failed} "
+                        f"skipped_uncached={stats.skipped_uncached}"
+                    )
+                continue
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
             done.add(key)
@@ -695,7 +709,9 @@ def run_batch(
                 eta = f"{remaining / rate:.0f}s" if remaining is not None else "?"
                 progress_log(
                     f"진행 {stats.processed}건 양성 {stats.positive} "
-                    f"실패 {stats.failed} 속도 {rate:.2f}건/s 남은 {eta}"
+                    f"실패 {stats.failed} "
+                    f"skipped_uncached={stats.skipped_uncached} "
+                    f"속도 {rate:.2f}건/s 남은 {eta}"
                 )
     return stats
 
@@ -924,12 +940,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             log(
                 f"{code}: 완료 처리 {stats.processed}건 양성 {stats.positive} "
-                f"실패 {stats.failed} 건너뜀 {stats.skipped}"
+                f"실패 {stats.failed} 건너뜀 {stats.skipped} "
+                f"skipped_uncached={stats.skipped_uncached}"
             )
             grand.processed += stats.processed
             grand.positive += stats.positive
             grand.failed += stats.failed
             grand.skipped += stats.skipped
+            grand.skipped_uncached += stats.skipped_uncached
             grand.attachments_used += stats.attachments_used
             if stop.is_set():
                 break
