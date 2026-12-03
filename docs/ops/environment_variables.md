@@ -29,6 +29,7 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `COPILOT_CREDITS_ENABLED` | 아니오 | `false` | 코파일럿 크레딧 차감 활성화 여부. 원장 배포 뒤 스모크 시험을 거쳐 켭니다. `false` 이면 차감 연결이 크레딧을 쓰지 않습니다 |
 | `COPILOT_CREDIT_GRANT_MAX` | 아니오 | `1000` | 관리자 1회 크레딧 지급 상한(개). 1회 1~이 값이며 지급 사유가 필수입니다 |
 | `COPILOT_CREDIT_DEEP_REPORT_UNITS` | 아니오 | `1` | 기능별 크레딧 차감 단가. `deep_report` 만 이 값이고 나머지 기능은 0(무료)입니다 |
+| `COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED` | 아니오 | `false` | 서비스 4개 업종(파견·경비·위생관리·유료직업소개) 과업지시서의 불리한 조항 5개(인력 교체, 일방 해지, 대가 삭감, 책임 전가, 추가 변상)를 독소조항 스캐너 결과와 02 카드에 노출할지 여부. 정답 세트 채점 전까지 기본값은 `false` 이며, 꺼져 있으면 기존 5개 조항 결과만 나옵니다 |
 | `CORS_ALLOWED_ORIGINS` | 운영·스테이징은 **예** | - | 자격증명 요청을 허용할 오리진 목록. 콤마 구분, 스킴 포함 |
 | `CORS_DEV_ALLOW_ALL` | 아니오 | `false` | `development` 에서만 임의 오리진 허용 여부. `staging`·`production` 에서는 효력이 없고 `CORS_ALLOWED_ORIGINS` 명시가 필수입니다 |
 | `TRUSTED_PROXY_IPS` | 운영 **예** | - | `X-Forwarded-For` 를 신뢰할 리버스 프록시 IP 또는 CIDR 목록 (콤마 구분). 비면 TCP 피어 주소를 클라이언트 IP 로 씁니다. 운영 compose 는 필수로 요구하며 `egress` 고정 서브넷 `172.30.0.0/24` 를 넣습니다 |

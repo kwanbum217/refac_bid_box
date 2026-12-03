@@ -60,6 +60,10 @@ from src.app.services.copilot.risk_findings import (
     has_stored_attachments,
     highest_by_clause,
 )
+from src.app.services.copilot.risk_scan import (
+    INDUSTRY_CLAUSES,
+    industry_clauses_enabled,
+)
 from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
 from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
 
@@ -584,8 +588,9 @@ def _risk_card(
     stored_attachment: bool = False,
     collect_status: str | None = None,
 ) -> dict[str, Any]:
-    if findings:
-        return _risk_card_with_findings(notice, attachment_count, computed_at, findings)
+    visible = _visible_findings(findings)
+    if visible:
+        return _risk_card_with_findings(notice, attachment_count, computed_at, visible)
     if collect_status in {RISK_CARD_COLLECTING, RISK_CARD_UNAVAILABLE}:
         return _risk_card_with_collect_status(notice, attachment_count, computed_at, collect_status)
     if stored_attachment:
@@ -631,6 +636,19 @@ def _risk_card(
         "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
         "tier": TIER_FREE,
     }
+
+
+def _visible_findings(
+    findings: Sequence[BidRiskFinding],
+) -> list[BidRiskFinding]:
+    """플래그가 꺼져 있으면 저장된 업종 조항을 카드에서 숨깁니다.
+
+    플래그를 켜 두었다가 끈 뒤에도 이전 스캔 결과가 DB 에 남을 수 있으므로,
+    화면 경로에서 한 번 더 걸러 정답 세트 채점 전 노출을 막습니다.
+    """
+    if industry_clauses_enabled():
+        return list(findings)
+    return [finding for finding in findings if finding.clause not in INDUSTRY_CLAUSES]
 
 
 def _risk_card_with_collect_status(
