@@ -61,9 +61,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     if "schedule_run_log" in _existing_tables():
-        op.drop_index(
-            "ix_schedule_run_log_name_started",
-            table_name="schedule_run_log",
-        )
         op.drop_table("schedule_run_log")

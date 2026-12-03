@@ -93,9 +93,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     if "bid_openg_results" in _existing_tables():
-        op.drop_index("ix_openg_notice", table_name="bid_openg_results")
-        op.drop_index("ix_openg_inst_cat_dt", table_name="bid_openg_results")
-        op.drop_index("ix_openg_status_dt", table_name="bid_openg_results")
-        op.drop_index("ix_openg_cat_dt", table_name="bid_openg_results")
         op.drop_table("bid_openg_results")

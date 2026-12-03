@@ -28,7 +28,6 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 TABLE_NAME = "win_interval_stats"
-INDEX_NAME = "ix_win_interval_lookup"
 UNIQUE_NAME = "uq_win_interval_stats"
 
 PK = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
@@ -36,10 +35,6 @@ PK = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
 def _existing_tables() -> set[str]:
     return set(sa.inspect(op.get_bind()).get_table_names())
-
-
-def _existing_indexes() -> set[str]:
-    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(TABLE_NAME)}
 
 
 def upgrade() -> None:
@@ -96,6 +91,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     if TABLE_NAME not in _existing_tables():
         return
-    if INDEX_NAME in _existing_indexes():
-        op.drop_index(INDEX_NAME, table_name=TABLE_NAME)
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     op.drop_table(TABLE_NAME)

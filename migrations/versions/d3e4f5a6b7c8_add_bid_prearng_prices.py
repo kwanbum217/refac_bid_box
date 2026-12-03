@@ -124,11 +124,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     existing = _existing_tables()
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     if "institution_sajeong_rate_stats" in existing:
-        op.drop_index("ix_inst_sajeong_lookup", table_name="institution_sajeong_rate_stats")
         op.drop_table("institution_sajeong_rate_stats")
     if "bid_prearng_prices" in existing:
-        op.drop_index("ix_prearng_collected", table_name="bid_prearng_prices")
-        op.drop_index("ix_prearng_dt_cat", table_name="bid_prearng_prices")
-        op.drop_index("ix_prearng_inst_dt", table_name="bid_prearng_prices")
         op.drop_table("bid_prearng_prices")

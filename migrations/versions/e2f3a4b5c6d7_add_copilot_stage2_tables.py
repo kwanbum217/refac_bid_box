@@ -36,12 +36,6 @@ depends_on: str | Sequence[str] | None = None
 
 PK = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
-TABLE_INDEXES = {
-    "copilot_usage_events": (
-        "ix_copilot_usage_events_user_created",
-        "ix_copilot_usage_events_notice",
-    ),
-}
 TABLES = (
     "copilot_usage_events",
     "copilot_plans",
@@ -54,10 +48,6 @@ TABLES = (
 
 def _existing_tables() -> set[str]:
     return set(sa.inspect(op.get_bind()).get_table_names())
-
-
-def _existing_indexes(table: str) -> set[str]:
-    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(table)}
 
 
 def _create_copilot_usage_events() -> None:
@@ -225,7 +215,7 @@ def downgrade() -> None:
     for table in reversed(TABLES):
         if table not in existing:
             continue
-        for index_name in TABLE_INDEXES.get(table, ()):
-            if index_name in _existing_indexes(table):
-                op.drop_index(index_name, table_name=table)
+        # 인덱스를 먼저 지우지 않습니다. MySQL 은 외래 키가 쓰는 인덱스를
+        # drop_index 로 지우면 1553 으로 거부하며, drop_table 은 자기
+        # 인덱스를 함께 지웁니다.
         op.drop_table(table)
