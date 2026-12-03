@@ -140,7 +140,8 @@ def _lock_user(session: Session, user_id: int) -> None:
         raise ValueError(f"사용자를 찾을 수 없습니다: {user_id}")
 
 
-def _entry_by_key(session: Session, idempotency_key: str) -> BillingCreditLedger | None:
+def entry_by_key(session: Session, idempotency_key: str) -> BillingCreditLedger | None:
+    """멱등 키로 기존 원장 행을 찾습니다. 없으면 None 입니다."""
     stmt = (
         select(BillingCreditLedger)
         .where(BillingCreditLedger.idempotency_key == idempotency_key)
@@ -149,17 +150,23 @@ def _entry_by_key(session: Session, idempotency_key: str) -> BillingCreditLedger
     return session.scalars(stmt).first()
 
 
+def _entry_by_key(session: Session, idempotency_key: str) -> BillingCreditLedger | None:
+    return entry_by_key(session, idempotency_key)
+
+
 def _duplicated(
     session: Session,
     *,
     user_id: int,
     reason: str = REASON_DUPLICATED,
+    entry: BillingCreditLedger | None = None,
 ) -> CreditResult:
+    """중복 요청 결과입니다. `entry` 는 기존 행이며, 있으면 그대로 돌려줍니다."""
     return CreditResult(
         ok=True,
         duplicated=True,
         balance=balance(session, user_id),
-        entry=None,
+        entry=entry,
         reason=reason,
     )
 
@@ -172,12 +179,17 @@ def _commit(
     reason: str,
 ) -> CreditResult:
     """행을 커밋하고 결과를 돌려줍니다. 유일 제약 충돌은 중복으로 봅니다."""
+    key = row.idempotency_key
     session.add(row)
     try:
         session.commit()
     except IntegrityError:
         session.rollback()
-        return _duplicated(session, user_id=user_id)
+        return _duplicated(
+            session,
+            user_id=user_id,
+            entry=entry_by_key(session, key),
+        )
     return CreditResult(
         ok=True,
         duplicated=False,
@@ -226,7 +238,7 @@ def grant(
     _lock_user(session, user_id)
     existing = _entry_by_key(session, idempotency_key)
     if existing is not None:
-        return _duplicated(session, user_id=user_id)
+        return _duplicated(session, user_id=user_id, entry=existing)
 
     row = BillingCreditLedger(
         user_id=user_id,
@@ -479,7 +491,7 @@ def adjust(
     _lock_user(session, user_id)
     existing = _entry_by_key(session, idempotency_key)
     if existing is not None:
-        return _duplicated(session, user_id=user_id)
+        return _duplicated(session, user_id=user_id, entry=existing)
 
     current = balance(session, user_id)
     if current + delta < 0:

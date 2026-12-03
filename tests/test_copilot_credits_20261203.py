@@ -494,3 +494,63 @@ def test_history_returns_recent_rows(db: Any) -> None:
     assert rows[0].delta == 3
     with pytest.raises(ValueError):
         credits.history(db.session, db.user_id, limit=0)
+
+
+def test_duplicate_grant_returns_existing_entry(db: Any) -> None:
+    """같은 키 중복 지급은 새 행 없이 기존 행을 돌려준다(관리자 응답 계약)."""
+    credits = _credits()
+    first = credits.grant(
+        db.session,
+        user_id=db.user_id,
+        amount=2,
+        idempotency_key="dup-grant",
+        memo="시험 지급",
+        now=NOW,
+    )
+    second = credits.grant(
+        db.session,
+        user_id=db.user_id,
+        amount=2,
+        idempotency_key="dup-grant",
+        memo="시험 지급",
+        now=NOW,
+    )
+    assert first.entry is not None
+    assert second.duplicated is True
+    assert second.entry is not None
+    assert second.entry.id == first.entry.id
+    assert db.count() == 1
+
+
+def test_duplicate_adjust_returns_existing_entry(db: Any) -> None:
+    """같은 키 중복 조정은 새 행 없이 기존 행을 돌려준다(관리자 응답 계약)."""
+    credits = _credits()
+    credits.grant(
+        db.session,
+        user_id=db.user_id,
+        amount=3,
+        idempotency_key="grant-for-adjust",
+        memo="시험 지급",
+        now=NOW,
+    )
+    first = credits.adjust(
+        db.session,
+        user_id=db.user_id,
+        delta=-1,
+        idempotency_key="dup-adjust",
+        memo="시험 조정",
+        now=NOW,
+    )
+    second = credits.adjust(
+        db.session,
+        user_id=db.user_id,
+        delta=-1,
+        idempotency_key="dup-adjust",
+        memo="시험 조정",
+        now=NOW,
+    )
+    assert first.entry is not None
+    assert second.duplicated is True
+    assert second.entry is not None
+    assert second.entry.id == first.entry.id
+    assert db.count("adjust") == 1

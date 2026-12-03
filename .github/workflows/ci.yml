@@ -433,6 +433,13 @@ jobs:
       - name: Run copilot risk industry clause tests
         run: uv run pytest tests/test_risk_scan_industry_clauses_20261203.py -q -p no:cacheprovider
 
+      # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
+      # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
+      # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·
+      # 네트워크에 닿지 않습니다.
+      - name: Run copilot credit admin tests
+        run: uv run pytest tests/test_copilot_credit_admin_20261203.py -q -p no:cacheprovider
+
       # r7 보류 재분류 규칙(R7-1~R7-3)이 r6 확정 판정을 바꾸지 않고 보류만
       # 확정하는지, R7-4 기준명 단독 양성 금지가 지켜지는지 좁게 확인합니다.
       - name: Run reclassification r7 judge tests
