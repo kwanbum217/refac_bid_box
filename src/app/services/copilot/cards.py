@@ -44,6 +44,7 @@ from src.app.services.copilot.collect_trigger import (
     RESULT_IN_PROGRESS,
     RESULT_QUEUED,
     request_collection,
+    suppression_retry_after,
 )
 from src.app.services.copilot.market import (
     SCOPE_LABELS,
@@ -88,6 +89,12 @@ RISK_CARD_UNAVAILABLE = "unavailable"
 RISK_ITEM_TEXT = PENDING_TEXT
 RISK_COLLECTING_TEXT = "원문을 가져오는 중입니다. 잠시 뒤 다시 확인합니다."
 RISK_UNAVAILABLE_TEXT = "원문을 가져오지 못했습니다."
+RISK_UNAVAILABLE_NOTICE = "최근 수집 시도가 실패했습니다. 잠시 뒤 다시 확인해 주세요."
+RISK_SUPPRESSED_NOTICE_TEMPLATE = (
+    "첨부 원문을 가져오지 못해 분석하지 못했습니다. {retry} 이후 다시 시도합니다. "
+    "공고에 첨부가 없으면 분석할 원문이 없습니다."
+)
+KST_LABEL = "KST"
 RISK_NO_FINDINGS_TEXT = "주요 조항에서 통상 기준을 벗어난 값을 찾지 못했습니다"
 RISK_BASIS_PENDING = "attachment_pending"
 RISK_BASIS_ATTACHMENT = "attachment"
@@ -164,6 +171,7 @@ def assemble_cards(
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
     collect_status: str | None = None,
+    collect_retry_after: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
@@ -175,6 +183,7 @@ def assemble_cards(
             findings=risk_findings,
             stored_attachment=stored_attachment,
             collect_status=collect_status,
+            collect_retry_after=collect_retry_after,
         ),
         _market_card(notice, market, computed_at),
     ]
@@ -191,6 +200,7 @@ def build_cards_response(
     risk_findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
     collect_status: str | None = None,
+    collect_retry_after: datetime | None = None,
 ) -> dict[str, Any]:
     """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
     cards = assemble_cards(
@@ -202,6 +212,7 @@ def build_cards_response(
         risk_findings=risk_findings,
         stored_attachment=stored_attachment,
         collect_status=collect_status,
+        collect_retry_after=collect_retry_after,
     )
     return {
         "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
@@ -251,6 +262,7 @@ def load_cards(
     )
     stored_attachment = has_stored_attachments(session, facts.key[0], facts.key[1])
     collect_status: str | None = None
+    collect_retry_after: datetime | None = None
     if not facts.risk_findings and not stored_attachment:
         try:
             result = request_collection(
@@ -264,6 +276,15 @@ def load_cards(
             logger.warning("코파일럿 첨부 수집 요청 실패 (무시됨)", exc_info=True)
             result = RESULT_FAILED_RECENT
         collect_status = _collect_card_status(result)
+        if result == RESULT_FAILED_RECENT and redis is not None:
+            # 억제 표시가 있을 때만 재시도 예정 시각을 읽습니다. 카드 1회에
+            # TTL 조회 1회만 더하며, Redis 오류는 fail-open 으로 None 입니다.
+            collect_retry_after = suppression_retry_after(
+                facts.key[0],
+                facts.key[1],
+                now=now,
+                redis=redis,
+            )
     return cards_for_facts(
         session,
         facts,
@@ -271,6 +292,7 @@ def load_cards(
         performance_count=performance_count,
         stored_attachment=stored_attachment,
         collect_status=collect_status,
+        collect_retry_after=collect_retry_after,
         bizno_lookup=bizno_lookup,
     )
 
@@ -292,6 +314,7 @@ def cards_for_facts(
     performance_count: int | None = None,
     stored_attachment: bool | None = None,
     collect_status: str | None = None,
+    collect_retry_after: datetime | None = None,
     bizno_lookup: Callable[[Session, int], str | None] | None = None,
 ) -> dict[str, Any]:
     """이미 읽은 공고 사실로 카드 응답을 만듭니다. 시장 카드만 추가 조회합니다.
@@ -333,6 +356,7 @@ def cards_for_facts(
         risk_findings=facts.risk_findings,
         stored_attachment=stored,
         collect_status=collect_status,
+        collect_retry_after=collect_retry_after,
     )
 
 
@@ -593,12 +617,19 @@ def _risk_card(
     findings: Sequence[BidRiskFinding] = (),
     stored_attachment: bool = False,
     collect_status: str | None = None,
+    collect_retry_after: datetime | None = None,
 ) -> dict[str, Any]:
     visible = _visible_findings(findings)
     if visible:
         return _risk_card_with_findings(notice, attachment_count, computed_at, visible)
     if collect_status in {RISK_CARD_COLLECTING, RISK_CARD_UNAVAILABLE}:
-        return _risk_card_with_collect_status(notice, attachment_count, computed_at, collect_status)
+        return _risk_card_with_collect_status(
+            notice,
+            attachment_count,
+            computed_at,
+            collect_status,
+            retry_after=collect_retry_after,
+        )
     if stored_attachment:
         return {
             "card": CARD_RISK,
@@ -662,16 +693,31 @@ def _risk_card_with_collect_status(
     attachment_count: int,
     computed_at: str,
     collect_status: str,
+    *,
+    retry_after: datetime | None = None,
 ) -> dict[str, Any]:
-    """첨부 수집이 진행 중이거나 최근 실패한 02 카드를 만듭니다."""
+    """첨부 수집이 진행 중이거나 최근 실패한 02 카드를 만듭니다.
+
+    재시도 억제 중이면 언제 다시 시도하는지(KST)와 첨부 부재 가능성을 안내하고
+    `retry_after`(ISO 8601, KST)를 덧붙입니다. 억제 표시가 없거나 TTL 을 읽을 수
+    없는 Redis·큐 장애는 기존 문구를 그대로 두어 두 원인을 구분합니다.
+    """
     collecting = collect_status == RISK_CARD_COLLECTING
+    retry_after_iso: str | None = None
     if collecting:
         item_text = RISK_COLLECTING_TEXT
         notices = [f"첨부 {attachment_count}건 원문을 가져오면 자동으로 분석합니다."]
     else:
         item_text = RISK_UNAVAILABLE_TEXT
-        notices = ["최근 수집 시도가 실패했습니다. 잠시 뒤 다시 확인해 주세요."]
-    return {
+        notices = [RISK_UNAVAILABLE_NOTICE]
+        if retry_after is not None:
+            retry_after_iso = retry_after.isoformat(timespec="seconds")
+            notices = [
+                RISK_SUPPRESSED_NOTICE_TEMPLATE.format(
+                    retry=f"{retry_after:%Y-%m-%d %H:%M}({KST_LABEL})"
+                )
+            ]
+    card: dict[str, Any] = {
         "card": CARD_RISK,
         "version": CARD_VERSION,
         "status": collect_status,
@@ -689,6 +735,9 @@ def _risk_card_with_collect_status(
         "notices": notices,
         "tier": TIER_FREE,
     }
+    if retry_after_iso is not None:
+        card["retry_after"] = retry_after_iso
+    return card
 
 
 def _risk_card_with_findings(
