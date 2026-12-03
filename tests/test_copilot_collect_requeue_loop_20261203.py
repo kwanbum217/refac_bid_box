@@ -168,6 +168,8 @@ def _run_task(monkeypatch: Any, db: Any, collected: Any, redis: _AsyncRedis) -> 
     monkeypatch.setattr(store_module, "collect_notice", lambda session, **kwargs: collected)
     monkeypatch.setattr(findings_module, "analyze_notice", lambda session, **kwargs: [])
     monkeypatch.setattr(tasks, "SessionLocal", lambda: db)
+    # 일시 DB 오류 재시도 대기가 시험 시간을 끌지 않게 0 으로 만듭니다.
+    monkeypatch.setattr(tasks, "_wait_before_collect_retry", lambda seconds: None, raising=False)
     return asyncio.run(task({"redis": redis}, NOTICE_NO, NOTICE_ORD))
 
 
@@ -208,6 +210,7 @@ def test_task_suppresses_retry_when_items_are_only_skipped(isolated_db, monkeypa
     assert outcome["failed"] == 0
     assert redis.values.get(failed, (None, None))[0] == "1"
     assert redis.values[failed][1] == trigger.COLLECT_FAILED_TTL_SECONDS
+    assert redis.values[failed][1] == 24 * 60 * 60
     assert lock not in redis.values
     _assert_not_requeued(isolated_db, monkeypatch, redis)
 
