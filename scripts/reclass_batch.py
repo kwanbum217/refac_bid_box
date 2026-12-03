@@ -713,6 +713,8 @@ def build_record(
         "pass_score": (float(verdict.pass_score) if verdict.pass_score is not None else None),
         "location": verdict.location,
         "quote": verdict.quote,
+        "quote_basis": verdict.quote_basis,
+        "rule_id": verdict.rule_id,
         "rule_version": verdict.rule_version,
         "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "files_total": files_total,

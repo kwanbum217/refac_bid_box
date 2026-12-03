@@ -55,7 +55,11 @@ from typing import Protocol
 # 적격심사 계열 어구가 전혀 없고 조사에서 반례 0건으로 확인한 좁은 어형 다섯 개가
 # 있으면 아님(not_qualification)으로 회복합니다. 확정된 적격 문서는 건드리지
 # 않습니다.
-RULE_VERSION = "r11-20261204"
+# r12 는 r9 감사(docs/analysis/reclass_negative_quote_audit_r9_20261203.md 6장)의
+# 인용 선택 교정을 적용합니다. 판정(verdict)은 F1 의 정당한 회복 말고는 바꾸지
+# 않고, 부적격 판정의 인용만 근거 등급(A~E)으로 다시 고릅니다. 보일러플레이트만
+# 걸린 공고는 인용을 비우고 quote_basis 로 사유를 남깁니다.
+RULE_VERSION = "r12-20261204"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -95,6 +99,14 @@ REASON_CONFLICT = "conflict"
 REASON_VAGUE = "vague_mention"
 REASON_NO_SIGNAL = "no_signal"
 
+# 인용 근거 등급. 낮을수록 사용자에게 보여 줄 근거로 낫습니다.
+QUOTE_BASIS_EXPLICIT_NEGATION = "explicit_negation"
+QUOTE_BASIS_CONTRACT_METHOD = "contract_method"
+QUOTE_BASIS_METHOD_MENTION = "method_mention"
+QUOTE_BASIS_HEADING_ONLY = "heading_only"
+QUOTE_BASIS_BOILERPLATE_ONLY = "boilerplate_only"
+QUOTE_BASIS_NO_EVIDENCE = "no_evidence"
+
 
 @dataclass(frozen=True)
 class TextSegment:
@@ -120,6 +132,7 @@ class ReclassVerdict:
     quote: str | None = None
     file_name: str | None = None
     location: str | None = None
+    quote_basis: str | None = None
     rule_version: str = RULE_VERSION
 
 
@@ -387,8 +400,9 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         kind=KIND_NEGATION,
         pattern=(
             r"적격심사(?:는|를|가|대상|대상은|대상이)?"
-            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제|없이)"
-            r"|적격심사(?:는|를|가)?(?:하지않|하지아니|실시하지않)"
+            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제|없이"
+            r"|없는|없음|미실시|적용되지않|대상이아닌)"
+            r"|적격심사(?:는|를|가)?(?:하지않|하지아니|실시하지않|시행하지않)"
         ),
         reason=REASON_NEGATION,
         weight=90,
@@ -511,7 +525,8 @@ _PARAGRAPH_NEGATION = re.compile(
     r"(?:공고|입찰|용역|사업|건|계약)?"
     r"(?:에서는|에서|에는|에|은|는|이|가)?"
     r"(?:비대상|미적용|생략|제외대상|제외|대상아님|대상이아님"
-    r"|적용하지않|적용하지아니|실시하지않|없이)"
+    r"|적용하지않|적용하지아니|실시하지않|시행하지않|없이|없는|없음|미실시|적용되지않|대상이아닌"
+    r")"
 )
 
 # R7 규칙 표(보고서 표 8 rev.2). r6 보류 문서에만 적용하며, 같은 문단에 적격심사
@@ -1470,6 +1485,187 @@ class _Hit:
     end: int
 
 
+# 인용 등급표(감사 6.3). A=직접 부정, B=방식 문장+결정 동사, C=본문 방식 어구,
+# D=제목·머리글, E=보일러플레이트. 점수가 낮을수록 좋은 인용입니다.
+_GRADE_A = 0
+_GRADE_B = 1
+_GRADE_C = 2
+_GRADE_D = 3
+_GRADE_E = 4
+
+# 계약 방식이 드러나는 어구입니다. 제목에만 있는 약한 어구(시장조사·지정공고·
+# 취소공고·등록명부·재공고)는 강한 어구로 세지 않습니다.
+_QUOTE_STRONG_METHOD = re.compile(
+    r"수의계약|수의견적|소액수의|협상에의한|협상적격자|우선협상|최저가|추첨"
+    r"|입찰취소|취소합니다|설계공모|제안공모|가격평가100|가격순위|지명경쟁"
+    r"|견적제출|견적공고|전자견적|소액견적"
+)
+_QUOTE_WEAK_METHOD = re.compile(
+    r"시장조사|수행기관|지정공고|취소공고|등록명부|모집공고|재공고|공모"
+)
+# 기존 인용이 이미 3.1 분류의 방식 어구를 담고 있으면 그대로 둡니다. 인용 교정은
+# 근거가 전혀 없는 2.5% 만 건드립니다.
+_QUOTE_ACCEPTED_METHOD = re.compile(
+    r"수의계약|수의견적|소액수의|협상에의한|협상적격자|우선협상|최저가|추첨"
+    r"|입찰취소|취소합니다|취소공고|재공고|설계공모|제안공모|가격평가100"
+    r"|가격순위|지명경쟁|견적제출|견적공고|전자견적|소액견적|공모|지정공고"
+    r"|모집공고"
+)
+_QUOTE_TITLE_ENDINGS = ("공고", "공지", "안내", "알림", "모집", "통보")
+
+
+def _quote_title_like(quote: str) -> bool:
+    """짧고 명사형 공고 제목 꼴이면 제목으로 봅니다."""
+    compact = re.sub(r"\s+", "", quote).rstrip(".,:;·…\"')]}>")
+    if len(compact) > 60:
+        return False
+    return compact.endswith(_QUOTE_TITLE_ENDINGS)
+
+
+_QUOTE_DECISION_VERB = re.compile(
+    r"낙찰자(?:로|를|가)?(?:결정|선정)"
+    r"|낙찰(?:업체|자)(?:로|를)?(?:결정|선정)"
+    r"|계약(?:상대자|대상자)(?:로|를)?(?:결정|선정)"
+    r"|(?:결정|선정|지정)(?:합니다|한다|하였|됨|됩니다|되며)"
+    r"|입찰(?:을)?취소(?:합니다|한다|하였|됨|공고)"
+    r"|협상에의한[^.]{0,20}?체결"
+    r"|지정(?:하고자|하며)"
+)
+# 자격·서류·안내 문장은 방식 어구가 섞여 있어도 인용으로 쓰지 않습니다.
+_QUOTE_NOISE = re.compile(
+    r"본점|소재지|콜센터|금품|향응|이해충돌|입찰참가자격|숙지|이의신청"
+    r"|제출서류|제출기한|확인서|계약체결에필요한서류|부패|뇌물|청렴"
+    r"|사업자등록증|위임장|제출부탁|제출하여야|참가자격|제출일시"
+)
+
+
+@dataclass(frozen=True)
+class _QuoteCandidate:
+    grade: int
+    basis: str
+    index: int
+    order: int
+    quote: str
+
+
+_QUOTE_PARENTHESIZED = re.compile(r"\([^()]*\)")
+
+
+def _strip_parentheses(compact: str) -> str:
+    """괄호 안 내용을 지운 문자열을 돌려줍니다. 괄호는 겹칠 수 있습니다."""
+    while True:
+        stripped = _QUOTE_PARENTHESIZED.sub("", compact)
+        if stripped == compact:
+            return compact
+        compact = stripped
+
+
+def _grade_quote(quote: str | None, kind: str, heading: bool) -> tuple[int, str]:
+    """인용 문자열의 근거 등급과 사유 코드를 돌려줍니다."""
+    compact = re.sub(r"\s+", "", quote or "")
+    if kind == KIND_BOILERPLATE:
+        return _GRADE_E, QUOTE_BASIS_BOILERPLATE_ONLY
+    if kind == KIND_NEGATION and compact:
+        # 제목·머리글에 있어도 "적격심사 비대상" 같은 직접 부정은 A 등급입니다.
+        return _GRADE_A, QUOTE_BASIS_EXPLICIT_NEGATION
+    # 청렴서약문의 "입찰(수의계약 포함)"처럼 괄호 안에만 방식 어구가 있으면
+    # 부적격 근거가 아니므로 방식 어구로 세지 않습니다.
+    evidence = _strip_parentheses(compact)
+    strong = _QUOTE_STRONG_METHOD.search(evidence) is not None
+    weak = _QUOTE_WEAK_METHOD.search(evidence) is not None
+    decision = _QUOTE_DECISION_VERB.search(compact) is not None
+    noise = _QUOTE_NOISE.search(compact) is not None
+    if noise:
+        return _GRADE_E, QUOTE_BASIS_NO_EVIDENCE
+    if (
+        "추첨" in compact
+        and re.search(r"예비가격|기초금액", compact) is not None
+        and re.search(r"낙찰자|계약상대자|우선협상", compact) is None
+    ):
+        # 예비가격 추첨은 낙찰자 선정 방식이 아니라 가격 산정 절차입니다.
+        return _GRADE_E, QUOTE_BASIS_NO_EVIDENCE
+    if strong:
+        grade = _GRADE_B if decision else _GRADE_C
+    elif weak and decision and len(compact) <= 140:
+        grade = _GRADE_B
+    else:
+        return _GRADE_E, QUOTE_BASIS_NO_EVIDENCE
+    if heading or _quote_title_like(quote or ""):
+        return _GRADE_D, QUOTE_BASIS_HEADING_ONLY
+    if grade == _GRADE_B:
+        return grade, QUOTE_BASIS_CONTRACT_METHOD
+    return grade, QUOTE_BASIS_METHOD_MENTION
+
+
+def _scan_method_quote(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> _QuoteCandidate | None:
+    """문서 전체에서 등급이 가장 좋은 방식 문장을 찾습니다."""
+    best: _QuoteCandidate | None = None
+    for index, (segment, text) in enumerate(prepared):
+        priority = _file_priority(segment.file_name)
+        for order, sentence in enumerate(_SENTENCE_SPLIT.split(text.display)):
+            quote = sentence.strip()
+            if not quote:
+                continue
+            grade, basis = _grade_quote(quote, KIND_NEGOTIATION, _is_heading_line(quote))
+            if grade > _GRADE_C:
+                continue
+            candidate = _QuoteCandidate(grade, basis, index, order, quote)
+            if best is None or (
+                candidate.grade,
+                -priority,
+                candidate.index,
+                candidate.order,
+            ) < (
+                best.grade,
+                -_file_priority(prepared[best.index][0].file_name),
+                best.index,
+                best.order,
+            ):
+                best = candidate
+    return best
+
+
+def _negative_quote(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    index: int,
+    start: int,
+    end: int,
+    *,
+    kind: str,
+) -> tuple[str | None, str]:
+    """부적격 판정의 인용을 등급표에 따라 다시 고릅니다(감사 6.3~6.5)."""
+    segment, text = prepared[index]
+    quote = _quote(text, start, end)
+    heading = _heading_only(segment.text, start, end)
+    title_like = _quote_title_like(quote or "")
+    grade, basis = _grade_quote(quote, kind, heading)
+    if grade <= _GRADE_C:
+        return quote, basis
+    # 이미 3.1 방식·부정 어구를 담은 인용은 교정 대상이 아닙니다. 다만 제목·머리글,
+    # 보일러플레이트성 문장은 다시 고릅니다.
+    compact = re.sub(r"\s+", "", quote or "")
+    evidence = _strip_parentheses(compact)
+    if (
+        kind != KIND_NEGATION
+        and quote
+        and not heading
+        and not title_like
+        and _QUOTE_NOISE.search(compact) is None
+        and _QUOTE_ACCEPTED_METHOD.search(evidence)
+    ):
+        return quote, QUOTE_BASIS_METHOD_MENTION
+    best = _scan_method_quote(prepared)
+    if best is not None:
+        return best.quote, best.basis
+    if kind == KIND_BOILERPLATE:
+        return None, QUOTE_BASIS_BOILERPLATE_ONLY
+    if heading:
+        return None, QUOTE_BASIS_HEADING_ONLY
+    return None, QUOTE_BASIS_NO_EVIDENCE
+
+
 def _construction_standard_rule() -> StandardRule:
     return next(
         rule for rule in STANDARD_RULES if rule.key == "construction_engineering_qualification"
@@ -1531,12 +1727,14 @@ def _r7_fallback(
     def _negative_verdict(
         index: int, start: int, end: int, rule_id: str, reason: str
     ) -> ReclassVerdict:
-        segment, text = prepared[index]
+        segment = prepared[index][0]
+        quote, quote_basis = _negative_quote(prepared, index, start, end, kind=KIND_NEGOTIATION)
         return ReclassVerdict(
             verdict=VERDICT_NOT_QUALIFICATION,
             reason=reason,
             rule_id=rule_id,
-            quote=_quote(text, start, end),
+            quote=quote,
+            quote_basis=quote_basis,
             file_name=segment.file_name,
             location=segment.location,
         )
@@ -1722,10 +1920,15 @@ def _judge_document(
         *,
         evidence: _Evidence | None = None,
         rule_id: str | None = None,
+        kind: str = KIND_NEGOTIATION,
     ) -> ReclassVerdict:
         segment = prepared[index][0]
         text = texts[index]
         standard = evidence.standard if evidence is not None else None
+        quote: str | None = _quote(text, start, end)
+        quote_basis: str | None = None
+        if verdict == VERDICT_NOT_QUALIFICATION:
+            quote, quote_basis = _negative_quote(prepared, index, start, end, kind=kind)
         return ReclassVerdict(
             verdict=verdict,
             reason=reason,
@@ -1735,7 +1938,8 @@ def _judge_document(
             rule_key=(_document_rule_key(prepared) if verdict == VERDICT_QUALIFICATION else None),
             rule_id=rule_id,
             pass_score=_pass_score(text.display),
-            quote=_quote(text, start, end),
+            quote=quote,
+            quote_basis=quote_basis,
             file_name=segment.file_name,
             location=segment.location,
         )
@@ -1761,6 +1965,7 @@ def _judge_document(
                 hit.start,
                 hit.end,
                 rule_id=hit.rule_id,
+                kind=hit.kind,
             )
         positive_segments = {item.segment_index for item in positives}
         mixed_hit = next(
@@ -1798,6 +2003,7 @@ def _judge_document(
             hit.start,
             hit.end,
             rule_id=hit.rule_id,
+            kind=hit.kind,
         )
 
     if paragraph_negations:
@@ -1809,6 +2015,7 @@ def _judge_document(
             hit.start,
             hit.end,
             rule_id=hit.rule_id,
+            kind=hit.kind,
         )
 
     if negotiation or price_only:
@@ -1820,6 +2027,7 @@ def _judge_document(
             hit.start,
             hit.end,
             rule_id=hit.rule_id,
+            kind=hit.kind,
         )
 
     if boilerplate:
@@ -1831,6 +2039,7 @@ def _judge_document(
             hit.start,
             hit.end,
             rule_id=hit.rule_id,
+            kind=hit.kind,
         )
 
     if citations:

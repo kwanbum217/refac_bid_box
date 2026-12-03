@@ -224,6 +224,8 @@ def test_record_has_table_columns(tmp_path: Path):
         "pass_score",
         "location",
         "quote",
+        "quote_basis",
+        "rule_id",
         "rule_version",
         "judged_at",
         "files_total",
