@@ -121,23 +121,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # 2. bid_announcement_participation_regions 역순 삭제
-    op.drop_index(
-        "ix_bid_ann_prtcpt_rgn_collected",
-        table_name="bid_announcement_participation_regions",
-    )
-    op.drop_index(
-        "ix_bid_ann_prtcpt_rgn_ntce",
-        table_name="bid_announcement_participation_regions",
-    )
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     op.drop_table("bid_announcement_participation_regions")
 
     # 1. bid_announcement_license_limits 역순 삭제
-    op.drop_index(
-        "ix_bid_ann_lic_limits_collected",
-        table_name="bid_announcement_license_limits",
-    )
-    op.drop_index(
-        "ix_bid_ann_lic_limits_ntce",
-        table_name="bid_announcement_license_limits",
-    )
     op.drop_table("bid_announcement_license_limits")

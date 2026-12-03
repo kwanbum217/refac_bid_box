@@ -67,10 +67,6 @@ def _existing_tables() -> set[str]:
     return set(sa.inspect(op.get_bind()).get_table_names())
 
 
-def _existing_indexes(table: str) -> set[str]:
-    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(table)}
-
-
 def _create_account_business_identities() -> None:
     op.create_table('account_business_identities',
         sa.Column("id", PK, autoincrement=True, nullable=False),
@@ -236,7 +232,7 @@ def downgrade() -> None:
     for table in DROP_ORDER:
         if table not in existing:
             continue
-        for index_name in TABLE_INDEXES.get(table, ()):
-            if index_name in _existing_indexes(table):
-                op.drop_index(index_name, table_name=table)
+        # 인덱스를 먼저 지우지 않습니다. MySQL 은 외래 키가 쓰는 인덱스를
+        # drop_index 로 지우면 1553 으로 거부하며, drop_table 은 자기
+        # 인덱스를 함께 지웁니다.
         op.drop_table(table)

@@ -198,20 +198,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # 3. bid_evaluation_evidence 역순 삭제
-    op.drop_index("ix_bid_eval_evidence_snap_item", table_name="bid_evaluation_evidence")
-    op.drop_index("ix_bid_eval_evidence_item_code", table_name="bid_evaluation_evidence")
-    op.drop_index("ix_bid_eval_evidence_snapshot_id", table_name="bid_evaluation_evidence")
+    # drop_table 이 인덱스를 함께 지웁니다. MySQL 은 외래 키가 쓰는 인덱스를
+    # drop_index 로 먼저 지우면 1553 으로 거부합니다.
     op.drop_table("bid_evaluation_evidence")
 
     # 2. bid_evaluation_snapshots 역순 삭제
-    op.drop_index("ix_bid_eval_snapshots_created_at", table_name="bid_evaluation_snapshots")
-    op.drop_index("ix_bid_eval_snapshots_rule_id", table_name="bid_evaluation_snapshots")
-    op.drop_index("ix_bid_eval_snapshots_user_bid", table_name="bid_evaluation_snapshots")
-    op.drop_index("ix_bid_eval_snapshots_bid_id", table_name="bid_evaluation_snapshots")
-    op.drop_index("ix_bid_eval_snapshots_user_id", table_name="bid_evaluation_snapshots")
     op.drop_table("bid_evaluation_snapshots")
 
     # 1. bid_evaluation_profiles 역순 삭제
-    op.drop_index("ix_bid_eval_profiles_user_created", table_name="bid_evaluation_profiles")
-    op.drop_index("ix_bid_eval_profiles_user_id", table_name="bid_evaluation_profiles")
     op.drop_table("bid_evaluation_profiles")

@@ -401,6 +401,13 @@ jobs:
       - name: Run pytest (SQLite in-memory with coverage)
         run: uv run pytest -q -m "not data_assets and not e2e" --cov=src --cov-report=term-missing --cov-fail-under=80 --durations=25 -p no:cacheprovider
 
+      # MySQL 8 은 외래 키가 쓰는 인덱스를 drop_index 로 지우면 error 1553 으로
+      # 거부합니다. SQLite 는 이 순서를 문제 삼지 않아 전량 pytest 만으로는
+      # 드러나지 않으므로, 모든 리비전의 op 호출 순서를 가짜 op 로 기록해
+      # drop_index 뒤 drop_table 순서가 없는지 별도로 확인합니다. DB 접속은 없습니다.
+      - name: Run migration downgrade foreign key order gate
+        run: uv run pytest tests/test_migration_downgrade_fk_order_20261203.py -q -p no:cacheprovider
+
       # 첨부 재분류 판정이 목록 필터·공고 상세·홈 집계·평가 API·색인 문서 다섯
       # 경로에서 같은 결론인지 전량 시험과 별도로 빠르게 확인합니다. 운영 DB·Redis·
       # Meilisearch 에 닿지 않고 SQLite 인메모리와 문서 생성 함수 출력만 씁니다.
