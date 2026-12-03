@@ -3906,20 +3906,54 @@ _PPS_RECLASS_RULE_SETS: tuple[tuple[EvaluationRule, ...], ...] = (
 )
 
 
-def _pps_rule_for_reclass_key(rule_key: str | None) -> EvaluationRule | None:
+# 규칙 키에서 별표 번호 접미('_ATTACH_01')를 떼어낼 때 쓰는 표식입니다. 판(제2026-260호,
+# 제2026-390호 등)이 달라도 별표 번호는 같은 접미로 인쇄됩니다.
+_PPS_RECLASS_ANNEX_MARKER = "_ATTACH_"
+
+
+def _pps_reclass_annex_suffix(rule_key: str) -> str:
+    """규칙 키에서 판 표식 뒤의 별표 번호 접미('_ATTACH_01')만 남깁니다."""
+    _, marker, annex = rule_key.partition(_PPS_RECLASS_ANNEX_MARKER)
+    if not marker or not annex:
+        return ""
+    return f"{marker}{annex}"
+
+
+def _pps_rule_for_reclass_key(
+    rule_key: str | None, announced: date | None = None
+) -> EvaluationRule | None:
     """재분류 판정의 인용 규칙 키를 조달청 일반용역 별표 규칙으로 찾습니다.
 
-    접두가 조달청 일반용역 별표가 아니거나, 등록된 규칙 ID 가 아니면 None 입니다.
-    None 이면 별표를 추정하지 않고 기관 공고의 수동 선택 경로로 보냅니다.
+    키에 적힌 판을 그대로 쓰지 않고, 공고일이 속한 판에서 같은 별표 번호를 찾습니다.
+    판정기는 판 구분 없는 '조달청 일반용역 적격심사 세부기준' 문구에 현행판 키를 붙이므로,
+    2026-05-26 이전 공고가 현행판 키로 고정되면 시행일 대조에서 막힙니다. 같은 기간 원래
+    적격심사(낙030001) 공고는 공고일 판의 별표로 계산하므로, 재분류도 공고일 판의 같은
+    별표를 씁니다. 공고일 판에 같은 별표 번호가 없으면 다른 번호로 근사하지 않고 인용한
+    판 그대로 돌려 시행일 대조에서 같은 차단(RULE_REGIME_MISMATCH)을 받게 합니다.
+    공고일이 없거나 등록된 규칙 ID 가 아니면 지금 동작을 유지합니다. 접두가 조달청
+    일반용역 별표가 아니면 None 이며, 별표를 추정하지 않고 기관 공고의 수동 선택 경로로
+    보냅니다.
     """
     key = (rule_key or "").strip()
     if not key or not key.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
         return None
+    pinned: EvaluationRule | None = None
     for rules in _PPS_RECLASS_RULE_SETS:
         for rule in rules:
             if rule.rule_id == key:
-                return rule
-    return None
+                pinned = rule
+                break
+        if pinned is not None:
+            break
+    if pinned is None or announced is None:
+        return pinned
+    annex = _pps_reclass_annex_suffix(key)
+    if not annex:
+        return pinned
+    for rule in _rules_for_announcement_date(announced):
+        if rule.rule_id.endswith(annex) and rule.rule_id.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
+            return rule
+    return pinned
 
 
 # 재분류 기술용역이 인용할 수 있는 행안부 예규 기술용역 별표 ID 입니다. 별표 1~3 은
@@ -4581,9 +4615,15 @@ def resolve_evaluation_rule(
       판정값(not_qualification·undetermined)이나 None 이면 종전과 같습니다.
     - 재분류 일반용역의 method_reclass_rule_key 가 조달청 일반용역 별표 ID
       (SERVC_QUAL_POST_*·SERVC_QUAL_PRE_*)이면 그 별표로 고정하고, 별표 안 추정가격
-      띠는 presmptPrce 로 고릅니다. 추정가격이 없거나 0 이면 띠를 추정하지 않고
-      차단합니다. 조달청이 아닌 기관 공고는 인용 키가 조달청 별표가 아니므로 다른
-      별표를 추정하지 않고 MANUAL_EVALUATION(사용자 선택)으로 남깁니다.
+      띠는 presmptPrce 로 고릅니다. 다만 키에 적힌 판을 그대로 쓰지 않고, 공고일이
+      속한 판에서 같은 별표 번호를 골라 고정합니다. 판정기는 판 구분 없는 문구에
+      현행판 키를 붙이므로 2026-05-26 이전 공고가 현행판 키로 고정되면 시행일 대조에서
+      막히는데, 같은 기간 원래 낙030001 공고는 공고일 판으로 계산하기 때문입니다.
+      공고일 판에 같은 별표 번호가 없으면 다른 번호로 근사하지 않고 인용한 판 그대로 두어
+      같은 차단(RULE_REGIME_MISMATCH)을 유지합니다. 공고일이 없으면 종전처럼 키의 판을
+      그대로 씁니다. 추정가격이 없거나 0 이면 띠를 추정하지 않고 차단합니다. 조달청이
+      아닌 기관 공고는 인용 키가 조달청 별표가 아니므로 다른 별표를 추정하지 않고
+      MANUAL_EVALUATION(사용자 선택)으로 남깁니다.
     """
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
@@ -4619,6 +4659,7 @@ def resolve_evaluation_rule(
     reclass_tech_rule: EvaluationRule | None = None
     reclass_tech_manual_block = False
     reclass_tech_price: Decimal | None = None
+    announced = _parse_announcement_date(bid_ntce_dt)
     app_std = (
         re.sub(r"\s+", "", str(raw_data.get("sucsfbidMthdAppStd") or ""))
         if isinstance(raw_data, dict)
@@ -4632,7 +4673,7 @@ def resolve_evaluation_rule(
             announcement_institution_name or raw_ann_name,
         )
         if srvce_div_nm == "일반용역":
-            reclass_pinned_rule = _pps_rule_for_reclass_key(method_reclass_rule_key)
+            reclass_pinned_rule = _pps_rule_for_reclass_key(method_reclass_rule_key, announced)
             if reclass_pinned_rule is None:
                 reclass_manual_block = not pps_proxy
         elif srvce_div_nm == "기술용역":
@@ -4648,7 +4689,6 @@ def resolve_evaluation_rule(
                 reclass_tech_rule = select_mois_tech_annex_rule(sucsfbid_mthd_nm, raw_data)
             if reclass_tech_rule is None:
                 reclass_tech_manual_block = not pps_proxy
-    announced = _parse_announcement_date(bid_ntce_dt)
     # 조달청 경로에서만 낙찰방법명 화물 표기를 조달분류 여객 표기로 교정합니다
     # (D16·D19·D21). 시·도 규칙 선택은 원래 낙찰방법명을 그대로 쓰므로, 두 표기를 같은
     # 세부유형(LAND_TRANSPORT)으로 매핑하는 시·도 경로에는 교차 확인이 들어가지 않습니다.

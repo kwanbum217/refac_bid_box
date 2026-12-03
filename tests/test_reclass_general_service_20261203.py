@@ -231,11 +231,27 @@ def test_native_qualification_announcement_is_unchanged_by_reclass() -> None:
 
 
 def test_pinned_rule_respects_announcement_regime_date() -> None:
-    """공고일이 인용 별표 시행일보다 앞서면 시행일 대조에서 차단합니다."""
+    """공고일이 인용 별표 판보다 앞서면 공고일 판의 같은 별표로 고정합니다."""
     from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
 
     raw = _general_raw(presmpt_prce="400000000")
     raw["bidNtceDt"] = "2026-05-25 23:59:59"
+
+    result = resolve_evaluation_rule_from_raw_data(
+        "Servc", raw, method_reclass=_reclass(rule_key=PPS_FACILITY_RULE_ID)
+    )
+
+    assert result.is_blocked is False
+    assert result.rule is not None
+    assert result.rule.rule_id == "SERVC_QUAL_PRE_20250901_ATTACH_01"
+
+
+def test_pinned_rule_before_earliest_regime_still_blocks() -> None:
+    """가장 이른 판보다 앞선 공고일은 판을 추정하지 않고 시행일 대조로 차단합니다."""
+    from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+
+    raw = _general_raw(presmpt_prce="400000000")
+    raw["bidNtceDt"] = "2023-04-30 10:00:00"
 
     result = resolve_evaluation_rule_from_raw_data(
         "Servc", raw, method_reclass=_reclass(rule_key=PPS_FACILITY_RULE_ID)
