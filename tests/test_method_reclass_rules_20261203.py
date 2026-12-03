@@ -15,10 +15,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r4() -> None:
+def test_rule_version_is_r5() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r4-20261203"
+    assert RULE_VERSION == "r5-20261203"
 
 
 @pytest.mark.parametrize(
@@ -116,14 +116,14 @@ def test_d3_duplicate_paragraph_keeps_notice_copy() -> None:
     assert verdict.file_name == "입찰공고문.pdf"
 
 
-def test_d4_negation_and_positive_conflict_is_undetermined() -> None:
+def test_d4_strong_subject_negation_wins_over_positive() -> None:
     verdict = _judge(
         ("입찰공고문.pdf", "쪽 1", "본 입찰은 적격심사 비대상입니다."),
         ("입찰공고문.pdf", "쪽 2", "적격심사를 거쳐 낙찰자를 결정합니다."),
     )
-    assert verdict.verdict == "undetermined"
-    assert verdict.reason == "conflict"
-    assert verdict.rule_id == "D4_text_conflict"
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "explicit_negation"
+    assert verdict.rule_id == "N1_explicit_negation"
 
 
 def test_d5_negotiation_only_is_not_qualification() -> None:
@@ -193,7 +193,7 @@ def test_standard_fields_are_filled() -> None:
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r4-20261203"
+    assert verdict.rule_version == "r5-20261203"
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:

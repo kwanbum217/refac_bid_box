@@ -27,9 +27,11 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Protocol
 
-# 4차판은 2026-12-03 조사 보고서 5.3 의 다섯 권장 경로를 구현합니다. 판정값(verdict)은
-# 바꾸지 않고, 원문에서 별표를 하나로 확정할 수 있을 때만 rule_key 를 채웁니다.
-RULE_VERSION = "r4-20261203"
+# 5차판은 2026-12-03 R-13 조사 보고서 5장의 권장 규칙 변경을 적용합니다.
+# 기준명 선처리(D5), N1 주어 한정(D4), N5 서류 부정 제외, 비용구간 결합(P1·P5)
+# 으로 보류와 오탐을 줄이고, 점수 표현 정규화·가격-only 음성 확장으로 놓친 양성과
+# 보류를 회복합니다.
+RULE_VERSION = "r5-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -195,6 +197,36 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         reason=REASON_QUALIFICATION_DECISION,
         weight=92,
     ),
+    # R-13 4.2: 가격 문구가 먼저 나와도 낙찰하한율 뒤에 종합평점·낙찰자 결정이
+    # 이어지면 적격심사 양성입니다. 순수 가격-only 공고에는 종합평점이 없습니다.
+    PatternRule(
+        rule_id="P1_lower_limit_composite_score",
+        kind=KIND_POSITIVE,
+        pattern=(r"낙찰하한율.{0,200}?종합평점[^.]{0,40}?(?:이상|이내)"),
+        reason=REASON_QUALIFICATION_DECISION,
+        weight=85,
+    ),
+    # 보고서 5장 6번: 배점 산식을 풀어 쓴 표현을 양성으로 인식합니다.
+    PatternRule(
+        rule_id="P1_scoring_formula",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"(?:수행능력|기술능력|사업수행능력)\d{1,3}점[^.]{0,20}?입찰가격\d{1,3}점"
+            r"|[Pp][Qq]평가[^.]{0,20}?가격점수"
+        ),
+        reason=REASON_QUANTITATIVE_SCORING,
+        weight=82,
+    ),
+    PatternRule(
+        rule_id="P1_composite_decision",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"(?:입찰가격점수|용역수행능력점수|수행능력점수)[^.]{0,80}?"
+            r"종합평점[^.]{0,30}?(?:이상|이내)[^.]{0,40}?낙찰자"
+        ),
+        reason=REASON_QUALIFICATION_DECISION,
+        weight=83,
+    ),
     PatternRule(
         rule_id="P1_pass_threshold",
         kind=KIND_POSITIVE,
@@ -237,6 +269,25 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         reason=REASON_SCORE_TABLE,
         weight=84,
     ),
+    # R-13 4.2: 소방 감리용역처럼 '사업수행능력 배점 + 종합평점'만 적고 결정 문장을
+    # 생략한 공고를 가격-only 로 오판하지 않도록 양성 신호로 봅니다.
+    PatternRule(
+        rule_id="P5_performance_score",
+        kind=KIND_POSITIVE,
+        pattern=(r"사업수행능력[^.]{0,20}?배점[^.]{0,40}?종합평점[^.]{0,16}?\d{1,3}(?:\.\d+)?점"),
+        reason=REASON_SCORE_TABLE,
+        weight=83,
+    ),
+    PatternRule(
+        rule_id="P5_qualification_composite",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"사업수행능력[^.]{0,60}?종합평점[^.]{0,30}?(?:이상|이내)"
+            r"[^.]{0,40}?(?:지정|선정|결정)"
+        ),
+        reason=REASON_SCORE_TABLE,
+        weight=84,
+    ),
     PatternRule(
         rule_id="P6_designation_screening",
         kind=KIND_POSITIVE,
@@ -247,12 +298,24 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         reason=REASON_DESIGNATION,
         weight=86,
     ),
+    # R-13 4.2: '감리자 적격심사 및 지정 등' 머리글은 종합평점 문장과 떨어져 있어도
+    # 적격심사로 감리자를 지정한다는 결정 신호입니다.
+    PatternRule(
+        rule_id="P6_qualification_designation",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"적격심사(?:및|과|와)?(?:지정|선정)"
+            r"(?!기준|방법|절차|제외|대상|서류|통보|신청)"
+        ),
+        reason=REASON_DESIGNATION,
+        weight=85,
+    ),
     PatternRule(
         rule_id="N1_explicit_negation",
         kind=KIND_NEGATION,
         pattern=(
             r"적격심사(?:는|를|가|대상|대상은|대상이)?"
-            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제)"
+            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제|없이)"
             r"|적격심사(?:는|를|가)?(?:하지않|하지아니|실시하지않)"
         ),
         reason=REASON_NEGATION,
@@ -352,6 +415,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|최저가(?:격)?(?:입찰자|낙찰)"
             r"|추첨(?:에의|으로|방식)"
             r"|수의견적"
+            r"|입찰가격100점|가격평가100%|가격순위"
+            r"|수행능력평가(?:생략|없음|미실시)"
+            r"|최저가격으로입찰한(?:자|업체)"
+            r"|기술제안서[^.]{0,20}?평가후최저가"
         ),
         reason=REASON_PRICE_ONLY,
     ),
@@ -372,8 +439,34 @@ _PARAGRAPH_NEGATION = re.compile(
     r"(?:공고|입찰|용역|사업|건|계약)?"
     r"(?:에서는|에서|에는|에|은|는|이|가)?"
     r"(?:비대상|미적용|생략|제외대상|제외|대상아님|대상이아님"
-    r"|적용하지않|적용하지아니|실시하지않)"
+    r"|적용하지않|적용하지아니|실시하지않|없이)"
 )
+
+# 5장 1번: 기준명 안의 '협상'을 실제 협상 계약 신호로 세지 않습니다. 기준명·지침
+# 머리글의 범위 문구만 골라 D5 판정 전에 제외합니다.
+_STANDARD_SCOPE_NEGOTIATION = re.compile(
+    r"적격심사(?:에의한)?낙찰자결정(?:과|및|와)?협상에의한계약(?:체결)?(?:에필요한)?(?:세부)?기준"
+    r"|적격심사(?:및|과|와)?협상에의한낙찰자결정기준"
+)
+
+# 5장 2·3번: 서류·입찰자처럼 다른 대상에 걸린 제외는 공고 전체의 적격심사 부정이
+# 아닙니다. '서류 미첨부시 적격심사 대상에서 제외(실격처리)' 유형을 걸러 냅니다.
+_DOCUMENT_NEGATION_CONTEXT = re.compile(
+    r"서류|미첨부|미제출|첨부하지|제출하지|신청서|증빙|평가대상"
+)
+
+# 5장 4·5번: 안전점검 비용구간 표가 실제 방식을 정하는 경우입니다. 1억원 미만은
+# 사업수행능력 평가 없이 가격순위로, 5천만원 미만은 입찰가격으로만 평가합니다.
+_COST_BAND_PRICE_ONLY = re.compile(
+    r"사업수행능력(?:평가)?(?:없이|없음|생략)|평가없이|평가생략"
+    r"|입찰가격으로만평가|가격순위"
+)
+_DECLARED_COST = re.compile(
+    r"(?:점검비용|안전점검비용|용역비|사업비)[^0-9]{0,12}"
+    r"(\d{1,3}(?:,\d{3})+|\d{4,})\s*원"
+)
+_BAND_UNDER_100M = re.compile(r"(?:점검비용)?1억원미만|1억미만")
+_BAND_UNDER_50M = re.compile(r"\[?점검비용5천만원미만\]?")
 
 _PASS_SCORE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"통과점수[^0-9]{0,10}(\d{1,3}(?:\.\d+)?)\s*점"),
@@ -556,6 +649,50 @@ def _best_standard(matches: Sequence[tuple[StandardRule, int, int]]) -> Standard
     if not matches:
         return None
     return min((item[0] for item in matches), key=lambda rule: rule.priority)
+
+
+_STRONG_DECISION_RULES = frozenset(
+    {
+        "P1_screening_composite_score",
+        "P1_lock_decision_context",
+        "P1_lower_limit_composite_score",
+        "P1_composite_decision",
+        "P4_lower_limit_screening",
+        "P6_designation_screening",
+    }
+)
+
+
+def _inside_spans(start: int, end: int, spans: Sequence[tuple[int, int]]) -> bool:
+    return any(span_start <= start and end <= span_end for span_start, span_end in spans)
+
+
+def _document_negation(compact: str, start: int, end: int) -> bool:
+    """서류·입찰자 등 다른 대상의 제외를 공고 전체 부정으로 읽지 않습니다."""
+    before = compact[max(0, start - 30) : start]
+    after = compact[end : end + 20]
+    return _DOCUMENT_NEGATION_CONTEXT.search(before) is not None or "실격" in after
+
+
+def _declared_cost(compact: str) -> int | None:
+    match = _DECLARED_COST.search(compact)
+    if match is None:
+        return None
+    return int(match.group(1).replace(",", ""))
+
+
+def _cost_band_price_only(compact: str, declared_cost: int | None = None) -> bool:
+    """안전점검 비용구간이 가격순위·평가 생략을 지시하면 그 구간 방식을 따릅니다."""
+    if _COST_BAND_PRICE_ONLY.search(compact) is None:
+        return False
+    if _BAND_UNDER_100M.search(compact) is not None:
+        return True
+    if _BAND_UNDER_50M.search(compact) is None:
+        return False
+    cost = _declared_cost(compact)
+    if cost is None:
+        cost = declared_cost
+    return cost is not None and cost < 50_000_000
 
 
 # --------------------------------------------------------------------------- #
@@ -909,26 +1046,62 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     citations: list[_Hit] = []
     mentions: list[tuple[int, int, int]] = []
     texts = [text for _segment, text in prepared]
+    document_cost = next(
+        (cost for text in texts if (cost := _declared_cost(text.compact)) is not None),
+        None,
+    )
+    document_low_cost_price_only = (
+        document_cost is not None
+        and document_cost < 50_000_000
+        and any(
+            _BAND_UNDER_50M.search(text.compact) is not None
+            and _COST_BAND_PRICE_ONLY.search(text.compact) is not None
+            for text in texts
+        )
+    )
 
     for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
-        negation_hits = _pattern_matches(text, frozenset({KIND_NEGATION}))
+        non_evidence = _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS
+        if non_evidence:
+            # 계약일반조건·유의서 계열은 원칙적으로 근거에서 제외하되, 실제 결정
+            # 문장(P1·P4·P6)이 들어 있으면 그 문장만 양성으로 인정합니다.
+            positives.extend(
+                evidence
+                for evidence in _positive_evidence(index, text, priority)
+                if evidence.rule_id in _STRONG_DECISION_RULES
+            )
+            continue
+        negation_hits = [
+            hit
+            for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
+            if not _document_negation(text.compact, hit[1], hit[2])
+        ]
         if negation_hits:
             rule, start, end = negation_hits[0]
             negations.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
             continue
-        boilerplate_hits = _pattern_matches(text, frozenset({KIND_BOILERPLATE}))
+        boilerplate_hits = [
+            hit
+            for hit in _pattern_matches(text, frozenset({KIND_BOILERPLATE}))
+            if not _document_negation(text.compact, hit[1], hit[2])
+        ]
         if boilerplate_hits:
             rule, start, end = boilerplate_hits[0]
             boilerplate.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+        standard_scopes = [
+            match.span() for match in _STANDARD_SCOPE_NEGOTIATION.finditer(text.compact)
+        ]
         for rule, start, end in _pattern_matches(text, frozenset({KIND_NEGOTIATION})):
+            if _inside_spans(start, end, standard_scopes):
+                continue
             negotiation.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         for rule, start, end in _pattern_matches(text, frozenset({KIND_PRICE_ONLY})):
             price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
-        if _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS:
-            continue
         paragraph_match = _PARAGRAPH_NEGATION.search(text.compact)
-        if paragraph_match is not None:
+        if paragraph_match is not None and not _document_negation(
+            text.compact, paragraph_match.start(), paragraph_match.end()
+        ):
             paragraph_negations.append(
                 _Hit(
                     KIND_NEGATION,
@@ -940,6 +1113,10 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                 )
             )
         segment_positives = _positive_evidence(index, text, priority)
+        if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
+            # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
+            # 이 공고의 방식이 아닙니다.
+            segment_positives = []
         if segment_positives:
             positives.extend(segment_positives)
         elif _standard_matches(text):
@@ -998,14 +1175,16 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             ),
         )
         if negations:
+            # 5장 2번: 공고 주어에 직접 걸린 명시 부정은 다른 문단의 양성 인용보다
+            # 우선합니다. D4 보류로 남기면 실제 음성 공고가 보류로 남습니다.
             hit = negations[0]
             return _verdict_at(
-                VERDICT_UNDETERMINED,
-                REASON_CONFLICT,
+                VERDICT_NOT_QUALIFICATION,
+                hit.reason,
                 hit.segment_index,
                 hit.start,
                 hit.end,
-                rule_id="D4_text_conflict",
+                rule_id=hit.rule_id,
             )
         positive_segments = {item.segment_index for item in positives}
         mixed_hit = next(
