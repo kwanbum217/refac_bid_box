@@ -211,10 +211,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         rule_id="P1_lock_decision_context",
         kind=KIND_POSITIVE,
         pattern=(
-            r"적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
+            r"(?<!부)적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
             r"(?:결정|선정|지정)(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
             r"|낙찰자(?:로|를|가)?(?:결정|선정|지정)"
-            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?적격심사"
+            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?(?<!부)적격심사"
         ),
         reason=REASON_QUALIFICATION_DECISION,
         weight=92,
@@ -248,6 +248,37 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         ),
         reason=REASON_QUALIFICATION_DECISION,
         weight=83,
+    ),
+    # r8 재작업(리뷰 B1): 문단 경계나 날짜 마침표 때문에 "적격심사 ... 종합평점"
+    # 연결이 끊긴 실제 결정 문장을 잡습니다. 예: "...적격심사(제출서류 ...)하여"
+    # 문단이 끝나고 다음 문단이 "종합평점이 85점 이상인 자를 낙찰자로 결정합니다."
+    # 로 시작하는 경우입니다. 종합평점 기준선과 낙찰자 결정이 함께 있을 때만
+    # 인정하므로 가격-only 공고에는 걸리지 않습니다.
+    PatternRule(
+        rule_id="P1_composite_acceptance",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"(?:종합평점|종합점수)[^.]{0,60}?(?:이상|이내)"
+            r"[^.]{0,60}?(?:낙찰자|업체|자)[를로]?(?:결정|선정|합니다)"
+        ),
+        reason=REASON_QUALIFICATION_DECISION,
+        weight=83,
+    ),
+    # r8 재작업(리뷰 B1): 종합평점 표기가 없어도 적격심사·이행능력심사 기준선
+    # (85/90/95점 이상)과 낙찰자 결정이 한 문장에 있으면 실제 결정 문장입니다.
+    # 날짜·소수점 안의 마침표는 문장 경계가 아니므로 통과시킵니다.
+    PatternRule(
+        rule_id="P1_score_threshold_decision",
+        kind=KIND_POSITIVE,
+        pattern=(
+            r"(?:적격심사|이행능력심사)(?:[^.]|(?<=\d)\.(?=\d)){0,150}?"
+            r"\d{2,3}(?:\.\d+)?점이상"
+            r"(?:(?:[^.]|(?<=\d)\.(?=\d)){0,60}?"
+            r"(?:낙찰자|업체|자)[를로]?(?:결정|선정|합니다)"
+            r"|인자(?:다|임)?$)"
+        ),
+        reason=REASON_QUALIFICATION_DECISION,
+        weight=82,
     ),
     PatternRule(
         rule_id="P1_pass_threshold",
@@ -480,6 +511,27 @@ _HEADING_MAX_COMPACT = 40
 # 점수 기준선·조건이 붙은 줄은 머리글이 아니라 실제 판정 문장입니다. 예:
 # "4) 사업수행능력과 입찰가격의 종합평점이 90점 이상인 경우 수행기관으로 지정"
 _HEADING_CONTENT = re.compile(r"\d{1,3}(?:\.\d+)?점|이상|이내|경우")
+# r8 재작업(리뷰 B1): 머리글은 명사구입니다. 줄 안에 서술어·연결어미가 있거나
+# 서술어가 명사형(함·임·됨)으로 끝나면 실제 본문 문장으로 봅니다. 예:
+# "가. 적격심사대상 용역이며, ... 전자입찰로만", "2. 적격심사에 따라 낙찰자를
+# 선정함", "나. 낙찰자 결정은 ... 세부기준(예규)」에 따라".
+_HEADING_PREDICATE = re.compile(
+    r"하며|이며|이고|하여|되어|의한|의해|따라|의거|대하여|관하여|기로"
+    r"|합니다|입니다|습니다|됩니다|한다|된다|이다|아니다"
+    r"|이상인|이내인|미만인|초과인|로만"
+)
+_HEADING_VERBAL_ENDINGS = (
+    "함",
+    "임",
+    "됨",
+    "음",
+    "만",
+    "까지",
+    "부터",
+    "따라",
+    "의해",
+    "의한",
+)
 _PREDICATE_ENDINGS = (
     "합니다",
     "입니다",
@@ -697,7 +749,11 @@ def _normalize(text: str) -> _NormalizedText:
 
 
 def _is_heading_line(line: str) -> bool:
-    """번호·기호로 시작하고 서술어 없이 끝나는 짧은 줄인지 판정합니다."""
+    """번호·기호로 시작하는 명사구 머리글인지 판정합니다.
+
+    서술어나 연결어미가 있는 실제 본문 문장(문단 경계 절단, 괄호 꼬리, 함·임
+    어미 포함)은 머리글로 보지 않습니다.
+    """
     normalized = unicodedata.normalize("NFKC", line).strip()
     compact = "".join(normalized.split())
     if not compact or len(compact) > _HEADING_MAX_COMPACT:
@@ -707,7 +763,11 @@ def _is_heading_line(line: str) -> bool:
     if _HEADING_CONTENT.search(compact) is not None:
         return False
     body = compact.rstrip(".,:;·…\"')]}>")
-    return not body.endswith(_PREDICATE_ENDINGS) and not body.endswith("다")
+    if body.endswith(_PREDICATE_ENDINGS) or body.endswith("다"):
+        return False
+    if _HEADING_PREDICATE.search(body) is not None:
+        return False
+    return not body.endswith(_HEADING_VERBAL_ENDINGS)
 
 
 def _heading_spans(raw_text: str) -> list[tuple[int, int]]:
@@ -839,6 +899,11 @@ def _inside_spans(start: int, end: int, spans: Sequence[tuple[int, int]]) -> boo
 
 def _document_negation(compact: str, start: int, end: int) -> bool:
     """서류·입찰자 등 다른 대상의 제외를 공고 전체 부정으로 읽지 않습니다."""
+    phrase = compact[start:end]
+    # '비대상·대상아님'은 문서가 아니라 적격심사 자체에 걸린 직접 부정입니다.
+    # 문서 미첨부 문맥이 앞에 있어도 이 부정은 공고 전체 판정을 뒤집습니다.
+    if "비대상" in phrase or "대상아님" in phrase or "대상이아님" in phrase:
+        return False
     before = compact[max(0, start - 30) : start]
     after = compact[end : end + 20]
     return _DOCUMENT_NEGATION_CONTEXT.search(before) is not None or "실격" in after

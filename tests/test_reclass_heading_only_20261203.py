@@ -17,6 +17,9 @@ import pytest
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "reclass_r7_regression_20261203.json"
 R5_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "reclass_r5_regression_20261203.json"
+R8_FIXTURE = (
+    Path(__file__).resolve().parent / "fixtures" / "reclass_r8_heading_regression_20261203.json"
+)
 
 LOW_PRICE_BODY = "낙찰하한율은 88% 이상 최저가로 입찰한 자를 낙찰자로 결정합니다."
 QUALIFICATION_BODY = "적격심사 결과 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
@@ -168,6 +171,86 @@ def test_r7_standard_decision_context_stays_qualification() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.standard_name == "건설엔지니어링 적격심사 및 협상에 의한 낙찰자 결정기준"
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "가. 적격심사대상 용역이며, 입찰서에 산출내역서를 첨부하지 않은 총액입찰로 전자입찰로만",
+        "나. 적격심사대상용역입니다. [적격심사기준은 서울특별시 일반용역 적격심사기준]",
+        "가. 입찰방식 : 적격심사에 의한 낙찰자 결정",
+        "나. 낙찰자 결정은 「대구광역시 일반용역 적격심사 세부기준(대구광역시 예규)」에 따라",
+        "가. 적격심사대상이며, 입찰서에 산출내역서를 첨부하지 않는 총액입찰용역임",
+        "2. 적격심사에 따라 낙찰자를 선정함",
+    ],
+)
+def test_predicate_inside_body_line_is_not_heading(sentence: str) -> None:
+    """서술어가 줄 끝이 아닌 실제 본문 문장을 머리글로 오판하지 않습니다."""
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", sentence))
+
+    assert verdict.verdict == "qualification"
+
+
+def test_decision_sentence_split_across_paragraphs_is_qualification() -> None:
+    """문단 경계와 날짜 마침표로 결정 문장이 갈라져도 양성 근거로 봅니다."""
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "낙찰자 결정은 예정가격 이하로서 최저가(낙찰하한율 87.745%)로 입찰한 자 순으로 경기도",
+        ),
+        (
+            "입찰공고문.pdf",
+            "쪽 2",
+            "일반용역 적격심사 세부기준(경기도예규 제748호, 2025.08.08.)의 "
+            "추정가격 2억원 미만인 용역",
+        ),
+        (
+            "입찰공고문.pdf",
+            "쪽 3",
+            "(기타 일반용역)기준에 따라 심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+        ),
+    )
+
+    assert verdict.verdict == "qualification"
+
+
+def test_direct_non_target_negation_beats_document_context() -> None:
+    """산출내역서 언급이 앞에 있어도 '적격심사 비대상'은 직접 부정입니다."""
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "가. 입찰서에 산출내역서를 첨부하지 않는 총액입찰로 적격심사 비대상입니다.",
+        )
+    )
+
+    assert verdict.verdict == "not_qualification"
+
+
+def test_bad_faith_screening_boilerplate_is_not_qualification() -> None:
+    """'낙찰자 선정에 부적격 심사' 같은 경고 문구는 양성 근거가 아닙니다."""
+    verdict = _judge(
+        (
+            "입찰공고문.pdf",
+            "쪽 1",
+            "※위 사항에 대해 불이행 시, 차년도 입찰 실시 후 낙찰자 선정에 "
+            "부적격 심사를 받을 수 있음을 알려드립니다.",
+        )
+    )
+
+    assert verdict.verdict != "qualification"
+
+
+def test_r8_heading_regression_fixture_cases_are_qualification() -> None:
+    """리뷰가 지목한 위음성 49건은 모두 적격심사 양성이어야 합니다."""
+    payload = json.loads(R8_FIXTURE.read_text(encoding="utf-8"))
+
+    assert payload["case_count"] == 49
+    assert len(payload["cases"]) == 49
+    for case in payload["cases"]:
+        verdict = _judge_case(case)
+        assert verdict.verdict == "qualification", case["bid_no"]
 
 
 def test_r7_regression_fixture_verdicts_are_unchanged() -> None:
