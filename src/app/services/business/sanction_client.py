@@ -74,10 +74,7 @@ def fetch_sanctions(
             page_no=page_no,
             page_size=page_size,
         )
-        body = payload.get("body") if isinstance(payload, dict) else None
-        if not isinstance(body, dict):
-            raise SanctionClientError("부정당제재 응답에 body 가 없습니다.")
-
+        body = _extract_body(payload)
         items = _extract_items(body)
         sanctions.extend(_parse_items(items))
 
@@ -137,8 +134,9 @@ def _request_page(
             if response.status_code >= 500:
                 last_error = f"HTTP {response.status_code}"
             elif response.status_code >= 400:
+                detail = _error_detail(response)
                 raise SanctionClientError(
-                    f"부정당제재 조회 응답 오류(HTTP {response.status_code})"
+                    f"부정당제재 조회 응답 오류(HTTP {response.status_code}{detail})"
                 ) from None
             else:
                 return _decode_json(response)
@@ -156,12 +154,105 @@ def _decode_json(response: httpx.Response) -> dict[str, Any]:
         raise SanctionClientError("부정당제재 응답을 JSON 으로 해석할 수 없습니다.") from None
     if not isinstance(payload, dict):
         raise SanctionClientError("부정당제재 응답 형식이 올바르지 않습니다.")
-    header = payload.get("header")
-    if isinstance(header, dict):
-        result_code = str(header.get("resultCode") or "").strip()
-        if result_code and result_code not in ("00", "0"):
-            raise SanctionClientError(f"부정당제재 조회 오류 응답(resultCode={result_code})")
     return payload
+
+
+def _extract_body(payload: dict[str, Any]) -> dict[str, Any]:
+    """응답 봉투에서 body 를 꺼낸다.
+
+    data.go.kr 사용자정보 서비스는 성공 응답을 `response` 로 한 번 감싸서
+    돌려준다. 기존 시험·모듈 호환을 위해 감싸지 않은 `header`/`body` 형태도
+    받아들인다. 인증·한도 오류는 `OpenAPI_ServiceResponse` 봉투로 오므로
+    resultCode 를 담은 예외로 바꿔 원인이 로그에 드러나게 한다.
+    """
+    _raise_envelope_error(payload)
+
+    envelope = payload.get("response")
+    if isinstance(envelope, dict):
+        header = envelope.get("header")
+        body = envelope.get("body")
+    else:
+        header = payload.get("header")
+        body = payload.get("body")
+
+    _check_result_code(header)
+
+    if body in (None, ""):
+        return {}
+    if not isinstance(body, dict):
+        raise SanctionClientError(
+            f"부정당제재 응답 body 형식이 올바르지 않습니다({type(body).__name__})."
+        )
+    return body
+
+
+def _raise_envelope_error(payload: dict[str, Any]) -> None:
+    openapi = payload.get("OpenAPI_ServiceResponse")
+    if openapi is not None:
+        header = openapi.get("cmmMsgHeader") if isinstance(openapi, dict) else None
+        _raise_detail_error("부정당제재 오류 응답", header, "returnReasonCode")
+    response_error = payload.get("nkoneps.com.response.ResponseError")
+    if response_error is not None:
+        header = response_error.get("header") if isinstance(response_error, dict) else None
+        _raise_detail_error("부정당제재 오류 응답", header, "returnReasonCode")
+
+
+def _raise_detail_error(prefix: str, header: Any, reason_field: str) -> None:
+    detail = header if isinstance(header, dict) else {}
+    parts = []
+    reason = str(detail.get(reason_field) or "").strip()
+    if reason:
+        parts.append(f"{reason_field}={reason}")
+    result_code = str(detail.get("resultCode") or "").strip()
+    if result_code:
+        parts.append(f"resultCode={result_code}")
+    message = str(
+        detail.get("errMsg") or detail.get("resultMsg") or detail.get("returnAuthMsg") or ""
+    ).strip()
+    if message:
+        parts.append(f"errMsg={message}")
+    suffix = f"({', '.join(parts)})" if parts else ""
+    raise SanctionClientError(f"{prefix}{suffix}")
+
+
+def _check_result_code(header: Any) -> None:
+    if not isinstance(header, dict):
+        return
+    result_code = str(header.get("resultCode") or "").strip()
+    if result_code and result_code not in ("00", "0"):
+        message = str(header.get("resultMsg") or header.get("errMsg") or "").strip()
+        suffix = f", resultMsg={message}" if message else ""
+        raise SanctionClientError(f"부정당제재 조회 오류 응답(resultCode={result_code}{suffix})")
+
+
+def _error_detail(response: httpx.Response) -> str:
+    """4xx/5xx 응답이 오류 봉투면 사유 코드를 덧붙인다."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    for key, header_key, reason_field in (
+        ("OpenAPI_ServiceResponse", "cmmMsgHeader", "returnReasonCode"),
+        ("nkoneps.com.response.ResponseError", "header", "returnReasonCode"),
+    ):
+        detail = payload.get(key)
+        if not isinstance(detail, dict):
+            continue
+        header = detail.get(header_key)
+        if not isinstance(header, dict):
+            continue
+        parts = []
+        reason = str(header.get(reason_field) or "").strip()
+        if reason:
+            parts.append(f"{reason_field}={reason}")
+        message = str(header.get("errMsg") or header.get("resultMsg") or "").strip()
+        if message:
+            parts.append(f"errMsg={message}")
+        if parts:
+            return f", {', '.join(parts)}"
+    return ""
 
 
 def _extract_items(body: dict[str, Any]) -> list[dict[str, Any]]:
