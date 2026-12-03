@@ -8,9 +8,9 @@
 docs/analysis/copilot_test_audit_20261203.md 에 있다. 이 파일은 감사에서
 '없음' 또는 '약함'으로 판정한 항목만 보강한다.
 
-운영 코드가 설계와 다르게 동작하는 항목은 고치지 않고
-pytest.mark.xfail(strict=True)로 남겨 결함을 드러낸다. 새 심볼은 시험 함수
-안에서 import 해 기준 코드에서 수집 오류가 아닌 단언 실패가 되게 한다.
+과거 감사에서 xfail 로 남겼던 결함 3건은 2026-12-03 에 운영 코드를 고쳐
+정상 통과한다. 새 심볼은 시험 함수 안에서 import 해 기준 코드에서 수집 오류가
+아닌 단언 실패가 되게 한다.
 SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·네트워크에 붙지 않는다.
 """
 
@@ -21,7 +21,6 @@ import re
 from datetime import datetime
 from decimal import Decimal
 
-import pytest
 from sqlalchemy import event, select
 
 from src.app.core.config import settings
@@ -221,13 +220,6 @@ def test_detail_redirects_anonymous_visitor(client, isolated_db) -> None:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "결함: 공고 상세의 추천가 안내 문구에 '낙찰 확률' 표현이 남아 "
-        "설계 5.10 의 '전 화면 확률 0건'을 위반한다"
-    ),
-)
 def test_all_copilot_screens_have_no_probability_wording(isolated_db, monkeypatch) -> None:
     monkeypatch.setattr(settings, "MEILI_ENABLED", False, raising=False)
     bid = _seed_bid(isolated_db)
