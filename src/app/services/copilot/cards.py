@@ -101,6 +101,7 @@ SANCTION_NO_BIZNO_TEXT = "마이페이지에서 사업자번호를 등록하면 
 SANCTION_NO_DATA_TEXT = "제재 정보 수집 전입니다"
 SANCTION_NO_CLOSE_DATE_TEXT = "공고 마감일이 없어 제재 기간을 비교할 수 없습니다"
 SANCTION_UNKNOWN_TEXT = "사업자번호를 확인할 수 없습니다"
+SANCTION_UNVERIFIED_NOTE_TEXT = "국세청 상태조회에서 계속사업자로 확인되지 않은 번호"
 SANCTION_COVERAGE_NOTE_TEMPLATE = "수집 범위 이전 제재는 확인 불가({start} 이후 수집)"
 SANCTION_FAIL_TEXT = "입찰마감일이 부정당 제재 기간에 포함됩니다"
 SANCTION_WARN_TEXT = "제재 이력이 있습니다(기간 밖)"
@@ -345,7 +346,13 @@ def stage4_judgment(
     if not user_id:
         return judgment
     bizno = _resolve_bizno(session, user_id, bizno_lookup)
-    sanction = _sanction_item(session, bizno=bizno, bid_close_date=bid_close_date)
+    unverified = bizno is not None and _member_bizno_unverified(session, user_id)
+    sanction = _sanction_item(
+        session,
+        bizno=bizno,
+        bid_close_date=bid_close_date,
+        unverified=unverified,
+    )
     performance = _performance_item(
         session,
         user_id=user_id,
@@ -400,10 +407,45 @@ def _resolve_bizno(
     return normalize_bizno(value)
 
 
+def _member_bizno_unverified(session: Session, user_id: int) -> bool:
+    """저장된 사업자번호가 국세청 상태조회에서 계속사업자로 확인되지 않았는지.
+
+    회원 정보가 없거나 신원 모듈을 쓸 수 없으면 False 입니다. 이때는 안내를
+    붙이지 않아 기존 동작을 유지합니다.
+    """
+    try:
+        from src.app.services.business.identity import get_identity
+    except ImportError:
+        return False
+    try:
+        row = get_identity(session, user_id)
+    except Exception:
+        logger.warning("코파일럿 사업자 확인 상태 조회 실패 (무시됨)", exc_info=True)
+        return False
+    return row is not None and not row.verified
+
+
 def _sanction_item(
+    session: Session,
+    *,
+    bizno: str | None,
+    bid_close_date: date | None,
+    unverified: bool = False,
+) -> dict[str, Any]:
+    """부정당 제재 항목. 데이터가 없으면 'ok' 로 단정하지 않고 unknown 입니다.
+
+    국세청 상태조회에서 계속사업자로 확인되지 않은 회원이면 판정 값은 그대로
+    두고 안내 문장만 덧붙입니다.
+    """
+    item = _sanction_judgment_item(session, bizno=bizno, bid_close_date=bid_close_date)
+    if unverified and bizno is not None:
+        item["text"] = f"{item['text']} · {SANCTION_UNVERIFIED_NOTE_TEXT}"
+    return item
+
+
+def _sanction_judgment_item(
     session: Session, *, bizno: str | None, bid_close_date: date | None
 ) -> dict[str, Any]:
-    """부정당 제재 항목. 데이터가 없으면 'ok' 로 단정하지 않고 unknown 입니다."""
     if bizno is None:
         return _item("sanction", "unknown", SANCTION_NO_BIZNO_TEXT, [])
     if bid_close_date is None:
