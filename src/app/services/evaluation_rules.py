@@ -3898,6 +3898,8 @@ METHOD_RECLASS_QUALIFICATION = "qualification"
 # 행안부(SERVC_LOCAL_*)와 환경부(SERVC_QUAL_MOE_CDW_*) 키는 조달청 별표가 아니므로
 # 고정 대상에서 제외합니다. 근거: docs/analysis 일반용역 적격심사 규칙 레지스트리.
 PPS_RECLASS_RULE_KEY_PREFIXES = ("SERVC_QUAL_POST_", "SERVC_QUAL_PRE_")
+# 판정기가 원문에 '고시금액 미만'을 명시한 키에 붙이는 표식입니다. 접미를 떼면 규칙 ID 입니다.
+PPS_DECLARED_UNDER_SUFFIX = "@under"
 _PPS_RECLASS_RULE_SETS: tuple[tuple[EvaluationRule, ...], ...] = (
     POST_20260727_RULES,
     POST_20260526_RULES,
@@ -3919,8 +3921,72 @@ def _pps_reclass_annex_suffix(rule_key: str) -> str:
     return f"{marker}{annex}"
 
 
+def _pps_rule_for_price_variant(
+    rule: EvaluationRule,
+    announced: date | None,
+    estimated_price: Decimal | None,
+) -> EvaluationRule:
+    """같은 별표 안에서 고시금액·5억원 경계로 갈리는 상위 띠 규칙을 추정가격으로 고릅니다."""
+    if announced is None or estimated_price is None:
+        return rule
+    suffix = _pps_reclass_annex_suffix(rule.rule_id)
+    notice_amount = Decimal(str(notice_amount_for_year(announced.year)))
+    target: str | None = None
+    # 고시금액 미만/이상 두 별표로 갈리는 세부유형은 DB 추정가격이 상위 띠이면 상위 별표를
+    # 고릅니다. 판정기는 띠 표기가 없을 때 하위 별표 ID 를 대표값으로 붙입니다.
+    pair_high = {
+        "_ATTACH_06": "_ATTACH_07",
+        "_ATTACH_08": "_ATTACH_09",
+        "_ATTACH_10": "_ATTACH_11",
+        "_ATTACH_15": "_ATTACH_16",
+        "_ATTACH_17": "_ATTACH_18",
+        "_ATTACH_19": "_ATTACH_20",
+    }
+    if suffix in pair_high and estimated_price >= notice_amount:
+        target = pair_high[suffix]
+    elif suffix == "_ATTACH_05" and estimated_price >= notice_amount:
+        target = "_ATTACH_21"
+    elif suffix == "_ATTACH_03" and estimated_price >= Decimal("500000000"):
+        target = "_ATTACH_03_HIGH"
+    if target is None:
+        return rule
+    for candidate in _allocate_rules_for_announcement(announced, None):
+        if candidate.rule_id.endswith(target):
+            return candidate
+    return rule
+
+
+def _reclass_pinned_band_conflict(
+    rule: EvaluationRule,
+    estimated_price: Decimal | None,
+    announced: date | None,
+) -> bool:
+    """원문이 지목한 띠와 DB 추정가격이 어긋나는지 봅니다.
+
+    원문에 '고시금액 미만/이상' 이 적혀 별표를 골랐는데 DB 추정가격이 반대 띠이면
+    다른 별표로 바꾸지 않고 수동 평가로 남깁니다(5.3 경로 5).
+    """
+    if announced is None or estimated_price is None:
+        return False
+    # 공고일 판에 같은 별표가 없어 인용한 판을 그대로 둔 경우에는 띠 충돌을 보지 않고
+    # 시행일 대조(RULE_REGIME_MISMATCH)에 맡깁니다.
+    if announced < date.fromisoformat(rule.effective_date):
+        return False
+    if rule.superseded_date is not None and announced >= date.fromisoformat(rule.superseded_date):
+        return False
+    notice_amount = Decimal(str(notice_amount_for_year(announced.year)))
+    name = rule.table_name or ""
+    if "고시금액 미만" in name and estimated_price >= notice_amount:
+        return True
+    if "고시금액 이상" in name and estimated_price < notice_amount:
+        return True
+    return "추정가격 5억원 이상" in name and estimated_price < Decimal("500000000")
+
+
 def _pps_rule_for_reclass_key(
-    rule_key: str | None, announced: date | None = None
+    rule_key: str | None,
+    announced: date | None = None,
+    estimated_price: Decimal | None = None,
 ) -> EvaluationRule | None:
     """재분류 판정의 인용 규칙 키를 조달청 일반용역 별표 규칙으로 찾습니다.
 
@@ -3932,9 +3998,13 @@ def _pps_rule_for_reclass_key(
     판 그대로 돌려 시행일 대조에서 같은 차단(RULE_REGIME_MISMATCH)을 받게 합니다.
     공고일이 없거나 등록된 규칙 ID 가 아니면 지금 동작을 유지합니다. 접두가 조달청
     일반용역 별표가 아니면 None 이며, 별표를 추정하지 않고 기관 공고의 수동 선택 경로로
-    보냅니다.
+    보냅니다. 원문이 '고시금액 미만'을 명시한 키는 접미를 떼어 같은 별표로 고정하고,
+    DB 추정가격이 상위 띠여도 상위 별표로 바꾸지 않습니다(뒤에서 수동 평가로 차단).
     """
     key = (rule_key or "").strip()
+    declared_under = key.endswith(PPS_DECLARED_UNDER_SUFFIX)
+    if declared_under:
+        key = key[: -len(PPS_DECLARED_UNDER_SUFFIX)]
     if not key or not key.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
         return None
     pinned: EvaluationRule | None = None
@@ -3952,7 +4022,9 @@ def _pps_rule_for_reclass_key(
         return pinned
     for rule in _rules_for_announcement_date(announced):
         if rule.rule_id.endswith(annex) and rule.rule_id.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
-            return rule
+            if declared_under:
+                return rule
+            return _pps_rule_for_price_variant(rule, announced, estimated_price)
     return pinned
 
 
@@ -3990,6 +4062,66 @@ def _mois_tech_rule_for_reclass_key(
     for rule in MOIS_TECH_LOCAL_ANNEX_RULES:
         if rule.rule_id == key:
             return rule
+    return None
+
+
+# 재분류 기술용역이 인용할 수 있는 조달청 기술용역 별표 ID 입니다. 원문이 '조달청 기술용역
+# 적격심사 세부기준' 을 적용·준용한다고 적은 경우 판정기가 이 키를 붙입니다. 판별기는 키에
+# 적힌 판을 그대로 쓰지 않고 공고일이 속한 판(2026-05-26 개정 전/후)을 고릅니다.
+PPS_TECH_RECLASS_RULE_IDS = frozenset(
+    {
+        SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT.rule_id,
+        SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT_PRE_20260526.rule_id,
+    }
+)
+
+
+def _pps_tech_rule_for_reclass_key(
+    rule_key: str | None, announced: date | None
+) -> EvaluationRule | None:
+    """재분류 판정의 조달청 기술용역 키를 공고일 판 규칙으로 고정합니다."""
+    key = (rule_key or "").strip()
+    if key not in PPS_TECH_RECLASS_RULE_IDS:
+        return None
+    effective = date.fromisoformat(SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT.effective_date)
+    if announced is not None and announced < effective:
+        return SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT_PRE_20260526
+    return SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT
+
+
+# 재분류 일반용역이 인용할 수 있는 시·도 자체 별표 규칙 ID 접두입니다.
+LOCAL_RECLASS_RULE_PREFIX = "SERVC_LOCAL_"
+
+
+def _local_rule_for_reclass_key(
+    rule_key: str | None, announced: date | None
+) -> EvaluationRule | None:
+    """재분류 판정의 시·도 별표 키를 공고일 판의 같은 시·도·세부유형 규칙으로 고정합니다.
+
+    별표 번호는 판본마다 바뀌므로(예: 경북 별표1/5 -> 별표4/3) 번호가 아니라 시·도와
+    세부유형으로 찾습니다. 공고일 판에 같은 시·도·세부유형 규칙이 정확히 하나면 그 규칙을,
+    여럿이면(금액 띠로 갈리는 광주 사례) 하나를 고르지 않고 None 을 돌려 수동 평가로
+    남깁니다. 규칙을 찾지 못하면 다른 별표로 근사하지 않습니다.
+    """
+    key = (rule_key or "").strip()
+    if not key.startswith(LOCAL_RECLASS_RULE_PREFIX):
+        return None
+    pinned = next((rule for rule in LOCAL_RULES if rule.rule_id == key), None)
+    if pinned is None:
+        return None
+    if announced is None:
+        return None
+    active = [
+        rule
+        for rule in LOCAL_RULES
+        if rule.region_code == pinned.region_code
+        and rule.service_type == pinned.service_type
+        and date.fromisoformat(rule.effective_date) <= announced
+        and (rule.superseded_date is None or announced < date.fromisoformat(rule.superseded_date))
+    ]
+    if len(active) == 1:
+        return active[0]
+    # 공고일 판에 같은 시·도·세부유형 규칙이 없거나 여럿이면 다른 판으로 근사하지 않습니다.
     return None
 
 
@@ -4673,7 +4805,20 @@ def resolve_evaluation_rule(
             announcement_institution_name or raw_ann_name,
         )
         if srvce_div_nm == "일반용역":
-            reclass_pinned_rule = _pps_rule_for_reclass_key(method_reclass_rule_key, announced)
+            # 원문 고시금액 띠 대신 DB presmptPrce 를 정본으로 써서 같은 별표 안 상위 띠
+            # 규칙(소프트웨어 비대상 고시금액 이상·여객 5억원 이상)을 고릅니다.
+            reclass_general_price = _normalized_price(
+                raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
+            )
+            if reclass_general_price is None:
+                reclass_general_price = _normalized_price(estimated_price)
+            reclass_pinned_rule = _pps_rule_for_reclass_key(
+                method_reclass_rule_key, announced, reclass_general_price
+            )
+            if reclass_pinned_rule is None:
+                reclass_pinned_rule = _local_rule_for_reclass_key(
+                    method_reclass_rule_key, announced
+                )
             if reclass_pinned_rule is None:
                 reclass_manual_block = not pps_proxy
         elif srvce_div_nm == "기술용역":
@@ -4685,6 +4830,10 @@ def resolve_evaluation_rule(
             reclass_tech_rule = _mois_tech_rule_for_reclass_key(
                 method_reclass_rule_key, reclass_tech_price
             )
+            if reclass_tech_rule is None:
+                reclass_tech_rule = _pps_tech_rule_for_reclass_key(
+                    method_reclass_rule_key, announced
+                )
             if reclass_tech_rule is None and MOIS_BIDDER_DECISION_STANDARD_MARKER in app_std:
                 reclass_tech_rule = select_mois_tech_annex_rule(sucsfbid_mthd_nm, raw_data)
             if reclass_tech_rule is None:
@@ -5302,6 +5451,19 @@ def resolve_evaluation_rule(
                 ),
                 warnings=list(result.warnings),
             )
+        elif _reclass_pinned_band_conflict(reclass_pinned_rule, reclass_price, announced):
+            # 원문이 지목한 고시금액 띠와 DB 추정가격이 다르면 다른 별표로 바꾸지 않습니다.
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+                block_reason_message=(
+                    "첨부 문구가 지목한 별표의 추정가격 띠와 DB 추정가격(presmptPrce)이 "
+                    "달라 세부기준을 자동으로 고르지 않습니다. 상세 화면에서 시·도 및 "
+                    "세부유형을 선택해 주십시오."
+                ),
+                warnings=list(result.warnings),
+            )
+            scope_stage = None
         else:
             pinned_result = _apply_rule_lwlt(
                 RuleResolutionResult(is_blocked=False, warnings=list(result.warnings)),
@@ -5315,7 +5477,7 @@ def resolve_evaluation_rule(
                 block_reason_code=None,
                 block_reason_message=None,
             )
-            scope_stage = RULE_SCOPE_ALL
+            scope_stage = reclass_pinned_rule.institution_scope or RULE_SCOPE_ALL
     elif (
         reclass_manual_block
         and not reclass_hard_block

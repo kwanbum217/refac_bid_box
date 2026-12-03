@@ -15,10 +15,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r3() -> None:
+def test_rule_version_is_r4() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r3-20261203"
+    assert RULE_VERSION == "r4-20261203"
 
 
 @pytest.mark.parametrize(
@@ -94,7 +94,8 @@ def test_d1_standard_name_only_is_undetermined() -> None:
     assert verdict.reason == "standard_name_only"
     assert verdict.rule_id == "D1_standard_only"
     assert verdict.standard_name == "조달청 일반용역 적격심사 세부기준"
-    assert verdict.rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
+    # 별표를 하나로 확정할 세부유형·별표 근거가 없으므로 rule_key 를 추정하지 않습니다.
+    assert verdict.rule_key is None
 
 
 def test_d2_no_text_is_undetermined() -> None:
@@ -186,12 +187,13 @@ def test_standard_fields_are_filled() -> None:
     assert verdict.verdict == "qualification"
     assert verdict.standard_name == "조달청 일반용역 적격심사 세부기준"
     assert verdict.standard_issuer == "조달청"
-    assert verdict.rule_key == "SERVC_QUAL_POST_20260526_ATTACH_01"
+    # 문구만 있고 세부유형·별표 근거가 없으면 rule_key 를 비웁니다(수동 평가 유지).
+    assert verdict.rule_key is None
     assert verdict.quote is not None
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r3-20261203"
+    assert verdict.rule_version == "r4-20261203"
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:
