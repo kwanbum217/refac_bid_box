@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from src.app.core.config import settings
 from src.app.core.security import SESSION_COOKIE_NAME, create_session, make_password
 from src.app.core.timeutil import utcnow
 from src.app.main import app
@@ -168,6 +169,24 @@ def test_mypage_shows_monthly_usage_bar(usage_client, isolated_db) -> None:
     assert response.status_code == 200
     assert "이번 달 심층 리포트 사용량 2 / 5" in body
     assert "width: 40%" in body
+
+
+def test_print_blocked_shows_credit_balance_when_enabled(
+    usage_client, isolated_db, monkeypatch
+) -> None:
+    """크레딧이 켜진 상태에서 둘 다 부족하면 안내에 보유·필요 수량을 함께 보여 준다."""
+    monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", True)
+    _set_deep_report_paid(monkeypatch)
+    _seed_free_plan(isolated_db, quota=1)
+    bid = _seed_notice(isolated_db)
+    _seed_interval(isolated_db)
+    _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=1)
+
+    body = usage_client.get(_print_path(bid.id)).text
+
+    assert QUOTA_TEXT in body
+    assert "보유 크레딧 0개" in body
+    assert "필요 1개" in body
 
 
 def test_monthly_usage_follows_kst_calendar_month(isolated_db) -> None:

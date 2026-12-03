@@ -87,7 +87,7 @@ from src.app.services.business.identity import (
     mask_bizno,
     register_bizno,
 )
-from src.app.services.copilot import entitlements
+from src.app.services.copilot import credits, entitlements
 from src.app.services.copilot.cards import cards_for_facts
 from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
 from src.app.services.copilot.qualification import SEOUL_TZ
@@ -480,6 +480,47 @@ def _seoul_label(value: datetime | None, fmt: str = "%Y.%m.%d") -> str:
     return value.astimezone(SEOUL_TZ).strftime(fmt)
 
 
+def _strategy_blocked_context(bid: Any, usage: Any) -> dict[str, Any]:
+    """이용권·크레딧이 모두 부족할 때 인쇄 템플릿에 넘길 문맥."""
+    return {
+        "bid": bid,
+        "quota_blocked": True,
+        "usage_used": usage.used,
+        "usage_quota": usage.quota,
+        "credits_enabled": bool(settings.COPILOT_CREDITS_ENABLED),
+        "credit_balance": usage.credit_balance,
+        "credit_required": usage.credit_required,
+        "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
+    }
+
+
+def _pdf_quota_message(usage: Any) -> str:
+    """PDF 라우트의 403 안내. 크레딧이 켜져 있으면 보유·필요 수량을 더합니다."""
+    message = (
+        f"이번 달 심층 리포트 사용량을 모두 사용했습니다({usage.used}/{usage.quota}). "
+        "다음 달 1일에 이용량이 다시 채워집니다."
+    )
+    if settings.COPILOT_CREDITS_ENABLED:
+        message += (
+            f" 보유 크레딧은 {usage.credit_balance}개이며 이 리포트에 "
+            f"{usage.credit_required}개가 필요합니다. 크레딧은 관리자에게 지급을 요청해 주세요."
+        )
+    return message
+
+
+def _refund_credit_after_failure(db: Session, user_id: int, usage: Any) -> None:
+    """차감 성공 뒤 응답 생성이 실패하면 크레딧 차감을 상쇄 행으로 되돌립니다."""
+    entry_id = getattr(usage, "credit_entry_id", None)
+    if getattr(usage, "source", "") != entitlements.SOURCE_CREDIT or entry_id is None:
+        return
+    credits.refund(
+        db,
+        user_id=user_id,
+        ledger_id=entry_id,
+        memo="리포트 응답 생성 실패 환원",
+    )
+
+
 @router.get("/bids/{pk}/strategy/print", include_in_schema=False)
 def bid_strategy_print(
     request: Request,
@@ -505,6 +546,24 @@ def bid_strategy_print(
     if facts is None:
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
 
+    usage_preview = entitlements.preview(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
+    )
+    if not usage_preview.allowed:
+        return _render(
+            request,
+            "bids/strategy_print.html",
+            _strategy_blocked_context(bid, usage_preview),
+            user,
+            "bids",
+            db=db,
+        )
+
+    payload = cards_for_facts(db, facts, now=now)
     usage = entitlements.consume(
         db,
         user_id=user.id,
@@ -513,16 +572,15 @@ def bid_strategy_print(
         bid_ntce_ord=bid.bid_ntce_ord,
     )
     if not usage.allowed:
-        context = {
-            "bid": bid,
-            "quota_blocked": True,
-            "usage_used": usage.used,
-            "usage_quota": usage.quota,
-            "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
-        }
-        return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
+        return _render(
+            request,
+            "bids/strategy_print.html",
+            _strategy_blocked_context(bid, usage),
+            user,
+            "bids",
+            db=db,
+        )
 
-    payload = cards_for_facts(db, facts, now=now)
     cards = {card["card"]: card for card in payload["cards"]}
     evidence_rows: list[dict[str, str]] = []
     for card_key, label in PRINT_CARD_LABELS:
@@ -550,7 +608,11 @@ def bid_strategy_print(
         "open_at": _seoul_label(bid.openg_dt),
         "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
     }
-    return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
+    try:
+        return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
+    except Exception:
+        _refund_credit_after_failure(db, user.id, usage)
+        raise
 
 
 def _pdf_filename(bid: Any) -> str:
@@ -588,21 +650,15 @@ def bid_strategy_pdf(
     if facts is None:
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
 
-    usage = entitlements.consume(
+    usage_preview = entitlements.preview(
         db,
         user_id=user.id,
         feature="deep_report",
         bid_ntce_no=bid.bid_ntce_no,
         bid_ntce_ord=bid.bid_ntce_ord,
     )
-    if not usage.allowed:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"이번 달 심층 리포트 사용량을 모두 사용했습니다({usage.used}/{usage.quota}). "
-                "다음 달 1일에 이용량이 다시 채워집니다."
-            ),
-        )
+    if not usage_preview.allowed:
+        raise HTTPException(status_code=403, detail=_pdf_quota_message(usage_preview))
 
     payload = cards_for_facts(db, facts, now=now)
     cards = {card["card"]: card for card in payload["cards"]}
@@ -624,11 +680,26 @@ def bid_strategy_pdf(
         font_path=settings.COPILOT_PDF_FONT_PATH,
         disclaimer=payload["disclaimer"],
     )
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{_pdf_filename(bid)}"'},
+
+    usage = entitlements.consume(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
     )
+    if not usage.allowed:
+        raise HTTPException(status_code=403, detail=_pdf_quota_message(usage))
+
+    try:
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{_pdf_filename(bid)}"'},
+        )
+    except Exception:
+        _refund_credit_after_failure(db, user.id, usage)
+        raise
 
 
 @router.get("/results/", include_in_schema=False)
@@ -787,6 +858,17 @@ def mypage(
     prefs = get_bid_preferences(db, user.id)
     usage_used, usage_quota = entitlements.monthly_usage(db, user.id)
     usage_percent = min(100, round(usage_used / usage_quota * 100)) if usage_quota > 0 else 0
+    credits_enabled = bool(settings.COPILOT_CREDITS_ENABLED)
+    credit_balance = credits.balance(db, user.id) if credits_enabled else 0
+    credit_entries = [
+        {
+            "created_at": _seoul_label(entry.created_at, "%Y.%m.%d %H:%M"),
+            "delta": entry.delta,
+            "memo": entry.memo or "",
+            "notice": (f"{entry.bid_ntce_no}-{entry.bid_ntce_ord}" if entry.bid_ntce_no else ""),
+        }
+        for entry in (credits.history(db, user.id, limit=10) if credits_enabled else [])
+    ]
     context = {
         "account": _serialize(user),
         "company": profile.company,
@@ -801,6 +883,11 @@ def mypage(
             "used": usage_used,
             "quota": usage_quota,
             "percent": usage_percent,
+        },
+        "copilot_credits": {
+            "enabled": credits_enabled,
+            "balance": credit_balance,
+            "entries": credit_entries,
         },
     }
     return _render(request, "accounts/mypage.html", context, user, "mypage", db=db)
