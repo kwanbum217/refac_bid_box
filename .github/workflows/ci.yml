@@ -587,6 +587,12 @@ jobs:
       - name: Run reclassification part prefix and negation scope tests
         run: uv run pytest tests/test_reclass_part_prefix_negation_scope_20261203.py -q -p no:cacheprovider
 
+      # r12: 근거 인용이 본점·콜센터·표 머리글·제목을 가리키던 오인용을 고칩니다.
+      # 판정은 유지하고 인용과 quote_basis 만 달라지는지, 보일러플레이트만 걸린
+      # 공고의 인용이 비는지 합성 문장으로 좁게 확인합니다.
+      - name: Run reclassification quote selection tests
+        run: uv run pytest tests/test_reclass_quote_selection_20261204.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
