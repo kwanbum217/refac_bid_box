@@ -23,7 +23,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r5() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r5-20261203"
+    assert RULE_VERSION == "r6-20261203"
 
 
 def test_standard_name_negotiation_is_not_mixed_system() -> None:
