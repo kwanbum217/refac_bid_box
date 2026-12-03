@@ -471,6 +471,11 @@ jobs:
       - name: Run reclassification heading-only tests
         run: uv run pytest tests/test_reclass_heading_only_20261203.py -q -p no:cacheprovider
 
+      # 사업자번호 정규화의 전각 숫자·유니코드 대시·전각 공백과 전부 0 번호 무효
+      # 경계를 전량 시험과 별도로 빠르게 고정합니다.
+      - name: Run bizno edge normalization tests
+        run: uv run pytest tests/test_bizno_edge_normalization_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
