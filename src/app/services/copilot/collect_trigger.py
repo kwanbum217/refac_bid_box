@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from src.app.core.cache import RedisConnection
 from src.app.models.attachments import ATTACHMENT_STATUS_FAILED, BidAttachmentFile
+from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.risk_findings import has_stored_attachments
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,44 @@ def _redis_client(redis: Any) -> Any:
     if callable(getter):
         return getter()
     return redis
+
+
+def suppression_retry_after(
+    bid_ntce_no: str,
+    bid_ntce_ord: str = "000",
+    *,
+    now: datetime | None = None,
+    redis: Any = None,
+) -> datetime | None:
+    """24시간 재시도 억제 표시가 남은 공고의 재시도 예정 시각입니다.
+
+    실패 표시의 남은 TTL 을 지금 시각에 더해 돌려줍니다. 표시가 없거나 TTL 을
+    읽을 수 없으면(값이 없음·만료 없음 포함) None 입니다. Redis·큐 일시 장애로
+    카드 응답 자체를 막지 않도록 오류는 모두 삼킵니다(fail-open).
+    """
+    normalized = _normalize(bid_ntce_no, bid_ntce_ord)
+    if normalized is None:
+        return None
+    notice_no, notice_ord = normalized
+    try:
+        client = _redis_client(redis)
+        if client is None:
+            return None
+        ttl = client.ttl(failed_key(notice_no, notice_ord))
+    except Exception as exc:
+        logger.warning("코파일럿 재시도 억제 TTL 조회 실패 (무시됨): %s", exc)
+        return None
+    try:
+        seconds = int(ttl)
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return None
+    current = now or datetime.now(SEOUL_TZ)
+    current = (
+        current.replace(tzinfo=SEOUL_TZ) if current.tzinfo is None else current.astimezone(SEOUL_TZ)
+    )
+    return current + timedelta(seconds=seconds)
 
 
 def _safe_delete(client: Any, key: str) -> None:
