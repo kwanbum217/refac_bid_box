@@ -458,6 +458,12 @@ jobs:
       - name: Run reclassification r7 judge tests
         run: uv run pytest tests/test_reclass_judge_r7_20261203.py -q -p no:cacheprovider
 
+      # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
+      # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
+      # 별도로 확인합니다. DB·네트워크·운영 캐시에 닿지 않는 단위 시험입니다.
+      - name: Run reclassification refetch tests
+        run: uv run pytest tests/test_reclass_batch_refetch_20261203.py -q -p no:cacheprovider
+
       # 사업자번호 등록의 화면 경계(중복·휴폐업 표시, 국세청 코드·라벨 불일치,
       # 국세청 예외, 형식 오류, CSRF, 키 미설정 안내)와 서비스 계약을 전량 시험과
       # 별도로 빠르게 확인합니다. 국세청 호출은 시험 안에서만 대체하며 운영

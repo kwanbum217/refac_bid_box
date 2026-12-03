@@ -17,6 +17,9 @@ DB 에는 쓰지 않습니다.
     uv run python scripts/reclass_batch.py --codes 낙030022 --limit 5
     uv run python scripts/reclass_batch.py --codes 낙030022 --dry-run
     uv run python scripts/reclass_batch.py --codes 낙030022 --rejudge
+    uv run python scripts/reclass_batch.py --notices f162.json --refetch --dry-run
+    uv run python scripts/reclass_batch.py --notices f162.json --refetch \
+        --max-files 20 --include-other-orders --out refetch.jsonl
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from sqlalchemy import bindparam  # noqa: E402
 from sqlalchemy import text as sql_text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -77,6 +81,8 @@ DEFAULT_WORK_DIR = ".cache/reclass_batch/files"
 DEFAULT_TEXT_CACHE = ".cache/reclass_batch/texts"
 DEFAULT_OUT_DIR = ".cache/reclass_batch"
 SECONDS_PER_NOTICE_ESTIMATE = 2.31
+# R-25 5절 비용 산정: 파일당 스로틀 1.05초와 내려받기 0.88초를 더한 값입니다.
+SECONDS_PER_FILE_ESTIMATE = 1.93
 
 _NOTICE_KEYWORDS = ("공고문", "입찰공고", "공고")
 _TASK_KEYWORDS = ("과업지시서", "과업")
@@ -97,6 +103,8 @@ class NoticeTarget:
     source_method_code: str
     raw_data: dict[str, Any]
     bid_ntce_dt: datetime | None = None
+    # 같은 공고번호의 다른 차수 (차수, raw_data). 상위 차수부터 정렬해 둡니다.
+    other_orders: tuple[tuple[str, dict[str, Any]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -242,6 +250,64 @@ def select_attachments(
     return [candidate for _, candidate in ordered[:max_files]]
 
 
+def _order_number(order: str) -> int:
+    try:
+        return int(order)
+    except (TypeError, ValueError):
+        return 0
+
+
+def select_notice_attachments(
+    raw: dict[str, Any],
+    order: str,
+    other_orders: Sequence[tuple[str, dict[str, Any]]] = (),
+    max_files: int = DEFAULT_MAX_FILES,
+) -> list[AttachmentCandidate]:
+    """현재 차수와 다른 차수 첨부를 합쳐 이름 우선순위대로 고릅니다.
+
+    같은 이름 우선순위 안에서는 현재 차수, 상위 차수(내림차순), 하위 차수
+    (내림차순) 순으로 둡니다. URL 이 같은 첨부는 한 번만 씁니다.
+    """
+    if max_files <= 0:
+        return []
+    own_number = _order_number(order)
+    ranked: list[tuple[tuple[int, int, int, int], AttachmentCandidate]] = []
+    seen_urls: set[str] = set()
+
+    def _collect(
+        candidates: Sequence[AttachmentCandidate],
+        source_order: str,
+    ) -> None:
+        source_number = _order_number(source_order)
+        if source_order == order:
+            rank = 0
+        elif source_number > own_number:
+            rank = 1
+        else:
+            rank = 2
+        for index, candidate in enumerate(candidates):
+            if candidate.url in seen_urls:
+                continue
+            seen_urls.add(candidate.url)
+            ranked.append(
+                (
+                    (
+                        _attachment_priority(candidate.name),
+                        rank,
+                        -source_number,
+                        index,
+                    ),
+                    candidate,
+                )
+            )
+
+    _collect(notice_attachments(raw), order)
+    for other_order, other_raw in other_orders:
+        _collect(notice_attachments(other_raw), other_order)
+    ranked.sort(key=lambda item: item[0])
+    return [candidate for _, candidate in ranked[:max_files]]
+
+
 class RateLimiter:
     """요청 간 최소 간격을 보장합니다. 시계와 대기 함수를 주입할 수 있습니다."""
 
@@ -374,8 +440,14 @@ class TextCache:
         bid_no: str,
         order: str,
         pairs: Sequence[tuple[str, str]],
+        *,
+        backup: bool = False,
     ) -> None:
         path = self._notice_path(bid_no, order)
+        if backup and path.exists():
+            backup_path = path.with_name(path.name + ".bak")
+            if not backup_path.exists():
+                backup_path.write_bytes(path.read_bytes())
         self._write(path, {"units": [[loc, content] for loc, content in pairs]})
 
     def load_hash(self, sha: str) -> list[tuple[str, int, str, int | None, int | None]] | None:
@@ -513,15 +585,24 @@ def process_notice(
     text_cache: TextCache,
     work_dir: Path,
     rejudge: bool = False,
+    refetch: bool = False,
 ) -> dict[str, Any] | None:
     """공고 한 건을 내려받기·추출·판정해 JSONL 레코드로 만듭니다.
 
     재판정에서 텍스트 캐시가 없으면 판정할 수 없으므로 레코드를 만들지 않고
-    None 을 돌려줍니다. 호출부가 건너뜀으로 집계합니다.
+    None 을 돌려줍니다. 호출부가 건너뜀으로 집계합니다. refetch 는 텍스트
+    캐시가 있어도 첨부를 다시 받고, 덮어쓰기 전에 기존 캐시를 .bak 로 남깁니다.
     """
     raw = target.raw_data
-    all_attachments = notice_attachments(raw)
-    chosen = select_attachments(raw, max_files)
+    all_urls = {candidate.url for candidate in notice_attachments(raw)}
+    for _, other_raw in target.other_orders:
+        all_urls.update(candidate.url for candidate in notice_attachments(other_raw))
+    chosen = select_notice_attachments(
+        raw,
+        target.bid_ntce_ord,
+        target.other_orders,
+        max_files,
+    )
     errors: list[str] = []
     pairs: list[tuple[str, str]] | None = None
 
@@ -530,7 +611,7 @@ def process_notice(
         if pairs is None:
             return None
     else:
-        pairs = text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
+        pairs = None if refetch else text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
         if pairs is None:
             pairs = []
             for attachment in chosen:
@@ -568,6 +649,7 @@ def process_notice(
                     target.bid_ntce_no,
                     target.bid_ntce_ord,
                     pairs,
+                    backup=refetch,
                 )
 
     units: list[tuple[str, str]] = pairs
@@ -596,7 +678,7 @@ def process_notice(
     return build_record(
         target,
         verdict,
-        files_total=len(all_attachments),
+        files_total=len(all_urls),
         files_used=_count_files(units),
         extract_failed=extract_failed,
         error="; ".join(errors)[:500] if errors else None,
@@ -651,6 +733,7 @@ def run_batch(
     judge: Callable[[Sequence[TextSegment]], ReclassVerdict] = judge_notice_texts,
     max_files: int = DEFAULT_MAX_FILES,
     rejudge: bool = False,
+    refetch: bool = False,
     stop: threading.Event | None = None,
     progress_every: int = 100,
     max_cache_bytes: int = int(DEFAULT_MAX_DISK_GB * 1024**3),
@@ -689,6 +772,7 @@ def run_batch(
                 text_cache=text_cache,
                 work_dir=work_dir,
                 rejudge=rejudge,
+                refetch=refetch,
             )
             if record is None:
                 stats.skipped_uncached += 1
@@ -722,6 +806,173 @@ def run_batch(
     return stats
 
 
+def _chunked(values: Sequence[str], size: int) -> Iterator[list[str]]:
+    for start in range(0, len(values), size):
+        yield list(values[start : start + size])
+
+
+def _load_rows_for_bids(session: Session, bid_nos: Sequence[str]) -> list[Any]:
+    """공고번호 묶음의 모든 차수 행을 읽습니다. SELECT 만 씁니다."""
+    unique = list(dict.fromkeys(bid_nos))
+    rows: list[Any] = []
+    sql = """
+        SELECT bid_ntce_no, bid_ntce_ord, bid_ntce_dt, category, raw_data
+        FROM bid_announcements
+        WHERE bid_ntce_no IN :bids
+    """
+    statement = sql_text(sql).bindparams(bindparam("bids", expanding=True))
+    for chunk in _chunked(unique, 500):
+        rows.extend(session.execute(statement, {"bids": chunk}).mappings())
+    return rows
+
+
+def _sibling_raws(rows: Sequence[Any]) -> dict[str, list[tuple[str, dict[str, Any]]]]:
+    """공고번호별 다른 차수 (차수, raw_data) 를 상위 차수부터 모읍니다."""
+    grouped: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for row in rows:
+        bid_no = str(row["bid_ntce_no"])
+        order = str(row["bid_ntce_ord"])
+        grouped.setdefault(bid_no, []).append((order, _raw_dict(row["raw_data"])))
+    for items in grouped.values():
+        items.sort(key=lambda item: -_order_number(item[0]))
+    return grouped
+
+
+def build_notice_targets(
+    session: Session,
+    notices: Sequence[tuple[str, str]],
+    *,
+    include_other_orders: bool = False,
+) -> list[NoticeTarget]:
+    """지정한 (공고번호, 차수) 만 DB 에서 읽어 대상으로 만듭니다.
+
+    --include-other-orders 이면 같은 공고번호의 다른 차수 raw_data 를 상위
+    차수부터 대상에 붙입니다.
+    """
+    if not notices:
+        return []
+    rows = _load_rows_for_bids(session, [bid_no for bid_no, _ in notices])
+    by_key = {(str(row["bid_ntce_no"]), str(row["bid_ntce_ord"])): row for row in rows}
+    siblings = _sibling_raws(rows) if include_other_orders else {}
+    targets: list[NoticeTarget] = []
+    for bid_no, order in notices:
+        row = by_key.get((bid_no, order))
+        if row is None:
+            log(f"  지정 공고를 DB 에서 찾지 못했습니다: {bid_no}_{order}")
+            continue
+        raw = _raw_dict(row["raw_data"])
+        other_orders = (
+            tuple(
+                (other_order, other_raw)
+                for other_order, other_raw in siblings.get(bid_no, ())
+                if other_order != order
+            )
+            if include_other_orders
+            else ()
+        )
+        targets.append(
+            NoticeTarget(
+                bid_ntce_no=bid_no,
+                bid_ntce_ord=order,
+                category=str(row.get("category") or "Servc"),
+                source_method_code=str(raw.get("sucsfbidMthdCd") or ""),
+                raw_data=raw,
+                bid_ntce_dt=row.get("bid_ntce_dt"),
+                other_orders=other_orders,
+            )
+        )
+    return targets
+
+
+def summarize_notice_plan(
+    targets: Sequence[NoticeTarget],
+    *,
+    text_cache: TextCache,
+    max_files: int = DEFAULT_MAX_FILES,
+    rejudge: bool = False,
+    refetch: bool = False,
+) -> tuple[list[tuple[NoticeTarget, int]], int]:
+    """공고별 새로 받을 첨부 수와 합계를 셉니다. 내려받기는 하지 않습니다."""
+    plan: list[tuple[NoticeTarget, int]] = []
+    total = 0
+    for target in targets:
+        cached = text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord) is not None
+        if rejudge or (cached and not refetch):
+            needed = 0
+        else:
+            needed = len(
+                select_notice_attachments(
+                    target.raw_data,
+                    target.bid_ntce_ord,
+                    target.other_orders,
+                    max_files,
+                )
+            )
+        plan.append((target, needed))
+        total += needed
+    return plan, total
+
+
+def parse_notices_file(path: Path) -> list[tuple[str, str]]:
+    """지정 공고 목록 파일을 (공고번호, 차수) 목록으로 읽습니다.
+
+    JSON 은 `bid_ntce_no`·`bid_ntce_ord` 키를 가진 객체 목록을 받고, 그 밖의
+    파일은 `공고번호_차수` 한 줄 형식으로 읽습니다. 빈 줄과 `#` 주석은 건너뜁니다.
+    """
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"공고 목록을 읽지 못했습니다: {path} ({exc})") from exc
+    text = content.strip()
+    items: list[Any]
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except ValueError as exc:
+            raise ValueError(f"공고 목록 JSON 이 잘못되었습니다: {path}") from exc
+        if isinstance(payload, dict):
+            payload = payload.get("notices", payload.get("items"))
+        if not isinstance(payload, list):
+            raise ValueError(f"공고 목록 JSON 은 배열이어야 합니다: {path}")
+        items = payload
+    else:
+        items = [
+            line
+            for line in content.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+
+    notices: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if isinstance(item, dict):
+            bid_no = str(item.get("bid_ntce_no") or "").strip()
+            order = str(item.get("bid_ntce_ord") or "").strip()
+        else:
+            raw = str(item).strip()
+            if "_" in raw:
+                bid_no, _, order = raw.rpartition("_")
+            else:
+                parts = raw.split(None, 1)
+                if len(parts) != 2:
+                    raise ValueError(f"공고 목록 항목 형식이 잘못되었습니다: {item!r}")
+                bid_no, order = parts
+            bid_no = bid_no.strip()
+            order = order.strip()
+        if order.isdigit():
+            order = order.zfill(3)
+        if not bid_no or not order:
+            raise ValueError(f"공고 목록 항목 형식이 잘못되었습니다: {item!r}")
+        key = (bid_no, order)
+        if key in seen:
+            continue
+        seen.add(key)
+        notices.append(key)
+    if not notices:
+        raise ValueError(f"공고 목록이 비어 있습니다: {path}")
+    return notices
+
+
 def _max_orders(
     session: Session,
     code: str,
@@ -753,6 +1004,7 @@ def iter_targets(
     since: datetime,
     limit: int = 0,
     page_size: int = DEFAULT_PAGE_SIZE,
+    include_other_orders: bool = False,
 ) -> Iterator[NoticeTarget]:
     """최신 공고부터 키셋 페이지네이션으로 대상을 넘깁니다."""
     if page_size <= 0:
@@ -804,6 +1056,16 @@ def iter_targets(
         rows = list(session.execute(sql_text(sql), params).mappings())
         if not rows:
             return
+        siblings = (
+            _sibling_raws(
+                _load_rows_for_bids(
+                    session,
+                    [str(row["bid_ntce_no"]) for row in rows],
+                )
+            )
+            if include_other_orders
+            else {}
+        )
         for row in rows:
             bid_no = str(row["bid_ntce_no"])
             order = str(row["bid_ntce_ord"])
@@ -819,6 +1081,11 @@ def iter_targets(
                 source_method_code=code,
                 raw_data=_raw_dict(row["raw_data"]),
                 bid_ntce_dt=cursor_dt,
+                other_orders=tuple(
+                    (other_order, other_raw)
+                    for other_order, other_raw in siblings.get(bid_no, ())
+                    if other_order != order
+                ),
             )
             if limit and emitted >= limit:
                 return
@@ -855,6 +1122,19 @@ def _out_path_for(code: str, out_arg: str | None, rejudge: bool) -> Path:
     return _resolve(DEFAULT_OUT_DIR) / f"results_{code}{suffix}.jsonl"
 
 
+def _notices_out_path(
+    code: str,
+    out_arg: str | None,
+    *,
+    rejudge: bool,
+    refetch: bool,
+) -> Path:
+    if out_arg:
+        return _resolve(out_arg)
+    suffix = "_rejudge" if rejudge else ("_refetch" if refetch else "_notices")
+    return _resolve(DEFAULT_OUT_DIR) / f"results_{code}{suffix}.jsonl"
+
+
 def _fmt_seconds(seconds: float) -> str:
     if seconds >= 3600:
         return f"{seconds / 3600:.1f}시간"
@@ -882,6 +1162,21 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--max-disk-gb", type=float, default=DEFAULT_MAX_DISK_GB)
     parser.add_argument("--rejudge", action="store_true", help="텍스트 캐시만으로 재판정")
+    parser.add_argument(
+        "--notices",
+        default=None,
+        help="지정 공고 목록 JSON 또는 '공고번호_차수' 줄 파일",
+    )
+    parser.add_argument(
+        "--refetch",
+        action="store_true",
+        help="지정 공고의 텍스트 캐시를 무시하고 첨부를 다시 받음",
+    )
+    parser.add_argument(
+        "--include-other-orders",
+        action="store_true",
+        help="같은 공고번호의 다른 차수 raw_data 첨부도 후보에 더함",
+    )
     parser.add_argument("--dry-run", action="store_true", help="대상 수와 예상 시간만 출력")
     parser.add_argument("--progress-every", type=int, default=100)
     return parser.parse_args(argv)
@@ -898,11 +1193,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     work_dir = _resolve(args.work_dir)
     max_cache_bytes = int(max(args.max_disk_gb, 0.0) * 1024**3)
 
+    notices: list[tuple[str, str]] | None = None
+    if args.notices:
+        try:
+            notices = parse_notices_file(_resolve(args.notices))
+        except ValueError as exc:
+            log(str(exc))
+            return 2
+
     from src.app.core.db import SessionLocal
 
     session = SessionLocal()
     try:
         if args.dry_run:
+            if notices is not None:
+                targets = build_notice_targets(
+                    session,
+                    notices,
+                    include_other_orders=args.include_other_orders,
+                )
+                plan, total_files = summarize_notice_plan(
+                    targets,
+                    text_cache=text_cache,
+                    max_files=args.max_files,
+                    rejudge=args.rejudge,
+                    refetch=args.refetch,
+                )
+                for target, needed in plan:
+                    log(f"{target.bid_ntce_no}_{target.bid_ntce_ord}: 새 첨부 {needed}개")
+                seconds = (
+                    total_files * SECONDS_PER_FILE_ESTIMATE
+                    + len(plan) * SECONDS_PER_NOTICE_ESTIMATE
+                )
+                log(
+                    f"지정 공고 {len(plan)}건, 새로 받을 첨부 {total_files}개, "
+                    f"예상 {_fmt_seconds(seconds)}"
+                )
+                return 0
             total = 0
             for code in codes:
                 count = count_targets(session, code, since)
@@ -924,6 +1251,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         limiter = RateLimiter()
         fetcher = HttpAttachmentFetcher(limiter)
         grand = BatchStats()
+
+        if notices is not None:
+            targets = build_notice_targets(
+                session,
+                notices,
+                include_other_orders=args.include_other_orders,
+            )
+            out_path = _notices_out_path(
+                codes[0],
+                args.out,
+                rejudge=args.rejudge,
+                refetch=args.refetch,
+            )
+            log(f"지정 공고 {len(targets)}건, 출력 {out_path}")
+            stats = run_batch(
+                targets,
+                out_path=out_path,
+                text_cache=text_cache,
+                work_dir=work_dir,
+                download=fetcher.get,
+                max_files=args.max_files,
+                rejudge=args.rejudge,
+                refetch=args.refetch,
+                stop=stop,
+                progress_every=args.progress_every,
+                max_cache_bytes=max_cache_bytes,
+                total_expected=len(targets),
+            )
+            log(
+                f"지정 공고: 완료 처리 {stats.processed}건 양성 {stats.positive} "
+                f"실패 {stats.failed} 건너뜀 {stats.skipped} "
+                f"skipped_uncached={stats.skipped_uncached}"
+            )
+            log(f"전체: {stats.as_dict()}")
+            return 0
+
         for code in codes:
             total_expected = count_targets(session, code, since)
             if args.limit:
@@ -937,6 +1300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     since=since,
                     limit=args.limit,
                     page_size=args.page_size,
+                    include_other_orders=args.include_other_orders,
                 ),
                 out_path=out_path,
                 text_cache=text_cache,
@@ -944,6 +1308,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 download=fetcher.get,
                 max_files=args.max_files,
                 rejudge=args.rejudge,
+                refetch=args.refetch,
                 stop=stop,
                 progress_every=args.progress_every,
                 max_cache_bytes=max_cache_bytes,
