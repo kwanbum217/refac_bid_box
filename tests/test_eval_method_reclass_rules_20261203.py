@@ -104,7 +104,7 @@ def test_confusion_and_metrics(tmp_path: Path) -> None:
     assert metrics["recall"] == 1.0
     assert report["counts"]["records"] == 5
     assert report["counts"]["dev"] + report["counts"]["holdout"] == 5
-    assert report["rule_version"] == "r7-20261203"
+    assert report["rule_version"] == "r8-20261203"
 
 
 def test_errors_carry_bid_verdict_quote_and_rule(tmp_path: Path) -> None:

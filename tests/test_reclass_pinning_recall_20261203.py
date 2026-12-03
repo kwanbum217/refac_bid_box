@@ -24,10 +24,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r7() -> None:
+def test_rule_version_is_r8() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r7-20261203"
+    assert RULE_VERSION == "r8-20261203"
 
 
 def test_enumeration_period_keeps_subtype_clause() -> None:

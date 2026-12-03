@@ -36,7 +36,12 @@ from typing import Protocol
 # (fallback)입니다. R7-1 저가·소액, R7-2 다른 선정방식, R7-3 적격심사 문맥이며,
 # R7-4(기준명 단독 양성 금지)는 R7-3 의 전제입니다. 기존 양성·음성 분기는 그대로
 # 두어 r6 확정 판정이 바뀌지 않게 합니다.
-RULE_VERSION = "r7-20261203"
+#
+# r8(R-20)은 제목·머리글만 보고 적격심사로 확정하던 오탐을 막습니다. 머리글 줄
+# 안에만 있는 양성 근거는 세지 않고, 같은 문단 범위의 본문이 기존 규칙으로
+# 양성·음성·보류를 결정하게 합니다. R7-3 꼬리의 배점표 언급도 결정 문장 없이
+# 양성으로 세지 않도록 좁혔습니다.
+RULE_VERSION = "r8-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -464,14 +469,59 @@ _PARAGRAPH_NEGATION = re.compile(
 # 있으면 음성보다 먼저 양성으로 확정합니다. 기준명 단독은 양성이 아닙니다(R7-4).
 _R7_CONTEXT = re.compile(r"적격심사|종합평점|통과점수|배점|평점|세부기준")
 
+# r8(R-20): "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지 않게
+# 합니다. 번호·기호로 시작하고 서술어 없이 끝나는 짧은 줄을 머리글로 봅니다.
+# 머리글 바로 뒤 본문은 기존 문단 판정(양성·음성·보류)이 그대로 처리합니다.
+_HEADING_MARKER = re.compile(
+    r"^(?:\d{1,3}\s*[.)]|\d{1,3}\s|[①-⑳]|[가-힣][.)]"
+    r"|[○●◦•▪■□◆◇▣▶▷※*\-])"
+)
+_HEADING_MAX_COMPACT = 40
+# 점수 기준선·조건이 붙은 줄은 머리글이 아니라 실제 판정 문장입니다. 예:
+# "4) 사업수행능력과 입찰가격의 종합평점이 90점 이상인 경우 수행기관으로 지정"
+_HEADING_CONTENT = re.compile(r"\d{1,3}(?:\.\d+)?점|이상|이내|경우")
+_PREDICATE_ENDINGS = (
+    "합니다",
+    "입니다",
+    "습니다",
+    "됩니다",
+    "한다",
+    "된다",
+    "이다",
+    "아니다",
+    "있다",
+    "없다",
+    "하며",
+    "하고",
+    "하여",
+    "되어",
+    "이며",
+    "이고",
+    "해요",
+    "예요",
+    "이에요",
+    "세요",
+    "어요",
+    "아요",
+    "지요",
+    "네요",
+)
+
 _R7_QUALIFICATION_CONTEXT_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
         r"적격심사[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
         r"적격심사[^.]{0,40}?세부기준[^.]{0,40}?에준",
+        # Q-23 관찰: 기준명 뒤 꼬리는 서류·배점표를 단순 언급해도 양성이 됐습니다.
+        # 종합평점 기준선, 낙찰자 결정, 배점과 결정이 함께 있는 문장만 인정합니다.
         r"(?:건설엔지니어링|건설기술|기술·학술|기술학술)[^.]{0,30}?적격심사"
         r"[^.]{0,40}?(?:낙찰자)?결정기준"
-        r"[\s\S]{0,200}?(?:종합평점|낙찰자(?:로|를|가)?(?:결정|선정)|배점)",
+        r"[\s\S]{0,200}?(?:"
+        r"종합평점[^.]{0,30}?(?:이상|이내)"
+        r"|낙찰자(?:로|를|가)?(?:결정|선정)"
+        r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
+        r"|배점[^.]{0,20}?(?:종합평점|낙찰자)"
+        r")",
         r"적격심사대상(?:용역|자)?[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
     )
 )
@@ -644,6 +694,52 @@ def _normalize(text: str) -> _NormalizedText:
         display="".join(display_chars),
         positions=tuple(positions),
     )
+
+
+def _is_heading_line(line: str) -> bool:
+    """번호·기호로 시작하고 서술어 없이 끝나는 짧은 줄인지 판정합니다."""
+    normalized = unicodedata.normalize("NFKC", line).strip()
+    compact = "".join(normalized.split())
+    if not compact or len(compact) > _HEADING_MAX_COMPACT:
+        return False
+    if _HEADING_MARKER.match(normalized) is None:
+        return False
+    if _HEADING_CONTENT.search(compact) is not None:
+        return False
+    body = compact.rstrip(".,:;·…\"')]}>")
+    return not body.endswith(_PREDICATE_ENDINGS) and not body.endswith("다")
+
+
+def _heading_spans(raw_text: str) -> list[tuple[int, int]]:
+    """머리글 줄이 차지하는 압축 텍스트 구간을 돌려줍니다."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for line in raw_text.splitlines():
+        length = len(_normalize(line).compact)
+        if length and _is_heading_line(line):
+            spans.append((start, start + length))
+        start += length
+    return spans
+
+
+def _heading_only(segment_text: str, start: int, end: int) -> bool:
+    """근거 구간이 머리글 줄 안에만 있으면 양성 근거로 세지 않습니다."""
+    return any(
+        span_start <= start and end <= span_end
+        for span_start, span_end in _heading_spans(segment_text)
+    )
+
+
+def _body_compact(compact: str, segment_text: str) -> str:
+    """머리글 줄을 지운 본문 압축 텍스트를 돌려줍니다. 위치는 보존합니다."""
+    spans = _heading_spans(segment_text)
+    if not spans:
+        return compact
+    chars = list(compact)
+    for start, end in spans:
+        for offset in range(start, min(end, len(chars))):
+            chars[offset] = " "
+    return "".join(chars)
 
 
 def _quote(text: _NormalizedText, start: int, end: int) -> str:
@@ -1170,11 +1266,14 @@ def _positive_evidence(
     segment_index: int,
     text: _NormalizedText,
     file_priority: int,
+    segment_text: str,
 ) -> list[_Evidence]:
     evidence: list[_Evidence] = []
     standards = _standard_matches(text)
     best_standard = _best_standard(standards)
     for positive_rule, start, end in _pattern_matches(text, frozenset({KIND_POSITIVE})):
+        if _heading_only(segment_text, start, end):
+            continue
         evidence.append(
             _Evidence(
                 segment_index=segment_index,
@@ -1219,20 +1318,21 @@ def _r7_fallback(
     """
     positives: list[tuple[int, int, int]] = []
     negatives: list[tuple[int, int, int, str, str]] = []
-    for index, (_segment, text) in enumerate(prepared):
+    for index, (segment, text) in enumerate(prepared):
+        body = _body_compact(text.compact, segment.text)
         matched_positive = None
         for pattern in _R7_QUALIFICATION_CONTEXT_PATTERNS:
-            match = pattern.search(text.compact)
+            match = pattern.search(body)
             if match is not None:
                 matched_positive = (index, match.start(), match.end())
                 break
         if matched_positive is not None:
             positives.append(matched_positive)
             continue
-        if _R7_CONTEXT.search(text.compact) is not None:
+        if _R7_CONTEXT.search(body) is not None:
             continue
         for pattern in _R7_LOW_PRICE_PATTERNS:
-            match = pattern.search(text.compact)
+            match = pattern.search(body)
             if match is not None:
                 negatives.append(
                     (
@@ -1246,7 +1346,7 @@ def _r7_fallback(
                 break
         else:
             for pattern in _R7_OTHER_METHOD_PATTERNS:
-                match = pattern.search(text.compact)
+                match = pattern.search(body)
                 if match is not None:
                     negatives.append(
                         (
@@ -1336,7 +1436,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             # 문장(P1·P4·P6)이 들어 있으면 그 문장만 양성으로 인정합니다.
             positives.extend(
                 evidence
-                for evidence in _positive_evidence(index, text, priority)
+                for evidence in _positive_evidence(index, text, priority, segment.text)
                 if evidence.rule_id in _STRONG_DECISION_RULES
             )
             continue
@@ -1380,7 +1480,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                     paragraph_match.end(),
                 )
             )
-        segment_positives = _positive_evidence(index, text, priority)
+        segment_positives = _positive_evidence(index, text, priority, segment.text)
         if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
             # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
             # 이 공고의 방식이 아닙니다.
