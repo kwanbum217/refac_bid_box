@@ -373,7 +373,10 @@ def test_unverified_member_gets_same_sanction_judgment_as_verified(
 
     assert verified_sanction["status"] == "fail"
     assert closed_sanction["status"] == "fail"
-    assert closed_sanction["text"] == verified_sanction["text"]
+    # Q-25(d66c622f) 이후 미확인 회원은 판정 값은 같고 안내 문장만 덧붙습니다.
+    assert closed_sanction["text"] == (
+        f"{verified_sanction['text']} · 국세청 상태조회에서 계속사업자로 확인되지 않은 번호"
+    )
     assert closed_qualification["verdict"] == verified_qualification["verdict"]
     assert closed_qualification["verdict"]["code"] == "NO_GO"
     assert closed_sanction["evidence"][0]["ref"] == "222-33-*****"
