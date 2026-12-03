@@ -32,9 +32,13 @@ from src.app.models.attachments import (
 )
 from src.app.services.announcement_attachments import describe_announcement_links
 from src.app.services.attachments.extract import (
+    DOCX,
+    DOCX_EXTRACTOR,
     HWP,
     HWPX,
     PDF,
+    XLSX,
+    XLSX_EXTRACTOR,
     AttachmentExtractionError,
     TextUnit,
     detect_format,
@@ -60,12 +64,15 @@ _SAFE_NOTICE_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{0,39}$")
 _SAFE_ORD_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{0,9}$")
 _SAFE_EXT_RE = re.compile(r"^[0-9a-z]{1,20}$")
 
-# 형식별 저장 확장자와 텍스트 추출기.
-_FORMAT_EXT = {PDF: "pdf", HWPX: "hwpx", HWP: "hwp"}
+# 형식별 저장 확장자와 텍스트 추출기. 형식 기본값은 TextUnit.extractor 가
+# 비어 있을 때만 쓰고, 실제 행에는 단위별 추출기(PDF 쪽의 ocr 등)를 남깁니다.
+_FORMAT_EXT = {PDF: "pdf", HWPX: "hwpx", HWP: "hwp", DOCX: "docx", XLSX: "xlsx"}
 _FORMAT_EXTRACTOR = {
     PDF: EXTRACTOR_PDFPLUMBER,
     HWPX: EXTRACTOR_HWPX,
     HWP: EXTRACTOR_HWP,
+    DOCX: DOCX_EXTRACTOR,
+    XLSX: XLSX_EXTRACTOR,
 }
 
 
@@ -128,8 +135,8 @@ def _attachment_seq_map(raw_data: Any) -> dict[str, int]:
 def _select_payload(data: bytes, file_name: str) -> tuple[bytes, str, str]:
     """내려받은 바이트에서 실제로 저장할 파일을 고릅니다.
 
-    zip 첨부는 항목 중 지원 형식(PDF·HWPX·HWP)을 우선 고르고, 없으면 첫 항목을
-    씁니다. 압축 해제 실패는 `AttachmentError` 로 호출자에게 넘깁니다.
+    zip 첨부는 항목 중 지원 형식(PDF·HWPX·HWP·DOCX·XLSX)을 우선 고르고, 없으면
+    첫 항목을 씁니다. 압축 해제 실패는 `AttachmentError` 로 호출자에게 넘깁니다.
     """
     format_name = detect_format(data, file_name)
     if format_name != "zip":
@@ -203,6 +210,7 @@ def _build_text_rows(
         text = unit.text
         if not text:
             continue
+        unit_extractor = unit.extractor or extractor
         size = len(text.encode("utf-8"))
         if total + size > MAX_TEXT_BYTES:
             remaining = MAX_TEXT_BYTES - total
@@ -212,7 +220,7 @@ def _build_text_rows(
                         file_id=file_id,
                         page_or_para=unit.index,
                         text=text.encode("utf-8")[:remaining].decode("utf-8", "ignore"),
-                        extractor=extractor,
+                        extractor=unit_extractor,
                         extracted_at=extracted_at,
                     )
                 )
@@ -223,7 +231,7 @@ def _build_text_rows(
                 file_id=file_id,
                 page_or_para=unit.index,
                 text=text,
-                extractor=extractor,
+                extractor=unit_extractor,
                 extracted_at=extracted_at,
             )
         )
