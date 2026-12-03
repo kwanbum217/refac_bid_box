@@ -1500,10 +1500,6 @@ _QUOTE_STRONG_METHOD = re.compile(
     r"|입찰취소|취소합니다|설계공모|제안공모|가격평가100|가격순위|지명경쟁"
     r"|견적제출|견적공고|전자견적|소액견적"
 )
-_QUOTE_CORE_METHOD = re.compile(
-    r"수의계약|수의견적|소액수의|협상에의한|협상적격자|우선협상|최저가|추첨"
-    r"|설계공모|제안공모|가격평가100|가격순위|지명경쟁"
-)
 _QUOTE_WEAK_METHOD = re.compile(
     r"시장조사|수행기관|지정공고|취소공고|등록명부|모집공고|재공고|공모"
 )
@@ -1552,6 +1548,18 @@ class _QuoteCandidate:
     quote: str
 
 
+_QUOTE_PARENTHESIZED = re.compile(r"\([^()]*\)")
+
+
+def _strip_parentheses(compact: str) -> str:
+    """괄호 안 내용을 지운 문자열을 돌려줍니다. 괄호는 겹칠 수 있습니다."""
+    while True:
+        stripped = _QUOTE_PARENTHESIZED.sub("", compact)
+        if stripped == compact:
+            return compact
+        compact = stripped
+
+
 def _grade_quote(quote: str | None, kind: str, heading: bool) -> tuple[int, str]:
     """인용 문자열의 근거 등급과 사유 코드를 돌려줍니다."""
     compact = re.sub(r"\s+", "", quote or "")
@@ -1560,12 +1568,14 @@ def _grade_quote(quote: str | None, kind: str, heading: bool) -> tuple[int, str]
     if kind == KIND_NEGATION and compact:
         # 제목·머리글에 있어도 "적격심사 비대상" 같은 직접 부정은 A 등급입니다.
         return _GRADE_A, QUOTE_BASIS_EXPLICIT_NEGATION
-    strong = _QUOTE_STRONG_METHOD.search(compact) is not None
-    weak = _QUOTE_WEAK_METHOD.search(compact) is not None
+    # 청렴서약문의 "입찰(수의계약 포함)"처럼 괄호 안에만 방식 어구가 있으면
+    # 부적격 근거가 아니므로 방식 어구로 세지 않습니다.
+    evidence = _strip_parentheses(compact)
+    strong = _QUOTE_STRONG_METHOD.search(evidence) is not None
+    weak = _QUOTE_WEAK_METHOD.search(evidence) is not None
     decision = _QUOTE_DECISION_VERB.search(compact) is not None
     noise = _QUOTE_NOISE.search(compact) is not None
-    core = _QUOTE_CORE_METHOD.search(compact) is not None
-    if noise and not (core and not decision):
+    if noise:
         return _GRADE_E, QUOTE_BASIS_NO_EVIDENCE
     if (
         "추첨" in compact
@@ -1580,7 +1590,7 @@ def _grade_quote(quote: str | None, kind: str, heading: bool) -> tuple[int, str]
         grade = _GRADE_B
     else:
         return _GRADE_E, QUOTE_BASIS_NO_EVIDENCE
-    if heading:
+    if heading or _quote_title_like(quote or ""):
         return _GRADE_D, QUOTE_BASIS_HEADING_ONLY
     if grade == _GRADE_B:
         return grade, QUOTE_BASIS_CONTRACT_METHOD
@@ -1629,17 +1639,21 @@ def _negative_quote(
     segment, text = prepared[index]
     quote = _quote(text, start, end)
     heading = _heading_only(segment.text, start, end)
+    title_like = _quote_title_like(quote or "")
     grade, basis = _grade_quote(quote, kind, heading)
     if grade <= _GRADE_C:
         return quote, basis
-    # 이미 3.1 방식·부정 어구를 담은 인용은 교정 대상이 아닙니다. 다만 제목뿐인
-    # 인용이 약한 방식 어구(지정공고·취소공고)만 담았으면 다시 고릅니다.
+    # 이미 3.1 방식·부정 어구를 담은 인용은 교정 대상이 아닙니다. 다만 제목·머리글,
+    # 보일러플레이트성 문장은 다시 고릅니다.
     compact = re.sub(r"\s+", "", quote or "")
+    evidence = _strip_parentheses(compact)
     if (
         kind != KIND_NEGATION
         and quote
-        and _QUOTE_ACCEPTED_METHOD.search(compact)
-        and (_QUOTE_STRONG_METHOD.search(compact) or not _quote_title_like(quote))
+        and not heading
+        and not title_like
+        and _QUOTE_NOISE.search(compact) is None
+        and _QUOTE_ACCEPTED_METHOD.search(evidence)
     ):
         return quote, QUOTE_BASIS_METHOD_MENTION
     best = _scan_method_quote(prepared)

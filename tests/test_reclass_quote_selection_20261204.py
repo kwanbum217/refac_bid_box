@@ -93,6 +93,42 @@ def test_designation_title_uses_body_designation_sentence() -> None:
     assert "지정하고자" in (verdict.quote or "")
 
 
+def test_strong_method_title_is_replaced_by_body_decision_sentence() -> None:
+    verdict = _judge(
+        ("공고문.hwp", "문단 1", "용역 소액수의 견적서 제출안내 공고"),
+        (
+            "공고문.hwp",
+            "문단 2",
+            "최저가격으로 견적서를 제출한 자를 계약상대자로 결정합니다.",
+        ),
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert "계약상대자로 결정" in (verdict.quote or "")
+    assert "제출안내" not in (verdict.quote or "")
+
+
+def test_integrity_pledge_with_parenthesized_method_is_not_quoted() -> None:
+    verdict = _judge(
+        (
+            "공고문.hwp",
+            "문단 1",
+            "입찰참가자격 및 적격심사와 관련하여 입찰(수의계약 포함)에 참여할 때 "
+            "청렴계약 서약과 부패 방지 의무를 이행할 것을 약속합니다.",
+        ),
+        (
+            "공고문.hwp",
+            "문단 2",
+            "최저가격으로 견적서를 제출한 자를 계약상대자로 결정합니다.",
+        ),
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert "청렴" not in (verdict.quote or "")
+    assert "부패" not in (verdict.quote or "")
+    assert "계약상대자로 결정" in (verdict.quote or "")
+
+
 def test_market_research_title_alone_leaves_quote_empty() -> None:
     verdict = _judge(("공고문.hwp", "문단 1", "2027년 세탁물 처리 용역 시장조사 공고"))
 
