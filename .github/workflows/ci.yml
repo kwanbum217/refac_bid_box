@@ -417,9 +417,9 @@ jobs:
       # ZIP 안 지원 파일과 DOCX·XLSX 본문 추출은 재분류 배치의 원문 회복 경로라
       # 전량 시험과 별도로 빠르게 확인합니다. 새 형식 추출 회귀 시험과 기존
       # 첨부 추출 결함 시험, 저장 경로가 행별 추출기(OCR)와 새 형식을 기록하는지
-      # 확인하는 시험을 함께 돌립니다.
+      # 확인하는 시험과 HWP·HWPX·PDF·ZIP 저장 결과 불변 회귀 시험을 함께 돌립니다.
       - name: Run attachment extraction format tests
-        run: uv run pytest tests/test_attachment_zip_docx_xlsx_20261203.py tests/test_attachment_extraction_fixes_20261203.py tests/test_attachment_store_extractor_formats_20261203.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_attachment_zip_docx_xlsx_20261203.py tests/test_attachment_extraction_fixes_20261203.py tests/test_attachment_store_extractor_formats_20261203.py tests/test_attachment_store_hwp_invariance_20261203.py -q -p no:cacheprovider
 
       # 코파일럿 4단계 실회원 경로(등록 POST -> 저장·복호화 -> 01 카드 제재 판정 ->
       # PDF 내려받기)를 시험용 Fernet 키로 한 흐름에 확인합니다. 운영 DB·Redis·
