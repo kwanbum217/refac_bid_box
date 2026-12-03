@@ -447,6 +447,13 @@ jobs:
       - name: Run copilot risk industry precision tests
         run: uv run pytest tests/test_risk_scan_industry_precision_20261203.py -q -p no:cacheprovider
 
+      # S-4 설계 7장 R1~R7(줄바꿈 정규화, 조항 머리글 상속, 문장 창, 어휘·게이트
+      # 확장, 제재 조치 결합, 제외 범위 축소, 추가 변상 무제한 패턴)을 98건에서
+      # 놓친 대표 문장으로 확인합니다. 플래그를 끄면 기존 5개 조항 결과가 그대로인지도
+      # 함께 봅니다.
+      - name: Run copilot risk multisentence rule tests
+        run: uv run pytest tests/test_risk_scan_multisentence_20261204.py -q -p no:cacheprovider
+
       # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
       # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
       # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·

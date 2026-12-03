@@ -79,6 +79,15 @@ INDUSTRY_MESSAGES = {
 }
 
 MAX_QUOTE_LENGTH = 200
+_LEVEL_RANK = {"high": 0, "caution": 1, "normal": 2, "info": 3}
+
+# R1: 문장 종결 부호 뒤가 아닌 단일 줄바꿈은 PDF 하드랩으로 보고 공백으로 잇습니다.
+_LINE_WRAP = re.compile(r"(?<![\n.!?。])\n(?!\n)")
+# R3: 다른 조항의 머리글(제N조)은 문장 창을 끊는 경계로 씁니다.
+_CLAUSE_HEADING = re.compile(r"^\s*제\s*\d+\s*조")
+# R2: 60자 이하이고 문장 종결 부호가 없는 조항 머리글 후보입니다.
+_HEADING_START = re.compile(r"^\s*(?:제\s*\d+\s*조|\[|\d+\s*\.|\(?\d+\)|[①-⑳㉑-㉟]|[-•·ㅇ○◦]\s*)")
+_HEADING_NOUNS = ("해지", "교체", "배상", "위약")
 
 # 계약 종류별 지체상금률 기준표 키. YAML 은 물품을 제조·구매 호로 적습니다.
 _DELAY_KIND_KEYS = {
@@ -131,7 +140,13 @@ _REPLACEMENT_PERSON = (
     "작업자",
     "종업원",
     "적임자",
+    "관리책임자",
+    "감리원",
+    "관계자",
+    "책임자",
 )
+# 대체 게이트를 넓히면서 장비·휴일 대체까지 인력 교체로 읽지 않도록 막습니다.
+_REPLACEMENT_FALSE_GATES = ("대체공휴일", "대체수단", "대체복무")
 _REPLACEMENT_THINGS = (
     "장비",
     "공구",
@@ -145,8 +160,9 @@ _REPLACEMENT_THINGS = (
     "안정기",
     "복장",
 )
-_REPLACEMENT_REQUEST = ("요구", "요청", "지시")
+_REPLACEMENT_REQUEST = ("요구", "요청", "지시", "투입", "충원")
 _REPLACEMENT_URGENT = ("즉시", "지체 없이", "지체없이", "기한 내", "이내")
+_REPLACEMENT_GATES = ("교체", "대체", "충원", "변경")
 
 _TERMINATION_MARKERS = ("해지", "해약", "해제", "계약을 종료")
 _TERMINATION_UNILATERAL = (
@@ -163,6 +179,11 @@ _TERMINATION_UNILATERAL = (
     "재량",
     "사유를 묻지",
     "통보만으로",
+    "중도 계약해지",
+    "중도계약해지",
+    "중도 해지",
+    "자동 해지",
+    "계약기간 중이라도",
 )
 # 법정 제재·청렴 서약·최고 절차·쌍방 합의에 따른 해지는 일방 해지가 아닙니다.
 _TERMINATION_EXCLUDES = (
@@ -183,6 +204,8 @@ _TERMINATION_EXCLUDES = (
     "합의로 계약을 해지",
     "합의하여 계약을 해지",
 )
+# 서약·감수 문구는 문장 전체가 법정 제재에 대한 약정이라 절 단위로 나누지 않습니다.
+_TERMINATION_GLOBAL_EXCLUDES = ("서약", "감수하겠")
 _TERMINATION_IMMUNITY = (
     "배상책임을 지지 아니",
     "배상 책임을 지지 아니",
@@ -195,6 +218,16 @@ _TERMINATION_IMMUNITY = (
     "청구할 수 없",
     "책임을 지지 아니",
     "책임을 지지 않",
+)
+# R5.1: 통지·최고 절차 없이 해지와 벌점·감액·환수를 함께 붙이는 제재 조치형입니다.
+_SANCTION_MARKERS = ("벌점", "감액", "환수")
+_NORMAL_PROCEDURE_MARKERS = (
+    "사전 통지",
+    "사전통지",
+    "1개월 전",
+    "1개월전",
+    "최고",
+    "이의",
 )
 
 _DEDUCTION_AMOUNT = ("대가", "대금", "용역비", "계약금액", "기성금", "단가", "금액")
@@ -314,17 +347,77 @@ def scan_risks(
     include_industry = industry_clauses_enabled()
     findings: list[RiskFinding] = []
     seen: set[tuple[str, str]] = set()
+    # R7: 업종 조항은 같은 단위 안에서 가장 높은 심각도 하나만 남깁니다.
+    industry_seen: dict[tuple[str, str, int], int] = {}
+    heading = ""
     for unit in units:
-        for sentence in _split_sentences(unit.text):
+        text = unit.text
+        if include_industry:
+            text = _normalize_line_wraps(text, unit_type=str(unit.unit_type))
+        sentences = _split_sentences(text)
+        for index, sentence in enumerate(sentences):
+            context = _sentence_window(sentences, index, heading) if include_industry else sentence
             for finding in _scan_sentence(
-                sentence, unit, contract_kind, contract_scope, table, include_industry
+                sentence, context, unit, contract_kind, contract_scope, table, include_industry
             ):
+                if include_industry and finding.clause in INDUSTRY_CLAUSES:
+                    unit_key = (finding.clause, str(unit.unit_type), int(unit.index))
+                    previous = industry_seen.get(unit_key)
+                    if previous is None:
+                        industry_seen[unit_key] = len(findings)
+                        findings.append(finding)
+                    elif _LEVEL_RANK.get(finding.level, 99) < _LEVEL_RANK.get(
+                        findings[previous].level, 99
+                    ):
+                        findings[previous] = finding
+                    continue
                 key = (finding.clause, finding.quote)
                 if key in seen:
                     continue
                 seen.add(key)
                 findings.append(finding)
+        heading = _clause_heading(unit.text) if include_industry else ""
     return findings
+
+
+def _normalize_line_wraps(text: str, *, unit_type: str) -> str:
+    """R1. 표 셀이 아닌 단위의 하드랩 줄바꿈을 공백으로 잇습니다."""
+    normalized = text.replace("\u00a0", " ")
+    if unit_type == "cell":
+        return normalized
+    return _LINE_WRAP.sub(" ", normalized)
+
+
+def _clause_heading(text: str) -> str:
+    """R2. 앞 단위가 붙여 줄 조항 머리글이면 그 텍스트를 돌려줍니다."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 60:
+        return ""
+    if stripped[-1] in ".!?。":
+        return ""
+    if _CLAUSE_HEADING.match(stripped) or _HEADING_START.match(stripped):
+        return stripped
+    if stripped.endswith(_HEADING_NOUNS):
+        return stripped
+    return ""
+
+
+def _is_clause_heading(sentence: str) -> bool:
+    return _CLAUSE_HEADING.match(sentence.strip()) is not None
+
+
+def _sentence_window(sentences: Sequence[str], index: int, heading: str) -> str:
+    """R3. 현재 문장 앞뒤 한 문장을 이어 붙이고 머리글을 앞에 둡니다."""
+    parts: list[str] = []
+    if index > 0 and not _is_clause_heading(sentences[index - 1]):
+        parts.append(sentences[index - 1])
+    parts.append(sentences[index])
+    if index + 1 < len(sentences) and not _is_clause_heading(sentences[index + 1]):
+        parts.append(sentences[index + 1])
+    body = ", ".join(parts)
+    if heading and heading not in body:
+        return f"{heading}, {body}"
+    return body
 
 
 def _split_sentences(text: str) -> list[str]:
@@ -332,8 +425,36 @@ def _split_sentences(text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
+def _split_top_level(sentence: str) -> list[str]:
+    """괄호 안 쉼표는 나누지 않고 최상위 쉼표에서 절을 나눕니다."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for position, char in enumerate(sentence):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            parts.append(sentence[start:position])
+            start = position + 1
+    parts.append(sentence[start:])
+    return parts
+
+
+def _strip_excluded_clauses(sentence: str) -> str:
+    """R5.2. 제외어가 있는 절만 버리고 나머지 해지 절은 살립니다."""
+    kept = [
+        segment.strip()
+        for segment in _split_top_level(sentence)
+        if segment.strip() and not any(marker in segment for marker in _TERMINATION_EXCLUDES)
+    ]
+    return ", ".join(kept)
+
+
 def _scan_sentence(
     sentence: str,
+    context: str,
     unit: TextUnit,
     contract_kind: str,
     contract_scope: str,
@@ -351,7 +472,7 @@ def _scan_sentence(
         finding = rule(sentence, unit, contract_kind, contract_scope, baselines)
         if finding is not None:
             findings.append(finding)
-    if include_industry:
+    if include_industry and not _clause_heading(sentence):
         for rule in (
             _staff_replacement,
             _unilateral_termination,
@@ -359,7 +480,7 @@ def _scan_sentence(
             _liability_shift,
             _extra_compensation,
         ):
-            finding = rule(sentence, unit, contract_kind, contract_scope, baselines)
+            finding = rule(context, unit, contract_kind, contract_scope, baselines)
             if finding is not None:
                 findings.append(finding)
     return findings
@@ -559,10 +680,14 @@ def _staff_replacement(
     baselines: Baselines,
 ) -> RiskFinding | None:
     """인력 교체를 요구하고 즉시 응하도록 강제하는 문구입니다."""
-    if "교체" not in sentence:
+    if not any(gate in sentence for gate in _REPLACEMENT_GATES):
+        return None
+    if any(phrase in sentence for phrase in _REPLACEMENT_FALSE_GATES):
         return None
     person = any(marker in sentence for marker in _REPLACEMENT_PERSON)
-    if not person and any(marker in sentence for marker in _REPLACEMENT_THINGS):
+    if not person:
+        return None
+    if any(marker in sentence for marker in _REPLACEMENT_THINGS):
         return None
     if _has_legal_duty(sentence):
         return None
@@ -572,7 +697,7 @@ def _staff_replacement(
     urgent = any(phrase in sentence for phrase in _REPLACEMENT_URGENT)
     if any(phrase in sentence for phrase in _REPLACEMENT_STRONG):
         return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "caution")
-    if requested and person:
+    if requested:
         level = "caution" if urgent else "info"
         return _industry_finding(STAFF_REPLACEMENT, unit, sentence, level)
     if "새로운 적임자" in sentence:
@@ -590,13 +715,20 @@ def _unilateral_termination(
     """통지 없이 즉시 해지하거나 해지 뒤 발주기관 면책을 붙인 문구입니다."""
     if not any(marker in sentence for marker in _TERMINATION_MARKERS):
         return None
-    if any(marker in sentence for marker in _TERMINATION_EXCLUDES):
+    if any(marker in sentence for marker in _TERMINATION_GLOBAL_EXCLUDES):
         return None
-    if _has_legal_duty(sentence):
+    text = _strip_excluded_clauses(sentence)
+    if not text or not any(marker in text for marker in _TERMINATION_MARKERS):
         return None
-    unilateral = any(marker in sentence for marker in _TERMINATION_UNILATERAL)
-    immunity = any(marker in sentence for marker in _TERMINATION_IMMUNITY)
+    if _has_legal_duty(text):
+        return None
+    unilateral = any(marker in text for marker in _TERMINATION_UNILATERAL)
+    immunity = any(marker in text for marker in _TERMINATION_IMMUNITY)
     if not unilateral and not immunity:
+        sanction = any(marker in text for marker in _SANCTION_MARKERS)
+        normal_procedure = any(marker in text for marker in _NORMAL_PROCEDURE_MARKERS)
+        if sanction and not normal_procedure:
+            return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, "caution")
         return None
     level = "high" if immunity else "caution"
     return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, level)
@@ -675,6 +807,19 @@ def _extra_compensation(
     ):
         return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     if "위약금" in sentence and any(marker in sentence for marker in _EXTRA_COMPENSATION_MARKERS):
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    # R4: 위약금과 같은 구조의 위약벌·벌칙금·벌과금 부과 문구입니다.
+    if any(word in sentence for word in ("위약벌", "벌칙금", "벌과금")) and any(
+        marker in sentence for marker in ("부과", "부담", "징수", "납부")
+    ):
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    # R6: 용역비·계약금액을 넘는 배상금 납부는 상한 없는 변상 후보입니다.
+    if (
+        "초과" in sentence
+        and ("배상금" in sentence or "변상" in sentence)
+        and "납부" in sentence
+        and ("용역비" in sentence or "계약금액" in sentence)
+    ):
         return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     return None
 
