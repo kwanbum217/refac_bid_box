@@ -31,7 +31,7 @@ from typing import Protocol
 # 기준명 선처리(D5), N1 주어 한정(D4), N5 서류 부정 제외, 비용구간 결합(P1·P5)
 # 으로 보류와 오탐을 줄이고, 점수 표현 정규화·가격-only 음성 확장으로 놓친 양성과
 # 보류를 회복합니다.
-RULE_VERSION = "r5-20261203"
+RULE_VERSION = "r6-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -778,8 +778,43 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("어장", "FISHERY_CLEANUP"),
     ("기타일반", "GENERAL"),
 )
+# 세부유형 자리에 '일반용역'만 적힌 문장은 기타 일반용역(GENERAL)으로 읽습니다.
+# 기준 이름 자체에 들어간 '일반용역'(예: 경기도 일반용역 적격심사 세부기준)과
+# 구분하려고, 문장에 별표가 하나뿐이고 그 별표 바로 뒤에 '일반용역'이 붙은 경우만
+# 세부유형 표기로 인정합니다. 별표가 둘이면 어느 별표인지 확정하지 않습니다.
+_LOCAL_GENERAL_AFTER_ANNEX = re.compile(
+    r"별표\s*\d+(?:\s*[-\u2013~]\s*\d+)?[^가-힣0-9]{0,4}일반용역"
+)
+
+
+def _local_general_label(compact: str) -> bool:
+    refs = {re.sub(r"\s+", "", match.group(1)) for match in _TABLE_REF.finditer(compact)}
+    if len(refs) != 1:
+        return False
+    return _LOCAL_GENERAL_AFTER_ANNEX.search(compact) is not None
+
+
 _LOCAL_CITATION_VERB = re.compile(r"적용|의하|의거|따라|심사")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+")
+# '별표 1-3.'·'제5조.'·'가.' 처럼 열거 항목을 끝내는 마침표는 문장 경계가 아닙니다.
+# 여기서 자르면 같은 근거 문장의 세부유형·적용 어구가 다음 문장으로 넘어갑니다.
+_ENUMERATION_TAIL = re.compile(
+    r"(?:별표|붙임|제)\s*\d+(?:\s*[-\u2013~]\s*\d+)?\.$|(?:^|\s)[가-하]\.$"
+)
+
+
+def _split_sentences(display: str) -> list[str]:
+    """열거 마침표에서는 자르지 않고 근거 문장을 이어서 자릅니다."""
+    sentences: list[str] = []
+    start = 0
+    for match in _SENTENCE_SPLIT.finditer(display):
+        tail = display[max(0, match.start() - 16) : match.start()]
+        if _ENUMERATION_TAIL.search(tail) is not None:
+            continue
+        sentences.append(display[start : match.start()])
+        start = match.end()
+    sentences.append(display[start:])
+    return sentences
 
 
 @lru_cache(maxsize=1)
@@ -806,7 +841,7 @@ def _local_representative_rules() -> dict[tuple[str, str], str | None]:
     return result
 
 
-_PPS_CITATION_VERB = re.compile(r"적용|준용|의거|따라|의하")
+_PPS_CITATION_VERB = re.compile(r"적용|준용|의거|따라|의하|평가기준|기준은")
 
 
 def _has_citation_verb(compact: str, start: int, end: int) -> bool:
@@ -833,6 +868,8 @@ def _local_service_type(compact: str) -> str | None:
             found.append(service_type)
     if len(found) == 1:
         return found[0]
+    if not found and _local_general_label(compact):
+        return "GENERAL"
     return None
 
 
@@ -843,7 +880,7 @@ def _local_rule_key(text: _NormalizedText) -> str | None:
     있어야 합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
     근사하지 않고 None 입니다.
     """
-    for sentence in _SENTENCE_SPLIT.split(text.display):
+    for sentence in _split_sentences(text.display):
         compact = _normalize(sentence).compact
         if not compact:
             continue
@@ -868,13 +905,18 @@ def _local_rule_key(text: _NormalizedText) -> str | None:
     return None
 
 
-def _pps_general_rule_key(text: _NormalizedText) -> str | None:
-    """조달청 일반용역 문장에서 세부유형·고시금액 띠로 별표 하나를 확정합니다."""
+def _pps_general_rule_key(text: _NormalizedText, *, forward_only: bool = False) -> str | None:
+    """조달청 일반용역 문장에서 세부유형·고시금액 띠로 별표 하나를 확정합니다.
+
+    앞뒤 문단을 붙여 볼 때는 기준 이름 뒤쪽만 봅니다. 앞 문단의 다른 안내(예:
+    투찰하한율 고시금액 띠)를 이 기준의 띠로 잘못 읽지 않기 위해서입니다.
+    """
     compact = text.compact
     for match in _PPS_GENERAL_STANDARD.finditer(compact):
         if not _has_citation_verb(compact, match.start(), match.end()):
             continue
-        window = compact[max(0, match.start() - 160) : match.end() + 160]
+        window_start = match.end() if forward_only else max(0, match.start() - 160)
+        window = compact[window_start : match.end() + 160]
         families: list[tuple[str, str | None]] = []
         for marker, single_annex in _PPS_SINGLE_MARKERS:
             if marker in window:
@@ -943,28 +985,85 @@ def _mois_tech_rule_key(text: _NormalizedText) -> str | None:
     return None
 
 
+def _standard_path_key(
+    standard: StandardRule | None,
+    text: _NormalizedText,
+    *,
+    forward_only: bool = False,
+) -> str | None:
+    """기준 종류에 맞는 조달청·행안부 별표 확정 경로만 실행합니다.
+
+    앞뒤 문단을 붙인 창에서는 일반용역 별표 경로만 봅니다. 기술용역 기준은
+    '별도로 정하지 아니한 사항은 …에 의한다' 같은 잔여 조항에도 이름이 나와,
+    문단을 넓히면 이 공고의 적용 기준이 아닌 문장을 고정할 수 있습니다.
+    """
+    if standard is not None and standard.key == "g2b_general_service":
+        if forward_only:
+            return _pps_general_rule_key(text, forward_only=True)
+        return _pps_tech_rule_key(text) or _pps_general_rule_key(text)
+    if standard is not None and standard.key == "mois_local_decision":
+        return _mois_tech_rule_key(text)
+    return None
+
+
 def _standard_rule_key(standard: StandardRule | None, text: _NormalizedText) -> str | None:
     """근거 문단에서 별표를 하나로 확정할 수 있을 때만 규칙 ID 를 돌려줍니다."""
-    key: str | None = None
-    if standard is not None and standard.key == "g2b_general_service":
-        key = _pps_tech_rule_key(text) or _pps_general_rule_key(text)
-    elif standard is not None and standard.key == "mois_local_decision":
-        key = _mois_tech_rule_key(text)
+    key = _standard_path_key(standard, text)
     if key is not None:
         return key
     return _local_rule_key(text)
 
 
-def _document_rule_key(texts: Sequence[_NormalizedText]) -> str | None:
+_PPS_NEIGHBOR_STANDARDS = frozenset({"g2b_general_service", "mois_local_decision"})
+
+
+def _neighbor_text(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    index: int,
+) -> _NormalizedText | None:
+    """같은 파일에서 바로 앞뒤 문단을 붙인 근거 창을 돌려줍니다.
+
+    '평가기준 :' 다음 줄에 기준 이름과 세부유형이 나뉘어 적힌 공고를 위해 쓰며,
+    다른 파일의 문단은 섞지 않습니다. 세부유형이 둘 이상 잡히면 확정 함수가
+    그대로 None 을 돌려줍니다.
+    """
+    segment = prepared[index][0]
+    parts: list[str] = []
+    for other_index in range(max(0, index - 1), min(len(prepared), index + 2)):
+        other_segment, other_text = prepared[other_index]
+        if other_segment.file_name != segment.file_name:
+            continue
+        parts.append(other_text.compact)
+    if len(parts) < 2:
+        return None
+    joined = "".join(parts)
+    return _NormalizedText(compact=joined, display=joined, positions=())
+
+
+def _document_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
     """문서 전체에서 별표를 하나로 확정합니다.
 
     근거 문단과 인용 문단이 다른 쪽에 있어도 같은 기준을 찾을 수 있도록 모든 문단을
-    봅니다. 서로 다른 기준·별표가 둘 이상 나오면 하나를 고르지 않고 None 입니다.
+    봅니다. 조달청·행안부 기준 문단은 세부유형이 다음 문단에 적히는 경우가 있어 같은
+    파일의 앞뒤 문단까지 붙여 다시 봅니다. 시·도 기준은 기준 이름 자체에 붙은
+    '일반용역'을 세부유형으로 오인하지 않도록 문단 안에서만 봅니다. 서로 다른
+    기준·별표가 둘 이상 나오면 하나를 고르지 않고 None 입니다.
     """
     keys: list[str] = []
-    for text in texts:
+    for index, (_segment, text) in enumerate(prepared):
         standard = _best_standard(_standard_matches(text))
         key = _standard_rule_key(standard, text)
+        if key is None:
+            neighbor = _neighbor_text(prepared, index)
+            if neighbor is not None:
+                neighbor_standard = _best_standard(_standard_matches(neighbor))
+                if (
+                    neighbor_standard is not None
+                    and neighbor_standard.key in _PPS_NEIGHBOR_STANDARDS
+                ):
+                    key = _standard_path_key(neighbor_standard, neighbor, forward_only=True)
         if key is not None and key not in keys:
             keys.append(key)
     return keys[0] if len(keys) == 1 else None
@@ -1156,7 +1255,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display) if standard is not None else None,
-            rule_key=(_document_rule_key(texts) if verdict == VERDICT_QUALIFICATION else None),
+            rule_key=(_document_rule_key(prepared) if verdict == VERDICT_QUALIFICATION else None),
             rule_id=rule_id,
             pass_score=_pass_score(text.display),
             quote=_quote(text, start, end),
