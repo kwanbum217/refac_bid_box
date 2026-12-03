@@ -4,6 +4,10 @@
 납기·계약기간, 일방적 과업 변경, 실적 제한을 규칙으로 찾고 법정 기준표와
 비교합니다. DB·네트워크·LLM 을 쓰지 않는 순수 함수이며, 판정은 기준과의
 비교만 하고 법적 효력을 단정하지 않습니다.
+
+서비스 4개 업종(파견, 경비, 위생관리, 유료직업소개) 과업지시서에서 자주
+나오는 불리한 조항 5개는 `COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED` 가 켜졌을
+때만 함께 찾습니다. 정답 세트 채점 전까지 기본값은 꺼짐입니다.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from src.app.core.config import settings
 from src.app.services.attachments.extract import TextUnit
 
 RULE_VERSION = "v1"
@@ -36,6 +41,22 @@ CLAUSES = (
     UNILATERAL_CHANGE,
     PERFORMANCE_LIMIT,
 )
+
+# 서비스 4개 업종 과업지시서의 불리한 조항입니다. 플래그가 켜졌을 때만
+# 기존 5개 조항 결과에 더해 찾습니다.
+STAFF_REPLACEMENT = "staff_replacement"
+UNILATERAL_TERMINATION = "unilateral_termination"
+PAYMENT_DEDUCTION = "payment_deduction"
+LIABILITY_SHIFT = "liability_shift"
+EXTRA_COMPENSATION = "extra_compensation"
+
+INDUSTRY_CLAUSES = (
+    STAFF_REPLACEMENT,
+    UNILATERAL_TERMINATION,
+    PAYMENT_DEDUCTION,
+    LIABILITY_SHIFT,
+    EXTRA_COMPENSATION,
+)
 CONTRACT_KINDS = ("service", "goods", "construction")
 CONTRACT_SCOPES = ("national", "local")
 LEVELS = ("high", "caution", "normal", "info")
@@ -49,6 +70,13 @@ DEFECT_KIND_UNKNOWN = "공종별 기준 확인 필요"
 PERIOD_NO_BASELINE = "자체 통계 비교는 후속"
 UNILATERAL_MESSAGE = "과업 변경 문구 존재"
 PERFORMANCE_MESSAGE = "실적 제한 문구 존재"
+INDUSTRY_MESSAGES = {
+    STAFF_REPLACEMENT: "인력 교체 요구 문구 존재",
+    UNILATERAL_TERMINATION: "일방 해지 문구 존재",
+    PAYMENT_DEDUCTION: "대가 삭감 문구 존재",
+    LIABILITY_SHIFT: "책임 전가 문구 존재",
+    EXTRA_COMPENSATION: "추가 변상 문구 존재",
+}
 
 MAX_QUOTE_LENGTH = 200
 
@@ -79,6 +107,51 @@ _AMOUNT_MAN = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*만\s*원")
 _AMOUNT_WON = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*원")
 _PERIOD_ANCHORS = ("착수일로부터", "계약일로부터", "계약기간")
 _UNILATERAL_PHRASES = ("이의를 제기할 수 없다", "추가 비용 없이")
+
+# 법령이 이미 정한 의무를 따르는 정상 문장은 업종 조항으로 잡지 않습니다.
+_LEGAL_DUTY_MARKERS = ("법령상", "법령에 따라", "근로기준법", "최저임금")
+# 보험료 사후정산처럼 정상 절차인 정산·감액 문장도 대금 삭감으로 보지 않습니다.
+_NORMAL_SETTLEMENT_MARKERS = ("보험료", "사후정산")
+
+_REPLACEMENT_DUTY = ("응하여야", "응할 의무", "수용하여야")
+_REPLACEMENT_STRONG = ("즉시", "이의를 제기할 수 없", "이의 없이")
+_REPLACEMENT_WEAK = ("상당한 이유가 없는 한",)
+
+_TERMINATION_MARKERS = ("해지", "해약", "계약을 종료")
+_TERMINATION_UNILATERAL = (
+    "즉시",
+    "일방적으로",
+    "사전 통지 없이",
+    "별도의 통지 없이",
+    "아무런 통지 없이",
+)
+_TERMINATION_IMMUNITY = (
+    "배상책임을 지지 아니",
+    "배상하지 아니",
+    "손해배상을 청구할 수 없",
+    "이의를 제기할 수 없",
+    "책임을 지지 아니",
+)
+
+_DEDUCTION_AMOUNT = ("대가", "대금", "용역비", "계약금액", "기성금")
+_DEDUCTION_WORDS = ("삭감", "감액", "공제", "차감")
+_DEDUCTION_NO_OBJECTION = ("이의를 제기할 수 없", "이의 없이", "이의를 제기하지")
+
+_LIABILITY_MARKERS = (
+    "불문하고",
+    "불문하며",
+    "원인여하",
+    "원인 여하",
+    "일체의 배상책임을 지지",
+    "모든 배상책임을 지지",
+    "어떠한 배상책임도 지지",
+)
+_EXTRA_COMPENSATION_MARKERS = ("추가", "별도", "부과", "부담")
+
+
+def industry_clauses_enabled() -> bool:
+    """업종 조항 스캔·노출 플래그입니다. 호출 시점 설정을 읽습니다."""
+    return bool(settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,11 +211,14 @@ def scan_risks(
         raise ValueError(f"지원하지 않는 발주기관 유형입니다: {contract_scope}")
 
     table = _default_baselines() if baselines is None else baselines
+    include_industry = industry_clauses_enabled()
     findings: list[RiskFinding] = []
     seen: set[tuple[str, str]] = set()
     for unit in units:
         for sentence in _split_sentences(unit.text):
-            for finding in _scan_sentence(sentence, unit, contract_kind, contract_scope, table):
+            for finding in _scan_sentence(
+                sentence, unit, contract_kind, contract_scope, table, include_industry
+            ):
                 key = (finding.clause, finding.quote)
                 if key in seen:
                     continue
@@ -162,6 +238,7 @@ def _scan_sentence(
     contract_kind: str,
     contract_scope: str,
     baselines: Baselines,
+    include_industry: bool,
 ) -> list[RiskFinding]:
     findings: list[RiskFinding] = []
     for rule in (
@@ -174,6 +251,17 @@ def _scan_sentence(
         finding = rule(sentence, unit, contract_kind, contract_scope, baselines)
         if finding is not None:
             findings.append(finding)
+    if include_industry:
+        for rule in (
+            _staff_replacement,
+            _unilateral_termination,
+            _payment_deduction,
+            _liability_shift,
+            _extra_compensation,
+        ):
+            finding = rule(sentence, unit, contract_kind, contract_scope, baselines)
+            if finding is not None:
+                findings.append(finding)
     return findings
 
 
@@ -361,6 +449,126 @@ def _amount_won(sentence: str) -> Decimal | None:
                 amount = amount.to_integral_value()
             return amount
     return None
+
+
+def _staff_replacement(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """인력 교체를 요구하고 즉시 응하도록 강제하는 문구입니다."""
+    if "교체" not in sentence:
+        return None
+    if not any(phrase in sentence for phrase in _REPLACEMENT_DUTY):
+        return None
+    if _has_legal_duty(sentence):
+        return None
+    if any(phrase in sentence for phrase in _REPLACEMENT_WEAK):
+        return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "info")
+    if any(phrase in sentence for phrase in _REPLACEMENT_STRONG):
+        return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "caution")
+    return None
+
+
+def _unilateral_termination(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """통지 없이 즉시 해지하거나 해지 뒤 발주기관 면책을 붙인 문구입니다."""
+    if not any(marker in sentence for marker in _TERMINATION_MARKERS):
+        return None
+    if not any(marker in sentence for marker in _TERMINATION_UNILATERAL):
+        return None
+    if _has_legal_duty(sentence):
+        return None
+    level = "high" if any(marker in sentence for marker in _TERMINATION_IMMUNITY) else "caution"
+    return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, level)
+
+
+def _payment_deduction(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """귀책 대가 삭감과 이의 불가, 결원 공제 문구입니다.
+
+    보험료 사후정산처럼 정상 절차인 정산·감액 문장은 제외합니다.
+    """
+    if any(marker in sentence for marker in _NORMAL_SETTLEMENT_MARKERS):
+        return None
+    if not any(word in sentence for word in _DEDUCTION_AMOUNT):
+        return None
+    if not any(word in sentence for word in _DEDUCTION_WORDS):
+        return None
+    if _has_legal_duty(sentence):
+        return None
+    level = "high" if any(phrase in sentence for phrase in _DEDUCTION_NO_OBJECTION) else "caution"
+    return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, level)
+
+
+def _liability_shift(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """원인을 가리지 않고 배상하게 하거나 발주기관 책임을 면제한 문구입니다."""
+    if "배상" not in sentence:
+        return None
+    if not any(marker in sentence for marker in _LIABILITY_MARKERS):
+        return None
+    if _has_legal_duty(sentence):
+        return None
+    return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+
+
+def _extra_compensation(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """계약보증금을 넘는 추가 변상이나 별도 위약금 문구입니다."""
+    if _has_legal_duty(sentence):
+        return None
+    if "추가" in sentence and "변상" in sentence:
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    if (
+        "계약보증금" in sentence
+        and ("초과" in sentence or "이상" in sentence)
+        and ("변상" in sentence or "배상" in sentence)
+    ):
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    if "위약금" in sentence and any(marker in sentence for marker in _EXTRA_COMPENSATION_MARKERS):
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    return None
+
+
+def _has_legal_duty(sentence: str) -> bool:
+    """법령상 책임을 준수한다는 정상 문장인지 확인합니다."""
+    return "책임" in sentence and any(marker in sentence for marker in _LEGAL_DUTY_MARKERS)
+
+
+def _industry_finding(clause: str, unit: TextUnit, sentence: str, level: str) -> RiskFinding:
+    return _finding(
+        clause,
+        unit,
+        sentence,
+        value=None,
+        unit_name="",
+        baseline=None,
+        level=level,
+        message=INDUSTRY_MESSAGES[clause],
+    )
 
 
 def _decimal(raw: str) -> Decimal:
