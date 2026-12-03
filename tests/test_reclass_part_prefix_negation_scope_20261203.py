@@ -176,3 +176,52 @@ def test_notice_level_negation_after_non_marker_condition_stays_negative() -> No
 
     assert verdict.verdict == "not_qualification"
     assert verdict.rule_id == "N1_explicit_negation"
+
+
+# r10c: 연결어미 목록에 없는 종결에서도 부정 어구의 주어가 공고 수준이면
+# 앞선 업체 조건절이 그 부정을 흡수하지 못합니다.
+NOTICE_LEVEL_AFTER_UNLISTED_CONNECTIVE = (
+    "사전등록을 하지 않은 업체는 참가가 제한되므로 본 입찰은 적격심사 비대상입니다."
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        NOTICE_LEVEL_AFTER_UNLISTED_CONNECTIVE,
+        "제출서류를 비치하지 않은 업체에 한하여 본 입찰은 적격심사 비대상으로 합니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한되니 본 입찰은 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한됨을 사유로 하므로 본 입찰은 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한되어 본 입찰은 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가 대상이 아니므로 본 입찰은 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가가 제한된 관계로 본 입찰은 적격심사 비대상입니다.",
+        "사전등록을 하지 않은 업체는 참가를 제한하는 바 본 입찰은 적격심사 비대상입니다.",
+    ],
+)
+def test_notice_level_subject_negation_beats_unlisted_connective(line: str) -> None:
+    """부정 어구의 주어가 공고 수준이면 연결어미와 무관하게 음성입니다."""
+    verdict = _judge(
+        ("입찰공고문.pdf", "문단 1", line),
+        ("입찰공고문.pdf", "문단 2", DECISION_SENTENCE),
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert verdict.rule_id == "N1_explicit_negation"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "본 입찰 공고문을 확인하지 않은 업체는 적격심사 비대상입니다.",
+        "현장설명에 참석하지 않은 업체는 적격심사 비대상입니다.",
+    ],
+)
+def test_company_subject_condition_remains_conditional(line: str) -> None:
+    """부정 어구의 주어가 업체면 종전처럼 조건문 비대상입니다."""
+    verdict = _judge(
+        ("입찰공고문.pdf", "문단 1", line),
+        ("입찰공고문.pdf", "문단 2", DECISION_SENTENCE),
+    )
+
+    assert verdict.verdict == "qualification"
+    assert "종합평점" in (verdict.quote or "")

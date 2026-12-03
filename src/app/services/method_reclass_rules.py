@@ -995,10 +995,15 @@ _CONDITIONAL_SUBJECT = re.compile(
 )
 _CONDITIONAL_MARKER = re.compile(r"않은|않는|않을|하지않|경우|때")
 
-# r10b: 조건절은 조건 마커 뒤에서 그 조건의 서술어가 끝나는 연결어미(며·고·나)나
-# 쉼표 앞까지만입니다. 뒤에 이어지는 '본 입찰은 적격심사 비대상' 같은 공고 수준
-# 주어 절은 조건문으로 흡수하지 않습니다. 주어 바로 뒤 쉼표('업체는,')는 조건
-# 내부 표기이므로 경계로 보지 않습니다.
+# r10c: 부정 어구에 가장 가까운 '은/는' 주어가 공고 자체를 가리키면, 연결어미가
+# 무엇이든 그 부정은 조건문 부정이 아닙니다. 되므로·하므로·한하여처럼 목록에 없는
+# 종결에서 앞선 업체 조건절이 공고 수준 비대상을 흡수하지 않게 합니다.
+_NOTICE_LEVEL_SUBJECT = re.compile(
+    r"(?:본|이번|금번|해당|당해|이|금)\s*(?:입찰|공고|용역|사업|계약|건)"
+)
+
+# r10b 는 조건절이 조건 마커 뒤 연결어미·쉼표에서 끝나는 경우를 보조로 가립니다.
+# 주어 뒤 쉼표('업체는,')는 조건 내부 표기이므로 경계로 보지 않습니다.
 _NOTICE_LEVEL_CLAUSE = r"(?:본|이번|금번|해당|당해)(?:입찰|공고|용역|사업|계약)(?:은|는)"
 _CONDITION_CLAUSE_BOUNDARY = re.compile(
     r"(?<![는은가이]),"
@@ -1007,14 +1012,36 @@ _CONDITION_CLAUSE_BOUNDARY = re.compile(
 )
 
 
+def _notice_level_subject_governs(compact: str, start: int) -> bool:
+    """부정 어구 앞 가장 가까운 '은/는' 주어가 공고 수준인지 판정합니다."""
+    sentence_start = max(0, start - 120)
+    for mark in _SENTENCE_MARKS:
+        position = compact.rfind(mark, sentence_start, start)
+        if position >= 0:
+            sentence_start = max(sentence_start, position + 1)
+    prefix = compact[sentence_start:start]
+    last_marker = None
+    for marker in re.finditer(r"[은는]", prefix):
+        last_marker = marker
+    if last_marker is None:
+        return False
+    tail = prefix[: last_marker.start()][-16:]
+    match = _NOTICE_LEVEL_SUBJECT.search(tail)
+    if match is None:
+        return False
+    return tail[match.end() :].strip() == ""
+
+
 def _conditional_subject_negation(compact: str, start: int, end: int) -> bool:
     """업체·자·입찰자 조건문 안의 '비대상'인지 판정합니다.
 
-    r10b 는 조건 마커 뒤 연결어미·쉼표로 조건절이 끝나면, 그 뒤에 오는 공고
-    수준 '비대상'을 조건문으로 보지 않습니다.
+    r10c 는 부정 어구의 주어가 공고 수준이면 연결어미와 무관하게 조건문으로
+    보지 않습니다. 주어가 업체·자·입찰자일 때만 조건문 부정으로 봅니다.
     """
     phrase = compact[start:end]
     if "비대상" not in phrase and "대상아님" not in phrase and "대상이아님" not in phrase:
+        return False
+    if _notice_level_subject_governs(compact, start):
         return False
     clause_start = max(0, start - 80)
     for mark in _SENTENCE_MARKS:
