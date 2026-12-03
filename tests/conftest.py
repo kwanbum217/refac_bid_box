@@ -30,6 +30,11 @@ os.environ.setdefault("EMBEDDING_PROVIDER", "default")
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-at-least-32-characters")
 # setdefault 가 아니라 대입입니다. 셸에 export 된 값이 있어도 막아야 합니다.
 os.environ["MLOPS_WEBHOOK_URL"] = ""
+# 로컬 .env 의 운영 설정이 시험 기본값을 바꾸지 않도록 CI 와 같은 값으로 고정합니다.
+os.environ["CHATBOT_UI_ENABLED"] = "true"
+os.environ["BIZNO_ENCRYPTION_KEY"] = ""
+os.environ["COPILOT_PDF_FONT_PATH"] = ""
+os.environ["NTS_BIZ_STATUS_SERVICE_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient
