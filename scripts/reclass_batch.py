@@ -61,6 +61,12 @@ from src.app.services.method_reclass_rules import (  # noqa: E402
 DEFAULT_CODES = "낙030022"
 DEFAULT_SINCE = "2025-01-01"
 DEFAULT_PAGE_SIZE = 500
+# R-19 조사(2026-12-03)에서 선택 상한 4를 넘는 첨부 때문에 침묵 부분 추출
+# 509건, 오류 부분 추출 384건이 남았다. Q-18 실사례 15건(첨부 65개)을 다시
+# 받아 재보니 4개를 넘는 첨부가 텍스트를 더한 공고는 6건이었지만 판정 신호를
+# 더한 공고는 0건이었다. 신호 회복 근거가 없어 기본값은 4로 유지하고, 원문
+# 인용이 목적이면 `--max-files 8` 을 권장한다. 첨부 1개당 내려받기 0.88초와
+# 추출 0.34초가 들어 4개를 더 받으면 공고당 약 4.9초가 늘어난다.
 DEFAULT_MAX_FILES = 4
 DEFAULT_MAX_DISK_GB = 5.0
 DEFAULT_THROTTLE_SECONDS = 1.05
@@ -868,7 +874,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--out", default=None, help="JSONL 경로, 생략하면 코드별 파일")
     parser.add_argument("--text-cache", default=DEFAULT_TEXT_CACHE)
     parser.add_argument("--work-dir", default=DEFAULT_WORK_DIR)
-    parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=DEFAULT_MAX_FILES,
+        help="공고당 최대 첨부 수, 0 은 없음 (기본 4, 원문 인용이면 8 권장)",
+    )
     parser.add_argument("--max-disk-gb", type=float, default=DEFAULT_MAX_DISK_GB)
     parser.add_argument("--rejudge", action="store_true", help="텍스트 캐시만으로 재판정")
     parser.add_argument("--dry-run", action="store_true", help="대상 수와 예상 시간만 출력")
