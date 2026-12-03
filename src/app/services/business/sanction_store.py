@@ -21,11 +21,16 @@ from src.app.core.timeutil import utcnow
 from src.app.models.business import G2BSanction
 from src.app.services.business.bizno import is_valid_bizno, normalize_bizno
 from src.app.services.business.sanction_client import (
+    BIZNO_MAX_LENGTH,
+    CORP_NAME_MAX_LENGTH,
     JUDGEMENT_FAIL,
     JUDGEMENT_OK,
     JUDGEMENT_WARN,
+    SANCTION_TYPE_MAX_LENGTH,
+    SOURCE_REF_MAX_LENGTH,
     Sanction,
     fetch_sanctions,
+    fit_column,
     judge_sanction,
 )
 
@@ -76,12 +81,15 @@ def ingest_sanctions(
     if not service_key.strip():
         return IngestResult(fetched=0, inserted=0, updated=0, status=INGEST_STATUS_DISABLED)
 
-    sanctions = fetch_sanctions(
-        client=client,
-        service_key=service_key,
-        start_date=start_date,
-        end_date=end_date,
-    )
+    sanctions = [
+        _fit_sanction(sanction)
+        for sanction in fetch_sanctions(
+            client=client,
+            service_key=service_key,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    ]
     fetched_at = now or utcnow()
     existing = _load_existing(session, (sanction.source_ref for sanction in sanctions))
 
@@ -159,6 +167,23 @@ def _load_existing(
             if row.source_ref is not None:
                 existing[row.source_ref] = row
     return existing
+
+
+def _fit_sanction(sanction: Sanction) -> Sanction:
+    """쓰기 경계에서도 모델 String 상한을 지킨다.
+
+    파서가 이미 자르지만, Sanction 을 직접 만들어 넘기는 호출자도 MySQL 엄격
+    모드의 DataError 1406 을 일으키지 않도록 마지막 지점에서 한 번 더 맞춘다.
+    """
+    return Sanction(
+        bizno=fit_column(sanction.bizno, BIZNO_MAX_LENGTH),
+        corp_name=fit_column(sanction.corp_name, CORP_NAME_MAX_LENGTH),
+        sanction_type=fit_column(sanction.sanction_type, SANCTION_TYPE_MAX_LENGTH),
+        start_date=sanction.start_date,
+        end_date=sanction.end_date,
+        reason=sanction.reason,
+        source_ref=fit_column(sanction.source_ref, SOURCE_REF_MAX_LENGTH),
+    )
 
 
 def _apply_sanction(row: G2BSanction, sanction: Sanction) -> bool:
