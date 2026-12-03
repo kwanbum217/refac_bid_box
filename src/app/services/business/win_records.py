@@ -10,10 +10,11 @@
 D2b 범위다.
 
 사용자 수와 무관하게 `bid_results` 를 id 순서로 한 번만 훑는다. `raw_data`
-JSON 전체를 파이썬으로 올리지 않고 방언별 JSON 함수로 `bidwinnrBizno` 와
-`sucsfbidAmt` 키만 꺼낸다. 낙찰금액 컬럼 `sucsf_bid_amt` 가 NULL 이면 원문
-`sucsfbidAmt` 를 정수로 파싱해 대신 쓴다. 외국법인 번호(`F` 로 시작)는
-`normalize_bizno` 가 None 을 돌려주므로 집계에서 빠진다.
+JSON 전체를 파이썬으로 올리지 않고 방언별 JSON 함수로 `bidwinnrBizno` 키만
+꺼낸다. 낙찰금액 컬럼 `sucsf_bid_amt` 가 NULL 인 행은 건수에는 세지만
+금액에는 더하지 않는다(원문 `sucsfbidAmt` 는 단가계약 단가일 수 있다).
+외국법인 번호(`F` 로 시작)는 `normalize_bizno` 가 None 을 돌려주므로 집계에서
+빠진다.
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ from src.app.services.business.bizno import normalize_bizno
 WIN_RECORDS_PERIOD_START = datetime(2025, 1, 1)
 WIN_RECORDS_SCAN_CHUNK_SIZE = 20000
 _BIZNO_JSON_PATH = "$.bidwinnrBizno"
-_AMOUNT_JSON_PATH = "$.sucsfbidAmt"
 
 # 사업자번호 복호화 함수 계약. D1 이 만드는 identity 모듈의 get_user_bizno 와
 # 같은 서명이며, 시험에서는 가짜 함수를 넣는다.
@@ -97,7 +97,6 @@ def refresh_win_records(
     rows_scanned = 0
     last_id = 0
     bizno_expression = _bizno_json_expression(session)
-    amount_expression = _amount_json_expression(session)
     while True:
         rows = session.execute(
             select(
@@ -105,7 +104,6 @@ def refresh_win_records(
                 BidResult.category,
                 BidResult.sucsf_bid_amt,
                 bizno_expression.label("bidwinnr_bizno"),
-                amount_expression.label("raw_sucsf_amt"),
             )
             .where(
                 BidResult.id > last_id,
@@ -129,12 +127,7 @@ def refresh_win_records(
                 continue
             key = (matched_user_id, row.category)
             count, amount = aggregates.get(key, (0, 0))
-            win_amount = (
-                row.sucsf_bid_amt
-                if row.sucsf_bid_amt is not None
-                else _parse_amount(row.raw_sucsf_amt)
-            )
-            aggregates[key] = (count + 1, amount + int(win_amount))
+            aggregates[key] = (count + 1, amount + int(row.sucsf_bid_amt or 0))
 
         last_id = rows[-1].id
         if len(rows) < chunk_size:
@@ -161,19 +154,6 @@ def _win_records_period_start(period_end: datetime) -> datetime:
         # 윤년 2월 29일 기준일은 3년 전에 같은 날짜가 없으므로 2월 28일로 둔다.
         three_years_ago = period_end.replace(year=period_end.year - 3, day=28)
     return max(WIN_RECORDS_PERIOD_START, three_years_ago)
-
-
-def _parse_amount(raw: Any) -> int:
-    """원문 낙찰금액 문자열을 정수로 파싱한다. 빈 값·비숫자는 0."""
-    if raw is None:
-        return 0
-    text = str(raw).strip().replace(",", "")
-    if not text:
-        return 0
-    try:
-        return int(text)
-    except ValueError:
-        return 0
 
 
 def _write_records(
@@ -228,15 +208,6 @@ def _bizno_json_expression(session: Session) -> Any:
     """`raw_data` 에서 `bidwinnrBizno` 값만 꺼내는 방언별 SQL 식."""
     dialect = session.get_bind().dialect.name
     extracted = func.json_extract(BidResult.raw_data, _BIZNO_JSON_PATH)
-    if dialect == "mysql":
-        return func.json_unquote(extracted)
-    return extracted
-
-
-def _amount_json_expression(session: Session) -> Any:
-    """`raw_data` 에서 `sucsfbidAmt` 원문만 꺼내는 방언별 SQL 식."""
-    dialect = session.get_bind().dialect.name
-    extracted = func.json_extract(BidResult.raw_data, _AMOUNT_JSON_PATH)
     if dialect == "mysql":
         return func.json_unquote(extracted)
     return extracted

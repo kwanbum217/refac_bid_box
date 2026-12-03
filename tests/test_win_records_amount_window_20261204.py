@@ -1,9 +1,10 @@
-"""낙찰 실적 자동 산출의 금액 원문 대체와 최근 3년 창 시험.
+"""낙찰 실적 자동 산출의 NULL 금액 처리와 최근 3년 창 시험.
 
-(1) `bid_results.sucsf_bid_amt` 가 NULL 이면 `raw_data.sucsfbidAmt` 원문을
-정수로 파싱해 더하고, 컬럼 값이 있으면 그 값을 쓴다.
+(1) `bid_results.sucsf_bid_amt` 가 NULL 인 행은 건수에만 세고 금액에는
+    더하지 않는다. 원문 `sucsfbidAmt` 는 단가계약 단가(소수점 포함)일 수
+    있으므로 금액 대체에 쓰지 않는다.
 (2) 집계 기간은 `max(2025-01-01, 기준일 3년 전 같은 날짜)` 부터 기준일 다음 날
-0시 미만까지이며, 윤년 2월 29일 기준일은 3년 전 2월 28일로 계산한다.
+    0시 미만까지이며, 윤년 2월 29일 기준일은 3년 전 2월 28일로 계산한다.
 
 DB 는 세 테이블만 가진 인메모리 SQLite 이고 사업자번호 복호화는 가짜 함수로
 대체한다. 운영 DB, Redis, 네트워크는 쓰지 않는다. 새 심볼은 기준 코드에서
@@ -14,7 +15,6 @@ from __future__ import annotations
 
 import itertools
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import create_engine, select
@@ -95,11 +95,11 @@ def _rows_by_category(session: Session) -> dict[str, AccountWinRecord]:
 
 
 # ============================================================================
-# 1. 금액: NULL 이면 원문, 있으면 컬럼
+# 1. 금액: NULL 이면 건수만 세고 금액은 0
 # ============================================================================
 
 
-def test_null_amount_uses_raw_amount_with_commas() -> None:
+def test_null_amount_counts_row_with_zero_amount() -> None:
     from src.app.services.business.win_records import refresh_win_records
 
     factory = _new_session()
@@ -111,7 +111,7 @@ def test_null_amount_uses_raw_amount_with_commas() -> None:
             category="Servc",
             opened_at=datetime(2025, 3, 1, 10, 0),
             amount=None,
-            raw_data={"bidwinnrBizno": USER_ONE_BIZNO, "sucsfbidAmt": "1,234,000"},
+            raw_data={"bidwinnrBizno": USER_ONE_BIZNO, "sucsfbidAmt": "471.53"},
         )
 
         refresh_win_records(session, now=NOW, bizno_lookup=_lookup_for({1: USER_ONE_BIZNO}))
@@ -121,73 +121,7 @@ def test_null_amount_uses_raw_amount_with_commas() -> None:
         session.close()
 
     assert rows["Servc"].win_count == 1
-    assert rows["Servc"].win_amount == 1_234_000
-
-
-def test_null_amount_with_blank_or_missing_raw_amount_counts_zero() -> None:
-    from src.app.services.business.win_records import refresh_win_records
-
-    factory = _new_session()
-    session = factory()
-    try:
-        _seed_identity(session, 1, USER_ONE_BIZNO)
-        _seed_bid(
-            session,
-            category="Servc",
-            opened_at=datetime(2025, 3, 1, 10, 0),
-            amount=None,
-            raw_data={"bidwinnrBizno": USER_ONE_BIZNO, "sucsfbidAmt": "   "},
-        )
-        _seed_bid(
-            session,
-            category="Thng",
-            opened_at=datetime(2025, 4, 1, 10, 0),
-            amount=None,
-            raw_data={"bidwinnrBizno": USER_ONE_BIZNO},
-        )
-        _seed_bid(
-            session,
-            category="Cnstwk",
-            opened_at=datetime(2025, 5, 1, 10, 0),
-            amount=None,
-            raw_data={"bidwinnrBizno": USER_ONE_BIZNO, "sucsfbidAmt": "미정"},
-        )
-
-        refresh_win_records(session, now=NOW, bizno_lookup=_lookup_for({1: USER_ONE_BIZNO}))
-
-        rows = _rows_by_category(session)
-    finally:
-        session.close()
-
-    assert {category: (row.win_count, row.win_amount) for category, row in rows.items()} == {
-        "Servc": (1, 0),
-        "Thng": (1, 0),
-        "Cnstwk": (1, 0),
-    }
-
-
-def test_column_amount_wins_over_raw_amount() -> None:
-    from src.app.services.business.win_records import refresh_win_records
-
-    factory = _new_session()
-    session = factory()
-    try:
-        _seed_identity(session, 1, USER_ONE_BIZNO)
-        _seed_bid(
-            session,
-            category="Servc",
-            opened_at=datetime(2025, 3, 1, 10, 0),
-            amount=5_000,
-            raw_data={"bidwinnrBizno": USER_ONE_BIZNO, "sucsfbidAmt": "9,999"},
-        )
-
-        refresh_win_records(session, now=NOW, bizno_lookup=_lookup_for({1: USER_ONE_BIZNO}))
-
-        rows = _rows_by_category(session)
-    finally:
-        session.close()
-
-    assert rows["Servc"].win_amount == 5_000
+    assert rows["Servc"].win_amount == 0
 
 
 # ============================================================================
@@ -354,24 +288,3 @@ def test_window_start_handles_leap_day_period_end() -> None:
     assert rows["Servc"].win_count == 2
     assert rows["Servc"].win_amount == 500
     assert rows["Servc"].period_start == datetime(2025, 2, 28)
-
-
-# ============================================================================
-# 3. MySQL 방언 컴파일
-# ============================================================================
-
-
-def test_raw_amount_expression_compiles_for_mysql() -> None:
-    from sqlalchemy.dialects import mysql
-
-    from src.app.services.business.win_records import _amount_json_expression
-
-    fake_session = SimpleNamespace(
-        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
-    )
-
-    expression = _amount_json_expression(fake_session)
-    sql = str(select(expression).compile(dialect=mysql.dialect()))
-
-    assert "json_unquote" in sql
-    assert "json_extract" in sql
