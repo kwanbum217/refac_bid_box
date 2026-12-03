@@ -58,6 +58,9 @@ class NoticeScopeFacts:
     high_risk_counts: dict[NoticeKey, int]
 
 
+_TABLE_COLLATION = "utf8mb4_unicode_ci"
+
+
 def load_notice_scope_bulk(
     session: Session,
     notices: Iterable[NoticeKey],
@@ -73,7 +76,8 @@ def load_notice_scope_bulk(
     preference: BidPreferenceView | None = None
     held_codes: list[str] = []
     if keys:
-        rows = session.execute(_scope_statement(keys, user_id)).all()
+        dialect = session.get_bind().dialect.name
+        rows = session.execute(_scope_statement(keys, user_id, dialect=dialect)).all()
         for kind, notice_no, notice_ord, col1, col2, col3, col4, count_value in rows:
             if kind == _KIND_PREFERENCE:
                 preference = BidPreferenceView(
@@ -119,7 +123,14 @@ def load_notice_scope_bulk(
     )
 
 
-def _scope_statement(keys: Sequence[NoticeKey], user_id: int) -> Any:
+def _scope_statement(keys: Sequence[NoticeKey], user_id: int, *, dialect: str = "") -> Any:
+    """MySQL 에서 JSON 을 CHAR 로 바꾸면 연결 기본 콜레이션이 붙어 UNION 이 1271 로 실패합니다.
+
+    다른 부분의 문자열 열은 모두 utf8mb4_unicode_ci 이므로 그 값만 같은 콜레이션으로 맞춥니다.
+    """
+    preference_codes: Any = cast(AccountBidPreference.license_codes, String)
+    if dialect == "mysql":
+        preference_codes = preference_codes.collate(_TABLE_COLLATION)
     notice_filter_license = tuple_(
         BidAnnouncementLicenseLimit.bid_ntce_no,
         BidAnnouncementLicenseLimit.bid_ntce_ord,
@@ -157,7 +168,7 @@ def _scope_statement(keys: Sequence[NoticeKey], user_id: int) -> Any:
         literal(_KIND_PREFERENCE, String).label("kind"),
         literal(None, String).label("bid_ntce_no"),
         literal(None, String).label("bid_ntce_ord"),
-        cast(AccountBidPreference.license_codes, String).label("col1"),
+        preference_codes.label("col1"),
         AccountBidPreference.region_code.label("col2"),
         literal(None, String).label("col3"),
         literal(None, String).label("col4"),
