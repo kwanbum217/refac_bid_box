@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -37,7 +38,16 @@ JUDGEMENT_FAIL = "fail"
 JUDGEMENT_WARN = "warn"
 JUDGEMENT_OK = "ok"
 
+# g2b_sanctions 모델의 String 길이 상한. 실제 응답의 unptRsttDocNm 은 처분 문서명
+# 전체라 50자를 넘기므로, 제재 구분에는 대괄호 안 처분명(없으면 고정값)만 넣는다.
+SANCTION_TYPE_MAX_LENGTH = 50
+CORP_NAME_MAX_LENGTH = 200
+BIZNO_MAX_LENGTH = 20
+SOURCE_REF_MAX_LENGTH = 200
+DEFAULT_SANCTION_TYPE = "입찰참가자격 제한"
+
 _DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%Y%m%d%H%M%S")
+_DOC_NAME_BRACKET = re.compile(r"\[([^\[\]]*)\]")
 
 
 class SanctionClientError(RuntimeError):
@@ -53,6 +63,11 @@ class Sanction:
     end_date: date | None
     reason: str | None
     source_ref: str
+
+
+def fit_column(value: str, limit: int) -> str:
+    """모델 String(length) 상한에 맞춰 자른다. 말줄임표 없이 앞부분만 남긴다."""
+    return value[:limit]
 
 
 def fetch_sanctions(
@@ -282,15 +297,18 @@ def _parse_items(items: list[dict[str, Any]]) -> list[Sanction]:
         start_date = _parse_date(item.get("rsttBgnDate"))
         if start_date is None:
             continue
-        bizno = normalize_bizno(item.get("bizno")) or str(item.get("bizno") or "").strip()
+        raw_bizno = normalize_bizno(item.get("bizno")) or str(item.get("bizno") or "").strip()
+        bizno = fit_column(raw_bizno, BIZNO_MAX_LENGTH)
+        doc_name = str(item.get("unptRsttDocNm") or "").strip()
+        sanction_type = _sanction_type_from_doc(doc_name)
         sanctions.append(
             Sanction(
                 bizno=bizno,
-                corp_name=str(item.get("corpNm") or "").strip(),
-                sanction_type=str(item.get("unptRsttDocNm") or "").strip(),
+                corp_name=fit_column(str(item.get("corpNm") or "").strip(), CORP_NAME_MAX_LENGTH),
+                sanction_type=sanction_type,
                 start_date=start_date,
                 end_date=_parse_date(item.get("rsttEndDate")),
-                reason=_build_reason(item),
+                reason=_build_reason(item, doc_name=doc_name, sanction_type=sanction_type),
                 source_ref=_build_source_ref(
                     bizno=bizno,
                     start_date=start_date,
@@ -301,18 +319,43 @@ def _parse_items(items: list[dict[str, Any]]) -> list[Sanction]:
     return sanctions
 
 
-def _build_reason(item: dict[str, Any]) -> str | None:
-    parts = [
-        str(item.get("lawordNm") or "").strip(),
-        str(item.get("lawordArtclClause") or "").strip(),
-    ]
+def _sanction_type_from_doc(doc_name: str) -> str:
+    """처분 문서명에서 짧은 제재 구분을 뽑는다.
+
+    실제 응답의 unptRsttDocNm 은 '기관-문서번호(날짜)[처분명]' 형태다. 대괄호
+    안 처분명을 쓰고, 없으면 문서명 자체(비어 있으면 고정값)를 쓴다. 어떤
+    경우든 컬럼 상한(50자)을 넘지 않게 자른다.
+    """
+    matches = [match.strip() for match in _DOC_NAME_BRACKET.findall(doc_name)]
+    candidate = next((match for match in reversed(matches) if match), "")
+    if not candidate:
+        candidate = doc_name or DEFAULT_SANCTION_TYPE
+    return fit_column(candidate, SANCTION_TYPE_MAX_LENGTH)
+
+
+def _build_reason(
+    item: dict[str, Any],
+    *,
+    doc_name: str,
+    sanction_type: str,
+) -> str | None:
+    parts: list[str] = []
+    # 제재 구분에서 잘려 나간 원문서명은 사유 앞부분에 그대로 보존한다.
+    if doc_name and doc_name != sanction_type:
+        parts.append(f"처분 문서: {doc_name}")
+    parts.extend(
+        [
+            str(item.get("lawordNm") or "").strip(),
+            str(item.get("lawordArtclClause") or "").strip(),
+        ]
+    )
     reason = " ".join(part for part in parts if part)
     return reason or None
 
 
 def _build_source_ref(*, bizno: str, start_date: date, notification_date: Any) -> str:
     notification = str(notification_date or "").strip()
-    return f"{bizno}:{start_date:%Y%m%d}:{notification}"
+    return fit_column(f"{bizno}:{start_date:%Y%m%d}:{notification}", SOURCE_REF_MAX_LENGTH)
 
 
 def _to_int(value: Any) -> int:
