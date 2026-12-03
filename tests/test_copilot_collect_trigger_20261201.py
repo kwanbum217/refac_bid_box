@@ -477,7 +477,9 @@ def test_task_marks_failed_when_nothing_stored(isolated_db, monkeypatch) -> None
     trigger = _collect_trigger()
     assert outcome["failed"] == 1
     assert redis.deleted == [trigger.lock_key(NOTICE_NO, NOTICE_ORD)]
-    assert redis.values == {trigger.failed_key(NOTICE_NO, NOTICE_ORD): ("1", 86400)}
+    assert redis.values == {
+        trigger.failed_key(NOTICE_NO, NOTICE_ORD): ("1", trigger.COLLECT_SHORT_FAILED_TTL_SECONDS)
+    }
 
 
 def test_task_suppresses_retry_when_nothing_stored_and_nothing_failed(

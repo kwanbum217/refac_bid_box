@@ -11,15 +11,17 @@
 | `failed_recent` | 최근 시도가 실패했거나 Redis·큐 장애로 조용히 건너뜀 |
 
 중복 수집은 Redis `SET NX EX 900` 잠금으로 막습니다. 02 카드를 여러 번 열어도
-작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 24시간 안에
-시도한 기록이 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
+작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 억제 표시가
+남아 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
 `mark_collect_failed` 가 남기는 실패 표시를 먼저 확인하므로 빠르게 실패하는
-공고를 카드 요청마다 다시 큐에 넣지 않습니다. MySQL 일시 오류(교착·잠금 대기
-초과)로 짧은 재시도까지 실패한 경우에만 표시를 짧은 TTL 로 남겨 곧 다시
-시도합니다. 저장된 첨부가 0건인 채로 끝난
-작업도(첨부 링크가 없어 전부 `skipped` 인 경우 포함) 같은 표시를 남겨, 카드를
-열 때마다 수집 작업이 다시 등록되어 카드가 영원히 `collecting` 에 머무는 일을
-막습니다. Redis 를 쓸 수 없을 때는 큐에 넣지 않고 `failed_recent` 로 넘겨
+공고를 카드 요청마다 다시 큐에 넣지 않습니다. 저장된 첨부가 0건인 채로 끝난
+작업도(첨부 링크가 없어 전부 `skipped` 인 경우 포함) 표시를 남겨, 카드를 열
+때마다 수집 작업이 다시 등록되어 카드가 영원히 `collecting` 에 머무는 일을
+막습니다. 다만 억제 기간은 첫 실패 사유로 나눕니다. 내려받기·추출 실패가 있는
+경우와 `success` 가 아닌 그 밖의 결과는 1시간만 쉬고 곧 다시 시도하는 반면,
+첨부가 정말 없거나 전부 건너뛴 경우는 24시간 쉽니다. MySQL 일시
+오류(교착·잠금 대기 초과)로 짧은 재시도까지 실패한 경우는 그보다 더 짧은
+15분입니다. Redis 를 쓸 수 없을 때는 큐에 넣지 않고 `failed_recent` 로 넘겨
 카드 응답 자체는 깨뜨리지 않습니다.
 """
 
@@ -47,8 +49,14 @@ COLLECT_FAILED_SUFFIX = ":failed"
 # 요청이 다시 큐에 넣을 수 있지만, 카드 재조회 주기(2분)보다 충분히 깁니다.
 COLLECT_LOCK_TTL_SECONDS = 900
 
-# 실패 표시 보존 시간입니다. 최소 24시간 동안은 자동 재시도를 쉬게 합니다.
+# 실패 표시 보존 시간입니다. 첨부가 정말 없거나 전부 건너뛴 경우처럼 곧 다시
+# 시도해도 결과가 같을 가능성이 큰 경우에는 하루 동안 자동 재시도를 쉬게 합니다.
 COLLECT_FAILED_TTL_SECONDS = 24 * 60 * 60
+
+# 내려받기·추출이 일시적으로 실패했거나 success 가 아닌 그 밖의 결과로 끝났을
+# 때는 24시간 대신 1시간만 쉬게 합니다. 잠깐의 장애 때문에 첨부가 있는 공고가
+# 하루 종일 수집 불가로 보이지 않도록, 다음 카드 요청이 곧 다시 시도합니다.
+COLLECT_SHORT_FAILED_TTL_SECONDS = 60 * 60
 
 # MySQL 일시 오류(교착 1213, 잠금 대기 초과 1205)로 짧은 재시도까지 모두
 # 실패했을 때는 24시간 대신 짧게만 쉬게 합니다. 잠깐의 경합 때문에 첨부가 있는
@@ -63,21 +71,52 @@ RESULT_FAILED_RECENT = "failed_recent"
 _collect_conn = RedisConnection(label="copilot_collect_trigger")
 
 
+def suppress_ttl_seconds(result: dict[str, Any]) -> int | None:
+    """수집 작업 결과에 맞는 재시도 억제 TTL(초)을 돌려줍니다.
+
+    None 이면 억제하지 않습니다. 첫 실패 사유로 기간을 나눕니다.
+
+    | 결과 | TTL |
+    | --- | --- |
+    | `status` 가 `not_found` | 24시간 |
+    | 첨부 링크가 0개라 `stored=failed=skipped=0` | 24시간 |
+    | `stored=0`, `failed>0`(내려받기·추출 실패) | 1시간 |
+    | `stored=0`, `failed=0`, `skipped>0`(전부 건너뜀) | 24시간 |
+    | 그 밖에 `status` 가 `success` 가 아닌 값 | 1시간 |
+
+    `stored` 가 1건이라도 있으면 억제하지 않습니다. 저장 0건인 결과는 모두
+    억제 대상이므로, 카드 요청마다 다시 큐에 들어가는 재등록 순환은 생기지
+    않습니다.
+    """
+    status = result.get("status")
+    try:
+        stored = int(result.get("stored") or 0)
+        failed = int(result.get("failed") or 0)
+        skipped = int(result.get("skipped") or 0)
+    except (TypeError, ValueError):
+        return COLLECT_SHORT_FAILED_TTL_SECONDS
+    if status == "not_found":
+        return COLLECT_FAILED_TTL_SECONDS
+    if stored > 0:
+        return None
+    if stored == 0 and failed == 0 and skipped == 0:
+        return COLLECT_FAILED_TTL_SECONDS
+    if status != "success":
+        return COLLECT_SHORT_FAILED_TTL_SECONDS
+    if failed > 0:
+        return COLLECT_SHORT_FAILED_TTL_SECONDS
+    return COLLECT_FAILED_TTL_SECONDS
+
+
 def should_suppress_retry(result: dict[str, Any]) -> bool:
     """수집 작업 결과가 재시도 억제 대상인지 판단합니다.
 
     저장된 첨부가 0건이면 실패·건너뜀 수와 무관하게 억제합니다. 첨부 링크가
     없어 아무것도 저장하지 못한 공고도 카드 요청마다 다시 큐에 들어가 카드가
-    영원히 `collecting` 에 머무는 일을 막습니다. 저장이 1건이라도 있으면
-    억제하지 않습니다.
+    영원히 `collecting` 에 머무는 일을 막습니다. 억제 기간은
+    `suppress_ttl_seconds` 가 첫 실패 사유로 정합니다.
     """
-    if result.get("status") != "success":
-        return True
-    try:
-        stored = int(result.get("stored") or 0)
-    except (TypeError, ValueError):
-        return True
-    return stored <= 0
+    return suppress_ttl_seconds(result) is not None
 
 
 def get_collect_redis() -> RedisConnection:
