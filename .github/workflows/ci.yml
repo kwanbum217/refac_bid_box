@@ -453,6 +453,13 @@ jobs:
       - name: Run copilot credit wiring tests
         run: uv run pytest tests/test_copilot_credit_wiring_20261203.py -q -p no:cacheprovider
 
+      # 코파일럿 크레딧 1차 통합 시나리오(관리자 지급 -> 인쇄 -> PDF -> 같은 공고
+      # 재열람 -> 잔액 부족 -> 마이페이지 -> 관리자 조회 -> 플래그 끄기)를 한 시험으로
+      # 고정합니다. 플래그를 켠 SQLite 인메모리 앱만 쓰고 운영 DB 마이그레이션과
+      # 운영 플래그 변경, MySQL·Redis·Docker·네트워크에는 닿지 않습니다.
+      - name: Run copilot credit end-to-end scenario tests
+        run: uv run pytest tests/test_copilot_credit_e2e_20261203.py -q -p no:cacheprovider
+
       # r7 보류 재분류 규칙(R7-1~R7-3)이 r6 확정 판정을 바꾸지 않고 보류만
       # 확정하는지, R7-4 기준명 단독 양성 금지가 지켜지는지 좁게 확인합니다.
       - name: Run reclassification r7 judge tests
