@@ -520,6 +520,15 @@ _HEADING_CONTENT = re.compile(r"\d{1,3}(?:\.\d+)?점|이상|이내|경우")
 # 붙은 줄은 머리글이 아니라 실제 결정 본문입니다. 줄 전체를 머리글로 지우면
 # R7-1 저가 근거가 사라지므로, 결정 표현이 있으면 본문으로 판정합니다.
 _HEADING_DECISION_BODY = re.compile(r"최저가|낙찰하한율|예정가격이하|최저금액")
+# 콜론이 없어도 결정 표현이 명사구 제목으로 끝나지 않으면 실제 결정 본문입니다.
+# 예: "가. 일반경쟁 입찰(예정가격 이하의 총액 최저가 입찰)",
+# "※ 제한(지역)경쟁, 단독이행, 총액입찰, 제한적 최저가(낙찰하한율 88%)",
+# "다. 낙찰자 결정은 예정가격 이하로서 최저가로 입찰한 자를 낙찰(예정)자로 결정".
+# 반대로 "6. 낙찰하한율 심사 후 낙찰자 결정"처럼 '결정·선정' 명사로 끝나는
+# 제목 꼴은 머리글로 남깁니다.
+_HEADING_DECISION_NOUN_ENDINGS = ("결정", "선정")
+# 콜론 없이도 주제·목적격 조사가 붙어 문장으로 읽히는 줄은 제목이 아닙니다.
+_HEADING_DECISION_CLAUSE = re.compile(r"결정은|선정은|로서|자로")
 # 다만 "적격심사미실시"처럼 직접 부정이 함께 있는 줄은 양성 근거가 될 수
 # 없으므로 종전처럼 머리글로 두어 근거에서 제외합니다.
 _HEADING_DIRECT_NEGATION = re.compile(r"미실시|비대상|대상아님|대상이아님|생략|없이|제외")
@@ -766,11 +775,20 @@ def _normalize(text: str) -> _NormalizedText:
     )
 
 
+def _is_colonless_decision_heading(compact: str) -> bool:
+    """콜론 없는 줄이 결정 표현을 담은 명사구 머리글 꼴인지 판정합니다."""
+    body = compact.rstrip(_LABEL_COLON_STRIP)
+    if not body.endswith(_HEADING_DECISION_NOUN_ENDINGS):
+        return False
+    return _HEADING_DECISION_CLAUSE.search(body) is None
+
+
 def _is_heading_line(line: str) -> bool:
     """번호·기호로 시작하는 명사구 머리글인지 판정합니다.
 
     서술어나 연결어미가 있는 실제 본문 문장(문단 경계 절단, 괄호 꼬리, 함·임
-    어미 포함)과 낙찰 방식이 붙은 "라벨 : 본문" 줄은 머리글로 보지 않습니다.
+    어미 포함), 낙찰 방식이 붙은 "라벨 : 본문" 줄, 결정 방식을 나열한 줄은
+    머리글로 보지 않습니다.
     """
     normalized = unicodedata.normalize("NFKC", line).strip()
     compact = "".join(normalized.split())
@@ -780,9 +798,13 @@ def _is_heading_line(line: str) -> bool:
         return False
     if _HEADING_CONTENT.search(compact) is not None:
         return False
+    if _label_prefix_length(compact):
+        return False
     if (
-        _HEADING_DECISION_BODY.search(compact) is not None
+        _HEADING_LABEL_COLON.search(compact) is None
+        and _HEADING_DECISION_BODY.search(compact) is not None
         and _HEADING_DIRECT_NEGATION.search(compact) is None
+        and not _is_colonless_decision_heading(compact)
     ):
         return False
     body = compact.rstrip(".,:;·…\"')]}>")

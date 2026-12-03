@@ -94,6 +94,70 @@ def test_heading_label_is_not_positive_evidence() -> None:
     assert verdict.verdict != "qualification"
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "6. 낙찰하한율 심사 후 낙찰자 결정",
+        "가. 낙찰하한율에 따른 심사 후 낙찰자 결정",
+        "2. 낙찰하한율 미달시 재심사 후 낙찰자 결정",
+        "① 낙찰하한율에 따른 심사 후 낙찰자 선정",
+    ],
+)
+def test_colonless_decision_heading_stays_heading(line: str) -> None:
+    """콜론 없이 결정 표현만 있는 제목 꼴은 r8 처럼 머리글입니다."""
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", line))
+
+    assert verdict.verdict == "undetermined"
+
+
+def test_colonless_decision_heading_with_neutral_body_stays_undetermined() -> None:
+    """제목 뒤에 중립 본문만 있으면 양성 근거가 되살아나지 않습니다."""
+    verdict = _judge(
+        ("입찰공고문.pdf", "쪽 1", "6. 낙찰하한율 심사 후 낙찰자 결정"),
+        ("입찰공고문.pdf", "쪽 2", "위 사항은 공고문에 따릅니다."),
+    )
+
+    assert verdict.verdict == "undetermined"
+
+
+def test_colon_with_empty_decision_body_stays_heading() -> None:
+    """괄호 라벨 안 결정 표현만 있고 콜론 뒤가 비면 머리글입니다."""
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", "2. 낙찰방법(예정가격이하 최저가격) :"))
+
+    assert verdict.verdict == "undetermined"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "※ 제한(지역)경쟁, 단독이행, 총액입찰, 제한적 최저가(낙찰하한율 88%)",
+        "가. 전자입찰, 총액입찰, 제한적최저가(낙찰하한율) 75%",
+        "다. 낙찰자 결정은 예정가격 이하로서 최저가로 입찰한 자를 낙찰(예정)자로 결정",
+        "가. 일반경쟁 입찰(예정가격 이하의 총액 최저가 입찰)",
+    ],
+)
+def test_colonless_decision_body_stays_body(line: str) -> None:
+    """결정 방식을 나열하거나 서술한 콜론 없는 줄은 본문 근거로 남습니다."""
+    verdict = _judge(("입찰공고문.pdf", "쪽 1", line))
+
+    assert verdict.verdict == "not_qualification"
+
+
+def test_colonless_regression_fixture_cases() -> None:
+    """리뷰가 찾은 콜론 반례와 29건 회복 근거를 픽스처로 고정합니다."""
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    assert payload["colonless_case_count"] == 10
+    assert len(payload["colonless_cases"]) == 10
+    for case in payload["colonless_cases"]:
+        verdict = _judge_case(case)
+        assert verdict.verdict == case["verdict"], (
+            case["name"],
+            verdict.verdict,
+            verdict.quote,
+        )
+
+
 def test_r8_colon_regression_fixture_cases_are_not_qualification() -> None:
     """r8 에서 보류로 바뀐 29건은 모두 적격심사 아님으로 돌아와야 합니다."""
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))

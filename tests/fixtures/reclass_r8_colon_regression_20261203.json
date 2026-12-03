@@ -494,5 +494,123 @@
     }
    ]
   }
+ ],
+ "colonless_case_count": 10,
+ "colonless_cases": [
+  {
+   "name": "colonless_heading_decision",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "6. 낙찰하한율 심사 후 낙찰자 결정"
+    }
+   ]
+  },
+  {
+   "name": "colonless_heading_decision_with_modifier",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "가. 낙찰하한율에 따른 심사 후 낙찰자 결정"
+    }
+   ]
+  },
+  {
+   "name": "colonless_heading_decision_with_rescreening",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "2. 낙찰하한율 미달시 재심사 후 낙찰자 결정"
+    }
+   ]
+  },
+  {
+   "name": "colonless_heading_selection",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "① 낙찰하한율에 따른 심사 후 낙찰자 선정"
+    }
+   ]
+  },
+  {
+   "name": "empty_colon_with_decision_label",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "2. 낙찰방법(예정가격이하 최저가격) :"
+    }
+   ]
+  },
+  {
+   "name": "colonless_heading_with_neutral_body",
+   "verdict": "undetermined",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "6. 낙찰하한율 심사 후 낙찰자 결정"
+    },
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 2",
+     "text": "위 사항은 공고문에 따릅니다."
+    }
+   ]
+  },
+  {
+   "name": "colonless_condition_list_with_rate",
+   "verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "※ 제한(지역)경쟁, 단독이행, 총액입찰, 제한적 최저가(낙찰하한율 88%)"
+    }
+   ]
+  },
+  {
+   "name": "colonless_condition_list_rate",
+   "verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "가. 전자입찰, 총액입찰, 제한적최저가(낙찰하한율) 75%"
+    }
+   ]
+  },
+  {
+   "name": "colonless_decision_clause",
+   "verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "다. 낙찰자 결정은 예정가격 이하로서 최저가로 입찰한 자를 낙찰(예정)자로 결정"
+    }
+   ]
+  },
+  {
+   "name": "colonless_parenthetical_method",
+   "verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "가. 일반경쟁 입찰(예정가격 이하의 총액 최저가 입찰)"
+    }
+   ]
+  }
  ]
 }
