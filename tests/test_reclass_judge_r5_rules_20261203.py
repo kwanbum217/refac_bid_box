@@ -20,10 +20,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r5() -> None:
+def test_rule_version_is_r7() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r6-20261203"
+    assert RULE_VERSION == "r7-20261203"
 
 
 def test_standard_name_negotiation_is_not_mixed_system() -> None:
