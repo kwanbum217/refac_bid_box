@@ -15,14 +15,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import Integer, and_, case, exists, func, or_, select, tuple_
+from sqlalchemy import Integer, and_, case, exists, func, inspect, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, aliased
 
 from src.app.core.cache import cache
 from src.app.core.config import settings
 from src.app.core.timeutil import kst_now, utcnow
+from src.app.models.attachments import BidAttachmentFile
 from src.app.models.bid_restrictions import (
     BidAnnouncementLicenseLimit,
     BidAnnouncementParticipationRegion,
@@ -33,6 +35,7 @@ from src.app.models.bids import (
     preload_matching_announcements,
 )
 from src.app.models.demand_institutions import G2BDemandInstitution
+from src.app.models.method_reclass import VERDICT_QUALIFICATION, NoticeMethodReclassification
 from src.app.services.band_regime_lookup import (
     RegimeKey,
     attachment_regime_key,
@@ -1445,6 +1448,111 @@ def get_followup_announcements(db: Session, bid: BidAnnouncement) -> list[BidAnn
     return followups
 
 
+RECLASS_QUOTE_DISPLAY_LIMIT = 200
+
+# 재분류 판정 테이블 존재 여부를 엔진 수명에 묶어 캐시합니다. 운영 DB 에 아직
+# 테이블이 없어도 상세가 깨지지 않게 하고, 존재 확인을 요청마다 되풀이하지 않습니다.
+_RECLASS_TABLE_PRESENT: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
+
+
+def _display_reclass_quote(value: str | None) -> str | None:
+    """근거 인용을 상세 화면 길이(200자)로 줄입니다.
+
+    인용 원문에 업체명·사업자번호가 들어갈 수 있지만 본문 마스킹 유틸은 없으므로
+    길이만 제한하고, HTML 이스케이프는 템플릿 자동 이스케이프에 맡깁니다.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if len(text) <= RECLASS_QUOTE_DISPLAY_LIMIT:
+        return text
+    return text[:RECLASS_QUOTE_DISPLAY_LIMIT].rstrip() + "..."
+
+
+def _reclass_table_present(db: Session) -> bool:
+    """재분류 판정 테이블 존재 여부를 엔진별로 캐시해 돌려줍니다."""
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", None) or bind
+    if engine in _RECLASS_TABLE_PRESENT:
+        return _RECLASS_TABLE_PRESENT[engine]
+    try:
+        present = inspect(bind).has_table(NoticeMethodReclassification.__tablename__)
+    except Exception:
+        logger.warning("재분류 판정 테이블 존재 확인에 실패했습니다.", exc_info=True)
+        return False
+    _RECLASS_TABLE_PRESENT[engine] = present
+    return present
+
+
+def _method_reclass_context(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
+    """첨부 원문으로 적격심사에 재분류된 공고의 출처·근거를 상세 문맥으로 만듭니다.
+
+    최신 판정 한 건을 첨부 파일명과 함께 질의 1회로 읽습니다. 재분류 verdict 가
+    qualification 일 때만 블록을 만들고, not_qualification·undetermined·판정 없음은
+    None 입니다. rule_key 가 없으면 수동 평가로 안내합니다.
+    """
+    if not _reclass_table_present(db):
+        return None
+    model = NoticeMethodReclassification
+    ranked = (
+        select(
+            model.id.label("id"),
+            func.row_number()
+            .over(
+                partition_by=(model.bid_ntce_no, model.bid_ntce_ord, model.category),
+                order_by=(model.judged_at.desc(), model.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(
+            model.bid_ntce_no == bid.bid_ntce_no,
+            model.bid_ntce_ord == bid.bid_ntce_ord,
+            model.category == bid.category,
+        )
+        .subquery()
+    )
+    stmt = (
+        select(
+            model.verdict,
+            model.rule_key,
+            model.standard_name,
+            model.standard_issuer,
+            model.standard_ref,
+            model.quote,
+            model.location,
+            model.rule_version,
+            BidAttachmentFile.file_name,
+        )
+        .join(ranked, model.id == ranked.c.id)
+        .outerjoin(BidAttachmentFile, model.file_id == BidAttachmentFile.id)
+        .where(ranked.c.rn == 1)
+    )
+    try:
+        row = db.execute(stmt).first()
+    except Exception:
+        logger.warning(
+            "상세 재분류 근거 조회에 실패해 안내 없이 계속합니다: %s",
+            bid.bid_ntce_no,
+            exc_info=True,
+        )
+        return None
+    if row is None or row[0] != VERDICT_QUALIFICATION:
+        return None
+    return {
+        "verdict": row[0],
+        # rule_key 가 있으면 공고일 판 별표로 자동 계산하고, 없으면 수동 평가입니다.
+        "rule_key": row[1],
+        "rule_fixed": bool(row[1]),
+        "standard_name": row[2],
+        "standard_issuer": row[3],
+        "standard_ref": row[4],
+        "quote": _display_reclass_quote(row[5]),
+        "location": row[6],
+        "rule_version": row[7],
+        "file_name": row[8],
+    }
+
+
 def get_announcement_detail(db: Session, pk: int) -> dict[str, Any] | None:
     """공고 상세 + 비슷한 진행 중 공고 + 같은 분야 과거 낙찰 이력."""
     instance = db.get(BidAnnouncement, pk)
@@ -1468,6 +1576,7 @@ def get_announcement_detail(db: Session, pk: int) -> dict[str, Any] | None:
         "past_results": past_results,
         "followup_bids": get_followup_announcements(db, bid),
         "restrictions": get_announcement_restrictions(db, bid),
+        "method_reclass": _method_reclass_context(db, bid),
         "is_negotiation": _is_negotiation(bid),
         "default_prediction_model": DEFAULT_PREDICTION_MODEL_BY_CATEGORY.get(
             bid.category, DEFAULT_PREDICTION_MODEL

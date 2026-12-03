@@ -294,10 +294,6 @@ def test_qualification_filter_excludes_manual_reclassified_bid(seeded_reclass_bi
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=("기능 부재: 상세에 재분류 출처·근거 표기 없음(bid_queries.py:1455-1477), Q-19 예정"),
-)
 def test_detail_context_shows_reclass_source_and_evidence(seeded_reclass_bids, isolated_db):
     """상세 문맥(detail.html 이 쓰는 dict)에 재분류 출처와 근거 문구가 실려야 한다."""
     from src.app.services import bid_queries

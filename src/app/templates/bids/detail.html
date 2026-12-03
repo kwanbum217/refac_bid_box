@@ -221,6 +221,56 @@
                     </div>
                     <div id="panel-price" role="tabpanel" aria-labelledby="tab-price" tabindex="0" class="space-y-6 pt-6">
 
+            <!-- 첨부 원문 근거로 적격심사에 재분류된 공고의 출처·근거. 서버 렌더링. -->
+            {% if method_reclass %}
+            <div class="h-card p-6 space-y-4" id="method-reclass-provenance"
+                 data-reclass-rule-fixed="{{ 'true' if method_reclass.rule_fixed else 'false' }}">
+                <h2 class="text-xs font-bold text-slate-900 flex items-center">
+                    <i class="fas fa-circle-info text-primary mr-2"></i>
+                    첨부 근거로 적격심사 재분류
+                </h2>
+                <p class="text-sm leading-relaxed text-slate-700">
+                    이 공고의 원 낙찰방법은 적격심사가 아니지만, 첨부 원문에 적격심사 정량평가 안내가 있어 적격심사 공고로 분류했습니다.
+                    {% if method_reclass.rule_fixed %}
+                    공고일 판 별표로 계산합니다.
+                    {% else %}
+                    수동 평가가 필요합니다. 근거 기준표를 하나로 정하지 못했습니다.
+                    {% endif %}
+                </p>
+                <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    {% if method_reclass.standard_name %}
+                    <div>
+                        <dt class="detail-label">기준</dt>
+                        <dd class="text-slate-800">{{ method_reclass.standard_name }}{% if method_reclass.standard_ref %} {{ method_reclass.standard_ref }}{% endif %}</dd>
+                    </div>
+                    {% endif %}
+                    {% if method_reclass.standard_issuer %}
+                    <div>
+                        <dt class="detail-label">발행처</dt>
+                        <dd class="text-slate-800">{{ method_reclass.standard_issuer }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if method_reclass.file_name %}
+                    <div>
+                        <dt class="detail-label">첨부 파일</dt>
+                        <dd class="text-slate-800 break-all">{{ method_reclass.file_name }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if method_reclass.location %}
+                    <div>
+                        <dt class="detail-label">원문 위치</dt>
+                        <dd class="text-slate-800">{{ method_reclass.location }}</dd>
+                    </div>
+                    {% endif %}
+                </dl>
+                {% if method_reclass.quote %}
+                <blockquote class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-relaxed text-amber-800">
+                    첨부 원문 기준: "{{ method_reclass.quote }}"
+                </blockquote>
+                {% endif %}
+            </div>
+            {% endif %}
+
             <!-- 공고 기준 분석 카드. 정량평가 입력표와 점수 반영 버튼을 담는다. -->
             <div class="h-card overflow-hidden" id="evaluation-card">
                 <div class="bg-slate-50 px-6 py-4 border-b border-slate-200 flex items-center justify-between">

@@ -405,7 +405,7 @@ jobs:
       # 경로에서 같은 결론인지 전량 시험과 별도로 빠르게 확인합니다. 운영 DB·Redis·
       # Meilisearch 에 닿지 않고 SQLite 인메모리와 문서 생성 함수 출력만 씁니다.
       - name: Run reclassification end-to-end consistency tests
-        run: uv run pytest tests/test_reclass_e2e_20261203.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_reclass_e2e_20261203.py tests/test_detail_reclass_provenance_20261203.py -q -p no:cacheprovider
 
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
