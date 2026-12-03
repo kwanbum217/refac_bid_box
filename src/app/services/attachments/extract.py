@@ -2,14 +2,17 @@
 
 PDF 는 기존 pdfplumber 경로를 쓰되 증명서용 5MB·10쪽 상한 대신 첨부 기준
 상한(50MB·300쪽)을 적용합니다. HWPX 는 표준 라이브러리 zipfile·xml 로,
-HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습니다. DOCX·XLSX
-는 형식만 판별하고 `UnsupportedFormatError` 로 알립니다. DB·Redis·디스크를
+HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습니다. DOCX 는
+`word/document.xml`, XLSX 는 `sharedStrings.xml` 과 시트 XML 을 defusedxml
+로 읽습니다. ZIP 은 안의 지원 파일을 1단계만 메모리에서 풀어 형식별 추출기로
+읽고 파일별 텍스트를 `[압축 안 파일명]` 머리와 함께 잇습니다. DB·Redis·디스크를
 쓰지 않습니다.
 """
 
 from __future__ import annotations
 
 import io
+import logging
 import re
 import time
 import zipfile
@@ -22,12 +25,29 @@ from defusedxml import ElementTree as DefusedElementTree
 
 from src.app.services.attachments import hwp as hwp_decoder
 
+logger = logging.getLogger(__name__)
+
 PDF_MAGIC = b"%PDF-"
 MAX_PDF_BYTES = 50 * 1024 * 1024
 MAX_PDF_PAGES = 300
 MAX_HWPX_BYTES = 50 * 1024 * 1024
 MAX_HWPX_XML_BYTES = 100 * 1024 * 1024
 MAX_HWPX_SECTIONS = 50
+
+MAX_DOCX_BYTES = 50 * 1024 * 1024
+MAX_XLSX_BYTES = 50 * 1024 * 1024
+MAX_OFFICE_XML_BYTES = 100 * 1024 * 1024
+MAX_XLSX_SHEETS = 50
+MAX_XLSX_ROWS = 50_000
+
+# ZIP 은 1단계만 풉니다. 항목 수·항목별 해제 크기·전체 해제 크기·압축률
+# 상한을 모두 두어 압축 폭탄이 메모리를 고갈시키지 않게 합니다.
+MAX_ZIP_BYTES = 50 * 1024 * 1024
+MAX_ZIP_ENTRIES = 200
+MAX_ZIP_ENTRY_BYTES = 50 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024
+MAX_ZIP_COMPRESSION_RATIO = 100
+ZIP_RATIO_MIN_BYTES = 1024 * 1024
 
 # 글자가 거의 없는 쪽은 이미지 PDF 로 보고 기존 OCR 경로로 읽습니다. 02 카드 첫
 # 생성 P95 20초(설계 7.7)를 지키도록 파일당 OCR 쪽 수와 시간을 함께 제한합니다.
@@ -47,10 +67,17 @@ PDF_EXTRACTOR = "pdfplumber"
 OCR_EXTRACTOR = "ocr"
 HWPX_EXTRACTOR = "hwpx"
 HWP_EXTRACTOR = "hwp"
+DOCX_EXTRACTOR = "docx"
+XLSX_EXTRACTOR = "xlsx"
+ZIP_EXTRACTOR = "zip"
 
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _HWPX_MIMETYPE = "application/hwp+zip"
 _SECTION_RE = re.compile(r"^Contents/section(\d+)\.xml$")
+_SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
+_UTF8_NAME_FLAG = 0x800
+_ENCRYPTED_FLAG = 0x1
+_DOCX_BREAK_TAGS = frozenset(("br", "cr", "tab", "lineBreak"))
 
 
 class AttachmentExtractionError(Exception):
@@ -329,17 +356,435 @@ def _hwpx_units(data: bytes) -> list[TextUnit]:
     return units
 
 
+def _read_office_member(
+    archive: zipfile.ZipFile,
+    name: str,
+    limit: int,
+    label: str,
+) -> bytes | None:
+    """OOXML 구성 XML 을 상한 안에서 읽습니다. 없는 구성은 None 입니다."""
+    try:
+        info = archive.getinfo(name)
+    except KeyError:
+        return None
+    if info.flag_bits & _ENCRYPTED_FLAG:
+        raise CorruptAttachmentError(f"암호화된 {label} 는 읽을 수 없습니다.")
+    if info.file_size > limit:
+        raise ExtractionLimitError(f"{label} XML 크기가 상한을 넘습니다.")
+    try:
+        with archive.open(info) as handle:
+            payload = handle.read(limit + 1)
+    except (RuntimeError, zipfile.BadZipFile, OSError) as exc:
+        raise CorruptAttachmentError(f"{label} XML 을 읽을 수 없습니다.") from exc
+    if len(payload) > limit:
+        raise ExtractionLimitError(f"{label} XML 크기가 상한을 넘습니다.")
+    return payload
+
+
+def _parse_xml(payload: bytes, label: str) -> Element:
+    try:
+        return DefusedElementTree.fromstring(payload)
+    except Exception as exc:
+        raise CorruptAttachmentError(f"{label} XML 을 해석할 수 없습니다.") from exc
+
+
+def _docx_paragraph_text(paragraph: Element) -> str:
+    """문단 하나의 텍스트를 모읍니다. 중첩 문단(텍스트 상자)은 건너뜁니다."""
+    parts: list[str] = []
+
+    def walk(node: Element) -> None:
+        for child in node:
+            tag = _local_name(child.tag)
+            if tag == "p":
+                continue
+            if tag == "t":
+                parts.append(child.text or "")
+            elif tag in _DOCX_BREAK_TAGS:
+                parts.append(" ")
+            else:
+                walk(child)
+
+    walk(paragraph)
+    return " ".join("".join(parts).split())
+
+
+def _docx_units(data: bytes) -> list[TextUnit]:
+    """`word/document.xml` 의 문단과 표 셀을 문서 순서대로 뽑습니다."""
+    if len(data) > MAX_DOCX_BYTES:
+        raise ExtractionLimitError("DOCX 크기가 상한을 넘습니다.")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise CorruptAttachmentError("DOCX 압축을 열 수 없습니다.") from exc
+    with archive:
+        payload = _read_office_member(
+            archive,
+            "word/document.xml",
+            MAX_OFFICE_XML_BYTES,
+            "DOCX",
+        )
+    if payload is None:
+        raise CorruptAttachmentError("DOCX 본문 XML 이 없습니다.")
+    root = _parse_xml(payload, "DOCX")
+    if _local_name(root.tag) != "document":
+        raise UnsupportedFormatError(DOCX)
+    body = next(
+        (child for child in root if _local_name(child.tag) == "body"),
+        None,
+    )
+    if body is None:
+        raise UnsupportedFormatError(DOCX)
+
+    units: list[TextUnit] = []
+    counters = {"para": 0, "table": 0}
+
+    def emit_blocks(
+        node: Element,
+        table_index: int | None = None,
+        cell_index: int | None = None,
+    ) -> None:
+        for child in node:
+            tag = _local_name(child.tag)
+            if tag == "p":
+                text = _docx_paragraph_text(child)
+                if not text:
+                    continue
+                if table_index is None:
+                    counters["para"] += 1
+                    units.append(
+                        TextUnit(
+                            "para",
+                            counters["para"],
+                            text,
+                            extractor=DOCX_EXTRACTOR,
+                        )
+                    )
+                else:
+                    units.append(
+                        TextUnit(
+                            "cell",
+                            cell_index or 0,
+                            text,
+                            table_index=table_index,
+                            cell_index=cell_index,
+                            extractor=DOCX_EXTRACTOR,
+                        )
+                    )
+            elif tag == "tbl":
+                counters["table"] += 1
+                table_no = counters["table"]
+                cell_no = 0
+                for row in child:
+                    if _local_name(row.tag) != "tr":
+                        continue
+                    for cell in row:
+                        if _local_name(cell.tag) != "tc":
+                            continue
+                        cell_no += 1
+                        emit_blocks(cell, table_no, cell_no)
+            elif tag in ("sdt", "sdtContent", "txbxContent", "body"):
+                emit_blocks(child, table_index, cell_index)
+
+    emit_blocks(body)
+    return units
+
+
+def _xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
+    payload = _read_office_member(
+        archive,
+        "xl/sharedStrings.xml",
+        MAX_OFFICE_XML_BYTES,
+        "XLSX",
+    )
+    if payload is None:
+        return []
+    root = _parse_xml(payload, "XLSX")
+    strings: list[str] = []
+    for item in root:
+        if _local_name(item.tag) != "si":
+            continue
+        parts: list[str] = []
+        for child in item:
+            tag = _local_name(child.tag)
+            if tag == "t":
+                parts.append(child.text or "")
+            elif tag == "r":
+                for run_child in child:
+                    if _local_name(run_child.tag) == "t":
+                        parts.append(run_child.text or "")
+        strings.append("".join(parts))
+    return strings
+
+
+def _xlsx_target_path(target: str) -> str:
+    path = target.lstrip("/")
+    if not path.startswith("xl/"):
+        path = f"xl/{path}"
+    return path
+
+
+def _xlsx_sheet_paths(archive: zipfile.ZipFile) -> list[str]:
+    """워크북 시트 순서대로 시트 XML 경로를 돌려줍니다."""
+    worksheets = sorted(
+        (name for name in archive.namelist() if _SHEET_RE.match(name)),
+        key=lambda name: int(_SHEET_RE.match(name).group(1)),  # type: ignore[union-attr]
+    )
+    if not worksheets:
+        return []
+    workbook = _read_office_member(
+        archive,
+        "xl/workbook.xml",
+        MAX_OFFICE_XML_BYTES,
+        "XLSX",
+    )
+    if workbook is None:
+        return worksheets
+    root = _parse_xml(workbook, "XLSX")
+    targets: dict[str, str] = {}
+    rels_payload = _read_office_member(
+        archive,
+        "xl/_rels/workbook.xml.rels",
+        MAX_OFFICE_XML_BYTES,
+        "XLSX",
+    )
+    if rels_payload is not None:
+        rels = _parse_xml(rels_payload, "XLSX")
+        for rel in rels:
+            if _local_name(rel.tag) != "Relationship":
+                continue
+            rel_id = rel.get("Id")
+            target = rel.get("Target")
+            if rel_id and target:
+                targets[rel_id] = _xlsx_target_path(target)
+    ordered: list[str] = []
+    for sheet in root.iter():
+        if _local_name(sheet.tag) != "sheet":
+            continue
+        rel_id = next(
+            (value for key, value in sheet.attrib.items() if _local_name(key) == "id"),
+            "",
+        )
+        path = targets.get(rel_id)
+        if path and path in archive.namelist() and path not in ordered:
+            ordered.append(path)
+    for path in worksheets:
+        if path not in ordered:
+            ordered.append(path)
+    return ordered
+
+
+def _xlsx_cell_text(cell: Element, shared: list[str]) -> str:
+    cell_type = cell.get("t") or ""
+    value = ""
+    inline_parts: list[str] = []
+    for child in cell:
+        tag = _local_name(child.tag)
+        if tag == "v":
+            value = child.text or ""
+        elif tag == "is":
+            inline_parts = [
+                node.text or "" for node in child.iter() if _local_name(node.tag) == "t"
+            ]
+    if cell_type == "s":
+        try:
+            return shared[int(value)]
+        except (ValueError, IndexError):
+            return ""
+    if cell_type == "inlineStr":
+        return "".join(inline_parts)
+    if cell_type == "b":
+        if value == "1":
+            return "TRUE"
+        if value == "0":
+            return "FALSE"
+    return value
+
+
+def _xlsx_units(data: bytes) -> list[TextUnit]:
+    """시트 순서와 행 순서대로 셀 값을 한 행씩 뽑습니다."""
+    if len(data) > MAX_XLSX_BYTES:
+        raise ExtractionLimitError("XLSX 크기가 상한을 넘습니다.")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise CorruptAttachmentError("XLSX 압축을 열 수 없습니다.") from exc
+    units: list[TextUnit] = []
+    row_index = 0
+    with archive:
+        shared = _xlsx_shared_strings(archive)
+        sheets = _xlsx_sheet_paths(archive)
+        if not sheets:
+            raise UnsupportedFormatError(XLSX)
+        if len(sheets) > MAX_XLSX_SHEETS:
+            logger.info(
+                "XLSX 시트 수 상한 초과: %d > %d, 나머지 건너뜀",
+                len(sheets),
+                MAX_XLSX_SHEETS,
+            )
+            sheets = sheets[:MAX_XLSX_SHEETS]
+        limit_reached = False
+        for path in sheets:
+            payload = _read_office_member(
+                archive,
+                path,
+                MAX_OFFICE_XML_BYTES,
+                "XLSX",
+            )
+            if payload is None:
+                continue
+            root = _parse_xml(payload, "XLSX")
+            for row in root.iter():
+                if _local_name(row.tag) != "row":
+                    continue
+                values = [
+                    _xlsx_cell_text(cell, shared) for cell in row if _local_name(cell.tag) == "c"
+                ]
+                text = " ".join(value.strip() for value in values if value.strip())
+                if not text:
+                    continue
+                row_index += 1
+                if row_index > MAX_XLSX_ROWS:
+                    logger.info("XLSX 행 수 상한 초과: %d, 나머지 건너뜀", MAX_XLSX_ROWS)
+                    limit_reached = True
+                    break
+                units.append(
+                    TextUnit(
+                        "row",
+                        row_index,
+                        text,
+                        extractor=XLSX_EXTRACTOR,
+                    )
+                )
+            if limit_reached:
+                break
+    return units
+
+
+def _zip_display_name(info: zipfile.ZipInfo) -> str:
+    """UTF-8 플래그가 없는 CP949 한글 이름을 원래대로 되돌립니다."""
+    name = info.filename
+    if info.flag_bits & _UTF8_NAME_FLAG:
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    for encoding in ("utf-8", "cp949"):
+        try:
+            decoded = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if decoded:
+            return decoded
+    return name
+
+
+def _zip_units(data: bytes) -> list[TextUnit]:
+    """ZIP 안의 지원 파일을 1단계만 풀어 파일별 텍스트로 잇습니다.
+
+    항목은 메모리에서만 읽고 디스크에 쓰지 않습니다. 중첩 ZIP, 암호 항목,
+    상한 초과·압축률 초과 항목은 건너뛰고 사유를 로그로 남깁니다.
+    """
+    if len(data) > MAX_ZIP_BYTES:
+        raise ExtractionLimitError("ZIP 크기가 상한을 넘습니다.")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise CorruptAttachmentError("ZIP 압축을 열 수 없습니다.") from exc
+    units: list[TextUnit] = []
+    total_bytes = 0
+    saw_supported = False
+    saw_zip_like = False
+    with archive:
+        infos = archive.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            logger.info(
+                "ZIP 항목 수 상한 초과: %d > %d, 나머지 건너뜀",
+                len(infos),
+                MAX_ZIP_ENTRIES,
+            )
+            infos = infos[:MAX_ZIP_ENTRIES]
+        for info in infos:
+            name = _zip_display_name(info)
+            if info.is_dir():
+                continue
+            if _extension(name) in ("pdf", "hwp", "hwpx", "docx", "xlsx"):
+                saw_supported = True
+            if info.flag_bits & _ENCRYPTED_FLAG:
+                logger.info("ZIP 암호 항목 건너뜀: %s", name)
+                continue
+            if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                logger.info("ZIP 항목 크기 상한 초과 건너뜀: %s", name)
+                continue
+            if total_bytes + info.file_size > MAX_ZIP_TOTAL_BYTES:
+                logger.info("ZIP 전체 해제 크기 상한 초과로 남은 항목 건너뜀: %s", name)
+                break
+            if info.file_size > ZIP_RATIO_MIN_BYTES and info.compress_size > 0:
+                ratio = info.file_size / info.compress_size
+                if ratio > MAX_ZIP_COMPRESSION_RATIO:
+                    logger.info("ZIP 압축률 상한 초과 건너뜀: %s (%.0f배)", name, ratio)
+                    continue
+            try:
+                with archive.open(info) as handle:
+                    member = handle.read(MAX_ZIP_ENTRY_BYTES + 1)
+            except (RuntimeError, zipfile.BadZipFile, OSError) as exc:
+                logger.info("ZIP 항목을 읽을 수 없어 건너뜀: %s (%s)", name, exc)
+                continue
+            if len(member) > MAX_ZIP_ENTRY_BYTES:
+                logger.info("ZIP 항목 해제 크기 상한 초과 건너뜀: %s", name)
+                continue
+            total_bytes += len(member)
+            format_name = detect_format(member, name)
+            if format_name in (ZIP, UNKNOWN):
+                if format_name == ZIP:
+                    saw_zip_like = True
+                logger.info("ZIP 안 미지원 항목 건너뜀: %s (%s)", name, format_name)
+                continue
+            saw_supported = True
+            try:
+                inner_units = extract_text(member, name)
+            except AttachmentExtractionError as exc:
+                logger.info("ZIP 안 항목 추출 실패: %s (%s)", name, exc)
+                continue
+            except Exception as exc:  # 한 항목이 ZIP 전체를 죽이지 않게 합니다
+                logger.warning("ZIP 안 항목 추출 중 예상 밖 오류: %s (%s)", name, exc)
+                continue
+            text = "\n".join(unit.text for unit in inner_units if unit.text.strip())
+            if not text:
+                continue
+            header = name.replace("\r", " ").replace("\n", " ")
+            units.append(
+                TextUnit(
+                    "file",
+                    len(units) + 1,
+                    f"[{header}]\n{text}",
+                    extractor=ZIP_EXTRACTOR,
+                )
+            )
+    if not saw_supported and not saw_zip_like:
+        raise UnsupportedFormatError(ZIP)
+    return units
+
+
 def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
     """첨부 바이트를 인용 단위 목록으로 바꿉니다.
 
-    지원 형식은 PDF·HWPX·HWP 5.x 입니다. 그 밖의 형식은 형식 이름을 담은
-    `UnsupportedFormatError` 를 던집니다. 빈 문서는 빈 목록입니다.
+    지원 형식은 PDF·HWPX·HWP 5.x·DOCX·XLSX·ZIP 입니다. ZIP 은 안의 지원
+    파일을 1단계만 풀어 파일별 텍스트를 `[압축 안 파일명]` 머리와 함께 잇습니다.
+    그 밖의 형식은 형식 이름을 담은 `UnsupportedFormatError` 를 던집니다.
+    빈 문서는 빈 목록입니다.
     """
     format_name = detect_format(data, file_name)
     if format_name == PDF:
         return _extract_pdf(data)
     if format_name == HWPX:
         return _hwpx_units(data)
+    if format_name == DOCX:
+        return _docx_units(data)
+    if format_name == XLSX:
+        return _xlsx_units(data)
+    if format_name == ZIP:
+        return _zip_units(data)
     if format_name == HWP:
         try:
             return hwp_decoder.extract_hwp(data)
