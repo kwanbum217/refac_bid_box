@@ -50,7 +50,12 @@ from typing import Protocol
 # '부적격'뿐 아니라 '제2부' 같은 편·부 번호 뒤 적격심사까지 막던 문제를 숫자 뒤
 # '부'는 번호 표기로 보아 풉니다. 조건문 비대상 예외는 근거 없이 공고 수준
 # 부정을 뒤집어 제거했습니다.
-RULE_VERSION = "r10-20261203"
+#
+# r11 은 R8-B1 저가 어형 안전 확장입니다. 보류(undetermined)로 남은 문서 중
+# 적격심사 계열 어구가 전혀 없고 조사에서 반례 0건으로 확인한 좁은 어형 다섯 개가
+# 있으면 아님(not_qualification)으로 회복합니다. 확정된 적격 문서는 건드리지
+# 않습니다.
+RULE_VERSION = "r11-20261204"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -654,6 +659,28 @@ _R7_OTHER_METHOD_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 R7_LOW_PRICE_RULE_ID = "R7-1_low_price"
 R7_OTHER_METHOD_RULE_ID = "R7-2_other_method"
 R7_QUALIFICATION_CONTEXT_RULE_ID = "R7-3_qualification_context"
+
+# R8-B1(2026-12-04): 보류 문서에 남은 저가 어형 가운데 조사 6.1절 표 11 에서
+# 현재 qualification 반례 0건으로 확인한 다섯 어형만 넣습니다. 띄어쓰기와
+# 비율 괄호 표기는 압축 텍스트에서 자동으로 흡수되므로, 단어 범위를 넓히지
+# 않습니다. '예정가격 이하 최저가' 단독, '제한적 최저가' 단독처럼 반례가 많은
+# 어형은 넣지 않습니다.
+_R8B1_LOW_PRICE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"낙찰하한율(?:\(\d{1,3}(?:\.\d+)?%\))?이상투찰자중(?:에서)?직상위자(?:를|가|는)?"
+        r"낙찰자(?:로|를)?(?:결정|선정)",
+        r"예정가격이하(?:로서|서|의)?최저가(?:격)?(?:을)?제시업체(?:를|가|는)?"
+        r"(?:낙찰자(?:로|를)?(?:결정|선정)|선정)",
+        r"총액-최저가",
+        r"최저입찰대상자(?:를|가|는)?낙찰자(?:로|를)?(?:선정|결정)",
+        r"점수가동일한경우(?:에는|에|는)?최저가공사비업체(?:로|를|가)?(?:선정|결정)",
+    )
+)
+# 문서 단위 가드입니다. 어느 문단이든 적격심사 계열 어구가 있으면 적용하지
+# 않습니다. 이 규칙은 보류로 끝난 문서에만 호출되므로 적격 확정을 뒤집지 않습니다.
+_R8B1_DOCUMENT_GUARD = re.compile(r"적격심사|종합평점|통과점수|배점|평점|세부기준")
+R8B1_LOW_PRICE_RULE_ID = "R8-B1_low_price_safe"
 
 # 5장 1번: 기준명 안의 '협상'을 실제 협상 계약 신호로 세지 않습니다. 기준명·지침
 # 머리글의 범위 문구만 골라 D5 판정 전에 제외합니다.
@@ -1539,14 +1566,53 @@ def _r7_fallback(
     return None
 
 
+def _r8b1_safe_low_price(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """보류 문서에서 R8-B1 의 좁은 저가 어형 다섯 개만 아님으로 회복합니다.
+
+    문서 어디든 적격심사 계열 어구가 있으면 적용하지 않습니다. 호출부가 보류로
+    끝난 문서에만 부르므로, 이미 확정된 적격 판정을 뒤집지 않습니다.
+    """
+    document = "".join(text.compact for _segment, text in prepared)
+    if _R8B1_DOCUMENT_GUARD.search(document) is not None:
+        return None
+    for segment, text in prepared:
+        for pattern in _R8B1_LOW_PRICE_PATTERNS:
+            match = pattern.search(text.compact)
+            if match is None:
+                continue
+            return ReclassVerdict(
+                verdict=VERDICT_NOT_QUALIFICATION,
+                reason=REASON_PRICE_ONLY,
+                rule_id=R8B1_LOW_PRICE_RULE_ID,
+                quote=_quote(text, match.start(), match.end()),
+                file_name=segment.file_name,
+                location=segment.location,
+            )
+    return None
+
+
 def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
     적용 순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단
     음성 확정(2), N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면
-    보류(5), 텍스트 미확보·첨부 불일치 보류(6).
+    보류(5), 텍스트 미확보·첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1
+    좁은 저가 어형 확장을 마지막으로 적용합니다.
     """
     prepared = _dedupe_segments(segments)
+    verdict = _judge_document(prepared)
+    if verdict.verdict != VERDICT_UNDETERMINED:
+        return verdict
+    recovered = _r8b1_safe_low_price(prepared)
+    return recovered if recovered is not None else verdict
+
+
+def _judge_document(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict:
+    """중복 제거가 끝난 문단으로 r9 까지의 규칙을 적용합니다."""
     positives: list[_Evidence] = []
     negations: list[_Hit] = []
     paragraph_negations: list[_Hit] = []
