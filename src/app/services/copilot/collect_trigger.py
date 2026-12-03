@@ -14,7 +14,9 @@
 작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 24시간 안에
 시도한 기록이 있으면 다시 넣지 않습니다. 작업이 예외로 끝난 경우에도
 `mark_collect_failed` 가 남기는 실패 표시를 먼저 확인하므로 빠르게 실패하는
-공고를 카드 요청마다 다시 큐에 넣지 않습니다. 저장된 첨부가 0건인 채로 끝난
+공고를 카드 요청마다 다시 큐에 넣지 않습니다. MySQL 일시 오류(교착·잠금 대기
+초과)로 짧은 재시도까지 실패한 경우에만 표시를 짧은 TTL 로 남겨 곧 다시
+시도합니다. 저장된 첨부가 0건인 채로 끝난
 작업도(첨부 링크가 없어 전부 `skipped` 인 경우 포함) 같은 표시를 남겨, 카드를
 열 때마다 수집 작업이 다시 등록되어 카드가 영원히 `collecting` 에 머무는 일을
 막습니다. Redis 를 쓸 수 없을 때는 큐에 넣지 않고 `failed_recent` 로 넘겨
@@ -46,6 +48,11 @@ COLLECT_LOCK_TTL_SECONDS = 900
 
 # 실패 표시 보존 시간입니다. 최소 24시간 동안은 자동 재시도를 쉬게 합니다.
 COLLECT_FAILED_TTL_SECONDS = 24 * 60 * 60
+
+# MySQL 일시 오류(교착 1213, 잠금 대기 초과 1205)로 짧은 재시도까지 모두
+# 실패했을 때는 24시간 대신 짧게만 쉬게 합니다. 잠깐의 경합 때문에 첨부가 있는
+# 공고가 하루 종일 수집 불가로 보이지 않도록, 다음 카드 요청이 곧 다시 시도합니다.
+COLLECT_TRANSIENT_FAILED_TTL_SECONDS = 15 * 60
 
 RESULT_STORED = "stored"
 RESULT_QUEUED = "queued"
@@ -216,17 +223,28 @@ async def clear_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str =
         logger.warning("코파일럿 첨부 수집 실패 표시 삭제 실패 (무시됨): %s", exc)
 
 
-async def mark_collect_failed(redis: Any, bid_ntce_no: str, bid_ntce_ord: str = "000") -> None:
-    """저장된 첨부 없이 실패만 남았을 때 24시간 재시도 억제 표시를 둡니다."""
+async def mark_collect_failed(
+    redis: Any,
+    bid_ntce_no: str,
+    bid_ntce_ord: str = "000",
+    *,
+    ttl_seconds: int | None = None,
+) -> None:
+    """저장된 첨부 없이 실패만 남았을 때 재시도 억제 표시를 둡니다.
+
+    `ttl_seconds` 를 주지 않으면 24시간입니다. 짧은 재시도까지 실패한 일시 DB
+    오류처럼 곧 다시 시도해도 되는 경우에만 짧은 TTL 을 넘깁니다.
+    """
     normalized = _normalize(bid_ntce_no, bid_ntce_ord)
     if redis is None or normalized is None:
         return
     notice_no, notice_ord = normalized
+    ttl = COLLECT_FAILED_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
     try:
         await redis.set(
             failed_key(notice_no, notice_ord),
             "1",
-            ex=COLLECT_FAILED_TTL_SECONDS,
+            ex=ttl,
         )
     except Exception as exc:
         logger.warning("코파일럿 첨부 수집 실패 표시 기록 실패 (무시됨): %s", exc)

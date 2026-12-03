@@ -31,6 +31,7 @@ from typing import Any, Literal, cast
 
 import pandas as pd
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from scripts.backup_recovery_core import DEFAULT_SNAPSHOTS_DIR
@@ -112,6 +113,35 @@ COPILOT_ATTACHMENT_PURGE_HOUR = 4
 COPILOT_ATTACHMENT_PURGE_MINUTE = 40
 COPILOT_ATTACHMENT_PURGE_JOB_TIMEOUT_SECONDS = 3600
 ATTACHMENT_RETENTION_DAYS = 90
+
+# 코파일럿 첨부 수집이 MySQL 일시 오류(1213 교착, 1205 잠금 대기 초과)로 실패하면
+# 새 세션에서 처음부터 다시 시도합니다. 시도 사이 대기는 초 단위이며, 시험은
+# `_wait_before_collect_retry` 를 대체해 대기를 0 으로 만듭니다.
+COLLECT_TRANSIENT_DB_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
+COLLECT_TRANSIENT_DB_ERROR_CODES = frozenset({1205, 1213})
+
+
+def _operational_error_code(exc: BaseException) -> int | None:
+    """SQLAlchemy OperationalError 의 DB 원인 코드를 꺼냅니다."""
+    if not isinstance(exc, OperationalError):
+        return None
+    args = getattr(getattr(exc, "orig", None), "args", ())
+    if not args:
+        return None
+    try:
+        return int(args[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """짧은 재시도로 풀릴 수 있는 MySQL 일시 오류인지 판단합니다."""
+    return _operational_error_code(exc) in COLLECT_TRANSIENT_DB_ERROR_CODES
+
+
+def _wait_before_collect_retry(seconds: float) -> None:
+    """재시도 전에 잠깐 쉽니다. 시험은 이 함수를 대체해 대기를 없앱니다."""
+    time.sleep(seconds)
 
 
 def _record_schedule(
@@ -308,14 +338,17 @@ async def collect_and_analyze_notice(
 
     02 카드를 처음 연 요청이 큐에 넣는 작업입니다(설계서 7.1, 결정 D3-2).
     내려받기는 `store.collect_notice`, 분석은 `risk_findings.analyze_notice` 가
-    담당합니다. 끝나면 중복 방지 잠금을 지우고, 저장된 첨부가 0건이면 실패·건너뜀
-    수와 무관하게 24시간 재시도 억제 표시를 둡니다. 작업이 예외로 끝나도 실패
-    표시를 먼저 남긴 뒤 잠금을 지워, 빠르게 실패하거나 수집할 첨부가 없는 공고가
-    다음 카드 요청에서 다시 큐에 들어가지 않게 합니다.
+    담당합니다. MySQL 일시 오류(교착 1213, 잠금 대기 초과 1205)는 새 세션에서
+    짧게 다시 시도해, 동시 저장 경합 한 번으로 수집이 실패하지 않게 합니다.
+    끝나면 중복 방지 잠금을 지우고, 저장된 첨부가 0건이면 실패·건너뜀 수와
+    무관하게 24시간 재시도 억제 표시를 둡니다. 작업이 예외로 끝나도 실패 표시를
+    먼저 남긴 뒤 잠금을 지워, 빠르게 실패하거나 수집할 첨부가 없는 공고가 다음
+    카드 요청에서 다시 큐에 들어가지 않게 합니다. 일시 오류로 재시도까지 모두
+    실패하면 억제 기간을 짧게 두어 곧 다시 시도합니다.
     """
     from src.app.services.copilot import collect_trigger as trigger
 
-    def _work() -> dict[str, Any]:
+    def _attempt() -> dict[str, Any]:
         # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
         import httpx
 
@@ -366,13 +399,44 @@ async def collect_and_analyze_notice(
         finally:
             session.close()
 
+    def _work() -> dict[str, Any]:
+        # 일시 오류는 매 시도마다 새 세션으로 처음부터 다시 합니다. 이전 시도의
+        # 부분 저장은 rollback 으로 남기지 않습니다.
+        attempts = len(COLLECT_TRANSIENT_DB_RETRY_DELAYS) + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return _attempt()
+            except Exception as exc:
+                if attempt >= attempts or not is_transient_db_error(exc):
+                    raise
+                delay = COLLECT_TRANSIENT_DB_RETRY_DELAYS[attempt - 1]
+                logger.warning(
+                    "코파일럿 첨부 수집 일시 DB 오류, %.1f초 뒤 재시도 (%d/%d, %s/%s): %s",
+                    delay,
+                    attempt,
+                    attempts,
+                    bid_ntce_no,
+                    bid_ntce_ord,
+                    exc,
+                )
+                _wait_before_collect_retry(delay)
+        raise RuntimeError("코파일럿 첨부 수집 재시도가 결과 없이 끝났습니다.")
+
     redis = ctx.get("redis")
     try:
         result = await asyncio.to_thread(_work)
     except Exception as exc:
         logger.exception("코파일럿 첨부 수집·원문 분석 실패 (%s/%s)", bid_ntce_no, bid_ntce_ord)
         # 실패 표시를 먼저 남겨 다음 카드 요청이 같은 공고를 다시 큐에 넣지 않게 합니다.
-        await trigger.mark_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
+        # 일시 오류로 재시도까지 실패했으면 짧은 TTL 로 두어 곧 다시 시도합니다.
+        await trigger.mark_collect_failed(
+            redis,
+            bid_ntce_no,
+            bid_ntce_ord,
+            ttl_seconds=(
+                trigger.COLLECT_TRANSIENT_FAILED_TTL_SECONDS if is_transient_db_error(exc) else None
+            ),
+        )
         await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
         return {"status": "failed", **safe_error(exc)}
 
