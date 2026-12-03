@@ -15,6 +15,7 @@ AI 입찰 코파일럿 2단계(측정·이용권·자기 신고) ORM 모델.
 | `account_held_licenses` | 보유 면허 1건당 1행 | 자기 신고 면허 |
 | `account_performance_records` | 실적 1건당 1행 | 자기 신고 실적 |
 | `copilot_plan_prices` | 가격 1구간당 1행 | 목업 가격을 코드에 박지 않기 위한 가격표 |
+| `billing_credit_ledger` | 원장 1행당 1행 | 크레딧 지급·차감·환불·조정. 잔액은 `delta` 합계 |
 
 시각 컬럼은 앱 공통 규약대로 UTC naive 입니다. 금액은 BIGINT, 일자는 DATE 입니다.
 """
@@ -47,6 +48,21 @@ FK_ACCOUNT_COPILOT_ENTITLEMENT_USER = "fk_account_copilot_entitlements_user_id"
 FK_COPILOT_USAGE_LEDGER_USER = "fk_copilot_usage_ledger_user_id"
 FK_ACCOUNT_HELD_LICENSE_USER = "fk_account_held_licenses_user_id"
 FK_ACCOUNT_PERFORMANCE_RECORD_USER = "fk_account_performance_records_user_id"
+FK_BILLING_CREDIT_LEDGER_USER = "fk_billing_credit_ledger_user_id"
+FK_BILLING_CREDIT_LEDGER_REF = "fk_billing_credit_ledger_ref_ledger_id"
+FK_BILLING_CREDIT_LEDGER_ACTOR = "fk_billing_credit_ledger_actor_user_id"
+
+# 크레딧 원장 행 종류. 회수는 삭제가 아니라 음수 `adjust` 행입니다.
+CREDIT_KIND_GRANT = "grant"
+CREDIT_KIND_SPEND = "spend"
+CREDIT_KIND_REFUND = "refund"
+CREDIT_KIND_ADJUST = "adjust"
+
+# 크레딧 공급·차감 경로.
+CREDIT_SOURCE_ADMIN = "admin"
+CREDIT_SOURCE_PAYMENT = "payment"
+CREDIT_SOURCE_PROMOTION = "promotion"
+CREDIT_SOURCE_SYSTEM = "system"
 
 # 2단계 화면 동작. 브라우저 sendBeacon 이 보내는 값과 같습니다.
 EVENT_CHIP_OPEN = "chip_open"
@@ -281,3 +297,86 @@ class CopilotPlanPrice(Base):
         Date, nullable=True, comment="적용 종료일(없으면 현재)"
     )
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="사용 여부")
+
+
+class BillingCreditLedger(Base):
+    """코파일럿 크레딧 원장 1행. 잔액은 이 테이블 `delta` 합계입니다.
+
+    지급(`grant`), 차감(`spend`), 환불(`refund`), 조정(`adjust`)이 각각 1행이며
+    행을 지우거나 고치지 않습니다. 회수는 음수 `adjust` 행으로 남깁니다.
+    같은 `idempotency_key` 는 유일 제약으로 두 행이 될 수 없습니다.
+    """
+
+    __tablename__ = "billing_credit_ledger"
+    __table_args__ = (
+        UniqueConstraint(
+            "idempotency_key",
+            name="uq_billing_credit_ledger_idempotency",
+        ),
+        Index("ix_billing_credit_ledger_user_created", "user_id", "created_at"),
+        Index(
+            "ix_billing_credit_ledger_notice",
+            "user_id",
+            "feature",
+            "bid_ntce_no",
+            "bid_ntce_ord",
+        ),
+        COLLATION_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(PKBigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        PKBigInteger,
+        ForeignKey(
+            "accounts_customuser.id",
+            name=FK_BILLING_CREDIT_LEDGER_USER,
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="grant|spend|refund|adjust"
+    )
+    delta: Mapped[int] = mapped_column(
+        Integer, nullable=False, comment="부호 있는 증감. 지급·환불은 +, 차감은 -"
+    )
+    feature: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, comment="차감 기능(deep_report)"
+    )
+    bid_ntce_no: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    bid_ntce_ord: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(20), nullable=False, comment="admin|payment|promotion|system"
+    )
+    source_ref: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="관리자 지급 요청 키, 향후 PG 결제 ID"
+    )
+    ref_ledger_id: Mapped[int | None] = mapped_column(
+        PKBigInteger,
+        ForeignKey(
+            "billing_credit_ledger.id",
+            name=FK_BILLING_CREDIT_LEDGER_REF,
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        comment="환불이 가리키는 차감 행",
+    )
+    actor_user_id: Mapped[int | None] = mapped_column(
+        PKBigInteger,
+        ForeignKey(
+            "accounts_customuser.id",
+            name=FK_BILLING_CREDIT_LEDGER_ACTOR,
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        comment="지급·조정한 관리자",
+    )
+    memo: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="지급 사유·정정 사유"
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(100), nullable=False, comment="유일 제약. 중복 지급·환불 방지"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utcnow, comment="기록 시각(UTC naive)"
+    )

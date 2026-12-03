@@ -1,7 +1,7 @@
 # 환경변수 명세
 
 > **작성일**: 2026-07-31
-> **갱신일**: 2026-11-06
+> **갱신일**: 2026-12-03
 > **상태**: 운영 계약
 > **관련**: [`.env.example`](../../.env.example)
 
@@ -26,6 +26,9 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `CSRF_PROTECTION_ENABLED` | 아니오 | `true` | SSR 상태 변경 폼의 CSRF 이중 제출 토큰 검증 여부 |
 | `CHATBOT_UI_ENABLED` | 아니오 | `true` | 챗봇 화면 노출 여부. `false` 이면 메뉴·바로가기를 숨기고 `/chatbot/`·`/chat/` 페이지와 `/api/v1/chatbot` 하위 API 를 404 로 막습니다. 관리자(`is_staff`)는 `false` 에서도 접근할 수 있습니다 |
 | `COPILOT_PDF_FONT_PATH` | 아니오 | - | AI 입찰 코파일럿 PDF 리포트(설계서 8.6)에 임베딩할 한글 글꼴 파일(TTF/OTF) 경로. 절대 경로 또는 프로젝트 루트 기준 상대 경로이며 저장소에는 글꼴을 넣지 않습니다. 비어 있거나 파일이 없으면 `/bids/{pk}/strategy/report.pdf` 와 인쇄 화면의 PDF 내려받기 링크를 끄고 404 로 응답합니다 |
+| `COPILOT_CREDITS_ENABLED` | 아니오 | `false` | 코파일럿 크레딧 차감 활성화 여부. 원장 배포 뒤 스모크 시험을 거쳐 켭니다. `false` 이면 차감 연결이 크레딧을 쓰지 않습니다 |
+| `COPILOT_CREDIT_GRANT_MAX` | 아니오 | `1000` | 관리자 1회 크레딧 지급 상한(개). 1회 1~이 값이며 지급 사유가 필수입니다 |
+| `COPILOT_CREDIT_DEEP_REPORT_UNITS` | 아니오 | `1` | 기능별 크레딧 차감 단가. `deep_report` 만 이 값이고 나머지 기능은 0(무료)입니다 |
 | `CORS_ALLOWED_ORIGINS` | 운영·스테이징은 **예** | - | 자격증명 요청을 허용할 오리진 목록. 콤마 구분, 스킴 포함 |
 | `CORS_DEV_ALLOW_ALL` | 아니오 | `false` | `development` 에서만 임의 오리진 허용 여부. `staging`·`production` 에서는 효력이 없고 `CORS_ALLOWED_ORIGINS` 명시가 필수입니다 |
 | `TRUSTED_PROXY_IPS` | 운영 **예** | - | `X-Forwarded-For` 를 신뢰할 리버스 프록시 IP 또는 CIDR 목록 (콤마 구분). 비면 TCP 피어 주소를 클라이언트 IP 로 씁니다. 운영 compose 는 필수로 요구하며 `egress` 고정 서브넷 `172.30.0.0/24` 를 넣습니다 |

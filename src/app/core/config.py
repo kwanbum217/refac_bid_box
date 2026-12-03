@@ -228,6 +228,14 @@ class Settings(BaseSettings):
     # 넣지 않습니다. 비어 있거나 파일이 없으면 PDF 내려받기를 끄고 404 를 돌려줍니다.
     COPILOT_PDF_FONT_PATH: str = ""
 
+    # 코파일럿 크레딧 차감 활성화 여부입니다. 기본값은 꺼짐이며, 원장 배포 뒤
+    # 스모크 시험을 거쳐 켭니다. 꺼져 있으면 차감 연결(C2)은 크레딧을 쓰지 않습니다.
+    COPILOT_CREDITS_ENABLED: bool = False
+    # 관리자 1회 지급 상한입니다(C-7). 1회 1~이 값이며 사유가 필수입니다.
+    COPILOT_CREDIT_GRANT_MAX: int = 1000
+    # 기능별 크레딧 차감 단가입니다(C-3). deep_report 만 1이고 나머지는 0 입니다.
+    COPILOT_CREDIT_DEEP_REPORT_UNITS: int = 1
+
     # LLM & RAG
     # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b) 또는 "gemini"(원본 경로)
     LLM_PROVIDER: str = "ollama"

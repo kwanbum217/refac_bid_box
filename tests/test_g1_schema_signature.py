@@ -355,6 +355,7 @@ NEW_COPILOT_TABLE_MODELS = (
     ("account_win_records", "src.app.models.business", "AccountWinRecord"),
     ("organizations", "src.app.models.business", "Organization"),
     ("organization_members", "src.app.models.business", "OrganizationMember"),
+    ("billing_credit_ledger", "src.app.models.copilot", "BillingCreditLedger"),
 )
 
 

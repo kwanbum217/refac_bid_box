@@ -70,6 +70,8 @@ LATER_TABLES = frozenset(
         "organization_members",
         # 낙찰방법 재분류 판정(b3c4d5e6f7a8)
         "notice_method_reclassifications",
+        # 코파일럿 크레딧 원장(f1a2b3c4d5e6)
+        "billing_credit_ledger",
     }
 )
 EXPECTED_COLUMNS = (
