@@ -32,13 +32,20 @@ from src.app.services.copilot.risk_scan import (  # noqa: E402
     CLAUSES,
     DEFECT_LIABILITY,
     DELAY_PENALTY,
+    EXTRA_COMPENSATION,
+    INDUSTRY_CLAUSES,
+    LIABILITY_SHIFT,
+    PAYMENT_DEDUCTION,
     PERFORMANCE_LIMIT,
     PERIOD,
+    STAFF_REPLACEMENT,
     UNILATERAL_CHANGE,
+    UNILATERAL_TERMINATION,
 )
 
 MIN_PRECISION = Decimal("0.95")
 MIN_RECALL = Decimal("0.85")
+PRESENT_COLUMN_SUFFIX = "_gold_present"
 
 CLAUSE_LABELS = {
     DELAY_PENALTY: "지체상금률",
@@ -46,6 +53,11 @@ CLAUSE_LABELS = {
     PERIOD: "납기·계약기간",
     UNILATERAL_CHANGE: "일방적 과업 변경",
     PERFORMANCE_LIMIT: "실적 제한",
+    STAFF_REPLACEMENT: "인력 교체 강요",
+    UNILATERAL_TERMINATION: "일방 해지",
+    PAYMENT_DEDUCTION: "대가 삭감",
+    LIABILITY_SHIFT: "책임 전가",
+    EXTRA_COMPENSATION: "추가 변상",
 }
 TRUTHY = frozenset({"y", "yes", "true", "1", "t"})
 FALSY = frozenset({"n", "no", "false", "0", "f"})
@@ -156,20 +168,39 @@ def _scanner_present(row: Mapping[str, str], clause: str) -> bool:
     )
 
 
+def _industry_columns_present(rows: Sequence[Mapping[str, str]]) -> bool:
+    """labels.csv 행에 업종 조항 gold 열이 있는지 확인합니다."""
+    return any(
+        f"{clause}{PRESENT_COLUMN_SUFFIX}" in row for row in rows for clause in INDUSTRY_CLAUSES
+    )
+
+
 def score_labels(
     rows: Sequence[Mapping[str, str]],
     *,
     min_precision: Decimal = MIN_PRECISION,
     min_recall: Decimal = MIN_RECALL,
+    include_industry: bool | None = None,
 ) -> dict[str, object]:
-    """labels.csv 행들로 조항별 정밀도·재현율·값 일치율을 계산합니다."""
+    """labels.csv 행들로 조항별 정밀도·재현율·값 일치율을 계산합니다.
+
+    업종 조항 gold 열이 있는 파일이면 업종 조항 5개도 채점합니다. 업종 조항은
+    규칙 스캐너가 값을 내지 않으므로 존재 여부만 보고 값 일치율은 None 입니다.
+    """
+    if include_industry is None:
+        include_industry = _industry_columns_present(rows)
+    scored_clauses = list(CLAUSES)
+    if include_industry:
+        scored_clauses.extend(INDUSTRY_CLAUSES)
+
     clauses: dict[str, dict[str, object]] = {}
     below: list[str] = []
-    for clause in CLAUSES:
+    for clause in scored_clauses:
         labelled = 0
         tp = fp = fn = tn = 0
         value_checked = 0
         value_matched = 0
+        compare_value = clause in CLAUSES
         for row in rows:
             usable, presence_raw = _clause_row_usable(row, clause)
             if not usable:
@@ -179,6 +210,8 @@ def score_labels(
             scanner_present = _scanner_present(row, clause)
             if scanner_present and gold_present:
                 tp += 1
+                if not compare_value:
+                    continue
                 scanner_value = normalize_value(clause, row.get(f"{clause}_scanner_value", ""))
                 gold_value = normalize_value(clause, row.get(f"{clause}_gold_value", ""))
                 if scanner_value is not None and gold_value is not None:
@@ -222,6 +255,7 @@ def score_labels(
     return {
         "clauses": clauses,
         "below": below,
+        "include_industry": bool(include_industry),
         "min_precision": _decimal_out(min_precision),
         "min_recall": _decimal_out(min_recall),
         "rows": len(rows),
@@ -242,32 +276,42 @@ def load_labels(path: str | Path) -> list[dict[str, str]]:
 def _format_rate(value: object) -> str:
     if value is None:
         return "-"
-    return f"{float(value) * 100:.2f}%"
+    return f"{float(str(value)) * 100:.2f}%"
+
+
+def _format_clause_row(clauses: Mapping[str, object], clause: str) -> str:
+    entry = clauses[clause]
+    assert isinstance(entry, dict)
+    verdict = "자료 없음" if entry["insufficient"] else ("통과" if entry["passed"] else "미달")
+    return "\t".join(
+        [
+            CLAUSE_LABELS.get(clause, clause),
+            str(entry["labelled"]),
+            _format_rate(entry["precision"]),
+            _format_rate(entry["recall"]),
+            _format_rate(entry["value_match_rate"]),
+            verdict,
+        ]
+    )
 
 
 def format_report(report: Mapping[str, object]) -> str:
-    """조항별 채점 결과를 사람이 읽는 표로 만듭니다."""
+    """조항별 채점 결과를 사람이 읽는 표로 만듭니다.
+
+    업종 조항을 채점했으면 기존 5개 조항 아래에 `업종 조항` 묶음으로 따로
+    놓습니다.
+    """
     clauses = report["clauses"]
     assert isinstance(clauses, dict)
     lines = [
         "조항\t라벨\t정밀도\t재현율\t값 일치\t판정",
     ]
     for clause in CLAUSES:
-        entry = clauses[clause]
-        assert isinstance(entry, dict)
-        verdict = "자료 없음" if entry["insufficient"] else ("통과" if entry["passed"] else "미달")
-        lines.append(
-            "\t".join(
-                [
-                    CLAUSE_LABELS.get(clause, clause),
-                    str(entry["labelled"]),
-                    _format_rate(entry["precision"]),
-                    _format_rate(entry["recall"]),
-                    _format_rate(entry["value_match_rate"]),
-                    verdict,
-                ]
-            )
-        )
+        lines.append(_format_clause_row(clauses, clause))
+    if report.get("include_industry"):
+        lines.append("업종 조항")
+        for clause in INDUSTRY_CLAUSES:
+            lines.append(_format_clause_row(clauses, clause))
     below = report["below"]
     assert isinstance(below, list)
     if below:
