@@ -425,6 +425,12 @@ jobs:
       - name: Run reclassification r7 judge tests
         run: uv run pytest tests/test_reclass_judge_r7_20261203.py -q -p no:cacheprovider
 
+      # 사업자번호 등록의 화면 경계(중복·휴폐업 표시, 국세청 예외, 형식 오류,
+      # CSRF)와 서비스 계약을 전량 시험과 별도로 빠르게 확인합니다. 국세청 호출은
+      # 시험 안에서만 대체하며 운영 DB·Redis·네트워크에 닿지 않습니다.
+      - name: Run business identity route edge tests
+        run: uv run pytest tests/test_business_identity_20261201.py tests/test_copilot_identity_route_edges_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
