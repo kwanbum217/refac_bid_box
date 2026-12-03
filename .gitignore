@@ -209,6 +209,7 @@ data/backups/snapshots/
 data/feature_store/
 # OCR 인식 모델(scripts/fetch_ocr_models.py 로 재생성). 수십 MB 이진 파일이라 추적하지 않습니다.
 data/ocr_models/
+data/fonts/
 # 측정 산출물(잔차 parquet, 키 조사 CSV). 스크립트로 재생성되며 정본은 docs/design/ 입니다.
 data/analysis/
 # 공고 첨부 원본 내려받기 사본(AI 입찰 코파일럿 3단계). 90일 보존 뒤 지워지는
