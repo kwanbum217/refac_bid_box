@@ -286,6 +286,11 @@ def _seed_recommend_bid(session: Session) -> BidAnnouncement:
     return bid
 
 
+async def _open_price_tab(page: Page) -> None:
+    """상세 탭에서 낙찰예상금액 패널을 엽니다(설계 5.6 기본 탭은 공고 정보)."""
+    await page.get_by_role("tab", name="낙찰예상금액").click()
+
+
 @pytest.mark.e2e
 async def test_ssr_bid_detail_three_amounts_autofilled(
     authenticated_page: Page,
@@ -307,6 +312,7 @@ async def test_ssr_bid_detail_three_amounts_autofilled(
     e2e_db_session.commit()
 
     await authenticated_page.goto(f"{live_server_url}/bids/{bid.id}/")
+    await _open_price_tab(authenticated_page)
 
     # 진입만으로는 계산하지 않고, 재계산 버튼을 눌러야 세 금액 카드가 채워진다.
     await expect(authenticated_page.locator("#btn-predict")).to_have_count(0)
@@ -335,6 +341,7 @@ async def test_ssr_bid_detail_unsupported_category_notice(
     )
 
     await authenticated_page.goto(f"{live_server_url}/bids/{cnstwk_bid.id}/")
+    await _open_price_tab(authenticated_page)
 
     notice = authenticated_page.locator("#recommend-unsupported")
     await expect(notice).to_be_visible(timeout=10000)
@@ -354,6 +361,7 @@ async def test_ssr_bid_detail_no_amount_shows_blocked_guidance(
     )
 
     await authenticated_page.goto(f"{live_server_url}/bids/{no_amt_bid.id}/")
+    await _open_price_tab(authenticated_page)
     await authenticated_page.locator("#btn-recalculate").click()
 
     blocked = authenticated_page.locator("#recommend-blocked")

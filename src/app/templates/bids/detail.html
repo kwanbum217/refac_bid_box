@@ -114,6 +114,23 @@
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <!-- Left Column: Details & AI -->
             <div class="lg:col-span-8 space-y-6">
+                <!-- 탭: 공고 정보 / 낙찰예상금액 / AI 입찰 전략 / 첨부파일 (설계 5.6) -->
+                <div data-copilot-tabs>
+                    <div role="tablist" aria-label="공고 상세 탭" class="flex flex-wrap gap-x-1 border-b border-slate-200">
+                        <button type="button" role="tab" id="tab-notice" aria-controls="panel-notice" aria-selected="true" tabindex="0"
+                                class="border-b-2 border-transparent px-3 py-2 text-xs font-bold text-slate-500 transition-colors hover:text-primary"
+                                data-copilot-tab="notice">공고 정보</button>
+                        <button type="button" role="tab" id="tab-price" aria-controls="panel-price" aria-selected="false" tabindex="-1"
+                                class="border-b-2 border-transparent px-3 py-2 text-xs font-bold text-slate-500 transition-colors hover:text-primary"
+                                data-copilot-tab="price">낙찰예상금액</button>
+                        <button type="button" role="tab" id="tab-strategy" aria-controls="panel-strategy" aria-selected="false" tabindex="-1"
+                                class="border-b-2 border-transparent px-3 py-2 text-xs font-bold text-slate-500 transition-colors hover:text-primary"
+                                data-copilot-tab="strategy">AI 입찰 전략</button>
+                        <button type="button" role="tab" id="tab-attachments" aria-controls="panel-attachments" aria-selected="false" tabindex="-1"
+                                class="border-b-2 border-transparent px-3 py-2 text-xs font-bold text-slate-500 transition-colors hover:text-primary"
+                                data-copilot-tab="attachments">첨부파일</button>
+                    </div>
+                    <div id="panel-notice" role="tabpanel" aria-labelledby="tab-notice" tabindex="0" class="space-y-6 pt-6">
                 <!-- Bid Specs Card -->
                 <div class="h-card p-6">
                     <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
@@ -139,34 +156,6 @@
                         </div>
                     </div>
                 </div>
-
-                {% include "bids/_attachments.html" %}
-
-                <!-- AI 입찰 전략 (코파일럿 1단계) -->
-                <section id="strategy" class="h-card p-6 space-y-4" data-copilot-strategy
-                         data-bid-ntce-no="{{ bid.bid_ntce_no }}"
-                         data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h2 class="text-xs font-bold text-slate-900 flex items-center">
-                            <i class="fas fa-robot text-primary mr-2"></i>
-                            AI 입찰 전략
-                        </h2>
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span class="text-[11px] text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
-                            <a href="/bids/{{ bid.id }}/strategy/print" target="_blank" rel="noopener"
-                               class="inline-flex items-center gap-1 rounded-sm border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
-                               data-copilot-report-print>
-                                <i class="fas fa-print text-[11px]"></i>
-                                인쇄용 리포트
-                            </a>
-                        </div>
-                    </div>
-                    <p class="text-sm font-semibold text-slate-800" data-copilot-strategy-verdict></p>
-                    <div class="space-y-1" data-copilot-strategy-summary></div>
-                    <div class="space-y-3" data-copilot-strategy-cards></div>
-                    <div class="flex flex-wrap gap-2" data-copilot-questions></div>
-                    <p class="text-[11px] leading-relaxed text-slate-400" data-copilot-disclaimer>이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다.</p>
-                </section>
 
                 {% if restrictions and (restrictions.collected or restrictions.industry_limited == 'Y') %}
                 <!-- Participation Restrictions Card -->
@@ -229,6 +218,8 @@
                     <p class="text-sm text-slate-600">이 공고는 참가 제한정보(면허·지역)를 수집하지 않은 과거 공고입니다. 공고문에서 참가 자격을 확인하십시오.</p>
                 </div>
                 {% endif %}
+                    </div>
+                    <div id="panel-price" role="tabpanel" aria-labelledby="tab-price" tabindex="0" class="space-y-6 pt-6">
 
             <!-- 공고 기준 분석 카드. 정량평가 입력표와 점수 반영 버튼을 담는다. -->
             <div class="h-card overflow-hidden" id="evaluation-card">
@@ -685,6 +676,43 @@
                         {% endif %}
                     </div>
                 </div>
+                    </div>
+                    <div id="panel-strategy" role="tabpanel" aria-labelledby="tab-strategy" tabindex="0" class="space-y-6 pt-6">
+
+                <!-- AI 입찰 전략 (코파일럿 1단계) -->
+                <section id="strategy" class="h-card p-6 space-y-4" data-copilot-strategy
+                         data-bid-ntce-no="{{ bid.bid_ntce_no }}"
+                         data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-xs font-bold text-slate-900 flex items-center">
+                            <i class="fas fa-robot text-primary mr-2"></i>
+                            AI 입찰 전략
+                        </h2>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-[11px] text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
+                            <a href="/bids/{{ bid.id }}/strategy/print" target="_blank" rel="noopener"
+                               class="inline-flex items-center gap-1 rounded-sm border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                               data-copilot-report-print>
+                                <i class="fas fa-print text-[11px]"></i>
+                                인쇄용 리포트
+                            </a>
+                        </div>
+                    </div>
+                    <p class="text-sm font-semibold text-slate-800" data-copilot-strategy-verdict></p>
+                    <div class="space-y-1" data-copilot-strategy-summary></div>
+                    <div class="space-y-3" data-copilot-strategy-cards></div>
+                    <div class="flex flex-wrap gap-2" data-copilot-questions></div>
+                    <p class="text-[11px] leading-relaxed text-slate-400" data-copilot-disclaimer>이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다.</p>
+                </section>
+
+                    </div>
+                    <div id="panel-attachments" role="tabpanel" aria-labelledby="tab-attachments" tabindex="0" class="space-y-6 pt-6">
+
+                {% include "bids/_attachments.html" %}
+
+                    </div>
+                </div>
+
             </div>
 
             <!-- Right Column: Sidebar -->
@@ -2582,5 +2610,6 @@ $(document).ready(function() {
 });
 </script>
 <script src="{{ url_for('static', path='js/copilot-events.js') }}"></script>
+<script src="{{ url_for('static', path='js/copilot-tabs.js') }}" defer></script>
 <script src="{{ url_for('static', path='js/copilot-strategy.js') }}" defer></script>
 {% endblock %}

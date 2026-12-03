@@ -17,6 +17,7 @@ SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·네트워크에 붙지 않�
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from decimal import Decimal
 
@@ -166,13 +167,6 @@ def test_chips_bulk_thirty_notices_within_three_queries(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "결함: 설계 5.6 의 4개 탭(공고 정보·낙찰예상금액·AI 입찰 전략·첨부파일) "
-        "대신 단일 AI 입찰 전략 섹션만 렌더한다"
-    ),
-)
 def test_detail_has_four_strategy_tabs(isolated_db) -> None:
     bid = _seed_bid(isolated_db)
     client = _logged_in_client(isolated_db)
@@ -184,6 +178,15 @@ def test_detail_has_four_strategy_tabs(isolated_db) -> None:
     for label in ("공고 정보", "낙찰예상금액", "AI 입찰 전략", "첨부파일"):
         assert label in html
     assert html.count('role="tab"') >= 4
+    assert 'role="tablist"' in html
+    assert html.count('role="tabpanel"') >= 4
+    for panel in ("panel-notice", "panel-price", "panel-strategy", "panel-attachments"):
+        assert f'id="{panel}"' in html
+        tag = re.search(rf'<div id="{panel}"[^>]*>', html)
+        assert tag is not None
+        assert " hidden" not in tag.group(0)
+    assert 'aria-controls="panel-strategy"' in html
+    assert 'id="strategy"' in html
 
 
 def test_strategy_hash_deep_link_is_wired(isolated_db) -> None:
@@ -193,10 +196,14 @@ def test_strategy_hash_deep_link_is_wired(isolated_db) -> None:
 
     html = client.get(f"/bids/{bid.id}/").text
     script = client.get("/static/js/copilot-strategy.js").text
+    tabs_script = client.get("/static/js/copilot-tabs.js").text
 
     assert 'id="strategy"' in html
     assert "location.hash" in script
     assert "'#strategy'" in script or '"#strategy"' in script
+    assert "location.hash" in tabs_script
+    assert "'#strategy'" in tabs_script or '"#strategy"' in tabs_script
+    assert "'panel-' + key" in tabs_script
 
 
 def test_detail_redirects_anonymous_visitor(client, isolated_db) -> None:
