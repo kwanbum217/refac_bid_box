@@ -15,7 +15,10 @@ R-18 조사(2026-12-03)는 수집 실패율 0% 와 별개로, 수집에 성공�
 공고 단위로는 텍스트 있는 첨부가 하나도 없는 공고 수를 셉니다.
 
 기간은 `fetched_at` 기준 최근 days 일(현재 시각 포함)이고, 집계는 파일·텍스트를
-한 번에 묶는 질의 1회로 끝냅니다. 스키마는 바꾸지 않습니다.
+한 번에 묶는 질의 1회와 누적 실패 1회로 끝냅니다. 스키마는 바꾸지 않습니다.
+기간 안 `failed` 는 수집 경로가 실패 행에 남기는 마지막 시도 시각으로 셉니다.
+그 시각이 없는 과거 실패 행은 기간에 넣을 수 없으므로 `failed_all_time`(전체
+누적)과 `failed_untimed`(시각 없음)로 따로 드러내 손실을 가리지 않습니다.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -81,7 +84,9 @@ def collect_attachment_loss(
 
     `days` 는 1 이상 `MAX_DAYS` 이하여야 합니다. 기간 경계는
     `fetched_at >= now - days` 이고 정확히 경계인 파일도 포함합니다.
-    수집 실패(`failed`)는 `fetched_at` 이 없어 기간 집계에서 빠집니다.
+    기간 안 `failed` 는 마지막 시도 시각이 있는 실패 행만 셉니다. 시각이 없는
+    과거 실패 행은 기간에 넣을 수 없어 `failed_all_time`·`failed_untimed` 로
+    따로 드러냅니다.
     """
     if days < 1 or days > MAX_DAYS:
         raise ValueError(f"days 는 1 이상 {MAX_DAYS} 이하여야 합니다.")
@@ -130,6 +135,13 @@ def collect_attachment_loss(
     stored = stored_with_text + stored_no_text
     notices_without_text = len(notices_with_stored - notices_with_text)
 
+    failed_all_time, failed_untimed = session.execute(
+        select(
+            func.count(BidAttachmentFile.id),
+            func.sum(case((BidAttachmentFile.fetched_at.is_(None), 1), else_=0)),
+        ).where(BidAttachmentFile.status == ATTACHMENT_STATUS_FAILED)
+    ).one()
+
     return {
         "days": days,
         "since": since.isoformat(timespec="seconds"),
@@ -140,6 +152,8 @@ def collect_attachment_loss(
             "stored_with_text": stored_with_text,
             "stored_no_text": stored_no_text,
             "failed": failed,
+            "failed_all_time": int(failed_all_time or 0),
+            "failed_untimed": int(failed_untimed or 0),
             "extract_loss_rate": _rate(stored_no_text, stored),
         },
         "stored_no_text_reasons": reasons,

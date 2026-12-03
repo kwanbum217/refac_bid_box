@@ -277,7 +277,8 @@ def collect_notice(
     skipped 로 돌려줍니다. `force=True` 이면 다시 받되 내용 해시가 같으면
     파일·텍스트를 다시 쓰지 않고 skipped 로 셉니다. `failed`·`expired` 이거나
     파일이 사라진 순번은 force 없이도 다시 받습니다. 실패는 fetch 계층의
-    재시도 뒤 `failed` 와 사유(500자 이내)로 남깁니다.
+    재시도 뒤 `failed` 와 사유(500자 이내)로 남기며, `fetched_at` 에는 마지막
+    시도 시각을 기록해 기간 지표가 실패도 셀 수 있게 합니다.
     """
     notice_no = _safe_segment(bid_ntce_no, label="공고번호", pattern=_SAFE_NOTICE_RE)
     notice_ord = _safe_segment(bid_ntce_ord, label="공고차수", pattern=_SAFE_ORD_RE)
@@ -317,7 +318,7 @@ def collect_notice(
                 session.add(row)
             row.status = ATTACHMENT_STATUS_FAILED
             row.error = str(exc)[:500]
-            row.fetched_at = None
+            row.fetched_at = fetched_at
             failed.append(seq)
             continue
 

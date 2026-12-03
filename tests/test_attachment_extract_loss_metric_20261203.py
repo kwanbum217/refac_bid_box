@@ -140,7 +140,8 @@ def _seed_mixed_period(db: Any) -> None:
         error=OTHER_ERROR,
     )
 
-    # N3: 수집 실패(fetched_at 이 있는 행으로 기간 안 실패를 재현).
+    # N3: 수집 실패. 운영 경로(store.collect_notice)와 같이 마지막 시도 시각을
+    # fetched_at 에 남긴 행이라 기간 집계에 들어갑니다.
     _add_file(db, notice_no="R26BK00000003", seq=1, status="failed", fetched_at=now)
 
     # 기간 밖(30일 전 저장)은 어떤 분류에도 들어가지 않습니다.
@@ -176,6 +177,8 @@ def test_classifies_counts_reasons_and_notices(
     assert files["stored_with_text"] == 1
     assert files["stored_no_text"] == 4
     assert files["failed"] == 1
+    assert files["failed_all_time"] == 1
+    assert files["failed_untimed"] == 0
     assert files["extract_loss_rate"] == 0.8
     assert attachments["stored_no_text_reasons"] == {
         "unsupported_format": 1,
@@ -274,6 +277,61 @@ def test_stored_file_with_zero_text_rows_is_separate_from_failures(
     assert files["failed"] == 1
 
 
+def test_legacy_failed_without_timestamp_is_exposed_cumulatively(
+    isolated_db: Any, user_clients: dict[str, TestClient]
+) -> None:
+    """시각이 없는 과거 실패 행도 누적 필드에서 사라지지 않습니다."""
+    _add_file(
+        db=isolated_db,
+        notice_no="R26BK00000031",
+        seq=1,
+        status="failed",
+        fetched_at=None,
+    )
+    isolated_db.commit()
+
+    attachments = _get_staff(user_clients, {"days": 7}).json().get("attachments")
+
+    assert attachments is not None
+    files = attachments["files"]
+    assert files["failed"] == 0
+    assert files.get("failed_all_time") == 1
+    assert files.get("failed_untimed") == 1
+
+
+def test_operating_failure_path_is_counted_in_period(
+    isolated_db: Any, user_clients: dict[str, TestClient], tmp_path: Any
+) -> None:
+    """store.collect_notice 가 만든 실패 행을 기간 지표가 셉니다."""
+    import httpx
+
+    from src.app.services.attachments.store import collect_notice
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=b"boom")
+
+    raw_data = {"ntceSpecDocUrl1": "https://www.g2b.go.kr/files/1", "ntceSpecFileNm1": "공고문.pdf"}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = collect_notice(
+            isolated_db,
+            bid_ntce_no="R26BK00000032",
+            bid_ntce_ord="000",
+            raw_data=raw_data,
+            client=client,
+            storage_root=tmp_path,
+            now=utcnow(),
+        )
+
+    assert result.failed == (1,)
+    attachments = _get_staff(user_clients, {"days": 1}).json().get("attachments")
+
+    assert attachments is not None
+    files = attachments["files"]
+    assert files["failed"] == 1
+    assert files["failed_all_time"] == 1
+    assert files["failed_untimed"] == 0
+
+
 def test_requires_authentication(user_clients: dict[str, TestClient]) -> None:
     assert user_clients["anonymous"].get(METRICS_URL).status_code == 401
 
@@ -287,7 +345,7 @@ def test_rejects_days_out_of_range(user_clients: dict[str, TestClient], days: in
     assert user_clients["staff"].get(METRICS_URL, params={"days": days}).status_code == 422
 
 
-def test_aggregation_uses_single_attachment_query(
+def test_aggregation_uses_two_attachment_queries(
     isolated_db: Any, user_clients: dict[str, TestClient]
 ) -> None:
     _seed_mixed_period(isolated_db)
@@ -305,4 +363,4 @@ def test_aggregation_uses_single_attachment_query(
         event.remove(bind, "before_cursor_execute", _capture)
 
     assert response.status_code == 200
-    assert len(statements) == 1
+    assert len(statements) == 2
