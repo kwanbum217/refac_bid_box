@@ -401,6 +401,12 @@ jobs:
       - name: Run pytest (SQLite in-memory with coverage)
         run: uv run pytest -q -m "not data_assets and not e2e" --cov=src --cov-report=term-missing --cov-fail-under=80 --durations=25 -p no:cacheprovider
 
+      # 첨부 재분류 판정이 목록 필터·공고 상세·홈 집계·평가 API·색인 문서 다섯
+      # 경로에서 같은 결론인지 전량 시험과 별도로 빠르게 확인합니다. 운영 DB·Redis·
+      # Meilisearch 에 닿지 않고 SQLite 인메모리와 문서 생성 함수 출력만 씁니다.
+      - name: Run reclassification end-to-end consistency tests
+        run: uv run pytest tests/test_reclass_e2e_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
