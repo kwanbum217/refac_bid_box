@@ -41,7 +41,11 @@ from typing import Protocol
 # 안에만 있는 양성 근거는 세지 않고, 같은 문단 범위의 본문이 기존 규칙으로
 # 양성·음성·보류를 결정하게 합니다. R7-3 꼬리의 배점표 언급도 결정 문장 없이
 # 양성으로 세지 않도록 좁혔습니다.
-RULE_VERSION = "r8-20261203"
+#
+# r9 는 r8 의 머리글 판정이 "라벨 : 본문" 한 줄까지 머리글로 보아 본문 근거를
+# 버리던 회귀를 고칩니다. 줄 안에 낙찰 방식이 드러나는 결정 표현이 있으면
+# 머리글이 아니라 본문으로 판정합니다.
+RULE_VERSION = "r9-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -511,6 +515,19 @@ _HEADING_MAX_COMPACT = 40
 # 점수 기준선·조건이 붙은 줄은 머리글이 아니라 실제 판정 문장입니다. 예:
 # "4) 사업수행능력과 입찰가격의 종합평점이 90점 이상인 경우 수행기관으로 지정"
 _HEADING_CONTENT = re.compile(r"\d{1,3}(?:\.\d+)?점|이상|이내|경우")
+# r9: "낙찰자 선정방법 : 예정가격 최저가로 입찰한자를 낙찰자로 결정",
+# "낙찰업체 결정: 예정가격이하 최저가격 입찰업체"처럼 라벨 뒤에 낙찰 방식이
+# 붙은 줄은 머리글이 아니라 실제 결정 본문입니다. 줄 전체를 머리글로 지우면
+# R7-1 저가 근거가 사라지므로, 결정 표현이 있으면 본문으로 판정합니다.
+_HEADING_DECISION_BODY = re.compile(r"최저가|낙찰하한율|예정가격이하|최저금액")
+# 다만 "적격심사미실시"처럼 직접 부정이 함께 있는 줄은 양성 근거가 될 수
+# 없으므로 종전처럼 머리글로 두어 근거에서 제외합니다.
+_HEADING_DIRECT_NEGATION = re.compile(r"미실시|비대상|대상아님|대상이아님|생략|없이|제외")
+# "라벨 : 본문"에서 라벨은 머리글이므로 본문 근거만 인정합니다. 라벨이 짧고
+# 콜론 뒤에 결정 표현이 있을 때 라벨 구간만 근거에서 제외합니다.
+_HEADING_LABEL_COLON = re.compile("[:\uff1a]")
+_HEADING_LABEL_MAX_COMPACT = 20
+_LABEL_COLON_STRIP = ".,:;·…\"')]}>"
 # r8 재작업(리뷰 B1): 머리글은 명사구입니다. 줄 안에 서술어·연결어미가 있거나
 # 서술어가 명사형(함·임·됨)으로 끝나면 실제 본문 문장으로 봅니다. 예:
 # "가. 적격심사대상 용역이며, ... 전자입찰로만", "2. 적격심사에 따라 낙찰자를
@@ -529,6 +546,7 @@ _HEADING_VERBAL_ENDINGS = (
     "까지",
     "부터",
     "따라",
+    "따름",
     "의해",
     "의한",
 )
@@ -752,7 +770,7 @@ def _is_heading_line(line: str) -> bool:
     """번호·기호로 시작하는 명사구 머리글인지 판정합니다.
 
     서술어나 연결어미가 있는 실제 본문 문장(문단 경계 절단, 괄호 꼬리, 함·임
-    어미 포함)은 머리글로 보지 않습니다.
+    어미 포함)과 낙찰 방식이 붙은 "라벨 : 본문" 줄은 머리글로 보지 않습니다.
     """
     normalized = unicodedata.normalize("NFKC", line).strip()
     compact = "".join(normalized.split())
@@ -762,6 +780,11 @@ def _is_heading_line(line: str) -> bool:
         return False
     if _HEADING_CONTENT.search(compact) is not None:
         return False
+    if (
+        _HEADING_DECISION_BODY.search(compact) is not None
+        and _HEADING_DIRECT_NEGATION.search(compact) is None
+    ):
+        return False
     body = compact.rstrip(".,:;·…\"')]}>")
     if body.endswith(_PREDICATE_ENDINGS) or body.endswith("다"):
         return False
@@ -770,14 +793,36 @@ def _is_heading_line(line: str) -> bool:
     return not body.endswith(_HEADING_VERBAL_ENDINGS)
 
 
+def _label_prefix_length(compact: str) -> int:
+    """라벨:본문 꼴이면 본문이 시작되는 압축 위치를, 아니면 0 을 돌려줍니다."""
+    match = _HEADING_LABEL_COLON.search(compact)
+    if match is None:
+        return 0
+    label = compact[: match.start()].rstrip(_LABEL_COLON_STRIP)
+    body = compact[match.end() :].strip()
+    if not label or not body or len(label) > _HEADING_LABEL_MAX_COMPACT:
+        return 0
+    if _HEADING_DECISION_BODY.search(body) is None:
+        return 0
+    if _HEADING_DIRECT_NEGATION.search(body) is not None:
+        return 0
+    return match.end()
+
+
 def _heading_spans(raw_text: str) -> list[tuple[int, int]]:
-    """머리글 줄이 차지하는 압축 텍스트 구간을 돌려줍니다."""
+    """머리글 줄과 라벨 구간이 차지하는 압축 텍스트 구간을 돌려줍니다."""
     spans: list[tuple[int, int]] = []
     start = 0
     for line in raw_text.splitlines():
-        length = len(_normalize(line).compact)
-        if length and _is_heading_line(line):
-            spans.append((start, start + length))
+        compact = _normalize(line).compact
+        length = len(compact)
+        if length:
+            if _is_heading_line(line):
+                spans.append((start, start + length))
+            else:
+                prefix = _label_prefix_length(compact)
+                if prefix:
+                    spans.append((start, start + prefix))
         start += length
     return spans
 

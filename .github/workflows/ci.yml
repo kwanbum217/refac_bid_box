@@ -489,6 +489,13 @@ jobs:
       - name: Run bizno edge normalization tests
         run: uv run pytest tests/test_bizno_edge_normalization_20261203.py -q -p no:cacheprovider
 
+      # r9: r8 의 좁아진 머리글 판정이 "라벨 : 본문" 한 줄을 머리글로 보아
+      # 본문 근거를 버리던 회귀를 확인합니다. r7 에서 적격심사 아님으로 판정되던
+      # 29건이 다시 not_qualification 이 되는지, 결정 표현 없는 머리글은 보류로
+      # 남는지 좁게 봅니다.
+      - name: Run reclassification label colon tests
+        run: uv run pytest tests/test_reclass_colon_body_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선

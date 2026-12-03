@@ -15,10 +15,10 @@ def _judge(*segments: tuple[str, str, str]):
     return judge_notice_texts([TextSegment(*segment) for segment in segments])
 
 
-def test_rule_version_is_r8() -> None:
+def test_rule_version_is_r9() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r8-20261203"
+    assert RULE_VERSION == "r9-20261203"
 
 
 @pytest.mark.parametrize(
@@ -193,7 +193,7 @@ def test_standard_fields_are_filled() -> None:
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r8-20261203"
+    assert verdict.rule_version == "r9-20261203"
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:
