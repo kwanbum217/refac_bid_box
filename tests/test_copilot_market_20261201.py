@@ -415,3 +415,59 @@ def test_bulk_rejects_more_than_fifty_notices() -> None:
     notices = [(f"notice-{index}", INSTITUTION, CATEGORY, LWLT_RATE) for index in range(51)]
     with pytest.raises(ValueError):
         market.market_headlines_bulk(object(), notices, now=NOW)
+
+
+class _MemoryRedis:
+    """캐시 시험용 최소 Redis 대역. client() 는 자기 자신입니다."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    def client(self) -> _MemoryRedis:
+        return self
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+        del ex, nx
+        self.store[key] = value
+        return True
+
+
+def test_repeat_call_reuses_cached_aggregate_queries(isolated_db, monkeypatch) -> None:
+    market = _load_market()
+    _seed_interval(isolated_db)
+    _seed_sajeong(isolated_db)
+    for _ in range(5):
+        _seed_openg(isolated_db, participants=4)
+    _seed_result(isolated_db, winner="가업체", rate="88.0")
+    isolated_db.flush()
+    monkeypatch.setattr(market, "_market_conn", _MemoryRedis(), raising=False)
+
+    _facts(market, isolated_db)
+
+    statements: list[str] = []
+    engine = isolated_db.get_bind()
+
+    def _capture(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _capture)
+    try:
+        _facts(market, isolated_db)
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture)
+
+    assert not [
+        statement
+        for statement in statements
+        if "bid_results" in statement or "bid_openg_results" in statement
+    ]

@@ -45,7 +45,12 @@ from src.app.services.copilot.collect_trigger import (
     RESULT_QUEUED,
     request_collection,
 )
-from src.app.services.copilot.market import SCOPE_LABELS, MarketFacts, market_facts
+from src.app.services.copilot.market import (
+    SCOPE_LABELS,
+    MarketFacts,
+    get_market_redis,
+    market_facts,
+)
 from src.app.services.copilot.qualification import (
     INTEREST_BASIS,
     PENDING_TEXT,
@@ -303,6 +308,7 @@ def cards_for_facts(
             category=facts.category,
             lwlt_rate=facts.lwlt_rate,
             now=current,
+            redis=get_market_redis(),
         )
     stored = (
         has_stored_attachments(session, facts.key[0], facts.key[1])

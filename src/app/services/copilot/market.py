@@ -21,6 +21,8 @@ evidence 의 source 는 4.2 등록 키(`win_interval`, `sajeong_stats`, `openg`,
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -28,10 +30,12 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import pairwise
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from src.app.core.cache import RedisConnection
 from src.app.models.bids import BidResult
 from src.app.models.openg_results import BidOpengResult
 from src.app.models.prearng_prices import InstitutionSajeongRateStat, WinIntervalStat
@@ -81,6 +85,22 @@ SCOPE_LABELS = {
     SCOPE_CATEGORY: "업종",
     SCOPE_NONE: "없음",
 }
+
+# 발주처 단위 집계 두 질의는 공고가 아니라 (발주처명, category, cutoff 날짜)에만
+# 의존하므로 같은 발주처의 다른 공고가 결과를 공유할 수 있습니다. 설계 4.3 의
+# 공고 측 사실 6시간 캐시를 이 두 질의에 적용합니다.
+MARKET_CACHE_PREFIX = "copilot:market:v1"
+MARKET_CACHE_TTL_SECONDS = 6 * 60 * 60
+
+SEOUL_TZ = ZoneInfo("Asia/Seoul")
+
+_market_conn = RedisConnection(label="copilot_market_facts")
+
+
+def get_market_redis() -> RedisConnection:
+    """03 카드 발주처 단위 집계 캐시에 쓰는 Redis 연결을 돌려줍니다."""
+    return _market_conn
+
 
 _LWLT_QUANTUM = Decimal("0.001")
 _PERCENT_QUANTUM = Decimal("0.01")
@@ -136,6 +156,17 @@ class WinnerStat:
 
     bidwinnr_nm: str
     count: int
+
+
+@dataclass(frozen=True)
+class _MarketAggregates:
+    """발주처 단위 집계 두 질의의 결과 묶음. 캐시 값과 같은 모양입니다."""
+
+    winners: tuple[WinnerStat, ...]
+    winner_sample_count: int
+    winner_average_rate: Decimal | None
+    competition_sample_count: int
+    competition_average: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -306,6 +337,127 @@ def _recent_winners(
     return winners, int(totals[0] or 0), _to_decimal(totals[1])
 
 
+def market_cache_key(name: str, category: str, now: datetime) -> str:
+    """발주처명 원문 대신 해시를 쓰는 캐시 키. 날짜가 바뀌면 새 키입니다."""
+    day = (now if now.tzinfo is None else now.astimezone(SEOUL_TZ)).strftime("%Y%m%d")
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+    return f"{MARKET_CACHE_PREFIX}:{category}:{day}:{digest}"
+
+
+def _market_cache_client(redis: Any) -> Any:
+    """RedisConnection 또는 Redis 클라이언트에서 클라이언트를 꺼냅니다."""
+    if redis is None:
+        return _market_conn.client()
+    getter = getattr(redis, "client", None)
+    if callable(getter):
+        return getter()
+    return redis
+
+
+def _aggregates_payload(aggregates: _MarketAggregates) -> str:
+    return json.dumps(
+        {
+            "winners": [
+                {"bidwinnr_nm": winner.bidwinnr_nm, "count": winner.count}
+                for winner in aggregates.winners
+            ],
+            "winner_sample_count": aggregates.winner_sample_count,
+            "winner_average_rate": _decimal_text(aggregates.winner_average_rate),
+            "competition_sample_count": aggregates.competition_sample_count,
+            "competition_average": _decimal_text(aggregates.competition_average),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _decimal_text(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _parse_aggregates(raw: Any) -> _MarketAggregates:
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("캐시 값이 객체가 아닙니다.")
+    winners = tuple(
+        WinnerStat(bidwinnr_nm=str(item["bidwinnr_nm"]), count=int(item["count"]))
+        for item in data["winners"]
+    )
+    return _MarketAggregates(
+        winners=winners,
+        winner_sample_count=int(data["winner_sample_count"]),
+        winner_average_rate=_to_decimal(data["winner_average_rate"]),
+        competition_sample_count=int(data["competition_sample_count"]),
+        competition_average=_to_decimal(data["competition_average"]),
+    )
+
+
+def _invalidate_market_redis(redis: Any, exc: Exception) -> None:
+    if isinstance(redis, RedisConnection):
+        redis.invalidate(exc)
+
+
+def _market_aggregates(
+    session: Session,
+    name: str,
+    category: str,
+    cutoff: datetime,
+    *,
+    now: datetime,
+    redis: Any = None,
+) -> _MarketAggregates:
+    """최근 낙찰사·경쟁 집계를 6시간 Redis 캐시로 덮습니다.
+
+    Redis 가 없거나 오류면 캐시 없이 기존처럼 DB 를 읽습니다. 캐시 값이
+    손상되어도 요청을 실패시키지 않고 DB 결과로 대체합니다.
+    """
+    if not name:
+        return _MarketAggregates((), 0, None, 0, None)
+
+    key = market_cache_key(name, category, now)
+    client: Any = None
+    try:
+        client = _market_cache_client(redis)
+    except Exception as exc:
+        logger.warning("코파일럿 03 카드 집계 캐시 연결 실패, DB 로 진행합니다: %s", exc)
+
+    if client is not None:
+        try:
+            raw = client.get(key)
+        except Exception as exc:
+            _invalidate_market_redis(redis, exc)
+            logger.warning("코파일럿 03 카드 집계 캐시 조회 실패, DB 로 진행합니다: %s", exc)
+            raw = None
+        if raw is not None:
+            try:
+                return _parse_aggregates(raw)
+            except Exception as exc:
+                logger.warning("코파일럿 03 카드 집계 캐시 값이 손상되어 무시합니다: %s", exc)
+
+    competition_sample_count, competition_average = _competition_stats(
+        session, name, category, cutoff
+    )
+    winners, winner_sample_count, winner_average_rate = _recent_winners(
+        session, name, category, cutoff
+    )
+    aggregates = _MarketAggregates(
+        winners=winners,
+        winner_sample_count=winner_sample_count,
+        winner_average_rate=winner_average_rate,
+        competition_sample_count=competition_sample_count,
+        competition_average=competition_average,
+    )
+    if client is not None:
+        try:
+            client.set(key, _aggregates_payload(aggregates), ex=MARKET_CACHE_TTL_SECONDS)
+        except Exception as exc:
+            _invalidate_market_redis(redis, exc)
+            logger.warning("코파일럿 03 카드 집계 캐시 저장 실패, 무시합니다: %s", exc)
+    return aggregates
+
+
 def market_facts(
     session: Session,
     *,
@@ -313,11 +465,13 @@ def market_facts(
     category: str = CATEGORY,
     lwlt_rate: Decimal | float | str,
     now: datetime,
+    redis: Any = None,
 ) -> MarketFacts:
     """단일 공고의 발주처 성향 사실을 모읍니다.
 
     대표 지표는 `lookup_win_interval_quantiles` 가 이미 발주처 -> 시·도 -> 업종
     순 대체를 수행하므로 그 결과(scope)를 그대로 쓰고, 기준을 결과에 담습니다.
+    최근 낙찰사·경쟁 집계는 `redis`(없으면 모듈 연결)의 6시간 캐시를 거칩니다.
     """
     name = _normalize_name(institution_name)
     category_key = str(category or CATEGORY)
@@ -401,9 +555,9 @@ def market_facts(
             ),
         )
 
-    competition_sample_count, competition_average = _competition_stats(
-        session, name, category_key, cutoff
-    )
+    aggregates = _market_aggregates(session, name, category_key, cutoff, now=now, redis=redis)
+    competition_sample_count = aggregates.competition_sample_count
+    competition_average = aggregates.competition_average
     if competition_average is None or competition_sample_count < MIN_COMPETITION_SAMPLES:
         competition_average = None
         competition_text = None
@@ -433,9 +587,9 @@ def market_facts(
             ),
         )
 
-    winners, winner_sample_count, winner_average_rate = _recent_winners(
-        session, name, category_key, cutoff
-    )
+    winners = aggregates.winners
+    winner_sample_count = aggregates.winner_sample_count
+    winner_average_rate = aggregates.winner_average_rate
     if winners:
         winner_note: str | None = WINNER_RATE_NOTE if winner_average_rate is not None else None
         winner_text = "최근 낙찰사 상위 {}곳: {}".format(

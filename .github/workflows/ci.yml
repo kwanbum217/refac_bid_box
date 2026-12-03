@@ -427,6 +427,13 @@ jobs:
       - name: Run copilot member path end-to-end tests
         run: uv run pytest tests/test_copilot_member_path_e2e_20261203.py -q -p no:cacheprovider
 
+      # 03 카드 발주처 단위 집계(최근 낙찰사·경쟁) Redis 캐시가 반복 호출에서
+      # 두 질의를 다시 실행하지 않고, 적중·미적중 결과가 같으며 Redis 오류·손상
+      # 값에서도 DB 로 물러나는지 전량 시험과 별도로 빠르게 확인합니다. 가짜
+      # Redis 만 쓰고 운영 Redis·DB·Docker 에 닿지 않습니다.
+      - name: Run copilot market cache tests
+        run: uv run pytest tests/test_copilot_market_cache_20261203.py -q -p no:cacheprovider
+
       # 서비스 4개 업종(파견·경비·위생관리·유료직업소개) 과업지시서의 불리한 조항
       # 5개가 플래그(COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED)를 켰을 때만 스캔 결과와
       # 02 카드에 나타나고, 꺼져 있으면 기존 5개 조항 결과가 그대로인지 확인합니다.
