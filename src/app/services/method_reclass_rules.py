@@ -24,9 +24,12 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from typing import Protocol
 
-RULE_VERSION = "r3-20261203"
+# 4차판은 2026-12-03 조사 보고서 5.3 의 다섯 권장 경로를 구현합니다. 판정값(verdict)은
+# 바꾸지 않고, 원문에서 별표를 하나로 확정할 수 있을 때만 rule_key 를 채웁니다.
+RULE_VERSION = "r4-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -555,6 +558,281 @@ def _best_standard(matches: Sequence[tuple[StandardRule, int, int]]) -> Standard
     return min((item[0] for item in matches), key=lambda rule: rule.priority)
 
 
+# --------------------------------------------------------------------------- #
+# 원문 근거로 별표를 하나로 확정하는 표 (5.3 권장 경로 1~4)
+# --------------------------------------------------------------------------- #
+
+# prefix 만 보고 판별기가 기관·판을 가릅니다. 판정기는 판 구분 없이 현행판 ID 를 쓰고,
+# 판별기가 공고일 판의 같은 별표를 다시 고릅니다.
+PPS_GENERAL_RULE_TEMPLATE = "SERVC_QUAL_POST_20260526_ATTACH_{annex}"
+# 원문이 '고시금액 미만'을 명시한 경우에 붙이는 표식입니다. 띠 표기가 없는 키와 구분해
+# 판별기가 DB 추정가격으로 상위 띠로 바꾸지 않게 합니다. 접미를 뗀 값이 규칙 ID 입니다.
+PPS_DECLARED_UNDER_SUFFIX = "@under"
+PPS_TECH_RULE_KEY = "SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT"
+MOIS_TECH_RULE_TEMPLATE = "SERVC_TECH_QUAL_MOIS_LOCAL_ATTACH_{annex}"
+
+_PPS_GENERAL_STANDARD = re.compile(r"조달청(?:일반)?용역적격심사세부기준|조달청적격심사세부기준")
+_PPS_TECH_STANDARD = re.compile(r"조달청기술용역적격심사세부기준")
+_MOIS_STANDARD = re.compile(
+    r"지방자치단체입찰시낙찰자결정기준"
+    r"|지방자치단체입찰및계약집행기준"
+    r"|행정안전부예규"
+)
+_PQ_TARGET = re.compile(r"P\.?Q\.?(비)?대상")
+
+# 세부유형이 별표 하나를 정하는 표입니다. 둘째·셋째 값이 있으면 고시금액 띠(미만/이상)를
+# 함께 봅니다. 원문이 띠를 명시하면 그 별표로 확정하고, 표기가 없으면 하위 띠를 대표값으로
+# 둔 뒤 판별기가 DB 추정가격으로 상위 띠를 고릅니다.
+_PPS_SINGLE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("시설분야", "01"),
+    ("보험용역", "02"),
+    ("여객", "03"),
+)
+_PPS_PAIR_MARKERS: tuple[tuple[str, str, str], ...] = (
+    ("학술연구", "06", "07"),
+    ("폐기물", "08", "09"),
+    ("화물", "10", "11"),
+    ("수리·점검", "15", "16"),
+    ("수리점검", "15", "16"),
+    ("임대차", "17", "18"),
+    ("수요기관지정형", "19", "20"),
+)
+
+# 시·도 일반용역 경로. 원문 표기가 「경기도 일반용역 적격심사 세부기준」처럼 시·도
+# 명칭을 앞에 두므로 별도 표로 읽고, 규칙 ID 는 규칙 레지스트리에서 같은 시·도·세부유형의
+# 최신판을 찾아 씁니다. 레지스트리에 없는 세부유형(예: 경기 단순노무)은 추정하지 않습니다.
+_LOCAL_REGION_ALIASES: dict[str, str] = {
+    "서울특별시": "서울특별시",
+    "부산광역시": "부산광역시",
+    "대구광역시": "대구광역시",
+    "인천광역시": "인천광역시",
+    "광주광역시": "광주광역시",
+    "대전광역시": "대전광역시",
+    "울산광역시": "울산광역시",
+    "세종특별자치시": "세종특별자치시",
+    "경기도": "경기도",
+    "강원특별자치도": "강원특별자치도",
+    "강원도": "강원특별자치도",
+    "충청북도": "충청북도",
+    "충청남도": "충청남도",
+    "전북특별자치도": "전북특별자치도",
+    "전라북도": "전북특별자치도",
+    "전라남도": "전라남도",
+    "경상북도": "경상북도",
+    "경상남도": "경상남도",
+    "제주특별자치도": "제주특별자치도",
+    "전남광주통합특별시": "전남광주통합특별시",
+}
+_LOCAL_REGION_PATTERN = re.compile("|".join(sorted(_LOCAL_REGION_ALIASES, key=len, reverse=True)))
+_LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("생활폐기물", "WASTE_HOUSEHOLD"),
+    ("단순노무", "SIMPLE_LABOR"),
+    ("폐기물", "WASTE"),
+    ("시설분야", "FACILITY"),
+    ("보험용역", "INSURANCE"),
+    ("여객", "LAND_TRANSPORT"),
+    ("화물", "LAND_TRANSPORT"),
+    ("육상운송", "LAND_TRANSPORT"),
+    ("소프트웨어", "SW"),
+    ("수리·점검", "REPAIR_INSPECTION"),
+    ("수리점검", "REPAIR_INSPECTION"),
+    ("임대차", "LEASE"),
+    ("수요기관지정형", "DEMAND_AGENCY"),
+    ("어장", "FISHERY_CLEANUP"),
+    ("기타일반", "GENERAL"),
+)
+_LOCAL_CITATION_VERB = re.compile(r"적용|의하|의거|따라|심사")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+")
+
+
+@lru_cache(maxsize=1)
+def _local_representative_rules() -> dict[tuple[str, str], str | None]:
+    """시·도·세부유형별 최신판 규칙 ID 표를 만듭니다.
+
+    같은 시·도·세부유형에 같은 시행일의 규칙이 여럿이면(금액 띠로 갈리는 광주 사례)
+    하나를 고르지 않고 None 으로 두어 수동 평가로 남깁니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    grouped: dict[tuple[str, str], list[object]] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        if not region_name:
+            continue
+        key = (region_name, getattr(rule, "service_type", ""))
+        grouped.setdefault(key, []).append(rule)
+    result: dict[tuple[str, str], str | None] = {}
+    for key, rules in grouped.items():
+        latest = max(getattr(rule, "effective_date", "") for rule in rules)
+        top = [rule for rule in rules if getattr(rule, "effective_date", "") == latest]
+        result[key] = getattr(top[0], "rule_id", None) if len(top) == 1 else None
+    return result
+
+
+_PPS_CITATION_VERB = re.compile(r"적용|준용|의거|따라|의하")
+
+
+def _has_citation_verb(compact: str, start: int, end: int) -> bool:
+    """기준 이름 앞뒤 80자 안에 적용·준용·의거 같은 결정 어구가 있는지 봅니다.
+
+    '심사'·'평가' 처럼 기준 이름 자체와 겹치는 낱말은 결정 어구로 세지 않습니다.
+    참고 규정 목록에 이름만 나열한 문장을 적용 문장으로 오인하지 않기 위해서입니다.
+    """
+    after = compact[end : end + 80]
+    before = compact[max(0, start - 80) : start]
+    return (
+        _PPS_CITATION_VERB.search(after) is not None
+        or _PPS_CITATION_VERB.search(before) is not None
+    )
+
+
+def _local_service_type(compact: str) -> str | None:
+    """한 문장에서 시·도 별표 세부유형을 하나로 정합니다. 둘 이상이면 None 입니다."""
+    if "생활폐기물" in compact:
+        return "WASTE_HOUSEHOLD"
+    found: list[str] = []
+    for marker, service_type in _LOCAL_SERVICE_MARKERS:
+        if marker in compact and service_type not in found:
+            found.append(service_type)
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+def _local_rule_key(text: _NormalizedText) -> str | None:
+    """시·도 일반용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
+
+    시·도 명칭, '일반용역', 적격심사 세부기준·지침, 세부유형, '별표 n' 이 같은 문장에
+    있어야 합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
+    근사하지 않고 None 입니다.
+    """
+    for sentence in _SENTENCE_SPLIT.split(text.display):
+        compact = _normalize(sentence).compact
+        if not compact:
+            continue
+        if "적격심사" not in compact or "일반용역" not in compact:
+            continue
+        if "세부기준" not in compact and "세부지침" not in compact:
+            continue
+        if _TABLE_REF.search(compact) is None:
+            continue
+        if _LOCAL_CITATION_VERB.search(compact) is None:
+            continue
+        region_match = _LOCAL_REGION_PATTERN.search(compact)
+        if region_match is None:
+            continue
+        service_type = _local_service_type(compact)
+        if service_type is None:
+            continue
+        region_name = _LOCAL_REGION_ALIASES[region_match.group()]
+        rule_id = _local_representative_rules().get((region_name, service_type))
+        if rule_id:
+            return rule_id
+    return None
+
+
+def _pps_general_rule_key(text: _NormalizedText) -> str | None:
+    """조달청 일반용역 문장에서 세부유형·고시금액 띠로 별표 하나를 확정합니다."""
+    compact = text.compact
+    for match in _PPS_GENERAL_STANDARD.finditer(compact):
+        if not _has_citation_verb(compact, match.start(), match.end()):
+            continue
+        window = compact[max(0, match.start() - 160) : match.end() + 160]
+        families: list[tuple[str, str | None]] = []
+        for marker, single_annex in _PPS_SINGLE_MARKERS:
+            if marker in window:
+                families.append((single_annex, None))
+        for marker, low, high_annex in _PPS_PAIR_MARKERS:
+            if marker in window and not any(item[0] == low for item in families):
+                families.append((low, high_annex))
+        if "소프트웨어" in window:
+            families.append(("SW", None))
+        if "육상운송" in window and "여객" not in window and "화물" not in window:
+            families.append(("LAND", None))
+        if len(families) != 1:
+            continue
+        annex, high = families[0]
+        if annex == "SW":
+            if "비대상" in window:
+                annex = "05"
+            elif "중소기업자간" in window or "중소기업간" in window:
+                annex = "04"
+            else:
+                continue
+        elif annex == "LAND":
+            continue
+        elif high is not None:
+            under = "고시금액미만" in window
+            over = "고시금액이상" in window or "고시금액초과" in window
+            if under and over:
+                continue
+            if over:
+                annex = high
+            elif under:
+                # '미만'을 명시한 경우와 띠 표기가 없는 경우를 구분합니다. 명시한 쪽은
+                # DB 추정가격이 반대 띠여도 다른 별표로 바꾸지 않고 수동 평가로 남깁니다.
+                return PPS_GENERAL_RULE_TEMPLATE.format(annex=annex) + (PPS_DECLARED_UNDER_SUFFIX)
+            # 띠 표기가 없으면 하위 띠 ID 를 대표값으로 두고, 판별기가 DB 추정가격으로
+            # 같은 별표의 상위 띠 규칙을 고릅니다(5.3 경로 5).
+        return PPS_GENERAL_RULE_TEMPLATE.format(annex=annex)
+    return None
+
+
+def _pps_tech_rule_key(text: _NormalizedText) -> str | None:
+    """조달청 기술용역 기준을 적용·준용한다고 적힌 문장을 찾습니다."""
+    compact = text.compact
+    for match in _PPS_TECH_STANDARD.finditer(compact):
+        if _has_citation_verb(compact, match.start(), match.end()):
+            return PPS_TECH_RULE_KEY
+    return None
+
+
+def _mois_tech_rule_key(text: _NormalizedText) -> str | None:
+    """행안부 결정기준과 P.Q 대상·비대상 표기가 함께 있는 기술용역 별표를 찾습니다."""
+    compact = text.compact
+    for match in _MOIS_STANDARD.finditer(compact):
+        window = compact[max(0, match.start() - 250) : match.end() + 250]
+        if "기술용역" not in window:
+            continue
+        if _PPS_CITATION_VERB.search(window) is None:
+            continue
+        if "재난복구" in window:
+            return MOIS_TECH_RULE_TEMPLATE.format(annex="03")
+        pq = {match.group(1) or "" for match in _PQ_TARGET.finditer(window)}
+        if len(pq) != 1:
+            continue
+        annex = "02" if "비" in pq else "01"
+        return MOIS_TECH_RULE_TEMPLATE.format(annex=annex)
+    return None
+
+
+def _standard_rule_key(standard: StandardRule | None, text: _NormalizedText) -> str | None:
+    """근거 문단에서 별표를 하나로 확정할 수 있을 때만 규칙 ID 를 돌려줍니다."""
+    key: str | None = None
+    if standard is not None and standard.key == "g2b_general_service":
+        key = _pps_tech_rule_key(text) or _pps_general_rule_key(text)
+    elif standard is not None and standard.key == "mois_local_decision":
+        key = _mois_tech_rule_key(text)
+    if key is not None:
+        return key
+    return _local_rule_key(text)
+
+
+def _document_rule_key(texts: Sequence[_NormalizedText]) -> str | None:
+    """문서 전체에서 별표를 하나로 확정합니다.
+
+    근거 문단과 인용 문단이 다른 쪽에 있어도 같은 기준을 찾을 수 있도록 모든 문단을
+    봅니다. 서로 다른 기준·별표가 둘 이상 나오면 하나를 고르지 않고 None 입니다.
+    """
+    keys: list[str] = []
+    for text in texts:
+        standard = _best_standard(_standard_matches(text))
+        key = _standard_rule_key(standard, text)
+        if key is not None and key not in keys:
+            keys.append(key)
+    return keys[0] if len(keys) == 1 else None
+
+
 def _dedupe_segments(
     segments: Sequence[TextSegment],
 ) -> list[tuple[TextSegment, _NormalizedText]]:
@@ -701,7 +979,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display) if standard is not None else None,
-            rule_key=standard.rule_key if standard is not None else None,
+            rule_key=(_document_rule_key(texts) if verdict == VERDICT_QUALIFICATION else None),
             rule_id=rule_id,
             pass_score=_pass_score(text.display),
             quote=_quote(text, start, end),
@@ -807,7 +1085,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display),
-            rule_key=standard.rule_key if standard is not None else None,
+            rule_key=_standard_rule_key(standard, text),
             rule_id=hit.rule_id,
             quote=_quote(text, hit.start, hit.end),
             file_name=prepared[hit.segment_index][0].file_name,
