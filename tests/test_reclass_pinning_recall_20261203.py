@@ -27,7 +27,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r9() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r9-20261203"
+    assert RULE_VERSION == "r10-20261203"
 
 
 def test_enumeration_period_keeps_subtype_clause() -> None:

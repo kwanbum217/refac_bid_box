@@ -45,7 +45,12 @@ from typing import Protocol
 # r9 는 r8 의 머리글 판정이 "라벨 : 본문" 한 줄까지 머리글로 보아 본문 근거를
 # 버리던 회귀를 고칩니다. 줄 안에 낙찰 방식이 드러나는 결정 표현이 있으면
 # 머리글이 아니라 본문으로 판정합니다.
-RULE_VERSION = "r9-20261203"
+#
+# r10 은 r9 의 위음성을 고칩니다. P1_lock_decision_context 의 '부' 후방탐색이
+# '부적격'뿐 아니라 '제2부' 같은 편·부 번호 뒤 적격심사까지 막던 문제를 숫자 뒤
+# '부'는 번호 표기로 보아 풉니다. 조건문 비대상 예외는 근거 없이 공고 수준
+# 부정을 뒤집어 제거했습니다.
+RULE_VERSION = "r10-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -203,6 +208,9 @@ STANDARD_RULES: tuple[StandardRule, ...] = (
 
 # 판정 신호 패턴 표. 5.1 양성(P1~P6), 5.2 음성(N1~N6), 5.3 보류(D1, D5)를
 # 항목으로 옮겼다. kind 가 positive 인 규칙이 하나라도 성립하면 양성 후보다.
+# r10: '부적격'의 부만 배제하고 '제2부', '10부'처럼 숫자 뒤에 붙은 편·부 번호
+# 표기의 적격심사는 살립니다.
+_NOT_BU_PREFIX = r"(?:(?<=\d부)|(?<!부))"
 PATTERN_RULES: tuple[PatternRule, ...] = (
     PatternRule(
         rule_id="P1_screening_composite_score",
@@ -215,10 +223,12 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         rule_id="P1_lock_decision_context",
         kind=KIND_POSITIVE,
         pattern=(
-            r"(?<!부)적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
+            _NOT_BU_PREFIX + r"적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
             r"(?:결정|선정|지정)(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
             r"|낙찰자(?:로|를|가)?(?:결정|선정|지정)"
-            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?(?<!부)적격심사"
+            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?"
+            + _NOT_BU_PREFIX
+            + r"적격심사"
         ),
         reason=REASON_QUALIFICATION_DECISION,
         weight=92,
