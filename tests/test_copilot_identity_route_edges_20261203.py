@@ -6,6 +6,8 @@
 
 - 다른 회원이 쓰는 번호를 등록하면 안내 문구가 보이고 행이 생기지 않는다.
 - 국세청이 휴·폐업을 알리면 저장하되 화면은 미확인으로 표시한다.
+- 국세청의 상태 코드와 라벨이 어긋나거나 한쪽만 비어도 라우트가 현재
+  운영 규칙(코드 01 또는 라벨 계속사업자면 확인)대로 판정한다.
 - 미확인 회원의 01 카드 제재 판정은 확인 회원과 같다. 카드는 `verified`
   플래그를 읽지 않고 복호화한 사업자번호로만 제재를 판정한다
   (`src/app/services/copilot/cards.py:347`, `:403`).
@@ -179,6 +181,82 @@ def test_closed_business_route_saves_and_shows_unverified(
     assert row.verified is False
     assert row.verified_at is None
     assert row.method == "api"
+
+
+# --------------------------------------------------------------------------- #
+# 2-1. 국세청 코드·라벨이 어긋난 쌍
+# --------------------------------------------------------------------------- #
+
+
+# 운영 판정은 `status_code == "01" or status_label == "계속사업자"` 다
+# (`src/app/services/business/identity.py:132-133`). 국세청 응답의 `b_stt_cd` 와
+# `b_stt` 는 독립 필드라 한쪽만 오거나 서로 어긋날 수 있다
+# (`src/app/services/business/nts_client.py:134-137`). 조건 한쪽을 지우는 변이가
+# 살아남지 않도록, 코드·라벨을 일부러 어긋나게 준 쌍을 실제 라우트로 흘린다.
+@pytest.mark.parametrize(
+    ("status_code", "status_label", "expected_verified", "expected_method", "expected_notice"),
+    [
+        ("01", "", True, "api", "사업자등록번호를 등록했습니다."),
+        ("", "계속사업자", True, "api", "사업자등록번호를 등록했습니다."),
+        ("01", "휴업자", True, "api", "사업자등록번호를 등록했습니다."),
+        ("02", "계속사업자", True, "api", "사업자등록번호를 등록했습니다."),
+        ("02", "", False, "api", "휴업·폐업 상태로 확인되어 저장했습니다"),
+        ("03", "폐업자", False, "api", "휴업·폐업 상태로 확인되어 저장했습니다"),
+        ("", "", False, "checksum", "사업자등록번호를 등록했습니다."),
+    ],
+    ids=[
+        "code-only-continued",
+        "label-only-continued",
+        "continued-code-with-closed-label",
+        "closed-code-with-continued-label",
+        "closed-code-empty-label",
+        "closed-pair",
+        "blank-pair-falls-back",
+    ],
+)
+def test_divergent_status_pairs_route_judgment(
+    isolated_db,
+    encryption_key,
+    monkeypatch,
+    status_code: str,
+    status_label: str,
+    expected_verified: bool,
+    expected_method: str,
+    expected_notice: str,
+) -> None:
+    from src.app.core.config import settings
+    from src.app.services.business import identity
+
+    monkeypatch.setattr(settings, "NTS_BIZ_STATUS_SERVICE_KEY", "test-nts-key")
+    _patch_nts(monkeypatch, bizno=VALID_BIZNO, status_code=status_code, status_label=status_label)
+    user = _create_user(isolated_db, username="edge-divergent")
+
+    client = _auth_client(user)
+    form = csrf_form(client, BUSINESS_URL, {"action": "bizno_save", "bizno": VALID_BIZNO})
+    response = client.post(BUSINESS_URL, data=form, follow_redirects=True)
+
+    assert response.status_code == 200
+    assert expected_notice in response.text
+    assert MASKED_VALID_BIZNO in response.text
+    assert VALID_BIZNO not in response.text
+    if expected_verified:
+        assert '<span class="font-bold text-emerald-700">확인 완료</span>' in response.text
+        assert '<span class="font-bold text-amber-700">미확인</span>' not in response.text
+    else:
+        assert '<span class="font-bold text-amber-700">미확인</span>' in response.text
+        assert '<span class="font-bold text-emerald-700">확인 완료</span>' not in response.text
+
+    row = isolated_db.query(
+        AccountBusinessIdentity.verified,
+        AccountBusinessIdentity.verified_at,
+        AccountBusinessIdentity.method,
+    ).one()
+    assert row.verified is expected_verified
+    assert (row.verified_at is not None) is expected_verified
+    assert row.method == expected_method
+
+    stored = identity.get_user_bizno(isolated_db, user.id)
+    assert stored == VALID_BIZNO
 
 
 # --------------------------------------------------------------------------- #
@@ -392,3 +470,31 @@ def test_register_and_delete_without_csrf_are_rejected(
     assert register_response.status_code == 403
     assert delete_response.status_code == 403
     assert isolated_db.query(AccountBusinessIdentity).filter_by(user_id=user_id).count() == 1
+
+
+# --------------------------------------------------------------------------- #
+# 7. 암호화 키가 없을 때(등록 비활성) 안내
+# --------------------------------------------------------------------------- #
+
+
+def test_disabled_registration_route_shows_setting_notice_without_saving(
+    isolated_db, monkeypatch
+) -> None:
+    from src.app.core.config import settings
+
+    monkeypatch.setattr(settings, "BIZNO_ENCRYPTION_KEY", "")
+    user = _create_user(isolated_db, username="edge-disabled")
+    client = _auth_client(user)
+
+    page = client.get(BUSINESS_URL)
+    assert page.status_code == 200
+    assert "관리자 설정 전이라 등록할 수 없습니다." in page.text
+    assert 'name="action" value="bizno_save"' not in page.text
+
+    form = csrf_form(client, BUSINESS_URL, {"action": "bizno_save", "bizno": VALID_BIZNO})
+    response = client.post(BUSINESS_URL, data=form, follow_redirects=True)
+
+    assert response.status_code == 200
+    assert "관리자 설정 전이라 등록할 수 없습니다." in response.text
+    assert VALID_BIZNO not in response.text
+    assert isolated_db.query(AccountBusinessIdentity).count() == 0
