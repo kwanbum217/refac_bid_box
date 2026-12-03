@@ -42,10 +42,10 @@ def _judge_case(case: dict):
     )
 
 
-def test_rule_version_is_r8() -> None:
+def test_rule_version_is_r9() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r8-20261203"
+    assert RULE_VERSION == "r9-20261203"
 
 
 @pytest.mark.parametrize(
