@@ -501,6 +501,12 @@ jobs:
       - name: Run reclassification r7 judge tests
         run: uv run pytest tests/test_reclass_judge_r7_20261203.py -q -p no:cacheprovider
 
+      # R8-B1 저가 어형 안전 확장이 조사에서 반례 0건으로 확인한 좁은 어형
+      # 다섯 개만 보류 문서에서 회복하는지, 문서 단위 적격심사 가드와 넓은 어형
+      # 미적용을 좁게 확인합니다.
+      - name: Run reclassification R8-B1 safe low price tests
+        run: uv run pytest tests/test_reclass_lowprice_safe_forms_20261204.py -q -p no:cacheprovider
+
       # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
       # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
       # 별도로 확인합니다. DB·네트워크·운영 캐시에 닿지 않는 단위 시험입니다.
