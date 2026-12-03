@@ -3768,6 +3768,186 @@
       ],
       "hash": "88ea1e73518adf32bfbb414f9e23d40935b669c1105095f887d0d9ca4ad19539"
     },
+    "billing_credit_ledger": {
+      "name": "billing_credit_ledger",
+      "columns": [
+        {
+          "name": "actor_user_id",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(40) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "delta",
+          "type": "INTEGER",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "feature",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "idempotency_key",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "VARCHAR(16) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "memo",
+          "type": "VARCHAR(255) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "ref_ledger_id",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "source",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "source_ref",
+          "type": "VARCHAR(100) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "name": "fk_billing_credit_ledger_actor_user_id",
+          "constrained_columns": [
+            "actor_user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        },
+        {
+          "name": "fk_billing_credit_ledger_user_id",
+          "constrained_columns": [
+            "user_id"
+          ],
+          "referred_table": "accounts_customuser",
+          "referred_columns": [
+            "id"
+          ]
+        },
+        {
+          "name": "fk_billing_credit_ledger_ref_ledger_id",
+          "constrained_columns": [
+            "ref_ledger_id"
+          ],
+          "referred_table": "billing_credit_ledger",
+          "referred_columns": [
+            "id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fk_billing_credit_ledger_actor_user_id",
+          "column_names": [
+            "actor_user_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "fk_billing_credit_ledger_ref_ledger_id",
+          "column_names": [
+            "ref_ledger_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_billing_credit_ledger_notice",
+          "column_names": [
+            "user_id",
+            "feature",
+            "bid_ntce_no",
+            "bid_ntce_ord"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_billing_credit_ledger_user_created",
+          "column_names": [
+            "user_id",
+            "created_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "uq_billing_credit_ledger_idempotency",
+          "column_names": [
+            "idempotency_key"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "3227229038757cbda7b52343690be089b9506702553d4f251cc92f75edd50614"
+    },
     "chat_session_states": {
       "name": "chat_session_states",
       "columns": [
@@ -6483,6 +6663,7 @@
     "bid_ranking_snapshots": "dd386a5dee7f4abf08926b8978dbad4244f5d69cfbf0d062bdf7b827c1ec5dca",
     "bid_results": "a266e790a042c2524096f7a2e3144b25810e16cc506644300d0fb7c473b4944f",
     "bid_risk_findings": "88ea1e73518adf32bfbb414f9e23d40935b669c1105095f887d0d9ca4ad19539",
+    "billing_credit_ledger": "3227229038757cbda7b52343690be089b9506702553d4f251cc92f75edd50614",
     "chat_session_states": "77a97c60bb532b4a5c02ff6b6a50ca7f032e67d42487ee9bb475a653a49cb326",
     "copilot_plan_prices": "b615d3c4c279d32a84fe849201c1502a3c4b66c09a02572f15fb6e872f5c8c37",
     "copilot_plans": "792cc855f2ed84d285010f4419fa3ef69850a9c09be6056dc1e0010e56d0ee62",
@@ -6512,7 +6693,7 @@
     "socialaccount_socialtoken": "cc685815f9224b0530e825dcc70ae5468ef4617435605c79a362449b19766c8e",
     "win_interval_stats": "be06ffe56f7ff95d81fb4a32cae5edaa26fa7c1a6289d3ab59bc8388e838d337"
   },
-  "overall_hash": "834d5d1fd9a8696853e53fbf09749ec050196a73b54b4eb73bcce19dced27bc7",
+  "overall_hash": "53d3867c7bfbc3272a7a5752c08cb05d4531ad9304ab914d0d31f6cfe1709b8a",
   "orm_tables": [
     "account_bid_preferences",
     "account_business_identities",
@@ -6543,6 +6724,7 @@
     "bid_ranking_snapshots",
     "bid_results",
     "bid_risk_findings",
+    "billing_credit_ledger",
     "chat_session_states",
     "copilot_plan_prices",
     "copilot_plans",
@@ -6600,6 +6782,7 @@
     "bid_ranking_snapshots",
     "bid_results",
     "bid_risk_findings",
+    "billing_credit_ledger",
     "chat_session_states",
     "copilot_plan_prices",
     "copilot_plans",
@@ -6630,10 +6813,10 @@
     "win_interval_stats"
   ],
   "metadata": {
-    "generated_at": "2026-12-02T17:07:52.601861+00:00",
+    "generated_at": "2026-12-03T08:51:32.640058+00:00",
     "database_identifier": "mysql+pymysql://root:***@127.0.0.1:3306/procurement",
     "generated_by": "kwanbum",
     "tool_version": "2.0.0",
-    "git_head": "9a43fe8b8f7bc784329d518273ca11ee16a6b83c"
+    "git_head": "0442e871a69d35d3b967b028256f6cec3e79b9a7"
   }
 }
