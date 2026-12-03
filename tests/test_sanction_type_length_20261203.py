@@ -85,7 +85,7 @@ def test_real_shape_document_name_fits_sanction_type() -> None:
 
     assert len(items) == 1
     sanction = items[0]
-    assert sanction.sanction_type == "부정당업자 입찰 참가자격 제한 처분 실시"
+    assert sanction.sanction_type == "입찰참가자격 제한"
     assert len(sanction.sanction_type) <= 50
 
 
@@ -117,12 +117,12 @@ def test_all_mapped_text_fields_fit_model_columns() -> None:
     assert len(sanction.source_ref) <= limits["source_ref"]
 
 
-def test_document_name_boundary_lengths() -> None:
+def test_progress_name_boundary_lengths() -> None:
     items = _fetch(
         [
-            _item(bizno="1234567891", unptRsttDocNm="나" * 49),
-            _item(bizno="1234567892", unptRsttDocNm="다" * 50),
-            _item(bizno="1234567893", unptRsttDocNm="라" * 51),
+            _item(bizno="1234567891", unptRsttDocNm="문서-1", rsttProgrsNm="나" * 49),
+            _item(bizno="1234567892", unptRsttDocNm="문서-2", rsttProgrsNm="다" * 50),
+            _item(bizno="1234567893", unptRsttDocNm="문서-3", rsttProgrsNm="라" * 51),
         ]
     )
 
@@ -131,28 +131,28 @@ def test_document_name_boundary_lengths() -> None:
     assert items[1].sanction_type == "다" * 50
     assert items[2].sanction_type == "라" * 50
     assert items[2].reason is not None
-    assert "라" * 51 in items[2].reason
+    assert "문서-3" in items[2].reason
 
 
-def test_document_name_without_brackets_is_used_as_is() -> None:
+def test_document_name_without_disposition_uses_fixed_type() -> None:
     items = _fetch([_item(unptRsttDocNm="부정당업자 제재")])
 
-    assert items[0].sanction_type == "부정당업자 제재"
-    assert items[0].reason == f"{LAW_NAME} {LAW_CLAUSE}"
+    assert items[0].sanction_type == "부정당제재"
+    assert items[0].reason == f"처분 문서: 부정당업자 제재 {LAW_NAME} {LAW_CLAUSE}"
 
 
 def test_empty_document_name_uses_fixed_sanction_type() -> None:
     items = _fetch([_item(unptRsttDocNm="")])
 
-    assert items[0].sanction_type == "입찰참가자격 제한"
+    assert items[0].sanction_type == "부정당제재"
     assert items[0].reason == f"{LAW_NAME} {LAW_CLAUSE}"
 
 
-def test_long_bracket_name_is_truncated_and_preserved_in_reason() -> None:
+def test_long_bracket_name_keeps_fixed_type_and_reason() -> None:
     doc_name = "고양시청 감사담당관-1(2026.1.1.)[" + "마" * 70 + "]"
     items = _fetch([_item(unptRsttDocNm=doc_name)])
 
-    assert items[0].sanction_type == "마" * 50
+    assert items[0].sanction_type == "부정당제재"
     assert items[0].reason is not None
     assert doc_name in items[0].reason
 

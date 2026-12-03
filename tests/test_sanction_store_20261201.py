@@ -117,7 +117,9 @@ def test_ingest_inserts_new_sanctions() -> None:
     assert [row.bizno for row in rows] == [VALID_BIZNO, OTHER_VALID_BIZNO]
     assert rows[0].source_ref == f"{VALID_BIZNO}:20260101:20251220"
     assert rows[0].end_date == date(2026, 6, 30)
-    assert rows[0].reason == "국가를 당사자로 하는 계약에 관한 법률 제27조제1항"
+    assert rows[0].reason == (
+        "처분 문서: 부정당업자 제재 국가를 당사자로 하는 계약에 관한 법률 제27조제1항"
+    )
 
 
 def test_ingest_updates_changed_columns_only_and_keeps_one_row() -> None:
@@ -430,7 +432,7 @@ def test_sanction_sync_task_uses_day_after_last_success(monkeypatch) -> None:
     assert captured["service_key"] == "unit-key"
 
 
-def test_sanction_sync_task_first_run_looks_back_thirty_days(monkeypatch) -> None:
+def test_sanction_sync_task_first_run_looks_back_three_years(monkeypatch) -> None:
     from src.tasks import scheduled_tasks
 
     factory = _new_session(G2BSanction.__table__, ScheduleRunLog.__table__)
@@ -440,5 +442,8 @@ def test_sanction_sync_task_first_run_looks_back_thirty_days(monkeypatch) -> Non
 
     asyncio.run(scheduled_tasks.sanction_sync_task({}))
 
-    assert captured["start_date"] == kst_today() - timedelta(days=30)
+    assert captured["start_date"] == kst_today() - timedelta(
+        days=scheduled_tasks.SANCTION_SYNC_INITIAL_LOOKBACK_DAYS
+    )
+    assert scheduled_tasks.SANCTION_SYNC_INITIAL_LOOKBACK_DAYS >= 365 * 3
     assert captured["end_date"] == kst_today()

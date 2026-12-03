@@ -267,10 +267,12 @@ def test_sanction_pages_and_maps_response_fields() -> None:
     assert calls[0].params["ServiceKey"] == "unit-key-value"
     assert [item.bizno for item in result] == ["1248100998", "1234567891", "1111111111"]
     assert result[0].corp_name == "한빛산업"
-    assert result[0].sanction_type == "부정당업자 제재"
+    assert result[0].sanction_type == "부정당제재"
     assert result[0].start_date == date(2026, 1, 1)
     assert result[0].end_date == date(2026, 6, 30)
-    assert result[0].reason == "국가를 당사자로 하는 계약에 관한 법률 제27조제1항"
+    assert result[0].reason == (
+        "처분 문서: 부정당업자 제재 국가를 당사자로 하는 계약에 관한 법률 제27조제1항"
+    )
     assert result[0].source_ref == "1248100998:20260101:20251220"
 
 

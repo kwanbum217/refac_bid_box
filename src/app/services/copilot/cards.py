@@ -36,6 +36,7 @@ from src.app.services.business.sanction_store import (
     JUDGEMENT_FAIL,
     JUDGEMENT_OK,
     JUDGEMENT_WARN,
+    get_coverage_start,
     judge_bizno,
 )
 from src.app.services.copilot.collect_trigger import (
@@ -98,7 +99,9 @@ STATUS_INFO = "info"
 SANCTION_VERDICT_LABEL = "부정당 제재 기간"
 SANCTION_NO_BIZNO_TEXT = "마이페이지에서 사업자번호를 등록하면 확인합니다"
 SANCTION_NO_DATA_TEXT = "제재 정보 수집 전입니다"
+SANCTION_NO_CLOSE_DATE_TEXT = "공고 마감일이 없어 제재 기간을 비교할 수 없습니다"
 SANCTION_UNKNOWN_TEXT = "사업자번호를 확인할 수 없습니다"
+SANCTION_COVERAGE_NOTE_TEMPLATE = "수집 범위 이전 제재는 확인 불가({start} 이후 수집)"
 SANCTION_FAIL_TEXT = "입찰마감일이 부정당 제재 기간에 포함됩니다"
 SANCTION_WARN_TEXT = "제재 이력이 있습니다(기간 밖)"
 SANCTION_OK_TEXT = "확인된 제재 없음(조달청 공개 정보 기준)"
@@ -327,7 +330,7 @@ def stage4_judgment(
     judgment: QualificationJudgment,
     *,
     user_id: int,
-    bid_close_date: date,
+    bid_close_date: date | None,
     performance_count: int | None = None,
     bizno_lookup: Callable[[Session, int], str | None] | None = None,
 ) -> QualificationJudgment:
@@ -336,7 +339,8 @@ def stage4_judgment(
     사업자번호 조회는 주입 가능합니다. 주입이 없으면 지연 import 로
     `identity.get_user_bizno` 를 쓰고, 아직 병합 전이라 모듈이 없으면 사업자번호
     없음으로 처리합니다. 실적 항목은 판정을 바꾸지 않고, 부정당 fail 만
-    verdict 를 NO_GO 로 내립니다.
+    verdict 를 NO_GO 로 내립니다. 공고 마감일이 없으면(bid_close_date=None)
+    제재 기간을 비교하지 않고 unknown 으로 둡니다.
     """
     if not user_id:
         return judgment
@@ -364,11 +368,15 @@ def stage4_judgment(
     )
 
 
-def _bid_close_date(facts: NoticeFacts, now: datetime) -> date:
-    """제재 판정 기준일. 공고 입찰마감일의 날짜, 없으면 오늘입니다."""
+def _bid_close_date(facts: NoticeFacts, now: datetime) -> date | None:
+    """제재 판정 기준일. 공고 입찰마감일의 날짜, 없으면 None 입니다.
+
+    마감일이 없을 때 오늘 날짜를 쓰면 아직 일어나지 않은 제재를 오판할 수
+    있으므로, 비교 자체를 하지 않고 unknown 으로 둡니다.
+    """
     if facts.bid_clse_dt is not None:
         return facts.bid_clse_dt.date()
-    return now.date()
+    return None
 
 
 def _resolve_bizno(
@@ -392,10 +400,14 @@ def _resolve_bizno(
     return normalize_bizno(value)
 
 
-def _sanction_item(session: Session, *, bizno: str | None, bid_close_date: date) -> dict[str, Any]:
+def _sanction_item(
+    session: Session, *, bizno: str | None, bid_close_date: date | None
+) -> dict[str, Any]:
     """부정당 제재 항목. 데이터가 없으면 'ok' 로 단정하지 않고 unknown 입니다."""
     if bizno is None:
         return _item("sanction", "unknown", SANCTION_NO_BIZNO_TEXT, [])
+    if bid_close_date is None:
+        return _item("sanction", "unknown", SANCTION_NO_CLOSE_DATE_TEXT, [])
     if not _has_sanction_rows(session):
         return _item("sanction", "unknown", SANCTION_NO_DATA_TEXT, [])
     status = judge_bizno(session, bizno, bid_close_date=bid_close_date)
@@ -412,7 +424,10 @@ def _sanction_item(session: Session, *, bizno: str | None, bid_close_date: date)
         )
     if status == JUDGEMENT_OK:
         return _item(
-            "sanction", "ok", SANCTION_OK_TEXT, _sanction_evidence(bizno, SANCTION_OK_VALUE)
+            "sanction",
+            "ok",
+            SANCTION_OK_TEXT,
+            _sanction_ok_evidence(bizno),
         )
     return _item("sanction", "unknown", SANCTION_UNKNOWN_TEXT, [])
 
@@ -420,6 +435,25 @@ def _sanction_item(session: Session, *, bizno: str | None, bid_close_date: date)
 def _sanction_evidence(bizno: str, value: str) -> list[dict[str, str]]:
     """근거에는 마스킹한 사업자번호만 넣습니다(평문 금지)."""
     return [{"source": SANCTION_SOURCE, "ref": mask_bizno(bizno), "value": value}]
+
+
+def _sanction_ok_evidence(bizno: str) -> list[dict[str, str]]:
+    """'제재 없음' 근거에 수집 범위 한계를 덧붙입니다.
+
+    수집 범위 시작일이 기록돼 있으면 그 이전에 시작해 아직 유효한 제재는
+    확인할 수 없습니다. 판정 상태(ok)는 계약대로 유지하고 근거에만 남깁니다.
+    """
+    evidence = _sanction_evidence(bizno, SANCTION_OK_VALUE)
+    coverage_start = get_coverage_start()
+    if coverage_start is not None:
+        evidence.append(
+            {
+                "source": SANCTION_SOURCE,
+                "ref": mask_bizno(bizno),
+                "value": SANCTION_COVERAGE_NOTE_TEMPLATE.format(start=coverage_start.isoformat()),
+            }
+        )
+    return evidence
 
 
 def mask_bizno(bizno: str) -> str:
