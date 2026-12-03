@@ -413,6 +413,12 @@ jobs:
       - name: Run attachment extraction format tests
         run: uv run pytest tests/test_attachment_zip_docx_xlsx_20261203.py tests/test_attachment_extraction_fixes_20261203.py -q -p no:cacheprovider
 
+      # 코파일럿 4단계 실회원 경로(등록 POST -> 저장·복호화 -> 01 카드 제재 판정 ->
+      # PDF 내려받기)를 시험용 Fernet 키로 한 흐름에 확인합니다. 운영 DB·Redis·
+      # 국세청 API 에 닿지 않고 SQLite 인메모리와 시험용 글꼴만 씁니다.
+      - name: Run copilot member path end-to-end tests
+        run: uv run pytest tests/test_copilot_member_path_e2e_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
