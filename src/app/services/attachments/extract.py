@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 import zipfile
 from xml.etree.ElementTree import (
     Element,  # nosec B405 - 타입 표기 전용이며 실제 파싱은 defusedxml 로 합니다
@@ -27,6 +28,12 @@ MAX_PDF_PAGES = 300
 MAX_HWPX_BYTES = 50 * 1024 * 1024
 MAX_HWPX_XML_BYTES = 100 * 1024 * 1024
 MAX_HWPX_SECTIONS = 50
+
+# 글자가 거의 없는 쪽은 이미지 PDF 로 보고 기존 OCR 경로로 읽습니다. 02 카드 첫
+# 생성 P95 20초(설계 7.7)를 지키도록 파일당 OCR 쪽 수와 시간을 함께 제한합니다.
+OCR_MIN_TEXT_CHARS = 20
+OCR_MAX_PAGES_PER_FILE = 10
+OCR_TIME_LIMIT_SECONDS = 15.0
 
 PDF = "pdf"
 HWPX = "hwpx"
@@ -172,6 +179,65 @@ def detect_format(data: bytes, file_name: str = "") -> str:
     return UNKNOWN
 
 
+def _non_space_length(text: str) -> int:
+    return sum(1 for char in text if not char.isspace())
+
+
+def _ocr_page_texts(data: bytes, page_numbers: list[int]) -> dict[int, str]:
+    """지정한 1부터 시작하는 쪽 번호만 기존 OCR 엔진으로 읽습니다.
+
+    엔진·모델을 쓸 수 없으면 `OcrUnavailableError` 가 그대로 올라가고 호출자가
+    OCR 을 건너뜁니다. 쪽 수 상한과 시간 상한은 호출자와 이 함수가 함께
+    지키며, 상한을 넘은 쪽은 결과에서 빠집니다.
+    """
+    if not page_numbers:
+        return {}
+    import numpy as np
+    import pypdfium2 as pdfium
+
+    from src.app.services.document_extraction import ocr
+
+    deadline = time.monotonic() + OCR_TIME_LIMIT_SECONDS
+    engine = ocr.get_engine()
+    texts: dict[int, str] = {}
+    with pdfium.PdfDocument(io.BytesIO(data)) as pdf:
+        for page_number in page_numbers:
+            if time.monotonic() >= deadline:
+                break
+            page = pdf[page_number - 1]
+            try:
+                bitmap = page.render(scale=ocr._render_scale(page.get_width(), page.get_height()))
+                try:
+                    image = np.array(bitmap.to_numpy())
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+            if image.ndim == 3 and image.shape[2] > 3:
+                image = image[:, :, :3]
+            result = engine(np.ascontiguousarray(image))
+            lines = getattr(result, "txts", None) or ()
+            texts[page_number] = "\n".join(str(line) for line in lines)
+    return texts
+
+
+def _fill_missing_pdf_texts(data: bytes, units: list[TextUnit]) -> None:
+    """글자가 거의 없는 PDF 쪽을 OCR 결과로 채우고 추출기를 ocr 로 표시합니다."""
+    missing = [unit.index for unit in units if _non_space_length(unit.text) < OCR_MIN_TEXT_CHARS]
+    if not missing:
+        return
+    try:
+        texts = _ocr_page_texts(data, missing[:OCR_MAX_PAGES_PER_FILE])
+    except Exception:
+        # OCR 엔진·모델이 없는 환경(개발·CI)에서는 빈 텍스트를 그대로 둡니다.
+        return
+    for unit in units:
+        text = texts.get(unit.index, "")
+        if text.strip():
+            unit.text = text
+            unit.extractor = OCR_EXTRACTOR
+
+
 def _extract_pdf(data: bytes) -> list[TextUnit]:
     if len(data) > MAX_PDF_BYTES:
         raise ExtractionLimitError("PDF 크기가 상한을 넘습니다.")
@@ -184,10 +250,12 @@ def _extract_pdf(data: bytes) -> list[TextUnit]:
             pages = pdf.pages
             if len(pages) > MAX_PDF_PAGES:
                 raise ExtractionLimitError("PDF 쪽수가 상한을 넘습니다.")
-            return [
-                TextUnit("page", number, page.extract_text() or "")
+            units = [
+                TextUnit("page", number, page.extract_text() or "", extractor=PDF_EXTRACTOR)
                 for number, page in enumerate(pages, start=1)
             ]
+        _fill_missing_pdf_texts(data, units)
+        return units
     except AttachmentExtractionError:
         raise
     except Exception as exc:
