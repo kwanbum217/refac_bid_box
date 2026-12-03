@@ -266,19 +266,107 @@ def test_rejudge_without_cache_does_not_download(tmp_path: Path):
     def _must_not_download(url: str) -> bytes | None:
         raise AssertionError(f"재판정에서 내려받기를 호출했습니다: {url}")
 
+    logs: list[str] = []
     stats = _run(
         tmp_path,
         [_target("MISS-1")],
         text_cache=TextCache(tmp_path / "texts"),
         download=_must_not_download,
         rejudge=True,
+        progress_every=1,
+        progress_log=logs.append,
     )
 
-    assert stats.processed == 1
+    assert stats.processed == 0
+    assert stats.skipped_uncached == 1
+    out_path = tmp_path / "out.jsonl"
+    content = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
+    assert content.strip() == ""
+    assert any("skipped_uncached=1" in line for line in logs)
+
+
+def test_rejudge_emits_only_cached_notices(tmp_path: Path):
+    from scripts.reclass_batch import TextCache
+
+    text_cache = TextCache(tmp_path / "texts")
+    _run(
+        tmp_path,
+        [_target("CACHE-1"), _target("CACHE-2")],
+        text_cache=text_cache,
+    )
+    out_path = tmp_path / "rejudge.jsonl"
+
+    logs: list[str] = []
+    stats = _run(
+        tmp_path,
+        [_target("CACHE-1"), _target("MISS-1"), _target("CACHE-2")],
+        out_path=out_path,
+        text_cache=text_cache,
+        download=lambda url: (_ for _ in ()).throw(AssertionError(url)),
+        rejudge=True,
+        progress_every=1,
+        progress_log=logs.append,
+    )
+
+    records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+    assert [record["bid_ntce_no"] for record in records] == ["CACHE-1", "CACHE-2"]
+    assert all(record["verdict"] == "qualification" for record in records)
+    assert stats.processed == 2
+    assert stats.skipped_uncached == 1
+    assert any("skipped_uncached=1" in line for line in logs)
+
+
+def test_main_summary_reports_skipped_uncached(tmp_path: Path, monkeypatch, capsys):
+    from scripts import reclass_batch
+
+    text_cache = reclass_batch.TextCache(tmp_path / "texts")
+    text_cache.save_notice("CACHE-1", "000", [("입찰공고문.hwp#para1", QUALIFYING_TEXT)])
+    out_path = tmp_path / "out.jsonl"
+
+    class _FakeSession:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(reclass_batch, "count_targets", lambda session, code, since: 2)
+    monkeypatch.setattr(
+        reclass_batch,
+        "iter_targets",
+        lambda session, code, **kwargs: iter([_target("CACHE-1"), _target("MISS-1")]),
+    )
+    monkeypatch.setattr("src.app.core.db.SessionLocal", lambda: _FakeSession())
+
+    code = reclass_batch.main(
+        [
+            "--codes",
+            "낙030022",
+            "--rejudge",
+            "--out",
+            str(out_path),
+            "--text-cache",
+            str(tmp_path / "texts"),
+            "--work-dir",
+            str(tmp_path / "files"),
+        ]
+    )
+
+    records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+    assert code == 0
+    assert [record["bid_ntce_no"] for record in records] == ["CACHE-1"]
+    assert "skipped_uncached=1" in capsys.readouterr().err
+
+
+def test_normal_batch_keeps_download_failure_record(tmp_path: Path):
+    stats = _run(
+        tmp_path,
+        [_target("DOWN-1")],
+        download=lambda url: None,
+    )
+
     record = json.loads((tmp_path / "out.jsonl").read_text(encoding="utf-8"))
+    assert stats.processed == 1
+    assert stats.as_dict().get("skipped_uncached", 0) == 0
     assert record["verdict"] == "undetermined"
     assert record["extract_failed"] is True
-    assert record["error"] == "text_cache_missing"
 
 
 def test_same_file_hash_is_not_extracted_twice(tmp_path: Path):
