@@ -12,8 +12,9 @@ Create Date: 2026-12-03 00:00:00.000000
 않고 `delta` 합계로 구합니다. 회수는 행 삭제가 아니라 음수 `adjust` 행입니다.
 결제(billing_customers 등) 테이블과 PG 연동은 이 리비전의 범위가 아닙니다.
 
-본 리비전은 멱등입니다. 테이블이 이미 있으면 건너뛰며, downgrade 는 이 테이블의
-인덱스를 먼저 지우고 테이블만 지웁니다.
+본 리비전은 멱등입니다. 테이블이 이미 있으면 건너뛰며, downgrade 는 이 테이블만
+지웁니다. 인덱스를 따로 지우지 않습니다. MySQL 8 은 외래 키가 쓰는 인덱스를 먼저
+지우면 error 1553 으로 거부하고, DROP TABLE 은 인덱스와 외래 키를 함께 지웁니다.
 
 문자열 컬럼은 테이블 수준 `utf8mb4_unicode_ci` 로 명시합니다. 운영 스키마
 기본 콜레이션이 `utf8mb4_0900_ai_ci` 라 생략하면 다른 테이블과 조인할 때
@@ -33,18 +34,15 @@ depends_on: str | Sequence[str] | None = None
 PK = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
 TABLE = "billing_credit_ledger"
-INDEXES = (
-    "ix_billing_credit_ledger_user_created",
-    "ix_billing_credit_ledger_notice",
-)
 
 
 def _existing_tables() -> set[str]:
     return set(sa.inspect(op.get_bind()).get_table_names())
 
 
-def _existing_indexes() -> set[str]:
-    return {index["name"] for index in sa.inspect(op.get_bind()).get_indexes(TABLE)}
+def _offline() -> bool:
+    """오프라인 SQL 생성 모드(--sql)에서는 DB 를 조회할 수 없습니다."""
+    return bool(getattr(op.get_context(), "as_sql", False))
 
 
 def _create_billing_credit_ledger() -> None:
@@ -104,15 +102,11 @@ def _create_billing_credit_ledger() -> None:
 
 
 def upgrade() -> None:
-    if TABLE not in _existing_tables():
+    if _offline() or TABLE not in _existing_tables():
         _create_billing_credit_ledger()
 
 
 def downgrade() -> None:
-    if TABLE not in _existing_tables():
+    if not _offline() and TABLE not in _existing_tables():
         return
-    existing_indexes = _existing_indexes()
-    for index_name in INDEXES:
-        if index_name in existing_indexes:
-            op.drop_index(index_name, table_name=TABLE)
     op.drop_table(TABLE)
