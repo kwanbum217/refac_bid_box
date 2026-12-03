@@ -9,7 +9,8 @@ PDF 바이트를 내려주는지, 한글 글꼴 설정(`COPILOT_PDF_FONT_PATH`)�
 
 from __future__ import annotations
 
-from datetime import timedelta
+import dataclasses
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,10 @@ from src.app.models.bid_restrictions import (
     BidAnnouncementParticipationRegion,
 )
 from src.app.models.bids import BidAnnouncement
+from src.app.models.copilot import CopilotPlan, CopilotUsageLedger
 from src.app.models.prearng_prices import WinIntervalStat
 from src.app.services.bid_preferences import save_bid_preferences
+from src.app.services.copilot import features
 from src.app.services.copilot.entitlements import ConsumeResult
 from src.app.services.win_interval_stats import WIN_INTERVAL_QUANTILE_COLUMNS
 
@@ -266,6 +269,39 @@ def test_pdf_route_returns_403_when_quota_exceeded(pdf_client, isolated_db, monk
 
     assert response.status_code == 403
     assert "이번 달 심층 리포트 사용량을 모두 사용했습니다" in response.json()["detail"]
+
+
+@needs_font
+def test_pdf_403_includes_credit_when_enabled(pdf_client, isolated_db, monkeypatch) -> None:
+    """크레딧이 켜져 있으면 PDF 403 문구에 보유·필요 수량과 지급 요청을 넣는다."""
+    assert SYSTEM_FONT is not None
+    monkeypatch.setattr(settings, "COPILOT_PDF_FONT_PATH", SYSTEM_FONT)
+    monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", True)
+    monkeypatch.setitem(
+        features.FEATURES,
+        "deep_report",
+        dataclasses.replace(features.FEATURES["deep_report"], tier_now=features.TIER_PAID),
+    )
+    isolated_db.add(CopilotPlan(code="free", monthly_quota=1, features={}, active=True))
+    isolated_db.commit()
+    bid = _seed_notice(isolated_db)
+    isolated_db.add(
+        CopilotUsageLedger(
+            user_id=1,
+            period_start=datetime(2026, 11, 30, 15, 0, 0),
+            bid_ntce_no="R26BK09999999",
+            bid_ntce_ord="000",
+            feature="deep_report",
+            units=1,
+        )
+    )
+    isolated_db.commit()
+
+    detail = pdf_client.get(_pdf_path(bid.id)).json()["detail"]
+
+    assert "보유 크레딧은 0개" in detail
+    assert "1개가 필요합니다" in detail
+    assert "관리자에게 지급을 요청" in detail
 
 
 @needs_font

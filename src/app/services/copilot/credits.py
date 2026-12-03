@@ -288,6 +288,33 @@ def _active_spend(
     return session.scalars(stmt).first()
 
 
+def active_spend(
+    session: Session,
+    *,
+    user_id: int,
+    feature: str,
+    bid_ntce_no: str,
+    bid_ntce_ord: str,
+    now: datetime | None = None,
+) -> BillingCreditLedger | None:
+    """이번 KST 달 같은 공고·차수·기능의 환불되지 않은 크레딧 차감 1건.
+
+    `entitlements` 가 차감 없이 재열람 여부만 확인할 때 씁니다. 행을 쓰지
+    않으므로 읽기 전용 판정에 안전합니다.
+    """
+    moment = utcnow() if now is None else now
+    period_start, period_end = period_bounds(moment)
+    return _active_spend(
+        session,
+        user_id=user_id,
+        feature=feature,
+        bid_ntce_no=bid_ntce_no,
+        bid_ntce_ord=bid_ntce_ord,
+        period_start=period_start,
+        period_end=period_end,
+    )
+
+
 def _spend_attempt(session: Session, *, user_id: int, period_start: datetime) -> int:
     stmt = (
         select(func.count())
