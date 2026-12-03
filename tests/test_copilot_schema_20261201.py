@@ -1,7 +1,7 @@
 """
 tests/test_copilot_schema_20261201.py
 
-AI 입찰 코파일럿 2~4단계 신규 테이블 15개의 모델·마이그레이션 계약 검증.
+AI 입찰 코파일럿 2~4단계 신규 테이블 15개와 크레딧 원장 1개의 모델·마이그레이션 계약 검증.
 
 SQLite(임시 파일)와 인메모리 SQLite 만 씁니다. 운영 DB·Redis·Docker 를 쓰지
 않습니다.
@@ -11,6 +11,7 @@ SQLite(임시 파일)와 인메모리 SQLite 만 씁니다. 운영 DB·Redis·Do
 | 2 | e2f3a4b5c6d7 | copilot_usage_events, copilot_plans, account_copilot_entitlements, copilot_usage_ledger, account_held_licenses, account_performance_records |
 | 3 | e3f4a5b6c7d8 | bid_attachment_files, bid_attachment_texts, bid_risk_findings |
 | 4 | e5f6a7b8c9d0 | account_business_identities, g2b_sanctions, account_win_records, copilot_plan_prices, organizations, organization_members |
+| 크레딧 | f1a2b3c4d5e6 | billing_credit_ledger |
 
 기준선 리비전(0001_django_baseline)은 MySQL 전용 타입을 써서 SQLite 로 그대로
 올릴 수 없습니다. 그래서 기존 테이블은 ORM 메타데이터로 만들고 직전 head 를
@@ -49,6 +50,7 @@ STAGE2_REVISION = "e2f3a4b5c6d7"
 STAGE3_REVISION = "e3f4a5b6c7d8"
 STAGE4_REVISION = "e5f6a7b8c9d0"
 METHOD_RECLASS_REVISION = "b3c4d5e6f7a8"
+BILLING_CREDIT_REVISION = "f1a2b3c4d5e6"
 
 STAGE2_TABLES = (
     "copilot_usage_events",
@@ -71,7 +73,8 @@ STAGE4_TABLES = (
     "organizations",
     "organization_members",
 )
-NEW_TABLES = STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES
+BILLING_CREDIT_TABLES = ("billing_credit_ledger",)
+NEW_TABLES = STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES + BILLING_CREDIT_TABLES
 
 NEW_MODEL_CLASSES = {
     "copilot_usage_events": ("src.app.models.copilot", "CopilotUsageEvent"),
@@ -98,6 +101,7 @@ NEW_MODEL_CLASSES = {
     "account_win_records": ("src.app.models.business", "AccountWinRecord"),
     "organizations": ("src.app.models.business", "Organization"),
     "organization_members": ("src.app.models.business", "OrganizationMember"),
+    "billing_credit_ledger": ("src.app.models.copilot", "BillingCreditLedger"),
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -136,6 +140,9 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "organization_members": {
         "uq_organization_members_org_user": ("org_id", "user_id"),
     },
+    "billing_credit_ledger": {
+        "uq_billing_credit_ledger_idempotency": ("idempotency_key",),
+    },
 }
 
 EXPECTED_INDEXES = {
@@ -148,6 +155,15 @@ EXPECTED_INDEXES = {
     },
     "g2b_sanctions": {
         "ix_g2b_sanctions_bizno_end_date": ("bizno", "end_date"),
+    },
+    "billing_credit_ledger": {
+        "ix_billing_credit_ledger_user_created": ("user_id", "created_at"),
+        "ix_billing_credit_ledger_notice": (
+            "user_id",
+            "feature",
+            "bid_ntce_no",
+            "bid_ntce_ord",
+        ),
     },
 }
 
@@ -167,6 +183,11 @@ EXPECTED_FOREIGN_KEYS = {
     "organization_members": {
         ("org_id", "organizations", "id"),
         ("user_id", "accounts_customuser", "id"),
+    },
+    "billing_credit_ledger": {
+        ("user_id", "accounts_customuser", "id"),
+        ("ref_ledger_id", "billing_credit_ledger", "id"),
+        ("actor_user_id", "accounts_customuser", "id"),
     },
 }
 
@@ -234,15 +255,17 @@ def test_revisions_chain_in_stage_order():
     stage3 = _load_migration(STAGE3_REVISION)
     stage4 = _load_migration(STAGE4_REVISION)
     method_reclass = _load_migration(METHOD_RECLASS_REVISION)
+    billing_credit = _load_migration(BILLING_CREDIT_REVISION)
 
     assert stage2.down_revision == BASE_REVISION
     assert stage3.down_revision == STAGE2_REVISION
     assert stage4.down_revision == STAGE3_REVISION
     assert method_reclass.down_revision == STAGE4_REVISION
+    assert billing_credit.down_revision == METHOD_RECLASS_REVISION
 
     script = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini")))
     assert len(script.get_heads()) == 1
-    assert script.get_current_head() == METHOD_RECLASS_REVISION
+    assert script.get_current_head() == BILLING_CREDIT_REVISION
 
 
 def test_upgrade_head_creates_all_new_tables(tmp_path, monkeypatch):
@@ -299,10 +322,16 @@ def test_downgrade_removes_each_stage_only(tmp_path, monkeypatch):
         command.upgrade(config, "head")
         account_columns = _columns(engine, "accounts_customuser")
 
+        command.downgrade(config, METHOD_RECLASS_REVISION)
+        tables = set(inspect(engine).get_table_names())
+        assert not set(BILLING_CREDIT_TABLES) & tables
+        assert set(STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES) <= tables
+
         command.downgrade(config, STAGE2_REVISION)
         tables = set(inspect(engine).get_table_names())
         assert not set(STAGE3_TABLES) & tables
         assert not set(STAGE4_TABLES) & tables
+        assert not set(BILLING_CREDIT_TABLES) & tables
         assert set(STAGE2_TABLES) <= tables
         assert "win_interval_stats" in tables
 
@@ -328,7 +357,12 @@ def test_migration_create_table_matches_model(monkeypatch):
         created[name] = [column for column in columns if isinstance(column, sa.Column)]
         options[name] = table_options
 
-    for revision in (STAGE2_REVISION, STAGE3_REVISION, STAGE4_REVISION):
+    for revision in (
+        STAGE2_REVISION,
+        STAGE3_REVISION,
+        STAGE4_REVISION,
+        BILLING_CREDIT_REVISION,
+    ):
         migration = _load_migration(revision)
         monkeypatch.setattr(
             migration,
@@ -361,7 +395,12 @@ def test_upgrade_bodies_are_idempotent(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     migrations = [
         _load_migration(revision)
-        for revision in (STAGE2_REVISION, STAGE3_REVISION, STAGE4_REVISION)
+        for revision in (
+            STAGE2_REVISION,
+            STAGE3_REVISION,
+            STAGE4_REVISION,
+            BILLING_CREDIT_REVISION,
+        )
     ]
     try:
         with engine.begin() as connection:
