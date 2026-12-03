@@ -433,6 +433,13 @@ jobs:
       - name: Run copilot risk industry clause tests
         run: uv run pytest tests/test_risk_scan_industry_clauses_20261203.py -q -p no:cacheprovider
 
+      # A·B 라벨 98건 실측에서 드러난 업종 조항 위양성(부가세·이윤 차감, 계약보증금
+      # 정산, 지체배상금 공제)과 미검출(해지 후 면책, 동의 없는 해지, 교체 요구 즉시
+      # 이행)을 규칙 보정으로 줄였는지, 플래그를 끄면 기존 5개 조항 결과가 그대로인지
+      # 좁게 확인합니다.
+      - name: Run copilot risk industry precision tests
+        run: uv run pytest tests/test_risk_scan_industry_precision_20261203.py -q -p no:cacheprovider
+
       # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
       # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
       # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·

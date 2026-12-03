@@ -116,26 +116,126 @@ _NORMAL_SETTLEMENT_MARKERS = ("보험료", "사후정산")
 _REPLACEMENT_DUTY = ("응하여야", "응할 의무", "수용하여야")
 _REPLACEMENT_STRONG = ("즉시", "이의를 제기할 수 없", "이의 없이")
 _REPLACEMENT_WEAK = ("상당한 이유가 없는 한",)
+# 교체 대상이 사람인지 확인합니다. 장비·소모품 교체는 인력 교체가 아닙니다.
+_REPLACEMENT_PERSON = (
+    "근로자",
+    "인력",
+    "관리원",
+    "경비원",
+    "종사원",
+    "직원",
+    "근무자",
+    "인원",
+    "용역수행자",
+    "기술자",
+    "작업자",
+    "종업원",
+    "적임자",
+)
+_REPLACEMENT_THINGS = (
+    "장비",
+    "공구",
+    "소모품",
+    "보호구",
+    "시설물",
+    "부품",
+    "등기구",
+    "필터",
+    "배터리",
+    "안정기",
+    "복장",
+)
+_REPLACEMENT_REQUEST = ("요구", "요청", "지시")
+_REPLACEMENT_URGENT = ("즉시", "지체 없이", "지체없이", "기한 내", "이내")
 
-_TERMINATION_MARKERS = ("해지", "해약", "계약을 종료")
+_TERMINATION_MARKERS = ("해지", "해약", "해제", "계약을 종료")
 _TERMINATION_UNILATERAL = (
-    "즉시",
+    "즉시 해지",
+    "즉시 해제",
+    "즉시 계약",
+    "즉시 종료",
+    "즉시 해약",
     "일방적으로",
     "사전 통지 없이",
     "별도의 통지 없이",
     "아무런 통지 없이",
+    "동의 없이",
+    "재량",
+    "사유를 묻지",
+    "통보만으로",
+)
+# 법정 제재·청렴 서약·최고 절차·쌍방 합의에 따른 해지는 일방 해지가 아닙니다.
+_TERMINATION_EXCLUDES = (
+    "부정당업자",
+    "청렴",
+    "조세포탈",
+    "서약",
+    "직접생산",
+    "입찰참가자격",
+    "최고",
+    "허위",
+    "부정한 방법",
+    "불공정행위",
+    "감수하겠",
+    "부패",
+    "담합",
+    "쌍방의 합의",
+    "합의로 계약을 해지",
+    "합의하여 계약을 해지",
 )
 _TERMINATION_IMMUNITY = (
     "배상책임을 지지 아니",
+    "배상 책임을 지지 아니",
+    "배상책임을 지지 않",
+    "배상 책임을 지지 않",
     "배상하지 아니",
     "손해배상을 청구할 수 없",
     "이의를 제기할 수 없",
+    "책임 및 보상을 요구하지 못",
+    "청구할 수 없",
     "책임을 지지 아니",
+    "책임을 지지 않",
 )
 
-_DEDUCTION_AMOUNT = ("대가", "대금", "용역비", "계약금액", "기성금")
+_DEDUCTION_AMOUNT = ("대가", "대금", "용역비", "계약금액", "기성금", "단가", "금액")
 _DEDUCTION_WORDS = ("삭감", "감액", "공제", "차감")
 _DEDUCTION_NO_OBJECTION = ("이의를 제기할 수 없", "이의 없이", "이의를 제기하지")
+# 대금 삭감이 아닌 정상 산정·정산·법정 공제 문구입니다.
+_DEDUCTION_EXCLUDES = (
+    "계약보증금",
+    "보험료",
+    "사후정산",
+    "4대보험",
+    "4대 보험",
+    "원천세",
+    "실투입",
+    "실제 투입",
+    "지체상금",
+    "지체배상금",
+    "지연배상",
+)
+# 부가가치세·이윤을 빼고 계약금액을 정하는 표준 문구입니다.
+_DEDUCTION_TAX_EXCLUDES = ("면세사업자", "면세자", "비영리법인", "이윤")
+# 업체 귀책으로 대금을 깎는 경우에만 삭감으로 봅니다.
+_DEDUCTION_FAULT = (
+    "결원",
+    "미투입",
+    "미배치",
+    "귀책",
+    "민원",
+    "불성실",
+    "근무태도",
+    "태만",
+    "복무",
+    "지시 불이행",
+    "업무 수행 불성실",
+    "목적 외",
+    "벌점",
+    "위반",
+    "착오",
+)
+# 산식이 명시된 감액도 귀책 삭감으로 봅니다.
+_DEDUCTION_FORMULA = ("산식", "%", "퍼센트", "일수", "1일", "점 이상", "비율", "단가")
 
 _LIABILITY_MARKERS = (
     "불문하고",
@@ -461,13 +561,21 @@ def _staff_replacement(
     """인력 교체를 요구하고 즉시 응하도록 강제하는 문구입니다."""
     if "교체" not in sentence:
         return None
-    if not any(phrase in sentence for phrase in _REPLACEMENT_DUTY):
+    person = any(marker in sentence for marker in _REPLACEMENT_PERSON)
+    if not person and any(marker in sentence for marker in _REPLACEMENT_THINGS):
         return None
     if _has_legal_duty(sentence):
         return None
     if any(phrase in sentence for phrase in _REPLACEMENT_WEAK):
         return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "info")
+    requested = any(phrase in sentence for phrase in _REPLACEMENT_REQUEST)
+    urgent = any(phrase in sentence for phrase in _REPLACEMENT_URGENT)
     if any(phrase in sentence for phrase in _REPLACEMENT_STRONG):
+        return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "caution")
+    if requested and person:
+        level = "caution" if urgent else "info"
+        return _industry_finding(STAFF_REPLACEMENT, unit, sentence, level)
+    if "새로운 적임자" in sentence:
         return _industry_finding(STAFF_REPLACEMENT, unit, sentence, "caution")
     return None
 
@@ -482,11 +590,15 @@ def _unilateral_termination(
     """통지 없이 즉시 해지하거나 해지 뒤 발주기관 면책을 붙인 문구입니다."""
     if not any(marker in sentence for marker in _TERMINATION_MARKERS):
         return None
-    if not any(marker in sentence for marker in _TERMINATION_UNILATERAL):
+    if any(marker in sentence for marker in _TERMINATION_EXCLUDES):
         return None
     if _has_legal_duty(sentence):
         return None
-    level = "high" if any(marker in sentence for marker in _TERMINATION_IMMUNITY) else "caution"
+    unilateral = any(marker in sentence for marker in _TERMINATION_UNILATERAL)
+    immunity = any(marker in sentence for marker in _TERMINATION_IMMUNITY)
+    if not unilateral and not immunity:
+        return None
+    level = "high" if immunity else "caution"
     return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, level)
 
 
@@ -499,15 +611,26 @@ def _payment_deduction(
 ) -> RiskFinding | None:
     """귀책 대가 삭감과 이의 불가, 결원 공제 문구입니다.
 
-    보험료 사후정산처럼 정상 절차인 정산·감액 문장은 제외합니다.
+    부가가치세·이윤 차감, 계약보증금 정산, 보험료 사후정산처럼 정상 절차인
+    산정·감액 문장은 제외하고, 업체 귀책 사유가 함께 있는 문장만 잡습니다.
     """
     if any(marker in sentence for marker in _NORMAL_SETTLEMENT_MARKERS):
+        return None
+    if any(marker in sentence for marker in _DEDUCTION_EXCLUDES):
+        return None
+    if any(marker in sentence for marker in _DEDUCTION_TAX_EXCLUDES):
+        return None
+    if any(marker in sentence for marker in ("부가가치세", "부가세")) and "계약금액" in sentence:
         return None
     if not any(word in sentence for word in _DEDUCTION_AMOUNT):
         return None
     if not any(word in sentence for word in _DEDUCTION_WORDS):
         return None
     if _has_legal_duty(sentence):
+        return None
+    if not any(marker in sentence for marker in _DEDUCTION_FAULT) and not any(
+        marker in sentence for marker in _DEDUCTION_FORMULA
+    ):
         return None
     level = "high" if any(phrase in sentence for phrase in _DEDUCTION_NO_OBJECTION) else "caution"
     return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, level)
@@ -522,6 +645,9 @@ def _liability_shift(
 ) -> RiskFinding | None:
     """원인을 가리지 않고 배상하게 하거나 발주기관 책임을 면제한 문구입니다."""
     if "배상" not in sentence:
+        return None
+    # 해지 후 면책은 발주기관 일방 해지 조항으로 판정합니다.
+    if any(marker in sentence for marker in _TERMINATION_MARKERS):
         return None
     if not any(marker in sentence for marker in _LIABILITY_MARKERS):
         return None
