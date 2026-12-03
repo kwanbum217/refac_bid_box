@@ -459,6 +459,12 @@ jobs:
       - name: Run copilot gold candidate industry tests
         run: uv run pytest tests/test_copilot_gold_candidates_industry_20261203.py -q -p no:cacheprovider
 
+      # R-20: "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지
+      # 않는지, 머리글 뒤 본문이 최저가 결정이면 음성·본문이 없으면 보류가
+      # 되는지 좁게 확인합니다. R7-3 꼬리의 배점표 언급 위양성도 함께 봅니다.
+      - name: Run reclassification heading-only tests
+        run: uv run pytest tests/test_reclass_heading_only_20261203.py -q -p no:cacheprovider
+
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
       # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
