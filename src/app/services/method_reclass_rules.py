@@ -45,7 +45,12 @@ from typing import Protocol
 # r9 는 r8 의 머리글 판정이 "라벨 : 본문" 한 줄까지 머리글로 보아 본문 근거를
 # 버리던 회귀를 고칩니다. 줄 안에 낙찰 방식이 드러나는 결정 표현이 있으면
 # 머리글이 아니라 본문으로 판정합니다.
-RULE_VERSION = "r9-20261203"
+#
+# r10 은 두 위음성을 고칩니다. P1_lock_decision_context 의 '부' 후방탐색이
+# '부적격'뿐 아니라 '제2부' 같은 편·부 번호 뒤 적격심사까지 막던 문제를 숫자 뒤
+# '부'는 번호 표기로 보아 풀고, 업체·자·입찰자 조건문 안의 '비대상'은 같은
+# 문서에 결정 양성이 있을 때만 문서 수준 부정에서 제외합니다.
+RULE_VERSION = "r10-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -203,6 +208,9 @@ STANDARD_RULES: tuple[StandardRule, ...] = (
 
 # 판정 신호 패턴 표. 5.1 양성(P1~P6), 5.2 음성(N1~N6), 5.3 보류(D1, D5)를
 # 항목으로 옮겼다. kind 가 positive 인 규칙이 하나라도 성립하면 양성 후보다.
+# r10: '부적격'의 부만 배제하고 '제2부', '10부'처럼 숫자 뒤에 붙은 편·부 번호
+# 표기의 적격심사는 살립니다.
+_NOT_BU_PREFIX = r"(?:(?<=\d부)|(?<!부))"
 PATTERN_RULES: tuple[PatternRule, ...] = (
     PatternRule(
         rule_id="P1_screening_composite_score",
@@ -215,10 +223,12 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         rule_id="P1_lock_decision_context",
         kind=KIND_POSITIVE,
         pattern=(
-            r"(?<!부)적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
+            _NOT_BU_PREFIX + r"적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
             r"(?:결정|선정|지정)(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
             r"|낙찰자(?:로|를|가)?(?:결정|선정|지정)"
-            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?(?<!부)적격심사"
+            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?"
+            + _NOT_BU_PREFIX
+            + r"적격심사"
         ),
         reason=REASON_QUALIFICATION_DECISION,
         weight=92,
@@ -976,6 +986,33 @@ def _document_negation(compact: str, start: int, end: int) -> bool:
     return _DOCUMENT_NEGATION_CONTEXT.search(before) is not None or "실격" in after
 
 
+# r10: '비대상'이 업체·자·입찰자 주어의 조건문 안에 있으면 공고 전체가 아니라
+# 그 조건에 해당하는 대상만 제외하는 문장입니다. 같은 문서에 결정 양성이 있으면
+# 음성으로 확정하지 않습니다.
+_CONDITIONAL_SUBJECT = re.compile(
+    r"업체|입찰자|응모자|신청인|사업자|공급자|참가자|대상자|수급자|계약자"
+    r"|(?:인|한|하는|않은|받은)자(?:는|은|가|이)"
+)
+_CONDITIONAL_MARKER = re.compile(r"않은|않는|않을|하지않|경우|때")
+
+
+def _conditional_subject_negation(compact: str, start: int, end: int) -> bool:
+    """업체·자·입찰자 조건문 안의 '비대상'인지 판정합니다."""
+    phrase = compact[start:end]
+    if "비대상" not in phrase and "대상아님" not in phrase and "대상이아님" not in phrase:
+        return False
+    clause_start = max(0, start - 80)
+    for mark in _SENTENCE_MARKS:
+        position = compact.rfind(mark, clause_start, start)
+        if position >= 0:
+            clause_start = position + 1
+    clause = compact[clause_start:start]
+    return (
+        _CONDITIONAL_SUBJECT.search(clause) is not None
+        and _CONDITIONAL_MARKER.search(clause) is not None
+    )
+
+
 def _declared_cost(compact: str) -> int | None:
     match = _DECLARED_COST.search(compact)
     if match is None:
@@ -1539,6 +1576,7 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     positives: list[_Evidence] = []
     negations: list[_Hit] = []
+    conditional_negations: list[_Hit] = []
     paragraph_negations: list[_Hit] = []
     boilerplate: list[_Hit] = []
     negotiation: list[_Hit] = []
@@ -1572,11 +1610,16 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
                 if evidence.rule_id in _STRONG_DECISION_RULES
             )
             continue
-        negation_hits = [
-            hit
-            for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
-            if not _document_negation(text.compact, hit[1], hit[2])
-        ]
+        negation_hits: list[tuple[PatternRule, int, int]] = []
+        for rule, start, end in _pattern_matches(text, frozenset({KIND_NEGATION})):
+            if _document_negation(text.compact, start, end):
+                continue
+            if _conditional_subject_negation(text.compact, start, end):
+                conditional_negations.append(
+                    _Hit(rule.kind, rule.reason, rule.rule_id, index, start, end)
+                )
+                continue
+            negation_hits.append((rule, start, end))
         if negation_hits:
             rule, start, end = negation_hits[0]
             negations.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
@@ -1602,16 +1645,20 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
         if paragraph_match is not None and not _document_negation(
             text.compact, paragraph_match.start(), paragraph_match.end()
         ):
-            paragraph_negations.append(
-                _Hit(
-                    KIND_NEGATION,
-                    REASON_NEGATION,
-                    "N1_explicit_negation",
-                    index,
-                    paragraph_match.start(),
-                    paragraph_match.end(),
-                )
+            paragraph_hit = _Hit(
+                KIND_NEGATION,
+                REASON_NEGATION,
+                "N1_explicit_negation",
+                index,
+                paragraph_match.start(),
+                paragraph_match.end(),
             )
+            if _conditional_subject_negation(
+                text.compact, paragraph_match.start(), paragraph_match.end()
+            ):
+                conditional_negations.append(paragraph_hit)
+            else:
+                paragraph_negations.append(paragraph_hit)
         segment_positives = _positive_evidence(index, text, priority, segment.text)
         if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
             # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
@@ -1663,6 +1710,11 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             file_name=segment.file_name,
             location=segment.location,
         )
+
+    # 조건문 안 '비대상'은 같은 문서에 결정 양성이 있을 때만 문서 수준 부정에서
+    # 빼고, 그런 양성이 없으면 종전처럼 음성 근거로 남깁니다.
+    if not any(evidence.rule_id in _STRONG_DECISION_RULES for evidence in positives):
+        negations.extend(conditional_negations)
 
     if positives:
         best = max(
