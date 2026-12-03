@@ -386,3 +386,51 @@
 - 소모품·장비 부담을 10개 조항 중 하나로 억지 배정하지 않습니다.
 - 추출 오류가 있는 공고를 `N` 으로 채우지 않습니다. 빈칸으로 둡니다.
 - 스캐너 후보 값을 정답으로 복사하지 않습니다.
+
+---
+
+## 11. 검수지 회수 후 절차
+
+사람이 텍스트 편집기로 채운 검수지(txt)를 결정 CSV 로 바꾼 뒤 병합과 채점까지
+다음 세 명령으로 끝냅니다. 검수지가 업종별 파일로 나뉘어 오면 파일마다 1번을
+실행한 뒤, 첫 파일의 머리글 한 줄과 나머지 파일의 본문(`tail -n +2`)을 이어
+붙여 하나의 결정 CSV 로 만듭니다. 아래 경로는 2026-12-03 회수분 기준입니다.
+
+```bash
+# 1) 파싱: 검수지 txt -> 결정 CSV. 오류가 있으면 0 이 아닌 종료 코드를 내고
+#    CSV 를 쓰지 않으므로, 표준오류의 줄 번호를 보고 검수지를 고쳐 다시 돌립니다.
+uv run python scripts/copilot_gold_checklist_parse.py \
+    --checklist .cache/n6/checklist_filled.txt \
+    --out data/gold/copilot_risk_industry_20261203/gold_review_decisions_20261203.csv \
+    --report data/gold/copilot_risk_industry_20261203/checklist_parse_report.json
+
+# 2) 병합: 결정 CSV 와 라벨러 A/B 결과를 합쳐 gold 칸을 채웁니다.
+uv run python scripts/copilot_gold_merge.py \
+    --labels data/gold/copilot_risk_industry_20261203/labels.csv \
+    --decisions data/gold/copilot_risk_industry_20261203/gold_review_decisions_20261203.csv \
+    --labels-a data/gold/copilot_risk_industry_20261203/labels_a \
+    --labels-b data/gold/copilot_risk_industry_20261203/labels_b \
+    --out data/gold/copilot_risk_industry_20261203/labels_merged.csv \
+    --report data/gold/copilot_risk_industry_20261203/merge_report.json
+
+# 3) 채점: 병합 결과의 gold 칸으로 스캐너 정밀도·재현율을 냅니다.
+uv run python scripts/copilot_gold_score.py \
+    --labels data/gold/copilot_risk_industry_20261203/labels_merged.csv \
+    --json
+```
+
+업종 5개 조항의 `*_scanner_*` 칸이 비어 있으면 채점 전에 재스캔을 한 번
+돌립니다. 이 단계는 위 세 명령에 포함되지 않는 선택 단계입니다.
+
+```bash
+uv run python scripts/copilot_gold_rescan_industry.py \
+    --labels data/gold/copilot_risk_industry_20261203/labels_merged.csv \
+    --label-input data/gold/copilot_risk_industry_20261203/label_input \
+    --out data/gold/copilot_risk_industry_20261203/labels_merged_rescanned.csv \
+    --report data/gold/copilot_risk_industry_20261203/rescan_report.json
+```
+
+파서는 판정이 `A`, `B`, `없음`, `직접`, 빈칸 밖이거나 `직접`인데 정답값이
+비었거나 같은 (공고, 조항) 이 중복되면 오류로 멈춥니다. 판정 앞뒤 공백·전각
+공백과 소문자 `a`/`b` 는 정규화합니다. 표준출력과 `--report` JSON 에 전체
+항목 수, 판정 채운 수, 빈칸 수, 이유별·판정별 건수를 냅니다.
