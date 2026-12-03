@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 import zipfile
 from xml.etree.ElementTree import (
     Element,  # nosec B405 - 타입 표기 전용이며 실제 파싱은 defusedxml 로 합니다
@@ -28,6 +29,12 @@ MAX_HWPX_BYTES = 50 * 1024 * 1024
 MAX_HWPX_XML_BYTES = 100 * 1024 * 1024
 MAX_HWPX_SECTIONS = 50
 
+# 글자가 거의 없는 쪽은 이미지 PDF 로 보고 기존 OCR 경로로 읽습니다. 02 카드 첫
+# 생성 P95 20초(설계 7.7)를 지키도록 파일당 OCR 쪽 수와 시간을 함께 제한합니다.
+OCR_MIN_TEXT_CHARS = 20
+OCR_MAX_PAGES_PER_FILE = 10
+OCR_TIME_LIMIT_SECONDS = 15.0
+
 PDF = "pdf"
 HWPX = "hwpx"
 HWP = "hwp"
@@ -35,6 +42,11 @@ ZIP = "zip"
 DOCX = "docx"
 XLSX = "xlsx"
 UNKNOWN = "unknown"
+
+PDF_EXTRACTOR = "pdfplumber"
+OCR_EXTRACTOR = "ocr"
+HWPX_EXTRACTOR = "hwpx"
+HWP_EXTRACTOR = "hwp"
 
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _HWPX_MIMETYPE = "application/hwp+zip"
@@ -66,9 +78,10 @@ class TextUnit:
 
     HWP 표 셀 문단은 `unit_type='cell'` 이며, `table_index`(문서에서 1부터)와
     `cell_index`(표 안에서 1부터)가 붙습니다. 그 밖의 단위는 둘 다 None 입니다.
+    `extractor` 는 이 단위를 만든 추출기(`pdfplumber`/`ocr`/`hwpx`/`hwp`)입니다.
     """
 
-    __slots__ = ("cell_index", "index", "table_index", "text", "unit_type")
+    __slots__ = ("cell_index", "extractor", "index", "table_index", "text", "unit_type")
 
     def __init__(
         self,
@@ -77,12 +90,14 @@ class TextUnit:
         text: str,
         table_index: int | None = None,
         cell_index: int | None = None,
+        extractor: str = "",
     ) -> None:
         self.unit_type = unit_type
         self.index = index
         self.text = text
         self.table_index = table_index
         self.cell_index = cell_index
+        self.extractor = extractor
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TextUnit):
@@ -93,13 +108,14 @@ class TextUnit:
             and self.text == other.text
             and self.table_index == other.table_index
             and self.cell_index == other.cell_index
+            and self.extractor == other.extractor
         )
 
     def __repr__(self) -> str:
         return (
             f"TextUnit(unit_type={self.unit_type!r}, index={self.index!r}, "
             f"text={self.text!r}, table_index={self.table_index!r}, "
-            f"cell_index={self.cell_index!r})"
+            f"cell_index={self.cell_index!r}, extractor={self.extractor!r})"
         )
 
 
@@ -129,13 +145,24 @@ def _zip_mimetype(data: bytes) -> str:
 
 
 def detect_format(data: bytes, file_name: str = "") -> str:
-    """매직 바이트 우선, 확장자는 HWP 5.x 판별의 보조로만 씁니다."""
+    """매직 바이트를 우선하고, 확장자는 OLE 판별의 보조로만 씁니다.
+
+    OLE 복합 문서는 `FileHeader` 스트림의 `HWP Document File` 서명으로 HWP 5.x 를
+    판별합니다. 서명이 없으면 구 오피스 DOC/XLS 이므로 unknown 입니다. 다만
+    OLE 컨테이너를 열 수 없는 조각은 기존처럼 `.hwp` 확장자만 HWP 로 받아
+    손상 파일을 Corrupt 로 분류합니다.
+    """
     if not data:
         return UNKNOWN
     if data.startswith(PDF_MAGIC):
         return PDF
     if data.startswith(_OLE_MAGIC):
-        return HWP if _extension(file_name) == "hwp" else UNKNOWN
+        signature = hwp_decoder.has_hwp_signature(data)
+        if signature is True:
+            return HWP
+        if signature is None and _extension(file_name) == "hwp":
+            return HWP
+        return UNKNOWN
     if data.startswith(b"PK\x03\x04"):
         names = _zip_names(data)
         if names is None:
@@ -152,6 +179,65 @@ def detect_format(data: bytes, file_name: str = "") -> str:
     return UNKNOWN
 
 
+def _non_space_length(text: str) -> int:
+    return sum(1 for char in text if not char.isspace())
+
+
+def _ocr_page_texts(data: bytes, page_numbers: list[int]) -> dict[int, str]:
+    """지정한 1부터 시작하는 쪽 번호만 기존 OCR 엔진으로 읽습니다.
+
+    엔진·모델을 쓸 수 없으면 `OcrUnavailableError` 가 그대로 올라가고 호출자가
+    OCR 을 건너뜁니다. 쪽 수 상한과 시간 상한은 호출자와 이 함수가 함께
+    지키며, 상한을 넘은 쪽은 결과에서 빠집니다.
+    """
+    if not page_numbers:
+        return {}
+    import numpy as np
+    import pypdfium2 as pdfium
+
+    from src.app.services.document_extraction import ocr
+
+    deadline = time.monotonic() + OCR_TIME_LIMIT_SECONDS
+    engine = ocr.get_engine()
+    texts: dict[int, str] = {}
+    with pdfium.PdfDocument(io.BytesIO(data)) as pdf:
+        for page_number in page_numbers:
+            if time.monotonic() >= deadline:
+                break
+            page = pdf[page_number - 1]
+            try:
+                bitmap = page.render(scale=ocr._render_scale(page.get_width(), page.get_height()))
+                try:
+                    image = np.array(bitmap.to_numpy())
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+            if image.ndim == 3 and image.shape[2] > 3:
+                image = image[:, :, :3]
+            result = engine(np.ascontiguousarray(image))
+            lines = getattr(result, "txts", None) or ()
+            texts[page_number] = "\n".join(str(line) for line in lines)
+    return texts
+
+
+def _fill_missing_pdf_texts(data: bytes, units: list[TextUnit]) -> None:
+    """글자가 거의 없는 PDF 쪽을 OCR 결과로 채우고 추출기를 ocr 로 표시합니다."""
+    missing = [unit.index for unit in units if _non_space_length(unit.text) < OCR_MIN_TEXT_CHARS]
+    if not missing:
+        return
+    try:
+        texts = _ocr_page_texts(data, missing[:OCR_MAX_PAGES_PER_FILE])
+    except Exception:
+        # OCR 엔진·모델이 없는 환경(개발·CI)에서는 빈 텍스트를 그대로 둡니다.
+        return
+    for unit in units:
+        text = texts.get(unit.index, "")
+        if text.strip():
+            unit.text = text
+            unit.extractor = OCR_EXTRACTOR
+
+
 def _extract_pdf(data: bytes) -> list[TextUnit]:
     if len(data) > MAX_PDF_BYTES:
         raise ExtractionLimitError("PDF 크기가 상한을 넘습니다.")
@@ -164,10 +250,12 @@ def _extract_pdf(data: bytes) -> list[TextUnit]:
             pages = pdf.pages
             if len(pages) > MAX_PDF_PAGES:
                 raise ExtractionLimitError("PDF 쪽수가 상한을 넘습니다.")
-            return [
-                TextUnit("page", number, page.extract_text() or "")
+            units = [
+                TextUnit("page", number, page.extract_text() or "", extractor=PDF_EXTRACTOR)
                 for number, page in enumerate(pages, start=1)
             ]
+        _fill_missing_pdf_texts(data, units)
+        return units
     except AttachmentExtractionError:
         raise
     except Exception as exc:
@@ -237,7 +325,7 @@ def _hwpx_units(data: bytes) -> list[TextUnit]:
                 text = _paragraph_text(paragraph)
                 if not text:
                     continue
-                units.append(TextUnit("para", len(units) + 1, text))
+                units.append(TextUnit("para", len(units) + 1, text, extractor=HWPX_EXTRACTOR))
     return units
 
 
@@ -253,5 +341,11 @@ def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
     if format_name == HWPX:
         return _hwpx_units(data)
     if format_name == HWP:
-        return hwp_decoder.extract_hwp(data)
+        try:
+            return hwp_decoder.extract_hwp(data)
+        except CorruptAttachmentError:
+            if _extension(file_name) == "hwp":
+                raise
+            # OLE 서명은 HWP 인데 본문이 깨졌거나 구 오피스 DOC/XLS 인 경우입니다.
+            raise UnsupportedFormatError(UNKNOWN) from None
     raise UnsupportedFormatError(format_name)
