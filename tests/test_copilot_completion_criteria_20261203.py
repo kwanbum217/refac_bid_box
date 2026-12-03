@@ -128,13 +128,6 @@ def test_market_falls_back_to_region_below_thirty_institution_samples(isolated_d
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "결함: 30건 칩 경로가 공고 IN 1회 + 면허·지역 2회 + 시장 4회 + "
-        "독소조항 1회로 설계 5.5 의 3회를 넘는다"
-    ),
-)
 def test_chips_bulk_thirty_notices_within_three_queries(
     api_client,  # noqa: F811 - pytest fixture
     isolated_db,

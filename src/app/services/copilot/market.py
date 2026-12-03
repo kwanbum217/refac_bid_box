@@ -682,17 +682,9 @@ def _bulk_winner_index(
     return index
 
 
-def market_headlines_bulk(
-    session: Session,
+def _parse_notice_queries(
     notices: Iterable[tuple[str, str | None, str, Decimal | float | str]],
-    *,
-    now: datetime,
-) -> dict[str, dict[str, Any]]:
-    """공고 최대 50건의 대표값 한 줄용 결과를 만듭니다.
-
-    공고 수와 무관하게 질의는 4회 이하입니다. 발주처·시·도·업종 후보를 IN 으로
-    한 번에 읽고 대체 순서는 파이썬에서 적용합니다.
-    """
+) -> list[_NoticeQuery]:
     parsed = [
         _NoticeQuery(
             key=str(key),
@@ -705,6 +697,78 @@ def market_headlines_bulk(
     ]
     if len(parsed) > MAX_BULK_NOTICES:
         raise ValueError(f"공고는 최대 {MAX_BULK_NOTICES}건까지 한 번에 조회합니다.")
+    return parsed
+
+
+def _headline_candidates(
+    interval_index: dict[tuple[str, str, str, Decimal], dict[str, Any]],
+    notice: _NoticeQuery,
+) -> tuple[str, dict[str, Any]] | None:
+    """발주처 -> 시·도 -> 업종 순으로 처음 맞는 대표값 행을 고릅니다."""
+    for candidate_scope, candidate_name in _candidates(notice.name, notice.category):
+        row = interval_index.get((candidate_scope, candidate_name, notice.category, notice.rate))
+        if row is not None:
+            return candidate_scope, row
+    return None
+
+
+def market_headline_bulk(
+    session: Session,
+    notices: Iterable[tuple[str, str | None, str, Decimal | float | str]],
+    *,
+    now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """목록 칩·3줄 요약의 대표값만 읽습니다. 질의는 1회입니다.
+
+    사정률·경쟁·낙찰사 지표는 03 카드 전용이라 이 경로에서는 조회하지 않습니다
+    (설계 5.5 목록 칩 질의 예산). 결과 키와 값은 `market_headlines_bulk` 의
+    대표값 부분과 같습니다.
+    """
+    parsed = _parse_notice_queries(notices)
+    if not parsed:
+        return {}
+
+    names = {notice.name for notice in parsed if notice.name}
+    sidos = {notice.sido for notice in parsed if notice.sido}
+    categories = {notice.category for notice in parsed}
+    rates = {notice.rate for notice in parsed}
+    interval_index = _bulk_interval_index(session, names, sidos, categories, rates)
+
+    results: dict[str, dict[str, Any]] = {}
+    for notice in parsed:
+        scope = SCOPE_NONE
+        window_days = WIN_INTERVAL_WINDOW_DAYS
+        sample_count = 0
+        representative: Decimal | None = None
+        selected = _headline_candidates(interval_index, notice)
+        if selected is not None:
+            scope, row = selected
+            window_days = int(row["window_days"])
+            sample_count = int(row["sample_count"])
+            representative = row["quantiles"][_P50_INDEX]
+        results[notice.key] = {
+            "key": notice.key,
+            "scope": scope,
+            "scope_label": _scope_label(scope),
+            "window_days": window_days,
+            "sample_count": sample_count,
+            "representative": representative,
+        }
+    return results
+
+
+def market_headlines_bulk(
+    session: Session,
+    notices: Iterable[tuple[str, str | None, str, Decimal | float | str]],
+    *,
+    now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """공고 최대 50건의 대표값 한 줄용 결과를 만듭니다.
+
+    공고 수와 무관하게 질의는 4회 이하입니다. 발주처·시·도·업종 후보를 IN 으로
+    한 번에 읽고 대체 순서는 파이썬에서 적용합니다.
+    """
+    parsed = _parse_notice_queries(notices)
     if not parsed:
         return {}
 
