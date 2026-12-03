@@ -17,11 +17,23 @@
 `--max-scan` 개까지 후보를 더 훑어 양성 공고를 보충합니다. 보충한 만큼
 음성 공고를 뒤에서 빼 총수는 `--limit` 로 유지합니다.
 
+4개 서비스 업종(파견, 경비업, 위생관리용역업, 유료직업소개업) 정답 세트를
+만들 때는 `--industry` 로 업종을 고르고 `--industry-quota` 로 업종별 표본
+수를 지정합니다. 업종 판정은 `bid_queries.BID_INDUSTRY_GROUPS` 의 면허 코드
+묶음과 `license_match_clause` 를 그대로 쓰며, notices.csv 에 `업종` 열이
+추가됩니다. 한 공고가 여러 업종에 걸리면 남은 할당이 적은 업종부터 배정합니다.
+업종 옵션을 주지 않으면 기존 선정·출력 형식이 그대로입니다.
+
 사용법:
     uv run python scripts/copilot_gold_candidates.py --limit 100 \
         --mix hwp=60,pdf=30,hwpx=10 --days 60 --min-positive 40 --max-scan 400 \
         --out data/gold/copilot_risk_20261201
-    uv run python scripts/copilot_gold_candidates.py --dry-run
+    uv run python scripts/copilot_gold_candidates.py --days 180 \
+        --industry dispatch,security,sanitation,job_placement \
+        --industry-quota sanitation=40,security=30,dispatch=20,job_placement=10 \
+        --out data/gold/copilot_risk_industry_20261203
+    uv run python scripts/copilot_gold_candidates.py --dry-run \
+        --industry dispatch,security,sanitation,job_placement
 """
 
 from __future__ import annotations
@@ -36,7 +48,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -65,6 +77,10 @@ from src.app.services.attachments.fetch import (  # noqa: E402
     download_attachment,
     unpack_archive,
 )
+from src.app.services.bid_queries import (  # noqa: E402
+    BID_INDUSTRY_GROUPS,
+    license_match_clause,
+)
 from src.app.services.copilot.risk_scan import (  # noqa: E402
     CLAUSES,
     DEFECT_LIABILITY,
@@ -85,6 +101,25 @@ DEFAULT_MIN_POSITIVE = 40
 DEFAULT_MAX_SCAN = 400
 DOWNLOAD_INTERVAL_SECONDS = 1.0
 MIX_FORMATS = ("hwp", "pdf", "hwpx")
+
+# 업종 판정의 정본은 bid_queries 의 코드 묶음 하나입니다. 여기서 코드를 다시
+# 적거나 공고명 부분 문자열로 판정하지 않습니다.
+INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in BID_INDUSTRY_GROUPS}
+INDUSTRY_CODES_BY_KEY: dict[str, tuple[str, ...]] = {
+    key: codes for key, _label, codes in BID_INDUSTRY_GROUPS
+}
+INDUSTRY_KEYS: tuple[str, ...] = tuple(INDUSTRY_LABELS)
+
+# 업종 공고에서 새로 라벨링하는 조항 5개입니다. 규칙 스캐너가 없으므로
+# labels.csv 에는 정답 값·존재·비고 3열만 둡니다.
+INDUSTRY_CLAUSES: tuple[str, ...] = (
+    "staff_replacement",
+    "unilateral_termination",
+    "payment_deduction",
+    "liability_shift",
+    "extra_compensation",
+)
+INDUSTRY_LABEL_SUFFIXES = ("gold_value", "gold_present", "note")
 
 POSITIVE_KEYWORDS = ("지체상금", "지연배상금", "하자담보", "하자보수보증")
 POSITIVE_CLAUSES = frozenset({DELAY_PENALTY, DEFECT_LIABILITY})
@@ -116,12 +151,25 @@ _LEVEL_RANK = {"high": 0, "caution": 1, "normal": 2, "info": 3}
 _SAFE_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.")
 
 
-def label_columns() -> list[str]:
-    """labels.csv 열 순서. 조항마다 스캐너 후보 3열과 빈 정답 3열을 둡니다."""
+def label_columns(*, include_industry: bool = False) -> list[str]:
+    """labels.csv 열 순서. 조항마다 스캐너 후보 3열과 빈 정답 3열을 둡니다.
+
+    업종 옵션을 쓰면 규칙 스캐너가 없는 업종 조항 5개의 정답 3열을 뒤에 붙입니다.
+    """
     columns = list(LABEL_IDENTITY_COLUMNS)
     for clause in CLAUSES:
         columns.extend(f"{clause}_{suffix}" for suffix in LABEL_SUFFIXES)
+    if include_industry:
+        for clause in INDUSTRY_CLAUSES:
+            columns.extend(f"{clause}_{suffix}" for suffix in INDUSTRY_LABEL_SUFFIXES)
     return columns
+
+
+def notice_columns(*, include_industry: bool = False) -> tuple[str, ...]:
+    """notices.csv 열 순서. 업종 옵션을 쓸 때만 `업종` 열을 더합니다."""
+    if not include_industry:
+        return NOTICE_COLUMNS
+    return (*NOTICE_COLUMNS, "업종")
 
 
 def parse_mix(spec: str) -> dict[str, int]:
@@ -147,6 +195,45 @@ def parse_mix(spec: str) -> dict[str, int]:
     if not mix or sum(mix.values()) <= 0:
         raise ValueError("혼합 비율의 합이 0 입니다.")
     return mix
+
+
+def parse_industry(spec: str) -> list[str]:
+    """`dispatch,security` 를 업종 키 목록으로 읽습니다. 순서는 입력 순서입니다."""
+    keys: list[str] = []
+    for part in spec.split(","):
+        key = part.strip()
+        if not key:
+            continue
+        if key not in INDUSTRY_LABELS:
+            raise ValueError(f"지원하지 않는 업종입니다: {key}")
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def parse_industry_quotas(spec: str) -> dict[str, int]:
+    """`sanitation=40,security=30` 을 업종별 목표 건수로 읽습니다."""
+    quotas: dict[str, int] = {}
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(f"업종 할당 형식이 아닙니다: {part}")
+        key, raw = part.split("=", 1)
+        key = key.strip()
+        if key not in INDUSTRY_LABELS:
+            raise ValueError(f"지원하지 않는 업종입니다: {key}")
+        try:
+            count = int(raw.strip())
+        except ValueError as exc:
+            raise ValueError(f"업종 할당 건수가 정수가 아닙니다: {part}") from exc
+        if count < 0:
+            raise ValueError(f"업종 할당 건수는 0 이상이어야 합니다: {part}")
+        quotas[key] = quotas.get(key, 0) + count
+    if not quotas or sum(quotas.values()) <= 0:
+        raise ValueError("업종 할당의 합이 0 입니다.")
+    return quotas
 
 
 def attachment_format(file_name: str) -> str:
@@ -185,6 +272,8 @@ class NoticeSelection:
     attachment_url: str
     format: str
     attachment_index: int = 1
+    industries: tuple[str, ...] = ()
+    industry: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,7 +293,9 @@ def _as_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _candidate(row: Any, allowed: Iterable[str]) -> NoticeSelection | None:
+def _candidate(
+    row: Any, allowed: Iterable[str], *, industries: Sequence[str] = ()
+) -> NoticeSelection | None:
     """공고 행의 첨부 중 혼합 대상 형식 하나를 고릅니다."""
     allowed_set = set(allowed)
     links = describe_announcement_links(row.raw_data)["files"]
@@ -221,8 +312,21 @@ def _candidate(row: Any, allowed: Iterable[str]) -> NoticeSelection | None:
                 attachment_url=url,
                 format=format_name,
                 attachment_index=index,
+                industries=tuple(industries),
             )
     return None
+
+
+def _industry_columns(industries: Sequence[str]) -> list[Any]:
+    """업종별 일치 여부를 같은 SELECT 의 불리언 열로 만듭니다.
+
+    판정 SQL 은 `license_match_clause` 하나를 그대로 쓰므로 목록 질의와
+    후보 선정이 같은 정의를 공유합니다.
+    """
+    return [
+        license_match_clause(INDUSTRY_CODES_BY_KEY[key]).label(f"industry_{key}")
+        for key in industries
+    ]
 
 
 def eligible_candidates(
@@ -230,25 +334,29 @@ def eligible_candidates(
     *,
     days: int,
     formats: Sequence[str],
+    industries: Sequence[str] = (),
     now: datetime | None = None,
 ) -> list[NoticeSelection]:
     """최근 `days` 일 용역 공고를 id 오름차순으로 읽어 첨부 후보를 만듭니다.
 
-    이 함수는 SELECT 만 합니다. 정렬은 id 로 고정해 같은 데이터에서 같은
-    간격 표본이 나오게 합니다.
+    업종을 고르면 `license_match_clause` 로 그 업종 코드가 참가자격에 있는
+    공고만 남기고, 행마다 어느 업종에 걸리는지 함께 담습니다. 이 함수는
+    SELECT 만 합니다. 정렬은 id 로 고정해 같은 데이터에서 같은 간격 표본이
+    나오게 합니다.
     """
     if days <= 0:
         raise ValueError("days 는 1 이상이어야 합니다.")
     current = now or datetime.now()
     cutoff = current - timedelta(days=days)
+    columns: list[Any] = [
+        BidAnnouncement.id,
+        BidAnnouncement.bid_ntce_no,
+        BidAnnouncement.bid_ntce_ord,
+        BidAnnouncement.bid_ntce_nm,
+        BidAnnouncement.raw_data,
+    ]
     statement = (
-        select(
-            BidAnnouncement.id,
-            BidAnnouncement.bid_ntce_no,
-            BidAnnouncement.bid_ntce_ord,
-            BidAnnouncement.bid_ntce_nm,
-            BidAnnouncement.raw_data,
-        )
+        select(*columns)
         .where(
             BidAnnouncement.category == CATEGORY,
             BidAnnouncement.bid_ntce_dt.isnot(None),
@@ -257,9 +365,14 @@ def eligible_candidates(
         )
         .order_by(BidAnnouncement.id.asc())
     )
+    if industries:
+        selected_codes = [code for key in industries for code in INDUSTRY_CODES_BY_KEY[key]]
+        statement = statement.where(license_match_clause(selected_codes))
+        statement = statement.add_columns(*_industry_columns(industries))
     candidates: list[NoticeSelection] = []
     for row in session.execute(statement):
-        candidate = _candidate(row, formats)
+        matched = tuple(key for key in industries if bool(getattr(row, f"industry_{key}", False)))
+        candidate = _candidate(row, formats, industries=matched)
         if candidate is not None:
             candidates.append(candidate)
     return candidates
@@ -273,6 +386,28 @@ def _sample_pool(
     stride = max(1, len(candidates) // pool_target)
     offset = seed % stride
     return list(candidates[offset::stride])
+
+
+def _industry_pool(
+    candidates: Sequence[NoticeSelection],
+    quotas: Mapping[str, int],
+    seed: int,
+) -> list[NoticeSelection]:
+    """업종마다 목표의 3배를 확보하는 고정 간격 표본을 합칩니다.
+
+    전체 후보에 한 번만 고정 간격을 걸면 후보가 적은 업종(유료직업소개업 등)이
+    간격 사이로 빠져 할당을 채우지 못합니다. 업종별로 간격을 잡은 뒤 원래 id
+    순서로 되돌려, 같은 데이터에서 같은 결과가 나오게 합니다.
+    """
+    chosen: set[int] = set()
+    for key, quota in quotas.items():
+        matching = [index for index, item in enumerate(candidates) if key in item.industries]
+        target = max(quota * 3, quota, 1)
+        stride = max(1, len(matching) // target)
+        offset = seed % stride
+        for index in matching[offset::stride][:target]:
+            chosen.add(index)
+    return [item for index, item in enumerate(candidates) if index in chosen]
 
 
 def _fill_quotas(
@@ -291,6 +426,29 @@ def _fill_quotas(
     return selections
 
 
+def _fill_industry_quotas(
+    pool: Sequence[NoticeSelection], quotas: Mapping[str, int]
+) -> list[NoticeSelection]:
+    """후보를 순서대로 훑어 업종별 목표를 채웁니다.
+
+    한 공고가 여러 업종에 걸리면 남은 할당이 적은 업종을 먼저 채워 희소한
+    업종이 뒤에서 굶지 않게 합니다. 같은 값이면 호출자가 준 업종 순서를 씁니다.
+    """
+    order = {key: index for index, key in enumerate(quotas)}
+    remaining = dict(quotas)
+    selections: list[NoticeSelection] = []
+    for candidate in pool:
+        open_keys = [key for key in candidate.industries if remaining.get(key, 0) > 0]
+        if not open_keys:
+            continue
+        chosen = min(open_keys, key=lambda key: (remaining[key], order.get(key, 99)))
+        remaining[chosen] -= 1
+        selections.append(replace(candidate, industry=chosen))
+        if sum(remaining.values()) <= 0:
+            break
+    return selections
+
+
 def plan_candidates(
     session: Session,
     *,
@@ -298,15 +456,45 @@ def plan_candidates(
     mix: str = DEFAULT_MIX,
     days: int = DEFAULT_DAYS,
     seed: int = DEFAULT_SEED,
+    industries: Sequence[str] = (),
+    industry_quotas: Mapping[str, int] | None = None,
     now: datetime | None = None,
 ) -> tuple[list[NoticeSelection], list[NoticeSelection]]:
-    """고정 간격 표본과 양성 보충용 나머지 후보를 함께 돌려줍니다."""
+    """고정 간격 표본과 양성 보충용 나머지 후보를 함께 돌려줍니다.
+
+    업종 할당이 있으면 그 합이 표본 총수가 되고, 형식 혼합은 참고만 합니다.
+    업종 할당이 없으면 기존처럼 형식 혼합이 표본 구성을 정합니다.
+    """
+    quotas: dict[str, int] | None = dict(industry_quotas) if industry_quotas else None
+    if quotas:
+        if not industries:
+            industries = tuple(quotas)
+        unknown = [key for key in quotas if key not in industries]
+        if unknown:
+            raise ValueError(f"업종 필터에 없는 업종 할당입니다: {', '.join(unknown)}")
+        total = sum(quotas.values())
+        if total <= 0:
+            raise ValueError("업종 할당의 합이 0 입니다.")
+        target_limit = total
+    else:
+        target_limit = limit
     mix_counts = parse_mix(mix)
-    quotas = scale_quotas(mix_counts, limit)
-    candidates = eligible_candidates(session, days=days, formats=list(mix_counts), now=now)
+    format_quotas = scale_quotas(mix_counts, target_limit)
+    candidates = eligible_candidates(
+        session,
+        days=days,
+        formats=list(mix_counts),
+        industries=industries,
+        now=now,
+    )
     if not candidates:
         return [], []
-    selections = _fill_quotas(_sample_pool(candidates, limit, seed), quotas)
+    if quotas:
+        pool = _industry_pool(candidates, quotas, seed)
+        selections = _fill_industry_quotas(pool, quotas)
+    else:
+        pool = _sample_pool(candidates, target_limit, seed)
+        selections = _fill_quotas(pool, format_quotas)
     chosen = {(item.bid_ntce_no, item.bid_ntce_ord, item.attachment_url) for item in selections}
     extras = [
         item
@@ -323,6 +511,8 @@ def select_notices(
     mix: str = DEFAULT_MIX,
     days: int = DEFAULT_DAYS,
     seed: int = DEFAULT_SEED,
+    industries: Sequence[str] = (),
+    industry_quotas: Mapping[str, int] | None = None,
     now: datetime | None = None,
 ) -> list[NoticeSelection]:
     """id 고정 간격으로 후보를 훑어 혼합 비율에 맞는 공고를 고릅니다.
@@ -331,7 +521,14 @@ def select_notices(
     같은 공고가 나옵니다.
     """
     selections, _extras = plan_candidates(
-        session, limit=limit, mix=mix, days=days, seed=seed, now=now
+        session,
+        limit=limit,
+        mix=mix,
+        days=days,
+        seed=seed,
+        industries=industries,
+        industry_quotas=industry_quotas,
+        now=now,
     )
     return selections
 
@@ -392,9 +589,18 @@ def _best_finding(findings: Sequence[RiskFinding]) -> RiskFinding | None:
     return min(findings, key=lambda finding: _LEVEL_RANK.get(finding.level, 99))
 
 
+def _industry_text(selection: NoticeSelection) -> str:
+    """notices.csv `업종` 열 값. 할당된 업종이 있으면 그것만 적습니다."""
+    if selection.industry:
+        return INDUSTRY_LABELS.get(selection.industry, selection.industry)
+    return "|".join(INDUSTRY_LABELS.get(key, key) for key in selection.industries)
+
+
 def _label_row(
     selection: NoticeSelection,
     findings: Sequence[RiskFinding],
+    *,
+    include_industry: bool = False,
 ) -> dict[str, str]:
     row: dict[str, str] = {
         "공고번호": selection.bid_ntce_no,
@@ -408,6 +614,11 @@ def _label_row(
         row[f"{clause}_gold_value"] = ""
         row[f"{clause}_gold_present"] = ""
         row[f"{clause}_note"] = ""
+    if include_industry:
+        for clause in INDUSTRY_CLAUSES:
+            row[f"{clause}_gold_value"] = ""
+            row[f"{clause}_gold_present"] = ""
+            row[f"{clause}_note"] = ""
     return row
 
 
@@ -483,6 +694,7 @@ def _notice_row(
         "추출 오류": error,
         "positive": "Y" if positive else "N",
         "선정 경로": selection_path,
+        "업종": _industry_text(selection),
     }
 
 
@@ -500,6 +712,7 @@ def process_notice(
     evidence_dir: Path,
     contract_scope: str = DEFAULT_SCOPE,
     selection_path: str = SELECTION_SAMPLED,
+    include_industry_labels: bool = False,
 ) -> ProcessedNotice:
     """공고 하나를 내려받아 notices·labels 행과 evidence 문서를 만듭니다.
 
@@ -573,7 +786,7 @@ def process_notice(
             positive=positive,
             selection_path=selection_path,
         ),
-        label_row=_label_row(selection, findings),
+        label_row=_label_row(selection, findings, include_industry=include_industry_labels),
         positive=positive,
         selection_path=selection_path,
         saved_path=saved_path,
@@ -586,6 +799,7 @@ def _failed_notice(
     exc: BaseException,
     *,
     selection_path: str,
+    include_industry_labels: bool = False,
 ) -> ProcessedNotice:
     """공고 처리 자체가 예외로 끝났을 때도 CSV 에 남길 행을 만듭니다."""
     return ProcessedNotice(
@@ -597,7 +811,7 @@ def _failed_notice(
             positive=False,
             selection_path=selection_path,
         ),
-        label_row=_label_row(selection, []),
+        label_row=_label_row(selection, [], include_industry=include_industry_labels),
         positive=False,
         selection_path=selection_path,
         saved_path="",
@@ -609,13 +823,25 @@ def _drop_last_negative(
     processed: list[ProcessedNotice],
     *,
     keep_format: str,
+    industry: str = "",
 ) -> ProcessedNotice | None:
-    """뒤에서부터 음성 공고를 빼 형식 비율을 최대한 지킵니다."""
+    """뒤에서부터 음성 공고를 빼 형식 비율을 최대한 지킵니다.
+
+    업종 할당 중이면 같은 업종의 음성만 밀어내 업종별 건수를 지킵니다.
+    """
     for index in range(len(processed) - 1, -1, -1):
         item = processed[index]
-        if item.positive or item.selection.format != keep_format:
+        if item.positive:
+            continue
+        if industry:
+            if item.selection.industry == industry:
+                return processed.pop(index)
+            continue
+        if item.selection.format != keep_format:
             continue
         return processed.pop(index)
+    if industry:
+        return None
     for index in range(len(processed) - 1, -1, -1):
         if not processed[index].positive:
             return processed.pop(index)
@@ -672,21 +898,39 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     min_positive: int = DEFAULT_MIN_POSITIVE,
     max_scan: int = DEFAULT_MAX_SCAN,
+    industries: Sequence[str] = (),
+    industry_quotas: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """후보 선정·내려받기·추출·스캔을 실행하고 결과 요약을 돌려줍니다.
 
     고정 간격 표본의 양성이 `min_positive` 에 못 미치면 나머지 후보를
     `max_scan` 개까지 더 훑어 양성을 보충하고, 보충한 만큼 음성을 뒤에서
-    뺍니다. DB 세션은 조회에만 쓰며 flush·commit 을 호출하지 않습니다.
+    뺍니다. 업종 할당을 쓰면 업종별 건수를 지키기 위해 보충을 하지 않습니다.
+    DB 세션은 조회에만 쓰며 flush·commit 을 호출하지 않습니다.
     `dry_run` 은 선정까지만 하고 파일을 쓰지 않습니다.
     """
     if min_positive < 0:
         raise ValueError("min_positive 는 0 이상이어야 합니다.")
     if max_scan < 0:
         raise ValueError("max_scan 은 0 이상이어야 합니다.")
+    quotas = dict(industry_quotas) if industry_quotas else None
+    if quotas and not industries:
+        industries = tuple(quotas)
     selections, extras = plan_candidates(
-        session, limit=limit, mix=mix, days=days, seed=seed, now=now
+        session,
+        limit=limit,
+        mix=mix,
+        days=days,
+        seed=seed,
+        industries=industries,
+        industry_quotas=quotas,
+        now=now,
     )
+    candidate_industries = Counter(
+        key for item in list(selections) + list(extras) for key in item.industries
+    )
+    if quotas:
+        extras = []
     summary: dict[str, Any] = {
         "selected": len(selections),
         "formats": dict(Counter(item.format for item in selections)),
@@ -702,18 +946,29 @@ def run(
         "dry_run": dry_run,
         "out_dir": str(out_dir),
     }
+    if industries:
+        summary["industries"] = list(industries)
+        summary["industry_counts"] = dict(
+            Counter(item.industry for item in selections if item.industry)
+        )
+        summary["industry_candidate_counts"] = dict(candidate_industries)
+        if quotas:
+            summary["industry_quotas"] = dict(quotas)
     if dry_run:
-        summary["selections"] = [
-            {
-                "bid_ntce_no": item.bid_ntce_no,
-                "bid_ntce_ord": item.bid_ntce_ord,
-                "format": item.format,
-                "attachment_name": item.attachment_name,
+        rows = []
+        for selection in selections:
+            row = {
+                "bid_ntce_no": selection.bid_ntce_no,
+                "bid_ntce_ord": selection.bid_ntce_ord,
+                "format": selection.format,
+                "attachment_name": selection.attachment_name,
                 "positive": "",
                 "선정 경로": SELECTION_SAMPLED,
             }
-            for item in selections
-        ]
+            if industries:
+                row["업종"] = _industry_text(selection)
+            rows.append(row)
+        summary["selections"] = rows
         return summary
 
     output = Path(out_dir)
@@ -722,14 +977,19 @@ def run(
     files_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir.mkdir(parents=True, exist_ok=True)
 
+    include_industry = bool(industries)
     own_client = client is None
     http_client = client if client is not None else httpx.Client()
     processed: list[ProcessedNotice] = []
     dropped: list[ProcessedNotice] = []
     scanned = 0
     enrichment_scanned = 0
-    notice_stream = _CsvStream(output / "notices.csv", NOTICE_COLUMNS)
-    label_stream = _CsvStream(output / "labels.csv", label_columns())
+    notice_stream = _CsvStream(
+        output / "notices.csv", notice_columns(include_industry=include_industry)
+    )
+    label_stream = _CsvStream(
+        output / "labels.csv", label_columns(include_industry=include_industry)
+    )
     try:
         for index, selection in enumerate(selections):
             try:
@@ -740,9 +1000,15 @@ def run(
                     evidence_dir=evidence_dir,
                     contract_scope=contract_scope,
                     selection_path=SELECTION_SAMPLED,
+                    include_industry_labels=include_industry,
                 )
             except Exception as exc:
-                item = _failed_notice(selection, exc, selection_path=SELECTION_SAMPLED)
+                item = _failed_notice(
+                    selection,
+                    exc,
+                    selection_path=SELECTION_SAMPLED,
+                    include_industry_labels=include_industry,
+                )
             processed.append(item)
             notice_stream.write(item.notice_row)
             label_stream.write(item.label_row)
@@ -764,9 +1030,15 @@ def run(
                     evidence_dir=evidence_dir,
                     contract_scope=contract_scope,
                     selection_path=SELECTION_ENRICHED,
+                    include_industry_labels=include_industry,
                 )
             except Exception as exc:
-                item = _failed_notice(selection, exc, selection_path=SELECTION_ENRICHED)
+                item = _failed_notice(
+                    selection,
+                    exc,
+                    selection_path=SELECTION_ENRICHED,
+                    include_industry_labels=include_industry,
+                )
             enrichment_scanned += 1
             scanned += 1
             if item.positive:
@@ -809,6 +1081,10 @@ def run(
             "output_rows": len(processed),
         }
     )
+    if industries:
+        summary["industry_counts"] = dict(
+            Counter(item.selection.industry for item in processed if item.selection.industry)
+        )
     return summary
 
 
@@ -839,6 +1115,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="공고 선정만 하고 내려받지 않습니다.",
     )
+    parser.add_argument(
+        "--industry",
+        default="",
+        help=(
+            "업종 필터. dispatch,security,sanitation,job_placement 중 쉼표 목록. "
+            "비우면 기존처럼 업종 제한 없이 고릅니다."
+        ),
+    )
+    parser.add_argument(
+        "--industry-quota",
+        default="",
+        help=(
+            "업종별 표본 수. 예: sanitation=40,security=30,dispatch=20,"
+            "job_placement=10. 지정하면 그 합이 표본 총수가 됩니다."
+        ),
+    )
     return parser
 
 
@@ -855,6 +1147,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if session.get_bind().dialect.name == "mysql":
             session.execute(text("SET TRANSACTION READ ONLY"))
+        industries = parse_industry(args.industry)
+        industry_quotas = (
+            parse_industry_quotas(args.industry_quota) if args.industry_quota else None
+        )
+        if industry_quotas and not industries:
+            industries = list(industry_quotas)
         summary = run(
             session,
             out_dir=args.out,
@@ -866,6 +1164,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             contract_scope=args.contract_scope,
             min_positive=args.min_positive,
             max_scan=args.max_scan,
+            industries=industries,
+            industry_quotas=industry_quotas,
         )
     finally:
         session.close()
