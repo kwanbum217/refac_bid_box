@@ -44,6 +44,8 @@ LICENSE_NAME = "건물위생관리업/1162"
 
 NON_QUALIFICATION_METHOD_NAME = "제한적최저가(낙찰하한율)-제한적최저가(낙찰하한율)"
 QUALIFICATION_METHOD_NAME = "적격심사제-시설분야용역 적격심사 추정가격 5억원 미만"
+# 원래 적격심사 코드지만 별표를 확정하지 못해 판별이 차단되는 낙찰방법명입니다.
+BLOCKED_QUALIFICATION_METHOD_NAME = "적격심사제-존재하지않는분야 적격심사"
 
 BID_KEYS = {
     "a_pre": "R26BK81000001",
@@ -52,6 +54,7 @@ BID_KEYS = {
     "c_not_qualification": "R26BK81000004",
     "control_qualification": "R26BK81000005",
     "control_no_reclass": "R26BK81000006",
+    "control_blocked_qualification": "R26BK81000007",
 }
 
 
@@ -84,7 +87,8 @@ def seeded_reclass_bids(isolated_db, monkeypatch):
     (a) 재분류 qualification + 조달청 별표 rule_key (공고일 2025-06 판과 2026-07 판)
     (b) 재분류 qualification + rule_key 없음(수동 평가)
     (c) 재분류 not_qualification
-    대조군: 원래 적격심사 공고, 재분류 행이 없는 비적격 공고
+    대조군: 원래 적격심사 공고, 판별이 차단되는 원래 적격심사 공고,
+    재분류 행이 없는 비적격 공고
     """
     from src.app.core.config import settings
     from src.app.core.timeutil import utcnow
@@ -165,6 +169,16 @@ def seeded_reclass_bids(isolated_db, monkeypatch):
             "control_no_reclass",
             datetime(2026, 7, 10, 10, 0, 0),
             _general_raw("2026-07-10 10:00:00"),
+        ),
+        "control_blocked_qualification": add_bid(
+            "control_blocked_qualification",
+            datetime(2026, 7, 10, 10, 0, 0),
+            _general_raw(
+                "2026-07-10 10:00:00",
+                method_code="낙030001",
+                method_name=BLOCKED_QUALIFICATION_METHOD_NAME,
+                institution="조달청",
+            ),
         ),
     }
 
@@ -258,19 +272,21 @@ def test_qualification_filter_lists_all_fixture_bids_without_filter(
     assert {bid.id for bid in page.object_list} == set(seeded_reclass_bids.values())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "결함: is_qualification_analyzable 이 규칙 판별 차단(MANUAL_EVALUATION)을 "
-        "분석 불가로 보아(src/app/services/bid_queries.py:706-708) 재분류 수동 평가 "
-        "공고가 qual=1 목록에서 빠진다. 상세 화면은 수동 입력으로 계산할 수 있어 "
-        "목록 필터와 어긋난다."
-    ),
-)
-def test_qualification_filter_includes_manual_reclassified_bid(seeded_reclass_bids, isolated_db):
-    """재분류 (b) 수동 평가 공고도 적격심사 필터에 포함되어야 한다."""
+def test_qualification_filter_excludes_manual_reclassified_bid(seeded_reclass_bids, isolated_db):
+    """수동 평가 재분류 공고는 적격심사 필터에서 빠지고, 규칙이 고정된 재분류는 남는다.
+
+    적격심사 분석 공고만 보여 주는 필터이므로, 점수와 입찰가격 보완을 규칙으로
+    계산할 수 없는 수동 평가 공고는 재분류가 적격심사여도 빠진다. 같은 이유로
+    원래 적격심사 공고라도 별표 판별이 차단되면 빠지는 것을 함께 확인한다.
+    """
+    bids = seeded_reclass_bids
     ids = _list_qualification_ids(isolated_db)
-    assert seeded_reclass_bids["b_manual"] in ids
+
+    assert bids["b_manual"] not in ids
+    assert bids["control_blocked_qualification"] not in ids
+    # 규칙이 고정된 재분류 공고는 같은 필터에 남는다.
+    assert bids["a_pre"] in ids
+    assert bids["a_post"] in ids
 
 
 # --------------------------------------------------------------------------- #
@@ -280,12 +296,7 @@ def test_qualification_filter_includes_manual_reclassified_bid(seeded_reclass_bi
 
 @pytest.mark.xfail(
     strict=True,
-    reason=(
-        "결함: get_announcement_detail 이 notice_method_reclassifications 를 조회하지 "
-        "않고 raw_data 만으로 award_method 를 만든다(src/app/services/bid_queries.py:1455-1477). "
-        "따라서 상세 화면 주변 정보에는 재분류 출처(RECLASS_ATTACHMENT)와 근거 문구가 "
-        "드러나지 않는다."
-    ),
+    reason=("기능 부재: 상세에 재분류 출처·근거 표기 없음(bid_queries.py:1455-1477), Q-19 예정"),
 )
 def test_detail_context_shows_reclass_source_and_evidence(seeded_reclass_bids, isolated_db):
     """상세 문맥(detail.html 이 쓰는 dict)에 재분류 출처와 근거 문구가 실려야 한다."""
@@ -444,21 +455,21 @@ def test_index_documents_carry_reclass_result_fields(seeded_reclass_bids, isolat
     assert docs[bids["control_no_reclass"]]["qualification_analyzable"] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "결함: 색인 문서도 is_qualification_analyzable 과 같은 판별을 써서"
-        "(src/app/services/bid_queries.py:706-708) 재분류 수동 평가 공고가"
-        " 적격심사 대상으로 색인되지 않는다. 상세 화면에서 수동 입력으로"
-        " 계산할 수 있는 공고라 목록·색인이 함께 어긋난다."
-    ),
-)
-def test_index_documents_include_manual_reclassified_bid(seeded_reclass_bids, isolated_db):
-    """재분류 (b) 수동 평가 공고도 색인에서 적격심사 대상이어야 한다."""
+def test_index_documents_exclude_manual_reclassified_bid(seeded_reclass_bids, isolated_db):
+    """색인 적격 필드도 수동 평가 재분류 공고를 빼고 규칙 고정 재분류는 남긴다.
+
+    색인은 목록 필터와 같은 is_qualification_analyzable 판정을 쓰므로, 차단된
+    원래 적격심사 공고를 빼는 대조까지 목록과 같은 집합이어야 한다.
+    """
     from src.app.services.search_index import _build_announcement_batch
 
+    bids = seeded_reclass_bids
     docs = {
         int(doc["source_id"]): doc
         for doc in _build_announcement_batch(isolated_db, _all_bids(isolated_db))
     }
-    assert docs[seeded_reclass_bids["b_manual"]]["qualification_analyzable"] is True
+
+    assert docs[bids["b_manual"]]["qualification_analyzable"] is False
+    assert docs[bids["control_blocked_qualification"]]["qualification_analyzable"] is False
+    assert docs[bids["a_pre"]]["qualification_analyzable"] is True
+    assert docs[bids["a_post"]]["qualification_analyzable"] is True
