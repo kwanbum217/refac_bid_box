@@ -381,3 +381,52 @@ def test_chips_bulk_handles_notice_without_license_and_region(api_client, isolat
     assert response.status_code == 200
     chips = response.json()["notices"][0]["chips"]
     assert [chip["key"] for chip in chips] == ["ai_summary", "qualification_ok"]
+
+
+def test_admin_credit_routes_require_staff(client, isolated_db) -> None:
+    """관리자 크레딧 경로는 비로그인 401, 일반 회원 403 이다."""
+    assert client.get("/api/v1/copilot/admin/credits", params={"user_id": 1}).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/copilot/admin/credits/grant",
+            json={
+                "user_id": 1,
+                "units": 1,
+                "memo": "시험",
+                "idempotency_key": "api-guard",
+            },
+        ).status_code
+        == 401
+    )
+
+    user = CustomUser(
+        username="copilot-admin-guard",
+        password=make_password("pw-guard-1234"),
+        email="copilot-admin-guard@example.com",
+        nickname="가드",
+        is_active=True,
+        is_staff=False,
+        is_superuser=False,
+        date_joined=utcnow(),
+    )
+    isolated_db.add(user)
+    isolated_db.commit()
+    token = create_session(user.id, user.username)
+    member_client = TestClient(app, cookies={SESSION_COOKIE_NAME: token})
+
+    assert (
+        member_client.get("/api/v1/copilot/admin/credits", params={"user_id": user.id}).status_code
+        == 403
+    )
+    assert (
+        member_client.post(
+            "/api/v1/copilot/admin/credits/adjust",
+            json={
+                "user_id": user.id,
+                "delta": 1,
+                "memo": "시험",
+                "idempotency_key": "api-guard-2",
+            },
+        ).status_code
+        == 403
+    )
