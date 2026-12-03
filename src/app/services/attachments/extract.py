@@ -36,6 +36,11 @@ DOCX = "docx"
 XLSX = "xlsx"
 UNKNOWN = "unknown"
 
+PDF_EXTRACTOR = "pdfplumber"
+OCR_EXTRACTOR = "ocr"
+HWPX_EXTRACTOR = "hwpx"
+HWP_EXTRACTOR = "hwp"
+
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _HWPX_MIMETYPE = "application/hwp+zip"
 _SECTION_RE = re.compile(r"^Contents/section(\d+)\.xml$")
@@ -66,9 +71,10 @@ class TextUnit:
 
     HWP 표 셀 문단은 `unit_type='cell'` 이며, `table_index`(문서에서 1부터)와
     `cell_index`(표 안에서 1부터)가 붙습니다. 그 밖의 단위는 둘 다 None 입니다.
+    `extractor` 는 이 단위를 만든 추출기(`pdfplumber`/`ocr`/`hwpx`/`hwp`)입니다.
     """
 
-    __slots__ = ("cell_index", "index", "table_index", "text", "unit_type")
+    __slots__ = ("cell_index", "extractor", "index", "table_index", "text", "unit_type")
 
     def __init__(
         self,
@@ -77,12 +83,14 @@ class TextUnit:
         text: str,
         table_index: int | None = None,
         cell_index: int | None = None,
+        extractor: str = "",
     ) -> None:
         self.unit_type = unit_type
         self.index = index
         self.text = text
         self.table_index = table_index
         self.cell_index = cell_index
+        self.extractor = extractor
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TextUnit):
@@ -93,13 +101,14 @@ class TextUnit:
             and self.text == other.text
             and self.table_index == other.table_index
             and self.cell_index == other.cell_index
+            and self.extractor == other.extractor
         )
 
     def __repr__(self) -> str:
         return (
             f"TextUnit(unit_type={self.unit_type!r}, index={self.index!r}, "
             f"text={self.text!r}, table_index={self.table_index!r}, "
-            f"cell_index={self.cell_index!r})"
+            f"cell_index={self.cell_index!r}, extractor={self.extractor!r})"
         )
 
 
@@ -129,13 +138,24 @@ def _zip_mimetype(data: bytes) -> str:
 
 
 def detect_format(data: bytes, file_name: str = "") -> str:
-    """매직 바이트 우선, 확장자는 HWP 5.x 판별의 보조로만 씁니다."""
+    """매직 바이트를 우선하고, 확장자는 OLE 판별의 보조로만 씁니다.
+
+    OLE 복합 문서는 `FileHeader` 스트림의 `HWP Document File` 서명으로 HWP 5.x 를
+    판별합니다. 서명이 없으면 구 오피스 DOC/XLS 이므로 unknown 입니다. 다만
+    OLE 컨테이너를 열 수 없는 조각은 기존처럼 `.hwp` 확장자만 HWP 로 받아
+    손상 파일을 Corrupt 로 분류합니다.
+    """
     if not data:
         return UNKNOWN
     if data.startswith(PDF_MAGIC):
         return PDF
     if data.startswith(_OLE_MAGIC):
-        return HWP if _extension(file_name) == "hwp" else UNKNOWN
+        signature = hwp_decoder.has_hwp_signature(data)
+        if signature is True:
+            return HWP
+        if signature is None and _extension(file_name) == "hwp":
+            return HWP
+        return UNKNOWN
     if data.startswith(b"PK\x03\x04"):
         names = _zip_names(data)
         if names is None:
@@ -237,7 +257,7 @@ def _hwpx_units(data: bytes) -> list[TextUnit]:
                 text = _paragraph_text(paragraph)
                 if not text:
                     continue
-                units.append(TextUnit("para", len(units) + 1, text))
+                units.append(TextUnit("para", len(units) + 1, text, extractor=HWPX_EXTRACTOR))
     return units
 
 
@@ -253,5 +273,11 @@ def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
     if format_name == HWPX:
         return _hwpx_units(data)
     if format_name == HWP:
-        return hwp_decoder.extract_hwp(data)
+        try:
+            return hwp_decoder.extract_hwp(data)
+        except CorruptAttachmentError:
+            if _extension(file_name) == "hwp":
+                raise
+            # OLE 서명은 HWP 인데 본문이 깨졌거나 구 오피스 DOC/XLS 인 경우입니다.
+            raise UnsupportedFormatError(UNKNOWN) from None
     raise UnsupportedFormatError(format_name)

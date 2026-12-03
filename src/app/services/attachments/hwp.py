@@ -24,7 +24,9 @@ MAX_DECOMPRESSED_BYTES = 200 * 1024 * 1024
 MAX_RECORD_BYTES = 200 * 1024 * 1024
 MAX_SECTIONS = 200
 
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _FILE_HEADER_SIGNATURE = b"HWP Document File"
+_FILE_HEADER_STREAM = "FileHeader"
 _FLAG_COMPRESSED = 0x1
 _FLAG_ENCRYPTED = 0x2
 _FLAG_DISTRIBUTION = 0x4
@@ -172,6 +174,30 @@ def _file_flags(header: bytes) -> int:
     return int.from_bytes(header[36:40], "little")
 
 
+def has_hwp_signature(data: bytes) -> bool | None:
+    """OLE 컨테이너의 FileHeader 가 HWP 5.x 서명인지 확인합니다.
+
+    OLE 로 열 수 없으면 확장자 판단이 필요하므로 None, 열렸지만 FileHeader
+    스트림이 없거나 서명이 다르면 False 를 돌려줍니다. 구 오피스 DOC/XLS 는
+    FileHeader 서명이 없으므로 False 가 되어 HWP 로 오판하지 않습니다.
+    """
+    if not data or not data.startswith(_OLE_MAGIC):
+        return None
+    try:
+        ole = olefile.OleFileIO(io.BytesIO(data))
+    except Exception:
+        return None
+    try:
+        header = _read_stream(ole, _FILE_HEADER_STREAM)
+    except Exception:
+        return False
+    finally:
+        close = getattr(ole, "close", None)
+        if callable(close):
+            close()
+    return header is not None and header.startswith(_FILE_HEADER_SIGNATURE)
+
+
 def _section_streams(ole: Any) -> list[tuple[int, str]]:
     sections: list[tuple[int, str]] = []
     for entry in ole.listdir():
@@ -226,12 +252,19 @@ def _records_to_units(
         if not text:
             continue
         if context is None:
-            units.append(TextUnit("para", body_index, text))
+            units.append(TextUnit("para", body_index, text, extractor="hwp"))
             body_index += 1
         else:
             table_index, cell = context
             units.append(
-                TextUnit("cell", cell_index, text, table_index=table_index, cell_index=cell)
+                TextUnit(
+                    "cell",
+                    cell_index,
+                    text,
+                    table_index=table_index,
+                    cell_index=cell,
+                    extractor="hwp",
+                )
             )
             cell_index += 1
     return units, body_index, cell_index, table_index
