@@ -1,0 +1,811 @@
+{
+ "version": "r7-20261203",
+ "source_report": "docs/analysis/reclass_undetermined_causes_20261203.md",
+ "source_note": "보고서 4.4 대조군 A 무작위 40건·B 리뷰어 지목 10건·C.3 전수 인용문 겹침 감시 10건. r6 판정은 .cache/r21/load_낙030022_r6.jsonl 기준이며 인용문은 각 공고의 r6 quote 필드다.",
+ "cases": [
+  {
+   "bid_no": "R26BK01538497",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "감리자 적격심사 및 지정 등"
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01202215",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "지방자치단체를 당사자로 하는 계약에 관한 법률 제13조(낙찰자 결정) 및 같은법 시행령 제42조(재정지출의 부담이 되는 입찰에서의 낙찰자 결정),「부산광역시 일반용역 적격심사 세부기준」(부산광역시 공고 최신호) <별표1> 추정가격 2억원 미만 (단순노무용역)에 따라 입찰자 중 예정가격 이하로서 낙찰하한율(87."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00568707",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "적격심사 세부평가기준 및 낙찰자 결정"
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00991470",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "○ 안전점검 수행기관 지정은 적격심사에 의한 종합평점이 95점 이상인 자 중 최저가격으로 입찰한 자를 지정하고, 95점 이상이 없을 경우 95점에 가장 근접한 가격으로 입찰한 자를 지정한다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00616702",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "745%)이상의 최저가로서 입찰자 순으로 적격심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00709833",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "(적격통과점수 95점)"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01637768",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "3 적격심사에 의한 종합평점이 85점 이상인 자 중 최저가격으로 입찰한 자를 선정 하며, 그 밖에 사항은 설계업자 감리업자의 사업수행능력 세부평가기준 제10조의3에 따름."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00688065",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "국토교통부 “건설엔지니어링 적격심사 및 협상에 의한 낙찰자 결정기준” 및 우리 사무소 “도로 교량,터널분야 정밀안전점검 및 정밀안전진단용역(성능평가 포함) 사업수행능력 세부평가기준 공고”에 의거 낙찰하한율(85.495%) 이상 예정가격 이하로서 최저가격으로 입찰한 순으로 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00631157",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "(적격통과점수 95점)"
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01238613",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "745%)이상 최저가 입찰자순으로 적격심사를 하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01772858",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "감리자 적격심사 및 지정 등 가."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01277359",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "추정가격 3억원 이상인 용역 평가기준을 적용하여 종합평점이 70점 이상인 자를 낙찰자로 결정하며, 적격심사 대상업체는 개별통지하지 않습니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00709143",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "2) 가격경쟁입찰은 선정된 업체에 한하여 입찰 참가 등록일시, 입찰일시, 입찰 장소를 개별 통보하며「지방자치단체를 당사자로 하는 계약에 관한 법률 시행령」제42조,「지방자치단체 입찰시 낙찰자 결정기준 제3장 기술용역적격심사세부기준(「행정안전부예규」에 따라 적격심사 종합평점이 95점 이상인 자를 최종 낙찰자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01034387",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "적격심사 대상 용역입니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00688878",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": ") 및 우리 사무소의 『2025년 교량 및 터널분야 사업수행능력 세부평가기준』에 따라 낙찰자를 결정하며, 기타 적격심사 관련 문의사항은 우리 사무소(시설안전관리과 033-560-0740)로 문의하시기 바랍니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01267815",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "1) 적격심사에 의한 종합평점이 85점 이상인 자중 최저가격으로 입찰한 자를 감리자 지정하며, 그 밖에 사항은「주택건설공사감리자지정기준(국토교통부 고시 제2024-529호)」제10조에 따릅니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01359309",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "평가] ※ 본 공고문의 입찰참가자격 및 낙찰자결정(적격심사) 등 공고사항을 필히 사전에 숙지하고 입찰에 참가하시기 바랍니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00953089",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "3 적격심사에 의한 종합평점이 85점 이상인 자 중 최저가격으로 입찰한 자를 선정하며, 그 밖에 사항은 설계업자·감리업자의 사업수행능력 세부평가기준 제10조의3에 따름."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01859816",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "적격심사 세부평가기준 및 낙찰자 결정 가."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00577936",
+   "group": "random_control_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "995%) 이상 최저가격으로 입찰한 자의 조달청 일반용역적격심사세부기준제에 따라 심사결과 종합평점이 85점 이상이면 낙찰자로 결정하며, 종합평점 85점을 얻지 못하면 차순위 입찰자를 같은 방식으로 심사하여 낙찰자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01232220",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "전기안전관리 위탁(상주) 용역 수의견적 공고"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01836049",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "낙찰자 결정 : 예정가격 이하로 입찰한 자 중 예정가격의 90%이상으로 입찰한 자로서 최저가격으로 입찰한 자 (제한적 최저가 낙찰자) ※ 낙찰자가 될 동일가격의 입찰자가 2인 이상일 때에는 국가종합전자 조달시스템을 통한 자동 추첨으로 낙찰자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00636607",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역은 소액수의계약대상으로 적격심사는 하지 않습니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01719709",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 입찰은 적격심사 제외대상입니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01232645",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "전자입찰, 총액입찰, 지역제한(천안시), 적격심사 비대상"
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00815136",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역은 수의계약 대상 용역이므로 적격심사를 하지 않습니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01240632",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "o (계약예규) 협상에 의한 계약체결기준(기획재정부계약예규)"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01708636",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "총 괄 구 분 점검비용 1억원 미만 사업수행능력 평가없음 투찰금액이 낙찰하한율(90%) 이상 예정가격 이하 최저가 입찰가격 격 입찰자 순으로 업체 선정 II."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00573160",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "적격심사 제외 대상"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01381557",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "견적(입찰) 보증금 소액수의 견적입찰은 입찰보증금 납부대상이 아닙니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01463276",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "동일가격 입찰인 경우의 낙찰자 결정은「국가종합전자조달시스템 전자입찰 특별유의서」제15조에 의거 전자조달시스템을 통한 자동추첨방식으로 낙찰자를 4 입찰서 제출에 관한 서류의 승낙 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01604999",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "단가로 입찰서를 제출투찰하여야 합니다 세탁 대상 인원총 명은 인력 운영 상황에 따라 증감될 수 있으며 매월 실제로 세탁한 월 평균 인원소수점 절사을 기준으로 사후 정산하여 대금을 지급합니다 입찰 및 낙찰방식 ᄋ 입찰방식 제한경쟁입찰 단가입찰 전자입찰 나라장터 ᄋ 낙찰자 결정방법 제한적 최저가 낙찰제 예정가격 이하로서 낙찰하한율 이상 최저자격으로 입찰한 자를 낙찰자로 결정합니다 입찰참가자격 ᄋ 국가를 당사자로 하는 계약에 관한 법률 시행령 제 조 및 동법 시행규칙 제 조 규정에 의한 자격요건을 구비한 자 ᄋ 조달청 국가종합전자조달시스템 나라장터 에 전자입찰이용자 등록을 필한 업체"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01274923",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "총액, 일반경쟁, 최저가 낙찰제 용역입니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00841966",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "낙찰이 될 수 있는 동일가격으로 입찰한 자가 2인 이상인 때에는 즉시 추첨에 의하여 낙찰자를 결정한다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00566661",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "(전자조달시스템을 통해 자동추첨 방식 적용)"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01640657",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "「국가를 당사자로 하는 계약에 관한 법률 시행령」 제42조에 의거 예정가격 이하로서 최저가격으로 입찰한 자를 낙찰자로 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01063887",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역은 적격심사를 실시하지 않습니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00989795",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "소액수의 견적제출 안내공고"
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK00775802",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "동일 가격으로 견적서를 제출한 자가 2인 이상인 때에는 「지방자치단체를 당사자로 하는 계약에 관한 법률 시행령」제48조의 규정에 의하며, 국가종합전자조달시스템 전자입찰특별유의서 제15조에 의거 전자조달시스템을 통한 자동추첨 방식에 의하여 계약상대자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01460298",
+   "group": "random_control_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "낙찰자 결정 방식 : ‘협상에 의한 계약’"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01868321",
+   "group": "reviewer_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "※ 본 공고문의 입찰참가자격 및 낙찰자 결정(적격심사) 등 공고사항을 필히 사전에 숙지하고 입찰에 참가하시기 바라며, 이 공고문의 내용을 숙지하지 못하여 발생하는 문제에 대한 책임은 전적으로 투찰업체에 있음을 알려드립니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01870381",
+   "group": "reviewer_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "(3) 적격심사에 의한 종합평점이 85점 이상인 자 중 최저가격으로 입찰한 자를 감리업자로 선정하며, 그 밖의 사항은 설계업자."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01870098",
+   "group": "reviewer_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "※ 본 공고문의 입찰참가자격 및 낙찰자 결정(적격심사) 등 공고사항을 필히 사전에 숙지하고 입찰에 참가하시기 바라며, 숙지하지 못하여 발생하는 문제에 대한 책임은 전적으로 투찰업체에 있음을 알려드립니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01868909",
+   "group": "reviewer_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "용역기간 : 착수일로부터 180일 ※ 본 공고문의 입찰참가자격 및 낙찰자 결정(적격심사) 등 공고사항을 필히 사전에 라."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01870291",
+   "group": "reviewer_qualification",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "시행) “일반용역 적격심사 세부기준(별표1)”를 적용하며, 종합평점이 95점 이상인자를 낙찰자로 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01871074",
+   "group": "reviewer_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "동일가격으로 견적서를 제출한 자가 2인 이상인 때에는 나라장터 시스템 추첨에 의하여 계약상대자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01871019",
+   "group": "reviewer_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "동일가격으로 견적서를 제출한 자가 2인 이상인 때에는 나라장터 시스템 추첨에 의하여 계약상대자를 결정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01868054",
+   "group": "reviewer_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "소액수의 견적입찰이며, 적격심사 비대상(용역) 입니다"
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01869948",
+   "group": "reviewer_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "※ 최종순위는 제출된 자기평가서 상의 평점에 입찰가격점수를 합산하여 종합평점이 95점 이상인 자 중 최저가격으로 입찰한 자(95점 이상이 없을 경우 95점에 가장 근접한 자)를 선정하며, 사실확인 제출서류를 세부평가하므로 개찰 후 순위는 확정순위가 아님."
+    }
+   ]
+  },
+  {
+   "bid_no": "R26BK01868589",
+   "group": "reviewer_not_qualification",
+   "r6_verdict": "not_qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "○ 본 용역은 총액입찰, 적격심사 비대상, 전자입찰 용역입니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01165429",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역 건은 「지방자치단체를 당사자로 하는 계약에 관한 법률」 시행령 제42조 및 지방자치단체 입찰 및 계약집행기준(행정안전부 예규)에 따라 예정가격 이하로서 낙찰하한율(88%)이상으로 견적서를 제출한 자 중 최저가격으로 견적서를 제출한 자 순서대로 심사하여 【제5장 수의계약 운영요령】에서 정한 결격사유에 해당되지 않는 자를 낙찰자로 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01067416",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역 건은 「지방자치단체를 당사자로 하는 계약에 관한 법률」 시행령 제42조 및 지방자치단체 입찰 및 계약집행기준(행정안전부 예규)에 따라 예정가격 이하로서 낙찰하한율(88%)이상으로 견적서를 제출한 자 중 최저가격으로 견적서를 제출한 자 순서대로 심사하여 【제5장 수의계약 운영요령】에서 정한 결격사유에 해당되지 않는 자를 낙찰자로 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01067397",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "본 용역 건은 「지방자치단체를 당사자로 하는 계약에 관한 법률」 시행령 제42조 및 지방자치단체 입찰 및 계약집행기준(행정안전부 예규)에 따라 예정가격 이하로서 낙찰하한율(88%)이상으로 견적서를 제출한 자 중 최저가격으로 견적서를 제출한 자 순서대로 심사하여 【제5장 수의계약 운영요령】에서 정한 결격사유에 해당되지 않는 자를 낙찰자로 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01030647",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01030612",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01024591",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01024588",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01024469",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01024426",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  },
+  {
+   "bid_no": "R25BK01023177",
+   "group": "quote_flip_watch",
+   "r6_verdict": "qualification",
+   "segments": [
+    {
+     "file_name": "입찰공고문.pdf",
+     "location": "쪽 1",
+     "text": "예정가격(복수예비가격 15개 중 전자입찰유의서 제14조에 의거 선정된 4개의 산술 평균가격) 대비 낙찰하한율(88%) 이상 입찰자 중 최저가격으로 입찰한 자부터 심 사하여 입찰무효, 입찰참가자격 등 하자가 없으며 계약담당자가『안전 계약이행 체 크리스트』에 모두 “A(해당없음)”로 확인한 경우 낙찰자로 선정하며 “B(제재 사실 또는 행정형벌 사실있음)”로 확인한 항목이 있는 경우 그 다음 최저가격으로 입찰한 자부터 동일하게 심사하여 낙찰자를 선정합니다."
+    }
+   ]
+  }
+ ],
+ "r5_regression_baseline": {
+  "R25BK01218972/001": "not_qualification",
+  "R26BK01470787/000": "not_qualification",
+  "R26BK01686652/000": "not_qualification",
+  "R26BK01708686/000": "not_qualification",
+  "R26BK01849650/000": "qualification",
+  "R26BK01306626/000": "qualification",
+  "R26BK01344533/000": "qualification",
+  "R26BK01869561/000": "qualification",
+  "R26BK01317928/000": "not_qualification",
+  "R26BK01468541/000": "not_qualification",
+  "R26BK01272931/000": "qualification",
+  "R26BK01319444/000": "undetermined",
+  "R26BK01431734/000": "qualification",
+  "R26BK01522378/001": "qualification",
+  "R26BK01723678/000": "qualification",
+  "R26BK01289210/000": "qualification",
+  "R26BK01365007/000": "qualification",
+  "R26BK01398695/000": "qualification",
+  "R26BK01670757/000": "qualification",
+  "R26BK01788871/000": "qualification",
+  "R25BK01232645/000": "not_qualification",
+  "R25BK01232747/000": "qualification",
+  "R25BK00728805/000": "qualification",
+  "R25BK00751058/000": "qualification",
+  "R25BK00834137/000": "not_qualification",
+  "R25BK00855753/000": "not_qualification",
+  "R25BK00923297/000": "not_qualification",
+  "R25BK00995747/000": "qualification",
+  "R25BK01109705/000": "not_qualification",
+  "R25BK01166823/000": "not_qualification",
+  "R25BK01223742/000": "not_qualification",
+  "R26BK01269920/001": "undetermined",
+  "R26BK01274866/000": "not_qualification",
+  "R26BK01312813/000": "not_qualification",
+  "R26BK01329793/001": "qualification",
+  "R26BK01407588/000": "qualification",
+  "R26BK01461308/000": "not_qualification",
+  "R26BK01608901/000": "undetermined",
+  "R26BK01617748/000": "not_qualification",
+  "R26BK01769954/000": "qualification",
+  "R26BK01801160/001": "not_qualification",
+  "R26BK01830327/000": "not_qualification",
+  "R25BK00672424/000": "qualification",
+  "R25BK00692413/000": "qualification",
+  "R25BK00692943/000": "qualification",
+  "R25BK00701384/005": "qualification",
+  "R25BK00720468/000": "qualification",
+  "R25BK00747491/001": "qualification",
+  "R25BK00858118/000": "qualification",
+  "R25BK01073445/000": "qualification",
+  "R25BK01161708/000": "qualification",
+  "R25BK01199441/000": "qualification",
+  "R25BK01222241/000": "qualification",
+  "R26BK01296176/000": "qualification",
+  "R26BK01308550/000": "qualification",
+  "R26BK01352598/000": "qualification",
+  "R26BK01361474/000": "qualification",
+  "R26BK01375801/000": "qualification",
+  "R26BK01609899/000": "not_qualification",
+  "R26BK01707460/000": "undetermined",
+  "R26BK01774973/001": "qualification",
+  "R26BK01779095/000": "undetermined",
+  "R25BK00681045/000": "qualification",
+  "R25BK00706856/000": "undetermined",
+  "R25BK00784623/000": "undetermined",
+  "R25BK00833712/000": "undetermined",
+  "R25BK00860488/000": "undetermined",
+  "R25BK00883682/000": "undetermined",
+  "R25BK00962960/000": "not_qualification",
+  "R25BK01040566/000": "undetermined",
+  "R25BK01104920/000": "undetermined",
+  "R25BK01111887/000": "undetermined",
+  "R25BK01155706/000": "undetermined",
+  "R25BK01234939/000": "undetermined",
+  "R25BK01249108/000": "undetermined",
+  "R26BK01298909/000": "undetermined",
+  "R26BK01344651/000": "undetermined",
+  "R26BK01369087/000": "not_qualification",
+  "R26BK01459007/000": "undetermined",
+  "R26BK01531995/002": "undetermined",
+  "R26BK01544153/000": "undetermined",
+  "R26BK01833950/001": "undetermined"
+ }
+}

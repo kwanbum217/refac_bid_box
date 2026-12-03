@@ -31,7 +31,12 @@ from typing import Protocol
 # 기준명 선처리(D5), N1 주어 한정(D4), N5 서류 부정 제외, 비용구간 결합(P1·P5)
 # 으로 보류와 오탐을 줄이고, 점수 표현 정규화·가격-only 음성 확장으로 놓친 양성과
 # 보류를 회복합니다.
-RULE_VERSION = "r6-20261203"
+#
+# r7 은 R-21 조사 보고서 5절의 추천을 r6 보류 문서에만 적용하는 마지막 단계
+# (fallback)입니다. R7-1 저가·소액, R7-2 다른 선정방식, R7-3 적격심사 문맥이며,
+# R7-4(기준명 단독 양성 금지)는 R7-3 의 전제입니다. 기존 양성·음성 분기는 그대로
+# 두어 r6 확정 판정이 바뀌지 않게 합니다.
+RULE_VERSION = "r7-20261203"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -153,6 +158,18 @@ STANDARD_RULES: tuple[StandardRule, ...] = (
             r"지방자치단체입찰시낙찰자결정기준"
             r"|지방자치단체입찰및계약집행기준"
             r"|행정안전부예규"
+        ),
+    ),
+    StandardRule(
+        key="construction_engineering_qualification",
+        name="건설엔지니어링 적격심사 및 협상에 의한 낙찰자 결정기준",
+        issuer="국토교통부",
+        rule_key=None,
+        registry_source=None,
+        priority=30,
+        pattern=(
+            r"건설엔지니어링적격심사(?:및|과|와)?협상에의한낙찰자결정기준"
+            r"|건설엔지니어링적격심사(?:및|과|와)?낙찰자결정기준"
         ),
     ),
     StandardRule(
@@ -441,6 +458,63 @@ _PARAGRAPH_NEGATION = re.compile(
     r"(?:비대상|미적용|생략|제외대상|제외|대상아님|대상이아님"
     r"|적용하지않|적용하지아니|실시하지않|없이)"
 )
+
+# R7 규칙 표(보고서 표 8 rev.2). r6 보류 문서에만 적용하며, 같은 문단에 적격심사
+# 문맥이 있으면 음성(R7-1·R7-2)으로 확정하지 않습니다. 문단에 양성 문맥이 하나라도
+# 있으면 음성보다 먼저 양성으로 확정합니다. 기준명 단독은 양성이 아닙니다(R7-4).
+_R7_CONTEXT = re.compile(r"적격심사|종합평점|통과점수|배점|평점|세부기준")
+
+_R7_QUALIFICATION_CONTEXT_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"적격심사[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
+        r"적격심사[^.]{0,40}?세부기준[^.]{0,40}?에준",
+        r"(?:건설엔지니어링|건설기술|기술·학술|기술학술)[^.]{0,30}?적격심사"
+        r"[^.]{0,40}?(?:낙찰자)?결정기준"
+        r"[\s\S]{0,200}?(?:종합평점|낙찰자(?:로|를|가)?(?:결정|선정)|배점)",
+        r"적격심사대상(?:용역|자)?[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
+    )
+)
+
+_R7_LOW_PRICE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"낙찰하한율[^.]{0,30}?(?:최저가격|최저가)",
+        r"\d{1,3}(?:\.\d+)?%이상(?:견적제출자|견적서제출자|입찰자)[^.]{0,20}?최저가",
+        r"최저가견적서제출자",
+        r"최저가격(?:을|으로)?(?:제출|입찰)한(?:자|업체)",
+        r"최저가격(?:으로)?(?:견적서를)?제출한자",
+        r"최저가격입찰서",
+        r"최저가격으로제출한자",
+        r"최저가로입찰한자",
+        r"예정가격이하최저가격",
+        r"제한적최저가",
+        r"최저가입찰(?:이다|방식|제|로)",
+        r"예산금액이하최저가",
+        r"총액최저가",
+    )
+)
+
+_R7_OTHER_METHOD_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"우선협상대상자",
+        r"협상에의한(?:낙찰자|계약)",
+        r"설계공모",
+        r"간이공모",
+        r"시장조사",
+        r"취소공고",
+        r"공고(?:를)?취소",
+        r"등록명부공고",
+        r"수행기관지정",
+        r"지정및평가방법",
+        r"소액수의",
+    )
+)
+
+R7_LOW_PRICE_RULE_ID = "R7-1_low_price"
+R7_OTHER_METHOD_RULE_ID = "R7-2_other_method"
+R7_QUALIFICATION_CONTEXT_RULE_ID = "R7-3_qualification_context"
 
 # 5장 1번: 기준명 안의 '협상'을 실제 협상 계약 신호로 세지 않습니다. 기준명·지침
 # 머리글의 범위 문구만 골라 D5 판정 전에 제외합니다.
@@ -1128,6 +1202,101 @@ class _Hit:
     end: int
 
 
+def _construction_standard_rule() -> StandardRule:
+    return next(
+        rule for rule in STANDARD_RULES if rule.key == "construction_engineering_qualification"
+    )
+
+
+def _r7_fallback(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """r6 보류 문서에만 적용하는 r7 규칙(R7-1·R7-2·R7-3)입니다.
+
+    문단 단위로 양성을 먼저 모으고, 양성 문단이 없을 때만 음성을 봅니다. 같은
+    문단에 적격심사·배점 문맥이 있으면 저가·다른 방식으로 확정하지 않습니다.
+    기준명만 있는 문단은 어느 쪽으로도 확정하지 않습니다(R7-4).
+    """
+    positives: list[tuple[int, int, int]] = []
+    negatives: list[tuple[int, int, int, str, str]] = []
+    for index, (_segment, text) in enumerate(prepared):
+        matched_positive = None
+        for pattern in _R7_QUALIFICATION_CONTEXT_PATTERNS:
+            match = pattern.search(text.compact)
+            if match is not None:
+                matched_positive = (index, match.start(), match.end())
+                break
+        if matched_positive is not None:
+            positives.append(matched_positive)
+            continue
+        if _R7_CONTEXT.search(text.compact) is not None:
+            continue
+        for pattern in _R7_LOW_PRICE_PATTERNS:
+            match = pattern.search(text.compact)
+            if match is not None:
+                negatives.append(
+                    (
+                        index,
+                        match.start(),
+                        match.end(),
+                        R7_LOW_PRICE_RULE_ID,
+                        REASON_PRICE_ONLY,
+                    )
+                )
+                break
+        else:
+            for pattern in _R7_OTHER_METHOD_PATTERNS:
+                match = pattern.search(text.compact)
+                if match is not None:
+                    negatives.append(
+                        (
+                            index,
+                            match.start(),
+                            match.end(),
+                            R7_OTHER_METHOD_RULE_ID,
+                            REASON_NEGOTIATION,
+                        )
+                    )
+                    break
+
+    def _negative_verdict(
+        index: int, start: int, end: int, rule_id: str, reason: str
+    ) -> ReclassVerdict:
+        segment, text = prepared[index]
+        return ReclassVerdict(
+            verdict=VERDICT_NOT_QUALIFICATION,
+            reason=reason,
+            rule_id=rule_id,
+            quote=_quote(text, start, end),
+            file_name=segment.file_name,
+            location=segment.location,
+        )
+
+    if positives:
+        index, start, end = positives[0]
+        segment, text = prepared[index]
+        standard = _best_standard(_standard_matches(text))
+        if standard is None and "건설엔지니어링" in text.compact[start:end]:
+            standard = _construction_standard_rule()
+        return ReclassVerdict(
+            verdict=VERDICT_QUALIFICATION,
+            reason=REASON_QUALIFICATION_DECISION,
+            standard_name=standard.name if standard is not None else None,
+            standard_issuer=standard.issuer if standard is not None else None,
+            standard_ref=_standard_ref(text.display) if standard is not None else None,
+            rule_key=_standard_rule_key(standard, text),
+            rule_id=R7_QUALIFICATION_CONTEXT_RULE_ID,
+            pass_score=_pass_score(text.display),
+            quote=_quote(text, start, end),
+            file_name=segment.file_name,
+            location=segment.location,
+        )
+    if negatives:
+        index, start, end, rule_id, reason = negatives[0]
+        return _negative_verdict(index, start, end, rule_id, reason)
+    return None
+
+
 def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
@@ -1291,6 +1460,9 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
             None,
         )
         if mixed_hit is not None:
+            fallback = _r7_fallback(prepared)
+            if fallback is not None:
+                return fallback
             return _verdict_at(
                 VERDICT_UNDETERMINED,
                 REASON_CONFLICT,
@@ -1354,6 +1526,9 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
         )
 
     if citations:
+        fallback = _r7_fallback(prepared)
+        if fallback is not None:
+            return fallback
         hit = citations[0]
         text = texts[hit.segment_index]
         standard = _best_standard(_standard_matches(text))
@@ -1371,11 +1546,17 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
         )
 
     if mentions:
+        fallback = _r7_fallback(prepared)
+        if fallback is not None:
+            return fallback
         index, start, end = mentions[0]
         return _verdict_at(
             VERDICT_UNDETERMINED, REASON_VAGUE, index, start, end, rule_id="D1_mention_only"
         )
 
+    fallback = _r7_fallback(prepared)
+    if fallback is not None:
+        return fallback
     return ReclassVerdict(
         verdict=VERDICT_UNDETERMINED,
         reason=REASON_NO_SIGNAL,
