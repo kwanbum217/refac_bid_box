@@ -16,6 +16,13 @@
     결정 없음 + 두 라벨러 일치 -> 일치한 present·value
     결정 없음 + 두 라벨러 불일치 -> 채점 제외(gold 칸을 비움)
 
+라벨러 JSON 은 두 형식을 모두 읽습니다.
+    옛 형식: {"notice": "R26BK...", "clauses": [{"clause", "present", "value"}]}
+    새 형식: {"공고번호", "차수", "labels": {조항: {"present": "Y"|"N"|"미판정",
+             "value", "note"}}}
+새 형식의 `미판정` 은 판정이 없는 것으로 보아 병합에서 제외합니다. labels.csv
+에 업종 조항(`*_gold_present`) 열이 있으면 업종 조항도 같은 규칙으로 채웁니다.
+
 사용법:
     uv run python scripts/copilot_gold_merge.py \
         --labels data/gold/copilot_risk_20261201/labels.csv \
@@ -42,6 +49,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 PRESENT_COLUMN_SUFFIX = "_gold_present"
 VALUE_COLUMN_SUFFIX = "_gold_value"
+NOTE_COLUMN_SUFFIX = "_note"
+NEW_FORMAT_FLAG = "_new_format"
 PRESENT_YES = "Y"
 PRESENT_NO = "N"
 CHOICE_A = "A"
@@ -102,7 +111,12 @@ def notice_key(no: str, order: str) -> str:
 
 
 def load_labeler_dir(directory: str | Path) -> dict[str, dict[str, LabelEntry]]:
-    """라벨러 결과 JSON 디렉터리를 `공고 키 -> 조항 -> 결과` 로 읽습니다."""
+    """라벨러 결과 JSON 디렉터리를 `공고 키 -> 조항 -> 결과` 로 읽습니다.
+
+    옛 형식(`notice` + `clauses` 목록)과 새 형식(`공고번호`·`차수` + `labels`
+    사전)을 모두 읽습니다. 새 형식의 present 는 `Y`/`N` 문자열이며 `미판정`
+    은 판정이 없는 것으로 보아 넣지 않습니다.
+    """
     index: dict[str, dict[str, LabelEntry]] = {}
     for path in sorted(Path(directory).glob("*.json")):
         try:
@@ -111,6 +125,11 @@ def load_labeler_dir(directory: str | Path) -> dict[str, dict[str, LabelEntry]]:
             continue
         if not isinstance(payload, dict):
             continue
+        labels = payload.get("labels")
+        if isinstance(labels, Mapping):
+            new_clauses = _new_format_clauses(labels)
+            index[_new_format_key(payload, path)] = new_clauses
+            continue
         key = _text(payload.get("notice")) or path.stem
         clauses: dict[str, LabelEntry] = {}
         for clause in payload.get("clauses", []) or []:
@@ -118,6 +137,37 @@ def load_labeler_dir(directory: str | Path) -> dict[str, dict[str, LabelEntry]]:
                 clauses[_text(clause.get("clause"))] = clause
         index[key] = clauses
     return index
+
+
+def _new_format_key(payload: Mapping[str, Any], path: Path) -> str:
+    """새 형식의 공고 키. 공고번호·차수가 있으면 `공고번호_차수`, 없으면 파일명."""
+    no = _text(payload.get("공고번호"))
+    order = _text(payload.get("차수"))
+    if no and order:
+        return notice_key(no, order)
+    return _text(payload.get("notice")) or path.stem
+
+
+def _new_format_clauses(labels: Mapping[str, Any]) -> dict[str, LabelEntry]:
+    """새 형식 `labels` 사전을 조항별 present·value·note 로 바꿉니다."""
+    clauses: dict[str, LabelEntry] = {}
+    for clause, raw in labels.items():
+        name = _text(clause)
+        if not name or not isinstance(raw, Mapping):
+            continue
+        present_raw = _text(raw.get("present")).upper()
+        if present_raw not in (PRESENT_YES, PRESENT_NO):
+            continue
+        entry: dict[str, Any] = {
+            "present": present_raw == PRESENT_YES,
+            "value": raw.get("value", ""),
+            NEW_FORMAT_FLAG: True,
+        }
+        note = _text(raw.get("note"))
+        if note:
+            entry["note"] = note
+        clauses[name] = entry
+    return clauses
 
 
 def read_labels(path: str | Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -261,6 +311,21 @@ def _sample_review(
     }
 
 
+def _apply_entry(
+    merged_row: dict[str, str],
+    present_column: str,
+    value_column: str,
+    note_column: str,
+    entry: Mapping[str, Any],
+) -> None:
+    """채택한 라벨러·사람 판정을 gold 칸에 옮깁니다. note 는 있을 때만 덮습니다."""
+    merged_row[present_column] = PRESENT_YES if bool(entry.get("present")) else PRESENT_NO
+    merged_row[value_column] = _value_text(entry.get("value"))
+    note = _text(entry.get("note"))
+    if note and entry.get(NEW_FORMAT_FLAG) and note_column in merged_row:
+        merged_row[note_column] = note
+
+
 def merge_rows(
     fieldnames: Sequence[str],
     rows: Sequence[Mapping[str, str]],
@@ -304,6 +369,7 @@ def merge_rows(
         for clause in clauses:
             present_column = f"{clause}{PRESENT_COLUMN_SUFFIX}"
             value_column = f"{clause}{VALUE_COLUMN_SUFFIX}"
+            note_column = f"{clause}{NOTE_COLUMN_SUFFIX}"
             merged_row[present_column] = ""
             merged_row[value_column] = ""
             matched_decision = decision_index.get((key, clause))
@@ -319,9 +385,7 @@ def merge_rows(
                     if entry is None:
                         missing_labeler.append({"공고": key, "조항": clause, "판정": choice})
                         continue
-                    present = bool(entry.get("present"))
-                    merged_row[present_column] = PRESENT_YES if present else PRESENT_NO
-                    merged_row[value_column] = _value_text(entry.get("value"))
+                    _apply_entry(merged_row, present_column, value_column, note_column, entry)
                 elif choice == CHOICE_NONE:
                     merged_row[present_column] = PRESENT_NO
                 else:
@@ -334,10 +398,7 @@ def merge_rows(
             entry_a = labels_a.get(key, {}).get(clause)
             entry_b = labels_b.get(key, {}).get(clause)
             if entry_a is not None and entry_b is not None and agree(entry_a, entry_b):
-                merged_row[present_column] = (
-                    PRESENT_YES if bool(entry_a.get("present")) else PRESENT_NO
-                )
-                merged_row[value_column] = _value_text(entry_a.get("value"))
+                _apply_entry(merged_row, present_column, value_column, note_column, entry_a)
                 filled += 1
                 filled_from_agreement += 1
             else:

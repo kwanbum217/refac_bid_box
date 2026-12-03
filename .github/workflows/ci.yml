@@ -465,6 +465,12 @@ jobs:
       - name: Run copilot gold candidate industry tests
         run: uv run pytest tests/test_copilot_gold_candidates_industry_20261203.py -q -p no:cacheprovider
 
+      # 업종 정답 세트의 새 라벨 JSON 병합, 업종 조항 오프라인 재스캔, 존재 여부
+      # 채점을 전량 시험과 별도로 확인합니다. 합성 픽스처만 쓰고 운영 DB·네트워크·
+      # data/gold 실데이터에 닿지 않습니다.
+      - name: Run copilot gold industry scoring tests
+        run: uv run pytest tests/test_copilot_gold_industry_scoring_20261203.py -q -p no:cacheprovider
+
       # R-20: "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지
       # 않는지, 머리글 뒤 본문이 최저가 결정이면 음성·본문이 없으면 보류가
       # 되는지 좁게 확인합니다. R7-3 꼬리의 배점표 언급 위양성도 함께 봅니다.
