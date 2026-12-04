@@ -65,7 +65,14 @@ from typing import Protocol
 # 어구가 있으면 R8-B1 과 같은 가드로 막고, 낙찰하한율 이상 최저가격 제출자를
 # 심사하여 낙찰자로 정하는 문장(R25BK00717187·R25BK00794124 형)은 점수·배점이
 # 없어도 적격심사 공고이므로 심사 예외로 막습니다.
-RULE_VERSION = "r13-20261204"
+#
+# r14 는 2026-12-04 사용자 검수 정답 18건에서 확인한 두 문구 유형을 보류 문서에만
+# 적용합니다. (가) 낙찰자 결정 맥락에서 국가계약법 시행령 제42조와 조달청 일반용역
+# 적격심사 세부기준을 함께 인용한 항목은 적격심사로 확정하고, (나) 낙찰하한율
+# 이상 최저가격 낙찰(제한적 최저가) 어형은 적격심사 배점 신호가 없으면 아님으로
+# 확정합니다. 두 규칙 모두 보류로 끝난 문서에만 호출되어 확정 판정을 뒤집지
+# 않습니다.
+RULE_VERSION = "r14-20261204"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -726,6 +733,46 @@ _R13_DOCUMENT_GUARD = _R8B1_DOCUMENT_GUARD
 # 측정에서 반례를 막는 어구는 이 하나뿐이어서 가장 좁은 집합으로 둡니다.
 _R13_SCREENING_EXCEPTION = re.compile(r"심사(?:를)?하여[^.]{0,60}?낙찰자")
 R13_CONDITIONAL_LOW_PRICE_RULE_ID = "R13-1_low_price_conditional"
+
+# r14(2026-12-04): 사용자 검수 정답에서 확인한 두 문구 유형입니다.
+# (가) "국가를 당사자로 하는 계약에 관한 법률 시행령 제42조 및 조달청 일반용역
+# 적격심사 세부기준"처럼 법령 조항과 적격심사 기준을 함께 인용한 항목이 낙찰자
+# 결정·낙찰 방식 맥락에 있으면 적격심사로 확정합니다. 참가자격·서류 제출 맥락의
+# 단순 인용은 확정하지 않습니다.
+R14_CONTRACT_ARTICLE_RULE_ID = "R14-1_contract_article_decision"
+_R14_CONTRACT_ARTICLE = re.compile(
+    r"국가를당사자로하는계약에관한법률[「」『』\[\]()<>《》]{0,4}"
+    r"(?:시행령)?[「」『』\[\]()<>《》]{0,4}제42조(?:제\d+항)?"
+)
+_R14_CONTRACT_STANDARD = re.compile(r"조달청(?:일반)?용역적격심사세부기준|일반용역적격심사세부기준")
+
+# (나) "제한적 최저가(낙찰하한율)" 계열 낙찰 방식 표현입니다. 낙찰하한율 이상
+# 최저가격 낙찰, 87.995% 이상 제출자 중 최저가격 낙찰, 제한적·제한 최저가 어형을
+# 잡습니다. 같은 문서에 종합평점·배점·심사표 같은 적격심사 배점 신호가 있으면
+# 실제 적격심사 문서일 수 있으므로 확정하지 않습니다. 기준 이름만 인용한 문장은
+# 낙찰 방식이 최저가이면 배점 신호로 보지 않습니다.
+R14_LIMITED_LOW_PRICE_RULE_ID = "R14-2_limited_low_price"
+_R14_LIMITED_LOW_PRICE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"제한적최저가(?:\(낙찰하한율[^)]*\))?|제한최저가(?:\(낙찰하한율[^)]*\))?",
+        r"낙찰하한율(?:\(\d{1,3}(?:\.\d+)?%\))?이상.{0,40}?최저가",
+        r"\d{1,3}(?:\.\d+)?%이상(?:으로)?.{0,30}?최저가격",
+    )
+)
+_R14_SCORING_GUARD = re.compile(
+    r"종합평점|통과점수|배점|평점|심사표"
+    r"|\d{2,3}(?:\.\d+)?점(?:이상|이내)"
+    r"|심사(?:하며|하여)[^.]{0,60}?낙찰자"
+)
+_R14_LIMITED_PRICE_IN_ITEM = re.compile(r"(?:낙찰하한율|%이상).{0,40}?최저가")
+_R14_DECISION_CONTEXT = re.compile(
+    r"낙찰자(?:의|로|를|가)?(?:결정|선정|지정)"
+    r"|낙찰방법|낙찰방식"
+    r"|계약상대자(?:의|로|를|가)?(?:결정|선정)"
+)
+_R14_SECTION_HEADING = re.compile(r"^\d{1,3}[.)]")
+_R14_CONTEXT_WINDOW = 12
 
 # 5장 1번: 기준명 안의 '협상'을 실제 협상 계약 신호로 세지 않습니다. 기준명·지침
 # 머리글의 범위 문구만 골라 D5 판정 전에 제외합니다.
@@ -1852,13 +1899,116 @@ def _r13_conditional_low_price(
     return None
 
 
+def _r14_decision_context(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    index: int,
+) -> bool:
+    """r14 항목이 낙찰자 결정·낙찰 방식 맥락에 있는지 판정합니다.
+
+    같은 항목에 결정 표현이 있으면 참이고, 없으면 같은 파일의 앞선 항목을
+    거슬러 올라가 가장 가까운 번호 절 머리글이 결정 맥락인지 봅니다. 번호 절
+    머리글을 만나면 그 절 안에서만 판단하므로 입찰참가자격 절의 인용은
+    확정하지 않습니다.
+    """
+    segment, text = prepared[index]
+    if _R14_DECISION_CONTEXT.search(text.compact) is not None:
+        return True
+    lower = max(-1, index - _R14_CONTEXT_WINDOW - 1)
+    for cursor in range(index - 1, lower, -1):
+        previous_segment, previous_text = prepared[cursor]
+        if previous_segment.file_name != segment.file_name:
+            return False
+        compact = previous_text.compact
+        if _R14_SECTION_HEADING.match(compact) is not None:
+            return _R14_DECISION_CONTEXT.search(compact) is not None
+    return False
+
+
+def _r14_contract_article_decision(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """보류 문서에서 제42조·적격심사 기준 동시 인용을 적격심사로 회복합니다.
+
+    법령 조항과 조달청 일반용역 적격심사 세부기준이 같은 항목에 함께 있고 그
+    항목이 낙찰자 결정·낙찰 방식 맥락일 때만 확정합니다. 호출부가 보류로
+    끝난 문서에만 부르므로 기존 확정 판정을 뒤집지 않습니다.
+    """
+    for index, (segment, text) in enumerate(prepared):
+        article = _R14_CONTRACT_ARTICLE.search(text.compact)
+        if article is None:
+            continue
+        standard = _R14_CONTRACT_STANDARD.search(text.compact)
+        if standard is None:
+            continue
+        if not _r14_decision_context(prepared, index):
+            continue
+        document = " ".join(item.compact for _segment, item in prepared)
+        if (
+            _R14_LIMITED_PRICE_IN_ITEM.search(text.compact) is not None
+            and _R14_SCORING_GUARD.search(document) is None
+        ):
+            # 같은 항목이 낙찰하한율 이상 최저가격 낙찰을 지시하고 배점 신호가
+            # 문서에 없으면 제한적 최저가 공고이므로 기준 인용만으로 확정하지
+            # 않습니다.
+            continue
+        matched = _best_standard(_standard_matches(text))
+        start = min(article.start(), standard.start())
+        end = max(article.end(), standard.end())
+        return ReclassVerdict(
+            verdict=VERDICT_QUALIFICATION,
+            reason=REASON_QUALIFICATION_DECISION,
+            standard_name=matched.name if matched is not None else None,
+            standard_issuer=matched.issuer if matched is not None else None,
+            standard_ref=_standard_ref(text.display) if matched is not None else None,
+            rule_key=_standard_rule_key(matched, text),
+            rule_id=R14_CONTRACT_ARTICLE_RULE_ID,
+            pass_score=_pass_score(text.display),
+            quote=_quote(text, start, end),
+            file_name=segment.file_name,
+            location=segment.location,
+        )
+    return None
+
+
+def _r14_limited_low_price(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """보류 문서에서 제한적 최저가(낙찰하한율) 낙찰 어형을 아님으로 회복합니다.
+
+    같은 문서에 종합평점·배점 같은 적격심사 배점 신호가 있으면 실제 적격심사
+    문서일 수 있으므로 적용하지 않습니다. 호출부가 보류로 끝난 문서에만
+    부르므로 기존 확정 판정을 뒤집지 않습니다.
+    """
+    document = "".join(text.compact for _segment, text in prepared)
+    if _R14_SCORING_GUARD.search(document) is not None:
+        return None
+    for index, (segment, text) in enumerate(prepared):
+        if not _r14_decision_context(prepared, index):
+            continue
+        body = _body_compact(text.compact, segment.text)
+        for pattern in _R14_LIMITED_LOW_PRICE_PATTERNS:
+            match = pattern.search(body)
+            if match is None:
+                continue
+            return ReclassVerdict(
+                verdict=VERDICT_NOT_QUALIFICATION,
+                reason=REASON_PRICE_ONLY,
+                rule_id=R14_LIMITED_LOW_PRICE_RULE_ID,
+                quote=_quote(text, match.start(), match.end()),
+                file_name=segment.file_name,
+                location=segment.location,
+            )
+    return None
+
+
 def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
     적용 순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단
     음성 확정(2), N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면
     보류(5), 텍스트 미확보·첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1
-    좁은 저가 어형 확장과 r13 조건부 저가 어형 회복을 차례로 적용합니다.
+    좁은 저가 어형 확장, r13 조건부 저가 어형 회복, r14 두 문구 유형을
+    차례로 적용합니다.
     """
     prepared = _dedupe_segments(segments)
     verdict = _judge_document(prepared)
@@ -1868,6 +2018,12 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     if recovered is not None:
         return recovered
     recovered = _r13_conditional_low_price(prepared)
+    if recovered is not None:
+        return recovered
+    recovered = _r14_contract_article_decision(prepared)
+    if recovered is not None:
+        return recovered
+    recovered = _r14_limited_low_price(prepared)
     return recovered if recovered is not None else verdict
 
 

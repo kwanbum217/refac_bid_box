@@ -25,7 +25,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r10() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r13-20261204"
+    assert RULE_VERSION == "r14-20261204"
 
 
 @pytest.mark.parametrize(

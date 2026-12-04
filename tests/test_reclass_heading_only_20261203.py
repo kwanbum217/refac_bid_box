@@ -45,7 +45,7 @@ def _judge_case(case: dict):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r13-20261204"
+    assert RULE_VERSION == "r14-20261204"
 
 
 @pytest.mark.parametrize(
@@ -281,4 +281,4 @@ def test_r5_regression_fixture_decided_verdicts_are_unchanged() -> None:
             newly_decided += 1
         else:
             assert verdict.verdict == "undetermined", case["bid_no"]
-    assert newly_decided == 12
+    assert newly_decided == 13
