@@ -1,0 +1,590 @@
+"""공고분석 보고서 데이터 계약(`notice_report_facts.v1`) 조립.
+
+공고 한 건의 화면·PDF 보고서가 쓰는 값을 우리 DB 와 서빙 모델에서 모읍니다.
+계산은 기존 경로의 함수를 그대로 재사용하며 이 모듈은 값을 새로 만들지 않습니다.
+반환 dict 는 JSON 직렬화 가능하고, 조립하지 못한 하위 절은 None 과 함께
+`missing[절 이름]` 에 한국어 사유를 남깁니다.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from statistics import median
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.app.api.v1.evaluations import _announcement_lwlt_rate, _rule_basis
+from src.app.api.v1.predictions import build_serving_features
+from src.app.core.timeutil import kst_now, utcnow
+from src.app.models.bids import BidAnnouncement, BidResult
+from src.app.models.prearng_prices import BidPrearngPrice
+from src.app.services.bid_queries import (
+    DEFAULT_PREDICTION_MODEL,
+    DEFAULT_PREDICTION_MODEL_BY_CATEGORY,
+    describe_award_method,
+    get_announcement_restrictions,
+)
+from src.app.services.copilot.risk_findings import (
+    CLAUSE_LABELS,
+    highest_by_clause,
+    load_findings,
+)
+from src.app.services.evaluation_recommendation import extract_participant_count
+from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+from src.app.services.evaluation_scoring import generate_pred_price_scenarios
+from src.app.services.sajeong_rate_stats import (
+    DEFAULT_WINDOW_DAYS as SAJEONG_WINDOW_DAYS,
+)
+from src.app.services.sajeong_rate_stats import (
+    SCOPE_CATEGORY,
+    SCOPE_INSTITUTION,
+    SCOPE_NONE,
+    SCOPE_REGION,
+    derive_sido,
+    lookup_sajeong_rate_range,
+)
+from src.app.services.win_interval_stats import (
+    DEFAULT_WINDOW_DAYS as WIN_WINDOW_DAYS,
+)
+from src.app.services.win_interval_stats import (
+    WIN_INTERVAL_QUANTILE_COUNT,
+    lookup_win_interval_quantiles,
+)
+from src.ml.model_registry import (
+    ModelRegistry,
+    predict_interval,
+    predict_optimal_price_with_provenance,
+)
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = "notice_report_facts.v1"
+SEOUL_TZ = ZoneInfo("Asia/Seoul")
+
+HISTORY_WINDOW_YEARS = 3
+HISTORY_LIMIT = 300
+COMPETITION_FALLBACK_DAYS = 365
+COMPETITION_FALLBACK_LIMIT = 500
+COMPETITION_MIN_SAMPLES = 10
+SAJEONG_SAMPLE_LIMIT = 500
+
+QUANTILE_PERCENTILES: tuple[int, ...] = tuple(range(5, 100, 5))
+
+RISK_LEVEL_MAP = {"high": "high", "caution": "warn", "normal": "info", "info": "info"}
+
+
+class NoticeNotFoundError(LookupError):
+    """보고서를 만들 공고가 없을 때 발생합니다."""
+
+
+def _format_dt(value: datetime | None) -> str | None:
+    """KST 벽시계 시각을 분 단위 문자열로 만듭니다."""
+    if value is None:
+        return None
+    moment = value.astimezone(SEOUL_TZ) if value.tzinfo else value
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def _format_won(value: int | Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return f"{int(value):,}원"
+
+
+def _percent(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return round(float(value), 4)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+
+
+def _won(base_amount: Any, rate_percent: Any) -> int | None:
+    if base_amount is None or rate_percent is None:
+        return None
+    try:
+        amount = Decimal(str(base_amount)) * Decimal(str(rate_percent)) / Decimal("100")
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return int(amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _row(label: str, values: Sequence[str | None] | None) -> dict[str, Any] | None:
+    """값이 있는 행만 계약 표 행으로 만듭니다."""
+    lines = [value for value in values or [] if value]
+    if not lines:
+        return None
+    return {"label": label, "value_lines": lines}
+
+
+def _notice_rows(
+    bid: BidAnnouncement,
+    lower_limit_price: int | None,
+    *,
+    license_lines: list[str],
+    region_lines: list[str],
+) -> list[dict[str, Any]]:
+    notice_number = f"{bid.bid_ntce_no}-{bid.bid_ntce_ord}" if bid.bid_ntce_ord else bid.bid_ntce_no
+    institution_lines = [
+        f"공고기관: {bid.ntce_instt_nm}" if bid.ntce_instt_nm else None,
+        f"수요기관: {bid.dminstt_nm}" if bid.dminstt_nm else None,
+    ]
+    rows = [
+        _row("공고명", [bid.bid_ntce_nm]),
+        _row("공고번호", [notice_number]),
+        _row("공고기관/수요기관", institution_lines),
+        _row("업종제한", license_lines),
+        _row("지역제한", region_lines),
+        _row("공고일시", [_format_dt(bid.bid_ntce_dt)]),
+        _row("입찰서 제출", [_format_dt(bid.bid_clse_dt)]),
+        _row("마감/개찰", [_format_dt(bid.openg_dt)]),
+        _row("기초금액", [_format_won(bid.base_amount)]),
+        _row("추정가격", [_format_won(bid.presmpt_prce)]),
+        _row("낙찰하한가", [_format_won(lower_limit_price)]),
+        _row("계약방법", [bid.cntrct_mthd_nm]),
+    ]
+    return [row for row in rows if row is not None]
+
+
+def _restriction_lines(bid: BidAnnouncement, db: Session) -> tuple[list[str], list[str]]:
+    """공고 제한 표 행에 쓸 면허·지역 문구를 만듭니다."""
+    restrictions = get_announcement_restrictions(db, bid)
+    license_lines: list[str] = []
+    for group in restrictions.get("license_groups", []):
+        for license_row in group.get("licenses", []):
+            name = str(license_row.get("name") or "").strip()
+            permitted = str(license_row.get("permitted") or "").strip()
+            if name and permitted and permitted != name:
+                license_lines.append(f"{name} ({permitted})")
+            elif name:
+                license_lines.append(name)
+    if not license_lines:
+        limited = str(restrictions.get("industry_limited") or "").upper()
+        if limited == "Y":
+            license_lines = ["업종제한 있음"]
+        elif limited == "N":
+            license_lines = ["업종제한 없음"]
+    region_lines = [str(name) for name in restrictions.get("regions", []) if name]
+    return license_lines, region_lines
+
+
+def _evaluation_section(
+    bid: BidAnnouncement,
+    raw_data: dict[str, Any],
+) -> tuple[dict[str, Any], float | None, list[str]]:
+    """적격심사 규칙·낙찰하한율 절과 계산에 쓸 하한율을 만듭니다."""
+    rule_result = resolve_evaluation_rule_from_raw_data(
+        category=bid.category,
+        raw_data=raw_data,
+        institution_name_fallback=bid.dminstt_nm,
+        cntrct_mthd_nm=bid.cntrct_mthd_nm,
+    )
+    rule = rule_result.rule
+    lower_limit_rate = rule_result.effective_lwlt_rate
+    if lower_limit_rate is None:
+        lower_limit_rate = _announcement_lwlt_rate(raw_data)
+    lower_limit_percent = _percent(lower_limit_rate)
+    pass_score = None
+    if rule is not None and rule.pass_threshold is not None:
+        pass_score = float(rule.pass_threshold)
+
+    award = describe_award_method(raw_data)
+    rows = [
+        _row("적용 규칙", [rule.description if rule is not None else None]),
+        _row("낙찰하한율", [f"{lower_limit_percent}%"] if lower_limit_percent else None),
+        _row("통과점수", [str(pass_score)] if pass_score is not None else None),
+        _row("낙찰방법", [award.get("label")]),
+        _row("계약방법", [bid.cntrct_mthd_nm]),
+    ]
+    notes = list(rule_result.warnings)
+    if rule_result.is_blocked and rule_result.block_reason_message:
+        notes.append(rule_result.block_reason_message)
+    section = {
+        "rule_name": rule.description if rule is not None else None,
+        "rule_basis": _rule_basis(bid, rule_result),
+        "pass_score": pass_score,
+        "lower_limit_rate_percent": lower_limit_percent,
+        "rows": [row for row in rows if row is not None],
+        "notes": notes,
+    }
+    return section, lower_limit_percent, notes
+
+
+def _history_rows(db: Session, bid: BidAnnouncement) -> list[Any]:
+    """같은 발주처·업종의 최근 3년 낙찰 결과를 최신 순 최대 300건 읽습니다."""
+    if not bid.dminstt_nm:
+        return []
+    cutoff = kst_now(utcnow()) - timedelta(days=HISTORY_WINDOW_YEARS * 365)
+    stmt = (
+        select(BidResult.rl_openg_dt, BidResult.sucsf_bid_rate, BidResult.raw_data)
+        .where(
+            BidResult.dminstt_nm == bid.dminstt_nm,
+            BidResult.category == bid.category,
+            BidResult.sucsf_bid_rate.is_not(None),
+            BidResult.rl_openg_dt.is_not(None),
+            BidResult.rl_openg_dt >= cutoff,
+        )
+        .order_by(BidResult.rl_openg_dt.desc(), BidResult.id.desc())
+        .limit(HISTORY_LIMIT)
+    )
+    return list(db.execute(stmt).all())
+
+
+def _institution_history(
+    bid: BidAnnouncement,
+    rows: list[Any],
+    lower_limit_percent: float | None,
+) -> dict[str, Any] | None:
+    points: list[dict[str, Any]] = []
+    monthly_values: dict[str, list[float]] = {}
+    for row in reversed(rows):
+        opened_at = row[0]
+        rate = _percent(row[1])
+        if opened_at is None or rate is None:
+            continue
+        day = opened_at.date().isoformat()
+        points.append({"date": day, "rate_percent": rate})
+        monthly_values.setdefault(opened_at.strftime("%Y-%m"), []).append(rate)
+    if not points:
+        return None
+    monthly = [
+        {
+            "month": month,
+            "median_rate_percent": round(float(median(values)), 4),
+            "count": len(values),
+        }
+        for month, values in sorted(monthly_values.items())
+    ]
+    return {
+        "institution_name": bid.dminstt_nm,
+        "window_years": HISTORY_WINDOW_YEARS,
+        "points": points,
+        "monthly": monthly,
+        "lower_limit_rate_percent": lower_limit_percent,
+    }
+
+
+def _fallback_participant_counts(db: Session, bid: BidAnnouncement) -> list[int]:
+    """표본이 부족할 때 같은 업종 전체 최근 1년 참가업체 수로 대체합니다."""
+    cutoff = kst_now(utcnow()) - timedelta(days=COMPETITION_FALLBACK_DAYS)
+    stmt = (
+        select(BidResult.raw_data)
+        .where(
+            BidResult.category == bid.category,
+            BidResult.rl_openg_dt.is_not(None),
+            BidResult.rl_openg_dt >= cutoff,
+        )
+        .order_by(BidResult.rl_openg_dt.desc(), BidResult.id.desc())
+        .limit(COMPETITION_FALLBACK_LIMIT)
+    )
+    counts = [extract_participant_count(row) for row in db.execute(stmt).scalars().all()]
+    return [count for count in counts if count is not None]
+
+
+def _sajeong_range(
+    db: Session,
+    bid: BidAnnouncement,
+    base_amount: int | None,
+) -> tuple[dict[str, Any], list[float]]:
+    """사정률 실측 범위와 원자료 표본을 읽고, 없으면 이론 범위로 물러납니다."""
+    stats = lookup_sajeong_rate_range(bid.dminstt_nm, bid.category, session=db)
+    scope = str(stats.get("scope") or SCOPE_NONE)
+    low_percent = _percent(stats.get("min_rate"))
+    high_percent = _percent(stats.get("max_rate"))
+    if scope != SCOPE_NONE and low_percent is not None and high_percent is not None:
+        source = "measured"
+        scope_name = str(stats.get("institution_name") or "")
+        samples = _sajeong_samples(db, bid, scope, scope_name)
+        return (
+            {
+                "low_percent": low_percent,
+                "high_percent": high_percent,
+                "source": source,
+            },
+            samples,
+        )
+
+    low_percent, high_percent = 98.0, 102.0
+    if base_amount and base_amount > 0:
+        contract_text = f"{bid.cntrct_mthd_nm or ''} "
+        is_local = "지방" in contract_text
+        scenarios = generate_pred_price_scenarios(
+            Decimal(str(base_amount)),
+            is_local_contract=is_local,
+        )
+        low_percent = round(float((Decimal("1") - scenarios.range_rate) * 100), 4)
+        high_percent = round(float((Decimal("1") + scenarios.range_rate) * 100), 4)
+    return (
+        {"low_percent": low_percent, "high_percent": high_percent, "source": "theoretical"},
+        [],
+    )
+
+
+def _sajeong_samples(
+    db: Session,
+    bid: BidAnnouncement,
+    scope: str,
+    scope_name: str,
+) -> list[float]:
+    """선택된 사정률 scope 와 같은 범위의 원자료 표본을 최대 500건 읽습니다."""
+    cutoff = kst_now(utcnow()) - timedelta(days=SAJEONG_WINDOW_DAYS)
+    stmt = select(
+        BidPrearngPrice.dminstt_nm,
+        BidPrearngPrice.sajeong_rate,
+    ).where(
+        BidPrearngPrice.category == bid.category,
+        BidPrearngPrice.sajeong_rate.is_not(None),
+        BidPrearngPrice.bssamt > 0,
+        BidPrearngPrice.rl_openg_dt.is_not(None),
+        BidPrearngPrice.rl_openg_dt >= cutoff,
+    )
+    if scope == SCOPE_INSTITUTION:
+        stmt = stmt.where(BidPrearngPrice.dminstt_nm == scope_name)
+    values: list[float] = []
+    rows = db.execute(
+        stmt.order_by(BidPrearngPrice.rl_openg_dt.desc()).limit(SAJEONG_SAMPLE_LIMIT)
+    ).all()
+    for name, rate in rows:
+        if scope == SCOPE_REGION and derive_sido(name) != scope_name:
+            continue
+        value = _percent(rate)
+        if value is not None:
+            values.append(value)
+    return sorted(values)
+
+
+def _competition_section(
+    db: Session,
+    bid: BidAnnouncement,
+    rows: list[Any],
+    sajeong_range: dict[str, Any],
+    sajeong_rates: list[float],
+) -> dict[str, Any]:
+    """참가업체 수·사정률 분포 절을 만듭니다."""
+    counts = [
+        count for count in (extract_participant_count(row[2]) for row in rows) if count is not None
+    ]
+    scope = SCOPE_INSTITUTION
+    scope_name = str(bid.dminstt_nm or "")
+    if len(counts) < COMPETITION_MIN_SAMPLES:
+        fallback = _fallback_participant_counts(db, bid)
+        if len(fallback) >= len(counts):
+            counts = fallback
+            scope = SCOPE_CATEGORY
+            scope_name = str(bid.category or "")
+
+    summary = {
+        "n": len(counts),
+        "mean": round(sum(counts) / len(counts), 2) if counts else 0.0,
+        "median": round(float(median(counts)), 2) if counts else 0.0,
+    }
+    return {
+        "scope": scope,
+        "scope_name": scope_name,
+        "participant_counts": counts,
+        "participant_summary": summary,
+        "sajeong_rates_percent": sajeong_rates,
+        "sajeong_range": sajeong_range,
+    }
+
+
+def _distribution_section(
+    db: Session,
+    bid: BidAnnouncement,
+    lower_limit_percent: float | None,
+) -> dict[str, Any] | None:
+    if lower_limit_percent is None:
+        return None
+    found = lookup_win_interval_quantiles(
+        db,
+        bid.dminstt_nm,
+        lower_limit_percent,
+        category=bid.category,
+        window_days=WIN_WINDOW_DAYS,
+    )
+    if found is None:
+        return None
+    quantiles = found.get("quantiles") or ()
+    if len(quantiles) != WIN_INTERVAL_QUANTILE_COUNT:
+        return None
+    rates = [_percent(value) for value in quantiles]
+    if any(rate is None for rate in rates):
+        return None
+    numeric = [rate for rate in rates if rate is not None]
+    return {
+        "quantile_percentiles": list(QUANTILE_PERCENTILES),
+        "quantile_rates_percent": numeric,
+        "band_low_rate_percent": numeric[0],
+        "band_high_rate_percent": numeric[-1],
+        "sample_count": int(found.get("sample_count") or 0),
+        "scope": found.get("scope"),
+        "scope_name": found.get("institution_name"),
+        "window_days": int(found.get("window_days") or WIN_WINDOW_DAYS),
+    }
+
+
+def _prediction_section(
+    db: Session,
+    bid: BidAnnouncement,
+    base_amount: int | None,
+    lower_limit_percent: float | None,
+) -> dict[str, Any] | None:
+    """서빙 모델 예측가·구간 절을 만듭니다. 실패는 조용히 None 으로 남깁니다."""
+    if not base_amount or base_amount <= 0:
+        return None
+    selected_model = DEFAULT_PREDICTION_MODEL_BY_CATEGORY.get(
+        bid.category, DEFAULT_PREDICTION_MODEL
+    )
+    try:
+        features = build_serving_features(bid, db, float(base_amount))
+        outcome = predict_optimal_price_with_provenance(selected_model, features)
+    except Exception as exc:  # 모델 미로딩·미지원 분야·추론 실패
+        logger.info("보고서 AI 예측을 만들지 못했습니다 (공고 %s): %s", bid.id, exc)
+        return None
+
+    predicted_rate = float(outcome.predicted_rate)
+    if predicted_rate < 2.0:
+        ai_price = int(float(base_amount) * predicted_rate)
+        rate_percent = round(predicted_rate * 100, 4)
+    else:
+        ai_price = int(predicted_rate)
+        rate_percent = round(predicted_rate, 4)
+
+    interval_low: int | None = None
+    interval_high: int | None = None
+    try:
+        bounds = predict_interval(outcome.actual_model, features)
+    except Exception as exc:
+        logger.info("보고서 예측 구간을 만들지 못했습니다 (공고 %s): %s", bid.id, exc)
+        bounds = None
+    if bounds is not None:
+        low, high, _coverage = bounds
+        interval_low = int(float(base_amount) * low / 100)
+        interval_high = int(float(base_amount) * high / 100)
+
+    wrapper = ModelRegistry.get_model(outcome.actual_model)
+    base_name = wrapper.get_display_name() if wrapper else outcome.actual_model
+    model_name = f"{base_name} (Fallback)" if outcome.fallback_used else base_name
+
+    lower_limit_price = _won(base_amount, lower_limit_percent)
+    diff_amount = ai_price - lower_limit_price if lower_limit_price is not None else None
+    diff_percent_point = (
+        round(rate_percent - lower_limit_percent, 4) if lower_limit_percent is not None else None
+    )
+    formula_text = (
+        f"기준금액 {int(base_amount):,}원 x AI 예측 낙찰률 {rate_percent}% = {ai_price:,}원"
+    )
+    return {
+        "model_name": model_name,
+        "fallback_used": bool(outcome.fallback_used),
+        "predicted_rate_percent": rate_percent,
+        "ai_price": ai_price,
+        "base_amount": int(base_amount),
+        "lower_limit_rate_percent": lower_limit_percent,
+        "lower_limit_price": lower_limit_price,
+        "diff_amount": diff_amount,
+        "diff_percent_point": diff_percent_point,
+        "interval_low_price": interval_low,
+        "interval_high_price": interval_high,
+        "formula_text": formula_text,
+    }
+
+
+def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
+    key = (bid.bid_ntce_no, bid.bid_ntce_ord)
+    stored = load_findings(db, [key]).get(key) or ()
+    selected = highest_by_clause(stored)
+    if not selected:
+        return None
+    items = []
+    for finding in selected:
+        value = f"{finding.value}{finding.unit or ''}".strip() if finding.value else ""
+        items.append(
+            {
+                "clause_label": CLAUSE_LABELS.get(finding.clause, finding.clause),
+                "value_text": value or finding.quote or "문구 존재",
+                "level": RISK_LEVEL_MAP.get(finding.level, "info"),
+            }
+        )
+    rule_version = next(
+        (finding.rule_version for finding in selected if finding.rule_version),
+        "",
+    )
+    return {"rule_version": rule_version, "items": items}
+
+
+def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
+    """공고 1건의 보고서 데이터 계약 dict 를 조립합니다.
+
+    DB 질의는 범위 조건과 LIMIT/고유 키 조회만 쓰며 UNION 을 쓰지 않습니다.
+    조립하지 못한 절은 None 으로 두고 `missing` 에 한국어 사유를 남깁니다.
+    """
+    bid = db.get(BidAnnouncement, bid_id)
+    if bid is None:
+        raise NoticeNotFoundError(f"공고 {bid_id} 를 찾을 수 없습니다.")
+
+    missing: dict[str, str] = {}
+    raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    base_amount = bid.prediction_reference_amount
+    generated_at = datetime.now(SEOUL_TZ).isoformat(timespec="seconds")
+    data_as_of = bid.collected_at.isoformat(timespec="seconds") if bid.collected_at else None
+
+    evaluation, lower_limit_percent, _notes = _evaluation_section(bid, raw_data)
+    lower_limit_price = _won(base_amount, lower_limit_percent)
+    license_lines, region_lines = _restriction_lines(bid, db)
+    notice = {
+        "bid_id": bid.id,
+        "bid_ntce_no": bid.bid_ntce_no,
+        "bid_ntce_ord": bid.bid_ntce_ord,
+        "bid_ntce_nm": bid.bid_ntce_nm,
+        "ntce_instt_nm": bid.ntce_instt_nm,
+        "dminstt_nm": bid.dminstt_nm,
+        "category": bid.category,
+        "rows": _notice_rows(
+            bid,
+            lower_limit_price,
+            license_lines=license_lines,
+            region_lines=region_lines,
+        ),
+    }
+
+    rows = _history_rows(db, bid)
+    history = _institution_history(bid, rows, lower_limit_percent)
+    if history is None:
+        missing["institution_history"] = "같은 발주처·업종의 최근 3년 낙찰 결과가 없습니다."
+
+    distribution = _distribution_section(db, bid, lower_limit_percent)
+    if distribution is None:
+        missing["distribution"] = "낙찰하한율 또는 승리 구간 분위 통계가 없습니다."
+
+    sajeong_range, sajeong_rates = _sajeong_range(db, bid, base_amount)
+    competition = _competition_section(db, bid, rows, sajeong_range, sajeong_rates)
+
+    prediction = _prediction_section(db, bid, base_amount, lower_limit_percent)
+    if prediction is None:
+        missing["prediction"] = "AI 예측 모델을 쓸 수 없거나 공고 기준금액이 없습니다."
+
+    risk = _risk_section(db, bid)
+    if risk is None:
+        missing["risk"] = "저장된 독소조항 분석 결과가 없습니다."
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "data_as_of": data_as_of,
+        "notice": notice,
+        "evaluation": evaluation,
+        "prediction": prediction,
+        "distribution": distribution,
+        "institution_history": history,
+        "competition": competition,
+        "risk": risk,
+        "missing": missing,
+    }
