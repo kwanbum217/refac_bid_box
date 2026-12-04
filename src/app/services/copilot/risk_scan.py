@@ -15,8 +15,10 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +27,7 @@ import yaml
 from src.app.core.config import settings
 from src.app.services.attachments.extract import TextUnit
 
-RULE_VERSION = "v1"
+RULE_VERSION = "v2"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -110,6 +112,29 @@ _DELAY_PERCENT = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(?:%|퍼센트|프로)")
 _DEFECT_YEARS = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*년")
 _DEFECT_MONTHS = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*개월")
 _DAY_COUNT = re.compile(r"([0-9]+)\s*일")
+# 달력 날짜입니다. 날짜의 일(day)은 기간 일수로 쓰지 않습니다.
+_DATE_FULL = re.compile(
+    r"[0-9]{4}\s*(?:년\s*[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일"
+    r"|\.\s*[0-9]{1,2}\s*\.\s*[0-9]{1,2}\s*\.?"
+    r"|-\s*[0-9]{1,2}\s*-\s*[0-9]{1,2})"
+)
+_DATE_MONTH_DAY = re.compile(r"[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일")
+# 매월 10일, 매월 1일과 15일처럼 반복되는 일(day)도 달력 날짜입니다.
+_RECURRING_DAY_LIST = re.compile(
+    r"(?:매월|매달)\s*(?:[0-9]{1,2}\s*일|말일)"
+    r"(?:\s*(?:,|、|·|/|과|와|및)\s*(?:[0-9]{1,2}\s*일|말일))*"
+)
+# 월(month) 뒤에 붙은 일(day)입니다. 개월 단위 기간(1개월 30일)은 제외합니다.
+_MONTH_DAY_SUFFIX = re.compile(r"(?<!개)월\s*[0-9]{1,2}\s*일")
+_DATE_RANGE_TOKEN = re.compile(
+    r"(?P<year>[0-9]{4})\s*(?:"
+    r"년\s*(?P<ko_month>[0-9]{1,2})\s*월\s*(?P<ko_day>[0-9]{1,2})\s*일"
+    r"|\.\s*(?P<dot_month>[0-9]{1,2})\s*\.\s*(?P<dot_day>[0-9]{1,2})\s*\.?"
+    r"|-\s*(?P<iso_month>[0-9]{1,2})\s*-\s*(?P<iso_day>[0-9]{1,2})"
+    r")"
+)
+_INVALID_DATE_RANGE = -1
+_DATE_RANGE_SEPARATORS = ("~", "\uff5e", "\u223c")
 _RECENT_YEARS = re.compile(r"최근\s*([0-9]+)\s*년")
 _AMOUNT_EOK = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*억\s*원")
 _AMOUNT_MAN = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*만\s*원")
@@ -586,19 +611,72 @@ def _period(
 ) -> RiskFinding | None:
     if not any(anchor in sentence for anchor in _PERIOD_ANCHORS):
         return None
-    days = _DAY_COUNT.findall(sentence)
-    if not days:
+    range_days = _date_range_days(sentence)
+    if range_days == _INVALID_DATE_RANGE:
         return None
+    if range_days is not None:
+        value = Decimal(range_days)
+    else:
+        days = _DAY_COUNT.findall(_without_dates(sentence))
+        if not days:
+            return None
+        value = _decimal(days[-1])
     return _finding(
         PERIOD,
         unit,
         sentence,
-        value=_decimal(days[-1]),
+        value=value,
         unit_name="days",
         baseline=None,
         level="info",
         message=PERIOD_NO_BASELINE,
     )
+
+
+def _without_dates(sentence: str) -> str:
+    """날짜 표기를 지운 문장입니다. 날짜의 일(day)을 기간 일수로 세지 않습니다."""
+    without_recurring = _RECURRING_DAY_LIST.sub(" ", sentence)
+    without_full = _DATE_FULL.sub(" ", without_recurring)
+    without_month_day = _DATE_MONTH_DAY.sub(" ", without_full)
+    return _MONTH_DAY_SUFFIX.sub(" ", without_month_day)
+
+
+def _date_range_days(sentence: str) -> int | None:
+    """날짜 범위의 양 끝 날짜 차이(종료일 포함)를 일수로 돌려줍니다.
+
+    범위 표기가 없으면 None, 범위 표기가 있는데 날짜가 유효하지 않으면
+    `_INVALID_DATE_RANGE` 를 돌려줍니다.
+    """
+    matches = list(_DATE_RANGE_TOKEN.finditer(sentence))
+    for start, end in pairwise(matches):
+        between = sentence[start.end() : end.start()]
+        after = sentence[end.end() : end.end() + 16]
+        separated = any(mark in between for mark in _DATE_RANGE_SEPARATORS)
+        if "부터" in between:
+            if "까지" not in after:
+                continue
+        elif not separated:
+            continue
+        begin = _parse_date(start)
+        finish = _parse_date(end)
+        if begin is None or finish is None or finish < begin:
+            return _INVALID_DATE_RANGE
+        return (finish - begin).days + 1
+    return None
+
+
+def _parse_date(match: re.Match[str]) -> date | None:
+    groups = match.groupdict()
+    year = int(groups["year"])
+    for prefix in ("ko", "dot", "iso"):
+        month_raw = groups[f"{prefix}_month"]
+        if month_raw is None:
+            continue
+        try:
+            return date(year, int(month_raw), int(groups[f"{prefix}_day"]))
+        except ValueError:
+            return None
+    return None
 
 
 def _unilateral_change(

@@ -605,18 +605,33 @@ def user_dispersed_bid(
     )
 
 
-def dispersed_band_amounts(
+@dataclass(frozen=True)
+class DispersedBand:
+    """분산 구간의 금액과 그 금액에 대응하는 투찰률.
+
+    화면은 투찰률 축에 구간을 그리고 금액은 요약 줄에 쓰므로, 두 값이 같은
+    계산에서 나와야 음영과 금액이 어긋나지 않습니다. 투찰률은 확정된 금액을
+    기초금액으로 되돌려 소수 4자리로 맞춥니다.
+    """
+
+    low_rate: Decimal
+    high_rate: Decimal
+    low_amount: int
+    high_amount: int
+
+
+def dispersed_band_bounds(
     base_amount: Decimal,
     quantiles: Sequence[Decimal],
     member_floor_rate: Decimal,
     center_sajeong_rate: Decimal,
     band: tuple[Decimal | float | str, Decimal | float | str] = DEFAULT_DISPERSION_BAND,
     floor_amount: int | None = None,
-) -> tuple[int, int]:
-    """공고 단위 분산 구간의 하단·상단 금액을 계산합니다.
+) -> DispersedBand:
+    """공고 단위 분산 구간의 하단·상단 금액과 투찰률을 함께 계산합니다.
 
     회원 하한을 반영한 같은 구간이므로 모든 사용자에게 같은 값입니다.
-    사용자별 금액은 이 두 값 사이에 있습니다.
+    사용자별 금액은 이 두 금액 사이에 있습니다.
     """
     base = _to_decimal(base_amount, "base_amount")
     floor_rate = _to_decimal(member_floor_rate, "member_floor_rate")
@@ -632,7 +647,37 @@ def dispersed_band_amounts(
     low, high = _normalize_band(band)
     plan = _dispersion_plan(values, low, high, _effective_floor_rate(floor_rate, center))
     if not plan.usable:
-        return floor, floor
-    low_amount = max(_won_from_rate(base, plan.low_rate), floor)
-    high_amount = max(_won_from_rate(base, plan.high_rate), low_amount)
-    return low_amount, high_amount
+        low_amount = high_amount = floor
+    else:
+        low_amount = max(_won_from_rate(base, plan.low_rate), floor)
+        high_amount = max(_won_from_rate(base, plan.high_rate), low_amount)
+    return DispersedBand(
+        low_rate=(Decimal(low_amount) / base * _HUNDRED).quantize(
+            _RATE_QUANTUM, rounding=ROUND_HALF_UP
+        ),
+        high_rate=(Decimal(high_amount) / base * _HUNDRED).quantize(
+            _RATE_QUANTUM, rounding=ROUND_HALF_UP
+        ),
+        low_amount=low_amount,
+        high_amount=high_amount,
+    )
+
+
+def dispersed_band_amounts(
+    base_amount: Decimal,
+    quantiles: Sequence[Decimal],
+    member_floor_rate: Decimal,
+    center_sajeong_rate: Decimal,
+    band: tuple[Decimal | float | str, Decimal | float | str] = DEFAULT_DISPERSION_BAND,
+    floor_amount: int | None = None,
+) -> tuple[int, int]:
+    """공고 단위 분산 구간의 하단·상단 금액만 돌려줍니다."""
+    bounds = dispersed_band_bounds(
+        base_amount=base_amount,
+        quantiles=quantiles,
+        member_floor_rate=member_floor_rate,
+        center_sajeong_rate=center_sajeong_rate,
+        band=band,
+        floor_amount=floor_amount,
+    )
+    return bounds.low_amount, bounds.high_amount

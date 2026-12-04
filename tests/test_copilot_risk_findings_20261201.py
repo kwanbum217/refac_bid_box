@@ -194,7 +194,7 @@ def test_analyze_notice_records_findings_with_quote_and_location(isolated_db) ->
     assert delay.file_id == stored.id
     assert delay.quote == DELAY_TEXT
     assert delay.method == "rule"
-    assert delay.rule_version == "v1"
+    assert delay.rule_version == "v2"
     assert delay.created_at == datetime(2026, 12, 1, 10, 0, 0)
 
     unilateral = by_clause["unilateral_change"]
@@ -332,14 +332,14 @@ def test_summary_second_line_shows_high_risk_phrase(api_client, isolated_db) -> 
     assert "확률" not in json.dumps(payload, ensure_ascii=False)
 
 
-def test_summary_second_line_keeps_stage1_text_without_high(api_client, isolated_db) -> None:
+def test_summary_second_line_uses_ready_card_without_high(api_client, isolated_db) -> None:
     _seed_notice(isolated_db, no="R26BK00000052", attachments=2)
     _seed_attachment(isolated_db, no="R26BK00000052", texts=[("pdfplumber", 1, UNILATERAL_TEXT)])
     _analyze(isolated_db, no="R26BK00000052")
 
     payload = api_client.get(_summary_url("R26BK00000052")).json()
 
-    assert payload["lines"][1]["text"] == "원문 리스크 분석 준비 중 · 첨부 2건"
+    assert payload["lines"][1]["text"] == "통상 기준 이내 · 발견 1건"
 
 
 def test_chips_add_risk_hint_only_for_high_findings(api_client, isolated_db) -> None:
@@ -381,7 +381,7 @@ def test_chips_bulk_query_count_stays_within_budget(api_client, isolated_db) -> 
                 location="page:1",
                 quote=DELAY_TEXT,
                 method="rule",
-                rule_version="v1",
+                rule_version="v2",
                 created_at=utcnow(),
             )
         )

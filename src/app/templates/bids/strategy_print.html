@@ -332,7 +332,6 @@
         </ol>
     </section>
 
-    {% set status_labels = {"ok": "충족", "warn": "확인", "fail": "미충족", "unknown": "준비 중"} %}
     {% for card_key, card_label in [("qualification", "01 자격 요건"), ("risk", "02 원문 리스크"), ("market", "03 발주처 성향")] %}
     {% set card = cards[card_key] %}
     <section class="detail-print-card">

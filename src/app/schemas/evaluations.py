@@ -773,6 +773,11 @@ class RecommendationPrediction(BaseModel):
         False, description="클리핑 전 예측 낙찰률이 정상 범위(80%~100%) 이탈 여부"
     )
     wide_interval_warning: bool = Field(False, description="예측 구간 폭이 임계값(15%p) 초과 여부")
+    # 분위 모델의 예측 구간. 구 모델은 None 이며 화면은 그 띠를 그리지 않습니다.
+    predicted_rate_low: float | None = Field(None, description="예측 낙찰률 하단 (%)")
+    predicted_rate_high: float | None = Field(None, description="예측 낙찰률 상단 (%)")
+    predicted_price_low: int | None = Field(None, description="예측 낙찰가 하단 (원)")
+    predicted_price_high: int | None = Field(None, description="예측 낙찰가 상단 (원)")
     lwlt_missing: bool = Field(False, description="낙찰하한율 결측 여부 (제도적 부재)")
     uncertainty_warning: str | None = Field(None, description="불확실성 안내 및 경고 메시지")
 
@@ -830,10 +835,28 @@ class DispersedBidPayload(BaseModel):
     clipped: bool = Field(..., description="회원 최저 통과 금액 때문에 금액을 올렸는지")
     band_low_amount: int = Field(..., description="낙찰 가능 구간 하한 (원, 25분위)")
     band_high_amount: int = Field(..., description="낙찰 가능 구간 상한 (원, 75분위)")
+    band_low_rate: str | None = Field(
+        None,
+        description="낙찰 가능 구간 하한 투찰률 (%, 기초금액 대비, band_low_amount 와 같은 기준)",
+    )
+    band_high_rate: str | None = Field(
+        None,
+        description="낙찰 가능 구간 상한 투찰률 (%, 기초금액 대비, band_high_amount 와 같은 기준)",
+    )
+    quantile_rates: list[str] | None = Field(
+        None, description="과거 낙찰 실적 분위표 투찰률 (%, p05~p95 오름차순)"
+    )
+    quantile_percentiles: list[int] | None = Field(
+        None, description="quantile_rates 의 분위 (5~95)"
+    )
     sample_count: int = Field(..., description="분위표를 만든 과거 낙찰 표본 수")
     scope: Literal["institution", "region", "category"] = Field(
         ..., description="분위표 범위. 발주처 -> 시·도 -> 업종 순으로 대체"
     )
+    scope_name: str | None = Field(
+        None, description="분위표 기준 이름. 발주처명 또는 시·도명, 업종은 빈 문자열"
+    )
+    window_days: int = Field(365, description="분위표 집계 기간 (일)")
 
 
 class EvaluationRecommendResponse(BaseModel):

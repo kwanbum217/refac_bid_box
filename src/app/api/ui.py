@@ -89,6 +89,7 @@ from src.app.services.business.identity import (
 )
 from src.app.services.copilot import credits, entitlements
 from src.app.services.copilot.cards import cards_for_facts
+from src.app.services.copilot.labels import STATUS_LABELS as CARD_STATUS_LABELS
 from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
 from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.self_report import (
@@ -494,6 +495,16 @@ def _strategy_blocked_context(bid: Any, usage: Any) -> dict[str, Any]:
     }
 
 
+def _print_cards_payload(db: Session, facts: Any, user_id: int, now: datetime) -> dict[str, Any]:
+    """인쇄·PDF 카드 본문. 웹 카드와 같은 입력(신고 실적 건수 포함)을 넘깁니다."""
+    return cards_for_facts(
+        db,
+        facts,
+        now=now,
+        performance_count=recent_performance_count(db, user_id, now=now),
+    )
+
+
 def _pdf_quota_message(usage: Any) -> str:
     """PDF 라우트의 403 안내. 크레딧이 켜져 있으면 보유·필요 수량을 더합니다."""
     message = (
@@ -563,7 +574,7 @@ def bid_strategy_print(
             db=db,
         )
 
-    payload = cards_for_facts(db, facts, now=now)
+    payload = _print_cards_payload(db, facts, user.id, now)
     usage = entitlements.consume(
         db,
         user_id=user.id,
@@ -600,6 +611,7 @@ def bid_strategy_print(
         "summary_lines": notice_summary(facts)["lines"],
         "cards": cards,
         "evidence_rows": evidence_rows,
+        "status_labels": CARD_STATUS_LABELS,
         "disclaimer": payload["disclaimer"],
         "generated_at": now.strftime("%Y.%m.%d %H:%M"),
         "data_date": _seoul_label(bid.collected_at),
@@ -660,7 +672,7 @@ def bid_strategy_pdf(
     if not usage_preview.allowed:
         raise HTTPException(status_code=403, detail=_pdf_quota_message(usage_preview))
 
-    payload = cards_for_facts(db, facts, now=now)
+    payload = _print_cards_payload(db, facts, user.id, now)
     cards = {card["card"]: card for card in payload["cards"]}
     pdf_bytes = render_strategy_pdf(
         notice={

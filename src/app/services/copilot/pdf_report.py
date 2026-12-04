@@ -23,21 +23,13 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from src.app.core.config import PROJECT_ROOT
+from src.app.services.copilot.labels import STATUS_LABELS
 
 CARD_LABELS: tuple[tuple[str, str], ...] = (
     ("qualification", "01 자격 요건"),
     ("risk", "02 원문 리스크"),
     ("market", "03 발주처 성향"),
 )
-
-STATUS_LABELS: dict[str, str] = {
-    "ok": "충족",
-    "warn": "확인",
-    "fail": "미충족",
-    "unknown": "준비 중",
-    "pending": "준비 중",
-    "ready": "분석 완료",
-}
 
 EYEBROW = "AI 입찰 코파일럿 리포트"
 CONTENT_WIDTH = A4[0] - 30 * mm

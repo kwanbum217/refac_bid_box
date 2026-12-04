@@ -46,6 +46,7 @@ from src.app.services.copilot.qualification import (
 )
 from src.app.services.copilot.risk_findings import (
     count_high,
+    has_stored_attachments,
     high_risk_phrase,
     load_findings,
 )
@@ -73,8 +74,11 @@ REGION_NONE_TEXT = "지역 제한 없음"
 REGION_PHRASE_TEMPLATE = "{names} 지역 제한"
 
 # 5.4 2줄: 원문 분석 결과가 없으면 준비 중과 첨부 건수를 씁니다. 높음 항목이
-# 있으면 7.4 대로 "{높음 항목 요약}" 으로 교체합니다.
+# 있으면 7.4 대로 "{높음 항목 요약}" 으로, 분석이 끝났는데 높음이 없으면 02 카드
+# 판정과 발견 건수로 교체합니다.
 RISK_LINE_TEMPLATE = "원문 리스크 분석 준비 중 · 첨부 {count}건"
+RISK_READY_LINE_TEMPLATE = "{label} · 발견 {count}건"
+RISK_READY_LABEL = "통상 기준 이내"
 
 # 5.4 3줄: "최근 {창} 유사 공고 {지표명} {값}% (표본 {N}건, {기준})".
 # 값이 없으면 줄 전체를 표본 부족 문구로 대체합니다.
@@ -135,6 +139,7 @@ class NoticeFacts:
     risk_high_count: int | None = None
     user_id: int = 0
     bid_clse_dt: datetime | None = None
+    stored_attachment: bool = False
 
     @property
     def notice(self) -> dict[str, str]:
@@ -213,13 +218,14 @@ def build_summary_lines(
     attachment_count: int,
     market: MarketHeadline | None,
     risk_findings: Sequence[BidRiskFinding] = (),
+    stored_attachment: bool = False,
 ) -> list[dict[str, str]]:
     """3줄 요약을 템플릿으로 조립합니다. 문구에 '확률'을 쓰지 않습니다."""
     held_basis = judgment.basis.get("user_basis") == HELD_LICENSE_BASIS
     qualification_template = (
         QUALIFICATION_LINE_HELD_TEMPLATE if held_basis else QUALIFICATION_LINE_TEMPLATE
     )
-    risk_text = high_risk_phrase(risk_findings) or RISK_LINE_TEMPLATE.format(count=attachment_count)
+    risk_text = _risk_line(risk_findings, attachment_count, stored_attachment)
     lines = [
         (
             "qualification",
@@ -233,6 +239,27 @@ def build_summary_lines(
         ("market", build_market_line(market)),
     ]
     return [{"key": key, "label": SUMMARY_LINE_LABELS[key], "text": text} for key, text in lines]
+
+
+def _risk_line(
+    findings: Sequence[BidRiskFinding],
+    attachment_count: int,
+    stored_attachment: bool,
+) -> str:
+    """02 카드 상태를 반영한 리스크 줄.
+
+    높음 항목이 있으면 그 요약을, 분석이 끝났으면 카드 판정과 발견 건수를,
+    아직 분석 전이면 1단계 준비 중 문구를 씁니다.
+    """
+    high_text = high_risk_phrase(findings)
+    if high_text:
+        return high_text
+    if findings or stored_attachment:
+        return RISK_READY_LINE_TEMPLATE.format(
+            label=RISK_READY_LABEL,
+            count=len(findings),
+        )
+    return RISK_LINE_TEMPLATE.format(count=attachment_count)
 
 
 def build_chips(
@@ -282,6 +309,7 @@ def notice_summary(facts: NoticeFacts) -> dict[str, Any]:
             attachment_count=facts.attachment_count,
             market=facts.market,
             risk_findings=facts.risk_findings,
+            stored_attachment=facts.stored_attachment,
         ),
         "chips": build_chips(
             facts.judgment, market=facts.market, risk_findings=facts.risk_findings
@@ -400,6 +428,9 @@ def load_notice_facts(
             risk_high_count=None if include_risk_details else scope.high_risk_counts.get(key, 0),
             user_id=user_id,
             bid_clse_dt=row.bid_clse_dt,
+            stored_attachment=(
+                has_stored_attachments(session, key[0], key[1]) if include_risk_details else False
+            ),
         )
     return result
 
