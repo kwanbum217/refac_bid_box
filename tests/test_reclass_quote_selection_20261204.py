@@ -24,7 +24,7 @@ HEADQUARTERS_CLAUSE = (
 def test_rule_version_is_r12() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r12-20261204"
+    assert RULE_VERSION == "r13-20261204"
 
 
 def test_absent_screening_quote_wins_over_headquarters_clause() -> None:

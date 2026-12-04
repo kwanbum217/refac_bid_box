@@ -3,8 +3,9 @@
 조사 문서 6.1절 표 11 이 현재 qualification 반례 0건으로 확인한 좁은 어형 다섯
 개만 보류(undetermined) 문서에서 not_qualification 으로 회복하는지 확인합니다.
 문서 어디든 적격심사 계열 어구가 있으면 적용하지 않고, '예정가격 이하 최저가'
-단독이나 '제한적 최저가' 단독처럼 넓은 어형은 새 규칙으로 잡지 않습니다. 새
-심볼은 기준 코드에서 수집 오류가 나지 않도록 시험 함수 안에서 import 합니다.
+단독이나 '제한적 최저가' 단독처럼 넓은 어형은 R8-B1 이 잡지 않습니다. 넓은
+어형은 r13 조건부 규칙이 별도 가드와 심사 예외로 처리합니다. 새 심볼은 기준
+코드에서 수집 오류가 나지 않도록 시험 함수 안에서 import 합니다.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r12-20261204"
+    assert RULE_VERSION == "r13-20261204"
 
 
 @pytest.mark.parametrize(
@@ -76,11 +77,14 @@ def test_document_guard_blocks_qualification_terms(context: str) -> None:
     assert verdict.rule_id != SAFE_RULE
 
 
-def test_broad_low_price_form_stays_undetermined() -> None:
+def test_broad_low_price_form_is_conditional_recovery() -> None:
     verdict = _judge(("입찰공고문.pdf", "쪽 1", "입찰방법: 예정가격 이하 최저가"))
 
+    # '예정가격 이하 최저가' 단독은 R8-B1 어형이 아니지만, r13 조건부 규칙이
+    # 적격심사 계열 어구가 없는 보류 문서로 회복합니다.
     assert verdict.rule_id != SAFE_RULE
-    assert verdict.verdict == "undetermined"
+    assert verdict.rule_id == "R13-1_low_price_conditional"
+    assert verdict.verdict == "not_qualification"
 
 
 def test_broad_lowest_offer_clause_keeps_existing_rule() -> None:
