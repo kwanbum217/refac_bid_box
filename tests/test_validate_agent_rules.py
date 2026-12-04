@@ -67,7 +67,7 @@ def test_real_repo_validation_passes():
     훅 검사까지 단언합니다.
     """
     checks = get_all_checks(PROJECT_ROOT)
-    assert len(checks) == 22
+    assert len(checks) == 23
     hooks_missing = False
     for chk in checks:
         if _fails_only_because_hooks_are_missing(chk):
