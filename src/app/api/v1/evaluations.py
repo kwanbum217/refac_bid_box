@@ -190,7 +190,8 @@ from src.app.services.sajeong_rate_stats import (
     lookup_sajeong_rate_range,
 )
 from src.app.services.win_interval_stats import (
-    dispersed_band_amounts,
+    QUANTILE_PERCENTILES,
+    dispersed_band_bounds,
     lookup_win_interval_quantiles,
     user_dispersed_bid,
 )
@@ -2576,6 +2577,10 @@ def _recommend_prediction(
     fallback_reason: str | None = None
     optimal_price: int | None = None
     predicted_rate: float | None = None
+    predicted_rate_low: float | None = None
+    predicted_rate_high: float | None = None
+    predicted_price_low: int | None = None
+    predicted_price_high: int | None = None
     extreme_prediction_warning = False
     wide_interval_warning = False
     lwlt_missing = False
@@ -2601,6 +2606,10 @@ def _recommend_prediction(
         fallback_reason = response.fallback_reason
         optimal_price = response.optimal_price
         predicted_rate = response.prediction_rate
+        predicted_rate_low = response.rate_low
+        predicted_rate_high = response.rate_high
+        predicted_price_low = response.price_low
+        predicted_price_high = response.price_high
         extreme_prediction_warning = response.extreme_prediction_warning
         wide_interval_warning = response.wide_interval_warning
         lwlt_missing = response.lwlt_missing
@@ -2612,6 +2621,10 @@ def _recommend_prediction(
     return RecommendationPrediction(
         optimal_price=optimal_price,
         predicted_rate=predicted_rate,
+        predicted_rate_low=predicted_rate_low,
+        predicted_rate_high=predicted_rate_high,
+        predicted_price_low=predicted_price_low,
+        predicted_price_high=predicted_price_high,
         requested_model=requested_model,
         actual_model=actual_model,
         fallback_used=fallback_used,
@@ -2947,7 +2960,7 @@ def _build_dispersed_bid(
     rate_percent = (Decimal(amount) / base_amount * Decimal("100")).quantize(
         Decimal("0.0001"), rounding=ROUND_HALF_UP
     )
-    band_low, band_high = dispersed_band_amounts(
+    band = dispersed_band_bounds(
         base_amount=base_amount,
         quantiles=quantiles,
         member_floor_rate=floor_rate_percent,
@@ -2963,10 +2976,16 @@ def _build_dispersed_bid(
         ),
         source=dispersed.source,
         clipped=clipped,
-        band_low_amount=band_low,
-        band_high_amount=band_high,
+        band_low_amount=band.low_amount,
+        band_high_amount=band.high_amount,
+        band_low_rate=format_decimal_plain(band.low_rate),
+        band_high_rate=format_decimal_plain(band.high_rate),
+        quantile_rates=[format_decimal_plain(value) for value in quantiles],
+        quantile_percentiles=list(QUANTILE_PERCENTILES),
         sample_count=int(stats["sample_count"]),
         scope=stats["scope"],
+        scope_name=str(stats["institution_name"]),
+        window_days=int(stats["window_days"]),
     )
 
 
