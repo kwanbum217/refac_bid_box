@@ -43,7 +43,7 @@ def _judge_case(case: dict):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r13-20261204"
+    assert RULE_VERSION == "r14-20261204"
 
 
 @pytest.mark.parametrize(
@@ -188,7 +188,7 @@ def test_r6_decided_fixture_verdicts_are_unchanged() -> None:
 
 
 def test_r5_regression_fixture_decided_verdicts_are_unchanged() -> None:
-    """r6 가 확정한 82건 회귀 판정은 그대로이고, 보류는 r7 과 r13 이 확정합니다."""
+    """r6 가 확정한 82건 회귀 판정은 그대로이고, 보류는 r7 과 r13, r14 가 확정합니다."""
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
     baseline = payload["r5_regression_baseline"]
     cases = json.loads(R5_FIXTURE.read_text(encoding="utf-8"))["cases"]
@@ -206,4 +206,4 @@ def test_r5_regression_fixture_decided_verdicts_are_unchanged() -> None:
             newly_decided += 1
         else:
             assert verdict.verdict == "undetermined", case["bid_no"]
-    assert newly_decided == 12
+    assert newly_decided == 13
