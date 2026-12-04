@@ -30,7 +30,7 @@ Phase 0 기반 정비 스킬은 refac_bid_box 프로젝트의 크로스 플랫�
 
 | 경로 | 역할 |
 | :--- | :--- |
-| `pyproject.toml` | uv 의존성 및 그룹(dev, test, ml) 정의 |
+| `pyproject.toml` | uv 의존성 및 그룹(dev, lint) 정의 |
 | `Makefile` | 표준 진입점 (`make dev`, `make test`, `make lint`) |
 | `Dockerfile` | 애플리케이션 컨테이너 이미지 정의 |
 | `docker-compose.yml` | MySQL 8, Redis 7 서비스 오케스트레이션 |
@@ -55,9 +55,9 @@ graph TD
 
 ### 1. 패키지 관리자 초기화
 `pyproject.toml`을 작성하고 의존성 그룹을 세분화합니다:
-- `main`: fastapi/django, pydantic, sqlalchemy/orm
-- `ml`: lightgbm, catboost, scikit-learn, joblib
+- `dependencies`: 런타임 의존성(fastapi, pydantic, sqlalchemy, lightgbm, catboost, scikit-learn, joblib 포함)
 - `dev`: ruff, pytest, pre-commit
+- `lint`: actionlint-py
 
 ### 2. 컨테이너 및 자동화 타깃 구성
 - `docker-compose.yml`에 MySQL 8 (port 3306)과 Redis 7 (port 6379)을 정의합니다.

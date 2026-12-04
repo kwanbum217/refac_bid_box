@@ -1,8 +1,9 @@
 # 웹 브라우저 사용자 피드백 반영 개정 설계서
 
 > **작성일**: 2026-10-06
+> **수정일**: 2026-12-04
 > **버전**: 0.3 (2026-10-01 수정 설계서 0.2 와 정적 검증 보고서를 현재 코드 기준으로 개정)
-> **상태**: 사용자 결정 4건 반영 완료, 구현 착수 전 데이터 확보 1건 남음(5.3)
+> **상태**: D-W1·D-W2 구현 완료(2026-12-04 확인). 문서 본문은 2026-10-06 스냅샷이며 5.3 데이터 확보 1건만 남음
 > **기준 커밋**: `1dc6f02e` (main)
 > **선행 문서**: `웹_브라우저_사용자_피드백_수정_설계서_20261001.md`, `웹_브라우저_사용자_피드백_설계서_정적검증_20261001.md`(저장소 밖, 사용자 다운로드 폴더)
 
@@ -29,19 +30,19 @@
 
 ---
 
-## 3. 현재 코드 사실 (2026-10-06 확인)
+## 3. 현재 코드 사실 (2026-12-04 확인)
 
 | 영역 | 사실 | 근거 |
 | --- | --- | --- |
-| 업종 데이터 | 면허제한은 `bid_announcement_license_limits.lcns_lmt_nm`('명칭/코드' 형식)과 `permsn_indstryty_list` 에 있다. 목록 API 는 면허 코드 최대 10개를 OR 로 검색한다. | `src/app/services/bid_queries.py` |
+| 업종 데이터 | 면허제한은 `bid_announcement_license_limits.lcns_lmt_nm`('명칭/코드' 형식)과 `permsn_indstryty_list` 에 있다. 목록 API 는 4개 업종 합집합인 면허 코드 최대 11개(`MAX_LICENSE_FILTER_CODES`)를 OR 로 검색한다. | `src/app/services/bid_queries.py:296-307` |
 | 위생관리 코드 | 1162 는 건물위생관리업, 1167 은 기계경비업무다(실데이터 `lcns_lmt_nm`). 0.2 판 정적 검증이 남긴 1162/1167 의문은 해소됐다. | 4.1 표 |
-| 지역 필터 | 현재 지역 필터는 수요기관명·공고기관명 부분 문자열로 지역을 판정한다. 참가제한 지역이 아니다. | `src/app/services/bid_queries.py:262` |
-| 참가가능지역 | `bid_announcement_participation_regions.prtcpt_psbl_rgn_nm` 에 수집된다. 2026년 용역 공고 162,128건 중 56,820건에 행이 있다. 지금은 공고 상세에서만 읽고 목록 검색에는 쓰지 않는다. | `src/app/services/bid_queries.py:799` |
+| 지역 필터 | 참가가능지역 규칙(`_participation_region_match_clause`)으로 판정해 목록 질의에 적용한다. 업종 필터는 `BID_INDUSTRY_GROUPS`/`industry_filter_codes` 로 4개 업종을 묶는다. | `src/app/services/bid_queries.py:397`, `:1003`, `:296-307` |
+| 참가가능지역 | `bid_announcement_participation_regions.prtcpt_psbl_rgn_nm` 에 수집된다. 2026년 용역 공고 162,128건 중 56,820건에 행이 있다. 목록 검색에도 적용한다. | `src/app/services/bid_queries.py:1003` |
 | 낙찰 결과 | `bid_results` 에는 낙찰금액, 낙찰률, 참가업체 수(`raw_data.prtcptCnum`)가 있고 예정가격·기초금액·복수예비가격은 없다. 따라서 과거 사정률을 지금 데이터로는 계산할 수 없다. | `bid_results` 컬럼·raw 키 |
 | 복수예가 시나리오 | 평가 엔진은 기초금액 ±2%(국가)·±3%(지방) 이론 범위로 3대 예가 시나리오를 만든다. 과거 실측 분포가 아니다. | `src/app/services/evaluation_scoring.py:292` |
 | 정량평가 자동 점수 범위 | 정량평가 레지스트리는 조달청 규칙에만 있다. 지방 규칙 47개는 '기관 원문 미반영' 이라 비가격 점수를 `manual_non_price_score` 로 받는다. | `src/app/services/evaluation_rules.py` |
 | 입찰 상세 입력 | F1 이 지방계약 차단 해제용 수동 입력(기준비율, 용역 세부유형, 비가격 정량점수)을 추가했다. 차단 응답이 와야 보인다. | `src/app/templates/bids/detail.html` |
-| 결격 기본값 | 정량평가 요청의 `disqualification` 기본값이 `False` 다. | `src/app/schemas/evaluations.py:106` |
+| 결격 기본값 | 정량평가 요청의 `disqualification` 기본값은 `None`(미확인)이다. | `src/app/schemas/evaluations.py:105-110` |
 | 분석 API | `candidate_bid_amount` 가 필수이고, 상세 화면은 진입 시 1원으로 호출하며, 차단 응답도 스냅샷으로 저장한다. | `src/app/schemas/evaluations.py:276`, `detail.html:1622`, `evaluations.py:1454` |
 
 ---

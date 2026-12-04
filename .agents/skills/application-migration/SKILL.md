@@ -29,10 +29,10 @@ Phase 3 애플리케이션 이식 스킬은 monolithic Django 모듈 중 거대 
 
 | 경로 | 역할 |
 | :--- | :--- |
-| `src/app/api/` | 라우터 계층 (`bids.py`, `chatbot.py`, `predictions.py`) |
+| `src/app/api/v1/` | 라우터 계층 (`bids.py`, `chatbot.py`, `predictions.py`) |
 | `src/app/services/` | 비즈니스 로직 계층 |
 | `src/app/schemas/` | Pydantic v2 요청/응답 검증 스키마 |
-| `src/core/security.py` | SECRET_KEY 검증 및 비밀번호 검증기 |
+| `src/app/core/security.py` | SECRET_KEY 검증 및 비밀번호 검증기 |
 
 ## 핵심 워크플로우
 

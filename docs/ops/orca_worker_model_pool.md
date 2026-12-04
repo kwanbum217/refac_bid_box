@@ -1,6 +1,7 @@
 # Orca 워커 모델 풀 정본
 
 > **작성일**: 2026-08-30
+> **수정일**: 2026-12-04
 > **버전**: v1.0.0
 > **배정표 정본**: [`scripts/orca_model_router.py`](../../scripts/orca_model_router.py) 의 `TIER_POLICY`
 > 본 문서는 배정 근거와 가용성 실측을 기록합니다. 실제 배정은 코드가 결정하며, 문서와
@@ -10,7 +11,7 @@
 
 ## 1. 역할별 모델 배정 정책 (TIER_POLICY)
 
-이 표는 [`scripts/orca_model_router.py`](../../scripts/orca_model_router.py)의 `TIER_POLICY` 사본이며 불일치 시 코드가 정본입니다.
+이 표는 [`scripts/orca_model_router.py`](../../scripts/orca_model_router.py)의 `TIER_POLICY` 사본이며 불일치 시 코드가 정본입니다. 아래 표는 1·2순위만 발췌했으며 builder high와 investigator high의 3순위 `qwen-plus`는 싣지 않았습니다.
 
 | 역할 (`role`) | 위험도 (`risk`) | 1순위 (Primary) | 2순위 (Fallback) |
 | --- | :---: | --- | --- |
@@ -33,12 +34,14 @@
 | `__default__` | `medium` | `gemini-flash-medium` | `qwen-plus` |
 | `__default__` | `low` | `gemini-flash-medium` | `qwen-plus` |
 
-### 1.1 등록 모델 풀 현황
+### 1.1 등록 모델 풀 발췌
+
+`MODEL_POOL` 전체 키를 싣지 않고 자주 쓰는 키만 발췌합니다.
 
 | 풀 키 | 모델 ID | 제공자 | 자동 배정 (`auto_selectable`) | 배정 대상 및 용도 |
 | --- | --- | :---: | :---: | --- |
 | `gemini-flash-high` | `gemini-3.8-flash-high` | Gemini | O (`True`) | 고난도 추론·코딩, high 위험도 전용 |
-| `gemini-flash-medium` | `gemini-3.8-flash-medium` | Gemini | O (`True`) | 기본 주력 워커 (builder/investigator/benchmarker/documenter) |
+| `gemini-flash-medium` | `gemini-3.8-flash-medium` | Gemini | O (`True`) | 기본 주력 워커 (investigator/benchmarker/documenter) |
 | `gemini-flash-low` | `gemini-3.8-flash-low` | Gemini | O (`True`) | low 위험도 investigator/documenter 주 모델, benchmarker fallback |
 | `gemini-3.7-flash-high` | `gemini-3.7-flash-high` | Gemini | X (`False`) | Gemini 3.7 Flash 수동 지정 전용 (3.8 롤백 및 비교 검증용) |
 | `gemini-3.7-flash-medium` | `gemini-3.7-flash-medium` | Gemini | X (`False`) | Gemini 3.7 Flash 수동 지정 전용 (3.8 롤백 및 비교 검증용) |

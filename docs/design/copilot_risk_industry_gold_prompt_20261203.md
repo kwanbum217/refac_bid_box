@@ -1,6 +1,7 @@
 # 서비스 4개 업종 독소조항 라벨링 지침
 
 > 작성일: 2026-12-03
+> 수정일: 2026-12-04
 > 버전: 20261203-v1
 > 대상 세트: `data/gold/copilot_risk_industry_20261203/`
 > 대상 업종: 파견, 경비업, 위생관리용역업, 유료직업소개업
@@ -128,8 +129,10 @@
 
 ## 5. 업종 5개 조항
 
-업종 공고에서 새로 측정하는 조항입니다. 규칙 스캐너가 없으므로 `labels.csv`
-에는 `gold_value`, `gold_present`, `note` 3열만 있습니다.
+업종 공고에서 새로 측정하는 조항입니다. 규칙 스캐너는 `src/app/services/copilot/risk_scan.py`
+의 `INDUSTRY_CLAUSES` 5종으로 구현되어 있고 기본 설정(`COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED`)은
+꺼져 있습니다(2026-12-04 확인). 정답 세트(`labels.csv`)에는 `gold_value`, `gold_present`,
+`note` 3열만 둡니다.
 
 ### 5.1 `staff_replacement` 인력 교체 요구
 

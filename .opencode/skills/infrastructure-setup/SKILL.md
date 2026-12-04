@@ -23,7 +23,7 @@ Phase 2 인프라 구축 스킬은 DB 이중화(SQLite fallback)를 제거하고
 | :--- | :--- | :--- |
 | Docker | MySQL 8 & Redis 7 컨테이너 구동 | `docker compose ps` |
 | ORM | SQLAlchemy 2.0 또는 Django ORM | `python -c "import sqlalchemy"` |
-| Task Queue | Celery 또는 Arq | `python -c "import celery"` |
+| Task Queue | Arq | `python -c "import arq"` |
 
 ## 디렉토리 구조 및 핵심 자산
 
@@ -31,8 +31,8 @@ Phase 2 인프라 구축 스킬은 DB 이중화(SQLite fallback)를 제거하고
 | :--- | :--- |
 | `src/app/models/` | DB ORM 모델 정의 (기존 9개 모델 스키마 100% 일치) |
 | `migrations/` | 스키마 마이그레이션 히스토리 |
-| `src/tasks/` | Celery/Arq 태스크 정의 (G2B 데이터 수집, KB 업데이트) |
-| `src/core/cache.py` | Redis 캐시 클라이언트 |
+| `src/tasks/` | Arq 태스크 정의 (G2B 데이터 수집, KB 업데이트) |
+| `src/app/core/cache.py` | Redis 캐시 클라이언트 |
 
 ## 핵심 워크플로우
 

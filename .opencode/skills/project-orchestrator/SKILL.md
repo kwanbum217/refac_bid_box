@@ -30,7 +30,7 @@ make check-rules
 
 - **FastAPI 백엔드 API**: `http://localhost:8000/docs`
 - **React 19 프론트엔드 UI**: `http://localhost:5173`
-- **MySQL 8 DB**: `localhost:3306` (user: `root`, db: `bid_box`)
+- **MySQL 8 DB**: `localhost:3306` (user: `root`, db: `procurement`)
 - **Redis 7 캐시**: `localhost:6379`
 
 ## 3. 예외 및 복구 지침

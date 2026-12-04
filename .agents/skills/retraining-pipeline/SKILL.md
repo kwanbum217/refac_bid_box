@@ -84,7 +84,7 @@ graph TD
 | PSI 모니터링 알림 트리거 추가 | `DEFAULT_INST_RATE` 하드코딩 상수 복원 |
 
 ## 세션 종료 시 정리
-재학습 파이프라인의 엔드투엔드 파이프라인(데이터 추출 -> 특징 생성 -> 학습 -> 평가 -> 레지스트리 등록)을 `pytest tests/test_retraining.py`로 검증합니다.
+재학습 파이프라인의 엔드투엔드 파이프라인(데이터 추출 -> 특징 생성 -> 학습 -> 평가 -> 레지스트리 등록)을 `pytest tests/test_retrain_pipeline_e2e.py`로 검증합니다.
 
 ## 주의 사항
-- `features.py` 수정 시 반드시 추론 패리티 테스트(`test_feature_parity.py`)를 수행하여 학습과 추론의 데이터 타입 및 컬럼 순서가 일치하는지 확인하십시오.
+- `features.py` 수정 시 반드시 추론 패리티 테스트(`tests/test_serving_feature_parity.py`, `tests/test_prediction_feature_parity.py`)를 수행하여 학습과 추론의 데이터 타입 및 컬럼 순서가 일치하는지 확인하십시오.

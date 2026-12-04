@@ -67,7 +67,7 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **model_swap_gap**: 서빙 모델 교체는 rename 사이 미세 부재 구간을 해소했고 세대 디렉터리와 LIVE 포인터 os.replace 교체로 완료했습니다.
 
-- **state_budget**: CURRENT_STATE 부팅 요약은 facts.yaml과 history.md를 참조하고 실측 7990자로 8,000자 이하 목표를 통과했습니다.
+- **state_budget**: CURRENT_STATE 부팅 요약은 facts.yaml과 history.md를 참조하고 8,000자 상한을 통과해 유지합니다.
 
 - **compare_stats_snapshot**: compare-stats 네 집계를 사전 집계 스냅샷으로 옮겨 캐시 미적중 종단이 3,725ms 에서 4.9ms 가 됐고 네 구간은 모두 0.00ms 입니다. 구조 차이는 확정이고 시간 차이는 산포 초과(참고)이며 이 경로 최적화를 완료했습니다.
 
@@ -101,7 +101,7 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **price_score_verification**: 입찰가격 평점 산식 검증기와 통과 가능 낙찰가 구간 역산을 추가해 predict-price 응답의 score_verdict 로 연결했습니다. 범위는 조달청 일반용역을 넘어 시·도·기관까지 늘었으나 B·k·T 는 사용자 입력이라 자동 판정은 아니며 가이드 원본 규칙을 회귀 검증합니다.
 
-- **score_params_absence**: B·k·T 는 나라장터 OpenAPI 113개 항목과 공고 본문에 없음이 실측 확정됐고, 유일한 획득 경로는 공고에 첨부된 적격심사 세부기준 별표 문서입니다.
+- **score_params_absence**: B·k·T 는 나라장터 OpenAPI 113개 항목과 공고 본문에 없음이 실측으로 종결됐고, 유일한 획득 경로는 공고에 첨부된 적격심사 세부기준 별표 문서입니다.
 
 ### active 사실
 

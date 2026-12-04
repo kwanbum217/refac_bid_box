@@ -1,7 +1,7 @@
 # Orca 다중 섹션 오케스트레이션 실행 지침
 
 > **작성일**: 2026-08-12
-> **수정일**: 2026-08-15
+> **수정일**: 2026-12-04
 > **버전**: v2.0.0
 > **상태**: 실행 검증 완료. 2026-08-12 세션에서 7개 섹션(S1~S7)을 병렬 운영하고 전량 병합한 결과를 반영했습니다. Task Capsule v2 계약(자족적 워커 사양, 컴팩트 `worker_done`·아티팩트 분리)을 반영했습니다.
 > **대상**: 이 저장소에서 코디네이터 역할을 맡는 사람 또는 에이전트
@@ -183,7 +183,7 @@ tests/test_data_preservation.py::test_chroma_db_exists
 | --- | --- | --- |
 | Codex (`gpt-5.6-terra`, effort `medium`) | **기본 코디네이터.** 워커로 쓰지 않습니다. Sol High는 데이터 무손실·컷오버·복잡한 병합의 최종 판정에만 수동 승격합니다 | 4.4 의 코디네이터 몫 |
 | Claude 구독 | 예비 코디네이터. 한도 여유가 있을 때만 수동 전환합니다 | 코디네이터 예비 |
-| Antigravity Google (`gemini-3.8-flash-medium`) | 허용량이 가장 큼. **기본 주력 워커** | 분석, 감사, 측정, 통계, 절차적 구현 |
+| Antigravity Google (`gemini-3.8-flash-medium`) | 허용량이 가장 큼. **investigator·benchmarker·documenter 기본 워커** | 분석, 감사, 측정, 통계, 절차적 구현. 빌더 기본은 `cmd-deepseek-flash` |
 | Antigravity Claude (`claude-opus-4-6-thinking`, `claude-sonnet-4-6`) | 별도 풀. **허용량 적음** | 판정 품질이 필요한 감사, 신중한 리팩터 |
 | OpenCode 무료 (`opencode/*-free`) | 비용 0. **신뢰성 낮음** | 실패해도 손실이 없는 병렬 조사. 임계 경로에 두지 마십시오 |
 
@@ -229,7 +229,7 @@ tests/test_data_preservation.py::test_chroma_db_exists
 
 ### 4.2.2 Gemini 워커 모델 변경 및 사용자 알림
 
-기본 워커 설정은 Antigravity `gemini-3.8-flash-medium`입니다. Flash High는
+기본 워커 설정은 역할별로 나뉩니다. 빌더는 Command Code 경유 `deepseek/deepseek-v4.1-flash`(`cmd-deepseek-flash`)이고, investigator·benchmarker·documenter 는 Antigravity `gemini-3.8-flash-medium` 입니다. Flash High는
 데이터 무손실 영향, 복잡한 구현·회귀 분석, 독립 교차검토처럼 high 위험도 Task에만
 사용하고, Flash Low는 읽기 전용 조사·초안·경량 계측에만 사용합니다. Low는
 빌더·리뷰어 Task에 배정하지 않습니다.
@@ -575,7 +575,7 @@ orca orchestration check --ack <delivery_id> --json
    python3 scripts/summarize_worker_done.py --report <보고> --capsule <Capsule>
    ```
    (종료 코드: `0` 계약 준수, `1` 위반 있음, `2` 파싱 실패)
-2. **Level 1 (결정론적 기계 검증)**: 10대 게이트(변경 파일, 범위, 테스트, 규칙, 린터, 리뷰 보고, gitignore, 커밋 메시지, 금지 lockfile, 명령 실재성)를 단일 게이트 도구 호출로 수행합니다.
+2. **Level 1 (결정론적 기계 검증)**: 11대 게이트(변경 파일, 범위, 테스트, 규칙, 린터, 리뷰 보고, gitignore, 커밋 메시지, 금지 lockfile, 명령 실재성, 실패→통과 증명)를 단일 게이트 도구 호출로 수행합니다.
    ```bash
    python3 scripts/orca_level1_gate.py --base main --branch <작업브랜치> --repo <워크트리경로> --tests '<대상 테스트>' --capsule <Capsule 경로>
    ```

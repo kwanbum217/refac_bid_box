@@ -1,6 +1,7 @@
 # 지방계약 정량평가 규칙 설계 (1단계: 행정안전부 예규·시도 별표 반영)
 
 > **작성일**: 2026-10-05
+> **수정일**: 2026-12-04
 > **작업**: Orca Task `task_81ce56bb110f` (builder, Run `run_03599ec1fd4a`, Dispatch `ctx_25aad90af5d9`)
 > **정본 사양**: `.orca/capsules/task_local_rules_design/capsule.yaml` (`ORCA_TASK_CAPSULE_V2` 2.1.0)
 > **기준 커밋**: `f8d5660e` (작업 브랜치 `kwanbum217/local-rules-design`, main 직접 커밋 없음)
@@ -52,7 +53,7 @@
 | D5 | 단순노무 판정 | 단순노무 별표 자동 판정 | (a) 공고명 키워드 (b) 조달분류 (c) 사용자 선택 | **(c) 사용자 선택 + (a)(b) 보조 신호** | 일반 띠에서 청소 7건뿐. 자동 판정 근거 약함. 6.5절 |
 | D6 | 미상 처리 | 계약 법령 미상 29.8% | (a) 현행 조달청 유지 (b) 차단 (c) 사용자 선택 | **(a) 1단계 현행 유지 + '미상' 표시 강화** | 사용자 결정 "1단계는 지방계약만". 미상 동작은 건드리지 않음. 7절 |
 | D7 | 가격 단독 응답 | 정량 배점표 미반영 규칙의 응답 | (a) 차단 (b) 가격점수 + 사용자 정량 입력 | **(b) `manual_non_price_score` 입력 + `quant_source="USER_INPUT_UNVERIFIED"`** | 사용자 결정 "가격점수·통과점수만 기관 원문, 정량은 직접 입력". 8절 |
-| D8 | 행안부 기본 별표 | 지방 일반용역 기본 규칙의 근거 | (a) 예규 별표 2 (b) 별도 기본 없음 | **(a) 예규 별표 2, 문면 한계 명시** | 예규 제2장의2는 기술·학술용역 문면. 수집 문서가 별표 2를 '일반용역 상당'으로 매핑. 6.4·11절 |
+| D8 | 행안부 기본 별표 | 지방 일반용역 기본 규칙의 근거 | (a) 예규 별표 2 (b) 별도 기본 없음 | **(b) 별도 기본 없음** (0.1 확정, 1절 권장안 (a)는 폐기) | 예규 제2장의2는 기술·학술용역 문면이라 기본 규칙으로 쓰지 않음. 6.4·11절 |
 
 **한 줄 권장**: D1~D8 전부 권장안으로 진행하되, D5(단순노무 자동 판정)와 D8(행안부 별표 2의 문면 한계)은 사용자 확인 후 확정합니다.
 
@@ -63,7 +64,7 @@
 ### 2.1 이번 단계에서 하는 것
 
 - LOCAL(지방계약) 일반용역 적격심사 공고에 **시·도 자체 별표**(확인 9곳)를 **지역 규칙**으로 적용한다.
-- 자체 별표가 없는 LOCAL 일반용역에는 **행정안전부 예규 제373호 별표 2**(P.Q 미대상, 수집 문서상 일반용역 상당)를 **기본 규칙**으로 적용한다.
+- 자체 별표가 없는 LOCAL 일반용역에는 **기본 규칙을 두지 않고** `LOCAL_RULE_NOT_FOUND` 로 막는다(0.1 D8 확정).
 - 조달청 규칙은 LOCAL 공고에서 쓰지 않는다.
 - 새 규칙은 **입찰가격 평점(B·k·통과점수 T)만** 기관 원문으로 계산하고, **정량평가 항목 배점표는 '기관 원문 미반영'** 으로 표시해 사용자가 정량점수를 직접 입력하게 한다.
 
@@ -96,7 +97,7 @@
 
 ### 3.1 `EvaluationRule` 필드 (변경 전)
 
-`src/app/services/evaluation_rules.py:28` 의 `EvaluationRule` 은 다음 축을 갖습니다.
+`src/app/services/evaluation_rules_core.py:88` 의 `EvaluationRule` 은 다음 축을 갖습니다.
 
 | 필드 | 의미 |
 | --- | --- |
@@ -109,23 +110,23 @@
 | `score_table_source` | 배점표 근거 문서 경로 |
 | `contract_regime`, `institution_scope`, `institution_code/name`, `region_code/name` | 축 |
 
-`__post_init__` 은 `max_price_score` 와 `max_price_score_by_500m` 동시 선언, `multiplier` 와 `multiplier_by_notice` 동시 선언을 금지합니다(`evaluation_rules.py:60`).
+`__post_init__` 은 `max_price_score` 와 `max_price_score_by_500m` 동시 선언, `multiplier` 와 `multiplier_by_notice` 동시 선언을 금지합니다(`evaluation_rules_core.py:148`).
 
 ### 3.2 B·k·T 해석 (`resolve_score_params`)
 
-`resolve_score_params(rule, estimated_price, announced_date, method_name)` (`evaluation_rules.py:514`)는 `choose` 내부 함수로 B를 5억원 경계, k를 고시금액 경계에서 2구간 선택합니다. **낙찰방법명 구간 표기가 추정가격 판정보다 우선**합니다(`evaluation_rules.py:547`). 시행일 기반 `k` 경계는 `notice_amount_for_year(year)`(`src/ml/notice_amount.py:12`)를 씁니다.
+`resolve_score_params(rule, estimated_price, announced_date, method_name)` (`evaluation_rules.py:679`)는 `choose` 내부 함수로 B를 5억원 경계, k를 고시금액 경계에서 2구간 선택합니다. **낙찰방법명 구간 표기가 추정가격 판정보다 우선**합니다(`evaluation_rules.py:752`). 시행일 기반 `k` 경계는 `notice_amount_for_year(year)`(`src/ml/notice_amount.py:12`)를 씁니다.
 
 ### 3.3 규칙 선택 (`resolve_evaluation_rule`)
 
-`resolve_evaluation_rule` (`evaluation_rules.py:1571`)의 순서:
+`resolve_evaluation_rule` (`evaluation_rules.py:4630`)의 순서:
 
-1. `resolve_method_name` 으로 낙찰방법명·출처 결정 (`:1600`).
-2. `_allocate_rules_for_announcement` 로 공고일 구간 벌 선택 (`:1604`, `:1547`).
-3. `_resolve_by_method_name` (`:1755`) — `Servc` 검사, 비예가, 수기심사, 협상, 낙찰방법 계열, 기술용역, 별표 매칭.
-4. 별표가 확정되면 **scope 단계 재선택** (`:1617`~`:1701`): `result.rule.service_type` 과 같은 규칙 중 같은 패턴 민감도인 후보를 모아 `_axis_matches` 로 거르고 `(INSTITUTION, REGION, ALL)` 순서로 하나를 고릅니다. 같은 단계에서 2개 이상이면 `RULE_SCOPE_AMBIGUOUS`, 아무 단계에도 없으면 `RULE_NOT_FOUND`.
-5. 공고일 < 별표 시행일이면 `RULE_REGIME_MISMATCH` (`:1740`).
+1. `resolve_method_name` 으로 낙찰방법명·출처 결정 (`:4385`).
+2. `_allocate_rules_for_announcement` 로 공고일 구간 벌 선택 (`:4446`).
+3. `_resolve_by_method_name` (`:5591`) — `Servc` 검사, 비예가, 수기심사, 협상, 낙찰방법 계열, 기술용역, 별표 매칭.
+4. 별표가 확정되면 **scope 단계 재선택** (`:4530`~`:4590`): `result.rule.service_type` 과 같은 규칙 중 같은 패턴 민감도인 후보를 모아 `_axis_matches` 로 거르고 `(INSTITUTION, REGION, ALL)` 순서로 하나를 고릅니다. 같은 단계에서 2개 이상이면 `RULE_SCOPE_AMBIGUOUS`, 아무 단계에도 없으면 `RULE_NOT_FOUND`.
+5. 공고일 < 별표 시행일이면 `RULE_REGIME_MISMATCH` (별표 시행일 비교).
 
-`_axis_matches` (`:1414`)는 `rule.contract_regime is not None and rule.contract_regime != contract_regime` 이면 불일치로 봅니다. 따라서 **`contract_regime=None` 인 조달청 규칙 45개는 LOCAL 공고에도 매칭**됩니다(확인).
+`_axis_matches` (`:4282`)는 `rule.contract_regime is not None and rule.contract_regime != contract_regime` 이면 불일치로 봅니다. 따라서 **`contract_regime=None` 인 조달청 규칙 45개는 LOCAL 공고에도 매칭**됩니다(확인).
 
 ### 3.4 하한율 결정
 
@@ -230,7 +231,7 @@ def select_threshold_band(
 - 이 밴드 규칙은 **낙찰방법명 구간 표기를 쓰지 않는다**. 지방 공고의 낙찰방법명 구간 표기(`추정가격 2억원 미만인 용역` 등)는 조달청 별표 라벨이라 시·도 별표 경계와 어긋날 수 있습니다(6.2절). 구간은 추정가격으로만 정합니다.
 - 공통 선택 로직은 두 dataclass 가 `upper_bound` 를 갖는다는 점을 이용해 제네릭 헬퍼 하나로 구현합니다.
 
-`ScoreParamResolution` (`evaluation_rules.py:494`)에 필드를 추가합니다.
+`ScoreParamResolution` (`evaluation_rules.py:613`)에 필드를 추가합니다.
 
 ```python
 base_rate: Decimal | None = None            # 구간별 기준비율. None 이면 rule.base_rate
@@ -271,8 +272,8 @@ return ScoreParamResolution(
 
 - 기존 규칙 45개는 모두 `price_bands is None`, `threshold_bands is None`, `quant_basis="REGISTRY"` 이므로 `resolve_score_params` 가 기존 분기를 그대로 탑니다.
 - `resolve_score_params` 는 반환 필드만 추가되므로 기존 호출부(`evaluations.py:233`, `_score_table`)는 영향이 없습니다. `base_rate` 를 `resolution` 우선으로 바꾸는 것은 `price_bands is None` 일 때 `None` 이므로 `rule.base_rate` 로 귀결됩니다.
-- `select_quant_band` (`evaluation_rules.py:2764`)와 `quant_score_table_for_rule` (`:2706`)은 시그니처를 바꾸지 않습니다. 새 LOCAL 규칙은 `quant_basis="AGENCY_DOCUMENT_NOT_LOADED"` 이므로 `quant_score_table_for_rule` 이 **무조건 `None`** 을 돌려주도록 가드를 추가합니다(`rule.quant_basis != "REGISTRY"` 이면 `None`). 기존 `QUANT_SCORE_TABLES` 조회는 그대로.
-- 행안부 기본 규칙과 시·도 규칙 모두 `price_bands`·`threshold_bands` 로만 B·k·T 를 갖습니다.
+- `select_quant_band` (`evaluation_rules.py:6705`)와 `quant_score_table_for_rule` (`:6597`)은 시그니처를 바꾸지 않습니다. 새 LOCAL 규칙은 `quant_basis="AGENCY_DOCUMENT_NOT_LOADED"` 이므로 `quant_score_table_for_rule` 이 **무조건 `None`** 을 돌려주도록 가드를 추가합니다(`rule.quant_basis != "REGISTRY"` 이면 `None`). 기존 `QUANT_SCORE_TABLES` 조회는 그대로.
+- 시·도 규칙은 `price_bands`·`threshold_bands` 로만 B·k·T 를 갖습니다(행안부 기본 규칙은 두지 않음).
 
 ### 4.5 미확정·대입값 처리
 
@@ -331,7 +332,7 @@ if (
 
 - `MANUAL_EVALUATION`, `NEGOTIATION_CONTRACT`, `NON_PRED_PRICE`, `NOT_SERVC`, `NOT_QUALIFICATION_METHOD` 차단은 그대로 유지한다(가드 `block_reason_code in (None, RULE_NOT_FOUND)`).
 - 기술용역은 `_resolve_by_method_name` 이 `SERVC_TECH_QUAL_ANNOUNCEMENT_LWLT` 를 반환하므로 LOCAL 분기를 건너뛴다(2.2절).
-- 기존 `scope 재선택` 블록(`:1617`~`:1701`)은 **LOCAL 이 아닐 때만** 실행한다. 즉 `if contract_regime != "LOCAL": <기존 블록>`.
+- 기존 `scope 재선택` 블록(`:4530`~`:4590`)은 **LOCAL 이 아닐 때만** 실행한다. 즉 `if contract_regime != "LOCAL": <기존 블록>`.
 
 ### 5.2 하한율 재적용 (`_apply_rule_lwlt`)
 
@@ -444,7 +445,7 @@ LOCAL 공고의 `sucsfbidMthdNm` 은 조달청 별표명을 그대로 쓰는 경
 - `수요기관 지정형 적격심사 추정가격 고시금액 …`
 - `학술연구용역 적격심사 추정가격 고시금액 …`
 
-시·도 규칙에는 **같은 `patterns` 를 그대로 붙입니다.** 매칭은 `match_rule_by_mthd_nm` (`evaluation_rules.py:1449`)을 그대로 씁니다.
+시·도 규칙에는 **같은 `patterns` 를 그대로 붙입니다.** 매칭은 `match_rule_by_mthd_nm` (`evaluation_rules.py:4335`)을 그대로 씁니다.
 
 ### 6.2 2순위: 일반 띠는 조달분류(`pubPrcrmnt*ClsfcNm`)
 

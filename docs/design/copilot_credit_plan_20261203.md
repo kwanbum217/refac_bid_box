@@ -1,6 +1,7 @@
 # 코파일럿 크레딧 차감 1차 구현 계획 (PG 없이)
 
 > **작성일**: 2026-12-03
+> **수정일**: 2026-12-04
 > **근거 결정**: D4-5 우선순위 변경(2026-12-03, 코파일럿 요금은 크레딧 차감 방식을 우선 계획), D4-3(PG 선정·계약)은 대기
 > **상위 설계**: [AI 입찰 코파일럿 1~4단계 설계](ai_bid_copilot_stages_design_20261130.md) 6.2, 8.4, 9.3
 > **정본 사양**: 코디네이터 Task Capsule `task_755a8143215c`
@@ -15,7 +16,7 @@
 | --- | --- |
 | 결제 수단 | 1차는 크레딧 차감. PG 결제·구독 자동 갱신은 D4-3 뒤로 미룬다 |
 | 크레딧 공급 | 관리자 수동 지급만. 가입 자동 지급은 하지 않는다(4.7 결정표) |
-| 차감 대상 | `deep_report` 1종. 인쇄 리포트와 PDF 리포트가 같은 차감 단위를 공유한다 |
+| 차감 대상 | `deep_report` 1종. 인쇄 리포트와 PDF 리포트가 같은 차감 단위를 공유한다. 2026-12-04 결정으로 `deep_report` 는 무료를 유지하므로 실제 차감은 유료 전환 시점에 시작한다 |
 | 원장 | 신규 `billing_credit_ledger` 1개. 기존 `copilot_usage_ledger` 는 이용권 한도 전용으로 유지한다 |
 | 잔액 | 원장 `delta` 합계. 별도 잔액 컬럼을 두지 않는다 |
 | 동시성 | 사용자 행 `SELECT ... FOR UPDATE` 잠금 + 원장 `idempotency_key` 유일 제약 |
@@ -32,11 +33,11 @@
 
 | 테이블 | 핵심 컬럼 | 현재 역할 | 근거 |
 | --- | --- | --- | --- |
-| `copilot_plans` | `code`, `monthly_quota`, `features`(JSON), `active` | 요금제별 월 이용 한도 정의 | `src/app/models/copilot.py:116-133` |
-| `account_copilot_entitlements` | `user_id`, `plan_code`, `period_start`, `period_end`, `granted_by`, `note` | 회원에게 부여한 이용권 1구간 | `src/app/models/copilot.py:136-160` |
-| `copilot_usage_ledger` | `user_id`, `period_start`, `bid_ntce_no`, `bid_ntce_ord`, `feature`, `units`, `created_at` | 이용권 한도 차감 기록. 같은 사용자·월·공고·차수·기능은 1건 | `src/app/models/copilot.py:163-200` |
-| `copilot_plan_prices` | `plan_code`, `price_krw`, `billing_period`, `effective_from`, `effective_to`, `active` | 가격표. 현재 코드가 읽는 곳이 없다 | `src/app/models/copilot.py:259-283` |
-| `copilot_usage_events` | `user_id`, `event`, `bid_ntce_no`, `bid_ntce_ord`, `card`, `dwell_ms`, `created_at` | 화면 동작 이용 기록. 차감과 무관 | `src/app/models/copilot.py:77-113` |
+| `copilot_plans` | `code`, `monthly_quota`, `features`(JSON), `active` | 요금제별 월 이용 한도 정의 | `src/app/models/copilot.py:132` |
+| `account_copilot_entitlements` | `user_id`, `plan_code`, `period_start`, `period_end`, `granted_by`, `note` | 회원에게 부여한 이용권 1구간 | `src/app/models/copilot.py:152` |
+| `copilot_usage_ledger` | `user_id`, `period_start`, `bid_ntce_no`, `bid_ntce_ord`, `feature`, `units`, `created_at` | 이용권 한도 차감 기록. 같은 사용자·월·공고·차수·기능은 1건 | `src/app/models/copilot.py:179` |
+| `copilot_plan_prices` | `plan_code`, `price_krw`, `billing_period`, `effective_from`, `effective_to`, `active` | 가격표. 현재 코드가 읽는 곳이 없다 | `src/app/models/copilot.py:275` |
+| `copilot_usage_events` | `user_id`, `event`, `bid_ntce_no`, `bid_ntce_ord`, `card`, `dwell_ms`, `created_at` | 화면 동작 이용 기록. 차감과 무관 | `src/app/models/copilot.py:93` |
 
 `copilot_plan_prices.billing_period` 는 `monthly`(구독)와 `single`(단건)을 구분한다(`src/app/models/copilot.py:70-72`, `:276-278`). 1차 크레딧은 이 테이블에 값을 쓰지 않는다. 가격 숫자는 D4-5 확정 전까지 코드·문서·화면 어디에도 확정값으로 두지 않는다.
 
@@ -45,7 +46,7 @@
 | 규칙 | 현재 동작 | 근거 |
 | --- | --- | --- |
 | 차감 대상 판정 | 기능 등록표에서 `tier_now == "paid"` 인 기능만 차감. 현재 6개 기능 모두 `tier_now` 가 `free` 라 실제 차감은 일어나지 않는다 | `src/app/services/copilot/features.py:47-54`, `src/app/services/copilot/entitlements.py:267-274` |
-| 월 기준 | KST 달력 월 1일 00:00 을 UTC naive 로 환산. KST 1일 00:00~09:00 사용량이 전월로 새지 않는다 | `src/app/services/copilot/entitlements.py:79-97` |
+| 월 기준 | KST 달력 월 1일 00:00 을 UTC naive 로 환산. KST 1일 00:00~09:00 사용량이 전월로 새지 않는다 | `src/app/services/copilot/entitlements.py:120` |
 | 적용 이용권 선택 | `period_start <= now < period_end` 중 가장 늦게 시작한 1건. 없으면 `free` 기본값 | `src/app/services/copilot/entitlements.py:110-155` |
 | 월 한도 | 이번 달 `units` 합 + 이번 차감 단위가 `monthly_quota` 를 넘으면 거부 | `src/app/services/copilot/entitlements.py:216-221`, `:293-300` |
 | 재열람 | 같은 사용자·월·공고·차수·기능 원장이 있으면 `already_charged` 로 통과 | `src/app/services/copilot/entitlements.py:193-213`, `:276-291` |
@@ -56,7 +57,7 @@
 | 부족 응답(PDF) | 403 과 "이번 달 사용량을 모두 사용했습니다" 문구 | `src/app/api/ui.py:597-606` |
 | 마이페이지 | 이번 달 `used / quota` 막대만 보여 준다 | `src/app/api/ui.py:788-790`, `src/app/templates/accounts/mypage.html:51-67` |
 | 관리자 부여 | CLI 스크립트가 기본 dry-run, `--execute` 일 때 `grant_entitlement` 호출 | `scripts/copilot_grant_entitlement.py:69-109`, `src/app/services/copilot/entitlements.py:158-190` |
-| 관리자 조회 | staff 전용 지표 API 만 있다. 이용권·원장 조회 API 는 없다 | `src/app/api/v1/copilot.py:233-246`, `src/app/api/v1/accounts.py:373-375` |
+| 관리자 조회 | staff 전용 지표 API 와 크레딧 조회·지급·조정 API 가 있다 | `src/app/api/v1/copilot.py:212`, `:231`, `:275`, `src/app/api/v1/accounts.py:373-375` |
 
 ### 1.3 현행 구조의 한계
 
@@ -198,6 +199,11 @@ flowchart TD
 1차 차감 단가는 `deep_report=1` 하나다. `features.FeatureSpec.units` 를 그대로 읽어 기능별 단가를 바꿀 수 있게 둔다(`src/app/services/copilot/features.py:32-44`). 다만 02·03 카드를 유료로 바꾸는 일은 이 문서의 범위가 아니다.
 
 ### 3.4 차감 순서와 재열람
+
+> **2026-12-04 사용자 결정**: 심층 리포트(`deep_report`)는 무료(`tier_now=free`)를 유지한다.
+> 그래서 현재 크레딧 차감은 일어나지 않으며(`src/app/services/copilot/features.py:53`,
+> `src/app/services/copilot/entitlements.py:307-316`), 차감 경로(`deep_report=1`)는 유료 전환 시점에
+> tier 를 바꾸면 동작하도록 준비만 되어 있다. 아래 1단계의 무료 분기가 현재 동작과 일치한다.
 
 `entitlements.consume()` 을 다음 순서로 확장한다.
 
