@@ -568,47 +568,49 @@
                             </div>
                         </div>
 
+                        <!-- 과거 낙찰 실적 분포. 회원 추천가와 분리해 낙찰하한율과 분위표가
+                             있으면 차단 응답에서도 보여 준다. 분위표가 없으면 숨긴다. -->
+                        <div id="bid-quantile-curve" class="hidden mb-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" aria-label="과거 낙찰 실적 분포">
+                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <p class="text-sm font-black text-slate-900 dark:text-slate-100">과거 낙찰 실적 분포</p>
+                                <p id="bid-quantile-subtitle" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400"></p>
+                            </div>
+                            <div class="relative mt-2 h-[180px] sm:h-[220px] md:h-[240px]">
+                                <canvas id="bid-quantile-canvas" role="img" aria-label="과거 낙찰 실적 분위 곡선과 낙찰 가능 구간"></canvas>
+                            </div>
+                            <ul id="bid-quantile-legend" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300"></ul>
+                            <div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 text-[12px] dark:divide-slate-800 dark:border-slate-800">
+                                <div id="bid-quantile-line-ai" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
+                                    <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#1e3a8a]"></span>
+                                    <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">AI 예측가</span>
+                                    <span id="bid-quantile-ai-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
+                                    <span id="bid-quantile-ai-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
+                                </div>
+                                <div id="bid-quantile-line-mine" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
+                                    <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#2563eb]"></span>
+                                    <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">내 조건 추천가</span>
+                                    <span id="bid-quantile-mine-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
+                                    <span id="bid-quantile-mine-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
+                                </div>
+                                <div id="bid-quantile-line-band" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
+                                    <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#93c5fd]"></span>
+                                    <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">낙찰 가능 구간</span>
+                                    <span id="bid-quantile-band-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
+                                    <span id="bid-quantile-band-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
+                                </div>
+                            </div>
+                            <div class="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                <span class="mr-1 rounded-sm border border-slate-300 px-1 py-0.5 text-[10px] font-bold text-slate-500 dark:border-slate-600 dark:text-slate-300">안내</span>
+                                <span id="bid-quantile-notice-text"></span>
+                            </div>
+                            <p id="bid-quantile-distribution-only" class="hidden mt-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">내 조건 추천가는 계산되지 않아 분포만 표시합니다.</p>
+                        </div>
+
                         <!-- Prediction Result. 버튼을 눌러 분석한 뒤에만 보여 준다. -->
                         <div id="prediction-result" class="hidden">
                             <div class="p-3 sm:p-6 bg-slate-50 border border-slate-200 rounded-xl shadow-xs relative">
 
                                 <div class="price-result-wrap relative z-10">
-                                    <!-- 과거 낙찰 실적 분위 곡선. 분위표가 있을 때만 보이고,
-                                         없으면 아래 가격 막대를 그대로 보여 준다. -->
-                                    <div id="bid-quantile-curve" class="hidden mb-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" aria-label="과거 낙찰 실적 분포">
-                                        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                            <p class="text-sm font-black text-slate-900 dark:text-slate-100">과거 낙찰 실적 분포</p>
-                                            <p id="bid-quantile-subtitle" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400"></p>
-                                        </div>
-                                        <div class="relative mt-2 h-[180px] sm:h-[220px] md:h-[240px]">
-                                            <canvas id="bid-quantile-canvas" role="img" aria-label="과거 낙찰 실적 분위 곡선과 낙찰 가능 구간"></canvas>
-                                        </div>
-                                        <ul id="bid-quantile-legend" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300"></ul>
-                                        <div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 text-[12px] dark:divide-slate-800 dark:border-slate-800">
-                                            <div id="bid-quantile-line-ai" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
-                                                <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#1e3a8a]"></span>
-                                                <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">AI 예측가</span>
-                                                <span id="bid-quantile-ai-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                                <span id="bid-quantile-ai-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
-                                            </div>
-                                            <div id="bid-quantile-line-mine" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
-                                                <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#2563eb]"></span>
-                                                <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">내 조건 추천가</span>
-                                                <span id="bid-quantile-mine-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                                <span id="bid-quantile-mine-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
-                                            </div>
-                                            <div id="bid-quantile-line-band" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
-                                                <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#93c5fd]"></span>
-                                                <span class="w-24 shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">낙찰 가능 구간</span>
-                                                <span id="bid-quantile-band-amount" class="text-sm font-black tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                                <span id="bid-quantile-band-desc" class="text-[11px] text-slate-500 dark:text-slate-400"></span>
-                                            </div>
-                                        </div>
-                                        <div class="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                            <span class="mr-1 rounded-sm border border-slate-300 px-1 py-0.5 text-[10px] font-bold text-slate-500 dark:border-slate-600 dark:text-slate-300">안내</span>
-                                            <span id="bid-quantile-notice-text"></span>
-                                        </div>
-                                    </div>
                                     <!-- 입찰 예상가 범위. 축은 최저가~최상가이고 예측가와 내 조건 추천가 범위를 표식으로 둔다. -->
                                     <div id="price-range-chart" class="hidden mb-4" aria-label="입찰 예상가 범위">
                                         <div class="relative h-8 mx-4">
@@ -1998,15 +2000,19 @@ $(document).ready(function() {
         $('#price-range-chart').toggleClass('hidden', !markers);
     }
 
-    // 과거 낙찰 실적 분위 곡선. 서버 응답의 분위표와 구간 투찰률만 넘기고
-    // 값 계산은 하지 않는다. 분위표가 없으면 기존 가격 막대를 그대로 둔다.
+    // 과거 낙찰 실적 분위 곡선. 서버 응답의 win_distribution 을 우선 쓰고,
+    // 없으면 예전 응답의 dispersed_bid 분위표를 쓴다. 내 추천가 세로선과
+    // 요약 둘째 줄은 dispersed_bid 가 있을 때만 넘긴다. 분위표가 없으면
+    // 기존 가격 막대를 그대로 둔다.
     function renderBidQuantileCurve(data) {
+        const distribution = data.win_distribution || null;
         const dispersed = data.dispersed_bid || null;
+        const source = distribution || dispersed;
         const helper = window.BidQuantileCurve;
-        const rates = dispersed && Array.isArray(dispersed.quantile_rates)
-            ? dispersed.quantile_rates : null;
-        const percentiles = dispersed && Array.isArray(dispersed.quantile_percentiles)
-            ? dispersed.quantile_percentiles : null;
+        const rates = source && Array.isArray(source.quantile_rates)
+            ? source.quantile_rates : null;
+        const percentiles = source && Array.isArray(source.quantile_percentiles)
+            ? source.quantile_percentiles : null;
         if (helper == null || rates == null || percentiles == null
                 || rates.length === 0 || percentiles.length !== rates.length) {
             if (helper) helper.destroy();
@@ -2016,17 +2022,17 @@ $(document).ready(function() {
         return helper.render({
             rates: rates,
             percentiles: percentiles,
-            bandLowRate: dispersed.band_low_rate,
-            bandHighRate: dispersed.band_high_rate,
-            bandLowAmount: dispersed.band_low_amount,
-            bandHighAmount: dispersed.band_high_amount,
-            sampleCount: dispersed.sample_count,
-            scope: dispersed.scope,
-            scopeName: dispersed.scope_name,
+            bandLowRate: source.band_low_rate,
+            bandHighRate: source.band_high_rate,
+            bandLowAmount: source.band_low_amount,
+            bandHighAmount: source.band_high_amount,
+            sampleCount: source.sample_count,
+            scope: source.scope,
+            scopeName: source.scope_name,
             categoryLabel: bidCategoryLabel,
-            myRate: dispersed.rate_percent,
-            myAmount: dispersed.amount,
-            myQuantile: dispersed.quantile,
+            myRate: dispersed ? dispersed.rate_percent : null,
+            myAmount: dispersed ? dispersed.amount : null,
+            myQuantile: dispersed ? dispersed.quantile : null,
             lowerBoundRate: data.lower_bound_rate,
             aiRate: prediction.predicted_rate,
             aiAmount: prediction.optimal_price,
@@ -2497,6 +2503,13 @@ $(document).ready(function() {
                 $('#recommend-member-missing').toggleClass('hidden', !showMemberGap);
                 renderBlockedPublicValues(data);
                 renderBlockedGap(data);
+                // 추천 계산이 막혀도 하한율과 분위표가 있으면 분포만 그린다.
+                const distributionShown = renderBidQuantileCurve(data);
+                $('#bid-quantile-curve').toggleClass('hidden', !distributionShown);
+                $('#bid-quantile-distribution-only').toggleClass('hidden', !distributionShown);
+                if (distributionShown) {
+                    $('#price-range-chart').addClass('hidden');
+                }
                 return;
             }
         }
@@ -2524,6 +2537,7 @@ $(document).ready(function() {
         renderPriceRangeChart(data, boundsReady);
         const quantileShown = renderBidQuantileCurve(data);
         $('#bid-quantile-curve').toggleClass('hidden', !quantileShown);
+        $('#bid-quantile-distribution-only').addClass('hidden');
         if (quantileShown) {
             $('#price-range-chart').addClass('hidden');
         }

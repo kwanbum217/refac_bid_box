@@ -535,6 +535,64 @@ def _plan_rate(values: Sequence[Decimal], plan: _DispersionPlan, unit: Decimal) 
     return _interpolate_quantile(values, quantile)
 
 
+@dataclass(frozen=True)
+class WinDistribution:
+    """회원 입력과 무관한 과거 낙찰 실적 분포.
+
+    `band_low_rate`·`band_high_rate` 는 분위표의 p25·p75 그대로입니다. 회원
+    하한 때문에 구간을 옮기지 않습니다. 금액은 기초금액을 알 때만 같은
+    투찰률로 계산하며, 모르면 둘 다 None 입니다.
+    """
+
+    quantiles: tuple[Decimal, ...]
+    percentiles: tuple[int, ...]
+    band_low_rate: Decimal
+    band_high_rate: Decimal
+    band_low_amount: int | None
+    band_high_amount: int | None
+    sample_count: int
+    scope: Literal["institution", "region", "category"]
+    scope_name: str
+    window_days: int
+
+
+def win_distribution(
+    stats: dict[str, Any],
+    base_amount: Decimal | int | str | None = None,
+) -> WinDistribution:
+    """`lookup_win_interval_quantiles` 결과를 화면용 분포 값으로 바꿉니다.
+
+    `dispersed_bid` 와 같은 조회 결과를 쓰므로 분위·구간 투찰률의 단위와
+    반올림(소수 4자리)이 같습니다. 회원 보완 투찰률은 받지 않습니다.
+    """
+    quantiles = tuple(_to_decimal(value, "quantiles") for value in stats["quantiles"])
+    if len(quantiles) != WIN_INTERVAL_QUANTILE_COUNT:
+        raise ValueError(
+            f"분위는 {WIN_INTERVAL_QUANTILE_COUNT}개여야 합니다(받은 값 {len(quantiles)}개)."
+        )
+    low_rate = _interpolate_quantile(quantiles, DEFAULT_DISPERSION_BAND[0])
+    high_rate = _interpolate_quantile(quantiles, DEFAULT_DISPERSION_BAND[1])
+    base = _to_decimal(base_amount, "base_amount") if base_amount is not None else None
+    if base is not None and base > 0:
+        low_amount: int | None = _won_from_rate(base, low_rate)
+        high_amount: int | None = _won_from_rate(base, high_rate)
+    else:
+        low_amount = None
+        high_amount = None
+    return WinDistribution(
+        quantiles=quantiles,
+        percentiles=QUANTILE_PERCENTILES,
+        band_low_rate=low_rate.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_UP),
+        band_high_rate=high_rate.quantize(_RATE_QUANTUM, rounding=ROUND_HALF_UP),
+        band_low_amount=low_amount,
+        band_high_amount=high_amount,
+        sample_count=int(stats["sample_count"]),
+        scope=stats["scope"],
+        scope_name=str(stats["institution_name"]),
+        window_days=int(stats["window_days"]),
+    )
+
+
 def user_dispersed_bid(
     base_amount: Decimal,
     quantiles: Sequence[Decimal] | None,

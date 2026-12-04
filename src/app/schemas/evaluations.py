@@ -859,6 +859,43 @@ class DispersedBidPayload(BaseModel):
     window_days: int = Field(365, description="분위표 집계 기간 (일)")
 
 
+class WinDistributionPayload(BaseModel):
+    """회원 입력과 무관한 과거 낙찰 실적 분포.
+
+    추천 계산이 차단되거나 회원 하한(내 조건 추천가)이 없어도 화면이 분위 곡선과
+    낙찰 가능 구간을 그릴 수 있도록 분포만 따로 담습니다. 25~75% 구간은 과거
+    분위표의 p25·p75 그대로이며 회원 하한 때문에 옮기지 않습니다. 금액은
+    기초금액(예정가격 기준 금액)을 알 때만 같은 투찰률로 계산합니다.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    quantile_rates: list[str] = Field(
+        ..., description="과거 낙찰 실적 분위표 투찰률 (%, p05~p95 오름차순)"
+    )
+    quantile_percentiles: list[int] = Field(..., description="quantile_rates 의 분위 (5~95)")
+    band_low_rate: str = Field(
+        ..., description="낙찰 가능 구간 하한 투찰률 (%, p25, 기초금액 대비)"
+    )
+    band_high_rate: str = Field(
+        ..., description="낙찰 가능 구간 상한 투찰률 (%, p75, 기초금액 대비)"
+    )
+    band_low_amount: int | None = Field(
+        None, description="낙찰 가능 구간 하한 금액 (원, 25분위). 기초금액을 모르면 null"
+    )
+    band_high_amount: int | None = Field(
+        None, description="낙찰 가능 구간 상한 금액 (원, 75분위). 기초금액을 모르면 null"
+    )
+    sample_count: int = Field(..., description="분위표를 만든 과거 낙찰 표본 수")
+    scope: Literal["institution", "region", "category"] = Field(
+        ..., description="분위표 범위. 발주처 -> 시·도 -> 업종 순으로 대체"
+    )
+    scope_name: str | None = Field(
+        None, description="분위표 기준 이름. 발주처명 또는 시·도명, 업종은 빈 문자열"
+    )
+    window_days: int = Field(365, description="분위표 집계 기간 (일)")
+
+
 class EvaluationRecommendResponse(BaseModel):
     """무상태 투찰가 추천 계산 응답. 저장하지 않으며 근거 문장 재료를 구조화해 돌려줍니다."""
 
@@ -915,6 +952,11 @@ class EvaluationRecommendResponse(BaseModel):
     dispersed_bid: DispersedBidPayload | None = Field(
         None,
         description="사용자별 분산 추천 투찰가. 승리 구간 분위표가 없거나 추천 불가면 null",
+    )
+    win_distribution: WinDistributionPayload | None = Field(
+        None,
+        description="회원 입력과 무관한 과거 낙찰 실적 분포. 하한율이 확정되고 분위표가 있으면 "
+        "성공·차단 응답 모두에 실린다",
     )
     member_recommended_price: int | None = Field(
         None,
