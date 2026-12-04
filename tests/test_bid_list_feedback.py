@@ -2,7 +2,7 @@
 
 2026-10-06 웹 피드백 개정(업종 한정, 지역 제한) 검증.
 
-- 4개 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료)) 확정 코드 매핑과 7740 제외
+- 4개 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업) 확정 코드 매핑과 7740 제외
 - 목록 기본 조건의 4개 업종 합집합 한정과 그 안에서의 하위 선택
 - 참가가능지역 기준 지역 제한 필터와 '행 없음' 처리
 - 목록 화면의 발주처 지역·참가가능지역 표시
@@ -37,6 +37,7 @@ CONFIRMED_CODES = {
     "1165",
     "1168",
     "2775",
+    "1166",
     "1162",
     "5603",
     "5604",
@@ -116,10 +117,10 @@ def test_industry_mapping_matches_confirmed_codes():
     assert set(bid_queries.BID_INDUSTRY_CODES) == CONFIRMED_CODES
     assert "7740" not in bid_queries.BID_INDUSTRY_CODE_SET
     assert {key: label for key, label, _codes in bid_queries.BID_INDUSTRY_GROUPS} == {
-        "dispatch": "파견",
+        "dispatch": "근로자파견사업",
         "security": "경비업",
-        "sanitation": "위생관리용역업",
-        "job_placement": "직업소개사업(유료·무료)",
+        "sanitation": "건물위생관리업",
+        "job_placement": "직업소개사업",
     }
 
 

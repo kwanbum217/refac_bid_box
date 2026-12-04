@@ -446,7 +446,7 @@ jobs:
       - name: Run copilot market cache tests
         run: uv run pytest tests/test_copilot_market_cache_20261203.py -q -p no:cacheprovider
 
-      # 서비스 4개 업종(파견·경비·위생관리·유료직업소개) 과업지시서의 불리한 조항
+      # 서비스 4개 업종(근로자파견·경비·건물위생관리·직업소개) 과업지시서의 불리한 조항
       # 5개가 플래그(COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED)를 켰을 때만 스캔 결과와
       # 02 카드에 나타나고, 꺼져 있으면 기존 5개 조항 결과가 그대로인지 확인합니다.
       - name: Run copilot risk industry clause tests
@@ -575,7 +575,7 @@ jobs:
       - name: Run business identity route edge tests
         run: uv run pytest tests/test_business_identity_20261201.py tests/test_copilot_identity_route_edges_20261203.py -q -p no:cacheprovider
 
-      # 4개 서비스 업종(파견, 경비업, 위생관리용역업, 유료직업소개업) 정답 세트
+      # 4개 서비스 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업) 정답 세트
       # 후보 도구의 업종 필터·업종별 할당을 전량 시험과 별도로 확인합니다.
       # 업종 판정은 bid_queries 의 면허 코드 묶음과 license_match_clause 만 쓰고,
       # 운영 DB·네트워크에 닿지 않는 SQLite 인메모리 시험입니다.

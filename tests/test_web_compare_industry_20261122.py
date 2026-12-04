@@ -1,7 +1,7 @@
 """비교 분석 화면 4대 업종 한정 회귀 테스트.
 
 GET /api/v1/bids/compare-stats 의 전체 기간 건수·금액, 1년 창 수치, 월별 추세,
-기관별 상위 10 이 모두 4대 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료))
+기관별 상위 10 이 모두 4대 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업)
 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 세는지 고정합니다.
 
 시험은 SQLite 인메모리 픽스처(isolated_db)만 쓰며 로컬 .env, 운영 DB, Redis 에
@@ -168,7 +168,7 @@ def test_스냅숏은_업종_제한_공고와_그_결과만_센다(isolated_db):
 
 @pytest.mark.parametrize("code", INDUSTRY_CODES)
 def test_네_업종_코드는_모두_업종_안으로_센다(isolated_db, code):
-    """파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료) 코드가 모두 포함된다."""
+    """근로자파견사업, 경비업, 건물위생관리업, 직업소개사업 코드가 모두 포함된다."""
     bid_ntce_no = f"IN-{code}"
     _add_announcement(isolated_db, bid_ntce_no)
     _add_license_limit(isolated_db, bid_ntce_no, permsn_indstryty_list=f"업종/{code}")
@@ -263,4 +263,4 @@ def test_캐시와_스냅숏_키에_정의_버전이_있다(isolated_db):
     announcement_summary = dashboard.get_bid_dataset_summary(isolated_db, "announcement")
     result_summary = dashboard.get_bid_dataset_summary(isolated_db, "result")
     cache_key = dashboard._compare_stats_cache_key(announcement_summary, result_summary)
-    assert cache_key.startswith("dashboard_compare_stats:v3:")
+    assert cache_key.startswith("dashboard_compare_stats:v4:")

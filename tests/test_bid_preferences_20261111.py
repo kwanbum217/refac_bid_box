@@ -307,13 +307,13 @@ def test_mypage_edit_saves_and_displays_bid_preferences(client, isolated_db):
     assert stored.region_code == "seoul"
 
     mypage_body = auth_client.get(MYPAGE_URL).text
-    assert "위생관리용역업" in mypage_body
+    assert "건물위생관리업" in mypage_body
     assert "경비업" in mypage_body
     assert "서울특별시" in mypage_body
 
     edit_body = auth_client.get(EDIT_URL).text
     assert 'name="bid_license_codes" value="1162"' in edit_body
-    assert 'name="bid_license_codes" value="1164,1167,1165,1168,2775"' in edit_body
+    assert 'name="bid_license_codes" value="1164,1167,1165,1168,2775,1166"' in edit_body
     assert 'value="seoul" selected' in edit_body
 
 
@@ -340,7 +340,7 @@ def test_mypage_edit_rejects_unknown_region_code(client, isolated_db):
     assert stored.is_empty is True
 
 
-@pytest.mark.parametrize("code_csv", ["1162", "1164,1167,1165,1168,2775"])
+@pytest.mark.parametrize("code_csv", ["1162", "1164,1167,1165,1168,2775,1166"])
 def test_edit_form_checks_saved_industry_group(code_csv: str, client, isolated_db):
     user = _create_user(isolated_db, f"pref_group_{code_csv.split(',')[0]}")
     codes = bid_queries.normalize_license_codes(code_csv)

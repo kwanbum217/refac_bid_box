@@ -363,7 +363,7 @@ def test_run_with_industry_writes_column_and_industry_labels(isolated_db, tmp_pa
     assert summary["industry_counts"] == {"dispatch": 1, "security": 1}
     notices = _read_csv(tmp_path / "notices.csv")
     assert list(notices[0].keys()) == list(notice_columns(include_industry=True))
-    assert [row["업종"] for row in notices] == ["파견", "경비업"]
+    assert [row["업종"] for row in notices] == ["근로자파견사업", "경비업"]
 
     with (tmp_path / "labels.csv").open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -397,5 +397,5 @@ def test_industry_dry_run_reports_counts_without_files(isolated_db, tmp_path: Pa
     assert summary["selected"] == 2
     assert summary["industry_counts"] == {"security": 1, "dispatch": 1}
     assert summary["industry_quotas"] == {"security": 1, "dispatch": 1}
-    assert {row["업종"] for row in summary["selections"]} == {"경비업", "파견"}
+    assert {row["업종"] for row in summary["selections"]} == {"경비업", "근로자파견사업"}
     assert not (tmp_path / "notices.csv").exists()

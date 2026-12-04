@@ -310,7 +310,7 @@ def test_cache_keys_moved_past_cancelled_inflated_versions(monkeypatch, isolated
     written_keys = {key for key, _value, _ttl in cache.sets}
     assert bid_preferences.OPEN_BID_COUNT_CACHE_PREFIX.endswith(":v2")
     assert bid_preferences.OPEN_BID_LIST_CACHE_PREFIX.endswith(":v2")
-    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v3")
+    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v4")
     assert bid_preferences._count_cache_key(_prefs()) in written_keys
     assert (
         bid_preferences._list_cache_key(_prefs(), bid_preferences.OPEN_BID_LIST_DEFAULT_LIMIT)

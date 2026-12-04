@@ -294,7 +294,7 @@ def test_월별_매칭_분모_전체_합계도_같은_규칙을_쓴다(isolated_
 
 def test_정의_버전과_캐시_키_버전이_올라간다(isolated_db):
     """(d) 새 정의가 옛 스냅숏·옛 응답 캐시를 재사용하지 않도록 버전을 올린다."""
-    assert snapshots.COMPARE_STATS_DEFINITION_VERSION == 3
+    assert snapshots.COMPARE_STATS_DEFINITION_VERSION == 4
     for key in (
         snapshots.SNAPSHOT_KEY_AGENCY_TOP10,
         snapshots.SNAPSHOT_KEY_MATCHED_COUNT,
@@ -302,10 +302,10 @@ def test_정의_버전과_캐시_키_버전이_올라간다(isolated_db):
         snapshots.SNAPSHOT_KEY_RESULT_BY_MONTH,
         snapshots.SNAPSHOT_KEY_INDUSTRY_TOTALS,
     ):
-        assert key.endswith(":v3")
+        assert key.endswith(":v4")
 
     announcement_summary = dashboard.get_bid_dataset_summary(isolated_db, "announcement")
     result_summary = dashboard.get_bid_dataset_summary(isolated_db, "result")
     cache_key = dashboard._compare_stats_cache_key(announcement_summary, result_summary)
-    assert cache_key.startswith("dashboard_compare_stats:v3:")
+    assert cache_key.startswith("dashboard_compare_stats:v4:")
     assert f":defv{snapshots.COMPARE_STATS_DEFINITION_VERSION}:" in cache_key

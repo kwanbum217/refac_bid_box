@@ -285,7 +285,7 @@ def test_bids_route_ignores_invalid_lic_in_search(monkeypatch, logged_in_client,
 # (f) 페이지 링크에 lic 보존 및 안내 문구 렌더링, 업종 선택지 캐싱
 # --------------------------------------------------------------------------- #
 
-SECURITY_CODES_CSV = "1164,1167,1165,1168,2775"
+SECURITY_CODES_CSV = "1164,1167,1165,1168,2775,1166"
 
 
 def test_bids_page_preserves_lic_in_pagination_and_form(monkeypatch, logged_in_client, isolated_db):
@@ -314,7 +314,7 @@ def test_bids_page_preserves_lic_in_pagination_and_form(monkeypatch, logged_in_c
     assert f'value="{SECURITY_CODES_CSV}"' in html
 
     # 2. 다음 페이지 링크에 업종 코드 보존
-    assert "lic=1164%2C1167%2C1165%2C1168%2C2775" in html
+    assert "lic=1164%2C1167%2C1165%2C1168%2C2775%2C1166" in html
     assert "page=2" in html
 
     # 3. 계약 안내 문구 노출
@@ -379,7 +379,7 @@ def test_bids_route_passes_multiple_lic_codes_to_search(monkeypatch, logged_in_c
     monkeypatch.setattr(settings, "MEILI_ENABLED", True, raising=False)
     monkeypatch.setattr("src.app.services.search_index.MeiliSearchClient.search", search_mock)
 
-    response = logged_in_client.get("/bids/", params={"lic": "1164,1167,1165,1168,2775"})
+    response = logged_in_client.get("/bids/", params={"lic": "1164,1167,1165,1168,2775,1166"})
     assert response.status_code == 200
     assert search_mock.call_args.kwargs["license_codes"] == [
         "1164",
@@ -387,6 +387,7 @@ def test_bids_route_passes_multiple_lic_codes_to_search(monkeypatch, logged_in_c
         "1165",
         "1168",
         "2775",
+        "1166",
     ]
     assert "license_code" not in search_mock.call_args.kwargs
 

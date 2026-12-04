@@ -290,14 +290,15 @@ def normalize_license_code(lic: str | None) -> str:
     return candidate if len(candidate) == 4 and candidate.isdigit() else ""
 
 
-# 4개 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료))의 확정 면허 코드 매핑입니다.
+# 4개 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업)의 확정 면허 코드 매핑입니다.
+# 라벨은 조달청 '업종 및 근거법규 내역'(UI-ADOBAA-001R) 공식 표기를 따릅니다.
 # 명칭 부분 문자열로 연결하지 않고 코드 묶음으로만 판정합니다. 7740 가축방역위생관리업은
 # 별개 업종이라 포함하지 않습니다.
 BID_INDUSTRY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("dispatch", "파견", ("1172",)),
-    ("security", "경비업", ("1164", "1167", "1165", "1168", "2775")),
-    ("sanitation", "위생관리용역업", ("1162",)),
-    ("job_placement", "직업소개사업(유료·무료)", ("5603", "5604", "5601", "5602")),
+    ("dispatch", "근로자파견사업", ("1172",)),
+    ("security", "경비업", ("1164", "1167", "1165", "1168", "2775", "1166")),
+    ("sanitation", "건물위생관리업", ("1162",)),
+    ("job_placement", "직업소개사업", ("5603", "5604", "5601", "5602")),
 )
 BID_INDUSTRY_CODES: tuple[str, ...] = tuple(
     code for _key, _label, codes in BID_INDUSTRY_GROUPS for code in codes
@@ -1050,7 +1051,7 @@ def list_results(
     page: int = 1,
     lic: str | None = None,
 ) -> OffsetPage:
-    """낙찰 결과 목록을 4개 업종(파견·경비·위생관리·직업소개) 제한 공고로 좁혀 돌려줍니다.
+    """낙찰 결과 목록을 4개 업종(근로자파견·경비·건물위생관리·직업소개) 제한 공고로 좁혀 돌려줍니다.
 
     업종 선택 UI 는 아직 없으므로 `lic` 를 넘기지 않으면 4개 업종 전체가 기본 조건입니다.
     공고 탐색과 달리 업종 제한 행이 없는 결과는 두 경로 모두에서 빠집니다.
