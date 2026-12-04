@@ -40,6 +40,7 @@ from src.app.services.copilot.qualification import (
     numeric_key,
 )
 from src.app.services.copilot.risk_findings import RISK_LEVEL_HIGH
+from src.app.services.copilot.risk_scan import RULE_VERSION
 from src.app.services.copilot.self_report import UserLicenseBasis
 
 _KIND_LICENSE = "license"
@@ -195,7 +196,11 @@ def _scope_statement(keys: Sequence[NoticeKey], user_id: int, *, dialect: str = 
             literal(None, String).label("col4"),
             func.count(BidRiskFinding.id).label("count_value"),
         )
-        .where(notice_filter_risk, BidRiskFinding.level == RISK_LEVEL_HIGH)
+        .where(
+            notice_filter_risk,
+            BidRiskFinding.level == RISK_LEVEL_HIGH,
+            BidRiskFinding.rule_version == RULE_VERSION,
+        )
         .group_by(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord)
     )
     return union_all(license_part, region_part, preference_part, held_part, risk_part)

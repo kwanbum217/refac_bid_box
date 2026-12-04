@@ -460,6 +460,112 @@ async def collect_and_analyze_notice(
 
 
 @traced_worker_task
+async def analyze_stored_notice(
+    ctx: dict[str, Any], bid_ntce_no: str, bid_ntce_ord: str = "000"
+) -> dict[str, Any]:
+    """저장된 첨부 텍스트만으로 02 카드 리스크 결과를 다시 분석합니다.
+
+    규칙 버전이 올라간 뒤 옛 버전 결과만 남은 공고를 내려받기 없이 재분석하는
+    작업입니다(`collect_trigger.request_collection` 이 큐에 넣음). 내려받기와
+    첨부 추출은 건너뛰고 `risk_findings.analyze_notice` 만 돕니다. 중복 방지
+    잠금과 실패 억제 표시는 수집 작업과 같은 키와 TTL 규칙을 씁니다. 새 결과가
+    0건이면 같은 첨부로 다시 돌려도 결과가 같으므로, 수집 작업의 '저장 0건'
+    규칙과 같이 24시간 재시도를 쉬게 해 카드 요청마다 같은 분석이 반복되지
+    않게 합니다.
+    """
+    from src.app.services.copilot import collect_trigger as trigger
+
+    def _attempt() -> dict[str, Any]:
+        # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+        from src.app.services.copilot.risk_findings import (
+            analyze_notice,
+            contract_kind_for_category,
+            contract_scope_for_institution,
+        )
+
+        session = SessionLocal()
+        try:
+            announcement = session.execute(
+                select(BidAnnouncement).where(
+                    BidAnnouncement.bid_ntce_no == bid_ntce_no,
+                    BidAnnouncement.bid_ntce_ord == bid_ntce_ord,
+                )
+            ).scalar_one_or_none()
+            if announcement is None:
+                return {"status": "not_found", "stored": 0, "failed": 0, "skipped": 0}
+            findings = analyze_notice(
+                session,
+                bid_ntce_no=bid_ntce_no,
+                bid_ntce_ord=bid_ntce_ord,
+                contract_kind=contract_kind_for_category(announcement.category),
+                contract_scope=contract_scope_for_institution(announcement.dminstt_nm),
+            )
+            session.commit()
+            return {
+                "status": "success",
+                "stored": 1 if findings else 0,
+                "failed": 0,
+                "skipped": 0,
+                "findings": len(findings),
+            }
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _work() -> dict[str, Any]:
+        attempts = len(COLLECT_TRANSIENT_DB_RETRY_DELAYS) + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return _attempt()
+            except Exception as exc:
+                if attempt >= attempts or not is_transient_db_error(exc):
+                    raise
+                delay = COLLECT_TRANSIENT_DB_RETRY_DELAYS[attempt - 1]
+                logger.warning(
+                    "코파일럿 저장 첨부 재분석 일시 DB 오류, %.1f초 뒤 재시도 (%d/%d, %s/%s): %s",
+                    delay,
+                    attempt,
+                    attempts,
+                    bid_ntce_no,
+                    bid_ntce_ord,
+                    exc,
+                )
+                _wait_before_collect_retry(delay)
+        raise RuntimeError("코파일럿 저장 첨부 재분석 재시도가 결과 없이 끝났습니다.")
+
+    redis = ctx.get("redis")
+    try:
+        result = await asyncio.to_thread(_work)
+    except Exception as exc:
+        logger.exception("코파일럿 저장 첨부 재분석 실패 (%s/%s)", bid_ntce_no, bid_ntce_ord)
+        await trigger.mark_collect_failed(
+            redis,
+            bid_ntce_no,
+            bid_ntce_ord,
+            ttl_seconds=(
+                trigger.COLLECT_TRANSIENT_FAILED_TTL_SECONDS if is_transient_db_error(exc) else None
+            ),
+        )
+        await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
+        return {"status": "failed", **safe_error(exc)}
+
+    if trigger.should_suppress_retry(result):
+        await trigger.mark_collect_failed(
+            redis,
+            bid_ntce_no,
+            bid_ntce_ord,
+            ttl_seconds=trigger.suppress_ttl_seconds(result),
+        )
+        await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
+    else:
+        await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
+        await trigger.clear_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
+    return result
+
+
+@traced_worker_task
 @_record_schedule("copilot_attachment_purge")
 async def attachment_purge_task(ctx: dict[str, Any]) -> dict[str, Any]:
     """매주 일요일 04:40, 90일 지난 첨부 원본 파일만 지웁니다.

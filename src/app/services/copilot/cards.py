@@ -63,11 +63,13 @@ from src.app.services.copilot.qualification import (
 from src.app.services.copilot.risk_findings import (
     finding_status,
     finding_text,
+    has_legacy_only_findings,
     has_stored_attachments,
     highest_by_clause,
 )
 from src.app.services.copilot.risk_scan import (
     INDUSTRY_CLAUSES,
+    RULE_VERSION,
     industry_clauses_enabled,
 )
 from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
@@ -263,7 +265,13 @@ def load_cards(
     stored_attachment = has_stored_attachments(session, facts.key[0], facts.key[1])
     collect_status: str | None = None
     collect_retry_after: datetime | None = None
-    if not facts.risk_findings and not stored_attachment:
+    # 현재 규칙 버전 결과가 없으면 수집을 요청합니다. 저장된 첨부가 있어도 옛
+    # 버전 행뿐이면 재분석 작업을 넣고, 결과가 아예 없던 공고는 요청하지 않고
+    # 기존처럼 `stored` 상태로 둡니다.
+    needs_reanalysis = stored_attachment and has_legacy_only_findings(
+        session, facts.key[0], facts.key[1]
+    )
+    if not facts.risk_findings and (not stored_attachment or needs_reanalysis):
         try:
             result = request_collection(
                 session,
@@ -622,15 +630,17 @@ def _risk_card(
     visible = _visible_findings(findings)
     if visible:
         return _risk_card_with_findings(notice, attachment_count, computed_at, visible)
-    if collect_status in {RISK_CARD_COLLECTING, RISK_CARD_UNAVAILABLE}:
-        return _risk_card_with_collect_status(
-            notice,
-            attachment_count,
-            computed_at,
-            collect_status,
-            retry_after=collect_retry_after,
-        )
     if stored_attachment:
+        # 저장된 첨부가 있으면 재분석이 끝나기 전에도 "원문을 가져오지 못했습니다"
+        # 로 보이지 않게 합니다. 재분석 중일 때만 진행 상태를 보여 줍니다.
+        if collect_status == RISK_CARD_COLLECTING:
+            return _risk_card_with_collect_status(
+                notice,
+                attachment_count,
+                computed_at,
+                collect_status,
+                retry_after=collect_retry_after,
+            )
         return {
             "card": CARD_RISK,
             "version": CARD_VERSION,
@@ -655,6 +665,14 @@ def _risk_card(
             ],
             "tier": TIER_FREE,
         }
+    if collect_status in {RISK_CARD_COLLECTING, RISK_CARD_UNAVAILABLE}:
+        return _risk_card_with_collect_status(
+            notice,
+            attachment_count,
+            computed_at,
+            collect_status,
+            retry_after=collect_retry_after,
+        )
     return {
         "card": CARD_RISK,
         "version": CARD_VERSION,
@@ -678,14 +696,17 @@ def _risk_card(
 def _visible_findings(
     findings: Sequence[BidRiskFinding],
 ) -> list[BidRiskFinding]:
-    """플래그가 꺼져 있으면 저장된 업종 조항을 카드에서 숨깁니다.
+    """카드에 노출할 결과만 고릅니다.
 
-    플래그를 켜 두었다가 끈 뒤에도 이전 스캔 결과가 DB 에 남을 수 있으므로,
-    화면 경로에서 한 번 더 걸러 정답 세트 채점 전 노출을 막습니다.
+    플래그가 꺼져 있으면 저장된 업종 조항을 숨깁니다. 플래그를 켜 두었다가 끈
+    뒤에도 이전 스캔 결과가 DB 에 남을 수 있으므로, 화면 경로에서 한 번 더 걸러
+    정답 세트 채점 전 노출을 막습니다. 규칙 버전이 다른 옛 행도 같은 이유로
+    거릅니다. 옛 행은 지우지 않고 읽기 경로에서만 제외합니다.
     """
+    current = [finding for finding in findings if finding.rule_version == RULE_VERSION]
     if industry_clauses_enabled():
-        return list(findings)
-    return [finding for finding in findings if finding.clause not in INDUSTRY_CLAUSES]
+        return current
+    return [finding for finding in current if finding.clause not in INDUSTRY_CLAUSES]
 
 
 def _risk_card_with_collect_status(

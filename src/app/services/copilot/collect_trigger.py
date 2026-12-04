@@ -6,9 +6,14 @@
 | 결과 | 의미 |
 | --- | --- |
 | `stored` | 저장된 첨부가 이미 있어 큐에 넣지 않음 |
-| `queued` | 이번 요청이 수집 작업을 큐에 넣음 |
-| `in_progress` | 다른 요청이 이미 수집 중 |
+| `queued` | 이번 요청이 수집 작업(또는 옛 규칙 버전만 남은 공고의 재분석 작업)을 큐에 넣음 |
+| `in_progress` | 다른 요청이 이미 수집·재분석 중 |
 | `failed_recent` | 최근 시도가 실패했거나 Redis·큐 장애로 조용히 건너뜀 |
+
+저장된 첨부가 있는 공고라도 리스크 결과가 옛 규칙 버전 행뿐이면(현재 버전 행
+0건, 옛 버전 행 1건 이상) 내려받기 없이 저장된 첨부 텍스트만으로 재분석하는
+작업을 큐에 넣습니다. 규칙 버전을 올린 뒤에도 옛 값이 화면에 남지 않게 하려는
+것이며, 결과가 하나도 없던 공고는 지금처럼 `stored` 입니다.
 
 중복 수집은 Redis `SET NX EX 900` 잠금으로 막습니다. 02 카드를 여러 번 열어도
 작업이 한 번만 들어가고, 같은 공고의 첨부가 모두 `failed` 이면서 억제 표시가
@@ -37,11 +42,15 @@ from sqlalchemy.orm import Session
 from src.app.core.cache import RedisConnection
 from src.app.models.attachments import ATTACHMENT_STATUS_FAILED, BidAttachmentFile
 from src.app.services.copilot.qualification import SEOUL_TZ
-from src.app.services.copilot.risk_findings import has_stored_attachments
+from src.app.services.copilot.risk_findings import (
+    has_legacy_only_findings,
+    has_stored_attachments,
+)
 
 logger = logging.getLogger(__name__)
 
 COLLECT_TASK_NAME = "collect_and_analyze_notice"
+ANALYZE_TASK_NAME = "analyze_stored_notice"
 COLLECT_KEY_PREFIX = "copilot:collect:"
 COLLECT_FAILED_SUFFIX = ":failed"
 
@@ -219,6 +228,18 @@ def _enqueue_collect_job(bid_ntce_no: str, bid_ntce_ord: str) -> bool:
     return created is True
 
 
+def _enqueue_reanalyze_job(bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """Arq 큐에 저장된 첨부 재분석 작업을 넣습니다. 시험은 이 함수를 대체합니다."""
+    from src.app.services.automation_jobs import enqueue_arq_job_reporting_dedupe
+
+    created = enqueue_arq_job_reporting_dedupe(
+        ANALYZE_TASK_NAME,
+        bid_ntce_no=bid_ntce_no,
+        bid_ntce_ord=bid_ntce_ord,
+    )
+    return created is True
+
+
 def request_collection(
     session: Session,
     redis: Any,
@@ -231,6 +252,8 @@ def request_collection(
 
     반환값은 `stored`/`queued`/`in_progress`/`failed_recent` 중 하나입니다.
     `now` 는 호출 시각을 맞추기 위한 인자이며 잠금 TTL 은 Redis 가 셉니다.
+    저장된 첨부가 있고 결과가 옛 규칙 버전 행뿐이면 수집 대신 재분석 작업을
+    넣습니다. 잠금·실패 억제 표시는 수집 작업과 같은 키와 TTL 을 씁니다.
     """
     del now  # 시각은 Redis TTL 과 작업 쪽 기록이 담당합니다.
     normalized = _normalize(bid_ntce_no, bid_ntce_ord)
@@ -238,7 +261,9 @@ def request_collection(
         return RESULT_FAILED_RECENT
     notice_no, notice_ord = normalized
 
-    if has_stored_attachments(session, notice_no, notice_ord):
+    stored = has_stored_attachments(session, notice_no, notice_ord)
+    reanalyze = stored and has_legacy_only_findings(session, notice_no, notice_ord)
+    if stored and not reanalyze:
         return RESULT_STORED
 
     client: Any = None
@@ -267,7 +292,8 @@ def request_collection(
         return RESULT_FAILED_RECENT
 
     try:
-        if not _enqueue_collect_job(notice_no, notice_ord):
+        enqueue = _enqueue_reanalyze_job if reanalyze else _enqueue_collect_job
+        if not enqueue(notice_no, notice_ord):
             _safe_delete(client, lock_key(notice_no, notice_ord))
             return RESULT_FAILED_RECENT
     except Exception as exc:
