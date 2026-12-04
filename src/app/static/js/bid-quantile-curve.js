@@ -513,8 +513,8 @@
         var notice = '분위: 과거 낙찰 실적을 낮은 순으로 줄 세웠을 때의 위치입니다.'
             + ' 표본이 30건 미만이면 시·도 또는 업종 기준으로 넓혀 표시합니다.';
         var sample = numberOrNull(payload.sampleCount);
-        if (scope && scope !== 'institution') {
-            notice += ' 발주처 낙찰 실적이 부족해 ' + scope + ' 기준으로 표시합니다.';
+        if (payload.scope && payload.scope !== 'institution') {
+            notice += ' 발주처 낙찰 실적이 부족해 ' + (scope || '업종') + ' 기준으로 표시합니다.';
         } else if (sample !== null && sample < 30) {
             notice += ' 표본이 30건 미만이라 참고용으로 표시합니다.';
         }
