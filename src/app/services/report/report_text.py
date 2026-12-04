@@ -328,11 +328,19 @@ def _parse_lines(raw: str) -> list[str]:
     return lines
 
 
+def _normalize_number(token: str) -> str:
+    return re.sub(r"[,\s]", "", token)
+
+
 def _has_unknown_number(lines: list[str], fact_lines: list[str]) -> bool:
-    known = re.sub(r"[,\s]", "", "\n".join(fact_lines))
+    known = {
+        _normalize_number(token)
+        for fact_line in fact_lines
+        for token in _NUMBER_RE.findall(fact_line)
+    }
     for line in lines:
-        for match in _NUMBER_RE.findall(line):
-            if match.replace(",", "") not in known:
+        for token in _NUMBER_RE.findall(line):
+            if _normalize_number(token) not in known:
                 return True
     return False
 

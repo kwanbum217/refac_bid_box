@@ -204,6 +204,40 @@ def test_llm_summary_hallucinated_number_falls_back() -> None:
     assert result.reason == "hallucinated_number"
 
 
+def test_llm_summary_truncated_amount_falls_back() -> None:
+    from src.app.services.report.report_text import llm_summary
+
+    facts = _facts()
+    facts["prediction"]["ai_price"] = 123456789012
+    backend = _FakeBackend("AI 예측가 123,456,789원\n낙찰률 88.0374%\n표본 412건")
+    result = llm_summary(facts, backend)
+    assert result.source == "template"
+    assert result.reason == "hallucinated_number"
+
+
+def test_llm_summary_exact_amount_passes() -> None:
+    from src.app.services.report.report_text import llm_summary
+
+    backend = _FakeBackend("AI 예측가 181,673,161원\n낙찰률 88.0374%\n표본 412건")
+    result = llm_summary(_facts(), backend)
+    assert result.source == "llm"
+    assert result.reason is None
+
+
+def test_has_unknown_number_rejects_rounded_rate() -> None:
+    from src.app.services.report.report_text import _has_unknown_number
+
+    fact_lines = ["낙찰률 88.0374%"]
+    assert _has_unknown_number(["낙찰률 88.037%입니다."], fact_lines) is True
+
+
+def test_has_unknown_number_rejects_digit_prefix() -> None:
+    from src.app.services.report.report_text import _has_unknown_number
+
+    fact_lines = ["표본 12건"]
+    assert _has_unknown_number(["표본 1건"], fact_lines) is True
+
+
 def test_llm_summary_long_output_falls_back() -> None:
     from src.app.services.report.report_text import llm_summary
 
