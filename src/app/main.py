@@ -26,6 +26,7 @@ from src.app.api.v1.evaluations import router as evaluations_router
 from src.app.api.v1.health import _safe_failure_detail, warmup_state
 from src.app.api.v1.health import router as health_router
 from src.app.api.v1.predictions import router as predictions_router
+from src.app.api.v1.reports import router as reports_router
 from src.app.core.config import Settings, get_app_version, settings
 from src.app.core.csp import ContentSecurityPolicyMiddleware
 from src.app.core.logging_config import DEFAULT_DATE_FORMAT, DEFAULT_LOG_FORMAT, configure_logging
@@ -531,6 +532,8 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     app.include_router(accounts_router, prefix="/api/v1")
     app.include_router(copilot_router, prefix="/api/v1")
     app.include_router(documents_router, prefix="/api/v1")
+    # 보고서 데이터 API 는 통합 Task 에서 OpenAPI 기준선과 함께 공개 범위를 확정합니다.
+    app.include_router(reports_router, prefix="/api/v1", include_in_schema=False)
 
     # SSR 화면은 원본 Django 경로를 그대로 사용하므로 prefix 없이 마지막에 포함합니다.
     app.include_router(ui_router)
