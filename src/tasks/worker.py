@@ -86,6 +86,7 @@ from src.tasks.scheduled_tasks import (
     WIN_RECORDS_REFRESH_HOUR,
     WIN_RECORDS_REFRESH_JOB_TIMEOUT_SECONDS,
     WIN_RECORDS_REFRESH_MINUTE,
+    analyze_stored_notice,
     attachment_purge_task,
     backup_schedule_task,
     band_regime_daily_task,
@@ -549,6 +550,7 @@ class WorkerSettings:
         warm_rag_region_stats_task,
         intraday_collect_task,
         collect_and_analyze_notice,
+        analyze_stored_notice,
     ]
     # 원본 Harness 야간 트리거와 Airflow 주간 재학습 DAG 를 같은 시각으로 이식했습니다.
     # 워커가 여러 대여도 arq 는 크론을 한 번만 실행합니다.

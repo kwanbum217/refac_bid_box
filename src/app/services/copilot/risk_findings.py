@@ -20,7 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, select, tuple_
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -206,7 +206,12 @@ def _without_contract_baseline(finding: RiskFinding) -> RiskFinding:
 def load_findings(
     session: Session, keys: Iterable[NoticeKey]
 ) -> dict[NoticeKey, tuple[BidRiskFinding, ...]]:
-    """공고 여러 건의 결과를 IN 1회로 읽습니다. 순서는 기록 순서입니다."""
+    """공고 여러 건의 결과를 IN 1회로 읽습니다. 순서는 기록 순서입니다.
+
+    읽기 경로는 현재 규칙 버전(`RULE_VERSION`) 행만 돌려줍니다. 규칙 버전을 올린
+    뒤에도 옛 버전 행은 지우지 않으므로(데이터 보존), 화면에 옛 버전 값이 섞여
+    보이지 않도록 여기서 거릅니다.
+    """
     normalized: list[NoticeKey] = []
     for number, order in keys:
         text = str(number or "").strip()
@@ -220,7 +225,10 @@ def load_findings(
         return result
     rows = session.execute(
         select(BidRiskFinding)
-        .where(tuple_(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord).in_(normalized))
+        .where(
+            tuple_(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord).in_(normalized),
+            BidRiskFinding.rule_version == RULE_VERSION,
+        )
         .order_by(BidRiskFinding.id.asc())
     ).scalars()
     collected: dict[NoticeKey, list[BidRiskFinding]] = {key: [] for key in normalized}
@@ -245,6 +253,28 @@ def has_stored_attachments(session: Session, bid_ntce_no: str, bid_ntce_ord: str
         .limit(1)
     ).first()
     return row is not None
+
+
+def has_legacy_only_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """현재 규칙 버전 결과가 없고 옛 버전 결과만 남아 있는지 확인합니다.
+
+    규칙 버전을 올리면 같은 공고의 옛 버전 행은 지우지 않으므로(데이터 보존),
+    화면에서 옛 버전 값이 사라지려면 저장된 첨부로 다시 분석해야 합니다. 이
+    함수는 재분석이 필요한 공고만 골라 냅니다. 결과가 하나도 없는 공고는
+    False 이므로 기존처럼 `stored` 상태로 남습니다.
+    """
+    rows = session.execute(
+        select(BidRiskFinding.rule_version, func.count(BidRiskFinding.id))
+        .where(
+            BidRiskFinding.bid_ntce_no == bid_ntce_no,
+            BidRiskFinding.bid_ntce_ord == bid_ntce_ord,
+        )
+        .group_by(BidRiskFinding.rule_version)
+    ).all()
+    counts: dict[str, int] = {str(version): int(count or 0) for version, count in rows}
+    if not counts or counts.get(RULE_VERSION, 0) > 0:
+        return False
+    return any(count > 0 for count in counts.values())
 
 
 def count_high(findings: Iterable[BidRiskFinding]) -> int:

@@ -480,6 +480,13 @@ jobs:
       - name: Run quantile distribution only tests
         run: uv run pytest tests/test_quantile_distribution_only_20261204.py -q -p no:cacheprovider
 
+      # 규칙 버전을 올려도 옛 버전 결과가 카드·요약·목록 칩에 남지 않도록 읽기
+      # 경로가 현재 RULE_VERSION 만 거르는지, 옛 버전 행만 남은 공고는 저장된
+      # 첨부로 재분석 작업을 큐에 넣는지, 일괄 재분석 스크립트가 드라이런에서
+      # 쓰지 않고 --apply 에서 옛 행을 지우지 않는지 SQLite 로 확인합니다.
+      - name: Run copilot risk rule version filter tests
+        run: uv run pytest tests/test_copilot_risk_version_filter_20261204.py -q -p no:cacheprovider
+
       # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
       # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
       # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·

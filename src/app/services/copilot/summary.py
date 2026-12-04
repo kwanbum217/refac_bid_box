@@ -50,6 +50,7 @@ from src.app.services.copilot.risk_findings import (
     high_risk_phrase,
     load_findings,
 )
+from src.app.services.copilot.risk_scan import RULE_VERSION
 from src.app.services.copilot.self_report import (
     HELD_LICENSE_BASIS,
     HELD_LICENSE_NOTICE,
@@ -249,15 +250,17 @@ def _risk_line(
     """02 카드 상태를 반영한 리스크 줄.
 
     높음 항목이 있으면 그 요약을, 분석이 끝났으면 카드 판정과 발견 건수를,
-    아직 분석 전이면 1단계 준비 중 문구를 씁니다.
+    아직 분석 전이면 1단계 준비 중 문구를 씁니다. 호출자가 옛 규칙 버전 행을
+    함께 넘겨도 현재 버전 결과만 셉니다.
     """
-    high_text = high_risk_phrase(findings)
+    current = [finding for finding in findings if finding.rule_version == RULE_VERSION]
+    high_text = high_risk_phrase(current)
     if high_text:
         return high_text
-    if findings or stored_attachment:
+    if current or stored_attachment:
         return RISK_READY_LINE_TEMPLATE.format(
             label=RISK_READY_LABEL,
-            count=len(findings),
+            count=len(current),
         )
     return RISK_LINE_TEMPLATE.format(count=attachment_count)
 
@@ -278,7 +281,11 @@ def build_chips(
     hint = market.hint if market is not None else None
     if hint is not None:
         hints.append(hint)
-    high_count = risk_high_count if risk_high_count is not None else count_high(risk_findings)
+    high_count = risk_high_count
+    if high_count is None:
+        high_count = count_high(
+            [finding for finding in risk_findings if finding.rule_version == RULE_VERSION]
+        )
     if high_count:
         hints.append(RISK_CHIP_HINT_TEMPLATE.format(count=high_count))
     if hints:

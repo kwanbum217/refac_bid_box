@@ -16,6 +16,7 @@ from sqlalchemy import event
 
 from src.app.core.timeutil import utcnow
 from src.app.models.attachments import BidRiskFinding
+from src.app.services.copilot.risk_scan import RULE_VERSION
 from tests.test_copilot_api_20261201 import (
     _seed_interval,
     _seed_notice,
@@ -59,7 +60,7 @@ def _seed_varied_notices(db: Any) -> None:
             baseline="1.0",
             level="high",
             method="rule",
-            rule_version="r1",
+            rule_version=RULE_VERSION,
             created_at=utcnow(),
         )
     )
