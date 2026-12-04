@@ -466,6 +466,13 @@ jobs:
       - name: Run copilot risk multisentence rule tests
         run: uv run pytest tests/test_risk_scan_multisentence_20261204.py -q -p no:cacheprovider
 
+      # 납기·계약기간 규칙이 '2027년 1월 1일부터 2028년 12월 31일까지' 같은
+      # 달력 날짜의 일(day)을 기간 일수로 읽던 결함을 고정합니다. 날짜 범위는
+      # 종료일을 포함한 일수로 계산하고, 날짜만 있는 문장은 기간 발견을 만들지
+      # 않는지 전량 시험과 별도로 빠르게 확인합니다.
+      - name: Run copilot risk period date misread tests
+        run: uv run pytest tests/test_copilot_risk_period_date_misread_20261204.py -q -p no:cacheprovider
+
       # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
       # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
       # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·

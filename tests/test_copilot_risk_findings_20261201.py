@@ -194,7 +194,7 @@ def test_analyze_notice_records_findings_with_quote_and_location(isolated_db) ->
     assert delay.file_id == stored.id
     assert delay.quote == DELAY_TEXT
     assert delay.method == "rule"
-    assert delay.rule_version == "v1"
+    assert delay.rule_version == "v2"
     assert delay.created_at == datetime(2026, 12, 1, 10, 0, 0)
 
     unilateral = by_clause["unilateral_change"]
@@ -381,7 +381,7 @@ def test_chips_bulk_query_count_stays_within_budget(api_client, isolated_db) -> 
                 location="page:1",
                 quote=DELAY_TEXT,
                 method="rule",
-                rule_version="v1",
+                rule_version="v2",
                 created_at=utcnow(),
             )
         )

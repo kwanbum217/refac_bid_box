@@ -49,7 +49,7 @@ def test_delay_penalty_above_baseline_is_high() -> None:
     assert finding.unit == "per_mille_per_day"
     assert finding.level == "high"
     assert finding.method == "rule"
-    assert finding.rule_version == "v1"
+    assert finding.rule_version == "v2"
     assert finding.location == {"unit_type": "page", "index": 1}
 
 
