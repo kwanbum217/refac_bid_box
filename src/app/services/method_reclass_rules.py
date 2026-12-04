@@ -59,7 +59,13 @@ from typing import Protocol
 # 인용 선택 교정을 적용합니다. 판정(verdict)은 F1 의 정당한 회복 말고는 바꾸지
 # 않고, 부적격 판정의 인용만 근거 등급(A~E)으로 다시 고릅니다. 보일러플레이트만
 # 걸린 공고는 인용을 비우고 quote_basis 로 사유를 남깁니다.
-RULE_VERSION = "r12-20261204"
+#
+# r13 은 r11 검수지(reclass_undetermined_review_sheet_r11_20261204.md 6장 표 2 첫
+# 행)의 조건부 저가 어형 후보를 보류 문서에만 적용합니다. 문서에 적격심사 계열
+# 어구가 있으면 R8-B1 과 같은 가드로 막고, 낙찰하한율 이상 최저가격 제출자를
+# 심사하여 낙찰자로 정하는 문장(R25BK00717187·R25BK00794124 형)은 점수·배점이
+# 없어도 적격심사 공고이므로 심사 예외로 막습니다.
+RULE_VERSION = "r13-20261204"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -696,6 +702,30 @@ _R8B1_LOW_PRICE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 # 않습니다. 이 규칙은 보류로 끝난 문서에만 호출되므로 적격 확정을 뒤집지 않습니다.
 _R8B1_DOCUMENT_GUARD = re.compile(r"적격심사|종합평점|통과점수|배점|평점|세부기준")
 R8B1_LOW_PRICE_RULE_ID = "R8-B1_low_price_safe"
+
+# r13(2026-12-04): r11 검수지 6장 표 2 첫 행의 조건부 후보입니다. 보류 문서에
+# 남은 저가 낙찰 어형 세 갈래를 문서 단위로 좁혀 회복합니다.
+#   - 예정가격 이하 ... 최저가
+#   - 최저가(격)으로 입찰
+#   - 최저가격 (으로) (견적서를) 제출한 자
+# R8-B1 과 같은 적격심사 계열 문서 가드를 먼저 적용하고, 아래 심사 예외도 함께
+# 봅니다. 이 규칙은 보류로 끝난 문서에만 호출되므로 확정 판정을 뒤집지 않습니다.
+_R13_LOW_PRICE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"예정가격이하[^.]{0,24}?최저가(?:격)?",
+        r"최저가(?:격)?(?:으로|로)입찰",
+        r"최저가격(?:으로)?(?:견적서를)?제출(?:한)?자",
+    )
+)
+_R13_DOCUMENT_GUARD = _R8B1_DOCUMENT_GUARD
+# 심사해 낙찰자를 정하는 문장은 점수·배점이 없어도 자격 심사 절차이므로 저가
+# 낙찰 어형만으로 아님을 확정하지 않습니다. 압축 텍스트에는 공백이 없으므로
+# '심사하여'와 '심사를 하여'를 모두 `심사(?:를)?하여`로 잡고, '입찰자격심사'와
+# '입찰자격 심사'는 뒤따르는 낙찰자 결정 어구와 함께 걸립니다. 원문 캐시 전수
+# 측정에서 반례를 막는 어구는 이 하나뿐이어서 가장 좁은 집합으로 둡니다.
+_R13_SCREENING_EXCEPTION = re.compile(r"심사(?:를)?하여[^.]{0,60}?낙찰자")
+R13_CONDITIONAL_LOW_PRICE_RULE_ID = "R13-1_low_price_conditional"
 
 # 5장 1번: 기준명 안의 '협상'을 실제 협상 계약 신호로 세지 않습니다. 기준명·지침
 # 머리글의 범위 문구만 골라 D5 판정 전에 제외합니다.
@@ -1791,19 +1821,53 @@ def _r8b1_safe_low_price(
     return None
 
 
+def _r13_conditional_low_price(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """보류 문서에서 저가 낙찰 어형 세 갈래를 조건부로 아님으로 회복합니다.
+
+    문서 어디든 적격심사 계열 어구가 있거나 심사로 낙찰자를 정하는 문장이
+    있으면 적용하지 않습니다. 호출부가 보류로 끝난 문서에만 부르므로,
+    이미 확정된 적격·비적격 판정을 뒤집지 않습니다.
+    """
+    document = "".join(text.compact for _segment, text in prepared)
+    if _R13_DOCUMENT_GUARD.search(document) is not None:
+        return None
+    if _R13_SCREENING_EXCEPTION.search(document) is not None:
+        return None
+    for segment, text in prepared:
+        body = _body_compact(text.compact, segment.text)
+        for pattern in _R13_LOW_PRICE_PATTERNS:
+            match = pattern.search(body)
+            if match is None:
+                continue
+            return ReclassVerdict(
+                verdict=VERDICT_NOT_QUALIFICATION,
+                reason=REASON_PRICE_ONLY,
+                rule_id=R13_CONDITIONAL_LOW_PRICE_RULE_ID,
+                quote=_quote(text, match.start(), match.end()),
+                file_name=segment.file_name,
+                location=segment.location,
+            )
+    return None
+
+
 def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
     적용 순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단
     음성 확정(2), N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면
     보류(5), 텍스트 미확보·첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1
-    좁은 저가 어형 확장을 마지막으로 적용합니다.
+    좁은 저가 어형 확장과 r13 조건부 저가 어형 회복을 차례로 적용합니다.
     """
     prepared = _dedupe_segments(segments)
     verdict = _judge_document(prepared)
     if verdict.verdict != VERDICT_UNDETERMINED:
         return verdict
     recovered = _r8b1_safe_low_price(prepared)
+    if recovered is not None:
+        return recovered
+    recovered = _r13_conditional_low_price(prepared)
     return recovered if recovered is not None else verdict
 
 
