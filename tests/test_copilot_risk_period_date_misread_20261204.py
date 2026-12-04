@@ -76,3 +76,39 @@ def test_date_day_is_not_a_period_duration(sentence: str) -> None:
 
 def test_invalid_date_range_makes_no_period_finding() -> None:
     assert _period_findings("계약기간은 2027년 13월 1일부터 2028년 12월 31일까지 한다.") == []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "계약기간 동안 매월 10일에 정산한다.",
+        "계약기간은 매월 1일과 15일에 보고서를 제출한다.",
+        "계약기간은 매달 25일에 대금을 지급한다.",
+        "계약기간은 2026년 12월 31일까지이며 매월 10일에 정산한다.",
+        "계약기간은 매월 10일, 20일에 점검한다.",
+    ],
+)
+def test_recurring_month_day_is_not_a_period_duration(sentence: str) -> None:
+    assert _period_findings(sentence) == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected_days"),
+    [
+        ("계약기간은 2026년 1월부터 90일 이내에 착수한다.", "90"),
+        ("계약기간은 1개월 30일이다.", "30"),
+    ],
+)
+def test_month_context_keeps_real_durations(sentence: str, expected_days: str) -> None:
+    findings = _period_findings(sentence)
+
+    assert len(findings) == 1
+    assert findings[0].value == Decimal(expected_days)
+
+
+def test_start_date_without_end_marker_is_not_read_as_day_count() -> None:
+    findings = _period_findings(
+        "계약기간은 2027년 1월 1일부터 2028년 12월 31일을 종료일로 하는 기간으로 하며 별도의 연장은 불가하다."
+    )
+
+    assert findings == []

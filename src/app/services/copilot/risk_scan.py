@@ -119,6 +119,13 @@ _DATE_FULL = re.compile(
     r"|-\s*[0-9]{1,2}\s*-\s*[0-9]{1,2})"
 )
 _DATE_MONTH_DAY = re.compile(r"[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일")
+# 매월 10일, 매월 1일과 15일처럼 반복되는 일(day)도 달력 날짜입니다.
+_RECURRING_DAY_LIST = re.compile(
+    r"(?:매월|매달)\s*(?:[0-9]{1,2}\s*일|말일)"
+    r"(?:\s*(?:,|、|·|/|과|와|및)\s*(?:[0-9]{1,2}\s*일|말일))*"
+)
+# 월(month) 뒤에 붙은 일(day)입니다. 개월 단위 기간(1개월 30일)은 제외합니다.
+_MONTH_DAY_SUFFIX = re.compile(r"(?<!개)월\s*[0-9]{1,2}\s*일")
 _DATE_RANGE_TOKEN = re.compile(
     r"(?P<year>[0-9]{4})\s*(?:"
     r"년\s*(?P<ko_month>[0-9]{1,2})\s*월\s*(?P<ko_day>[0-9]{1,2})\s*일"
@@ -628,8 +635,10 @@ def _period(
 
 def _without_dates(sentence: str) -> str:
     """날짜 표기를 지운 문장입니다. 날짜의 일(day)을 기간 일수로 세지 않습니다."""
-    without_full = _DATE_FULL.sub(" ", sentence)
-    return _DATE_MONTH_DAY.sub(" ", without_full)
+    without_recurring = _RECURRING_DAY_LIST.sub(" ", sentence)
+    without_full = _DATE_FULL.sub(" ", without_recurring)
+    without_month_day = _DATE_MONTH_DAY.sub(" ", without_full)
+    return _MONTH_DAY_SUFFIX.sub(" ", without_month_day)
 
 
 def _date_range_days(sentence: str) -> int | None:
