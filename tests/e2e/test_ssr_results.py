@@ -19,7 +19,7 @@ from src.app.core.timeutil import utcnow
 from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
 from src.app.models.bids import BidResult
 
-# 낙찰 결과 목록은 4대 업종(파견, 경비업, 위생관리용역업, 유료직업소개업) 제한 공고의
+# 낙찰 결과 목록은 4대 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료)) 제한 공고의
 # 결과만 노출합니다. 시험 데이터도 대응하는 업종 제한 행을 함께 넣어야 합니다.
 SANITATION_CODE = "1162"
 DISPATCH_CODE = "1172"

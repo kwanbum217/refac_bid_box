@@ -12,7 +12,7 @@ src/app/services/home_summary.py
 | 내 조건 | 관심 업종·지역에 맞는 입찰 중 용역 공고 수와 마감 임박 순 목록 |
 
 입찰 중 건수와 마감 구간은 `bid_queries.BID_INDUSTRY_CODES`(파견·경비업·
-위생관리용역업·유료직업소개업)에 해당하는 공고만 셉니다. 업종 판정은 같은
+위생관리용역업·직업소개사업(유료·무료))에 해당하는 공고만 셉니다. 업종 판정은 같은
 모듈의 `license_match_clause` EXISTS 절을 쓰므로 공고 탐색 목록과 정의가
 같습니다. 두 값은 같은 조건 함수를 공유해 구간 합이 항상 건수와 같습니다.
 
@@ -442,7 +442,7 @@ def _open_servc_filters(now_dt: datetime) -> tuple[Any, ...]:
     """입찰 중 4대 업종 용역 공고를 고르는 공통 조건입니다.
 
     건수와 마감 구간이 같은 조건을 쓰도록 한 곳에 둡니다. 업종은
-    `BID_INDUSTRY_CODES`(파견·경비업·위생관리용역업·유료직업소개업)에 한정하며,
+    `BID_INDUSTRY_CODES`(파견·경비업·위생관리용역업·직업소개사업(유료·무료))에 한정하며,
     공고 탐색 목록과 같은 `license_match_clause` EXISTS 절로 판정합니다.
     최신 차수가 취소공고인 번호는 `bid_preferences.not_cancelled_clause` 로
     빼서 '내 조건 입찰 중' 과 같은 정의를 씁니다. 두 값이 서로 다른 조건으로

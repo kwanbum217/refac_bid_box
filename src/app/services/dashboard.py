@@ -179,7 +179,7 @@ def _compare_stats_cache_key(
     announcement_summary: BidDatasetSummary,
     result_summary: BidDatasetSummary,
 ) -> str:
-    # v3: 4대 업종(파견, 경비업, 위생관리용역업, 유료직업소개업) 업종 제한 기준으로
+    # v3: 4대 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료)) 업종 제한 기준으로
     # 모든 값을 다시 계산하므로, 업종 무관 값이 남은 v2 캐시를 버립니다.
     # defv3: 2026-11-22 공고 집계를 최신 차수 한 행으로 줄이고 최신 차수가
     # 취소공고인 공고를 제외했습니다. 정의 버전을 키에 넣어 차수 중복이 남은

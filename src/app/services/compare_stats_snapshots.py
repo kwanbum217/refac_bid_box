@@ -17,7 +17,7 @@ snapshot_key='matched_count' 의 payload 는 기존 매칭 건수 value 와 함�
 payload 는 각각 공고/개찰결과 월별 추세 배열이며 각 항목은 month, count 두 키를
 가집니다. snapshot_key='industry_totals' 의 payload 는 전체 기간 응답 필드인
 announce_count, announce_total_base_amount, result_count, result_total_amt 를
-가집니다. 모든 수치는 4대 업종(파견, 경비업, 위생관리용역업, 유료직업소개업)
+가집니다. 모든 수치는 4대 업종(파견, 경비업, 위생관리용역업, 직업소개사업(유료·무료))
 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 셉니다. 공고 집계는 같은
 공고번호·업무구분의 최신 차수 한 행만 세고, 최신 차수가 취소공고인 공고는
 뺍니다(`announcement_scope`). window_days 는 앞의 넷이 365 이고 전체 기간
@@ -52,7 +52,7 @@ from src.app.models.bids import (
 logger = logging.getLogger(__name__)
 
 # 집계 정의 버전입니다. v2 에서 4대 업종(파견, 경비업, 위생관리용역업,
-# 유료직업소개업) 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 세도록 바꿨고,
+# 직업소개사업(유료·무료)) 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 세도록 바꿨고,
 # v3 에서 공고 집계를 최신 차수 한 행으로 줄이고 최신 차수가 취소공고인 공고를
 # 제외했습니다. 스냅샷 키에 버전을 넣어 옛 정의 payload 가 재사용되지 않게 합니다.
 COMPARE_STATS_DEFINITION_VERSION = 3
