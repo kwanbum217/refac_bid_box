@@ -477,6 +477,16 @@
         renderQuestions(payload.questions);
     }
 
+    function refreshSummary() {
+        fetchJson(noticePath('summary')).then(function (payload) {
+            if (payload) {
+                renderSummary(payload.lines);
+            }
+        }).catch(function () {
+            return null;
+        });
+    }
+
     function pollCards(attempt) {
         if (attempt > COLLECT_POLL_LIMIT) {
             if (stateEl) {
@@ -489,8 +499,11 @@
                 renderPayload(payload, true);
                 if (riskCardStatus(payload.cards) === 'collecting') {
                     pollCards(attempt + 1);
-                } else if (stateEl) {
-                    stateEl.textContent = '';
+                } else {
+                    refreshSummary();
+                    if (stateEl) {
+                        stateEl.textContent = '';
+                    }
                 }
             }).catch(function () {
                 if (stateEl) {
