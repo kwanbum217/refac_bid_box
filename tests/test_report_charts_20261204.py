@@ -339,6 +339,115 @@ def test_svg_export_works_for_every_chart() -> None:
         assert "Helvetica" in svg or "ReportChart" in svg
 
 
+def _string_span(shape: String) -> tuple[float, float]:
+    width = float(shape.fontSize or 0) * len(str(shape.text)) * 0.6
+    anchor = getattr(shape, "textAnchor", "start") or "start"
+    if anchor == "end":
+        return shape.x - width, shape.x
+    if anchor == "middle":
+        return shape.x - width / 2, shape.x + width / 2
+    return shape.x, shape.x + width
+
+
+def _assert_texts_do_not_overlap(drawing: Drawing) -> None:
+    strings = _strings(drawing)
+    for index, first in enumerate(strings):
+        for second in strings[index + 1 :]:
+            if abs(first.y - second.y) > 2:
+                continue
+            left_a, right_a = _string_span(first)
+            left_b, right_b = _string_span(second)
+            assert left_a >= right_b or left_b >= right_a, (
+                first.text,
+                second.text,
+                (first.x, first.y),
+                (second.x, second.y),
+            )
+
+
+def test_no_chart_draws_overlapping_text() -> None:
+    charts = _charts()
+    price_inputs = [
+        PREDICTION,
+        {**PREDICTION, "ai_price": 205_000_000, "lower_limit_price": 203_000_000},
+        {
+            "ai_price": 100_000_000,
+            "base_amount": 120_000_000,
+            "lower_limit_price": 95_000_000,
+            "interval_low_price": 98_000_000,
+            "interval_high_price": 102_000_000,
+        },
+    ]
+    quantile_inputs = [
+        (DISTRIBUTION, PREDICTION),
+        (
+            {
+                **DISTRIBUTION,
+                "sample_count": 12345,
+                "quantile_rates_percent": [
+                    value + 1.0 for value in DISTRIBUTION["quantile_rates_percent"]
+                ],
+            },
+            {**PREDICTION, "predicted_rate_percent": 92.123},
+        ),
+        (
+            {
+                **DISTRIBUTION,
+                "sample_count": 7,
+                "scope_name": "",
+                "window_days": None,
+            },
+            None,
+        ),
+    ]
+    history_inputs = [
+        HISTORY,
+        {
+            **HISTORY,
+            "institution_name": "아주 긴 발주처 이름을 가진 기관",
+            "points": HISTORY["points"] + [{"date": "2026-03-02", "rate_percent": 91.2}],
+        },
+        {
+            "institution_name": "부산광역시",
+            "points": [
+                {"date": "2024-01-05", "rate_percent": 88.0},
+                {"date": "2025-06-05", "rate_percent": 89.0},
+            ],
+            "monthly": [],
+            "lower_limit_rate_percent": 87.995,
+        },
+    ]
+    competition_inputs = [
+        COMPETITION,
+        {
+            **COMPETITION,
+            "participant_counts": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+            "sajeong_rates_percent": [86.5, 88.4, 91.2, 94.8, 97.5, 100.2, 103.1],
+        },
+        {
+            "scope_name": "전국",
+            "participant_counts": [4],
+            "participant_summary": {"mean": 4.0, "median": 4.0},
+            "sajeong_rates_percent": [90.0],
+            "sajeong_range": {"low_percent": 90.0, "high_percent": 90.0},
+        },
+    ]
+
+    drawings = (
+        [charts.price_range_chart(value) for value in price_inputs]
+        + [
+            charts.quantile_curve_chart(distribution, prediction)
+            for distribution, prediction in quantile_inputs
+        ]
+        + [charts.institution_trend_chart(value) for value in history_inputs]
+        + [charts.competition_chart(value) for value in competition_inputs]
+    )
+
+    for drawing in drawings:
+        assert isinstance(drawing, Drawing)
+        _assert_texts_do_not_overlap(drawing)
+
+
 def test_missing_korean_font_falls_back_without_error(monkeypatch: Any, tmp_path: Any) -> None:
     charts = _charts()
     monkeypatch.delenv(charts.FONT_ENV_VAR, raising=False)

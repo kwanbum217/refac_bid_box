@@ -424,13 +424,13 @@ def quantile_curve_chart(
     if sample_count is not None:
         _text(
             drawing,
-            plot_right,
+            plot_left,
             14,
             f"표본 {sample_count:,.0f}건",
             font=font,
             size=SMALL_SIZE,
             color=GRAY_LIGHT,
-            anchor="end",
+            anchor="start",
         )
 
     return drawing
