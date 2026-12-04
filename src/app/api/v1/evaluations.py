@@ -87,6 +87,7 @@ from src.app.schemas.evaluations import (
     ReputationItemPayload,
     RuleScoreTable,
     ScenarioEvaluationResult,
+    WinDistributionPayload,
 )
 from src.app.schemas.predictions import PredictPriceRequest
 from src.app.services.band_regime_lookup import lookup_attachment_regime_for_bid
@@ -190,10 +191,10 @@ from src.app.services.sajeong_rate_stats import (
     lookup_sajeong_rate_range,
 )
 from src.app.services.win_interval_stats import (
-    QUANTILE_PERCENTILES,
     dispersed_band_bounds,
     lookup_win_interval_quantiles,
     user_dispersed_bid,
+    win_distribution,
 )
 from src.ml.institution_history import lookup_institution_stats
 from src.ml.model_registry import UNSUPPORTED_CATEGORY_PREDICTION_MESSAGE
@@ -2892,14 +2893,57 @@ def _build_member_bid(
     )
 
 
-def _build_dispersed_bid(
+def _lookup_win_distribution_stats(
     *,
     db: Session,
+    bid: BidAnnouncement,
+    lwlt_rate: Decimal | None,
+) -> dict[str, Any] | None:
+    """확정된 낙찰하한율의 승리 구간 분위표를 한 번만 조회합니다.
+
+    분포와 분산 추천가가 같은 조회 결과를 쓰도록 호출부가 이 값을 넘깁니다.
+    """
+    if lwlt_rate is None:
+        return None
+    return lookup_win_interval_quantiles(
+        db,
+        bid.dminstt_nm,
+        lwlt_rate,
+        category=bid.category or "Servc",
+    )
+
+
+def _win_distribution_payload(
+    *,
+    stats: dict[str, Any] | None,
+    base_amount: Decimal | None,
+) -> WinDistributionPayload | None:
+    """분위 조회 결과를 회원 입력과 무관한 분포 응답으로 바꿉니다."""
+    if stats is None:
+        return None
+    distribution = win_distribution(stats, base_amount=base_amount)
+    return WinDistributionPayload(
+        quantile_rates=[format_decimal_plain(value) for value in distribution.quantiles],
+        quantile_percentiles=list(distribution.percentiles),
+        band_low_rate=format_decimal_plain(distribution.band_low_rate),
+        band_high_rate=format_decimal_plain(distribution.band_high_rate),
+        band_low_amount=distribution.band_low_amount,
+        band_high_amount=distribution.band_high_amount,
+        sample_count=distribution.sample_count,
+        scope=distribution.scope,
+        scope_name=distribution.scope_name,
+        window_days=distribution.window_days,
+    )
+
+
+def _build_dispersed_bid(
+    *,
     bid: BidAnnouncement,
     base_amount: Decimal,
     lwlt_rate: Decimal | None,
     member_bid: MemberBidRecommendation,
     user_key: str,
+    stats: dict[str, Any] | None,
 ) -> DispersedBidPayload | None:
     """승리 구간 분위표에서 사용자·공고별로 다른 지점을 골라 추천가를 만듭니다.
 
@@ -2916,12 +2960,6 @@ def _build_dispersed_bid(
     ):
         return None
 
-    stats = lookup_win_interval_quantiles(
-        db,
-        bid.dminstt_nm,
-        lwlt_rate,
-        category=bid.category or "Servc",
-    )
     if stats is None:
         return None
     quantiles = tuple(stats["quantiles"])
@@ -2967,6 +3005,7 @@ def _build_dispersed_bid(
         center_sajeong_rate=center_rate,
         floor_amount=floor_amount,
     )
+    distribution = win_distribution(stats, base_amount=base_amount)
 
     return DispersedBidPayload(
         amount=amount,
@@ -2980,12 +3019,12 @@ def _build_dispersed_bid(
         band_high_amount=band.high_amount,
         band_low_rate=format_decimal_plain(band.low_rate),
         band_high_rate=format_decimal_plain(band.high_rate),
-        quantile_rates=[format_decimal_plain(value) for value in quantiles],
-        quantile_percentiles=list(QUANTILE_PERCENTILES),
-        sample_count=int(stats["sample_count"]),
-        scope=stats["scope"],
-        scope_name=str(stats["institution_name"]),
-        window_days=int(stats["window_days"]),
+        quantile_rates=[format_decimal_plain(value) for value in distribution.quantiles],
+        quantile_percentiles=list(distribution.percentiles),
+        sample_count=distribution.sample_count,
+        scope=distribution.scope,
+        scope_name=distribution.scope_name,
+        window_days=distribution.window_days,
     )
 
 
@@ -3134,6 +3173,14 @@ def recommend_evaluation(
 
     rule_result = inputs.rule_result
     if inputs.is_blocked:
+        win_distribution_view = _win_distribution_payload(
+            stats=_lookup_win_distribution_stats(
+                db=db,
+                bid=bid,
+                lwlt_rate=inputs.effective_lwlt,
+            ),
+            base_amount=inputs.pred_price or _announcement_pred_price(bid),
+        )
         return EvaluationRecommendResponse(
             status="blocked",
             blocked=True,
@@ -3150,6 +3197,7 @@ def recommend_evaluation(
                 float(inputs.effective_lwlt) if inputs.effective_lwlt is not None else None
             ),
             prediction=prediction,
+            win_distribution=win_distribution_view,
             participant_stats=participant_stats,
             warnings=[*warnings, *(rule_result.warnings if rule_result is not None else [])],
             **_applied_member_quant(qualification),
@@ -3190,13 +3238,22 @@ def recommend_evaluation(
         effective_lwlt=inputs.effective_lwlt,
         plan=member_plan,
     )
-    dispersed_bid = _build_dispersed_bid(
+    distribution_stats = _lookup_win_distribution_stats(
         db=db,
+        bid=bid,
+        lwlt_rate=inputs.effective_lwlt,
+    )
+    win_distribution_view = _win_distribution_payload(
+        stats=distribution_stats,
+        base_amount=inputs.pred_price,
+    )
+    dispersed_bid = _build_dispersed_bid(
         bid=bid,
         base_amount=inputs.pred_price,
         lwlt_rate=inputs.effective_lwlt,
         member_bid=member_bid,
         user_key=str(user.id),
+        stats=distribution_stats,
     )
     member_recommendation = (
         None
@@ -3266,6 +3323,7 @@ def recommend_evaluation(
         price_bounds=price_bounds,
         member_bid=member_bid,
         dispersed_bid=dispersed_bid,
+        win_distribution=win_distribution_view,
         member_recommended_price=(
             member_recommendation.price if member_recommendation is not None else None
         ),
