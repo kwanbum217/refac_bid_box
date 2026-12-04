@@ -1,10 +1,11 @@
 """공고분석 보고서의 절별 문장과 맨 위 3줄 요약을 만듭니다.
 
-계약 dict(notice_report_facts.v1)만 입력으로 받습니다. 절별 설명 문장은 문장
-틀로 결정론적으로 만들고, 맨 위 3줄 요약만 소형 LLM 으로 다듬습니다. LLM
-경로는 보고서당 입력+출력 추정 토큰 300 을 넘지 못하며, 실패·환각 숫자·긴
-출력에서는 문장 틀 결과로 대체합니다. 이 모듈은 다른 보고서 모듈을 import
-하지 않습니다.
+계약 dict(notice_report_facts.v1)만 입력으로 받습니다. 절별 설명 문장과 3줄
+요약 후보는 문장 틀로 결정론적으로 만들고, 소형 LLM 은 후보 번호 3개만
+고릅니다. 최종 3줄은 고른 후보 문장 그대로 조립하므로 LLM 이 숫자를 쓰지
+않습니다. LLM 경로는 보고서당 입력+출력 추정 토큰 120 을 넘지 못하며,
+실패·잘못된 선택에서는 문장 틀 결과로 대체합니다. 이 모듈은 다른 보고서
+모듈을 import 하지 않습니다.
 """
 
 from __future__ import annotations
@@ -15,29 +16,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-INPUT_TOKEN_CAP = 220
-OUTPUT_TOKEN_CAP = 80
+INPUT_TOKEN_CAP = 110
+OUTPUT_TOKEN_CAP = 12
+TOTAL_TOKEN_CAP = 120
 MAX_LINE_CHARS = 50
-SUMMARY_FACT_LIMIT = 8
+SUMMARY_FACT_LIMIT = 6
+MAX_FACT_CHARS = 20
+CANDIDATE_MAX = 12
 
-SYSTEM_PROMPT = (
-    "주어진 사실만으로 세 줄 요약을 씁니다. 줄당 50자 이내이며 사실에 없는 숫자는 쓰지 않습니다."
-)
+SYSTEM_PROMPT = "후보 번호 3개만: 2,5,9"
 
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
-_BULLET_RE = re.compile(r"^[-*•]\s*")
-_NUMBERING_RE = re.compile(r"^\d{1,2}[.)]\s*")
-
-_SECTION_KEYS = (
-    "notice",
-    "evaluation",
-    "prediction",
-    "distribution",
-    "institution_history",
-    "competition",
-    "risk",
-    "limits",
-)
+_SELECTION_RE = re.compile(r"^\s*(\d{1,2})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\s*$")
 
 
 @dataclass(frozen=True)
@@ -82,71 +72,178 @@ def section_texts(facts: Mapping[str, Any]) -> dict[str, list[str]]:
 
 
 def summary_facts(facts: Mapping[str, Any]) -> list[str]:
-    """요약 재료가 되는 사실 줄을 5~8줄, 줄당 60자 이하로 만듭니다."""
+    """요약 재료를 짧은 키=값 줄로 압축해 최대 6줄로 만듭니다."""
     lines: list[str] = []
     notice = _as_dict(facts.get("notice"))
     prediction = _as_dict(facts.get("prediction"))
     distribution = _as_dict(facts.get("distribution"))
     competition = _as_dict(facts.get("competition"))
     history = _as_dict(facts.get("institution_history"))
+    missing = _as_dict(facts.get("missing"))
 
-    if notice:
-        name = _text(notice.get("bid_ntce_nm")) or _text(notice.get("bid_ntce_no"))
-        if name:
-            lines.append(_clip(f"공고명 {name}", 60))
-        institution = _text(notice.get("dminstt_nm")) or _text(notice.get("ntce_instt_nm"))
-        if institution:
-            lines.append(_clip(f"수요기관 {institution}", 60))
+    def add(key: str, value: str) -> None:
+        if value:
+            lines.append(_clip(f"{key}={value}", MAX_FACT_CHARS * 2 + 8))
 
     if prediction:
-        price = _as_int(prediction.get("ai_price"))
-        rate = _as_float(prediction.get("predicted_rate_percent"))
-        if price is not None:
-            suffix = f", 낙찰률 {_fmt(rate)}%" if rate is not None else ""
-            lines.append(_clip(f"AI 예측가 {price:,}원{suffix}", 60))
-        base = _as_int(prediction.get("base_amount"))
-        if base is not None:
-            lines.append(_clip(f"기초금액 {base:,}원", 60))
-        lower = _as_int(prediction.get("lower_limit_price"))
-        if lower is not None:
-            lines.append(_clip(f"낙찰하한가 {lower:,}원", 60))
+        add("예측가", _plain_int(_as_int(prediction.get("ai_price"))))
+        add("낙찰률", _fmt(_as_float(prediction.get("predicted_rate_percent"))))
+        add("하한가", _plain_int(_as_int(prediction.get("lower_limit_price"))))
+        add("기초", _plain_int(_as_int(prediction.get("base_amount"))))
+        add("차이", _plain_int(_as_int(prediction.get("diff_amount"))))
 
     if distribution:
-        band_low = _as_float(distribution.get("band_low_rate_percent"))
-        band_high = _as_float(distribution.get("band_high_rate_percent"))
-        sample = _as_int(distribution.get("sample_count"))
-        if band_low is not None and band_high is not None:
-            lines.append(_clip(f"낙찰률 중앙 구간 {_fmt(band_low)}~{_fmt(band_high)}%", 60))
-        if sample is not None:
-            lines.append(_clip(f"표본 {sample}건", 60))
-
-    if competition:
-        summary = _as_dict(competition.get("participant_summary"))
-        if summary:
-            mean = _as_float(summary.get("mean"))
-            if mean is not None:
-                lines.append(_clip(f"평균 참여자 {_fmt(mean)}명", 60))
+        band = _rate_range(
+            _as_float(distribution.get("band_low_rate_percent")),
+            _as_float(distribution.get("band_high_rate_percent")),
+        )
+        add("분포", band)
+        add("표본", _plain_int(_as_int(distribution.get("sample_count"))))
 
     if history:
         points = history.get("points")
-        if isinstance(points, list) and points:
-            last = _last_rate(points)
-            if last is not None:
-                years = _as_int(history.get("window_years"))
-                prefix = f"최근 {years}년 " if years is not None else ""
-                lines.append(_clip(f"{prefix}낙찰률 {_fmt(last)}%", 60))
+        first = _rate_at(points, 0)
+        last = _last_rate(points)
+        if first is not None and last is not None:
+            add("기관", f"{_fmt(first)}~{_fmt(last)}")
 
-    if len(lines) < 5:
-        missing = _as_dict(facts.get("missing"))
-        for key in _SECTION_KEYS:
-            if len(lines) >= 5:
-                break
-            if key in missing and not _section_present(facts, key):
-                lines.append(_clip(_missing_reason(facts, key), 60))
+    summary = _as_dict(competition.get("participant_summary"))
+    if summary:
+        add("경쟁", _fmt(_as_float(summary.get("mean"))))
+
+    sajeong = _as_dict(competition.get("sajeong_range"))
+    if sajeong:
+        add(
+            "사정률",
+            _rate_range(
+                _as_float(sajeong.get("low_percent")),
+                _as_float(sajeong.get("high_percent")),
+            ),
+        )
+
+    if notice:
+        name = _text(notice.get("bid_ntce_nm")) or _text(notice.get("bid_ntce_no"))
+        add("공고", _clip(name, MAX_FACT_CHARS))
+        add(
+            "수요기관",
+            _clip(
+                _text(notice.get("dminstt_nm")) or _text(notice.get("ntce_instt_nm")),
+                MAX_FACT_CHARS,
+            ),
+        )
+
+    if missing:
+        reason = _text(next(iter(missing.values())))
+        add("결측", _clip(reason, MAX_FACT_CHARS))
 
     if not lines:
-        lines.append("요약할 값이 없습니다.")
+        lines.append("자료=없음")
     return lines[:SUMMARY_FACT_LIMIT]
+
+
+def summary_candidates(facts: Mapping[str, Any]) -> list[str]:
+    """코드가 숫자를 채운 3줄 요약 후보 문장을 최대 12개 만듭니다."""
+    return [sentence for _, sentence in _candidate_entries(facts)]
+
+
+def _candidate_entries(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """후보 문장과 LLM 이 고를 짧은 이름표를 우선순위 순서로 만듭니다."""
+    entries: list[tuple[str, str]] = []
+
+    def add(label: str, sentence: str) -> None:
+        clipped = _clip(sentence, MAX_LINE_CHARS)
+        if clipped and clipped not in {existing for _, existing in entries}:
+            entries.append((label, clipped))
+
+    notice = _as_dict(facts.get("notice"))
+    prediction = _as_dict(facts.get("prediction"))
+    distribution = _as_dict(facts.get("distribution"))
+    competition = _as_dict(facts.get("competition"))
+    history = _as_dict(facts.get("institution_history"))
+    risk = _as_dict(facts.get("risk"))
+
+    price = _as_int(prediction.get("ai_price")) if prediction else None
+    rate = _as_float(prediction.get("predicted_rate_percent")) if prediction else None
+    if price is not None:
+        suffix = f"(낙찰률 {_fmt(rate)}%)" if rate is not None else ""
+        add("예측가", f"AI 예측가는 {price:,}원{suffix}입니다.")
+    diff = _as_int(prediction.get("diff_amount")) if prediction else None
+    if diff is not None:
+        direction = "높습니다" if diff >= 0 else "낮습니다"
+        add("하한차", f"낙찰하한가보다 {abs(diff):,}원 {direction}.")
+    diff_point = _as_float(prediction.get("diff_percent_point")) if prediction else None
+    if diff_point is not None:
+        direction = "높습니다" if diff_point >= 0 else "낮습니다"
+        add("하한율", f"예측 낙찰률은 하한율보다 {_fmt(abs(diff_point))}%p {direction}.")
+    low_price = _as_int(prediction.get("interval_low_price")) if prediction else None
+    high_price = _as_int(prediction.get("interval_high_price")) if prediction else None
+    if low_price is not None and high_price is not None:
+        add("범위", f"낙찰 예상 범위는 {low_price:,}~{high_price:,}원입니다.")
+    base = _as_int(prediction.get("base_amount")) if prediction else None
+    if base is not None:
+        add("기초가", f"기초금액은 {base:,}원입니다.")
+
+    band_low = _as_float(distribution.get("band_low_rate_percent")) if distribution else None
+    band_high = _as_float(distribution.get("band_high_rate_percent")) if distribution else None
+    if band_low is not None and band_high is not None:
+        add("분포중", f"낙찰률 중앙 구간은 {_fmt(band_low)}~{_fmt(band_high)}%입니다.")
+        if rate is not None:
+            position = "하단" if rate < band_low else "상단" if rate > band_high else "안쪽"
+            add("분포위", f"예측 낙찰률은 중앙 구간 {position}에 있습니다.")
+    sample = _as_int(distribution.get("sample_count")) if distribution else None
+    if sample is not None:
+        add("표본", f"최근 표본 {sample}건을 기준으로 했습니다.")
+
+    points = history.get("points") if history else None
+    first = _rate_at(points, 0)
+    last = _last_rate(points)
+    if first is not None and last is not None:
+        direction = "올랐습니다" if last >= first else "내렸습니다"
+        add("추세", f"기관 낙찰률은 {_fmt(first)}%에서 {_fmt(last)}%로 {direction}.")
+
+    summary = _as_dict(competition.get("participant_summary")) if competition else {}
+    mean = _as_float(summary.get("mean")) if summary else None
+    if mean is not None:
+        add("경쟁", f"평균 참여자는 {_fmt(mean)}명입니다.")
+
+    sajeong = _as_dict(competition.get("sajeong_range")) if competition else {}
+    if sajeong:
+        sajeong_low = _as_float(sajeong.get("low_percent"))
+        sajeong_high = _as_float(sajeong.get("high_percent"))
+        if sajeong_low is not None and sajeong_high is not None:
+            add(
+                "사정률",
+                f"사정률 범위는 {_fmt(sajeong_low)}~{_fmt(sajeong_high)}%입니다.",
+            )
+
+    items = risk.get("items") if risk else None
+    if isinstance(items, list) and items:
+        high_count = sum(
+            1 for item in items if isinstance(item, Mapping) and _text(item.get("level")) == "high"
+        )
+        add("독소", f"위험 수준 독소조항은 {high_count}건입니다.")
+
+    years = _as_int(history.get("window_years")) if history else None
+    if years is not None:
+        add("기간", f"최근 {years}년 기관 실적을 반영했습니다.")
+
+    missing = _as_dict(facts.get("missing"))
+    if missing:
+        add("결측", "일부 값은 자료 부족으로 비었습니다.")
+
+    if notice:
+        name = _text(notice.get("bid_ntce_nm"))
+        if name:
+            add("공고", f"{name} 공고입니다.")
+
+    return entries[:CANDIDATE_MAX]
+
+
+def _summary_prompt(fact_lines: list[str], entries: list[tuple[str, str]]) -> str:
+    """압축 사실과 번호 붙은 후보 이름표로 사용자 프롬프트를 만듭니다."""
+    fact_block = "\n".join(fact_lines)
+    numbered = "\n".join(f"{index} {label}" for index, (label, _) in enumerate(entries, start=1))
+    return f"사실\n{fact_block}\n후보\n{numbered}\n선택"
 
 
 def template_summary(facts: Mapping[str, Any]) -> list[str]:
@@ -202,63 +299,52 @@ def llm_summary(
     facts: Mapping[str, Any],
     backend: Any = None,
     *,
-    max_total_tokens: int = 300,
+    max_total_tokens: int = TOTAL_TOKEN_CAP,
     timeout_s: float = 8.0,
 ) -> SummaryResult:
-    """맨 위 3줄 요약을 LLM 으로 다듬고, 실패하면 문장 틀로 대체합니다."""
+    """후보 번호 3개를 LLM 으로 고르고, 실패하면 문장 틀로 대체합니다."""
     template_lines = template_summary(facts)
-    template_est = estimate_tokens("\n".join(template_lines))
-
     total_cap = max(1, int(max_total_tokens))
-    input_budget = min(INPUT_TOKEN_CAP, max(0, total_cap - template_est))
+    input_budget = min(INPUT_TOKEN_CAP, max(1, total_cap - OUTPUT_TOKEN_CAP))
+
+    entries = _candidate_entries(facts)
     fact_lines = summary_facts(facts)
-    trimmed = list(fact_lines)
-    while trimmed and _prompt_estimate(trimmed) > input_budget:
-        if len(trimmed) == 1:
-            trimmed[0] = _truncate_to_budget(
-                trimmed[0], input_budget - estimate_tokens(SYSTEM_PROMPT)
-            )
-            if not trimmed[0]:
-                trimmed = []
-            break
-        trimmed.pop()
+    prompt = _summary_prompt(fact_lines, entries)
+    input_est = estimate_tokens(SYSTEM_PROMPT) + estimate_tokens(prompt)
+    while fact_lines and input_est > input_budget:
+        fact_lines = fact_lines[:-1]
+        prompt = _summary_prompt(fact_lines, entries)
+        input_est = estimate_tokens(SYSTEM_PROMPT) + estimate_tokens(prompt)
 
-    input_est = _prompt_estimate(trimmed)
     if backend is None:
-        return SummaryResult(
-            lines=list(template_lines),
-            source="template",
-            input_tokens_est=input_est,
-            output_tokens_est=template_est,
-            reason="backend_unavailable",
-        )
-    if not trimmed:
-        return SummaryResult(
-            lines=list(template_lines),
-            source="template",
-            input_tokens_est=input_est,
-            output_tokens_est=template_est,
-            reason="no_facts",
-        )
+        return _fallback(template_lines, input_est, "backend_unavailable")
+    if len(entries) <= 3:
+        return _fallback(template_lines, input_est, "too_few_candidates")
+    if input_est + OUTPUT_TOKEN_CAP > total_cap:
+        return _fallback(template_lines, input_est, "token_cap")
 
-    messages = [{"role": "user", "content": "사실:\n" + "\n".join(trimmed)}]
+    messages = [{"role": "user", "content": prompt}]
     try:
-        raw = _generate_with_timeout(backend, SYSTEM_PROMPT, messages, timeout_s)
+        raw = _generate_with_timeout(backend, SYSTEM_PROMPT, messages, timeout_s, OUTPUT_TOKEN_CAP)
     except TimeoutError:
-        return _fallback(template_lines, input_est, template_est, "timeout")
+        return _fallback(template_lines, input_est, "timeout")
     except Exception:
-        return _fallback(template_lines, input_est, template_est, "backend_error")
+        return _fallback(template_lines, input_est, "backend_error")
 
-    lines = _parse_lines(raw)
-    if len(lines) < 3:
-        return _fallback(template_lines, input_est, template_est, "invalid_line_count")
-    output_est = estimate_tokens("\n".join(lines))
-    if output_est > OUTPUT_TOKEN_CAP:
-        return _fallback(template_lines, input_est, template_est, "output_too_long")
+    indices = _parse_selection(raw)
+    if indices is None:
+        return _fallback(template_lines, input_est, "invalid_selection")
+    if any(index < 1 or index > len(entries) for index in indices):
+        return _fallback(template_lines, input_est, "invalid_selection")
+    if len(set(indices)) != 3:
+        return _fallback(template_lines, input_est, "invalid_selection")
+
+    output_est = estimate_tokens(raw)
     if input_est + output_est > total_cap:
-        return _fallback(template_lines, input_est, template_est, "token_cap")
-    if _has_unknown_number(lines, trimmed):
-        return _fallback(template_lines, input_est, template_est, "hallucinated_number")
+        return _fallback(template_lines, input_est, "token_cap")
+    lines = [entries[index - 1][1] for index in indices]
+    if _has_unknown_number(lines, fact_lines + [sentence for _, sentence in entries]):
+        return _fallback(template_lines, input_est, "hallucinated_number")
 
     return SummaryResult(
         lines=lines,
@@ -269,24 +355,35 @@ def llm_summary(
     )
 
 
-def _fallback(
-    template_lines: list[str], input_est: int, output_est: int, reason: str
-) -> SummaryResult:
+def _fallback(template_lines: list[str], input_est: int, reason: str) -> SummaryResult:
     return SummaryResult(
         lines=list(template_lines),
         source="template",
         input_tokens_est=input_est,
-        output_tokens_est=output_est,
+        output_tokens_est=0,
         reason=reason,
     )
 
 
 def _generate_with_timeout(
-    backend: Any, system_prompt: str, messages: list[dict[str, str]], timeout_s: float
+    backend: Any,
+    system_prompt: str,
+    messages: list[dict[str, str]],
+    timeout_s: float,
+    max_tokens: int | None = None,
 ) -> str:
-    """백엔드 호출에 시간 상한을 둡니다. 만료 시 TimeoutError 를 냅니다."""
+    """백엔드 호출에 시간과 생성 길이 상한을 둡니다. 만료 시 TimeoutError 를 냅니다."""
+
+    def call() -> str:
+        if max_tokens is None:
+            return str(backend.generate(system_prompt, messages))
+        try:
+            return str(backend.generate(system_prompt, messages, max_tokens=max_tokens))
+        except TypeError:
+            return str(backend.generate(system_prompt, messages))
+
     executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(backend.generate, system_prompt, messages)
+    future = executor.submit(call)
     try:
         return str(future.result(timeout=timeout_s))
     except TimeoutError:
@@ -299,33 +396,21 @@ def _generate_with_timeout(
         executor.shutdown(wait=False)
 
 
-def _prompt_estimate(fact_lines: list[str]) -> int:
-    return estimate_tokens(SYSTEM_PROMPT) + estimate_tokens("\n".join(fact_lines))
+def _plain_int(value: int | None) -> str:
+    return "" if value is None else str(value)
 
 
-def _truncate_to_budget(text: str, budget: int) -> str:
-    """추정 토큰이 budget 을 넘지 않도록 뒤를 자릅니다."""
-    if budget <= 0:
+def _rate_range(low: float | None, high: float | None) -> str:
+    if low is None or high is None:
         return ""
-    candidate = text
-    while candidate and estimate_tokens(candidate) > budget:
-        candidate = candidate[:-1]
-    return candidate.rstrip()
+    return f"{_fmt(low)}~{_fmt(high)}"
 
 
-def _parse_lines(raw: str) -> list[str]:
-    lines: list[str] = []
-    for raw_line in str(raw).splitlines():
-        line = raw_line.strip()
-        line = _BULLET_RE.sub("", line)
-        line = _NUMBERING_RE.sub("", line)
-        line = line.replace("**", "").strip()
-        if not line:
-            continue
-        lines.append(_clip(line, MAX_LINE_CHARS))
-        if len(lines) == 3:
-            break
-    return lines
+def _parse_selection(raw: str) -> list[int] | None:
+    match = _SELECTION_RE.match(str(raw))
+    if match is None:
+        return None
+    return [int(group) for group in match.groups()]
 
 
 def _normalize_number(token: str) -> str:
@@ -553,13 +638,6 @@ def _limit_texts(facts: Mapping[str, Any]) -> list[str]:
     if prediction and bool(prediction.get("fallback_used")):
         lines.append("예측 모델 대체 경로가 사용되어 신뢰도가 낮습니다.")
     return lines[:3]
-
-
-def _section_present(facts: Mapping[str, Any], key: str) -> bool:
-    value = facts.get(key)
-    if not isinstance(value, Mapping):
-        return False
-    return bool(value)
 
 
 def _missing_reason(facts: Mapping[str, Any], key: str) -> str:

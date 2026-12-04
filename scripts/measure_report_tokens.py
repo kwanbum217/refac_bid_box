@@ -1,9 +1,10 @@
 """보고서 요약 토큰 사용량을 추정해 현행 챗봇 분석과 비교합니다.
 
 기본 실행은 LLM·DB 를 부르지 않습니다. 계약 형식의 합성 facts 3종으로
-llm_summary 의 추정 입력·출력 토큰을 출력하고, 현행 낙찰 상세 분석 요청과
-일반적인 응답 길이를 같은 추정 함수로 계산해 배율을 보여 줍니다. 실제 LLM
-호출은 --live 를 줄 때만 합니다.
+선택형 llm_summary 의 추정 입력·출력 토큰을 출력하고, 현행 낙찰 상세 분석
+요청과 일반적인 응답 길이를 같은 추정 함수로 계산해 배율을 보여 줍니다. 실제
+LLM 호출은 --live 를 줄 때만 하며, 이때 Ollama 가 보고한 prompt_eval_count 와
+eval_count 도 함께 출력합니다.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ except (ModuleNotFoundError, ImportError):  # 컨테이너 표준입력 실행 �
 
 from src.app.services.report.report_text import estimate_tokens, llm_summary
 
-MAX_TOTAL_TOKENS = 300
+MAX_TOTAL_TOKENS = 120
 DEFAULT_BASELINE_OUTPUT_TOKENS = 1500
 
 BASELINE_PROMPT = "\n".join(
@@ -156,6 +157,12 @@ def _report_tokens(
 
         backend = build_backend()
     result = llm_summary(facts, backend, max_total_tokens=MAX_TOTAL_TOKENS, timeout_s=timeout_s)
+    usage = getattr(backend, "last_usage", None) if backend is not None else None
+    if usage:
+        print(
+            f"  실제 토큰: prompt_eval_count={usage.get('prompt_eval_count')}, "
+            f"eval_count={usage.get('eval_count')}"
+        )
     return (
         result.input_tokens_est,
         result.output_tokens_est,

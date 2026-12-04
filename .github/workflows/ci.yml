@@ -412,7 +412,7 @@ jobs:
       # 300 을 넘지 않는지를 전량 시험과 별도로 빠르게 확인합니다. 가짜
       # 백엔드만 쓰고 운영 LLM·DB·Redis 에 닿지 않습니다.
       - name: Run report text token cap tests
-        run: uv run pytest tests/test_report_text_20261204.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_report_text_20261204.py tests/test_report_summary_select_20261204.py -q -p no:cacheprovider
 
       # MySQL 8 은 외래 키가 쓰는 인덱스를 drop_index 로 지우면 error 1553 으로
       # 거부합니다. SQLite 는 이 순서를 문제 삼지 않아 전량 pytest 만으로는

@@ -58,7 +58,13 @@ class LLMBackend(Protocol):
 
     def warmup(self) -> bool: ...
 
-    def generate(self, system_prompt: str, messages: list[dict[str, str]]) -> str: ...
+    def generate(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+    ) -> str: ...
 
     def stream_generate(
         self, system_prompt: str, messages: list[dict[str, str]]
@@ -105,14 +111,28 @@ class OllamaBackend:
         self.timeout = timeout or settings.LLM_TIMEOUT_SECONDS
         self.keep_alive = _coerce_keep_alive(keep_alive or settings.OLLAMA_KEEP_ALIVE)
         self.thinking = settings.LLM_THINKING if thinking is None else thinking
+        self.last_usage: dict[str, int | None] = {
+            "prompt_eval_count": None,
+            "eval_count": None,
+        }
 
-    def _payload(self, system_prompt: str, messages: list[dict[str, str]], *, stream: bool) -> dict:
+    def _payload(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        *,
+        stream: bool,
+        max_tokens: int | None = None,
+    ) -> dict:
+        options: dict[str, Any] = {"temperature": settings.LLM_TEMPERATURE}
+        if max_tokens is not None and max_tokens > 0:
+            options["num_predict"] = max_tokens
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
             "stream": stream,
             "keep_alive": self.keep_alive,
-            "options": {"temperature": settings.LLM_TEMPERATURE},
+            "options": options,
         }
         if not self.thinking:
             # 사고를 끄지 않으면 첫 토큰이 사고가 끝난 뒤에야 나옵니다. 사고를
@@ -147,8 +167,14 @@ class OllamaBackend:
         logger.info("Ollama 예열 완료 (%s, keep_alive=%s)", self.model, self.keep_alive)
         return True
 
-    def generate(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
-        payload = self._payload(system_prompt, messages, stream=False)
+    def generate(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+    ) -> str:
+        payload = self._payload(system_prompt, messages, stream=False, max_tokens=max_tokens)
         t_start = time.perf_counter()
         recorded = False
         try:
@@ -166,6 +192,10 @@ class OllamaBackend:
                 else None
             )
             out_tokens = body.get("eval_count") if isinstance(body.get("eval_count"), int) else None
+            self.last_usage = {
+                "prompt_eval_count": in_tokens,
+                "eval_count": out_tokens,
+            }
             if in_tokens is not None or out_tokens is not None:
                 record_llm_tokens(
                     self.name,
@@ -270,7 +300,13 @@ class GeminiBackend:
         """원격 API 라 예열할 상태가 없습니다."""
         return True
 
-    def generate(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
+    def generate(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+    ) -> str:
         t_start = time.perf_counter()
         recorded = False
         try:
@@ -287,10 +323,13 @@ class GeminiBackend:
                 )
                 for item in messages
             ]
+            config = types.GenerateContentConfig(system_instruction=system_prompt)
+            if max_tokens is not None and max_tokens > 0:
+                config.max_output_tokens = max_tokens
             response = self._client.models.generate_content(
                 model=self.model,
                 contents=contents,
-                config=types.GenerateContentConfig(system_instruction=system_prompt),
+                config=config,
             )
             duration_ms = (time.perf_counter() - t_start) * 1000.0
             record_llm_generation_duration(self.name, self.model, duration_ms)

@@ -165,7 +165,7 @@ def test_summary_facts_and_template_contract() -> None:
     lines = summary_facts(facts)
     assert 5 <= len(lines) <= 8
     assert all(len(line) <= 60 for line in lines)
-    assert any("181,673,161" in line for line in lines)
+    assert any("181673161" in line for line in lines)
 
     template = template_summary(facts)
     assert len(template) == 3
@@ -183,45 +183,48 @@ def test_summary_facts_and_template_contract() -> None:
 
 
 def test_llm_summary_uses_backend_for_normal_output() -> None:
-    from src.app.services.report.report_text import llm_summary
+    from src.app.services.report.report_text import llm_summary, summary_candidates
 
-    backend = _FakeBackend("AI 예측가 181,673,161원\n낙찰률 88.0374% 전망\n표본 412건 분석")
+    backend = _FakeBackend("2,5,9")
     result = llm_summary(_facts(), backend)
     assert result.source == "llm"
     assert result.reason is None
+    candidates = summary_candidates(_facts())
+    assert result.lines == [candidates[1], candidates[4], candidates[8]]
     assert len(result.lines) == 3
     assert all(len(line) <= 50 for line in result.lines)
     assert len(backend.calls) == 1
-    assert result.input_tokens_est + result.output_tokens_est <= 300
+    assert result.input_tokens_est + result.output_tokens_est <= 120
 
 
-def test_llm_summary_hallucinated_number_falls_back() -> None:
+def test_llm_summary_rejects_free_text_with_numbers() -> None:
     from src.app.services.report.report_text import llm_summary
 
     backend = _FakeBackend("AI 예측가 999,999,999원\n낙찰률 88.0374%\n표본 412건")
     result = llm_summary(_facts(), backend)
     assert result.source == "template"
-    assert result.reason == "hallucinated_number"
+    assert result.reason == "invalid_selection"
+    assert "999,999,999" not in " ".join(result.lines)
 
 
-def test_llm_summary_truncated_amount_falls_back() -> None:
+def test_llm_summary_selected_line_keeps_full_amount() -> None:
     from src.app.services.report.report_text import llm_summary
 
     facts = _facts()
     facts["prediction"]["ai_price"] = 123456789012
-    backend = _FakeBackend("AI 예측가 123,456,789원\n낙찰률 88.0374%\n표본 412건")
+    backend = _FakeBackend("1,2,3")
     result = llm_summary(facts, backend)
-    assert result.source == "template"
-    assert result.reason == "hallucinated_number"
+    assert result.source == "llm"
+    assert "123,456,789,012" in result.lines[0]
 
 
-def test_llm_summary_exact_amount_passes() -> None:
+def test_llm_summary_selected_line_keeps_exact_amount() -> None:
     from src.app.services.report.report_text import llm_summary
 
-    backend = _FakeBackend("AI 예측가 181,673,161원\n낙찰률 88.0374%\n표본 412건")
+    backend = _FakeBackend("1,2,3")
     result = llm_summary(_facts(), backend)
     assert result.source == "llm"
-    assert result.reason is None
+    assert "181,673,161" in result.lines[0]
 
 
 def test_has_unknown_number_rejects_rounded_rate() -> None:
@@ -245,8 +248,8 @@ def test_llm_summary_long_output_falls_back() -> None:
     backend = _FakeBackend("\n".join([long_line, long_line, long_line]))
     result = llm_summary(_facts(), backend)
     assert result.source == "template"
-    assert result.reason == "output_too_long"
-    assert result.output_tokens_est <= 300
+    assert result.reason == "invalid_selection"
+    assert result.output_tokens_est <= 120
 
 
 def test_llm_summary_exception_and_none_backend_fall_back() -> None:
@@ -296,17 +299,17 @@ def test_llm_summary_enforces_token_caps_with_long_facts() -> None:
 
     backend = _FakeBackend("AI 예측가 999,999,999원\n요약 둘째 줄\n요약 셋째 줄")
     result = llm_summary(facts, backend)
-    assert result.input_tokens_est <= 220
-    assert result.input_tokens_est + result.output_tokens_est <= 300
+    assert result.input_tokens_est <= 110
+    assert result.input_tokens_est + result.output_tokens_est <= 120
     assert result.source == "template"
-    assert result.reason == "hallucinated_number"
+    assert result.reason == "invalid_selection"
     assert all(len(line) <= 60 for line in summary_facts(facts))
 
     from src.app.services.report.report_text import estimate_tokens
 
     system_prompt, messages = backend.calls[0]
     prompt_tokens = estimate_tokens(system_prompt) + estimate_tokens(messages[0]["content"])
-    assert prompt_tokens <= 220
+    assert prompt_tokens <= 110
 
 
 def test_llm_summary_short_output_falls_back() -> None:
@@ -315,7 +318,7 @@ def test_llm_summary_short_output_falls_back() -> None:
     backend = _FakeBackend("한 줄만 있는 요약")
     result = llm_summary(_facts(), backend)
     assert result.source == "template"
-    assert result.reason == "invalid_line_count"
+    assert result.reason == "invalid_selection"
 
 
 def test_measure_script_runs_without_llm() -> None:
@@ -332,4 +335,4 @@ def test_measure_script_runs_without_llm() -> None:
     assert process.returncode == 0, process.stderr
     assert "배율" in process.stdout
     assert "source=template" in process.stdout
-    assert "상한 300토큰" in process.stdout
+    assert "상한 120토큰" in process.stdout
