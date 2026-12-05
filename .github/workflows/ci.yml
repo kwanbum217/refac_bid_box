@@ -638,6 +638,12 @@ jobs:
       - name: Run judge engine stage 2 parity tests
         run: uv run pytest tests/test_judge_engine_parity_20261205.py -q -p no:cacheprovider
 
+      # 적격심사 재분류 조회가 judged_at 최신 행이 아니라 현재 승격 버전 행만
+      # 읽는지, 전환 전후 차이와 승격 버전 미존재 공고 분류가 정확한지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge engine stage 2 version read tests
+        run: uv run pytest tests/test_reclass_version_read_20261205.py tests/test_reclass_version_read_compare_20261205.py -q -p no:cacheprovider
+
       # 판정 승격 게이트(사용자 정답 회귀, 대상 밖 변경, 혼동행렬 확정 오판)와
       # 증거 JSON 필수 키를 합성 입력으로 확인합니다. 운영 DB·네트워크에 닿지 않습니다.
       - name: Run judge promotion gate tests

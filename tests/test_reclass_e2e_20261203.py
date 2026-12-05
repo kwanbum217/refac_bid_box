@@ -95,6 +95,7 @@ def seeded_reclass_bids(isolated_db, monkeypatch):
     from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
     from src.app.models.bids import BidAnnouncement
     from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION
 
     monkeypatch.setattr(settings, "MEILI_ENABLED", False, raising=False)
 
@@ -201,7 +202,7 @@ def seeded_reclass_bids(isolated_db, monkeypatch):
                 rule_key=rule_key,
                 location="p.3",
                 quote=RECLASS_QUOTE,
-                rule_version="r1-20261203",
+                rule_version=RULE_VERSION,
                 judged_at=datetime(2026, 12, 3, 9, 0, 0),
             )
         )

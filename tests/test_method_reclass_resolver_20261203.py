@@ -201,19 +201,30 @@ def _reclass_engine() -> Engine:
 
     engine = create_engine("sqlite:///:memory:")
     BidAttachmentFile.__table__.create(engine)
-    NoticeMethodReclassification.__table__.create(engine)
+    table = NoticeMethodReclassification.__table__
+    unique_constraint = next(
+        constraint
+        for constraint in table.constraints
+        if constraint.name == "uq_notice_method_reclassifications_key"
+    )
+    table.constraints.remove(unique_constraint)
+    try:
+        table.create(engine)
+    finally:
+        table.constraints.add(unique_constraint)
     return engine
 
 
 def _reclass_row(**overrides):
     from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION
 
     values = {
         "bid_ntce_no": "R26BK90000001",
         "bid_ntce_ord": "000",
         "category": "Servc",
         "verdict": "not_qualification",
-        "rule_version": "r1",
+        "rule_version": RULE_VERSION,
         "judged_at": datetime(2026, 12, 1, 9, 0, 0),
     }
     values.update(overrides)
@@ -230,7 +241,6 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
                 _reclass_row(
                     verdict="qualification",
                     rule_key="SERVC_QUAL_POST_20260526_ATTACH_01",
-                    rule_version="r2",
                     judged_at=datetime(2026, 12, 2, 9, 0, 0),
                 ),
                 _reclass_row(
@@ -372,6 +382,7 @@ def test_analyze_response_carries_reclass_marker(
     client, isolated_db, as_user, stub_prediction
 ) -> None:
     from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION
 
     bid = _create_bid(isolated_db, "낙030022")
     isolated_db.add(
@@ -381,7 +392,7 @@ def test_analyze_response_carries_reclass_marker(
             category=bid.category,
             source_method_code="낙030022",
             verdict="qualification",
-            rule_version="r1-20261203",
+            rule_version=RULE_VERSION,
             judged_at=datetime(2026, 12, 3, 9, 0, 0),
         )
     )

@@ -1,12 +1,11 @@
-"""판정 저장소 계약의 골격 구현.
+"""판정 저장소 계약과 승격 버전 조회 구현.
 
-설계 정본 6.2절에 따라 이 단계에서는 승격 버전 기준 조회 계약만 구현합니다.
-새 테이블·컬럼·마이그레이션은 만들지 않고, 기존 생산 호출부
-(`method_reclass_store.py`, `copilot.risk_findings.py`)도 바꾸지 않습니다.
-버전 필터 전환은 2-1단계에서 합니다.
+설계 정본 6.2절의 저장소 계약과 2-1단계의 승격 버전 조회를 구현한다. 새
+테이블·컬럼·마이그레이션은 만들지 않고, 기존 섀도 행은 그대로 둔다.
 
-`latest`·`keys_by_verdict` 는 `version` 인자를 키워드 필수로 받습니다. 값이
-`None` 이면 같은 키의 행 중 버전 문자열이 가장 큰 행을 씁니다.
+`latest_rows`·`keys_by_verdict` 는 `version` 인자를 키워드 필수로 받는다. SQL
+구현에서 값이 `None` 이면 버전 무관하게 `judged_at` 기준 최신 행을, 문자열이면
+해당 버전의 행만 조회한다.
 """
 
 from __future__ import annotations
@@ -14,10 +13,97 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sqlalchemy import func, select, tuple_
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Session
+
 ROW_KEY_FIELD = "key"
 ROW_PARTITION_FIELD = "partition"
 ROW_VERDICT_FIELD = "verdict"
 REQUIRED_ROW_FIELDS = (ROW_PARTITION_FIELD, ROW_KEY_FIELD, ROW_VERDICT_FIELD)
+
+
+class SqlAlchemyVerdictStore:
+    """SQLAlchemy 판정 저장소의 버전 필터·최신 행 조회 구현.
+
+    버전 필터와 최신 행 순위 계산을 한곳에 두어, 세부 저장소들이 같은 쿼리를
+    중복 작성하지 않게 합니다. ``version``이 ``None``이면 버전과 무관하게 가장
+    최근 행을, 문자열이면 해당 버전의 행만 조회합니다.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        *,
+        partition_columns: Sequence[str],
+        order_columns: Sequence[str] = ("judged_at", "id"),
+        version_column: str = "rule_version",
+        verdict_column: str = "verdict",
+        partition_column: str | None = None,
+    ) -> None:
+        self.model = model
+        self.partition_columns = tuple(partition_columns)
+        self.order_columns = tuple(order_columns)
+        self.version_column = version_column
+        self.verdict_column = verdict_column
+        self.partition_column = partition_column
+
+    def _ranked(self, db: Session | Connection, filters: Sequence[Any]) -> Any:
+        model = self.model
+        partition = tuple(getattr(model, name) for name in self.partition_columns)
+        order = tuple(getattr(model, name).desc() for name in self.order_columns)
+        partition_columns = [getattr(model, name).label(name) for name in self.partition_columns]
+        return (
+            select(
+                *partition_columns,
+                getattr(model, self.verdict_column).label("verdict"),
+                model.id.label("id"),
+                func.row_number().over(partition_by=partition, order_by=order).label("rn"),
+            )
+            .where(*filters)
+            .subquery()
+        )
+
+    def latest_rows(
+        self,
+        db: Session | Connection,
+        keys: Sequence[tuple[Any, ...]],
+        *,
+        version: str | None,
+    ) -> Sequence[Any]:
+        """키별 최신 행을 반환합니다. ``version``은 키워드 필수입니다."""
+        if not keys:
+            return ()
+        model = self.model
+        columns = tuple(getattr(model, name) for name in self.partition_columns)
+        filters: list[Any] = [tuple_(*columns).in_(keys)]
+        if version is not None:
+            filters.append(getattr(model, self.version_column) == version)
+        ranked = self._ranked(db, filters)
+        stmt = select(model).join(ranked, model.id == ranked.c.id).where(ranked.c.rn == 1)
+        return tuple(db.execute(stmt).scalars().all())
+
+    def keys_by_verdict(
+        self,
+        db: Session | Connection,
+        verdict: str,
+        *,
+        partition: str,
+        version: str | None,
+    ) -> Sequence[tuple[str, ...]]:
+        """판정값이 같은 최신 행의 키를 반환합니다. ``version``은 키워드 필수입니다."""
+        model = self.model
+        filters: list[Any] = []
+        if self.partition_column is not None:
+            filters.append(getattr(model, self.partition_column) == partition)
+        if version is not None:
+            filters.append(getattr(model, self.version_column) == version)
+        ranked = self._ranked(db, filters)
+        columns = [ranked.c[name] for name in self.partition_columns]
+        stmt = (
+            select(*columns).where(ranked.c.rn == 1, ranked.c.verdict == verdict).order_by(*columns)
+        )
+        return tuple(tuple(row) for row in db.execute(stmt))
 
 
 class InMemoryVerdictStore:
@@ -71,4 +157,4 @@ class InMemoryVerdictStore:
         return sorted(keys)
 
 
-__all__ = ["InMemoryVerdictStore"]
+__all__ = ["InMemoryVerdictStore", "SqlAlchemyVerdictStore"]
