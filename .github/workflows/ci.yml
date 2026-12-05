@@ -503,6 +503,13 @@ jobs:
       # reportlab 만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run report chart tests
         run: uv run pytest tests/test_report_charts_20261204.py -q -p no:cacheprovider
+
+      # 공고분석 보고서 데이터 계약(notice_report_facts.v1)이 계약 키·분포·질의
+      # 예산을 지키는지 확인합니다. 실제 모델 가중치 대신 고정 예측 값을 주입해
+      # 격리 작업 트리에서도 같은 결과가 나오게 합니다. SQLite 인메모리 DB 만
+      # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run report notice facts contract tests
+        run: uv run pytest tests/test_report_notice_facts_20261204.py -q -p no:cacheprovider
       # job_placement 업종은 유료(5603, 5604)·무료(5601, 5602) 직업소개사업을 모두
       # 포함하므로 화면·상수 표기가 실제 면허 범위와 일치하는지 전량 시험과 별도로
       # 빠르게 확인합니다. 템플릿 원문과 업종 상수만 읽고 DB·Redis·Docker 에 닿지 않습니다.
@@ -567,6 +574,12 @@ jobs:
       # DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run copilot risk info split tests
         run: uv run pytest tests/test_copilot_risk_info_split_20261204.py -q -p no:cacheprovider
+
+      # 02 카드가 pending·collecting·unavailable·ready 어느 상태로 답하든
+      # contract_terms 키(빈 목록 포함)를 같은 모양으로 돌려주는지 좁게 확인합니다.
+      # 순수 카드 조립 함수만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot card key consistency tests
+        run: uv run pytest tests/test_copilot_card_keys_consistent_20261205.py -q -p no:cacheprovider
 
       # 인쇄·PDF 카드의 상태 라벨과 항목 문구가 웹 API 카드와 같은지(실적 항목,
       # unknown 라벨), 02 카드가 ready 가 된 뒤 3줄 요약 리스크 줄이 카드 판정과

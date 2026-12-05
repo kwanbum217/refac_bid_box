@@ -49,6 +49,42 @@ CONTRACT_KEYS = {
     "missing",
 }
 
+FIXED_PREDICTED_RATE = 0.9
+FIXED_MODEL_NAME = "고정 예측 모델"
+
+
+@pytest.fixture(autouse=True)
+def fixed_prediction(monkeypatch):
+    """실제 모델 가중치 없이 고정 예측 값을 주입합니다.
+
+    격리 작업 트리에는 data/model_files 가중치가 없어 예측 서비스가 조용히
+    None 을 돌려줍니다. 그러면 보고서 예측 절을 검증할 수 없으므로, 서빙 특징
+    생성과 모델 추론만 고정 값으로 바꿉니다. 계약 모양·분포·질의 예산 단언은
+    그대로 둡니다.
+    """
+    from src.app.services.report import notice_facts
+    from src.ml.prediction_api import PredictionOutcome
+
+    def _predict_optimal_price(model_id: str, features: dict[str, Any]) -> PredictionOutcome:
+        return PredictionOutcome(
+            predicted_rate=FIXED_PREDICTED_RATE,
+            requested_model=model_id,
+            actual_model=model_id,
+            fallback_used=False,
+        )
+
+    def _predict_interval(model_id: str, features: dict[str, Any]) -> tuple[float, float, float]:
+        return 85.0, 95.0, 0.9
+
+    wrapper = type("FixedWrapper", (), {"get_display_name": lambda self: FIXED_MODEL_NAME})()
+
+    monkeypatch.setattr(notice_facts, "build_serving_features", lambda *args, **kwargs: {})
+    monkeypatch.setattr(
+        notice_facts, "predict_optimal_price_with_provenance", _predict_optimal_price
+    )
+    monkeypatch.setattr(notice_facts, "predict_interval", _predict_interval)
+    monkeypatch.setattr(notice_facts.ModelRegistry, "get_model", lambda model_id: wrapper)
+
 
 @pytest.fixture
 def seeded_user(isolated_db):
@@ -210,6 +246,12 @@ def test_contract_shape_and_json_serializable(api_client, isolated_db) -> None:
     assert "업종제한" in labels
     assert facts["evaluation"]["lower_limit_rate_percent"] == pytest.approx(87.745)
     assert facts["risk"]["items"][0]["level"] == "high"
+    assert facts["prediction"]["predicted_rate_percent"] == pytest.approx(90.0)
+    assert facts["prediction"]["ai_price"] == 90_000_000
+    assert facts["prediction"]["model_name"] == FIXED_MODEL_NAME
+    assert facts["prediction"]["interval_low_price"] == 85_000_000
+    assert facts["prediction"]["interval_high_price"] == 95_000_000
+    assert "prediction" not in facts["missing"]
 
 
 def test_institution_without_results_returns_none_and_missing(api_client, isolated_db) -> None:
@@ -320,3 +362,4 @@ def test_api_returns_facts_for_logged_in_user(api_client, isolated_db) -> None:
     assert body["schema"] == "notice_report_facts.v1"
     assert set(body) == CONTRACT_KEYS
     assert body["notice"]["bid_id"] == bid.id
+    assert body["prediction"]["predicted_rate_percent"] == pytest.approx(90.0)

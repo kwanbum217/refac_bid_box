@@ -690,6 +690,7 @@ def _risk_card(
                 "evidence": [],
             }
         ],
+        "contract_terms": [],
         "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
         "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
         "tier": TIER_FREE,
@@ -755,6 +756,7 @@ def _risk_card_with_collect_status(
                 "evidence": [],
             }
         ],
+        "contract_terms": [],
         "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
         "notices": notices,
         "tier": TIER_FREE,
