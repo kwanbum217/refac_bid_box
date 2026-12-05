@@ -1500,3 +1500,45 @@ def test_merge_evidence_command_builders(tmp_path: Path) -> None:
     assert "--strict" in level1_command
     assert "--record-evidence" in level1_command
     assert level1_command.index("--tests") < level1_command.index("--verify")
+
+
+def test_stop_before_pauses_and_plain_rerun_resumes(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import STAGES, Autopilot
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(_config(tmp_path)), encoding="utf-8")
+    called: list[str] = []
+
+    def stub(autopilot: Autopilot) -> None:
+        for stage in STAGES:
+            setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+
+    first = Autopilot(
+        config_path=config_path, repo_root=tmp_path, sleeper=lambda _: None, stop_before="merge"
+    )
+    stub(first)
+    paused = first.run()
+
+    assert paused["status"] == "paused"
+    assert paused["current_stage"] == "merge"
+    assert "merge" not in called
+    assert "deploy" not in called
+    assert called[-1] == "shadow"
+
+    called.clear()
+    second = Autopilot(config_path=config_path, repo_root=tmp_path, sleeper=lambda _: None)
+    stub(second)
+    second._verify_completed_stage = lambda *args: True  # type: ignore[method-assign]
+    resumed = second.run()
+
+    assert resumed["status"] == "done"
+    assert called == ["merge", "deploy"]
+
+
+def test_stop_before_rejects_unknown_stage(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import Autopilot, AutopilotError
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(_config(tmp_path)), encoding="utf-8")
+    with pytest.raises(AutopilotError):
+        Autopilot(config_path=config_path, repo_root=tmp_path, stop_before="nope")
