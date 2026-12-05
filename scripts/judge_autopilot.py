@@ -42,6 +42,136 @@ STAGES = (
 )
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
+# 하위 프로세스에 넘길 환경 허용 목록. 자동화가 병합 게이트를 우회하지 못하도록
+# GIT_*, HUSKY*, SKIP*, PRE_COMMIT*, BYPASS_* 등은 목록에 없으면 전달되지 않는다.
+ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "SHELL",
+        "TERM",
+        "VIRTUAL_ENV",
+        "PYTHONPATH",
+        "SSH_AUTH_SOCK",
+    }
+)
+ENV_ALLOWLIST_PREFIXES = ("UV_",)
+BYPASS_ENV_PREFIX = "BYPASS_"
+DOC_SUFFIXES = (".md", ".rst", ".adoc")
+MERGE_CAPSULE_OBJECTIVE = "판정 규칙 자동 보완 브랜치를 병합하기 위한 최소 Capsule"
+
+
+def sanitize_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """하위 프로세스에 넘길 환경을 허용 목록으로 정제한다.
+
+    차단 목록 방식은 새로운 우회 변수가 추가될 때마다 뚫린다. 필요한 변수만
+    통과시키는 허용 목록으로 바꿔 사전 병합 게이트 우회 변수(BYPASS_*)가
+    하위 git 프로세스에 도달하지 못하게 한다.
+    """
+    source = os.environ if environ is None else environ
+    return {
+        key: value
+        for key, value in source.items()
+        if key in ENV_ALLOWLIST or key.startswith(ENV_ALLOWLIST_PREFIXES)
+    }
+
+
+def find_bypass_variables(environ: Mapping[str, str] | None = None) -> list[str]:
+    """실행기 자신의 환경에서 우회 변수(BYPASS_*)를 찾는다."""
+    source = os.environ if environ is None else environ
+    return sorted(key for key in source if key.startswith(BYPASS_ENV_PREFIX))
+
+
+def full_suite_record_command() -> list[str]:
+    """후보 워크트리에서 전량 시험 증거를 기록하는 명령을 만든다."""
+    return ["python3", "scripts/premerge_full_suite_gate.py", "--record"]
+
+
+def merge_capsule_command(
+    *,
+    slug: str,
+    objective: str,
+    scope: Sequence[str],
+    out_path: Path,
+) -> list[str]:
+    """병합용 최소 Capsule 을 만드는 명령을 조립한다."""
+    command = [
+        "uv",
+        "run",
+        "python",
+        "scripts/orca_taskctl.py",
+        "coordinator-capsule",
+        "--slug",
+        slug,
+        "--objective",
+        objective,
+        "--out",
+        str(out_path),
+    ]
+    for path in scope:
+        command.extend(["--scope", str(path)])
+    return command
+
+
+def level1_verification_arguments(
+    changed_files: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """변경 파일에 맞는 Level 1 게이트 --tests/--verify 인자를 계산한다.
+
+    변경된 시험 파일은 그대로 대상으로 삼고, src/·scripts/ 파이썬 변경이 있으면
+    mypy 를 붙인다. 시험 파일이 바뀌지 않았는데 코드가 바뀌었다면 전량 tests 를
+    대상으로 삼아 pytest 능력을 덮는다. 규칙 검증은 항상 포함한다.
+    """
+    files = [str(path).strip() for path in changed_files if str(path).strip()]
+    tests: list[str] = []
+    for path in files:
+        if path.startswith("tests/") and path.endswith(".py") and path not in tests:
+            tests.append(path)
+    verify: list[str] = []
+    if any(path.startswith(("src/", "scripts/")) and path.endswith(".py") for path in files):
+        verify.append("uv run mypy src")
+    if not tests and any(not path.endswith(DOC_SUFFIXES) for path in files):
+        tests.append("tests")
+    verify.append("python3 scripts/validate_agent_rules.py --quiet")
+    return tests, verify
+
+
+def level1_evidence_command(
+    *,
+    base: str,
+    branch: str,
+    repo: Path,
+    capsule_path: Path,
+    tests: Sequence[str],
+    verify: Sequence[str],
+) -> list[str]:
+    """Level 1 strict 통과 증거를 기록하는 명령을 조립한다."""
+    command = [
+        "python3",
+        "scripts/orca_level1_gate.py",
+        "--base",
+        str(base),
+        "--branch",
+        str(branch),
+        "--repo",
+        str(repo),
+        "--capsule",
+        str(capsule_path),
+        "--strict",
+        "--record-evidence",
+    ]
+    for item in tests:
+        command.extend(["--tests", str(item)])
+    for item in verify:
+        command.extend(["--verify", str(item)])
+    return command
+
 
 class AutopilotError(RuntimeError):
     """자기 개선 고리가 안전하게 멈춰야 하는 오류."""
@@ -261,17 +391,8 @@ class Autopilot:
         # git -c core.hooksPath=... 주입 차단
         if len(argv) >= 3 and argv[0] == "git" and argv[1] == "-c" and "core.hooksPath" in argv[2]:
             raise AutopilotError("자동화에서 git -c core.hooksPath=... 설정을 주입할 수 없습니다.")
-        # 환경 정제: GIT_*, HUSKY, SKIP*, PRE_COMMIT* 변수 제거
-        sanitized_env = {
-            key: value
-            for key, value in os.environ.items()
-            if not (
-                key.startswith("GIT_")
-                or key.startswith("HUSKY")
-                or key.startswith("SKIP")
-                or key.startswith("PRE_COMMIT")
-            )
-        }
+        # 환경 정제: 허용 목록만 통과시킨다 (GIT_*, HUSKY*, SKIP*, PRE_COMMIT*, BYPASS_* 차단)
+        sanitized_env = sanitize_environment()
         try:
             result = self._runner(
                 argv,
@@ -320,8 +441,11 @@ class Autopilot:
     ) -> bool:
         """완료된 단계의 검증을 다시 수행한다.
 
-        gate, shadow 단계는 검증 실패 시 False를 반환해 재실행을 유도한다.
-        merge 단계는 검증 실패 시 예외를 발생시켜 중단한다.
+        fail-closed 로 동작한다. context·builder 정보·워크트리·게이트 결과 JSON·
+        커밋·해시 중 하나라도 확인할 수 없거나 result 가 정확히 promoted 가 아니면
+        그 단계를 완료로 인정하지 않는다. gate, shadow 는 False 를 반환해 재실행을
+        유도하고, 다시 실행할 수 없는 merge 는 예외를 발생시켜 중단한다.
+        True 를 기본값으로 반환하는 분기는 두지 않는다.
         Returns:
             True: 검증 통과, False: 재실행 필요 (gate, shadow만 해당)
         """
@@ -329,10 +453,14 @@ class Autopilot:
 
         builder = self.context.get("builder")
         if not isinstance(builder, Mapping):
-            return True
+            if stage in ("gate", "shadow"):
+                return False
+            raise AutopilotError("병합 검증에 필요한 빌더 정보가 없습니다.")
         candidate_repo = Path(str(builder.get("worktree") or self.repo_root))
         if not candidate_repo.exists():
-            return True
+            if stage in ("gate", "shadow"):
+                return False
+            raise AutopilotError("병합 검증에 필요한 후보 워크트리가 없습니다.")
         current_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
 
         if stage == "gate":
@@ -392,8 +520,15 @@ class Autopilot:
                 )
             return True
 
+        return False
+
     def run(self) -> dict[str, Any]:
         """고리를 실행하고 최종 상태를 반환한다."""
+        bypass_variables = find_bypass_variables()
+        if bypass_variables:
+            raise AutopilotError(
+                "우회 환경변수가 설정되어 실행을 중단합니다: " + ", ".join(bypass_variables)
+            )
         self._acquire_lock()
         try:
             state = self._read_state()
@@ -412,7 +547,12 @@ class Autopilot:
                 if stage_state.get("status") == "completed":
                     # 게이트, 섀도, 병합 단계는 완료되어도 검증을 다시 수행한다.
                     if stage in ("gate", "shadow", "merge"):
-                        verified = self._verify_completed_stage(stage, state, stage_state)
+                        try:
+                            verified = self._verify_completed_stage(stage, state, stage_state)
+                        except AutopilotError as exc:
+                            # 다시 실행할 수 없는 상태(빌더 정보·워크트리 소실 등)면
+                            # 게이트 결과 없이 deploy 로 넘어가지 않고 실패로 멈춘다.
+                            return self._fail_completed_stage(stage, state, stage_state, exc)
                         if not verified:
                             # 검증 실패: 단계를 다시 실행하도록 상태를 되돌림
                             stage_state.clear()
@@ -489,6 +629,46 @@ class Autopilot:
             return state
         finally:
             self._release_lock()
+
+    def _fail_completed_stage(
+        self,
+        stage: str,
+        state: dict[str, Any],
+        stage_state: dict[str, Any],
+        exc: AutopilotError,
+    ) -> dict[str, Any]:
+        """완료 단계 재검증 실패를 복구 불가 실패로 기록하고 상태를 반환한다.
+
+        게이트 결과가 없거나 워크트리가 사라진 상태는 다시 실행할 수 없다.
+        deploy 로 넘어가지 않고 여기서 멈춘다.
+        """
+        reason = str(exc) or exc.__class__.__name__
+        stage_state.clear()
+        stage_state.update(
+            {
+                "status": "failed",
+                "finished_at": _utc_now(),
+                "reason": reason,
+                "result": {"error": reason},
+                "error_type": exc.__class__.__name__,
+            }
+        )
+        state["status"] = "failed"
+        state["current_stage"] = stage
+        state["context"] = self.context
+        self._write_state(state)
+        self._notify(
+            level="error",
+            title="판정 엔진 자기 개선 고리 중단",
+            lines=[
+                f"단계: {stage}",
+                f"사유: {reason}",
+                "자동 롤백을 수행하지 않았습니다.",
+                f"상태: {self.paths['state']}",
+            ],
+        )
+        self._write_state(state)
+        return state
 
     def _stage_result(self, stage: str) -> Any:
         if stage.startswith("gold_"):
@@ -957,6 +1137,8 @@ risk: high
         if not isinstance(builder, Mapping):
             raise AutopilotError("승격 게이트의 빌더 결과가 없습니다.")
         candidate_repo = Path(str(builder["worktree"]))
+        if not candidate_repo.exists():
+            raise AutopilotError(f"승격 게이트의 후보 워크트리가 없습니다: {candidate_repo}")
         expect = Path(str(builder["expect_path"]))
         with suppress(ValueError):
             expect = candidate_repo / expect.relative_to(self.repo_root)
@@ -1105,19 +1287,78 @@ risk: high
         if "pre-commit" not in hook_content:
             raise AutopilotError("prepare-commit-msg 훅에 pre-commit이 포함되어 있지 않습니다.")
         candidate_repo = Path(str(builder.get("worktree") or self.repo_root))
-        merge_checks = (
-            (
-                "merge_tests",
-                [
-                    "uv",
-                    "run",
-                    "pytest",
-                    "tests",
-                    "-q",
-                    "-m",
-                    "not data_assets",
-                ],
+        if not candidate_repo.exists():
+            raise AutopilotError(f"병합 대상 후보 워크트리가 없습니다: {candidate_repo}")
+        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        branch_commit = self._git_output("rev-parse", branch, cwd=self.repo_root)
+        if candidate_commit != branch_commit:
+            raise AutopilotError(
+                "후보 워크트리 HEAD와 병합 대상 브랜치가 다릅니다: "
+                f"worktree {candidate_commit[:8]} / branch {branch_commit[:8]}"
+            )
+        changed_files = [
+            line.strip()
+            for line in self._git_output(
+                "diff", "--name-only", f"main...{branch}", cwd=candidate_repo
+            ).splitlines()
+            if line.strip()
+        ]
+        if not changed_files:
+            raise AutopilotError("병합 대상 변경 파일이 없어 병합용 Capsule을 만들 수 없습니다.")
+        # 병합 전 사전 게이트 증거 기록 (prepare-commit-msg 훅이 검증할 증거 생성)
+        # 1. 전량 테스트 증거 기록 (병합 대상 HEAD 커밋과 일치해야 함)
+        premerge_full_suite_cmd = self._configured_command(
+            "premerge_full_suite_record", full_suite_record_command(), {}
+        )
+        self._run(premerge_full_suite_cmd, cwd=candidate_repo)
+        # 2. 병합용 최소 Capsule 생성 (게이트 2 범위·게이트 3 검증 근거)
+        state = self._read_state() or {}
+        run_id = str(self.context.get("run_id") or state.get("run_id") or "")
+        if not run_id:
+            raise AutopilotError("병합용 Capsule에 필요한 run_id가 없습니다.")
+        slug = re.sub(r"[^a-z0-9-]+", "-", run_id.lower()).strip("-") or "judge-merge"
+        capsule_slug = f"merge-{slug}"
+        capsule_path = self.paths["work_dir"] / "capsules" / capsule_slug / "capsule.yaml"
+        if not capsule_path.is_file():
+            capsule_command = self._configured_command(
+                "merge_capsule",
+                merge_capsule_command(
+                    slug=capsule_slug,
+                    objective=MERGE_CAPSULE_OBJECTIVE,
+                    scope=changed_files,
+                    out_path=capsule_path,
+                ),
+                {
+                    "slug": capsule_slug,
+                    "objective": MERGE_CAPSULE_OBJECTIVE,
+                    "capsule": str(capsule_path),
+                },
+            )
+            self._run(capsule_command, cwd=self.repo_root)
+        if not capsule_path.is_file():
+            raise AutopilotError(f"병합용 Capsule이 생성되지 않았습니다: {capsule_path}")
+        # 3. Level 1 strict 증거 기록 (변경 파일에 맞는 --tests/--verify)
+        tests, verify = level1_verification_arguments(changed_files)
+        premerge_level1_cmd = self._configured_command(
+            "premerge_level1_record",
+            level1_evidence_command(
+                base="main",
+                branch=branch,
+                repo=candidate_repo,
+                capsule_path=capsule_path,
+                tests=tests,
+                verify=verify,
             ),
+            {
+                "base": "main",
+                "branch": branch,
+                "repo": str(candidate_repo),
+                "capsule": str(capsule_path),
+            },
+        )
+        self._run(premerge_level1_cmd, cwd=candidate_repo)
+        # 4. 기존 병합 검증 (규칙 검증)
+        merge_checks = (
             (
                 "merge_validate",
                 ["python3", "scripts/validate_agent_rules.py", "--quiet"],

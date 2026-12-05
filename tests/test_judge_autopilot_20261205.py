@@ -256,30 +256,50 @@ def test_merge_requires_candidate_descendant_from_current_main(tmp_path: Path) -
     assert not any(command[:2] == ["git", "merge"] for command in commands)
 
 
+def _merge_git_output(*args, **kwargs):
+    if args[:2] == ("branch", "--show-current"):
+        return "main"
+    if args[:1] == ("status",):
+        return ""
+    if args[:1] == ("rev-parse",):
+        return "deadbeefcafe"
+    if args[:1] == ("diff",):
+        return "scripts/judge_autopilot.py\ntests/test_judge_autopilot_20261205.py"
+    return ""
+
+
+def _write_prepare_commit_msg_hook(root: Path) -> None:
+    hook_file = root / ".git" / "hooks" / "prepare-commit-msg"
+    hook_file.parent.mkdir(parents=True, exist_ok=True)
+    hook_file.write_text("#!/bin/sh\n# pre-commit hook\n", encoding="utf-8")
+
+
 def test_merge_hook_rejection_aborts_merge_without_push(tmp_path: Path) -> None:
     import subprocess
 
     from scripts.judge_autopilot import AutopilotError
 
     autopilot = _autopilot(tmp_path)
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
     autopilot.context["builder"] = {
         "branch": "judge/autopilot/test",
-        "worktree": str(tmp_path / "candidate"),
+        "worktree": str(candidate),
+        "expect_path": str(tmp_path / "expect.json"),
     }
-    autopilot._git_output = (
-        lambda *args, **kwargs: (  # type: ignore[method-assign]
-            "main" if args[:2] == ("branch", "--show-current") else ""
-        )
-    )
-    # 훅 파일 생성 (pre-commit 포함)
-    hook_file = tmp_path / ".git" / "hooks" / "prepare-commit-msg"
-    hook_file.parent.mkdir(parents=True, exist_ok=True)
-    hook_file.write_text("#!/bin/sh\n# pre-commit hook\n", encoding="utf-8")
+    autopilot.context["run_id"] = "judge-test"
+    autopilot._git_output = _merge_git_output  # type: ignore[method-assign]
+    _write_prepare_commit_msg_hook(tmp_path)
     commands: list[list[str]] = []
 
     def run(command, **kwargs):
         argv = list(command)
         commands.append(argv)
+        if "coordinator-capsule" in argv:
+            out = Path(argv[argv.index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("scope: []\n", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["git", "merge", "--no-ff"]:
             return subprocess.CompletedProcess(argv, 1, "", "pre-commit hook rejected")
         if argv[:3] == ["git", "rev-parse", "--verify"]:
@@ -736,3 +756,313 @@ def test_builder_intent_contains_safety_sentences(tmp_path: Path) -> None:
         "작업 브랜치에서만 커밋한다. main 에 커밋하거나 push 하지 않는다. git stash, git add -A 금지."
         in intent
     )
+
+
+def test_resume_without_builder_context_does_not_deploy(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    state = autopilot._new_state()
+    state["status"] = "running"
+    state["context"] = {}
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+    ):
+        state["stages"][stage] = {"status": "completed", "result": {}}
+    state["stages"]["deploy"] = {"status": "pending"}
+    autopilot._write_state(state)
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ):
+        setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+    autopilot._notify = lambda **kwargs: None  # type: ignore[method-assign]
+
+    result = autopilot.run()
+
+    assert result["status"] == "failed"
+    assert "deploy" not in called
+
+
+def test_resume_after_worktree_removed_stops_failed(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    missing = tmp_path / "removed-worktree"
+    state = autopilot._new_state()
+    state["status"] = "running"
+    state["context"] = {
+        "builder": {
+            "branch": "judge/autopilot/test",
+            "worktree": str(missing),
+            "expect_path": str(tmp_path / "expect.json"),
+        }
+    }
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+    ):
+        state["stages"][stage] = {"status": "completed", "result": {}}
+    autopilot._write_state(state)
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ):
+        setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+    autopilot._notify = lambda **kwargs: None  # type: ignore[method-assign]
+
+    result = autopilot.run()
+
+    assert result["status"] == "failed"
+    assert "merge" not in called
+    assert "deploy" not in called
+
+
+def test_bypass_environment_blocks_start_and_is_not_forwarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    monkeypatch.setenv("BYPASS_PREMERGE_FULL_SUITE_GATE", "1")
+    monkeypatch.setenv("BYPASS_PREMERGE_LEVEL1_GATE", "1")
+    autopilot = _autopilot(tmp_path)
+    captured: dict[str, str] = {}
+
+    def runner(command, **kwargs):
+        captured.update(kwargs.get("env", {}))
+        return subprocess.CompletedProcess(list(command), 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+    autopilot._run(["echo", "x"])
+
+    assert "BYPASS_PREMERGE_FULL_SUITE_GATE" not in captured
+    assert "BYPASS_PREMERGE_LEVEL1_GATE" not in captured
+    assert "PATH" in captured
+
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ):
+        setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+
+    with pytest.raises(AutopilotError, match="BYPASS"):
+        autopilot.run()
+
+    assert called == []
+
+
+def test_merge_skipped_when_full_suite_evidence_fails(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    autopilot.context["builder"] = {
+        "branch": "judge/autopilot/test",
+        "worktree": str(candidate),
+        "expect_path": str(tmp_path / "expect.json"),
+    }
+    autopilot.context["run_id"] = "judge-test"
+    autopilot._git_output = _merge_git_output  # type: ignore[method-assign]
+    _write_prepare_commit_msg_hook(tmp_path)
+    commands: list[list[str]] = []
+
+    def runner(command, **kwargs):
+        argv = list(command)
+        commands.append(argv)
+        if any("premerge_full_suite_gate.py" in arg for arg in argv):
+            return subprocess.CompletedProcess(argv, 1, "", "전량 테스트 실패")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError):
+        autopilot._stage_merge()
+
+    assert not any(argv[:3] == ["git", "merge", "--no-ff"] for argv in commands)
+    assert not any(argv[:2] == ["git", "push"] for argv in commands)
+
+
+def test_merge_skipped_when_level1_evidence_fails(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    autopilot.context["builder"] = {
+        "branch": "judge/autopilot/test",
+        "worktree": str(candidate),
+        "expect_path": str(tmp_path / "expect.json"),
+    }
+    autopilot.context["run_id"] = "judge-test"
+    autopilot._git_output = _merge_git_output  # type: ignore[method-assign]
+    _write_prepare_commit_msg_hook(tmp_path)
+    commands: list[list[str]] = []
+
+    def runner(command, **kwargs):
+        argv = list(command)
+        commands.append(argv)
+        if "coordinator-capsule" in argv:
+            out = Path(argv[argv.index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("scope: []\n", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if any("orca_level1_gate.py" in arg for arg in argv):
+            return subprocess.CompletedProcess(argv, 1, "", "level1 gate failed")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError):
+        autopilot._stage_merge()
+
+    assert not any(argv[:3] == ["git", "merge", "--no-ff"] for argv in commands)
+    assert not any(argv[:2] == ["git", "push"] for argv in commands)
+
+
+def test_merge_records_evidence_before_level1_and_merge(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    autopilot.context["builder"] = {
+        "branch": "judge/autopilot/test",
+        "worktree": str(candidate),
+        "expect_path": str(tmp_path / "expect.json"),
+    }
+    autopilot.context["run_id"] = "judge-test"
+    autopilot._git_output = _merge_git_output  # type: ignore[method-assign]
+    _write_prepare_commit_msg_hook(tmp_path)
+    commands: list[list[str]] = []
+
+    def runner(command, **kwargs):
+        argv = list(command)
+        commands.append(argv)
+        if "coordinator-capsule" in argv:
+            out = Path(argv[argv.index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("scope: []\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    autopilot._stage_merge()
+
+    full_index = next(
+        index
+        for index, argv in enumerate(commands)
+        if any("premerge_full_suite_gate.py" in arg for arg in argv)
+    )
+    level1_index = next(
+        index
+        for index, argv in enumerate(commands)
+        if any("orca_level1_gate.py" in arg for arg in argv)
+    )
+    merge_index = next(
+        index for index, argv in enumerate(commands) if argv[:3] == ["git", "merge", "--no-ff"]
+    )
+    assert full_index < level1_index < merge_index
+
+    capsule_command = next(argv for argv in commands if "coordinator-capsule" in argv)
+    assert "--scope" in capsule_command
+    level1_command = commands[level1_index]
+    assert "--strict" in level1_command
+    assert "--record-evidence" in level1_command
+    assert "--tests" in level1_command
+    assert "--verify" in level1_command
+    assert autopilot.context["merge"]["branch"] == "judge/autopilot/test"
+
+
+def test_level1_verification_arguments_cover_changed_files() -> None:
+    from scripts.judge_autopilot import level1_verification_arguments
+
+    tests, verify = level1_verification_arguments(
+        [
+            "scripts/judge_autopilot.py",
+            "tests/test_judge_autopilot_20261205.py",
+        ]
+    )
+
+    assert tests == ["tests/test_judge_autopilot_20261205.py"]
+    assert "uv run mypy src" in verify
+    assert "python3 scripts/validate_agent_rules.py --quiet" in verify
+
+
+def test_merge_evidence_command_builders(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import (
+        full_suite_record_command,
+        level1_evidence_command,
+        merge_capsule_command,
+    )
+
+    assert full_suite_record_command() == [
+        "python3",
+        "scripts/premerge_full_suite_gate.py",
+        "--record",
+    ]
+    capsule_path = tmp_path / "capsule.yaml"
+    capsule_command = merge_capsule_command(
+        slug="merge-judge-test",
+        objective="병합용",
+        scope=["a.py", "b.py"],
+        out_path=capsule_path,
+    )
+    assert capsule_command[:6] == [
+        "uv",
+        "run",
+        "python",
+        "scripts/orca_taskctl.py",
+        "coordinator-capsule",
+        "--slug",
+    ]
+    assert capsule_command.count("--scope") == 2
+    assert str(capsule_path) in capsule_command
+
+    level1_command = level1_evidence_command(
+        base="main",
+        branch="judge/autopilot/test",
+        repo=tmp_path,
+        capsule_path=capsule_path,
+        tests=["tests/test_judge_autopilot_20261205.py"],
+        verify=["uv run mypy src"],
+    )
+    assert "--strict" in level1_command
+    assert "--record-evidence" in level1_command
+    assert level1_command.index("--tests") < level1_command.index("--verify")
