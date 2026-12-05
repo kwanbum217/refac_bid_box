@@ -6,9 +6,11 @@ src/app/services/method_reclass_store.py
 판정 규칙은 이 모듈의 범위가 아닙니다. 규칙 엔진이 만든 행을 모아 upsert 하고,
 공고별 최신 판정과 적격심사로 재분류된 공고 키를 돌려줍니다.
 
-같은 (공고번호, 차수, 규칙 버전) 판정은 행을 늘리지 않고 마지막 판정으로
-갱신합니다. 일괄 INSERT 에서 None 열이 빠져 MySQL 1054 가 나던 사고를 막기 위해
-모든 행을 같은 열 집합으로 정규화한 뒤 넣습니다.
+같은 (공고번호, 차수, 규칙 버전) 판정은 기본 적재 경로에서 행을 늘리지 않고
+마지막 판정으로 갱신합니다. 섀도 적재처럼 기존 행을 보존해야 하는 경로에서는
+충돌 시 값을 바꾸지 않는 insert-only 적재 함수를 사용합니다. 일괄 INSERT 에서
+None 열이 빠져 MySQL 1054 가 나던 사고를 막기 위해 모든 행을 같은 열 집합으로
+정규화한 뒤 넣습니다.
 """
 
 from __future__ import annotations
@@ -149,6 +151,40 @@ def upsert_reclassifications(db: Session, rows: Sequence[Mapping[str, Any]]) -> 
 
     db.commit()
     return len(payload)
+
+
+def insert_reclassifications_if_absent(db: Session, rows: Sequence[Mapping[str, Any]]) -> int:
+    """충돌 시 기존 행을 바꾸지 않고 판정 행을 추가합니다.
+
+    쓰기 자체가 원자적인 insert-only 연산이므로, 호출 전 조회와 쓰기 사이에 다른
+    세션이 같은 (공고번호, 차수, 규칙 버전) 행을 먼저 넣어도 그 행은 바뀌지
+    않습니다. 실제로 삽입된 행 수를 돌려줍니다.
+    """
+    if not rows:
+        return 0
+
+    payload = [_normalize_row(row) for row in rows]
+    dialect = db.get_bind().dialect.name
+    inserted = 0
+
+    for start in range(0, len(payload), BATCH_ROWS):
+        chunk = payload[start : start + BATCH_ROWS]
+        if dialect in ("mysql", "mariadb"):
+            mysql_stmt = mysql_insert(NoticeMethodReclassification).values(chunk)
+            mysql_stmt = mysql_stmt.on_duplicate_key_update(
+                **{name: mysql_stmt.inserted[name] for name in UPSERT_KEY_COLUMNS}
+            )
+            result = db.execute(mysql_stmt)
+        else:
+            sqlite_stmt = sqlite_insert(NoticeMethodReclassification).values(chunk)
+            sqlite_stmt = sqlite_stmt.on_conflict_do_nothing(
+                index_elements=list(UPSERT_KEY_COLUMNS)
+            )
+            result = db.execute(sqlite_stmt)
+        inserted += max(int(getattr(result, "rowcount", 0) or 0), 0)
+
+    db.commit()
+    return inserted
 
 
 def latest_verdicts(

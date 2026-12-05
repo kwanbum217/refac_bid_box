@@ -287,6 +287,7 @@ def _run_method(
 
     if records:
         _write_jsonl(work_dir / METHOD_RESULTS_FILE, records)
+        # 충돌 시 기존 판정을 바꾸지 않는 원자적 insert-only 적재만 사용한다.
         inserted_rows = apply_payloads(records, session_factory=session_factory)
 
     session = session_factory()

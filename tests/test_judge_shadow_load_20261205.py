@@ -410,3 +410,151 @@ def test_copilot_risk_zero_result_is_covered_by_completion_record(
         )
         == 0
     )
+
+
+def _method_payload(
+    notice_no: str,
+    *,
+    verdict: str = "qualification",
+    rule_version: str = "method-v2",
+) -> dict[str, str]:
+    return {
+        "bid_ntce_no": notice_no,
+        "bid_ntce_ord": "000",
+        "category": "Servc",
+        "verdict": verdict,
+        "rule_version": rule_version,
+    }
+
+
+def test_insert_only_keeps_existing_same_key_and_returns_zero(isolated_db) -> None:
+    from src.app.services import method_reclass_store as store
+
+    assert hasattr(store, "insert_reclassifications_if_absent")
+    from src.app.models.method_reclass import NoticeMethodReclassification
+
+    first = _method_payload("NOTICE-INSERT-001", verdict="not_qualification")
+    assert store.insert_reclassifications_if_absent(isolated_db, [first]) == 1
+
+    repeated = _method_payload("NOTICE-INSERT-001", verdict="qualification")
+    assert store.insert_reclassifications_if_absent(isolated_db, [repeated]) == 0
+
+    row = isolated_db.scalar(
+        select(NoticeMethodReclassification).where(
+            NoticeMethodReclassification.bid_ntce_no == "NOTICE-INSERT-001"
+        )
+    )
+    assert row is not None
+    assert row.verdict == "not_qualification"
+
+
+def test_insert_only_inserts_new_key(isolated_db) -> None:
+    from src.app.services import method_reclass_store as store
+
+    assert hasattr(store, "insert_reclassifications_if_absent")
+    from src.app.models.method_reclass import NoticeMethodReclassification
+
+    saved = store.insert_reclassifications_if_absent(
+        isolated_db, [_method_payload("NOTICE-INSERT-002")]
+    )
+
+    assert saved == 1
+    assert (
+        isolated_db.scalar(
+            select(func.count())
+            .select_from(NoticeMethodReclassification)
+            .where(NoticeMethodReclassification.bid_ntce_no == "NOTICE-INSERT-002")
+        )
+        or 0
+    ) == 1
+
+
+def test_insert_only_preserves_row_inserted_after_precheck(isolated_db) -> None:
+    from src.app.services import method_reclass_store as store
+
+    assert hasattr(store, "insert_reclassifications_if_absent")
+    from src.app.models.method_reclass import NoticeMethodReclassification
+
+    precheck = isolated_db.scalar(
+        select(func.count())
+        .select_from(NoticeMethodReclassification)
+        .where(NoticeMethodReclassification.bid_ntce_no == "NOTICE-INSERT-003")
+    )
+    assert precheck == 0
+    isolated_db.rollback()
+
+    competitor = _factory(isolated_db)()
+    from src.app.models.method_reclass import NoticeMethodReclassification as ReclassRow
+
+    competitor.add(
+        ReclassRow(
+            bid_ntce_no="NOTICE-INSERT-003",
+            bid_ntce_ord="000",
+            category="Servc",
+            verdict="not_qualification",
+            rule_version="method-v2",
+            quote="먼저 적재된 값",
+        )
+    )
+    competitor.commit()
+    competitor.close()
+
+    saved = store.insert_reclassifications_if_absent(
+        isolated_db, [_method_payload("NOTICE-INSERT-003", verdict="qualification")]
+    )
+
+    assert saved == 0
+    row = isolated_db.scalar(
+        select(NoticeMethodReclassification).where(
+            NoticeMethodReclassification.bid_ntce_no == "NOTICE-INSERT-003"
+        )
+    )
+    assert row is not None
+    assert row.verdict == "not_qualification"
+    assert row.quote == "먼저 적재된 값"
+
+
+def test_mysql_insert_only_sql_only_self_assigns_key_columns() -> None:
+    import re
+    from types import SimpleNamespace
+
+    from sqlalchemy.dialects import mysql
+
+    from src.app.services import method_reclass_store as store
+
+    assert hasattr(store, "insert_reclassifications_if_absent")
+
+    class FakeResult:
+        rowcount = 1
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.statement = None
+            self.committed = False
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+
+        def execute(self, statement):
+            self.statement = statement
+            return FakeResult()
+
+        def commit(self) -> None:
+            self.committed = True
+
+    session = FakeSession()
+    saved = store.insert_reclassifications_if_absent(session, [_method_payload("NOTICE-MYSQL-001")])
+
+    assert saved == 1
+    assert session.committed is True
+    compiled = str(session.statement.compile(dialect=mysql.dialect()))
+    assert "ON DUPLICATE KEY UPDATE" in compiled
+    update_clause = compiled.split("ON DUPLICATE KEY UPDATE", 1)[1]
+    for key in ("bid_ntce_no", "bid_ntce_ord", "rule_version"):
+        assert re.search(
+            rf"\b{key}\s*=\s*(?:new\.|VALUES\(){key}\)?",
+            update_clause,
+            re.IGNORECASE,
+        )
+    for column in store.UPDATE_COLUMNS:
+        assert not re.search(rf"\b{column}\s*=", update_clause, re.IGNORECASE)

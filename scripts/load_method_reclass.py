@@ -42,13 +42,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import String, select  # noqa: E402
+from sqlalchemy import String  # noqa: E402
 
 from src.app.models.method_reclass import (  # noqa: E402
     VERDICTS,
     NoticeMethodReclassification,
 )
 from src.app.services.method_reclass_store import (  # noqa: E402
+    insert_reclassifications_if_absent,
     upsert_reclassifications,
 )
 
@@ -383,23 +384,7 @@ def apply_payloads(
 
     session = session_factory()
     try:
-        versions = {key[2] for key in normalized}
-        existing_rows = session.execute(
-            select(
-                NoticeMethodReclassification.bid_ntce_no,
-                NoticeMethodReclassification.bid_ntce_ord,
-                NoticeMethodReclassification.rule_version,
-            ).where(NoticeMethodReclassification.rule_version.in_(versions))
-        ).all()
-        existing = {
-            (str(notice_no), str(order), str(version))
-            for notice_no, order, version in existing_rows
-        }
-        to_insert = [row for key, row in normalized.items() if key not in existing]
-        if not to_insert:
-            return 0
-        saved = upsert_reclassifications(session, to_insert)
-        return saved
+        return insert_reclassifications_if_absent(session, list(normalized.values()))
     finally:
         session.close()
 
