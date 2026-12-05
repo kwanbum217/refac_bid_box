@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 SCHEMA_VERSION = "JUDGE_AUTOPILOT_STATE_V1"
+CACHE_UNUSABLE_STATES = ("missing", "corrupt", "bad_format")
 STAGES = (
     "collect",
     "gold_prepare",
@@ -275,6 +276,20 @@ class CommandError(AutopilotError):
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _cache_state_counts(payload: Mapping[str, Any]) -> dict[str, int]:
+    """수집 요약의 공고별 텍스트 캐시 상태 건수를 정수로 읽는다."""
+    raw = payload.get("cache_states")
+    counts: dict[str, int] = {}
+    if not isinstance(raw, Mapping):
+        return counts
+    for key, value in raw.items():
+        try:
+            counts[str(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return counts
 
 
 def _json_payload(text: str) -> Any:
@@ -878,6 +893,16 @@ class Autopilot:
         if not candidates_path.is_file():
             raise AutopilotError(f"수집 후보 파일이 없습니다: {candidates_path}")
         items = self._verify_judge_results(judge_results)
+        cache_states = _cache_state_counts(payload)
+        cache_ok = cache_states.get("ok", 0)
+        cache_unusable = sum(cache_states.get(state, 0) for state in CACHE_UNUSABLE_STATES)
+        if cache_ok + cache_unusable and not cache_ok:
+            raise AutopilotError(
+                "수집 결과의 텍스트 캐시를 쓸 수 없어 후보 근거를 만들 수 없습니다: "
+                f"missing={cache_states.get('missing', 0)}"
+                f", corrupt={cache_states.get('corrupt', 0)}"
+                f", bad_format={cache_states.get('bad_format', 0)}"
+            )
         self.paths["candidates"].parent.mkdir(parents=True, exist_ok=True)
         self.paths["candidates"].write_text(
             candidates_path.read_text(encoding="utf-8"), encoding="utf-8"
@@ -889,6 +914,8 @@ class Autopilot:
             "judge_results_items": items,
             "judge_results_with_candidates": int(payload.get("judge_results_with_candidates") or 0),
             "rule_version": str(payload.get("rule_version") or ""),
+            "cache_states": cache_states,
+            "cache_unusable": cache_unusable,
         }
 
     def _text_cache_arguments(self) -> list[str]:

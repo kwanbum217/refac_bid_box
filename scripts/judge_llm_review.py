@@ -55,25 +55,36 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> list[Any]:
-    """재분류 배치 텍스트 캐시에서 공고 문단을 읽는다.
+CACHE_OK = "ok"
+CACHE_MISSING = "missing"
+CACHE_CORRUPT = "corrupt"
+CACHE_BAD_FORMAT = "bad_format"
+CACHE_NOT_USED = "not_used"
+CACHE_STATES = (CACHE_OK, CACHE_MISSING, CACHE_CORRUPT, CACHE_BAD_FORMAT, CACHE_NOT_USED)
+CACHE_UNUSABLE_STATES = (CACHE_MISSING, CACHE_CORRUPT, CACHE_BAD_FORMAT)
+
+
+def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tuple[list[Any], str]:
+    """재분류 배치 텍스트 캐시에서 공고 문단과 캐시 상태를 읽는다.
 
     ``notice_method_reclassifications.file_id``는 적재기가 채우지 않으므로
     적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 배치가 남긴 캐시를
-    같은 키로 읽어 후보 근거를 확보한다.
+    같은 키로 읽어 후보 근거를 확보한다. 캐시 파일 부재, 압축·JSON 손상,
+    ``units`` 형식 오류는 빈 목록으로 뭉뚱그리지 않고 상태로 구분해 돌려준다.
     """
     from src.app.services.method_reclass_rules import TextSegment
 
     path = cache_dir / f"{bid_ntce_no}_{bid_ntce_ord}.json.gz"
     if not path.is_file():
-        return []
+        return [], CACHE_MISSING
     try:
-        payload = json.loads(gzip.decompress(path.read_bytes()))
-    except (OSError, ValueError):
-        return []
+        raw = path.read_bytes()
+        payload = json.loads(gzip.decompress(raw))
+    except (OSError, EOFError, ValueError):
+        return [], CACHE_CORRUPT
     units = payload.get("units") if isinstance(payload, dict) else None
     if not isinstance(units, list):
-        return []
+        return [], CACHE_BAD_FORMAT
     segments: list[TextSegment] = []
     for unit in units:
         if not isinstance(unit, (list, tuple)) or len(unit) < 2:
@@ -86,7 +97,7 @@ def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> li
         if not separator:
             file_name, place = location, ""
         segments.append(TextSegment(file_name=file_name, location=place, text=text))
-    return segments
+    return segments, CACHE_OK
 
 
 def _stored_segments(
@@ -148,8 +159,9 @@ def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, 
     items: list[dict[str, object]] = []
     for row in rows:
         segments, _units = _stored_segments(session, row.file_id)
+        cache_state = CACHE_NOT_USED
         if not segments:
-            segments = _cached_segments(text_cache, row.bid_ntce_no, row.bid_ntce_ord)
+            segments, cache_state = _cached_segments(text_cache, row.bid_ntce_no, row.bid_ntce_ord)
         verdict = ReclassVerdict(
             verdict=row.verdict,
             reason="stored_rule_result",
@@ -177,6 +189,7 @@ def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, 
                 "fallback_quote": row.quote or "",
                 "fallback_location": {"location": row.location} if row.location else {},
                 "document_units": len(segments),
+                "cache_state": cache_state,
             }
         )
     return items
@@ -212,6 +225,7 @@ def _risk_items(session: Any, limit: int) -> list[dict[str, object]]:
                 "candidates": candidates,
                 "fallback_quote": findings[0].quote or "",
                 "fallback_location": {},
+                "cache_state": CACHE_NOT_USED,
             }
         )
     return items
@@ -267,6 +281,7 @@ def _run_item(
         timestamp=datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
         failure_type=failure_type,
         attempted=bool(candidates),
+        cache_state=str(item.get("cache_state") or "") or None,
     )
 
 
@@ -278,6 +293,16 @@ def _write_json(path: Path, payload: object) -> None:
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def cache_state_counts(items: list[dict[str, object]]) -> dict[str, int]:
+    """공고별 텍스트 캐시 상태를 상태별 건수로 집계한다."""
+    counts: dict[str, int] = dict.fromkeys(CACHE_STATES, 0)
+    for item in items:
+        state = str(item.get("cache_state") or "")
+        if state in counts:
+            counts[state] += 1
+    return counts
 
 
 def judge_results_payload(
@@ -322,6 +347,7 @@ def judge_results_payload(
             "location": dict(item.get("fallback_location") or {}),
             "candidates": candidates,
             "attempted": record.attempted,
+            "cache_state": record.cache_state,
             "llm": {
                 "model": record.model,
                 "prompt_version": record.prompt_version,
@@ -399,6 +425,8 @@ def main() -> int:
         rule_version=version,
     )
     _write_json(judge_results_path, judge_results)
+    cache_counts = cache_state_counts(items)
+    cache_unusable = sum(cache_counts[state] for state in CACHE_UNUSABLE_STATES)
     summary = {
         "domain": args.domain,
         "rule_version": version,
@@ -411,6 +439,9 @@ def main() -> int:
         "judge_results_path": str(judge_results_path),
         "judge_results_items": int(judge_results["items"]),
         "judge_results_with_candidates": int(judge_results["with_candidates"]),
+        "cache_states": cache_counts,
+        "cache_checked": cache_counts[CACHE_OK] + cache_unusable,
+        "cache_unusable": cache_unusable,
         "shadow_only": True,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))

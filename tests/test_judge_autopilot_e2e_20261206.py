@@ -365,3 +365,60 @@ def test_gold_prepare_reports_no_candidates_when_requests_empty(
 
     with pytest.raises(NoWorkError, match="no_candidates"):
         autopilot._stage_gold_prepare()
+
+
+def _drop_text_cache(root: Path, *bid_nos: str) -> None:
+    for bid_no in bid_nos:
+        (root / "data/text_cache" / f"{bid_no}_000.json.gz").unlink()
+
+
+def _collect_only_runner(autopilot: Any) -> Any:
+    review_script = importlib.import_module("scripts.judge_llm_review")
+
+    def runner(command: Any, **_kwargs: Any) -> Any:
+        argv = [str(item) for item in command]
+        script = next(item for item in argv if item.endswith(".py"))
+        tail = argv[argv.index(script) + 1 :]
+        if script.endswith("judge_llm_review.py"):
+            return _run_script(review_script.main, argv, script, tail)
+        raise AssertionError(f"예상하지 못한 명령입니다: {argv}")
+
+    return runner
+
+
+def test_collect_fails_when_all_text_cache_unusable(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _build_root(tmp_path)
+    _drop_text_cache(root, "R26BK00000001", "R26BK00000002")
+    autopilot = _autopilot(root)
+    _install_fakes(monkeypatch)
+    autopilot._run = _collect_only_runner(autopilot)  # type: ignore[method-assign]
+
+    state = autopilot.run()
+
+    assert state["status"] == "failed"
+    assert state["current_stage"] == "collect"
+    stage = state["stages"]["collect"]
+    assert stage["status"] == "failed"
+    assert "텍스트 캐시" in stage["reason"]
+    assert "missing=2" in stage["reason"]
+
+
+def test_collect_continues_when_some_text_cache_unusable(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _build_root(tmp_path)
+    _drop_text_cache(root, "R26BK00000001")
+    autopilot = _autopilot(root)
+    _install_fakes(monkeypatch)
+    autopilot._run = _collect_only_runner(autopilot)  # type: ignore[method-assign]
+
+    autopilot._stage_collect()
+
+    collect = autopilot.context["collect"]
+    assert collect.get("cache_states") == {
+        "ok": 1,
+        "missing": 1,
+        "corrupt": 0,
+        "bad_format": 0,
+        "not_used": 0,
+    }
+    assert collect.get("cache_unusable") == 1
+    assert collect["judge_results_items"] == 2

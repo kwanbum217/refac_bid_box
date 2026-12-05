@@ -631,3 +631,125 @@ def test_judge_results_payload_keeps_fallback_quote_as_finding() -> None:
     assert entry["candidates"] == []
     assert entry["findings"][0]["quote"] == item["fallback_quote"]
     assert payload["with_candidates"] == 0
+
+
+def test_text_cache_states_are_reported_per_notice(tmp_path: Path, monkeypatch: Any) -> None:
+    """캐시 부재·손상·형식 오류를 공고별 상태와 건수로 남긴다."""
+    import contextlib
+    import gzip
+    import io
+    import sys
+
+    from src.app import core as app_core
+    from src.app.services.method_reclass_rules import RULE_VERSION
+    from src.rag import llm as rag_llm
+
+    script = _script_module()
+    cache_dir = tmp_path / "texts"
+    cache_dir.mkdir()
+    _write_text_cache(
+        cache_dir,
+        "R26BK00000001",
+        "000",
+        ["조달청 일반용역 적격심사 세부기준에 따른다."],
+    )
+    (cache_dir / "R26BK00000003_000.json.gz").write_bytes(b"broken gzip payload")
+    (cache_dir / "R26BK00000004_000.json.gz").write_bytes(
+        gzip.compress(json.dumps({"units": {"text": "형식 오류"}}).encode("utf-8"))
+    )
+    rows = [
+        SimpleNamespace(
+            bid_ntce_no=bid_no,
+            bid_ntce_ord="000",
+            file_id=None,
+            verdict="undetermined",
+            reason="stored_rule_result",
+            standard_name=None,
+            standard_issuer=None,
+            standard_ref=None,
+            rule_key=None,
+            pass_score=None,
+            quote="",
+            location="",
+            rule_version=RULE_VERSION,
+        )
+        for bid_no in (
+            "R26BK00000001",
+            "R26BK00000002",
+            "R26BK00000003",
+            "R26BK00000004",
+        )
+    ]
+
+    class Session:
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+        def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(scalars=lambda: list(rows))
+
+    class FakeOllama:
+        model = "fake-ollama"
+
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def available(self) -> bool:
+            return True
+
+        def generate(self, *_args: Any, **_kwargs: Any) -> str:
+            return '{"code": "not_qualification", "candidate": 1}'
+
+    monkeypatch.setattr(app_core.db, "SessionLocal", lambda: Session())
+    monkeypatch.setattr(rag_llm, "OllamaBackend", FakeOllama)
+    output_dir = tmp_path / "out"
+    judge_results_path = tmp_path / "rule_judge_results.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "judge_llm_review.py",
+            "--domain",
+            "method_reclass",
+            "--output-dir",
+            str(output_dir),
+            "--judge-results",
+            str(judge_results_path),
+            "--text-cache",
+            str(cache_dir),
+        ],
+    )
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        assert script.main() == 0
+    summary = json.loads(buffer.getvalue())
+
+    assert summary.get("cache_states") == {
+        "ok": 1,
+        "missing": 1,
+        "corrupt": 1,
+        "bad_format": 1,
+        "not_used": 0,
+    }
+    assert summary.get("cache_unusable") == 3
+    runtime_rows = [
+        json.loads(line)
+        for line in Path(str(summary["runtime_path"])).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert {str(row["notice_key"]): row.get("cache_state") for row in runtime_rows} == {
+        "R26BK00000001:000": "ok",
+        "R26BK00000002:000": "missing",
+        "R26BK00000003:000": "corrupt",
+        "R26BK00000004:000": "bad_format",
+    }
+    judge_results = json.loads(judge_results_path.read_text(encoding="utf-8"))
+    assert {key: entry.get("cache_state") for key, entry in judge_results["results"].items()} == {
+        "R26BK00000001:000": "ok",
+        "R26BK00000002:000": "missing",
+        "R26BK00000003:000": "corrupt",
+        "R26BK00000004:000": "bad_format",
+    }
