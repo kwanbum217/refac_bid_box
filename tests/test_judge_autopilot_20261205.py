@@ -53,6 +53,75 @@ def _autopilot(root: Path, runner=None, sleeper=None):
     )
 
 
+def _git(path: Path, *args: str) -> str:
+    result = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        cwd=path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _candidate_repo(root: Path, *, rule_version: str = "r2") -> Path:
+    """main 에서 분기한 뒤보 워크트리 git 저장소를 만든다."""
+    repo = root / "candidate"
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "builder@example.com")
+    _git(repo, "config", "user.name", "builder")
+    rules = repo / "src/app/services/method_reclass_rules.py"
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text('RULE_VERSION = "r1"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기존 규칙")
+    _git(repo, "checkout", "-b", "judge/autopilot/test")
+    rules.write_text(f'RULE_VERSION = "{rule_version}"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "feat: 규칙 개선")
+    return repo
+
+
+def _promote_runner(
+    repo: Path,
+    *,
+    domain: str = "method_reclass",
+    rule_version: str = "r2",
+    write_evidence: bool = True,
+):
+    """승격 CLI 하위 프로세스를 대신해 증거 파일을 쓰고 표준 출력 JSON 을 돌려준다."""
+    calls: list[dict[str, str]] = []
+
+    def runner(command, **kwargs):
+        argv = [str(item) for item in command]
+        if any("judge_promote.py" in item for item in argv):
+            calls.append({"argv": " ".join(argv), "cwd": str(kwargs.get("cwd") or "")})
+            commit = _git(repo, "rev-parse", "HEAD")
+            payload = {
+                "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+                "domain": domain,
+                "rule_version": rule_version,
+                "commit": commit,
+                "result": "promoted",
+            }
+            if write_evidence:
+                target = repo / "artifacts" / "judge_promotion" / f"{domain}_{rule_version}.json"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload, ensure_ascii=False), "")
+        return subprocess.run(argv, **kwargs)  # noqa: S603
+
+    return runner, calls
+
+
+def _gate_builder(autopilot, repo: Path) -> None:
+    autopilot.context["builder"] = {
+        "worktree": str(repo),
+        "expect_path": str(autopilot.repo_root / "data/judge_autopilot/expect.json"),
+    }
+
+
 def test_failure_stops_at_stage_and_sends_notification(tmp_path: Path) -> None:
     from scripts.judge_autopilot import AutopilotError
 
@@ -356,11 +425,19 @@ def _write_forged_merge_state(
 ) -> None:
     import hashlib
 
-    gate_text = json.dumps({"result": "promoted"}, ensure_ascii=False)
-    promote_dir = root / "data" / "judge_autopilot" / "work" / "promote"
-    promote_dir.mkdir(parents=True, exist_ok=True)
-    (promote_dir / "gate_result.json").write_text(gate_text, encoding="utf-8")
-    gate_sha = hashlib.sha256(gate_text.encode()).hexdigest()
+    evidence = {
+        "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+        "domain": "method_reclass",
+        "rule_version": "r2",
+        "commit": candidate,
+        "result": "promoted",
+    }
+    evidence_text = json.dumps(evidence, ensure_ascii=False)
+    evidence_relative_path = "artifacts/judge_promotion/method_reclass_r2.json"
+    evidence_file = worktree / evidence_relative_path
+    evidence_file.parent.mkdir(parents=True, exist_ok=True)
+    evidence_file.write_text(evidence_text, encoding="utf-8")
+    gate_sha = hashlib.sha256(evidence_text.encode()).hexdigest()
 
     state = autopilot._new_state()
     state["status"] = "running"
@@ -379,7 +456,15 @@ def _write_forged_merge_state(
     }
     state["stages"]["gate"] = {
         "status": "completed",
-        "result": {"candidate_commit": candidate, "gate_result_sha256": gate_sha},
+        "result": {
+            "passed": True,
+            "candidate_commit": candidate,
+            "evaluated_commit": candidate,
+            "evidence_commit": candidate,
+            "evidence_path": evidence_relative_path,
+            "evidence_sha256": gate_sha,
+            "rule_version": "r2",
+        },
     }
     state["stages"]["shadow"] = {
         "status": "completed",
@@ -758,28 +843,140 @@ def test_gate_fail_closed_passed_true_only_stops_pipeline(tmp_path: Path) -> Non
 
 
 def test_gate_passes_only_when_result_promoted(tmp_path: Path) -> None:
+    repo = _candidate_repo(tmp_path)
     autopilot = _autopilot(tmp_path)
-    autopilot.context["builder"] = {
-        "worktree": str(tmp_path / "candidate"),
-        "expect_path": str(tmp_path / "expect.json"),
-    }
-    candidate_repo = tmp_path / "candidate"
-    candidate_repo.mkdir(parents=True)
-    # 게이트 결과 파일 생성
-    gate_result_path = autopilot.paths["work_dir"] / "promote" / "gate_result.json"
-    gate_result_path.parent.mkdir(parents=True, exist_ok=True)
-    gate_result_path.write_text('{"result": "promoted"}', encoding="utf-8")
+    _gate_builder(autopilot, repo)
+    runner, _ = _promote_runner(repo)
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    autopilot._stage_gate()
+
+    gate = autopilot.context["gate"]
+    assert gate["evidence_path"] == "artifacts/judge_promotion/method_reclass_r2.json"
+    assert gate["evidence_sha256"]
+
+
+def test_gate_commits_evidence_on_candidate_branch_only(tmp_path: Path) -> None:
+    repo = _candidate_repo(tmp_path)
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, _ = _promote_runner(repo)
+    autopilot._runner = runner  # type: ignore[method-assign]
+    evaluated_commit = _git(repo, "rev-parse", "HEAD")
+
+    autopilot._stage_gate()
+
+    gate = autopilot.context["gate"]
+    assert gate["evaluated_commit"] == evaluated_commit
+    assert gate["candidate_commit"] == gate["evidence_commit"]
+    assert gate["candidate_commit"] != evaluated_commit
+    assert _git(repo, "log", "-1", "--pretty=%s").startswith("chore: ")
+    changed = _git(repo, "show", "--name-only", "--pretty=format:", "HEAD").split()
+    assert changed == ["artifacts/judge_promotion/method_reclass_r2.json"]
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_gate_runs_judge_promote_in_candidate_worktree(tmp_path: Path) -> None:
+    repo = _candidate_repo(tmp_path)
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, calls = _promote_runner(repo)
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    autopilot._stage_gate()
+
+    assert len(calls) == 1
+    assert Path(calls[0]["cwd"]).resolve() == repo.resolve()
+    evidence = repo / "artifacts/judge_promotion/method_reclass_r2.json"
+    assert evidence.is_file()
+    assert not (tmp_path / "artifacts/judge_promotion/method_reclass_r2.json").exists()
+
+
+def test_gate_stops_when_rebase_conflicts(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    repo = _candidate_repo(tmp_path)
+    rules = repo / "src/app/services/method_reclass_rules.py"
+    _git(repo, "checkout", "main")
+    rules.write_text('RULE_VERSION = "r1-main"\n', encoding="utf-8")
+    _git(repo, "commit", "-am", "feat: main 규칙 변경")
+    _git(repo, "checkout", "judge/autopilot/test")
+    head_before = _git(repo, "rev-parse", "HEAD")
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, calls = _promote_runner(repo)
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError, match="rebase"):
+        autopilot._stage_gate()
+
+    assert calls == []
+    assert _git(repo, "rev-parse", "HEAD") == head_before
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_gate_fails_when_evidence_file_missing(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    repo = _candidate_repo(tmp_path)
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, _ = _promote_runner(repo, write_evidence=False)
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError, match="증거 파일이 없습니다"):
+        autopilot._stage_gate()
+
+
+def test_gate_fails_when_evidence_is_gitignored(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    repo = _candidate_repo(tmp_path)
+    (repo / ".gitignore").write_text("artifacts/judge_promotion/*.json\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-m", "chore: 무시 규칙")
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, _ = _promote_runner(repo)
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError, match="git add"):
+        autopilot._stage_gate()
+
+
+def test_gate_stops_when_evidence_path_is_ignored(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    repo = _candidate_repo(tmp_path)
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    promote, _ = _promote_runner(repo)
 
     def runner(command, **kwargs):
-        argv = list(command)
-        if any("judge_promote.py" in arg for arg in argv):
-            return subprocess.CompletedProcess(argv, 0, '{"result": "promoted"}', "")
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        argv = [str(item) for item in command]
+        if argv[:2] == ["git", "check-ignore"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return promote(command, **kwargs)
 
     autopilot._runner = runner  # type: ignore[method-assign]
 
-    # Should not raise
-    autopilot._stage_gate()
+    with pytest.raises(AutopilotError, match="무시 대상"):
+        autopilot._stage_gate()
+
+
+def test_read_rule_version_uses_domain_rule_source(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src/app/services/copilot").mkdir(parents=True)
+    (repo / "src/app/services/method_reclass_rules.py").write_text(
+        'RULE_VERSION = "r9"\n', encoding="utf-8"
+    )
+    (repo / "src/app/services/copilot/risk_scan.py").write_text(
+        'RULE_VERSION = "v11"\n', encoding="utf-8"
+    )
+    autopilot = _autopilot(tmp_path)
+    autopilot.config["domain"] = "copilot_risk"
+
+    assert autopilot._read_rule_version(repo) == "v11"
 
 
 def test_run_sanitizes_environment_no_git_config_vars(tmp_path: Path) -> None:
