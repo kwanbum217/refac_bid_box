@@ -15,8 +15,8 @@
   },
   "builder": {
     "agent": "pi",
-    "model": "openrouter/minimax/minimax-m3.1-flash",
-    "effort": "high",
+    "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "effort": "xhigh",
     "max_candidates": 3
   },
   "timeouts": {
