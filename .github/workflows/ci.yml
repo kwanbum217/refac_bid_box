@@ -485,6 +485,14 @@ jobs:
       - name: Run copilot risk period date misread tests
         run: uv run pytest tests/test_copilot_risk_period_date_misread_20261204.py -q -p no:cacheprovider
 
+      # 독소조항 판정 전수 비교 도구(dump·diff)가 저장된 첨부가 있는 공고를
+      # 결정적으로 덤프하고, --expect 목록 밖 변경에 종료 코드 1, 두 dump 의
+      # 입력 키 목록 불일치에 2 를 내는지 SQLite 인메모리 DB 로 확인합니다.
+      # 판정은 저장소를 바꾸지 않는 현재 스캐너를 그대로 쓰고 운영 DB·Redis·
+      # Docker·모델 가중치에 닿지 않습니다.
+      - name: Run copilot risk snapshot diff tests
+        run: uv run pytest tests/test_copilot_risk_snapshot_diff_20261205.py -q -p no:cacheprovider
+
       # 추천 계산이 차단되거나 회원 하한이 없어도 공고 상세가 과거 낙찰 실적 분포만
       # 그리고, 내 추천가 선·요약 둘째 줄은 추천이 있을 때만 표시하는지 전량 시험과
       # 별도로 빠르게 확인합니다. SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker·
