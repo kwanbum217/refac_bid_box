@@ -27,6 +27,7 @@ from src.app.models.attachments import (
     BidRiskFinding,
 )
 from src.app.models.bids import BidAnnouncement
+from src.app.services.copilot.risk_scan import RULE_VERSION as CURRENT_RISK_VERSION
 
 NOTICE_NO = "R26BK00000201"
 NOTICE_ORD = "000"
@@ -192,11 +193,11 @@ def test_load_findings_returns_current_version_only(isolated_db) -> None:
     module = _risk_module()
     _seed_notice(isolated_db)
     _add_finding(isolated_db, rule_version="v1", value="31")
-    _add_finding(isolated_db, rule_version="v2", level="normal", value="2027-12-31")
+    _add_finding(isolated_db, rule_version=CURRENT_RISK_VERSION, level="normal", value="2027-12-31")
 
     rows = module.load_findings(isolated_db, [(NOTICE_NO, NOTICE_ORD)])[(NOTICE_NO, NOTICE_ORD)]
 
-    assert [row.rule_version for row in rows] == ["v2"]
+    assert [row.rule_version for row in rows] == [CURRENT_RISK_VERSION]
     assert [row.value for row in rows] == ["2027-12-31"]
 
 
@@ -230,7 +231,7 @@ def test_bulk_high_count_ignores_legacy_rows(isolated_db) -> None:
     _seed_notice(isolated_db, no=legacy_no)
     _seed_notice(isolated_db, no=current_no)
     _add_finding(isolated_db, no=legacy_no, rule_version="v1", level="high")
-    _add_finding(isolated_db, no=current_no, rule_version="v2", level="high")
+    _add_finding(isolated_db, no=current_no, rule_version=CURRENT_RISK_VERSION, level="high")
 
     scope = bulk_facts.load_notice_scope_bulk(
         isolated_db,
@@ -360,7 +361,7 @@ def test_analyze_stored_notice_task_reanalyzes_without_download(tmp_path, monkey
         versions = sorted({row.rule_version for row in session.query(BidRiskFinding).all()})
     finally:
         session.close()
-    assert versions == ["v1", "v2"]
+    assert versions == ["v1", CURRENT_RISK_VERSION]
 
 
 def test_reanalyze_script_dry_run_and_apply(tmp_path) -> None:
@@ -389,7 +390,9 @@ def test_reanalyze_script_dry_run_and_apply(tmp_path) -> None:
     session = factory()
     try:
         after = sorted(row.rule_version for row in session.query(BidRiskFinding).all())
-        new_rows = [row for row in session.query(BidRiskFinding) if row.rule_version == "v2"]
+        new_rows = [
+            row for row in session.query(BidRiskFinding) if row.rule_version == CURRENT_RISK_VERSION
+        ]
     finally:
         session.close()
 

@@ -22,6 +22,7 @@ from src.app.models.accounts import CustomUser
 from src.app.models.attachments import BidRiskFinding
 from src.app.models.bids import BidAnnouncement
 from src.app.services.bid_preferences import save_bid_preferences
+from src.app.services.copilot.risk_scan import RULE_VERSION as CURRENT_RISK_VERSION
 
 CATEGORY = "Servc"
 INSTITUTION = "서울특별시교육청"
@@ -94,7 +95,7 @@ def _seed_finding(
             location="page:1",
             quote=quote,
             method="rule",
-            rule_version="v2",
+            rule_version=CURRENT_RISK_VERSION,
             created_at=utcnow(),
         )
     )
