@@ -2,10 +2,10 @@
 
 > 작성일: 2026-12-04
 > 수정일: 2026-12-05
-> 버전: 20261205-v2
+> 버전: 20261205-v3
 > 기준: R14 병합 이후 main 코드 기준
 > 상태: 초안(설계 조사). 코드 변경 없음
-> 범위: 적격심사 판정기와 독소조항(02 카드) 판정기의 공통 골격 추출, 8장 보류 구간 LLM 검토 단계
+> 범위: 적격심사 판정기와 독소조항(02 카드) 판정기의 공통 골격 추출, 8장 보류 구간 LLM 검토 단계, 9장 평가·승격 계층
 > 결정 사항: 범용 규칙 언어(DSL)는 만들지 않는다. 공통 골격과 영역 플러그인으로만 나눈다.
 
 이 문서는 두 판정기의 공통 부분과 고유 부분을 코드 근거로 지도화하고, 공통
@@ -34,7 +34,7 @@
 - 규칙 의미 변경, 판정 정확도 개선, 임계값 조정
 - 범용 규칙 DSL, 규칙 편집 UI
 - 정량평가 규칙 `src/app/services/evaluation_rules.py` 의 실제 편입(7장에서 가능성만 평가)
-- DB 스키마 변경(10장 위험으로 남김)
+- DB 스키마 변경(11장 위험으로 남김)
 
 ---
 
@@ -55,7 +55,7 @@
 | 버전 필터 | 조회 경로에 버전 조건이 없음. `lookup_method_reclassifications` `src/app/services/method_reclass_store.py:238`~`:291`. `qualification_notice_keys` 만 선택 인자로 버전을 받음 `:183`~`:202` | 조회 경로가 현재 버전만 반환. `load_findings` `src/app/services/copilot/risk_findings.py:206`~`:241`, 조건 `:230` | 독소조항은 옛 버전 행을 화면에서 숨기고, 적격심사 조회는 최신 판정 시각만 봄 | 가능. 버전 정책을 저장소 인터페이스 필수 인자로 승격 |
 | 재처리 배치 | JSONL 완료 키 `(공고번호, 차수, 버전)` 로 건너뜀. `prepare_output` `scripts/reclass_batch.py:518`~`:544`, 판정 기록 `build_record` `:693`, 배치 `run_batch` `:727` | 옛 버전 행만 남은 공고를 대상으로 재분석. `find_legacy_only_targets` `scripts/copilot_risk_reanalyze.py:77`~`:103`, 현재 버전 행 0건 조건 `:85`~`:90` | 적격심사는 산출물 기준 완료 표시, 독소조항은 DB 행 존재 기준 대상 선정 | 부분 가능. 완료 표시(`mark_done`)를 골격 계약으로 두고 대상 선정은 플러그인 |
 | 정답 세트 평가 | 골드 JSON 로드 `scripts/eval_method_reclass_rules.py:87`, 판정 `judge_record` `:167`, 혼동행렬 `evaluate` `:223`, 개발/확인 분할 `:111` | 전용 하네스 없음. 업종 정밀도는 `tests/test_risk_scan_industry_precision_20261203.py` 픽스처로만 검증 | 적격심사만 표본 분할·혼동행렬 하네스가 있음 | 골격(분할·혼동행렬·리포트) + 플러그인(라벨 로더) |
-| 전수 판정 비교 | `scripts/judge_snapshot_diff.py`. 수집 `collect_judgments` `:59`, 스냅샷 행 `snapshot_row` `:124`, 비교 `diff_snapshots` `:187` | 저장 첨부 재분석 결과 비교 도구 없음 | 적격심사는 규칙 해석 전 경로를 TSV로 덤프해 비교, 독소조항은 비교 수단 부재 | 도구 골격 공통화 가능. 독소조항용 비교 도구 신설 필요(6.3) |
+| 전수 판정 비교 | `scripts/judge_snapshot_diff.py`. 수집 `collect_judgments` `:59`, 스냅샷 행 `snapshot_row` `:124`, 비교 `diff_snapshots` `:187` | 저장 첨부 재분석 결과 비교 도구 없음 | 적격심사는 규칙 해석 전 경로를 TSV로 덤프해 비교, 독소조항은 비교 수단 부재 | 도구 골격 공통화 가능. 독소조항용 비교 도구 신설 필요(6.7) |
 
 ### 2.2 수명주기 관점
 
@@ -100,7 +100,7 @@ flowchart TD
 | --- | --- | --- | --- | --- | --- |
 | 옛 `RULE_VERSION` 행 읽기 필터 | 독소조항 | `load_findings` 가 `rule_version == RULE_VERSION` 조건을 검 `src/app/services/copilot/risk_findings.py:230`. 회귀 시험 `tests/test_copilot_risk_version_filter_20261204.py:189` | 적격심사 조회는 버전 조건 없이 `judged_at` 최신 행을 씀 `src/app/services/method_reclass_store.py:267`~`:277`. `qualification_notice_keys` 만 선택 인자를 받음 `:183`~`:202` | 필요. 규칙 버전을 올린 뒤 옛 버전 판정이 화면·판정에 섞일 수 있음 | 2단계에서 저장소 인터페이스의 필수 인자로 승격하되, 기존 호출부 의미가 바뀌므로 동작 보존 단계와 분리하고 사용자 확인 후 적용 |
 | 날짜 `12월 31일`을 기간 31일로 오독하는 문제 | 독소조항 | 날짜 표기를 지운 뒤 일수를 셈 `_without_dates` `src/app/services/copilot/risk_scan.py:636`~`:641`, 날짜 범위 일수 `_date_range_days` `:644`~`:665`. 회귀 시험 `tests/test_copilot_risk_period_date_misread_20261204.py:28` | 적격심사에는 일수 추출 자체가 없음. 점수 추출은 `점` 접미사와 `이상` 문맥만 봄 `_pass_score` `src/app/services/method_reclass_rules.py:1033`~`:1038`, 패턴 `:803`~`:807` | 현재 결함은 없음. 다만 공통 엔진의 숫자 추출 플러그인을 만들 때 같은 방어를 공통 계약으로 두어야 함 | 2단계 숫자 추출 계약에 날짜 마스킹 선행 조건을 명시. 적격심사 규칙 의미는 바꾸지 않음 |
-| 새 행 0건 공고가 계속 재처리 대상으로 잡히는 문제 | 양쪽 모두 미해결 | 독소조항 대상 선정은 현재 버전 행 합계 0건을 조건으로 씀 `scripts/copilot_risk_reanalyze.py:85`~`:90`. 재분석이 0건을 내면 옛 행이 남아 다음 실행에도 대상이 됨. `has_legacy_only_findings` 도 옛 행 존재를 전제로 함 `src/app/services/copilot/risk_findings.py:258`~`:277` | 적격심사 배치는 JSONL에 0건 포함 판정 레코드를 남겨 완료로 표시함 `scripts/reclass_batch.py:518`~`:544`, `:693`~`:724`. DB 재처리 대상 질의는 없음 | 독소조항에 필요. 완료 표시가 없으면 배치가 같은 공고를 무한 재처리함 | 2단계 `BackfillJob.mark_done` 계약으로 해결. 영속 표시는 새 테이블 또는 마커 행이 필요해 스키마 변경 승인 대상(10장) |
+| 새 행 0건 공고가 계속 재처리 대상으로 잡히는 문제 | 양쪽 모두 미해결 | 독소조항 대상 선정은 현재 버전 행 합계 0건을 조건으로 씀 `scripts/copilot_risk_reanalyze.py:85`~`:90`. 재분석이 0건을 내면 옛 행이 남아 다음 실행에도 대상이 됨. `has_legacy_only_findings` 도 옛 행 존재를 전제로 함 `src/app/services/copilot/risk_findings.py:258`~`:277` | 적격심사 배치는 JSONL에 0건 포함 판정 레코드를 남겨 완료로 표시함 `scripts/reclass_batch.py:518`~`:544`, `:693`~`:724`. DB 재처리 대상 질의는 없음 | 독소조항에 필요. 완료 표시가 없으면 배치가 같은 공고를 무한 재처리함 | 2단계 `BackfillJob.mark_done` 계약으로 해결. 영속 표시는 새 테이블 또는 마커 행이 필요해 스키마 변경 승인 대상(11장) |
 | 인용 등급·빈 인용 사유 | 적격심사 | 등급 A~E와 사유 코드 `src/app/services/method_reclass_rules.py:1565`~`:1571`, `_grade_quote` `:1640`, `quote_basis` 필드 `:148` | 독소조항은 문장을 200자로 자를 뿐 등급·사유가 없음 `src/app/services/copilot/risk_scan.py:83`, `:927`~`:951` | 필요. 머리글·보일러플레이트 문장이 근거로 노출되는 것을 막는 공통 정책이 유용함 | 2단계 인용 정책을 골격으로 올리고, 4단계에서 독소조항에 적용. 단, 화면에 보이는 인용이 바뀌므로 동작 보존 단계에서는 기존 절단 규칙을 그대로 재현 |
 | 조항별 결과 중복 제거 | 독소조항 | 같은 `(조항, 인용)` 첫 결과 유지 `src/app/services/copilot/risk_scan.py:399`~`:403`, 업종 조항 단위별 최고 심각도 유지 `:375`~`:398` | 적격심사는 문단 중복 제거 `_dedupe_segments` `src/app/services/method_reclass_rules.py:1503`~`:1523`, 양성 근거 최대값 선택 `:2167`~`:2176` | 두 정책 모두 필요하나 의미가 다름 | 골격은 중복 키·정렬 키를 받고, 실제 키 선택은 플러그인. 한쪽 정책을 다른 쪽에 강제하지 않음 |
 | 저장 시 옛 버전 보존 | 양쪽 구현됨 | 적격심사 충돌 키에 버전 포함 `src/app/services/method_reclass_store.py:79`, 독소조항은 현재 버전 행만 삭제 `src/app/services/copilot/risk_findings.py:163`~`:171` | 차이 없음 | 아니오 | 골격 저장소 계약에 `version` 필수로 고정 |
@@ -334,7 +334,16 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 
 각 단계의 병합 조건은 **판정 차이 0건**입니다. 차이 0건의 정의는 단순 건수
 일치가 아니라 `(공고 키, 판정, 사유, 규칙 ID, 인용, 위치, 값, 기준, 등급)`의
-완전 일치입니다.
+완전 일치입니다. 3단계부터는 여기에 9장의 승격 게이트 증거가 더해집니다.
+
+| 단계 | 목적 | 병합 조건 요약 | 승격 계층 연결 |
+| --- | --- | --- | --- |
+| 1단계 | 기준선 동결 | 행 수·해시 기록 | 기준선 스냅샷이 9.3의 비교 입력 |
+| 2단계 | 골격 추출 | 파리티·기존 시험·전수 비교 | `evaluate.py`·`store.py` 계약 성립 |
+| 2-1단계 | 승격 버전 조회 전환 | 조회 결과 변경 공고 0건 | 섀도 행을 조회에서 제외 |
+| 3단계 | 적격심사 표 이관 | 차이 0건·혼동행렬 동일 | 9.3의 (가)(나)(다) |
+| 4단계 | 독소조항 이관 | 도구 차이 0건·시험 전량 | 9.3의 (라), (마)는 정답 확정 뒤 |
+| 5단계 | 드리프트 감시 | 모의 창 시험 | 9.4 기준 |
 
 ### 6.1 1단계: 기준선 동결
 
@@ -345,8 +354,9 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 | --- | --- |
 | 변경 파일 | 없음. 산출물만 생성 |
 | 적격심사 기준선 | `uv run python scripts/judge_snapshot_diff.py dump --months 6 --category servc --method-code "" --as-of 2026-12-04 --output <before.tsv>` |
-| 독소조항 기준선 | 6.3의 비교 도구 사양에 따른 `dump` 실행. 비교 도구가 없으면 `BidRiskFinding` 현재 버전 행을 읽기 전용으로 TSV 추출 |
+| 독소조항 기준선 | 6.7의 비교 도구 사양에 따른 `dump` 실행. 비교 도구가 없으면 `BidRiskFinding` 현재 버전 행을 읽기 전용으로 TSV 추출 |
 | 동작 보존 증명 | 같은 `--as-of`, 같은 업무구분, 같은 낙찰방법 코드, 같은 `COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED` 값으로 덤프 |
+| 승격 입력 | 기준선 파일의 SHA-256 을 9.2 증거 JSON 의 `baseline_snapshot_hash` 로 쓴다 |
 | 병합 조건 | 기준선 파일의 행 수와 해시를 기록. 이 단계에서는 판정 비교 없음 |
 
 주의: 기준선과 이관 후 스냅샷 사이에 DB 수집이 진행되면 입력 자체가 달라져
@@ -361,16 +371,37 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 | 항목 | 내용 |
 | --- | --- |
 | 신규 파일(안) | `src/app/services/judge/types.py`, `engine.py`, `store.py`, `backfill.py`, `evaluate.py` |
+| `evaluate.py` 계약(안) | 정답 세트 평가 + 승격 게이트. 9.3의 게이트를 실행하고 9.2 형식의 증거 JSON 을 만든다. 이 단계에서는 계약과 실행 골격만 만들고 실제 게이트 판정은 3단계부터 사용 |
+| `store.py` 계약(안) | 승격 버전 기준 조회. `latest`·`keys_by_verdict` 는 `version` 인자를 필수로 받는다. 다만 기존 생산 호출부 전환은 2-1단계에서 한다 |
+| `backfill.py` 계약(안) | `mark_done` 인터페이스만 정의한다. 영속 방식은 스키마 변경 승인 대상으로 남긴다 |
 | 수정 파일(안) | `src/app/services/method_reclass_rules.py` 는 `judge_notice_texts` 어댑터만 추가. `src/app/services/copilot/risk_scan.py` 는 `scan_risks` 어댑터만 추가 |
 | 건드리지 않는 것 | `PATTERN_RULES`, `STANDARD_RULES`, R7/R8-B1/R13 함수, 독소조항 조항 함수의 의미 |
 | 동작 보존 증명 | 기존 함수와 새 엔진 어댑터를 같은 입력에 실행하는 파리티 시험. 적격심사는 `tests/test_reclass_*`, `tests/test_method_reclass_*` 전량, 독소조항은 `tests/test_copilot_risk_*`, `tests/test_risk_scan_*` 전량 |
 | 전수 비교 | 6.1 기준선과 같은 키 집합으로 `judge_snapshot_diff.py diff` 차이 0건, 독소조항 비교 도구 차이 0건 |
-| 병합 조건 | 파리티 시험 통과, 기존 시험 전량 통과, 두 전수 비교 차이 0건 |
+| 병합 조건 | 파리티 시험 통과, 기존 시험 전량 통과, 두 전수 비교 차이 0건, `evaluate.py` 가 6.1 기준선과 골드 파일로 증거 JSON 초안을 만들 수 있을 것 |
 
-이 단계에서 3장의 버전 필터·완료 표시 결함을 고치지 않습니다. 결함 수정은
-판정 결과를 바꿀 수 있으므로 동작 보존 단계와 분리합니다.
+이 단계에서 3장의 버전 필터 결함과 완료 표시 영속 방식을 고치지 않습니다.
+버전 필터 전환은 2-1단계(6.3), 완료 표시 영속화는 스키마 변경 승인 뒤로
+미룹니다.
 
-### 6.3 3단계: 적격심사 규칙 표 이관
+### 6.3 2-1단계: 승격 버전 조회 전환
+
+목적은 3장 첫 행의 버전 필터 결함을 닫아, 승격되지 않은 `rule_version` 행이
+화면·판정 조회에 섞이지 않게 하는 것입니다. 2단계 병합 뒤에 적용합니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 선행 조건 | 2단계 병합 완료. `src/app/services/judge/store.py` 의 `version` 필수 계약이 main 에 있음 |
+| 변경 파일(안) | `src/app/services/judge/store.py`, `src/app/services/method_reclass_store.py`, `src/app/services/copilot/risk_findings.py` 호출부 |
+| 전환 내용 | 조회 경로가 코드의 `RULE_VERSION`(승격 버전)을 명시적으로 넘긴다. 옛 버전 행은 삭제하지 않고 저장만 유지한다(섀도) |
+| 동작 보존 증명 | 운영 DB 읽기 전용 비교로, 전환 전후 같은 조회 API 의 공고별 판정이 달라지는 공고 0건을 확인한다. 2026-12-05 코디네이터 조회 기준 현재 버전만 읽어도 사라지는 공고는 0건으로 예상 |
+| 롤백 | 조회 인자를 이전 동작으로 되돌리는 코드 롤백만으로 복구한다. 데이터 삭제 없음 |
+| 병합 조건 | 조회 결과가 바뀌는 공고 0건, `tests/test_method_reclass_store_20261203.py`·`tests/test_copilot_risk_version_filter_20261204.py` 전량 통과 |
+
+전환 전에는 병합 전 브랜치가 쓴 다른 `rule_version` 행이 `judged_at` 최신 정렬
+때문에 화면에 먼저 보일 수 있습니다. 전환 후에는 승격 버전 행만 읽습니다.
+
+### 6.4 3단계: 적격심사 규칙 표 이관
 
 목적은 적격심사의 규칙 선언을 `RuleSpec` 표로 옮기고, 특수 함수는 플러그인으로
 연결하는 것입니다.
@@ -380,15 +411,17 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 | 변경 파일(안) | `src/app/services/judge/plugins/method_reclass.py`, `src/app/services/method_reclass_rules.py` |
 | 표로 옮기는 것 | `PATTERN_RULES` `:245`~`, `STANDARD_RULES` `:179`~`, `_NOT_BU_PREFIX` 를 쓰는 r10 패턴, r11·r13의 좁은 어형 패턴 |
 | 플러그인으로 남기는 것 | r5 N1 주어 한정, r5 비용구간 결합, r7 문단 단위 회복, r8/r9 머리글 판정, r12 인용 등급 어휘, r11/r13 문서 가드 |
-| 동작 보존 증명 | 1) `scripts/judge_snapshot_diff.py dump` 를 같은 조건으로 다시 실행해 `diff` 차이 0건. 2) `scripts/eval_method_reclass_rules.py` 의 혼동행렬이 규칙 버전 문자열을 제외하고 동일. 3) `tests/test_reclass_*`, `tests/test_method_reclass_*` 전량 통과 |
-| 병합 조건 | 위 1~3 모두 통과. 규칙 ID·사유·인용이 하나라도 바뀌면 병합하지 않음 |
+| 동작 보존 증명 | 1) `scripts/judge_snapshot_diff.py dump` 를 같은 조건으로 다시 실행해 `diff --expect` 차이 0건. 2) `scripts/eval_method_reclass_rules.py` 의 혼동행렬이 규칙 버전 문자열을 제외하고 동일. 3) `tests/test_reclass_*`, `tests/test_method_reclass_*` 전량 통과 |
+| 승격 게이트 | 9.3의 (가)(나)(다)를 `evaluate.py` 로 실행해 증거 JSON 을 남긴다. 하나라도 실패하면 규칙 버전을 올리지 않고 병합하지 않음 |
+| 병합 조건 | 위 1~3 모두 통과하고 승격 게이트 3건이 통과. 규칙 ID·사유·인용이 하나라도 바뀌면 병합하지 않음 |
 
 `judge_snapshot_diff.py` 는 규칙 해석 전 경로(`collect_judgments` `:59`,
 `snapshot_row` `:124`)를 비교하므로, 재분류 판정이 바뀌면 규칙 ID·차단 코드로
 드러납니다. 다만 이 도구는 `rule_key`·인용을 직접 싣지 않으므로, 3단계에서는
-규칙 ID와 인용을 포함하는 별도 파리티 시험을 함께 둡니다.
+규칙 ID와 인용을 포함하는 별도 파리티 시험을 함께 둡니다. 이 단계에서
+`RULE_VERSION` 을 올리므로 9.5 절차에 따라 증거 JSON 을 커밋합니다.
 
-### 6.4 4단계: 독소조항 이관
+### 6.5 4단계: 독소조항 이관
 
 목적은 독소조항의 조항 탐지·값 추출·기준 비교를 같은 엔진에 연결하는 것입니다.
 
@@ -397,13 +430,33 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 | 변경 파일(안) | `src/app/services/judge/plugins/copilot_risk.py`, `src/app/services/copilot/risk_scan.py` |
 | 표로 옮기는 것 | 기존 5개 조항과 업종 5개 조항의 탐지 패턴·결론·우선순위·적용 대상 |
 | 플러그인으로 남기는 것 | `_per_mille_rate` `:540`, `_defect_months` `:592`, `_date_range_days` `:644`, `_amount_won` `:738`, 계약 종류별 기준표 비교 `_compare` `:556`, 업종 조항 게이트 `:753`~`:869` |
-| 동작 보존 증명 | 6.3의 비교 도구로 재분석 전후 차이 0건. 비교 키는 `(공고번호, 차수, 조항, 인용)`, 값은 `(value, unit, baseline, level, quote)` |
-| 병합 조건 | 현재 버전 행 집합의 차이 0건, `tests/test_copilot_risk_*`, `tests/test_risk_scan_*` 전량 통과, 업종 플래그 켜짐·꺼짐 두 경우 모두 차이 0건 |
+| 동작 보존 증명 | 6.7의 비교 도구로 재분석 전후 차이 0건. 비교 키는 `(공고번호, 차수, 조항, 인용)`, 값은 `(value, unit, baseline, level, quote)` |
+| 승격 게이트 | 정답 세트(4개 업종 91건)가 사용자 검수 전이므로 6.7 도구의 `--expect` 대상 밖 변경 0건만 본다. 정답 세트 확정 뒤 9.3의 (마) 정밀도·재현율 비회귀를 추가 |
+| 병합 조건 | 현재 버전 행 집합의 차이 0건, `tests/test_copilot_risk_*`, `tests/test_risk_scan_*` 전량 통과, 업종 플래그 켜짐·꺼짐 두 경우 모두 차이 0건, 위 승격 게이트 통과 |
 
 업종 플래그는 호출 시점 설정을 읽으므로(`industry_clauses_enabled`
 `src/app/services/copilot/risk_scan.py:310`), 비교 실행마다 값을 고정해야 합니다.
 
-### 6.5 독소조항 전수 비교 도구 사양
+### 6.6 5단계: 드리프트 감시
+
+목적은 승격 뒤 새 공고의 판정 분포가 유지되는지 주 단위로 감시하는 것입니다.
+판정을 바꾸지 않고 알림만 냅니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 선행 조건 | 2-1단계 병합 완료. 조회와 감시가 같은 승격 버전만 읽어야 섀도 행이 분포에 섞이지 않음 |
+| 변경 파일(안) | `src/app/services/judge/drift.py`, `src/tasks/scheduled_tasks.py`, `src/tasks/worker.py` |
+| 실행 경로 | 기존 Arq 예약 작업에 주 1회 크론으로 붙인다. 참고 구현은 `drift_monitor_task` `src/tasks/scheduled_tasks.py:1352`, 크론 등록 `src/tasks/worker.py:577`~`:584`, 선점 키 패턴 `src/tasks/scheduled_tasks.py:1666` |
+| 입력 | 승격 버전으로 새로 판정된 공고의 판정 분포와 `rule_key` 적중 분포. 기준선은 겹치지 않는 직전 4주 |
+| 알림 조건 | 9.4 기준. PSI 0.2 이상 또는 `undetermined` 비율 5%p 이상 증가가 겹치지 않는 2개 창 연속일 때만 알림 |
+| 상태 저장 | 창 이력은 DB 스키마를 바꾸지 않고 `data/judge_drift/windows.json` 런타임 파일에 남긴다(안). 새 테이블을 만들지 않는다 |
+| 동작 보존 | 판정 행을 쓰지 않는다. SELECT 와 알림만 수행 |
+| 병합 조건 | 과거 8주 데이터 모의 실행으로 창 경계·지속성·중복 알림 억제를 확인. 안정 구간 알림 0건, 인위적 분포 이동 픽스처에서 2창 연속일 때만 알림 1건 |
+
+첫 주는 직전 창 기록이 없어 `DRIFT_PENDING` 으로만 남기고 알림을 내지 않습니다
+(`src/ml/drift_verdict.py:126`~`:151`). 기준선 4주가 쌓이기 전까지는 잠정 판정입니다.
+
+### 6.7 독소조항 전수 비교 도구 사양
 
 현재 독소조항에는 `judge_snapshot_diff.py` 같은 도구가 없습니다. 4단계 전에
 다음 사양으로 읽기 전용 도구를 신설해야 합니다.
@@ -416,13 +469,15 @@ r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 | `dump` 대상 | `BidAttachmentFile.status == stored` 첨부가 있는 공고. 저장 텍스트를 `_stored_text_units` `src/app/services/copilot/risk_findings.py:353` 로 읽음 |
 | `dump` 행 | `bid_ntce_no`, `bid_ntce_ord`, `clause`, `value`, `unit`, `baseline`, `level`, `quote`, `rule_version`, `location` |
 | `diff` 비교 | 키 `(공고번호, 차수, 조항, 인용)`. 값 차이는 `value`, `unit`, `baseline`, `level` 비교 |
-| 차이 0건 판정 | 양쪽 키 집합이 같고 모든 값이 같을 때만 통과. 한쪽에만 있는 키도 차이로 셈 |
-| 0건 공고 | 스캔 완료 표시가 없으면 "양쪽 0건"과 "한쪽 미실행"을 구분할 수 없음. 3장의 완료 표시를 먼저 도입하거나, dump 시 입력 공고 키 목록을 별도로 남겨 비교 |
+| `diff` 옵션 | `--expect`: 의도한 변경 키를 한 줄에 하나씩 적은 파일. `scripts/judge_snapshot_diff.py:224`~`:245` 의 `load_expect`·`compare_expect` 와 같은 의미 |
+| 차이 0건 판정 | 양쪽 키 집합이 같고 모든 값이 같을 때만 통과. 한쪽에만 있는 키도 차이로 셈. `--expect` 가 있으면 `unexpected` 0건과 `missing` 0건을 함께 요구 |
+| 0건 공고 | 스캔 완료 표시가 없으면 "양쪽 0건"과 "한쪽 미실행"을 구분할 수 없음. 2단계는 `BackfillJob.mark_done` 인터페이스만 있고 영속 방식이 미정이므로, dump 시 입력 공고 키 목록을 별도로 남겨 비교 |
 | 안전 | SELECT와 저장 텍스트 읽기만 수행. 재분석은 별도 `--apply` 없이 비교용 임시 세션에서만 수행하고 커밋하지 않음 |
 
 이 도구는 2단계에서 골격의 `BackfillJob`·`VerdictStore` 계약을 재사용해 만들 수
 있습니다. 도구 자체가 판정을 바꾸지 않도록, 재분석은 새 세션에서 실행하고
-`rollback` 으로 끝냅니다.
+`rollback` 으로 끝냅니다. `diff` 는 `--expect` 불일치 시 종료 코드 1 을 돌려
+9.3의 (라) 게이트가 그대로 소비하게 합니다.
 
 ---
 
@@ -478,7 +533,7 @@ LLM 검토는 규칙 판정기를 대체하지 않습니다. 규칙이 확정한
 2. 적격심사는 `verdict == undetermined` 인 건만 대상입니다. 사용자 제공 기준은
    R14 기준 154/13,700건입니다. main 의 `RULE_VERSION` 은
    `r14-20261204`(`src/app/services/method_reclass_rules.py:75`)이며, 모집단
-   수치의 산출 근거는 이 문서에서 확인하지 않았습니다(10장 미확인).
+   수치의 산출 근거는 이 문서에서 확인하지 않았습니다(11장 미확인).
 3. 독소조항은 `level` 이 `high` 또는 `caution` 인 행만 대상으로 하며, **오탐
    하향 제안만** 허용합니다. 등급 상향, 신규 조항 추가, 값·기준 변경은 금지합니다.
 4. 입력은 규칙이 고른 후보 문단 3~5개뿐입니다. 원문 전체, 다른 첨부, DB 전문을
@@ -691,7 +746,143 @@ class JudgeEngine(Protocol):
 
 ---
 
-## 9. 동작 보존 증명 체크리스트
+## 9. 평가·승격 계층
+
+이 장은 6장의 단계 계획 위에 얹는 **기계적 승격 게이트** 설계입니다. 규칙 판정기를
+ML 모델처럼 다루되, 재학습은 대응 대상이 아닙니다. 규칙 수정은 사람이 하고, 이
+계층은 "이 규칙 버전을 승격할 근거가 있는가"만 판정합니다. 8.6의 승격 문턱은 LLM
+보조 계층의 단계 on/off 기준이고, 이 장의 게이트는 규칙 버전 자체의 병합
+기준입니다. 두 기준은 독립이며 서로를 대체하지 않습니다.
+
+### 9.1 ML 파이프라인 대응표
+
+| ML 파이프라인 요소 | 규칙 판정기 대응 | 근거 |
+| --- | --- | --- |
+| 서빙 모델 레지스트리 | **승격 버전**. `main` 코드의 `RULE_VERSION` 이 승격 버전이며 git 병합이 레지스트리다. 승격 버전을 담는 새 테이블은 만들지 않는다 | `src/app/services/method_reclass_rules.py:75` (`r14-20261204`), `src/app/services/copilot/risk_scan.py:30` (`v2`) |
+| 섀도 | 병합 전 브랜치가 쓴 다른 `rule_version` 행은 저장만 되고 화면·판정 조회는 읽지 않는다 | 충돌 키에 버전이 있는 `notice_method_reclassifications` `src/app/services/method_reclass_store.py:79`, 전환은 6.3 |
+| Champion/Challenger 승격 증거 | **승격 게이트**(9.2, 9.3). 증거 검사와 감사 기록 패턴은 `check_promotion_evidence` `src/ml/promotion.py:166`, `_append_promotion_audit` `:187`, `check_promotion_criteria` `:240` 을 참고 | 증거 JSON 과 append-only JSON Lines 감사 로그 |
+| PSI 드리프트 | **새 공고 판정 분포 감시**(9.4). 참고 구현은 `src/ml/psi.py` 의 PSI 계산과 `apply_drift_persistence` `src/ml/drift_verdict.py:126` | 겹치지 않는 직전 창까지 드리프트일 때만 알림 |
+| 재학습 | **해당 없음**. 규칙 수정은 사람이 하고 게이트는 승격 여부만 판정한다 | `src/ml/trainer.py`·`src/tasks/retrain_task.py` 경로를 이 계층에 연결하지 않음 |
+
+ML 의 paired verdict 가 버전과 아티팩트 체크섬을 결속하듯, 규칙 판정기는
+`rule_version`·기준선 스냅샷 해시·골드 파일 해시를 증거 JSON 에 결속합니다. 모델
+아티팩트 대신 스냅샷·골드·증거 파일의 SHA-256 을 씁니다.
+
+### 9.2 승격 흐름과 증거
+
+```mermaid
+flowchart TD
+    B[작업 브랜치: 새 rule_version] --> E[evaluate.py: 정답 세트 평가 + 전수 비교]
+    E -->|게이트 통과| J[증거 JSON: result=promoted]
+    E -->|하나라도 미달| R[증거 JSON: result=rejected]
+    R --> X[병합 중단]
+    J --> H{main 병합 훅 확인 제안}
+    H -->|증거 일치| M[git merge = 승격]
+    H -->|증거 불일치·없음| X
+    M --> S[RULE_VERSION = 승격 버전]
+    S --> D[5단계: 주간 드리프트 감시]
+```
+
+증거 JSON 은 다음 필드를 가집니다(안). 증거 파일은
+`artifacts/judge_promotion/<domain>_<rule_version>.json` 로 커밋하고, 감사 로그는
+ML 의 `data/promotion_audit.log` 와 같은 방식으로 `data/judge_promotion_audit.log`
+에 JSON Lines 로 덧붙입니다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `schema`, `version` | `JUDGE_PROMOTION_EVIDENCE_V1`, `1.0.0` |
+| `domain` | `method_reclass` 또는 `copilot_risk` |
+| `rule_version` | 승격 대상 버전 |
+| `base_version` | 직전 승격 버전(Champion) |
+| `branch`, `commit` | 검증 대상 브랜치와 커밋 SHA |
+| `baseline_snapshot_hash` | 6.1 기준선 파일의 SHA-256 |
+| `gold_files` | 골드 파일 경로와 SHA-256 목록 |
+| `checks` | 게이트별 `id`, `command`, `result`, 건수 |
+| `result` | `promoted` 또는 `rejected` |
+| `rejection_reasons` | 미달 사유 배열 |
+
+게이트를 통과하지 못한 실행도 증거를 남깁니다. 모델 승격의 `force`
+(`src/ml/promotion.py:327`)처럼 게이트를 우회하는 인자는 두지 않습니다.
+
+### 9.3 승격 게이트
+
+| 영역 | 게이트 | 기준 | 미달 시 |
+| --- | --- | --- | --- |
+| 적격심사 | (가) 사용자 검수 정답 회귀 | R14 18건과 이후 확정분에서 회귀 0건 | 병합 중단 |
+| 적격심사 | (나) 대상 밖 변경 | `scripts/judge_snapshot_diff.py diff --expect` 의 `--expect` 대상 밖 변경 0건 | 병합 중단 |
+| 적격심사 | (다) 확정 판정 오류 비증가 | `scripts/eval_method_reclass_rules.py` 혼동행렬에서 확정 판정이 정답과 어긋나는 건수 비증가 | 병합 중단 |
+| 독소조항 | (라) 대상 밖 변경 | 6.7 전수 비교 도구의 `--expect` 대상 밖 변경 0건. 정답 세트(4개 업종 91건)가 사용자 검수 전이므로 그 전까지는 이 기준만 둔다 | 병합 중단 |
+| 독소조항 | (마) 정밀도·재현율 비회귀 | 정답 세트 확정 뒤 추가한다. 검수 완료 전에는 실행하지 않고 증거에 `not_applicable` 로 남긴다 | 병합 중단(확정 뒤) |
+| 공통 5조항 | - | 사람 정답 세트가 없어 게이트를 두지 않는다. 9.6 위험으로 남긴다 | - |
+
+(다)의 "확정 판정"은 `qualification`·`not_qualification` 으로 확정된 건이며,
+`undetermined` 는 오류 건수에 넣지 않습니다. (나)의 `--expect` 비교는
+`scripts/judge_snapshot_diff.py:224`~`:245` 의 `unexpected`·`missing` 판정을 그대로
+씁니다.
+
+main 병합 훅이 증거를 확인하는 형태를 제안하되 훅 구현은 범위 밖입니다. 훅은
+1) 코드의 `RULE_VERSION` 과 증거의 `rule_version` 일치, 2) 병합 대상 커밋과
+`commit` 일치, 3) `baseline_snapshot_hash`·`gold_files` 해시 일치, 4) `checks`
+전건 통과를 확인하고, 하나라도 어긋나면 병합을 막습니다. 훅이 없을 때는 사람이
+같은 항목을 확인합니다.
+
+### 9.4 드리프트 감시
+
+승격 게이트는 병합 시점 증거이고, 드리프트 감시는 병합 뒤 운영 분포를 봅니다.
+게이트와 달리 판정을 막지 않고 알림만 냅니다.
+
+| 항목 | 기준 |
+| --- | --- |
+| 실행 | 주 1회. 기존 Arq 예약 작업 경로에 붙인다 |
+| 모집단 | 승격 버전으로 새로 판정된 공고만 |
+| 지표 | 판정 분포(`qualification`, `not_qualification`, `undetermined`)와 `rule_key` 적중 분포 |
+| 기준선 | 겹치지 않는 직전 4주 |
+| 알림 조건 | PSI 0.2 이상 또는 보류(`undetermined`) 비율 5%p 이상 증가가 겹치지 않는 2개 창 연속일 때만 알림 |
+| 독소조항 | 조항별 `high`·`caution` 비율로 같은 방식 |
+| 첫 주 | 직전 창 기록이 없어 `DRIFT_PENDING` 으로만 남기고 알림 없음 |
+| 조치 | 알림만. 자동 롤백·자동 승격·자동 규칙 수정 없음 |
+
+구현 대응은 다음과 같습니다.
+
+- 범주형 분포 PSI 는 `calculate_categorical_psi` `src/ml/psi.py:77` 를 쓰고,
+  임계값 0.2 는 `DEFAULT_PSI_THRESHOLD` `src/ml/psi.py:15` 와 같습니다.
+- 연속 창 판정은 `apply_drift_persistence` `src/ml/drift_verdict.py:126` 를
+  재사용합니다. 직전 창 조회 방식은 `_previous_window_drift`
+  `src/tasks/scheduled_tasks.py:1287`, 호출은 `:1547`, 지속성 창 수 2는
+  `DRIFT_PERSISTENCE_WINDOWS` `src/ml/drift_verdict.py:40` 입니다.
+- 창 이력은 DB 스키마를 바꾸지 않고 `data/judge_drift/windows.json` 런타임 파일에
+  남깁니다(안). 새 테이블을 만들지 않습니다.
+- ML 의 28일 평가 창(`DRIFT_EVALUATION_WINDOW_DAYS` `src/ml/drift_verdict.py:19`)과
+  달리 이 감시는 1주 창을 쓰고, 기준선만 직전 4주를 봅니다.
+
+### 9.5 규칙 버전 승격 절차
+
+1. 작업 브랜치에서 해당 영역 `RULE_VERSION` 을 올린다.
+2. 6.1과 같은 조건(기간, 기준일, 업무구분, 낙찰방법 코드, 업종 플래그, 계약
+   종류·범위)으로 before/after 스냅샷을 덤프한다.
+3. `evaluate.py` 로 9.3 게이트를 실행하고 증거 JSON 을 만든다.
+4. `result=rejected` 이면 사유를 해소한 뒤 2부터 다시 실행한다.
+5. 증거 JSON 을 커밋한다.
+6. `main` 에 `--no-ff` 로 병합한다. 병합이 곧 승격이다.
+7. 병합 뒤 조회가 새 `RULE_VERSION` 행만 읽는지 확인하고, 다음 주부터 드리프트
+   감시를 켠다.
+
+### 9.6 위험과 미확인
+
+| 위험 | 내용 | 완화 |
+| --- | --- | --- |
+| 공통 5조항 정답 없음 | 사람 정답 세트가 없어 9.3의 (가)~(다)에 해당하는 직접 게이트를 둘 수 없음 | 6.7 대상 밖 변경 0건으로 간접 확인하고 위험으로 남김 |
+| 독소조항 정답 미검수 | 4개 업종 91건이 사용자 검수 전 | (라)만 적용하고, (마)는 정답 확정 뒤 추가 |
+| 적격심사 골드 소표본 | 18건은 좁은 표본 | 회귀 0건은 강한 기준이나 표본 밖 분포를 보증하지 않음. 표본 확대 전에는 게이트 통과를 일반화 근거로 쓰지 않음 |
+| 기준선 입력 변동 | DB 수집으로 모집단이 바뀌면 (나) 비교가 성립하지 않음 | 6.1에서 공고 키 집합을 고정하고 같은 키만 비교 |
+| 섀도 오염 | 2-1단계 전에는 옛 버전 행이 조회·분포에 섞일 수 있음 | 게이트는 3단계부터, 드리프트 감시는 2-1단계 뒤부터 유효 |
+| 훅 미구현 | 병합 시 증거 확인이 자동이 아님 | 사람 확인 절차로 대체하고 훅은 별도 Task 로 분리 |
+| 드리프트 기준선 부족 | 도입 직후에는 직전 4주 기준선이 없음 | 첫 주는 `DRIFT_PENDING`, 4주가 쌓이기 전까지 잠정 판정 |
+| 원인 구분 불가 | 분포 변화가 공고 구성 변화인지 규칙 변경인지 자동으로 구분하지 못함 | 판정 분포와 `rule_key` 분포를 함께 보고 사람이 판단. 자동 조치 없음 |
+
+---
+
+## 10. 동작 보존 증명 체크리스트
 
 | 증명 | 도구 | 통과 기준 | 한계 |
 | --- | --- | --- | --- |
@@ -707,7 +898,7 @@ class JudgeEngine(Protocol):
 
 ---
 
-## 10. 위험과 미확인 사항
+## 11. 위험과 미확인 사항
 
 | 위험 | 내용 | 완화 |
 | --- | --- | --- |
@@ -724,7 +915,7 @@ class JudgeEngine(Protocol):
 
 ---
 
-## 11. 결론
+## 12. 결론
 
 두 판정기의 공통 부분은 **분할·정규화, 규칙 표 적용, 근거 위치·인용, 버전이 붙은
 결과, 저장·조회, 재처리, 평가, 전수 비교**입니다. 고유 부분은 **적격심사의 결정
