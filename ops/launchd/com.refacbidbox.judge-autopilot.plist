@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  매주 수요일 05:00에 실행한다. 설치하지 않고 예시만 제공한다.
+  1. uv run python scripts/judge_autopilot.py --help
+  2. plutil -lint ops/launchd/com.refacbidbox.judge-autopilot.plist
+  3. cp ops/launchd/com.refacbidbox.judge-autopilot.plist ~/Library/LaunchAgents/
+  4. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.judge-autopilot.plist
+  5. launchctl kickstart -k gui/$(id -u)/com.refacbidbox.judge-autopilot
+-->
+<dict>
+  <key>Label</key>
+  <string>com.refacbidbox.judge-autopilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>python</string>
+    <string>scripts/judge_autopilot.py</string>
+    <string>--config</string>
+    <string>config/judge_autopilot.json</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/kwanbum/orca/workspaces/refac_bid_box/ja-auto</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>3</integer>
+    <key>Hour</key>
+    <integer>5</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/tmp/refac_bid_box-judge-autopilot.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/refac_bid_box-judge-autopilot.err.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
