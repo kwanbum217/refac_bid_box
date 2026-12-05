@@ -6,16 +6,29 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+_DEFAULT_REQUEST_KEY = object()
 
 
-def _request(*, domain: str = "method_reclass", rule_verdict: str = "undetermined"):
+def _request_key(domain: str, key: str, rule_version: str) -> str:
+    return hashlib.sha256(f"{domain}\x1f{key}\x1f{rule_version}".encode()).hexdigest()
+
+
+def _request(
+    *,
+    domain: str = "method_reclass",
+    key: str = "R25BK0001",
+    rule_verdict: str = "undetermined",
+):
     from src.app.services.judge.consensus_gold import Candidate, GoldRequest
 
     return GoldRequest(
         domain=domain,
-        key="R25BK0001",
+        key=key,
         rule_version="r14-20261204",
         rule_verdict=rule_verdict,
         allowed_codes=(
@@ -35,6 +48,18 @@ def _request(*, domain: str = "method_reclass", rule_verdict: str = "undetermine
     )
 
 
+def _request_view(request, request_key: str):
+    return SimpleNamespace(
+        domain=request.domain,
+        key=request.key,
+        request_key=request_key,
+        rule_version=request.rule_version,
+        rule_verdict=request.rule_verdict,
+        allowed_codes=request.allowed_codes,
+        candidates=request.candidates,
+    )
+
+
 def _vote(
     model: str,
     family: str,
@@ -42,6 +67,7 @@ def _vote(
     *,
     quote: str = "계약签订 후 30일 이내",
     candidate_index: int = 1,
+    request_key: str | object | None = _DEFAULT_REQUEST_KEY,
 ):
     from src.app.services.judge.consensus_gold import Vote
 
@@ -53,6 +79,11 @@ def _vote(
         quote=quote,
         raw=json.dumps({"code": code}, ensure_ascii=False),
         created_at="2026-12-05T00:00:00+00:00",
+        request_key=(
+            _request_key("method_reclass", "R25BK0001", "r14-20261204")
+            if request_key is _DEFAULT_REQUEST_KEY
+            else request_key
+        ),
     )
 
 
@@ -113,6 +144,101 @@ def test_quote_outside_candidate_rejects_consensus() -> None:
         _vote("claude", "anthropic"),
         _vote("gemini", "google"),
         _vote("gpt", "openai", quote="문서에 없는 근거"),
+    )
+
+    assert aggregate(votes, request) is None
+
+
+def test_whitespace_only_quote_rejects_consensus() -> None:
+    from src.app.services.judge.consensus_gold import aggregate
+
+    request = _request()
+    key = _request_key("method_reclass", "R25BK0001", "r14-20261204")
+    votes = (
+        _vote("claude", "anthropic", quote=" ", request_key="R25BK0001"),
+        _vote("gemini", "google", quote=" ", request_key="R25BK0001"),
+        _vote("gpt", "openai", quote=" ", request_key="R25BK0001"),
+        _vote("claude", "anthropic", quote=" ", request_key=key),
+        _vote("gemini", "google", quote=" ", request_key=key),
+        _vote("gpt", "openai", quote=" ", request_key=key),
+    )
+
+    assert aggregate(votes, request) is None
+
+
+def test_short_quote_rejects_consensus() -> None:
+    from src.app.services.judge.consensus_gold import aggregate
+
+    request = _request()
+    key = _request_key("method_reclass", "R25BK0001", "r14-20261204")
+    votes = (
+        _vote("claude", "anthropic", quote="30일", request_key="R25BK0001"),
+        _vote("gemini", "google", quote="30일", request_key="R25BK0001"),
+        _vote("gpt", "openai", quote="30일", request_key="R25BK0001"),
+        _vote("claude", "anthropic", quote="30일", request_key=key),
+        _vote("gemini", "google", quote="30일", request_key=key),
+        _vote("gpt", "openai", quote="30일", request_key=key),
+    )
+
+    assert aggregate(votes, request) is None
+
+
+def test_vote_without_request_key_is_invalid() -> None:
+    from src.app.services.judge.consensus_gold import aggregate
+
+    request = _request()
+    votes = (
+        _vote("claude", "anthropic", request_key=None),
+        _vote("gemini", "google", request_key=None),
+        _vote("gpt", "openai", request_key=None),
+    )
+
+    assert aggregate(votes, request) is None
+
+
+def test_aggregate_uses_only_exactly_matching_request_key() -> None:
+    from src.app.services.judge.consensus_gold import aggregate
+
+    request1 = _request(key="K1")
+    request2 = _request(key="K2")
+    key1 = _request_key("method_reclass", "K1", "r14-20261204")
+    key2 = _request_key("method_reclass", "K2", "r14-20261204")
+    request1 = _request_view(request1, key1)
+    request2 = _request_view(request2, key2)
+    votes1 = (
+        _vote("claude", "anthropic", request_key=key1),
+        _vote("gemini", "google", request_key=key1),
+        _vote("gpt", "openai", request_key=key1),
+    )
+    votes2 = (
+        _vote("claude", "anthropic", request_key=key2),
+        _vote("gemini", "google", request_key=key2),
+        _vote("gpt", "openai", request_key=key2),
+    )
+
+    gold1 = aggregate((*votes1, *votes2), request1)
+    gold2 = aggregate((*votes1, *votes2), request2)
+
+    assert gold1 is not None
+    assert gold1.key == "K1"
+    assert gold2 is not None
+    assert gold2.key == "K2"
+
+
+def test_duplicate_model_for_same_request_key_is_invalid() -> None:
+    from src.app.services.judge.consensus_gold import aggregate
+
+    request = _request()
+    key = _request_key("method_reclass", "R25BK0001", "r14-20261204")
+    votes = (
+        _vote("claude", "anthropic", request_key="R25BK0001"),
+        _vote("claude", "google", request_key="R25BK0001"),
+        _vote("gemini", "google", request_key="R25BK0001"),
+        _vote("gpt", "openai", request_key="R25BK0001"),
+        _vote("claude", "anthropic", request_key=key),
+        _vote("claude", "google", request_key=key),
+        _vote("gemini", "google", request_key=key),
+        _vote("gpt", "openai", request_key=key),
     )
 
     assert aggregate(votes, request) is None
@@ -283,6 +409,10 @@ def test_file_exchange_backend_reads_model_vote_files(tmp_path: Path) -> None:
 
     backend = FileExchangeBackend(tmp_path)
     batch_id = backend.submit([_request()])
+    request_payload = json.loads((tmp_path / batch_id / "request.json").read_text(encoding="utf-8"))
+    request_key = _request_key("method_reclass", "R25BK0001", "r14-20261204")
+    assert request_payload["requests"][0].get("request_key") == request_key
+    assert request_payload["response_format"].get("request_key") is not None
     votes_path = tmp_path / batch_id / "votes_claude.json"
     votes_path.write_text(
         json.dumps(
@@ -295,7 +425,7 @@ def test_file_exchange_backend_reads_model_vote_files(tmp_path: Path) -> None:
                     "quote": "계약签订 후 30일 이내",
                     "raw": "{}",
                     "created_at": "2026-12-05T00:00:00+00:00",
-                    "request_key": "R25BK0001",
+                    "request_key": request_key,
                 }
             ]
         ),
@@ -306,4 +436,56 @@ def test_file_exchange_backend_reads_model_vote_files(tmp_path: Path) -> None:
 
     assert len(votes) == 1
     assert votes[0].family == "anthropic"
-    assert votes[0].request_key == "R25BK0001"
+    assert votes[0].request_key == request_key
+
+
+def test_collect_twice_does_not_duplicate_failure_audit(tmp_path: Path) -> None:
+    from argparse import Namespace
+
+    from scripts.judge_consensus_gold import _collect
+    from src.app.services.judge.consensus_gold import FileExchangeBackend
+
+    batches = tmp_path / "batches"
+    backend = FileExchangeBackend(batches)
+    batch_id = backend.submit([_request()])
+    request_key = _request_key("method_reclass", "R25BK0001", "r14-20261204")
+    for model, family, code in (
+        ("claude", "anthropic", "qualification"),
+        ("gemini", "google", "not_qualification"),
+        ("gpt", "openai", "not_qualification"),
+    ):
+        (batches / batch_id / f"votes_{model}.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "model": model,
+                        "family": family,
+                        "code": code,
+                        "candidate_index": 1,
+                        "quote": "계약签订 후 30일 이내",
+                        "raw": "{}",
+                        "created_at": "2026-12-05T00:00:00+00:00",
+                        "request_key": request_key,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+    args = Namespace(
+        batch_dir=batches / batch_id,
+        store_root=tmp_path / "store",
+    )
+    first = _collect(args)
+    second = _collect(args)
+    failure_path = tmp_path / "store" / "consensus_failures_method_reclass.jsonl"
+
+    assert first["failed"] == 1
+    assert second["failed"] == 1
+    rows = [
+        json.loads(line)
+        for line in failure_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) == 1
+    assert rows[0]["batch_id"] == batch_id

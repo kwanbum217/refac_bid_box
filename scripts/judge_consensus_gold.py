@@ -82,10 +82,15 @@ def _collect(args: argparse.Namespace) -> dict[str, Any]:
     backend = FileExchangeBackend(batch_dir.parent)
     votes = backend.collect(batch_dir.name)
     store = GoldStore(args.store_root)
+    known_request_keys = {request.request_key for request in requests}
     accepted = 0
     failed = 0
     for request in requests:
-        gold = aggregate(votes, request)
+        gold = aggregate(
+            votes,
+            request,
+            known_request_keys=known_request_keys,
+        )
         if gold is None:
             failed += 1
             store.save_failure(
@@ -93,6 +98,7 @@ def _collect(args: argparse.Namespace) -> dict[str, Any]:
                     "domain": request.domain,
                     "key": request.key,
                     "rule_version": request.rule_version,
+                    "batch_id": batch_dir.name,
                     "reason": "consensus_not_formed",
                 }
             )

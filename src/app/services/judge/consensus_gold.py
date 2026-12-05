@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +39,11 @@ class Candidate:
     score: int = 0
 
 
+def _request_key(domain: str, key: str, rule_version: str) -> str:
+    identity = f"{domain}\x1f{key}\x1f{rule_version}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class GoldRequest:
     """한 공고에 대한 모델 검토 요청."""
@@ -49,6 +54,10 @@ class GoldRequest:
     rule_verdict: str
     allowed_codes: tuple[str, ...]
     candidates: tuple[Candidate, ...]
+
+    @property
+    def request_key(self) -> str:
+        return _request_key(self.domain, self.key, self.rule_version)
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,7 @@ def _request_to_dict(request: GoldRequest) -> dict[str, Any]:
     return {
         "domain": request.domain,
         "key": request.key,
+        "request_key": request.request_key,
         "rule_version": request.rule_version,
         "rule_verdict": request.rule_verdict,
         "allowed_codes": list(request.allowed_codes),
@@ -141,7 +151,7 @@ def request_from_dict(payload: Mapping[str, Any]) -> GoldRequest:
         )
         for item in payload.get("candidates") or ()
     )
-    return GoldRequest(
+    request = GoldRequest(
         domain=str(payload["domain"]),
         key=str(payload["key"]),
         rule_version=str(payload["rule_version"]),
@@ -149,6 +159,9 @@ def request_from_dict(payload: Mapping[str, Any]) -> GoldRequest:
         allowed_codes=tuple(str(code) for code in payload.get("allowed_codes") or ()),
         candidates=candidates,
     )
+    if str(payload.get("request_key") or "") != request.request_key:
+        raise ValueError("요청 키가 도메인·공고 키·규칙 버전과 일치하지 않습니다.")
+    return request
 
 
 def _vote_to_dict(vote: Vote) -> dict[str, Any]:
@@ -204,8 +217,11 @@ class FileExchangeBackend:
             "schema": "JUDGE_CONSENSUS_REQUEST_V1",
             "version": "1.0.0",
             "response_format": {
+                "file": "votes_<model>.json",
+                "contents": "one vote object per request in a JSON array",
                 "model": "<model name>",
                 "family": "<model family>",
+                "request_key": "<exact request_key from the selected request>",
                 "code": "<allowed code>",
                 "candidate_index": "<1..N>",
                 "quote": "<exact excerpt from selected candidate>",
@@ -298,9 +314,14 @@ def _vote_is_valid(vote: Vote, request: GoldRequest) -> bool:
     if not 1 <= candidate_index <= len(request.candidates):
         return False
     candidate = request.candidates[candidate_index - 1]
-    if candidate.index != candidate_index or not vote.quote:
+    if candidate.index != candidate_index:
         return False
-    return vote.quote in candidate.text
+    quote = vote.quote.strip()
+    if len(quote) < 8:
+        return False
+    normalized_quote = re.sub(r"\s+", " ", quote)
+    normalized_candidate = re.sub(r"\s+", " ", candidate.text).strip()
+    return normalized_quote in normalized_candidate
 
 
 def aggregate(
@@ -309,6 +330,7 @@ def aggregate(
     *,
     min_voters: int = 3,
     min_families: int = 3,
+    known_request_keys: Collection[str] | None = None,
 ) -> AutoGold | None:
     """독립 표를 집계해 엄격한 합의를 통과한 자동 골드만 반환한다.
 
@@ -317,10 +339,18 @@ def aggregate(
     """
     if request is None or min_voters < 1 or min_families < 1:
         return None
-    applicable = [
-        vote for vote in votes if vote.request_key is None or vote.request_key == request.key
-    ]
+    if any(not vote.request_key for vote in votes):
+        return None
+    if known_request_keys is not None:
+        valid_request_keys = set(known_request_keys)
+        if request.request_key not in valid_request_keys:
+            return None
+        if any(vote.request_key not in valid_request_keys for vote in votes):
+            return None
+    applicable = [vote for vote in votes if vote.request_key == request.request_key]
     if not applicable or any(not _vote_is_valid(vote, request) for vote in applicable):
+        return None
+    if len({vote.model for vote in applicable}) != len(applicable):
         return None
     if any(vote.code == "undetermined" for vote in applicable):
         return None
@@ -459,6 +489,18 @@ class GoldStore:
         domain = str(failure["domain"])
         path = self.failure_path(domain)
         records = self._read_jsonl(path)
+        identity = tuple(
+            str(failure.get(field) or "") for field in ("domain", "key", "rule_version", "batch_id")
+        )
+        if any(
+            tuple(
+                str(record.get(field) or "")
+                for field in ("domain", "key", "rule_version", "batch_id")
+            )
+            == identity
+            for record in records
+        ):
+            return
         records.append(dict(failure))
         self._write_jsonl(path, records)
 
