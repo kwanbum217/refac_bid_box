@@ -46,6 +46,7 @@ _PROJECT_PATH_FIELDS = (
     "MODEL_BACKUPS_DIR",
     "MODEL_METRICS_DIR",
     "MODEL_REGISTRY_DIR",
+    "JUDGE_DRIFT_STATE_PATH",
     "FEATURE_STORE_DIR",
     "DOCUMENT_OCR_MODEL_DIR",
 )
@@ -92,6 +93,10 @@ class Settings(BaseSettings):
     # baseline이 없는 모델(예: Thng quantum_leap_v25_pro)은 drift_monitor_task에서
     # 예외 없이 건너뛰고 INSUFFICIENT_DATA로 기록하므로 오경보가 나지 않습니다.
     ML_DRIFT_MONITOR_ENABLED: bool = True
+    # 판정 엔진 주간 드리프트 감시 활성화 여부.
+    JUDGE_DRIFT_MONITOR_ENABLED: bool = True
+    # 판정 드리프트 창 이력을 저장하는 런타임 JSON 파일입니다.
+    JUDGE_DRIFT_STATE_PATH: str = "data/judge_drift/windows.json"
     # 낙찰결과 매칭률 경고 임시 억제 목록입니다. 쉼표로 구분한 '분류:규모:만료일' 항목이며
     # 규모는 large 만 허용합니다(예: 'Servc:large:2026-11-30'). 만료일 이하는 알림에서 빠지고
     # 다음 날부터 다시 알립니다. 판정 결과에는 억제 사실이 suppressed 로 남습니다.

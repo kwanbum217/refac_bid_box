@@ -664,6 +664,12 @@ jobs:
       - name: Run judge promotion gate tests
         run: uv run pytest tests/test_judge_evaluate_20261205.py -q -p no:cacheprovider
 
+      # 승격 버전의 적격심사·독소조항 주간 분포를 직전 4주 기준선과 비교하고,
+      # 겹치지 않는 2개 창 연속 드리프트에서만 경보하는지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge weekly drift gate tests
+        run: uv run pytest tests/test_judge_drift_20261205.py -q -p no:cacheprovider
+
       # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
       # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
       # 별도로 확인합니다. DB·네트워크·운영 캐시에 닿지 않는 단위 시험입니다.
