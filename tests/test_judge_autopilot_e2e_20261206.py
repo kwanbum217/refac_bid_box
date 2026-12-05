@@ -266,6 +266,15 @@ def test_collect_to_candidates_chain_uses_real_files(tmp_path: Path, monkeypatch
     def runner(command: Any, **_kwargs: Any) -> Any:
         argv = [str(item) for item in command]
         calls.append(argv)
+        if argv[0] == "orca":
+            if argv[1:3] == ["orchestration", "run-create"]:
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps({"ok": True, "result": {"run": {"id": "run_e2e_20261206"}}}),
+                    "",
+                )
+            raise AssertionError(f"예상하지 못한 orca 명령입니다: {argv}")
         script = next(item for item in argv if item.endswith(".py"))
         tail = argv[argv.index(script) + 1 :]
         if script.endswith("judge_llm_review.py"):
@@ -277,6 +286,8 @@ def test_collect_to_candidates_chain_uses_real_files(tmp_path: Path, monkeypatch
         raise AssertionError(f"예상하지 못한 명령입니다: {argv}")
 
     autopilot._run = runner  # type: ignore[method-assign]
+    # 실행기가 sender 를 이미 확정한 상태를 재현한다(앵커 생성은 별도 시험이 본다).
+    autopilot.context["orca_sender"] = {"handle": "term_e2e_anchor", "created": False}
 
     autopilot._stage_collect()
     collect = autopilot.context["collect"]
@@ -304,6 +315,9 @@ def test_collect_to_candidates_chain_uses_real_files(tmp_path: Path, monkeypatch
     ]
     assert vote_commands, "투표 단계가 실행되어야 합니다"
     assert "--batch-dir" not in vote_commands[0]
+    # 실행기가 만든 Run 과 sender 를 그대로 넘겨야 task-create 가 성립한다.
+    assert vote_commands[0][vote_commands[0].index("--run-id") + 1] == "run_e2e_20261206"
+    assert vote_commands[0][vote_commands[0].index("--from") + 1] == "term_e2e_anchor"
     assert str(batch_dir) in vote_commands[0]
     assert len(list(batch_dir.glob("votes_*.json"))) == 3
 

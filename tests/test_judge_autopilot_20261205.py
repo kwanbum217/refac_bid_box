@@ -678,7 +678,8 @@ def test_no_verify_and_force_are_rejected(tmp_path: Path) -> None:
         autopilot._run(["git", "push", "--force"])
 
 
-def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path) -> None:
+def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
     autopilot = _autopilot(tmp_path)
     state = autopilot._new_state()
     autopilot._write_state(state)
@@ -692,6 +693,16 @@ def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path) -> None:
         if argv[:3] == ["git", "worktree", "add"]:
             worktree.mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1:3] == ["terminal", "show"]:
+            return subprocess.CompletedProcess(
+                argv, 0, '{"ok":true,"result":{"terminal":{"handle":"term_test"}}}', ""
+            )
+        if argv[1:3] == ["terminal", "create"]:
+            return subprocess.CompletedProcess(
+                argv, 0, '{"ok":true,"result":{"terminal":{"handle":"term_test"}}}', ""
+            )
+        if argv[1:3] == ["terminal", "close"]:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
         if argv[2] == "run-create":
             return subprocess.CompletedProcess(argv, 0, '{"run_id":"run-1"}', "")
         if any(item.endswith("orca_taskctl.py") for item in argv):
@@ -716,7 +727,15 @@ def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path) -> None:
         any(item.endswith("orca_taskctl.py") for item in argv) and "create" in argv
         for argv in commands
     )
+    task_create = next(
+        argv
+        for argv in commands
+        if any(item.endswith("orca_taskctl.py") for item in argv) and "create" in argv
+    )
+    # launchd·일반 셸에서 뜬 실행기도 task-create 가 성립하도록 sender 를 넘긴다.
+    assert task_create[task_create.index("--from") + 1] == "term_test"
     worker_start = next(argv for argv in commands if argv[2] == "worker-start")
+    assert worker_start[worker_start.index("--from") + 1] == "term_test"
     assert "--model" in worker_start
     assert "--effort" in worker_start
     assert f"path:{worktree}" in worker_start

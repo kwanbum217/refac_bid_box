@@ -3863,6 +3863,11 @@ def cmd_create(args: argparse.Namespace) -> int:
     effective_deps = args.deps or resolve_intent_deps(intent)
     if effective_deps:
         cmd.extend(["--deps", effective_deps])
+    # task-create 는 호출한 Orca 터미널을 요구한다. launchd·일반 셸에서 뜼
+    # 호출기도 쓸 수 있도록 sender 핸들을 그대로 넘긴다.
+    from_handle = getattr(args, "from_handle", None)
+    if from_handle:
+        cmd.extend(["--from", from_handle])
 
     code, stdout, stderr = _run_command(cmd)
     if code != 0 or not _launch_succeeded(stdout, expect_json=True):
@@ -6453,6 +6458,7 @@ def _build_parser() -> argparse.ArgumentParser:
     crt.add_argument("--task-title", help="Task 제목")
     crt.add_argument("--display-name", help="워커 행에 표시할 이름")
     crt.add_argument("--deps", help="선행 Task ID JSON 배열")
+    crt.add_argument("--from", dest="from_handle", help="task-create 를 호출하는 Orca 터미널 핸들")
     crt.add_argument(
         "--skip-skill-receipt",
         action="store_true",

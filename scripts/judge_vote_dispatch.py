@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess  # nosec B404
 import sys
@@ -395,6 +396,7 @@ def dispatch_batch(
     timeout_seconds: int | None = None,
     command_runner: CommandRunner = _default_command_runner,
     monotonic: Callable[[], float] = time.monotonic,
+    sender: str | None = None,
 ) -> list[DispatchResult]:
     cwd = cwd.resolve()
     batch_dir = batch_dir.resolve()
@@ -454,6 +456,10 @@ def dispatch_batch(
                 "--skip-skill-receipt",
                 "--json",
             ]
+            # task-create 는 호출한 Orca 터미널을 요구한다. 실행기가 넘긴
+            # sender 를 그대로 전달해 launchd·일반 셸에서도 성립하게 한다.
+            if sender:
+                create_cmd.extend(["--from", sender])
             created = _run_captured(
                 command_runner,
                 create_cmd,
@@ -521,6 +527,8 @@ def dispatch_batch(
                 "current",
                 "--json",
             ]
+            if sender:
+                start_cmd.extend(["--from", sender])
             if voter.effort:
                 start_cmd.extend(["--effort", voter.effort])
             started = _run_captured(
@@ -794,6 +802,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="투표 모델 설정 JSON",
     )
     parser.add_argument("--run-id", default=None, help="생성할 Orca Run ID")
+    parser.add_argument(
+        "--from",
+        dest="from_handle",
+        default=None,
+        help="orca 를 호출하는 Orca 터미널 핸들 (미지정 시 ORCA_TERMINAL_HANDLE)",
+    )
     parser.add_argument("--timeout-seconds", type=int, default=None, help="워커별 기본 제한 시간")
     return parser
 
@@ -806,6 +820,21 @@ def main(
     parser = _build_parser()
     args = parser.parse_args(argv)
     cwd = Path.cwd().resolve() if cwd is None else cwd.resolve()
+    sender = (args.from_handle or os.environ.get("ORCA_TERMINAL_HANDLE") or "").strip()
+    if not sender:
+        print(
+            json.dumps(
+                {
+                    "error": (
+                        "orca sender 터미널 핸들이 없습니다. --from 또는 "
+                        "ORCA_TERMINAL_HANDLE 이 필요합니다"
+                    )
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 2
     run_id = args.run_id or f"run_judge_vote_{uuid.uuid4().hex[:8]}"
     try:
         results = dispatch_batch(
@@ -815,6 +844,7 @@ def main(
             cwd=cwd,
             timeout_seconds=args.timeout_seconds,
             command_runner=command_runner,
+            sender=sender,
         )
     except ValueError as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
