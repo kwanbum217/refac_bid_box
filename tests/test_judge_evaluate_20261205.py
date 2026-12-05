@@ -47,6 +47,24 @@ def _confusion(positive_negative: int = 1, hold_positive: int = 0) -> dict[str, 
     }
 
 
+def _confusion_single_positive_negative() -> dict[str, dict[str, int]]:
+    """confirmed_errors = 1 (only positive->negative), total records = 2."""
+    return {
+        "positive": {"positive": 0, "negative": 1, "hold": 0},
+        "negative": {"positive": 0, "negative": 1, "hold": 0},
+        "hold": {"positive": 0, "negative": 0, "hold": 0},
+    }
+
+
+def _confusion_one_positive_one_negative() -> dict[str, dict[str, int]]:
+    """confirmed_errors = 1 (positive->negative), total records = 2."""
+    return {
+        "positive": {"positive": 0, "negative": 1, "hold": 0},
+        "negative": {"positive": 0, "negative": 1, "hold": 0},
+        "hold": {"positive": 0, "negative": 0, "hold": 0},
+    }
+
+
 def _method_files(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     baseline = _write_text(tmp_path / "baseline.tsv", "bid_ntce_no\tverdict\n")
     gold = _write_json(
@@ -373,3 +391,250 @@ def test_write_evidence_roundtrips_utf8_json(tmp_path: Path) -> None:
     path = write_evidence(tmp_path / "evidence" / "method.json", {"domain": "적격심사"})
 
     assert json.loads(path.read_text(encoding="utf-8")) == {"domain": "적격심사"}
+
+
+def _eval_report_payload(
+    confusion: dict[str, dict[str, int]], errors: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """평가 결과 JSON 페이로드를 만듭니다."""
+    records = sum(sum(row.values()) for row in confusion.values())
+    return {
+        "rule_version": "r15",
+        "seed": "q2b20261203",
+        "counts": {"records": records, "dev": records, "holdout": 0},
+        "splits": {
+            "all": {
+                "records": records,
+                "confusion": confusion,
+                "metrics": {
+                    "true_positive": 0,
+                    "false_positive": 0,
+                    "false_negative": 0,
+                    "true_negative": 0,
+                    "gold_positive": 0,
+                    "predicted_positive": 0,
+                    "precision": None,
+                    "recall": None,
+                },
+            }
+        },
+        "by_code": {},
+        "by_split_code": {},
+        "errors": errors,
+    }
+
+
+def _gold_comparison_matching(tmp_path: Path, gold_cases: list[dict[str, Any]]) -> Path:
+    """골드 케이스와 키 형식이 일치하는 골드 비교 파일을 만듭니다."""
+    comparison_cases = []
+    for case in gold_cases:
+        key = case["key"] if "key" in case else f"{case['code']}|{case['bid_no']}|{case['ord']}"
+        verdict_map = {"positive": "qualification", "negative": "not_qualification", "hold": "hold"}
+        expected = verdict_map.get(case.get("verdict", "hold"), "hold")
+        comparison_cases.append({"key": key, "expected": expected, "actual": expected})
+    return _write_json(
+        tmp_path / "gold_comparison_test.json",
+        {"cases": comparison_cases},
+    )
+
+
+def test_eval_report_error_key_outside_gold_is_rejected(tmp_path: Path) -> None:
+    from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest, evaluate
+
+    gold_cases = [
+        {"code": "R", "bid_no": "R25BK0001", "ord": "1", "verdict": "positive"},
+        {"code": "R", "bid_no": "R25BK0002", "ord": "1", "verdict": "negative"},
+    ]
+    gold = _write_json(tmp_path / "gold_test.json", gold_cases)
+    gold_comparison = _gold_comparison_matching(tmp_path, gold_cases)
+    # error key R|R25BK9999|1 is not in gold
+    eval_report = _write_json(
+        tmp_path / "eval.json",
+        _eval_report_payload(
+            _confusion(positive_negative=1),
+            [
+                {
+                    "code": "R",
+                    "bid_no": "R25BK9999",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                }
+            ],
+        ),
+    )
+    files = _method_files(
+        tmp_path,
+        gold_paths=(gold,),
+        gold_comparison_paths=(gold_comparison,),
+        eval_report_paths=((eval_report, eval_report),),
+    )
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+            **files,
+        )
+    )
+    assert evidence["result"] == "rejected"
+    assert "error_key_outside_gold" in evidence["rejection_reasons"]
+
+
+def test_eval_report_duplicate_error_keys_is_rejected(tmp_path: Path) -> None:
+    from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest, evaluate
+
+    gold_cases = [
+        {"code": "R", "bid_no": "R25BK0001", "ord": "1", "verdict": "positive"},
+        {"code": "R", "bid_no": "R25BK0002", "ord": "1", "verdict": "negative"},
+    ]
+    gold = _write_json(tmp_path / "gold_test.json", gold_cases)
+    gold_comparison = _gold_comparison_matching(tmp_path, gold_cases)
+    # duplicate error key R|R25BK0001|1
+    eval_report = _write_json(
+        tmp_path / "eval.json",
+        _eval_report_payload(
+            _confusion_one_positive_one_negative(),
+            [
+                {
+                    "code": "R",
+                    "bid_no": "R25BK0001",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                },
+                {
+                    "code": "R",
+                    "bid_no": "R25BK0001",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                },
+            ],
+        ),
+    )
+    files = _method_files(
+        tmp_path,
+        gold_paths=(gold,),
+        gold_comparison_paths=(gold_comparison,),
+        eval_report_paths=((eval_report, eval_report),),
+    )
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+            **files,
+        )
+    )
+    assert evidence["result"] == "rejected"
+    assert "duplicate_error_key" in evidence["rejection_reasons"]
+
+
+def test_eval_report_error_count_mismatch_is_rejected(tmp_path: Path) -> None:
+    from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest, evaluate
+
+    gold_cases = [
+        {"code": "R", "bid_no": "R25BK0001", "ord": "1", "verdict": "positive"},
+        {"code": "R", "bid_no": "R25BK0002", "ord": "1", "verdict": "negative"},
+    ]
+    gold = _write_json(tmp_path / "gold_test.json", gold_cases)
+    gold_comparison = _gold_comparison_matching(tmp_path, gold_cases)
+    # confusion has 1 confirmed error (positive->negative), but errors list has 2 entries
+    eval_report = _write_json(
+        tmp_path / "eval.json",
+        _eval_report_payload(
+            _confusion_single_positive_negative(),
+            [
+                {
+                    "code": "R",
+                    "bid_no": "R25BK0001",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                },
+                {
+                    "code": "R",
+                    "bid_no": "R25BK0002",
+                    "ord": "1",
+                    "gold_label": "negative",
+                    "engine_label": "positive",
+                },
+            ],
+        ),
+    )
+    files = _method_files(
+        tmp_path,
+        gold_paths=(gold,),
+        gold_comparison_paths=(gold_comparison,),
+        eval_report_paths=((eval_report, eval_report),),
+    )
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            base_confusion=ConfusionMatrix(_confusion_single_positive_negative()),
+            candidate_confusion=ConfusionMatrix(_confusion_single_positive_negative()),
+            **files,
+        )
+    )
+    assert evidence["result"] == "rejected"
+    assert "error_count_mismatch" in evidence["rejection_reasons"]
+
+
+def test_eval_report_valid_errors_promotes(tmp_path: Path) -> None:
+    from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest, evaluate
+
+    gold_cases = [
+        {"code": "R", "bid_no": "R25BK0001", "ord": "1", "verdict": "positive"},
+        {"code": "R", "bid_no": "R25BK0002", "ord": "1", "verdict": "negative"},
+    ]
+    gold = _write_json(tmp_path / "gold_test.json", gold_cases)
+    gold_comparison = _gold_comparison_matching(tmp_path, gold_cases)
+    # confusion has 1 confirmed error, errors list has 1 matching entry
+    eval_report = _write_json(
+        tmp_path / "eval.json",
+        _eval_report_payload(
+            _confusion_single_positive_negative(),
+            [
+                {
+                    "code": "R",
+                    "bid_no": "R25BK0001",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                }
+            ],
+        ),
+    )
+    files = _method_files(
+        tmp_path,
+        gold_paths=(gold,),
+        gold_comparison_paths=(gold_comparison,),
+        eval_report_paths=((eval_report, eval_report),),
+    )
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            base_confusion=ConfusionMatrix(_confusion_single_positive_negative()),
+            candidate_confusion=ConfusionMatrix(_confusion_single_positive_negative()),
+            **files,
+        )
+    )
+    assert evidence["result"] == "promoted"
+    assert evidence["rejection_reasons"] == []

@@ -230,7 +230,9 @@ def gold_regressions(path: Path) -> tuple[int, tuple[str, ...]]:
     return len(regressed), tuple(regressed)
 
 
-def _eval_report(path: Path) -> tuple[ConfusionMatrix, tuple[tuple[str, str, str], ...], int]:
+def _eval_report(
+    path: Path, gold_path: Path
+) -> tuple[ConfusionMatrix, tuple[tuple[str, str, str], ...], int]:
     """평가 결과의 표본 수·혼동행렬·오답 목록을 엄격히 읽습니다."""
     try:
         payload = _read_json_object(path, "평가 결과")
@@ -248,7 +250,10 @@ def _eval_report(path: Path) -> tuple[ConfusionMatrix, tuple[tuple[str, str, str
         raise PromotionValidationError(
             "sample_mismatch", f"평가 결과의 표본 수가 일치하지 않습니다: {path}"
         )
+    # 골드 키 집합 읽기
+    gold_keys = set(_gold_case_keys(gold_path))
     error_keys: list[tuple[str, str, str]] = []
+    error_key_strings: list[str] = []
     for index, error in enumerate(errors):
         if not isinstance(error, Mapping):
             raise PromotionValidationError(
@@ -259,7 +264,31 @@ def _eval_report(path: Path) -> tuple[ConfusionMatrix, tuple[tuple[str, str, str
             raise PromotionValidationError(
                 "malformed_eval", f"평가 결과의 오답 항목에 필수 필드가 없습니다: {path} #{index}"
             )
-        error_keys.append((str(error["code"]), str(error["bid_no"]), str(error["ord"])))
+        code = str(error["code"])
+        bid_no = str(error["bid_no"])
+        ord_val = str(error["ord"])
+        error_keys.append((code, bid_no, ord_val))
+        error_key_strings.append(f"{code}|{bid_no}|{ord_val}")
+    # (1) errors 의 모든 키는 골드 키 집합의 원소여야 한다
+    outside_keys = [k for k in error_key_strings if k not in gold_keys]
+    if outside_keys:
+        raise PromotionValidationError(
+            "error_key_outside_gold",
+            f"평가 결과의 오답 키가 골드 밖에 있습니다: {outside_keys}",
+        )
+    # (2) errors 의 중복 키 검사
+    if len(set(error_key_strings)) != len(error_key_strings):
+        raise PromotionValidationError(
+            "duplicate_error_key",
+            f"평가 결과의 오답 키가 중복됩니다: {error_key_strings}",
+        )
+    # (3) errors 건수가 혼동행렬의 오답 건수와 같아야 한다
+    expected_error_count = confusion.confirmed_errors()
+    if len(error_keys) != expected_error_count:
+        raise PromotionValidationError(
+            "error_count_mismatch",
+            f"오답 건수({len(error_keys)})가 혼동행렬 확정 오답 수({expected_error_count})와 다릅니다",
+        )
     return confusion, tuple(error_keys), records
 
 
@@ -450,8 +479,10 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
         regressions += count
         if request.eval_report_paths:
             base_path, candidate_path = request.eval_report_paths[index]
-            base_confusion, _base_errors, base_count = _eval_report(base_path)
-            candidate_confusion, _candidate_errors, candidate_count = _eval_report(candidate_path)
+            base_confusion, _base_errors, base_count = _eval_report(base_path, gold_path)
+            candidate_confusion, _candidate_errors, candidate_count = _eval_report(
+                candidate_path, gold_path
+            )
             if base_count != gold_count or candidate_count != gold_count:
                 raise PromotionValidationError(
                     "sample_mismatch",

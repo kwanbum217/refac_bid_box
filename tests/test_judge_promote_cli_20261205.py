@@ -46,29 +46,36 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
         script = command[3]
         if script.endswith("eval_method_reclass_rules.py"):
             out = Path(command[command.index("--out") + 1])
-            errors = [
-                {
-                    "code": "R",
-                    "bid_no": f"R{index}",
-                    "ord": "1",
-                    "gold_label": "positive",
-                    "engine_label": "negative",
-                }
-                for index in range(candidate_errors if "candidate" in out.name else 0)
-            ]
+            is_candidate = "candidate" in out.name
+            n_errors = candidate_errors if is_candidate else 0
+            # Build confusion matrix consistent with errors
+            # Gold has 5 cases: 3 positive (R0, R1, R2), 2 negative (R3, R4)
+            # Errors are positive->negative for first n_errors positive cases
+            pos_correct = 3 - n_errors
+            pos_wrong = n_errors
+            neg_correct = 2
             payload = {
                 "counts": {"records": 5, "dev": 3, "holdout": 2},
                 "splits": {
                     "all": {
                         "records": 5,
                         "confusion": {
-                            "positive": {"positive": 3, "negative": 0, "hold": 0},
-                            "negative": {"positive": 0, "negative": 2, "hold": 0},
+                            "positive": {"positive": pos_correct, "negative": pos_wrong, "hold": 0},
+                            "negative": {"positive": 0, "negative": neg_correct, "hold": 0},
                             "hold": {"positive": 0, "negative": 0, "hold": 0},
                         },
                     }
                 },
-                "errors": errors,
+                "errors": [
+                    {
+                        "code": "R",
+                        "bid_no": f"R{index}",
+                        "ord": "1",
+                        "gold_label": "positive",
+                        "engine_label": "negative",
+                    }
+                    for index in range(n_errors)
+                ],
             }
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(payload), encoding="utf-8")
