@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,10 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+
+# Python 3.12+ 에서 기본 datetime adapter 가 deprecated 되었으므로
+# ISO 8601 문자열로 변환하는 adapter 를 등록합니다.
+sqlite3.register_adapter(datetime, lambda dt: dt.isoformat())
 
 FIRST_WEEK_START = datetime(2026, 10, 6, 0, 0)
 WEEK = timedelta(days=7)
