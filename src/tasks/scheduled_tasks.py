@@ -57,6 +57,7 @@ from src.app.services.automation_orchestrator import STATUS_RUNNING
 from src.app.services.bid_preferences import warm_stored_bid_preference
 from src.app.services.collector_service import _bulk_insert, collect_bids
 from src.app.services.home_summary import warm_home_summary_cache
+from src.app.services.judge.drift import mark_alert_sent, run_judge_drift_monitor
 from src.app.services.prearng_dminstt_link import link_prearng_dminstt
 from src.app.services.sajeong_rate_stats import rebuild_institution_sajeong_rate_stats
 from src.app.services.win_interval_stats import rebuild_win_interval_stats
@@ -1348,6 +1349,53 @@ def _acquire_drift_monitor_claim() -> ScheduleClaimResult:
     )
 
 
+def _acquire_judge_drift_claim() -> ScheduleClaimResult:
+    """판정 주간 드리프트 크론의 전용 선점을 원자적으로 획득합니다."""
+    return acquire_schedule_claim(
+        "judge_drift_monitor",
+        key=JUDGE_DRIFT_CLAIM_KEY,
+        ttl_seconds=JUDGE_DRIFT_CLAIM_TTL_SECONDS,
+    )
+
+
+def _judge_drift_window_end(now: datetime) -> datetime:
+    """화요일 04:20 KST 에 대응하는 안정적인 UTC 창 끝 시각을 구합니다."""
+    kst_now_value = now + timedelta(hours=9)
+    monday = kst_now_value - timedelta(days=kst_now_value.weekday())
+    end_kst = monday + timedelta(days=1, hours=4, minutes=20)
+    if end_kst > kst_now_value:
+        end_kst -= timedelta(days=7)
+    return end_kst - timedelta(hours=9)
+
+
+def _run_judge_drift_monitor_thread(state_path: Path, evaluation_end: datetime) -> dict[str, Any]:
+    session = SessionLocal()
+    try:
+        return run_judge_drift_monitor(
+            session,
+            state_path,
+            evaluation_end=evaluation_end,
+        )
+    finally:
+        session.close()
+
+
+def _judge_drift_notification_lines(result: dict[str, Any]) -> list[str]:
+    lines = [
+        f"평가 창: {result.get('window_start')} ~ {result.get('window_end')}",
+        f"기준선 시작: {result.get('baseline_start')}",
+    ]
+    for feature in result.get("drift_features", []):
+        if not isinstance(feature, dict):
+            continue
+        name = str(feature.get("name") or "알 수 없는 지표")
+        psi = feature.get("psi")
+        increase = feature.get("increase")
+        detail = f" PSI={psi}" if psi is not None else f" 증가율={increase}"
+        lines.append(f"- {name}{detail}")
+    return lines
+
+
 @traced_worker_task
 @_record_schedule("drift_monitor")
 async def drift_monitor_task(
@@ -1397,6 +1445,47 @@ async def drift_monitor_task(
             # 성공, 실패, 예외, 취소 어느 경로로 끝나도 자기 토큰일 때만 해제합니다.
             if claim.acquired and claim.token:
                 release_schedule_claim(key=DRIFT_MONITOR_CLAIM_KEY, token=claim.token)
+
+
+@traced_worker_task
+@_record_schedule("judge_drift_monitor")
+async def judge_drift_monitor_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """승격 버전의 적격심사·독소조항 분포를 주간으로 비교한다."""
+    if not settings.JUDGE_DRIFT_MONITOR_ENABLED:
+        logger.info("판정 엔진 주간 드리프트 감시가 비활성화되어 있어 건너뜁니다.")
+        return {"status": "skipped", "reason": "disabled"}
+
+    claim = _acquire_judge_drift_claim()
+    if claim.status == ScheduleClaimStatus.ALREADY_CLAIMED:
+        logger.info("판정 엔진 주간 드리프트 감시가 이미 실행 중이어서 건너뜁니다.")
+        return {"status": "skipped", "reason": "already_running"}
+    if not claim.acquired:
+        logger.warning(
+            "Redis 접근 불가로 판정 드리프트 선점 없이 진행합니다 (key=%s, status=%s)",
+            JUDGE_DRIFT_CLAIM_KEY,
+            claim.status.value,
+        )
+
+    try:
+        evaluation_end = _judge_drift_window_end(utcnow())
+        state_path = Path(settings.JUDGE_DRIFT_STATE_PATH)
+        result = await asyncio.to_thread(
+            _run_judge_drift_monitor_thread,
+            state_path,
+            evaluation_end,
+        )
+        if result.get("status") == "DRIFT_DETECTED" and not result.get("alert_sent"):
+            await notify(
+                "판정 엔진 주간 드리프트 경보",
+                _judge_drift_notification_lines(result),
+                level="warning",
+            )
+            await asyncio.to_thread(mark_alert_sent, state_path, str(result["window_key"]))
+            result["alert_sent"] = True
+        return result
+    finally:
+        if claim.acquired and claim.token:
+            release_schedule_claim(key=JUDGE_DRIFT_CLAIM_KEY, token=claim.token)
 
 
 def _resolve_drift_monitor_targets() -> tuple[dict[str, str], dict[str, str]]:
@@ -1641,6 +1730,7 @@ CATCHUP_LEDGER_TTL_SECONDS = 7 * 24 * 60 * 60
 # 나머지가 함께 움직여, 양보·TTL 이 cron 타임아웃과 어긋나지 않습니다.
 WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS = 10800
 DRIFT_MONITOR_JOB_TIMEOUT_SECONDS = 3600
+JUDGE_DRIFT_JOB_TIMEOUT_SECONDS = 3600
 RESULT_COVERAGE_JOB_TIMEOUT_SECONDS = 3600
 
 # 선점 TTL 하한(초). 어떤 스케줄이든 잡 타임아웃 이상으로 선점을 유지해, 잡이 도는
@@ -1677,6 +1767,13 @@ DRIFT_MONITOR_YIELD_BEFORE_SLOT_SECONDS = DRIFT_MONITOR_JOB_TIMEOUT_SECONDS
 # 드리프트 감시 크론과 같은 시각(매일 04:00). arq cron 과 동일한 프로세스 로컬 시각 기준입니다.
 DRIFT_MONITOR_HOUR = 4
 DRIFT_MONITOR_MINUTE = 0
+
+# 판정 엔진 주간 드리프트 감시는 화요일 04:20 KST 에 실행합니다.
+JUDGE_DRIFT_CLAIM_KEY = "bidbox:schedule:judge_drift_claim"
+JUDGE_DRIFT_CLAIM_TTL_SECONDS = max(JUDGE_DRIFT_JOB_TIMEOUT_SECONDS, SCHEDULE_CLAIM_MIN_TTL_SECONDS)
+JUDGE_DRIFT_WEEKDAY = 1
+JUDGE_DRIFT_HOUR = 4
+JUDGE_DRIFT_MINUTE = 20
 
 # arq 월요일 05:00 크론과 기동 따라잡기가 함께 쓰는 낙찰결과 커버리지 감시 선점 키입니다.
 RESULT_COVERAGE_CLAIM_KEY = "bidbox:schedule:result_coverage_claim"

@@ -96,6 +96,13 @@ def test_demand_institution_incremental_cron_runs_daily_at_0130():
     assert job.run_at_startup is False
 
 
+def test_judge_drift_cron_runs_tuesday_at_0420():
+    job = _cron_by_name("judge_drift_monitor_task")
+    assert (job.hour, job.minute, job.weekday) == (4, 20, 1)
+    assert job.run_at_startup is False
+    assert scheduled_tasks.judge_drift_monitor_task in WorkerSettings.functions
+
+
 def test_weekly_retrain_cron_runs_monday_at_three():
     """원본 Airflow schedule_interval "0 3 * * 1" 과 같은 시각이어야 합니다.
 

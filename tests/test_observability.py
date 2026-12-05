@@ -415,7 +415,7 @@ def test_all_worker_settings_tasks_have_instrumentation():
     from src.tasks.worker import WorkerSettings, is_task_traced
 
     # 1. functions 목록 검증
-    assert len(WorkerSettings.functions) >= 13
+    assert len(WorkerSettings.functions) >= 14
     for fn in WorkerSettings.functions:
         target = getattr(fn, "coroutine", fn)
         name = getattr(target, "__name__", str(target))
@@ -424,7 +424,7 @@ def test_all_worker_settings_tasks_have_instrumentation():
         )
 
     # 2. cron_jobs 목록 검증
-    assert len(WorkerSettings.cron_jobs) >= 4
+    assert len(WorkerSettings.cron_jobs) >= 5
     for c in WorkerSettings.cron_jobs:
         target = getattr(c, "coroutine", c)
         name = getattr(target, "__name__", str(target))

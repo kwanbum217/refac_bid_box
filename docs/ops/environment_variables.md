@@ -212,6 +212,8 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `OPENG_RESULT_COLLECTION_ENABLED` | 아니오 | `false` | 정기 수집(collect_bids)에서 개찰결과(유찰 포함)를 `bid_openg_results` 에 적재할지 여부. 코드·compose 기본 false |
 | `BAND_REGIME_SCHEDULE_ENABLED` | 아니오 | `false` | 매일 06:10 `2억미만 1억이상` 띠 용역 공고 첨부를 판별해 `bid_announcement_regime` 을 채우는 크론 사용 여부. 최근 14일·외부 호출 60회 상한. 코드·compose 기본 false |
 | `ML_DRIFT_MONITOR_ENABLED` | 아니오 | `true` | 매일 04:00 PSI 드리프트 감시 크론 사용 여부 |
+| `JUDGE_DRIFT_MONITOR_ENABLED` | 아니오 | `true` | 매주 화요일 04:20 판정 엔진 승격 버전의 주간 분포 드리프트 감시 크론 사용 여부. 겹치지 않는 2개 창 연속으로 기준을 넘을 때만 운영 알림을 보냅니다 |
+| `JUDGE_DRIFT_STATE_PATH` | 아니오 | `data/judge_drift/windows.json` | 판정 엔진 주간 드리프트 창 이력을 저장하는 런타임 JSON 경로. DB 판정 행은 변경하지 않습니다 |
 | `RESULT_COVERAGE_EXCLUDE_LATER_CANCELLED` | 아니오 | `false` | 낙찰결과 매칭률에서 같은 공고번호·분류의 더 큰 차수 취소공고가 있는 비취소 공고 미매칭 건을 분모에서 뺄지 여부 |
 | `RESULT_COVERAGE_EXCLUDE_OFFLINE_BIDS` | 아니오 | `false` | 전자입찰이 아닌 직찰·우편 계열 공고를 매칭률 분모와 분자에서 뺄지 여부 |
 | `RESULT_COVERAGE_ALERT_SUPPRESS` | 아니오 | (없음) | 매칭률 경고 임시 억제 목록. 쉼표로 구분한 `분류:규모:만료일` (규모는 `large` 만). 만료일 이하는 알림에서 빠집니다 |

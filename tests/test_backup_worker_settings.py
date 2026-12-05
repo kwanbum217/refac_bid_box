@@ -63,6 +63,7 @@ def test_worker_settings_cron_jobs_does_not_contain_backup():
         getattr(getattr(job, "coroutine", job), "__name__", "") for job in WorkerSettings.cron_jobs
     ]
     assert "backup_schedule_task" not in cron_names
+    assert "judge_drift_monitor_task" in cron_names
     assert len(WorkerSettings.cron_jobs) >= 5
 
 
@@ -72,6 +73,7 @@ def test_worker_settings_functions_does_not_contain_backup():
         getattr(getattr(fn, "coroutine", fn), "__name__", "") for fn in WorkerSettings.functions
     ]
     assert "backup_schedule_task" not in worker_func_names
+    assert "judge_drift_monitor_task" in worker_func_names
 
     backup_func_names = [
         getattr(getattr(fn, "coroutine", fn), "__name__", "")
