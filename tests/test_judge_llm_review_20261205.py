@@ -1,0 +1,494 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+
+def _module() -> Any:
+    try:
+        from src.app.services.judge import llm_review
+    except ModuleNotFoundError:
+        pytest.fail("LLM 검수 모듈이 아직 구현되지 않았습니다")
+    return llm_review
+
+
+def _record(
+    module: Any,
+    *,
+    notice_key: str,
+    code: str | None,
+    accepted: bool,
+    domain: str = "method_reclass",
+    rule_verdict: str = "undetermined",
+    quote: str = "적격심사",
+    failure_type: str | None = None,
+) -> Any:
+    decision = module.ReviewDecision(
+        code=code,
+        candidate_index=1 if accepted else None,
+        raw=code or "",
+        method="llm_assist" if accepted else "rule",
+        accepted=accepted,
+    )
+    return module.ReviewRecord(
+        notice_key=notice_key,
+        domain=domain,
+        rule_version="r1",
+        rule_verdict=rule_verdict,
+        decision=decision,
+        quote=quote,
+        model="fake-model",
+        prompt_version=module.PROMPT_VERSION,
+        timestamp="2026-12-05T00:00:00",
+        failure_type=failure_type,
+    )
+
+
+def test_confirmed_rule_never_calls_reviewer() -> None:
+    module = _module()
+    calls: list[object] = []
+
+    class Reviewer:
+        name = "fake"
+
+        def review(self, request: object) -> object:
+            calls.append(request)
+            raise AssertionError("확정 건은 호출되면 안 됩니다")
+
+    request = module.ReviewRequest(
+        domain="method_reclass",
+        rule_version="r1",
+        rule_verdict="qualification",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidates=(),
+        max_output_tokens=128,
+    )
+    decision = module.review_hold_request(request, Reviewer())
+    assert calls == []
+    assert decision.accepted is False
+    assert decision.method == "rule"
+
+
+def test_parser_rejects_five_invalid_response_shapes() -> None:
+    module = _module()
+    invalid = [
+        '{"code": "unknown", "candidate": 1}',
+        '{"code": "qualification", "candidate": 0}',
+        '{"code": "qualification", "candidate": 2}',
+        '{"code": "qualification", "candidate": 1.5}',
+        "qualification:1\n다른 자유 서술",
+    ]
+    for raw in invalid:
+        decision = module.parse_review_response(
+            raw,
+            allowed_codes=module.METHOD_RECLASS_CODES,
+            candidate_count=1,
+        )
+        assert decision.accepted is False, raw
+        assert decision.method == "rule"
+
+
+def test_parser_rejects_explanation_and_multiple_json_objects() -> None:
+    module = _module()
+    invalid = [
+        '판정 결과입니다.\n{"code": "qualification", "candidate": 1}',
+        '{"code": "qualification", "candidate": 1}\n{"code": "undetermined", "candidate": 0}',
+        '{"code": "qualification", "candidate": 1, "reason": "ok"}',
+        '```json\n{"code": "qualification", "candidate": 1}\n```',
+        '{\n  "code": "qualification",\n  "candidate": 1\n}',
+        '{"code": "QUALIFICATION", "candidate": 1}',
+    ]
+    for raw in invalid:
+        decision = module.parse_review_response(
+            raw,
+            allowed_codes=module.METHOD_RECLASS_CODES,
+            candidate_count=1,
+        )
+        assert decision.accepted is False, raw
+        assert decision.method == "rule"
+
+
+def test_parser_accepts_exact_code_fallback() -> None:
+    module = _module()
+    decision = module.parse_review_response(
+        "qualification:1",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidate_count=1,
+    )
+    assert decision.accepted is True
+    assert decision.code == "qualification"
+    assert decision.candidate_index == 1
+
+
+def test_parser_accepts_undetermined_with_candidate_zero() -> None:
+    module = _module()
+    decision = module.parse_review_response(
+        '{"code": "undetermined", "candidate": 0}',
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidate_count=3,
+    )
+    assert decision.accepted is True
+    assert decision.code == "undetermined"
+    assert decision.candidate_index == 0
+
+
+def test_copilot_high_upgrade_is_rejected() -> None:
+    module = _module()
+    decision = module.parse_review_response(
+        '{"code": "high", "candidate": 1}',
+        allowed_codes=module.COPILOT_RISK_CODES,
+        candidate_count=1,
+        current_code="caution",
+    )
+    assert decision.accepted is False
+
+
+def test_llm_exception_keeps_rule_result() -> None:
+    module = _module()
+
+    class Reviewer:
+        name = "fake"
+
+        def review(self, request: object) -> object:
+            raise TimeoutError("시간 초과")
+
+    request = module.ReviewRequest(
+        domain="method_reclass",
+        rule_version="r1",
+        rule_verdict="undetermined",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidates=(
+            module.ReviewCandidate(
+                index=1,
+                text="적격심사를 적용합니다.",
+                location={"location": "문단 1"},
+                rule_ids=("D1",),
+                score=100,
+            ),
+        ),
+        max_output_tokens=128,
+    )
+    decision = module.review_hold_request(request, Reviewer())
+    assert decision.accepted is False
+    assert decision.method == "rule"
+    assert decision.raw
+
+
+def test_runtime_jsonl_is_idempotent(tmp_path: Path) -> None:
+    module = _module()
+    record = _record(
+        module,
+        notice_key="notice-1",
+        code="qualification",
+        accepted=True,
+    )
+    path = tmp_path / "method_reclass_r1.jsonl"
+    assert module.append_runtime_records(path, [record]) == 1
+    assert module.append_runtime_records(path, [record]) == 0
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["notice_key"] == "notice-1"
+    assert rows[0]["accepted"] is True
+    assert rows[0]["prompt_version"] == module.PROMPT_VERSION
+
+
+def test_evaluation_thresholds_and_shadow_only() -> None:
+    module = _module()
+    decisions = [
+        _record(module, notice_key="n1", code="qualification", accepted=True),
+        _record(module, notice_key="n2", code="not_qualification", accepted=True),
+        _record(
+            module,
+            notice_key="n3",
+            code=None,
+            accepted=False,
+            failure_type="parse",
+        ),
+    ]
+    gold = [
+        {"notice_key": "n1", "expected_code": "qualification"},
+        {"notice_key": "n2", "expected_code": "not_qualification"},
+    ]
+    result = module.evaluate_against_gold(decisions, gold)
+    assert result["status"] == "shadow_only"
+    assert result["gold_count"] == 2
+    assert result["thresholds"]["hold_precision"] == 0.90
+    assert result["thresholds"]["hold_recall"] == 0.60
+    assert result["thresholds"]["risk_downgrade_precision"] == 0.90
+    assert result["thresholds"]["true_high_downgrades"] == 0
+    assert result["thresholds"]["parse_failure_rate"] == 0.05
+
+
+def test_rule_candidates_group_by_normalized_quote_and_require_two() -> None:
+    module = _module()
+    decisions = [
+        _record(
+            module,
+            notice_key="n1",
+            code="qualification",
+            accepted=True,
+            quote="적격심사 90점 이상",
+        ),
+        _record(
+            module,
+            notice_key="n2",
+            code="qualification",
+            accepted=True,
+            quote="적격심사 80점 이상",
+        ),
+        _record(
+            module,
+            notice_key="n3",
+            code="qualification",
+            accepted=True,
+            quote="별도 문구 하나",
+        ),
+    ]
+    result = module.rule_candidates(
+        decisions,
+        domain="method_reclass",
+        rule_version="r1",
+        output_path=None,
+    )
+    assert len(result) == 1
+    assert result[0]["count"] == 2
+    assert result[0]["conclusion"] == "qualification"
+    assert result[0]["notice_keys"] == ["n1", "n2"]
+
+
+def test_rule_candidates_writes_json_output(tmp_path: Path) -> None:
+    module = _module()
+    decisions = [
+        _record(module, notice_key="n1", code="qualification", accepted=True),
+        _record(module, notice_key="n2", code="qualification", accepted=True),
+    ]
+    output = tmp_path / "rule_candidates.json"
+    result = module.rule_candidates(
+        decisions,
+        domain="method_reclass",
+        rule_version="r1",
+        output_path=output,
+    )
+    assert len(result) == 1
+    assert json.loads(output.read_text(encoding="utf-8")) == result
+
+
+def test_zero_candidate_does_not_call_reviewer() -> None:
+    module = _module()
+    calls: list[object] = []
+
+    class Reviewer:
+        name = "fake"
+
+        def review(self, request: object) -> object:
+            calls.append(request)
+            raise AssertionError("후보가 없으면 호출되면 안 됩니다")
+
+    request = module.ReviewRequest(
+        domain="method_reclass",
+        rule_version="r1",
+        rule_verdict="undetermined",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidates=(),
+        max_output_tokens=128,
+    )
+    decision = module.review_hold_request(request, Reviewer())
+    assert calls == []
+    assert decision.accepted is False
+
+
+def test_engine_review_hold_keeps_original_verdict() -> None:
+    module = _module()
+    calls: list[object] = []
+
+    class Reviewer:
+        name = "fake"
+
+        def review(self, request: object) -> object:
+            calls.append(request)
+            return module.ReviewDecision(
+                code="qualification",
+                candidate_index=1,
+                raw="{}",
+                method="llm_assist",
+                accepted=True,
+            )
+
+    verdict = SimpleNamespace(verdict="undetermined", version="r1")
+    candidate = module.ReviewCandidate(
+        index=1,
+        text="적격심사 근거",
+        location={"location": "문단 1"},
+        rule_ids=("D1",),
+        score=100,
+    )
+    result = module.review_hold(verdict, [candidate], reviewer=Reviewer())
+    assert result is verdict
+    assert len(calls) == 1
+
+
+def test_prompt_contains_only_selected_candidates() -> None:
+    module = _module()
+    request = module.ReviewRequest(
+        domain="method_reclass",
+        rule_version="r1",
+        rule_verdict="undetermined",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidates=(
+            module.ReviewCandidate(
+                index=1,
+                text="공개된 후보 문단",
+                location={"file_name": "a.pdf", "location": "문단 1"},
+                rule_ids=("D1",),
+                score=100,
+            ),
+        ),
+        max_output_tokens=128,
+    )
+    prompt = module.build_review_prompt(request)
+    assert "공개된 후보 문단" in prompt
+    assert "문서 전체 원문" not in prompt
+    assert "다른 첨부 원문" not in prompt
+    assert "후보 1" in prompt
+
+
+def test_method_candidates_reuse_verdict_evidence() -> None:
+    module = _module()
+    segments = [
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 1",
+            text="공고의 목적은 다음과 같다.",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 2",
+            text="이 공고는 물품구매 적격심사 기준으로 평가한다.",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 3",
+            text="적격심사 통과점수는 80점이다.",
+        ),
+    ]
+    verdict = SimpleNamespace(
+        verdict="undetermined",
+        reason="standard_only",
+        standard_name=None,
+        standard_issuer=None,
+        standard_ref=None,
+        rule_key=None,
+        rule_id="D1_standard_only",
+        pass_score=None,
+        quote="이 공고는 물품구매 적격심사 기준으로 평가한다.",
+        file_name="a.pdf",
+        location="문단 2",
+        quote_basis="exact",
+        rule_version="r1",
+    )
+    candidates = module.method_reclass_candidates(segments, verdict)
+    assert candidates
+    assert len(candidates) <= 5
+    assert all(len(candidate.text) <= 260 for candidate in candidates)
+    assert all(candidate.index >= 1 for candidate in candidates)
+
+
+def test_hold_review_evidence_returns_rule_citation_locations() -> None:
+    from src.app.services.method_reclass_rules import TextSegment, hold_review_evidence
+
+    segments = [
+        TextSegment(
+            file_name="입찰공고문.pdf",
+            location="쪽 1",
+            text="조달청 일반용역 적격심사 세부기준에 따른다.",
+        )
+    ]
+
+    evidence = hold_review_evidence(segments)
+
+    assert evidence.citations == (0,)
+    assert evidence.mentions == ()
+
+
+def test_method_candidates_use_only_rule_hold_review_evidence(
+    monkeypatch: Any,
+) -> None:
+    module = _module()
+    from src.app.services import method_reclass_rules
+
+    segments = [
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 1",
+            text="문서 전체에서 찾은 적격심사 문자열",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 2",
+            text="인접 문단",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 3",
+            text="규칙 인용 근거",
+        ),
+    ]
+    evidence = method_reclass_rules.HoldReviewEvidence(
+        citations=(2,),
+        mentions=(),
+    )
+    monkeypatch.setattr(
+        method_reclass_rules,
+        "hold_review_evidence",
+        lambda texts: evidence,
+    )
+    verdict = SimpleNamespace(
+        verdict="undetermined",
+        reason="standard_only",
+        standard_name=None,
+        rule_id="D1_standard_only",
+        quote="문서 전체에서 찾은 적격심사 문자열",
+    )
+
+    candidates = module.method_reclass_candidates(segments, verdict)
+
+    assert candidates[0].text == "규칙 인용 근거"
+    assert all("문서 전체에서 찾은" not in candidate.text for candidate in candidates)
+
+
+def test_risk_candidates_use_sentence_window_and_rule_levels() -> None:
+    module = _module()
+    units = [
+        SimpleNamespace(
+            file_name="a.pdf",
+            unit_type="pdfplumber",
+            index=0,
+            page_or_para=1,
+            table_index=None,
+            cell_index=None,
+            text="지체상금 clause. 이전 문장입니다. 하루 3% 를 과다 부과할 수 있습니다.",
+        )
+    ]
+    findings = [
+        SimpleNamespace(
+            level="high",
+            clause="지체상금",
+            quote="하루 3% 를 과다 부과할 수 있습니다.",
+            location={"unit_type": "pdfplumber", "index": 0},
+        ),
+        SimpleNamespace(
+            level="normal",
+            clause="기타",
+            quote="무시할 문장",
+            location={"unit_type": "pdfplumber", "index": 0},
+        ),
+    ]
+    candidates = module.copilot_risk_candidates(units, findings)
+    assert len(candidates) == 1
+    assert "이전 문장입니다" in candidates[0].text
+    assert "하루 3%" in candidates[0].text
+    assert candidates[0].location["clause"] == "지체상금"

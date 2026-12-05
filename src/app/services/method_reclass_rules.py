@@ -893,6 +893,26 @@ class _Hit:
 
 
 @dataclass(frozen=True)
+class HoldReviewEvidence:
+    """규칙 판정에서 만든 보류 검토 후보의 원본 문단 위치."""
+
+    citations: tuple[int, ...]
+    mentions: tuple[int, ...]
+
+
+@dataclass
+class _DocumentEvidence:
+    positives: list[_Evidence]
+    negations: list[_Hit]
+    paragraph_negations: list[_Hit]
+    boilerplate: list[_Hit]
+    negotiation: list[_Hit]
+    price_only: list[_Hit]
+    citations: list[_Hit]
+    mentions: list[tuple[int, int, int]]
+
+
+@dataclass(frozen=True)
 class _QuoteCandidate:
     grade: int
     basis: str
@@ -933,10 +953,9 @@ def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
     return recovered if recovered is not None else verdict
 
 
-def _judge_document(
+def _collect_document_evidence(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
-) -> ReclassVerdict:
-    """중복 제거가 끝난 문단으로 r9 까지의 규칙을 적용합니다."""
+) -> _DocumentEvidence:
     positives: list[_Evidence] = []
     negations: list[_Hit] = []
     paragraph_negations: list[_Hit] = []
@@ -1036,6 +1055,50 @@ def _judge_document(
         elif "적격심사" in text.compact:
             mention = text.compact.find("적격심사")
             mentions.append((index, mention, mention + len("적격심사")))
+
+    return _DocumentEvidence(
+        positives=positives,
+        negations=negations,
+        paragraph_negations=paragraph_negations,
+        boilerplate=boilerplate,
+        negotiation=negotiation,
+        price_only=price_only,
+        citations=citations,
+        mentions=mentions,
+    )
+
+
+def hold_review_evidence(texts: Sequence[TextSegment]) -> HoldReviewEvidence:
+    """규칙 근거가 만든 표준 인용과 적격심사 언급 위치만 반환한다."""
+    prepared = _dedupe_segments(texts)
+    evidence = _collect_document_evidence(prepared)
+    original_indexes: dict[int, int] = {}
+    for index, segment in enumerate(texts):
+        original_indexes.setdefault(id(segment), index)
+
+    def original_index(prepared_index: int) -> int:
+        return original_indexes[id(prepared[prepared_index][0])]
+
+    return HoldReviewEvidence(
+        citations=tuple(original_index(hit.segment_index) for hit in evidence.citations),
+        mentions=tuple(original_index(item[0]) for item in evidence.mentions),
+    )
+
+
+def _judge_document(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict:
+    """중복 제거가 끝난 문단으로 r9 까지의 규칙을 적용합니다."""
+    evidence = _collect_document_evidence(prepared)
+    positives = evidence.positives
+    negations = evidence.negations
+    paragraph_negations = evidence.paragraph_negations
+    boilerplate = evidence.boilerplate
+    negotiation = evidence.negotiation
+    price_only = evidence.price_only
+    citations = evidence.citations
+    mentions = evidence.mentions
+    texts = [text for _segment, text in prepared]
 
     def _verdict_at(
         verdict: str,

@@ -252,6 +252,10 @@ node_modules/
 # 정답 값은 저장소에 두지 않습니다.
 data/gold/
 
+# 판정 엔진 LLM 그림자 검토 런타임 기록. 운영 판정에는 반영하지 않으며
+# 같은 공고와 규칙 버전의 결과는 JSONL 에서 멱등하게 유지합니다.
+data/judge_llm_review/
+
 # Command Code(cmd) CLI 가 프로젝트마다 남기는 세션·권한 상태
 .commandcode/
 
