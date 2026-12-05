@@ -32,6 +32,7 @@ CARD_LABELS: tuple[tuple[str, str], ...] = (
 )
 
 EYEBROW = "AI 입찰 코파일럿 리포트"
+CONTRACT_TERMS_LABEL = "계약 조건 정보"
 CONTENT_WIDTH = A4[0] - 30 * mm
 
 
@@ -224,12 +225,38 @@ def _card_story(
         Paragraph(f"{card_label} · {verdict_label}", styles["heading"]),
     ]
     items = card.get("items") or []
-    if not items:
+    terms = card.get("contract_terms") or []
+    if not items and not terms:
         story.append(Paragraph("표시할 항목이 없습니다.", styles["empty"]))
         return story
+    story.extend(_card_items(items, styles))
+    if terms:
+        story.append(Paragraph(CONTRACT_TERMS_LABEL, styles["heading"]))
+        story.extend(_card_items(terms, styles))
+    details = card.get("details")
+    if details:
+        story.append(Spacer(1, 2 * mm))
+        story.append(_market_table(details, styles))
+    story.append(Spacer(1, 4 * mm))
+    return story
+
+
+def _card_items(
+    items: Sequence[Mapping[str, Any]],
+    styles: dict[str, ParagraphStyle],
+) -> list[Any]:
+    """카드 항목을 상태 배지·근거와 함께 문단 목록으로 만듭니다.
+
+    값 정보(계약 조건 정보) 항목에는 상태가 없으므로 배지를 붙이지 않습니다.
+    """
+    story: list[Any] = []
     for item in items:
-        status = STATUS_LABELS.get(str(item.get("status", "")), str(item.get("status", "")))
-        story.append(Paragraph(f"[{_xml(status)}] {_xml(item.get('text', ''))}", styles["body"]))
+        text = _xml(item.get("text", ""))
+        status = str(item.get("status", ""))
+        if status:
+            label = STATUS_LABELS.get(status, status)
+            text = f"[{_xml(label)}] {text}"
+        story.append(Paragraph(text, styles["body"]))
         for evidence in item.get("evidence") or []:
             story.append(
                 Paragraph(
@@ -239,11 +266,6 @@ def _card_story(
                     styles["small"],
                 )
             )
-    details = card.get("details")
-    if details:
-        story.append(Spacer(1, 2 * mm))
-        story.append(_market_table(details, styles))
-    story.append(Spacer(1, 4 * mm))
     return story
 
 
@@ -284,16 +306,21 @@ def _evidence_table(
     data: list[list[Any]] = [[Paragraph(_xml(cell), styles["cell_key"]) for cell in header]]
     for card_key, card_label in CARD_LABELS:
         card = cards.get(card_key) or {}
-        for item in card.get("items") or []:
-            for evidence in item.get("evidence") or []:
-                data.append(
-                    [
-                        Paragraph(_xml(card_label), styles["cell"]),
-                        Paragraph(_xml(evidence.get("source", "")), styles["cell"]),
-                        Paragraph(_xml(evidence.get("ref", "")), styles["cell"]),
-                        Paragraph(_xml(evidence.get("value", "")), styles["cell"]),
-                    ]
-                )
+        groups = (
+            (card_label, card.get("items") or []),
+            (CONTRACT_TERMS_LABEL, card.get("contract_terms") or []),
+        )
+        for group_label, items in groups:
+            for item in items:
+                for evidence in item.get("evidence") or []:
+                    data.append(
+                        [
+                            Paragraph(_xml(group_label), styles["cell"]),
+                            Paragraph(_xml(evidence.get("source", "")), styles["cell"]),
+                            Paragraph(_xml(evidence.get("ref", "")), styles["cell"]),
+                            Paragraph(_xml(evidence.get("value", "")), styles["cell"]),
+                        ]
+                    )
     if len(data) == 1:
         data.append(
             [

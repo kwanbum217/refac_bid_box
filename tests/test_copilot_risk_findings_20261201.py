@@ -281,8 +281,9 @@ def test_risk_card_is_ready_when_stored_attachment_has_no_finding(api_client, is
     risk = _risk_card(payload)
     assert risk["status"] == "ready"
     assert len(risk["items"]) == 1
-    assert risk["items"][0]["text"] == ("주요 조항에서 통상 기준을 벗어난 값을 찾지 못했습니다")
+    assert risk["items"][0]["text"] == "확인된 독소조항 없음"
     assert risk["items"][0]["evidence"] == []
+    assert risk["contract_terms"] == []
     assert risk["verdict"] == {"code": "OK", "label": "통상 기준 이내", "level": "ok"}
     assert "확률" not in json.dumps(payload, ensure_ascii=False)
 
@@ -300,14 +301,17 @@ def test_risk_card_lists_findings_with_quote_and_location(api_client, isolated_d
 
     risk = _risk_card(payload)
     assert risk["status"] == "ready"
-    assert risk["verdict"] == {"code": "CHECK", "label": "확인 필요", "level": "warn"}
+    assert risk["verdict"] == {"code": "OK", "label": "통상 기준 이내", "level": "ok"}
     items = {item["key"]: item for item in risk["items"]}
-    delay = items["delay_penalty"]
-    assert delay["status"] == "warn"
-    assert delay["text"] == "지체상금률 일 1.5‰ — 통상 기준(1.3‰)보다 높음"
-    assert delay["evidence"] == [{"source": "attachment", "ref": "page:3", "value": DELAY_TEXT}]
+    assert set(items) == {"unilateral_change"}
     assert items["unilateral_change"]["status"] == "warn"
     assert items["unilateral_change"]["evidence"][0]["ref"] == "page:4"
+
+    terms = {item["key"]: item for item in risk["contract_terms"]}
+    delay = terms["delay_penalty"]
+    assert "status" not in delay
+    assert delay["text"] == "지체상금률 일 1.5‰ — 통상 기준(1.3‰)보다 높음"
+    assert delay["evidence"] == [{"source": "attachment", "ref": "page:3", "value": DELAY_TEXT}]
     assert "독소조항입니다" not in json.dumps(payload, ensure_ascii=False)
     assert "확률" not in json.dumps(payload, ensure_ascii=False)
 
@@ -317,7 +321,7 @@ def test_risk_card_lists_findings_with_quote_and_location(api_client, isolated_d
 # --------------------------------------------------------------------------- #
 
 
-def test_summary_second_line_shows_high_risk_phrase(api_client, isolated_db) -> None:
+def test_summary_second_line_ignores_value_info_high(api_client, isolated_db) -> None:
     _seed_notice(isolated_db, no="R26BK00000051")
     _seed_attachment(
         isolated_db,
@@ -328,7 +332,7 @@ def test_summary_second_line_shows_high_risk_phrase(api_client, isolated_db) -> 
 
     payload = api_client.get(_summary_url("R26BK00000051")).json()
 
-    assert payload["lines"][1]["text"] == "지체상금률 통상보다 높음 외 1건"
+    assert payload["lines"][1]["text"] == "통상 기준 이내 · 발견 0건"
     assert "확률" not in json.dumps(payload, ensure_ascii=False)
 
 
@@ -348,8 +352,24 @@ def test_chips_add_risk_hint_only_for_high_findings(api_client, isolated_db) -> 
     _analyze(isolated_db, no="R26BK00000061")
 
     _seed_notice(isolated_db, no="R26BK00000062")
-    _seed_attachment(isolated_db, no="R26BK00000062", texts=[("pdfplumber", 2, DELAY_TEXT)])
-    _analyze(isolated_db, no="R26BK00000062")
+    isolated_db.add(
+        BidRiskFinding(
+            bid_ntce_no="R26BK00000062",
+            bid_ntce_ord="000",
+            clause="unilateral_change",
+            value="",
+            unit=None,
+            baseline=None,
+            level="high",
+            file_id=None,
+            location="page:2",
+            quote=UNILATERAL_TEXT,
+            method="rule",
+            rule_version="v2",
+            created_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
 
     caution = api_client.post(
         "/api/v1/copilot/chips", json={"notices": [{"no": "R26BK00000061"}]}
@@ -372,10 +392,10 @@ def test_chips_bulk_query_count_stays_within_budget(api_client, isolated_db) -> 
             BidRiskFinding(
                 bid_ntce_no=no,
                 bid_ntce_ord="000",
-                clause="delay_penalty",
-                value="1.5",
-                unit="per_mille_per_day",
-                baseline="1.25",
+                clause="unilateral_change",
+                value="",
+                unit=None,
+                baseline=None,
                 level="high",
                 file_id=None,
                 location="page:1",

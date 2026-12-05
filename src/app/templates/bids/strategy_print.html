@@ -356,6 +356,14 @@
             <li class="detail-print-empty">표시할 항목이 없습니다.</li>
             {% endfor %}
         </ul>
+        {% if card_key == "risk" and card.get("contract_terms") %}
+        <h3 class="detail-print-label">계약 조건 정보</h3>
+        <ul class="detail-print-items">
+            {% for item in card["contract_terms"] %}
+            <li>{{ item.text }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
         {% if card_key == "market" and card["details"] %}
         <table class="detail-print-market">
             <tbody>

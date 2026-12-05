@@ -551,6 +551,13 @@ jobs:
       - name: Run copilot risk card suppressed notice tests
         run: uv run pytest tests/test_copilot_risk_card_suppressed_notice_20261204.py -q -p no:cacheprovider
 
+      # 02 카드의 값 정보 4종(지체상금률·하자담보책임기간·용역·계약기간·실적
+      # 제한)이 '계약 조건 정보'로만 보이고 독소조항 건수·고위험 칩·요약에서는
+      # 빠지는지, 나머지 6종은 그대로 세는지 좁게 확인합니다. SQLite 인메모리
+      # DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot risk info split tests
+        run: uv run pytest tests/test_copilot_risk_info_split_20261204.py -q -p no:cacheprovider
+
       # 인쇄·PDF 카드의 상태 라벨과 항목 문구가 웹 API 카드와 같은지(실적 항목,
       # unknown 라벨), 02 카드가 ready 가 된 뒤 3줄 요약 리스크 줄이 카드 판정과
       # 발견 건수로 바뀌고 웹 탭이 요약을 다시 요청하는지 좁게 확인합니다.

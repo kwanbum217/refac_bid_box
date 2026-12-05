@@ -172,7 +172,9 @@
             var row = element('div', 'rounded-sm border border-slate-100 p-2.5 dark:border-slate-800');
             var head = element('div', 'flex flex-wrap items-center justify-between gap-2');
             head.appendChild(element('span', 'text-xs font-semibold text-slate-800 dark:text-slate-200', String(item.text || '')));
-            head.appendChild(badge(statusLabel(item.status), STATUS_TONES[item.status] || 'gray'));
+            if (item.status) {
+                head.appendChild(badge(statusLabel(item.status), STATUS_TONES[item.status] || 'gray'));
+            }
             row.appendChild(head);
 
             var evidence = item.evidence || [];
@@ -236,12 +238,31 @@
         return shell;
     }
 
+    function sectionTitle(text) {
+        return element(
+            'p',
+            'text-xs font-semibold text-slate-500 dark:text-slate-400',
+            text
+        );
+    }
+
     function renderRiskCard(card) {
         var shell = element('div', CARD_BASE);
         shell.id = 'copilot-card-risk';
         shell.setAttribute('data-copilot-card', 'risk');
         shell.appendChild(cardHeader('risk', card.verdict));
-        shell.appendChild(renderCardItems(card.items));
+        shell.appendChild(sectionTitle('독소조항'));
+        if (Array.isArray(card.items) && card.items.length > 0) {
+            shell.appendChild(renderCardItems(card.items));
+        } else {
+            shell.appendChild(
+                element('p', 'text-xs text-slate-500 dark:text-slate-400', '확인된 독소조항 없음')
+            );
+        }
+        if (Array.isArray(card.contract_terms) && card.contract_terms.length > 0) {
+            shell.appendChild(sectionTitle('계약 조건 정보'));
+            shell.appendChild(renderCardItems(card.contract_terms));
+        }
         if (Array.isArray(card.notices) && card.notices.length > 0) {
             var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
             notes.textContent = card.notices.map(String).join(' ');

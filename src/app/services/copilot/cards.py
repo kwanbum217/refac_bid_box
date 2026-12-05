@@ -69,6 +69,8 @@ from src.app.services.copilot.risk_findings import (
 )
 from src.app.services.copilot.risk_scan import (
     INDUSTRY_CLAUSES,
+    INFO_CLAUSES,
+    RISK_CLAUSES,
     RULE_VERSION,
     industry_clauses_enabled,
 )
@@ -97,7 +99,7 @@ RISK_SUPPRESSED_NOTICE_TEMPLATE = (
     "공고에 첨부가 없으면 분석할 원문이 없습니다."
 )
 KST_LABEL = "KST"
-RISK_NO_FINDINGS_TEXT = "주요 조항에서 통상 기준을 벗어난 값을 찾지 못했습니다"
+RISK_NO_FINDINGS_TEXT = "확인된 독소조항 없음"
 RISK_BASIS_PENDING = "attachment_pending"
 RISK_BASIS_ATTACHMENT = "attachment"
 MARKET_BASIS = "notice_stats"
@@ -655,6 +657,7 @@ def _risk_card(
                     "evidence": [],
                 }
             ],
+            "contract_terms": [],
             "basis": {
                 "user_basis": RISK_BASIS_ATTACHMENT,
                 "computed_at": computed_at,
@@ -768,7 +771,7 @@ def _risk_card_with_findings(
     findings: Sequence[BidRiskFinding],
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
-    for finding in highest_by_clause(findings):
+    for finding in highest_by_clause(findings, RISK_CLAUSES):
         items.append(
             {
                 "key": finding.clause,
@@ -783,7 +786,33 @@ def _risk_card_with_findings(
                 ],
             }
         )
-    has_high = any(finding.level == RISK_LEVEL_HIGH for finding in findings)
+    if not items:
+        items.append(
+            {
+                "key": "risk_scan",
+                "status": "ok",
+                "text": RISK_NO_FINDINGS_TEXT,
+                "evidence": [],
+            }
+        )
+    contract_terms: list[dict[str, Any]] = []
+    for finding in highest_by_clause(findings, INFO_CLAUSES):
+        contract_terms.append(
+            {
+                "key": finding.clause,
+                "text": finding_text(finding),
+                "evidence": [
+                    {
+                        "source": "attachment",
+                        "ref": finding.location or "",
+                        "value": finding.quote or "",
+                    }
+                ],
+            }
+        )
+    has_high = any(
+        finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH for finding in findings
+    )
     return {
         "card": CARD_RISK,
         "version": CARD_VERSION,
@@ -791,6 +820,7 @@ def _risk_card_with_findings(
         "notice": dict(notice),
         "verdict": dict(RISK_VERDICT_CHECK if has_high else RISK_VERDICT_OK),
         "items": items,
+        "contract_terms": contract_terms,
         "basis": {"user_basis": RISK_BASIS_ATTACHMENT, "computed_at": computed_at},
         "notices": [
             f"첨부 {attachment_count}건 원문에서 찾은 조항을 인용과 위치로 보여 줍니다.",

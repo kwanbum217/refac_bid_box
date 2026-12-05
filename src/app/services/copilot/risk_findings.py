@@ -43,10 +43,16 @@ from src.app.services.copilot.risk_scan import (
     DEFECT_LIABILITY,
     DELAY_NO_BASELINE,
     DELAY_PENALTY,
+    EXTRA_COMPENSATION,
+    LIABILITY_SHIFT,
+    PAYMENT_DEDUCTION,
     PERFORMANCE_LIMIT,
     PERIOD,
+    RISK_CLAUSES,
     RULE_VERSION,
+    STAFF_REPLACEMENT,
     UNILATERAL_CHANGE,
+    UNILATERAL_TERMINATION,
     RiskFinding,
     scan_risks,
 )
@@ -85,6 +91,11 @@ CLAUSE_LABELS = {
     PERIOD: "납기·계약기간",
     UNILATERAL_CHANGE: "일방적 과업 변경",
     PERFORMANCE_LIMIT: "실적 제한",
+    STAFF_REPLACEMENT: "인력 교체 요구",
+    UNILATERAL_TERMINATION: "일방 해지",
+    PAYMENT_DEDUCTION: "대가 삭감",
+    LIABILITY_SHIFT: "책임 전가",
+    EXTRA_COMPENSATION: "추가 변상",
 }
 
 _LEVEL_RANK = {
@@ -278,13 +289,25 @@ def has_legacy_only_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: s
 
 
 def count_high(findings: Iterable[BidRiskFinding]) -> int:
-    """높음 등급 결과 건수입니다. 목록 칩 보조 문구가 이 값만 씁니다."""
-    return sum(1 for finding in findings if finding.level == RISK_LEVEL_HIGH)
+    """독소조항 중 높음 등급 결과 건수입니다.
+
+    값 정보(지체상금률·하자담보책임기간·계약기간·실적 제한)는 업체에 불리한
+    문구가 아니므로 세지 않습니다. 목록 칩 보조 문구가 이 값만 씁니다.
+    """
+    return sum(
+        1
+        for finding in findings
+        if finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH
+    )
 
 
 def high_risk_phrase(findings: Sequence[BidRiskFinding]) -> str | None:
-    """3줄 요약 2번 줄에 쓸 높음 항목 요약입니다. 높음이 없으면 None 입니다."""
-    highs = [finding for finding in findings if finding.level == RISK_LEVEL_HIGH]
+    """3줄 요약 2번 줄에 쓸 높음 독소조항 요약입니다. 높음이 없으면 None 입니다."""
+    highs = [
+        finding
+        for finding in findings
+        if finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH
+    ]
     if not highs:
         return None
     first = highs[0]
@@ -295,13 +318,24 @@ def high_risk_phrase(findings: Sequence[BidRiskFinding]) -> str | None:
     return text
 
 
-def highest_by_clause(findings: Sequence[BidRiskFinding]) -> list[BidRiskFinding]:
-    """조항별로 등급이 가장 높은 결과 하나씩을 조항 순서대로 고릅니다."""
+def highest_by_clause(
+    findings: Sequence[BidRiskFinding],
+    clauses: Sequence[str] | None = None,
+) -> list[BidRiskFinding]:
+    """조항별로 등급이 가장 높은 결과 하나씩을 조항 순서대로 고릅니다.
+
+    `clauses` 를 주면 그 조항만 고릅니다. 02 카드는 독소조항과 계약 조건 정보를
+    나눠 그리므로 두 목록을 각각 이 함수로 만듭니다.
+    """
     representatives: dict[str, BidRiskFinding] = {}
     for finding in findings:
+        if clauses is not None and finding.clause not in clauses:
+            continue
         current = representatives.get(finding.clause)
         if current is None or _LEVEL_RANK.get(finding.level, 0) > _LEVEL_RANK.get(current.level, 0):
             representatives[finding.clause] = finding
+    if clauses is not None:
+        return [representatives[clause] for clause in clauses if clause in representatives]
     ordered = [clause for clause in CLAUSES if clause in representatives]
     ordered += [clause for clause in representatives if clause not in ordered]
     return [representatives[clause] for clause in ordered]

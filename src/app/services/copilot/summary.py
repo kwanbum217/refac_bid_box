@@ -50,7 +50,7 @@ from src.app.services.copilot.risk_findings import (
     high_risk_phrase,
     load_findings,
 )
-from src.app.services.copilot.risk_scan import RULE_VERSION
+from src.app.services.copilot.risk_scan import RISK_CLAUSES, RULE_VERSION
 from src.app.services.copilot.self_report import (
     HELD_LICENSE_BASIS,
     HELD_LICENSE_NOTICE,
@@ -260,7 +260,7 @@ def _risk_line(
     if current or stored_attachment:
         return RISK_READY_LINE_TEMPLATE.format(
             label=RISK_READY_LABEL,
-            count=len(current),
+            count=sum(1 for finding in current if finding.clause in RISK_CLAUSES),
         )
     return RISK_LINE_TEMPLATE.format(count=attachment_count)
 

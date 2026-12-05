@@ -59,6 +59,17 @@ INDUSTRY_CLAUSES = (
     LIABILITY_SHIFT,
     EXTRA_COMPENSATION,
 )
+
+# 02 카드의 '계약 조건 정보' 구역입니다. 값과 기준만 비교하고 독소조항 건수·
+# 고위험 칩·요약에는 넣지 않습니다.
+INFO_CLAUSES = (
+    DELAY_PENALTY,
+    DEFECT_LIABILITY,
+    PERIOD,
+    PERFORMANCE_LIMIT,
+)
+# 독소조항으로 세는 조항입니다. 업체에 불리한 문구만 담습니다.
+RISK_CLAUSES = (UNILATERAL_CHANGE, *INDUSTRY_CLAUSES)
 CONTRACT_KINDS = ("service", "goods", "construction")
 CONTRACT_SCOPES = ("national", "local")
 LEVELS = ("high", "caution", "normal", "info")
