@@ -288,6 +288,25 @@ def _fast_fail_local_services(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", fast_create_connection)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_report_llm_backend(monkeypatch):
+    """보고서 시험이 설정에 따라 실제 외부 LLM 백엔드를 만들지 않게 한다.
+
+    운영 보고서 경로는 `_report_llm_backend()` 로 백엔드를 캐시한 뒤 요약을
+    생성한다. 개발 환경에 Ollama나 Gemini 설정이 있으면 성공 경로 시험까지
+    실제 백엔드에 접근할 수 있으므로, 시험에서는 기본값을 `None` 으로 고정한다.
+    LLM 요약을 명시적으로 검증하는 시험은 이 fixture 위에서 가짜 백엔드를
+    주입할 수 있다.
+    """
+    from src.app.api import ui
+
+    def no_backend():
+        return None
+
+    no_backend.cache_clear = lambda: None
+    monkeypatch.setattr(ui, "_report_llm_backend", no_backend)
+
+
 @pytest.fixture
 def relaxed_extraction_timeout(monkeypatch):
     """실제 추출 스레드를 도는 문서 추출 시험에 제한 시간 여유를 줍니다.

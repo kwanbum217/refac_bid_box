@@ -48,7 +48,6 @@ def test_web_report_uses_operational_llm_backend(
     """운영 백엔드가 고른 후보 문장이 웹 보고서의 3줄 요약에 들어간다."""
     from src.app.api import ui
     from src.app.services.report.report_text import summary_candidates
-    from src.rag import llm as rag_llm
     from tests.test_copilot_print_20261201 import _seed_interval, _seed_notice
     from tests.test_notice_report_integration_20261205 import (
         _logged_in_client,
@@ -63,7 +62,12 @@ def test_web_report_uses_operational_llm_backend(
 
     backend = FakeBackend()
     facts = _synthetic_facts()
-    monkeypatch.setattr(rag_llm, "build_backend", lambda: backend)
+
+    def fake_backend_factory():
+        return backend
+
+    fake_backend_factory.cache_clear = lambda: None
+    monkeypatch.setattr(ui, "_report_llm_backend", fake_backend_factory)
     monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
     monkeypatch.setattr(ui.entitlements, "preview", _allowed_consume)
     monkeypatch.setattr(ui.entitlements, "consume", _allowed_consume)
@@ -92,7 +96,6 @@ def test_web_report_falls_back_to_template_without_backend(
 ) -> None:
     """운영 LLM 백엔드가 없으면 3줄 요약은 문장 틀로 되돌아간다."""
     from src.app.api import ui
-    from src.rag import llm as rag_llm
     from tests.test_copilot_print_20261201 import _seed_interval, _seed_notice
     from tests.test_notice_report_integration_20261205 import (
         _logged_in_client,
@@ -100,7 +103,6 @@ def test_web_report_falls_back_to_template_without_backend(
     )
 
     facts = _synthetic_facts()
-    monkeypatch.setattr(rag_llm, "build_backend", lambda: None)
     monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
     monkeypatch.setattr(ui.entitlements, "preview", _allowed_consume)
     monkeypatch.setattr(ui.entitlements, "consume", _allowed_consume)
@@ -120,6 +122,34 @@ def test_web_report_falls_back_to_template_without_backend(
     assert response.status_code == 200
     for line in summary.lines:
         assert line in response.text
+
+
+def test_web_report_never_builds_external_llm_backend(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """전역 시험 격리가 설정에 따라 실제 LLM 백엔드를 만들지 못하게 한다."""
+    from src.app.api import ui
+    from src.rag import llm as rag_llm
+    from tests.test_copilot_print_20261201 import _seed_notice
+    from tests.test_notice_report_integration_20261205 import (
+        _logged_in_client,
+        _synthetic_facts,
+    )
+
+    def fail_build_backend(*_args: Any, **_kwargs: Any):
+        raise AssertionError("시험에서 실제 LLM 백엔드를 만들 수 없습니다")
+
+    monkeypatch.setattr(rag_llm, "build_backend", fail_build_backend)
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: _synthetic_facts())
+    monkeypatch.setattr(ui.entitlements, "preview", _allowed_consume)
+    monkeypatch.setattr(ui.entitlements, "consume", _allowed_consume)
+    bid = _seed_notice(isolated_db)
+    client = _logged_in_client(isolated_db)
+
+    response = client.get(f"/bids/{bid.id}/report")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
 
 
 def test_web_report_quota_block_returns_guide_without_charge(
