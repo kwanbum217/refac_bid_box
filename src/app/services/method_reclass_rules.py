@@ -19,6 +19,7 @@ N2~N6 제외 -> P1~P6 양성 판정 -> 기준명만이면 보류 -> 텍스트 �
 
 from __future__ import annotations
 
+import importlib
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -28,6 +29,7 @@ from functools import lru_cache
 from typing import Any, Protocol
 
 from src.app.services.judge.types import Finding as JudgeFinding
+from src.app.services.judge.types import RuleSpec
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
 # 5차판은 2026-12-03 R-13 조사 보고서 5장의 권장 규칙 변경을 적용합니다.
@@ -176,355 +178,53 @@ class PatternRule:
     weight: int = 50
 
 
-# 기준 이름 패턴 표. 조사 결과로 기준이 늘면 이 표에 한 줄을 더합니다.
-# rule_key 는 evaluation_rules.py 가 정의한 rule_id 이며, 대응 규칙이 없는 기관
-# 자체 기준은 None 으로 둡니다.
-STANDARD_RULES: tuple[StandardRule, ...] = (
-    StandardRule(
-        key="g2b_general_service",
-        name="조달청 일반용역 적격심사 세부기준",
-        issuer="조달청",
-        rule_key="SERVC_QUAL_POST_20260526_ATTACH_01",
-        registry_source="조달청 공고 제2026-260호",
-        priority=10,
-        pattern=(
-            r"조달청(?:일반)?용역적격심사세부기준"
-            r"|조달청적격심사세부기준"
-            r"|조달청기술용역적격심사세부기준"
-            r"|조달청공고제2026-260호"
-            r"|조달청공고제2026-390호"
-        ),
-    ),
-    StandardRule(
-        key="mois_local_decision",
-        name="행정안전부 지방자치단체 입찰시 낙찰자 결정기준",
-        issuer="행정안전부",
-        rule_key="SERVC_LOCAL_MOIS_TECH_20250701_1E_2E",
-        registry_source="행정안전부 예규 제325호",
-        priority=20,
-        pattern=(
-            r"지방자치단체입찰시낙찰자결정기준"
-            r"|지방자치단체입찰및계약집행기준"
-            r"|행정안전부예규"
-        ),
-    ),
-    StandardRule(
-        key="construction_engineering_qualification",
-        name="건설엔지니어링 적격심사 및 협상에 의한 낙찰자 결정기준",
-        issuer="국토교통부",
-        rule_key=None,
-        registry_source=None,
-        priority=30,
-        pattern=(
-            r"건설엔지니어링적격심사(?:및|과|와)?협상에의한낙찰자결정기준"
-            r"|건설엔지니어링적격심사(?:및|과|와)?낙찰자결정기준"
-        ),
-    ),
-    StandardRule(
-        key="institution_qualification",
-        name="기관 적격심사 세부기준",
-        issuer=None,
-        rule_key=None,
-        registry_source=None,
-        priority=60,
-        pattern=r"적격심사세부기준",
-    ),
-    StandardRule(
-        key="generic_qualification",
-        name="적격심사 세부기준",
-        issuer=None,
-        rule_key=None,
-        registry_source=None,
-        priority=90,
-        pattern=r"적격심사기준",
-    ),
-)
+# 선언적 규칙 표는 judge.plugins.method_reclass 에 있다. 이 모듈의 공개 표는
+# 기존 호출부를 유지하기 위해 RuleSpec 표에서 되돌린 튜플이다.
+STANDARD_RULES: tuple[StandardRule, ...]
+PATTERN_RULES: tuple[PatternRule, ...]
 
-# 판정 신호 패턴 표. 5.1 양성(P1~P6), 5.2 음성(N1~N6), 5.3 보류(D1, D5)를
-# 항목으로 옮겼다. kind 가 positive 인 규칙이 하나라도 성립하면 양성 후보다.
-# r10: '부적격'의 부만 배제하고 '제2부', '10부'처럼 숫자 뒤에 붙은 편·부 번호
-# 표기의 적격심사는 살립니다.
-_NOT_BU_PREFIX = r"(?:(?<=\d부)|(?<!부))"
-PATTERN_RULES: tuple[PatternRule, ...] = (
-    PatternRule(
-        rule_id="P1_screening_composite_score",
-        kind=KIND_POSITIVE,
-        pattern=r"적격심사[^.]{0,80}?종합평점[^.]{0,30}?(?:이상|이내)",
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=94,
-    ),
-    PatternRule(
-        rule_id="P1_lock_decision_context",
-        kind=KIND_POSITIVE,
-        pattern=(
-            _NOT_BU_PREFIX + r"적격심사[^.]{0,60}?낙찰자(?:로|를|가)?"
-            r"(?:결정|선정|지정)(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)"
-            r"|낙찰자(?:로|를|가)?(?:결정|선정|지정)"
-            r"(?!기준|방법|절차|에서|관련|예정|공고|내용|통보|서류|사항)[^.]{0,60}?"
-            + _NOT_BU_PREFIX
-            + r"적격심사"
-        ),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=92,
-    ),
-    # R-13 4.2: 가격 문구가 먼저 나와도 낙찰하한율 뒤에 종합평점·낙찰자 결정이
-    # 이어지면 적격심사 양성입니다. 순수 가격-only 공고에는 종합평점이 없습니다.
-    PatternRule(
-        rule_id="P1_lower_limit_composite_score",
-        kind=KIND_POSITIVE,
-        pattern=(r"낙찰하한율.{0,200}?종합평점[^.]{0,40}?(?:이상|이내)"),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=85,
-    ),
-    # 보고서 5장 6번: 배점 산식을 풀어 쓴 표현을 양성으로 인식합니다.
-    PatternRule(
-        rule_id="P1_scoring_formula",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"(?:수행능력|기술능력|사업수행능력)\d{1,3}점[^.]{0,20}?입찰가격\d{1,3}점"
-            r"|[Pp][Qq]평가[^.]{0,20}?가격점수"
-        ),
-        reason=REASON_QUANTITATIVE_SCORING,
-        weight=82,
-    ),
-    PatternRule(
-        rule_id="P1_composite_decision",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"(?:입찰가격점수|용역수행능력점수|수행능력점수)[^.]{0,80}?"
-            r"종합평점[^.]{0,30}?(?:이상|이내)[^.]{0,40}?낙찰자"
-        ),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=83,
-    ),
-    # r8 재작업(리뷰 B1): 문단 경계나 날짜 마침표 때문에 "적격심사 ... 종합평점"
-    # 연결이 끊긴 실제 결정 문장을 잡습니다. 예: "...적격심사(제출서류 ...)하여"
-    # 문단이 끝나고 다음 문단이 "종합평점이 85점 이상인 자를 낙찰자로 결정합니다."
-    # 로 시작하는 경우입니다. 종합평점 기준선과 낙찰자 결정이 함께 있을 때만
-    # 인정하므로 가격-only 공고에는 걸리지 않습니다.
-    PatternRule(
-        rule_id="P1_composite_acceptance",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"(?:종합평점|종합점수)[^.]{0,60}?(?:이상|이내)"
-            r"[^.]{0,60}?(?:낙찰자|업체|자)[를로]?(?:결정|선정|합니다)"
-        ),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=83,
-    ),
-    # r8 재작업(리뷰 B1): 종합평점 표기가 없어도 적격심사·이행능력심사 기준선
-    # (85/90/95점 이상)과 낙찰자 결정이 한 문장에 있으면 실제 결정 문장입니다.
-    # 날짜·소수점 안의 마침표는 문장 경계가 아니므로 통과시킵니다.
-    PatternRule(
-        rule_id="P1_score_threshold_decision",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"(?:적격심사|이행능력심사)(?:[^.]|(?<=\d)\.(?=\d)){0,150}?"
-            r"\d{2,3}(?:\.\d+)?점이상"
-            r"(?:(?:[^.]|(?<=\d)\.(?=\d)){0,60}?"
-            r"(?:낙찰자|업체|자)[를로]?(?:결정|선정|합니다)"
-            r"|인자(?:다|임)?$)"
-        ),
-        reason=REASON_QUALIFICATION_DECISION,
-        weight=82,
-    ),
-    PatternRule(
-        rule_id="P1_pass_threshold",
-        kind=KIND_POSITIVE,
-        pattern=r"적격심사통과점수|통과점수[^.]{0,10}?\d+(?:\.\d+)?점",
-        reason=REASON_THRESHOLD_SCORE,
-        weight=90,
-    ),
-    PatternRule(
-        rule_id="P2_target_declaration",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"적격심사대상(?=[^가-힣]|입니다|으로서|으로써|이며|이고|용역|입찰|계약|공고)"
-            r"|적격심사대상$"
-        ),
-        reason=REASON_TARGET_DECLARATION,
-        weight=88,
-    ),
-    PatternRule(
-        rule_id="P3_contract_method",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"(?:계약|낙찰)방법[^.]{0,12}?적격심사"
-            r"|적격심사(?:에의한)?(?:계약|낙찰제)"
-            r"|적격심사낙찰제"
-        ),
-        reason=REASON_CONTRACT_METHOD,
-        weight=90,
-    ),
-    PatternRule(
-        rule_id="P4_lower_limit_screening",
-        kind=KIND_POSITIVE,
-        pattern=r"낙찰하한율[^.]{0,80}?심사[^.]{0,60}?낙찰자",
-        reason=REASON_LOWER_LIMIT,
-        weight=86,
-    ),
-    PatternRule(
-        rule_id="P5_score_table",
-        kind=KIND_POSITIVE,
-        pattern=r"적격심사항목및배점기준|적격심사(?:항목|배점)기준",
-        reason=REASON_SCORE_TABLE,
-        weight=84,
-    ),
-    # R-13 4.2: 소방 감리용역처럼 '사업수행능력 배점 + 종합평점'만 적고 결정 문장을
-    # 생략한 공고를 가격-only 로 오판하지 않도록 양성 신호로 봅니다.
-    PatternRule(
-        rule_id="P5_performance_score",
-        kind=KIND_POSITIVE,
-        pattern=(r"사업수행능력[^.]{0,20}?배점[^.]{0,40}?종합평점[^.]{0,16}?\d{1,3}(?:\.\d+)?점"),
-        reason=REASON_SCORE_TABLE,
-        weight=83,
-    ),
-    PatternRule(
-        rule_id="P5_qualification_composite",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"사업수행능력[^.]{0,60}?종합평점[^.]{0,30}?(?:이상|이내)"
-            r"[^.]{0,40}?(?:지정|선정|결정)"
-        ),
-        reason=REASON_SCORE_TABLE,
-        weight=84,
-    ),
-    PatternRule(
-        rule_id="P6_designation_screening",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"적격심사(?:결과|에의한|의한)?종합평점[^.]{0,40}?"
-            r"(?:지정|선정|결정|최고|가장높)"
-        ),
-        reason=REASON_DESIGNATION,
-        weight=86,
-    ),
-    # R-13 4.2: '감리자 적격심사 및 지정 등' 머리글은 종합평점 문장과 떨어져 있어도
-    # 적격심사로 감리자를 지정한다는 결정 신호입니다.
-    PatternRule(
-        rule_id="P6_qualification_designation",
-        kind=KIND_POSITIVE,
-        pattern=(
-            r"적격심사(?:및|과|와)?(?:지정|선정)"
-            r"(?!기준|방법|절차|제외|대상|서류|통보|신청)"
-        ),
-        reason=REASON_DESIGNATION,
-        weight=85,
-    ),
-    PatternRule(
-        rule_id="N1_explicit_negation",
-        kind=KIND_NEGATION,
-        pattern=(
-            r"적격심사(?:는|를|가|대상|대상은|대상이)?"
-            r"(?:비대상|생략|미적용|제외대상|대상아님|대상이아님|아닙니다|아님|면제|없이"
-            r"|없는|없음|미실시|적용되지않|대상이아닌)"
-            r"|적격심사(?:는|를|가)?(?:하지않|하지아니|실시하지않|시행하지않)"
-        ),
-        reason=REASON_NEGATION,
-        weight=90,
-    ),
-    PatternRule(
-        rule_id="N2_contract_boilerplate",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"적격심사관련사항(?:의)?이행"
-            r"|적격심사(?:관련)?사항의이행"
-            r"|계약예규[^.]{0,10}?적격심사기준"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="N3_negotiation_tech_eval",
-        kind=KIND_NEGOTIATION,
-        pattern=(
-            r"협상에의한계약"
-            r"|협상적격자"
-            r"|제안서[^.]{0,10}?(?:정량|기술)평가"
-        ),
-        reason=REASON_NEGOTIATION,
-    ),
-    PatternRule(
-        rule_id="N4_submission_clause",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"기술자보유현황(?:의)?심사"
-            r"|적격심사서류(?:제출마감일|제출일|제출기한)"
-            r"|적격심사(?:신청서|포기서|신청용)"
-            r"|적격심사(?:대상자|대상자는|당시)[^.]{0,40}?"
-            r"(?:본점|소재지|제출일|통보일|제출마감)"
-            r"|적격심사당시제출한내용"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="N5_guide_listing",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"낙찰자가없는경우[^.]{0,30}?재공고"
-            r"|입찰(?:관련)?규정을숙지"
-            r"|관련법령에따라입찰관련규정"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="N6_post_contract_evaluation",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"계약(?:이행)?(?:완료)?후[^.]{0,20}?적격심사"
-            r"|적격심사[^.]{0,20}?(?:이행평가|성과평가)"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="negative_boilerplate_ineligible",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"적격심사결과부적격"
-            r"|부적격판정"
-            r"|적격심사탈락"
-            r"|적격심사미통과"
-            r"|적격심사[^.]{0,20}?(?:제외|면제)"
-            r"|입찰참가자격[^.]{0,20}?적격심사"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="negative_boilerplate_documents",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"적격심사(?:에필요한|에관한|관련)?서류"
-            r"|적격심사[^.]{0,30}?(?:서류제출|제출기한)"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="negative_boilerplate_contract",
-        kind=KIND_BOILERPLATE,
-        pattern=(
-            r"계약일반조건[^.]{0,40}?적격심사"
-            r"|적격심사[^.]{0,40}?계약일반조건"
-            r"|적격심사[^.]{0,30}?(?:이의제기|이의신청)"
-        ),
-        reason=REASON_BOILERPLATE,
-    ),
-    PatternRule(
-        rule_id="negative_price_only",
-        kind=KIND_PRICE_ONLY,
-        pattern=(
-            r"최저가격(?:으로)?낙찰"
-            r"|최저가낙찰"
-            r"|최저입찰가격"
-            r"|최저가(?:격)?(?:입찰자|낙찰)"
-            r"|추첨(?:에의|으로|방식)"
-            r"|수의견적"
-            r"|입찰가격100점|가격평가100%|가격순위"
-            r"|수행능력평가(?:생략|없음|미실시)"
-            r"|최저가격으로입찰한(?:자|업체)"
-            r"|기술제안서[^.]{0,20}?평가후최저가"
-        ),
-        reason=REASON_PRICE_ONLY,
-    ),
-)
+
+def _standard_rules_from_specs() -> tuple[StandardRule, ...]:
+    from src.app.services.judge.plugins.method_reclass import STANDARD_SPECS
+
+    specs: tuple[RuleSpec, ...] = STANDARD_SPECS
+    rules: list[StandardRule] = []
+    for spec in specs:
+        if spec.match is None:
+            raise ValueError(f"standard rule has no match: {spec.rule_id}")
+        rules.append(
+            StandardRule(
+                key=spec.rule_id,
+                name=spec.params["name"],
+                issuer=spec.params["issuer"],
+                rule_key=spec.params["rule_key"],
+                registry_source=spec.params["registry_source"],
+                priority=spec.priority,
+                pattern=spec.match,
+            )
+        )
+    return tuple(rules)
+
+
+def _pattern_rules_from_specs() -> tuple[PatternRule, ...]:
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    specs: tuple[RuleSpec, ...] = PATTERN_SPECS
+    rules: list[PatternRule] = []
+    for spec in specs:
+        if spec.match is None:
+            raise ValueError(f"pattern rule has no match: {spec.rule_id}")
+        rules.append(
+            PatternRule(
+                rule_id=spec.rule_id,
+                kind=spec.conclusion,
+                pattern=spec.match,
+                reason=spec.reason,
+                weight=spec.priority,
+            )
+        )
+    return tuple(rules)
+
 
 # 기준 인용 뒤에 와야 하는 결정 방법 어구입니다. 이 어구 없이 기준 이름만 나오면
 # 양성 근거로 세지 않고 보류(D1)로 보냅니다.
@@ -2391,3 +2091,9 @@ def reclass_verdict_from_engine(verdict: JudgeVerdict) -> ReclassVerdict:
         quote_basis=finding.quote_basis,
         rule_version=verdict.version,
     )
+
+
+_method_reclass_plugin = importlib.import_module("src.app.services.judge.plugins.method_reclass")
+if hasattr(_method_reclass_plugin, "STANDARD_SPECS"):
+    STANDARD_RULES = _standard_rules_from_specs()
+    PATTERN_RULES = _pattern_rules_from_specs()
