@@ -84,6 +84,37 @@ _PERIOD_YEAR_DAYS = Decimal("365")
 _PERIOD_MONTH_DAYS = Decimal("30")
 # 계약기간 문구가 아니라 계약서 서식·보관 안내에 딸린 어구입니다.
 _PERIOD_TAIL_EXCLUDES = ("보관", "기재")
+# 기간 어구와 값 사이에 조건절이 끼면 그 숫자는 그 공고의 계약기간이 아니라 법령·
+# 일반조건이 드는 예시·기준입니다('계약기간 연장을 한 때에는 15일이내에 통보',
+# '계약기간이 정해지지 아니하거나 불분명한 계약의 경우에는 1개월',
+# '계약기간에 관계없이 ... 5년 이내').
+_PERIOD_CONDITION_LEADS = (
+    "경우",
+    "때에는",
+    "때에",
+    "관계없이",
+    "관계 없이",
+    "미만",
+    "이상",
+    "이내에",
+)
+# 값이 기간 길이가 아니라 기준선으로 쓰이면 값 뒤에 조건이 이어집니다
+# ('계약기간이 100일 미만인 공사의 경우에는').
+_PERIOD_CONDITION_TAILS = (
+    "미만",
+    "이상",
+    "초과",
+    "이하",
+    "경우",
+    "때에는",
+    "관계없이",
+    "관계 없이",
+)
+# 어구와 첫 값 사이, 값 뒤 조건절을 살필 최대 길이입니다.
+_PERIOD_HEAD_LIMIT = 120
+_PERIOD_CONDITION_TAIL_LIMIT = 24
+# 값 없이 비워 둔 서식의 월·일 칸입니다('계약 기간 : 20 년 월 일 ~ 20 년 월 일').
+_PERIOD_BLANK_FORM = re.compile(r"\s*월\s*(?:[0-9]{1,2}\s*)?일")
 # 인용에 섞여 들어오는 표 제어문자·줄바꿈입니다.
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 # 인용을 기간 어구와 첫 값까지만 남길 때의 최대 길이입니다.
@@ -574,6 +605,8 @@ def _contract_period(
         local = _period_window(sentence, match)
         if _period_excluded(sentence, match):
             continue
+        if _period_condition_lead(sentence, match):
+            continue
         range_days = _date_range_days(local)
         if range_days == _INVALID_DATE_RANGE:
             continue
@@ -582,11 +615,13 @@ def _contract_period(
             value = Decimal(range_days)
         else:
             cleaned = _without_dates(local)
-            days = _DAY_COUNT.findall(cleaned)
+            days = list(_DAY_COUNT.finditer(cleaned))
             if days:
-                value = _decimal(days[-1])
-            elif (duration_days := _period_duration_days(cleaned)) is not None:
-                value = duration_days
+                if _period_condition_tail(cleaned[days[-1].end() :]):
+                    continue
+                value = _decimal(days[-1].group(1))
+            elif (duration := _period_duration(cleaned)) is not None:
+                value = duration
             elif _open_started_period(local):
                 value = None
             else:
@@ -609,15 +644,58 @@ def _expand_short_years(text: str) -> str:
     return _SHORT_YEAR.sub(lambda found: str(2000 + int(found.group(1))), text)
 
 
-def _period_duration_days(text: str) -> Decimal | None:
-    """년·개월 단위 기간을 일수로 환산합니다(1년 365일, 1개월 30일)."""
+def _period_duration(text: str) -> Decimal | None:
+    """년·개월 단위 기간을 일수로 환산합니다(1년 365일, 1개월 30일).
+
+    값 없이 비워 둔 서식 칸은 기간 값으로 세지 않습니다.
+    """
     total = Decimal("0")
     found = False
     for match in _PERIOD_DURATION_TOKEN.finditer(text):
+        if _period_blank_form(text, match):
+            continue
         days = _PERIOD_YEAR_DAYS if match.group(2) == "년" else _PERIOD_MONTH_DAYS
         total += _decimal(match.group(1)) * days
         found = True
     return total if found else None
+
+
+def _period_blank_form(text: str, match: re.Match[str]) -> bool:
+    """채우지 않은 서식 칸의 연도인지 봅니다.
+
+    '계약 기간 : 20 년 월 일 ~ 20 년 월 일'처럼 연도 뒤 월·일 칸에 숫자가 없으면
+    공고의 계약기간이 아니라 빈 서식이므로 기간 값으로 읽지 않습니다.
+    """
+    if match.group(2) != "년":
+        return False
+    return _PERIOD_BLANK_FORM.match(text, match.end()) is not None
+
+
+def _period_condition_lead(sentence: str, match: re.Match[str]) -> bool:
+    """기간 어구와 첫 값 사이에 조건절이 끼었는지 봅니다.
+
+    '계약기간 연장을 한 때에는 15일이내에 통보', '계약기간이 정해지지 아니하거나
+    불분명한 계약의 경우에는 1개월'처럼 어구 뒤가 조건절이면 그 숫자는 그 공고의
+    계약기간이 아니라 법령·일반조건이 드는 예시·기준입니다.
+    """
+    start = match.end()
+    limit = min(len(sentence), start + _PERIOD_HEAD_LIMIT)
+    stops = [
+        found.start()
+        for pattern in (_DATE_RANGE_TOKEN, _DAY_COUNT, _PERIOD_DURATION)
+        if (found := pattern.search(sentence, start, limit)) is not None
+    ]
+    head = sentence[start : min(stops)] if stops else sentence[start:limit]
+    return any(marker in head for marker in _PERIOD_CONDITION_LEADS)
+
+
+def _period_condition_tail(tail: str) -> bool:
+    """값 뒤에 기준·조건 어구가 이어지는지 봅니다.
+
+    '계약기간이 100일 미만인 공사의 경우에는 30%p 이상 지연된 경우'처럼 값이
+    기간 길이가 아니라 기준선으로 쓰인 문장의 숫자는 계약기간이 아닙니다.
+    """
+    return any(marker in tail[:_PERIOD_CONDITION_TAIL_LIMIT] for marker in _PERIOD_CONDITION_TAILS)
 
 
 def _period_core(window: str) -> str:

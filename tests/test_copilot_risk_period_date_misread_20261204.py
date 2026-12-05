@@ -123,6 +123,18 @@ def test_start_date_without_end_marker_is_not_read_as_day_count() -> None:
     assert findings == []
 
 
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "계약 기간 : 20 년 월 일 ~ 20 년 월 일",
+        "계약기간 : 26 년 월 일 ~ 27 년 월 일",
+    ],
+)
+def test_unfilled_form_date_is_not_a_period_duration(sentence: str) -> None:
+    # 월·일 칸이 비어 있는 서식의 연도(20 년)를 20년 기간으로 환산하지 않습니다.
+    assert _period_findings(sentence) == []
+
+
 def test_calendar_date_with_month_duration_counts_months() -> None:
     # 날짜의 월·일(3월 1일)을 기간 일수로 읽지 않고, 개월 단위 기간만 일수로
     # 환산합니다(1개월 30일).

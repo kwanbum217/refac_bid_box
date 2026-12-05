@@ -255,8 +255,60 @@ def test_period_ignores_document_retention_wording(text: str) -> None:
     assert _clause_findings((text,), PERIOD) == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        (
+            "가) 실행공정률이 계획공정률(장기계속공사의 차수별 계획공정률)에 비해 10%p 이상 "
+            "지연된 경우. 단, 계약기간이 100일 미만인 공사의 경우에는 30%p 이상 지연된 경우"
+        ),
+        (
+            "5) 계약담당자는 시행령 제75조 및 시행령 제75조의2에 따라 계약내용의 변경 및 "
+            "계약기간 연장을 한 때에는 15일이내에 관련 하도급 업체에 통보하여야 한다."
+        ),
+        "2) 계약기간이 정해지지 아니하거나 불분명한 계약의 경우에는 1개월분의 추정지급액에 48을 곱한 금액",
+        (
+            '라. "최근 5년간"이란 계약일자와 계약기간에 관계없이 해당 수리가 준공된 시점이 '
+            "입찰공고일로부터 5년 이내를 말한다."
+        ),
+    ],
+)
+def test_period_ignores_law_example_condition_clause(text: str) -> None:
+    # 법령·일반조건 본문의 예시·기준 숫자는 그 공고의 계약기간이 아닙니다.
+    # 어구와 값 사이('~한 때에는', '~의 경우에는', '~에 관계없이')나 값 뒤
+    # ('100일 미만인 공사의 경우')에 조건절이 붙습니다.
+    assert _clause_findings((text,), PERIOD) == []
+
+
+def test_period_ignores_blank_form_contract_period() -> None:
+    # 채우지 않은 서식의 연도(20 년)를 20년 기간으로 환산하지 않습니다.
+    assert _clause_findings(("계약 기간 : 20 년 월 일 ~ 20 년 월 일",), PERIOD) == []
+
+
 def test_period_reads_insurance_notice_contract_dates() -> None:
     findings = _clause_findings(("계약기간 2027. 1. 1.(00:00) ~ 2028. 1. 1.(00:00)",), PERIOD)
+
+    assert len(findings) == 1
+    assert findings[0].value is not None
+    assert int(findings[0].value) == 366
+
+
+def test_period_reads_insurance_table_row_between_headings() -> None:
+    # 저장 첨부 원문은 표 행이 줄바꿈으로 흩어져 있습니다. 기간 어구와 날짜가
+    # 같은 행에 있어도 앞 줄의 다른 항목·입찰일정에 값이 흔들리지 않아야 합니다.
+    text = (
+        "구분 내용 비고\n"
+        "2027년도 한국조폐공사 입찰개시 : 2026.12.3. 18:00\n"
+        "입찰건명\n"
+        "재산종합보험 가입사 선정 입찰마감 : 2026.12.11. 10:00\n"
+        "계약기간 2027. 1. 1.(00:00) ~ 2028. 1. 1.(00:00)\n"
+        "기초금액 금 698,552,000원 부가가치세 면세\n"
+        "계약방법 및\n"
+        "일반경쟁입찰, 총액입찰, 적격심사 -\n"
+        "낙찰자선정방법\n"
+    )
+
+    findings = _clause_findings((text,), PERIOD)
 
     assert len(findings) == 1
     assert findings[0].value is not None
