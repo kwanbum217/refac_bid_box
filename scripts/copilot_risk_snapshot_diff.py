@@ -1,7 +1,7 @@
 """독소조항(코파일럿 02 카드) 판정 전수 비교 도구.
 
 저장된 첨부 텍스트가 있는 공고마다 현재 코드의 `risk_scan.scan_risks` 결과를
-TSV 로 덤프하고(dump), 두 덤프를 (공고번호, 차수, 조항, 인용) 키로 비교해
+TSV 로 덤프하고(dump), 두 덤프를 (공고번호, 차수, 조항, 인용, 위치) 키로 비교해
 값(value, unit, baseline, level) 차이와 한쪽에만 있는 키를 보고합니다(diff).
 판정 엔진 이관과 규칙 승격 게이트의 "전수 비교 의도 밖 변경 0건" 기준을
 기계로 판정하는 입력입니다.
@@ -67,7 +67,13 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = (
     "location",
 )
 KEY_COLUMNS: tuple[str, ...] = ("bid_ntce_no", "bid_ntce_ord")
-SNAPSHOT_KEY_COLUMNS: tuple[str, ...] = ("bid_ntce_no", "bid_ntce_ord", "clause", "quote")
+SNAPSHOT_KEY_COLUMNS: tuple[str, ...] = (
+    "bid_ntce_no",
+    "bid_ntce_ord",
+    "clause",
+    "quote",
+    "location",
+)
 CHANGE_COLUMNS: tuple[str, ...] = ("value", "unit", "baseline", "level")
 ANNOUNCEMENT_CHUNK = 400
 
@@ -264,7 +270,10 @@ def write_keys(path: str | Path, keys: Sequence[NoticeKey]) -> None:
 
 
 def read_snapshot(path: str | Path) -> Snapshot:
-    """스냅샷 TSV 를 (공고번호, 차수, 조항, 인용) 키 사전으로 읽습니다."""
+    """스냅샷 TSV 를 (공고번호, 차수, 조항, 인용, 위치) 키 사전으로 읽습니다.
+
+    업종 조항은 같은 문장이 공고 안 여러 문단에 되풀이될 수 있어 위치까지 키에 넣습니다.
+    """
     source = Path(path)
     with source.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle, delimiter="\t")

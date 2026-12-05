@@ -448,3 +448,22 @@ def test_dump_industry_clauses_off_excludes_industry_rows(isolated_db: Any, tmp_
     assert on_clauses & set(risk_scan.INDUSTRY_CLAUSES)
     assert not off_clauses & set(risk_scan.INDUSTRY_CLAUSES)
     assert before == risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED
+
+
+def test_diff_same_quote_at_two_locations_is_not_duplicate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    first = _snapshot_row("R26BK0001", location="para:8")
+    second = _snapshot_row("R26BK0001", location="para:59")
+    _write_tsv(before, script.SNAPSHOT_COLUMNS, [first, second])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [first, second])
+
+    assert script.main(["diff", str(before), str(after)]) == 0
+    assert "중복 키" not in capsys.readouterr().err
+
+    moved = _snapshot_row("R26BK0001", location="para:60")
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [first, moved])
+    assert script.main(["diff", str(before), str(after)]) == 1
