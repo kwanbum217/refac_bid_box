@@ -377,13 +377,6 @@ _LIABILITY_MARKERS = (
     "어떠한 배상책임도 지지",
 )
 _EXTRA_COMPENSATION_MARKERS = ("추가", "별도", "부과", "부담")
-# 청렴계약·담합 위반 시 입찰금액·계약금액의 일정 비율을 손해배상액으로
-# 부과하는 조항입니다. 보증금·보증보험료 산정 문구는 추가 변상이 아닙니다.
-_EXTRA_AMOUNT_RATIO = re.compile(
-    r"(입찰금액|계약금액)\s*의?\s*(100분의|[0-9]+(\.[0-9]+)?\s*%|퍼센트)"
-)
-_EXTRA_PARTY_MARKERS = ("입찰자", "계약상대자")
-_EXTRA_GUARANTEE_WORDS = ("보증보험", "보험", "보증서", "보증수수료")
 # 안전관리·산업재해 대비 의무는 계약상대자의 정상 의무입니다.
 _LIABILITY_SAFETY_WORDS = (
     "산재",
@@ -1128,25 +1121,18 @@ def _contract_extra_compensation(
     contract_scope: str,
     baselines: Baselines,
 ) -> RiskFinding | None:
-    """청렴계약·담합 위반에 비율로 손해배상액을 물리는 문구를 넓혀 잡습니다.
+    """청렴계약·담합 위반에 붙는 손해배상액 납부 문구를 넓혀 잡습니다.
 
-    입찰금액·계약금액의 일정 비율을 손해배상액으로 납부하게 하는 조항입니다.
-    보증금·보증보험료 산정과 지체상금 산출 문구는 추가 변상이 아닙니다. stage4
-    이동 시험이 이동 전 `_extra_compensation` 원문을 해시로 고정하므로 실행 표에서만
-    바꿔 끼웁니다.
+    법령 위반을 전제로 손해배상액을 납부하게 하는 조항입니다. 금액 비율 표현만
+    있는 선금 지급 한도, 지체상금 누적에 따른 해지, 보증금 산정 문구는 추가
+    변상이 아니므로 비율만으로 잡지 않습니다. stage4 이동 시험이 이동 전
+    `_extra_compensation` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
     """
     found = _extra_compensation(sentence, unit, contract_kind, contract_scope, baselines)
     if found is not None:
         return found
     if _has_legal_duty(sentence):
         return None
-    if (
-        _EXTRA_AMOUNT_RATIO.search(sentence) is not None
-        and any(marker in sentence for marker in _EXTRA_PARTY_MARKERS)
-        and "보증금" not in sentence
-        and not any(word in sentence for word in _EXTRA_GUARANTEE_WORDS)
-    ):
-        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     if "손해배상액" in sentence and "위반" in sentence:
         return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     return None
