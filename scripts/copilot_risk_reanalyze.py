@@ -103,7 +103,18 @@ def find_legacy_only_targets(
     ]
 
 
-def _reanalyze_one(
+def find_base_version_targets(session: Session, base_version: str) -> list[tuple[str, str]]:
+    """직전 승격 버전 행이 있는 공고 목록을 반환합니다."""
+    rows = session.execute(
+        select(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord)
+        .where(BidRiskFinding.rule_version == base_version)
+        .group_by(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord)
+        .order_by(BidRiskFinding.bid_ntce_no.asc(), BidRiskFinding.bid_ntce_ord.asc())
+    ).all()
+    return [(str(notice_no), str(notice_ord)) for notice_no, notice_ord in rows]
+
+
+def reanalyze_one(
     session_factory: SessionFactory,
     bid_ntce_no: str,
     bid_ntce_ord: str,
@@ -153,6 +164,15 @@ def _reanalyze_one(
         session.close()
 
 
+def _reanalyze_one(
+    session_factory: SessionFactory,
+    bid_ntce_no: str,
+    bid_ntce_ord: str,
+) -> dict[str, Any]:
+    """기존 호출부 호환을 위한 공개 함수 wrapper입니다."""
+    return reanalyze_one(session_factory, bid_ntce_no, bid_ntce_ord)
+
+
 def reanalyze_legacy_notices(
     session_factory: SessionFactory,
     *,
@@ -191,7 +211,7 @@ def reanalyze_legacy_notices(
 
     results: list[dict[str, Any]] = []
     for bid_ntce_no, bid_ntce_ord in targets:
-        result = _reanalyze_one(session_factory, bid_ntce_no, bid_ntce_ord)
+        result = reanalyze_one(session_factory, bid_ntce_no, bid_ntce_ord)
         results.append(result)
         if result["status"] == "success":
             print(

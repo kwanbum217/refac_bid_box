@@ -42,7 +42,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import String  # noqa: E402
+from sqlalchemy import String, select  # noqa: E402
 
 from src.app.models.method_reclass import (  # noqa: E402
     VERDICTS,
@@ -351,6 +351,55 @@ def apply_rows(
 
         summary["status"] = "ok"
         return summary
+    finally:
+        session.close()
+
+
+def apply_payloads(
+    payloads: Sequence[Mapping[str, Any]],
+    *,
+    session_factory: Any = None,
+) -> int:
+    """검증된 새 판정 행만 추가합니다.
+
+    같은 (공고번호, 차수, rule_version) 키가 이미 있으면 갱신하지 않고 건너뜁니다.
+    그림자 적재처럼 기존 행을 보존해야 하는 경로에서 사용합니다.
+    """
+    if not payloads:
+        return 0
+
+    normalized: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for payload in payloads:
+        row, _ = normalize_row(payload)
+        key = (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]), str(row["rule_version"]))
+        normalized[key] = row
+    if not normalized:
+        return 0
+
+    if session_factory is None:
+        from src.app.core.db import SessionLocal
+
+        session_factory = SessionLocal
+
+    session = session_factory()
+    try:
+        versions = {key[2] for key in normalized}
+        existing_rows = session.execute(
+            select(
+                NoticeMethodReclassification.bid_ntce_no,
+                NoticeMethodReclassification.bid_ntce_ord,
+                NoticeMethodReclassification.rule_version,
+            ).where(NoticeMethodReclassification.rule_version.in_(versions))
+        ).all()
+        existing = {
+            (str(notice_no), str(order), str(version))
+            for notice_no, order, version in existing_rows
+        }
+        to_insert = [row for key, row in normalized.items() if key not in existing]
+        if not to_insert:
+            return 0
+        saved = upsert_reclassifications(session, to_insert)
+        return saved
     finally:
         session.close()
 

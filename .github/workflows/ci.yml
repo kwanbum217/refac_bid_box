@@ -681,6 +681,12 @@ jobs:
       - name: Run judge weekly drift gate tests
         run: uv run pytest tests/test_judge_drift_20261205.py -q -p no:cacheprovider
 
+      # 그림자 적재 실행기가 승격 버전의 모든 공고에 후보 버전 행을 만들고,
+      # 새 버전 행이 없는 공고에서 종료 코드 1을 내는지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge shadow load coverage tests
+        run: uv run pytest tests/test_judge_shadow_load_20261205.py -q -p no:cacheprovider
+
       # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
       # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
       # 별도로 확인합니다. DB·네트워크·운영 캐시에 닿지 않는 단위 시험입니다.
