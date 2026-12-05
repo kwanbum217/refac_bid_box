@@ -71,6 +71,8 @@ def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tu
     적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 배치가 남긴 캐시를
     같은 키로 읽어 후보 근거를 확보한다. 캐시 파일 부재, 압축·JSON 손상,
     ``units`` 형식 오류는 빈 목록으로 뭉뚱그리지 않고 상태로 구분해 돌려준다.
+    ``units`` 가 비었거나 항목 하나라도 ``[location, content]`` 쌍이 아니면
+    정상 항목만 골라 쓰지 않고 그 공고 전체를 ``bad_format`` 으로 돌린다.
     """
     from src.app.services.method_reclass_rules import TextSegment
 
@@ -83,21 +85,31 @@ def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tu
     except (OSError, EOFError, ValueError):
         return [], CACHE_CORRUPT
     units = payload.get("units") if isinstance(payload, dict) else None
-    if not isinstance(units, list):
+    if not isinstance(units, list) or not units:
         return [], CACHE_BAD_FORMAT
     segments: list[TextSegment] = []
     for unit in units:
-        if not isinstance(unit, (list, tuple)) or len(unit) < 2:
-            continue
-        text = str(unit[1] or "")
-        if not text.strip():
-            continue
-        location = str(unit[0] or "")
+        pair = _cache_unit_pair(unit)
+        if pair is None:
+            return [], CACHE_BAD_FORMAT
+        location, text = pair
         file_name, separator, place = location.rpartition("#")
         if not separator:
             file_name, place = location, ""
         segments.append(TextSegment(file_name=file_name, location=place, text=text))
     return segments, CACHE_OK
+
+
+def _cache_unit_pair(unit: Any) -> tuple[str, str] | None:
+    """캐시 unit 한 건이 ``[location, content]`` 쌍인지 검사한다."""
+    if not isinstance(unit, (list, tuple)) or len(unit) < 2:
+        return None
+    location, text = unit[0], unit[1]
+    if not isinstance(location, str) or not isinstance(text, str):
+        return None
+    if not text.strip():
+        return None
+    return location, text
 
 
 def _stored_segments(

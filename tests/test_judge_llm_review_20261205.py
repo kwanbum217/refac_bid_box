@@ -753,3 +753,155 @@ def test_text_cache_states_are_reported_per_notice(tmp_path: Path, monkeypatch: 
         "R26BK00000003:000": "corrupt",
         "R26BK00000004:000": "bad_format",
     }
+
+
+def _write_cache_units(cache_dir: Path, bid_no: str, order: str, units: object) -> None:
+    import gzip
+
+    payload = json.dumps({"units": units}, ensure_ascii=False).encode("utf-8")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / f"{bid_no}_{order}.json.gz").write_bytes(gzip.compress(payload))
+
+
+@pytest.mark.parametrize(
+    ("units", "expected_state", "expected_segments"),
+    [
+        (None, "bad_format", 0),
+        ([None], "bad_format", 0),
+        ([["공고문.pdf#쪽 1"]], "bad_format", 0),
+        ([[1, 2]], "bad_format", 0),
+        ([], "bad_format", 0),
+        ([["공고문.pdf#쪽 1", "   "]], "bad_format", 0),
+        ([["공고문.pdf#쪽 1", "적격심사 기준에 따른다."], None], "bad_format", 0),
+        (
+            [
+                ["공고문.pdf#쪽 1", "적격심사 기준에 따른다."],
+                [["공고문.pdf#쪽 2", "통과점수는 80점이다."]],
+            ],
+            "bad_format",
+            0,
+        ),
+        ([["공고문.pdf#쪽 1", "적격심사 기준에 따른다."]], "ok", 1),
+    ],
+)
+def test_text_cache_units_must_all_be_location_content_pairs(
+    tmp_path: Path,
+    units: object,
+    expected_state: str,
+    expected_segments: int,
+) -> None:
+    """units 항목이 하나라도 [location, content] 쌍이 아니면 그 공고는 bad_format 이다."""
+    script = _script_module()
+    _write_cache_units(tmp_path, "R26BK00000009", "000", units)
+
+    segments, state = script._cached_segments(tmp_path, "R26BK00000009", "000")
+
+    assert state == expected_state
+    assert len(segments) == expected_segments
+
+
+def test_corrupted_units_are_not_rewritten_as_ok_cache_state(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """손상된 캐시는 정상으로 집계되지 않고 요약·판정 결과에 bad_format 으로 남는다."""
+    import contextlib
+    import io
+    import sys
+
+    from src.app import core as app_core
+    from src.app.services.method_reclass_rules import RULE_VERSION
+    from src.rag import llm as rag_llm
+
+    script = _script_module()
+    cache_dir = tmp_path / "texts"
+    _write_text_cache(
+        cache_dir,
+        "R26BK00000001",
+        "000",
+        ["조달청 일반용역 적격심사 세부기준에 따른다."],
+    )
+    _write_cache_units(
+        cache_dir,
+        "R26BK00000005",
+        "000",
+        [["공고문.pdf#쪽 1", "적격심사 기준에 따른다."], None],
+    )
+    rows = [
+        SimpleNamespace(
+            bid_ntce_no=bid_no,
+            bid_ntce_ord="000",
+            file_id=None,
+            verdict="undetermined",
+            reason="stored_rule_result",
+            standard_name=None,
+            standard_issuer=None,
+            standard_ref=None,
+            rule_key=None,
+            pass_score=None,
+            quote="",
+            location="",
+            rule_version=RULE_VERSION,
+        )
+        for bid_no in ("R26BK00000001", "R26BK00000005")
+    ]
+
+    class Session:
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+        def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(scalars=lambda: list(rows))
+
+    class FakeOllama:
+        model = "fake-ollama"
+
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def available(self) -> bool:
+            return True
+
+        def generate(self, *_args: Any, **_kwargs: Any) -> str:
+            return '{"code": "not_qualification", "candidate": 1}'
+
+    monkeypatch.setattr(app_core.db, "SessionLocal", lambda: Session())
+    monkeypatch.setattr(rag_llm, "OllamaBackend", FakeOllama)
+    output_dir = tmp_path / "out"
+    judge_results_path = tmp_path / "rule_judge_results.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "judge_llm_review.py",
+            "--domain",
+            "method_reclass",
+            "--output-dir",
+            str(output_dir),
+            "--judge-results",
+            str(judge_results_path),
+            "--text-cache",
+            str(cache_dir),
+        ],
+    )
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        assert script.main() == 0
+    summary = json.loads(buffer.getvalue())
+
+    assert summary.get("cache_states", {}).get("bad_format") == 1
+    assert summary.get("cache_unusable") == 1
+    runtime_rows = [
+        json.loads(line)
+        for line in Path(str(summary["runtime_path"])).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert {str(row["notice_key"]): row.get("cache_state") for row in runtime_rows} == {
+        "R26BK00000001:000": "ok",
+        "R26BK00000005:000": "bad_format",
+    }
+    judge_results = json.loads(judge_results_path.read_text(encoding="utf-8"))
+    assert judge_results["results"]["R26BK00000005:000"]["cache_state"] == "bad_format"
+    assert judge_results["results"]["R26BK00000005:000"]["candidates"] == []
