@@ -203,11 +203,12 @@ def test_print_blocked_shows_credit_balance(credit_client, isolated_db, monkeypa
     _seed_interval(isolated_db)
 
     response = credit_client.get(_print_path(bid.id))
-    body = response.json()["detail"]
+    body = response.text
 
     assert response.status_code == 403
+    assert "text/html" in response.headers["content-type"]
     assert QUOTA_TEXT in body
-    assert "1/1" in body
+    assert "1 / 1" in body
     assert "보유 크레딧은 0개" in body
     assert "1개가 필요합니다" in body
     assert "관리자에게 지급을 요청" in body

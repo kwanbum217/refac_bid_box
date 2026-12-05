@@ -242,9 +242,10 @@ def test_report_page_returns_403_when_quota_exceeded(
     response = client.get(f"/bids/{bid.id}/report")
 
     assert response.status_code == 403
-    detail = response.json()["detail"]
-    assert "이번 달 심층 리포트 사용량을 모두 사용했습니다" in detail
-    assert "1/1" in detail
+    assert "text/html" in response.headers["content-type"]
+    assert "이번 달 심층 리포트 사용량을 모두 사용했습니다" in response.text
+    assert "1 / 1" in response.text
+    assert 'href="/accounts/mypage/"' in response.text
 
 
 def test_report_pdf_only_disabled_without_font(

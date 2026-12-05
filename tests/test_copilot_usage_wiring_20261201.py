@@ -145,11 +145,12 @@ def test_print_report_replaces_body_when_quota_exceeded(
     _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=1)
 
     response = usage_client.get(_print_path(bid.id))
-    body = response.json()["detail"]
+    body = response.text
 
     assert response.status_code == 403
+    assert "text/html" in response.headers["content-type"]
     assert QUOTA_TEXT in body
-    assert "1/1" in body
+    assert "1 / 1" in body
     assert "3줄 요약" not in body
     assert _ledger_count(isolated_db) == 1
 
@@ -180,9 +181,10 @@ def test_print_blocked_shows_credit_balance_when_enabled(
     _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=1)
 
     response = usage_client.get(_print_path(bid.id))
-    body = response.json()["detail"]
+    body = response.text
 
     assert response.status_code == 403
+    assert "text/html" in response.headers["content-type"]
     assert QUOTA_TEXT in body
     assert "보유 크레딧은 0개" in body
     assert "1개가 필요합니다" in body

@@ -597,6 +597,11 @@ jobs:
       - name: Run notice report integration tests
         run: uv run pytest tests/test_notice_report_integration_20261205.py -q -p no:cacheprovider
 
+      # 공고분석 보고서의 운영 LLM 3줄 요약과 웹 한도 초과 HTML 안내를
+      # 확인합니다. SQLite 인메모리 DB만 쓰며 운영 LLM·DB·Redis·Docker에 닿지 않습니다.
+      - name: Run notice report LLM and blocked page tests
+        run: uv run pytest tests/test_notice_report_followup_20261205.py -q -p no:cacheprovider
+
       # 마이페이지 'AI 입찰 코파일럿 이용량' 카드가 무료 tier 에서 열람 횟수만
       # 보이고 '0 / 0' 과 퍼센트·막대를 숨기는지, 유료 tier 로 바뀌면 기존
       # used / quota 표기로 돌아가는지 좁게 확인합니다.
