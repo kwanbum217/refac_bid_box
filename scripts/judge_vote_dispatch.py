@@ -529,31 +529,138 @@ def dispatch_batch(
                 cwd=cwd,
                 timeout=_COMMAND_TIMEOUT_SECONDS,
             )
+            dispatch_ids_to_cleanup: list[str] = []
+            start_error: str | None = None
+            dispatch_id: str | None = None
+
             if started.returncode != 0:
-                results.append(
-                    DispatchResult(
-                        model=voter.name,
-                        status="failed",
-                        task_id=actual_task_id,
-                        error=_command_error(started, "worker 시작"),
-                    )
+                start_error = _command_error(started, "worker 시작")
+            else:
+                started_payload = _parse_json_output(started.stdout)
+                dispatch_id = _find_string(
+                    started_payload,
+                    ("dispatch_id", "dispatchId", "orchestration_dispatch_id"),
                 )
-                continue
-            started_payload = _parse_json_output(started.stdout)
-            dispatch_id = _find_string(
-                started_payload,
-                ("dispatch_id", "dispatchId", "orchestration_dispatch_id"),
-            )
-            if not dispatch_id:
-                results.append(
-                    DispatchResult(
-                        model=voter.name,
-                        status="failed",
-                        task_id=actual_task_id,
-                        error="worker 시작 결과에서 dispatch_id를 찾을 수 없습니다",
-                    )
+                if not dispatch_id:
+                    start_error = "worker 시작 결과에서 dispatch_id를 찾을 수 없습니다"
+
+            # worker-start가 실패했거나 dispatch_id가 없으면 worker-list로 orphan dispatch 조회
+            if start_error is not None or dispatch_id is None:
+                # worker-list로 활성 dispatch 조회 (run_id로 스코프)
+                list_cmd = [
+                    "orca",
+                    "orchestration",
+                    "worker-list",
+                    "--run",
+                    run_id,
+                    "--json",
+                ]
+                list_result = _run_captured(
+                    command_runner,
+                    list_cmd,
+                    cwd=cwd,
+                    timeout=_COMMAND_TIMEOUT_SECONDS,
                 )
-                continue
+                if list_result.returncode == 0:
+                    list_payload = _parse_json_output(list_result.stdout)
+                    if isinstance(list_payload, dict):
+                        workers = list_payload.get("workers", [])
+                        if isinstance(workers, list):
+                            for worker in workers:
+                                if isinstance(worker, dict):
+                                    w_dispatch_id = worker.get("dispatch_id")
+                                    w_task_id = worker.get("task_id")
+                                    if w_dispatch_id and w_task_id == actual_task_id:
+                                        dispatch_ids_to_cleanup.append(str(w_dispatch_id))
+                # 조회 실패하거나 해당 task의 dispatch를 못 찾으면 orphan_suspect로 표시
+                if not dispatch_ids_to_cleanup:
+                    update_cmd = [
+                        "orca",
+                        "orchestration",
+                        "task-update",
+                        "--id",
+                        actual_task_id,
+                        "--status",
+                        "failed",
+                        "--json",
+                    ]
+                    _run_captured(
+                        command_runner, update_cmd, cwd=cwd, timeout=_COMMAND_TIMEOUT_SECONDS
+                    )
+                    orphan_msg = (
+                        f"{start_error or 'dispatch_id를 찾을 수 없습니다'}; orphan_suspect"
+                    )
+                    results.append(
+                        DispatchResult(
+                            model=voter.name,
+                            status="failed",
+                            task_id=actual_task_id,
+                            dispatch_id=dispatch_id,
+                            error=orphan_msg,
+                        )
+                    )
+                    continue
+                else:
+                    # orphan dispatch를 찾았으면 cleanup 후 failed 결과 반환
+                    base_exception: BaseException | None = None
+                    error = f"{start_error or 'dispatch_id를 찾을 수 없습니다'}; orphan_dispatches_found"
+                    for cleanup_dispatch_id in dispatch_ids_to_cleanup:
+                        try:
+                            stopped = _run_captured(
+                                command_runner,
+                                [
+                                    "orca",
+                                    "orchestration",
+                                    "worker-stop",
+                                    "--dispatch",
+                                    cleanup_dispatch_id,
+                                ],
+                                cwd=cwd,
+                                timeout=_COMMAND_TIMEOUT_SECONDS,
+                            )
+                            if stopped.returncode != 0:
+                                stop_error = _command_error(stopped, "worker 중지")
+                                error = f"{error}; {stop_error}" if error else stop_error
+                        except BaseException as stop_exc:
+                            stop_error = f"worker 중지 중 {type(stop_exc).__name__}: {stop_exc}"
+                            error = f"{error}; {stop_error}" if error else stop_error
+                            if base_exception is None:
+                                base_exception = stop_exc
+                        try:
+                            released = _run_captured(
+                                command_runner,
+                                [
+                                    "orca",
+                                    "orchestration",
+                                    "worker-release",
+                                    "--dispatch",
+                                    cleanup_dispatch_id,
+                                ],
+                                cwd=cwd,
+                                timeout=_COMMAND_TIMEOUT_SECONDS,
+                            )
+                            if released.returncode != 0:
+                                release_error = _command_error(released, "worker 회수")
+                                error = f"{error}; {release_error}" if error else release_error
+                        except BaseException as release_exc:
+                            release_error = (
+                                f"worker 회수 중 {type(release_exc).__name__}: {release_exc}"
+                            )
+                            error = f"{error}; {release_error}" if error else release_error
+                            if base_exception is None:
+                                base_exception = release_exc
+                    if base_exception is not None:
+                        raise base_exception
+                    results.append(
+                        DispatchResult(
+                            model=voter.name,
+                            status="failed",
+                            task_id=actual_task_id,
+                            dispatch_id=None,
+                            error=error,
+                        )
+                    )
+                    continue
 
             worker_timeout = voter.timeout_seconds or effective_default_timeout
             deadline = monotonic() + worker_timeout
@@ -573,7 +680,12 @@ def dispatch_batch(
             status = "timed_out"
             error: str | None = None
             votes_rel_result: str | None = None
-            dispatch_ids_to_cleanup: list[str] = [dispatch_id]
+            if dispatch_ids_to_cleanup:
+                # orphan cleanup 경로인 경우 이미 리스트에 있음
+                pass
+            else:
+                dispatch_ids_to_cleanup = [dispatch_id] if dispatch_id else []
+            base_exception: BaseException | None = None
             try:
                 checked = _run_captured(
                     command_runner,
@@ -604,41 +716,58 @@ def dispatch_batch(
             except BaseException as exc:
                 error = f"{(error + '; ' if error else '')}{type(exc).__name__}: {exc}"
                 status = "failed"
-                raise
+                base_exception = exc
             finally:
+                # 각 dispatch마다 stop과 release를 독립적으로 시도
                 for cleanup_dispatch_id in dispatch_ids_to_cleanup:
-                    stopped = _run_captured(
-                        command_runner,
-                        [
-                            "orca",
-                            "orchestration",
-                            "worker-stop",
-                            "--dispatch",
-                            cleanup_dispatch_id,
-                        ],
-                        cwd=cwd,
-                        timeout=_COMMAND_TIMEOUT_SECONDS,
-                    )
-                    if stopped.returncode != 0:
-                        stop_error = _command_error(stopped, "worker 중지")
+                    try:
+                        stopped = _run_captured(
+                            command_runner,
+                            [
+                                "orca",
+                                "orchestration",
+                                "worker-stop",
+                                "--dispatch",
+                                cleanup_dispatch_id,
+                            ],
+                            cwd=cwd,
+                            timeout=_COMMAND_TIMEOUT_SECONDS,
+                        )
+                        if stopped.returncode != 0:
+                            stop_error = _command_error(stopped, "worker 중지")
+                            error = f"{error}; {stop_error}" if error else stop_error
+                    except BaseException as stop_exc:
+                        stop_error = f"worker 중지 중 {type(stop_exc).__name__}: {stop_exc}"
                         error = f"{error}; {stop_error}" if error else stop_error
-                    released = _run_captured(
-                        command_runner,
-                        [
-                            "orca",
-                            "orchestration",
-                            "worker-release",
-                            "--dispatch",
-                            cleanup_dispatch_id,
-                        ],
-                        cwd=cwd,
-                        timeout=_COMMAND_TIMEOUT_SECONDS,
-                    )
-                    if released.returncode != 0:
-                        release_error = _command_error(released, "worker 회수")
+                        if base_exception is None:
+                            base_exception = stop_exc
+                    try:
+                        released = _run_captured(
+                            command_runner,
+                            [
+                                "orca",
+                                "orchestration",
+                                "worker-release",
+                                "--dispatch",
+                                cleanup_dispatch_id,
+                            ],
+                            cwd=cwd,
+                            timeout=_COMMAND_TIMEOUT_SECONDS,
+                        )
+                        if released.returncode != 0:
+                            release_error = _command_error(released, "worker 회수")
+                            error = f"{error}; {release_error}" if error else release_error
+                            if status == "completed":
+                                status = "failed"
+                    except BaseException as release_exc:
+                        release_error = (
+                            f"worker 회수 중 {type(release_exc).__name__}: {release_exc}"
+                        )
                         error = f"{error}; {release_error}" if error else release_error
-                        if status == "completed":
-                            status = "failed"
+                        if base_exception is None:
+                            base_exception = release_exc
+                if base_exception is not None:
+                    raise base_exception
 
             results.append(
                 DispatchResult(

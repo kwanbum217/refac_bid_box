@@ -928,3 +928,386 @@ def test_exit_code_one_when_all_completed_but_only_two_families(tmp_path: Path) 
     finally:
         sys.argv = old_argv
         sys.stdout = old_stdout
+
+
+def test_dispatch_batch_worker_start_timeout_no_dispatch_id_queries_and_cleans_up(
+    tmp_path: Path,
+) -> None:
+    """worker-start가 TimeoutExpired로 실패하고 dispatch_id가 없으면
+    worker-list로 활성 dispatch를 조회해 회수해야 한다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+    worker_list_results = [
+        subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps({"workers": [{"dispatch_id": "ctx_orphan", "task_id": "task_xyz"}]}),
+            stderr="",
+        ),
+        subprocess.CompletedProcess([], 0, stdout=json.dumps({"workers": []}), stderr=""),
+    ]
+    worker_list_call_count = 0
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal worker_list_call_count
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            # Simulate timeout - _run_captured catches TimeoutExpired and returns exit code 124
+            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="command timed out")
+        if cmd[1:3] == ["orchestration", "worker-list"]:
+            result = worker_list_results[worker_list_call_count]
+            worker_list_call_count += 1
+            return result
+        if cmd[1:3] == ["orchestration", "worker-stop"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "task-update"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task_xyz"}), stderr=""
+        )
+
+    results = dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_vote_test",
+        cwd=cwd,
+        command_runner=runner,
+    )
+
+    assert results[0].status == "failed"
+    assert "orphan_dispatches_found" in (results[0].error or "")
+    # worker-list should have been called
+    assert worker_list_call_count == 1
+    # worker-stop and worker-release should have been called for the orphan dispatch
+    assert any(cmd[1:3] == ["orchestration", "worker-stop"] for cmd in calls)
+    assert any(cmd[1:3] == ["orchestration", "worker-release"] for cmd in calls)
+
+
+def test_dispatch_batch_worker_start_fails_no_dispatch_id_queries_and_cleans_up(
+    tmp_path: Path,
+) -> None:
+    """worker-start가 비정상 종료(exit != 0)하고 dispatch_id가 없으면
+    worker-list로 활성 dispatch를 조회해 회수해야 한다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+    worker_list_results = [
+        subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps(
+                {"workers": [{"dispatch_id": "ctx_orphan2", "task_id": "task_xyz2"}]}
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess([], 0, stdout=json.dumps({"workers": []}), stderr=""),
+    ]
+    worker_list_call_count = 0
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal worker_list_call_count
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            # Simulate failure with no dispatch_id
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="start failed")
+        if cmd[1:3] == ["orchestration", "worker-list"]:
+            result = worker_list_results[worker_list_call_count]
+            worker_list_call_count += 1
+            return result
+        if cmd[1:3] == ["orchestration", "worker-stop"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "task-update"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task_xyz2"}), stderr=""
+        )
+
+    results = dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_vote_test",
+        cwd=cwd,
+        command_runner=runner,
+    )
+
+    assert results[0].status == "failed"
+    assert worker_list_call_count == 1
+    assert any(cmd[1:3] == ["orchestration", "worker-stop"] for cmd in calls)
+    assert any(cmd[1:3] == ["orchestration", "worker-release"] for cmd in calls)
+
+
+def test_dispatch_batch_worker_start_invalid_json_no_dispatch_id_queries_and_cleans_up(
+    tmp_path: Path,
+) -> None:
+    """worker-start가 JSON 파싱 불가 출력을 반환하고 dispatch_id가 없으면
+    worker-list로 활성 dispatch를 조회해 회수해야 한다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+    worker_list_results = [
+        subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps(
+                {"workers": [{"dispatch_id": "ctx_orphan3", "task_id": "task_xyz3"}]}
+            ),
+            stderr="",
+        ),
+        subprocess.CompletedProcess([], 0, stdout=json.dumps({"workers": []}), stderr=""),
+    ]
+    worker_list_call_count = 0
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal worker_list_call_count
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            # Return invalid JSON
+            return subprocess.CompletedProcess(cmd, 0, stdout="not json", stderr="")
+        if cmd[1:3] == ["orchestration", "worker-list"]:
+            result = worker_list_results[worker_list_call_count]
+            worker_list_call_count += 1
+            return result
+        if cmd[1:3] == ["orchestration", "worker-stop"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        if cmd[1:3] == ["orchestration", "task-update"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task_xyz3"}), stderr=""
+        )
+
+    results = dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_vote_test",
+        cwd=cwd,
+        command_runner=runner,
+    )
+
+    assert results[0].status == "failed"
+    assert worker_list_call_count == 1
+    assert any(cmd[1:3] == ["orchestration", "worker-stop"] for cmd in calls)
+    assert any(cmd[1:3] == ["orchestration", "worker-release"] for cmd in calls)
+
+
+def test_dispatch_batch_worker_list_fails_marks_task_failed_orphan_suspect(tmp_path: Path) -> None:
+    """worker-list 조회도 실패하면 task-update failed 호출하고 orphan_suspect 기록"""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            # Simulate timeout - _run_captured catches TimeoutExpired and returns exit code 124
+            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="command timed out")
+        if cmd[1:3] == ["orchestration", "worker-list"]:
+            # Simulate timeout on worker-list too
+            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="command timed out")
+        if cmd[1:3] == ["orchestration", "task-update"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task_xyz4"}), stderr=""
+        )
+
+    results = dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_vote_test",
+        cwd=cwd,
+        command_runner=runner,
+    )
+
+    assert results[0].status == "failed"
+    assert "orphan_suspect" in (results[0].error or "")
+    # task-update should have been called with failed status
+    task_updates = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "task-update"]]
+    assert any("--status" in cmd and "failed" in cmd for cmd in task_updates)
+
+
+def test_dispatch_batch_keyboardinterrupt_during_stop_still_releases_same_dispatch(
+    tmp_path: Path,
+) -> None:
+    """dispatch의 stop에서 KeyboardInterrupt가 발생해도
+    그 dispatch의 release는 호출되고 KeyboardInterrupt는 재발생한다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            model = cmd[cmd.index("--model") + 1]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"dispatch_id": f"ctx_{model}"}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "check"]:
+            for model in ["model-a"]:
+                votes_path = batch_dir / f"votes_{model}.json"
+                votes_path.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "model": model,
+                                "family": model.replace("model-", "family-"),
+                                "code": "qualification",
+                                "candidate_index": 1,
+                                "quote": "납품 기한은 계약 체결 후 30일 이내",
+                                "created_at": "2026-12-05T00:00:00+00:00",
+                                "request_key": "method_reclass:R25BK0001",
+                            }
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"messages": [{"type": "worker_done"}]}),
+                stderr="",
+            )
+        if cmd[1:3] == ["orchestration", "worker-stop"]:
+            raise KeyboardInterrupt("simulated interrupt")
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task"}), stderr=""
+        )
+
+    import pytest
+
+    with pytest.raises(KeyboardInterrupt):
+        dispatch_batch(
+            batch_dir=batch_dir,
+            config_path=config_path,
+            run_id="run_vote_test",
+            cwd=cwd,
+            command_runner=runner,
+        )
+
+    # stop과 release 모두 호출되어야 함
+    stops = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "worker-stop"]]
+    releases = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "worker-release"]]
+    assert len(stops) == 1
+    assert len(releases) == 1
+
+
+def test_dispatch_batch_systemexit_during_stop_still_releases_same_dispatch(tmp_path: Path) -> None:
+    """dispatch의 stop에서 SystemExit가 발생해도
+    그 dispatch의 release는 호출되고 SystemExit는 재발생한다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(
+        cwd / "config" / "judge_voters.json",
+        [{"model": "model-a", "agent": "agent-a", "family": "family-a"}],
+    )
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            model = cmd[cmd.index("--model") + 1]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"dispatch_id": f"ctx_{model}"}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "check"]:
+            for model in ["model-a"]:
+                votes_path = batch_dir / f"votes_{model}.json"
+                votes_path.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "model": model,
+                                "family": model.replace("model-", "family-"),
+                                "code": "qualification",
+                                "candidate_index": 1,
+                                "quote": "납품 기한은 계약 체결 후 30일 이내",
+                                "created_at": "2026-12-05T00:00:00+00:00",
+                                "request_key": "method_reclass:R25BK0001",
+                            }
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"messages": [{"type": "worker_done"}]}),
+                stderr="",
+            )
+        if cmd[1:3] == ["orchestration", "worker-stop"]:
+            raise SystemExit("simulated exit")
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task"}), stderr=""
+        )
+
+    import pytest
+
+    with pytest.raises(SystemExit):
+        dispatch_batch(
+            batch_dir=batch_dir,
+            config_path=config_path,
+            run_id="run_vote_test",
+            cwd=cwd,
+            command_runner=runner,
+        )
+
+    # stop과 release 모두 호출되어야 함
+    stops = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "worker-stop"]]
+    releases = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "worker-release"]]
+    assert len(stops) == 1
+    assert len(releases) == 1
