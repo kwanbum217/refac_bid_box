@@ -164,6 +164,52 @@ def test_institution_chart_recent_label_avoids_lower_limit_label() -> None:
     assert gap >= 10.0, f"'최근' 라벨과 '낙찰하한율' 라벨이 겹칩니다: {gap:.1f}"
 
 
+def _institution_label_ys(history: dict[str, Any]) -> tuple[float, float]:
+    charts = _charts()
+    svg = charts.drawing_to_svg(charts.institution_trend_chart(history))
+    _, _, items = _svg_texts(svg)
+    recent = next(item for item in items if item[0].startswith("최근 "))
+    lwlt = next(item for item in items if item[0].startswith("낙찰하한율 "))
+    return recent[2], lwlt[2]
+
+
+def test_institution_chart_label_gap_holds_at_plot_edges() -> None:
+    """상단·하단 경계와 같은 값에서도 두 라벨 간격이 유지되고 plot 안에 남습니다."""
+    charts = _charts()
+    plot_bottom = 40.0
+    plot_top = charts.CHART_HEIGHT - charts.TITLE_TOP_GAP - 25
+    cases: dict[str, list[dict[str, Any]]] = {
+        "상단 경계": [
+            {"date": "2024-01-05", "rate_percent": 89.0},
+            {"date": "2024-06-18", "rate_percent": 90.0},
+        ],
+        "하단 경계": [
+            {"date": "2024-01-05", "rate_percent": 91.0},
+            {"date": "2024-06-18", "rate_percent": 90.0},
+        ],
+        "같은 값": [
+            {"date": "2024-01-05", "rate_percent": 90.0},
+            {"date": "2024-06-18", "rate_percent": 90.0},
+        ],
+    }
+    for name, points in cases.items():
+        history = {
+            "institution_name": "서울특별시",
+            "window_years": 3,
+            "lower_limit_rate_percent": 90.0,
+            "points": points,
+        }
+        recent_y, lwlt_y = _institution_label_ys(history)
+        gap = abs(recent_y - lwlt_y)
+        assert gap >= charts.LABEL_LINE_GAP - 0.01, (
+            f"{name} 에서 라벨 간격이 좁아집니다: {gap:.2f}px"
+        )
+        for label, y in (("최근", recent_y), ("낙찰하한율", lwlt_y)):
+            assert plot_bottom <= y <= plot_top, (
+                f"{name} 에서 {label} 라벨이 plot 영역을 벗어납니다: y={y:.2f}"
+            )
+
+
 def test_distribution_chart_keeps_labels_inside_viewbox() -> None:
     charts = _charts()
     svg = charts.drawing_to_svg(charts.quantile_curve_chart(DISTRIBUTION, PREDICTION))

@@ -579,6 +579,14 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     for day, rate in points:
         drawing.add(Circle(x_of(day), y_of(rate), 2.1, fillColor=BLUE, strokeColor=None))
 
+    # 라벨 기준선을 plot 안에 두는 상·하한입니다. 위쪽 글자는 기준선보다 위로
+    # 올라가므로 상한을 조금 내리고, 아래쪽은 축선에서 띄웁니다.
+    label_top = plot_top - 4
+    label_bottom = plot_bottom + 6
+
+    def _inside_plot(y: float) -> float:
+        return min(max(y, label_bottom), label_top)
+
     lwlt_span: tuple[float, float] | None = None
     lwlt_label_y: float | None = None
     if lower_limit is not None:
@@ -595,7 +603,7 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
             )
         )
         lwlt_text = f"낙찰하한율 {_rate(lower_limit)}"
-        lwlt_label_y = y + 4
+        lwlt_label_y = _inside_plot(y + 4)
         lwlt_span = (plot_right - _text_width(lwlt_text, font, SMALL_SIZE), plot_right)
         _text(
             drawing,
@@ -637,7 +645,7 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     recent_text = f"최근 {_rate(last_rate)}"
     recent_x = min(x_of(last_day) + 4, plot_right)
     recent_anchor = "end" if x_of(last_day) > plot_right - 60 else "start"
-    recent_y = min(y_of(last_rate) + 8, plot_top - 8)
+    recent_y = _inside_plot(min(y_of(last_rate) + 8, plot_top - 8))
     if lwlt_span is not None and lwlt_label_y is not None:
         recent_width = _text_width(recent_text, font, SMALL_SIZE)
         if recent_anchor == "end":
@@ -649,7 +657,17 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
             and lwlt_span[0] < recent_span[1]
             and abs(recent_y - lwlt_label_y) < LABEL_LINE_GAP
         ):
-            recent_y = min(lwlt_label_y + LABEL_LINE_GAP, plot_top - 4)
+            # 한쪽 방향으로만 밀면 경계에 다시 붙어 간격이 좁아지므로, plot
+            # 안에 들어가는 방향 중 원래 위치에 가까운 쪽으로 비켜 놓습니다.
+            candidates = [
+                value
+                for value in (lwlt_label_y + LABEL_LINE_GAP, lwlt_label_y - LABEL_LINE_GAP)
+                if label_bottom <= value <= label_top
+            ]
+            if candidates:
+                recent_y = min(candidates, key=lambda value: abs(value - recent_y))
+            else:
+                recent_y = _inside_plot(lwlt_label_y + LABEL_LINE_GAP)
     _text(
         drawing,
         recent_x,
