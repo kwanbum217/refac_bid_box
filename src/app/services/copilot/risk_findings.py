@@ -459,7 +459,10 @@ def _value_phrase(value: str | None, unit: str | None) -> str:
     if unit_name == "months":
         return f"{text}개월"
     if unit_name == "days":
-        return f"{text}일"
+        try:
+            return f"{int(Decimal(text)):,}일"
+        except (ArithmeticError, ValueError):
+            return f"{text}일"
     if unit_name == "krw":
         try:
             return f"{int(Decimal(text)):,}원"
@@ -479,7 +482,10 @@ def _baseline_phrase(value: str | None, unit: str | None) -> str:
     if unit_name == "months":
         return f"{text}개월"
     if unit_name == "days":
-        return f"{text}일"
+        try:
+            return f"{int(Decimal(text)):,}일"
+        except (ArithmeticError, ValueError):
+            return f"{text}일"
     if unit_name == "krw":
         try:
             return f"{int(Decimal(text)):,}원"
