@@ -201,17 +201,7 @@ def _reclass_engine() -> Engine:
 
     engine = create_engine("sqlite:///:memory:")
     BidAttachmentFile.__table__.create(engine)
-    table = NoticeMethodReclassification.__table__
-    unique_constraint = next(
-        constraint
-        for constraint in table.constraints
-        if constraint.name == "uq_notice_method_reclassifications_key"
-    )
-    table.constraints.remove(unique_constraint)
-    try:
-        table.create(engine)
-    finally:
-        table.constraints.add(unique_constraint)
+    NoticeMethodReclassification.__table__.create(engine)
     return engine
 
 
@@ -237,7 +227,7 @@ def test_lookup_returns_latest_verdict_per_notice() -> None:
     with Session(engine) as session:
         session.add_all(
             [
-                _reclass_row(),
+                _reclass_row(rule_version="r1"),
                 _reclass_row(
                     verdict="qualification",
                     rule_key="SERVC_QUAL_POST_20260526_ATTACH_01",
