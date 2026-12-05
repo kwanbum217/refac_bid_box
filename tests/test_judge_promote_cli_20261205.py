@@ -10,6 +10,17 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 임시 저장소를 clone 한 사본은 로컬 user 설정을 물려받지 않는다. CI 러너에는 전역
+    # 신원이 없어 commit 이 실패하므로 환경 변수로 신원을 고정한다.
+    for key in ("GIT_AUTHOR", "GIT_COMMITTER"):
+        monkeypatch.setenv(f"{key}_NAME", "Test")
+        monkeypatch.setenv(f"{key}_EMAIL", "test@test")
+
 
 def _repo(root: Path, version: str) -> Path:
     repo = root / f"repo_{version}"
