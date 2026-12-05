@@ -52,18 +52,48 @@ ALLOWLIST_PATTERNS = (
 
 REJECTION_PROTECTED_CHANGED = "protected_changed"
 REJECTION_DISALLOWED_CHANGE = "disallowed_change"
+REJECTION_BASE_NOT_FOUND = "base_not_found"
+REJECTION_CANDIDATE_NOT_DESCENDANT = "candidate_not_descendant"
+REJECTION_NO_CHANGE = "no_change"
 
 
 def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
-    """기준 체크아웃 대비 후보 체크아웃에서 변경된 파일 목록을 반환합니다."""
-    # 두 저장소가 공통 조상을 가지므로 merge-base 를 사용해 공통 커밋을 찾는다
+    """기준 체크아웃 대비 후보 체크아웃에서 변경된 파일 목록을 반환합니다.
+
+    비교 기준은 후보 저장소의 로컬 base/upstream 참조가 아니라
+    신뢰할 수 있는 기준 저장소(base_repo)의 HEAD 커밋 SHA입니다.
+    """
+    # 기준 저장소의 HEAD 커밋 SHA 획득
+    base_sha = _git_output(base_repo, "rev-parse", "--verify", "HEAD^{commit}")
+    # 후보 저장소의 HEAD 커밋 SHA 획득
+    cand_sha = _git_output(candidate_repo, "rev-parse", "--verify", "HEAD^{commit}")
+
+    # 후보 저장소에 기준 커밋 객체가 존재하는지 확인
     try:
-        merge_base = _git_output(candidate_repo, "merge-base", "HEAD", "base")
-    except PromotionInputError:
-        # base 브랜치가 없는 경우 upstream 을 시도
-        merge_base = _git_output(candidate_repo, "merge-base", "HEAD", "base@{upstream}")
+        _run_subprocess(
+            ["git", "cat-file", "-e", f"{base_sha}^{{commit}}"],
+            cwd=candidate_repo,
+            accepted_returncodes=(0, 1),
+        )
+    except SubprocessError as exc:
+        raise PromotionInputError(REJECTION_BASE_NOT_FOUND) from exc
+
+    # 기준 커밋이 후보의 조상인지 확인 (후보가 기준의 자손이어야 함)
     result = _run_subprocess(
-        ["git", "diff", "--name-only", merge_base, "HEAD"],
+        ["git", "merge-base", "--is-ancestor", base_sha, cand_sha],
+        cwd=candidate_repo,
+        accepted_returncodes=(0, 1),
+    )
+    if result.returncode != 0:
+        raise PromotionInputError(REJECTION_CANDIDATE_NOT_DESCENDANT)
+
+    # 변경 없음 확인
+    if base_sha == cand_sha:
+        raise PromotionInputError(REJECTION_NO_CHANGE)
+
+    # 변경된 파일 목록 획득 (이름 변경, 삭제 포함)
+    result = _run_subprocess(
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=D", base_sha, cand_sha],
         cwd=candidate_repo,
         accepted_returncodes=(0, 1),
     )
@@ -628,7 +658,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         work_dir.mkdir(parents=True, exist_ok=True)
 
         # 후보 변경사항이 보호 경로나 허용 목록 위반인지 사전 검증
-        reject_reason, _ = _validate_candidate_changes(base_repo, candidate_repo, gold_paths)
+        try:
+            reject_reason, _ = _validate_candidate_changes(base_repo, candidate_repo, gold_paths)
+        except PromotionInputError as exc:
+            # _git_changed_files 에서 발생한 새로운 거부 사유 처리
+            reject_reason = str(exc)
         if reject_reason:
             forced_reasons = [reject_reason]
             baseline = work_dir / "baseline_unavailable.tsv"
