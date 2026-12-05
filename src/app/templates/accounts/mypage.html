@@ -54,6 +54,14 @@
                 <i class="fas fa-gauge-high text-primary"></i>
                 AI 입찰 코파일럿 이용량
             </h2>
+            {% if copilot_usage.free %}
+            <p class="text-xs text-slate-400 mb-6">이번 달 심층 리포트 열람 기록입니다.</p>
+
+            <div class="space-y-2">
+                <p class="text-sm font-bold text-slate-700">이번 달 심층 리포트 열람 {{ copilot_usage.used }}회</p>
+                <p class="text-sm text-slate-500">지금은 무료로 제공되어 이용 한도가 없습니다</p>
+            </div>
+            {% else %}
             <p class="text-xs text-slate-400 mb-6">이번 달 심층 리포트 열람에 쓴 이용량입니다. 한도를 다 쓰면 다음 달 1일에 다시 채워집니다.</p>
 
             <div class="space-y-2">
@@ -65,6 +73,7 @@
                     <div class="h-full rounded-full bg-primary" style="width: {{ copilot_usage.percent }}%"></div>
                 </div>
             </div>
+            {% endif %}
         </div>
 
         {% if copilot_credits.enabled %}

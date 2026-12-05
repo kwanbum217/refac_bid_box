@@ -87,7 +87,7 @@ from src.app.services.business.identity import (
     mask_bizno,
     register_bizno,
 )
-from src.app.services.copilot import credits, entitlements
+from src.app.services.copilot import credits, entitlements, features
 from src.app.services.copilot.cards import cards_for_facts
 from src.app.services.copilot.labels import STATUS_LABELS as CARD_STATUS_LABELS
 from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
@@ -870,6 +870,7 @@ def mypage(
     prefs = get_bid_preferences(db, user.id)
     usage_used, usage_quota = entitlements.monthly_usage(db, user.id)
     usage_percent = min(100, round(usage_used / usage_quota * 100)) if usage_quota > 0 else 0
+    deep_report_free = features.get_feature("deep_report").tier_now != features.TIER_PAID
     credits_enabled = bool(settings.COPILOT_CREDITS_ENABLED)
     credit_balance = credits.balance(db, user.id) if credits_enabled else 0
     credit_entries = [
@@ -895,6 +896,7 @@ def mypage(
             "used": usage_used,
             "quota": usage_quota,
             "percent": usage_percent,
+            "free": deep_report_free,
         },
         "copilot_credits": {
             "enabled": credits_enabled,
