@@ -1,0 +1,1101 @@
+#!/usr/bin/env python3
+"""판정 엔진 자기 개선 고리의 무인 실행기.
+
+호스트의 주간 스케줄러가 이 프로그램을 한 번 실행하면 수집, 합의 골드, 후보
+선정, 빌더 워커, 승격 게이트, 섀도 적재, 병합, 재시작, 재색인을 순서대로
+수행한다. 각 단계의 결과는 ``data/judge_autopilot/state.json``에 남으며,
+실패하면 이후 단계를 실행하지 않는다. 자동 롤백은 하지 않는다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess  # nosec B404 - 외부 CLI는 고정된 인자 목록으로만 실행한다.
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+SCHEMA_VERSION = "JUDGE_AUTOPILOT_STATE_V1"
+STAGES = (
+    "collect",
+    "gold_prepare",
+    "gold_vote",
+    "gold_collect",
+    "candidates",
+    "build",
+    "gate",
+    "shadow",
+    "merge",
+    "deploy",
+)
+Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class AutopilotError(RuntimeError):
+    """자기 개선 고리가 안전하게 멈춰야 하는 오류."""
+
+
+class LockError(AutopilotError):
+    """다른 실행기가 이미 고리를 실행하고 있음."""
+
+
+class NoWorkError(AutopilotError):
+    """이번 주기에 처리할 후보가 없음."""
+
+
+class CommandError(AutopilotError):
+    """외부 명령이 실패함."""
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _json_payload(text: str) -> Any:
+    """명령 출력에서 JSON 객체 또는 배열을 추출한다."""
+    stripped = text.strip()
+    if not stripped:
+        raise AutopilotError("명령이 빈 JSON 출력을 반환했습니다.")
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        decoder = json.JSONDecoder()
+        for index, char in enumerate(stripped):
+            if char not in "[{":
+                continue
+            try:
+                value, _ = decoder.raw_decode(stripped[index:])
+            except json.JSONDecodeError:
+                continue
+            return value
+    raise AutopilotError("명령 출력에서 JSON을 찾지 못했습니다.")
+
+
+def _find_value(payload: Any, keys: set[str]) -> Any:
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            if key in keys:
+                return value
+        for value in payload.values():
+            found = _find_value(value, keys)
+            if found is not None:
+                return found
+    elif isinstance(payload, list):
+        for value in payload:
+            found = _find_value(value, keys)
+            if found is not None:
+                return found
+    return None
+
+
+def _find_all_values(payload: Any, keys: set[str]) -> list[Any]:
+    found: list[Any] = []
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            if key in keys:
+                found.append(value)
+            found.extend(_find_all_values(value, keys))
+    elif isinstance(payload, list):
+        for value in payload:
+            found.extend(_find_all_values(value, keys))
+    return found
+
+
+class Autopilot:
+    """주간 판정 엔진 자기 개선 상태 기계."""
+
+    def __init__(
+        self,
+        *,
+        config_path: Path,
+        repo_root: Path,
+        runner: Runner | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.config_path = config_path.resolve()
+        self.repo_root = repo_root.resolve()
+        self._runner = runner or subprocess.run
+        self._sleeper = sleeper
+        self.config = self._load_config(self.config_path)
+        self.paths = self._resolve_paths(self.config["paths"])
+        self.context: dict[str, Any] = {}
+        self._lock_file: Any = None
+
+    @staticmethod
+    def _load_config(path: Path) -> dict[str, Any]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"설정 파일을 읽을 수 없습니다: {path}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise AutopilotError("설정 파일 최상위는 JSON 객체여야 합니다.")
+        required = ("domain", "paths", "builder", "timeouts", "deploy")
+        missing = [key for key in required if key not in payload]
+        if missing:
+            raise AutopilotError(f"설정 필수 항목이 없습니다: {', '.join(missing)}")
+        if payload["domain"] not in {"method_reclass", "copilot_risk"}:
+            raise AutopilotError("설정 domain은 method_reclass 또는 copilot_risk이어야 합니다.")
+        return payload
+
+    def _resolve_paths(self, raw: Mapping[str, Any]) -> dict[str, Path]:
+        required = (
+            "state",
+            "lock",
+            "work_dir",
+            "candidates",
+            "attempted",
+            "gold_batch",
+            "gold_store",
+            "judge_results",
+            "gold_results",
+            "expect",
+        )
+        missing = [key for key in required if key not in raw]
+        if missing:
+            raise AutopilotError(f"paths 필수 항목이 없습니다: {', '.join(missing)}")
+        resolved: dict[str, Path] = {}
+        for key, value in raw.items():
+            path = Path(str(value))
+            resolved[key] = path if path.is_absolute() else self.repo_root / path
+        return resolved
+
+    def _new_state(self) -> dict[str, Any]:
+        now = _utc_now()
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": f"judge-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}",
+            "status": "running",
+            "current_stage": "collect",
+            "started_at": now,
+            "updated_at": now,
+            "context": {},
+            "stages": {stage: {"status": "pending"} for stage in STAGES},
+        }
+
+    def _read_state(self) -> dict[str, Any] | None:
+        path = self.paths["state"]
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"상태 파일을 읽을 수 없습니다: {path}: {exc}") from exc
+        if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
+            raise AutopilotError("상태 파일 버전이 올바르지 않습니다.")
+        stages = payload.get("stages")
+        if not isinstance(stages, dict):
+            raise AutopilotError("상태 파일 stages가 올바르지 않습니다.")
+        return payload
+
+    def _write_state(self, state: Mapping[str, Any]) -> None:
+        path = self.paths["state"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = dict(state)
+        payload["updated_at"] = _utc_now()
+        temporary = path.with_suffix(f"{path.suffix}.tmp")
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    def _acquire_lock(self) -> Any:
+        lock_path = self.paths["lock"]
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            lock_file.close()
+            raise LockError("다른 judge autopilot 실행기가 잠금을 보유하고 있습니다.") from exc
+        lock_file.seek(0)
+        lock_file.truncate()
+        lock_file.write(f"pid={os.getpid()} started={_utc_now()}\n")
+        lock_file.flush()
+        self._lock_file = lock_file
+        return lock_file
+
+    def _release_lock(self) -> None:
+        if self._lock_file is None:
+            return
+        try:
+            fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._lock_file.close()
+            self._lock_file = None
+
+    def _command_timeout(self) -> int:
+        value = int(self.config["timeouts"].get("command", 1800))
+        if value <= 0:
+            raise AutopilotError("timeouts.command은 양수여야 합니다.")
+        return value
+
+    def _run(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        timeout: int | None = None,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        argv = [str(item) for item in command]
+        if not argv:
+            raise AutopilotError("실행할 명령이 비어 있습니다.")
+        forbidden = {"--no-verify", "--force"}
+        if forbidden.intersection(argv):
+            raise AutopilotError("자동화에서 --no-verify와 --force를 사용할 수 없습니다.")
+        try:
+            result = self._runner(
+                argv,
+                cwd=str(cwd or self.repo_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout or self._command_timeout(),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AutopilotError(
+                f"명령이 {exc.timeout}초 안에 끝나지 않았습니다: {' '.join(argv)}"
+            ) from exc
+        except TimeoutError as exc:
+            raise AutopilotError(f"명령 실행 시간 초과: {' '.join(argv)}: {exc}") from exc
+        except OSError as exc:
+            raise AutopilotError(f"명령 실행 실패: {' '.join(argv)}: {exc}") from exc
+        if check and result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            if len(detail) > 2000:
+                detail = detail[-2000:]
+            raise CommandError(
+                f"명령이 종료 코드 {result.returncode}로 실패했습니다: {' '.join(argv)}: {detail}"
+            )
+        return result
+
+    def _configured_command(
+        self,
+        name: str,
+        default: Sequence[str],
+        values: Mapping[str, str],
+    ) -> list[str]:
+        raw = self.config.get("commands", {}).get(name)
+        command = list(raw) if isinstance(raw, list) else list(default)
+        rendered: list[str] = []
+        for item in command:
+            text = str(item)
+            for key, value in values.items():
+                text = text.replace(f"{{{key}}}", value)
+            rendered.append(text)
+        return rendered
+
+    def run(self) -> dict[str, Any]:
+        """고리를 실행하고 최종 상태를 반환한다."""
+        self._acquire_lock()
+        try:
+            state = self._read_state()
+            if state is None or state.get("status") == "done":
+                state = self._new_state()
+            else:
+                state["status"] = "running"
+            self._write_state(state)
+            self.context = dict(state.get("context") or {})
+
+            for stage in STAGES:
+                stage_state = state["stages"].get(stage)
+                if not isinstance(stage_state, dict):
+                    stage_state = {"status": "pending"}
+                    state["stages"][stage] = stage_state
+                if stage_state.get("status") == "completed":
+                    continue
+
+                state["current_stage"] = stage
+                stage_state.clear()
+                stage_state.update({"status": "running", "started_at": _utc_now()})
+                self._write_state(state)
+                try:
+                    self._execute_stage(stage)
+                except NoWorkError as exc:
+                    stage_state.update(
+                        {
+                            "status": "completed",
+                            "finished_at": _utc_now(),
+                            "reason": str(exc),
+                            "result": {"no_candidates": True},
+                            "no_work": True,
+                        }
+                    )
+                    state["status"] = "done"
+                    state["current_stage"] = "done"
+                    state["context"] = self.context
+                    self._write_state(state)
+                    return state
+                except Exception as exc:
+                    reason = str(exc) or exc.__class__.__name__
+                    stage_state.update(
+                        {
+                            "status": "failed",
+                            "finished_at": _utc_now(),
+                            "reason": reason,
+                            "result": {"error": reason},
+                            "error_type": exc.__class__.__name__,
+                        }
+                    )
+                    state["status"] = "failed"
+                    state["current_stage"] = stage
+                    state["context"] = self.context
+                    self._write_state(state)
+                    self._notify(
+                        level="error",
+                        title="판정 엔진 자기 개선 고리 중단",
+                        lines=[
+                            f"단계: {stage}",
+                            f"사유: {reason}",
+                            "자동 롤백을 수행하지 않았습니다.",
+                            f"상태: {self.paths['state']}",
+                        ],
+                    )
+                    self._write_state(state)
+                    return state
+
+                stage_state.update(
+                    {
+                        "status": "completed",
+                        "finished_at": _utc_now(),
+                        "result": self._stage_result(stage),
+                    }
+                )
+                state["context"] = self.context
+                self._write_state(state)
+
+            state["status"] = "done"
+            state["current_stage"] = "done"
+            state["context"] = self.context
+            self._write_state(state)
+            return state
+        finally:
+            self._release_lock()
+
+    def _stage_result(self, stage: str) -> Any:
+        if stage.startswith("gold_"):
+            return self.context.get("gold", {})
+        if stage == "collect":
+            return self.context.get("collect", {})
+        if stage == "candidates":
+            return {"selected": self.context.get("selected_candidates", [])}
+        if stage == "gate":
+            return {"passed": True}
+        return self.context.get(stage, {})
+
+    def _execute_stage(self, stage: str) -> None:
+        handlers = {
+            "collect": self._stage_collect,
+            "gold_prepare": self._stage_gold_prepare,
+            "gold_vote": self._stage_gold_vote,
+            "gold_collect": self._stage_gold_collect,
+            "candidates": self._stage_candidates,
+            "build": self._stage_build,
+            "gate": self._stage_gate,
+            "shadow": self._stage_shadow,
+            "merge": self._stage_merge,
+            "deploy": self._stage_deploy,
+        }
+        try:
+            handlers[stage]()
+        except KeyError as exc:
+            raise AutopilotError(f"알 수 없는 단계입니다: {stage}") from exc
+
+    def _stage_collect(self) -> None:
+        output_dir = self.paths["work_dir"] / "collect"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        domain = str(self.config["domain"])
+        command = self._configured_command(
+            "collect",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_llm_review.py",
+                "--domain",
+                domain,
+                "--limit",
+                str(int(self.config.get("collect_limit", 100))),
+                "--output-dir",
+                str(output_dir),
+            ],
+            {"domain": domain, "output_dir": str(output_dir)},
+        )
+        result = self._run(command)
+        payload = _json_payload(result.stdout)
+        if not isinstance(payload, Mapping):
+            raise AutopilotError("수집 결과가 JSON 객체가 아닙니다.")
+        candidates_value = payload.get("rule_candidates_path")
+        runtime_value = payload.get("runtime_path")
+        if not candidates_value or not runtime_value:
+            raise AutopilotError("수집 결과에 후보 또는 런타임 경로가 없습니다.")
+        candidates_path = Path(str(candidates_value)).resolve()
+        runtime_path = Path(str(runtime_value)).resolve()
+        if not candidates_path.is_file():
+            raise AutopilotError(f"수집 후보 파일이 없습니다: {candidates_path}")
+        self.paths["candidates"].parent.mkdir(parents=True, exist_ok=True)
+        self.paths["candidates"].write_text(
+            candidates_path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        self.context["collect"] = {
+            "candidates_path": str(self.paths["candidates"]),
+            "runtime_path": str(runtime_path),
+            "rule_version": str(payload.get("rule_version") or ""),
+        }
+
+    def _stage_gold_prepare(self) -> None:
+        collect = self.context.get("collect")
+        if not isinstance(collect, Mapping) or not collect.get("rule_version"):
+            raise AutopilotError("골드 준비에 필요한 수집 결과가 없습니다.")
+        domain = str(self.config["domain"])
+        rule_version = str(collect.get("rule_version") or "")
+        if not rule_version:
+            raise AutopilotError("골드 준비에 필요한 rule_version이 없습니다.")
+        batch_dir = self.paths["gold_batch"]
+        keys_path = self.paths["work_dir"] / "gold_keys.json"
+        keys_path.parent.mkdir(parents=True, exist_ok=True)
+        judge_results = self.paths["judge_results"]
+        keys = self._extract_judge_result_keys(judge_results)
+        if not keys:
+            raise AutopilotError(
+                f"규칙 판정 결과에서 골드 대상 키를 찾지 못했습니다: {judge_results}"
+            )
+        keys_path.write_text(
+            json.dumps(keys, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        command = self._configured_command(
+            "gold_prepare",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_consensus_gold.py",
+                "prepare",
+                "--batch-dir",
+                str(batch_dir),
+                "--keys",
+                str(keys_path),
+                "--judge-results",
+                str(judge_results),
+                "--domain",
+                domain,
+                "--rule-version",
+                rule_version,
+            ],
+            {
+                "batch_dir": str(batch_dir),
+                "keys": str(keys_path),
+                "judge_results": str(judge_results),
+                "domain": domain,
+                "rule_version": rule_version,
+            },
+        )
+        self._run(command)
+        self.context["gold"] = {
+            "batch_dir": str(batch_dir),
+            "keys_path": str(keys_path),
+            "judge_results_path": str(judge_results),
+            "rule_version": rule_version,
+        }
+
+    @staticmethod
+    def _extract_judge_result_keys(judge_results: Path) -> list[str]:
+        try:
+            payload = json.loads(judge_results.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"규칙 판정 결과를 읽을 수 없습니다: {judge_results}") from exc
+        if isinstance(payload, Mapping) and isinstance(payload.get("results"), Mapping):
+            payload = payload["results"]
+        if not isinstance(payload, Mapping):
+            raise AutopilotError(f"규칙 판정 결과 형식이 올바르지 않습니다: {judge_results}")
+        return sorted(str(key) for key in payload if str(key).strip())
+
+    def _stage_gold_vote(self) -> None:
+        gold = self.context.get("gold")
+        if not isinstance(gold, Mapping):
+            raise AutopilotError("골드 투표 단계의 이전 결과가 없습니다.")
+        domain = str(self.config["domain"])
+        batch_dir = str(gold.get("batch_dir") or "")
+        command = self._configured_command(
+            "gold_vote",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_vote_dispatch.py",
+                "--batch-dir",
+                batch_dir,
+                "--domain",
+                domain,
+            ],
+            {
+                "batch_dir": batch_dir,
+                "domain": domain,
+            },
+        )
+        self._run(command)
+
+    def _stage_gold_collect(self) -> None:
+        gold = self.context.get("gold")
+        if not isinstance(gold, Mapping):
+            raise AutopilotError("골드 수집 단계의 이전 결과가 없습니다.")
+        domain = str(self.config["domain"])
+        batch_dir = str(gold.get("batch_dir") or "")
+        store_root = str(self.paths["gold_store"])
+        output = self.paths["gold_results"]
+        judge_results = self.paths["judge_results"]
+        output.parent.mkdir(parents=True, exist_ok=True)
+        collect_command = self._configured_command(
+            "gold_collect",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_consensus_gold.py",
+                "collect",
+                "--batch-dir",
+                batch_dir,
+                "--store-root",
+                store_root,
+            ],
+            {"batch_dir": batch_dir, "store_root": store_root},
+        )
+        self._run(collect_command)
+        export_command = self._configured_command(
+            "gold_export",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_consensus_gold.py",
+                "export",
+                "--domain",
+                domain,
+                "--judge-results",
+                str(judge_results),
+                "--output",
+                str(output),
+                "--store-root",
+                store_root,
+            ],
+            {
+                "domain": domain,
+                "judge_results": str(judge_results),
+                "output": str(output),
+                "store_root": store_root,
+            },
+        )
+        self._run(export_command)
+        if not output.is_file():
+            raise AutopilotError(f"골드 결과 파일이 생성되지 않았습니다: {output}")
+        try:
+            json.loads(output.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"골드 결과 JSON을 읽을 수 없습니다: {output}: {exc}") from exc
+        gold["results_path"] = str(output)
+        self.context["gold"] = dict(gold)
+
+    def _load_attempted(self) -> set[str]:
+        path = self.paths["attempted"]
+        if not path.is_file():
+            return set()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"시도 후보 기록을 읽을 수 없습니다: {path}: {exc}") from exc
+        if isinstance(payload, list):
+            return {str(item) for item in payload}
+        if isinstance(payload, Mapping) and isinstance(payload.get("attempted"), list):
+            return {str(item) for item in payload["attempted"]}
+        raise AutopilotError("시도 후보 기록 형식이 올바르지 않습니다.")
+
+    def _stage_candidates(self) -> None:
+        path = self.paths["candidates"]
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"후보 파일을 읽을 수 없습니다: {path}: {exc}") from exc
+        if not isinstance(payload, list):
+            raise AutopilotError("후보 파일은 JSON 배열이어야 합니다.")
+        attempted = self._load_attempted()
+        ranked: list[tuple[int, str, dict[str, Any]]] = []
+        for item in payload:
+            if not isinstance(item, Mapping):
+                continue
+            candidate_id = str(
+                item.get("normalized_phrase") or item.get("candidate_id") or ""
+            ).strip()
+            if not candidate_id or candidate_id in attempted:
+                continue
+            count = int(item.get("count") or 0)
+            ranked.append((count, candidate_id, dict(item)))
+        ranked.sort(key=lambda entry: (-entry[0], entry[1]))
+        limit = max(1, int(self.config["builder"].get("max_candidates", 3)))
+        selected = ranked[:limit]
+        if not selected:
+            raise NoWorkError("no_candidates: 새로 시도할 규칙 보완 후보가 없습니다.")
+        self.context["selected_candidates"] = [entry[2] for entry in selected]
+
+    def _stage_build(self) -> None:
+        selected = self.context.get("selected_candidates")
+        if not isinstance(selected, list) or not selected:
+            raise AutopilotError("빌더에 전달할 후보가 없습니다.")
+        run_id = str(self.context.get("run_id") or "")
+        if not run_id:
+            state = self._read_state()
+            run_id = str((state or {}).get("run_id") or uuid.uuid4().hex)
+            self.context["run_id"] = run_id
+        branch = f"judge/autopilot/{run_id}"
+        worktree = self.paths["work_dir"] / "worktrees" / run_id
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        current_branch = self._git_output("branch", "--show-current")
+        if current_branch != "main":
+            raise AutopilotError(f"빌더는 main에서 시작해야 합니다. 현재 브랜치: {current_branch}")
+        if self._git_output("status", "--porcelain"):
+            raise AutopilotError("main 작업 트리가 깨끗하지 않아 빌더를 시작하지 않습니다.")
+        existing_builder = self.context.get("builder")
+        if not isinstance(existing_builder, Mapping):
+            existing_builder = {}
+        if worktree.exists():
+            actual_branch = self._git_output("branch", "--show-current", cwd=worktree)
+            if actual_branch != branch:
+                raise AutopilotError(f"기존 빌더 워크트리의 브랜치가 다릅니다: {actual_branch}")
+        else:
+            self._run(
+                ["git", "worktree", "add", "-b", branch, str(worktree), "main"],
+                cwd=self.repo_root,
+            )
+        intent_path = self.paths["work_dir"] / f"builder-{run_id}.yaml"
+        expect_path = self.paths["expect"]
+        intent_path.parent.mkdir(parents=True, exist_ok=True)
+        intent_path.write_text(self._builder_intent(selected, expect_path), encoding="utf-8")
+        dispatch_id = str(existing_builder.get("dispatch_id") or "")
+        task_id = str(existing_builder.get("task_id") or "")
+        orchestration_run_id = str(existing_builder.get("orchestration_run_id") or "")
+        if not dispatch_id:
+            capsule_dir = self.paths["work_dir"] / "capsules"
+            orchestration_run = self._run(
+                [
+                    "orca",
+                    "orchestration",
+                    "run-create",
+                    "--objective",
+                    f"판정 규칙 자동 보완 빌더: {run_id}",
+                    "--json",
+                ]
+            )
+            run_payload = _json_payload(orchestration_run.stdout)
+            orchestration_run_id = str(_find_value(run_payload, {"run_id", "runId", "id"}) or "")
+            if not orchestration_run_id:
+                raise AutopilotError("orchestration Run 생성 결과에 run_id가 없습니다.")
+            create_result = self._run(
+                [
+                    "uv",
+                    "run",
+                    "python",
+                    "scripts/orca_taskctl.py",
+                    "create",
+                    "--intent",
+                    str(intent_path),
+                    "--capsule-dir",
+                    str(capsule_dir),
+                    "--run-id",
+                    orchestration_run_id,
+                    "--json",
+                ]
+            )
+            create_payload = _json_payload(create_result.stdout)
+            task_id = str(_find_value(create_payload, {"task_id"}) or "")
+            if not task_id:
+                raise AutopilotError("taskctl 결과에 task_id가 없습니다.")
+            builder = self.config["builder"]
+            worker_result = self._run(
+                [
+                    "orca",
+                    "orchestration",
+                    "worker-start",
+                    "--task",
+                    task_id,
+                    "--agent",
+                    str(builder.get("agent") or "pi"),
+                    "--model",
+                    str(builder.get("model") or "openrouter/minimax/minimax-m3.1-flash"),
+                    "--effort",
+                    str(builder.get("effort") or "high"),
+                    "--worktree",
+                    f"path:{worktree}",
+                    "--run",
+                    orchestration_run_id,
+                    "--json",
+                ]
+            )
+            worker_payload = _json_payload(worker_result.stdout)
+            dispatch_id = str(_find_value(worker_payload, {"dispatch_id", "dispatchId"}) or "")
+            if not dispatch_id:
+                raise AutopilotError("worker-start 결과에 dispatch_id가 없습니다.")
+            self.context["builder"] = {
+                "task_id": task_id,
+                "dispatch_id": dispatch_id,
+                "orchestration_run_id": orchestration_run_id,
+                "branch": branch,
+                "worktree": str(worktree),
+                "expect_path": str(expect_path),
+            }
+        self._wait_builder(dispatch_id, int(self.config["timeouts"].get("builder", 14400)))
+        self.context["builder"] = {
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "orchestration_run_id": orchestration_run_id,
+            "branch": branch,
+            "worktree": str(worktree),
+            "expect_path": str(expect_path),
+        }
+        attempted = self._load_attempted()
+        for item in selected:
+            candidate_id = str(
+                item.get("normalized_phrase") or item.get("candidate_id") or ""
+            ).strip()
+            if candidate_id:
+                attempted.add(candidate_id)
+        attempted_path = self.paths["attempted"]
+        attempted_path.parent.mkdir(parents=True, exist_ok=True)
+        attempted_path.write_text(
+            json.dumps(sorted(attempted), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def _builder_intent(self, selected: list[Any], expect_path: Path) -> str:
+        candidate_text = json.dumps(selected, ensure_ascii=False, indent=2)
+        expect_relative = expect_path.relative_to(self.repo_root)
+        scope = [
+            "src/app/services/judge/plugins/method_reclass.py",
+            "src/app/services/method_reclass_rules.py",
+            "tests/test_judge_autopilot_rule_builder_20261205.py",
+            str(expect_relative),
+        ]
+        scope_lines = "\n".join(f"  - {item}" for item in scope)
+        return f"""role: builder
+objective: >
+  승인된 판정 규칙 보완 후보만 현재 규칙과 테스트에 반영하고,
+  규칙 버전을 갱신하며 승격 게이트 기대 결과를 작성한다.
+context: >
+  후보는 승인된 골드에서 도출되었다. 추측으로 규칙을 추가하지 말고,
+  각 후보마다 적용 가능성과 부작용을 테스트로 고정한다.
+  승인 후보 JSON: {candidate_text}
+scope:
+{scope_lines}
+required_write_files:
+{scope_lines}
+acceptance:
+  - 선택된 후보 문구·결론·공고 키와 근거가 코드 및 테스트에 일대일로 대응한다.
+  - src/app/services/judge/plugins/method_reclass.py의 규칙 표에 후보를 반영한다.
+  - src/app/services/method_reclass_rules.py의 RULE_VERSION을 증가시킨다.
+  - 새 시험 파일에 후보별 적용 가능성과 부작용 회귀 시험을 추가한다.
+  - 기대 결과 JSON을 {expect_relative}에 작성하고 changed notice key는 후보 공고 키와 일치시킨다.
+  - 변경 사항을 커밋하고 worker_done으로 보고한다.
+tdd: required
+risk: high
+"""
+
+    def _wait_builder(self, dispatch_id: str, timeout: int) -> None:
+        poll_seconds = 5.0
+        max_polls = max(1, int(timeout / poll_seconds) + 1)
+        for _ in range(max_polls):
+            result = self._run(
+                ["orca", "orchestration", "worker-show", "--dispatch", dispatch_id, "--json"],
+                timeout=min(self._command_timeout(), 60),
+            )
+            payload = _json_payload(result.stdout)
+            statuses = _find_all_values(payload, {"status", "outcome", "state"})
+            normalized = {str(value).lower() for value in statuses}
+            if normalized.intersection({"failed", "error", "abandoned", "blocked", "cancelled"}):
+                failed = sorted(
+                    normalized.intersection(
+                        {"failed", "error", "abandoned", "blocked", "cancelled"}
+                    )
+                )[0]
+                raise AutopilotError(f"빌더 워커가 {failed} 상태로 종료했습니다.")
+            if normalized.intersection(
+                {"completed", "succeeded", "success", "worker_done", "done"}
+            ):
+                return
+            self._sleeper(poll_seconds)
+        raise AutopilotError(f"빌더 워커가 {timeout}초 안에 종료되지 않았습니다.")
+
+    def _stage_gate(self) -> None:
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            raise AutopilotError("승격 게이트의 빌더 결과가 없습니다.")
+        candidate_repo = Path(str(builder["worktree"]))
+        expect = Path(str(builder["expect_path"]))
+        with suppress(ValueError):
+            expect = candidate_repo / expect.relative_to(self.repo_root)
+        gold = self.paths["gold_results"]
+        command = self._configured_command(
+            "gate",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_promote.py",
+                "--domain",
+                str(self.config["domain"]),
+                "--base-repo",
+                str(self.repo_root),
+                "--candidate-repo",
+                str(candidate_repo),
+                "--expect",
+                str(expect),
+                "--gold",
+                str(gold),
+                "--work-dir",
+                str(self.paths["work_dir"] / "promote"),
+                "--json",
+            ],
+            {
+                "domain": str(self.config["domain"]),
+                "base_repo": str(self.repo_root),
+                "candidate_repo": str(candidate_repo),
+                "expect": str(expect),
+                "gold": str(gold),
+                "work_dir": str(self.paths["work_dir"] / "promote"),
+            },
+        )
+        result = self._run(command)
+        try:
+            payload = _json_payload(result.stdout)
+        except AutopilotError:
+            return
+        passed = _find_value(payload, {"passed", "promoted", "success"})
+        if passed is False:
+            raise AutopilotError("승격 게이트가 기준을 통과하지 못했습니다.")
+
+    def _read_rule_version(self, repo: Path) -> str:
+        source = repo / "src/app/services/method_reclass_rules.py"
+        try:
+            text = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise AutopilotError(f"규칙 버전 파일을 읽을 수 없습니다: {source}") from exc
+        match = re.search(r'^RULE_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        if not match:
+            raise AutopilotError(f"규칙 버전을 찾을 수 없습니다: {source}")
+        return match.group(1)
+
+    def _stage_shadow(self) -> None:
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            raise AutopilotError("섀도 적재의 빌더 결과가 없습니다.")
+        candidate_repo = Path(str(builder["worktree"]))
+        base_version = self._read_rule_version(self.repo_root)
+        target_version = self._read_rule_version(candidate_repo)
+        if base_version == target_version:
+            raise AutopilotError("후보 규칙 버전이 증가하지 않았습니다.")
+        command = self._configured_command(
+            "shadow",
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/judge_shadow_load.py",
+                "--domain",
+                str(self.config["domain"]),
+                "--base-version",
+                base_version,
+                "--execute",
+                "--work-dir",
+                str(self.paths["work_dir"] / "shadow"),
+                "--json",
+            ],
+            {
+                "domain": str(self.config["domain"]),
+                "base_version": base_version,
+                "work_dir": str(self.paths["work_dir"] / "shadow"),
+            },
+        )
+        self._run(command, cwd=candidate_repo)
+        self.context["shadow"] = {
+            "base_version": base_version,
+            "target_version": target_version,
+        }
+
+    def _git_output(self, *args: str, cwd: Path | None = None) -> str:
+        result = self._run(["git", *args], cwd=cwd or self.repo_root)
+        return result.stdout.strip()
+
+    def _stage_merge(self) -> None:
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            raise AutopilotError("병합의 빌더 결과가 없습니다.")
+        branch = str(builder.get("branch") or "")
+        if not branch:
+            raise AutopilotError("병합할 후보 브랜치가 없습니다.")
+        current = self._git_output("branch", "--show-current")
+        if current != "main":
+            raise AutopilotError(f"병합은 main에서만 허용됩니다. 현재 브랜치: {current}")
+        if self._git_output("status", "--porcelain"):
+            raise AutopilotError("main 작업 트리가 깨끗하지 않아 병합을 중단합니다.")
+        ancestor = self._run(
+            ["git", "merge-base", "--is-ancestor", "main", branch],
+            cwd=self.repo_root,
+            check=False,
+        )
+        if ancestor.returncode != 0:
+            raise AutopilotError("후보 브랜치가 현재 main의 후손이 아닙니다.")
+        candidate_repo = Path(str(builder.get("worktree") or self.repo_root))
+        merge_checks = (
+            (
+                "merge_tests",
+                [
+                    "uv",
+                    "run",
+                    "pytest",
+                    "tests",
+                    "-q",
+                    "-m",
+                    "not data_assets",
+                ],
+            ),
+            (
+                "merge_validate",
+                ["python3", "scripts/validate_agent_rules.py", "--quiet"],
+            ),
+        )
+        for name, default in merge_checks:
+            command = self._configured_command(name, default, {})
+            self._run(command, cwd=candidate_repo)
+        merge = self._run(
+            ["git", "merge", "--no-ff", branch, "-m", "merge: 판정 규칙 자동 보완을 병합한다"],
+            cwd=self.repo_root,
+            check=False,
+        )
+        if merge.returncode != 0:
+            merge_state = self._run(
+                ["git", "rev-parse", "--verify", "MERGE_HEAD"],
+                cwd=self.repo_root,
+                check=False,
+            )
+            if merge_state.returncode == 0:
+                self._run(["git", "merge", "--abort"], cwd=self.repo_root, check=False)
+            detail = (merge.stderr or merge.stdout or "").strip()
+            raise AutopilotError(f"병합이 거부되어 중단했습니다: {detail}")
+        self._run(["git", "push", "origin", "main"], cwd=self.repo_root)
+        self.context["merge"] = {
+            "branch": branch,
+            "commit": self._git_output("rev-parse", "HEAD"),
+            "merge_output": merge.stdout.strip(),
+        }
+
+    @staticmethod
+    def _validate_http_url(url: str) -> None:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise AutopilotError(f"HTTP(S) URL만 사용할 수 있습니다: {url}")
+
+    def _health_check(self, url: str, timeout: float) -> None:
+        self._validate_http_url(url)
+        request = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
+                if response.status != 200:
+                    raise AutopilotError(f"헬스체크 HTTP 상태가 {response.status}입니다: {url}")
+                body = response.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AutopilotError(f"헬스체크 실패: {url}: {exc}") from exc
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise AutopilotError(f"헬스체크 응답이 JSON이 아닙니다: {url}") from exc
+        if isinstance(payload, Mapping) and payload.get("status") not in {
+            "ready",
+            "degraded",
+            None,
+        }:
+            raise AutopilotError(f"헬스체크 상태가 준비되지 않았습니다: {payload.get('status')}")
+
+    def _stage_deploy(self) -> None:
+        deploy = self.config["deploy"]
+        restart = deploy.get("restart_command")
+        reindex = deploy.get("reindex_command")
+        if not isinstance(restart, list) or not isinstance(reindex, list):
+            raise AutopilotError("deploy의 restart_command와 reindex_command가 필요합니다.")
+        self._run([str(item) for item in restart])
+        health_url = str(deploy.get("health_url") or "")
+        if not health_url:
+            raise AutopilotError("deploy.health_url이 필요합니다.")
+        health_timeout = float(deploy.get("health_timeout_seconds", 120))
+        self._health_check(health_url, health_timeout)
+        self._run([str(item) for item in reindex])
+        self._health_check(health_url, health_timeout)
+        self.context["deploy"] = {
+            "restarted": True,
+            "reindexed": True,
+            "health_url": health_url,
+        }
+
+    def _notify(self, *, level: str, title: str, lines: Sequence[str]) -> None:
+        notification = self.config.get("notification", {})
+        env_name = str(notification.get("webhook_env") or "JUDGE_AUTOPILOT_WEBHOOK_URL")
+        url = os.environ.get(env_name) or os.environ.get("MLOPS_WEBHOOK_URL")
+        if not url:
+            return
+        try:
+            self._validate_http_url(url)
+        except AutopilotError as exc:
+            self.context.setdefault("notification_errors", []).append(str(exc))
+            return
+        prefix = {"info": "[알림]", "warning": "[경고]", "error": "[오류]"}.get(level, "[알림]")
+        body = f"{prefix} {title}\n" + "\n".join(f"  {line}" for line in lines)
+        request = urllib.request.Request(
+            url,
+            data=json.dumps({"text": body}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:  # nosec B310
+                if response.status >= 300:
+                    raise OSError(f"HTTP {response.status}")
+        except Exception as exc:
+            self.context.setdefault("notification_errors", []).append(str(exc))
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("config/judge_autopilot.json"),
+        help="자기 개선 설정 JSON",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    root = Path.cwd().resolve()
+    try:
+        autopilot = Autopilot(config_path=args.config, repo_root=root)
+        state = autopilot.run()
+    except AutopilotError as exc:
+        sys.stderr.write(f"judge autopilot 실패: {exc}\n")
+        return 1
+    if state["status"] == "failed":
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,488 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def _config(root: Path) -> dict:
+    return {
+        "domain": "method_reclass",
+        "paths": {
+            "state": "data/judge_autopilot/state.json",
+            "lock": "data/judge_autopilot/autopilot.lock",
+            "work_dir": "data/judge_autopilot/work",
+            "candidates": "data/judge_autopilot/rule_candidates.json",
+            "attempted": "data/judge_autopilot/attempted.json",
+            "gold_batch": "data/judge_autopilot/gold_batch",
+            "gold_store": "data/judge_gold",
+            "judge_results": "data/judge_autopilot/rule_judge_results.json",
+            "gold_results": "data/judge_autopilot/gold_results.json",
+            "expect": "data/judge_autopilot/expect.json",
+        },
+        "builder": {
+            "agent": "pi",
+            "model": "openrouter/minimax/minimax-m3.1-flash",
+            "effort": "high",
+            "max_candidates": 3,
+        },
+        "timeouts": {"command": 30, "builder": 60},
+        "deploy": {
+            "health_url": "http://127.0.0.1:8000/api/v1/health/ready",
+            "restart_command": ["docker", "compose", "restart", "app", "worker"],
+            "reindex_command": ["uv", "run", "python", "scripts/sync_search_index.py"],
+        },
+        "notification": {"webhook_env": "JUDGE_AUTOPILOT_WEBHOOK_URL"},
+    }
+
+
+def _autopilot(root: Path, runner=None, sleeper=None):
+    script_path = Path(__file__).parents[1] / "scripts/judge_autopilot.py"
+    assert script_path.is_file(), "판정 엔진 자기 개선 실행기가 구현되어야 합니다"
+    from scripts.judge_autopilot import Autopilot
+
+    config_path = root / "config.json"
+    config_path.write_text(json.dumps(_config(root)), encoding="utf-8")
+    return Autopilot(
+        config_path=config_path,
+        repo_root=root,
+        runner=runner,
+        sleeper=sleeper or (lambda _: None),
+    )
+
+
+def test_failure_stops_at_stage_and_sends_notification(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    notifications: list[dict] = []
+    autopilot = _autopilot(tmp_path)
+    calls: list[str] = []
+
+    def collect() -> None:
+        calls.append("collect")
+        raise AutopilotError("수집 결과가 모호합니다.")
+
+    def unexpected() -> None:
+        calls.append("unexpected")
+
+    autopilot._stage_collect = collect  # type: ignore[method-assign]
+    autopilot._stage_gold_prepare = unexpected  # type: ignore[method-assign]
+    autopilot._notify = lambda **kwargs: notifications.append(kwargs)  # type: ignore[method-assign]
+
+    state = autopilot.run()
+
+    assert state["status"] == "failed"
+    assert state["current_stage"] == "collect"
+    assert state["stages"]["collect"]["reason"] == "수집 결과가 모호합니다."
+    assert calls == ["collect"]
+    assert notifications
+    assert notifications[0]["level"] == "error"
+
+
+def test_resume_skips_completed_stages(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    state = autopilot._new_state()
+    state["status"] = "running"
+    state["stages"]["collect"] = {
+        "status": "completed",
+        "started_at": "2026-12-05T00:00:00Z",
+        "finished_at": "2026-12-05T00:01:00Z",
+    }
+    autopilot._write_state(state)
+    called: list[str] = []
+
+    autopilot._stage_gold_prepare = lambda: called.append("gold")  # type: ignore[method-assign]
+    autopilot._stage_gold_vote = lambda: called.append("vote")  # type: ignore[method-assign]
+    autopilot._stage_gold_collect = lambda: called.append("collect_gold")  # type: ignore[method-assign]
+    autopilot._stage_candidates = lambda: called.append("candidates")  # type: ignore[method-assign]
+    autopilot._stage_build = lambda: called.append("build")  # type: ignore[method-assign]
+    autopilot._stage_gate = lambda: called.append("gate")  # type: ignore[method-assign]
+    autopilot._stage_shadow = lambda: called.append("shadow")  # type: ignore[method-assign]
+    autopilot._stage_merge = lambda: called.append("merge")  # type: ignore[method-assign]
+    autopilot._stage_deploy = lambda: called.append("deploy")  # type: ignore[method-assign]
+
+    result = autopilot.run()
+
+    assert result["status"] == "done"
+    assert called == [
+        "gold",
+        "vote",
+        "collect_gold",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ]
+    assert "collect" not in called
+
+
+def test_concurrent_run_is_rejected(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import LockError
+
+    autopilot = _autopilot(tmp_path)
+    lock = autopilot._acquire_lock()
+    try:
+        with pytest.raises(LockError):
+            _autopilot(tmp_path).run()
+    finally:
+        lock.close()
+
+
+def test_timeout_is_reported_and_later_steps_do_not_run(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    called: list[str] = []
+    notifications: list[dict] = []
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("30초 초과")
+
+    autopilot._runner = timeout  # type: ignore[method-assign]
+    autopilot._stage_gold_prepare = lambda: called.append("gold")  # type: ignore[method-assign]
+    autopilot._notify = lambda **kwargs: notifications.append(kwargs)  # type: ignore[method-assign]
+
+    state = autopilot.run()
+
+    assert state["status"] == "failed"
+    assert state["current_stage"] == "collect"
+    assert "30초 초과" in state["stages"]["collect"]["reason"]
+    assert called == []
+    assert notifications
+    assert notifications[0]["level"] == "error"
+
+
+def test_gold_prepare_uses_rule_judge_results_mapping(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    judge_results = autopilot.paths["judge_results"]
+    judge_results.parent.mkdir(parents=True, exist_ok=True)
+    judge_results.write_text(
+        json.dumps({"results": {"notice-1": {"actual": "exclude"}}}),
+        encoding="utf-8",
+    )
+    autopilot.context["collect"] = {"rule_version": "r14"}
+    commands: list[list[str]] = []
+
+    def run(command, **kwargs):
+        commands.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    autopilot._run = run  # type: ignore[method-assign]
+
+    autopilot._stage_gold_prepare()
+
+    keys_path = autopilot.paths["work_dir"] / "gold_keys.json"
+    assert json.loads(keys_path.read_text(encoding="utf-8")) == ["notice-1"]
+    prepare = next(argv for argv in commands if "prepare" in argv)
+    assert str(judge_results) in prepare
+
+
+def test_candidates_skip_previously_attempted_items(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    candidates_path = autopilot.paths["candidates"]
+    candidates_path.parent.mkdir(parents=True, exist_ok=True)
+    candidates_path.write_text(
+        json.dumps(
+            [
+                {
+                    "normalized_phrase": "이전 후보",
+                    "count": 9,
+                    "notice_keys": ["notice-1"],
+                },
+                {
+                    "normalized_phrase": "새 후보",
+                    "count": 3,
+                    "notice_keys": ["notice-2"],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    gold_path = autopilot.paths["gold_results"]
+    gold_path.parent.mkdir(parents=True, exist_ok=True)
+    gold_path.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "key": "notice-1",
+                        "expected": "reclass",
+                        "actual": "exclude",
+                    },
+                    {
+                        "key": "notice-2",
+                        "expected": "reclass",
+                        "actual": "exclude",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    attempted_path = autopilot.paths["attempted"]
+    attempted_path.parent.mkdir(parents=True, exist_ok=True)
+    attempted_path.write_text(json.dumps(["이전 후보"]), encoding="utf-8")
+
+    autopilot._stage_candidates()
+
+    selected = autopilot.context["selected_candidates"]
+    assert len(selected) == 1
+    assert selected[0]["normalized_phrase"] == "새 후보"
+
+
+def test_merge_requires_candidate_descendant_from_current_main(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+    autopilot.context["builder"] = {"branch": "judge/autopilot/test"}
+    autopilot._git_output = (
+        lambda *args, **kwargs: (  # type: ignore[method-assign]
+            "not-main" if args[:2] == ("branch", "--show-current") else ""
+        )
+    )
+    commands: list[list[str]] = []
+
+    def run(command, **kwargs):
+        commands.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    autopilot._run = run  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError, match="main에서만"):
+        autopilot._stage_merge()
+
+    assert not any(command[:2] == ["git", "merge"] for command in commands)
+
+
+def test_merge_hook_rejection_aborts_merge_without_push(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+    autopilot.context["builder"] = {"branch": "judge/autopilot/test"}
+    autopilot._git_output = (
+        lambda *args, **kwargs: (  # type: ignore[method-assign]
+            "main" if args[:2] == ("branch", "--show-current") else ""
+        )
+    )
+    commands: list[list[str]] = []
+
+    def run(command, **kwargs):
+        argv = list(command)
+        commands.append(argv)
+        if argv[:3] == ["git", "merge", "--no-ff"]:
+            return subprocess.CompletedProcess(argv, 1, "", "pre-commit hook rejected")
+        if argv[:3] == ["git", "rev-parse", "--verify"]:
+            return subprocess.CompletedProcess(argv, 0, "MERGE_HEAD", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._run = run  # type: ignore[method-assign]
+
+    with pytest.raises(AutopilotError, match="병합이 거부"):
+        autopilot._stage_merge()
+
+    assert ["git", "merge", "--abort"] in commands
+    assert not any(argv[:3] == ["git", "push", "origin"] for argv in commands)
+
+
+def test_normal_flow_runs_all_stages_in_order(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    called: list[str] = []
+    stage_names = (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    )
+    for stage in stage_names:
+        setattr(
+            autopilot,
+            f"_stage_{stage}",
+            lambda stage=stage: called.append(stage),
+        )
+
+    state = autopilot.run()
+
+    assert state["status"] == "done"
+    assert called == list(stage_names)
+
+
+def test_gate_failure_stops_before_shadow_merge_and_deploy(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    called: list[str] = []
+    for stage in ("collect", "gold_prepare", "gold_vote", "gold_collect", "candidates", "build"):
+        setattr(
+            autopilot,
+            f"_stage_{stage}",
+            lambda stage=stage: called.append(stage),
+        )
+    for stage in ("shadow", "merge", "deploy"):
+        setattr(
+            autopilot,
+            f"_stage_{stage}",
+            lambda stage=stage: called.append(stage),
+        )
+    autopilot.context["builder"] = {
+        "worktree": str(tmp_path / "candidate"),
+        "expect_path": str(tmp_path / "expect.json"),
+    }
+
+    def runner(command, **kwargs):
+        argv = list(command)
+        if "judge_promote.py" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "gate rejected")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    state = autopilot.run()
+
+    assert state["status"] == "failed"
+    assert state["current_stage"] == "gate"
+    assert called == ["collect", "gold_prepare", "gold_vote", "gold_collect", "candidates", "build"]
+
+
+def test_shadow_failure_stops_before_merge(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+    ):
+        setattr(
+            autopilot,
+            f"_stage_{stage}",
+            lambda stage=stage: called.append(stage),
+        )
+    autopilot._stage_merge = lambda: called.append("merge")  # type: ignore[method-assign]
+    autopilot._stage_deploy = lambda: called.append("deploy")  # type: ignore[method-assign]
+    candidate_repo = tmp_path / "candidate"
+    candidate_repo.mkdir()
+    autopilot.context["builder"] = {"worktree": str(candidate_repo)}
+    autopilot._read_rule_version = lambda repo: (  # type: ignore[method-assign]
+        "r14" if Path(repo) == tmp_path else "r15"
+    )
+
+    def runner(command, **kwargs):
+        argv = list(command)
+        if "judge_shadow_load.py" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "coverage below 100")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._runner = runner  # type: ignore[method-assign]
+
+    state = autopilot.run()
+
+    assert state["status"] == "failed"
+    assert state["current_stage"] == "shadow"
+    assert "merge" not in called
+    assert "deploy" not in called
+
+
+def test_no_candidates_finishes_without_build(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    called: list[str] = []
+    for stage in ("collect", "gold_prepare", "gold_vote", "gold_collect"):
+        setattr(
+            autopilot,
+            f"_stage_{stage}",
+            lambda stage=stage: called.append(stage),
+        )
+    autopilot._stage_build = lambda: called.append("build")  # type: ignore[method-assign]
+    candidates_path = autopilot.paths["candidates"]
+    candidates_path.parent.mkdir(parents=True, exist_ok=True)
+    candidates_path.write_text("[]", encoding="utf-8")
+
+    state = autopilot.run()
+
+    assert state["status"] == "done"
+    assert state["current_stage"] == "done"
+    assert state["stages"]["candidates"]["no_work"] is True
+    assert "no_candidates" in state["stages"]["candidates"]["reason"]
+    assert "build" not in called
+
+
+def test_merge_rejects_dirty_main(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+    autopilot.context["builder"] = {"branch": "judge/autopilot/test"}
+    autopilot._git_output = (
+        lambda *args, **kwargs: (  # type: ignore[method-assign]
+            "main"
+            if args[:2] == ("branch", "--show-current")
+            else " M src/app/services/judge/plugins/method_reclass.py"
+        )
+    )
+
+    with pytest.raises(AutopilotError, match="깨끗하지 않아"):
+        autopilot._stage_merge()
+
+
+def test_no_verify_and_force_are_rejected(tmp_path: Path) -> None:
+    from scripts.judge_autopilot import AutopilotError
+
+    autopilot = _autopilot(tmp_path)
+
+    with pytest.raises(AutopilotError, match="--no-verify"):
+        autopilot._run(["git", "commit", "--no-verify"])
+    with pytest.raises(AutopilotError, match="--force"):
+        autopilot._run(["git", "push", "--force"])
+
+
+def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path) -> None:
+    autopilot = _autopilot(tmp_path)
+    state = autopilot._new_state()
+    autopilot._write_state(state)
+    autopilot.context["selected_candidates"] = [{"normalized_phrase": "새 후보", "count": 1}]
+    commands: list[list[str]] = []
+    worktree = autopilot.paths["work_dir"] / "worktrees" / state["run_id"]
+
+    def run(command, **kwargs):
+        argv = list(command)
+        commands.append(argv)
+        if argv[:3] == ["git", "worktree", "add"]:
+            worktree.mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[2] == "run-create":
+            return subprocess.CompletedProcess(argv, 0, '{"run_id":"run-1"}', "")
+        if any(item.endswith("orca_taskctl.py") for item in argv):
+            return subprocess.CompletedProcess(argv, 0, '{"task_id":"task-1"}', "")
+        if argv[2] == "worker-start":
+            return subprocess.CompletedProcess(argv, 0, '{"dispatch_id":"dispatch-1"}', "")
+        if argv[2] == "worker-show":
+            return subprocess.CompletedProcess(argv, 0, '{"status":"completed"}', "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    autopilot._git_output = (
+        lambda *args, **kwargs: (  # type: ignore[method-assign]
+            "main" if args[:2] == ("branch", "--show-current") else ""
+        )
+    )
+    autopilot._run = run  # type: ignore[method-assign]
+
+    autopilot._stage_build()
+
+    assert any(argv[:3] == ["git", "worktree", "add"] for argv in commands)
+    assert any(
+        any(item.endswith("orca_taskctl.py") for item in argv) and "create" in argv
+        for argv in commands
+    )
+    worker_start = next(argv for argv in commands if argv[2] == "worker-start")
+    assert "--model" in worker_start
+    assert "--effort" in worker_start
+    assert f"path:{worktree}" in worker_start
+    assert autopilot.context["builder"]["dispatch_id"] == "dispatch-1"
+    assert json.loads(autopilot.paths["attempted"].read_text(encoding="utf-8")) == ["새 후보"]

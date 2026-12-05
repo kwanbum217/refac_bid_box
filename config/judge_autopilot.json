@@ -1,0 +1,46 @@
+{
+  "domain": "method_reclass",
+  "collect_limit": 100,
+  "paths": {
+    "state": "data/judge_autopilot/state.json",
+    "lock": "data/judge_autopilot/autopilot.lock",
+    "work_dir": "data/judge_autopilot/work",
+    "candidates": "data/judge_autopilot/rule_candidates.json",
+    "attempted": "data/judge_autopilot/attempted_candidates.json",
+    "gold_batch": "data/judge_autopilot/gold_batch",
+    "gold_store": "data/judge_gold",
+    "judge_results": "data/judge_autopilot/rule_judge_results.json",
+    "gold_results": "data/judge_autopilot/gold_results.json",
+    "expect": "data/judge_autopilot/expect.json"
+  },
+  "builder": {
+    "agent": "pi",
+    "model": "openrouter/minimax/minimax-m3.1-flash",
+    "effort": "high",
+    "max_candidates": 3
+  },
+  "timeouts": {
+    "command": 1800,
+    "builder": 14400
+  },
+  "deploy": {
+    "health_url": "http://127.0.0.1:8000/api/v1/health/ready",
+    "health_timeout_seconds": 120,
+    "restart_command": [
+      "docker",
+      "compose",
+      "restart",
+      "app",
+      "worker"
+    ],
+    "reindex_command": [
+      "uv",
+      "run",
+      "python",
+      "scripts/sync_search_index.py"
+    ]
+  },
+  "notification": {
+    "webhook_env": "JUDGE_AUTOPILOT_WEBHOOK_URL"
+  }
+}
