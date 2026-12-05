@@ -158,8 +158,9 @@ def test_print_report_replaces_body_when_quota_exceeded(
     assert _ledger_count(isolated_db) == 1
 
 
-def test_mypage_shows_monthly_usage_bar(usage_client, isolated_db) -> None:
+def test_mypage_shows_monthly_usage_bar(usage_client, isolated_db, monkeypatch) -> None:
     """마이페이지는 이번 달 심층 리포트 사용량 N / M 과 막대를 보여 준다."""
+    _set_deep_report_paid(monkeypatch)
     _seed_free_plan(isolated_db, quota=5)
     _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=2)
 
