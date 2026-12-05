@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from src.app.services.judge.evaluate import (
-    ConfusionMatrix,
     PromotionRequest,
+    PromotionValidationError,
     evaluate,
+    gold_case_count,
     write_evidence,
 )
 
@@ -100,39 +101,78 @@ def _git_output(repo: Path, *args: str) -> str:
     return value
 
 
-def _confusion(report: Mapping[str, Any]) -> ConfusionMatrix:
-    try:
-        table = report["splits"]["all"]["confusion"]
-    except (KeyError, TypeError) as exc:
-        raise PromotionInputError("평가 결과에 혼동행렬이 없습니다.") from exc
-    if not isinstance(table, dict):
-        raise PromotionInputError("평가 결과의 혼동행렬 형식이 올바르지 않습니다.")
-    return ConfusionMatrix(table)
-
-
-def _error_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
-    return (
-        str(entry.get("code", "")),
-        str(entry.get("bid_no", "")),
-        str(entry.get("ord", "")),
-    )
-
-
-def _gold_regressions(
-    base_report: Mapping[str, Any],
-    candidate_report: Mapping[str, Any],
-) -> int:
-    base_errors = base_report.get("errors", [])
-    candidate_errors = candidate_report.get("errors", [])
-    if not isinstance(base_errors, list) or not isinstance(candidate_errors, list):
-        raise PromotionInputError("평가 결과의 오답 목록 형식이 올바르지 않습니다.")
-    base_keys = {_error_key(entry) for entry in base_errors if isinstance(entry, Mapping)}
-    candidate_keys = {_error_key(entry) for entry in candidate_errors if isinstance(entry, Mapping)}
-    return len(candidate_keys - base_keys)
-
-
 def _texts_dir(gold: Path) -> Path:
     return gold.parent / "texts"
+
+
+def _gold_case_key(case: Mapping[str, Any], index: int, path: Path) -> str:
+    if "key" in case:
+        return str(case["key"])
+    if all(key in case for key in ("code", "bid_no", "ord")):
+        return "|".join(str(case[key]) for key in ("code", "bid_no", "ord"))
+    raise PromotionInputError(f"정답 항목의 키를 읽을 수 없습니다: {path} #{index}")
+
+
+def _expected_label(case: Mapping[str, Any]) -> str:
+    if "expected" in case:
+        return str(case["expected"])
+    if "gold_label" in case:
+        return str(case["gold_label"])
+    verdict = str(case.get("verdict", ""))
+    return {
+        "positive": "positive",
+        "qualification": "positive",
+        "partial_reference": "hold",
+        "false_positive_candidate": "negative",
+        "negative": "negative",
+        "negative_explicit": "negative",
+        "mention_only": "negative",
+    }.get(verdict, "negative")
+
+
+def _build_gold_comparison(
+    gold_path: Path,
+    candidate_report: Mapping[str, Any],
+    output_path: Path,
+) -> None:
+    try:
+        payload = json.loads(gold_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PromotionInputError(f"정답 파일 JSON을 읽을 수 없습니다: {gold_path}: {exc}") from exc
+    gold_cases = payload.get("cases", payload) if isinstance(payload, dict) else payload
+    if not isinstance(gold_cases, list):
+        raise PromotionInputError(f"정답 파일의 사례 형식이 올바르지 않습니다: {gold_path}")
+    errors = candidate_report.get("errors", [])
+    if not isinstance(errors, list):
+        errors = []
+    actual_by_key: dict[str, str] = {}
+    source_by_key: dict[str, Any] = {}
+    for error in errors:
+        if not isinstance(error, Mapping):
+            continue
+        if not all(key in error for key in ("code", "bid_no", "ord", "engine_label")):
+            continue
+        key = "|".join(str(error[field]) for field in ("code", "bid_no", "ord"))
+        actual_by_key[key] = str(error["engine_label"])
+        if "source" in error:
+            source_by_key[key] = error["source"]
+    cases: list[dict[str, Any]] = []
+    for index, gold_case in enumerate(gold_cases):
+        if not isinstance(gold_case, Mapping):
+            raise PromotionInputError(f"정답 항목 형식이 올바르지 않습니다: {gold_path} #{index}")
+        key = _gold_case_key(gold_case, index, gold_path)
+        expected = _expected_label(gold_case)
+        comparison_case: dict[str, Any] = {
+            "key": key,
+            "expected": expected,
+            "actual": actual_by_key.get(key, expected),
+        }
+        if key in source_by_key:
+            comparison_case["source"] = source_by_key[key]
+        elif "source" in gold_case:
+            comparison_case["source"] = gold_case["source"]
+        cases.append(comparison_case)
+    _write_json(output_path, {"cases": cases})
 
 
 def _run_method_gates(
@@ -143,7 +183,7 @@ def _run_method_gates(
     expect: Path,
     as_of: str | None,
     work_dir: Path,
-) -> tuple[Path, Path, ConfusionMatrix, ConfusionMatrix, int]:
+) -> tuple[Path, Path, tuple[tuple[Path, Path], ...], tuple[Path, ...]]:
     baseline_snapshot = work_dir / "method_baseline.tsv"
     candidate_snapshot = work_dir / "method_candidate.tsv"
     dump_command = ["uv", "run", "python", "scripts/judge_snapshot_diff.py", "dump"]
@@ -177,8 +217,8 @@ def _run_method_gates(
     snapshot_diff = work_dir / "method_diff.json"
     _write_json(snapshot_diff, _parse_json_output(diff_result.stdout, "method snapshot diff"))
 
-    base_reports: list[Mapping[str, Any]] = []
-    candidate_reports: list[Mapping[str, Any]] = []
+    eval_report_paths: list[tuple[Path, Path]] = []
+    comparison_paths: list[Path] = []
     for index, gold in enumerate(gold_paths):
         texts = _texts_dir(gold)
         if not texts.is_dir():
@@ -201,31 +241,12 @@ def _run_method_gates(
                 ],
                 cwd=repo,
             )
-        base_reports.append(_read_json(base_out))
-        candidate_reports.append(_read_json(candidate_out))
+        eval_report_paths.append((base_out, candidate_out))
+        comparison_path = work_dir / f"method_gold_comparison_{index}.json"
+        _build_gold_comparison(gold, _read_json(candidate_out), comparison_path)
+        comparison_paths.append(comparison_path)
 
-    return (
-        baseline_snapshot,
-        snapshot_diff,
-        _merge_confusions([_confusion(report) for report in base_reports]),
-        _merge_confusions([_confusion(report) for report in candidate_reports]),
-        sum(
-            _gold_regressions(base_report, candidate_report)
-            for base_report, candidate_report in zip(base_reports, candidate_reports, strict=True)
-        ),
-    )
-
-
-def _merge_confusions(matrices: Sequence[ConfusionMatrix]) -> ConfusionMatrix:
-    if not matrices:
-        raise PromotionInputError("병합할 혼동행렬이 없습니다.")
-    merged: dict[str, dict[str, int]] = {}
-    for matrix in matrices:
-        for gold, row in matrix.table.items():
-            target = merged.setdefault(gold, {})
-            for engine, count in row.items():
-                target[engine] = target.get(engine, 0) + int(count)
-    return ConfusionMatrix(merged)
+    return baseline_snapshot, snapshot_diff, tuple(eval_report_paths), tuple(comparison_paths)
 
 
 def _parse_json_output(output: str, label: str) -> Mapping[str, Any]:
@@ -265,6 +286,12 @@ def _run_copilot_gates(
     if as_of is not None:
         dump_command.extend(["--as-of", as_of])
     unexpected: list[Mapping[str, Any]] = []
+    expected_keys = 0
+    intended = 0
+    input_before_count = 0
+    input_after_count = 0
+    only_before: list[str] = []
+    only_after: list[str] = []
     for mode in ("on", "off"):
         mode_baseline = work_dir / f"risk_baseline_{mode}.tsv"
         mode_candidate = work_dir / f"risk_candidate_{mode}.tsv"
@@ -307,16 +334,119 @@ def _run_copilot_gates(
             accepted_returncodes=(0, 1),
         )
         payload = _parse_json_output(result.stdout, f"copilot risk {mode} snapshot diff")
+        input_keys = payload.get("input_keys")
+        if not isinstance(input_keys, dict):
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과에 input_keys가 없습니다."
+            )
         expect_report = payload.get("expect")
         if not isinstance(expect_report, dict):
-            raise PromotionInputError(f"copilot risk {mode} 비교 결과에 expect가 없습니다.")
-        items = expect_report.get("unintended")
-        if not isinstance(items, list):
-            raise PromotionInputError(f"copilot risk {mode} 비교 결과 형식이 올바르지 않습니다.")
-        unexpected.extend(item for item in items if isinstance(item, dict))
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과에 expect가 없습니다."
+            )
+        required_expect = (
+            "provided",
+            "expected_keys",
+            "intended",
+            "unintended",
+            "unintended_count",
+        )
+        if any(key not in expect_report for key in required_expect):
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과 필드가 누락됐습니다."
+            )
+        items = expect_report["unintended"]
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과 형식이 올바르지 않습니다."
+            )
+        if expect_report["provided"] is not True:
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 provided 값이 올바르지 않습니다.",
+            )
+        expected_key_count = expect_report["expected_keys"]
+        intended_count = expect_report["intended"]
+        unintended_count = expect_report["unintended_count"]
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in (expected_key_count, intended_count, unintended_count)
+        ):
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 변경 건수가 올바르지 않습니다.",
+            )
+        if unintended_count != len(items):
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 의도 밖 변경 건수가 일치하지 않습니다.",
+            )
+        if expected_key_count <= 0:
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과 예상 표본 수가 0건입니다."
+            )
+        if not isinstance(input_keys.get("matched"), bool):
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 matched 값이 올바르지 않습니다.",
+            )
+        before_count = input_keys.get("before_count")
+        after_count = input_keys.get("after_count")
+        if (
+            isinstance(before_count, bool)
+            or not isinstance(before_count, int)
+            or before_count < 0
+            or isinstance(after_count, bool)
+            or not isinstance(after_count, int)
+            or after_count < 0
+        ):
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과 표본 수가 올바르지 않습니다."
+            )
+        if before_count != after_count:
+            raise PromotionValidationError(
+                "malformed_diff", f"copilot risk {mode} 비교 결과 표본 수가 다릅니다."
+            )
+        mode_only_before = input_keys.get("only_before")
+        mode_only_after = input_keys.get("only_after")
+        if not isinstance(mode_only_before, list) or not isinstance(mode_only_after, list):
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 입력 차이가 올바르지 않습니다.",
+            )
+        if input_keys["matched"] != (not mode_only_before and not mode_only_after):
+            raise PromotionValidationError(
+                "malformed_diff",
+                f"copilot risk {mode} 비교 결과 matched 값이 입력 차이와 일치하지 않습니다.",
+            )
+        unexpected.extend(items)
+        expected_keys += expected_key_count
+        intended += intended_count
+        input_before_count += before_count
+        input_after_count += after_count
+        only_before.extend(str(item) for item in mode_only_before)
+        only_after.extend(str(item) for item in mode_only_after)
 
     snapshot_diff = work_dir / "risk_diff.json"
-    _write_json(snapshot_diff, {"expect": {"unexpected": unexpected, "missing": []}})
+    _write_json(
+        snapshot_diff,
+        {
+            "input_keys": {
+                "matched": not only_before and not only_after,
+                "before_count": input_before_count,
+                "after_count": input_after_count,
+                "only_before": only_before,
+                "only_after": only_after,
+            },
+            "expect": {
+                "provided": True,
+                "expected_keys": expected_keys,
+                "intended": intended,
+                "unintended": unexpected,
+                "unintended_count": len(unexpected),
+            },
+        },
+    )
     return work_dir / "risk_baseline_on.tsv", snapshot_diff
 
 
@@ -368,14 +498,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     commit = ""
     branch = ""
     candidate_tree = ""
+    gold_case_counts: dict[Path, int] = {}
     try:
         if not base_repo.is_dir() or not candidate_repo.is_dir():
             raise PromotionInputError("기준·후보 체크아웃 경로가 존재하지 않습니다.")
         if not expect.is_file():
             raise PromotionInputError(f"--expect 파일이 없습니다: {expect}")
-        if args.domain == DOMAIN_METHOD_RECLASS and not gold_paths:
-            raise PromotionInputError("적격심사 승격에는 --gold 파일이 필요합니다.")
         rule_version = _read_rule_version(candidate_repo, args.domain)
+        try:
+            expect_has_entries = any(
+                line.strip() for line in expect.read_text(encoding="utf-8").splitlines()
+            )
+        except OSError as exc:
+            raise PromotionInputError(f"--expect 파일을 읽을 수 없습니다: {expect}") from exc
+        if not expect_has_entries:
+            raise PromotionInputError(f"--expect 파일이 비어 있습니다: {expect}")
+        if args.domain == DOMAIN_METHOD_RECLASS:
+            if not gold_paths:
+                raise PromotionInputError("적격심사 승격에는 --gold 파일이 필요합니다.")
+            for gold_path in gold_paths:
+                if not gold_path.is_file():
+                    raise PromotionInputError(f"--gold 파일이 없습니다: {gold_path}")
+                try:
+                    gold_case_counts[gold_path] = gold_case_count(gold_path)
+                except ValueError as exc:
+                    raise PromotionInputError(str(exc)) from exc
         base_version = _read_rule_version(base_repo, args.domain)
         branch = _git_output(candidate_repo, "rev-parse", "--abbrev-ref", "HEAD")
         commit = _git_output(candidate_repo, "rev-parse", "HEAD")
@@ -397,6 +544,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             forced_reasons.append("rule_version_not_bumped")
         if dirty:
             forced_reasons.append("dirty_candidate")
+        if any(count == 0 for count in gold_case_counts.values()):
+            forced_reasons.append("empty_gold")
 
         if forced_reasons:
             baseline = work_dir / "baseline_unavailable.tsv"
@@ -413,16 +562,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             evidence = evaluate(request)
         elif args.domain == DOMAIN_METHOD_RECLASS:
-            baseline, snapshot_diff, base_confusion, candidate_confusion, regressions = (
-                _run_method_gates(
-                    base_repo=base_repo,
-                    candidate_repo=candidate_repo,
-                    gold_paths=gold_paths,
-                    expect=expect,
-                    as_of=args.as_of,
-                    work_dir=work_dir,
-                )
+            gold_hashes_before = {path: _sha256(path) for path in gold_paths}
+            baseline, snapshot_diff, eval_report_paths, comparison_paths = _run_method_gates(
+                base_repo=base_repo,
+                candidate_repo=candidate_repo,
+                gold_paths=gold_paths,
+                expect=expect,
+                as_of=args.as_of,
+                work_dir=work_dir,
             )
+            if any(_sha256(path) != gold_hashes_before[path] for path in gold_paths):
+                forced_reasons.append("gold_changed")
             request = PromotionRequest(
                 domain=args.domain,
                 rule_version=rule_version,
@@ -432,9 +582,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 baseline_snapshot=baseline,
                 gold_paths=gold_paths,
                 snapshot_diff=snapshot_diff,
-                base_confusion=base_confusion,
-                candidate_confusion=candidate_confusion,
-                gold_regressions=regressions,
+                eval_report_paths=eval_report_paths,
+                gold_comparison_paths=comparison_paths,
+                forced_rejection_reasons=tuple(forced_reasons),
             )
             evidence = evaluate(request)
         else:
@@ -473,6 +623,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if evidence["result"] == "promoted" else 1
     except (PromotionInputError, SubprocessError, OSError, ValueError) as exc:
         if rule_version:
+            failure_reason = (
+                exc.reason if isinstance(exc, PromotionValidationError) else "subprocess_failed"
+            )
             evidence = {
                 "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
                 "version": "1.0.0",
@@ -489,14 +642,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ],
                 "checks": [
                     {
-                        "id": "subprocess_failed",
+                        "id": failure_reason,
                         "command": "preflight",
                         "result": "not_met",
                         "count": 1,
                     }
                 ],
                 "result": "rejected",
-                "rejection_reasons": ["subprocess_failed"],
+                "rejection_reasons": [failure_reason],
                 "candidate_tree": candidate_tree,
                 "expect_file_sha256": _sha256(expect) if expect.is_file() else "",
                 "error": str(exc),

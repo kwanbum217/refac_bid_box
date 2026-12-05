@@ -52,14 +52,41 @@ def _method_files(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     gold = _write_json(
         tmp_path / "gold.json",
         [
-            {"key": "R25BK0001", "expected": "qualification", "actual": "qualification"},
-            {"key": "R25BK0002", "expected": "not_qualification", "actual": "not_qualification"},
+            {"key": "R25BK0001", "source": "human"},
+            {"key": "R25BK0002", "source": "human"},
         ],
     )
-    snapshot = _write_json(tmp_path / "diff.json", {"expect": {"unexpected": [], "missing": []}})
+    comparison = _write_json(
+        tmp_path / "gold_comparison.json",
+        {
+            "cases": [
+                {"key": "R25BK0001", "expected": "qualification", "actual": "qualification"},
+                {
+                    "key": "R25BK0002",
+                    "expected": "not_qualification",
+                    "actual": "not_qualification",
+                },
+            ]
+        },
+    )
+    snapshot = _write_json(
+        tmp_path / "diff.json",
+        {
+            "counts": {"changed_notices": 0},
+            "changed_notices": [],
+            "expect": {
+                "matched": True,
+                "expected_count": 1,
+                "changed_count": 0,
+                "unexpected": [],
+                "missing": [],
+            },
+        },
+    )
     files: dict[str, Any] = {
         "baseline_snapshot": baseline,
         "gold_paths": (gold,),
+        "gold_comparison_paths": (comparison,),
         "snapshot_diff": snapshot,
     }
     files.update(overrides)
@@ -115,13 +142,28 @@ def test_gold_regression_blocks_promotion(tmp_path: Path) -> None:
             _write_json(
                 tmp_path / "gold_bad.json",
                 [
-                    {"key": "R25BK0003", "expected": "qualification", "actual": "undetermined"},
-                    {
-                        "key": "R25BK0004",
-                        "expected": "not_qualification",
-                        "actual": "not_qualification",
-                    },
+                    {"key": "R25BK0003", "source": "human"},
+                    {"key": "R25BK0004", "source": "human"},
                 ],
+            ),
+        ),
+        gold_comparison_paths=(
+            _write_json(
+                tmp_path / "gold_comparison_bad.json",
+                {
+                    "cases": [
+                        {
+                            "key": "R25BK0003",
+                            "expected": "qualification",
+                            "actual": "undetermined",
+                        },
+                        {
+                            "key": "R25BK0004",
+                            "expected": "not_qualification",
+                            "actual": "not_qualification",
+                        },
+                    ]
+                },
             ),
         ),
     )
@@ -152,7 +194,17 @@ def test_snapshot_outside_expect_blocks_promotion(tmp_path: Path) -> None:
         tmp_path,
         snapshot_diff=_write_json(
             tmp_path / "diff_bad.json",
-            {"expect": {"unexpected": ["R25BK0009"], "missing": ["R25BK0010"]}},
+            {
+                "counts": {"changed_notices": 1},
+                "changed_notices": ["R25BK0009"],
+                "expect": {
+                    "matched": False,
+                    "expected_count": 1,
+                    "changed_count": 1,
+                    "unexpected": ["R25BK0009"],
+                    "missing": ["R25BK0010"],
+                },
+            },
         ),
     )
     evidence = evaluate(
@@ -201,6 +253,39 @@ def test_confusion_error_increase_blocks_promotion(tmp_path: Path) -> None:
     assert confusion_check["count"] == 2
 
 
+def test_gold_comparison_key_mismatch_is_rejected(tmp_path: Path) -> None:
+    from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest, evaluate
+
+    files = _method_files(
+        tmp_path,
+        gold_comparison_paths=(
+            _write_json(
+                tmp_path / "gold_comparison_mismatch.json",
+                {
+                    "cases": [
+                        {"key": "R25BK9999", "expected": "qualification", "actual": "qualification"}
+                    ]
+                },
+            ),
+        ),
+    )
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14-20261204",
+            branch="b",
+            commit="c",
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+            **files,
+        )
+    )
+
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["sample_mismatch"]
+
+
 def test_risk_domain_marks_precision_not_applicable_before_gold_review(
     tmp_path: Path,
 ) -> None:
@@ -215,7 +300,23 @@ def test_risk_domain_marks_precision_not_applicable_before_gold_review(
             commit="c",
             baseline_snapshot=_write_text(tmp_path / "risk_baseline.tsv", "risk\n"),
             snapshot_diff=_write_json(
-                tmp_path / "risk_diff.json", {"expect": {"unexpected": [], "missing": []}}
+                tmp_path / "risk_diff.json",
+                {
+                    "input_keys": {
+                        "matched": True,
+                        "before_count": 1,
+                        "after_count": 1,
+                        "only_before": [],
+                        "only_after": [],
+                    },
+                    "expect": {
+                        "provided": True,
+                        "expected_keys": 1,
+                        "intended": 0,
+                        "unintended": [],
+                        "unintended_count": 0,
+                    },
+                },
             ),
         )
     )
@@ -239,7 +340,23 @@ def test_risk_precision_regression_blocks_promotion(tmp_path: Path) -> None:
             commit="c",
             baseline_snapshot=_write_text(tmp_path / "risk_baseline.tsv", "risk\n"),
             snapshot_diff=_write_json(
-                tmp_path / "risk_diff.json", {"expect": {"unexpected": [], "missing": []}}
+                tmp_path / "risk_diff.json",
+                {
+                    "input_keys": {
+                        "matched": True,
+                        "before_count": 1,
+                        "after_count": 1,
+                        "only_before": [],
+                        "only_after": [],
+                    },
+                    "expect": {
+                        "provided": True,
+                        "expected_keys": 1,
+                        "intended": 0,
+                        "unintended": [],
+                        "unintended_count": 0,
+                    },
+                },
             ),
             base_precision_recall=(0.90, 0.80),
             candidate_precision_recall=(0.85, 0.80),

@@ -48,8 +48,8 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
             out = Path(command[command.index("--out") + 1])
             errors = [
                 {
-                    "code": "c",
-                    "bid_no": f"candidate-{index}",
+                    "code": "R",
+                    "bid_no": f"R{index}",
                     "ord": "1",
                     "gold_label": "positive",
                     "engine_label": "negative",
@@ -57,13 +57,15 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
                 for index in range(candidate_errors if "candidate" in out.name else 0)
             ]
             payload = {
+                "counts": {"records": 5, "dev": 3, "holdout": 2},
                 "splits": {
                     "all": {
+                        "records": 5,
                         "confusion": {
                             "positive": {"positive": 3, "negative": 0, "hold": 0},
                             "negative": {"positive": 0, "negative": 2, "hold": 0},
                             "hold": {"positive": 0, "negative": 0, "hold": 0},
-                        }
+                        },
                     }
                 },
                 "errors": errors,
@@ -77,11 +79,17 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
             output.write_text("snapshot", encoding="utf-8")
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if script.endswith("judge_snapshot_diff.py"):
+            unexpected_items = ["R1"] if unexpected else []
             payload = {
+                "counts": {"changed_notices": len(unexpected_items)},
+                "changed_notices": unexpected_items,
                 "expect": {
-                    "unexpected": ["R1"] if unexpected else [],
+                    "matched": not unexpected_items,
+                    "expected_count": 1,
+                    "changed_count": len(unexpected_items),
                     "missing": [],
-                }
+                    "unexpected": unexpected_items,
+                },
             }
             return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
         if script.endswith("copilot_risk_snapshot_diff.py") and "dump" in command:
@@ -93,10 +101,20 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if script.endswith("copilot_risk_snapshot_diff.py"):
             payload = {
+                "input_keys": {
+                    "matched": True,
+                    "before_count": 1,
+                    "after_count": 1,
+                    "only_before": [],
+                    "only_after": [],
+                },
                 "expect": {
+                    "provided": True,
+                    "expected_keys": 1,
+                    "intended": 0,
                     "unintended": [],
                     "unintended_count": 0,
-                }
+                },
             }
             return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
         raise AssertionError(command)
@@ -109,7 +127,21 @@ def _inputs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     candidate = _repo(tmp_path, "r15")
     gold = tmp_path / "gold" / "raw_results.json"
     gold.parent.mkdir(parents=True, exist_ok=True)
-    gold.write_text("[]", encoding="utf-8")
+    gold.write_text(
+        json.dumps(
+            [
+                {
+                    "code": "R",
+                    "bid_no": f"R{index}",
+                    "ord": "1",
+                    "verdict": "qualification",
+                    "source": "human",
+                }
+                for index in range(5)
+            ]
+        ),
+        encoding="utf-8",
+    )
     (gold.parent / "texts").mkdir()
     expect = tmp_path / "expect.txt"
     expect.write_text("R1\n", encoding="utf-8")
@@ -158,6 +190,10 @@ def test_all_gates_pass_writes_evidence_and_audit(tmp_path: Path, monkeypatch: A
     audit_lines = audit.read_text(encoding="utf-8").splitlines()
     assert len(audit_lines) == 1
     assert json.loads(audit_lines[0])["result"] == "promoted"
+    comparison = json.loads(
+        (tmp_path / "work" / "method_gold_comparison_0.json").read_text(encoding="utf-8")
+    )
+    assert all(case["source"] == "human" for case in comparison["cases"])
 
 
 def test_ambiguous_eval_output_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
@@ -231,6 +267,51 @@ def test_copilot_risk_all_gates_pass(tmp_path: Path, monkeypatch: Any) -> None:
         (tmp_path / "artifacts" / "copilot_risk_r15.json").read_text(encoding="utf-8")
     )
     assert evidence["result"] == "promoted"
+
+
+def test_copilot_risk_malformed_diff_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, _gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if (
+            command[0] == "uv"
+            and command[3].endswith("copilot_risk_snapshot_diff.py")
+            and "dump" not in command
+        ):
+            return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "copilot_risk",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 2
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "copilot_risk_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["malformed_diff"]
 
 
 def test_gold_regression_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
@@ -417,6 +498,342 @@ def test_subprocess_failure_writes_rejected_evidence_and_returns_two(
     )
     assert evidence["result"] == "rejected"
     assert evidence["rejection_reasons"] == ["subprocess_failed"]
+
+
+def test_empty_method_diff_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if (
+            command[0] == "uv"
+            and command[3].endswith("judge_snapshot_diff.py")
+            and "dump" not in command
+        ):
+            return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code != 0
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["malformed_diff"]
+
+
+def test_missing_eval_errors_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if command[0] == "uv" and command[3].endswith("eval_method_reclass_rules.py"):
+            output = Path(command[command.index("--out") + 1])
+            payload = {
+                "counts": {"records": 5, "dev": 3, "holdout": 2},
+                "splits": {
+                    "all": {
+                        "records": 5,
+                        "confusion": {
+                            "positive": {"positive": 3, "negative": 0, "hold": 0},
+                            "negative": {"positive": 0, "negative": 2, "hold": 0},
+                            "hold": {"positive": 0, "negative": 0, "hold": 0},
+                        },
+                    }
+                },
+            }
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code != 0
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["malformed_eval"]
+
+
+def test_eval_sample_count_mismatch_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if command[0] == "uv" and command[3].endswith("eval_method_reclass_rules.py"):
+            output = Path(command[command.index("--out") + 1])
+            records = 4 if "candidate" in output.name else 5
+            payload = {
+                "counts": {"records": records, "dev": 3, "holdout": records - 3},
+                "splits": {
+                    "all": {
+                        "records": records,
+                        "confusion": {
+                            "positive": {"positive": 2, "negative": 0, "hold": 0},
+                            "negative": {"positive": 0, "negative": 2, "hold": 0},
+                            "hold": {"positive": 0, "negative": 0, "hold": 0},
+                        },
+                    }
+                },
+                "errors": [],
+            }
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code != 0
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["sample_mismatch"]
+
+
+def test_empty_gold_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    gold.write_text("[]", encoding="utf-8")
+    _fake_process(monkeypatch)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code != 0
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["empty_gold"]
+
+
+def test_missing_diff_unexpected_key_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if (
+            command[0] == "uv"
+            and command[3].endswith("judge_snapshot_diff.py")
+            and "dump" not in command
+        ):
+            payload = {"expect": {"missing": []}}
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 1
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["rejection_reasons"] == ["malformed_diff"]
+
+
+def test_non_list_diff_unexpected_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if (
+            command[0] == "uv"
+            and command[3].endswith("judge_snapshot_diff.py")
+            and "dump" not in command
+        ):
+            payload = {"expect": {"unexpected": "R1", "missing": []}}
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 1
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["rejection_reasons"] == ["malformed_diff"]
+
+
+def test_gold_changed_during_gate_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(monkeypatch)
+    original_run = module.subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        result = original_run(command, **kwargs)
+        if command[0] == "uv" and command[3].endswith("eval_method_reclass_rules.py"):
+            gold.write_text(gold.read_text(encoding="utf-8").replace("qualification", "negative"))
+        return result
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 1
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["rejection_reasons"] == ["gold_changed"]
 
 
 def test_force_argument_is_rejected(tmp_path: Path) -> None:
