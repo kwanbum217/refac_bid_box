@@ -261,3 +261,26 @@ def test_period_reads_insurance_notice_contract_dates() -> None:
     assert len(findings) == 1
     assert findings[0].value is not None
     assert int(findings[0].value) == 366
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "참고사항: 계약 관련 문의는 담당부서로 연락",
+        "기타 문의 사항은 담당부서로 연락",
+    ],
+)
+def test_period_heading_resets_on_unrelated_phrase(between: str) -> None:
+    # 표 머리글과 값 사이에 기간과 무관한 안내 문구가 끼면 앞 머리글은 버립니다.
+    # 버리지 않으면 뒤에 나온 입찰일 같은 날짜가 계약기간으로 둔갑합니다.
+    texts = ("용역기간", between, "2027. 1. 1.", "~2027. 12. 31.")
+
+    assert _clause_findings(texts, PERIOD) == []
+
+
+def test_period_heading_attaches_to_next_date_cell() -> None:
+    # 머리글 바로 다음 단위가 날짜 값이면 표 머리글-값 연결로 보아 그대로 읽습니다.
+    findings = _clause_findings(("용역기간", "2027. 1. 1.", "~2027. 12. 31."), PERIOD)
+
+    assert len(findings) == 1
+    assert int(findings[0].value) == 365
