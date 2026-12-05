@@ -423,3 +423,28 @@ def test_diff_empty_snapshots_exit_zero(tmp_path: Path, capsys: pytest.CaptureFi
     assert payload["counts"]["after_rows"] == 0
     assert payload["counts"]["changed_rows"] == 0
     assert payload["expect"]["unintended_count"] == 0
+
+
+def test_dump_industry_clauses_off_excludes_industry_rows(isolated_db: Any, tmp_path: Path) -> None:
+    from src.app.services.copilot import risk_scan
+
+    script = _script()
+    _seed_notice(
+        isolated_db,
+        "R26BK0003",
+        text="발주기관이 요구하면 계약상대자는 투입 인력을 즉시 교체하여야 하며 이의를 제기할 수 없다.",
+    )
+    on_path = tmp_path / "on.tsv"
+    off_path = tmp_path / "off.tsv"
+    before = risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED
+
+    args_on = ["dump", "--industry-clauses", "on", "--output", str(on_path)]
+    args_off = ["dump", "--industry-clauses", "off", "--output", str(off_path)]
+    assert script.main(args_on, session=isolated_db) == 0
+    assert script.main(args_off, session=isolated_db) == 0
+
+    on_clauses = {line[2] for line in _read_tsv(on_path)[1:]}
+    off_clauses = {line[2] for line in _read_tsv(off_path)[1:]}
+    assert on_clauses & set(risk_scan.INDUSTRY_CLAUSES)
+    assert not off_clauses & set(risk_scan.INDUSTRY_CLAUSES)
+    assert before == risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED
