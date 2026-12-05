@@ -257,15 +257,24 @@ def test_merge_requires_candidate_descendant_from_current_main(tmp_path: Path) -
 
 
 def test_merge_hook_rejection_aborts_merge_without_push(tmp_path: Path) -> None:
+    import subprocess
+
     from scripts.judge_autopilot import AutopilotError
 
     autopilot = _autopilot(tmp_path)
-    autopilot.context["builder"] = {"branch": "judge/autopilot/test"}
+    autopilot.context["builder"] = {
+        "branch": "judge/autopilot/test",
+        "worktree": str(tmp_path / "candidate"),
+    }
     autopilot._git_output = (
         lambda *args, **kwargs: (  # type: ignore[method-assign]
             "main" if args[:2] == ("branch", "--show-current") else ""
         )
     )
+    # 훅 파일 생성 (pre-commit 포함)
+    hook_file = tmp_path / ".git" / "hooks" / "prepare-commit-msg"
+    hook_file.parent.mkdir(parents=True, exist_ok=True)
+    hook_file.write_text("#!/bin/sh\n# pre-commit hook\n", encoding="utf-8")
     commands: list[list[str]] = []
 
     def run(command, **kwargs):
@@ -615,6 +624,12 @@ def test_gate_passes_only_when_result_promoted(tmp_path: Path) -> None:
         "worktree": str(tmp_path / "candidate"),
         "expect_path": str(tmp_path / "expect.json"),
     }
+    candidate_repo = tmp_path / "candidate"
+    candidate_repo.mkdir(parents=True)
+    # 게이트 결과 파일 생성
+    gate_result_path = autopilot.paths["work_dir"] / "promote" / "gate_result.json"
+    gate_result_path.parent.mkdir(parents=True, exist_ok=True)
+    gate_result_path.write_text('{"result": "promoted"}', encoding="utf-8")
 
     def runner(command, **kwargs):
         argv = list(command)

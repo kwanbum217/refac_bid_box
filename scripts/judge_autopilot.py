@@ -315,6 +315,83 @@ class Autopilot:
             rendered.append(text)
         return rendered
 
+    def _verify_completed_stage(
+        self, stage: str, state: dict[str, Any], stage_state: dict[str, Any]
+    ) -> bool:
+        """완료된 단계의 검증을 다시 수행한다.
+
+        gate, shadow 단계는 검증 실패 시 False를 반환해 재실행을 유도한다.
+        merge 단계는 검증 실패 시 예외를 발생시켜 중단한다.
+        Returns:
+            True: 검증 통과, False: 재실행 필요 (gate, shadow만 해당)
+        """
+        import hashlib
+
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            return True
+        candidate_repo = Path(str(builder.get("worktree") or self.repo_root))
+        if not candidate_repo.exists():
+            return True
+        current_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+
+        if stage == "gate":
+            build_result = state["stages"].get("build", {}).get("result", {})
+            build_commit = build_result.get("candidate_commit")
+            gate_result = stage_state.get("result", {})
+            gate_commit = gate_result.get("candidate_commit")
+            gate_sha = gate_result.get("gate_result_sha256")
+            if not build_commit or not gate_commit or not gate_sha:
+                return False
+            if build_commit != gate_commit or gate_commit != current_commit:
+                return False
+            gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
+            if not gate_result_path.exists():
+                return False
+            gate_json = gate_result_path.read_text(encoding="utf-8")
+            actual_sha = hashlib.sha256(gate_json.encode()).hexdigest()
+            if actual_sha != gate_sha:
+                return False
+            gate_payload = json.loads(gate_json)
+            return gate_payload.get("result") == "promoted"
+
+        elif stage == "shadow":
+            gate_result = state["stages"].get("gate", {}).get("result", {})
+            gate_commit = gate_result.get("candidate_commit")
+            shadow_result = stage_state.get("result", {})
+            shadow_commit = shadow_result.get("candidate_commit")
+            if not gate_commit or not shadow_commit:
+                return False
+            return gate_commit == shadow_commit == current_commit
+
+        elif stage == "merge":
+            gate_result = state["stages"].get("gate", {}).get("result", {})
+            gate_commit = gate_result.get("candidate_commit")
+            gate_sha = gate_result.get("gate_result_sha256")
+            shadow_result = state["stages"].get("shadow", {}).get("result", {})
+            shadow_commit = shadow_result.get("candidate_commit")
+            if not gate_commit or not gate_sha or not shadow_commit:
+                raise AutopilotError(
+                    "병합 검증 정보가 불완전합니다. 게이트/섀도를 다시 실행합니다."
+                )
+            if gate_commit != shadow_commit or shadow_commit != current_commit:
+                raise AutopilotError(
+                    f"후보 커밋이 변경되었습니다 (gate: {gate_commit[:8]}, shadow: {shadow_commit[:8]}, current: {current_commit[:8]}). 병합을 중단합니다."
+                )
+            gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
+            if not gate_result_path.exists():
+                raise AutopilotError("게이트 결과 파일이 없습니다. 게이트를 다시 실행합니다.")
+            gate_json = gate_result_path.read_text(encoding="utf-8")
+            actual_sha = hashlib.sha256(gate_json.encode()).hexdigest()
+            if actual_sha != gate_sha:
+                raise AutopilotError("게이트 결과 파일이 변경되었습니다. 게이트를 다시 실행합니다.")
+            gate_payload = json.loads(gate_json)
+            if gate_payload.get("result") != "promoted":
+                raise AutopilotError(
+                    f"게이트 결과가 promoted가 아닙니다: {gate_payload.get('result')!r}"
+                )
+            return True
+
     def run(self) -> dict[str, Any]:
         """고리를 실행하고 최종 상태를 반환한다."""
         self._acquire_lock()
@@ -333,7 +410,18 @@ class Autopilot:
                     stage_state = {"status": "pending"}
                     state["stages"][stage] = stage_state
                 if stage_state.get("status") == "completed":
-                    continue
+                    # 게이트, 섀도, 병합 단계는 완료되어도 검증을 다시 수행한다.
+                    if stage in ("gate", "shadow", "merge"):
+                        verified = self._verify_completed_stage(stage, state, stage_state)
+                        if not verified:
+                            # 검증 실패: 단계를 다시 실행하도록 상태를 되돌림
+                            stage_state.clear()
+                            stage_state.update({"status": "pending"})
+                        else:
+                            continue
+                    else:
+                        # 다른 완료된 단계는 건너뜀
+                        continue
 
                 state["current_stage"] = stage
                 stage_state.clear()
@@ -410,7 +498,14 @@ class Autopilot:
         if stage == "candidates":
             return {"selected": self.context.get("selected_candidates", [])}
         if stage == "gate":
-            return {"passed": True}
+            gate_ctx = self.context.get("gate", {})
+            return {
+                "passed": True,
+                "candidate_commit": gate_ctx.get("candidate_commit"),
+                "gate_result_sha256": gate_ctx.get("gate_result_sha256"),
+            }
+        if stage in ("build", "shadow"):
+            return self.context.get(stage, {})
         return self.context.get(stage, {})
 
     def _execute_stage(self, stage: str) -> None:
@@ -780,6 +875,9 @@ class Autopilot:
             "worktree": str(worktree),
             "expect_path": str(expect_path),
         }
+        # 후보 브랜치 HEAD 커밋 해시 기록 (게이트/섀도/병합 검증용)
+        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=worktree)
+        self.context["build"] = {"candidate_commit": candidate_commit}
         attempted = self._load_attempted()
         for item in selected:
             candidate_id = str(
@@ -904,6 +1002,17 @@ risk: high
         result_value = _find_value(payload, {"result"})
         if result_value != "promoted":
             raise AutopilotError(f"승격 게이트 결과가 promoted가 아닙니다: {result_value!r}")
+        # 후보 커밋 해시 및 게이트 결과 sha256 기록 (검증용)
+        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
+        gate_json = gate_result_path.read_text(encoding="utf-8")
+        import hashlib
+
+        gate_sha = hashlib.sha256(gate_json.encode()).hexdigest()
+        self.context["gate"] = {
+            "candidate_commit": candidate_commit,
+            "gate_result_sha256": gate_sha,
+        }
 
     def _read_rule_version(self, repo: Path) -> str:
         source = repo / "src/app/services/method_reclass_rules.py"
@@ -948,9 +1057,12 @@ risk: high
             },
         )
         self._run(command, cwd=candidate_repo)
+        # 후보 커밋 해시 기록 (병합 검증용)
+        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
         self.context["shadow"] = {
             "base_version": base_version,
             "target_version": target_version,
+            "candidate_commit": candidate_commit,
         }
 
     def _git_output(self, *args: str, cwd: Path | None = None) -> str:
@@ -976,10 +1088,22 @@ risk: high
         )
         if ancestor.returncode != 0:
             raise AutopilotError("후보 브랜치가 현재 main의 후손이 아닙니다.")
-        # core.hooksPath 확인: 설정되지 않았거나 pre-commit 기본값이어야 함
-        hooks_path = self._git_output("config", "--get", "core.hooksPath")
+        # core.hooksPath 확인: 설정되지 않음(종료 1)은 정상, 설정된 경우 .git/hooks만 허용
+        hooks_path_result = self._run(
+            ["git", "config", "--get", "core.hooksPath"],
+            cwd=self.repo_root,
+            check=False,
+        )
+        hooks_path = hooks_path_result.stdout.strip() if hooks_path_result.returncode == 0 else ""
         if hooks_path and hooks_path != ".git/hooks":
             raise AutopilotError(f"core.hooksPath가 예기치 않은 값입니다: {hooks_path}")
+        # prepare-commit-msg 훅 존재 및 pre-commit 포함 확인
+        hook_file = self.repo_root / ".git" / "hooks" / "prepare-commit-msg"
+        if not hook_file.exists():
+            raise AutopilotError("prepare-commit-msg 훅이 설치되지 않았습니다.")
+        hook_content = hook_file.read_text(encoding="utf-8")
+        if "pre-commit" not in hook_content:
+            raise AutopilotError("prepare-commit-msg 훅에 pre-commit이 포함되어 있지 않습니다.")
         candidate_repo = Path(str(builder.get("worktree") or self.repo_root))
         merge_checks = (
             (
