@@ -86,6 +86,8 @@ class PromotionRequest:
     candidate_confusion: ConfusionMatrix | None = None
     base_precision_recall: tuple[float, float] | None = None
     candidate_precision_recall: tuple[float, float] | None = None
+    gold_regressions: int | None = None
+    forced_rejection_reasons: tuple[str, ...] = ()
 
 
 def sha256_file(path: Path) -> str:
@@ -140,7 +142,17 @@ def evaluate(request: PromotionRequest) -> dict[str, Any]:
         raise FileNotFoundError(f"기준선 파일이 없습니다: {request.baseline_snapshot}")
 
     checks: list[dict[str, Any]] = []
-    if request.domain == DOMAIN_METHOD_RECLASS:
+    if request.forced_rejection_reasons:
+        checks.extend(
+            {
+                "id": reason,
+                "command": "preflight",
+                "result": GATE_NOT_MET,
+                "count": 1,
+            }
+            for reason in request.forced_rejection_reasons
+        )
+    elif request.domain == DOMAIN_METHOD_RECLASS:
         checks.extend(_method_reclass_checks(request))
     else:
         checks.extend(_copilot_risk_checks(request))
@@ -173,10 +185,12 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
     if request.base_confusion is None or request.candidate_confusion is None:
         raise ValueError("적격심사 게이트에는 기준·후보 혼동행렬이 필요합니다.")
 
-    regressions = 0
-    for path in request.gold_paths:
-        count, _keys = gold_regressions(path)
-        regressions += count
+    regressions = request.gold_regressions
+    if regressions is None:
+        regressions = 0
+        for path in request.gold_paths:
+            count, _keys = gold_regressions(path)
+            regressions += count
     snapshot_count, _unexpected, _missing = snapshot_changes(request.snapshot_diff)
     error_increase = (
         request.candidate_confusion.confirmed_errors() - request.base_confusion.confirmed_errors()
