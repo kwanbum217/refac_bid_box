@@ -46,6 +46,7 @@ ALLOWLIST_PATTERNS = (
     "src/app/services/judge/plugins/*.py",
     "src/app/services/method_reclass_rules.py",
     "src/app/services/copilot_risk*.py",
+    "src/app/services/copilot/risk_scan.py",
     "src/app/services/judge/rules*.py",
     "tests/test_*.py",
     "artifacts/judge_promotion/*",
