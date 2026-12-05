@@ -691,6 +691,10 @@ jobs:
       # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run judge shadow load coverage tests
         run: uv run pytest tests/test_judge_shadow_load_20261205.py -q -p no:cacheprovider
+      # 합의 골드 투표 워커의 모델별 기동, 완료·시간 초과 회수, 투표표 검증과
+      # 워크트리 경계 차단이 올바른지 확인합니다. 실제 Orca 워커는 띄우지 않습니다.
+      - name: Run judge vote dispatch tests
+        run: uv run pytest tests/test_judge_vote_dispatch_20261205.py -q -p no:cacheprovider
 
       # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
       # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
