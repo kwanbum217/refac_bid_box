@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """판정 규칙 버전 변경의 승격 증거를 병합 전에 검증합니다.
 
-두 규칙 파일의 ``RULE_VERSION``이 HEAD와 MERGE_HEAD 사이에서 바뀐 경우에만
-``artifacts/judge_promotion/<domain>_<새 버전>.json`` 승격 증거를 요구합니다.
-증거는 MERGE_HEAD 트리에 포함되어야 하며, 평가한 커밋 이후에는 증거 파일 외의
-코드가 바뀌지 않았어야 합니다.
+두 규칙 파일의 ``RULE_VERSION``이 HEAD와 병합 결과 인덱스 사이에서 바뀐
+경우에만 ``artifacts/judge_promotion/<domain>_<새 버전>.json`` 승격 증거를
+요구합니다. 증거와 평가 이후 변경 여부는 인덱스를 기준으로 확인하며, 인덱스의
+버전만 MERGE_HEAD와 다르면 충돌 해결로 만들어진 버전으로 차단합니다.
 """
 
 from __future__ import annotations
@@ -48,8 +48,14 @@ def run_git(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def read_git_file(revision: str, path: str) -> str | None:
-    """Git revision에 포함된 파일을 읽습니다."""
-    result = run_git("show", f"{revision}:{path}")
+    """Git revision 또는 스테이징 인덱스에 포함된 파일을 읽습니다."""
+    if revision == ":":
+        spec = f":{path}"
+    elif revision.startswith(":"):
+        spec = revision
+    else:
+        spec = f"{revision}:{path}"
+    result = run_git("show", spec)
     if result.returncode != 0:
         return None
     return result.stdout
@@ -104,7 +110,7 @@ def sha256_file(path: Path) -> str:
 
 
 def load_evidence(source: str, path: str) -> dict[str, Any] | None:
-    """MERGE_HEAD 트리의 승격 증거 JSON을 읽습니다."""
+    """스테이징 인덱스의 승격 증거 JSON을 읽습니다."""
     try:
         payload = json.loads(source)
     except json.JSONDecodeError:
@@ -120,6 +126,14 @@ def load_evidence(source: str, path: str) -> dict[str, Any] | None:
 def git_name_only(revision: str, merge_head: str) -> list[str]:
     """두 커밋 사이에서 변경된 경로를 반환합니다."""
     result = run_git("diff", "--name-only", revision, merge_head)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def git_cached_name_only(revision: str) -> list[str]:
+    """커밋과 스테이징 인덱스 사이에서 변경된 경로를 반환합니다."""
+    result = run_git("diff", "--cached", "--name-only", revision)
     if result.returncode != 0:
         return []
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -206,7 +220,7 @@ def validate_evidence(
                 f"증거 candidate_tree가 평가 커밋의 tree와 다릅니다: "
                 f"{candidate_tree} != {expected_tree}"
             )
-        changed_paths = git_name_only(resolved_commit, merge_head)
+        changed_paths = git_cached_name_only(resolved_commit)
         invalid_paths = [item for item in changed_paths if not item.startswith(f"{EVIDENCE_DIR}/")]
         if invalid_paths:
             errors.append("증거 평가 이후 코드가 변경되었습니다: " + ", ".join(invalid_paths))
@@ -240,37 +254,43 @@ def validate_evidence(
 
 
 def verify_merge() -> tuple[int, str]:
-    """현재 MERGE_HEAD의 규칙 버전 변경과 승격 증거를 검증합니다."""
+    """현재 병합 결과 인덱스의 규칙 버전 변경과 승격 증거를 검증합니다."""
     merge_head_result = run_git("rev-parse", "--verify", "MERGE_HEAD")
     if merge_head_result.returncode != 0 or not merge_head_result.stdout.strip():
         return 0, "[premerge-judge-promotion] MERGE_HEAD가 없어 검사를 건너뜁니다."
     merge_head = merge_head_result.stdout.strip()
 
-    changed = set(git_name_only("HEAD", merge_head))
     changed_domains: list[tuple[RuleTarget, str, str]] = []
     for target in TARGETS:
-        if target.path not in changed:
-            continue
         old_version = rule_version("HEAD", target.path)
-        new_version = rule_version(merge_head, target.path)
+        new_version = rule_version(":", target.path)
+        if old_version == new_version:
+            continue
         if old_version is None or new_version is None:
             return 1, (
                 f"[premerge-judge-promotion] 규칙 버전 판독 실패: {target.path} "
-                f"(HEAD={old_version!r}, MERGE_HEAD={new_version!r})"
+                f"(HEAD={old_version!r}, INDEX={new_version!r})"
             )
-        if old_version != new_version:
-            changed_domains.append((target, old_version, new_version))
+        changed_domains.append((target, old_version, new_version))
 
     if not changed_domains:
         return 0, "[premerge-judge-promotion] 규칙 버전 변경이 없어 검사를 건너뜁니다."
 
     all_errors: list[str] = []
     for target, old_version, new_version in changed_domains:
+        merge_head_version = rule_version(merge_head, target.path)
+        if merge_head_version is None or new_version != merge_head_version:
+            all_errors.append(
+                "[premerge-judge-promotion] version_introduced_by_conflict_resolution: "
+                f"{target.path} (MERGE_HEAD={merge_head_version!r}, INDEX={new_version!r})"
+            )
+            continue
+
         evidence_path = f"{EVIDENCE_DIR}/{target.domain}_{new_version}.json"
-        evidence_source = read_git_file(merge_head, evidence_path)
+        evidence_source = read_git_file(":", evidence_path)
         if evidence_source is None:
             all_errors.append(
-                f"[premerge-judge-promotion] 승격 증거가 MERGE_HEAD 트리에 없습니다: {evidence_path}"
+                f"[premerge-judge-promotion] 승격 증거가 병합 결과 인덱스에 없습니다: {evidence_path}"
             )
             continue
         evidence = load_evidence(evidence_source, evidence_path)

@@ -201,6 +201,102 @@ def test_base_version_mismatch_is_rejected(tmp_path: Path) -> None:
     assert "base_version" in result.stderr
 
 
+def test_conflict_resolution_version_without_evidence_is_rejected(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    (repo / "README.txt").write_text("병합 대상 변경\n", encoding="utf-8")
+    _git(repo, "add", "README.txt")
+    _git(repo, "commit", "-m", "병합 대상 변경")
+    _merge_feature(repo)
+    _write_rule(repo, METHOD_RULE, "v2")
+    _git(repo, "add", METHOD_RULE)
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 1
+    assert "version_introduced_by_conflict_resolution" in result.stderr
+
+
+def test_conflict_resolution_version_with_evidence_is_rejected(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    candidate = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-b", "feature")
+    _write_evidence(repo, _evidence(repo, commit=candidate))
+    (repo / "README.txt").write_text("병합 대상 변경\n", encoding="utf-8")
+    _git(repo, "add", "artifacts", "README.txt")
+    _git(repo, "commit", "-m", "승격 증거와 병합 대상 변경")
+    _merge_feature(repo)
+    _write_rule(repo, METHOD_RULE, "v2")
+    _git(repo, "add", METHOD_RULE)
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 1
+    assert "version_introduced_by_conflict_resolution" in result.stderr
+
+
+def test_merge_head_version_and_index_version_with_valid_evidence_passes(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    _write_rule(repo, METHOD_RULE, "v2")
+    _git(repo, "add", METHOD_RULE)
+    _git(repo, "commit", "-m", "규칙 버전 변경")
+    candidate = _git(repo, "rev-parse", "HEAD")
+    _write_evidence(repo, _evidence(repo, commit=candidate))
+    _git(repo, "add", "artifacts/judge_promotion/method_reclass_v2.json")
+    _git(repo, "commit", "-m", "승격 증거 기록")
+    _merge_feature(repo)
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "method_reclass(v1->v2)" in result.stdout
+
+
+def test_index_code_change_after_evidence_commit_is_rejected(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    _write_rule(repo, METHOD_RULE, "v2")
+    _git(repo, "add", METHOD_RULE)
+    _git(repo, "commit", "-m", "규칙 버전 변경")
+    candidate = _git(repo, "rev-parse", "HEAD")
+    _write_evidence(repo, _evidence(repo, commit=candidate))
+    _git(repo, "add", "artifacts/judge_promotion/method_reclass_v2.json")
+    _git(repo, "commit", "-m", "승격 증거 기록")
+    _merge_feature(repo)
+    (repo / "src" / "changed_after_evidence.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", "src/changed_after_evidence.py")
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 1
+    assert "평가 이후" in result.stderr
+
+
+def test_equivalent_rule_version_spelling_is_not_a_version_change(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    rule_path = repo / METHOD_RULE
+    rule_path.write_text("RULE_VERSION = 'v1'\n", encoding="utf-8")
+    _git(repo, "add", METHOD_RULE)
+    _git(repo, "commit", "-m", "규칙 버전 표기 변경")
+    _merge_feature(repo)
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "규칙 버전 변경이 없어" in result.stdout
+
+
+def test_normal_commit_without_merge_head_skips_gate(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+
+    result = _run_gate(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "MERGE_HEAD가 없어" in result.stdout
+
+
 def test_risk_rule_uses_copilot_risk_evidence(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     _git(repo, "checkout", "-b", "feature")
