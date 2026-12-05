@@ -718,6 +718,12 @@ jobs:
       - name: Run judge autopilot state machine tests
         run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
 
+      # 판정 자동 실행기의 단계 간 연결을 끝에서 끝까지 확인합니다. collect 가 쓴
+      # 규칙 판정 결과를 gold_prepare·gold_vote·gold_collect·candidates 가 실제
+      # 파일로 이어 받는지 보며, DB 조회와 모델 호출만 대체합니다.
+      - name: Run judge autopilot end to end wiring tests
+        run: uv run pytest tests/test_judge_autopilot_e2e_20261206.py -q -p no:cacheprovider
+
       # 승격 버전의 적격심사·독소조항 주간 분포를 직전 4주 기준선과 비교하고,
       # 겹치지 않는 2개 창 연속 드리프트에서만 경보하는지 확인합니다.
       # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.

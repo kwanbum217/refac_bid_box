@@ -492,3 +492,142 @@ def test_risk_candidates_use_sentence_window_and_rule_levels() -> None:
     assert "이전 문장입니다" in candidates[0].text
     assert "하루 3%" in candidates[0].text
     assert candidates[0].location["clause"] == "지체상금"
+
+
+def _script_module() -> Any:
+    import importlib.util
+
+    path = Path(__file__).parents[1] / "scripts/judge_llm_review.py"
+    assert path.is_file(), "LLM 그림자 검토 실행기가 있어야 합니다"
+    spec = importlib.util.spec_from_file_location("judge_llm_review_script", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_text_cache(cache_dir: Path, bid_no: str, order: str, texts: list[str]) -> None:
+    import gzip
+
+    units = [[f"공고문.pdf#쪽 {index + 1}", text] for index, text in enumerate(texts)]
+    payload = json.dumps({"units": units}, ensure_ascii=False).encode("utf-8")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / f"{bid_no}_{order}.json.gz").write_bytes(gzip.compress(payload))
+
+
+def test_method_items_fall_back_to_reclass_text_cache(tmp_path: Path) -> None:
+    script = _script_module()
+    _write_text_cache(
+        tmp_path,
+        "R26BK00000001",
+        "000",
+        ["조달청 일반용역 적격심사 세부기준에 따른다.", "적격심사 통과점수는 80점이다."],
+    )
+    row = SimpleNamespace(
+        bid_ntce_no="R26BK00000001",
+        bid_ntce_ord="000",
+        file_id=None,
+        verdict="undetermined",
+        reason="stored_rule_result",
+        standard_name=None,
+        standard_issuer=None,
+        standard_ref=None,
+        rule_key=None,
+        pass_score=None,
+        quote="",
+        location="",
+        rule_version="r14",
+    )
+
+    class Session:
+        def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(scalars=lambda: [row])
+
+    items = script._method_items(Session(), 10, tmp_path)
+
+    assert len(items) == 1
+    assert items[0]["notice_key"] == "R26BK00000001:000"
+    assert items[0]["candidates"], "텍스트 캐시 문단으로 후보를 만들어야 합니다"
+    assert items[0]["document_units"] == 2
+
+
+def test_judge_results_payload_keeps_rule_verdict_and_candidates() -> None:
+    script = _script_module()
+    module = _module()
+    candidate = module.ReviewCandidate(
+        index=1,
+        text="조달청 일반용역 적격심사 세부기준에 따른다.",
+        location={"file_name": "공고문.pdf", "location": "쪽 1"},
+        rule_ids=("D1_standard_only",),
+        score=90,
+    )
+    item = {
+        "notice_key": "R26BK00000001:000",
+        "domain": "method_reclass",
+        "rule_version": "r14",
+        "rule_verdict": "undetermined",
+        "allowed_codes": ("reclass", "undetermined"),
+        "candidates": (candidate,),
+        "fallback_quote": "",
+        "fallback_location": {"location": "쪽 1"},
+        "document_units": 2,
+    }
+    record = _record(module, notice_key="R26BK00000001:000", code="reclass", accepted=True)
+    record = module.ReviewRecord(
+        notice_key=record.notice_key,
+        domain=record.domain,
+        rule_version="r14",
+        rule_verdict="undetermined",
+        decision=record.decision,
+        quote=candidate.text,
+        model=record.model,
+        prompt_version=record.prompt_version,
+        timestamp=record.timestamp,
+        failure_type=None,
+        attempted=True,
+    )
+
+    payload = script.judge_results_payload(
+        [item], [record], domain="method_reclass", rule_version="r14"
+    )
+
+    entry = payload["results"]["R26BK00000001:000"]
+    assert entry["actual"] == "undetermined"
+    assert entry["verdict"] == "undetermined"
+    assert entry["candidates"][0]["text"] == candidate.text
+    assert entry["candidates"][0]["location"]["file_name"] == "공고문.pdf"
+    assert entry["attempted"] is True
+    assert entry["llm"]["code"] == "reclass"
+    assert payload["with_candidates"] == 1
+
+
+def test_judge_results_payload_keeps_fallback_quote_as_finding() -> None:
+    script = _script_module()
+    module = _module()
+    item = {
+        "notice_key": "R26BK00000002:000",
+        "domain": "method_reclass",
+        "rule_version": "r14",
+        "rule_verdict": "undetermined",
+        "allowed_codes": ("reclass", "undetermined"),
+        "candidates": (),
+        "fallback_quote": "조달청 일반용역 적격심사 세부기준에 따른다.",
+        "fallback_location": {"location": "쪽 1"},
+        "document_units": 0,
+    }
+    record = _record(
+        module,
+        notice_key="R26BK00000002:000",
+        code=None,
+        accepted=False,
+        quote=item["fallback_quote"],
+    )
+
+    payload = script.judge_results_payload(
+        [item], [record], domain="method_reclass", rule_version="r14"
+    )
+
+    entry = payload["results"]["R26BK00000002:000"]
+    assert entry["candidates"] == []
+    assert entry["findings"][0]["quote"] == item["fallback_quote"]
+    assert payload["with_candidates"] == 0

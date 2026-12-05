@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import sys
 from collections import defaultdict
@@ -39,7 +40,53 @@ def _parse_args() -> argparse.Namespace:
         help="LLM 제공자. 그림자 실행은 Ollama로 고정합니다",
     )
     parser.add_argument("--max-output-tokens", type=int, default=256)
+    parser.add_argument(
+        "--text-cache",
+        type=Path,
+        default=Path(".cache/reclass_batch/texts"),
+        help="낙찰방법 재분류 배치가 남긴 공고 텍스트 캐시 디렉터리",
+    )
+    parser.add_argument(
+        "--judge-results",
+        type=Path,
+        default=None,
+        help="규칙 판정 결과 JSON 출력 경로(기본: output-dir/rule_judge_results.json)",
+    )
     return parser.parse_args()
+
+
+def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> list[Any]:
+    """재분류 배치 텍스트 캐시에서 공고 문단을 읽는다.
+
+    ``notice_method_reclassifications.file_id``는 적재기가 채우지 않으므로
+    적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 배치가 남긴 캐시를
+    같은 키로 읽어 후보 근거를 확보한다.
+    """
+    from src.app.services.method_reclass_rules import TextSegment
+
+    path = cache_dir / f"{bid_ntce_no}_{bid_ntce_ord}.json.gz"
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(gzip.decompress(path.read_bytes()))
+    except (OSError, ValueError):
+        return []
+    units = payload.get("units") if isinstance(payload, dict) else None
+    if not isinstance(units, list):
+        return []
+    segments: list[TextSegment] = []
+    for unit in units:
+        if not isinstance(unit, (list, tuple)) or len(unit) < 2:
+            continue
+        text = str(unit[1] or "")
+        if not text.strip():
+            continue
+        location = str(unit[0] or "")
+        file_name, separator, place = location.rpartition("#")
+        if not separator:
+            file_name, place = location, ""
+        segments.append(TextSegment(file_name=file_name, location=place, text=text))
+    return segments
 
 
 def _stored_segments(
@@ -80,7 +127,7 @@ def _stored_segments(
     return segments, units
 
 
-def _method_items(session: Any, limit: int) -> list[dict[str, object]]:
+def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, object]]:
     from src.app.models.method_reclass import NoticeMethodReclassification
     from src.app.services.method_reclass_rules import (
         RULE_VERSION as method_rule_version,
@@ -101,6 +148,8 @@ def _method_items(session: Any, limit: int) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     for row in rows:
         segments, _units = _stored_segments(session, row.file_id)
+        if not segments:
+            segments = _cached_segments(text_cache, row.bid_ntce_no, row.bid_ntce_ord)
         verdict = ReclassVerdict(
             verdict=row.verdict,
             reason="stored_rule_result",
@@ -126,6 +175,8 @@ def _method_items(session: Any, limit: int) -> list[dict[str, object]]:
                 "allowed_codes": llm_review.METHOD_RECLASS_CODES,
                 "candidates": candidates,
                 "fallback_quote": row.quote or "",
+                "fallback_location": {"location": row.location} if row.location else {},
+                "document_units": len(segments),
             }
         )
     return items
@@ -160,6 +211,7 @@ def _risk_items(session: Any, limit: int) -> list[dict[str, object]]:
                 "allowed_codes": llm_review.COPILOT_RISK_CODES,
                 "candidates": candidates,
                 "fallback_quote": findings[0].quote or "",
+                "fallback_location": {},
             }
         )
     return items
@@ -218,6 +270,91 @@ def _run_item(
     )
 
 
+def _write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def judge_results_payload(
+    items: list[dict[str, object]],
+    records: list[llm_review.ReviewRecord],
+    *,
+    domain: str,
+    rule_version: str,
+) -> dict[str, object]:
+    """다음 단계가 읽는 규칙 판정 결과 매핑을 만든다.
+
+    키는 공고 키이고, 값에는 규칙 확정 결과(``actual``)와 후보 문단, 보류 사유
+    문구를 남긴다. LLM 결정은 그림자 기록으로만 덧붙이고 규칙 결과를 바꾸지 않는다.
+    """
+    by_key = {record.notice_key: record for record in records}
+    results: dict[str, dict[str, object]] = {}
+    with_candidates = 0
+    attempted = 0
+    for item in items:
+        key = str(item["notice_key"])
+        record = by_key.get(key)
+        if record is None:
+            continue
+        raw_candidates = item["candidates"]
+        candidates = [
+            {
+                "index": candidate.index,
+                "text": candidate.text,
+                "location": dict(candidate.location),
+                "rule_ids": list(candidate.rule_ids),
+                "score": candidate.score,
+            }
+            for candidate in raw_candidates
+            if isinstance(candidate, llm_review.ReviewCandidate)
+        ]
+        entry: dict[str, object] = {
+            "domain": record.domain,
+            "rule_version": record.rule_version,
+            "verdict": record.rule_verdict,
+            "actual": record.rule_verdict,
+            "quote": record.quote,
+            "location": dict(item.get("fallback_location") or {}),
+            "candidates": candidates,
+            "attempted": record.attempted,
+            "llm": {
+                "model": record.model,
+                "prompt_version": record.prompt_version,
+                "code": record.decision.code,
+                "candidate_index": record.decision.candidate_index,
+                "accepted": record.decision.accepted,
+                "failure_type": record.failure_type,
+            },
+        }
+        if not candidates and record.quote.strip():
+            entry["findings"] = [
+                {
+                    "quote": record.quote,
+                    "location": dict(item.get("fallback_location") or {}),
+                }
+            ]
+        results[key] = entry
+        if candidates:
+            with_candidates += 1
+        if record.attempted:
+            attempted += 1
+    return {
+        "schema": "JUDGE_RULE_RESULTS_V1",
+        "domain": domain,
+        "rule_version": rule_version,
+        "generated_at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
+        "items": len(results),
+        "attempted": attempted,
+        "with_candidates": with_candidates,
+        "results": results,
+    }
+
+
 def main() -> int:
     args = _parse_args()
     from src.app.core.db import SessionLocal
@@ -235,7 +372,7 @@ def main() -> int:
     )
     with SessionLocal() as session:
         if args.domain == "method_reclass":
-            items = _method_items(session, args.limit)
+            items = _method_items(session, args.limit, args.text_cache)
         else:
             items = _risk_items(session, args.limit)
 
@@ -254,6 +391,14 @@ def main() -> int:
         rule_version=version,
         output_path=candidates_path,
     )
+    judge_results_path = args.judge_results or (args.output_dir / "rule_judge_results.json")
+    judge_results = judge_results_payload(
+        items,
+        records,
+        domain=args.domain,
+        rule_version=version,
+    )
+    _write_json(judge_results_path, judge_results)
     summary = {
         "domain": args.domain,
         "rule_version": version,
@@ -263,6 +408,9 @@ def main() -> int:
         "runtime_path": str(runtime_path),
         "rule_candidates_path": str(candidates_path),
         "rule_candidate_count": len(rule_candidates),
+        "judge_results_path": str(judge_results_path),
+        "judge_results_items": int(judge_results["items"]),
+        "judge_results_with_candidates": int(judge_results["with_candidates"]),
         "shadow_only": True,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
