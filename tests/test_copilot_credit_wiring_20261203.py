@@ -40,11 +40,11 @@ NOW = datetime(2026, 12, 3, 3, 0, 0)
 DEC_PERIOD_START = datetime(2026, 11, 30, 15, 0, 0)
 
 NOTICE_NO = "R26BK00000001"
-QUOTA_TEXT = "이번 달 이용량을 모두 사용했습니다"
+QUOTA_TEXT = "이번 달 심층 리포트 사용량을 모두 사용했습니다"
 
 
 def _pdf_path(pk: int) -> str:
-    return f"/bids/{pk}/strategy/report.pdf"
+    return f"/bids/{pk}/report.pdf"
 
 
 @pytest.fixture
@@ -134,8 +134,9 @@ def _patch_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
     """실제 글꼴·PDF 생성 없이 라우트 분기만 확인합니다."""
     monkeypatch.setattr("src.app.api.ui.resolve_font_path", lambda _path: "/tmp/test-font.ttf")
     monkeypatch.setattr(
-        "src.app.api.ui.render_strategy_pdf",
-        lambda **_kwargs: b"%PDF-1.4 credit-wiring-test",
+        "src.app.api.ui.render_notice_report_pdf",
+        lambda *_args, **_kwargs: b"%PDF-1.4 credit-wiring-test",
+        raising=False,
     )
 
 
@@ -202,15 +203,14 @@ def test_print_blocked_shows_credit_balance(credit_client, isolated_db, monkeypa
     _seed_interval(isolated_db)
 
     response = credit_client.get(_print_path(bid.id))
-    body = response.text
+    body = response.json()["detail"]
 
-    assert response.status_code == 200
+    assert response.status_code == 403
     assert QUOTA_TEXT in body
-    assert "1 / 1" in body
-    assert "보유 크레딧 0개" in body
-    assert "필요 1개" in body
-    assert 'href="/accounts/mypage/"' in body
-    assert "3줄 요약" not in body
+    assert "1/1" in body
+    assert "보유 크레딧은 0개" in body
+    assert "1개가 필요합니다" in body
+    assert "관리자에게 지급을 요청" in body
     assert _credit_rows(isolated_db) == []
     assert _usage_count(isolated_db) == 1
 
@@ -260,7 +260,7 @@ def test_print_and_pdf_charge_once(credit_client, isolated_db, monkeypatch) -> N
 
 
 def test_generation_failure_leaves_no_charge(credit_client, isolated_db, monkeypatch) -> None:
-    """카드 조립이 예외로 끝나면 크레딧 차감 행이 0건이다."""
+    """보고서 렌더가 예외로 끝나면 크레딧 차감 행이 0건이다."""
     _enable_credits(monkeypatch)
     _set_deep_report_paid(monkeypatch)
     _seed_free_plan(isolated_db, quota=0)
@@ -271,7 +271,7 @@ def test_generation_failure_leaves_no_charge(credit_client, isolated_db, monkeyp
     def _explode(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("카드 조립 실패")
 
-    monkeypatch.setattr("src.app.api.ui.cards_for_facts", _explode)
+    monkeypatch.setattr("src.app.api.ui.build_notice_report_facts", _explode, raising=False)
 
     with pytest.raises(RuntimeError):
         credit_client.get(_print_path(bid.id))

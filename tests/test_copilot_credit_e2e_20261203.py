@@ -45,8 +45,8 @@ from tests.test_copilot_print_20261201 import (
     _seed_interval,
 )
 
-PRINT_PATH = "/bids/{pk}/strategy/print"
-PDF_PATH = "/bids/{pk}/strategy/report.pdf"
+PRINT_PATH = "/bids/{pk}/report"
+PDF_PATH = "/bids/{pk}/report.pdf"
 DETAIL_PATH = "/bids/{pk}/"
 MYPAGE_PATH = "/accounts/mypage/"
 ADMIN_HISTORY_PATH = "/api/v1/copilot/admin/credits"
@@ -54,7 +54,7 @@ ADMIN_GRANT_PATH = "/api/v1/copilot/admin/credits/grant"
 
 GRANT_MEMO = "통합 검증 지급"
 GRANT_KEY = "e2e-grant-20261203"
-QUOTA_TEXT = "이번 달 이용량을 모두 사용했습니다"
+QUOTA_TEXT = "이번 달 심층 리포트 사용량을 모두 사용했습니다"
 
 
 def _ledger_model() -> Any:
@@ -175,8 +175,9 @@ def _patch_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
     """실제 글꼴·PDF 생성 없이 라우트 분기만 확인합니다."""
     monkeypatch.setattr("src.app.api.ui.resolve_font_path", lambda _path: "/tmp/test-font.ttf")
     monkeypatch.setattr(
-        "src.app.api.ui.render_strategy_pdf",
-        lambda **_kwargs: b"%PDF-1.4 credit-e2e-test",
+        "src.app.api.ui.render_notice_report_pdf",
+        lambda *_args, **_kwargs: b"%PDF-1.4 credit-e2e-test",
+        raising=False,
     )
 
 
@@ -280,11 +281,11 @@ def test_credit_scenario_end_to_end(isolated_db: Any, monkeypatch: pytest.Monkey
 
     # 6. 공고 Z 인쇄: 잔액 부족 안내만 보여 주고 원장 행은 늘지 않는다.
     blocked = member_client.get(PRINT_PATH.format(pk=bid_z_id))
-    assert blocked.status_code == 200
-    assert QUOTA_TEXT in blocked.text
-    assert "보유 크레딧 0개" in blocked.text
-    assert "필요 1개" in blocked.text
-    assert "3줄 요약" not in blocked.text
+    blocked_detail = blocked.json()["detail"]
+    assert blocked.status_code == 403
+    assert QUOTA_TEXT in blocked_detail
+    assert "보유 크레딧은 0개" in blocked_detail
+    assert "1개가 필요합니다" in blocked_detail
     assert len(_rows(isolated_db, ledger_model)) == 3
     assert credits.balance(isolated_db, member_id) == 0
 
@@ -336,11 +337,11 @@ def test_credit_scenario_end_to_end(isolated_db: Any, monkeypatch: pytest.Monkey
     # 9. 플래그를 끄면 크레딧 분기 없이 기존 동작으로 돌아간다.
     monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", False)
     legacy = member_client.get(PRINT_PATH.format(pk=bid_y_id))
-    assert legacy.status_code == 200
-    assert QUOTA_TEXT in legacy.text
-    assert "보유 크레딧" not in legacy.text
-    assert "관리자에게 지급을 요청" not in legacy.text
-    assert "3줄 요약" not in legacy.text
+    legacy_detail = legacy.json()["detail"]
+    assert legacy.status_code == 403
+    assert QUOTA_TEXT in legacy_detail
+    assert "보유 크레딧" not in legacy_detail
+    assert "관리자에게 지급을 요청" not in legacy_detail
     member_rows = [row for row in _rows(isolated_db, ledger_model) if row.user_id == member_id]
     assert len(member_rows) == 3
     assert credits.balance(isolated_db, member_id) == 0
@@ -353,7 +354,7 @@ def test_credit_scenario_end_to_end(isolated_db: Any, monkeypatch: pytest.Monkey
 def test_generation_failure_refunds_credit(
     isolated_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """차감 뒤 응답 렌더가 실패하면 환불 행으로 원장 순변화가 0이 된다."""
+    """차감 뒤 보고서 렌더가 실패하면 환불 행으로 원장 순변화가 0이 된다."""
     ledger_model = _ledger_model()
     credits = _credits_module()
 

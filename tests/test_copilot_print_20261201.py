@@ -1,9 +1,10 @@
-"""AI 입찰 코파일럿 2단계 인쇄용 리포트 시험.
+"""공고분석 보고서 통합 뒤 옛 인쇄용 리포트 경로 시험.
 
-설계서 6.4(경로 `/bids/{pk}/strategy/print`, 카드 데이터를 인쇄 전용 템플릿으로
-렌더, `@media print`)와 9.2(고지 문구)를 고정합니다. SQLite 인메모리 DB 만 쓰고
-운영 DB·Redis·Docker 에 붙지 않습니다. 기준 코드에는 라우트와 템플릿이 없어
-200·리다이렉트를 단언하는 시험이 실패합니다(수집 오류 아님).
+사용자 결정(2026-12-05)으로 `/bids/{pk}/strategy/print` 와
+`/bids/{pk}/strategy/report.pdf` 는 새 보고서 경로로 307 리다이렉트만 합니다.
+이 파일은 다른 시험이 함께 쓰는 공고·분위 통계 시드 도우미와 새 경로 상수를
+제공하고, 옛 경로가 자체 렌더링·정산 없이 새 주소만 가리키는지 고정합니다.
+SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker 에 붙지 않습니다.
 """
 
 from __future__ import annotations
@@ -127,66 +128,39 @@ def _seed_notice(db: Any, *, attachments: int = 2) -> BidAnnouncement:
 
 
 def _print_path(pk: int) -> str:
+    return f"/bids/{pk}/report"
+
+
+def _legacy_print_path(pk: int) -> str:
     return f"/bids/{pk}/strategy/print"
 
 
-def test_print_report_renders_cards_and_disclaimer(print_client, isolated_db) -> None:
-    """로그인 회원은 카드·3줄 요약·고지 문구가 담긴 인쇄용 HTML 을 받는다."""
+def _legacy_pdf_path(pk: int) -> str:
+    return f"/bids/{pk}/strategy/report.pdf"
+
+
+def test_legacy_print_redirects_to_report(isolated_db) -> None:
+    """옛 인쇄 주소는 자체 렌더링 없이 새 보고서 화면으로 307 만 돌려준다."""
     bid = _seed_notice(isolated_db)
-    _seed_interval(isolated_db)
 
-    response = print_client.get(_print_path(bid.id))
-    body = response.text
+    response = TestClient(app).get(_legacy_print_path(bid.id), follow_redirects=False)
 
-    assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "AI 입찰 코파일럿 리포트" in body
-    assert f"{NOTICE_NO}-000" in body
-    assert "경비 용역" in body
-    assert "100,000,000원" in body
-    assert "3줄 요약" in body
-    assert "01 자격 요건" in body
-    assert "02 원문 리스크" in body
-    assert "03 발주처 성향" in body
-    assert "준비 중" in body
-    assert "근거 목록" in body
-    assert "lmt_grp_no=1, lmt_sno=1" in body
-    assert "95.00%" in body
-    assert DISCLAIMER in body
-    assert "생성 시각" in body
-    assert "데이터 기준일" in body
-    assert "Asia/Seoul" in body
+    assert response.status_code == 307
+    assert response.headers["location"] == _print_path(bid.id)
 
 
-def test_print_report_has_print_only_layout(print_client, isolated_db) -> None:
-    """인쇄 CSS 와 화면 전용 인쇄 버튼을 두고, base.html 메뉴는 쓰지 않는다."""
+def test_legacy_pdf_redirects_to_report_pdf(isolated_db) -> None:
+    """옛 PDF 주소는 자체 정산 없이 새 보고서 PDF 로 307 만 돌려준다."""
     bid = _seed_notice(isolated_db)
-    _seed_interval(isolated_db)
 
-    body = print_client.get(_print_path(bid.id)).text
+    response = TestClient(app).get(_legacy_pdf_path(bid.id), follow_redirects=False)
 
-    assert "@page" in body
-    assert "size: A4" in body
-    assert "@media print" in body
-    assert "window.print()" in body
-    assert 'id="sidebar"' not in body
-    assert "mobile-nav-drawer" not in body
-    assert "로그아웃" not in body
-    assert "|safe" not in body
+    assert response.status_code == 307
+    assert response.headers["location"] == f"/bids/{bid.id}/report.pdf"
 
 
-def test_print_report_keeps_wording_policy(print_client, isolated_db) -> None:
-    """9.1 문구 정책대로 '확률' 표현을 쓰지 않는다."""
-    bid = _seed_notice(isolated_db)
-    _seed_interval(isolated_db)
-
-    body = print_client.get(_print_path(bid.id)).text
-
-    assert "확률" not in body
-
-
-def test_print_report_redirects_anonymous_to_login(client, isolated_db) -> None:
-    """비로그인은 기존 상세 화면과 같이 로그인으로 보낸다."""
+def test_report_redirects_anonymous_to_login(client, isolated_db) -> None:
+    """새 보고서 화면도 비로그인이면 기존 상세 화면과 같이 로그인으로 보낸다."""
     bid = _seed_notice(isolated_db)
 
     response = client.get(_print_path(bid.id), follow_redirects=False)
@@ -196,7 +170,7 @@ def test_print_report_redirects_anonymous_to_login(client, isolated_db) -> None:
     assert _print_path(bid.id) in response.headers["location"]
 
 
-def test_print_report_returns_404_for_unknown_pk(print_client) -> None:
+def test_report_returns_404_for_unknown_pk(print_client) -> None:
     response = print_client.get(_print_path(999_999))
 
     assert response.status_code == 404

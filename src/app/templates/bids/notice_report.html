@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>공고분석 보고서 - {{ bid.bid_ntce_nm or bid.bid_ntce_no }}</title>
+<style>
+    /* 보고서 전용 문서. base.html 의 사이드바·메뉴 없이 독립 문서로 렌더합니다.
+       Tailwind 클래스는 쓰지 않고 이 블록 안에서만 스타일을 정의합니다. */
+    * {
+        box-sizing: border-box;
+    }
+
+    body {
+        margin: 0;
+        background: #eef1f6;
+        color: #1f2937;
+        font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+        font-size: 11pt;
+        line-height: 1.55;
+    }
+
+    .detail-report-toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px;
+        background: #1f2937;
+    }
+
+    .detail-report-toolbar a,
+    .detail-report-toolbar button {
+        padding: 7px 18px;
+        border: 0;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #1f2937;
+        font-size: 11pt;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+    }
+
+    .detail-report-document {
+        width: 210mm;
+        min-height: 297mm;
+        margin: 16px auto;
+        padding: 15mm;
+        background: #ffffff;
+        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.12);
+    }
+
+    .detail-report-header {
+        padding-bottom: 12px;
+        border-bottom: 2px solid #1f2937;
+    }
+
+    .detail-report-eyebrow {
+        margin: 0 0 6px;
+        color: #4b5563;
+        font-size: 9.5pt;
+        letter-spacing: 0.08em;
+    }
+
+    h1 {
+        margin: 0 0 12px;
+        font-size: 18pt;
+        line-height: 1.35;
+    }
+
+    h2 {
+        margin: 0 0 8px;
+        font-size: 13pt;
+    }
+
+    h3 {
+        margin: 0 0 4px;
+        font-size: 11pt;
+    }
+
+    section {
+        margin-top: 18px;
+    }
+
+    .detail-report-meta,
+    .detail-report-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 8px;
+    }
+
+    .detail-report-meta th,
+    .detail-report-meta td,
+    .detail-report-table th,
+    .detail-report-table td {
+        padding: 5px 8px;
+        border: 1px solid #d1d5db;
+        vertical-align: top;
+        text-align: left;
+        font-size: 9.5pt;
+    }
+
+    .detail-report-meta th,
+    .detail-report-table th {
+        width: 34mm;
+        background: #f3f4f6;
+        color: #374151;
+        font-weight: 600;
+    }
+
+    .detail-report-summary {
+        margin: 0;
+        padding-left: 20px;
+    }
+
+    .detail-report-summary li {
+        margin: 3px 0;
+    }
+
+    .detail-report-bullets {
+        margin: 4px 0 0;
+        padding-left: 16px;
+        color: #374151;
+    }
+
+    .detail-report-bullets li {
+        margin: 2px 0;
+        font-size: 10pt;
+    }
+
+    .detail-report-chart {
+        margin: 10px 0 14px;
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+
+    .detail-report-chart figcaption {
+        margin-bottom: 4px;
+        color: #1e3a8a;
+        font-size: 10pt;
+        font-weight: 600;
+    }
+
+    .detail-detail-report-chart-body svg {
+        width: 100%;
+        height: auto;
+    }
+
+    .detail-report-empty {
+        margin: 0;
+        color: #6b7280;
+    }
+
+    .detail-report-disclaimer {
+        margin-top: 20px;
+        padding: 10px 12px;
+        border: 1px solid #d1d5db;
+        background: #f9fafb;
+        color: #374151;
+        font-size: 9.5pt;
+    }
+
+    .detail-report-notes {
+        margin-top: 14px;
+        padding-left: 16px;
+        color: #6b7280;
+        font-size: 9pt;
+    }
+
+    .detail-report-footer {
+        margin-top: 14px;
+        padding-top: 8px;
+        border-top: 1px solid #d1d5db;
+        color: #6b7280;
+        font-size: 9pt;
+    }
+
+    @page {
+        size: A4;
+        margin: 15mm;
+    }
+
+    @media print {
+        body {
+            background: #ffffff;
+            font-size: 10.5pt;
+        }
+
+        .detail-report-toolbar {
+            display: none;
+        }
+
+        .detail-report-document {
+            width: auto;
+            min-height: 0;
+            margin: 0;
+            padding: 0;
+            box-shadow: none;
+        }
+
+        a {
+            color: inherit;
+            text-decoration: none;
+        }
+    }
+</style>
+</head>
+<body>
+{% macro chart_figure(chart) %}
+<figure class="detail-report-chart">
+    <figcaption>{{ chart.title }}</figcaption>
+    {% if chart.svg %}
+    <div class="detail-detail-report-chart-body">{{ chart.svg|safe }}</div>
+    {% else %}
+    <p class="detail-report-empty">자료 부족</p>
+    {% endif %}
+</figure>
+{% endmacro %}
+<div class="detail-report-toolbar">
+    {% if pdf_available %}
+    <a href="/bids/{{ bid.id }}/report.pdf">PDF 내려받기</a>
+    {% endif %}
+    <button type="button" onclick="window.print()">인쇄</button>
+</div>
+
+<main class="detail-report-document">
+    <header class="detail-report-header">
+        <p class="detail-report-eyebrow">공고분석 보고서</p>
+        <h1>{{ facts.notice.bid_ntce_nm or "공고명 없음" }}</h1>
+        <table class="detail-report-meta">
+            <tbody>
+                {% for row in facts.notice.rows %}
+                <tr>
+                    <th>{{ row.label }}</th>
+                    <td>{% for value in row.value_lines %}{{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </header>
+
+    <section>
+        <h2>3줄 요약</h2>
+        {% if summary_lines %}
+        <ol class="detail-report-summary">
+            {% for line in summary_lines %}
+            <li>{{ line }}</li>
+            {% endfor %}
+        </ol>
+        {% else %}
+        <p class="detail-report-empty">요약 문장을 만들지 못했습니다.</p>
+        {% endif %}
+    </section>
+
+    <section>
+        <h2>1. 공고내용</h2>
+        <table class="detail-report-table">
+            <tbody>
+                {% for row in facts.notice.rows %}
+                <tr>
+                    <th>{{ row.label }}</th>
+                    <td>{% for value in row.value_lines %}{{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% if texts.notice %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.notice %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    <section>
+        <h2>2. 심사방법</h2>
+        {% if facts.evaluation %}
+        <table class="detail-report-table">
+            <tbody>
+                {% for row in facts.evaluation.rows %}
+                <tr>
+                    <th>{{ row.label }}</th>
+                    <td>{% for value in row.value_lines %}{{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+                </tr>
+                {% endfor %}
+                {% if facts.evaluation.rule_basis %}
+                <tr>
+                    <th>판정 기준</th>
+                    <td>{{ facts.evaluation.rule_basis }}</td>
+                </tr>
+                {% endif %}
+            </tbody>
+        </table>
+        {% if facts.evaluation.notes %}
+        <ul class="detail-report-bullets">
+            {% for note in facts.evaluation.notes %}<li>{{ note }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% else %}
+        <p class="detail-report-empty">심사 규칙을 확인하지 못했습니다.</p>
+        {% endif %}
+        {% if texts.evaluation %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.evaluation %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    <section>
+        <h2>3. AI 추천금액</h2>
+        {% if facts.prediction %}
+        <table class="detail-report-table">
+            <tbody>
+                <tr>
+                    <th>AI 추천금액</th>
+                    <td>{{ facts.prediction.ai_price|intcomma }}원</td>
+                </tr>
+                <tr>
+                    <th>AI 예측 낙찰률</th>
+                    <td>{{ facts.prediction.predicted_rate_percent }}%</td>
+                </tr>
+                {% if facts.prediction.interval_low_price is not none and facts.prediction.interval_high_price is not none %}
+                <tr>
+                    <th>예상 범위</th>
+                    <td>{{ facts.prediction.interval_low_price|intcomma }}원 ~ {{ facts.prediction.interval_high_price|intcomma }}원</td>
+                </tr>
+                {% endif %}
+                {% if facts.prediction.lower_limit_price is not none %}
+                <tr>
+                    <th>낙찰하한가</th>
+                    <td>{{ facts.prediction.lower_limit_price|intcomma }}원</td>
+                </tr>
+                {% endif %}
+                {% if facts.prediction.diff_amount is not none %}
+                <tr>
+                    <th>하한가 대비</th>
+                    <td>{{ facts.prediction.diff_amount|intcomma }}원</td>
+                </tr>
+                {% endif %}
+                <tr>
+                    <th>예측 모델</th>
+                    <td>{{ facts.prediction.model_name or "-" }}</td>
+                </tr>
+                <tr>
+                    <th>계산식</th>
+                    <td>{{ facts.prediction.formula_text or "-" }}</td>
+                </tr>
+            </tbody>
+        </table>
+        {{ chart_figure(chart_map.price) }}
+        {% else %}
+        <p class="detail-report-empty">{{ facts.missing.prediction or "AI 예측값을 만들지 못했습니다." }}</p>
+        {% endif %}
+        {% if texts.prediction %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.prediction %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    <section>
+        <h2>4. AI 추천근거</h2>
+        {{ chart_figure(chart_map.quantile) }}
+        {% if texts.distribution %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.distribution %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {{ chart_figure(chart_map.institution) }}
+        {% if texts.institution_history %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.institution_history %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {{ chart_figure(chart_map.competition) }}
+        {% if texts.competition %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.competition %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    <section>
+        <h2>5. 독소조항</h2>
+        {% if facts.risk and facts.risk.risk_findings %}
+        <table class="detail-report-table">
+            <tbody>
+                {% for item in facts.risk.risk_findings %}
+                <tr>
+                    <th>{{ item.clause_label }}</th>
+                    <td>{{ item.value_text }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="detail-report-empty">{{ facts.missing.risk or "표시할 독소조항이 없습니다." }}</p>
+        {% endif %}
+        {% if facts.risk and facts.risk.contract_terms %}
+        <h3>계약 조건 정보</h3>
+        <table class="detail-report-table">
+            <tbody>
+                {% for item in facts.risk.contract_terms %}
+                <tr>
+                    <th>{{ item.clause_label }}</th>
+                    <td>{{ item.value_text }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        {% if texts.risk %}
+        <ul class="detail-report-bullets">
+            {% for line in texts.risk %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+
+    {% if texts.limits or facts.missing %}
+    <ul class="detail-report-notes">
+        {% for line in texts.limits %}<li>{{ line }}</li>{% endfor %}
+        {% for key, reason in facts.missing.items() %}<li>{{ key }}: {{ reason }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+
+    <p class="detail-report-disclaimer">{{ disclaimer }}</p>
+    <p class="detail-report-footer">생성 시각 {{ generated_at }} · 데이터 기준일 {{ data_as_of }}</p>
+</main>
+</body>
+</html>

@@ -88,9 +88,6 @@ from src.app.services.business.identity import (
     register_bizno,
 )
 from src.app.services.copilot import credits, entitlements, features
-from src.app.services.copilot.cards import cards_for_facts
-from src.app.services.copilot.labels import STATUS_LABELS as CARD_STATUS_LABELS
-from src.app.services.copilot.pdf_report import render_strategy_pdf, resolve_font_path
 from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.self_report import (
     SelfReportValidationError,
@@ -104,10 +101,21 @@ from src.app.services.copilot.self_report import (
     performance_category_choices,
     recent_performance_count,
 )
-from src.app.services.copilot.summary import load_notice_facts, notice_summary
 from src.app.services.evaluation_rules import find_reputation_item
 from src.app.services.home_summary import get_home_summary
 from src.app.services.method_reclass_store import lookup_method_reclassifications
+from src.app.services.report import charts as report_charts
+from src.app.services.report.notice_facts import (
+    NoticeNotFoundError,
+    build_notice_report_facts,
+)
+from src.app.services.report.notice_report_pdf import (
+    DEFAULT_DISCLAIMER,
+    chart_drawings,
+    render_notice_report_pdf,
+    resolve_font_path,
+)
+from src.app.services.report.report_text import llm_summary, section_texts
 from src.app.services.search_index import SearchBackendUnavailable
 from src.app.services.search_index_parity import count_db_announcements
 
@@ -464,14 +472,6 @@ def bid_detail(
     return _render(request, "bids/detail.html", detail, user, "bids", db=db)
 
 
-# 인쇄용 리포트(설계서 6.4)의 카드 순서와 제목 표기.
-PRINT_CARD_LABELS: tuple[tuple[str, str], ...] = (
-    ("qualification", "01 자격 요건"),
-    ("risk", "02 원문 리스크"),
-    ("market", "03 발주처 성향"),
-)
-
-
 def _seoul_label(value: datetime | None, fmt: str = "%Y.%m.%d") -> str:
     """DB 의 naive UTC 시각을 Asia/Seoul 표기로 바꿉니다. 값이 없으면 '-' 입니다."""
     if value is None:
@@ -481,32 +481,8 @@ def _seoul_label(value: datetime | None, fmt: str = "%Y.%m.%d") -> str:
     return value.astimezone(SEOUL_TZ).strftime(fmt)
 
 
-def _strategy_blocked_context(bid: Any, usage: Any) -> dict[str, Any]:
-    """이용권·크레딧이 모두 부족할 때 인쇄 템플릿에 넘길 문맥."""
-    return {
-        "bid": bid,
-        "quota_blocked": True,
-        "usage_used": usage.used,
-        "usage_quota": usage.quota,
-        "credits_enabled": bool(settings.COPILOT_CREDITS_ENABLED),
-        "credit_balance": usage.credit_balance,
-        "credit_required": usage.credit_required,
-        "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
-    }
-
-
-def _print_cards_payload(db: Session, facts: Any, user_id: int, now: datetime) -> dict[str, Any]:
-    """인쇄·PDF 카드 본문. 웹 카드와 같은 입력(신고 실적 건수 포함)을 넘깁니다."""
-    return cards_for_facts(
-        db,
-        facts,
-        now=now,
-        performance_count=recent_performance_count(db, user_id, now=now),
-    )
-
-
-def _pdf_quota_message(usage: Any) -> str:
-    """PDF 라우트의 403 안내. 크레딧이 켜져 있으면 보유·필요 수량을 더합니다."""
+def _report_quota_message(usage: Any) -> str:
+    """보고서 화면·PDF 라우트의 403 안내. 크레딧이 켜져 있으면 보유·필요 수량을 더합니다."""
     message = (
         f"이번 달 심층 리포트 사용량을 모두 사용했습니다({usage.used}/{usage.quota}). "
         "다음 달 1일에 이용량이 다시 채워집니다."
@@ -532,135 +508,78 @@ def _refund_credit_after_failure(db: Session, user_id: int, usage: Any) -> None:
     )
 
 
-@router.get("/bids/{pk}/strategy/print", include_in_schema=False)
-def bid_strategy_print(
-    request: Request,
-    pk: int,
-    db: Session = Depends(get_db),
-    user: CustomUser | None = Depends(get_current_user),
-):
-    """AI 입찰 코파일럿 2단계 인쇄용 리포트(설계서 6.4).
-
-    카드·요약 계산은 v1 API 와 같은 서비스 함수를 재사용하고, 인쇄 전용 템플릿에
-    서버 렌더합니다. 열람은 `deep_report` 기능으로 정산하며(6.2), 한도를 다 쓴
-    회원에게는 리포트 본문 대신 이용량 안내를 보여 줍니다.
-    """
-    if user is None:
-        return _login_redirect(request)
+def _report_bid(db: Session, pk: int) -> Any:
+    """보고서 대상 공고를 읽고 없으면 404 로 끝냅니다."""
     detail = bid_queries.get_announcement_detail(db, pk)
     if detail is None:
         raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
-    bid = detail["bid"]
-    now = datetime.now(SEOUL_TZ)
-    key = (bid.bid_ntce_no, bid.bid_ntce_ord)
-    facts = load_notice_facts(db, [key], user_id=user.id, now=now).get(key)
-    if facts is None:
-        raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
+    return detail["bid"]
 
-    usage_preview = entitlements.preview(
-        db,
-        user_id=user.id,
-        feature="deep_report",
-        bid_ntce_no=bid.bid_ntce_no,
-        bid_ntce_ord=bid.bid_ntce_ord,
-    )
-    if not usage_preview.allowed:
-        return _render(
-            request,
-            "bids/strategy_print.html",
-            _strategy_blocked_context(bid, usage_preview),
-            user,
-            "bids",
-            db=db,
+
+def _report_facts(db: Session, pk: int) -> dict[str, Any]:
+    """보고서 데이터 계약 dict 를 읽고 없으면 404 로 끝냅니다."""
+    try:
+        return build_notice_report_facts(db, pk)
+    except NoticeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.") from exc
+
+
+def _report_chart_items(facts: dict[str, Any]) -> list[dict[str, Any]]:
+    """계약 dict 의 절별 그래프를 인라인 SVG 문자열로 바꿉니다."""
+    items: list[dict[str, Any]] = []
+    for entry in chart_drawings(facts):
+        drawing = entry["drawing"]
+        items.append(
+            {
+                "key": entry["key"],
+                "title": entry["title"],
+                "svg": report_charts.drawing_to_svg(drawing) if drawing is not None else None,
+            }
         )
+    return items
 
-    payload = _print_cards_payload(db, facts, user.id, now)
-    usage = entitlements.consume(
-        db,
-        user_id=user.id,
-        feature="deep_report",
-        bid_ntce_no=bid.bid_ntce_no,
-        bid_ntce_ord=bid.bid_ntce_ord,
-    )
-    if not usage.allowed:
-        return _render(
-            request,
-            "bids/strategy_print.html",
-            _strategy_blocked_context(bid, usage),
-            user,
-            "bids",
-            db=db,
-        )
 
-    cards = {card["card"]: card for card in payload["cards"]}
-    evidence_rows: list[dict[str, str]] = []
-    for card_key, label in PRINT_CARD_LABELS:
-        for item in cards[card_key]["items"]:
-            for evidence in item["evidence"]:
-                evidence_rows.append(
-                    {
-                        "card": label,
-                        "source": evidence["source"],
-                        "ref": evidence["ref"],
-                        "value": evidence["value"],
-                    }
-                )
-
-    context = {
+def _report_context(bid: Any, facts: dict[str, Any], summary_lines: list[str]) -> dict[str, Any]:
+    """웹 보고서 템플릿에 넘길 문맥을 만듭니다."""
+    charts = _report_chart_items(facts)
+    return {
         "bid": bid,
-        "summary_lines": notice_summary(facts)["lines"],
-        "cards": cards,
-        "evidence_rows": evidence_rows,
-        "status_labels": CARD_STATUS_LABELS,
-        "disclaimer": payload["disclaimer"],
-        "generated_at": now.strftime("%Y.%m.%d %H:%M"),
-        "data_date": _seoul_label(bid.collected_at),
-        "notice_at": _seoul_label(bid.bid_ntce_dt),
-        "close_at": _seoul_label(bid.bid_clse_dt),
-        "open_at": _seoul_label(bid.openg_dt),
+        "facts": facts,
+        "summary_lines": summary_lines,
+        "texts": section_texts(facts),
+        "charts": charts,
+        "chart_map": {item["key"]: item for item in charts},
+        "generated_at": facts.get("generated_at") or "-",
+        "data_as_of": facts.get("data_as_of") or "-",
+        "disclaimer": DEFAULT_DISCLAIMER,
         "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
     }
-    try:
-        return _render(request, "bids/strategy_print.html", context, user, "bids", db=db)
-    except Exception:
-        _refund_credit_after_failure(db, user.id, usage)
-        raise
 
 
 def _pdf_filename(bid: Any) -> str:
     """Content-Disposition 에 넣을 ASCII 파일명을 공고번호-차수로 만듭니다."""
     stem = f"{bid.bid_ntce_no}-{bid.bid_ntce_ord}".strip("-")
     safe = "".join(char for char in stem if char.isascii() and (char.isalnum() or char in "-_"))
-    return f"{safe or 'copilot-report'}.pdf"
+    return f"{safe or 'notice-report'}.pdf"
 
 
-@router.get("/bids/{pk}/strategy/report.pdf", include_in_schema=False)
-def bid_strategy_pdf(
+@router.get("/bids/{pk}/report", include_in_schema=False)
+def bid_notice_report(
     request: Request,
     pk: int,
     db: Session = Depends(get_db),
     user: CustomUser | None = Depends(get_current_user),
 ):
-    """AI 입찰 코파일럿 4단계 서버 PDF 리포트(설계서 8.6).
+    """공고분석 보고서 웹 화면.
 
-    인쇄용 리포트(6.4)와 같은 카드 데이터를 요청 시점에 PDF 로 만들고 저장하지
-    않습니다. 한글 글꼴 설정(`COPILOT_PDF_FONT_PATH`)이 비었거나 파일이 없으면
-    기능을 끄고 404 를 돌려줍니다. 이용량은 인쇄 화면과 같이 `deep_report`
-    기능으로 차감하며, 한도를 넘으면 403 과 안내 문구를 돌려줍니다.
+    3줄 요약, 공고내용·심사방법·AI 추천금액·AI 추천근거 절, 그래프 4종,
+    독소조항 절을 한 문서로 렌더합니다. 열람은 기존 리포트와 같이
+    `deep_report` 기능으로 정산하며, 한도를 넘으면 같은 403 안내를 돌려줍니다.
     """
     if user is None:
         return _login_redirect(request)
-    if resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is None:
-        raise HTTPException(status_code=404, detail="PDF 리포트를 사용할 수 없습니다.")
-    detail = bid_queries.get_announcement_detail(db, pk)
-    if detail is None:
-        raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
-    bid = detail["bid"]
-    now = datetime.now(SEOUL_TZ)
-    key = (bid.bid_ntce_no, bid.bid_ntce_ord)
-    facts = load_notice_facts(db, [key], user_id=user.id, now=now).get(key)
-    if facts is None:
-        raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
+    bid = _report_bid(db, pk)
+    facts = _report_facts(db, pk)
 
     usage_preview = entitlements.preview(
         db,
@@ -670,27 +589,64 @@ def bid_strategy_pdf(
         bid_ntce_ord=bid.bid_ntce_ord,
     )
     if not usage_preview.allowed:
-        raise HTTPException(status_code=403, detail=_pdf_quota_message(usage_preview))
+        raise HTTPException(status_code=403, detail=_report_quota_message(usage_preview))
 
-    payload = _print_cards_payload(db, facts, user.id, now)
-    cards = {card["card"]: card for card in payload["cards"]}
-    pdf_bytes = render_strategy_pdf(
-        notice={
-            "bid_ntce_no": bid.bid_ntce_no,
-            "bid_ntce_ord": bid.bid_ntce_ord,
-            "bid_ntce_nm": bid.bid_ntce_nm,
-            "dminstt_nm": bid.dminstt_nm,
-            "notice_at": _seoul_label(bid.bid_ntce_dt),
-            "close_at": _seoul_label(bid.bid_clse_dt),
-            "open_at": _seoul_label(bid.openg_dt),
-            "presmpt_prce": bid.presmpt_prce,
-        },
-        summary=notice_summary(facts)["lines"],
-        cards=cards,
-        generated_at=now.strftime("%Y.%m.%d %H:%M"),
-        data_as_of=_seoul_label(bid.collected_at),
+    summary = llm_summary(facts)
+    usage = entitlements.consume(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
+    )
+    if not usage.allowed:
+        raise HTTPException(status_code=403, detail=_report_quota_message(usage))
+
+    context = _report_context(bid, facts, summary.lines)
+    try:
+        return _render(request, "bids/notice_report.html", context, user, "bids", db=db)
+    except Exception:
+        _refund_credit_after_failure(db, user.id, usage)
+        raise
+
+
+@router.get("/bids/{pk}/report.pdf", include_in_schema=False)
+def bid_notice_report_pdf(
+    request: Request,
+    pk: int,
+    db: Session = Depends(get_db),
+    user: CustomUser | None = Depends(get_current_user),
+):
+    """공고분석 보고서 서버 PDF.
+
+    웹 화면과 같은 계약 dict·문장·그래프로 요청 시점에 PDF 를 만들고 저장하지
+    않습니다. 한글 글꼴 설정(`COPILOT_PDF_FONT_PATH`)이 비었거나 파일이 없으면
+    PDF 만 404 로 끄고(웹 화면은 동작), 이용량은 웹 화면과 같은 `deep_report`
+    기능으로 차감하며 한도를 넘으면 403 과 안내 문구를 돌려줍니다.
+    """
+    if user is None:
+        return _login_redirect(request)
+    if resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is None:
+        raise HTTPException(status_code=404, detail="PDF 리포트를 사용할 수 없습니다.")
+    bid = _report_bid(db, pk)
+    facts = _report_facts(db, pk)
+
+    usage_preview = entitlements.preview(
+        db,
+        user_id=user.id,
+        feature="deep_report",
+        bid_ntce_no=bid.bid_ntce_no,
+        bid_ntce_ord=bid.bid_ntce_ord,
+    )
+    if not usage_preview.allowed:
+        raise HTTPException(status_code=403, detail=_report_quota_message(usage_preview))
+
+    summary = llm_summary(facts)
+    pdf_bytes = render_notice_report_pdf(
+        facts,
+        summary_lines=summary.lines,
         font_path=settings.COPILOT_PDF_FONT_PATH,
-        disclaimer=payload["disclaimer"],
+        disclaimer=DEFAULT_DISCLAIMER,
     )
 
     usage = entitlements.consume(
@@ -701,7 +657,7 @@ def bid_strategy_pdf(
         bid_ntce_ord=bid.bid_ntce_ord,
     )
     if not usage.allowed:
-        raise HTTPException(status_code=403, detail=_pdf_quota_message(usage))
+        raise HTTPException(status_code=403, detail=_report_quota_message(usage))
 
     try:
         return Response(
@@ -712,6 +668,18 @@ def bid_strategy_pdf(
     except Exception:
         _refund_credit_after_failure(db, user.id, usage)
         raise
+
+
+@router.get("/bids/{pk}/strategy/print", include_in_schema=False)
+def bid_strategy_print(pk: int):
+    """옛 인쇄용 리포트 주소. 새 보고서 화면으로 307 리다이렉트만 합니다."""
+    return RedirectResponse(url=f"/bids/{pk}/report", status_code=307)
+
+
+@router.get("/bids/{pk}/strategy/report.pdf", include_in_schema=False)
+def bid_strategy_pdf(pk: int):
+    """옛 서버 PDF 주소. 새 보고서 PDF 로 307 리다이렉트만 합니다."""
+    return RedirectResponse(url=f"/bids/{pk}/report.pdf", status_code=307)
 
 
 @router.get("/results/", include_in_schema=False)
