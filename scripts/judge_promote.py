@@ -260,18 +260,31 @@ def _build_gold_comparison(
     gold_cases = payload.get("cases", payload) if isinstance(payload, dict) else payload
     if not isinstance(gold_cases, list):
         raise PromotionInputError(f"정답 파일의 사례 형식이 올바르지 않습니다: {gold_path}")
-    errors = candidate_report.get("errors", [])
+    errors = candidate_report.get("errors")
     if not isinstance(errors, list):
-        errors = []
+        raise PromotionValidationError(
+            "malformed_eval",
+            f"평가 결과에 오답 목록이 없거나 형식이 올바르지 않습니다: {gold_path}",
+        )
     actual_by_key: dict[str, str] = {}
     source_by_key: dict[str, Any] = {}
-    for error in errors:
+    for index, error in enumerate(errors):
         if not isinstance(error, Mapping):
-            continue
-        if not all(key in error for key in ("code", "bid_no", "ord", "engine_label")):
-            continue
-        key = "|".join(str(error[field]) for field in ("code", "bid_no", "ord"))
-        actual_by_key[key] = str(error["engine_label"])
+            raise PromotionValidationError(
+                "malformed_eval",
+                f"평가 결과의 오답 항목 형식이 올바르지 않습니다: {gold_path} #{index}",
+            )
+        values: list[str] = []
+        for field in ("code", "bid_no", "ord", "engine_label"):
+            value = error.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise PromotionValidationError(
+                    "malformed_eval",
+                    f"평가 결과의 오답 항목 필드가 올바르지 않습니다: {gold_path} #{index} {field}",
+                )
+            values.append(value)
+        key = "|".join(values[:3])
+        actual_by_key[key] = values[3]
         if "source" in error:
             source_by_key[key] = error["source"]
     cases: list[dict[str, Any]] = []

@@ -259,14 +259,16 @@ def _eval_report(
             raise PromotionValidationError(
                 "malformed_eval", f"평가 결과의 오답 항목 형식이 올바르지 않습니다: {path} #{index}"
             )
-        missing = [key for key in ("code", "bid_no", "ord") if key not in error]
-        if missing:
-            raise PromotionValidationError(
-                "malformed_eval", f"평가 결과의 오답 항목에 필수 필드가 없습니다: {path} #{index}"
-            )
-        code = str(error["code"])
-        bid_no = str(error["bid_no"])
-        ord_val = str(error["ord"])
+        values: list[str] = []
+        for field in ("code", "bid_no", "ord", "engine_label"):
+            value = error.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise PromotionValidationError(
+                    "malformed_eval",
+                    f"평가 결과의 오답 항목 필드가 올바르지 않습니다: {path} #{index} {field}",
+                )
+            values.append(value)
+        code, bid_no, ord_val = values[0], values[1], values[2]
         error_keys.append((code, bid_no, ord_val))
         error_key_strings.append(f"{code}|{bid_no}|{ord_val}")
     # (1) errors 의 모든 키는 골드 키 집합의 원소여야 한다

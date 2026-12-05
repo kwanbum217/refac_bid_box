@@ -30,6 +30,8 @@ def _fake_process(
     monkeypatch: Any,
     *,
     candidate_errors: int = 0,
+    base_errors: int = 0,
+    drop_engine_label: bool = False,
     unexpected: int = 0,
     changed_files: list[str] | None = None,
 ) -> None:
@@ -83,13 +85,26 @@ def _fake_process(
         if script.endswith("eval_method_reclass_rules.py"):
             out = Path(command[command.index("--out") + 1])
             is_candidate = "candidate" in out.name
-            n_errors = candidate_errors if is_candidate else 0
+            n_errors = candidate_errors if is_candidate else base_errors
             # Build confusion matrix consistent with errors
             # Gold has 5 cases: 3 positive (R0, R1, R2), 2 negative (R3, R4)
             # Errors are positive->negative for first n_errors positive cases
             pos_correct = 3 - n_errors
             pos_wrong = n_errors
             neg_correct = 2
+            errors = [
+                {
+                    "code": "R",
+                    "bid_no": f"R{index}",
+                    "ord": "1",
+                    "gold_label": "positive",
+                    "engine_label": "negative",
+                }
+                for index in range(n_errors)
+            ]
+            if drop_engine_label and is_candidate:
+                for entry in errors:
+                    entry.pop("engine_label")
             payload = {
                 "counts": {"records": 5, "dev": 3, "holdout": 2},
                 "splits": {
@@ -102,16 +117,7 @@ def _fake_process(
                         },
                     }
                 },
-                "errors": [
-                    {
-                        "code": "R",
-                        "bid_no": f"R{index}",
-                        "ord": "1",
-                        "gold_label": "positive",
-                        "engine_label": "negative",
-                    }
-                    for index in range(n_errors)
-                ],
+                "errors": errors,
             }
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(payload), encoding="utf-8")
@@ -2094,3 +2100,118 @@ def test_added_file_under_src_api_is_rejected(tmp_path: Path, monkeypatch: Any) 
     evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
     assert evidence["result"] == "rejected"
     assert "disallowed_change" in evidence["rejection_reasons"]
+
+
+# === 회귀 시험: 오답 항목 필수 필드(engine_label 포함) 누락·빈 값·타입 불일치 거부 ===
+
+
+def test_missing_engine_label_in_gold_comparison_is_rejected(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """후보 오답 항목에 engine_label 이 없으면 조용히 건너뛰지 않고 기각한다.
+
+    기준 코드에서는 해당 항목이 건너뛰어져 actual 이 expected 로 대체되고,
+    기준·후보 오답 수가 같아 혼동표 게이트도 통과해 promoted 가 된다.
+    """
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+    _fake_process(
+        monkeypatch,
+        candidate_errors=1,
+        base_errors=1,
+        drop_engine_label=True,
+    )
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code != 0
+    evidence = json.loads(
+        (tmp_path / "artifacts" / "method_reclass_r15.json").read_text(encoding="utf-8")
+    )
+    assert evidence["result"] == "rejected"
+    assert evidence["result"] != "promoted"
+    assert evidence["rejection_reasons"]
+
+
+def test_eval_report_error_entry_without_engine_label_is_rejected(tmp_path: Path) -> None:
+    """평가 결과 오답 항목의 engine_label 이 없으면 evaluate 가 기각한다."""
+    from src.app.services.judge.evaluate import PromotionRequest, evaluate
+
+    gold_cases = [
+        {"code": "R", "bid_no": "R0", "ord": "1", "verdict": "positive"},
+        {"code": "R", "bid_no": "R1", "ord": "1", "verdict": "negative"},
+    ]
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps(gold_cases), encoding="utf-8")
+    comparison = tmp_path / "comparison.json"
+    comparison.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {"key": "R|R0|1", "expected": "qualification", "actual": "qualification"},
+                    {
+                        "key": "R|R1|1",
+                        "expected": "not_qualification",
+                        "actual": "not_qualification",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    confusion = {
+        "positive": {"positive": 0, "negative": 1, "hold": 0},
+        "negative": {"positive": 0, "negative": 1, "hold": 0},
+        "hold": {"positive": 0, "negative": 0, "hold": 0},
+    }
+    eval_report = tmp_path / "eval.json"
+    eval_report.write_text(
+        json.dumps(
+            {
+                "counts": {"records": 2, "dev": 2, "holdout": 0},
+                "splits": {"all": {"records": 2, "confusion": confusion}},
+                "errors": [{"code": "R", "bid_no": "R0", "ord": "1", "gold_label": "positive"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "baseline.tsv"
+    baseline.write_text("bid_ntce_no\tverdict\n", encoding="utf-8")
+    snapshot = tmp_path / "diff.json"
+    snapshot.write_text(json.dumps({"expect": {"missing": [], "unexpected": []}}), encoding="utf-8")
+
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            baseline_snapshot=baseline,
+            gold_paths=(gold,),
+            gold_comparison_paths=(comparison,),
+            eval_report_paths=((eval_report, eval_report),),
+            snapshot_diff=snapshot,
+        )
+    )
+
+    assert evidence["result"] == "rejected"
+    assert "malformed_eval" in evidence["rejection_reasons"]
