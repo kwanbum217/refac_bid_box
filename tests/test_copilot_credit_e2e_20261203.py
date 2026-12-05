@@ -281,8 +281,9 @@ def test_credit_scenario_end_to_end(isolated_db: Any, monkeypatch: pytest.Monkey
 
     # 6. 공고 Z 인쇄: 잔액 부족 안내만 보여 주고 원장 행은 늘지 않는다.
     blocked = member_client.get(PRINT_PATH.format(pk=bid_z_id))
-    blocked_detail = blocked.json()["detail"]
+    blocked_detail = blocked.text
     assert blocked.status_code == 403
+    assert "text/html" in blocked.headers["content-type"]
     assert QUOTA_TEXT in blocked_detail
     assert "보유 크레딧은 0개" in blocked_detail
     assert "1개가 필요합니다" in blocked_detail
@@ -337,8 +338,9 @@ def test_credit_scenario_end_to_end(isolated_db: Any, monkeypatch: pytest.Monkey
     # 9. 플래그를 끄면 크레딧 분기 없이 기존 동작으로 돌아간다.
     monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", False)
     legacy = member_client.get(PRINT_PATH.format(pk=bid_y_id))
-    legacy_detail = legacy.json()["detail"]
+    legacy_detail = legacy.text
     assert legacy.status_code == 403
+    assert "text/html" in legacy.headers["content-type"]
     assert QUOTA_TEXT in legacy_detail
     assert "보유 크레딧" not in legacy_detail
     assert "관리자에게 지급을 요청" not in legacy_detail

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
 
 
 def _allowed_consume(*_args: Any, **_kwargs: Any):
@@ -119,3 +120,60 @@ def test_web_report_falls_back_to_template_without_backend(
     assert response.status_code == 200
     for line in summary.lines:
         assert line in response.text
+
+
+def test_web_report_quota_block_returns_guide_without_charge(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """웹 한도 초과는 403 JSON이 아니라 이용량·크레딧 안내 HTML을 돌려준다."""
+    from src.app.api import ui
+    from src.app.core.config import settings
+    from src.app.models.copilot import BillingCreditLedger
+    from tests.test_copilot_print_20261201 import _seed_notice
+    from tests.test_notice_report_integration_20261205 import (
+        _logged_in_client,
+        _synthetic_facts,
+    )
+
+    monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", True)
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: _synthetic_facts())
+    monkeypatch.setattr(ui.entitlements, "preview", _blocked_consume)
+    bid = _seed_notice(isolated_db)
+    client = _logged_in_client(isolated_db)
+    before = int(isolated_db.scalar(select(func.count()).select_from(BillingCreditLedger)) or 0)
+
+    response = client.get(f"/bids/{bid.id}/report")
+
+    after = int(isolated_db.scalar(select(func.count()).select_from(BillingCreditLedger)) or 0)
+    assert response.status_code == 403
+    assert "text/html" in response.headers["content-type"]
+    assert "이번 달 심층 리포트 사용량을 모두 사용했습니다" in response.text
+    assert "1 / 1" in response.text
+    assert "보유 크레딧은 2개" in response.text
+    assert "1개가 필요합니다" in response.text
+    assert 'href="/accounts/mypage/"' in response.text
+    assert after == before
+
+
+def test_pdf_report_quota_block_keeps_json_response(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PDF 한도 초과는 기존 403 JSON 계약을 바꾸지 않는다."""
+    from src.app.api import ui
+    from tests.test_copilot_print_20261201 import _seed_notice
+    from tests.test_notice_report_integration_20261205 import (
+        _logged_in_client,
+        _synthetic_facts,
+    )
+
+    monkeypatch.setattr(ui, "resolve_font_path", lambda _path: "reportlab-font.ttf")
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: _synthetic_facts())
+    monkeypatch.setattr(ui.entitlements, "preview", _blocked_consume)
+    bid = _seed_notice(isolated_db)
+    client = _logged_in_client(isolated_db)
+
+    response = client.get(f"/bids/{bid.id}/report.pdf")
+
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("application/json")
+    assert "이번 달 심층 리포트 사용량을 모두 사용했습니다" in response.json()["detail"]

@@ -582,6 +582,35 @@ def _report_summary(facts: dict[str, Any]) -> Any:
     return llm_summary(facts, backend=_report_llm_backend())
 
 
+def _report_blocked_response(
+    request: Request,
+    bid: Any,
+    usage: Any,
+    user: CustomUser,
+):
+    """웹 보고서 한도 초과 안내를 403 HTML 로 그립니다. 정산은 하지 않습니다."""
+    csrf_token = request.cookies.get(CSRF_COOKIE_NAME) or make_csrf_token()
+    payload = {
+        "user": user,
+        "active_nav": "bids",
+        "csrf_token": csrf_token,
+        "bid": bid,
+        "quota_blocked": True,
+        "usage_used": usage.used,
+        "usage_quota": usage.quota,
+        "credits_enabled": bool(settings.COPILOT_CREDITS_ENABLED),
+        "credit_balance": usage.credit_balance,
+        "credit_required": usage.credit_required,
+        "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
+    }
+    return templates.TemplateResponse(
+        request,
+        "bids/notice_report_blocked.html",
+        payload,
+        status_code=403,
+    )
+
+
 @router.get("/bids/{pk}/report", include_in_schema=False)
 def bid_notice_report(
     request: Request,
@@ -608,7 +637,7 @@ def bid_notice_report(
         bid_ntce_ord=bid.bid_ntce_ord,
     )
     if not usage_preview.allowed:
-        raise HTTPException(status_code=403, detail=_report_quota_message(usage_preview))
+        return _report_blocked_response(request, bid, usage_preview, user)
 
     summary = _report_summary(facts)
     usage = entitlements.consume(
@@ -619,7 +648,7 @@ def bid_notice_report(
         bid_ntce_ord=bid.bid_ntce_ord,
     )
     if not usage.allowed:
-        raise HTTPException(status_code=403, detail=_report_quota_message(usage))
+        return _report_blocked_response(request, bid, usage, user)
 
     context = _report_context(bid, facts, summary.lines)
     try:
