@@ -59,6 +59,21 @@ def _fails_only_because_hooks_are_missing(check: validate_agent_rules.CheckResul
     )
 
 
+def _inside_git_work_tree() -> bool:
+    result = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],  # noqa: S607
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+@pytest.mark.skipif(
+    not _inside_git_work_tree(),
+    reason="git 저장소가 아닌 트리(게이트 11 의 git archive 기준 트리)에서는 git ls-files 검사를 할 수 없다",
+)
 def test_real_repo_validation_passes():
     """실제 저장소의 v2 정합성 검증이 100% 통과하는지 확인.
 
@@ -67,7 +82,7 @@ def test_real_repo_validation_passes():
     훅 검사까지 단언합니다.
     """
     checks = get_all_checks(PROJECT_ROOT)
-    assert len(checks) == 22
+    assert len(checks) == 23
     hooks_missing = False
     for chk in checks:
         if _fails_only_because_hooks_are_missing(chk):

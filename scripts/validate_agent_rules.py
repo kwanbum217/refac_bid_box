@@ -1475,6 +1475,51 @@ def check_analysis_metrics_docs(root: Path = PROJECT_ROOT) -> CheckResult:
     )
 
 
+def check_analysis_index_ledger(root: Path = PROJECT_ROOT) -> CheckResult:
+    """docs/analysis 상태 원장(index.yaml)과 실제 문서 집합의 정합성을 검증합니다.
+
+    새 분석 문서가 원장 없이 추가되거나, 원장에 없는 파일을 가리키거나,
+    status 가 잘못되었거나, superseded_by 대상이 없으면 실패합니다.
+    """
+    name = "분석 문서 상태 원장 정합성"
+    script = root / "scripts" / "analysis_index.py"
+    if not script.exists():
+        return CheckResult(name, False, "scripts/analysis_index.py 없음")
+
+    # validate_agent_rules 는 시스템 python3 로도 실행됩니다. PyYAML 이 없는
+    # 시스템 인터프리터에서 원장 검사가 죽지 않도록, 프로젝트 가상환경이
+    # 있으면 그 인터프리터를 씁니다.
+    python = sys.executable
+    venv_candidates = (
+        root / ".venv" / "Scripts" / "python.exe",
+        root / ".venv" / "bin" / "python",
+    )
+    for candidate in venv_candidates:
+        if candidate.exists():
+            python = str(candidate)
+            break
+
+    try:
+        result = subprocess.run(  # nosec B603 - 고정 인자 목록으로 호출합니다
+            [python, str(script), "check", "--root", str(root)],
+            capture_output=True,
+            text=True,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            cwd=str(root),
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return CheckResult(name, False, f"실행 실패 ({exc})")
+
+    if result.returncode != 0:
+        detail_lines = (result.stdout + result.stderr).strip().splitlines()
+        summary = "; ".join(detail_lines[:3]) if detail_lines else "(출력 없음)"
+        return CheckResult(name, False, summary)
+
+    summary_lines = result.stdout.strip().splitlines()
+    summary = summary_lines[-1] if summary_lines else "검증 통과"
+    return CheckResult(name, True, summary)
+
+
 CANONICAL_ORCHESTRATION_SKILL_COMMAND = "orca skills get orchestration"
 
 
@@ -1678,6 +1723,7 @@ def get_all_checks(root: Path = PROJECT_ROOT) -> list[CheckResult]:
         check_current_state_fact_ledger(root),
         check_current_state_unknowns_contradictions(root),
         check_analysis_metrics_docs(root),
+        check_analysis_index_ledger(root),
         check_handoff_doc_locations(root),
         check_hook_installation(root),
     ]
