@@ -93,23 +93,22 @@ def _rejected(raw: str) -> ReviewDecision:
 
 def _parse_response_payload(raw: str) -> tuple[str, int] | None:
     stripped = raw.strip()
-    for line in stripped.splitlines():
-        candidate = line.strip()
-        if not candidate.startswith("{") or not candidate.endswith("}"):
-            continue
+    payload: object = None
+    if "\n" not in stripped and "\r" not in stripped:
         try:
-            payload = json.loads(candidate)
+            payload = json.loads(stripped)
         except (TypeError, ValueError):
-            continue
-        if not isinstance(payload, dict):
-            continue
+            payload = None
+    if isinstance(payload, dict):
+        if set(payload) != {"code", "candidate"}:
+            return None
         code = payload.get("code")
         index = payload.get("candidate")
         if isinstance(code, str) and isinstance(index, int) and not isinstance(index, bool):
             return code, index
         return None
 
-    match = re.fullmatch(r"([A-Za-z_]+)\s*:\s*(\d+)", stripped)
+    match = re.fullmatch(r"([a-z_]+):([0-9]+)", stripped)
     if match is None:
         return None
     return match.group(1), int(match.group(2))
@@ -297,30 +296,13 @@ def method_reclass_candidates(
     max_candidates: int = 5,
 ) -> tuple[ReviewCandidate, ...]:
     """재분류 판정의 인용과 언급을 근거로 후보 문단을 만든다."""
-    quote = str(getattr(verdict, "quote", "") or "").strip()
-    standard_name = str(getattr(verdict, "standard_name", "") or "").strip()
     rule_id = str(getattr(verdict, "rule_id", "") or "").strip()
-    reason = str(getattr(verdict, "reason", "") or "").strip()
     texts = [_segment_text(segment) for segment in segments]
-    matched: list[int] = []
-    citation_indexes: list[int] = []
-    mention_indexes: list[int] = []
+    from src.app.services.method_reclass_rules import hold_review_evidence
 
-    if quote:
-        matched.extend(
-            index for index, text in enumerate(texts) if quote in text or (text and text in quote)
-        )
-    if standard_name:
-        citation_indexes.extend(index for index, text in enumerate(texts) if standard_name in text)
-    for index, text in enumerate(texts):
-        if "적격심사" in text:
-            mention_indexes.append(index)
-        elif (
-            reason in {"standard_citation", "standard_name_only"}
-            and standard_name
-            and standard_name in text
-        ):
-            citation_indexes.append(index)
+    evidence = hold_review_evidence(segments)
+    citation_indexes = list(evidence.citations)
+    mention_indexes = list(evidence.mentions)
 
     selected: list[tuple[int, int, int, tuple[str, ...]]] = []
     seen: set[int] = set()
@@ -331,8 +313,6 @@ def method_reclass_candidates(
         seen.add(index)
         selected.append((index, source_rank, score, ids))
 
-    for index in matched:
-        add(index, 0, 100, (rule_id,) if rule_id else ("citation",))
     for index in citation_indexes:
         add(index, 0, 90, (rule_id,) if rule_id else ("citation",))
     for index in mention_indexes:

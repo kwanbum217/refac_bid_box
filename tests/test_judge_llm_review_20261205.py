@@ -92,6 +92,38 @@ def test_parser_rejects_five_invalid_response_shapes() -> None:
         assert decision.method == "rule"
 
 
+def test_parser_rejects_explanation_and_multiple_json_objects() -> None:
+    module = _module()
+    invalid = [
+        '판정 결과입니다.\n{"code": "qualification", "candidate": 1}',
+        '{"code": "qualification", "candidate": 1}\n{"code": "undetermined", "candidate": 0}',
+        '{"code": "qualification", "candidate": 1, "reason": "ok"}',
+        '```json\n{"code": "qualification", "candidate": 1}\n```',
+        '{\n  "code": "qualification",\n  "candidate": 1\n}',
+        '{"code": "QUALIFICATION", "candidate": 1}',
+    ]
+    for raw in invalid:
+        decision = module.parse_review_response(
+            raw,
+            allowed_codes=module.METHOD_RECLASS_CODES,
+            candidate_count=1,
+        )
+        assert decision.accepted is False, raw
+        assert decision.method == "rule"
+
+
+def test_parser_accepts_exact_code_fallback() -> None:
+    module = _module()
+    decision = module.parse_review_response(
+        "qualification:1",
+        allowed_codes=module.METHOD_RECLASS_CODES,
+        candidate_count=1,
+    )
+    assert decision.accepted is True
+    assert decision.code == "qualification"
+    assert decision.candidate_index == 1
+
+
 def test_parser_accepts_undetermined_with_candidate_zero() -> None:
     module = _module()
     decision = module.parse_review_response(
@@ -363,6 +395,69 @@ def test_method_candidates_reuse_verdict_evidence() -> None:
     assert len(candidates) <= 5
     assert all(len(candidate.text) <= 260 for candidate in candidates)
     assert all(candidate.index >= 1 for candidate in candidates)
+
+
+def test_hold_review_evidence_returns_rule_citation_locations() -> None:
+    from src.app.services.method_reclass_rules import TextSegment, hold_review_evidence
+
+    segments = [
+        TextSegment(
+            file_name="입찰공고문.pdf",
+            location="쪽 1",
+            text="조달청 일반용역 적격심사 세부기준에 따른다.",
+        )
+    ]
+
+    evidence = hold_review_evidence(segments)
+
+    assert evidence.citations == (0,)
+    assert evidence.mentions == ()
+
+
+def test_method_candidates_use_only_rule_hold_review_evidence(
+    monkeypatch: Any,
+) -> None:
+    module = _module()
+    from src.app.services import method_reclass_rules
+
+    segments = [
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 1",
+            text="문서 전체에서 찾은 적격심사 문자열",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 2",
+            text="인접 문단",
+        ),
+        SimpleNamespace(
+            file_name="a.pdf",
+            location="문단 3",
+            text="규칙 인용 근거",
+        ),
+    ]
+    evidence = method_reclass_rules.HoldReviewEvidence(
+        citations=(2,),
+        mentions=(),
+    )
+    monkeypatch.setattr(
+        method_reclass_rules,
+        "hold_review_evidence",
+        lambda texts: evidence,
+    )
+    verdict = SimpleNamespace(
+        verdict="undetermined",
+        reason="standard_only",
+        standard_name=None,
+        rule_id="D1_standard_only",
+        quote="문서 전체에서 찾은 적격심사 문자열",
+    )
+
+    candidates = module.method_reclass_candidates(segments, verdict)
+
+    assert candidates[0].text == "규칙 인용 근거"
+    assert all("문서 전체에서 찾은" not in candidate.text for candidate in candidates)
 
 
 def test_risk_candidates_use_sentence_window_and_rule_levels() -> None:
