@@ -175,13 +175,13 @@ def _seed_risk(db: Any, no: str) -> None:
         BidRiskFinding(
             bid_ntce_no=no,
             bid_ntce_ord="000",
-            clause="지체상금률",
+            clause="delay_penalty",
             value="2.0",
-            unit="‰",
+            unit="per_mille_per_day",
             baseline="1.0",
             level="high",
             method="rule",
-            rule_version="r1",
+            rule_version="v2",
             created_at=utcnow(),
         )
     )

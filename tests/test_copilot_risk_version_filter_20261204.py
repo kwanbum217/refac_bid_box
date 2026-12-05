@@ -116,11 +116,12 @@ def _add_finding(
     rule_version: str = "v1",
     level: str = "high",
     value: str = "31",
+    clause: str = "unilateral_change",
 ) -> BidRiskFinding:
     row = BidRiskFinding(
         bid_ntce_no=no,
         bid_ntce_ord=ord_,
-        clause="period",
+        clause=clause,
         value=value,
         unit="days",
         baseline=None,

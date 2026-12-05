@@ -54,7 +54,7 @@ def _seed_varied_notices(db: Any) -> None:
         BidRiskFinding(
             bid_ntce_no=VARIED_NOTICES[4],
             bid_ntce_ord="000",
-            clause="지체상금률",
+            clause="unilateral_change",
             value="2.0",
             unit="‰",
             baseline="1.0",

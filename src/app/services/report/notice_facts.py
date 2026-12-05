@@ -35,6 +35,7 @@ from src.app.services.copilot.risk_findings import (
     highest_by_clause,
     load_findings,
 )
+from src.app.services.copilot.risk_scan import INFO_CLAUSES, RISK_CLAUSES
 from src.app.services.evaluation_recommendation import extract_participant_count
 from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
 from src.app.services.evaluation_scoring import generate_pred_price_scenarios
@@ -503,21 +504,28 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     selected = highest_by_clause(stored)
     if not selected:
         return None
-    items = []
-    for finding in selected:
-        value = f"{finding.value}{finding.unit or ''}".strip() if finding.value else ""
-        items.append(
-            {
-                "clause_label": CLAUSE_LABELS.get(finding.clause, finding.clause),
-                "value_text": value or finding.quote or "문구 존재",
-                "level": RISK_LEVEL_MAP.get(finding.level, "info"),
-            }
-        )
+    items = [_risk_item(finding) for finding in selected]
+    risk_findings = [_risk_item(finding) for finding in highest_by_clause(stored, RISK_CLAUSES)]
+    contract_terms = [_risk_item(finding) for finding in highest_by_clause(stored, INFO_CLAUSES)]
     rule_version = next(
         (finding.rule_version for finding in selected if finding.rule_version),
         "",
     )
-    return {"rule_version": rule_version, "items": items}
+    return {
+        "rule_version": rule_version,
+        "items": items,
+        "risk_findings": risk_findings,
+        "contract_terms": contract_terms,
+    }
+
+
+def _risk_item(finding: Any) -> dict[str, Any]:
+    value = f"{finding.value}{finding.unit or ''}".strip() if finding.value else ""
+    return {
+        "clause_label": CLAUSE_LABELS.get(finding.clause, finding.clause),
+        "value_text": value or finding.quote or "문구 존재",
+        "level": RISK_LEVEL_MAP.get(finding.level, "info"),
+    }
 
 
 def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:

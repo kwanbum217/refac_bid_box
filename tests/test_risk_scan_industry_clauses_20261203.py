@@ -220,7 +220,10 @@ def test_card_hides_industry_clauses_when_flag_off(industry_flag) -> None:
 
     keys = {item["key"] for item in card["items"]}
     assert "staff_replacement" not in keys
-    assert keys == {"delay_penalty"}
+    assert keys == {"risk_scan"}
+    term_keys = {item["key"] for item in card["contract_terms"]}
+    assert "staff_replacement" not in term_keys
+    assert term_keys == {"delay_penalty"}
 
 
 def test_card_shows_industry_clauses_when_flag_on(industry_flag) -> None:
