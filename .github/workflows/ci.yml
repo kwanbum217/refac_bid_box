@@ -486,6 +486,11 @@ jobs:
       # 쓰지 않고 --apply 에서 옛 행을 지우지 않는지 SQLite 로 확인합니다.
       - name: Run copilot risk rule version filter tests
         run: uv run pytest tests/test_copilot_risk_version_filter_20261204.py -q -p no:cacheprovider
+      # 공고분석 보고서 벡터 차트 4종이 합성 입력에서 Drawing 과 SVG 를 만들고
+      # 축 좌표가 입력 값을 왜곡하지 않는지 전량 시험과 별도로 빠르게 확인합니다.
+      # reportlab 만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run report chart tests
+        run: uv run pytest tests/test_report_charts_20261204.py -q -p no:cacheprovider
 
       # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
       # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
