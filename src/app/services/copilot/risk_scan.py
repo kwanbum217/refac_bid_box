@@ -26,6 +26,8 @@ import yaml
 
 from src.app.core.config import settings
 from src.app.services.attachments.extract import TextUnit
+from src.app.services.judge.types import Finding as JudgeFinding
+from src.app.services.judge.types import Verdict as JudgeVerdict
 
 RULE_VERSION = "v2"
 METHOD = "rule"
@@ -972,3 +974,87 @@ def _location(unit: TextUnit) -> dict[str, Any]:
     if cell_index is not None:
         location["cell_index"] = int(cell_index)
     return location
+
+
+def scan_risks_engine(
+    units: Sequence[TextUnit],
+    *,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines | None = None,
+) -> JudgeVerdict:
+    """기존 `scan_risks` 결과를 새 엔진 계약으로 감싸는 어댑터.
+
+    조항 판정은 `scan_risks` 가 한 번만 계산하고, 이 함수는 결과를 `Verdict`·
+    `Finding` 으로 옮기기만 합니다. 조항 식별자는 `Finding.key`·`rule_id` 에 둡니다.
+    """
+    findings = scan_risks(
+        units,
+        contract_kind=contract_kind,
+        contract_scope=contract_scope,
+        baselines=baselines,
+    )
+    return JudgeVerdict(
+        verdict="risk_findings" if findings else "no_risk_findings",
+        reason="",
+        hits=(),
+        findings=tuple(
+            JudgeFinding(
+                key=finding.clause,
+                value=finding.value,
+                unit=finding.unit,
+                baseline=finding.baseline,
+                level=finding.level,
+                location=finding.location,
+                quote=finding.quote,
+                quote_basis=None,
+                rule_id=finding.clause,
+            )
+            for finding in findings
+        ),
+        evidence=None,
+        version=RULE_VERSION,
+    )
+
+
+def risk_findings_from_engine(verdict: JudgeVerdict, *, contract_kind: str) -> list[RiskFinding]:
+    """새 엔진 계약 결과를 기존 `RiskFinding` 목록으로 되돌립니다(파리티 시험용)."""
+    return [
+        RiskFinding(
+            clause=finding.key,
+            value=finding.value,
+            unit=finding.unit,
+            baseline=finding.baseline,
+            level=finding.level,
+            location=dict(finding.location),
+            quote=finding.quote,
+            method=METHOD,
+            rule_version=verdict.version,
+            message=_risk_message(finding.key, finding.value, finding.baseline, contract_kind),
+        )
+        for finding in verdict.findings
+    ]
+
+
+def _risk_message(
+    clause: str,
+    value: Decimal | None,
+    baseline: Decimal | None,
+    contract_kind: str,
+) -> str:
+    """이미 계산된 조항 결과에서 화면 비교 요약 문구를 복원합니다."""
+    if clause in INDUSTRY_CLAUSES:
+        return INDUSTRY_MESSAGES[clause]
+    if clause == DEFECT_LIABILITY:
+        return DEFECT_KIND_UNKNOWN if contract_kind == "construction" else DEFECT_NO_BASELINE
+    if clause == DELAY_PENALTY:
+        if not isinstance(value, Decimal):
+            return ""
+        return _compare(value, baseline)[1]
+    if clause == PERIOD:
+        return PERIOD_NO_BASELINE
+    if clause == UNILATERAL_CHANGE:
+        return UNILATERAL_MESSAGE
+    if clause == PERFORMANCE_LIMIT:
+        return PERFORMANCE_MESSAGE
+    return ""

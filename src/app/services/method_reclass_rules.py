@@ -25,7 +25,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
-from typing import Protocol
+from typing import Any, Protocol
+
+from src.app.services.judge.types import Finding as JudgeFinding
+from src.app.services.judge.types import Verdict as JudgeVerdict
 
 # 5차판은 2026-12-03 R-13 조사 보고서 5장의 권장 규칙 변경을 적용합니다.
 # 기준명 선처리(D5), N1 주어 한정(D4), N5 서류 부정 제외, 비용구간 결합(P1·P5)
@@ -2321,3 +2324,70 @@ def segments_from_extraction(file_name: str, units: Iterable[TextUnitLike]) -> l
         )
         for unit in units
     ]
+
+
+def judge_notice_texts_engine(segments: Sequence[TextSegment]) -> JudgeVerdict:
+    """기존 판정 함수를 새 엔진 계약으로 감싸는 어댑터.
+
+    판정은 `judge_notice_texts` 가 한 번만 계산하고, 이 함수는 결과를 `Verdict`·
+    `Finding` 으로 옮기기만 합니다. 판정에 쓰이지 않는 출처 필드는 `Finding.location`
+    에 그대로 실어 되돌릴 때 잃지 않게 합니다.
+    """
+    verdict = judge_notice_texts(segments)
+    location: dict[str, Any] = {
+        "file_name": verdict.file_name,
+        "location": verdict.location,
+        "standard_name": verdict.standard_name,
+        "standard_issuer": verdict.standard_issuer,
+        "standard_ref": verdict.standard_ref,
+        "rule_key": verdict.rule_key,
+        "rule_id": verdict.rule_id,
+        "quote_present": verdict.quote is not None,
+    }
+    finding = JudgeFinding(
+        key=verdict.rule_id or verdict.reason,
+        value=verdict.pass_score,
+        unit="",
+        baseline=None,
+        level=verdict.verdict,
+        location=location,
+        quote=verdict.quote or "",
+        quote_basis=verdict.quote_basis,
+        rule_id=verdict.rule_id or "",
+    )
+    return JudgeVerdict(
+        verdict=verdict.verdict,
+        reason=verdict.reason,
+        hits=(),
+        findings=(finding,),
+        evidence=None,
+        version=verdict.rule_version,
+    )
+
+
+def reclass_verdict_from_engine(verdict: JudgeVerdict) -> ReclassVerdict:
+    """새 엔진 계약 결과를 기존 `ReclassVerdict` 로 되돌립니다(파리티 시험용)."""
+    if not verdict.findings:
+        return ReclassVerdict(
+            verdict=verdict.verdict,
+            reason=verdict.reason,
+            rule_version=verdict.version,
+        )
+    finding = verdict.findings[0]
+    location = finding.location
+    quote = finding.quote if location.get("quote_present", bool(finding.quote)) else None
+    return ReclassVerdict(
+        verdict=verdict.verdict,
+        reason=verdict.reason,
+        standard_name=location.get("standard_name"),
+        standard_issuer=location.get("standard_issuer"),
+        standard_ref=location.get("standard_ref"),
+        rule_key=location.get("rule_key"),
+        rule_id=location.get("rule_id", finding.rule_id or None),
+        pass_score=finding.value,
+        quote=quote,
+        file_name=location.get("file_name"),
+        location=location.get("location"),
+        quote_basis=finding.quote_basis,
+        rule_version=verdict.version,
+    )
