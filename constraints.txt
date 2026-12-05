@@ -94,7 +94,7 @@ fastapi==0.141.1
     # via
     #   chromadb
     #   refac-bid-box
-filelock==4.2.4
+filelock==4.3.3
     # via huggingface-hub
 flatbuffers==25.12.19
     # via onnxruntime
