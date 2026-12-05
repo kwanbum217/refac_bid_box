@@ -124,7 +124,7 @@ def render_notice_report_pdf(
         _section_story(
             "2. 심사방법",
             _rows_story(evaluation.get("rows"), styles),
-            texts["evaluation"],
+            [*texts["evaluation"], *_note_lines(evaluation)],
             styles,
         )
     )
@@ -168,8 +168,8 @@ def render_notice_report_pdf(
     story.append(Spacer(1, 3 * mm))
     story.append(
         Paragraph(
-            f"생성 시각: {_xml(facts.get('generated_at') or '-')} · "
-            f"데이터 기준일: {_xml(facts.get('data_as_of') or '-')}",
+            f"생성 시각: {_stamp(facts.get('generated_at'))} · "
+            f"데이터 기준일: {_stamp(facts.get('data_as_of'))}",
             styles["footer"],
         )
     )
@@ -315,10 +315,27 @@ def _meta_table(
         ("공고번호-차수", number),
         ("수요기관", str(notice.get("dminstt_nm") or notice.get("ntce_instt_nm") or "-")),
         ("분야", str(notice.get("category") or "-")),
-        ("생성 시각", str(facts.get("generated_at") or "-")),
-        ("데이터 기준일", str(facts.get("data_as_of") or "-")),
+        ("생성 시각", _stamp(facts.get("generated_at"))),
+        ("데이터 기준일", _stamp(facts.get("data_as_of"))),
     ]
     return _two_column_table(rows, styles)
+
+
+def _stamp(value: Any) -> str:
+    """ISO 시각 문자열을 화면 표기(`YYYY-MM-DD HH:MM`)로 줄입니다."""
+    text = str(value or "").strip()
+    if not text or text == "-":
+        return "-"
+    text = text.replace("T", " ")
+    return text[:16] if len(text) >= 16 else text
+
+
+def _note_lines(evaluation: Mapping[str, Any]) -> list[str]:
+    """심사 메모를 PDF 목록 문장으로 바꿉니다."""
+    notes = evaluation.get("notes")
+    if not isinstance(notes, list):
+        return []
+    return [str(note).strip() for note in notes if str(note).strip()]
 
 
 def _summary_story(summary_lines: Sequence[str], styles: dict[str, ParagraphStyle]) -> list[Any]:

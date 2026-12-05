@@ -231,14 +231,30 @@
             }
             ctx.restore();
 
-            // 라벨은 띠와 선 위에 겹치지 않도록 위/아래 두 줄에 나눠 놓습니다.
+            // 라벨은 띠·세로선과 겹치지 않도록 같은 줄 점유 목록으로 한 줄씩 쌓습니다.
+            // 띠 라벨도 같은 목록에 넣어야 세로선 라벨이 그 위를 덮지 않습니다.
             var occupied = [];
+            var labelFont = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+            var measureLabel = function (text) {
+                ctx.font = labelFont;
+                return ctx.measureText(text).width + 8;
+            };
+            var placeLabel = function (text, x, align, color) {
+                var width = measureLabel(text);
+                var start = align === 'right' ? x - width : align === 'center' ? x - width / 2 : x;
+                var row = 0;
+                while (occupied.some(function (span) {
+                    return start < span[1] && start + width > span[0] && span[2] === row;
+                })) {
+                    row += 1;
+                }
+                occupied.push([start, start + width, row]);
+                drawLabel(ctx, text, x, area.top + 12 + row * 15, color, align);
+            };
             (config.labels || []).forEach(function (label) {
                 if (label.kind === 'band') {
                     var center = (px(label.low) + px(label.high)) / 2;
-                    drawLabel(
-                        ctx, label.text, center, area.top + 12, theme.legendText, 'center'
-                    );
+                    placeLabel(label.text, center, 'center', theme.legendText);
                     return;
                 }
                 if (label.kind === 'error') {
@@ -250,41 +266,22 @@
                 }
                 var x = px(label.value);
                 if (label.kind === 'mine') {
-                    var mineAlign = x + 90 > area.right ? 'right' : 'left';
-                    drawLabel(
-                        ctx,
+                    var mineRight = x + 6 + measureLabel(label.text) > area.right;
+                    placeLabel(
                         label.text,
-                        mineAlign === 'right' ? x - 6 : x + 6,
-                        area.top + (area.bottom - area.top) * 0.62,
-                        theme.mine,
-                        mineAlign
+                        mineRight ? x - 6 : x + 6,
+                        mineRight ? 'right' : 'left',
+                        theme.mine
                     );
                     return;
                 }
                 var color = label.kind === 'lwlt' ? theme.lwlt : theme.ai;
-                ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
-                var width = ctx.measureText(label.text).width + 8;
-                var labelX = x + 5;
-                var align = 'left';
-                if (labelX + width > area.right) {
-                    labelX = x - 5;
-                    align = 'right';
-                }
-                var row = 0;
-                var start = align === 'right' ? labelX - width : labelX;
-                while (occupied.some(function (span) {
-                    return start < span[1] && start + width > span[0] && span[2] === row;
-                })) {
-                    row += 1;
-                }
-                occupied.push([start, start + width, row]);
-                drawLabel(
-                    ctx,
+                var flipLeft = x + 5 + measureLabel(label.text) > area.right;
+                placeLabel(
                     label.text,
-                    labelX,
-                    area.top + 12 + row * 15,
-                    color,
-                    align
+                    flipLeft ? x - 5 : x + 5,
+                    flipLeft ? 'right' : 'left',
+                    color
                 );
             });
         }
