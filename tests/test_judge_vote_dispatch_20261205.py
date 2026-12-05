@@ -241,7 +241,7 @@ def test_worker_intent_role_is_reviewer_and_contains_safety_sentences() -> None:
     )
     assert (
         "이 작업 디렉터리에서 votes 파일 외 어떤 파일도 만들거나 고치지 않고, "
-        "git 명령(add, commit, checkout, switch, branch, merge, reset, rebase, stash)을 실행하지 않는다."
+        "어떤 git 명령도 실행하지 않는다(읽기 전용 명령 포함). 셸에서 파일을 지우거나 옮기지 않는다."
         in intent["objective"]
     )
 
