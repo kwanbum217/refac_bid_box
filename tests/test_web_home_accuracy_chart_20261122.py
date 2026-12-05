@@ -4,8 +4,8 @@ tests/test_web_home_accuracy_chart_20261122.py
 2026-11-22 메인 화면 계약을 고정합니다.
 
 1. '최근 365일 공고' 카드가 없고 '모델 정확도' 카드가 전체 너비 한 줄이다.
-2. 입찰 중 공고 건수와 마감 구간은 4대 업종(파견·경비업·위생관리용역업·
-   유료직업소개업) 공고만 세고, 업종 밖·업종 제한 행 없음 공고는 뺀다.
+2. 입찰 중 공고 건수와 마감 구간은 4대 업종(근로자파견사업·경비업·건물위생관리업·
+   직업소개사업) 공고만 세고, 업종 밖·업종 제한 행 없음 공고는 뺀다.
    네 구간 합은 항상 건수와 같다.
 3. 정확도 타일과 그래프 데이터는 지표 파일(사이드카·세대 metadata)에서 읽은
    값과 같고, 세대가 두 개 미만이거나 파일이 없으면 그래프를 숨긴다.
@@ -305,7 +305,7 @@ def test_cached_open_counts_keep_four_industry_definition(isolated_db, monkeypat
     assert fake_cache.set_calls[-1][0] == home_summary.SERVIC_COUNTS_CACHE_KEY
     # 셈 정의가 4대 업종으로 바뀌었으므로 옛 v1 키를 쓰지 않는다.
     # 최신 차수 취소공고 제외로 v3 이므로 옛 v2 키도 쓰지 않는다.
-    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v3")
+    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v4")
 
 
 # --------------------------------------------------------------------------- #

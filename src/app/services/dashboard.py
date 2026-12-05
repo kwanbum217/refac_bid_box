@@ -179,13 +179,15 @@ def _compare_stats_cache_key(
     announcement_summary: BidDatasetSummary,
     result_summary: BidDatasetSummary,
 ) -> str:
-    # v3: 4대 업종(파견, 경비업, 위생관리용역업, 유료직업소개업) 업종 제한 기준으로
-    # 모든 값을 다시 계산하므로, 업종 무관 값이 남은 v2 캐시를 버립니다.
+    # v3: 4대 업종 업종 제한 기준으로 모든 값을 다시 계산하므로, 업종 무관 값이
+    # 남은 v2 캐시를 버립니다.
     # defv3: 2026-11-22 공고 집계를 최신 차수 한 행으로 줄이고 최신 차수가
     # 취소공고인 공고를 제외했습니다. 정의 버전을 키에 넣어 차수 중복이 남은
-    # 옛 응답 캐시를 버립니다. 선두 v3 는 4대 업종 전환 표식으로 유지합니다.
+    # 옛 응답 캐시를 버립니다.
+    # v4: 2026-12-04 4대 업종 공식 라벨과 경비업 1166 신변보호업무 추가로 집계
+    # 대상이 달라졌으므로 선두 표식도 올립니다.
     return (
-        "dashboard_compare_stats:v3:"
+        "dashboard_compare_stats:v4:"
         f"defv{compare_snapshots.COMPARE_STATS_DEFINITION_VERSION}:"
         f"v{announcement_summary.aggregation_version}:"
         f"{_marker_value(announcement_summary.source_latest_collected_at)}:"

@@ -1,7 +1,7 @@
 """낙찰 결과 목록(/bids/results/)의 4대 업종 제한 회귀 시험.
 
 Meilisearch 색인 문서·검색 필터 경로와 MySQL DB 대체 경로가 모두 4개 업종(파견,
-경비업, 위생관리용역업, 유료직업소개업) 제한 공고의 결과만 돌려주는지 확인합니다.
+경비업, 건물위생관리업, 직업소개사업) 제한 공고의 결과만 돌려주는지 확인합니다.
 공고 목록의 기존 업종 판정 SQL 은 바뀌지 않아야 합니다.
 """
 
@@ -303,4 +303,4 @@ def test_results_page_states_four_industry_restriction(monkeypatch, logged_in_cl
     response = logged_in_client.get("/bids/results/")
 
     assert response.status_code == 200
-    assert "4대 업종(파견·경비·위생관리·유료직업소개) 낙찰 결과" in response.text
+    assert "4대 업종(근로자파견·경비·건물위생관리·직업소개) 낙찰 결과" in response.text

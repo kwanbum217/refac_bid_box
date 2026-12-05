@@ -123,7 +123,7 @@ def seeded_qualification_bid(isolated_db):
     )
     isolated_db.add(bid)
     isolated_db.commit()
-    # 목록 기본 조건이 4개 업종 합집합이므로 위생관리용역업 면허제한 행을 심는다.
+    # 목록 기본 조건이 4개 업종 합집합이므로 건물위생관리업 면허제한 행을 심는다.
     isolated_db.add(
         BidAnnouncementLicenseLimit(
             bid_ntce_no="BADGE-SSR-001",
