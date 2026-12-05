@@ -49,6 +49,7 @@ from src.app.models.method_reclass import (  # noqa: E402
     NoticeMethodReclassification,
 )
 from src.app.services.method_reclass_store import (  # noqa: E402
+    insert_reclassifications_if_absent,
     upsert_reclassifications,
 )
 
@@ -351,6 +352,39 @@ def apply_rows(
 
         summary["status"] = "ok"
         return summary
+    finally:
+        session.close()
+
+
+def apply_payloads(
+    payloads: Sequence[Mapping[str, Any]],
+    *,
+    session_factory: Any = None,
+) -> int:
+    """검증된 새 판정 행만 추가합니다.
+
+    같은 (공고번호, 차수, rule_version) 키가 이미 있으면 갱신하지 않고 건너뜁니다.
+    그림자 적재처럼 기존 행을 보존해야 하는 경로에서 사용합니다.
+    """
+    if not payloads:
+        return 0
+
+    normalized: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for payload in payloads:
+        row, _ = normalize_row(payload)
+        key = (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]), str(row["rule_version"]))
+        normalized[key] = row
+    if not normalized:
+        return 0
+
+    if session_factory is None:
+        from src.app.core.db import SessionLocal
+
+        session_factory = SessionLocal
+
+    session = session_factory()
+    try:
+        return insert_reclassifications_if_absent(session, list(normalized.values()))
     finally:
         session.close()
 

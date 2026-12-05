@@ -575,6 +575,14 @@ def _extract_attachment(
     return pairs
 
 
+def load_cached_notice(
+    target: NoticeTarget,
+    text_cache: TextCache,
+) -> list[tuple[str, str]] | None:
+    """공고의 저장된 추출 텍스트를 읽고, 없으면 None을 돌려줍니다."""
+    return text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
+
+
 def process_notice(
     target: NoticeTarget,
     *,
@@ -607,7 +615,7 @@ def process_notice(
     pairs: list[tuple[str, str]] | None = None
 
     if rejudge:
-        pairs = text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
+        pairs = load_cached_notice(target, text_cache)
         if pairs is None:
             return None
     else:
