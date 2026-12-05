@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -78,6 +77,32 @@ PROTECTED_COMMAND_KEYS = frozenset(
 FULL_SUITE_EVIDENCE_RELATIVE = Path(".cache/premerge_full_suite_evidence.json")
 LEVEL1_EVIDENCE_RELATIVE = Path(".cache/level1_strict_evidence.json")
 LEVEL1_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
+
+
+def _lock_nonblocking(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise BlockingIOError(str(exc)) from exc
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def sanitize_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -411,8 +436,9 @@ class Autopilot:
         lock_path = self.paths["lock"]
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_file = lock_path.open("a+", encoding="utf-8")
+        lock_file.seek(0)
         try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock_nonblocking(lock_file.fileno())
         except BlockingIOError as exc:
             lock_file.close()
             raise LockError("다른 judge autopilot 실행기가 잠금을 보유하고 있습니다.") from exc
@@ -427,7 +453,7 @@ class Autopilot:
         if self._lock_file is None:
             return
         try:
-            fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+            _unlock(self._lock_file.fileno())
         finally:
             self._lock_file.close()
             self._lock_file = None

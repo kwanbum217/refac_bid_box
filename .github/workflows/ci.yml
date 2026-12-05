@@ -684,7 +684,7 @@ jobs:
       # 재실행, 병합 안전 규칙을 합성 입력으로 확인합니다. 운영 DB·Redis·
       # Docker·Git 원격에는 닿지 않습니다.
       - name: Run judge autopilot state machine tests
-        run: uv run pytest tests/test_judge_autopilot_20261205.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
 
       # 승격 버전의 적격심사·독소조항 주간 분포를 직전 4주 기준선과 비교하고,
       # 겹치지 않는 2개 창 연속 드리프트에서만 경보하는지 확인합니다.
