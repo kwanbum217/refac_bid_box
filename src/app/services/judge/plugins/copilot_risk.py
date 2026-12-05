@@ -46,6 +46,9 @@ _RECURRING_DAY_LIST = re.compile(
 )
 # 월(month) 뒤에 붙은 일(day)입니다. 개월 단위 기간(1개월 30일)은 제외합니다.
 _MONTH_DAY_SUFFIX = re.compile(r"(?<!개)월\s*[0-9]{1,2}\s*일")
+# 두 자리 연도(‘27. 1. 1.)는 공고문 표에서 흔히 씁니다. 따옴표로 시작하는  # noqa: RUF003
+# 표기만 날짜로 읽어 2000년대 연도로 펼칩니다(_expand_short_years).
+_SHORT_YEAR = re.compile(r"[’'‘`]\s*([0-9]{2})(?=\s*[.\-년])")  # noqa: RUF001 - 원문 표기
 _DATE_RANGE_TOKEN = re.compile(
     r"(?P<year>[0-9]{4})\s*(?:"
     r"년\s*(?P<ko_month>[0-9]{1,2})\s*월\s*(?P<ko_day>[0-9]{1,2})\s*일"
@@ -60,6 +63,77 @@ _AMOUNT_EOK = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*억\s*원")
 _AMOUNT_MAN = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*만\s*원")
 _AMOUNT_WON = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*원")
 _PERIOD_ANCHORS = ("착수일로부터", "계약일로부터", "계약기간")
+# 시작일이 미정인 채 종료일만 적는 기간 문구입니다.
+_OPEN_START_RE = re.compile(r"(?:착수일|계약일|계약체결일|용역개시일|사업개시일|과업개시일)")
+_OPEN_START_MARKS = ("부터", "로부터", "~", "\uff5e", "\u223c")
+# 계약 수행 기간을 적는 대표 어구입니다. 용역기간·계약기간·과업기간·사업기간·
+# 납품기한과 시작일 기준 표현을 모두 후보로 봅니다. 표 머리글과 값이 다른 단위로
+# 나뉘는 문서는 risk_scan 이 앞 머리글을 문맥으로 붙여 줍니다.
+_PERIOD_ANCHOR_RE = re.compile(
+    r"용역\s*기간|계\s*약\s*기\s*간|과업\s*기간|사업\s*기간|납품\s*기한"
+    r"|착수일로부터|계약일로부터|계약체결일로부터"
+)
+# 날짜를 걷어낸 문장에 남는 기간 표기입니다. 4자리 연도(2027년)는 달력 날짜로
+# 보고 기간으로 세지 않습니다.
+_PERIOD_DURATION = re.compile(r"(?<![0-9])[0-9]{1,3}(?:\.[0-9]+)?\s*(?:년|개월)")
+# '기간'을 포함하지만 계약 수행 기간이 아닌 정상 문맥입니다.
+_PERIOD_EXCLUDES = (
+    "평가",
+    "실적",
+    "제재",
+    "유효기간",
+    "유효 기간",
+    "보증기간",
+    "보증 기간",
+    "제출기간",
+    "제출 기간",
+    "공고기간",
+    "공고 기간",
+    "접수기간",
+    "접수 기간",
+    "입찰기간",
+    "입찰 기간",
+    "입찰서",
+    "하자",
+    "지체",
+    "보험",
+    "신용평가",
+    "부정당",
+    "제한기간",
+    "제한 기간",
+    "계약기간 중",
+    "계약 기간 중",
+    "계약 종료 후",
+    "계약종료 후",
+    "이직",
+    "전직",
+    "보존",
+    "보유",
+    "퇴직",
+    "근로기간",
+    "근로 기간",
+    "채용",
+    "필기전형",
+)
+# 실적 제한은 참가자격에 거는 금액 하한만 잡습니다. 적격심사 배점·평가 기준
+# 금액은 금액 하한이 아니므로 제외합니다.
+_PERFORMANCE_EVAL_MARKERS = (
+    "평가",
+    "배점",
+    "합계액",
+    "합계 액",
+    "기준금액",
+    "기준 금액",
+    "기초금액",
+    "기초 금액",
+    "이행실적비율",
+    "비율",
+    "특별신인도",
+    "대비",
+    "평가기준",
+    "점)",
+)
+_PERFORMANCE_BOUND_MARKERS = ("이상", "하한")
 _UNILATERAL_PHRASES = ("이의를 제기할 수 없다", "추가 비용 없이")
 
 # 법령이 이미 정한 의무를 따르는 정상 문장은 업종 조항으로 잡지 않습니다.
@@ -466,6 +540,120 @@ def _amount_won(sentence: str) -> Decimal | None:
     return None
 
 
+def _contract_period(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """계약 수행 기간을 적은 문장입니다.
+
+    용역기간·계약기간·과업기간·사업기간·납품기한과 시작일 기준 표현을 모두
+    받아들입니다. 날짜 범위는 종료일을 포함한 일수로 계산하고, 시작일이
+    미정이어도 년·개월 기간이 적혀 있으면 값 없이 기간 문구로 남깁니다.
+    달력 날짜의 일(day) 하나만 있는 문장은 기간으로 읽지 않습니다.
+    """
+    if _PERIOD_ANCHOR_RE.search(sentence) is None:
+        return None
+    for match in _PERIOD_ANCHOR_RE.finditer(sentence):
+        local = _period_window(sentence, match)
+        if _period_excluded(sentence, match):
+            continue
+        range_days = _date_range_days(local)
+        if range_days == _INVALID_DATE_RANGE:
+            continue
+        value: Decimal | None
+        if range_days is not None:
+            value = Decimal(range_days)
+        else:
+            cleaned = _without_dates(local)
+            days = _DAY_COUNT.findall(cleaned)
+            if days:
+                value = _decimal(days[-1])
+            elif _PERIOD_DURATION.search(cleaned) is not None or _open_started_period(local):
+                value = None
+            else:
+                continue
+        return _finding(
+            PERIOD,
+            unit,
+            local,
+            value=value,
+            unit_name="days",
+            baseline=None,
+            level="info",
+            message=PERIOD_NO_BASELINE,
+        )
+    return None
+
+
+def _expand_short_years(text: str) -> str:
+    """따옴표로 시작하는 두 자리 연도(‘27. 1. 1.)를 2000년대 연도로 펼칩니다."""  # noqa: RUF002
+    return _SHORT_YEAR.sub(lambda found: str(2000 + int(found.group(1))), text)
+
+
+def _period_window(sentence: str, match: re.Match[str]) -> str:
+    """기간 어구 하나에 딸린 값까지만 남긴 문맥입니다.
+
+    하드랩을 이어 붙인 공고문은 한 문장에 입찰일정 날짜가 함께 들어옵니다.
+    어구 뒤 첫 제외 어구(입찰서·제출기간 등)에서 자르면 기간 값만 읽습니다.
+    """
+    start = max(0, match.start() - 40)
+    tail = sentence[match.end() : match.end() + 160]
+    cuts = [tail.find(marker) for marker in _PERIOD_EXCLUDES if marker in tail]
+    end = match.end() + min(cuts) if cuts else match.end() + len(tail)
+    return _expand_short_years(sentence[start:end].strip())
+
+
+def _period_excluded(sentence: str, match: re.Match[str]) -> bool:
+    """기간 어구 앞에 다른 기간을 가리키는 말이 붙었는지 봅니다."""
+    head = sentence[max(0, match.start() - 40) : match.start()]
+    return any(marker in head for marker in _PERIOD_EXCLUDES)
+
+
+def _open_started_period(local: str) -> bool:
+    """시작일이 미정인 채 종료일만 적은 기간 문구입니다."""
+    if _OPEN_START_RE.search(local) is None:
+        return False
+    if not any(mark in local for mark in _OPEN_START_MARKS):
+        return False
+    return _DATE_RANGE_TOKEN.search(local) is not None
+
+
+def _contract_performance_limit(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """참가자격에 거는 단일 실적 금액 하한 문장입니다.
+
+    적격심사 배점·평가 기준금액처럼 금액을 비교·합산하는 문장은 하한이
+    아니므로 제외하고, '이상'·'하한'으로 자격을 제한하는 문장만 남깁니다.
+    """
+    if "실적" not in sentence or _RECENT_YEARS.search(sentence) is None:
+        return None
+    if any(marker in sentence for marker in _PERFORMANCE_EVAL_MARKERS):
+        return None
+    if not any(marker in sentence for marker in _PERFORMANCE_BOUND_MARKERS):
+        return None
+    value = _amount_won(sentence)
+    if value is None:
+        return None
+    return _finding(
+        PERFORMANCE_LIMIT,
+        unit,
+        sentence,
+        value=value,
+        unit_name="krw",
+        baseline=None,
+        level="info",
+        message=PERFORMANCE_MESSAGE,
+    )
+
+
 def _staff_replacement(
     sentence: str,
     unit: TextUnit,
@@ -788,9 +976,11 @@ CLAUSE_SPECS: tuple[RuleSpec, ...] = (
 _CLAUSE_PREDICATES = {
     "_delay_penalty": _delay_penalty,
     "_defect_liability": _defect_liability,
-    "_period": _period,
+    # stage4 이동 시험은 이동 전 `_period`·`_performance_limit` 원문을 해시로
+    # 고정합니다. 규칙 개선은 새 함수에 두고 실행 표에서만 바꿔 끼웁니다.
+    "_period": _contract_period,
     "_unilateral_change": _unilateral_change,
-    "_performance_limit": _performance_limit,
+    "_performance_limit": _contract_performance_limit,
     "_staff_replacement": _staff_replacement,
     "_unilateral_termination": _unilateral_termination,
     "_payment_deduction": _payment_deduction,

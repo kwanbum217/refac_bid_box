@@ -103,6 +103,14 @@ _CLAUSE_HEADING = re.compile(r"^\s*제\s*\d+\s*조")
 _HEADING_START = re.compile(r"^\s*(?:제\s*\d+\s*조|\[|\d+\s*\.|\(?\d+\)|[①-⑳㉑-㉟]|[-•·ㅇ○◦]\s*)")
 _HEADING_NOUNS = ("해지", "교체", "배상", "위약")
 
+# 표에서 나뉜 기간 머리글·날짜 값을 이어 읽는 범위입니다. 머리글은 이만큼
+# 단위까지 이어 쓰고, 날짜 조각은 40자까지만 값으로 봅니다.
+_PERIOD_HEADING_TTL = 8
+_PERIOD_FRAGMENT_LIMIT = 40
+_PERIOD_FRAGMENT_TOKENS = ("~", "∼", "～", "-", "부터", "까지", "부터~", "~까지")  # noqa: RUF001
+_PERIOD_CARRY_BREAKERS = ("기간", "기한", "일정", "마감")
+_PERIOD_FRAGMENT_CHARS = re.compile(r"[0-9’'‘`~∼～.\-\s,()년월일부터까지]+")  # noqa: RUF001
+
 # 계약 종류별 지체상금률 기준표 키. YAML 은 물품을 제조·구매 호로 적습니다.
 BaselineKey = tuple[str, str, str]
 Baselines = Mapping[BaselineKey, Decimal]
@@ -182,15 +190,25 @@ def scan_risks(
     # R7: 업종 조항은 같은 단위 안에서 가장 높은 심각도 하나만 남깁니다.
     industry_seen: dict[tuple[str, str, int], int] = {}
     heading = ""
+    period_carry = _PeriodCarry()
     for unit in units:
         text = unit.text
         if include_industry:
             text = _normalize_line_wraps(text, unit_type=str(unit.unit_type))
         sentences = _split_sentences(text)
+        period_carry.advance(text)
         for index, sentence in enumerate(sentences):
             context = _sentence_window(sentences, index, heading) if include_industry else sentence
+            period_context = period_carry.context(sentence)
             for finding in _scan_sentence(
-                sentence, context, unit, contract_kind, contract_scope, table, include_industry
+                sentence,
+                context,
+                period_context,
+                unit,
+                contract_kind,
+                contract_scope,
+                table,
+                include_industry,
             ):
                 if include_industry and finding.clause in INDUSTRY_CLAUSES:
                     unit_key = (finding.clause, str(unit.unit_type), int(unit.index))
@@ -252,6 +270,83 @@ def _sentence_window(sentences: Sequence[str], index: int, heading: str) -> str:
     return body
 
 
+class _PeriodCarry:
+    """표에서 나뉜 기간 머리글과 날짜 값을 이어 줍니다.
+
+    `용역기간` 머리글과 날짜 값이 서로 다른 단위(문단·셀)로 떨어지고, 날짜
+    범위마저 `2027. 1. 1.` / `~2027. 12. 31.` 처럼 쪼개지는 문서가 있습니다.
+    머리글은 몇 단위까지 이어 쓰고, 날짜 조각은 이어 붙여 하나의 기간 문구로
+    읽습니다. 머리글 뒤에 다른 기간 어구가 나오면 그 값과 섞지 않습니다.
+    """
+
+    def __init__(self) -> None:
+        self._heading = ""
+        self._age = 0
+        self._values = ""
+
+    def advance(self, text: str) -> None:
+        stripped = text.strip()
+        if _is_period_heading(stripped):
+            self._heading = stripped
+            self._age = 0
+            self._values = ""
+            return
+        self._age += 1
+        if self._age > _PERIOD_HEADING_TTL:
+            self._heading = ""
+            self._values = ""
+        if _is_period_fragment(stripped):
+            self._values = f"{self._values} {stripped}".strip()
+            return
+        self._values = ""
+        if _resets_period_carry(stripped):
+            self._heading = ""
+
+    def context(self, sentence: str) -> str:
+        if _copilot_risk._PERIOD_ANCHOR_RE.search(sentence):
+            return sentence
+        parts = [part for part in (self._heading, self._values) if part]
+        if not _is_period_fragment(sentence.strip()):
+            parts.append(sentence)
+        return ", ".join(parts)
+
+
+def _resets_period_carry(text: str) -> bool:
+    """다른 기간을 가리키는 줄이 나오면 앞 머리글을 버립니다.
+
+    `용역기간` 머리글 뒤에 `입찰서 제출기간` 같은 다른 기간 줄이 오면 그 표의
+    날짜는 계약 수행 기간이 아닙니다.
+    """
+    if any(marker in text for marker in _copilot_risk._PERIOD_EXCLUDES):
+        return True
+    return any(marker in text for marker in _PERIOD_CARRY_BREAKERS)
+
+
+def _is_period_fragment(text: str) -> bool:
+    """날짜·기간 표기만 있는 짧은 조각입니다."""
+    if not text or len(text) > _PERIOD_FRAGMENT_LIMIT:
+        return False
+    if text in _PERIOD_FRAGMENT_TOKENS:
+        return True
+    if not any(character.isdigit() for character in text):
+        return False
+    if _copilot_risk._PERIOD_ANCHOR_RE.search(text):
+        return False
+    return _PERIOD_FRAGMENT_CHARS.fullmatch(text) is not None
+
+
+def _is_period_heading(sentence: str) -> bool:
+    """표 머리글처럼 기간 어구만 있고 날짜·일수가 없는 짧은 줄입니다."""
+    stripped = sentence.strip()
+    if not stripped or len(stripped) > 20:
+        return False
+    if _copilot_risk._PERIOD_ANCHOR_RE.search(stripped) is None:
+        return False
+    if _copilot_risk._date_range_days(stripped) is not None:
+        return False
+    return not _copilot_risk._DAY_COUNT.search(_copilot_risk._without_dates(stripped))
+
+
 def _split_sentences(text: str) -> list[str]:
     parts = _SENTENCE_BOUNDARY.split(text.replace("\u00a0", " "))
     return [part.strip() for part in parts if part.strip()]
@@ -287,6 +382,7 @@ def _strip_excluded_clauses(sentence: str) -> str:
 def _scan_sentence(
     sentence: str,
     context: str,
+    period_context: str,
     unit: TextUnit,
     contract_kind: str,
     contract_scope: str,
@@ -299,6 +395,8 @@ def _scan_sentence(
             if not include_industry or _clause_heading(sentence):
                 continue
             target = context
+        elif spec.rule_id == PERIOD:
+            target = period_context
         else:
             target = sentence
         predicate = spec.predicate

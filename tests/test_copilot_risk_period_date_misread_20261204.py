@@ -58,10 +58,19 @@ def test_date_range_with_extra_duration_uses_range_days() -> None:
     assert findings[0].value == Decimal("731")
 
 
+def test_open_started_period_is_found_without_day_duration() -> None:
+    # 시작일이 미정이고 종료일만 적은 문구는 기간 조항으로 검출하되, 종료일의
+    # 일(day)을 기간 일수로 읽지 않습니다.
+    findings = _period_findings("계약기간: 계약일로부터 2026년 12월 31일까지")
+
+    assert len(findings) == 1
+    assert findings[0].value is None
+    assert findings[0].value != Decimal("31")
+
+
 @pytest.mark.parametrize(
     "sentence",
     [
-        "계약기간: 계약일로부터 2026년 12월 31일까지",
         "계약기간은 2026년 12월 31일까지이다.",
         "계약기간은 2026. 12. 31.까지이다.",
         "계약기간은 2026.12.31.까지이다.",
