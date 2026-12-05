@@ -65,6 +65,19 @@ ENV_ALLOWLIST_PREFIXES = ("UV_",)
 BYPASS_ENV_PREFIX = "BYPASS_"
 DOC_SUFFIXES = (".md", ".rst", ".adoc")
 MERGE_CAPSULE_OBJECTIVE = "판정 규칙 자동 보완 브랜치를 병합하기 위한 최소 Capsule"
+# 병합 게이트를 만들거나 검증하는 명령은 설정으로 대체할 수 없다. 설정 JSON 에
+# 이 키가 있으면 로드 단계에서 거부한다(--config 로 다른 설정을 줘도 같다).
+PROTECTED_COMMAND_KEYS = frozenset(
+    {
+        "premerge_full_suite_record",
+        "merge_capsule",
+        "premerge_level1_record",
+        "merge_validate",
+    }
+)
+FULL_SUITE_EVIDENCE_RELATIVE = Path(".cache/premerge_full_suite_evidence.json")
+LEVEL1_EVIDENCE_RELATIVE = Path(".cache/level1_strict_evidence.json")
+LEVEL1_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
 
 
 def sanitize_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -173,6 +186,50 @@ def level1_evidence_command(
     return command
 
 
+def validate_premerge_evidence(
+    *,
+    candidate_commit: str,
+    full_suite: Any,
+    level1: Any,
+) -> None:
+    """병합 전 증거 두 건이 병합 대상 커밋과 일치하는지 확인한다.
+
+    증거 파일이 없거나, 커밋이 다르거나, 전량 시험이 실패 상태이거나, Level 1
+    strict 증거가 pass 가 아니면 예외를 던진다(fail-closed).
+    """
+    if not isinstance(full_suite, Mapping):
+        raise AutopilotError("전량 시험 증거를 확인할 수 없습니다.")
+    if full_suite.get("suite") != "full" or full_suite.get("target") != "tests/":
+        raise AutopilotError(
+            f"전량 시험 증거의 대상이 올바르지 않습니다 (suite: {full_suite.get('suite')!r})."
+        )
+    if str(full_suite.get("commit") or "") != candidate_commit:
+        raise AutopilotError(
+            "전량 시험 증거의 커밋이 병합 대상 커밋과 다릅니다 "
+            f"(증거: {str(full_suite.get('commit') or '')[:8]}, 후보: {candidate_commit[:8]})."
+        )
+    if full_suite.get("exit_code") != 0:
+        raise AutopilotError(
+            f"전량 시험 증거가 통과 상태가 아닙니다 (exit_code: {full_suite.get('exit_code')!r})."
+        )
+    if not isinstance(level1, Mapping):
+        raise AutopilotError("Level 1 strict 증거를 확인할 수 없습니다.")
+    if level1.get("schema") != LEVEL1_EVIDENCE_SCHEMA:
+        raise AutopilotError(
+            f"Level 1 strict 증거의 schema 가 올바르지 않습니다 (schema: {level1.get('schema')!r})."
+        )
+    if level1.get("strict") is not True or level1.get("verdict") != "pass":
+        raise AutopilotError(
+            "Level 1 strict 증거가 pass 상태가 아닙니다 "
+            f"(strict: {level1.get('strict')!r}, verdict: {level1.get('verdict')!r})."
+        )
+    if str(level1.get("commit") or "") != candidate_commit:
+        raise AutopilotError(
+            "Level 1 strict 증거의 커밋이 병합 대상 커밋과 다릅니다 "
+            f"(증거: {str(level1.get('commit') or '')[:8]}, 후보: {candidate_commit[:8]})."
+        )
+
+
 class AutopilotError(RuntimeError):
     """자기 개선 고리가 안전하게 멈춰야 하는 오류."""
 
@@ -277,6 +334,15 @@ class Autopilot:
             raise AutopilotError(f"설정 필수 항목이 없습니다: {', '.join(missing)}")
         if payload["domain"] not in {"method_reclass", "copilot_risk"}:
             raise AutopilotError("설정 domain은 method_reclass 또는 copilot_risk이어야 합니다.")
+        commands = payload.get("commands")
+        if commands is not None and not isinstance(commands, Mapping):
+            raise AutopilotError("설정 commands는 JSON 객체여야 합니다.")
+        if isinstance(commands, Mapping):
+            overridden = sorted(key for key in commands if key in PROTECTED_COMMAND_KEYS)
+            if overridden:
+                raise AutopilotError(
+                    "보호 게이트 명령은 설정으로 대체할 수 없습니다: " + ", ".join(overridden)
+                )
         return payload
 
     def _resolve_paths(self, raw: Mapping[str, Any]) -> dict[str, Path]:
@@ -426,6 +492,8 @@ class Autopilot:
         default: Sequence[str],
         values: Mapping[str, str],
     ) -> list[str]:
+        if name in PROTECTED_COMMAND_KEYS:
+            raise AutopilotError(f"보호 게이트 명령은 설정으로 대체할 수 없습니다: {name}")
         raw = self.config.get("commands", {}).get(name)
         command = list(raw) if isinstance(raw, list) else list(default)
         rendered: list[str] = []
@@ -518,6 +586,8 @@ class Autopilot:
                 raise AutopilotError(
                     f"게이트 결과가 promoted가 아닙니다: {gate_payload.get('result')!r}"
                 )
+            # 완료 표식만으로는 병합·푸시·사전 증거를 신뢰할 수 없다. git 사실로 다시 검증한다.
+            self._verify_merge_facts()
             return True
 
         return False
@@ -1251,6 +1321,137 @@ risk: high
         result = self._run(["git", *args], cwd=cwd or self.repo_root)
         return result.stdout.strip()
 
+    def _evidence_path(self, relative: Path) -> Path:
+        """증거 파일의 주 저장소 공통 경로를 해소한다(훅과 같은 규칙)."""
+        result = self._run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=self.repo_root,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            common = Path(result.stdout.strip())
+            common = common if common.is_absolute() else self.repo_root / common
+            common = common.resolve()
+            root = common.parent if common.name == ".git" else common
+            return root / relative
+        return self.repo_root / relative
+
+    def _read_evidence(self, path: Path, label: str) -> Any:
+        if not path.is_file():
+            raise AutopilotError(f"{label} 증거 파일이 없습니다: {path}")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"{label} 증거 파일을 읽을 수 없습니다: {path}: {exc}") from exc
+
+    def _verify_merge_facts(
+        self,
+        *,
+        candidate_repo: Path | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        """병합·푸시·사전 증거를 git 사실로 재검증한다(fail-closed).
+
+        상태 파일의 completed 표식만으로는 병합·푸시를 신뢰하지 않는다. 후보 브랜치
+        해시가 main 에 실제로 병합되어 있는지, main 이 origin/main 과 같은지, 병합 전
+        증거 두 건이 후보 커밋과 일치하는지 확인하고, 하나라도 확인할 수 없으면 예외를
+        던진다. deploy 단계는 이 검증을 통과해야만 운영을 재시작한다.
+        """
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            raise AutopilotError("병합 사실 검증에 필요한 빌더 정보가 없습니다.")
+        branch_name = branch or str(builder.get("branch") or "")
+        if not branch_name:
+            raise AutopilotError("병합 사실 검증에 필요한 후보 브랜치 이름이 없습니다.")
+        worktree = candidate_repo or Path(str(builder.get("worktree") or self.repo_root))
+        if not worktree.exists():
+            raise AutopilotError(f"병합 사실 검증에 필요한 후보 워크트리가 없습니다: {worktree}")
+        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=worktree)
+        if not candidate_commit:
+            raise AutopilotError("후보 워크트리 HEAD 커밋을 확인할 수 없습니다.")
+        branch_commit = self._git_output(
+            "rev-parse", f"refs/heads/{branch_name}", cwd=self.repo_root
+        )
+        if branch_commit != candidate_commit:
+            raise AutopilotError(
+                "후보 워크트리 HEAD와 후보 브랜치가 다릅니다: "
+                f"worktree {candidate_commit[:8]} / branch {branch_commit[:8]}"
+            )
+        main_head = self._git_output("rev-parse", "HEAD", cwd=self.repo_root)
+        if not main_head:
+            raise AutopilotError("main HEAD 커밋을 확인할 수 없습니다.")
+        merged = self._run(
+            ["git", "merge-base", "--is-ancestor", candidate_commit, main_head],
+            cwd=self.repo_root,
+            check=False,
+        )
+        if merged.returncode != 0:
+            raise AutopilotError(
+                "후보 커밋이 main에 병합되어 있지 않습니다: "
+                f"candidate {candidate_commit[:8]} / main {main_head[:8]}"
+            )
+        merge_commit = self._recorded_merge_commit()
+        if not merge_commit:
+            raise AutopilotError("병합 커밋 기록이 없습니다.")
+        reachable = self._run(
+            ["git", "merge-base", "--is-ancestor", merge_commit, main_head],
+            cwd=self.repo_root,
+            check=False,
+        )
+        if reachable.returncode != 0:
+            raise AutopilotError(f"기록된 병합 커밋이 main 이력에 없습니다: {merge_commit[:8]}")
+        parents = self._git_output(
+            "rev-list", "--parents", "-1", merge_commit, cwd=self.repo_root
+        ).split()
+        if candidate_commit not in parents[1:]:
+            raise AutopilotError(
+                "기록된 병합 커밋에 후보 커밋이 부모로 포함되어 있지 않습니다: "
+                f"merge {merge_commit[:8]} / candidate {candidate_commit[:8]}"
+            )
+        origin_main = self._git_output("rev-parse", "origin/main", cwd=self.repo_root)
+        if not origin_main:
+            raise AutopilotError("origin/main 커밋을 확인할 수 없습니다.")
+        if origin_main != main_head:
+            raise AutopilotError(
+                "main이 origin/main으로 푸시되지 않았습니다: "
+                f"main {main_head[:8]} / origin/main {origin_main[:8]}"
+            )
+        validate_premerge_evidence(
+            candidate_commit=candidate_commit,
+            full_suite=self._read_evidence(
+                self._evidence_path(FULL_SUITE_EVIDENCE_RELATIVE), "전량 시험"
+            ),
+            level1=self._read_evidence(
+                self._evidence_path(LEVEL1_EVIDENCE_RELATIVE), "Level 1 strict"
+            ),
+        )
+        facts = {
+            "branch": branch_name,
+            "candidate_commit": candidate_commit,
+            "main_head": main_head,
+            "origin_main": origin_main,
+            "merge_commit": merge_commit,
+        }
+        self.context["merge_verification"] = facts
+        return facts
+
+    def _recorded_merge_commit(self) -> str:
+        """상태 파일과 실행 문맥에서 병합 단계가 기록한 커밋을 찾는다."""
+        for source in (self.context.get("merge"),):
+            if isinstance(source, Mapping):
+                commit = str(source.get("commit") or "")
+                if commit:
+                    return commit
+        state = self._read_state() or {}
+        stages = state.get("stages")
+        if isinstance(stages, Mapping):
+            stage_state = stages.get("merge")
+            if isinstance(stage_state, Mapping):
+                result = stage_state.get("result")
+                if isinstance(result, Mapping):
+                    return str(result.get("commit") or "")
+        return ""
+
     def _stage_merge(self) -> None:
         builder = self.context.get("builder")
         if not isinstance(builder, Mapping):
@@ -1307,10 +1508,7 @@ risk: high
             raise AutopilotError("병합 대상 변경 파일이 없어 병합용 Capsule을 만들 수 없습니다.")
         # 병합 전 사전 게이트 증거 기록 (prepare-commit-msg 훅이 검증할 증거 생성)
         # 1. 전량 테스트 증거 기록 (병합 대상 HEAD 커밋과 일치해야 함)
-        premerge_full_suite_cmd = self._configured_command(
-            "premerge_full_suite_record", full_suite_record_command(), {}
-        )
-        self._run(premerge_full_suite_cmd, cwd=candidate_repo)
+        self._run(full_suite_record_command(), cwd=candidate_repo)
         # 2. 병합용 최소 Capsule 생성 (게이트 2 범위·게이트 3 검증 근거)
         state = self._read_state() or {}
         run_id = str(self.context.get("run_id") or state.get("run_id") or "")
@@ -1320,53 +1518,28 @@ risk: high
         capsule_slug = f"merge-{slug}"
         capsule_path = self.paths["work_dir"] / "capsules" / capsule_slug / "capsule.yaml"
         if not capsule_path.is_file():
-            capsule_command = self._configured_command(
-                "merge_capsule",
-                merge_capsule_command(
-                    slug=capsule_slug,
-                    objective=MERGE_CAPSULE_OBJECTIVE,
-                    scope=changed_files,
-                    out_path=capsule_path,
-                ),
-                {
-                    "slug": capsule_slug,
-                    "objective": MERGE_CAPSULE_OBJECTIVE,
-                    "capsule": str(capsule_path),
-                },
+            capsule_command = merge_capsule_command(
+                slug=capsule_slug,
+                objective=MERGE_CAPSULE_OBJECTIVE,
+                scope=changed_files,
+                out_path=capsule_path,
             )
             self._run(capsule_command, cwd=self.repo_root)
         if not capsule_path.is_file():
             raise AutopilotError(f"병합용 Capsule이 생성되지 않았습니다: {capsule_path}")
         # 3. Level 1 strict 증거 기록 (변경 파일에 맞는 --tests/--verify)
         tests, verify = level1_verification_arguments(changed_files)
-        premerge_level1_cmd = self._configured_command(
-            "premerge_level1_record",
-            level1_evidence_command(
-                base="main",
-                branch=branch,
-                repo=candidate_repo,
-                capsule_path=capsule_path,
-                tests=tests,
-                verify=verify,
-            ),
-            {
-                "base": "main",
-                "branch": branch,
-                "repo": str(candidate_repo),
-                "capsule": str(capsule_path),
-            },
+        premerge_level1_cmd = level1_evidence_command(
+            base="main",
+            branch=branch,
+            repo=candidate_repo,
+            capsule_path=capsule_path,
+            tests=tests,
+            verify=verify,
         )
         self._run(premerge_level1_cmd, cwd=candidate_repo)
-        # 4. 기존 병합 검증 (규칙 검증)
-        merge_checks = (
-            (
-                "merge_validate",
-                ["python3", "scripts/validate_agent_rules.py", "--quiet"],
-            ),
-        )
-        for name, default in merge_checks:
-            command = self._configured_command(name, default, {})
-            self._run(command, cwd=candidate_repo)
+        # 4. 기존 병합 검증 (규칙 검증) - 보호 명령이라 설정으로 바꿀 수 없다.
+        self._run(["python3", "scripts/validate_agent_rules.py", "--quiet"], cwd=candidate_repo)
         merge = self._run(
             ["git", "merge", "--no-ff", branch, "-m", "merge: 판정 규칙 자동 보완을 병합한다"],
             cwd=self.repo_root,
@@ -1417,6 +1590,9 @@ risk: high
             raise AutopilotError(f"헬스체크 상태가 준비되지 않았습니다: {payload.get('status')}")
 
     def _stage_deploy(self) -> None:
+        # 상태 파일의 merge 완료 표식을 믿지 않고 git 사실로 다시 확인한다.
+        # 병합·푸시·사전 증거 중 하나라도 확인할 수 없으면 운영 재시작 전에 중단한다.
+        self._verify_merge_facts()
         deploy = self.config["deploy"]
         restart = deploy.get("restart_command")
         reindex = deploy.get("reindex_command")

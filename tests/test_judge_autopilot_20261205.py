@@ -274,6 +274,125 @@ def _write_prepare_commit_msg_hook(root: Path) -> None:
     hook_file.write_text("#!/bin/sh\n# pre-commit hook\n", encoding="utf-8")
 
 
+def _merge_fact_runner(
+    commands: list[list[str]],
+    *,
+    worktree: Path,
+    candidate: str,
+    main: str,
+    merged: bool = True,
+    parents: str | None = None,
+    origin: str | None = None,
+):
+    """병합 사실 재검증용 git 호출을 흉내내는 runner 를 만든다."""
+    worktree_root = worktree.resolve()
+
+    def runner(command, **kwargs):
+        argv = [str(item) for item in command]
+        commands.append(argv)
+        cwd = Path(str(kwargs.get("cwd") or "."))
+        if cwd.exists():
+            cwd = cwd.resolve()
+
+        def done(stdout: str = "", code: int = 0):
+            return subprocess.CompletedProcess(argv, code, stdout, "")
+
+        if argv[:3] == ["git", "rev-parse", "--git-common-dir"]:
+            return done(".git")
+        if argv[:2] == ["git", "rev-parse"] and len(argv) == 3:
+            ref = argv[2]
+            if ref == "HEAD":
+                return done(candidate if cwd == worktree_root else main)
+            if ref == "origin/main":
+                return done(main if origin is None else origin)
+            if ref.startswith("refs/heads/"):
+                return done(candidate)
+            return done("")
+        if argv[:3] == ["git", "merge-base", "--is-ancestor"]:
+            if argv[3] == candidate:
+                return done("", 0 if merged else 1)
+            return done("", 0)
+        if argv[:2] == ["git", "rev-list"]:
+            return done(parents if parents is not None else f"{main} {main} {candidate}")
+        return done("")
+
+    return runner
+
+
+def _write_merge_evidence(root: Path, candidate: str) -> None:
+    cache = root / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "premerge_full_suite_evidence.json").write_text(
+        json.dumps(
+            {
+                "suite": "full",
+                "target": "tests/",
+                "commit": candidate,
+                "exit_code": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (cache / "level1_strict_evidence.json").write_text(
+        json.dumps(
+            {
+                "schema": "LEVEL1_STRICT_EVIDENCE_V1",
+                "commit": candidate,
+                "strict": True,
+                "verdict": "pass",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_forged_merge_state(
+    autopilot,
+    root: Path,
+    *,
+    worktree: Path,
+    candidate: str = "cand0001",
+    branch: str = "judge/autopilot/test",
+) -> None:
+    import hashlib
+
+    gate_text = json.dumps({"result": "promoted"}, ensure_ascii=False)
+    promote_dir = root / "data" / "judge_autopilot" / "work" / "promote"
+    promote_dir.mkdir(parents=True, exist_ok=True)
+    (promote_dir / "gate_result.json").write_text(gate_text, encoding="utf-8")
+    gate_sha = hashlib.sha256(gate_text.encode()).hexdigest()
+
+    state = autopilot._new_state()
+    state["status"] = "running"
+    state["context"] = {
+        "builder": {
+            "branch": branch,
+            "worktree": str(worktree),
+            "expect_path": str(root / "expect.json"),
+        }
+    }
+    for stage in ("collect", "gold_prepare", "gold_vote", "gold_collect", "candidates"):
+        state["stages"][stage] = {"status": "completed", "result": {}}
+    state["stages"]["build"] = {
+        "status": "completed",
+        "result": {"candidate_commit": candidate},
+    }
+    state["stages"]["gate"] = {
+        "status": "completed",
+        "result": {"candidate_commit": candidate, "gate_result_sha256": gate_sha},
+    }
+    state["stages"]["shadow"] = {
+        "status": "completed",
+        "result": {"candidate_commit": candidate},
+    }
+    state["stages"]["merge"] = {
+        "status": "completed",
+        "result": {"branch": branch, "commit": "merge0001"},
+    }
+    state["stages"]["deploy"] = {"status": "pending"}
+    autopilot._write_state(state)
+
+
 def test_merge_hook_rejection_aborts_merge_without_push(tmp_path: Path) -> None:
     import subprocess
 
@@ -1008,6 +1127,124 @@ def test_merge_records_evidence_before_level1_and_merge(tmp_path: Path) -> None:
     assert "--tests" in level1_command
     assert "--verify" in level1_command
     assert autopilot.context["merge"]["branch"] == "judge/autopilot/test"
+
+
+def test_resume_with_forged_merge_state_blocks_deploy(tmp_path: Path) -> None:
+    """상태 파일에 merge 만 completed 로 적어도 git 사실로 재검증해 deploy 를 막는다."""
+    autopilot = _autopilot(tmp_path)
+    worktree = tmp_path / "candidate"
+    worktree.mkdir()
+    _write_forged_merge_state(autopilot, tmp_path, worktree=worktree)
+    autopilot._notify = lambda **kwargs: None  # type: ignore[method-assign]
+    commands: list[list[str]] = []
+    autopilot._runner = _merge_fact_runner(  # type: ignore[method-assign]
+        commands, worktree=worktree, candidate="cand0001", main="main0001", merged=False
+    )
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ):
+        setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+
+    result = autopilot.run()
+
+    assert result["status"] == "failed"
+    assert result["current_stage"] == "merge"
+    assert "deploy" not in called
+    assert not any(argv[:1] == ["docker"] for argv in commands)
+
+
+def test_resume_without_premerge_evidence_blocks_deploy(tmp_path: Path) -> None:
+    """병합 커밈은 있어도 사전 증거가 없으면 deploy 로 진입하지 않는다."""
+    autopilot = _autopilot(tmp_path)
+    worktree = tmp_path / "candidate"
+    worktree.mkdir()
+    _write_forged_merge_state(autopilot, tmp_path, worktree=worktree)
+    autopilot._notify = lambda **kwargs: None  # type: ignore[method-assign]
+    commands: list[list[str]] = []
+    autopilot._runner = _merge_fact_runner(  # type: ignore[method-assign]
+        commands, worktree=worktree, candidate="cand0001", main="main0001"
+    )
+    called: list[str] = []
+    for stage in (
+        "collect",
+        "gold_prepare",
+        "gold_vote",
+        "gold_collect",
+        "candidates",
+        "build",
+        "gate",
+        "shadow",
+        "merge",
+        "deploy",
+    ):
+        setattr(autopilot, f"_stage_{stage}", lambda stage=stage: called.append(stage))
+
+    result = autopilot.run()
+
+    assert result["status"] == "failed"
+    assert result["current_stage"] == "merge"
+    assert "deploy" not in called
+    assert not any(argv[:1] == ["docker"] for argv in commands)
+
+
+def test_deploy_runs_only_after_merge_facts_verified(tmp_path: Path) -> None:
+    """병합·푸시·증거가 실제로 확인될 때만 deploy 가 실행되고 사실을 남긴다."""
+    autopilot = _autopilot(tmp_path)
+    worktree = tmp_path / "candidate"
+    worktree.mkdir()
+    _write_forged_merge_state(autopilot, tmp_path, worktree=worktree)
+    _write_merge_evidence(tmp_path, "cand0001")
+    autopilot._notify = lambda **kwargs: None  # type: ignore[method-assign]
+    autopilot._health_check = lambda url, timeout: None  # type: ignore[method-assign]
+    commands: list[list[str]] = []
+    autopilot._runner = _merge_fact_runner(  # type: ignore[method-assign]
+        commands, worktree=worktree, candidate="cand0001", main="main0001"
+    )
+
+    result = autopilot.run()
+
+    assert result["status"] == "done"
+    assert any(argv[:2] == ["docker", "compose"] for argv in commands)
+    facts = result["context"]["merge_verification"]
+    assert facts["candidate_commit"] == "cand0001"
+    assert facts["origin_main"] == "main0001"
+
+
+def test_protected_gate_commands_cannot_be_overridden(tmp_path: Path) -> None:
+    """설정 commands 로 사전 병합 게이트·Capsule 명령을 바꿀 수 없다."""
+    from scripts.judge_autopilot import Autopilot, AutopilotError
+
+    for key in (
+        "premerge_full_suite_record",
+        "merge_capsule",
+        "premerge_level1_record",
+        "merge_validate",
+    ):
+        config = _config(tmp_path)
+        config["commands"] = {key: ["true"]}
+        config_path = tmp_path / f"config-{key}.json"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        with pytest.raises(AutopilotError, match="보호 게이트"):
+            Autopilot(
+                config_path=config_path,
+                repo_root=tmp_path,
+                sleeper=lambda _: None,
+            )
+
+    allowed = _autopilot(tmp_path)
+    assert allowed._configured_command("collect", ["uv", "run"], {}) == ["uv", "run"]
+    with pytest.raises(AutopilotError, match="보호 게이트"):
+        allowed._configured_command("premerge_full_suite_record", ["python3", "gate.py"], {})
 
 
 def test_level1_verification_arguments_cover_changed_files() -> None:
