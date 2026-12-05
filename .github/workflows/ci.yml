@@ -506,6 +506,12 @@ jobs:
       # 쓰지 않고 --apply 에서 옛 행을 지우지 않는지 SQLite 로 확인합니다.
       - name: Run copilot risk rule version filter tests
         run: uv run pytest tests/test_copilot_risk_version_filter_20261204.py -q -p no:cacheprovider
+
+      # 규칙 보류 건의 LLM 그림자 검토가 확정 판정을 호출하지 않고, 잘못된 응답을
+      # 거절하며, 런타임 JSONL 을 멱등 기록하고 정답 세트 문턱을 평가하는지
+      # 확인합니다. 운영 DB·Ollama·네트워크에는 닿지 않습니다.
+      - name: Run judge LLM hold review tests
+        run: uv run pytest tests/test_judge_llm_review_20261205.py -q -p no:cacheprovider
       # 공고분석 보고서 벡터 차트 4종이 합성 입력에서 Drawing 과 SVG 를 만들고
       # 축 좌표가 입력 값을 왜곡하지 않는지 전량 시험과 별도로 빠르게 확인합니다.
       # reportlab 만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
