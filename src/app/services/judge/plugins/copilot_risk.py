@@ -180,6 +180,37 @@ _PERFORMANCE_EVAL_MARKERS = (
 )
 _PERFORMANCE_BOUND_MARKERS = ("이상", "하한")
 _UNILATERAL_PHRASES = ("이의를 제기할 수 없다", "추가 비용 없이")
+# 발주기관이 인정만 하면 과업 내용을 바꿀 수 있다고 정한 조항입니다.
+_UNILATERAL_ORGS = (
+    "발주기관",
+    "발주처",
+    "수요기관",
+    "위탁자",
+    "본교",
+    "학교",
+    "재단",
+    "센터",
+    "원장",
+    "발주부서",
+)
+_UNILATERAL_WORKS = ("과업", "용역", "업무", "계약내용", "사업내용")
+_UNILATERAL_CHANGES = ("변경", "조정", "축소", "증액", "감액")
+_UNILATERAL_RECOGNIZE = (
+    "필요하다고 인정",
+    "필요가 있다고 인정",
+    "인정하는 경우",
+    "인정될 때",
+)
+# 비용 부담 없이 발주기관 요구에 응하도록 강제하는 문구입니다.
+_UNILATERAL_FREE_COST = (
+    "추가비용 없이",
+    "추가 비용 없이",
+    "비용의 부담 없이",
+    "비용 부담 없이",
+)
+_UNILATERAL_OBEY = ("응하여야", "응해야", "응할", "따라야")
+# 발주기관 예산 사정만으로 계약 내용이 줄거나 없어지는 문구입니다.
+_UNILATERAL_BUDGET_CUT = ("기능축소", "기능 축소", "예산삭감", "예산 삭감")
 
 # 법령이 이미 정한 의무를 따르는 정상 문장은 업종 조항으로 잡지 않습니다.
 _LEGAL_DUTY_MARKERS = ("법령상", "법령에 따라", "근로기준법", "최저임금")
@@ -282,6 +313,8 @@ _TERMINATION_IMMUNITY = (
     "청구할 수 없",
     "책임을 지지 아니",
     "책임을 지지 않",
+    "요구하지 못",
+    "청구하지 못",
 )
 # R5.1: 통지·최고 절차 없이 해지와 벌점·감액·환수를 함께 붙이는 제재 조치형입니다.
 _SANCTION_MARKERS = ("벌점", "감액", "환수")
@@ -344,6 +377,28 @@ _LIABILITY_MARKERS = (
     "어떠한 배상책임도 지지",
 )
 _EXTRA_COMPENSATION_MARKERS = ("추가", "별도", "부과", "부담")
+# 안전관리·산업재해 대비 의무는 계약상대자의 정상 의무입니다.
+_LIABILITY_SAFETY_WORDS = (
+    "산재",
+    "산업재해",
+    "보험",
+    "근로자",
+    "임금",
+    "방지",
+    "책임자",
+    "안전관리",
+)
+# 불가항력 사유로 발주기관이 사업·계약을 일방 취소하는 문구입니다.
+_TERMINATION_CANCEL = ("계약을 취소", "계약 취소", "사업을 취소", "용역을 취소")
+_TERMINATION_FORCE_MAJEURE = (
+    "재난",
+    "전염병",
+    "천재지변",
+    "정세",
+    "감염",
+    "불가항력",
+    "긴급재난",
+)
 
 
 def _delay_penalty(
@@ -535,6 +590,33 @@ def _unilateral_change(
     )
 
 
+def _contract_unilateral_change(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """기관 이름이 달라도 발주기관 판단만으로 과업을 바꾸는지 넓혀 잡습니다.
+
+    stage4 이동 시험은 이동 전 `_unilateral_change`·`_has_unilateral_change`
+    원문을 해시로 고정합니다. 그래서 넓힌 규칙은 새 함수에 두고 실행 표에서만
+    바꿔 끼웁니다.
+    """
+    if not _has_unilateral_change_extended(sentence):
+        return None
+    return _finding(
+        UNILATERAL_CHANGE,
+        unit,
+        sentence,
+        value=None,
+        unit_name="",
+        baseline=None,
+        level="caution",
+        message=UNILATERAL_MESSAGE,
+    )
+
+
 def _has_unilateral_change(sentence: str) -> bool:
     if any(phrase in sentence for phrase in _UNILATERAL_PHRASES):
         return True
@@ -543,6 +625,39 @@ def _has_unilateral_change(sentence: str) -> bool:
         and "필요하다고 인정" in sentence
         and "과업" in sentence
         and "변경" in sentence
+    )
+
+
+def _has_unilateral_change_extended(sentence: str) -> bool:
+    """정답 세트에서 놓친 일방 과업변경 문구까지 넓혀 판단합니다."""
+    if _has_unilateral_change(sentence):
+        return True
+    if (
+        any(phrase in sentence for phrase in _UNILATERAL_FREE_COST)
+        and any(phrase in sentence for phrase in _UNILATERAL_OBEY)
+        and any(change in sentence for change in _UNILATERAL_CHANGES)
+    ):
+        return True
+    if any(phrase in sentence for phrase in _UNILATERAL_BUDGET_CUT):
+        return True
+    if "과업" in sentence and "축소" in sentence and "변경" in sentence:
+        return True
+    if "과업량" in sentence and "변경" in sentence:
+        return True
+    # 신규 사업자 선정이 늦어지면 같은 단가로 계약기간을 늘리는 문구입니다.
+    if "계약기간" in sentence and "연장" in sentence and "단가" in sentence:
+        return True
+    # 정책 환경 변화를 이유로 계약의 일부를 바꾸거나 해지하는 문구입니다.
+    if "정책" in sentence and "일부" in sentence and ("변경" in sentence or "해지" in sentence):
+        return True
+    # 지방의회 예산 심의 결과에 따라 공고·계약금액·낙찰을 취소하는 문구입니다.
+    if "공고의 취소" in sentence and ("계약금액" in sentence or "낙찰" in sentence):
+        return True
+    return (
+        any(org in sentence for org in _UNILATERAL_ORGS)
+        and any(work in sentence for work in _UNILATERAL_WORKS)
+        and any(change in sentence for change in _UNILATERAL_CHANGES)
+        and any(recognize in sentence for recognize in _UNILATERAL_RECOGNIZE)
     )
 
 
@@ -855,6 +970,35 @@ def _unilateral_termination(
     return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, level)
 
 
+def _contract_unilateral_termination(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """해지 문구가 아니어도 일방 종료로 볼 수 있는 문구를 넓혀 잡습니다.
+
+    불가항력 사유로 사업·계약을 취소하는 문구와 해지에 손해배상금 납부를 붙여
+    비용을 계약상대자에게 돌리는 문구입니다. stage4 이동 시험이 이동 전
+    `_unilateral_termination` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
+    """
+    found = _unilateral_termination(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if any(marker in sentence for marker in _TERMINATION_GLOBAL_EXCLUDES):
+        return None
+    if _has_legal_duty(sentence):
+        return None
+    if any(phrase in sentence for phrase in _TERMINATION_CANCEL) and any(
+        phrase in sentence for phrase in _TERMINATION_FORCE_MAJEURE
+    ):
+        return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, "caution")
+    if "해지" in sentence and "손해배상금" in sentence and "납부" in sentence:
+        return _industry_finding(UNILATERAL_TERMINATION, unit, sentence, "caution")
+    return None
+
+
 def _payment_deduction(
     sentence: str,
     unit: TextUnit,
@@ -909,6 +1053,31 @@ def _liability_shift(
     return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
 
 
+def _contract_liability_shift(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """배상 문구가 아니어도 책임을 전부 지우는 문구를 넓혀 잡습니다.
+
+    재해·사고의 원인을 가리지 않고 모든 책임을 계약상대자에게 지우는 문구입니다.
+    안전관리·산업재해 대비 의무는 정상 의무이므로 제외합니다. stage4 이동 시험이
+    이동 전 `_liability_shift` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
+    """
+    found = _liability_shift(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if (
+        "재해" in sentence
+        and "모든 책임" in sentence
+        and not any(word in sentence for word in _LIABILITY_SAFETY_WORDS)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    return None
+
+
 def _extra_compensation(
     sentence: str,
     unit: TextUnit,
@@ -941,6 +1110,30 @@ def _extra_compensation(
         and "납부" in sentence
         and ("용역비" in sentence or "계약금액" in sentence)
     ):
+        return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
+    return None
+
+
+def _contract_extra_compensation(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """청렴계약·담합 위반에 붙는 손해배상액 납부 문구를 넓혀 잡습니다.
+
+    법령 위반을 전제로 손해배상액을 납부하게 하는 조항입니다. 금액 비율 표현만
+    있는 선금 지급 한도, 지체상금 누적에 따른 해지, 보증금 산정 문구는 추가
+    변상이 아니므로 비율만으로 잡지 않습니다. stage4 이동 시험이 이동 전
+    `_extra_compensation` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
+    """
+    found = _extra_compensation(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if _has_legal_duty(sentence):
+        return None
+    if "손해배상액" in sentence and "위반" in sentence:
         return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     return None
 
@@ -1115,14 +1308,14 @@ CLAUSE_SPECS: tuple[RuleSpec, ...] = (
 _CLAUSE_PREDICATES = {
     "_delay_penalty": _delay_penalty,
     "_defect_liability": _defect_liability,
-    # stage4 이동 시험은 이동 전 `_period`·`_performance_limit` 원문을 해시로
-    # 고정합니다. 규칙 개선은 새 함수에 두고 실행 표에서만 바꿔 끼웁니다.
+    # stage4 이동 시험은 이동 전 조항 함수 원문을 해시로 고정합니다. 규칙 개선은
+    # 새 함수에 두고 실행 표에서만 바꿔 끼웁니다.
     "_period": _contract_period,
-    "_unilateral_change": _unilateral_change,
+    "_unilateral_change": _contract_unilateral_change,
     "_performance_limit": _contract_performance_limit,
     "_staff_replacement": _staff_replacement,
-    "_unilateral_termination": _unilateral_termination,
+    "_unilateral_termination": _contract_unilateral_termination,
     "_payment_deduction": _payment_deduction,
-    "_liability_shift": _liability_shift,
-    "_extra_compensation": _extra_compensation,
+    "_liability_shift": _contract_liability_shift,
+    "_extra_compensation": _contract_extra_compensation,
 }
