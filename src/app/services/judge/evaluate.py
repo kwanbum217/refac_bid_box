@@ -50,6 +50,15 @@ RESULT_PROMOTED = "promoted"
 RESULT_REJECTED = "rejected"
 
 CONFIRMED_LABELS = frozenset({"positive", "negative"})
+CONFUSION_LABELS = ("positive", "negative", "hold")
+
+
+class PromotionValidationError(ValueError):
+    """승격 게이트 입력이 확정되지 않아 거부 사유를 가진 오류."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,23 @@ class ConfusionMatrix:
     """`scripts/eval_method_reclass_rules.py` 의 혼동표(gold -> engine -> count)."""
 
     table: Mapping[str, Mapping[str, int]]
+
+    def __post_init__(self) -> None:
+        if set(self.table) != set(CONFUSION_LABELS):
+            raise ValueError("혼동행렬의 gold 라벨이 정확히 일치하지 않습니다.")
+        for gold, row in self.table.items():
+            if not isinstance(row, Mapping) or set(row) != set(CONFUSION_LABELS):
+                raise ValueError(f"혼동행렬의 engine 라벨이 정확히 일치하지 않습니다: {gold}")
+            for count in row.values():
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise ValueError(f"혼동행렬의 건수가 올바르지 않습니다: {gold}")
+        if self.sample_count <= 0:
+            raise ValueError("혼동행렬의 총 표본 수가 0건입니다.")
+
+    @property
+    def sample_count(self) -> int:
+        """혼동행렬에 포함된 총 표본 수."""
+        return sum(sum(row.values()) for row in self.table.values())
 
     def confirmed_errors(self) -> int:
         """확정 판정(positive·negative)끼리 어긋난 건수. 보류는 세지 않습니다."""
@@ -86,6 +112,9 @@ class PromotionRequest:
     candidate_confusion: ConfusionMatrix | None = None
     base_precision_recall: tuple[float, float] | None = None
     candidate_precision_recall: tuple[float, float] | None = None
+    eval_report_paths: tuple[tuple[Path, Path], ...] = ()
+    gold_comparison_paths: tuple[Path, ...] = ()
+    forced_rejection_reasons: tuple[str, ...] = ()
 
 
 def sha256_file(path: Path) -> str:
@@ -96,31 +125,255 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def gold_regressions(path: Path) -> tuple[int, tuple[str, ...]]:
-    """사용자 정답 파일에서 정답과 판정이 어긋난 건수와 키를 셉니다."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
+def _read_json_object(path: Path, label: str) -> Mapping[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} JSON을 읽을 수 없습니다: {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{label} JSON 형식이 올바르지 않습니다: {path}")
+    return payload
+
+
+def _required_mapping(payload: Mapping[str, Any], key: str, label: str) -> Mapping[str, Any]:
+    value = payload.get(key)
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label}에 {key}가 없거나 형식이 올바르지 않습니다.")
+    return value
+
+
+def _required_list(payload: Mapping[str, Any], key: str, label: str) -> list[Any]:
+    if key not in payload or not isinstance(payload[key], list):
+        raise ValueError(f"{label}에 {key} 목록이 없습니다.")
+    return list(payload[key])
+
+
+def _required_int(payload: Mapping[str, Any], key: str, label: str) -> int:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label}의 {key} 값이 올바르지 않습니다.")
+    return value
+
+
+def _required_bool(payload: Mapping[str, Any], key: str, label: str) -> bool:
+    value = payload.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(f"{label}의 {key} 값이 올바르지 않습니다.")
+    return value
+
+
+def _read_gold_cases(path: Path) -> list[Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"정답 파일 JSON을 읽을 수 없습니다: {path}: {exc}") from exc
     cases = payload.get("cases", payload) if isinstance(payload, dict) else payload
     if not isinstance(cases, list):
-        raise ValueError(f"정답 파일 형식을 읽을 수 없습니다: {path}")
-    regressed: list[str] = []
+        raise ValueError(f"정답 파일의 사례 형식이 올바르지 않습니다: {path}")
+    return list(cases)
+
+
+def gold_case_count(path: Path) -> int:
+    """정답 파일의 사례 수를 반환합니다."""
+    cases = _read_gold_cases(path)
+    if any(not isinstance(case, Mapping) for case in cases):
+        raise ValueError(f"정답 파일의 사례 형식이 올바르지 않습니다: {path}")
+    return len(cases)
+
+
+def gold_content_hashes(paths: Sequence[Path]) -> dict[Path, str]:
+    """골드 파일 내용의 sha256 을 기록합니다.
+
+    평가 전에 호출해 기록하고, 평가 후에 같은 함수로 다시 계산해 값이 달라지면
+    골드 입력이 바뀐 것이므로 승격을 기각합니다.
+    """
+    return {path: sha256_file(path) for path in paths}
+
+
+def _gold_case_key(case: Mapping[str, Any], index: int, path: Path) -> str:
+    if "key" in case:
+        return str(case["key"])
+    if all(key in case for key in ("code", "bid_no", "ord")):
+        return "|".join(str(case[key]) for key in ("code", "bid_no", "ord"))
+    raise ValueError(f"정답 항목의 키를 읽을 수 없습니다: {path} #{index}")
+
+
+def _gold_case_keys(path: Path) -> tuple[str, ...]:
+    cases = _read_gold_cases(path)
+    keys = [_gold_case_key(case, index, path) for index, case in enumerate(cases)]
+    if len(set(keys)) != len(keys):
+        raise PromotionValidationError(
+            "sample_mismatch", f"정답 파일의 사례 키가 중복됩니다: {path}"
+        )
+    return tuple(keys)
+
+
+def _comparison_cases(path: Path) -> list[Mapping[str, Any]]:
+    payload = _read_json_object(path, "정답 비교 결과")
+    cases = payload.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise PromotionValidationError("empty_gold", f"정답 비교 결과에 사례가 없습니다: {path}")
+    validated: list[Mapping[str, Any]] = []
+    keys: list[str] = []
     for index, case in enumerate(cases):
-        if not isinstance(case, dict) or "expected" not in case or "actual" not in case:
-            raise ValueError(f"정답 항목에 expected·actual 이 없습니다: {path} #{index}")
-        if case["expected"] != case["actual"]:
-            regressed.append(str(case.get("key", index)))
+        if not isinstance(case, Mapping) or any(
+            key not in case for key in ("key", "expected", "actual")
+        ):
+            raise PromotionValidationError(
+                "malformed_eval", f"정답 비교 결과 항목이 올바르지 않습니다: {path} #{index}"
+            )
+        key = str(case["key"])
+        if key in keys:
+            raise PromotionValidationError(
+                "sample_mismatch", f"정답 비교 결과의 키가 중복됩니다: {path} #{index}"
+            )
+        keys.append(key)
+        validated.append(case)
+    return validated
+
+
+def gold_regressions(path: Path) -> tuple[int, tuple[str, ...]]:
+    """정답 비교 결과에서 expected·actual 이 어긋난 건수와 키를 셉니다."""
+    cases = _comparison_cases(path)
+    regressed = [str(case["key"]) for case in cases if str(case["expected"]) != str(case["actual"])]
     return len(regressed), tuple(regressed)
 
 
-def snapshot_changes(path: Path) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
-    """`judge_snapshot_diff.py diff --json` 결과의 예상 밖 변경·미발생 변경을 셉니다."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"스냅샷 비교 형식을 읽을 수 없습니다: {path}")
-    expect = payload.get("expect")
-    source: Mapping[str, Any] = expect if isinstance(expect, dict) else payload
-    unexpected = tuple(str(item) for item in source.get("unexpected") or ())
-    missing = tuple(str(item) for item in source.get("missing") or ())
-    return len(unexpected) + len(missing), unexpected, missing
+def _eval_report(
+    path: Path, gold_path: Path
+) -> tuple[ConfusionMatrix, tuple[tuple[str, str, str], ...], int]:
+    """평가 결과의 표본 수·혼동행렬·오답 목록을 엄격히 읽습니다."""
+    try:
+        payload = _read_json_object(path, "평가 결과")
+        counts = _required_mapping(payload, "counts", "평가 결과")
+        records = _required_int(counts, "records", "평가 결과 counts")
+        splits = _required_mapping(payload, "splits", "평가 결과")
+        all_split = _required_mapping(splits, "all", "평가 결과 splits")
+        split_records = _required_int(all_split, "records", "평가 결과 splits")
+        table = _required_mapping(all_split, "confusion", "평가 결과 splits.all")
+        errors = _required_list(payload, "errors", "평가 결과")
+        confusion = ConfusionMatrix(table)
+    except (ValueError, TypeError) as exc:
+        raise PromotionValidationError("malformed_eval", str(exc)) from exc
+    if records <= 0 or split_records != records or confusion.sample_count != records:
+        raise PromotionValidationError(
+            "sample_mismatch", f"평가 결과의 표본 수가 일치하지 않습니다: {path}"
+        )
+    # 골드 키 집합 읽기
+    gold_keys = set(_gold_case_keys(gold_path))
+    error_keys: list[tuple[str, str, str]] = []
+    error_key_strings: list[str] = []
+    for index, error in enumerate(errors):
+        if not isinstance(error, Mapping):
+            raise PromotionValidationError(
+                "malformed_eval", f"평가 결과의 오답 항목 형식이 올바르지 않습니다: {path} #{index}"
+            )
+        values: list[str] = []
+        for field in ("code", "bid_no", "ord", "engine_label"):
+            value = error.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise PromotionValidationError(
+                    "malformed_eval",
+                    f"평가 결과의 오답 항목 필드가 올바르지 않습니다: {path} #{index} {field}",
+                )
+            values.append(value)
+        code, bid_no, ord_val = values[0], values[1], values[2]
+        error_keys.append((code, bid_no, ord_val))
+        error_key_strings.append(f"{code}|{bid_no}|{ord_val}")
+    # (1) errors 의 모든 키는 골드 키 집합의 원소여야 한다
+    outside_keys = [k for k in error_key_strings if k not in gold_keys]
+    if outside_keys:
+        raise PromotionValidationError(
+            "error_key_outside_gold",
+            f"평가 결과의 오답 키가 골드 밖에 있습니다: {outside_keys}",
+        )
+    # (2) errors 의 중복 키 검사
+    if len(set(error_key_strings)) != len(error_key_strings):
+        raise PromotionValidationError(
+            "duplicate_error_key",
+            f"평가 결과의 오답 키가 중복됩니다: {error_key_strings}",
+        )
+    # (3) errors 건수가 혼동행렬의 오답 건수와 같아야 한다
+    expected_error_count = confusion.confirmed_errors()
+    if len(error_keys) != expected_error_count:
+        raise PromotionValidationError(
+            "error_count_mismatch",
+            f"오답 건수({len(error_keys)})가 혼동행렬 확정 오답 수({expected_error_count})와 다릅니다",
+        )
+    return confusion, tuple(error_keys), records
+
+
+def _method_snapshot_changes(
+    payload: Mapping[str, Any], path: Path
+) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+    try:
+        expect = _required_mapping(payload, "expect", "방법 비교 결과")
+        missing = tuple(
+            str(item) for item in _required_list(expect, "missing", "방법 비교 결과 expect")
+        )
+        unexpected = tuple(
+            str(item) for item in _required_list(expect, "unexpected", "방법 비교 결과 expect")
+        )
+    except (TypeError, ValueError) as exc:
+        raise PromotionValidationError("malformed_diff", str(exc)) from exc
+    return len(missing) + len(unexpected), unexpected, missing
+
+
+def _risk_snapshot_changes(
+    payload: Mapping[str, Any], path: Path
+) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+    try:
+        input_keys = _required_mapping(payload, "input_keys", "위험 비교 결과")
+        input_matched = _required_bool(input_keys, "matched", "위험 비교 결과 input_keys")
+        before_count = _required_int(input_keys, "before_count", "위험 비교 결과 input_keys")
+        after_count = _required_int(input_keys, "after_count", "위험 비교 결과 input_keys")
+        only_before = tuple(
+            str(item)
+            for item in _required_list(input_keys, "only_before", "위험 비교 결과 input_keys")
+        )
+        only_after = tuple(
+            str(item)
+            for item in _required_list(input_keys, "only_after", "위험 비교 결과 input_keys")
+        )
+        expect = _required_mapping(payload, "expect", "위험 비교 결과")
+        if not _required_bool(expect, "provided", "위험 비교 결과 expect"):
+            raise ValueError(f"위험 비교 결과의 expect가 제공되지 않았습니다: {path}")
+        if _required_int(expect, "expected_keys", "위험 비교 결과 expect") <= 0:
+            raise ValueError(f"위험 비교 결과의 예상 표본 수가 0건입니다: {path}")
+        _required_int(expect, "intended", "위험 비교 결과 expect")
+        unintended = tuple(
+            str(item) for item in _required_list(expect, "unintended", "위험 비교 결과 expect")
+        )
+        if _required_int(expect, "unintended_count", "위험 비교 결과 expect") != len(unintended):
+            raise ValueError(f"위험 비교 결과의 의도 밖 변경 건수가 일치하지 않습니다: {path}")
+    except (TypeError, ValueError) as exc:
+        raise PromotionValidationError("malformed_diff", str(exc)) from exc
+    if before_count != after_count:
+        raise PromotionValidationError(
+            "malformed_diff", f"위험 비교 결과의 입력 표본 수가 다릅니다: {path}"
+        )
+    if input_matched != (not only_before and not only_after):
+        raise PromotionValidationError(
+            "malformed_diff", f"위험 비교 결과의 입력 matched 값이 목록과 일치하지 않습니다: {path}"
+        )
+    return len(unintended) + len(only_before) + len(only_after), unintended, only_before
+
+
+def snapshot_changes(
+    path: Path, domain: str = DOMAIN_METHOD_RECLASS
+) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+    """스냅샷 비교 JSON의 필수 필드를 검증하고 예상 밖 변경 수를 셉니다."""
+    try:
+        payload = _read_json_object(path, "스냅샷 비교")
+        if domain == DOMAIN_METHOD_RECLASS:
+            return _method_snapshot_changes(payload, path)
+        if domain == DOMAIN_COPILOT_RISK:
+            return _risk_snapshot_changes(payload, path)
+    except PromotionValidationError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise PromotionValidationError("malformed_diff", str(exc)) from exc
+    raise ValueError(f"알 수 없는 스냅샷 비교 영역입니다: {domain}")
 
 
 def _check(check_id: str, command: str, count: int, *, limit: int) -> dict[str, Any]:
@@ -140,10 +393,31 @@ def evaluate(request: PromotionRequest) -> dict[str, Any]:
         raise FileNotFoundError(f"기준선 파일이 없습니다: {request.baseline_snapshot}")
 
     checks: list[dict[str, Any]] = []
-    if request.domain == DOMAIN_METHOD_RECLASS:
-        checks.extend(_method_reclass_checks(request))
+    if request.forced_rejection_reasons:
+        checks.extend(
+            {
+                "id": reason,
+                "command": "preflight",
+                "result": GATE_NOT_MET,
+                "count": 1,
+            }
+            for reason in request.forced_rejection_reasons
+        )
     else:
-        checks.extend(_copilot_risk_checks(request))
+        try:
+            if request.domain == DOMAIN_METHOD_RECLASS:
+                checks.extend(_method_reclass_checks(request))
+            else:
+                checks.extend(_copilot_risk_checks(request))
+        except PromotionValidationError as exc:
+            checks.append(
+                {
+                    "id": exc.reason,
+                    "command": "preflight",
+                    "result": GATE_NOT_MET,
+                    "count": 1,
+                }
+            )
 
     rejection_reasons = [str(check["id"]) for check in checks if check["result"] == GATE_NOT_MET]
     evidence: dict[str, Any] = {
@@ -165,22 +439,82 @@ def evaluate(request: PromotionRequest) -> dict[str, Any]:
     return evidence
 
 
+def _merge_confusions(matrices: Sequence[ConfusionMatrix]) -> ConfusionMatrix:
+    if not matrices:
+        raise ValueError("병합할 혼동행렬이 없습니다.")
+    merged: dict[str, dict[str, int]] = {}
+    for matrix in matrices:
+        for gold, row in matrix.table.items():
+            target = merged.setdefault(gold, {})
+            for engine, count in row.items():
+                target[engine] = target.get(engine, 0) + int(count)
+    return ConfusionMatrix(merged)
+
+
 def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]]:
     if not request.gold_paths:
         raise ValueError("적격심사 게이트에는 사용자 정답 파일이 필요합니다.")
     if request.snapshot_diff is None:
         raise ValueError("적격심사 게이트에는 스냅샷 비교 --json 결과가 필요합니다.")
-    if request.base_confusion is None or request.candidate_confusion is None:
+    if len(request.gold_comparison_paths) != len(request.gold_paths):
+        raise PromotionValidationError(
+            "sample_mismatch", "정답 파일과 정답 비교 결과 파일의 수가 일치하지 않습니다."
+        )
+    if request.eval_report_paths and len(request.eval_report_paths) != len(request.gold_paths):
+        raise PromotionValidationError(
+            "sample_mismatch", "정답 파일과 평가 결과 파일의 수가 일치하지 않습니다."
+        )
+    if not request.eval_report_paths and (
+        request.base_confusion is None or request.candidate_confusion is None
+    ):
         raise ValueError("적격심사 게이트에는 기준·후보 혼동행렬이 필요합니다.")
 
     regressions = 0
-    for path in request.gold_paths:
-        count, _keys = gold_regressions(path)
+    base_confusions: list[ConfusionMatrix] = []
+    candidate_confusions: list[ConfusionMatrix] = []
+    for index, gold_path in enumerate(request.gold_paths):
+        gold_count = gold_case_count(gold_path)
+        if gold_count == 0:
+            raise PromotionValidationError(
+                "empty_gold", f"정답 파일에 사례가 없습니다: {gold_path}"
+            )
+        gold_keys = _gold_case_keys(gold_path)
+        comparison_path = request.gold_comparison_paths[index]
+        comparison_cases = _comparison_cases(comparison_path)
+        comparison_keys = tuple(str(case["key"]) for case in comparison_cases)
+        if len(gold_keys) != len(comparison_keys) or set(gold_keys) != set(comparison_keys):
+            raise PromotionValidationError(
+                "sample_mismatch", f"정답 파일과 정답 비교 결과의 키 집합이 다릅니다: {gold_path}"
+            )
+        count, _keys = gold_regressions(comparison_path)
         regressions += count
-    snapshot_count, _unexpected, _missing = snapshot_changes(request.snapshot_diff)
-    error_increase = (
-        request.candidate_confusion.confirmed_errors() - request.base_confusion.confirmed_errors()
+        if request.eval_report_paths:
+            base_path, candidate_path = request.eval_report_paths[index]
+            base_confusion, _base_errors, base_count = _eval_report(base_path, gold_path)
+            candidate_confusion, _candidate_errors, candidate_count = _eval_report(
+                candidate_path, gold_path
+            )
+            if base_count != gold_count or candidate_count != gold_count:
+                raise PromotionValidationError(
+                    "sample_mismatch",
+                    f"정답 파일과 평가 결과의 표본 수가 일치하지 않습니다: {gold_path}",
+                )
+            base_confusions.append(base_confusion)
+            candidate_confusions.append(candidate_confusion)
+    if request.eval_report_paths:
+        base_matrix = _merge_confusions(base_confusions)
+        candidate_matrix = _merge_confusions(candidate_confusions)
+    else:
+        base_input = request.base_confusion
+        candidate_input = request.candidate_confusion
+        if base_input is None or candidate_input is None:
+            raise ValueError("적격심사 게이트에는 기준·후보 혼동행렬이 필요합니다.")
+        base_matrix = base_input
+        candidate_matrix = candidate_input
+    snapshot_count, _unexpected, _missing = snapshot_changes(
+        request.snapshot_diff, DOMAIN_METHOD_RECLASS
     )
+    error_increase = candidate_matrix.confirmed_errors() - base_matrix.confirmed_errors()
     return (
         _check(
             CHECK_GOLD,
@@ -206,7 +540,9 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
 def _copilot_risk_checks(request: PromotionRequest) -> Sequence[dict[str, Any]]:
     if request.snapshot_diff is None:
         raise ValueError("독소조항 게이트에는 전수 비교 --json 결과가 필요합니다.")
-    snapshot_count, _unexpected, _missing = snapshot_changes(request.snapshot_diff)
+    snapshot_count, _unexpected, _missing = snapshot_changes(
+        request.snapshot_diff, DOMAIN_COPILOT_RISK
+    )
     checks: list[dict[str, Any]] = [
         _check(
             CHECK_RISK_SNAPSHOT,
@@ -268,7 +604,10 @@ __all__ = [
     "SNAPSHOT_MAX_CHANGES",
     "ConfusionMatrix",
     "PromotionRequest",
+    "PromotionValidationError",
     "evaluate",
+    "gold_case_count",
+    "gold_content_hashes",
     "gold_regressions",
     "sha256_file",
     "snapshot_changes",

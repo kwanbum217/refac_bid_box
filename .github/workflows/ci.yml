@@ -668,7 +668,7 @@ jobs:
       # 판정 승격 게이트(사용자 정답 회귀, 대상 밖 변경, 혼동행렬 확정 오판)와
       # 증거 JSON 필수 키를 합성 입력으로 확인합니다. 운영 DB·네트워크에 닿지 않습니다.
       - name: Run judge promotion gate tests
-        run: uv run pytest tests/test_judge_evaluate_20261205.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_judge_evaluate_20261205.py tests/test_judge_promote_cli_20261205.py -q -p no:cacheprovider
 
       # 판정 규칙 버전 변경 병합에 필요한 승격 증거 게이트를 임시 Git 저장소에서
       # 확인합니다. 운영 저장소·운영 데이터는 변경하지 않습니다.
