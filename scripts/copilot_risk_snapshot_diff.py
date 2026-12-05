@@ -221,13 +221,16 @@ def build_snapshot(session: Session, keys: Sequence[NoticeKey]) -> list[dict[str
 
 
 @contextmanager
-def _industry_clauses(enabled: bool | None) -> Iterator[None]:
-    """--industry-clauses 값이 있으면 호출 동안 설정 플래그를 고정합니다."""
-    if enabled is None:
+def _industry_clauses(choice: str | None) -> Iterator[None]:
+    """--industry-clauses 값(on/off)이 있으면 호출 동안 설정 플래그를 고정합니다.
+
+    문자열 "off" 는 참으로 평가되므로 반드시 bool 로 바꿔 넣습니다.
+    """
+    if choice is None:
         yield
         return
     previous = risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED
-    risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED = enabled
+    risk_scan.settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED = choice == "on"
     try:
         yield
     finally:
