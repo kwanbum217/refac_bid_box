@@ -329,3 +329,97 @@ def test_dump_applies_as_of_and_limit_to_keys(isolated_db: Any, tmp_path: Path) 
     keys = [tuple(line) for line in _read_tsv(Path(f"{output}.keys"))[1:]]
     assert keys == [("R26BK0002", "000")]
     assert {line[0] for line in _read_tsv(output)[1:]} == {"R26BK0002"}
+
+
+def test_diff_missing_column_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    partial_columns = tuple(column for column in script.SNAPSHOT_COLUMNS if column != "level")
+    _write_tsv(before, partial_columns, [_snapshot_row("R26BK0001")])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [_snapshot_row("R26BK0001")])
+
+    assert script.main(["diff", str(before), str(after)]) == 2
+
+    error = capsys.readouterr().err
+    assert "없는 열" in error
+    assert "level" in error
+
+
+def test_diff_duplicate_key_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    row = _snapshot_row("R26BK0001")
+    _write_tsv(before, script.SNAPSHOT_COLUMNS, [row, dict(row)])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [row])
+
+    assert script.main(["diff", str(before), str(after)]) == 2
+
+    error = capsys.readouterr().err
+    assert "중복 키" in error
+    assert "R26BK0001 / 000 / delay_penalty" in error
+
+
+def test_diff_one_sided_keys_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    before_keys = tmp_path / "before.keys"
+    _write_tsv(before, script.SNAPSHOT_COLUMNS, [_snapshot_row("R26BK0001")])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [_snapshot_row("R26BK0001")])
+    script.write_keys(before_keys, [("R26BK0001", "000")])
+
+    assert script.main(["diff", str(before), str(after), "--before-keys", str(before_keys)]) == 2
+
+    assert "한쪽 dump 의 입력 키 목록만 있습니다" in capsys.readouterr().err
+
+
+def test_diff_explicit_key_sets_mismatch_exits_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    before_keys = tmp_path / "before.keys"
+    after_keys = tmp_path / "after.keys"
+    _write_tsv(before, script.SNAPSHOT_COLUMNS, [_snapshot_row("R26BK0001")])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [_snapshot_row("R26BK0001")])
+    script.write_keys(before_keys, [("R26BK0001", "000")])
+    script.write_keys(after_keys, [("R26BK0002", "000")])
+
+    assert (
+        script.main(
+            [
+                "diff",
+                str(before),
+                str(after),
+                "--before-keys",
+                str(before_keys),
+                "--after-keys",
+                str(after_keys),
+            ]
+        )
+        == 2
+    )
+
+    error = capsys.readouterr().err
+    assert "입력 키 목록이 다릅니다" in error
+    assert "before 만: R26BK0001 000" in error
+    assert "after 만: R26BK0002 000" in error
+
+
+def test_diff_empty_snapshots_exit_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = _script()
+    before = tmp_path / "before.tsv"
+    after = tmp_path / "after.tsv"
+    _write_tsv(before, script.SNAPSHOT_COLUMNS, [])
+    _write_tsv(after, script.SNAPSHOT_COLUMNS, [])
+
+    assert script.main(["diff", str(before), str(after), "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["counts"]["before_rows"] == 0
+    assert payload["counts"]["after_rows"] == 0
+    assert payload["counts"]["changed_rows"] == 0
+    assert payload["expect"]["unintended_count"] == 0
