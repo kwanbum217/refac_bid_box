@@ -103,6 +103,22 @@ _CLAUSE_HEADING = re.compile(r"^\s*제\s*\d+\s*조")
 _HEADING_START = re.compile(r"^\s*(?:제\s*\d+\s*조|\[|\d+\s*\.|\(?\d+\)|[①-⑳㉑-㉟]|[-•·ㅇ○◦]\s*)")
 _HEADING_NOUNS = ("해지", "교체", "배상", "위약")
 
+# 기간 머리글 뒤에 이어 붙일 수 있는 날짜·기간 값의 선두 표기입니다. 날짜 조각은
+# 40자까지만 값으로 봅니다.
+_PERIOD_VALUE_START = re.compile(
+    r"^(?:"
+    r"[’'‘`]\s*[0-9]{2}"  # noqa: RUF001 - 공고문 원문 두 자리 연도 표기
+    r"|[0-9]{4}\s*(?:년|\.|/|-)"
+    r"|[0-9]{1,3}\s*(?:개월|년|일)"
+    r"|[~∼～\-]\s*[’'‘`]?\s*[0-9]"  # noqa: RUF001
+    r")"
+)
+_PERIOD_FRAGMENT_LIMIT = 40
+_PERIOD_FRAGMENT_TOKENS = ("~", "∼", "～", "-", "부터", "까지", "부터~", "~까지")  # noqa: RUF001
+_PERIOD_FRAGMENT_CHARS = re.compile(r"[0-9’'‘`~∼～.\-\s,()년월일부터까지]+")  # noqa: RUF001
+# 계약기간 인용을 비교할 때 무시하는 구분자입니다.
+_PERIOD_SIGNATURE_SKIPS = frozenset(":;,.()[]{}·ㆍ‧‥~∼～-–—")  # noqa: RUF001
+
 # 계약 종류별 지체상금률 기준표 키. YAML 은 물품을 제조·구매 호로 적습니다.
 BaselineKey = tuple[str, str, str]
 Baselines = Mapping[BaselineKey, Decimal]
@@ -181,16 +197,29 @@ def scan_risks(
     seen: set[tuple[str, str]] = set()
     # R7: 업종 조항은 같은 단위 안에서 가장 높은 심각도 하나만 남깁니다.
     industry_seen: dict[tuple[str, str, int], int] = {}
+    # 계약기간은 표 머리글·값을 이어 읽다 보면 같은 기간 문구가 여러 행으로
+    # 복제됩니다. 문구 서명으로 한 행만 남깁니다.
+    period_seen: dict[str, int] = {}
     heading = ""
+    period_carry = _PeriodCarry()
     for unit in units:
         text = unit.text
         if include_industry:
             text = _normalize_line_wraps(text, unit_type=str(unit.unit_type))
         sentences = _split_sentences(text)
+        period_carry.advance(text)
         for index, sentence in enumerate(sentences):
             context = _sentence_window(sentences, index, heading) if include_industry else sentence
+            period_context = period_carry.context(sentence)
             for finding in _scan_sentence(
-                sentence, context, unit, contract_kind, contract_scope, table, include_industry
+                sentence,
+                context,
+                period_context,
+                unit,
+                contract_kind,
+                contract_scope,
+                table,
+                include_industry,
             ):
                 if include_industry and finding.clause in INDUSTRY_CLAUSES:
                     unit_key = (finding.clause, str(unit.unit_type), int(unit.index))
@@ -203,6 +232,9 @@ def scan_risks(
                     ):
                         findings[previous] = finding
                     continue
+                if finding.clause == PERIOD:
+                    _merge_period_finding(findings, period_seen, finding)
+                    continue
                 key = (finding.clause, finding.quote)
                 if key in seen:
                     continue
@@ -210,6 +242,41 @@ def scan_risks(
                 findings.append(finding)
         heading = _clause_heading(unit.text) if include_industry else ""
     return findings
+
+
+def _merge_period_finding(
+    findings: list[RiskFinding], period_seen: dict[str, int], finding: RiskFinding
+) -> None:
+    """같은 기간 문구의 복제 행을 하나로 합칩니다.
+
+    인용이 다른 인용에 그대로 들어 있으면 같은 기간 문구로 봅니다(표 머리글이
+    앞에 붙은 행, 꼬리 셀만 다른 행). 합칠 때는 값이 있는 쪽, 더 긴 인용을
+    남깁니다.
+    """
+    signature = _period_signature(finding.quote)
+    if not signature:
+        findings.append(finding)
+        return
+    for existing, position in list(period_seen.items()):
+        if signature not in existing and existing not in signature:
+            continue
+        kept = findings[position]
+        if len(signature) > len(existing) or (kept.value is None and finding.value is not None):
+            findings[position] = finding
+            del period_seen[existing]
+            period_seen[signature] = position
+        return
+    period_seen[signature] = len(findings)
+    findings.append(finding)
+
+
+def _period_signature(quote: str) -> str:
+    """인용에서 구분자·공백을 지운 비교용 문자열입니다."""
+    return "".join(
+        character
+        for character in quote
+        if not character.isspace() and character not in _PERIOD_SIGNATURE_SKIPS
+    )
 
 
 def _normalize_line_wraps(text: str, *, unit_type: str) -> str:
@@ -252,6 +319,87 @@ def _sentence_window(sentences: Sequence[str], index: int, heading: str) -> str:
     return body
 
 
+class _PeriodCarry:
+    """표에서 나뉜 기간 머리글과 날짜 값을 이어 줍니다.
+
+    `용역기간` 머리글과 날짜 값이 서로 다른 단위(문단·셀)로 떨어지고, 날짜
+    범위마저 `2027. 1. 1.` / `~2027. 12. 31.` 처럼 쪼개지는 문서가 있습니다.
+    머리글은 바로 다음 단위가 날짜·기간 값으로 시작할 때만 이어 붙이고, 날짜
+    조각은 이어 붙여 하나의 기간 문구로 읽습니다. 날짜·기간 값이 아닌 단위가
+    하나라도 끼면 머리글을 즉시 버립니다. 표 머리글 줄에서 다른 머리글 칸을
+    건너뛰지 않으므로 `용역기간 / 담당자 문의 연락 / 2027. 1. 1.` 처럼 무관한
+    문구 뒤에 붙은 날짜는 계약기간으로 읽지 않습니다.
+    """
+
+    def __init__(self) -> None:
+        self._heading = ""
+        self._values = ""
+
+    def advance(self, text: str) -> None:
+        stripped = text.strip()
+        if _is_period_heading(stripped):
+            self._heading = stripped
+            self._values = ""
+            return
+        if not self._heading:
+            return
+        if self._values and _is_period_fragment(stripped):
+            self._values = f"{self._values} {stripped}".strip()
+            return
+        if _starts_with_period_value(stripped):
+            self._values = stripped
+            return
+        self._heading = ""
+        self._values = ""
+
+    def context(self, sentence: str) -> str:
+        if _copilot_risk._PERIOD_ANCHOR_RE.search(sentence):
+            return sentence
+        parts = [part for part in (self._heading, self._values) if part]
+        if not _is_period_fragment(sentence.strip()):
+            parts.append(sentence)
+        return ", ".join(parts)
+
+
+def _starts_with_period_value(text: str) -> bool:
+    """날짜·기간 값으로 시작하는 단위인지 봅니다.
+
+    `용역기간` 머리글을 이어 붙일 수 있는 단위는 날짜(`2027. 1. 1.`,
+    `~2027. 12. 31.`, 두 자리 연도 표기)나 기간(`6개월`, `2년`)으로 시작하는
+    단위뿐입니다. `담당자 문의 연락`, `비고` 처럼 짧기만 한 무관한 문구나
+    번호가 붙은 문장(`3. 기타 사항`)은 여기에 들지 않습니다.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return _PERIOD_VALUE_START.match(stripped) is not None
+
+
+def _is_period_fragment(text: str) -> bool:
+    """날짜·기간 표기만 있는 짧은 조각입니다."""
+    if not text or len(text) > _PERIOD_FRAGMENT_LIMIT:
+        return False
+    if text in _PERIOD_FRAGMENT_TOKENS:
+        return True
+    if not any(character.isdigit() for character in text):
+        return False
+    if _copilot_risk._PERIOD_ANCHOR_RE.search(text):
+        return False
+    return _PERIOD_FRAGMENT_CHARS.fullmatch(text) is not None
+
+
+def _is_period_heading(sentence: str) -> bool:
+    """표 머리글처럼 기간 어구만 있고 날짜·일수가 없는 짧은 줄입니다."""
+    stripped = sentence.strip()
+    if not stripped or len(stripped) > 20:
+        return False
+    if _copilot_risk._PERIOD_ANCHOR_RE.search(stripped) is None:
+        return False
+    if _copilot_risk._date_range_days(stripped) is not None:
+        return False
+    return not _copilot_risk._DAY_COUNT.search(_copilot_risk._without_dates(stripped))
+
+
 def _split_sentences(text: str) -> list[str]:
     parts = _SENTENCE_BOUNDARY.split(text.replace("\u00a0", " "))
     return [part.strip() for part in parts if part.strip()]
@@ -287,6 +435,7 @@ def _strip_excluded_clauses(sentence: str) -> str:
 def _scan_sentence(
     sentence: str,
     context: str,
+    period_context: str,
     unit: TextUnit,
     contract_kind: str,
     contract_scope: str,
@@ -299,6 +448,8 @@ def _scan_sentence(
             if not include_industry or _clause_heading(sentence):
                 continue
             target = context
+        elif spec.rule_id == PERIOD:
+            target = period_context
         else:
             target = sentence
         predicate = spec.predicate

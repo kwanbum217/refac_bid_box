@@ -485,6 +485,19 @@ jobs:
       - name: Run copilot risk period date misread tests
         run: uv run pytest tests/test_copilot_risk_period_date_misread_20261204.py -q -p no:cacheprovider
 
+      # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 납기·계약기간 미검출과
+      # 실적 제한 위양성을 규칙 보정으로 줄였는지 좁게 확인합니다. 표에서 머리글과
+      # 날짜 값이 다른 단위·셀로 나뉜 문서, 시작일이 미정이고 종료일만 적은 문구,
+      # 두 자리 연도 표기, 한 줄로 합쳐진 공고문의 입찰일정 날짜를 다룹니다.
+      # 저장된 첨부 전수 비교에서 드러난 같은 기간 문구 복제, 개월 단위 기간의
+      # 빈 값, 계약서 보관 안내 오검출도 이 시험이 좁게 고정합니다. 법령·일반조건
+      # 본문의 예시·기준 숫자와 채우지 않은 서식 칸도 마찬가지입니다. 기간 머리글은
+      # 바로 다음 단위가 날짜·기간 값으로 시작할 때만 이어 붙이므로, `담당자 문의 연락`
+      # 같은 짧은 무관 문구나 다른 머리글 칸이 끼면 뒤 날짜를 계약기간으로 읽지 않습니다.
+      # SQLite 인메모리 DB·운영 DB·Redis·Docker·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot risk period and performance limit rule tests
+        run: uv run pytest tests/test_copilot_risk_rules_period_perf_20261205.py -q -p no:cacheprovider
+
       # 독소조항 판정 전수 비교 도구(dump·diff)가 저장된 첨부가 있는 공고를
       # 결정적으로 덤프하고, --expect 목록 밖 변경에 종료 코드 1, 두 dump 의
       # 입력 키 목록 불일치에 2 를 내는지 SQLite 인메모리 DB 로 확인합니다.
