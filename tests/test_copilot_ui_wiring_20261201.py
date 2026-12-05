@@ -65,13 +65,16 @@ def test_bid_detail_has_print_report_link(isolated_db) -> None:
 
     assert response.status_code == 200
     html = response.text
-    href = f"/bids/{bid.id}/strategy/print"
-    assert f'href="{href}"' in html
+    report_href = f"/bids/{bid.id}/report"
+    pdf_href = f"/bids/{bid.id}/report.pdf"
+    assert f'href="{report_href}"' in html
+    assert f'href="{pdf_href}"' in html
     assert "data-copilot-report-print" in html
 
     start = html.index('id="strategy"')
     section = html[start : html.index("</section>", start)]
-    assert href in section
+    assert report_href in section
+    assert pdf_href in section
 
 
 def test_copilot_events_script_serves_all_five_events(isolated_db) -> None:

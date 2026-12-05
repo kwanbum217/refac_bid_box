@@ -1,0 +1,494 @@
+"""공고분석 보고서 통합 조립 모듈.
+
+`notice_facts`(데이터)·`charts`(그래프)·`report_text`(문장) 세 모듈을 묶어
+웹 화면과 PDF 가 같은 구성을 쓰도록 절·표·그래프 목록을 만듭니다. 세 하위
+모듈은 서로를 import 하지 않으며, 이 모듈만이 셋을 함께 참조합니다.
+
+PDF 는 reportlab platypus 로 A4 문서를 요청 시점에 만들고 저장하지 않습니다.
+한글 글꼴은 저장소에 넣지 않으며 `COPILOT_PDF_FONT_PATH` 가 가리키는 파일을
+서브셋으로 임베딩합니다. 글꼴이 없으면 PDF 라우트가 404 로 기능을 끄지만,
+이 모듈의 렌더러 자체는 Helvetica 대체 글꼴로도 유효한 PDF 바이트를 만듭니다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    KeepTogether,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from src.app.core.config import PROJECT_ROOT
+from src.app.services.report import charts
+from src.app.services.report.report_text import section_texts
+
+REPORT_EYEBROW = "공고분석 보고서"
+REPORT_TITLE = "공고분석 보고서"
+DEFAULT_DISCLAIMER = (
+    "이 보고서는 나라장터 공개 데이터와 과거 낙찰 통계를 바탕으로 자동 계산한 "
+    "참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다."
+)
+
+CHART_SPECS: tuple[tuple[str, str], ...] = (
+    ("price", "낙찰 예상금액 범위"),
+    ("quantile", "과거 낙찰 분위 곡선"),
+    ("institution", "발주처 과거 낙찰률 추이"),
+    ("competition", "경쟁 강도·사정률 분포"),
+)
+
+CONTENT_WIDTH = A4[0] - 30 * mm
+
+
+class PdfFontUnavailable(RuntimeError):
+    """PDF 생성에 쓸 한글 글꼴 경로가 비었거나 파일이 없을 때 납니다."""
+
+
+def resolve_font_path(font_path: str | Path | None) -> Path | None:
+    """설정값을 실제 글꼴 파일 경로로 바꿉니다. 쓸 수 없으면 None 입니다."""
+    if font_path is None:
+        return None
+    text = str(font_path).strip()
+    if not text:
+        return None
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = PROJECT_ROOT / candidate
+    return candidate if candidate.is_file() else None
+
+
+def chart_drawings(facts: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """절별 그래프 Drawing 을 계약 dict 에서 만듭니다. 값이 없으면 None 입니다."""
+    prediction = _mapping(facts.get("prediction"))
+    distribution = _mapping(facts.get("distribution"))
+    history = _mapping(facts.get("institution_history"))
+    competition = _mapping(facts.get("competition"))
+    drawings = {
+        "price": charts.price_range_chart(prediction),
+        "quantile": charts.quantile_curve_chart(distribution, prediction),
+        "institution": charts.institution_trend_chart(history),
+        "competition": charts.competition_chart(competition),
+    }
+    return [{"key": key, "title": title, "drawing": drawings[key]} for key, title in CHART_SPECS]
+
+
+def render_notice_report_pdf(
+    facts: Mapping[str, Any],
+    *,
+    summary_lines: Sequence[str],
+    font_path: str | Path | None,
+    disclaimer: str | None = None,
+) -> bytes:
+    """공고분석 보고서를 A4 PDF 바이트로 만듭니다."""
+    font = _register_font(resolve_font_path(font_path))
+    styles = _build_styles(font)
+    texts = section_texts(facts)
+    notice = _mapping(facts.get("notice")) or {}
+    evaluation = _mapping(facts.get("evaluation")) or {}
+    prediction = _mapping(facts.get("prediction")) or {}
+    risk = _mapping(facts.get("risk")) or {}
+    missing = _mapping(facts.get("missing")) or {}
+
+    story: list[Any] = [
+        Paragraph(REPORT_EYEBROW, styles["eyebrow"]),
+        Paragraph(_xml(notice.get("bid_ntce_nm") or "공고명 없음"), styles["title"]),
+        Spacer(1, 3 * mm),
+        _meta_table(facts, notice, styles),
+        Spacer(1, 5 * mm),
+        Paragraph("3줄 요약", styles["heading"]),
+    ]
+    story.extend(_summary_story(summary_lines, styles))
+
+    story.append(Spacer(1, 5 * mm))
+    story.extend(
+        _section_story(
+            "1. 공고내용", _rows_story(notice.get("rows"), styles), texts["notice"], styles
+        )
+    )
+
+    story.append(Spacer(1, 5 * mm))
+    story.extend(
+        _section_story(
+            "2. 심사방법",
+            _rows_story(evaluation.get("rows"), styles),
+            texts["evaluation"],
+            styles,
+        )
+    )
+
+    story.append(Spacer(1, 5 * mm))
+    price_chart = _drawing_for(facts, "price")
+    story.extend(
+        _section_story(
+            "3. AI 추천금액",
+            _prediction_rows(prediction, styles),
+            texts["prediction"],
+            styles,
+            chart=price_chart,
+        )
+    )
+
+    story.append(Spacer(1, 5 * mm))
+    basis_blocks: list[Any] = []
+    for key in ("quantile", "institution", "competition"):
+        basis_blocks.extend(_chart_block(facts, key, styles))
+    basis_texts = texts["distribution"] + texts["institution_history"] + texts["competition"]
+    story.extend(_section_story("4. AI 추천근거", basis_blocks, basis_texts, styles))
+
+    story.append(Spacer(1, 5 * mm))
+    story.extend(
+        _section_story(
+            "5. 독소조항",
+            _risk_story(risk, styles),
+            texts["risk"],
+            styles,
+        )
+    )
+
+    notes = _notes_story(missing, texts["limits"], styles)
+    if notes:
+        story.append(Spacer(1, 4 * mm))
+        story.extend(notes)
+
+    story.append(Spacer(1, 5 * mm))
+    story.append(_disclaimer_box(styles, disclaimer or DEFAULT_DISCLAIMER))
+    story.append(Spacer(1, 3 * mm))
+    story.append(
+        Paragraph(
+            f"생성 시각: {_xml(facts.get('generated_at') or '-')} · "
+            f"데이터 기준일: {_xml(facts.get('data_as_of') or '-')}",
+            styles["footer"],
+        )
+    )
+
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
+        topMargin=15 * mm,
+        bottomMargin=15 * mm,
+        title=f"공고분석 보고서 {notice.get('bid_ntce_no', '')}",
+        author="AI 입찰 코파일럿",
+    )
+    document.build(story)
+    return buffer.getvalue()
+
+
+def _drawing_for(facts: Mapping[str, Any], key: str) -> Any:
+    for entry in chart_drawings(facts):
+        if entry["key"] == key:
+            return entry["drawing"]
+    return None
+
+
+def _register_font(path: Path | None) -> str:
+    if path is None:
+        return charts.FALLBACK_FONT
+    name = f"NoticeReport-{path.stem}"
+    if name not in pdfmetrics.getRegisteredFontNames():
+        try:
+            pdfmetrics.registerFont(TTFont(name, str(path)))
+        except Exception:
+            return charts.FALLBACK_FONT
+    return name
+
+
+def _build_styles(font: str) -> dict[str, ParagraphStyle]:
+    base = ParagraphStyle(
+        name="NoticeReportBase",
+        fontName=font,
+        fontSize=9.5,
+        leading=14,
+        wordWrap="CJK",
+        textColor=colors.HexColor("#1f2937"),
+    )
+    return {
+        "eyebrow": ParagraphStyle(
+            "NoticeReportEyebrow",
+            parent=base,
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor("#4b5563"),
+        ),
+        "title": ParagraphStyle("NoticeReportTitle", parent=base, fontSize=16, leading=22),
+        "heading": ParagraphStyle(
+            "NoticeReportHeading",
+            parent=base,
+            fontSize=12,
+            leading=17,
+            spaceBefore=2,
+            spaceAfter=4,
+        ),
+        "subheading": ParagraphStyle(
+            "NoticeReportSubheading",
+            parent=base,
+            fontSize=10,
+            leading=15,
+            textColor=colors.HexColor("#1e3a8a"),
+        ),
+        "body": ParagraphStyle("NoticeReportBody", parent=base),
+        "bullet": ParagraphStyle(
+            "NoticeReportBullet",
+            parent=base,
+            leftIndent=10,
+            bulletIndent=2,
+        ),
+        "small": ParagraphStyle(
+            "NoticeReportSmall",
+            parent=base,
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor("#4b5563"),
+        ),
+        "cell": ParagraphStyle("NoticeReportCell", parent=base, fontSize=8.5, leading=12),
+        "cell_key": ParagraphStyle(
+            "NoticeReportCellKey",
+            parent=base,
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor("#374151"),
+        ),
+        "empty": ParagraphStyle(
+            "NoticeReportEmpty",
+            parent=base,
+            textColor=colors.HexColor("#6b7280"),
+        ),
+        "footer": ParagraphStyle(
+            "NoticeReportFooter",
+            parent=base,
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor("#6b7280"),
+        ),
+    }
+
+
+def _table_style() -> TableStyle:
+    return TableStyle(
+        [
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f3f4f6")),
+        ]
+    )
+
+
+def _two_column_table(rows: Sequence[tuple[str, str]], styles: dict[str, ParagraphStyle]) -> Table:
+    data = [
+        [Paragraph(_xml(key), styles["cell_key"]), Paragraph(_xml(value), styles["cell"])]
+        for key, value in rows
+    ]
+    table = Table(data, colWidths=[38 * mm, CONTENT_WIDTH - 38 * mm])
+    table.setStyle(_table_style())
+    return table
+
+
+def _meta_table(
+    facts: Mapping[str, Any],
+    notice: Mapping[str, Any],
+    styles: dict[str, ParagraphStyle],
+) -> Table:
+    number = str(notice.get("bid_ntce_no") or "-")
+    order = str(notice.get("bid_ntce_ord") or "").strip()
+    if order:
+        number = f"{number}-{order}"
+    rows = [
+        ("공고번호-차수", number),
+        ("수요기관", str(notice.get("dminstt_nm") or notice.get("ntce_instt_nm") or "-")),
+        ("분야", str(notice.get("category") or "-")),
+        ("생성 시각", str(facts.get("generated_at") or "-")),
+        ("데이터 기준일", str(facts.get("data_as_of") or "-")),
+    ]
+    return _two_column_table(rows, styles)
+
+
+def _summary_story(summary_lines: Sequence[str], styles: dict[str, ParagraphStyle]) -> list[Any]:
+    lines = [line for line in summary_lines if str(line).strip()]
+    if not lines:
+        return [Paragraph("요약 문장을 만들지 못했습니다.", styles["empty"])]
+    return [
+        Paragraph(f"{index}. {_xml(line)}", styles["body"])
+        for index, line in enumerate(lines[:3], start=1)
+    ]
+
+
+def _section_story(
+    title: str,
+    blocks: Sequence[Any],
+    texts: Sequence[str],
+    styles: dict[str, ParagraphStyle],
+    *,
+    chart: Any = None,
+) -> list[Any]:
+    story: list[Any] = [Paragraph(_xml(title), styles["heading"])]
+    story.extend(blocks)
+    for line in texts:
+        if str(line).strip():
+            story.append(Paragraph(_xml(line), styles["body"], bulletText="·"))
+    if chart is not None:
+        story.append(Spacer(1, 2 * mm))
+        story.append(chart)
+    if len(story) == 1:
+        story.append(Paragraph("표시할 내용이 없습니다.", styles["empty"]))
+    return story
+
+
+def _rows_story(rows: Any, styles: dict[str, ParagraphStyle]) -> list[Any]:
+    if not isinstance(rows, list) or not rows:
+        return []
+    data: list[tuple[str, str]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        label = str(row.get("label") or "")
+        values = row.get("value_lines")
+        if not label or not isinstance(values, list):
+            continue
+        data.append((label, " / ".join(str(value) for value in values if value)))
+    if not data:
+        return []
+    return [_two_column_table(data, styles), Spacer(1, 2 * mm)]
+
+
+def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
+    if not prediction:
+        return []
+    rows: list[tuple[str, str]] = []
+    ai_price = prediction.get("ai_price")
+    if ai_price is not None:
+        rows.append(("AI 추천금액", _won(ai_price)))
+    rate = prediction.get("predicted_rate_percent")
+    if rate is not None:
+        rows.append(("AI 예측 낙찰률", f"{rate}%"))
+    low = prediction.get("interval_low_price")
+    high = prediction.get("interval_high_price")
+    if low is not None and high is not None:
+        rows.append(("예상 범위", f"{_won(low)} ~ {_won(high)}"))
+    lower = prediction.get("lower_limit_price")
+    if lower is not None:
+        rows.append(("낙찰하한가", _won(lower)))
+    diff = prediction.get("diff_amount")
+    if diff is not None:
+        rows.append(("하한가 대비", f"{int(diff):+,}원"))
+    model = prediction.get("model_name")
+    if model:
+        rows.append(("예측 모델", str(model)))
+    formula = prediction.get("formula_text")
+    if formula:
+        rows.append(("계산식", str(formula)))
+    if not rows:
+        return []
+    return [_two_column_table(rows, styles), Spacer(1, 2 * mm)]
+
+
+def _chart_block(
+    facts: Mapping[str, Any], key: str, styles: dict[str, ParagraphStyle]
+) -> list[Any]:
+    entry = next((item for item in chart_drawings(facts) if item["key"] == key), None)
+    if entry is None:
+        return []
+    story: list[Any] = [Paragraph(_xml(entry["title"]), styles["subheading"])]
+    drawing = entry["drawing"]
+    if drawing is None:
+        story.append(Paragraph("자료 부족", styles["empty"]))
+    else:
+        story.append(drawing)
+    story.append(Spacer(1, 2 * mm))
+    return story
+
+
+def _risk_story(risk: Mapping[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
+    if not risk:
+        return []
+    story: list[Any] = []
+    findings = risk.get("risk_findings") or risk.get("items") or []
+    if findings:
+        rows = [
+            (str(item.get("clause_label") or "조항"), str(item.get("value_text") or ""))
+            for item in findings
+            if isinstance(item, Mapping)
+        ]
+        if rows:
+            story.append(_two_column_table(rows, styles))
+    terms = risk.get("contract_terms")
+    if isinstance(terms, list) and terms:
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph("계약 조건 정보", styles["subheading"]))
+        rows = [
+            (str(item.get("clause_label") or "조항"), str(item.get("value_text") or ""))
+            for item in terms
+            if isinstance(item, Mapping)
+        ]
+        if rows:
+            story.append(_two_column_table(rows, styles))
+    return story
+
+
+def _notes_story(
+    missing: Mapping[str, Any],
+    limit_texts: Sequence[str],
+    styles: dict[str, ParagraphStyle],
+) -> list[Any]:
+    story: list[Any] = []
+    for line in limit_texts:
+        if str(line).strip():
+            story.append(Paragraph(_xml(line), styles["small"], bulletText="·"))
+    for key, reason in missing.items():
+        story.append(Paragraph(f"{_xml(key)}: {_xml(reason)}", styles["small"], bulletText="·"))
+    return story
+
+
+def _disclaimer_box(styles: dict[str, ParagraphStyle], text: str) -> Table:
+    table = Table(
+        [[Paragraph(_xml(text), styles["small"])]],
+        colWidths=[CONTENT_WIDTH],
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f9fafb")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    return KeepTogether(table)
+
+
+def _won(value: Any) -> str:
+    try:
+        return f"{int(value):,}원"
+    except (TypeError, ValueError):
+        return f"{value}원"
+
+
+def _mapping(value: Any) -> Mapping[str, Any] | None:
+    return value if isinstance(value, Mapping) else None
+
+
+def _xml(value: Any) -> str:
+    """Paragraph 마크업에 넣기 전에 XML 특수 문자를 이스케이프합니다."""
+    text = str(value if value is not None else "")
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

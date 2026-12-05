@@ -589,12 +589,13 @@ jobs:
       - name: Run copilot card key consistency tests
         run: uv run pytest tests/test_copilot_card_keys_consistent_20261205.py -q -p no:cacheprovider
 
-      # 인쇄·PDF 카드의 상태 라벨과 항목 문구가 웹 API 카드와 같은지(실적 항목,
-      # unknown 라벨), 02 카드가 ready 가 된 뒤 3줄 요약 리스크 줄이 카드 판정과
-      # 발견 건수로 바뀌고 웹 탭이 요약을 다시 요청하는지 좁게 확인합니다.
-      # SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
-      - name: Run copilot print parity and summary refresh tests
-        run: uv run pytest tests/test_copilot_print_parity_summary_refresh_20261204.py -q -p no:cacheprovider
+      # 공고분석 보고서 통합 계층이 합성 계약 dict 로 PDF 바이트를 만들고, 웹
+      # 보고서가 3줄 요약과 인라인 SVG 그래프 4종을 내보내는지, 옛 전략 리포트
+      # 주소가 새 경로로 307 만 돌려주는지 좁게 확인합니다. 글꼴 인자에
+      # reportlab 기본 글꼴을 써도 되도록 실제 Ollama·운영 DB·Redis·Docker 에는
+      # 닿지 않고 SQLite 인메모리 DB 만 씁니다.
+      - name: Run notice report integration tests
+        run: uv run pytest tests/test_notice_report_integration_20261205.py -q -p no:cacheprovider
 
       # 마이페이지 'AI 입찰 코파일럿 이용량' 카드가 무료 tier 에서 열람 횟수만
       # 보이고 '0 / 0' 과 퍼센트·막대를 숨기는지, 유료 tier 로 바뀌면 기존

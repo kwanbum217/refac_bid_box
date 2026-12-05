@@ -18,6 +18,7 @@ R-15 조사(`docs/analysis/copilot_sanction_cases_20261203.md` 5장 F4)는
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -201,11 +202,20 @@ def _seed_notice(db, *, bid_ntce_no: str, close_at: datetime) -> int:
 
 
 def _print_path(pk: int) -> str:
-    return f"/bids/{pk}/strategy/print"
+    return f"/bids/{pk}/report"
+
+
+def _cards_body(db, notice_no: str, user_id: int) -> str:
+    """카드 응답을 문자열로 모읍니다(옛 인쇄 화면 대신 같은 회원 경로를 검사)."""
+    from src.app.services.copilot.cards import load_cards
+
+    payload = load_cards(db, notice_no, "000", user_id=user_id)
+    assert payload is not None
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _pdf_path(pk: int) -> str:
-    return f"/bids/{pk}/strategy/report.pdf"
+    return f"/bids/{pk}/report.pdf"
 
 
 def _reportlab_font_path() -> str:
@@ -295,20 +305,19 @@ def test_card_judgement_uses_decrypted_member_bizno(
 ) -> None:
     _seed_preferences(isolated_db, member.id)
     _seed_sanction(isolated_db)
-    inside = _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
-    outside = _seed_notice(isolated_db, bid_ntce_no=OUTSIDE_NOTICE_NO, close_at=OUTSIDE_CLOSE_AT)
+    _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
+    _seed_notice(isolated_db, bid_ntce_no=OUTSIDE_NOTICE_NO, close_at=OUTSIDE_CLOSE_AT)
 
     registered = _post_bizno(member_client, MEMBER_BIZNO)
     assert "사업자등록번호를 등록했습니다." in registered.text
 
-    inside_body = member_client.get(_print_path(inside)).text
-    assert "01 자격 요건" in inside_body
+    inside_body = _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
     assert SANCTION_FAIL_TEXT in inside_body
     assert "부정당 제재 기간" in inside_body
     assert MEMBER_MASKED in inside_body
     assert MEMBER_BIZNO not in inside_body
 
-    outside_body = member_client.get(_print_path(outside)).text
+    outside_body = _cards_body(isolated_db, OUTSIDE_NOTICE_NO, member.id)
     assert SANCTION_WARN_TEXT in outside_body
     assert MEMBER_MASKED in outside_body
     assert MEMBER_BIZNO not in outside_body
@@ -316,7 +325,7 @@ def test_card_judgement_uses_decrypted_member_bizno(
     # 제재 행은 남아 있고, 제재 없는 번호를 등록하면 같은 회원이라도 ok 다.
     replaced = _post_bizno(member_client, CLEAN_BIZNO)
     assert "사업자등록번호를 등록했습니다." in replaced.text
-    clean_body = member_client.get(_print_path(inside)).text
+    clean_body = _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
     assert SANCTION_OK_TEXT in clean_body
     assert CLEAN_MASKED in clean_body
     assert MEMBER_MASKED not in clean_body
@@ -334,10 +343,10 @@ def test_key_rotation_degrades_to_unknown_without_crash(
 ) -> None:
     _seed_preferences(isolated_db, member.id)
     _seed_sanction(isolated_db)
-    inside = _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
+    _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
     registered = _post_bizno(member_client, MEMBER_BIZNO)
     assert "사업자등록번호를 등록했습니다." in registered.text
-    assert SANCTION_FAIL_TEXT in member_client.get(_print_path(inside)).text
+    assert SANCTION_FAIL_TEXT in _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
 
     monkeypatch.setattr(
         settings,
@@ -350,13 +359,12 @@ def test_key_rotation_degrades_to_unknown_without_crash(
     assert "번호 표시 불가" in page.text
     assert MEMBER_BIZNO not in page.text
 
-    response = member_client.get(_print_path(inside))
+    body = _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
 
-    assert response.status_code == 200
-    assert SANCTION_NO_BIZNO_TEXT in response.text
-    assert SANCTION_FAIL_TEXT not in response.text
-    assert "부정당 제재 기간" not in response.text
-    assert MEMBER_BIZNO not in response.text
+    assert SANCTION_NO_BIZNO_TEXT in body
+    assert SANCTION_FAIL_TEXT not in body
+    assert "부정당 제재 기간" not in body
+    assert MEMBER_BIZNO not in body
     assert isolated_db.query(AccountBusinessIdentity).count() == 1
 
 
@@ -370,9 +378,9 @@ def test_delete_returns_to_no_identity_state(
 ) -> None:
     _seed_preferences(isolated_db, member.id)
     _seed_sanction(isolated_db)
-    inside = _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
+    _seed_notice(isolated_db, bid_ntce_no=INSIDE_NOTICE_NO, close_at=INSIDE_CLOSE_AT)
     _post_bizno(member_client, MEMBER_BIZNO)
-    assert SANCTION_FAIL_TEXT in member_client.get(_print_path(inside)).text
+    assert SANCTION_FAIL_TEXT in _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
 
     response = _post_bizno(member_client, None, action="bizno_delete")
 
@@ -381,7 +389,7 @@ def test_delete_returns_to_no_identity_state(
     assert "등록한 사업자등록번호가 없습니다." in response.text
     assert isolated_db.query(AccountBusinessIdentity).count() == 0
 
-    body = member_client.get(_print_path(inside)).text
+    body = _cards_body(isolated_db, INSIDE_NOTICE_NO, member.id)
     assert SANCTION_NO_BIZNO_TEXT in body
     assert SANCTION_FAIL_TEXT not in body
     assert MEMBER_BIZNO not in body

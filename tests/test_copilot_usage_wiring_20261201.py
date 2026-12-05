@@ -27,7 +27,6 @@ from src.app.models.copilot import CopilotPlan, CopilotUsageLedger
 from src.app.services.bid_preferences import save_bid_preferences
 from src.app.services.copilot import features
 from tests.test_copilot_print_20261201 import (
-    DISCLAIMER,
     USER_LICENSE,
     USER_REGION,
     _print_path,
@@ -42,7 +41,7 @@ DEC_PERIOD_START = datetime(2026, 11, 30, 15, 0, 0)
 # 2026-10-31 15:00 UTC = KST 2026-11-01 00:00 (11월 시작)
 NOV_PERIOD_START = datetime(2026, 10, 31, 15, 0, 0)
 
-QUOTA_TEXT = "이번 달 이용량을 모두 사용했습니다"
+QUOTA_TEXT = "이번 달 심층 리포트 사용량을 모두 사용했습니다"
 
 
 @pytest.fixture
@@ -138,7 +137,7 @@ def test_print_report_charges_paid_feature_once(usage_client, isolated_db, monke
 def test_print_report_replaces_body_when_quota_exceeded(
     usage_client, isolated_db, monkeypatch
 ) -> None:
-    """한도를 다 쓴 회원은 리포트 본문 대신 안내와 요금제 문구를 받는다."""
+    """한도를 다 쓴 회원은 보고서 본문 대신 403 과 이용량 안내를 받는다."""
     _set_deep_report_paid(monkeypatch)
     _seed_free_plan(isolated_db, quota=1)
     bid = _seed_notice(isolated_db)
@@ -146,15 +145,12 @@ def test_print_report_replaces_body_when_quota_exceeded(
     _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=1)
 
     response = usage_client.get(_print_path(bid.id))
-    body = response.text
+    body = response.json()["detail"]
 
-    assert response.status_code == 200
+    assert response.status_code == 403
     assert QUOTA_TEXT in body
-    assert "요금제" in body
-    assert "1 / 1" in body
+    assert "1/1" in body
     assert "3줄 요약" not in body
-    assert "01 자격 요건" not in body
-    assert DISCLAIMER not in body
     assert _ledger_count(isolated_db) == 1
 
 
@@ -183,11 +179,13 @@ def test_print_blocked_shows_credit_balance_when_enabled(
     _seed_interval(isolated_db)
     _seed_ledger(isolated_db, user_id=1, period_start=DEC_PERIOD_START, units=1)
 
-    body = usage_client.get(_print_path(bid.id)).text
+    response = usage_client.get(_print_path(bid.id))
+    body = response.json()["detail"]
 
+    assert response.status_code == 403
     assert QUOTA_TEXT in body
-    assert "보유 크레딧 0개" in body
-    assert "필요 1개" in body
+    assert "보유 크레딧은 0개" in body
+    assert "1개가 필요합니다" in body
 
 
 def test_monthly_usage_follows_kst_calendar_month(isolated_db) -> None:
