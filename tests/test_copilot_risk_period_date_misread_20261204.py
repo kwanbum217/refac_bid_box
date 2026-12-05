@@ -142,3 +142,20 @@ def test_calendar_date_with_month_duration_counts_months() -> None:
 
     assert len(findings) == 1
     assert findings[0].value == Decimal("180")
+
+
+@pytest.mark.parametrize("between", ["담당자 문의 연락", "비고", "참고"])
+def test_period_heading_does_not_reach_date_after_unrelated_cell(between: str) -> None:
+    # 표 머리글 줄에서 다른 칸을 건너뛰어 날짜까지 잇지 않습니다. 기간 머리글은
+    # 바로 다음 단위가 날짜·기간 값일 때만 이어 붙이므로, 짧은 무관 문구가 끼면
+    # 뒤에 나온 날짜를 계약기간으로 읽지 않습니다.
+    findings = _period_findings("용역기간", between, "2027. 1. 1.", "~2027. 12. 31.")
+
+    assert findings == []
+
+
+def test_period_heading_reaches_date_in_next_cell() -> None:
+    findings = _period_findings("용역기간", "2027. 1. 1.", "~2027. 12. 31.")
+
+    assert len(findings) == 1
+    assert findings[0].value == Decimal("365")

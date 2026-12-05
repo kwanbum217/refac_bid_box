@@ -103,18 +103,18 @@ _CLAUSE_HEADING = re.compile(r"^\s*제\s*\d+\s*조")
 _HEADING_START = re.compile(r"^\s*(?:제\s*\d+\s*조|\[|\d+\s*\.|\(?\d+\)|[①-⑳㉑-㉟]|[-•·ㅇ○◦]\s*)")
 _HEADING_NOUNS = ("해지", "교체", "배상", "위약")
 
-# 표에서 나뉜 기간 머리글·날짜 값을 이어 읽는 범위입니다. 머리글은 이만큼
-# 단위까지 이어 쓰고, 날짜 조각은 40자까지만 값으로 봅니다.
-_PERIOD_HEADING_TTL = 8
-# 머리글과 값 사이에 낄 수 있는 다른 표 머리글 칸의 최대 길이입니다.
-_PERIOD_HEADER_CELL_LIMIT = 20
-_PERIOD_HEADER_CELL_SKIPS = (":", "：", "·", "‧", "•", "※")  # noqa: RUF001
-_PERIOD_HEADER_PAREN = re.compile(r"[([][^)\]]*[)\]]")
-# 머리글 줄 다음에 오는 다른 열의 값 칸으로 볼 최대 길이입니다.
-_PERIOD_VALUE_CELL_LIMIT = 40
+# 기간 머리글 뒤에 이어 붙일 수 있는 날짜·기간 값의 선두 표기입니다. 날짜 조각은
+# 40자까지만 값으로 봅니다.
+_PERIOD_VALUE_START = re.compile(
+    r"^(?:"
+    r"[’'‘`]\s*[0-9]{2}"  # noqa: RUF001 - 공고문 원문 두 자리 연도 표기
+    r"|[0-9]{4}\s*(?:년|\.|/|-)"
+    r"|[0-9]{1,3}\s*(?:개월|년|일)"
+    r"|[~∼～\-]\s*[’'‘`]?\s*[0-9]"  # noqa: RUF001
+    r")"
+)
 _PERIOD_FRAGMENT_LIMIT = 40
 _PERIOD_FRAGMENT_TOKENS = ("~", "∼", "～", "-", "부터", "까지", "부터~", "~까지")  # noqa: RUF001
-_PERIOD_CARRY_BREAKERS = ("기간", "기한", "일정", "마감")
 _PERIOD_FRAGMENT_CHARS = re.compile(r"[0-9’'‘`~∼～.\-\s,()년월일부터까지]+")  # noqa: RUF001
 # 계약기간 인용을 비교할 때 무시하는 구분자입니다.
 _PERIOD_SIGNATURE_SKIPS = frozenset(":;,.()[]{}·ㆍ‧‥~∼～-–—")  # noqa: RUF001
@@ -324,54 +324,33 @@ class _PeriodCarry:
 
     `용역기간` 머리글과 날짜 값이 서로 다른 단위(문단·셀)로 떨어지고, 날짜
     범위마저 `2027. 1. 1.` / `~2027. 12. 31.` 처럼 쪼개지는 문서가 있습니다.
-    머리글은 표 머리글 줄에서 이어지는 값 칸까지만 붙이고, 날짜 조각은 이어
-    붙여 하나의 기간 문구로 읽습니다. 표 연결이 아닌 문구가 끼거나 다른 기간
-    어구가 나오면 머리글을 즉시 버립니다.
+    머리글은 바로 다음 단위가 날짜·기간 값으로 시작할 때만 이어 붙이고, 날짜
+    조각은 이어 붙여 하나의 기간 문구로 읽습니다. 날짜·기간 값이 아닌 단위가
+    하나라도 끼면 머리글을 즉시 버립니다. 표 머리글 줄에서 다른 머리글 칸을
+    건너뛰지 않으므로 `용역기간 / 담당자 문의 연락 / 2027. 1. 1.` 처럼 무관한
+    문구 뒤에 붙은 날짜는 계약기간으로 읽지 않습니다.
     """
 
     def __init__(self) -> None:
         self._heading = ""
-        self._age = 0
         self._values = ""
-        # 머리글이 표 머리글 줄 안에 있어 값 칸을 건너뛸 수 있는지 봅니다.
-        self._header_row = False
-        self._previous_header_cell = False
 
     def advance(self, text: str) -> None:
         stripped = text.strip()
         if _is_period_heading(stripped):
             self._heading = stripped
-            self._age = 0
             self._values = ""
-            self._header_row = self._previous_header_cell
-            self._previous_header_cell = True
             return
-        header_cell = _is_period_header_cell(stripped)
-        self._previous_header_cell = header_cell
-        self._age += 1
-        if self._age > _PERIOD_HEADING_TTL:
-            self._heading = ""
-            self._values = ""
-            self._header_row = False
-        if _is_period_fragment(stripped):
-            self._values = f"{self._values} {stripped}".strip()
-            return
-        self._values = ""
         if not self._heading:
             return
-        if _resets_period_carry(stripped):
-            self._heading = ""
-            self._header_row = False
+        if self._values and _is_period_fragment(stripped):
+            self._values = f"{self._values} {stripped}".strip()
             return
-        if header_cell:
-            self._header_row = True
-            return
-        if self._header_row and _is_period_value_cell(stripped):
-            return
-        if _is_period_value_range(stripped):
+        if _starts_with_period_value(stripped):
+            self._values = stripped
             return
         self._heading = ""
-        self._header_row = False
+        self._values = ""
 
     def context(self, sentence: str) -> str:
         if _copilot_risk._PERIOD_ANCHOR_RE.search(sentence):
@@ -382,53 +361,18 @@ class _PeriodCarry:
         return ", ".join(parts)
 
 
-def _is_period_header_cell(text: str) -> bool:
-    """표의 다른 머리글 칸처럼 짧고 문장이 아닌 줄입니다.
+def _starts_with_period_value(text: str) -> bool:
+    """날짜·기간 값으로 시작하는 단위인지 봅니다.
 
-    `용 역 금 액(원)` 처럼 머리글과 값 사이에 낀 다른 칸은 표 연결로 보아 기간
-    머리글을 끊지 않습니다. 반대로 `참고사항: ... 연락` 같은 안내 문구가 끼면
-    표 연결이 아니므로 기간 머리글을 즉시 버립니다.
+    `용역기간` 머리글을 이어 붙일 수 있는 단위는 날짜(`2027. 1. 1.`,
+    `~2027. 12. 31.`, 두 자리 연도 표기)나 기간(`6개월`, `2년`)으로 시작하는
+    단위뿐입니다. `담당자 문의 연락`, `비고` 처럼 짧기만 한 무관한 문구나
+    번호가 붙은 문장(`3. 기타 사항`)은 여기에 들지 않습니다.
     """
-    if not text or len(text) > _PERIOD_HEADER_CELL_LIMIT:
+    stripped = text.strip()
+    if not stripped:
         return False
-    if any(marker in text for marker in _PERIOD_HEADER_CELL_SKIPS):
-        return False
-    if text[-1] in ".!?。":
-        return False
-    return all(len(_PERIOD_HEADER_PAREN.sub("", token)) <= 3 for token in text.split())
-
-
-def _is_period_value_cell(text: str) -> bool:
-    """표의 값 칸처럼 짧고 문장이 아닌 줄입니다.
-
-    표 머리글 줄이 확인된 뒤에는 `과업내용서 참조` 같은 다른 열의 값 칸을
-    건너뛰어 날짜 칸까지 이어 읽습니다.
-    """
-    if not text or len(text) > _PERIOD_VALUE_CELL_LIMIT:
-        return False
-    if any(marker in text for marker in _PERIOD_HEADER_CELL_SKIPS):
-        return False
-    return text[-1] not in ".!?。"
-
-
-def _is_period_value_range(text: str) -> bool:
-    """그 자체로 날짜 범위를 담은 값 칸입니다.
-
-    `2027.1.1. ~ 2027.12.31.(12개월)` 처럼 머리글 바로 다음 칸에 기간 전체가
-    들어 있는 경우는 표 머리글-값 연결로 보아 그대로 읽습니다.
-    """
-    return _copilot_risk._date_range_days(text) is not None
-
-
-def _resets_period_carry(text: str) -> bool:
-    """다른 기간을 가리키는 줄이 나오면 앞 머리글을 버립니다.
-
-    `용역기간` 머리글 뒤에 `입찰서 제출기간` 같은 다른 기간 줄이 오면 그 표의
-    날짜는 계약 수행 기간이 아닙니다.
-    """
-    if any(marker in text for marker in _copilot_risk._PERIOD_EXCLUDES):
-        return True
-    return any(marker in text for marker in _PERIOD_CARRY_BREAKERS)
+    return _PERIOD_VALUE_START.match(stripped) is not None
 
 
 def _is_period_fragment(text: str) -> bool:

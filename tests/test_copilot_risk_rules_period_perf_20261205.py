@@ -65,10 +65,6 @@ def test_period_reads_open_started_period(text: str) -> None:
     "texts, expected_days",
     [
         (
-            ("용역기간", "용 역 금 액(원)", "2027. 1. 1.", "∼2027. 12. 31."),  # noqa: RUF001
-            365,
-        ),
-        (
             ("용역기간", "‘27. 1. 1.부터", "’27. 12. 31.까지"),  # noqa: RUF001 - 두 자리 연도 표기
             365,
         ),
@@ -318,13 +314,19 @@ def test_period_reads_insurance_table_row_between_headings() -> None:
 @pytest.mark.parametrize(
     "between",
     [
+        "담당자 문의 연락",
+        "비고",
+        "참고",
+        "용 역 금 액(원)",
         "참고사항: 계약 관련 문의는 담당부서로 연락",
         "기타 문의 사항은 담당부서로 연락",
     ],
 )
 def test_period_heading_resets_on_unrelated_phrase(between: str) -> None:
-    # 표 머리글과 값 사이에 기간과 무관한 안내 문구가 끼면 앞 머리글은 버립니다.
-    # 버리지 않으면 뒤에 나온 입찰일 같은 날짜가 계약기간으로 둔갑합니다.
+    # 기간 머리글은 바로 다음 단위가 날짜·기간 값으로 시작할 때만 이어 붙입니다.
+    # 길이·토큰 모양으로 머리글 칸을 추정하지 않으므로 `담당자 문의 연락` 처럼
+    # 짧기만 한 무관한 문구나 다른 머리글 칸이 끼면 머리글은 즉시 버려집니다.
+    # 버리지 않으면 뒤에 나온 날짜가 계약기간으로 둔갑합니다.
     texts = ("용역기간", between, "2027. 1. 1.", "~2027. 12. 31.")
 
     assert _clause_findings(texts, PERIOD) == []
@@ -333,6 +335,14 @@ def test_period_heading_resets_on_unrelated_phrase(between: str) -> None:
 def test_period_heading_attaches_to_next_date_cell() -> None:
     # 머리글 바로 다음 단위가 날짜 값이면 표 머리글-값 연결로 보아 그대로 읽습니다.
     findings = _clause_findings(("용역기간", "2027. 1. 1.", "~2027. 12. 31."), PERIOD)
+
+    assert len(findings) == 1
+    assert int(findings[0].value) == 365
+
+
+def test_period_heading_attaches_to_full_range_cell() -> None:
+    # 머리글 바로 다음 단위가 기간 전체를 담은 값 칸이면 그대로 읽습니다.
+    findings = _clause_findings(("용역기간", "2027.1.1. ~ 2027.12.31.(12개월)"), PERIOD)
 
     assert len(findings) == 1
     assert int(findings[0].value) == 365
