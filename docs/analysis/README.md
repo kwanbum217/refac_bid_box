@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 733건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 731 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 736건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 734 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -187,6 +187,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`copilot_qualification_accuracy_20261203.md`](copilot_qualification_accuracy_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`copilot_risk_first_gen_incomplete_20261204.md`](copilot_risk_first_gen_incomplete_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`copilot_risk_s4_gap_analysis_20261203.md`](copilot_risk_s4_gap_analysis_20261203.md) | active | 기타 | 2026-12-03 | - | - |
+| [`copilot_risk_v1_period_residue_20261204.md`](copilot_risk_v1_period_residue_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`copilot_sanction_cases_20261203.md`](copilot_sanction_cases_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`copilot_sanction_judgment_sample_20261204.md`](copilot_sanction_judgment_sample_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`copilot_test_audit_20261203.md`](copilot_test_audit_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
@@ -255,6 +256,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`iiac_51_notice_check_20261117.md`](iiac_51_notice_check_20261117.md) | active | 품질·CI | 2026-11-17 | - | - |
 | [`iiac_tech_criteria_version_20261116.md`](iiac_tech_criteria_version_20261116.md) | active | 기타 | 2026-11-16 | - | - |
 | [`incheon_predecessor_pass_score_20261019.md`](incheon_predecessor_pass_score_20261019.md) | active | 모델·예측 | 2026-10-19 | - | - |
+| [`industry_license_code_official_check_20261204.md`](industry_license_code_official_check_20261204.md) | active | 품질·CI | 2026-12-04 | - | - |
 | [`inst_band_mismatch_13_20261107.md`](inst_band_mismatch_13_20261107.md) | active | 모델·예측 | 2026-11-07 | - | - |
 | [`inst_predecessor_attach_20261019.md`](inst_predecessor_attach_20261019.md) | active | 기타 | 2026-10-19 | - | - |
 | [`inst_regime_remaining_20261020.md`](inst_regime_remaining_20261020.md) | active | 기타 | 2026-10-20 | - | - |
@@ -439,6 +441,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`reclass_missing_notice_sources_20261203.md`](reclass_missing_notice_sources_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_negative_quote_audit_r9_20261203.md`](reclass_negative_quote_audit_r9_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
 | [`reclass_other_method_codes_20261203.md`](reclass_other_method_codes_20261203.md) | active | 기타 | 2026-12-03 | - | - |
+| [`reclass_r14_user_gold_20261204.md`](reclass_r14_user_gold_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`reclass_r7_remaining_undetermined_20261203.md`](reclass_r7_remaining_undetermined_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_rule_coverage_20261203.md`](reclass_rule_coverage_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
 | [`reclass_text_gap_20261203.md`](reclass_text_gap_20261203.md) | active | 기타 | 2026-12-03 | - | - |
