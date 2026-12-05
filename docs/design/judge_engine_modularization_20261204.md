@@ -1,7 +1,9 @@
 # 판정 엔진 모듈화 설계 초안
 
 > 작성일: 2026-12-04
-> 버전: 20261204-v1
+> 수정일: 2026-12-05
+> 버전: 20261205-v2
+> 기준: R14 병합 이후 main 코드 기준
 > 상태: 초안(설계 조사). 코드 변경 없음
 > 범위: 적격심사 판정기와 독소조항(02 카드) 판정기의 공통 골격 추출, 8장 보류 구간 LLM 검토 단계
 > 결정 사항: 범용 규칙 언어(DSL)는 만들지 않는다. 공통 골격과 영역 플러그인으로만 나눈다.
@@ -19,7 +21,7 @@
 
 | 판정기 | 정본 구현 | 규칙 버전 | 결과 단위 |
 | --- | --- | --- | --- |
-| 적격심사(낙찰방법 재분류) | `src/app/services/method_reclass_rules.py` | `r13-20261204` (`src/app/services/method_reclass_rules.py:68`) | 공고 1건에 판정 1건 |
+| 적격심사(낙찰방법 재분류) | `src/app/services/method_reclass_rules.py` | `r14-20261204` (`src/app/services/method_reclass_rules.py:75`) | 공고 1건에 판정 1건 |
 | 독소조항(02 카드) | `src/app/services/copilot/risk_scan.py` | `v2` (`src/app/services/copilot/risk_scan.py:30`) | 공고 1건에 조항별 결과 N건 |
 
 두 판정기 모두 추출 텍스트를 입력으로 받아 결정론적으로 판정하고, 결과를 DB에
@@ -42,13 +44,13 @@
 
 | 기능 단위 | 적격심사 구현 위치 | 독소조항 구현 위치 | 동작 차이 | 공통화 가능 여부 |
 | --- | --- | --- | --- | --- |
-| 텍스트 분할 | 추출 단위를 그대로 문단으로 씀. `segments_from_extraction` `src/app/services/method_reclass_rules.py:2158`, 위치 표기 `_unit_location` `:2148`. 머리글 구간은 `_heading_spans` `:916` | 추출 단위를 문장으로 다시 나눔. `_split_sentences` `src/app/services/copilot/risk_scan.py:448`, 앞뒤 한 문장 창 `_sentence_window` `:434`, 조항 머리글 승계 `_clause_heading` `:416` | 적격심사는 쪽·문단·표 셀 단위, 독소조항은 문장 단위. 문장 경계 정규식도 서로 다름(`:763` vs `:108`) | 가능. 분할기는 `Segmenter` 플러그인으로 두고 골격은 `Segment` 목록만 소비 |
-| 정규화 | NFKC, 보이지 않는 문자 제거, 공백 압축, 압축-원문 위치 지도. `_normalize` `src/app/services/method_reclass_rules.py:830` | NBSP 치환과 하드랩 줄바꿈 결합만 수행. `_normalize_line_wraps` `src/app/services/copilot/risk_scan.py:408` | 적격심사는 원문 위치 역추적이 가능하고, 독소조항은 위치 지도가 없어 인용을 문장 단위로만 자름 | 가능. 위치 지도 포함 정규화를 골격 기본값으로 두고 독소조항은 호환 모드 사용 |
-| 문서 종류·우선순위 | 파일명으로 문서 종류와 우선순위를 정함. `_document_kind` `:973`, `_file_priority` `:981`, 비근거 문서 `:798` | 문서 종류 개념 없음. 입력 단위 순서와 조항 단위 중복 제거만 있음 | 적격심사는 첨부 파일명이 판정에 개입하고, 독소조항은 텍스트만 봄 | 부분 가능. 문서 종류는 플러그인, 중복 제거 정책은 골격 |
-| 패턴 탐지 | 전역 표 `PATTERN_RULES` `:238` 를 압축 텍스트에 순회. `_pattern_matches` `:1015`, 양성 근거 수집 `_positive_evidence` `:1479` | 조항별 함수 10개가 게이트와 값을 함께 처리. `_scan_sentence` `src/app/services/copilot/risk_scan.py:480`, 지체상금 `_delay_penalty` `:514`, 하자 `_defect_liability` `:566`, 기간 `_period` `:605`, 업종 5종 `:753`~`:869` | 적격심사는 패턴 표 + 사유 코드, 독소조항은 함수 + 값 추출 + 기준 비교 | 패턴 표는 공통, 값 추출·비교는 플러그인 |
-| 우선순위 결정 | 양성 근거를 `(파일 우선순위, 가중치, 문단 역순, 시작 위치 역순)` 최대값으로 선택. `_judge_document` `:2011`~`:2020`. 음성·협상·보일러플레이트는 단계 순서로 결정 `:2061`~`:2145` | 같은 조항·같은 인용은 첫 결과만 유지 `:399`~`:403`. 업종 조항은 단위별 가장 높은 심각도 하나만 유지 `:375`~`:398` | 적격심사는 문서 1판정, 독소조항은 다건 결과. 중복 제거 축이 `(조항, 인용)`과 `(조항, 단위)`로 다름 | 부분 가능. 정렬 키와 중복 키를 규칙 표 열로 선언하고, 최종 분기 순서는 플러그인 |
-| 근거 인용 선택 | A~E 등급표와 사유 코드. `_grade_quote` `:1593`, 부적격 인용 재선택 `_negative_quote` `:1660`, 문서 전체 방식 문장 스캔 `_scan_method_quote` `:1630`, 괄호 제거 `_strip_parentheses` `:1584` | 매칭 문장을 그대로 인용하고 200자로 자름. `MAX_QUOTE_LENGTH` `src/app/services/copilot/risk_scan.py:83`, `_finding` `:927` | 적격심사는 등급·사유·대체 인용이 있고, 독소조항은 등급·사유가 없음 | 골격(등급 정책) + 플러그인(영역 어휘) |
-| 결과 모델 | `ReclassVerdict` `:126` (판정 1건 + 기준명 + 통과점수 + 인용) | `RiskFinding` `src/app/services/copilot/risk_scan.py:315` (조항별 값·기준·등급·인용) | 단일 판정과 다건 결과의 모양 차이 | 골격은 `Verdict` + `Finding` 목록, 영역 필드는 `params` |
+| 텍스트 분할 | 추출 단위를 그대로 문단으로 씀. `segments_from_extraction` `src/app/services/method_reclass_rules.py:2314`, 위치 표기 `_unit_location` `:2304`. 머리글 구간은 `_heading_spans` `:963` | 추출 단위를 문장으로 다시 나눔. `_split_sentences` `src/app/services/copilot/risk_scan.py:448`, 앞뒤 한 문장 창 `_sentence_window` `:434`, 조항 머리글 승계 `_clause_heading` `:416` | 적격심사는 쪽·문단·표 셀 단위, 독소조항은 문장 단위. 문장 경계 정규식도 서로 다름(`:810` vs `:108`) | 가능. 분할기는 `Segmenter` 플러그인으로 두고 골격은 `Segment` 목록만 소비 |
+| 정규화 | NFKC, 보이지 않는 문자 제거, 공백 압축, 압축-원문 위치 지도. `_normalize` `src/app/services/method_reclass_rules.py:877` | NBSP 치환과 하드랩 줄바꿈 결합만 수행. `_normalize_line_wraps` `src/app/services/copilot/risk_scan.py:408` | 적격심사는 원문 위치 역추적이 가능하고, 독소조항은 위치 지도가 없어 인용을 문장 단위로만 자름 | 가능. 위치 지도 포함 정규화를 골격 기본값으로 두고 독소조항은 호환 모드 사용 |
+| 문서 종류·우선순위 | 파일명으로 문서 종류와 우선순위를 정함. `_document_kind` `:1020`, `_file_priority` `:1028`, 비근거 문서 `:845` | 문서 종류 개념 없음. 입력 단위 순서와 조항 단위 중복 제거만 있음 | 적격심사는 첨부 파일명이 판정에 개입하고, 독소조항은 텍스트만 봄 | 부분 가능. 문서 종류는 플러그인, 중복 제거 정책은 골격 |
+| 패턴 탐지 | 전역 표 `PATTERN_RULES` `:245` 를 압축 텍스트에 순회. `_pattern_matches` `:1062`, 양성 근거 수집 `_positive_evidence` `:1526` | 조항별 함수 10개가 게이트와 값을 함께 처리. `_scan_sentence` `src/app/services/copilot/risk_scan.py:480`, 지체상금 `_delay_penalty` `:514`, 하자 `_defect_liability` `:566`, 기간 `_period` `:605`, 업종 5종 `:753`~`:869` | 적격심사는 패턴 표 + 사유 코드, 독소조항은 함수 + 값 추출 + 기준 비교 | 패턴 표는 공통, 값 추출·비교는 플러그인 |
+| 우선순위 결정 | 양성 근거를 `(파일 우선순위, 가중치, 문단 역순, 시작 위치 역순)` 최대값으로 선택. `_judge_document` `:2167`~`:2176`. 음성·협상·보일러플레이트는 단계 순서로 결정 `:2217`~`:2301` | 같은 조항·같은 인용은 첫 결과만 유지 `:399`~`:403`. 업종 조항은 단위별 가장 높은 심각도 하나만 유지 `:375`~`:398` | 적격심사는 문서 1판정, 독소조항은 다건 결과. 중복 제거 축이 `(조항, 인용)`과 `(조항, 단위)`로 다름 | 부분 가능. 정렬 키와 중복 키를 규칙 표 열로 선언하고, 최종 분기 순서는 플러그인 |
+| 근거 인용 선택 | A~E 등급표와 사유 코드. `_grade_quote` `:1640`, 부적격 인용 재선택 `_negative_quote` `:1707`, 문서 전체 방식 문장 스캔 `_scan_method_quote` `:1677`, 괄호 제거 `_strip_parentheses` `:1631` | 매칭 문장을 그대로 인용하고 200자로 자름. `MAX_QUOTE_LENGTH` `src/app/services/copilot/risk_scan.py:83`, `_finding` `:927` | 적격심사는 등급·사유·대체 인용이 있고, 독소조항은 등급·사유가 없음 | 골격(등급 정책) + 플러그인(영역 어휘) |
+| 결과 모델 | `ReclassVerdict` `:133` (판정 1건 + 기준명 + 통과점수 + 인용) | `RiskFinding` `src/app/services/copilot/risk_scan.py:315` (조항별 값·기준·등급·인용) | 단일 판정과 다건 결과의 모양 차이 | 골격은 `Verdict` + `Finding` 목록, 영역 필드는 `params` |
 | 저장 | `upsert_reclassifications` `src/app/services/method_reclass_store.py:105`, 충돌 키 `(공고번호, 차수, 규칙 버전)` `:79` | `analyze_notice` `src/app/services/copilot/risk_findings.py:138` 가 현재 버전 행을 지우고 다시 넣음 `:163`~`:171` | 적격심사는 업서트, 독소조항은 버전 한정 삭제 후 삽입 | 가능. 저장소 어댑터 뒤로 숨김 |
 | 버전 필터 | 조회 경로에 버전 조건이 없음. `lookup_method_reclassifications` `src/app/services/method_reclass_store.py:238`~`:291`. `qualification_notice_keys` 만 선택 인자로 버전을 받음 `:183`~`:202` | 조회 경로가 현재 버전만 반환. `load_findings` `src/app/services/copilot/risk_findings.py:206`~`:241`, 조건 `:230` | 독소조항은 옛 버전 행을 화면에서 숨기고, 적격심사 조회는 최신 판정 시각만 봄 | 가능. 버전 정책을 저장소 인터페이스 필수 인자로 승격 |
 | 재처리 배치 | JSONL 완료 키 `(공고번호, 차수, 버전)` 로 건너뜀. `prepare_output` `scripts/reclass_batch.py:518`~`:544`, 판정 기록 `build_record` `:693`, 배치 `run_batch` `:727` | 옛 버전 행만 남은 공고를 대상으로 재분석. `find_legacy_only_targets` `scripts/copilot_risk_reanalyze.py:77`~`:103`, 현재 버전 행 0건 조건 `:85`~`:90` | 적격심사는 산출물 기준 완료 표시, 독소조항은 DB 행 존재 기준 대상 선정 | 부분 가능. 완료 표시(`mark_done`)를 골격 계약으로 두고 대상 선정은 플러그인 |
@@ -97,10 +99,10 @@ flowchart TD
 | 항목 | 현재 방어가 있는 쪽 | 근거 | 다른 쪽 상태 | 다른 쪽에 필요한가 | 판단 |
 | --- | --- | --- | --- | --- | --- |
 | 옛 `RULE_VERSION` 행 읽기 필터 | 독소조항 | `load_findings` 가 `rule_version == RULE_VERSION` 조건을 검 `src/app/services/copilot/risk_findings.py:230`. 회귀 시험 `tests/test_copilot_risk_version_filter_20261204.py:189` | 적격심사 조회는 버전 조건 없이 `judged_at` 최신 행을 씀 `src/app/services/method_reclass_store.py:267`~`:277`. `qualification_notice_keys` 만 선택 인자를 받음 `:183`~`:202` | 필요. 규칙 버전을 올린 뒤 옛 버전 판정이 화면·판정에 섞일 수 있음 | 2단계에서 저장소 인터페이스의 필수 인자로 승격하되, 기존 호출부 의미가 바뀌므로 동작 보존 단계와 분리하고 사용자 확인 후 적용 |
-| 날짜 `12월 31일`을 기간 31일로 오독하는 문제 | 독소조항 | 날짜 표기를 지운 뒤 일수를 셈 `_without_dates` `src/app/services/copilot/risk_scan.py:636`~`:641`, 날짜 범위 일수 `_date_range_days` `:644`~`:665`. 회귀 시험 `tests/test_copilot_risk_period_date_misread_20261204.py:28` | 적격심사에는 일수 추출 자체가 없음. 점수 추출은 `점` 접미사와 `이상` 문맥만 봄 `_pass_score` `src/app/services/method_reclass_rules.py:986`~`:991`, 패턴 `:756`~`:760` | 현재 결함은 없음. 다만 공통 엔진의 숫자 추출 플러그인을 만들 때 같은 방어를 공통 계약으로 두어야 함 | 2단계 숫자 추출 계약에 날짜 마스킹 선행 조건을 명시. 적격심사 규칙 의미는 바꾸지 않음 |
+| 날짜 `12월 31일`을 기간 31일로 오독하는 문제 | 독소조항 | 날짜 표기를 지운 뒤 일수를 셈 `_without_dates` `src/app/services/copilot/risk_scan.py:636`~`:641`, 날짜 범위 일수 `_date_range_days` `:644`~`:665`. 회귀 시험 `tests/test_copilot_risk_period_date_misread_20261204.py:28` | 적격심사에는 일수 추출 자체가 없음. 점수 추출은 `점` 접미사와 `이상` 문맥만 봄 `_pass_score` `src/app/services/method_reclass_rules.py:1033`~`:1038`, 패턴 `:803`~`:807` | 현재 결함은 없음. 다만 공통 엔진의 숫자 추출 플러그인을 만들 때 같은 방어를 공통 계약으로 두어야 함 | 2단계 숫자 추출 계약에 날짜 마스킹 선행 조건을 명시. 적격심사 규칙 의미는 바꾸지 않음 |
 | 새 행 0건 공고가 계속 재처리 대상으로 잡히는 문제 | 양쪽 모두 미해결 | 독소조항 대상 선정은 현재 버전 행 합계 0건을 조건으로 씀 `scripts/copilot_risk_reanalyze.py:85`~`:90`. 재분석이 0건을 내면 옛 행이 남아 다음 실행에도 대상이 됨. `has_legacy_only_findings` 도 옛 행 존재를 전제로 함 `src/app/services/copilot/risk_findings.py:258`~`:277` | 적격심사 배치는 JSONL에 0건 포함 판정 레코드를 남겨 완료로 표시함 `scripts/reclass_batch.py:518`~`:544`, `:693`~`:724`. DB 재처리 대상 질의는 없음 | 독소조항에 필요. 완료 표시가 없으면 배치가 같은 공고를 무한 재처리함 | 2단계 `BackfillJob.mark_done` 계약으로 해결. 영속 표시는 새 테이블 또는 마커 행이 필요해 스키마 변경 승인 대상(10장) |
-| 인용 등급·빈 인용 사유 | 적격심사 | 등급 A~E와 사유 코드 `src/app/services/method_reclass_rules.py:1518`~`:1524`, `_grade_quote` `:1593`, `quote_basis` 필드 `:141` | 독소조항은 문장을 200자로 자를 뿐 등급·사유가 없음 `src/app/services/copilot/risk_scan.py:83`, `:927`~`:951` | 필요. 머리글·보일러플레이트 문장이 근거로 노출되는 것을 막는 공통 정책이 유용함 | 2단계 인용 정책을 골격으로 올리고, 4단계에서 독소조항에 적용. 단, 화면에 보이는 인용이 바뀌므로 동작 보존 단계에서는 기존 절단 규칙을 그대로 재현 |
-| 조항별 결과 중복 제거 | 독소조항 | 같은 `(조항, 인용)` 첫 결과 유지 `src/app/services/copilot/risk_scan.py:399`~`:403`, 업종 조항 단위별 최고 심각도 유지 `:375`~`:398` | 적격심사는 문단 중복 제거 `_dedupe_segments` `src/app/services/method_reclass_rules.py:1456`~`:1476`, 양성 근거 최대값 선택 `:2011`~`:2020` | 두 정책 모두 필요하나 의미가 다름 | 골격은 중복 키·정렬 키를 받고, 실제 키 선택은 플러그인. 한쪽 정책을 다른 쪽에 강제하지 않음 |
+| 인용 등급·빈 인용 사유 | 적격심사 | 등급 A~E와 사유 코드 `src/app/services/method_reclass_rules.py:1565`~`:1571`, `_grade_quote` `:1640`, `quote_basis` 필드 `:148` | 독소조항은 문장을 200자로 자를 뿐 등급·사유가 없음 `src/app/services/copilot/risk_scan.py:83`, `:927`~`:951` | 필요. 머리글·보일러플레이트 문장이 근거로 노출되는 것을 막는 공통 정책이 유용함 | 2단계 인용 정책을 골격으로 올리고, 4단계에서 독소조항에 적용. 단, 화면에 보이는 인용이 바뀌므로 동작 보존 단계에서는 기존 절단 규칙을 그대로 재현 |
+| 조항별 결과 중복 제거 | 독소조항 | 같은 `(조항, 인용)` 첫 결과 유지 `src/app/services/copilot/risk_scan.py:399`~`:403`, 업종 조항 단위별 최고 심각도 유지 `:375`~`:398` | 적격심사는 문단 중복 제거 `_dedupe_segments` `src/app/services/method_reclass_rules.py:1503`~`:1523`, 양성 근거 최대값 선택 `:2167`~`:2176` | 두 정책 모두 필요하나 의미가 다름 | 골격은 중복 키·정렬 키를 받고, 실제 키 선택은 플러그인. 한쪽 정책을 다른 쪽에 강제하지 않음 |
 | 저장 시 옛 버전 보존 | 양쪽 구현됨 | 적격심사 충돌 키에 버전 포함 `src/app/services/method_reclass_store.py:79`, 독소조항은 현재 버전 행만 삭제 `src/app/services/copilot/risk_findings.py:163`~`:171` | 차이 없음 | 아니오 | 골격 저장소 계약에 `version` 필수로 고정 |
 
 ---
@@ -292,7 +294,7 @@ class BackfillJob(Protocol):
 7. `Finding` 목록과 `Verdict` 조립
 
 4단계 `decide` 는 골격에 넣지 않습니다. 적격심사의 분기 순서는
-`src/app/services/method_reclass_rules.py:2011`~`:2145` 에 있고, 독소조항의
+`src/app/services/method_reclass_rules.py:2167`~`:2301` 에 있고, 독소조항의
 조항별 유지 정책은 `src/app/services/copilot/risk_scan.py:375`~`:403` 에 있어
 의미가 다릅니다.
 
@@ -301,27 +303,30 @@ class BackfillJob(Protocol):
 ## 5. R5~R14 특수 함수 분류
 
 여기서 R 번호는 `src/app/services/method_reclass_rules.py` 모듈 주석에 적힌 개정
-번호입니다. 코드의 마지막 개정은 r13이며 r14는 없습니다. r6은 별도 특수 함수가
-없어 분류 대상에서 제외합니다.
+번호입니다. 코드의 마지막 개정은 r14이며, r14 특수 함수는 아래 표에 분류합니다.
+r6은 별도 특수 함수가 없어 분류 대상에서 제외합니다.
 
 | 개정·특수 처리 | 함수·위치 | 규칙 표 행으로 가능한가 | 분류 | 이유 |
 | --- | --- | --- | --- | --- |
-| r5 기준명 선처리·표준 선택 | `STANDARD_RULES` `:172`, `_standard_matches` `:1005`, `_best_standard` `:1027`, `_document_rule_key` `:1427` | 부분 | 표 + 플러그인 | 기준명 패턴과 우선순위는 표로 가능하나, 인용 동사 창(`_CITATION_VERB_WINDOW` `:524`)과 `rule_key` 해석은 문서 문맥 판정이라 플러그인 |
-| r5 N1 주어 한정 | `_document_negation` `:1049` | 아니오 | 플러그인 | 부정어가 적격심사 주어에 직접 걸렸는지 보는 문장 구문 판정 |
-| r5 N5 서류 부정 제외 | `PATTERN_RULES` 음성 행 `:238` 이하, `_PARAGRAPH_NEGATION` `:528` | 가능 | 표 + 가드 | 패턴은 표로 옮기고, 서류·입찰자 대상 부정을 제외하는 가드는 플러그인 |
-| r5 비용구간 결합 | `_declared_cost` `:1061`, `_cost_band_price_only` `:1068`, 문서 수준 결합 `:1891`~`:1899` | 아니오 | 플러그인 | 여러 문단의 비용·구간 표를 모아 상위 구간 배점표를 무효화하는 문서 수준 추론 |
-| r7 보류 문서 회복 | `_r7_fallback` `:1705`, 패턴 `:625`~`:680` | 부분 | 플러그인(stage 3) | 규칙 자체는 표로 표현되나, 양성 문단이 있으면 음성으로 확정하지 않는 문단 단위 2단계 판정이 필요 |
-| r8 머리글 억제 | `_is_heading_line` `:868`, `_heading_spans` `:916`, `_heading_only` `:934`, `_body_compact` `:942` | 부분 | 골격(분할) + 플러그인 | 머리글 구간 계산은 분할 골격이 맡고, 머리글 판정 어휘는 영역 플러그인 |
-| r9 콜론 없는 결정 머리글 | `_is_colonless_decision_heading` `:860` | 아니오 | 플러그인 | 명사구 어미·결정 절 유무를 보는 영역 구문 판정 |
-| r10 부 번호 후방탐색 | `_NOT_BU_PREFIX` `:237`, `P1_lock_decision_context` `:246` | 가능 | 표 | 정규식 lookbehind 로 표현되어 규칙 표 행에 그대로 들어감 |
-| r11 R8-B1 저가 어형 | `_r8b1_safe_low_price` `:1797`, 패턴 `:689`, 문서 가드 `:703` | 부분 | 표 + 가드 | 좁은 어형은 표 행, 문서 전체 가드와 보류 한정 실행은 플러그인 |
-| r12 인용 등급 재선택 | `_grade_quote` `:1593`, `_negative_quote` `:1660`, `_scan_method_quote` `:1630`, `_strip_parentheses` `:1584` | 부분 | 골격(인용 정책) + 플러그인(어휘) | 등급 순서·빈 인용 규칙은 공통 정책, 강한/약한 방식 어휘와 제목 판정은 영역 플러그인 |
-| r13 조건부 저가 어형 | `_r13_conditional_low_price` `:1824`, 패턴·가드 `:713`~`:728` | 부분 | 표 + 플러그인 | 패턴은 표, 문서 가드와 심사 예외(`:727`)는 플러그인 |
-| r14 | 없음 | 해당 없음 | 대상 아님 | 코드에 r14 개정과 특수 함수가 없음(`RULE_VERSION` `:68`) |
+| r5 기준명 선처리·표준 선택 | `STANDARD_RULES` `:179`, `_standard_matches` `:1052`, `_best_standard` `:1074`, `_document_rule_key` `:1474` | 부분 | 표 + 플러그인 | 기준명 패턴과 우선순위는 표로 가능하나, 인용 동사 창(`_CITATION_VERB_WINDOW` `:531`)과 `rule_key` 해석은 문서 문맥 판정이라 플러그인 |
+| r5 N1 주어 한정 | `_document_negation` `:1096` | 아니오 | 플러그인 | 부정어가 적격심사 주어에 직접 걸렸는지 보는 문장 구문 판정 |
+| r5 N5 서류 부정 제외 | `PATTERN_RULES` 음성 행 `:245` 이하, `_PARAGRAPH_NEGATION` `:535` | 가능 | 표 + 가드 | 패턴은 표로 옮기고, 서류·입찰자 대상 부정을 제외하는 가드는 플러그인 |
+| r5 비용구간 결합 | `_declared_cost` `:1108`, `_cost_band_price_only` `:1115`, 문서 수준 결합 `:2047`~`:2055` | 아니오 | 플러그인 | 여러 문단의 비용·구간 표를 모아 상위 구간 배점표를 무효화하는 문서 수준 추론 |
+| r7 보류 문서 회복 | `_r7_fallback` `:1752`, 패턴 `:632`~`:687` | 부분 | 플러그인(stage 3) | 규칙 자체는 표로 표현되나, 양성 문단이 있으면 음성으로 확정하지 않는 문단 단위 2단계 판정이 필요 |
+| r8 머리글 억제 | `_is_heading_line` `:915`, `_heading_spans` `:963`, `_heading_only` `:981`, `_body_compact` `:989` | 부분 | 골격(분할) + 플러그인 | 머리글 구간 계산은 분할 골격이 맡고, 머리글 판정 어휘는 영역 플러그인 |
+| r9 콜론 없는 결정 머리글 | `_is_colonless_decision_heading` `:907` | 아니오 | 플러그인 | 명사구 어미·결정 절 유무를 보는 영역 구문 판정 |
+| r10 부 번호 후방탐색 | `_NOT_BU_PREFIX` `:244`, `P1_lock_decision_context` `:254` | 가능 | 표 | 정규식 lookbehind 로 표현되어 규칙 표 행에 그대로 들어감 |
+| r11 R8-B1 저가 어형 | `_r8b1_safe_low_price` `:1844`, 패턴 `:696`, 문서 가드 `:710` | 부분 | 표 + 가드 | 좁은 어형은 표 행, 문서 전체 가드와 보류 한정 실행은 플러그인 |
+| r12 인용 등급 재선택 | `_grade_quote` `:1640`, `_negative_quote` `:1707`, `_scan_method_quote` `:1677`, `_strip_parentheses` `:1631` | 부분 | 골격(인용 정책) + 플러그인(어휘) | 등급 순서·빈 인용 규칙은 공통 정책, 강한/약한 방식 어휘와 제목 판정은 영역 플러그인 |
+| r13 조건부 저가 어형 | `_r13_conditional_low_price` `:1871`, 패턴·가드 `:720`~`:735` | 부분 | 표 + 플러그인 | 패턴은 표, 문서 가드와 심사 예외(`:734`)는 플러그인 |
+| r14-1 계약 조항·기준 동시 인용 | `_r14_contract_article_decision` `:1927`, `_r14_decision_context` `:1902`, 패턴 `:743`~`:747` | 부분 | 표 + 플러그인 | 패턴은 표로 표현되나, 같은 항목의 결정 맥락과 앞선 번호 절 머리글을 거슬러 보는 `_r14_decision_context` 판정이 필요 |
+| r14-2 제한적 최저가 | `_r14_limited_low_price` `:1973`, `_r14_decision_context` `:1902`, 패턴 `:755`~`:762`, 배점 가드 `:763`~`:767` | 부분 | 표 + 플러그인 | 패턴은 표, 낙찰 방식 맥락 판정과 문서 전체 배점 가드는 플러그인 |
+| r14 공통 맥락 판정 | `_r14_decision_context` `:1902`, `_R14_DECISION_CONTEXT` `:769`, `_R14_SECTION_HEADING` `:774`, `_R14_CONTEXT_WINDOW` `:775` | 아니오 | 플러그인 | 같은 항목의 결정 표현을 먼저 보고, 없으면 같은 파일의 앞선 문단을 최대 12개 거슬러 올라가 가장 가까운 번호 절 머리글로 맥락을 정하는 구문·문서 판정 |
 
 분류 요약: 순수 표 행으로 옮길 수 있는 것은 r10 하나입니다. r5 N5, r11, r13은
-표 행 + 가드로, r5 기준명·r7·r8·r12는 골격 또는 플러그인 경계가 필요합니다.
-r5 N1, r5 비용구간, r9는 플러그인으로 남겨야 합니다.
+표 행 + 가드로, r14-1·r14-2는 표 행 + 플러그인으로 나눕니다. r5 기준명·r7·r8·r12는
+골격 또는 플러그인 경계가 필요하고, r5 N1, r5 비용구간, r9, r14 공통 맥락 판정은
+플러그인으로 남겨야 합니다.
 
 ---
 
@@ -373,7 +378,7 @@ r5 N1, r5 비용구간, r9는 플러그인으로 남겨야 합니다.
 | 항목 | 내용 |
 | --- | --- |
 | 변경 파일(안) | `src/app/services/judge/plugins/method_reclass.py`, `src/app/services/method_reclass_rules.py` |
-| 표로 옮기는 것 | `PATTERN_RULES` `:238`~`, `STANDARD_RULES` `:172`~`, `_NOT_BU_PREFIX` 를 쓰는 r10 패턴, r11·r13의 좁은 어형 패턴 |
+| 표로 옮기는 것 | `PATTERN_RULES` `:245`~`, `STANDARD_RULES` `:179`~`, `_NOT_BU_PREFIX` 를 쓰는 r10 패턴, r11·r13의 좁은 어형 패턴 |
 | 플러그인으로 남기는 것 | r5 N1 주어 한정, r5 비용구간 결합, r7 문단 단위 회복, r8/r9 머리글 판정, r12 인용 등급 어휘, r11/r13 문서 가드 |
 | 동작 보존 증명 | 1) `scripts/judge_snapshot_diff.py dump` 를 같은 조건으로 다시 실행해 `diff` 차이 0건. 2) `scripts/eval_method_reclass_rules.py` 의 혼동행렬이 규칙 버전 문자열을 제외하고 동일. 3) `tests/test_reclass_*`, `tests/test_method_reclass_*` 전량 통과 |
 | 병합 조건 | 위 1~3 모두 통과. 규칙 ID·사유·인용이 하나라도 바뀌면 병합하지 않음 |
@@ -471,9 +476,9 @@ LLM 검토는 규칙 판정기를 대체하지 않습니다. 규칙이 확정한
 1. LLM은 규칙 확정을 뒤집지 못합니다. 규칙이 `qualification` 또는
    `not_qualification` 으로 확정한 건은 LLM 입력에 넣지 않습니다.
 2. 적격심사는 `verdict == undetermined` 인 건만 대상입니다. 사용자 제공 기준은
-   R14 기준 154/13,700건입니다. 다만 이 작업 트리의 `RULE_VERSION` 은
-   `r13-20261204`(`src/app/services/method_reclass_rules.py:68`)이므로, R14
-   반영 시점에 모집단 수치를 다시 확인해야 합니다(10장 미확인).
+   R14 기준 154/13,700건입니다. main 의 `RULE_VERSION` 은
+   `r14-20261204`(`src/app/services/method_reclass_rules.py:75`)이며, 모집단
+   수치의 산출 근거는 이 문서에서 확인하지 않았습니다(10장 미확인).
 3. 독소조항은 `level` 이 `high` 또는 `caution` 인 행만 대상으로 하며, **오탐
    하향 제안만** 허용합니다. 등급 상향, 신규 조항 추가, 값·기준 변경은 금지합니다.
 4. 입력은 규칙이 고른 후보 문단 3~5개뿐입니다. 원문 전체, 다른 첨부, DB 전문을
@@ -573,7 +578,7 @@ class JudgeEngine(Protocol):
 
 | 영역 | 후보 원천 | 정렬·상한 | 근거 |
 | --- | --- | --- | --- |
-| 적격심사 | 1) 기준명만 있는 문단(`citations`), 2) `적격심사` 언급만 있는 문단(`mentions`), 3) 보일러플레이트·협상 인접 문단 | 파일 우선순위 내림차순, 문단 순서, 규칙 가중치 내림차순. 중복 압축 텍스트 제거. 최대 5개 | `_judge_document` `src/app/services/method_reclass_rules.py:1974`, `:2085`, `:2097`, `:2109`; `_dedupe_segments` `:1456`; `_file_priority` `:981` |
+| 적격심사 | 1) 기준명만 있는 문단(`citations`), 2) `적격심사` 언급만 있는 문단(`mentions`), 3) 보일러플레이트·협상 인접 문단 | 파일 우선순위 내림차순, 문단 순서, 규칙 가중치 내림차순. 중복 압축 텍스트 제거. 최대 5개 | `_judge_document` `src/app/services/method_reclass_rules.py:2130`, `:2241`, `:2253`, `:2265`; `_dedupe_segments` `:1503`; `_file_priority` `:1028` |
 | 독소조항 | `high`·`caution` 결과를 만든 문장과 앞뒤 한 문장 창 | 조항·인용 중복 제거, 등급 순(high 먼저), 문서 순서. 조항 묶음당 최대 3개, 전체 최대 5개 | `_sentence_window` `src/app/services/copilot/risk_scan.py:434`; 중복 제거 `:399`~`:403` |
 
 후보 텍스트는 250자 내외로 자르고, 자른 사실과 위치를 `location` 에 남깁니다.
@@ -677,7 +682,7 @@ class JudgeEngine(Protocol):
 | --- | --- | --- |
 | 참고 구현 부재 | `src/app/services/report/report_text.py` 와 `summary_candidates`, `OUTPUT_TOKEN_CAP` 은 이 작업 트리에 없음 | 다른 섹션·브랜치의 구현을 확인한 뒤 선택형 요약 패턴만 차용. 없으면 8.4 형식으로 자체 구현 |
 | `max_tokens` 미지원 | 이 트리의 `LLMBackend.generate` 는 `max_tokens` 인자가 없음(`src/rag/llm.py:61`, `:150`) | 백엔드 확장 또는 프롬프트·파서 상한으로 출력 길이를 통제. 선행 조건으로 명시 |
-| 모집단 수치 불일치 | 154/13,700건은 R14 기준이나 트리의 규칙 버전은 r13 | R14 반영 후 보류 건수를 다시 확인 |
+| 모집단 수치 미확인 | 154/13,700건은 R14 기준 수치이나 산출 근거를 이 문서에서 확인하지 않음 | DB 읽기 전용 질의로 보류 건수를 다시 확인 |
 | 골드 파일 부재 | 적격심사 18건 골드가 이 작업 트리에 없음 | 파일 확보 전에는 승격 평가를 실행하지 않음 |
 | 프롬프트 주입 | 첨부 문장에 명령문이 섞일 수 있음 | 후보는 데이터로만 표시, 허용 코드·번호 파서로 출력을 제한 |
 | 모델·프롬프트 드리프트 | 모델 이름이나 프롬프트가 바뀌면 결과가 달라짐 | `model`, `prompt_version` 을 저장하고 평가 때 고정 |
