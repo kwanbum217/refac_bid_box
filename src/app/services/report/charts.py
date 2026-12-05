@@ -53,6 +53,12 @@ LABEL_SIZE = 8.0
 TITLE_SIZE = 10.5
 SMALL_SIZE = 7.0
 
+# 제목 기준선을 그림 위쪽에서 이만큼 내립니다. 브라우저가 SVG 상단에서 글자
+# 위쪽을 잘라 그리는 경우가 있어 글자 높이보다 넉넉한 여백을 둡니다.
+TITLE_TOP_GAP = 20
+# 라벨끼리 겹칠 때 한 줄 밀어내는 간격입니다.
+LABEL_LINE_GAP = 11
+
 _FONT_CACHE: dict[str, str] = {}
 
 
@@ -89,7 +95,7 @@ def price_range_chart(prediction: Mapping[str, Any] | None) -> Drawing | None:
     _text(
         drawing,
         plot_left,
-        CHART_HEIGHT - 13,
+        PRICE_CHART_HEIGHT - TITLE_TOP_GAP,
         "낙찰 예상금액 범위",
         font=font,
         size=TITLE_SIZE,
@@ -98,7 +104,7 @@ def price_range_chart(prediction: Mapping[str, Any] | None) -> Drawing | None:
     _text(
         drawing,
         plot_right,
-        CHART_HEIGHT - 13,
+        PRICE_CHART_HEIGHT - TITLE_TOP_GAP,
         "단위: 원",
         font=font,
         size=SMALL_SIZE,
@@ -197,14 +203,20 @@ def price_range_chart(prediction: Mapping[str, Any] | None) -> Drawing | None:
                     + 14
                 ):
                     below_y = band_y - 40
+            text = f"{label} {_amount(value)}"
+            width = _text_width(text, font, LABEL_SIZE)
+            if x + 6 + width > plot_right:
+                label_x, anchor = x - 6, "end"
+            else:
+                label_x, anchor = x + 6, "start"
             _amount_label(
                 drawing,
-                f"{label} {_amount(value)}",
-                x + 6,
+                text,
+                label_x,
                 below_y,
                 font,
                 color,
-                anchor="start",
+                anchor=anchor,
                 size=LABEL_SIZE,
                 plot_left=plot_left,
                 plot_right=plot_right,
@@ -250,7 +262,7 @@ def quantile_curve_chart(
     plot_left = 14 * mm
     plot_right = CHART_WIDTH - 10 * mm
     plot_bottom = 40
-    plot_top = CHART_HEIGHT - 34
+    plot_top = CHART_HEIGHT - TITLE_TOP_GAP - 21
 
     def y_of(percentile: float) -> float:
         return _scale(percentile, y_low, y_high, plot_bottom, plot_top)
@@ -258,7 +270,7 @@ def quantile_curve_chart(
     _text(
         drawing,
         plot_left,
-        CHART_HEIGHT - 13,
+        CHART_HEIGHT - TITLE_TOP_GAP,
         "과거 낙찰 분위 곡선",
         font=font,
         size=TITLE_SIZE,
@@ -273,7 +285,7 @@ def quantile_curve_chart(
         _text(
             drawing,
             plot_right,
-            CHART_HEIGHT - 13,
+            CHART_HEIGHT - TITLE_TOP_GAP,
             " · ".join(subtitle_parts),
             font=font,
             size=SMALL_SIZE,
@@ -485,7 +497,7 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     plot_left = 15 * mm
     plot_right = CHART_WIDTH - 8 * mm
     plot_bottom = 40
-    plot_top = CHART_HEIGHT - 38
+    plot_top = CHART_HEIGHT - TITLE_TOP_GAP - 25
 
     def x_of(day: date) -> float:
         return _scale(float(day.toordinal()), x_low, x_high, plot_left, plot_right)
@@ -496,7 +508,7 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     _text(
         drawing,
         plot_left,
-        CHART_HEIGHT - 13,
+        CHART_HEIGHT - TITLE_TOP_GAP,
         "발주처 과거 낙찰률 추이",
         font=font,
         size=TITLE_SIZE,
@@ -507,7 +519,7 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
         _text(
             drawing,
             plot_right,
-            CHART_HEIGHT - 13,
+            CHART_HEIGHT - TITLE_TOP_GAP,
             institution_name[:40],
             font=font,
             size=SMALL_SIZE,
@@ -567,6 +579,16 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     for day, rate in points:
         drawing.add(Circle(x_of(day), y_of(rate), 2.1, fillColor=BLUE, strokeColor=None))
 
+    # 라벨 기준선을 plot 안에 두는 상·하한입니다. 위쪽 글자는 기준선보다 위로
+    # 올라가므로 상한을 조금 내리고, 아래쪽은 축선에서 띄웁니다.
+    label_top = plot_top - 4
+    label_bottom = plot_bottom + 6
+
+    def _inside_plot(y: float) -> float:
+        return min(max(y, label_bottom), label_top)
+
+    lwlt_span: tuple[float, float] | None = None
+    lwlt_label_y: float | None = None
     if lower_limit is not None:
         y = y_of(lower_limit)
         drawing.add(
@@ -580,18 +602,21 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
                 strokeDashArray=[4, 3],
             )
         )
+        lwlt_text = f"낙찰하한율 {_rate(lower_limit)}"
+        lwlt_label_y = _inside_plot(y + 4)
+        lwlt_span = (plot_right - _text_width(lwlt_text, font, SMALL_SIZE), plot_right)
         _text(
             drawing,
             plot_right,
-            y + 4,
-            f"낙찰하한율 {_rate(lower_limit)}",
+            lwlt_label_y,
+            lwlt_text,
             font=font,
             size=SMALL_SIZE,
             color=RED,
             anchor="end",
         )
 
-    legend_y = CHART_HEIGHT - 26
+    legend_y = CHART_HEIGHT - TITLE_TOP_GAP - 13
     drawing.add(
         Line(
             plot_left + 210,
@@ -617,15 +642,41 @@ def institution_trend_chart(history: Mapping[str, Any] | None) -> Drawing | None
     _text(drawing, plot_left + 322, legend_y, "낙찰하한율", font=font, size=SMALL_SIZE, color=GRAY)
 
     last_day, last_rate = points[-1]
+    recent_text = f"최근 {_rate(last_rate)}"
+    recent_x = min(x_of(last_day) + 4, plot_right)
+    recent_anchor = "end" if x_of(last_day) > plot_right - 60 else "start"
+    recent_y = _inside_plot(min(y_of(last_rate) + 8, plot_top - 8))
+    if lwlt_span is not None and lwlt_label_y is not None:
+        recent_width = _text_width(recent_text, font, SMALL_SIZE)
+        if recent_anchor == "end":
+            recent_span = (recent_x - recent_width, recent_x)
+        else:
+            recent_span = (recent_x, recent_x + recent_width)
+        if (
+            recent_span[0] < lwlt_span[1]
+            and lwlt_span[0] < recent_span[1]
+            and abs(recent_y - lwlt_label_y) < LABEL_LINE_GAP
+        ):
+            # 한쪽 방향으로만 밀면 경계에 다시 붙어 간격이 좁아지므로, plot
+            # 안에 들어가는 방향 중 원래 위치에 가까운 쪽으로 비켜 놓습니다.
+            candidates = [
+                value
+                for value in (lwlt_label_y + LABEL_LINE_GAP, lwlt_label_y - LABEL_LINE_GAP)
+                if label_bottom <= value <= label_top
+            ]
+            if candidates:
+                recent_y = min(candidates, key=lambda value: abs(value - recent_y))
+            else:
+                recent_y = _inside_plot(lwlt_label_y + LABEL_LINE_GAP)
     _text(
         drawing,
-        min(x_of(last_day) + 4, plot_right),
-        min(y_of(last_rate) + 8, plot_top - 8),
-        f"최근 {_rate(last_rate)}",
+        recent_x,
+        recent_y,
+        recent_text,
         font=font,
         size=SMALL_SIZE,
         color=BLUE_DARK,
-        anchor="end" if x_of(last_day) > plot_right - 60 else "start",
+        anchor=recent_anchor,
     )
 
     return drawing
@@ -650,9 +701,9 @@ def competition_chart(competition: Mapping[str, Any] | None) -> Drawing | None:
     left_x0 = 16
     right_x0 = left_x0 + panel_width + gap
     plot_bottom = 42
-    plot_top = COMPETITION_CHART_HEIGHT - 48
-    title_y = COMPETITION_CHART_HEIGHT - 14
-    subtitle_y = COMPETITION_CHART_HEIGHT - 27
+    plot_top = COMPETITION_CHART_HEIGHT - TITLE_TOP_GAP - 34
+    title_y = COMPETITION_CHART_HEIGHT - TITLE_TOP_GAP
+    subtitle_y = COMPETITION_CHART_HEIGHT - TITLE_TOP_GAP - 13
 
     _text(drawing, left_x0, title_y, "참가업체 수 분포", font=font, size=TITLE_SIZE, color=INK)
     _text(drawing, right_x0, title_y, "사정률 분포", font=font, size=TITLE_SIZE, color=INK)
@@ -858,6 +909,10 @@ def _amount_label(
         elif x + width / 2 > plot_right:
             anchor = "end"
             x = plot_right
+    if anchor == "end":
+        x = min(max(x, width + 1.0), CHART_WIDTH - 1.0)
+    else:
+        x = min(max(x, 1.0), max(CHART_WIDTH - 1.0 - width, 1.0))
     _text(drawing, x, y, text, font=font, size=size, color=color, anchor=anchor)
 
 
@@ -927,6 +982,10 @@ def _bar_panel(
 
     slot = (plot_right - plot_left) / len(bins)
     bar_width = slot * 0.62
+    label_size = TICK_SIZE - 0.8
+    widest = max(_text_width(label, font, label_size) for label, _ in bins)
+    step = max(1, math.ceil((widest + 3) / slot))
+    drawn_right = -math.inf
     for index, (label, count) in enumerate(bins):
         height = (count / top_value) * (top - bottom)
         x = plot_left + slot * index + (slot - bar_width) / 2
@@ -940,16 +999,23 @@ def _bar_panel(
                 strokeColor=None,
             )
         )
+        if index % step:
+            continue
+        center = x + bar_width / 2
+        half = _text_width(label, font, label_size) / 2
+        if center - half < drawn_right + 2:
+            continue
         _text(
             drawing,
-            x + bar_width / 2,
+            center,
             bottom - 12,
             label,
             font=font,
-            size=TICK_SIZE - 0.8,
+            size=label_size,
             color=GRAY,
             anchor="middle",
         )
+        drawn_right = center + half
 
     _text(
         drawing,

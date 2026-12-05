@@ -86,15 +86,12 @@
         margin-top: 18px;
     }
 
-    .detail-report-meta,
     .detail-report-table {
         width: 100%;
         border-collapse: collapse;
         margin-bottom: 8px;
     }
 
-    .detail-report-meta th,
-    .detail-report-meta td,
     .detail-report-table th,
     .detail-report-table td {
         padding: 5px 8px;
@@ -104,7 +101,6 @@
         font-size: 9.5pt;
     }
 
-    .detail-report-meta th,
     .detail-report-table th {
         width: 34mm;
         background: #f3f4f6;
@@ -210,6 +206,8 @@
 </style>
 </head>
 <body>
+{# 상단에는 제목만 두고 공고 정보는 본문 1장에서 한 번만 표로 찍습니다. #}
+{% macro stamp(value) %}{{ (value|string)[:16]|replace("T", " ") }}{% endmacro %}
 {% macro chart_figure(chart) %}
 <figure class="detail-report-chart">
     <figcaption>{{ chart.title }}</figcaption>
@@ -231,16 +229,6 @@
     <header class="detail-report-header">
         <p class="detail-report-eyebrow">공고분석 보고서</p>
         <h1>{{ facts.notice.bid_ntce_nm or "공고명 없음" }}</h1>
-        <table class="detail-report-meta">
-            <tbody>
-                {% for row in facts.notice.rows %}
-                <tr>
-                    <th>{{ row.label }}</th>
-                    <td>{% for value in row.value_lines %}{{ value }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
     </header>
 
     <section>
@@ -427,7 +415,7 @@
     {% endif %}
 
     <p class="detail-report-disclaimer">{{ disclaimer }}</p>
-    <p class="detail-report-footer">생성 시각 {{ generated_at }} · 데이터 기준일 {{ data_as_of }}</p>
+    <p class="detail-report-footer">생성 시각 {{ stamp(generated_at) }} · 데이터 기준일 {{ stamp(data_as_of) }}</p>
 </main>
 </body>
 </html>

@@ -471,11 +471,8 @@ def _evaluation_texts(facts: Mapping[str, Any]) -> list[str]:
     lower_rate = _as_float(evaluation.get("lower_limit_rate_percent"))
     if lower_rate is not None:
         lines.append(f"낙찰하한율은 {_fmt(lower_rate)}%입니다.")
-    notes = evaluation.get("notes")
-    if len(lines) < 4 and isinstance(notes, list) and notes:
-        note = _text(notes[0])
-        if note:
-            lines.append(f"{note}.")
+    # 심사 메모(evaluation.notes)는 화면·PDF 가 따로 한 번만 찍으므로 여기서 붙이지 않습니다.
+    # 두 곳에서 붙이면 같은 문장이 두 번 나오고 마침표도 두 번 붙습니다.
     return lines[:4] or [_missing_reason(facts, "evaluation")]
 
 

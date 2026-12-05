@@ -575,7 +575,8 @@
                                 <p class="text-sm font-black text-slate-900 dark:text-slate-100">과거 낙찰 실적 분포</p>
                                 <p id="bid-quantile-subtitle" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400"></p>
                             </div>
-                            <div class="relative mt-2 h-[180px] sm:h-[220px] md:h-[240px]">
+                            {# 세로선 라벨을 한 줄씩 쌓아도 곡선을 가리지 않도록 위쪽 여유를 둔다. #}
+                            <div class="relative mt-2 h-[200px] sm:h-[240px] md:h-[260px]">
                                 <canvas id="bid-quantile-canvas" role="img" aria-label="과거 낙찰 실적 분위 곡선과 낙찰 가능 구간"></canvas>
                             </div>
                             <ul id="bid-quantile-legend" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300"></ul>

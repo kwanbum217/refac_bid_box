@@ -519,8 +519,30 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     }
 
 
+UNIT_SUFFIXES = {
+    "days": "일",
+    "day": "일",
+    "months": "개월",
+    "month": "개월",
+    "krw": "원",
+    "per_mille_per_day": "‰/일",
+    "percent": "%",
+}
+
+
+def _value_text(finding: Any) -> str:
+    """규칙이 남긴 값과 단위를 보고서용 한국어 표기로 바꿉니다."""
+    if not finding.value:
+        return ""
+    unit = str(finding.unit or "").strip()
+    suffix = UNIT_SUFFIXES.get(unit.lower(), unit)
+    if isinstance(finding.value, int | float) and unit.lower() in {"krw", "days", "day"}:
+        return f"{finding.value:,.0f}{suffix}"
+    return f"{finding.value}{suffix}".strip()
+
+
 def _risk_item(finding: Any) -> dict[str, Any]:
-    value = f"{finding.value}{finding.unit or ''}".strip() if finding.value else ""
+    value = _value_text(finding)
     return {
         "clause_label": CLAUSE_LABELS.get(finding.clause, finding.clause),
         "value_text": value or finding.quote or "문구 존재",
