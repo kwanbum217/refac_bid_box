@@ -512,6 +512,11 @@ jobs:
       - name: Run copilot risk change and compensation rule tests
         run: uv run pytest tests/test_copilot_risk_rules_change_comp_20261205.py -q -p no:cacheprovider
 
+      # 독소조항 계약기간 같은 일수 값이 보고서와 02 카드에서 천 단위 구분(1,096일)으로
+      # 표시되는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot risk days thousands separator tests
+        run: uv run pytest tests/test_risk_days_thousands_20261206.py -q -p no:cacheprovider
+
       # 독소조항 판정 전수 비교 도구(dump·diff)가 저장된 첨부가 있는 공고를
       # 결정적으로 덤프하고, --expect 목록 밖 변경에 종료 코드 1, 두 dump 의
       # 입력 키 목록 불일치에 2 를 내는지 SQLite 인메모리 DB 로 확인합니다.

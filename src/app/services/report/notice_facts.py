@@ -536,8 +536,11 @@ def _value_text(finding: Any) -> str:
         return ""
     unit = str(finding.unit or "").strip()
     suffix = UNIT_SUFFIXES.get(unit.lower(), unit)
-    if isinstance(finding.value, int | float) and unit.lower() in {"krw", "days", "day"}:
-        return f"{finding.value:,.0f}{suffix}"
+    if unit.lower() in {"krw", "days", "day"}:
+        try:
+            return f"{Decimal(str(finding.value).replace(',', '')):,.0f}{suffix}"
+        except ArithmeticError:
+            pass
     return f"{finding.value}{suffix}".strip()
 
 
