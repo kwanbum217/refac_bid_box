@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qs, quote
 
@@ -563,6 +564,24 @@ def _pdf_filename(bid: Any) -> str:
     return f"{safe or 'notice-report'}.pdf"
 
 
+@lru_cache(maxsize=1)
+def _report_llm_backend() -> Any:
+    """운영 LLM 백엔드를 처음 한 번만 만듭니다.
+
+    `build_backend()` 는 Ollama·Gemini 설정에 따라 백엔드나 None 을 돌려줍니다.
+    결과를 캐시해 요청마다 다시 만들거나, 백엔드가 없을 때 매 요청 재시도하지
+    않습니다. 시험은 `_report_llm_backend.cache_clear()` 로 초기화합니다.
+    """
+    from src.rag.llm import build_backend
+
+    return build_backend()
+
+
+def _report_summary(facts: dict[str, Any]) -> Any:
+    """웹 화면과 PDF 가 같은 운영 LLM 백엔드로 3줄 요약을 만듭니다."""
+    return llm_summary(facts, backend=_report_llm_backend())
+
+
 @router.get("/bids/{pk}/report", include_in_schema=False)
 def bid_notice_report(
     request: Request,
@@ -591,7 +610,7 @@ def bid_notice_report(
     if not usage_preview.allowed:
         raise HTTPException(status_code=403, detail=_report_quota_message(usage_preview))
 
-    summary = llm_summary(facts)
+    summary = _report_summary(facts)
     usage = entitlements.consume(
         db,
         user_id=user.id,
@@ -641,7 +660,7 @@ def bid_notice_report_pdf(
     if not usage_preview.allowed:
         raise HTTPException(status_code=403, detail=_report_quota_message(usage_preview))
 
-    summary = llm_summary(facts)
+    summary = _report_summary(facts)
     pdf_bytes = render_notice_report_pdf(
         facts,
         summary_lines=summary.lines,

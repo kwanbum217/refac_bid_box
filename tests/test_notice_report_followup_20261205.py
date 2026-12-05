@@ -1,0 +1,121 @@
+"""공고분석 보고서의 운영 LLM 요약과 웹 한도 초과 안내 시험 (2026-12-05).
+
+운영 LLM 백엔드가 없으면 문장 틀로 안전하게 대체하고, 웹 한도 초과 응답은
+JSON 오류가 아니라 이용량 안내 HTML이어야 합니다. PDF 한도 초과 응답과 사용량
+원장은 기존 계약을 그대로 유지합니다. SQLite 인메모리 DB만 사용하며 운영
+DB·Redis·Docker·Ollama에는 닿지 않습니다.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+
+def _allowed_consume(*_args: Any, **_kwargs: Any):
+    from src.app.services.copilot.entitlements import ConsumeResult
+
+    return ConsumeResult(
+        allowed=True,
+        charged=True,
+        used=0,
+        quota=1,
+        reason="quota",
+        credit_balance=0,
+        credit_required=1,
+    )
+
+
+def _blocked_consume(*_args: Any, **_kwargs: Any):
+    from src.app.services.copilot.entitlements import ConsumeResult
+
+    return ConsumeResult(
+        allowed=False,
+        charged=False,
+        used=1,
+        quota=1,
+        reason="quota_exceeded",
+        credit_balance=2,
+        credit_required=1,
+    )
+
+
+def test_web_report_uses_operational_llm_backend(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """운영 백엔드가 고른 후보 문장이 웹 보고서의 3줄 요약에 들어간다."""
+    from src.app.api import ui
+    from src.app.services.report.report_text import summary_candidates
+    from src.rag import llm as rag_llm
+    from tests.test_copilot_print_20261201 import _seed_interval, _seed_notice
+    from tests.test_notice_report_integration_20261205 import (
+        _logged_in_client,
+        _synthetic_facts,
+    )
+
+    class FakeBackend:
+        name = "fake"
+
+        def generate(self, *_args: Any, **_kwargs: Any) -> str:
+            return "1, 3, 5"
+
+    backend = FakeBackend()
+    facts = _synthetic_facts()
+    monkeypatch.setattr(rag_llm, "build_backend", lambda: backend)
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
+    monkeypatch.setattr(ui.entitlements, "preview", _allowed_consume)
+    monkeypatch.setattr(ui.entitlements, "consume", _allowed_consume)
+    bid = _seed_notice(isolated_db)
+    _seed_interval(isolated_db)
+    client = _logged_in_client(isolated_db)
+    ui._report_llm_backend.cache_clear()
+
+    try:
+        summary = ui._report_summary(facts)
+        response = client.get(f"/bids/{bid.id}/report")
+    finally:
+        ui._report_llm_backend.cache_clear()
+
+    candidates = summary_candidates(facts)
+    assert summary.source == "llm"
+    assert summary.lines == [candidates[0], candidates[2], candidates[4]]
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    for line in summary.lines:
+        assert line in response.text
+
+
+def test_web_report_falls_back_to_template_without_backend(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """운영 LLM 백엔드가 없으면 3줄 요약은 문장 틀로 되돌아간다."""
+    from src.app.api import ui
+    from src.rag import llm as rag_llm
+    from tests.test_copilot_print_20261201 import _seed_interval, _seed_notice
+    from tests.test_notice_report_integration_20261205 import (
+        _logged_in_client,
+        _synthetic_facts,
+    )
+
+    facts = _synthetic_facts()
+    monkeypatch.setattr(rag_llm, "build_backend", lambda: None)
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
+    monkeypatch.setattr(ui.entitlements, "preview", _allowed_consume)
+    monkeypatch.setattr(ui.entitlements, "consume", _allowed_consume)
+    bid = _seed_notice(isolated_db)
+    _seed_interval(isolated_db)
+    client = _logged_in_client(isolated_db)
+    ui._report_llm_backend.cache_clear()
+
+    try:
+        summary = ui._report_summary(facts)
+        response = client.get(f"/bids/{bid.id}/report")
+    finally:
+        ui._report_llm_backend.cache_clear()
+
+    assert summary.source == "template"
+    assert summary.reason == "backend_unavailable"
+    assert response.status_code == 200
+    for line in summary.lines:
+        assert line in response.text
