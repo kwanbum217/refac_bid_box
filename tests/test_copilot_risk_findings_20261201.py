@@ -30,6 +30,7 @@ from src.app.models.attachments import (
 )
 from src.app.models.bids import BidAnnouncement
 from src.app.services.bid_preferences import save_bid_preferences
+from src.app.services.copilot.risk_scan import RULE_VERSION as CURRENT_RISK_VERSION
 
 USER_LICENSE = "1164"
 USER_REGION = "seoul"
@@ -194,7 +195,7 @@ def test_analyze_notice_records_findings_with_quote_and_location(isolated_db) ->
     assert delay.file_id == stored.id
     assert delay.quote == DELAY_TEXT
     assert delay.method == "rule"
-    assert delay.rule_version == "v2"
+    assert delay.rule_version == CURRENT_RISK_VERSION
     assert delay.created_at == datetime(2026, 12, 1, 10, 0, 0)
 
     unilateral = by_clause["unilateral_change"]
@@ -365,7 +366,7 @@ def test_chips_add_risk_hint_only_for_high_findings(api_client, isolated_db) -> 
             location="page:2",
             quote=UNILATERAL_TEXT,
             method="rule",
-            rule_version="v2",
+            rule_version=CURRENT_RISK_VERSION,
             created_at=utcnow(),
         )
     )
@@ -401,7 +402,7 @@ def test_chips_bulk_query_count_stays_within_budget(api_client, isolated_db) -> 
                 location="page:1",
                 quote=DELAY_TEXT,
                 method="rule",
-                rule_version="v2",
+                rule_version=CURRENT_RISK_VERSION,
                 created_at=utcnow(),
             )
         )

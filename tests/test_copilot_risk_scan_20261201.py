@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from src.app.services.attachments.extract import TextUnit
+from src.app.services.copilot.risk_scan import RULE_VERSION as CURRENT_RISK_VERSION
 
 BASELINE_PATH = (
     Path(__file__).resolve().parents[1] / "data" / "reference" / "contract_risk_baselines.yaml"
@@ -49,7 +50,7 @@ def test_delay_penalty_above_baseline_is_high() -> None:
     assert finding.unit == "per_mille_per_day"
     assert finding.level == "high"
     assert finding.method == "rule"
-    assert finding.rule_version == "v2"
+    assert finding.rule_version == CURRENT_RISK_VERSION
     assert finding.location == {"unit_type": "page", "index": 1}
 
 

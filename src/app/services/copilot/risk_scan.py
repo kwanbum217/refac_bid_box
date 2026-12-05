@@ -28,7 +28,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v2"
+RULE_VERSION = "v3"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"

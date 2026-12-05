@@ -27,6 +27,7 @@ from src.app.models.bid_restrictions import (
 )
 from src.app.models.bids import BidAnnouncement, BidResult
 from src.app.models.prearng_prices import WinIntervalStat
+from src.app.services.copilot.risk_scan import RULE_VERSION as CURRENT_RISK_VERSION
 from src.app.services.win_interval_stats import WIN_INTERVAL_QUANTILE_COLUMNS
 
 CATEGORY = "Servc"
@@ -217,7 +218,7 @@ def _seed_risk(db: Any, no: str) -> None:
             baseline="1.0",
             level="high",
             method="rule",
-            rule_version="v2",
+            rule_version=CURRENT_RISK_VERSION,
             created_at=utcnow(),
         )
     )
