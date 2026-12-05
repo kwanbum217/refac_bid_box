@@ -181,6 +181,15 @@ def gold_case_count(path: Path) -> int:
     return len(cases)
 
 
+def gold_content_hashes(paths: Sequence[Path]) -> dict[Path, str]:
+    """골드 파일 내용의 sha256 을 기록합니다.
+
+    평가 전에 호출해 기록하고, 평가 후에 같은 함수로 다시 계산해 값이 달라지면
+    골드 입력이 바뀐 것이므로 승격을 기각합니다.
+    """
+    return {path: sha256_file(path) for path in paths}
+
+
 def _gold_case_key(case: Mapping[str, Any], index: int, path: Path) -> str:
     if "key" in case:
         return str(case["key"])
@@ -598,6 +607,7 @@ __all__ = [
     "PromotionValidationError",
     "evaluate",
     "gold_case_count",
+    "gold_content_hashes",
     "gold_regressions",
     "sha256_file",
     "snapshot_changes",

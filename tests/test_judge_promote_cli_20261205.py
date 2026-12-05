@@ -174,7 +174,8 @@ def _fake_process(
 def _inputs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     base = _repo(tmp_path, "r14")
     candidate = _repo(tmp_path, "r15")
-    gold = tmp_path / "gold" / "raw_results.json"
+    # 골드는 신뢰 저장소(base) 안에 두어야 승격 게이트가 입력을 신뢰한다.
+    gold = base / "data/judge_expect/raw_results.json"
     gold.parent.mkdir(parents=True, exist_ok=True)
     gold.write_text(
         json.dumps(
@@ -1242,7 +1243,8 @@ def _setup_base_and_candidate(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     """기준 저장소와 후보 저장소를 설정하고 필요한 파일들을 생성합니다."""
     base = tmp_path / "base_repo"
     candidate = tmp_path / "candidate_repo"
-    gold = tmp_path / "gold" / "raw_results.json"
+    # 골드는 기준 저장소에 커밋해 후보도 같은 상대 경로를 갖게 한다.
+    gold = base / "data/judge_expect/raw_results.json"
     expect = tmp_path / "expect.txt"
 
     # 기준 저장소 생성
@@ -1259,12 +1261,8 @@ def _setup_base_and_candidate(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     (base / "scripts/judge_snapshot_diff.py").write_text("", encoding="utf-8")
     (base / "scripts/copilot_risk_snapshot_diff.py").write_text("", encoding="utf-8")
     (base / "config/judge_autopilot.json").write_text("{}", encoding="utf-8")
-    _git_init(base)
 
-    # 후보 저장소를 기준에서 복제
-    _git_clone(base, candidate)
-
-    # 골드 및 expect 파일 생성
+    # 골드 및 expect 파일 생성 (골드는 기준 저장소 최초 커밋에 포함)
     gold.parent.mkdir(parents=True)
     gold.write_text(
         json.dumps(
@@ -1282,7 +1280,13 @@ def _setup_base_and_candidate(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         encoding="utf-8",
     )
     (gold.parent / "texts").mkdir()
+    (gold.parent / "texts" / "notice_1.txt").write_text("notice", encoding="utf-8")
     expect.write_text("R1\n", encoding="utf-8")
+
+    _git_init(base)
+
+    # 후보 저장소를 기준에서 복제
+    _git_clone(base, candidate)
 
     return base, candidate, gold, expect
 
@@ -1699,7 +1703,7 @@ def test_base_commit_not_in_candidate_is_rejected(tmp_path: Path, monkeypatch: A
     # 완전히 독립된 두 저장소 생성
     base = tmp_path / "base_repo"
     candidate = tmp_path / "candidate_repo"
-    gold = tmp_path / "gold" / "raw_results.json"
+    gold = base / "data/judge_expect/raw_results.json"
     expect = tmp_path / "expect.txt"
 
     base.mkdir(parents=True)
@@ -2215,3 +2219,128 @@ def test_eval_report_error_entry_without_engine_label_is_rejected(tmp_path: Path
 
     assert evidence["result"] == "rejected"
     assert "malformed_eval" in evidence["rejection_reasons"]
+
+
+def _gold_payload(verdict: str = "qualification") -> str:
+    """골드 파일 본문을 만듭니다."""
+    return json.dumps(
+        [
+            {
+                "code": "R",
+                "bid_no": f"R{index}",
+                "ord": "1",
+                "verdict": verdict,
+                "source": "human",
+            }
+            for index in range(5)
+        ]
+    )
+
+
+def _patch_artifact_paths(monkeypatch: Any, tmp_path: Path) -> Path:
+    """산출물·감사 로그 경로를 임시 디렉터리로 돌립니다."""
+    import scripts.judge_promote as module
+
+    monkeypatch.setattr(module, "ARTIFACT_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", tmp_path / "audit.log")
+    return tmp_path / "artifacts"
+
+
+def _run_method_cli(base: Path, candidate: Path, gold: Path, expect: Path, tmp_path: Path) -> int:
+    return _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+
+def test_gold_inside_candidate_repo_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보 체크아웃 안의 골드를 --gold 로 넘기면 gold_outside_base 로 기각된다."""
+    base, candidate, _gold, expect = _setup_base_and_candidate(tmp_path)
+    candidate_gold = candidate / "data/judge_expect/raw_results.json"
+    candidate_gold.write_text(_gold_payload("negative"), encoding="utf-8")
+    artifacts = _patch_artifact_paths(monkeypatch, tmp_path)
+
+    code = _run_method_cli(base, candidate, candidate_gold, expect, tmp_path)
+
+    evidence = json.loads((artifacts / "method_reclass_r14.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["gold_outside_base"]
+
+
+def test_gold_symlink_to_candidate_repo_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보 저장소를 가리키는 심볼릭 링크를 --gold 로 넘기면 gold_outside_base 로 기각된다."""
+    base, candidate, _gold, expect = _setup_base_and_candidate(tmp_path)
+    candidate_gold = candidate / "data/judge_expect/raw_results.json"
+    candidate_gold.write_text(_gold_payload("negative"), encoding="utf-8")
+    link = tmp_path / "gold_link.json"
+    link.symlink_to(candidate_gold)
+    artifacts = _patch_artifact_paths(monkeypatch, tmp_path)
+
+    code = _run_method_cli(base, candidate, link, expect, tmp_path)
+
+    evidence = json.loads((artifacts / "method_reclass_r14.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["gold_outside_base"]
+
+
+def test_gold_outside_base_repo_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """기준 저장소 밖의 골드를 --gold 로 넘기면 gold_outside_base 로 기각된다."""
+    base, candidate, _gold, expect = _setup_base_and_candidate(tmp_path)
+    outside_gold = tmp_path / "outside" / "raw_results.json"
+    outside_gold.parent.mkdir(parents=True)
+    outside_gold.write_text(_gold_payload(), encoding="utf-8")
+    (outside_gold.parent / "texts").mkdir()
+    artifacts = _patch_artifact_paths(monkeypatch, tmp_path)
+
+    code = _run_method_cli(base, candidate, outside_gold, expect, tmp_path)
+
+    evidence = json.loads((artifacts / "method_reclass_r14.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert evidence["result"] == "rejected"
+    assert evidence["rejection_reasons"] == ["gold_outside_base"]
+
+
+def test_candidate_gold_path_change_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보가 기준 저장소 기준 골드 상대 경로를 바꾸면 protected_changed 로 기각된다."""
+    base, candidate, gold, expect = _setup_base_and_candidate(tmp_path)
+    (candidate / "data/judge_expect/raw_results.json").write_text(
+        _gold_payload("negative"), encoding="utf-8"
+    )
+    _git_commit(candidate, "change gold")
+    artifacts = _patch_artifact_paths(monkeypatch, tmp_path)
+
+    code = _run_method_cli(base, candidate, gold, expect, tmp_path)
+
+    evidence = json.loads((artifacts / "method_reclass_r14.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert evidence["result"] == "rejected"
+    assert "protected_changed" in evidence["rejection_reasons"]
+
+
+def test_candidate_gold_texts_change_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보가 골드 texts 디렉터리 하위 파일을 바꾸면 protected_changed 로 기각된다."""
+    base, candidate, gold, expect = _setup_base_and_candidate(tmp_path)
+    (candidate / "data/judge_expect/texts/notice_1.txt").write_text("tampered", encoding="utf-8")
+    _git_commit(candidate, "change gold texts")
+    artifacts = _patch_artifact_paths(monkeypatch, tmp_path)
+
+    code = _run_method_cli(base, candidate, gold, expect, tmp_path)
+
+    evidence = json.loads((artifacts / "method_reclass_r14.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert evidence["result"] == "rejected"
+    assert "protected_changed" in evidence["rejection_reasons"]

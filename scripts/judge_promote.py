@@ -11,6 +11,7 @@ import ast
 import fnmatch
 import hashlib
 import json
+import os
 import subprocess  # nosec B404 - 고정된 게이트 명령 목록으로만 외부 도구를 호출합니다
 import sys
 from collections.abc import Mapping, Sequence
@@ -23,6 +24,7 @@ from src.app.services.judge.evaluate import (
     PromotionValidationError,
     evaluate,
     gold_case_count,
+    gold_content_hashes,
     write_evidence,
 )
 
@@ -55,6 +57,7 @@ REJECTION_DISALLOWED_CHANGE = "disallowed_change"
 REJECTION_BASE_NOT_FOUND = "base_not_found"
 REJECTION_CANDIDATE_NOT_DESCENDANT = "candidate_not_descendant"
 REJECTION_NO_CHANGE = "no_change"
+REJECTION_GOLD_OUTSIDE_BASE = "gold_outside_base"
 
 
 def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
@@ -102,17 +105,53 @@ def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
     return changed
 
 
-def _is_protected_path(path: Path, gold_paths: Sequence[Path]) -> bool:
-    """경로가 보호 대상인지 확인합니다. path는 레포 루트 기준 상대 경로여야 합니다."""
+def _gold_relative_paths(base_repo: Path, gold_paths: Sequence[Path]) -> list[Path] | None:
+    """골드 경로와 texts 디렉터리의 신뢰 저장소 기준 상대 경로를 반환합니다.
+
+    심볼릭 링크를 해제한 realpath 기준으로 계산하며, 하나라도 기준 저장소 밖이면
+    None 을 반환합니다(fail-closed).
+    """
+    base_root = Path(os.path.realpath(base_repo))
+    relatives: list[Path] = []
+    for gold in gold_paths:
+        for target in (gold, _texts_dir(gold)):
+            try:
+                relatives.append(Path(os.path.realpath(target)).relative_to(base_root))
+            except ValueError:
+                return None
+    return relatives
+
+
+def _validate_gold_location(
+    base_repo: Path, candidate_repo: Path, gold_paths: Sequence[Path]
+) -> str | None:
+    """--gold 와 그 texts 디렉터리가 신뢰 저장소(base_repo) 안에 있는지 확인합니다.
+
+    심볼릭 링크를 해제한 realpath 기준으로 판정하며, 후보 저장소 안이거나 기준
+    저장소 밖이면 기각 사유를 반환합니다(fail-closed).
+    """
+    base_root = Path(os.path.realpath(base_repo))
+    candidate_root = Path(os.path.realpath(candidate_repo))
+    for gold in gold_paths:
+        for target in (gold, _texts_dir(gold)):
+            resolved = Path(os.path.realpath(target))
+            if not resolved.is_relative_to(base_root):
+                return REJECTION_GOLD_OUTSIDE_BASE
+            if resolved.is_relative_to(candidate_root):
+                return REJECTION_GOLD_OUTSIDE_BASE
+    return None
+
+
+def _is_protected_path(path: Path, gold_relatives: Sequence[Path]) -> bool:
+    """경로가 보호 대상인지 확인합니다. path는 레포 루트 기준 상대 경로여야 합니다.
+
+    gold_relatives 는 신뢰 저장소(base_repo) 기준 골드·texts 상대 경로입니다.
+    """
     relative = path
     for protected in PROTECTED_PATHS:
         if relative == protected or relative.is_relative_to(protected):
             return True
-    for gold in gold_paths:
-        try:
-            gold_relative = gold.relative_to(PROJECT_ROOT)
-        except ValueError:
-            continue
+    for gold_relative in gold_relatives:
         if relative == gold_relative or relative.is_relative_to(gold_relative):
             return True
     return False
@@ -133,10 +172,13 @@ def _validate_candidate_changes(
         tuple: (거부 사유, 위반 파일 목록). 거부 사유가 없으면 (None, []).
     """
     changed_files = _git_changed_files(base_repo, candidate_repo)
+    gold_relatives = _gold_relative_paths(base_repo, gold_paths)
+    if gold_relatives is None:
+        return REJECTION_GOLD_OUTSIDE_BASE, []
     protected_violations: list[Path] = []
     disallowed_violations: list[Path] = []
     for file_path in changed_files:
-        if _is_protected_path(file_path, gold_paths):
+        if _is_protected_path(file_path, gold_relatives):
             protected_violations.append(file_path)
         elif not _is_allowlisted(file_path):
             disallowed_violations.append(file_path)
@@ -630,6 +672,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     branch = ""
     candidate_tree = ""
     gold_case_counts: dict[Path, int] = {}
+    gold_location_reason: str | None = None
     try:
         if not base_repo.is_dir() or not candidate_repo.is_dir():
             raise PromotionInputError("기준·후보 체크아웃 경로가 존재하지 않습니다.")
@@ -654,6 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     gold_case_counts[gold_path] = gold_case_count(gold_path)
                 except ValueError as exc:
                     raise PromotionInputError(str(exc)) from exc
+            gold_location_reason = _validate_gold_location(base_repo, candidate_repo, gold_paths)
         base_version = _read_rule_version(base_repo, args.domain)
         branch = _git_output(candidate_repo, "rev-parse", "--abbrev-ref", "HEAD")
         commit = _git_output(candidate_repo, "rev-parse", "HEAD")
@@ -672,11 +716,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         work_dir.mkdir(parents=True, exist_ok=True)
 
         # 후보 변경사항이 보호 경로나 허용 목록 위반인지 사전 검증
-        try:
-            reject_reason, _ = _validate_candidate_changes(base_repo, candidate_repo, gold_paths)
-        except PromotionInputError as exc:
-            # _git_changed_files 에서 발생한 새로운 거부 사유 처리
-            reject_reason = str(exc)
+        # 골드가 신뢰 저장소 밖이거나 후보 저장소 안이면 변경 목록을 보기 전에 기각한다.
+        reject_reason: str | None = gold_location_reason
+        if reject_reason is None:
+            try:
+                reject_reason, _ = _validate_candidate_changes(
+                    base_repo, candidate_repo, gold_paths
+                )
+            except PromotionInputError as exc:
+                # _git_changed_files 에서 발생한 새로운 거부 사유 처리
+                reject_reason = str(exc)
         if reject_reason:
             forced_reasons = [reject_reason]
             baseline = work_dir / "baseline_unavailable.tsv"
@@ -731,7 +780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             evidence = evaluate(request)
         elif args.domain == DOMAIN_METHOD_RECLASS:
-            gold_hashes_before = {path: _sha256(path) for path in gold_paths}
+            gold_hashes_before = gold_content_hashes(gold_paths)
             baseline, snapshot_diff, eval_report_paths, comparison_paths = _run_method_gates(
                 base_repo=base_repo,
                 candidate_repo=candidate_repo,
@@ -740,7 +789,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 as_of=args.as_of,
                 work_dir=work_dir,
             )
-            if any(_sha256(path) != gold_hashes_before[path] for path in gold_paths):
+            if gold_content_hashes(gold_paths) != gold_hashes_before:
                 forced_reasons.append("gold_changed")
             request = PromotionRequest(
                 domain=args.domain,
