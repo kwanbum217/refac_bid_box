@@ -2355,3 +2355,10 @@ def test_candidate_gold_texts_change_is_rejected(tmp_path: Path, monkeypatch: An
     assert code == 1
     assert evidence["result"] == "rejected"
     assert "protected_changed" in evidence["rejection_reasons"]
+
+
+def test_every_domain_rule_source_is_allowlisted() -> None:
+    from scripts import judge_promote
+
+    for domain, rule_source in judge_promote.RULE_SOURCES.items():
+        assert judge_promote._is_allowlisted(rule_source), domain
