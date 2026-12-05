@@ -642,6 +642,11 @@ jobs:
       - name: Run judge engine stage 3b plugin move tests
         run: uv run pytest tests/test_judge_stage3b_plugin_move_20261205.py -q -p no:cacheprovider
 
+      # 판정 엔진 4단계의 독소조항 함수가 플러그인으로 순수 이동됐고 RuleSpec 표가
+      # 조항 실행 순서를 보존하는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run judge engine stage 4 copilot risk tests
+        run: uv run pytest tests/test_judge_stage4_copilot_risk_20261205.py -q -p no:cacheprovider
+
       # 판정 엔진 2단계 골격의 적격심사·독소조항 어댑터가 기존 판정 함수와 같은
       # 결과를 내는지, r14 사용자 검수 입력과 기존 시험 입력 20건 이상에서
       # 자료형 전체를 비교합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
