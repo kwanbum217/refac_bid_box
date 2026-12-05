@@ -15,7 +15,15 @@ from typing import Any
 
 from sqlalchemy import select
 
-from src.app.services.judge import llm_review
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.reclass_batch import cache_unit_pair, cache_unit_pairs  # noqa: E402
+from src.app.services.judge import llm_review  # noqa: E402
+
+# 캐시를 쓰는 쪽(scripts/reclass_batch.py)의 형식 정의를 그대로 노출한다.
+_cache_unit_pair = cache_unit_pair
 
 
 def _parse_args() -> argparse.Namespace:
@@ -70,9 +78,10 @@ def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tu
     ``notice_method_reclassifications.file_id``는 적재기가 채우지 않으므로
     적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 배치가 남긴 캐시를
     같은 키로 읽어 후보 근거를 확보한다. 캐시 파일 부재, 압축·JSON 손상,
-    ``units`` 형식 오류는 빈 목록으로 뭉뚱그리지 않고 상태로 구분해 돌려준다.
-    ``units`` 가 비었거나 항목 하나라도 ``[location, content]`` 쌍이 아니면
-    정상 항목만 골라 쓰지 않고 그 공고 전체를 ``bad_format`` 으로 돌린다.
+    ``units`` 형식 정의는 캐시를 쓰는 ``scripts/reclass_batch.py`` 가 정본이며
+    이 파일은 그 정의를 그대로 쓴다. ``units`` 가 비었거나 항목 하나라도
+    ``[location, content]`` 쌍이 아니면 정상 항목만 골라 쓰지 않고 그 공고
+    전체를 ``bad_format`` 으로 돌린다.
     """
     from src.app.services.method_reclass_rules import TextSegment
 
@@ -84,32 +93,16 @@ def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tu
         payload = json.loads(gzip.decompress(raw))
     except (OSError, EOFError, ValueError):
         return [], CACHE_CORRUPT
-    units = payload.get("units") if isinstance(payload, dict) else None
-    if not isinstance(units, list) or not units:
+    pairs = cache_unit_pairs(payload.get("units") if isinstance(payload, dict) else None)
+    if pairs is None:
         return [], CACHE_BAD_FORMAT
     segments: list[TextSegment] = []
-    for unit in units:
-        pair = _cache_unit_pair(unit)
-        if pair is None:
-            return [], CACHE_BAD_FORMAT
-        location, text = pair
+    for location, text in pairs:
         file_name, separator, place = location.rpartition("#")
         if not separator:
             file_name, place = location, ""
         segments.append(TextSegment(file_name=file_name, location=place, text=text))
     return segments, CACHE_OK
-
-
-def _cache_unit_pair(unit: Any) -> tuple[str, str] | None:
-    """캐시 unit 한 건이 ``[location, content]`` 쌍인지 검사한다."""
-    if not isinstance(unit, (list, tuple)) or len(unit) < 2:
-        return None
-    location, text = unit[0], unit[1]
-    if not isinstance(location, str) or not isinstance(text, str):
-        return None
-    if not text.strip():
-        return None
-    return location, text
 
 
 def _stored_segments(

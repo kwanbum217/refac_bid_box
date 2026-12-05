@@ -768,7 +768,13 @@ def _write_cache_units(cache_dir: Path, bid_no: str, order: str, units: object) 
     [
         (None, "bad_format", 0),
         ([None], "bad_format", 0),
+        ([[]], "bad_format", 0),
         ([["공고문.pdf#쪽 1"]], "bad_format", 0),
+        (
+            [["공고문.pdf#쪽 1", "적격심사 기준에 따른다.", "비정상 추가 필드"]],
+            "bad_format",
+            0,
+        ),
         ([[1, 2]], "bad_format", 0),
         ([], "bad_format", 0),
         ([["공고문.pdf#쪽 1", "   "]], "bad_format", 0),
@@ -798,6 +804,29 @@ def test_text_cache_units_must_all_be_location_content_pairs(
 
     assert state == expected_state
     assert len(segments) == expected_segments
+
+
+def test_cache_unit_with_extra_field_is_not_a_pair(tmp_path: Path) -> None:
+    """길이 3 이상 unit 은 앞 두 필드만 쓰지 않고 형식 오류로 본다."""
+    script = _script_module()
+
+    assert script._cache_unit_pair(["공고문.pdf#쪽 1", "적격심사 기준에 따른다.", "추가"]) is None
+    assert script._cache_unit_pair(("공고문.pdf#쪽 1", "적격심사 기준에 따른다.", None)) is None
+    assert script._cache_unit_pair(("공고문.pdf#쪽 1", "적격심사 기준에 따른다.")) == (
+        "공고문.pdf#쪽 1",
+        "적격심사 기준에 따른다.",
+    )
+
+    _write_cache_units(
+        tmp_path,
+        "R26BK00000010",
+        "000",
+        [["공고문.pdf#쪽 1", "적격심사 기준에 따른다.", "비정상 추가 필드"]],
+    )
+    segments, state = script._cached_segments(tmp_path, "R26BK00000010", "000")
+
+    assert state == "bad_format"
+    assert segments == []
 
 
 def test_corrupted_units_are_not_rewritten_as_ok_cache_state(

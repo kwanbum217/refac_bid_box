@@ -404,6 +404,55 @@ class HttpAttachmentFetcher:
         return None
 
 
+CACHE_UNIT_FIELDS = 2
+"""텍스트 캐시 ``units`` 항목이 가져야 하는 필드 수(``[location, content]``)."""
+
+
+def cache_unit_pair(value: Any) -> tuple[str, str] | None:
+    """텍스트 캐시 unit 한 건이 정본 형식인지 검사해 쌍으로 돌려준다.
+
+    캐시를 쓰는 쪽(``TextCache.save_notice``)과 읽는 쪽
+    (``scripts/judge_llm_review.py``)이 이 정의 하나를 공유한다. 길이가 정확히
+    ``CACHE_UNIT_FIELDS`` 가 아니거나 두 필드가 문자열이 아니거나 본문이 비면
+    앞 필드만 쓰지 않고 ``None`` 을 돌려준다.
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != CACHE_UNIT_FIELDS:
+        return None
+    location, content = value[0], value[1]
+    if not isinstance(location, str) or not isinstance(content, str):
+        return None
+    if not content.strip():
+        return None
+    return location, content
+
+
+def cache_unit_pairs(units: Any) -> list[tuple[str, str]] | None:
+    """``units`` 전체가 정본 형식인지 검사해 쌍 목록으로 돌려준다.
+
+    목록이 아니거나 비었거나 항목 하나라도 정본 형식이 아니면 ``None`` 이다.
+    정상 항목만 골라 쓰지 않는다.
+    """
+    if not isinstance(units, list) or not units:
+        return None
+    pairs: list[tuple[str, str]] = []
+    for item in units:
+        pair = cache_unit_pair(item)
+        if pair is None:
+            return None
+        pairs.append(pair)
+    return pairs
+
+
+def _require_cache_unit(value: Any) -> tuple[str, str]:
+    """쓰는 쪽이 정본 형식이 아닌 unit 을 남기지 않도록 검사한다."""
+    pair = cache_unit_pair(value)
+    if pair is None:
+        raise ValueError(
+            f"텍스트 캐시 unit 은 [location, content] 두 문자열이어야 합니다: {value!r}",
+        )
+    return pair
+
+
 class TextCache:
     """공고별 추출 텍스트와 파일 해시별 추출 결과를 gzip JSON 으로 보관합니다."""
 
@@ -426,14 +475,10 @@ class TextCache:
             payload = json.loads(gzip.decompress(path.read_bytes()))
         except (OSError, ValueError):
             return None
-        units = payload.get("units")
-        if not isinstance(units, list):
+        pairs = cache_unit_pairs(payload.get("units"))
+        if pairs is None:
             return None
-        return [
-            (str(item[0]), str(item[1]))
-            for item in units
-            if isinstance(item, (list, tuple)) and len(item) == 2
-        ]
+        return pairs
 
     def save_notice(
         self,
@@ -443,12 +488,13 @@ class TextCache:
         *,
         backup: bool = False,
     ) -> None:
+        canonical = [_require_cache_unit(pair) for pair in pairs]
         path = self._notice_path(bid_no, order)
         if backup and path.exists():
             backup_path = path.with_name(path.name + ".bak")
             if not backup_path.exists():
                 backup_path.write_bytes(path.read_bytes())
-        self._write(path, {"units": [[loc, content] for loc, content in pairs]})
+        self._write(path, {"units": [[loc, content] for loc, content in canonical]})
 
     def load_hash(self, sha: str) -> list[tuple[str, int, str, int | None, int | None]] | None:
         path = self._hash_path(self.root, sha)
