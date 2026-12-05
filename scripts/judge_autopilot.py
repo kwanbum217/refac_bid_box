@@ -374,7 +374,11 @@ class Autopilot:
         repo_root: Path,
         runner: Runner | None = None,
         sleeper: Callable[[float], None] = time.sleep,
+        stop_before: str | None = None,
     ) -> None:
+        if stop_before is not None and stop_before not in STAGES:
+            raise AutopilotError(f"알 수 없는 단계입니다: {stop_before}")
+        self.stop_before = stop_before
         self.config_path = config_path.resolve()
         self.repo_root = repo_root.resolve()
         self._runner = runner or subprocess.run
@@ -675,6 +679,15 @@ class Autopilot:
                     else:
                         # 다른 완료된 단계는 건너뜀
                         continue
+
+                if stage == self.stop_before:
+                    # 첫 무인 실행 점검용: 지정 단계 직전에서 멈추고, 옵션 없이 다시
+                    # 실행하면 이 단계부터 이어서 진행한다.
+                    state["status"] = "paused"
+                    state["current_stage"] = stage
+                    state["context"] = self.context
+                    self._write_state(state)
+                    return state
 
                 state["current_stage"] = stage
                 stage_state.clear()
@@ -1836,6 +1849,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=Path("config/judge_autopilot.json"),
         help="자기 개선 설정 JSON",
     )
+    parser.add_argument(
+        "--stop-before",
+        choices=STAGES,
+        default=None,
+        help="이 단계 직전에서 멈춘다(상태 paused). 옵션 없이 다시 실행하면 이어서 진행한다.",
+    )
     return parser.parse_args(argv)
 
 
@@ -1843,7 +1862,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     root = Path.cwd().resolve()
     try:
-        autopilot = Autopilot(config_path=args.config, repo_root=root)
+        autopilot = Autopilot(config_path=args.config, repo_root=root, stop_before=args.stop_before)
         state = autopilot.run()
     except AutopilotError as exc:
         sys.stderr.write(f"judge autopilot 실패: {exc}\n")
