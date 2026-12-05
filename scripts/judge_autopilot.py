@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -77,6 +78,7 @@ PROTECTED_COMMAND_KEYS = frozenset(
 FULL_SUITE_EVIDENCE_RELATIVE = Path(".cache/premerge_full_suite_evidence.json")
 LEVEL1_EVIDENCE_RELATIVE = Path(".cache/level1_strict_evidence.json")
 LEVEL1_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
+GATE_EVIDENCE_COMMIT_MESSAGE = "chore: 판정 승격 증거를 기록한다"
 
 
 def _lock_nonblocking(fd: int) -> None:
@@ -325,6 +327,43 @@ def _find_all_values(payload: Any, keys: set[str]) -> list[Any]:
     return found
 
 
+def _judge_promote_module() -> Any:
+    """승격 CLI 모듈을 지연 임포트한다(규칙 경로·증거 위치 계약의 정본)."""
+    import importlib
+
+    for module_name in ("scripts.judge_promote", "judge_promote"):
+        try:
+            return importlib.import_module(module_name)
+        except ImportError:
+            continue
+    raise AutopilotError("승격 CLI 계약(scripts/judge_promote.py)을 불러오지 못했습니다.")
+
+
+def rule_source_relative(domain: str) -> Path:
+    """도메인별 규칙 버전 파일의 저장소 상대 경로를 승격 CLI 정의에서 읽는다."""
+    sources = getattr(_judge_promote_module(), "RULE_SOURCES", None)
+    if not isinstance(sources, Mapping):
+        raise AutopilotError("승격 CLI 계약에 RULE_SOURCES 가 없습니다.")
+    relative = sources.get(domain)
+    if not relative:
+        raise AutopilotError(f"도메인별 규칙 버전 파일이 정의되지 않았습니다: {domain}")
+    return Path(str(relative))
+
+
+def evidence_relative(domain: str, rule_version: str) -> Path:
+    """승격 증거 파일의 저장소 상대 경로를 승격 CLI 정의에서 읽는다."""
+    module = _judge_promote_module()
+    project_root = getattr(module, "PROJECT_ROOT", None)
+    artifact_dir = getattr(module, "ARTIFACT_DIR", None)
+    if not isinstance(project_root, Path) or not isinstance(artifact_dir, Path):
+        raise AutopilotError("승격 CLI 증거 경로 계약을 확인할 수 없습니다.")
+    try:
+        relative_root = artifact_dir.relative_to(project_root)
+    except ValueError as exc:
+        raise AutopilotError("승격 CLI 증거 경로가 저장소 밖을 가리킵니다.") from exc
+    return relative_root / f"{domain}_{rule_version}.json"
+
+
 class Autopilot:
     """주간 판정 엔진 자기 개선 상태 기계."""
 
@@ -535,7 +574,7 @@ class Autopilot:
     ) -> bool:
         """완료된 단계의 검증을 다시 수행한다.
 
-        fail-closed 로 동작한다. context·builder 정보·워크트리·게이트 결과 JSON·
+        fail-closed 로 동작한다. context·builder 정보·워크트리·게이트 증거 파일·
         커밋·해시 중 하나라도 확인할 수 없거나 result 가 정확히 promoted 가 아니면
         그 단계를 완료로 인정하지 않는다. gate, shadow 는 False 를 반환해 재실행을
         유도하고, 다시 실행할 수 없는 merge 는 예외를 발생시켜 중단한다.
@@ -543,8 +582,6 @@ class Autopilot:
         Returns:
             True: 검증 통과, False: 재실행 필요 (gate, shadow만 해당)
         """
-        import hashlib
-
         builder = self.context.get("builder")
         if not isinstance(builder, Mapping):
             if stage in ("gate", "shadow"):
@@ -558,24 +595,13 @@ class Autopilot:
         current_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
 
         if stage == "gate":
-            build_result = state["stages"].get("build", {}).get("result", {})
-            build_commit = build_result.get("candidate_commit")
             gate_result = stage_state.get("result", {})
             gate_commit = gate_result.get("candidate_commit")
-            gate_sha = gate_result.get("gate_result_sha256")
-            if not build_commit or not gate_commit or not gate_sha:
+            if not gate_commit or gate_commit != current_commit:
                 return False
-            if build_commit != gate_commit or gate_commit != current_commit:
-                return False
-            gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
-            if not gate_result_path.exists():
-                return False
-            gate_json = gate_result_path.read_text(encoding="utf-8")
-            actual_sha = hashlib.sha256(gate_json.encode()).hexdigest()
-            if actual_sha != gate_sha:
-                return False
-            gate_payload = json.loads(gate_json)
-            return gate_payload.get("result") == "promoted"
+            # rebase 로 후보 커밋이 바뀔 수 있으므로 build 커밋과 비교하지 않고
+            # 지금 후보 HEAD 에 증거 커밋이 실제로 있는지 다시 본다.
+            return self._gate_evidence_valid(candidate_repo, gate_result)
 
         elif stage == "shadow":
             gate_result = state["stages"].get("gate", {}).get("result", {})
@@ -589,10 +615,9 @@ class Autopilot:
         elif stage == "merge":
             gate_result = state["stages"].get("gate", {}).get("result", {})
             gate_commit = gate_result.get("candidate_commit")
-            gate_sha = gate_result.get("gate_result_sha256")
             shadow_result = state["stages"].get("shadow", {}).get("result", {})
             shadow_commit = shadow_result.get("candidate_commit")
-            if not gate_commit or not gate_sha or not shadow_commit:
+            if not gate_commit or not shadow_commit:
                 raise AutopilotError(
                     "병합 검증 정보가 불완전합니다. 게이트/섀도를 다시 실행합니다."
                 )
@@ -600,17 +625,9 @@ class Autopilot:
                 raise AutopilotError(
                     f"후보 커밋이 변경되었습니다 (gate: {gate_commit[:8]}, shadow: {shadow_commit[:8]}, current: {current_commit[:8]}). 병합을 중단합니다."
                 )
-            gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
-            if not gate_result_path.exists():
-                raise AutopilotError("게이트 결과 파일이 없습니다. 게이트를 다시 실행합니다.")
-            gate_json = gate_result_path.read_text(encoding="utf-8")
-            actual_sha = hashlib.sha256(gate_json.encode()).hexdigest()
-            if actual_sha != gate_sha:
-                raise AutopilotError("게이트 결과 파일이 변경되었습니다. 게이트를 다시 실행합니다.")
-            gate_payload = json.loads(gate_json)
-            if gate_payload.get("result") != "promoted":
+            if not self._gate_evidence_valid(candidate_repo, gate_result):
                 raise AutopilotError(
-                    f"게이트 결과가 promoted가 아닙니다: {gate_payload.get('result')!r}"
+                    "게이트 증거가 후보 커밋에 없거나 내용이 바뀌었습니다. 게이트를 다시 실행합니다."
                 )
             # 완료 표식만으로는 병합·푸시·사전 증거를 신뢰할 수 없다. git 사실로 다시 검증한다.
             self._verify_merge_facts()
@@ -778,7 +795,11 @@ class Autopilot:
             return {
                 "passed": True,
                 "candidate_commit": gate_ctx.get("candidate_commit"),
-                "gate_result_sha256": gate_ctx.get("gate_result_sha256"),
+                "evaluated_commit": gate_ctx.get("evaluated_commit"),
+                "evidence_commit": gate_ctx.get("evidence_commit"),
+                "evidence_path": gate_ctx.get("evidence_path"),
+                "evidence_sha256": gate_ctx.get("evidence_sha256"),
+                "rule_version": gate_ctx.get("rule_version"),
             }
         if stage in ("build", "shadow"):
             return self.context.get(stage, {})
@@ -1239,6 +1260,9 @@ risk: high
         with suppress(ValueError):
             expect = candidate_repo / expect.relative_to(self.repo_root)
         gold = self.paths["gold_results"]
+        # 병합 훅이 요구하는 증거 조건을 맞추기 위해 게이트 전에 후보 브랜치를
+        # main 최신 커밋 위로 올린다.
+        self._align_candidate_with_main(candidate_repo)
         command = self._configured_command(
             "gate",
             [
@@ -1269,31 +1293,170 @@ risk: high
                 "work_dir": str(self.paths["work_dir"] / "promote"),
             },
         )
-        result = self._run(command)
+        # 승격 CLI 는 자기 파일 위치를 기준으로 증거를 쓰므로 cwd 를 후보 워크트리로
+        # 두어야 증거가 후보 브랜치에 남는다.
+        result = self._run(command, cwd=candidate_repo)
         # 종료 코드 0이 아니면 이미 _run에서 예외 발생
-        # JSON 파싱
         try:
             payload = _json_payload(result.stdout)
         except AutopilotError as exc:
             raise AutopilotError(f"승격 게이트 출력 JSON 파싱 실패: {exc}") from exc
-        # result 필드가 정확히 'promoted' 문자열이어야 함
-        result_value = _find_value(payload, {"result"})
+        if not isinstance(payload, Mapping):
+            raise AutopilotError("승격 게이트 출력 JSON은 객체여야 합니다.")
+        result_value = payload.get("result")
         if result_value != "promoted":
             raise AutopilotError(f"승격 게이트 결과가 promoted가 아닙니다: {result_value!r}")
-        # 후보 커밋 해시 및 게이트 결과 sha256 기록 (검증용)
-        candidate_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
-        gate_result_path = self.paths["work_dir"] / "promote" / "gate_result.json"
-        gate_json = gate_result_path.read_text(encoding="utf-8")
-        import hashlib
+        rule_version = str(payload.get("rule_version") or "")
+        if not rule_version:
+            raise AutopilotError("승격 게이트 출력에 규칙 버전이 없습니다.")
+        self.context["gate"] = self._commit_gate_evidence(
+            candidate_repo,
+            domain=str(self.config["domain"]),
+            rule_version=rule_version,
+            promoted=payload,
+        )
 
-        gate_sha = hashlib.sha256(gate_json.encode()).hexdigest()
-        self.context["gate"] = {
-            "candidate_commit": candidate_commit,
-            "gate_result_sha256": gate_sha,
+    def _align_candidate_with_main(self, candidate_repo: Path) -> None:
+        """후보 브랜치를 main 최신 커밋 위로 맞춘다.
+
+        병합 훅은 증거 커밋과 병합 결과 인덱스 사이에 바뀐 경로가 증거뿐인지
+        본다. 후보 브랜치가 main 최신 커밋의 자손이 아니면 main 쪽 변경이 그
+        사이에 끼어 훅이 거부하므로 게이트 전에 rebase 로 맞춘다.
+        """
+        main_head = self._git_output("rev-parse", "main", cwd=candidate_repo)
+        candidate_head = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        if not main_head or not candidate_head:
+            raise AutopilotError("후보 브랜치나 main 커밋을 확인할 수 없습니다.")
+        if self._is_ancestor(main_head, candidate_head, cwd=candidate_repo):
+            return
+        rebase = self._run(["git", "rebase", main_head], cwd=candidate_repo, check=False)
+        if rebase.returncode != 0:
+            self._run(["git", "rebase", "--abort"], cwd=candidate_repo, check=False)
+            detail = (rebase.stderr or rebase.stdout or "").strip()
+            raise AutopilotError(
+                "후보 브랜치를 main 최신 커밋 위로 rebase 하지 못했습니다 "
+                f"(후보 {candidate_head[:8]} / main {main_head[:8]}): {detail[-500:]}"
+            )
+        rebased_head = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        if not self._is_ancestor(main_head, rebased_head, cwd=candidate_repo):
+            raise AutopilotError("rebase 후에도 후보 브랜치가 main 최신 커밋의 자손이 아닙니다.")
+
+    def _is_ancestor(self, ancestor: str, descendant: str, *, cwd: Path) -> bool:
+        result = self._run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=cwd,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def _commit_gate_evidence(
+        self,
+        candidate_repo: Path,
+        *,
+        domain: str,
+        rule_version: str,
+        promoted: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """승격 증거를 후보 브랜치에 커밋하고 검증용 해시를 돌려준다."""
+        relative = evidence_relative(domain, rule_version)
+        evidence_file = candidate_repo / relative
+        evaluated_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        if not evidence_file.is_file():
+            raise AutopilotError(f"승격 증거 파일이 없습니다: {evidence_file}")
+        try:
+            evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"승격 증거 파일을 읽을 수 없습니다: {evidence_file}") from exc
+        if not isinstance(evidence, Mapping):
+            raise AutopilotError(f"승격 증거 파일 형식이 올바르지 않습니다: {evidence_file}")
+        if evidence.get("result") != "promoted" or promoted.get("result") != "promoted":
+            raise AutopilotError(
+                f"승격 증거의 result가 promoted가 아닙니다: {evidence.get('result')!r}"
+            )
+        if str(evidence.get("domain") or "") != domain:
+            raise AutopilotError(f"승격 증거의 domain이 다릅니다: {evidence.get('domain')!r}")
+        if str(evidence.get("commit") or "") != evaluated_commit:
+            raise AutopilotError(
+                "승격 증거의 commit이 후보 HEAD와 다릅니다: "
+                f"증거 {str(evidence.get('commit') or '')[:8]} / 후보 {evaluated_commit[:8]}"
+            )
+        evidence_sha = hashlib.sha256(evidence_file.read_bytes()).hexdigest()
+        added = self._run(
+            ["git", "add", "--", relative.as_posix()], cwd=candidate_repo, check=False
+        )
+        if added.returncode != 0:
+            detail = (added.stderr or added.stdout or "").strip()
+            raise AutopilotError(
+                f"승격 증거를 git add 하지 못했습니다: {relative.as_posix()}: {detail[-500:]}"
+            )
+        # 무시 규칙에 걸린 증거는 병합 결과 인덱스에 들어가지 않으므로 fail-closed 로 멈춘다.
+        ignored = self._run(
+            ["git", "check-ignore", "--quiet", "--", relative.as_posix()],
+            cwd=candidate_repo,
+            check=False,
+        )
+        if ignored.returncode == 0:
+            raise AutopilotError(
+                f"승격 증거가 무시 대상이라 병합 훅이 읽을 수 없습니다: {relative.as_posix()}"
+            )
+        self._run(
+            ["git", "commit", "-m", GATE_EVIDENCE_COMMIT_MESSAGE, "--", relative.as_posix()],
+            cwd=candidate_repo,
+            check=False,
+        )
+        evidence_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
+        if evidence_commit != evaluated_commit:
+            parent = self._git_output("rev-parse", f"{evidence_commit}^", cwd=candidate_repo)
+            if parent != evaluated_commit:
+                raise AutopilotError(
+                    "승격 증거 커밋의 부모가 평가한 후보 커밋이 아닙니다: "
+                    f"부모 {parent[:8]} / 후보 {evaluated_commit[:8]}"
+                )
+        committed_blob = self._run(
+            ["git", "rev-parse", f"{evidence_commit}:{relative.as_posix()}"],
+            cwd=candidate_repo,
+            check=False,
+        ).stdout.strip()
+        file_blob = self._git_output("hash-object", "--", relative.as_posix(), cwd=candidate_repo)
+        if not committed_blob or committed_blob != file_blob:
+            raise AutopilotError(
+                f"승격 증거가 후보 커밋에 포함되지 않았습니다: {relative.as_posix()}"
+            )
+        return {
+            "candidate_commit": evidence_commit,
+            "evaluated_commit": evaluated_commit,
+            "evidence_commit": evidence_commit,
+            "evidence_path": relative.as_posix(),
+            "evidence_sha256": evidence_sha,
+            "rule_version": rule_version,
         }
 
+    def _gate_evidence_valid(self, candidate_repo: Path, gate_result: Mapping[str, Any]) -> bool:
+        """게이트 증거가 후보 브랜치 커밋에 그대로 있는지 fail-closed 로 본다."""
+        evidence_path = str(gate_result.get("evidence_path") or "")
+        evidence_sha = str(gate_result.get("evidence_sha256") or "")
+        commit = str(
+            gate_result.get("evidence_commit") or gate_result.get("candidate_commit") or ""
+        )
+        if not evidence_path or not evidence_sha or not commit:
+            return False
+        if not self._is_ancestor(commit, "HEAD", cwd=candidate_repo):
+            return False
+        evidence_file = candidate_repo / evidence_path
+        if not evidence_file.is_file():
+            return False
+        if hashlib.sha256(evidence_file.read_bytes()).hexdigest() != evidence_sha:
+            return False
+        try:
+            evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        if not isinstance(evidence, Mapping) or evidence.get("result") != "promoted":
+            return False
+        return str(evidence.get("domain") or "") == str(self.config["domain"])
+
     def _read_rule_version(self, repo: Path) -> str:
-        source = repo / "src/app/services/method_reclass_rules.py"
+        source = repo / rule_source_relative(str(self.config["domain"]))
         try:
             text = source.read_text(encoding="utf-8")
         except OSError as exc:
