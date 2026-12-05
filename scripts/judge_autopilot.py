@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 SCHEMA_VERSION = "JUDGE_AUTOPILOT_STATE_V1"
+CACHE_UNUSABLE_STATES = ("missing", "corrupt", "bad_format")
 STAGES = (
     "collect",
     "gold_prepare",
@@ -275,6 +276,20 @@ class CommandError(AutopilotError):
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _cache_state_counts(payload: Mapping[str, Any]) -> dict[str, int]:
+    """수집 요약의 공고별 텍스트 캐시 상태 건수를 정수로 읽는다."""
+    raw = payload.get("cache_states")
+    counts: dict[str, int] = {}
+    if not isinstance(raw, Mapping):
+        return counts
+    for key, value in raw.items():
+        try:
+            counts[str(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return counts
 
 
 def _json_payload(text: str) -> Any:
@@ -840,6 +855,8 @@ class Autopilot:
         output_dir = self.paths["work_dir"] / "collect"
         output_dir.mkdir(parents=True, exist_ok=True)
         domain = str(self.config["domain"])
+        judge_results = self.paths["judge_results"]
+        judge_results.parent.mkdir(parents=True, exist_ok=True)
         command = self._configured_command(
             "collect",
             [
@@ -853,8 +870,15 @@ class Autopilot:
                 str(int(self.config.get("collect_limit", 100))),
                 "--output-dir",
                 str(output_dir),
+                "--judge-results",
+                str(judge_results),
+                *self._text_cache_arguments(),
             ],
-            {"domain": domain, "output_dir": str(output_dir)},
+            {
+                "domain": domain,
+                "output_dir": str(output_dir),
+                "judge_results": str(judge_results),
+            },
         )
         result = self._run(command)
         payload = _json_payload(result.stdout)
@@ -868,6 +892,17 @@ class Autopilot:
         runtime_path = Path(str(runtime_value)).resolve()
         if not candidates_path.is_file():
             raise AutopilotError(f"수집 후보 파일이 없습니다: {candidates_path}")
+        items = self._verify_judge_results(judge_results)
+        cache_states = _cache_state_counts(payload)
+        cache_ok = cache_states.get("ok", 0)
+        cache_unusable = sum(cache_states.get(state, 0) for state in CACHE_UNUSABLE_STATES)
+        if cache_ok + cache_unusable and not cache_ok:
+            raise AutopilotError(
+                "수집 결과의 텍스트 캐시를 쓸 수 없어 후보 근거를 만들 수 없습니다: "
+                f"missing={cache_states.get('missing', 0)}"
+                f", corrupt={cache_states.get('corrupt', 0)}"
+                f", bad_format={cache_states.get('bad_format', 0)}"
+            )
         self.paths["candidates"].parent.mkdir(parents=True, exist_ok=True)
         self.paths["candidates"].write_text(
             candidates_path.read_text(encoding="utf-8"), encoding="utf-8"
@@ -875,8 +910,33 @@ class Autopilot:
         self.context["collect"] = {
             "candidates_path": str(self.paths["candidates"]),
             "runtime_path": str(runtime_path),
+            "judge_results_path": str(judge_results),
+            "judge_results_items": items,
+            "judge_results_with_candidates": int(payload.get("judge_results_with_candidates") or 0),
             "rule_version": str(payload.get("rule_version") or ""),
+            "cache_states": cache_states,
+            "cache_unusable": cache_unusable,
         }
+
+    def _text_cache_arguments(self) -> list[str]:
+        text_cache = self.config.get("text_cache")
+        if not text_cache:
+            return []
+        return ["--text-cache", str(self.repo_root / str(text_cache))]
+
+    @staticmethod
+    def _verify_judge_results(path: Path) -> int:
+        """수집 단계가 규칙 판정 결과를 만들었는지 확인한다."""
+        if not path.is_file():
+            raise AutopilotError(f"규칙 판정 결과 파일이 생성되지 않았습니다: {path}")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"규칙 판정 결과를 읽을 수 없습니다: {path}: {exc}") from exc
+        results = payload.get("results") if isinstance(payload, Mapping) else None
+        if not isinstance(results, Mapping) or not results:
+            raise AutopilotError(f"규칙 판정 결과에 항목이 없습니다: {path}")
+        return len(results)
 
     def _stage_gold_prepare(self) -> None:
         collect = self.context.get("collect")
@@ -890,6 +950,7 @@ class Autopilot:
         keys_path = self.paths["work_dir"] / "gold_keys.json"
         keys_path.parent.mkdir(parents=True, exist_ok=True)
         judge_results = self.paths["judge_results"]
+        self._verify_judge_results(judge_results)
         keys = self._extract_judge_result_keys(judge_results)
         if not keys:
             raise AutopilotError(
@@ -925,11 +986,19 @@ class Autopilot:
                 "rule_version": rule_version,
             },
         )
-        self._run(command)
+        result = self._run(command)
+        payload = _json_payload(result.stdout)
+        if not isinstance(payload, Mapping):
+            raise AutopilotError("골드 준비 결과가 JSON 객체가 아닙니다.")
+        if int(payload.get("request_count") or 0) < 1:
+            raise NoWorkError(
+                "no_candidates: 규칙 판정 근거에서 합의 골드 요청을 만들 수 없습니다."
+            )
         self.context["gold"] = {
             "batch_dir": str(batch_dir),
             "keys_path": str(keys_path),
             "judge_results_path": str(judge_results),
+            "request_count": int(payload.get("request_count") or 0),
             "rule_version": rule_version,
         }
 
@@ -958,14 +1027,14 @@ class Autopilot:
                 "run",
                 "python",
                 "scripts/judge_vote_dispatch.py",
-                "--batch-dir",
                 batch_dir,
-                "--domain",
-                domain,
+                "--config",
+                str(self.repo_root / "config/judge_voters.json"),
             ],
             {
                 "batch_dir": batch_dir,
                 "domain": domain,
+                "voters_config": str(self.repo_root / "config/judge_voters.json"),
             },
         )
         self._run(command)

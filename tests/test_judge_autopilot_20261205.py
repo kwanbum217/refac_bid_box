@@ -236,7 +236,9 @@ def test_gold_prepare_uses_rule_judge_results_mapping(tmp_path: Path) -> None:
 
     def run(command, **kwargs):
         commands.append(list(command))
-        return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({"request_count": 1}, ensure_ascii=False), ""
+        )
 
     autopilot._run = run  # type: ignore[method-assign]
 
@@ -246,6 +248,7 @@ def test_gold_prepare_uses_rule_judge_results_mapping(tmp_path: Path) -> None:
     assert json.loads(keys_path.read_text(encoding="utf-8")) == ["notice-1"]
     prepare = next(argv for argv in commands if "prepare" in argv)
     assert str(judge_results) in prepare
+    assert autopilot.context["gold"]["request_count"] == 1
 
 
 def test_candidates_skip_previously_attempted_items(tmp_path: Path) -> None:

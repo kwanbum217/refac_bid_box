@@ -71,6 +71,7 @@ class ReviewRecord:
     timestamp: str
     failure_type: str | None = None
     attempted: bool = True
+    cache_state: str | None = None
 
 
 class HoldReviewer(Protocol):
