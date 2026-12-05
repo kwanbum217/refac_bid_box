@@ -1,0 +1,28 @@
+{
+  "schema": "JUDGE_VOTERS_V1",
+  "timeout_seconds": 900,
+  "models": [
+    {
+      "name": "claude-sonnet-4-6",
+      "family": "anthropic",
+      "agent": "claude",
+      "model": "claude-sonnet-4-6",
+      "enabled": true
+    },
+    {
+      "name": "gemini-3.8-flash-high",
+      "family": "google",
+      "agent": "antigravity",
+      "model": "gemini-3.8-flash-high",
+      "enabled": true
+    },
+    {
+      "name": "pi-nemotron",
+      "family": "nvidia",
+      "agent": "pi",
+      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "effort": "xhigh",
+      "enabled": true
+    }
+  ]
+}

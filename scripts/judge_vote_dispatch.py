@@ -1,0 +1,699 @@
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess  # nosec B404
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_COMMAND_TIMEOUT_SECONDS = 30
+_MODEL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_FAMILY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_VOTE_REQUIRED_FIELDS = {
+    "model",
+    "family",
+    "code",
+    "candidate_index",
+    "quote",
+    "created_at",
+    "request_key",
+}
+
+
+@dataclass(frozen=True)
+class VoterConfig:
+    name: str
+    model: str
+    agent: str
+    family: str
+    effort: str | None = None
+    timeout_seconds: int | None = None
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    model: str
+    status: str
+    task_id: str | None = None
+    dispatch_id: str | None = None
+    votes_path: str | None = None
+    error: str | None = None
+
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _default_command_runner(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # nosec B603
+        cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _run_captured(
+    command_runner: CommandRunner,
+    cmd: list[str],
+    **kwargs: object,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return command_runner(cmd, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors="replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        return subprocess.CompletedProcess(
+            cmd,
+            124,
+            stdout=stdout,
+            stderr=f"{stderr}\ncommand timed out".strip(),
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 127, stdout="", stderr=str(exc))
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"파일을 찾을 수 없습니다: {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON 형식이 올바르지 않습니다: {path}: {exc}") from exc
+
+
+def _require_safe_name(value: Any, field: str, pattern: re.Pattern[str]) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field}은 비어 있을 수 없습니다")
+    clean = value.strip()
+    if clean in {".", ".."} or not pattern.fullmatch(clean):
+        raise ValueError(f"{field}에 안전하지 않은 이름이 있습니다: {clean!r}")
+    return clean
+
+
+def load_voter_config(path: Path) -> tuple[list[VoterConfig], int]:
+    payload = _read_json(path)
+    if not isinstance(payload, dict):
+        raise ValueError("voter 설정은 JSON 객체여야 합니다")
+    if payload.get("schema") != "JUDGE_VOTERS_V1":
+        raise ValueError("voter 설정 schema는 JUDGE_VOTERS_V1이어야 합니다")
+
+    raw_models = payload.get("models")
+    if not isinstance(raw_models, list) or not raw_models:
+        raise ValueError("voter 설정 models는 비어 있지 않은 배열이어야 합니다")
+
+    default_timeout = payload.get("timeout_seconds", 900)
+    if (
+        not isinstance(default_timeout, int)
+        or isinstance(default_timeout, bool)
+        or default_timeout <= 0
+    ):
+        raise ValueError("voter 설정 timeout_seconds는 양의 정수여야 합니다")
+
+    voters: list[VoterConfig] = []
+    seen_names: set[str] = set()
+    seen_families: set[str] = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            raise ValueError("voter 설정 models 항목은 객체여야 합니다")
+        model = _require_safe_name(item.get("model"), "model", _MODEL_ID_PATTERN)
+        name = _require_safe_name(item.get("name", model), "name", _MODEL_NAME_PATTERN)
+        agent = _require_safe_name(item.get("agent"), "agent", _AGENT_NAME_PATTERN)
+        family = _require_safe_name(item.get("family"), "family", _FAMILY_NAME_PATTERN)
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"enabled가 올바르지 않습니다: {name}")
+        if not enabled:
+            continue
+        if name in seen_names:
+            raise ValueError(f"name이 중복되었습니다: {name}")
+        if family in seen_families:
+            raise ValueError(f"family가 중복되었습니다: {family}")
+        seen_names.add(name)
+        seen_families.add(family)
+
+        effort = item.get("effort")
+        if effort is not None:
+            if not isinstance(effort, str) or not effort.strip():
+                raise ValueError(f"effort가 올바르지 않습니다: {name}")
+            effort = effort.strip()
+        timeout_seconds = item.get("timeout_seconds", default_timeout)
+        if (
+            not isinstance(timeout_seconds, int)
+            or isinstance(timeout_seconds, bool)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError(f"timeout_seconds가 올바르지 않습니다: {name}")
+
+        voters.append(
+            VoterConfig(
+                name=name,
+                model=model,
+                agent=agent,
+                family=family,
+                effort=effort,
+                timeout_seconds=timeout_seconds,
+            )
+        )
+    return voters, default_timeout
+
+
+def validate_consensus_request(path: Path) -> dict[str, Any]:
+    payload = _read_json(path)
+    if not isinstance(payload, dict):
+        raise ValueError("request.json은 JSON 객체여야 합니다")
+    if payload.get("schema") != "JUDGE_CONSENSUS_REQUEST_V1":
+        raise ValueError("request.json schema는 JUDGE_CONSENSUS_REQUEST_V1이어야 합니다")
+    response_format = payload.get("response_format")
+    if not isinstance(response_format, dict):
+        raise ValueError("request.json response_format는 객체여야 합니다")
+    missing_format = _VOTE_REQUIRED_FIELDS - response_format.keys()
+    if missing_format:
+        raise ValueError(f"request.json response_format 필드가 없습니다: {sorted(missing_format)}")
+    requests = payload.get("requests")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("request.json requests는 비어 있지 않은 배열이어야 합니다")
+
+    required = {
+        "domain",
+        "key",
+        "request_key",
+        "rule_version",
+        "rule_verdict",
+        "allowed_codes",
+        "candidates",
+    }
+    seen_request_keys: set[str] = set()
+    for index, request in enumerate(requests):
+        if not isinstance(request, dict):
+            raise ValueError(f"requests[{index}]는 객체여야 합니다")
+        missing = required - request.keys()
+        if missing:
+            raise ValueError(f"requests[{index}] 필수 필드가 없습니다: {sorted(missing)}")
+        request_key = request["request_key"]
+        if not isinstance(request_key, str) or not request_key:
+            raise ValueError(f"requests[{index}] request_key가 올바르지 않습니다")
+        if request_key in seen_request_keys:
+            raise ValueError(f"request_key가 중복되었습니다: {request_key}")
+        seen_request_keys.add(request_key)
+        if not isinstance(request["allowed_codes"], list) or not request["allowed_codes"]:
+            raise ValueError(f"requests[{index}] allowed_codes는 비어 있지 않은 배열이어야 합니다")
+        if not isinstance(request["candidates"], list) or not request["candidates"]:
+            raise ValueError(f"requests[{index}] candidates는 비어 있지 않은 배열이어야 합니다")
+        for candidate_index, candidate in enumerate(request["candidates"]):
+            if not isinstance(candidate, dict):
+                raise ValueError(
+                    f"requests[{index}].candidates[{candidate_index}]는 객체여야 합니다"
+                )
+            if not isinstance(candidate.get("text"), str) or not candidate["text"]:
+                raise ValueError(f"requests[{index}].candidates[{candidate_index}] text가 없습니다")
+    return payload
+
+
+def build_worker_intent(
+    voter: VoterConfig,
+    *,
+    request_rel: str,
+    votes_rel: str,
+) -> dict[str, Any]:
+    objective = (
+        f"합의 골드 요청 {request_rel}의 각 요청을 독립적으로 판정하고, "
+        f"모델 {voter.name}(provider model={voter.model}, family={voter.family})의 "
+        f"투표표를 {votes_rel}에 작성한다. "
+        "소스와 설정 파일은 읽기만 하고 허용된 투표 표 파일 하나만 작성한다. "
+        "request.json의 response_format을 그대로 따르며, votes 파일 최상위에는 "
+        "요청별 객체 목록을 작성한다. 각 객체에는 해당 요청의 request_key를 "
+        "그대로 기록하고 code, candidate_index, 선택 후보 텍스트에서 8자 이상 "
+        "그대로 복사한 quote, ISO 8601 created_at를 기록한다."
+    )
+    return {
+        "role": "builder",
+        "objective": objective,
+        "why_now": "합의 골드 표를 독립 모델별로 수집해야 한다.",
+        "scope": [votes_rel],
+        "read_scope": [request_rel],
+        "required_write_files": [votes_rel],
+        "verification_commands": [f"python -m json.tool {votes_rel}"],
+        "ground_truth": (
+            f"request_rel={request_rel}; votes_rel={votes_rel}; name={voter.name}; "
+            f"model={voter.model}; family={voter.family}; 허용 코드와 후보 인덱스만 사용한다."
+        ),
+        "builder_model": voter.model,
+    }
+
+
+def _find_string(payload: Any, keys: tuple[str, ...]) -> str | None:
+    if isinstance(payload, dict):
+        for key in keys:
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for value in payload.values():
+            found = _find_string(value, keys)
+            if found:
+                return found
+    elif isinstance(payload, list):
+        for value in payload:
+            found = _find_string(value, keys)
+            if found:
+                return found
+    return None
+
+
+def _parse_json_output(stdout: str) -> Any:
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def _command_error(result: subprocess.CompletedProcess[str], action: str) -> str:
+    detail = (result.stderr or result.stdout or "").strip()
+    if len(detail) > 500:
+        detail = detail[-500:]
+    return f"{action} 실패(exit={result.returncode}): {detail}" if detail else f"{action} 실패"
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _relative_to_root(path: Path, root: Path) -> str:
+    return path.resolve().relative_to(root.resolve()).as_posix()
+
+
+def _validate_vote_file(
+    votes_path: Path,
+    voter: VoterConfig,
+    request_payload: dict[str, Any],
+) -> None:
+    payload = _read_json(votes_path)
+    if not isinstance(payload, list):
+        raise ValueError("투표 파일은 최상위 요청별 객체 목록이어야 합니다")
+    records = payload
+
+    requests = request_payload["requests"]
+    if len(records) != len(requests):
+        raise ValueError(f"투표 수 {len(records)}가 요청 수 {len(requests)}와 다릅니다")
+
+    requests_by_key = {str(item["request_key"]): item for item in requests}
+    seen_keys: set[str] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise ValueError(f"votes[{index}]는 객체여야 합니다")
+        missing = _VOTE_REQUIRED_FIELDS - record.keys()
+        if missing:
+            raise ValueError(f"votes[{index}] 필수 필드가 없습니다: {sorted(missing)}")
+        if record["model"] != voter.name:
+            raise ValueError(f"votes[{index}] model이 설정과 다릅니다")
+        if record["family"] != voter.family:
+            raise ValueError(f"votes[{index}] family가 설정과 다릅니다")
+
+        request_key = str(record["request_key"])
+        if request_key in seen_keys:
+            raise ValueError(f"request_key가 중복되었습니다: {request_key}")
+        seen_keys.add(request_key)
+        request = requests_by_key.get(request_key)
+        if request is None:
+            raise ValueError(f"알 수 없는 request_key입니다: {request_key}")
+        if record["code"] not in request["allowed_codes"]:
+            raise ValueError(f"허용되지 않은 code입니다: {record['code']}")
+
+        candidate_index = record["candidate_index"]
+        if not isinstance(candidate_index, int) or isinstance(candidate_index, bool):
+            raise ValueError("candidate_index는 정수여야 합니다")
+        candidates = request["candidates"]
+        if not 1 <= candidate_index <= len(candidates):
+            raise ValueError(f"candidate_index 범위를 벗어났습니다: {candidate_index}")
+        candidate = candidates[candidate_index - 1]
+        expected_index = candidate.get("index", candidate_index)
+        if expected_index != candidate_index:
+            raise ValueError(f"candidate_index가 후보 순서와 다릅니다: {candidate_index}")
+        quote = record["quote"]
+        if not isinstance(quote, str) or len(quote) < 8 or quote not in candidate["text"]:
+            raise ValueError("quote가 선택 후보에서 8자 이상 그대로 복사된 원문이어야 합니다")
+
+        created_at = record["created_at"]
+        if not isinstance(created_at, str) or not created_at:
+            raise ValueError("created_at가 없습니다")
+        try:
+            datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"created_at가 ISO 8601이 아닙니다: {created_at}") from exc
+
+
+def _contains_worker_done(stdout: str) -> bool:
+    return "worker_done" in stdout.lower()
+
+
+def _contains_intervention(stdout: str) -> bool:
+    lowered = stdout.lower()
+    return "question" in lowered or "escalation" in lowered or "개입" in stdout
+
+
+def _contains_timeout(stdout: str) -> bool:
+    lowered = stdout.lower()
+    return "timeout" in lowered or "timed out" in lowered or "시간 초과" in stdout
+
+
+def dispatch_batch(
+    *,
+    batch_dir: Path,
+    config_path: Path,
+    run_id: str,
+    cwd: Path,
+    timeout_seconds: int | None = None,
+    command_runner: CommandRunner = _default_command_runner,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> list[DispatchResult]:
+    cwd = cwd.resolve()
+    batch_dir = batch_dir.resolve()
+    config_path = config_path.resolve()
+    if not _is_inside(batch_dir, cwd):
+        raise ValueError("배치 디렉터리는 worktree 내부여야 합니다")
+    if not _is_inside(config_path, cwd):
+        raise ValueError("voter 설정은 worktree 내부여야 합니다")
+    if not batch_dir.is_dir():
+        raise ValueError(f"배치 디렉터리를 찾을 수 없습니다: {batch_dir}")
+
+    request_path = batch_dir / "request.json"
+    request_payload = validate_consensus_request(request_path)
+    voters, default_timeout = load_voter_config(config_path)
+    effective_default_timeout = timeout_seconds or default_timeout
+    request_rel = _relative_to_root(request_path, cwd)
+    results: list[DispatchResult] = []
+
+    for voter in voters:
+        votes_path = batch_dir / f"votes_{voter.name}.json"
+        votes_rel = _relative_to_root(votes_path, cwd)
+        task_id = f"task_judge_vote_{voter.name}_{uuid.uuid4().hex[:8]}"
+        intent = build_worker_intent(
+            voter,
+            request_rel=request_rel,
+            votes_rel=votes_rel,
+        )
+
+        try:
+            votes_path.unlink(missing_ok=True)
+        except OSError as exc:
+            results.append(
+                DispatchResult(
+                    model=voter.name,
+                    status="failed",
+                    error=f"기존 투표 파일 제거 실패: {exc}",
+                )
+            )
+            continue
+
+        with tempfile.TemporaryDirectory(prefix=".judge_vote_dispatch_", dir=cwd) as temp_dir:
+            intent_path = Path(temp_dir) / "intent.json"
+            intent_path.write_text(
+                json.dumps(intent, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            create_cmd = [
+                sys.executable,
+                "scripts/orca_taskctl.py",
+                "create",
+                "--intent",
+                str(intent_path),
+                "--task-id",
+                task_id,
+                "--run-id",
+                run_id,
+                "--skip-skill-receipt",
+                "--json",
+            ]
+            created = _run_captured(
+                command_runner,
+                create_cmd,
+                cwd=cwd,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+            )
+            if created.returncode != 0:
+                results.append(
+                    DispatchResult(
+                        model=voter.name,
+                        status="failed",
+                        error=_command_error(created, "task 생성"),
+                    )
+                )
+                continue
+            created_payload = _parse_json_output(created.stdout)
+            actual_task_id = _find_string(created_payload, ("task_id", "taskId", "id"))
+            if not actual_task_id:
+                results.append(
+                    DispatchResult(
+                        model=voter.name,
+                        status="failed",
+                        error="task 생성 결과에서 task_id를 찾을 수 없습니다",
+                    )
+                )
+                continue
+
+            ready = _run_captured(
+                command_runner,
+                [
+                    "orca",
+                    "orchestration",
+                    "task-update",
+                    "--id",
+                    actual_task_id,
+                    "--status",
+                    "ready",
+                    "--json",
+                ],
+                cwd=cwd,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+            )
+            if ready.returncode != 0:
+                results.append(
+                    DispatchResult(
+                        model=voter.name,
+                        status="failed",
+                        task_id=actual_task_id,
+                        error=_command_error(ready, "task ready 전환"),
+                    )
+                )
+                continue
+
+            start_cmd = [
+                "orca",
+                "orchestration",
+                "worker-start",
+                "--task",
+                actual_task_id,
+                "--agent",
+                voter.agent,
+                "--model",
+                voter.model,
+                "--worktree",
+                "current",
+                "--json",
+            ]
+            if voter.effort:
+                start_cmd.extend(["--effort", voter.effort])
+            started = _run_captured(
+                command_runner,
+                start_cmd,
+                cwd=cwd,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+            )
+            if started.returncode != 0:
+                results.append(
+                    DispatchResult(
+                        model=voter.name,
+                        status="failed",
+                        task_id=actual_task_id,
+                        error=_command_error(started, "worker 시작"),
+                    )
+                )
+                continue
+            started_payload = _parse_json_output(started.stdout)
+            dispatch_id = _find_string(
+                started_payload,
+                ("dispatch_id", "dispatchId", "orchestration_dispatch_id"),
+            )
+            if not dispatch_id:
+                results.append(
+                    DispatchResult(
+                        model=voter.name,
+                        status="failed",
+                        task_id=actual_task_id,
+                        error="worker 시작 결과에서 dispatch_id를 찾을 수 없습니다",
+                    )
+                )
+                continue
+
+            worker_timeout = voter.timeout_seconds or effective_default_timeout
+            deadline = monotonic() + worker_timeout
+            remaining_ms = max(1, int((deadline - monotonic()) * 1000))
+            check_cmd = [
+                "orca",
+                "orchestration",
+                "check",
+                "--terminal",
+                f"dispatch:{dispatch_id}",
+                "--wait",
+                "--timeout-ms",
+                str(remaining_ms),
+                "--types",
+                "worker_done,question,escalation",
+            ]
+            checked = _run_captured(
+                command_runner,
+                check_cmd,
+                cwd=cwd,
+                timeout=worker_timeout + _COMMAND_TIMEOUT_SECONDS,
+            )
+            check_output = f"{checked.stdout}\n{checked.stderr}"
+            status = "timed_out"
+            error: str | None = None
+            votes_rel_result: str | None = None
+            if _contains_worker_done(check_output):
+                try:
+                    _validate_vote_file(votes_path, voter, request_payload)
+                except ValueError as exc:
+                    status = "failed"
+                    error = str(exc)
+                else:
+                    status = "completed"
+                    votes_rel_result = votes_rel
+            elif _contains_intervention(check_output):
+                status = "failed"
+                error = "워커가 사람 개입을 요청했습니다"
+            elif _contains_timeout(check_output):
+                error = f"worker 완료 대기 시간 초과({worker_timeout}초)"
+            elif checked.returncode != 0:
+                status = "failed"
+                error = _command_error(checked, "worker 완료 대기")
+            else:
+                error = f"worker 완료 대기 시간 초과({worker_timeout}초)"
+
+            if status != "completed":
+                stopped = _run_captured(
+                    command_runner,
+                    [
+                        "orca",
+                        "orchestration",
+                        "worker-stop",
+                        "--dispatch",
+                        dispatch_id,
+                    ],
+                    cwd=cwd,
+                    timeout=_COMMAND_TIMEOUT_SECONDS,
+                )
+                if stopped.returncode != 0:
+                    stop_error = _command_error(stopped, "worker 중지")
+                    error = f"{error}; {stop_error}" if error else stop_error
+            released = _run_captured(
+                command_runner,
+                [
+                    "orca",
+                    "orchestration",
+                    "worker-release",
+                    "--dispatch",
+                    dispatch_id,
+                ],
+                cwd=cwd,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+            )
+            if released.returncode != 0:
+                release_error = _command_error(released, "worker 회수")
+                error = f"{error}; {release_error}" if error else release_error
+                if status == "completed":
+                    status = "failed"
+
+            results.append(
+                DispatchResult(
+                    model=voter.name,
+                    status=status,
+                    task_id=actual_task_id,
+                    dispatch_id=dispatch_id,
+                    votes_path=votes_rel_result,
+                    error=error,
+                )
+            )
+    return results
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="합의 골드 투표 모델별 Orca 워커를 기동하고 결과 표를 회수한다.",
+    )
+    parser.add_argument("batch_dir", type=Path, help="request.json이 있는 배치 디렉터리")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("config/judge_voters.json"),
+        help="투표 모델 설정 JSON",
+    )
+    parser.add_argument("--run-id", default=None, help="생성할 Orca Run ID")
+    parser.add_argument("--timeout-seconds", type=int, default=None, help="워커별 기본 제한 시간")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    cwd = Path.cwd().resolve()
+    run_id = args.run_id or f"run_judge_vote_{uuid.uuid4().hex[:8]}"
+    try:
+        results = dispatch_batch(
+            batch_dir=args.batch_dir,
+            config_path=args.config,
+            run_id=run_id,
+            cwd=cwd,
+            timeout_seconds=args.timeout_seconds,
+        )
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+        return 2
+
+    payload = {
+        "run_id": run_id,
+        "results": [
+            {
+                "model": result.model,
+                "status": result.status,
+                "task_id": result.task_id,
+                "dispatch_id": result.dispatch_id,
+                "votes_path": result.votes_path,
+                "error": result.error,
+            }
+            for result in results
+        ],
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if all(result.status == "completed" for result in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
