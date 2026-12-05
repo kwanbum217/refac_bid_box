@@ -69,11 +69,12 @@ def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
     cand_sha = _git_output(candidate_repo, "rev-parse", "--verify", "HEAD^{commit}")
 
     # 후보 저장소에 기준 커밋 객체가 존재하는지 확인
+    # cat-file -e 는 객체가 없으면 1 또는 128 을 반환하므로 0 이 아닌 모든 반환 코드를
+    # 기준 커밋 부재로 거부한다.
     try:
         _run_subprocess(
             ["git", "cat-file", "-e", f"{base_sha}^{{commit}}"],
             cwd=candidate_repo,
-            accepted_returncodes=(0, 1),
         )
     except SubprocessError as exc:
         raise PromotionInputError(REJECTION_BASE_NOT_FOUND) from exc
@@ -91,9 +92,9 @@ def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
     if base_sha == cand_sha:
         raise PromotionInputError(REJECTION_NO_CHANGE)
 
-    # 변경된 파일 목록 획득 (이름 변경, 삭제 포함)
+    # 변경된 파일 목록 획득 (추가·수정·삭제·이름 변경의 양쪽 경로 모두 포함, 필터 없음)
     result = _run_subprocess(
-        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=D", base_sha, cand_sha],
+        ["git", "diff", "--name-only", "--no-renames", base_sha, cand_sha],
         cwd=candidate_repo,
         accepted_returncodes=(0, 1),
     )

@@ -64,6 +64,7 @@ def _fake_process(
                 sha = "base_sha123" if is_base else "cand_sha456"
                 return subprocess.CompletedProcess(command, 0, stdout=f"{sha}\n", stderr="")
             if len(command) >= 3 and command[1:3] == ["cat-file", "-e"]:
+                # Return code 0 means object exists
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if len(command) >= 3 and command[1:3] == ["merge-base", "--is-ancestor"]:
                 # Check that base is ancestor of candidate (return code 0 = is ancestor)
@@ -72,8 +73,8 @@ def _fake_process(
                 "diff",
                 "--name-only",
                 "--no-renames",
-                "--diff-filter=D",
             ]:
+                # New diff command without --diff-filter=D
                 stdout = "\n".join(changed_files) + ("\n" if changed_files else "")
                 return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
             raise AssertionError(command)
@@ -927,6 +928,7 @@ def test_protected_path_changed_in_candidate_is_rejected(tmp_path: Path, monkeyp
                 sha = "base_sha123" if is_base else "cand_sha456"
                 return subprocess.CompletedProcess(command, 0, stdout=f"{sha}\n", stderr="")
             if len(command) >= 3 and command[1:3] == ["cat-file", "-e"]:
+                # Return code 0 means object exists
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if len(command) >= 3 and command[1:3] == ["merge-base", "--is-ancestor"]:
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -934,7 +936,6 @@ def test_protected_path_changed_in_candidate_is_rejected(tmp_path: Path, monkeyp
                 "diff",
                 "--name-only",
                 "--no-renames",
-                "--diff-filter=D",
             ]:
                 return subprocess.CompletedProcess(
                     command, 0, stdout="src/app/services/judge/evaluate.py\n", stderr=""
@@ -1010,6 +1011,7 @@ def test_disallowed_change_in_candidate_is_rejected(tmp_path: Path, monkeypatch:
                 sha = "base_sha123" if is_base else "cand_sha456"
                 return subprocess.CompletedProcess(command, 0, stdout=f"{sha}\n", stderr="")
             if len(command) >= 3 and command[1:3] == ["cat-file", "-e"]:
+                # Return code 0 means object exists
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if len(command) >= 3 and command[1:3] == ["merge-base", "--is-ancestor"]:
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -1017,7 +1019,6 @@ def test_disallowed_change_in_candidate_is_rejected(tmp_path: Path, monkeypatch:
                 "diff",
                 "--name-only",
                 "--no-renames",
-                "--diff-filter=D",
             ]:
                 return subprocess.CompletedProcess(
                     command, 0, stdout="src/app/services/unrelated.py\n", stderr=""
@@ -1095,6 +1096,7 @@ def test_allowlisted_changes_pass(tmp_path: Path, monkeypatch: Any) -> None:
                 sha = "base_sha123" if is_base else "cand_sha456"
                 return subprocess.CompletedProcess(command, 0, stdout=f"{sha}\n", stderr="")
             if len(command) >= 3 and command[1:3] == ["cat-file", "-e"]:
+                # Return code 0 means object exists
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if len(command) >= 3 and command[1:3] == ["merge-base", "--is-ancestor"]:
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -1102,7 +1104,6 @@ def test_allowlisted_changes_pass(tmp_path: Path, monkeypatch: Any) -> None:
                 "diff",
                 "--name-only",
                 "--no-renames",
-                "--diff-filter=D",
             ]:
                 return subprocess.CompletedProcess(
                     command,
@@ -1319,12 +1320,7 @@ def test_protected_file_changed_and_base_moved_to_head_is_rejected(
                 return sp.CompletedProcess(command, 0, stdout="", stderr="")
             if len(command) >= 3 and command[1:3] == ["merge-base", "--is-ancestor"]:
                 return sp.CompletedProcess(command, 0, stdout="", stderr="")
-            if len(command) >= 5 and command[1:5] == [
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--diff-filter=D",
-            ]:
+            if len(command) >= 6 and command[1:4] == ["diff", "--name-only", "--no-renames"]:
                 return sp.CompletedProcess(
                     command, 0, stdout="src/app/services/judge/evaluate.py\n", stderr=""
                 )
@@ -1958,3 +1954,143 @@ def test_allowlisted_rules_change_passes(tmp_path: Path, monkeypatch: Any) -> No
     evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
     assert code == 0
     assert evidence["result"] == "promoted"
+
+
+def _patch_gate_scripts(monkeypatch: Any) -> None:
+    """uv 로 실행하는 게이트 스크립트만 가짜 결과로 바꾸고 git 은 실제로 실행합니다."""
+    import subprocess
+
+    import scripts.judge_promote as module
+
+    original_run = subprocess.run
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if command[0] != "uv":
+            return original_run(command, **kwargs)
+        script = command[3]
+        if script.endswith("eval_method_reclass_rules.py"):
+            out = Path(command[command.index("--out") + 1])
+            payload = {
+                "counts": {"records": 5, "dev": 3, "holdout": 2},
+                "splits": {
+                    "all": {
+                        "records": 5,
+                        "confusion": {
+                            "positive": {"positive": 3, "negative": 0, "hold": 0},
+                            "negative": {"positive": 0, "negative": 2, "hold": 0},
+                            "hold": {"positive": 0, "negative": 0, "hold": 0},
+                        },
+                    }
+                },
+                "errors": [],
+            }
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if script.endswith("judge_snapshot_diff.py") and "dump" in command:
+            output = Path(command[command.index("--output") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("snapshot", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if script.endswith("judge_snapshot_diff.py"):
+            payload = {
+                "counts": {"changed_notices": 0},
+                "changed_notices": [],
+                "expect": {
+                    "matched": True,
+                    "expected_count": 1,
+                    "changed_count": 0,
+                    "missing": [],
+                    "unexpected": [],
+                },
+            }
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+        raise AssertionError(command)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+
+def test_protected_script_content_change_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """보호 스크립트를 삭제하지 않고 내용만 수정해도 protected_changed 로 기각된다."""
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _setup_base_and_candidate(tmp_path)
+
+    (candidate / "src/app/services/method_reclass_rules.py").write_text(
+        'RULE_VERSION = "r15"\n', encoding="utf-8"
+    )
+    (candidate / "scripts/eval_method_reclass_rules.py").write_text(
+        "# 보호 스크립트 내용 수정\n", encoding="utf-8"
+    )
+    _git_commit(candidate, "modify protected script")
+
+    artifacts = tmp_path / "artifacts"
+    audit = tmp_path / "audit.log"
+    monkeypatch.setattr(module, "ARTIFACT_DIR", artifacts)
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", audit)
+    _patch_gate_scripts(monkeypatch)
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 1
+    evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
+    assert evidence["result"] == "rejected"
+    assert "protected_changed" in evidence["rejection_reasons"]
+
+
+def test_added_file_under_src_api_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """허용 목록 밖 신규 파일(src/app/api) 추가는 disallowed_change 로 기각된다."""
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _setup_base_and_candidate(tmp_path)
+
+    (candidate / "src/app/services/method_reclass_rules.py").write_text(
+        'RULE_VERSION = "r15"\n', encoding="utf-8"
+    )
+    api_dir = candidate / "src/app/api"
+    api_dir.mkdir(parents=True, exist_ok=True)
+    (api_dir / "new_endpoint.py").write_text("# 신규 엔드포인트\n", encoding="utf-8")
+    _git_commit(candidate, "add api endpoint")
+
+    artifacts = tmp_path / "artifacts"
+    audit = tmp_path / "audit.log"
+    monkeypatch.setattr(module, "ARTIFACT_DIR", artifacts)
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", audit)
+    _patch_gate_scripts(monkeypatch)
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+            "--work-dir",
+            str(tmp_path / "work"),
+        ]
+    )
+
+    assert code == 1
+    evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
+    assert evidence["result"] == "rejected"
+    assert "disallowed_change" in evidence["rejection_reasons"]
