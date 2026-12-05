@@ -76,6 +76,18 @@ _PERIOD_ANCHOR_RE = re.compile(
 # 날짜를 걷어낸 문장에 남는 기간 표기입니다. 4자리 연도(2027년)는 달력 날짜로
 # 보고 기간으로 세지 않습니다.
 _PERIOD_DURATION = re.compile(r"(?<![0-9])[0-9]{1,3}(?:\.[0-9]+)?\s*(?:년|개월)")
+# 년·개월 단위 기간을 일수로 환산할 때 쓰는 값입니다. 공고문이 '착수일로부터
+# 6개월'처럼 길이만 적고 날짜 범위를 주지 않을 때 종료일을 알 수 없으므로
+# 기존 기간 규칙과 같이 1년 365일·1개월 30일로 센 일수를 값으로 씁니다.
+_PERIOD_DURATION_TOKEN = re.compile(r"(?<![0-9])([0-9]{1,3}(?:\.[0-9]+)?)\s*(년|개월)")
+_PERIOD_YEAR_DAYS = Decimal("365")
+_PERIOD_MONTH_DAYS = Decimal("30")
+# 계약기간 문구가 아니라 계약서 서식·보관 안내에 딸린 어구입니다.
+_PERIOD_TAIL_EXCLUDES = ("보관", "기재")
+# 인용에 섞여 들어오는 표 제어문자·줄바꿈입니다.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+# 인용을 기간 어구와 첫 값까지만 남길 때의 최대 길이입니다.
+_PERIOD_CORE_LIMIT = 60
 # '기간'을 포함하지만 계약 수행 기간이 아닌 정상 문맥입니다.
 _PERIOD_EXCLUDES = (
     "평가",
@@ -556,6 +568,8 @@ def _contract_period(
     """
     if _PERIOD_ANCHOR_RE.search(sentence) is None:
         return None
+    if any(marker in sentence for marker in _PERIOD_TAIL_EXCLUDES):
+        return None
     for match in _PERIOD_ANCHOR_RE.finditer(sentence):
         local = _period_window(sentence, match)
         if _period_excluded(sentence, match):
@@ -571,14 +585,16 @@ def _contract_period(
             days = _DAY_COUNT.findall(cleaned)
             if days:
                 value = _decimal(days[-1])
-            elif _PERIOD_DURATION.search(cleaned) is not None or _open_started_period(local):
+            elif (duration_days := _period_duration_days(cleaned)) is not None:
+                value = duration_days
+            elif _open_started_period(local):
                 value = None
             else:
                 continue
         return _finding(
             PERIOD,
             unit,
-            local,
+            _period_core(local),
             value=value,
             unit_name="days",
             baseline=None,
@@ -591,6 +607,49 @@ def _contract_period(
 def _expand_short_years(text: str) -> str:
     """따옴표로 시작하는 두 자리 연도(‘27. 1. 1.)를 2000년대 연도로 펼칩니다."""  # noqa: RUF002
     return _SHORT_YEAR.sub(lambda found: str(2000 + int(found.group(1))), text)
+
+
+def _period_duration_days(text: str) -> Decimal | None:
+    """년·개월 단위 기간을 일수로 환산합니다(1년 365일, 1개월 30일)."""
+    total = Decimal("0")
+    found = False
+    for match in _PERIOD_DURATION_TOKEN.finditer(text):
+        days = _PERIOD_YEAR_DAYS if match.group(2) == "년" else _PERIOD_MONTH_DAYS
+        total += _decimal(match.group(1)) * days
+        found = True
+    return total if found else None
+
+
+def _period_core(window: str) -> str:
+    """기간 어구와 그 첫 값까지만 남긴 인용입니다.
+
+    같은 기간 문구가 문서 여러 곳에 반복되고 뒤에 무관한 표 셀이 붙는 공고문이
+    있습니다. 어구 뒤 첫 값까지만 인용으로 남겨, 꼬리만 다른 같은 기간 문장이
+    여러 행으로 복제되지 않게 합니다.
+    """
+    anchor = _PERIOD_ANCHOR_RE.search(window)
+    if anchor is None:
+        return window
+    end = _period_value_end(window, anchor.end())
+    core = _CONTROL_CHARS.sub(" ", window[anchor.start() : end]).strip(" ,;·ㆍ‧-")
+    return " ".join(core.split()) or window
+
+
+def _period_value_end(window: str, start: int) -> int:
+    """기간 어구 뒤에 오는 첫 값이 끝나는 위치입니다."""
+    dates = [match.end() for match in _DATE_RANGE_TOKEN.finditer(window, start)]
+    if dates and _date_range_days(window) is not None:
+        return dates[-1]
+    ends: list[int] = []
+    for pattern in (_DAY_COUNT, _PERIOD_DURATION):
+        match = pattern.search(window, start)
+        if match is not None:
+            ends.append(match.end())
+    if dates:
+        ends.append(dates[0])
+    if ends:
+        return min(ends)
+    return min(len(window), start + _PERIOD_CORE_LIMIT)
 
 
 def _period_window(sentence: str, match: re.Match[str]) -> str:

@@ -121,3 +121,12 @@ def test_start_date_without_end_marker_is_not_read_as_day_count() -> None:
     )
 
     assert findings == []
+
+
+def test_calendar_date_with_month_duration_counts_months() -> None:
+    # 날짜의 월·일(3월 1일)을 기간 일수로 읽지 않고, 개월 단위 기간만 일수로
+    # 환산합니다(1개월 30일).
+    findings = _period_findings("용역기간은 2027년 3월 1일부터 6개월이다.")
+
+    assert len(findings) == 1
+    assert findings[0].value == Decimal("180")

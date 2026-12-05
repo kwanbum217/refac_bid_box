@@ -110,6 +110,8 @@ _PERIOD_FRAGMENT_LIMIT = 40
 _PERIOD_FRAGMENT_TOKENS = ("~", "∼", "～", "-", "부터", "까지", "부터~", "~까지")  # noqa: RUF001
 _PERIOD_CARRY_BREAKERS = ("기간", "기한", "일정", "마감")
 _PERIOD_FRAGMENT_CHARS = re.compile(r"[0-9’'‘`~∼～.\-\s,()년월일부터까지]+")  # noqa: RUF001
+# 계약기간 인용을 비교할 때 무시하는 구분자입니다.
+_PERIOD_SIGNATURE_SKIPS = frozenset(":;,.()[]{}·ㆍ‧‥~∼～-–—")  # noqa: RUF001
 
 # 계약 종류별 지체상금률 기준표 키. YAML 은 물품을 제조·구매 호로 적습니다.
 BaselineKey = tuple[str, str, str]
@@ -189,6 +191,9 @@ def scan_risks(
     seen: set[tuple[str, str]] = set()
     # R7: 업종 조항은 같은 단위 안에서 가장 높은 심각도 하나만 남깁니다.
     industry_seen: dict[tuple[str, str, int], int] = {}
+    # 계약기간은 표 머리글·값을 이어 읽다 보면 같은 기간 문구가 여러 행으로
+    # 복제됩니다. 문구 서명으로 한 행만 남깁니다.
+    period_seen: dict[str, int] = {}
     heading = ""
     period_carry = _PeriodCarry()
     for unit in units:
@@ -221,6 +226,9 @@ def scan_risks(
                     ):
                         findings[previous] = finding
                     continue
+                if finding.clause == PERIOD:
+                    _merge_period_finding(findings, period_seen, finding)
+                    continue
                 key = (finding.clause, finding.quote)
                 if key in seen:
                     continue
@@ -228,6 +236,41 @@ def scan_risks(
                 findings.append(finding)
         heading = _clause_heading(unit.text) if include_industry else ""
     return findings
+
+
+def _merge_period_finding(
+    findings: list[RiskFinding], period_seen: dict[str, int], finding: RiskFinding
+) -> None:
+    """같은 기간 문구의 복제 행을 하나로 합칩니다.
+
+    인용이 다른 인용에 그대로 들어 있으면 같은 기간 문구로 봅니다(표 머리글이
+    앞에 붙은 행, 꼬리 셀만 다른 행). 합칠 때는 값이 있는 쪽, 더 긴 인용을
+    남깁니다.
+    """
+    signature = _period_signature(finding.quote)
+    if not signature:
+        findings.append(finding)
+        return
+    for existing, position in list(period_seen.items()):
+        if signature not in existing and existing not in signature:
+            continue
+        kept = findings[position]
+        if len(signature) > len(existing) or (kept.value is None and finding.value is not None):
+            findings[position] = finding
+            del period_seen[existing]
+            period_seen[signature] = position
+        return
+    period_seen[signature] = len(findings)
+    findings.append(finding)
+
+
+def _period_signature(quote: str) -> str:
+    """인용에서 구분자·공백을 지운 비교용 문자열입니다."""
+    return "".join(
+        character
+        for character in quote
+        if not character.isspace() and character not in _PERIOD_SIGNATURE_SKIPS
+    )
 
 
 def _normalize_line_wraps(text: str, *, unit_type: str) -> str:

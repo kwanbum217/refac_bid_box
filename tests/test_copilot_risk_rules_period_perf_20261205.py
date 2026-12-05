@@ -52,7 +52,6 @@ def test_period_reads_date_range_days(text: str, expected_days: int) -> None:
         "계약기간: 계약체결일로부터 2026. 12. 17.까지 (협의를 통해 조정 가능)",
         "과업기간: 계약체결일 ∼ 2026. 12. 31.",  # noqa: RUF001 - 공고문 원문 표기
         "계약기간 : 계약일 ~ 2027. 2. 28.",
-        "용역기간: 계약체결일로부터 12개월",
     ],
 )
 def test_period_reads_open_started_period(text: str) -> None:
@@ -96,8 +95,9 @@ def test_period_stops_at_bid_schedule_after_duration() -> None:
 
     findings = _clause_findings((text,), PERIOD)
 
+    # 개월 단위 기간은 일수로 환산하고, 뒤따르는 입찰일정 날짜는 값으로 읽지 않습니다.
     assert len(findings) == 1
-    assert findings[0].value is None
+    assert int(findings[0].value) == 360
 
 
 @pytest.mark.parametrize(
@@ -187,3 +187,77 @@ def test_performance_limit_ignores_evaluation_amounts(
     monkeypatch.setattr(settings, "COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED", True)
 
     assert _clause_findings((text,), PERFORMANCE_LIMIT) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected_days",
+    [
+        ("나. 과업기간 : 착수일로부터 6개월", 180),
+        ("용역기간 : 착공일로부터 20개월", 600),
+        ("용역기간 : 착수일로부터 37개월", 1110),
+        ("계약기간은 계약체결일로부터 2년으로 한다.", 730),
+    ],
+)
+def test_period_converts_month_and_year_duration_to_days(text: str, expected_days: int) -> None:
+    findings = _clause_findings((text,), PERIOD)
+
+    assert len(findings) == 1
+    assert findings[0].value is not None
+    assert int(findings[0].value) == expected_days
+
+
+def test_period_collapses_repeated_phrase_with_different_tails() -> None:
+    texts = (
+        "나. 과업기간 : 착수일로부터 6개월, - 공동조사 : 122.44km(차도)",
+        "나. 과업기간 : 착수일로부터 6개월, - 목표공동 : 18개",
+        "나. 과업기간 : 착수일로부터 6개월, - 신속복구 : 친환경 유동성채움재 주입 16개",
+        "나. 과업기간 : 착수일로부터 6개월, 4. 주요업무 사전승인",
+        "나. 과업기간 : 착수일로부터 6개월, a.",
+    )
+
+    findings = _clause_findings(texts, PERIOD)
+
+    assert len(findings) == 1
+    assert int(findings[0].value) == 180
+
+
+def test_period_collapses_repeated_work_period_rows() -> None:
+    texts = (
+        "- 작업기간 : 착수일로부터 12개월",
+        "- 작업기간 : 착수일로부터 12개월, - 발주청 지원 사항 등",
+        "- 작업기간 : 착수일로부터 12개월, ․ 투입장비 : 덤프트럭(2.5톤) 1대",  # noqa: RUF001
+    )
+
+    findings = _clause_findings(texts, PERIOD)
+
+    assert len(findings) == 1
+    assert int(findings[0].value) == 360
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        (
+            "운반업자는 폐기물의 수집‧운반을 위탁한 자와 상호‧소재지‧대표자 및 위탁계약기간, "
+            "폐기물의 종류별 수량, 운반단가(또는 운반비), 폐기물의 성상 및 취급시 주의사항, "
+            "폐기물의 종류별 운반장소(출발지 및 도착지) 등의 내용을 기재한 위탁운반계약서를 "
+            "작성‧체결하여야 하고, 그 계약서를 3년간 보관하여야 한다."
+        ),
+        (
+            "종처리업자 또는 종합처리업자는 폐기물배출자와 상호‧소재지‧대표자 및 위탁계약기간, "
+            "폐기물의 종류별 수량, 처리단가(또는 처리비), 폐기물의 성상 및 취급시 주의사항, "
+            "폐기물의 종류별 처리방법 등의 내용을 기재한 위탁처리계약서를 작성‧체결하고, "
+            "그 계약서를 3년간 보관하여야 한다."
+        ),
+    ],
+)
+def test_period_ignores_document_retention_wording(text: str) -> None:
+    assert _clause_findings((text,), PERIOD) == []
+
+
+def test_period_reads_insurance_notice_contract_dates() -> None:
+    findings = _clause_findings(("계약기간 2027. 1. 1.(00:00) ~ 2028. 1. 1.(00:00)",), PERIOD)
+
+    assert len(findings) == 1
+    assert findings[0].value is not None
+    assert int(findings[0].value) == 366
