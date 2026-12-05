@@ -1,7 +1,7 @@
 # AI 입찰 의사결정 코파일럿 1~4단계 설계
 
 > **작성일**: 2026-11-30
-> **수정일**: 2026-12-01
+> **수정일**: 2026-12-04
 > **상태**: 1~4단계 중 결정 없이 가능한 범위 구현·병합 완료(2026-12-01). 남은 것은 완료 기준 검증, 정답 세트 검수, D4-3·D4-5 결정 대기 과업
 > **입력**: 구글 문서 '9차 회의자료' "AI인텔리전스 활용 방안" 예시 화면 4장(2026-11-29 목업)과 수정 방향 요약
 > **원칙 요약**: 규칙·통계 우선, 모든 판정에 근거, 낙찰 확률 표현 금지, 기존 테이블 불변, 결제는 마지막
@@ -63,7 +63,7 @@
 | --- | --- | --- |
 | 공고 면허 제한 | `bid_announcement_license_limits` (`lcns_lmt_nm`, `permsn_indstryty_list`, `lmt_grp_no`, `lmt_sno`) | 01 카드 면허 판정 |
 | 공고 참가 가능 지역 | `bid_announcement_participation_regions` (`prtcpt_psbl_rgn_nm`) | 01 카드 지역 판정 |
-| 면허 코드 추출 | `src/app/services/search_index.py:41` `extract_license_codes` | 공고 제한과 사용자 코드 비교 |
+| 면허 코드 추출 | `src/app/services/search_index.py:46` `extract_license_codes` | 공고 제한과 사용자 코드 비교 |
 | 사용자 관심 업종·지역 | `account_bid_preferences.license_codes`, `region_code` (`src/app/models/bid_preferences.py:51`, `:57`) | 1단계 판정 기준(관심 업종, 5.2.3 주의) |
 | 발주처 사정률 통계 | `institution_sajeong_rate_stats` (`scope`, `institution_name`, `category`, `window_days`, `sample_count`, `min_rate`, `max_rate`) | 03 카드 |
 | 낙찰 구간 분위 | `win_interval_stats`, `src/app/services/win_interval_stats.py:61` (p05~p95) | 03 카드 분포, 예시 1 분포 막대 |
@@ -152,9 +152,13 @@ flowchart LR
 
 | 대상 | 키 | 수명 | 무효화 |
 | --- | --- | --- | --- |
-| 공고 측 사실(제한·지역·통계 묶음) | `copilot:notice:{no}:{ord}:v1` | 6시간 | 공고 재수집, 통계 재계산 시 접두 삭제 |
+| 발주처 단위 집계 2종 | `copilot:market:v1` | 6시간 | 발주처 재수집·통계 재계산 시 접두 삭제 |
+| 공고 측 사실(제한·지역·통계 묶음) | 미구현(설계 키 `copilot:notice:{no}:{ord}:v1`) | - | - |
 | 사용자 측 판정 | 캐시하지 않음 | - | 공고 측 사실 + 사용자 정보로 매 요청 계산(가벼움) |
-| 목록 칩 묶음 | `copilot:chips:{no}:{ord}:v1` | 6시간 | 위와 같음 |
+| 목록 칩 묶음 | 미구현(설계 키 `copilot:chips:{no}:{ord}:v1`) | - | - |
+
+2026-12-04 확인: 실제 캐시는 `src/app/services/copilot/market.py:92-93` 의 `copilot:market:v1`
+6시간뿐입니다. 칩 엔드포인트(`src/app/api/v1/copilot.py:363-403`)에는 캐시가 없습니다.
 
 ---
 
@@ -190,7 +194,7 @@ flowchart LR
 | 면허 그룹 | `lmt_grp_no` 로 묶는다. 그룹 간 관계(OR/AND)는 착수 전 실데이터로 확인한다(5.2.4) |
 | 면허 일치 | 제한 행 텍스트에서 `extract_license_codes` 로 코드를 뽑아 사용자 코드와 비교 |
 | 제한 없음 | 면허 제한 행이 0건이면 `license` 항목 `ok`, 문구 "면허 제한 없음" |
-| 지역 일치 | 참가 가능 지역 이름을 기존 지역 별칭 규칙(`bid_queries.py:396` 와 같은 함수)으로 코드화해 비교. 행 0건이면 "지역 제한 없음" |
+| 지역 일치 | 참가 가능 지역 이름을 `normalize_region_code` 와 `src/app/services/copilot/qualification.py:176-198` 의 별칭 규칙으로 코드화해 비교. 행 0건이면 "지역 제한 없음" |
 | 판정 | 모든 항목 `ok` → `GO`. `fail` 1개 이상 → `NO_GO`. `fail` 없이 `unknown`/`warn` 있음 → `CHECK`("확인 필요") |
 | 사용자 정보 없음 | 관심 업종·지역 미등록이면 `CHECK` + "마이페이지에서 업종·지역을 등록하세요" |
 | 실적·부정당 | 1단계는 항목을 `unknown` 으로 두고 "준비 중" 표시. 판정을 GO 로 올리지 못하게 `CHECK` 에 영향(P3) |
@@ -525,7 +529,10 @@ flowchart LR
 | 1 | 없음 | 0 |
 | 2 | `copilot_usage_events`, `copilot_plans`, `account_copilot_entitlements`, `copilot_usage_ledger`, `account_held_licenses`, `account_performance_records` | 6 |
 | 3 | `bid_attachment_files`, `bid_attachment_texts`, `bid_risk_findings` | 3 |
-| 4 | `account_business_identities`, `g2b_sanctions`, `account_win_records`, `billing_*` 5종, `copilot_plan_prices`, `organizations`, `organization_members` | 11 |
+| 4 | `account_business_identities`, `g2b_sanctions`, `account_win_records`, `billing_*` 5종(계획), `copilot_plan_prices`, `organizations`, `organization_members` | 11 |
+
+2026-12-04 확인: 4단계 11개 중 구현된 것은 `billing_credit_ledger` 1개를 포함한 7개입니다.
+`billing_customers`·`billing_subscriptions`·`billing_payments`·`billing_invoices` 4종은 모델이 없습니다.
 
 모든 새 테이블은 `utf8mb4` / `utf8mb4_unicode_ci` 를 명시한다(운영 기본 콜레이션 `0900_ai_ci` 와의 조인 충돌 방지). 마이그레이션은 테이블 생성만 하고, 운영 DB 적용은 리뷰 후 별도 승인한다.
 

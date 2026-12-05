@@ -21,7 +21,7 @@ Phase 4 ML 추론/RAG 최적화 스킬은 추론 모델 동적 로드의 병목�
 
 | 구분 | 필수 요구사항 | 확인 명령 |
 | :--- | :--- | :--- |
-| ML 가중치 | ML 레지스트리 / 가중치 바이너리 존재 | `ls ml_registry/` 또는 `ls apps/predictions/model_files/` |
+| ML 가중치 | ML 레지스트리 / 가중치 바이너리 존재 | `ls ml_registry/` 또는 `ls data/model_files/` |
 | ChromaDB | ChromaDB 백업 및 접근 경로 | `ls chroma_db/` |
 | Gemini API | Google GenAI 키 설정 | `python -c "import google.genai"` |
 

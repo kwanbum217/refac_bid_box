@@ -47,7 +47,7 @@ graph TD
 ## 단계별 실행
 
 ### 0. 사전 확인
-원본 MySQL 데이터베이스 연결과 ML 가중치 파일(`apps/predictions/model_files/`)을 확인합니다.
+원본 MySQL 데이터베이스 연결과 ML 가중치 파일(`data/model_files/`)을 확인합니다.
 
 ### 1. DB 풀 덤프 및 행 수 수집
 ```bash

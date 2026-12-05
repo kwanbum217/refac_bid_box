@@ -1,7 +1,7 @@
 # refac_bid_box — Agent Guidelines (정본)
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-09-02
+> **수정일**: 2026-12-04
 > **버전**: v0.2.1
 > 본 파일은 모든 AI 코딩 에이전트가 공유하는 **단일 진실 원천(Single Source of Truth)** 입니다.
 > 규칙을 편집할 때는 반드시 이 파일만 수정합니다. 상세한 다중 에이전트 매핑은 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
@@ -54,8 +54,9 @@ G3 는 일회성 과업이 아니라 상시 과제입니다. 기능이 동작하
 | 검색 엔진 | Meilisearch | Compose 필수 서비스. `MEILI_ENABLED`로 제어, 공고·낙찰 목록 읽기 모델 전용 |
 | 태스크 큐 | Arq (asyncio + Redis) | 경량 비동기 태스크 큐 |
 | ML | LightGBM, CatBoost, scikit-learn | 기존 스택 유지 |
-| 벡터DB | ChromaDB (유지) | 원본 `bidding_kb` 1개 컬렉션 스냅샷 보존 최우선 (G1) |
+| 벡터DB | ChromaDB, Ollama bge-m3 임베딩 | `bidding_kb` 스냅샷 보존 (G1) |
 | LLM | Ollama gemma4:e2b (기본), Google Gemini (대체/선택) | 의도 분류, 요약, RAG |
+| 프런트엔드 | React 19 + Vite 6 (npm) | `frontend/` |
 | 패키지 관리 | uv + pyproject.toml | pip 대체 |
 | 컨테이너 | Docker + docker-compose | 크로스 플랫폼 표준 (G2) |
 

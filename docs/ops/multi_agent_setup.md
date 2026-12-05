@@ -1,7 +1,7 @@
 # 다중 에이전트 셋업 가이드
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-08-15
+> **수정일**: 2026-12-04
 > **버전**: v1.2
 > **목적**: opencode, Cursor, Codex, Claude Code, Antigravity 등 서로 다른 AI 코딩 에이전트를 돌아가며 사용해도, 세션 시작 시 동일한 프로젝트 규칙이 자동으로 로드되고 Orca로 섹션 협업을 조율하도록 하는 아키텍처를 설명합니다.
 
@@ -136,7 +136,7 @@
 | 탐색 제한 | `search_scope` 기본 `deny_by_default`. 허용 glob 외 저장소 grep 금지 |
 | 아티팩트 전달 | 상세 분석·벤치마크 표는 파일 아티팩트로 커밋 |
 | 컴팩트 `worker_done` | `--body`는 3문장 이내 요약, `reportPath`/아티팩트 목록으로 상세 분리 |
-| 모델 라우팅 | Antigravity Gemini Flash Medium이 기본 워커입니다. Flash High는 high 위험도 Task에만 `WORKER_MODEL_NOTICE`와 함께 승격하며, OpenCode 무료는 결정론적·병렬 조사 전용이고 병합·판정은 코디네이터가 맡습니다 |
+| 모델 라우팅 | 빌더 기본은 Command Code 경유 `deepseek/deepseek-v4.1-flash`(`cmd-deepseek-flash`)입니다. Gemini Flash Medium은 investigator·benchmarker·documenter 기본이고, Flash High는 high 위험도 Task에만 `WORKER_MODEL_NOTICE`와 함께 승격합니다. OpenCode 무료는 결정론적·병렬 조사 전용이고 병합·판정은 코디네이터가 맡습니다 |
 
 `opencode.json`은 `instructions: ["AGENTS.md"]` 단일 자동 로드이며 `SKILLS.md`
 중복 주입을 하지 않습니다. `AGENTS.md`에 `@SKILLS.md` 자동 import도 존재하지
@@ -197,7 +197,7 @@
 | `opencode.json` | opencode instructions 설정 |
 | `.antigravity/rules.md` | Antigravity 핵심 규칙 요약본 (12,000자 캡 준수) |
 | `.cursor/rules/*.mdc` | Cursor 핵심 규칙 (00-core) 및 Phase 0~7 스킬 규칙 (01~08) |
-| `.agents/skills/{스킬명}/` | 스킬 정본 (Phase 0~7 8개 스킬) |
+| `.agents/skills/{스킬명}/` | 스킬 정본 (Phase 0~7 포함 15개 스킬) |
 | `.claude/skills/{스킬명}/` | Claude Code 전용 스킬 1:1 미러 (생성물) |
 | `.opencode/skills/{스킬명}/` | opencode 전용 스킬 1:1 미러 (생성물) |
 | `scripts/sync_skill_mirrors.py` | 정본을 두 미러로 복제 (`make sync-skills`) |
@@ -225,7 +225,7 @@ make sync-skills                               # 같은 동작
 **심볼릭 링크로 통합하지 않는 이유는 G2 입니다.** Windows 의 Git 은 `core.symlinks` 와
 권한이 갖춰지지 않으면 링크를 텍스트 파일로 체크아웃하므로, 그 환경에서 각 CLI 의 스킬
 탐색이 오류 없이 조용히 깨집니다. 저장소에 추적되는 심볼릭 링크를 두지 않는 것이 현재
-방침이며, 중복 비용(추적 파일 36개, 총 408K)보다 크로스 플랫폼 동일성을 우선합니다.
+방침이며, 중복 비용(추적 파일 30개, 약 363K)보다 크로스 플랫폼 동일성을 우선합니다.
 
 ---
 

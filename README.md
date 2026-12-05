@@ -56,6 +56,7 @@
 | ML | LightGBM, CatBoost, scikit-learn | 기존 스택 유지 |
 | 벡터DB | ChromaDB (유지) | 원본 `bidding_kb` 1개 컬렉션 스냅샷 보존 최우선 (G1) |
 | LLM | Ollama gemma4:e2b (기본), Google Gemini (대체/선택) | 의도 분류, 요약, RAG |
+| 프런트엔드 | React 19 + Vite 6 (npm) | 사용자 화면. `frontend/` |
 | 패키지 관리 | uv + pyproject.toml | pip 대체 |
 | 컨테이너 | Docker + docker-compose | 크로스 플랫폼 표준 (G2) |
 
@@ -71,9 +72,9 @@
 
 ### 적격심사 규칙 범위
 
-`src/app/services/evaluation_rules.py` 는 적격심사 산식 규칙을 규칙 ID 기준 206종으로
-담고 있습니다. 표의 건수는 규칙 항목 수이고, 상수 사이에 같은 규칙 ID 가 겹쳐 252개
-항목이 206종이 됩니다.
+`src/app/services/evaluation_rules.py` 는 적격심사 산식 규칙을 담고 있습니다. 규칙 ID 기준
+종수와 최근 12개월 적용 건수는 [`docs/context/CURRENT_STATE.md`](docs/context/CURRENT_STATE.md)
+2장 `rule_coverage` 를 정본으로 삼습니다. 아래 표는 규칙 상수별 항목 수입니다.
 
 | 구분 | 규칙 상수 | 항목 수 |
 | --- | --- | ---: |
@@ -85,11 +86,10 @@
 | 환경부 건설폐기물처리용역 | `MOE_CDW_RULES` | 6 |
 | 행안부 학술연구 띠 | `MOIS_ACADEMIC_BAND_RULES` | 2 |
 
-최근 12개월 Servc 적격심사 공고 31,305건 기준(2026-10-19 판정) 지역 규칙 1,872건,
-조달청·전국 기준 19,459건, 기관 규칙 63건에 적용됐고 9,911건은 계산이 차단됩니다.
+최근 12개월 Servc 적격심사 공고 적용·차단 건수는
+[`docs/context/CURRENT_STATE.md`](docs/context/CURRENT_STATE.md) 2장 `rule_coverage` 를 따릅니다.
 차단된 공고 가운데 지자체 기준 미확보(`LOCAL_RULE_NOT_FOUND`)와 수기심사 공고는
-B·k·기준비율·통과점수를 직접 입력해 계산합니다. 근거는
-[`docs/handoff/handoff_20261019_close.md`](docs/handoff/handoff_20261019_close.md) 7절입니다.
+B·k·기준비율·통과점수를 직접 입력해 계산합니다.
 
 ### 기능 활성화 설정
 
@@ -129,7 +129,7 @@ make migrate-verify
 make model-verify
 make test-data-assets
 
-# 전체 Docker 스택 시동 (앱·Arq·MySQL·Redis·Meilisearch)
+# 전체 Docker 스택 시동 (앱·워커·프런트·DB·Redis·Meilisearch·관측성)
 make up
 
 # 로컬 코드만 FastAPI로 실행할 때

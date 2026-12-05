@@ -21,16 +21,16 @@ Phase 6 프론트엔드/스트리밍 스킬은 RAG 챗봇 답변 생성 과정�
 
 | 구분 | 필수 요구사항 | 확인 명령 |
 | :--- | :--- | :--- |
-| API | Phase 3/4 비동기 챗봇 API 연동 | `curl http://localhost:8000/api/v1/chatbot/health` |
-| FE Stack | Vanilla JS / HTMX / SSE Client | `ls templates/` |
+| API | Phase 3/4 비동기 챗봇 API 연동 | `curl http://localhost:8000/api/v1/health/ready` |
+| FE Stack | React 19 / SSE Client | `ls frontend/src/` |
 
 ## 디렉토리 구조 및 핵심 자산
 
 | 경로 | 역할 |
 | :--- | :--- |
-| `templates/` | HTML 템플릿 및 스트리밍 클라이언트 컴포넌트 |
-| `src/app/api/chatbot.py` | SSE/WebSocket 스트리밍 엔드포인트 |
-| `static/js/chat_stream.js` | SSE 수신 및 Mermaid 차트 동적 렌더링 |
+| `src/app/templates/` | Jinja2 HTML 템플릿 |
+| `src/app/api/v1/chatbot.py` | SSE/WebSocket 스트리밍 엔드포인트 |
+| `frontend/src/chatStreamHandler.ts`, `sseParser.ts` | SSE 수신 파싱과 화면 반영 |
 
 ## 핵심 워크플로우
 

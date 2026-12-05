@@ -1,7 +1,7 @@
 # refac_bid_box AI Agent Skills & Context Index
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-08-14
+> **수정일**: 2026-12-04
 > **버전**: v0.2.0
 > **용도**: Coordinator 및 Standalone 에이전트용 **선택형 프로젝트 컨텍스트 & 스킬 인덱스**입니다.
 > **주의**: Orca 워커(Worker Plane)는 본 문서를 읽지 않으며, 코디네이터가 주입한 `ORCA_TASK_CAPSULE_V2`의 허용 파일 목록만 참조합니다.
@@ -71,11 +71,11 @@ refac_bid_box는 **공공조달(G2B/나라장터) 입찰 데이터 수집·분�
 
 | 계층 | 역할 |
 | --- | --- |
-| `src/app/` | 백엔드 애플리케이션 (FastAPI/Django ASGI) — bids/chatbot/predictions/accounts API |
+| `src/app/` | 백엔드 애플리케이션 (FastAPI ASGI, Jinja2 템플릿) — bids/chatbot/predictions/accounts API |
 | `src/ml/` | ML 도메인 — 싱글톤 모델 로드, 통합 특징 함수, 학습기, 레지스트리 |
 | `src/tasks/` | 비동기 태스크 (Arq) — G2B 수집, 재학습, KB 업데이트 |
-| `src/rag/` | RAG 엔진 — ChromaDB 검색 + Ollama gemma4:e4b (기본) / Gemini (대체) |
-| `migrations/` | DB 마이그레이션 (기존 19개 히스토리 보존) |
+| `src/rag/` | RAG 엔진 — ChromaDB 검색 + Ollama gemma4:e2b (기본) / Gemini (대체) |
+| `migrations/` | DB 마이그레이션 — 원본 Django 19개 이력은 문서로 보존, Alembic 리비전 35개 |
 | `docker/` | Docker 구성 — MySQL + Redis + app + worker |
 
 비협상 원칙 (non-negotiable):

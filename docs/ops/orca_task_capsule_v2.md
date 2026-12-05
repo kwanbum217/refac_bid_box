@@ -1,6 +1,7 @@
 # Orca Task Capsule v2 및 보고 계약 규약
 
 > **작성일**: 2026-08-15
+> **수정일**: 2026-12-04
 > **버전**: v2.0.0
 > **상태**: 확정 정본
 > **대상**: Orca 코디네이터, 빌더 워커, 리뷰어 워커, 감사 에이전트
@@ -645,13 +646,13 @@ orca orchestration ask --from <worker_handle> --dispatch-capability <dcap> \
 
 > **주의**: `AskUserQuestion` 도구는 로컬 UI에 갇히므로 절대 호출하지 않고 CLI `orca orchestration ask`를 사용합니다.
 
-### 6.3 하트비트 (`heartbeat`)
+### 6.3 상태 하트비트 (`status`)
 
 워커는 5분 이상 소요되는 활성 작업 중에 정기적으로 하트비트를 전송하여 생존 상태를 코디네이터에 알립니다.
 
 ```bash
 orca orchestration send --from <worker_handle> --dispatch-capability <dcap> \
-  --type heartbeat --subject "alive" \
+  --type status --subject "alive" \
   --task-id <task_id> --dispatch-id <dispatch_id> \
   --phase "implementing"
 ```

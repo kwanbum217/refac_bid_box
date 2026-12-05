@@ -523,7 +523,7 @@ stdout 만 파싱하며, 파싱할 JSON 이 없으면 "빈 결과" 로 삼키지
 
 코디네이터는 워커 산출물을 무검증 신뢰하지 않고 다음 3단계로 검증합니다.
 
-1. **Level 1 (결정론적 기계 검증)**: 코디네이터가 `python3 scripts/orca_level1_gate.py` 단일 호출로 10대 게이트(변경 파일, 범위, 테스트, 규칙, 린터, 리뷰 보고, gitignore, 커밋 메시지, 금지 lockfile, 명령 실재성)를 한 번에 검증합니다 (종료 코드: 0 통과, 1 게이트 실패, 2 도구 오류).
+1. **Level 1 (결정론적 기계 검증)**: 코디네이터가 `python3 scripts/orca_level1_gate.py` 단일 호출로 11대 게이트(변경 파일, 범위, 테스트, 규칙, 린터, 리뷰 보고, gitignore, 커밋 메시지, 금지 lockfile, 명령 실재성, 실패→통과 증명)를 한 번에 검증합니다 (종료 코드: 0 통과, 1 게이트 실패, 2 도구 오류).
    ```bash
    python3 scripts/orca_level1_gate.py --base main --branch <작업브랜치> --repo <워크트리경로> --tests '<대상 테스트>' --capsule <Capsule 경로>
    ```
