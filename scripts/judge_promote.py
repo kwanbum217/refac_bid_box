@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import json
 import subprocess  # nosec B404 - 고정된 게이트 명령 목록으로만 외부 도구를 호출합니다
@@ -28,6 +29,92 @@ from src.app.services.judge.evaluate import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts" / "judge_promotion"
 AUDIT_LOG_PATH = PROJECT_ROOT / "data" / "judge_promotion_audit.log"
+
+PROTECTED_PATHS = (
+    Path("scripts/judge_promote.py"),
+    Path("scripts/eval_method_reclass_rules.py"),
+    Path("scripts/judge_snapshot_diff.py"),
+    Path("scripts/copilot_risk_snapshot_diff.py"),
+    Path("scripts/premerge_judge_promotion_gate.py"),
+    Path("src/app/services/judge/evaluate.py"),
+    Path("config/judge_autopilot.json"),
+)
+
+ALLOWLIST_PATTERNS = (
+    "src/app/services/judge/plugins/*.py",
+    "src/app/services/method_reclass_rules.py",
+    "src/app/services/copilot_risk*.py",
+    "src/app/services/judge/rules*.py",
+    "tests/test_*.py",
+    "artifacts/judge_promotion/*",
+    "data/judge_expect/*",
+)
+
+REJECTION_PROTECTED_CHANGED = "protected_changed"
+REJECTION_DISALLOWED_CHANGE = "disallowed_change"
+
+
+def _git_changed_files(base_repo: Path, candidate_repo: Path) -> list[Path]:
+    """기준 체크아웃 대비 후보 체크아웃에서 변경된 파일 목록을 반환합니다."""
+    # 두 저장소가 공통 조상을 가지므로 merge-base 를 사용해 공통 커밋을 찾는다
+    try:
+        merge_base = _git_output(candidate_repo, "merge-base", "HEAD", "base")
+    except PromotionInputError:
+        # base 브랜치가 없는 경우 upstream 을 시도
+        merge_base = _git_output(candidate_repo, "merge-base", "HEAD", "base@{upstream}")
+    result = _run_subprocess(
+        ["git", "diff", "--name-only", merge_base, "HEAD"],
+        cwd=candidate_repo,
+        accepted_returncodes=(0, 1),
+    )
+    changed = [Path(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+    return changed
+
+
+def _is_protected_path(path: Path, gold_paths: Sequence[Path]) -> bool:
+    """경로가 보호 대상인지 확인합니다. path는 레포 루트 기준 상대 경로여야 합니다."""
+    relative = path
+    for protected in PROTECTED_PATHS:
+        if relative == protected or relative.is_relative_to(protected):
+            return True
+    for gold in gold_paths:
+        try:
+            gold_relative = gold.relative_to(PROJECT_ROOT)
+        except ValueError:
+            continue
+        if relative == gold_relative or relative.is_relative_to(gold_relative):
+            return True
+    return False
+
+
+def _is_allowlisted(path: Path) -> bool:
+    """경로가 허용 목록 패턴에 매칭되는지 확인합니다. path는 레포 루트 기준 상대 경로여야 합니다."""
+    relative_str = path.as_posix()
+    return any(fnmatch.fnmatch(relative_str, pattern) for pattern in ALLOWLIST_PATTERNS)
+
+
+def _validate_candidate_changes(
+    base_repo: Path, candidate_repo: Path, gold_paths: Sequence[Path]
+) -> tuple[str | None, list[Path]]:
+    """후보 변경사항이 보호 경로를 건드리지 않고 허용 목록 내에만 있는지 검증합니다.
+
+    Returns:
+        tuple: (거부 사유, 위반 파일 목록). 거부 사유가 없으면 (None, []).
+    """
+    changed_files = _git_changed_files(base_repo, candidate_repo)
+    protected_violations: list[Path] = []
+    disallowed_violations: list[Path] = []
+    for file_path in changed_files:
+        if _is_protected_path(file_path, gold_paths):
+            protected_violations.append(file_path)
+        elif not _is_allowlisted(file_path):
+            disallowed_violations.append(file_path)
+    if protected_violations:
+        return REJECTION_PROTECTED_CHANGED, protected_violations
+    if disallowed_violations:
+        return REJECTION_DISALLOWED_CHANGE, disallowed_violations
+    return None, []
+
 
 DOMAIN_METHOD_RECLASS = "method_reclass"
 DOMAIN_COPILOT_RISK = "copilot_risk"
@@ -532,12 +619,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             cwd=candidate_repo,
         )
         dirty = dirty_result.stdout.strip()
+
         work_dir = (
             args.work_dir.resolve()
             if args.work_dir is not None
             else (PROJECT_ROOT / ".cache" / "judge_promote" / f"{args.domain}_{rule_version}")
         )
         work_dir.mkdir(parents=True, exist_ok=True)
+
+        # 후보 변경사항이 보호 경로나 허용 목록 위반인지 사전 검증
+        reject_reason, _ = _validate_candidate_changes(base_repo, candidate_repo, gold_paths)
+        if reject_reason:
+            forced_reasons = [reject_reason]
+            baseline = work_dir / "baseline_unavailable.tsv"
+            baseline.touch()
+            request = PromotionRequest(
+                domain=args.domain,
+                rule_version=rule_version,
+                base_version=base_version,
+                branch=branch,
+                commit=commit,
+                baseline_snapshot=baseline,
+                gold_paths=gold_paths,
+                forced_rejection_reasons=tuple(forced_reasons),
+            )
+            evidence = evaluate(request)
+            evidence["candidate_tree"] = candidate_tree
+            evidence["expect_file_sha256"] = _sha256(expect)
+            evidence_path = ARTIFACT_DIR / f"{args.domain}_{rule_version}.json"
+            write_evidence(evidence_path, evidence)
+            _append_audit(
+                domain=args.domain,
+                rule_version=rule_version,
+                commit=commit,
+                result=str(evidence["result"]),
+            )
+            if args.as_json:
+                print(json.dumps(evidence, ensure_ascii=False, indent=2))
+            else:
+                print(f"{evidence['result']}: {evidence_path}")
+            return 0 if evidence["result"] == "promoted" else 1
 
         forced_reasons: list[str] = []
         if base_version == rule_version:

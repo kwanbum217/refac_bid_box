@@ -26,8 +26,17 @@ def _repo(root: Path, version: str) -> Path:
     return repo
 
 
-def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: int = 0) -> None:
+def _fake_process(
+    monkeypatch: Any,
+    *,
+    candidate_errors: int = 0,
+    unexpected: int = 0,
+    changed_files: list[str] | None = None,
+) -> None:
     import scripts.judge_promote as module
+
+    if changed_files is None:
+        changed_files = []
 
     def fake_run(command: list[str], **kwargs: Any) -> Any:
         import subprocess
@@ -41,6 +50,11 @@ def _fake_process(monkeypatch: Any, *, candidate_errors: int = 0, unexpected: in
                 return subprocess.CompletedProcess(command, 0, stdout="tree123\n", stderr="")
             if command[1:3] == ["status", "--porcelain"]:
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if len(command) >= 4 and command[1:4] == ["merge-base", "HEAD", "base"]:
+                return subprocess.CompletedProcess(command, 0, stdout="base_commit\n", stderr="")
+            if len(command) >= 3 and command[1:3] == ["diff", "--name-only"]:
+                stdout = "\n".join(changed_files) + ("\n" if changed_files else "")
+                return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
             raise AssertionError(command)
 
         script = command[3]
@@ -850,3 +864,236 @@ def test_force_argument_is_rejected(tmp_path: Path) -> None:
         _run_cli(["--force"])
 
     assert exc.value.code == 2
+
+
+def test_protected_path_changed_in_candidate_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보 브랜치가 보호된 경로(예: evaluate.py)를 변경하면 승격이 기각된다."""
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+
+    # 후보 저장소에서 보호된 파일(evaluate.py) 변경
+    protected_file = candidate / "src/app/services/judge/evaluate.py"
+    protected_file.parent.mkdir(parents=True, exist_ok=True)
+    protected_file.write_text("# tampered\n", encoding="utf-8")
+
+    # Git diff를 시뮬레이션하기 위해 fake_run에서 merge-base와 diff 명령 처리
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        import subprocess
+
+        if command[0] == "git":
+            if command[1:3] == ["rev-parse", "--abbrev-ref"]:
+                return subprocess.CompletedProcess(command, 0, stdout="candidate\n", stderr="")
+            if command[1:3] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(command, 0, stdout="abc123\n", stderr="")
+            if command[-1].endswith("^{tree}"):
+                return subprocess.CompletedProcess(command, 0, stdout="tree123\n", stderr="")
+            if command[1:3] == ["status", "--porcelain"]:
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if len(command) >= 4 and command[1:4] == ["merge-base", "HEAD", "base"]:
+                return subprocess.CompletedProcess(command, 0, stdout="base_commit\n", stderr="")
+            if command[1:3] == ["diff", "--name-only"]:
+                # 보호된 파일이 변경되었다고 시뮬레이션
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="src/app/services/judge/evaluate.py\n", stderr=""
+                )
+            raise AssertionError(f"Unexpected git command: {command}")
+
+        # 게이트 스크립트 호출은 하지 않음 (사전 검증에서 기각되어야 함)
+        raise AssertionError(f"Gate script should not be called: {command}")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    artifacts = tmp_path / "artifacts"
+    audit = tmp_path / "audit.log"
+    monkeypatch.setattr(module, "ARTIFACT_DIR", artifacts)
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", audit)
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+        ]
+    )
+    assert code == 1
+
+    evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
+    assert evidence["result"] == "rejected"
+    assert "protected_changed" in evidence["rejection_reasons"]
+
+
+def test_disallowed_change_in_candidate_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보 브랜치가 허용 목록에 없는 파일을 변경하면 승격이 기각된다."""
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+
+    # 후보 저장소에서 허용되지 않은 파일 변경
+    disallowed_file = candidate / "src/app/services/unrelated.py"
+    disallowed_file.parent.mkdir(parents=True, exist_ok=True)
+    disallowed_file.write_text("# unrelated change\n", encoding="utf-8")
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        import subprocess
+
+        if command[0] == "git":
+            if command[1:3] == ["rev-parse", "--abbrev-ref"]:
+                return subprocess.CompletedProcess(command, 0, stdout="candidate\n", stderr="")
+            if command[1:3] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(command, 0, stdout="abc123\n", stderr="")
+            if command[-1].endswith("^{tree}"):
+                return subprocess.CompletedProcess(command, 0, stdout="tree123\n", stderr="")
+            if command[1:3] == ["status", "--porcelain"]:
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if len(command) >= 4 and command[1:4] == ["merge-base", "HEAD", "base"]:
+                return subprocess.CompletedProcess(command, 0, stdout="base_commit\n", stderr="")
+            if command[1:3] == ["diff", "--name-only"]:
+                # 허용되지 않은 파일이 변경되었다고 시뮬레이션
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="src/app/services/unrelated.py\n", stderr=""
+                )
+            raise AssertionError(f"Unexpected git command: {command}")
+
+        raise AssertionError(f"Gate script should not be called: {command}")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    artifacts = tmp_path / "artifacts"
+    audit = tmp_path / "audit.log"
+    monkeypatch.setattr(module, "ARTIFACT_DIR", artifacts)
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", audit)
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+        ]
+    )
+    assert code == 1
+
+    evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
+    assert evidence["result"] == "rejected"
+    assert "disallowed_change" in evidence["rejection_reasons"]
+
+
+def test_allowlisted_changes_pass(tmp_path: Path, monkeypatch: Any) -> None:
+    """후보 브랜치가 허용 목록 내의 파일만 변경하면 사전 검증을 통과한다."""
+    import scripts.judge_promote as module
+
+    base, candidate, gold, expect = _inputs(tmp_path)
+
+    # 후보 저장소에서 허용된 파일(플러그인) 변경
+    plugin_file = candidate / "src/app/services/judge/plugins/custom_plugin.py"
+    plugin_file.parent.mkdir(parents=True, exist_ok=True)
+    plugin_file.write_text("# custom plugin\n", encoding="utf-8")
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        import subprocess
+
+        if command[0] == "git":
+            if command[1:3] == ["rev-parse", "--abbrev-ref"]:
+                return subprocess.CompletedProcess(command, 0, stdout="candidate\n", stderr="")
+            if command[1:3] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(command, 0, stdout="abc123\n", stderr="")
+            if command[-1].endswith("^{tree}"):
+                return subprocess.CompletedProcess(command, 0, stdout="tree123\n", stderr="")
+            if command[1:3] == ["status", "--porcelain"]:
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if len(command) >= 4 and command[1:4] == ["merge-base", "HEAD", "base"]:
+                return subprocess.CompletedProcess(command, 0, stdout="base_commit\n", stderr="")
+            if command[1:3] == ["diff", "--name-only"]:
+                # 허용된 파일이 변경되었다고 시뮬레이션
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="src/app/services/judge/plugins/custom_plugin.py\n",
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected git command: {command}")
+
+        # 게이트 스크립트 호출 시뮬레이션 (기존 _fake_process 로직 사용)
+        script = command[3]
+        if script.endswith("eval_method_reclass_rules.py"):
+            out = Path(command[command.index("--out") + 1])
+            n_errors = 0
+            pos_correct = 3 - n_errors
+            pos_wrong = n_errors
+            neg_correct = 2
+            payload = {
+                "counts": {"records": 5, "dev": 3, "holdout": 2},
+                "splits": {
+                    "all": {
+                        "records": 5,
+                        "confusion": {
+                            "positive": {"positive": pos_correct, "negative": pos_wrong, "hold": 0},
+                            "negative": {"positive": 0, "negative": neg_correct, "hold": 0},
+                            "hold": {"positive": 0, "negative": 0, "hold": 0},
+                        },
+                    }
+                },
+                "errors": [],
+            }
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if script.endswith("judge_snapshot_diff.py") and "dump" in command:
+            output = Path(command[command.index("--output") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("snapshot", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+        if script.endswith("judge_snapshot_diff.py"):
+            payload = {
+                "counts": {"changed_notices": 0},
+                "changed_notices": [],
+                "expect": {
+                    "matched": True,
+                    "expected_count": 1,
+                    "changed_count": 0,
+                    "missing": [],
+                    "unexpected": [],
+                },
+            }
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+        raise AssertionError(f"Unexpected command: {command}")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    artifacts = tmp_path / "artifacts"
+    audit = tmp_path / "audit.log"
+    monkeypatch.setattr(module, "ARTIFACT_DIR", artifacts)
+    monkeypatch.setattr(module, "AUDIT_LOG_PATH", audit)
+
+    code = _run_cli(
+        [
+            "--domain",
+            "method_reclass",
+            "--base-repo",
+            str(base),
+            "--candidate-repo",
+            str(candidate),
+            "--expect",
+            str(expect),
+            "--gold",
+            str(gold),
+        ]
+    )
+    evidence = json.loads((artifacts / "method_reclass_r15.json").read_text(encoding="utf-8"))
+    assert code == 0
+    assert evidence["result"] == "promoted"
