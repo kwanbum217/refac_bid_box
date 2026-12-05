@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import func, inspect, select, tuple_
+from sqlalchemy import inspect
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
@@ -30,6 +30,8 @@ from src.app.models.method_reclass import (
     VERDICTS,
     NoticeMethodReclassification,
 )
+from src.app.services.judge.store import SqlAlchemyVerdictStore
+from src.app.services.method_reclass_rules import RULE_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,21 @@ WRITABLE_COLUMNS = tuple(
 )
 UPDATE_COLUMNS = tuple(name for name in WRITABLE_COLUMNS if name not in UPSERT_KEY_COLUMNS)
 
+# 버전 필터와 최신 행 순위 계산은 judge 저장소가 공유한다.
+_LATEST_STORE = SqlAlchemyVerdictStore(
+    NoticeMethodReclassification,
+    partition_columns=("bid_ntce_no", "bid_ntce_ord"),
+)
+_CATEGORY_STORE = SqlAlchemyVerdictStore(
+    NoticeMethodReclassification,
+    partition_columns=("bid_ntce_no", "bid_ntce_ord", "category"),
+)
+_QUALIFICATION_STORE = SqlAlchemyVerdictStore(
+    NoticeMethodReclassification,
+    partition_columns=("bid_ntce_no", "bid_ntce_ord"),
+    partition_column="category",
+)
+
 
 def _normalize_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """행을 모델의 전체 열 집합으로 정규화합니다."""
@@ -134,49 +151,22 @@ def upsert_reclassifications(db: Session, rows: Sequence[Mapping[str, Any]]) -> 
     return len(payload)
 
 
-def _latest_ranked_rows(
-    db: Session,
-    filters: Sequence[Any],
-) -> Any:
-    """공고별 가장 최근 판정만 rn=1 로 남긴 서브쿼리를 돌려줍니다."""
-    model = NoticeMethodReclassification
-    ranked = (
-        select(
-            model.id.label("id"),
-            model.bid_ntce_no.label("bid_ntce_no"),
-            model.bid_ntce_ord.label("bid_ntce_ord"),
-            model.verdict.label("verdict"),
-            func.row_number()
-            .over(
-                partition_by=(model.bid_ntce_no, model.bid_ntce_ord),
-                order_by=(model.judged_at.desc(), model.id.desc()),
-            )
-            .label("rn"),
-        )
-        .where(*filters)
-        .subquery()
-    )
-    return ranked
-
-
 def latest_verdicts(
-    db: Session, keys: Sequence[tuple[str, str]]
+    db: Session,
+    keys: Sequence[tuple[str, str]],
+    rule_version: str | None = None,
 ) -> dict[tuple[str, str], NoticeMethodReclassification]:
-    """공고 키별로 judged_at 이 가장 늦은 판정 행을 돌려줍니다.
+    """공고 키별 최신 판정 행을 돌려줍니다.
 
-    같은 시각이면 id 가 큰 행(나중에 저장된 행)을 씁니다.
+    ``rule_version=None`` 은 버전 무관 최신 판정을 뜻합니다. 승격 버전이 필요하면
+    ``method_reclass_rules.RULE_VERSION`` 을 명시합니다. 같은 시각이면 id 가 큰 행
+    (나중에 저장된 행)을 씁니다.
     """
     notice_keys = list(dict.fromkeys(keys))
     if not notice_keys:
         return {}
 
-    model = NoticeMethodReclassification
-    ranked = _latest_ranked_rows(
-        db,
-        [tuple_(model.bid_ntce_no, model.bid_ntce_ord).in_(notice_keys)],
-    )
-    stmt = select(model).join(ranked, model.id == ranked.c.id).where(ranked.c.rn == 1)
-    rows = db.execute(stmt).scalars().all()
+    rows = _LATEST_STORE.latest_rows(db, notice_keys, version=rule_version)
     return {(row.bid_ntce_no, row.bid_ntce_ord): row for row in rows}
 
 
@@ -185,21 +175,17 @@ def qualification_notice_keys(
 ) -> list[tuple[str, str]]:
     """최신 판정이 적격심사(qualification)인 공고 키를 정렬해 돌려줍니다.
 
-    rule_version 을 주면 그 규칙 버전의 판정만 봅니다. 한 공고를 나중에
-    not_qualification 으로 다시 판정했다면 목록에서 빠집니다.
+    ``rule_version=None`` 은 버전 무관 최신 판정을 뜻합니다. 이 함수에는 운영
+    호출부가 없으며, 승격 버전이 필요하면 ``RULE_VERSION`` 을 인자로 넘겨야 합니다.
+    한 공고를 나중에 not_qualification 으로 다시 판정했다면 목록에서 빠집니다.
     """
-    model = NoticeMethodReclassification
-    filters: list[Any] = [model.category == category]
-    if rule_version is not None:
-        filters.append(model.rule_version == rule_version)
-
-    ranked = _latest_ranked_rows(db, filters)
-    stmt = (
-        select(ranked.c.bid_ntce_no, ranked.c.bid_ntce_ord)
-        .where(ranked.c.rn == 1, ranked.c.verdict == VERDICT_QUALIFICATION)
-        .order_by(ranked.c.bid_ntce_no, ranked.c.bid_ntce_ord)
+    rows = _QUALIFICATION_STORE.keys_by_verdict(
+        db,
+        VERDICT_QUALIFICATION,
+        partition=category,
+        version=rule_version,
     )
-    return [(row[0], row[1]) for row in db.execute(stmt)]
+    return [(str(row[0]), str(row[1])) for row in rows]
 
 
 def _reclass_key(bid_ntce_no: Any, bid_ntce_ord: Any, category: Any) -> ReclassKey:
@@ -251,40 +237,12 @@ def lookup_method_reclassifications(
     if not wanted or not _table_present(db):
         return {}
 
-    model = NoticeMethodReclassification
-    numbers = sorted({key[0] for key in wanted})
-    categories = sorted({key[2] for key in wanted})
     found: dict[ReclassKey, MethodReclassification] = {}
-    for start in range(0, len(numbers), LOOKUP_CHUNK_SIZE):
-        chunk = numbers[start : start + LOOKUP_CHUNK_SIZE]
-        ranked = (
-            select(
-                model.bid_ntce_no.label("bid_ntce_no"),
-                model.bid_ntce_ord.label("bid_ntce_ord"),
-                model.category.label("category"),
-                model.verdict.label("verdict"),
-                model.rule_key.label("rule_key"),
-                func.row_number()
-                .over(
-                    partition_by=(model.bid_ntce_no, model.bid_ntce_ord, model.category),
-                    order_by=(model.judged_at.desc(), model.id.desc()),
-                )
-                .label("rn"),
-            )
-            .where(
-                model.bid_ntce_no.in_(chunk),
-                model.category.in_(categories),
-            )
-            .subquery()
-        )
-        stmt = select(
-            ranked.c.bid_ntce_no,
-            ranked.c.bid_ntce_ord,
-            ranked.c.category,
-            ranked.c.verdict,
-            ranked.c.rule_key,
-        ).where(ranked.c.rn == 1)
-        for row in db.execute(stmt):
+    wanted_rows = sorted(wanted)
+    for start in range(0, len(wanted_rows), LOOKUP_CHUNK_SIZE):
+        chunk = wanted_rows[start : start + LOOKUP_CHUNK_SIZE]
+        rows = _CATEGORY_STORE.latest_rows(db, chunk, version=RULE_VERSION)
+        for row in rows:
             key = _reclass_key(row.bid_ntce_no, row.bid_ntce_ord, row.category)
             if key in wanted:
                 found[key] = MethodReclassification(row.verdict, row.rule_key)
