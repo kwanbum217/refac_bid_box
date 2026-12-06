@@ -1280,7 +1280,7 @@ documents:
   topic: 기타
   status: active
   superseded_by: ''
-  note: ''
+  note: '코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열)'
 - path: docs/analysis/jungyong_claim_audit_20261115.md
   date: '2026-11-15'
   topic: 품질·CI
