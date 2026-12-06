@@ -1164,8 +1164,11 @@ class Autopilot:
             raise AutopilotError(f"후보 파일을 읽을 수 없습니다: {path}: {exc}") from exc
         if not isinstance(payload, list):
             raise AutopilotError("후보 파일은 JSON 배열이어야 합니다.")
+        payload = self._merge_gold_candidates(payload)
         attempted = self._load_attempted()
+        gold_expected: dict[str, str] | None = None
         ranked: list[tuple[int, str, dict[str, Any]]] = []
+        unbacked = 0
         for item in payload:
             if not isinstance(item, Mapping):
                 continue
@@ -1174,14 +1177,102 @@ class Autopilot:
             ).strip()
             if not candidate_id or candidate_id in attempted:
                 continue
+            if gold_expected is None:
+                gold_expected = self._load_gold_expected()
+            if not self._gold_backs_candidate(item, gold_expected):
+                unbacked += 1
+                continue
             count = int(item.get("count") or 0)
             ranked.append((count, candidate_id, dict(item)))
         ranked.sort(key=lambda entry: (-entry[0], entry[1]))
         limit = max(1, int(self.config["builder"].get("max_candidates", 3)))
         selected = ranked[:limit]
+        self.context["candidate_filter"] = {
+            "total": len(payload),
+            "gold_backed": len(ranked),
+            "unbacked": unbacked,
+        }
         if not selected:
-            raise NoWorkError("no_candidates: 새로 시도할 규칙 보완 후보가 없습니다.")
+            raise NoWorkError(
+                "no_candidates: 합의 골드가 뒷받침하는 새 규칙 보완 후보가 없습니다 "
+                f"(전체 {len(payload)}건, 골드 미확인 {unbacked}건)."
+            )
         self.context["selected_candidates"] = [entry[2] for entry in selected]
+
+    def _merge_gold_candidates(self, llm_candidates: list[Any]) -> list[Any]:
+        """합의 골드 인용에서 뽑은 후보를 LLM 검토 후보 앞에 붙인다.
+
+        LLM 검토 후보는 골드와 다른 공고에서 나오는 일이 많아 골드 확인을 통과하지
+        못한다. 골드가 직접 합의한 인용 문구를 후보로 삼아야 빌더가 일할 거리가 생긴다.
+        """
+        gold_path = self.paths["gold_results"]
+        if not gold_path.is_file():
+            return llm_candidates
+        domain = str(self.config["domain"])
+        store = self.paths["gold_store"] / f"auto_{domain}.jsonl"
+        if not store.is_file():
+            return llm_candidates
+        records: list[dict[str, Any]] = []
+        for line in store.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise AutopilotError(f"골드 저장소 줄을 읽을 수 없습니다: {store}: {exc}") from exc
+            if isinstance(record, dict):
+                records.append(record)
+        from src.app.services.judge.llm_review import gold_rule_candidates
+
+        gold_candidates = gold_rule_candidates(
+            records, domain=domain, keys=set(self._load_gold_expected())
+        )
+        seen = {str(item["normalized_phrase"]) for item in gold_candidates}
+        merged: list[Any] = list(gold_candidates)
+        for item in llm_candidates:
+            phrase = item.get("normalized_phrase") if isinstance(item, Mapping) else None
+            if phrase is not None and str(phrase) in seen:
+                continue
+            merged.append(item)
+        self.context["candidate_sources"] = {
+            "gold": len(gold_candidates),
+            "llm": len(llm_candidates),
+        }
+        return merged
+
+    def _load_gold_expected(self) -> dict[str, str]:
+        path = self.paths["gold_results"]
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"골드 결과를 읽을 수 없습니다: {path}: {exc}") from exc
+        cases = payload.get("cases") if isinstance(payload, Mapping) else None
+        if not isinstance(cases, list):
+            raise AutopilotError("골드 결과에 cases 목록이 없습니다.")
+        return {
+            str(case["key"]): str(case["expected"])
+            for case in cases
+            if isinstance(case, Mapping) and case.get("key") and case.get("expected")
+        }
+
+    @staticmethod
+    def _gold_backs_candidate(item: Mapping[str, Any], gold_expected: Mapping[str, str]) -> bool:
+        """후보의 모든 공고가 합의 골드에 있고 골드 결론이 후보 결론과 같을 때만 참이다.
+
+        LLM 검토가 뽑은 후보를 골드 확인 없이 빌더에 넘기면 근거 없는 규칙이
+        만들어진다. 골드가 없는 공고가 하나라도 섞이면 후보 전체를 보류한다.
+        """
+        keys = item.get("notice_keys")
+        if not isinstance(keys, list) or not keys:
+            return False
+        conclusion = item.get("conclusion")
+        for key in keys:
+            expected = gold_expected.get(str(key))
+            if expected is None:
+                return False
+            if conclusion is not None and str(conclusion) != expected:
+                return False
+        return True
 
     def _ensure_orca_sender(self) -> str:
         """orca 를 호출할 sender 터미널 핸들을 확정한다.

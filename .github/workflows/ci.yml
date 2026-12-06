@@ -739,6 +739,14 @@ jobs:
       - name: Run judge vote intent yaml tests
         run: uv run pytest tests/test_judge_vote_intent_yaml_20261206.py -q -p no:cacheprovider
 
+      # 검증을 통과한 기존 투표 표는 재개 때 다시 띄우지 않고, 지시문이 투표 model 이름과 배열 형식을 못 박는지 확인합니다.
+      - name: Run judge vote resume tests
+        run: uv run pytest tests/test_judge_vote_resume_20261206.py -q -p no:cacheprovider
+
+      # 합의 골드 인용에서 규칙 후보를 뽑아 빌더에 넘기는지 확인합니다.
+      - name: Run judge autopilot gold candidate tests
+        run: uv run pytest tests/test_judge_autopilot_gold_candidates_20261206.py -q -p no:cacheprovider
+
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
       - name: Run orca taskctl create sender tests
