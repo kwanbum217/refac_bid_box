@@ -139,6 +139,7 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `CHATBOT_MAX_CONCURRENT_REQUESTS` | 아니오 | `2` | 챗봇 API(`/chat`, `/chat/stream`)의 프로세스 단위 동시 실행 상한. 넘치면 LLM 호출 없이 503 과 `Retry-After` 로 거절합니다. 사용자당 동시 1요청은 별도 고정이며, `WEB_CONCURRENCY` 가 1 보다 크면 전체 상한은 프로세스 수만큼 배수가 됩니다 |
 | `GEMINI_MODEL` | 아니오 | `gemini-3.1-flash-lite-preview` | Gemini 모델명 (`LLM_PROVIDER=gemini`일 때만 사용) |
 | `GEMINI_API_KEY` | 아니오 | - | Gemini API 키. `LLM_PROVIDER=gemini` 일 때만 필요 |
+| `TYPESAFE_API_KEY` | 아니오 | - | TypeSafe Jev 판정 API 키. 판정 보류 그림자 검토(`scripts/judge_llm_review.py --provider jev`, 자동 실행기 `collect_provider: jev`)에서만 필요 |
 
 다음 네 변수(`OLLAMA_KEEP_ALIVE`, `LLM_WARMUP_ON_STARTUP`, `LLM_THINKING`, `LLM_TIMEOUT_SECONDS`)는 **첫 토큰 지연을 직접 좌우합니다.** 2026-08-05 실측입니다.
 
