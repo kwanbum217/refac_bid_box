@@ -1239,6 +1239,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/jev_stage0_hold_review_20261206.md
+  date: '2026-12-06'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/jngj_annex_choice_20261115.md
   date: '2026-11-15'
   topic: 기타
