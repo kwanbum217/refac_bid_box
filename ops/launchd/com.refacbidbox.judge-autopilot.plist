@@ -2,8 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!--
-  매주 수요일 05:00에 주 저장소(main)에서 판정 엔진 자기 개선 고리를 한 번 실행한다.
-  실행 조건: Orca 앱(빌더·투표 워커 Dispatch), Docker Desktop(DB·앱 재시작)이 떠 있어야 한다.
+  매주 수요일 05:00 이후 한 번 주 저장소(main)에서 판정 엔진 자기 개선 고리를 실행한다.
+  launchd 는 30분마다와 로그인 때 if-due 옵션으로 부르고, 실행기가 직접 판단한다.
+  이번 주기를 아직 시도하지 않았고 Orca 앱·Docker·앱 헬스체크가 모두 응답할 때만 실행한다.
+  그래서 05:00 에 꺼져 있었으면 셋이 처음 함께 켜진 뒤 30분 안에 실행된다.
+  실패한 주기는 다음 주까지 다시 시도하지 않는다(data/judge_autopilot/schedule.json).
   launchd 는 로그인 셸 PATH 를 물려주지 않으므로 orca·uv·docker·gh 경로를 직접 적는다.
   1. plutil -lint ops/launchd/com.refacbidbox.judge-autopilot.plist
   2. cp ops/launchd/com.refacbidbox.judge-autopilot.plist ~/Library/LaunchAgents/
@@ -22,6 +25,7 @@
     <string>scripts/judge_autopilot.py</string>
     <string>--config</string>
     <string>config/judge_autopilot.json</string>
+    <string>--if-due</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box</string>
@@ -34,17 +38,10 @@
     <key>LANG</key>
     <string>ko_KR.UTF-8</string>
   </dict>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Weekday</key>
-    <integer>3</integer>
-    <key>Hour</key>
-    <integer>5</integer>
-    <key>Minute</key>
-    <integer>0</integer>
-  </dict>
+  <key>StartInterval</key>
+  <integer>1800</integer>
   <key>RunAtLoad</key>
-  <false/>
+  <true/>
   <key>StandardOutPath</key>
   <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/launchd.out.log</string>
   <key>StandardErrorPath</key>
