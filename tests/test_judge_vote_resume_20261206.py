@@ -94,3 +94,79 @@ def test_worker_objective_pins_vote_model_name_and_array_shape() -> None:
     assert "정확히 'codex-luna'" in objective
     assert "정확히 'openai'" in objective
     assert "JSON 배열" in objective
+
+
+def _candidate_autopilot(tmp_path: Path, candidates: list[dict], cases: list[dict]):
+    from tests.test_judge_autopilot_20261205 import _autopilot
+
+    autopilot = _autopilot(tmp_path)
+    for key, payload in (("candidates", candidates), ("gold_results", {"cases": cases})):
+        path = autopilot.paths[key]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return autopilot
+
+
+def test_candidates_require_gold_backing(tmp_path: Path) -> None:
+    autopilot = _candidate_autopilot(
+        tmp_path,
+        [
+            {
+                "normalized_phrase": "골드 없는 후보",
+                "conclusion": "qualification",
+                "count": 9,
+                "notice_keys": ["n-unknown"],
+            },
+            {
+                "normalized_phrase": "골드와 반대 후보",
+                "conclusion": "qualification",
+                "count": 5,
+                "notice_keys": ["n-1"],
+            },
+            {
+                "normalized_phrase": "골드 일부만 있는 후보",
+                "conclusion": "qualification",
+                "count": 4,
+                "notice_keys": ["n-2", "n-unknown"],
+            },
+            {
+                "normalized_phrase": "골드가 뒷받침하는 후보",
+                "conclusion": "qualification",
+                "count": 2,
+                "notice_keys": ["n-2", "n-3"],
+            },
+        ],
+        [
+            {"key": "n-1", "expected": "not_qualification", "actual": "undetermined"},
+            {"key": "n-2", "expected": "qualification", "actual": "undetermined"},
+            {"key": "n-3", "expected": "qualification", "actual": "undetermined"},
+        ],
+    )
+
+    autopilot._stage_candidates()
+
+    selected = autopilot.context["selected_candidates"]
+    assert [item["normalized_phrase"] for item in selected] == ["골드가 뒷받침하는 후보"]
+    assert autopilot.context["candidate_filter"] == {"total": 4, "gold_backed": 1, "unbacked": 3}
+
+
+def test_no_gold_backed_candidate_is_no_work(tmp_path: Path) -> None:
+    import pytest
+
+    from scripts.judge_autopilot import NoWorkError
+
+    autopilot = _candidate_autopilot(
+        tmp_path,
+        [
+            {
+                "normalized_phrase": "골드 없는 후보",
+                "conclusion": "qualification",
+                "count": 2,
+                "notice_keys": ["n-unknown"],
+            }
+        ],
+        [{"key": "n-1", "expected": "qualification", "actual": "undetermined"}],
+    )
+
+    with pytest.raises(NoWorkError, match="골드"):
+        autopilot._stage_candidates()
