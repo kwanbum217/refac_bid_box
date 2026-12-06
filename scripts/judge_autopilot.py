@@ -1175,8 +1175,7 @@ class Autopilot:
             json.loads(output.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise AutopilotError(f"골드 결과 JSON을 읽을 수 없습니다: {output}: {exc}") from exc
-        gold["results_path"] = str(output)
-        self.context["gold"] = dict(gold)
+        self.context["gold"] = {**gold, "results_path": str(output)}
 
     def _load_attempted(self) -> set[str]:
         path = self.paths["attempted"]
