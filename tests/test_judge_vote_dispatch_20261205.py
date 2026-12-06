@@ -97,7 +97,7 @@ def _expected_voter_configs() -> list[dict]:
             "family": "deepseek",
             "agent": "opencode",
             "model": "opencode/deepseek-v4.1-free",
-            "effort": "high",
+            "effort": None,
             "enabled": True,
         },
         {

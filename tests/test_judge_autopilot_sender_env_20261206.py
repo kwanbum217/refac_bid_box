@@ -152,3 +152,47 @@ def test_vote_main_exports_sender_to_environment(tmp_path: Path, monkeypatch: An
     )
 
     assert seen == [ANCHOR_HANDLE]
+
+
+def test_vote_wait_checks_sender_mailbox_not_worker_terminal(tmp_path: Path) -> None:
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    batch_dir, config_path = _vote_fixture(tmp_path)
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"dispatch_id": "ctx_vote"}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "check"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="timed out", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": "task_vote"}), stderr=""
+        )
+
+    dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_env",
+        cwd=tmp_path,
+        command_runner=runner,
+        sender=ANCHOR_HANDLE,
+    )
+
+    checks = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "check"]]
+    assert checks
+    for command in checks:
+        assert command[command.index("--terminal") + 1] == ANCHOR_HANDLE
+        assert command[command.index("--run") + 1] == "run_env"
+
+
+def test_opencode_free_voter_has_no_effort() -> None:
+    from scripts.judge_vote_dispatch import load_voter_config
+
+    root = Path(__file__).parents[1]
+    voters, _timeout = load_voter_config(root / "config" / "judge_voters.json")
+    free_voters = [v for v in voters if v.agent == "opencode" and v.model.endswith("-free")]
+    assert free_voters
+    assert all(v.effort is None for v in free_voters)
