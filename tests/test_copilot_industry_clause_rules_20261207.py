@@ -10,8 +10,8 @@
 """
 
 import pytest
-from src.app.services.attachments.extract import TextUnit
 
+from src.app.services.attachments.extract import TextUnit
 
 INDUSTRY_CLAUSES = (
     "staff_replacement",
