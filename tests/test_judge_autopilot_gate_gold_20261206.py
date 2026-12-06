@@ -232,3 +232,28 @@ def test_method_reclass_accepts_empty_expect(tmp_path: Path, monkeypatch) -> Non
 
 def test_copilot_risk_still_rejects_empty_expect(tmp_path: Path, monkeypatch) -> None:
     assert _promote_with_empty_expect(tmp_path, monkeypatch, "copilot_risk") == 2
+
+
+def test_gate_reports_hook_output_when_evidence_commit_is_rejected(tmp_path: Path) -> None:
+    import pytest
+
+    from scripts.judge_autopilot import AutopilotError
+    from tests.test_judge_autopilot_20261205 import (
+        _autopilot,
+        _candidate_repo,
+        _gate_builder,
+        _promote_runner,
+    )
+
+    repo = _candidate_repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho capsule-scope-denied >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    autopilot = _autopilot(tmp_path)
+    _gate_builder(autopilot, repo)
+    runner, _ = _promote_runner(repo)
+    autopilot._runner = runner
+
+    # 커밋 훅의 거부 사유가 상태 파일에 남아야 무인 실행의 실패 원인을 알 수 있다.
+    with pytest.raises(AutopilotError, match="capsule-scope-denied"):
+        autopilot._stage_gate()
