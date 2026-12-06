@@ -1436,7 +1436,9 @@ class Autopilot:
         )
 
     def _builder_intent(self, selected: list[Any], expect_path: Path) -> str:
-        candidate_text = json.dumps(selected, ensure_ascii=False, indent=2)
+        # 접힘 블록(>) 안에 들어가므로 한 줄로 쓴다. 여러 줄 JSON 은 첫 열의 괄호가
+        # 블록을 끊어 Intent 파서가 나머지 키를 잃는다.
+        candidate_text = json.dumps(selected, ensure_ascii=False)
         expect_relative = expect_path.relative_to(self.repo_root)
         scope = [
             "src/app/services/judge/plugins/method_reclass.py",

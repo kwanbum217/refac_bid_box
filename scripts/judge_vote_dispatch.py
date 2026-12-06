@@ -251,19 +251,41 @@ def build_worker_intent(
         "어떤 git 명령도 실행하지 않는다(읽기 전용 명령 포함). 셸에서 파일을 지우거나 옮기지 않는다."
     )
     return {
-        "role": "reviewer",
+        "role": "investigator",
+        "tdd": "exempt(투표 표 작성만 하고 코드를 바꾸지 않는다)",
         "objective": objective,
         "why_now": "합의 골드 표를 독립 모델별로 수집해야 한다.",
         "scope": [votes_rel],
         "read_scope": [request_rel],
         "required_write_files": [votes_rel],
         "verification_commands": [f"python -m json.tool {votes_rel}"],
-        "ground_truth": (
+        "ground_truth": [
             f"request_rel={request_rel}; votes_rel={votes_rel}; name={voter.name}; "
             f"model={voter.model}; family={voter.family}; 허용 코드와 후보 인덱스만 사용한다."
-        ),
+        ],
         "builder_model": voter.model,
     }
+
+
+def _yaml_scalar(value: object) -> str:
+    text = " ".join(str(value).split()).replace("\\", "/").replace('"', "'")
+    return f'"{text}"'
+
+
+def render_intent_yaml(intent: dict[str, Any]) -> str:
+    """orca_taskctl 의 정규식 Intent 파서가 읽는 들여쓰기·따옴표 YAML 로 쓴다.
+
+    JSON 이나 yaml.safe_dump 목록은 파서가 읽지 못해 Capsule 이 기본값
+    (작업 목표 미지정, builder)으로 조용히 채워진다.
+    """
+    lines: list[str] = []
+    for key, value in intent.items():
+        if isinstance(value, (list, tuple)):
+            lines.append(f"{key}:")
+            lines.extend(f"  - {_yaml_scalar(item)}" for item in value)
+        else:
+            lines.append(f"{key}: {_yaml_scalar(value)}")
+    return "\n".join(lines) + "\n"
 
 
 def _find_string(payload: Any, keys: tuple[str, ...]) -> str | None:
@@ -473,11 +495,8 @@ def dispatch_batch(
             continue
 
         with tempfile.TemporaryDirectory(prefix=".judge_vote_dispatch_", dir=cwd) as temp_dir:
-            intent_path = Path(temp_dir) / "intent.json"
-            intent_path.write_text(
-                json.dumps(intent, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            intent_path = Path(temp_dir) / "intent.yaml"
+            intent_path.write_text(render_intent_yaml(intent), encoding="utf-8")
             create_cmd = [
                 sys.executable,
                 "scripts/orca_taskctl.py",
