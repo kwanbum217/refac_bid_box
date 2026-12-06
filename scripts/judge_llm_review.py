@@ -43,9 +43,9 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--provider",
-        choices=("ollama",),
+        choices=("ollama", "jev"),
         default="ollama",
-        help="LLM 제공자. 그림자 실행은 Ollama로 고정합니다",
+        help="검토 백엔드. jev 는 TypeSafe 판정 API(TYPESAFE_API_KEY 필요, 적격심사 영역만)",
     )
     parser.add_argument("--max-output-tokens", type=int, default=256)
     parser.add_argument(
@@ -250,7 +250,7 @@ def _quote_for_candidate(
 
 def _run_item(
     item: dict[str, object],
-    reviewer: llm_review.LLMHoldReviewer,
+    reviewer: llm_review.HoldReviewer,
 ) -> llm_review.ReviewRecord:
     raw_candidates = item["candidates"]
     raw_codes = item["allowed_codes"]
@@ -282,7 +282,7 @@ def _run_item(
             candidates, decision.candidate_index, str(item["fallback_quote"])
         ),
         model=reviewer.name,
-        prompt_version=llm_review.PROMPT_VERSION,
+        prompt_version=str(getattr(reviewer, "prompt_version", llm_review.PROMPT_VERSION)),
         timestamp=datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
         failure_type=failure_type,
         attempted=bool(candidates),
@@ -386,21 +386,39 @@ def judge_results_payload(
     }
 
 
+def build_reviewer(
+    provider: str,
+    domain: str,
+    max_output_tokens: int,
+) -> tuple[llm_review.HoldReviewer | None, str]:
+    """검토 백엔드를 만든다. 만들 수 없으면 (None, 사유)를 돌려준다."""
+    if provider == "jev":
+        from src.app.core.config import settings
+        from src.app.services.judge.jev_review import JevHoldReviewer
+
+        if domain != "method_reclass":
+            return None, "jev 검토는 method_reclass 영역만 지원합니다."
+        if not settings.TYPESAFE_API_KEY:
+            return None, "TYPESAFE_API_KEY 가 설정되지 않았습니다."
+        return JevHoldReviewer(settings.TYPESAFE_API_KEY), ""
+    from src.rag.llm import OllamaBackend
+
+    backend = OllamaBackend()
+    if not backend.available():
+        return None, "사용 가능한 Ollama 백엔드가 없습니다."
+    return llm_review.LLMHoldReviewer(backend, max_output_tokens=max_output_tokens), ""
+
+
 def main() -> int:
     args = _parse_args()
     from src.app.core.db import SessionLocal
     from src.app.services.copilot.risk_scan import RULE_VERSION as risk_rule_version
     from src.app.services.method_reclass_rules import RULE_VERSION as method_rule_version
-    from src.rag.llm import OllamaBackend
 
-    backend = OllamaBackend()
-    if not backend.available():
-        print("사용 가능한 Ollama 백엔드가 없습니다.", file=sys.stderr)
+    reviewer, error = build_reviewer(args.provider, args.domain, args.max_output_tokens)
+    if reviewer is None:
+        print(error, file=sys.stderr)
         return 2
-    reviewer = llm_review.LLMHoldReviewer(
-        backend,
-        max_output_tokens=args.max_output_tokens,
-    )
     with SessionLocal() as session:
         if args.domain == "method_reclass":
             items = _method_items(session, args.limit, args.text_cache)
@@ -448,6 +466,9 @@ def main() -> int:
         "cache_checked": cache_counts[CACHE_OK] + cache_unusable,
         "cache_unusable": cache_unusable,
         "shadow_only": True,
+        "provider": args.provider,
+        "model": reviewer.name,
+        "cost_usd": round(float(getattr(reviewer, "cost_usd", 0.0)), 6),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

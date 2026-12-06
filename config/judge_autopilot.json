@@ -1,6 +1,7 @@
 {
   "domain": "method_reclass",
   "collect_limit": 100,
+  "collect_provider": "jev",
   "paths": {
     "state": "data/judge_autopilot/state.json",
     "lock": "data/judge_autopilot/autopilot.lock",

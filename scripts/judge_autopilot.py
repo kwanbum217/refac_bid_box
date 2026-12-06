@@ -940,6 +940,8 @@ class Autopilot:
                 str(output_dir),
                 "--judge-results",
                 str(judge_results),
+                "--provider",
+                str(self.config.get("collect_provider", "ollama")),
                 *self._text_cache_arguments(),
             ],
             {

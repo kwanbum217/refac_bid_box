@@ -276,6 +276,8 @@ class Settings(BaseSettings):
     LLM_THINKING: bool = False
     GEMINI_MODEL: str = "gemini-3.1-flash-lite-preview"
     GEMINI_API_KEY: str = ""
+    # TypeSafe Jev 판정 API 키. 판정 보류 그림자 검토(--provider jev)에서만 씁니다.
+    TYPESAFE_API_KEY: str = ""
     CHROMA_DB_PATH: str = str(PROJECT_ROOT / "chroma_db")
     # 임베딩 제공자. "ollama" 가 기본이며 "default" 는 ChromaDB 내장
     # all-MiniLM-L6-v2 로 되돌립니다. 그 모델은 영어 전용이라 한국어 검색
