@@ -118,6 +118,14 @@ class _Recorder:
                 json.dumps({"ok": True, "result": {"run": {"id": "run_autopilot_20261206"}}}),
             )
         if cmd[1] == "run" and any(str(item).endswith("orca_taskctl.py") for item in cmd):
+            if "--capsule-dir" in cmd:
+                capsule = (
+                    Path(cmd[cmd.index("--capsule-dir") + 1])
+                    / "task_builder_20261206"
+                    / "capsule.yaml"
+                )
+                capsule.parent.mkdir(parents=True, exist_ok=True)
+                capsule.write_text("schema: ORCA_TASK_CAPSULE_V2\n", encoding="utf-8")
             return _completed(
                 cmd,
                 json.dumps({"task_id": "task_builder_20261206", "capsule": "capsule.yaml"}),
@@ -138,6 +146,8 @@ class _Recorder:
             return _completed(cmd, json.dumps({"ok": True}))
         if cmd[1] == "run" and any(str(item).endswith("judge_vote_dispatch.py") for item in cmd):
             return _completed(cmd, json.dumps({"run_id": "run_autopilot_20261206", "results": []}))
+        if cmd[1] == "run" and any(str(item).endswith("orca_prepare_worktree.py") for item in cmd):
+            return _completed(cmd, "")
         raise AssertionError(f"예상하지 못한 명령입니다: {cmd}")
 
     def commands(self, *path: str) -> list[list[str]]:

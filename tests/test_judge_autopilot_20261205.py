@@ -706,6 +706,9 @@ def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path, monkeypatch) -> N
         if argv[2] == "run-create":
             return subprocess.CompletedProcess(argv, 0, '{"run_id":"run-1"}', "")
         if any(item.endswith("orca_taskctl.py") for item in argv):
+            capsule = Path(argv[argv.index("--capsule-dir") + 1]) / "task-1" / "capsule.yaml"
+            capsule.parent.mkdir(parents=True, exist_ok=True)
+            capsule.write_text("schema: ORCA_TASK_CAPSULE_V2\n", encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, '{"task_id":"task-1"}', "")
         if argv[2] == "worker-start":
             return subprocess.CompletedProcess(argv, 0, '{"dispatch_id":"dispatch-1"}', "")
@@ -739,6 +742,16 @@ def test_builder_uses_taskctl_and_new_worktree(tmp_path: Path, monkeypatch) -> N
     assert "--model" in worker_start
     assert "--effort" in worker_start
     assert f"path:{worktree}" in worker_start
+    # 무인 실행기는 스킬 영수증이 없으므로 검사를 건너뛰고, Capsule 을 빌더 워크트리에 둔다.
+    assert "--skip-skill-receipt" in task_create
+    relative_capsule = (
+        autopilot.paths["work_dir"] / "capsules" / "task-1" / "capsule.yaml"
+    ).relative_to(autopilot.repo_root)
+    assert (worktree / relative_capsule).is_file()
+    prepare = next(
+        argv for argv in commands if any(item.endswith("orca_prepare_worktree.py") for item in argv)
+    )
+    assert prepare[prepare.index("--capsule") + 1] == str(relative_capsule)
     assert autopilot.context["builder"]["dispatch_id"] == "dispatch-1"
     assert json.loads(autopilot.paths["attempted"].read_text(encoding="utf-8")) == ["새 후보"]
 
