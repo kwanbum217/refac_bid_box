@@ -30,7 +30,7 @@ import hashlib
 import json
 import re
 
-BASELINE_RULE_TABLE_SHA256 = "ead8d2352fce96a225c84761b6f9cbf9db9692472ddae193ae6001c6711bd5a6"
+BASELINE_RULE_TABLE_SHA256 = "f08cd777231294c13dd57ae3e03a332f7394fbacf4fcc961596a48c05f314834"
 
 
 def _serialize_rule_tables() -> bytes:

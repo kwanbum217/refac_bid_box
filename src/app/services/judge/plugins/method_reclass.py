@@ -1201,6 +1201,26 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         match="최저가격(?:으로)?낙찰|최저가낙찰|최저입찰가격|최저가(?:격)?(?:입찰자|낙찰)|추첨(?:에의|으로|방식)|수의견적|입찰가격100점|가격평가100%|가격순위|수행능력평가(?:생략|없음|미실시)|최저가격으로입찰한(?:자|업체)|기술제안서[^.]{0,20}?평가후최저가",
         version=RULE_VERSION,
     ),
+    RuleSpec(
+        rule_id="negative_performance_eval_omitted",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_NEGATION,
+        reason=REASON_NEGATION,
+        priority=50,
+        match="별도의이행능력평가는실시하지않습니다",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="positive_qualification_lowest_price_priority_negotiation",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_POSITIVE,
+        reason=REASON_QUALIFICATION_DECISION,
+        priority=80,
+        match=r"\(적격심사\)최저가업체우선협상",
+        version=RULE_VERSION,
+    ),
 )
 
 

@@ -1,0 +1,102 @@
+"""판정 규칙 빌더 2026-12-05 승인 후보 검증 시험.
+
+R-21 승인 후보 두 문구를 r15 규칙 표에 반영하고, 적용 가능성과 부작용 회귀를 확인한다.
+"""
+
+from __future__ import annotations
+
+from src.app.services.judge.plugins.method_reclass import TextSegment
+from src.app.services.method_reclass_rules import (
+    RULE_VERSION,
+    VERDICT_NOT_QUALIFICATION,
+    VERDICT_QUALIFICATION,
+    judge_notice_texts,
+)
+
+
+def _segments(
+    text: str, file_name: str = "공고문.pdf", location: str = "문단 1"
+) -> list[TextSegment]:
+    return [TextSegment(file_name=file_name, location=location, text=text)]
+
+
+def test_r15_negative_performance_eval_omitted_matches() -> None:
+    """별도의 이행능력 평가는 실시하지 않습니다 → not_qualification."""
+    text = "본 입찰은 별도의 이행능력 평가는 실시하지 않습니다."
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_performance_eval_omitted"
+    assert verdict.reason == "explicit_negation"
+    assert "이행능력 평가는 실시하지 않습니다" in (verdict.quote or "")
+
+
+def test_r15_negative_performance_eval_omitted_priority_over_qualification() -> None:
+    """명시 부정 문구는 적격심사 양성 문구보다 우선한다(설계 5.5절 2번)."""
+    text = "적격심사 종합평점 95점 이상인 자를 낙찰자로 결정합니다. 별도의 이행능력 평가는 실시하지 않습니다."
+    verdict = judge_notice_texts(_segments(text))
+    # 명시 부정(N1 계열)이 양성(P1 계열)보다 우선하여 not_qualification 판정
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_performance_eval_omitted"
+
+
+def test_r15_positive_qualification_lowest_price_priority_negotiation_matches() -> None:
+    """(적격심사)최저가 업체 우선협상 → qualification."""
+    text = "낙찰자 결정 방법: (적격심사)최저가 업체 우선협상"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_QUALIFICATION
+    assert verdict.rule_id == "positive_qualification_lowest_price_priority_negotiation"
+    assert verdict.reason == "qualification_decision"
+    assert "(적격심사)최저가 업체 우선협상" in (verdict.quote or "")
+
+
+def test_r15_positive_qualification_lowest_price_priority_negotiation_no_false_positive() -> None:
+    """적격심사 없는 '최저가 업체 우선협상'만으로는 양성으로 보지 않는다."""
+    text = "낙찰자 결정 방법: 최저가 업체 우선협상"
+    verdict = judge_notice_texts(_segments(text))
+    # 적격심사 접두사 없으면 양성 규칙이 매치되지 않아야 함
+    assert (
+        verdict.verdict != VERDICT_QUALIFICATION
+        or verdict.rule_id != "positive_qualification_lowest_price_priority_negotiation"
+    )
+
+
+def test_r15_rule_version_updated() -> None:
+    """규칙 버전이 r15로 갱신되었는지 확인."""
+    assert RULE_VERSION == "r15-20261205"
+
+
+def test_r15_new_rules_in_pattern_specs() -> None:
+    """새 규칙이 PATTERN_SPECS에 등록되었는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
+    assert "negative_performance_eval_omitted" in rule_ids
+    assert "positive_qualification_lowest_price_priority_negotiation" in rule_ids
+
+    # 새 규칙의 version 이 현재 RULE_VERSION 과 일치하는지 확인
+    for spec in PATTERN_SPECS:
+        if spec.rule_id in {
+            "negative_performance_eval_omitted",
+            "positive_qualification_lowest_price_priority_negotiation",
+        }:
+            assert spec.version == RULE_VERSION
+
+
+def test_r15_negative_performance_eval_omitted_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "별도의 이행능력 평가는 실시하지 않습니다."
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "별도의이행능력평가는실시하지않습니다" in normalized.compact
+
+
+def test_r15_positive_qualification_lowest_price_priority_negotiation_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "(적격심사)최저가 업체 우선협상"
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "(적격심사)최저가업체우선협상" in normalized.compact
