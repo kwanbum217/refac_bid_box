@@ -154,6 +154,7 @@ def test_risk_clause_high_is_counted_and_displayed(api_client, isolated_db, monk
     from src.app.services.copilot.risk_findings import count_high, load_findings
 
     monkeypatch.setattr(settings, "COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED", True)
+    monkeypatch.setattr(settings, "COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE", "staff_replacement")
     no = "R26IS00000002"
     _seed_notice(isolated_db, no)
     _seed_finding(isolated_db, no, "staff_replacement", "high", quote=STAFF_TEXT)

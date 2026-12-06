@@ -620,6 +620,8 @@ jobs:
       # DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run copilot risk info split tests
         run: uv run pytest tests/test_copilot_risk_info_split_20261204.py -q -p no:cacheprovider
+      - name: Copilot industry clause visibility tests
+        run: uv run pytest tests/test_copilot_industry_visible_20261206.py -q -p no:cacheprovider
 
       # 02 카드가 pending·collecting·unavailable·ready 어느 상태로 답하든
       # contract_terms 키(빈 목록 포함)를 같은 모양으로 돌려주는지 좁게 확인합니다.

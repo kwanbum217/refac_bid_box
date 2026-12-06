@@ -80,6 +80,10 @@ services:
       - NTS_BIZ_STATUS_SERVICE_KEY=${NTS_BIZ_STATUS_SERVICE_KEY:-}
       - CHATBOT_UI_ENABLED=${CHATBOT_UI_ENABLED:-true}
       - COPILOT_PDF_FONT_PATH=${COPILOT_PDF_FONT_PATH:-}
+      # 코파일럿 크레딧 차감과 업종 조항 노출 플래그입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘깁니다.
+      - COPILOT_CREDITS_ENABLED=${COPILOT_CREDITS_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED=${COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE=${COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE:-unilateral_termination,extra_compensation}
       - LLM_PROVIDER=ollama
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:e2b}
@@ -146,6 +150,10 @@ services:
       - NTS_BIZ_STATUS_SERVICE_KEY=${NTS_BIZ_STATUS_SERVICE_KEY:-}
       - CHATBOT_UI_ENABLED=${CHATBOT_UI_ENABLED:-true}
       - COPILOT_PDF_FONT_PATH=${COPILOT_PDF_FONT_PATH:-}
+      # 코파일럿 크레딧 차감과 업종 조항 노출 플래그입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘깁니다.
+      - COPILOT_CREDITS_ENABLED=${COPILOT_CREDITS_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED=${COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE=${COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE:-unilateral_termination,extra_compensation}
       - LLM_PROVIDER=ollama
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:e2b}

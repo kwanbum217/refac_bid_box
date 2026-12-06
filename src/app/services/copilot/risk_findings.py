@@ -48,12 +48,12 @@ from src.app.services.copilot.risk_scan import (
     PAYMENT_DEDUCTION,
     PERFORMANCE_LIMIT,
     PERIOD,
-    RISK_CLAUSES,
     RULE_VERSION,
     STAFF_REPLACEMENT,
     UNILATERAL_CHANGE,
     UNILATERAL_TERMINATION,
     RiskFinding,
+    displayed_risk_clauses,
     scan_risks,
 )
 
@@ -297,7 +297,7 @@ def count_high(findings: Iterable[BidRiskFinding]) -> int:
     return sum(
         1
         for finding in findings
-        if finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH
+        if finding.clause in displayed_risk_clauses() and finding.level == RISK_LEVEL_HIGH
     )
 
 
@@ -306,7 +306,7 @@ def high_risk_phrase(findings: Sequence[BidRiskFinding]) -> str | None:
     highs = [
         finding
         for finding in findings
-        if finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH
+        if finding.clause in displayed_risk_clauses() and finding.level == RISK_LEVEL_HIGH
     ]
     if not highs:
         return None
