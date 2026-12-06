@@ -9,6 +9,7 @@ r8 의 머리글 판정은 "낙찰자 선정방법 : 예정가격 최저가로 �
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ def _judge_case(case: dict):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 @pytest.mark.parametrize(

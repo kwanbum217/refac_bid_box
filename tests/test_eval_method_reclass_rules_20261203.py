@@ -104,7 +104,7 @@ def test_confusion_and_metrics(tmp_path: Path) -> None:
     assert metrics["recall"] == 1.0
     assert report["counts"]["records"] == 5
     assert report["counts"]["dev"] + report["counts"]["holdout"] == 5
-    assert report["rule_version"] == "r14-20261204"
+    assert report["rule_version"] == _current_rule_version()
 
 
 def test_errors_carry_bid_verdict_quote_and_rule(tmp_path: Path) -> None:
@@ -175,3 +175,9 @@ def test_cli_writes_report(tmp_path: Path, capsys) -> None:
     assert written["splits"]["all"]["metrics"]["precision"] == 0.5
     stdout = capsys.readouterr().out
     assert "precision=0.5" in stdout
+
+
+def _current_rule_version() -> str:
+    from src.app.services.method_reclass_rules import RULE_VERSION
+
+    return RULE_VERSION

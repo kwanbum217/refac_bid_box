@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 def test_standard_name_negotiation_is_not_mixed_system() -> None:

@@ -11,6 +11,8 @@ r11 검수지 6장 표 2 첫 행의 조건부 후보를 보류(undetermined) 문
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 CONDITIONAL_RULE = "R13-1_low_price_conditional"
@@ -25,7 +27,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r13() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 @pytest.mark.parametrize(

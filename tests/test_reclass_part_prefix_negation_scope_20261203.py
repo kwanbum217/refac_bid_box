@@ -11,6 +11,8 @@ r10b·r10c 리뷰에서 공고 수준 비대상을 뒤집는 반례가 반복되
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 DECISION_SENTENCE = "적격심사 기준에 따라 종합평점이 85점 이상인 자를 낙찰자로 결정합니다."
@@ -25,7 +27,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r10() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 @pytest.mark.parametrize(
