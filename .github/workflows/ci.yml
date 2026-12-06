@@ -498,6 +498,10 @@ jobs:
       - name: Run copilot risk period and performance limit rule tests
         run: uv run pytest tests/test_copilot_risk_rules_period_perf_20261205.py -q -p no:cacheprovider
 
+      # 기간 조건문의 기간 길이 오탐과 띄어 쓴 표 머리글의 다음 문단 날짜 연결을 확인합니다.
+      - name: Run copilot period scanner regression tests
+        run: uv run pytest tests/test_copilot_period_scanner_20261207.py -q -p no:cacheprovider
+
       # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 일방 과업변경·추가 보상·
       # 책임 전가·일방 해지 미검출을 규칙 보정으로 줄였는지 좁게 확인합니다.
       # 기관 이름이 발주처·수요기관·위탁자로 달라도 발주기관 판단만으로 과업이

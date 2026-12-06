@@ -72,7 +72,7 @@ _OPEN_START_MARKS = ("부터", "로부터", "~", "\uff5e", "\u223c")
 # 문맥으로 붙여 줍니다. 그 사이에 다른 문구가 끼면 머리글을 버리므로, 이 어구가
 # 같은 문장 안에 있는 기간 문구만 그대로 판정합니다.
 _PERIOD_ANCHOR_RE = re.compile(
-    r"용역\s*기간|계\s*약\s*기\s*간|과업\s*기간|사업\s*기간|납품\s*기한"
+    r"용역\s*기간|계\s*약\s*기\s*간|과\s*업\s*기\s*간|사업\s*기간|납품\s*기\s*한"
     r"|착수일로부터|계약일로부터|계약체결일로부터"
 )
 # 날짜를 걷어낸 문장에 남는 기간 표기입니다. 4자리 연도(2027년)는 달력 날짜로
@@ -738,6 +738,13 @@ def _contract_period(
                     continue
                 value = _decimal(days[-1].group(1))
             elif (duration := _period_duration(cleaned)) is not None:
+                duration_match = next(
+                    match
+                    for match in _PERIOD_DURATION_TOKEN.finditer(cleaned)
+                    if not _period_blank_form(cleaned, match)
+                )
+                if _period_condition_tail(cleaned[duration_match.end() :]):
+                    continue
                 value = duration
             elif _open_started_period(local):
                 value = None
