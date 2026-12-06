@@ -675,6 +675,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_industry_clause_rules_20261207.md
+  date: '2026-12-07'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: '업종 조항 규칙 v4: 정밀도≥0.95, 재현율≥0.85 달성 (staff_replacement, payment_deduction, liability_shift 보강)'
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타
