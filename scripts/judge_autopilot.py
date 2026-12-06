@@ -566,6 +566,10 @@ class Autopilot:
             raise AutopilotError("자동화에서 git -c core.hooksPath=... 설정을 주입할 수 없습니다.")
         # 환경 정제: 허용 목록만 통과시킨다 (GIT_*, HUSKY*, SKIP*, PRE_COMMIT*, BYPASS_* 차단)
         sanitized_env = sanitize_environment()
+        # 앵커 sender 를 하위 프로세스에 실어 --from 을 받지 않는 중첩 orca 호출도 성립시킨다.
+        sender = self.context.get(ORCA_SENDER_CONTEXT_KEY)
+        if isinstance(sender, Mapping) and str(sender.get("handle") or "").strip():
+            sanitized_env[ORCA_SENDER_ENV] = str(sender["handle"]).strip()
         try:
             result = self._runner(
                 argv,

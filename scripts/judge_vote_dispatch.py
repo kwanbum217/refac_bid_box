@@ -533,6 +533,7 @@ def dispatch_batch(
                     "--status",
                     "ready",
                     "--json",
+                    *(["--from", sender] if sender else []),
                 ],
                 cwd=cwd,
                 timeout=_COMMAND_TIMEOUT_SECONDS,
@@ -874,6 +875,8 @@ def main(
             )
         )
         return 2
+    # 하위 orca 호출 중 --from 을 받지 않는 명령도 호출 터미널을 찾도록 환경에 싣는다.
+    os.environ["ORCA_TERMINAL_HANDLE"] = sender
     run_id = (args.run_id or "").strip()
     if not run_id:
         try:

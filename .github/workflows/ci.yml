@@ -730,6 +730,11 @@ jobs:
       - name: Run judge autopilot orca sender tests
         run: uv run pytest tests/test_judge_autopilot_orca_sender_20261206.py -q -p no:cacheprovider
 
+      # 앵커 sender 를 하위 프로세스 환경에 실어 --from 을 받지 않는 중첩 orca 호출
+      # (투표 task-update 등)도 호출 터미널을 찾는지 확인합니다.
+      - name: Run judge autopilot sender env tests
+        run: uv run pytest tests/test_judge_autopilot_sender_env_20261206.py -q -p no:cacheprovider
+
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
       - name: Run orca taskctl create sender tests
