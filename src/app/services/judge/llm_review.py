@@ -54,6 +54,8 @@ class ReviewDecision:
     raw: str
     method: str
     accepted: bool
+    # 선택지 확률을 주는 백엔드(Jev)만 채운다. 고른 코드의 확률이다.
+    confidence: float | None = None
 
 
 @dataclass(frozen=True)
@@ -459,6 +461,7 @@ def _record_payload(record: ReviewRecord) -> dict[str, object]:
     payload["candidate_index"] = record.decision.candidate_index
     payload["code"] = record.decision.code
     payload["method"] = record.decision.method
+    payload["confidence"] = record.decision.confidence
     payload["raw"] = record.decision.raw[:_MAX_RAW_CHARS]
     payload["rule_result_unchanged"] = True
     payload.pop("decision")
