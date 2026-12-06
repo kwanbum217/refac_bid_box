@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess  # nosec B404 - 외부 CLI는 고정된 인자 목록으로만 실행한다.
 import sys
 import time
@@ -1562,11 +1563,11 @@ class Autopilot:
             check=False,
             timeout=min(self._command_timeout(), 60),
         )
+        # 실패한 빌더 워크트리에는 미커밋 변경이 남아 있어 일반 remove 가 거부된다.
+        # 실행기는 --force 를 쓰지 않으므로 디렉터리를 지운 뒤 prune 으로 등록을 정리한다.
         if worktree.exists():
-            self._run(
-                ["git", "worktree", "remove", "--force", str(worktree)],
-                cwd=self.repo_root,
-            )
+            shutil.rmtree(worktree)
+        self._run(["git", "worktree", "prune"], cwd=self.repo_root)
         self._run(["git", "branch", "-D", branch], cwd=self.repo_root, check=False)
 
     def _place_builder_capsule(self, worktree: Path, capsule: Path) -> None:
