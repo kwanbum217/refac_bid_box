@@ -1736,7 +1736,13 @@ risk: high
             # 재분류 규칙을 읽지 않는다. 그래서 의도한 변경은 0건이고 빈 목록이 정답이다.
             expect.parent.mkdir(parents=True, exist_ok=True)
             expect.write_text("", encoding="utf-8")
-        # 앞선 게이트 시도가 남긴 미추적 증거 파일은 후보를 dirty_candidate 로 만든다.
+        # 앞선 게이트 시도가 남긴 증거 파일은 후보를 dirty_candidate 로 만든다. 커밋이
+        # 거부된 시도는 증거를 staged 로 남기므로 먼저 내린 뒤 미추적 파일을 지운다.
+        self._run(
+            ["git", "reset", "-q", "--", "artifacts/judge_promotion"],
+            cwd=candidate_repo,
+            check=False,
+        )
         leftovers = self._git_output(
             "ls-files",
             "--others",
@@ -1838,6 +1844,41 @@ risk: high
         )
         return result.returncode == 0
 
+    def _bind_evidence_capsule(self, candidate_repo: Path, relative: Path) -> None:
+        """증거 커밋은 실행기(코디네이터)의 일이라 증거 한 파일만 허용하는 Capsule 을 건다.
+
+        빌더 Capsule 의 쓰기 범위에는 증거 경로가 없어 orca-scope-guard 가 커밋을 막는다.
+        """
+        run_id = str(self.context.get("run_id") or "run")
+        slug = re.sub(r"[^a-z0-9-]+", "-", f"evidence-{run_id}".lower()).strip("-")
+        capsule_relative = Path(".orca/capsules") / f"coord_{slug}" / "capsule.yaml"
+        target = candidate_repo / capsule_relative
+        if target.exists():
+            target.unlink()
+        self._run(
+            [
+                "uv",
+                "run",
+                "python",
+                str(self.repo_root / "scripts/orca_taskctl.py"),
+                "coordinator-capsule",
+                "--slug",
+                slug,
+                "--objective",
+                "판정 승격 증거 기록",
+                "--scope",
+                relative.as_posix(),
+                "--out",
+                str(target),
+                "--json",
+            ],
+            cwd=self.repo_root,
+        )
+        self._run(
+            ["git", "config", "--worktree", "orca.capsule", capsule_relative.as_posix()],
+            cwd=candidate_repo,
+        )
+
     def _commit_gate_evidence(
         self,
         candidate_repo: Path,
@@ -1888,6 +1929,7 @@ risk: high
             raise AutopilotError(
                 f"승격 증거가 무시 대상이라 병합 훅이 읽을 수 없습니다: {relative.as_posix()}"
             )
+        self._bind_evidence_capsule(candidate_repo, relative)
         committed = self._run(
             ["git", "commit", "-m", GATE_EVIDENCE_COMMIT_MESSAGE, "--", relative.as_posix()],
             cwd=candidate_repo,
@@ -1983,6 +2025,9 @@ risk: high
                 "--execute",
                 "--work-dir",
                 str(self.paths["work_dir"] / "shadow"),
+                # 후보 워크트리에는 gitignore 대상인 텍스트 캐시가 없다. 주 저장소 캐시를 쓴다.
+                "--text-cache",
+                str(self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)),
                 "--json",
             ],
             {

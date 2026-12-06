@@ -74,7 +74,7 @@ def _candidate_repo(root: Path, *, rule_version: str = "r2") -> Path:
     rules = repo / "src/app/services/method_reclass_rules.py"
     rules.parent.mkdir(parents=True, exist_ok=True)
     rules.write_text('RULE_VERSION = "r1"\n', encoding="utf-8")
-    (repo / ".gitignore").write_text("data/judge_autopilot/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("data/judge_autopilot/\n.orca/\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "chore: 기존 규칙")
     _git(repo, "checkout", "-b", "judge/autopilot/test")
@@ -111,6 +111,11 @@ def _promote_runner(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, json.dumps(payload, ensure_ascii=False), "")
+        if any(item.endswith("orca_taskctl.py") for item in argv) and "coordinator-capsule" in argv:
+            out = Path(argv[argv.index("--out") + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("allowed_write_files:\n", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
         return subprocess.run(argv, **kwargs)  # noqa: S603
 
     return runner, calls

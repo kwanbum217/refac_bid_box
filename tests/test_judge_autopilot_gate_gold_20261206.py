@@ -182,6 +182,7 @@ def test_gate_removes_leftover_untracked_evidence(tmp_path: Path) -> None:
     leftover = repo / "artifacts/judge_promotion/method_reclass_r2.json"
     leftover.parent.mkdir(parents=True)
     leftover.write_text('{"result": "rejected"}\n', encoding="utf-8")
+    _git(repo, "add", "--", "artifacts/judge_promotion/method_reclass_r2.json")
     calls: list[list[str]] = []
     runner, _ = _promote_runner(repo)
 
@@ -257,3 +258,65 @@ def test_gate_reports_hook_output_when_evidence_commit_is_rejected(tmp_path: Pat
     # 커밋 훅의 거부 사유가 상태 파일에 남아야 무인 실행의 실패 원인을 알 수 있다.
     with pytest.raises(AutopilotError, match="capsule-scope-denied"):
         autopilot._stage_gate()
+
+
+def test_evidence_commit_binds_coordinator_capsule_for_evidence_only(tmp_path: Path) -> None:
+    from tests.test_judge_autopilot_20261205 import (
+        _autopilot,
+        _candidate_repo,
+        _gate_builder,
+        _git,
+        _promote_runner,
+    )
+
+    repo = _candidate_repo(tmp_path)
+    autopilot = _autopilot(tmp_path)
+    autopilot.context["run_id"] = "judge-20261206-000000-abc123"
+    _gate_builder(autopilot, repo)
+    runner, _calls = _promote_runner(repo)
+    seen: list[str] = []
+
+    def recording(command, **kwargs):
+        seen.append(" ".join(str(item) for item in command))
+        return runner(command, **kwargs)
+
+    autopilot._runner = recording
+
+    autopilot._stage_gate()
+
+    capsule_calls = [argv for argv in seen if "coordinator-capsule" in argv]
+    # 빌더 Capsule 의 쓰기 범위 밖인 증거 커밋은 증거 한 파일만 허용하는 Capsule 로 한다.
+    assert len(capsule_calls) == 1
+    assert "--scope artifacts/judge_promotion/method_reclass_r2.json" in capsule_calls[0]
+    bound = _git(repo, "config", "--worktree", "--get", "orca.capsule")
+    assert bound == ".orca/capsules/coord_evidence-judge-20261206-000000-abc123/capsule.yaml"
+    assert (repo / bound).is_file()
+
+
+def test_shadow_uses_main_repo_text_cache(tmp_path: Path) -> None:
+    import subprocess
+
+    from tests.test_judge_autopilot_20261205 import _autopilot
+
+    autopilot = _autopilot(tmp_path)
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    autopilot.context["builder"] = {"worktree": str(candidate)}
+    versions = iter(["r14", "r15"])
+    autopilot._read_rule_version = lambda _repo: next(versions)
+    autopilot._git_output = lambda *args, **kwargs: "abc"
+    seen: list[list[str]] = []
+
+    def run(command, **_kwargs):
+        seen.append([str(item) for item in command])
+        return subprocess.CompletedProcess(command, 0, "{}", "")
+
+    autopilot._run = run
+
+    autopilot._stage_shadow()
+
+    shadow = next(argv for argv in seen if any(a.endswith("judge_shadow_load.py") for a in argv))
+    # 후보 워크트리에는 gitignore 대상 텍스트 캐시가 없어 주 저장소 캐시를 넘겨야 한다.
+    cache = Path(shadow[shadow.index("--text-cache") + 1])
+    assert cache.is_relative_to(autopilot.repo_root)
+    assert not cache.is_relative_to(candidate)
