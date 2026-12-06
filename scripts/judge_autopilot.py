@@ -1888,11 +1888,16 @@ risk: high
             raise AutopilotError(
                 f"승격 증거가 무시 대상이라 병합 훅이 읽을 수 없습니다: {relative.as_posix()}"
             )
-        self._run(
+        committed = self._run(
             ["git", "commit", "-m", GATE_EVIDENCE_COMMIT_MESSAGE, "--", relative.as_posix()],
             cwd=candidate_repo,
             check=False,
         )
+        if committed.returncode != 0:
+            detail = (committed.stderr or "") + (committed.stdout or "")
+            raise AutopilotError(
+                f"승격 증거 커밋이 거부되었습니다: {relative.as_posix()}: {detail.strip()[-800:]}"
+            )
         evidence_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
         if evidence_commit != evaluated_commit:
             parent = self._git_output("rev-parse", f"{evidence_commit}^", cwd=candidate_repo)
