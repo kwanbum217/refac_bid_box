@@ -709,12 +709,15 @@ def dispatch_batch(
             worker_timeout = voter.timeout_seconds or effective_default_timeout
             deadline = monotonic() + worker_timeout
             remaining_ms = max(1, int((deadline - monotonic()) * 1000))
+            # worker_done 은 Run 을 만든 sender 의 메일함으로 온다. 워커 자신의 터미널
+            # (dispatch:<id>)에서 소비하면 live pane 이 없어 stable_pane_required 로 거부된다.
             check_cmd = [
                 "orca",
                 "orchestration",
                 "check",
+                *(["--run", run_id] if run_id else []),
                 "--terminal",
-                f"dispatch:{dispatch_id}",
+                sender or f"dispatch:{dispatch_id}",
                 "--wait",
                 "--timeout-ms",
                 str(remaining_ms),

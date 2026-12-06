@@ -23,7 +23,6 @@
       "family": "deepseek",
       "agent": "opencode",
       "model": "opencode/deepseek-v4.1-free",
-      "effort": "high",
       "enabled": true
     },
     {
