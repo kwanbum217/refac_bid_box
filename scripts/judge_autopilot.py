@@ -2025,6 +2025,9 @@ risk: high
                 "--execute",
                 "--work-dir",
                 str(self.paths["work_dir"] / "shadow"),
+                # 캐시가 없는 공고는 첨부를 다시 받아 판정한다. 없으면 적용 범위가 100%가
+                # 되지 않아 매번 섀도 단계에서 멈춘다.
+                "--allow-refetch",
                 # 후보 워크트리에는 gitignore 대상인 텍스트 캐시가 없다. 주 저장소 캐시를 쓴다.
                 "--text-cache",
                 str(self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)),
@@ -2297,6 +2300,26 @@ risk: high
             raise AutopilotError(f"HTTP(S) URL만 사용할 수 있습니다: {url}")
 
     def _health_check(self, url: str, timeout: float) -> None:
+        """재시작 직후 서버가 뜰 때까지 timeout 안에서 다시 묻는다.
+
+        재시작 직후 첫 요청은 연결이 끊기거나 거부되므로 한 번 실패로 배포를 멈추면
+        안 된다. 마지막 실패만 오류로 올린다.
+        """
+        poll_seconds = 3.0
+        attempts = max(1, int(timeout / poll_seconds))
+        last_error: AutopilotError | None = None
+        for attempt in range(attempts):
+            try:
+                self._health_check_once(url, timeout=min(timeout, 10.0))
+                return
+            except AutopilotError as exc:
+                last_error = exc
+                if attempt + 1 < attempts:
+                    self._sleeper(poll_seconds)
+        assert last_error is not None
+        raise last_error
+
+    def _health_check_once(self, url: str, timeout: float) -> None:
         self._validate_http_url(url)
         request = urllib.request.Request(url, method="GET")
         try:
