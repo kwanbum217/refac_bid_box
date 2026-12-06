@@ -2118,6 +2118,37 @@ risk: high
         except (OSError, json.JSONDecodeError) as exc:
             raise AutopilotError(f"{label} 증거 파일을 읽을 수 없습니다: {path}: {exc}") from exc
 
+    def _snapshot_premerge_evidence(self, candidate_commit: str, run_id: str) -> dict[str, Any]:
+        """검증된 병합 전 증거를 실행별 작업 디렉터리에 고정한다."""
+        source_paths = {
+            FULL_SUITE_EVIDENCE_RELATIVE: self._evidence_path(FULL_SUITE_EVIDENCE_RELATIVE),
+            LEVEL1_EVIDENCE_RELATIVE: self._evidence_path(LEVEL1_EVIDENCE_RELATIVE),
+        }
+        payloads = {
+            relative: self._read_evidence(path, relative.name)
+            for relative, path in source_paths.items()
+        }
+        validate_premerge_evidence(
+            candidate_commit=candidate_commit,
+            full_suite=payloads[FULL_SUITE_EVIDENCE_RELATIVE],
+            level1=payloads[LEVEL1_EVIDENCE_RELATIVE],
+        )
+        run_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", run_id).strip(".-") or "judge-run"
+        snapshot_dir = self.paths["work_dir"] / "evidence_snapshots" / run_slug
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+        files: dict[str, dict[str, str]] = {}
+        for relative, source in source_paths.items():
+            destination = snapshot_dir / relative.name
+            content = source.read_bytes()
+            temporary = destination.with_suffix(destination.suffix + ".tmp")
+            temporary.write_bytes(content)
+            temporary.replace(destination)
+            files[relative.as_posix()] = {
+                "path": str(destination),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+        return {"candidate_commit": candidate_commit, "files": files}
+
     def _verify_merge_facts(
         self,
         *,
@@ -2190,14 +2221,53 @@ risk: high
                 "main이 origin/main으로 푸시되지 않았습니다: "
                 f"main {main_head[:8]} / origin/main {origin_main[:8]}"
             )
+        merge_context = self.context.get("merge")
+        snapshot = (
+            merge_context.get("premerge_evidence_snapshot")
+            if isinstance(merge_context, Mapping)
+            else None
+        )
+        if isinstance(snapshot, Mapping):
+            if snapshot.get("candidate_commit") != candidate_commit:
+                raise AutopilotError("병합 전 증거 사본의 후보 커밋이 다릅니다.")
+            files = snapshot.get("files")
+            if not isinstance(files, Mapping):
+                raise AutopilotError("병합 전 증거 사본 기록이 올바르지 않습니다.")
+            evidence: dict[Path, Any] = {}
+            for relative in (FULL_SUITE_EVIDENCE_RELATIVE, LEVEL1_EVIDENCE_RELATIVE):
+                record = files.get(relative.as_posix())
+                if not isinstance(record, Mapping):
+                    raise AutopilotError(f"병합 전 증거 사본 기록이 없습니다: {relative}")
+                path = Path(str(record.get("path") or ""))
+                try:
+                    path.resolve().relative_to(self.paths["work_dir"].resolve())
+                except ValueError as exc:
+                    raise AutopilotError(
+                        f"병합 전 증거 사본 경로가 작업 디렉터리 밖입니다: {path}"
+                    ) from exc
+                content = path.read_bytes() if path.is_file() else b""
+                digest = hashlib.sha256(content).hexdigest()
+                if not content or digest != record.get("sha256"):
+                    raise AutopilotError(f"병합 전 증거 사본 SHA-256이 기록과 다릅니다: {relative}")
+                try:
+                    evidence[relative] = json.loads(content)
+                except json.JSONDecodeError as exc:
+                    raise AutopilotError(
+                        f"병합 전 증거 사본이 올바른 JSON이 아닙니다: {relative}"
+                    ) from exc
+            full_suite = evidence[FULL_SUITE_EVIDENCE_RELATIVE]
+            level1 = evidence[LEVEL1_EVIDENCE_RELATIVE]
+        else:
+            full_suite = self._read_evidence(
+                self._evidence_path(FULL_SUITE_EVIDENCE_RELATIVE), "전량 시험"
+            )
+            level1 = self._read_evidence(
+                self._evidence_path(LEVEL1_EVIDENCE_RELATIVE), "Level 1 strict"
+            )
         validate_premerge_evidence(
             candidate_commit=candidate_commit,
-            full_suite=self._read_evidence(
-                self._evidence_path(FULL_SUITE_EVIDENCE_RELATIVE), "전량 시험"
-            ),
-            level1=self._read_evidence(
-                self._evidence_path(LEVEL1_EVIDENCE_RELATIVE), "Level 1 strict"
-            ),
+            full_suite=full_suite,
+            level1=level1,
         )
         facts = {
             "branch": branch_name,
@@ -2314,6 +2384,10 @@ risk: high
         self._run(premerge_level1_cmd, cwd=candidate_repo)
         # 4. 기존 병합 검증 (규칙 검증) - 보호 명령이라 설정으로 바꿀 수 없다.
         self._run(["python3", "scripts/validate_agent_rules.py", "--quiet"], cwd=candidate_repo)
+        snapshot = self._snapshot_premerge_evidence(
+            candidate_commit,
+            str(self.context.get("run_id") or state.get("run_id") or ""),
+        )
         merge = self._run(
             ["git", "merge", "--no-ff", branch, "-m", "merge: 판정 규칙 자동 보완을 병합한다"],
             cwd=self.repo_root,
@@ -2334,6 +2408,7 @@ risk: high
             "branch": branch,
             "commit": self._git_output("rev-parse", "HEAD"),
             "merge_output": merge.stdout.strip(),
+            "premerge_evidence_snapshot": snapshot,
         }
 
     @staticmethod

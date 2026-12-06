@@ -725,7 +725,7 @@ jobs:
       # 재실행, 병합 안전 규칙을 합성 입력으로 확인합니다. 운영 DB·Redis·
       # Docker·Git 원격에는 닿지 않습니다.
       - name: Run judge autopilot state machine tests
-        run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
+        run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_evidence_snapshot_20261207.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
 
       # 판정 자동 실행기의 단계 간 연결을 끝에서 끝까지 확인합니다. collect 가 쓴
       # 규칙 판정 결과를 gold_prepare·gold_vote·gold_collect·candidates 가 실제

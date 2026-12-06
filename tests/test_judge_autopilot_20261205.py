@@ -505,6 +505,7 @@ def test_merge_hook_rejection_aborts_merge_without_push(tmp_path: Path) -> None:
     autopilot.context["run_id"] = "judge-test"
     autopilot._git_output = _merge_git_output  # type: ignore[method-assign]
     _write_prepare_commit_msg_hook(tmp_path)
+    _write_merge_evidence(tmp_path, "deadbeefcafe")
     commands: list[list[str]] = []
 
     def run(command, **kwargs):
@@ -1334,6 +1335,10 @@ def test_merge_records_evidence_before_level1_and_merge(tmp_path: Path) -> None:
     def runner(command, **kwargs):
         argv = list(command)
         commands.append(argv)
+        if any("premerge_full_suite_gate.py" in item for item in argv):
+            _write_merge_evidence(tmp_path, "deadbeefcafe")
+        if any("orca_level1_gate.py" in item for item in argv):
+            _write_merge_evidence(tmp_path, "deadbeefcafe")
         if "coordinator-capsule" in argv:
             out = Path(argv[argv.index("--out") + 1])
             out.parent.mkdir(parents=True, exist_ok=True)
