@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import random
 import sys
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -55,6 +56,24 @@ def _parse_args() -> argparse.Namespace:
         help="낙찰방법 재분류 배치가 남긴 공고 텍스트 캐시 디렉터리",
     )
     parser.add_argument(
+        "--confirmed-sample",
+        type=int,
+        default=0,
+        help="규칙 확정 건 표본 수. Jev 가 높은 확신도로 반대하면 골드 투표 대상에 넣는다",
+    )
+    parser.add_argument(
+        "--confirmed-seed",
+        type=int,
+        default=None,
+        help="확정 건 표본 시드(기본: 오늘 날짜 YYYYMMDD)",
+    )
+    parser.add_argument(
+        "--disagreement-min-confidence",
+        type=float,
+        default=DISAGREEMENT_MIN_CONFIDENCE,
+        help="확정 건 반대 판정을 골드 투표에 넣는 최소 확신도",
+    )
+    parser.add_argument(
         "--judge-results",
         type=Path,
         default=None,
@@ -63,7 +82,11 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+CONFIRMED_VERDICTS = ("qualification", "not_qualification")
 CACHE_OK = "ok"
+# 2026-12-06 0단계 실측에서 Jev 확신도 0.85 이상 결정의 정확도가 0.98 이었다.
+DISAGREEMENT_MIN_CONFIDENCE = 0.85
+SOURCE_CONFIRMED_DISAGREEMENT = "confirmed_disagreement"
 CACHE_MISSING = "missing"
 CACHE_CORRUPT = "corrupt"
 CACHE_BAD_FORMAT = "bad_format"
@@ -143,7 +166,43 @@ def _stored_segments(
     return segments, units
 
 
-def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, object]]:
+def _confirmed_rows(session: Any, sample: int, seed: int) -> list[Any]:
+    """규칙 확정 건(적격·비적격)에서 시드 고정 무작위 표본을 고른다."""
+    from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION as method_rule_version
+
+    if sample <= 0:
+        return []
+    ids = list(
+        session.execute(
+            select(NoticeMethodReclassification.id)
+            .where(
+                NoticeMethodReclassification.rule_version == method_rule_version,
+                NoticeMethodReclassification.verdict.in_(CONFIRMED_VERDICTS),
+            )
+            .order_by(NoticeMethodReclassification.id)
+        ).scalars()
+    )
+    chosen = sorted(random.Random(seed).sample(ids, min(sample, len(ids))))  # noqa: S311 표본 재현용  # nosec B311
+    if not chosen:
+        return []
+    return list(
+        session.execute(
+            select(NoticeMethodReclassification)
+            .where(NoticeMethodReclassification.id.in_(chosen))
+            .order_by(NoticeMethodReclassification.id)
+        ).scalars()
+    )
+
+
+def _method_items(
+    session: Any,
+    limit: int,
+    text_cache: Path,
+    *,
+    confirmed_sample: int = 0,
+    confirmed_seed: int = 0,
+) -> list[dict[str, object]]:
     from src.app.models.method_reclass import NoticeMethodReclassification
     from src.app.services.method_reclass_rules import (
         RULE_VERSION as method_rule_version,
@@ -152,15 +211,18 @@ def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, 
         ReclassVerdict,
     )
 
-    rows = session.execute(
-        select(NoticeMethodReclassification)
-        .where(
-            NoticeMethodReclassification.rule_version == method_rule_version,
-            NoticeMethodReclassification.verdict == "undetermined",
-        )
-        .order_by(NoticeMethodReclassification.id)
-        .limit(limit)
-    ).scalars()
+    rows = list(
+        session.execute(
+            select(NoticeMethodReclassification)
+            .where(
+                NoticeMethodReclassification.rule_version == method_rule_version,
+                NoticeMethodReclassification.verdict == "undetermined",
+            )
+            .order_by(NoticeMethodReclassification.id)
+            .limit(limit)
+        ).scalars()
+    )
+    rows.extend(_confirmed_rows(session, confirmed_sample, confirmed_seed))
     items: list[dict[str, object]] = []
     for row in rows:
         segments, _units = _stored_segments(session, row.file_id)
@@ -195,6 +257,7 @@ def _method_items(session: Any, limit: int, text_cache: Path) -> list[dict[str, 
                 "fallback_location": {"location": row.location} if row.location else {},
                 "document_units": len(segments),
                 "cache_state": cache_state,
+                "confirmed": row.verdict in CONFIRMED_VERDICTS,
             }
         )
     return items
@@ -264,10 +327,11 @@ def _run_item(
     request = llm_review.ReviewRequest(
         domain=str(item["domain"]),
         rule_version=str(item["rule_version"]),
-        rule_verdict=str(item["rule_verdict"]),
+        rule_verdict="undetermined" if item.get("confirmed") else str(item["rule_verdict"]),
         allowed_codes=tuple(str(code) for code in raw_codes),
         candidates=candidates,
     )
+    # 확정 건은 규칙 판정을 가려 보류처럼 묻는다. 기록에는 실제 규칙 판정을 남긴다.
     decision = llm_review.review_hold_request(request, reviewer)
     failure_type: str | None = None
     if not decision.accepted and decision.raw:
@@ -276,7 +340,7 @@ def _run_item(
         notice_key=str(item["notice_key"]),
         domain=request.domain,
         rule_version=request.rule_version,
-        rule_verdict=request.rule_verdict,
+        rule_verdict=str(item["rule_verdict"]),
         decision=decision,
         quote=_quote_for_candidate(
             candidates, decision.candidate_index, str(item["fallback_quote"])
@@ -316,6 +380,7 @@ def judge_results_payload(
     *,
     domain: str,
     rule_version: str,
+    disagreement_min_confidence: float = DISAGREEMENT_MIN_CONFIDENCE,
 ) -> dict[str, object]:
     """다음 단계가 읽는 규칙 판정 결과 매핑을 만든다.
 
@@ -326,10 +391,14 @@ def judge_results_payload(
     results: dict[str, dict[str, object]] = {}
     with_candidates = 0
     attempted = 0
+    disagreements = 0
     for item in items:
         key = str(item["notice_key"])
         record = by_key.get(key)
         if record is None:
+            continue
+        confirmed = bool(item.get("confirmed"))
+        if confirmed and not _confident_disagreement(record, disagreement_min_confidence):
             continue
         raw_candidates = item["candidates"]
         candidates = [
@@ -346,7 +415,9 @@ def judge_results_payload(
         entry: dict[str, object] = {
             "domain": record.domain,
             "rule_version": record.rule_version,
-            "verdict": record.rule_verdict,
+            # 확정 건은 투표자가 규칙 판정에 끌리지 않도록 보류로 가려 보낸다.
+            # 골드 대조는 actual(실제 규칙 판정)로 한다.
+            "verdict": "undetermined" if confirmed else record.rule_verdict,
             "actual": record.rule_verdict,
             "quote": record.quote,
             "location": dict(item.get("fallback_location") or {}),
@@ -369,6 +440,10 @@ def judge_results_payload(
                     "location": dict(item.get("fallback_location") or {}),
                 }
             ]
+        if confirmed:
+            entry["source"] = SOURCE_CONFIRMED_DISAGREEMENT
+            entry["llm"]["confidence"] = record.decision.confidence  # type: ignore[index]
+            disagreements += 1
         results[key] = entry
         if candidates:
             with_candidates += 1
@@ -382,8 +457,20 @@ def judge_results_payload(
         "items": len(results),
         "attempted": attempted,
         "with_candidates": with_candidates,
+        "confirmed_disagreements": disagreements,
         "results": results,
     }
+
+
+def _confident_disagreement(record: llm_review.ReviewRecord, min_confidence: float) -> bool:
+    decision = record.decision
+    return (
+        decision.accepted
+        and decision.code in CONFIRMED_VERDICTS
+        and decision.code != record.rule_verdict
+        and decision.confidence is not None
+        and decision.confidence >= min_confidence
+    )
 
 
 def build_reviewer(
@@ -421,7 +508,16 @@ def main() -> int:
         return 2
     with SessionLocal() as session:
         if args.domain == "method_reclass":
-            items = _method_items(session, args.limit, args.text_cache)
+            seed = args.confirmed_seed
+            if seed is None:
+                seed = int(datetime.now(UTC).strftime("%Y%m%d"))
+            items = _method_items(
+                session,
+                args.limit,
+                args.text_cache,
+                confirmed_sample=args.confirmed_sample,
+                confirmed_seed=seed,
+            )
         else:
             items = _risk_items(session, args.limit)
 
@@ -446,6 +542,7 @@ def main() -> int:
         records,
         domain=args.domain,
         rule_version=version,
+        disagreement_min_confidence=args.disagreement_min_confidence,
     )
     _write_json(judge_results_path, judge_results)
     cache_counts = cache_state_counts(items)
@@ -462,6 +559,8 @@ def main() -> int:
         "judge_results_path": str(judge_results_path),
         "judge_results_items": int(judge_results["items"]),
         "judge_results_with_candidates": int(judge_results["with_candidates"]),
+        "confirmed_sampled": sum(1 for item in items if item.get("confirmed")),
+        "confirmed_disagreements": int(judge_results["confirmed_disagreements"]),
         "cache_states": cache_counts,
         "cache_checked": cache_counts[CACHE_OK] + cache_unusable,
         "cache_unusable": cache_unusable,
