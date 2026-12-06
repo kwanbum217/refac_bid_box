@@ -840,6 +840,11 @@ jobs:
       - name: Run copilot gold checklist parse tests
         run: uv run pytest tests/test_copilot_gold_checklist_parse_20261203.py -q -p no:cacheprovider
 
+      # 전체 조항 재스캔(--all-clauses) 옵션과 기본값 동작을 합성 픽스처로
+      # 검증합니다. 운영 DB·네트워크·data/gold 실데이터에 닿지 않습니다.
+      - name: Run copilot gold rescan all clauses tests
+        run: uv run pytest tests/test_copilot_gold_rescan_all_clauses_20261207.py -q -p no:cacheprovider
+
       # R-20: "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지
       # 않는지, 머리글 뒤 본문이 최저가 결정이면 음성·본문이 없으면 보류가
       # 되는지 좁게 확인합니다. R7-3 꼬리의 배점표 언급 위양성도 함께 봅니다.

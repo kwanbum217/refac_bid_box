@@ -47,6 +47,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.app.core.config import settings  # noqa: E402
 from src.app.services.attachments.extract import TextUnit  # noqa: E402
 from src.app.services.copilot.risk_scan import (  # noqa: E402
+    CLAUSES,
     INDUSTRY_CLAUSES,
     RiskFinding,
     scan_risks,
@@ -57,6 +58,9 @@ CONTRACT_KIND = "service"
 CONTRACT_SCOPE = "national"
 _LEVEL_RANK = {"high": 0, "caution": 1, "normal": 2, "info": 3}
 _UNIT_LINE = re.compile(r"^\[([a-z_]+):(\d+)\]\s?(.*)$")
+
+# 기본 5개 조항과 업종 5개 조항을 합친 전체 10개 조항
+ALL_CLAUSES = CLAUSES + INDUSTRY_CLAUSES
 
 
 @contextmanager
@@ -111,10 +115,10 @@ def _best_finding(findings: Sequence[RiskFinding], clause: str) -> RiskFinding |
     return min(candidates, key=lambda finding: _LEVEL_RANK.get(finding.level, 99))
 
 
-def _scanner_columns(fieldnames: Sequence[str]) -> list[str]:
-    """입력에 없는 업종 조항 scanner 열만 먼저-뒤 순서대로 만듭니다."""
+def _scanner_columns(fieldnames: Sequence[str], clauses: Sequence[str]) -> list[str]:
+    """입력에 없는 지정된 조항들의 scanner 열만 순서대로 만듭니다."""
     columns: list[str] = []
-    for clause in INDUSTRY_CLAUSES:
+    for clause in clauses:
         for suffix in SCANNER_SUFFIXES:
             column = f"{clause}_{suffix}"
             if column not in fieldnames:
@@ -133,19 +137,26 @@ def rescan_rows(
     *,
     contract_kind: str = CONTRACT_KIND,
     contract_scope: str = CONTRACT_SCOPE,
+    all_clauses: bool = False,
 ) -> tuple[list[str], list[dict[str, str]], dict[str, Any]]:
-    """라벨 입력을 업종 조항만 다시 스캔해 새 행과 요약을 돌려줍니다."""
+    """라벨 입력을 다시 스캔해 새 행과 요약을 돌려줍니다.
+
+    all_clauses 가 False 면 업종 조항 5개만 스캔하고 기본 5개 조항의 scanner 열은
+    입력 CSV 값을 그대로 둡니다. True 면 10개 조항 모두의 scanner 열을 비우고
+    현재 스캐너로 다시 채웁니다.
+    """
     directory = Path(label_input)
-    out_fieldnames = list(fieldnames) + _scanner_columns(fieldnames)
+    target_clauses = ALL_CLAUSES if all_clauses else INDUSTRY_CLAUSES
+    out_fieldnames = list(fieldnames) + _scanner_columns(fieldnames, target_clauses)
     rescanned: list[dict[str, str]] = []
     missing: list[str] = []
     failed: list[dict[str, str]] = []
     scanned = 0
-    counts = dict.fromkeys(INDUSTRY_CLAUSES, 0)
+    counts = dict.fromkeys(target_clauses, 0)
 
     for row in rows:
         out_row = {column: row.get(column, "") or "" for column in out_fieldnames}
-        for clause in INDUSTRY_CLAUSES:
+        for clause in target_clauses:
             for suffix in SCANNER_SUFFIXES:
                 column = f"{clause}_{suffix}"
                 if column in out_row:
@@ -165,7 +176,7 @@ def rescan_rows(
         with industry_scan_enabled():
             findings = scan_risks(units, contract_kind=contract_kind, contract_scope=contract_scope)
         scanned += 1
-        for clause in INDUSTRY_CLAUSES:
+        for clause in target_clauses:
             best = _best_finding(findings, clause)
             if best is None:
                 continue
@@ -180,9 +191,10 @@ def rescan_rows(
         "missing_inputs": missing,
         "failed_inputs": failed,
         "positive_counts": counts,
-        "added_columns": _scanner_columns(fieldnames),
+        "added_columns": _scanner_columns(fieldnames, target_clauses),
         "contract_kind": contract_kind,
         "contract_scope": contract_scope,
+        "all_clauses": all_clauses,
     }
     return out_fieldnames, rescanned, summary
 
@@ -209,7 +221,7 @@ def write_labels(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="업종 조항을 오프라인으로 다시 스캔해 labels CSV 사본을 만듭니다."
+        description="조항을 오프라인으로 다시 스캔해 labels CSV 사본을 만듭니다."
     )
     parser.add_argument("--labels", required=True, help="입력 labels.csv 경로")
     parser.add_argument("--label-input", required=True, help="label_input 텍스트 디렉터리")
@@ -217,6 +229,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", default="", help="JSON 요약 보고서 경로(선택)")
     parser.add_argument("--contract-kind", default=CONTRACT_KIND)
     parser.add_argument("--contract-scope", default=CONTRACT_SCOPE)
+    parser.add_argument(
+        "--all-clauses",
+        action="store_true",
+        help="기본 5개 조항도 포함해 10개 조항 모두를 다시 스캔합니다.",
+    )
     return parser
 
 
@@ -240,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.label_input,
         contract_kind=args.contract_kind,
         contract_scope=args.contract_scope,
+        all_clauses=args.all_clauses,
     )
     write_labels(out_path, out_fieldnames, rescanned)
 
@@ -258,9 +276,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     counts = summary["positive_counts"]
     assert isinstance(counts, dict)
-    detail = ", ".join(f"{clause} {counts[clause]}" for clause in INDUSTRY_CLAUSES)
+    target_clauses = ALL_CLAUSES if args.all_clauses else INDUSTRY_CLAUSES
+    detail = ", ".join(f"{clause} {counts[clause]}" for clause in target_clauses)
+    label = "전체 조항" if args.all_clauses else "업종 조항"
     print(f"재스캔 완료: 행 {summary['rows']}건, 입력 있음 {summary['scanned']}건")
-    print(f"업종 조항 양성: {detail}")
+    print(f"{label} 양성: {detail}")
     if summary["missing_inputs"]:
         print(f"입력 없음: {len(summary['missing_inputs'])}건")
     print(f"출력: {out_path}")
