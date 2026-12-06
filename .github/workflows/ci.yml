@@ -773,6 +773,8 @@ jobs:
       # Jev 판정 API 보류 그림자 검토 백엔드를 확인합니다.
       - name: Run judge Jev hold review tests
         run: uv run pytest tests/test_judge_jev_review_20261206.py -q -p no:cacheprovider
+      - name: Judge hold candidate fallback tests
+        run: uv run pytest tests/test_judge_candidate_fallback_20261207.py -q -p no:cacheprovider
 
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
