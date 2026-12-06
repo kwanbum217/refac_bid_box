@@ -226,10 +226,16 @@ def test_card_hides_industry_clauses_when_flag_off(industry_flag) -> None:
     assert term_keys == {"delay_penalty"}
 
 
-def test_card_shows_industry_clauses_when_flag_on(industry_flag) -> None:
+def test_card_shows_industry_clauses_when_flag_on(industry_flag, monkeypatch) -> None:
+    from src.app.core.config import settings
     from src.app.services.copilot import cards
+    from src.app.services.copilot.risk_scan import INDUSTRY_CLAUSES
 
     industry_flag(True)
+    # 노출 목록 기본값은 채점 통과 조항뿐이다. 이 시험은 카드 표시 경로를 보므로 전부 연다.
+    monkeypatch.setattr(
+        settings, "COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE", ",".join(INDUSTRY_CLAUSES)
+    )
     findings = _scan(_units(*INDUSTRY_TEXTS))
 
     card = cards._risk_card(NOTICE, 1, COMPUTED_AT, findings=findings)

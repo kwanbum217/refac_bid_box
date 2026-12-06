@@ -135,6 +135,19 @@ def industry_clauses_enabled() -> bool:
     return bool(settings.COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED)
 
 
+def visible_industry_clauses() -> frozenset[str]:
+    """화면에 노출할 업종 조항입니다. 알 수 없는 이름은 무시합니다."""
+    raw = str(settings.COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE or "")
+    names = {name.strip() for name in raw.split(",") if name.strip()}
+    return frozenset(names & set(INDUSTRY_CLAUSES))
+
+
+def displayed_risk_clauses() -> tuple[str, ...]:
+    """화면·건수·요약에 쓰는 독소조항입니다. 업종 조항은 켜져 있고 노출 목록에 있을 때만 셉니다."""
+    visible = visible_industry_clauses() if industry_clauses_enabled() else frozenset()
+    return (UNILATERAL_CHANGE, *(clause for clause in INDUSTRY_CLAUSES if clause in visible))
+
+
 @dataclass(frozen=True, slots=True)
 class RiskFinding:
     """규칙 스캔 결과 하나. `message` 는 화면 문구가 아니라 비교 근거 요약입니다."""

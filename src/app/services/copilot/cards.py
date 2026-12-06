@@ -70,9 +70,10 @@ from src.app.services.copilot.risk_findings import (
 from src.app.services.copilot.risk_scan import (
     INDUSTRY_CLAUSES,
     INFO_CLAUSES,
-    RISK_CLAUSES,
     RULE_VERSION,
+    displayed_risk_clauses,
     industry_clauses_enabled,
+    visible_industry_clauses,
 )
 from src.app.services.copilot.self_report import performance_count_text, recent_performance_count
 from src.app.services.copilot.summary import NoticeFacts, load_notice_facts, normalize_notice_keys
@@ -708,9 +709,12 @@ def _visible_findings(
     거릅니다. 옛 행은 지우지 않고 읽기 경로에서만 제외합니다.
     """
     current = [finding for finding in findings if finding.rule_version == RULE_VERSION]
-    if industry_clauses_enabled():
-        return current
-    return [finding for finding in current if finding.clause not in INDUSTRY_CLAUSES]
+    visible = visible_industry_clauses() if industry_clauses_enabled() else frozenset()
+    return [
+        finding
+        for finding in current
+        if finding.clause not in INDUSTRY_CLAUSES or finding.clause in visible
+    ]
 
 
 def _risk_card_with_collect_status(
@@ -773,7 +777,7 @@ def _risk_card_with_findings(
     findings: Sequence[BidRiskFinding],
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
-    for finding in highest_by_clause(findings, RISK_CLAUSES):
+    for finding in highest_by_clause(findings, displayed_risk_clauses()):
         items.append(
             {
                 "key": finding.clause,
@@ -813,7 +817,8 @@ def _risk_card_with_findings(
             }
         )
     has_high = any(
-        finding.clause in RISK_CLAUSES and finding.level == RISK_LEVEL_HIGH for finding in findings
+        finding.clause in displayed_risk_clauses() and finding.level == RISK_LEVEL_HIGH
+        for finding in findings
     )
     return {
         "card": CARD_RISK,

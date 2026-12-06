@@ -245,6 +245,10 @@ class Settings(BaseSettings):
     # 전까지 기본값은 비활성(False)이며, 꺼져 있으면 기존 5개 조항 결과가 그대로
     # 유지되고 켜야 새 조항이 결과·카드에 나타납니다.
     COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED: bool = False
+    # 업종 조항 중 화면(02 카드)에 노출할 조항입니다. 쉼표로 구분합니다. 4개 업종
+    # 정답 세트(2026-12-04 사용자 검수) 채점에서 정밀도 0.95·재현율 0.85 를 넘은
+    # 조항만 기본값에 둡니다. 나머지는 스캔·저장은 하되 화면에서 숨깁니다.
+    COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE: str = "unilateral_termination,extra_compensation"
 
     # LLM & RAG
     # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b) 또는 "gemini"(원본 경로)

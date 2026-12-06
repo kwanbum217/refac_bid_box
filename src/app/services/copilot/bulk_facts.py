@@ -40,7 +40,7 @@ from src.app.services.copilot.qualification import (
     numeric_key,
 )
 from src.app.services.copilot.risk_findings import RISK_LEVEL_HIGH
-from src.app.services.copilot.risk_scan import RISK_CLAUSES, RULE_VERSION
+from src.app.services.copilot.risk_scan import RULE_VERSION, displayed_risk_clauses
 from src.app.services.copilot.self_report import UserLicenseBasis
 
 _KIND_LICENSE = "license"
@@ -199,7 +199,7 @@ def _scope_statement(keys: Sequence[NoticeKey], user_id: int, *, dialect: str = 
         .where(
             notice_filter_risk,
             BidRiskFinding.level == RISK_LEVEL_HIGH,
-            BidRiskFinding.clause.in_(RISK_CLAUSES),
+            BidRiskFinding.clause.in_(displayed_risk_clauses()),
             BidRiskFinding.rule_version == RULE_VERSION,
         )
         .group_by(BidRiskFinding.bid_ntce_no, BidRiskFinding.bid_ntce_ord)

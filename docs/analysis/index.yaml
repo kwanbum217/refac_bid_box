@@ -669,6 +669,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_industry_gold_scoring_20261206.md
+  date: '2026-12-06'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타
