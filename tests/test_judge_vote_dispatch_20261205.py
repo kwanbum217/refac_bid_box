@@ -1487,3 +1487,224 @@ def test_main_uses_env_sender_when_from_missing(tmp_path: Path, monkeypatch: obj
     worker_starts = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "worker-start"]]
     assert worker_starts
     assert all(cmd[cmd.index("--from") + 1] == "term_env_sender" for cmd in worker_starts)
+
+
+def _vote_worker_runner(
+    calls: list[list[str]],
+    batch_dir: Path,
+    *,
+    run_create_stdout: str,
+    run_id: str,
+    run_create_returncode: int = 0,
+) -> object:
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(list(cmd))
+        if cmd[1:3] == ["orchestration", "run-create"]:
+            return subprocess.CompletedProcess(
+                cmd, run_create_returncode, stdout=run_create_stdout, stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            model = cmd[cmd.index("--model") + 1]
+            (batch_dir / f"votes_{model}.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "model": model,
+                            "family": "anthropic" if model == "claude-sonnet-4-6" else "google",
+                            "code": "qualification",
+                            "candidate_index": 1,
+                            "quote": "납품 기한은 계약 체결 후 30일 이내",
+                            "created_at": "2026-12-05T00:00:00+00:00",
+                            "request_key": "method_reclass:R25BK0001",
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"dispatch_id": "ctx_vote"}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "check"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"messages": [{"type": "worker_done"}]}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"task_id": "task_vote", "run_id": run_id}),
+            stderr="",
+        )
+
+    return runner
+
+
+def test_main_creates_run_and_uses_issued_run_id(tmp_path: Path, monkeypatch: object) -> None:
+    from scripts.judge_vote_dispatch import main
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(cwd / "config" / "judge_voters.json")
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_vote_sender")
+    calls: list[list[str]] = []
+    runner = _vote_worker_runner(
+        calls,
+        batch_dir,
+        run_create_stdout=json.dumps({"ok": True, "result": {"run": {"id": "run_created_vote"}}}),
+        run_id="run_created_vote",
+    )
+
+    old_argv = sys.argv
+    old_stdout = sys.stdout
+    try:
+        sys.argv = [
+            "judge_vote_dispatch",
+            str(batch_dir),
+            "--config",
+            str(config_path),
+        ]
+        sys.stdout = StringIO()
+        exit_code = main(command_runner=runner, cwd=cwd)  # type: ignore[arg-type]
+        output = json.loads(sys.stdout.getvalue())
+    finally:
+        sys.argv = old_argv
+        sys.stdout = old_stdout
+
+    run_creates = [cmd for cmd in calls if cmd[1:3] == ["orchestration", "run-create"]]
+    assert len(run_creates) == 1
+    assert run_creates[0][run_creates[0].index("--from") + 1] == "term_vote_sender"
+    assert "--objective" in run_creates[0]
+    task_creates = [cmd for cmd in calls if any("orca_taskctl.py" in item for item in cmd)]
+    assert task_creates
+    for command in task_creates:
+        assert command[command.index("--run-id") + 1] == "run_created_vote"
+        assert command[command.index("--from") + 1] == "term_vote_sender"
+    assert output["run_id"] == "run_created_vote"
+    assert exit_code in (0, 1)
+
+
+def test_main_fails_closed_when_run_create_fails(tmp_path: Path, monkeypatch: object) -> None:
+    from scripts.judge_vote_dispatch import main
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(cwd / "config" / "judge_voters.json")
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_vote_sender")
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(list(cmd))
+        if cmd[1:3] == ["orchestration", "run-create"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="run-create 실패")
+        raise AssertionError(f"Run 생성이 실패하면 task 를 만들지 않는다: {cmd}")
+
+    old_argv = sys.argv
+    old_stdout = sys.stdout
+    try:
+        sys.argv = [
+            "judge_vote_dispatch",
+            str(batch_dir),
+            "--config",
+            str(config_path),
+        ]
+        sys.stdout = StringIO()
+        exit_code = main(command_runner=runner, cwd=cwd)  # type: ignore[arg-type]
+        output = json.loads(sys.stdout.getvalue())
+    finally:
+        sys.argv = old_argv
+        sys.stdout = old_stdout
+
+    assert exit_code != 0
+    assert "error" in output
+    assert [cmd[1:3] for cmd in calls] == [["orchestration", "run-create"]]
+    assert not [cmd for cmd in calls if any("orca_taskctl.py" in item for item in cmd)]
+
+
+def test_main_fails_closed_when_run_create_has_no_run_id(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    from scripts.judge_vote_dispatch import main
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(cwd / "config" / "judge_voters.json")
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_vote_sender")
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(list(cmd))
+        if cmd[1:3] == ["orchestration", "run-create"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"ok": True}), stderr="")
+        raise AssertionError(f"runId 가 없으면 task 를 만들지 않는다: {cmd}")
+
+    old_argv = sys.argv
+    old_stdout = sys.stdout
+    try:
+        sys.argv = [
+            "judge_vote_dispatch",
+            str(batch_dir),
+            "--config",
+            str(config_path),
+        ]
+        sys.stdout = StringIO()
+        exit_code = main(command_runner=runner, cwd=cwd)  # type: ignore[arg-type]
+        output = json.loads(sys.stdout.getvalue())
+    finally:
+        sys.argv = old_argv
+        sys.stdout = old_stdout
+
+    assert exit_code != 0
+    assert "error" in output
+    assert not [cmd for cmd in calls if any("orca_taskctl.py" in item for item in cmd)]
+
+
+def test_main_does_not_create_run_when_run_id_given(tmp_path: Path, monkeypatch: object) -> None:
+    from scripts.judge_vote_dispatch import main
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(cwd / "config" / "judge_voters.json")
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_env_sender")
+    calls: list[list[str]] = []
+    runner = _vote_worker_runner(
+        calls,
+        batch_dir,
+        run_create_stdout="",
+        run_id="run_supplied",
+    )
+
+    old_argv = sys.argv
+    old_stdout = sys.stdout
+    try:
+        sys.argv = [
+            "judge_vote_dispatch",
+            str(batch_dir),
+            "--config",
+            str(config_path),
+            "--run-id",
+            "run_supplied",
+        ]
+        sys.stdout = StringIO()
+        exit_code = main(command_runner=runner, cwd=cwd)  # type: ignore[arg-type]
+        output = json.loads(sys.stdout.getvalue())
+    finally:
+        sys.argv = old_argv
+        sys.stdout = old_stdout
+
+    assert not [cmd for cmd in calls if cmd[1:3] == ["orchestration", "run-create"]]
+    task_creates = [cmd for cmd in calls if any("orca_taskctl.py" in item for item in cmd)]
+    assert task_creates
+    for command in task_creates:
+        assert command[command.index("--run-id") + 1] == "run_supplied"
+    assert output["run_id"] == "run_supplied"
+    assert exit_code in (0, 1)

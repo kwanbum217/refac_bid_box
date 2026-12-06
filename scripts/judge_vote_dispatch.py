@@ -301,6 +301,41 @@ def _command_error(result: subprocess.CompletedProcess[str], action: str) -> str
     return f"{action} 실패(exit={result.returncode}): {detail}" if detail else f"{action} 실패"
 
 
+def create_orchestration_run(
+    *,
+    command_runner: CommandRunner,
+    cwd: Path,
+    sender: str,
+    objective: str,
+) -> str:
+    """sender 로 Orca Run 을 만들고 Orca 가 발급한 runId 를 돌려준다.
+
+    Run ID 를 지어내지 않는다. 생성이 실패하거나 응답에 runId 가 없으면
+    ValueError 를 올려 호출자가 어떤 task 도 만들지 않고 끝내게 한다.
+    """
+    result = _run_captured(
+        command_runner,
+        [
+            "orca",
+            "orchestration",
+            "run-create",
+            "--objective",
+            objective,
+            "--from",
+            sender,
+            "--json",
+        ],
+        cwd=cwd,
+        timeout=_COMMAND_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise ValueError(_command_error(result, "orchestration Run 생성"))
+    run_id = _find_string(_parse_json_output(result.stdout), ("run_id", "runId", "id")) or ""
+    if not run_id:
+        raise ValueError("orchestration Run 생성 결과에서 run id 를 찾을 수 없습니다")
+    return run_id
+
+
 def _is_inside(path: Path, root: Path) -> bool:
     try:
         path.resolve().relative_to(root.resolve())
@@ -801,7 +836,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=Path("config/judge_voters.json"),
         help="투표 모델 설정 JSON",
     )
-    parser.add_argument("--run-id", default=None, help="생성할 Orca Run ID")
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="사용할 Orca Run ID (미지정 시 sender 로 run-create 를 호출해 발급받는다)",
+    )
     parser.add_argument(
         "--from",
         dest="from_handle",
@@ -835,7 +874,18 @@ def main(
             )
         )
         return 2
-    run_id = args.run_id or f"run_judge_vote_{uuid.uuid4().hex[:8]}"
+    run_id = (args.run_id or "").strip()
+    if not run_id:
+        try:
+            run_id = create_orchestration_run(
+                command_runner=command_runner,
+                cwd=cwd,
+                sender=sender,
+                objective=f"판정 합의 골드 투표: {Path(args.batch_dir).name}",
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+            return 2
     try:
         results = dispatch_batch(
             batch_dir=args.batch_dir,
