@@ -567,8 +567,9 @@ def test_dispatch_batch_continues_release_even_if_one_fails(tmp_path: Path) -> N
                 cmd, 0, stdout=json.dumps({"dispatch_id": dispatch_id}), stderr=""
             )
         if cmd[1:3] == ["orchestration", "check"]:
-            # Write vote files when check is called (worker completed)
-            for model in ["model-a", "model-b"]:
+            # Write the vote file of the worker just started (worker completed)
+            started = [c for c in calls if c[1:3] == ["orchestration", "worker-start"]]
+            for model in [started[-1][started[-1].index("--model") + 1]]:
                 votes_path = batch_dir / f"votes_{model}.json"
                 votes_path.write_text(
                     json.dumps(
@@ -660,8 +661,9 @@ def test_exit_code_zero_when_three_or_more_families_complete(tmp_path: Path) -> 
                 cmd, 0, stdout=json.dumps({"dispatch_id": dispatch_id}), stderr=""
             )
         if cmd[1:3] == ["orchestration", "check"]:
-            # Write vote files when check is called (worker completed)
-            for model in ["model-a", "model-b", "model-c"]:
+            # Write the vote file of the worker just started (worker completed)
+            started = [c for c in calls if c[1:3] == ["orchestration", "worker-start"]]
+            for model in [started[-1][started[-1].index("--model") + 1]]:
                 votes_path = batch_dir / f"votes_{model}.json"
                 votes_path.write_text(
                     json.dumps(
@@ -761,8 +763,9 @@ def test_exit_code_one_when_less_than_three_families_complete(tmp_path: Path) ->
                 cmd, 0, stdout=json.dumps({"dispatch_id": dispatch_id}), stderr=""
             )
         if cmd[1:3] == ["orchestration", "check"]:
-            # Write vote files when check is called (worker completed)
-            for model in ["model-a", "model-b"]:
+            # Write the vote file of the worker just started (worker completed)
+            started = [c for c in calls if c[1:3] == ["orchestration", "worker-start"]]
+            for model in [started[-1][started[-1].index("--model") + 1]]:
                 votes_path = batch_dir / f"votes_{model}.json"
                 votes_path.write_text(
                     json.dumps(
@@ -862,8 +865,9 @@ def test_exit_code_one_when_all_completed_but_only_two_families(tmp_path: Path) 
                 cmd, 0, stdout=json.dumps({"dispatch_id": dispatch_id}), stderr=""
             )
         if cmd[1:3] == ["orchestration", "check"]:
-            # Write vote files when check is called (worker completed)
-            for model in ["model-a", "model-b"]:
+            # Write the vote file of the worker just started (worker completed)
+            started = [c for c in calls if c[1:3] == ["orchestration", "worker-start"]]
+            for model in [started[-1][started[-1].index("--model") + 1]]:
                 votes_path = batch_dir / f"votes_{model}.json"
                 votes_path.write_text(
                     json.dumps(
