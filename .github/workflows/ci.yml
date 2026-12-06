@@ -735,6 +735,10 @@ jobs:
       - name: Run judge autopilot sender env tests
         run: uv run pytest tests/test_judge_autopilot_sender_env_20261206.py -q -p no:cacheprovider
 
+      # 투표·빌더 Intent 가 orca_taskctl 정규식 파서로 기본값 없이 읽히는지 확인합니다.
+      - name: Run judge vote intent yaml tests
+        run: uv run pytest tests/test_judge_vote_intent_yaml_20261206.py -q -p no:cacheprovider
+
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
       - name: Run orca taskctl create sender tests
