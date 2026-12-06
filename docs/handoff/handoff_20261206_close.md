@@ -81,7 +81,7 @@
 
 - pi CLI 에 coarena 공급자 추가(`~/.pi/agent/models.json`, 백업 `models.json.bak-before-coarena-20261206`). 키는 kilo 와 같은 `~/.config/kilo/coarena.env` 에서 읽는다. 무료 4종: `deepseek-v4-1-flash-1017`, `gemini-3-8-flash`, `gpt-6-luna`, `ergo-1-0`.
 
-- Jev 0단계 실측: OpenRouter `typesafe/jev-router` 를 보류 검토에 시험했고 채택하지 않았다. 정밀도는 gemma4 보다 높지만(합의 골드 0.80 대 0.75) 문턱 0.90 에 못 미치고, 확신도 보정이 맞지 않는다. OpenRouter 의 것은 Jev 판정 API 가 아니라 라우터다. [`../analysis/jev_stage0_hold_review_20261206.md`](../analysis/jev_stage0_hold_review_20261206.md)
+- Jev 0단계 실측: TypeSafe 판정 API(`jev-1.14.0`)는 합의 골드 10/10 정답(재현율 0.91), 확정 대조군 정밀도 0.91, 확신도 0.85 이상 정확도 0.98, 지연 0.19초로 그림자 검토 1단계 후보를 통과했다. OpenRouter `typesafe/jev-router` 는 라우터라 채택하지 않았다. 키는 `.env` 의 `TYPESAFE_API_KEY`. 합의 골드 11건이라 운영 반영 전 정답 세트 30건 이상 필요. [`../analysis/jev_stage0_hold_review_20261206.md`](../analysis/jev_stage0_hold_review_20261206.md)
 
 ---
 
