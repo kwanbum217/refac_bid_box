@@ -942,6 +942,17 @@ class Autopilot:
                 str(judge_results),
                 "--provider",
                 str(self.config.get("collect_provider", "ollama")),
+                "--confirmed-sample",
+                str(int(self.config.get("confirmed_sample", 0) or 0)),
+                "--confirmed-seed",
+                str(
+                    int(
+                        self.config.get("confirmed_seed")
+                        or int(datetime.now(UTC).strftime("%Y%m%d"))
+                    )
+                ),
+                "--disagreement-min-confidence",
+                str(float(self.config.get("disagreement_min_confidence", 0.85))),
                 *self._text_cache_arguments(),
             ],
             {
