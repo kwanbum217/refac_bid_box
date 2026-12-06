@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -481,6 +481,33 @@ class Autopilot:
             path = Path(str(value))
             resolved[key] = path if path.is_absolute() else self.repo_root / path
         return resolved
+
+    def readiness_problems(self) -> list[str]:
+        """무인 실행에 필요한 Orca·Docker·앱 중 응답하지 않는 것의 이름 목록."""
+        problems: list[str] = []
+        checks = (
+            ("Orca", ["orca", "status", "--json"]),
+            ("Docker", ["docker", "info", "--format", "{{.ServerVersion}}"]),
+        )
+        for name, command in checks:
+            try:
+                result = self._run(command, check=False, timeout=30)
+            except (AutopilotError, OSError, subprocess.SubprocessError):
+                problems.append(name)
+                continue
+            if result.returncode != 0:
+                problems.append(name)
+        health_url = str(self.config.get("deploy", {}).get("health_url") or "")
+        if health_url:
+            try:
+                self._validate_http_url(health_url)
+                request = urllib.request.Request(health_url, method="GET")
+                with urllib.request.urlopen(request, timeout=10) as response:  # nosec B310
+                    if response.status != 200:
+                        problems.append("앱")
+            except (AutopilotError, urllib.error.URLError, TimeoutError, OSError):
+                problems.append("앱")
+        return problems
 
     def _new_state(self) -> dict[str, Any]:
         now = _utc_now()
@@ -2390,6 +2417,77 @@ risk: high
             self.context.setdefault("notification_errors", []).append(str(exc))
 
 
+SCHEDULE_WEEKDAY = 2  # 수요일(월요일 0)
+SCHEDULE_HOUR = 5
+SCHEDULE_FILE = "schedule.json"
+
+
+def latest_slot(now: datetime) -> datetime:
+    """now 이전(포함) 가장 최근의 정기 실행 시각(현지 시간 수요일 05:00)."""
+    local = now.astimezone()
+    days_back = (local.weekday() - SCHEDULE_WEEKDAY) % 7
+    slot = (local - timedelta(days=days_back)).replace(
+        hour=SCHEDULE_HOUR, minute=0, second=0, microsecond=0
+    )
+    if slot > local:
+        slot -= timedelta(days=7)
+    return slot
+
+
+def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
+    """정기 시각을 놓친 주기를 Orca·Docker·앱이 모두 준비됐을 때 한 번 실행한다.
+
+    launchd 가 짧은 주기로 부른다. 이번 주기(가장 최근 수요일 05:00 이후)를 이미
+    시도했거나 준비가 안 됐으면 아무것도 하지 않고 0 으로 끝난다. 시도 기록은 실행
+    전에 남겨, 실패한 주기를 30분마다 다시 돌려 워커를 반복 Dispatch 하지 않는다.
+    """
+    current = now or datetime.now(UTC)
+    slot = latest_slot(current)
+    schedule_path = autopilot.paths["state"].parent / SCHEDULE_FILE
+    record: dict[str, Any] = {}
+    if schedule_path.is_file():
+        with suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(schedule_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                record = loaded
+    attempted = str(record.get("slot") or "")
+    if attempted and attempted >= slot.isoformat():
+        print(f"[if-due] 이번 주기({slot.isoformat()})는 이미 시도했습니다: {record.get('result')}")
+        return 0
+    missing = autopilot.readiness_problems()
+    if missing:
+        print(f"[if-due] 대기: {', '.join(missing)} 준비 안 됨 (주기 {slot.isoformat()})")
+        return 0
+    previous = dict(record)
+    record = {
+        "slot": slot.isoformat(),
+        "attempted_at": current.astimezone().isoformat(),
+        "result": "running",
+    }
+    schedule_path.parent.mkdir(parents=True, exist_ok=True)
+    schedule_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    try:
+        state = autopilot.run()
+        result = str(state.get("status") or "unknown")
+    except LockError:
+        # 다른 실행이 돌고 있다. 이번 주기를 소비하지 않고 다음 호출에 맡긴다.
+        if previous:
+            schedule_path.write_text(
+                json.dumps(previous, ensure_ascii=False, indent=2) + "\n", "utf-8"
+            )
+        else:
+            schedule_path.unlink(missing_ok=True)
+        print("[if-due] 다른 실행기가 잠금을 보유하고 있어 이번 호출은 건너뜁니다.")
+        return 0
+    except AutopilotError as exc:
+        result = f"error: {exc}"[:500]
+    record["result"] = result
+    record["finished_at"] = datetime.now(UTC).astimezone().isoformat()
+    schedule_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    print(f"[if-due] 주기 {slot.isoformat()} 실행 결과: {result}")
+    return 0 if result == "done" else 1
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2404,6 +2502,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="이 단계 직전에서 멈춘다(상태 paused). 옵션 없이 다시 실행하면 이어서 진행한다.",
     )
+    parser.add_argument(
+        "--if-due",
+        action="store_true",
+        help="정기 시각(수요일 05:00) 이후 이번 주기를 아직 시도하지 않았고 Orca·Docker·앱이 "
+        "준비됐을 때만 실행한다. launchd 가 짧은 주기로 부른다.",
+    )
     return parser.parse_args(argv)
 
 
@@ -2412,6 +2516,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = Path.cwd().resolve()
     try:
         autopilot = Autopilot(config_path=args.config, repo_root=root, stop_before=args.stop_before)
+        if args.if_due:
+            return run_if_due(autopilot)
         state = autopilot.run()
     except AutopilotError as exc:
         sys.stderr.write(f"judge autopilot 실패: {exc}\n")

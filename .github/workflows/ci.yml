@@ -758,6 +758,9 @@ jobs:
       # 배포 헬스체크 재시도와 섀도 적재의 첨부 재수집을 확인합니다.
       - name: Run judge autopilot deploy retry tests
         run: uv run pytest tests/test_judge_autopilot_deploy_retry_20261206.py -q -p no:cacheprovider
+      # 정기 시각을 놓친 주기를 준비됐을 때 한 번만 실행하는지 확인합니다.
+      - name: Run judge autopilot if-due tests
+        run: uv run pytest tests/test_judge_autopilot_if_due_20261206.py -q -p no:cacheprovider
 
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
