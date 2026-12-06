@@ -117,7 +117,7 @@
                         </div>
                         <div class="flex-1 min-w-0 hidden lg:block">
                             <p class="text-xs font-bold truncate">{{ user.nickname|default(user.username, true) }}</p>
-                            <p class="text-[10px] text-white/40 truncate">회원</p>
+                            <p class="text-[10px] text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
                         </div>
                     </a>
                     <form action="{{ url('accounts:logout') }}" method="POST" style="display:inline;margin:0;padding:0;">
@@ -196,7 +196,7 @@
                     </div>
                     <div class="min-w-0">
                         <p class="text-xs font-bold truncate">{{ user.nickname|default(user.username, true) }}</p>
-                        <p class="text-[10px] text-white/40 truncate">회원</p>
+                        <p class="text-[10px] text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
                     </div>
                 </a>
                 <form action="{{ url('accounts:logout') }}" method="POST" style="display:inline;margin:0;padding:0;">
