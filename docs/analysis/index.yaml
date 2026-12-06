@@ -675,6 +675,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_period_fp_20261207.md
+  date: '2026-12-07'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타
