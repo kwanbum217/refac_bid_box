@@ -77,7 +77,7 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # 이상 최저가격 낙찰(제한적 최저가) 어형은 적격심사 배점 신호가 없으면 아님으로
 # 확정합니다. 두 규칙 모두 보류로 끝난 문서에만 호출되어 확정 판정을 뒤집지
 # 않습니다.
-RULE_VERSION = "r14-20261204"
+RULE_VERSION = "r15-20261205"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
