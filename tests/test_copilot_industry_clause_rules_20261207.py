@@ -78,6 +78,8 @@ class TestStaffReplacementV4:
             ("결원 시 충원 절차는 별도 규정한다.", None),
             ("투입 인력은 발주기관과 협의하여 배치한다.", None),
             ("인원 변경 사항은 발주기관에 보고한다.", None),
+            ("안전지적이 반복되면 특별점검 또는 관리감독자 교체를 요구할 수 있다.", None),
+            ("투입된 용역수행자를 임의로 교체할 수 없으며 변경 시 사전 승인을 받아야 한다.", None),
         ],
     )
     def test_staff_replacement(self, industry_flag, sentence: str, expected_level: str | None):
@@ -123,6 +125,10 @@ class TestPaymentDeductionV4:
             ("실제 투입 인력에 따라 대가를 산정한다.", None),
             ("대금 지급 시 원천세를 공제한다.", None),
             ("인건비 상승분은 별도 정산하되 감액하지 않는다.", None),
+            (
+                "지방세기본법 제102조에 따른 지방세 포탈세액이나 공제 세액이 기준을 초과한 자.",
+                None,
+            ),
         ],
     )
     def test_payment_deduction(self, industry_flag, sentence: str, expected_level: str | None):
@@ -166,6 +172,16 @@ class TestLiabilityShiftV4:
             ),
             ("계약상대자는 고의 또는 중대한 과실이 있는 경우 손해를 배상하여야 한다.", None),
             ("산업재해 발생 시 보험 처리한다.", None),
+            ("상대방의 귀책사유가 있는 경우에 한하여 그로 인한 손해를 배상한다.", None),
+            ("고의 또는 과실로 상대방에게 손해를 가한 경우에만 배상 책임을 부담한다.", None),
+            ("당사자는 귀책사유가 있는 경우 상대방에게 손해배상을 청구할 수 있다.", None),
+            ("배상책임을 부담한다.", None),
+            ("현장 안전관리와 사고 예방을 위한 책임을 이행한다.", None),
+            (
+                "업무 수행 중 사고의 책임을 계약상대자가 부담하며 귀책사유와 무관하게 처리한다.",
+                "high",
+            ),
+            ("현지에서 발생한 사고 책임은 업체가 진다.", "high"),
         ],
     )
     def test_liability_shift(self, industry_flag, sentence: str, expected_level: str | None):

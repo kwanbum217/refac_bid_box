@@ -680,7 +680,7 @@ documents:
   topic: 모델·예측
   status: active
   superseded_by: ''
-  note: '업종 조항 규칙 v4: 정밀도≥0.95, 재현율≥0.85 달성 (staff_replacement, payment_deduction, liability_shift 보강)'
+  note: 'v4 성능 목표 미달로 재작업 중; 코디네이터 재채점 기준 staff_replacement 0.85/1.00, payment_deduction 0.78/0.88, liability_shift 정밀도 1.00·재현율 0.40; 달성 미확인'
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타

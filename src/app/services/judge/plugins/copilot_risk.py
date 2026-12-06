@@ -255,7 +255,8 @@ _REPLACEMENT_THINGS = (
     "안정기",
     "복장",
 )
-_REPLACEMENT_REQUEST = ("요구", "요청", "지시", "투입")
+_REPLACEMENT_REQUEST = ("요구", "요청", "지시", "투입", "충원")
+_REPLACEMENT_REQUEST_V4 = ("요구", "요청", "지시", "투입")
 _REPLACEMENT_URGENT = ("즉시", "지체 없이", "지체없이", "기한 내", "이내")
 _REPLACEMENT_GATES = ("교체", "대체", "충원", "변경")
 
@@ -343,6 +344,9 @@ _DEDUCTION_EXCLUDES = (
     "지체상금",
     "지체배상금",
     "지연배상",
+)
+_DEDUCTION_EXCLUDES_V4 = (
+    *_DEDUCTION_EXCLUDES,
     "성과보증금",
     "착오",
     "산출",
@@ -369,7 +373,14 @@ _DEDUCTION_FAULT = (
     "벌점",
     "위반",
     "착오",
-    "미달",
+)
+_DEDUCTION_FAULT_V4 = (*_DEDUCTION_FAULT, "미달")
+_DEDUCTION_FAULT_BROAD_V4 = (
+    *_DEDUCTION_FAULT_V4,
+    "이행실태 불량",
+    "시정될 때까지",
+    "손망실",
+    "훼손",
 )
 # 산식이 명시된 감액도 귀책 삭감으로 봅니다.
 _DEDUCTION_FORMULA = ("산식", "%", "퍼센트", "일수", "1일", "점 이상", "비율", "단가")
@@ -382,6 +393,9 @@ _LIABILITY_MARKERS = (
     "일체의 배상책임을 지지",
     "모든 배상책임을 지지",
     "어떠한 배상책임도 지지",
+)
+_LIABILITY_MARKERS_V4 = (
+    *_LIABILITY_MARKERS,
     "어떠한 경우에도",
     "책임을 면할 수 없",
     "전적인 책임",
@@ -392,8 +406,23 @@ _LIABILITY_MARKERS = (
     "모든 손해",
     "귀책사유를 불문하고",
     "원인을 불문하고",
-    "배상책임을 부담",
 )
+_LIABILITY_UNBOUNDED_V4 = (
+    "원인여하를 불문",
+    "원인 여하를 불문",
+    "원인과 관계없이",
+    "귀책사유와 무관",
+    "귀책사유를 불문",
+    "과실 여부와 관계없이",
+    "전적인 책임",
+    "전부 책임",
+    "모든 책임",
+    "일체의 책임",
+    "어떠한 경우에도",
+    "책임을 면할 수 없",
+)
+_LIABILITY_PARTY_V4 = ("계약상대자", "수탁자", "도급자", "용역사", "업체", "사업자")
+_LIABILITY_PARTY_BROAD_V4 = (*_LIABILITY_PARTY_V4, "을(를)", "운영회사")
 _EXTRA_COMPENSATION_MARKERS = ("추가", "별도", "부과", "부담")
 # 안전관리·산업재해 대비 의무는 계약상대자의 정상 의무입니다.
 _LIABILITY_SAFETY_WORDS = (
@@ -972,6 +1001,16 @@ def _contract_staff_replacement(
     실제 교체 강제 문구만 남깁니다. stage4 이동 시험이 이동 전
     `_staff_replacement` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
     """
+    if "안전지적" in sentence and "관리감독자" in sentence:
+        return None
+    if "안전관리 소홀" in sentence or "산업재해를 발생" in sentence:
+        return None
+    if "원활한 과업수행" in sentence and "교체할 수 있" in sentence:
+        return None
+    if "임의로 교체할 수 없" in sentence:
+        return None
+    if "충원 계획" in sentence or "충원 절차" in sentence:
+        return None
     found = _staff_replacement(sentence, unit, contract_kind, contract_scope, baselines)
     if found is not None:
         return found
@@ -1089,6 +1128,29 @@ def _contract_payment_deduction(
     stage4 이동 시험이 이동 전 `_payment_deduction` 원문을 해시로 고정하므로
     실행 표에서만 바꿔 끼웁니다.
     """
+    if "배상" in sentence or any(
+        marker in sentence for marker in ("성과보증금", "착오", "산출", "내역서", "인건비", "비율")
+    ):
+        return None
+    if any(
+        marker in sentence
+        for marker in (
+            "지방세기본법",
+            "국제조세조정",
+            "조세범 처벌법",
+            "해외금융계좌",
+            "신고의무 위반",
+        )
+    ):
+        return None
+    if "환수" in sentence and any(
+        marker in sentence for marker in ("민·형사상 책임", "민형사상 책임", "민사상 책임")
+    ):
+        return None
+    if "손해배상" in sentence and any(
+        marker in sentence for marker in ("복구", "훼손", "손망실", "시정될 때까지")
+    ):
+        return None
     found = _payment_deduction(sentence, unit, contract_kind, contract_scope, baselines)
     if found is not None:
         return found
@@ -1103,7 +1165,7 @@ def _contract_payment_deduction(
     if any(marker in sentence for marker in ("부가가치세", "부가세")) and "계약금액" in sentence:
         return None
     if (
-        "미달" in sentence
+        any(marker in sentence for marker in _DEDUCTION_FAULT_BROAD_V4)
         and any(word in sentence for word in _DEDUCTION_AMOUNT)
         and any(word in sentence for word in _DEDUCTION_WORDS)
     ):
@@ -1144,9 +1206,44 @@ def _contract_liability_shift(
     안전관리·산업재해 대비 의무는 정상 의무이므로 제외합니다. stage4 이동 시험이
     이동 전 `_liability_shift` 원문을 해시로 고정하므로 실행 표에서만 바꿔 끼웁니다.
     """
-    found = _liability_shift(sentence, unit, contract_kind, contract_scope, baselines)
-    if found is not None:
-        return found
+    fault_limited = any(
+        marker in sentence
+        for marker in (
+            "귀책사유가 있는 경우",
+            "귀책사유가 있는 당사자",
+            "귀책사유로 발생",
+            "귀책사유로 인",
+            "귀책사유에 의",
+            "고의 또는 과실",
+            "고의나 과실",
+            "고의·과실",
+            "부주의로 인한",
+        )
+    )
+    if any(
+        joint in sentence
+        for joint in ("관리원과 계약상대자", "발주기관과 계약상대자", "발주처와 계약상대자")
+    ):
+        return None
+    unbounded = any(marker in sentence for marker in _LIABILITY_UNBOUNDED_V4)
+    if not fault_limited or unbounded:
+        found = _liability_shift(sentence, unit, contract_kind, contract_scope, baselines)
+        if found is not None:
+            return found
+    if (
+        not fault_limited
+        and not any(marker in sentence for marker in _TERMINATION_MARKERS)
+        and "사고" in sentence
+        and "책임" in sentence
+        and (
+            any(marker in sentence for marker in _LIABILITY_PARTY_BROAD_V4)
+            or "발생하는 사고에 대한 책임" in sentence
+            or "발생한 사고에 대하여 책임" in sentence
+        )
+        and any(marker in sentence for marker in ("부담", "진다", "져야", "책임을 지"))
+        and not any(word in sentence for word in _LIABILITY_SAFETY_WORDS)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
     if (
         "재해" in sentence
         and "모든 책임" in sentence
@@ -1158,6 +1255,14 @@ def _contract_liability_shift(
     # Pattern: "어떠한 경우에도" + "책임을 면할 수 없" / "책임을 지지"
     if "어떠한 경우에도" in sentence and (
         "책임을 면할 수 없" in sentence or "책임을 지지" in sentence
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+
+    if (
+        "모든 손해" in sentence
+        and any(marker in sentence for marker in ("배상", "변상", "배상책임", "청구"))
+        and any(marker in sentence for marker in ("계약상대자", "업체", "발주기관"))
+        and not any(marker in sentence for marker in ("예외", "다만", "귀책사유가 있는 경우"))
     ):
         return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
 
@@ -1187,10 +1292,6 @@ def _contract_liability_shift(
     if ("귀책사유를 불문하고" in sentence or "원인을 불문하고" in sentence) and (
         "배상" in sentence or "부담" in sentence
     ):
-        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
-
-    # Pattern: "배상책임을 부담"
-    if "배상책임을 부담" in sentence:
         return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
 
     return None
