@@ -11,12 +11,10 @@ def _fake_run(autopilot: Any, worktree: Path, failed_dispatch: str) -> list[list
     def run(command: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         argv = list(command)
         commands.append(argv)
+        forbidden = {"--no-verify", "--force", "-n"}.intersection(argv)
+        assert not forbidden, f"실행기 명령 검사에 걸리는 플래그: {forbidden}"
         if argv[:3] == ["git", "worktree", "add"]:
             worktree.mkdir(parents=True, exist_ok=True)
-        elif argv[:4] == ["git", "worktree", "remove", "--force"]:
-            for child in sorted(worktree.rglob("*"), reverse=True):
-                child.unlink() if child.is_file() else child.rmdir()
-            worktree.rmdir()
         elif argv[1:3] == ["orchestration", "worker-show"]:
             dispatch = argv[argv.index("--dispatch") + 1]
             state = "failed" if dispatch == failed_dispatch else "succeeded"
@@ -50,6 +48,7 @@ def test_failed_builder_dispatch_is_discarded_and_redispatched(tmp_path: Path, m
     run_id = state["run_id"]
     worktree = autopilot.paths["work_dir"] / "worktrees" / run_id
     worktree.mkdir(parents=True)
+    (worktree / "dirty.py").write_text("미커밋 변경\n", encoding="utf-8")
     autopilot.context["selected_candidates"] = [{"normalized_phrase": "후보", "count": 2}]
     autopilot.context["run_id"] = run_id
     autopilot.context["builder"] = {
@@ -71,7 +70,7 @@ def test_failed_builder_dispatch_is_discarded_and_redispatched(tmp_path: Path, m
     released = [c for c in commands if c[1:3] == ["orchestration", "worker-release"]]
     assert released
     assert released[0][released[0].index("--dispatch") + 1] == "dispatch-old"
-    assert any(c[:4] == ["git", "worktree", "remove", "--force"] for c in commands)
+    assert any(c[:3] == ["git", "worktree", "prune"] for c in commands)
     assert any(c[:3] == ["git", "branch", "-D"] for c in commands)
     assert any(c[:3] == ["git", "worktree", "add"] for c in commands)
     assert autopilot.context["builder"]["dispatch_id"] == "dispatch-new"
@@ -104,7 +103,7 @@ def test_live_builder_dispatch_is_not_discarded(tmp_path: Path, monkeypatch) -> 
     autopilot._stage_build()
 
     assert not any(c[1:3] == ["orchestration", "worker-release"] for c in commands)
-    assert not any(c[:4] == ["git", "worktree", "remove", "--force"] for c in commands)
+    assert not any(c[:3] == ["git", "worktree", "prune"] for c in commands)
     assert autopilot.context["builder"]["dispatch_id"] == "dispatch-old"
 
 
