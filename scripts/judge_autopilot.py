@@ -1164,6 +1164,7 @@ class Autopilot:
             raise AutopilotError(f"후보 파일을 읽을 수 없습니다: {path}: {exc}") from exc
         if not isinstance(payload, list):
             raise AutopilotError("후보 파일은 JSON 배열이어야 합니다.")
+        payload = self._merge_gold_candidates(payload)
         attempted = self._load_attempted()
         gold_expected: dict[str, str] | None = None
         ranked: list[tuple[int, str, dict[str, Any]]] = []
@@ -1197,6 +1198,47 @@ class Autopilot:
                 f"(전체 {len(payload)}건, 골드 미확인 {unbacked}건)."
             )
         self.context["selected_candidates"] = [entry[2] for entry in selected]
+
+    def _merge_gold_candidates(self, llm_candidates: list[Any]) -> list[Any]:
+        """합의 골드 인용에서 뽑은 후보를 LLM 검토 후보 앞에 붙인다.
+
+        LLM 검토 후보는 골드와 다른 공고에서 나오는 일이 많아 골드 확인을 통과하지
+        못한다. 골드가 직접 합의한 인용 문구를 후보로 삼아야 빌더가 일할 거리가 생긴다.
+        """
+        gold_path = self.paths["gold_results"]
+        if not gold_path.is_file():
+            return llm_candidates
+        domain = str(self.config["domain"])
+        store = self.paths["gold_store"] / f"auto_{domain}.jsonl"
+        if not store.is_file():
+            return llm_candidates
+        records: list[dict[str, Any]] = []
+        for line in store.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise AutopilotError(f"골드 저장소 줄을 읽을 수 없습니다: {store}: {exc}") from exc
+            if isinstance(record, dict):
+                records.append(record)
+        from src.app.services.judge.llm_review import gold_rule_candidates
+
+        gold_candidates = gold_rule_candidates(
+            records, domain=domain, keys=set(self._load_gold_expected())
+        )
+        seen = {str(item["normalized_phrase"]) for item in gold_candidates}
+        merged: list[Any] = list(gold_candidates)
+        for item in llm_candidates:
+            phrase = item.get("normalized_phrase") if isinstance(item, Mapping) else None
+            if phrase is not None and str(phrase) in seen:
+                continue
+            merged.append(item)
+        self.context["candidate_sources"] = {
+            "gold": len(gold_candidates),
+            "llm": len(llm_candidates),
+        }
+        return merged
 
     def _load_gold_expected(self) -> dict[str, str]:
         path = self.paths["gold_results"]

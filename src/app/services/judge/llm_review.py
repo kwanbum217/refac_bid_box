@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -552,6 +552,64 @@ def rule_candidates(
             json.dumps(candidates, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+    return candidates
+
+
+def gold_rule_candidates(
+    records: Iterable[Mapping[str, object]],
+    *,
+    domain: str,
+    keys: Collection[str] | None = None,
+) -> list[dict[str, object]]:
+    """합의 골드 기록의 인용문을 묶어 규칙 보완 후보를 만든다.
+
+    공고마다 투표자 인용 중 가장 짧은 것을 근거 문구로 삼고, 같은 정규화 문구가
+    두 공고 이상에서 같은 결론일 때만 후보로 낸다. 결론이 갈리는 문구는 버린다.
+    """
+    groups: dict[str, list[tuple[str, str, str, str]]] = {}
+    for record in records:
+        if record.get("domain") != domain or record.get("invalidated"):
+            continue
+        key = str(record.get("key") or "")
+        if not key or (keys is not None and key not in keys):
+            continue
+        code = record.get("code")
+        if not isinstance(code, str) or code in {"undetermined", "rule"}:
+            continue
+        raw_quotes = record.get("quotes")
+        quotes = [
+            quote
+            for quote in (raw_quotes if isinstance(raw_quotes, list) else [])
+            if isinstance(quote, str) and quote.strip()
+        ]
+        if not quotes:
+            continue
+        quote = min(quotes, key=len).strip()
+        normalized = _normalize_quote(quote)
+        if not normalized:
+            continue
+        version = str(record.get("rule_version_at_creation") or "")
+        groups.setdefault(normalized, []).append((key, code, quote, version))
+
+    candidates: list[dict[str, object]] = []
+    for normalized, items in groups.items():
+        notice_keys = sorted({item[0] for item in items})
+        conclusions = {item[1] for item in items}
+        if len(notice_keys) < 2 or len(conclusions) != 1:
+            continue
+        candidates.append(
+            {
+                "domain": domain,
+                "rule_version": max(item[3] for item in items),
+                "normalized_phrase": normalized,
+                "phrase": min((item[2] for item in items), key=len),
+                "conclusion": next(iter(conclusions)),
+                "count": len(notice_keys),
+                "notice_keys": notice_keys,
+                "source": "gold",
+            }
+        )
+    candidates.sort(key=lambda item: (-int(str(item["count"])), str(item["normalized_phrase"])))
     return candidates
 
 
