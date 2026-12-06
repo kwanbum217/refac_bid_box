@@ -292,6 +292,24 @@ def _segment_location(segment: Any) -> dict[str, object]:
     return location
 
 
+_METHOD_KEYWORDS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (re.compile(r"낙찰\s*자\s*(?:를|의)?\s*(?:결정|선정)"), 5),
+    (re.compile(r"(?:낙찰|선정)\s*방법|결정\s*방법"), 5),
+    (re.compile(r"적격\s*심사"), 5),
+    (re.compile(r"협상\s*에\s*의한|제안서\s*평가|기술\s*평가|종합\s*평가|2\s*단계\s*경쟁"), 4),
+    (re.compile(r"최저\s*가"), 4),
+    (re.compile(r"수의\s*계약|소액\s*수의|견적\s*입찰"), 3),
+    (re.compile(r"낙찰\s*하한|예정\s*가격"), 2),
+    (re.compile(r"(?:계약|입찰)\s*(?:방법|방식)"), 2),
+)
+_KEYWORD_FALLBACK_MIN_SCORE = 4
+
+
+def _method_keyword_score(text: str) -> int:
+    """낙찰자 결정 방식과 관련된 낱말 점수. 같은 갈래는 한 번만 센다."""
+    return sum(weight for pattern, weight in _METHOD_KEYWORDS if pattern.search(text))
+
+
 def method_reclass_candidates(
     segments: Sequence[Any],
     verdict: Any,
@@ -323,6 +341,14 @@ def method_reclass_candidates(
     for index in list(seen):
         for adjacent in (index - 1, index + 1):
             add(adjacent, 2, 40, (rule_id,) if rule_id else ("adjacent",))
+    if not selected:
+        # 적격심사 인용·언급이 없는 보류 건도 낙찰자 결정 방식 문단은 있는 경우가 많다.
+        # 그 문단을 낱말 점수로 골라 검토 근거로 쓴다. 기존 후보가 있으면 쓰지 않는다.
+        scored = [(index, _method_keyword_score(text)) for index, text in enumerate(texts) if text]
+        scored = [item for item in scored if item[1] >= _KEYWORD_FALLBACK_MIN_SCORE]
+        scored.sort(key=lambda item: (-item[1], item[0]))
+        for index, score in scored[:max_candidates]:
+            add(index, 3, 30 + score, ("keyword_fallback",))
 
     from src.app.services.method_reclass_rules import _file_priority
 
