@@ -828,7 +828,7 @@
                             <p class="text-xs font-bold text-slate-800 group-hover:text-primary transition-colors truncate">{{ result.bid_ntce_nm }}</p>
                             <div class="mt-2 flex justify-between items-center text-[10px]">
                                 <span class="text-slate-400">낙찰률</span>
-                                <span class="font-bold text-slate-900">{{ result.sucsf_bid_rate }}%</span>
+                                <span class="font-bold text-slate-900">{% if result.sucsf_bid_rate is not none %}{{ result.sucsf_bid_rate }}%{% else %}-{% endif %}</span>
                             </div>
                         </a>
                         {% else %}
