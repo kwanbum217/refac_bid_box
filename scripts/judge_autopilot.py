@@ -1458,6 +1458,9 @@ class Autopilot:
                     orchestration_run_id,
                     "--from",
                     sender,
+                    # 무인 실행기는 사람 코디네이터의 정본 스킬 영수증을 갖지 않는다.
+                    # 투표 디스패처와 같이 영수증 검사를 건너뛴다.
+                    "--skip-skill-receipt",
                     "--json",
                 ]
             )
@@ -1465,6 +1468,7 @@ class Autopilot:
             task_id = str(_find_value(create_payload, {"task_id"}) or "")
             if not task_id:
                 raise AutopilotError("taskctl 결과에 task_id가 없습니다.")
+            self._place_builder_capsule(worktree, capsule_dir / task_id / "capsule.yaml")
             builder = self.config["builder"]
             worker_result = self._run(
                 [
@@ -1526,6 +1530,34 @@ class Autopilot:
             encoding="utf-8",
         )
 
+    def _place_builder_capsule(self, worktree: Path, capsule: Path) -> None:
+        """Task spec 이 가리키는 Capsule 을 빌더 워크트리의 같은 상대 경로에 둔다.
+
+        spec 은 '현재 작업 디렉터리의 <상대 경로>' 로 Capsule 을 가리키는데, Capsule 은
+        주 저장소의 gitignore 경로에 만들어져 빌더 워크트리에는 없다. 워크트리 준비
+        도구로 최소 .env·pre-commit 훅·orca.capsule 도 함께 맞춘다.
+        """
+        if not capsule.is_file():
+            raise AutopilotError(f"빌더 Capsule 이 없습니다: {capsule}")
+        relative = capsule.resolve().relative_to(self.repo_root.resolve())
+        target = worktree / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(capsule.read_bytes())
+        self._run(
+            [
+                "uv",
+                "run",
+                "python",
+                "scripts/orca_prepare_worktree.py",
+                str(worktree),
+                "--repo",
+                str(self.repo_root),
+                "--capsule",
+                str(relative),
+            ],
+            cwd=self.repo_root,
+        )
+
     def _builder_intent(self, selected: list[Any], expect_path: Path) -> str:
         # 접힘 블록(>) 안에 들어가므로 한 줄로 쓴다. 여러 줄 JSON 은 첫 열의 괄호가
         # 블록을 끊어 Intent 파서가 나머지 키를 잃는다.
@@ -1557,7 +1589,9 @@ acceptance:
   - src/app/services/judge/plugins/method_reclass.py의 규칙 표에 후보를 반영한다.
   - src/app/services/method_reclass_rules.py의 RULE_VERSION을 증가시킨다.
   - 새 시험 파일에 후보별 적용 가능성과 부작용 회귀 시험을 추가한다.
-  - 기대 결과 JSON을 {expect_relative}에 작성하고 changed notice key는 후보 공고 키와 일치시킨다.
+  - 기대 변경 목록을 {expect_relative}에 쓴다. JSON 이 아니라 공고번호(bid_ntce_no, 차수 없이)를 한 줄에 하나씩 적는 텍스트다.
+  - 목록은 main 과 작업 브랜치에서 uv run python scripts/judge_snapshot_diff.py dump --output 파일 을 각각 뜨고 diff 로 얻은 changed_notices 전체와 같아야 한다.
+  - 후보 공고 밖에서 바뀐 공고가 있으면 그 공고에 근거 문구가 실제로 있는지 확인하고, 없으면 규칙을 좁힌다.
   - 변경 사항을 커밋하고 worker_done으로 보고한다.
 tdd: required
 risk: high
