@@ -84,6 +84,17 @@ class ConfusionMatrix:
         """혼동행렬에 포함된 총 표본 수."""
         return sum(sum(row.values()) for row in self.table.values())
 
+    def listed_errors(self) -> int:
+        """정답이 확정인 표본 중 엔진 판정이 다른 건수. 엔진 보류도 셉니다."""
+        errors = 0
+        for gold, row in self.table.items():
+            if gold not in CONFIRMED_LABELS:
+                continue
+            for engine, count in row.items():
+                if engine != gold:
+                    errors += int(count)
+        return errors
+
     def confirmed_errors(self) -> int:
         """확정 판정(positive·negative)끼리 어긋난 건수. 보류는 세지 않습니다."""
         errors = 0
@@ -293,12 +304,13 @@ def _eval_report(
             "duplicate_error_key",
             f"평가 결과의 오답 키가 중복됩니다: {error_key_strings}",
         )
-    # (3) errors 건수가 혼동행렬의 오답 건수와 같아야 한다
-    expected_error_count = confusion.confirmed_errors()
+    # (3) errors 건수가 혼동행렬의 오답 건수와 같아야 한다. 평가 스크립트는 정답이
+    # 확정(positive·negative)인 표본 중 엔진이 보류를 포함해 다르게 낸 것을 모두 적는다.
+    expected_error_count = confusion.listed_errors()
     if len(error_keys) != expected_error_count:
         raise PromotionValidationError(
             "error_count_mismatch",
-            f"오답 건수({len(error_keys)})가 혼동행렬 확정 오답 수({expected_error_count})와 다릅니다",
+            f"오답 건수({len(error_keys)})가 혼동행렬 오답 수({expected_error_count})와 다릅니다",
         )
     return confusion, tuple(error_keys), records
 

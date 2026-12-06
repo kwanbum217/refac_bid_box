@@ -114,5 +114,5 @@ def test_builder_intent_forbids_committing_expect_file(tmp_path: Path) -> None:
     autopilot.repo_root = tmp_path
     text = Autopilot._builder_intent(autopilot, [{"normalized_phrase": "x"}], tmp_path / "e.json")
 
-    assert "커밋하지 않는다" in text
-    assert "git add -f 금지" in text
+    assert "실행기가 만든다" in text
+    assert "쓰거나 커밋하지 않는다" in text

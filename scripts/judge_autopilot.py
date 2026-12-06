@@ -71,6 +71,13 @@ BYPASS_ENV_PREFIX = "BYPASS_"
 # orca 가 호출 터미널을 요구하는 명령에 넘길 sender 핸들. 실행기 자신의 터미널이
 # 없으면(launchd·일반 셸) 이 실행 전용 앵커 터미널을 만들어 쓴다.
 ORCA_SENDER_ENV = "ORCA_TERMINAL_HANDLE"
+GATE_TEXT_CACHE = ".cache/reclass_batch/texts"
+GATE_GOLD_CODE = "consensus"
+GATE_GOLD_VERDICTS = {
+    "qualification": "positive",
+    "not_qualification": "negative",
+    "undetermined": "partial_reference",
+}
 BUILDER_FAILURE_STATES = frozenset({"failed", "error", "abandoned", "blocked", "cancelled"})
 ORCA_ANCHOR_TERMINAL_TITLE = "judge-autopilot-anchor"
 ORCA_SENDER_CONTEXT_KEY = "orca_sender"
@@ -1607,13 +1614,12 @@ class Autopilot:
             "src/app/services/judge/plugins/method_reclass.py",
             "src/app/services/method_reclass_rules.py",
             "tests/test_judge_autopilot_rule_builder_20261205.py",
-            str(expect_relative),
         ]
         scope_lines = "\n".join(f"  - {item}" for item in scope)
         return f"""role: builder
 objective: >
   승인된 판정 규칙 보완 후보만 현재 규칙과 테스트에 반영하고,
-  규칙 버전을 갱신하며 승격 게이트 기대 결과를 작성한다.
+  규칙 버전을 갱신한다.
 context: >
   후보는 승인된 골드에서 도출되었다. 추측으로 규칙을 추가하지 말고,
   각 후보마다 적용 가능성과 부작용을 테스트로 고정한다.
@@ -1629,10 +1635,7 @@ acceptance:
   - src/app/services/judge/plugins/method_reclass.py의 규칙 표에 후보를 반영한다.
   - src/app/services/method_reclass_rules.py의 RULE_VERSION을 증가시킨다.
   - 새 시험 파일에 후보별 적용 가능성과 부작용 회귀 시험을 추가한다.
-  - 기대 변경 목록을 {expect_relative}에 쓴다. JSON 이 아니라 공고번호(bid_ntce_no, 차수 없이)를 한 줄에 하나씩 적는 텍스트다.
-  - 목록은 main 과 작업 브랜치에서 uv run python scripts/judge_snapshot_diff.py dump --output 파일 을 각각 뜨고 diff 로 얻은 changed_notices 전체와 같아야 한다.
-  - 후보 공고 밖에서 바뀐 공고가 있으면 그 공고에 근거 문구가 실제로 있는지 확인하고, 없으면 규칙을 좁힌다.
-  - 기대 변경 목록 파일은 gitignore 경로이며 커밋하지 않는다(git add -f 금지). 승격 게이트가 워크트리의 파일을 직접 읽는다.
+  - 승격 게이트의 기대 변경 목록({expect_relative})은 실행기가 만든다. 이 파일을 쓰거나 커밋하지 않는다.
   - 규칙 버전 문자열을 고정 단언하는 시험은 없다. 버전 갱신 때문에 다른 시험 파일을 고치지 않는다.
   - 변경 사항을 커밋하고 worker_done으로 보고한다.
 tdd: required
@@ -1660,6 +1663,64 @@ risk: high
             self._sleeper(poll_seconds)
         raise AutopilotError(f"빌더 워커가 {timeout}초 안에 종료되지 않았습니다.")
 
+    def _prepare_gate_gold(self) -> Path:
+        """합의 골드를 승격 게이트가 읽는 평가 형식으로 옮긴다.
+
+        게이트는 정답 목록(code·bid_no·ord·verdict)과 같은 폴더의 texts/ 를 읽고,
+        정답과 다른 판정을 모두 회귀로 센다. 그래서 이번 후보가 겨냥한 공고와
+        기준 규칙이 이미 맞힌 공고만 넣는다. 나머지 공고는 대상 밖 변경 검사가 지킨다.
+        """
+        if str(self.config["domain"]) != "method_reclass":
+            return self.paths["gold_results"]
+        try:
+            payload = json.loads(self.paths["gold_results"].read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AutopilotError(f"합의 골드 결과를 읽을 수 없습니다: {exc}") from exc
+        cases = payload.get("cases") if isinstance(payload, Mapping) else None
+        if not isinstance(cases, list):
+            raise AutopilotError("합의 골드 결과에 cases 가 없습니다.")
+        targeted: set[str] = set()
+        for item in self.context.get("selected_candidates") or []:
+            if isinstance(item, Mapping):
+                targeted.update(str(key) for key in item.get("notice_keys") or [])
+        text_cache = self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)
+        bundle = self.paths["work_dir"] / "gate_gold"
+        texts = bundle / "texts"
+        if bundle.exists():
+            shutil.rmtree(bundle)
+        texts.mkdir(parents=True)
+        records: list[dict[str, str]] = []
+        for case in cases:
+            if not isinstance(case, Mapping):
+                continue
+            key = str(case.get("key") or "")
+            expected = str(case.get("expected") or "")
+            if key not in targeted and str(case.get("actual") or "") != expected:
+                continue
+            bid_no, _separator, order = key.partition(":")
+            verdict = GATE_GOLD_VERDICTS.get(expected)
+            if not bid_no or not order or verdict is None:
+                raise AutopilotError(f"합의 골드 항목을 게이트 형식으로 바꿀 수 없습니다: {key}")
+            source = text_cache / f"{bid_no}_{order}.json.gz"
+            if not source.is_file():
+                raise AutopilotError(f"합의 골드 공고의 텍스트 캐시가 없습니다: {source}")
+            shutil.copyfile(source, texts / source.name)
+            records.append(
+                {
+                    "code": GATE_GOLD_CODE,
+                    "bid_no": bid_no,
+                    "ord": order,
+                    "verdict": verdict,
+                    "source": str(case.get("source") or "auto"),
+                }
+            )
+        if not records:
+            raise AutopilotError("승격 게이트에 넣을 합의 골드 사례가 없습니다.")
+        gold = bundle / "gold.json"
+        gold.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.context["gate_gold"] = {"path": str(gold), "cases": len(records)}
+        return gold
+
     def _stage_gate(self) -> None:
         builder = self.context.get("builder")
         if not isinstance(builder, Mapping):
@@ -1670,7 +1731,24 @@ risk: high
         expect = Path(str(builder["expect_path"]))
         with suppress(ValueError):
             expect = candidate_repo / expect.relative_to(self.repo_root)
-        gold = self.paths["gold_results"]
+        if str(self.config["domain"]) == "method_reclass":
+            # 게이트의 스냅숏 비교는 낙찰하한율 규칙 판정을 뜨며, 그 판정은 적격심사
+            # 재분류 규칙을 읽지 않는다. 그래서 의도한 변경은 0건이고 빈 목록이 정답이다.
+            expect.parent.mkdir(parents=True, exist_ok=True)
+            expect.write_text("", encoding="utf-8")
+        # 앞선 게이트 시도가 남긴 미추적 증거 파일은 후보를 dirty_candidate 로 만든다.
+        leftovers = self._git_output(
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "artifacts/judge_promotion",
+            cwd=candidate_repo,
+        )
+        for line in leftovers.splitlines():
+            if line.strip():
+                (candidate_repo / line.strip()).unlink(missing_ok=True)
+        gold = self._prepare_gate_gold()
         # 병합 훅이 요구하는 증거 조건을 맞추기 위해 게이트 전에 후보 브랜치를
         # main 최신 커밋 위로 올린다.
         self._align_candidate_with_main(candidate_repo)

@@ -686,7 +686,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except OSError as exc:
             raise PromotionInputError(f"--expect 파일을 읽을 수 없습니다: {expect}") from exc
-        if not expect_has_entries:
+        # 적격심사 게이트의 스냅숏 비교는 낙찰하한율 규칙 판정을 뜨고, 그 판정은 적격심사
+        # 재분류 규칙을 읽지 않는다. 그래서 적격심사 승격의 의도한 변경은 0건이고 빈 목록이
+        # 정답이다. 독소조항은 의도한 변경 공고가 반드시 있어야 하므로 빈 목록을 거부한다.
+        if not expect_has_entries and args.domain != DOMAIN_METHOD_RECLASS:
             raise PromotionInputError(f"--expect 파일이 비어 있습니다: {expect}")
         if args.domain == DOMAIN_METHOD_RECLASS:
             if not gold_paths:
