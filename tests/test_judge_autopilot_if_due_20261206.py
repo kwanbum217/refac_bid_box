@@ -104,3 +104,23 @@ def test_launchd_plist_polls_with_if_due() -> None:
     assert plist["RunAtLoad"] is True
     assert "StartCalendarInterval" not in plist
     assert "/Applications/Orca.app/Contents/Resources/bin" in plist["EnvironmentVariables"]["PATH"]
+
+
+def test_latest_slot_ignores_host_timezone(monkeypatch) -> None:
+    import time
+
+    from scripts.judge_autopilot import latest_slot
+
+    # CI 는 UTC 로 돈다. 기기 시간대가 달라도 한국 시간 수요일 05:00 을 정확히 잡아야 한다.
+    monkeypatch.setenv("TZ", "UTC")
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        on_time = datetime(2026, 12, 9, 5, 0, tzinfo=KST)
+        slot = latest_slot(on_time)
+        assert slot.utcoffset() == timedelta(hours=9)
+        assert slot.replace(tzinfo=None) == datetime(2026, 12, 9, 5, 0)
+    finally:
+        monkeypatch.delenv("TZ", raising=False)
+        if hasattr(time, "tzset"):
+            time.tzset()

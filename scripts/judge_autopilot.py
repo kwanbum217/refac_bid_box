@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -2389,6 +2389,36 @@ risk: high
             "reindexed": True,
             "health_url": health_url,
         }
+        self._cleanup_candidate()
+
+    def _cleanup_candidate(self) -> None:
+        """병합·배포가 끝난 후보 워크트리와 브랜치를 지운다. 두면 주기마다 쌓인다."""
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            return
+        worktree = Path(str(builder.get("worktree") or ""))
+        branch = str(builder.get("branch") or "")
+        if branch:
+            merged = self._run(
+                ["git", "merge-base", "--is-ancestor", branch, "main"],
+                cwd=self.repo_root,
+                check=False,
+            )
+            if merged.returncode != 0:
+                # main 에 들어가지 않은 후보는 조사할 수 있게 남긴다.
+                return
+        if str(worktree) and worktree.exists():
+            self._run(
+                ["orca", "worktree", "rm", "--worktree", f"path:{worktree}", "--json"],
+                check=False,
+                timeout=min(self._command_timeout(), 60),
+            )
+            if worktree.exists():
+                shutil.rmtree(worktree)
+        self._run(["git", "worktree", "prune"], cwd=self.repo_root)
+        if branch:
+            self._run(["git", "branch", "-d", branch], cwd=self.repo_root, check=False)
+        self.context["cleanup"] = {"worktree": str(worktree), "branch": branch}
 
     def _notify(self, *, level: str, title: str, lines: Sequence[str]) -> None:
         notification = self.config.get("notification", {})
@@ -2420,11 +2450,13 @@ risk: high
 SCHEDULE_WEEKDAY = 2  # 수요일(월요일 0)
 SCHEDULE_HOUR = 5
 SCHEDULE_FILE = "schedule.json"
+# 정기 시각은 운영 위치(한국) 기준이다. 실행 기기의 시간대와 무관하게 고정한다.
+SCHEDULE_TZ = timezone(timedelta(hours=9))
 
 
 def latest_slot(now: datetime) -> datetime:
-    """now 이전(포함) 가장 최근의 정기 실행 시각(현지 시간 수요일 05:00)."""
-    local = now.astimezone()
+    """now 이전(포함) 가장 최근의 정기 실행 시각(한국 시간 수요일 05:00)."""
+    local = now.astimezone(SCHEDULE_TZ)
     days_back = (local.weekday() - SCHEDULE_WEEKDAY) % 7
     slot = (local - timedelta(days=days_back)).replace(
         hour=SCHEDULE_HOUR, minute=0, second=0, microsecond=0
@@ -2461,7 +2493,7 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
     previous = dict(record)
     record = {
         "slot": slot.isoformat(),
-        "attempted_at": current.astimezone().isoformat(),
+        "attempted_at": current.astimezone(SCHEDULE_TZ).isoformat(),
         "result": "running",
     }
     schedule_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2482,7 +2514,7 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
     except AutopilotError as exc:
         result = f"error: {exc}"[:500]
     record["result"] = result
-    record["finished_at"] = datetime.now(UTC).astimezone().isoformat()
+    record["finished_at"] = datetime.now(UTC).astimezone(SCHEDULE_TZ).isoformat()
     schedule_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8")
     print(f"[if-due] 주기 {slot.isoformat()} 실행 결과: {result}")
     return 0 if result == "done" else 1
