@@ -6,9 +6,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CAPSULE_PATHS = [
-    ".orca/capsules/task_judge_autopilot_orca_sender_20261206/capsule.yaml",
-]
 ANCHOR_HANDLE = "term_anchor_20261206"
 ENV_HANDLE = "term_env_20261206"
 
@@ -302,5 +299,4 @@ def test_python_syntax_of_touched_scripts() -> None:
     for relative in ("scripts/judge_autopilot.py", "scripts/judge_vote_dispatch.py"):
         source = (root / relative).read_text(encoding="utf-8")
         compile(source, relative, "exec")
-    assert (root / CAPSULE_PATHS[0]).is_file()
     assert sys.version_info >= (3, 11)

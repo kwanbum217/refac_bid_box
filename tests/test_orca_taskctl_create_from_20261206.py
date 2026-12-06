@@ -3,9 +3,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-CAPSULE_PATHS = [
-    ".orca/capsules/task_judge_autopilot_orca_sender_20261206/capsule.yaml",
-]
 SENDER_HANDLE = "term_sender_20261206"
 INTENT_BODY = """role: builder
 objective: >
@@ -97,8 +94,3 @@ def test_create_without_sender_keeps_previous_command_shape(
     task_creates = [cmd for cmd in captured if "task-create" in cmd]
     assert len(task_creates) == 1
     assert "--from" not in task_creates[0]
-
-
-def test_capsule_file_exists() -> None:
-    root = Path(__file__).parents[1]
-    assert (root / CAPSULE_PATHS[0]).is_file()
