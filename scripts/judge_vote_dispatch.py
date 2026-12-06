@@ -680,8 +680,8 @@ def dispatch_batch(
                     continue
                 else:
                     # orphan dispatch를 찾았으면 cleanup 후 failed 결과 반환
-                    base_exception: BaseException | None = None
-                    error = f"{start_error or 'dispatch_id를 찾을 수 없습니다'}; orphan_dispatches_found"
+                    orphan_exception: BaseException | None = None
+                    orphan_error = f"{start_error or 'dispatch_id를 찾을 수 없습니다'}; orphan_dispatches_found"
                     for cleanup_dispatch_id in dispatch_ids_to_cleanup:
                         try:
                             stopped = _run_captured(
@@ -698,12 +698,16 @@ def dispatch_batch(
                             )
                             if stopped.returncode != 0:
                                 stop_error = _command_error(stopped, "worker 중지")
-                                error = f"{error}; {stop_error}" if error else stop_error
+                                orphan_error = (
+                                    f"{orphan_error}; {stop_error}" if orphan_error else stop_error
+                                )
                         except BaseException as stop_exc:
                             stop_error = f"worker 중지 중 {type(stop_exc).__name__}: {stop_exc}"
-                            error = f"{error}; {stop_error}" if error else stop_error
-                            if base_exception is None:
-                                base_exception = stop_exc
+                            orphan_error = (
+                                f"{orphan_error}; {stop_error}" if orphan_error else stop_error
+                            )
+                            if orphan_exception is None:
+                                orphan_exception = stop_exc
                         try:
                             released = _run_captured(
                                 command_runner,
@@ -719,23 +723,31 @@ def dispatch_batch(
                             )
                             if released.returncode != 0:
                                 release_error = _command_error(released, "worker 회수")
-                                error = f"{error}; {release_error}" if error else release_error
+                                orphan_error = (
+                                    f"{orphan_error}; {release_error}"
+                                    if orphan_error
+                                    else release_error
+                                )
                         except BaseException as release_exc:
                             release_error = (
                                 f"worker 회수 중 {type(release_exc).__name__}: {release_exc}"
                             )
-                            error = f"{error}; {release_error}" if error else release_error
-                            if base_exception is None:
-                                base_exception = release_exc
-                    if base_exception is not None:
-                        raise base_exception
+                            orphan_error = (
+                                f"{orphan_error}; {release_error}"
+                                if orphan_error
+                                else release_error
+                            )
+                            if orphan_exception is None:
+                                orphan_exception = release_exc
+                    if orphan_exception is not None:
+                        raise orphan_exception
                     results.append(
                         DispatchResult(
                             model=voter.name,
                             status="failed",
                             task_id=actual_task_id,
                             dispatch_id=None,
-                            error=error,
+                            error=orphan_error,
                         )
                     )
                     continue
