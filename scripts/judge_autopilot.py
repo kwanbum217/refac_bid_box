@@ -942,17 +942,7 @@ class Autopilot:
                 str(judge_results),
                 "--provider",
                 str(self.config.get("collect_provider", "ollama")),
-                "--confirmed-sample",
-                str(int(self.config.get("confirmed_sample", 0) or 0)),
-                "--confirmed-seed",
-                str(
-                    int(
-                        self.config.get("confirmed_seed")
-                        or int(datetime.now(UTC).strftime("%Y%m%d"))
-                    )
-                ),
-                "--disagreement-min-confidence",
-                str(float(self.config.get("disagreement_min_confidence", 0.85))),
+                *self._confirmed_sample_arguments(),
                 *self._text_cache_arguments(),
             ],
             {
@@ -998,6 +988,20 @@ class Autopilot:
             "cache_states": cache_states,
             "cache_unusable": cache_unusable,
         }
+
+    def _confirmed_sample_arguments(self) -> list[str]:
+        """확정 건 표본 인자. 설정이 0 이면 넣지 않아 기존 수집 명령과 같다."""
+        sample = int(self.config.get("collect_confirmed_sample", 0) or 0)
+        if sample <= 0:
+            return []
+        arguments = ["--confirmed-sample", str(sample)]
+        seed = self.config.get("collect_confirmed_seed")
+        if seed is not None:
+            arguments += ["--confirmed-seed", str(int(seed))]
+        threshold = self.config.get("disagreement_min_confidence")
+        if threshold is not None:
+            arguments += ["--disagreement-min-confidence", str(float(threshold))]
+        return arguments
 
     def _text_cache_arguments(self) -> list[str]:
         text_cache = self.config.get("text_cache")

@@ -544,3 +544,29 @@ def test_main_includes_confirmed_arguments(monkeypatch: Any, tmp_path: Path) -> 
     judge_results = json.loads(judge_results_path.read_text(encoding="utf-8"))
     assert judge_results["schema"] == "JUDGE_RULE_RESULTS_V1"
     assert "confirmed_disagreements" in judge_results
+
+
+def test_autopilot_passes_confirmed_sample_only_when_configured(tmp_path) -> None:
+    import pytest
+
+    from tests.test_judge_autopilot_20261205 import _autopilot
+
+    autopilot = _autopilot(tmp_path)
+    seen: list[list[str]] = []
+
+    def run(command, **_kwargs):
+        seen.append([str(item) for item in command])
+        raise RuntimeError("stop")
+
+    autopilot._run = run
+    with pytest.raises(RuntimeError):
+        autopilot._stage_collect()
+    # 설정이 없으면 기존 수집 명령과 같아야 한다.
+    assert "--confirmed-sample" not in seen[0]
+
+    seen.clear()
+    autopilot.config["collect_confirmed_sample"] = 300
+    with pytest.raises(RuntimeError):
+        autopilot._stage_collect()
+    argv = seen[0]
+    assert argv[argv.index("--confirmed-sample") + 1] == "300"
