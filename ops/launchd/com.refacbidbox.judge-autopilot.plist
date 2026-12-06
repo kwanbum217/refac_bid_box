@@ -2,12 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!--
-  매주 수요일 05:00에 실행한다. 설치하지 않고 예시만 제공한다.
-  1. uv run python scripts/judge_autopilot.py --help
-  2. plutil -lint ops/launchd/com.refacbidbox.judge-autopilot.plist
-  3. cp ops/launchd/com.refacbidbox.judge-autopilot.plist ~/Library/LaunchAgents/
-  4. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.judge-autopilot.plist
-  5. launchctl kickstart -k gui/$(id -u)/com.refacbidbox.judge-autopilot
+  매주 수요일 05:00에 주 저장소(main)에서 판정 엔진 자기 개선 고리를 한 번 실행한다.
+  실행 조건: Orca 앱(빌더·투표 워커 Dispatch), Docker Desktop(DB·앱 재시작)이 떠 있어야 한다.
+  launchd 는 로그인 셸 PATH 를 물려주지 않으므로 orca·uv·docker·gh 경로를 직접 적는다.
+  1. plutil -lint ops/launchd/com.refacbidbox.judge-autopilot.plist
+  2. cp ops/launchd/com.refacbidbox.judge-autopilot.plist ~/Library/LaunchAgents/
+  3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.judge-autopilot.plist
+  4. launchctl print gui/$(id -u)/com.refacbidbox.judge-autopilot 로 등록 확인
+  해제: launchctl bootout gui/$(id -u)/com.refacbidbox.judge-autopilot
 -->
 <dict>
   <key>Label</key>
@@ -22,7 +24,16 @@
     <string>config/judge_autopilot.json</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/Users/kwanbum/orca/workspaces/refac_bid_box/ja-auto</string>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/Users/kwanbum/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/kwanbum</string>
+    <key>LANG</key>
+    <string>ko_KR.UTF-8</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Weekday</key>
@@ -35,9 +46,9 @@
   <key>RunAtLoad</key>
   <false/>
   <key>StandardOutPath</key>
-  <string>/tmp/refac_bid_box-judge-autopilot.out.log</string>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/refac_bid_box-judge-autopilot.err.log</string>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/launchd.err.log</string>
   <key>ProcessType</key>
   <string>Background</string>
 </dict>
