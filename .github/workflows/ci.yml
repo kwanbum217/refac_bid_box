@@ -751,6 +751,10 @@ jobs:
       - name: Run judge autopilot builder retry tests
         run: uv run pytest tests/test_judge_autopilot_builder_retry_20261206.py -q -p no:cacheprovider
 
+      # 합의 골드를 승격 게이트의 평가 형식과 텍스트 폴더로 옮기는지 확인합니다.
+      - name: Run judge autopilot gate gold tests
+        run: uv run pytest tests/test_judge_autopilot_gate_gold_20261206.py -q -p no:cacheprovider
+
       # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
       # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
       - name: Run orca taskctl create sender tests

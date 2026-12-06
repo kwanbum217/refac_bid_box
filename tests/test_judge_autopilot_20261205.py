@@ -74,6 +74,7 @@ def _candidate_repo(root: Path, *, rule_version: str = "r2") -> Path:
     rules = repo / "src/app/services/method_reclass_rules.py"
     rules.parent.mkdir(parents=True, exist_ok=True)
     rules.write_text('RULE_VERSION = "r1"\n', encoding="utf-8")
+    (repo / ".gitignore").write_text("data/judge_autopilot/\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "chore: 기존 규칙")
     _git(repo, "checkout", "-b", "judge/autopilot/test")
@@ -120,6 +121,8 @@ def _gate_builder(autopilot, repo: Path) -> None:
         "worktree": str(repo),
         "expect_path": str(autopilot.repo_root / "data/judge_autopilot/expect.json"),
     }
+    # 게이트 골드 변환은 tests/test_judge_autopilot_gate_gold_20261206.py 가 따로 본다.
+    autopilot._prepare_gate_gold = lambda: autopilot.paths["gold_results"]
 
 
 def test_failure_stops_at_stage_and_sends_notification(tmp_path: Path) -> None:
