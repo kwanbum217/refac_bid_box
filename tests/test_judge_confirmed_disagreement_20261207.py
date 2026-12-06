@@ -570,3 +570,45 @@ def test_autopilot_passes_confirmed_sample_only_when_configured(tmp_path) -> Non
         autopilot._stage_collect()
     argv = seen[0]
     assert argv[argv.index("--confirmed-sample") + 1] == "300"
+
+
+def test_run_item_reviews_confirmed_item_with_blinded_verdict() -> None:
+    from scripts import judge_llm_review as script
+    from src.app.services.judge import llm_review
+
+    seen: list[str] = []
+
+    class Reviewer:
+        name = "fake"
+        prompt_version = "t"
+
+        def review(self, request):
+            seen.append(request.rule_verdict)
+            return llm_review.ReviewDecision(
+                code="qualification",
+                candidate_index=1,
+                raw="{}",
+                method="fake",
+                accepted=True,
+                confidence=0.9,
+            )
+
+    candidate = llm_review.ReviewCandidate(
+        index=1, text="적격심사로 낙찰자를 결정한다", location="a#1", rule_ids=(), score=1
+    )
+    item = {
+        "notice_key": "R1:000",
+        "domain": "method_reclass",
+        "rule_version": "r15",
+        "rule_verdict": "not_qualification",
+        "allowed_codes": ("qualification", "not_qualification", "undetermined"),
+        "candidates": (candidate,),
+        "fallback_quote": "",
+        "confirmed": True,
+    }
+    record = script._run_item(item, Reviewer())
+    # 검토자는 규칙 판정을 보지 못하고, 기록에는 실제 규칙 판정이 남는다.
+    assert seen == ["undetermined"]
+    assert record.rule_verdict == "not_qualification"
+    assert record.decision.accepted is True
+    assert script._confident_disagreement(record, 0.85) is True

@@ -327,10 +327,11 @@ def _run_item(
     request = llm_review.ReviewRequest(
         domain=str(item["domain"]),
         rule_version=str(item["rule_version"]),
-        rule_verdict=str(item["rule_verdict"]),
+        rule_verdict="undetermined" if item.get("confirmed") else str(item["rule_verdict"]),
         allowed_codes=tuple(str(code) for code in raw_codes),
         candidates=candidates,
     )
+    # 확정 건은 규칙 판정을 가려 보류처럼 묻는다. 기록에는 실제 규칙 판정을 남긴다.
     decision = llm_review.review_hold_request(request, reviewer)
     failure_type: str | None = None
     if not decision.accepted and decision.raw:
@@ -339,7 +340,7 @@ def _run_item(
         notice_key=str(item["notice_key"]),
         domain=request.domain,
         rule_version=request.rule_version,
-        rule_verdict=request.rule_verdict,
+        rule_verdict=str(item["rule_verdict"]),
         decision=decision,
         quote=_quote_for_candidate(
             candidates, decision.candidate_index, str(item["fallback_quote"])
