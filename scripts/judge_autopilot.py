@@ -60,10 +60,21 @@ ENV_ALLOWLIST = frozenset(
         "VIRTUAL_ENV",
         "PYTHONPATH",
         "SSH_AUTH_SOCK",
+        # orca orchestration 은 호출한 터미널을 알아야 task-create·worker-start 가
+        # 성립한다. 정제 목록에서 ORCA_* 를 모두 버리면 하위 명령이 sender 를 잃는다.
+        "ORCA_TERMINAL_HANDLE",
     }
 )
 ENV_ALLOWLIST_PREFIXES = ("UV_",)
 BYPASS_ENV_PREFIX = "BYPASS_"
+# orca 가 호출 터미널을 요구하는 명령에 넘길 sender 핸들. 실행기 자신의 터미널이
+# 없으면(launchd·일반 셸) 이 실행 전용 앵커 터미널을 만들어 쓴다.
+ORCA_SENDER_ENV = "ORCA_TERMINAL_HANDLE"
+ORCA_ANCHOR_TERMINAL_TITLE = "judge-autopilot-anchor"
+ORCA_SENDER_CONTEXT_KEY = "orca_sender"
+ORCA_RUN_CONTEXT_KEY = "orca_run_id"
+TERMINAL_HANDLE_PREFIX = "term_"
+ORCHESTRATION_RUN_PREFIX = "run_"
 DOC_SUFFIXES = (".md", ".rst", ".adoc")
 MERGE_CAPSULE_OBJECTIVE = "판정 규칙 자동 보완 브랜치를 병합하기 위한 최소 Capsule"
 # 병합 게이트를 만들거나 검증하는 명령은 설정으로 대체할 수 없다. 설정 JSON 에
@@ -340,6 +351,18 @@ def _find_all_values(payload: Any, keys: set[str]) -> list[Any]:
         for value in payload:
             found.extend(_find_all_values(value, keys))
     return found
+
+
+def _first_prefixed_string(payload: Any, keys: set[str], prefix: str) -> str:
+    """응답에서 접두사가 맞는 첫 식별자를 꺼낸다.
+
+    orca CLI 응답 꾸러미에는 명령 ID 등 다른 UUID 가 섞여 있어 키만으로는
+    엉뚱한 값을 집는다. run_·term_ 처럼 종류가 드러나는 접두사로 걸러낸다.
+    """
+    for value in _find_all_values(payload, keys):
+        if isinstance(value, str) and value.strip().startswith(prefix):
+            return value.strip()
+    return ""
 
 
 def _judge_promote_module() -> Any:
@@ -670,6 +693,10 @@ class Autopilot:
                 state["status"] = "running"
             self._write_state(state)
             self.context = dict(state.get("context") or {})
+            # sender·Run 은 실행마다 다시 정한다. 이전 실행이 남긴 핸들을 재사용하면
+            # 이미 닫힌 터미널이나 끝난 Run 으로 orca 를 부르게 된다.
+            self.context.pop(ORCA_SENDER_CONTEXT_KEY, None)
+            self.context.pop(ORCA_RUN_CONTEXT_KEY, None)
 
             for stage in STAGES:
                 stage_state = state["stages"].get(stage)
@@ -769,6 +796,7 @@ class Autopilot:
             self._write_state(state)
             return state
         finally:
+            self._close_orca_sender()
             self._release_lock()
 
     def _fail_completed_stage(
@@ -1037,6 +1065,17 @@ class Autopilot:
                 "voters_config": str(self.repo_root / "config/judge_voters.json"),
             },
         )
+        if any(str(part).endswith("judge_vote_dispatch.py") for part in command):
+            # 투표 워커는 실행기가 만든 Run 에 붙고, task-create·worker-start 에
+            # sender 가 필요하다. run id 를 지어내지 않고 넘겨준다.
+            command.extend(
+                [
+                    "--run-id",
+                    self._ensure_orchestration_run(),
+                    "--from",
+                    self._ensure_orca_sender(),
+                ]
+            )
         self._run(command)
 
     def _stage_gold_collect(self) -> None:
@@ -1140,6 +1179,133 @@ class Autopilot:
             raise NoWorkError("no_candidates: 새로 시도할 규칙 보완 후보가 없습니다.")
         self.context["selected_candidates"] = [entry[2] for entry in selected]
 
+    def _ensure_orca_sender(self) -> str:
+        """orca 를 호출할 sender 터미널 핸들을 확정한다.
+
+        orca orchestration 의 run-create·task-create·worker-start 는 호출한 Orca
+        터미널을 요구한다. launchd·일반 셸에서 뜬 실행기에는 그 터미널이 없거나
+        이미 닫혀 있으므로, 이 실행 전용 앵커 터미널을 만들어 sender 로 쓴다.
+        """
+        recorded = self.context.get(ORCA_SENDER_CONTEXT_KEY)
+        if isinstance(recorded, Mapping):
+            handle = str(recorded.get("handle") or "").strip()
+            if handle:
+                return handle
+        candidate = str(os.environ.get(ORCA_SENDER_ENV) or "").strip()
+        if candidate and self._terminal_alive(candidate):
+            return self._record_sender(candidate, created=False)
+        return self._record_sender(self._create_anchor_terminal(), created=True)
+
+    def _record_sender(self, handle: str, *, created: bool) -> str:
+        self.context[ORCA_SENDER_CONTEXT_KEY] = {"handle": handle, "created": created}
+        return handle
+
+    def _terminal_alive(self, handle: str) -> bool:
+        try:
+            result = self._run(
+                ["orca", "terminal", "show", "--terminal", handle, "--json"],
+                check=False,
+                timeout=min(self._command_timeout(), 60),
+            )
+        except (AutopilotError, OSError):
+            return False
+        if result.returncode != 0:
+            return False
+        try:
+            payload = _json_payload(result.stdout)
+        except AutopilotError:
+            return False
+        return _find_value(payload, {"orphaned"}) is not True
+
+    def _create_anchor_terminal(self) -> str:
+        result = self._run(
+            [
+                "orca",
+                "terminal",
+                "create",
+                "--worktree",
+                f"path:{self.repo_root}",
+                "--title",
+                ORCA_ANCHOR_TERMINAL_TITLE,
+                "--json",
+            ]
+        )
+        payload = _json_payload(result.stdout)
+        handle = (
+            _first_prefixed_string(
+                payload,
+                {"handle", "terminal_handle", "terminalHandle", "id"},
+                TERMINAL_HANDLE_PREFIX,
+            )
+            or str(
+                _find_value(payload, {"handle", "terminal_handle", "terminalHandle"}) or ""
+            ).strip()
+        )
+        if not handle:
+            raise AutopilotError("앵커 터미널 생성 결과에 handle 이 없습니다.")
+        return handle
+
+    def _close_orca_sender(self) -> None:
+        """직접 만든 앵커 터미널만 닫는다. 남의 터미널은 건드리지 않는다."""
+        recorded = self.context.get(ORCA_SENDER_CONTEXT_KEY)
+        if not isinstance(recorded, Mapping) or not recorded.get("created"):
+            return
+        handle = str(recorded.get("handle") or "").strip()
+        if not handle:
+            return
+        closed = False
+        try:
+            result = self._run(
+                ["orca", "terminal", "close", "--terminal", handle, "--json"],
+                check=False,
+                timeout=min(self._command_timeout(), 60),
+            )
+            closed = result.returncode == 0
+        except (AutopilotError, OSError):
+            closed = False
+        finally:
+            self.context[ORCA_SENDER_CONTEXT_KEY] = {
+                "handle": handle,
+                "created": False,
+                "closed": closed,
+            }
+
+    def _ensure_orchestration_run(self) -> str:
+        """이번 실행이 쓸 Orca Run 을 확정한다. 실행마다 새 Run 을 만든다."""
+        run_id = str(self.context.get(ORCA_RUN_CONTEXT_KEY) or "").strip()
+        if run_id:
+            return run_id
+        sender = self._ensure_orca_sender()
+        autopilot_run_id = str(self.context.get("run_id") or "").strip()
+        objective = "판정 규칙 자동 보완 고리"
+        if autopilot_run_id:
+            objective = f"{objective}: {autopilot_run_id}"
+        result = self._run(
+            [
+                "orca",
+                "orchestration",
+                "run-create",
+                "--objective",
+                objective,
+                "--from",
+                sender,
+                "--json",
+            ]
+        )
+        payload = _json_payload(result.stdout)
+        run_id = (
+            _first_prefixed_string(
+                payload,
+                {"run_id", "runId", "id"},
+                ORCHESTRATION_RUN_PREFIX,
+            )
+            or str(_find_value(payload, {"run_id", "runId"}) or "").strip()
+        )
+        if not run_id:
+            raise AutopilotError("orchestration Run 생성 결과에 run_id 가 없습니다.")
+        self.context[ORCA_RUN_CONTEXT_KEY] = run_id
+        return run_id
+
     def _stage_build(self) -> None:
         selected = self.context.get("selected_candidates")
         if not isinstance(selected, list) or not selected:
@@ -1178,20 +1344,10 @@ class Autopilot:
         orchestration_run_id = str(existing_builder.get("orchestration_run_id") or "")
         if not dispatch_id:
             capsule_dir = self.paths["work_dir"] / "capsules"
-            orchestration_run = self._run(
-                [
-                    "orca",
-                    "orchestration",
-                    "run-create",
-                    "--objective",
-                    f"판정 규칙 자동 보완 빌더: {run_id}",
-                    "--json",
-                ]
-            )
-            run_payload = _json_payload(orchestration_run.stdout)
-            orchestration_run_id = str(_find_value(run_payload, {"run_id", "runId", "id"}) or "")
-            if not orchestration_run_id:
-                raise AutopilotError("orchestration Run 생성 결과에 run_id가 없습니다.")
+            # task-create·worker-start 는 호출한 Orca 터미널을 요구한다. sender 와
+            # Run 을 이번 실행에서 확정해 두 명령에 함께 넘긴다.
+            sender = self._ensure_orca_sender()
+            orchestration_run_id = self._ensure_orchestration_run()
             create_result = self._run(
                 [
                     "uv",
@@ -1205,6 +1361,8 @@ class Autopilot:
                     str(capsule_dir),
                     "--run-id",
                     orchestration_run_id,
+                    "--from",
+                    sender,
                     "--json",
                 ]
             )
@@ -1230,6 +1388,8 @@ class Autopilot:
                     f"path:{worktree}",
                     "--run",
                     orchestration_run_id,
+                    "--from",
+                    sender,
                     "--json",
                 ]
             )
