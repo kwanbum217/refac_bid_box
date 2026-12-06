@@ -70,6 +70,7 @@ BYPASS_ENV_PREFIX = "BYPASS_"
 # orca 가 호출 터미널을 요구하는 명령에 넘길 sender 핸들. 실행기 자신의 터미널이
 # 없으면(launchd·일반 셸) 이 실행 전용 앵커 터미널을 만들어 쓴다.
 ORCA_SENDER_ENV = "ORCA_TERMINAL_HANDLE"
+BUILDER_FAILURE_STATES = frozenset({"failed", "error", "abandoned", "blocked", "cancelled"})
 ORCA_ANCHOR_TERMINAL_TITLE = "judge-autopilot-anchor"
 ORCA_SENDER_CONTEXT_KEY = "orca_sender"
 ORCA_RUN_CONTEXT_KEY = "orca_run_id"
@@ -1421,6 +1422,13 @@ class Autopilot:
         existing_builder = self.context.get("builder")
         if not isinstance(existing_builder, Mapping):
             existing_builder = {}
+        previous_dispatch = str(existing_builder.get("dispatch_id") or "")
+        if previous_dispatch and self._builder_dispatch_failed(previous_dispatch):
+            # 실패로 끝난 빌더를 다시 기다리면 재실행마다 같은 실패로 멈춘다.
+            # 그 워크트리와 브랜치를 버리고 새 빌더를 띄운다.
+            self._discard_builder(previous_dispatch, worktree, branch)
+            existing_builder = {}
+            self.context.pop("builder", None)
         if worktree.exists():
             actual_branch = self._git_output("branch", "--show-current", cwd=worktree)
             if actual_branch != branch:
@@ -1530,6 +1538,37 @@ class Autopilot:
             encoding="utf-8",
         )
 
+    def _builder_dispatch_failed(self, dispatch_id: str) -> bool:
+        result = self._run(
+            ["orca", "orchestration", "worker-show", "--dispatch", dispatch_id, "--json"],
+            check=False,
+            timeout=min(self._command_timeout(), 60),
+        )
+        if result.returncode != 0:
+            return False
+        try:
+            payload = _json_payload(result.stdout)
+        except AutopilotError:
+            return False
+        statuses = {
+            str(value).lower()
+            for value in _find_all_values(payload, {"status", "outcome", "state"})
+        }
+        return bool(statuses.intersection(BUILDER_FAILURE_STATES))
+
+    def _discard_builder(self, dispatch_id: str, worktree: Path, branch: str) -> None:
+        self._run(
+            ["orca", "orchestration", "worker-release", "--dispatch", dispatch_id, "--json"],
+            check=False,
+            timeout=min(self._command_timeout(), 60),
+        )
+        if worktree.exists():
+            self._run(
+                ["git", "worktree", "remove", "--force", str(worktree)],
+                cwd=self.repo_root,
+            )
+        self._run(["git", "branch", "-D", branch], cwd=self.repo_root, check=False)
+
     def _place_builder_capsule(self, worktree: Path, capsule: Path) -> None:
         """Task spec 이 가리키는 Capsule 을 빌더 워크트리의 같은 상대 경로에 둔다.
 
@@ -1592,6 +1631,8 @@ acceptance:
   - 기대 변경 목록을 {expect_relative}에 쓴다. JSON 이 아니라 공고번호(bid_ntce_no, 차수 없이)를 한 줄에 하나씩 적는 텍스트다.
   - 목록은 main 과 작업 브랜치에서 uv run python scripts/judge_snapshot_diff.py dump --output 파일 을 각각 뜨고 diff 로 얻은 changed_notices 전체와 같아야 한다.
   - 후보 공고 밖에서 바뀐 공고가 있으면 그 공고에 근거 문구가 실제로 있는지 확인하고, 없으면 규칙을 좁힌다.
+  - 기대 변경 목록 파일은 gitignore 경로이며 커밋하지 않는다(git add -f 금지). 승격 게이트가 워크트리의 파일을 직접 읽는다.
+  - 규칙 버전 문자열을 고정 단언하는 시험은 없다. 버전 갱신 때문에 다른 시험 파일을 고치지 않는다.
   - 변경 사항을 커밋하고 worker_done으로 보고한다.
 tdd: required
 risk: high
@@ -1608,12 +1649,8 @@ risk: high
             payload = _json_payload(result.stdout)
             statuses = _find_all_values(payload, {"status", "outcome", "state"})
             normalized = {str(value).lower() for value in statuses}
-            if normalized.intersection({"failed", "error", "abandoned", "blocked", "cancelled"}):
-                failed = sorted(
-                    normalized.intersection(
-                        {"failed", "error", "abandoned", "blocked", "cancelled"}
-                    )
-                )[0]
+            if normalized.intersection(BUILDER_FAILURE_STATES):
+                failed = sorted(normalized.intersection(BUILDER_FAILURE_STATES))[0]
                 raise AutopilotError(f"빌더 워커가 {failed} 상태로 종료했습니다.")
             if normalized.intersection(
                 {"completed", "succeeded", "success", "worker_done", "done"}

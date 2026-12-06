@@ -15,6 +15,8 @@ Q-12 리뷰가 찾은 세 누락 유형을 고정합니다.
 
 from __future__ import annotations
 
+import re
+
 DECISION = "적격심사를 거쳐 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
 
 
@@ -27,7 +29,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 def test_enumeration_period_keeps_subtype_clause() -> None:

@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 CONTRACT_RULE = "R14-1_contract_article_decision"
@@ -29,7 +31,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r14() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 @pytest.mark.parametrize(

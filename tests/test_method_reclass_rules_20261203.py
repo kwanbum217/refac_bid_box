@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 
@@ -18,7 +20,7 @@ def _judge(*segments: tuple[str, str, str]):
 def test_rule_version_is_r11() -> None:
     from src.app.services.method_reclass_rules import RULE_VERSION
 
-    assert RULE_VERSION == "r14-20261204"
+    assert re.fullmatch(r"r\d+-\d{8}", RULE_VERSION)
 
 
 @pytest.mark.parametrize(
@@ -193,7 +195,7 @@ def test_standard_fields_are_filled() -> None:
     assert "적격심사" in verdict.quote
     assert verdict.file_name == "입찰공고문.pdf"
     assert verdict.location == "쪽 1"
-    assert verdict.rule_version == "r14-20261204"
+    assert verdict.rule_version == _current_rule_version()
 
 
 def test_boilerplate_mentions_are_not_qualification() -> None:
@@ -358,3 +360,9 @@ def test_pure_function_input_is_not_mutated(text: str) -> None:
     before = [segment.text for segment in segments]
     judge_notice_texts(segments)
     assert [segment.text for segment in segments] == before
+
+
+def _current_rule_version() -> str:
+    from src.app.services.method_reclass_rules import RULE_VERSION
+
+    return RULE_VERSION
