@@ -2389,6 +2389,36 @@ risk: high
             "reindexed": True,
             "health_url": health_url,
         }
+        self._cleanup_candidate()
+
+    def _cleanup_candidate(self) -> None:
+        """병합·배포가 끝난 후보 워크트리와 브랜치를 지운다. 두면 주기마다 쌓인다."""
+        builder = self.context.get("builder")
+        if not isinstance(builder, Mapping):
+            return
+        worktree = Path(str(builder.get("worktree") or ""))
+        branch = str(builder.get("branch") or "")
+        if branch:
+            merged = self._run(
+                ["git", "merge-base", "--is-ancestor", branch, "main"],
+                cwd=self.repo_root,
+                check=False,
+            )
+            if merged.returncode != 0:
+                # main 에 들어가지 않은 후보는 조사할 수 있게 남긴다.
+                return
+        if str(worktree) and worktree.exists():
+            self._run(
+                ["orca", "worktree", "rm", "--worktree", f"path:{worktree}", "--json"],
+                check=False,
+                timeout=min(self._command_timeout(), 60),
+            )
+            if worktree.exists():
+                shutil.rmtree(worktree)
+        self._run(["git", "worktree", "prune"], cwd=self.repo_root)
+        if branch:
+            self._run(["git", "branch", "-d", branch], cwd=self.repo_root, check=False)
+        self.context["cleanup"] = {"worktree": str(worktree), "branch": branch}
 
     def _notify(self, *, level: str, title: str, lines: Sequence[str]) -> None:
         notification = self.config.get("notification", {})
