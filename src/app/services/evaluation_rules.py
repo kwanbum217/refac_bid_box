@@ -3893,6 +3893,21 @@ METHOD_SOURCE_RECLASS = "RECLASS_ATTACHMENT"
 METHOD_FAMILY_QUALIFICATION = "적격심사제"
 # 첨부 문구 재분류 판정값. 이 값일 때만 코드 계열 판정을 적격심사제로 바꿉니다.
 METHOD_RECLASS_QUALIFICATION = "qualification"
+# 원문 낙찰방법명이 스스로를 적격심사제로 적으면서 자체 기준을 쓰는 표기입니다. 이 표기는
+# 원래 무조건 계산 차단이지만, 첨부 판정이 등록된 규칙 키를 찾으면 그 규칙으로 계산합니다.
+MANUAL_EVAL_METHOD_MARKER = "관리규정외 수기심사"
+
+
+def _manual_eval_reclass_pin_enabled() -> bool:
+    """수기심사 재분류 고정 기능 플래그를 조회 시점에 읽습니다.
+
+    시험이 설정 객체를 바꿔 켜고 끌 수 있도록 모듈 적재 시점이 아니라 호출 시점에 읽습니다.
+    꺼져 있으면 기존 판정·차단 결과가 그대로여야 합니다.
+    """
+    from src.app.core.config import settings
+
+    return bool(settings.MANUAL_EVAL_RECLASS_PIN_ENABLED)
+
 
 # 재분류 공고가 인용한 규칙 키 가운데 조달청 일반용역 적격심사 별표 ID 접두입니다.
 # 행안부(SERVC_LOCAL_*)와 환경부(SERVC_QUAL_MOE_CDW_*) 키는 조달청 별표가 아니므로
@@ -4776,6 +4791,17 @@ def resolve_evaluation_rule(
     ):
         method_name = METHOD_FAMILY_QUALIFICATION
         method_reclass_source = METHOD_SOURCE_RECLASS
+    # 수기심사 공고는 원문이 이미 적격심사 계열이라 이름이 그대로 남아 아래
+    # _resolve_by_method_name 3단계(무조건 MANUAL_EVALUATION)에 막힙니다. 첨부 판정이
+    # qualification 과 등록된 규칙 키를 함께 찾은 경우에만 재분류와 같은 고정 경로를 태우고,
+    # 키가 없거나 해석되지 않으면 종전처럼 수기심사 차단을 유지합니다(기능 플래그 기본 꺼짐).
+    manual_eval_pin_candidate = bool(
+        _manual_eval_reclass_pin_enabled()
+        and method_reclass == METHOD_RECLASS_QUALIFICATION
+        and method_reclass_source is None
+        and method_name
+        and MANUAL_EVAL_METHOD_MARKER in method_name
+    )
     # 재분류 일반용역은 낙찰방법명이 총칭('적격심사제')이라 이름만으로 별표를 고를 수
     # 없습니다. 인용 규칙 키가 조달청 일반용역 별표 ID 이면 그 규칙으로 고정하고, 그 밖의
     # 기관 인용은 원래 낙030001 기관 일반용역처럼 사용자 선택(MANUAL_EVALUATION) 경로로
@@ -4797,7 +4823,7 @@ def resolve_evaluation_rule(
         if isinstance(raw_data, dict)
         else ""
     )
-    if method_reclass_source == METHOD_SOURCE_RECLASS:
+    if method_reclass_source == METHOD_SOURCE_RECLASS or manual_eval_pin_candidate:
         raw_ann_code = raw_data.get("ntceInsttCd") if isinstance(raw_data, dict) else None
         raw_ann_name = raw_data.get("ntceInsttNm") if isinstance(raw_data, dict) else None
         pps_proxy = _is_pps_proxy_announcement(
@@ -4820,7 +4846,11 @@ def resolve_evaluation_rule(
                     method_reclass_rule_key, announced
                 )
             if reclass_pinned_rule is None:
-                reclass_manual_block = not pps_proxy
+                # 수기심사 후보이면서 고정 규칙을 찾지 못한 경우에는 재분류 수동 차단 문구로
+                # 덮어쓰지 않고 3단계 수기심사 차단을 그대로 유지합니다.
+                reclass_manual_block = (
+                    method_reclass_source == METHOD_SOURCE_RECLASS and not pps_proxy
+                )
         elif srvce_div_nm == "기술용역":
             reclass_tech_price = _normalized_price(
                 raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
@@ -4837,7 +4867,16 @@ def resolve_evaluation_rule(
             if reclass_tech_rule is None and MOIS_BIDDER_DECISION_STANDARD_MARKER in app_std:
                 reclass_tech_rule = select_mois_tech_annex_rule(sucsfbid_mthd_nm, raw_data)
             if reclass_tech_rule is None:
-                reclass_tech_manual_block = not pps_proxy
+                reclass_tech_manual_block = (
+                    method_reclass_source == METHOD_SOURCE_RECLASS and not pps_proxy
+                )
+    # 고정 규칙을 실제로 찾은 수기심사 공고만 재분류와 같은 근거 표기를 남기고 3단계
+    # 차단을 건너뜁니다. 규칙 키가 없거나 해석 실패·띠 충돌이면 종전 차단이 유지됩니다.
+    manual_eval_pin_active = manual_eval_pin_candidate and (
+        reclass_pinned_rule is not None or reclass_tech_rule is not None
+    )
+    if manual_eval_pin_active:
+        method_reclass_source = METHOD_SOURCE_RECLASS
     # 조달청 경로에서만 낙찰방법명 화물 표기를 조달분류 여객 표기로 교정합니다
     # (D16·D19·D21). 시·도 규칙 선택은 원래 낙찰방법명을 그대로 쓰므로, 두 표기를 같은
     # 세부유형(LAND_TRANSPORT)으로 매핑하는 시·도 경로에는 교차 확인이 들어가지 않습니다.
@@ -4856,6 +4895,7 @@ def resolve_evaluation_rule(
         rules=allocated_rules,
         srvce_div_nm=srvce_div_nm,
         announced=announced,
+        skip_manual_eval_block=manual_eval_pin_active,
     )
     if (
         result.rule is not None
@@ -5598,13 +5638,16 @@ def _resolve_by_method_name(
     rules: Sequence[EvaluationRule] = POST_20260526_RULES,
     srvce_div_nm: str | None = None,
     announced: date | None = None,
+    skip_manual_eval_block: bool = False,
 ) -> RuleResolutionResult:
     """일반용역 적격심사 대상 판별 순서에 따라 차단 조건 및 별표 규칙을 확정합니다.
 
     [판별 순서]
     1. category != 'Servc' -> 계산 차단 (NOT_SERVC)
     2. prearngPrceDcsnMthdNm == '비예가' -> 계산 차단 (NON_PRED_PRICE)
-    3. sucsfbidMthdNm 이 '적격심사제-관리규정외 수기심사' -> 계산 차단 (MANUAL_EVALUATION)
+    3. sucsfbidMthdNm 이 '적격심사제-관리규정외 수기심사' -> 계산 차단 (MANUAL_EVALUATION).
+       단, 호출자가 첨부 판정에서 등록된 규칙 키를 찾아 skip_manual_eval_block=True 로
+       넘긴 경우에만 건너뜁니다(수기심사 재분류 고정, 기능 플래그 기본 꺼짐).
     4. 협상에의한계약 -> 평가비율만 제공 (NEGOTIATION_CONTRACT)
     5. 적격심사제가 아닌 알려진 낙찰방법 계열 -> 계산 차단 (NOT_QUALIFICATION_METHOD)
     6. 기술용역 적격심사 -> 공고 하한율 적용 (공고일 2026-05-26 미만은 개정 전 별표)
@@ -5638,7 +5681,11 @@ def _resolve_by_method_name(
         )
 
     # 3. 관리규정외 수기심사 검사
-    if sucsfbid_mthd_nm and "관리규정외 수기심사" in sucsfbid_mthd_nm:
+    if (
+        not skip_manual_eval_block
+        and sucsfbid_mthd_nm
+        and MANUAL_EVAL_METHOD_MARKER in sucsfbid_mthd_nm
+    ):
         return RuleResolutionResult(
             is_blocked=True,
             block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
