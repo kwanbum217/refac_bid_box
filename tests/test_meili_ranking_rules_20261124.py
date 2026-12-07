@@ -38,6 +38,7 @@ EXPECTED_SEARCHABLE = [
 EXPECTED_FILTERABLE = [
     "dataset",
     "category",
+    "qualification",
     "qualification_analyzable",
     "is_cancelled",
     "is_private_contract",
