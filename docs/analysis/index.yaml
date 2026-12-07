@@ -669,6 +669,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_industry_clause_rules_20261207.md
+  date: '2026-12-07'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: 재작업 병합(312df58b); main 재채점 staff_replacement 1.00/1.00, payment_deduction 1.00/0.875, liability_shift 1.00/0.86(정답 기준 통일 후)
 - path: docs/analysis/copilot_industry_gold_scoring_20261206.md
   date: '2026-12-06'
   topic: 기타
@@ -681,12 +687,6 @@ documents:
   status: active
   superseded_by: ''
   note: ''
-- path: docs/analysis/copilot_industry_clause_rules_20261207.md
-  date: '2026-12-07'
-  topic: 모델·예측
-  status: active
-  superseded_by: ''
-  note: '재작업 병합(312df58b); main 재채점 staff_replacement 1.00/1.00, payment_deduction 1.00/0.875, liability_shift 1.00/0.86(정답 기준 통일 후)'
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타
@@ -2135,6 +2135,12 @@ documents:
   note: ''
 - path: docs/analysis/qualification_badge_regime_20261109.md
   date: '2026-11-09'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/qualification_institution_criteria_freq_20261207.md
+  date: '2026-12-07'
   topic: 기타
   status: active
   superseded_by: ''

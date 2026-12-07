@@ -236,11 +236,19 @@
                     첨부 근거로 적격심사 재분류
                 </h2>
                 <p class="text-sm leading-relaxed text-slate-700">
+                    {% if method_reclass.original_qualification %}
+                    {% if method_reclass.rule_fixed %}
+                    나라장터 낙찰방법은 수기심사(기관 자체 기준)이며, 첨부 원문이 인용한 기준표로 계산합니다.
+                    {% else %}
+                    나라장터 낙찰방법은 수기심사(기관 자체 기준)입니다. 수동 평가가 필요합니다. 근거 기준표를 하나로 정하지 못했습니다.
+                    {% endif %}
+                    {% else %}
                     이 공고의 원 낙찰방법은 적격심사가 아니지만, 첨부 원문에 적격심사 정량평가 안내가 있어 적격심사 공고로 분류했습니다.
                     {% if method_reclass.rule_fixed %}
                     공고일 판 별표로 계산합니다.
                     {% else %}
                     수동 평가가 필요합니다. 근거 기준표를 하나로 정하지 못했습니다.
+                    {% endif %}
                     {% endif %}
                 </p>
                 <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -1781,6 +1789,8 @@ $(document).ready(function() {
         if (code === 'PRICE_BOUNDS_UNRESOLVED') {
             if (!hasMemberQuantData(data)) {
                 applyEvaluationScopeBadge('amber', '입력하면 계산 가능 · 회원 정량정보', reasonText);
+            } else if (data.member_bid && data.member_bid.status === 'impossible') {
+                applyEvaluationScopeBadge('amber', '계산 완료 · 회원 점수로 통과 불가', reasonText);
             } else {
                 applyEvaluationScopeBadge('red', '계산 미지원 · 투찰 범위 미확정', reasonText);
             }

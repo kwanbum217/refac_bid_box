@@ -24,7 +24,6 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
-    KeepTogether,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -107,19 +106,19 @@ def render_notice_report_pdf(
         Paragraph(_xml(notice.get("bid_ntce_nm") or "공고명 없음"), styles["title"]),
         Spacer(1, 3 * mm),
         _meta_table(facts, notice, styles),
-        Spacer(1, 5 * mm),
+        Spacer(1, 4 * mm),
         Paragraph("3줄 요약", styles["heading"]),
     ]
     story.extend(_summary_story(summary_lines, styles))
 
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 2 * mm))
     story.extend(
         _section_story(
             "1. 공고내용", _rows_story(notice.get("rows"), styles), texts["notice"], styles
         )
     )
 
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 2 * mm))
     story.extend(
         _section_story(
             "2. 심사방법",
@@ -129,11 +128,11 @@ def render_notice_report_pdf(
         )
     )
 
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 2 * mm))
     price_chart = _drawing_for(facts, "price")
     story.extend(
         _section_story(
-            "3. AI 추천금액",
+            "3. AI 예측가",
             _prediction_rows(prediction, styles),
             texts["prediction"],
             styles,
@@ -141,14 +140,14 @@ def render_notice_report_pdf(
         )
     )
 
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 2 * mm))
     basis_blocks: list[Any] = []
     for key in ("quantile", "institution", "competition"):
         basis_blocks.extend(_chart_block(facts, key, styles))
     basis_texts = texts["distribution"] + texts["institution_history"] + texts["competition"]
     story.extend(_section_story("4. AI 추천근거", basis_blocks, basis_texts, styles))
 
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 2 * mm))
     story.extend(
         _section_story(
             "5. 독소조항",
@@ -160,19 +159,8 @@ def render_notice_report_pdf(
 
     notes = _notes_story(missing, texts["limits"], styles)
     if notes:
-        story.append(Spacer(1, 4 * mm))
+        story.append(Spacer(1, 2 * mm))
         story.extend(notes)
-
-    story.append(Spacer(1, 5 * mm))
-    story.append(_disclaimer_box(styles, disclaimer or DEFAULT_DISCLAIMER))
-    story.append(Spacer(1, 3 * mm))
-    story.append(
-        Paragraph(
-            f"생성 시각: {_stamp(facts.get('generated_at'))} · "
-            f"데이터 기준일: {_stamp(facts.get('data_as_of'))}",
-            styles["footer"],
-        )
-    )
 
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -180,12 +168,18 @@ def render_notice_report_pdf(
         pagesize=A4,
         leftMargin=15 * mm,
         rightMargin=15 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
+        topMargin=12 * mm,
+        bottomMargin=18 * mm,
         title=f"공고분석 보고서 {notice.get('bid_ntce_no', '')}",
         author="AI 입찰 코파일럿",
     )
-    document.build(story)
+
+    disclaimer_text = disclaimer or DEFAULT_DISCLAIMER
+
+    def draw_footer(canvas: Any, _document: Any) -> None:
+        _draw_disclaimer_footer(canvas, styles, disclaimer_text)
+
+    document.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
     return buffer.getvalue()
 
 
@@ -213,7 +207,7 @@ def _build_styles(font: str) -> dict[str, ParagraphStyle]:
         name="NoticeReportBase",
         fontName=font,
         fontSize=9.5,
-        leading=14,
+        leading=13,
         wordWrap="CJK",
         textColor=colors.HexColor("#1f2937"),
     )
@@ -229,16 +223,16 @@ def _build_styles(font: str) -> dict[str, ParagraphStyle]:
         "heading": ParagraphStyle(
             "NoticeReportHeading",
             parent=base,
-            fontSize=12,
-            leading=17,
+            fontSize=11.5,
+            leading=15,
             spaceBefore=2,
-            spaceAfter=4,
+            spaceAfter=3,
         ),
         "subheading": ParagraphStyle(
             "NoticeReportSubheading",
             parent=base,
-            fontSize=10,
-            leading=15,
+            fontSize=9.5,
+            leading=13,
             textColor=colors.HexColor("#1e3a8a"),
         ),
         "body": ParagraphStyle("NoticeReportBody", parent=base),
@@ -255,12 +249,12 @@ def _build_styles(font: str) -> dict[str, ParagraphStyle]:
             leading=12,
             textColor=colors.HexColor("#4b5563"),
         ),
-        "cell": ParagraphStyle("NoticeReportCell", parent=base, fontSize=8.5, leading=12),
+        "cell": ParagraphStyle("NoticeReportCell", parent=base, fontSize=8.5, leading=11),
         "cell_key": ParagraphStyle(
             "NoticeReportCellKey",
             parent=base,
             fontSize=8.5,
-            leading=12,
+            leading=11,
             textColor=colors.HexColor("#374151"),
         ),
         "empty": ParagraphStyle(
@@ -275,6 +269,21 @@ def _build_styles(font: str) -> dict[str, ParagraphStyle]:
             leading=12,
             textColor=colors.HexColor("#6b7280"),
         ),
+        "warning": ParagraphStyle(
+            "NoticeReportWarning",
+            parent=base,
+            fontSize=9,
+            leading=13,
+            textColor=colors.HexColor("#b91c1c"),
+        ),
+        "disclaimer": ParagraphStyle(
+            "NoticeReportDisclaimer",
+            parent=base,
+            fontSize=7.5,
+            leading=10,
+            textColor=colors.HexColor("#6b7280"),
+            rightIndent=18 * mm,
+        ),
     }
 
 
@@ -285,8 +294,8 @@ def _table_style() -> TableStyle:
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 5),
             ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
             ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f3f4f6")),
         ]
     )
@@ -386,13 +395,24 @@ def _rows_story(rows: Any, styles: dict[str, ParagraphStyle]) -> list[Any]:
     return [_two_column_table(data, styles), Spacer(1, 2 * mm)]
 
 
+def _lower_limit_warning(prediction: Mapping[str, Any]) -> str:
+    """하한가 미만 예측일 때 PDF 에 넣을 경고 한 문장을 만듭니다."""
+    warning = str(prediction.get("lower_limit_warning") or "").strip()
+    if not warning:
+        return ""
+    minimum = prediction.get("minimum_bid_price")
+    if minimum is not None:
+        return f"{warning} 최소 투찰 금액은 {_won(minimum)}입니다."
+    return warning
+
+
 def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
     if not prediction:
         return []
     rows: list[tuple[str, str]] = []
     ai_price = prediction.get("ai_price")
     if ai_price is not None:
-        rows.append(("AI 추천금액", _won(ai_price)))
+        rows.append(("AI 예측가", _won(ai_price)))
     rate = prediction.get("predicted_rate_percent")
     if rate is not None:
         rows.append(("AI 예측 낙찰률", f"{rate}%"))
@@ -403,6 +423,9 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
     lower = prediction.get("lower_limit_price")
     if lower is not None:
         rows.append(("낙찰하한가", _won(lower)))
+    minimum = prediction.get("minimum_bid_price")
+    if prediction.get("below_lower_limit") and minimum is not None:
+        rows.append(("최소 투찰 금액", _won(minimum)))
     diff = prediction.get("diff_amount")
     if diff is not None:
         rows.append(("하한가 대비", f"{int(diff):+,}원"))
@@ -414,7 +437,12 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
         rows.append(("계산식", str(formula)))
     if not rows:
         return []
-    return [_two_column_table(rows, styles), Spacer(1, 2 * mm)]
+    blocks: list[Any] = [_two_column_table(rows, styles), Spacer(1, 2 * mm)]
+    warning = _lower_limit_warning(prediction)
+    if warning:
+        blocks.append(Paragraph(_xml(warning), styles["warning"]))
+        blocks.append(Spacer(1, 2 * mm))
+    return blocks
 
 
 def _chart_block(
@@ -474,24 +502,21 @@ def _notes_story(
     return story
 
 
-def _disclaimer_box(styles: dict[str, ParagraphStyle], text: str) -> Table:
-    table = Table(
-        [[Paragraph(_xml(text), styles["small"])]],
-        colWidths=[CONTENT_WIDTH],
-    )
-    table.setStyle(
-        TableStyle(
-            [
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f9fafb")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    return KeepTogether(table)
+def _draw_disclaimer_footer(canvas: Any, styles: dict[str, ParagraphStyle], text: str) -> None:
+    """면책 문구를 본문 흐름이 아니라 모든 쪽 아래 여백에 그립니다.
+
+    흐름 마지막에 두면 앞 쪽이 꽉 찼을 때 면책만 있는 쪽이 새로 생깁니다.
+    쪽 여백에 그리면 문구 길이가 쪽 수를 늘리지 않습니다. 생성 시각·데이터
+    기준일은 첫 쪽 머리 표에 이미 있으므로 본문 끝에 다시 찍지 않습니다.
+    """
+    paragraph = Paragraph(_xml(text), styles["disclaimer"])
+    paragraph.wrapOn(canvas, CONTENT_WIDTH, 20 * mm)
+    paragraph.drawOn(canvas, 15 * mm, 6 * mm)
+    canvas.saveState()
+    canvas.setFont(styles["disclaimer"].fontName, 7.5)
+    canvas.setFillColor(colors.HexColor("#6b7280"))
+    canvas.drawRightString(A4[0] - 15 * mm, 6 * mm, f"{canvas.getPageNumber()}쪽")
+    canvas.restoreState()
 
 
 def _won(value: Any) -> str:

@@ -102,7 +102,13 @@ from src.app.services.copilot.self_report import (
     performance_category_choices,
     recent_performance_count,
 )
-from src.app.services.evaluation_rules import find_reputation_item
+from src.app.services.evaluation_rules import (
+    METHOD_FAMILY_BY_CODE,
+    METHOD_FAMILY_QUALIFICATION,
+    display_rule_name_for_key,
+    find_reputation_item,
+    is_qualification_method_name,
+)
 from src.app.services.home_summary import get_home_summary
 from src.app.services.method_reclass_store import lookup_method_reclassifications
 from src.app.services.report import charts as report_charts
@@ -461,6 +467,29 @@ def compare(
     return _render(request, "bids/compare.html", {}, user, "compare", db=db)
 
 
+def _apply_reclass_display_overrides(detail: dict[str, Any]) -> None:
+    """재분류 안내의 표시 문구와 기준 이름을 화면 기준으로 다듬습니다.
+
+    원 낙찰방법이 이미 적격심사 계열(수기심사)인지 템플릿이 구분할 수 있도록 값을
+    붙이고, 규칙 키가 가리키는 레지스트리 기준 이름이 있으면 총칭 대신 보여 줍니다.
+    저장된 판정 행이나 계산 결과는 바꾸지 않습니다.
+    """
+    reclass = detail.get("method_reclass")
+    if not isinstance(reclass, dict):
+        return
+    bid = detail["bid"]
+    raw = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    method_code = str(raw.get("sucsfbidMthdCd") or "").strip()
+    method_name = str(raw.get("sucsfbidMthdNm") or "")
+    reclass["original_qualification"] = METHOD_FAMILY_BY_CODE.get(
+        method_code
+    ) == METHOD_FAMILY_QUALIFICATION or is_qualification_method_name(method_name)
+    if reclass.get("rule_key"):
+        display_name = display_rule_name_for_key(reclass.get("rule_key"))
+        if display_name:
+            reclass["standard_name"] = display_name
+
+
 @router.get("/bids/{pk}/")
 def bid_detail(
     request: Request,
@@ -473,6 +502,7 @@ def bid_detail(
     detail = bid_queries.get_announcement_detail(db, pk)
     if detail is None:
         raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
+    _apply_reclass_display_overrides(detail)
     detail["announcement_links"] = describe_announcement_links(detail["bid"].raw_data)
     detail["show_followup_bids"] = bid_queries.is_non_pred_price_blocked(detail["bid"])
     # 상세 머리글도 목록과 같은 판정을 씁니다. 적격심사 공고이면 뱃지를 달고, 점수를
@@ -593,7 +623,11 @@ def _report_llm_backend() -> Any:
 
 
 def _report_summary(facts: dict[str, Any]) -> Any:
-    """웹 화면과 PDF 가 같은 운영 LLM 백엔드로 3줄 요약을 만듭니다."""
+    """웹 화면과 PDF 가 같은 운영 LLM 백엔드로 3줄 요약을 만듭니다.
+
+    Ollama 백엔드는 후보 번호를 JSON 스키마로 고정한 구조화 출력 경로를 쓰고,
+    그 경로가 없는 백엔드(Gemini)는 기존 자유 텍스트 경로를 그대로 씁니다.
+    """
     return llm_summary(facts, backend=_report_llm_backend())
 
 
@@ -635,9 +669,11 @@ def bid_notice_report(
 ):
     """공고분석 보고서 웹 화면.
 
-    3줄 요약, 공고내용·심사방법·AI 추천금액·AI 추천근거 절, 그래프 4종,
-    독소조항 절을 한 문서로 렌더합니다. 열람은 기존 리포트와 같이
-    `deep_report` 기능으로 정산하며, 한도를 넘으면 같은 403 안내를 돌려줍니다.
+    3줄 요약, 공고내용·심사방법·AI 예측가·AI 추천근거 절, 그래프 4종,
+    독소조항 절을 한 문서로 렌더합니다. AI 예측가가 낙찰하한가 미만이면
+    적격심사 경고와 최소 투찰 금액을 같은 표에 함께 찍습니다. 열람은 기존
+    리포트와 같이 `deep_report` 기능으로 정산하며, 한도를 넘으면 같은 403
+    안내를 돌려줍니다.
     """
     if user is None:
         return _login_redirect(request)

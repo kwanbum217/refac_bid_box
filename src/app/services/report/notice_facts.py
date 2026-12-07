@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -115,6 +115,21 @@ def _won(base_amount: Any, rate_percent: Any) -> int | None:
     except (ArithmeticError, TypeError, ValueError):
         return None
     return int(amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _ceil_won(base_amount: Any, rate_percent: Any) -> int | None:
+    """하한율을 적용한 금액을 원 단위로 올림합니다.
+
+    `_won` 은 표시용 반올림이라 실제 하한보다 1원 낮게 떨어질 수 있습니다.
+    적격심사에서 통과하는 최소 투찰 금액은 하한가 이상이어야 하므로 올림을 씁니다.
+    """
+    if base_amount is None or rate_percent is None:
+        return None
+    try:
+        amount = Decimal(str(base_amount)) * Decimal(str(rate_percent)) / Decimal("100")
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return int(amount.quantize(Decimal("1"), rounding=ROUND_CEILING))
 
 
 def _row(label: str, values: Sequence[str | None] | None) -> dict[str, Any] | None:
@@ -469,13 +484,26 @@ def _prediction_section(
         low, high, _coverage = bounds
         interval_low = int(float(base_amount) * low / 100)
         interval_high = int(float(base_amount) * high / 100)
+        # 구간은 분위 모델 출력의 중앙 기준이라 점 추정 모델과 독립입니다. 그래서
+        # 예측가가 구간 밖에 떨어질 수 있습니다(하한가로 자르는 코드는 없습니다).
+        # 화면에서 예측가와 나란히 보여 주므로 예측가를 포함하도록 넓혀 표기를
+        # 일치시킵니다. AI 예측가 값 자체는 바꾸지 않습니다.
+        if interval_low > ai_price:
+            interval_low = ai_price
+        if interval_high < ai_price:
+            interval_high = ai_price
 
     wrapper = ModelRegistry.get_model(outcome.actual_model)
     base_name = wrapper.get_display_name() if wrapper else outcome.actual_model
     model_name = f"{base_name} (Fallback)" if outcome.fallback_used else base_name
 
     lower_limit_price = _won(base_amount, lower_limit_percent)
+    minimum_bid_price = _ceil_won(base_amount, lower_limit_percent)
     diff_amount = ai_price - lower_limit_price if lower_limit_price is not None else None
+    below_lower_limit = diff_amount is not None and diff_amount < 0
+    lower_limit_warning = (
+        "낙찰하한가 미만 금액은 적격심사에서 낙찰될 수 없습니다." if below_lower_limit else None
+    )
     diff_percent_point = (
         round(rate_percent - lower_limit_percent, 4) if lower_limit_percent is not None else None
     )
@@ -490,6 +518,9 @@ def _prediction_section(
         "base_amount": int(base_amount),
         "lower_limit_rate_percent": lower_limit_percent,
         "lower_limit_price": lower_limit_price,
+        "minimum_bid_price": minimum_bid_price,
+        "below_lower_limit": below_lower_limit,
+        "lower_limit_warning": lower_limit_warning,
         "diff_amount": diff_amount,
         "diff_percent_point": diff_percent_point,
         "interval_low_price": interval_low,

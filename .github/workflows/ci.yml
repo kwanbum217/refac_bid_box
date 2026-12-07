@@ -419,6 +419,12 @@ jobs:
       - name: Run report text token cap tests
         run: uv run pytest tests/test_report_text_20261204.py tests/test_report_summary_select_20261204.py -q -p no:cacheprovider
 
+      # 공고분석 보고서 실기 확인 결함(구조화 요약·하한가 경고·분위 문구·PDF 쪽
+      # 낭비)의 회귀를 전량 시험과 별도로 빠르게 확인합니다. 가짜 백엔드와 합성
+      # 계약 dict 만 쓰고 운영 Ollama·DB·네트워크에 닿지 않습니다.
+      - name: Run notice report fix tests
+        run: uv run pytest tests/test_notice_report_fixes_20261207.py -q -p no:cacheprovider
+
       # MySQL 8 은 외래 키가 쓰는 인덱스를 drop_index 로 지우면 error 1553 으로
       # 거부합니다. SQLite 는 이 순서를 문제 삼지 않아 전량 pytest 만으로는
       # 드러나지 않으므로, 모든 리비전의 op 호출 순서를 가짜 op 로 기록해
@@ -452,6 +458,13 @@ jobs:
       # 파일에 닿지 않습니다.
       - name: Run manual evaluation rule key precision tests
         run: uv run pytest tests/test_manual_eval_rule_key_precision_20261208.py -q -p no:cacheprovider
+      # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
+      # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
+      # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
+      # 표시를 봅니다. SQLite 인메모리와 Node 문자열 실행만 쓰고 운영 DB·네트워크에
+      # 닿지 않습니다.
+      - name: Run manual evaluation pin UI text tests
+        run: uv run pytest tests/test_manual_eval_pin_ui_text_20261208.py -q -p no:cacheprovider
 
       # ZIP 안 지원 파일과 DOCX·XLSX 본문 추출은 재분류 배치의 원문 회복 경로라
       # 전량 시험과 별도로 빠르게 확인합니다. 새 형식 추출 회귀 시험과 기존

@@ -175,6 +175,34 @@ class OllamaBackend:
         max_tokens: int | None = None,
     ) -> str:
         payload = self._payload(system_prompt, messages, stream=False, max_tokens=max_tokens)
+        return self._post_chat(payload)
+
+    def generate_structured(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        *,
+        schema: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
+        """JSON 스키마로 출력 형식을 고정한 생성입니다.
+
+        소형 모델(gemma4:e2b)은 같은 프롬프트에도 설명문을 내고, 짧은 출력 상한에
+        잘려 파서가 실패합니다. `format` 에 스키마를 주면 Ollama 가 그 문법에 맞는
+        JSON 만 생성하므로 후보 번호 선택을 안정적으로 받을 수 있습니다. 형식이
+        고정된 호출이므로 온도는 0, 사고는 꺼서 지연과 토큰을 줄입니다.
+        """
+        payload = self._payload(system_prompt, messages, stream=False, max_tokens=max_tokens)
+        if schema is not None:
+            payload["format"] = schema
+        payload["think"] = False
+        options = payload.get("options")
+        if isinstance(options, dict):
+            options["temperature"] = 0
+        return self._post_chat(payload)
+
+    def _post_chat(self, payload: dict) -> str:
+        """`/api/chat` 본문을 보내고 관측값을 기록한 뒤 응답 본문을 돌려줍니다."""
         t_start = time.perf_counter()
         recorded = False
         try:

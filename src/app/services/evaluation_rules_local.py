@@ -97,6 +97,29 @@ _SRC_GB_20241212 = (
     "낙찰하한율은 원문 미인쇄, 계산값: base_rate 88%·통과점수(10억 미만 95, 10~30억 90, 30억 이상 85)·"
     "평점산식으로 역산 (87.745/86.745/85.495/77.995/72.995)."
 )
+_SRC_GB_20241212_ATTACH_02 = (
+    "자치법규정보시스템 https://www.elis.go.kr/allalr/selectAlrBdtOne?alrNo=47000006006048&histNo=002 "
+    "(경상북도 예규 제1568호, 시행 2024-12-12, 별표 2 단순노무용역 적격심사 세부기준); "
+    "data/sources/qualification/files/gb/2998afddfb78_경상북도 일반용역 등 적격심사 세부기준(예규 제1559호).pdf "
+    "별표 2(개정 2020.11.30) 1. 심사항목 및 배점한도(Ⅳ.입찰가격 5억원 이상 50·5억원 미만 70)·"
+    "① 입찰가격 평점산식(5억원 이상 50 - 20 x |88/100 - 입찰가격/예정가격 x 100|, "
+    "5억원 미만 70 - 20 x |...|, 투찰률 88.25% 이상 45점·65점); "
+    "data/sources/qualification/files/gb/d43ae02f4d41_gb_byp001.txt:1, "
+    "data/sources/qualification/files/gb/1074fb94b60c_gb_byp001.tbl.txt:13 "
+    "(1571호 별표 1 <개정 2026.1.8.> 같은 평점산식: 50/70 - 20 x |88 - 투찰률|, 88.25% 상한 45/65); "
+    ".cache/m1/texts/R25BK01207150_000.json.gz 과업이행요청서 문단 36 "
+    "(공고가 '경상북도 예규 제1568호, 별표 2 단순노무용역'을 인용하며 낙찰하한율 87.745%·종합평점 95점 인쇄). "
+    "1568호 별표 HWP 는 저장소에 없어 1559호·1571호 원문과 2025년 공고 인쇄값으로 같은 값을 확인했습니다."
+)
+_SRC_INCHEON_20241204_SIMPLE_LABOR = (
+    f"{_SRC_INCHEON_20241204}; 같은 별표 1 의 단순노무용역 적용 행: "
+    "data/sources/qualification/files/extracted/ca0bfc12b414_incheon.txt:405-448,750-776,1100-1114,1413-1425 "
+    "(1~4 단순노무용역 적용 평점 = 30/50/70/90 - 20 x |88 - 투찰률|, 88.25% 이상 25/45/65/85점), "
+    ":83-89 (제5조 단순노무에 의한 일반용역은 추정가격에 관계없이 종합평점 95점 이상); "
+    ".cache/m1/texts/R25BK01211398_000.json.gz 용역설명서 문단 22 "
+    "(낙찰하한율 87.745%·종합평점 95점 인쇄). "
+    "484호 별표 HWP 원문은 저장소에 없어 488호 원문의 같은 행과 2025년 공고 인쇄값으로 확인했습니다."
+)
 _SRC_ULSAN = (
     f"{_LOCAL_COLLECTION}:275-306 (울산광역시 일반용역 적격심사 세부기준, "
     "울산광역시 공고 제2022-1100호, 시행 2022-08-10, 별표 1·1-1·2); "
@@ -832,6 +855,23 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         base_rate="0.88",
         bounded_price_top=True,
     ),
+    _local_rule(
+        "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR",
+        sido_code="28",
+        sido_name="인천광역시",
+        service_type="SIMPLE_LABOR",
+        effective_date="2024-12-04",
+        superseded_date="2025-12-24",
+        source=_SRC_INCHEON_20241204_SIMPLE_LABOR,
+        description="인천광역시 일반용역 적격심사 (단순노무, 구판)",
+        # 별표 1 1~4 의 단순노무용역 적용 행은 전 구간 평점계수 20·기준비율 88 이고
+        # 2억원 미만 90, 5억원 미만 70, 10억원 미만 50, 10억원 이상 30 에서
+        # 20 x |88 - 투찰률| 을 뺍니다. 통과점수 95 이므로 네 구간 모두
+        # 투찰률 87.75% -> 87.745% 입니다.
+        price_bands=_four_band_price(_SRC_INCHEON_20241204_SIMPLE_LABOR, simple_labor=True),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_INCHEON_20241204_SIMPLE_LABOR),
+        lwlt_rate="87.745",
+    ),
     # 인천광역시 (예규 제488호, 시행 2025-12-24)
     _local_rule(
         "SERVC_LOCAL_INCHEON_20251224_ATTACH_01",
@@ -1074,6 +1114,27 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
             lwlt_rates=("87.745", "86.745", "85.495", "77.995", "72.995"),
         ),
         threshold_bands=_threshold_30_10(_SRC_GB_20241212),
+        lwlt_rate="87.745",
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GB_20241212_ATTACH_02",
+        sido_code="47",
+        sido_name="경상북도",
+        service_type="SIMPLE_LABOR",
+        effective_date="2024-12-12",
+        superseded_date="2026-01-08",
+        source=_SRC_GB_20241212_ATTACH_02,
+        description="경상북도 단순노무용역 적격심사 (별표 2, 구판)",
+        # 별표 2 단순노무 행은 전 구간 평점계수 20·기준비율 88 이고 통과점수가 95 입니다.
+        # 5억원 미만은 70 - 20 x |88 - 투찰률| = 65, 5억원 이상은 50 - 20 x |88 - 투찰률| = 45
+        # 이므로 두 구간 모두 투찰률 87.75% -> 87.745% 입니다.
+        price_bands=(
+            _local_price_band(
+                "500000000", "70", "20", "추정가격 5억원 미만", _SRC_GB_20241212_ATTACH_02
+            ),
+            _local_price_band(None, "50", "20", "추정가격 5억원 이상", _SRC_GB_20241212_ATTACH_02),
+        ),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GB_20241212_ATTACH_02),
         lwlt_rate="87.745",
     ),
     # 경상북도 (예규 제1571호, 시행 2026-01-08)
