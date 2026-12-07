@@ -53,7 +53,7 @@ MANUAL_EVAL_PIN_RAW = {
     "prearngPrceDcsnMthdNm": "복수예가",
     "sucsfbidMthdNm": "적격심사제-관리규정외 수기심사",
     "sucsfbidMthdCd": "낙030001",
-    "sucsfbidLwltRate": "87.745",
+    "sucsfbidLwltRate": "86.745",
     "srvceDivNm": "일반용역",
     "bidNtceDt": "2026-07-10 11:30:45",
     "ntceInsttNm": "경기도",
