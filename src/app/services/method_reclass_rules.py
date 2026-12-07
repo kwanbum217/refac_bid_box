@@ -414,7 +414,7 @@ def _standard_ref(display: str) -> str | None:
 
 def _standard_matches(segment: _NormalizedText) -> list[tuple[StandardRule, int, int]]:
     found: list[tuple[StandardRule, int, int]] = []
-    for rule in STANDARD_RULES:
+    for rule in (*STANDARD_RULES, *INSTITUTION_STANDARD_RULES):
         for match in re.finditer(rule.pattern, segment.compact):
             window = segment.compact[match.end() : match.end() + _CITATION_VERB_WINDOW]
             if _CITATION_VERB.search(window) is not None:
@@ -771,6 +771,36 @@ def _mois_tech_rule_key(text: _NormalizedText) -> str | None:
     return None
 
 
+# 기관 자체 적격심사 기준 문구를 판정 대상에 더합니다. STANDARD_RULES 는 기존 표의
+# 지문 시험(test_judge_stage3a_rule_table_20261205)이 전량을 해시하므로 재배치하지 않고,
+# 별도 튜플로 두어 _standard_matches 가 함께 봅니다. rule_key 는 기존 표처럼 표에서
+# 직접 쓰지 않고 _standard_path_key 가 이 키로 확정합니다.
+INSTITUTION_STANDARD_RULES: tuple[StandardRule, ...] = (
+    StandardRule(
+        key="mnd_tech_qualification",
+        name="국방부 기술용역 적격심사기준에 관한 훈령",
+        issuer="국방부",
+        rule_key=None,
+        registry_source=None,
+        priority=25,
+        pattern="국방부기술용역적격심사기준",
+    ),
+    StandardRule(
+        key="forest_qualification",
+        name="산림청 산림사업 적격심사 세부기준",
+        issuer="산림청",
+        rule_key=None,
+        registry_source=None,
+        priority=50,
+        pattern="산림청산림사업적격심사세부기준",
+    ),
+)
+
+# 기관 자체 기준 문구가 가리키는 규칙 레지스트리 키입니다.
+MND_TECH_RULE_KEY = "SERVC_INST_MND_20260622_TECH"
+FOREST_RULE_KEY = "SERVC_INST_KFS_20251201_FOREST"
+
+
 def _standard_path_key(
     standard: StandardRule | None,
     text: _NormalizedText,
@@ -783,6 +813,10 @@ def _standard_path_key(
     '별도로 정하지 아니한 사항은 …에 의한다' 같은 잔여 조항에도 이름이 나와,
     문단을 넓히면 이 공고의 적용 기준이 아닌 문장을 고정할 수 있습니다.
     """
+    if standard is not None and standard.key == "mnd_tech_qualification":
+        return MND_TECH_RULE_KEY
+    if standard is not None and standard.key == "forest_qualification":
+        return FOREST_RULE_KEY
     if standard is not None and standard.key == "g2b_general_service":
         if forward_only:
             return _pps_general_rule_key(text, forward_only=True)
