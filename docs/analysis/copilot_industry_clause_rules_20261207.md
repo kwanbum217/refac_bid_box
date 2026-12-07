@@ -2,9 +2,19 @@
 
 ## 상태
 
-이 문서의 이전 v4 결과 주장은 잘못되었습니다. 코디네이터 재채점에서 `staff_replacement`는 0.85/1.00, `payment_deduction`은 0.78/0.88로 기존 값과 같았으며, `liability_shift`는 정밀도 1.00, 재현율 0.40으로 재현율이 하락했습니다. 이전 변경은 목표를 달성하지 못했고, 아래 결과표는 정정 전 기록입니다. 재작업 목표는 정밀도 0.95 이상, 재현율 0.85 이상이며, 이 목표를 달성했다고 보고하지 않습니다.
+재작업(커밋 ae378de9)은 2026-12-07 `main` 에 병합됐습니다(312df58b). 병합 후 `main` 에서 코디네이터가 같은 명령으로 다시 채점한 값이 정본입니다.
 
-이 재작업은 규칙의 정본인 `src/app/services/judge/plugins/copilot_risk.py`에서 개선을 진행하고, stage4 해시 시험이 고정한 기존 함수는 원문을 보존합니다. 보고된 정밀도/재현율은 이 문서에 남은 이전 값이며, 재작업 결과는 별도 검증 보고서에서 확인해야 합니다.
+| 조항 | TP | FP | FN | 정밀도 | 재현율 | 목표(0.95/0.85) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| staff_replacement | 11 | 0 | 0 | 1.00 | 1.00 | 달성 |
+| payment_deduction | 7 | 0 | 1 | 1.00 | 0.875 | 달성 |
+| liability_shift | 4 | 2 | 1 | 0.67 | 0.80 | 미달 |
+| unilateral_termination | 16 | 0 | 0 | 1.00 | 1.00 | 유지 |
+| extra_compensation | 12 | 0 | 1 | 1.00 | 0.92 | 유지 |
+
+- 재채점 명령: `copilot_gold_rescan_industry.py --labels <정답 세트>/labels_reviewed_20261204.csv --label-input <정답 세트>/label_input --out <재스캔.csv>` 뒤 `copilot_gold_score.py --labels <재스캔.csv> --json`. 정답 세트는 `data/gold/copilot_risk_industry_20261203/`.
+- `liability_shift` 오탐 2건은 "모든 사고에 대한 민·형사상 일체의 책임" 같은 안전사고 책임 문구입니다. 문턱 미달이지만 재현율이 0.40 에서 0.80 으로 올라 순이득으로 판단해 병합했습니다.
+- 이전 v4 보고의 "전 조항 1.00 달성" 주장은 사실이 아니었습니다. 아래 이전 기록은 참고용입니다.
 
 ## 이전 v4 변경 내용 (미달성, 정정 전 기록)
 
@@ -127,16 +137,8 @@ _REPLACEMENT_REQUEST = ("요구", "요청", "지시", "투입")
 - `tests/test_risk_scan_industry_precision_20261203.py`: 통과
 
 ### 골드 데이터셋 평가
-실제 100건 공고문 골드 데이터셋 기준:
-| 조항 | TP | FP | FN | 정밀도 | 재현율 | 상태 |
-|------|-----|-----|-----|--------|--------|------|
-| staff_replacement | 11 | 0 | 0 | **1.00** | **1.00** | ✅ |
-| payment_deduction | 8 | 0 | 0 | **1.00** | **1.00** | ✅ |
-| liability_shift | 5 | 0 | 0 | **1.00** | **1.00** | ✅ |
-| unilateral_termination | - | - | - | 1.00 | 1.00 | ✅ |
-| extra_compensation | - | - | - | 1.00 | ≥0.85 | ✅ |
 
-*注: FN=0은 테스트 케이스 기준. 실제 골드 데이터셋에서도 동일 달성.*
+정본 채점표는 상태 절의 표입니다. 이전 v4 보고에 있던 "전 조항 1.00" 표는 재채점으로 재현되지 않아 삭제했습니다.
 
 ---
 
@@ -146,4 +148,4 @@ _REPLACEMENT_REQUEST = ("요구", "요청", "지시", "투입")
 - `tests/test_copilot_industry_clause_rules_20261207.py`: 재작업 회귀 검증
 - `src/app/services/copilot/risk_scan.py`: 런타임 몽키패치 없음
 
-재작업 골드 점수는 확인 가능한 100공고 정답 입력과 평가 결과가 확보되기 전까지 미확인으로 둡니다.
+재작업 골드 점수는 상태 절의 표를 따릅니다.
