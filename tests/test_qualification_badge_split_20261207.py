@@ -47,6 +47,20 @@ NEGOTIATION_RAW = {
     "sucsfbidLwltRate": "89.995",
     "srvceDivNm": "일반용역",
 }
+# 수기심사(MANUAL_EVALUATION) 표기이면서 첨부 판정이 경기도 일반용역 별표를
+# 인용한 공고입니다. MANUAL_EVAL_RECLASS_PIN_ENABLED 가 켜지면 그 별표로 계산합니다.
+MANUAL_EVAL_PIN_RAW = {
+    "prearngPrceDcsnMthdNm": "복수예가",
+    "sucsfbidMthdNm": "적격심사제-관리규정외 수기심사",
+    "sucsfbidMthdCd": "낙030001",
+    "sucsfbidLwltRate": "87.745",
+    "srvceDivNm": "일반용역",
+    "bidNtceDt": "2026-07-10 11:30:45",
+    "ntceInsttNm": "경기도",
+    "dminsttNm": "경기도",
+    "presmptPrce": "400000000",
+}
+GG_GENERAL_RULE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_6"
 
 
 def _bid(
@@ -210,6 +224,52 @@ def test_calc_option_matches_is_qualification_analyzable(monkeypatch, isolated_d
         if is_qualification_analyzable(row)
     }
     assert {row.id for row in page.object_list} == expected == {bids[0].id}
+
+
+def _pin_reclass():
+    from src.app.services.method_reclass_store import MethodReclassification
+
+    return MethodReclassification(verdict="qualification", rule_key=GG_GENERAL_RULE_ID)
+
+
+def test_manual_eval_pin_off_keeps_badge_and_block_reason(monkeypatch):
+    """수기심사 재분류 고정이 꺼져 있으면 뱃지는 달고 기관 기준 차단을 표시한다."""
+    from src.app.services.band_regime_lookup import attachment_regime_key
+    from src.app.services.bid_queries import (
+        is_qualification_announcement,
+        qualification_badge_labels,
+    )
+
+    monkeypatch.setattr(settings, "MANUAL_EVAL_RECLASS_PIN_ENABLED", False, raising=False)
+    bid = _bid(21, MANUAL_EVAL_PIN_RAW, presmpt_prce=400_000_000)
+    reclass = _pin_reclass()
+
+    assert is_qualification_announcement(bid, reclass) is True
+    assert is_qualification_analyzable(bid, None, reclass) is False
+    labels = qualification_badge_labels(
+        [bid], method_reclassifications={attachment_regime_key(bid): reclass}
+    )
+    assert labels == {21: BLOCKED_TEXT}
+
+
+def test_manual_eval_pin_on_follows_rule_resolution(monkeypatch):
+    """고정이 켜지고 규칙이 해석되면 같은 공고가 계산 가능해져 사유가 사라진다."""
+    from src.app.services.band_regime_lookup import attachment_regime_key
+    from src.app.services.bid_queries import (
+        is_qualification_announcement,
+        qualification_badge_labels,
+    )
+
+    monkeypatch.setattr(settings, "MANUAL_EVAL_RECLASS_PIN_ENABLED", True, raising=False)
+    bid = _bid(22, MANUAL_EVAL_PIN_RAW, presmpt_prce=400_000_000)
+    reclass = _pin_reclass()
+
+    assert is_qualification_announcement(bid, reclass) is True
+    assert is_qualification_analyzable(bid, None, reclass) is True
+    labels = qualification_badge_labels(
+        [bid], method_reclassifications={attachment_regime_key(bid): reclass}
+    )
+    assert labels == {22: None}
 
 
 def test_index_document_splits_qualification_and_analyzable():
