@@ -48,7 +48,8 @@ class PriceBand:
     source: str | None = None
     # 이 구간에 인쇄된 낙찰하한율(%). 원문이 구간마다 다른 하한율을 인쇄한 별표만 값을
     # 가지며, None 이면 규칙 대표값(EvaluationRule.lwlt_rate)을 씁니다. 공고 하한율이
-    # 있으면 언제나 공고값이 우선입니다.
+    # 있으면 언제나 공고값이 우선입니다. 별표가 하한율을 인쇄하지 않아도 기준비율·통과점수·
+    # 평점계수가 모두 인쇄되어 계산값이 하나로 확정되는 경우에는 그 계산값을 담습니다.
     lwlt_rate: Decimal | None = None
 
 
