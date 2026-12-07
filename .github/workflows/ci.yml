@@ -517,6 +517,14 @@ jobs:
       - name: Run copilot period scanner regression tests
         run: uv run pytest tests/test_copilot_period_scanner_20261207.py -q -p no:cacheprovider
 
+      # 사람 검수 정답(4개 업종 100공고) 재채점에서 남은 미탐 중 규칙으로 고친 네
+      # 유형(과업 미준수 지급 유보, 두 단 PDF가 섞인 사고 책임, 담합 손해배상액,
+      # 사건 시점 종료 기간)과 표 머리글·값 줄 사이에 다른 칸이 끼는 기간 표
+      # 구조를 좁게 확인합니다. 무관한 칸 뒤 날짜나 다른 기간 칸 날짜를 기간으로
+      # 잡지 않는 반례도 함께 봅니다. DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot clause recall residue tests
+        run: uv run pytest tests/test_copilot_clause_recall_20261207.py -q -p no:cacheprovider
+
       # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 일방 과업변경·추가 보상·
       # 책임 전가·일방 해지 미검출을 규칙 보정으로 줄였는지 좁게 확인합니다.
       # 기관 이름이 발주처·수요기관·위탁자로 달라도 발주기관 판단만으로 과업이

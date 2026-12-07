@@ -663,6 +663,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_clause_recall_residue_20261207.md
+  date: '2026-12-07'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/copilot_completion_audit_20261204.md
   date: '2026-12-04'
   topic: 품질·CI
