@@ -63,14 +63,19 @@ _AMOUNT_EOK = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*억\s*원")
 _AMOUNT_MAN = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*만\s*원")
 _AMOUNT_WON = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*원")
 _PERIOD_ANCHORS = ("착수일로부터", "계약일로부터", "계약기간")
-# 시작일이 미정인 채 종료일만 적는 기간 문구입니다.
-_OPEN_START_RE = re.compile(r"(?:착수일|계약일|계약체결일|용역개시일|사업개시일|과업개시일)")
+# 시작일이 미정인 채 종료일만 적는 기간 문구입니다. 표에서 '계약 체결일'처럼
+# 띄어 쓴 표기가 흔하므로 날짜 단위 사이의 공백을 허용합니다.
+_OPEN_START_RE = re.compile(
+    r"(?:착수\s*일|계약\s*체결\s*일|계약\s*일|용역\s*개시\s*일|사업\s*개시\s*일|과업\s*개시\s*일)"
+)
 _OPEN_START_MARKS = ("부터", "로부터", "~", "\uff5e", "\u223c")
+# 종료일을 '보고 완료 시까지'처럼 사건 시점으로 적어 날짜 없이 기간 문구만 있는
+# 문장입니다. 값은 알 수 없지만 기간 조항은 존재합니다.
+_OPEN_END_MARK = "까지"
 # 계약 수행 기간을 적는 대표 어구입니다. 용역기간·계약기간·과업기간·사업기간·
 # 납품기한과 시작일 기준 표현을 모두 후보로 봅니다. 표 머리글과 값이 다른 단위로
-# 나뉘는 문서는 risk_scan 이 바로 다음 단위가 날짜·기간 값으로 시작할 때만 머리글을
-# 문맥으로 붙여 줍니다. 그 사이에 다른 문구가 끼면 머리글을 버리므로, 이 어구가
-# 같은 문장 안에 있는 기간 문구만 그대로 판정합니다.
+# 나뉘는 문서는 risk_scan 이 머리글을 문맥으로 붙여 주며, 그 사이에 표 칸이 끼어도
+# 사업명 칸이 확인되고 값 칸이 날짜·기간 표기뿐일 때만 잇습니다.
 _PERIOD_ANCHOR_RE = re.compile(
     r"용역\s*기간|계\s*약\s*기\s*간|과\s*업\s*기\s*간|사업\s*기간|납품\s*기\s*한"
     r"|착수일로부터|계약일로부터|계약체결일로부터"
@@ -115,6 +120,8 @@ _PERIOD_CONDITION_TAILS = (
 # 어구와 첫 값 사이, 값 뒤 조건절을 살필 최대 길이입니다.
 _PERIOD_HEAD_LIMIT = 120
 _PERIOD_CONDITION_TAIL_LIMIT = 24
+# 기간 문구 안에서 시작·종료 시점을 살필 최대 길이입니다.
+_OPEN_START_LIMIT = 80
 # 값 없이 비워 둔 서식의 월·일 칸입니다('계약 기간 : 20 년 월 일 ~ 20 년 월 일').
 _PERIOD_BLANK_FORM = re.compile(r"\s*월\s*(?:[0-9]{1,2}\s*)?일")
 # 인용에 섞여 들어오는 표 제어문자·줄바꿈입니다.
@@ -122,6 +129,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 # 인용을 기간 어구와 첫 값까지만 남길 때의 최대 길이입니다.
 _PERIOD_CORE_LIMIT = 60
 # '기간'을 포함하지만 계약 수행 기간이 아닌 정상 문맥입니다.
+# 제재 표의 누적일수 칸은 기간 어구 뒤에 붙어도 계약기간 값이 아닙니다.
+_PERIOD_SANCTION_TAILS = ("누적일수", "누적 일수", "누적", "벌점", "제재", "해지일수")
+_PERIOD_SANCTION_TAIL_LIMIT = 24
 _PERIOD_EXCLUDES = (
     "평가",
     "실적",
@@ -382,6 +392,9 @@ _DEDUCTION_FAULT_BROAD_V4 = (
     "손망실",
     "훼손",
 )
+# 과업 미준수·이행 부진으로 대금 지급을 보류·감액하는 문구의 표지입니다.
+_DEDUCTION_WITHHOLD_WORDS = ("지급 유보", "지급유보", "지급을 유보", "유보")
+_DEDUCTION_PERFORMANCE_FAULT = ("이행실태", "불량", "미준수", "준수하지", "지시사항 이행")
 # 산식이 명시된 감액도 귀책 삭감으로 봅니다.
 _DEDUCTION_FORMULA = ("산식", "%", "퍼센트", "일수", "1일", "점 이상", "비율", "단가")
 
@@ -434,6 +447,50 @@ _LIABILITY_SAFETY_WORDS = (
     "방지",
     "책임자",
     "안전관리",
+)
+# '근로자'는 두 단 PDF가 섞인 사고 책임 문장에 딸려 들어와 조항을 가리므로 제외어에서
+# 뺍니다. 나머지 넓은 표지는 정상 안전 의무 문장을 가리는 데 계속 씁니다.
+_LIABILITY_SAFETY_WORDS_V5 = tuple(word for word in _LIABILITY_SAFETY_WORDS if word != "근로자")
+# 정상 안전관리 '의무' 문장을 가려내는 좁은 표지입니다. '안전'·'재해'·'예방' 같은
+# 낱말은 사고 책임 조항에도 흔히 들어가므로 낱말 하나로 제외하지 않고, 의무를
+# 지우는 어구('안전교육', '재해 예방 조치')로만 봅니다. '근로자'·'임금'처럼 넓은
+# 말은 두 단 PDF가 섞이며 사고 책임 조항에 딸려 들어오므로 쓰지 않습니다.
+_LIABILITY_SAFETY_DUTY_WORDS = (
+    "안전교육",
+    "안전관리",
+    "안전대책",
+    "안전점검",
+    "안전지도",
+    "안전수칙",
+    "재해예방",
+    "재해 예방",
+    "예방조치",
+    "예방 조치",
+    "예방활동",
+    "예방 활동",
+    "예방점검",
+    "방지대책",
+    "방지 대책",
+)
+# 위 의무 표지가 있어도 사고 책임 일체를 계약상대자에게 지우는 문장은 제외하지
+# 않습니다. '민·형사상'은 두 단 PDF에서 가운뎃점이 여러 모양으로 들어오므로
+# 표기를 모두 받아 둡니다.
+_LIABILITY_ACCIDENT_ACCOUNT = (
+    "민형사상",
+    "민·형사상",
+    "민\u2024형사상",
+    "민\u318d형사상",
+    "민, 형사상",
+    "민,형사상",
+    "손해일체",
+    "손해 일체",
+    "단독으로 보상",
+    "전적으로",
+)
+# 주체를 밝히지 않아도 사고 책임을 '모든·일체'로 지우는 문형입니다. 사고 표지와
+# 책임 표지가 한 절 안에서 가까이 붙어 있을 때만 봅니다.
+_ACCIDENT_FULL_ACCOUNT = re.compile(
+    r"사고[^,.]{0,24}(?:모든|일체의)\s*책임|(?:모든|일체의)\s*책임[^,.]{0,24}사고"
 )
 # 불가항력 사유로 발주기관이 사업·계약을 일방 취소하는 문구입니다.
 _TERMINATION_CANCEL = ("계약을 취소", "계약 취소", "사업을 취소", "용역을 취소")
@@ -793,7 +850,7 @@ def _contract_period(
                 if _period_condition_tail(cleaned[duration_match.end() :]):
                     continue
                 value = duration
-            elif _open_started_period(local):
+            elif _open_started_period(local) or _open_started_period(_period_head(sentence, match)):
                 value = None
             else:
                 continue
@@ -869,6 +926,17 @@ def _period_condition_tail(tail: str) -> bool:
     return any(marker in tail[:_PERIOD_CONDITION_TAIL_LIMIT] for marker in _PERIOD_CONDITION_TAILS)
 
 
+def _period_head(sentence: str, match: re.Match[str]) -> str:
+    """기간 어구부터 시작·종료 시점을 살필 구간입니다.
+
+    다른 기간 어구에서 자르는 `_period_window` 와 달리, '계약 체결일 ~ ... 결과
+    보고 완료 시까지'처럼 종료 시점을 사건으로 적은 문구를 읽을 수 있게 어구
+    앞부분부터 일정 길이만 남깁니다.
+    """
+    start = match.start()
+    return _expand_short_years(sentence[start : start + _OPEN_START_LIMIT].strip())
+
+
 def _period_core(window: str) -> str:
     """기간 어구와 그 첫 값까지만 남긴 인용입니다.
 
@@ -917,16 +985,23 @@ def _period_window(sentence: str, match: re.Match[str]) -> str:
 def _period_excluded(sentence: str, match: re.Match[str]) -> bool:
     """기간 어구 앞에 다른 기간을 가리키는 말이 붙었는지 봅니다."""
     head = sentence[max(0, match.start() - 40) : match.start()]
-    return any(marker in head for marker in _PERIOD_EXCLUDES)
+    if any(marker in head for marker in _PERIOD_EXCLUDES):
+        return True
+    tail = sentence[match.end() : match.end() + _PERIOD_SANCTION_TAIL_LIMIT]
+    return any(marker in tail for marker in _PERIOD_SANCTION_TAILS)
 
 
 def _open_started_period(local: str) -> bool:
-    """시작일이 미정인 채 종료일만 적은 기간 문구입니다."""
+    """시작일이 미정인 채 종료일만 적은 기간 문구입니다.
+
+    종료일을 날짜가 아니라 '결과 보고 완료 시까지' 같은 사건 시점으로 적은
+    문장도 기간 문구이므로 값 없이 기간 조항으로 남깁니다.
+    """
     if _OPEN_START_RE.search(local) is None:
         return False
-    if not any(mark in local for mark in _OPEN_START_MARKS):
+    if not any(mark in local for mark in _OPEN_START_MARKS) and _OPEN_END_MARK not in local:
         return False
-    return _DATE_RANGE_TOKEN.search(local) is not None
+    return _DATE_RANGE_TOKEN.search(local) is not None or _OPEN_END_MARK in local
 
 
 def _contract_performance_limit(
@@ -1177,6 +1252,13 @@ def _contract_payment_deduction(
         and any(word in sentence for word in _DEDUCTION_WORDS)
     ):
         return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, "caution")
+    # 과업지시서 미준수·이행 부진을 이유로 대금 지급을 보류하는 문구입니다.
+    if (
+        any(marker in sentence for marker in _DEDUCTION_WITHHOLD_WORDS)
+        and any(word in sentence for word in _DEDUCTION_AMOUNT)
+        and any(marker in sentence for marker in _DEDUCTION_PERFORMANCE_FAULT)
+    ):
+        return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, "caution")
     return None
 
 
@@ -1198,6 +1280,17 @@ def _liability_shift(
     if _has_legal_duty(sentence):
         return None
     return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+
+
+def _safety_duty_only(sentence: str) -> bool:
+    """정상 안전관리 의무만 적은 문장인지 봅니다.
+
+    '안전교육을 실시하여야 한다'처럼 의무만 정한 문장은 제외하되, 같은 문장이
+    사고 책임 일체를 계약상대자에게 지우면 제외하지 않습니다.
+    """
+    if not any(word in sentence for word in _LIABILITY_SAFETY_DUTY_WORDS):
+        return False
+    return not any(marker in sentence for marker in _LIABILITY_ACCIDENT_ACCOUNT)
 
 
 def _contract_liability_shift(
@@ -1248,7 +1341,25 @@ def _contract_liability_shift(
             or "발생한 사고에 대하여 책임" in sentence
         )
         and any(marker in sentence for marker in ("부담", "진다", "져야", "책임을 지"))
-        and not any(word in sentence for word in _LIABILITY_SAFETY_WORDS)
+        and not any(word in sentence for word in _LIABILITY_SAFETY_WORDS_V5)
+        and not _safety_duty_only(sentence)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    # 주체를 밝히지 않아도 사고 책임을 '모든·일체'로 지우는 문장입니다.
+    if (
+        not fault_limited
+        and _ACCIDENT_FULL_ACCOUNT.search(sentence) is not None
+        and any(marker in sentence for marker in ("진다", "져야", "책임을 지", "부담"))
+        and not _safety_duty_only(sentence)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    # 사고재해·손해 일체를 단독 보상하게 하고 민·형사상 책임까지 지우는 문장입니다.
+    if (
+        not fault_limited
+        and any(marker in sentence for marker in ("손해일체", "손해 일체", "단독으로 보상"))
+        and any(marker in sentence for marker in ("사고", "재해"))
+        and "책임" in sentence
+        and not _safety_duty_only(sentence)
     ):
         return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
     if (
@@ -1359,7 +1470,7 @@ def _contract_extra_compensation(
         return found
     if _has_legal_duty(sentence):
         return None
-    if "손해배상액" in sentence and "위반" in sentence:
+    if "손해배상액" in sentence and any(marker in sentence for marker in ("위반", "담합")):
         return _industry_finding(EXTRA_COMPENSATION, unit, sentence, "caution")
     return None
 
