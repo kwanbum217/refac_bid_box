@@ -21,6 +21,7 @@
     .badge-gray { background-color: #F3F4F6; color: #374151; }
     .badge-red { background-color: #FEE2E2; color: #B91C1C; }
     .badge-indigo { background-color: #E0E7FF; color: #4338CA; }
+    .badge-amber { background-color: #FEF3C7; color: #92400E; }
 </style>
 {% endblock %}
 
@@ -58,15 +59,13 @@
                     </label>
                     {% endfor %}
                 </div>
-                <label class="flex items-center gap-2 cursor-pointer">
-                    <input
-                        type="checkbox"
-                        name="qual"
-                        value="1"
-                        class="w-4 h-4 rounded-sm border-slate-300 text-primary focus:ring-primary cursor-pointer"
-                        {% if qual == '1' %}checked{% endif %}
-                    >
-                    <span class="text-sm font-medium text-slate-700">적격심사 분석 공고만</span>
+                <label class="flex items-center gap-2">
+                    <span class="text-sm font-medium text-slate-700">적격심사</span>
+                    <select name="qual" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                        <option value="" {% if not qual %}selected{% endif %}>전체</option>
+                        <option value="1" {% if qual == '1' %}selected{% endif %}>적격심사 전체</option>
+                        <option value="calc" {% if qual == 'calc' %}selected{% endif %}>계산 가능만</option>
+                    </select>
                 </label>
                 <label class="flex items-center gap-2">
                     <span class="text-sm font-medium text-slate-700">금액 구간</span>
@@ -143,8 +142,11 @@
                         <tr class="bid-row cursor-pointer" data-url="{{ url('bids:bid_detail', bid.id) }}" data-bid-ntce-no="{{ bid.bid_ntce_no }}" data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
                             <td>
                                 <span class="badge badge-gray">{{ bid.category_label }}</span>
-                                {% if qualification_ids and bid.id in qualification_ids %}
-                                <span class="badge badge-indigo mt-1" title="공고 상세에서 적격심사 점수와 입찰가격 보완을 계산할 수 있는 공고입니다">적격심사 분석</span>
+                                {% if qualification_badges and bid.id in qualification_badges %}
+                                <span class="badge badge-indigo mt-1" title="적격심사 공고입니다. 공고 상세에서 적격심사 점수와 입찰가격 보완을 확인하세요">적격심사 분석</span>
+                                {% if qualification_badges[bid.id] %}
+                                <span class="badge badge-amber mt-1" title="규칙이 차단되었거나 예정가격 기준액이 없어 점수를 계산할 수 없습니다">{{ qualification_badges[bid.id] }}</span>
+                                {% endif %}
                                 {% endif %}
                             </td>
                             <td>

@@ -107,6 +107,7 @@ def announcement_document(
         filter_amount_value,
         is_private_contract,
         is_qualification_analyzable,
+        is_qualification_announcement,
     )
 
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
@@ -128,6 +129,11 @@ def announcement_document(
         "category": row.category,
         "qualification_analyzable": is_qualification_analyzable(
             row, attachment_regime, method_reclass, method_reclass_rule_key
+        ),
+        # 목록 뱃지 대상(적격심사 공고)입니다. 위 계산 가능 여부와 분리되어 있어,
+        # 기관 자체 기준으로 차단된 공고도 뱃지는 달고 계산 불가만 표시할 수 있습니다.
+        "qualification": is_qualification_announcement(
+            row, method_reclass, method_reclass_rule_key
         ),
         # 색인에는 (공고번호, 업무구분)마다 최신 차수 행만 들어가므로 이 값은 그
         # 공고번호의 최신 차수 취소 여부입니다. 목록 질의는 재색인 전 옛 문서도
@@ -227,6 +233,7 @@ class MeiliSearchClient:
                 "filterableAttributes": [
                     "dataset",
                     "category",
+                    "qualification",
                     "qualification_analyzable",
                     "is_cancelled",
                     "is_private_contract",
@@ -316,6 +323,7 @@ class MeiliSearchClient:
         license_code: str | None = None,
         license_codes: Sequence[str] | None = None,
         qualification_only: bool = False,
+        qualification_include_blocked: bool = False,
         amount_band: str = "",
         contract: str = "",
     ) -> SearchPage:
@@ -345,7 +353,11 @@ class MeiliSearchClient:
                 filters.append(f"license_codes IN [{encoded}]")
         elif license_code:
             filters.append(f"license_codes = {json.dumps(license_code, ensure_ascii=False)}")
-        if qualification_only:
+        if qualification_include_blocked:
+            # 적격심사 공고 전체 조건입니다. 계산 가능 여부와 무관하게 뱃지 대상
+            # 공고를 모두 돌려줍니다.
+            filters.append("qualification = true")
+        elif qualification_only:
             filters.append("qualification_analyzable = true")
         if amount_band or contract:
             # 경계·판정 상수는 SQL 경로와 같은 곳(bid_queries)에서 가져옵니다.

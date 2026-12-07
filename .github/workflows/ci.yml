@@ -568,6 +568,13 @@ jobs:
       # 기록되는 경로를 확인합니다. 운영 DB·Ollama·네트워크에는 닿지 않습니다.
       - name: Run judge confirmed disagreement tests
         run: uv run pytest tests/test_judge_confirmed_disagreement_20261207.py -q -p no:cacheprovider
+      # 공고 목록·검색·상세의 적격심사 뱃지가 점수 계산 가능 여부와 분리되어
+      # 차단된 적격심사 공고에도 뱃지와 계산 불가 사유를 보이는지, qual 필터의
+      # 적격심사 전체와 '계산 가능만' 선택지가 나뉘는지 확인합니다. SQLite 인메모리
+      # DB 와 httpx 대역만 쓰고 운영 DB·Meilisearch·Redis·네트워크에 닿지 않습니다.
+      - name: Run qualification badge split tests
+        run: uv run pytest tests/test_qualification_badge_split_20261207.py -q -p no:cacheprovider
+
       # 공고분석 보고서 벡터 차트 4종이 합성 입력에서 Drawing 과 SVG 를 만들고
       # 축 좌표가 입력 값을 왜곡하지 않는지 전량 시험과 별도로 빠르게 확인합니다.
       # reportlab 만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.

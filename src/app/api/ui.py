@@ -325,7 +325,11 @@ def bid_list(
         for code in bid_queries.normalize_license_codes(",".join(lic))
         if code in bid_queries.BID_INDUSTRY_CODE_SET
     ]
-    qualification_only = qual == "1"
+    # qual 필터: 빈 값은 전체, 1 은 적격심사 공고 전체(점수 계산이 차단된 공고 포함),
+    # calc 는 계산 가능한 공고만입니다. 뱃지 표시는 계산 가능 여부와 무관합니다.
+    qualification_scope = qual if qual in {"1", "calc"} else ""
+    qualification_include_blocked = qualification_scope == "1"
+    qualification_only = qualification_scope == "calc"
     amount_band = bid_queries.normalize_amount_band(amount)
     contract_filter = bid_queries.normalize_contract_filter(contract)
     try:
@@ -338,6 +342,7 @@ def bid_list(
             page=page,
             lic=normalized_lic,
             qualification_only=qualification_only,
+            qualification_include_blocked=qualification_include_blocked,
             amount=amount_band,
             contract=contract_filter,
         )
@@ -356,7 +361,7 @@ def bid_list(
     method_reclassifications = lookup_method_reclassifications(db, page_keys)
     context = {
         "bids": page_obj.object_list,
-        "qualification_ids": bid_queries.qualification_analyzable_ids(
+        "qualification_badges": bid_queries.qualification_badge_labels(
             page_obj.object_list,
             attachment_regimes=attachment_regimes,
             method_reclassifications=method_reclassifications,
@@ -369,7 +374,7 @@ def bid_list(
         "sort": bid_queries.normalize_bid_sort(sort),
         "region": bid_queries.normalize_region_code(region),
         "lic": normalized_lic,
-        "qual": "1" if qualification_only else "",
+        "qual": qualification_scope,
         "amount": amount_band,
         "contract": contract_filter,
         "amount_choices": [
@@ -470,6 +475,16 @@ def bid_detail(
         raise HTTPException(status_code=404, detail="대상을 찾을 수 없습니다.")
     detail["announcement_links"] = describe_announcement_links(detail["bid"].raw_data)
     detail["show_followup_bids"] = bid_queries.is_non_pred_price_blocked(detail["bid"])
+    # 상세 머리글도 목록과 같은 판정을 씁니다. 적격심사 공고이면 뱃지를 달고, 점수를
+    # 계산할 수 없으면 그 사유를 뱃지 옆에 짧게 붙입니다.
+    detail_keys = [attachment_regime_key(detail["bid"])]
+    qualification_labels = bid_queries.qualification_badge_labels(
+        [detail["bid"]],
+        attachment_regimes=lookup_attachment_regimes(db, detail_keys),
+        method_reclassifications=lookup_method_reclassifications(db, detail_keys),
+    )
+    detail["qualification_badge"] = qualification_labels.get(detail["bid"].id)
+    detail["is_qualification_badge"] = detail["bid"].id in qualification_labels
     return _render(request, "bids/detail.html", detail, user, "bids", db=db)
 
 
