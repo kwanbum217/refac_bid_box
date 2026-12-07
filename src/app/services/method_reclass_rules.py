@@ -539,6 +539,9 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("어장", "FISHERY_CLEANUP"),
     ("기타일반", "GENERAL"),
 )
+# '단순노무 외'·'단순노무외'·'단순노무 이외'는 단순노무가 아닌 일반용역을 가리킵니다.
+# 이 표기를 '단순노무'로 읽으면 시·도 일반용역 별표 대신 단순노무 별표가 붙습니다.
+_SIMPLE_LABOR_EXCLUSION = re.compile(r"단순노무\s*(?:이외|외|제외)")
 # 세부유형 자리에 '일반용역'만 적힌 문장은 기타 일반용역(GENERAL)으로 읽습니다.
 # 기준 이름 자체에 들어간 '일반용역'(예: 경기도 일반용역 적격심사 세부기준)과
 # 구분하려고, 문장에 별표가 하나뿐이고 그 별표 바로 뒤에 '일반용역'이 붙은 경우만
@@ -620,16 +623,29 @@ def _has_citation_verb(compact: str, start: int, end: int) -> bool:
 
 
 def _local_service_type(compact: str) -> str | None:
-    """한 문장에서 시·도 별표 세부유형을 하나로 정합니다. 둘 이상이면 None 입니다."""
+    """한 문장에서 시·도 별표 세부유형을 하나로 정합니다. 둘 이상이면 None 입니다.
+
+    '단순노무 외'·'단순노무외'처럼 단순노무를 제외한다고 적은 문장은 단순노무 별표가
+    아니라 일반용역(단순노무 외) 별표를 가리킵니다. 같은 문장에 단순노무 표기와
+    제외 표기가 함께 있으면 어느 별표인지 확정하지 않고 None 입니다.
+    """
     if "생활폐기물" in compact:
         return "WASTE_HOUSEHOLD"
+    excluded_simple = _SIMPLE_LABOR_EXCLUSION.search(compact) is not None
+    scan = _SIMPLE_LABOR_EXCLUSION.sub(" ", compact) if excluded_simple else compact
+    if excluded_simple and "단순노무" in scan:
+        return None
     found: list[str] = []
     for marker, service_type in _LOCAL_SERVICE_MARKERS:
-        if marker in compact and service_type not in found:
+        if marker in scan and service_type not in found:
             found.append(service_type)
     if len(found) == 1:
         return found[0]
-    if not found and _local_general_label(compact):
+    if found:
+        return None
+    if excluded_simple:
+        return "GENERAL"
+    if _local_general_label(compact):
         return "GENERAL"
     return None
 
