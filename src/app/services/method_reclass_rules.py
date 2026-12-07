@@ -967,6 +967,42 @@ def _local_rule_key_with_basis(text: _NormalizedText) -> tuple[str, bool] | None
     return None
 
 
+# 참고 근거로 첨부된 규정 문서 자체의 행은 공고의 낙찰자 결정 근거 문단이 아닙니다.
+# 표지·개정 전문 행은 파일 이름, '(전부개정)' 같은 개정 이력, '전문 제1조(목적)' 표기로
+# 드러나고, 발령 행은 '다음과 같이 발령한다'로 끝납니다. 이런 행을 2단계 분할 인용의
+# 앞 조각으로 쓰면 공고가 인용하지 않은 세부유형이 뒤 조각 표에서 붙습니다.
+_ATTACHED_DOCUMENT_ROW = re.compile(
+    r"\.(?:hwp|hwpx|hml|pdf|xls|xlsx|zip)"
+    r"|발령한다|다음과\s*같이\s*발령|개정안|개정\s*\(\s*전문\s*\)|전문\s*제\d+조"
+    r"|\(\s*전부개정\s*\)|\(\s*일부개정\s*\)|\(\s*제정\s*\)"
+)
+# 적용범위·별표 목록 행은 '<세부유형>적격심사세부기준:별표1,별표3…'처럼 콜론 뒤에
+# 별표를 나열합니다. 공고의 인용 문장은 별표를 괄호·꺾쇠로 한 번만 적습니다.
+_ANNEX_LIST_ROW = re.compile(r"[:\uff1a]\s*별표")
+# 폐기물관리법 시행규칙 [별표 7]처럼 다른 법령의 별표는 그 기준의 별표가 아닙니다.
+# '법'까지만 보면 '평가방법 별표1' 같은 근거 문장까지 잡으므로 시행규칙·시행령으로 좁힙니다.
+_OTHER_LAW_ANNEX = re.compile(r"(?:시행규칙|시행령)\s*[\[〈<【(」』\"'\s]*별표")
+# 평가 표 내부 행은 표 머리말(구분·심사분야·심사항목·배점한도·비고)이나 재무비율·
+# 신인도·평점산식 같은 표 항목으로 드러납니다. 근거 문장도 '심사항목 및 배점한도'처럼
+# 표 이름을 인용할 수 있으므로, 표 머리말이 붙은 형태만 표 행으로 봅니다.
+_EVALUATION_TABLE_ROW = re.compile(
+    r"구분\s*심사분야|심사분야\s*심사항목|심사항목\s*배점한도|배점한도\s*비고"
+    r"|부채비율|유동비율|매출액\s*순이익|자산\s*회전율|지역업체\s*참여도|신인도"
+    r"|평점\s*산식"
+)
+
+
+def _is_attached_document_row(compact: str) -> bool:
+    """참고 근거 첨부 규정 문서 자체의 표지·발령·목록·표 행인지 봅니다."""
+    return (
+        _ATTACHED_DOCUMENT_ROW.search(compact) is not None
+        or _ANNEX_LIST_ROW.search(compact) is not None
+        or _OTHER_LAW_ANNEX.search(compact) is not None
+        or _EVALUATION_TABLE_ROW.search(compact) is not None
+        or compact.count("○") >= 2
+    )
+
+
 def _local_split_citation_rule_key(
     sentences: Sequence[str],
     *,
@@ -985,6 +1021,10 @@ def _local_split_citation_rule_key(
     별표가 없고 뒤 조각에 별표·세부유형이 있는 배열(기준 이름 괄호 안에서 문장이
     끊긴 경우)도 읽습니다. 이 확장은 기본 배열로 문서 어디에서도 키를 찾지 못했을
     때만 쓰므로, 이미 회수된 키를 바꾸지 않습니다.
+
+    확장 배열은 근거 문단 안 조합만 읽습니다. 참고 근거로 첨부된 규정 문서 자체의
+    표지·발령·적용범위·평가 표 행은 앞뒤 조각 어디에도 쓰지 않고, 뒤 조각의 별표가
+    다른 법령의 별표면 이어 읽지 않습니다.
     """
     registry = _local_representative_rules()
     heads = [
@@ -1002,6 +1042,9 @@ def _local_split_citation_rule_key(
         for sentence in sentences
         if _local_service_type(sentence) is not None and _has_local_citation_verb(sentence)
     ]
+    if annex_in_tail:
+        heads = [head for head in heads if not _is_attached_document_row(head)]
+        tails = [tail for tail in tails if not _is_attached_document_row(tail)]
     for head in heads:
         head_region = _local_region_name(head)
         for tail in tails:
