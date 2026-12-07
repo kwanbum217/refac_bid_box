@@ -56,6 +56,18 @@ _SRC_JEJU = f"{_COLLECTION}:162-171 (4.3 제주특별자치도 별표 1 평탄 �
 _SRC_GANGWON = f"{_COLLECTION}:189-198 (4.4 강원특별자치도 별표 1 평탄 문장)"
 _SRC_SEJONG = f"{_COLLECTION}:239-245 (4.6 세종특별자치시 별표 2·4·4의2 평탄 문장)"
 _SRC_GB = f"{_COLLECTION}:263-271 (4.7 경상북도 별표 1~4 평탄 문장)"
+_SRC_GB_20241212 = (
+    f"{_COLLECTION}:263-271 (4.7 경상북도 별표 1~4 평탄 문장); "
+    "경상북도 예규 제1568호(시행 2024-12-12) 별표 2 단순노무용역 평점산식 "
+    "data/sources/qualification/files/gb/1074fb94b60c_gb_byp001.tbl.txt:13 "
+    "(88.25% 이상 45·65점); 같은 값이 1559호 PDF 별표 2 와 1571호 별표 1 에 인쇄"
+)
+_SRC_INCHEON_20241204 = (
+    f"{_COLLECTION}:136-144 (4.2 인천광역시 별표 1 평탄 문장); "
+    "인천광역시 예규 제484호(시행 2024-12-04) 별표 1 1~4 단순노무용역 적용 평점산식 "
+    "data/sources/qualification/files/extracted/ca0bfc12b414_incheon.txt:441,775,1113,1424 "
+    "(88.25% 이상 25·45·65·85점); 부칙 <제484호, 2024.11.18.>"
+)
 _SRC_ULSAN = f"{_COLLECTION}:289-304 (4.8 울산광역시 별표 1·1-1·2 평탄 문장)"
 _SRC_CB = f"{_COLLECTION}:322-331 (4.9 충청북도 별표 1 평탄 문장)"
 _SRC_JNGJ = f"{_COLLECTION}:349-369 (4.10 전남광주통합특별시 별표 1~6 평탄 문장)"
@@ -179,6 +191,8 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     # 추출 원문: EXT/qual_raw/3.txt:170,314,457,600 (별표 1 1~4 입찰가격 평점산식).
     "SERVC_LOCAL_INCHEON_20251224_ATTACH_01": _five_band_general_under_30_only(_SRC_INCHEON),
     "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR": _four_band_simple_labor(_SRC_INCHEON),
+    # 인천광역시 구판 (예규 제484호) — 현행 판과 같은 단순노무용역 적용 행(88.25% 상한)입니다.
+    "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR": _four_band_simple_labor(_SRC_INCHEON_20241204),
     # 제주특별자치도 (예규 제82호) — 인천과 동일. 추출 원문: EXT/qual_raw/6.txt:18,243,465,687.
     "SERVC_LOCAL_JEJU_20240101_ATTACH_01": _five_band_general_under_30_only(_SRC_JEJU),
     "SERVC_LOCAL_JEJU_20240101_SIMPLE_LABOR": _four_band_simple_labor(_SRC_JEJU),
@@ -219,6 +233,11 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     "SERVC_LOCAL_GB_20260108_ATTACH_01": {
         Decimal("500000000"): _zone("0.8825", "65", _SRC_GB),
         None: _zone("0.8825", "45", _SRC_GB),
+    },
+    # 경상북도 구판 (예규 제1568호) — 별표 2 단순노무용역도 88.25% 상한 45/65 입니다.
+    "SERVC_LOCAL_GB_20241212_ATTACH_02": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
+        None: _zone("0.8825", "45", _SRC_GB_20241212),
     },
     "SERVC_LOCAL_GB_20260108_ATTACH_02": {
         Decimal("500000000"): _zone("0.91", "68", _SRC_GB),

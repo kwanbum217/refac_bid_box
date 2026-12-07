@@ -212,6 +212,7 @@ def test_predecessor_rules_declare_supersede_window() -> None:
     # 2026-10-19 경상북도 구판(예규 제1568호)은 현행(예규 제1571호) 시행일에서 끝난다.
     gb_windows = {
         "SERVC_LOCAL_GB_20241212_ATTACH_01": ("2024-12-12", "2026-01-08"),
+        "SERVC_LOCAL_GB_20241212_ATTACH_02": ("2024-12-12", "2026-01-08"),
         "SERVC_LOCAL_GB_20241212_ATTACH_05": ("2024-12-12", "2026-01-08"),
     }
     gb_rules = {rule.rule_id: rule for rule in LOCAL_RULES if rule.rule_id in gb_windows}
@@ -237,6 +238,7 @@ def test_predecessor_rules_declare_supersede_window() -> None:
     # 2026-10-19 인천광역시 구판(예규 제484호)은 현행(예규 제488호) 시행일에서 끝난다.
     incheon_windows = {
         "SERVC_LOCAL_INCHEON_20241204_ATTACH_01": ("2024-12-04", "2025-12-24"),
+        "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR": ("2024-12-04", "2025-12-24"),
     }
     incheon_rules = {rule.rule_id: rule for rule in LOCAL_RULES if rule.rule_id in incheon_windows}
     assert set(incheon_rules) == set(incheon_windows)
