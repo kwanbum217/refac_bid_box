@@ -826,6 +826,7 @@ _LOCAL_REPRESENTATIVE_METHOD: dict[str, str] = {
     "GENERAL": METHOD_GENERIC,
     "SIMPLE_LABOR": "단순노무용역 적격심사 추정가격 5억원 미만",
     "FISHERY_CLEANUP": "적격심사제-어장정화·정비용역",
+    "BUILDING_MANAGEMENT": "적격심사제-청사관리용역 적격심사 추정가격 5억원 미만",
 }
 
 # 대표 낙찰방법명만으로는 확정되지 않아 사용자 선택이 필요한 규칙. 일반 띠에서 단순노무

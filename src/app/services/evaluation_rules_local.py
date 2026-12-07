@@ -121,6 +121,24 @@ _SRC_GN = (
     "경상남도 공고 제2023-23호, 시행 2023-01-05, 별표 1); "
     "EXT/qual_raw/5.txt:54,300,548,794 (별표 1 1~4. 추정가격 구간별 입찰가격 평점산식)"
 )
+# 경상남도 청사관리용역은 같은 공고 제2023-23호에 붙은 별도 별표입니다. 원문은
+# ac96024ea5b6_gn_att1.bin(BodyText/Section0 문단 34-86, 235-285, 434-484, 632-682)이고,
+# 공고 첨부 PDF 는 .cache/manual_eval/texts/R25BK01209948_000.json.gz 의
+# "03 경상남도청사관리용역적격심사세부기준.pdf" 쪽 5·9·13·17 입니다.
+# 청사관리 별표는 네 구간 모두 평점계수 20 이고 기준비율 88 입니다. 제4조① 단서가
+# 청소·검침·시설물경비·시설물관리 등 단순노무 용역의 종합평점을 95점 이상으로 정하므로
+# 하한율은 88 - (100 - 95) / 20 = 87.75, .995 표기 관행으로 87.745% 입니다.
+_SRC_GN_CHEONGSA = (
+    "data/sources/qualification/files/gn/ac96024ea5b6_gn_att1.bin "
+    "(경상남도 청사관리용역 적격심사 세부기준, 경상남도 공고 제2023-23호, 2023-01-30 시행) "
+    "BodyText/Section0 문단 34-86 (별표 1 1. 10억원 이상: 평점 = 30-20x|88/100-입찰가격/"
+    "예정가격|x100, 단순노무 투찰률 88.25% 이상 평점 25), 235-285 (2. 5억~10억: B 50, "
+    "88.25% 이상 45), 434-484 (3. 2억~5억: B 70, 88.25% 이상 65), 632-682 "
+    "(4. 2억원 미만: B 90, 88.25% 이상 85), 13-14 (제4조① 단서: 청소·검침·시설물경비·"
+    "시설물관리 등 단순노무 용역은 종합평점 95점 이상); "
+    "공고 인쇄 하한율 87.745% (.cache/manual_eval/texts/R25BK01209879_000.json.gz "
+    "'1. 2026년 김해문화의전당 청소관리용역 공고문.hwp#문단 37')"
+)
 _SRC_DAEGU = (
     f"{_LOCAL_COLLECTION}:202-223 (대구광역시 일반용역 적격심사 세부기준, "
     "대구광역시 예규 제238호, 시행 2026-05-11, 별표 1 단순노무); "
@@ -479,6 +497,7 @@ _LOCAL_LWLT_BY_SERVICE: dict[str, str] = {
     "GENERAL": "87.995",
     "SIMPLE_LABOR": "87.995",
     "FISHERY_CLEANUP": "87.995",
+    "BUILDING_MANAGEMENT": "87.745",
 }
 
 
@@ -565,6 +584,31 @@ def _gg_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
                 lwlt_rate="87.995",
             ),
             flat_ratio=Decimal("0.8995"),
+            flat_score=Decimal(flat_score),
+        )
+        for upper, b, flat_score, label in specs
+    )
+
+
+def _gn_cheongsa_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경남 청사관리 별표 1 의 단순노무 4구간. 계수 20·기준비율 88·평탄 88.25% 입니다.
+
+    원문 별표는 10억원 이상 B 30, 5억~10억 B 50, 2억~5억 B 70, 2억원 미만 B 90 이고
+    네 구간 모두 평점 = B - 20 x |88/100 - 입찰가격/예정가격| x 100 입니다. 투찰률
+    88.25% 이상은 평점을 B-5(25/45/65/85)로 고정합니다. 제4조① 단서가 청소·검침·
+    시설물경비·시설물관리 등 단순노무 용역의 종합평점을 95점 이상으로 정하므로 하한율은
+    전 구간 88 - (100 - 95) / 20 = 87.75, .995 표기 관행으로 87.745% 입니다.
+    """
+    specs = (
+        ("200000000", "90", "85", "추정가격 2억원 미만"),
+        ("500000000", "70", "65", "5억원 미만 2억원 이상"),
+        ("1000000000", "50", "45", "10억원 미만 5억원 이상"),
+        (None, "30", "25", "추정가격 10억원 이상"),
+    )
+    return tuple(
+        replace(
+            _local_price_band(upper, b, "20", label, source, lwlt_rate="87.745"),
+            flat_ratio=Decimal("0.8825"),
             flat_score=Decimal(flat_score),
         )
         for upper, b, flat_score, label in specs
@@ -705,6 +749,7 @@ def _local_rule(
     superseded_date: str | None = None,
     bounded_price_top: bool = False,
     cdw_exclusion: str | None = None,
+    service_label: str = "일반용역",
 ) -> EvaluationRule:
     if lwlt_rate is _UNSET:
         resolved_lwlt: str | None = _LOCAL_LWLT_BY_SERVICE[service_type]
@@ -716,7 +761,7 @@ def _local_rule(
     return EvaluationRule(
         rule_id=rule_id,
         service_type=service_type,
-        table_name=f"{sido_name} 일반용역 적격심사 ({service_type})",
+        table_name=f"{sido_name} {service_label} 적격심사 ({service_type})",
         description=description,
         effective_date=effective_date,
         superseded_date=superseded_date,
@@ -2662,5 +2707,22 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         price_bands=_gg_simple_labor_price_bands(_SRC_GG_SIMPLE_LABOR),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GG_SIMPLE_LABOR),
         lwlt_rate="87.995",
+    ),
+    # 경상남도 청사관리용역 (공고 제2023-23호, 2023-01-30 시행) — 별표 1 단순노무.
+    # 같은 공고에 붙은 일반용역 등 세부기준과 별도 문서이며, 별표 1 만 둡니다.
+    # 제4조① 단서가 청소·검침·시설물경비·시설물관리 등 단순노무 용역의 통과점수를
+    # 전 구간 95점으로 정하므로 비단순노무 띠(85/90/95)는 이 규칙에 넣지 않습니다.
+    _local_rule(
+        "SERVC_LOCAL_GN_20230130_ATTACH_01",
+        sido_code="48",
+        sido_name="경상남도",
+        service_type="BUILDING_MANAGEMENT",
+        service_label="청사관리용역",
+        effective_date="2023-01-30",
+        source=_SRC_GN_CHEONGSA,
+        description="경상남도 청사관리용역 적격심사 (별표 1, 단순노무)",
+        price_bands=_gn_cheongsa_simple_labor_price_bands(_SRC_GN_CHEONGSA),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GN_CHEONGSA),
+        lwlt_rate="87.745",
     ),
 )
