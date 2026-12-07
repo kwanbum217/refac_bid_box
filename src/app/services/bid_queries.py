@@ -43,7 +43,17 @@ from src.app.services.band_regime_lookup import (
 )
 from src.app.services.demand_institutions import describe_contract_regime
 from src.app.services.evaluation_rules import (
+    BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
+    BLOCK_CODE_LOCAL_SERVICE_TYPE_UNRESOLVED,
+    BLOCK_CODE_MANUAL_EVALUATION,
     BLOCK_CODE_NON_PRED_PRICE,
+    BLOCK_CODE_NOT_SERVC,
+    BLOCK_CODE_RULE_NOT_FOUND,
+    BLOCK_CODE_RULE_REGIME_MISMATCH,
+    BLOCK_CODE_RULE_SCOPE_AMBIGUOUS,
+    BLOCK_CODE_TECH_SERVICE_MISSING_LWLT,
+    METHOD_FAMILY_BY_CODE,
+    METHOD_FAMILY_QUALIFICATION,
     METHOD_NAME_PLACEHOLDER,
     METHOD_SOURCE_CODE,
     resolve_evaluation_rule_from_raw_data,
@@ -680,21 +690,71 @@ def _paginate_without_count(db: Session, stmt, page_number: int) -> OffsetPage:
     )
 
 
-def is_qualification_analyzable(
+# 적격심사 뱃지 옆에 붙는 '계산 불가' 문구입니다. 뱃지는 적격심사 공고 전체에
+# 달고, 점수를 계산할 수 없을 때만 차단 사유별 짧은 문구를 함께 보입니다.
+QUALIFICATION_BLOCK_NO_BASE_AMOUNT = "NO_BASE_AMOUNT"
+QUALIFICATION_BLOCK_UNKNOWN = "UNKNOWN"
+QUALIFICATION_BLOCK_DEFAULT_LABEL = "계산 불가"
+QUALIFICATION_BLOCK_LABELS: dict[str, str] = {
+    BLOCK_CODE_MANUAL_EVALUATION: "기관 기준·계산 불가",
+    QUALIFICATION_BLOCK_NO_BASE_AMOUNT: "예정가격 기준액 없음·계산 불가",
+    BLOCK_CODE_NOT_SERVC: "일반용역 아님·계산 불가",
+    BLOCK_CODE_NON_PRED_PRICE: "비예가·계산 불가",
+    BLOCK_CODE_RULE_NOT_FOUND: "별표 미확정·계산 불가",
+    BLOCK_CODE_RULE_REGIME_MISMATCH: "공고일 기준 불일치·계산 불가",
+    BLOCK_CODE_RULE_SCOPE_AMBIGUOUS: "별표 범위 불명·계산 불가",
+    BLOCK_CODE_LOCAL_RULE_NOT_FOUND: "기관 별표 없음·계산 불가",
+    BLOCK_CODE_LOCAL_SERVICE_TYPE_UNRESOLVED: "기관 유형 미확정·계산 불가",
+    BLOCK_CODE_TECH_SERVICE_MISSING_LWLT: "낙찰하한율 없음·계산 불가",
+}
+
+
+def qualification_block_text(reason_code: str | None) -> str:
+    """차단 사유 코드를 뱃지 옆에 붙일 짧은 문구로 바꿉니다."""
+    return QUALIFICATION_BLOCK_LABELS.get(reason_code or "", QUALIFICATION_BLOCK_DEFAULT_LABEL)
+
+
+def is_qualification_announcement(
+    bid: BidAnnouncement,
+    method_reclass: MethodReclassification | str | None = None,
+    method_reclass_rule_key: str | None = None,
+) -> bool:
+    """이 공고가 적격심사 공고인지 봅니다. 점수 계산 가능 여부와는 별개입니다.
+
+    판정 근거는 셋입니다. 나라장터 낙찰방법 코드가 적격심사 계열이거나, 낙찰방법명의
+    계열명에 '적격심사' 가 들어 있거나, 첨부 문구 재분류 판정이 qualification 입니다.
+    기관 자체 기준으로 차단되는 공고(MANUAL_EVALUATION)도 적격심사 공고이므로 여기서는
+    참이고, 계산 불가 표시는 qualification_calculation_block 이 따로 정합니다.
+    """
+    method_reclass, _ = reclass_verdict_and_rule_key(method_reclass, method_reclass_rule_key)
+    if method_reclass == VERDICT_QUALIFICATION:
+        return True
+    raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    code = str(raw_data.get("sucsfbidMthdCd") or "").strip()
+    if METHOD_FAMILY_BY_CODE.get(code) == METHOD_FAMILY_QUALIFICATION:
+        return True
+    method_name, _source, _warnings = resolve_method_name(
+        raw_data.get("sucsfbidMthdNm"), raw_data.get("sucsfbidMthdCd")
+    )
+    # '제한적최저가(낙찰하한율)-...' 처럼 계열명이 알려진 비적격 계열이면 뒤에
+    # 적격심사 표기가 붙어도 적격심사 공고로 보지 않습니다.
+    family = method_name.split("-", 1)[0].strip() if method_name else ""
+    if family in METHOD_FAMILY_BY_CODE.values():
+        return family == METHOD_FAMILY_QUALIFICATION
+    return "적격심사" in family
+
+
+def qualification_calculation_block(
     bid: BidAnnouncement,
     attachment_regime: str | None = None,
     method_reclass: MethodReclassification | str | None = None,
     method_reclass_rule_key: str | None = None,
-) -> bool:
-    """공고 상세의 적격심사 분석(점수와 입찰가격 보완)이 계산되는지 단건 판정합니다.
+) -> str | None:
+    """적격심사 점수를 계산할 수 없으면 사유 코드를, 계산할 수 있으면 None 을 돌려줍니다.
 
-    분석 API 와 같은 두 조건을 봅니다. 규칙 판별이 차단되지 않고 예정가격 기준액이
-    있어야 합니다. DB 를 조회하지 않으므로 목록 한 페이지분이나 검색 문서 생성에
-    쓸 수 있습니다. 목록 뱃지와 qual 필터와 검색 문서가 모두 이 함수 하나를 씁니다.
-    DB 세션이 있는 호출부는 저장된 첨부 판별 갈래와 재분류 판정을 각각
-    attachment_regime·method_reclass 로 넘기고, 없는 호출부는 넘기지 않습니다(None).
-    재분류 판정이 인용 규칙 키를 함께 가진 경우(또는 method_reclass_rule_key 로
-    명시하면) 조달청 별표 고정 판별에 그 키를 넘깁니다.
+    분석 API 와 같은 두 조건만 봅니다. 규칙 판별이 차단되면 그 차단 코드가 사유이고,
+    차단되지 않았는데 예정가격 기준액이 없으면 NO_BASE_AMOUNT 입니다. DB 를 조회하지
+    않으므로 목록 한 페이지분이나 검색 문서 생성에 쓸 수 있습니다.
     """
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
@@ -708,9 +768,63 @@ def is_qualification_analyzable(
         method_reclass_rule_key=method_reclass_rule_key,
     )
     if rule.is_blocked:
-        return False
+        return rule.block_reason_code or QUALIFICATION_BLOCK_UNKNOWN
     reference = bid.prediction_reference_amount
-    return reference is not None and reference > 0
+    if reference is None or reference <= 0:
+        return QUALIFICATION_BLOCK_NO_BASE_AMOUNT
+    return None
+
+
+def is_qualification_analyzable(
+    bid: BidAnnouncement,
+    attachment_regime: str | None = None,
+    method_reclass: MethodReclassification | str | None = None,
+    method_reclass_rule_key: str | None = None,
+) -> bool:
+    """공고 상세의 적격심사 분석(점수와 입찰가격 보완)이 계산되는지 단건 판정합니다.
+
+    분석 API 와 같은 두 조건을 봅니다. 규칙 판별이 차단되지 않고 예정가격 기준액이
+    있어야 합니다. DB 를 조회하지 않으므로 목록 한 페이지분이나 검색 문서 생성에
+    쓸 수 있습니다. '계산 가능만' qual 필터와 검색 문서의 qualification_analyzable 이
+    이 함수 하나를 씁니다. 적격심사 공고 여부(뱃지 대상)는 is_qualification_announcement
+    가 따로 정합니다.
+    DB 세션이 있는 호출부는 저장된 첨부 판별 갈래와 재분류 판정을 각각
+    attachment_regime·method_reclass 로 넘기고, 없는 호출부는 넘기지 않습니다(None).
+    재분류 판정이 인용 규칙 키를 함께 가진 경우(또는 method_reclass_rule_key 로
+    명시하면) 조달청 별표 고정 판별에 그 키를 넘깁니다.
+    """
+    return (
+        qualification_calculation_block(
+            bid,
+            attachment_regime,
+            method_reclass,
+            method_reclass_rule_key,
+        )
+        is None
+    )
+
+
+def qualification_badge_labels(
+    bids: Iterable[BidAnnouncement],
+    attachment_regimes: Mapping[RegimeKey, str] | None = None,
+    method_reclassifications: Mapping[ReclassKey, MethodReclassification | str] | None = None,
+) -> dict[int, str | None]:
+    """적격심사 뱃지를 달 공고의 id → 계산 불가 문구를 돌려줍니다(계산 가능하면 None).
+
+    적격심사 공고가 아닌 공고는 키에 없으므로, 키의 유무가 뱃지 대상 여부입니다.
+    attachment_regimes·method_reclassifications 는 페이지 단위로 한 번만 조회해 넘깁니다.
+    """
+    regimes = attachment_regimes or {}
+    reclasses = method_reclassifications or {}
+    labels: dict[int, str | None] = {}
+    for bid in bids:
+        key = attachment_regime_key(bid)
+        verdict, rule_key = reclass_verdict_and_rule_key(reclasses.get(key))
+        if not is_qualification_announcement(bid, verdict, rule_key):
+            continue
+        reason = qualification_calculation_block(bid, regimes.get(key), verdict, rule_key)
+        labels[bid.id] = qualification_block_text(reason) if reason else None
+    return labels
 
 
 def qualification_analyzable_ids(
@@ -748,13 +862,16 @@ QUALIFICATION_ONLY_CANDIDATE_LIMIT = 5_000
 QUALIFICATION_ONLY_CHUNK_SIZE = 200
 
 
-def _paginate_qualification_only(db: Session, stmt, page_number: int) -> OffsetPage:
-    """적격심사 분석 대상만 모아 페이지를 만드는 개발·테스트용 DB 대체 경로입니다.
+def _paginate_qualification(
+    db: Session, stmt, page_number: int, *, include_blocked: bool = False
+) -> OffsetPage:
+    """적격심사 공고만 모아 페이지를 만드는 개발·테스트용 DB 대체 경로입니다.
 
-    운영 목록은 Meilisearch 경로를 타므로 이 함수는 MEILI_ENABLED 가 거짓일 때만
-    쓰입니다. 정렬 순서대로 후보를 QUALIFICATION_ONLY_CHUNK_SIZE 행씩 읽으며 판정을
-    통과한 행을 모으고, 앞 페이지의 통과 행은 건너뜁니다. 통과 행이 PAGE_SIZE 를
-    넘으면 다음 페이지가 있다고 표시합니다.
+    include_blocked 가 참이면 적격심사 공고 전체(점수 계산이 차단된 공고 포함)이고,
+    거짓이면 계산 가능한 공고만입니다. 운영 목록은 Meilisearch 경로를 타므로 이
+    함수는 MEILI_ENABLED 가 거짓일 때만 쓰입니다. 정렬 순서대로 후보를
+    QUALIFICATION_ONLY_CHUNK_SIZE 행씩 읽으며 판정을 통과한 행을 모으고, 앞 페이지의
+    통과 행은 건너뜁니다. 통과 행이 PAGE_SIZE 를 넘으면 다음 페이지가 있다고 표시합니다.
     """
     page_number = max(page_number, 1)
     skip_remaining = (page_number - 1) * PAGE_SIZE
@@ -786,12 +903,13 @@ def _paginate_qualification_only(db: Session, stmt, page_number: int) -> OffsetP
             verdict, rule_key = reclass_verdict_and_rule_key(
                 reclasses.get(attachment_regime_key(row))
             )
-            if not is_qualification_analyzable(
-                row,
-                regimes.get(attachment_regime_key(row)),
-                verdict,
-                rule_key,
-            ):
+            if include_blocked:
+                matched = is_qualification_announcement(row, verdict, rule_key)
+            else:
+                matched = is_qualification_analyzable(
+                    row, regimes.get(attachment_regime_key(row)), verdict, rule_key
+                )
+            if not matched:
                 continue
             if skip_remaining > 0:
                 skip_remaining -= 1
@@ -883,6 +1001,7 @@ def _search_index_page(
     page_number: int,
     license_codes: list[str] | None = None,
     qualification_only: bool = False,
+    qualification_include_blocked: bool = False,
     amount_band: str = "",
     contract: str = "",
 ) -> OffsetPage:
@@ -903,8 +1022,13 @@ def _search_index_page(
             search_kwargs["license_code"] = license_codes[0]
         else:
             search_kwargs["license_codes"] = license_codes
-    if qualification_only:
+    # 적격심사 조건은 검색 계층에서 '적격심사 공고만'으로 켜고, 차단 공고 포함 여부를
+    # qualification_include_blocked 로 따로 넘깁니다. 계산 가능한 공고만 고를 때는
+    # include_blocked 를 넘기지 않아 기존 검색 필터·캐시 키가 그대로 유지됩니다.
+    if qualification_only or qualification_include_blocked:
         search_kwargs["qualification_only"] = True
+    if qualification_include_blocked:
+        search_kwargs["qualification_include_blocked"] = True
     # 비어 있는 필터는 search 인자로 넘기지 않아 기존 검색 조건·캐시 키를 보존합니다.
     if amount_band:
         search_kwargs["amount_band"] = amount_band
@@ -949,6 +1073,7 @@ def list_announcements(
     page: int = 1,
     lic: str | None = None,
     qualification_only: bool = False,
+    qualification_include_blocked: bool = False,
     amount: str | None = None,
     contract: str | None = None,
 ) -> OffsetPage:
@@ -974,6 +1099,7 @@ def list_announcements(
                 region=region_code or None,
                 license_codes=license_codes or None,
                 qualification_only=qualification_only,
+                qualification_include_blocked=qualification_include_blocked,
                 sort=_announcement_search_sort(sort_key),
                 page_number=page_number,
                 amount_band=amount_band,
@@ -1033,10 +1159,16 @@ def list_announcements(
     else:
         stmt = stmt.order_by(BidAnnouncement.bid_ntce_dt.desc(), BidAnnouncement.id.desc())
 
+    if qualification_include_blocked:
+        # 적격심사 공고 전체는 업종·계산 가능 여부로 후보를 좁히지 않습니다.
+        return _apply_page_limit(
+            _paginate_qualification(db, stmt, page_number, include_blocked=True)
+        )
+
     if qualification_only:
         # 적격심사 분석 대상은 용역(Servc) 공고에서만 계산되므로 후보를 먼저 좁힙니다.
         stmt = stmt.where(BidAnnouncement.category == "Servc")
-        return _apply_page_limit(_paginate_qualification_only(db, stmt, page_number))
+        return _apply_page_limit(_paginate_qualification(db, stmt, page_number))
 
     return _apply_page_limit(_paginate_without_count(db, stmt, page_number))
 
