@@ -186,14 +186,14 @@ def test_local_general_waste_pins_region_annex() -> None:
 
 
 def test_local_general_missing_registered_service_type_leaves_rule_key_empty() -> None:
-    """경기 단순노무 별표는 레지스트리에 없으므로 다른 별표로 근사하지 않습니다."""
+    """경남 단순노무 별표는 원문 산식 미확인으로 레지스트리에 없어 다른 별표로 근사하지 않습니다."""
     verdict = _judge(
         (
             "입찰공고문.pdf",
             "쪽 1",
             _decision(
-                "적격심사기준은 경기도 일반용역 적격심사 세부기준지침 "
-                "『별표1-1: 단순노무용역 적격심사 세부기준』을 적용한다."
+                "적격심사기준은 경상남도 일반용역 등 적격심사 세부기준 "
+                "『별표1: 단순노무용역 적격심사 세부기준』을 적용한다."
             ),
         )
     )

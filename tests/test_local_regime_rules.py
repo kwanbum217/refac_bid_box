@@ -531,11 +531,33 @@ def test_daegu_simple_labor_prints_87_745() -> None:
 
 
 def test_unverified_simple_labor_regions_have_no_rule() -> None:
-    """경기·세종·경남·전남광주·충남은 단순노무 원문 산식이 미확인이라 87.745 규칙이 없다."""
-    for code in ("41", "36", "48", "12", "44"):
+    """세종·경남·전남광주·충남은 단순노무 원문 산식이 미확인이라 87.745 규칙이 없다."""
+    for code in ("36", "48", "12", "44"):
         assert not any(
             rule.region_code == code and rule.service_type == "SIMPLE_LABOR" for rule in LOCAL_RULES
         ), code
+
+
+def test_gyeonggi_simple_labor_rule_is_registered() -> None:
+    """경기 별표 1-1 은 원문 산식(기준 89·계수 5·통과 95)이 확정되어 규칙이 있다."""
+    rule = _rule("SERVC_LOCAL_GG_20250808_ATTACH_1_1")
+    assert rule.service_type == "SIMPLE_LABOR"
+    assert rule.lwlt_rate == Decimal("87.995")
+
+
+def test_gyeonggi_general_needs_selection_like_seoul_and_busan() -> None:
+    """경기 별표 1-1 등록 뒤 단순노무 표기 없는 일반용역은 서울·부산처럼 선택이 필요하다."""
+    cases = (("41", "경기도"), ("11", "서울특별시"), ("26", "부산광역시"))
+    for code, name in cases:
+        result = _resolve(
+            sucsfbid_mthd_nm="적격심사제-기타용역 적격심사 추정가격 5억원 미만",
+            region_code=code,
+            region_name=name,
+            estimated_price="300000000",
+        )
+        assert result.rule is None, code
+        assert result.is_blocked is True, code
+        assert result.block_reason_code == BLOCK_CODE_LOCAL_SERVICE_TYPE_UNRESOLVED, code
 
 
 # --------------------------------------------------------------------------- #
@@ -826,6 +848,9 @@ _LOCAL_SELECTION_REQUIRED: frozenset[str] = frozenset(
         "SERVC_LOCAL_JEONBUK_20240118_ATTACH_01",
         "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_02",
         "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_2_1",
+        # 2026-12-07 경기 별표 1-1 단순노무 등록으로 GENERAL(1-6)과 SIMPLE_LABOR 후보가
+        # 갈려, 단순노무 표기가 없는 낙찰방법명은 서울·부산처럼 사용자 선택이 필요하다.
+        "SERVC_LOCAL_GG_20250808_ATTACH_1_6",
     }
 )
 

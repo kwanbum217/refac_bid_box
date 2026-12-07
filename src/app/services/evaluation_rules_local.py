@@ -30,12 +30,13 @@ from src.app.services.evaluation_rules_core import (
 # 행정안전부 예규 기본 규칙은 만들지 않습니다(0.1 D8). 시·도 규칙이 없으면 LOCAL_RULE_NOT_FOUND 입니다.
 #
 # B·k 는 price_bands(추정가격 3~4구간), T 는 threshold_bands(경계가 다를 수 있음)로 표현합니다.
-# 모든 밴드의 기준비율은 88%(경기 별표 1-1 의 89 는 미확정이라 규칙을 만들지 않음)입니다.
+# 모든 밴드의 기준비율은 88% 이고, 경기 별표 1-1 단순노무만 원문대로 89 입니다.
 #
 # 단순노무 대표 낙찰하한율: 원문 산식이 전 구간 평점계수 20·기준비율 88 이고 통과점수가 95 인
 # 지역(인천·제주·강원·서울·부산·대전·전북·울산·충북·경북)은 87.745 입니다. 대구는 원문이
-# 87.745% 를 직접 인쇄합니다. 경기 별표 1-1·세종·경남·전남광주·충남 단순노무는 원문 산식이
-# 확인되지 않아(미확인) 하한율을 바꾸지 않고 규칙도 만들지 않았습니다.
+# 87.745% 를 직접 인쇄합니다. 경기 별표 1-1 은 전 구간 평점계수 5·기준비율 89·통과점수 95 라
+# 필요 투찰률 88.0% → 인쇄 하한율 87.995% 입니다. 세종·경남·전남광주·충남 단순노무는 원문
+# 산식이 확인되지 않아(미확인) 하한율을 바꾸지 않고 규칙도 만들지 않았습니다.
 _LOCAL_COLLECTION = "docs/analysis/servc_formula_collection_local_20261004.md"
 
 _SRC_INCHEON = (
@@ -171,6 +172,20 @@ _SRC_GG_INSURANCE = (
     "SHA256 a62587e0873f070a0bbd9bd584d6ed3090466494e92bd81134912c0c4652cfdc), "
     "47.995 는 공고문 관행값(R26BK01630778·R26BK01535542·R26BK01536768 등 5건)이며 "
     "산식 역산 48.0 과 일치"
+)
+# 경기 별표 1-1 단순노무는 평점산식이 HWP 수식 개체로만 인쇄되어 hwp5txt 평문에는 빠집니다.
+# eqscripts 추출본과 2026-04-15 시행(예규 제751호) 합본 XML 수식이 같은 값을 인쇄합니다.
+_SRC_GG_SIMPLE_LABOR = (
+    f"{_LOCAL_COLLECTION}:416-427 (4.12 경기도 별표 1-1 단순노무 산식·평탄 예외·낙찰하한율); "
+    "data/sources/qualification/files/gg/53a88f2293de_gg_748_biapyo_table.txt:1-14 "
+    "(별표 1-1 배점한도 입찰가격 30/50/70/90, 투찰률 89.95% 이상 평점 25/45/65/85, "
+    "낙찰하한율 87.995%); "
+    "data/sources/qualification/files/gg/0de2fbf8468c_gg_elis_hist005_att001_eqscripts.txt:2-5 "
+    "(평점 = 30/50/70/90 - 5 x |89/100 - 입찰가격/예정가격| x 100); "
+    "data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:161-195 "
+    "(2026-04-15 시행 예규 제751호 합본 수식·예외·하한율 동일); "
+    "data/sources/qualification/files/gg/f4ff4966bfc6_gg_g2b_748.txt:113 "
+    "(제8조 단서 단순노무 종합평점 95점 이상, 생활폐기물 수집·운반 제외)"
 )
 
 # 2단계 추가 5곳(서울·부산·대전·충남·전북)의 원문 근거는 별도 재수집 문서와 이 워크트리의
@@ -522,6 +537,37 @@ def _four_band_price(
     return tuple(
         replace(band, lwlt_rate=Decimal(rate) if rate is not None else None)
         for band, rate in zip(bands, lwlt_rates, strict=True)
+    )
+
+
+def _gg_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-1 단순노무 4구간. 기준비율 89·평점계수 5·평탄 89.95% 입니다.
+
+    원문 산식은 평점 = B - 5 x |89/100 - 입찰가격/예정가격| x 100 이고, 투찰률 89.95%
+    이상은 평점을 B-5 로 고정합니다. 89.95% 대입값(25.25 등)과 인쇄 고정값(25 등)의
+    0.25 차이는 원문 평탄 조항을 그대로 등록하며, 하한율 계산에는 영향을 주지 않습니다.
+    """
+    specs = (
+        ("200000000", "90", "85", "추정가격 2억원 미만"),
+        ("500000000", "70", "65", "5억원 미만 2억원 이상"),
+        ("1000000000", "50", "45", "10억원 미만 5억원 이상"),
+        (None, "30", "25", "추정가격 10억원 이상"),
+    )
+    return tuple(
+        replace(
+            _local_price_band(
+                upper,
+                b,
+                "5",
+                label,
+                source,
+                base_rate="0.89",
+                lwlt_rate="87.995",
+            ),
+            flat_ratio=Decimal("0.8995"),
+            flat_score=Decimal(flat_score),
+        )
+        for upper, b, flat_score, label in specs
     )
 
 
@@ -1866,8 +1912,8 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         threshold_bands=_single_threshold("85", "전 구간 85", _SRC_DAEGU_20220930),
         lwlt_rate="87.745",
     ),
-    # 경기도 (예규 제748호, 시행 2025-08-08) — 별표 1-1(단순노무)은 원문 산식 미확인
-    # (기준비율 0.25 불일치)이라 87.745% 를 적용하지 않고 규칙을 만들지 않습니다.
+    # 경기도 (예규 제748호, 시행 2025-08-08) — 별표 1-1(단순노무)은 기존 규칙 순서를
+    # 보존하기 위해 이 튜플 끝에 추가합니다.
     _local_rule(
         "SERVC_LOCAL_GG_20250808_ATTACH_1_2",
         sido_code="41",
@@ -2599,5 +2645,22 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         ),
         threshold_bands=_threshold_30_10(_SRC_JEONBUK_ATTACH_03),
         lwlt_rate="87.745",
+    ),
+    # 경기도 (예규 제748호, 시행 2025-08-08) — 별표 1-1(단순노무).
+    # 원문 산식은 평점 = B - 5 x |89/100 - 입찰가격/예정가격| x 100 이고(eqscripts:2-5),
+    # 투찰률 89.95% 이상은 평점을 B-5(25/45/65/85)로 고정합니다. 제8조 단서가 단순노무
+    # 종합평점을 95점 이상으로 정하므로 필요 투찰률은 89 - (100 - 95) / 5 = 88.0% 이고,
+    # 원문이 인쇄한 낙찰하한율 87.995% 와 같습니다.
+    _local_rule(
+        "SERVC_LOCAL_GG_20250808_ATTACH_1_1",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="SIMPLE_LABOR",
+        effective_date="2025-08-08",
+        source=_SRC_GG_SIMPLE_LABOR,
+        description="경기도 단순노무 용역 적격심사 (별표 1-1)",
+        price_bands=_gg_simple_labor_price_bands(_SRC_GG_SIMPLE_LABOR),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GG_SIMPLE_LABOR),
+        lwlt_rate="87.995",
     ),
 )
