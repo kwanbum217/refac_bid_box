@@ -108,7 +108,8 @@ def test_registered_rule_key_calculates_with_pinned_local_rule(monkeypatch) -> N
 
     _set_pin(monkeypatch, True)
 
-    raw = _manual_raw(presmpt_prce="400000000")
+    # 경기 일반용역 2~5억 구간 하한율은 86.745% 입니다. 공고값이 구간값과 다르면 고정하지 않습니다.
+    raw = _manual_raw(presmpt_prce="400000000", lwlt_rate="86.745")
     result = resolve_evaluation_rule_from_raw_data(
         "Servc", raw, method_reclass=_reclass(rule_key=GG_GENERAL_RULE_ID)
     )
@@ -119,7 +120,7 @@ def test_registered_rule_key_calculates_with_pinned_local_rule(monkeypatch) -> N
     assert result.rule.rule_id == GG_GENERAL_RULE_ID
     assert result.method_reclass_source == RECLASS_MARKER
     # 공고 하한율이 최우선입니다.
-    assert result.effective_lwlt_rate == Decimal("87.745")
+    assert result.effective_lwlt_rate == Decimal("86.745")
 
     params = resolve_score_params(result.rule, raw["presmptPrce"], raw["bidNtceDt"], "적격심사제")
     assert params.price_band_index is not None
@@ -133,7 +134,7 @@ def test_registered_pps_key_pins_annex_for_manual_evaluation_notice(monkeypatch)
 
     result = resolve_evaluation_rule_from_raw_data(
         "Servc",
-        _manual_raw(presmpt_prce="400000000", institution_name="서울특별시"),
+        _manual_raw(presmpt_prce="400000000", lwlt_rate="89.995", institution_name="서울특별시"),
         method_reclass=_reclass(rule_key="SERVC_QUAL_POST_20260526_ATTACH_01"),
     )
 

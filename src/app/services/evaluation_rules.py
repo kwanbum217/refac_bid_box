@@ -3409,6 +3409,28 @@ def _drop_stale_lwlt_warnings(warnings: Sequence[str]) -> list[str]:
     return [warning for warning in warnings if not warning.startswith(_STALE_LWLT_WARNING_PREFIXES)]
 
 
+def _pinned_rule_lwlt_conflict(
+    rule: EvaluationRule, sucsfbid_lwlt_rate: Any, estimated_price: Decimal | None
+) -> bool:
+    """공고 하한율이 고정 별표의 하한율(구간값 또는 대표값)과 다른지 봅니다.
+
+    공고 하한율이 없거나 별표에 하한율이 인쇄되지 않았으면 비교할 근거가 없어 False 입니다.
+    구간 하한율이 있으면 추정가격이 고른 구간값과, 구간을 못 고르면 구간값 집합과 견줍니다.
+    """
+    try:
+        text = str(sucsfbid_lwlt_rate).strip() if sucsfbid_lwlt_rate is not None else ""
+        parsed = Decimal(text) if text else None
+    except (ArithmeticError, TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        return False
+    band_rates = {band.lwlt_rate for band in (rule.price_bands or ()) if band.lwlt_rate is not None}
+    if band_rates:
+        band_rate, _, _ = _band_lwlt_rate(rule, estimated_price)
+        return parsed != band_rate if band_rate is not None else parsed not in band_rates
+    return rule.lwlt_rate is not None and parsed != rule.lwlt_rate
+
+
 def _apply_rule_lwlt(
     result: RuleResolutionResult,
     rule: EvaluationRule,
@@ -5504,6 +5526,23 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
+        elif manual_eval_pin_active and _pinned_rule_lwlt_conflict(
+            reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price
+        ):
+            # 수기심사 공고는 공고 하한율이 고정 별표의 구간 하한율과 다르면 별표·세부유형을
+            # 잘못 짚었을 가능성이 높아(2026-12-07 표본 120건 중 불일치 11건 가운데 9건) 점수를
+            # 내지 않고 종전 수기심사 차단을 유지합니다.
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+                block_reason_message=(
+                    "첨부 문구가 지목한 별표의 하한율과 공고 낙찰하한율이 달라 세부기준을 "
+                    "자동으로 고르지 않습니다. 상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
+                ),
+                warnings=list(result.warnings),
+            )
+            scope_stage = None
+            method_reclass_source = None
         else:
             pinned_result = _apply_rule_lwlt(
                 RuleResolutionResult(is_blocked=False, warnings=list(result.warnings)),
