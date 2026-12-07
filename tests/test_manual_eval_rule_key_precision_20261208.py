@@ -112,9 +112,19 @@ def test_plain_simple_labor_still_pins_simple_labor_key() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_simple_labor_except_without_annex_leaves_rule_key_empty() -> None:
+def test_seoul_simple_labor_except_without_annex_pins_only_general_rule() -> None:
+    """서울은 일반용역 규칙이 하나뿐이라 '단순노무 외' 무별표 문장도 그 키로 확정한다."""
     verdict = _judge(
         _decision("서울특별시 일반용역 적격심사 세부기준에 따라 단순노무 외 용역을 적용합니다.")
+    )
+
+    assert verdict.rule_key == SEOUL_GENERAL
+
+
+def test_gyeonggi_simple_labor_except_without_annex_leaves_rule_key_empty() -> None:
+    """경기는 일반용역 별표가 1-2~1-6 으로 여럿이라 무별표 문장으로는 고르지 않는다."""
+    verdict = _judge(
+        _decision("경기도 일반용역 적격심사 세부기준에 따라 단순노무 외 용역을 적용합니다.")
     )
 
     assert verdict.rule_key is None
