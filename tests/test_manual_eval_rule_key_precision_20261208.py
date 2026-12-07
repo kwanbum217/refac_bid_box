@@ -18,6 +18,8 @@ SEOUL_GENERAL = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
 SEOUL_SIMPLE = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
 BUSAN_GENERAL = "SERVC_LOCAL_BUSAN_20250626_ATTACH_01"
 JNGJ_LAND_TRANSPORT = "SERVC_LOCAL_JNGJ_20260716_ATTACH_05"
+GG_WASTE = "SERVC_LOCAL_GG_20250808_ATTACH_1_3"
+CHUNGNAM_WASTE = "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_03"
 
 
 def _judge(text: str, *, file_name: str = "입찰공고문.pdf"):
@@ -265,3 +267,75 @@ def test_other_law_annex_in_tail_does_not_pin_key() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.rule_key is None
+
+
+# --------------------------------------------------------------------------- #
+# (6) 4차 반려: 배제 필터가 근거 문장 조합을 과하게 자르지 않는다
+# --------------------------------------------------------------------------- #
+
+
+def test_seoul_sinindo_sentence_does_not_prune_general_key() -> None:
+    """R26BK01508604 등: 평가 방법 문장에 신인도 안내가 붙어도 근거 조합을 버리지 않는다."""
+    verdict = _judge(
+        _decision(
+            "마. 적격심사대상자로 통보받은 자는 통보서를 접수한 날로부터 7일 이내(가급적 5일) "
+            "「서울특별시 일반용역 적격심사 세부기준」에 의한 서류를 제출하여야 합니다. "
+            "라) 입찰가격(70점)은 단순노무 외의 용역으로 평가합니다 마) 신인도평가는 "
+            "〈별표2〉신인도평가방법으로 평가합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_GENERAL
+
+
+def test_seoul_financial_ratio_sentence_does_not_prune_general_key() -> None:
+    """R26BK01743075 등: 재무비율·지역업체·평점산식 문장이 섞여도 근거 조합을 유지한다."""
+    verdict = _judge(
+        _decision(
+            "마. 적격심사대상자로 통보받은 자는 통보서를 접수한 날로부터 7일 이내(가급적 5일) "
+            "「서울특별시 일반용역 적격심사 세부기준」에 의한 서류를 제출하여야 합니다. "
+            "사업시설관리 및 사업지원 및 임대서비스업(종합)에 대한 부채비율(154.26%), "
+            "유동비율(99.8%), 매출액순이익률(3.21%), 총자산회전율(0.92회)로 함, "
+            "종합평가(재무비율+신용평가등급)에 의한 평가방법(재무비율평가점수x0.3)"
+            "+(신용평가점수x0.7) 라) 신인도평가는 일반용역 적격심사 세부기준 별표2에 따름 "
+            "마) 입찰가격은 단순노무 외 용역 평점산식으로 평가합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_GENERAL
+
+
+def test_gyeonggi_own_annex_sentence_survives_other_law_annex_row() -> None:
+    """R26BK01865784: 자격요건 행의 다른 법령 별표와 별표1-3 인용 행을 함께 둔다."""
+    verdict = _judge(
+        _decision(
+            "최저가격 입찰자 순으로 「경기도 일반용역 적격심사 세부기준지침(경기도 예규)」에 따라 "
+            "심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다. "
+            "나. 「폐기물관리법」에 따라 폐기물처리업 등록을 필한 업체로서 같은 법 시행규칙 "
+            "[별표 7]의 장비기준을 충족한 경우 입찰이 가능합니다. "
+            "다. 적격심사는 [별표1-3] 폐기물처리용역 적격심사세부기준의 10억 미만 5억원 이상을 "
+            "적용하며, 이행실적은 생활폐기물(가연성) 및 사업장 가연성폐기물 운반·처리용역에 "
+            "한하여 인정합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_WASTE
+
+
+def test_chungnam_annex_number_after_period_pins_waste_key() -> None:
+    """R26BK01868830: '<별표.' 와 '3>' 로 끊긴 인용도 별표 3 인용으로 이어 읽는다."""
+    verdict = _judge(
+        _decision(
+            "나. 적격심사는 지방자치단체를 당사자로 하는 계약에 관한 법률 시행령 제42조 제4항에 "
+            "따라 『충청남도 일반용역 적격심사세부기준(충청남도 공고 제2026-1235호) 제2절 "
+            "평가기준 및 평가방법 <별표. 3> 『폐기물처리용역 적격심사항목 및 배점한도"
+            "(추정가격 5억원 미만 중 추정가격 고시금액 미만)』의 규정에 의거 심사하며, "
+            "종합평점 85점 이상인 자를 낙찰자로 결정합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == CHUNGNAM_WASTE

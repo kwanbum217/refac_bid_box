@@ -982,14 +982,52 @@ _ANNEX_LIST_ROW = re.compile(r"[:\uff1a]\s*별표")
 # 폐기물관리법 시행규칙 [별표 7]처럼 다른 법령의 별표는 그 기준의 별표가 아닙니다.
 # '법'까지만 보면 '평가방법 별표1' 같은 근거 문장까지 잡으므로 시행규칙·시행령으로 좁힙니다.
 _OTHER_LAW_ANNEX = re.compile(r"(?:시행규칙|시행령)\s*[\[〈<【(」』\"'\s]*별표")
-# 평가 표 내부 행은 표 머리말(구분·심사분야·심사항목·배점한도·비고)이나 재무비율·
-# 신인도·평점산식 같은 표 항목으로 드러납니다. 근거 문장도 '심사항목 및 배점한도'처럼
-# 표 이름을 인용할 수 있으므로, 표 머리말이 붙은 형태만 표 행으로 봅니다.
+# 다른 법령 표기가 별표 바로 앞에 붙은 경우만 그 별표를 다른 법령 별표로 봅니다.
+_OTHER_LAW_ANNEX_PREFIX = re.compile(r"(?:시행규칙|시행령)\s*[\[〈<【(」』\"'\s]*$")
+_OTHER_LAW_ANNEX_LOOKBACK = 16
+# 평가 표 내부 행은 표 머리말이 붙은 형태로 드러납니다. 근거 문장도 '심사항목 및
+# 배점한도'·'신인도평가'·'평점산식'처럼 표 항목 낱말을 인용할 수 있으므로, 표 머리말
+# 결합형만 표 행으로 봅니다. 낱말 단독 매칭은 공고의 평가 방법 문장을 통째로 버립니다.
 _EVALUATION_TABLE_ROW = re.compile(
     r"구분\s*심사분야|심사분야\s*심사항목|심사항목\s*배점한도|배점한도\s*비고"
-    r"|부채비율|유동비율|매출액\s*순이익|자산\s*회전율|지역업체\s*참여도|신인도"
-    r"|평점\s*산식"
 )
+# 문장 경계가 '<별표.' 와 '3>' 사이에 떨어져도 별표 3 인용으로 이어 읽습니다.
+_SPLIT_ANNEX_PERIOD = re.compile(r"별표\s*[.·]\s*(?=\d)")
+
+
+def _has_own_annex_ref(compact: str) -> bool:
+    """조각이 인용한 별표 중 다른 법령 별표가 아닌 것이 있는지 봅니다."""
+    for match in _TABLE_REF.finditer(compact):
+        before = compact[max(0, match.start() - _OTHER_LAW_ANNEX_LOOKBACK) : match.start()]
+        if _OTHER_LAW_ANNEX_PREFIX.search(before) is None:
+            return True
+    return False
+
+
+def _is_other_law_annex_only(compact: str) -> bool:
+    """조각의 별표 인용이 모두 다른 법령(시행규칙·시행령)의 별표인지 봅니다."""
+    return _OTHER_LAW_ANNEX.search(compact) is not None and not _has_own_annex_ref(compact)
+
+
+def _join_split_annex(head: str, tail: str) -> str:
+    """줄바꿈·쪽 나눔으로 끊긴 앞뒤 조각을 별표 표기까지 이어 붙입니다."""
+    return _SPLIT_ANNEX_PERIOD.sub("별표 ", head + tail)
+
+
+_ANNEX_LABEL_WINDOW = 14
+
+
+def _annex_label_service_type(compact: str) -> str | None:
+    """별표 인용 바로 뒤에 붙은 세부유형 표기를 읽습니다.
+
+    '[별표1-3] 폐기물처리용역 적격심사세부기준'처럼 별표가 자기 세부유형을 직접
+    밝히면, 문장 다른 곳의 상위 표기('생활폐기물')보다 그 표기를 우선합니다.
+    """
+    for match in _LOCAL_ANNEX_REF.finditer(compact):
+        label = _local_service_type(compact[match.end() : match.end() + _ANNEX_LABEL_WINDOW])
+        if label is not None:
+            return label
+    return None
 
 
 def _is_attached_document_row(compact: str) -> bool:
@@ -997,7 +1035,7 @@ def _is_attached_document_row(compact: str) -> bool:
     return (
         _ATTACHED_DOCUMENT_ROW.search(compact) is not None
         or _ANNEX_LIST_ROW.search(compact) is not None
-        or _OTHER_LAW_ANNEX.search(compact) is not None
+        or _is_other_law_annex_only(compact)
         or _EVALUATION_TABLE_ROW.search(compact) is not None
         or compact.count("○") >= 2
     )
@@ -1023,8 +1061,9 @@ def _local_split_citation_rule_key(
     때만 쓰므로, 이미 회수된 키를 바꾸지 않습니다.
 
     확장 배열은 근거 문단 안 조합만 읽습니다. 참고 근거로 첨부된 규정 문서 자체의
-    표지·발령·적용범위·평가 표 행은 앞뒤 조각 어디에도 쓰지 않고, 뒤 조각의 별표가
-    다른 법령의 별표면 이어 읽지 않습니다.
+    표지·발령·적용범위·평가 표 행은 앞뒤 조각 어디에도 쓰지 않고, 조각의 별표 인용이
+    모두 다른 법령의 별표인 조합은 이어 읽지 않습니다. 문장 경계가 '<별표.' 와 '3>'
+    사이에 떨어져도 별표 3 인용으로 이어 읽습니다.
     """
     registry = _local_representative_rules()
     heads = [
@@ -1048,11 +1087,16 @@ def _local_split_citation_rule_key(
     for head in heads:
         head_region = _local_region_name(head)
         for tail in tails:
-            if _TABLE_REF.search(head) is None and _TABLE_REF.search(tail) is None:
+            joined = _join_split_annex(head, tail)
+            if _TABLE_REF.search(joined) is None:
                 continue
-            if annex_in_tail and _TABLE_REF.search(tail) is None:
-                # 확장 배열은 별표가 뒤 조각에 있는 경우만 이어 읽습니다. 앞 조각 배열은
-                # 기본 호출이 이미 다 봤습니다.
+            if (
+                annex_in_tail
+                and _TABLE_REF.search(tail) is None
+                and _TABLE_REF.search(head) is not None
+            ):
+                # 확장 배열은 별표가 뒤 조각에 있는 경우(문장 경계에서 끊긴 별표 표기 포함)
+                # 만 이어 읽습니다. 앞 조각에 완전한 별표가 있으면 기본 호출이 이미 봤습니다.
                 continue
             tail_regions = {
                 _LOCAL_REGION_ALIASES[match.group()]
@@ -1060,7 +1104,7 @@ def _local_split_citation_rule_key(
             }
             if not tail_regions <= {head_region}:
                 continue
-            citation = _local_citation(head + tail)
+            citation = _local_citation(joined)
             if citation is None:
                 continue
             if (
@@ -1069,6 +1113,12 @@ def _local_split_citation_rule_key(
             ):
                 continue
             rule_id = registry.get((citation.region_name, citation.service_type))
+            if rule_id is None:
+                # 별표가 자기 세부유형을 직접 밝힌 경우 그 표기를 씁니다. 문장 다른 곳의
+                # 상위 표기('생활폐기물')가 별표 유형을 덮어쓰지 않게 합니다.
+                label_type = _annex_label_service_type(joined)
+                if label_type is not None:
+                    rule_id = registry.get((citation.region_name, label_type))
             if rule_id:
                 return rule_id
     return None
