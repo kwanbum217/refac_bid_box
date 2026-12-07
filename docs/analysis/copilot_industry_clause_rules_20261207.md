@@ -8,12 +8,12 @@
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | staff_replacement | 11 | 0 | 0 | 1.00 | 1.00 | 달성 |
 | payment_deduction | 7 | 0 | 1 | 1.00 | 0.875 | 달성 |
-| liability_shift | 4 | 2 | 1 | 0.67 | 0.80 | 미달 |
+| liability_shift | 6 | 0 | 1 | 1.00 | 0.86 | 달성 |
 | unilateral_termination | 16 | 0 | 0 | 1.00 | 1.00 | 유지 |
 | extra_compensation | 12 | 0 | 1 | 1.00 | 0.92 | 유지 |
 
 - 재채점 명령: `copilot_gold_rescan_industry.py --labels <정답 세트>/labels_reviewed_20261204.csv --label-input <정답 세트>/label_input --out <재스캔.csv>` 뒤 `copilot_gold_score.py --labels <재스캔.csv> --json`. 정답 세트는 `data/gold/copilot_risk_industry_20261203/`.
-- `liability_shift` 오탐 2건은 "모든 사고에 대한 민·형사상 일체의 책임" 같은 안전사고 책임 문구입니다. 문턱 미달이지만 재현율이 0.40 에서 0.80 으로 올라 순이득으로 판단해 병합했습니다.
+- `liability_shift` 는 병합 직후 4/2/1(0.67/0.80)이었습니다. 오탐 2건(R26BK01780804, R26BK01820697)은 규칙 오류가 아니라 정답 라벨 불일치였습니다. 같은 문장("현지에서 발생하는 사고에 대한 책임을 져야 함")이 R26BK01800964 에서는 Y 였고, "모든 사고 민·형사상 일체의 책임" 도 같은 뜻의 R26BK01828674 가 Y 였습니다. 2026-12-07 사용자 결정으로 "원인·귀책을 묻지 않고 사고 책임 일체를 계약상대자에게 지우는 문장은 Y" 로 통일해 두 건을 Y 로 정정했습니다(정답 세트 폴더 `liability_gold_corrections_20261207.csv`, 정정 전 사본 `labels_reviewed_20261204.before_liability_unify_20261207.csv`). 규칙은 바꾸지 않았습니다.
 - 이전 v4 보고의 "전 조항 1.00 달성" 주장은 사실이 아니었습니다. 아래 이전 기록은 참고용입니다.
 
 ## 이전 v4 변경 내용 (미달성, 정정 전 기록)
