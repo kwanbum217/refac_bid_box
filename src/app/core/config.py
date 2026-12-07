@@ -213,6 +213,12 @@ class Settings(BaseSettings):
     MEILI_MASTER_KEY: str = ""
     MEILI_TIMEOUT_SECONDS: float = 5.0
 
+    # 낙찰방법명이 '적격심사제-관리규정외 수기심사'(낙030001)인 용역 공고의 재분류 고정
+    # 여부입니다. 첨부 판정 엔진이 qualification 과 등록된 규칙 키를 함께 찾은 공고만
+    # 무조건 수기심사 차단 대신 그 규칙으로 점수를 계산합니다. 기본값은 비활성(False)이며,
+    # 키가 없거나 해석 실패·추정가격 띠 충돌이면 기존 MANUAL_EVALUATION 차단을 유지합니다.
+    MANUAL_EVAL_RECLASS_PIN_ENABLED: bool = False
+
     # 신용평가등급확인서 텍스트 PDF 에서 등급·평가일을 추출하는 API 활성화 여부입니다.
     # 기본값은 비활성(False)이며, 켜야 POST /api/v1/documents/extract 가 열립니다.
     DOCUMENT_EXTRACTION_ENABLED: bool = False

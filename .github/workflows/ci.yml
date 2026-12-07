@@ -438,6 +438,15 @@ jobs:
       - name: Run reclassification end-to-end consistency tests
         run: uv run pytest tests/test_reclass_e2e_20261203.py tests/test_detail_reclass_provenance_20261203.py -q -p no:cacheprovider
 
+      # 낙찰방법명이 '적격심사제-관리규정외 수기심사'(낙030001)인 용역 공고가 첨부 판정에서
+      # qualification 과 등록된 규칙 키를 함께 찾았을 때만 그 규칙으로 계산하고, 키 없음·
+      # 미등록 키·not_qualification·추정가격 띠 충돌은 기존 MANUAL_EVALUATION 차단을
+      # 유지하는지 전량 시험과 별도로 빠르게 확인합니다. 기능 플래그는 기본 꺼짐이며,
+      # 꺼져 있을 때의 기존 판정 불변도 같은 시험에서 봅니다. DB·Redis·Docker·네트워크에
+      # 닿지 않는 단위 시험입니다.
+      - name: Run manual evaluation reclass pin tests
+        run: uv run pytest tests/test_manual_eval_reclass_pin_20261207.py -q -p no:cacheprovider
+
       # ZIP 안 지원 파일과 DOCX·XLSX 본문 추출은 재분류 배치의 원문 회복 경로라
       # 전량 시험과 별도로 빠르게 확인합니다. 새 형식 추출 회귀 시험과 기존
       # 첨부 추출 결함 시험, 저장 경로가 행별 추출기(OCR)와 새 형식을 기록하는지
