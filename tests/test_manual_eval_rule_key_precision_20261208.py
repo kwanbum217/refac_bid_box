@@ -197,3 +197,71 @@ def test_scope_enumeration_exclusion_keeps_annex_key() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.rule_key == SEOUL_SIMPLE
+
+
+# --------------------------------------------------------------------------- #
+# (5) 참고 근거 첨부 규정 문서 내부 행으로는 분할 인용 키를 만들지 않는다
+# --------------------------------------------------------------------------- #
+
+
+def test_seoul_attachment_cover_and_insurance_table_do_not_pin_key() -> None:
+    """R25BK01232300 등: 개정 전문 표지 행 + 첨부 내부 보험용역 표는 근거 문단이 아니다.
+
+    앞 조각이 첨부 규정 문서 표지(파일 이름·'(전문)')이고 뒤 조각이 같은 문서의
+    보험용역 배점 표면, 공고는 보험용역을 인용한 적이 없으므로 키를 내지 않는다.
+    """
+    verdict = _judge(
+        "[[개정전문]서울시 일반용역 적격심사세부기준 개정안(2024.8.12.시행).hwp] "
+        "서울특별시 일반용역 적격심사 세부기준 개정(전문) 2024. 7. "
+        "보험용역 적격심사 구분 심사분야 심사항목 배점한도 비고 추정가격 5억원 이상 "
+        "추정가격 5억원 미만 계 100 100 당해용역 수행능력 보험금 지급능력 ○ 지급여력비율 "
+        "40 30 신인도 희망기업 ○ 중증장애인생산품 생산시설 ○ 여성기업 및 여성고용우수기업 ○ "
+        "[별표 1] 보험용역 적격심사 기준. 적격심사를 거쳐 낙찰자를 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_incheon_attachment_cover_and_scope_list_do_not_pin_simple_labor() -> None:
+    """R26BK01370844 등: 기준 표지·개정 이력 행 + 첨부 내부 적용범위 행은 근거가 아니다."""
+    verdict = _judge(
+        "[인천광역시 일반용역 적격심사 세부기준.hwp] 인천광역시 일반용역 적격심사 세부기준 "
+        "(제정) 2006-03-20 예규 제430호 (전부개정) 2013-01-04 예규 제450호 "
+        "(일부개정) 2025-12-08 예규 제488호. "
+        "단순노무용역 적격심사 세부기준: 별표1, 별표3, 별표4 및 별표5 2 평가에 따른 "
+        "심사기준일은 다른 규정이 없으면 입찰공고일 현재로 하며, 용역분야별 평가 방법은 "
+        "별표5와 같다. 적격심사를 거쳐 낙찰자를 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_gangwon_enforcement_row_and_waste_row_do_not_pin_key() -> None:
+    """R26BK01793060: '다음과 같이 발령한다' 행 + 부속 별표 목록 행은 근거 문단이 아니다."""
+    verdict = _judge(
+        "「강원도 일반용역 적격심사 세부기준」 전부개정지침을 다음과 같이 발령한다. "
+        "폐기물처리용역(제5호에 따라 별도의 기준을 통보한 용역은 제외한다.) 적격심사 "
+        "세부기준: 별표2, 별표4, 별표6 4. 적격심사를 거쳐 낙찰자를 결정합니다.",
+        file_name="4. 강원특별자치도 일반용역 적격심사 세부기준 예규 제832호.pdf",
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_other_law_annex_in_tail_does_not_pin_key() -> None:
+    """R26BK01564469: tail 의 [별표 7]은 폐기물관리법 시행규칙 별표라 그 기준의 별표가 아니다."""
+    verdict = _judge(
+        "「전북특별자치도 일반용역 적격심사 세부기준」에 따라 예정가격 이하로서 낙찰하한율. "
+        "라. 나라장터 전자입찰 이용자 등록을 한 자이어야 합니다. "
+        "※ 단,「폐기물관리법」제25조제6항에 의거 폐기물처리업을 입찰참가자격으로 등록한 "
+        "업체로서 같은 법 시행규칙 [별표 7]에 따라 처리대상 폐기물을 스스로 수집·운반하는 "
+        "경우에 필요한 기준을 충족한 경우에는 폐기물 수집·운반업으로 입찰참가자격을 "
+        "등록하지 않아도 입찰이 가능합니다. 적격심사를 거쳐 낙찰자를 결정합니다.",
+        file_name="공고문(고창종합테마파크 조성사업 가연성폐기물 처리용역).pdf",
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
