@@ -1119,6 +1119,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/incheon_general_lwlt_mismatch_20261208.md
+  date: '2026-12-08'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/incheon_predecessor_pass_score_20261019.md
   date: '2026-10-19'
   topic: 모델·예측
