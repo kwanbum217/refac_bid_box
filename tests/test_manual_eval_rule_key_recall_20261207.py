@@ -26,8 +26,10 @@ GG_GENERAL = "SERVC_LOCAL_GG_20250808_ATTACH_1_6"
 GG_SIMPLE = "SERVC_LOCAL_GG_20250808_ATTACH_1_1"
 GW_GENERAL = "SERVC_LOCAL_GANGWON_20230611_ATTACH_01"
 GB_GENERAL = "SERVC_LOCAL_GB_20260108_ATTACH_04"
+GB_SIMPLE = "SERVC_LOCAL_GB_20260108_ATTACH_01"
 GB_SW = "SERVC_LOCAL_GB_20260108_ATTACH_02"
 SEOUL_GENERAL = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
+CHUNGNAM_FACILITY = "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01"
 
 _DECISION = "적격심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
 
@@ -288,6 +290,148 @@ def test_information_communication_network_is_not_sw() -> None:
     """'정보통신망'도 마찬가지로 SW 세부유형 표기가 아니다."""
     verdict = _judge(
         _with_decision("경기도 일반용역 적격심사세부기준에 따라 정보통신망 구축 실적을 인정합니다")
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+# --------------------------------------------------------------------------- #
+# (6) 2차 반려: 별표1-6(기타일반) 인용에 단순노무 제외 표기가 섞인 문장
+# --------------------------------------------------------------------------- #
+
+
+def test_annex_1_6_with_simple_labor_exclusion_pins_general_key() -> None:
+    """'단순노무용역은 제외'는 별표1-6(기타일반) 적용에서 단순노무를 빼는 표기다."""
+    verdict = _judge(
+        _with_decision(
+            "경기도 일반용역 적격심사세부기준 별표1-6에 따라 심사하며 단순노무용역은 제외합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_GENERAL
+
+
+def test_annex_1_6_with_simple_labor_enumeration_exclusion_pins_general_key() -> None:
+    """'단순노무, 청소, 경비 등은 제외'도 같은 제외 표기다."""
+    verdict = _judge(
+        _with_decision(
+            "경기도 일반용역 적격심사세부기준 별표1-6에 따라 심사하며 "
+            "단순노무, 청소, 경비 등은 제외합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_GENERAL
+
+
+def test_annex_1_6_with_simple_labor_excluded_service_pins_general_key() -> None:
+    """'단순노무용역을 제외한 용역'도 단순노무 적용이 아니다."""
+    verdict = _judge(
+        _with_decision(
+            "경기도 일반용역 적격심사세부기준 별표1-6에 따라 단순노무용역을 제외한 "
+            "용역을 적용합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_GENERAL
+
+
+# --------------------------------------------------------------------------- #
+# (7) 2차 반려: 날짜·조항 번호 마침표와 뒤 조각 별표에서 끊긴 인용 회수
+# --------------------------------------------------------------------------- #
+
+
+def test_date_period_does_not_split_gyeonggi_citation() -> None:
+    """R25BK01242137 문단 29: 날짜 소수점('2025.01.14.')에서 문장이 갈라지지 않는다."""
+    verdict = _judge(
+        "라. 적격심사는 경기도 일반용역 적격심사 세부기준(2025.01.14. 예규 제744호)의 "
+        "[별표1] 추정가격 5억원 미만 2억원 이상인 용역(단순노무용역)을 적용하여 "
+        "종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_SIMPLE
+
+
+def test_date_period_does_not_split_gyeongbuk_citation() -> None:
+    """R26BK01875582 쪽 6: '2026. 01.08.' 뒤 마침표에서 문장이 갈라지지 않는다."""
+    verdict = _judge(
+        "평가기준: [경상북도 일반용역 적격심사 세부기준(경상북도예규 제1571호, 2026. 01.08.) "
+        "[별표1] 단순노무용역 적격심사 세부기준(추정가격 5억원 미만)을 적용하여 "
+        "낙찰자를 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GB_SIMPLE
+
+
+def test_enumeration_period_does_not_split_chungnam_citation() -> None:
+    """R25BK01220626 문단 47: '제2절 1. 가.' 열거 마침표에서 문장이 갈라지지 않는다."""
+    verdict = _judge(
+        "충청남도 일반용역 적격심사 세부기준(충청남도 공고 2019-2047호)】 제2절 1. 가. "
+        "시설분야용역 평가기준 <별표 1> 시설분야용역 적격심사 항목 및 배점한도 "
+        "(추정가격 5억원 이상) 기준에 따라 적격심사하여 낙찰자를 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == CHUNGNAM_FACILITY
+
+
+def test_split_citation_with_annex_in_tail_pins_key() -> None:
+    """기준 이름 조각에 별표가 없고 뒤 조각에 별표·세부유형이 있어도 이어 읽는다."""
+    verdict = _judge(
+        "경기도 일반용역 적격심사 세부기준을 적용합니다. "
+        "다만 [별표1-6] 기타일반용역을 적용합니다. "
+        "적격심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_GENERAL
+
+
+# --------------------------------------------------------------------------- #
+# (8) 2차 반려: 회수 대상이 아닌 두 건은 이웃 범위를 넓히지 않는다
+# --------------------------------------------------------------------------- #
+
+
+def test_busan_neighbor_annex_with_multi_type_does_not_pin_key() -> None:
+    """R25BK01230591: 부산 별표1 은 레지스트리에서 다중 유형(None)이라 확정하지 않는다.
+
+    이웃 문단 보충은 별표 번호만 가져오므로, 그 별표가 한 세부유형으로 매핑되지 않으면
+    키를 내지 않습니다. 이웃 문단의 세부유형 낱말까지 빌려오면 1차 결함(누수)이
+    되살아납니다.
+    """
+    verdict = _judge_segments(
+        (
+            "지침.hwp",
+            "문단 54",
+            "나. 적격심사 세부평가는「부산광역시 일반용역 적격심사 세부기준(부산광역시 공고",
+        ),
+        (
+            "지침.hwp",
+            "문단 55",
+            "제2025-1981호, 2025.6.10.)」<별표1> 추정가격 2억원 미만, 단순노무 용역을 적용합니다",
+        ),
+        ("입찰공고문.pdf", "문단 5", _DECISION),
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_incheon_type_only_in_annex_attachment_does_not_pin_key() -> None:
+    """R25BK01226718: 세부유형이 기준 전문 첨부 문단에만 있으면 키를 내지 않는다.
+
+    근거 문단에 시·도·기준 이름만 있고 세부유형이 없으면 이웃 문단의 세부유형을
+    빌려오지 않습니다. 이웃 범위를 넓히면 일반용역 공고가 첨부 별표의 단순노무로
+    고정되는 1차 결함이 되살아납니다.
+    """
+    verdict = _judge_segments(
+        ("지침.hwp", "문단 9", "[별표1] 1. 추정가격 10억원 이상인 일반용역(단순노무용역 적용)"),
+        ("입찰공고문.pdf", "문단 5", _DECISION),
     )
 
     assert verdict.verdict == "qualification"
