@@ -531,6 +531,21 @@ _LOCAL_REGION_ALIASES: dict[str, str] = {
     "전남광주통합특별시": "전남광주통합특별시",
 }
 _LOCAL_REGION_PATTERN = re.compile("|".join(sorted(_LOCAL_REGION_ALIASES, key=len, reverse=True)))
+# 인천 일반용역 별표 1 은 추정가격 구간 행과 단순노무용역 적용 행을 함께 싣습니다.
+# 인용 문장이 '(단순노무용역 적용)' 처럼 적용 세부유형을 밝히면 같은 시·도·판의
+# 단순노무 규칙을 골라야 합니다. 이 표기는 문장 분할로 별표 인용 문장과 다른
+# 문장에 떨어지거나(같은 문단의 다음 문장), 공고문 다른 문단에 붙기도 합니다.
+_SIMPLE_LABOR_APPLIED = re.compile(
+    r"단순노무용역(?:을|를)?적용"
+    r"|단순노무에의한(?:일반)?용역(?:에의합니다|에의함|에의한다|적용)"
+)
+# '…단순노무용역 적용의 88.25% 조항은 적용하지 않습니다' 처럼 적용 배제를 밝힌
+# 문장은 세부유형 표지가 아닙니다.
+_SIMPLE_LABOR_APPLIED_NEGATION = re.compile(r"적용하지않|적용되지않|미적용|적용제외")
+_INCHEON_REGION_NAME = "인천광역시"
+_INCHEON_OLD_EFFECTIVE_DATE = "2024-12-04"
+_INCHEON_OLD_EDITION = re.compile(r"제484호|2024\.12\.04\.?시행")
+_INCHEON_CURRENT_EDITION = re.compile(r"제488호|2025\.12\.24\.?시행")
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
     ("청사관리", "BUILDING_MANAGEMENT"),
@@ -858,6 +873,79 @@ def _local_service_type(compact: str) -> str | None:
     if _local_general_label(compact):
         return "GENERAL"
     return None
+
+
+def _states_simple_labor_applied(compact: str) -> bool:
+    """한 문장이 단순노무용역 적용을 밝히는지 봅니다.
+
+    '(단순노무용역 적용)', '단순노무용역 적용', '단순노무에 의한 용역에 의합니다'
+    처럼 적용 사실을 적은 형태만 읽습니다. '단순노무 외'·'단순노무 제외' 같은
+    제외 표기와 '…조항은 적용하지 않습니다'처럼 적용을 배제한 문장은 읽지
+    않습니다(인천테크노파크 공고 5번).
+    """
+    if "단순노무" not in compact:
+        return False
+    if _SIMPLE_LABOR_EXCLUSION.search(compact) is not None:
+        return False
+    for match in _SIMPLE_LABOR_APPLIED.finditer(compact):
+        if _SIMPLE_LABOR_APPLIED_NEGATION.search(compact[match.end() : match.end() + 80]) is None:
+            return True
+    return False
+
+
+@lru_cache(maxsize=1)
+def _local_rules_by_edition() -> dict[tuple[str, str], dict[str, str]]:
+    """시·도·세부유형별로 시행일마다 등록된 규칙 ID 를 모읍니다.
+
+    같은 시행일에 서로 다른 규칙 ID 가 둘 이상이면(금액 띠로 갈리는 지역) 한
+    판을 고르지 않고 빈 문자열로 둡니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    grouped: dict[tuple[str, str], dict[str, str]] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        service_type = getattr(rule, "service_type", "")
+        effective_date = getattr(rule, "effective_date", "")
+        rule_id = getattr(rule, "rule_id", "")
+        if not region_name or not service_type or not effective_date or not rule_id:
+            continue
+        by_date = grouped.setdefault((region_name, service_type), {})
+        if effective_date in by_date and by_date[effective_date] != rule_id:
+            by_date[effective_date] = ""
+        else:
+            by_date[effective_date] = rule_id
+    return grouped
+
+
+def _incheon_simple_labor_key(text: _NormalizedText, general_key: str) -> str | None:
+    """인천 일반용역 키를 인용 예규 판에 맞는 단순노무 키로 바꿉니다.
+
+    인용 문장에 제484호(2024.12.04 시행)가 적혀 있으면 구판 단순노무 규칙을,
+    적혀 있지 않거나 제488호(2025.12.24 시행)를 인용하면 현행 단순노무 규칙을
+    고릅니다. 인천 외 시·도나 일반용역이 아닌 키는 바꾸지 않습니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    general = next((rule for rule in LOCAL_RULES if rule.rule_id == general_key), None)
+    if general is None:
+        return None
+    if getattr(general, "region_name", None) != _INCHEON_REGION_NAME:
+        return None
+    if getattr(general, "service_type", "") != "GENERAL":
+        return None
+    by_date = _local_rules_by_edition().get((_INCHEON_REGION_NAME, "SIMPLE_LABOR"))
+    if not by_date:
+        return None
+    compact = text.compact
+    if _INCHEON_OLD_EDITION.search(compact) is not None and (
+        _INCHEON_CURRENT_EDITION.search(compact) is None
+    ):
+        old_rule = by_date.get(_INCHEON_OLD_EFFECTIVE_DATE)
+        if old_rule:
+            return old_rule
+    latest = max(by_date)
+    return by_date.get(latest) or None
 
 
 @lru_cache(maxsize=1)
@@ -1317,6 +1405,16 @@ def _document_rule_key(
     기준만 인용한 문장의 키가 함께 나오면, 원문 근거가 강한 별표 문장의 키를 씁니다.
     """
     keys: list[tuple[str, int]] = []
+    # 공고문 계열 문서가 단순노무용역 적용을 밝히면, 같은 파일의 인천 일반용역
+    # 별표 1 인용은 단순노무 행을 고른 것으로 읽습니다. 표기가 별표 인용과 다른
+    # 문단에 떨어져도 같은 공고문 안에서 확인된 경우만 반영하고, 첨부 예규 원문
+    # 표의 '(단순노무용역 적용)' 행은 세부유형 표지로 세지 않습니다.
+    marker_files = {
+        segment.file_name
+        for segment, text in prepared
+        if _document_kind(segment.file_name) == DOC_NOTICE
+        and any(_states_simple_labor_applied(sentence) for sentence in _local_sentences(text))
+    }
     for index, (_segment, text) in enumerate(prepared):
         standard = _best_standard(_standard_matches(text))
         path_key = _standard_path_key(standard, text)
@@ -1329,6 +1427,20 @@ def _document_rule_key(
             else:
                 key = local[0]
                 level = _KEY_BASIS_ANNEX if local[1] else _KEY_BASIS_SENTENCE
+                if (
+                    level == _KEY_BASIS_ANNEX
+                    and _SIMPLE_LABOR_EXCLUSION.search(text.compact) is None
+                    and (
+                        _segment.file_name in marker_files
+                        or any(
+                            _states_simple_labor_applied(sentence)
+                            for sentence in _local_sentences(text)
+                        )
+                    )
+                ):
+                    promoted = _incheon_simple_labor_key(text, key)
+                    if promoted is not None:
+                        key = promoted
         if key is None:
             neighbor = _neighbor_text(prepared, index)
             if neighbor is not None:
