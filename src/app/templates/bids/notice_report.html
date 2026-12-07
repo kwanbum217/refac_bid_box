@@ -151,6 +151,15 @@
         color: #6b7280;
     }
 
+    .detail-report-warning {
+        margin: 8px 0 10px;
+        padding: 8px 12px;
+        border-left: 4px solid #b91c1c;
+        background: #fef2f2;
+        color: #991b1b;
+        font-size: 9.5pt;
+    }
+
     .detail-report-disclaimer {
         margin-top: 20px;
         padding: 10px 12px;
@@ -298,12 +307,12 @@
     </section>
 
     <section>
-        <h2>3. AI 추천금액</h2>
+        <h2>3. AI 예측가</h2>
         {% if facts.prediction %}
         <table class="detail-report-table">
             <tbody>
                 <tr>
-                    <th>AI 추천금액</th>
+                    <th>AI 예측가</th>
                     <td>{{ facts.prediction.ai_price|intcomma }}원</td>
                 </tr>
                 <tr>
@@ -322,6 +331,12 @@
                     <td>{{ facts.prediction.lower_limit_price|intcomma }}원</td>
                 </tr>
                 {% endif %}
+                {% if facts.prediction.below_lower_limit and facts.prediction.minimum_bid_price is not none %}
+                <tr>
+                    <th>최소 투찰 금액</th>
+                    <td>{{ facts.prediction.minimum_bid_price|intcomma }}원</td>
+                </tr>
+                {% endif %}
                 {% if facts.prediction.diff_amount is not none %}
                 <tr>
                     <th>하한가 대비</th>
@@ -338,6 +353,9 @@
                 </tr>
             </tbody>
         </table>
+        {% if facts.prediction.below_lower_limit %}
+        <p class="detail-report-warning">{{ facts.prediction.lower_limit_warning }}{% if facts.prediction.minimum_bid_price is not none %} 최소 투찰 금액은 {{ facts.prediction.minimum_bid_price|intcomma }}원입니다.{% endif %}</p>
+        {% endif %}
         {{ chart_figure(chart_map.price) }}
         {% else %}
         <p class="detail-report-empty">{{ facts.missing.prediction or "AI 예측값을 만들지 못했습니다." }}</p>
