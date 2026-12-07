@@ -1503,6 +1503,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/local_annex_edition_mapping_audit_20261208.md
+  date: '2026-12-08'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/local_annex_reread_20261015.md
   date: '2026-10-15'
   topic: 기타
