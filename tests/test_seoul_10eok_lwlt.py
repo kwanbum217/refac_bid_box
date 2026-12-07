@@ -338,7 +338,7 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 추가분을 뺀 다이제스트는 직전 값(990fdee3a52df73829d8f86b8c5e2cd2b8d9e2d325a5b2706529b4f6fd5eb08a)과 같습니다.
 # 2026-11-15 광주광역시 구판 별표 1-2 소프트웨어용역(자치구·본청) 2종을 추가하며 재생성했습니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "144100846257408718c55e2ad781010e27864219dac05cd79e424e1adc0f35ed"
+    "330232a019d98af830395ce760fb8a68713f4bce6eb0e13de44624196ae9750b"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"

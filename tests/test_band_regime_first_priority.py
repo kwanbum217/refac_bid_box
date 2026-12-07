@@ -61,6 +61,9 @@ def _resolve(
         attachment_regime=attachment_regime,
         institution_code=institution_code,
         institution_name=institution_name,
+        # 경기 별표 1-1 이 등록돼 GENERAL(1-6)과 SIMPLE_LABOR(1-1) 후보가 함께 있다.
+        # 이 시험은 첨부 판별 순서만 보므로 일반용역 선택을 명시해 기대 rule_id 를 유지한다.
+        local_service_type="GENERAL",
     )
 
 

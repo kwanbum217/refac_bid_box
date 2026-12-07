@@ -62,6 +62,16 @@ _SRC_JNGJ = f"{_COLLECTION}:349-369 (4.10 전남광주통합특별시 별표 1~6
 _SRC_GN = f"{_COLLECTION}:387-392 (4.11 경상남도 별표 1 평탄 문장)"
 _SRC_DAEGU = f"{_COLLECTION}:218-221 (4.5 대구광역시 별표 1 단순노무 평탄 문장)"
 _SRC_GG = f"{_COLLECTION}:427-461 (4.12 경기도 별표 1-2~1-6 평탄 문장)"
+# 경기 별표 1-1 단순노무는 평점산식이 HWP 수식 개체로 인쇄되어 4.12절 수집 범위 밖입니다.
+# eqscripts 추출본과 2026-04-15 시행 합본 XML 수식이 투찰률 89.95% 이상 고정 평점을 인쇄합니다.
+_SRC_GG_SIMPLE_LABOR = (
+    f"{_COLLECTION}:416-427 (4.12 경기도 별표 1-1 단순노무 산식·평탄 예외·낙찰하한율); "
+    "data/sources/qualification/files/gg/53a88f2293de_gg_748_biapyo_table.txt:10-14 "
+    "(투찰률 89.95% 이상 평점 25/45/65/85, 낙찰하한율 87.995%); "
+    "data/sources/qualification/files/gg/0de2fbf8468c_gg_elis_hist005_att001_eqscripts.txt:2-5 "
+    "(평점 = 30/50/70/90 - 5 x |89/100 - 입찰가격/예정가격| x 100); "
+    "data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:161-195 (예규 제751호 동일)"
+)
 
 # 2단계 추가 5곳은 재수집 문서 절과 EXT 원문 행을 함께 인용합니다. 충남은 원문이 비율만
 # 인쇄하고 점수는 미인쇄라 flat_score 가 산식 대입값입니다.
@@ -283,7 +293,14 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
         Decimal("200000000"): _zone("0.8825", "55", _SRC_DAEGU),
         None: _zone("0.8825", "45", _SRC_DAEGU),
     },
-    # 경기도 (예규 제748호) — 별표 1-2~1-6. 별표 1-5(보험)는 평탄 문장 없음
+    # 경기도 (예규 제748호) — 별표 1-1·1-2~1-6. 별표 1-5(보험)는 평탄 문장 없음
+    # 별표 1-1 은 기준비율 89·계수 5 라 평탄 비율이 89.95% 이고 고정 평점은 B-5 입니다.
+    "SERVC_LOCAL_GG_20250808_ATTACH_1_1": {
+        Decimal("200000000"): _zone("0.8995", "85", _SRC_GG_SIMPLE_LABOR),
+        Decimal("500000000"): _zone("0.8995", "65", _SRC_GG_SIMPLE_LABOR),
+        Decimal("1000000000"): _zone("0.8995", "45", _SRC_GG_SIMPLE_LABOR),
+        None: _zone("0.8995", "25", _SRC_GG_SIMPLE_LABOR),
+    },
     "SERVC_LOCAL_GG_20250808_ATTACH_1_2": {
         Decimal("200000000"): _zone("0.8825", "85", _SRC_GG),
         Decimal("500000000"): _zone("0.8925", "45", _SRC_GG),

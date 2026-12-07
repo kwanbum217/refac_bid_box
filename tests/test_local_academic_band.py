@@ -60,6 +60,7 @@ def _resolve(
     bid_ntce_dt: str = BID_DATE,
     estimated_price: str | None = None,
     lwlt_rate: str | None = None,
+    local_service_type: str | None = None,
 ):
     return resolve_evaluation_rule(
         category="Servc",
@@ -71,6 +72,7 @@ def _resolve(
         region_name=sido[1],
         bid_ntce_dt=bid_ntce_dt,
         estimated_price=estimated_price,
+        local_service_type=local_service_type,
     )
 
 
@@ -226,7 +228,14 @@ def test_gyeongnam_rule_is_not_overridden_by_mois(method: str) -> None:
 
 
 def test_gyeonggi_rule_is_not_overridden_by_mois() -> None:
-    result = _resolve(METHOD_UNDER_1E, sido=SIDO_GYEONGGI, contract_regime="LOCAL")
+    # 경기 별표 1-1 등록으로 GENERAL(1-6)과 SIMPLE_LABOR(1-1) 후보가 함께 있어,
+    # 이 시험의 일반용역 선택을 명시해 기대 rule_id 를 유지한다.
+    result = _resolve(
+        METHOD_UNDER_1E,
+        sido=SIDO_GYEONGGI,
+        contract_regime="LOCAL",
+        local_service_type="GENERAL",
+    )
     assert result.rule is not None
     assert result.rule.rule_id == GYEONGGI_GENERAL_RULE_ID
     assert MOIS_ACADEMIC_BAND_WARNING not in result.warnings
