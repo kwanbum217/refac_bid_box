@@ -3424,6 +3424,21 @@ def _drop_stale_lwlt_warnings(warnings: Sequence[str]) -> list[str]:
     return [warning for warning in warnings if not warning.startswith(_STALE_LWLT_WARNING_PREFIXES)]
 
 
+_CANDIDATE_ANNEX_WARNING_PREFIXES = ("후보 별표:", "추천:")
+
+
+def _drop_candidate_annex_warnings(warnings: Sequence[str]) -> list[str]:
+    """별표가 고정된 결과에서 후보 선택 안내를 뺍니다.
+
+    고정 규칙으로 계산이 확정된 공고에는 후보 별표·추천 안내가 더 이상 선택
+    대상이 아니므로 화면에 남기지 않습니다. 고정이 안 된 판정은 호출부가 이
+    함수를 거치지 않아 종전 경고가 그대로 남습니다.
+    """
+    return [
+        warning for warning in warnings if not warning.startswith(_CANDIDATE_ANNEX_WARNING_PREFIXES)
+    ]
+
+
 def _pinned_rule_lwlt_conflict(
     rule: EvaluationRule, sucsfbid_lwlt_rate: Any, estimated_price: Decimal | None
 ) -> bool:
@@ -4424,6 +4439,41 @@ def get_rule_by_id(
     for rule in rules:
         if rule.rule_id == rule_id:
             return rule
+    return None
+
+
+# 화면 기준 이름을 찾을 때 훑는 레지스트리 모음입니다. 재분류 판정의 rule_key 는
+# 시·도·기관·조달청 판을 가리지 않으므로, 표시 단계에서는 한 벌이 아니라 전부를 봅니다.
+_DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
+    POST_20260727_RULES,
+    POST_20260526_RULES,
+    PRE_20250901_RULES,
+    PRE_20230501_RULES,
+    LOCAL_RULES,
+    INSTITUTION_RULES,
+    PREDECESSOR_INSTITUTION_RULES,
+    QUALIFICATION_STANDARD_INSTITUTION_RULES,
+    MOIS_TECH_LOCAL_ANNEX_RULES,
+    MOE_CDW_RULES,
+    MOIS_ACADEMIC_BAND_RULES,
+    MOIS_TECH_BAND_RULES,
+)
+
+
+def display_rule_name_for_key(rule_key: str | None) -> str | None:
+    """규칙 키가 가리키는 레지스트리 규칙의 기준 이름을 돌려줍니다.
+
+    첨부 판정은 rule_key 를 정할 때 기준명을 문구 유형의 총칭(예: '기관 적격심사
+    세부기준')으로 남깁니다. 화면에서 그 총칭을 그대로 보여 주면 실제 적용 별표와
+    어긋나므로, 키가 가리키는 규칙의 table_name 으로 표시 이름을 정합니다.
+    """
+    key = (rule_key or "").strip().partition("@")[0]
+    if not key:
+        return None
+    for rules in _DISPLAY_RULE_COLLECTIONS:
+        for rule in rules:
+            if rule.rule_id == key:
+                return rule.table_name or rule.description or None
     return None
 
 
@@ -5560,7 +5610,10 @@ def resolve_evaluation_rule(
             method_reclass_source = None
         else:
             pinned_result = _apply_rule_lwlt(
-                RuleResolutionResult(is_blocked=False, warnings=list(result.warnings)),
+                RuleResolutionResult(
+                    is_blocked=False,
+                    warnings=_drop_candidate_annex_warnings(result.warnings),
+                ),
                 reclass_pinned_rule,
                 sucsfbid_lwlt_rate,
                 reclass_price,
