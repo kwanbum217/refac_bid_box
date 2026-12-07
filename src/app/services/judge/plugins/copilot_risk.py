@@ -397,6 +397,110 @@ _DEDUCTION_WITHHOLD_WORDS = ("지급 유보", "지급유보", "지급을 유보"
 _DEDUCTION_PERFORMANCE_FAULT = ("이행실태", "불량", "미준수", "준수하지", "지시사항 이행")
 # 산식이 명시된 감액도 귀책 삭감으로 봅니다.
 _DEDUCTION_FORMULA = ("산식", "%", "퍼센트", "일수", "1일", "점 이상", "비율", "단가")
+# 대가 삭감이 아니라 정상 정산·단가 조정·상계로 처리하는 문구입니다.
+_DEDUCTION_ADJUST_EXCLUDES = (
+    "미사용분",
+    "설계변경으로 인한 계약금액",
+    "감액 조정한 단가",
+    "비교견적",
+    "시장단가",
+    "가용 예산",
+    "이미 계약된 금액",
+    "증액 또는 감액",
+    "증액\u00b7감액",
+    "증액\u318d감액",
+    "증액\u2024감액",
+    "증액, 감액",
+    "상계",
+    "하자보수보증금",
+    "증빙자료",
+    "증빙으로 확인되지 않은",
+    "실제 지출금액",
+    "용역 수행 불가",
+    "실제 운행하지 않은 기간",
+    "예산이 확정되지 않",
+)
+# 보험·공제 상품의 자기부담금과 보장 한도 문구입니다. 대금 삭감이 아닙니다.
+_DEDUCTION_POLICY_EXCLUDES = (
+    "피보험자",
+    "보험가입",
+    "보험금",
+    "보장대상",
+    "보상대상",
+    "비급여",
+    "의료비",
+    "자기부담",
+    "본인부담",
+    "공제료",
+    "공제요율",
+    "요양급여",
+    "의료급여",
+    "국민건강보험",
+    "자배법",
+    "손해액",
+    "지급제한",
+    "면책",
+)
+# 세액공제·상생결제처럼 세제·금융 혜택을 받는 문구입니다.
+_DEDUCTION_TAX_CREDIT_EXCLUDES = (
+    "세액공제",
+    "세액감면",
+    "법인세",
+    "조세특례제한법",
+    "상생결제",
+    "금융수익",
+    "환출이자",
+    "장려금",
+)
+# 서약·법정 제재·조세 관련 해제·해지 문구입니다. 대가 삭감이 아닙니다.
+_DEDUCTION_SANCTION_EXCLUDES = (
+    "서약",
+    "부정당업자",
+    "입찰참가자격",
+)
+
+
+def _deduction_clauses(sentence: str) -> tuple[str, ...]:
+    """최상위 쉼표에서 절을 나눕니다. 괄호 안 쉼표는 나누지 않습니다."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for position, char in enumerate(sentence):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            parts.append(sentence[start:position])
+            start = position + 1
+    parts.append(sentence[start:])
+    return tuple(part.strip() for part in parts if part.strip())
+
+
+def _deduction_excluded(sentence: str) -> bool:
+    """대가 삭감이 아닌 정상 정산·보험·세제·서약 문구를 걸러냅니다.
+
+    문맥 창은 앞뒤 문장을 쉼표로 이어 붙입니다. 삭감 어휘가 있는 절과
+    제외 표지가 다른 절에 떨어져 있으면 인접 조항을 잘못 지우므로, 같은
+    절 안에 삭감 어휘와 제외 표지가 함께 있을 때만 제외합니다. 조세포탈
+    서약만은 문장 어디에 있어도 제외합니다.
+    """
+    clauses = _deduction_clauses(sentence)
+    if any("조세포탈" in clause for clause in clauses):
+        return True
+    markers = (
+        *_DEDUCTION_ADJUST_EXCLUDES,
+        *_DEDUCTION_POLICY_EXCLUDES,
+        *_DEDUCTION_TAX_CREDIT_EXCLUDES,
+        *_DEDUCTION_SANCTION_EXCLUDES,
+    )
+    for clause in clauses:
+        if not any(word in clause for word in _DEDUCTION_WORDS):
+            continue
+        if any(marker in clause for marker in markers):
+            return True
+    return False
+
 
 _LIABILITY_MARKERS = (
     "불문하고",
@@ -1210,6 +1314,8 @@ def _contract_payment_deduction(
     stage4 이동 시험이 이동 전 `_payment_deduction` 원문을 해시로 고정하므로
     실행 표에서만 바꿔 끼웁니다.
     """
+    if _deduction_excluded(sentence):
+        return None
     if "배상" in sentence or any(
         marker in sentence for marker in ("성과보증금", "착오", "산출", "내역서", "인건비", "비율")
     ):
