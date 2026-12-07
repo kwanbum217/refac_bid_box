@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,9 @@ from typing import Any
 INPUT_TOKEN_CAP = 110
 OUTPUT_TOKEN_CAP = 12
 TOTAL_TOKEN_CAP = 120
+# 구조화 출력은 JSON 한 줄이라 실제 사용량은 OUTPUT_TOKEN_CAP 아래지만, 소형
+# 모델이 중간에 멈추지 않도록 생성 상한은 넉넉히 줍니다(실측 40 이면 충분).
+STRUCTURED_OUTPUT_TOKENS = 40
 MAX_LINE_CHARS = 50
 SUMMARY_FACT_LIMIT = 6
 MAX_FACT_CHARS = 20
@@ -186,10 +190,12 @@ def _candidate_entries(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
     band_low = _as_float(distribution.get("band_low_rate_percent")) if distribution else None
     band_high = _as_float(distribution.get("band_high_rate_percent")) if distribution else None
     if band_low is not None and band_high is not None:
-        add("분포중", f"낙찰률 중앙 구간은 {_fmt(band_low)}~{_fmt(band_high)}%입니다.")
+        # band_low/high 는 분포 분위의 첫·끝(5·95분위)입니다. 25~75분위만 중앙
+        # 구간이므로 이 범위는 '대부분 구간(5~95분위)' 으로 부릅니다.
+        add("분포중", f"낙찰률 대부분 구간(5~95분위)은 {_fmt(band_low)}~{_fmt(band_high)}%입니다.")
         if rate is not None:
             position = "하단" if rate < band_low else "상단" if rate > band_high else "안쪽"
-            add("분포위", f"예측 낙찰률은 중앙 구간 {position}에 있습니다.")
+            add("분포위", f"예측 낙찰률은 대부분 구간 {position}에 있습니다.")
     sample = _as_int(distribution.get("sample_count")) if distribution else None
     if sample is not None:
         add("표본", f"최근 표본 {sample}건을 기준으로 했습니다.")
@@ -275,8 +281,12 @@ def template_summary(facts: Mapping[str, Any]) -> list[str]:
     band_low = _as_float(distribution.get("band_low_rate_percent")) if distribution else None
     band_high = _as_float(distribution.get("band_high_rate_percent")) if distribution else None
     if band_low is not None and band_high is not None and len(lines) < 3:
-        suffix = f" (표본 {sample}건)" if sample is not None else ""
-        lines.append(f"낙찰률 중앙 구간은 {_fmt(band_low)}~{_fmt(band_high)}%입니다{suffix}.")
+        line = f"낙찰률 대부분 구간(5~95분위)은 {_fmt(band_low)}~{_fmt(band_high)}%입니다."
+        if sample is not None:
+            with_sample = f"{line[:-1]} (표본 {sample}건)."
+            if len(with_sample) <= MAX_LINE_CHARS:
+                line = with_sample
+        lines.append(line)
     elif history and len(lines) < 3:
         last = _last_rate(history.get("points"))
         if last is not None:
@@ -324,14 +334,28 @@ def llm_summary(
         return _fallback(template_lines, input_est, "token_cap")
 
     messages = [{"role": "user", "content": prompt}]
+    structured = getattr(backend, "generate_structured", None)
+    use_structured = callable(structured)
     try:
-        raw = _generate_with_timeout(backend, SYSTEM_PROMPT, messages, timeout_s, OUTPUT_TOKEN_CAP)
+        if use_structured:
+            raw = _generate_structured_with_timeout(
+                backend,
+                SYSTEM_PROMPT,
+                messages,
+                _selection_schema(len(entries)),
+                timeout_s,
+                STRUCTURED_OUTPUT_TOKENS,
+            )
+        else:
+            raw = _generate_with_timeout(
+                backend, SYSTEM_PROMPT, messages, timeout_s, OUTPUT_TOKEN_CAP
+            )
     except TimeoutError:
         return _fallback(template_lines, input_est, "timeout")
     except Exception:
         return _fallback(template_lines, input_est, "backend_error")
 
-    indices = _parse_selection(raw)
+    indices = _parse_picks(raw) if use_structured else _parse_selection(raw)
     if indices is None:
         return _fallback(template_lines, input_est, "invalid_selection")
     if any(index < 1 or index > len(entries) for index in indices):
@@ -365,6 +389,44 @@ def _fallback(template_lines: list[str], input_est: int, reason: str) -> Summary
     )
 
 
+def _selection_schema(candidate_count: int) -> dict[str, Any]:
+    """후보 번호 3개를 고르는 JSON 스키마를 만듭니다.
+
+    Ollama 의 `format` 에 그대로 넣는 값이므로 모델별 문법 확장 없이 표준 JSON
+    스키마만 씁니다. 번호 상한은 그 호출의 실제 후보 수로 좁혀 범위 밖 선택을
+    애초에 생성하지 않게 합니다.
+    """
+    maximum = max(1, int(candidate_count))
+    return {
+        "type": "object",
+        "properties": {
+            "picks": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1, "maximum": maximum},
+                "minItems": 3,
+                "maxItems": 3,
+            }
+        },
+        "required": ["picks"],
+    }
+
+
+def _parse_picks(raw: str) -> list[int] | None:
+    """구조화 출력의 `{"picks": [n, n, n]}` 을 번호 목록으로 풀어냅니다."""
+    try:
+        payload = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    picks = payload.get("picks")
+    if not isinstance(picks, list) or len(picks) != 3:
+        return None
+    if any(isinstance(item, bool) or not isinstance(item, int) for item in picks):
+        return None
+    return [int(item) for item in picks]
+
+
 def _generate_with_timeout(
     backend: Any,
     system_prompt: str,
@@ -382,6 +444,34 @@ def _generate_with_timeout(
         except TypeError:
             return str(backend.generate(system_prompt, messages))
 
+    return _run_with_timeout(call, timeout_s)
+
+
+def _generate_structured_with_timeout(
+    backend: Any,
+    system_prompt: str,
+    messages: list[dict[str, str]],
+    schema: dict[str, Any],
+    timeout_s: float,
+    max_tokens: int | None = None,
+) -> str:
+    """스키마 고정 호출에도 같은 시간 상한을 둡니다."""
+
+    def call() -> str:
+        try:
+            return str(
+                backend.generate_structured(
+                    system_prompt, messages, schema=schema, max_tokens=max_tokens
+                )
+            )
+        except TypeError:
+            return str(backend.generate_structured(system_prompt, messages, schema=schema))
+
+    return _run_with_timeout(call, timeout_s)
+
+
+def _run_with_timeout(call: Any, timeout_s: float) -> str:
+    """한 번짜리 스레드에서 호출을 실행하고 만료 시 TimeoutError 를 냅니다."""
     executor = ThreadPoolExecutor(max_workers=1)
     future = executor.submit(call)
     try:
@@ -531,12 +621,23 @@ def _distribution_texts(facts: Mapping[str, Any]) -> list[str]:
                     break
         if picked:
             lines.append("낙찰률 분포는 " + ", ".join(picked) + "입니다.")
+        central: dict[int, float] = {}
+        for target in (25, 75):
+            for index, percentile in enumerate(percentiles):
+                if percentile == target and index < len(rates):
+                    value = _as_float(rates[index])
+                    if value is not None:
+                        central[target] = value
+                    break
+        if len(central) == 2:
+            lines.append(f"중앙 구간(25~75분위)은 {_fmt(central[25])}%~{_fmt(central[75])}%입니다.")
     band_low = _as_float(distribution.get("band_low_rate_percent"))
     band_high = _as_float(distribution.get("band_high_rate_percent"))
     sample = _as_int(distribution.get("sample_count"))
     if band_low is not None and band_high is not None:
+        # band 값은 분위 배열의 양 끝(5·95분위)입니다. 25~75분위만 중앙 구간입니다.
         suffix = f"이며 표본은 {sample}건입니다." if sample is not None else "입니다."
-        lines.append(f"중앙 구간은 {_fmt(band_low)}%~{_fmt(band_high)}%{suffix}")
+        lines.append(f"낙찰률 대부분 구간(5~95분위)은 {_fmt(band_low)}%~{_fmt(band_high)}%{suffix}")
     return lines[:4] or [_missing_reason(facts, "distribution")]
 
 

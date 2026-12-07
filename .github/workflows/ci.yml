@@ -419,6 +419,12 @@ jobs:
       - name: Run report text token cap tests
         run: uv run pytest tests/test_report_text_20261204.py tests/test_report_summary_select_20261204.py -q -p no:cacheprovider
 
+      # 공고분석 보고서 실기 확인 결함(구조화 요약·하한가 경고·분위 문구·PDF 쪽
+      # 낭비)의 회귀를 전량 시험과 별도로 빠르게 확인합니다. 가짜 백엔드와 합성
+      # 계약 dict 만 쓰고 운영 Ollama·DB·네트워크에 닿지 않습니다.
+      - name: Run notice report fix tests
+        run: uv run pytest tests/test_notice_report_fixes_20261207.py -q -p no:cacheprovider
+
       # MySQL 8 은 외래 키가 쓰는 인덱스를 drop_index 로 지우면 error 1553 으로
       # 거부합니다. SQLite 는 이 순서를 문제 삼지 않아 전량 pytest 만으로는
       # 드러나지 않으므로, 모든 리비전의 op 호출 순서를 가짜 op 로 기록해

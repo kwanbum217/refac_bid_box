@@ -593,7 +593,11 @@ def _report_llm_backend() -> Any:
 
 
 def _report_summary(facts: dict[str, Any]) -> Any:
-    """웹 화면과 PDF 가 같은 운영 LLM 백엔드로 3줄 요약을 만듭니다."""
+    """웹 화면과 PDF 가 같은 운영 LLM 백엔드로 3줄 요약을 만듭니다.
+
+    Ollama 백엔드는 후보 번호를 JSON 스키마로 고정한 구조화 출력 경로를 쓰고,
+    그 경로가 없는 백엔드(Gemini)는 기존 자유 텍스트 경로를 그대로 씁니다.
+    """
     return llm_summary(facts, backend=_report_llm_backend())
 
 
@@ -635,9 +639,11 @@ def bid_notice_report(
 ):
     """공고분석 보고서 웹 화면.
 
-    3줄 요약, 공고내용·심사방법·AI 추천금액·AI 추천근거 절, 그래프 4종,
-    독소조항 절을 한 문서로 렌더합니다. 열람은 기존 리포트와 같이
-    `deep_report` 기능으로 정산하며, 한도를 넘으면 같은 403 안내를 돌려줍니다.
+    3줄 요약, 공고내용·심사방법·AI 예측가·AI 추천근거 절, 그래프 4종,
+    독소조항 절을 한 문서로 렌더합니다. AI 예측가가 낙찰하한가 미만이면
+    적격심사 경고와 최소 투찰 금액을 같은 표에 함께 찍습니다. 열람은 기존
+    리포트와 같이 `deep_report` 기능으로 정산하며, 한도를 넘으면 같은 403
+    안내를 돌려줍니다.
     """
     if user is None:
         return _login_redirect(request)
