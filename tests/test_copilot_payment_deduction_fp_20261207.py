@@ -88,6 +88,49 @@ class TestPaymentDeductionFalsePositiveTypes:
         assert not _payment_matches(_units(sentence)), "서약서 문장을 대가 삭감으로 오탐"
 
 
+class TestDeductionExcludeMarkerContext:
+    """제외 마커가 있어도 같은 절의 귀책 감액·이의 제한은 걸러내지 않아야 합니다.
+
+    마커별로 '마커 + 귀책 감액/이의 제한'은 참 대가 삭감이고,
+    '마커만 있는 정상 정산'은 대가 삭감이 아닙니다.
+    """
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            # 미사용분 + 일방 감액 + 이의 제한
+            "안전보건관리비 미사용분이라도 계약금액을 일방적으로 감액하며 이의를 제기할 수 없다.",
+            # 손해액 + 귀책 배상액 공제
+            "계약상대자의 귀책사유로 발생한 손해액을 계약금액에서 공제한다.",
+            # 증빙자료 + 귀책 감액
+            "증빙자료를 제출하지 않은 귀책사유가 있는 경우 계약금액을 감액한다.",
+            # 보험가입 + 귀책 감액
+            "보험가입 증권을 제출한 귀책사유 발생 시 계약금액을 감액한다.",
+        ],
+    )
+    def test_marker_with_fault_detected(self, industry_flag, sentence: str):
+        industry_flag(True)
+        assert _payment_matches(_units(sentence)), f"마커 충돌 참 대가 삭감 미탐지: {sentence}"
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            # 미사용분만 있는 정상 정산
+            "안전보건관리비 미사용분은 계약단가 기준으로 감액 정산한다.",
+            # 손해액·보험가입만 있는 보험 정산
+            "계약상대자의 손해액을 보험가입 한도 내에서 공제한다.",
+            # 증빙자료·실지출 정산
+            (
+                "증빙자료가 제출되지 않거나 실제 지출금액이 계약금액 산정 기준에 미달하는 경우 "
+                "그 차액에 대하여 대가 지급이 제한되거나 감액 정산될 수 있다."
+            ),
+        ],
+    )
+    def test_marker_without_fault_not_detected(self, industry_flag, sentence: str):
+        industry_flag(True)
+        assert not _payment_matches(_units(sentence)), f"정상 정산 오탐: {sentence}"
+
+
 class TestPaymentDeductionTruePositives:
     """오탐 유형을 제외해도 참 대가 삭감은 계속 탐지되어야 합니다."""
 

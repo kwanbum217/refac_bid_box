@@ -458,6 +458,15 @@ _DEDUCTION_SANCTION_EXCLUDES = (
     "부정당업자",
     "입찰참가자격",
 )
+# 제외 표지가 있어도 같은 절에 이 어구가 함께 있으면 대가 삭감으로 봅니다.
+# 귀책·일방 감액·이의 제한이 붙은 문장은 정상 정산이 아닙니다.
+_DEDUCTION_COERCIVE = (
+    *_DEDUCTION_NO_OBJECTION,
+    "귀책",
+    "위반",
+    "일방적으로 감액",
+    "일방 감액",
+)
 
 
 def _deduction_clauses(sentence: str) -> tuple[str, ...]:
@@ -482,23 +491,25 @@ def _deduction_excluded(sentence: str) -> bool:
 
     문맥 창은 앞뒤 문장을 쉼표로 이어 붙입니다. 삭감 어휘가 있는 절과
     제외 표지가 다른 절에 떨어져 있으면 인접 조항을 잘못 지우므로, 같은
-    절 안에 삭감 어휘와 제외 표지가 함께 있을 때만 제외합니다. 조세포탈
-    서약만은 문장 어디에 있어도 제외합니다.
+    절 안에 삭감 어휘와 제외 표지가 함께 있을 때만 제외합니다. 다만 같은
+    절에 귀책·일방 감액·이의 제한 어구가 있으면 정상 정산이 아니므로
+    제외하지 않습니다. 조세포탈 서약만은 문장 어디에 있어도 제외합니다.
     """
     clauses = _deduction_clauses(sentence)
     if any("조세포탈" in clause for clause in clauses):
         return True
-    markers = (
-        *_DEDUCTION_ADJUST_EXCLUDES,
-        *_DEDUCTION_POLICY_EXCLUDES,
-        *_DEDUCTION_TAX_CREDIT_EXCLUDES,
-        *_DEDUCTION_SANCTION_EXCLUDES,
-    )
+    settlement_markers = (*_DEDUCTION_ADJUST_EXCLUDES, *_DEDUCTION_POLICY_EXCLUDES)
+    strict_markers = (*_DEDUCTION_TAX_CREDIT_EXCLUDES, *_DEDUCTION_SANCTION_EXCLUDES)
     for clause in clauses:
         if not any(word in clause for word in _DEDUCTION_WORDS):
             continue
-        if any(marker in clause for marker in markers):
+        if any(marker in clause for marker in strict_markers):
             return True
+        if not any(marker in clause for marker in settlement_markers):
+            continue
+        if any(marker in clause for marker in _DEDUCTION_COERCIVE):
+            continue
+        return True
     return False
 
 
@@ -1353,11 +1364,17 @@ def _contract_payment_deduction(
     if any(marker in sentence for marker in ("부가가치세", "부가세")) and "계약금액" in sentence:
         return None
     if (
-        any(marker in sentence for marker in _DEDUCTION_FAULT_BROAD_V4)
-        and any(word in sentence for word in _DEDUCTION_AMOUNT)
+        any(word in sentence for word in _DEDUCTION_AMOUNT)
         and any(word in sentence for word in _DEDUCTION_WORDS)
+        and (
+            any(marker in sentence for marker in _DEDUCTION_FAULT_BROAD_V4)
+            or any(marker in sentence for marker in _DEDUCTION_COERCIVE)
+        )
     ):
-        return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, "caution")
+        level = (
+            "high" if any(phrase in sentence for phrase in _DEDUCTION_NO_OBJECTION) else "caution"
+        )
+        return _industry_finding(PAYMENT_DEDUCTION, unit, sentence, level)
     # 과업지시서 미준수·이행 부진을 이유로 대금 지급을 보류하는 문구입니다.
     if (
         any(marker in sentence for marker in _DEDUCTION_WITHHOLD_WORDS)
