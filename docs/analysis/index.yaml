@@ -1635,6 +1635,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/manual_eval_rule_key_precision_20261208.md
+  date: '2026-12-08'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/manual_reclass_evidence_20261203.md
   date: '2026-12-03'
   topic: 기타
