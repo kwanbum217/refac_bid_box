@@ -2,7 +2,7 @@
 
 > **작성일**: 2026-12-08
 > **대상**: `src/app/services/method_reclass_rules.py` `_local_service_type`(시·도 별표 세부유형 선택)
-> **스냅숏**: `.cache/manual_eval/out.jsonl` 6,208건(수집 진행 중), 텍스트 캐시 23,273개 파일
+> **스냅숏**: `.cache/manual_eval/out.jsonl` 6,208건(수집 진행 중), 텍스트 캐시 `.cache/manual_eval/texts/`
 > **선행 문서**: `docs/analysis/manual_eval_reclass_pin_20261207.md` (무작위 30건 대조, 불일치 4건)
 > **시험**: `tests/test_manual_eval_rule_key_precision_20261208.py` (8건)
 > **판정**: 기존 불일치 4건 중 3건 교정, 1건은 원문 근거 확인 후 키 유지. 새 60건 불일치 0.
@@ -33,6 +33,7 @@
 - 수집은 아직 진행 중입니다. 이 문서의 수치는 **6,208건 스냅숏 기준**이며, 최종 8,637건
   재측정은 코디네이터가 수행합니다.
 - 텍스트 캐시가 없는 2,430건은 판정 자체를 다시 하지 못해 측정에서 제외했습니다.
+  `out.jsonl` 6,208건 가운데 1건도 텍스트 캐시가 없어 재판정에서 빠졌습니다.
 
 ---
 
