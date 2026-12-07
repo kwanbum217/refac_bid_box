@@ -140,6 +140,19 @@ def test_lower_limit_sentence_only_leaves_rule_key_empty() -> None:
     assert verdict.rule_key is None
 
 
+def test_annex_sentence_labor_cost_simple_labor_does_not_pin_simple_key() -> None:
+    """반려 리뷰 반례: 별표1-6을 적용하는 문장의 원가 조항 '단순노무'는 세부유형이 아니다."""
+    verdict = _judge(
+        _decision(
+            "경기도 일반용역 적격심사세부기준 별표1-6에 따라 심사하며 "
+            "단순노무 노무비 및 보험료는 별도 계상합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == "SERVC_LOCAL_GG_20250808_ATTACH_1_6"
+
+
 # --------------------------------------------------------------------------- #
 # (3) 원문에 별표 근거가 있는 인용은 그 별표를 그대로 고정한다
 # --------------------------------------------------------------------------- #

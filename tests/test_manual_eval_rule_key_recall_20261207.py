@@ -12,6 +12,9 @@ F3(정보통신용역 표기 동의어)을 고정합니다.
 - F2: 시·도·세부유형은 근거 문단에서 확정하고 별표만 같은 파일 앞뒤 문단에서
   보충합니다.
 - F3: '정보통신용역'은 소프트웨어(SW) 세부유형 표기의 동의어입니다.
+- 반려 리뷰(2026-12-07) 반례: 기준 이름 안의 '심사'는 적용 어구가 아니고, 별표가 있는
+  문장도 원가 항목의 '단순노무'를 세부유형으로 쓰지 않으며, 이웃 문단은 별표 번호만
+  보충하고, '정보통신공사'·'정보통신망'은 SW 표기가 아닙니다.
 
 새 심볼 import 는 시험 함수 안에서 합니다. 기준 코드에서 수집 오류가 아니라
 단언 실패가 되게 하기 위해서입니다.
@@ -200,3 +203,92 @@ def test_plain_simple_labor_key_stays_unchanged() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.rule_key == GG_SIMPLE
+
+
+# --------------------------------------------------------------------------- #
+# (5) 반려 리뷰 반례: 적용 어구 없는 문장, 별표 문장의 원가 조항, 이웃 세부유형 누수,
+#     정보통신 부분문자열 과대 매핑
+# --------------------------------------------------------------------------- #
+
+
+def test_reference_list_without_application_verb_leaves_key_empty() -> None:
+    """적용 어구 없이 기준 이름과 세부유형만 나열한 문장은 키를 내지 않는다.
+
+    '적격심사 세부기준'의 '심사'는 기준 이름 자체이므로 적용 어구로 세지 않는다.
+    """
+    verdict = _judge("경기도 일반용역 적격심사세부기준 기타일반용역. " + _DECISION)
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_reference_list_with_annex_without_application_verb_leaves_key_empty() -> None:
+    """별표가 있어도 적용 어구가 없는 나열 문장은 키를 내지 않는다."""
+    verdict = _judge("경기도 일반용역 적격심사세부기준 별표1-6 기타일반용역. " + _DECISION)
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_annex_sentence_with_labor_cost_simple_labor_does_not_pin_simple_key() -> None:
+    """반례: 별표1-6 적용 문장의 원가 조항 '단순노무'로 단순노무 별표를 고정하지 않는다."""
+    verdict = _judge(
+        _with_decision(
+            "경기도 일반용역 적격심사세부기준 별표1-6에 따라 심사하며 "
+            "단순노무 노무비 및 보험료는 별도 계상합니다."
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key != GG_SIMPLE
+    assert verdict.rule_key == GG_GENERAL
+
+
+def test_neighbor_paragraph_with_other_service_type_does_not_leak() -> None:
+    """근거 문단에 세부유형이 없으면 이웃 문단의 다른 세부유형을 빌려오지 않는다.
+
+    경기에는 별표 3 이 등록돼 있지 않으므로 이웃 문단의 '[별표3] 정보통신용역'은
+    근거 문단의 적용 유형을 대신하지 못한다.
+    """
+    verdict = _judge_segments(
+        ("지침.hwp", "문단 29", "경기도 일반용역 적격심사세부기준 적용"),
+        ("지침.hwp", "문단 30", "[별표3] 정보통신용역 적격심사세부기준"),
+        ("입찰공고문.pdf", "문단 5", _DECISION),
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_split_annex_and_type_sentences_pin_key() -> None:
+    """줄바꿈으로 끊긴 기준 인용을 같은 문단 안에서 이어 읽는다."""
+    verdict = _judge(
+        "경기도 일반용역 적격심사세부기준 [별표1-1] 4. 추정가격 2억원 미만인 용역 가-2. "
+        "단순노무에 의한 용역에 의해 심사하며 종합평점이 95점 이상인 자를 낙찰자로 "
+        "결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_SIMPLE
+
+
+def test_information_communication_construction_is_not_sw() -> None:
+    """'정보통신공사'는 용역 표기가 아니므로 SW 세부유형으로 읽지 않는다."""
+    verdict = _judge(
+        _with_decision(
+            "경상북도 일반용역 적격심사세부기준에 의거 한국정보통신공사 협력사 실적을 인정합니다"
+        )
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+
+
+def test_information_communication_network_is_not_sw() -> None:
+    """'정보통신망'도 마찬가지로 SW 세부유형 표기가 아니다."""
+    verdict = _judge(
+        _with_decision("경기도 일반용역 적격심사세부기준에 따라 정보통신망 구축 실적을 인정합니다")
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
