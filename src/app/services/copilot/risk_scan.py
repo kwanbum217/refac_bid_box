@@ -128,6 +128,19 @@ _PERIOD_VALUE_RESIDUE = re.compile(
     r"^[0-9\s~∼～\-–—.,:()\[\]부터까지시분월년일개]*$"  # noqa: RUF001
 )
 _PERIOD_COUNT_TOKEN = re.compile(r"[0-9]{1,3}\s*(?:년|개월|일)")
+# 제재·벌점·해지 표의 칸 표지입니다. '(최근3년 과업기간 누적일수)'처럼 기간 어구가
+# 들어 있어도 누적일수·해지 칸의 숫자는 계약기간 값이 아니므로 이어붙이지 않습니다.
+_PERIOD_SANCTION_MARKERS = (
+    "누적일수",
+    "누적",
+    "제재",
+    "벌점",
+    "감점",
+    "계약해지",
+    "불성실",
+    "환수",
+    "위반",
+)
 # 계약기간 인용을 비교할 때 무시하는 구분자입니다.
 _PERIOD_SIGNATURE_SKIPS = frozenset(":;,.()[]{}·ㆍ‧‥~∼～-–—")  # noqa: RUF001
 
@@ -366,6 +379,9 @@ class _PeriodCarry:
         stripped = text.strip()
         if not stripped:
             return
+        if _is_period_sanction_cell(stripped):
+            self._clear()
+            return
         if _is_period_heading(stripped):
             self._heading = stripped
             self._cells = []
@@ -399,6 +415,15 @@ class _PeriodCarry:
         self._heading = ""
         self._cells = []
         self._values = ""
+
+
+def _is_period_sanction_cell(text: str) -> bool:
+    """제재·벌점·해지 표의 칸인지 봅니다.
+
+    `(최근3년 과업기간 누적일수)`, `계약해지`, `불성실 대행사무`처럼 기간 어구를
+    포함해도 제재 표의 칸은 계약기간 머리글이나 값이 아닙니다.
+    """
+    return any(marker in text for marker in _PERIOD_SANCTION_MARKERS)
 
 
 def _is_period_value_cell(text: str) -> bool:

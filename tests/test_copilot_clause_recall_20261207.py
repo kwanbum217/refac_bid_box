@@ -46,10 +46,23 @@ EXTRA_COLLUSION_DAMAGES = (
 )
 # 시작·종료 시점을 계약 체결일과 사건 완료 시점으로 적어 일수를 셀 수 없는 문장입니다.
 PERIOD_EVENT_END = "다. 과업기간: 계약 체결일 ~ 2027년 2차 정기 채용 필기전형 결과 보고 완료 시까지"
+# 안전 의무 문구가 섞여 있어도 사고 책임을 계약상대자에게 지우는 문장입니다.
+LIABILITY_SAFETY_ACCIDENT_EQUIPMENT = (
+    "본 용역 작업 시 발생되는 제반사고 (기기 파손, 안전사고 등)에 대하여 "
+    "용역 업체가 일체의 민·형사상 책임을 지며"
+)
+LIABILITY_PLAIN_SAFETY_ACCIDENT = "용역 수행 중 안전사고에 대하여 모든 책임을 지며"
+LIABILITY_TRAFFIC_ACCIDENT_DAMAGE = (
+    "운행 도중 공사 및 제3자에게 발생한 모든 사고재해 및 손해일체를 단독으로 "
+    "보상하여야 하며, 민·형사상의 책임을 진다"
+)
 
 POSITIVE_CASES = (
     (PAYMENT_DEDUCTION, PAYMENT_WITHHOLD_FRAGMENT),
     (LIABILITY_SHIFT, LIABILITY_ACCIDENT_INTERLEAVED),
+    (LIABILITY_SHIFT, LIABILITY_SAFETY_ACCIDENT_EQUIPMENT),
+    (LIABILITY_SHIFT, LIABILITY_PLAIN_SAFETY_ACCIDENT),
+    (LIABILITY_SHIFT, LIABILITY_TRAFFIC_ACCIDENT_DAMAGE),
     (EXTRA_COMPENSATION, EXTRA_COLLUSION_DAMAGES),
     (PERIOD, PERIOD_EVENT_END),
 )
@@ -184,3 +197,25 @@ def test_period_heading_does_not_bind_other_column_date(industry_flag) -> None:
         )
         == []
     )
+
+
+def test_period_ignores_sanction_table_count_columns(industry_flag) -> None:
+    # 제재 표의 '(최근3년 과업기간 누적일수)' 칸은 기간 어구를 품고 있어도
+    # 계약기간이 아닙니다. R25BK01223257 공고에서 3년을 1095일로 잘못 읽었습니다.
+    industry_flag(True)
+
+    found = _findings(
+        (
+            "과업 미수행 금액 환수",
+            "10일 이상",
+            "(최근3년 과업기간 누적일수)",
+            "(조례 제21조 2호)",
+            "계약해지",
+            "-",
+            "-",
+            "불성실 대행사무",
+        ),
+        PERIOD,
+    )
+
+    assert [finding for finding in found if finding.value is not None] == []

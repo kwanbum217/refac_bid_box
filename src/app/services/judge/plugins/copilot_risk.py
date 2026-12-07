@@ -129,6 +129,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 # 인용을 기간 어구와 첫 값까지만 남길 때의 최대 길이입니다.
 _PERIOD_CORE_LIMIT = 60
 # '기간'을 포함하지만 계약 수행 기간이 아닌 정상 문맥입니다.
+# 제재 표의 누적일수 칸은 기간 어구 뒤에 붙어도 계약기간 값이 아닙니다.
+_PERIOD_SANCTION_TAILS = ("누적일수", "누적 일수", "누적", "벌점", "제재", "해지일수")
+_PERIOD_SANCTION_TAIL_LIMIT = 24
 _PERIOD_EXCLUDES = (
     "평가",
     "실적",
@@ -445,9 +448,50 @@ _LIABILITY_SAFETY_WORDS = (
     "책임자",
     "안전관리",
 )
-# 사고 책임 문장에서 정상 안전 의무를 가려내는 좁은 표지입니다. '근로자'·'임금'처럼
-# 넓은 말은 두 단 PDF가 섞이며 사고 책임 조항에 딸려 들어오므로 쓰지 않습니다.
-_LIABILITY_SAFETY_DUTY_WORDS = ("산재", "산업재해", "안전", "재해", "예방", "방지")
+# '근로자'는 두 단 PDF가 섞인 사고 책임 문장에 딸려 들어와 조항을 가리므로 제외어에서
+# 뺍니다. 나머지 넓은 표지는 정상 안전 의무 문장을 가리는 데 계속 씁니다.
+_LIABILITY_SAFETY_WORDS_V5 = tuple(word for word in _LIABILITY_SAFETY_WORDS if word != "근로자")
+# 정상 안전관리 '의무' 문장을 가려내는 좁은 표지입니다. '안전'·'재해'·'예방' 같은
+# 낱말은 사고 책임 조항에도 흔히 들어가므로 낱말 하나로 제외하지 않고, 의무를
+# 지우는 어구('안전교육', '재해 예방 조치')로만 봅니다. '근로자'·'임금'처럼 넓은
+# 말은 두 단 PDF가 섞이며 사고 책임 조항에 딸려 들어오므로 쓰지 않습니다.
+_LIABILITY_SAFETY_DUTY_WORDS = (
+    "안전교육",
+    "안전관리",
+    "안전대책",
+    "안전점검",
+    "안전지도",
+    "안전수칙",
+    "재해예방",
+    "재해 예방",
+    "예방조치",
+    "예방 조치",
+    "예방활동",
+    "예방 활동",
+    "예방점검",
+    "방지대책",
+    "방지 대책",
+)
+# 위 의무 표지가 있어도 사고 책임 일체를 계약상대자에게 지우는 문장은 제외하지
+# 않습니다. '민·형사상'은 두 단 PDF에서 가운뎃점이 여러 모양으로 들어오므로
+# 표기를 모두 받아 둡니다.
+_LIABILITY_ACCIDENT_ACCOUNT = (
+    "민형사상",
+    "민·형사상",
+    "민\u2024형사상",
+    "민\u318d형사상",
+    "민, 형사상",
+    "민,형사상",
+    "손해일체",
+    "손해 일체",
+    "단독으로 보상",
+    "전적으로",
+)
+# 주체를 밝히지 않아도 사고 책임을 '모든·일체'로 지우는 문형입니다. 사고 표지와
+# 책임 표지가 한 절 안에서 가까이 붙어 있을 때만 봅니다.
+_ACCIDENT_FULL_ACCOUNT = re.compile(
+    r"사고[^,.]{0,24}(?:모든|일체의)\s*책임|(?:모든|일체의)\s*책임[^,.]{0,24}사고"
+)
 # 불가항력 사유로 발주기관이 사업·계약을 일방 취소하는 문구입니다.
 _TERMINATION_CANCEL = ("계약을 취소", "계약 취소", "사업을 취소", "용역을 취소")
 _TERMINATION_FORCE_MAJEURE = (
@@ -941,7 +985,10 @@ def _period_window(sentence: str, match: re.Match[str]) -> str:
 def _period_excluded(sentence: str, match: re.Match[str]) -> bool:
     """기간 어구 앞에 다른 기간을 가리키는 말이 붙었는지 봅니다."""
     head = sentence[max(0, match.start() - 40) : match.start()]
-    return any(marker in head for marker in _PERIOD_EXCLUDES)
+    if any(marker in head for marker in _PERIOD_EXCLUDES):
+        return True
+    tail = sentence[match.end() : match.end() + _PERIOD_SANCTION_TAIL_LIMIT]
+    return any(marker in tail for marker in _PERIOD_SANCTION_TAILS)
 
 
 def _open_started_period(local: str) -> bool:
@@ -1235,6 +1282,17 @@ def _liability_shift(
     return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
 
 
+def _safety_duty_only(sentence: str) -> bool:
+    """정상 안전관리 의무만 적은 문장인지 봅니다.
+
+    '안전교육을 실시하여야 한다'처럼 의무만 정한 문장은 제외하되, 같은 문장이
+    사고 책임 일체를 계약상대자에게 지우면 제외하지 않습니다.
+    """
+    if not any(word in sentence for word in _LIABILITY_SAFETY_DUTY_WORDS):
+        return False
+    return not any(marker in sentence for marker in _LIABILITY_ACCIDENT_ACCOUNT)
+
+
 def _contract_liability_shift(
     sentence: str,
     unit: TextUnit,
@@ -1283,7 +1341,25 @@ def _contract_liability_shift(
             or "발생한 사고에 대하여 책임" in sentence
         )
         and any(marker in sentence for marker in ("부담", "진다", "져야", "책임을 지"))
-        and not any(word in sentence for word in _LIABILITY_SAFETY_DUTY_WORDS)
+        and not any(word in sentence for word in _LIABILITY_SAFETY_WORDS_V5)
+        and not _safety_duty_only(sentence)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    # 주체를 밝히지 않아도 사고 책임을 '모든·일체'로 지우는 문장입니다.
+    if (
+        not fault_limited
+        and _ACCIDENT_FULL_ACCOUNT.search(sentence) is not None
+        and any(marker in sentence for marker in ("진다", "져야", "책임을 지", "부담"))
+        and not _safety_duty_only(sentence)
+    ):
+        return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    # 사고재해·손해 일체를 단독 보상하게 하고 민·형사상 책임까지 지우는 문장입니다.
+    if (
+        not fault_limited
+        and any(marker in sentence for marker in ("손해일체", "손해 일체", "단독으로 보상"))
+        and any(marker in sentence for marker in ("사고", "재해"))
+        and "책임" in sentence
+        and not _safety_duty_only(sentence)
     ):
         return _industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
     if (
