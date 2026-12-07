@@ -57,7 +57,8 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # 2026-11-29 서울 GENERAL 대표 하한율 삭제(lwlt_rate None)로 갱신
     # 2026-11-29 경기 보험 출처 표기 보강으로 갱신
     # 2026-12-07 경기도 별표 1-1 단순노무(기준 89·계수 5·통과 95) 추가로 갱신했습니다.
-    "LOCAL_RULES": "6b8aa82ff5ec5373",
+    # 2026-12-07 경상남도 청사관리용역 별표 1 단순노무(계수 20·통과 95) 추가로 갱신했습니다.
+    "LOCAL_RULES": "15444f515ae60899",
     "MOIS_ACADEMIC_BAND_RULES": "e7e2960460553ba0",
     "INSTITUTION_RULES": "f37501c91f5cf496",
 }

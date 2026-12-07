@@ -2693,6 +2693,11 @@ _METHOD_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("수요기관 지정형", "DEMAND_AGENCY"),
     ("학술연구", "ACADEMIC"),
     ("어장", "FISHERY_CLEANUP"),
+    # 청사관리용역은 위 표기와 겹치지 않을 때만 세부유형으로 읽습니다. 다른 표기보다
+    # 뒤에 두어 '폐기물'·'시설분야' 등 기존 표기가 있는 낙찰방법명의 세부유형을 바꾸지
+    # 않습니다. BUILDING_MANAGEMENT 별표가 없는 시·도는 아래에서 GENERAL·미판정으로
+    # 되돌려 종전 판정을 그대로 유지합니다.
+    ("청사관리", "BUILDING_MANAGEMENT"),
 )
 _PROCUREMENT_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("폐기물", "WASTE"),
@@ -3104,6 +3109,16 @@ def _select_local_rule(
                 # 새 표지로 계산할 별표가 없는 지역은 종전 UNRESOLVED 판정을 유지해
                 # 차단 코드(LOCAL_SERVICE_TYPE_UNRESOLVED 등)를 바꾸지 않습니다.
                 service_type, basis = "GENERAL", "UNRESOLVED"
+
+    # 청사관리용역 표기는 그 세부유형 별표가 등록된 시·도에서만 세부유형을 바꿉니다.
+    # 등록되지 않은 시·도는 표기가 없던 종전과 똑같이 GENERAL·미판정 판정을 유지해,
+    # 일반/단순노무 후보가 갈리는 지역의 차단 결과를 바꾸지 않습니다.
+    if (
+        basis == "METHOD_NAME"
+        and service_type == "BUILDING_MANAGEMENT"
+        and not any(rule.service_type == "BUILDING_MANAGEMENT" for rule in region_rules)
+    ):
+        service_type, basis = "GENERAL", "UNRESOLVED"
 
     if basis == "UNRESOLVED":
         general = [rule for rule in region_rules if rule.service_type == "GENERAL"]

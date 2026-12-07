@@ -525,6 +525,7 @@ _LOCAL_REGION_ALIASES: dict[str, str] = {
 _LOCAL_REGION_PATTERN = re.compile("|".join(sorted(_LOCAL_REGION_ALIASES, key=len, reverse=True)))
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
+    ("청사관리", "BUILDING_MANAGEMENT"),
     ("단순노무", "SIMPLE_LABOR"),
     ("폐기물", "WASTE"),
     ("시설분야", "FACILITY"),
@@ -661,21 +662,25 @@ def _local_service_type(compact: str) -> str | None:
 
 
 def _local_rule_key(text: _NormalizedText) -> str | None:
-    """시·도 일반용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
+    """시·도 일반용역·청사관리용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
 
-    시·도 명칭, '일반용역', 적격심사 세부기준·지침, 세부유형, '별표 n' 이 같은 문장에
-    있어야 합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
+    시·도 명칭, '일반용역' 또는 '청사관리용역', 적격심사 세부기준·지침, 세부유형, '별표 n'
+    이 같은 문장에 있어야 합니다. 청사관리용역 기준은 제2조가 배점기준을 별표 1 하나로
+    정하므로, '일반용역' 없이 기준 이름만 인용한 문장은 별표 번호 없이도 그 별표로
+    해석합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
     근사하지 않고 None 입니다.
     """
     for sentence in _split_sentences(text.display):
         compact = _normalize(sentence).compact
         if not compact:
             continue
-        if "적격심사" not in compact or "일반용역" not in compact:
+        if "적격심사" not in compact or not ("일반용역" in compact or "청사관리" in compact):
             continue
         if "세부기준" not in compact and "세부지침" not in compact:
             continue
-        if _TABLE_REF.search(compact) is None:
+        if ("일반용역" in compact or "청사관리" not in compact) and _TABLE_REF.search(
+            compact
+        ) is None:
             continue
         if _LOCAL_CITATION_VERB.search(compact) is None:
             continue

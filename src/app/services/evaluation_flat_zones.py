@@ -60,6 +60,16 @@ _SRC_ULSAN = f"{_COLLECTION}:289-304 (4.8 울산광역시 별표 1·1-1·2 평�
 _SRC_CB = f"{_COLLECTION}:322-331 (4.9 충청북도 별표 1 평탄 문장)"
 _SRC_JNGJ = f"{_COLLECTION}:349-369 (4.10 전남광주통합특별시 별표 1~6 평탄 문장)"
 _SRC_GN = f"{_COLLECTION}:387-392 (4.11 경상남도 별표 1 평탄 문장)"
+# 경남 청사관리용역 별표 1 은 별도 문서입니다. 네 구간 모두 투찰률 88.25% 이상 평점을
+# B-5(25/45/65/85)로 고정합니다(ac96024ea5b6_gn_att1.bin BodyText/Section0 문단
+# 83, 285, 484, 682).
+_SRC_GN_CHEONGSA = (
+    "docs/analysis/local_hwp_annex_lwlt_20261006.md:179 (경상남도 청사관리용역 "
+    "적격심사 세부기준 HWP 판독표); "
+    "data/sources/qualification/files/gn/ac96024ea5b6_gn_att1.bin "
+    "BodyText/Section0 문단 83,285,484,682 (청사관리용역 별표 1 1~4. 투찰률 88.25% 이상 "
+    "평점 25/45/65/85)"
+)
 _SRC_DAEGU = f"{_COLLECTION}:218-221 (4.5 대구광역시 별표 1 단순노무 평탄 문장)"
 _SRC_GG = f"{_COLLECTION}:427-461 (4.12 경기도 별표 1-2~1-6 평탄 문장)"
 # 경기 별표 1-1 단순노무는 평점산식이 HWP 수식 개체로 인쇄되어 4.12절 수집 범위 밖입니다.
@@ -288,6 +298,9 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     # 경상남도 (공고 제2023-23호) — 별표 1 평탄 단서가 30억원 미만에만 걸려 30억원 이상은
     # 평탄 없음. 추출 원문: EXT/qual_raw/5.txt:54,300,548,794 (별표 1 1~4 입찰가격 평점산식).
     "SERVC_LOCAL_GN_20230105_ATTACH_01": _five_band_general_under_30_only(_SRC_GN),
+    # 경상남도 청사관리용역 (공고 제2023-23호, 2023-01-30 시행) — 별표 1 단순노무.
+    # 네 구간 평탄 비율 88.25%, 고정 평점 85/65/45/25.
+    "SERVC_LOCAL_GN_20230130_ATTACH_01": _four_band_simple_labor(_SRC_GN_CHEONGSA),
     # 대구광역시 (예규 제238호) — 단순노무만. 원문 평탄 점수 미인쇄, 산식 대입값을 씁니다.
     "SERVC_LOCAL_DAEGU_20260511_ATTACH_01": {
         Decimal("200000000"): _zone("0.8825", "55", _SRC_DAEGU),
