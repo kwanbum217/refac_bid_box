@@ -81,9 +81,10 @@ CASES = {
             "blocked": True,
             "blocked_reason": "PRICE_BOUNDS_UNRESOLVED: 하한율",
             "non_price_score": 12.5,
+            "member_bid": {"status": "impossible"},
         },
-        "red",
-        "계산 미지원 · 투찰 범위 미확정",
+        "amber",
+        "계산 완료 · 회원 점수로 통과 불가",
     ),
     "unknown_code": (
         {"blocked": True, "blocked_reason": "SOMETHING_NEW: 새 사유"},
