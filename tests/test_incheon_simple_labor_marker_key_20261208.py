@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -62,13 +63,18 @@ TEXT_5 = (
 )
 
 
-def _judge(paragraphs: list[str], *, file_name: str = "입찰공고문.hwp"):
+def _judge(
+    paragraphs: list[str],
+    *,
+    file_name: str = "입찰공고문.hwp",
+    notice_date: date | None = None,
+):
     from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
 
     segments = [
         TextSegment(file_name, f"문단 {index}", text) for index, text in enumerate(paragraphs)
     ]
-    return judge_notice_texts(segments)
+    return judge_notice_texts(segments, notice_date=notice_date)
 
 
 def _raw_data(*, announced: str, price: str) -> dict[str, str]:
@@ -216,6 +222,108 @@ def test_screen_path_keeps_negated_marker_blocked(monkeypatch) -> None:
         method_reclass_rule_key=verdict.rule_key,
     )
     assert result.is_blocked
+
+
+TEXT_NO_CITATION = (
+    "가. 본 입찰은 지방자치단체를 당사자로 하는 계약에 관한 법률 시행령 제42조에 따라 "
+    "예정가격 이하 입찰자 중 낙찰하한율(87.745%) 이상 최저가로 입찰한 자 순으로 "
+    "「인천광역시 일반용역 등 적격심사 세부기준」<별표1> 일반용역 적격심사 세부기준, "
+    "3. 추정가격 5억원 미만 2억원 이상인 일반용역(단순노무용역 적용)에 의한 평가 결과 "
+    "종합평점이 95점 이상인 자를 낙찰자로 결정합니다."
+)
+
+
+def test_incheon_notice_date_none_keeps_previous_key() -> None:
+    """공고일을 주지 않으면 예규 번호 없는 인천 공고의 키가 종전과 같습니다."""
+    verdict = _judge([TEXT_NO_CITATION])
+    explicit_none = _judge([TEXT_NO_CITATION], notice_date=None)
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == INCHEON_SIMPLE
+    assert explicit_none.rule_key == verdict.rule_key
+
+
+def test_incheon_notice_date_selects_edition_without_citation() -> None:
+    """예규 번호가 없으면 공고일에 효력이 있는 판본 키를 냅니다."""
+    before_488 = _judge([TEXT_NO_CITATION], notice_date=date(2025, 12, 15))
+    after_488 = _judge([TEXT_NO_CITATION], notice_date=date(2026, 1, 15))
+
+    assert before_488.verdict == "qualification"
+    assert before_488.rule_key == INCHEON_OLD_SIMPLE
+    assert after_488.verdict == "qualification"
+    assert after_488.rule_key == INCHEON_SIMPLE
+
+
+def test_incheon_citation_wins_over_notice_date() -> None:
+    """인용 예규 번호가 있으면 공고일과 무관하게 그 판본 키를 냅니다."""
+    cited_484 = _judge([TEXT_484], notice_date=date(2026, 1, 15))
+    cited_488 = _judge([TEXT_488], notice_date=date(2025, 12, 15))
+
+    assert cited_484.rule_key == INCHEON_OLD_SIMPLE
+    assert cited_488.rule_key == INCHEON_SIMPLE
+
+
+def test_incheon_engine_passes_notice_date() -> None:
+    """판정 엔진 어댑터도 같은 공고일을 받아 같은 판본 키를 냅니다."""
+    from src.app.services.method_reclass_rules import (
+        TextSegment,
+        judge_notice_texts_engine,
+        reclass_verdict_from_engine,
+    )
+
+    segments = [TextSegment("입찰공고문.hwp", "문단 1", TEXT_NO_CITATION)]
+    verdict = reclass_verdict_from_engine(
+        judge_notice_texts_engine(segments, notice_date=date(2025, 12, 15))
+    )
+
+    assert verdict.rule_key == INCHEON_OLD_SIMPLE
+
+
+def test_reclass_batch_passes_notice_date_to_judge(tmp_path: Path) -> None:
+    """배치가 공고일(bid_ntce_dt)을 판정 함수에 키워드 인자로 넘깁니다."""
+    from scripts.reclass_batch import NoticeTarget, TextCache, run_batch
+    from src.app.services.attachments.extract import TextUnit
+    from src.app.services.method_reclass_rules import ReclassVerdict
+
+    seen: list[date | None] = []
+
+    def fake_judge(segments, *, notice_date: date | None = None) -> ReclassVerdict:
+        seen.append(notice_date)
+        return ReclassVerdict(verdict="qualification", reason="fixture", rule_key=INCHEON_SIMPLE)
+
+    raw = {
+        "stdNtceDocUrl": "https://www.g2b.go.kr/a.hwp",
+        "ntceSpecFileNm1": "입찰공고문.hwp",
+    }
+    targets = [
+        NoticeTarget(
+            bid_ntce_no="DATE-1",
+            bid_ntce_ord="000",
+            category="Servc",
+            source_method_code="낙030022",
+            raw_data=raw,
+            bid_ntce_dt=datetime(2025, 12, 15, 10, 0, 0),
+        ),
+        NoticeTarget(
+            bid_ntce_no="DATE-2",
+            bid_ntce_ord="000",
+            category="Servc",
+            source_method_code="낙030022",
+            raw_data=raw,
+            bid_ntce_dt=None,
+        ),
+    ]
+    run_batch(
+        targets,
+        out_path=tmp_path / "out.jsonl",
+        text_cache=TextCache(tmp_path / "texts"),
+        work_dir=tmp_path / "files",
+        download=lambda url: b"%PDF-1.4 fake",
+        extractor=lambda data, name: [TextUnit("para", 1, TEXT_NO_CITATION)],
+        judge=fake_judge,
+    )
+
+    assert seen == [date(2025, 12, 15), None]
 
 
 CACHE_TEXT_DIR = Path(".cache/manual_eval/texts")

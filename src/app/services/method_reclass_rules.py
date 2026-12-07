@@ -24,6 +24,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Protocol
@@ -544,6 +545,7 @@ _SIMPLE_LABOR_APPLIED = re.compile(
 _SIMPLE_LABOR_APPLIED_NEGATION = re.compile(r"적용하지않|적용되지않|미적용|적용제외")
 _INCHEON_REGION_NAME = "인천광역시"
 _INCHEON_OLD_EFFECTIVE_DATE = "2024-12-04"
+_INCHEON_CURRENT_EFFECTIVE_DATE = "2025-12-24"
 _INCHEON_OLD_EDITION = re.compile(r"제484호|2024\.12\.04\.?시행")
 _INCHEON_CURRENT_EDITION = re.compile(r"제488호|2025\.12\.24\.?시행")
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
@@ -893,16 +895,31 @@ def _states_simple_labor_applied(compact: str) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _LocalEdition:
+    """시·도 세부유형 규칙의 판본 하나. 효력 구간은 시행일 이상, 폐지일 미만입니다."""
+
+    effective_date: str
+    superseded_date: str | None
+    rule_id: str
+
+    def applies_on(self, day: date) -> bool:
+        return date.fromisoformat(self.effective_date) <= day and (
+            self.superseded_date is None or day < date.fromisoformat(self.superseded_date)
+        )
+
+
 @lru_cache(maxsize=1)
-def _local_rules_by_edition() -> dict[tuple[str, str], dict[str, str]]:
-    """시·도·세부유형별로 시행일마다 등록된 규칙 ID 를 모읍니다.
+def _local_rule_editions() -> dict[tuple[str, str], tuple[_LocalEdition, ...]]:
+    """시·도·세부유형별로 등록된 판본을 시행일 순으로 모읍니다.
 
     같은 시행일에 서로 다른 규칙 ID 가 둘 이상이면(금액 띠로 갈리는 지역) 한
-    판을 고르지 않고 빈 문자열로 둡니다.
+    판을 고르지 않고 뺍니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 
-    grouped: dict[tuple[str, str], dict[str, str]] = {}
+    grouped: dict[tuple[str, str], dict[str, str | None]] = {}
+    superseded: dict[tuple[str, str, str], str | None] = {}
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
         service_type = getattr(rule, "service_type", "")
@@ -912,18 +929,34 @@ def _local_rules_by_edition() -> dict[tuple[str, str], dict[str, str]]:
             continue
         by_date = grouped.setdefault((region_name, service_type), {})
         if effective_date in by_date and by_date[effective_date] != rule_id:
-            by_date[effective_date] = ""
+            by_date[effective_date] = None
         else:
             by_date[effective_date] = rule_id
-    return grouped
+            superseded[(region_name, service_type, effective_date)] = getattr(
+                rule, "superseded_date", None
+            )
+    editions: dict[tuple[str, str], tuple[_LocalEdition, ...]] = {}
+    for key, by_date in grouped.items():
+        editions[key] = tuple(
+            _LocalEdition(effective_date, superseded.get((*key, effective_date)), rule_id)
+            for effective_date, rule_id in sorted(by_date.items())
+            if rule_id
+        )
+    return editions
 
 
-def _incheon_simple_labor_key(text: _NormalizedText, general_key: str) -> str | None:
-    """인천 일반용역 키를 인용 예규 판에 맞는 단순노무 키로 바꿉니다.
+def _incheon_simple_labor_key(
+    text: _NormalizedText,
+    general_key: str,
+    notice_date: date | None = None,
+) -> str | None:
+    """인천 일반용역 키를 인용 예규 판이나 공고일 기준 판본의 단순노무 키로 바꿉니다.
 
     인용 문장에 제484호(2024.12.04 시행)가 적혀 있으면 구판 단순노무 규칙을,
-    적혀 있지 않거나 제488호(2025.12.24 시행)를 인용하면 현행 단순노무 규칙을
-    고릅니다. 인천 외 시·도나 일반용역이 아닌 키는 바꾸지 않습니다.
+    제488호(2025.12.24 시행)를 인용하면 현행 단순노무 규칙을 고릅니다. 인용
+    예규 번호가 없으면 공고일이 효력 구간에 드는 판본을 고르고, 공고일도 없으면
+    종전처럼 현행 판을 고릅니다. 인천 외 시·도나 일반용역이 아닌 키는 바꾸지
+    않습니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 
@@ -934,18 +967,38 @@ def _incheon_simple_labor_key(text: _NormalizedText, general_key: str) -> str | 
         return None
     if getattr(general, "service_type", "") != "GENERAL":
         return None
-    by_date = _local_rules_by_edition().get((_INCHEON_REGION_NAME, "SIMPLE_LABOR"))
-    if not by_date:
+    editions = _local_rule_editions().get((_INCHEON_REGION_NAME, "SIMPLE_LABOR"))
+    if not editions:
         return None
     compact = text.compact
-    if _INCHEON_OLD_EDITION.search(compact) is not None and (
-        _INCHEON_CURRENT_EDITION.search(compact) is None
-    ):
-        old_rule = by_date.get(_INCHEON_OLD_EFFECTIVE_DATE)
-        if old_rule:
-            return old_rule
-    latest = max(by_date)
-    return by_date.get(latest) or None
+    cites_old = _INCHEON_OLD_EDITION.search(compact) is not None
+    cites_current = _INCHEON_CURRENT_EDITION.search(compact) is not None
+    if cites_old and not cites_current:
+        old = next(
+            (
+                edition
+                for edition in editions
+                if edition.effective_date == _INCHEON_OLD_EFFECTIVE_DATE
+            ),
+            None,
+        )
+        return old.rule_id if old is not None else None
+    if cites_current:
+        current = next(
+            (
+                edition
+                for edition in editions
+                if edition.effective_date == _INCHEON_CURRENT_EFFECTIVE_DATE
+            ),
+            editions[-1],
+        )
+        return current.rule_id
+    if notice_date is not None:
+        in_effect = [edition for edition in editions if edition.applies_on(notice_date)]
+        if in_effect:
+            return in_effect[-1].rule_id
+        return None
+    return editions[-1].rule_id
 
 
 @lru_cache(maxsize=1)
@@ -1436,6 +1489,7 @@ def _local_neighbor_rule_key(text: _NormalizedText, neighbor: _NormalizedText) -
 
 def _document_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None = None,
 ) -> str | None:
     """문서 전체에서 별표를 하나로 확정합니다.
 
@@ -1481,7 +1535,7 @@ def _document_rule_key(
                         )
                     )
                 ):
-                    promoted = _incheon_simple_labor_key(text, key)
+                    promoted = _incheon_simple_labor_key(text, key, notice_date)
                     if promoted is not None:
                         key = promoted
         if key is None:
@@ -1613,17 +1667,22 @@ def _construction_standard_rule() -> StandardRule:
     )
 
 
-def judge_notice_texts(segments: Sequence[TextSegment]) -> ReclassVerdict:
+def judge_notice_texts(
+    segments: Sequence[TextSegment],
+    *,
+    notice_date: date | None = None,
+) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
-    적용 순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단
-    음성 확정(2), N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면
-    보류(5), 텍스트 미확보·첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1
-    좁은 저가 어형 확장, r13 조건부 저가 어형 회복, r14 두 문구 유형을
-    차례로 적용합니다.
+    notice_date 는 공고일입니다. 인용 예규 번호가 없고 공고일이 있으면 그 날짜에
+    효력이 있는 판본의 키를 뽑고, None 이면 종전처럼 현행 판을 뽑습니다. 판정
+    순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단 음성 확정(2),
+    N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면 보류(5), 텍스트 미확보·
+    첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1 좁은 저가 어형 확장, r13
+    조건부 저가 어형 회복, r14 두 문구 유형을 차례로 적용합니다.
     """
     prepared = _dedupe_segments(segments)
-    verdict = _judge_document(prepared)
+    verdict = _judge_document(prepared, notice_date)
     if verdict.verdict != VERDICT_UNDETERMINED:
         return verdict
     recovered = _r8b1_safe_low_price(prepared)
@@ -1773,6 +1832,7 @@ def hold_review_evidence(texts: Sequence[TextSegment]) -> HoldReviewEvidence:
 
 def _judge_document(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None = None,
 ) -> ReclassVerdict:
     """중복 제거가 끝난 문단으로 r9 까지의 규칙을 적용합니다."""
     evidence = _collect_document_evidence(prepared)
@@ -1810,7 +1870,11 @@ def _judge_document(
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display) if standard is not None else None,
-            rule_key=(_document_rule_key(prepared) if verdict == VERDICT_QUALIFICATION else None),
+            rule_key=(
+                _document_rule_key(prepared, notice_date)
+                if verdict == VERDICT_QUALIFICATION
+                else None
+            ),
             rule_id=rule_id,
             pass_score=_pass_score(text.display),
             quote=quote,
@@ -1978,14 +2042,18 @@ def segments_from_extraction(file_name: str, units: Iterable[TextUnitLike]) -> l
     ]
 
 
-def judge_notice_texts_engine(segments: Sequence[TextSegment]) -> JudgeVerdict:
+def judge_notice_texts_engine(
+    segments: Sequence[TextSegment],
+    *,
+    notice_date: date | None = None,
+) -> JudgeVerdict:
     """기존 판정 함수를 새 엔진 계약으로 감싸는 어댑터.
 
     판정은 `judge_notice_texts` 가 한 번만 계산하고, 이 함수는 결과를 `Verdict`·
     `Finding` 으로 옮기기만 합니다. 판정에 쓰이지 않는 출처 필드는 `Finding.location`
     에 그대로 실어 되돌릴 때 잃지 않게 합니다.
     """
-    verdict = judge_notice_texts(segments)
+    verdict = judge_notice_texts(segments, notice_date=notice_date)
     location: dict[str, Any] = {
         "file_name": verdict.file_name,
         "location": verdict.location,
