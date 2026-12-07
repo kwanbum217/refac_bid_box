@@ -538,6 +538,13 @@ jobs:
       - name: Run copilot clause recall residue tests
         run: uv run pytest tests/test_copilot_clause_recall_20261207.py -q -p no:cacheprovider
 
+      # 대가 삭감 오탐 유형(보험 자기부담금, 세액공제·상생결제, 안전보건관리비
+      # 미사용분, 설계변경·단가 조정, 상계·증빙 정산, 예산 사정, 서약서 조세포탈
+      # 해제·해지)을 제외하면서 귀책 기반 대가 삭감 참 예는 계속 잡는지 좁게
+      # 확인합니다. DB·Redis·Docker·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot payment deduction false positive tests
+        run: uv run pytest tests/test_copilot_payment_deduction_fp_20261207.py -q -p no:cacheprovider
+
       # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 일방 과업변경·추가 보상·
       # 책임 전가·일방 해지 미검출을 규칙 보정으로 줄였는지 좁게 확인합니다.
       # 기관 이름이 발주처·수요기관·위탁자로 달라도 발주기관 판단만으로 과업이

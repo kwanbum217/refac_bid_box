@@ -687,6 +687,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_payment_deduction_fp_20261207.md
+  date: '2026-12-07'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: '실공고 8,636건 표본 100건에서 대가 삭감 오탐 39건(6유형)과 서약서 유형을 찾아 절 단위 제외 추가; payment_deduction 1.00/1.00 유지'
 - path: docs/analysis/copilot_period_fp_20261207.md
   date: '2026-12-07'
   topic: 기타
