@@ -758,6 +758,12 @@ jobs:
       - name: Run judge promotion gate tests
         run: uv run pytest tests/test_judge_evaluate_20261205.py tests/test_judge_promote_cli_20261205.py -q -p no:cacheprovider
 
+      # 승격 CLI 의 입력 경로·기대 파일·정답 파일·규칙 버전·게이트 출력 형식 검사에서
+      # 기존 시험이 덮지 않은 거부·예외 분기를 합성 입력으로 고정합니다. 운영 DB·네트워크·
+      # 실제 승격에는 닿지 않습니다.
+      - name: Run judge promotion CLI gap tests
+        run: uv run pytest tests/test_judge_promote_cli_gaps_20261208.py -q -p no:cacheprovider
+
       # 판정 규칙 버전 변경 병합에 필요한 승격 증거 게이트를 임시 Git 저장소에서
       # 확인합니다. 운영 저장소·운영 데이터는 변경하지 않습니다.
       - name: Run judge promotion pre-merge gate tests
@@ -773,6 +779,12 @@ jobs:
       # Docker·Git 원격에는 닿지 않습니다.
       - name: Run judge autopilot state machine tests
         run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_evidence_snapshot_20261207.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
+
+      # 후보 HEAD 가 단계 사이에 바뀐(빌더 추가 커밋·외부 리베이스·브랜치 강제 이동)
+      # 뒤 재개할 때 낡은 평가·증거를 재사용하지 않고 게이트·섀도를 다시 실행하거나
+      # 병합을 거부하는지 임시 Git 저장소로 확인합니다.
+      - name: Run judge autopilot candidate head resume tests
+        run: uv run pytest tests/test_judge_autopilot_head_resume_20261208.py -q -p no:cacheprovider
 
       # 판정 자동 실행기의 단계 간 연결을 끝에서 끝까지 확인합니다. collect 가 쓴
       # 규칙 판정 결과를 gold_prepare·gold_vote·gold_collect·candidates 가 실제
