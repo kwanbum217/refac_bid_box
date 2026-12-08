@@ -340,8 +340,10 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 2026-12-07 경기도 별표 1-1 단순노무와 경상남도 청사관리용역 별표 1 단순노무를 추가하며
 # 재생성했습니다. 추가분을 뺀 다이제스트는 직전 값과 같습니다.
 # 2026-12-07 경상북도·인천광역시 구판 단순노무용역 2종을 추가하며 재생성했습니다.
+# 2026-12-08 경상북도 예규 제1568호 별표 3 정보통신용역 1종을 추가하며 재생성했습니다.
+# 추가분을 뺀 다이제스트는 직전 값(60fcb6…)과 같습니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "60fcb63470f5d69b3bd76471032981c21c88e2b009e970bfebfc254b52a833a5"
+    "47bec1b8b09c8ff9be08bf86af6b5978c3e6e984f64bbeecfda97c434982328c"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"
@@ -380,7 +382,7 @@ def _digest(rules: tuple[EvaluationRule, ...]) -> str:
 
 
 def test_other_local_rules_unchanged() -> None:
-    """서울 GENERAL 을 뺀 74개 LOCAL 규칙은 main 과 같은 동작 필드를 유지한다."""
+    """서울 GENERAL 을 뺀 81개 LOCAL 규칙은 main 과 같은 동작 필드를 유지한다."""
     rules = tuple(rule for rule in LOCAL_RULES if rule.rule_id != SEOUL_GENERAL_ID)
     assert _digest(rules) == LOCAL_RULES_EXCLUDING_SEOUL_DIGEST
 
