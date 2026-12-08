@@ -1274,6 +1274,208 @@ def _gb_edition_rule_key(
     return chosen.rule_id if chosen is not None else None
 
 
+@dataclass(frozen=True)
+class _LocalEditionScheme:
+    """시·도 하나에서 공고일·인용 번호로 고를 수 있는 판본 순서입니다.
+
+    date_order 는 시행일 오름차순이고, citations 는 (인용 패턴, 시행일) 입니다.
+    service_type_fallbacks 는 그 판본에 세부유형 규칙이 없을 때 대신 볼 세부유형을
+    (시행일, 세부유형, 대체 세부유형) 순서쌍으로 적습니다.
+    """
+
+    date_order: tuple[str, ...]
+    citations: tuple[tuple[re.Pattern[str], str], ...] = ()
+    service_type_fallbacks: tuple[tuple[str, str, str], ...] = ()
+
+
+# 판본이 둘 이상 등록됐지만 종전에는 최신판만 고르던 지역입니다. 경상북도·인천은
+# 각자의 판본 선택 경로가 따로 있으므로 여기에 넣지 않습니다. 인용 패턴에는 그 지역의
+# 예규·공고 번호와 시행일만 넣습니다. 경상남도 공고 제2023-23호는 일반용역(2023-01-05)과
+# 청사관리용역(2023-01-30) 두 문서에 함께 붙어 번호만으로 판본을 가를 수 없으므로
+# 공고일 경로만 씁니다.
+_LOCAL_EDITION_SCHEMES: dict[str, _LocalEditionScheme] = {
+    "경상남도": _LocalEditionScheme(
+        date_order=("2023-01-05", "2023-01-30"),
+        # 청사관리용역 세부기준은 2023-01-30 시행이므로, 그 이전 공고는 일반용역
+        # 별표 1(2023-01-05) 기준으로 평가됩니다.
+        service_type_fallbacks=(("2023-01-05", "BUILDING_MANAGEMENT", "GENERAL"),),
+    ),
+    "광주광역시": _LocalEditionScheme(
+        date_order=("2022-11-15", "2025-01-01"),
+        citations=((re.compile(r"예규\s*제?\s*377\s*호"), "2022-11-15"),),
+    ),
+    "대구광역시": _LocalEditionScheme(
+        date_order=("2022-09-30", "2026-05-11"),
+        citations=(
+            (re.compile(r"예규\s*제?\s*223\s*호|2022\.\s*9\.\s*30\.?\s*시행"), "2022-09-30"),
+            (re.compile(r"예규\s*제?\s*238\s*호|2026\.\s*5\.\s*11\.?\s*시행"), "2026-05-11"),
+        ),
+    ),
+    "대전광역시": _LocalEditionScheme(
+        date_order=("2024-01-20", "2026-01-01"),
+        citations=(
+            (
+                re.compile(r"공고\s*제?\s*2024-2\s*호|2024\.\s*1\.\s*20\.?\s*시행"),
+                "2024-01-20",
+            ),
+            (
+                re.compile(r"공고\s*제?\s*2025-9528\s*호|2026\.\s*1\.\s*1\.?\s*시행"),
+                "2026-01-01",
+            ),
+        ),
+    ),
+    "충청남도": _LocalEditionScheme(
+        date_order=("2020-02-01", "2026-07-13"),
+        citations=(
+            (
+                re.compile(r"공고\s*제?\s*2019-2047\s*호|2020\.\s*2\.\s*1\.?\s*시행"),
+                "2020-02-01",
+            ),
+            (
+                re.compile(r"공고\s*제?\s*2026-1235\s*호|2026\.\s*7\.\s*13\.?\s*시행"),
+                "2026-07-13",
+            ),
+        ),
+    ),
+}
+
+# 시·도 판본을 바꾸지 않았을 때 돌려주는 표식입니다. 호출부는 이 값이면 키를 그대로 둡니다.
+_LOCAL_EDITION_UNHANDLED: object = object()
+
+
+@lru_cache(maxsize=1)
+def _local_edition_rule_ids() -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """(시·도, 세부유형, 시행일)에 등록된 규칙 ID 를 모읍니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        service_type = getattr(rule, "service_type", "")
+        effective_date = getattr(rule, "effective_date", "")
+        rule_id = getattr(rule, "rule_id", "")
+        if not region_name or not service_type or not effective_date or not rule_id:
+            continue
+        grouped.setdefault((region_name, service_type, effective_date), []).append(rule_id)
+    return {key: tuple(ids) for key, ids in grouped.items()}
+
+
+@lru_cache(maxsize=1)
+def _local_edition_superseded_dates() -> dict[tuple[str, str], str | None]:
+    """(시·도, 시행일) 판본이 끝나는 폐지일을 모읍니다. 없으면 None 입니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    ends: dict[tuple[str, str], str | None] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        effective_date = getattr(rule, "effective_date", "")
+        if not region_name or not effective_date:
+            continue
+        end = getattr(rule, "superseded_date", None)
+        key = (region_name, effective_date)
+        if key in ends and ends[key] is None:
+            continue
+        if end is None or ends.get(key) is None or end > (ends[key] or ""):
+            ends[key] = end
+    return ends
+
+
+def _local_edition_applies(region_name: str, edition: str, day: date) -> bool:
+    """시행일이 day 이하이고 다음 판본 시행일(또는 폐지일) 전인지 봅니다."""
+    scheme = _LOCAL_EDITION_SCHEMES.get(region_name)
+    if scheme is None or edition not in scheme.date_order:
+        return False
+    start = date.fromisoformat(edition)
+    if day < start:
+        return False
+    index = scheme.date_order.index(edition)
+    if index + 1 < len(scheme.date_order):
+        return day < date.fromisoformat(scheme.date_order[index + 1])
+    end = _local_edition_superseded_dates().get((region_name, edition))
+    return end is None or day < date.fromisoformat(end)
+
+
+def _local_document_editions(
+    compacts: Sequence[str],
+    notice_date: date | None,
+) -> dict[str, str]:
+    """문서 전체의 인용 번호나 공고일로 다섯 지역의 판본 시행일을 정합니다.
+
+    공고일이 없으면 판본을 정하지 않아 종전(최신판) 동작을 유지합니다. 공고일이 있으면
+    인용 번호가 있을 때 그 판본을, 여럿이면 최신 인용 판본을 씁니다. 인용 번호가 없으면
+    공고일이 효력 구간에 드는 판본을 고릅니다.
+    """
+    editions: dict[str, str] = {}
+    if notice_date is None:
+        # 공고일이 없으면 인용 번호가 있어도 종전처럼 최신판 키를 유지합니다.
+        return editions
+    for region_name, scheme in _LOCAL_EDITION_SCHEMES.items():
+        cited = [
+            edition
+            for pattern, edition in scheme.citations
+            if any(pattern.search(compact) for compact in compacts)
+        ]
+        if cited:
+            editions[region_name] = max(cited)
+            continue
+        applying = [
+            edition
+            for edition in scheme.date_order
+            if _local_edition_applies(region_name, edition, notice_date)
+        ]
+        if applying:
+            editions[region_name] = applying[-1]
+    return editions
+
+
+def _local_edition_rule_key(
+    current_key: str,
+    editions: dict[str, str],
+) -> object:
+    """현행 키를 공고일·인용 기준 판본의 같은 세부유형 키로 바꿉니다.
+
+    판본이 현행 키의 시행일보다 앞설 때만 바꿉니다. 그 판본에 같은 세부유형 규칙이
+    하나 등록돼 있으면 그 키를 내고, 금액 띠로 둘 이상이면 하나를 고르지 않고 현행 키를
+    유지합니다(_LOCAL_EDITION_UNHANDLED). 규칙이 없으면 판본별 대체 세부유형(경남
+    청사관리 이전 일반용역)을 보고, 그것도 없으면 다른 판의 키를 붙이지 않고 None 을
+    돌려 키를 비웁니다. 판본을 정하지 못했거나 판본 선택 대상 지역이 아니면
+    _LOCAL_EDITION_UNHANDLED 를 돌려 키를 그대로 둡니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    current = next((rule for rule in LOCAL_RULES if rule.rule_id == current_key), None)
+    if current is None:
+        return _LOCAL_EDITION_UNHANDLED
+    region_name = getattr(current, "region_name", None)
+    if region_name is None:
+        return _LOCAL_EDITION_UNHANDLED
+    scheme = _LOCAL_EDITION_SCHEMES.get(region_name)
+    edition = editions.get(region_name)
+    if scheme is None or edition is None:
+        return _LOCAL_EDITION_UNHANDLED
+    if edition >= getattr(current, "effective_date", ""):
+        return _LOCAL_EDITION_UNHANDLED
+    service_type = getattr(current, "service_type", "")
+    candidates = _local_edition_rule_ids().get((region_name, service_type, edition), ())
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        # 같은 판본 안에서 금액 띠로 갈리는 규칙은 기존 금액 선택 동작을 유지합니다.
+        return _LOCAL_EDITION_UNHANDLED
+    fallback = next(
+        (
+            replacement
+            for fallback_edition, fallback_type, replacement in scheme.service_type_fallbacks
+            if fallback_edition == edition and fallback_type == service_type
+        ),
+        None,
+    )
+    if fallback is None:
+        return None
+    replacement_ids = _local_edition_rule_ids().get((region_name, fallback, edition), ())
+    return replacement_ids[0] if len(replacement_ids) == 1 else None
+
+
 @lru_cache(maxsize=1)
 def _local_generic_rule_counts() -> dict[str, int]:
     """시·도별 일반용역 표준 별표 후보 규칙 수를 셉니다.
@@ -1900,7 +2102,9 @@ def _document_rule_key(
     """
     keys: list[tuple[str, int]] = []
     # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
-    gb_edition = _gb_document_edition([text.compact for _segment, text in prepared], notice_date)
+    compacts = [text.compact for _segment, text in prepared]
+    gb_edition = _gb_document_edition(compacts, notice_date)
+    local_editions = _local_document_editions(compacts, notice_date)
 
     def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
         if key is None:
@@ -1908,8 +2112,9 @@ def _document_rule_key(
         if gb_edition is not None:
             mapped = _gb_edition_rule_key(text, key, gb_edition)
             if mapped is not _GB_UNHANDLED:
-                key = mapped  # type: ignore[assignment]
-        return key
+                return mapped  # type: ignore[return-value]
+        mapped_local = _local_edition_rule_key(key, local_editions)
+        return key if mapped_local is _LOCAL_EDITION_UNHANDLED else mapped_local  # type: ignore[return-value]
 
     # 공고문 계열 문서가 단순노무용역 적용을 밝히면, 같은 파일의 인천 일반용역
     # 별표 1 인용은 단순노무 행을 고른 것으로 읽습니다. 표기가 별표 인용과 다른
@@ -1955,6 +2160,14 @@ def _document_rule_key(
                     if mapped is not _GB_UNHANDLED:
                         key = mapped  # type: ignore[assignment]
                         edition_handled = True
+                if local_editions:
+                    # 공고일·인용 기준 판본이 현행 키의 판본보다 앞서면 같은 세부유형의
+                    # 그 판본 키로 바꿉니다. 그 판본에 세부유형이 없으면 키를 비우고,
+                    # 이웃 문단이 다른 판의 키를 대신 붙이지 못하게 합니다.
+                    mapped_local = _local_edition_rule_key(key, local_editions)
+                    if mapped_local is not _LOCAL_EDITION_UNHANDLED:
+                        key = mapped_local  # type: ignore[assignment]
+                        edition_handled = True
         if key is None and not edition_handled:
             neighbor = _neighbor_text(prepared, index)
             if neighbor is not None:
@@ -1975,6 +2188,10 @@ def _document_rule_key(
                     mapped = _gb_edition_rule_key(neighbor, key, gb_edition)
                     if mapped is not _GB_UNHANDLED:
                         key = mapped  # type: ignore[assignment]
+                if key is not None and local_editions:
+                    mapped_local = _local_edition_rule_key(key, local_editions)
+                    if mapped_local is not _LOCAL_EDITION_UNHANDLED:
+                        key = mapped_local  # type: ignore[assignment]
             if key is not None:
                 level = _KEY_BASIS_NEIGHBOR
         if key is not None and (key, level) not in keys:
