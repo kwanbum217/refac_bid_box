@@ -544,6 +544,7 @@ _SIMPLE_LABOR_APPLIED = re.compile(
 # 문장은 세부유형 표지가 아닙니다.
 _SIMPLE_LABOR_APPLIED_NEGATION = re.compile(r"적용하지않|적용되지않|미적용|적용제외")
 _INCHEON_REGION_NAME = "인천광역시"
+_ULSAN_REGION_NAME = "울산광역시"
 _INCHEON_OLD_EFFECTIVE_DATE = "2024-12-04"
 _INCHEON_CURRENT_EFFECTIVE_DATE = "2025-12-24"
 _INCHEON_OLD_EDITION = re.compile(r"제484호|2024\.12\.04\.?시행")
@@ -1433,6 +1434,317 @@ def _local_application_clause_rule_key(sentences: Sequence[str]) -> str | None:
     return None
 
 
+# 시·도 기준을 인용했지만 인용 문장만으로는 세부유형을 확정하지 못한 공고를 별표
+# 표기와 공고 문맥의 업무 낱말로 되살립니다. 인용 문장이 세부유형을 적지 않아도
+# 그 시·도·판본에서 후보 규칙이 하나뿐이면 기준 인용만으로도 적용 규칙이 정해지기
+# 때문입니다. 다만 틀린 키는 낙찰하한율 금액을 틀리게 하므로, 별표가 한 세부유형을
+# 가리키거나 업무 낱말이 한 세부유형으로만 읽히고, 후보 규칙이 정확히 하나이며,
+# 인용 예규·공고 번호와 추정가격 구간이 그 규칙과 맞을 때만 키를 냅니다.
+#
+# '청소·시설물경비·시설물관리용역'은 대전처럼 단순노무 계열 별표의 이름입니다.
+_LOCAL_SIMPLE_CATEGORY = re.compile(
+    r"청소\s*[·・,]\s*시설물경비\s*[·・,]?\s*시설물관리"
+    r"|단순노무용역\s*[을를]?\s*적용"
+    r"|단순노무에의한일반용역|단순노무에\s*의한\s*일반용역"
+)
+# 울산은 별표 1 이 '일반용역'(단순노무 외)과 '단순노무용역' 두 구분을 함께 싣고 인용
+# 문장이 그 구분을 직접 밝힙니다. 다른 시·도는 기준 이름 자체가 '일반용역 적격심사
+# 세부기준'이라 '인 일반용역'을 구분 표기로 쓸 수 없습니다.
+_LOCAL_GENERAL_CATEGORY = re.compile(r"인\s*일반용역\s*(?:평가기준|세부기준)?\s*[을를이]?\s*적용")
+_LOCAL_GENERAL_CATEGORY_REGIONS = frozenset({_ULSAN_REGION_NAME})
+# 한 별표 안에서 '일반용역'과 '단순노무 외의 용역' 행을 함께 나열한 문장은 하나의
+# 세부유형으로 확정할 수 없습니다. 이런 문장은 폴백에서 읽지 않습니다.
+_LOCAL_MIXED_SUBTYPE = re.compile(r"단순노무\s*외")
+# 시·도 기준의 '단순노무에 의한 일반용역' 정의는 청소·검침·시설물경비·시설물관리를
+# 듭니다. 공고명이 이 업무만 가리키면 단순노무 계열로 읽고, 기술·전문 용역 표지가
+# 함께 있으면 어느 쪽인지 확정하지 않습니다.
+_LOCAL_SIMPLE_WORK_WORDS = re.compile(
+    r"청소|미화|검침|시설물경비|시설물관리|청사관리|유인경비|경비|주차관리"
+    r"|환경미화|건물관리|시설관리"
+)
+_LOCAL_NON_SIMPLE_WORK_WORDS = re.compile(
+    r"정보통신|소프트웨어|전산|유지보수|유지관리|홈페이지|네트워크|통신"
+    r"|폐기물|폐토사|잔재물|선별|슬러지|준설|토사|재활용|운반"
+    r"|보험|공제"
+    r"|방역|소독|해충|구제"
+    r"|셔틀|버스|운행|운송|화물|차량|임차|렌터"
+    r"|경호|호송"
+    r"|설계|감리|컨설팅|연구|조사|교육|강사|상담|번역|통역|디자인|홍보|광고|인쇄|출판"
+    r"|회계|법무|세무|학술|훈련|분석|시험|인증|측정|진단|검사|정비|수리"
+    r"|설비|기계|전기|소방|승강기|냉난방|보일러|약품|의약|보건|요양|보호"
+    r"|운전|기사|안내|접수|사무|경리|비서|급식|조리|도시락|식자재|간병|간호|의료"
+    r"|물류|택배|항공|여행|숙박|행사|공연|대행"
+    r"|무인|시스템|근태|방범"
+    r"|예초|전정|조경|수목|잔디|가로수|화훼|원예|정산"
+)
+# 첨부 파일 이름에 붙는 문서 종류 표기입니다. 이 표기를 지운 뒤 남은 공고명만 업무
+# 낱말로 읽어, '설계내역서(2026년 청소 용역)' 같은 첨부 이름의 문서 종류가 청소 업무를
+# 덮거나 '설계' 표지로 잘못 막지 않게 합니다.
+_LOCAL_DOC_TITLE_TOKENS = re.compile(
+    r"입찰\s*공고문|입찰공고|공고문|공고서|과업지시서|과업내용서|과업설명서"
+    r"|설계내역서|설계설명서|원가산출내역|산출내역서|산출내역|내역서"
+    r"|제안요청서|입찰안내서|안내서|붙임\s*\d*\s*[.)]?"
+)
+# 레지스트리 별표 표(규칙 ID·설명)에 없는 시·도 별표를 원문 별표 목록으로 채웁니다.
+# 대전 2025-9528호 별표 1-1 은 청소·시설물경비·시설물관리용역(단순노무 계열)입니다.
+_LOCAL_ANNEX_SERVICE_TYPE_OVERRIDES: dict[tuple[str, str], str] = {
+    ("대전광역시", "1-1"): "SIMPLE_LABOR",
+}
+# 별표 번호만으로 폐기물·시설·보험·소프트웨어 같은 특수 세부유형을 확정하지 않습니다.
+# 그 별표가 특수 용역을 싣는 것은 맞아도, 공고 주제가 그 분야라는 표지가 함께 있어야
+# 합니다. 표지가 없으면 별표 번호만 보고 낙찰하한율이 다른 키를 내지 않습니다.
+_LOCAL_SPECIAL_ANNEX_WORK = {
+    "WASTE": re.compile(r"폐기물|폐토사|슬러지|준설|재활용|음식물"),
+    "FACILITY": re.compile(
+        r"시설|설비|정비|유지보수|방재|영선|건축|전기|소방|기계|측정|진단|검사|시험"
+    ),
+    "INSURANCE": re.compile(r"보험"),
+    "SW": re.compile(r"소프트웨어|정보통신|전산|시스템|홈페이지|네트워크|통신"),
+}
+# 인용 문장이 밝힌 예규·공고·고시 번호입니다. 후보 규칙의 출처에 같은 번호가 있어야
+# 그 판본을 인용한 것으로 봅니다.
+_LOCAL_EDITION_NUMBER = re.compile(
+    r"(예규|공고|고시|부칙)\s*제?\s*(\d{4}\s*-\s*\d{1,5}|\d{1,4})\s*호"
+)
+# 인용 문장이 밝힌 추정가격 상한입니다. 후보 규칙의 가격 구간에 그 상한이 있어야 합니다.
+_LOCAL_STATED_PRICE_UPPER = re.compile(r"추정가격\s*(\d+)\s*억원\s*미만")
+_LOCAL_NOTICE_TITLE = re.compile(
+    r"(?:용\s*역\s*명|공\s*고\s*명|사\s*업\s*명|건\s*명)\s*(?::|\uff1a)\s*([^\n]{1,80})"
+)
+_LOCAL_FILE_TITLE = re.compile(r"\[([^\[\]]{2,80})\]")
+
+
+def _local_edition_numbers(compact: str) -> set[tuple[str, str]]:
+    """문장에서 (예규·공고·고시·부칙, 번호) 표기를 모읍니다."""
+    return {
+        (match.group(1), re.sub(r"\s+", "", match.group(2)))
+        for match in _LOCAL_EDITION_NUMBER.finditer(compact)
+    }
+
+
+@lru_cache(maxsize=1)
+def _local_rule_cross_check() -> dict[str, tuple[frozenset[tuple[str, str]], frozenset[int]]]:
+    """규칙 ID 별로 (출처의 예규·공고 번호, 가격 구간 상한)을 모읍니다.
+
+    예규·공고 번호는 같은 시·도·시행일 판본에 속한 규칙들이 함께 인용합니다. 별표
+    1-1 처럼 산식 조각만 출처로 적은 규칙은 그 번호가 출처에 없으므로, 같은
+    (시·도, 시행일) 묶음의 번호를 합쳐 판본 인용을 읽습니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    table: dict[str, tuple[frozenset[tuple[str, str]], frozenset[int]]] = {}
+    groups: dict[tuple[str, object], set[tuple[str, str]]] = {}
+    for rule in LOCAL_RULES:
+        rule_id = getattr(rule, "rule_id", "")
+        if not rule_id:
+            continue
+        numbers = _local_edition_numbers(_normalize(getattr(rule, "source", "")).compact)
+        bounds = {
+            int(band.upper_bound)
+            for band in getattr(rule, "price_bands", ())
+            if band.upper_bound is not None
+        }
+        table[rule_id] = (frozenset(numbers), frozenset(bounds))
+        group = (getattr(rule, "region_name", ""), getattr(rule, "effective_date", None))
+        groups.setdefault(group, set()).update(numbers)
+    for rule in LOCAL_RULES:
+        rule_id = getattr(rule, "rule_id", "")
+        if not rule_id:
+            continue
+        group = (getattr(rule, "region_name", ""), getattr(rule, "effective_date", None))
+        merged = frozenset(groups.get(group, set()))
+        table[rule_id] = (merged, table[rule_id][1])
+    return table
+
+
+def _local_annex_service_type(compact: str, gb_edition: str | None = None) -> str | None:
+    """인용 문장의 별표 번호가 그 시·도에서 가리키는 세부유형을 줍니다.
+
+    레지스트리 별표 표에 없거나 한 별표가 두 세부유형에 걸리면 None 입니다. 경상북도는
+    판본마다 별표 번호가 다른 세부유형을 가리키므로 인용 예규 번호나 문서 판본으로 판을
+    먼저 정하고 그 판본의 별표표로 읽습니다.
+    """
+    region_name = _local_region_name(compact)
+    if region_name is None:
+        return None
+    tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
+    if len(tokens) != 1:
+        return None
+    token = next(iter(tokens))
+    if region_name == _GB_REGION_NAME:
+        editions = [gb_edition] if gb_edition is not None else []
+        for match in _GB_EDITION_CITATION.finditer(compact):
+            editions = [
+                _GB_CURRENT_EFFECTIVE_DATE
+                if int(match.group(1)) >= _GB_CURRENT_EDITION_NUMBER
+                else _GB_OLD_EFFECTIVE_DATE
+            ]
+        found = {
+            service_type
+            for edition in editions
+            if (service_type := _GB_ANNEX_SERVICE_TYPES[edition].get(token)) is not None
+        }
+        return next(iter(found)) if len(found) == 1 else None
+    override = _LOCAL_ANNEX_SERVICE_TYPE_OVERRIDES.get((region_name, token))
+    if override is not None:
+        return override
+    return _local_annex_service_types().get((region_name, token))
+
+
+def _local_notice_titles(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[str]:
+    """공고명·사업명 표기와 첨부 파일 이름의 제목을 모읍니다.
+
+    첨부 파일 이름 자체가 공고명을 담는 경우가 많고(예: '입찰공고문_2026년 도서관 청소
+    용역.hwp'), 본문은 '용 역 명 : …' 표기로 한 줄에 적힙니다. 두 곳만 모으고 본문
+    전체는 보지 않습니다. 첨부한 기준 원문의 정의 조항까지 업무 낱말로 읽으면 모든
+    공고가 단순노무로 기울기 때문입니다.
+    """
+    titles: list[str] = []
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind == DOC_OTHER:
+            continue
+        stem = segment.file_name.split("#", 1)[0].rsplit(".", 1)[0]
+        if stem:
+            titles.append(stem)
+        titles.extend(match.group(1) for match in _LOCAL_FILE_TITLE.finditer(segment.file_name))
+        titles.extend(match.group(1)[:40] for match in _LOCAL_NOTICE_TITLE.finditer(text.display))
+    return titles
+
+
+def _local_context_service_type(context: Sequence[str]) -> str | None:
+    """공고명 업무 낱말로 단순노무 계열인지 정합니다. 그 밖에는 None 입니다.
+
+    문서 종류 표기를 지운 공고명에서 업무 낱말을 읽습니다. 기술·전문 용역 표지가 한
+    제목에라도 있으면 그 공고는 단순노무로 확정하지 않습니다. 방역·차량 임차·폐토사
+    처리·행사 대행처럼 업무 낱말 하나가 우연히 겹치는 공고를 단순노무로 잘못 읽으면
+    낙찰하한율이 달라지므로, 확실할 때만 단순노무로 봅니다.
+    """
+    sanitized = [_LOCAL_DOC_TITLE_TOKENS.sub(" ", text) for text in context]
+    if any(_LOCAL_NON_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
+        return None
+    if any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
+        return "SIMPLE_LABOR"
+    return None
+
+
+def _local_edition_rule_key(
+    region_name: str,
+    service_type: str,
+    notice_date: date | None,
+) -> str | None:
+    """그 시·도·세부유형에서 공고일에 효력이 있는 규칙이 정확히 하나면 그 키를 줍니다."""
+    if notice_date is None:
+        return _local_representative_rules().get((region_name, service_type))
+    editions = _local_rule_editions().get((region_name, service_type), ())
+    in_effect = [edition for edition in editions if edition.applies_on(notice_date)]
+    return in_effect[0].rule_id if len(in_effect) == 1 else None
+
+
+def _local_rule_citation_matches(compact: str, rule_id: str) -> bool:
+    """인용 문장의 예규·공고 번호와 추정가격 구간이 후보 규칙과 맞는지 봅니다."""
+    numbers, bounds = _local_rule_cross_check().get(rule_id, (frozenset(), frozenset()))
+    cited = _local_edition_numbers(compact)
+    if not cited <= numbers:
+        return False
+    stated = _LOCAL_STATED_PRICE_UPPER.search(compact)
+    if stated is None or not bounds:
+        return True
+    return int(stated.group(1)) * 100_000_000 in bounds
+
+
+def _local_context_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    gb_edition: str | None = None,
+) -> str | None:
+    """별표·업무 낱말로 세부유형을 보충해 시·도 기준 키를 확정합니다.
+
+    문서에 다른 근거 키가 전혀 없을 때만 쓰는 마지막 수단입니다. 인용 문장이 한 시·도만
+    지목하고 그 시·도의 일반용역 세부기준을 적용한다고 밝히면, 별표 표기(판본 포함)나
+    구분 표기, 공고명 업무 낱말 순서로 세부유형을 정합니다. 업무 낱말은 공고일이 있어야
+    쓰며(날짜 없는 정답 세트 평가 동작 보존), 정한 세부유형의 후보 규칙이 정확히 하나이고
+    인용 예규·공고 번호와 추정가격 구간이 그 규칙과 맞을 때만 키를 냅니다. 문장마다 다른
+    키가 나오면 하나를 고르지 않으며, '단순노무 외'를 함께 실은 별표 목록이나 문장 끝에서
+    끊긴 별표 번호, 주제 표지가 없는 특수 분야(폐기물·시설·보험·소프트웨어) 별표는
+    세부유형을 확정하지 않습니다.
+    """
+    titles = _local_notice_titles(prepared)
+    found: list[str] = []
+    for _segment, text in prepared:
+        sentences = _local_sentences(text)
+        for index, compact in enumerate(sentences):
+            if not _local_citation_shape(compact) or _is_attached_document_row(compact):
+                continue
+            regions = {
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(compact)
+            }
+            if len(regions) != 1:
+                continue
+            region_name = next(iter(regions))
+            # 별표 목록은 '4. 추정가격 ... 가-1.단순노무 외의 용역'처럼 다음 문장으로
+            # 이어집니다. 인용 문장이나 바로 뒤 문장이 '단순노무 외'를 함께 실으면
+            # 한 세부유형으로 확정하지 않습니다.
+            subtype_window = sentences[index : index + 2]
+            if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in subtype_window):
+                continue
+            service_type = _local_annex_service_type(compact, gb_edition)
+            if service_type is not None:
+                # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
+                # 별표 번호만으로 세부유형을 확정하지 않습니다.
+                last_annex = list(_LOCAL_ANNEX_REF.finditer(compact))
+                if (
+                    last_annex
+                    and re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", compact[last_annex[-1].end() :])
+                    is not None
+                ):
+                    service_type = None
+            if service_type is not None:
+                # 폐기물·시설·보험·소프트웨어 별표는 공고 주제가 그 분야라는 표지가
+                # 함께 있어야 합니다. 표지가 없으면 별표 번호만으로 키를 내지 않습니다.
+                special = _LOCAL_SPECIAL_ANNEX_WORK.get(service_type)
+                if special is not None and not any(
+                    special.search(title) is not None for title in titles
+                ):
+                    continue
+            if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(compact) is not None:
+                service_type = "SIMPLE_LABOR"
+            if (
+                service_type is None
+                and region_name in _LOCAL_GENERAL_CATEGORY_REGIONS
+                and _LOCAL_GENERAL_CATEGORY.search(compact) is not None
+            ):
+                service_type = "GENERAL"
+            if service_type is None:
+                if notice_date is None:
+                    continue
+                service_type = _local_context_service_type(titles)
+            if service_type is None:
+                continue
+            key = _local_edition_rule_key(region_name, service_type, notice_date)
+            if key is None or not _local_rule_citation_matches(compact, key):
+                continue
+            if key not in found:
+                found.append(key)
+    return found[0] if len(found) == 1 else None
+
+
+def _local_citation_shape(compact: str) -> bool:
+    """문장이 시·도 일반용역 적격심사 세부기준 인용 모양인지 봅니다(세부유형 제외)."""
+    if "적격심사" not in compact:
+        return False
+    if "일반용역" not in compact and "청사관리" not in compact:
+        return False
+    if "세부기준" not in compact and "세부지침" not in compact:
+        return False
+    if not _has_local_citation_verb(compact):
+        return False
+    return _LOCAL_REGION_PATTERN.search(compact) is not None
+
+
 def _local_rule_key(text: _NormalizedText) -> str | None:
     """시·도 일반용역·청사관리용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
 
@@ -1823,6 +2135,11 @@ def _document_rule_key(
             clause_key = _local_application_clause_rule_key(_local_sentences(text))
             if clause_key is not None:
                 return _edition_key(clause_key, text)
+        # 별표·구분 표기·공고명 업무 낱말로 세부유형을 보충하는 마지막 수단입니다.
+        # 앞의 경로가 하나도 키를 내지 못했을 때만 쓰므로 확정된 키를 바꾸지 않습니다.
+        context_key = _local_context_rule_key(prepared, notice_date, gb_edition)
+        if context_key is not None:
+            return context_key
         return None
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
