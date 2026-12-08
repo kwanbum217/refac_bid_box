@@ -224,7 +224,7 @@ def test_allow_refetch_uses_fake_download_and_judge(
             )
         ]
 
-    def fake_judge(segments) -> ReclassVerdict:
+    def fake_judge(segments, *, notice_date=None) -> ReclassVerdict:
         assert segments
         return ReclassVerdict(
             verdict="qualification",

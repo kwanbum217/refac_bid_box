@@ -36,7 +36,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -629,13 +629,28 @@ def load_cached_notice(
     return text_cache.load_notice(target.bid_ntce_no, target.bid_ntce_ord)
 
 
+def _notice_date(target: NoticeTarget) -> date | None:
+    """공고일을 판정용 날짜로 바꿉니다. 값이 없거나 읽을 수 없으면 None 입니다."""
+    value = target.bid_ntce_dt
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
 def process_notice(
     target: NoticeTarget,
     *,
     max_files: int = DEFAULT_MAX_FILES,
     download: Callable[[str], bytes | None],
     extractor: Callable[[bytes, str], Sequence[Any]] = extract_text,
-    judge: Callable[[Sequence[TextSegment]], ReclassVerdict] = judge_notice_texts,
+    judge: Callable[..., ReclassVerdict] = judge_notice_texts,
     text_cache: TextCache,
     work_dir: Path,
     rejudge: bool = False,
@@ -727,7 +742,7 @@ def process_notice(
                     text=content,
                 )
             )
-        verdict = judge(segments)
+        verdict = judge(segments, notice_date=_notice_date(target))
 
     return build_record(
         target,
@@ -786,7 +801,7 @@ def run_batch(
     work_dir: Path,
     download: Callable[[str], bytes | None],
     extractor: Callable[[bytes, str], Sequence[Any]] = extract_text,
-    judge: Callable[[Sequence[TextSegment]], ReclassVerdict] = judge_notice_texts,
+    judge: Callable[..., ReclassVerdict] = judge_notice_texts,
     max_files: int = DEFAULT_MAX_FILES,
     rejudge: bool = False,
     refetch: bool = False,

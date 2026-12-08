@@ -458,6 +458,13 @@ jobs:
       # 파일에 닿지 않습니다.
       - name: Run manual evaluation rule key precision tests
         run: uv run pytest tests/test_manual_eval_rule_key_precision_20261208.py -q -p no:cacheprovider
+      # 인천 일반용역 [별표 1] 인용이 '(단순노무용역 적용)' 세부유형을 밝힌 수기심사
+      # 공고에서 단순노무 키와 인용 예규 판(제484호/제488호)에 맞는 판본 키를 내는지
+      # 확인합니다. 적용 배제 문장·제외 표기·노무비 문맥을 단순노무 적용으로 읽지
+      # 않는지, 인천 외 시·도 키를 바꾸지 않는지도 함께 봅니다. SQLite 인메모리만
+      # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Incheon simple labor marker key tests
+        run: uv run pytest tests/test_incheon_simple_labor_marker_key_20261208.py -q -p no:cacheprovider
       # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
       # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
       # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
