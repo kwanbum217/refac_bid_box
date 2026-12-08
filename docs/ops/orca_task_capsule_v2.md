@@ -49,6 +49,7 @@ why_now: >
   현재 이 작업이 필요한 이유와 선행/후속 맥락을 1~3문장으로 기술합니다.
 
 tdd: unspecified # required | exempt(<사유>) | unspecified (2.3 절)
+industry_scope: "core4" # core4 | all(<사유>) | other(<사용자 승인 근거>) (AGENTS.md 1장)
 
 ground_truth:
   - fact: "확정된 운영 지표 또는 아키텍처 사실"

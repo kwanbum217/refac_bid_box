@@ -27,6 +27,8 @@ why_now: >
 #   - 시험은 바뀐 동작을 단언해야 하며 기준 코드에서 단언 실패로 떨어져야 합니다.
 tdd: unspecified
 
+industry_scope: "core4" # core4 | all(<사유>) | other(<사용자 승인 근거>) (AGENTS.md 1장)
+
 ground_truth:
   - fact: "확정된 운영 지표 또는 아키텍처 사실"
     evidence: "docs/context/CURRENT_STATE.md"
