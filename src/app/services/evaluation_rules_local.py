@@ -948,6 +948,63 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_INCHEON_20241204_SIMPLE_LABOR),
         lwlt_rate="87.745",
     ),
+    # 인천광역시 구판 (예규 제484호, 시행 2024-12-04) 별표 2 폐기물처리용역.
+    # 2025-12-24 예규 제488호에는 폐기물처리용역 별표 2 가 있으나 원문이 스캔본이라
+    # 값을 확인할 수 없어 후속 규칙을 등록하지 않았습니다. 후속 규칙 없이 폐지 시행일만
+    # 적으면 시행일 이후 낙찰방법명 판별이 폐지된 판본을 그대로 고르므로
+    # (tests/test_local_regime_rules.py 불변식) 대표 규칙 하나를 유지해야 하는
+    # (지역, 세부유형) 쌍의 대표로 이 판본을 남기고 superseded_date 는 비워 둡니다.
+    # 2026년 인천 공고들도 이 예규 제484호 별표 2 를 인용합니다.
+    _local_rule(
+        "SERVC_LOCAL_INCHEON_20241204_ATTACH_02",
+        sido_code="28",
+        sido_name="인천광역시",
+        service_type="WASTE",
+        effective_date="2024-12-04",
+        source=_SRC_INCHEON_20241204_WASTE,
+        description="인천광역시 폐기물처리용역 적격심사 (별표 2, 예규 제484호)",
+        # 별표 2 1~4 는 2억원 미만 90-20x|88-투찰률|, 5억원 미만 2억원 이상
+        # 70-4x|...|, 10억원 미만 5억원 이상 50-2x|...|, 10억원 이상 30-1x|...| 이고
+        # 88.25/89.25/90.5/98% 이상 투찰 시 85/65/45/20점입니다. 통과점수는 제5조①
+        # 30억원 이상 85·10억원 이상 90·10억원 미만 95 이므로 구간 하한율은
+        # 87.745/86.745/85.495/77.995(30억원 미만)·72.995(30억원 이상)로 역산됩니다.
+        lwlt_rate="87.745",
+        price_bands=(
+            _local_price_band(
+                "200000000",
+                "90",
+                "20",
+                "추정가격 2억원 미만",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="87.745",
+            ),
+            _local_price_band(
+                "500000000",
+                "70",
+                "4",
+                "5억원 미만 2억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="86.745",
+            ),
+            _local_price_band(
+                "1000000000",
+                "50",
+                "2",
+                "10억원 미만 5억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="85.495",
+            ),
+            _local_price_band(
+                None,
+                "30",
+                "1",
+                "추정가격 10억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="77.995",
+            ),
+        ),
+        threshold_bands=_threshold_30_10(_SRC_INCHEON_20241204_WASTE),
+    ),
     # 인천광역시 (예규 제488호, 시행 2025-12-24)
     _local_rule(
         "SERVC_LOCAL_INCHEON_20251224_ATTACH_01",
