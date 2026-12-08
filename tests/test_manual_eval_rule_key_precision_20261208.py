@@ -339,3 +339,23 @@ def test_chungnam_annex_number_after_period_pins_waste_key() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.rule_key == CHUNGNAM_WASTE
+
+
+# --------------------------------------------------------------------------- #
+# (7) 적용 조각 잇기는 같은 시·도 안에서만 한다
+# --------------------------------------------------------------------------- #
+
+
+def test_application_clause_with_other_region_does_not_pin_key() -> None:
+    """인용 조각(경기 별표1-6)과 다른 시·도(서울)의 적용 조각을 이어 키를 만들지 않는다.
+
+    두 단 교잡 대응으로 인용 조각과 '세부기준을 적용' 조각을 이을 때, 적용 조각에 다른
+    시·도가 있으면 서로 다른 기준을 붙인 것이므로 이어 읽지 않는다.
+    """
+    verdict = _judge(
+        "나. 「경기도 일반용역 적격심사 세부기준 지침」(경기도예규) [별표1-6] 기타 일반용역 적 11. "
+        "라. 「서울특별시 일반용역 적격심사 세부기준」을 적용하며 낙찰자를 결정합니다."
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
