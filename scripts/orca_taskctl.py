@@ -256,6 +256,8 @@ why_now: >
 
 tdd: {tdd}
 
+industry_scope: "{industry_scope}"
+
 ground_truth:
 {ground_truth}
 
@@ -945,6 +947,56 @@ def _attach_tdd_review_item(items: list[dict[str, str]]) -> list[dict[str, str]]
     return [*items, dict(TDD_REVIEW_ITEM)]
 
 
+# 서비스 핵심 업종 범위. AGENTS.md 1장의 4개 업종(파견·경비·위생관리·유료직업소개)이
+# 과업 우선순위의 기준이므로, 구현·조사 Intent 는 대상 업종 범위를 밝혀야 합니다.
+# 2026-12-08 에 차단 공고 전체 빈도로 기술용역·폐기물·정보통신 과업을 배정했다가
+# 사용자 지적으로 중단한 일이 반복되어, 문서 조항이 아니라 종료 코드로 강제합니다.
+INDUSTRY_SCOPE_FIELD = "industry_scope"
+INDUSTRY_SCOPE_CORE = "core4"
+INDUSTRY_SCOPE_REQUIRED_ROLES = frozenset({"builder", "investigator"})
+INDUSTRY_SCOPE_PREFIXES = ("all(", "other(")
+CORE_INDUSTRIES = ("파견", "경비", "위생관리", "유료직업소개")
+
+
+def is_operational_intent_path(intent_path: Path) -> bool:
+    """코디네이터가 실제 Task 를 만드는 운영 Intent 폴더(.orca/intents/)인지 봅니다."""
+    parts = intent_path.resolve().parts
+    return any(parts[i] == ".orca" and parts[i + 1] == "intents" for i in range(len(parts) - 1))
+
+
+def resolve_industry_scope(intent: dict[str, Any], *, required: bool = False) -> str:
+    """Intent 의 industry_scope 를 검증하고 Capsule 에 적을 값을 반환합니다.
+
+    허용 값은 core4, all(<사유>), other(<사유>) 세 형태입니다. required 이면
+    builder 와 investigator 는 키가 없을 때 거부합니다. create·expand 는 운영
+    Intent 폴더(.orca/intents/)의 Intent 에 required 를 겁니다. 값이 있으면
+    폴더와 관계없이 형식을 검사합니다.
+    """
+    raw = intent.get(INDUSTRY_SCOPE_FIELD)
+    role = str(intent.get("role") or "builder").strip()
+    if raw is None or not str(raw).strip():
+        if required and role in INDUSTRY_SCOPE_REQUIRED_ROLES:
+            raise ValueError(
+                "industry_scope 가 없습니다. 서비스 핵심 4개 업종("
+                + "·".join(CORE_INDUSTRIES)
+                + ")이 과업 우선순위의 기준입니다(AGENTS.md 1장). "
+                "core4, all(<4개 업종에도 적용되는 이유>), other(<사용자 승인 근거>) 중 하나를 적으십시오."
+            )
+        return ""
+    value = str(raw).strip()
+    if value == INDUSTRY_SCOPE_CORE:
+        return value
+    for prefix in INDUSTRY_SCOPE_PREFIXES:
+        if value.startswith(prefix) and value.endswith(")"):
+            if value[len(prefix) : -1].strip():
+                return value
+            raise ValueError(f"industry_scope: {prefix}<사유>) 의 사유가 비어 있습니다.")
+    raise ValueError(
+        f"industry_scope 값이 올바르지 않습니다: {value!r}. "
+        "허용 값은 'core4', 'all(<사유>)', 'other(<사유>)' 입니다."
+    )
+
+
 def format_tdd_value(mode: str, reason: str = "") -> str:
     """Capsule 에 적을 tdd 단일값을 만듭니다."""
     if mode == "exempt":
@@ -1215,6 +1267,9 @@ def expand_intent_to_capsule(
     # TDD 증명 요구. tdd 키가 없으면 아무것도 붙이지 않고 unspecified 로 남깁니다.
     tdd_mode, tdd_reason = resolve_tdd(intent)
     tdd_value = format_tdd_value(tdd_mode, tdd_reason)
+    industry_scope = resolve_industry_scope(
+        intent, required=bool(intent.get("_industry_scope_required"))
+    )
 
     # Reviewer 인 경우 review_checklist 필수 검증 (결함 3 해결)
     review_checklist = intent.get("review_checklist", [])
@@ -1335,6 +1390,7 @@ def expand_intent_to_capsule(
         objective=objective,
         why_now=why_now,
         tdd=tdd_value,
+        industry_scope=_escape(industry_scope),
         allowed_read_files=allowed_read_formatted,
         allowed_write_files=allowed_write_formatted,
         required_write_files=required_write_formatted,
@@ -3462,6 +3518,8 @@ def cmd_expand(args: argparse.Namespace) -> int:
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    if is_operational_intent_path(intent_path):
+        intent["_industry_scope_required"] = True
 
     out_path = Path(args.out)
     try:
@@ -3785,6 +3843,8 @@ def cmd_create(args: argparse.Namespace) -> int:
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    if is_operational_intent_path(intent_path):
+        intent["_industry_scope_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
     # 정본 스킬 영수증 게이트 (2층 검증)

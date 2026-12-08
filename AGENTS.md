@@ -1,8 +1,8 @@
 # refac_bid_box — Agent Guidelines (정본)
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-12-04
-> **버전**: v0.2.1
+> **수정일**: 2026-12-08
+> **버전**: v0.2.2
 > 본 파일은 모든 AI 코딩 에이전트가 공유하는 **단일 진실 원천(Single Source of Truth)** 입니다.
 > 규칙을 편집할 때는 반드시 이 파일만 수정합니다. 상세한 다중 에이전트 매핑은 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
 
@@ -41,6 +41,8 @@ refac_bid_box는 기존 `bid_box`(Django 5.1.6 모놀리식)를 리팩토링하�
 | G3. 스택 최적화 | 레이턴시·정합성 개선, 비동기화, train/serve skew 해결 |
 
 G3 는 일회성 과업이 아니라 상시 과제입니다. 기능이 동작하는 것으로 완료가 아니며, 실측으로 성능을 확인해야 완료입니다.
+
+**핵심 업종 우선**: 서비스 대상은 파견·경비·위생관리·유료직업소개 4개 업종입니다. 과업 순위는 이 업종 공고 효과로 정하고, 그 밖 계열만의 과업은 사용자 승인 후 착수합니다(`industry_scope` 게이트).
 
 ---
 
@@ -148,11 +150,11 @@ G3 는 일회성 과업이 아니라 상시 과제입니다. 기능이 동작하
 | `inference-rag-opt` | Phase 4 | `.agents/skills/inference-rag-opt/` | 싱글톤 로드, 가중치 외부화, RAG 캐싱 |
 | `retraining-pipeline` | Phase 5 | `.agents/skills/retraining-pipeline/` | 단일 특징 features.py, trainer, ml_registry, PSI 모니터링 |
 | `servc-model-tuning` | 상시 | `.agents/skills/servc-model-tuning/` | 용역 모델 성능 개선. 기각 목록, 쌍대 검정 기준, 측정 함정 |
-| `frontend-streaming` | Phase 6 | `.agents/skills/frontend-streaming/` | SSE/WebSocket 스트리밍, HTMX/React 동적 UI |
+| `frontend-streaming` | Phase 6 | `.agents/skills/frontend-streaming/` | SSE/WebSocket 스트리밍, React 동적 UI |
 | `validation-cutover` | Phase 7 | `.agents/skills/validation-cutover/` | E2E, P95 레이턴시 벤치마크, 크로스플랫폼 컷오버 |
-| `project-orchestrator` | 운영 | `.agents/skills/project-orchestrator/` | 도커 컨테이너 통째 시동, 헬스체크, 무손실 검증, 레이턴시 벤치마크 자동 오케스트레이션 |
-| `platform-health-checklist` | 운영 | `.agents/skills/platform-health-checklist/` | 기능·성능·데이터 무손실 점검표와 통과 기준, 결과 기록 양식 |
-| `windows-onboarding` | 공통 | `.agents/skills/windows-onboarding/` | Windows 팀원의 저장소 클론 후 설치 점검(확인 후 winget)·데이터 확보·웹 플랫폼 실행 |
-| `web-platform-launch` | 공통 | `.agents/skills/web-platform-launch/` | Docker 서버 기동·준비 대기·브라우저 열기·종료(Windows PowerShell 우선, macOS·Linux 병기) |
-| `git-workflow` | 공통 | `.agents/skills/git-workflow/` | 커밋 메시지 컨벤션, pre-commit 검증, 1인 작업 브랜치 -> main 병합 워크플로우 (PR 없음) |
+| `project-orchestrator` | 운영 | `.agents/skills/project-orchestrator/` | 도커 통째 시동·헬스체크·무손실 검증·벤치마크 자동화 |
+| `platform-health-checklist` | 운영 | `.agents/skills/platform-health-checklist/` | 기능·성능·무손실 점검표 |
+| `windows-onboarding` | 공통 | `.agents/skills/windows-onboarding/` | Windows 팀원 클론 후 설치 점검·데이터 확보·웹 실행 |
+| `web-platform-launch` | 공통 | `.agents/skills/web-platform-launch/` | Docker 서버 기동·준비 대기·브라우저 열기·종료 |
+| `git-workflow` | 공통 | `.agents/skills/git-workflow/` | 커밋 컨벤션, pre-commit, 브랜치 -> main 병합 (PR 없음) |
 | `orca-section-coordination` | 공통 | `.agents/skills/orca-section-coordination/` | Orca Run·Task·Dispatch 기반 섹션 의존성, 공유 자원, 완료 검증, 인수인계 조율 |
