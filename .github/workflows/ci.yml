@@ -472,6 +472,13 @@ jobs:
       # 닿지 않습니다.
       - name: Run Gyeongbuk edition selection tests
         run: uv run pytest tests/test_gb1568_edition_select_20261208.py -q -p no:cacheprovider
+      # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량
+      # 시험과 별도로 빠르게 확인합니다. 판본이 둘 이상인 지역에서 공고일이나 인용
+      # 예규·공고 번호로 구판·신판을 가르는지, notice_date 가 없으면 종전 최신판
+      # 키를 유지하는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·
+      # 네트워크에 닿지 않습니다.
+      - name: Run local edition selection tests
+        run: uv run pytest tests/test_local_edition_select_general_20261208.py -q -p no:cacheprovider
       # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
       # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
       # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
