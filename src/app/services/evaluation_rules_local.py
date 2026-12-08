@@ -1099,6 +1099,11 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         threshold_bands=_threshold_30_10(_SRC_GB_20241212),
         lwlt_rate="87.745",
     ),
+    # 1568 판 원문 별표 순서는 1 일반·2 단순노무·3 정보통신·4 폐기물입니다. 이 규칙의
+    # 저장 키 접미 05 는 별표 4 폐기물을 가리키며, 설명의 '(별표 5)' 표기는 저장 키
+    # 접미를 따른 종전 표기입니다. 규칙 값과 설명 문자열은
+    # tests/test_evaluation_rules_split_invariance.py 의 지문이 고정하므로 바꾸지 않고,
+    # 판본별 별표 해석은 method_reclass_rules.py 의 _GB_ANNEX_SERVICE_TYPES 가 맡습니다.
     _local_rule(
         "SERVC_LOCAL_GB_20241212_ATTACH_05",
         sido_code="47",
