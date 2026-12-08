@@ -263,6 +263,21 @@ _SRC_GG_SIMPLE_LABOR = (
     "(제8조 단서 단순노무 종합평점 95점 이상, 생활폐기물 수집·운반 제외)"
 )
 
+# 경기 744 판(예규 제744호, 시행 2025-01-14)은 6호 '제1호부터 제5호까지 외 일반용역'을
+# 별표 1-5 로 두었고 보험용역이 없습니다. 별표 1-1~1-4 본문과 구 1-5(기타 일반용역) 표는
+# 751 합본에 개정 표시(<개정 2024.4.8., 2025.1.14.>)와 '[별표 1-6]으로 이동 <2025.7.18.>'
+# 가 남아 있어 744 판 값을 그대로 확인할 수 있습니다.
+_SRC_GG_744 = (
+    "data/sources/qualification/files/gg/7b83c72394bf_elis_gg_748_hist004.txt:158-160 "
+    "(경기도 일반용역 적격심사 세부기준 지침, 예규 제744호, 시행 2025-01-14), "
+    ":175-195 (제3조: 1~5호 별표 1-1~1-4, 6호 기타 일반용역 -> 별표 1-5), "
+    ":225 (제8조 통과점수 10억원 이상 90·10억원 미만 95·단순노무 95); "
+    "별표 값: data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:84-195 "
+    "(별표 1-1 <개정 2024.4.8., 2025.1.14.>, 하한율 87.995%), :196-307 (별표 1-2), "
+    ":308-419 (별표 1-3), :420-531 (별표 1-4), :598-709 (별표 1-6 = 744 판 별표 1-5 "
+    "기타 일반용역, <개정 2024.4.8., 2025.1.14.> [신설 2025.7.18.], "
+    "하한율 87.745/86.745/85.495/77.995%)"
+)
 # 2단계 추가 5곳(서울·부산·대전·충남·전북)의 원문 근거는 별도 재수집 문서와 이 워크트리의
 # EXT/ 추출물입니다. 값이 의심스러우면 EXT 원문 행을 직접 대조합니다.
 _SRC_RECOVER = "docs/analysis/servc_formula_recover_c_20261005.md"
@@ -663,6 +678,75 @@ def _gg_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
             flat_score=Decimal(flat_score),
         )
         for upper, b, flat_score, label in specs
+    )
+
+
+def _gg_sw_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-2 4구간. B 90/50/50/30, k 20/4/2/1, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "90", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "50", "4", "5억원 미만 2억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "2", "10억원 미만 5억원 이상", source, lwlt_rate="85.495"
+        ),
+        _local_price_band(None, "30", "1", "추정가격 10억원 이상", source, lwlt_rate="77.995"),
+    )
+
+
+def _gg_waste_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-3 4구간. B 70/60/50/30, k 20/4/2/1, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "70", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "60", "4", "5억원 미만 2억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "2", "10억원 미만 5억원 이상", source, lwlt_rate="85.495"
+        ),
+        _local_price_band(None, "30", "1", "추정가격 10억원 이상", source, lwlt_rate="77.995"),
+    )
+
+
+def _gg_land_transport_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-4 4구간. B 90/70/50/30, k 20/20/4/4, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "90", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "70", "20", "5억원 미만 2억원 이상", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "4", "10억원 미만 5억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(None, "30", "4", "추정가격 10억원 이상", source, lwlt_rate="85.495"),
+    )
+
+
+def _gg_general_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-6(구 744 판 1-5) 4구간. 하한율 87.745/86.745/85.495/77.995%."""
+    return _four_band_price(source, lwlt_rates=("87.745", "86.745", "85.495", "77.995"))
+
+
+def _gg_insurance_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-5 보험 2구간. B 70/60, 계수 0.375, 하한율은 산식 역산 47.995%."""
+    return (
+        _local_price_band("500000000", "70", "0.375", "추정가격 5억원 미만", source),
+        _local_price_band(None, "60", "0.375", "추정가격 5억원 이상", source),
+    )
+
+
+def _gg_grade_threshold(source: str) -> tuple[ThresholdBand, ...]:
+    """경기 제8조 통과점수: 10억원 미만 95, 10억원 이상 90."""
+    return (
+        _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", source),
+        _local_threshold_band(None, "90", "추정가격 10억원 이상", source),
     )
 
 
@@ -2222,6 +2306,12 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
     ),
     # 경기도 (예규 제748호, 시행 2025-08-08) — 별표 1-1(단순노무)은 기존 규칙 순서를
     # 보존하기 위해 이 튜플 끝에 추가합니다.
+    # 2026-04-15 시행 예규 제751호는 별표 번호 체계와 배점한도·계수·낙찰하한율·통과점수가
+    # 748 판과 같아(제3조 3호 폐기물 정의의 부처 명칭만 '기후에너지환경부'로 정비) 새 규칙
+    # ID 를 만들지 않고 748 판 값을 그대로 유지합니다. 원문:
+    # data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:8-26(판본·제3조
+    # 별표 대응), :48(제8조 통과점수), :84-195(별표 1-1), :196-307(1-2), :308-419(1-3),
+    # :420-531(1-4), :532-596(1-5 보험), :598-709(1-6).
     _local_rule(
         "SERVC_LOCAL_GG_20250808_ATTACH_1_2",
         sido_code="41",
@@ -2733,9 +2823,10 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         cdw_exclusion="band",
     ),
     # D34(A) 시·도 세부유형 별표. 기존 규칙 순서를 바꾸지 않도록 새 규칙은 뒤에 추가합니다.
-    # 대전광역시 구판(공고 제2024-2호, 시행 2024-01-20) 폐기물처리용역. 2024-01-20 판본
-    # 별표 6 의 소프트웨어·폐기물처리·기타 일반용역 공통 행이며, 기존
-    # SERVC_LOCAL_DAEJEON_20240120_ATTACH_01 과 같은 B·k·기준비율·통과점수·하한율입니다.
+    # 대전광역시 구판(공고 제2024-2호, 시행 2024-01-20) 폐기물처리용역. 원문 별표는
+    # 1-3 이고, 값은 별표 6 입찰가격 산식의 소프트웨어·폐기물처리·기타 일반용역 공통
+    # 행에서 확인했습니다. 기존 SERVC_LOCAL_DAEJEON_20240120_ATTACH_01 과 같은
+    # B·k·기준비율·통과점수·하한율입니다.
     _local_rule(
         "SERVC_LOCAL_DAEJEON_20240120_ATTACH_1_3",
         sido_code="30",
@@ -2987,5 +3078,133 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         price_bands=_gn_cheongsa_simple_labor_price_bands(_SRC_GN_CHEONGSA),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GN_CHEONGSA),
         lwlt_rate="87.745",
+    ),
+)
+
+# 경기 744 판(예규 제744호, 시행 2025-01-14) 규칙입니다. 공고일만으로는 고르지 않습니다.
+# 744 판과 748 판은 별표 1-1~1-4 값이 같고 1-5/1-6 만 세부유형이 달라, 공고일로 판본을
+# 가르면 값이 같은 판 사이에서 운영 저장 키가 바뀝니다. 공고 문서가 예규 제744호를 명시
+# 인용할 때만 method_reclass_rules 의 인용 재매핑이 이 표에서 고릅니다.
+GG_744_RULES: tuple[EvaluationRule, ...] = (
+    # 경기도 (예규 제744호, 시행 2025-01-14) — 2025-08-08 시행 제748호로 폐지된 판본.
+    # 별표 1-1 단순노무, 1-2 소프트웨어, 1-3 폐기물, 1-4 육상운송, 1-5 기타 일반용역이며
+    # 748 판과 달리 보험용역이 없습니다. 값은 751 합본의 같은 별표 표(개정 표시
+    # <개정 2024.4.8., 2025.1.14.>)에서 확인했습니다.
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_1",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="SIMPLE_LABOR",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 단순노무 용역 적격심사 (별표 1-1, 예규 제744호)",
+        price_bands=_gg_simple_labor_price_bands(_SRC_GG_744),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GG_744),
+        lwlt_rate="87.995",
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_2",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="SW",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 소프트웨어용역 적격심사 (별표 1-2, 예규 제744호)",
+        price_bands=(
+            _local_price_band(
+                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "50", "4", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "2", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+            _local_price_band(
+                None, "30", "1", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="77.995"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_3",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="WASTE",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        cdw_exclusion="named",  # 744 본문 :186-191 건설폐기물은 별도 기준에 따름
+        description="경기도 폐기물처리용역 적격심사 (별표 1-3, 예규 제744호)",
+        price_bands=(
+            _local_price_band(
+                "200000000", "70", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "60", "4", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "2", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+            _local_price_band(
+                None, "30", "1", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="77.995"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_4",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="LAND_TRANSPORT",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 육상운송용역 적격심사 (별표 1-4, 예규 제744호)",
+        lwlt_rate="87.995",
+        price_bands=(
+            _local_price_band(
+                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "70", "20", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "4", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                None, "30", "4", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_5",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="GENERAL",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 기타 일반용역 적격심사 (별표 1-5, 예규 제744호)",
+        # 744 판 별표 1-5 는 748 판이 별표 1-6 으로 옮긴 기타 일반용역 표와 같습니다.
+        price_bands=_four_band_price(
+            _SRC_GG_744, lwlt_rates=("87.745", "86.745", "85.495", "77.995")
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
     ),
 )
