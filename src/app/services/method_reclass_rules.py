@@ -588,6 +588,10 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
 # '정보통신'은 부분문자열로 대조하면 정보통신공사·정보통신망·정보통신부 같은 다른
 # 업종·기관 낱말까지 SW 세부유형으로 잡습니다. 용역 표기와 붙은 형태만 SW 로 봅니다.
 _ICT_SERVICE_MARKER = re.compile(r"정보통신\s*(?:용역|\(?\s*SW\s*\)?|소프트웨어)")
+# 광주광역시 별표 1-1 은 청소·시설물경비·시설물관리용역을 한 이름으로 묶어 인쇄합니다.
+# 이 표기는 '단순노무' 낱말 없이 세부유형을 밝히므로, 시·도 일반용역 기준 인용 문장에서
+# 단순노무 별표를 고르는 표지로 씁니다. 세 낱말이 구분자와 함께 붙은 형태만 읽습니다.
+_GWANGJU_SIMPLE_LABOR_MARKER = re.compile(r"청소[,·ㆍ]시설물경비[,·ㆍ]시설물관리")
 # '단순노무 외'처럼 별표 번호 없이 일반용역만 가리키는 문장에서 후보가 되는 세부유형입니다.
 # 보험·시설분야·수리점검처럼 고유 표기로 따로 인용하는 유형은 후보에서 뺍니다.
 _GENERIC_SERVICE_TYPES = frozenset({"GENERAL", "WASTE", "WASTE_HOUSEHOLD", "LAND_TRANSPORT", "SW"})
@@ -877,6 +881,8 @@ def _local_service_type(compact: str) -> str | None:
     for marker, service_type in _LOCAL_SERVICE_MARKERS:
         if marker in scan and service_type not in found:
             found.append(service_type)
+    if _GWANGJU_SIMPLE_LABOR_MARKER.search(scan) is not None and "SIMPLE_LABOR" not in found:
+        found.append("SIMPLE_LABOR")
     if _ICT_SERVICE_MARKER.search(scan) is not None and "SW" not in found:
         found.append("SW")
     if len(found) == 1:
@@ -1714,6 +1720,76 @@ def _local_neighbor_rule_key(
     return None
 
 
+def _paragraph_index(segment: TextSegment) -> int | None:
+    """문단 위치 표기에서 문단 번호를 읽습니다(예: 'file.hwp#문단 12')."""
+    match = re.search(r"문단\s*(\d+)", segment.location)
+    return int(match.group(1)) if match else None
+
+
+# 공고문 제목 권역(문단 0~7)에서 업무 이름을 세부유형으로 읽는 표입니다. 제목은
+# '청소·미화 용역 입찰공고'처럼 세부기준 인용 문장 밖에 업무 이름을 적는 경우가 있습니다.
+_NOTICE_TITLE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("생활폐기물", "WASTE_HOUSEHOLD"),
+    ("폐기물", "WASTE"),
+    ("환경미화", "SIMPLE_LABOR"),
+    ("청소", "SIMPLE_LABOR"),
+    ("시설분야", "FACILITY"),
+    ("소프트웨어", "SW"),
+    ("육상운송", "LAND_TRANSPORT"),
+)
+_GWANGJU_REGION_NAME = "광주광역시"
+
+
+def _notice_title_service_type(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """공고문 제목 권역의 업무 표지로 세부유형 하나를 정합니다. 둘 이상이면 None 입니다."""
+    found: list[str] = []
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        index = _paragraph_index(segment)
+        if index is None or index > 7:
+            continue
+        for marker, service_type in _NOTICE_TITLE_MARKERS:
+            if marker in text.compact and service_type not in found:
+                found.append(service_type)
+    return found[0] if len(found) == 1 else None
+
+
+def _local_gwangju_title_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """광주광역시 일반용역 기준을 별표 없이 인용한 청소·미화 공고의 키를 제목으로 보충합니다.
+
+    광주광역시 공고는 「광주광역시 일반용역 적격심사 세부기준」만 인용하고 별표 번호와
+    업무 이름을 적지 않는 경우가 있습니다. 공고 제목 권역이 청소·환경미화처럼 단순노무
+    업무 하나만 밝히면 그 시·도의 단순노무 별표(별표 1-1)로 확정합니다. 제목이 시설분야·
+    폐기물 등 다른 세부유형을 밝히거나 둘 이상이면 키를 내지 않습니다.
+    """
+    if _notice_title_service_type(prepared) != "SIMPLE_LABOR":
+        return None
+    regions: set[str] = set()
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        for sentence in _local_sentences(text):
+            if "일반용역적격심사" not in sentence:
+                continue
+            if not _has_local_citation_verb(sentence):
+                continue
+            if _LOCAL_ANNEX_REF.search(sentence) is not None:
+                continue
+            if _local_service_type(sentence) is not None:
+                continue
+            region = _local_region_name(sentence)
+            if region is not None:
+                regions.add(region)
+    if regions != {_GWANGJU_REGION_NAME}:
+        return None
+    return _local_representative_rules().get((_GWANGJU_REGION_NAME, "SIMPLE_LABOR"))
+
+
 def _document_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -1823,6 +1899,9 @@ def _document_rule_key(
             clause_key = _local_application_clause_rule_key(_local_sentences(text))
             if clause_key is not None:
                 return _edition_key(clause_key, text)
+        title_key = _local_gwangju_title_rule_key(prepared)
+        if title_key is not None:
+            return title_key
         return None
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
