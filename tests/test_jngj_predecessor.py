@@ -213,6 +213,7 @@ def test_predecessor_rules_declare_supersede_window() -> None:
     gb_windows = {
         "SERVC_LOCAL_GB_20241212_ATTACH_01": ("2024-12-12", "2026-01-08"),
         "SERVC_LOCAL_GB_20241212_ATTACH_02": ("2024-12-12", "2026-01-08"),
+        "SERVC_LOCAL_GB_20241212_ATTACH_03": ("2024-12-12", "2026-01-08"),
         "SERVC_LOCAL_GB_20241212_ATTACH_05": ("2024-12-12", "2026-01-08"),
     }
     gb_rules = {rule.rule_id: rule for rule in LOCAL_RULES if rule.rule_id in gb_windows}

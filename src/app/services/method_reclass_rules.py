@@ -548,6 +548,25 @@ _INCHEON_OLD_EFFECTIVE_DATE = "2024-12-04"
 _INCHEON_CURRENT_EFFECTIVE_DATE = "2025-12-24"
 _INCHEON_OLD_EDITION = re.compile(r"제484호|2024\.12\.04\.?시행")
 _INCHEON_CURRENT_EDITION = re.compile(r"제488호|2025\.12\.24\.?시행")
+# 경상북도는 예규 제1571호(시행 2026-01-08)가 제1568호(시행 2024-12-12)를 대체하면서
+# 별표 번호가 가리키는 세부유형까지 바뀌었습니다. 공고일로 판본을 먼저 정하고(제1571호
+# 인용은 현행 판), 그 판본의 별표 번호 체계로 세부유형을 읽어야 다른 판의 키가 붙지
+# 않습니다. 1568 판 공고가 최신판 별표 번호로 해석되던 문제를 여기서 막습니다.
+_GB_REGION_NAME = "경상북도"
+_GB_OLD_EFFECTIVE_DATE = "2024-12-12"
+_GB_CURRENT_EFFECTIVE_DATE = "2026-01-08"
+_GB_CURRENT_EDITION_NUMBER = 1571
+# 예규 번호는 '예규 제1568호'·'경상북도예규 제1568호'처럼 예규 표기 뒤에 붙습니다.
+_GB_EDITION_CITATION = re.compile(r"예규\s*제?\s*(\d{3,4})\s*호")
+# 판본별 별표 번호가 가리키는 세부유형입니다. 1568 판은 별표 1 일반·2 단순노무·3 정보통신·
+# 4 폐기물이고, 1571 판은 별표 1 단순노무·2 소프트웨어·3 폐기물·4 기타일반입니다
+# (.cache/s2/annex_edition_comparison_20261208.md 2.1절, _SRC_GB·_SRC_GB_20241212).
+# 1568 판 별표 3 정보통신용역은 코드에서 SW 세부유형이므로 SW 규칙
+# SERVC_LOCAL_GB_20241212_ATTACH_03 이 이 별표를 받습니다.
+_GB_ANNEX_SERVICE_TYPES: dict[str, dict[str, str]] = {
+    _GB_OLD_EFFECTIVE_DATE: {"1": "GENERAL", "2": "SIMPLE_LABOR", "3": "SW", "4": "WASTE"},
+    _GB_CURRENT_EFFECTIVE_DATE: {"1": "SIMPLE_LABOR", "2": "SW", "3": "WASTE", "4": "GENERAL"},
+}
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
     ("청사관리", "BUILDING_MANAGEMENT"),
@@ -999,6 +1018,92 @@ def _incheon_simple_labor_key(
             return in_effect[-1].rule_id
         return None
     return editions[-1].rule_id
+
+
+# 경상북도 판본을 확정하지 못했을 때 돌려주는 표식입니다. 호출부는 이 값이면 키를 그대로 둡니다.
+_GB_UNHANDLED: object = object()
+
+
+def _gb_document_edition(compacts: Sequence[str], notice_date: date | None) -> str | None:
+    """공고일로 경상북도 판본 시행일을 정합니다.
+
+    판본은 공고일이 어느 판의 효력 구간에 드는지로 정합니다. 제1571호가 시행된
+    2026-01-08 이후 공고는 구판 번호를 그대로 인용해도 현행 판을 쓰고, 그 이전 공고는
+    제1571호를 인용한 경우만 현행 판입니다. 공고일이 없으면 판본을 확정하지 않고 종전
+    동작을 유지합니다.
+    """
+    if any(
+        int(match.group(1)) >= _GB_CURRENT_EDITION_NUMBER
+        for compact in compacts
+        for match in _GB_EDITION_CITATION.finditer(compact)
+    ):
+        return _GB_CURRENT_EFFECTIVE_DATE
+    if notice_date is None:
+        return None
+    return (
+        _GB_CURRENT_EFFECTIVE_DATE
+        if notice_date >= date.fromisoformat(_GB_CURRENT_EFFECTIVE_DATE)
+        else _GB_OLD_EFFECTIVE_DATE
+    )
+
+
+def _gb_annex_service_type(sentences: Sequence[str], edition: str, key_type: str) -> str:
+    """확정한 판본의 별표 번호 체계로 세부유형을 읽고, 못 읽으면 종전 세부유형을 씁니다.
+
+    경상북도 기준 인용 문장(시·도·적격심사·세부기준이 함께 있는 문장)의 별표 번호를 그
+    판본의 별표표에서 읽습니다. 이 키를 만든 문장이 아닌 다른 세부유형 문장과 섞이지 않도록,
+    문장이 종전 키와 다른 세부유형을 직접 밝히면 그 문장은 건너뜁니다. 같은 문장의 별표
+    번호와 세부유형 이름이 어긋나면(개정 뒤에도 개정 전 별표 번호를 그대로 쓰는 공고)
+    공고가 직접 밝힌 이름을 씁니다. 별표 번호가 없거나 둘 이상의 세부유형이 나오면 종전
+    세부유형을 그대로 씁니다.
+    """
+    table = _GB_ANNEX_SERVICE_TYPES.get(edition, {})
+    found: set[str] = set()
+    for sentence in sentences:
+        if _local_region_name(sentence) != _GB_REGION_NAME:
+            continue
+        if "적격심사" not in sentence:
+            continue
+        if "세부기준" not in sentence and "세부지침" not in sentence:
+            continue
+        stated = _local_service_type(sentence)
+        if stated is not None and stated != key_type:
+            continue
+        for match in _LOCAL_ANNEX_REF.finditer(sentence):
+            service_type = table.get(_annex_token(match.group(1)))
+            if service_type is not None:
+                found.add(stated or service_type)
+    if len(found) == 1:
+        return next(iter(found))
+    return key_type
+
+
+def _gb_edition_rule_key(
+    text: _NormalizedText,
+    current_key: str,
+    edition: str | None,
+) -> object:
+    """경상북도 키를 확정한 판본의 같은 세부유형 키로 바꿉니다.
+
+    판본은 문서 전체의 인용 예규 번호나 공고일로 이미 정해 둡니다. 그 판본의 별표 번호
+    체계로 세부유형을 다시 읽어 판본·세부유형이 모두 맞는 규칙 키를 냅니다. 경상북도 키가
+    아니거나 판본을 확정하지 못하면 _GB_UNHANDLED 를 돌려 키를 그대로 둡니다. 그 판본에 그
+    세부유형 규칙이 등록돼 있지 않으면 다른 판의 키를 대신 붙이지 않고 None 을 돌려 키를
+    비웁니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    current = next((rule for rule in LOCAL_RULES if rule.rule_id == current_key), None)
+    if current is None or getattr(current, "region_name", None) != _GB_REGION_NAME:
+        return _GB_UNHANDLED
+    if edition != _GB_OLD_EFFECTIVE_DATE:
+        return _GB_UNHANDLED
+    service_type = _gb_annex_service_type(
+        _local_sentences(text), edition, getattr(current, "service_type", "")
+    )
+    editions = _local_rule_editions().get((_GB_REGION_NAME, service_type), ())
+    chosen = next((item for item in editions if item.effective_date == edition), None)
+    return chosen.rule_id if chosen is not None else None
 
 
 @lru_cache(maxsize=1)
@@ -1550,14 +1655,20 @@ def _annex_next_to_service_marker(compact: str, service_type: str) -> bool:
     )
 
 
-def _local_neighbor_rule_key(text: _NormalizedText, neighbor: _NormalizedText) -> str | None:
+def _local_neighbor_rule_key(
+    text: _NormalizedText,
+    neighbor: _NormalizedText,
+    *,
+    gb_edition: str | None = None,
+) -> str | None:
     """이웃 문단에서 별표 번호만 보충해 시·도 기준 키를 확정합니다.
 
     시·도와 세부유형은 근거 문단 안에서 확정하고, 이웃 문단에서는 별표 번호만
     가져옵니다. 근거 문단에 세부유형이 없으면 이웃 문단의 별표 번호가 그 시·도에서
     가리키는 세부유형과 이웃 문단에 적힌 세부유형 표기가 일치할 때만 인정합니다.
     이웃 문단의 다른 세부유형이 근거 문단의 적용 유형을 대신하지 못하게 하기
-    위해서입니다.
+    위해서입니다. 경상북도는 판본마다 별표 번호가 다른 세부유형을 가리키므로, 판본을
+    확정했으면 그 판본의 별표표로 읽습니다.
     """
     compact_own = text.compact
     if "적격심사" not in compact_own:
@@ -1581,7 +1692,10 @@ def _local_neighbor_rule_key(text: _NormalizedText, neighbor: _NormalizedText) -
         annexes = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
         if len(annexes) != 1:
             continue
-        annex_type = annex_types.get((own_region, next(iter(annexes))))
+        token = next(iter(annexes))
+        annex_type = annex_types.get((own_region, token))
+        if own_region == _GB_REGION_NAME and gb_edition is not None:
+            annex_type = _GB_ANNEX_SERVICE_TYPES.get(gb_edition, {}).get(token, annex_type)
         if own_type is not None:
             if annex_type != own_type:
                 continue
@@ -1613,8 +1727,19 @@ def _document_rule_key(
     파일 앞뒤 문단에서 보충합니다(_local_neighbor_rule_key). 서로 다른 기준·별표가
     둘 이상 나오면 하나를 고르지 않고 None 입니다. 별표가 있는 문장의 키와 별표 없이
     기준만 인용한 문장의 키가 함께 나오면, 원문 근거가 강한 별표 문장의 키를 씁니다.
+    경상북도는 인용 예규 번호나 공고일로 판본을 먼저 정하고 그 판본의 별표 번호 체계로
+    세부유형을 다시 읽습니다(_gb_edition_rule_key).
     """
     keys: list[tuple[str, int]] = []
+    # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
+    gb_edition = _gb_document_edition([text.compact for _segment, text in prepared], notice_date)
+
+    def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
+        if key is None or gb_edition is None:
+            return key
+        mapped = _gb_edition_rule_key(text, key, gb_edition)
+        return key if mapped is _GB_UNHANDLED else mapped  # type: ignore[return-value]
+
     # 공고문 계열 문서가 단순노무용역 적용을 밝히면, 같은 파일의 인천 일반용역
     # 별표 1 인용은 단순노무 행을 고른 것으로 읽습니다. 표기가 별표 인용과 다른
     # 문단에 떨어져도 같은 공고문 안에서 확인된 경우만 반영하고, 첨부 예규 원문
@@ -1628,6 +1753,7 @@ def _document_rule_key(
     for index, (_segment, text) in enumerate(prepared):
         standard = _best_standard(_standard_matches(text))
         path_key = _standard_path_key(standard, text)
+        edition_handled = False
         if path_key is not None:
             key, level = path_key, _KEY_BASIS_ANNEX
         else:
@@ -1651,7 +1777,14 @@ def _document_rule_key(
                     promoted = _incheon_simple_labor_key(text, key, notice_date)
                     if promoted is not None:
                         key = promoted
-        if key is None:
+                if gb_edition is not None:
+                    # 판본을 확정했으면 그 판에 없는 세부유형은 다른 판의 키로 대신하지
+                    # 않습니다. 이웃 문단 보충도 같은 판본 기준을 우회하므로 건너뜁니다.
+                    mapped = _gb_edition_rule_key(text, key, gb_edition)
+                    if mapped is not _GB_UNHANDLED:
+                        key = mapped  # type: ignore[assignment]
+                        edition_handled = True
+        if key is None and not edition_handled:
             neighbor = _neighbor_text(prepared, index)
             if neighbor is not None:
                 neighbor_standard = _best_standard(_standard_matches(neighbor))
@@ -1661,7 +1794,16 @@ def _document_rule_key(
                 ):
                     key = _standard_path_key(neighbor_standard, neighbor, forward_only=True)
                 if key is None:
-                    key = _local_neighbor_rule_key(text, neighbor)
+                    key = _local_neighbor_rule_key(
+                        text,
+                        neighbor,
+                        gb_edition=(gb_edition if gb_edition == _GB_OLD_EFFECTIVE_DATE else None),
+                    )
+                if key is not None and gb_edition == _GB_OLD_EFFECTIVE_DATE:
+                    # 이웃 문단에서 가져온 키도 확정한 구판의 별표 번호 체계로 다시 읽습니다.
+                    mapped = _gb_edition_rule_key(neighbor, key, gb_edition)
+                    if mapped is not _GB_UNHANDLED:
+                        key = mapped  # type: ignore[assignment]
             if key is not None:
                 level = _KEY_BASIS_NEIGHBOR
         if key is not None and (key, level) not in keys:
@@ -1670,17 +1812,17 @@ def _document_rule_key(
         for _segment, text in prepared:
             split_key = _local_split_citation_rule_key(_local_sentences(text))
             if split_key is not None:
-                return split_key
+                return _edition_key(split_key, text)
         # 앞 조각에 별표가 없는 분할 인용은 기본 배열로 문서 전체를 다 본 뒤에만 봅니다.
         # 그래야 이미 회수된 다른 근거 키를 이 확장이 덮어쓰지 않습니다.
         for _segment, text in prepared:
             split_key = _local_split_citation_rule_key(_local_sentences(text), annex_in_tail=True)
             if split_key is not None:
-                return split_key
+                return _edition_key(split_key, text)
         for _segment, text in prepared:
             clause_key = _local_application_clause_rule_key(_local_sentences(text))
             if clause_key is not None:
-                return clause_key
+                return _edition_key(clause_key, text)
         return None
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
