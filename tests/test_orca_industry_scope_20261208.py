@@ -75,3 +75,54 @@ def test_operational_reviewer_may_omit_scope(tmp_path):
 def test_non_operational_intent_may_omit_scope(tmp_path):
     path = _write(tmp_path / "fixtures")
     assert _expand(path, tmp_path / "cap.yaml") == 0
+
+
+def _dispatch_dry_run(intent_path: Path, tmp_path: Path) -> int:
+    import orca_taskctl
+
+    return orca_taskctl.main(
+        [
+            "dispatch",
+            "--intent",
+            str(intent_path),
+            "--capsule-dir",
+            str(tmp_path / "capsules"),
+            "--dry-run",
+            "--json",
+            "--skip-skill-receipt",
+        ]
+    )
+
+
+def test_operational_dispatch_without_scope_is_rejected(tmp_path, capsys):
+    path = _write(tmp_path / ".orca" / "intents")
+    assert _dispatch_dry_run(path, tmp_path) == 2
+    assert "industry_scope" in capsys.readouterr().err
+
+
+def test_operational_dispatch_with_core4_passes(tmp_path):
+    path = _write(tmp_path / ".orca" / "intents", extra='industry_scope: "core4"\n')
+    assert _dispatch_dry_run(path, tmp_path) == 0
+
+
+def test_coordinator_capsule_declares_reasoned_scope(tmp_path):
+    import orca_taskctl
+
+    out = tmp_path / "coord.yaml"
+    code = orca_taskctl.main(
+        [
+            "coordinator-capsule",
+            "--slug",
+            "core4-test",
+            "--objective",
+            "병합 범위",
+            "--scope",
+            "scripts/orca_taskctl.py",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    text = out.read_text(encoding="utf-8")
+    assert 'industry_scope: "all(' in text
+    assert 'industry_scope: ""' not in text

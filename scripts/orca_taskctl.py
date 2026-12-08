@@ -3649,6 +3649,7 @@ def cmd_coordinator_capsule(args: argparse.Namespace) -> int:
         "scope": scope,
         "ground_truth": [COORDINATOR_GROUND_TRUTH],
         "review_checklist": [dict(item) for item in COORDINATOR_REVIEW_CHECKLIST],
+        "industry_scope": "all(코디네이터 직접 변경의 병합 범위 선언이며 업종 과업 배정이 아님)",
     }
 
     try:
@@ -5051,6 +5052,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    if is_operational_intent_path(intent_path):
+        intent["_industry_scope_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
     if getattr(args, "effort", None) and not getattr(args, "model", None):
