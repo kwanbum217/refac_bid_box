@@ -77,6 +77,14 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # 이상 최저가격 낙찰(제한적 최저가) 어형은 적격심사 배점 신호가 없으면 아님으로
 # 확정합니다. 두 규칙 모두 보류로 끝난 문서에만 호출되어 확정 판정을 뒤집지
 # 않습니다.
+#
+# 2026-12-07 시·도 기준 키 회수 보강: 수기심사 규칙 키 회수 조사
+# (.cache/k2/manual_eval_rule_key_gap_20261207.json)의 권장 수정 F1~F3 을 적용합니다.
+# 별표가 있는 문장의 키는 종전 그대로 두고, 별표 번호 없이 시·도 기준을 인용한 문장만
+# 세부유형이 적용 표기로 확정될 때 키를 냅니다. 노무비·보험료·임금 문맥의 '단순노무'는
+# 원가 항목이라 세부유형 근거에서 빼고, 같은 파일 앞뒤 문단에 있는 별표만 보충하며,
+# '정보통신용역'을 SW 동의어로 읽습니다. 판정(verdict) 규칙은 바꾸지 않고 rule_key
+# 결정만 보강하며, 규칙 표(version)는 r15 판을 그대로 씁니다.
 RULE_VERSION = "r15-20261205"
 
 VERDICT_QUALIFICATION = "qualification"
@@ -541,9 +549,25 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("어장", "FISHERY_CLEANUP"),
     ("기타일반", "GENERAL"),
 )
+# '정보통신'은 부분문자열로 대조하면 정보통신공사·정보통신망·정보통신부 같은 다른
+# 업종·기관 낱말까지 SW 세부유형으로 잡습니다. 용역 표기와 붙은 형태만 SW 로 봅니다.
+_ICT_SERVICE_MARKER = re.compile(r"정보통신\s*(?:용역|\(?\s*SW\s*\)?|소프트웨어)")
+# '단순노무 외'처럼 별표 번호 없이 일반용역만 가리키는 문장에서 후보가 되는 세부유형입니다.
+# 보험·시설분야·수리점검처럼 고유 표기로 따로 인용하는 유형은 후보에서 뺍니다.
+_GENERIC_SERVICE_TYPES = frozenset({"GENERAL", "WASTE", "WASTE_HOUSEHOLD", "LAND_TRANSPORT", "SW"})
 # '단순노무 외'·'단순노무외'·'단순노무 이외'는 단순노무가 아닌 일반용역을 가리킵니다.
 # 이 표기를 '단순노무'로 읽으면 시·도 일반용역 별표 대신 단순노무 별표가 붙습니다.
-_SIMPLE_LABOR_EXCLUSION = re.compile(r"단순노무\s*(?:이외|외|제외)")
+# '단순노무용역은 제외합니다'·'단순노무, 청소, 경비 등은 제외'처럼 업무 범위에서
+# 단순노무를 빼는 서술도 같은 뜻이므로 제외 표기로 읽습니다. 다만 실적 인정 범위를
+# 열거한 '(내부의 단순노무, 청소, 주차관리, 경비 등은 제외]'처럼 제외가 서술어로
+# 끝나지 않는 괄호 안 열거는 적용 세부유형 제외가 아니므로 잡지 않습니다.
+_SIMPLE_LABOR_EXCLUSION = re.compile(
+    r"단순노무\s*(?:용역)?\s*(?:은|는|이|가|을|를|의)?\s*(?:이외|외)"
+    r"|단순노무\s*(?:용역)?\s*(?:은|는|이|가|을|를|의)?\s*제외"
+    r"(?:합니다|한다|됩니다|된다|입니다|하며|하고|한|되는|\.|$)"
+    r"|단순노무\s*[,·/][^.]{0,30}?제외"
+    r"(?:합니다|한다|됩니다|된다|입니다|하며|하고|한|되는|\.|$)"
+)
 # 같은 문장에서 단순노무와 단순노무 외를 나란히 인용하면(예: '단순노무 및 단순노무 외')
 # 어느 별표를 적용하는지 확정하지 않습니다. 실적 인정 범위에서 '내부의 단순노무,
 # 청소, 경비 등은 제외'처럼 업무 범위를 열거한 문장은 나란한 인용이 아닙니다.
@@ -567,12 +591,96 @@ def _local_general_label(compact: str) -> bool:
     return _LOCAL_GENERAL_AFTER_ANNEX.search(compact) is not None
 
 
-_LOCAL_CITATION_VERB = re.compile(r"적용|의하|의거|따라|심사")
+# 노무비·보험료·임금 같은 원가 항목 옆에 붙은 '단순노무'는 적용 세부유형 표기가
+# 아닙니다. 경기처럼 단순노무(1-1)와 기타일반(1-6)이 함께 등록된 지역에서 일반용역
+# 공고가 원가 조항의 '단순노무'를 적용 유형으로 오인해 단순노무 별표로 고정되는 것을
+# 막습니다.
+_LABOR_COST_WORD = re.compile(
+    r"노무비|보험료|임금|인건비|퇴직금|급여|수당|간접비|제경비"
+    r"|산재보험|고용보험|국민연금|건강보험|4대보험"
+)
+_COST_CLAUSE_BREAK = re.compile(r"[,;。/·]")
+_LABOR_COST_WINDOW = 30
+# '입찰가격:단순노무용역기준적용'처럼 배점 항목의 계산식으로 붙은 표기는 적용
+# 세부유형이 아닙니다.
+_PRICE_ITEM_BEFORE = re.compile(r"(?:입찰가격|평점|가격점수)[:\uff1a]?$")
+_PRICE_ITEM_AFTER = re.compile(r"^용역기준")
+# '단순노무용역'·'단순노무용역을'처럼 용역 표기와 붙은 '단순노무'는 원가 항목이 아니라
+# 세부유형 표기이므로, 뒤 창에 노무비·보험료가 있어도 마스킹하지 않습니다.
+_SERVICE_FORM_AFTER = re.compile(r"^용역")
+
+
+def _mask_labor_cost_simple_labor(compact: str) -> str:
+    """원가·배점 항목 문맥의 '단순노무'를 세부유형 표기에서 뺍니다."""
+    if "단순노무" not in compact:
+        return compact
+    parts: list[str] = []
+    last = 0
+    for match in re.finditer("단순노무", compact):
+        left = _COST_CLAUSE_BREAK.split(
+            compact[max(0, match.start() - _LABOR_COST_WINDOW) : match.start()]
+        )[-1]
+        right = _COST_CLAUSE_BREAK.split(compact[match.end() : match.end() + _LABOR_COST_WINDOW])[0]
+        is_price_item = _PRICE_ITEM_BEFORE.search(left[-12:]) is not None
+        if not is_price_item:
+            if _SERVICE_FORM_AFTER.match(right) is not None:
+                continue
+            if _LABOR_COST_WORD.search(left + right) is None:
+                continue
+        parts.append(compact[last : match.start()])
+        parts.append(" ")
+        last = match.end()
+    if not parts:
+        return compact
+    parts.append(compact[last:])
+    return "".join(parts)
+
+
+_LOCAL_CITATION_VERB = re.compile(
+    r"적용|의하|의해|의합|의함|의거|따라|따른|따름|따릅|따랐|심사|실시|평가기준|평가근거"
+)
+# 기준 이름 '적격심사 세부기준'에 들어간 '심사'는 적용 어구가 아닙니다. 이름을 지우지
+# 않으면 기준만 나열한 참고 규정 문장도 적용 문장으로 오인합니다. '적격심사하여'처럼
+# 이름 밖에서 쓰인 '심사'는 그대로 적용 어구로 셉니다.
+_LOCAL_STANDARD_NAME = re.compile(r"적격심사\s*세부(?:기준|지침)")
+# 결정 어구 없이 기준 이름과 별표·세부유형만 적은 문장이라도, 낙찰자 결정·평가·입찰
+# 서류 제출처럼 그 기준을 실제로 쓰는 문맥이 같은 문장에 있으면 적용 문장으로 봅니다.
+# 참고 규정을 이름만 나열한 문단에는 이런 문맥 낱말이 없습니다.
+_LOCAL_DECISION_CONTEXT = re.compile(r"낙찰자|결정|평가|입찰|제출|선정|계약|배점|통과점수|대상용역")
+
+
+def _has_local_citation_verb(compact: str) -> bool:
+    """시·도 기준 문장에 적용·준용·의거 같은 결정 어구가 있는지 봅니다.
+
+    기준 이름 안의 '심사'는 결정 어구로 세지 않습니다. 다만 '별표1 일반용역
+    적격심사세부기준'처럼 별표 바로 뒤에 일반용역 표기가 붙은 조항 인용은 기준
+    이름과 별표만으로 적용 대상이 확정되므로 결정 어구 없이도 인정합니다.
+    """
+    scan = _LOCAL_STANDARD_NAME.sub(" ", compact)
+    if _LOCAL_CITATION_VERB.search(scan) is not None:
+        return True
+    if "청사관리" in scan:
+        # 청사관리용역 기준은 배점기준이 별표 하나뿐이라 기준 이름 인용만으로 확정합니다.
+        return True
+    if _local_general_label(compact):
+        return True
+    if scan.count("(") > scan.count(")"):
+        # 줄바꿈·쪽 나눔으로 괄호 안에서 끊긴 조각은 적용 어구가 다음 조각에 있습니다.
+        return True
+    return _LOCAL_DECISION_CONTEXT.search(scan) is not None
+
+
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+")
 # '별표 1-3.'·'제5조.'·'가.' 처럼 열거 항목을 끝내는 마침표는 문장 경계가 아닙니다.
 # 여기서 자르면 같은 근거 문장의 세부유형·적용 어구가 다음 문장으로 넘어갑니다.
+# 날짜('2025.01.14.', '2026. 01.08.')와 조항 번호('제2절 1.') 뒤 마침표도 마찬가지입니다.
+# 여기서 자르면 같은 근거 문단의 시·도·기준 이름과 별표·세부유형이 서로 다른 문장으로
+# 갈라져 인용 요건을 어느 쪽도 채우지 못합니다.
 _ENUMERATION_TAIL = re.compile(
-    r"(?:별표|붙임|제)\s*\d+(?:\s*[-\u2013~]\s*\d+)?\.$|(?:^|\s)[가-하]\.$"
+    r"(?:별표|붙임|제)\s*\d+(?:\s*[-\u2013~]\s*\d+)?\.$"
+    r"|(?:^|\s)[가-하]\.$"
+    r"|\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.$"
+    r"|제\s*\d+\s*[절조항관장호]\s*\d+\.$"
 )
 
 
@@ -631,12 +739,92 @@ def _has_citation_verb(compact: str, start: int, end: int) -> bool:
     )
 
 
+def _annex_token(value: str) -> str:
+    """별표 표기를 '1-6'·'3'처럼 한 형태로 맞춥니다."""
+    token = re.sub(r"\s+", "", value).replace("_", "-").replace("\u2013", "-").replace("~", "-")
+    return "-".join(part.lstrip("0") or "0" for part in token.split("-"))
+
+
+# 별표 번호를 '1-6'처럼 범위까지 읽습니다. PPS 별표 코드용 _TABLE_REF 는 한 자리
+# 번호만 읽으므로 시·도 별표 표에는 이 정규식을 따로 씁니다.
+_LOCAL_ANNEX_REF = re.compile(r"별표\s*(\d+(?:\s*[-\u2013~]\s*\d+)?)")
+_ANNEX_IN_DESCRIPTION = re.compile(r"별표\s*(\d+(?:\s*[-\u2013~]\s*\d+)?)")
+_ANNEX_IN_RULE_ID = re.compile(r"_ATTACH_(\d+(?:_\d+)?)")
+
+
+@lru_cache(maxsize=1)
+def _local_annex_service_types() -> dict[tuple[str, str], str | None]:
+    """시·도·별표 번호별 세부유형 표를 만듭니다.
+
+    규칙 ID 의 ATTACH 접미와 설명의 '(별표 n)' 을 함께 읽습니다. 같은 별표 번호에
+    세부유형이 둘 이상 걸리면(금액 띠로 나뉜 별표 등) 하나를 고르지 않고 None 입니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    grouped: dict[tuple[str, str], set[str]] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        service_type = getattr(rule, "service_type", "")
+        if not region_name or not service_type:
+            continue
+        tokens = {
+            match.group(1)
+            for match in _ANNEX_IN_DESCRIPTION.finditer(getattr(rule, "description", ""))
+        }
+        id_match = _ANNEX_IN_RULE_ID.search(getattr(rule, "rule_id", ""))
+        if id_match is not None:
+            tokens.add(id_match.group(1))
+        for token in tokens:
+            grouped.setdefault((region_name, _annex_token(token)), set()).add(service_type)
+    return {key: (next(iter(types)) if len(types) == 1 else None) for key, types in grouped.items()}
+
+
+def _single_annex_service_type(compact: str) -> str | None:
+    """문장에 별표가 하나뿐이면 그 시·도에서 그 별표가 가리키는 세부유형을 줍니다."""
+    region_name = _local_region_name(compact)
+    tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
+    if region_name is None or len(tokens) != 1:
+        return None
+    return _local_annex_service_types().get((region_name, next(iter(tokens))))
+
+
+# 레지스트리 별표 매핑이 원문과 어긋나는 시·도·별표입니다. 인천 별표1 은 원문이
+# 단순노무 적용을 명시하지만 레지스트리가 GENERAL 로만 매핑해, 교차 검증에 쓰면
+# 옳은 단순노무 키를 지웁니다. 이런 매핑 오차가 확인된 자리는 교차 검증에서 뺍니다.
+_ANNEX_MAPPING_ERRORS = frozenset({("인천광역시", "1")})
+
+
+def _annex_contradicts_service_type(compact: str, service_type: str) -> bool:
+    """문장의 별표 번호가 레지스트리에서 다른 세부유형 하나를 가리키는지 봅니다.
+
+    단순노무 제외 표기로 일반용역을 고른 문장('별표1-1 … 단순노무용역은 제외')은
+    제외 표기만 보고 키를 내면 그 별표와 어긋난 키가 됩니다. 별표가 하나이고 그
+    별표가 한 세부유형으로만 매핑될 때만 충돌로 보고, 다중 유형(None)이나 매핑
+    오차가 알려진 자리는 종전 동작을 둡니다.
+    """
+    region_name = _local_region_name(compact)
+    tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
+    if region_name is None or len(tokens) != 1:
+        return False
+    token = next(iter(tokens))
+    if (region_name, token) in _ANNEX_MAPPING_ERRORS:
+        return False
+    annex_type = _local_annex_service_types().get((region_name, token))
+    return annex_type is not None and annex_type != service_type
+
+
 def _local_service_type(compact: str) -> str | None:
     """한 문장에서 시·도 별표 세부유형을 하나로 정합니다. 둘 이상이면 None 입니다.
 
     '단순노무 외'·'단순노무외'처럼 단순노무를 제외한다고 적은 문장은 단순노무 별표가
     아니라 일반용역(단순노무 외) 별표를 가리킵니다. 같은 문장에 단순노무 표기와
     제외 표기가 함께 있으면 어느 별표인지 확정하지 않고 None 입니다.
+
+    노무비·보험료·임금 문맥의 '단순노무'는 원가 항목이므로 별표 유무와 관계없이 적용
+    세부유형 표기에서 뺍니다. 원가 항목만 남아 세부유형 낱말이 없으면, 별표 번호가
+    하나뿐일 때 그 별표가 가리키는 세부유형을 씁니다(별표 번호 우선). 단순노무 제외
+    표기로 일반용역을 고른 문장은 그 별표가 레지스트리에서 다른 세부유형 하나로
+    매핑되면 키를 내지 않습니다(_annex_contradicts_service_type).
     """
     if "생활폐기물" in compact:
         return "WASTE_HOUSEHOLD"
@@ -646,18 +834,356 @@ def _local_service_type(compact: str) -> str | None:
     # 제외 표기가 있으면 같은 문장의 다른 '단순노무' 언급은 업무 범위 열거(예:
     # '내부의 단순노무, 청소, 경비 등은 제외')일 뿐 두 번째 세부유형이 아닙니다.
     scan = re.sub(r"단순노무", " ", compact) if excluded_simple else compact
+    masked = _mask_labor_cost_simple_labor(scan)
+    removed_labor_cost = masked != scan
+    scan = masked
     found: list[str] = []
     for marker, service_type in _LOCAL_SERVICE_MARKERS:
         if marker in scan and service_type not in found:
             found.append(service_type)
+    if _ICT_SERVICE_MARKER.search(scan) is not None and "SW" not in found:
+        found.append("SW")
     if len(found) == 1:
         return found[0]
     if found:
         return None
     if excluded_simple:
+        if _annex_contradicts_service_type(compact, "GENERAL"):
+            return None
         return "GENERAL"
+    if removed_labor_cost:
+        annex_type = _single_annex_service_type(compact)
+        if annex_type is not None:
+            return annex_type
     if _local_general_label(compact):
         return "GENERAL"
+    return None
+
+
+@lru_cache(maxsize=1)
+def _local_generic_rule_counts() -> dict[str, int]:
+    """시·도별 일반용역 표준 별표 후보 규칙 수를 셉니다.
+
+    '단순노무 외'만 적고 별표 번호가 없는 문장은 그 시·도에 후보 별표가 하나뿐일 때만
+    그 규칙으로 확정합니다. 서울은 일반용역 별표 하나라 서울 일반용역 키로 확정되고,
+    경기처럼 1-2~1-6 이 있는 지역은 어느 별표인지 알 수 없으므로 키를 내지 않습니다.
+    보험·시설분야처럼 고유 표기로 따로 인용하는 세부유형은 후보에서 뺍니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    counts: dict[str, int] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        if not region_name or getattr(rule, "service_type", "") not in _GENERIC_SERVICE_TYPES:
+            continue
+        counts[region_name] = counts.get(region_name, 0) + 1
+    return counts
+
+
+@dataclass(frozen=True)
+class _LocalCitation:
+    """시·도 일반용역 적격심사 기준 인용 문장 하나에서 확정한 시·도·세부유형입니다."""
+
+    region_name: str
+    service_type: str
+    has_annex: bool
+    from_simple_labor_exclusion: bool = False
+    # 청사관리용역 기준은 제2조가 배점기준을 별표 하나로 정해, 기준 이름만 인용한
+    # 문장도 그 별표로 해석합니다.
+    allow_without_annex: bool = False
+
+
+def _local_citation(compact: str) -> _LocalCitation | None:
+    """한 문장이 시·도 일반용역 적격심사 기준 인용인지 보고 시·도·세부유형을 정합니다."""
+    if "적격심사" not in compact:
+        return None
+    if "일반용역" not in compact and "청사관리" not in compact:
+        return None
+    if "세부기준" not in compact and "세부지침" not in compact:
+        return None
+    if not _has_local_citation_verb(compact):
+        return None
+    region_match = _LOCAL_REGION_PATTERN.search(compact)
+    if region_match is None:
+        return None
+    service_type = _local_service_type(compact)
+    if service_type is None:
+        return None
+    excluded_simple = _SIMPLE_LABOR_EXCLUSION.search(compact) is not None
+    return _LocalCitation(
+        region_name=_LOCAL_REGION_ALIASES[region_match.group()],
+        service_type=service_type,
+        has_annex=_TABLE_REF.search(compact) is not None,
+        from_simple_labor_exclusion=(
+            service_type == "GENERAL" and excluded_simple and "기타일반" not in compact
+        ),
+        allow_without_annex="청사관리" in compact and "일반용역" not in compact,
+    )
+
+
+def _local_sentences(text: _NormalizedText) -> list[str]:
+    sentences: list[str] = []
+    for sentence in _split_sentences(text.display):
+        compact = _normalize(sentence).compact
+        if compact:
+            sentences.append(compact)
+    return sentences
+
+
+def _local_rule_key_from_sentences(
+    sentences: Sequence[str],
+    *,
+    require_annex: bool,
+) -> str | None:
+    """근거 문장들에서 같은 시·도·세부유형의 등록 규칙을 찾습니다."""
+    registry = _local_representative_rules()
+    for compact in sentences:
+        citation = _local_citation(compact)
+        if citation is None:
+            continue
+        if require_annex and not citation.has_annex and not citation.allow_without_annex:
+            continue
+        if (
+            not require_annex
+            and citation.from_simple_labor_exclusion
+            and _local_generic_rule_counts().get(citation.region_name, 0) != 1
+        ):
+            continue
+        rule_id = registry.get((citation.region_name, citation.service_type))
+        if rule_id:
+            return rule_id
+    return None
+
+
+def _local_rule_key_with_basis(text: _NormalizedText) -> tuple[str, bool] | None:
+    """시·도 규칙 키와 그 근거가 별표 문장인지(True) 아닌지(False)를 함께 줍니다."""
+    sentences = _local_sentences(text)
+    key = _local_rule_key_from_sentences(sentences, require_annex=True)
+    if key is not None:
+        return key, True
+    key = _local_rule_key_from_sentences(sentences, require_annex=False)
+    if key is not None:
+        return key, False
+    return None
+
+
+# 참고 근거로 첨부된 규정 문서 자체의 행은 공고의 낙찰자 결정 근거 문단이 아닙니다.
+# 표지·개정 전문 행은 파일 이름, '(전부개정)' 같은 개정 이력, '전문 제1조(목적)' 표기로
+# 드러나고, 발령 행은 '다음과 같이 발령한다'로 끝납니다. 이런 행을 2단계 분할 인용의
+# 앞 조각으로 쓰면 공고가 인용하지 않은 세부유형이 뒤 조각 표에서 붙습니다.
+_ATTACHED_DOCUMENT_ROW = re.compile(
+    r"\.(?:hwp|hwpx|hml|pdf|xls|xlsx|zip)"
+    r"|발령한다|다음과\s*같이\s*발령|개정안|개정\s*\(\s*전문\s*\)|전문\s*제\d+조"
+    r"|\(\s*전부개정\s*\)|\(\s*일부개정\s*\)|\(\s*제정\s*\)"
+)
+# 적용범위·별표 목록 행은 '<세부유형>적격심사세부기준:별표1,별표3…'처럼 콜론 뒤에
+# 별표를 나열합니다. 공고의 인용 문장은 별표를 괄호·꺾쇠로 한 번만 적습니다.
+_ANNEX_LIST_ROW = re.compile(r"[:\uff1a]\s*별표")
+# 폐기물관리법 시행규칙 [별표 7]처럼 다른 법령의 별표는 그 기준의 별표가 아닙니다.
+# '법'까지만 보면 '평가방법 별표1' 같은 근거 문장까지 잡으므로 시행규칙·시행령으로 좁힙니다.
+_OTHER_LAW_ANNEX = re.compile(r"(?:시행규칙|시행령)\s*[\[〈<【(」』\"'\s]*별표")
+# 다른 법령 표기가 별표 바로 앞에 붙은 경우만 그 별표를 다른 법령 별표로 봅니다.
+_OTHER_LAW_ANNEX_PREFIX = re.compile(r"(?:시행규칙|시행령)\s*[\[〈<【(」』\"'\s]*$")
+_OTHER_LAW_ANNEX_LOOKBACK = 16
+# 평가 표 내부 행은 표 머리말이 붙은 형태로 드러납니다. 근거 문장도 '심사항목 및
+# 배점한도'·'신인도평가'·'평점산식'처럼 표 항목 낱말을 인용할 수 있으므로, 표 머리말
+# 결합형만 표 행으로 봅니다. 낱말 단독 매칭은 공고의 평가 방법 문장을 통째로 버립니다.
+_EVALUATION_TABLE_ROW = re.compile(
+    r"구분\s*심사분야|심사분야\s*심사항목|심사항목\s*배점한도|배점한도\s*비고"
+)
+# 문장 경계가 '<별표.' 와 '3>' 사이에 떨어져도 별표 3 인용으로 이어 읽습니다.
+_SPLIT_ANNEX_PERIOD = re.compile(r"별표\s*[.·]\s*(?=\d)")
+
+
+def _has_own_annex_ref(compact: str) -> bool:
+    """조각이 인용한 별표 중 다른 법령 별표가 아닌 것이 있는지 봅니다."""
+    for match in _TABLE_REF.finditer(compact):
+        before = compact[max(0, match.start() - _OTHER_LAW_ANNEX_LOOKBACK) : match.start()]
+        if _OTHER_LAW_ANNEX_PREFIX.search(before) is None:
+            return True
+    return False
+
+
+def _is_other_law_annex_only(compact: str) -> bool:
+    """조각의 별표 인용이 모두 다른 법령(시행규칙·시행령)의 별표인지 봅니다."""
+    return _OTHER_LAW_ANNEX.search(compact) is not None and not _has_own_annex_ref(compact)
+
+
+def _join_split_annex(head: str, tail: str) -> str:
+    """줄바꿈·쪽 나눔으로 끊긴 앞뒤 조각을 별표 표기까지 이어 붙입니다."""
+    return _SPLIT_ANNEX_PERIOD.sub("별표 ", head + tail)
+
+
+_ANNEX_LABEL_WINDOW = 14
+
+
+def _annex_label_service_type(compact: str) -> str | None:
+    """별표 인용 바로 뒤에 붙은 세부유형 표기를 읽습니다.
+
+    '[별표1-3] 폐기물처리용역 적격심사세부기준'처럼 별표가 자기 세부유형을 직접
+    밝히면, 문장 다른 곳의 상위 표기('생활폐기물')보다 그 표기를 우선합니다.
+    """
+    for match in _LOCAL_ANNEX_REF.finditer(compact):
+        label = _local_service_type(compact[match.end() : match.end() + _ANNEX_LABEL_WINDOW])
+        if label is not None:
+            return label
+    return None
+
+
+def _is_attached_document_row(compact: str) -> bool:
+    """참고 근거 첨부 규정 문서 자체의 표지·발령·목록·표 행인지 봅니다."""
+    return (
+        _ATTACHED_DOCUMENT_ROW.search(compact) is not None
+        or _ANNEX_LIST_ROW.search(compact) is not None
+        or _is_other_law_annex_only(compact)
+        or _EVALUATION_TABLE_ROW.search(compact) is not None
+        or compact.count("○") >= 2
+    )
+
+
+def _local_split_citation_rule_key(
+    sentences: Sequence[str],
+    *,
+    annex_in_tail: bool = False,
+) -> str | None:
+    """한 문단 안에서 줄바꿈으로 끊긴 시·도 기준 인용을 이어 봅니다.
+
+    PDF·HWP 추출이 '기준 이름 [별표n] 4.' 문장과 '추정가격 … 단순노무에 의한 용역에
+    의해 심사' 문장을 따로 끊으면 어느 한 문장에도 시·도·세부유형·적용 어구가 모두
+    있지 않습니다. 앞 문장에 세부유형이 없고 뒤 문장에 기준 이름이 없으면서 적용
+    어구가 있을 때만 두 문장을 이어 인용으로 읽습니다. 뒤 조각이 다른 시·도를 적은
+    경우는 이어 읽지 않고, 문서에 다른 근거 키가 전혀 없을 때만 쓰는 마지막 수단이라
+    이미 확정된 키를 바꾸지 않습니다.
+
+    기본은 앞 조각에 별표가 있는 배열만 읽습니다. annex_in_tail 을 켜면 앞 조각에
+    별표가 없고 뒤 조각에 별표·세부유형이 있는 배열(기준 이름 괄호 안에서 문장이
+    끊긴 경우)도 읽습니다. 이 확장은 기본 배열로 문서 어디에서도 키를 찾지 못했을
+    때만 쓰므로, 이미 회수된 키를 바꾸지 않습니다.
+
+    확장 배열은 근거 문단 안 조합만 읽습니다. 참고 근거로 첨부된 규정 문서 자체의
+    표지·발령·적용범위·평가 표 행은 앞뒤 조각 어디에도 쓰지 않고, 조각의 별표 인용이
+    모두 다른 법령의 별표인 조합은 이어 읽지 않습니다. 문장 경계가 '<별표.' 와 '3>'
+    사이에 떨어져도 별표 3 인용으로 이어 읽습니다.
+    """
+    registry = _local_representative_rules()
+    heads = [
+        sentence
+        for sentence in sentences
+        if _local_service_type(sentence) is None
+        and _local_region_name(sentence) is not None
+        and "적격심사" in sentence
+        and "일반용역" in sentence
+        and ("세부기준" in sentence or "세부지침" in sentence)
+        and (annex_in_tail or _TABLE_REF.search(sentence) is not None)
+    ]
+    tails = [
+        sentence
+        for sentence in sentences
+        if _local_service_type(sentence) is not None and _has_local_citation_verb(sentence)
+    ]
+    if annex_in_tail:
+        heads = [head for head in heads if not _is_attached_document_row(head)]
+        tails = [tail for tail in tails if not _is_attached_document_row(tail)]
+    for head in heads:
+        head_region = _local_region_name(head)
+        for tail in tails:
+            joined = _join_split_annex(head, tail)
+            if _TABLE_REF.search(joined) is None:
+                continue
+            if (
+                annex_in_tail
+                and _TABLE_REF.search(tail) is None
+                and _TABLE_REF.search(head) is not None
+            ):
+                # 확장 배열은 별표가 뒤 조각에 있는 경우(문장 경계에서 끊긴 별표 표기 포함)
+                # 만 이어 읽습니다. 앞 조각에 완전한 별표가 있으면 기본 호출이 이미 봤습니다.
+                continue
+            tail_regions = {
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(tail)
+            }
+            if not tail_regions <= {head_region}:
+                continue
+            citation = _local_citation(joined)
+            if citation is None:
+                continue
+            if (
+                citation.from_simple_labor_exclusion
+                and _local_generic_rule_counts().get(citation.region_name, 0) != 1
+            ):
+                continue
+            rule_id = registry.get((citation.region_name, citation.service_type))
+            if rule_id is None:
+                # 별표가 자기 세부유형을 직접 밝힌 경우 그 표기를 씁니다. 문장 다른 곳의
+                # 상위 표기('생활폐기물')가 별표 유형을 덮어쓰지 않게 합니다.
+                label_type = _annex_label_service_type(joined)
+                if label_type is not None:
+                    rule_id = registry.get((citation.region_name, label_type))
+            if rule_id:
+                return rule_id
+    return None
+
+
+# 두 단 교잡으로 문장이 섞이면 적용 어구('적용하여'·'따라')가 반대쪽 단 조각으로
+# 밀려납니다. '「경기도 일반용역 적격심사 세부기준 지침」 [별표1-6] 기타 일반용역'처럼
+# 시·도·기준 이름·별표·세부유형이 한 조각에 붙은 인용 조각과, '세부기준(…)을 적용하여
+# 낙찰하한율 이상'처럼 그 기준을 적용한다고 밝힌 조각이 같은 문단에 따로 남습니다.
+_LOCAL_APPLICATION_CLAUSE = re.compile(r"(?:세부기준|세부지침)")
+
+
+def _local_application_clause_rule_key(sentences: Sequence[str]) -> str | None:
+    """인용 조각과 '세부기준을 적용한다' 적용 조각을 이어 시·도 키를 확정합니다.
+
+    적용 어구가 기준 이름 안의 '심사' 하나뿐이던 문장은 참고 규정 나열과 구분하지
+    못하므로 그대로 두고, 같은 문단의 다른 조각이 '세부기준/세부지침'을 적용한다고
+    밝힐 때만 두 조각을 이어 읽습니다. 시·도와 세부유형·별표는 인용 조각에서 확정하고,
+    적용 조각에 다른 시·도가 있거나 참고 근거 첨부 문서의 표지·발령·목록·표 행이면
+    잇지 않습니다. 문서에 다른 근거 키가 전혀 없을 때만 쓰는 마지막 수단입니다.
+    """
+    registry = _local_representative_rules()
+    cites = [
+        sentence
+        for sentence in sentences
+        if _local_region_name(sentence) is not None
+        and "적격심사" in sentence
+        and _LOCAL_APPLICATION_CLAUSE.search(sentence) is not None
+        and _has_own_annex_ref(sentence)
+        and _local_service_type(sentence) is not None
+        and not _has_local_citation_verb(sentence)
+        and not _is_attached_document_row(sentence)
+    ]
+    applications = [
+        sentence
+        for sentence in sentences
+        if _LOCAL_APPLICATION_CLAUSE.search(sentence) is not None
+        and _LOCAL_CITATION_VERB.search(_LOCAL_STANDARD_NAME.sub(" ", sentence)) is not None
+        and not _is_attached_document_row(sentence)
+    ]
+    for cite in cites:
+        cite_region = _local_region_name(cite)
+        for application in applications:
+            tail_regions = {
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(application)
+            }
+            if not tail_regions <= {cite_region}:
+                continue
+            joined = _join_split_annex(cite, application)
+            citation = _local_citation(joined)
+            if citation is None or citation.region_name != cite_region:
+                continue
+            if (
+                citation.from_simple_labor_exclusion
+                and _local_generic_rule_counts().get(citation.region_name, 0) != 1
+            ):
+                continue
+            rule_id = registry.get((citation.region_name, citation.service_type))
+            if rule_id is None:
+                label_type = _annex_label_service_type(joined)
+                if label_type is not None:
+                    rule_id = registry.get((citation.region_name, label_type))
+            if rule_id:
+                return rule_id
     return None
 
 
@@ -665,36 +1191,15 @@ def _local_rule_key(text: _NormalizedText) -> str | None:
     """시·도 일반용역·청사관리용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
 
     시·도 명칭, '일반용역' 또는 '청사관리용역', 적격심사 세부기준·지침, 세부유형, '별표 n'
-    이 같은 문장에 있어야 합니다. 청사관리용역 기준은 제2조가 배점기준을 별표 1 하나로
-    정하므로, '일반용역' 없이 기준 이름만 인용한 문장은 별표 번호 없이도 그 별표로
-    해석합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
+    이 같은 문장에 있으면 그 별표를 그대로 씁니다. 별표가 있는 문장의 키를 먼저 확정해
+    종전 판정을 그대로 두고, 별표 번호 없이 기준과 세부유형만 인용한 문장은 적용 어구가
+    같은 문장에 있을 때만 키를 냅니다. 청사관리용역 기준은 제2조가 배점기준을 별표 1
+    하나로 정하므로, '일반용역' 없이 기준 이름만 인용한 문장은 별표 번호 없이도 그
+    별표로 해석합니다. 레지스트리에 같은 시·도·세부유형 규칙이 없으면 다른 별표로
     근사하지 않고 None 입니다.
     """
-    for sentence in _split_sentences(text.display):
-        compact = _normalize(sentence).compact
-        if not compact:
-            continue
-        if "적격심사" not in compact or not ("일반용역" in compact or "청사관리" in compact):
-            continue
-        if "세부기준" not in compact and "세부지침" not in compact:
-            continue
-        if ("일반용역" in compact or "청사관리" not in compact) and _TABLE_REF.search(
-            compact
-        ) is None:
-            continue
-        if _LOCAL_CITATION_VERB.search(compact) is None:
-            continue
-        region_match = _LOCAL_REGION_PATTERN.search(compact)
-        if region_match is None:
-            continue
-        service_type = _local_service_type(compact)
-        if service_type is None:
-            continue
-        region_name = _LOCAL_REGION_ALIASES[region_match.group()]
-        rule_id = _local_representative_rules().get((region_name, service_type))
-        if rule_id:
-            return rule_id
-    return None
+    found = _local_rule_key_with_basis(text)
+    return found[0] if found is not None else None
 
 
 def _pps_general_rule_key(text: _NormalizedText, *, forward_only: bool = False) -> str | None:
@@ -866,6 +1371,94 @@ def _neighbor_text(
     return _NormalizedText(compact=joined, display=joined, positions=())
 
 
+# 이웃 문단에서 별표를 보충할 때 별표와 세부유형 표기가 붙어 있다고 보는 거리입니다.
+_NEIGHBOR_ANNEX_WINDOW = 24
+# 규칙 키 근거의 강도입니다. 별표가 같은 문장에 있는 키가 가장 강하고, 이웃 문단에서
+# 별표만 보충한 키가 그다음, 별표 없이 기준과 세부유형만 인용한 키가 가장 약합니다.
+# 한 문서에서 강한 근거 키와 약한 근거 키가 함께 나오면 강한 쪽을 씁니다.
+_KEY_BASIS_NONE = 0
+_KEY_BASIS_SENTENCE = 1
+_KEY_BASIS_NEIGHBOR = 2
+_KEY_BASIS_ANNEX = 3
+
+
+def _local_region_name(compact: str) -> str | None:
+    match = _LOCAL_REGION_PATTERN.search(compact)
+    return _LOCAL_REGION_ALIASES[match.group()] if match is not None else None
+
+
+def _annex_next_to_service_marker(compact: str, service_type: str) -> bool:
+    """별표 표기가 그 세부유형 표기 바로 옆에 있는지 봅니다.
+
+    이웃 문단에서 별표만 보충할 때 문서 다른 곳의 별표를 끌어오지 않도록
+    '[별표1-6] 기타일반용역'처럼 붙어 있는 경우만 인정합니다.
+    """
+    annexes = [match.start() for match in _TABLE_REF.finditer(compact)]
+    if not annexes:
+        return False
+    positions: list[int] = []
+    for marker, marker_type in _LOCAL_SERVICE_MARKERS:
+        if marker_type == service_type:
+            positions.extend(match.start() for match in re.finditer(re.escape(marker), compact))
+    if service_type == "SW":
+        positions.extend(match.start() for match in _ICT_SERVICE_MARKER.finditer(compact))
+    return any(
+        abs(annex - position) <= _NEIGHBOR_ANNEX_WINDOW
+        for annex in annexes
+        for position in positions
+    )
+
+
+def _local_neighbor_rule_key(text: _NormalizedText, neighbor: _NormalizedText) -> str | None:
+    """이웃 문단에서 별표 번호만 보충해 시·도 기준 키를 확정합니다.
+
+    시·도와 세부유형은 근거 문단 안에서 확정하고, 이웃 문단에서는 별표 번호만
+    가져옵니다. 근거 문단에 세부유형이 없으면 이웃 문단의 별표 번호가 그 시·도에서
+    가리키는 세부유형과 이웃 문단에 적힌 세부유형 표기가 일치할 때만 인정합니다.
+    이웃 문단의 다른 세부유형이 근거 문단의 적용 유형을 대신하지 못하게 하기
+    위해서입니다.
+    """
+    compact_own = text.compact
+    if "적격심사" not in compact_own:
+        return None
+    if "세부기준" not in compact_own and "세부지침" not in compact_own:
+        return None
+    own_region = _local_region_name(compact_own)
+    if own_region is None:
+        return None
+    own_citation = _local_citation(compact_own)
+    own_type = own_citation.service_type if own_citation is not None else None
+    registry = _local_representative_rules()
+    annex_types = _local_annex_service_types()
+    for compact in _local_sentences(neighbor):
+        regions = {
+            _LOCAL_REGION_ALIASES[match.group()]
+            for match in _LOCAL_REGION_PATTERN.finditer(compact)
+        }
+        if not regions <= {own_region}:
+            continue
+        annexes = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
+        if len(annexes) != 1:
+            continue
+        annex_type = annex_types.get((own_region, next(iter(annexes))))
+        if own_type is not None:
+            if annex_type != own_type:
+                continue
+            rule_id = registry.get((own_region, own_type))
+            if rule_id:
+                return rule_id
+            continue
+        neighbor_type = _local_service_type(compact)
+        if neighbor_type is None or annex_type != neighbor_type:
+            continue
+        if not _annex_next_to_service_marker(compact, neighbor_type):
+            continue
+        rule_id = registry.get((own_region, neighbor_type))
+        if rule_id:
+            return rule_id
+    return None
+
+
 def _document_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> str | None:
@@ -874,13 +1467,24 @@ def _document_rule_key(
     근거 문단과 인용 문단이 다른 쪽에 있어도 같은 기준을 찾을 수 있도록 모든 문단을
     봅니다. 조달청·행안부 기준 문단은 세부유형이 다음 문단에 적히는 경우가 있어 같은
     파일의 앞뒤 문단까지 붙여 다시 봅니다. 시·도 기준은 기준 이름 자체에 붙은
-    '일반용역'을 세부유형으로 오인하지 않도록 문단 안에서만 봅니다. 서로 다른
-    기준·별표가 둘 이상 나오면 하나를 고르지 않고 None 입니다.
+    '일반용역'을 세부유형으로 오인하지 않도록 문단 안에서 확정하고, 별표 표기만 같은
+    파일 앞뒤 문단에서 보충합니다(_local_neighbor_rule_key). 서로 다른 기준·별표가
+    둘 이상 나오면 하나를 고르지 않고 None 입니다. 별표가 있는 문장의 키와 별표 없이
+    기준만 인용한 문장의 키가 함께 나오면, 원문 근거가 강한 별표 문장의 키를 씁니다.
     """
-    keys: list[str] = []
+    keys: list[tuple[str, int]] = []
     for index, (_segment, text) in enumerate(prepared):
         standard = _best_standard(_standard_matches(text))
-        key = _standard_rule_key(standard, text)
+        path_key = _standard_path_key(standard, text)
+        if path_key is not None:
+            key, level = path_key, _KEY_BASIS_ANNEX
+        else:
+            local = _local_rule_key_with_basis(text)
+            if local is None:
+                key, level = None, _KEY_BASIS_NONE
+            else:
+                key = local[0]
+                level = _KEY_BASIS_ANNEX if local[1] else _KEY_BASIS_SENTENCE
         if key is None:
             neighbor = _neighbor_text(prepared, index)
             if neighbor is not None:
@@ -890,9 +1494,31 @@ def _document_rule_key(
                     and neighbor_standard.key in _PPS_NEIGHBOR_STANDARDS
                 ):
                     key = _standard_path_key(neighbor_standard, neighbor, forward_only=True)
-        if key is not None and key not in keys:
-            keys.append(key)
-    return keys[0] if len(keys) == 1 else None
+                if key is None:
+                    key = _local_neighbor_rule_key(text, neighbor)
+            if key is not None:
+                level = _KEY_BASIS_NEIGHBOR
+        if key is not None and (key, level) not in keys:
+            keys.append((key, level))
+    if not keys:
+        for _segment, text in prepared:
+            split_key = _local_split_citation_rule_key(_local_sentences(text))
+            if split_key is not None:
+                return split_key
+        # 앞 조각에 별표가 없는 분할 인용은 기본 배열로 문서 전체를 다 본 뒤에만 봅니다.
+        # 그래야 이미 회수된 다른 근거 키를 이 확장이 덮어쓰지 않습니다.
+        for _segment, text in prepared:
+            split_key = _local_split_citation_rule_key(_local_sentences(text), annex_in_tail=True)
+            if split_key is not None:
+                return split_key
+        for _segment, text in prepared:
+            clause_key = _local_application_clause_rule_key(_local_sentences(text))
+            if clause_key is not None:
+                return clause_key
+        return None
+    best_level = max(level for _key, level in keys)
+    best = list(dict.fromkeys(key for key, level in keys if level == best_level))
+    return best[0] if len(best) == 1 else None
 
 
 def _dedupe_segments(
