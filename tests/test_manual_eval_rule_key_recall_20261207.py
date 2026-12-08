@@ -436,3 +436,58 @@ def test_incheon_type_only_in_annex_attachment_does_not_pin_key() -> None:
 
     assert verdict.verdict == "qualification"
     assert verdict.rule_key is None
+
+
+# --------------------------------------------------------------------------- #
+# (6) 5차 보충 반려: 두 단 교잡으로 적용 어구가 밀려난 직접 인용도 키를 낸다
+# --------------------------------------------------------------------------- #
+
+
+def test_gyeonggi_two_column_garble_keeps_general_key() -> None:
+    """main 키 소실 1: 시·도·기준 이름·별표는 앞 조각, '세부기준을 적용'은 뒤 조각에 있다.
+
+    원문(.cache/k2/texts/sha256_bd3f0745...)은 두 단 PDF 교잡으로 '적 11.' 뒤에 다음 단
+    조각이 붙어, 적용 어구가 인용 조각에서 밀려난다. 기준 이름 안의 '심사'만으로 적용
+    문장으로 보지 않으므로 같은 문단의 적용 조각을 이어 읽어야 한다.
+    """
+    from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
+
+    verdict = judge_notice_texts(
+        [
+            TextSegment(
+                "입찰공고문.pdf",
+                "문단 1",
+                "나. 「경기도 일반용역 적격심사 세부기준 지침」(경기도예규) [별표1-6] 기타 일반용역 적 11. "
+                "입찰보증금 격심사 세부기준(추정가격 2억원 미만)을 적용하여 낙찰하한율(87.745%) 이상 "
+                "최저가로 입찰한 자 순으로 적격심사하여 낙찰자를 결정합니다.",
+            )
+        ]
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == GG_GENERAL
+
+
+def test_gyeongbuk_two_column_garble_keeps_waste_key() -> None:
+    """main 키 소실 2: 시·도·기준 이름·별표3 인용 조각과 '세부기준을 적용' 조각이 갈린다.
+
+    원문(.cache/k2/texts/sha256_becd7211..., 안동시 폐기물 위탁처리)은 '용역 니다.' 뒤에
+    다음 단 조각이 붙어 적용 어구가 인용 조각에서 떨어져 나간다. 세부유형(폐기물처리)과
+    별표3 은 인용 조각에서 확정하고, 적용 조각으로 적용 문장임을 확인한다.
+    """
+    from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
+
+    verdict = judge_notice_texts(
+        [
+            TextSegment(
+                "입찰공고문.pdf",
+                "문단 1",
+                "다. 「경상북도 일반용역 적격심사 세부기준」 [별표3]폐기물처리(수집ㆍ운반, 처리)용역 니다. "
+                "적격심사 세부기준을 적용하며, 입찰자 중 예정가격 이하로서 낙찰하한율 (86.745%) 이상 "
+                "최저가로 입찰한 자 순으로 적격심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+            )
+        ]
+    )
+
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == "SERVC_LOCAL_GB_20260108_ATTACH_03"

@@ -1370,6 +1370,69 @@ def _local_split_citation_rule_key(
     return None
 
 
+# 두 단 교잡으로 문장이 섞이면 적용 어구('적용하여'·'따라')가 반대쪽 단 조각으로
+# 밀려납니다. '「경기도 일반용역 적격심사 세부기준 지침」 [별표1-6] 기타 일반용역'처럼
+# 시·도·기준 이름·별표·세부유형이 한 조각에 붙은 인용 조각과, '세부기준(…)을 적용하여
+# 낙찰하한율 이상'처럼 그 기준을 적용한다고 밝힌 조각이 같은 문단에 따로 남습니다.
+_LOCAL_APPLICATION_CLAUSE = re.compile(r"(?:세부기준|세부지침)")
+
+
+def _local_application_clause_rule_key(sentences: Sequence[str]) -> str | None:
+    """인용 조각과 '세부기준을 적용한다' 적용 조각을 이어 시·도 키를 확정합니다.
+
+    적용 어구가 기준 이름 안의 '심사' 하나뿐이던 문장은 참고 규정 나열과 구분하지
+    못하므로 그대로 두고, 같은 문단의 다른 조각이 '세부기준/세부지침'을 적용한다고
+    밝힐 때만 두 조각을 이어 읽습니다. 시·도와 세부유형·별표는 인용 조각에서 확정하고,
+    적용 조각에 다른 시·도가 있거나 참고 근거 첨부 문서의 표지·발령·목록·표 행이면
+    잇지 않습니다. 문서에 다른 근거 키가 전혀 없을 때만 쓰는 마지막 수단입니다.
+    """
+    registry = _local_representative_rules()
+    cites = [
+        sentence
+        for sentence in sentences
+        if _local_region_name(sentence) is not None
+        and "적격심사" in sentence
+        and _LOCAL_APPLICATION_CLAUSE.search(sentence) is not None
+        and _has_own_annex_ref(sentence)
+        and _local_service_type(sentence) is not None
+        and not _has_local_citation_verb(sentence)
+        and not _is_attached_document_row(sentence)
+    ]
+    applications = [
+        sentence
+        for sentence in sentences
+        if _LOCAL_APPLICATION_CLAUSE.search(sentence) is not None
+        and _LOCAL_CITATION_VERB.search(_LOCAL_STANDARD_NAME.sub(" ", sentence)) is not None
+        and not _is_attached_document_row(sentence)
+    ]
+    for cite in cites:
+        cite_region = _local_region_name(cite)
+        for application in applications:
+            tail_regions = {
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(application)
+            }
+            if not tail_regions <= {cite_region}:
+                continue
+            joined = _join_split_annex(cite, application)
+            citation = _local_citation(joined)
+            if citation is None or citation.region_name != cite_region:
+                continue
+            if (
+                citation.from_simple_labor_exclusion
+                and _local_generic_rule_counts().get(citation.region_name, 0) != 1
+            ):
+                continue
+            rule_id = registry.get((citation.region_name, citation.service_type))
+            if rule_id is None:
+                label_type = _annex_label_service_type(joined)
+                if label_type is not None:
+                    rule_id = registry.get((citation.region_name, label_type))
+            if rule_id:
+                return rule_id
+    return None
+
+
 def _local_rule_key(text: _NormalizedText) -> str | None:
     """시·도 일반용역·청사관리용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
 
@@ -1756,6 +1819,10 @@ def _document_rule_key(
             split_key = _local_split_citation_rule_key(_local_sentences(text), annex_in_tail=True)
             if split_key is not None:
                 return _edition_key(split_key, text)
+        for _segment, text in prepared:
+            clause_key = _local_application_clause_rule_key(_local_sentences(text))
+            if clause_key is not None:
+                return _edition_key(clause_key, text)
         return None
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))

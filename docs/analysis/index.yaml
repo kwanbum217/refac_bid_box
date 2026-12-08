@@ -663,6 +663,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_clause_recall_residue_20261207.md
+  date: '2026-12-07'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/copilot_completion_audit_20261204.md
   date: '2026-12-04'
   topic: 품질·CI
@@ -681,6 +687,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_payment_deduction_fp_20261207.md
+  date: '2026-12-07'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: '실공고 8,636건 표본 100건에서 대가 삭감 오탐 39건(6유형)과 서약서 유형을 찾아 절 단위 제외 추가; payment_deduction 1.00/1.00 유지'
 - path: docs/analysis/copilot_period_fp_20261207.md
   date: '2026-12-07'
   topic: 기타
@@ -1113,6 +1125,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/incheon_general_lwlt_mismatch_20261208.md
+  date: '2026-12-08'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/incheon_predecessor_pass_score_20261019.md
   date: '2026-10-19'
   topic: 모델·예측
@@ -1487,6 +1505,12 @@ documents:
   note: ''
 - path: docs/analysis/local_annex_30_regression_20261107.md
   date: '2026-11-07'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/local_annex_edition_mapping_audit_20261208.md
+  date: '2026-12-08'
   topic: 기타
   status: active
   superseded_by: ''
