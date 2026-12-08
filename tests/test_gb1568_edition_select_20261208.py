@@ -4,8 +4,8 @@
 별표 번호가 가리키는 세부유형까지 바뀌었습니다. 1568호를 인용하거나 2026-01-08 이전에
 공고된 건이 최신판(1571) 별표 번호로 해석되어 다른 세부유형 키를 받던 문제를 고정합니다.
 판본은 공고일로 먼저 정하고, 1568 판이면 1568 별표표(1 일반, 2 단순노무, 3 정보통신,
-4 폐기물)로 세부유형을 읽습니다. 1568 별표 3 정보통신은 등록된 규칙이 없어 키를 내지
-않고, 공고일이 없으면 종전 키를 그대로 둡니다.
+4 폐기물)로 세부유형을 읽습니다. 1568 별표 3 정보통신은 1568 판 정보통신용역 규칙
+(SERVC_LOCAL_GB_20241212_ATTACH_03) 키를 받고, 공고일이 없으면 종전 키를 그대로 둡니다.
 
 새 심볼 import 는 시험 함수 안에서 합니다. 기준 코드에서 수집 오류가 아니라 단언
 실패가 되게 하기 위해서입니다.
@@ -14,11 +14,14 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 GB_1568_GENERAL = "SERVC_LOCAL_GB_20241212_ATTACH_01"
 GB_1568_SIMPLE = "SERVC_LOCAL_GB_20241212_ATTACH_02"
+GB_1568_INFO_COMM = "SERVC_LOCAL_GB_20241212_ATTACH_03"
 GB_1568_WASTE = "SERVC_LOCAL_GB_20241212_ATTACH_05"
 GB_1571_SIMPLE = "SERVC_LOCAL_GB_20260108_ATTACH_01"
+GB_1571_SW = "SERVC_LOCAL_GB_20260108_ATTACH_02"
 GB_1571_WASTE = "SERVC_LOCAL_GB_20260108_ATTACH_03"
 
 CITED_1568 = (
@@ -139,15 +142,55 @@ def test_no_notice_date_keeps_previous_key() -> None:
     _expect_rule_key(verdict, GB_1571_SIMPLE)
 
 
-def test_old_edition_info_comm_without_rule_yields_no_key() -> None:
-    """1568 별표 3 정보통신은 등록된 규칙이 없어 다른 판 키를 대신 붙이지 않습니다."""
+def test_old_edition_info_comm_reads_1568_annex_three() -> None:
+    """1568 별표 3 정보통신은 1568 판 정보통신용역 규칙 키를 냅니다."""
     verdict = _judge(
         [CITED_1568, _annex_sentence("3", "정보통신용역 적격심사 세부기준")],
         notice_date=date(2025, 12, 8),
     )
 
     assert verdict.verdict == "qualification"
-    assert verdict.rule_key is None
+    _expect_rule_key(verdict, GB_1568_INFO_COMM)
+
+
+def test_info_comm_sentence_after_effective_date_keeps_current_key() -> None:
+    """같은 정보통신 문장이라도 2026-02 공고는 1571 판 키를 유지합니다.
+
+    1571 판 별표 3 은 폐기물이라 정보통신 표지와 맞지 않으므로, 문장의 별표 번호로
+    1568 판 키를 대신 붙이지 않습니다.
+    """
+    verdict = _judge(
+        [CITED_1568, _annex_sentence("3", "정보통신용역 적격심사 세부기준")],
+        notice_date=date(2026, 2, 10),
+    )
+
+    assert verdict.verdict == "qualification"
+    _expect_rule_key(verdict, GB_1571_SW)
+
+
+def test_info_comm_rule_bands_and_threshold_match_source() -> None:
+    """1568 별표 3 정보통신 규칙의 배점·산식·통과점수·하한율이 원문과 같습니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES, resolve_score_params
+
+    rules = [item for item in LOCAL_RULES if item.rule_id == GB_1568_INFO_COMM]
+    assert rules, GB_1568_INFO_COMM
+    rule = rules[0]
+
+    assert rule.service_type == "SW"
+    assert rule.effective_date == "2024-12-12"
+    assert rule.superseded_date == "2026-01-08"
+    assert rule.lwlt_rate == Decimal("84.995")
+
+    under = resolve_score_params(rule, Decimal("300000000"), None, None)
+    assert under.max_price_score == Decimal("80")
+    assert under.multiplier == Decimal("4")
+    assert under.base_rate == Decimal("0.88")
+    assert under.pass_threshold == Decimal("88")
+
+    over = resolve_score_params(rule, Decimal("600000000"), None, None)
+    assert over.max_price_score == Decimal("60")
+    assert over.multiplier == Decimal("4")
+    assert over.pass_threshold == Decimal("88")
 
 
 def test_engine_adapter_passes_notice_date() -> None:

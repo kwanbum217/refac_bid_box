@@ -561,6 +561,8 @@ _GB_EDITION_CITATION = re.compile(r"예규\s*제?\s*(\d{3,4})\s*호")
 # 판본별 별표 번호가 가리키는 세부유형입니다. 1568 판은 별표 1 일반·2 단순노무·3 정보통신·
 # 4 폐기물이고, 1571 판은 별표 1 단순노무·2 소프트웨어·3 폐기물·4 기타일반입니다
 # (.cache/s2/annex_edition_comparison_20261208.md 2.1절, _SRC_GB·_SRC_GB_20241212).
+# 1568 판 별표 3 정보통신용역은 코드에서 SW 세부유형이므로 SW 규칙
+# SERVC_LOCAL_GB_20241212_ATTACH_03 이 이 별표를 받습니다.
 _GB_ANNEX_SERVICE_TYPES: dict[str, dict[str, str]] = {
     _GB_OLD_EFFECTIVE_DATE: {"1": "GENERAL", "2": "SIMPLE_LABOR", "3": "SW", "4": "WASTE"},
     _GB_CURRENT_EFFECTIVE_DATE: {"1": "SIMPLE_LABOR", "2": "SW", "3": "WASTE", "4": "GENERAL"},
@@ -1086,8 +1088,8 @@ def _gb_edition_rule_key(
     판본은 문서 전체의 인용 예규 번호나 공고일로 이미 정해 둡니다. 그 판본의 별표 번호
     체계로 세부유형을 다시 읽어 판본·세부유형이 모두 맞는 규칙 키를 냅니다. 경상북도 키가
     아니거나 판본을 확정하지 못하면 _GB_UNHANDLED 를 돌려 키를 그대로 둡니다. 그 판본에 그
-    세부유형 규칙이 등록돼 있지 않으면(1568 판 별표 3 정보통신 등) None 을 돌려 다른 판의
-    키를 대신 붙이지 않습니다.
+    세부유형 규칙이 등록돼 있지 않으면 다른 판의 키를 대신 붙이지 않고 None 을 돌려 키를
+    비웁니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 

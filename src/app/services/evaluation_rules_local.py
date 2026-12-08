@@ -111,6 +111,22 @@ _SRC_GB_20241212_ATTACH_02 = (
     "(공고가 '경상북도 예규 제1568호, 별표 2 단순노무용역'을 인용하며 낙찰하한율 87.745%·종합평점 95점 인쇄). "
     "1568호 별표 HWP 는 저장소에 없어 1559호·1571호 원문과 2025년 공고 인쇄값으로 같은 값을 확인했습니다."
 )
+# 1568 판 별표 3 정보통신용역. 별표 번호는 저장 키 접미 03 과 같습니다(1568 판 별표 순서
+# 1 일반·2 단순노무·3 정보통신·4 폐기물). 원문은 낙찰하한율을 인쇄하지 않으므로 같은 판
+# 다른 별표와 같은 방식(산식·통과점수·비가격 만점 역산)으로 계산한 값을 넣습니다.
+_SRC_GB_20241212_ATTACH_03 = (
+    "자치법규정보시스템 https://www.elis.go.kr/allalr/selectAlrBdtOne?alrNo=47000006006048&histNo=002 "
+    "(경상북도 예규 제1568호, 시행 2024-12-12, 별표 3 정보통신용역 적격심사 세부기준); "
+    ".cache/s2/tmp/text/gb__d232a2509d06_[별표 3] 정보통신용역 적격심사 세부기준.hwp.txt:21-27 "
+    "(1. 심사항목 및 배점한도 추정가격 5억원 이상·5억원 미만 두 열), :29-89 "
+    "(수행능력 계 36/16, 지역업체참여도 4/4, 입찰가격 60/80, 합계 100/100), "
+    ":101-127 (① 입찰가격 평점산식: 평점 = 배점한도 - 4 x |88 - 입찰가격/예정가격 x 100|, "
+    "예정가격의 91% 이상이면 91% 기준, 최저평점 2점); "
+    ".cache/s2/tmp/text/gb_body.txt:24 (제3조 3. 정보통신용역 적격심사 세부기준: 별표 3), "
+    ":58 (제10조① 단서 정보통신용역은 종합평점 88점 이상). "
+    "낙찰하한율은 원문 미인쇄, 계산값: 비가격 만점(5억원 이상 40·미만 20)을 채우려면 입찰가격 "
+    "평점이 48/68 이상이어야 하므로 4 x |88 - 투찰률| <= 12, 투찰률 85.0% -> 84.995%."
+)
 _SRC_INCHEON_20241204_SIMPLE_LABOR = (
     f"{_SRC_INCHEON_20241204}; 같은 별표 1 의 단순노무용역 적용 행: "
     "data/sources/qualification/files/extracted/ca0bfc12b414_incheon.txt:405-448,750-776,1100-1114,1413-1425 "
@@ -638,6 +654,29 @@ def _gn_cheongsa_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
     )
 
 
+def _gb_info_comm_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경북 1568 별표 3 정보통신용역 두 구간. 배점한도 60/80·계수 4·기준비율 88입니다.
+
+    원문은 추정가격 5억원 미만 80점·5억원 이상 60점을 인쇄하고, 평점 = 배점한도 - 4 x
+    |88 - 입찰가격/예정가격 x 100| 로 평가하며 예정가격의 91% 이상은 91% 기준 점수로
+    고정합니다(91% 대입값 68/48, 최저평점 2점). 비가격 만점이 5억원 미만 20(16+4)·이상
+    40(36+4)이므로 통과점수 88을 채우려면 두 구간 모두 입찰가격 평점 48/68 이상, 즉
+    투찰률 85.0% 이상이 필요합니다. 낙찰하한율 표기 관행(-0.005)대로 84.995% 입니다.
+    """
+    specs = (
+        ("500000000", "80", "68", "추정가격 5억원 미만"),
+        (None, "60", "48", "추정가격 5억원 이상"),
+    )
+    return tuple(
+        replace(
+            _local_price_band(upper, b, "4", label, source, lwlt_rate="84.995"),
+            flat_ratio=Decimal("0.91"),
+            flat_score=Decimal(flat_score),
+        )
+        for upper, b, flat_score, label in specs
+    )
+
+
 def _measured_lwlt_four_band_price(source: str) -> tuple[PriceBand, ...]:
     """10억원 미만 3개 구간에 공고 실측 하한율을 붙인 10억/5억/2억 4구간.
 
@@ -1141,6 +1180,24 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         ),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GB_20241212_ATTACH_02),
         lwlt_rate="87.745",
+    ),
+    # 1568 판 별표 3 정보통신용역. 코드에서 정보통신용역을 뜻하는 service_type 은 SW 입니다
+    # (method_reclass_rules._ICT_SERVICE_MARKER 가 '정보통신용역'을 SW 로 읽고, 1571 판
+    # 소프트웨어용역 규칙도 SW 입니다). 통과점수는 본문 제10조① 단서의 정보통신용역 88점입니다.
+    _local_rule(
+        "SERVC_LOCAL_GB_20241212_ATTACH_03",
+        sido_code="47",
+        sido_name="경상북도",
+        service_type="SW",
+        effective_date="2024-12-12",
+        superseded_date="2026-01-08",
+        source=_SRC_GB_20241212_ATTACH_03,
+        description="경상북도 정보통신용역 적격심사 (별표 3, 구판)",
+        # 별표 3 은 낙찰하한율을 인쇄하지 않습니다. 비가격 만점(미만 20·이상 40)과 통과점수
+        # 88로 역산하면 두 구간 모두 투찰률 85.0% -> 84.995% 입니다(원문 산식 :101-127, :58).
+        price_bands=_gb_info_comm_price_bands(_SRC_GB_20241212_ATTACH_03),
+        threshold_bands=_single_threshold("88", "전 구간 88", _SRC_GB_20241212_ATTACH_03),
+        lwlt_rate="84.995",
     ),
     # 경상북도 (예규 제1571호, 시행 2026-01-08)
     _local_rule(
