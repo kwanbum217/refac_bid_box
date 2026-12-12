@@ -765,6 +765,12 @@ documents:
   status: active
   superseded_by: ''
   note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
+- path: docs/analysis/core4_src_gn_cn_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '경상남도 2건·충청남도 현행(2026-1235)·구판(2019-2047)·개정판(2021-1670) 적격심사 별표 원문 확보, 대상 32건 공고일과 판본 시행 구간 전건 대조 후 판 A 19건·판 B 6건·판 E 1건 대응, 충남 지침 2억원 미만 6건 미확보. R25BK01226829 효력판을 2021-1670호로 정정'
 - path: docs/analysis/core4_inst_b_job_20261212.md
   date: '2026-12-12'
   topic: 기타
