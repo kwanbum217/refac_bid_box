@@ -250,7 +250,10 @@ def test_ambiguous_annex_one_without_work_evidence_stays_unresolved() -> None:
 
 # 2026-12-12 재작업에서 확인한 두 결함을 고정합니다.
 # 1) 청사관리·시설관리 업무 낱말만 있는 공고는 종전(main)에 별표 1 행을 고르지 못해
-#    키가 없었습니다. 지금은 단순노무 행을 골라야 합니다.
+#    키가 없었습니다. 다만 2차 리뷰 반려(ANREV2) 뒤에는 원문 정의(부산 제2조②)가
+#    원가계산서의 보통인부 노임단가 적용으로 두 행을 가르므로, 청사·건물·시설(물)관리
+#    업무는 공고명만으로 행을 고르지 않습니다. 첨부 제목의 '유지관리' 낱말 하나로
+#    같은 업무가 반대 행을 받지 않게 합니다.
 # 2) 별표 1 인용을 넓게 읽으면서 임차·구매 공고에 '단순노무 외' 행 키가 붙었습니다.
 #    업무 근거가 임차·구매뿐이면 키를 내지 않아야 합니다.
 # 3) 이미 키가 있던 인천 별표 1 인용은 그대로 두어 소실이 없어야 합니다.
@@ -330,4 +333,80 @@ def test_ambiguous_row_helper_requires_new_citation_shape() -> None:
     assert _local_ambiguous_annex_row(citation, titles, "부산광역시") == (False, None)
     handled, row = _local_ambiguous_annex_row(citation, titles, "부산광역시", new_shape=True)
     assert handled is True
+    # 청사관리는 시설·방호·청소에 설비 운전·유지관리가 섞이는 이름이라, 원문 정의
+    # (부산 제2조②)가 직접 드는 시설물관리 업무라서, 첨부 제목 낱말과 무관하게
+    # 단순노무 행입니다.
     assert row == "SIMPLE_LABOR"
+
+
+# ANREV2 반려 1건. 일광교육행복타운 청사관리(R26BK01859312)는 과업지시서 파일명의
+# '청사 유지관리' 낱말 때문에 '단순노무 외' 행을, 같은 기장군 청사관리(R25BK01211531)는
+# '단순노무' 행을 받았습니다. 부산 별표 1 의 구분은 제2조②가 "일반용역 중 청소, 검침,
+# 시설물경비, 시설물관리 등 … 단순노무에 의하여 이행되는 용역"으로 정의하므로(2쪽,
+# 추출 원문 :28) 청사관리·건물관리·시설(물)관리는 단순노무 행입니다. 첨부 제목의
+# '유지관리' 낱말 하나로 행이 뒤집히지 않아야 하며, 두 공고는 같은 행을 받아야 합니다.
+# 전기·기계설비 운전이나 소방·승강기 유지보수처럼 별도 기술 분야가 제목에 함께 적힌
+# 경우에만 행을 확정하지 않습니다. 같은 원칙을 두 행이 갈리는 다른 시·도에도 적용합니다.
+BUSAN_MIXED_WORK_CASES = (
+    (
+        "R25BK01211531",
+        date(2025, 12, 8),
+        ("입찰공고문.hwp", "2026년 부산광역시 기장군청(보건소 포함) 청사관리 용역"),
+    ),
+    (
+        "R26BK01859312",
+        date(2026, 11, 26),
+        (
+            "과업지시서[2027년 일광교육행복타운 관리용역 청사 유지관리 용역].hwpx",
+            "2027년 일광교육행복타운 청사관리 용역",
+        ),
+    ),
+)
+
+BUSAN_SIMPLE_WORK_CASE = (
+    "R25BK01233421",
+    date(2025, 12, 16),
+    ("입찰공고문.hwp", "2026년 한마음스포츠센터 미화 용역"),
+)
+
+
+def _judge_with_attachment_title(
+    notice_date: date,
+    file_name: str,
+    title: str,
+) -> object:
+    quote = (
+        "가.「부산광역시일반용역적격심사세부기준(부산광역시공고제2025-1981호,2025.6.10.)」"
+        "【별표1】「추정가격5억원미만2억원이상」에의하여예정가격이하낙찰하한율(87.745%)"
+        "이상최저가입찰자순으로적격심사를하여종합평점이95점이상인자를낙찰자로결정합니다."
+    )
+    segments = [
+        TextSegment(file_name, "문단 0", f"가. 용 역 명 : {title}"),
+        TextSegment(file_name, "문단 1", quote),
+        TextSegment(file_name, "문단 2", "본 입찰은 적격심사 대상 용역입니다."),
+    ]
+    return judge_notice_texts(segments, notice_date=notice_date)
+
+
+@pytest.mark.parametrize(
+    ("notice_no", "notice_date", "title_parts"),
+    BUSAN_MIXED_WORK_CASES,
+    ids=[case[0] for case in BUSAN_MIXED_WORK_CASES],
+)
+def test_building_management_work_gets_same_simple_row(
+    notice_no: str,
+    notice_date: date,
+    title_parts: tuple[str, str],
+) -> None:
+    """실질 같은 청사관리 공고는 첨부 제목 낱말과 무관하게 같은 단순노무 행입니다."""
+    verdict = _judge_with_attachment_title(notice_date, *title_parts)
+    assert verdict.verdict == "qualification", notice_no
+    assert verdict.rule_key == BUSAN_SIMPLE_ID, notice_no
+
+
+def test_pure_simple_work_still_gets_simple_row() -> None:
+    """청소·미화처럼 정의가 직접 드는 업무는 종전대로 단순노무 행을 고릅니다."""
+    notice_no, notice_date, title_parts = BUSAN_SIMPLE_WORK_CASE
+    verdict = _judge_with_attachment_title(notice_date, *title_parts)
+    assert verdict.verdict == "qualification", notice_no
+    assert verdict.rule_key == BUSAN_SIMPLE_ID, notice_no

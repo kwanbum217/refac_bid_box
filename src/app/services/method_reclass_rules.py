@@ -1920,6 +1920,9 @@ _LOCAL_SIMPLE_WORK_DAESANG = re.compile(r"(청소|미화|환경|건물|시설)\s
 # 나눠 싣습니다. 같은 별표 번호가 두 세부유형에 걸려 별표만으로는 고를 수 없으므로,
 # 공고명 업무 낱말이 단순노무 하나로 읽히면 단순노무 행, 기술·전문 업무로 읽히면
 # 단순노무 외 행을 고릅니다. 어느 쪽인지 확정하지 못하면 키를 내지 않습니다.
+# 청사·건물·시설(물)관리는 원문 정의가 단순노무로 드는 시설물관리 업무라서, 첨부
+# 제목의 기술 낱말 하나로 뒤집지 않고 이 판정에서 단순노무 행으로 고정합니다
+# (_local_context_service_type).
 _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS = frozenset(
     {
         "부산광역시",
@@ -1933,6 +1936,21 @@ _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS = frozenset(
 # 차량·장비·복사기 임차나 물품 구매·납품은 '단순노무 외' 행의 일반용역 업무 근거가
 # 아닙니다. 공고명이 이런 임차·구매만 가리키면 별표 1 행을 고르지 않습니다.
 _LOCAL_RENTAL_GOODS_WORK = re.compile(r"임차|렌터|버스|장비|복사기|프린터|컴퓨터|PC|물품|구매|납품")
+# 부산광역시 일반용역 적격심사 세부기준(공고 제2025-1981호) 제2조②는 '단순노무에 의한
+# 일반용역'을 "일반용역 중 청소, 검침, 시설물경비, 시설물관리 등 원가계산서에 보통인부
+# 노임단가 등이 적용되는 용역으로서 단순노무에 의하여 이행되는 용역"으로 정의합니다
+# (추출 원문 242b87586a42_busan_general_2025_1981.txt:28, 2쪽; hwpx 원문
+# a173a04e251b_all_sections.xml 제2조②). 청사관리·건물관리·시설(물)관리는 이 정의가
+# 직접 드는 시설물관리 업무이므로, 첨부 제목에 붙은 '유지관리' 같은 낱말 하나로 반대
+# 행을 고르지 않고 단순노무 행으로 판정합니다. 다만 전기·기계설비 운전이나 소방·승강기
+# 유지보수처럼 별도 기술 분야가 제목에 함께 적히면 어느 행인지 확정하지 않습니다.
+_LOCAL_FACILITY_MANAGEMENT_WORK = re.compile(
+    r"청사\s*(?:유지)?\s*관리|건물\s*(?:유지)?\s*관리|시설물\s*관리"
+)
+_LOCAL_FACILITY_TECHNICAL_WORK = re.compile(
+    r"설비|기계|전기|소방|승강기|냉난방|보일러|정비|유지보수|방재|영선|건축"
+    r"|측정|진단|검사|시험|운전|기사"
+)
 # 첨부 파일 이름에 붙는 문서 종류 표기입니다. 이 표기를 지운 뒤 남은 공고명만 업무
 # 낱말로 읽어, '설계내역서(2026년 청소 용역)' 같은 첨부 이름의 문서 종류가 청소 업무를
 # 덮거나 '설계' 표지로 잘못 막지 않게 합니다.
@@ -2084,11 +2102,32 @@ def _local_context_service_type(
     싣는 시·도에서는 업무 낱말이 단순노무로 읽히지 않고 기술·전문 업무로만 읽히면
     '단순노무 외' 행(GENERAL)을 고릅니다. 폐기물·보험·소프트웨어처럼 전용 별표가
     따로 있는 유형은 이 폴백으로 확정하지 않습니다.
+
+    다만 청사관리·건물관리·시설(물)관리는 원문 정의(부산 제2조②)가 단순노무 예시로
+    직접 드는 시설물관리 업무이므로, 첨부 제목의 '유지관리' 같은 낱말 하나로 반대 행을
+    고르지 않고 단순노무 행으로 판정합니다. 전기·기계설비 운전이나 소방·승강기 유지보수
+    처럼 별도 기술 분야가 제목에 함께 적히면 행을 확정하지 않습니다. 단순노무 업무
+    낱말과 기술·전문 업무 낱말이 함께 있어도 마찬가지입니다.
     """
     sanitized = [_LOCAL_DOC_TITLE_TOKENS.sub(" ", text) for text in context]
     sanitized = [_LOCAL_ORG_NAME_TOKENS.sub(" ", text) for text in sanitized]
     sanitized = [_LOCAL_SIMPLE_WORK_DAESANG.sub(r"\1 ", text) for text in sanitized]
-    if any(_LOCAL_NON_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
+    has_non_simple = any(
+        _LOCAL_NON_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized
+    )
+    has_simple = any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized)
+    if region_name in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
+        if any(_LOCAL_FACILITY_MANAGEMENT_WORK.search(text) is not None for text in sanitized):
+            # 청사·건물·시설(물)관리는 원문 정의가 직접 드는 시설물관리 업무입니다.
+            # 첨부 제목의 '유지관리' 같은 낱말 하나로 반대 행을 고르지 않습니다.
+            if any(_LOCAL_FACILITY_TECHNICAL_WORK.search(text) is not None for text in sanitized):
+                return None
+            return "SIMPLE_LABOR"
+        if has_non_simple and has_simple:
+            # 같은 업무라도 첨부 제목에 기술·전문 낱말이 하나 붙는지로 행이 뒤집히지
+            # 않도록, 두 갈래 낱말이 함께 읽히면 행을 확정하지 않습니다.
+            return None
+    if has_non_simple:
         if region_name not in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
             return None
         if any(
@@ -2098,7 +2137,7 @@ def _local_context_service_type(
         ):
             return None
         return "GENERAL"
-    if any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
+    if has_simple:
         return "SIMPLE_LABOR"
     return None
 
