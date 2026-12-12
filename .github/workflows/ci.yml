@@ -510,9 +510,11 @@ jobs:
         run: uv run pytest tests/test_annex_map_registry_20261212.py -q -p no:cacheprovider
       # 시·도 기준명만 인용하고 별표·세부유형 표기가 없는 공고의 행 선택을 전량 시험과
       # 별도로 빠르게 확인합니다. 과업 목록이 청소·경비·검침·순찰뿐이면 단순노무 행,
-      # 설비 운전·정비나 기술 자격자 배치가 섞이면 행을 확정하지 않는지, 공고일로
-      # 판본을 고르는지, 업무 목록 보충이 이미 확정한 별표 1 행 키를 덮지 않는지 봅니다.
-      # SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      # 운전·정비·점검 업무나 기술 자격(기사·산업기사·기능사·소방안전관리자) 보유 요구가
+      # 섞이면 행을 확정하지 않는지, 장소 이름 나열과 안전보건관리 의무 문구를 기술 업무로
+      # 읽지 않는지, 공고일로 판본을 고르는지, 업무 목록 보충이 이미 확정한 별표 1 행 키를
+      # 덮지 않는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지
+      # 않습니다.
       - name: Run standard-name-only annex row tests
         run: uv run pytest tests/test_core4_noannex_citation_20261213.py -q -p no:cacheprovider
       # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량

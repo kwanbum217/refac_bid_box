@@ -1,23 +1,43 @@
 {
   "measured_notices": 33699,
-  "base_keyed": 5197,
-  "head_keyed": 5213,
+  "base_keyed": 5178,
+  "head_keyed": 5194,
   "lost_or_changed_keys": 0,
   "new_keys": 16,
   "new_keys_in_cause_c": 16,
   "new_keys_outside_cause_c": 0,
   "cause_c_notices": 77,
   "cause_c_keyed": 16,
-  "lost_detail": [],
-  "new_key_rows": [
+  "no_key_61_rejudged": 61,
+  "no_key_61_keyed": 2,
+  "revoked_keys": [
     {
       "notice": "R25BK01211020_000",
-      "rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
-      "notice_date": "2025-12-08"
+      "r1_rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
+      "r2_rule_key": null,
+      "verdict": "qualification"
+    },
+    {
+      "notice": "R26BK01869825_000",
+      "r1_rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
+      "r2_rule_key": null,
+      "verdict": "qualification"
+    }
+  ],
+  "new_key_rows": [
+    {
+      "notice": "R25BK01209388_000",
+      "rule_key": "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR",
+      "notice_date": "2025-12-10"
     },
     {
       "notice": "R25BK01221155_000",
       "rule_key": "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR",
+      "notice_date": "2025-12-11"
+    },
+    {
+      "notice": "R25BK01223972_000",
+      "rule_key": "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR",
       "notice_date": "2025-12-11"
     },
     {
@@ -81,14 +101,11 @@
       "notice_date": "2026-12-01"
     },
     {
-      "notice": "R26BK01869825_000",
-      "rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
-      "notice_date": "2026-12-01"
-    },
-    {
       "notice": "R26BK01875679_000",
       "rule_key": "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR",
       "notice_date": "2026-12-03"
     }
-  ]
+  ],
+  "lost_detail": [],
+  "note": "부산 R25BK01211020_000·R26BK01869825_000 은 1급 소방안전관리자 자격 요구를 기술 자격 요구로 읽어 r1 단순노무 키를 회수했다. 인천 R25BK01223972_000 은 첨부 예규 전문의 공법선정 문장을 공고 전체 부정으로 읽지 않도록 좁혀 적격심사 판정과 단순노무 행 키를 되찾았다."
 }

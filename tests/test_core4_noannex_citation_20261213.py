@@ -110,6 +110,67 @@ SEOUL_TECHNICAL_WORK = (
     ("입찰공고문.hwp", "문단 2", "본 입찰은 적격심사 대상 용역입니다."),
 )
 
+# 청소 대상 장소를 방 이름으로 나열한 문장입니다. '전기실, 기계실, 방재실, 운영사무실'
+# 처럼 쉼표로 이은 장소 이름은 업무가 아니고, 안전보건관리 의무 문구도 기술 자격 요구가
+# 아닙니다. 과업 목록이 청소·미화뿐이므로 단순노무 행을 고릅니다.
+SEOUL_ROOM_NAMES = (
+    ("입찰공고문.hwp", "문단 0", "가. 용 역 명 : 2026년 양재역환승주차장 청소 및 보안 대행용역"),
+    (
+        "입찰공고문.hwp",
+        "문단 1",
+        "다. 적격심사는「서울특별시일반용역적격심사세부기준」을 적용합니다.",
+    ),
+    ("과업내용서.hwp", "문단 0", "가. 청소 업무: 주차장 및 화장실 청소, 미화"),
+    ("과업내용서.hwp", "문단 1", "나. 근무 장소: 전기실, 기계실, 방재실, 운영사무실 등"),
+    ("입찰공고문.hwp", "문단 2", "안전보건관리 활동계획서를 제출하여야 합니다."),
+    ("입찰공고문.hwp", "문단 3", "본 입찰은 적격심사 대상 용역입니다."),
+)
+
+# 지방자치단체 입찰 및 계약집행기준 전문과 안전보건관리 평가표를 함께 첨부한 순회 청소
+# 용역입니다. 예규 본문의 공법선정 문장과 평가표의 '기계설비 점검·정비' 는 이 공고의
+# 과업이 아니므로 기술 업무 근거가 아닙니다.
+INCEON_GUIDELINE = (
+    ("입찰공고문.hwp", "문단 0", "가. 용 역 명 : 2026년 주차팀 공영주차장 순회 청소용역"),
+    (
+        "입찰공고문.hwp",
+        "문단 1",
+        "다. 적격심사 등 기타 사항은 인천광역시 일반용역 등 적격심사 세부기준에 의합니다. "
+        "[추정가격 2억원 미만인 용역(단순노무용역)]",
+    ),
+    (
+        "과업지시서.hwp",
+        "문단 0",
+        "용역명2026년 주차팀 공영주차장 순회 청소용역: 공영주차장 32개소 순회 청소",
+    ),
+    (
+        "입찰공고문_기준.hwpx",
+        "문단 0",
+        "[시행 2025. 7. 8.][행정안전부 예규 제324호] 지방자치단체 입찰 및 계약집행기준. "
+        "최고점수를 받은 자를 공법선정자로 선정한다.",
+    ),
+    (
+        "평가표.hwp",
+        "문단 0",
+        "안전보건관리체계 평가: 유해위험물질 및 취급 기계설비에 대한 점검, 정비 등의 관리방법",
+    ),
+    ("입찰공고문.hwp", "문단 2", "본 입찰은 적격심사 대상 용역입니다."),
+)
+
+# 소방안전관리자 자격을 요구하는 청소·경비·소방 혼합 용역입니다. 기술 자격 보유 요구가
+# 과업으로 적혀 있으므로 원칙 (나)에 따라 행을 확정하지 않습니다.
+BUSAN_FIRE_QUALIFICATION = (
+    (
+        "입찰공고문.hwp",
+        "문단 0",
+        "가. 용 역 명 : 2026년 부산지식산업센터(금곡) 청소·경비·소방 용역",
+    ),
+    ("입찰공고문.hwp", "문단 1", "다. 「부산광역시 일반용역 적격심사 세부기준」을 적용합니다."),
+    ("과업지시서.hwp", "문단 0", "가. 청소 업무: 건물 내·외부 청소 및 미화"),
+    ("과업지시서.hwp", "문단 1", "나. 1급 소방안전관리자 자격을 득한자로 한다."),
+    ("과업지시서.hwp", "문단 2", "다. 소방시설 유지 및 관리, 점검"),
+    ("입찰공고문.hwp", "문단 2", "본 입찰은 적격심사 대상 용역입니다."),
+)
+
 # 방역소독처럼 별도 업무 분야가 제목에 있으면 대상 시설 청소가 목록에 섞여도
 # 단순노무 행으로 보지 않습니다.
 SEOUL_SPECIALIST_SERVICE = (
@@ -219,3 +280,24 @@ def test_standard_name_only_rescue_keeps_confirmed_annex_key() -> None:
     verdict = _judge(date(2025, 6, 2), INCEON_CONFIRMED_ANNEX)
     assert verdict.verdict == "qualification"
     assert verdict.rule_key == INCEON_OLD_GENERAL_ID
+
+
+def test_standard_name_only_room_name_list_does_not_make_technical_work() -> None:
+    """장소 이름 나열과 안전보건관리 의무 문구는 기술 업무로 읽지 않습니다."""
+    verdict = _judge(date(2025, 12, 10), SEOUL_ROOM_NAMES)
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_SIMPLE_ID
+
+
+def test_standard_name_only_bundled_guideline_keeps_simple_row() -> None:
+    """예규 전문·평가표를 첨부해도 과업이 순회 청소뿐이면 단순노무 행입니다."""
+    verdict = _judge(date(2025, 12, 11), INCEON_GUIDELINE)
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == INCEON_OLD_SIMPLE_ID
+
+
+def test_standard_name_only_fire_safety_qualification_gets_no_row() -> None:
+    """소방안전관리자 자격 보유를 요구하면 단순노무 행을 고르지 않습니다."""
+    verdict = _judge(date(2025, 12, 8), BUSAN_FIRE_QUALIFICATION)
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None

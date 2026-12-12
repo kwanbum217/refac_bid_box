@@ -89,7 +89,7 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # 원가 항목이라 세부유형 근거에서 빼고, 같은 파일 앞뒤 문단에 있는 별표만 보충하며,
 # '정보통신용역'을 SW 동의어로 읽습니다. 판정(verdict) 규칙은 바꾸지 않고 rule_key
 # 결정만 보강하며, 규칙 표(version)는 r15 판을 그대로 씁니다.
-RULE_VERSION = "r15-20261205"
+RULE_VERSION = "r16-20261212"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
@@ -2040,22 +2040,24 @@ _LOCAL_FACILITY_TECHNICAL_WORK = re.compile(
 # 읽히는 표기만 받습니다. 청소 대상으로 방 이름만 적은 '방재실', 원가계산서의 직종명은
 # 기술 업무 근거가 아닙니다.
 _LOCAL_FACILITY_OPERATION_WORK = re.compile(
-    r"방재실[^\n]{0,12}(?:운영|운전|관리|감시|제어)"
-    r"|중앙\s*제어실|통합\s*제어실|통합\s*관제|관제\s*센터[^\n]{0,10}(?:운영|운전)"
+    r"방재실\s*(?:운영|운전|관리|감시|제어)"
+    r"|중앙\s*제어실|통합\s*제어실|통합\s*관제|관제\s*센터\s*(?:운영|운전)"
     r"|기계\s*[·ㆍ‧・,、.]?\s*전기\s*(?:설비|계통)"
-    r"|기계\s*설비[^\n]{0,10}(?:운전|유지|정비|점검)"
-    r"|설비[^\n]{0,10}(?:운전|유지보수)"
+    r"|기계\s*설비\s*(?:의\s*)?(?:운전|유지관리|유지보수|정비|점검)"
+    r"|설비\s*(?:의\s*)?(?:운전|유지보수|유지관리)"
     r"|운전\s*(?:및|[·ㆍ,])?\s*유지"
     r"|보일러\s*(?:설비|취급|운전|관리|검사|냉난방|급탕)"
     r"|수\s*[·ㆍ‧・.]?\s*변전\s*설비|변압기\s*설비"
-    r"|승강\s*(?:기|설비)[^\n]{0,12}(?:운전|유지보수|정비)"
-    r"|공기\s*조화기[^\n]{0,10}(?:운전|유지|정비)"
+    r"|승강\s*(?:기|설비)\s*(?:의\s*)?(?:운전|유지보수|정비|점검)"
+    r"|공기\s*조화기\s*(?:의\s*)?(?:운전|유지|정비|점검)"
 )
 # 기술 자격자 배치를 요구하는 표기입니다. 원가계산서의 직종명(전기기사 등)이나 법정
 # 선임자 안내 문구까지 기술 업무로 읽지 않도록, '이상 자격'처럼 배치 요건으로 읽히는
 # 표기와 법령상 자격 이름을 함께 적은 것만 받습니다.
 _LOCAL_TECHNICAL_QUALIFICATION = re.compile(
     r"(?:전기|소방|가스|승강기|에너지)\s*(?:기능사|산업기사|기사)\s*(?:이상|자격|소지|면허)"
+    r"|\d\s*급\s*(?:소방|전기|가스|위험물|에너지)\s*안전\s*관리\s*자"
+    r"|(?:소방|전기|가스|승강기|에너지|위험물)\s*안전\s*관리\s*자\s*(?:자격|선임|배치|면허|소지|보유)"
     r"|기계\s*설비\s*유지\s*관리\s*자"
     r"|위험물\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
     r"|전기\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
@@ -2252,6 +2254,36 @@ _LOCAL_SPECIALIST_SERVICE_WORK = re.compile(
 _LOCAL_WORKLIST_SERVICE_NAME = re.compile(
     r"(?:용역명|과업명|사업명|건명)\s*(?::|\uff1a)?\s*([^\n]{0,60})"
 )
+# 지방자치단체 입찰 및 계약집행기준 같은 예규 전문을 첨부한 공고가 있습니다. 예규
+# 본문에는 공법(신기술) 선정 절차 문장이 들어 있어, 청소·경비 용역 공고도 공법선정
+# 공고처럼 부정 판정됩니다. 예규 문서 안의 공법선정 문장은 그 공고의 평가 방식이
+# 아니므로, 기준명만 인용한 단순 노무 공고에서는 공고 전체 부정에서 뺍니다.
+_REFERENCE_GUIDELINE_DOCUMENT = re.compile(
+    r"행정안전부\s*예규|지방자치단체\s*입찰\s*및\s*계약집행기준"
+)
+_METHOD_SELECTION_NEGATION_PHRASE = "공법선정"
+
+
+def _reference_method_selection_negation(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    text: _NormalizedText,
+    start: int,
+    end: int,
+) -> bool:
+    """예규 전문 첨부 문서의 공법선정 부정 문장을 공고 전체 부정에서 뺄지 봅니다.
+
+    과업이 청소·경비처럼 단순 노무뿐이고 기준명만 인용한 공고여야 합니다. 기술 업무가
+    섞인 공고나 공법선정이 실제 방식인 공고의 판정은 그대로 둡니다.
+    """
+    if _METHOD_SELECTION_NEGATION_PHRASE not in text.compact[start:end]:
+        return False
+    if _REFERENCE_GUIDELINE_DOCUMENT.search(text.compact) is None:
+        return False
+    technical, simple = _local_facility_work_evidence(prepared)
+    return (
+        _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
+        == "SIMPLE_LABOR"
+    )
 
 
 def _local_standard_region(
@@ -3586,6 +3618,7 @@ def _collect_document_evidence(
             hit
             for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
             if not _document_negation(text.compact, hit[1], hit[2])
+            and not _reference_method_selection_negation(prepared, text, hit[1], hit[2])
         ]
         if negation_hits:
             rule, start, end = negation_hits[0]
@@ -3729,6 +3762,24 @@ def _judge_document(
             location=segment.location,
         )
 
+    def _with_document_key(verdict: ReclassVerdict) -> ReclassVerdict:
+        """r7 폴백이 낸 적격 판정에도 문서 기준 키를 붙입니다.
+
+        r7 폴백은 기준명 인용 문단을 세부유형까지 읽지 않으므로 키 없이 적격 판정만
+        냅니다. 과업 목록이 단순 노무뿐인 공고(원칙 (가))에서만 `_document_rule_key` 가
+        정한 키를 싣고, 기술 업무가 섞인 공고에는 키를 붙이지 않습니다.
+        """
+        if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+            return verdict
+        technical, simple = _local_facility_work_evidence(prepared)
+        if (
+            _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
+            != "SIMPLE_LABOR"
+        ):
+            return verdict
+        key = _document_rule_key(prepared, notice_date)
+        return replace(verdict, rule_key=key) if key is not None else verdict
+
     if positives:
         best = max(
             positives,
@@ -3760,7 +3811,7 @@ def _judge_document(
         if mixed_hit is not None:
             fallback = _r7_fallback(prepared)
             if fallback is not None:
-                return fallback
+                return _with_document_key(fallback)
             return _verdict_at(
                 VERDICT_UNDETERMINED,
                 REASON_CONFLICT,
