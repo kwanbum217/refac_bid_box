@@ -753,12 +753,24 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_annex_map_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 'D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일'
 - path: docs/analysis/core4_djgb_keyword_map_20261212.md
   date: '2026-12-12'
   topic: 기타
   status: active
   superseded_by: ''
   note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
+- path: docs/analysis/core4_rule_key_gap_20261208.md
+  date: '2026-12-08'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 4개 업종 1,335건 rule_key 미부여 341건 원인 분류와 수정 우선순위
 - path: docs/analysis/core4_src_round3_20261212.md
   date: '2026-12-12'
   topic: 기타
