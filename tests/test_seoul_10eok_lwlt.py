@@ -342,8 +342,11 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 2026-12-07 경상북도·인천광역시 구판 단순노무용역 2종을 추가하며 재생성했습니다.
 # 2026-12-08 경상북도 예규 제1568호 별표 3 정보통신용역 1종을 추가하며 재생성했습니다.
 # 추가분을 뺀 다이제스트는 직전 값(60fcb6…)과 같습니다.
+# 2026-12-08 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리)과 인천광역시
+# 예규 제484호 별표 2 폐기물처리용역 2종을 추가하며 재생성했습니다. 추가분을 뺀
+# 다이제스트는 직전 값(47bec1…)과 같습니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "47bec1b8b09c8ff9be08bf86af6b5978c3e6e984f64bbeecfda97c434982328c"
+    "faf76f89b9c32e38798c18521d1614a5e56e03be1049df7424f428168673c2be"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"
@@ -382,7 +385,7 @@ def _digest(rules: tuple[EvaluationRule, ...]) -> str:
 
 
 def test_other_local_rules_unchanged() -> None:
-    """서울 GENERAL 을 뺀 81개 LOCAL 규칙은 main 과 같은 동작 필드를 유지한다."""
+    """서울 GENERAL 을 뺀 83개 LOCAL 규칙은 main 과 같은 동작 필드를 유지한다."""
     rules = tuple(rule for rule in LOCAL_RULES if rule.rule_id != SEOUL_GENERAL_ID)
     assert _digest(rules) == LOCAL_RULES_EXCLUDING_SEOUL_DIGEST
 

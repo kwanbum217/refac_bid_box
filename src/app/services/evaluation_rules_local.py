@@ -55,6 +55,24 @@ _SRC_INCHEON_20241204 = (
     "상한 투찰률 98/90.5/89.25/88.25). 낙찰하한율은 원문 미인쇄, 계산값: base_rate 88%·통과점수"
     "(10억 미만 95, 10~30억 90)·평점산식으로 역산 (87.745/86.745/85.495/77.995)."
 )
+# 인천광역시 예규 제484호 별표 2 폐기물처리용역. 원문
+# data/sources/qualification/files/inan/4bbef5312883_[별표 2] 폐기물처리용역 적격심사
+# 세부기준.hwp 추출 9행(1. 10억원 이상 평점 = 30 - 1x|88 - 투찰률|, 30억원 미만 10억원
+# 이상 98% 이상 20점), 18행(2. 10억원 미만 5억원 이상 50 - 2x|...|, 90.5% 이상 45점),
+# 27행(3. 5억원 미만 2억원 이상 70 - 4x|...|, 89.25% 이상 65점), 35행(4. 2억원 미만
+# 90 - 20x|...|, 88.25% 이상 85점). 통과점수 30억원 이상 85·30억원 미만 10억원 이상
+# 90·10억원 미만 95 는 본문 data/sources/qualification/files/inan/
+# 1e712b0dbd28_인천광역시_일반용역 적격심사 세부기준_예규제484호_본문.html 139행
+# 제5조①입니다. 별표 2 는 낙찰하한율을 인쇄하지 않아 구간별 통과점수와 평점산식으로
+# 역산했습니다(2억원 미만 87.745·5억원 미만 86.745·10억원 미만 85.495·10억원 이상
+# 30억원 미만 77.995·30억원 이상 72.995).
+_SRC_INCHEON_20241204_WASTE = (
+    f"{_SRC_INCHEON_20241204}; 별표 2 폐기물처리용역 적격심사 세부기준 "
+    "(data/sources/qualification/files/inan/"
+    "4bbef5312883_[별표 2] 폐기물처리용역 적격심사 세부기준.hwp 추출 9·18·27·35행, "
+    "4구간 B 30/50/70/90·k 1/2/4/20·기준비율 88·고정 상한 투찰률 98/90.5/89.25/88.25); "
+    "통과점수는 484호 본문 139행 제5조①(30억원 이상 85·10억원 이상 90·10억원 미만 95)"
+)
 _SRC_JEJU = (
     f"{_LOCAL_COLLECTION}:148-173 (제주특별자치도 일반용역 적격심사 세부기준, "
     "제주특별자치도 예규 제82호, 시행 2024-01-01, 별표 1); "
@@ -245,6 +263,21 @@ _SRC_GG_SIMPLE_LABOR = (
     "(제8조 단서 단순노무 종합평점 95점 이상, 생활폐기물 수집·운반 제외)"
 )
 
+# 경기 744 판(예규 제744호, 시행 2025-01-14)은 6호 '제1호부터 제5호까지 외 일반용역'을
+# 별표 1-5 로 두었고 보험용역이 없습니다. 별표 1-1~1-4 본문과 구 1-5(기타 일반용역) 표는
+# 751 합본에 개정 표시(<개정 2024.4.8., 2025.1.14.>)와 '[별표 1-6]으로 이동 <2025.7.18.>'
+# 가 남아 있어 744 판 값을 그대로 확인할 수 있습니다.
+_SRC_GG_744 = (
+    "data/sources/qualification/files/gg/7b83c72394bf_elis_gg_748_hist004.txt:158-160 "
+    "(경기도 일반용역 적격심사 세부기준 지침, 예규 제744호, 시행 2025-01-14), "
+    ":175-195 (제3조: 1~5호 별표 1-1~1-4, 6호 기타 일반용역 -> 별표 1-5), "
+    ":225 (제8조 통과점수 10억원 이상 90·10억원 미만 95·단순노무 95); "
+    "별표 값: data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:84-195 "
+    "(별표 1-1 <개정 2024.4.8., 2025.1.14.>, 하한율 87.995%), :196-307 (별표 1-2), "
+    ":308-419 (별표 1-3), :420-531 (별표 1-4), :598-709 (별표 1-6 = 744 판 별표 1-5 "
+    "기타 일반용역, <개정 2024.4.8., 2025.1.14.> [신설 2025.7.18.], "
+    "하한율 87.745/86.745/85.495/77.995%)"
+)
 # 2단계 추가 5곳(서울·부산·대전·충남·전북)의 원문 근거는 별도 재수집 문서와 이 워크트리의
 # EXT/ 추출물입니다. 값이 의심스러우면 EXT 원문 행을 직접 대조합니다.
 _SRC_RECOVER = "docs/analysis/servc_formula_recover_c_20261005.md"
@@ -440,6 +473,25 @@ _SRC_GWANGJU_ATTACH_1_3 = (
     "제11조제1항 통과점수 95; "
     "낙찰하한율 원문 병기 82.995·87.745·87.745"
 )
+# 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리용역). 별표 1-1 은
+# 3구간 배점한도표이고 입찰가격 평점은 별표 6 청소 행이 정합니다. 원문
+# data/sources/qualification/files/gj/5ec07a296ee0_별표.hwp 추출 90-91행(별표 2
+# 이행실적 청소·시설물경비·시설물관리용역 5억원 이상·5억원 미만~2억원 이상), 112-113행
+# (경영상태 3구간), 165-168행(별표 6 청소 행: 5억원 이상 50-20x|88-투찰률|, 5억원
+# 미만~2억원 이상 70-20x|...|, 2억원 미만 90-20x|...|, 88.25% 이상 45·65·85점,
+# 낙찰하한율 87.745% 인쇄). 통과점수 95 는 같은 예규 본문
+# data/sources/qualification/files/gj/668cfd67ceaa_광주광역시_일반용역 적격심사
+# 세부기준_예규제377호_본문.html 143행 제11조①입니다.
+_SRC_GWANGJU_ATTACH_1_1 = (
+    f"{_GWANGJU_ELIS_RULE}; 별표 1-1 청소·시설물경비·시설물관리용역 적격심사 "
+    "(3구간 5억원 이상·5억원 미만~2억원 이상·2억원 미만); "
+    "data/sources/qualification/files/gj/5ec07a296ee0_별표.hwp:165-168 "
+    "(별표 6 청소 행 평점 = 50/70/90 - 20x|88 - 투찰률|, 88.25% 이상 45/65/85점, "
+    "낙찰하한율 87.745% 인쇄); "
+    "data/sources/qualification/files/gj/"
+    "668cfd67ceaa_광주광역시_일반용역 적격심사 세부기준_예규제377호_본문.html:143 "
+    "(제11조① 통과점수 95)"
+)
 _SRC_GWANGJU_ATTACH_1_5 = (
     f"{_GWANGJU_ELIS_RULE}; 별표 1-5 육상운송용역 적격심사 "
     "1. 심사항목 및 배점한도 (Ⅱ. 입찰가격 지역제한 금액 이상 60·"
@@ -626,6 +678,75 @@ def _gg_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
             flat_score=Decimal(flat_score),
         )
         for upper, b, flat_score, label in specs
+    )
+
+
+def _gg_sw_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-2 4구간. B 90/50/50/30, k 20/4/2/1, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "90", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "50", "4", "5억원 미만 2억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "2", "10억원 미만 5억원 이상", source, lwlt_rate="85.495"
+        ),
+        _local_price_band(None, "30", "1", "추정가격 10억원 이상", source, lwlt_rate="77.995"),
+    )
+
+
+def _gg_waste_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-3 4구간. B 70/60/50/30, k 20/4/2/1, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "70", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "60", "4", "5억원 미만 2억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "2", "10억원 미만 5억원 이상", source, lwlt_rate="85.495"
+        ),
+        _local_price_band(None, "30", "1", "추정가격 10억원 이상", source, lwlt_rate="77.995"),
+    )
+
+
+def _gg_land_transport_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-4 4구간. B 90/70/50/30, k 20/20/4/4, 구간별 인쇄 하한율."""
+    return (
+        _local_price_band(
+            "200000000", "90", "20", "추정가격 2억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "500000000", "70", "20", "5억원 미만 2억원 이상", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(
+            "1000000000", "50", "4", "10억원 미만 5억원 이상", source, lwlt_rate="86.745"
+        ),
+        _local_price_band(None, "30", "4", "추정가격 10억원 이상", source, lwlt_rate="85.495"),
+    )
+
+
+def _gg_general_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-6(구 744 판 1-5) 4구간. 하한율 87.745/86.745/85.495/77.995%."""
+    return _four_band_price(source, lwlt_rates=("87.745", "86.745", "85.495", "77.995"))
+
+
+def _gg_insurance_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경기 별표 1-5 보험 2구간. B 70/60, 계수 0.375, 하한율은 산식 역산 47.995%."""
+    return (
+        _local_price_band("500000000", "70", "0.375", "추정가격 5억원 미만", source),
+        _local_price_band(None, "60", "0.375", "추정가격 5억원 이상", source),
+    )
+
+
+def _gg_grade_threshold(source: str) -> tuple[ThresholdBand, ...]:
+    """경기 제8조 통과점수: 10억원 미만 95, 10억원 이상 90."""
+    return (
+        _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", source),
+        _local_threshold_band(None, "90", "추정가격 10억원 이상", source),
     )
 
 
@@ -910,6 +1031,63 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         price_bands=_four_band_price(_SRC_INCHEON_20241204_SIMPLE_LABOR, simple_labor=True),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_INCHEON_20241204_SIMPLE_LABOR),
         lwlt_rate="87.745",
+    ),
+    # 인천광역시 구판 (예규 제484호, 시행 2024-12-04) 별표 2 폐기물처리용역.
+    # 2025-12-24 예규 제488호에는 폐기물처리용역 별표 2 가 있으나 원문이 스캔본이라
+    # 값을 확인할 수 없어 후속 규칙을 등록하지 않았습니다. 후속 규칙 없이 폐지 시행일만
+    # 적으면 시행일 이후 낙찰방법명 판별이 폐지된 판본을 그대로 고르므로
+    # (tests/test_local_regime_rules.py 불변식) 대표 규칙 하나를 유지해야 하는
+    # (지역, 세부유형) 쌍의 대표로 이 판본을 남기고 superseded_date 는 비워 둡니다.
+    # 2026년 인천 공고들도 이 예규 제484호 별표 2 를 인용합니다.
+    _local_rule(
+        "SERVC_LOCAL_INCHEON_20241204_ATTACH_02",
+        sido_code="28",
+        sido_name="인천광역시",
+        service_type="WASTE",
+        effective_date="2024-12-04",
+        source=_SRC_INCHEON_20241204_WASTE,
+        description="인천광역시 폐기물처리용역 적격심사 (별표 2, 예규 제484호)",
+        # 별표 2 1~4 는 2억원 미만 90-20x|88-투찰률|, 5억원 미만 2억원 이상
+        # 70-4x|...|, 10억원 미만 5억원 이상 50-2x|...|, 10억원 이상 30-1x|...| 이고
+        # 88.25/89.25/90.5/98% 이상 투찰 시 85/65/45/20점입니다. 통과점수는 제5조①
+        # 30억원 이상 85·10억원 이상 90·10억원 미만 95 이므로 구간 하한율은
+        # 87.745/86.745/85.495/77.995(30억원 미만)·72.995(30억원 이상)로 역산됩니다.
+        lwlt_rate="87.745",
+        price_bands=(
+            _local_price_band(
+                "200000000",
+                "90",
+                "20",
+                "추정가격 2억원 미만",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="87.745",
+            ),
+            _local_price_band(
+                "500000000",
+                "70",
+                "4",
+                "5억원 미만 2억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="86.745",
+            ),
+            _local_price_band(
+                "1000000000",
+                "50",
+                "2",
+                "10억원 미만 5억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="85.495",
+            ),
+            _local_price_band(
+                None,
+                "30",
+                "1",
+                "추정가격 10억원 이상",
+                _SRC_INCHEON_20241204_WASTE,
+                lwlt_rate="77.995",
+            ),
+        ),
+        threshold_bands=_threshold_30_10(_SRC_INCHEON_20241204_WASTE),
     ),
     # 인천광역시 (예규 제488호, 시행 2025-12-24)
     _local_rule(
@@ -1551,7 +1729,53 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         threshold_bands=_threshold_30_10(_SRC_JEONNAM_ATTACH_1_1_4),
     ),
     # 광주광역시 구판 (예규 제377호, 시행 2022-11-15) — 통합 지침 이전 공고 전용.
-    # region_code "29" 로 두고 superseded_date 2026-07-16. 통과점수는 95 단일(제11조 ①).
+    # region_code "29". 통과점수는 95 단일(제11조 ①). 2026-07-16 통합 지침에는 이
+    # 별표(청소·시설물경비·시설물관리)를 다시 실은 판본이 없어 레지스트리에 후속 규칙이
+    # 없습니다. 후속 규칙 없이 superseded_date 만 적으면 시행일 이후 공고의 낙찰방법명
+    # 판별이 넘겨줄 규칙을 찾지 못해 폐지된 이 판본을 그대로 고릅니다
+    # (tests/test_local_regime_rules.py 의 폐지 규칙 불변식). 그래서 대표 규칙 하나를
+    # 유지해야 하는 (지역, 세부유형) 쌍의 대표로 이 판본을 남기고 superseded_date 는
+    # 비워 둡니다. 후속 판본의 별표를 원문으로 확보하면 그때 채웁니다.
+    _local_rule(
+        "SERVC_LOCAL_GWANGJU_20221115_ATTACH_1_1",
+        sido_code="29",
+        sido_name="광주광역시",
+        service_type="SIMPLE_LABOR",
+        effective_date="2022-11-15",
+        source=_SRC_GWANGJU_ATTACH_1_1,
+        description="광주광역시 청소·시설물경비·시설물관리용역 적격심사 (별표 1-1, 통합 지침 이전)",
+        # 별표 6 청소 행은 5억원 이상·5억원 미만~2억원 이상·2억원 미만 3구간 모두
+        # 평점계수 20·기준비율 88 이고 88.25% 이상 투찰 시 45/65/85점입니다. 통과점수
+        # 95 이므로 세 구간 하한율은 모두 88 - (100-95)/20 = 87.75 -> 87.745% 입니다.
+        lwlt_rate="87.745",
+        price_bands=(
+            _local_price_band(
+                "200000000",
+                "90",
+                "20",
+                "추정가격 2억원 미만",
+                _SRC_GWANGJU_ATTACH_1_1,
+                lwlt_rate="87.745",
+            ),
+            _local_price_band(
+                "500000000",
+                "70",
+                "20",
+                "5억원 미만 2억원 이상",
+                _SRC_GWANGJU_ATTACH_1_1,
+                lwlt_rate="87.745",
+            ),
+            _local_price_band(
+                None,
+                "50",
+                "20",
+                "추정가격 5억원 이상",
+                _SRC_GWANGJU_ATTACH_1_1,
+                lwlt_rate="87.745",
+            ),
+        ),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GWANGJU_ATTACH_1_1),
+    ),
     _local_rule(
         "SERVC_LOCAL_GWANGJU_20221115_ATTACH_1_3",
         sido_code="29",
@@ -2082,6 +2306,12 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
     ),
     # 경기도 (예규 제748호, 시행 2025-08-08) — 별표 1-1(단순노무)은 기존 규칙 순서를
     # 보존하기 위해 이 튜플 끝에 추가합니다.
+    # 2026-04-15 시행 예규 제751호는 별표 번호 체계와 배점한도·계수·낙찰하한율·통과점수가
+    # 748 판과 같아(제3조 3호 폐기물 정의의 부처 명칭만 '기후에너지환경부'로 정비) 새 규칙
+    # ID 를 만들지 않고 748 판 값을 그대로 유지합니다. 원문:
+    # data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:8-26(판본·제3조
+    # 별표 대응), :48(제8조 통과점수), :84-195(별표 1-1), :196-307(1-2), :308-419(1-3),
+    # :420-531(1-4), :532-596(1-5 보험), :598-709(1-6).
     _local_rule(
         "SERVC_LOCAL_GG_20250808_ATTACH_1_2",
         sido_code="41",
@@ -2593,9 +2823,10 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         cdw_exclusion="band",
     ),
     # D34(A) 시·도 세부유형 별표. 기존 규칙 순서를 바꾸지 않도록 새 규칙은 뒤에 추가합니다.
-    # 대전광역시 구판(공고 제2024-2호, 시행 2024-01-20) 폐기물처리용역. 2024-01-20 판본
-    # 별표 6 의 소프트웨어·폐기물처리·기타 일반용역 공통 행이며, 기존
-    # SERVC_LOCAL_DAEJEON_20240120_ATTACH_01 과 같은 B·k·기준비율·통과점수·하한율입니다.
+    # 대전광역시 구판(공고 제2024-2호, 시행 2024-01-20) 폐기물처리용역. 원문 별표는
+    # 1-3 이고, 값은 별표 6 입찰가격 산식의 소프트웨어·폐기물처리·기타 일반용역 공통
+    # 행에서 확인했습니다. 기존 SERVC_LOCAL_DAEJEON_20240120_ATTACH_01 과 같은
+    # B·k·기준비율·통과점수·하한율입니다.
     _local_rule(
         "SERVC_LOCAL_DAEJEON_20240120_ATTACH_1_3",
         sido_code="30",
@@ -2847,5 +3078,133 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         price_bands=_gn_cheongsa_simple_labor_price_bands(_SRC_GN_CHEONGSA),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GN_CHEONGSA),
         lwlt_rate="87.745",
+    ),
+)
+
+# 경기 744 판(예규 제744호, 시행 2025-01-14) 규칙입니다. 공고일만으로는 고르지 않습니다.
+# 744 판과 748 판은 별표 1-1~1-4 값이 같고 1-5/1-6 만 세부유형이 달라, 공고일로 판본을
+# 가르면 값이 같은 판 사이에서 운영 저장 키가 바뀝니다. 공고 문서가 예규 제744호를 명시
+# 인용할 때만 method_reclass_rules 의 인용 재매핑이 이 표에서 고릅니다.
+GG_744_RULES: tuple[EvaluationRule, ...] = (
+    # 경기도 (예규 제744호, 시행 2025-01-14) — 2025-08-08 시행 제748호로 폐지된 판본.
+    # 별표 1-1 단순노무, 1-2 소프트웨어, 1-3 폐기물, 1-4 육상운송, 1-5 기타 일반용역이며
+    # 748 판과 달리 보험용역이 없습니다. 값은 751 합본의 같은 별표 표(개정 표시
+    # <개정 2024.4.8., 2025.1.14.>)에서 확인했습니다.
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_1",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="SIMPLE_LABOR",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 단순노무 용역 적격심사 (별표 1-1, 예규 제744호)",
+        price_bands=_gg_simple_labor_price_bands(_SRC_GG_744),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GG_744),
+        lwlt_rate="87.995",
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_2",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="SW",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 소프트웨어용역 적격심사 (별표 1-2, 예규 제744호)",
+        price_bands=(
+            _local_price_band(
+                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "50", "4", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "2", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+            _local_price_band(
+                None, "30", "1", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="77.995"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_3",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="WASTE",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        cdw_exclusion="named",  # 744 본문 :186-191 건설폐기물은 별도 기준에 따름
+        description="경기도 폐기물처리용역 적격심사 (별표 1-3, 예규 제744호)",
+        price_bands=(
+            _local_price_band(
+                "200000000", "70", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "60", "4", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "2", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+            _local_price_band(
+                None, "30", "1", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="77.995"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_4",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="LAND_TRANSPORT",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 육상운송용역 적격심사 (별표 1-4, 예규 제744호)",
+        lwlt_rate="87.995",
+        price_bands=(
+            _local_price_band(
+                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "500000000", "70", "20", "5억원 미만 2억원 이상", _SRC_GG_744, lwlt_rate="87.745"
+            ),
+            _local_price_band(
+                "1000000000", "50", "4", "10억원 미만 5억원 이상", _SRC_GG_744, lwlt_rate="86.745"
+            ),
+            _local_price_band(
+                None, "30", "4", "추정가격 10억원 이상", _SRC_GG_744, lwlt_rate="85.495"
+            ),
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
+    ),
+    _local_rule(
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_5",
+        sido_code="41",
+        sido_name="경기도",
+        service_type="GENERAL",
+        effective_date="2025-01-14",
+        superseded_date="2025-08-08",
+        source=_SRC_GG_744,
+        description="경기도 기타 일반용역 적격심사 (별표 1-5, 예규 제744호)",
+        # 744 판 별표 1-5 는 748 판이 별표 1-6 으로 옮긴 기타 일반용역 표와 같습니다.
+        price_bands=_four_band_price(
+            _SRC_GG_744, lwlt_rates=("87.745", "86.745", "85.495", "77.995")
+        ),
+        threshold_bands=(
+            _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
+            _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
+        ),
     ),
 )

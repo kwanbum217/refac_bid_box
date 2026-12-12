@@ -465,6 +465,14 @@ jobs:
       # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run Incheon simple labor marker key tests
         run: uv run pytest tests/test_incheon_simple_labor_marker_key_20261208.py -q -p no:cacheprovider
+      # 4개 업종 공고의 시·도 별표 미등록(원인 D) 회수를 전량 시험과 별도로 빠르게
+      # 확인합니다. 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리)과
+      # 인천광역시 예규 제484호 별표 2 폐기물처리용역의 규칙 값, 별표를 적은 공고와
+      # 제목만 청소·환경미화를 밝힌 공고의 키 회수, 같은 시·도 다른 세부유형·다른
+      # 시·도 공고가 키를 빼앗기지 않는 반례를 봅니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 local registry D tests
+        run: uv run pytest tests/test_core4_local_registry_d_20261208.py -q -p no:cacheprovider
       # 경상북도 예규 판본 선택 회귀를 전량 시험과 별도로 빠르게 확인합니다. 1568호
       # 인용·시행일 이전 공고가 최신판 별표 번호로 해석되지 않는지, 1568 별표 3
       # 정보통신처럼 등록 규칙이 없는 판본은 키를 비우는지, 공고일이 없으면 종전 키를
@@ -478,7 +486,14 @@ jobs:
       # Docker·네트워크에 닿지 않습니다.
       - name: Run local citation fallback tests
         run: uv run pytest tests/test_core4_citation_fallback_20261208.py -q -p no:cacheprovider
-
+      # 경기도 예규 제744호 판 등록과 별표 번호 메타데이터 회귀를 전량 시험과 별도로
+      # 빠르게 확인합니다. 744 판 5종 값이 원문과 같은지, 공고일만으로 744 판을 고르지
+      # 않는지, 공고문이 제744호를 명시 인용한 경우에만 별표 1-5 를 744 판 기타
+      # 일반용역으로 읽는지, 751 판(2026-04-15)이 748 판과 값이 같아 새 규칙을 만들지
+      # 않았는지, 원문 별표 번호 메타데이터 7건이 선언됐는지 봅니다. SQLite
+      # 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Gyeonggi edition registry tests
+        run: uv run pytest tests/test_local_registry_gg_r2_20261208.py -q -p no:cacheprovider
       # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량
       # 시험과 별도로 빠르게 확인합니다. 판본이 둘 이상인 지역에서 공고일이나 인용
       # 예규·공고 번호로 구판·신판을 가르는지, notice_date 가 없으면 종전 최신판
