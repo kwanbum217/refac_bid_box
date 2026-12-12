@@ -43,7 +43,8 @@ def test_vote_intent_is_parsed_by_taskctl_without_defaults(tmp_path: Path) -> No
     assert "합의 골드 요청" in parsed["objective"]
     assert parsed["scope"]
     assert parsed["scope"][0].endswith(".json")
-    assert parsed["required_write_files"] == parsed["scope"]
+    assert parsed["required_write_files"] == parsed["scope"][:1]
+    assert parsed["scope"][1].endswith("/")
     assert parsed["read_scope"]
     assert parsed["read_scope"][0].endswith("request.json")
     assert parsed["ground_truth"]
