@@ -1138,6 +1138,68 @@ def _gg_744_verdict(
     return verdict if mapped == verdict.rule_key else replace(verdict, rule_key=mapped)
 
 
+def _incheon_annex_editions(service_type: str) -> tuple[_LocalEdition, ...]:
+    """인천 별표 하나의 시행 구간을 시행일 순으로 냅니다.
+
+    별표 2 폐기물처리용역은 예규 제488호(시행 2025-12-24) 판의 값이 제484호 판과
+    같아 규칙 ID 를 새로 만들지 않았습니다. 그 판의 시행 구간은
+    evaluation_rules_local 의 메타데이터에서 읽어 같은 규칙 ID 에 잇습니다.
+    """
+    if service_type == "WASTE":
+        from src.app.services.evaluation_rules_local import (
+            INCHEON_WASTE_EDITION_INTERVALS,
+            INCHEON_WASTE_RULE_ID,
+        )
+
+        return tuple(
+            _LocalEdition(effective_date, superseded_date, INCHEON_WASTE_RULE_ID)
+            for effective_date, superseded_date in INCHEON_WASTE_EDITION_INTERVALS
+        )
+    return _local_rule_editions().get((_INCHEON_REGION_NAME, service_type), ())
+
+
+def _incheon_edition(
+    text: _NormalizedText,
+    service_type: str,
+    notice_date: date | None = None,
+) -> _LocalEdition | None:
+    """인천 별표의 판본을 인용 예규 번호와 공고일로 고릅니다.
+
+    명시 인용이 우선입니다. 제488호(현행)를 인용하면 현행 판을, 제484호만 인용하면
+    구판을 고릅니다. 두 번호가 함께 나오면 현행 인용을 우선합니다. 인용 번호가
+    없으면 공고일이 효력 구간에 드는 판본을 고르고, 공고일도 없으면 현행 판을
+    고릅니다. 공고일이 첫 판 시행일보다 앞서면 판본을 확정하지 않고 None 입니다.
+    """
+    editions = _incheon_annex_editions(service_type)
+    if not editions:
+        return None
+    compact = text.compact
+    cites_old = _INCHEON_OLD_EDITION.search(compact) is not None
+    cites_current = _INCHEON_CURRENT_EDITION.search(compact) is not None
+    if cites_current:
+        return next(
+            (
+                edition
+                for edition in editions
+                if edition.effective_date == _INCHEON_CURRENT_EFFECTIVE_DATE
+            ),
+            editions[-1],
+        )
+    if cites_old:
+        return next(
+            (
+                edition
+                for edition in editions
+                if edition.effective_date == _INCHEON_OLD_EFFECTIVE_DATE
+            ),
+            None,
+        )
+    if notice_date is not None:
+        in_effect = [edition for edition in editions if edition.applies_on(notice_date)]
+        return in_effect[-1] if in_effect else None
+    return editions[-1]
+
+
 def _incheon_simple_labor_key(
     text: _NormalizedText,
     general_key: str,
@@ -1160,38 +1222,29 @@ def _incheon_simple_labor_key(
         return None
     if getattr(general, "service_type", "") != "GENERAL":
         return None
-    editions = _local_rule_editions().get((_INCHEON_REGION_NAME, "SIMPLE_LABOR"))
-    if not editions:
+    edition = _incheon_edition(text, "SIMPLE_LABOR", notice_date)
+    return edition.rule_id if edition is not None else None
+
+
+def _incheon_edition_rule_id(
+    text: _NormalizedText,
+    rule_key: str,
+    notice_date: date | None = None,
+) -> str | None:
+    """인천 규칙 키를 인용 예규 판이나 공고일 기준 판본의 같은 세부유형 키로 바꿉니다.
+
+    일반용역·단순노무·폐기물처리용역 모두 같은 규칙으로 판본을 고릅니다. 별표 2
+    폐기물처리용역은 제488호 판이 제484호와 값이 같아 두 판이 같은 규칙 ID 로
+    이어집니다. 인천 외 시·도 키는 바꾸지 않고, 공고일이 첫 판 시행일보다 앞서
+    판본을 확정하지 못하면 None 을 돌려 키를 그대로 둡니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    rule = next((item for item in LOCAL_RULES if item.rule_id == rule_key), None)
+    if rule is None or getattr(rule, "region_name", None) != _INCHEON_REGION_NAME:
         return None
-    compact = text.compact
-    cites_old = _INCHEON_OLD_EDITION.search(compact) is not None
-    cites_current = _INCHEON_CURRENT_EDITION.search(compact) is not None
-    if cites_old and not cites_current:
-        old = next(
-            (
-                edition
-                for edition in editions
-                if edition.effective_date == _INCHEON_OLD_EFFECTIVE_DATE
-            ),
-            None,
-        )
-        return old.rule_id if old is not None else None
-    if cites_current:
-        current = next(
-            (
-                edition
-                for edition in editions
-                if edition.effective_date == _INCHEON_CURRENT_EFFECTIVE_DATE
-            ),
-            editions[-1],
-        )
-        return current.rule_id
-    if notice_date is not None:
-        in_effect = [edition for edition in editions if edition.applies_on(notice_date)]
-        if in_effect:
-            return in_effect[-1].rule_id
-        return None
-    return editions[-1].rule_id
+    edition = _incheon_edition(text, getattr(rule, "service_type", ""), notice_date)
+    return edition.rule_id if edition is not None else None
 
 
 # 경상북도 판본을 확정하지 못했을 때 돌려주는 표식입니다. 호출부는 이 값이면 키를 그대로 둡니다.
@@ -2229,6 +2282,12 @@ def _document_rule_key(
                     promoted = _incheon_simple_labor_key(text, key, notice_date)
                     if promoted is not None:
                         key = promoted
+                # 인천은 일반용역·폐기물처리용역도 인용 예규 판이나 공고일 기준
+                # 판본 키로 맞춥니다. 단순노무 키로 이미 바뀐 경우에는 같은 판본
+                # 규칙이 다시 나오므로 결과가 바뀌지 않습니다.
+                mapped_incheon = _incheon_edition_rule_id(text, key, notice_date)
+                if mapped_incheon is not None:
+                    key = mapped_incheon
                 if gb_edition is not None:
                     # 판본을 확정했으면 그 판에 없는 세부유형은 다른 판의 키로 대신하지
                     # 않습니다. 이웃 문단 보충도 같은 판본 기준을 우회하므로 건너뜁니다.
