@@ -1920,9 +1920,10 @@ _LOCAL_SIMPLE_WORK_DAESANG = re.compile(r"(청소|미화|환경|건물|시설)\s
 # 나눠 싣습니다. 같은 별표 번호가 두 세부유형에 걸려 별표만으로는 고를 수 없으므로,
 # 공고명 업무 낱말이 단순노무 하나로 읽히면 단순노무 행, 기술·전문 업무로 읽히면
 # 단순노무 외 행을 고릅니다. 어느 쪽인지 확정하지 못하면 키를 내지 않습니다.
-# 청사·건물·시설(물)관리는 원문 정의가 단순노무로 드는 시설물관리 업무라서, 첨부
-# 제목의 기술 낱말 하나로 뒤집지 않고 이 판정에서 단순노무 행으로 고정합니다
-# (_local_context_service_type).
+# 청사·건물·시설(물)관리는 원문 정의가 단순노무로 드는 시설물관리 업무지만, 과업지시서
+# 업무 목록에 설비 운전관리가 들어 있거나 기술 자격자 배치를 요구하면 행을 확정하지
+# 않습니다. 공고명·첨부 제목 낱말 하나로 행을 정하지 않고 본문 업무 목록으로 판정합니다
+# (_local_context_service_type, _local_facility_work_evidence).
 _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS = frozenset(
     {
         "부산광역시",
@@ -1941,15 +1942,49 @@ _LOCAL_RENTAL_GOODS_WORK = re.compile(r"임차|렌터|버스|장비|복사기|�
 # 노임단가 등이 적용되는 용역으로서 단순노무에 의하여 이행되는 용역"으로 정의합니다
 # (추출 원문 242b87586a42_busan_general_2025_1981.txt:28, 2쪽; hwpx 원문
 # a173a04e251b_all_sections.xml 제2조②). 청사관리·건물관리·시설(물)관리는 이 정의가
-# 직접 드는 시설물관리 업무이므로, 첨부 제목에 붙은 '유지관리' 같은 낱말 하나로 반대
-# 행을 고르지 않고 단순노무 행으로 판정합니다. 다만 전기·기계설비 운전이나 소방·승강기
-# 유지보수처럼 별도 기술 분야가 제목에 함께 적히면 어느 행인지 확정하지 않습니다.
+# 직접 드는 시설물관리 업무이지만, 이름만으로 행을 정하지 않습니다. 과업지시서 업무
+# 목록이 청소·경비·검침·순찰뿐이면 단순노무 행이고, 기계·전기·소방·방재실·보일러·공조·
+# 승강기 등 설비 운전관리가 들어 있거나 기술 자격자 배치를 요구하면 행을 확정하지
+# 않습니다.
 _LOCAL_FACILITY_MANAGEMENT_WORK = re.compile(
-    r"청사\s*(?:유지)?\s*관리|건물\s*(?:유지)?\s*관리|시설물\s*관리"
+    r"청사\s*(?:유지\s*)?관리|건물\s*(?:유지\s*)?관리|시설\s*(?:물\s*)?(?:유지\s*)?관리"
 )
 _LOCAL_FACILITY_TECHNICAL_WORK = re.compile(
     r"설비|기계|전기|소방|승강기|냉난방|보일러|정비|유지보수|방재|영선|건축"
     r"|측정|진단|검사|시험|운전|기사"
+)
+# 과업지시서·공고문 본문이 설비를 운전·유지·정비하는 업무를 적었는지 봅니다. 낱말
+# 하나('전기', '승강기', '냉난방기')가 아니라 설비를 운전·감시·정비하는 업무 형태로
+# 읽히는 표기만 받습니다. 청소 대상으로 방 이름만 적은 '방재실', 원가계산서의 직종명은
+# 기술 업무 근거가 아닙니다.
+_LOCAL_FACILITY_OPERATION_WORK = re.compile(
+    r"방재실[^\n]{0,12}(?:운영|운전|관리|감시|제어)"
+    r"|중앙\s*제어실|통합\s*제어실|통합\s*관제|관제\s*센터[^\n]{0,10}(?:운영|운전)"
+    r"|기계\s*[·ㆍ‧・,、.]?\s*전기\s*(?:설비|계통)"
+    r"|기계\s*설비[^\n]{0,10}(?:운전|유지|정비|점검)"
+    r"|설비[^\n]{0,10}(?:운전|유지보수)"
+    r"|운전\s*(?:및|[·ㆍ,])?\s*유지"
+    r"|보일러\s*(?:설비|취급|운전|관리|검사|냉난방|급탕)"
+    r"|수\s*[·ㆍ‧・.]?\s*변전\s*설비|변압기\s*설비"
+    r"|승강\s*(?:기|설비)[^\n]{0,12}(?:운전|유지보수|정비)"
+    r"|공기\s*조화기[^\n]{0,10}(?:운전|유지|정비)"
+)
+# 기술 자격자 배치를 요구하는 표기입니다. 원가계산서의 직종명(전기기사 등)이나 법정
+# 선임자 안내 문구까지 기술 업무로 읽지 않도록, '이상 자격'처럼 배치 요건으로 읽히는
+# 표기와 법령상 자격 이름을 함께 적은 것만 받습니다.
+_LOCAL_TECHNICAL_QUALIFICATION = re.compile(
+    r"(?:전기|소방|가스|승강기|에너지)\s*(?:기능사|산업기사|기사)\s*(?:이상|자격|소지|면허)"
+    r"|기계\s*설비\s*유지\s*관리\s*자"
+    r"|위험물\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
+    r"|전기\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
+)
+# 과업 목록이 단순 노무로만 읽히는 표기입니다. 공고명이 청사·시설물 관리여도 이 업무만
+# 적혀 있으면 별표 1 의 단순노무 행을 고릅니다.
+_LOCAL_SIMPLE_WORK_LIST = re.compile(r"청소|미화|검침|순찰|시설물\s*경비")
+# 공고명이 단순 노무 업무를 함께 열거하면(예: '청사관리(경비·환경)') 그 열거를 업무
+# 근거로 인정합니다. 청사관리·시설관리 같은 시설물관리 이름 자체는 근거가 아닙니다.
+_LOCAL_SIMPLE_WORK_TITLE_HINT = re.compile(
+    r"청소|미화|검침|순찰|시설물\s*경비|경비|방호|주차\s*관리|환경\s*미화"
 )
 # 첨부 파일 이름에 붙는 문서 종류 표기입니다. 이 표기를 지운 뒤 남은 공고명만 업무
 # 낱말로 읽어, '설계내역서(2026년 청소 용역)' 같은 첨부 이름의 문서 종류가 청소 업무를
@@ -2088,8 +2123,53 @@ def _local_notice_titles(
     return titles
 
 
+def _local_facility_work_evidence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> tuple[bool, bool]:
+    """본문 업무 목록이 설비 운전관리인지 단순 노무인지 봅니다.
+
+    (기술 업무, 단순 노무) 순서로 돌려줍니다. 과업지시서·공고문 본문은 공고명·첨부
+    제목과 달리 실제 업무 목록을 담으므로, 청사·시설물 관리 공고의 별표 1 행은 이
+    목록으로 판정합니다. 계약일반조건·입찰유의서처럼 업무 목록이 아닌 문서는 건너뜁니다.
+    """
+    technical = False
+    simple = False
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind == DOC_OTHER:
+            continue
+        compact = text.compact
+        if not technical and (
+            _LOCAL_FACILITY_OPERATION_WORK.search(compact) is not None
+            or _LOCAL_TECHNICAL_QUALIFICATION.search(compact) is not None
+        ):
+            technical = True
+        if not simple and _LOCAL_SIMPLE_WORK_LIST.search(compact) is not None:
+            simple = True
+        if technical and simple:
+            break
+    return technical, simple
+
+
+def _local_legacy_simple_row(context: Sequence[str]) -> bool:
+    """종전(기준 코드) 판정처럼 공고명 낱말만으로 단순노무 행이 확정되는지 봅니다.
+
+    종전 코드는 제목에 기술·전문 낱말이 하나라도 있으면 단순노무로 확정하지 않고,
+    없으면 단순노무 업무 낱말만으로 확정했습니다. 이미 단순노무 행 키를 받던 공고에서
+    키를 회수하지 않으려면 이 판정을 그대로 재현해야 합니다.
+    """
+    if any(_LOCAL_NON_SIMPLE_WORK_WORDS.search(text) is not None for text in context):
+        return False
+    return any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in context)
+
+
 def _local_context_service_type(
-    context: Sequence[str], region_name: str | None = None
+    context: Sequence[str],
+    region_name: str | None = None,
+    *,
+    technical_work: bool = False,
+    simple_work: bool = False,
+    allow_simple_rescue: bool = False,
 ) -> str | None:
     """공고명 업무 낱말로 별표 1 의 행이나 단순노무 계열을 정합니다.
 
@@ -2103,11 +2183,11 @@ def _local_context_service_type(
     '단순노무 외' 행(GENERAL)을 고릅니다. 폐기물·보험·소프트웨어처럼 전용 별표가
     따로 있는 유형은 이 폴백으로 확정하지 않습니다.
 
-    다만 청사관리·건물관리·시설(물)관리는 원문 정의(부산 제2조②)가 단순노무 예시로
-    직접 드는 시설물관리 업무이므로, 첨부 제목의 '유지관리' 같은 낱말 하나로 반대 행을
-    고르지 않고 단순노무 행으로 판정합니다. 전기·기계설비 운전이나 소방·승강기 유지보수
-    처럼 별도 기술 분야가 제목에 함께 적히면 행을 확정하지 않습니다. 단순노무 업무
-    낱말과 기술·전문 업무 낱말이 함께 있어도 마찬가지입니다.
+    다만 청사관리·건물관리·시설(물)관리는 이름만으로 행을 정하지 않습니다. 과업지시서
+    업무 목록이 청소·경비·검침·순찰뿐이면 단순노무 행이고, 기계·전기·소방·방재실·
+    보일러·공조·승강기 등 설비 운전관리가 들어 있거나 기술 자격자 배치를 요구하면
+    공고명이 청사·시설물 관리여도 행을 확정하지 않습니다. 업무 목록을 확인할 수 없으면
+    제목이 단순 노무 업무를 함께 열거할 때만 단순노무 행을 고릅니다.
     """
     sanitized = [_LOCAL_DOC_TITLE_TOKENS.sub(" ", text) for text in context]
     sanitized = [_LOCAL_ORG_NAME_TOKENS.sub(" ", text) for text in sanitized]
@@ -2117,12 +2197,28 @@ def _local_context_service_type(
     )
     has_simple = any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized)
     if region_name in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
-        if any(_LOCAL_FACILITY_MANAGEMENT_WORK.search(text) is not None for text in sanitized):
-            # 청사·건물·시설(물)관리는 원문 정의가 직접 드는 시설물관리 업무입니다.
-            # 첨부 제목의 '유지관리' 같은 낱말 하나로 반대 행을 고르지 않습니다.
+        facility = any(
+            _LOCAL_FACILITY_MANAGEMENT_WORK.search(text) is not None for text in sanitized
+        )
+        if facility:
+            if _local_legacy_simple_row(context):
+                # 종전 판정이 이미 단순노무 행으로 확정한 공고는 키를 회수하지 않습니다.
+                return "SIMPLE_LABOR"
             if any(_LOCAL_FACILITY_TECHNICAL_WORK.search(text) is not None for text in sanitized):
                 return None
-            return "SIMPLE_LABOR"
+            # 과업 목록에 설비 운전관리나 기술 자격자 배치가 있으면 공고명이 청사·시설물
+            # 관리여도 확정하지 않습니다. 제목의 청소·경비 열거보다 본문 업무 목록을
+            # 먼저 봅니다.
+            if technical_work:
+                return None
+            # 제목이 청소·경비처럼 단순 노무 업무를 함께 열거하면 그 열거를 업무 근거로
+            # 봅니다. 청사관리·시설관리라는 이름만 있으면 행을 정하지 않고, 과업 목록이
+            # 단순 노무뿐일 때만 단순노무 행을 고릅니다.
+            if any(_LOCAL_SIMPLE_WORK_TITLE_HINT.search(text) is not None for text in sanitized):
+                return "SIMPLE_LABOR"
+            if simple_work and allow_simple_rescue:
+                return "SIMPLE_LABOR"
+            return None
         if has_non_simple and has_simple:
             # 같은 업무라도 첨부 제목에 기술·전문 낱말이 하나 붙는지로 행이 뒤집히지
             # 않도록, 두 갈래 낱말이 함께 읽히면 행을 확정하지 않습니다.
@@ -2199,14 +2295,18 @@ def _local_ambiguous_annex_row(
     rental_titles: Sequence[str] | None = None,
     *,
     new_shape: bool = False,
+    technical_work: bool = False,
+    simple_work: bool = False,
 ) -> tuple[bool, str | None]:
     """별표 1 이 '단순노무 외'와 '단순노무' 행을 함께 실은 시·도의 행을 고릅니다.
 
     새로 인용으로 인정한 문장(결정 어구 없이 별표·구간만 적은 줄이나 다음 줄로 끊긴
-    별표 줄)에서 별표 번호가 아니라 공고명 업무 낱말로 행을 정합니다. 인천 별표 1
-    처럼 레지스트리가 한 세부유형으로만 매핑한 경우에도 행을 나눠 읽어, 같은 공고의
-    다른 인용 문장과 세부유형이 갈려 키가 사라지지 않게 합니다. 종전부터 결정 어구로
-    인정한 문장은 base 판정을 그대로 두어 기존 키를 지우지 않습니다.
+    별표 줄)에서 별표 번호가 아니라 공고명 업무 낱말과 본문 업무 목록으로 행을 정합니다.
+    인천 별표 1 처럼 레지스트리가 한 세부유형으로만 매핑한 경우에도 행을 나눠 읽어, 같은
+    공고의 다른 인용 문장과 세부유형이 갈려 키가 사라지지 않게 합니다. 종전부터 결정
+    어구로 인정한 문장은 base 판정을 그대로 두어 기존 키를 지우지 않습니다.
+    과업 목록에 설비 운전관리·기술 자격 배치가 있으면(technical_work) 행을 확정하지
+    않고, 목록이 단순 노무뿐이면(simple_work) 단순노무 행을 고릅니다.
     handled 가 False 면 이 경로가 문장을 다루지 않으므로 호출부의 기존 경로가 봅니다.
     """
     if not new_shape or region_name not in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
@@ -2216,7 +2316,13 @@ def _local_ambiguous_annex_row(
         return False, None
     if _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
         return True, "SIMPLE_LABOR"
-    row = _local_context_service_type(titles, region_name)
+    row = _local_context_service_type(
+        titles,
+        region_name,
+        technical_work=technical_work,
+        simple_work=simple_work,
+        allow_simple_rescue=True,
+    )
     work_titles = rental_titles if rental_titles is not None else titles
     registry_row = _local_annex_service_types().get((region_name, "1"))
     if (
@@ -2249,6 +2355,7 @@ def _local_context_rule_key(
     """
     titles = _local_notice_titles(prepared)
     full_titles = titles + _local_notice_full_titles(prepared)
+    technical_work, simple_work = _local_facility_work_evidence(prepared)
     found: list[str] = []
     for _segment, text in prepared:
         sentences = _local_sentences(text)
@@ -2273,7 +2380,13 @@ def _local_context_rule_key(
                 compact
             ) is not None or not _has_local_citation_verb(compact)
             handled, row_type = _local_ambiguous_annex_row(
-                citation, titles, region_name, full_titles, new_shape=new_shape
+                citation,
+                titles,
+                region_name,
+                full_titles,
+                new_shape=new_shape,
+                technical_work=technical_work,
+                simple_work=simple_work,
             )
             service_type = row_type if handled else _local_annex_service_type(citation, gb_edition)
             if service_type is not None:
@@ -2306,7 +2419,12 @@ def _local_context_rule_key(
             if service_type is None:
                 if notice_date is None:
                     continue
-                service_type = _local_context_service_type(titles, region_name)
+                service_type = _local_context_service_type(
+                    titles,
+                    region_name,
+                    technical_work=technical_work,
+                    simple_work=simple_work,
+                )
                 # 공고명 업무 낱말이 단순노무로 읽히지 않을 때 '단순노무 외' 행을
                 # 고르려면 문장이 그 시·도 별표를 직접 인용하고 업무가 임차·구매가
                 # 아니어야 합니다. 근거가 없으면 낙찰하한율이 다른 키를 만들지 않습니다.
