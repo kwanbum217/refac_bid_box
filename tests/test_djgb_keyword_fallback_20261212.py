@@ -255,3 +255,67 @@ def test_gb_annex_edition_reads_general_after_1571() -> None:
     )
 
     _expect_rule_key(verdict, "SERVC_LOCAL_GB_20260108_ATTACH_04")
+
+
+# 전수 재판정(349e5018 대 a3f62edf)에서 정답 세트 밖으로 새어 나온 두 건입니다.
+# 공고 원문은 주 저장소 원문 캐시(.cache/k2/texts)에서 확인했고, 아래 인용문은 그 문단을
+# 그대로 옮긴 것입니다. 두 건을 한 시험에 묶은 이유는, 기준 코드(349e5018)에는 업무 낱말
+# 폴백 자체가 없어 R25BK01215932 쪽 단언만으로는 기준 코드와 브랜치 코드를 가르지 못하기
+# 때문입니다. 인용문이 밝힌 세부유형을 낱말이 뒤집지 않는다는 단언이 기준 코드에서 실패하고
+# 브랜치 코드에서 통과합니다.
+
+SOFTWARE_CITATION = (
+    "나. 평가기준은 대전광역시 일반용역 적격심사 세부기준 [별표 1-2] 소프트웨어용역 "
+    "적격심사 항목 및 배점한도 추정가격(2억원 미만)입니다."
+)
+
+
+def test_word_fallback_respects_citation_subtype_and_title_scope() -> None:
+    """R26BK01809733·R25BK01215932: 낱말 폴백이 인용 세부유형과 본문 열거를 뒤집지 않습니다."""
+    # R26BK01809733: 인용문이 [별표 1-2] 소프트웨어용역을 밝힙니다. 대전에는 소프트웨어
+    # 세부유형 규칙이 없으므로 다른 별표로 근사하지 않고 키를 비웁니다.
+    verdict = _judge(
+        [
+            "공고명 : 2027년 유성AI배움터 유지보수 및 운영관제 용역",
+            QUALIFICATION_SENTENCE,
+            SOFTWARE_CITATION,
+        ],
+        date(2026, 11, 9),
+    )
+    _expect_rule_key(verdict, None)
+
+    # 공고명에 '청소'가 있어도 인용문이 소프트웨어용역을 밝히면 낱말 쪽 키를 내지 않습니다.
+    blocked = _judge(
+        [
+            "공고명 : 2027년 유성AI배움터 청소 용역",
+            QUALIFICATION_SENTENCE,
+            SOFTWARE_CITATION,
+        ],
+        date(2026, 11, 9),
+    )
+    _expect_rule_key(blocked, None)
+
+    # 같은 공고명이라도 인용문에 세부유형 낱말이 없으면 업무 낱말 폴백이 그대로 동작합니다.
+    matched = _judge_notice(
+        "2027년 유성AI배움터 청소 용역",
+        "「대전광역시 일반용역 적격심사 세부기준」",
+        date(2026, 11, 9),
+    )
+    _expect_rule_key(matched, "SERVC_LOCAL_DAEJEON_20260101_SIMPLE_LABOR")
+
+    # R25BK01215932: 공고명은 'K켄달스퀘어 부지관리'이고, 본문 용역내용에만 시설관리·청소·
+    # 경비가 열거됩니다. 공고명에 업무 낱말이 없으면 본문 열거로 키를 내지 않습니다.
+    paragraphs = [
+        "공고명 : 26년 K켄달스퀘어 부지관리 용역",
+        QUALIFICATION_SENTENCE,
+        "라. 용역내용: 건물 내·외부 및 부지에 대한 시설관리, 청소, 경비 등 단순종합관리",
+        "나. 낙찰자 결정은「대전광역시 일반용역 적격심사 세부기준」에 따릅니다.",
+    ]
+    _expect_rule_key(_judge(paragraphs, date(2025, 12, 9)), None)
+
+    # 본문 열거가 같은 문장이라도 업무 낱말이 공고명에 있으면 판본에 맞는 키를 냅니다.
+    named = _judge(
+        ["공고명 : 26년 K켄달스퀘어 청소 용역", *paragraphs[1:]],
+        date(2025, 12, 9),
+    )
+    _expect_rule_key(named, "SERVC_LOCAL_DAEJEON_20240120_SIMPLE_LABOR")

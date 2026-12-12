@@ -640,10 +640,11 @@ _SIMPLE_LABOR_SERVICE_MARKER = re.compile(r"청소[,·ㆍ・]시설물경비[,·
 # 보험·시설분야·수리점검처럼 고유 표기로 따로 인용하는 유형은 후보에서 뺍니다.
 _GENERIC_SERVICE_TYPES = frozenset({"GENERAL", "WASTE", "WASTE_HOUSEHOLD", "LAND_TRANSPORT", "SW"})
 # 대전광역시·경상북도는 일반용역 후보가 단순노무와 기타 일반 두 갈래로 갈려, 별표·세부
-# 유형 표기가 없는 인용만으로는 어느 쪽인지 정할 수 없습니다. 두 지역만 공고명과 업무개요
-# 낱말로 세부유형을 보충합니다(docs/analysis/core4_djgb_keyword_map_20261212.md 6.3절).
+# 유형 표기가 없는 인용만으로는 어느 쪽인지 정할 수 없습니다. 두 지역만 공고명 낱말로
+# 세부유형을 보충합니다(docs/analysis/core4_djgb_keyword_map_20261212.md 6.3절).
 # 낱말 목록은 조사 문서의 판정표에서 확정한 업무만 싣고, 한 낱말이 두 묶음에 걸치거나
-# 원문 낱말이 아니면 확정하지 않습니다.
+# 원문 낱말이 아니면 확정하지 않습니다. 본문의 용역내용·업무개요 문장은 업무 범위 소개라
+# 근거로 쓰지 않습니다(_local_work_context).
 _LOCAL_WORD_RULES: dict[str, dict[str, tuple[str, ...]]] = {
     "대전광역시": {
         "SIMPLE_LABOR": (
@@ -700,11 +701,6 @@ _LOCAL_WORD_CONFLICTS: dict[str, tuple[str, ...]] = {
     "대전광역시": ("방역", "소독", "보안"),
     "경상북도": ("경비시스템", "시설물경비"),
 }
-# 업무 낱말을 읽는 문맥입니다. 공고명·사업명·용역명과 원문의 업무개요·과업내용 문장만
-# 보아, 첨부 기준 원문의 정의 조항(청소용역이란 ...)을 업무 낱말로 오인하지 않습니다.
-_LOCAL_OVERVIEW_SENTENCE = re.compile(
-    r"업무\s*개요|용역\s*개요|과업\s*내용|용역\s*내용|사업\s*내용|용역\s*범위"
-)
 # 공고명 앞에 붙는 발주기관 이름입니다. '대전시설관리공단'처럼 기관명에 업무 낱말이
 # 들어 있으면 공고 업무로 오인하므로, 기관 표기를 먼저 지우고 비교합니다.
 _LOCAL_ISSUER_NAME = re.compile(
@@ -2131,6 +2127,7 @@ def _local_context_rule_key(
     세부유형을 확정하지 않습니다.
     """
     titles = _local_notice_titles(prepared)
+    explicit_types: dict[str, str | None] = {}
     found: list[str] = []
     for _segment, text in prepared:
         sentences = _local_sentences(text)
@@ -2188,6 +2185,17 @@ def _local_context_rule_key(
                 if notice_date is None:
                     continue
                 service_type = _local_context_service_type(titles)
+                if service_type is not None and region_name in _LOCAL_WORD_RULES:
+                    # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
+                    # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
+                    # 뒤집지 않고 키를 비웁니다.
+                    if region_name not in explicit_types:
+                        explicit_types[region_name] = _local_citation_service_type(
+                            prepared, region_name
+                        )
+                    explicit_type = explicit_types[region_name]
+                    if explicit_type is not None and explicit_type != service_type:
+                        service_type = None
             if service_type is None:
                 continue
             key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
@@ -2235,20 +2243,17 @@ def _local_reference_regions(prepared: Sequence[tuple[TextSegment, _NormalizedTe
 def _local_work_context(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> tuple[str, str]:
-    """업무 낱말을 읽을 공고명 문맥과 원문 전체 압축 텍스트를 함께 줍니다.
+    """업무 낱말을 읽을 공고명 문맥과 원가조건 확인용 원문 전체 텍스트를 함께 줍니다.
 
-    공고명은 제목·파일 이름에서 모으고 발주기관 이름을 지웁니다. 원문 전체는 업무개요·
-    과업내용 문장만 덧붙이고, 원가조건 확인용으로 전체 텍스트를 따로 돌려줍니다.
+    업무 낱말은 공고명(용역명·사업명·첨부 제목)에서만 읽습니다. 본문의 용역내용·업무개요
+    문장은 업무 범위를 소개하는 서술이라, 같은 공고의 인용 기준이 다른 세부유형을 밝혀도
+    (예: 소프트웨어용역 별표 인용 + 본문 '청소' 열거) 적용 세부유형을 뒤집습니다. 그래서
+    본문은 경상북도 원가조건(_has_simple_labor_cost_basis)만 확인하고 업무 낱말 근거로
+    쓰지 않습니다. 공고명은 발주기관 이름을 지운 뒤 비교합니다.
     """
     titles = [_strip_local_issuer_name(title) for title in _local_notice_titles(prepared)]
-    overview: list[str] = []
-    body: list[str] = []
-    for _segment, text in prepared:
-        body.append(text.compact)
-        for compact in _local_sentences(text):
-            if _LOCAL_OVERVIEW_SENTENCE.search(compact) is not None:
-                overview.append(compact)
-    return " ".join([*titles, *overview]), " ".join(body)
+    body = " ".join(text.compact for _segment, text in prepared)
+    return " ".join(titles), body
 
 
 def _local_word_fallback_rule_key(
@@ -2259,11 +2264,12 @@ def _local_word_fallback_rule_key(
     """일반용역 후보가 둘인 대전·경북 공고의 세부유형을 업무 낱말로 보충합니다.
 
     조건은 조사 문서 6.3·6.4절과 같습니다. 문서가 한 시·도의 일반용역 세부기준만
-    인용하고, 공고명·업무개요 낱말이 한 규칙 묶음에만 걸리며, 충돌 낱말이 없고,
-    공고일로 판본을 고를 수 있을 때만 그 규칙 키를 냅니다. 별표 번호가 하나이고 그
-    시·도의 별표표가 세부유형을 하나로 정하면 별표를 업무 낱말보다 먼저 씁니다.
-    경상북도 단순노무는 원가조건이 함께 있어야 하고, 예규 제1571호 시행 전 공고는
-    별표 번호 의미가 달라 폴백을 쓰지 않습니다.
+    인용하고, 공고명 낱말이 한 규칙 묶음에만 걸리며, 충돌 낱말이 없고, 공고일로 판본을
+    고를 수 있을 때만 그 규칙 키를 냅니다. 별표 번호가 하나이고 그 시·도의 별표표가
+    세부유형을 하나로 정하면 별표를 업무 낱말보다 먼저 쓰며, 인용 문장이 별표나
+    세부유형을 명시했는데 낱말 쪽 세부유형과 다르면 키를 내지 않습니다. 경상북도
+    단순노무는 원가조건이 함께 있어야 하고, 예규 제1571호 시행 전 공고는 별표 번호
+    의미가 달라 폴백을 쓰지 않습니다.
     """
     if notice_date is None:
         return None
@@ -2290,6 +2296,12 @@ def _local_word_fallback_rule_key(
         if len(hits) != 1:
             return None
         service_type = hits.pop()
+    # 공고문이 별표·세부유형을 명시하면(예: '[별표 1-2] 소프트웨어용역') 업무 낱말이 그와
+    # 다른 세부유형을 가리켜도 낱말 쪽 키를 내지 않습니다. 인용이 확정한 세부유형의 규칙이
+    # 레지스트리에 없으면(대전 소프트웨어) 다른 별표로 근사하지 않고 키를 비웁니다.
+    explicit = _local_citation_service_type(prepared, region_name)
+    if explicit is not None and explicit != service_type:
+        return None
     if (
         region_name == _GB_REGION_NAME
         and service_type == "SIMPLE_LABOR"
@@ -2297,6 +2309,30 @@ def _local_word_fallback_rule_key(
     ):
         return None
     return _local_edition_effective_rule_key(region_name, service_type, notice_date)
+
+
+def _local_citation_service_type(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+) -> str | None:
+    """문서의 시·도 기준 인용 문장이 세부유형 낱말로 밝힌 세부유형을 줍니다.
+
+    별표 번호는 읽지 않습니다. 대전 `[별표 6]` 은 입찰가격평가기준을 가리키는 공통
+    별표라 세부유형 별표가 아니고, 레지스트리 별표표도 이 번호를 폐기물로 적고 있습니다.
+    문장에 적힌 세부유형 낱말(소프트웨어용역·청소·시설물경비·시설물관리용역 등)만 읽고,
+    문장마다 다른 세부유형이 나오면 하나를 고르지 않고 None 입니다.
+    """
+    found: set[str] = set()
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if _local_region_name(compact) != region_name:
+                continue
+            if not _local_citation_shape(compact):
+                continue
+            service_type = _local_service_type(compact)
+            if service_type is not None:
+                found.add(service_type)
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _local_single_annex_type(
