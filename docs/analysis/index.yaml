@@ -753,6 +753,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_djgb_keyword_map_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI

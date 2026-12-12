@@ -23,7 +23,7 @@ import importlib
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -567,6 +567,48 @@ _GB_ANNEX_SERVICE_TYPES: dict[str, dict[str, str]] = {
     _GB_OLD_EFFECTIVE_DATE: {"1": "GENERAL", "2": "SIMPLE_LABOR", "3": "SW", "4": "WASTE"},
     _GB_CURRENT_EFFECTIVE_DATE: {"1": "SIMPLE_LABOR", "2": "SW", "3": "WASTE", "4": "GENERAL"},
 }
+
+# 경기도는 예규 제744호(시행 2025-01-14)·제748호(2025-08-08) 판본이 있고, 제751호
+# (2026-04-15)는 748 판과 별표 번호·값이 같아 748 판 규칙을 그대로 씁니다. 744 판은 별표
+# 1-5 가 기타 일반용역이고 보험용역이 없으며, 748 판은 별표 1-5 보험·1-6 기타 일반용역
+# 입니다. 두 판은 별표 1-1~1-4 의 번호와 값이 같으므로, 공고일만으로 판본을 가르면 값이
+# 같은 규칙 사이에서 운영 저장 키가 바뀝니다. 그래서 744 판 규칙은 공고일로 고르지 않고,
+# 공고 문서가 예규 제744호를 적용 기준으로 명시 인용할 때만 그 인용에 붙은 별표 번호로
+# 고릅니다(코디네이터 결정 2026-12-08). 별표 번호가 실제로 달라지는 것은 744 판 별표
+# 1-5(기타 일반용역)와 748 판 별표 1-6(같은 세부유형)뿐입니다.
+_GG_REGION_NAME = "경기도"
+_GG_748_GENERAL_RULE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_6"
+_GG_748_INSURANCE_RULE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_5"
+# 문서가 적용 기준으로 인용한 제744호 표기입니다. 판본 개정 이력 줄
+# ('(일부개정) 2025-01-14 예규 제 744호')은 744 판 적용 근거가 아니므로 뺍니다. 지침
+# 전문을 붙여 넣은 공고가 개정 이력만으로 744 판으로 판정되지 않게 하는 장치입니다.
+_GG_744_CITATION = re.compile(r"제\s*744\s*호")
+_GG_EDITION_HISTORY = re.compile(r"일부개정|\(제정\)|제정\s*\)")
+# 규칙 ID 의 `_ATTACH_nn` 접미가 원문 별표 번호가 아닌 규칙입니다. 대전 `ATTACH_01` 은
+# 별표 1 이 아니라 별표 1-1(단순노무)·1-2(소프트웨어)·1-3(폐기물)·1-4(기타일반)를 묶은
+# 내부 버킷이므로 별표표에서 뺍니다.
+_LOCAL_INTERNAL_BUCKET_RULES = frozenset(
+    {
+        "SERVC_LOCAL_DAEJEON_20240120_ATTACH_01",
+        "SERVC_LOCAL_DAEJEON_20260101_ATTACH_01",
+    }
+)
+# 설명·규칙 ID 에서 읽히지 않는 원문 별표 번호를 규칙별로 선언합니다. 값은 `_annex_token`
+# 표기('1-6'·'2')이고, 하위표(1-1-4·4-1-4·5-1-4)와 절 번호(별표 1 5절)는 상위 별표로,
+# 별표 안의 단순노무 행은 그 별표 번호로 정규화했습니다
+# (docs/analysis/local_annex_edition_mapping_audit_20261208.md 4.1·4.2절).
+_LOCAL_RULE_ANNEX_NUMBERS: dict[str, str] = {
+    # 전북특별자치도 단순노무는 별표 2 입니다(설명 '별표 1' 정정).
+    "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR": "2",
+    # 대전광역시 2024 폐기물은 별표 1-3, 단순노무는 별표 1-1 입니다.
+    "SERVC_LOCAL_DAEJEON_20240120_ATTACH_1_3": "1-3",
+    "SERVC_LOCAL_DAEJEON_20240120_SIMPLE_LABOR": "1-1",
+    "SERVC_LOCAL_DAEJEON_20260101_SIMPLE_LABOR": "1-1",
+    # 전라남도 하위표 1-1-4·4-1-4·5-1-4 는 별표 1·4·5 의 입찰가격표입니다.
+    "SERVC_LOCAL_JEONNAM_20230302_ATTACH_1_1_4": "1",
+    "SERVC_LOCAL_JEONNAM_20230302_ATTACH_4_1_4": "4",
+    "SERVC_LOCAL_JEONNAM_20230302_ATTACH_5_1_4": "5",
+}
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
     ("청사관리", "BUILDING_MANAGEMENT"),
@@ -588,6 +630,10 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
 # '정보통신'은 부분문자열로 대조하면 정보통신공사·정보통신망·정보통신부 같은 다른
 # 업종·기관 낱말까지 SW 세부유형으로 잡습니다. 용역 표기와 붙은 형태만 SW 로 봅니다.
 _ICT_SERVICE_MARKER = re.compile(r"정보통신\s*(?:용역|\(?\s*SW\s*\)?|소프트웨어)")
+# 광주광역시 별표 1-1 은 청소·시설물경비·시설물관리용역을 한 이름으로 묶어 인쇄합니다.
+# 이 표기는 '단순노무' 낱말 없이 세부유형을 밝히므로, 시·도 일반용역 기준 인용 문장에서
+# 단순노무 별표를 고르는 표지로 씁니다. 세 낱말이 구분자와 함께 붙은 형태만 읽습니다.
+_GWANGJU_SIMPLE_LABOR_MARKER = re.compile(r"청소[,·ㆍ]시설물경비[,·ㆍ]시설물관리")
 # '단순노무 외'처럼 별표 번호 없이 일반용역만 가리키는 문장에서 후보가 되는 세부유형입니다.
 # 보험·시설분야·수리점검처럼 고유 표기로 따로 인용하는 유형은 후보에서 뺍니다.
 _GENERIC_SERVICE_TYPES = frozenset({"GENERAL", "WASTE", "WASTE_HOUSEHOLD", "LAND_TRANSPORT", "SW"})
@@ -792,8 +838,10 @@ _ANNEX_IN_RULE_ID = re.compile(r"_ATTACH_(\d+(?:_\d+)?)")
 def _local_annex_service_types() -> dict[tuple[str, str], str | None]:
     """시·도·별표 번호별 세부유형 표를 만듭니다.
 
-    규칙 ID 의 ATTACH 접미와 설명의 '(별표 n)' 을 함께 읽습니다. 같은 별표 번호에
+    규칙 ID 의 ATTACH 접미와 설명의 '(별표 n)' 만 읽습니다. 같은 별표 번호에
     세부유형이 둘 이상 걸리면(금액 띠로 나뉜 별표 등) 하나를 고르지 않고 None 입니다.
+    감사용 선언표(_LOCAL_RULE_ANNEX_NUMBERS·_LOCAL_INTERNAL_BUCKET_RULES)는 여기서
+    읽지 않습니다. 보정 메타데이터가 공고 키를 바꾸지 않게 하기 위해서입니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 
@@ -801,18 +849,51 @@ def _local_annex_service_types() -> dict[tuple[str, str], str | None]:
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
         service_type = getattr(rule, "service_type", "")
+        rule_id = getattr(rule, "rule_id", "")
         if not region_name or not service_type:
             continue
-        tokens = {
+        tokens: set[str] = set()
+        tokens.update(
             match.group(1)
             for match in _ANNEX_IN_DESCRIPTION.finditer(getattr(rule, "description", ""))
-        }
-        id_match = _ANNEX_IN_RULE_ID.search(getattr(rule, "rule_id", ""))
+        )
+        id_match = _ANNEX_IN_RULE_ID.search(rule_id)
         if id_match is not None:
             tokens.add(id_match.group(1))
         for token in tokens:
             grouped.setdefault((region_name, _annex_token(token)), set()).add(service_type)
     return {key: (next(iter(types)) if len(types) == 1 else None) for key, types in grouped.items()}
+
+
+def local_rule_annex_number(rule_id: str) -> str | None:
+    """규칙의 원문 별표 번호를 돌려줍니다.
+
+    선언표(`_LOCAL_RULE_ANNEX_NUMBERS`)에 있으면 그 값을 먼저 쓰고, 없으면 규칙 설명과
+    규칙 ID 의 ATTACH 접미에서 읽습니다. 판정 키 선택에는 쓰지 않습니다. 별표표
+    (`_local_annex_service_types`)가 설명·규칙 ID 만 읽으므로 이 값이 달라도 공고 키는
+    그대로입니다.
+    """
+    if rule_id in _LOCAL_INTERNAL_BUCKET_RULES:
+        # 내부 버킷의 ATTACH 번호는 원문 별표 번호가 아닙니다.
+        return None
+    declared = _LOCAL_RULE_ANNEX_NUMBERS.get(rule_id)
+    if declared is not None:
+        return _annex_token(declared)
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    rule = next((item for item in LOCAL_RULES if item.rule_id == rule_id), None)
+    if rule is None:
+        return None
+    match = _ANNEX_IN_DESCRIPTION.search(getattr(rule, "description", ""))
+    if match is not None:
+        return _annex_token(match.group(1))
+    id_match = _ANNEX_IN_RULE_ID.search(rule_id)
+    return _annex_token(id_match.group(1)) if id_match is not None else None
+
+
+def local_rule_is_internal_annex_bucket(rule_id: str) -> bool:
+    """규칙 ID 의 ATTACH 번호가 원문 별표 번호가 아닌 내부 버킷인지 봅니다."""
+    return rule_id in _LOCAL_INTERNAL_BUCKET_RULES
 
 
 def _single_annex_service_type(compact: str) -> str | None:
@@ -877,6 +958,8 @@ def _local_service_type(compact: str) -> str | None:
     for marker, service_type in _LOCAL_SERVICE_MARKERS:
         if marker in scan and service_type not in found:
             found.append(service_type)
+    if _GWANGJU_SIMPLE_LABOR_MARKER.search(scan) is not None and "SIMPLE_LABOR" not in found:
+        found.append("SIMPLE_LABOR")
     if _ICT_SERVICE_MARKER.search(scan) is not None and "SW" not in found:
         found.append("SW")
     if len(found) == 1:
@@ -962,6 +1045,97 @@ def _local_rule_editions() -> dict[tuple[str, str], tuple[_LocalEdition, ...]]:
             if rule_id
         )
     return editions
+
+
+def _gg_744_rule_by_service_type() -> dict[str, str]:
+    """744 판 규칙 ID 를 세부유형으로 찾습니다(748 판과 별도 표로 등록)."""
+    from src.app.services.evaluation_rules_local import GG_744_RULES
+
+    return {rule.service_type: rule.rule_id for rule in GG_744_RULES}
+
+
+def _gg_744_cited_annexes(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> set[str] | None:
+    """문서가 적용 기준으로 인용한 제744호 문장의 별표 번호를 모읍니다.
+
+    판본 개정 이력 줄은 인용 근거가 아니므로 뺍니다. 제744호를 인용한 문장이 하나도
+    없으면 None 입니다.
+    """
+    cited: set[str] = set()
+    found = False
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if not _GG_744_CITATION.search(sentence):
+                continue
+            if _GG_EDITION_HISTORY.search(sentence):
+                continue
+            found = True
+            cited.update(
+                _annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(sentence)
+            )
+    return cited if found else None
+
+
+def _gg_744_general_annex_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """제744호를 적용 기준으로 인용한 문장이 별표 1-5 를 기타 일반용역으로 가리키는지 봅니다.
+
+    744 판에는 보험용역 별표가 없습니다. 공고문이 '제744호 ... 별표1-5 보험용역'처럼
+    보험용역을 함께 적으면 744 판 별표 1-5 로 바꾸지 않고 748 판 보험용역 규칙을
+    남깁니다(보험용역 별표 신설 전 판본을 인용한 관행 표기).
+    """
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if not _GG_744_CITATION.search(sentence):
+                continue
+            if _GG_EDITION_HISTORY.search(sentence):
+                continue
+            annexes = {
+                _annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(sentence)
+            }
+            if "1-5" in annexes and "보험" not in sentence:
+                return True
+    return False
+
+
+def _gg_744_cited_key(
+    key: str | None,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """문서가 제744호를 명시 인용할 때만 744 판 규칙 키로 바꿉니다.
+
+    744 판과 748 판은 별표 1-1~1-4 의 번호와 값이 같아 공고일만으로 판본을 가르면
+    운영 저장 키만 바뀝니다. 그래서 공고일로는 744 판을 고르지 않고, 문서가 예규
+    제744호를 적용 기준으로 인용하면서 별표 1-5 를 기타 일반용역으로 가리킬 때만 744
+    판 별표 1-5(기타 일반용역) 규칙으로 바꿉니다. 748 판에서 같은 세부유형은 별표
+    1-6 이므로 그 키도 744 판 별표 1-5 로 맞춥니다. 보험용역은 744 판에 별표가 없어
+    748 판 보험용역 키를 남기고, 별표 번호가 같은 나머지 세부유형과 경기도가 아닌 키도
+    그대로 둡니다.
+    """
+    if key is None or not str(key).startswith("SERVC_LOCAL_GG_"):
+        return key
+    if _gg_744_cited_annexes(prepared) is None:
+        return key
+    general = _gg_744_rule_by_service_type().get("GENERAL")
+    if general is None:
+        return key
+    if key == _GG_748_GENERAL_RULE_ID:
+        return general
+    if key == _GG_748_INSURANCE_RULE_ID and _gg_744_general_annex_cited(prepared):
+        # 별표 1-5 를 세부유형 없이 적은 인용은 744 판에서 기타 일반용역입니다.
+        return general
+    return key
+
+
+def _gg_744_verdict(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict:
+    """판정에 실린 경기도 키를 문서가 제744호를 명시 인용할 때만 744 판 키로 맞춥니다."""
+    mapped = _gg_744_cited_key(verdict.rule_key, prepared)
+    return verdict if mapped == verdict.rule_key else replace(verdict, rule_key=mapped)
 
 
 def _incheon_simple_labor_key(
@@ -1104,6 +1278,208 @@ def _gb_edition_rule_key(
     editions = _local_rule_editions().get((_GB_REGION_NAME, service_type), ())
     chosen = next((item for item in editions if item.effective_date == edition), None)
     return chosen.rule_id if chosen is not None else None
+
+
+@dataclass(frozen=True)
+class _LocalEditionScheme:
+    """시·도 하나에서 공고일·인용 번호로 고를 수 있는 판본 순서입니다.
+
+    date_order 는 시행일 오름차순이고, citations 는 (인용 패턴, 시행일) 입니다.
+    service_type_fallbacks 는 그 판본에 세부유형 규칙이 없을 때 대신 볼 세부유형을
+    (시행일, 세부유형, 대체 세부유형) 순서쌍으로 적습니다.
+    """
+
+    date_order: tuple[str, ...]
+    citations: tuple[tuple[re.Pattern[str], str], ...] = ()
+    service_type_fallbacks: tuple[tuple[str, str, str], ...] = ()
+
+
+# 판본이 둘 이상 등록됐지만 종전에는 최신판만 고르던 지역입니다. 경상북도·인천은
+# 각자의 판본 선택 경로가 따로 있으므로 여기에 넣지 않습니다. 인용 패턴에는 그 지역의
+# 예규·공고 번호와 시행일만 넣습니다. 경상남도 공고 제2023-23호는 일반용역(2023-01-05)과
+# 청사관리용역(2023-01-30) 두 문서에 함께 붙어 번호만으로 판본을 가를 수 없으므로
+# 공고일 경로만 씁니다.
+_LOCAL_EDITION_SCHEMES: dict[str, _LocalEditionScheme] = {
+    "경상남도": _LocalEditionScheme(
+        date_order=("2023-01-05", "2023-01-30"),
+        # 청사관리용역 세부기준은 2023-01-30 시행이므로, 그 이전 공고는 일반용역
+        # 별표 1(2023-01-05) 기준으로 평가됩니다.
+        service_type_fallbacks=(("2023-01-05", "BUILDING_MANAGEMENT", "GENERAL"),),
+    ),
+    "광주광역시": _LocalEditionScheme(
+        date_order=("2022-11-15", "2025-01-01"),
+        citations=((re.compile(r"예규\s*제?\s*377\s*호"), "2022-11-15"),),
+    ),
+    "대구광역시": _LocalEditionScheme(
+        date_order=("2022-09-30", "2026-05-11"),
+        citations=(
+            (re.compile(r"예규\s*제?\s*223\s*호|2022\.\s*9\.\s*30\.?\s*시행"), "2022-09-30"),
+            (re.compile(r"예규\s*제?\s*238\s*호|2026\.\s*5\.\s*11\.?\s*시행"), "2026-05-11"),
+        ),
+    ),
+    "대전광역시": _LocalEditionScheme(
+        date_order=("2024-01-20", "2026-01-01"),
+        citations=(
+            (
+                re.compile(r"공고\s*제?\s*2024-2\s*호|2024\.\s*1\.\s*20\.?\s*시행"),
+                "2024-01-20",
+            ),
+            (
+                re.compile(r"공고\s*제?\s*2025-9528\s*호|2026\.\s*1\.\s*1\.?\s*시행"),
+                "2026-01-01",
+            ),
+        ),
+    ),
+    "충청남도": _LocalEditionScheme(
+        date_order=("2020-02-01", "2026-07-13"),
+        citations=(
+            (
+                re.compile(r"공고\s*제?\s*2019-2047\s*호|2020\.\s*2\.\s*1\.?\s*시행"),
+                "2020-02-01",
+            ),
+            (
+                re.compile(r"공고\s*제?\s*2026-1235\s*호|2026\.\s*7\.\s*13\.?\s*시행"),
+                "2026-07-13",
+            ),
+        ),
+    ),
+}
+
+# 시·도 판본을 바꾸지 않았을 때 돌려주는 표식입니다. 호출부는 이 값이면 키를 그대로 둡니다.
+_LOCAL_EDITION_UNHANDLED: object = object()
+
+
+@lru_cache(maxsize=1)
+def _local_edition_rule_ids() -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """(시·도, 세부유형, 시행일)에 등록된 규칙 ID 를 모읍니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        service_type = getattr(rule, "service_type", "")
+        effective_date = getattr(rule, "effective_date", "")
+        rule_id = getattr(rule, "rule_id", "")
+        if not region_name or not service_type or not effective_date or not rule_id:
+            continue
+        grouped.setdefault((region_name, service_type, effective_date), []).append(rule_id)
+    return {key: tuple(ids) for key, ids in grouped.items()}
+
+
+@lru_cache(maxsize=1)
+def _local_edition_superseded_dates() -> dict[tuple[str, str], str | None]:
+    """(시·도, 시행일) 판본이 끝나는 폐지일을 모읍니다. 없으면 None 입니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    ends: dict[tuple[str, str], str | None] = {}
+    for rule in LOCAL_RULES:
+        region_name = getattr(rule, "region_name", None)
+        effective_date = getattr(rule, "effective_date", "")
+        if not region_name or not effective_date:
+            continue
+        end = getattr(rule, "superseded_date", None)
+        key = (region_name, effective_date)
+        if key in ends and ends[key] is None:
+            continue
+        if end is None or ends.get(key) is None or end > (ends[key] or ""):
+            ends[key] = end
+    return ends
+
+
+def _local_edition_applies(region_name: str, edition: str, day: date) -> bool:
+    """시행일이 day 이하이고 다음 판본 시행일(또는 폐지일) 전인지 봅니다."""
+    scheme = _LOCAL_EDITION_SCHEMES.get(region_name)
+    if scheme is None or edition not in scheme.date_order:
+        return False
+    start = date.fromisoformat(edition)
+    if day < start:
+        return False
+    index = scheme.date_order.index(edition)
+    if index + 1 < len(scheme.date_order):
+        return day < date.fromisoformat(scheme.date_order[index + 1])
+    end = _local_edition_superseded_dates().get((region_name, edition))
+    return end is None or day < date.fromisoformat(end)
+
+
+def _local_document_editions(
+    compacts: Sequence[str],
+    notice_date: date | None,
+) -> dict[str, str]:
+    """문서 전체의 인용 번호나 공고일로 다섯 지역의 판본 시행일을 정합니다.
+
+    공고일이 없으면 판본을 정하지 않아 종전(최신판) 동작을 유지합니다. 공고일이 있으면
+    인용 번호가 있을 때 그 판본을, 여럿이면 최신 인용 판본을 씁니다. 인용 번호가 없으면
+    공고일이 효력 구간에 드는 판본을 고릅니다.
+    """
+    editions: dict[str, str] = {}
+    if notice_date is None:
+        # 공고일이 없으면 인용 번호가 있어도 종전처럼 최신판 키를 유지합니다.
+        return editions
+    for region_name, scheme in _LOCAL_EDITION_SCHEMES.items():
+        cited = [
+            edition
+            for pattern, edition in scheme.citations
+            if any(pattern.search(compact) for compact in compacts)
+        ]
+        if cited:
+            editions[region_name] = max(cited)
+            continue
+        applying = [
+            edition
+            for edition in scheme.date_order
+            if _local_edition_applies(region_name, edition, notice_date)
+        ]
+        if applying:
+            editions[region_name] = applying[-1]
+    return editions
+
+
+def _local_edition_rule_key(
+    current_key: str,
+    editions: dict[str, str],
+) -> object:
+    """현행 키를 공고일·인용 기준 판본의 같은 세부유형 키로 바꿉니다.
+
+    판본이 현행 키의 시행일보다 앞설 때만 바꿉니다. 그 판본에 같은 세부유형 규칙이
+    하나 등록돼 있으면 그 키를 내고, 금액 띠로 둘 이상이면 하나를 고르지 않고 현행 키를
+    유지합니다(_LOCAL_EDITION_UNHANDLED). 규칙이 없으면 판본별 대체 세부유형(경남
+    청사관리 이전 일반용역)을 보고, 그것도 없으면 다른 판의 키를 붙이지 않고 None 을
+    돌려 키를 비웁니다. 판본을 정하지 못했거나 판본 선택 대상 지역이 아니면
+    _LOCAL_EDITION_UNHANDLED 를 돌려 키를 그대로 둡니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    current = next((rule for rule in LOCAL_RULES if rule.rule_id == current_key), None)
+    if current is None:
+        return _LOCAL_EDITION_UNHANDLED
+    region_name = getattr(current, "region_name", None)
+    if region_name is None:
+        return _LOCAL_EDITION_UNHANDLED
+    scheme = _LOCAL_EDITION_SCHEMES.get(region_name)
+    edition = editions.get(region_name)
+    if scheme is None or edition is None:
+        return _LOCAL_EDITION_UNHANDLED
+    if edition >= getattr(current, "effective_date", ""):
+        return _LOCAL_EDITION_UNHANDLED
+    service_type = getattr(current, "service_type", "")
+    candidates = _local_edition_rule_ids().get((region_name, service_type, edition), ())
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        # 같은 판본 안에서 금액 띠로 갈리는 규칙은 기존 금액 선택 동작을 유지합니다.
+        return _LOCAL_EDITION_UNHANDLED
+    fallback = next(
+        (
+            replacement
+            for fallback_edition, fallback_type, replacement in scheme.service_type_fallbacks
+            if fallback_edition == edition and fallback_type == service_type
+        ),
+        None,
+    )
+    if fallback is None:
+        return None
+    replacement_ids = _local_edition_rule_ids().get((region_name, fallback, edition), ())
+    return replacement_ids[0] if len(replacement_ids) == 1 else None
 
 
 @lru_cache(maxsize=1)
@@ -1714,6 +2090,76 @@ def _local_neighbor_rule_key(
     return None
 
 
+def _paragraph_index(segment: TextSegment) -> int | None:
+    """문단 위치 표기에서 문단 번호를 읽습니다(예: 'file.hwp#문단 12')."""
+    match = re.search(r"문단\s*(\d+)", segment.location)
+    return int(match.group(1)) if match else None
+
+
+# 공고문 제목 권역(문단 0~7)에서 업무 이름을 세부유형으로 읽는 표입니다. 제목은
+# '청소·미화 용역 입찰공고'처럼 세부기준 인용 문장 밖에 업무 이름을 적는 경우가 있습니다.
+_NOTICE_TITLE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("생활폐기물", "WASTE_HOUSEHOLD"),
+    ("폐기물", "WASTE"),
+    ("환경미화", "SIMPLE_LABOR"),
+    ("청소", "SIMPLE_LABOR"),
+    ("시설분야", "FACILITY"),
+    ("소프트웨어", "SW"),
+    ("육상운송", "LAND_TRANSPORT"),
+)
+_GWANGJU_REGION_NAME = "광주광역시"
+
+
+def _notice_title_service_type(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """공고문 제목 권역의 업무 표지로 세부유형 하나를 정합니다. 둘 이상이면 None 입니다."""
+    found: list[str] = []
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        index = _paragraph_index(segment)
+        if index is None or index > 7:
+            continue
+        for marker, service_type in _NOTICE_TITLE_MARKERS:
+            if marker in text.compact and service_type not in found:
+                found.append(service_type)
+    return found[0] if len(found) == 1 else None
+
+
+def _local_gwangju_title_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """광주광역시 일반용역 기준을 별표 없이 인용한 청소·미화 공고의 키를 제목으로 보충합니다.
+
+    광주광역시 공고는 「광주광역시 일반용역 적격심사 세부기준」만 인용하고 별표 번호와
+    업무 이름을 적지 않는 경우가 있습니다. 공고 제목 권역이 청소·환경미화처럼 단순노무
+    업무 하나만 밝히면 그 시·도의 단순노무 별표(별표 1-1)로 확정합니다. 제목이 시설분야·
+    폐기물 등 다른 세부유형을 밝히거나 둘 이상이면 키를 내지 않습니다.
+    """
+    if _notice_title_service_type(prepared) != "SIMPLE_LABOR":
+        return None
+    regions: set[str] = set()
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        for sentence in _local_sentences(text):
+            if "일반용역적격심사" not in sentence:
+                continue
+            if not _has_local_citation_verb(sentence):
+                continue
+            if _LOCAL_ANNEX_REF.search(sentence) is not None:
+                continue
+            if _local_service_type(sentence) is not None:
+                continue
+            region = _local_region_name(sentence)
+            if region is not None:
+                regions.add(region)
+    if regions != {_GWANGJU_REGION_NAME}:
+        return None
+    return _local_representative_rules().get((_GWANGJU_REGION_NAME, "SIMPLE_LABOR"))
+
+
 def _document_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -1732,13 +2178,19 @@ def _document_rule_key(
     """
     keys: list[tuple[str, int]] = []
     # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
-    gb_edition = _gb_document_edition([text.compact for _segment, text in prepared], notice_date)
+    compacts = [text.compact for _segment, text in prepared]
+    gb_edition = _gb_document_edition(compacts, notice_date)
+    local_editions = _local_document_editions(compacts, notice_date)
 
     def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
-        if key is None or gb_edition is None:
-            return key
-        mapped = _gb_edition_rule_key(text, key, gb_edition)
-        return key if mapped is _GB_UNHANDLED else mapped  # type: ignore[return-value]
+        if key is None:
+            return None
+        if gb_edition is not None:
+            mapped = _gb_edition_rule_key(text, key, gb_edition)
+            if mapped is not _GB_UNHANDLED:
+                return mapped  # type: ignore[return-value]
+        mapped_local = _local_edition_rule_key(key, local_editions)
+        return key if mapped_local is _LOCAL_EDITION_UNHANDLED else mapped_local  # type: ignore[return-value]
 
     # 공고문 계열 문서가 단순노무용역 적용을 밝히면, 같은 파일의 인천 일반용역
     # 별표 1 인용은 단순노무 행을 고른 것으로 읽습니다. 표기가 별표 인용과 다른
@@ -1784,6 +2236,14 @@ def _document_rule_key(
                     if mapped is not _GB_UNHANDLED:
                         key = mapped  # type: ignore[assignment]
                         edition_handled = True
+                if local_editions:
+                    # 공고일·인용 기준 판본이 현행 키의 판본보다 앞서면 같은 세부유형의
+                    # 그 판본 키로 바꿉니다. 그 판본에 세부유형이 없으면 키를 비우고,
+                    # 이웃 문단이 다른 판의 키를 대신 붙이지 못하게 합니다.
+                    mapped_local = _local_edition_rule_key(key, local_editions)
+                    if mapped_local is not _LOCAL_EDITION_UNHANDLED:
+                        key = mapped_local  # type: ignore[assignment]
+                        edition_handled = True
         if key is None and not edition_handled:
             neighbor = _neighbor_text(prepared, index)
             if neighbor is not None:
@@ -1804,6 +2264,10 @@ def _document_rule_key(
                     mapped = _gb_edition_rule_key(neighbor, key, gb_edition)
                     if mapped is not _GB_UNHANDLED:
                         key = mapped  # type: ignore[assignment]
+                if key is not None and local_editions:
+                    mapped_local = _local_edition_rule_key(key, local_editions)
+                    if mapped_local is not _LOCAL_EDITION_UNHANDLED:
+                        key = mapped_local  # type: ignore[assignment]
             if key is not None:
                 level = _KEY_BASIS_NEIGHBOR
         if key is not None and (key, level) not in keys:
@@ -1823,6 +2287,9 @@ def _document_rule_key(
             clause_key = _local_application_clause_rule_key(_local_sentences(text))
             if clause_key is not None:
                 return _edition_key(clause_key, text)
+        title_key = _local_gwangju_title_rule_key(prepared)
+        if title_key is not None:
+            return title_key
         return None
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
@@ -1941,20 +2408,20 @@ def judge_notice_texts(
     조건부 저가 어형 회복, r14 두 문구 유형을 차례로 적용합니다.
     """
     prepared = _dedupe_segments(segments)
-    verdict = _judge_document(prepared, notice_date)
+    verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
     if verdict.verdict != VERDICT_UNDETERMINED:
         return verdict
     recovered = _r8b1_safe_low_price(prepared)
     if recovered is not None:
-        return recovered
+        return _gg_744_verdict(recovered, prepared)
     recovered = _r13_conditional_low_price(prepared)
     if recovered is not None:
-        return recovered
+        return _gg_744_verdict(recovered, prepared)
     recovered = _r14_contract_article_decision(prepared)
     if recovered is not None:
-        return recovered
+        return _gg_744_verdict(recovered, prepared)
     recovered = _r14_limited_low_price(prepared)
-    return recovered if recovered is not None else verdict
+    return _gg_744_verdict(recovered, prepared) if recovered is not None else verdict
 
 
 def _collect_document_evidence(

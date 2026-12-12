@@ -426,3 +426,29 @@ def test_predecessor_price_score_differs_from_current_regime() -> None:
     assert before.multiplier == Decimal("2")
     assert after.max_price_score == Decimal("70")
     assert after.multiplier == Decimal("2")
+
+
+def test_core4_new_editions_remain_default_rule() -> None:
+    """2026-12-08 등록한 광주 별표 1-1·인천 별표 2 는 후속 판본이 없어 대표로 남는다.
+
+    같은 (지역, 세부유형) 쌍의 후속 규칙을 레지스트리에 올리기 전에는 폐지 시행일을
+    적지 않습니다. 폐지로 적으면 시행일 이후 낙찰방법명 판별이 넘겨줄 규칙을 찾지 못해
+    폐지 판본을 그대로 고릅니다(tests/test_local_regime_rules.py 의 불변식).
+    """
+    for rule_id, region_code, service_type, effective in (
+        ("SERVC_LOCAL_GWANGJU_20221115_ATTACH_1_1", "29", "SIMPLE_LABOR", "2022-11-15"),
+        ("SERVC_LOCAL_INCHEON_20241204_ATTACH_02", "28", "WASTE", "2024-12-04"),
+    ):
+        rule = _rule(rule_id)
+        assert rule.region_code == region_code
+        assert rule.service_type == service_type
+        assert rule.effective_date == effective
+        assert rule.superseded_date is None
+        same_pair = [
+            other.rule_id
+            for other in LOCAL_RULES
+            if other.region_code == region_code
+            and other.service_type == service_type
+            and other.superseded_date is None
+        ]
+        assert same_pair == [rule_id]
