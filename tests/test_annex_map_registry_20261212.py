@@ -29,6 +29,8 @@ BUSAN_SIMPLE_ID = "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR"
 SEOUL_GENERAL_ID = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
 SEOUL_SIMPLE_ID = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
 ULSAN_SIMPLE_ID = "SERVC_LOCAL_ULSAN_20220810_SIMPLE_LABOR"
+INCEON_GENERAL_ID = "SERVC_LOCAL_INCHEON_20251224_ATTACH_01"
+INCEON_SIMPLE_ID = "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR"
 JEONBUK_GENERAL_ID = "SERVC_LOCAL_JEONBUK_20240118_ATTACH_01"
 JEONBUK_SIMPLE_ID = "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR"
 CB_SIMPLE_ID = "SERVC_LOCAL_CB_20231020_SIMPLE_LABOR"
@@ -244,3 +246,88 @@ def test_ambiguous_annex_one_without_work_evidence_stays_unresolved() -> None:
     )
     assert verdict.verdict == "qualification"
     assert verdict.rule_key is None
+
+
+# 2026-12-12 재작업에서 확인한 두 결함을 고정합니다.
+# 1) 청사관리·시설관리 업무 낱말만 있는 공고는 종전(main)에 별표 1 행을 고르지 못해
+#    키가 없었습니다. 지금은 단순노무 행을 골라야 합니다.
+# 2) 별표 1 인용을 넓게 읽으면서 임차·구매 공고에 '단순노무 외' 행 키가 붙었습니다.
+#    업무 근거가 임차·구매뿐이면 키를 내지 않아야 합니다.
+# 3) 이미 키가 있던 인천 별표 1 인용은 그대로 두어 소실이 없어야 합니다.
+ANNEX_ROW_GUARD_CASES = (
+    (
+        "R25BK01211531",
+        date(2025, 12, 8),
+        "2026년 부산광역시 기장군청(보건소 포함) 청사관리 용역",
+        "가.「부산광역시일반용역적격심사세부기준(부산광역시공고제2025-1981호,2025.6.10.)」"
+        "【별표1】「추정가격10억원이상」에의하여예정가격이하낙찰하한율(87.745%)이상"
+        "최저가입찰자순으로적격심사를하여종합평점이95점이상인자를낙찰자로결정합니다.",
+        BUSAN_SIMPLE_ID,
+    ),
+    (
+        "R26BK01328234",
+        date(2026, 2, 10),
+        "2026년 원주시 교육발전특구 배움스쿨버스 지원사업 버스 임차 용역",
+        "나.본입찰은적격심사대상용역으로서「강원특별자치도일반용역적격심사세부기준」"
+        "[별표1]4. 추정가격 구간",
+        None,
+    ),
+    (
+        "R26BK01650266",
+        date(2026, 7, 24),
+        "2026년 하반기 제1서울창의예술교육센터(은평) 학교연계 프로그램 체험버스 임차용역",
+        "나.낙찰자는예정가격이하로서예정가격대비낙찰하한율(87.745%)이상최저가격으로"
+        "입찰한자의순으로해당계약이행능력을별첨「서울특별시일반용역적격심사세부기준」"
+        "<별표1>4. 추정가격 구간",
+        None,
+    ),
+    (
+        "R26BK01270235",
+        date(2026, 1, 15),
+        "2026년 금정국민체육센터 셔틀버스 운행 용역",
+        "나.「부산광역시일반용역적격심사세부기준(부산광역시공고제2025-1981호,2025.6.10.)」"
+        "【별표1】「추정가격5억원미만2억원이상」에의하여예정가격이하낙찰하한율(87.745%)"
+        "이상최저가입찰자순으로적격심사를하여종합평점이95점이상인자를낙찰자로결정합니다.",
+        None,
+    ),
+    (
+        "R26BK01734427",
+        date(2026, 9, 17),
+        "출퇴근 버스 운행 용역",
+        "가.본용역은적격심사대상으로「인천광역시일반용역적격심사세부기준」[별표1]“3. 추정가격 구간",
+        INCEON_GENERAL_ID,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("notice_no", "notice_date", "title", "quote", "expected"),
+    ANNEX_ROW_GUARD_CASES,
+    ids=[case[0] for case in ANNEX_ROW_GUARD_CASES],
+)
+def test_annex_one_row_guard_keeps_base_keys_and_drops_rentals(
+    notice_no: str,
+    notice_date: date,
+    title: str,
+    quote: str,
+    expected: str | None,
+) -> None:
+    """행 선택은 업무 근거가 있을 때만 하고, 종전 키는 지우지 않습니다."""
+    verdict = _judge(notice_date, title, quote)
+    assert verdict.verdict == "qualification", notice_no
+    assert verdict.rule_key == expected, notice_no
+
+
+def test_ambiguous_row_helper_requires_new_citation_shape() -> None:
+    """종전 규칙이 결정 어구로 인정한 문장은 행 선택 도우미가 가로채지 않습니다."""
+    from src.app.services.method_reclass_rules import _local_ambiguous_annex_row
+
+    citation = (
+        "가.「부산광역시일반용역적격심사세부기준(부산광역시공고제2025-1981호)」"
+        "【별표1】「추정가격10억원이상」에의하여적격심사를합니다."
+    )
+    titles = ["2026년 부산광역시 기장군청(보건소 포함) 청사관리 용역"]
+    assert _local_ambiguous_annex_row(citation, titles, "부산광역시") == (False, None)
+    handled, row = _local_ambiguous_annex_row(citation, titles, "부산광역시", new_shape=True)
+    assert handled is True
+    assert row == "SIMPLE_LABOR"

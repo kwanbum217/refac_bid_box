@@ -1916,13 +1916,23 @@ _LOCAL_ORG_NAME_TOKENS = re.compile(
 # '청소대행'·'미화대행'의 '대행'은 업무 방식이지 다른 분야 표지가 아닙니다.
 # 업무 낱말은 남기고 '대행'만 지웁니다.
 _LOCAL_SIMPLE_WORK_DAESANG = re.compile(r"(청소|미화|환경|건물|시설)\s*대행")
-# 부산·서울·울산·전북·충북의 별표 1 은 '단순노무 외'와 '단순노무'를 행으로 나눠
-# 싣습니다. 같은 별표 번호가 두 세부유형에 걸려 별표만으로는 고를 수 없으므로,
+# 부산·서울·울산·전북·충북·인천의 별표 1 은 '단순노무 외'와 '단순노무'를 행으로
+# 나눠 싣습니다. 같은 별표 번호가 두 세부유형에 걸려 별표만으로는 고를 수 없으므로,
 # 공고명 업무 낱말이 단순노무 하나로 읽히면 단순노무 행, 기술·전문 업무로 읽히면
 # 단순노무 외 행을 고릅니다. 어느 쪽인지 확정하지 못하면 키를 내지 않습니다.
 _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS = frozenset(
-    {"부산광역시", _SEOUL_REGION_NAME, _ULSAN_REGION_NAME, "전북특별자치도", "충청북도"}
+    {
+        "부산광역시",
+        _SEOUL_REGION_NAME,
+        _ULSAN_REGION_NAME,
+        "전북특별자치도",
+        "충청북도",
+        "인천광역시",
+    }
 )
+# 차량·장비·복사기 임차나 물품 구매·납품은 '단순노무 외' 행의 일반용역 업무 근거가
+# 아닙니다. 공고명이 이런 임차·구매만 가리키면 별표 1 행을 고르지 않습니다.
+_LOCAL_RENTAL_GOODS_WORK = re.compile(r"임차|렌터|버스|장비|복사기|프린터|컴퓨터|PC|물품|구매|납품")
 # 첨부 파일 이름에 붙는 문서 종류 표기입니다. 이 표기를 지운 뒤 남은 공고명만 업무
 # 낱말로 읽어, '설계내역서(2026년 청소 용역)' 같은 첨부 이름의 문서 종류가 청소 업무를
 # 덮거나 '설계' 표지로 잘못 막지 않게 합니다.
@@ -2118,6 +2128,70 @@ def _local_rule_citation_matches(compact: str, rule_id: str) -> bool:
     return int(stated.group(1)) * 100_000_000 in bounds
 
 
+def _local_notice_full_titles(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[str]:
+    """임차·구매 표지를 읽으려고 '용역명' 줄을 줄이지 않고 모읍니다.
+
+    `_local_notice_titles` 는 업무 낱말 판정에 40자까지만 쓰지만, 임차·장비 표지는
+    제목 뒤쪽에 붙는 경우가 많아 그 판정에는 잘리지 않은 제목이 필요합니다.
+    """
+    titles: list[str] = []
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind == DOC_OTHER:
+            continue
+        titles.extend(match.group(1) for match in _LOCAL_NOTICE_TITLE.finditer(text.display))
+    return titles
+
+
+def _local_annex_cut_tail(compact: str) -> bool:
+    """별표 번호 뒤가 구간 번호뿐인 줄은 종전 규칙이 세부유형을 확정하지 않던 줄입니다."""
+    last = list(_LOCAL_ANNEX_REF.finditer(compact))
+    if not last:
+        return False
+    return re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", compact[last[-1].end() :]) is not None
+
+
+def _local_ambiguous_annex_row(
+    citation: str,
+    titles: Sequence[str],
+    region_name: str,
+    rental_titles: Sequence[str] | None = None,
+    *,
+    new_shape: bool = False,
+) -> tuple[bool, str | None]:
+    """별표 1 이 '단순노무 외'와 '단순노무' 행을 함께 실은 시·도의 행을 고릅니다.
+
+    새로 인용으로 인정한 문장(결정 어구 없이 별표·구간만 적은 줄이나 다음 줄로 끊긴
+    별표 줄)에서 별표 번호가 아니라 공고명 업무 낱말로 행을 정합니다. 인천 별표 1
+    처럼 레지스트리가 한 세부유형으로만 매핑한 경우에도 행을 나눠 읽어, 같은 공고의
+    다른 인용 문장과 세부유형이 갈려 키가 사라지지 않게 합니다. 종전부터 결정 어구로
+    인정한 문장은 base 판정을 그대로 두어 기존 키를 지우지 않습니다.
+    handled 가 False 면 이 경로가 문장을 다루지 않으므로 호출부의 기존 경로가 봅니다.
+    """
+    if not new_shape or region_name not in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
+        return False, None
+    tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(citation)}
+    if tokens != {"1"}:
+        return False, None
+    if _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
+        return True, "SIMPLE_LABOR"
+    row = _local_context_service_type(titles, region_name)
+    work_titles = rental_titles if rental_titles is not None else titles
+    registry_row = _local_annex_service_types().get((region_name, "1"))
+    if (
+        row == "GENERAL"
+        and registry_row is None
+        and any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in work_titles)
+    ):
+        # 레지스트리가 별표 1 을 어느 행으로도 확정하지 않은 시·도에서 임차·구매 공고에
+        # 업무 근거 없이 '단순노무 외' 행을 붙이지 않습니다. 인천처럼 레지스트리가
+        # 별표 1 을 한 행으로 확정한 시·도는 base 판정을 그대로 둡니다.
+        return True, None
+    return True, row
+
+
 def _local_context_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -2135,6 +2209,7 @@ def _local_context_rule_key(
     세부유형을 확정하지 않습니다.
     """
     titles = _local_notice_titles(prepared)
+    full_titles = titles + _local_notice_full_titles(prepared)
     found: list[str] = []
     for _segment, text in prepared:
         sentences = _local_sentences(text)
@@ -2155,7 +2230,13 @@ def _local_context_rule_key(
             subtype_window = sentences[index : index + 2]
             if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in subtype_window):
                 continue
-            service_type = _local_annex_service_type(citation, gb_edition)
+            new_shape = _DANGLING_ANNEX_ENUMERATION.search(
+                compact
+            ) is not None or not _has_local_citation_verb(compact)
+            handled, row_type = _local_ambiguous_annex_row(
+                citation, titles, region_name, full_titles, new_shape=new_shape
+            )
+            service_type = row_type if handled else _local_annex_service_type(citation, gb_edition)
             if service_type is not None:
                 # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
                 # 별표 번호만으로 세부유형을 확정하지 않습니다.
@@ -2177,7 +2258,8 @@ def _local_context_rule_key(
             if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
                 service_type = "SIMPLE_LABOR"
             if (
-                service_type is None
+                not handled
+                and service_type is None
                 and region_name in _LOCAL_GENERAL_CATEGORY_REGIONS
                 and _LOCAL_GENERAL_CATEGORY.search(citation) is not None
             ):
@@ -2186,10 +2268,33 @@ def _local_context_rule_key(
                 if notice_date is None:
                     continue
                 service_type = _local_context_service_type(titles, region_name)
+                # 공고명 업무 낱말이 단순노무로 읽히지 않을 때 '단순노무 외' 행을
+                # 고르려면 문장이 그 시·도 별표를 직접 인용하고 업무가 임차·구매가
+                # 아니어야 합니다. 근거가 없으면 낙찰하한율이 다른 키를 만들지 않습니다.
+                if service_type == "GENERAL" and (
+                    _LOCAL_ANNEX_REF.search(citation) is None
+                    or any(
+                        _LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles
+                    )
+                ):
+                    continue
             if service_type is None:
                 continue
             key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
             if key is None or not _local_rule_citation_matches(citation, key):
+                continue
+            # 임차·구매 공고에 '단순노무 외' 행을 붙이지 않습니다. 다만 종전 규칙이
+            # 같은 문장을 결정 어구와 함께 인용으로 인정해 이미 키를 내던 경우는
+            # 그대로 두어 base 판정 키를 지우지 않습니다.
+            if (
+                service_type == "GENERAL"
+                and any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles)
+                and not (
+                    _has_local_citation_verb(compact)
+                    and not _local_annex_cut_tail(compact)
+                    and _local_rule_citation_matches(compact, key)
+                )
+            ):
                 continue
             if key not in found:
                 found.append(key)
