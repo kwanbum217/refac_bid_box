@@ -759,6 +759,12 @@ documents:
   status: active
   superseded_by: ''
   note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
+- path: docs/analysis/core4_src_gn_cn_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '경상남도 2건·충청남도 1건 적격심사 별표 원문 확보, 대상 32건 대응, 충남 지침 2억원 미만 6건 미확보'
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
