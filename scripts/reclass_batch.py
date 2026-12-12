@@ -686,6 +686,9 @@ def process_notice(
             for attachment in chosen:
                 data = download(attachment.url)
                 if data is None:
+                    # 다운로드 실패 사유를 남겨야 호출부가 일시 실패와 텍스트 없음을
+                    # 구분해 실패 기록에 넘길 수 있다.
+                    errors.append(f"{attachment.name}: download_failed")
                     continue
                 sha = hashlib.sha256(data).hexdigest()
                 target_file = work_dir / (

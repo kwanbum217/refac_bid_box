@@ -60,6 +60,11 @@ KAC_PREDECESSOR_NO_TABLE_IDS = (
     "SERVC_INST_KAC_20230731_INSURANCE",
     "SERVC_INST_KAC_20230731_SOFTWARE_SME",
 )
+# 2026-12-12 4개 업종 기관 자체 기준(E) 신규 3종은 조사표에서 배점한도·평점계수·통과점수는
+# 확보했지만 심사항목 정량 배점표 명세가 없어 표 없이 정량점수 직접 입력을 유지합니다.
+DTC_GENERAL_ID = "SERVC_INST_DTC_20241025_GENERAL"
+ANSAN_GENERAL_ID = "SERVC_INST_ANSAN_20240206_GENERAL"
+KRA_FACILITY_ID = "SERVC_INST_KRA_20220801_FACILITY"
 
 
 def _spec() -> dict:
@@ -85,6 +90,9 @@ def test_all_confirmed_rules_have_a_table_and_partial_rules_do_not() -> None:
     assert len(table_ids) == 76
     other_ids = {rule.rule_id for rule in INSTITUTION_RULES} - table_ids
     assert other_ids == {
+        DTC_GENERAL_ID,
+        ANSAN_GENERAL_ID,
+        KRA_FACILITY_ID,
         "SERVC_INST_KOGAS_20260709_GENERAL",
         "SERVC_INST_KOGAS_20260709_FACILITY",
         KOEM_NO_TABLE_ID,

@@ -68,7 +68,10 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # a45f7710ae621eb7 로 종전 값과 같습니다.
     "LOCAL_RULES": "9d5e476c3606d93e",
     "MOIS_ACADEMIC_BAND_RULES": "e7e2960460553ba0",
-    "INSTITUTION_RULES": "f37501c91f5cf496",
+    # 2026-12-12 4개 업종 기관 자체 기준(E) 대구교통공사·안산도시개발(주)·한국마사회
+    # 3종 추가로 f37501c91f5cf496 -> 2dd41dc8b4146cd7 로 갱신했습니다. LOCAL_RULES 와
+    # 전체 규칙 목록 지문은 그대로입니다.
+    "INSTITUTION_RULES": "2dd41dc8b4146cd7",
 }
 
 # main 의 vars(evaluation_rules) 이름 목록. 비공개 이름(_ 로 시작)도 포함합니다.

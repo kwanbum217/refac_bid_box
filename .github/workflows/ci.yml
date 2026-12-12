@@ -540,6 +540,14 @@ jobs:
       # 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
       - name: Run institution registry wiring tests
         run: uv run pytest tests/test_institution_registry_wiring_20261212.py -q -p no:cacheprovider
+      # 4개 업종 기관 자체 기준(E) 26건 가운데 원문 값이 있는 대구교통공사·안산도시개발(주)·
+      # 한국마사회·한국부동산원 규칙 등록을 전량 시험과 별도로 빠르게 확인합니다. 그 기관이
+      # 자기 기준을 인용한 공고가 기관 키를 받는지, 공고일이 판본 시행 전이거나 발행 기관이
+      # 다르거나 등록하지 않은 별표를 인용하면 키를 비우는지, 등록한 배점·평점계수·기준비율·
+      # 통과점수·낙찰하한율이 조사표 원문 값 그대로인지 봅니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 institution rules E tests
+        run: uv run pytest tests/test_institution_rules_e_20261212.py -q -p no:cacheprovider
       # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
       # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
       # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
@@ -916,6 +924,10 @@ jobs:
       - name: Run judge autopilot stage timeout tests
         run: uv run pytest tests/test_judge_autopilot_stage_timeout_20261213.py -q -p no:cacheprovider
 
+      # 게이트 증거 커밋 제목이 평가 커밋마다 달라지는지 확인합니다.
+      - name: Run judge autopilot evidence message tests
+        run: uv run pytest tests/test_judge_autopilot_evidence_message_20261213.py -q -p no:cacheprovider
+
       # 합의 골드를 승격 게이트의 평가 형식과 텍스트 폴더로 옮기는지 확인합니다.
       - name: Run judge autopilot gate gold tests
         run: uv run pytest tests/test_judge_autopilot_gate_gold_20261206.py -q -p no:cacheprovider
@@ -961,6 +973,23 @@ jobs:
       # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run judge shadow load coverage tests
         run: uv run pytest tests/test_judge_shadow_load_20261205.py -q -p no:cacheprovider
+
+      # 섀도 적재가 중단돼도 적재한 결과를 남기고 이어서 하는지 확인합니다.
+      - name: Run judge shadow load flush tests
+        run: uv run pytest tests/test_judge_shadow_load_flush_20261213.py -q -p no:cacheprovider
+
+      # 섀도 적재가 주 캐시에 없는 공고를 보조 캐시에서 읽는지 확인합니다.
+      - name: Run judge shadow load fallback cache tests
+        run: uv run pytest tests/test_judge_shadow_load_fallback_20261213.py -q -p no:cacheprovider
+
+      # 기준 판정도 빈 텍스트 미정이던 공고를 같은 미정 행으로 적재하는지 확인합니다.
+      - name: Run judge shadow load no-text tests
+        run: uv run pytest tests/test_judge_shadow_load_notext_20261213.py -q -p no:cacheprovider
+
+      # 재수집에 실패한 공고를 기록해 다음 실행이 같은 다운로드를 반복하지 않는지,
+      # 요청 상한에서 제한 시간 전에 스스로 멈추는지 확인합니다. 네트워크를 쓰지 않습니다.
+      - name: Run judge shadow load refetch failure tests
+        run: uv run pytest tests/test_judge_shadow_load_refetch_20261213.py -q -p no:cacheprovider
       # 합의 골드 투표 워커의 모델별 기동, 완료·시간 초과 회수, 투표표 검증과
       # 워크트리 경계 차단이 올바른지 확인합니다. 실제 Orca 워커는 띄우지 않습니다.
       - name: Run judge vote dispatch tests

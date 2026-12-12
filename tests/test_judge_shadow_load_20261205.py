@@ -250,6 +250,8 @@ def test_allow_refetch_uses_fake_download_and_judge(
     assert summary["inserted_rows"] == 1
     assert summary["coverage"] == 1.0
     assert len(downloads) == 1
+    assert summary.get("refetch_requests") == 1
+    assert summary.get("refetch_failures") == 0
     assert _method_row_count(isolated_db, RULE_VERSION) == 1
 
 
