@@ -581,6 +581,20 @@ class Autopilot:
             raise AutopilotError("timeouts.command은 양수여야 합니다.")
         return value
 
+    def _stage_timeout(self, stage: str) -> int:
+        """단계별 제한 시간. timeouts.<stage> 가 없으면 timeouts.command 를 쓴다.
+
+        섀도 적재는 직전 규칙 버전의 판정 행 전체를 다시 판정하므로 행 수에 비례해
+        길어진다. 2026-12-13 r15 22,409행 적재가 84분 걸려 공통 1800초를 넘었다.
+        """
+        raw = self.config["timeouts"].get(stage)
+        if raw is None:
+            return self._command_timeout()
+        value = int(raw)
+        if value <= 0:
+            raise AutopilotError(f"timeouts.{stage}은 양수여야 합니다.")
+        return value
+
     def _run(
         self,
         command: Sequence[str],
@@ -1657,6 +1671,9 @@ class Autopilot:
             "src/app/services/judge/plugins/method_reclass.py",
             "src/app/services/method_reclass_rules.py",
             "tests/test_judge_autopilot_rule_builder_20261205.py",
+            # 규칙 표가 바뀌면 이 시험의 해시 기준선도 함께 갱신해야 한다. 2026-12-12
+            # 빌더가 이 파일을 쓸 수 없어 버전 증가·해시 갱신을 빠뜨리고 게이트가 거부했다.
+            "tests/test_judge_stage3a_rule_table_20261205.py",
         ]
         scope_lines = "\n".join(f"  - {item}" for item in scope)
         return f"""role: builder
@@ -2082,7 +2099,7 @@ risk: high
                 "work_dir": str(self.paths["work_dir"] / "shadow"),
             },
         )
-        self._run(command, cwd=candidate_repo)
+        self._run(command, cwd=candidate_repo, timeout=self._stage_timeout("shadow"))
         # 후보 커밋 해시 기록 (병합 검증용)
         candidate_commit = self._git_output("rev-parse", "HEAD", cwd=candidate_repo)
         self.context["shadow"] = {

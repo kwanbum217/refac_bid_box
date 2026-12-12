@@ -899,6 +899,10 @@ jobs:
       - name: Run judge autopilot builder retry tests
         run: uv run pytest tests/test_judge_autopilot_builder_retry_20261206.py -q -p no:cacheprovider
 
+      # 빌더 허용 범위의 규칙 표 해시 시험과 섀도 단계 전용 제한 시간을 확인합니다.
+      - name: Run judge autopilot stage timeout tests
+        run: uv run pytest tests/test_judge_autopilot_stage_timeout_20261213.py -q -p no:cacheprovider
+
       # 합의 골드를 승격 게이트의 평가 형식과 텍스트 폴더로 옮기는지 확인합니다.
       - name: Run judge autopilot gate gold tests
         run: uv run pytest tests/test_judge_autopilot_gate_gold_20261206.py -q -p no:cacheprovider
