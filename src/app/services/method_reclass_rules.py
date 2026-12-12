@@ -545,6 +545,7 @@ _SIMPLE_LABOR_APPLIED = re.compile(
 _SIMPLE_LABOR_APPLIED_NEGATION = re.compile(r"적용하지않|적용되지않|미적용|적용제외")
 _INCHEON_REGION_NAME = "인천광역시"
 _ULSAN_REGION_NAME = "울산광역시"
+_SEOUL_REGION_NAME = "서울특별시"
 _INCHEON_OLD_EFFECTIVE_DATE = "2024-12-04"
 _INCHEON_CURRENT_EFFECTIVE_DATE = "2025-12-24"
 _INCHEON_OLD_EDITION = re.compile(r"제484호|2024\.12\.04\.?시행")
@@ -1906,6 +1907,22 @@ _LOCAL_NON_SIMPLE_WORK_WORDS = re.compile(
     r"|무인|시스템|근태|방범"
     r"|예초|전정|조경|수목|잔디|가로수|화훼|원예|정산"
 )
+# 공고명에 붙은 발주기관 이름은 업무 낱말이 아닙니다. '서울특별시교육청'의 '교육'이나
+# '기술교육원'의 '교육'을 기술·전문 용역 표지로 읽으면 청소·미화 공고를 단순노무로
+# 확정하지 못합니다. 기관 이름 꼬리만 지우고 업무 낱말은 그대로 읽습니다.
+_LOCAL_ORG_NAME_TOKENS = re.compile(
+    r"[가-힣]{0,8}(?:교육청|교육원|기술교육원|푸드통합지원센터|테크노파크|주민센터|보건소)"
+)
+# '청소대행'·'미화대행'의 '대행'은 업무 방식이지 다른 분야 표지가 아닙니다.
+# 업무 낱말은 남기고 '대행'만 지웁니다.
+_LOCAL_SIMPLE_WORK_DAESANG = re.compile(r"(청소|미화|환경|건물|시설)\s*대행")
+# 부산·서울·울산·전북·충북의 별표 1 은 '단순노무 외'와 '단순노무'를 행으로 나눠
+# 싣습니다. 같은 별표 번호가 두 세부유형에 걸려 별표만으로는 고를 수 없으므로,
+# 공고명 업무 낱말이 단순노무 하나로 읽히면 단순노무 행, 기술·전문 업무로 읽히면
+# 단순노무 외 행을 고릅니다. 어느 쪽인지 확정하지 못하면 키를 내지 않습니다.
+_LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS = frozenset(
+    {"부산광역시", _SEOUL_REGION_NAME, _ULSAN_REGION_NAME, "전북특별자치도", "충청북도"}
+)
 # 첨부 파일 이름에 붙는 문서 종류 표기입니다. 이 표기를 지운 뒤 남은 공고명만 업무
 # 낱말로 읽어, '설계내역서(2026년 청소 용역)' 같은 첨부 이름의 문서 종류가 청소 업무를
 # 덮거나 '설계' 표지로 잘못 막지 않게 합니다.
@@ -2043,17 +2060,34 @@ def _local_notice_titles(
     return titles
 
 
-def _local_context_service_type(context: Sequence[str]) -> str | None:
-    """공고명 업무 낱말로 단순노무 계열인지 정합니다. 그 밖에는 None 입니다.
+def _local_context_service_type(
+    context: Sequence[str], region_name: str | None = None
+) -> str | None:
+    """공고명 업무 낱말로 별표 1 의 행이나 단순노무 계열을 정합니다.
 
     문서 종류 표기를 지운 공고명에서 업무 낱말을 읽습니다. 기술·전문 용역 표지가 한
     제목에라도 있으면 그 공고는 단순노무로 확정하지 않습니다. 방역·차량 임차·폐토사
     처리·행사 대행처럼 업무 낱말 하나가 우연히 겹치는 공고를 단순노무로 잘못 읽으면
     낙찰하한율이 달라지므로, 확실할 때만 단순노무로 봅니다.
+
+    부산·서울·울산·전북·충북처럼 별표 1 하나가 '단순노무 외'와 '단순노무' 행을 함께
+    싣는 시·도에서는 업무 낱말이 단순노무로 읽히지 않고 기술·전문 업무로만 읽히면
+    '단순노무 외' 행(GENERAL)을 고릅니다. 폐기물·보험·소프트웨어처럼 전용 별표가
+    따로 있는 유형은 이 폴백으로 확정하지 않습니다.
     """
     sanitized = [_LOCAL_DOC_TITLE_TOKENS.sub(" ", text) for text in context]
+    sanitized = [_LOCAL_ORG_NAME_TOKENS.sub(" ", text) for text in sanitized]
+    sanitized = [_LOCAL_SIMPLE_WORK_DAESANG.sub(r"\1 ", text) for text in sanitized]
     if any(_LOCAL_NON_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
-        return None
+        if region_name not in _LOCAL_AMBIGUOUS_ANNEX_ROW_REGIONS:
+            return None
+        if any(
+            pattern.search(text) is not None
+            for text in sanitized
+            for pattern in _LOCAL_SPECIAL_ANNEX_WORK.values()
+        ):
+            return None
+        return "GENERAL"
     if any(_LOCAL_SIMPLE_WORK_WORDS.search(text) is not None for text in sanitized):
         return "SIMPLE_LABOR"
     return None
@@ -2105,11 +2139,12 @@ def _local_context_rule_key(
     for _segment, text in prepared:
         sentences = _local_sentences(text)
         for index, compact in enumerate(sentences):
-            if not _local_citation_shape(compact) or _is_attached_document_row(compact):
+            citation = _join_annex_band_sentence(compact, sentences, index)
+            if not _local_citation_shape(citation) or _is_attached_document_row(citation):
                 continue
             regions = {
                 _LOCAL_REGION_ALIASES[match.group()]
-                for match in _LOCAL_REGION_PATTERN.finditer(compact)
+                for match in _LOCAL_REGION_PATTERN.finditer(citation)
             }
             if len(regions) != 1:
                 continue
@@ -2120,14 +2155,14 @@ def _local_context_rule_key(
             subtype_window = sentences[index : index + 2]
             if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in subtype_window):
                 continue
-            service_type = _local_annex_service_type(compact, gb_edition)
+            service_type = _local_annex_service_type(citation, gb_edition)
             if service_type is not None:
                 # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
                 # 별표 번호만으로 세부유형을 확정하지 않습니다.
-                last_annex = list(_LOCAL_ANNEX_REF.finditer(compact))
+                last_annex = list(_LOCAL_ANNEX_REF.finditer(citation))
                 if (
                     last_annex
-                    and re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", compact[last_annex[-1].end() :])
+                    and re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", citation[last_annex[-1].end() :])
                     is not None
                 ):
                     service_type = None
@@ -2139,22 +2174,22 @@ def _local_context_rule_key(
                     special.search(title) is not None for title in titles
                 ):
                     continue
-            if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(compact) is not None:
+            if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
                 service_type = "SIMPLE_LABOR"
             if (
                 service_type is None
                 and region_name in _LOCAL_GENERAL_CATEGORY_REGIONS
-                and _LOCAL_GENERAL_CATEGORY.search(compact) is not None
+                and _LOCAL_GENERAL_CATEGORY.search(citation) is not None
             ):
                 service_type = "GENERAL"
             if service_type is None:
                 if notice_date is None:
                     continue
-                service_type = _local_context_service_type(titles)
+                service_type = _local_context_service_type(titles, region_name)
             if service_type is None:
                 continue
             key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
-            if key is None or not _local_rule_citation_matches(compact, key):
+            if key is None or not _local_rule_citation_matches(citation, key):
                 continue
             if key not in found:
                 found.append(key)
@@ -2169,9 +2204,32 @@ def _local_citation_shape(compact: str) -> bool:
         return False
     if "세부기준" not in compact and "세부지침" not in compact:
         return False
-    if not _has_local_citation_verb(compact):
+    # '[별표1]4. 추정가격 5억원 미만 2억원 이상인 용역'처럼 별표 번호와 추정가격
+    # 구간을 함께 밝힌 문장은 참고 목록이 아니라 적용 근거 문장입니다. 기준명·별표·
+    # 구간이 한 문장에 있으면 결정 어구가 다음 문장으로 넘어가도 인용으로 읽습니다.
+    if not _has_local_citation_verb(compact) and (
+        _LOCAL_ANNEX_REF.search(compact) is None or "추정가격" not in compact
+    ):
         return False
     return _LOCAL_REGION_PATTERN.search(compact) is not None
+
+
+# '[별표1]4.'·'〈별표1〉의3.'처럼 별표를 닫은 뒤 구간 번호만 남은 문장은 다음 줄의
+# '추정가격 … 구간'과 한 문장입니다. 문장 분할을 바꾸면 같은 단락을 읽는 다른 규칙
+# 경로까지 달라지므로, 시·도 기준 인용 폴백 안에서만 두 문장을 이어 읽습니다.
+_DANGLING_ANNEX_ENUMERATION = re.compile(r"[\])}〉】>]\s*(?:의\s*)?[^\s.]{0,2}\d+\.$")
+
+
+def _join_annex_band_sentence(compact: str, sentences: Sequence[str], index: int) -> str:
+    """별표 닫힘 뒤 구간 번호만 남은 인용 문장을 다음 추정가격 문장과 잇습니다."""
+    if _DANGLING_ANNEX_ENUMERATION.search(compact) is None:
+        return compact
+    if index + 1 >= len(sentences):
+        return compact
+    following = sentences[index + 1]
+    if not following.startswith("추정가격"):
+        return compact
+    return compact + following
 
 
 def _local_rule_key(text: _NormalizedText) -> str | None:

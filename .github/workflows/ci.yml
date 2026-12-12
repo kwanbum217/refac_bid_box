@@ -502,6 +502,12 @@ jobs:
       # 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run Gyeonggi edition registry tests
         run: uv run pytest tests/test_local_registry_gg_r2_20261208.py -q -p no:cacheprovider
+      # 별표 1 한 별표가 '단순노무 외'와 '단순노무' 행을 함께 싣는 부산·서울·울산·
+      # 전북·충북의 행 선택과 경북 1571·1568, 경기 751 생활폐기물·748 보험 판본
+      # 선택을 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run annex map registry tests
+        run: uv run pytest tests/test_annex_map_registry_20261212.py -q -p no:cacheprovider
       # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량
       # 시험과 별도로 빠르게 확인합니다. 판본이 둘 이상인 지역에서 공고일이나 인용
       # 예규·공고 번호로 구판·신판을 가르는지, notice_date 가 없으면 종전 최신판
