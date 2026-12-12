@@ -480,6 +480,12 @@ jobs:
       # 닿지 않습니다.
       - name: Run Gyeongbuk edition selection tests
         run: uv run pytest tests/test_gb1568_edition_select_20261208.py -q -p no:cacheprovider
+      # 시·도 일반용역 세부기준 인용 폴백을 전량 시험과 별도로 빠르게 확인합니다.
+      # 별표 매핑·미등록 별표·업무 낱말 경로의 회수와 후보 2개·번호 불일치·시행
+      # 구간 밖·공고일 없음의 거부를 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·
+      # Docker·네트워크에 닿지 않습니다.
+      - name: Run local citation fallback tests
+        run: uv run pytest tests/test_core4_citation_fallback_20261208.py -q -p no:cacheprovider
       # 경기도 예규 제744호 판 등록과 별표 번호 메타데이터 회귀를 전량 시험과 별도로
       # 빠르게 확인합니다. 744 판 5종 값이 원문과 같은지, 공고일만으로 744 판을 고르지
       # 않는지, 공고문이 제744호를 명시 인용한 경우에만 별표 1-5 를 744 판 기타
