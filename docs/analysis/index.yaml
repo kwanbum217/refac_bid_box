@@ -753,6 +753,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_annex_map_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 'D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일'
 - path: docs/analysis/core4_djgb_keyword_map_20261212.md
   date: '2026-12-12'
   topic: 기타
