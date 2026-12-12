@@ -248,3 +248,26 @@
 - 공고일: `uv run python scripts/db_readonly_query.py --sql "SELECT bid_ntce_no, bid_ntce_ord, DATE_FORMAT(bid_ntce_dt,'%Y-%m-%d') FROM bid_announcements WHERE ..." --format json`.
 - 해시: `shasum -a 256 <파일>`.
 - 문서 검증: `python3 scripts/validate_agent_rules.py --quiet`, `uv run pytest tests/test_validate_doc_links.py -q`.
+
+---
+
+## 9. DJGBI 재동기화 검증 (2026-12-12)
+
+DJGBI 브랜치(`bd60e213`, 대전·경북 4개 업종 업무 낱말 폴백)를 main(`01e5f253`, IN488 인천 488호 판본 선택·INSTW2 기관 레지스트리 연결)에 `git merge main` 으로 재동기화했다. 충돌 파일 두 개는 두 변경 의도를 모두 남기는 방식으로 해소했다.
+
+| 파일 | 해소 방식 |
+| --- | --- |
+| `src/app/services/method_reclass_rules.py` | 판정 마지막 수단 순서를 시·도 폴백(`_local_word_fallback_rule_key`) -> 기관 레지스트리(`_institution_registry_key`)로 두어, 대전·경북 낱말 폴백이 살아 있고 기관 레지스트리는 시·도 판정이 하나도 확정되지 않은 문서에만 쓰인다 |
+| `.github/workflows/ci.yml` | 대전·경북 낱말 폴백 시험 단계와 기관 레지스트리 연결 시험 단계를 모두 남긴다 |
+
+원문 캐시 33,699건을 기준(main `01e5f253`) 코드와 재동기화 뒤 HEAD 코드로 각각 `judge_notice_texts` 재판정해 대조했다. 공고일은 `bid_announcements` 단일 SELECT 결과를 썼다.
+
+| 항목 | 건수 |
+| --- | --- |
+| 재판정 대상 | 33,699 |
+| 기존 키 소실 | 0 |
+| 기존 키 교체 | 1 |
+| 새 키 | 4 |
+| 판정 오류 | 0 |
+
+변경 5건은 재동기화 전 리뷰된 목록과 같다. 포항 3건(`R26BK01264045_000`, `R26BK01284090_000`, `R26BK01365852_000`)은 경북 예규 제1571호 시행(2026-01-08) 뒤 공고문 [별표4] 명시로 `SERVC_LOCAL_GB_20260108_ATTACH_04` 를 얻었고, 정답 세트 2건은 `R26BK01271927_000`(별표1 -> 별표4)과 `R26BK01365865_000`(대전 2026-01-01 별표1-1)이다. 변경 목록 원본은 `.orca/evidence/djgb_changed_r3.tsv` 에 있다.

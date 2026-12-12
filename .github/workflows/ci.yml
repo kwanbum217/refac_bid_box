@@ -509,6 +509,16 @@ jobs:
       # 네트워크에 닿지 않습니다.
       - name: Run local edition selection tests
         run: uv run pytest tests/test_local_edition_select_general_20261208.py -q -p no:cacheprovider
+      # 대전·경북 4개 업종 공고의 업무 낱말 폴백을 전량 시험과 별도로 빠르게 확인합니다.
+      # 판정 확정 56건이 정답 세트와 같은 규칙 키를 얻는지, 가운뎃점(U+30FB) 표기를
+      # 읽는지, 공고일이 없거나 판본 시행 전이면 폴백을 쓰지 않는지, 충돌 낱말과
+      # 발주기관 이름이 업무 낱말로 오인되지 않는지 봅니다. 인용문이 별표·세부유형
+      # (예: [별표 1-2] 소프트웨어용역)을 밝히면 공고명 업무 낱말이 그와 다른 키를
+      # 내지 않고, 공고명에 업무 낱말이 없으면 본문 용역내용 열거로 키를 내지 않는지도
+      # 함께 봅니다. 이 시험은 정답 세트 TSV 를 읽기만 하고, SQLite 인메모리만 쓰며
+      # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Daejeon and Gyeongbuk keyword fallback tests
+        run: uv run pytest tests/test_djgb_keyword_fallback_20261212.py -q -p no:cacheprovider
       # 기관 자체 적격심사 기준 레지스트리(evaluation_rules_institution) 연결 회귀를
       # 전량 시험과 별도로 빠르게 확인합니다. 원문으로 등록된 기관(한국석유공사·
       # 인천공항시설관리) 기준을 인용하고 공고일이 판본 시행 구간에 드는 공고만

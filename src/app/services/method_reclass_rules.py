@@ -634,13 +634,92 @@ _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
 # '정보통신'은 부분문자열로 대조하면 정보통신공사·정보통신망·정보통신부 같은 다른
 # 업종·기관 낱말까지 SW 세부유형으로 잡습니다. 용역 표기와 붙은 형태만 SW 로 봅니다.
 _ICT_SERVICE_MARKER = re.compile(r"정보통신\s*(?:용역|\(?\s*SW\s*\)?|소프트웨어)")
-# 광주광역시 별표 1-1 은 청소·시설물경비·시설물관리용역을 한 이름으로 묶어 인쇄합니다.
-# 이 표기는 '단순노무' 낱말 없이 세부유형을 밝히므로, 시·도 일반용역 기준 인용 문장에서
-# 단순노무 별표를 고르는 표지로 씁니다. 세 낱말이 구분자와 함께 붙은 형태만 읽습니다.
-_GWANGJU_SIMPLE_LABOR_MARKER = re.compile(r"청소[,·ㆍ]시설물경비[,·ㆍ]시설물관리")
+# 광주광역시 별표 1-1 과 대전광역시 별표 6 은 청소·시설물경비·시설물관리용역을 한
+# 이름으로 묶어 인쇄합니다. 이 표기는 '단순노무' 낱말 없이 세부유형을 밝히므로, 시·도
+# 일반용역 기준 인용 문장에서 단순노무 별표를 고르는 표지로 씁니다. 세 낱말이 구분자와
+# 함께 붙은 형태만 읽고, 가운뎃점은 U+00B7·U+318D·U+30FB(・)와 쉼표를 모두 받습니다.
+_SIMPLE_LABOR_SERVICE_MARKER = re.compile(r"청소[,·ㆍ・]시설물경비[,·ㆍ・]시설물관리")
 # '단순노무 외'처럼 별표 번호 없이 일반용역만 가리키는 문장에서 후보가 되는 세부유형입니다.
 # 보험·시설분야·수리점검처럼 고유 표기로 따로 인용하는 유형은 후보에서 뺍니다.
 _GENERIC_SERVICE_TYPES = frozenset({"GENERAL", "WASTE", "WASTE_HOUSEHOLD", "LAND_TRANSPORT", "SW"})
+# 대전광역시·경상북도는 일반용역 후보가 단순노무와 기타 일반 두 갈래로 갈려, 별표·세부
+# 유형 표기가 없는 인용만으로는 어느 쪽인지 정할 수 없습니다. 두 지역만 공고명 낱말로
+# 세부유형을 보충합니다(docs/analysis/core4_djgb_keyword_map_20261212.md 6.3절).
+# 낱말 목록은 조사 문서의 판정표에서 확정한 업무만 싣고, 한 낱말이 두 묶음에 걸치거나
+# 원문 낱말이 아니면 확정하지 않습니다. 본문의 용역내용·업무개요 문장은 업무 범위 소개라
+# 근거로 쓰지 않습니다(_local_work_context).
+_LOCAL_WORD_RULES: dict[str, dict[str, tuple[str, ...]]] = {
+    "대전광역시": {
+        "SIMPLE_LABOR": (
+            "청소",
+            "청결",
+            "미화",
+            "실내공기정화",
+            "시설물경비",
+            "시설물관리",
+            "시설관리",
+            "청사관리",
+            "건물관리",
+            "경비",
+            "경호",
+            "방호",
+            "순찰",
+            "주차관리",
+            "주차장관리",
+        ),
+        "GENERAL": (
+            "파견",
+            "인력공급",
+            "인력파견",
+            "직업소개",
+            "취업지원",
+            "고용지원",
+            "행사",
+            "검침",
+            "컨설팅",
+            "통역",
+            "번역",
+        ),
+    },
+    "경상북도": {
+        # 원가계산서 단순노무종사원 노임단가 조건을 함께 확인한 뒤에만 씁니다.
+        "SIMPLE_LABOR": ("청소", "미화", "검침", "단순경비", "행사보조", "인력지원"),
+        "GENERAL": (
+            "파견",
+            "직업소개",
+            "시설물관리",
+            "시설물경비",
+            "방역",
+            "소독",
+            "행사기획",
+            "컨설팅",
+        ),
+    },
+}
+# 한 낱말이 두 묶음 사이에서 갈리는 표기입니다. 이 표기가 있으면 업무 낱말 폴백을 쓰지
+# 않습니다. 대전의 '방역·소독'은 청소에 부수한 방제인지 독립 용역인지, '보안'은 건물
+# 경비인지 정보보안 유지보수인지 원문만으로 정할 수 없습니다. 경북의 '경비시스템'과
+# '시설물경비'는 단순경비(별표 1)와 시설물경비(별표 4)의 경계라 확정하지 않습니다.
+_LOCAL_WORD_CONFLICTS: dict[str, tuple[str, ...]] = {
+    "대전광역시": ("방역", "소독", "보안"),
+    "경상북도": ("경비시스템", "시설물경비"),
+}
+# 공고명 앞에 붙는 발주기관 이름입니다. '대전시설관리공단'처럼 기관명에 업무 낱말이
+# 들어 있으면 공고 업무로 오인하므로, 기관 표기를 먼저 지우고 비교합니다.
+_LOCAL_ISSUER_NAME = re.compile(
+    r"\(재\)|\(주\)|㈜"
+    r"|[가-힣]{0,12}(?:공단|공사|시청|구청|군청|도청|교육청|사업소|출장소|재단|진흥원|협회|조합)"
+)
+# 경상북도 단순노무는 원문 제2조 3이 '원가계산서에 단순노무종사원 노임단가를 인건비
+# 기준단가로 적용하는 용역'이라는 산정 조건을 함께 요구합니다. 이 조건이 없으면 청소
+# 제목이어도 별표 4 기타 일반용역이므로, 업무 낱말만으로 단순노무를 확정하지 않습니다.
+_SIMPLE_LABOR_COST_BASIS = re.compile(
+    r"단순노무종사원[^.]{0,40}노임단가|노임단가[^.]{0,40}단순노무종사원"
+)
+# 판본 시행일 전에는 그 판본의 별표 번호를 재사용하지 않습니다. 경북 예규 제1571호
+# (시행 2026-01-08)와 제1568호는 별표 4가 각각 기타 일반용역·폐기물이라, 공고일이
+# 시행 전이면 업무 낱말 폴백을 적용하지 않습니다(같은 문서 6.4절).
+_LOCAL_WORD_FALLBACK_EDITION_GUARDS: dict[str, str] = {_GB_REGION_NAME: _GB_CURRENT_EFFECTIVE_DATE}
 # '단순노무 외'·'단순노무외'·'단순노무 이외'는 단순노무가 아닌 일반용역을 가리킵니다.
 # 이 표기를 '단순노무'로 읽으면 시·도 일반용역 별표 대신 단순노무 별표가 붙습니다.
 # '단순노무용역은 제외합니다'·'단순노무, 청소, 경비 등은 제외'처럼 업무 범위에서
@@ -962,7 +1041,7 @@ def _local_service_type(compact: str) -> str | None:
     for marker, service_type in _LOCAL_SERVICE_MARKERS:
         if marker in scan and service_type not in found:
             found.append(service_type)
-    if _GWANGJU_SIMPLE_LABOR_MARKER.search(scan) is not None and "SIMPLE_LABOR" not in found:
+    if _SIMPLE_LABOR_SERVICE_MARKER.search(scan) is not None and "SIMPLE_LABOR" not in found:
         found.append("SIMPLE_LABOR")
     if _ICT_SERVICE_MARKER.search(scan) is not None and "SW" not in found:
         found.append("SW")
@@ -2104,6 +2183,7 @@ def _local_context_rule_key(
     세부유형을 확정하지 않습니다.
     """
     titles = _local_notice_titles(prepared)
+    explicit_types: dict[str, str | None] = {}
     found: list[str] = []
     for _segment, text in prepared:
         sentences = _local_sentences(text)
@@ -2126,7 +2206,10 @@ def _local_context_rule_key(
             service_type = _local_annex_service_type(compact, gb_edition)
             if service_type is not None:
                 # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
-                # 별표 번호만으로 세부유형을 확정하지 않습니다.
+                # 별표 번호만으로 세부유형을 확정하지 않습니다. 다만 두 후보 지역
+                # (대전·경북)의 현행 판본은 별표표가 세부유형을 하나로 정하므로, 별표가
+                # 문장 끝에서 끊겼다고 공고명 업무 낱말로 대신 고르지 않습니다. 대신
+                # _local_word_fallback_rule_key 가 별표표를 먼저 읽습니다.
                 last_annex = list(_LOCAL_ANNEX_REF.finditer(compact))
                 if (
                     last_annex
@@ -2134,6 +2217,10 @@ def _local_context_rule_key(
                     is not None
                 ):
                     service_type = None
+                    if region_name in _LOCAL_WORD_RULES and (
+                        region_name != _GB_REGION_NAME or gb_edition == _GB_CURRENT_EFFECTIVE_DATE
+                    ):
+                        continue
             if service_type is not None:
                 # 폐기물·시설·보험·소프트웨어 별표는 공고 주제가 그 분야라는 표지가
                 # 함께 있어야 합니다. 표지가 없으면 별표 번호만으로 키를 내지 않습니다.
@@ -2154,6 +2241,17 @@ def _local_context_rule_key(
                 if notice_date is None:
                     continue
                 service_type = _local_context_service_type(titles)
+                if service_type is not None and region_name in _LOCAL_WORD_RULES:
+                    # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
+                    # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
+                    # 뒤집지 않고 키를 비웁니다.
+                    if region_name not in explicit_types:
+                        explicit_types[region_name] = _local_citation_service_type(
+                            prepared, region_name
+                        )
+                    explicit_type = explicit_types[region_name]
+                    if explicit_type is not None and explicit_type != service_type:
+                        service_type = None
             if service_type is None:
                 continue
             key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
@@ -2162,6 +2260,154 @@ def _local_context_rule_key(
             if key not in found:
                 found.append(key)
     return found[0] if len(found) == 1 else None
+
+
+def _strip_local_issuer_name(text: str) -> str:
+    """공고명에서 발주기관 이름을 지웁니다.
+
+    '대전시설관리공단 청소용역'의 '시설관리'는 발주기관 이름이지 업무가 아니므로,
+    기관 표기를 먼저 지운 뒤 업무 낱말을 읽습니다.
+    """
+    return _LOCAL_ISSUER_NAME.sub(" ", text)
+
+
+def _has_simple_labor_cost_basis(text: str) -> bool:
+    """원문이 원가계산서 단순노무종사원 노임단가를 인건비 기준단가로 적용하는지 봅니다."""
+    return _SIMPLE_LABOR_COST_BASIS.search(text) is not None
+
+
+def _local_reference_regions(prepared: Sequence[tuple[TextSegment, _NormalizedText]]) -> set[str]:
+    """문서가 인용한 시·도 일반용역 적격심사 세부기준의 시·도 집합입니다.
+
+    기준 이름 인용만 보고 적용 어구는 요구하지 않습니다. 인용 문장에 적용 어구가 없는
+    공고도 업무 낱말 폴백 대상이기 때문입니다. 대신 이 폴백은 문서에 키가 하나도 없을
+    때만 돌므로, 기준 이름만 나열한 참고 문단은 다른 근거 키를 밀어내지 않습니다.
+    """
+    regions: set[str] = set()
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if "적격심사" not in compact or "일반용역" not in compact:
+                continue
+            if "세부기준" not in compact and "세부지침" not in compact:
+                continue
+            region_name = _local_region_name(compact)
+            if region_name is not None:
+                regions.add(region_name)
+    return regions
+
+
+def _local_work_context(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> tuple[str, str]:
+    """업무 낱말을 읽을 공고명 문맥과 원가조건 확인용 원문 전체 텍스트를 함께 줍니다.
+
+    업무 낱말은 공고명(용역명·사업명·첨부 제목)에서만 읽습니다. 본문의 용역내용·업무개요
+    문장은 업무 범위를 소개하는 서술이라, 같은 공고의 인용 기준이 다른 세부유형을 밝혀도
+    (예: 소프트웨어용역 별표 인용 + 본문 '청소' 열거) 적용 세부유형을 뒤집습니다. 그래서
+    본문은 경상북도 원가조건(_has_simple_labor_cost_basis)만 확인하고 업무 낱말 근거로
+    쓰지 않습니다. 공고명은 발주기관 이름을 지운 뒤 비교합니다.
+    """
+    titles = [_strip_local_issuer_name(title) for title in _local_notice_titles(prepared)]
+    body = " ".join(text.compact for _segment, text in prepared)
+    return " ".join(titles), body
+
+
+def _local_word_fallback_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    gb_edition: str | None,
+) -> str | None:
+    """일반용역 후보가 둘인 대전·경북 공고의 세부유형을 업무 낱말로 보충합니다.
+
+    조건은 조사 문서 6.3·6.4절과 같습니다. 문서가 한 시·도의 일반용역 세부기준만
+    인용하고, 공고명 낱말이 한 규칙 묶음에만 걸리며, 충돌 낱말이 없고, 공고일로 판본을
+    고를 수 있을 때만 그 규칙 키를 냅니다. 별표 번호가 하나이고 그 시·도의 별표표가
+    세부유형을 하나로 정하면 별표를 업무 낱말보다 먼저 쓰며, 인용 문장이 별표나
+    세부유형을 명시했는데 낱말 쪽 세부유형과 다르면 키를 내지 않습니다. 경상북도
+    단순노무는 원가조건이 함께 있어야 하고, 예규 제1571호 시행 전 공고는 별표 번호
+    의미가 달라 폴백을 쓰지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    regions = _local_reference_regions(prepared)
+    if len(regions) != 1:
+        return None
+    region_name = next(iter(regions))
+    word_rules = _LOCAL_WORD_RULES.get(region_name)
+    if word_rules is None:
+        return None
+    guard = _LOCAL_WORD_FALLBACK_EDITION_GUARDS.get(region_name)
+    if guard is not None and notice_date < date.fromisoformat(guard):
+        return None
+    context, body = _local_work_context(prepared)
+    if any(word in context for word in _LOCAL_WORD_CONFLICTS.get(region_name, ())):
+        return None
+    service_type = _local_single_annex_type(prepared, region_name, gb_edition)
+    if service_type is None or service_type not in word_rules:
+        hits = {
+            candidate
+            for candidate, words in word_rules.items()
+            if any(word in context for word in words)
+        }
+        if len(hits) != 1:
+            return None
+        service_type = hits.pop()
+    # 공고문이 별표·세부유형을 명시하면(예: '[별표 1-2] 소프트웨어용역') 업무 낱말이 그와
+    # 다른 세부유형을 가리켜도 낱말 쪽 키를 내지 않습니다. 인용이 확정한 세부유형의 규칙이
+    # 레지스트리에 없으면(대전 소프트웨어) 다른 별표로 근사하지 않고 키를 비웁니다.
+    explicit = _local_citation_service_type(prepared, region_name)
+    if explicit is not None and explicit != service_type:
+        return None
+    if (
+        region_name == _GB_REGION_NAME
+        and service_type == "SIMPLE_LABOR"
+        and not _has_simple_labor_cost_basis(body)
+    ):
+        return None
+    return _local_edition_effective_rule_key(region_name, service_type, notice_date)
+
+
+def _local_citation_service_type(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+) -> str | None:
+    """문서의 시·도 기준 인용 문장이 세부유형 낱말로 밝힌 세부유형을 줍니다.
+
+    별표 번호는 읽지 않습니다. 대전 `[별표 6]` 은 입찰가격평가기준을 가리키는 공통
+    별표라 세부유형 별표가 아니고, 레지스트리 별표표도 이 번호를 폐기물로 적고 있습니다.
+    문장에 적힌 세부유형 낱말(소프트웨어용역·청소·시설물경비·시설물관리용역 등)만 읽고,
+    문장마다 다른 세부유형이 나오면 하나를 고르지 않고 None 입니다.
+    """
+    found: set[str] = set()
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if _local_region_name(compact) != region_name:
+                continue
+            if not _local_citation_shape(compact):
+                continue
+            service_type = _local_service_type(compact)
+            if service_type is not None:
+                found.add(service_type)
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _local_single_annex_type(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+    gb_edition: str | None,
+) -> str | None:
+    """문서 인용 문장의 별표 번호 하나가 그 시·도에서 가리키는 세부유형을 줍니다."""
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if _local_region_name(compact) != region_name:
+                continue
+            tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(compact)}
+            if len(tokens) != 1:
+                continue
+            annex_type = _local_annex_service_type(compact, gb_edition)
+            if annex_type is not None:
+                return annex_type
+    return None
 
 
 def _local_citation_shape(compact: str) -> bool:
@@ -2671,6 +2917,11 @@ def _document_rule_key(
         context_key = _local_context_rule_key(prepared, notice_date, gb_edition)
         if context_key is not None:
             return context_key
+        # 일반용역 후보가 둘인 대전·경북은 공고명 업무 낱말과 공고일 판본으로 고릅니다.
+        # 시·도 판정의 마지막 수단이므로 기관 자체 기준 레지스트리보다 먼저 봅니다.
+        word_key = _local_word_fallback_rule_key(prepared, notice_date, gb_edition)
+        if word_key is not None:
+            return word_key
         # 시·도·조달청·행안부 판정이 하나도 확정되지 않은 문서만 기관 자체 기준
         # 레지스트리를 봅니다. 이미 키가 있으면 그 키를 바꾸지 않습니다.
         return _institution_registry_key(prepared, notice_date)
