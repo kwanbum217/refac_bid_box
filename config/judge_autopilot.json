@@ -23,7 +23,8 @@
   },
   "timeouts": {
     "command": 1800,
-    "builder": 14400
+    "builder": 14400,
+    "shadow": 10800
   },
   "deploy": {
     "health_url": "http://127.0.0.1:8000/api/v1/health/ready",
