@@ -465,6 +465,14 @@ jobs:
       # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run Incheon simple labor marker key tests
         run: uv run pytest tests/test_incheon_simple_labor_marker_key_20261208.py -q -p no:cacheprovider
+      # 인천광역시 일반용역 적격심사 세부기준 후속 판(예규 제488호, 시행 2025-12-24)
+      # 별표 1·2 판본 선택 회귀를 전량 시험과 별도로 빠르게 확인합니다. 별표 2 는
+      # 제488호 판 값이 제484호와 같아 새 규칙 ID 없이 시행 구간 메타데이터로 잇는지,
+      # 일반용역·폐기물 공고가 인용 예규 번호와 공고일로 제484호/제488호 판을 고르는지,
+      # 두 번호를 함께 인용하면 현행 인용을 우선하는지 봅니다. SQLite 인메모리만 쓰고
+      # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Incheon edition 488 tests
+        run: uv run pytest tests/test_incheon_edition_488_20261212.py -q -p no:cacheprovider
       # 4개 업종 공고의 시·도 별표 미등록(원인 D) 회수를 전량 시험과 별도로 빠르게
       # 확인합니다. 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리)과
       # 인천광역시 예규 제484호 별표 2 폐기물처리용역의 규칙 값, 별표를 적은 공고와
@@ -480,6 +488,12 @@ jobs:
       # 닿지 않습니다.
       - name: Run Gyeongbuk edition selection tests
         run: uv run pytest tests/test_gb1568_edition_select_20261208.py -q -p no:cacheprovider
+      # 시·도 일반용역 세부기준 인용 폴백을 전량 시험과 별도로 빠르게 확인합니다.
+      # 별표 매핑·미등록 별표·업무 낱말 경로의 회수와 후보 2개·번호 불일치·시행
+      # 구간 밖·공고일 없음의 거부를 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·
+      # Docker·네트워크에 닿지 않습니다.
+      - name: Run local citation fallback tests
+        run: uv run pytest tests/test_core4_citation_fallback_20261208.py -q -p no:cacheprovider
       # 경기도 예규 제744호 판 등록과 별표 번호 메타데이터 회귀를 전량 시험과 별도로
       # 빠르게 확인합니다. 744 판 5종 값이 원문과 같은지, 공고일만으로 744 판을 고르지
       # 않는지, 공고문이 제744호를 명시 인용한 경우에만 별표 1-5 를 744 판 기타
