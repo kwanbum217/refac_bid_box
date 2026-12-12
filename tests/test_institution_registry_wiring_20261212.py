@@ -105,8 +105,8 @@ def test_notice_without_notice_date_stays_unmapped() -> None:
     _expect_rule_key(verdict, None)
 
 
-def test_unregistered_institution_stays_unmapped() -> None:
-    """기관 레지스트리에 없는 기관(대구교통공사)은 종전처럼 키를 주지 않는다."""
+def test_registered_institution_with_other_annex_stays_unmapped() -> None:
+    """대구교통공사는 등록됐지만 보험용역 별표 6 은 그 기관 규칙의 별표 1 이 아니라 키를 주지 않는다."""
     verdict = _judge(
         (
             "대구교통공사 용역 입찰공고. 나. 낙찰자 결정방법 : 적격심사 낙찰제",
