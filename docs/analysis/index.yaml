@@ -777,6 +777,12 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 1,335건 rule_key 미부여 341건 원인 분류와 수정 우선순위
+- path: docs/analysis/core4_src_round3_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보'
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
