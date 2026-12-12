@@ -102,6 +102,16 @@ LEVEL1_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
 GATE_EVIDENCE_COMMIT_MESSAGE = "chore: 판정 승격 증거를 기록한다"
 
 
+def gate_evidence_commit_message(evaluated_commit: str) -> str:
+    """평가한 후보 커밋을 제목에 넣는다.
+
+    게이트는 main 이 움직일 때마다 후보를 rebase 하고 증거를 다시 커밋한다. 제목이 늘
+    같으면 커밋 메시지 검사기의 반복 금지(최근 40개 중 2회)에 걸려 세 번째 게이트가
+    거부된다(2026-12-13).
+    """
+    return f"{GATE_EVIDENCE_COMMIT_MESSAGE}({evaluated_commit[:8]} 평가)"
+
+
 def _lock_nonblocking(fd: int) -> None:
     if sys.platform == "win32":
         import msvcrt
@@ -1991,7 +2001,14 @@ risk: high
             )
         self._bind_evidence_capsule(candidate_repo, relative)
         committed = self._run(
-            ["git", "commit", "-m", GATE_EVIDENCE_COMMIT_MESSAGE, "--", relative.as_posix()],
+            [
+                "git",
+                "commit",
+                "-m",
+                gate_evidence_commit_message(evaluated_commit),
+                "--",
+                relative.as_posix(),
+            ],
             cwd=candidate_repo,
             check=False,
         )
