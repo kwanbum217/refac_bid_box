@@ -61,8 +61,8 @@ def test_r15_positive_qualification_lowest_price_priority_negotiation_no_false_p
 
 
 def test_r15_rule_version_updated() -> None:
-    """규칙 버전이 r15로 갱신되었는지 확인."""
-    assert RULE_VERSION == "r15-20261205"
+    """규칙 버전이 r15 이후로 갱신되었는지 확인(승격마다 올라간다)."""
+    assert int(RULE_VERSION.split("-")[0][1:]) >= 15
 
 
 def test_r15_new_rules_in_pattern_specs() -> None:
@@ -100,3 +100,82 @@ def test_r15_positive_qualification_lowest_price_priority_negotiation_pattern_ex
     normalized = _normalize(text)
     # 공백 제거 후 패턴과 정확히 일치해야 함
     assert "(적격심사)최저가업체우선협상" in normalized.compact
+
+
+def test_r15_negative_method_selection_highest_score_matches() -> None:
+    """최고점수를 받은 자를 공법선정자로 선정한다 → not_qualification."""
+    text = "최고점수를 받은 자를 공법선정자로 선정한다."
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_method_selection_highest_score"
+    assert verdict.reason == "explicit_negation"
+    assert "최고점수를 받은 자를 공법선정자로 선정한다" in (verdict.quote or "")
+
+
+def test_r15_negative_method_selection_highest_score_short_matches() -> None:
+    """최고점을 획득한 공법 선정 → not_qualification."""
+    text = "낙찰자 결정: 최고점을 획득한 공법 선정"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_method_selection_highest_score_short"
+    assert verdict.reason == "explicit_negation"
+    assert "최고점을 획득한 공법 선정" in (verdict.quote or "")
+
+
+def test_r15_negative_price_evaluation_lowest_proposal_matches() -> None:
+    """- 가격평가 : 제안 최저가 평가 방식 → not_qualification."""
+    text = "- 가격평가 : 제안 최저가 평가 방식"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_price_evaluation_lowest_proposal"
+    assert verdict.reason == "explicit_negation"
+    assert "가격평가 : 제안 최저가 평가 방식" in (verdict.quote or "")
+
+
+def test_r15_new_rules_in_pattern_specs_extended() -> None:
+    """새 규칙 3개가 PATTERN_SPECS에 등록되었는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
+    assert "negative_method_selection_highest_score" in rule_ids
+    assert "negative_method_selection_highest_score_short" in rule_ids
+    assert "negative_price_evaluation_lowest_proposal" in rule_ids
+
+    # 새 규칙의 version 이 현재 RULE_VERSION 과 일치하는지 확인
+    for spec in PATTERN_SPECS:
+        if spec.rule_id in {
+            "negative_method_selection_highest_score",
+            "negative_method_selection_highest_score_short",
+            "negative_price_evaluation_lowest_proposal",
+        }:
+            assert spec.version == RULE_VERSION
+
+
+def test_r15_negative_method_selection_highest_score_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "최고점수를 받은 자를 공법선정자로 선정한다."
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "최고점수를받은자를공법선정자로선정한다" in normalized.compact
+
+
+def test_r15_negative_method_selection_highest_score_short_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "최고점을 획득한 공법 선정"
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "최고점을획득한공법선정" in normalized.compact
+
+
+def test_r15_negative_price_evaluation_lowest_proposal_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "- 가격평가 : 제안 최저가 평가 방식"
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "-가격평가:제안최저가평가방식" in normalized.compact
