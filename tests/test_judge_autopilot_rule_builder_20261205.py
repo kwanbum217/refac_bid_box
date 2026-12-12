@@ -61,8 +61,8 @@ def test_r15_positive_qualification_lowest_price_priority_negotiation_no_false_p
 
 
 def test_r15_rule_version_updated() -> None:
-    """규칙 버전이 r15로 갱신되었는지 확인."""
-    assert RULE_VERSION == "r15-20261205"
+    """규칙 버전이 r15 이후로 갱신되었는지 확인(승격마다 올라간다)."""
+    assert int(RULE_VERSION.split("-")[0][1:]) >= 15
 
 
 def test_r15_new_rules_in_pattern_specs() -> None:
