@@ -222,11 +222,13 @@ def test_predecessor_rules_declare_supersede_window() -> None:
         assert gb_rules[rule_id].region_code == "47"
         assert gb_rules[rule_id].effective_date == effective
         assert gb_rules[rule_id].superseded_date == superseded_on
-    # 2026-10-19 충청남도 구판(공고 제2019-2047호)은 현행(공고 제2026-1235호) 시행일에서 끝난다.
+    # 2026-10-19 충청남도 구판(공고 제2019-2047호)은 현행(공고 제2026-1235호) 시행일에서
+    # 끝나며, 시설분야는 2021-12-01 시행 판 E 가 이어받습니다.
     chungnam_windows = {
-        "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_01": ("2020-02-01", "2026-07-13"),
+        "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_01": ("2020-02-01", "2021-12-01"),
         "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_03": ("2020-02-01", "2026-07-13"),
         "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_04": ("2020-02-01", "2026-07-13"),
+        "SERVC_LOCAL_CHUNGNAM_20211201_ATTACH_01": ("2021-12-01", "2026-07-13"),
     }
     chungnam_rules = {
         rule.rule_id: rule for rule in LOCAL_RULES if rule.rule_id in chungnam_windows
