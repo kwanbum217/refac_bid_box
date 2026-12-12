@@ -869,6 +869,10 @@ jobs:
       - name: Run judge vote resume tests
         run: uv run pytest tests/test_judge_vote_resume_20261206.py -q -p no:cacheprovider
 
+      # 공유 메일함에서 다른 투표자의 question·escalation 을 자기 개입 요청으로 읽지 않는지 확인합니다.
+      - name: Run judge vote mailbox filter tests
+        run: uv run pytest tests/test_judge_vote_mailbox_filter_20261212.py -q -p no:cacheprovider
+
       # 합의 골드 인용에서 규칙 후보를 뽑아 빌더에 넘기는지 확인합니다.
       - name: Run judge autopilot gold candidate tests
         run: uv run pytest tests/test_judge_autopilot_gold_candidates_20261206.py -q -p no:cacheprovider
