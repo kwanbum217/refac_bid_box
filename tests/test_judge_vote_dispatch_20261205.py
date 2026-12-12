@@ -210,8 +210,11 @@ def test_worker_intent_limits_write_scope_to_vote_file(tmp_path: Path) -> None:
         votes_rel="data/judge/batch/votes_gemini-3.8-flash-high.json",
     )
 
-    assert intent["scope"] == ["data/judge/batch/votes_gemini-3.8-flash-high.json"]
-    assert intent["required_write_files"] == intent["scope"]
+    assert intent["scope"] == [
+        "data/judge/batch/votes_gemini-3.8-flash-high.json",
+        "data/judge/batch/work_gemini-3.8-flash-high/",
+    ]
+    assert intent["required_write_files"] == ["data/judge/batch/votes_gemini-3.8-flash-high.json"]
     assert "data/judge/batch/request.json" in intent["read_scope"]
     assert "gemini-3.8-flash-high" in intent["objective"]
     assert "google" in intent["objective"]
@@ -240,7 +243,7 @@ def test_worker_intent_role_is_investigator_and_contains_safety_sentences() -> N
         in intent["objective"]
     )
     assert (
-        "이 작업 디렉터리에서 votes 파일 외 어떤 파일도 만들거나 고치지 않고, "
+        "이 작업 디렉터리에서 votes 파일과 그 보조 폴더 외 어떤 파일도 만들거나 고치지 않고, "
         "어떤 git 명령도 실행하지 않는다(읽기 전용 명령 포함). 셸에서 파일을 지우거나 옮기지 않는다."
         in intent["objective"]
     )
@@ -1712,3 +1715,69 @@ def test_main_does_not_create_run_when_run_id_given(tmp_path: Path, monkeypatch:
         assert command[command.index("--run-id") + 1] == "run_supplied"
     assert output["run_id"] == "run_supplied"
     assert exit_code in (0, 1)
+
+
+def test_dispatch_keeps_waiting_when_only_other_dispatch_question_arrives(tmp_path: Path) -> None:
+    """12-09: 앞 투표자의 question 이 뒤 투표자를 실패시키면 안 된다."""
+    from scripts.judge_vote_dispatch import dispatch_batch
+
+    cwd = tmp_path / "repo"
+    batch_dir = cwd / "data" / "judge" / "batch"
+    batch_dir.mkdir(parents=True)
+    _write_request(batch_dir)
+    config_path = _write_config(cwd / "config" / "judge_voters.json")
+    task_counter = 0
+    check_calls: dict[str, int] = {}
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal task_counter
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            model = cmd[cmd.index("--model") + 1]
+            task_counter += 1
+            family = "anthropic" if model == "claude-sonnet-4-6" else "google"
+            (batch_dir / f"votes_{model}.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "model": model,
+                            "family": family,
+                            "code": "qualification",
+                            "candidate_index": 1,
+                            "quote": "납품 기한은 계약 체결 후 30일 이내",
+                            "created_at": "2026-12-05T00:00:00+00:00",
+                            "request_key": "method_reclass:R25BK0001",
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"dispatch_id": f"ctx_{task_counter}"}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "check"]:
+            own = f"ctx_{task_counter}"
+            check_calls[own] = check_calls.get(own, 0) + 1
+            if check_calls[own] == 1:
+                messages = [{"type": "question", "payload": {"dispatchId": "ctx_other"}}]
+            else:
+                messages = [{"type": "worker_done", "payload": {"dispatchId": own}}]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"result": {"messages": messages}}), stderr=""
+            )
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"task_id": f"task_{task_counter}"}), stderr=""
+        )
+
+    results = dispatch_batch(
+        batch_dir=batch_dir,
+        config_path=config_path,
+        run_id="run_vote_test",
+        cwd=cwd,
+        command_runner=runner,
+    )
+
+    assert [result.status for result in results] == ["completed", "completed"]
+    assert all(count == 2 for count in check_calls.values())

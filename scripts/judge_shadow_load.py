@@ -151,13 +151,13 @@ def _method_targets(
 ) -> tuple[list[NoticeTarget], set[NoticeKey]]:
     source_by_key = {(str(row.bid_ntce_no), str(row.bid_ntce_ord)): row for row in base_rows}
     built = build_notice_targets(session, list(source_by_key))
+    built_by_key: dict[NoticeKey, NoticeTarget] = {}
+    for item in built:
+        built_by_key.setdefault((item.bid_ntce_no, item.bid_ntce_ord), item)
     targets: list[NoticeTarget] = []
     missing: set[NoticeKey] = set()
     for key, source in source_by_key.items():
-        target = next(
-            (item for item in built if (item.bid_ntce_no, item.bid_ntce_ord) == key),
-            None,
-        )
+        target = built_by_key.get(key)
         if target is None:
             missing.add(key)
             continue
