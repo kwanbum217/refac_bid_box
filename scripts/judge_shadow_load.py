@@ -14,6 +14,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import redirect_stdout
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from scripts.copilot_risk_reanalyze import (  # noqa: E402
 )
 from scripts.load_method_reclass import apply_payloads  # noqa: E402
 from scripts.reclass_batch import (  # noqa: E402
+    DEFAULT_MAX_FILES,
     HttpAttachmentFetcher,
     NoticeTarget,
     RateLimiter,
@@ -61,6 +63,19 @@ METHOD_RESULTS_FILE = "method_results.jsonl"
 METHOD_FLUSH_EVERY = 200
 RISK_COMPLETED_FILE = "copilot_risk_completed.jsonl"
 UNRESOLVED_FILE = "unresolved.json"
+# 재수집에 실패한 공고 기록. 다음 실행에서 이 기록을 보고 같은 공고를 다시 내려받지 않는다.
+# 기록이 없으면 실패 공고가 실행마다 다시 시도되어 제한 시간을 계속 잡아먹는다.
+REFETCH_FAILURES_FILE = "refetch_failures.json"
+# 첨부 내려받기·추출이 끝내 텍스트를 만들지 못한 공고를 이 횟수만큼 시도하고 포기한다.
+REFETCH_MAX_ATTEMPTS = 2
+# 한 실행에서 새로 내려받을 첨부 요청 상한. 0이면 무제한이다. 3시간 제한에 걸려
+# 프로세스가 강제 종료되면 그때까지의 요약·미해결 기록을 남기지 못하므로,
+# 실행기는 제한 시간 안에서 스스로 멈추고 남은 공고를 미해결로 남긴다.
+REFETCH_REQUEST_BUDGET = 0
+# 첨부 하나의 다운로드 제한 시간과 재시도 횟수. 4개 첨부, 2회 시도, 30초면
+# 공고 한 건이 4분을 잡아먹는다(2026-12-13 3시간 동안 52건).
+DEFAULT_DOWNLOAD_TIMEOUT = 20.0
+DEFAULT_DOWNLOAD_RETRIES = 1
 
 NoticeKey = tuple[str, str]
 SessionFactory = Callable[[], Session]
@@ -141,11 +156,45 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _download_file(download: Download | None) -> Download:
-    if download is not None:
-        return download
-    fetcher = HttpAttachmentFetcher(RateLimiter())
-    return fetcher.get
+def _refetch_key(target: NoticeTarget) -> str:
+    return f"{target.bid_ntce_no}_{target.bid_ntce_ord}"
+
+
+def _load_refetch_failures(work_dir: Path) -> dict[str, dict[str, Any]]:
+    """실패 기록 파일을 읽습니다. 없거나 깨졌으면 빈 기록으로 봅니다."""
+    path = work_dir / REFETCH_FAILURES_FILE
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    failures: dict[str, dict[str, Any]] = {}
+    for key, value in payload.items():
+        if isinstance(value, Mapping):
+            failures[str(key)] = dict(value)
+    return failures
+
+
+def _save_refetch_failures(work_dir: Path, failures: Mapping[str, Mapping[str, Any]]) -> None:
+    path = work_dir / REFETCH_FAILURES_FILE
+    if not failures:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = {key: dict(failures[key]) for key in sorted(failures)}
+    path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _refetch_attempts(entry: Mapping[str, Any] | None) -> int:
+    if entry is None:
+        return 0
+    try:
+        return int(entry.get("attempts") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _method_targets(
@@ -186,6 +235,10 @@ def _run_method(
     download: Download | None,
     extractor: Extractor,
     judge: Judge,
+    max_files: int = DEFAULT_MAX_FILES,
+    download_timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
+    download_retries: int = DEFAULT_DOWNLOAD_RETRIES,
+    refetch_request_budget: int = REFETCH_REQUEST_BUDGET,
 ) -> tuple[dict[str, Any], int]:
     session = session_factory()
     try:
@@ -210,6 +263,11 @@ def _run_method(
     judged = 0
     refetched = 0
     inserted_rows = 0
+    failures = _load_refetch_failures(work_dir)
+    failures_changed = False
+    refetch_requests = 0
+    refetch_budget_exhausted = False
+    skipped_refetch_failed = 0
 
     if not execute:
         for target in remaining:
@@ -220,7 +278,10 @@ def _run_method(
             if allow_refetch:
                 expected_requests += len(
                     select_notice_attachments(
-                        target.raw_data, target.bid_ntce_ord, target.other_orders
+                        target.raw_data,
+                        target.bid_ntce_ord,
+                        target.other_orders,
+                        max_files,
                     )
                 )
         coverage = 1.0
@@ -241,7 +302,23 @@ def _run_method(
         )
         return summary, 0
 
-    download_fn = _download_file(download)
+    if download is not None:
+        download_fn: Download = download
+    else:
+        download_fn = HttpAttachmentFetcher(
+            RateLimiter(),
+            timeout=download_timeout,
+            retries=download_retries,
+        ).get
+
+    def _budgeted_download(url: str) -> bytes | None:
+        nonlocal refetch_requests, refetch_budget_exhausted
+        if refetch_request_budget > 0 and refetch_requests >= refetch_request_budget:
+            refetch_budget_exhausted = True
+            return None
+        refetch_requests += 1
+        return download_fn(url)
+
     files_dir = work_dir / "files"
     (work_dir / METHOD_RESULTS_FILE).unlink(missing_ok=True)
     pending: list[dict[str, Any]] = []
@@ -268,16 +345,45 @@ def _run_method(
                 }
             )
             continue
+        key = _refetch_key(target)
+        entry = failures.get(key) if cached is None else None
+        # 실패 기록의 상한을 넘긴 공고는 다시 내려받지 않는다. 같은 공고를 실행마다
+        # 재시도하면 제한 시간이 그 재시도에만 쓰인다(2026-12-13 3시간 초과).
+        if _refetch_attempts(entry) >= REFETCH_MAX_ATTEMPTS:
+            unresolved.append(
+                {
+                    "bid_ntce_no": target.bid_ntce_no,
+                    "bid_ntce_ord": target.bid_ntce_ord,
+                    "reason": "refetch_failed",
+                }
+            )
+            skipped_refetch_failed += 1
+            continue
+        if cached is None and refetch_budget_exhausted:
+            unresolved.append(
+                {
+                    "bid_ntce_no": target.bid_ntce_no,
+                    "bid_ntce_ord": target.bid_ntce_ord,
+                    "reason": "refetch_budget_exhausted",
+                }
+            )
+            continue
         expected_requests += (
             0
             if cached is not None
             else len(
-                select_notice_attachments(target.raw_data, target.bid_ntce_ord, target.other_orders)
+                select_notice_attachments(
+                    target.raw_data,
+                    target.bid_ntce_ord,
+                    target.other_orders,
+                    max_files,
+                )
             )
         )
         record = process_notice(
             target,
-            download=download_fn,
+            max_files=max_files,
+            download=_budgeted_download,
             extractor=extractor,
             judge=judge,
             text_cache=text_cache,
@@ -294,14 +400,45 @@ def _run_method(
                 }
             )
             continue
-        pending.append(record)
-        judged += 1
+        if cached is None and refetch_budget_exhausted:
+            unresolved.append(
+                {
+                    "bid_ntce_no": target.bid_ntce_no,
+                    "bid_ntce_ord": target.bid_ntce_ord,
+                    "reason": "refetch_budget_exhausted",
+                }
+            )
+            continue
+        if cached is None and record.get("extract_failed"):
+            # 텍스트를 하나도 얻지 못한 공고는 캐시도 남지 않는다. 실패 기록에 남겨
+            # 다음 실행에서 같은 다운로드를 반복하지 않게 하고 미해결로 센다.
+            attempts = _refetch_attempts(entry) + 1
+            failures[key] = {
+                "attempts": attempts,
+                "reason": str(record.get("error") or "no_text")[:300],
+                "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            }
+            failures_changed = True
+            unresolved.append(
+                {
+                    "bid_ntce_no": target.bid_ntce_no,
+                    "bid_ntce_ord": target.bid_ntce_ord,
+                    "reason": "refetch_failed",
+                }
+            )
+            continue
         if cached is None:
             refetched += 1
+            if failures.pop(key, None) is not None:
+                failures_changed = True
+        pending.append(record)
+        judged += 1
         if len(pending) >= METHOD_FLUSH_EVERY:
             inserted_rows += _flush()
 
     inserted_rows += _flush()
+    if failures_changed:
+        _save_refetch_failures(work_dir, failures)
 
     session = session_factory()
     try:
@@ -341,6 +478,10 @@ def _run_method(
             len(base_keys) - len({(row["bid_ntce_no"], row["bid_ntce_ord"]) for row in unresolved}),
             len(base_keys),
         ),
+        refetch_requests=refetch_requests,
+        refetch_budget_exhausted=refetch_budget_exhausted,
+        skipped_refetch_failed=skipped_refetch_failed,
+        refetch_failures=len(failures),
     )
     return summary, 0 if not unresolved else 1
 
@@ -364,6 +505,10 @@ def _summary(
     expected_requests: int,
     cache_present: int,
     coverage: float,
+    refetch_requests: int = 0,
+    refetch_budget_exhausted: bool = False,
+    skipped_refetch_failed: int = 0,
+    refetch_failures: int = 0,
 ) -> dict[str, Any]:
     return {
         "domain": domain,
@@ -381,6 +526,10 @@ def _summary(
         "cache_present": cache_present,
         "cache_missing": max(0, targets - skipped_existing - cache_present),
         "coverage": coverage,
+        "refetch_requests": refetch_requests,
+        "refetch_budget_exhausted": refetch_budget_exhausted,
+        "skipped_refetch_failed": skipped_refetch_failed,
+        "refetch_failures": refetch_failures,
     }
 
 
@@ -508,12 +657,26 @@ def run_shadow_load(
     download: Download | None = None,
     extractor: Extractor = extract_text,
     judge: Judge = judge_notice_texts,
+    max_files: int = DEFAULT_MAX_FILES,
+    download_timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
+    download_retries: int = DEFAULT_DOWNLOAD_RETRIES,
+    refetch_request_budget: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """도메인별 그림자 적재를 실행하고 요약과 종료 코드를 돌려준다."""
     if domain not in (DOMAIN_METHOD, DOMAIN_RISK):
         raise ValueError(f"지원하지 않는 도메인입니다: {domain}")
     if not base_version.strip():
         raise ValueError("base-version은 비어 있을 수 없습니다.")
+    if refetch_request_budget is None:
+        refetch_request_budget = REFETCH_REQUEST_BUDGET
+    if max_files < 1:
+        raise ValueError("max-files는 1 이상이어야 합니다.")
+    if download_timeout <= 0:
+        raise ValueError("download-timeout은 양수여야 합니다.")
+    if download_retries < 0:
+        raise ValueError("download-retries는 0 이상이어야 합니다.")
+    if refetch_request_budget < 0:
+        raise ValueError("refetch-request-budget은 0 이상이어야 합니다.")
     version = target_version(domain)
     if session_factory is None:
         session_factory = SessionLocal
@@ -532,6 +695,10 @@ def run_shadow_load(
             download=download,
             extractor=extractor,
             judge=judge,
+            max_files=max_files,
+            download_timeout=download_timeout,
+            download_retries=download_retries,
+            refetch_request_budget=refetch_request_budget,
         )
     return _run_risk(
         base_version=base_version.strip(),
@@ -556,32 +723,54 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--text-cache", default=DEFAULT_TEXT_CACHE, help="reclass_batch 텍스트 캐시"
     )
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=DEFAULT_MAX_FILES,
+        help="공고당 다시 받을 첨부 상한",
+    )
+    parser.add_argument(
+        "--download-timeout",
+        type=float,
+        default=DEFAULT_DOWNLOAD_TIMEOUT,
+        help="첨부 하나의 다운로드 제한 시간(초)",
+    )
+    parser.add_argument(
+        "--download-retries",
+        type=int,
+        default=DEFAULT_DOWNLOAD_RETRIES,
+        help="첨부 다운로드 재시도 횟수",
+    )
+    parser.add_argument(
+        "--refetch-request-budget",
+        type=int,
+        default=REFETCH_REQUEST_BUDGET,
+        help="이 실행에서 새로 내려받을 첨부 요청 상한. 0이면 무제한",
+    )
     parser.add_argument("--json", action="store_true", help="요약을 JSON으로 출력합니다.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    options = {
+        "domain": str(args.domain),
+        "base_version": str(args.base_version),
+        "execute": bool(args.execute),
+        "allow_refetch": bool(args.allow_refetch),
+        "work_dir": args.work_dir,
+        "text_cache_root": str(args.text_cache),
+        "max_files": int(args.max_files),
+        "download_timeout": float(args.download_timeout),
+        "download_retries": int(args.download_retries),
+        "refetch_request_budget": int(args.refetch_request_budget),
+    }
     try:
         if args.json:
             with redirect_stdout(sys.stderr):
-                summary, exit_code = run_shadow_load(
-                    domain=str(args.domain),
-                    base_version=str(args.base_version),
-                    execute=bool(args.execute),
-                    allow_refetch=bool(args.allow_refetch),
-                    work_dir=args.work_dir,
-                    text_cache_root=str(args.text_cache),
-                )
+                summary, exit_code = run_shadow_load(**options)
         else:
-            summary, exit_code = run_shadow_load(
-                domain=str(args.domain),
-                base_version=str(args.base_version),
-                execute=bool(args.execute),
-                allow_refetch=bool(args.allow_refetch),
-                work_dir=args.work_dir,
-                text_cache_root=str(args.text_cache),
-            )
+            summary, exit_code = run_shadow_load(**options)
     except Exception as exc:
         print(f"그림자 적재 실패: {exc}", file=sys.stderr)
         return 2
@@ -593,6 +782,8 @@ def main(argv: list[str] | None = None) -> int:
             f"[{summary['domain']}] 대상 {summary['targets']}건, "
             f"기존 건너뜀 {summary['skipped_existing']}건, "
             f"판정 {summary['judged']}건, 미해결 {summary['unresolved_count']}건, "
+            f"재수집 요청 {summary['refetch_requests']}건, "
+            f"재수집 실패 건너뜀 {summary['skipped_refetch_failed']}건, "
             f"적재 {summary['inserted_rows']}행, 커버리지 {summary['coverage']:.4%}"
         )
     return exit_code

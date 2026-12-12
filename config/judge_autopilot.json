@@ -24,7 +24,12 @@
   "timeouts": {
     "command": 1800,
     "builder": 14400,
-    "shadow": 10800
+    "shadow": 18000
+  },
+  "shadow": {
+    "refetch_request_budget": 15000,
+    "max_attachment_files": 4,
+    "download_timeout_seconds": 20.0
   },
   "deploy": {
     "health_url": "http://127.0.0.1:8000/api/v1/health/ready",

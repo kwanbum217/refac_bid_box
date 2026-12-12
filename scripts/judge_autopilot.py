@@ -2071,6 +2071,13 @@ risk: high
         target_version = self._read_rule_version(candidate_repo)
         if base_version == target_version:
             raise AutopilotError("후보 규칙 버전이 증가하지 않았습니다.")
+        shadow_settings = self.config.get("shadow")
+        shadow_settings = shadow_settings if isinstance(shadow_settings, Mapping) else {}
+        request_budget = self._shadow_int_setting(shadow_settings, "refetch_request_budget", 0)
+        max_files = self._shadow_int_setting(shadow_settings, "max_attachment_files", 4)
+        timeout_seconds = self._shadow_float_setting(
+            shadow_settings, "download_timeout_seconds", 20.0
+        )
         command = self._configured_command(
             "shadow",
             [
@@ -2088,6 +2095,17 @@ risk: high
                 # 캐시가 없는 공고는 첨부를 다시 받아 판정한다. 없으면 적용 범위가 100%가
                 # 되지 않아 매번 섀도 단계에서 멈춘다.
                 "--allow-refetch",
+                # 첨부 재수집은 공고당 이 개수까지만 받는다.
+                "--max-files",
+                str(max_files),
+                # 첨부 하나가 응답하지 않을 때 공고 한 건이 제한 시간을 통째로 잡아먹지
+                # 않도록 다운로드 제한 시간을 실행기 기본값보다 좁힌다.
+                "--download-timeout",
+                str(timeout_seconds),
+                # 단계 제한 시간에 걸려 강제 종료되면 그때까지의 요약·미해결 기록을 남기지
+                # 못한다. 요청 상한에서 스스로 멈춰 남은 공고를 미해결로 남긴다.
+                "--refetch-request-budget",
+                str(request_budget),
                 # 후보 워크트리에는 gitignore 대상인 텍스트 캐시가 없다. 주 저장소 캐시를 쓴다.
                 "--text-cache",
                 str(self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)),
@@ -2106,7 +2124,30 @@ risk: high
             "base_version": base_version,
             "target_version": target_version,
             "candidate_commit": candidate_commit,
+            "refetch_request_budget": request_budget,
         }
+
+    @staticmethod
+    def _shadow_int_setting(settings: Mapping[str, Any], key: str, default: int) -> int:
+        raw = settings.get(key, default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise AutopilotError(f"shadow.{key}는 정수여야 합니다.") from exc
+        if value < 0:
+            raise AutopilotError(f"shadow.{key}는 0 이상이어야 합니다.")
+        return value
+
+    @staticmethod
+    def _shadow_float_setting(settings: Mapping[str, Any], key: str, default: float) -> float:
+        raw = settings.get(key, default)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise AutopilotError(f"shadow.{key}는 숫자여야 합니다.") from exc
+        if value <= 0:
+            raise AutopilotError(f"shadow.{key}는 양수여야 합니다.")
+        return value
 
     def _git_output(self, *args: str, cwd: Path | None = None) -> str:
         result = self._run(["git", *args], cwd=cwd or self.repo_root)
