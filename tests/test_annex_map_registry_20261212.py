@@ -502,3 +502,20 @@ def test_facility_management_with_simple_work_list_gets_simple_row(
     verdict = _judge_with_work_list(notice_date, notice_file, task_file, title, quote, work)
     assert verdict.verdict == "qualification", notice_no
     assert verdict.rule_key == expected, notice_no
+
+
+def test_standard_name_only_citation_with_service_name_gets_simple_row() -> None:
+    """별표·세부유형 표기 없이 기준명만 인용해도 용역명 줄이 청소 용역이면 단순노무 행입니다."""
+    segments = [
+        TextSegment("입찰공고문.hwp", "문단 0", "가. 용 역 명 : 2026년 청사 관리 용역"),
+        TextSegment(
+            "입찰공고문.hwp",
+            "문단 1",
+            "나.본용역은적격심사대상으로「서울특별시일반용역적격심사세부기준」을적용합니다.",
+        ),
+        TextSegment("과업지시서.hwp", "문단 0", "용역명2026년청사청소용역"),
+        TextSegment("입찰공고문.hwp", "문단 2", "본 입찰은 적격심사 대상 용역입니다."),
+    ]
+    verdict = judge_notice_texts(segments, notice_date=date(2026, 2, 10))
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_SIMPLE_ID

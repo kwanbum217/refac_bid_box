@@ -2233,6 +2233,99 @@ def _local_facility_work_evidence(
     return technical, simple
 
 
+# 별표 번호도 세부유형 표기도 없이 시·도 기준명만 인용한 공고의 행을 업무 목록으로
+# 고를 때, 전문·특수 용역 표지가 붙은 공고는 목록에 청소 낱말이 섞여도 단순노무 행으로
+# 보지 않습니다. 방역·보험·급식·셔틀·임차·폐기물·설계·정보통신처럼 직종이나 별도
+# 세부기준이 따로 있는 업무이고, 이런 공고의 원문 목록에는 대상 시설 청소가 함께
+# 적히는 경우가 많습니다.
+_LOCAL_SPECIALIST_SERVICE_WORK = re.compile(
+    r"방역|소독|해충|구제|보험|공제|급식|식자재|도시락|셔틀|버스|운행|임차|렌터|차량"
+    r"|폐기물|재활용|슬러지|준설|토사|운반|설계|감리|컨설팅|연구|학술|번역|통역"
+    r"|행사|공연|디자인|홍보|광고|인쇄|정보통신|소프트웨어|전산|홈페이지|네트워크"
+    r"|시스템|유지관리|유지보수|측정|진단|예초|전정|조경|수목|무인|관제|인력수급"
+    r"|수리|보수|정비|단속|적치물|이사지원"
+)
+# 공고명에 업무 낱말이 없는 공고에서 본문의 청소·경비 낱말이 실제 업무인지 확인하는
+# 표기입니다. 조직 이름('청소행정과')이나 대상 시설 설명('항만순찰선')에 섞인 낱말을
+# 업무 근거로 쓰지 않으려면 용역명·과업명으로 시작해 '용역'으로 끝나는 이름 줄에서만
+# 읽습니다.
+_LOCAL_WORKLIST_SERVICE_NAME = re.compile(
+    r"(?:용역명|과업명|사업명|건명)\s*(?::|\uff1a)?\s*([^\n]{0,60})"
+)
+
+
+def _local_standard_region(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """문서가 적격심사 기준으로 지목한 시·도를 하나로 줍니다.
+
+    인용 문장과 업무 목록이 서로 다른 문단에 흩어져 있으면 문장 단위 인용 검사가 둘을
+    잇지 못합니다. 이때 문서 전체에서 적격심사·세부기준을 적은 문장이 지목한 시·도가
+    하나이면 그 시·도로 행을 정합니다. 시·도가 둘 이상이면 하나를 고르지 않습니다.
+    """
+    regions: set[str] = set()
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if "적격심사" not in sentence and "세부기준" not in sentence:
+                continue
+            regions.update(
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(sentence)
+            )
+    if len(regions) != 1:
+        return None
+    return next(iter(regions))
+
+
+def _local_worklist_service_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    technical_work: bool,
+    simple_work: bool,
+    require_service_name: bool = False,
+) -> str | None:
+    """기준명만 인용한 공고의 별표 행을 과업 업무 목록으로 고릅니다.
+
+    인용 문장에 별표 번호도 세부유형 표기도 없으면 문장만으로 '단순노무' 행과
+    '단순노무 외' 행을 가를 수 없습니다. 이때 과업지시서·공고문 본문 목록이
+    청소·경비·검침·순찰 같은 단순 노무뿐이고 설비 운전·정비나 기술 자격자 배치가
+    없으면(technical_work·simple_work 는 _local_facility_work_evidence 가 읽습니다)
+    단순노무 행을 고릅니다. 목록이 전문·특수 용역이거나 기술 업무가 섞이면 행을
+    정하지 않고 None 입니다. 공고명 낱말 하나로 행을 정하지 않으며, 공고명에 업무
+    낱말이 없으면 용역명·과업명 줄이 밝힌 업무만 근거로 씁니다.
+
+    require_service_name 이면 공고명 낱말을 근거로 쓰지 않고 용역명·과업명 줄만
+    읽습니다. 인용 문장과 업무 목록이 서로 다른 문단에 흩어진 문서를 문서 단위로
+    보충할 때, 공고명만 보고 행을 정하지 않기 위해서입니다.
+    """
+    if technical_work or not simple_work:
+        return None
+    titles = _local_notice_titles(prepared)
+    labels: list[str] = []
+    for title in titles:
+        stripped = _LOCAL_DOC_TITLE_TOKENS.sub(" ", title)
+        stripped = _LOCAL_ORG_NAME_TOKENS.sub(" ", stripped)
+        labels.append(_LOCAL_SIMPLE_WORK_DAESANG.sub(r"\1 ", stripped))
+    if any(_LOCAL_SPECIALIST_SERVICE_WORK.search(label) is not None for label in labels):
+        return None
+    if not require_service_name and any(
+        _LOCAL_SIMPLE_WORK_WORDS.search(label) is not None for label in labels
+    ):
+        return "SIMPLE_LABOR"
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind in (DOC_OTHER, DOC_GUIDE):
+            continue
+        for sentence in _local_sentences(text):
+            for match in _LOCAL_WORKLIST_SERVICE_NAME.finditer(sentence):
+                name = match.group(1)
+                if "용역" not in name:
+                    continue
+                if _LOCAL_SIMPLE_WORK_LIST.search(name) is not None:
+                    return "SIMPLE_LABOR"
+    return None
+
+
 def _local_legacy_simple_row(context: Sequence[str]) -> bool:
     """종전(기준 코드) 판정처럼 공고명 낱말만으로 단순노무 행이 확정되는지 봅니다.
 
@@ -2440,6 +2533,7 @@ def _local_context_rule_key(
     technical_work, simple_work = _local_facility_work_evidence(prepared)
     explicit_types: dict[str, str | None] = {}
     found: list[str] = []
+    rescued: list[str] = []
     for _segment, text in prepared:
         sentences = _local_sentences(text)
         for index, compact in enumerate(sentences):
@@ -2472,6 +2566,7 @@ def _local_context_rule_key(
                 simple_work=simple_work,
             )
             service_type = row_type if handled else _local_annex_service_type(citation, gb_edition)
+            rescued_row = False
             if service_type is not None:
                 # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
                 # 별표 번호만으로 세부유형을 확정하지 않습니다. 인용 문장이 다음 줄의
@@ -2517,6 +2612,18 @@ def _local_context_rule_key(
                     technical_work=technical_work,
                     simple_work=simple_work,
                 )
+                if service_type is None and _LOCAL_ANNEX_REF.search(citation) is None:
+                    # 별표·세부유형 표기 없이 기준명만 인용한 문장은 공고명 업무 낱말로
+                    # 행이 갈리지 않을 때 과업 업무 목록으로 행을 고릅니다. 이 보충은
+                    # 인용 문장만으로 키를 내지 못한 문서에서만 쓰므로, 같은 문서의 다른
+                    # 문장이 확정한 키와 경합해 그 키를 지우지 않습니다(rescued).
+                    service_type = _local_worklist_service_row(
+                        prepared,
+                        technical_work=technical_work,
+                        simple_work=simple_work,
+                    )
+                    if service_type is not None:
+                        rescued_row = True
                 if service_type is not None and region_name in _LOCAL_WORD_RULES:
                     # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
                     # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
@@ -2556,9 +2663,36 @@ def _local_context_rule_key(
                 )
             ):
                 continue
-            if key not in found:
+            if rescued_row:
+                # 업무 목록 보충으로 고른 키는 문서의 다른 문장이 인용으로 확정한 키보다
+                # 뒤에 둡니다. 확정 키가 하나라도 있으면 그 키를 그대로 쓰고, 없을 때만
+                # 이 보충 키를 씁니다.
+                if key not in rescued:
+                    rescued.append(key)
+            elif key not in found:
                 found.append(key)
-    return found[0] if len(found) == 1 else None
+    if len(found) == 1:
+        return found[0]
+    if not found and len(rescued) == 1:
+        return rescued[0]
+    if not found and notice_date is not None:
+        # 기준 인용과 업무 목록이 서로 다른 문단에 있어 문장 단위 검사가 둘을 잇지
+        # 못한 문서는, 문서 전체에서 시·도가 하나로 정해지고 업무 목록이 단순
+        # 노무뿐일 때 그 시·도의 단순노무 행을 씁니다.
+        document_region = _local_standard_region(prepared)
+        if (
+            document_region is not None
+            and document_region not in _LOCAL_WORD_RULES
+            and _local_worklist_service_row(
+                prepared,
+                technical_work=technical_work,
+                simple_work=simple_work,
+                require_service_name=True,
+            )
+            == "SIMPLE_LABOR"
+        ):
+            return _local_edition_effective_rule_key(document_region, "SIMPLE_LABOR", notice_date)
+    return None
 
 
 def _strip_local_issuer_name(text: str) -> str:

@@ -1,0 +1,94 @@
+{
+  "measured_notices": 33699,
+  "base_keyed": 5197,
+  "head_keyed": 5213,
+  "lost_or_changed_keys": 0,
+  "new_keys": 16,
+  "new_keys_in_cause_c": 16,
+  "new_keys_outside_cause_c": 0,
+  "cause_c_notices": 77,
+  "cause_c_keyed": 16,
+  "lost_detail": [],
+  "new_key_rows": [
+    {
+      "notice": "R25BK01211020_000",
+      "rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
+      "notice_date": "2025-12-08"
+    },
+    {
+      "notice": "R25BK01221155_000",
+      "rule_key": "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR",
+      "notice_date": "2025-12-11"
+    },
+    {
+      "notice": "R25BK01232002_000",
+      "rule_key": "SERVC_LOCAL_GG_20250808_ATTACH_1_1",
+      "notice_date": "2025-12-16"
+    },
+    {
+      "notice": "R25BK01252594_000",
+      "rule_key": "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR",
+      "notice_date": "2025-12-30"
+    },
+    {
+      "notice": "R26BK01270149_000",
+      "rule_key": "SERVC_LOCAL_GG_20250808_ATTACH_1_1",
+      "notice_date": "2026-01-13"
+    },
+    {
+      "notice": "R26BK01291242_000",
+      "rule_key": "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR",
+      "notice_date": "2026-01-26"
+    },
+    {
+      "notice": "R26BK01418018_000",
+      "rule_key": "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR",
+      "notice_date": "2026-03-24"
+    },
+    {
+      "notice": "R26BK01578746_000",
+      "rule_key": "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR",
+      "notice_date": "2026-06-12"
+    },
+    {
+      "notice": "R26BK01833100_000",
+      "rule_key": "SERVC_LOCAL_JEJU_20240101_SIMPLE_LABOR",
+      "notice_date": "2026-11-16"
+    },
+    {
+      "notice": "R26BK01837790_000",
+      "rule_key": "SERVC_LOCAL_GG_20250808_ATTACH_1_1",
+      "notice_date": "2026-11-18"
+    },
+    {
+      "notice": "R26BK01844053_000",
+      "rule_key": "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR",
+      "notice_date": "2026-11-20"
+    },
+    {
+      "notice": "R26BK01848152_000",
+      "rule_key": "SERVC_LOCAL_JEJU_20240101_SIMPLE_LABOR",
+      "notice_date": "2026-11-23"
+    },
+    {
+      "notice": "R26BK01854047_000",
+      "rule_key": "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR",
+      "notice_date": "2026-11-24"
+    },
+    {
+      "notice": "R26BK01867782_000",
+      "rule_key": "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR",
+      "notice_date": "2026-12-01"
+    },
+    {
+      "notice": "R26BK01869825_000",
+      "rule_key": "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR",
+      "notice_date": "2026-12-01"
+    },
+    {
+      "notice": "R26BK01875679_000",
+      "rule_key": "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR",
+      "notice_date": "2026-12-03"
+    }
+  ]
+}
