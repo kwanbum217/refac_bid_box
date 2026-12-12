@@ -971,6 +971,10 @@ jobs:
       - name: Run judge shadow load fallback cache tests
         run: uv run pytest tests/test_judge_shadow_load_fallback_20261213.py -q -p no:cacheprovider
 
+      # 기준 판정도 빈 텍스트 미정이던 공고를 같은 미정 행으로 적재하는지 확인합니다.
+      - name: Run judge shadow load no-text tests
+        run: uv run pytest tests/test_judge_shadow_load_notext_20261213.py -q -p no:cacheprovider
+
       # 재수집에 실패한 공고를 기록해 다음 실행이 같은 다운로드를 반복하지 않는지,
       # 요청 상한에서 제한 시간 전에 스스로 멈추는지 확인합니다. 네트워크를 쓰지 않습니다.
       - name: Run judge shadow load refetch failure tests

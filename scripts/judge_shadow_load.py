@@ -50,6 +50,7 @@ from src.app.services.method_reclass_rules import (  # noqa: E402
     RULE_VERSION as METHOD_RULE_VERSION,
 )
 from src.app.services.method_reclass_rules import (  # noqa: E402
+    VERDICT_UNDETERMINED,
     TextSegment,
     judge_notice_texts,
 )
@@ -268,6 +269,10 @@ def _run_method(
     try:
         base_rows = _method_source_rows(session, base_version)
         base_keys = {(str(row.bid_ntce_no), str(row.bid_ntce_ord)) for row in base_rows}
+        base_verdicts = {
+            (str(row.bid_ntce_no), str(row.bid_ntce_ord)): str(row.verdict or "")
+            for row in base_rows
+        }
         existing = _method_target_keys(session, new_version)
         targets, missing_announcement = _method_targets(session, base_rows)
     finally:
@@ -373,7 +378,10 @@ def _run_method(
         entry = failures.get(refetch_key) if cached is None else None
         # 실패 기록의 상한을 넘긴 공고는 다시 내려받지 않는다. 같은 공고를 실행마다
         # 재시도하면 제한 시간이 그 재시도에만 쓰인다(2026-12-13 3시간 초과).
-        if _refetch_attempts(entry) >= REFETCH_MAX_ATTEMPTS:
+        base_undetermined = (
+            base_verdicts.get((target.bid_ntce_no, target.bid_ntce_ord)) == VERDICT_UNDETERMINED
+        )
+        if not base_undetermined and _refetch_attempts(entry) >= REFETCH_MAX_ATTEMPTS:
             unresolved.append(
                 {
                     "bid_ntce_no": target.bid_ntce_no,
@@ -435,7 +443,7 @@ def _run_method(
             continue
         if cached is None and record.get("extract_failed"):
             # 텍스트를 하나도 얻지 못한 공고는 캐시도 남지 않는다. 실패 기록에 남겨
-            # 다음 실행에서 같은 다운로드를 반복하지 않게 하고 미해결로 센다.
+            # 다음 실행에서 같은 다운로드를 반복하지 않게 한다.
             attempts = _refetch_attempts(entry) + 1
             failures[refetch_key] = {
                 "attempts": attempts,
@@ -443,14 +451,19 @@ def _run_method(
                 "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             }
             failures_changed = True
-            unresolved.append(
-                {
-                    "bid_ntce_no": target.bid_ntce_no,
-                    "bid_ntce_ord": target.bid_ntce_ord,
-                    "reason": "refetch_failed",
-                }
-            )
-            continue
+            # 기준 버전도 같은 이유(no_text)로 미정이었다면 새 판정도 같은 미정 행이다.
+            # 원래 배치(reclass_batch)가 빈 텍스트 공고에 남기는 행과 같으므로 적재해
+            # 커버리지에 넣는다. 기준 판정이 미정이 아니면 비교할 수 없어 미해결로 센다.
+            # 2026-12-13 r16 섀도에서 18건이 이 경우였고 r15 행은 모두 undetermined 였다.
+            if not base_undetermined:
+                unresolved.append(
+                    {
+                        "bid_ntce_no": target.bid_ntce_no,
+                        "bid_ntce_ord": target.bid_ntce_ord,
+                        "reason": "refetch_failed",
+                    }
+                )
+                continue
         if cached is None:
             refetched += 1
             if failures.pop(refetch_key, None) is not None:
