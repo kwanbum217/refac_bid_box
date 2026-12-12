@@ -2109,6 +2109,12 @@ risk: high
                 # 후보 워크트리에는 gitignore 대상인 텍스트 캐시가 없다. 주 저장소 캐시를 쓴다.
                 "--text-cache",
                 str(self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)),
+                # reclass_batch 캐시에 없는 공고 대부분이 k2 캐시에 있다. 먼저 읽어 재수집을 줄인다.
+                *[
+                    item
+                    for path in shadow_settings.get("text_cache_fallbacks") or ()
+                    for item in ("--text-cache-fallback", str(self.repo_root / str(path)))
+                ],
                 "--json",
             ],
             {

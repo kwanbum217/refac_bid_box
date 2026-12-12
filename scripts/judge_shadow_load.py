@@ -223,6 +223,29 @@ def _method_targets(
     return targets, missing
 
 
+class _ChainedTextCache(TextCache):
+    """주 캐시에 없으면 보조 캐시에서 읽는다. 쓰기는 주 캐시에만 한다.
+
+    2026-12-13 r16 섀도 대상 중 reclass_batch 캐시에 없는 3,932건 가운데 3,914건이
+    k2 캐시(.cache/k2/texts)에 같은 형식으로 있었다. 보조 캐시를 보지 않아 이 공고들을
+    매번 다시 내려받았고 단계가 제한 시간을 넘겼다.
+    """
+
+    def __init__(self, root: Path, fallbacks: Sequence[Path] = ()) -> None:
+        super().__init__(root)
+        self._fallbacks = [TextCache(path) for path in fallbacks]
+
+    def load_notice(self, bid_no: str, order: str) -> list[tuple[str, str]] | None:
+        pairs = super().load_notice(bid_no, order)
+        if pairs is not None:
+            return pairs
+        for cache in self._fallbacks:
+            pairs = cache.load_notice(bid_no, order)
+            if pairs is not None:
+                return pairs
+        return None
+
+
 def _run_method(
     *,
     base_version: str,
@@ -235,6 +258,7 @@ def _run_method(
     download: Download | None,
     extractor: Extractor,
     judge: Judge,
+    text_cache_fallbacks: Sequence[Path] = (),
     max_files: int = DEFAULT_MAX_FILES,
     download_timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
     download_retries: int = DEFAULT_DOWNLOAD_RETRIES,
@@ -253,7 +277,7 @@ def _run_method(
     remaining = [
         target for target in targets if (target.bid_ntce_no, target.bid_ntce_ord) not in existing
     ]
-    text_cache = TextCache(text_cache_root)
+    text_cache = _ChainedTextCache(text_cache_root, text_cache_fallbacks)
     unresolved: list[dict[str, str]] = [
         {"bid_ntce_no": key[0], "bid_ntce_ord": key[1], "reason": "announcement_missing"}
         for key in sorted(missing_announcement)
@@ -345,8 +369,8 @@ def _run_method(
                 }
             )
             continue
-        key = _refetch_key(target)
-        entry = failures.get(key) if cached is None else None
+        refetch_key = _refetch_key(target)
+        entry = failures.get(refetch_key) if cached is None else None
         # 실패 기록의 상한을 넘긴 공고는 다시 내려받지 않는다. 같은 공고를 실행마다
         # 재시도하면 제한 시간이 그 재시도에만 쓰인다(2026-12-13 3시간 초과).
         if _refetch_attempts(entry) >= REFETCH_MAX_ATTEMPTS:
@@ -413,7 +437,7 @@ def _run_method(
             # 텍스트를 하나도 얻지 못한 공고는 캐시도 남지 않는다. 실패 기록에 남겨
             # 다음 실행에서 같은 다운로드를 반복하지 않게 하고 미해결로 센다.
             attempts = _refetch_attempts(entry) + 1
-            failures[key] = {
+            failures[refetch_key] = {
                 "attempts": attempts,
                 "reason": str(record.get("error") or "no_text")[:300],
                 "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -429,7 +453,7 @@ def _run_method(
             continue
         if cached is None:
             refetched += 1
-            if failures.pop(key, None) is not None:
+            if failures.pop(refetch_key, None) is not None:
                 failures_changed = True
         pending.append(record)
         judged += 1
@@ -657,6 +681,7 @@ def run_shadow_load(
     download: Download | None = None,
     extractor: Extractor = extract_text,
     judge: Judge = judge_notice_texts,
+    text_cache_fallbacks: Sequence[str | Path] = (),
     max_files: int = DEFAULT_MAX_FILES,
     download_timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
     download_retries: int = DEFAULT_DOWNLOAD_RETRIES,
@@ -695,6 +720,7 @@ def run_shadow_load(
             download=download,
             extractor=extractor,
             judge=judge,
+            text_cache_fallbacks=[_resolve(path) for path in text_cache_fallbacks],
             max_files=max_files,
             download_timeout=download_timeout,
             download_retries=download_retries,
@@ -722,6 +748,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--work-dir", default=None, help="작업 JSONL 디렉터리")
     parser.add_argument(
         "--text-cache", default=DEFAULT_TEXT_CACHE, help="reclass_batch 텍스트 캐시"
+    )
+    parser.add_argument(
+        "--text-cache-fallback",
+        action="append",
+        default=[],
+        help="주 캐시에 없을 때 읽을 보조 텍스트 캐시. 여러 번 줄 수 있습니다",
     )
     parser.add_argument(
         "--max-files",
@@ -760,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
         "allow_refetch": bool(args.allow_refetch),
         "work_dir": args.work_dir,
         "text_cache_root": str(args.text_cache),
+        "text_cache_fallbacks": [str(path) for path in args.text_cache_fallback],
         "max_files": int(args.max_files),
         "download_timeout": float(args.download_timeout),
         "download_retries": int(args.download_retries),

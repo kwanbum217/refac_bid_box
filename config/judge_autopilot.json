@@ -29,7 +29,10 @@
   "shadow": {
     "refetch_request_budget": 15000,
     "max_attachment_files": 4,
-    "download_timeout_seconds": 20.0
+    "download_timeout_seconds": 20.0,
+    "text_cache_fallbacks": [
+      ".cache/k2/texts"
+    ]
   },
   "deploy": {
     "health_url": "http://127.0.0.1:8000/api/v1/health/ready",
