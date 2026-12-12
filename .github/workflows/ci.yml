@@ -473,6 +473,13 @@ jobs:
       # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run Incheon edition 488 tests
         run: uv run pytest tests/test_incheon_edition_488_20261212.py -q -p no:cacheprovider
+      # 경상남도 생활폐기물 수집·운반(판 A)·단순노무(판 B)와 충청남도 판 E 규칙 등록
+      # 회귀를 전량 시험과 별도로 빠르게 확인합니다. 생활폐기물 기준 인용의 판 A 키,
+      # 2024-01-01 시행 전 공고의 키 비움, 문장 경계로 끊긴 단순노무 인용과 금액 구간을
+      # 밝힌 인용의 일반용역 별표1 키, 충남 판 E 시행 구간과 별표1 배점·평탄점을 봅니다.
+      # SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run Gyeongnam Chungnam registry tests
+        run: uv run pytest tests/test_gncn_registry_20261212.py -q -p no:cacheprovider
       # 4개 업종 공고의 시·도 별표 미등록(원인 D) 회수를 전량 시험과 별도로 빠르게
       # 확인합니다. 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리)과
       # 인천광역시 예규 제484호 별표 2 폐기물처리용역의 규칙 값, 별표를 적은 공고와

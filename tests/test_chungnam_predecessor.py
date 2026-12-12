@@ -20,6 +20,7 @@ from src.app.services.evaluation_rules import (
 PREDECESSOR_FACILITY_ID = "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_01"
 PREDECESSOR_WASTE_ID = "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_03"
 PREDECESSOR_LAND_TRANSPORT_ID = "SERVC_LOCAL_CHUNGNAM_20200201_ATTACH_04"
+EDITION_2021_FACILITY_ID = "SERVC_LOCAL_CHUNGNAM_20211201_ATTACH_01"
 CURRENT_FACILITY_ID = "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01"
 CURRENT_WASTE_ID = "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_03"
 CURRENT_LAND_TRANSPORT_ID = "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_04"
@@ -54,13 +55,26 @@ def _resolve(raw: dict, estimated_price: Decimal | None = None, **kwargs):
 
 def test_predecessor_period_facility_uses_predecessor_rule() -> None:
     raw = _raw(
-        "2025-12-03 11:04:28",
+        "2021-06-03 11:04:28",
         "적격심사제-시설분야용역 적격심사 추정가격 5억원 미만",
         "283578190",
     )
     result = _resolve(raw, estimated_price=Decimal("283578190"))
     assert result.rule is not None
     assert result.rule.rule_id == PREDECESSOR_FACILITY_ID
+    assert result.is_blocked is False
+    assert result.block_reason_code is None
+
+
+def test_2021_edition_period_facility_uses_2021_rule() -> None:
+    raw = _raw(
+        "2025-12-03 11:04:28",
+        "적격심사제-시설분야용역 적격심사 추정가격 5억원 미만",
+        "283578190",
+    )
+    result = _resolve(raw, estimated_price=Decimal("283578190"))
+    assert result.rule is not None
+    assert result.rule.rule_id == EDITION_2021_FACILITY_ID
     assert result.is_blocked is False
     assert result.block_reason_code is None
 
@@ -197,12 +211,23 @@ def test_predecessor_land_transport_band_values() -> None:
 def test_predecessor_superseded_date() -> None:
     from src.app.services.evaluation_rules import LOCAL_RULES
 
-    for rid in (PREDECESSOR_FACILITY_ID, PREDECESSOR_WASTE_ID, PREDECESSOR_LAND_TRANSPORT_ID):
+    for rid in (PREDECESSOR_WASTE_ID, PREDECESSOR_LAND_TRANSPORT_ID):
         rule = next(r for r in LOCAL_RULES if r.rule_id == rid)
         assert rule.effective_date == "2020-02-01"
         assert rule.superseded_date == "2026-07-13"
+    facility = next(r for r in LOCAL_RULES if r.rule_id == PREDECESSOR_FACILITY_ID)
+    assert facility.effective_date == "2020-02-01"
+    assert facility.superseded_date == "2021-12-01"
+    edition = next(r for r in LOCAL_RULES if r.rule_id == EDITION_2021_FACILITY_ID)
+    assert edition.effective_date == "2021-12-01"
+    assert edition.superseded_date == "2026-07-13"
     # region code check via rule.region_code
-    for rid in (PREDECESSOR_FACILITY_ID, PREDECESSOR_WASTE_ID, PREDECESSOR_LAND_TRANSPORT_ID):
+    for rid in (
+        PREDECESSOR_FACILITY_ID,
+        PREDECESSOR_WASTE_ID,
+        PREDECESSOR_LAND_TRANSPORT_ID,
+        EDITION_2021_FACILITY_ID,
+    ):
         rule = next(r for r in LOCAL_RULES if r.rule_id == rid)
         assert rule.region_code == "44"
         assert rule.region_name == "충청남도"
