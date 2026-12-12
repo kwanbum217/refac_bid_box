@@ -251,5 +251,8 @@ R25BK01226829(부여군청 청사 경비) 1건만 2026-1235호 별표1 '5억원 
 
 | 명령 | 결과 |
 | --- | --- |
-| `python3 scripts/validate_agent_rules.py --quiet` | 통과 |
-| `uv run pytest tests/test_validate_doc_links.py -q` | 통과 |
+| `python3 scripts/validate_agent_rules.py --quiet` | 검증 통과: 23/23 건 |
+| `uv run pytest tests/test_validate_doc_links.py -q` | 14 passed in 2.37s |
+| `uv run pytest -q` | 2 failed, 14034 passed, 42 skipped, 2 xfailed |
+
+전량 시험의 실패 2건은 `tests/test_data_preservation.py::test_model_bin_files_exist` 와 `::test_chroma_db_exists` 로, 격리 워크트리에 `data/model_files`·`chroma_db` 자산이 없어 발생하는 계약상 정상 실패다(Capsule ground_truth). 이번 작업은 코드·테스트를 변경하지 않았다.
