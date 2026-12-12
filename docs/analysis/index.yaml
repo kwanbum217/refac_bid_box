@@ -759,6 +759,12 @@ documents:
   status: active
   superseded_by: ''
   note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
+- path: docs/analysis/core4_inst_b_job_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 'core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보'
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
