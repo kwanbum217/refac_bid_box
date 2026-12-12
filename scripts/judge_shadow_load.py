@@ -56,6 +56,9 @@ DOMAIN_METHOD = "method_reclass"
 DOMAIN_RISK = "copilot_risk"
 DEFAULT_TEXT_CACHE = ".cache/reclass_batch/texts"
 METHOD_RESULTS_FILE = "method_results.jsonl"
+# 판정 결과를 이 건수마다 적재한다. 끝에 한 번만 적재하면 제한 시간에 걸렸을 때 그때까지의
+# 재판정이 모두 사라지고, 다음 실행이 처음부터 다시 판정한다(2026-12-13 3시간 초과 2회).
+METHOD_FLUSH_EVERY = 200
 RISK_COMPLETED_FILE = "copilot_risk_completed.jsonl"
 UNRESOLVED_FILE = "unresolved.json"
 
@@ -207,7 +210,6 @@ def _run_method(
     judged = 0
     refetched = 0
     inserted_rows = 0
-    records: list[dict[str, Any]] = []
 
     if not execute:
         for target in remaining:
@@ -241,6 +243,18 @@ def _run_method(
 
     download_fn = _download_file(download)
     files_dir = work_dir / "files"
+    (work_dir / METHOD_RESULTS_FILE).unlink(missing_ok=True)
+    pending: list[dict[str, Any]] = []
+
+    def _flush() -> int:
+        if not pending:
+            return 0
+        _write_jsonl(work_dir / METHOD_RESULTS_FILE, pending, append=True)
+        # 충돌 시 기존 판정을 바꾸지 않는 원자적 insert-only 적재만 사용한다.
+        count = apply_payloads(pending, session_factory=session_factory)
+        pending.clear()
+        return count
+
     for target in remaining:
         cached = load_cached_notice(target, text_cache)
         if cached is not None:
@@ -280,15 +294,14 @@ def _run_method(
                 }
             )
             continue
-        records.append(record)
+        pending.append(record)
         judged += 1
         if cached is None:
             refetched += 1
+        if len(pending) >= METHOD_FLUSH_EVERY:
+            inserted_rows += _flush()
 
-    if records:
-        _write_jsonl(work_dir / METHOD_RESULTS_FILE, records)
-        # 충돌 시 기존 판정을 바꾸지 않는 원자적 insert-only 적재만 사용한다.
-        inserted_rows = apply_payloads(records, session_factory=session_factory)
+    inserted_rows += _flush()
 
     session = session_factory()
     try:
