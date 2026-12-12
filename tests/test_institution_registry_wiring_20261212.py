@@ -161,3 +161,107 @@ def test_existing_local_rule_key_is_unchanged() -> None:
     )
     assert verdict.verdict == "qualification"
     _expect_rule_key(verdict, GN_BUILDING_MANAGEMENT)
+
+
+# 2026-12-12 재작업(반려) 회귀: 기관 키는 (a) 그 기관 기준명·별표를 적격심사 문맥에서
+# 인용하거나 (b) 그 기관이 발주한 공고가 자기 기준을 지칭할 때만 준다. 기관명이 다른
+# 맥락에서 한 번 언급된 것만으로는 주지 않는다. 아래 문단은 원문 캐시에서 옮긴 인용입니다.
+MOLIT_GENERAL = "SERVC_INST_MOLIT_20180104_GENERAL"
+KHS_BURIAL = "SERVC_INST_KHS_20240517_BURIAL"
+
+
+def test_molit_mention_in_vehicle_rule_does_not_get_molit_key() -> None:
+    """인천광역시교육청 공고는 인천광역시 기준을 인용하고 국토교통부는 자동차 규칙에서만 언급한다."""
+    verdict = _judge(
+        (
+            "인천광역시남부교육지원청공고 제2025-287호 [긴급]일반용역 전자입찰 공고",
+            "다. 적격심사 대상 용역이며, 「인천광역시 일반용역 적격심사 세부기준」"
+            "[별표1] 4. 추정가격 2억원 미만인 일반용역 평가기준이 적용됩니다.",
+            "다. 낙찰자 결정은 「지방계약법」 시행령 제42조 및 「인천광역시 일반용역 "
+            "적격심사 세부기준」[별표1] 4. 추정가격 2억원 미만인 일반용역의 평가기준을 "
+            "적용하며 예정가격 이하로서 낙찰하한율 이상 최저가격으로 입찰한 자 순으로 "
+            "심사하여 종합점수 95점 이상인 자를 낙찰자로 결정합니다.",
+            "* 관련 근거 : 국토교통부령 자동차 및 자동차부품의 성능과 기준에 관한 규칙 "
+            "제25조의2(접이식 좌석) ② 어린이운송용 승합자동차에 접이식 좌석을 설치함에 "
+            "있어서는 외부에서 이를 조작할 수 있도록 하여야 한다.",
+        ),
+        notice_date=date(2025, 12, 10),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key != MOLIT_GENERAL
+    _expect_rule_key(verdict, None)
+
+
+def test_seoul_standard_with_molit_regulation_mention_does_not_get_molit_key() -> None:
+    """서울주택도시개발공사 공고는 서울시 기준을 인용하고 국토교통부령은 참가자격 문구에만 있다."""
+    verdict = _judge(
+        (
+            "SH 전자공고 제2025-565호",
+            "(제한(실적)경쟁, 총액입찰, 공동계약불허, 적격심사(낙찰하한율 87.745%))",
+            "나. 본 용역은 적격심사 대상용역으로서 「서울시 일반용역 적격심사 세부기준」"
+            "(‘24.08.12. 시행) 〈별표1〉 ’2. 추정가격 10억원 미만 5억원 이상인 용역’에 "  # noqa: RUF001 - 원문 인용
+            "의해 심사하고, 적격심사 대상자 중 예정가격 이하로서 낙찰하한율(87.745%) "
+            "이상 최저가격 입찰자부터 순서대로 적격심사합니다.",
+            "5) 다른 법률에 따라 등록하거나 인가 또는 허가를 받은 자로서 국토교통부령으로 "
+            "정하는 자",
+        ),
+        notice_date=date(2025, 12, 5),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key != MOLIT_GENERAL
+    _expect_rule_key(verdict, None)
+
+
+def test_generic_standard_name_inside_other_standard_does_not_match() -> None:
+    """'일반용역 적격심사'처럼 앞에 다른 낱말이 붙은 기준명은 '용역적격심사' 인용이 아니다."""
+    verdict = _judge(
+        (
+            "경기주택도시공사 공고 제2025-0796호",
+            "7. 경기도 일반용역 적격심사 세부기준(경기도 예규)",
+            "나. 적격심사는 “평가기준”[별표1-6] 기타 일반용역 적격심사 세부기준 중 "
+            "‘추정가격 5억원 미만 2억원 이상’을 적용합니다.",  # noqa: RUF001 - 원문 인용
+            "가. 계약담당자(사업담당자)는 「건설기술진흥법」 제50조 및 국토교통부 고시 "
+            "「건설엔지니어링 및 시공 평가지침」에 정한 대상에 해당하는 공사에 대하여는 "
+            "해당 규정에 따라 시공에 대한 평가를 하여야 합니다.",
+        ),
+        notice_date=date(2025, 12, 20),
+    )
+    assert verdict.rule_key != MOLIT_GENERAL
+
+
+def test_notice_citing_other_institution_standard_gets_that_institution_key() -> None:
+    """대구광역시 공고가 국가유산청 고시 기준명·별표를 적격심사 문맥에서 인용하면 그 키를 준다."""
+    verdict = _judge(
+        (
+            "대구광역시 공고 제2026-716호 [입찰공고] 성서자원회수시설 주민편익시설 "
+            "예정부지 문화유산 시굴조사 용역",
+            "본 입찰은 적격심사 대상으로, 「매장유산조사용역적격심사세부기준」의 "
+            "[별표5] <추정가격 1억원 미만 매장문화재조사용역 적격심사 항목 및 "
+            "배점기준>을 적용하여 평가합니다.",
+            "○ 「매장유산조사용역적격심사세부기준」(국가유산청고시 제2024-6호, "
+            "2024.5.17.)의 [별표5] <추정가격 1억원 미만 매장문화재조사용역 적격심사 "
+            "항목 및 배점기준>에 의함",
+            "○ 「매장유산보호및조사에관한법률」제24조(매장유산조사기관의 등록)에 따라 "
+            "국가유산청에 등록된 매장유산조사기관으로 신고를 필한 업체",
+        ),
+        notice_date=date(2026, 5, 8),
+    )
+    assert verdict.verdict == "qualification"
+    _expect_rule_key(verdict, KHS_BURIAL)
+
+
+def test_institution_registration_mention_without_standard_citation_stays_unmapped() -> None:
+    """국가유산청에 등록한 업체라는 언급만 있고 그 기준명·별표 인용이 없으면 키를 주지 않는다."""
+    verdict = _judge(
+        (
+            "대구광역시 공고 제2026-717호 [입찰공고] 문화유산 시굴조사 용역",
+            "본 입찰은 적격심사 대상으로, 「매장유산조사용역적격심사세부기준」의 "
+            "[별표5] <추정가격 1억원 미만 매장문화재조사용역 적격심사 항목 및 "
+            "배점기준>을 적용하여 평가합니다.",
+            "○ 「매장유산보호및조사에관한법률」제24조에 따라 국가유산청에 등록된 "
+            "매장유산조사기관으로 신고를 필한 업체",
+        ),
+        notice_date=date(2026, 5, 8),
+    )
+    assert verdict.verdict == "qualification"
+    _expect_rule_key(verdict, None)

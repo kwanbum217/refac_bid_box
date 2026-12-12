@@ -4482,27 +4482,40 @@ INSTITUTION_RULE_EXACT_CODES = {
 }
 
 # 공고 판정 경로(judge_notice_texts)에서 기관 자체 기준을 인용한 공고를 레지스트리 규칙
-# ID 로 연결합니다. 기관명·기준명은 원문 문구 그대로 확인하고, 별표 번호와 세부유형
-# 표기가 붙어 있는 문단만 근거로 봅니다. 공고일이 없는 공고는 판본을 가릴 수 없어
-# 연결하지 않습니다.
+# ID 로 연결합니다. 기관 키는 원문이 그 기관의 적격심사(세부)기준 명칭·별표를 적격심사
+# 문맥에서 인용하거나, 그 기관이 발주한 공고가 자기 기준을 "우리 공사"처럼 지칭할 때만
+# 줍니다. 기관명이 다른 맥락(예: 국토교통부령 자동차 규칙)에서 한 번 언급된 것만으로는
+# 주지 않습니다. 공고일이 없는 공고는 판본을 가릴 수 없어 연결하지 않습니다.
 _INSTITUTION_ANNEX_REF = re.compile(r"별표\s*(\d+(?:\s*의\s*\d+)?)")
 _INSTITUTION_ANNEX_WINDOW = 40
+# 기준명 바로 앞에 오는 자기 지칭입니다. 발주기관이 자기 기준을 가리킬 때만 인정하고,
+# 다른 기관 기준명(예: "서울시 일반용역 적격심사")을 우리 기준으로 오인하지 않게
+# 기준명과의 거리를 좁게 봅니다.
+_INSTITUTION_SELF_REFERENCES = (
+    "우리공사",
+    "우리회사",
+    "우리청",
+    "우리원",
+    "우리공단",
+    "우리기관",
+    "당사",
+    "자사",
+    "본공사",
+    "본사업소",
+)
+_INSTITUTION_SELF_REFERENCE_WINDOW = 6
+_INSTITUTION_CITATION_WINDOW = 40
 
 
 def _compact_institution_text(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-def _institution_keyword_present(keyword: str, document: str) -> bool:
-    """공백을 제거한 문서에 기관명·별칭이 있는지 봅니다. ASCII 별칭은 낱말 경계를 봅니다."""
-    compact = _compact_institution_text(keyword)
-    if not compact:
-        return False
-    if compact.isascii():
-        return (
-            re.search(rf"(?<![0-9A-Za-z]){re.escape(compact)}(?![0-9A-Za-z])", document) is not None
-        )
-    return compact in document
+def _institution_names(rule: EvaluationRule) -> tuple[str, ...]:
+    """규칙의 기관명과 별칭을 공백 없는 형태로 돌려줍니다."""
+    candidates = (rule.institution_name, *rule.institution_aliases)
+    names = (_compact_institution_text(name) for name in candidates if name)
+    return tuple(name for name in names if name)
 
 
 def _institution_standard_name(rule: EvaluationRule) -> str | None:
@@ -4532,17 +4545,125 @@ def _institution_edition_applies(rule: EvaluationRule, notice_date: date) -> boo
     return notice_date < date.fromisoformat(rule.superseded_date)
 
 
+def _is_hangul(character: str) -> bool:
+    return "\uac00" <= character <= "\ud7a3"
+
+
+def _institution_standard_spans(
+    compact: str,
+    standard: str,
+    names: tuple[str, ...],
+) -> list[tuple[int, int]]:
+    """기준명이 다른 낱말의 일부가 아닌 위치만 기준명 인용으로 봅니다.
+
+    예를 들어 '용역적격심사'는 '일반용역적격심사' 안에서도 찾히지만, 앞 글자가
+    한글이면 다른 기준명의 일부이므로 인용으로 세지 않습니다. 기관명이나 자기
+    지칭이 바로 앞에 붙은 경우(예: '국토교통부용역적격심사')만 예외로 인정합니다.
+    """
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(re.escape(standard), compact):
+        prefix = compact[: match.start()]
+        if (
+            not prefix
+            or not _is_hangul(prefix[-1])
+            or prefix.endswith(names)
+            or prefix.endswith(_INSTITUTION_SELF_REFERENCES)
+        ):
+            spans.append((match.start(), match.end()))
+    return spans
+
+
+def _institution_annex_with_service_type(
+    rule: EvaluationRule,
+    compact: str,
+    annex: str,
+) -> bool:
+    """세부유형 표기와 별표 번호가 가까이 붙어 있는지 봅니다."""
+    annexes = [
+        (match.group(1).replace(" ", ""), match.start())
+        for match in _INSTITUTION_ANNEX_REF.finditer(compact)
+    ]
+    if not annexes:
+        return False
+    for pattern in rule.patterns:
+        if not pattern:
+            continue
+        for match in re.finditer(re.escape(pattern), compact):
+            if any(
+                published == annex and abs(start - match.start()) <= _INSTITUTION_ANNEX_WINDOW
+                for published, start in annexes
+            ):
+                return True
+    return False
+
+
+def _institution_name_near_span(
+    compact: str,
+    span: tuple[int, int],
+    names: tuple[str, ...],
+    *,
+    window: int = _INSTITUTION_CITATION_WINDOW,
+) -> bool:
+    start = max(0, span[0] - window)
+    end = span[1] + window
+    return any(name in compact[start:end] for name in names)
+
+
+def _institution_issues_notice(
+    rule: EvaluationRule,
+    notice_compacts: Sequence[str],
+) -> bool:
+    """기관명이 공고문 머리나 서명 자리에 발주기관으로 적혀 있는지 봅니다."""
+    names = _institution_names(rule)
+    for compact in notice_compacts:
+        for name in names:
+            for match in re.finditer(re.escape(name), compact):
+                prefix = compact[: match.start()]
+                if prefix and prefix[-1] not in "○●※-–·,.[](){}「」<>‘’“”\"'/ ":  # noqa: RUF001 - 원문 구두점
+                    continue
+                tail = compact[match.end() : match.end() + 30]
+                if re.search(r"공고|입찰", tail) is not None:
+                    return True
+                if re.match(r"제?\d{4}[-–]\d+호", tail) is not None:  # noqa: RUF001 - 원문 표기
+                    return True
+    return False
+
+
+def _institution_self_reference(
+    rule: EvaluationRule,
+    spans: Sequence[tuple[str, tuple[int, int]]],
+    notice_document: str,
+) -> bool:
+    if not notice_document:
+        return False
+    names = _institution_names(rule)
+    if not any(name in notice_document for name in names):
+        return False
+    return any(
+        _institution_name_near_span(
+            compact,
+            span,
+            _INSTITUTION_SELF_REFERENCES,
+            window=_INSTITUTION_SELF_REFERENCE_WINDOW,
+        )
+        for compact, span in spans
+    )
+
+
 def match_institution_registry_rule_key(
     texts: Sequence[str],
     *,
     notice_date: date | None,
+    notice_texts: Sequence[str] | None = None,
 ) -> str | None:
     """공고 문단에서 등록된 기관 자체 적격심사 기준 규칙 ID 하나를 확정합니다.
 
-    기관명(또는 이름 별칭)은 문서 어딘가에, 기준명·별표 번호·세부유형 표기는 같은
-    문단 안에 있어야 합니다. 별표 번호와 세부유형 표기가 서로 붙어 있을 때만 그 별표를
-    인정하고, 공고일이 시행일 이상·폐지일 미만인 판본만 후보로 둡니다. 후보가 하나로
-    좁혀지지 않으면 추정하지 않고 None 을 돌려줍니다.
+    기관 키는 두 근거 가운데 하나가 있을 때만 줍니다. (a) 원문이 그 기관의 기준명을
+    적격심사 문맥에서 인용하고 기관명·별칭이 기준명 가까이에 있습니다. (b) 공고문이
+    그 기관이 발주한 문서이고, 적격심사 조항이 "우리 공사"처럼 자기 기준을 지칭합니다.
+    기준명과 세부유형·별표가 같은 문단에 붙어 있어야 하고, 공고일이 시행일 이상·폐지일
+    미만인 판본만 후보로 둡니다. 후보가 하나로 좁혀지지 않으면 추정하지 않고 None 을
+    돌려줍니다.
     """
     if notice_date is None:
         return None
@@ -4550,49 +4671,39 @@ def match_institution_registry_rule_key(
     document = "".join(compacts)
     if "적격심사" not in document:
         return None
-    by_institution: dict[str, list[EvaluationRule]] = {}
-    for rule in INSTITUTION_RULES:
-        if rule.institution_name:
-            by_institution.setdefault(rule.institution_name, []).append(rule)
-    matched_institutions = [
-        name
-        for name, rules in by_institution.items()
-        if any(
-            _institution_keyword_present(keyword, document)
-            for keyword in (name, *(alias for rule in rules for alias in rule.institution_aliases))
-        )
-    ]
-    if len(matched_institutions) != 1:
-        return None
-    candidates = [
-        rule
-        for rule in by_institution[matched_institutions[0]]
-        if _institution_edition_applies(rule, notice_date)
-    ]
+    if notice_texts is None:
+        notice_compacts = compacts
+    else:
+        notice_compacts = [_compact_institution_text(text) for text in notice_texts]
+    issuer_compacts = notice_compacts or compacts
+    notice_document = "".join(notice_compacts)
     matched: list[str] = []
-    for compact in compacts:
-        if "적격심사" not in compact:
+    for rule in INSTITUTION_RULES:
+        if not rule.institution_name or not _institution_edition_applies(rule, notice_date):
             continue
-        annexes = [
-            (match.group(1).replace(" ", ""), match.start())
-            for match in _INSTITUTION_ANNEX_REF.finditer(compact)
+        standard = _institution_standard_name(rule)
+        annex = _institution_rule_annex(rule)
+        if standard is None or annex is None:
+            continue
+        names = _institution_names(rule)
+        qualification_texts = [compact for compact in compacts if "적격심사" in compact]
+        spans = [
+            (compact, span)
+            for compact in qualification_texts
+            for span in _institution_standard_spans(compact, standard, names)
         ]
-        if not annexes:
+        if not spans:
             continue
-        for rule in candidates:
-            standard = _institution_standard_name(rule)
-            annex = _institution_rule_annex(rule)
-            if standard is None or annex is None or standard not in compact:
-                continue
-            if (
-                any(
-                    abs(match.start() - start) <= _INSTITUTION_ANNEX_WINDOW and published == annex
-                    for pattern in rule.patterns
-                    if pattern
-                    for match in re.finditer(re.escape(pattern), compact)
-                    for published, start in annexes
-                )
-                and rule.rule_id not in matched
-            ):
-                matched.append(rule.rule_id)
+        if not any(
+            _institution_annex_with_service_type(rule, compact, annex) for compact, _span in spans
+        ):
+            continue
+        cited = any(_institution_name_near_span(compact, span, names) for compact, span in spans)
+        if (
+            not cited
+            and not _institution_self_reference(rule, spans, notice_document)
+            and not _institution_issues_notice(rule, issuer_compacts)
+        ):
+            continue
+        matched.append(rule.rule_id)
     return matched[0] if len(matched) == 1 else None

@@ -2433,22 +2433,17 @@ def _institution_registry_key(
 ) -> str | None:
     """기관 자체 기준 레지스트리에서 규칙 키 하나를 찾습니다.
 
-    공고문이 적용 기준과 별표를 밝힌 경우를 첨부 기준 원문의 별표 목록보다 먼저 봅니다.
+    본문 전체에서 인용 문맥을 보고, 발주기관 판단은 공고문 계열 문서만으로 합니다.
     """
     notice_compacts = [
         text.compact
         for segment, text in prepared
         if _document_kind(segment.file_name) == DOC_NOTICE
     ]
-    key = (
-        match_institution_registry_rule_key(notice_compacts, notice_date=notice_date)
-        if notice_compacts
-        else None
-    )
-    if key is not None:
-        return key
     return match_institution_registry_rule_key(
-        [text.compact for _segment, text in prepared], notice_date=notice_date
+        [text.compact for _segment, text in prepared],
+        notice_date=notice_date,
+        notice_texts=notice_compacts,
     )
 
 
