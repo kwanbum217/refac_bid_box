@@ -495,6 +495,14 @@ jobs:
       # 네트워크에 닿지 않습니다.
       - name: Run local edition selection tests
         run: uv run pytest tests/test_local_edition_select_general_20261208.py -q -p no:cacheprovider
+      # 기관 자체 적격심사 기준 레지스트리(evaluation_rules_institution) 연결 회귀를
+      # 전량 시험과 별도로 빠르게 확인합니다. 원문으로 등록된 기관(한국석유공사·
+      # 인천공항시설관리) 기준을 인용하고 공고일이 판본 시행 구간에 드는 공고만
+      # 그 기관 규칙 키를 받는지, 기관명·별표 인용이 없거나 공고일이 시행 전이면
+      # 키를 비우는지, 기존 시·도 키가 그대로인지 봅니다. SQLite 인메모리만 쓰고
+      # 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run institution registry wiring tests
+        run: uv run pytest tests/test_institution_registry_wiring_20261212.py -q -p no:cacheprovider
       # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
       # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
       # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명

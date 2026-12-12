@@ -29,6 +29,9 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Protocol
 
+from src.app.services.evaluation_rules_institution import (
+    match_institution_registry_rule_key,
+)
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import RuleSpec
 from src.app.services.judge.types import Verdict as JudgeVerdict
@@ -2290,7 +2293,9 @@ def _document_rule_key(
         title_key = _local_gwangju_title_rule_key(prepared)
         if title_key is not None:
             return title_key
-        return None
+        # 시·도·조달청·행안부 판정이 하나도 확정되지 않은 문서만 기관 자체 기준
+        # 레지스트리를 봅니다. 이미 키가 있으면 그 키를 바꾸지 않습니다.
+        return _institution_registry_key(prepared, notice_date)
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
     return best[0] if len(best) == 1 else None
@@ -2409,19 +2414,54 @@ def judge_notice_texts(
     """
     prepared = _dedupe_segments(segments)
     verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
-    if verdict.verdict != VERDICT_UNDETERMINED:
+    if verdict.verdict == VERDICT_UNDETERMINED:
+        recovered = _r8b1_safe_low_price(prepared)
+        if recovered is None:
+            recovered = _r13_conditional_low_price(prepared)
+        if recovered is None:
+            recovered = _r14_contract_article_decision(prepared)
+        if recovered is None:
+            recovered = _r14_limited_low_price(prepared)
+        if recovered is not None:
+            verdict = _gg_744_verdict(recovered, prepared)
+    return _with_institution_registry_key(verdict, prepared, notice_date)
+
+
+def _institution_registry_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """기관 자체 기준 레지스트리에서 규칙 키 하나를 찾습니다.
+
+    공고문이 적용 기준과 별표를 밝힌 경우를 첨부 기준 원문의 별표 목록보다 먼저 봅니다.
+    """
+    notice_compacts = [
+        text.compact
+        for segment, text in prepared
+        if _document_kind(segment.file_name) == DOC_NOTICE
+    ]
+    key = (
+        match_institution_registry_rule_key(notice_compacts, notice_date=notice_date)
+        if notice_compacts
+        else None
+    )
+    if key is not None:
+        return key
+    return match_institution_registry_rule_key(
+        [text.compact for _segment, text in prepared], notice_date=notice_date
+    )
+
+
+def _with_institution_registry_key(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> ReclassVerdict:
+    """규칙 키가 비어 있는 적격심사 확정 판정에만 기관 레지스트리 키를 붙입니다."""
+    if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
         return verdict
-    recovered = _r8b1_safe_low_price(prepared)
-    if recovered is not None:
-        return _gg_744_verdict(recovered, prepared)
-    recovered = _r13_conditional_low_price(prepared)
-    if recovered is not None:
-        return _gg_744_verdict(recovered, prepared)
-    recovered = _r14_contract_article_decision(prepared)
-    if recovered is not None:
-        return _gg_744_verdict(recovered, prepared)
-    recovered = _r14_limited_low_price(prepared)
-    return _gg_744_verdict(recovered, prepared) if recovered is not None else verdict
+    key = _institution_registry_key(prepared, notice_date)
+    return replace(verdict, rule_key=key) if key is not None else verdict
 
 
 def _collect_document_evidence(
