@@ -1,0 +1,40 @@
+{
+  "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+  "version": "1.0.0",
+  "domain": "method_reclass",
+  "rule_version": "r16-20261212",
+  "base_version": "r15-20261205",
+  "branch": "judge/autopilot/judge-20261208-201754-c0acd9",
+  "commit": "93c5f9c3db62cece5b1b84c0bc90d96bd0dfe2a1",
+  "baseline_snapshot_hash": "33d56d76b4c747a49f0944bcdd2ad2da38c07b5a92f9a7b63f3fd56e037d3480",
+  "gold_files": [
+    {
+      "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/work/gate_gold/gold.json",
+      "sha256": "fe63614f621cfde923bf09fda3073423d0b00ed7e085a8323881e7a53aaef366"
+    }
+  ],
+  "checks": [
+    {
+      "id": "gold_regression",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "snapshot_unexpected",
+      "command": "scripts/judge_snapshot_diff.py diff --json --expect",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "confusion_confirmed_errors",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    }
+  ],
+  "result": "promoted",
+  "rejection_reasons": [],
+  "candidate_tree": "7c09cc725803f8bfd6ef788c1b3c2b8b74b0248f",
+  "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
