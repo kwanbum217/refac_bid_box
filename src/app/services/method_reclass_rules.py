@@ -2226,7 +2226,8 @@ _LOCAL_TECHNICAL_QUALIFICATION = re.compile(
     r"|전기\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
 )
 # 과업 목록이 단순 노무로만 읽히는 표기입니다. 공고명이 청사·시설물 관리여도 이 업무만
-# 적혀 있으면 별표 1 의 단순노무 행을 고릅니다.
+# 적혀 있으면 별표 1 의 단순노무 행을 고릅니다. 이 표는 종전 판정(공고명·업무 목록)이
+# 그대로 쓰므로 낱말을 넓히거나 좁히지 않습니다.
 _LOCAL_SIMPLE_WORK_LIST = re.compile(r"청소|미화|검침|순찰|시설물\s*경비")
 # 공고명이 단순 노무 업무를 함께 열거하면(예: '청사관리(경비·환경)') 그 열거를 업무
 # 근거로 인정합니다. 청사관리·시설관리 같은 시설물관리 이름 자체는 근거가 아닙니다.
@@ -4736,6 +4737,499 @@ def _remaining_rule_key(
     return None, None
 
 
+# 2026-12-13 ROWSEL 원인 C 규칙(G1~G6·G9·G10)입니다. 조사 근거와 공고별 기대 행은
+# .orca/evidence/core4_rowsel_20261213.md 3장과 같은 이름의 .tsv 에 있습니다. base 와
+# 잔여 규칙이 키를 하나도 내지 못한 문서에만 적용하므로 이미 있는 키를 바꾸지 않습니다.
+# 2억원 미만에서 두 행의 하한율·산식·통과점수가 같은 동치 구간과 결정문장이 없는 미확정
+# 공고에는 키를 붙이지 않습니다(G11·G12 는 범위 밖).
+_ROWIMPL_EQUIVALENT_UPPER_BOUND = 200_000_000
+# 조달청 일반용역 기준 시설분야용역 별표의 인쇄 하한율과 규칙 ID 입니다. 2026-05-26
+# 개정 전 판은 87.995%, 이후 판은 89.995%를 인쇄하므로 인쇄율 자체가 판본을 가릅니다.
+# 87.995%는 여객·소프트웨어(중소기업자간) 별표와 같은 값이어서 업무·시설 표지를 함께 봅니다.
+_ROWIMPL_PPS_FACILITY_KEYS: dict[Decimal, str] = {
+    Decimal("87.995"): "SERVC_QUAL_PRE_20250901_ATTACH_01",
+    Decimal("89.995"): "SERVC_QUAL_POST_20260526_ATTACH_01",
+}
+_ROWIMPL_PPS_POST_EFFECTIVE_DATE = "2026-05-26"
+# 조달청 일반용역 기준에서 시설분야가 아닌 세부유형 표지입니다. 이 표지가 문서에 있으면
+# 인쇄율만으로 시설분야 별표를 붙이지 않습니다.
+_ROWIMPL_PPS_OTHER_SERVICES = re.compile(
+    r"여객|버스|소프트웨어|정보통신|학술연구|폐기물|보험용역|수리·점검|임대차"
+)
+# 조달청 기준 제2조의 시설분야용역 정의 업무와 시설분야 표기입니다.
+_ROWIMPL_FACILITY_WORK = re.compile(
+    r"청소|미화|시설물경비|시설물관리|시설관리|경비|보안|건물관리|환경미화"
+)
+_ROWIMPL_FACILITY_MARK = re.compile(r"시설분야|시설물")
+# 과업 목록의 단순 노무 업무 표기입니다. 결격사유 문장 '아동·청소년관련성폭력' 처럼
+# '청소년' 에 든 '청소'를 청소 업무로 읽으면 근로자파견 공고가 시설분야 별표 근거를
+# 얻습니다. '청소' 뒤에 '년'·'과'가 붙은 복합어는 업무 낱말로 세지 않습니다. 종전 판정이
+# 쓰는 `_LOCAL_SIMPLE_WORK_LIST` 는 이미 키가 붙은 공고의 판정을 바꾸지 않도록 두고,
+# 시설분야 근거 판정에만 이 가드를 씁니다.
+_ROWIMPL_SIMPLE_WORK_LIST = re.compile(r"청소(?!년|과)|미화|검침|순찰|시설물\s*경비")
+# '일반용역 중 청소·경비·시설물관리 등 단순노무용역에 적용'처럼 시설분야용역 적용
+# 범위를 밝힌 문장입니다. 인쇄율이 없는 공고에서만 근거로 씁니다.
+_ROWIMPL_FACILITY_SCOPE = re.compile(
+    r"청소[·・,ㆍ]?경비[·・,ㆍ]?시설물관리[^0-9]{0,24}?단순노무용역에적용"
+)
+# 공고문·과업지시서가 별표 1 안의 단순노무 행을 직접 지목한 문장입니다.
+_ROWIMPL_ANNEX_SIMPLE_ROW = re.compile(r"별표\s*1(?:[-\u2013~]\s*1)?[^0-9]{0,14}?단순노무")
+# 경기도 일반용역 세부기준 지침 별표 1-1(단순노무) 배점한도표의 소계·이행실적 열입니다.
+# 별표 1-6(기타 일반) 표는 소계가 72/67/…로 달라 열 전체가 일치할 때만 적용됩니다.
+_ROWIMPL_GG_SCORE_TABLE_SUBTOTAL = re.compile(r"소계\s*67\s*47\s*27\s*10")
+_ROWIMPL_GG_SCORE_TABLE_EXECUTION = re.compile(r"이행실적\s*37\s*27\s*12")
+# 단순노무 행 적용을 직접 밝히는 표기입니다. G2 는 기준명 인용 문장과 선언 문장이
+# 다른 문장·다른 문단에 떨어져도 같은 공고문 안에 있으면 선언을 근거로 씁니다.
+# '단순노무 외'·'적용제외'·노무비 문맥은 선언으로 세지 않습니다.
+_ROWIMPL_SIMPLE_ROW_DECLARED = re.compile(
+    r"(?:본|동)용역은단순노무"
+    r"|단순노무에의한(?:일반)?용역(?:으로|을|를)?(?:평가|적용|심사|의함)"
+    r"|단순노무(?:일반)?용역(?:으로|을|를)?(?:평가|적용|반영|심사)"
+    r"|단순노무용역적격심사"
+    r"|단순노무용역(?:평가기준|세부기준)"
+    r"|일반용역\(단순노무용역\)"
+    r"|\(단순노무에의한(?:일반)?용역\)"
+    r"|단순노무자\d+(?:명|인)"
+)
+# 기준 원문(예규·지침)을 첨부한 파일 이름입니다. 그 문서의 '…(단순노무용역 적용)'은
+# 기준 표의 행 이름이지 공고가 고른 행이 아니므로 선언으로 세지 않습니다.
+_ROWIMPL_STANDARD_DOCUMENT_NAME = re.compile(r"세부기준|세부지침|적격심사기준")
+# 파일 이름에 '청렴'·'서약'이 붙어도 '공고문'이 함께 있으면 공고문 본문입니다. 문서
+# 종류 표가 청렴을 먼저 읽어 공고문을 청렴서약 문서로 분류한 경우를 되돌립니다.
+_ROWIMPL_NOTICE_NAME = re.compile(r"공고문|공고서|입찰공고")
+# 공고문이 낙찰자 결정 문장에서 밝힌 낙찰하한율·낙찰하한선 표기입니다.
+_ROWIMPL_DECISION_LWLT = re.compile(r"낙찰하한[율률선]")
+# 조달청 기준 인용 어구입니다. '…세부기준에 따른다'처럼 '따른' 꼴도 인용으로 읽습니다.
+_ROWIMPL_PPS_CITATION_VERB = re.compile(
+    r"적용|준용|의거|따라|따른|의하|의한|평가기준|기준은|심사|낙찰"
+)
+# 임차·구매·운행 공고와 폐기물 수집·수송·처리 공고는 시·도 일반용역 행 대상이
+# 아닙니다. 종전 규칙(_local_general_row_rule_key·_remaining_rule_key)과 같은 가드이며,
+# 폐기물은 공고명·파일명 기준으로 봅니다(참가자격 문구의 폐기물처리업 표기와 구분).
+_ROWIMPL_RENTAL_WORK = re.compile(r"임차|렌터|버스|장비|복사기|프린터|컴퓨터|PC|물품|구매|납품")
+_ROWIMPL_WASTE_WORK = re.compile(
+    r"폐기물[^\n]{0,16}(?:수집|수송|운반|처리)|(?:수집|수송|운반|처리)[^\n]{0,16}폐기물"
+)
+# 폐기물처리용역 적격심사 세부기준을 적용 기준으로 인용한 문장입니다.
+_ROWIMPL_OTHER_STANDARD = re.compile(r"폐기물\s*처리\s*용역|건설\s*폐기물")
+# 시·도 별표 1 의 일반/단순노무 행 구분은 '시·도 일반용역 적격심사 세부기준'에만
+# 있습니다. 매장유산조사용역·정보통신용역처럼 분야별로 따로 둔 적격심사 세부기준을
+# 인용한 공고는 별표 1 의 행 구분 자체가 적용되지 않으므로, 그 인용으로 지역을
+# 세우거나 일반용역 행 키를 만들지 않습니다. 지역 표기만 보고 인쇄율이 우연히 맞는
+# 분야별 기준 공고에 시·도 일반용역 행 키가 붙던 오탐을 막습니다.
+_ROWIMPL_GENERAL_STANDARD = "일반용역"
+
+
+def _rowimpl_full_region_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]], region_name: str
+) -> bool:
+    """시·도 이름이 전체 표기로 적격심사 문장에 있는지 봅니다.
+
+    '서울시 일반용역 적격심사 세부기준'처럼 줄인 표기만 있는 문서는 지방공사가
+    서울시 기준을 참고로 인용한 경우와 구분되지 않습니다(예: SH 전자공고). 인쇄율로
+    행을 새로 확정하는 경로는 전체 이름('서울특별시') 인용을 요구합니다.
+    """
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if region_name in sentence and "적격심사" in sentence:
+                return True
+    return False
+
+
+def _rowimpl_general_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]], region_name: str
+) -> bool:
+    """시·도 이름이 일반용역 적격심사 기준명과 붙어 있는지 봅니다.
+
+    분야별 적격심사 세부기준(매장유산조사용역·정보통신용역·생활폐기물 수집·운반대행용역
+    등)을 인용한 공고는 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다. 지역
+    표기만 보고 인쇄율을 대조하면 분야별 기준의 하한율이 시·도 일반용역 행의 율과
+    우연히 같을 때 근거 없는 행 키가 붙습니다.
+
+    기준명은 '서울특별시 일반용역 적격심사 세부기준'처럼 시·도 이름 바로 뒤에
+    '일반용역'이 붙어 적히고, 표·줄바꿈이 끼어 문장이 끊기는 경우가 있습니다. 그래서
+    공백을 지운 압축 텍스트에서 지역 이름 다음 낱말이 '일반용역'인지만 봅니다.
+    """
+    needle = region_name + _ROWIMPL_GENERAL_STANDARD
+    return any(needle in text.compact for _segment, text in prepared)
+
+
+def _rowimpl_technical_work_present(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """과업 목록에 설비 운전관리·기술 자격 배치가 있는지 봅니다(ANREV2 가드).
+
+    기술 업무 공고는 인쇄율 대조가 그 띠 안에서 단순 행 하나에만 일치할 때만 단순 행을
+    확정합니다. 2억원 미만처럼 두 행 율이 같은 구간에서는 종전처럼 행을 확정하지
+    않습니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {
+            DOC_NOTICE,
+            DOC_TASK_SPEC,
+            DOC_RFP,
+            DOC_CONTRACT,
+        }:
+            continue
+        if _LOCAL_FACILITY_OPERATION_WORK.search(text.compact) is not None:
+            return True
+        if _LOCAL_TECHNICAL_QUALIFICATION.search(text.compact) is not None:
+            return True
+    return False
+
+
+def _rowimpl_is_notice_document(file_name: str) -> bool:
+    """공고가 스스로 발행한 문서인지 봅니다(선언·결정 문장을 읽을 문서).
+
+    '청렴'·'서약' 표기가 파일 이름에 있어 청렴서약 문서로 분류된 공고문도 이름에
+    '공고문'이 있으면 공고 본문으로 읽습니다.
+    """
+    kind = _document_kind(file_name)
+    if kind in {DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP, DOC_CONTRACT}:
+        return True
+    return kind == DOC_INTEGRITY and _ROWIMPL_NOTICE_NAME.search(file_name) is not None
+
+
+def _rowimpl_decision_present(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문이 낙찰하한율을 적은 결정 문장을 갖는지 봅니다.
+
+    결정문장이 없고 첨부 기준 원문만 있는 공고(G12)에는 행 키를 붙이지 않기 위한
+    선행 조건입니다.
+    """
+    for segment, text in prepared:
+        if not _rowimpl_is_notice_document(segment.file_name):
+            continue
+        if _ROWIMPL_STANDARD_DOCUMENT_NAME.search(segment.file_name) is not None:
+            continue
+        for sentence in _local_sentences(text):
+            if _ROWIMPL_DECISION_LWLT.search(sentence) is None:
+                continue
+            if "적격심사" in sentence:
+                return True
+    return False
+
+
+def _rowimpl_declares_simple_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문·과업지시서가 단순노무 행 적용을 직접 밝히는지 봅니다(G2).
+
+    기준명만 인용한 문장과 선언 문장이 서로 다른 문장에 떨어져도 같은 공고 문서 안에
+    있으면 선언으로 읽습니다. '단순노무 외'처럼 행을 빼는 표기와 '적용하지 않습니다'
+    어구가 뒤따르는 문장은 선언으로 세지 않습니다. 기준 원문(예규 전문) 첨부의 정의·
+    목록 문장은 문서 종류로 걸러 냅니다.
+    """
+    for segment, text in prepared:
+        if not _rowimpl_is_notice_document(segment.file_name):
+            continue
+        if _ROWIMPL_STANDARD_DOCUMENT_NAME.search(segment.file_name) is not None:
+            continue
+        for sentence in _local_sentences(text):
+            if _SIMPLE_LABOR_EXCLUSION.search(sentence) is not None:
+                continue
+            match = _ROWIMPL_SIMPLE_ROW_DECLARED.search(sentence)
+            if match is None:
+                continue
+            tail = sentence[match.end() : match.end() + 80]
+            if _SIMPLE_LABOR_APPLIED_NEGATION.search(tail) is not None:
+                continue
+            return True
+    return False
+
+
+def _rowimpl_annex_simple_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고 문서가 별표 1 안의 단순노무 행을 직접 지목했는지 봅니다(G3).
+
+    '【별표1】단순노무일반용역적격심사항목…'처럼 별표 번호 바로 뒤에 단순노무 행 이름이
+    붙은 문장만 읽습니다. 별표 목록을 나열한 문장과 '단순노무 외' 행 표기는 세지 않습니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if _SIMPLE_LABOR_EXCLUSION.search(sentence) is not None:
+                continue
+            if _ROWIMPL_ANNEX_SIMPLE_ROW.search(sentence) is None:
+                continue
+            if _ANNEX_LIST_ROW.search(sentence) is not None:
+                continue
+            if not any(
+                hint in sentence for hint in ("적격심사", "심사", "적용", "따라", "의거", "기준")
+            ):
+                continue
+            return True
+    return False
+
+
+def _rowimpl_gg_score_table_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """경기도 별표 1-1 배점한도표의 소계·이행실적 열이 문서에 그대로 있는지 봅니다(G4)."""
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        compact = text.compact
+        if _ROWIMPL_GG_SCORE_TABLE_SUBTOTAL.search(compact) is None:
+            continue
+        if _ROWIMPL_GG_SCORE_TABLE_EXECUTION.search(compact) is None:
+            continue
+        return True
+    return False
+
+
+def _rowimpl_facility_simple_work_present(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """과업 목록이 단순 노무 업무인지 봅니다(G5).
+
+    `_local_facility_work_evidence` 와 같은 문서 범위(공고문·과업지시서·계약 문서)를
+    보되, '청소년'처럼 복합어 안에 든 '청소'는 업무 낱말로 세지 않습니다.
+    """
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind == DOC_OTHER:
+            continue
+        if _ROWIMPL_SIMPLE_WORK_LIST.search(text.compact) is not None:
+            return True
+    return False
+
+
+def _rowimpl_facility_service_evidence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """문서가 시설분야용역임을 밝히는지 봅니다(G5).
+
+    시설분야·시설물 표기가 있으면 시설분야로 읽고, 표기가 없으면 공고명 업무 낱말이
+    시설분야용역 정의 업무(청소·미화·시설물경비·시설물관리)일 때만 인정합니다. 문서에
+    여객·소프트웨어·폐기물처럼 다른 세부유형 표지가 있으면 시설분야로 확정하지 않습니다.
+    """
+    for _segment, text in prepared:
+        if _ROWIMPL_PPS_OTHER_SERVICES.search(text.compact) is not None:
+            return False
+        if _ROWIMPL_FACILITY_MARK.search(text.compact) is not None:
+            return True
+    for title in _local_notice_titles(prepared):
+        if _ROWIMPL_FACILITY_WORK.search(title) is not None:
+            return True
+    technical, _simple = _local_facility_work_evidence(prepared)
+    return _rowimpl_facility_simple_work_present(prepared) and not technical
+
+
+def _rowimpl_facility_scope_declared(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """시설분야용역 적용 범위 문장(단순노무용역 적용 대상)이 있는지 봅니다(G5).
+
+    인쇄 하한율이 없는 공고에서만 쓰는 근거입니다. 과업안내서가 조달청 기준의 시설분야
+    정의를 그대로 옮겨 적은 경우로 한정합니다.
+    """
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if _ROWIMPL_FACILITY_SCOPE.search(sentence) is not None:
+                return True
+    return False
+
+
+def _rowimpl_pps_cited(
+    compact: str,
+    pattern: re.Pattern[str],
+) -> bool:
+    """조달청 기준 이름이 인용 어구와 함께 있는지 봅니다.
+
+    '…세부기준에 따른다'처럼 '따른' 꼴, '…기준에 의한다'처럼 '의한' 꼴도 인용으로
+    읽습니다. 기준 이름 뒤 24자 안의 어구만 봅니다.
+    """
+    for match in pattern.finditer(compact):
+        window = compact[max(0, match.start() - 80) : match.end() + 80]
+        if _ROWIMPL_PPS_CITATION_VERB.search(window) is not None:
+            return True
+    return False
+
+
+def _rowimpl_pps_facility_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date,
+    rate: Decimal | None,
+) -> str | None:
+    """조달청 일반용역 기준 인용과 시설분야 신호로 시설분야 별표를 확정합니다(G5).
+
+    같은 문서에 (조달청 일반용역 적격심사 세부기준 인용)과 (시설분야 표기 또는 시설분야
+    정의 업무)가 있을 때, 인쇄율이 판본의 시설분야 하한율과 같으면 그 판본의 시설분야
+    별표를 씁니다. 89.995%는 신판 시설분야에만 있는 값이라 인쇄율만으로 판본이 정해지고,
+    87.995%는 여객·소프트웨어 별표와 같은 값이므로 시설 업무 표지를 함께 요구합니다.
+    인쇄율이 없는 공고는 시설분야용역 적용 범위 문장이 있을 때만 공고일로 판본을 정합니다.
+    조달청 기술용역 기준을 적용한다고 밝힌 문서는 대상이 아닙니다.
+    """
+    cited = False
+    for _segment, text in prepared:
+        compact = text.compact
+        if _rowimpl_pps_cited(compact, _PPS_TECH_STANDARD):
+            return None
+        if _rowimpl_pps_cited(compact, _PPS_GENERAL_STANDARD):
+            cited = True
+    if not cited:
+        return None
+    if rate in _ROWIMPL_PPS_FACILITY_KEYS:
+        if rate == Decimal("89.995"):
+            return _ROWIMPL_PPS_FACILITY_KEYS[rate]
+        if _rowimpl_facility_service_evidence(prepared):
+            return _ROWIMPL_PPS_FACILITY_KEYS[rate]
+        return None
+    if not _rowimpl_facility_scope_declared(prepared):
+        return None
+    if notice_date >= date.fromisoformat(_ROWIMPL_PPS_POST_EFFECTIVE_DATE):
+        return _ROWIMPL_PPS_FACILITY_KEYS[Decimal("89.995")]
+    return _ROWIMPL_PPS_FACILITY_KEYS[Decimal("87.995")]
+
+
+def _rowimpl_local_facility_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str | None,
+    notice_date: date,
+    rate: Decimal | None,
+) -> str | None:
+    """시·도 기준명 변형(적격심사기준)과 시설분야 별표 지목으로 별표를 확정합니다(G10).
+
+    '충청남도 일반용역 적격심사기준'처럼 '세부기준' 대신 '적격심사기준'으로 적은 이름은
+    기준 인용으로 읽지 못합니다. 같은 문장이 시설분야용역과 별표를 함께 지목하고 그
+    시·도에 공고일 판본의 시설분야 규칙이 있으며 인쇄율이 그 규칙과 맞을 때만 씁니다.
+    """
+    if region_name is None:
+        return None
+    key = _local_edition_effective_rule_key(region_name, "FACILITY", notice_date)
+    if key is None:
+        return None
+    cited = False
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if "적격심사기준" not in sentence:
+                continue
+            if _ROWIMPL_FACILITY_MARK.search(sentence) is None:
+                continue
+            if "별표" not in sentence:
+                continue
+            cited = True
+            break
+        if cited:
+            break
+    if not cited:
+        return None
+    if rate is not None and rate not in _remaining_row_rates(key, None):
+        return None
+    return key
+
+
+def _rowimpl_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """ROWSEL 원인 C 규칙(G1~G6·G9·G10)으로 시·도·조달청 행 키를 확정합니다.
+
+    base 판정과 잔여 규칙이 키를 내지 못한 문서에만 쓰는 마지막 수단입니다. 순서는
+    (1) 단순노무 행 선언(G2), (2) 인쇄 하한율과 금액 띠로 한 행만 일치(G1·G6·G9),
+    (3) 별표 1 단순노무 행 지목(G3), (4) 경기 배점한도표 소계 열(G4), (5) 시·도
+    시설분야 별표(G10), (6) 조달청 시설분야 별표(G5)입니다. 2억원 미만에서 두 행의
+    하한율이 같아 인쇄율로 행을 가를 수 없으면 동치로 두고 키를 만들지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    # 임차·구매·운행 공고와 폐기물 수집·수송·처리 공고는 시·도 일반용역 행 대상이
+    # 아닙니다.
+    titles = _local_notice_titles(prepared) + _local_notice_full_titles(prepared)
+    if any(_ROWIMPL_RENTAL_WORK.search(title) is not None for title in titles):
+        return None
+    if any(_ROWIMPL_WASTE_WORK.search(title) is not None for title in titles):
+        return None
+    if any(
+        _ROWIMPL_WASTE_WORK.search(segment.file_name) is not None for segment, _text in prepared
+    ):
+        return None
+    for _segment, text in prepared:
+        if any(
+            _ROWIMPL_OTHER_STANDARD.search(sentence) is not None
+            and "적격심사" in sentence
+            and ("세부기준" in sentence or "세부지침" in sentence)
+            for sentence in _local_sentences(text)
+        ):
+            return None
+    region_name = _remaining_rule_region(prepared)
+    if region_name is not None and not _rowimpl_full_region_cited(prepared, region_name):
+        # 줄인 시·도 표기만 있는 문서는 지방공사 참고 인용과 구분되지 않습니다.
+        region_name = None
+    if region_name is not None and not _rowimpl_general_standard_cited(prepared, region_name):
+        # 분야별 적격심사 세부기준(매장유산조사용역·정보통신용역 등)을 인용한 공고는
+        # 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다.
+        region_name = None
+    technical_work = _rowimpl_technical_work_present(prepared)
+    general_key: str | None = None
+    simple_key: str | None = None
+    if region_name is not None:
+        general_key = _local_edition_effective_rule_key(region_name, "GENERAL", notice_date)
+        simple_key = _local_edition_effective_rule_key(region_name, "SIMPLE_LABOR", notice_date)
+    candidates = {
+        service_type: key
+        for service_type, key in (("GENERAL", general_key), ("SIMPLE_LABOR", simple_key))
+        if key is not None
+    }
+    rate = _remaining_printed_rate(prepared)
+    band = _remaining_band_spec(prepared)
+    resolved: str | None = None
+    if candidates:
+        if (
+            simple_key is not None
+            and _rowimpl_decision_present(prepared)
+            and _rowimpl_declares_simple_row(prepared)
+        ):
+            resolved = simple_key
+        rates = (
+            {
+                service_type: _remaining_row_rates(key, band)
+                for service_type, key in candidates.items()
+            }
+            if rate is not None
+            else {}
+        )
+        matched = [service_type for service_type, values in rates.items() if rate in values]
+        if (
+            resolved is None
+            and set(rates) == {"GENERAL", "SIMPLE_LABOR"}
+            and rates["GENERAL"] == rates["SIMPLE_LABOR"]
+            and band == ("under", _ROWIMPL_EQUIVALENT_UPPER_BOUND)
+            and set(matched) == set(rates)
+        ):
+            # 두 행 동치 구간은 어느 행도 확정하지 않습니다(G11).
+            return None
+        if resolved is None and len(matched) == 1:
+            # 후보 행이 하나뿐인 시·도는 인쇄율 일치만으로 확정하지 않고 별표 1 단순노무
+            # 행 지목을 함께 요구합니다.
+            if len(candidates) == 1 and not _rowimpl_annex_simple_cited(prepared):
+                matched = []
+            elif not technical_work or (matched == ["SIMPLE_LABOR"] and band is not None):
+                # 기술 업무 공고(ANREV2 가드)는 인쇄율이 그 띠 안에서 단순 행 하나에만
+                # 일치할 때만 단순 행을 확정합니다. 2억원 미만 동치 구간과 띠를 알 수
+                # 없는 문서는 종전처럼 미확정으로 둡니다.
+                resolved = candidates[matched[0]]
+        if (
+            resolved is None
+            and simple_key is not None
+            and (
+                _rowimpl_annex_simple_cited(prepared)
+                or (region_name == _GG_REGION_NAME and _rowimpl_gg_score_table_cited(prepared))
+            )
+        ):
+            resolved = simple_key
+    if resolved is not None:
+        return resolved
+    facility_key = _rowimpl_local_facility_key(prepared, region_name, notice_date, rate)
+    if facility_key is not None:
+        return facility_key
+    return _rowimpl_pps_facility_key(prepared, notice_date, rate)
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -4743,12 +5237,16 @@ def _document_rule_key_with_basis(
     """문서 행 키와 잔여 규칙 근거를 함께 줍니다.
 
     base 키가 있으면 종전처럼 인쇄 하한율로 행을 다시 맞추고 근거는 비웁니다. base 키가
-    없을 때만 잔여 규칙(R-A~R-G)을 적용하며, 두 행 동치로 일반 행 키를 낸 경우에만
-    근거 표기를 실어 판정 결과의 quote_basis 로 남깁니다.
+    없을 때만 잔여 규칙(R-A~R-G)과 ROWSEL 원인 C 규칙(G1~G6·G9·G10)을 차례로 적용하며,
+    두 행 동치로 일반 행 키를 낸 경우에만 근거 표기를 실어 판정 결과의 quote_basis 로
+    남깁니다.
     """
     key = _document_rule_key_base(prepared, notice_date)
     if key is None:
-        return _remaining_rule_key(prepared, notice_date)
+        remaining_key, basis = _remaining_rule_key(prepared, notice_date)
+        if remaining_key is not None or basis is not None:
+            return remaining_key, basis
+        return _rowimpl_rule_key(prepared, notice_date), None
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
 
