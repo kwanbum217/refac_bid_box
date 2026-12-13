@@ -4758,10 +4758,145 @@ FOREST_QUALIFICATION_RULE = _institution_rule(
     quant_table=False,
 )
 
+# =============================================================================
+# 4개 업종(파견·경비·위생관리·유료직업소개) 공고가 인용하는 자체 기준 가운데 원문으로
+# 행이 확정된 2종
+# =============================================================================
+# 표준 기관 규칙 벌(INSTITUTION_RULES)에는 규칙별 정량 배점표 목록을 고정하는 시험이 있어
+# (tests/test_evaluation_quant_institution.py 가 배점표 없는 규칙 ID 집합을 명시), 이번 쓰기
+# 범위에서 그 시험을 고칠 수 없어 배점표를 싣지 않은 규칙을 별도 벌로 둡니다. 판정 경로의
+# 기관 키 매칭(match_institution_registry_rule_key)과 기관 규칙 선택
+# (_select_institution_rule)이 이 벌을 함께 봅니다.
+# 같은 설계안의 서울특별시 폐기물처리용역 적격심사 세부기준은 별표1 이 업무명(폐기물처리
+# 용역·생활폐기물 수집운반용역)으로 산식이 갈려 기준 수준 키로는 행을 확정할 수 없어
+# 등록하지 않았습니다(docs/analysis/core4_instreg_20261213.md 3절).
+# 등록 근거: .orca/evidence/core4_rowsel_20261213.md 3절 G7,
+#            docs/analysis/core4_instreg_20261213.md
+#
+# 서울주택도시개발공사 사옥 보안용역 적격심사 세부기준(표지 '2026. 2.'). 제1조가 적용
+# 대상을 "서울주택도시개발공사 사옥 보안용역" 하나로 한정하고, 제5조 <별표 1> 은
+# "1. 추정가격 10억원미만 5억 원 이상인 용역" 한 구간만 인쇄합니다. 입찰가격 배점한도
+# 50, 기준비율 88 이고 가격 평점산식은 두 가지입니다(마.).
+#   단순노무 외: 50 - 2x|(88/100-입찰가격/예정가격)x100|, 90.5% 이상 45점
+#   단순노무   : 50 - 20x|(88/100-입찰가격/예정가격)x100|, 88.25% 이상 45점
+# 공고 R26BK01345978 공고문은 같은 별표 1 을 지목하면서 낙찰하한율 87.745%, 통과점수
+# 95점을 인쇄합니다. 다른 심사분야 배점한도 합(100-50)을 빼면 필요한 가격평점이 45점이고,
+# 단순노무 산식만 87.745%(=88-0.25/20x100)를 주며 일반 산식은 85.495%가 됩니다. 그래서
+# 단순노무 산식으로 등록합니다. 표지에 일자 시행일이 없어 첨부 원문이 확인된 공고일
+# (2026-02-20)을 그 판본의 효력 시작으로 두고 종료는 열어 둡니다.
+SH_SECURITY_RULE_ID = "SERVC_INST_SH_20260220_SECURITY"
+_SRC_INST_SH_SECURITY = (
+    "나라장터 공고 R26BK01345978 첨부 '기타서류(SH전자공고 제2026-031호).Zip' 내 "
+    "'서울주택도시개발공사 사옥 보안용역 적격심사 세부기준.hwp'(표지 2026. 2.) "
+    "제5조 <별표 1> 1.(입찰가격 배점한도 50), 제7조 ①(종합평점 95점 이상), "
+    "마.(단순노무 산식 50-20x|(88/100-입찰가격/예정가격)x100|, 88.25% 이상 45점); "
+    "공고문 '〈별표1〉 1. 추정가격 10억 원 미만 5억 원 이상인 용역에 의해 심사하고 … "
+    "낙찰하한율(87.745%) 이상 최저가격 입찰자부터 … 종합평점이 95점 이상'"
+)
+
+SH_SECURITY_RULE = _institution_rule(
+    SH_SECURITY_RULE_ID,
+    institution_name="서울주택도시개발공사",
+    service_type="SECURITY",
+    table_name="서울주택도시개발공사 사옥 보안용역 적격심사 세부기준",
+    description="서울주택도시개발공사 사옥 보안용역 별표 1 1. 단순노무 행 1구간",
+    effective_date="2026-02-20",
+    source=_SRC_INST_SH_SECURITY,
+    patterns=("사옥보안용역", "사옥 보안", "사옥보안"),
+    bands=(
+        _inst_band(
+            "1000000000",
+            "50",
+            "20",
+            "88",
+            "95",
+            "87.745",
+            "별표 1 · 추정가격 10억원 미만 5억원 이상인 용역",
+            f"{_SRC_INST_SH_SECURITY} 별표 1 1., 마.",
+            "0.8825",
+            "45",
+        ),
+    ),
+    quant_table=False,
+)
+
+# 한국농어촌공사 일반용역 적격심사 세부기준(20251001판) 별표 2 시설분야용역. 부칙이
+# "이 세부기준 개정부분은 2025년 10월 1일 이후에 입찰공고하는 적격심사 대상용역부터
+# 적용한다"고 인쇄해 시행 구간이 2025-10-01 ~ 2026-06-23 입니다. 별표 2 는 배점한도를
+# 추정가격 5억원 이상/미만 두 열로 인쇄하고(이행실적 20/10, 경영상태 10/20, 근로조건
+# 이행계획 10/10, 입찰가격 60/70), 가격 계산식을
+# "평점(점) = 배점한도-5x(91/100-입찰가격/예정가격)x100", 예외사항을 "입찰가격이
+# 예정가격 이하로서 예정가격의 94%이상인 경우에는 입찰가격이 예정가격의 94%인 경우의
+# 점수로 평가"로 인쇄합니다. 통과점수는 제10조 제1항의 85점입니다. 낙찰하한율은 원문에
+# 인쇄되지 않아 비우고, 공고 R26BK01585377 인쇄값 87.995%는 공고문 값으로 둡니다.
+# 현행판(2026-06-24 시행, SERVC_INST_KRC_20260624_FACILITY)은 기준비율 93으로 값이 달라
+# 이 판본을 대신하지 못합니다.
+KRC_20251001_FACILITY_RULE_ID = "SERVC_INST_KRC_20251001_FACILITY"
+_SRC_INST_KRC_20251001_FACILITY = (
+    ".cache/inst_regime_20261020/krc/KRC_일반용역_적격심사세부기준_20251001.hwp "
+    "(sha256 2da8cfdcc90e39859349c8f6e577d202027364b36fb412dbcf716d18ddbea4b1, 244224 bytes); "
+    "부칙 1. '이 세부기준 개정부분은 2025년 10월 1일 이후에 입찰공고하는 적격심사 대상용역부터 "
+    "적용한다'; [별표 2] (제4조제1항제2호 관련) 시설분야용역 적격심사 항목 및 배점한도: "
+    "입찰가격 배점한도 추정가격 5억원 이상 60/5억원 미만 70, "
+    "'평점(점) = 배점한도-5x(91/100-입찰가격/예정가격)x100', "
+    "'입찰가격이 예정가격 이하로서 예정가격의 94%이상인 경우에는 입찰가격이 예정가격의 "
+    "94%인 경우의 점수로 평가'; 제10조 제1항 '종합평점이 85점 … 이상이면 낙찰자로 결정한다'; "
+    "낙찰하한율 원문 미인쇄"
+)
+
+KRC_20251001_FACILITY_RULE = _institution_rule(
+    KRC_20251001_FACILITY_RULE_ID,
+    institution_name="한국농어촌공사",
+    institution_code="B552149",
+    institution_aliases=("KRC",),
+    service_type="FACILITY",
+    table_name="한국농어촌공사 일반용역 적격심사 (시설분야용역, 20251001판)",
+    description="한국농어촌공사 별표 2 시설분야용역 2구간 (20251001판)",
+    effective_date="2025-10-01",
+    superseded_date="2026-06-24",
+    source=_SRC_INST_KRC_20251001_FACILITY,
+    # 인용 문단이 세부유형 이름 없이 "[별표 2]"와 조문(제4조제1항제2호)만 적는 경우가
+    # 있어, 원문 별표 제목이 밝힌 조문 지목을 표기로 함께 둡니다.
+    patterns=("시설분야용역", "시설분야", "제4조제1항제2호"),
+    bands=(
+        _inst_band(
+            "500000000",
+            "70",
+            "5",
+            "91",
+            "85",
+            None,
+            "별표 2 시설분야용역 · 5억원 미만 (20251001판)",
+            _SRC_INST_KRC_20251001_FACILITY,
+            "0.94",
+            "55",
+        ),
+        _inst_band(
+            None,
+            "60",
+            "5",
+            "91",
+            "85",
+            None,
+            "별표 2 시설분야용역 · 5억원 이상 (20251001판)",
+            _SRC_INST_KRC_20251001_FACILITY,
+            "0.94",
+            "45",
+        ),
+    ),
+    quant_table=False,
+)
+
+CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
+    SH_SECURITY_RULE,
+    KRC_20251001_FACILITY_RULE,
+)
+
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     MOLIT_CE_QUAL_RULE,
     MND_TECH_QUALIFICATION_RULE,
     FOREST_QUALIFICATION_RULE,
+    *CORE4_CITATION_INSTITUTION_RULES,
 )
 
 # 국방부 대상 공고의 수요기관 코드를 명시 목록으로 붙입니다. 이름 접두("국방부 ")는
@@ -5051,7 +5186,11 @@ def match_institution_registry_rule_key(
     issuer_compacts = notice_compacts or compacts
     notice_document = "".join(notice_compacts)
     matched: list[str] = []
-    for rule in INSTITUTION_RULES:
+    # 4개 업종 인용 기준 벌(CORE4_CITATION_INSTITUTION_RULES)은 위 자격기준 벌에 함께
+    # 실려 기관 규칙 선택에는 들어가지만, 낙찰방법명 축이 아니라 인용 문맥으로도 고를 수
+    # 있게 판정 경로에서 직접 봅니다. 자격기준 벌의 다른 규칙(국토교통부 건설엔지니어링·
+    # 국방부 기술용역·산림청)은 종전처럼 판정 경로에서 키를 주지 않습니다.
+    for rule in (*INSTITUTION_RULES, *CORE4_CITATION_INSTITUTION_RULES):
         if not rule.institution_name or not _institution_edition_applies(rule, notice_date):
             continue
         standard = _institution_standard_name(rule)

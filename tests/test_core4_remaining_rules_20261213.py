@@ -30,6 +30,11 @@ from src.app.services.method_reclass_rules import TextSegment, judge_notice_text
 BUSAN_SIMPLE = "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR"
 SEOUL_GENERAL = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
 SEOUL_SIMPLE = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
+# 서울주택도시개발공사 사옥 보안용역 적격심사 세부기준(2026. 2. 표지) 별표 1 입니다.
+# 공고문이 "｢서울주택도시개발공사 사옥 보안용역 적격심사 세부기준｣〈별표1〉 '1. 추정가격
+# 10억 원 미만 5억 원 이상인 용역'에 의해 심사하고"(R26BK01345978 문단 19)라며 적용 기준을
+# 직접 지목하므로, 서울특별시 단순노무 행이 아니라 이 기관 기준 행이 원문의 답입니다.
+INST_SH_SECURITY = "SERVC_INST_SH_20260220_SECURITY"
 INCHEON_OLD_SIMPLE = "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR"
 INCHEON_GENERAL = "SERVC_LOCAL_INCHEON_20251224_ATTACH_01"
 INCHEON_SIMPLE = "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR"
@@ -1396,7 +1401,11 @@ TARGET_CASES = (
     ("R25BK01218149_000", date(2025, 12, 10), None),
     ("R26BK01299125_001", date(2026, 1, 27), "SEOUL_GENERAL"),
     ("R26BK01307975_000", date(2026, 2, 2), None),
-    ("R26BK01345978_000", date(2026, 2, 20), "SEOUL_SIMPLE"),
+    # 원문 문단 19 가 사옥 보안 기준 별표 1 을 적용 기준으로 지목합니다. 같은 공고 문단 20 의
+    # "※ 입찰가격 평점 산식은 단순노무에 의한 용역 기준으로 평가합니다."는 그 별표 1 안에서
+    # 쓸 가격 평점 산식을 고르는 문장이라 적용 세부기준 선언이 아니므로, 서울특별시 단순노무
+    # 행 키(SEOUL_SIMPLE)가 아니라 등록한 기관 기준 키를 냅니다.
+    ("R26BK01345978_000", date(2026, 2, 20), "INST_SH_SECURITY"),
     ("R26BK01583765_000", date(2026, 6, 16), "SEOUL_SIMPLE"),
     ("R26BK01803141_000", date(2026, 11, 3), "SEOUL_SIMPLE"),
     ("R26BK01831642_001", date(2026, 11, 19), "SEOUL_SIMPLE"),
