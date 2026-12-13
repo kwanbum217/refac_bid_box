@@ -1,5 +1,9 @@
 """OpenCode 워커를 다른 CLI 워커와 같은 방식으로 터미널에 붙이는 런처.
 
+같은 계약(preamble 대기, 역할별 고지문, exec 인계)을 쓰는 Cline(ClinePass) 표현은
+scripts/orca_cline_launch.py 입니다. 공통 동작은 scripts/orca_worker_launch_common.py
+를 재사용합니다.
+
 OpenCode CLI 와 그 포크인 Kilo CLI(--binary kilo)를 Orca 워커로 씁니다. 터미널을 런처를 명령으로 지정해 먼저 만들고,
 런처는 preamble 파일이 나타날 때까지 기다렸다가 opencode 를 기동합니다.
 
