@@ -4533,3 +4533,9 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/ui_unslop_diag_20261213.md
+  date: '2026-12-13'
+  topic: 프론트엔드·UI
+  status: active
+  superseded_by: ''
+  note: ''
