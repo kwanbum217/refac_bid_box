@@ -3761,14 +3761,24 @@ _LOCAL_SIMPLE_ROW_DECLARED = re.compile(
     r"|단순노무용역(?:으로|을|를)?\s*(?:평가|적용|반영|심사)"
     r"|단순노무자\s*\d+\s*(?:명|인)"
 )
+# 인쇄 낙찰하한율과 추정가격 구간을 읽을 공고 문서 종류입니다. 첨부한 다른 용역 배점표나
+# 기준 원문(예규 전문)은 공고가 적용하는 행·구간의 근거가 아니므로 뺍니다.
+_LOCAL_PRINTED_DOCS = frozenset({DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP, DOC_GUIDE})
 
 
 def _local_printed_lwlt_rates(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> frozenset[Decimal]:
-    """문서가 인쇄한 낙찰하한율을 모읍니다(공고문 본문·첨부 모두)."""
+    """공고 문서가 인쇄한 낙찰하한율을 모읍니다.
+
+    공고문·과업지시서처럼 공고가 스스로 발행한 문서만 봅니다. 첨부한 다른 용역 배점표
+    (입찰서류.zip 안 보험용역 적격심사표 등)의 율은 공고가 적용하는 행의 근거가
+    아니므로 세지 않습니다.
+    """
     rates: set[Decimal] = set()
-    for _segment, text in prepared:
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
         for match in _LOCAL_PRINTED_LWLT.finditer(text.compact):
             rates.add(Decimal(match.group(1)))
     return frozenset(rates)
@@ -3777,30 +3787,39 @@ def _local_printed_lwlt_rates(
 def _local_printed_price_band(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> int | None:
-    """문서가 밝힌 추정가격 상한(원)이 하나면 그 값을 줍니다.
+    """공고 문서가 밝힌 추정가격 상한(원)이 하나면 그 값을 줍니다.
 
-    하한율을 함께 인쇄한 문장의 구간을 먼저 봅니다. 그런 문장이 없으면 적격심사·별표를
-    함께 적은 인용 문장의 구간을 봅니다. 첨부한 기준 원문(예규 전문)이 다른 금액 띠를
-    서술한 문장은 인용 근거가 아니므로 여기서 세지 않습니다.
+    적격심사·별표를 함께 적은 인용 문장의 구간을 먼저 봅니다. '〈별표1〉4. 추정가격 2억원
+    미만'처럼 행 번호에서 문장이 끊기면 바로 앞 문장의 별표 표기를 함께 읽습니다. 그런
+    인용이 없을 때만 하한율을 인쇄한 문장의 구간을 봅니다. 첨부한 기준 원문(예규 전문)이나
+    다른 용역 배점표가 서술한 금액 띠는 공고가 적용하는 구간이 아니므로 여기서 세지
+    않습니다.
     """
     with_rate: set[int] = set()
     cited: set[int] = set()
-    for _segment, text in prepared:
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        previous = ""
         for sentence in _local_sentences(text):
             bands = {
                 int(match.group(1)) * 100_000_000
                 for match in _LOCAL_PRINTED_BAND_UPPER.finditer(sentence)
             }
-            if not bands:
-                continue
-            if _LOCAL_PRINTED_LWLT.search(sentence) is not None:
-                with_rate.update(bands)
-            elif "적격심사" in sentence or _LOCAL_ANNEX_REF.search(sentence) is not None:
-                cited.update(bands)
+            if bands:
+                if (
+                    "적격심사" in sentence
+                    or _LOCAL_ANNEX_REF.search(sentence) is not None
+                    or _LOCAL_ANNEX_REF.search(previous) is not None
+                ):
+                    cited.update(bands)
+                if _LOCAL_PRINTED_LWLT.search(sentence) is not None:
+                    with_rate.update(bands)
+            previous = sentence
+    if len(cited) == 1:
+        return next(iter(cited))
     if len(with_rate) == 1:
         return next(iter(with_rate))
-    if not with_rate and len(cited) == 1:
-        return next(iter(cited))
     return None
 
 
