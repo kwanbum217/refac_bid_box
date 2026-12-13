@@ -2075,7 +2075,8 @@ _LOCAL_TECHNICAL_QUALIFICATION = re.compile(
     r"|전기\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
 )
 # 과업 목록이 단순 노무로만 읽히는 표기입니다. 공고명이 청사·시설물 관리여도 이 업무만
-# 적혀 있으면 별표 1 의 단순노무 행을 고릅니다.
+# 적혀 있으면 별표 1 의 단순노무 행을 고릅니다. 이 표는 종전 판정(공고명·업무 목록)이
+# 그대로 쓰므로 낱말을 넓히거나 좁히지 않습니다.
 _LOCAL_SIMPLE_WORK_LIST = re.compile(r"청소|미화|검침|순찰|시설물\s*경비")
 # 공고명이 단순 노무 업무를 함께 열거하면(예: '청사관리(경비·환경)') 그 열거를 업무
 # 근거로 인정합니다. 청사관리·시설관리 같은 시설물관리 이름 자체는 근거가 아닙니다.
@@ -4587,6 +4588,12 @@ _ROWIMPL_FACILITY_WORK = re.compile(
     r"청소|미화|시설물경비|시설물관리|시설관리|경비|보안|건물관리|환경미화"
 )
 _ROWIMPL_FACILITY_MARK = re.compile(r"시설분야|시설물")
+# 과업 목록의 단순 노무 업무 표기입니다. 결격사유 문장 '아동·청소년관련성폭력' 처럼
+# '청소년' 에 든 '청소'를 청소 업무로 읽으면 근로자파견 공고가 시설분야 별표 근거를
+# 얻습니다. '청소' 뒤에 '년'·'과'가 붙은 복합어는 업무 낱말로 세지 않습니다. 종전 판정이
+# 쓰는 `_LOCAL_SIMPLE_WORK_LIST` 는 이미 키가 붙은 공고의 판정을 바꾸지 않도록 두고,
+# 시설분야 근거 판정에만 이 가드를 씁니다.
+_ROWIMPL_SIMPLE_WORK_LIST = re.compile(r"청소(?!년|과)|미화|검침|순찰|시설물\s*경비")
 # '일반용역 중 청소·경비·시설물관리 등 단순노무용역에 적용'처럼 시설분야용역 적용
 # 범위를 밝힌 문장입니다. 인쇄율이 없는 공고에서만 근거로 씁니다.
 _ROWIMPL_FACILITY_SCOPE = re.compile(
@@ -4632,6 +4639,12 @@ _ROWIMPL_WASTE_WORK = re.compile(
 )
 # 폐기물처리용역 적격심사 세부기준을 적용 기준으로 인용한 문장입니다.
 _ROWIMPL_OTHER_STANDARD = re.compile(r"폐기물\s*처리\s*용역|건설\s*폐기물")
+# 시·도 별표 1 의 일반/단순노무 행 구분은 '시·도 일반용역 적격심사 세부기준'에만
+# 있습니다. 매장유산조사용역·정보통신용역처럼 분야별로 따로 둔 적격심사 세부기준을
+# 인용한 공고는 별표 1 의 행 구분 자체가 적용되지 않으므로, 그 인용으로 지역을
+# 세우거나 일반용역 행 키를 만들지 않습니다. 지역 표기만 보고 인쇄율이 우연히 맞는
+# 분야별 기준 공고에 시·도 일반용역 행 키가 붙던 오탐을 막습니다.
+_ROWIMPL_GENERAL_STANDARD = "일반용역"
 
 
 def _rowimpl_full_region_cited(
@@ -4648,6 +4661,24 @@ def _rowimpl_full_region_cited(
             if region_name in sentence and "적격심사" in sentence:
                 return True
     return False
+
+
+def _rowimpl_general_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]], region_name: str
+) -> bool:
+    """시·도 이름이 일반용역 적격심사 기준명과 붙어 있는지 봅니다.
+
+    분야별 적격심사 세부기준(매장유산조사용역·정보통신용역·생활폐기물 수집·운반대행용역
+    등)을 인용한 공고는 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다. 지역
+    표기만 보고 인쇄율을 대조하면 분야별 기준의 하한율이 시·도 일반용역 행의 율과
+    우연히 같을 때 근거 없는 행 키가 붙습니다.
+
+    기준명은 '서울특별시 일반용역 적격심사 세부기준'처럼 시·도 이름 바로 뒤에
+    '일반용역'이 붙어 적히고, 표·줄바꿈이 끼어 문장이 끊기는 경우가 있습니다. 그래서
+    공백을 지운 압축 텍스트에서 지역 이름 다음 낱말이 '일반용역'인지만 봅니다.
+    """
+    needle = region_name + _ROWIMPL_GENERAL_STANDARD
+    return any(needle in text.compact for _segment, text in prepared)
 
 
 def _rowimpl_technical_work_present(
@@ -4777,6 +4808,23 @@ def _rowimpl_gg_score_table_cited(
     return False
 
 
+def _rowimpl_facility_simple_work_present(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """과업 목록이 단순 노무 업무인지 봅니다(G5).
+
+    `_local_facility_work_evidence` 와 같은 문서 범위(공고문·과업지시서·계약 문서)를
+    보되, '청소년'처럼 복합어 안에 든 '청소'는 업무 낱말로 세지 않습니다.
+    """
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind == DOC_OTHER:
+            continue
+        if _ROWIMPL_SIMPLE_WORK_LIST.search(text.compact) is not None:
+            return True
+    return False
+
+
 def _rowimpl_facility_service_evidence(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> bool:
@@ -4794,8 +4842,8 @@ def _rowimpl_facility_service_evidence(
     for title in _local_notice_titles(prepared):
         if _ROWIMPL_FACILITY_WORK.search(title) is not None:
             return True
-    technical, simple = _local_facility_work_evidence(prepared)
-    return simple and not technical
+    technical, _simple = _local_facility_work_evidence(prepared)
+    return _rowimpl_facility_simple_work_present(prepared) and not technical
 
 
 def _rowimpl_facility_scope_declared(
@@ -4938,6 +4986,10 @@ def _rowimpl_rule_key(
     region_name = _remaining_rule_region(prepared)
     if region_name is not None and not _rowimpl_full_region_cited(prepared, region_name):
         # 줄인 시·도 표기만 있는 문서는 지방공사 참고 인용과 구분되지 않습니다.
+        region_name = None
+    if region_name is not None and not _rowimpl_general_standard_cited(prepared, region_name):
+        # 분야별 적격심사 세부기준(매장유산조사용역·정보통신용역 등)을 인용한 공고는
+        # 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다.
         region_name = None
     technical_work = _rowimpl_technical_work_present(prepared)
     general_key: str | None = None

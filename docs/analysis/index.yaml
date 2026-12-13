@@ -776,7 +776,7 @@ documents:
   topic: 기타
   status: active
   superseded_by: ''
-  note: ''
+  note: 리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
