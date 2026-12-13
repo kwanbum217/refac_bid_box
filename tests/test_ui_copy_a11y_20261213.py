@@ -102,7 +102,20 @@ def test_failure_states_expose_retry_actions() -> None:
     assert 'data-chat-error-action="resend"' in chat
     assert 'data-chat-error-action="reload"' in chat
     assert "HTTP " in chat
-    assert "문서 파싱에 실패했습니다" in autofill
+    assert "서버에 연결하지 못했습니다" in autofill
     assert "다시 시도" in app
     assert 'role="alert"' in app
     assert "알 수 없는 오류" not in chat
+
+
+def test_autofill_network_failure_does_not_invent_a_cause() -> None:
+    autofill = (SCRIPTS / "doc-autofill.js").read_text(encoding="utf-8")
+    blocks = re.findall(r"\.catch\(function \(\) \{(.*?)\}\)", autofill, re.DOTALL)
+    assert blocks, "doc-autofill.js 에 fetch 실패 처리 .catch() 가 없습니다"
+    failure_block = blocks[-1]
+    assert "서버에 연결하지 못했습니다" in failure_block, "연결 실패 안내가 없습니다"
+    assert "다시 시도" in failure_block, "연결 실패에 재시도 행동 안내가 없습니다"
+    for invented in ("파싱", "HWP", "형식"):
+        assert invented not in failure_block, (
+            f"네트워크 실패에 서버가 주지 않은 원인을 지어냈습니다: {invented}"
+        )

@@ -225,7 +225,7 @@
                     );
                 })
                 .catch(function () {
-                    setStatus(status, '문서 파싱에 실패했습니다. 파일 형식(PDF/HWP)과 크기를 확인한 뒤 다시 올려 주세요.', 'error');
+                    setStatus(status, '서버에 연결하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.', 'error');
                 })
                 .then(function () {
                     runButton.disabled = false;
