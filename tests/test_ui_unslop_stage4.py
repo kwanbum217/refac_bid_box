@@ -28,6 +28,55 @@ DAISYUI_CLASS_TOKENS = (
     "select-sm",
 )
 
+# 이름이 같은 로컬 클래스(배지 색상 변형 등)와 혼동하지 않도록 컴포넌트 기본 토큰만 본다.
+# 색상·크기 변형 토큰은 기본 토큰과 함께 쓰일 때만 이 목록에 넣는다(loading-xs/sm 처럼).
+DAISYUI_COMPONENT_CLASS_TOKENS = (
+    "btn",
+    "modal",
+    "modal-box",
+    "modal-backdrop",
+    "toggle",
+    "toggle-primary",
+    "toggle-sm",
+    "select",
+    "select-bordered",
+    "select-sm",
+    "badge",
+    "card",
+    "alert",
+    "dropdown",
+    "dropdown-content",
+    "tooltip",
+    "tab",
+    "tabs",
+    "menu",
+    "navbar",
+    "drawer",
+    "loading",
+    "loading-spinner",
+    "loading-xs",
+    "loading-sm",
+    "loading-md",
+    "loading-lg",
+    "loading-dots",
+    "loading-ring",
+    "loading-ball",
+    "loading-bars",
+    "loading-infinity",
+    "join",
+    "collapse",
+    "stat",
+    "divider",
+    "kbd",
+    "swap",
+    "range",
+    "radio",
+    "checkbox",
+    "form-control",
+    "label-text",
+    "input-bordered",
+)
+
 TEXT_SUFFIXES = (".html", ".css", ".js")
 
 
@@ -132,6 +181,65 @@ def test_badge_border_color_matches_each_theme():
     assert dark == "oklch(23.2607% 0.013807 253.100675)", (
         "다크 테마 배지 테두리색이 이전 daisyUI --b2 값과 다릅니다"
     )
+
+
+def _class_attribute_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for _quote, value in re.findall(r"""class\s*=\s*(['"`])(.*?)\1""", text, re.DOTALL):
+        value = re.sub(r"\$\{[^}]*\}", " ", value)
+        value = re.sub(r"\{\{.*?\}\}|\{%.*?%\}", " ", value, flags=re.DOTALL)
+        tokens.update(token.strip("\"'`") for token in re.split(r"[\s\"']+", value))
+    return {token for token in tokens if token}
+
+
+def test_every_daisyui_class_token_in_templates_and_scripts_has_a_rule():
+    present: set[str] = set()
+    for path in sorted(STATIC_DIR.glob("js/**/*.js")):
+        present.update(_class_attribute_tokens(path.read_text(encoding="utf-8")))
+    for path in sorted(TEMPLATES_DIR.rglob("*.html")):
+        present.update(_class_attribute_tokens(path.read_text(encoding="utf-8")))
+
+    found = sorted(present.intersection(DAISYUI_COMPONENT_CLASS_TOKENS))
+    input_css = TAILWIND_INPUT.read_text(encoding="utf-8")
+    missing = [
+        token
+        for token in found
+        if not re.search(rf"(?<![\w-])\.{re.escape(token)}(?![\w-])", input_css)
+    ]
+    assert missing == [], (
+        "대체 규칙 없이 남은 daisyUI 클래스 토큰입니다: "
+        + ", ".join(missing)
+        + f" (전체 검출: {', '.join(found)})"
+    )
+
+
+def _rule_body(css: str, selector: str) -> str:
+    match = re.search(rf"(?<![\w-])\.{re.escape(selector)}(?![\w-])\s*\{{([^}}]*)\}}", css)
+    assert match is not None, f"규칙을 찾지 못했습니다: .{selector}"
+    return match.group(1)
+
+
+def test_loading_spinner_rules_match_previous_bundle_values():
+    input_css = TAILWIND_INPUT.read_text(encoding="utf-8")
+    body = _rule_body(input_css, "loading")
+    assert "pointer-events: none" in body
+    assert "display: inline-block" in body
+    assert "aspect-ratio: 1/1" in body
+    assert "width: 1.5rem" in body
+    assert "background-color: currentColor" in body
+    assert "mask-size: 100%" in body
+    assert "mask-repeat: no-repeat" in body
+    assert "mask-position: center" in body
+    assert "mask-image:" in body
+    assert "stroke-dasharray" in body
+    assert "animation:" not in body
+    assert "animation-name" not in body
+
+    spinner = _rule_body(input_css, "loading-spinner")
+    assert "mask-image:" in spinner
+    assert "stroke-dasharray" in spinner
+    assert "width: 1rem" in _rule_body(input_css, "loading-xs")
+    assert "width: 1.25rem" in _rule_body(input_css, "loading-sm")
 
 
 def test_no_tw_transform_variable_hacks_left():
