@@ -548,6 +548,14 @@ jobs:
       # DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
       - name: Run core4 institution rules E tests
         run: uv run pytest tests/test_institution_rules_e_20261212.py -q -p no:cacheprovider
+      # 위 E 26건 가운데 매칭 구조 때문에 보류했던 한국부동산원·대구 애락원·우면산인프라웨이
+      # 3건의 등록과 매칭 축소를 확인합니다. 공고문 본문이 기준명과 그 별표를 함께 인용하면
+      # 대상 공고가 기관 키를 받는지, 첨부 세부기준 전문에 별표 3이 실려 있어도 공고문이
+      # 별표 2를 인용하면 키를 비우는지, 공고문이 없으면 발주기관 대표이사 서명으로만
+      # 인정하는지, 등록한 배점·계수·기준비율·통과점수·낙찰하한율이 원문 값 그대로인지
+      # 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 institution rules E2 tests
+        run: uv run pytest tests/test_institution_rules_e2_20261213.py -q -p no:cacheprovider
       # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
       # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
       # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
