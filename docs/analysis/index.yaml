@@ -777,6 +777,12 @@ documents:
   status: active
   superseded_by: ''
   note: '인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정'
+- path: docs/analysis/core4_edition_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '조달청 일반용역 적격심사 세부기준 미등록 판본 2종 등록. 제2026-15호 14개 별표는 PRE_20250901 키에 연결, 제2022-42호는 10개 연결 + 별표1 고시금액 이상(B40) 신설. 대상 3건 판정 불변, 후보 1,345건 재계산 변경 0'
 - path: docs/analysis/core4_instreg_20261213.md
   date: '2026-12-13'
   topic: 기타

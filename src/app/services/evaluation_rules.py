@@ -166,6 +166,29 @@ _SCORE_SRC_POST_ATTACH_7_9 = (
     "조달청 일반용역 적격심사 세부기준 제2026-260호(시행 2026-05-26)·제2026-390호"
     f"(시행 2026-07-27) 별표 7~9 원문 및 {_SCORE_DOC_POST_ATTACH_7_9}"
 )
+# 제2022-42호(발령 2022-02-10, 시행 2022-02-11~2023-04-30) 원문 근거입니다.
+# 별표 1·2 는 국가법령정보센터 행정규칙 첨부(HWP 5.x, flSeq 112916177·112916183)를
+# .orca/evidence/extract_2022_42.py 로 추출해 .orca/evidence/core4_edition_2022_42_annexes.txt
+# 에 남겼고, 수식 개체는 data/reference/pps_servc_qual_history_2015_2022.yaml 3527-3611 행의
+# 정본 명세 값과 대조했습니다.
+_SRC_PPS_2022_42 = (
+    ".orca/evidence/core4_edition_2022_42_annexes.txt:103-153 "
+    "(byl_2022-42_02_112916183.bin 추출: 별표 2 배점한도 입찰가격 60/70, "
+    "예외 94% 문장), :1-60 (byl_2022-42_01_112916177.bin 추출: 별표 1 배점한도 "
+    "입찰가격 고시금액 이상 40·미만 70, 예외 95.5%/91.75% 문장); "
+    "data/reference/pps_servc_qual_history_2015_2022.yaml:3527-3611 "
+    "(flSeq 112916177·112916183 수식·B·k·기준비율·통과점수·하한율)"
+)
+# 제2026-15호(발령 2026-01-08, 부칙 시행 2026-03-01) 원문 근거입니다.
+# 별표별 입찰가격 계산식은 수식 객체를 따로 추출한 eqn 파일에서, 배점한도·평탄 문장은
+# 별표별 텍스트에서, 통과점수는 본문 제10조에서 확인했습니다.
+_SRC_PPS_2026_15 = (
+    "data/sources/qualification/files/pps/6e156347346f_pps_2026_15_jeonmun.txt:9,171-173 "
+    "(조달청공고 제2026-15호, 부칙 시행 2026-03-01); "
+    "c3bea3338030_pps_2026_15_jeonmun.rec.txt:124 (제10조① 통과점수 85/88); "
+    "cffbc198c085_pps_2026_15_eqn.txt:2-22 (별표 1~9 계산식); "
+    "c2ea18cdfea3_pps_2026_15_byl2.txt:35-38,52 (별표 2 배점한도 60/70·평탄 94%)"
+)
 
 
 def _score_source(regime: str, table_row: int, *, pre_rows: str = "") -> str:
@@ -430,6 +453,18 @@ _SCORE_TABLE_DECLARATIONS: dict[str, ScoreTableEntry] = {
             ),
         )
     },
+    # 제2022-42호(시행 2022-02-11) 별표 1 고시금액 이상.
+    # 제2022-42호 별표 1 은 배점한도 열을 추정가격 5억원이 아니라 고시금액으로 나눕니다
+    # (원문 표 머리글 '추정가격 고시금액 이상/미만', B 40/70). 제2023-53호부터는 배점한도
+    # 열이 5억원 기준(B 60/70)으로 바뀌어, 고시금액 이상~5억원 미만 구간의 B 가 40 과 60 으로
+    # 갈립니다. 그래서 이 구간만 기존 키를 연결하지 않고 새 규칙으로 등록합니다.
+    "SERVC_QUAL_PRE_20220211_ATTACH_07": (
+        Decimal("40"),
+        Decimal("2"),
+        Decimal("85"),
+        f"{_SRC_PPS_2022_42} (별표1 학술연구 고시금액 이상: B=40·k=2·T=85; "
+        "별표1 고시금액 미만 B=70·k=4 는 기존 PRE_20230501_ATTACH_06 과 값이 같아 연결)",
+    ),
     # 2026-05-26 시행 판 (제2026-260호)
     "SERVC_QUAL_POST_20260526_ATTACH_01": (
         None,
@@ -2342,6 +2377,285 @@ PRE_20230501_RULES: tuple[EvaluationRule, ...] = (
 )
 
 PRE_20230501_RULES = _with_score_table(PRE_20230501_RULES)
+
+
+# =============================================================================
+# 조달청 일반용역 적격심사 세부기준 판본 레지스트리 (2026-12-13 등록)
+# =============================================================================
+# CITE 조사(.orca/evidence/core4_cite_20261213.md:216)가 미등록으로 지목한 두 판본
+# (조달청공고 제2026-15호, 제2022-42호)을 원문으로 확인한 결과를 기록합니다.
+# 별표 값(입찰가격 배점한도 B·평점계수 k·기준비율·통과점수 T·낙찰하한율·금액 띠·평탄 비율)이
+# 기존 규칙과 같으면 그 규칙 키를 연결하고, 다르면 새 규칙을 PPS_SERVC_EDITION_RULES 에 둡니다.
+#
+# 이 표는 날짜 구간 선택(RULE_REGIME_BOUNDARIES)에 넣지 않습니다. 판본 번호를 인용한 공고의
+# 판 선택은 판정기 문구 계층이 맡고, 이 표는 그 판본이 어느 규칙 값과 같은지를 남기는 대조
+# 원장입니다. 기존 규칙 벌의 길이와 지문을 바꾸지 않아 서빙 판정 결과는 그대로입니다.
+@dataclass(frozen=True)
+class PpsServcEditionAnnex:
+    """판본 하나가 인쇄한 별표 하나와, 값이 같은 기존 규칙 키의 연결."""
+
+    annex: str
+    rule_ids: tuple[str, ...]
+    values_identical: bool
+    comparison: str
+
+
+@dataclass(frozen=True)
+class PpsServcEdition:
+    """조달청 일반용역 적격심사 세부기준 판본 하나의 등록 기록."""
+
+    notice_key: str
+    notice_no: str
+    promulgated: date
+    effective_from: date
+    effective_to: date | None
+    annexes: tuple[PpsServcEditionAnnex, ...]
+    source: str
+    notes: tuple[str, ...] = ()
+
+
+# 제2022-42호 별표 1 고시금액 이상만 기존 키와 값이 다릅니다(B 40 vs 60). 이 별표는 다른
+# 판본에 같은 값의 규칙이 없어 새 규칙으로 등록합니다. 이 벌은 위 판본 표에서만 참조하며
+# 날짜 구간 선택에 넣지 않습니다.
+PPS_SERVC_EDITION_RULES: tuple[EvaluationRule, ...] = _with_score_table(
+    (
+        EvaluationRule(
+            rule_id="SERVC_QUAL_PRE_20220211_ATTACH_07",
+            service_type="ACADEMIC",
+            table_name="학술연구용역 적격심사 (제2022-42호 고시금액 이상)",
+            description="학술연구용역 적격심사 추정가격 고시금액 이상 (제2022-42호)",
+            effective_date="2022-02-11",
+            source=(
+                "조달청 일반용역 적격심사 세부기준 제2022-42호(발령 2022-02-10, "
+                f"시행 2022-02-11) 별표 1; {_SRC_PPS_2022_42}"
+            ),
+            patterns=("학술연구용역 적격심사 추정가격 고시금액 이상",),
+            lwlt_rate=Decimal("80.495"),
+            base_rate=Decimal("0.88"),
+        ),
+    )
+)
+
+
+# 판본별 별표 값 대조 결과입니다. comparison 은 「원문 값 → 연결 규칙 값」 요약이며, 원문
+# 줄 인용은 docs/analysis/core4_edition_20261213.md 3절에 있습니다.
+_PPS_2026_15_ANNEXES: tuple[PpsServcEditionAnnex, ...] = (
+    PpsServcEditionAnnex(
+        "별표 1 (고시금액 미만)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_06",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 1 (고시금액 이상)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_07",),
+        True,
+        "B60/70(5억 축)·k2(기준88)·T85·평탄95.5%·하한80.495 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 2 (시설분야)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_01",),
+        True,
+        "B60/70·k5(기준91)·T85·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 3 (SW 비대상)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_05",),
+        True,
+        "B60/70·k2/4(기준88)·T85·평탄95.5/91.75%·하한80.495/84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 3의2 (SW 대상)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_04",),
+        True,
+        "B60/70·k4(기준91)·T88·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 4 (폐기물·고시금액 미만)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_08",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 4 (폐기물·고시금액 이상)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_09",),
+        True,
+        "B60/70(5억 축)·k2(기준88)·T85·평탄95.5%·하한80.495 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5 (여객 육상운송)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_03",),
+        True,
+        "B60/70·k4(기준91)·T88·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5의2 (화물·고시금액 미만)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_10",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5의2 (화물·고시금액 이상)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_11",),
+        True,
+        "B60/70(5억 축)·k2(기준88)·T85·평탄95.5%·하한80.495 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 6 (보험)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_02",),
+        True,
+        "B60/70·k0.375(기준88)·T85·평탄 없음·하한47.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 7 (수리·점검)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_15",),
+        True,
+        "B60/70·k2/4(기준88)·T85·평탄95.5/91.75% 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 8 (임대차)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_16",),
+        True,
+        "B70 단일·k2/4(기준88)·T85·평탄95.5/91.75% 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 9 (수요기관 지정형)",
+        ("SERVC_QUAL_PRE_20250901_ATTACH_17",),
+        True,
+        "B60~70 공고 선택·k2/4(기준88)·T85·평탄95.5/91.75% 일치",
+    ),
+)
+
+
+_PPS_2022_42_ANNEXES: tuple[PpsServcEditionAnnex, ...] = (
+    PpsServcEditionAnnex(
+        "별표 1 (고시금액 미만)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_06",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 1 (고시금액 이상)",
+        ("SERVC_QUAL_PRE_20220211_ATTACH_07",),
+        False,
+        "B40·k2(기준88)·T85·평탄95.5%·하한80.495. 기존 PRE_20230501_ATTACH_07 은 "
+        "B60/70(5억 축)이라 값이 달라 새 규칙으로 등록",
+    ),
+    PpsServcEditionAnnex(
+        "별표 2 (시설분야)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_01",),
+        True,
+        "B60/70·k5(기준91)·T85·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 3 (SW 비대상)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_05",),
+        True,
+        "B60/70·k2/4(기준88)·T85·평탄95.5/91.75%·하한80.495/84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 3의2 (SW 대상)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_04",),
+        True,
+        "B60/70·k4(기준91)·T88·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 4 (폐기물·고시금액 미만)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_08",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 4 (폐기물·고시금액 이상)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_09",),
+        True,
+        "B60/70(5억 축)·k2(기준88)·T85·평탄95.5%·하한80.495 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5 (여객 육상운송)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_03",),
+        True,
+        "B60/70·k4(기준91)·T88·평탄94%·하한87.995 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5의2 (화물·고시금액 미만)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_10",),
+        True,
+        "B70·k4(기준88)·T85·평탄91.75%·하한84.245 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 5의2 (화물·고시금액 이상)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_11",),
+        True,
+        "B60/70(5억 축)·k2(기준88)·T85·평탄95.5%·하한80.495 일치",
+    ),
+    PpsServcEditionAnnex(
+        "별표 6 (보험)",
+        ("SERVC_QUAL_PRE_20230501_ATTACH_02",),
+        True,
+        "B60/70·k0.375(기준88)·T85·평탄 없음·하한47.995 일치",
+    ),
+)
+
+
+PPS_SERVC_EDITIONS: tuple[PpsServcEdition, ...] = (
+    PpsServcEdition(
+        notice_key="2026-15",
+        notice_no="조달청공고 제2026-15호",
+        promulgated=date(2026, 1, 8),
+        effective_from=date(2026, 3, 1),
+        effective_to=date(2026, 5, 25),
+        annexes=_PPS_2026_15_ANNEXES,
+        source=f"docs/analysis/core4_edition_20261213.md 3.2절; {_SRC_PPS_2026_15}",
+        notes=(
+            "발령 2026-01-08, 부칙 시행 2026-03-01. 공고 R26BK01338106(공고일 2026-02-13)은 "
+            "시행일 전에 이 판본을 인용했으나 값이 제2025-257호와 같아 판정 키에 영향이 없습니다.",
+            "별표 6 보험금 지급능력 등급 기준(150%→130%)·별표 1~9 ④ 단서·별표 11 신인도 "
+            "항목은 바뀌었으나 입찰가격 배점·계수·통과점수·하한율·금액 띠는 제2025-257호와 같습니다.",
+        ),
+    ),
+    PpsServcEdition(
+        notice_key="2022-42",
+        notice_no="조달청공고 제2022-42호",
+        promulgated=date(2022, 2, 10),
+        effective_from=date(2022, 2, 11),
+        effective_to=date(2023, 4, 30),
+        annexes=_PPS_2022_42_ANNEXES,
+        source=f"docs/analysis/core4_edition_20261213.md 3.3절; {_SRC_PPS_2022_42}",
+        notes=(
+            "별표 7(수리·점검)·8(임대차)·9(수요기관 지정형)는 이 판본에 없어 연결하지 않습니다.",
+            "입찰가격 외 배점한도는 제2023-53호와 다릅니다(별표 1 이행실적 30/10·기술능력 없음, "
+            "별표 2 이행실적 10/-·경영상태 25/25·근로조건 5/5). 이 원장은 입찰가격 값만 "
+            "연결하므로 그 차이는 규칙 값에 반영하지 않습니다.",
+            "원문 HWP 는 작업 트리에 없어 주 저장소 .cache/pps_history 의 같은 파일을 읽기 "
+            "전용으로 추출했습니다(복사·링크 없음).",
+        ),
+    ),
+)
+
+
+_PPS_EDITION_NOTICE_PATTERN = re.compile(r"(\d{4})\s*-\s*(\d{1,4})")
+
+
+def pps_servc_edition(notice: str | None) -> PpsServcEdition | None:
+    """고시 번호 표기('제2026-15호', '2022-42' 등)로 등록 판본을 찾습니다."""
+    if not notice:
+        return None
+    match = _PPS_EDITION_NOTICE_PATTERN.search(notice)
+    key = f"{match.group(1)}-{int(match.group(2))}" if match else notice.strip()
+    for edition in PPS_SERVC_EDITIONS:
+        if edition.notice_key == key:
+            return edition
+    return None
+
+
+def pps_servc_edition_rule_ids(notice: str | None) -> tuple[str, ...]:
+    """등록 판본의 별표들에 연결한 규칙 키를 별표 순서대로 돌려줍니다."""
+    edition = pps_servc_edition(notice)
+    if edition is None:
+        return ()
+    return tuple(rule_id for annex in edition.annexes for rule_id in annex.rule_ids)
+
 
 # 2026-05-26 개정 전 규칙 호환 별칭 (제2023-53호 + 제2025-257호·제2026-15호)
 PRE_20260526_RULES: tuple[EvaluationRule, ...] = PRE_20230501_RULES + PRE_20250901_RULES
@@ -4457,6 +4771,7 @@ _DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
     MOE_CDW_RULES,
     MOIS_ACADEMIC_BAND_RULES,
     MOIS_TECH_BAND_RULES,
+    PPS_SERVC_EDITION_RULES,
 )
 
 
