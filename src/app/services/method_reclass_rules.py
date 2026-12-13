@@ -334,11 +334,14 @@ class _Evidence:
     standard: StandardRule | None
 
 
-def _normalize(text: str) -> _NormalizedText:
+def _normalize(text: str, *, keep_control_chars: bool = False) -> _NormalizedText:
     """전각 문자·전각 공백·줄바꿈을 정규화하고 공백 없는 압축 텍스트를 만듭니다.
 
     positions 는 압축 텍스트의 각 글자가 display 문자열의 어느 위치에 있는지
     기록합니다. 근거 인용 문장을 원문 표기 그대로 잘라 내는 데 씁니다.
+    keep_control_chars 는 인용 인식 확장(A5) 이전 시야를 만들 때만 씁니다. 그 시야가
+    이 문서에서 이미 나오던 키(main)이므로, 확장이 그 키의 판본을 덮어쓰지 않게
+    대조하는 데 씁니다(`_pre_citation_widening_view`).
     """
     decomposed = unicodedata.normalize("NFKC", text)
     display_chars: list[str] = []
@@ -349,7 +352,9 @@ def _normalize(text: str) -> _NormalizedText:
         if char.isspace():
             pending_space = bool(display_chars)
             continue
-        if char in _INVISIBLE_CHARS or char in _CONTROL_CHARS:
+        if char in _INVISIBLE_CHARS:
+            continue
+        if char in _CONTROL_CHARS and not keep_control_chars:
             continue
         if pending_space:
             display_chars.append(" ")
@@ -4212,6 +4217,8 @@ def _local_gwangju_title_rule_key(
 def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
+    *,
+    legacy_selection: bool = False,
 ) -> str | None:
     """문서 전체에서 별표를 하나로 확정합니다.
 
@@ -4224,6 +4231,12 @@ def _document_rule_key_base(
     기준만 인용한 문장의 키가 함께 나오면, 원문 근거가 강한 별표 문장의 키를 씁니다.
     경상북도는 인용 예규 번호나 공고일로 판본을 먼저 정하고 그 판본의 별표 번호 체계로
     세부유형을 다시 읽습니다(_gb_edition_rule_key).
+
+    legacy_selection 은 인용 인식 확장(A6) 이전의 선택 규칙입니다. 등급이 같은 키가
+    갈릴 때 근거 파일 우선순위로 고르지 않고(`_pps_declared_keys` 의 서식 조항 판정과
+    `@under` 접미 정규화도 쓰지 않습니다) 둘 이상이면 키를 비웁니다. main 의 기준 경로
+    선택 규칙과 같으며, 확장이 만든 키의 판본이 main 이 내던 판본을 덮어쓰는지
+    대조하는 데만 씁니다(`_pps_facility_edition_by_main_rules`).
     """
     # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
     compacts = [text.compact for _segment, text in prepared]
@@ -4331,7 +4344,11 @@ def _document_rule_key_base(
             item = (key, level, _file_priority(_segment.file_name), boilerplate)
             if item not in keys:
                 keys.append(item)
-    declared = _pps_declared_keys(keys, prepared)
+    declared = (
+        [(key, level, priority) for key, level, priority, _boilerplate in keys]
+        if legacy_selection
+        else _pps_declared_keys(keys, prepared)
+    )
     if not declared:
         for _segment, text in prepared:
             split_key = _local_split_citation_rule_key(_local_sentences(text))
@@ -4381,6 +4398,12 @@ def _document_rule_key_base(
             return registry_key
         return None
     best_level = max(level for _key, level, _priority in declared)
+    if legacy_selection:
+        # 확장 이전(main) 선택 규칙: 같은 등급의 키가 둘 이상이면 하나를 고르지 않습니다.
+        legacy_best = list(
+            dict.fromkeys(key for key, level, _priority in declared if level == best_level)
+        )
+        return legacy_best[0] if len(legacy_best) == 1 else None
     level_keys = [(key, priority) for key, level, priority in declared if level == best_level]
     # 같은 등급에서 키가 갈리면 근거 파일의 우선순위가 높은 쪽을 씁니다(공고문 > 첨부
     # 예규 전문). 첨부 예규 전문의 별표 목록과 공고문의 적용 별표가 동률로 잡히던
@@ -5632,6 +5655,55 @@ def _rowimpl_rule_key(
     return _rowimpl_pps_facility_key(prepared, notice_date, rate)
 
 
+def _pre_citation_widening_view(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[TextSegment, _NormalizedText]]:
+    """인용 인식 확장(A5) 이전 시야의 문단 목록입니다.
+
+    제어문자(Cc)를 지우지 않고 정규화합니다. 확장 이전 판정기(main)가 이 문서를 보던
+    시야이며, 확장으로 새로 읽힌 인용이 main 이 내던 키의 판본을 덮어쓰는지 대조할 때만
+    씁니다. 판정 결과의 근거를 만드는 데는 쓰지 않습니다.
+    """
+    return [
+        (segment, _normalize(segment.text, keep_control_chars=True)) for segment, _text in prepared
+    ]
+
+
+def _pps_facility_edition_by_main_rules(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    key: str,
+) -> str:
+    """기준 경로가 낸 시설분야 별표를 main 행 선택 규칙의 판본으로 맞춥니다.
+
+    A5(제어문자 제거)·A6(동률 해소)은 키가 하나도 없던 공고를 회복하려고 넣은 인용 인식
+    확장입니다. 그 확장이 있어야만 기준 경로가 키를 내는 문서에서는, 기준 경로가 붙이는
+    현행판 기본값(`SERVC_QUAL_POST_20260526_ATTACH_01`)이 main 이 행 선택 규칙으로 내던
+    판본을 덮어씁니다. 인쇄 하한율 87.995% 는 2025-09-01 판 시설분야 별표의 값이므로
+    (`_ROWIMPL_PPS_FACILITY_KEYS`), 확장 이전 시야에서 기준 경로가 키를 내지 못하고
+    잔여 규칙·행 선택 규칙이 같은 시설분야 별표를 다른 판본으로 내면 그 판본을 씁니다.
+
+    확장 이전 시야의 기준 경로가 이미 키를 냈으면(그 키는 main 과 같은 키입니다) 지금
+    키를 그대로 두고, 행 선택 규칙도 키를 내지 못하면(그 공고는 main 에서도 키가 없었고
+    확장이 새로 만든 키입니다) 지금 키를 그대로 둡니다.
+    """
+    if notice_date is None:
+        return key
+    if _pps_key_base(key) != _ROWIMPL_PPS_FACILITY_KEYS[Decimal("89.995")]:
+        return key
+    if _remaining_printed_rate(prepared) != Decimal("87.995"):
+        return key
+    legacy_prepared = _pre_citation_widening_view(prepared)
+    if _document_rule_key_base(legacy_prepared, notice_date, legacy_selection=True) is not None:
+        return key
+    legacy_key, legacy_basis = _remaining_rule_key(legacy_prepared, notice_date)
+    if legacy_key is None and legacy_basis is None:
+        legacy_key = _rowimpl_rule_key(legacy_prepared, notice_date)
+    if legacy_key is None or legacy_key not in _ROWIMPL_PPS_FACILITY_KEYS.values():
+        return key
+    return legacy_key
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -5643,6 +5715,10 @@ def _document_rule_key_with_basis(
     동치로 일반 행 키를 낸 경우에만 근거 표기를 실어 판정 결과의 quote_basis 로 남깁니다.
     두 규칙도 키를 내지 못하면 인용 인식 확장(원인 A1~A9)으로 기준 인용에서 별표 하나를
     회복합니다.
+
+    base 키가 인용 인식 확장(A5·A6)으로만 나온 시설분야 별표이고 인쇄율이 다른 판본을
+    가리키면, 확장 이전 판정기(main)의 행 선택 규칙이 내던 판본으로 맞춥니다
+    (`_pps_facility_edition_by_main_rules`).
     """
     key = _document_rule_key_base(prepared, notice_date)
     if key is None:
@@ -5654,6 +5730,7 @@ def _document_rule_key_with_basis(
             return rowimpl_key, None
         # 잔여 규칙·행 선택 규칙까지 키를 내지 못한 문서에만 인용 인식 확장(원인 A)을 씁니다.
         return _wide_document_rule_key(prepared), None
+    key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
 

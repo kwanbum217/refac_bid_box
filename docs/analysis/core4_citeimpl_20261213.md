@@ -426,8 +426,9 @@ verdict 변경 8건은 병합 전 브랜치가 자기 기준 대비 바꾼 8건�
 선택으로 `SERVC_QUAL_PRE_20250901_ATTACH_01` 을, 병합은 A5 정규화로 인용이 읽히면서 기준 경로
 기본값인 `SERVC_QUAL_POST_20260526_ATTACH_01` 을 낸다. 두 공고는 87.995% 만 인쇄하므로 인쇄율
 근거는 PRE 쪽이 강하다. 다만 main 도 같은 기준 경로 기본값을 쓰는 공고 250건에서 87.995%
-인쇄에도 POST 키를 유지하고 있어, 병합본의 POST 는 main 의 기준 경로 기본 동작과 일치한다. 판본
-선택을 인쇄율 기준으로 통일하는 일은 기준 경로 전체에 걸리는 별도 과제로 남긴다.
+인쇄에도 POST 키를 유지하고 있어, 병합본의 POST 는 main 의 기준 경로 기본 동작과 일치한다. 이
+2건은 10절(MAINSYNC2)에서 인용 인식 확장이 main 키의 판본을 덮지 않도록 고쳤고, 나머지 공고의
+기준 경로 판본 선택은 종전 동작을 유지했다.
 
 ### 9.3 브랜치 키 보존 대조 (병합 전 857672ac 대 병합)
 
@@ -465,3 +466,86 @@ verdict 변경 8건은 병합 전 브랜치가 자기 기준 대비 바꾼 8건�
 | `uv run mypy src` | Success: no issues found in 213 source files |
 | `python3 scripts/validate_agent_rules.py --quiet` | 검증 통과: 23/23 건 |
 | main·병합 판정 재계산 대조 | 9.2 표 (신규 73, 소실 0, 판본 2, verdict 8) |
+
+---
+
+## 10. 판본 회귀 수정 (MAINSYNC2, 2026-12-14)
+
+9.2 절이 남긴 판본 변경 2건(`R26BK01280303_000`·`R26BK01360132_000`)을 고쳤다.
+
+### 10.1 원인
+
+두 체인(행 선택 G1~G10 · 인용 인식 A1~A9)의 순서는 병합본에서도 base → 잔여 규칙 → 행 선택
+규칙 → 인용 확장이었다. 문제는 순서가 아니라 base 가 키를 내는 조건이었다. 인용 인식 확장이
+**base 의 입력과 선택에 직접 손을 대기 때문에**, 확장이 있어야만 base 가 키를 내는 문서에서는
+base 가 붙이는 현행판 기본값(`SERVC_QUAL_POST_20260526_ATTACH_01`)이 main 행 선택 규칙의
+판본을 덮어썼다.
+
+| 공고 | 확장이 base 를 바꾼 지점 | 확장 이전(main) base | main 최종 키 |
+| --- | --- | --- | --- |
+| `R26BK01280303_000` | A6 동률 해소: 공고문 별표 2(POST 01)와 첨부 고시 전문의 수요기관 지정형(별표 19)이 같은 등급에서 갈리는데 근거 파일 우선순위로 별표 2 를 확정 | None(동률) | G5 인쇄율 판본 `PRE_20250901_ATTACH_01` |
+| `R26BK01360132_000` | A5 제어문자 제거: PDF 추출본의 NUL 문자가 기준명을 갈라 base 가 인용을 읽지 못함 | None | G5 인쇄율 판본 `PRE_20250901_ATTACH_01` |
+
+두 공고 모두 인쇄 하한율은 87.995% 하나뿐이고, 이 값은 2025-09-01 판 시설분야 별표의 값이다
+(`_ROWIMPL_PPS_FACILITY_KEYS`).
+
+### 10.2 고친 곳
+
+`src/app/services/method_reclass_rules.py` 의 `_document_rule_key_with_basis`. base 가 키를 낸
+뒤 `_pps_facility_edition_by_main_rules` 를 한 번 태운다. 이 함수는 시설분야 별표 2 의 현행판
+키(`SERVC_QUAL_POST_20260526_ATTACH_01`)와 87.995% 인쇄일 때만 동작하며,
+
+1. 확장 이전 시야(`_pre_citation_widening_view`: A5 이전 정규화로 제어문자를 지우지 않은 문단)와
+   확장 이전 선택 규칙(`_document_rule_key_base(..., legacy_selection=True)`: A6 이전. 같은 등급의
+   키가 갈리면 하나를 고르지 않음)으로 base 를 다시 태운다.
+2. 그 결과가 키를 내면 main 도 그 키를 냈다는 뜻이므로 지금 키를 그대로 둔다.
+3. 키를 내지 못하면 확장 이전 시야로 잔여 규칙·행 선택 규칙을 다시 태운다. 그 키가 같은 시설분야
+   별표의 다른 판본(PRE)이면 그 판본을 쓴다. 행 선택 규칙도 키를 내지 못하면 그 공고는 main 에도
+   키가 없었으므로 지금 키를 그대로 둔다(확장이 새로 만든 키).
+
+`_normalize` 에 `keep_control_chars` 인자를, `_document_rule_key_base` 에 `legacy_selection` 인자를
+더했고 두 인자는 위 대조 경로에서만 쓴다. 판정 결과의 근거(quote·standard)와 다른 규칙의 동작은
+바꾸지 않았다.
+
+### 10.3 전량 재판정 대조 (40,630건, main 대 수정본)
+
+`.orca/evidence/fixed_judge_20261214.jsonl` 을 `.orca/evidence/main_judge_20261214.jsonl` 과
+대조했다(같은 `judge_dump.py`, 같은 `dates_full2.json`).
+
+| 항목 | 직전 병합본(9.2) | 수정본 |
+| --- | --- | --- |
+| 공고 집합 | 40,630 | 40,630 (신규·소실 0) |
+| main 키 소실 | 0 | 0 |
+| main 키 변경 | 2 | 0 |
+| 신규 키 | 73 | 73 (같은 73건, 같은 키) |
+| verdict 변경 | 8 | 8 (같은 8건) |
+
+직전 병합본과 수정본의 판정 차이는 정확히 `R26BK01280303_000`·`R26BK01360132_000` 두 건의
+`POST → PRE` 뿐이다. main 이 87.995% 인쇄에도 POST 키를 유지하는 163건은 확장 이전 시야에서도
+base 가 같은 키를 내므로(1번 조건) 판본이 바뀌지 않는다. A5 로 새로 읽힌 6건처럼 main 에 키가
+없던 공고도 3번 조건에서 종전 키를 유지한다.
+
+### 10.4 시험
+
+`tests/test_core4_cite_rules_20261213.py` 에 회귀 시험 3건과 A6 동률 시험의 기대값 정정을 넣었다.
+
+| 시험 | 고정 내용 |
+| --- | --- |
+| `test_pps_facility_edition_keeps_main_key_after_annex_tie` | `R26BK01280303_000` 공고문 문단 46 원문 + 별표 19 지목 재현 → 판정 PRE, 기준 경로 키는 POST |
+| `test_pps_facility_edition_keeps_main_key_after_control_char_recovery` | `R26BK01360132_000` 공고서 쪽 6 원문(NUL 포함) + 과업지시서 문단 → 판정 PRE, 기준 경로 키는 POST |
+| `test_pps_facility_edition_keeps_widened_key_when_main_had_no_key` | 공고서 쪽 6 만 있는 문서(main 키 없음) → 판정 POST 유지 |
+| `test_a6_notice_file_wins_same_level_tie` | 별표 2 가 별표 6 을 이긴다는 사실은 기준 경로 키로, 최종 판정은 87.995% 판본인 PRE 로 정정 |
+
+세 회귀 시험은 확장 이전 시야의 기준 경로 키가 POST 라는 단언을 함께 두어, 기준(main) 코드에서는
+그 단언이 실패하고 확장을 끈 상태(직전 병합본)에서는 판정 단언이 실패한다. 두 방향 모두 단언
+실패이며 수집 오류는 없다.
+
+### 10.5 검증
+
+| 명령 | 결과 |
+| --- | --- |
+| `uv run pytest tests/ -q -m 'not data_assets'` | 전량 통과 |
+| `uv run mypy src` | Success: no issues found in 213 source files |
+| `python3 scripts/validate_agent_rules.py --quiet` | 검증 통과: 23/23 건 |
+| `uv run ruff check src/app/services/method_reclass_rules.py tests/test_core4_cite_rules_20261213.py` | All checks passed |
+| main·수정본 판정 재계산 대조 | 10.3 표 (신규 73, 소실 0, 변경 0, verdict 8) |
