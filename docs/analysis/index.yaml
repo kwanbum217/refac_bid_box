@@ -845,6 +845,12 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 1,335건 rule_key 미부여 341건 원인 분류와 수정 우선순위
+- path: docs/analysis/core4_seoulwaste_20261214.md
+  date: '2026-12-14'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: R26BK01897527_000(서울 강북구 공중화장실 청소용역) 키 판정. 원문은 서울특별시 폐기물처리용역 기준 별표1 3구간을 인용하지만 인쇄 배점·산식·실적·기준비율은 서울특별시 일반용역 기준 별표 3구간 단순노무 행과 일치(낙찰하한율 87.745, 70-20x|88-투찰률|, 이행실적 7·경영상태 20·지역업체 3·입찰가격 70, 통과 95)해 현행 키 유지(판정 a, src 변경 0). 선행 문서 3절의 산출 하한율 89.245%·88.245% 표기를 86.745%·87.745% 로 정정
 - path: docs/analysis/core4_src4_20261213.md
   date: '2026-12-13'
   topic: 기타
