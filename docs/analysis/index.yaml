@@ -807,6 +807,12 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류
+- path: docs/analysis/core4_k7_20261214.md
+  date: '2026-12-14'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 'LAST22 K 7건 인용 보완. 경기(문서 단위 결합)·경인권역(인쇄율·통과점수 짝)·농어촌공사(기관 별표 지목)·국방전직교육원(조달청 별표 9 지목) 4건 키 회복, 인천·대전·서울 3건은 2억원 미만 두 행 동치로 키 없음. 국방전직교육원 기대 키를 인쇄값 82.495%에 맞춰 ATTACH_19에서 ATTACH_20으로 정정'
 - path: docs/analysis/core4_last22_20261214.md
   date: '2026-12-14'
   topic: 품질·CI

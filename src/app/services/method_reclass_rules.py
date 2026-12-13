@@ -4214,6 +4214,82 @@ def _local_gwangju_title_rule_key(
     return _local_representative_rules().get((_GWANGJU_REGION_NAME, "SIMPLE_LABOR"))
 
 
+# 결합 규칙에서 적용 어구로 인정하는 표기입니다. 기준 이름 안의 '심사'나 첨부 기준표 제목의
+# '…적격심사항목 및 배점한도'처럼 서술어 없이 표 이름만 적은 행을 적용 지목으로 읽지 않도록,
+# 결정 어구만 씁니다.
+_LOCAL_PAIR_CITATION_VERB = re.compile(r"적용|의하|의해|의함|의거|따라|따른|따름|평가기준")
+
+
+def _local_document_pair_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """시·도 기준명 문단과 별표·용역유형 문단을 같은 문서 안에서 잇습니다(2026-12-14 K7).
+
+    공고문이 '「경기도 일반용역 적격심사 세부기준 지침」이 적용됩니다'처럼 시·도와 기준명만
+    적은 문단과, 다른 문단에서 '평가기준 [별표 1-1] 단순노무 용역 적격심사 세부기준에 의거'
+    처럼 별표·세부유형·적용 어구를 적은 문단을 나누어 두면, 문장 단위 인용 검사는 어느 쪽도
+    인용 요건을 채우지 못합니다. 두 문장이 같은 파일 안에 있을 때만 짝지어 그 시·도의
+    세부유형 규칙을 확정합니다.
+
+    짝은 별표 번호가 그 시·도에서 가리키는 세부유형과 문장이 적은 세부유형이 같을 때만
+    인정합니다. 첨부 지침 본문의 '생활폐기물 수집·운반 용역은 별표 1-1을' 같은 다른 업무
+    문장은 별표표(별표 1-1 = 단순노무)와 어긋나 짝에서 빠지고, 기준명만 적은 참고 규정
+    문단이 공고의 적용 별표를 덮어쓰지 않습니다. 공고가 스스로 발행한 문서(공고문·과업
+    지시서·제안요청서·안내서)만 보므로 첨부 예규 전문 안의 인용은 짝이 되지 않습니다.
+    """
+    heads: list[tuple[str, str]] = []
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if _LOCAL_ANNEX_REF.search(sentence) is not None:
+                continue
+            if _is_attached_document_row(sentence):
+                continue
+            if not _local_citation_shape(sentence):
+                continue
+            if _local_service_type(sentence) is not None:
+                continue
+            region = _local_region_name_with_shorthand(sentence)
+            if region is None:
+                continue
+            heads.append((segment.file_name, region))
+    if not heads:
+        return None
+    annex_types = _local_annex_service_types()
+    found: list[str] = []
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if _is_attached_document_row(sentence):
+                continue
+            if _LOCAL_PAIR_CITATION_VERB.search(sentence) is None:
+                continue
+            service_type = _local_service_type(sentence)
+            if service_type is None:
+                continue
+            tokens = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(sentence)}
+            if len(tokens) != 1:
+                continue
+            sentence_regions = {
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(sentence)
+            }
+            for file_name, region in heads:
+                if file_name != segment.file_name:
+                    continue
+                if sentence_regions and sentence_regions != {region}:
+                    continue
+                if annex_types.get((region, next(iter(tokens)))) != service_type:
+                    continue
+                key = _local_edition_effective_rule_key(region, service_type, notice_date)
+                if key is not None and key not in found:
+                    found.append(key)
+    return found[0] if len(found) == 1 else None
+
+
 def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -5475,6 +5551,35 @@ def _rowimpl_pps_cited(
     return False
 
 
+# 조달청 일반용역 세부기준은 별표마다 통과점수가 다릅니다. 구판 87.995%는 시설분야(별표 2,
+# 통과점수 85점)와 여객·소프트웨어 중소기업자간(별표 5·3의2, 통과점수 88점)가 같은 하한율을
+# 인쇄해, 하한율만으로는 별표를 가를 수 없습니다. 통과점수 85점이 함께 인쇄되면 88점 행이
+# 빠지고 별표 2 시설분야 행 하나만 남습니다(2026-12-14 K7).
+_ROWIMPL_PPS_FACILITY_PASS_SCORE = Decimal("85")
+_ROWIMPL_PPS_PASS_SCORE_HINTS = ("적격심사", "종합평점", "통과점수")
+
+
+def _rowimpl_printed_pass_scores(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> frozenset[Decimal]:
+    """공고 문서가 적격심사 결정 문장에서 인쇄한 통과점수를 모읍니다.
+
+    표 셀의 배점·평점 숫자를 통과점수로 오인하지 않도록 적격심사·종합평점·통과점수 표지가
+    있는 문장만 읽습니다.
+    """
+    scores: set[Decimal] = set()
+    for segment, text in prepared:
+        if not _rowimpl_is_notice_document(segment.file_name):
+            continue
+        for sentence in _local_sentences(text):
+            if not any(hint in sentence for hint in _ROWIMPL_PPS_PASS_SCORE_HINTS):
+                continue
+            score = _pass_score(sentence)
+            if score is not None:
+                scores.add(score)
+    return frozenset(scores)
+
+
 def _rowimpl_pps_facility_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date,
@@ -5509,6 +5614,228 @@ def _rowimpl_pps_facility_key(
     if notice_date >= date.fromisoformat(_ROWIMPL_PPS_POST_EFFECTIVE_DATE):
         return _ROWIMPL_PPS_FACILITY_KEYS[Decimal("89.995")]
     return _ROWIMPL_PPS_FACILITY_KEYS[Decimal("87.995")]
+
+
+# 조달청 일반용역 기준 인용과 별표 번호 지목을 이어 별표 하나를 확정하는 경로입니다
+# (2026-12-14 K7). 공고문이 기준명만 적고 별표 번호를 적지 않아도, 같은 공고의 다른
+# 문서·표가 별표 번호를 하나만 지목하면 그 별표로 행을 확정합니다.
+_PPS_ANNEX_DESIGNATION_NUMBER = re.compile(r"별표\s*(\d+(?:\s*[-\u2013~]\s*\d+)?)")
+# 수요기관 지정형 평가 표기입니다. 이 표기가 있는 공고는 별표 9 표의 배점을 수요기관이 직접
+# 채우므로, 별표 번호 지목과 인쇄 하한율만으로 띠의 규칙을 고를 수 있습니다.
+_PPS_DEMAND_AGENCY_MARK = re.compile(r"수요기관\s*지정형")
+_PPS_DEMAND_AGENCY_ANNEX = "9"
+_PPS_DEMAND_AGENCY_RULE_IDS: tuple[str, ...] = (
+    "SERVC_QUAL_POST_20260526_ATTACH_19",
+    "SERVC_QUAL_POST_20260526_ATTACH_20",
+)
+# 현행판(제2026-260호) 시행일입니다. 이 날 이전 공고는 이 경로로 판본을 정하지 않습니다.
+_PPS_POST_EFFECTIVE_DATE_VALUE = date(2026, 5, 26)
+
+
+def _pps_post_rule_lwlt_rate(rule_id: str) -> Decimal | None:
+    """현행판(제2026-260호) 규칙의 대표 낙찰하한율을 줍니다."""
+    from src.app.services.evaluation_rules import POST_20260526_RULES
+
+    rule = next(
+        (item for item in POST_20260526_RULES if getattr(item, "rule_id", "") == rule_id), None
+    )
+    return None if rule is None else getattr(rule, "lwlt_rate", None)
+
+
+def _pps_annex_designation_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """조달청 기준 인용과 별표 번호 지목을 이어 수요기관 지정형 별표 하나를 확정합니다.
+
+    공고문이 '「조달청 일반용역(수요기관 지정형 평가) 적격심사 세부기준」을 적용'처럼 기준명만
+    적고 별표 번호를 적지 않으며, 과업지시서가 '적격심사 기준(조달청 일반용역 적격심사 세부기준
+    별표9)'처럼 별표를 지목하는 공고를 같은 공고 안에서 잇습니다. 수요기관 지정형 표기가 문서에
+    있고, 적격심사 문맥에서 지목된 별표가 9 하나일 때만 봅니다. 띠는 공고가 인쇄한 낙찰하한율이
+    그 별표의 구간 값과 일치하는 쪽으로 정하고, 어느 쪽도 맞지 않으면 키를 만들지 않습니다.
+    공고일이 현행판 시행일 이전이면 판본을 정할 근거가 없으므로 이 경로를 쓰지 않습니다.
+    """
+    if notice_date is None or notice_date < _PPS_POST_EFFECTIVE_DATE_VALUE:
+        return None
+    marked = False
+    cited = False
+    tokens: set[str] = set()
+    for _segment, text in prepared:
+        compact = text.compact
+        if _PPS_DEMAND_AGENCY_MARK.search(compact) is not None:
+            marked = True
+        for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+            after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            if _PPS_WIDE_CITATION_VERB.search(after) is not None:
+                cited = True
+                break
+        for sentence in _local_sentences(text):
+            if "별표" not in sentence:
+                continue
+            if not any(
+                hint in sentence for hint in ("적격심사", "세부기준", "수요기관지정형", "지정형")
+            ):
+                continue
+            sentence_tokens: set[str] = set()
+            for match in _PPS_ANNEX_DESIGNATION_NUMBER.finditer(sentence):
+                # 신인도·경영상태 같은 평가 항목의 평가방법으로 붙은 별표 지목은 적용 별표가
+                # 아닙니다(예: '신인도 평가는 조달청 일반용역 적격심사 세부기준 [별표11]').
+                if _pps_boilerplate_citation(sentence, match.start(), match.end()):
+                    continue
+                sentence_tokens.add(_pps_annex_token(match.group(1)))
+            if len(sentence_tokens) == 1:
+                tokens.update(sentence_tokens)
+    if not (marked and cited) or tokens != {_PPS_DEMAND_AGENCY_ANNEX}:
+        return None
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        return None
+    matched = [
+        rule_id
+        for rule_id in _PPS_DEMAND_AGENCY_RULE_IDS
+        if _pps_post_rule_lwlt_rate(rule_id) == rate
+    ]
+    return matched[0] if len(matched) == 1 else None
+
+
+# 기관 자체 기준의 자기 지칭입니다. 기관명이 문서에 적혀 있지 않아도 발주기관이 자기 기준을
+# 가리키는 문장을 찾을 때 씁니다.
+_INSTITUTION_SELF_REFERENCE_MARKS = (
+    "우리공사",
+    "우리원",
+    "우리공단",
+    "우리기관",
+    "우리회사",
+    "우리조합",
+    "우리센터",
+)
+# 기관 기준명의 꼬리입니다. 기준명 자체에 들어간 '심사'를 적용 어구로 세지 않기 위해 씁니다.
+_INSTITUTION_STANDARD_SUFFIX = "적격심사세부기준"
+_INSTITUTION_ANNEX_NUMBER = re.compile(r"별표\s*(\d+(?:의\s*\d+)?(?:[-\u2013~]\s*\d+)?)")
+
+
+# 기관 기준명을 인용한 문장에서 기관명·자기 지칭이 붙어 있다고 보는 거리입니다. 문서 다른
+# 곳에 기관 이름만 적힌 공고(시·도 기준을 인용하면서 참고 문헌으로 다른 기관 고시를 적은
+# 문서)를 그 기관의 기준 인용으로 오인하지 않기 위해 씁니다.
+_INSTITUTION_CITATION_WINDOW = 40
+
+
+def _institution_registry_rules() -> tuple[object, ...]:
+    """기관 자체 기준 규칙 전량(자격기준 벌 + 4개 업종 인용 벌)입니다."""
+    from src.app.services.evaluation_rules_institution import (
+        CORE4_CITATION_INSTITUTION_RULES,
+        INSTITUTION_RULES,
+    )
+
+    return (*INSTITUTION_RULES, *CORE4_CITATION_INSTITUTION_RULES)
+
+
+def _institution_rule_applies(rule: object, notice_date: date) -> bool:
+    """공고일이 규칙의 시행일 이상·폐지일 미만인지 봅니다."""
+    effective = getattr(rule, "effective_date", "") or ""
+    if effective and date.fromisoformat(effective) > notice_date:
+        return False
+    superseded = getattr(rule, "superseded_date", None)
+    return not superseded or date.fromisoformat(superseded) > notice_date
+
+
+def _institution_standard_key(rule: object) -> str | None:
+    """규칙 표 이름에서 기관명과 세부유형 괄호를 덜어 기준명만 남깁니다."""
+    name = getattr(rule, "table_name", "") or ""
+    institution = getattr(rule, "institution_name", "") or ""
+    if institution and name.startswith(institution):
+        name = name[len(institution) :]
+    compact = re.sub(r"\s+", "", name.split("(", 1)[0])
+    return compact if "적격심사" in compact else None
+
+
+def _institution_annex_token(value: str) -> str:
+    """별표 표기에서 공백만 지웁니다('5의1' 은 그대로 둡니다)."""
+    return re.sub(r"\s+", "", value)
+
+
+def _institution_rule_annex_token(rule: object) -> str | None:
+    """규칙 구간 표기가 가리키는 별표 번호를 공고문 표기 형태로 줍니다."""
+    for band in getattr(rule, "price_bands", None) or ():
+        match = _INSTITUTION_ANNEX_NUMBER.search(getattr(band, "label", "") or "")
+        if match is not None:
+            return _institution_annex_token(match.group(1))
+    return None
+
+
+def _institution_annex_rate_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """기관 자체 기준명·별표 지목과 인쇄 하한율로 기관 규칙 하나를 확정합니다.
+
+    공고문이 '① 우리공사 일반용역 적격심사 세부기준(입찰공고일 현재용) 제4조 제1항 제2호의
+    [별표 2]추정가격 5억원 미만에 의하여 평가합니다'처럼 자기 기준의 별표를 직접 지목하면,
+    기준명·별표·자기 지칭이 같은 문단에 있는지만으로 그 기관의 규칙을 고를 수 있습니다.
+    다만 별표 번호는 기관마다 다른 세부유형을 가리키므로, 그 기관이 이 공고의 발주기관
+    ('한국농어촌공사 평택지사 공고 제2026-23호')이어야 하고, 인쇄 낙찰하한율이 그 규칙의
+    구간 값과 같아야 합니다. 다른 기관 고시를 참고 문헌으로만 적은 문서나, 같은 기준명·별표
+    번호를 쓰는 다른 기관 규칙이 후보에 남는 문서는 키를 만들지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        return None
+    document = "".join(text.compact for _segment, text in prepared)
+    sentences = [sentence for _segment, text in prepared for sentence in _local_sentences(text)]
+    candidates: list[str] = []
+    for rule in _institution_registry_rules():
+        institution = getattr(rule, "institution_name", "") or ""
+        if not institution or not _institution_rule_applies(rule, notice_date):
+            continue
+        names = tuple(
+            _institution_annex_token(name)
+            for name in (institution, *(getattr(rule, "institution_aliases", None) or ()))
+            if name
+        )
+        # 그 기관이 이 공고의 발주기관이어야 합니다. 발주기관 표지('한국농어촌공사 평택지사
+        # 공고 제2026-23호')가 확인되어야 하며, 다른 기관 고시를 참고 문헌으로만 적은
+        # 문서(시·도 기준을 인용한 지방자치단체·공사 공고)는 세지 않습니다.
+        if not any(
+            re.search(re.escape(name) + r"[^\n]{0,20}?공고", document) is not None for name in names
+        ):
+            continue
+        standard = _institution_standard_key(rule)
+        annex = _institution_rule_annex_token(rule)
+        if standard is None or annex is None:
+            continue
+        cited = False
+        for sentence in sentences:
+            if _INSTITUTION_STANDARD_SUFFIX not in sentence:
+                continue
+            position = sentence.find(standard)
+            if position < 0:
+                continue
+            window = sentence[
+                max(0, position - _INSTITUTION_CITATION_WINDOW) : position
+                + len(standard)
+                + _INSTITUTION_CITATION_WINDOW
+            ]
+            # 기준명 바로 옆에 발주기관의 자기 지칭이 붙어 있어야 합니다. 기관명이 문서 다른
+            # 곳에만 적힌 경우(시·도 기준을 인용하면서 다른 기관 고시를 참고 문헌으로 적은
+            # 문서)는 그 기관의 기준 인용이 아니므로 세지 않습니다.
+            if not any(mark in window for mark in _INSTITUTION_SELF_REFERENCE_MARKS):
+                continue
+            published = {
+                _institution_annex_token(match.group(1))
+                for match in _INSTITUTION_ANNEX_NUMBER.finditer(sentence)
+            }
+            if annex not in published:
+                continue
+            cited = True
+            break
+        if not cited or rate not in _local_rule_band_lwlt_rates(rule, None):
+            continue
+        rule_id = getattr(rule, "rule_id", "")
+        if rule_id and rule_id not in candidates:
+            candidates.append(rule_id)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _rowimpl_local_facility_key(
@@ -5704,6 +6031,43 @@ def _pps_facility_edition_by_main_rules(
     return legacy_key
 
 
+def _pps_facility_rate_score_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """조달청 기준 인용과 인쇄 하한율·통과점수 짝으로 시설분야 별표를 확정합니다.
+
+    구판 하한율 87.995%는 시설분야(별표 2, 통과점수 85점)와 여객·소프트웨어 중소기업자간
+    (별표 5·3의2, 통과점수 88점)이 함께 인쇄하는 값이라, 하한율만으로는 별표를 가를 수
+    없어 시설 업무 표지를 함께 요구했습니다. 공고문이 통과점수 85점을 함께 인쇄하고 문서에
+    다른 세부유형 표지가 없으면 88점 행 두 개가 빠져 별표 2 시설분야 행 하나만 남습니다.
+
+    기준 인용은 적용 선언이어야 합니다. 근로조건이행확약서 서식 조항이나 평가 항목의
+    평가방법으로 붙은 기준명·별표 지목만 있는 문서와, 조달청 기준을 '기초로' 삼아 자체
+    기준을 적용한다고 밝힌 문서는 이 경로로 키를 만들지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    rate = _remaining_printed_rate(prepared)
+    if rate is None or rate not in _ROWIMPL_PPS_FACILITY_KEYS:
+        return None
+    if rate == Decimal("89.995"):
+        # 신판 하한율은 시설분야 별표에만 있어 기존 경로가 이미 이 별표를 낸다.
+        return None
+    key = _ROWIMPL_PPS_FACILITY_KEYS[rate]
+    if not _pps_boilerplate_key_supported(key, prepared):
+        return None
+    if _rowimpl_printed_pass_scores(prepared) != frozenset({_ROWIMPL_PPS_FACILITY_PASS_SCORE}):
+        return None
+    # 공고문이 적용 금액 구간('추정가격 5억원 이상')을 함께 밝혀야 합니다. 기준명과 하한율만
+    # 적은 문서는 여객·소프트웨어 별표와 갈릴 근거가 없어 행을 확정하지 않습니다.
+    if _remaining_band_spec(prepared) is None:
+        return None
+    if any(_ROWIMPL_PPS_OTHER_SERVICES.search(text.compact) for _segment, text in prepared):
+        return None
+    return key
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -5729,7 +6093,26 @@ def _document_rule_key_with_basis(
         if rowimpl_key is not None:
             return rowimpl_key, None
         # 잔여 규칙·행 선택 규칙까지 키를 내지 못한 문서에만 인용 인식 확장(원인 A)을 씁니다.
-        return _wide_document_rule_key(prepared), None
+        wide_key = _wide_document_rule_key(prepared)
+        if wide_key is not None:
+            return wide_key, None
+        # 아래 네 규칙은 2026-12-14 K7 보완입니다. 문서 기준 키와 인용 인식 확장이 모두 키를
+        # 내지 못한 문서에만 쓰므로, 이미 키가 있는 공고의 판정을 바꾸지 않습니다.
+        # (1) 기준명 문단과 별표·용역유형 문단이 떨어진 시·도 공고를 같은 파일 안에서 잇습니다.
+        pair_key = _local_document_pair_rule_key(prepared, notice_date)
+        if pair_key is not None:
+            return pair_key, None
+        # (2) 조달청 기준을 인용한 문서가 별표 번호만 다른 문서·표에서 지목한 공고입니다.
+        pps_annex_key = _pps_annex_designation_rule_key(prepared, notice_date)
+        if pps_annex_key is not None:
+            return pps_annex_key, None
+        # (3) 인쇄 하한율과 통과점수 짝이 조달청 시설분야 별표 하나만 남기는 공고입니다.
+        facility_key = _pps_facility_rate_score_rule_key(prepared, notice_date)
+        if facility_key is not None:
+            return facility_key, None
+        # (4) 기관명(자기 지칭)과 별표 문장이 같은 문단에 있고 인쇄 하한율이 그 별표 구간과
+        # 맞는 기관 자체 기준 공고입니다.
+        return _institution_annex_rate_rule_key(prepared, notice_date), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
