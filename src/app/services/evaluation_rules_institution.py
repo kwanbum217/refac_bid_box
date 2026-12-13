@@ -4887,9 +4887,62 @@ KRC_20251001_FACILITY_RULE = _institution_rule(
     quant_table=False,
 )
 
+# 계명대학교 일반용역 적격심사기준(시설분야, 추정가격 5억원 미만). 나라장터 공고
+# R26BK01266300 첨부 HWP 원문이 제1조에서 적용 대상을 "계명대학교에서 집행하는 일반용역
+# (시설분야용역, 추정가격 5억원 미만) 입찰"로 한정하고, 제2조 ①이 "심사기준은 별표 1과
+# 같다"고 지목합니다. 별표 1 은 경영상태 20 + 근로조건 이행계획 10 + 입찰가격 70 = 100,
+# 결격 △20 이고, "3. 입찰가격 평가(70점)"의 계산식이
+#   평점(점) = 배점한도 - 5 x (91/100 - 입찰가격/예정가격) x 100
+# 이며 "입찰가격이 예정가격이하로서 예정가격의 94%이상인 경우에는 입찰가격이 예정가격의
+# 94%인 경우의 점수로 평가"(70-5x3=55점)입니다. 통과점수는 제3조 ①·제7조 ①과 공고문
+# 6항이 85점으로 인쇄합니다. 낙찰하한율은 기준 원문에 없어 구간값을 비우고, 공고문 6항에
+# 인쇄된 87.995%는 공고문 값으로 둡니다(농어촌공사 20251001판과 같은 처리). 기준 문서에
+# 시행일 표기가 없어 첨부 원문이 확인된 공고일(2026-01-09)을 그 판본의 효력 시작으로 두고
+# 종료는 열어 둡니다.
+KEIMYUNG_FACILITY_RULE_ID = "SERVC_INST_KEIMYUNG_20260109_FACILITY"
+_SRC_INST_KEIMYUNG_FACILITY = (
+    "나라장터 공고 R26BK01266300 첨부 '2. 계명대학교 일반용역 적격심사기준(시설분야, "
+    "추정가격 5억원 미만).hwp' 제1조(적용 대상: 일반용역(시설분야용역, 추정가격 5억원 미만)), "
+    "제2조 ① '심사기준은 \"별표 1\"과 같다', 별표 1 심사기준(경영상태 20, 입찰가격 70, "
+    "근로조건 이행계획의 적정성 10, 합계 100, 결격 △20), "
+    "'3. 입찰가격 평가(70점)' '평점(점) = 배점한도 - 5 x (91/100 - 입찰가격/예정가격) x 100', "
+    "'입찰가격이 예정가격이하로서 예정가격의 94%이상인 경우에는 입찰가격이 예정가격의 94%인 "
+    "경우의 점수로 평가', 제3조 ①·제7조 ① '종합평점이 85점 이상인 자를 낙찰자로 결정한다'; "
+    "공고문 '0. 입찰공고문.pdf#쪽 3' '6. 낙찰자 결정: … 종합평점이 85점 이상인 최저가 "
+    "입찰자를 낙찰자로 결정 ※ 단, 낙찰하한율은 예정가격의 87.995%임'"
+)
+
+KEIMYUNG_FACILITY_RULE = _institution_rule(
+    KEIMYUNG_FACILITY_RULE_ID,
+    institution_name="계명대학교",
+    institution_aliases=("계명대학교 산학협력단",),
+    service_type="FACILITY",
+    table_name="계명대학교 일반용역 적격심사기준 (시설분야, 추정가격 5억원 미만)",
+    description="계명대학교 별표 1 시설분야 5억원 미만 1구간",
+    effective_date="2026-01-09",
+    source=_SRC_INST_KEIMYUNG_FACILITY,
+    patterns=("시설분야", "5억원미만"),
+    bands=(
+        _inst_band(
+            "500000000",
+            "70",
+            "5",
+            "91",
+            "85",
+            None,
+            "별표 1 시설분야용역 · 추정가격 5억원 미만",
+            _SRC_INST_KEIMYUNG_FACILITY,
+            "0.94",
+            "55",
+        ),
+    ),
+    quant_table=False,
+)
+
 CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     SH_SECURITY_RULE,
     KRC_20251001_FACILITY_RULE,
+    KEIMYUNG_FACILITY_RULE,
 )
 
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
@@ -4940,6 +4993,11 @@ _NOTICE_BODY_CITATION_RULE_IDS = frozenset(
         "SERVC_INST_REB_20260813_CLEANING_SECURITY",
         "SERVC_INST_AERAKWON_20261126_SIMPLE_LABOR",
         "SERVC_INST_WOOMYEONSAN_20260113_FACILITY",
+        # 계명대학교 기준은 공고문 6항이 기준명·별표를 적지 않고 "종합평점 85점, 낙찰하한율
+        # 87.995%"만 인쇄합니다. 대신 공고문 첫 면 첨부 목록이 기준 문서 이름
+        # "계명대학교 일반용역 적격심사기준(시설분야, 추정가격 5억원 미만)"을 그대로 인쇄해,
+        # 그 이름 옆에 기관명이 붙은 인용만 인정하는 발주 문서 본문 경로로 연결합니다.
+        KEIMYUNG_FACILITY_RULE_ID,
     }
 )
 # 발주기관이 자기 문서에 서명한 표기입니다. 공고문이 첨부되지 않은 공고에서 발주기관과
