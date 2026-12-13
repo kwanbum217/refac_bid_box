@@ -42,7 +42,7 @@
                             {{ field.label }}
                         </label>
                         <div class="relative group">
-                            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-400">
+                            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-600">
                                 <i class="fas fa-calendar-alt text-sm"></i>
                             </div>
                             <input type="date"
@@ -78,7 +78,7 @@
                             {{ field.label }}
                         </label>
                         <div class="relative group">
-                            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-400">
+                            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-600">
                                 {% if field.name == 'username' %}<i class="fas fa-user text-sm"></i>
                                 {% elif field.name == 'email' %}<i class="fas fa-envelope text-sm"></i>
                                 {% elif 'password' in field.name %}<i class="fas fa-key text-sm"></i>
@@ -105,8 +105,8 @@
                 <!-- Company & Qualification Section (optional, D-W4) -->
                 <div class="pt-6 mt-6 border-t border-slate-100 space-y-5">
                     <div>
-                        <h2 class="text-sm font-bold text-slate-700">회사 정보 <span class="text-slate-400">(선택)</span></h2>
-                        <p class="text-xs text-slate-400 mt-1">입력하지 않아도 가입할 수 있습니다. 공고 조회 때 정량평가에 활용됩니다.</p>
+                        <h2 class="text-sm font-bold text-slate-700">회사 정보 <span class="text-slate-600">(선택)</span></h2>
+                        <p class="text-xs text-slate-600 mt-1">입력하지 않아도 가입할 수 있습니다. 공고 조회 때 정량평가에 활용됩니다.</p>
                     </div>
 
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -174,8 +174,8 @@
                     </div>
 
                     <div>
-                        <h2 class="text-sm font-bold text-slate-700 pt-4 border-t border-slate-100">정량평가 원자료 <span class="text-slate-400">(선택)</span></h2>
-                        <p class="text-xs text-slate-400 mt-1">점수는 가입 때 계산하지 않고, 공고 조회 때 정량평가 엔진이 환산합니다.</p>
+                        <h2 class="text-sm font-bold text-slate-700 pt-4 border-t border-slate-100">정량평가 원자료 <span class="text-slate-600">(선택)</span></h2>
+                        <p class="text-xs text-slate-600 mt-1">점수는 가입 때 계산하지 않고, 공고 조회 때 정량평가 엔진이 환산합니다.</p>
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div class="space-y-1.5">
@@ -248,7 +248,7 @@
                                     이용약관 <span class="text-primary font-bold">(필수)</span>
                                 </label>
                             </div>
-                            <button type="button" data-modal-open="tos" class="text-xs font-bold text-slate-400 hover:text-primary transition-colors underline underline-offset-4">전문 보기</button>
+                            <button type="button" data-modal-open="tos" class="text-xs font-bold text-slate-600 hover:text-primary transition-colors underline underline-offset-4">전문 보기</button>
                         </div>
 
                         <div class="flex items-center justify-between">
@@ -259,12 +259,23 @@
                                     개인정보처리방침 <span class="text-primary font-bold">(필수)</span>
                                 </label>
                             </div>
-                            <button type="button" data-modal-open="privacy" class="text-xs font-bold text-slate-400 hover:text-primary transition-colors underline underline-offset-4">전문 보기</button>
+                            <button type="button" data-modal-open="privacy" class="text-xs font-bold text-slate-600 hover:text-primary transition-colors underline underline-offset-4">전문 보기</button>
                         </div>
                     </div>
                     {% if form.agree_terms.errors or form.agree_privacy.errors %}
                     <p class="text-red-500 text-xs font-bold px-1">필수 약관에 동의해주세요.</p>
                     {% endif %}
+                </div>
+
+                <div id="signup-error" role="alert" class="hidden p-3 bg-red-50 rounded-lg border border-red-100 text-red-700">
+                    <div class="flex items-start gap-2">
+                        <i class="fas fa-circle-exclamation text-sm mt-0.5" aria-hidden="true"></i>
+                        <div>
+                            <p id="signup-error-message" class="text-xs font-semibold"></p>
+                            <ul id="signup-error-list" class="mt-1 space-y-0.5 text-xs text-red-700"></ul>
+                            <p id="signup-error-action" class="text-xs mt-1 text-red-700">표시된 항목을 수정한 뒤 다시 [계정 생성]을 눌러 주세요.</p>
+                        </div>
+                    </div>
                 </div>
 
                 <button type="submit" class="w-full flex justify-center py-3.5 px-4 border border-transparent rounded-lg shadow-xs text-sm font-bold text-white bg-primary hover:bg-primary/90 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary transition-[color,background-color,border-color,opacity,transform] transform active:translate-y-0 mt-4">
@@ -279,7 +290,7 @@
                         <div class="w-full border-t border-slate-100"></div>
                     </div>
                     <div class="relative flex justify-center text-xs">
-                        <span class="px-3 bg-white text-slate-400 font-semibold">또는 소셜 계정으로 가입</span>
+                        <span class="px-3 bg-white text-slate-600 font-semibold">또는 소셜 계정으로 가입</span>
                     </div>
                 </div>
 
@@ -324,8 +335,8 @@
     <div class="bg-white w-full max-w-2xl max-h-[80vh] flex flex-col rounded-xl shadow-2xl border border-slate-200 overflow-hidden">
         <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
             <h3 id="modal-title" class="text-lg font-bold text-slate-900">약관 내용</h3>
-            <button data-modal-close class="text-slate-400 hover:text-slate-600 transition-colors">
-                <i class="fas fa-times text-xl"></i>
+            <button data-modal-close aria-label="약관 창 닫기" class="text-slate-500 hover:text-slate-600 transition-colors">
+                <i class="fas fa-times text-xl" aria-hidden="true"></i>
             </button>
         </div>
         <div class="p-8 overflow-y-auto text-sm text-slate-600 leading-relaxed scroll-smooth">
@@ -417,10 +428,70 @@
         });
     }
 
+    function signupFieldLabel(name) {
+        const labels = {
+            username: '아이디',
+            email: '이메일',
+            password1: '비밀번호',
+            password2: '비밀번호 확인',
+            nickname: '닉네임',
+            birth_date: '생년월일',
+            agree_terms: '이용약관 동의',
+            agree_privacy: '개인정보처리방침 동의',
+        };
+        return labels[name] || name;
+    }
+
+    // Pydantic 검증 문구는 영어 기술 문장이라 화면에는 원인만 한국어로 옮긴다.
+    function signupErrorMessage(rawMessage) {
+        const message = String(rawMessage || '');
+        if (!message) return '올바르지 않은 값입니다.';
+        if (message.includes('Field required')) return '필수 입력입니다.';
+        if (message.includes('valid string') || message.includes('valid integer') || message.includes('valid date')) {
+            return '입력 형식이 올바르지 않습니다.';
+        }
+        if (message.includes('at least')) return '길이가 너무 짧습니다.';
+        if (message.includes('at most')) return '길이가 너무 깁니다.';
+        return message;
+    }
+
+    // 서버가 준 필드·사유를 그대로 보여 주고, 상태 코드로만 구분되는 실패에만
+    // 원인을 적는다. 서버가 주지 않은 원인을 지어내지 않는다.
+    function showSignupError(status, detail) {
+        const box = document.getElementById('signup-error');
+        const message = document.getElementById('signup-error-message');
+        const list = document.getElementById('signup-error-list');
+        list.textContent = '';
+        if (Array.isArray(detail)) {
+            message.textContent = '입력값을 확인해 주세요.';
+            detail.slice(0, 5).forEach(function(item) {
+                const location = Array.isArray(item.loc) ? item.loc[item.loc.length - 1] : '';
+                const line = document.createElement('li');
+                line.textContent = (location ? signupFieldLabel(String(location)) + ': ' : '')
+                    + signupErrorMessage(item.msg);
+                list.appendChild(line);
+            });
+        } else if (typeof detail === 'string' && detail) {
+            message.textContent = detail;
+        } else if (status === 401 || status === 403) {
+            message.textContent = '회원가입 권한이 없습니다. 로그인 상태를 확인해 주세요.';
+        } else if (status === 429) {
+            message.textContent = '가입 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.';
+        } else if (status >= 500) {
+            message.textContent = '서버에서 회원가입 요청을 처리하지 못했습니다 (HTTP ' + status + '). 잠시 후 다시 시도해 주세요.';
+        } else if (status) {
+            message.textContent = '회원가입에 실패했습니다 (HTTP ' + status + '). 입력값을 확인한 뒤 다시 시도해 주세요.';
+        } else {
+            message.textContent = '서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
+        }
+        box.classList.remove('hidden');
+    }
+
     const signupForm = document.querySelector('form[method="POST"]');
     if (signupForm) {
         signupForm.addEventListener('submit', async function(e) {
             e.preventDefault();
+            document.getElementById('signup-error').classList.add('hidden');
             const fd = new FormData(this);
             const reputationItems = {};
             this.querySelectorAll('input[name="reputation_items"]:checked').forEach((box) => {
@@ -468,12 +539,17 @@
                 });
                 if (resp.ok) {
                     window.location.href = '/';
-                } else {
-                    const err = await resp.json();
-                    alert(err.detail || '회원가입에 실패했습니다.');
+                    return;
                 }
+                let errorPayload = null;
+                try {
+                    errorPayload = await resp.json();
+                } catch (err) {
+                    errorPayload = null;
+                }
+                showSignupError(resp.status, errorPayload && errorPayload.detail);
             } catch (err) {
-                alert('서버 통신 오류가 발생했습니다.');
+                showSignupError(0, null);
             }
         });
     }

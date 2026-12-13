@@ -546,8 +546,8 @@
                 <div class="flex-1 min-w-0">
                     <p class="text-xs font-bold text-slate-700 dark:text-slate-200 truncate tracking-tight">{{ user.nickname|default(user.username, true) }}</p>
                 </div>
-                <button type="button" data-open-settings class="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-primary hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-colors">
-                    <i class="fas fa-cog text-xs"></i>
+                <button type="button" data-open-settings aria-label="환경 설정 열기" class="w-8 h-8 flex items-center justify-center text-slate-500 hover:text-primary hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-colors">
+                    <i class="fas fa-cog text-xs" aria-hidden="true"></i>
                 </button>
             </div>
         </div>
@@ -627,7 +627,7 @@
         <div class="p-6 bg-white dark:bg-slate-900 border-t border-harness-border dark:border-slate-800">
             <div class="max-w-4xl mx-auto">
                 <div id="suggestions-area" class="flex items-center gap-2 mb-4 overflow-x-auto no-scrollbar pb-1">
-                    <span class="text-xs font-bold text-slate-400 mr-2">추천 질문</span>
+                    <span class="text-xs font-bold text-slate-600 mr-2">추천 질문</span>
                     <button class="quick-btn h-card py-1.5 px-3 text-xs font-bold text-slate-600 hover:text-primary">#낙찰률분석</button>
                     <button class="quick-btn h-card py-1.5 px-3 text-xs font-bold text-slate-600 hover:text-primary">#공고추천</button>
                     <button class="quick-btn h-card py-1.5 px-3 text-xs font-bold text-slate-600 hover:text-primary">#규정확인</button>
@@ -650,7 +650,7 @@
                                placeholder="분석하려는 내용이나 궁금한 점을 입력하세요..."
                                class="w-full bg-slate-50 dark:bg-slate-800 border border-harness-border dark:border-slate-700 focus:border-primary dark:focus:border-primary focus:outline-hidden focus:ring-4 focus:ring-primary/10 text-sm py-4 pl-5 pr-20 rounded-xl transition-[color,background-color,border-color,box-shadow,opacity]">
                         <div class="absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-2">
-                            <kbd class="hidden sm:inline-flex px-1.5 py-0.5 rounded-sm border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-400">Enter</kbd>
+                            <kbd class="hidden sm:inline-flex px-1.5 py-0.5 rounded-sm border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-600">Enter</kbd>
                         </div>
                     </div>
                     <button id="btn-send" type="button" class="h-btn-primary chat-send-btn" aria-label="분석 실행">
@@ -663,7 +663,7 @@
                     </button>
                 </div>
 
-                <div class="mt-4 flex items-center justify-between text-xs font-bold text-slate-400">
+                <div class="mt-4 flex items-center justify-between text-xs font-bold text-slate-600">
                     <div class="flex items-center gap-4">
                         <span class="flex items-center gap-1"><i class="fas fa-database text-slate-300"></i> 색인 공고 {{ indexed_record_label }}건</span>
                     </div>

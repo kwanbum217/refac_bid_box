@@ -37,7 +37,20 @@
             <p class="text-sm font-bold text-slate-600 dark:text-slate-300" id="comparePendingMessage">통계를 집계하고 있습니다. 잠시 뒤 자동으로 다시 불러옵니다.</p>
         </div>
         <div id="compareStaleNotice" class="hidden p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-            <span class="text-xs font-bold text-slate-400 dark:text-slate-400">최근 집계 기준</span>
+            <span class="text-xs font-bold text-slate-600 dark:text-slate-300">최근 집계 기준</span>
+        </div>
+        <div id="compareErrorNotice" role="alert" class="hidden h-card p-5 bg-red-50 dark:bg-slate-900 border border-red-200 dark:border-red-500/40 rounded-xl">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="flex items-start gap-2 text-red-700 dark:text-red-300">
+                    <i class="fas fa-circle-exclamation mt-0.5 text-sm" aria-hidden="true"></i>
+                    <div>
+                        <p class="text-sm font-bold">비교 통계를 불러오지 못했습니다</p>
+                        <p id="compareErrorMessage" class="mt-1 text-xs font-semibold"></p>
+                        <p class="mt-1 text-xs">같은 문제가 계속되면 잠시 후 다시 불러와 주세요.</p>
+                    </div>
+                </div>
+                <button type="button" id="compareRetry" class="h-btn h-btn-primary shrink-0 text-xs">다시 불러오기</button>
+            </div>
         </div>
 
         <!-- Stats Grid -->
@@ -88,7 +101,7 @@
                         <i class="fas fa-link text-sm"></i>
                     </div>
                 </div>
-                <h4 class="text-blue-100 text-xs font-bold mb-1 relative z-10">데이터 매칭률 (최근 1년 공고 기준)</h4>
+                <h4 class="text-white text-xs font-bold mb-1 relative z-10">데이터 매칭률 (최근 1년 공고 기준)</h4>
                 <p class="text-2xl font-bold text-white relative z-10" id="matchRate">-</p>
             </div>
         </div>
@@ -102,10 +115,10 @@
                         월별 공고 vs 낙찰 건수
                     </h3>
                     <div class="flex items-center space-x-4">
-                        <div class="flex items-center text-xs font-bold text-slate-400 dark:text-slate-400">
+                        <div class="flex items-center text-xs font-bold text-slate-600 dark:text-slate-300">
                             <span class="w-2 h-2 bg-slate-300 rounded-full mr-1.5"></span> 공고
                         </div>
-                        <div class="flex items-center text-xs font-bold text-slate-400 dark:text-slate-400">
+                        <div class="flex items-center text-xs font-bold text-slate-600 dark:text-slate-300">
                             <span class="w-2 h-2 bg-primary rounded-full mr-1.5"></span> 낙찰
                         </div>
                     </div>
@@ -121,7 +134,7 @@
                         <span class="w-1 h-5 bg-slate-900 dark:bg-slate-300 rounded-full mr-3"></span>
                         기관별 기초금액 상위 10곳
                     </h3>
-                    <span class="text-xs font-bold text-slate-400 dark:text-slate-400">단위: 원</span>
+                    <span class="text-xs font-bold text-slate-600 dark:text-slate-300">단위: 원</span>
                 </div>
                 <div class="h-[350px]">
                     <canvas id="agencyAnnounceChart"></canvas>
@@ -161,7 +174,7 @@
                     <div class="w-16 h-16 rounded-full bg-primary/5 flex items-center justify-center mb-4">
                         <i class="fas fa-link text-2xl text-primary"></i>
                     </div>
-                    <p class="text-xs font-bold text-slate-400 dark:text-slate-400 mb-1">매칭된 공고 (최근 1년)</p>
+                    <p class="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">매칭된 공고 (최근 1년)</p>
                     <p class="text-4xl font-bold text-slate-900 dark:text-slate-100 tracking-tighter" id="matchedCount">-</p>
                     <div class="mt-6 px-4 py-1.5 bg-primary text-white text-xs font-bold rounded-lg">
                         최근 1년 공고 기준
@@ -176,6 +189,10 @@
 {% block extra_js %}
 <script nonce="{{ csp_nonce }}">
     document.addEventListener('DOMContentLoaded', loadCompareData);
+    const compareRetryButton = document.getElementById('compareRetry');
+    if (compareRetryButton) {
+        compareRetryButton.addEventListener('click', loadCompareData);
+    }
 
     // worker 보충 주기는 5분이고 재생성이 실측 12.9초 걸립니다. 재요청 간격을
     // 10초에서 60초까지 늘리며 최소 10분은 기다려야 보충이 끝난 값을 받습니다.
@@ -259,17 +276,46 @@
         try {
             data = JSON.parse(rawText);
         } catch (e) {
-            throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 160)}`);
+            const parseError = new Error('서버 응답을 읽지 못했습니다.');
+            parseError.status = res.status;
+            parseError.causeKind = 'parse';
+            throw parseError;
         }
 
         if (!res.ok) {
-            throw new Error(`HTTP ${res.status}: ${data.message || '요청 처리에 실패했습니다.'}`);
+            const httpError = new Error(data.message || '요청 처리에 실패했습니다.');
+            httpError.status = res.status;
+            httpError.causeKind = 'http';
+            throw httpError;
         }
 
         return data;
     }
 
+    function setCompareError(message) {
+        const notice = document.getElementById('compareErrorNotice');
+        document.getElementById('compareErrorMessage').textContent = message;
+        notice.classList.remove('hidden');
+    }
+
+    function clearCompareError() {
+        document.getElementById('compareErrorNotice').classList.add('hidden');
+    }
+
+    // 서버가 준 사유와 HTTP 상태만으로 원인을 적는다. 연결 자체가 실패하면
+    // 서버 상태를 알 수 없으므로 네트워크 확인을 안내한다.
+    function compareFailureMessage(error) {
+        if (error && error.status) {
+            if (error.causeKind === 'parse') {
+                return '서버가 알 수 없는 형식으로 응답했습니다 (HTTP ' + error.status + ').';
+            }
+            return '서버가 요청을 처리하지 못했습니다 (HTTP ' + error.status + '). ' + (error.message || '');
+        }
+        return '서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
+    }
+
     async function loadCompareData() {
+        clearCompareError();
         try {
             const data = await fetchJsonOrThrow('{{ url('bids:api_compare_stats') }}');
 
@@ -305,6 +351,7 @@
             renderCompareCharts(data);
         } catch (e) {
             console.error('Compare Data Load Error:', e);
+            setCompareError(compareFailureMessage(e));
         }
     }
 

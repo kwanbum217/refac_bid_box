@@ -21,13 +21,13 @@ H_CARD_RULE_SELECTORS = (".dark .h-card", ".dark .h-card:hover")
 RETAINED_IMPORTANT = {
     "src/app/templates/bids/compare.html": {
         36: ["dark:border-slate-800!"],
-        45: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        55: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        65: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        75: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        98: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        118: ["dark:bg-slate-900!", "dark:border-slate-800!"],
-        134: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        58: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        68: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        78: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        88: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        111: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        131: ["dark:bg-slate-900!", "dark:border-slate-800!"],
+        147: ["dark:bg-slate-900!", "dark:border-slate-800!"],
     },
     "src/app/templates/bids/result_detail.html": {
         41: ["dark:bg-slate-900!"],
