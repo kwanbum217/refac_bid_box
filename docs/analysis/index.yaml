@@ -689,10 +689,10 @@ documents:
   note: ''
 - path: docs/analysis/copilot_payment_deduction_fp_20261207.md
   date: '2026-12-07'
-  topic: 모델·예측
+  topic: 기타
   status: active
   superseded_by: ''
-  note: '실공고 8,636건 표본 100건에서 대가 삭감 오탐 39건(6유형)과 서약서 유형을 찾아 절 단위 제외 추가; payment_deduction 1.00/1.00 유지'
+  note: 실공고 8,636건 표본 100건에서 대가 삭감 오탐 39건(6유형)과 서약서 유형을 찾아 절 단위 제외 추가; payment_deduction 1.00/1.00 유지
 - path: docs/analysis/copilot_period_fp_20261207.md
   date: '2026-12-07'
   topic: 기타
@@ -758,49 +758,55 @@ documents:
   topic: 기타
   status: active
   superseded_by: ''
-  note: 'D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일'
+  note: D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일
 - path: docs/analysis/core4_djgb_keyword_map_20261212.md
   date: '2026-12-12'
   topic: 기타
   status: active
   superseded_by: ''
-  note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
-- path: docs/analysis/core4_src5_20261213.md
-  date: '2026-12-13'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: '인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정'
-- path: docs/analysis/core4_src_gn_cn_20261212.md
-  date: '2026-12-12'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: '경상남도 2건·충청남도 현행(2026-1235)·구판(2019-2047)·개정판(2021-1670) 적격심사 별표 원문 확보, 대상 32건 공고일과 판본 시행 구간 전건 대조 후 판 A 19건·판 B 6건·판 E 1건 대응, 충남 지침 2억원 미만 6건 미확보. R25BK01226829 효력판을 2021-1670호로 정정'
+  note: 2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건
 - path: docs/analysis/core4_inst_b_job_20261212.md
   date: '2026-12-12'
   topic: 기타
   status: active
   superseded_by: ''
-  note: 'core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보'
+  note: core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보
+- path: docs/analysis/core4_rowimpl_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
   status: active
   superseded_by: ''
   note: 4개 업종 1,335건 rule_key 미부여 341건 원인 분류와 수정 우선순위
-- path: docs/analysis/core4_src_round3_20261212.md
-  date: '2026-12-12'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: '2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보'
 - path: docs/analysis/core4_src4_20261213.md
   date: '2026-12-13'
   topic: 기타
   status: active
   superseded_by: ''
-  note: '4개 업종 10건 인용 기준의 공고일 시행 판본 원문 확보. 경기·서울·광주·인천은 확보(인천 공고문 미확보), 충남 6건은 인용 기타 일반용역 구간 부재로 확보 실패'
+  note: 4개 업종 10건 인용 기준의 공고일 시행 판본 원문 확보. 경기·서울·광주·인천은 확보(인천 공고문 미확보), 충남 6건은 인용 기타 일반용역 구간 부재로 확보 실패
+- path: docs/analysis/core4_src5_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정
+- path: docs/analysis/core4_src_gn_cn_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 경상남도 2건·충청남도 현행(2026-1235)·구판(2019-2047)·개정판(2021-1670) 적격심사 별표 원문 확보, 대상 32건 공고일과 판본 시행 구간 전건 대조 후 판 A 19건·판 B 6건·판 E 1건 대응, 충남 지침 2억원 미만 6건 미확보. R25BK01226829 효력판을 2021-1670호로 정정
+- path: docs/analysis/core4_src_round3_20261212.md
+  date: '2026-12-12'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
@@ -1175,7 +1181,7 @@ documents:
   note: ''
 - path: docs/analysis/incheon_general_lwlt_mismatch_20261208.md
   date: '2026-12-08'
-  topic: 모델·예측
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
@@ -1559,7 +1565,7 @@ documents:
   note: ''
 - path: docs/analysis/local_annex_edition_mapping_audit_20261208.md
   date: '2026-12-08'
-  topic: 기타
+  topic: 품질·CI
   status: active
   superseded_by: ''
   note: ''
@@ -4455,6 +4461,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/ui_unslop_diag_20261213.md
+  date: '2026-12-13'
+  topic: 프론트엔드
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/unregistered_quant_criteria_survey_20261203.md
   date: '2026-12-03'
   topic: 기타
@@ -4542,12 +4554,6 @@ documents:
 - path: docs/analysis/write_path_g3_scan_20260920.md
   date: '2026-09-20'
   topic: 기타
-  status: active
-  superseded_by: ''
-  note: ''
-- path: docs/analysis/ui_unslop_diag_20261213.md
-  date: '2026-12-13'
-  topic: 프론트엔드·UI
   status: active
   superseded_by: ''
   note: ''
