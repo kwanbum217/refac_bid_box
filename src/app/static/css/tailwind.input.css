@@ -136,6 +136,92 @@
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
 }
 
+/* 설정 스위치. daisyUI .toggle-sm 을 대체한다. 상자 크기·모서리·색은 교체 전
+   계산값을 그대로 고정해 화면 차이를 0 으로 둔다(색을 브랜드 토큰으로 바꾸는 일은
+   별도 디자인 판단이다). 트랙은 배경, 손잡이는 ::after 원이다. */
+.h-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 1.25rem;
+  appearance: none;
+  cursor: pointer;
+  color: oklch(0.278078 0.029596 256.848 / 0.5);
+  border: 1px solid oklch(0.278078 0.029596 256.848 / 0.5);
+  border-radius: 1.9rem;
+  background-color: oklch(0.278078 0.029596 256.848 / 0.5);
+  transition: background-color 0.2s ease-out, border-color 0.2s ease-out;
+}
+
+.h-switch::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background-color: #FFFFFF;
+  transition: transform 0.2s ease-out;
+}
+
+.h-switch:checked {
+  color: oklch(0.89824 0.06192 275.75);
+  border-color: oklch(0.4912 0.3096 275.75 / 0.1);
+  background-color: oklch(0.4912 0.3096 275.75);
+}
+
+.h-switch:checked::after {
+  transform: translateX(0.75rem);
+}
+
+.h-switch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.dark .h-switch {
+  color: oklch(0.929 0.013 255.508 / 0.5);
+  border-color: oklch(0.929 0.013 255.508 / 0.5);
+  background-color: oklch(0.929 0.013 255.508 / 0.5);
+}
+
+.dark .h-switch::after {
+  background-color: oklch(0.253267 0.015896 252.418);
+}
+
+.dark .h-switch:checked {
+  color: oklch(0.13138 0.0392 275.75);
+  border-color: oklch(0.6569 0.196 275.75 / 0.1);
+  background-color: oklch(0.6569 0.196 275.75);
+}
+
+/* 설정의 갱신 주기 선택 상자. daisyUI .select-sm 이 그리던 화살표·글자·테두리
+   색을 같은 값으로 옮긴다. 높이·안쪽 여백은 유틸리티가 맡는다. */
+.h-select {
+  appearance: none;
+  color: oklch(0.208 0.042 265.755);
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 20px) calc(1px + 50%), calc(100% - 16.1px) calc(1px + 50%);
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  border-color: oklch(0.278078 0.029596 256.848 / 0.2);
+}
+
+.dark .h-select {
+  color: var(--color-slate-200);
+  border-color: var(--color-slate-700);
+}
+
+/* 설정 모달이 열려 있는 동안 배경 페이지 스크롤을 잠근다. daisyUI 가
+   `:root:has(.modal[open])` 으로 하던 동작을 같은 방식으로 옮긴다. */
+:root:has(#app_settings_modal[open]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+
 /* 탭 선택 표시. aria-selected 유틸리티는 속성 선택자가 클래스 뒤에 붙어
    빌드 CSS 검사기의 접미사 판정을 통과하지 못하므로 규칙으로 직접 지정한다. */
 [data-copilot-tabs] [role='tab'][aria-selected='true'] {
