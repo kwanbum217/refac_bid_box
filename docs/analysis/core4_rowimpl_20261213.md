@@ -292,3 +292,7 @@ tsv 는 DB 추정가격 띠(2억~5억)와 인쇄율 87.745% 가 일반 행 띠�
 빠진 상태입니다. 병합 도중에는 `main` 이 가져온 `CURRENT_STATE.md` 의 `source_commit`(`cecbccb3`)이 아직
 HEAD 이력에 없어 `validate_agent_rules.py` 가 실패하므로, 훅을 우회하지 않고 git 이 만드는 병합 커밋으로
 넘긴 뒤 이 커밋에서 원장을 합집합으로 복원했습니다. 결과 트리는 양쪽 항목을 모두 가집니다.
+- `docs/analysis/index.yaml` 의 주제 라벨 4건(copilot_payment_deduction_fp_20261207,
+  incheon_general_lwlt_mismatch_20261208, local_annex_edition_mapping_audit_20261208,
+  ui_unslop_diag_20261213)은 이 브랜치의 원장 정규화가 되돌린 값이라 `main` 값으로 복원했습니다.
+  공통 항목 값은 `main` 과 전건 일치하고, 이 브랜치가 더한 원장 항목은 이 문서 한 건입니다.
