@@ -777,6 +777,12 @@ documents:
   status: active
   superseded_by: ''
   note: 'core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보'
+- path: docs/analysis/core4_inst_e3_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
