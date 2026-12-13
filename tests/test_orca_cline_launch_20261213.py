@@ -5,7 +5,7 @@
 1. scripts/orca_worker_watch.py 가 Cline TUI 정체 화면(구독 한도 소진, 인증 만료,
    승인 대기 대화창)을 차단으로 보고하고, 정상 진행 화면은 차단으로 오판하지 않습니다.
    화면 문자열은 cline 3.0.76 패키지의 렌더 코드에서 가져왔습니다
-   (.orca/evidence/orca_cline_launcher_20261213_cline_tui_strings.md).
+   (docs/ops/orca_cline_tui_strings_20261213.md).
 2. scripts/orca_cline_launch.py 가 cline -i -P cline-pass -m <id> 형태로 TUI 를
    기동하고, 허용 목록 밖 모델·추론 등급과 워크트리 밖 실행을 거부합니다.
 
@@ -107,8 +107,12 @@ def test_cline_working_screen_is_not_blocked() -> None:
 
 
 def test_cline_limit_signal_evidence_file_is_present() -> None:
-    """감시기 신호 문구의 근거 파일이 없으면 다음 사람이 문구를 지어낸 것으로 오해합니다."""
-    evidence = Path(".orca/evidence/orca_cline_launcher_20261213_cline_tui_strings.md")
+    """감시기 신호 문구의 근거 파일이 없으면 다음 사람이 문구를 지어낸 것으로 오해합니다.
+
+    근거는 git 이 추적하는 docs 경로에 둡니다. git 이 무시하는 경로에 두면 깨끗한
+    트리 검증에서 파일이 사라져 근거가 없는 것과 같아집니다.
+    """
+    evidence = Path("docs/ops/orca_cline_tui_strings_20261213.md")
     assert evidence.is_file(), f"근거 파일이 없습니다: {evidence}"
 
 

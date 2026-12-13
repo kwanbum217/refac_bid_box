@@ -205,7 +205,7 @@ Cline TUI 는 승인 대화창을 자체적으로 처리하고(`--auto-approve` 
 
 `scripts/orca_worker_watch.py` 는 기존 차단 신호 표에 Cline TUI 신호를 더했습니다.
 문구는 cline 3.0.76 패키지의 TUI 렌더 코드에서 확인했고 근거는
-`.orca/evidence/orca_cline_launcher_20261213_cline_tui_strings.md` 에 남겼습니다.
+`docs/ops/orca_cline_tui_strings_20261213.md` 에 남겼습니다.
 기존 원칙대로 화면 끝부분만 검사하므로 지나간 대화창은 차단으로 오판하지 않습니다.
 
 | 화면 문구 | 분류 | 사유와 조치 |

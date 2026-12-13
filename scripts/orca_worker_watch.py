@@ -187,7 +187,7 @@ BLOCK_SIGNALS: list[tuple[str, str, str, BlockKind]] = [
     ("status code 503", "HTTP 503 서비스 불가", FAILURE_REDEPLOY_FIX, "failure"),
     # Cline(ClinePass) 정체: 2026-12-13 cline 3.0.76 패키지 문자열로 확인했습니다.
     # 화면 문구는 node_modules/@cline/cli-darwin-arm64/bin/cline 안의 TUI 렌더 코드가
-    # 그대로 출력합니다(근거: .orca/evidence/orca_cline_launcher_20261213_cline_tui_strings.md).
+    # 그대로 출력합니다(근거: docs/ops/orca_cline_tui_strings_20261213.md).
     (
         "clinepass limit reached",
         "ClinePass 구독 한도 소진",
