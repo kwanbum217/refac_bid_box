@@ -831,6 +831,12 @@ documents:
   status: active
   superseded_by: ''
   note: 'ROWIMPL·CITEIMPL 병합 뒤 키 없는 4개 업종 22건 원문 재판정. K 7·R 9·N 3·T 3·O 0. K 7건은 인용 문단 경계와 지역명 오귀속으로 기등록 키를 놓친 판정 결함, R 9건은 주택관리공단 5·한국해운조합 2·계명대학교 1·한국공항공사 1 기관 기준 미등록'
+- path: docs/analysis/core4_r9_20261214.md
+  date: '2026-12-14'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 'LAST22 R 9건 기관 규칙 등록. 계명대학교 1건만 등록(SERVC_INST_KEIMYUNG_20260109_FACILITY, 별표1 B70 k5 기준91 통과85 평탄 94%/55점). 한국해운조합 2건은 가격 배점·산식·낙찰하한율·시행일 미인쇄, 주택관리공단 5건은 통과점수·낙찰하한율 없는 최고점자 구조, 한국공항공사 1건은 첨부에 판본 식별·세부유형·별표 번호 없음으로 미등록. 계명대 언급 후보 14건 HEAD 대 main 판정 변화 1건·verdict 변화 0건'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
