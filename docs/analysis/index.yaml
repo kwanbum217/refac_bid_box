@@ -765,6 +765,12 @@ documents:
   status: active
   superseded_by: ''
   note: '2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건'
+- path: docs/analysis/core4_src5_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정'
 - path: docs/analysis/core4_src_gn_cn_20261212.md
   date: '2026-12-12'
   topic: 기타
