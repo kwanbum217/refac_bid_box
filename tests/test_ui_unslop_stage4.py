@@ -114,6 +114,26 @@ def test_postcss_config_has_no_framework_leftovers():
     assert "daisyui" not in lowered
 
 
+def _border_color(css: str, selector_pattern: str) -> str:
+    match = re.search(selector_pattern + r"\s*\{([^}]*)\}", css)
+    assert match is not None, f"규칙을 찾지 못했습니다: {selector_pattern}"
+    color = re.search(r"border-color:\s*([^;]+);", match.group(1))
+    assert color is not None, f"border-color 가 없습니다: {selector_pattern}"
+    return color.group(1).strip()
+
+
+def test_badge_border_color_matches_each_theme():
+    input_css = TAILWIND_INPUT.read_text(encoding="utf-8")
+    light = _border_color(input_css, r"(?<![\w.-])\.badge")
+    dark = _border_color(input_css, r"\.dark\s+\.badge")
+    assert light == "oklch(96.1151% 0 0)", (
+        "라이트 테마 배지 테두리색이 이전 daisyUI --b2 값과 다릅니다"
+    )
+    assert dark == "oklch(23.2607% 0.013807 253.100675)", (
+        "다크 테마 배지 테두리색이 이전 daisyUI --b2 값과 다릅니다"
+    )
+
+
 def test_no_tw_transform_variable_hacks_left():
     input_css = TAILWIND_INPUT.read_text(encoding="utf-8")
     assert "--tw-rotate" not in input_css
