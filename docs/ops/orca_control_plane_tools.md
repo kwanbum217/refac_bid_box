@@ -148,6 +148,74 @@ python3 scripts/orca_taskctl.py dispatch --intent <intent> --terminal <handle> -
 
 `orca_taskctl` 은 `prepare-worker --cli-type grok` 및 `dispatch --terminal` 시 메타데이터, `--model` 또는 `orca terminal show` 명령을 통해 CLI 종류를 `grok` 으로 자동 식별하여 파일 편집 모드 전환 오동작 없이 안전하게 작업을 투입합니다.
 
+### 3.6 Cline(ClinePass) 워커 기동 절차
+
+OpenCode Go 월간 한도 소진 뒤 워커 경로로 Cline CLI 3.0.76(ClinePass 구독)을 씁니다.
+런처는 `scripts/orca_cline_launch.py` 이며 `scripts/orca_opencode_launch.py` 와 같은 계약입니다
+(preamble 대기 -> 역할별 고지문 -> `os.execvpe` 로 TUI 인계).
+
+```bash
+# 1. Cline TUI 터미널 생성 (런처가 preamble 을 기다렸다가 cline -i 로 기동)
+orca terminal create --worktree path:<워크트리> --title "<섹션명>" \
+  --command "uv run python scripts/orca_cline_launch.py \
+    --model cline-pass/deepseek-v4.1-flash-1017 --role builder"
+
+# 2. Task 생성 및 터미널 부착 Dispatch
+python3 scripts/orca_taskctl.py dispatch --intent <intent> --run-id <run> \
+  --task-id <task_id> --capsule <capsule_path> --terminal <handle> --json
+```
+
+기동 argv 는 `cline -i -P cline-pass -m <model> --thinking <level> -c <워크트리> "<지시문>"` 입니다.
+프롬프트를 위치 인자로 주면 TUI 가 뜨면서 첫 지시로 실행되고, 상태줄에
+`ClinePass: DeepSeek V4.1 Flash 1017 (high)` 가 표시됩니다.
+
+| 인자 | 기본값 | 동작 |
+| --- | --- | --- |
+| `--model` | (필수) | 아래 허용 목록만 받습니다. 목록 밖 값은 기동 전에 종료 코드 2 로 거부합니다 |
+| `--thinking` | `high` | `none\|low\|medium\|high\|xhigh` 중 그 모델이 실제로 지원하는 값만 통과합니다 |
+| `--role` | `auto` | `builder` 면 커밋 고지, `reviewer` 면 커밋 금지 고지, `auto` 면 지시문 표지로 판정 |
+| `--preamble` | `.orca/preamble.txt` | 고유 `preamble_*.txt` 를 기다렸다가 읽고 삭제합니다 |
+| `--timeout-sec` | `300` | preamble 대기 한도 |
+| `--no-commit-notice` | 꺼짐 | 어떤 고지문도 붙이지 않습니다 |
+| `--no-keep-open` | 꺼짐 | cline 기동 실패 시 셸로 이어받지 않고 127 을 반환합니다 |
+
+**허용 모델 목록**(cline 3.0.76 패키지의 cline-pass 카탈로그에서 확인):
+
+| 모델 ID | 허용 추론 등급 |
+| --- | --- |
+| `cline-pass/deepseek-v4.1-flash-1017` | none, low, high |
+| `cline-pass/deepseek-v4-pro` | none, high, xhigh |
+| `cline-pass/glm-5.3` | low, high |
+| `cline-pass/glm-5.3-flash` | low, high |
+| `cline-pass/kimi-k3` | none, low, high |
+| `cline-pass/kimi-k3.1-pro` | none, low, high |
+| `cline-pass/qwen3.8-max` | low, medium, xhigh |
+| `cline-pass/minimax-m3.1-flash` | low, medium, high, xhigh |
+| `cline-pass/muse-spark-1.3-contributor` | low, medium, high, xhigh |
+
+**워크트리 밖 실행은 거부합니다.** 런처는 current working directory 가 연결 워크트리
+(`git worktree add`) 안에 있는지 확인하고, 주 작업 트리이거나 git 저장소 밖이면 preamble 을
+소비하지 않고 종료 코드 2 로 끝납니다. Cline 에는 `-c` 로 워크트리 루트를 넘겨 하위
+디렉터리에서 시작해도 작업 범위가 흔들리지 않게 합니다.
+
+Cline TUI 는 승인 대화창을 자체적으로 처리하고(`--auto-approve` 기본값 true), shift+tab 으로
+파일 편집 모드를 바꾸는 CLI 가 아니므로 `orca_taskctl` 의 승인 준비 4단계는 예약하지 않습니다.
+
+### 3.6.1 감시기 Cline 차단 신호
+
+`scripts/orca_worker_watch.py` 는 기존 차단 신호 표에 Cline TUI 신호를 더했습니다.
+문구는 cline 3.0.76 패키지의 TUI 렌더 코드에서 확인했고 근거는
+`docs/ops/orca_cline_tui_strings_20261213.md` 에 남겼습니다.
+기존 원칙대로 화면 끝부분만 검사하므로 지나간 대화창은 차단으로 오판하지 않습니다.
+
+| 화면 문구 | 분류 | 사유와 조치 |
+| --- | --- | --- |
+| `ClinePass limit reached` | failure | 구독 한도 소진. 모델 변경 또는 사용량 기반 과금 전환 후 재기동 |
+| `No access to ClinePass subscription models yet` | failure | 구독 없음. 구독 확인 또는 다른 공급자로 재기동 |
+| `Cline account requires re-authentication` | failure | 인증 만료. `cline auth` 재인증 후 같은 Task 재전송 |
+| `Cline needs permission` | prompt | 도구 승인 대화창. 화면을 읽고 `[y]` 승인 또는 `[n]` 거부 |
+| `Approve tool call?` | prompt | 도구 승인 대화창 (본문 표지) |
+
 ---
 
 ## 4. `orca_model_router` 도구 규약

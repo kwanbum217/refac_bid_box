@@ -40,7 +40,7 @@ JEONBUK_SIMPLE_ID = "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR"
 CB_SIMPLE_ID = "SERVC_LOCAL_CB_20231020_SIMPLE_LABOR"
 GB_1571_SIMPLE_ID = "SERVC_LOCAL_GB_20260108_ATTACH_01"
 DAEJEON_SIMPLE_ID = "SERVC_LOCAL_DAEJEON_20260101_SIMPLE_LABOR"
-GG_SIMPLE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_1"
+GG_751_SIMPLE_ID = "SERVC_LOCAL_GG_20260415_ATTACH_1_1"
 GG_INSURANCE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_5"
 
 # (공고번호, 공고일, 공고명, 인용 문단, 기대 rule_key)
@@ -167,8 +167,10 @@ EDITION_CASES = (
         date(2026, 11, 30),
         "2026년 생활폐기물 수집·운반 용역",
         "나.적격심사기준및낙찰자결정은“경기도일반용역적격심사세부기준지침[경기도예규제"
-        "751호(2026. 4. 15.) <별표 1-1> 단순노무 용역 적격심사 세부기준",
-        GG_SIMPLE_ID,
+        "\n"
+        "751호(2026. 4. 15.) <별표 1-1> 단순노무 용역 적격심사 세부기준 "
+        "추정가격 10억원 이상인 용역”이 적용됩니다.",
+        GG_751_SIMPLE_ID,
     ),
     (
         "R26BK01453642",
@@ -187,9 +189,10 @@ def _judge(
     title: str,
     quote: str,
 ) -> object:
+    quote_parts = quote.split("\n")
     texts = (
         f"가. 용 역 명 : {title}",
-        quote,
+        *quote_parts,
         "본 입찰은 적격심사 대상 용역입니다.",
     )
     segments = [
@@ -344,6 +347,8 @@ def test_ambiguous_row_helper_needs_work_list_evidence() -> None:
 #      배치를 요구하면 공고명이 시설물 관리·청사관리여도 행을 확정하지 않습니다.
 # (다) 공고명·첨부 제목 낱말 하나로 행을 정하지 않습니다.
 FACILITY_TECHNICAL_WORK_CASES = (
+    # 2026-12-13 갱신: 인쇄율 87.745%가 5억원 미만 2억원 이상 띠에서 일반 행 86.745%와
+    # 다르고 단순 행 87.745%에만 일치해 단순노무 행을 확정합니다(ROWSEL G1).
     (
         "R25BK01246890",
         date(2025, 12, 23),
@@ -359,7 +364,10 @@ FACILITY_TECHNICAL_WORK_CASES = (
             "가. 방재실(중앙제어실) 운영관리",
             "- 공조, 전력, 조명, 방재, 승강설비, 소방 등의 24시간 감시·운전 체계 구축",
         ),
+        JEONBUK_SIMPLE_ID,
     ),
+    # 2026-12-13 갱신: 인쇄율 87.745%가 5억원 미만 2억원 이상 띠에서 일반 행 86.745%와
+    # 다르고 단순 행 87.745%에만 일치해 단순노무 행을 확정합니다(ROWSEL G1).
     (
         "R25BK01218149",
         date(2025, 12, 10),
@@ -375,7 +383,10 @@ FACILITY_TECHNICAL_WORK_CASES = (
             "소 장 : 보일러취급(가스) 기능사 이상 자격 소지자 또는 해당 실무 경력 5년 이상",
             "전 기 원 : 전기 기능사 이상 자격 소지자 또는 해당 실무 경력 2년 이상",
         ),
+        SEOUL_SIMPLE_ID,
     ),
+    # 2026-12-13 갱신: 인쇄율 87.745%가 10억원 이상 띠에서 일반 행 77.995%와 다르고
+    # 단순 행 87.745%에만 일치해 단순노무 행을 확정합니다(ROWSEL G1).
     (
         "R26BK01307975",
         date(2026, 2, 2),
@@ -391,7 +402,10 @@ FACILITY_TECHNICAL_WORK_CASES = (
             "다. 냉온수기, 보일러 운전 및 지열 등 열원설비 유지관리",
             "제16조(전기설비 관리) 수·배전설비, 비상발전설비, 전력감시제어설비 등 전기계통",
         ),
+        SEOUL_SIMPLE_ID,
     ),
+    # 2026-12-13 갱신: 인쇄율 87.745%가 5억원 미만 2억원 이상 띠에서 일반 행 86.745%와
+    # 다르고 단순 행 87.745%에만 일치해 단순노무 행을 확정합니다(ROWSEL G1).
     (
         "R26BK01859312",
         date(2026, 11, 26),
@@ -407,7 +421,10 @@ FACILITY_TECHNICAL_WORK_CASES = (
             "기계계통설비 전반과 기기를 운전, 유지, 보존, 보수, 일상관리",
             "제14조(관제계통 설비관리) 보일러 설비, 공조기 제어",
         ),
+        BUSAN_SIMPLE_ID,
     ),
+    # 2026-12-13 갱신: 인쇄율 87.745%가 10억원 이상 띠에서 일반 행 77.995%와 다르고
+    # 단순 행 87.745%에만 일치해 단순노무 행을 확정합니다(ROWSEL G1).
     (
         "R25BK01211531",
         date(2025, 12, 8),
@@ -423,6 +440,7 @@ FACILITY_TECHNICAL_WORK_CASES = (
             "- 수변전설비, 변압기, 수·배전반, UPS, 예비전원, 자동제어, 전력간선 설비 등",
             "8. 기타 기계설비 유지관리 및 보수",
         ),
+        BUSAN_SIMPLE_ID,
     ),
 )
 
@@ -464,7 +482,16 @@ def _judge_with_work_list(
 
 
 @pytest.mark.parametrize(
-    ("notice_no", "notice_date", "notice_file", "task_file", "title", "quote", "work"),
+    (
+        "notice_no",
+        "notice_date",
+        "notice_file",
+        "task_file",
+        "title",
+        "quote",
+        "work",
+        "expected",
+    ),
     FACILITY_TECHNICAL_WORK_CASES,
     ids=[case[0] for case in FACILITY_TECHNICAL_WORK_CASES],
 )
@@ -476,11 +503,16 @@ def test_facility_management_with_technical_work_gets_no_row(
     title: str,
     quote: str,
     work: tuple[str, ...],
+    expected: str | None,
 ) -> None:
-    """과업 목록에 설비 운전관리·기술 자격 배치가 있으면 별표 1 행을 확정하지 않습니다."""
+    """기술 업무 공고는 인쇄율이 띠 안에서 단순 행 하나에만 일치할 때만 단순 행입니다.
+
+    인쇄율이 두 행과 함께 일치하는 동치 구간이나 띠를 알 수 없는 문서는 종전처럼 행을
+    확정하지 않습니다(ROWSEL G1·ANREV2).
+    """
     verdict = _judge_with_work_list(notice_date, notice_file, task_file, title, quote, work)
     assert verdict.verdict == "qualification", notice_no
-    assert verdict.rule_key is None, notice_no
+    assert verdict.rule_key == expected, notice_no
 
 
 @pytest.mark.parametrize(

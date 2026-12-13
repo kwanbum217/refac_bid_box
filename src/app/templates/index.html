@@ -34,7 +34,7 @@
             <article data-home-panel="open" class="h-card flex min-w-0 flex-col p-5">
                 <div class="flex items-center justify-between gap-3">
                     <div class="min-w-0">
-                        <p class="text-xs font-bold text-slate-400 dark:text-slate-500">입찰 중 공고</p>
+                        <p class="text-xs font-bold text-slate-600 dark:text-slate-400">입찰 중 공고</p>
                         <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">근로자파견·경비·건물위생관리·직업소개 4대 업종 마감 전 용역 공고</p>
                     </div>
                     <span class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300">
@@ -46,7 +46,7 @@
                     {{ open_count|intcomma }}<span class="ml-1 text-sm font-bold text-slate-500 dark:text-slate-400">건</span>
                 </p>
                 {% else %}
-                <p class="mt-4 text-2xl font-bold tracking-tight text-slate-400 dark:text-slate-500">집계 중</p>
+                <p class="mt-4 text-2xl font-bold tracking-tight text-slate-600 dark:text-slate-400">집계 중</p>
                 {% endif %}
 
                 {% if open_deadline_buckets %}
@@ -68,7 +68,7 @@
             <article data-home-panel="matching" class="h-card flex min-w-0 flex-col p-5">
                 <div class="flex items-center justify-between gap-3">
                     <div class="min-w-0">
-                        <p class="text-xs font-bold text-slate-400 dark:text-slate-500">내 조건 입찰 중</p>
+                        <p class="text-xs font-bold text-slate-600 dark:text-slate-400">내 조건 입찰 중</p>
                         <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">관심 업종·지역에 맞는 마감 전 용역 공고</p>
                     </div>
                     <span class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-light text-primary dark:bg-primary/10 dark:text-primary">
@@ -81,7 +81,7 @@
                 <p data-home-matching-count="{{ matching_count }}" class="mt-4 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                     {{ matching_count|intcomma }}<span class="ml-1 text-sm font-bold text-slate-500 dark:text-slate-400">건</span>
                 </p>
-                {% else %}<p class="mt-4 text-2xl font-bold tracking-tight text-slate-400 dark:text-slate-500">집계 중</p>{% endif %}
+                {% else %}<p class="mt-4 text-2xl font-bold tracking-tight text-slate-600 dark:text-slate-400">집계 중</p>{% endif %}
                 {% if matching_bids %}
                 <ul class="mt-4 divide-y divide-slate-100 border-t border-slate-100 dark:divide-slate-800 dark:border-slate-800">
                     {% for bid in matching_bids %}
@@ -124,7 +124,7 @@
             <article data-home-metric="accuracy" class="h-card flex min-w-0 flex-col p-5">
                 <div class="flex items-start justify-between gap-4">
                     <div class="min-w-0">
-                        <p class="text-xs font-bold text-slate-400 dark:text-slate-500">모델 정확도</p>
+                        <p class="text-xs font-bold text-slate-600 dark:text-slate-400">모델 정확도</p>
                         <h2 class="mt-1 text-lg font-bold tracking-tight text-slate-900 dark:text-white">용역 낙찰률 예측 모델 실측 정확도</h2>
                         <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
                             학습에 쓰지 않은 2026년 공고로 실제 예측해 잰 값입니다.
@@ -147,7 +147,7 @@
                     </span>
                     {% endif %}
                     {% if accuracy.version %}
-                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 font-mono text-xs text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 font-mono text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400">
                         {{ accuracy.version }}
                     </span>
                     {% endif %}
@@ -156,7 +156,7 @@
                 <div class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                     {% for tile in accuracy.tiles %}
                     <div data-home-accuracy-tile="{{ tile.key }}" class="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-900/60">
-                        <p class="text-xs font-bold text-slate-400 dark:text-slate-500">{{ tile.label }}</p>
+                        <p class="text-xs font-bold text-slate-600 dark:text-slate-400">{{ tile.label }}</p>
                         <p class="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                             {{ tile.value }}<span class="ml-1 text-xs font-bold text-slate-500 dark:text-slate-400">{{ tile.unit }}</span>
                         </p>
@@ -201,7 +201,7 @@
                 <script type="application/json" id="home-accuracy-chart-data" nonce="{{ csp_nonce }}">{{ accuracy.chart | tojson }}</script>
                 {% endif %}
                 {% else %}
-                <p class="mt-4 text-2xl font-bold tracking-tight text-slate-400 dark:text-slate-500">측정값 준비 중</p>
+                <p class="mt-4 text-2xl font-bold tracking-tight text-slate-600 dark:text-slate-400">측정값 준비 중</p>
                 <p class="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">서빙 모델의 실측 지표를 읽는 중입니다.</p>
                 {% endif %}
             </article>
