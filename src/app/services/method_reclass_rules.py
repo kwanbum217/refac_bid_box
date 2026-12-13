@@ -2441,6 +2441,110 @@ _REFERENCE_GUIDELINE_DOCUMENT = re.compile(
     r"행정안전부\s*예규|지방자치단체\s*입찰\s*및\s*계약집행기준"
 )
 _METHOD_SELECTION_NEGATION_PHRASE = "공법선정"
+# R-H 가 부정 오탐을 되돌릴 대상 업무입니다. 4개 업종(파견·경비·위생관리·유료직업소개)
+# 공고의 청소·경비·시설관리 계열 업무만 대상으로 하고, 기술·전문 업무 공고는 제외합니다.
+# 낱말 가운데가 다른 낱말과 겹치는 표기는 업무 낱말로 세지 않습니다. 공고명
+# '은평청소년센터'(청소년)·'신청사건립사업'(신청사)·담당 부서 '청소과'·'시설비산재'
+# (시설+비산재)가 부분 일치로 4개 업종 업무처럼 읽히던 오탐을 막습니다.
+_REMAINING_CORE4_WORK = re.compile(
+    r"청소(?!년|과)|미화|경비|시설물|시설관리(?!공단|공사)|(?<!신)청사|건물관리|주차관리"
+    r"|(?<!시)설비|방역|소독|위생|파견"
+)
+# 잔여 규칙 대상 게이트는 경비 업무의 다른 이름인 '보안'까지 봅니다('사옥 보안 용역',
+# '보안인력 용역'). 부정 오탐 가드(R-H)는 종전 낱말 표를 그대로 씁니다.
+_REMAINING_CORE4_GATE_WORK = re.compile(_REMAINING_CORE4_WORK.pattern + r"|보안")
+# 부서명 조직명은 '청소행정과'·'시설관리팀'처럼 업종 낱말 뒤에 조직 접미사가 붙어
+# 끝납니다. 그 꼬리 안의 낱말은 발주 부서 이름이지 업무가 아니므로 근거로 세지 않습니다.
+_REMAINING_HANGUL_RUN = re.compile(r"[가-힣]+")
+_REMAINING_DEPARTMENT_SUFFIXES = ("과", "팀", "센터", "실")
+_REMAINING_DEPARTMENT_TAIL_MAX = 10
+
+
+def _remaining_core4_word_in(text: str) -> bool:
+    """업종 낱말이 부서명 조직 꼬리 안에 있지 않은지 봅니다.
+
+    '청소(?!년|과)'는 '청소행정과'의 '청소'를 막지 못합니다. 낱말 바로 뒤 한글 꼬리가
+    조직 접미사로 끝나면 부서명 안의 낱말로 보고 건너뜁니다. 꼬리에 '용역'이 들면
+    업무 이름('청소용역…시설관리팀')이므로 낱말을 그대로 셉니다.
+    """
+    for match in _REMAINING_CORE4_GATE_WORK.finditer(text):
+        tail_match = _REMAINING_HANGUL_RUN.match(text, match.end())
+        if tail_match is None:
+            return True
+        tail = tail_match.group()
+        if (
+            len(tail) <= _REMAINING_DEPARTMENT_TAIL_MAX
+            and "용역" not in tail
+            and tail.endswith(_REMAINING_DEPARTMENT_SUFFIXES)
+        ):
+            continue
+        return True
+    return False
+
+
+# 공고명 줄이 추출되지 않는 공고가 있어 '용역명'·'공고명'·'사업명'·'건명' 줄과 문서 제목
+# 줄(과업내용서·과업지시서·공고문)을 함께 봅니다. 제목 줄은 길이를 제한해 본문 문장을
+# 업무 낱말 근거로 읽지 않습니다.
+_REMAINING_WORK_NAME_LINE = re.compile(
+    r"용역\s*명|공고\s*명|사업\s*명|건\s*명|과업\s*내용서|과업\s*지시서|입찰\s*공고문|공고문"
+)
+_REMAINING_TITLE_LINE_MAX = 80
+# 서울 원문 별표 1~4 는 낙찰하한율 열을 인쇄하지 않아 등록 규칙의 구간 율이 역산값입니다.
+# 부산 원문 과업지시서도 청사·시설물 관리 공고에 설비 운전관리·기술 자격 배치를 함께
+# 적는 경우가 많아, 인쇄 87.745% 가 단순노무 행 구간 율과 같아도 업무 목록과 충돌하면
+# 행을 확정하지 않습니다. 인천은 예규 별표가 행별 산식·구간을 함께 실어 인쇄율 일치가
+# 행 지목이 되므로 이 가드에서 뺍니다.
+_REMAINING_TECHNICAL_GUARD_REGIONS = frozenset({_SEOUL_REGION_NAME, "부산광역시"})
+# 과업 목록이 설비 운전·기술 자격 배치를 직접 요구하는 표기입니다. '설비유지보수'·
+# '설비유지관리 점검'처럼 정기 점검만 적은 문장, 냉난방 설비의 설치·구성 설명, 법정
+# 선임자 안내(소방안전관리자)는 인쇄율 근거와 어긋나는 기술 업무로 세지 않습니다.
+_REMAINING_STRONG_TECHNICAL_WORK = re.compile(
+    r"보일러|공조기|공기\s*조화기|중앙\s*제어실|통합\s*제어|통합\s*관제"
+    r"|설비\s*운전|운전\s*[·ㆍ‧・,]?\s*유지|수\s*[·ㆍ‧・.]?\s*변전|변압기\s*설비"
+    r"|기계\s*설비\s*(?:의\s*)?(?:운전|유지관리|유지보수|정비)"
+    r"|(?:전기|소방|가스|승강기|에너지)\s*(?:기능사|산업기사|기사)\s*(?:이상|자격|소지|면허)"
+    r"|자격을\s*갖춘\s*기술자\s*배치"
+)
+# '과업지시서 및 특수조건'처럼 파일명에 특수조건이 먼저 걸려 계약 문서로 분류되는
+# 첨부도 실제 업무 목록을 담습니다. 기술 업무 충돌 가드에서만 이 이름표를 함께 봅니다.
+_REMAINING_TASK_SPEC_NAME = re.compile(r"과업|지시서")
+
+
+def _remaining_technical_work(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """과업 목록이 설비 운전관리·기술 자격 배치를 요구하는지 봅니다.
+
+    `_local_facility_work_evidence` 는 계약일반조건·특수조건 문서를 업무 목록이 아닌
+    문서로 건너뜁니다. 다만 파일명에 과업지시서가 함께 적힌 첨부는 업무 목록을 담으므로
+    이 가드에서만 함께 읽습니다. 정기 점검만 적은 문장과 법정 선임자 안내는 세지 않습니다.
+    """
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS:
+            if _REMAINING_TASK_SPEC_NAME.search(segment.file_name) is None:
+                continue
+        elif kind == DOC_OTHER:
+            continue
+        if _REMAINING_STRONG_TECHNICAL_WORK.search(text.compact) is not None:
+            return True
+    return False
+
+
+def _notice_positive_evidence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문 계열 문서 본문에 적격심사 양성 근거 문장이 있는지 봅니다.
+
+    R-H 가 부정 오탐을 되돌릴 때, 첨부 예규에만 근거가 있고 공고 본문에는 적격심사
+    결정 문장이 없는 문서를 건드리지 않도록 하는 가드입니다.
+    """
+    for index, (segment, text) in enumerate(prepared):
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        if _positive_evidence(index, text, _file_priority(segment.file_name), segment.text):
+            return True
+    return False
 
 
 def _reference_method_selection_negation(
@@ -2453,15 +2557,30 @@ def _reference_method_selection_negation(
 
     과업이 청소·경비처럼 단순 노무뿐이고 기준명만 인용한 공고여야 합니다. 기술 업무가
     섞인 공고나 공법선정이 실제 방식인 공고의 판정은 그대로 둡니다.
+
+    R-H(2026-12-13): 업무가 '단순노무 외'(GENERAL) 행 하나로 읽히는 경우에도, 공고문
+    본문에 적격심사 양성 문장이 있으면 같은 부정 오탐으로 봅니다. 예규 전문 첨부의
+    공법선정 문장을 공고 전체 부정으로 읽어 `not_qualification` 이 되던 문서를
+    되돌리기 위해서입니다. 공고문 본문 근거가 없으면 종전처럼 부정을 유지합니다.
     """
     if _METHOD_SELECTION_NEGATION_PHRASE not in text.compact[start:end]:
         return False
     if _REFERENCE_GUIDELINE_DOCUMENT.search(text.compact) is None:
         return False
     technical, simple = _local_facility_work_evidence(prepared)
+    row = _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
+    if row == "SIMPLE_LABOR":
+        return True
+    if row is not None:
+        return False
+    if not _notice_positive_evidence(prepared):
+        return False
+    if not any(
+        _REMAINING_CORE4_WORK.search(title) is not None for title in _local_notice_titles(prepared)
+    ):
+        return False
     return (
-        _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
-        == "SIMPLE_LABOR"
+        _local_standard_region(prepared) is not None or _remaining_rule_region(prepared) is not None
     )
 
 
@@ -4154,6 +4273,486 @@ def _local_row_by_printed_lwlt(
     return None
 
 
+# 2026-12-13 4개 업종 잔여 21건 규칙(R-A~R-H)입니다. 문서 기준 키가 하나도 확정되지
+# 않은 문서에만 적용해, 이미 키가 있는 공고의 판정은 바꾸지 않습니다. 근거와 공고별
+# 기대 행은 .orca/evidence/core4_remaining_bc_20261213.md 5장과 같은 이름의 .tsv 에
+# 있습니다. R-F 의 경합 해소 순서는 (1) 별표·금액 구간 지목, (2) 인쇄율 유일 일치,
+# (3) 단순노무 행 선언이고, 그래도 갈리면 키를 만들지 않습니다.
+_REMAINING_RULE_REGIONS = frozenset(
+    {
+        "부산광역시",
+        _SEOUL_REGION_NAME,
+        _INCHEON_REGION_NAME,
+        "충청북도",
+    }
+)
+# 서울·인천 별표 1 은 2억원 미만 구간에서 '단순노무 외'와 '단순노무' 두 행의 입찰가격
+# 산식·통과점수·인쇄 하한율(87.745%)이 같습니다. 이 구간은 인쇄율로도 업무 낱말로도
+# 행을 가를 근거가 없습니다. 공고문이 단순노무 행 적용을 직접 밝히면 그 행을, 밝히지
+# 않으면 두 행이 동치이므로 일반용역(단순노무 외) 행을 씁니다(R-G, 2026-12-13 변경).
+_REMAINING_EQUIVALENT_RATE_REGIONS = frozenset({_SEOUL_REGION_NAME, _INCHEON_REGION_NAME})
+# 두 행 동치로 일반 행 키를 낼 때 판정 근거에 남기는 표기입니다.
+_REMAINING_EQUIVALENT_BASIS = "두 행 동치"
+# 시·도 기준 인용 문장을 찾는 표지와, 금액 구간·인쇄율을 읽을 문장 표지입니다.
+_REMAINING_CITATION_HINTS = ("적격심사", "세부기준")
+_REMAINING_BAND_HINTS = ("적격심사", "세부기준", "낙찰하한율", "별표")
+# 폐기물처리용역 적격심사 세부기준은 일반용역 기준이 아닙니다. 이 기준을 인용한
+# 문장은 잔여 규칙의 시·도 인용으로 세지 않습니다(준설·석면폐기물 공고 보호).
+_REMAINING_OTHER_STANDARD = re.compile(r"폐기물\s*처리\s*용역|건설\s*폐기물")
+# 위치자격·참가자격 문맥입니다. 본점·사업장 소재지 요건이나 입찰참가자격 등록 요건,
+# 영업구역 포함 요건에 든 시·도는 발주 기준의 시·도가 아니므로 인용 지역으로 세지
+# 않습니다. 같은 문장에 기준 인용이 섞인 경우 시·도 이름 바로 뒤에 인용 표지
+# ('일반용역'·'적격심사'·'세부기준')가 붙은 시·도만 인용 지역으로 셉니다.
+_REMAINING_LOCATION_QUALIFICATION = re.compile(r"소재지|소재한업체|영업구역|입찰참가자격")
+_REMAINING_CITATION_AFTER_REGION = re.compile(r"일반용역|적격심사|세부기준|세부지침")
+_REMAINING_CITATION_AFTER_REGION_WINDOW = 12
+_REMAINING_PRINTED_LWLT = re.compile(r"(\d{2}\.\d{3})\s*%")
+_REMAINING_BAND_UNDER = re.compile(r"(\d+)\s*억\s*원?\s*미만")
+_REMAINING_BAND_OVER = re.compile(r"(\d+)\s*억\s*원?\s*이상")
+# 공고문이 추정가격을 직접 적으면 그 금액으로 구간을 정합니다. '14억 2,707만원'과
+# '1,427,075,981원' 두 표기를 읽습니다.
+_REMAINING_PRICE_WON = re.compile(r"추정\s*가격[^0-9]{0,12}(\d{1,3}(?:,\d{3}){1,4})\s*(?:원)?")
+_REMAINING_PRICE_EOK = re.compile(
+    r"추정\s*가격[^0-9]{0,12}(\d{1,4})\s*억(?:\s*(\d{1,4})\s*만\s*원?)?"
+)
+# '추정가격 5억원 미만'처럼 금액이 아니라 구간을 지목한 표기는 금액 후보에서 뺍니다.
+_REMAINING_BAND_DESIGNATION = re.compile(r"\s*원?\s*(?:미만|이상)")
+# 추정가격 표기가 없을 때만 쓰는 기초금액 폴백입니다. 기초금액은 부가가치세를 포함해
+# 적는 표기가 있어('206,132,680원 -VAT포함'), 그 표기에서는 추정가격을 역산합니다.
+_REMAINING_BUDGET_WON = re.compile(r"기초\s*금액[^0-9]{0,60}?(\d{1,3}(?:,\d{3}){1,4})\s*원")
+_REMAINING_BUDGET_VAT = re.compile(r"VAT\s*포함|부가\s*세?\s*포함|부가가치세\s*포함")
+_REMAINING_PRICE_THRESHOLDS = (200_000_000, 500_000_000, 1_000_000_000, 3_000_000_000)
+# R-C: 종전 선언 정규식은 '단순노무에 의한 일반용역' 뒤에 평가·적용·심사 어미를
+# 요구합니다. 부산 공고문처럼 인쇄 하한율 괄호 안에 '(단순노무에의한일반용역)'만
+# 적는 표기를 함께 읽습니다. 종전 정규식을 고치면 이미 키가 있는 공고의 행 보정
+# (_local_row_by_printed_lwlt)까지 바뀌므로 잔여 규칙 전용 표로 따로 둡니다.
+_REMAINING_SIMPLE_ROW_DECLARED = re.compile(
+    r"단순노무에\s*의한\s*(?:일반)?\s*용역(?:으로|을|를)?\s*(?:평가|적용|심사)"
+    r"|단순노무용역(?:으로|을|를)?\s*(?:평가|적용|반영|심사)"
+    r"|단순노무자\s*\d+\s*(?:명|인)"
+    r"|\(\s*단순노무에\s*의한\s*(?:일반)?\s*용역\s*\)"
+    r"|\d{2}\.\d{3}\s*%\s*\(\s*단순노무(?:에\s*의한\s*(?:일반)?)?\s*용역\s*\)"
+    r"|(?:본|동)\s*용역은\s*단순노무"
+)
+
+
+def _remaining_rule_region(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """적격심사·세부기준을 적은 문장이 지목한 시·도를 하나로 줍니다.
+
+    R-E: '서울시 일반용역 적격심사 세부기준'처럼 줄여 쓴 표기도 서울특별시로 읽습니다.
+    시·도가 둘 이상 나오면 하나를 고르지 않습니다. 폐기물처리용역 적격심사
+    세부기준처럼 일반용역 기준이 아닌 인용은 세지 않습니다. 본점소재지 요건처럼
+    위치자격·참가자격 문맥에 든 시·도는 인용 지역으로 세지 않으며(같은 문장에
+    기준 인용이 섞이면 표지가 바로 붙은 시·도만 셉니다), 복수 시·도가 나열되면
+    지역을 미확정으로 둡니다.
+    """
+    regions: set[str] = set()
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if not any(hint in sentence for hint in _REMAINING_CITATION_HINTS):
+                continue
+            if _REMAINING_OTHER_STANDARD.search(sentence) is not None:
+                continue
+            qualification = _REMAINING_LOCATION_QUALIFICATION.search(sentence) is not None
+            for match in _LOCAL_REGION_PATTERN.finditer(sentence):
+                if (
+                    qualification
+                    and _REMAINING_CITATION_AFTER_REGION.search(
+                        sentence[
+                            match.end() : match.end() + _REMAINING_CITATION_AFTER_REGION_WINDOW
+                        ]
+                    )
+                    is None
+                ):
+                    continue
+                regions.add(_LOCAL_REGION_ALIASES[match.group()])
+            if _SEOUL_SHORT_STANDARD.search(sentence) is not None:
+                regions.add(_SEOUL_REGION_NAME)
+    if len(regions) != 1:
+        return None
+    return next(iter(regions))
+
+
+def _remaining_loose_rates(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    include_other: bool = False,
+) -> frozenset[Decimal]:
+    """적격심사·세부기준·별표 표지가 있는 문장의 소수 세 자리 율을 모읍니다.
+
+    공고가 스스로 발행한 문서를 먼저 봅니다. 그 문서에 율이 없을 때만 첨부 내역서처럼
+    문서 종류를 알 수 없는 첨부(`other`)까지 읽습니다(R26BK01401820·R26BK01312798 처럼
+    하한율을 내역서에만 적은 공고).
+    """
+    rates: set[Decimal] = set()
+    for segment, text in prepared:
+        if not include_other and _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if not any(hint in sentence for hint in _REMAINING_BAND_HINTS):
+                continue
+            rates.update(
+                Decimal(match.group(1)) for match in _REMAINING_PRINTED_LWLT.finditer(sentence)
+            )
+    return frozenset(rates)
+
+
+def _remaining_printed_rate(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> Decimal | None:
+    """공고 문서가 인쇄한 낙찰하한율 하나를 줍니다.
+
+    종전 인쇄율 표('낙찰하한율' 표지 필수)를 먼저 봅니다. 표지 없이 '87.745%'만
+    적은 공고문은 적격심사·세부기준·별표가 같은 문장에 있을 때만 소수 세 자리 값을
+    읽습니다. 그 문서에 율이 없으면 문서 종류를 알 수 없는 첨부 내역서까지 읽습니다.
+    율이 둘 이상이면 하나를 고르지 않습니다.
+    """
+    rates = _local_printed_lwlt_rates(prepared)
+    if rates:
+        return next(iter(rates)) if len(rates) == 1 else None
+    loose = _remaining_loose_rates(prepared)
+    if not loose:
+        loose = _remaining_loose_rates(prepared, include_other=True)
+    return next(iter(loose)) if len(loose) == 1 else None
+
+
+def _remaining_annex_band_values(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    include_other: bool = False,
+) -> tuple[set[int], set[int]]:
+    """별표 지목 바로 뒤에 붙은 금액 구간 표기를 상한·하한 집합으로 줍니다(R-A).
+
+    '[별표1 중 3.'과 '추정가격 5억원 미만 2억원 이상인 일반용역]'처럼 표지가 두 문장으로
+    갈리면 문장 단위 표지 검사로는 구간을 읽지 못합니다. 압축 텍스트에서 별표 번호 바로
+    뒤 80자 안의 구간 표기를 함께 읽습니다.
+    """
+    under: set[int] = set()
+    over: set[int] = set()
+    for segment, text in prepared:
+        if not include_other and _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        compact = text.compact
+        for match in _LOCAL_ANNEX_REF.finditer(compact):
+            window = compact[match.end() : match.end() + 80]
+            under.update(
+                int(item.group(1)) * 100_000_000 for item in _REMAINING_BAND_UNDER.finditer(window)
+            )
+            over.update(
+                int(item.group(1)) * 100_000_000 for item in _REMAINING_BAND_OVER.finditer(window)
+            )
+    return under, over
+
+
+def _remaining_band_spec(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    include_other: bool = False,
+) -> tuple[str, int] | None:
+    """공고 문서가 밝힌 추정가격 구간을 ('under'|'over', 금액) 하나로 줍니다.
+
+    '추정가격 5억원 미만 2억원 이상'처럼 상·하한을 함께 적으면 상한을 씁니다. 구간
+    표기가 없고 추정가격 금액만 있으면 그 금액이 속하는 구간의 상한을 씁니다. 금액이
+    아니라 구간을 지목한 표기('추정가격 2억원 미만인 용역')는 금액으로 읽지 않습니다.
+    추정가격 표기가 없으면 기초금액을 금액 후보로 씁니다. 기초금액에 부가가치세 포함
+    표기가 붙으면 추정가격을 역산합니다. 후보가 둘 이상이면 구간을 정하지 않습니다.
+    """
+    under: set[int] = set()
+    over: set[int] = set()
+    amounts: set[int] = set()
+    budgets: set[int] = set()
+    for segment, text in prepared:
+        if not include_other and _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if any(hint in sentence for hint in _REMAINING_BAND_HINTS):
+                under.update(
+                    int(match.group(1)) * 100_000_000
+                    for match in _REMAINING_BAND_UNDER.finditer(sentence)
+                )
+                over.update(
+                    int(match.group(1)) * 100_000_000
+                    for match in _REMAINING_BAND_OVER.finditer(sentence)
+                )
+            amounts.update(
+                int(match.group(1).replace(",", ""))
+                for match in _REMAINING_PRICE_WON.finditer(sentence)
+            )
+            for match in _REMAINING_BUDGET_WON.finditer(sentence):
+                amount = int(match.group(1).replace(",", ""))
+                tail = sentence[match.end() : match.end() + 24]
+                if _REMAINING_BUDGET_VAT.search(tail) is not None:
+                    amount = amount * 10 // 11
+                budgets.add(amount)
+            for match in _REMAINING_PRICE_EOK.finditer(sentence):
+                if _REMAINING_BAND_DESIGNATION.match(sentence[match.end() :]) is not None:
+                    continue
+                amount = int(match.group(1)) * 100_000_000
+                if match.group(2) is not None:
+                    amount += int(match.group(2)) * 10_000
+                amounts.add(amount)
+    annex_under, annex_over = _remaining_annex_band_values(prepared, include_other=include_other)
+    under |= annex_under
+    over |= annex_over
+    if len(under) == 1:
+        return ("under", next(iter(under)))
+    if len(over) == 1:
+        return ("over", next(iter(over)))
+    if len(amounts) == 1:
+        return _remaining_amount_band(next(iter(amounts)))
+    if len(budgets) == 1:
+        return _remaining_amount_band(next(iter(budgets)))
+    return None
+
+
+def _remaining_amount_band(amount: int) -> tuple[str, int]:
+    """금액 하나가 속하는 구간을 ('under'|'over', 상한)으로 줍니다."""
+    for threshold in _REMAINING_PRICE_THRESHOLDS:
+        if amount < threshold:
+            return ("under", threshold)
+    return ("over", _REMAINING_PRICE_THRESHOLDS[-1])
+
+
+def _remaining_row_rates(
+    rule_id: str,
+    band: tuple[str, int] | None,
+) -> frozenset[Decimal]:
+    """그 행 규칙이 밝힌 구간 하한율 집합을 줍니다.
+
+    구간을 특정했는데 그 규칙에 그 상한의 띠가 없으면 규칙 전체 구간 값을 씁니다.
+    구간이 없으면 규칙 대표값까지 포함한 전체 값을 씁니다.
+    """
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    rule = next(
+        (item for item in LOCAL_RULES if getattr(item, "rule_id", "") == rule_id),
+        None,
+    )
+    if rule is None:
+        return frozenset()
+    bands = getattr(rule, "price_bands", None) or ()
+    if band is not None:
+        kind, value = band
+        bound = Decimal(value)
+        if kind == "under":
+            selected = [item for item in bands if getattr(item, "upper_bound", None) == bound]
+        else:
+            selected = []
+            for item in bands:
+                upper = getattr(item, "upper_bound", None)
+                if upper is not None and upper < bound:
+                    continue
+                selected.append(item)
+        if selected:
+            rates: set[Decimal] = set()
+            for item in selected:
+                rate = getattr(item, "lwlt_rate", None)
+                if rate is None:
+                    rate = getattr(rule, "lwlt_rate", None)
+                if rate is not None:
+                    rates.add(rate)
+            if rates:
+                return frozenset(rates)
+    return _local_rule_band_lwlt_rates(
+        rule, band[1] if band is not None and band[0] == "under" else None
+    )
+
+
+def _remaining_declares_simple_labor_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문·과업지시서가 단순노무 행 적용을 직접 밝히는지 봅니다(R-C).
+
+    제외 표기('단순노무 외')와 적용 배제 어구가 뒤따르는 문장은 지목으로 세지 않습니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {
+            DOC_NOTICE,
+            DOC_TASK_SPEC,
+            DOC_RFP,
+            DOC_CONTRACT,
+        }:
+            continue
+        for sentence in _local_sentences(text):
+            if _SIMPLE_LABOR_EXCLUSION.search(sentence) is not None:
+                continue
+            match = _REMAINING_SIMPLE_ROW_DECLARED.search(sentence)
+            if match is None:
+                continue
+            if (
+                _SIMPLE_LABOR_APPLIED_NEGATION.search(sentence[match.end() : match.end() + 80])
+                is not None
+            ):
+                continue
+            return True
+    return False
+
+
+def _remaining_annex_band_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고 문서가 별표 번호와 금액 구간을 지목했는지 봅니다(R-A).
+
+    문장이 '3.'에서 갈려 별표 번호와 구간 표기가 서로 다른 문장에 있어도, 별표 번호 바로
+    뒤에 구간 표기가 붙어 있으면 지목으로 봅니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for sentence in _local_sentences(text):
+            if _LOCAL_ANNEX_REF.search(sentence) is None:
+                continue
+            if (
+                _REMAINING_BAND_UNDER.search(sentence) is not None
+                or _REMAINING_BAND_OVER.search(sentence) is not None
+            ):
+                return True
+    annex_under, annex_over = _remaining_annex_band_values(prepared)
+    return bool(annex_under or annex_over)
+
+
+def _remaining_context_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+) -> str | None:
+    """공고명 업무 낱말과 본문 업무 목록으로 행 하나를 고릅니다.
+
+    단순 노무 업무만이면 단순노무 행, 기술·전문 업무 하나면 단순노무 외 행입니다.
+    두 갈래가 함께 읽히거나 근거가 없으면 None 입니다. 공고명 낱말이 기관 이름과 겹쳐
+    기술 업무처럼 읽히는 경우(단양군보건의료원의 '보건')가 있어, 과업 목록이 단순 노무
+    뿐이고 기술 업무가 없으면 그 목록을 먼저 봅니다.
+    """
+    technical, simple = _local_facility_work_evidence(prepared)
+    if simple and not technical:
+        return "SIMPLE_LABOR"
+    return _local_context_service_type(
+        _local_notice_titles(prepared),
+        region_name,
+        technical_work=technical,
+        simple_work=simple,
+        allow_simple_rescue=True,
+    )
+
+
+def _remaining_core4_work_present(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """잔여 규칙 대상 4개 업종 업무 낱말이 있는지 봅니다.
+
+    공고명·첨부 제목, 첨부 파일 이름, '용역명'·'공고명'·'사업명'·'건명' 줄을 함께 봅니다.
+    공고명 줄이 추출되지 않는 공고(첨부만 있는 공고)와 담당 부서 표기를 제외하기 위해서이고,
+    낱말 중간이 다른 낱말과 겹치는 표기는 `_REMAINING_CORE4_GATE_WORK` 가 걸러냅니다.
+    부서명(…과·…팀·…센터 등 조직명) 안의 낱말은 `_remaining_core4_word_in` 이
+    업무 근거로 세지 않습니다.
+    """
+    for title in _local_notice_titles(prepared):
+        if _remaining_core4_word_in(title):
+            return True
+    for segment, text in prepared:
+        if _remaining_core4_word_in(segment.file_name):
+            return True
+        for sentence in _local_sentences(text):
+            if _REMAINING_WORK_NAME_LINE.search(sentence) is None:
+                continue
+            if len(sentence) > _REMAINING_TITLE_LINE_MAX:
+                continue
+            if _remaining_core4_word_in(sentence):
+                return True
+    return False
+
+
+def _remaining_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> tuple[str | None, str | None]:
+    """base 키가 비어 있는 문서에만 R-A~R-G 를 적용해 (행 키, 근거)를 냅니다.
+
+    순서는 R-F 를 따릅니다. 대상은 4개 업종 업무 낱말이 공고명·첨부 이름·용역명 줄에 있는
+    문서로 한정합니다. 서울·인천 2억원 미만 동일율 구간은 단순노무 행 지목이 있으면
+    단순노무 행을, 없으면 두 행이 동치이므로 일반용역(단순노무 외) 행을 고릅니다(R-G).
+    인쇄율이 어떤 행과도 맞지 않으면 별표·금액 구간 지목과 업무 목록이 한 행을 가리킬
+    때만 키를 냅니다(R-A). 서울 원문처럼 구간 율이 역산값이면 인쇄율이 단순노무 행만
+    가리켜도 과업 목록이 설비 운전·기술 자격 배치를 요구할 때 키를 만들지 않습니다.
+    그 밖에도 키를 만들지 않습니다.
+    """
+    if notice_date is None:
+        return None, None
+    region_name = _remaining_rule_region(prepared)
+    if region_name is None or region_name not in _REMAINING_RULE_REGIONS:
+        return None, None
+    # 4개 업종(파견·경비·위생관리·유료직업소개) 공고만 대상입니다. 버스 임차·운행처럼
+    # 시·도 일반용역 기준을 인용하지만 4개 업종 업무가 아닌 공고는 건드리지 않습니다.
+    if not _remaining_core4_work_present(prepared):
+        return None, None
+    candidates: dict[str, str] = {}
+    for service_type in ("GENERAL", "SIMPLE_LABOR"):
+        key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
+        if key is None:
+            return None, None
+        candidates[service_type] = key
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        return None, None
+    band = _remaining_band_spec(prepared)
+    if band is None:
+        band = _remaining_band_spec(prepared, include_other=True)
+    rates = {
+        service_type: _remaining_row_rates(key, band) for service_type, key in candidates.items()
+    }
+    matched = [service_type for service_type, values in rates.items() if rate in values]
+    if "SIMPLE_LABOR" in matched and _remaining_declares_simple_labor_row(prepared):
+        return candidates["SIMPLE_LABOR"], None
+    equivalent_band = (
+        band == ("under", _REMAINING_PRICE_THRESHOLDS[0])
+        and rates["GENERAL"] == rates["SIMPLE_LABOR"]
+        and set(matched) == {"GENERAL", "SIMPLE_LABOR"}
+        and region_name in _REMAINING_EQUIVALENT_RATE_REGIONS
+    )
+    if equivalent_band:
+        # 두 행의 인쇄 하한율·산식·통과점수가 같아 행을 가릴 근거가 없습니다. 단순노무
+        # 선언이 없으면 일반용역(단순노무 외) 행을 쓰고 근거에 동치임을 남깁니다.
+        return candidates["GENERAL"], _REMAINING_EQUIVALENT_BASIS
+    # 과업 목록이 설비 운전·기술 자격 배치를 요구하면 단순노무 행과 충돌합니다. 서울·부산
+    # 원문은 구간 율이 역산값이거나 청사 관리 공고에 기술 업무를 함께 적으므로, 인쇄율이
+    # 단순노무 행만 가리켜도 행을 확정하지 않습니다.
+    if (
+        region_name in _REMAINING_TECHNICAL_GUARD_REGIONS
+        and _remaining_technical_work(prepared)
+        and matched == ["SIMPLE_LABOR"]
+    ):
+        return None, None
+    if len(matched) == 1:
+        return candidates[matched[0]], None
+    if len(matched) == 2:
+        if region_name in _REMAINING_EQUIVALENT_RATE_REGIONS:
+            return None, None
+        row = _remaining_context_row(prepared, region_name)
+        return (candidates[row], None) if row is not None else (None, None)
+    if _remaining_annex_band_cited(prepared):
+        row = _remaining_context_row(prepared, region_name)
+        return (candidates[row], None) if row is not None else (None, None)
+    return None, None
+
+
+def _document_rule_key_with_basis(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None = None,
+) -> tuple[str | None, str | None]:
+    """문서 행 키와 잔여 규칙 근거를 함께 줍니다.
+
+    base 키가 있으면 종전처럼 인쇄 하한율로 행을 다시 맞추고 근거는 비웁니다. base 키가
+    없을 때만 잔여 규칙(R-A~R-G)을 적용하며, 두 행 동치로 일반 행 키를 낸 경우에만
+    근거 표기를 실어 판정 결과의 quote_basis 로 남깁니다.
+    """
+    key = _document_rule_key_base(prepared, notice_date)
+    if key is None:
+        return _remaining_rule_key(prepared, notice_date)
+    refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
+    return (refined if refined is not None else key), None
+
+
 def _document_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -4163,12 +4762,9 @@ def _document_rule_key(
     별표·세부유형 판정은 `_document_rule_key_base` 가 하고, 공고문이 낙찰하한율을
     인쇄했으면 `_local_row_by_printed_lwlt` 가 그 율과 맞는 행이 하나뿐일 때 키를
     바꿉니다. 인쇄 율이 어느 행과도 맞지 않거나 두 행과 함께 맞으면 종전 키를 둡니다.
+    base 가 키를 하나도 내지 못한 문서에만 잔여 규칙(R-A~R-G)을 마지막으로 적용합니다.
     """
-    key = _document_rule_key_base(prepared, notice_date)
-    if key is None:
-        return None
-    refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
-    return refined if refined is not None else key
+    return _document_rule_key_with_basis(prepared, notice_date)[0]
 
 
 def _dedupe_segments(
@@ -4494,23 +5090,23 @@ def _judge_document(
         standard = evidence.standard if evidence is not None else None
         quote: str | None = _quote(text, start, end)
         quote_basis: str | None = None
+        key: str | None = None
+        rule_basis: str | None = None
         if verdict == VERDICT_NOT_QUALIFICATION:
             quote, quote_basis = _negative_quote(prepared, index, start, end, kind=kind)
+        elif verdict == VERDICT_QUALIFICATION:
+            key, rule_basis = _document_rule_key_with_basis(prepared, notice_date)
         return ReclassVerdict(
             verdict=verdict,
             reason=reason,
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display) if standard is not None else None,
-            rule_key=(
-                _document_rule_key(prepared, notice_date)
-                if verdict == VERDICT_QUALIFICATION
-                else None
-            ),
+            rule_key=key,
             rule_id=rule_id,
             pass_score=_pass_score(text.display),
             quote=quote,
-            quote_basis=quote_basis,
+            quote_basis=quote_basis or rule_basis,
             file_name=segment.file_name,
             location=segment.location,
         )
@@ -4529,6 +5125,12 @@ def _judge_document(
             _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
             != "SIMPLE_LABOR"
         ):
+            # 과업 목록에 기술 업무가 섞여 일반 행 키를 붙이지 못하는 경우에도, 2억원 미만
+            # 두 행 동치 구간이면 어느 행을 골라도 하한율·산식이 같으므로 일반 행 키를
+            # 붙이고 근거에 동치임을 남깁니다.
+            remaining_key, basis = _remaining_rule_key(prepared, notice_date)
+            if remaining_key is not None and basis == _REMAINING_EQUIVALENT_BASIS:
+                return replace(verdict, rule_key=remaining_key, quote_basis=basis)
             return verdict
         key = _document_rule_key(prepared, notice_date)
         return replace(verdict, rule_key=key) if key is not None else verdict
