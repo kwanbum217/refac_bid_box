@@ -1,0 +1,68 @@
+{
+  "schema": "ORCA_WORKER_DONE_V2",
+  "version": "2.1.0",
+  "task_id": "task_93aa36301349",
+  "status": "succeeded",
+  "branch": "kwanbum217/core4-gensvc",
+  "commit": "f9005abd",
+  "commit_count": 5,
+  "changed_files": [
+    ".github/workflows/ci.yml",
+    ".orca/evidence/cause_c_head.jsonl",
+    ".orca/evidence/cause_c_ids.txt",
+    ".orca/evidence/core4_remaining_137.tsv",
+    ".orca/evidence/gensvc_changed.tsv",
+    ".orca/evidence/gensvc_summary_20261213.json",
+    ".orca/evidence/gensvc_targets.tsv",
+    ".orca/evidence/gssync_changed.tsv",
+    ".orca/evidence/gssync_compare.py",
+    ".orca/evidence/gssync_gn13_ids.txt",
+    ".orca/evidence/gssync_verify_keys.py",
+    ".orca/evidence/noannex_changed.tsv",
+    ".orca/evidence/noannex_changed_summary.json",
+    ".orca/evidence/noannex_dates.json",
+    ".orca/evidence/noannex_fetch_dates.py",
+    ".orca/evidence/noannex_measure.py",
+    ".orca/evidence/noannex_r2_61.tsv",
+    "docs/context/CURRENT_STATE.md",
+    "src/app/services/evaluation_rules_local.py",
+    "src/app/services/method_reclass_rules.py",
+    "tests/test_annex_map_registry_20261212.py",
+    "tests/test_core4_gensvc_rows_20261213.py",
+    "tests/test_core4_noannex_citation_20261213.py"
+  ],
+  "read_files": [
+    ".orca/capsules/task_core4_gensvc_sync_20261213/capsule.yaml",
+    ".orca/evidence/make_changed_tsv.py",
+    ".orca/evidence/gensvc_diag.py",
+    ".orca/evidence/noannex_measure.py",
+    ".orca/evidence/gensvc_changed.tsv",
+    ".orca/evidence/noannex_changed.tsv",
+    "src/app/services/method_reclass_rules.py",
+    "docs/context/CURRENT_STATE.md"
+  ],
+  "verification": [
+    {
+      "command": "uv run pytest tests/ -q -m 'not data_assets'",
+      "result": "14178 passed, 42 skipped, 4 deselected, 2 xfailed in 702.11s"
+    },
+    {
+      "command": "uv run mypy src",
+      "result": "Success: no issues found in 213 source files"
+    },
+    {
+      "command": "uv run actionlint",
+      "result": "통과(출력 없음)"
+    },
+    {
+      "command": "python3 scripts/validate_agent_rules.py --quiet",
+      "result": "검증 통과: 23/23 건"
+    },
+    {
+      "command": "유효 키 재판정 33,699건(c0210507 src vs 최종 HEAD, .orca/evidence/gssync_compare.py)",
+      "result": "base 키 5494, head 키 5697, 소실 0, 교체 0, 신규 203(GN_20230105_ATTACH_01 13 포함), GNREG HOUSEHOLD 52건 유지"
+    }
+  ],
+  "verdict": "candidate",
+  "blocking_issues": []
+}
