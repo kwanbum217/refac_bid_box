@@ -825,6 +825,12 @@ documents:
   status: active
   superseded_by: ''
   note: '4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류'
+- path: docs/analysis/core4_last22_20261214.md
+  date: '2026-12-14'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 'ROWIMPL·CITEIMPL 병합 뒤 키 없는 4개 업종 22건 원문 재판정. K 7·R 9·N 3·T 3·O 0. K 7건은 인용 문단 경계와 지역명 오귀속으로 기등록 키를 놓친 판정 결함, R 9건은 주택관리공단 5·한국해운조합 2·계명대학교 1·한국공항공사 1 기관 기준 미등록'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
