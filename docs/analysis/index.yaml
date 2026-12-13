@@ -783,6 +783,12 @@ documents:
   status: active
   superseded_by: ''
   note: 'core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보'
+- path: docs/analysis/core4_industry_misclass_20261213.md
+  date: '2026-12-13'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 'core4 업종 오분류 원인(청소년·청소차·시설관리공단·IT 보안)과 규칙안 실측. 낱말 규칙 216건 제외, 코드 우선 권장'
 - path: docs/analysis/core4_inst_e3_20261213.md
   date: '2026-12-13'
   topic: 기타
