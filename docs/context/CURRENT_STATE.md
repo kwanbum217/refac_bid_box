@@ -1,6 +1,6 @@
 # 프로젝트 현재 운영 상태 정본 (CURRENT_STATE)
 
-> **updated_at**: 2026-12-07
+> **updated_at**: 2026-12-13
 > **source_commit**: `b1aa1937`
 > **version**: 0.1.0rc1 (`pyproject.toml` 이 SSoT)
 > 코디네이터가 부트스트랩 시 가장 먼저 읽는 **현재 운영 상태 정본**입니다. 과거 handoff 는 증거이며, 즉시 판단과 정책 결정은 본 문서를 기준으로 합니다.
@@ -15,7 +15,7 @@
 | G2 크로스 플랫폼 | 보류 | Windows Docker Desktop 실기 검증 |
 | G3 스택 최적화 | 통과 | 전체 컷오버는 G2 확인 후 |
 
-G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 참조하십시오.
+G1~G3 세부 근거는 아래 기계 원장과 보존 이력을 참조하십시오.
 
 ## 2. 기계 검증 사실 (Machine Facts)
 
@@ -103,7 +103,9 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **score_params_absence**: B·k·T 는 나라장터 OpenAPI 113개 항목과 공고 본문에 없음이 실측으로 종결됐고, 유일한 획득 경로는 공고에 첨부된 적격심사 세부기준 별표 문서입니다.
 
-- **core4_institution_rules_e2**: 보류했던 기관 기준 3건(한국부동산원·대구 애락원·우면산인프라웨이)을 등록하고 매칭을 발주 문서 자기 인용과 발주기관 = 제정 기관으로 좁혔습니다. 원문 캐시 33,699건 재판정은 소실 0·교체 0·판정 변화 0, 새 키 3건이 모두 대상 공고입니다.
+- **core4_institution_rules_e2**: 기관 기준 3건(한국부동산원·대구 애락원·우면산인프라웨이)을 등록하고 매칭을 발주 문서 자기 인용과 발주기관 = 제정 기관으로 좁혔습니다. 캐시 33,699건 재판정은 소실·교체·판정 변화 0, 새 키 3건은 모두 대상입니다.
+
+- **core4_src4_registry_20261213**: 4차 원문 조사 4공고의 키를 원문대로 붙였습니다(경기 751호·전남광주 통합 지침 별표 1-1, 인천 484호 단순노무, 서울 유지). 상세는 `.orca/reports/core4_src4_registry_20261213.json`.
 
 ### active 사실
 
@@ -125,16 +127,16 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 ### 6.1 알려진 미해결 사항 (Unknowns)
 
-- **Windows Docker Desktop 실기 (2026-09-03, 미검증)**: 장비 확보 후 Compose healthy, 예측 API, 마이그레이션을 확인합니다.
-- **손상 탐침 제거 (2026-09-11, 구조적 제거 확정)**: corrupted_probe 0ms, 효과 크기 미확정.
-- **측정 설계와 실행계획 조사 (2026-09-20, 종결)**: 원인은 세미조인 비용 역전과 인덱스 다이브 과대추정의 결합이고 운영 경로는 영향이 없습니다 ([exists_plan_flip_investigation_20260920.md](../analysis/exists_plan_flip_investigation_20260920.md)).
-- **ChromaDB 1.x 업그레이드 (2026-09-13, 보류)**: CVE 미수정, 서버 미노출 예외 유지, 2027-03-31 재확인 ([chromadb_1x_upgrade_plan.md](../analysis/chromadb_1x_upgrade_plan.md)).
-- **4개 업종 기관 기준 E 26건 중 10건 미등록(2026-12-13)**: 나머지는 통과점수 미기재(주택관리공단 4건) 또는 시·도 기준·예규 인용(서울 3·여수 2·부산 1)입니다. 사유는 SRC3 조사표 3절.
+- **Windows Docker Desktop 실기 (2026-09-03, 미검증)**: 장비 확보 후 Compose healthy·예측 API·마이그레이션을 확인합니다.
+- **손상 탐침 제거 (2026-09-11, 구조적 제거 확정)**: corrupted_probe 0ms, 효과 미확정.
+- **측정 설계·실행계획 조사 (2026-09-20, 종결)**: 원인은 세미조인 비용 역전과 인덱스 다이브 과대추정이고 운영 경로는 영향이 없습니다 ([exists_plan_flip_investigation_20260920.md](../analysis/exists_plan_flip_investigation_20260920.md)).
+- **ChromaDB 1.x 업그레이드 (2026-09-13, 보류)**: CVE 미수정, 서버 미노출 예외, 2027-03-31 확인 ([chromadb_1x_upgrade_plan.md](../analysis/chromadb_1x_upgrade_plan.md)).
+- **4개 업종 기관 기준 E 26건 중 10건 미등록(2026-12-13)**: 사유는 SRC3 조사표 3절(통과점수 미기재 4·시·도 예규 인용 6)
 ### 6.2 정본 갱신 규약 (Update Protocol)
 
-- 운영 지표·게이트·불변 사실이 바뀌면 같은 커밋에서 [CURRENT_STATE.md](CURRENT_STATE.md)와 [current_state_facts.yaml](current_state_facts.yaml)을 함께 갱신합니다.
+- 운영 지표·게이트·불변 사실 변경은 같은 커밋에서 본 문서와 [current_state_facts.yaml](current_state_facts.yaml)을 함께 갱신합니다.
 - 상세 측정 로그와 과거 경위는 [current_state_history.md](current_state_history.md)로 옮기며 사실을 삭제하지 않습니다.
-- **정규화 목표: 문자 수 8,000자 이하**입니다. 상세 로그는 이력으로 분리했고 12,000바이트 목표는 2026-09-12 에 폐기했습니다.
+- **정규화 목표: 문자 수 8,000자 이하**이며 12,000바이트 목표는 2026-09-12 폐기했습니다.
 - 진실 우선순위는 실제 코드·실측 아티팩트 > CURRENT_STATE.md > README.md > 과거 handoff입니다.
 
 ## 7. 증거 경로 참조 (Evidence Pointers)
