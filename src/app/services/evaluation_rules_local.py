@@ -218,6 +218,27 @@ _SRC_GN_CHEONGSA = (
     "공고 인쇄 하한율 87.745% (.cache/manual_eval/texts/R25BK01209879_000.json.gz "
     "'1. 2026년 김해문화의전당 청소관리용역 공고문.hwp#문단 37')"
 )
+# 경상남도 생활폐기물 수집·운반대행 용역 적격심사 세부기준(공고 제2023-2207호). 판 A 는
+# 2024-01-01 입찰공고분부터 적용되고, 별표1 1~4구간의 배점한도만 인쇄합니다. 1구간 평점산식은
+# 단순노무 외 30 - |88 - 투찰률|, 단순노무 30 - 20 x |88 - 투찰률| 이고, 2~4구간은
+# 50 - 2 x / 60 - 4 x / 70 - 20 x 입니다. 단순노무 용역은 금액 규모와 관계없이 통과점수 95점
+# 이므로 규칙의 통과점수 띠는 추정가격 기준(_threshold_30_10)을 쓰고 단순노무 행은
+# score_table_source 에 남깁니다. 낙찰하한율은 원문에 인쇄되지 않아 대상 19건 공고문의
+# 87.745% 를 대표값으로 씁니다.
+_SRC_GN_HOUSEHOLD = (
+    "docs/analysis/core4_src_gn_cn_20261212.md:3.1~3.5 (경상남도 생활폐기물 수집·운반대행 "
+    "용역 적격심사 세부기준, 경상남도 공고 제2023-2207호, 시행 2024-01-01, 별표1); "
+    "data/sources/qualification/files/gn_household/"
+    "bd9be9f67975_경상남도생활폐기물수집운반대행용역적격심사세부기준.txt:20 "
+    "(제4조① 통과점수 30억원 이상 85·30억원 미만 10억원 이상 90·10억원 미만 95·단순노무 "
+    "95), :45-53 (1구간 이행실적 20·수행능력 30·경영상태 20·입찰가격 30), :313-321 "
+    "(2구간 15·20·15·50), :585-593 (3구간 12·18·10·60), :856-864 (4구간 8·12·10·70); "
+    ":60 (1구간 평점 30 - |88 - 투찰률|, 단순노무 30 - 20 x |88 - 투찰률|, 88.25% 평탄 "
+    "단순노무 25점), :328 (2구간 50 - 2 x |88 - 투찰률|, 90.5% 평탄 47점), "
+    ":600 (3구간 60 - 4 x |88 - 투찰률|, 89.25% 평탄 55점), "
+    ":871 (4구간 70 - 20 x |88 - 투찰률|, 88.25% 평탄 65점); "
+    "낙찰하한율은 원문 미인쇄, 대상 19건 공고문 87.745%"
+)
 _SRC_DAEGU = (
     f"{_LOCAL_COLLECTION}:202-223 (대구광역시 일반용역 적격심사 세부기준, "
     "대구광역시 예규 제238호, 시행 2026-05-11, 별표 1 단순노무); "
@@ -395,6 +416,17 @@ _SRC_CHUNGNAM_ATTACH_04 = (
     "시행 2026-07-13, 별표 4 육상운송용역; 3.3·3.4, 별표 2 와 같은 산식: "
     "고시금액 미만 k=4·84.245%, 고시금액 이상 k=2·80.495%, 배점 5억원 미만 70·이상 60); "
     f"{_SRC_CHUNGNAM_HWPX_REVIEW}:53,64,71 (원문 격자 재검증 일치)"
+)
+_SRC_CHUNGNAM_20211201 = (
+    "docs/analysis/core4_src_gn_cn_20261212.md:5.6·6.3 (충청남도 일반용역 적격심사 "
+    "세부기준 개정판, 충청남도 공고 제2021-1670호, 시행 2021-12-01, 별표1 시설분야용역); "
+    "data/sources/qualification/files/chungnam/"
+    "0ff04a71bb3c_chungnam_2021_1670_hwp.txt:116 (부칙 시행 2021-12-01 입찰공고분), "
+    ":83 (제6절 1. 통과점수 일반 85·정보통신 중소기업자간 경쟁제품 88), "
+    ":117-168 (별표1 배점 5억원 이상 7/25/3/+4.25~△5.0/5/60, 5억원 미만 -/25/-/+4.25~△5.0/"
+    "5/70, 결격 △20), :169 (별표1 ① 낙찰하한율 87.995%), "
+    ":169-180 (평점 = 배점한도 - 5 x |91 - 투찰률|, 94% 이상 평탄); "
+    "판 D 와 같은 배점·평점산식·통과점수이고 이행실적 기간(3년→5년)과 낙찰하한율 인쇄만 다름"
 )
 _SRC_CHUNGNAM_20200201 = (
     "신·구 대비표 HWPX .cache/chungnam_2019/singu.hwpx (충청남도 일반용역 적격심사 세부기준, "
@@ -794,6 +826,30 @@ def _gn_cheongsa_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
             flat_score=Decimal(flat_score),
         )
         for upper, b, flat_score, label in specs
+    )
+
+
+def _gn_household_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경남 생활폐기물 수집·운반 별표1 의 4구간(단순노무 외 행).
+
+    원문 배점한도는 2억원 미만 70·5억원 미만 60·10억원 미만 50·10억원 이상 30 이고
+    평점계수는 20·4·2·1 입니다. 평탄 조항은 구간마다 88.25/89.25/90.5/98% 이며
+    평점은 B - k x 0.25/1.25/2.5/10 로 고정됩니다. 단순노무 행은 같은 구간에서 계수 20·
+    평탄 88.25%(B-5)이고 통과점수는 금액과 관계없이 95점입니다(원문 txt 60·328·600·871행).
+    """
+    specs = (
+        ("200000000", "70", "20", "0.8825", "65", "추정가격 2억원 미만"),
+        ("500000000", "60", "4", "0.8925", "55", "5억원 미만 2억원 이상"),
+        ("1000000000", "50", "2", "0.905", "45", "10억원 미만 5억원 이상"),
+        (None, "30", "1", "0.98", "20", "추정가격 10억원 이상"),
+    )
+    return tuple(
+        replace(
+            _local_price_band(upper, b, k, label, source, lwlt_rate="87.745"),
+            flat_ratio=Decimal(flat_ratio),
+            flat_score=Decimal(flat_score),
+        )
+        for upper, b, k, flat_ratio, flat_score, label in specs
     )
 
 
@@ -2602,7 +2658,7 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         sido_name="충청남도",
         service_type="FACILITY",
         effective_date="2020-02-01",
-        superseded_date="2026-07-13",
+        superseded_date="2021-12-01",
         source=_SRC_CHUNGNAM_20200201,
         description="충청남도 시설분야용역 적격심사 (별표 1, 구판)",
         price_bands=(
@@ -3108,6 +3164,61 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         price_bands=_gn_cheongsa_simple_labor_price_bands(_SRC_GN_CHEONGSA),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GN_CHEONGSA),
         lwlt_rate="87.745",
+    ),
+    # 경상남도 생활폐기물 수집·운반대행 용역 (공고 제2023-2207호, 시행 2024-01-01).
+    # 기존 규칙 순서를 보존하기 위해 이 튜플 끝에 추가합니다.
+    _local_rule(
+        "SERVC_LOCAL_GN_20240101_HOUSEHOLD",
+        sido_code="48",
+        sido_name="경상남도",
+        service_type="WASTE_HOUSEHOLD",
+        effective_date="2024-01-01",
+        source=_SRC_GN_HOUSEHOLD,
+        description="경상남도 생활폐기물 수집·운반대행 용역 적격심사 (별표 1)",
+        price_bands=_gn_household_price_bands(_SRC_GN_HOUSEHOLD),
+        threshold_bands=_threshold_30_10(_SRC_GN_HOUSEHOLD),
+        lwlt_rate="87.745",
+    ),
+    # 충청남도 판 E (공고 제2021-1670호, 시행 2021-12-01 ~ 2026-07-12 입찰공고분).
+    # 같은 (지역, 세부유형)의 구판 곁에 두면 기존 규칙 순서가 밀리므로 튜플 끝에 둡니다.
+    _local_rule(
+        "SERVC_LOCAL_CHUNGNAM_20211201_ATTACH_01",
+        sido_code="44",
+        sido_name="충청남도",
+        service_type="FACILITY",
+        effective_date="2021-12-01",
+        superseded_date="2026-07-13",
+        source=_SRC_CHUNGNAM_20211201,
+        description="충청남도 시설분야용역 적격심사 (별표 1, 개정판)",
+        price_bands=(
+            replace(
+                _local_price_band(
+                    "500000000",
+                    "70",
+                    "5",
+                    "추정가격 5억원 미만",
+                    _SRC_CHUNGNAM_20211201,
+                    base_rate="0.91",
+                ),
+                flat_ratio=Decimal("0.94"),
+                flat_score=Decimal("55"),
+            ),
+            replace(
+                _local_price_band(
+                    None,
+                    "60",
+                    "5",
+                    "추정가격 5억원 이상",
+                    _SRC_CHUNGNAM_20211201,
+                    base_rate="0.91",
+                ),
+                flat_ratio=Decimal("0.94"),
+                flat_score=Decimal("45"),
+            ),
+        ),
+        threshold_bands=_single_threshold("85", "전 구간 85", _SRC_CHUNGNAM_20211201),
+        base_rate="0.91",
+        lwlt_rate="87.995",
     ),
 )
 

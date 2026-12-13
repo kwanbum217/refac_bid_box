@@ -1438,7 +1438,7 @@ class _LocalEditionScheme:
 # 공고일 경로만 씁니다.
 _LOCAL_EDITION_SCHEMES: dict[str, _LocalEditionScheme] = {
     "경상남도": _LocalEditionScheme(
-        date_order=("2023-01-05", "2023-01-30"),
+        date_order=("2023-01-05", "2023-01-30", "2024-01-01"),
         # 청사관리용역 세부기준은 2023-01-30 시행이므로, 그 이전 공고는 일반용역
         # 별표 1(2023-01-05) 기준으로 평가됩니다.
         service_type_fallbacks=(("2023-01-05", "BUILDING_MANAGEMENT", "GENERAL"),),
@@ -1627,13 +1627,18 @@ def _local_generic_rule_counts() -> dict[str, int]:
     그 규칙으로 확정합니다. 서울은 일반용역 별표 하나라 서울 일반용역 키로 확정되고,
     경기처럼 1-2~1-6 이 있는 지역은 어느 별표인지 알 수 없으므로 키를 내지 않습니다.
     보험·시설분야처럼 고유 표기로 따로 인용하는 세부유형은 후보에서 뺍니다.
+    생활폐기물 수집·운반대행 용역(WASTE_HOUSEHOLD)도 '생활폐기물 수집·운반대행 용역
+    적격심사 세부기준'이라는 별도 기준 문서의 별표를 인용하므로 후보에서 뺍니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 
     counts: dict[str, int] = {}
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
-        if not region_name or getattr(rule, "service_type", "") not in _GENERIC_SERVICE_TYPES:
+        service_type = getattr(rule, "service_type", "")
+        if not region_name or service_type not in _GENERIC_SERVICE_TYPES:
+            continue
+        if service_type == "WASTE_HOUSEHOLD":
             continue
         counts[region_name] = counts.get(region_name, 0) + 1
     return counts
@@ -1656,7 +1661,7 @@ def _local_citation(compact: str) -> _LocalCitation | None:
     """한 문장이 시·도 일반용역 적격심사 기준 인용인지 보고 시·도·세부유형을 정합니다."""
     if "적격심사" not in compact:
         return None
-    if "일반용역" not in compact and "청사관리" not in compact:
+    if "일반용역" not in compact and "청사관리" not in compact and "생활폐기물" not in compact:
         return None
     if "세부기준" not in compact and "세부지침" not in compact:
         return None
@@ -1826,8 +1831,8 @@ def _local_split_citation_rule_key(
     """
     registry = _local_representative_rules()
     heads = [
-        sentence
-        for sentence in sentences
+        (index, sentence)
+        for index, sentence in enumerate(sentences)
         if _local_service_type(sentence) is None
         and _local_region_name(sentence) is not None
         and "적격심사" in sentence
@@ -1836,16 +1841,21 @@ def _local_split_citation_rule_key(
         and (annex_in_tail or _TABLE_REF.search(sentence) is not None)
     ]
     tails = [
-        sentence
-        for sentence in sentences
+        (index, sentence)
+        for index, sentence in enumerate(sentences)
         if _local_service_type(sentence) is not None and _has_local_citation_verb(sentence)
     ]
     if annex_in_tail:
-        heads = [head for head in heads if not _is_attached_document_row(head)]
-        tails = [tail for tail in tails if not _is_attached_document_row(tail)]
-    for head in heads:
+        heads = [pair for pair in heads if not _is_attached_document_row(pair[1])]
+        tails = [pair for pair in tails if not _is_attached_document_row(pair[1])]
+    for head_index, head in heads:
         head_region = _local_region_name(head)
-        for tail in tails:
+        for tail_index, tail in tails:
+            # 경상남도는 같은 문단 뒤쪽의 공고명·실적 안내 문장에 '생활폐기물' 같은
+            # 업무 낱말이 섞여 별표 세부유형을 덮어쓸 수 있습니다. 기준 이름과 적용
+            # 어구가 문장 경계에서 끊긴 인용은 바로 다음 문장까지만 이어 읽습니다.
+            if head_region == "경상남도" and tail_index != head_index + 1:
+                continue
             joined = _join_split_annex(head, tail)
             if _TABLE_REF.search(joined) is None:
                 continue
@@ -2513,6 +2523,29 @@ def _local_rule_citation_matches(compact: str, rule_id: str) -> bool:
     return int(stated.group(1)) * 100_000_000 in bounds
 
 
+_LOCAL_CONTEXT_SERVICE_FALLBACKS: dict[str, dict[str, str]] = {
+    # 경상남도는 생활폐기물·청사관리 외에 단순노무 전용 별표가 없습니다. 공고명 업무
+    # 낱말(청소·경비·시설관리)로 단순노무를 고른 공고가 일반용역 별표 1 의 금액 구간을
+    # 인용하면 그 별표의 일반용역 규칙을 씁니다.
+    "경상남도": {"SIMPLE_LABOR": "GENERAL"},
+}
+# 별표 인용 문장에 금액 구간 표기('5억원 미만')가 함께 있으면 특수 분야 별표라도 그
+# 별표가 가리키는 세부유형을 확정할 만큼 구체적입니다. 예: '충청남도 일반용역 적격심사
+# 세부기준 [별표1] "5억원 미만" 기준'처럼 공고문이 적용 구간을 직접 밝힌 경우입니다.
+_LOCAL_STATED_PRICE_BAND = re.compile(r"\d+\s*억\s*원?\s*미만")
+# 인용 문장이 '추정가격 2억원 미만'처럼 금액 구간을 직접 밝히면 그 구간을 실은 별표를
+# 씁니다. 원문 표기가 '2억미만'처럼 '원'을 줄여 쓴 경우도 읽습니다.
+_LOCAL_CONTEXT_PRICE_BAND = re.compile(r"추정가격\s*(\d+)\s*억(?:원)?\s*미만")
+# 금액 구간을 직접 밝힌 일반용역 인용에 쓸 세부유형. 경상남도 일반용역 세부기준은
+# 별표 1 이 금액 구간(2억원·5억원·10억원)을 싣고 단순노무 전용 별표가 없어, 공고문이
+# '추정가격 2억원 미만'을 적으면 그 별표의 일반용역 표를 적용한 것입니다.
+_LOCAL_PRICE_BAND_SERVICE_FALLBACKS: dict[str, str] = {"경상남도": "GENERAL"}
+# 문장 경계에서 끊긴 기준 인용(기준 이름과 적용 어구·금액 구간이 서로 다른 문장에 놓인
+# 사례)을 다음 문장과 붙여 다시 읽는 지역입니다. SRC1 조사에서 경남·충남 공고문에 그런
+# 사례가 확인되어 두 지역만 둡니다. 다른 지역은 홀로 읽은 문장 결과를 그대로 씁니다.
+_LOCAL_JOIN_REGIONS = ("경상남도", "충청남도")
+
+
 def _local_notice_full_titles(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> list[str]:
@@ -2607,168 +2640,237 @@ def _local_context_rule_key(
     full_titles = titles + _local_notice_full_titles(prepared)
     technical_work, simple_work = _local_facility_work_evidence(prepared)
     explicit_types: dict[str, str | None] = {}
-    found: list[str] = []
-    rescued: list[str] = []
-    for _segment, text in prepared:
-        sentences = _local_sentences(text)
-        for index, compact in enumerate(sentences):
-            citation = _join_local_citation_fragments(compact, sentences, index)
-            if not _local_citation_shape(citation) or _is_attached_document_row(citation):
-                continue
-            regions = {
-                _LOCAL_REGION_ALIASES[match.group()]
-                for match in _LOCAL_REGION_PATTERN.finditer(citation)
-            }
-            if len(regions) != 1:
-                continue
-            region_name = next(iter(regions))
-            # 별표 목록은 '4. 추정가격 ... 가-1.단순노무 외의 용역'처럼 다음 문장으로
-            # 이어집니다. 인용 문장이나 바로 뒤 문장이 '단순노무 외'를 함께 실으면
-            # 한 세부유형으로 확정하지 않습니다.
-            subtype_window = sentences[index : index + 2]
-            if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in subtype_window):
-                continue
-            new_shape = _DANGLING_ANNEX_ENUMERATION.search(
-                compact
-            ) is not None or not _has_local_citation_verb(compact)
-            handled, row_type = _local_ambiguous_annex_row(
-                citation,
+
+    def _resolve(citation: str, compact: str, window: Sequence[str]) -> tuple[str | None, bool]:
+        """인용 하나가 확정하는 키와, 그 키가 업무 목록 보충(rescued)인지 함께 줍니다."""
+        rescued_row = False
+        if not _local_citation_shape(citation) or _is_attached_document_row(citation):
+            return None, rescued_row
+        regions = {
+            _LOCAL_REGION_ALIASES[match.group()]
+            for match in _LOCAL_REGION_PATTERN.finditer(citation)
+        }
+        if len(regions) != 1:
+            return None, rescued_row
+        region_name = next(iter(regions))
+        # 별표 목록은 '4. 추정가격 ... 가-1.단순노무 외의 용역'처럼 다음 문장으로
+        # 이어집니다. 인용 문장이나 바로 뒤 문장이 '단순노무 외'를 함께 실으면
+        # 한 세부유형으로 확정하지 않습니다.
+        if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in window):
+            return None, rescued_row
+        new_shape = _DANGLING_ANNEX_ENUMERATION.search(
+            compact
+        ) is not None or not _has_local_citation_verb(compact)
+        handled, row_type = _local_ambiguous_annex_row(
+            citation,
+            titles,
+            region_name,
+            full_titles,
+            new_shape=new_shape,
+            technical_work=technical_work,
+            simple_work=simple_work,
+        )
+        annex_type = _local_annex_service_type(citation, gb_edition)
+        service_type = row_type if handled else annex_type
+        if _LOCAL_SIMPLE_ROW_LABEL.search(citation) is not None:
+            # '일반용역(단순노무용역)'처럼 인용 문장이 별표 1 안의 단순노무 행을 직접
+            # 적으면, 레지스트리 별표표가 그 별표를 일반용역으로만 매핑해도 단순노무
+            # 행을 고릅니다(인천 별표 1).
+            service_type = "SIMPLE_LABOR"
+        elif (
+            handled
+            and simple_work
+            and annex_type is not None
+            and _GENERAL_ROW_UNDER_2EOK.search(citation) is not None
+        ):
+            # 공고문이 '[별표 1] 4. 추정가격 2억원 미만인 일반용역'처럼 별표 안의
+            # 마지막 구간 행을 직접 지목하면 그 별표의 세부유형 매핑을 우선합니다.
+            # 이 구간은 인천 별표 1 에서 단순노무용역까지 포함하므로 업무 목록만으로
+            # 단순노무 행을 고르면 공고문이 지목한 행과 어긋납니다(인천 가좌 사례).
+            # 다른 구간(5억~2억 등)은 종전 판정을 그대로 둡니다.
+            service_type = annex_type
+        if service_type is not None:
+            # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
+            # 별표 번호만으로 세부유형을 확정하지 않습니다. 인용 문장이 다음 줄의
+            # 추정가격 구간과 이어 읽힌 경우에는 그 인용을 온전한 문장으로 봅니다.
+            # 다만 두 후보 지역(대전·경북)의 현행 판본은 별표표가 세부유형을 하나로
+            # 정하므로, 별표가 문장 끝에서 끊겼다고 공고명 업무 낱말로 대신 고르지
+            # 않습니다. 대신 _local_word_fallback_rule_key 가 별표표를 먼저 읽습니다.
+            annex_text = compact if region_name in _LOCAL_WORD_RULES else citation
+            last_annex = list(_LOCAL_ANNEX_REF.finditer(annex_text))
+            if (
+                last_annex
+                and re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", annex_text[last_annex[-1].end() :])
+                is not None
+            ):
+                service_type = None
+                if region_name in _LOCAL_WORD_RULES and (
+                    region_name != _GB_REGION_NAME or gb_edition == _GB_CURRENT_EFFECTIVE_DATE
+                ):
+                    return None, rescued_row
+        if service_type is not None:
+            # 폐기물·시설·보험·소프트웨어 별표는 공고 주제가 그 분야라는 표지가
+            # 함께 있어야 합니다. 표지가 없으면 별표 번호만으로 키를 내지 않습니다.
+            # 다만 청사 경비처럼 공고명이 시설 표지를 쓰지 않는 시설분야용역 인용이
+            # 금액 구간을 직접 밝히면 그 별표를 적용 기준으로 읽습니다.
+            special = _LOCAL_SPECIAL_ANNEX_WORK.get(service_type)
+            if (
+                special is not None
+                and not any(special.search(title) is not None for title in titles)
+                and (
+                    service_type != "FACILITY" or _LOCAL_STATED_PRICE_BAND.search(citation) is None
+                )
+            ):
+                return None, rescued_row
+        if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
+            service_type = "SIMPLE_LABOR"
+        if (
+            not handled
+            and service_type is None
+            and region_name in _LOCAL_GENERAL_CATEGORY_REGIONS
+            and _LOCAL_GENERAL_CATEGORY.search(citation) is not None
+        ):
+            service_type = "GENERAL"
+        band_fallback = False
+        if (
+            service_type is None
+            and _LOCAL_CONTEXT_PRICE_BAND.search(citation) is not None
+            # '정보통신용역 적격심사 세부기준'처럼 문장이 다른 세부유형을 직접 밝히면
+            # 금액 구간만 보고 일반용역으로 확정하지 않습니다.
+            and _local_service_type(citation) in (None, "GENERAL")
+        ):
+            service_type = _LOCAL_PRICE_BAND_SERVICE_FALLBACKS.get(region_name)
+            # 금액 구간을 직접 밝힌 인용으로 세부유형을 정한 경우는 업무 근거가 있는
+            # 인용이므로, 아래 임차·구매 표지 차단을 적용하지 않습니다.
+            band_fallback = service_type is not None
+        if service_type is None:
+            if notice_date is None:
+                return None, rescued_row
+            service_type = _local_context_service_type(
                 titles,
                 region_name,
-                full_titles,
-                new_shape=new_shape,
                 technical_work=technical_work,
                 simple_work=simple_work,
             )
-            annex_type = _local_annex_service_type(citation, gb_edition)
-            service_type = row_type if handled else annex_type
-            if _LOCAL_SIMPLE_ROW_LABEL.search(citation) is not None:
-                # '일반용역(단순노무용역)'처럼 인용 문장이 별표 1 안의 단순노무 행을 직접
-                # 적으면, 레지스트리 별표표가 그 별표를 일반용역으로만 매핑해도 단순노무
-                # 행을 고릅니다(인천 별표 1).
-                service_type = "SIMPLE_LABOR"
-            elif (
-                handled
-                and simple_work
-                and annex_type is not None
-                and _GENERAL_ROW_UNDER_2EOK.search(citation) is not None
-            ):
-                # 공고문이 '[별표 1] 4. 추정가격 2억원 미만인 일반용역'처럼 별표 안의
-                # 마지막 구간 행을 직접 지목하면 그 별표의 세부유형 매핑을 우선합니다.
-                # 이 구간은 인천 별표 1 에서 단순노무용역까지 포함하므로 업무 목록만으로
-                # 단순노무 행을 고르면 공고문이 지목한 행과 어긋납니다(인천 가좌 사례).
-                # 다른 구간(5억~2억 등)은 종전 판정을 그대로 둡니다.
-                service_type = annex_type
-            rescued_row = False
-            if service_type is not None:
-                # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
-                # 별표 번호만으로 세부유형을 확정하지 않습니다. 인용 문장이 다음 줄의
-                # 추정가격 구간과 이어 읽힌 경우에는 그 인용을 온전한 문장으로 봅니다.
-                # 다만 두 후보 지역(대전·경북)의 현행 판본은 별표표가 세부유형을 하나로
-                # 정하므로, 별표가 문장 끝에서 끊겼다고 공고명 업무 낱말로 대신 고르지
-                # 않습니다. 대신 _local_word_fallback_rule_key 가 별표표를 먼저 읽습니다.
-                annex_text = compact if region_name in _LOCAL_WORD_RULES else citation
-                last_annex = list(_LOCAL_ANNEX_REF.finditer(annex_text))
-                if (
-                    last_annex
-                    and re.fullmatch(r"[\s\])}]*\d*\s*[.)]?\s*", annex_text[last_annex[-1].end() :])
-                    is not None
-                ):
-                    service_type = None
-                    if region_name in _LOCAL_WORD_RULES and (
-                        region_name != _GB_REGION_NAME or gb_edition == _GB_CURRENT_EFFECTIVE_DATE
-                    ):
-                        continue
-            if service_type is not None:
-                # 폐기물·시설·보험·소프트웨어 별표는 공고 주제가 그 분야라는 표지가
-                # 함께 있어야 합니다. 표지가 없으면 별표 번호만으로 키를 내지 않습니다.
-                special = _LOCAL_SPECIAL_ANNEX_WORK.get(service_type)
-                if special is not None and not any(
-                    special.search(title) is not None for title in titles
-                ):
-                    continue
-            if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
-                service_type = "SIMPLE_LABOR"
-            if (
-                not handled
-                and service_type is None
-                and region_name in _LOCAL_GENERAL_CATEGORY_REGIONS
-                and _LOCAL_GENERAL_CATEGORY.search(citation) is not None
-            ):
-                service_type = "GENERAL"
-            if service_type is None:
-                if notice_date is None:
-                    continue
-                service_type = _local_context_service_type(
-                    titles,
-                    region_name,
+            if service_type is None and _LOCAL_ANNEX_REF.search(citation) is None:
+                # 별표·세부유형 표기 없이 기준명만 인용한 문장은 공고명 업무 낱말로
+                # 행이 갈리지 않을 때 과업 업무 목록으로 행을 고릅니다. 이 보충은
+                # 인용 문장만으로 키를 내지 못한 문서에서만 쓰므로, 같은 문서의 다른
+                # 문장이 확정한 키와 경합해 그 키를 지우지 않습니다(rescued).
+                service_type = _local_worklist_service_row(
+                    prepared,
                     technical_work=technical_work,
                     simple_work=simple_work,
                 )
-                if service_type is None and _LOCAL_ANNEX_REF.search(citation) is None:
-                    # 별표·세부유형 표기 없이 기준명만 인용한 문장은 공고명 업무 낱말로
-                    # 행이 갈리지 않을 때 과업 업무 목록으로 행을 고릅니다. 이 보충은
-                    # 인용 문장만으로 키를 내지 못한 문서에서만 쓰므로, 같은 문서의 다른
-                    # 문장이 확정한 키와 경합해 그 키를 지우지 않습니다(rescued).
-                    service_type = _local_worklist_service_row(
-                        prepared,
-                        technical_work=technical_work,
-                        simple_work=simple_work,
+                if service_type is not None:
+                    rescued_row = True
+            if service_type is not None and region_name in _LOCAL_WORD_RULES:
+                # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
+                # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
+                # 뒤집지 않고 키를 비웁니다.
+                if region_name not in explicit_types:
+                    explicit_types[region_name] = _local_citation_service_type(
+                        prepared, region_name
                     )
-                    if service_type is not None:
-                        rescued_row = True
-                if service_type is not None and region_name in _LOCAL_WORD_RULES:
-                    # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
-                    # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
-                    # 뒤집지 않고 키를 비웁니다.
-                    if region_name not in explicit_types:
-                        explicit_types[region_name] = _local_citation_service_type(
-                            prepared, region_name
-                        )
-                    explicit_type = explicit_types[region_name]
-                    if explicit_type is not None and explicit_type != service_type:
-                        service_type = None
-                # 공고명 업무 낱말이 단순노무로 읽히지 않을 때 '단순노무 외' 행을
-                # 고르려면 문장이 그 시·도 별표를 직접 인용하고 업무가 임차·구매가
-                # 아니어야 합니다. 근거가 없으면 낙찰하한율이 다른 키를 만들지 않습니다.
-                if service_type == "GENERAL" and (
-                    _LOCAL_ANNEX_REF.search(citation) is None
-                    or any(
-                        _LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles
-                    )
-                ):
-                    continue
-            if service_type is None:
-                continue
-            key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
-            if key is None or not _local_rule_citation_matches(citation, key):
-                continue
-            # 임차·구매 공고에 '단순노무 외' 행을 붙이지 않습니다. 다만 종전 규칙이
-            # 같은 문장을 결정 어구와 함께 인용으로 인정해 이미 키를 내던 경우는
-            # 그대로 두어 base 판정 키를 지우지 않습니다.
-            if (
-                service_type == "GENERAL"
-                and any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles)
-                and not (
-                    _has_local_citation_verb(compact)
-                    and not _local_annex_cut_tail(compact)
-                    and _local_rule_citation_matches(compact, key)
-                )
+                explicit_type = explicit_types[region_name]
+                if explicit_type is not None and explicit_type != service_type:
+                    service_type = None
+            # 공고명 업무 낱말이 단순노무로 읽히지 않을 때 '단순노무 외' 행을
+            # 고르려면 문장이 그 시·도 별표를 직접 인용하고 업무가 임차·구매가
+            # 아니어야 합니다. 근거가 없으면 낙찰하한율이 다른 키를 만들지 않습니다.
+            if service_type == "GENERAL" and (
+                _LOCAL_ANNEX_REF.search(citation) is None
+                or any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles)
             ):
-                continue
-            if rescued_row:
-                # 업무 목록 보충으로 고른 키는 문서의 다른 문장이 인용으로 확정한 키보다
-                # 뒤에 둡니다. 확정 키가 하나라도 있으면 그 키를 그대로 쓰고, 없을 때만
-                # 이 보충 키를 씁니다.
-                if key not in rescued:
-                    rescued.append(key)
-            elif key not in found:
-                found.append(key)
-    if len(found) == 1:
-        return found[0]
-    if not found and len(rescued) == 1:
+                return None, rescued_row
+        if service_type is None:
+            return None, rescued_row
+        key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
+        if key is None:
+            # 경상남도는 단순노무 전용 별표가 없어, 업무 낱말로 단순노무를 고른 공고가
+            # 일반용역 별표 1 의 금액 구간을 인용하면 그 별표의 일반용역 규칙을 씁니다.
+            replacement = _LOCAL_CONTEXT_SERVICE_FALLBACKS.get(region_name, {}).get(service_type)
+            if replacement is not None:
+                key = _local_edition_effective_rule_key(region_name, replacement, notice_date)
+        if key is None or not _local_rule_citation_matches(citation, key):
+            return None, rescued_row
+        # 임차·구매 공고에 '단순노무 외' 행을 붙이지 않습니다. 다만 종전 규칙이
+        # 같은 문장을 결정 어구와 함께 인용으로 인정해 이미 키를 내던 경우는
+        # 그대로 두어 base 판정 키를 지우지 않습니다.
+        if (
+            service_type == "GENERAL"
+            and not band_fallback
+            and any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles)
+            and not (
+                _has_local_citation_verb(compact)
+                and not _local_annex_cut_tail(compact)
+                and _local_rule_citation_matches(compact, key)
+            )
+        ):
+            return None, rescued_row
+        return key, rescued_row
+
+    def _collect(join: bool) -> tuple[list[str], list[str]]:
+        found: list[str] = []
+        rescued: list[str] = []
+        for position, (segment, text) in enumerate(prepared):
+            sentences = _local_sentences(text)
+            next_sentences: list[str] = []
+            if (
+                position + 1 < len(prepared)
+                and prepared[position + 1][0].file_name == segment.file_name
+            ):
+                next_sentences = _local_sentences(prepared[position + 1][1])
+            for index, compact in enumerate(sentences):
+                window = list(sentences[index : index + 2])
+                candidates = [compact]
+                if join and any(name in compact for name in _LOCAL_JOIN_REGIONS):
+                    if index + 1 < len(sentences):
+                        candidates.append(compact + sentences[index + 1])
+                    if next_sentences:
+                        candidates.append(compact + next_sentences[0])
+                        window.extend(next_sentences[:1])
+                citations: list[str] = []
+                for candidate in candidates:
+                    citation = (
+                        candidate
+                        if candidate != compact
+                        else _join_local_citation_fragments(compact, sentences, index)
+                    )
+                    if citation not in citations:
+                        citations.append(citation)
+                for citation in citations:
+                    key, rescued_row = _resolve(citation, compact, window)
+                    if key is not None:
+                        if rescued_row:
+                            # 업무 목록 보충으로 고른 키는 문서의 다른 문장이 인용으로
+                            # 확정한 키보다 뒤에 둡니다. 확정 키가 하나라도 있으면 그
+                            # 키를 그대로 쓰고, 없을 때만 이 보충 키를 씁니다.
+                            if key not in rescued:
+                                rescued.append(key)
+                        elif key not in found:
+                            found.append(key)
+                        # 한 문장에서 키가 나오면 이어 붙인 후보는 보지 않습니다.
+                        break
+        return found, rescued
+
+    # 홀로 읽어 키가 나오는 문장만으로 기준 동작을 그대로 재현합니다. 문장 경계에서
+    # 끊긴 인용(예: '4. 추정가격 2억원' / '미만인 일반용역 평가기준')은 그 문장만으로는
+    # 키가 나오지 않으므로, 그때만 다음 문장과 붙여 다시 읽습니다.
+    found, rescued = _collect(join=False)
+    if found:
+        if len(found) == 1:
+            return found[0]
+        return None
+    joined, joined_rescued = _collect(join=True)
+    if joined:
+        if len(joined) == 1:
+            return joined[0]
+        return None
+    rescued = rescued + [key for key in joined_rescued if key not in rescued]
+    if len(rescued) == 1:
         return rescued[0]
-    if not found and notice_date is not None:
+    if notice_date is not None:
         # 기준 인용과 업무 목록이 서로 다른 문단에 있어 문장 단위 검사가 둘을 잇지
         # 못한 문서는, 문서 전체에서 시·도가 하나로 정해지고 업무 목록이 단순
         # 노무뿐일 때 그 시·도의 단순노무 행을 씁니다.
@@ -3123,6 +3225,7 @@ def _local_general_row_rule_key(
             if "단순노무" in _SIMPLE_LABOR_EXCLUSION.sub(" ", citation):
                 # 같은 문장이 단순노무 행도 가리키면 어느 행인지 확정하지 않습니다.
                 continue
+            key = _local_edition_effective_rule_key(region_name, "GENERAL", notice_date)
             if (
                 _SIMPLE_LABOR_EXCLUSION.search(citation) is None
                 and generic_counts.get(region_name, 0) != 1
@@ -3130,7 +3233,6 @@ def _local_general_row_rule_key(
                 # 행 이름을 직접 적지 않은 문장은 그 시·도의 일반용역 후보가 하나일 때만
                 # 확정합니다. 후보가 여럿이면 다른 세부유형 규칙을 잘못 붙일 수 있습니다.
                 continue
-            key = _local_edition_effective_rule_key(region_name, "GENERAL", notice_date)
             if key is None or not _local_rule_citation_matches(citation, key):
                 continue
             if key not in found:
