@@ -263,6 +263,12 @@ _TABLE_REF = re.compile(r"별표\s*(\d+(?:\s*의\s*\d+)?)")
 _ARTICLE_REF = re.compile(r"제\s*(\d+)\s*조")
 _SENTENCE_MARKS = frozenset(".!?。")
 _INVISIBLE_CHARS = frozenset("\u200b\u200c\u200d\ufeff\u00ad")
+# PDF·HWP 추출본은 글자 사이를 NUL(U+0000) 같은 제어문자로 채웁니다. 이 문자를 남기면
+# '조달청\x00일반용역\x00적격심사…' 처럼 기준명 패턴이 갈라져 인용 자체가 등록되지
+# 않습니다(CITE 조사 원인 A5 16건). 정규화에서 제어문자(Cc)를 지웁니다. 줄바꿈·탭은
+# 종전대로 공백 처리하므로 표 셀 경계 표기는 그대로 남고, 압축 문자열은 공백을 담지 않아
+# 제어문자를 지운 결과가 다른 공백 처리와 같습니다.
+_CONTROL_CHARS = frozenset(chr(code) for code in (*range(0x00, 0x20), *range(0x7F, 0xA0)))
 
 # 문서 종류 표. 앞에서부터 먼저 맞는 표기를 씁니다. 계약일반조건·입찰유의서·
 # 청렴서약 계열은 판정 근거에서 제외합니다(5.2 N2, 5.5 1~3).
@@ -328,11 +334,14 @@ class _Evidence:
     standard: StandardRule | None
 
 
-def _normalize(text: str) -> _NormalizedText:
+def _normalize(text: str, *, keep_control_chars: bool = False) -> _NormalizedText:
     """전각 문자·전각 공백·줄바꿈을 정규화하고 공백 없는 압축 텍스트를 만듭니다.
 
     positions 는 압축 텍스트의 각 글자가 display 문자열의 어느 위치에 있는지
     기록합니다. 근거 인용 문장을 원문 표기 그대로 잘라 내는 데 씁니다.
+    keep_control_chars 는 인용 인식 확장(A5) 이전 시야를 만들 때만 씁니다. 그 시야가
+    이 문서에서 이미 나오던 키(main)이므로, 확장이 그 키의 판본을 덮어쓰지 않게
+    대조하는 데 씁니다(`_pre_citation_widening_view`).
     """
     decomposed = unicodedata.normalize("NFKC", text)
     display_chars: list[str] = []
@@ -340,10 +349,12 @@ def _normalize(text: str) -> _NormalizedText:
     positions: list[int] = []
     pending_space = False
     for char in decomposed:
-        if char in _INVISIBLE_CHARS:
-            continue
         if char.isspace():
             pending_space = bool(display_chars)
+            continue
+        if char in _INVISIBLE_CHARS:
+            continue
+        if char in _CONTROL_CHARS and not keep_control_chars:
             continue
         if pending_space:
             display_chars.append(" ")
@@ -858,6 +869,10 @@ _ENUMERATION_TAIL = re.compile(
     r"|\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.$"
     r"|제\s*\d+\s*[절조항관장호]\s*\d+\.$"
 )
+
+# 날짜·고시번호 표기 꼬리에서 문장이 갈라지는 경우(CITE 조사 원인 A7)는 실측에서 적용
+# 어구 창을 넓히는 A1 경로만으로 회복되었고, 문장을 이어 붙이면 시·도 기준 문장 구조가
+# 달라져 지역 기준 키가 바뀌었습니다(대상 밖 8건). 그래서 문장 분할은 종전대로 둡니다.
 
 
 def _split_sentences(display: str) -> list[str]:
@@ -3588,6 +3603,333 @@ def _pps_general_rule_key(text: _NormalizedText, *, forward_only: bool = False) 
     return None
 
 
+# --------------------------------------------------------------------------- #
+# 조달청 일반용역 기준 인용을 넓게 읽는 경로(CITE 조사 원인 A1·A2·A3·A9)
+# --------------------------------------------------------------------------- #
+
+# 기준명 표기가 삽입어·「」·괄호·오타로 달라도 같은 기준으로 읽습니다. 표준 표
+# (STANDARD_RULES)는 지문 시험이 전량을 해시하므로 건드리지 않고, 인용 인식 경로에서만
+# 이 정규식을 씁니다. '조달청공고'·'조달청「'·'(수요기관지정형평가)'·'세분기준'과
+# '적격'이 빠진 표기를 모두 같은 기준명으로 봅니다.
+_PPS_GENERAL_STANDARD_WIDE = re.compile(
+    r"조달청[「『〈<(\[]?(?:공고|고시)?[」』〉>)\]]?"
+    r"(?:일반)?용역(?:\([^()]{0,20}\))?(?:적격)?심사세(?:부|분)기준"
+    r"|조달청적격심사세부기준"
+)
+# 인용 어구를 찾는 창입니다. 공고번호·시행일·별표 표기가 기준명과 적용 어구 사이에 길게
+# 끼어드는 공고가 있어 표준 등록 창(40자)보다 넓게 봅니다(A1 18건).
+_PPS_WIDE_CITATION_WINDOW = 160
+# 세부유형 표기를 찾는 창입니다. 같은 문단 안에서 낙찰하한율 표기처럼 세부유형이 먼저
+# 나오고 기준명이 뒤에 오는 공고가 있어 앞뒤로 넓게 봅니다(A4 3건).
+_PPS_WIDE_FAMILY_WINDOW = 240
+# 기준명 바로 뒤에 별표·조문 지목이 붙었다고 보는 거리입니다. 서술어가 없어도 이 거리
+# 안에서 별표·조문을 지목하면 인용으로 인정합니다(A9 4건).
+_PPS_DESIGNATION_NEAR = 40
+_PPS_WIDE_CITATION_VERB = re.compile(
+    r"적용|준용|의거|의하|의해|의함|따라|따른|따름|평가기준|기준은"
+)
+# 조달청 일반용역 세부기준 제5조제1항제2호는 시설분야용역 평가기준입니다. 별표 번호만
+# 적은 인용(A3)과 조문만 적은 인용을 같은 사상표로 읽습니다.
+_PPS_FACILITY_ARTICLE = re.compile(r"제5조제1항제2호")
+# 별표 번호가 가리키는 세부유형입니다. 둘째 값이 있으면 고시금액 띠(미만/이상)로 별표가
+# 갈리는 세부유형입니다. 별표 10·11(신용평가·신인도)처럼 세부유형이 아닌 별표는 없습니다.
+_PPS_ANNEX_FAMILIES: dict[str, tuple[str, str | None]] = {
+    "1": ("06", "07"),
+    "2": ("01", None),
+    "3": ("SW", None),
+    "4": ("08", "09"),
+    "5": ("03", None),
+    "5-2": ("10", "11"),
+    "6": ("02", None),
+    "7": ("15", "16"),
+    "8": ("17", "18"),
+    "9": ("19", "20"),
+}
+
+
+def _pps_annex_token(value: str) -> str:
+    """별표 표기 '5의2'를 사상표 키 '5-2'로 맞춥니다."""
+    token = re.sub(r"\s+", "", value).replace("의", "-")
+    return "-".join(part.lstrip("0") or "0" for part in token.split("-"))
+
+
+def _pps_window_markers(window: str) -> list[tuple[str, str | None]]:
+    """문장에 적힌 세부유형 낱말을 별표 표로 옮깁니다(둘 이상이면 모두 돌려줍니다)."""
+    families: list[tuple[str, str | None]] = []
+    for marker, single_annex in _PPS_SINGLE_MARKERS:
+        if marker in window:
+            families.append((single_annex, None))
+    for marker, low, high_annex in _PPS_PAIR_MARKERS:
+        if marker in window and not any(item[0] == low for item in families):
+            families.append((low, high_annex))
+    if "소프트웨어" in window:
+        families.append(("SW", None))
+    if "육상운송" in window and "여객" not in window and "화물" not in window:
+        families.append(("LAND", None))
+    return families
+
+
+# 별표 번호만 적은 인용에서 세부유형을 읽을 때 쓰는 별표 표기입니다. '별표2-2'처럼
+# 첨부 기준표가 자기 표를 번호 매긴 표기는 별표 2(시설분야)가 아니므로 읽지 않습니다.
+_PPS_ANNEX_ONLY_REF = re.compile(r"별표\s*(\d+(?:\s*의\s*\d+)?)(?!\s*[-\u2013~]\s*\d)")
+
+
+def _pps_annex_families(compact: str) -> list[tuple[str, str | None]]:
+    """문장에 적힌 별표 번호를 세부유형 표로 옮깁니다(모르는 번호는 버립니다)."""
+    families: list[tuple[str, str | None]] = []
+    for match in _PPS_ANNEX_ONLY_REF.finditer(compact):
+        family = _PPS_ANNEX_FAMILIES.get(_pps_annex_token(match.group(1)))
+        if family is not None and family not in families:
+            families.append(family)
+    return families
+
+
+def _pps_family_rule_key(family: tuple[str, str | None], window: str) -> str | None:
+    """세부유형 하나를 별표 규칙 ID 로 옮깁니다. 근거가 모자라면 None 입니다."""
+    annex, high = family
+    if annex == "SW":
+        if "비대상" in window:
+            annex = "05"
+        elif "중소기업자간" in window or "중소기업간" in window:
+            annex = "04"
+        else:
+            return None
+    elif annex == "LAND":
+        # 육상운송 낱말만으로는 여객·화물을 가르지 못하므로 별표를 정하지 않습니다.
+        return None
+    elif high is not None:
+        under = "고시금액미만" in window
+        over = "고시금액이상" in window or "고시금액초과" in window
+        if under and over:
+            return None
+        if over:
+            annex = high
+        elif under:
+            return PPS_GENERAL_RULE_TEMPLATE.format(annex=annex) + PPS_DECLARED_UNDER_SUFFIX
+        elif annex == "19":
+            # 수요기관지정형(별표 9)은 금액 띠가 아니라 수요기관이 지정한 심사항목·배점으로
+            # 갈립니다. 원문이 그 지목을 밝히지 않으면 별표 19 를 대표값으로 고르지 않고
+            # 보류로 남깁니다(원문 지목 없는 공고에 키를 붙이지 않는 원칙).
+            return None
+    return PPS_GENERAL_RULE_TEMPLATE.format(annex=annex)
+
+
+# 조달청 일반용역 기준 인용이 판본을 밝힌 경우, 문서 키를 그 판본의 같은 세부유형 규칙
+# ID 로 옮깁니다. 인용 고시 번호가 레지스트리에 있는 판본만 다룹니다. 2016-51호 판본은
+# 별표 2 가 시설분야용역 적격심사라서 세부유형 번호가 현행판과 다릅니다(현행 01 → 02).
+_PPS_CITED_EDITIONS: tuple[tuple[re.Pattern[str], str, dict[str, str]], ...] = (
+    (
+        re.compile(r"조달청공고제?2016-51호|제2016-51호"),
+        "SERVC_QUAL_HIST_2016_51",
+        {"01": "02"},
+    ),
+    (
+        re.compile(r"조달청공고제?2023-53호|제2023-53호"),
+        "SERVC_QUAL_PRE_20230501",
+        {},
+    ),
+)
+_PPS_CITED_RULE_KEY_PREFIX = "SERVC_QUAL_POST_"
+
+
+def _pps_cited_edition_rule_key(
+    key: str,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str:
+    """문서가 인용한 고시 판본이 레지스트리에 있으면 그 판본의 같은 별표 키로 옮깁니다.
+
+    판정기는 판 구분 없는 '조달청 일반용역 적격심사 세부기준' 문구에 현행판 키를 붙이고
+    판별기가 공고일 판본으로 다시 고릅니다. 원문이 고시 번호로 판본을 밝힌 공고는 그
+    판본의 별표 번호 체계(2016-51호 별표 2 = 시설분야)를 써야 같은 세부유형이 됩니다.
+    """
+    if not key.startswith(_PPS_CITED_RULE_KEY_PREFIX):
+        return key
+    annex_match = _ANNEX_IN_RULE_ID.search(key)
+    if annex_match is None:
+        return key
+    annex = annex_match.group(1)
+    for pattern, prefix, overrides in _PPS_CITED_EDITIONS:
+        if any(pattern.search(text.compact) for _segment, text in prepared):
+            mapped = overrides.get(annex, annex)
+            suffix = key[annex_match.end() :]
+            return f"{prefix}_ATTACH_{mapped}{suffix}"
+    return key
+
+
+# 첨부 예규 전문·심사기준표 파일의 머리글은 '[붙임4_심사기준일체/[별표0]시설분야…(조달청일반용역적격심사세부기준).hwpx]'처럼
+# 안쪽 파일 이름을 먼저 적습니다. 이런 문단의 기준명은 공고가 적용을 지목한 인용이 아니라
+# 첨부 기준표의 표지이므로, 넓은 인용 경로에서 세지 않습니다(원인 C G12와 같은 취지).
+_PPS_ATTACHMENT_LABEL = re.compile(r"^\[.{0,200}?\.(?:hwp|hwpx|hml|pdf|xls|xlsx|zip|docx|doc)\]")
+
+
+def _pps_citation_rule_keys(text: _NormalizedText) -> list[tuple[str, int]]:
+    """기준명 표기 변형·긴 인용 어구·별표 지목 인용에서 별표 하나를 확정합니다.
+
+    표준 등록 창(40자)을 넘겨 적용 어구가 나오는 인용(A1), 기준명 표기가 다른 인용(A2),
+    별표·조문 번호만 지목한 인용(A3), 서술어 없이 별표와 세부유형만 붙은 인용(A9)을 한
+    경로에서 읽습니다. 세부유형을 직접 적은 문장과 별표 번호만 적은 문장이 함께 있으면
+    직접 적은 쪽을 쓰도록, 별표 사상만으로 만든 키는 약한 근거 등급으로 돌려줍니다.
+    """
+    compact = text.compact
+    found: list[tuple[str, int]] = []
+    attachment_label = _PPS_ATTACHMENT_LABEL.match(compact) is not None
+    for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+        after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+        near = compact[match.end() : match.end() + _PPS_DESIGNATION_NEAR]
+        has_verb = _PPS_WIDE_CITATION_VERB.search(after) is not None
+        has_designation = (
+            _TABLE_REF.search(near) is not None or _PPS_FACILITY_ARTICLE.search(near) is not None
+        )
+        if not has_verb and not has_designation:
+            continue
+        if attachment_label:
+            # 첨부 기준표 문단은 표지 제목의 세부유형과 별표 번호가 같은 세부유형일 때만
+            # 근거로 씁니다. 다른 법령·사설 번호로 매긴 첨부 묶음([별표0]·[별표1] 등)은
+            # 공고가 적용을 지목한 인용이 아니므로 세지 않습니다(2.2-4·G12).
+            title_families = _pps_window_markers(compact[: match.start()])
+            if len(title_families) != 1:
+                continue
+            if title_families[0] not in _pps_annex_families(compact):
+                continue
+            key = _pps_family_rule_key(title_families[0], compact)
+            if key is not None and (key, _KEY_BASIS_ANNEX) not in found:
+                found.append((key, _KEY_BASIS_ANNEX))
+            continue
+        window = compact[
+            max(0, match.start() - _PPS_WIDE_FAMILY_WINDOW) : match.end() + _PPS_WIDE_FAMILY_WINDOW
+        ]
+        markers = _pps_window_markers(window)
+        if len(markers) == 1:
+            key = _pps_family_rule_key(markers[0], window)
+            if key is not None and (key, _KEY_BASIS_ANNEX) not in found:
+                found.append((key, _KEY_BASIS_ANNEX))
+            continue
+        if markers:
+            # 같은 창에 세부유형이 둘 이상이면 어느 별표인지 확정하지 않습니다.
+            continue
+        if _PPS_FACILITY_ARTICLE.search(window) is not None:
+            key = PPS_GENERAL_RULE_TEMPLATE.format(annex="01")
+            if (key, _KEY_BASIS_ANNEX) not in found:
+                found.append((key, _KEY_BASIS_ANNEX))
+            continue
+        annexes = _pps_annex_families(window)
+        if len(annexes) != 1:
+            continue
+        key = _pps_family_rule_key(annexes[0], window)
+        if key is not None and (key, _KEY_BASIS_SENTENCE) not in found:
+            found.append((key, _KEY_BASIS_SENTENCE))
+    return found
+
+
+# 적격심사 평가기준 적용 선언이 아닌 서식 조항·숙지 목록·평가 항목 참조를 가려내는 표지입니다.
+# 근로조건 이행확약서 서식의 인건비 지급 문구는 기준의 별표 2 를 '근로조건이행계획의 적정성
+# 평가기준' 항목 지목으로 인용할 뿐, 그 별표(시설분야용역)가 이 공고의 적격심사 기준이라는
+# 선언이 아닙니다. 이 서식 문구는 실제 평가 기준과 무관하게 널리 배포되므로 선언 문장이 함께
+# 있어야 근거로 셉니다. 공고문 숙지 목록의 한 항목, '경영상태: 신용평가등급에의함(…별표7)'
+# 같은 평가 항목의 평가방법 지목도 같은 이유로 세지 않습니다.
+_PPS_BOILERPLATE_WINDOW = 60
+_PPS_WAGE_FORM_ITEM = re.compile(r"근로(?:\([^()]{0,8}\))?조건이행계획")
+_PPS_READ_LIST_MARK = re.compile(r"숙지")
+_PPS_LIST_ENUMERATOR = re.compile(r"\d{1,2}\.\s*$")
+_PPS_ITEM_METHOD_MARK = re.compile(r"경영상태|신용평가등급|신인도")
+# '적격심사기준은 「조달청 일반용역 적격심사 세부기준」이며 …'처럼 기준명 앞에서 적용을
+# 선언하는 문형입니다.
+_PPS_DECLARATION_BEFORE_WINDOW = 30
+_PPS_DECLARATION_BEFORE = re.compile(r"(?:적격심사|평가|심사)기준은$")
+
+
+def _pps_boilerplate_citation(compact: str, start: int, end: int) -> bool:
+    """기준명 인용이 적용 선언이 아니라 서식 조항·숙지 목록·평가 항목 참조인지 봅니다."""
+    before = compact[max(0, start - _PPS_BOILERPLATE_WINDOW) : start]
+    after = compact[end : end + _PPS_BOILERPLATE_WINDOW]
+    if _PPS_WAGE_FORM_ITEM.search(after) is not None:
+        # 확약서 인건비 조항이 별표를 '근로조건이행계획의 적정성 평가기준' 항목으로 지목한 경우.
+        return True
+    if (
+        _PPS_READ_LIST_MARK.search(before) is not None
+        and _PPS_LIST_ENUMERATOR.search(before) is not None
+    ):
+        # 공고문이 열람·숙지하라고 나열한 문서 목록의 한 항목으로 적힌 기준명.
+        return True
+    return _PPS_ITEM_METHOD_MARK.search(before) is not None
+
+
+def _pps_boilerplate_only(text: _NormalizedText) -> bool:
+    """문단에 적힌 조달청 기준 인용이 모두 서식·목록·항목 참조인지 봅니다."""
+    compact = text.compact
+    matches = list(_PPS_GENERAL_STANDARD_WIDE.finditer(compact))
+    if not matches:
+        return False
+    return all(_pps_boilerplate_citation(compact, match.start(), match.end()) for match in matches)
+
+
+def _pps_key_base(key: str) -> str:
+    """'@under' 띠 표식을 뗀 규칙 ID 입니다. 같은 별표인지 비교할 때 씁니다."""
+    if key.endswith(PPS_DECLARED_UNDER_SUFFIX):
+        return key[: -len(PPS_DECLARED_UNDER_SUFFIX)]
+    return key
+
+
+def _pps_boilerplate_key_supported(
+    key: str,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """서식 조항의 별표 지목을 그 문서의 적용 선언이 뒷받침하는지 봅니다.
+
+    문서가 조달청 일반용역 기준을 적용·준용한다고 밝히면서 그 별표와 다른 세부유형을 지목하지
+    않았을 때만 확약서 서식 조항의 별표 지목을 평가표 근거로 인정합니다. '…을 기초로 별도로
+    우리 청에서 정한 기준'처럼 조달청 기준을 근거로만 삼은 문장과, 육상운송·화물처럼 다른
+    세부유형을 지목한 문장은 이 기준의 적용 선언이 아닙니다.
+    """
+    base = _pps_key_base(key)
+    declared = False
+    for _segment, text in prepared:
+        compact = text.compact
+        for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+            if _pps_boilerplate_citation(compact, match.start(), match.end()):
+                continue
+            after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            before = compact[max(0, match.start() - _PPS_DECLARATION_BEFORE_WINDOW) : match.start()]
+            if _PPS_WIDE_CITATION_VERB.search(after) is None and (
+                _PPS_DECLARATION_BEFORE.search(before) is None
+            ):
+                continue
+            if "기초로" in compact[match.end() : match.end() + _PPS_DESIGNATION_NEAR]:
+                continue
+            declared = True
+            window = compact[
+                max(0, match.start() - _PPS_WIDE_FAMILY_WINDOW) : match.end()
+                + _PPS_WIDE_FAMILY_WINDOW
+            ]
+            for family in _pps_window_markers(window):
+                family_key = _pps_family_rule_key(family, window)
+                if family_key is None or _pps_key_base(family_key) != base:
+                    return False
+    return declared
+
+
+def _pps_declared_keys(
+    keys: Sequence[tuple[str, int, int, bool]],
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[str, int, int]]:
+    """서식 조항·목록·항목 참조 문단에서만 나온 키를 적용 선언 근거가 있을 때만 남깁니다.
+
+    적용 선언 문단이 낸 키는 그대로 두고, 서식 조항·숙지 목록·평가 항목 참조 문단만 낸 키는
+    그 문서에 이 기준의 적용 선언이 있을 때만 남깁니다. 적용 선언과 같은 별표를 가리킨 서식
+    조항 키도 함께 두어, 같은 별표의 띠 표기 차이가 붙은 키가 종전처럼 하나로 확정되게 합니다.
+    """
+    cache: dict[str, bool] = {}
+    kept: list[tuple[str, int, int]] = []
+    for key, level, priority, boilerplate in keys:
+        if boilerplate:
+            if key not in cache:
+                cache[key] = _pps_boilerplate_key_supported(key, prepared)
+            if not cache[key]:
+                continue
+        kept.append((key, level, priority))
+    return kept
+
+
 def _pps_tech_rule_key(text: _NormalizedText) -> str | None:
     """조달청 기술용역 기준을 적용·준용한다고 적힌 문장을 찾습니다."""
     compact = text.compact
@@ -3875,6 +4217,8 @@ def _local_gwangju_title_rule_key(
 def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
+    *,
+    legacy_selection: bool = False,
 ) -> str | None:
     """문서 전체에서 별표를 하나로 확정합니다.
 
@@ -3887,12 +4231,18 @@ def _document_rule_key_base(
     기준만 인용한 문장의 키가 함께 나오면, 원문 근거가 강한 별표 문장의 키를 씁니다.
     경상북도는 인용 예규 번호나 공고일로 판본을 먼저 정하고 그 판본의 별표 번호 체계로
     세부유형을 다시 읽습니다(_gb_edition_rule_key).
+
+    legacy_selection 은 인용 인식 확장(A6) 이전의 선택 규칙입니다. 등급이 같은 키가
+    갈릴 때 근거 파일 우선순위로 고르지 않고(`_pps_declared_keys` 의 서식 조항 판정과
+    `@under` 접미 정규화도 쓰지 않습니다) 둘 이상이면 키를 비웁니다. main 의 기준 경로
+    선택 규칙과 같으며, 확장이 만든 키의 판본이 main 이 내던 판본을 덮어쓰는지
+    대조하는 데만 씁니다(`_pps_facility_edition_by_main_rules`).
     """
-    keys: list[tuple[str, int]] = []
     # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
     compacts = [text.compact for _segment, text in prepared]
     gb_edition = _gb_document_edition(compacts, notice_date)
     local_editions = _local_document_editions(compacts, notice_date)
+    keys: list[tuple[str, int, int, bool]] = []
 
     def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
         if key is None:
@@ -3988,9 +4338,18 @@ def _document_rule_key_base(
                         key = mapped_local  # type: ignore[assignment]
             if key is not None:
                 level = _KEY_BASIS_NEIGHBOR
-        if key is not None and (key, level) not in keys:
-            keys.append((key, level))
-    if not keys:
+        if key is not None:
+            # 서식 조항·숙지 목록·항목 참조 문단에서만 나온 키를 가려내도록 표시합니다.
+            boilerplate = level != _KEY_BASIS_NEIGHBOR and _pps_boilerplate_only(text)
+            item = (key, level, _file_priority(_segment.file_name), boilerplate)
+            if item not in keys:
+                keys.append(item)
+    declared = (
+        [(key, level, priority) for key, level, priority, _boilerplate in keys]
+        if legacy_selection
+        else _pps_declared_keys(keys, prepared)
+    )
+    if not declared:
         for _segment, text in prepared:
             split_key = _local_split_citation_rule_key(_local_sentences(text))
             if split_key is not None:
@@ -4034,10 +4393,76 @@ def _document_rule_key_base(
             return word_key
         # 시·도·조달청·행안부 판정이 하나도 확정되지 않은 문서만 기관 자체 기준
         # 레지스트리를 봅니다. 이미 키가 있으면 그 키를 바꾸지 않습니다.
-        return _institution_registry_key(prepared, notice_date)
-    best_level = max(level for _key, level in keys)
-    best = list(dict.fromkeys(key for key, level in keys if level == best_level))
-    return best[0] if len(best) == 1 else None
+        registry_key = _institution_registry_key(prepared, notice_date)
+        if registry_key is not None:
+            return registry_key
+        return None
+    best_level = max(level for _key, level, _priority in declared)
+    if legacy_selection:
+        # 확장 이전(main) 선택 규칙: 같은 등급의 키가 둘 이상이면 하나를 고르지 않습니다.
+        legacy_best = list(
+            dict.fromkeys(key for key, level, _priority in declared if level == best_level)
+        )
+        return legacy_best[0] if len(legacy_best) == 1 else None
+    level_keys = [(key, priority) for key, level, priority in declared if level == best_level]
+    # 같은 등급에서 키가 갈리면 근거 파일의 우선순위가 높은 쪽을 씁니다(공고문 > 첨부
+    # 예규 전문). 첨부 예규 전문의 별표 목록과 공고문의 적용 별표가 동률로 잡히던
+    # 공고(CITE 조사 원인 A6)를 공고문 지목으로 확정하기 위해서입니다.
+    best_priority = max(priority for _key, priority in level_keys)
+    best = list(dict.fromkeys(key for key, priority in level_keys if priority == best_priority))
+    if len(best) == 1:
+        return best[0]
+    # 같은 별표의 띠 표기 차이(@under)만 남았으면 접미를 뗀 규칙 ID 로 확정합니다.
+    # 별표 번호가 같으므로 띠는 판별기가 DB 추정가격으로 다시 고릅니다.
+    bases = list(
+        dict.fromkeys(
+            key[: -len(PPS_DECLARED_UNDER_SUFFIX)]
+            if key.endswith(PPS_DECLARED_UNDER_SUFFIX)
+            else key
+            for key in best
+        )
+    )
+    return bases[0] if len(bases) == 1 else None
+
+
+def _wide_document_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """기준 인용을 넓게 읽어 문서의 별표 하나를 회복합니다(원인 A1~A9).
+
+    기존 경로(표준 표·시·도 규칙·잔여 규칙·행 선택 규칙·기관 레지스트리)가 규칙 키를 하나도
+    내지 못한 문서에만 호출합니다. 그래야 이미 키가 나온 공고의 판정을 흔들지 않습니다. 후보가
+    여럿이면 근거 등급이 높은 쪽, 그다음 근거 파일 우선순위가 높은 쪽을 씁니다.
+    """
+    keys: list[tuple[str, int, int, bool]] = []
+    for segment, text in prepared:
+        priority = _file_priority(segment.file_name)
+        # 서식 조항·숙지 목록·항목 참조 문단만으로 키를 정하지 않도록 문단 단위로 표시합니다.
+        boilerplate = _pps_boilerplate_only(text)
+        for wide_key, wide_level in _pps_citation_rule_keys(text):
+            item = (wide_key, wide_level, priority, boilerplate)
+            if item not in keys:
+                keys.append(item)
+    declared = _pps_declared_keys(keys, prepared)
+    if not declared:
+        return None
+    best_level = max(level for _key, level, _priority in declared)
+    level_keys = [(key, priority) for key, level, priority in declared if level == best_level]
+    best_priority = max(priority for _key, priority in level_keys)
+    best = list(dict.fromkeys(key for key, priority in level_keys if priority == best_priority))
+    if len(best) != 1:
+        bases = list(
+            dict.fromkeys(
+                key[: -len(PPS_DECLARED_UNDER_SUFFIX)]
+                if key.endswith(PPS_DECLARED_UNDER_SUFFIX)
+                else key
+                for key in best
+            )
+        )
+        if len(bases) != 1:
+            return None
+        best = bases
+    return _pps_cited_edition_rule_key(best[0], prepared)
 
 
 # 공고문이 인쇄한 낙찰하한율입니다. 별표 1 하나가 '단순노무 외'와 '단순노무' 행을
@@ -5230,6 +5655,55 @@ def _rowimpl_rule_key(
     return _rowimpl_pps_facility_key(prepared, notice_date, rate)
 
 
+def _pre_citation_widening_view(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[TextSegment, _NormalizedText]]:
+    """인용 인식 확장(A5) 이전 시야의 문단 목록입니다.
+
+    제어문자(Cc)를 지우지 않고 정규화합니다. 확장 이전 판정기(main)가 이 문서를 보던
+    시야이며, 확장으로 새로 읽힌 인용이 main 이 내던 키의 판본을 덮어쓰는지 대조할 때만
+    씁니다. 판정 결과의 근거를 만드는 데는 쓰지 않습니다.
+    """
+    return [
+        (segment, _normalize(segment.text, keep_control_chars=True)) for segment, _text in prepared
+    ]
+
+
+def _pps_facility_edition_by_main_rules(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    key: str,
+) -> str:
+    """기준 경로가 낸 시설분야 별표를 main 행 선택 규칙의 판본으로 맞춥니다.
+
+    A5(제어문자 제거)·A6(동률 해소)은 키가 하나도 없던 공고를 회복하려고 넣은 인용 인식
+    확장입니다. 그 확장이 있어야만 기준 경로가 키를 내는 문서에서는, 기준 경로가 붙이는
+    현행판 기본값(`SERVC_QUAL_POST_20260526_ATTACH_01`)이 main 이 행 선택 규칙으로 내던
+    판본을 덮어씁니다. 인쇄 하한율 87.995% 는 2025-09-01 판 시설분야 별표의 값이므로
+    (`_ROWIMPL_PPS_FACILITY_KEYS`), 확장 이전 시야에서 기준 경로가 키를 내지 못하고
+    잔여 규칙·행 선택 규칙이 같은 시설분야 별표를 다른 판본으로 내면 그 판본을 씁니다.
+
+    확장 이전 시야의 기준 경로가 이미 키를 냈으면(그 키는 main 과 같은 키입니다) 지금
+    키를 그대로 두고, 행 선택 규칙도 키를 내지 못하면(그 공고는 main 에서도 키가 없었고
+    확장이 새로 만든 키입니다) 지금 키를 그대로 둡니다.
+    """
+    if notice_date is None:
+        return key
+    if _pps_key_base(key) != _ROWIMPL_PPS_FACILITY_KEYS[Decimal("89.995")]:
+        return key
+    if _remaining_printed_rate(prepared) != Decimal("87.995"):
+        return key
+    legacy_prepared = _pre_citation_widening_view(prepared)
+    if _document_rule_key_base(legacy_prepared, notice_date, legacy_selection=True) is not None:
+        return key
+    legacy_key, legacy_basis = _remaining_rule_key(legacy_prepared, notice_date)
+    if legacy_key is None and legacy_basis is None:
+        legacy_key = _rowimpl_rule_key(legacy_prepared, notice_date)
+    if legacy_key is None or legacy_key not in _ROWIMPL_PPS_FACILITY_KEYS.values():
+        return key
+    return legacy_key
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -5237,16 +5711,26 @@ def _document_rule_key_with_basis(
     """문서 행 키와 잔여 규칙 근거를 함께 줍니다.
 
     base 키가 있으면 종전처럼 인쇄 하한율로 행을 다시 맞추고 근거는 비웁니다. base 키가
-    없을 때만 잔여 규칙(R-A~R-G)과 ROWSEL 원인 C 규칙(G1~G6·G9·G10)을 차례로 적용하며,
-    두 행 동치로 일반 행 키를 낸 경우에만 근거 표기를 실어 판정 결과의 quote_basis 로
-    남깁니다.
+    없을 때만 잔여 규칙(R-A~R-G)과 ROWSEL 원인 C 규칙(G1~G10)을 차례로 적용하며, 두 행
+    동치로 일반 행 키를 낸 경우에만 근거 표기를 실어 판정 결과의 quote_basis 로 남깁니다.
+    두 규칙도 키를 내지 못하면 인용 인식 확장(원인 A1~A9)으로 기준 인용에서 별표 하나를
+    회복합니다.
+
+    base 키가 인용 인식 확장(A5·A6)으로만 나온 시설분야 별표이고 인쇄율이 다른 판본을
+    가리키면, 확장 이전 판정기(main)의 행 선택 규칙이 내던 판본으로 맞춥니다
+    (`_pps_facility_edition_by_main_rules`).
     """
     key = _document_rule_key_base(prepared, notice_date)
     if key is None:
         remaining_key, basis = _remaining_rule_key(prepared, notice_date)
         if remaining_key is not None or basis is not None:
             return remaining_key, basis
-        return _rowimpl_rule_key(prepared, notice_date), None
+        rowimpl_key = _rowimpl_rule_key(prepared, notice_date)
+        if rowimpl_key is not None:
+            return rowimpl_key, None
+        # 잔여 규칙·행 선택 규칙까지 키를 내지 못한 문서에만 인용 인식 확장(원인 A)을 씁니다.
+        return _wide_document_rule_key(prepared), None
+    key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
 

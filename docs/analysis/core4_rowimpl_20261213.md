@@ -296,3 +296,19 @@ HEAD 이력에 없어 `validate_agent_rules.py` 가 실패하므로, 훅을 우�
   incheon_general_lwlt_mismatch_20261208, local_annex_edition_mapping_audit_20261208,
   ui_unslop_diag_20261213)은 이 브랜치의 원장 정규화가 되돌린 값이라 `main` 값으로 복원했습니다.
   공통 항목 값은 `main` 과 전건 일치하고, 이 브랜치가 더한 원장 항목은 이 문서 한 건입니다.
+
+### 8.7 CITE 인용 인식 확장과 G5 판본 (MAINSYNC2, 2026-12-14)
+
+CITE 브랜치의 A5(제어문자 제거)·A6(동률 해소) 확장은 기준 경로(`_document_rule_key_base`)의 입력과
+선택을 바꾸므로, 확장이 있어야만 기준 경로가 키를 내는 문서에서는 기준 경로의 현행판 기본값
+(`SERVC_QUAL_POST_20260526_ATTACH_01`)이 G5 의 인쇄율 판본을 덮어썼습니다(`R26BK01280303_000`·
+`R26BK01360132_000`, main 은 두 건 모두 `SERVC_QUAL_PRE_20250901_ATTACH_01`).
+
+`src/app/services/method_reclass_rules.py` 의 `_pps_facility_edition_by_main_rules` 가 확장 이전
+시야로 기준 경로·잔여 규칙·행 선택 규칙을 다시 태워, G5 가 같은 시설분야 별표를 다른 판본으로
+내면 그 판본을 씁니다. 확장 이전 시야의 기준 경로가 이미 키를 냈거나 G5 도 키를 내지 못한 문서는
+종전 키를 유지합니다. G5 규칙 자체(인쇄율·시설분야 표지·기준 인용 요구)는 바꾸지 않았습니다.
+
+40,630건 재판정 대조에서 main 키 소실·변경 0건, 신규 키 73건·verdict 변경 8건은 직전 보고와 같은
+집합이고, 판정 차이는 위 2건의 `POST → PRE` 뿐입니다. 상세는
+`docs/analysis/core4_citeimpl_20261213.md` 10절입니다.
