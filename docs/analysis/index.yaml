@@ -4551,3 +4551,9 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_citeimpl_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 'CITE 원인 A 인용 인식 규칙 반영: 확정 64건 중 63건 기대 키 달성, 기존 키 회귀 0, 미확정 4건 원문 근거 기록'

@@ -1,0 +1,241 @@
+"""CITE 조사 원인 A 규칙 시험 (2026-12-13).
+
+`.orca/evidence/core4_cite_20261213.md` 3장 설계안과
+`.orca/evidence/core4_cite_20261213.tsv` 79행의 확정 판정 문장을 문단으로 재현해,
+조달청 일반용역 적격심사 기준 인용이 별표 하나를 확정하는지 고정합니다.
+
+- A5: 추출본의 NUL(U+0000) 제어문자가 기준명을 갈라도 같은 인용으로 읽습니다.
+- A1: 적용 어구가 기준명 뒤 40자를 넘어도 별표·세부유형이 한 창에 있으면 읽습니다.
+- A2: '조달청공고' 삽입, '적격' 누락, '세분기준' 오타, 「」 분리 표기를 같은 기준으로 봅니다.
+- A3: 별표·조문 번호만 지목한 인용을 별표 사상표로 세부유형에 옮깁니다.
+- A7: 날짜·고시번호 꼬리에서 끊긴 문장을 이어 붙입니다.
+- A9: 서술어 없이 별표와 세부유형만 붙은 지목도 인용으로 봅니다.
+- A4: 세부유형 표기가 기준명과 같은 문단의 앞쪽에 있어도 그 별표로 확정합니다.
+- A8: '준용'을 적용 어구로 읽습니다.
+- A6: 같은 등급의 키가 갈리면 근거 파일 우선순위가 높은 키를 쓰고, 같은 별표의 띠
+  표기 차이(@under)만 남으면 접미를 뗀 규칙 ID 로 확정합니다.
+
+음성 시험은 원문 지목이 없는 공고(기준명만·참고 규정 나열), 사설 번호로 매긴 첨부
+기준표, 금액 띠를 밝히지 않은 수요기관지정형에 키가 붙지 않는지 확인합니다.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
+
+FACILITY = "SERVC_QUAL_POST_20260526_ATTACH_01"
+FREIGHT_UNDER = "SERVC_QUAL_POST_20260526_ATTACH_10"
+FREIGHT_OVER = "SERVC_QUAL_POST_20260526_ATTACH_11"
+NOTICE_DATE = date(2026, 1, 5)
+DECISION = (
+    "나.예정가격이하로서낙찰하한율(87.995%)이상최저가격으로입찰한자순으로"
+    "적격심사를하여종합평점85점이상인자를낙찰자로결정합니다."
+)
+
+
+def _judge(*paragraphs: tuple[str, str]) -> str | None:
+    """문단 목록을 판정해 규칙 키를 돌려줍니다(적격심사 확정일 때만)."""
+    segments = [
+        TextSegment(file_name=file_name, location=f"{file_name}#문단 {index}", text=text)
+        for index, (file_name, text) in enumerate(paragraphs)
+    ]
+    verdict = judge_notice_texts(segments, notice_date=NOTICE_DATE)
+    assert verdict.verdict == "qualification"
+    return verdict.rule_key
+
+
+def test_a5_control_chars_keep_standard_name() -> None:
+    """NUL 제어문자가 기준명 글자 사이에 있어도 시설분야 별표 2 인용으로 읽습니다."""
+    paragraph = (
+        "-조달청\u0000일반용역\u0000적격심사\u0000세부기준\u0000제5조제1항제2호[별표2] "
+        "(시설분야용역적격심사:추정가격5억원미만)"
+    )
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+
+
+def test_a1_citation_verb_beyond_forty_chars() -> None:
+    """적용 어구가 공고번호·별표 표기 뒤로 밀려도 같은 인용으로 읽습니다."""
+    paragraph = (
+        "낙찰자결정방법:적격심사가.본용역은「조달청일반용역적격심사세부기준"
+        "(조달청공고제2025-257호,시행2025.9.1.)[별표2]시설분야용역적격심사"
+        "(추정가격5억원미만)」에의하여적격심사를실시하여종합평점85점이상인자를낙찰자로결정합니다."
+    )
+    assert _judge(("입찰공고문.hwp", paragraph)) == FACILITY
+
+
+def test_a2_inserted_office_word() -> None:
+    """'조달청공고'가 기준명에 삽입된 표기를 같은 기준으로 읽습니다."""
+    paragraph = (
+        "나.예정가격이하로서최저가격으로입찰한순으로조달청공고일반용역적격심사세부기준"
+        "(입찰공고일기준)시설분야용역추정가격5억원미만(87.995%)에따라계약이행능력을"
+        "심사·평가하여낙찰자를결정합니다."
+    )
+    assert _judge(("입찰공고문.hwpx", paragraph), ("입찰공고문.hwpx", DECISION)) == FACILITY
+
+
+def test_a2_missing_qualification_word() -> None:
+    """'적격'이 빠진 표기('조달청일반용역심사세부기준')도 같은 기준으로 읽습니다."""
+    paragraph = (
+        "1)평가기준은조달청일반용역심사세부기준제5조제1항제2호"
+        "(시설분야용역추정가격5억원미만)를적용합니다."
+    )
+    assert (
+        _judge(("1_안내(유인경비)청소용역입찰공고.hwp", paragraph), ("입찰공고문.hwp", DECISION))
+        == FACILITY
+    )
+
+
+def test_a2_typo_sebun_basis() -> None:
+    """'세분기준' 오타 표기도 같은 기준으로 읽고, 첨부 기준표의 별표 2 로 확정합니다."""
+    announcement = (
+        "가.예정가격의87.995%이상으로견적서를제출한자중"
+        "조달청일반용역적격심사세분기준에따른적격심사결과(85점이상)로선정합니다."
+    )
+    sheet = (
+        "[시설분야용역적격심사(조달청일반용역적격심사세부기준).hwp][별표2](제5조제1항제2호관련)"
+        "시설분야용역적격심사1.심사항목및배점한도(단위:점)구분심사분야심사항목배점한도"
+    )
+    assert (
+        _judge(
+            ("입찰공고문.hwp", announcement),
+            ("적격심사 기준표.zip#file 2", sheet),
+            ("입찰공고문.hwp", DECISION),
+        )
+        == FACILITY
+    )
+
+
+def test_a2_bracket_split_and_freight_annex() -> None:
+    """「」가 조달청과 기준명을 갈라도 별표 5의2 화물 인용으로 읽습니다."""
+    paragraph = (
+        "나.적격심사대상입니다.(조달청「일반용역적격심사세부기준」[별표5의2]"
+        "화물육상운송용역적격심사적용)"
+    )
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FREIGHT_UNDER
+
+
+def test_a3_annex_number_only() -> None:
+    """별표 번호만 지목한 인용을 시설분야 별표 2 로 옮깁니다."""
+    paragraph = "-조달청일반용역적격심사세부기준(조달청공고제2026-390호)별표2적용"
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+
+
+def test_a3_fifth_article_mapping() -> None:
+    """제5조제1항제2호 지목을 시설분야 별표로 옮깁니다."""
+    paragraph = "나.적격심사평가기준은조달청일반용역적격심사세부기준제5조제1항제2호입니다."
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+
+
+def test_a9_designation_without_predicate() -> None:
+    """서술어 없이 별표와 세부유형만 붙은 지목도 인용으로 봅니다."""
+    paragraph = "나.적격심사대상용역입니다[조달청일반용역적격심사세부기준별표2시설분야용역]"
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+
+
+def test_a7_split_citation_recovers_key() -> None:
+    """날짜 표기에서 조각난 인용도 적용 어구 창을 넓힌 경로로 별표를 확정합니다."""
+    paragraph = (
+        "나.본건은조달청일반용역적격심사세부기준(조달청제2026-390호,2026. 7. 24.)"
+        "[별표2.시설분야용역(추정가격5억원미만)]에의거적격심사를실시하여"
+        "종합평점85점이상인자를낙찰자로결정합니다."
+    )
+    assert _judge(("입찰공고문.hwp", paragraph)) == FACILITY
+
+
+def test_a4_marker_earlier_in_same_paragraph() -> None:
+    """낙찰하한율 표기의 시설분야가 기준명보다 160자 넘게 앞서 있어도 그 별표로 확정합니다."""
+    paragraph = (
+        "가.「국가를당사자로하는계약에관한법률시행령」제42조제1항에의거예정가격이하로서"
+        "낙찰하한율을기점으로최저가격으로입찰한자(업체)의순으로적격심사하여낙찰자를결정합니다."
+        "(낙찰하한율〈일반용역-시설분야〉:예정가격대비87.995%,적격심사통과점수85점이상을적용)"
+        "나.본입찰은동일가격입찰에대해전자조달시스템을통해자동으로추첨하는방식이적용됩니다."
+        "다.예정가격결정:기초금액±2%범위내에서복수예비가격15개를작성하여그중다순위로선택된"
+        "4개번호에해당하는예비가격의산술평균가를예정가격으로합니다."
+        "6.적격심사및계약체결가.적격심사기준은계약예규및조달청공고(제2025-257호,2025.6.26.)에"
+        "의한「조달청일반용역적격심사세부기준」을적용합니다."
+    )
+    assert _judge(("붙임 1. 입찰공고문.pdf", paragraph)) == FACILITY
+
+
+def test_a8_junyong_verb() -> None:
+    """'준용'을 적용 어구로 읽어 시설분야 별표로 확정합니다."""
+    paragraph = "가.조달청일반용역적격심사세부기준준용(시설분야용역,추정가격5억원이상)"
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+
+
+def test_a6_notice_file_wins_same_level_tie() -> None:
+    """같은 등급에서 키가 갈리면 공고문 근거를 첨부 기준표보다 먼저 씁니다."""
+    notice = (
+        "나.「국가를당사자로하는계약에관한법률시행령」제42조제1항및"
+        '조달청일반용역적격심사세부기준(별표2"추정가격5억원미만시설분야용역적격심사")에의거'
+        "예정가격이하로서낙찰하한율(87.995%)이상최저가격으로입찰한자순으로적격심사를실시하여"
+        "종합평점85점이상인자를낙찰자로결정합니다."
+    )
+    sheet = (
+        "[별표6](제5조제1항제2호관련)보험용역적격심사1.심사항목및배점한도(단위:점)"
+        "조달청일반용역적격심사세부기준[별표6]보험용역적격심사적용"
+    )
+    assert _judge(("1. 입찰공고문.hwp", notice), ("적격심사 기준표.zip#file 1", sheet)) == FACILITY
+
+
+def test_a6_under_suffix_tie_resolves_to_base() -> None:
+    """같은 별표의 띠 표기 차이만 남으면 접미를 뗀 규칙 ID 로 확정합니다."""
+    under = (
+        "가.조달청일반용역적격심사세부기준(고시금액미만)[별표5의2]화물육상운송용역적격심사적용"
+        "하여낙찰자를결정합니다."
+    )
+    plain = "나.조달청일반용역적격심사세부기준[별표5의2]화물육상운송용역적격심사에따라평가합니다."
+    assert _judge(("1. 입찰공고문.hwp", under), ("1. 입찰공고문.hwp", plain)) == FREIGHT_UNDER
+
+
+def test_positive_freight_over_threshold() -> None:
+    """고시금액 이상을 밝힌 화물 별표 5의2 인용은 상위 띠 별표로 확정합니다."""
+    paragraph = (
+        "다.조달청「일반용역적격심사세부기준」(고시금액이상)[별표5의2]화물육상운송용역적격심사"
+        "에따라낙찰자를결정합니다."
+    )
+    assert _judge(("입찰공고문.hwp", paragraph)) == FREIGHT_OVER
+
+
+def test_negative_standard_name_only_gets_no_key() -> None:
+    """기준명만 인용하고 별표·세부유형 지목이 없으면 키를 붙이지 않습니다."""
+    paragraph = "가.본입찰은조달청일반용역적격심사세부기준에의한적격심사대상입니다."
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) is None
+
+
+def test_negative_reference_regulation_list_gets_no_key() -> None:
+    """잔여 조항에서 기준명만 나열한 문장은 적용 지목으로 세지 않습니다."""
+    paragraph = (
+        "나.본공고에정한사항외에는국가를당사자로하는계약에관한법률,동법시행령및시행규칙,"
+        "조달청일반용역적격심사세부기준(조달청공고제2023-53호),전자입찰특별유의서,본회규정,"
+        "과업지시서(첨부)등을준용합니다."
+    )
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) is None
+
+
+def test_negative_private_annex_numbering_gets_no_key() -> None:
+    """사설 번호로 매긴 첨부 심사기준 묶음은 적용 지목으로 세지 않습니다."""
+    sheet = (
+        "[붙임4_심사기준일체/[별표0]시설분야용역적격심사(조달청일반용역적격심사세부기준).hwpx]"
+        "[별표0](제5조제1항제2호관련)시설분야용역적격심사1.심사항목및배점한도(단위:점)"
+    )
+    announcement = (
+        "나.본공고에정한사항외에는국가를당사자로하는계약에관한법률및조달청일반용역"
+        "적격심사세부기준(조달청공고제2023-53호)등을준용합니다."
+    )
+    assert (
+        _judge(
+            ("01. (공고) (붙임4) 심사기준 일체.zip#file 1", sheet),
+            ("01. (공고) 입찰공고.hwp", announcement),
+            ("01. (공고) 입찰공고.hwp", DECISION),
+        )
+        is None
+    )
+
+
+def test_negative_designated_type_without_band_gets_no_key() -> None:
+    """금액 띠를 밝히지 않은 수요기관지정형은 별표 19 를 대표값으로 고르지 않습니다."""
+    paragraph = "○적격심사기준은조달청「일반용역적격심사세부기준」중수요기관지정형을적용합니다."
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) is None
