@@ -75,7 +75,9 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # 2026-12-12 4개 업종 기관 자체 기준(E) 대구교통공사·안산도시개발(주)·한국마사회
     # 3종 추가로 f37501c91f5cf496 -> 2dd41dc8b4146cd7 로 갱신했습니다. LOCAL_RULES 와
     # 전체 규칙 목록 지문은 그대로입니다.
-    "INSTITUTION_RULES": "2dd41dc8b4146cd7",
+    # 2026-12-13 같은 취지로 한국부동산원·대구 애락원·우면산인프라웨이 3종을 더해
+    # 2dd41dc8b4146cd7 -> e0c25ea83057b554 로 갱신했습니다.
+    "INSTITUTION_RULES": "e0c25ea83057b554",
 }
 
 # main 의 vars(evaluation_rules) 이름 목록. 비공개 이름(_ 로 시작)도 포함합니다.

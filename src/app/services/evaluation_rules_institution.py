@@ -4102,20 +4102,15 @@ INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     # 등록하지 않은 E 대상과 사유:
     # - 주택관리공단(주) 4건: 세부기준이 "평가점수 합계의 평균으로 낙찰업체 선정"만 정하고
     #   적격통과점수 조항이 없어 통과점수를 추정하지 않았다.
-    # - 재단법인 대구 애락원: 첨부 세부기준에 제정·개정·시행일이 인쇄되어 있지 않고,
-    #   배점표인 [별표 2]가 기준명과 다른 문단에 있어 인용 문맥도 성립하지 않는다.
-    # - 우면산인프라웨이(주): 표지에 "2026. 01."만 인쇄되어 일자 시행일이 없고, 기준명과
-    #   [별표 1]이 같은 문단에 나오지 않아 인용 문맥이 성립하지 않는다.
     # - 서울주택도시개발공사·서울에이아이재단·서울시립문래청소년수련관 3건(서울시 기준),
     #   여수시도시관리공단 2건(행정안전부 예규 제373호), 재단법인부산문화회관 1건(부산광역시
     #   기준): 기관 자체 기준이 아니라 시·도 기준·예규 인용이라 지역·예규 규칙 경로의 일이다.
     # - 인천공항시설관리(주)·한국석유공사 2곳 4건: 이미 별표 6·9 규칙이 등록되어 있어 값이
     #   같으므로 새 ID 를 만들지 않았다.
-    # - 한국부동산원 1건: 원문 값은 확보했지만 등록을 보류했다. 이 기관은 공고마다 첨부서류.zip
-    #   에 세부기준 전문을 함께 넣어, INSTW2 가 문서 전체에서 별표 인용을 보는 구조상
-    #   [별표 3] 청소·경비 규칙이 별표 2(일반용역)를 적용한 보험·자동차튜닝·특송 공고에도
-    #   붙는다(전수 재판정에서 대상 밖 새 키 7건). 잘못된 배점을 조용히 적용하느니 규칙을
-    #   두지 않고, 매칭을 공고문 자기 인용으로 좁히는 후속 과업으로 넘긴다.
+    # - 한국부동산원 1건·재단법인 대구 애락원 1건·우면산인프라웨이(주) 1건: 처음에는 인용
+    #   문맥이 성립하지 않거나(애락원·우면산) 첨부 세부기준 전문의 다른 별표까지 붙어(부동산원,
+    #   대상 밖 7건) 등록을 보류했다. 매칭을 발주 문서 본문의 자기 인용이나 발주기관 = 기준
+    #   제정 기관으로 좁힌 뒤 세 규칙을 아래에 등록했다(_NOTICE_BODY_CITATION_RULE_IDS).
     # ---------------------------------------------------------------------
     # 대구교통공사 일반용역 적격심사 세부기준(2024.10.25. 개정전문). 원문 파일
     # data/sources/qualification/files/daegu_transit/e21c14e7e04e_…hwpx.txt(sha256 e21c14e7e04e…).
@@ -4250,6 +4245,134 @@ INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
                 f"{_SRC_INST_CORE4_E}:3.1",
                 "0.94",
                 "45",
+            ),
+        ),
+        quant_table=False,
+    ),
+    # 한국부동산원 적격심사 세부기준(타법개정 2026.8.13) [별표 3] 청소·경비 용역입니다. 원문
+    # data/sources/qualification/files/reb/b756bff0331d_첨부서류.zip.txt(sha256 b756bff0331d…).
+    # 별표 3 표는 추정가격 2억원 이상(이행실적 20+경영상태 15+신인도 +3~-2 = 수행능력 35,
+    # 근로조건 5, 입찰가격 60)과 2억원 미만(15+10+신인도 +3~-2 = 25, 근로조건 5, 입찰가격
+    # 70)을 인쇄합니다. 입찰가격 평점은 "배점한도 - 5 x |(91/100 - 입찰가격/예정가격)x100|",
+    # 94% 이상은 94% 점수(55/45점), 최저 2점이며 통과점수는 제8조 85점입니다. 2억원 미만
+    # 낙찰하한율 87.995% 는 이 공고문 R26BK01819294 쪽 3 인쇄값이고, 2억원 이상 구간은
+    # 별표 3 이 하한율을 인쇄하지 않아 비웁니다.
+    _institution_rule(
+        "SERVC_INST_REB_20260813_CLEANING_SECURITY",
+        institution_name="한국부동산원",
+        institution_code="B554388",
+        institution_aliases=("부동산원",),
+        service_type="CLEANING_SECURITY",
+        table_name="한국부동산원 적격심사 세부기준 (청소·경비 용역)",
+        description="한국부동산원 별표 3 청소·경비 용역 2구간",
+        effective_date="2026-08-13",
+        source=f"{_SRC_INST_CORE4_E}:3.1, 3.2, 3.3 (별표 3, 제8조)",
+        patterns=("청소·경비", "청소,경비"),
+        bands=(
+            _inst_band(
+                "200000000",
+                "70",
+                "5",
+                "91",
+                "85",
+                "87.995",
+                "별표 3 청소·경비 · 추정가격 2억원 미만",
+                f"{_SRC_INST_CORE4_E}:3.1, 3.3",
+                "0.94",
+                "55",
+            ),
+            _inst_band(
+                None,
+                "60",
+                "5",
+                "91",
+                "85",
+                None,
+                "별표 3 청소·경비 · 추정가격 2억원 이상",
+                f"{_SRC_INST_CORE4_E}:3.1",
+                "0.94",
+                "45",
+            ),
+        ),
+        quant_table=False,
+    ),
+    # 재단법인 대구 애락원 단순노무용역 적격심사 세부기준입니다. 원문
+    # data/sources/qualification/files/daegu_aerakwon/32e718251b9e_애락원 단순노무용역 적격심사
+    # 세부기준.hwp.txt(sha256 32e718251b9e…). [별표 2]는 5억원 이상(이행실적 25+경영상태
+    # 20+신인도 +5~-5 = 수행능력 45, 근로조건 5, 입찰가격 50)과 5억원 미만(15+10+신인도 =
+    # 25, 근로조건 5, 입찰가격 70)을 인쇄합니다. 입찰가격 평점은 "배점한도 - 20 x
+    # |(1 - 입찰가격/예정가격)x100|", 최저 2점이고 통과점수 85점은 공고문 R26BK01857655
+    # 문단 27 인쇄값입니다. 이 기준에는 제정·개정·시행일이 인쇄되어 있지 않아, 다른 판본을
+    # 만들지 않고 첨부 원문이 확인된 가장 이른 공고일(2026-11-26)을 그 공고에 첨부된 판본의
+    # 효력 시작으로 두고 종료는 열어 둡니다. 낙찰하한율 100% 는 공고문 인쇄값이며 5억원 이상
+    # 구간은 인쇄값이 없어 비웁니다.
+    _institution_rule(
+        "SERVC_INST_AERAKWON_20261126_SIMPLE_LABOR",
+        institution_name="재단법인 대구 애락원",
+        institution_code="Z005416",
+        institution_aliases=("(재)애락원", "(재)대구애락원", "대구애락원"),
+        service_type="SIMPLE_LABOR",
+        table_name="재단법인 대구 애락원 단순노무용역 적격심사 세부기준",
+        description="애락원 단순노무용역 별표 2 2구간",
+        effective_date="2026-11-26",
+        source=f"{_SRC_INST_CORE4_E}:3.1, 3.2, 3.3 (별표 2)",
+        patterns=("단순노무용역",),
+        bands=(
+            _inst_band(
+                "500000000",
+                "70",
+                "20",
+                "100",
+                "85",
+                "100",
+                "별표 2 단순노무용역 · 추정가격 5억원 미만",
+                f"{_SRC_INST_CORE4_E}:3.1",
+            ),
+            _inst_band(
+                None,
+                "50",
+                "20",
+                "100",
+                "85",
+                None,
+                "별표 2 단순노무용역 · 추정가격 5억원 이상",
+                f"{_SRC_INST_CORE4_E}:3.1",
+            ),
+        ),
+        quant_table=False,
+    ),
+    # 우면산인프라웨이(주) 적격심사 세부평가기준(시설분야 일반용역)입니다. 원문
+    # data/sources/qualification/files/woomyeonsan/4f81440c1652_적격심사 세부평가기준_우면산
+    # 인프라웨이(주).hwp.txt(sha256 4f81440c1652…). [별표 1]은 수행능력 40(도로터널·지하차도
+    # 청소 이행실적 30+경영상태 10)+입찰가격 60이고, 입찰가격 평점은 "60 - 4 x
+    # |(88/100 - 입찰가격/예정가격)x100|", 89.25% 이상은 55점, 최저 2점입니다. 통과점수
+    # 90점은 같은 기준 Ⅳ.1 인쇄값이고 낙찰하한선 87.745% 는 이 공고 R26BK01270427 과업지시서
+    # 문단 54 인쇄값입니다. 표지에 "2026. 01."만 있어 일자 시행일이 없으므로 다른 판본을
+    # 만들지 않고 첨부 원문이 확인된 공고일(2026-01-13)을 그 공고에 첨부된 판본의 효력
+    # 시작으로 두고 종료는 열어 둡니다.
+    _institution_rule(
+        "SERVC_INST_WOOMYEONSAN_20260113_FACILITY",
+        institution_name="우면산인프라웨이(주)",
+        institution_code="ZT03302",
+        institution_aliases=("우면산인프라웨이주식회사", "우면산인프라웨이"),
+        service_type="FACILITY",
+        table_name="우면산인프라웨이(주) 적격심사 세부평가기준 (시설분야 일반용역)",
+        description="우면산인프라웨이(주) 별표 1 시설분야 일반용역 1구간",
+        effective_date="2026-01-13",
+        source=f"{_SRC_INST_CORE4_E}:3.1, 3.2, 3.3 (별표 1, Ⅳ.1)",
+        patterns=("시설분야일반용역", "시설분야"),
+        bands=(
+            _inst_band(
+                None,
+                "60",
+                "4",
+                "88",
+                "90",
+                "87.745",
+                "별표 1 시설분야 일반용역",
+                f"{_SRC_INST_CORE4_E}:3.1, 3.2",
+                "0.8925",
+                "55",
             ),
         ),
         quant_table=False,
@@ -4672,6 +4795,21 @@ _INSTITUTION_SELF_REFERENCES = (
 )
 _INSTITUTION_SELF_REFERENCE_WINDOW = 6
 _INSTITUTION_CITATION_WINDOW = 40
+# 첨부 세부기준 전문에 모든 별표를 실어 보내는 기관은, 문서 전체에서 별표 인용을 보면 그
+# 기관이 다른 용역에 쓰는 별표까지 붙습니다(한국부동산원은 별표 2 일반용역 공고에 별표 3
+# 청소·경비가 붙었다). 아래 규칙은 발주 문서(공고문 본문)가 기준명과 그 별표를 함께
+# 인용했거나, 별표 없이 기준명만 인용하면서 발주기관이 기준 제정 기관일 때만 연결합니다.
+# 공고문이 첨부되지 않은 공고는 발주기관 대표이사 서명이 남은 문서로만 인정합니다.
+_NOTICE_BODY_CITATION_RULE_IDS = frozenset(
+    {
+        "SERVC_INST_REB_20260813_CLEANING_SECURITY",
+        "SERVC_INST_AERAKWON_20261126_SIMPLE_LABOR",
+        "SERVC_INST_WOOMYEONSAN_20260113_FACILITY",
+    }
+)
+# 발주기관이 자기 문서에 서명한 표기입니다. 공고문이 첨부되지 않은 공고에서 발주기관과
+# 기준 제정 기관이 같은지를 가리는 데만 씁니다.
+_INSTITUTION_ISSUER_SIGNATURE = "대표이사"
 
 
 def _compact_institution_text(text: str) -> str:
@@ -4817,6 +4955,72 @@ def _institution_self_reference(
     )
 
 
+def _institution_annexes_near_span(compact: str, span: tuple[int, int]) -> set[str]:
+    """기준명 인용 좌우 창 안에 인쇄된 별표 번호를 모읍니다."""
+    window = compact[
+        max(0, span[0] - _INSTITUTION_CITATION_WINDOW) : span[1] + _INSTITUTION_CITATION_WINDOW
+    ]
+    return {match.group(1).replace(" ", "") for match in _INSTITUTION_ANNEX_REF.finditer(window)}
+
+
+def _institution_signed_document(rule: EvaluationRule, compacts: Sequence[str]) -> bool:
+    """발주기관 이름 바로 뒤에 대표이사 서명 표기가 붙은 문서가 있는지 봅니다."""
+    names = _institution_names(rule)
+    for compact in compacts:
+        for name in names:
+            for match in re.finditer(re.escape(name), compact):
+                if compact[match.end() :].startswith(_INSTITUTION_ISSUER_SIGNATURE):
+                    return True
+    return False
+
+
+def _institution_notice_body_citation(
+    rule: EvaluationRule,
+    notice_compacts: Sequence[str],
+    compacts: Sequence[str],
+    annex: str,
+) -> bool:
+    """발주 문서 본문이 이 기준과 그 별표를 인용했는지 봅니다.
+
+    공고문 계열 문서가 있으면 그 문서 안에서만 기준명 인용을 찾습니다. 기준명 바로 앞뒤에
+    기관명이나 자기 지칭("우리 원")이 붙은 인용만 이 기관의 기준으로 보고, 그 창에 다른
+    별표가 인쇄되어 있으면 규칙의 별표와 같을 때만 인정합니다. 별표 없이 기준명만 인용했으면
+    공고문에 기준 제정 기관 이름이 함께 적혀 있을 때만 인정합니다. 공고문이 첨부되지 않은
+    공고는 발주기관 대표이사 서명이 남은 문서로만 인정합니다.
+    """
+    standard = _institution_standard_name(rule)
+    if standard is None:
+        return False
+    if not notice_compacts:
+        return _institution_signed_document(rule, compacts)
+    names = _institution_names(rule)
+    document = "".join(notice_compacts)
+    spans = [
+        (compact, span)
+        for compact in notice_compacts
+        for span in _institution_standard_spans(compact, standard, names)
+    ]
+    markers = (*names, *_INSTITUTION_SELF_REFERENCES)
+    attributed = [
+        (compact, span)
+        for compact, span in spans
+        if _institution_name_near_span(
+            compact, span, markers, window=_INSTITUTION_SELF_REFERENCE_WINDOW
+        )
+    ]
+    if not attributed:
+        return False
+    cited_other_annex = False
+    for compact, span in attributed:
+        annexes = _institution_annexes_near_span(compact, span)
+        if annex in annexes:
+            return True
+        cited_other_annex = cited_other_annex or bool(annexes)
+    if cited_other_annex:
+        return False
+    return any(name in document for name in names)
+
+
 def match_institution_registry_rule_key(
     texts: Sequence[str],
     *,
@@ -4829,7 +5033,9 @@ def match_institution_registry_rule_key(
     적격심사 문맥에서 인용하고 기관명·별칭이 기준명 가까이에 있습니다. (b) 공고문이
     그 기관이 발주한 문서이고, 적격심사 조항이 "우리 공사"처럼 자기 기준을 지칭합니다.
     기준명과 세부유형·별표가 같은 문단에 붙어 있어야 하고, 공고일이 시행일 이상·폐지일
-    미만인 판본만 후보로 둡니다. 후보가 하나로 좁혀지지 않으면 추정하지 않고 None 을
+    미만인 판본만 후보로 둡니다. _NOTICE_BODY_CITATION_RULE_IDS 규칙은 문서 전체 인용
+    대신 발주 문서 본문의 인용만 보고, 기준명 옆에 다른 별표를 인쇄했으면 그 별표가
+    다를 때 키를 주지 않습니다. 후보가 하나로 좁혀지지 않으면 추정하지 않고 None 을
     돌려줍니다.
     """
     if notice_date is None:
@@ -4860,6 +5066,11 @@ def match_institution_registry_rule_key(
             for span in _institution_standard_spans(compact, standard, names)
         ]
         if not spans:
+            continue
+        if rule.rule_id in _NOTICE_BODY_CITATION_RULE_IDS:
+            if not _institution_notice_body_citation(rule, notice_compacts, compacts, annex):
+                continue
+            matched.append(rule.rule_id)
             continue
         if not any(
             _institution_annex_with_service_type(rule, compact, annex) for compact, _span in spans
