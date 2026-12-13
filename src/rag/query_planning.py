@@ -18,6 +18,7 @@ from src.app.models.bids import CATEGORY_LABELS
 from src.rag.industry_terms import (
     INDUSTRY_QUESTION_NOISE_SUFFIXES,
     INDUSTRY_TERM_KEYWORDS,
+    INDUSTRY_TITLE_EMBEDDED_TERMS,
     INDUSTRY_TITLE_NOISE_TERMS,
 )
 
@@ -1454,12 +1455,19 @@ def extract_industry_term(query: str) -> dict[str, Any]:
     matches: list[tuple[int, str]] = []
     for label, keywords in INDUSTRY_TERM_KEYWORDS.items():
         noise_terms = INDUSTRY_TITLE_NOISE_TERMS.get(label, ())
+        embedded_terms = INDUSTRY_TITLE_EMBEDDED_TERMS.get(label, ())
         for keyword in keywords:
-            # 잡음 낱말이 키워드로 시작하면("청소차") 키워드 뒤 나머지("차")를
-            # 꼬리로 보고, 기관명 꼬리("공단")와 함께 인식에서 제외합니다.
+            # 잡음 낱말이나 다른 뜻의 낱말이 키워드로 시작하면("청소차", "청소년")
+            # 키워드 뒤 나머지("차", "년")를 꼬리로 보고, 기관명 꼬리("공단")와
+            # 함께 인식에서 제외합니다. 잡음 목록은 industry_terms 한 곳에서
+            # 읽어 SQL 조건과 어긋나지 않게 합니다.
             noise_suffixes = (
                 *INDUSTRY_QUESTION_NOISE_SUFFIXES.get(label, ()),
-                *(term[len(keyword) :] for term in noise_terms if term.startswith(keyword)),
+                *(
+                    term[len(keyword) :]
+                    for term in (*noise_terms, *embedded_terms)
+                    if term.startswith(keyword) and len(term) > len(keyword)
+                ),
             )
             for match in re.finditer(re.escape(keyword), normalized):
                 start = match.start()

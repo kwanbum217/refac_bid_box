@@ -105,6 +105,8 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **core4_institution_rules_e2**: 보류했던 기관 기준 3건(한국부동산원·대구 애락원·우면산인프라웨이)을 등록하고 매칭을 발주 문서 자기 인용과 발주기관 = 제정 기관으로 좁혔습니다. 원문 캐시 33,699건 재판정은 소실 0·교체 0·판정 변화 0, 새 키 3건이 모두 대상 공고입니다.
 
+- **core4_indimpl**: 잡음 R1~R7, 216건 제외.
+
 ### active 사실
 
 - **drift_job**: 드리프트 감시는 Servc·Thng·Cnstwk 세 baseline을 모두 갖춰 전 카테고리 진행 중입니다(ML_DRIFT_MONITOR_ENABLED 기본값 True). Thng b_20260915_thng_post_regime(18,069건) 적재로 건너뛰기 예외는 없어졌고, ml_registry는 Git 미추적이라 운영 재생성이 필요합니다.
