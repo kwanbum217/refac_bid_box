@@ -4,7 +4,7 @@
 > 대상: `src/app/services/method_reclass_rules.py` 기준 인용 인식 경로
 > 정본 조사: `.orca/evidence/core4_cite_20261213.md`(원인 A 79건) · `docs/analysis/core4_cite_20261213.tsv`
 > Capsule: `.orca/capsules/task_core4_citeimpl_20261213/capsule.yaml`
-> 시험: `tests/test_core4_cite_rules_20261213.py`(26건)
+> 시험: `tests/test_core4_cite_rules_20261213.py`(28건)
 
 ---
 
@@ -161,7 +161,7 @@ ID 로 옮깁니다(`_pps_cited_edition_rule_key`). 2016-51호 판본은 별표 
 
 ## 3. 시험
 
-`tests/test_core4_cite_rules_20261213.py` 26건. 모두 공개 진입점 `judge_notice_texts` 로 판정하며
+`tests/test_core4_cite_rules_20261213.py` 28건. 모두 공개 진입점 `judge_notice_texts` 로 판정하며
 새 심볼 import 를 쓰지 않습니다(기준 코드에서 수집 오류가 날 여지가 없습니다).
 
 | 시험 | 고정하는 동작 |
@@ -192,12 +192,26 @@ ID 로 옮깁니다(`_pps_cited_edition_rule_key`). 2016-51호 판본은 별표 
 | `test_positive_wage_form_with_mixed_declaration_keeps_facility_key` | 조달청 기준 병기 적용 선언이 있으면 서식 조항의 별표 2 키 유지 |
 | `test_negative_read_list_citation_gets_no_key` | 숙지 목록의 한 항목은 키 없음 |
 | `test_negative_item_method_reference_gets_no_key` | `경영상태: 신용평가등급에의함(…별표7)` 항목 참조는 키 없음 |
+| `test_positive_wage_form_with_prefix_declaration_keeps_facility_key` | `적격심사기준은…세부기준이며` 접두 선언만 있어도 지원 판정 인정(가드 접두 선언 경로) |
+| `test_negative_item_method_reference_with_freight_declaration_gets_no_key` | 문서가 육상운송을 지목하면 항목 참조의 별표 7 지목을 기각(가드 세부유형 기각 경로) |
 
-기준(HEAD `4bd009f9`) 코드로 `git archive` 한 트리에서 같은 시험 파일을 돌리면 18건이
-`AssertionError` 로 실패하고 8건(음성 시험)이 통과합니다. 새 심볼 import 가 없어 수집 오류로
+기준(HEAD `4bd009f9`) 코드로 `git archive` 한 트리에서 같은 시험 파일을 돌리면 19건이
+`AssertionError` 로 실패하고 9건(음성 시험)이 통과합니다. 새 심볼 import 가 없어 수집 오류로
 멈추는 시험은 없습니다. 새로 넣은 7건 중 3건(판본 옮김 양성 2 + 병기 선언 양성 1)이 기준
 코드에서 단언 실패로 떨어지고, 4건은 음성 시험이라 기준 코드에서도 통과합니다(넓은 인용 경로가
 없어 키가 애초에 붙지 않습니다). 음성 시험은 가드가 적용 선언까지 지우지 않는지 고정합니다.
+
+가드 지원 판정(2.11절)의 하위 경로 둘은 2026-12-13 재리뷰 지적(`missing_tests`)대로 각 1건씩
+고정했습니다. 접두 선언 인정 경로는 R26BK01867783 확약서 문단 형태(`적격심사 기준은 조달청
+일반용역 적격심사 세부기준이며`)로 별표 2 키 유지가 이 경로에만 의존함을, 다른 세부유형 기각
+경로는 R26BK01299017 공고문 문단 형태(육상운송 적용 선언 + `경영상태: 신용평가등급에의함(별표7)`
+항목 참조)로 별표 7 키 제거가 이 경로에만 의존함을 확인합니다. 몽키패치 실측은
+`.orca/evidence/citefix2_path_off_20261213_plugin.py` 로 수행했고, `CITEFIX2_DISABLE=prefix`
+에서 접두 선언 시험 1건만 실패(1 failed/27 passed), `CITEFIX2_DISABLE=family` 에서 세부유형
+기각 시험 1건과 같은 헬퍼를 쓰는 넓은 인용 시험 4건이 실패(5 failed/23 passed)합니다. 기준
+코드에서는 접두 선언 시험이 단언 실패로 떨어지고 세부유형 기각 시험은 통과합니다(가드 이전에는
+항목 참조 키가 애초에 붙지 않습니다). 두 시험 모두 R26BK01867783·R26BK01299017 의 원문 문단
+문구를 그대로 옮겨 만들었습니다.
 
 ---
 

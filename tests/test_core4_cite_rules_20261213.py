@@ -17,6 +17,11 @@
 
 음성 시험은 원문 지목이 없는 공고(기준명만·참고 규정 나열), 사설 번호로 매긴 첨부
 기준표, 금액 띠를 밝히지 않은 수요기관지정형에 키가 붙지 않는지 확인합니다.
+
+인용 가드의 지원 판정(`_pps_boilerplate_key_supported`)은 하위 경로 둘로 갈립니다. 기준명
+앞에서 적용을 선언하는 문형(`_PPS_DECLARATION_BEFORE`)을 인정하는 경로와, 선언 창에서 다른
+세부유형을 지목하면 기각하는 경로입니다. 두 경로를 R26BK01867783(양성·키 유지)과
+R26BK01299017(음성·키 제거)의 원문 문단 형태로 각각 고정합니다.
 """
 
 from __future__ import annotations
@@ -312,6 +317,24 @@ def test_positive_wage_form_with_mixed_declaration_keeps_facility_key() -> None:
     )
 
 
+def test_positive_wage_form_with_prefix_declaration_keeps_facility_key() -> None:
+    """기준명 앞에서 적용을 선언한 문형이 있으면 서식 조항의 별표 2 지목을 유지합니다.
+
+    R26BK01867783 근로조건 이행확약서 문단 45('적격심사 기준은 조달청 일반용역 적격심사
+    세부기준이며')와 문단 4(인건비 서식 조항)의 형태입니다. 선언 문단에는 적용 어구가 없고
+    '기준은' 접두만 있으므로, 접두 선언 인정 경로를 끄면 지원 판정이 False 가 되어 키가 사라집니다.
+    """
+    declaration = "가.적격심사기준은조달청일반용역적격심사세부기준이며,일반용역적격심사세부기준"
+    assert (
+        _judge(
+            ("근로조건 이행확약서.hwpx", declaration),
+            ("근로조건 이행확약서.hwpx", WAGE_FORM),
+            ("입찰공고문.hwp", DECISION),
+        )
+        == FACILITY
+    )
+
+
 def test_negative_read_list_citation_gets_no_key() -> None:
     """공고문 숙지 목록의 한 항목으로 적힌 기준명은 적용 지목으로 세지 않습니다."""
     paragraph = (
@@ -327,3 +350,26 @@ def test_negative_item_method_reference_gets_no_key() -> None:
     """'경영상태: 신용평가등급에의함(…별표7)' 같은 평가 항목 참조는 세부유형 키로 잇지 않습니다."""
     paragraph = "-경영상태:신용평가등급에의함(조달청일반용역적격심사세부기준(별표7))"
     assert _judge(("공고문.hwp", paragraph), ("공고문.hwp", DECISION)) is None
+
+
+def test_negative_item_method_reference_with_freight_declaration_gets_no_key() -> None:
+    """문서가 다른 세부유형(육상운송)을 지목하면 항목 참조의 별표 7 지목을 기각합니다.
+
+    R26BK01299017 공고문 문단 52('조달청 일반용역적격심사세부기준의 육상운송용역 적격심사를
+    적용하여')와 문단 62(신용평가등급 별표7 참조)의 형태입니다. 선언 창의 세부유형이 별표 7
+    (임대차)과 다르므로 지원 판정이 False 여야 하고, 기각 경로를 끄면 별표 7 키가 살아납니다.
+    """
+    declaration = (
+        "지방자치단체를당사자로하는계약에관한법률시행령제42조및조달청일반용역적격심사세부기준의"
+        "육상운송용역적격심사를적용하여,입찰금액이예정가격이하로서87.745%이상최저가격으로입찰한자"
+        "순으로심사하여종합평점이90점이상인자를낙찰자로결정합니다."
+    )
+    item_method = "-경영상태:신용평가등급에의함(조달청일반용역적격심사세부기준(별표7))"
+    assert (
+        _judge(
+            ("공고문.hwp", declaration),
+            ("공고문.hwp", item_method),
+            ("공고문.hwp", DECISION),
+        )
+        is None
+    )
