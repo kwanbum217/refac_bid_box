@@ -758,7 +758,7 @@ documents:
   topic: 기타
   status: active
   superseded_by: ''
-  note: '모호 11건 원문 재판정. 서울·인천 2억 미만 6건은 두 행 산식이 같아 동치, 인천 5억~2억 1건은 인쇄 86.745%로 일반 행 확정, 주택관리공단 4건은 준용 지침이 최고점자 선정이라 통과점수 원문 부재'
+  note: 모호 11건 원문 재판정. 서울·인천 2억 미만 6건은 두 행 산식이 같아 동치, 인천 5억~2억 1건은 인쇄 86.745%로 일반 행 확정, 주택관리공단 4건은 준용 지침이 최고점자 선정이라 통과점수 원문 부재
 - path: docs/analysis/core4_annex_map_20261212.md
   date: '2026-12-12'
   topic: 기타
@@ -771,18 +771,50 @@ documents:
   status: active
   superseded_by: ''
   note: 2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건
+- path: docs/analysis/core4_edition_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 조달청 일반용역 적격심사 세부기준 미등록 판본 2종 등록. 제2026-15호 14개 별표는 PRE_20250901 키에 연결, 제2022-42호는 10개 연결 + 별표1 고시금액 이상(B40) 신설. 대상 3건 판정 불변, 후보 1,345건 재계산 변경 0
+- path: docs/analysis/core4_industry_f29_20261213.md
+  date: '2026-12-13'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 4개 업종 키 없는 공고 236건 중 업종 외(F) 29건 판정. 업종 밖 28건에 규칙 F29-1~F29-11 추가, 정수시설물 청소 1건 유지. 전체 2,143행 부수효과 106행 전수 확인
+- path: docs/analysis/core4_industry_misclass_20261213.md
+  date: '2026-12-13'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: core4 업종 오분류 원인(청소년·청소차·시설관리공단·IT 보안)과 규칙안 실측. 낱말 규칙 216건 제외, 코드 우선 권장
 - path: docs/analysis/core4_inst_b_job_20261212.md
   date: '2026-12-12'
   topic: 기타
   status: active
   superseded_by: ''
   note: core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보
+- path: docs/analysis/core4_inst_e3_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류
+- path: docs/analysis/core4_instreg_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 'ROWSEL 3절 G7 미등록 3건 중 2건 등록(서울주택도시개발공사 사옥 보안 별표1, 한국농어촌공사 20251001판 별표2 시설분야). 서울 폐기물처리용역 기준은 업무명으로 행이 갈려 보류. 판정 재계산 후보 2,286건 중 2건 키 회복, 회귀 0. 7절 MAINYNC: main 병합 뒤 R26BK01345978 문단 19 인용으로 시험
+    기대값을 서울 단순노무 행에서 기관 기준 키로 정정, 후보 3,686건 HEAD 대 main 판정 비교 변화 2건·verdict 변화 0건'
 - path: docs/analysis/core4_rowimpl_20261213.md
   date: '2026-12-13'
   topic: 기타
   status: active
   superseded_by: ''
-  note: 리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226
+  note: '리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226. 8절 MAINSYNC: main 병합 뒤 R26BK01533291 문단 104 별표 2 인용으로 EDITION 시험 기대값을 SERVC_QUAL_PRE_20250901_ATTACH_01 로 정정, 후보 40,630건 HEAD
+    대 main 판정 비교로 부수 변경 0 확인'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
@@ -801,6 +833,12 @@ documents:
   status: active
   superseded_by: ''
   note: 인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정
+- path: docs/analysis/core4_src6_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 업종 키 없는 30건 판정. 경기 별표1-1 9건·대구 별표1 2건·공항공사 3건·기관 자체 기준 4건 확정(18), 전남광주 별표1-1 3건·주택관리공단 7건·한국해운조합 2건 원문 부재(12). 김해 하한율·통과점수 인쇄 확인으로 1차 판정 정정
 - path: docs/analysis/core4_src_gn_cn_20261212.md
   date: '2026-12-12'
   topic: 기타

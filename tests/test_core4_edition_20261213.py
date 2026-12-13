@@ -16,7 +16,9 @@ CITE 조사가 미등록으로 지목한 두 판본을 원문으로 확인해 �
 이 시험은 (1) 두 판본의 발령·시행·종료일, (2) 2026-15호의 14개 별표 연결, (3) 2022-42호의
 연결 10건과 새 규칙 1건, (4) 연결·신설 규칙의 배점·계수·통과점수·하한율이 원문 값 그대로인지,
 (5) 새 벌이 날짜 구간 선택에 들어가지 않아 기존 판정이 바뀌지 않는지, (6) 대상 공고 3건의
-판정이 등록 전과 같이 유지되는지 확인합니다.
+판정이 등록 전과 같이 유지되는지 확인합니다. 다만 R26BK01533291 은 이 브랜치의 행 규칙
+(ROWIMPL G5)이 문단 159 가 지목한 별표 2 시설분야 행 키를 회복하므로, 기대 키를 비우지
+않고 등록된 연결 키 `SERVC_QUAL_PRE_20250901_ATTACH_01` 로 둡니다(8절 판정 참조).
 
 새 심볼은 시험 함수 안에서 getattr 로 읽습니다. 기준 코드에서 수집 오류가 아니라 단언
 실패가 되게 하기 위해서입니다.
@@ -32,6 +34,8 @@ from src.app.services import evaluation_rules
 EDITION_2026_15 = "조달청공고 제2026-15호"
 EDITION_2022_42 = "조달청공고 제2022-42호"
 NEW_RULE_ID = "SERVC_QUAL_PRE_20220211_ATTACH_07"
+# 제2026-15호 별표 2(시설분야)에 연결한 규칙입니다. 규칙 ID 접미는 별표 번호가 아닙니다.
+PPS_PRE_FACILITY = "SERVC_QUAL_PRE_20250901_ATTACH_01"
 
 
 def _edition(notice: str):
@@ -153,8 +157,15 @@ def test_unknown_edition_returns_nothing() -> None:
     assert _edition_rule_ids("조달청공고 제2025-257호") == ()
 
 
-# 대상 공고 3건의 원문 인용 문단입니다. 판정기는 아직 날짜 꼬리(A7)·인용 창(A1)에서
-# 기준 인용을 규칙 키로 옮기지 못하므로(별도 과업), 등록 전후 모두 키가 비어 있어야 합니다.
+# 대상 공고 3건의 원문 인용 문단과 기대 키입니다. R26BK01338106_000 은 기준 이름과 인쇄율만
+# 있고 별표·시설분야 지목이 없어 행을 가릴 근거가 없고, R26BK01382153_000 은 2022-42호를
+# 인용하지만 별표를 지목하지 않아 두 공고 모두 키가 비어 있어야 합니다.
+# R26BK01533291_000 은 문단 159 가 「조달청 일반용역 적격심사 세부기준(조달청공고
+# 제2026-15호) [별표 2] 추정가격이 5억원 이상인 시설분야용역 적격심사 기준을 적용함」이라
+# 지목하고, 문단 156 이 낙찰하한율 87.995%·종합평점 85점 이상을 적으므로 그 별표의 행 키가
+# 맞습니다. 규칙 ID 접미 _ATTACH_nn 은 원문 별표 번호가 아닙니다(별표 2 시설분야 →
+# ATTACH_01, 별표 6 보험 → ATTACH_02). 근거 판정은 docs/analysis/core4_rowimpl_20261213.md
+# 8절에 있습니다.
 _TARGET_NOTICES = (
     (
         "R26BK01338106_000",
@@ -168,6 +179,7 @@ _TARGET_NOTICES = (
                 "거 심사하여 종합평점이 85점 이상인 자를 낙찰자로 결정합니다.",
             ),
         ),
+        None,
     ),
     (
         "R26BK01533291_000",
@@ -187,6 +199,7 @@ _TARGET_NOTICES = (
                 "시설분야용역 적격심사 기준을 적용함",
             ),
         ),
+        PPS_PRE_FACILITY,
     ),
     (
         "R26BK01382153_000",
@@ -199,12 +212,13 @@ _TARGET_NOTICES = (
                 "2022. 2.10)에 의한 적격심사 대상입니다.",
             ),
         ),
+        None,
     ),
 )
 
 
 def test_target_notices_keep_their_current_rule_keys() -> None:
-    for notice, notice_date, segments in _TARGET_NOTICES:
+    for notice, notice_date, segments, expected_key in _TARGET_NOTICES:
         verdict = _judge(segments, notice_date)
         assert verdict.verdict == "qualification", notice
-        assert verdict.rule_key is None, notice
+        assert verdict.rule_key == expected_key, notice

@@ -154,6 +154,18 @@ SEGMENTS: dict[str, tuple[tuple[str, str, str], ...]] = {
             "❍「서울특별시 일반용역 적격심사 세부기준」에 따라 동일가격으로 입찰한 자가 2인 이상인 경우에는 수행능력 평가결과 최고점수인 자를 낙찰자로 결정하며, 수행능력 평가점수도 동일한 경우에는 추첨으로 낙찰자를 결정한다.(만일, 적격심사 전에 나라장터 상의 동가입찰 낙찰자 자동추첨프로그램으로 자동추첨된 경우에는 이를 무효로 하고, 별도로 현장추첨을 실시한다.)",
         ),
     ),
+    "R26BK01533291_000": (
+        (
+            "1.[입찰공고문]2026년 청소 및 경비 용역 계약.hwp",
+            "1.[입찰공고문]2026년 청소 및 경비 용역 계약.hwp#문단 101",
+            "4) 예정가격 이하 최저가 입찰자(낙찰하한율 87.995%) 순으로 심사하며, 적격심사결과 종합평점이 85점 이상이면 낙찰자로 결정함",
+        ),
+        (
+            "1.[입찰공고문]2026년 청소 및 경비 용역 계약.hwp",
+            "1.[입찰공고문]2026년 청소 및 경비 용역 계약.hwp#문단 104",
+            "7) 조달청 일반용역 적격심사 세부기준[시행 2026.01.08.] (조달청공고 제2026-15호, 2026.01.08. 일부개정) [별표 2] 추정가격이 5억원 이상인 시설분야용역 적격심사 기준을 적용함",
+        ),
+    ),
 }
 
 
@@ -230,6 +242,12 @@ def test_g5_pps_scope_missing_keeps_key_empty() -> None:
     no_scope = tuple(segment for segment in segments if "시설물관리" not in segment[2])
     prepared = _dedupe_segments([TextSegment(*segment) for segment in no_scope])
     assert _rowimpl_rule_key(prepared, date(2026, 11, 16)) is None
+
+
+def test_g5_pps_annex_two_facility_row() -> None:
+    """G5: 별표 2 시설분야(5억원 이상) 지목과 인쇄율 87.995%는 구판 시설분야 행입니다."""
+    verdict = _judge(date(2026, 5, 20), SEGMENTS["R26BK01533291_000"])
+    assert verdict.rule_key == PPS_PRE_FACILITY
 
 
 def test_g9_busan_citation_year_mismatch() -> None:
