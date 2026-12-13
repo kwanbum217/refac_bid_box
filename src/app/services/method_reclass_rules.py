@@ -1627,13 +1627,18 @@ def _local_generic_rule_counts() -> dict[str, int]:
     그 규칙으로 확정합니다. 서울은 일반용역 별표 하나라 서울 일반용역 키로 확정되고,
     경기처럼 1-2~1-6 이 있는 지역은 어느 별표인지 알 수 없으므로 키를 내지 않습니다.
     보험·시설분야처럼 고유 표기로 따로 인용하는 세부유형은 후보에서 뺍니다.
+    생활폐기물 수집·운반대행 용역(WASTE_HOUSEHOLD)도 '생활폐기물 수집·운반대행 용역
+    적격심사 세부기준'이라는 별도 기준 문서의 별표를 인용하므로 후보에서 뺍니다.
     """
     from src.app.services.evaluation_rules import LOCAL_RULES
 
     counts: dict[str, int] = {}
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
-        if not region_name or getattr(rule, "service_type", "") not in _GENERIC_SERVICE_TYPES:
+        service_type = getattr(rule, "service_type", "")
+        if not region_name or service_type not in _GENERIC_SERVICE_TYPES:
+            continue
+        if service_type == "WASTE_HOUSEHOLD":
             continue
         counts[region_name] = counts.get(region_name, 0) + 1
     return counts
@@ -1959,10 +1964,12 @@ def _local_application_clause_rule_key(sentences: Sequence[str]) -> str | None:
 # 인용 예규·공고 번호와 추정가격 구간이 그 규칙과 맞을 때만 키를 냅니다.
 #
 # '청소·시설물경비·시설물관리용역'은 대전처럼 단순노무 계열 별표의 이름입니다.
+_LOCAL_SIMPLE_ROW_LABEL = re.compile(r"일반용역\s*\(\s*단순노무용역\s*\)")
 _LOCAL_SIMPLE_CATEGORY = re.compile(
     r"청소\s*[·・,]\s*시설물경비\s*[·・,]?\s*시설물관리"
     r"|단순노무용역\s*[을를]?\s*적용"
     r"|단순노무에의한일반용역|단순노무에\s*의한\s*일반용역"
+    r"|일반용역\s*\(\s*단순노무용역\s*\)"
 )
 # 울산은 별표 1 이 '일반용역'(단순노무 외)과 '단순노무용역' 두 구분을 함께 싣고 인용
 # 문장이 그 구분을 직접 밝힙니다. 다른 시·도는 기준 이름 자체가 '일반용역 적격심사
@@ -2045,22 +2052,24 @@ _LOCAL_FACILITY_TECHNICAL_WORK = re.compile(
 # 읽히는 표기만 받습니다. 청소 대상으로 방 이름만 적은 '방재실', 원가계산서의 직종명은
 # 기술 업무 근거가 아닙니다.
 _LOCAL_FACILITY_OPERATION_WORK = re.compile(
-    r"방재실[^\n]{0,12}(?:운영|운전|관리|감시|제어)"
-    r"|중앙\s*제어실|통합\s*제어실|통합\s*관제|관제\s*센터[^\n]{0,10}(?:운영|운전)"
+    r"방재실\s*(?:운영|운전|관리|감시|제어)"
+    r"|중앙\s*제어실|통합\s*제어실|통합\s*관제|관제\s*센터\s*(?:운영|운전)"
     r"|기계\s*[·ㆍ‧・,、.]?\s*전기\s*(?:설비|계통)"
-    r"|기계\s*설비[^\n]{0,10}(?:운전|유지|정비|점검)"
-    r"|설비[^\n]{0,10}(?:운전|유지보수)"
+    r"|기계\s*설비\s*(?:의\s*)?(?:운전|유지관리|유지보수|정비|점검)"
+    r"|설비\s*(?:의\s*)?(?:운전|유지보수|유지관리)"
     r"|운전\s*(?:및|[·ㆍ,])?\s*유지"
     r"|보일러\s*(?:설비|취급|운전|관리|검사|냉난방|급탕)"
     r"|수\s*[·ㆍ‧・.]?\s*변전\s*설비|변압기\s*설비"
-    r"|승강\s*(?:기|설비)[^\n]{0,12}(?:운전|유지보수|정비)"
-    r"|공기\s*조화기[^\n]{0,10}(?:운전|유지|정비)"
+    r"|승강\s*(?:기|설비)\s*(?:의\s*)?(?:운전|유지보수|정비|점검)"
+    r"|공기\s*조화기\s*(?:의\s*)?(?:운전|유지|정비|점검)"
 )
 # 기술 자격자 배치를 요구하는 표기입니다. 원가계산서의 직종명(전기기사 등)이나 법정
 # 선임자 안내 문구까지 기술 업무로 읽지 않도록, '이상 자격'처럼 배치 요건으로 읽히는
 # 표기와 법령상 자격 이름을 함께 적은 것만 받습니다.
 _LOCAL_TECHNICAL_QUALIFICATION = re.compile(
     r"(?:전기|소방|가스|승강기|에너지)\s*(?:기능사|산업기사|기사)\s*(?:이상|자격|소지|면허)"
+    r"|\d\s*급\s*(?:소방|전기|가스|위험물|에너지)\s*안전\s*관리\s*자"
+    r"|(?:소방|전기|가스|승강기|에너지|위험물)\s*안전\s*관리\s*자\s*(?:자격|선임|배치|면허|소지|보유)"
     r"|기계\s*설비\s*유지\s*관리\s*자"
     r"|위험물\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
     r"|전기\s*안전\s*관리\s*자\s*(?:선임|배치|자격)"
@@ -2236,6 +2245,170 @@ def _local_facility_work_evidence(
         if technical and simple:
             break
     return technical, simple
+
+
+# 별표 번호도 세부유형 표기도 없이 시·도 기준명만 인용한 공고의 행을 업무 목록으로
+# 고를 때, 전문·특수 용역 표지가 붙은 공고는 목록에 청소 낱말이 섞여도 단순노무 행으로
+# 보지 않습니다. 방역·보험·급식·셔틀·임차·폐기물·설계·정보통신처럼 직종이나 별도
+# 세부기준이 따로 있는 업무이고, 이런 공고의 원문 목록에는 대상 시설 청소가 함께
+# 적히는 경우가 많습니다.
+_LOCAL_SPECIALIST_SERVICE_WORK = re.compile(
+    r"방역|소독|해충|구제|보험|공제|급식|식자재|도시락|셔틀|버스|운행|임차|렌터|차량"
+    r"|폐기물|재활용|슬러지|준설|토사|운반|설계|감리|컨설팅|연구|학술|번역|통역"
+    r"|행사|공연|디자인|홍보|광고|인쇄|정보통신|소프트웨어|전산|홈페이지|네트워크"
+    r"|시스템|유지관리|유지보수|측정|진단|예초|전정|조경|수목|무인|관제|인력수급"
+    r"|수리|보수|정비|단속|적치물|이사지원"
+)
+# 청소 대상 시설 이름에 들어간 교통수단 낱말('시내버스 종점지 청소')은 전문·특수 용역
+# 표지가 아닙니다. 제목의 전문 낱말이 이 하나뿐이면 과업 내용으로 행을 정합니다.
+_LOCAL_SPECIALIST_FACILITY_NOUN = frozenset({"버스"})
+# 근로자파견(업종코드 1172)으로 등록한 업체가 수행하는 파견 용역은 파견 인력의 업무가
+# 운전·수행기사처럼 단순 노무뿐이면 단순노무 행 대상입니다(원칙 (가)). 업무 목록
+# 낱말(청소·경비)이 없어도 이 표기가 있으면 행을 정합니다.
+_LOCAL_DISPATCH_LABOR = re.compile(
+    r"근로자파견사업|업종코드\s*1172|파견\s*근로자\s*임금|파견\s*인력"
+)
+_LOCAL_DISPATCH_OCCUPATION = re.compile(r"수행기사|운전직|운전기사|주차\s*요원|경비원|미화원")
+# 공고명에 업무 낱말이 없는 공고에서 본문의 청소·경비 낱말이 실제 업무인지 확인하는
+# 표기입니다. 조직 이름('청소행정과')이나 대상 시설 설명('항만순찰선')에 섞인 낱말을
+# 업무 근거로 쓰지 않으려면 용역명·과업명으로 시작해 '용역'으로 끝나는 이름 줄에서만
+# 읽습니다.
+_LOCAL_WORKLIST_SERVICE_NAME = re.compile(
+    r"(?:용역명|과업명|사업명|건명)\s*(?::|\uff1a)?\s*([^\n]{0,60})"
+)
+# 지방자치단체 입찰 및 계약집행기준 같은 예규 전문을 첨부한 공고가 있습니다. 예규
+# 본문에는 공법(신기술) 선정 절차 문장이 들어 있어, 청소·경비 용역 공고도 공법선정
+# 공고처럼 부정 판정됩니다. 예규 문서 안의 공법선정 문장은 그 공고의 평가 방식이
+# 아니므로, 기준명만 인용한 단순 노무 공고에서는 공고 전체 부정에서 뺍니다.
+_REFERENCE_GUIDELINE_DOCUMENT = re.compile(
+    r"행정안전부\s*예규|지방자치단체\s*입찰\s*및\s*계약집행기준"
+)
+_METHOD_SELECTION_NEGATION_PHRASE = "공법선정"
+
+
+def _reference_method_selection_negation(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    text: _NormalizedText,
+    start: int,
+    end: int,
+) -> bool:
+    """예규 전문 첨부 문서의 공법선정 부정 문장을 공고 전체 부정에서 뺄지 봅니다.
+
+    과업이 청소·경비처럼 단순 노무뿐이고 기준명만 인용한 공고여야 합니다. 기술 업무가
+    섞인 공고나 공법선정이 실제 방식인 공고의 판정은 그대로 둡니다.
+    """
+    if _METHOD_SELECTION_NEGATION_PHRASE not in text.compact[start:end]:
+        return False
+    if _REFERENCE_GUIDELINE_DOCUMENT.search(text.compact) is None:
+        return False
+    technical, simple = _local_facility_work_evidence(prepared)
+    return (
+        _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
+        == "SIMPLE_LABOR"
+    )
+
+
+def _local_standard_region(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """문서가 적격심사 기준으로 지목한 시·도를 하나로 줍니다.
+
+    인용 문장과 업무 목록이 서로 다른 문단에 흩어져 있으면 문장 단위 인용 검사가 둘을
+    잇지 못합니다. 이때 문서 전체에서 적격심사·세부기준을 적은 문장이 지목한 시·도가
+    하나이면 그 시·도로 행을 정합니다. 시·도가 둘 이상이면 하나를 고르지 않습니다.
+    """
+    regions: set[str] = set()
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if "적격심사" not in sentence and "세부기준" not in sentence:
+                continue
+            regions.update(
+                _LOCAL_REGION_ALIASES[match.group()]
+                for match in _LOCAL_REGION_PATTERN.finditer(sentence)
+            )
+    if len(regions) != 1:
+        return None
+    return next(iter(regions))
+
+
+def _local_dispatch_labor_evidence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """근로자파견 등록 공고에서 파견 인력 업무가 운전·수행기사뿐인지 봅니다.
+
+    공고문이 '근로자파견사업(업종코드 1172)' 등록을 요구하고 업무 목록이 수행기사·
+    운전직 같은 파견 인력이면, 청소·경비 업무 낱말이 없어도 단순노무 행 대상입니다.
+    """
+    dispatch = False
+    occupation = False
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind in (DOC_OTHER, DOC_GUIDE):
+            continue
+        compact = text.compact
+        if _LOCAL_DISPATCH_LABOR.search(compact) is not None:
+            dispatch = True
+        if _LOCAL_DISPATCH_OCCUPATION.search(compact) is not None:
+            occupation = True
+        if dispatch and occupation:
+            return True
+    return False
+
+
+def _local_worklist_service_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    technical_work: bool,
+    simple_work: bool,
+    require_service_name: bool = False,
+) -> str | None:
+    """기준명만 인용한 공고의 별표 행을 과업 업무 목록으로 고릅니다.
+
+    인용 문장에 별표 번호도 세부유형 표기도 없으면 문장만으로 '단순노무' 행과
+    '단순노무 외' 행을 가를 수 없습니다. 이때 과업지시서·공고문 본문 목록이
+    청소·경비·검침·순찰 같은 단순 노무뿐이고 설비 운전·정비나 기술 자격자 배치가
+    없으면(technical_work·simple_work 는 _local_facility_work_evidence 가 읽습니다)
+    단순노무 행을 고릅니다. 목록이 전문·특수 용역이거나 기술 업무가 섞이면 행을
+    정하지 않고 None 입니다. 공고명 낱말 하나로 행을 정하지 않으며, 공고명에 업무
+    낱말이 없으면 용역명·과업명 줄이 밝힌 업무만 근거로 씁니다.
+
+    require_service_name 이면 공고명 낱말을 근거로 쓰지 않고 용역명·과업명 줄만
+    읽습니다. 인용 문장과 업무 목록이 서로 다른 문단에 흩어진 문서를 문서 단위로
+    보충할 때, 공고명만 보고 행을 정하지 않기 위해서입니다.
+    """
+    if technical_work:
+        return None
+    if not simple_work and not _local_dispatch_labor_evidence(prepared):
+        return None
+    titles = _local_notice_titles(prepared)
+    labels: list[str] = []
+    for title in titles:
+        stripped = _LOCAL_DOC_TITLE_TOKENS.sub(" ", title)
+        stripped = _LOCAL_ORG_NAME_TOKENS.sub(" ", stripped)
+        labels.append(_LOCAL_SIMPLE_WORK_DAESANG.sub(r"\1 ", stripped))
+    specialist: set[str] = set()
+    for label in labels:
+        specialist.update(match.group() for match in _LOCAL_SPECIALIST_SERVICE_WORK.finditer(label))
+    if specialist and specialist != _LOCAL_SPECIALIST_FACILITY_NOUN:
+        return None
+    if _local_dispatch_labor_evidence(prepared):
+        return "SIMPLE_LABOR"
+    if not require_service_name and any(
+        _LOCAL_SIMPLE_WORK_WORDS.search(label) is not None for label in labels
+    ):
+        return "SIMPLE_LABOR"
+    for segment, text in prepared:
+        kind = _document_kind(segment.file_name)
+        if kind in _NON_EVIDENCE_DOCS or kind in (DOC_OTHER, DOC_GUIDE):
+            continue
+        for sentence in _local_sentences(text):
+            for match in _LOCAL_WORKLIST_SERVICE_NAME.finditer(sentence):
+                name = match.group(1)
+                if "용역" not in name:
+                    continue
+                if _LOCAL_SIMPLE_WORK_LIST.search(name) is not None:
+                    return "SIMPLE_LABOR"
+    return None
 
 
 def _local_legacy_simple_row(context: Sequence[str]) -> bool:
@@ -2468,21 +2641,23 @@ def _local_context_rule_key(
     technical_work, simple_work = _local_facility_work_evidence(prepared)
     explicit_types: dict[str, str | None] = {}
 
-    def _resolve(citation: str, compact: str, window: Sequence[str]) -> str | None:
+    def _resolve(citation: str, compact: str, window: Sequence[str]) -> tuple[str | None, bool]:
+        """인용 하나가 확정하는 키와, 그 키가 업무 목록 보충(rescued)인지 함께 줍니다."""
+        rescued_row = False
         if not _local_citation_shape(citation) or _is_attached_document_row(citation):
-            return None
+            return None, rescued_row
         regions = {
             _LOCAL_REGION_ALIASES[match.group()]
             for match in _LOCAL_REGION_PATTERN.finditer(citation)
         }
         if len(regions) != 1:
-            return None
+            return None, rescued_row
         region_name = next(iter(regions))
         # 별표 목록은 '4. 추정가격 ... 가-1.단순노무 외의 용역'처럼 다음 문장으로
         # 이어집니다. 인용 문장이나 바로 뒤 문장이 '단순노무 외'를 함께 실으면
         # 한 세부유형으로 확정하지 않습니다.
         if any(_LOCAL_MIXED_SUBTYPE.search(item) is not None for item in window):
-            return None
+            return None, rescued_row
         new_shape = _DANGLING_ANNEX_ENUMERATION.search(
             compact
         ) is not None or not _has_local_citation_verb(compact)
@@ -2495,7 +2670,25 @@ def _local_context_rule_key(
             technical_work=technical_work,
             simple_work=simple_work,
         )
-        service_type = row_type if handled else _local_annex_service_type(citation, gb_edition)
+        annex_type = _local_annex_service_type(citation, gb_edition)
+        service_type = row_type if handled else annex_type
+        if _LOCAL_SIMPLE_ROW_LABEL.search(citation) is not None:
+            # '일반용역(단순노무용역)'처럼 인용 문장이 별표 1 안의 단순노무 행을 직접
+            # 적으면, 레지스트리 별표표가 그 별표를 일반용역으로만 매핑해도 단순노무
+            # 행을 고릅니다(인천 별표 1).
+            service_type = "SIMPLE_LABOR"
+        elif (
+            handled
+            and simple_work
+            and annex_type is not None
+            and _GENERAL_ROW_UNDER_2EOK.search(citation) is not None
+        ):
+            # 공고문이 '[별표 1] 4. 추정가격 2억원 미만인 일반용역'처럼 별표 안의
+            # 마지막 구간 행을 직접 지목하면 그 별표의 세부유형 매핑을 우선합니다.
+            # 이 구간은 인천 별표 1 에서 단순노무용역까지 포함하므로 업무 목록만으로
+            # 단순노무 행을 고르면 공고문이 지목한 행과 어긋납니다(인천 가좌 사례).
+            # 다른 구간(5억~2억 등)은 종전 판정을 그대로 둡니다.
+            service_type = annex_type
         if service_type is not None:
             # '...[별표2]'로 문장이 끊기고 세부유형·구간이 다음 문장으로 넘어가면
             # 별표 번호만으로 세부유형을 확정하지 않습니다. 인용 문장이 다음 줄의
@@ -2514,7 +2707,7 @@ def _local_context_rule_key(
                 if region_name in _LOCAL_WORD_RULES and (
                     region_name != _GB_REGION_NAME or gb_edition == _GB_CURRENT_EFFECTIVE_DATE
                 ):
-                    return None
+                    return None, rescued_row
         if service_type is not None:
             # 폐기물·시설·보험·소프트웨어 별표는 공고 주제가 그 분야라는 표지가
             # 함께 있어야 합니다. 표지가 없으면 별표 번호만으로 키를 내지 않습니다.
@@ -2528,7 +2721,7 @@ def _local_context_rule_key(
                     service_type != "FACILITY" or _LOCAL_STATED_PRICE_BAND.search(citation) is None
                 )
             ):
-                return None
+                return None, rescued_row
         if service_type is None and _LOCAL_SIMPLE_CATEGORY.search(citation) is not None:
             service_type = "SIMPLE_LABOR"
         if (
@@ -2552,13 +2745,25 @@ def _local_context_rule_key(
             band_fallback = service_type is not None
         if service_type is None:
             if notice_date is None:
-                return None
+                return None, rescued_row
             service_type = _local_context_service_type(
                 titles,
                 region_name,
                 technical_work=technical_work,
                 simple_work=simple_work,
             )
+            if service_type is None and _LOCAL_ANNEX_REF.search(citation) is None:
+                # 별표·세부유형 표기 없이 기준명만 인용한 문장은 공고명 업무 낱말로
+                # 행이 갈리지 않을 때 과업 업무 목록으로 행을 고릅니다. 이 보충은
+                # 인용 문장만으로 키를 내지 못한 문서에서만 쓰므로, 같은 문서의 다른
+                # 문장이 확정한 키와 경합해 그 키를 지우지 않습니다(rescued).
+                service_type = _local_worklist_service_row(
+                    prepared,
+                    technical_work=technical_work,
+                    simple_work=simple_work,
+                )
+                if service_type is not None:
+                    rescued_row = True
             if service_type is not None and region_name in _LOCAL_WORD_RULES:
                 # 업무 낱말 폴백 지역에서 인용 문장이 세부유형 낱말을 밝혔는데
                 # 공고명 업무 낱말이 다른 세부유형을 가리키면, 낱말로 인용을
@@ -2577,9 +2782,9 @@ def _local_context_rule_key(
                 _LOCAL_ANNEX_REF.search(citation) is None
                 or any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles)
             ):
-                return None
+                return None, rescued_row
         if service_type is None:
-            return None
+            return None, rescued_row
         key = _local_edition_effective_rule_key(region_name, service_type, notice_date)
         if key is None:
             # 경상남도는 단순노무 전용 별표가 없어, 업무 낱말로 단순노무를 고른 공고가
@@ -2588,7 +2793,7 @@ def _local_context_rule_key(
             if replacement is not None:
                 key = _local_edition_effective_rule_key(region_name, replacement, notice_date)
         if key is None or not _local_rule_citation_matches(citation, key):
-            return None
+            return None, rescued_row
         # 임차·구매 공고에 '단순노무 외' 행을 붙이지 않습니다. 다만 종전 규칙이
         # 같은 문장을 결정 어구와 함께 인용으로 인정해 이미 키를 내던 경우는
         # 그대로 두어 base 판정 키를 지우지 않습니다.
@@ -2602,11 +2807,12 @@ def _local_context_rule_key(
                 and _local_rule_citation_matches(compact, key)
             )
         ):
-            return None
-        return key
+            return None, rescued_row
+        return key, rescued_row
 
-    def _collect(join: bool) -> list[str]:
+    def _collect(join: bool) -> tuple[list[str], list[str]]:
         found: list[str] = []
+        rescued: list[str] = []
         for position, (segment, text) in enumerate(prepared):
             sentences = _local_sentences(text)
             next_sentences: list[str] = []
@@ -2629,27 +2835,63 @@ def _local_context_rule_key(
                     citation = (
                         candidate
                         if candidate != compact
-                        else _join_annex_band_sentence(compact, sentences, index)
+                        else _join_local_citation_fragments(compact, sentences, index)
                     )
                     if citation not in citations:
                         citations.append(citation)
                 for citation in citations:
-                    key = _resolve(citation, compact, window)
+                    key, rescued_row = _resolve(citation, compact, window)
                     if key is not None:
-                        if key not in found:
+                        if rescued_row:
+                            # 업무 목록 보충으로 고른 키는 문서의 다른 문장이 인용으로
+                            # 확정한 키보다 뒤에 둡니다. 확정 키가 하나라도 있으면 그
+                            # 키를 그대로 쓰고, 없을 때만 이 보충 키를 씁니다.
+                            if key not in rescued:
+                                rescued.append(key)
+                        elif key not in found:
                             found.append(key)
                         # 한 문장에서 키가 나오면 이어 붙인 후보는 보지 않습니다.
                         break
-        return found
+        return found, rescued
 
     # 홀로 읽어 키가 나오는 문장만으로 기준 동작을 그대로 재현합니다. 문장 경계에서
     # 끊긴 인용(예: '4. 추정가격 2억원' / '미만인 일반용역 평가기준')은 그 문장만으로는
     # 키가 나오지 않으므로, 그때만 다음 문장과 붙여 다시 읽습니다.
-    found = _collect(join=False)
+    found, rescued = _collect(join=False)
     if found:
-        return found[0] if len(found) == 1 else None
-    joined = _collect(join=True)
-    return joined[0] if len(joined) == 1 else None
+        if len(found) == 1:
+            return found[0]
+        return None
+    joined, joined_rescued = _collect(join=True)
+    if joined:
+        if len(joined) == 1:
+            return joined[0]
+        return None
+    rescued = rescued + [key for key in joined_rescued if key not in rescued]
+    if len(rescued) == 1:
+        return rescued[0]
+    if notice_date is not None:
+        # 기준 인용과 업무 목록이 서로 다른 문단에 있어 문장 단위 검사가 둘을 잇지
+        # 못한 문서는, 문서 전체에서 시·도가 하나로 정해지고 업무 목록이 단순
+        # 노무뿐일 때 그 시·도의 단순노무 행을 씁니다.
+        document_region = _local_standard_region(prepared)
+        if (
+            document_region is not None
+            and document_region not in _LOCAL_WORD_RULES
+            and _local_worklist_service_row(
+                prepared,
+                technical_work=technical_work,
+                simple_work=simple_work,
+                require_service_name=True,
+            )
+            == "SIMPLE_LABOR"
+        ):
+            return _local_edition_effective_rule_key(document_region, "SIMPLE_LABOR", notice_date)
+        # 별표·세부유형 표기 없이 '추정가격 … 미만/이상인 용역' 구간이나 '단순노무 외의
+        # 용역' 행 이름만 적은 공고는 그 시·도 판본의 일반용역(단순노무 외) 행을 씁니다.
+        # 원문에 그 행이 없거나 인용 구간이 후보 규칙과 맞지 않으면 키를 만들지 않습니다.
+        return _local_general_row_rule_key(prepared, notice_date, technical_work=technical_work)
+    return None
 
 
 def _strip_local_issuer_name(text: str) -> str:
@@ -2815,7 +3057,7 @@ def _local_citation_shape(compact: str) -> bool:
         _LOCAL_ANNEX_REF.search(compact) is None or "추정가격" not in compact
     ):
         return False
-    return _LOCAL_REGION_PATTERN.search(compact) is not None
+    return _local_region_name_with_shorthand(compact) is not None
 
 
 # '[별표1]4.'·'〈별표1〉의3.'처럼 별표를 닫은 뒤 구간 번호만 남은 문장은 다음 줄의
@@ -2834,6 +3076,168 @@ def _join_annex_band_sentence(compact: str, sentences: Sequence[str], index: int
     if not following.startswith("추정가격"):
         return compact
     return compact + following
+
+
+# 기준 이름 괄호 안 시행일('인천광역시 일반용역 적격심사 세부기준(2025. 12. 24. 시행)')은
+# 문장 분할이 날짜마다 마침표를 문장 끝으로 읽어 여러 조각으로 끊습니다. 시·도 기준
+# 인용 폴백 안에서만 그 조각을 다시 이어, 별표·구간·세부유형 표기가 같은 인용으로
+# 읽히게 합니다.
+_OPEN_DATE_FRAGMENT = re.compile(r"\(\s*(?:19|20)\d{2}\.$")
+_DATE_PIECE = re.compile(r"\d{1,2}\.")
+
+
+def _join_local_citation_fragments(compact: str, sentences: Sequence[str], index: int) -> str:
+    """시행일·별표 구간에서 끊긴 인용 조각을 다음 조각과 잇습니다."""
+    citation = compact
+    following_index = index + 1
+    if _OPEN_DATE_FRAGMENT.search(citation) is not None:
+        while following_index < len(sentences) and following_index <= index + 3:
+            following = sentences[following_index]
+            if _DATE_PIECE.match(following) is None and not following.startswith("추정가격"):
+                break
+            citation += following
+            following_index += 1
+            if (
+                _DATE_PIECE.search(citation[-4:]) is None
+                and _DANGLING_ANNEX_ENUMERATION.search(citation) is None
+            ):
+                break
+    if (
+        _DANGLING_ANNEX_ENUMERATION.search(citation) is not None
+        and following_index < len(sentences)
+        and sentences[following_index].startswith("추정가격")
+    ):
+        citation += sentences[following_index]
+    return citation
+
+
+# 시·도 기준의 '일반용역(단순노무 외)' 행을 문장 표기만으로 가리키는 인용입니다. 별표
+# 번호·세부유형 표기가 없어도 '추정가격 … 미만/이상인 용역' 구간을 함께 적으면 그 기준의
+# 일반용역 행을 적용한 문장으로 읽습니다.
+_GENERAL_ROW_BAND = re.compile(r"추정가격[^.]{0,40}?(?:미만|이상)[^.]{0,40}?인\s*(?:일반)?\s*용역")
+# 시·도 별표 1 의 마지막 구간('추정가격 2억원 미만') 행을 직접 지목한 인용입니다.
+# 이 구간은 지역에 따라 일반용역(단순노무 외)과 단순노무용역을 함께 싣습니다.
+_GENERAL_ROW_UNDER_2EOK = re.compile(r"2\s*억\s*원?\s*미만[^.]{0,20}?인\s*(?:일반)?\s*용역")
+# 문서가 단순노무 행을 직접 지목하는 표기입니다. '단순노무 외' 배제 표기와 달리
+# 이 표기가 있으면 일반용역(단순노무 외) 행으로 확정하지 않습니다.
+_LOCAL_SIMPLE_ROW_MENTION = re.compile(
+    r"단순노무에\s*의한\s*(?:일반)?\s*용역"
+    r"|일반용역\s*\(\s*단순노무용역\s*\)"
+    r"|단순노무용역\s*[을를]?\s*적용"
+)
+_LOCAL_SIMPLE_ROW_APPLY = re.compile(r"평가기준\s*[을를]?\s*적용")
+# 일반용역(단순노무 외) 행이 아닌 다른 세부유형 기준을 지목하는 표기입니다.
+_LOCAL_OTHER_SUBTYPE_STANDARD = re.compile(
+    r"(?:정보통신|소프트웨어|폐기물처리|보험)\s*용역\s*적격심사"
+    r"|청사\s*관리\s*용역\s*적격심사"
+)
+# '서울시 일반용역 적격심사 세부기준'은 서울특별시 기준의 줄임 표기입니다. '서울시설…'
+# 같은 기관·시설 이름을 시·도로 오인하지 않도록 '일반용역'·'적격심사'가 붙은 형태만 봅니다.
+_SEOUL_SHORT_STANDARD = re.compile(r"서울시\s*(?:일반용역|적격심사)")
+
+
+def _local_region_name_with_shorthand(compact: str) -> str | None:
+    """시·도 이름과 서울특별시의 '서울시' 줄임 표기를 하나의 시·도로 읽습니다."""
+    region_name = _local_region_name(compact)
+    if region_name is not None:
+        return region_name
+    if _SEOUL_SHORT_STANDARD.search(compact) is not None:
+        return _SEOUL_REGION_NAME
+    return None
+
+
+def _local_general_row_evidence(compact: str) -> bool:
+    """문장이 일반용역(단순노무 외) 행을 직접 가리키는지 봅니다."""
+    return (
+        _SIMPLE_LABOR_EXCLUSION.search(compact) is not None
+        or _GENERAL_ROW_BAND.search(compact) is not None
+    )
+
+
+def _local_general_row_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    *,
+    technical_work: bool = False,
+) -> str | None:
+    """시·도 기준의 '일반용역(단순노무 외)' 행을 문장 표기만으로 확정합니다.
+
+    별표 번호도 세부유형 표기도 없이 시·도 기준명만 인용한 공고 가운데, 인용 문장이
+    '추정가격 … 미만/이상인 용역' 구간을 함께 적거나 '[단순노무 외의 용역]'처럼 행
+    이름을 직접 적은 공고의 행을 고릅니다. 행 이름을 직접 적었거나(강원특별자치도)
+    같은 시·도의 일반용역 후보 규칙이 하나뿐일 때(서울특별시)만 그 GENERAL 규칙을
+    씁니다. 단순노무 행을 가리키는 표기가 남아 있으면 GENERAL 로 읽지 않고, 공고일
+    판본에 그 행이 없거나 인용 구간·예규가 후보 규칙과 맞지 않으면 키를 만들지 않습니다.
+    과업 목록에 설비 운전·기술 자격 배치가 섞인 시설관리 공고는 인용 구간만으로 행을
+    확정하지 않습니다(기술 업무 공고는 별표 1 일반용역 행으로 읽지 않는다는 종전 결정).
+    """
+    if notice_date is None or technical_work:
+        return None
+    full_titles = _local_notice_titles(prepared) + _local_notice_full_titles(prepared)
+    if any(_LOCAL_RENTAL_GOODS_WORK.search(title) is not None for title in full_titles):
+        # 임차·구매·운행 공고는 '일반용역(단순노무 외)' 행 대상이 아닙니다. 공고명에
+        # 그 표지가 있으면 인용 구간만으로 행을 확정하지 않습니다.
+        return None
+    for _segment, text in prepared:
+        # 같은 문서가 '단순노무에 의한 용역' 행을 적용 대상으로 지목하면 인용 문장 하나만
+        # 보고 일반용역(단순노무 외) 행으로 확정하지 않습니다. 기준 원문의 정의 조항
+        # ('…이란 … 용역을 말한다')은 지목이 아니므로 적용 어구가 함께 있을 때만 봅니다.
+        if any(
+            _LOCAL_SIMPLE_ROW_MENTION.search(sentence) is not None
+            and _LOCAL_SIMPLE_ROW_APPLY.search(sentence) is not None
+            for sentence in _local_sentences(text)
+        ):
+            return None
+    # 과업지시서·특수조건 문서는 'contract' 로 분류될 수 있어 업무 근거 검사에서 빠집니다.
+    # 인용 구간만으로 행을 확정하기 전에 공고문·과업지시서·제안요청서·특수조건 본문의
+    # 설비 운전·기술 자격 표기를 다시 봅니다(기술 업무 공고는 별표 1 일반용역 행으로 읽지
+    # 않는다는 종전 결정 유지).
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {
+            DOC_NOTICE,
+            DOC_TASK_SPEC,
+            DOC_RFP,
+            DOC_CONTRACT,
+        }:
+            continue
+        if (
+            _LOCAL_FACILITY_OPERATION_WORK.search(text.compact) is not None
+            or _LOCAL_TECHNICAL_QUALIFICATION.search(text.compact) is not None
+        ):
+            return None
+    found: list[str] = []
+    generic_counts = _local_generic_rule_counts()
+    for _segment, text in prepared:
+        sentences = _local_sentences(text)
+        for index, compact in enumerate(sentences):
+            citation = _join_local_citation_fragments(compact, sentences, index)
+            if not _local_citation_shape(citation):
+                continue
+            region_name = _local_region_name_with_shorthand(citation)
+            if region_name is None:
+                continue
+            if not _local_general_row_evidence(citation):
+                continue
+            if _LOCAL_OTHER_SUBTYPE_STANDARD.search(citation) is not None:
+                # '정보통신용역 적격심사 세부기준'처럼 다른 세부유형 기준을 지목한
+                # 문장은 일반용역(단순노무 외) 행 인용으로 읽지 않습니다.
+                continue
+            if "단순노무" in _SIMPLE_LABOR_EXCLUSION.sub(" ", citation):
+                # 같은 문장이 단순노무 행도 가리키면 어느 행인지 확정하지 않습니다.
+                continue
+            key = _local_edition_effective_rule_key(region_name, "GENERAL", notice_date)
+            if (
+                _SIMPLE_LABOR_EXCLUSION.search(citation) is None
+                and generic_counts.get(region_name, 0) != 1
+            ):
+                # 행 이름을 직접 적지 않은 문장은 그 시·도의 일반용역 후보가 하나일 때만
+                # 확정합니다. 후보가 여럿이면 다른 세부유형 규칙을 잘못 붙일 수 있습니다.
+                continue
+            if key is None or not _local_rule_citation_matches(citation, key):
+                continue
+            if key not in found:
+                found.append(key)
+    return found[0] if len(found) == 1 else None
 
 
 def _local_rule_key(text: _NormalizedText) -> str | None:
@@ -3187,7 +3591,7 @@ def _local_gwangju_title_rule_key(
     return _local_representative_rules().get((_GWANGJU_REGION_NAME, "SIMPLE_LABOR"))
 
 
-def _document_rule_key(
+def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
 ) -> str | None:
@@ -3341,6 +3745,257 @@ def _document_rule_key(
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
     return best[0] if len(best) == 1 else None
+
+
+# 공고문이 인쇄한 낙찰하한율입니다. 별표 1 하나가 '단순노무 외'와 '단순노무' 행을
+# 함께 실은 시·도에서 두 행의 구간 율이 다르면, 인쇄 율과 같은 행을 고르는 근거가
+# 됩니다. 소수점 세 자리까지 적힌 값만 읽어 역산·추정값과 섞이지 않게 합니다.
+_LOCAL_PRINTED_LWLT = re.compile(r"낙찰\s*하한\s*[율률][^0-9]{0,12}(\d{2,3}\.\d{3})\s*%")
+# 인쇄 하한율을 비교할 추정가격 구간입니다. '5억 원 미만'처럼 '원'과 띄어쓰기가
+# 달라도 같은 상한으로 읽습니다.
+_LOCAL_PRINTED_BAND_UPPER = re.compile(r"추정가격\s*(\d+)\s*억\s*원?\s*미만")
+# 공고문·과업지시서가 단순노무 행 적용을 밝히는 표기입니다. 두 행의 구간 율이 같은
+# 금액 띠에서는 인쇄 율만으로 행을 가를 수 없으므로, 이 지목을 함께 근거로 씁니다.
+_LOCAL_SIMPLE_ROW_DECLARED = re.compile(
+    r"단순노무에\s*의한\s*(?:일반)?\s*용역(?:으로|을|를)?\s*(?:평가|적용|심사)"
+    r"|단순노무용역(?:으로|을|를)?\s*(?:평가|적용|반영|심사)"
+    r"|단순노무자\s*\d+\s*(?:명|인)"
+)
+# 인쇄 낙찰하한율과 추정가격 구간을 읽을 공고 문서 종류입니다. 첨부한 다른 용역 배점표나
+# 기준 원문(예규 전문)은 공고가 적용하는 행·구간의 근거가 아니므로 뺍니다.
+_LOCAL_PRINTED_DOCS = frozenset({DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP, DOC_GUIDE})
+
+
+def _local_printed_lwlt_rates(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> frozenset[Decimal]:
+    """공고 문서가 인쇄한 낙찰하한율을 모읍니다.
+
+    공고문·과업지시서처럼 공고가 스스로 발행한 문서만 봅니다. 첨부한 다른 용역 배점표
+    (입찰서류.zip 안 보험용역 적격심사표 등)의 율은 공고가 적용하는 행의 근거가
+    아니므로 세지 않습니다.
+    """
+    rates: set[Decimal] = set()
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        for match in _LOCAL_PRINTED_LWLT.finditer(text.compact):
+            rates.add(Decimal(match.group(1)))
+    return frozenset(rates)
+
+
+def _local_printed_price_band(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> int | None:
+    """공고 문서가 밝힌 추정가격 상한(원)이 하나면 그 값을 줍니다.
+
+    적격심사·별표를 함께 적은 인용 문장의 구간을 먼저 봅니다. '〈별표1〉4. 추정가격 2억원
+    미만'처럼 행 번호에서 문장이 끊기면 바로 앞 문장의 별표 표기를 함께 읽습니다. 그런
+    인용이 없을 때만 하한율을 인쇄한 문장의 구간을 봅니다. 첨부한 기준 원문(예규 전문)이나
+    다른 용역 배점표가 서술한 금액 띠는 공고가 적용하는 구간이 아니므로 여기서 세지
+    않습니다.
+    """
+    with_rate: set[int] = set()
+    cited: set[int] = set()
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in _LOCAL_PRINTED_DOCS:
+            continue
+        previous = ""
+        for sentence in _local_sentences(text):
+            bands = {
+                int(match.group(1)) * 100_000_000
+                for match in _LOCAL_PRINTED_BAND_UPPER.finditer(sentence)
+            }
+            if bands:
+                if (
+                    "적격심사" in sentence
+                    or _LOCAL_ANNEX_REF.search(sentence) is not None
+                    or _LOCAL_ANNEX_REF.search(previous) is not None
+                ):
+                    cited.update(bands)
+                if _LOCAL_PRINTED_LWLT.search(sentence) is not None:
+                    with_rate.update(bands)
+            previous = sentence
+    if len(cited) == 1:
+        return next(iter(cited))
+    if len(with_rate) == 1:
+        return next(iter(with_rate))
+    return None
+
+
+def _local_declares_simple_labor_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문·과업지시서가 단순노무 행 적용이나 단순노무자 배치를 밝히는지 봅니다.
+
+    '단순노무 외'처럼 단순노무를 빼는 표기가 같은 문장에 있으면 지목으로 세지 않고,
+    적용 배제 어구가 뒤따르는 문장도 세지 않습니다. 기준 원문(예규 전문) 첨부의
+    정의·목록 문장은 세부유형 지목이 아니므로 문서 종류로 걸러 냅니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {
+            DOC_NOTICE,
+            DOC_TASK_SPEC,
+            DOC_RFP,
+            DOC_CONTRACT,
+        }:
+            continue
+        for sentence in _local_sentences(text):
+            if _SIMPLE_LABOR_EXCLUSION.search(sentence) is not None:
+                continue
+            match = _LOCAL_SIMPLE_ROW_DECLARED.search(sentence)
+            if match is None:
+                continue
+            if (
+                _SIMPLE_LABOR_APPLIED_NEGATION.search(sentence[match.end() : match.end() + 80])
+                is not None
+            ):
+                continue
+            return True
+    return False
+
+
+def _local_rule_band_lwlt_rates(rule: object, upper_bound: int | None) -> frozenset[Decimal]:
+    """규칙의 인쇄 하한율 집합을 줍니다. 구간을 알면 그 구간 값만 봅니다.
+
+    구간 하한율이 비어 있으면 규칙 대표값을 씁니다. 구간을 특정했는데 그 규칙에 그
+    상한의 구간이 없으면 규칙 전체 구간 값을 써서, 구간을 못 찾았다는 이유만으로
+    다른 행을 고르지 않게 합니다.
+    """
+    bands = getattr(rule, "price_bands", None) or ()
+    if upper_bound is not None:
+        selected = [
+            band for band in bands if getattr(band, "upper_bound", None) == Decimal(upper_bound)
+        ]
+        if selected:
+            rates: set[Decimal] = set()
+            for band in selected:
+                rate = getattr(band, "lwlt_rate", None)
+                if rate is None:
+                    rate = getattr(rule, "lwlt_rate", None)
+                if rate is not None:
+                    rates.add(rate)
+            if rates:
+                return frozenset(rates)
+    rates = {rate for band in bands if (rate := getattr(band, "lwlt_rate", None)) is not None}
+    if rates:
+        return frozenset(rates)
+    rate = getattr(rule, "lwlt_rate", None)
+    return frozenset({rate}) if rate is not None else frozenset()
+
+
+def _local_explicit_row_citation(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+    service_type: str,
+    notice_date: date | None,
+) -> bool:
+    """공고문이 별표 번호로 그 행을 직접 지목했는지 봅니다.
+
+    별표 번호가 별표표에서 행 하나로 매핑되고 그 행이 지금 세부유형과 같으면, 인쇄
+    낙찰하한율보다 별표 지목이 강한 근거입니다. 경상북도처럼 판본마다 별표 번호가 다른
+    세부유형을 가리키는 지역은 공고일·인용 예규로 정한 판본의 별표표를 씁니다. 서울처럼
+    별표 1 이 두 행을 함께 실어 매핑이 하나로 정해지지 않는 판본은 지목으로 세지 않습니다.
+    """
+    annex_types = _local_annex_service_types()
+    gb_types: dict[str, str] = {}
+    if region_name == _GB_REGION_NAME:
+        edition = _gb_document_edition([text.compact for _segment, text in prepared], notice_date)
+        gb_types = _GB_ANNEX_SERVICE_TYPES.get(edition or "", {})
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            for match in _LOCAL_ANNEX_REF.finditer(sentence):
+                token = _annex_token(match.group(1))
+                mapped = gb_types.get(token) if gb_types else annex_types.get((region_name, token))
+                if mapped == service_type:
+                    return True
+    return False
+
+
+def _local_row_by_printed_lwlt(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    key: str,
+) -> str | None:
+    """공고문 인쇄 하한율과 맞는 행이 하나뿐이면 그 행의 키로 바꿉니다.
+
+    별표 1 하나가 '단순노무 외'와 '단순노무' 행을 함께 실은 시·도에서, 공고일 판본의
+    두 행 규칙이 모두 있고 문서가 하한율을 하나만 인쇄했을 때만 동작합니다. 인쇄 율이
+    어느 행과도 맞지 않거나 두 행 모두와 맞거나 인쇄가 없으면 지금 키를 그대로 둡니다.
+    두 행의 구간 율이 같은 금액 띠에서는 공고문·과업지시서가 단순노무 행 적용을
+    밝힌 경우에만 단순노무 행으로 바꿉니다.
+    """
+    if notice_date is None:
+        return None
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    current = next(
+        (rule for rule in LOCAL_RULES if getattr(rule, "rule_id", "") == key),
+        None,
+    )
+    if current is None:
+        return None
+    region_name = getattr(current, "region_name", None)
+    if not region_name or getattr(current, "service_type", "") not in {
+        "GENERAL",
+        "SIMPLE_LABOR",
+    }:
+        return None
+    candidates = {
+        service_type: candidate
+        for service_type in ("GENERAL", "SIMPLE_LABOR")
+        if (candidate := _local_edition_effective_rule_key(region_name, service_type, notice_date))
+        is not None
+    }
+    if len(candidates) != 2 or key not in candidates.values():
+        return None
+    if _local_explicit_row_citation(
+        prepared,
+        region_name,
+        getattr(current, "service_type", ""),
+        notice_date,
+    ):
+        # 공고문이 별표 번호로 지금 행을 직접 지목했으면 인쇄 율보다 그 지목을 먼저
+        # 봅니다. 별표 1 이 행 하나로만 매핑된 판본(경북 1568 별표 1 일반용역, 경기
+        # 별표 1-1 단순노무)에서 인쇄 율만으로 다른 행을 붙이지 않기 위해서입니다.
+        return None
+    printed = _local_printed_lwlt_rates(prepared)
+    if len(printed) != 1:
+        return None
+    rate = next(iter(printed))
+    upper_bound = _local_printed_price_band(prepared)
+    matched: list[str] = []
+    for service_type, candidate in candidates.items():
+        rule = next(
+            (item for item in LOCAL_RULES if getattr(item, "rule_id", "") == candidate),
+            None,
+        )
+        if rule is None:
+            continue
+        if rate in _local_rule_band_lwlt_rates(rule, upper_bound):
+            matched.append(service_type)
+    if len(matched) == 1:
+        return candidates[matched[0]]
+    if matched == ["GENERAL", "SIMPLE_LABOR"] and _local_declares_simple_labor_row(prepared):
+        return candidates["SIMPLE_LABOR"]
+    return None
+
+
+def _document_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None = None,
+) -> str | None:
+    """문서 전체에서 별표를 하나로 확정한 뒤 공고 인쇄 하한율로 행을 다시 맞춥니다.
+
+    별표·세부유형 판정은 `_document_rule_key_base` 가 하고, 공고문이 낙찰하한율을
+    인쇄했으면 `_local_row_by_printed_lwlt` 가 그 율과 맞는 행이 하나뿐일 때 키를
+    바꿉니다. 인쇄 율이 어느 행과도 맞지 않거나 두 행과 함께 맞으면 종전 키를 둡니다.
+    """
+    key = _document_rule_key_base(prepared, notice_date)
+    if key is None:
+        return None
+    refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
+    return refined if refined is not None else key
 
 
 def _dedupe_segments(
@@ -3543,6 +4198,7 @@ def _collect_document_evidence(
             hit
             for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
             if not _document_negation(text.compact, hit[1], hit[2])
+            and not _reference_method_selection_negation(prepared, text, hit[1], hit[2])
         ]
         if negation_hits:
             rule, start, end = negation_hits[0]
@@ -3686,6 +4342,24 @@ def _judge_document(
             location=segment.location,
         )
 
+    def _with_document_key(verdict: ReclassVerdict) -> ReclassVerdict:
+        """r7 폴백이 낸 적격 판정에도 문서 기준 키를 붙입니다.
+
+        r7 폴백은 기준명 인용 문단을 세부유형까지 읽지 않으므로 키 없이 적격 판정만
+        냅니다. 과업 목록이 단순 노무뿐인 공고(원칙 (가))에서만 `_document_rule_key` 가
+        정한 키를 싣고, 기술 업무가 섞인 공고에는 키를 붙이지 않습니다.
+        """
+        if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+            return verdict
+        technical, simple = _local_facility_work_evidence(prepared)
+        if (
+            _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
+            != "SIMPLE_LABOR"
+        ):
+            return verdict
+        key = _document_rule_key(prepared, notice_date)
+        return replace(verdict, rule_key=key) if key is not None else verdict
+
     if positives:
         best = max(
             positives,
@@ -3717,7 +4391,7 @@ def _judge_document(
         if mixed_hit is not None:
             fallback = _r7_fallback(prepared)
             if fallback is not None:
-                return fallback
+                return _with_document_key(fallback)
             return _verdict_at(
                 VERDICT_UNDETERMINED,
                 REASON_CONFLICT,

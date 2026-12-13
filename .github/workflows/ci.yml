@@ -515,6 +515,25 @@ jobs:
       # DB·Redis·Docker·네트워크에 닿지 않습니다.
       - name: Run annex map registry tests
         run: uv run pytest tests/test_annex_map_registry_20261212.py -q -p no:cacheprovider
+      # 시·도 기준명만 인용하고 별표·세부유형 표기가 없는 공고의 행 선택을 전량 시험과
+      # 별도로 빠르게 확인합니다. 과업 목록이 청소·경비·검침·순찰뿐이면 단순노무 행,
+      # 운전·정비·점검 업무나 기술 자격(기사·산업기사·기능사·소방안전관리자) 보유 요구가
+      # 섞이면 행을 확정하지 않는지, 장소 이름 나열과 안전보건관리 의무 문구를 기술 업무로
+      # 읽지 않는지, 공고일로 판본을 고르는지, 업무 목록 보충이 이미 확정한 별표 1 행 키를
+      # 덮지 않는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지
+      # 않습니다.
+      - name: Run standard-name-only annex row tests
+        run: uv run pytest tests/test_core4_noannex_citation_20261213.py -q -p no:cacheprovider
+      # 시·도 기준명만 인용한 일반용역(단순노무 외) 공고의 행 선택을 전량 시험과 별도로
+      # 빠르게 확인합니다. 인용한 추정가격 구간이 세부기준의 일반용역 행과 맞으면 그 행을,
+      # 인천처럼 별표 1 안의 '일반용역(단순노무용역)' 행을 직접 적으면 단순노무 행을,
+      # 원문이 없는 충청남도는 키를 비우는지 봅니다. 공고문이 인쇄한 낙찰하한율이 두 행
+      # 가운데 한 행의 구간 율과만 같으면 그 행을 고르고, 두 행의 율이 같은 금액 띠에서는
+      # 공고문·과업지시서가 단순노무 행 적용을 밝힐 때만 단순노무 행을 고르는지도 함께
+      # 봅니다. 공고일로 판본을 고르는지도 확인합니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run general-service annex row tests
+        run: uv run pytest tests/test_core4_gensvc_rows_20261213.py -q -p no:cacheprovider
       # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량
       # 시험과 별도로 빠르게 확인합니다. 판본이 둘 이상인 지역에서 공고일이나 인용
       # 예규·공고 번호로 구판·신판을 가르는지, notice_date 가 없으면 종전 최신판

@@ -1194,6 +1194,13 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         effective_date="2025-12-24",
         source=_SRC_INCHEON,
         description="인천광역시 일반용역 적격심사 (단순노무)",
+        # 인천 별표 1 의 '4. 추정가격 2억원 미만인 일반용역(단순노무용역)' 행이 이 규칙입니다.
+        # 원문은 data/sources/qualification/files/inan/f036c240a76f_tbl1_008.txt:1-70(별표 1
+        # 배점한도, 단순노무용역 포함)이며, 공고 R26BK01547917_000(공고일 2026-05-28)이
+        # '(2025. 12. 24. 시행) [별표 1] 4. 추정가격 2억원 미만인 일반용역(단순노무용역)'을
+        # 직접 인용합니다. 별표 1 이 단순노무 행까지 포함하므로 별표 번호만으로 세부유형을
+        # 확정하지 않고, 인용 문장이 행 이름을 밝힐 때만 이 규칙을 고릅니다
+        # (docs/analysis/core4_annex_map_20261212.tsv:29).
         # 단순노무 행의 낙찰하한율은 구간 구분 없이 87.745% 입니다(별표 1 단순노무 평점산식).
         price_bands=_four_band_price(_SRC_INCHEON, simple_labor=True),
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_INCHEON),
