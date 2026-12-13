@@ -1,0 +1,11 @@
+{
+  "base": ".orca/evidence/gsfix_main.jsonl",
+  "measured_notices": 33699,
+  "base_keyed": 5497,
+  "head_keyed": 5697,
+  "gained": 203,
+  "lost": 3,
+  "replaced": 10,
+  "verdict_changes": 1,
+  "flagged_changed": 5
+}

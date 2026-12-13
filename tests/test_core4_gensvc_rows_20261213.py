@@ -7,7 +7,13 @@
 '일반용역(단순노무용역)' 행을 직접 적은 문장은 단순노무 행을 고릅니다. 충청남도처럼
 인용한 지침 원문이 저장소에 없는 경우에는 키를 만들지 않습니다.
 
-기준 코드(`253804fa`)에서는 같은 문단이 키를 내지 못하므로, 아래 행 기대값 시험은
+공고문이 낙찰하한율을 인쇄하면 그 율과 맞는 행을 먼저 봅니다. 서울 5억~2억 구간처럼
+두 행의 구간 율이 다른 금액 띠에서는 인쇄 율이 한 행과만 같을 때 그 행을 고르고,
+2억 미만처럼 두 행의 율이 같은 띠에서는 공고문·과업지시서가 단순노무 행 적용을
+밝힐 때만 단순노무 행을 고릅니다.
+
+기준 코드(`12e02eba`)에서는 같은 문단이 키를 내지 못하거나 다른 행을 내므로, 아래 행
+기대값 시험은
 기준 코드에서 단언 실패로 떨어지고 이 브랜치에서 통과합니다.
 """
 
@@ -20,6 +26,7 @@ import pytest
 from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
 
 SEOUL_GENERAL_ID = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
+SEOUL_SIMPLE_ID = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
 GANGWON_GENERAL_ID = "SERVC_LOCAL_GANGWON_20230611_ATTACH_01"
 INCHEON_OLD_SIMPLE_ID = "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR"
 INCHEON_CURRENT_SIMPLE_ID = "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR"
@@ -297,6 +304,122 @@ def test_bus_terminal_cleaning_gets_simple_labor_row() -> None:
     )
     assert verdict.verdict == "qualification"
     assert verdict.rule_key == "SERVC_LOCAL_CB_20231020_SIMPLE_LABOR"
+
+
+# 공고문이 인쇄한 낙찰하한율이 별표 1 의 두 행 가운데 한 행의 구간 율과만 같으면 그
+# 행을 고릅니다. 서울 5억~2억 구간에서 단순노무 외 행은 86.745, 단순노무 행은 87.745
+# 이므로, 인쇄 율 87.745 는 단순노무 행을 가리킵니다(R26BK01341171_000 유형).
+def test_seoul_five_eok_band_printed_simple_rate_selects_simple_row() -> None:
+    verdict = _judge(
+        date(2026, 2, 19),
+        (
+            (
+                "공고문.hwp",
+                "문단 0",
+                "다. 본 용역은 적격심사 대상 용역으로서 낙찰자 결정은 지방자치단체를 당사자로 "
+                "하는 계약에 관한 법률 시행령 제42조에 의거 예정가격 이하로써 낙찰하한율 이상 "
+                "최저가격으로 입찰한 자의 순으로 『서울특별시 일반용역 적격심사 세부기준』"
+                "추정가격 5억원미만 2억원 이상인 용역에 따라 심사하여 종합평점 95점 이상을 "
+                "얻은 자를 낙찰자로 결정합니다.(낙찰하한율 87.745%)",
+            ),
+            (
+                "과업지시서.hwp",
+                "문단 0",
+                "가. 하수시설물 작업원 인력은 단순노무자 7명을 배치하여야 한다.",
+            ),
+        ),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_SIMPLE_ID
+
+
+# 같은 5억~2억 구간이라도 공고문이 인쇄한 율이 86.745 면 단순노무 외 행을 그대로
+# 씁니다. 인쇄 율이 단순노무 행과 맞지 않는데도 행을 바꾸지 않는지 고정합니다.
+def test_seoul_five_eok_band_printed_general_rate_keeps_general_row() -> None:
+    verdict = _judge(
+        date(2025, 12, 15),
+        (
+            (
+                "공고문.hwp",
+                "문단 0",
+                "다. 본 용역은 적격심사 대상 용역으로 「서울특별시 일반용역 적격심사 "
+                "세부기준」<별표1> '3. 추정가격 5억 원 미만 2억 원 이상인 용역'에 따라 "
+                "심사하며 낙찰하한율(86.745%) 이상 최저가격으로 입찰한 순으로 종합평점이 "
+                "95점 이상을 얻은 자를 낙찰자로 결정합니다.",
+            ),
+        ),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_GENERAL_ID
+
+
+# 서울 2억 미만 구간은 단순노무 외 행과 단순노무 행의 율이 87.745 로 같아 인쇄 율만으로
+# 행을 가를 수 없습니다. 공고문이 '단순노무에 의한 용역으로 평가'한다고 밝히면
+# 단순노무 행을 고릅니다(R26BK01360712_000·R26BK01364984_000 유형).
+def test_seoul_under_two_eok_simple_declaration_selects_simple_row() -> None:
+    verdict = _judge(
+        date(2026, 2, 27),
+        (
+            (
+                "공고문.hwp",
+                "문단 0",
+                "다. 본 용역은 적격심사 대상 용역으로서 「지방자치단체를 당사자로 하는 계약에 "
+                "관한 법률 시행령」 제42조 및 「서울특별시 일반용역 적격심사 세부기준」 "
+                "<추정가격 2억원 미만인 용역>에 따라 낙찰하한율(87.745%) 이상 최저가격으로 "
+                "입찰한 순으로 적격심사 하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+            ),
+            (
+                "공고문.hwp",
+                "문단 1",
+                "나) 입찰가격(90점) : 단순노무에 의한 용역으로 평가",
+            ),
+        ),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_SIMPLE_ID
+
+
+# 율이 같은 2억 미만 구간에서 과업지시서가 단순노무자 배치를 밝히는 경우도 단순노무
+# 행을 고릅니다(R26BK01414607_000 유형).
+def test_seoul_under_two_eok_task_spec_simple_staffing_selects_simple_row() -> None:
+    verdict = _judge(
+        date(2026, 3, 23),
+        (
+            (
+                "공고문.pdf",
+                "쪽 3",
+                "다. 본 용역은 적격심사 대상 용역으로서 『서울특별시 일반용역 적격심사 "
+                "세부기준』추정가격 2억원 미만인 용역에 따라 심사하여 종합평점 95점 이상을 "
+                "얻은 자를 낙찰자로 결정합니다.(낙찰하한율 87.745%)",
+            ),
+            (
+                "과업지시서.hwp",
+                "문단 0",
+                "가. 포장도로 작업원 인력은 단순노무자 4명을 배치하여야 한다.",
+            ),
+        ),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_SIMPLE_ID
+
+
+# 2억 미만 구간에서 인쇄 율만 있고 단순노무 행 지목이 없으면 두 행의 율이 같으므로
+# 종전처럼 단순노무 외 행을 둡니다. 인쇄 율만으로 행을 바꾸지 않는지 고정합니다.
+def test_seoul_under_two_eok_same_rate_without_declaration_keeps_general_row() -> None:
+    verdict = _judge(
+        date(2026, 5, 13),
+        (
+            (
+                "공고문.hwp",
+                "문단 0",
+                "라. 본 입찰은 적격심사 대상 용역으로 서울특별시 일반용역 적격심사 세부기준의 "
+                "추정가격 2억원 미만인 용역을 적용하며, 낙찰하한율(87.745%) 이상 최저가격으로 "
+                "입찰한 자 중 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+            ),
+        ),
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key == SEOUL_GENERAL_ID
 
 
 # 근로자파견사업(업종코드 1172)으로 등록한 업체가 수행하는 수행기사(운전직) 파견

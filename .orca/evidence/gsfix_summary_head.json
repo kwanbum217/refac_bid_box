@@ -1,0 +1,11 @@
+{
+  "base": ".orca/evidence/gssync_head.jsonl",
+  "measured_notices": 33699,
+  "base_keyed": 5697,
+  "head_keyed": 5697,
+  "gained": 0,
+  "lost": 0,
+  "replaced": 22,
+  "verdict_changes": 0,
+  "flagged_changed": 5
+}

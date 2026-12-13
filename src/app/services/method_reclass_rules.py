@@ -3591,7 +3591,7 @@ def _local_gwangju_title_rule_key(
     return _local_representative_rules().get((_GWANGJU_REGION_NAME, "SIMPLE_LABOR"))
 
 
-def _document_rule_key(
+def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
 ) -> str | None:
@@ -3745,6 +3745,238 @@ def _document_rule_key(
     best_level = max(level for _key, level in keys)
     best = list(dict.fromkeys(key for key, level in keys if level == best_level))
     return best[0] if len(best) == 1 else None
+
+
+# 공고문이 인쇄한 낙찰하한율입니다. 별표 1 하나가 '단순노무 외'와 '단순노무' 행을
+# 함께 실은 시·도에서 두 행의 구간 율이 다르면, 인쇄 율과 같은 행을 고르는 근거가
+# 됩니다. 소수점 세 자리까지 적힌 값만 읽어 역산·추정값과 섞이지 않게 합니다.
+_LOCAL_PRINTED_LWLT = re.compile(r"낙찰\s*하한\s*[율률][^0-9]{0,12}(\d{2,3}\.\d{3})\s*%")
+# 인쇄 하한율을 비교할 추정가격 구간입니다. '5억 원 미만'처럼 '원'과 띄어쓰기가
+# 달라도 같은 상한으로 읽습니다.
+_LOCAL_PRINTED_BAND_UPPER = re.compile(r"추정가격\s*(\d+)\s*억\s*원?\s*미만")
+# 공고문·과업지시서가 단순노무 행 적용을 밝히는 표기입니다. 두 행의 구간 율이 같은
+# 금액 띠에서는 인쇄 율만으로 행을 가를 수 없으므로, 이 지목을 함께 근거로 씁니다.
+_LOCAL_SIMPLE_ROW_DECLARED = re.compile(
+    r"단순노무에\s*의한\s*(?:일반)?\s*용역(?:으로|을|를)?\s*(?:평가|적용|심사)"
+    r"|단순노무용역(?:으로|을|를)?\s*(?:평가|적용|반영|심사)"
+    r"|단순노무자\s*\d+\s*(?:명|인)"
+)
+
+
+def _local_printed_lwlt_rates(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> frozenset[Decimal]:
+    """문서가 인쇄한 낙찰하한율을 모읍니다(공고문 본문·첨부 모두)."""
+    rates: set[Decimal] = set()
+    for _segment, text in prepared:
+        for match in _LOCAL_PRINTED_LWLT.finditer(text.compact):
+            rates.add(Decimal(match.group(1)))
+    return frozenset(rates)
+
+
+def _local_printed_price_band(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> int | None:
+    """문서가 밝힌 추정가격 상한(원)이 하나면 그 값을 줍니다.
+
+    하한율을 함께 인쇄한 문장의 구간을 먼저 봅니다. 그런 문장이 없으면 적격심사·별표를
+    함께 적은 인용 문장의 구간을 봅니다. 첨부한 기준 원문(예규 전문)이 다른 금액 띠를
+    서술한 문장은 인용 근거가 아니므로 여기서 세지 않습니다.
+    """
+    with_rate: set[int] = set()
+    cited: set[int] = set()
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            bands = {
+                int(match.group(1)) * 100_000_000
+                for match in _LOCAL_PRINTED_BAND_UPPER.finditer(sentence)
+            }
+            if not bands:
+                continue
+            if _LOCAL_PRINTED_LWLT.search(sentence) is not None:
+                with_rate.update(bands)
+            elif "적격심사" in sentence or _LOCAL_ANNEX_REF.search(sentence) is not None:
+                cited.update(bands)
+    if len(with_rate) == 1:
+        return next(iter(with_rate))
+    if not with_rate and len(cited) == 1:
+        return next(iter(cited))
+    return None
+
+
+def _local_declares_simple_labor_row(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """공고문·과업지시서가 단순노무 행 적용이나 단순노무자 배치를 밝히는지 봅니다.
+
+    '단순노무 외'처럼 단순노무를 빼는 표기가 같은 문장에 있으면 지목으로 세지 않고,
+    적용 배제 어구가 뒤따르는 문장도 세지 않습니다. 기준 원문(예규 전문) 첨부의
+    정의·목록 문장은 세부유형 지목이 아니므로 문서 종류로 걸러 냅니다.
+    """
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {
+            DOC_NOTICE,
+            DOC_TASK_SPEC,
+            DOC_RFP,
+            DOC_CONTRACT,
+        }:
+            continue
+        for sentence in _local_sentences(text):
+            if _SIMPLE_LABOR_EXCLUSION.search(sentence) is not None:
+                continue
+            match = _LOCAL_SIMPLE_ROW_DECLARED.search(sentence)
+            if match is None:
+                continue
+            if (
+                _SIMPLE_LABOR_APPLIED_NEGATION.search(sentence[match.end() : match.end() + 80])
+                is not None
+            ):
+                continue
+            return True
+    return False
+
+
+def _local_rule_band_lwlt_rates(rule: object, upper_bound: int | None) -> frozenset[Decimal]:
+    """규칙의 인쇄 하한율 집합을 줍니다. 구간을 알면 그 구간 값만 봅니다.
+
+    구간 하한율이 비어 있으면 규칙 대표값을 씁니다. 구간을 특정했는데 그 규칙에 그
+    상한의 구간이 없으면 규칙 전체 구간 값을 써서, 구간을 못 찾았다는 이유만으로
+    다른 행을 고르지 않게 합니다.
+    """
+    bands = getattr(rule, "price_bands", None) or ()
+    if upper_bound is not None:
+        selected = [
+            band for band in bands if getattr(band, "upper_bound", None) == Decimal(upper_bound)
+        ]
+        if selected:
+            rates: set[Decimal] = set()
+            for band in selected:
+                rate = getattr(band, "lwlt_rate", None)
+                if rate is None:
+                    rate = getattr(rule, "lwlt_rate", None)
+                if rate is not None:
+                    rates.add(rate)
+            if rates:
+                return frozenset(rates)
+    rates = {rate for band in bands if (rate := getattr(band, "lwlt_rate", None)) is not None}
+    if rates:
+        return frozenset(rates)
+    rate = getattr(rule, "lwlt_rate", None)
+    return frozenset({rate}) if rate is not None else frozenset()
+
+
+def _local_explicit_row_citation(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+    service_type: str,
+    notice_date: date | None,
+) -> bool:
+    """공고문이 별표 번호로 그 행을 직접 지목했는지 봅니다.
+
+    별표 번호가 별표표에서 행 하나로 매핑되고 그 행이 지금 세부유형과 같으면, 인쇄
+    낙찰하한율보다 별표 지목이 강한 근거입니다. 경상북도처럼 판본마다 별표 번호가 다른
+    세부유형을 가리키는 지역은 공고일·인용 예규로 정한 판본의 별표표를 씁니다. 서울처럼
+    별표 1 이 두 행을 함께 실어 매핑이 하나로 정해지지 않는 판본은 지목으로 세지 않습니다.
+    """
+    annex_types = _local_annex_service_types()
+    gb_types: dict[str, str] = {}
+    if region_name == _GB_REGION_NAME:
+        edition = _gb_document_edition([text.compact for _segment, text in prepared], notice_date)
+        gb_types = _GB_ANNEX_SERVICE_TYPES.get(edition or "", {})
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            for match in _LOCAL_ANNEX_REF.finditer(sentence):
+                token = _annex_token(match.group(1))
+                mapped = gb_types.get(token) if gb_types else annex_types.get((region_name, token))
+                if mapped == service_type:
+                    return True
+    return False
+
+
+def _local_row_by_printed_lwlt(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    key: str,
+) -> str | None:
+    """공고문 인쇄 하한율과 맞는 행이 하나뿐이면 그 행의 키로 바꿉니다.
+
+    별표 1 하나가 '단순노무 외'와 '단순노무' 행을 함께 실은 시·도에서, 공고일 판본의
+    두 행 규칙이 모두 있고 문서가 하한율을 하나만 인쇄했을 때만 동작합니다. 인쇄 율이
+    어느 행과도 맞지 않거나 두 행 모두와 맞거나 인쇄가 없으면 지금 키를 그대로 둡니다.
+    두 행의 구간 율이 같은 금액 띠에서는 공고문·과업지시서가 단순노무 행 적용을
+    밝힌 경우에만 단순노무 행으로 바꿉니다.
+    """
+    if notice_date is None:
+        return None
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    current = next(
+        (rule for rule in LOCAL_RULES if getattr(rule, "rule_id", "") == key),
+        None,
+    )
+    if current is None:
+        return None
+    region_name = getattr(current, "region_name", None)
+    if not region_name or getattr(current, "service_type", "") not in {
+        "GENERAL",
+        "SIMPLE_LABOR",
+    }:
+        return None
+    candidates = {
+        service_type: candidate
+        for service_type in ("GENERAL", "SIMPLE_LABOR")
+        if (candidate := _local_edition_effective_rule_key(region_name, service_type, notice_date))
+        is not None
+    }
+    if len(candidates) != 2 or key not in candidates.values():
+        return None
+    if _local_explicit_row_citation(
+        prepared,
+        region_name,
+        getattr(current, "service_type", ""),
+        notice_date,
+    ):
+        # 공고문이 별표 번호로 지금 행을 직접 지목했으면 인쇄 율보다 그 지목을 먼저
+        # 봅니다. 별표 1 이 행 하나로만 매핑된 판본(경북 1568 별표 1 일반용역, 경기
+        # 별표 1-1 단순노무)에서 인쇄 율만으로 다른 행을 붙이지 않기 위해서입니다.
+        return None
+    printed = _local_printed_lwlt_rates(prepared)
+    if len(printed) != 1:
+        return None
+    rate = next(iter(printed))
+    upper_bound = _local_printed_price_band(prepared)
+    matched: list[str] = []
+    for service_type, candidate in candidates.items():
+        rule = next(
+            (item for item in LOCAL_RULES if getattr(item, "rule_id", "") == candidate),
+            None,
+        )
+        if rule is None:
+            continue
+        if rate in _local_rule_band_lwlt_rates(rule, upper_bound):
+            matched.append(service_type)
+    if len(matched) == 1:
+        return candidates[matched[0]]
+    if matched == ["GENERAL", "SIMPLE_LABOR"] and _local_declares_simple_labor_row(prepared):
+        return candidates["SIMPLE_LABOR"]
+    return None
+
+
+def _document_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None = None,
+) -> str | None:
+    """문서 전체에서 별표를 하나로 확정한 뒤 공고 인쇄 하한율로 행을 다시 맞춥니다.
+
+    별표·세부유형 판정은 `_document_rule_key_base` 가 하고, 공고문이 낙찰하한율을
+    인쇄했으면 `_local_row_by_printed_lwlt` 가 그 율과 맞는 행이 하나뿐일 때 키를
+    바꿉니다. 인쇄 율이 어느 행과도 맞지 않거나 두 행과 함께 맞으면 종전 키를 둡니다.
+    """
+    key = _document_rule_key_base(prepared, notice_date)
+    if key is None:
+        return None
+    refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
+    return refined if refined is not None else key
 
 
 def _dedupe_segments(
