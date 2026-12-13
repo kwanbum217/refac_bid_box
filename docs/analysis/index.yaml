@@ -753,6 +753,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_ambiguous_rows_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '모호 11건 원문 재판정. 서울·인천 2억 미만 6건은 두 행 산식이 같아 동치, 인천 5억~2억 1건은 인쇄 86.745%로 일반 행 확정, 주택관리공단 4건은 준용 지침이 최고점자 선정이라 통과점수 원문 부재'
 - path: docs/analysis/core4_annex_map_20261212.md
   date: '2026-12-12'
   topic: 기타

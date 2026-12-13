@@ -8,10 +8,12 @@
 가르면 값이 같은 규칙 사이에서 운영 저장 키만 바뀌므로, 744 판 규칙은 LOCAL_RULES 에
 넣지 않고(공고일 기반 자동 선택 대상에서 제외) 공고 문서가 예규 제744호를 적용
 기준으로 명시 인용하면서 별표 1-5 를 가리킬 때만 고릅니다. 제751호(시행
-2026-04-15)는 748 판과 별표 번호·값이 같아 새 규칙 ID 를 만들지 않았고 748 판
-규칙이 계속 현행(superseded_date 없음)입니다. 값이 같다는 사실은 748 판 규칙 주석과
-원문 줄(data/sources/qualification/files/gg/be1882f40f86_gg_20260415.txt:8-26, :48,
-:84-709)로 남겼으며, 이 시험은 751 판 새 규칙이 생기지 않았는지를 고정합니다.
+2026-04-15)도 748 판과 별표 번호·값이 같은 용어 일괄정비 개정입니다. 별표 1-1 만
+별도 표(GG_751_RULES)로 등록하고, 공고일 자동 선택에는 넣지 않습니다. 값을 같게 둔
+판본을 공고일로 고르면 경기 단순노무 판정 282건의 저장 키만 748 판에서 751 판으로
+바뀌기 때문입니다. 751 판 키는 문서가 제751호를 적용 기준으로 인용하면서 별표 1-1 을
+지목했는데 다른 경로가 키를 내지 못할 때만 붙습니다. 이 시험은 751 판 규칙이
+LOCAL_RULES 에 들어가지 않았고 748 판이 계속 현행인지를 고정합니다.
 
 원문 인용:
 - 744 판 본문: data/sources/qualification/files/gg/7b83c72394bf_elis_gg_748_hist004.txt
@@ -33,6 +35,7 @@ from decimal import Decimal
 
 GG_744 = "SERVC_LOCAL_GG_20250114"
 GG_748 = "SERVC_LOCAL_GG_20250808"
+GG_751 = "SERVC_LOCAL_GG_20260415"
 
 M200 = Decimal("200000000")
 M500 = Decimal("500000000")
@@ -209,13 +212,20 @@ def test_gg_744_rules_match_source_values() -> None:
         assert rule.contract_regime == "LOCAL", rule.rule_id
 
 
-def test_gg_744_rules_are_not_date_selectable_and_751_adds_no_rule() -> None:
-    """744 판은 공고일 자동 선택 대상이 아니고 751 판 새 규칙도 없습니다."""
+def test_gg_744_and_751_are_not_date_selectable() -> None:
+    """744·751 판은 공고일 자동 선택 대상이 아니고 748 판이 계속 현행입니다."""
+    from src.app.services import evaluation_rules_local as local_module
     from src.app.services.evaluation_rules import LOCAL_RULES, resolve_evaluation_rule
 
     local_ids = {rule.rule_id for rule in LOCAL_RULES}
     assert not [rule_id for rule_id in local_ids if rule_id.startswith(GG_744)]
+    # 751 판은 별표 1-1 만 별도 표(GG_751_RULES)로 등록하고, 값이 748 판과 같아
+    # 공고일 자동 선택 대상(LOCAL_RULES)에는 넣지 않습니다.
     assert not [rule_id for rule_id in local_ids if rule_id.startswith("SERVC_LOCAL_GG_20260415")]
+    gg_751 = getattr(local_module, "GG_751_RULES", ())
+    assert [rule.rule_id for rule in gg_751] == [f"{GG_751}_ATTACH_1_1"]
+    assert gg_751[0].effective_date == "2026-04-15"
+    assert gg_751[0].superseded_date is None
 
     # 공고일만으로는 744 판을 고르지 않고 현행 748 판 기타 일반용역 규칙을 씁니다.
     for bid_date in ("2025-06-30", "2025-08-08", "2026-05-01"):

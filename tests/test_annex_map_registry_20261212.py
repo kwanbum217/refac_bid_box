@@ -40,7 +40,7 @@ JEONBUK_SIMPLE_ID = "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR"
 CB_SIMPLE_ID = "SERVC_LOCAL_CB_20231020_SIMPLE_LABOR"
 GB_1571_SIMPLE_ID = "SERVC_LOCAL_GB_20260108_ATTACH_01"
 DAEJEON_SIMPLE_ID = "SERVC_LOCAL_DAEJEON_20260101_SIMPLE_LABOR"
-GG_SIMPLE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_1"
+GG_751_SIMPLE_ID = "SERVC_LOCAL_GG_20260415_ATTACH_1_1"
 GG_INSURANCE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_5"
 
 # (공고번호, 공고일, 공고명, 인용 문단, 기대 rule_key)
@@ -167,8 +167,10 @@ EDITION_CASES = (
         date(2026, 11, 30),
         "2026년 생활폐기물 수집·운반 용역",
         "나.적격심사기준및낙찰자결정은“경기도일반용역적격심사세부기준지침[경기도예규제"
-        "751호(2026. 4. 15.) <별표 1-1> 단순노무 용역 적격심사 세부기준",
-        GG_SIMPLE_ID,
+        "\n"
+        "751호(2026. 4. 15.) <별표 1-1> 단순노무 용역 적격심사 세부기준 "
+        "추정가격 10억원 이상인 용역”이 적용됩니다.",
+        GG_751_SIMPLE_ID,
     ),
     (
         "R26BK01453642",
@@ -187,9 +189,10 @@ def _judge(
     title: str,
     quote: str,
 ) -> object:
+    quote_parts = quote.split("\n")
     texts = (
         f"가. 용 역 명 : {title}",
-        quote,
+        *quote_parts,
         "본 입찰은 적격심사 대상 용역입니다.",
     )
     segments = [

@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
+from itertools import pairwise
 from typing import Any, Protocol
 
 from src.app.services.evaluation_rules_institution import (
@@ -546,6 +547,12 @@ _SIMPLE_LABOR_APPLIED = re.compile(
 # '…단순노무용역 적용의 88.25% 조항은 적용하지 않습니다' 처럼 적용 배제를 밝힌
 # 문장은 세부유형 표지가 아닙니다.
 _SIMPLE_LABOR_APPLIED_NEGATION = re.compile(r"적용하지않|적용되지않|미적용|적용제외")
+# 인천 공고문이 '입찰가격 평가 및 신인도 평가 시 단순노무용역 해당 배점기준 적용'처럼
+# 일반용역 행 배점에 단순노무 단서를 붙이는 문장입니다. '단순노무용역 기준 적용'도
+# 같은 뜻으로 읽고, 적용 배제 문장은 제외합니다.
+_INCHEON_SIMPLE_LABOR_CLAUSE = re.compile(
+    "단순노무용역[\u2019'\"\u201d]?(?:해당)?(?:배점기준|기준)?적용"
+)
 _INCHEON_REGION_NAME = "인천광역시"
 _ULSAN_REGION_NAME = "울산광역시"
 _SEOUL_REGION_NAME = "서울특별시"
@@ -588,6 +595,9 @@ _GG_748_INSURANCE_RULE_ID = "SERVC_LOCAL_GG_20250808_ATTACH_1_5"
 # ('(일부개정) 2025-01-14 예규 제 744호')은 744 판 적용 근거가 아니므로 뺍니다. 지침
 # 전문을 붙여 넣은 공고가 개정 이력만으로 744 판으로 판정되지 않게 하는 장치입니다.
 _GG_744_CITATION = re.compile(r"제\s*744\s*호")
+# 문서가 적용 기준으로 인용한 제751호 표기입니다. 개정 이력 줄 제외 규칙은 744호와
+# 같습니다(751 판 별표 값은 748 판과 같아 공고일만으로 판본을 가르지 않음).
+_GG_751_CITATION = re.compile(r"제\s*751\s*호")
 _GG_EDITION_HISTORY = re.compile(r"일부개정|\(제정\)|제정\s*\)")
 # 규칙 ID 의 `_ATTACH_nn` 접미가 원문 별표 번호가 아닌 규칙입니다. 대전 `ATTACH_01` 은
 # 별표 1 이 아니라 별표 1-1(단순노무)·1-2(소프트웨어)·1-3(폐기물)·1-4(기타일반)를 묶은
@@ -1184,6 +1194,82 @@ def _gg_744_general_annex_cited(
     return False
 
 
+def _gg_751_rule_by_annex() -> dict[str, str]:
+    """751 판 규칙 ID 를 원문 별표 번호로 찾습니다(별표 1-1 하나).
+
+    751 판은 LOCAL_RULES 밖의 인용 전용 표라 `local_rule_annex_number` 가 레지스트리를
+    찾지 못하므로, 이 표의 설명·규칙 ID 에서 별표 번호를 직접 읽습니다.
+    """
+    from src.app.services.evaluation_rules_local import GG_751_RULES
+
+    table: dict[str, str] = {}
+    for rule in GG_751_RULES:
+        match = _ANNEX_IN_DESCRIPTION.search(getattr(rule, "description", ""))
+        if match is None:
+            match = _ANNEX_IN_RULE_ID.search(rule.rule_id)
+        if match is not None:
+            table[_annex_token(match.group(1))] = rule.rule_id
+    return table
+
+
+# 인용이 PDF 쪽 경계에서 '예규 제' / '751호(2026. 4. 15.)'로 끊긴 문서를 잇습니다.
+# 두 조각이 같은 첨부 파일 안에서 이어질 때만 보고, 개정 이력·서식·발령 행은 뺍니다.
+_GG_OPEN_EDITION_TAIL = re.compile(r"(?:예규|공고|고시)제$")
+_GG_OPEN_EDITION_HEAD = re.compile(r"^\d{1,4}호")
+
+
+def _gg_751_split_citation_annexes(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> set[str]:
+    """첨부 쪽 경계에서 끊긴 제751호 인용의 별표 번호를 모읍니다."""
+    cited: set[str] = set()
+    for (segment, text), (next_segment, next_text) in pairwise(prepared):
+        if segment.file_name != next_segment.file_name:
+            continue
+        if _GG_OPEN_EDITION_TAIL.search(text.compact) is None:
+            continue
+        if _GG_OPEN_EDITION_HEAD.match(next_text.compact) is None:
+            continue
+        window = text.compact[-160:] + next_text.compact[:240]
+        if _GG_751_CITATION.search(window) is None:
+            continue
+        if _GG_EDITION_HISTORY.search(window) is not None:
+            continue
+        if _is_attached_document_row(window):
+            continue
+        cited.update(_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(window))
+    return cited
+
+
+def _gg_751_fallback_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """문서가 적용 기준으로 인용한 제751호 별표 1-1 의 751 판 규칙 키를 줍니다.
+
+    다른 경로가 키를 하나도 내지 못한 문서에서만 씁니다. 판본 개정 이력·부칙·서식 행은
+    인용 근거가 아니므로 빼고, 인용 문장이 가리킨 별표가 정확히 하나일 때만 그 별표의
+    751 판 규칙을 씁니다. 값이 같은 748 판 키를 유지해야 하는 공고(공고일만 2026-04-15
+    이후인 문서)는 이 경로에 오지 않습니다.
+    """
+    cited: set[str] = set()
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if _GG_751_CITATION.search(sentence) is None:
+                continue
+            if _GG_EDITION_HISTORY.search(sentence) is not None:
+                continue
+            if _is_attached_document_row(sentence):
+                continue
+            cited.update(
+                _annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(sentence)
+            )
+    # 인용 문장이 한 첨부 안에서 끊긴 경우에만 문서 전체 순서로 다시 잇습니다.
+    cited = cited or _gg_751_split_citation_annexes(prepared)
+    if len(cited) != 1:
+        return None
+    return _gg_751_rule_by_annex().get(next(iter(cited)))
+
+
 def _gg_744_cited_key(
     key: str | None,
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
@@ -1308,6 +1394,71 @@ def _incheon_simple_labor_key(
         return None
     edition = _incheon_edition(text, "SIMPLE_LABOR", notice_date)
     return edition.rule_id if edition is not None else None
+
+
+def _incheon_split_simple_labor_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """인천 484호 별표 1 인용이 발령일에서 끊긴 문서의 단순노무 판본 키를 줍니다.
+
+    공고문이 '인천광역시 일반용역 적격심사 세부기준(인천광역시 예규 제484호, 2024.
+    11. 18.) 별표 1 …'처럼 발령일 중간에서 문장이 끊기고, 입찰가격·신인도에
+    단순노무용역 배점기준을 적용한다고 밝힌 경우에만 씁니다. 다른 경로가 키를 내지
+    못한 문서의 마지막 수단이며, 484호 인용과 단순노무 단서를 함께 확인하므로
+    488호 인용 공고나 단서가 없는 공고의 종전 키를 바꾸지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    general_key = _local_edition_effective_rule_key(_INCHEON_REGION_NAME, "GENERAL", notice_date)
+    if general_key is None:
+        return None
+    states_applied = False
+    for _segment, text in prepared:
+        for sentence in _local_sentences(text):
+            if "입찰가격" not in sentence or "신인도" not in sentence:
+                continue
+            for match in _INCHEON_SIMPLE_LABOR_CLAUSE.finditer(sentence):
+                if (
+                    _SIMPLE_LABOR_APPLIED_NEGATION.search(sentence[match.end() : match.end() + 80])
+                    is None
+                ):
+                    states_applied = True
+                    break
+            if states_applied:
+                break
+        if states_applied:
+            break
+    if not states_applied:
+        return None
+    for _segment, text in prepared:
+        sentences = _local_sentences(text)
+        for index, compact in enumerate(sentences):
+            if _INCHEON_OLD_EDITION.search(compact) is None:
+                continue
+            if _INCHEON_OPEN_DATE_FRAGMENT.search(compact) is None:
+                continue
+            joined = compact
+            following = index + 1
+            while following < len(sentences) and following <= index + 3:
+                piece = sentences[following]
+                if _DATE_PIECE.match(piece) is None:
+                    break
+                joined += piece
+                following += 1
+                if _DATE_PIECE.search(joined[-4:]) is None:
+                    break
+            if "인천광역시" not in joined or "일반용역" not in joined:
+                continue
+            if "적격심사" not in joined or "세부기준" not in joined:
+                continue
+            annexes = {_annex_token(match.group(1)) for match in _LOCAL_ANNEX_REF.finditer(joined)}
+            if annexes != {"1"}:
+                continue
+            key = _incheon_simple_labor_key(_normalize(joined), general_key, notice_date)
+            if key is not None and _local_rule_citation_matches(joined, key):
+                return key
+    return None
 
 
 def _incheon_edition_rule_id(
@@ -2095,6 +2246,12 @@ _LOCAL_DOC_TITLE_TOKENS = re.compile(
 # 대전 2025-9528호 별표 1-1 은 청소·시설물경비·시설물관리용역(단순노무 계열)입니다.
 _LOCAL_ANNEX_SERVICE_TYPE_OVERRIDES: dict[tuple[str, str], str] = {
     ("대전광역시", "1-1"): "SIMPLE_LABOR",
+    # 전남광주통합특별시 통합 지침(예규 제3호, 시행 2026-07-16)의 별표는 [별표 1]
+    # 시설분야용역부터 [별표 7] 까지이고 별표 1-1 이 없습니다. 공고문이 전신
+    # 광주광역시 예규 제377호 표기로 '[별표 1-1] 청소, 시설물경비, 시설물관리용역'을
+    # 인용하면 효력판인 통합 지침 [별표 1] 시설분야용역으로 읽습니다. 폐지된 377호
+    # 값(신인도 +6.0~△3, 소계 24)으로 보내지 않기 위해 옛 광주 키는 쓰지 않습니다.
+    ("전남광주통합특별시", "1-1"): "FACILITY",
 }
 # 별표 번호만으로 폐기물·시설·보험·소프트웨어 같은 특수 세부유형을 확정하지 않습니다.
 # 그 별표가 특수 용역을 싣는 것은 맞아도, 공고 주제가 그 분야라는 표지가 함께 있어야
@@ -3203,6 +3360,10 @@ def _join_annex_band_sentence(compact: str, sentences: Sequence[str], index: int
 # 인용 폴백 안에서만 그 조각을 다시 이어, 별표·구간·세부유형 표기가 같은 인용으로
 # 읽히게 합니다.
 _OPEN_DATE_FRAGMENT = re.compile(r"\(\s*(?:19|20)\d{2}\.$")
+# 인천 공고문은 기준 이름 괄호 안 발령일을 '예규 제484호, 2024. 11. 18.)'처럼 쉼표로
+# 적습니다. 이 형태는 문장 분할이 '2024.' 뒤에서 끊어 별표·구간 표기가 다음 조각으로
+# 넘어가므로, 인천 단순노무 단서 공고의 인용을 다시 이을 때 씁니다.
+_INCHEON_OPEN_DATE_FRAGMENT = re.compile(r",\s*(?:19|20)\d{2}\.$")
 _DATE_PIECE = re.compile(r"\d{1,2}\.")
 
 
@@ -3854,6 +4015,18 @@ def _document_rule_key_base(
         context_key = _local_context_rule_key(prepared, notice_date, gb_edition)
         if context_key is not None:
             return context_key
+        # 인천 공고문이 484호 별표 1 인용을 발령일 중간에서 끊고 단순노무 적용을
+        # 밝힌 문서는 그 판본의 단순노무 키가 맞습니다. 484호 인용과 단서를 함께
+        # 확인하므로 다른 인천 공고의 종전 키를 바꾸지 않습니다.
+        incheon_key = _incheon_split_simple_labor_key(prepared, notice_date)
+        if incheon_key is not None:
+            return incheon_key
+        # 751 판은 별표 값이 748 판과 같아 공고일로 고르지 않습니다. 공고문이 예규
+        # 제751호를 적용 기준으로 인용하며 별표 1-1 을 지목했는데 다른 경로가 키를 내지
+        # 못한 문서만 751 판 규칙을 붙입니다.
+        gg_751_key = _gg_751_fallback_rule_key(prepared)
+        if gg_751_key is not None:
+            return gg_751_key
         # 일반용역 후보가 둘인 대전·경북은 공고명 업무 낱말과 공고일 판본으로 고릅니다.
         # 시·도 판정의 마지막 수단이므로 기관 자체 기준 레지스트리보다 먼저 봅니다.
         word_key = _local_word_fallback_rule_key(prepared, notice_date, gb_edition)

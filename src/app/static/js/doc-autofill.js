@@ -51,7 +51,7 @@
         var prefix = evidence.page === undefined || evidence.page === null ? '' : 'p.' + evidence.page + ' ';
         var text = (prefix + (evidence.text || '')).trim();
         if (text) {
-            list.appendChild(createElement('li', 'text-[10px] text-slate-400', text));
+            list.appendChild(createElement('li', 'text-xs text-slate-400', text));
         }
         if (list.firstChild) {
             parent.appendChild(list);
@@ -67,7 +67,7 @@
 
         if (!field) {
             container.appendChild(
-                createElement('p', 'text-[10px] text-slate-400', '문서에서 이 항목을 찾지 못했습니다.')
+                createElement('p', 'text-xs text-slate-400', '문서에서 이 항목을 찾지 못했습니다.')
             );
             return;
         }
@@ -75,13 +75,13 @@
         if (filled) {
             var badge = createElement(
                 'span',
-                'inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-600'
+                'inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-600'
             );
             badge.appendChild(createElement('i', 'fas fa-triangle-exclamation'));
             badge.appendChild(document.createTextNode(' 확인 필요'));
             var meta = createElement(
                 'span',
-                'ml-2 text-[10px] text-slate-400',
+                'ml-2 text-xs text-slate-400',
                 '신뢰도 ' + (CONFIDENCE_LABELS[field.confidence] || field.confidence || '알 수 없음')
             );
             var header = createElement('p', 'flex items-center');
@@ -93,7 +93,7 @@
         }
 
         container.appendChild(
-            createElement('p', 'text-[10px] text-slate-400', reason || '자동 입력하지 않았습니다.')
+            createElement('p', 'text-xs text-slate-400', reason || '자동 입력하지 않았습니다.')
         );
         appendEvidence(container, field.evidence);
     }
@@ -225,7 +225,7 @@
                     );
                 })
                 .catch(function () {
-                    setStatus(status, '문서를 읽는 중 문제가 생겼습니다. 잠시 후 다시 시도하십시오.', 'error');
+                    setStatus(status, '서버에 연결하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.', 'error');
                 })
                 .then(function () {
                     runButton.disabled = false;

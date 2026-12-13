@@ -19,15 +19,6 @@ NON_TAILWIND_EXACT = frozenset(
         "is-active",
         "is-dragging",
         "is-loading",
-        "modal",
-        "modal-box",
-        "modal-backdrop",
-        "toggle",
-        "toggle-primary",
-        "toggle-sm",
-        "select",
-        "select-bordered",
-        "select-sm",
         "list-clip",
         "list-table",
         "price-amount",
@@ -75,8 +66,6 @@ def _is_tailwind_utility(token: str) -> bool:
     for prefix in NON_TAILWIND_PREFIXES:
         if token == prefix or token.startswith(prefix):
             return False
-    if token.startswith("modal") or token.startswith("toggle") or token.startswith("select"):
-        return False
     if token.startswith("fa-") or token.startswith("fas"):
         return False
     if token.startswith(

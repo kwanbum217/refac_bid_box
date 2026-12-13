@@ -12,7 +12,7 @@
     var SUMMARY_BASE = '/api/v1/copilot/notices/';
     var MAX_NOTICES = 50;
 
-    var CHIP_BASE = 'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors';
+    var CHIP_BASE = 'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors';
     var TONE_CLASSES = {
         blue: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300',
         green: 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
@@ -117,7 +117,7 @@
         var hint = chips[0] && chips[0].hint;
         if (hint) {
             var hintElement = document.createElement('span');
-            hintElement.className = 'basis-full text-[11px] text-slate-400 dark:text-slate-500';
+            hintElement.className = 'basis-full text-xs text-slate-400 dark:text-slate-500';
             hintElement.textContent = String(hint);
             target.container.appendChild(hintElement);
         }
@@ -139,7 +139,7 @@
         cell.colSpan = target.row.children.length || 7;
         cell.className = 'bg-slate-50 px-4 py-3 dark:bg-slate-800/40';
         var title = document.createElement('div');
-        title.className = 'text-[11px] font-semibold text-slate-500 mb-1 dark:text-slate-400';
+        title.className = 'text-xs font-semibold text-slate-500 mb-1 dark:text-slate-400';
         title.textContent = 'AI 3줄 요약';
         cell.appendChild(title);
         var list = document.createElement('div');

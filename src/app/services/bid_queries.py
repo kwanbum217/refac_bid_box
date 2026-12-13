@@ -393,6 +393,24 @@ def license_match_clause(
     )
 
 
+def industry_code_match_clause(
+    *,
+    bid_ntce_no_column: Any = BidAnnouncement.bid_ntce_no,
+    bid_ntce_ord_column: Any = BidAnnouncement.bid_ntce_ord,
+) -> Any:
+    """4개 업종 코드가 붙은 공고인지 확인하는 EXISTS 절입니다.
+
+    RAG 낱말 규칙은 제목만 보므로, 코드가 붙은 복합 계약을 잡음으로 잘못 빼지
+    않도록 잡음 제외를 면제할 때 이 절을 씁니다. 업종 코드 정의는
+    BID_INDUSTRY_GROUPS 한 곳만 읽습니다.
+    """
+    return license_match_clause(
+        BID_INDUSTRY_CODES,
+        bid_ntce_no_column=bid_ntce_no_column,
+        bid_ntce_ord_column=bid_ntce_ord_column,
+    )
+
+
 def _region_match_clause(aliases) -> Any:
     clauses = []
     for alias in aliases:
