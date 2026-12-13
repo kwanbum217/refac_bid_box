@@ -95,7 +95,7 @@
             </a>
 
             {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
-                <i class="fas fa-robot w-5 text-center text-lg"></i>
+                <i class="fas fa-comments w-5 text-center text-lg" aria-hidden="true"></i>
                 <span class="text-sm hidden lg:block">AI 어드바이저</span>
             </a>{% endif %}
 
@@ -175,7 +175,7 @@
             </a>
 
             {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
-                <i class="fas fa-robot w-5 text-center text-lg"></i>
+                <i class="fas fa-comments w-5 text-center text-lg" aria-hidden="true"></i>
                 <span class="text-sm">AI 어드바이저</span>
             </a>{% endif %}
 
@@ -244,7 +244,7 @@
                         class="bg-slate-50 border border-slate-200 rounded-sm pl-9 pr-4 py-1.5 text-xs focus:bg-white focus:ring-4 focus:ring-primary/5 outline-hidden transition-[color,background-color,border-color,box-shadow,opacity] w-64 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900">
                 </form>
 
-                <button type="button" data-toggle-theme class="text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
+                <button type="button" data-toggle-theme aria-label="화면 테마 전환" class="text-slate-500 hover:text-slate-600 dark:hover:text-white transition-colors">
                     <i id="theme-icon" class="fas fa-moon"></i>
                 </button>
                 {# tests/test_dark_mode_rest_20261123.py 가 base.html 줄 번호를 고정하므로 마크업을 옮기면 그 시험도 함께 갱신합니다. #}
@@ -312,7 +312,7 @@
             {% block content %}{% endblock %}
         </main>
 
-        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-xs text-slate-400 font-semibold">
+        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-xs text-slate-600 font-semibold">
             <p>&copy; 2026 BIDBOX · 공공조달 용역 입찰 분석</p>
         </footer>
     </div>

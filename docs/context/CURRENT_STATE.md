@@ -104,7 +104,9 @@
 
 - **core4_institution_rules_e2**: 보류했던 기관 기준 3건(한국부동산원·대구 애락원·우면산인프라웨이)을 등록하고 매칭을 발주 문서 자기 인용과 발주기관 = 제정 기관으로 좁혔습니다. 원문 캐시 33,699건 재판정은 소실 0·교체 0·판정 변화 0, 새 키 3건이 모두 대상 공고입니다.
 
-- **ui_design_tokens_stage2**: 12px 미만 글자 194건→`text-xs`, `font-black`·`font-extrabold` 40건→`font-bold`, 모서리 `sm`·`lg`·`xl`, `transition-all` 70건→실제 전환 속성, indigo 강조색→`primary` 로 모았습니다. 9개 화면 실측에서 12px 미만·`transition-all`·800 이상 굵기 0건, 넘침·배선 수는 수정 전과 같습니다.
+- **ui_design_tokens_stage2**: 12px 미만·`transition-all`·굵기 800 이상·indigo 강조색을 토큰으로 통일했고 9개 화면 0건입니다.
+
+- **ui_copy_a11y_stage3**: `alert()` 를 인라인 오류로 바꾸고 실패 문구에 원인·다음 행동·재시도 버튼을 붙였습니다. 아이콘 버튼 `aria-label`, 저대비 4.5:1, 장식 AI 아이콘·12px 미만 제거로 9개 화면 0건이며 배선은 재시도 버튼 2개.
 
 ### active 사실
 

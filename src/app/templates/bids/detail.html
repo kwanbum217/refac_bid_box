@@ -14,7 +14,7 @@
         font-size: 0.75rem;
         font-weight: 600;
     }
-    .badge-blue { background-color: var(--h-primary-light); color: var(--h-primary); }
+    .badge-blue { background-color: var(--h-primary-light); color: var(--h-primary-hover); }
     .badge-gray { background-color: #F3F4F6; color: #374151; }
     .badge-red { background-color: #FEE2E2; color: #B91C1C; }
     .badge-green { background-color: #D1FAE5; color: #065F46; }
@@ -23,7 +23,7 @@
     .detail-label {
         font-size: 0.75rem;
         font-weight: 700;
-        color: var(--h-text-muted);
+        color: #4B5563;
         margin-bottom: 0.25rem;
     }
     .detail-value {
@@ -64,7 +64,7 @@
 <div class="bg-white min-h-screen">
     <!-- Breadcrumbs & Header -->
     <div class="h-page-header">
-        <nav class="flex items-center space-x-2 text-xs font-bold text-slate-400 mb-4">
+        <nav class="flex items-center space-x-2 text-xs font-bold text-slate-600 mb-4">
             <a href="{{ url('index') }}" class="hover:text-primary transition-colors">홈</a>
             <i class="fas fa-chevron-right text-xs opacity-50"></i>
             <a href="{{ url('bids:bid_list') }}" class="hover:text-primary transition-colors">공고 탐색</a>
@@ -83,7 +83,7 @@
                 <span class="badge badge-amber" title="규칙이 차단되었거나 예정가격 기준액이 없어 점수를 계산할 수 없습니다">{{ qualification_badge }}</span>
                 {% endif %}
                 {% endif %}
-                <span class="text-xs font-bold text-slate-400">
+                <span class="text-xs font-bold text-slate-600">
                     공고번호 {{ bid.bid_ntce_no }}-{{ bid.bid_ntce_ord }}
                 </span>
             </div>
@@ -92,14 +92,14 @@
             </h1>
             <div class="flex flex-wrap gap-4 mt-3">
                 <div class="flex items-center text-sm text-slate-600">
-                    <i class="far fa-building mr-2 text-slate-400"></i>
+                    <i class="far fa-building mr-2 text-slate-600"></i>
                     {{ bid.dminstt_nm }}
                     {% if contract_regime %}
                     <span class="badge badge-blue ml-2" title="{{ contract_regime.basis_text or '판별 근거 없음' }}">{{ contract_regime.label }} · {{ contract_regime.range_rate_label }}</span>
                     {% endif %}
                 </div>
                 <div class="flex items-center text-sm text-slate-600">
-                    <i class="far fa-calendar-alt mr-2 text-slate-400"></i>
+                    <i class="far fa-calendar-alt mr-2 text-slate-600"></i>
                     게시일: {{ bid.bid_ntce_dt|date("Y.m.d") }}
                 </div>
             </div>
@@ -150,7 +150,7 @@
                         </div>
                         <div>
                             <div class="detail-label">낙찰 방법</div>
-                            <div class="detail-value">{% if award_method %}{{ award_method.label }}{% if award_method.source == 'CODE' %} <span class="text-xs text-slate-400">(코드 기준)</span>{% endif %}{% else %}-{% endif %}</div>
+                            <div class="detail-value">{% if award_method %}{{ award_method.label }}{% if award_method.source == 'CODE' %} <span class="text-xs text-slate-600">(코드 기준)</span>{% endif %}{% else %}-{% endif %}</div>
                         </div>
                         <div>
                             <div class="detail-label">마감 일시</div>
@@ -364,14 +364,14 @@
                          하드코딩하지 않고 서버 응답(quant_score_table)으로 그린다. -->
                     <div id="qualification-section" class="space-y-3 border-t border-slate-200 pt-4">
                         <div class="flex items-center justify-between gap-2">
-                            <h3 class="text-xs font-bold text-slate-400">정량평가 입력</h3>
+                            <h3 class="text-xs font-bold text-slate-600">정량평가 입력</h3>
                             <span id="quant-attachment" class="badge badge-gray text-xs">적용 별표 확인 중</span>
                         </div>
                         <p id="quant-band-note" class="hidden p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-700"></p>
                         <div class="overflow-x-auto">
                             <table class="w-full text-sm" id="qualification-input-table">
                                 <thead>
-                                    <tr class="text-left text-xs font-bold text-slate-400">
+                                    <tr class="text-left text-xs font-bold text-slate-600">
                                         <th class="whitespace-nowrap p-2 pr-4">심사분야</th>
                                         <th class="whitespace-nowrap p-2 pr-4">항목</th>
                                         <th class="whitespace-nowrap p-2 pr-4 text-right">점수</th>
@@ -394,7 +394,7 @@
                                             <input type="number" id="input-max-price-score" step="0.01" min="0"
                                                    class="w-24 bg-white border border-blue-200 rounded-sm px-2 py-1 text-right text-sm font-semibold focus:border-primary outline-hidden">
                                         </td>
-                                        <td id="label-max-price-score" class="py-2 pr-4 text-right text-slate-400">자동 적용</td>
+                                        <td id="label-max-price-score" class="py-2 pr-4 text-right text-slate-600">자동 적용</td>
                                         <td class="py-2 text-slate-500">입찰가격 평점의 만점</td>
                                     </tr>
                                     <tr class="bg-blue-50">
@@ -404,7 +404,7 @@
                                             <input type="number" id="input-estimated-price" step="1" min="1"
                                                    class="w-40 bg-white border border-blue-200 rounded-sm px-2 py-1 text-right text-sm font-semibold focus:border-primary outline-hidden">
                                         </td>
-                                        <td id="label-estimated-price" class="py-2 pr-4 text-right text-slate-400">선택</td>
+                                        <td id="label-estimated-price" class="py-2 pr-4 text-right text-slate-600">선택</td>
                                         <td id="estimated-price-note" class="py-2 text-slate-500">공고에 추정가격이 없을 때 구간 판정에 사용</td>
                                     </tr>
                                     <tr class="bg-blue-50">
@@ -413,7 +413,7 @@
                                             <input type="number" id="input-multiplier" step="0.01" min="0"
                                                    class="w-24 bg-white border border-blue-200 rounded-sm px-2 py-1 text-right text-sm font-semibold focus:border-primary outline-hidden">
                                         </td>
-                                        <td id="label-multiplier" class="py-2 pr-4 text-right text-slate-400">자동 적용</td>
+                                        <td id="label-multiplier" class="py-2 pr-4 text-right text-slate-600">자동 적용</td>
                                         <td class="py-2 text-slate-500">기준비율 편차에 곱하는 값</td>
                                     </tr>
                                     <tr class="bg-blue-50">
@@ -422,7 +422,7 @@
                                             <input type="number" id="input-pass-threshold" step="0.01" min="0"
                                                    class="w-24 bg-white border border-blue-200 rounded-sm px-2 py-1 text-right text-sm font-semibold focus:border-primary outline-hidden">
                                         </td>
-                                        <td id="label-pass-threshold" class="py-2 pr-4 text-right text-slate-400">자동 적용</td>
+                                        <td id="label-pass-threshold" class="py-2 pr-4 text-right text-slate-600">자동 적용</td>
                                         <td class="py-2 text-slate-500">종합평점 적격 기준</td>
                                     </tr>
                                 </tbody>
@@ -475,7 +475,7 @@
 
                     <!-- 4. 종합 경고 및 정보 -->
                     <div id="evaluation-warnings" class="hidden space-y-2 border-t border-slate-200 pt-4">
-                        <h3 class="text-xs font-bold text-slate-400">경고 및 안내</h3>
+                        <h3 class="text-xs font-bold text-slate-600">경고 및 안내</h3>
                         <div id="warnings-list" class="space-y-2"></div>
                     </div>
 
@@ -582,12 +582,25 @@
                             </div>
                         </div>
 
+                        <!-- 계산 요청 실패 안내. 차단(규칙상 계산 불가)과 구분해
+                             재시도 버튼으로 같은 요청을 다시 보낸다. -->
+                        <div id="recommend-error" role="alert" class="hidden p-4 bg-red-50 border border-red-200 rounded-lg">
+                            <div class="flex items-start gap-2 text-red-700">
+                                <i class="fas fa-circle-exclamation mt-0.5 shrink-0" aria-hidden="true"></i>
+                                <div>
+                                    <div class="font-bold">추천가를 계산하지 못했습니다</div>
+                                    <div id="recommend-error-reason" class="text-sm mt-0.5"></div>
+                                    <button type="button" id="recommend-retry" class="h-btn h-btn-primary text-xs mt-2">다시 시도</button>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- 과거 낙찰 실적 분포. 회원 추천가와 분리해 낙찰하한율과 분위표가
                              있으면 차단 응답에서도 보여 준다. 분위표가 없으면 숨긴다. -->
                         <div id="bid-quantile-curve" class="hidden mb-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" aria-label="과거 낙찰 실적 분포">
                             <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                                 <p class="text-sm font-bold text-slate-900 dark:text-slate-100">과거 낙찰 실적 분포</p>
-                                <p id="bid-quantile-subtitle" class="text-xs font-semibold text-slate-500 dark:text-slate-400"></p>
+                                <p id="bid-quantile-subtitle" class="text-xs font-semibold text-slate-500 dark:text-slate-600"></p>
                             </div>
                             {# 세로선 라벨을 한 줄씩 쌓아도 곡선을 가리지 않도록 위쪽 여유를 둔다. #}
                             <div class="relative mt-2 h-[200px] sm:h-[240px] md:h-[260px]">
@@ -597,21 +610,21 @@
                             <div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 text-xs dark:divide-slate-800 dark:border-slate-800">
                                 <div id="bid-quantile-line-ai" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
                                     <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#1e3a8a]"></span>
-                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-400">AI 예측가</span>
+                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측가</span>
                                     <span id="bid-quantile-ai-amount" class="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                    <span id="bid-quantile-ai-desc" class="text-xs text-slate-500 dark:text-slate-400"></span>
+                                    <span id="bid-quantile-ai-desc" class="text-xs text-slate-500 dark:text-slate-600"></span>
                                 </div>
                                 <div id="bid-quantile-line-mine" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
                                     <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#2563eb]"></span>
-                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-400">내 조건 추천가</span>
+                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-600">내 조건 추천가</span>
                                     <span id="bid-quantile-mine-amount" class="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                    <span id="bid-quantile-mine-desc" class="text-xs text-slate-500 dark:text-slate-400"></span>
+                                    <span id="bid-quantile-mine-desc" class="text-xs text-slate-500 dark:text-slate-600"></span>
                                 </div>
                                 <div id="bid-quantile-line-band" class="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-2">
                                     <span class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#93c5fd]"></span>
-                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-400">낙찰 가능 구간</span>
+                                    <span class="w-24 shrink-0 text-xs font-bold text-slate-500 dark:text-slate-600">낙찰 가능 구간</span>
                                     <span id="bid-quantile-band-amount" class="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100"></span>
-                                    <span id="bid-quantile-band-desc" class="text-xs text-slate-500 dark:text-slate-400"></span>
+                                    <span id="bid-quantile-band-desc" class="text-xs text-slate-500 dark:text-slate-600"></span>
                                 </div>
                             </div>
                             <div class="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -654,15 +667,15 @@
                                     </div>
                                     <!-- AI 예측가는 공고 단위 시장 예측이라 그리드 밖 보조 줄에 참고로만 둔다. -->
                                     <button type="button" id="res-optimal-price-cell" data-price-help="optimal" class="mt-2 flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left cursor-pointer hover:border-primary/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary dark:border-slate-700 dark:bg-slate-900" aria-haspopup="dialog">
-                                        <i class="fas fa-wand-magic-sparkles text-slate-400 text-xs shrink-0" aria-hidden="true"></i>
-                                        <span class="text-xs font-bold text-slate-500 dark:text-slate-400">참고: AI 예측가</span>
+                                        <i class="fas fa-circle-info text-slate-600 text-xs shrink-0" aria-hidden="true"></i>
+                                        <span class="text-xs font-bold text-slate-500 dark:text-slate-600">참고: AI 예측가</span>
                                         <span id="res-optimal-price" class="text-sm font-bold tracking-tight text-slate-800 tabular-nums dark:text-slate-100">-</span>
-                                        <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">(예상 낙찰률</span>
+                                        <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">(예상 낙찰률</span>
                                         <span id="res-prediction-rate" class="text-xs font-bold text-primary tracking-tighter">-</span>
-                                        <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">)</span>
-                                        <span id="res-optimal-note" class="min-w-0 text-xs leading-relaxed text-slate-500 dark:text-slate-400">AI 예측가는 공고 기준 시장 예측이라 정량점수와 무관합니다.</span>
-                                        <span class="min-w-0 text-xs leading-relaxed text-slate-500 dark:text-slate-400">업체 조건이 달라도 같은 값이 나옵니다.</span>
-                                        <span class="min-w-0 text-xs font-semibold leading-relaxed text-slate-500 dark:text-slate-400">모든 사용자에게 같은 공통 예측값입니다.</span>
+                                        <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">)</span>
+                                        <span id="res-optimal-note" class="min-w-0 text-xs leading-relaxed text-slate-500 dark:text-slate-600">AI 예측가는 공고 기준 시장 예측이라 정량점수와 무관합니다.</span>
+                                        <span class="min-w-0 text-xs leading-relaxed text-slate-500 dark:text-slate-600">업체 조건이 달라도 같은 값이 나옵니다.</span>
+                                        <span class="min-w-0 text-xs font-semibold leading-relaxed text-slate-500 dark:text-slate-600">모든 사용자에게 같은 공통 예측값입니다.</span>
                                         <i class="fas fa-circle-info text-slate-300 text-xs shrink-0" aria-hidden="true"></i>
                                     </button>
                                 </div>
@@ -747,7 +760,7 @@
 
                                 <div class="mt-5 flex items-start gap-3 p-4 bg-white/60 backdrop-blur-xs border border-slate-100 rounded-lg text-xs text-slate-700 leading-relaxed relative z-10">
                                     <div class="shrink-0 mt-0.5">
-                                        <i class="fas fa-robot text-primary opacity-40"></i>
+                                        <i class="fas fa-circle-info text-primary opacity-60" aria-hidden="true"></i>
                                     </div>
                                     <div class="space-y-2">
                                         <p id="res-ai-reason" class="font-semibold"></p>
@@ -788,11 +801,11 @@
                          data-bid-ntce-ord="{{ bid.bid_ntce_ord|default('000', true) }}">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <h2 class="text-xs font-bold text-slate-900 flex items-center">
-                            <i class="fas fa-robot text-primary mr-2"></i>
+                            <i class="fas fa-circle-info text-primary mr-2" aria-hidden="true"></i>
                             AI 입찰 전략
                         </h2>
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="text-xs text-slate-400" data-copilot-strategy-state>불러오는 중입니다.</span>
+                            <span class="text-xs text-slate-600" data-copilot-strategy-state>불러오는 중입니다.</span>
                             <a href="/bids/{{ bid.id }}/report" target="_blank" rel="noopener"
                                class="inline-flex items-center gap-1 rounded-sm border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
                                data-copilot-report-print>
@@ -811,7 +824,7 @@
                     <div class="space-y-1" data-copilot-strategy-summary></div>
                     <div class="space-y-3" data-copilot-strategy-cards></div>
                     <div class="flex flex-wrap gap-2" data-copilot-questions></div>
-                    <p class="text-xs leading-relaxed text-slate-400" data-copilot-disclaimer>이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다.</p>
+                    <p class="text-xs leading-relaxed text-slate-600" data-copilot-disclaimer>이 정보는 나라장터 공개 데이터와 사용자 등록 정보를 바탕으로 자동 계산한 참고 자료입니다. 입찰 참가 판단과 그 결과의 책임은 사용자에게 있습니다.</p>
                 </section>
 
                     </div>
@@ -836,18 +849,18 @@
                         {% for result in past_results %}
                         <a href="{{ url('bids:result_detail', result.id) }}" class="block p-3 rounded-sm hover:bg-slate-50 transition-colors group">
                             <div class="flex justify-between items-center mb-1">
-                                <span class="text-xs text-slate-400 font-bold">{{ result.rl_openg_dt|date("Y-m-d") }}</span>
+                                <span class="text-xs text-slate-600 font-bold">{{ result.rl_openg_dt|date("Y-m-d") }}</span>
                                 <span class="badge {% if result.institution_match_label == '유사 기관' %}badge-gray{% else %}badge-green{% endif %} text-xs px-1.5 py-0">{{ result.institution_match_label or '같은 기관' }}</span>
                             </div>
                             <p class="text-xs font-bold text-slate-800 group-hover:text-primary transition-colors truncate">{{ result.bid_ntce_nm }}</p>
                             <div class="mt-2 flex justify-between items-center text-xs">
-                                <span class="text-slate-400">낙찰률</span>
+                                <span class="text-slate-600">낙찰률</span>
                                 <span class="font-bold text-slate-900">{% if result.sucsf_bid_rate is not none %}{{ result.sucsf_bid_rate }}%{% else %}-{% endif %}</span>
                             </div>
                         </a>
                         {% else %}
                         <div class="py-10 text-center">
-                            <p class="text-xs font-bold text-slate-400">이력 없음</p>
+                            <p class="text-xs font-bold text-slate-600">이력 없음</p>
                         </div>
                         {% endfor %}
                     </div>
@@ -857,16 +870,15 @@
                 <div class="h-card">
                     <div class="px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50">
                         <h3 class="text-xs font-bold text-slate-900">비슷한 진행 중 공고</h3>
-                        <i class="fas fa-star text-amber-400 text-xs"></i>
                     </div>
                     <div class="p-2 space-y-1">
                         {% for sim in similar_bids %}
                         <a href="{{ url('bids:bid_detail', sim.id) }}" class="block p-3 rounded-sm hover:bg-slate-50 transition-colors group">
                             <span class="text-xs font-bold text-primary mb-1 block">{{ sim.category_label }}</span>
                             <p class="text-xs font-bold text-slate-800 group-hover:text-primary transition-colors line-clamp-2 leading-snug">{{ sim.bid_ntce_nm }}</p>
-                            <p class="mt-1 text-xs text-slate-400">마감 {{ sim.bid_clse_dt|date("Y-m-d H:i") }}</p>
+                            <p class="mt-1 text-xs text-slate-600">마감 {{ sim.bid_clse_dt|date("Y-m-d H:i") }}</p>
                             <div class="mt-2 flex justify-between items-center">
-                                <span class="text-xs text-slate-400">{{ sim.dminstt_nm|truncatechars(12) }}</span>
+                                <span class="text-xs text-slate-600">{{ sim.dminstt_nm|truncatechars(12) }}</span>
                                 <span class="text-xs font-bold text-slate-900">
                                     {% if sim.has_base_amount %}
                                     ₩{{ sim.display_base_amount|intcomma }}
@@ -878,7 +890,7 @@
                         </a>
                         {% else %}
                         <div class="py-10 text-center">
-                            <p class="text-xs font-bold text-slate-400">추천 없음</p>
+                            <p class="text-xs font-bold text-slate-600">추천 없음</p>
                         </div>
                         {% endfor %}
                     </div>
@@ -1294,7 +1306,7 @@ $(document).ready(function() {
                 + '<h4 class="font-bold text-slate-900 mb-2">' + escapeHtml(band.band_label)
                 + (on ? ' <span class="ml-2 text-xs font-bold text-primary">이 공고</span>' : '')
                 + '</h4>'
-                + '<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:36rem"><thead><tr class="text-left text-xs font-bold text-slate-400">'
+                + '<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:36rem"><thead><tr class="text-left text-xs font-bold text-slate-600">'
                 + '<th class="py-1 pr-3 whitespace-nowrap">분야</th><th class="py-1 pr-3 whitespace-nowrap">항목</th><th class="py-1 pr-3 text-right whitespace-nowrap">배점한도</th><th class="py-1 whitespace-nowrap">비고</th>'
                 + '</tr></thead><tbody class="divide-y divide-slate-100">' + rows + '</tbody></table></div>'
                 + '<p class="mt-1 text-xs text-slate-500">합계 배점한도 ' + escapeHtml(String(band.total_limit)) + '</p>'
@@ -1378,7 +1390,7 @@ $(document).ready(function() {
 
     function quantScoreCell(item, drafts) {
         if (item.limit_kind === 'absent' || item.limit == null) {
-            return '<span class="text-xs font-semibold text-slate-400">배점표 없음</span>';
+            return '<span class="text-xs font-semibold text-slate-600">배점표 없음</span>';
         }
         const min = item.limit_min != null ? item.limit_min : 0;
         const draft = drafts && Object.prototype.hasOwnProperty.call(drafts, item.item_key)
@@ -1416,7 +1428,7 @@ $(document).ready(function() {
             const hasReputationItems = Array.isArray(table.reputation_items)
                 && table.reputation_items.length > 0;
             if (!hasReputationItems) {
-                inputCell = '<span class="text-xs font-semibold text-slate-400">배점표 없음</span>';
+                inputCell = '<span class="text-xs font-semibold text-slate-600">배점표 없음</span>';
             } else {
                 const applied = appliedReputation && Object.keys(appliedReputation).length > 0;
                 inputCell = applied
@@ -1430,7 +1442,7 @@ $(document).ready(function() {
             + '<td class="py-2 pr-4 text-xs font-semibold text-slate-500">' + escapeHtml(item.section_no) + '</td>'
             + '<td class="py-2 pr-4 font-semibold text-slate-700">' + escapeHtml(item.item_name) + '</td>'
             + '<td class="py-2 pr-4 text-right">' + inputCell + '</td>'
-            + '<td class="py-2 pr-4 text-right text-slate-400">' + (item.limit == null ? '-' : escapeHtml(String(item.limit))) + '</td>'
+            + '<td class="py-2 pr-4 text-right text-slate-600">' + (item.limit == null ? '-' : escapeHtml(String(item.limit))) + '</td>'
             + '<td class="py-2 text-slate-500">' + escapeHtml(item.note || '') + '</td>'
             + '</tr>';
     }
@@ -2699,12 +2711,31 @@ $(document).ready(function() {
     }
 
     // 사용자가 버튼을 눌렀을 때만 실행하는 투찰 금액 분석. AI 예측가까지 함께 계산한다.
+    // 실패 원인은 서버가 준 사유와 HTTP 상태로만 적는다. 상태를 알 수 없는
+    // 연결 실패에만 네트워크 확인을 안내한다.
+    function recommendFailureMessage(xhr) {
+        const serverMessage = xhr.responseJSON
+            ? (xhr.responseJSON.detail || xhr.responseJSON.message)
+            : '';
+        if (typeof serverMessage === 'string' && serverMessage) {
+            return serverMessage;
+        }
+        if (xhr.status >= 500) {
+            return '서버에서 추천가 계산 요청을 처리하지 못했습니다 (HTTP ' + xhr.status + '). 잠시 후 다시 시도해 주세요.';
+        }
+        if (xhr.status) {
+            return '추천가 계산 요청이 거부되었습니다 (HTTP ' + xhr.status + '). 입력값을 확인한 뒤 다시 시도해 주세요.';
+        }
+        return '서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
+    }
+
     function requestRecommend() {
         if (recommendInFlight) return;
         recommendInFlight = true;
         setRecalculateBusy(true);
         $('#recommend-loading').removeClass('hidden');
         $('#recommend-stale').addClass('hidden');
+        $('#recommend-error').addClass('hidden');
         $.ajax({
             url: recommendUrl,
             method: 'POST',
@@ -2730,11 +2761,9 @@ $(document).ready(function() {
                 } else {
                     setEvaluationScopeBadge(null);
                     $('#recommend-member-missing').addClass('hidden');
-                    $('#recommend-blocked').removeClass('hidden');
-                    const err = xhr.responseJSON
-                        ? (xhr.responseJSON.detail || xhr.responseJSON.message)
-                        : '추천가 계산 중 오류가 발생했습니다.';
-                    $('#recommend-blocked-reason').text(err);
+                    $('#recommend-blocked').addClass('hidden');
+                    $('#recommend-error-reason').text(recommendFailureMessage(xhr));
+                    $('#recommend-error').removeClass('hidden');
                 }
             },
             complete: function() {
@@ -2744,6 +2773,8 @@ $(document).ready(function() {
             }
         });
     }
+
+    $('#recommend-retry').on('click', requestRecommend);
 
     $('#evaluation-card').on('input change', 'input, select', markRecommendStale);
     $('#score-table-source').on('click', openScoreTableModal);

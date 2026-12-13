@@ -22,7 +22,7 @@
                 <div class="space-y-1.5">
                     <label for="id_username" class="block text-xs font-bold text-slate-500">사용자 아이디</label>
                     <div class="relative group">
-                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-400">
+                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-500">
                             <i class="fas fa-user text-sm"></i>
                         </div>
                         <input type="text" name="username" id="id_username" required
@@ -36,7 +36,7 @@
                         <label for="id_password" class="block text-xs font-bold text-slate-500">비밀번호</label>
                     </div>
                     <div class="relative group">
-                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-400">
+                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors group-focus-within:text-primary text-slate-500">
                             <i class="fas fa-key text-sm"></i>
                         </div>
                         <input type="password" name="password" id="id_password" required
@@ -46,11 +46,21 @@
                 </div>
 
                 {% if form.errors %}
-                <div class="flex items-center space-x-2 text-red-500 bg-red-50 p-3 rounded-lg border border-red-100">
-                    <i class="fas fa-circle-exclamation text-sm"></i>
+                <div class="flex items-center space-x-2 text-red-600 bg-red-50 p-3 rounded-lg border border-red-100">
+                    <i class="fas fa-circle-exclamation text-sm" aria-hidden="true"></i>
                     <p class="text-xs font-semibold">아이디 또는 비밀번호가 올바르지 않습니다.</p>
                 </div>
                 {% endif %}
+
+                <div id="login-error" role="alert" class="hidden p-3 bg-red-50 rounded-lg border border-red-100 text-red-700">
+                    <div class="flex items-start gap-2">
+                        <i class="fas fa-circle-exclamation text-sm mt-0.5" aria-hidden="true"></i>
+                        <div>
+                            <p id="login-error-message" class="text-xs font-semibold"></p>
+                            <p id="login-error-action" class="text-xs mt-1 text-red-700">입력값을 확인한 뒤 다시 [로그인]을 눌러 주세요.</p>
+                        </div>
+                    </div>
+                </div>
 
                 <button type="submit" class="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-xs text-sm font-bold text-white bg-primary hover:bg-primary/90 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary transition-[color,background-color,border-color,opacity,transform] transform active:translate-y-0 mt-2">
                     로그인
@@ -64,25 +74,25 @@
                         <div class="w-full border-t border-slate-100"></div>
                     </div>
                     <div class="relative flex justify-center text-xs">
-                        <span class="px-3 bg-white text-slate-400 font-semibold">또는 간편 로그인</span>
+                        <span class="px-3 bg-white text-slate-600 font-semibold">또는 간편 로그인</span>
                     </div>
                 </div>
 
                 <div class="mt-6 grid gap-3 {% if social_login_provider_count == 1 %}grid-cols-1{% elif social_login_provider_count == 2 %}grid-cols-2{% else %}grid-cols-3{% endif %}">
                     {% if social_login_providers.kakao %}
-                    <a href="{{ provider_login_url('kakao') }}"
+                    <a href="{{ provider_login_url('kakao') }}" aria-label="카카오로 로그인"
                        class="flex items-center justify-center py-2.5 px-4 border border-slate-100 rounded-lg bg-[#FEE500] hover:bg-[#FDD835] transition-colors shadow-xs">
-                        <i class="fas fa-comment text-[#3C1E1E]"></i>
+                        <i class="fas fa-comment text-[#3C1E1E]" aria-hidden="true"></i>
                     </a>
                     {% endif %}
                     {% if social_login_providers.naver %}
-                    <a href="{{ provider_login_url('naver') }}"
+                    <a href="{{ provider_login_url('naver') }}" aria-label="네이버로 로그인"
                        class="flex items-center justify-center py-2.5 px-4 border border-slate-100 rounded-lg bg-[#03C75A] hover:bg-[#02B350] transition-colors shadow-xs text-white">
-                        <span class="font-bold text-xs">N</span>
+                        <span class="font-bold text-xs" aria-hidden="true">N</span>
                     </a>
                     {% endif %}
                     {% if social_login_providers.google %}
-                    <a href="{{ provider_login_url('google') }}"
+                    <a href="{{ provider_login_url('google') }}" aria-label="Google로 로그인"
                        class="flex items-center justify-center py-2.5 px-4 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 transition-colors shadow-xs">
                         <img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg" alt="Google" class="h-4 w-4">
                     </a>
@@ -104,8 +114,33 @@
 <script nonce="{{ csp_nonce }}">
     const loginForm = document.querySelector('form[method="POST"]');
     if (loginForm) {
+        const errorBox = document.getElementById('login-error');
+        const errorMessage = document.getElementById('login-error-message');
+
+        function showLoginError(message) {
+            errorMessage.textContent = message;
+            errorBox.classList.remove('hidden');
+        }
+
+        function hideLoginError() {
+            errorBox.classList.add('hidden');
+            errorMessage.textContent = '';
+        }
+
+        // 서버가 준 사유(detail)를 먼저 쓰고, 상태 코드로만 구분되는 경우에만
+        // 원인을 적는다. 그 밖의 상태는 상태 코드를 그대로 보여 준다.
+        function loginFailureMessage(status, detail) {
+            if (detail) return detail;
+            if (status === 401 || status === 403) return '아이디 또는 비밀번호가 일치하지 않습니다.';
+            if (status === 429) return '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.';
+            if (status >= 500) return `서버에서 로그인 요청을 처리하지 못했습니다 (HTTP ${status}). 잠시 후 다시 시도해 주세요.`;
+            if (status) return `로그인에 실패했습니다 (HTTP ${status}).`;
+            return '로그인에 실패했습니다.';
+        }
+
         loginForm.addEventListener('submit', async function(e) {
             e.preventDefault();
+            hideLoginError();
             const fd = new FormData(this);
             try {
                 const resp = await fetch('/api/v1/accounts/login', {
@@ -119,12 +154,18 @@
                 if (resp.ok) {
                     const next = String(fd.get('next') || '/');
                     window.location.href = next.startsWith('/') && !next.startsWith('//') ? next : '/';
-                } else {
-                    const err = await resp.json();
-                    alert(err.detail || '로그인에 실패했습니다.');
+                    return;
                 }
+                let detail = '';
+                try {
+                    const err = await resp.json();
+                    if (typeof err.detail === 'string') detail = err.detail;
+                } catch (err) {
+                    detail = '';
+                }
+                showLoginError(loginFailureMessage(resp.status, detail));
             } catch (err) {
-                alert('서버 통신 오류가 발생했습니다.');
+                showLoginError('서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.');
             }
         });
     }

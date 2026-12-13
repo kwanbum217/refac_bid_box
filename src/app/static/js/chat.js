@@ -9,6 +9,7 @@ $(document).ready(function() {
     let activeChatRequest = null;
     let activeLoadingId = '';
     let requestStoppedByUser = false;
+    let lastUserMessage = '';
 
     const CONFIG = {
         chatUrl: interface.data('chat-url'),
@@ -271,7 +272,7 @@ $(document).ready(function() {
         }
 
         const detailsHtml = detailRows.map((row) => `
-            <div class="flex items-center justify-between gap-4 text-[11px]">
+            <div class="flex items-center justify-between gap-4 text-xs">
                 <span class="font-bold text-slate-400">${escapeHtml(row.label)}</span>
                 <span class="max-w-[70%] break-words text-right font-semibold text-slate-700">${escapeHtml(row.value)}</span>
             </div>
@@ -283,7 +284,7 @@ $(document).ready(function() {
                 class="cancel-automation-btn inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 transition-colors hover:bg-red-100"
                 data-job-id="${escapeHtml(job.job_id)}">
                 실행 중지
-                <i class="fas fa-stop text-[10px]"></i>
+                <i class="fas fa-stop text-xs"></i>
             </button>
         ` : '';
         const consoleLinkHtml = job.execution_url ? `
@@ -293,7 +294,7 @@ $(document).ready(function() {
                 target="_blank"
                 rel="noreferrer">
                 실행 콘솔 열기
-                <i class="fas fa-arrow-up-right-from-square text-[10px]"></i>
+                <i class="fas fa-arrow-up-right-from-square text-xs"></i>
             </a>
         ` : '';
         const actionHtml = options.confirmationToken ? `
@@ -303,7 +304,7 @@ $(document).ready(function() {
                     data-job-id="${escapeHtml(job.job_id)}"
                     data-confirmation-token="${escapeHtml(options.confirmationToken)}">
                     승인 후 실행
-                    <i class="fas fa-shield-halved text-[10px]"></i>
+                    <i class="fas fa-shield-halved text-xs"></i>
                 </button>
                 ${cancelButtonHtml}
             </div>
@@ -333,8 +334,8 @@ $(document).ready(function() {
         return `
             <div class="automation-card mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <div class="flex items-center justify-between gap-3">
-                    <p class="text-[11px] font-bold text-slate-400">자동 작업</p>
-                    <span class="inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-bold ${badge.classes}">
+                    <p class="text-xs font-bold text-slate-400">자동 작업</p>
+                    <span class="inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-bold ${badge.classes}">
                         ${escapeHtml(badge.label)}
                     </span>
                 </div>
@@ -389,7 +390,7 @@ $(document).ready(function() {
             formattedText = escapeHtml(formattedText).replace(/\n/g, '<br>');
         }
 
-        const botIcon = `<div class="w-9 h-9 rounded-sm bg-primary flex items-center justify-center shadow-lg shadow-primary/20 shrink-0"><i class="fas fa-robot text-white text-sm"></i></div>`;
+        const botIcon = `<div class="w-9 h-9 rounded-sm bg-primary flex items-center justify-center shadow-lg shadow-primary/20 shrink-0"><i class="fas fa-comment-dots text-white text-sm" aria-hidden="true"></i></div>`;
         const userInitial = interface.data('user-initial') || '';
         const userIcon = `<div class="w-9 h-9 rounded-sm bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs shrink-0">${userInitial}</div>`;
 
@@ -405,7 +406,7 @@ $(document).ready(function() {
                 <div class="advisory-card-premium p-4 rounded-lg mt-4 flex items-start gap-3">
                     <i class="fas fa-info-circle text-primary mt-1"></i>
                     <div>
-                        <p class="text-[10px] font-bold text-slate-400 mb-1">참고</p>
+                        <p class="text-xs font-bold text-slate-400 mb-1">참고</p>
                         <p class="text-xs text-slate-700 dark:text-slate-300 font-semibold">${escapeHtml(sig.message)}</p>
                     </div>
                 </div>
@@ -427,7 +428,7 @@ $(document).ready(function() {
                             ${advisoryHtml}
                             ${sourceHtml}
                         </div>
-                        <span class="text-[9px] font-bold text-slate-400 mt-2 px-1">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                        <span class="text-xs font-bold text-slate-400 mt-2 px-1">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                     </div>
                 </div>
             </div>
@@ -445,6 +446,21 @@ $(document).ready(function() {
             scrollChatToBottom();
         });
         renderCharts();
+    }
+
+    // 실패 문구에는 원인과 다음 행동을 함께 둔다. 같은 요청을 다시 보내거나
+    // 화면을 새로고침하는 버튼을 붙여 사용자가 복구할 수 있게 한다.
+    function appendChatError(message, options = {}) {
+        const actions = [];
+        if (options.resend && lastUserMessage) {
+            actions.push('<button type="button" data-chat-error-action="resend" class="inline-flex items-center rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 transition-colors hover:bg-red-50 dark:border-red-500/40 dark:bg-slate-900 dark:text-red-300">다시 보내기</button>');
+        }
+        actions.push('<button type="button" data-chat-error-action="reload" class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200">새로고침</button>');
+        const extraHtml = '<div class="mt-3 flex flex-wrap items-center gap-2 border-t border-red-100 pt-3 dark:border-red-500/30">'
+            + '<span class="text-xs font-bold text-red-700 dark:text-red-300">다음 행동</span>'
+            + actions.join('')
+            + '</div>';
+        appendMessage('bot', message, null, null, { extraHtml });
     }
 
     function parseChartArray(rawValue) {
@@ -1003,6 +1019,7 @@ $(document).ready(function() {
         if (!message) return;
         if (activeChatRequest) return;
 
+        lastUserMessage = message;
         appendMessage('user', message);
         input.val('');
         requestStoppedByUser = false;
@@ -1087,24 +1104,32 @@ $(document).ready(function() {
                 if (data.status === 'success') {
                     handleBotPayload(data);
                 } else {
-                    appendMessage('bot', '분석 처리 중 오류가 발생했습니다: ' + (data.message || '알 수 없는 오류'));
+                    appendChatError(
+                        '분석 요청을 처리하지 못했습니다: ' + (data.message || '서버가 실패 사유를 보내지 않았습니다.'),
+                        { resend: true }
+                    );
                 }
                 return;
             }
             if (name === 'error') {
                 cleanup();
-                appendMessage('bot', data.message || '응답 생성에 실패했습니다.');
+                const trace = data.trace_id ? ' (추적 ID: ' + data.trace_id + ')' : '';
+                appendChatError((data.message || '응답 생성에 실패했습니다.') + trace, { resend: true });
             }
         }
 
+        let streamHttpStatus = 0;
         fetch(CONFIG.streamUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CONFIG.csrfToken },
             body: JSON.stringify({ message: message }),
             signal: controller.signal
         }).then(async function(response) {
+            streamHttpStatus = response.status;
             if (!response.ok || !response.body) {
-                throw new Error('stream unavailable');
+                const httpError = new Error('stream unavailable');
+                httpError.status = response.status;
+                throw httpError;
             }
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -1146,9 +1171,24 @@ $(document).ready(function() {
                 return;
             }
             cleanup();
-            appendMessage('bot', '서버 통신 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
+            if (streamHttpStatus) {
+                appendChatError('서버가 스트림 요청을 거부했습니다 (HTTP ' + streamHttpStatus + '). 잠시 후 다시 시도해 주세요.', { resend: true });
+            } else {
+                appendChatError('서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.', { resend: true });
+            }
         });
     }
+
+    $(document).on('click', '[data-chat-error-action]', function() {
+        const action = $(this).data('chat-error-action');
+        if (action === 'resend') {
+            if (lastUserMessage) {
+                setAndSend(lastUserMessage);
+            }
+            return;
+        }
+        window.location.reload();
+    });
 
     btnSend.click(sendMessage);
     btnStop.click(stopActiveChatRequest);
@@ -1177,11 +1217,14 @@ $(document).ready(function() {
                     return;
                 }
                 button.prop('disabled', false).removeClass('opacity-70');
-                appendMessage('bot', '새 분석 세션을 시작하지 못했습니다: ' + (data.message || '알 수 없는 오류'));
+                appendChatError(
+                    '새 분석 세션을 시작하지 못했습니다: ' + (data.message || '서버가 실패 사유를 보내지 않았습니다.')
+                );
             },
-            error: function() {
+            error: function(xhr) {
                 button.prop('disabled', false).removeClass('opacity-70');
-                appendMessage('bot', '새 분석 세션을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+                const status = xhr && xhr.status ? ' (HTTP ' + xhr.status + ')' : '';
+                appendChatError('새 분석 세션을 시작하지 못했습니다' + status + '. 잠시 후 다시 시도해 주세요.');
             }
         });
     });
@@ -1222,7 +1265,7 @@ $(document).ready(function() {
                 clearConversation();
 
                 if (data.status !== 'success') {
-                    appendMessage('bot', '세션 전환에 실패했습니다: ' + (data.message || '알 수 없는 오류'));
+                    appendChatError('세션을 전환하지 못했습니다: ' + (data.message || '서버가 실패 사유를 보내지 않았습니다.'));
                     return;
                 }
 
@@ -1247,9 +1290,10 @@ $(document).ready(function() {
 
                 toggleWelcome(true);
             },
-            error: function() {
+            error: function(xhr) {
                 clearConversation();
-                appendMessage('bot', '세션 기록을 가져오지 못했습니다. 다시 시도해 주세요.');
+                const status = xhr && xhr.status ? ' (HTTP ' + xhr.status + ')' : '';
+                appendChatError('세션 기록을 가져오지 못했습니다' + status + '. 다시 시도해 주세요.');
             }
         });
     });
@@ -1275,12 +1319,13 @@ $(document).ready(function() {
                 if (data.status === 'success') {
                     handleBotPayload(data);
                 } else {
-                    appendMessage('bot', '승인 요청 처리에 실패했습니다: ' + (data.message || '알 수 없는 오류'));
+                    appendChatError('승인 요청을 처리하지 못했습니다: ' + (data.message || '서버가 실패 사유를 보내지 않았습니다.'));
                 }
             },
-            error: function() {
+            error: function(xhr) {
                 button.prop('disabled', false).removeClass('opacity-70').text('승인 후 실행');
-                appendMessage('bot', '승인 요청 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
+                const status = xhr && xhr.status ? ' (HTTP ' + xhr.status + ')' : '';
+                appendChatError('승인 요청을 처리하지 못했습니다' + status + '. 잠시 후 다시 시도해 주세요.');
             }
         });
     });
@@ -1308,11 +1353,12 @@ $(document).ready(function() {
                     handleBotPayload(data);
                     return;
                 }
-                appendMessage('bot', '실행 중지 요청에 실패했습니다: ' + (data.message || '알 수 없는 오류'));
+                appendChatError('실행 중지 요청을 처리하지 못했습니다: ' + (data.message || '서버가 실패 사유를 보내지 않았습니다.'));
             },
-            error: function() {
+            error: function(xhr) {
                 button.prop('disabled', false).removeClass('opacity-70').text('실행 중지');
-                appendMessage('bot', '실행 중지 요청 중 오류가 발생했습니다. 실행 콘솔에서 상태를 확인해 주세요.');
+                const status = xhr && xhr.status ? ' (HTTP ' + xhr.status + ')' : '';
+                appendChatError('실행 중지 요청을 처리하지 못했습니다' + status + '. 실행 콘솔에서 상태를 확인해 주세요.');
             }
         });
     });
