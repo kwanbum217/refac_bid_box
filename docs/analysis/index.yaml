@@ -789,6 +789,12 @@ documents:
   status: active
   superseded_by: ''
   note: '2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보'
+- path: docs/analysis/core4_src4_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '4개 업종 10건 인용 기준의 공고일 시행 판본 원문 확보. 경기·서울·광주·인천은 확보(인천 공고문 미확보), 충남 6건은 인용 기타 일반용역 구간 부재로 확보 실패'
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
