@@ -24,6 +24,7 @@ from src.app.services.method_reclass_rules import TextSegment, judge_notice_text
 BUSAN_SIMPLE = "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR"
 SEOUL_GENERAL = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
 SEOUL_SIMPLE = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
+INCHEON_GENERAL = "SERVC_LOCAL_INCHEON_20251224_ATTACH_01"
 GG_SIMPLE = "SERVC_LOCAL_GG_20250808_ATTACH_1_1"
 DAEGU_SIMPLE = "SERVC_LOCAL_DAEGU_20260511_ATTACH_01"
 GANGWON_SIMPLE = "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR"
@@ -150,6 +151,21 @@ SEGMENTS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "R26BK01897061_000": (
         (
             "공고문(안전보안관).hwpx",
+            "공고문(안전보안관).hwpx#문단 21",
+            "추정가격",
+        ),
+        (
+            "공고문(안전보안관).hwpx",
+            "공고문(안전보안관).hwpx#문단 22",
+            "175,548,382",
+        ),
+        (
+            "공고문(안전보안관).hwpx",
+            "공고문(안전보안관).hwpx#문단 50",
+            "❍ 본 용역은 적격심사대상 용역으로, 「지방자치단체를 당사자로 하는 계약에 관한 법률 시행령」 제42조, 「서울특별시 일반용역 적격심사 세부기준」에 의하며, 예정가격 이하로서 낙찰하한율(87.745%) 이상 최저가격으로 입찰한 순으로 적격심사하여 종합평점이 95점 이상을 얻은 자를 낙찰자로 결정하며, 95점을 얻지 못하면 차 순위 입찰자를 같은 방식으로 심사결정 합니다.",
+        ),
+        (
+            "공고문(안전보안관).hwpx",
             "공고문(안전보안관).hwpx#문단 53",
             "❍「서울특별시 일반용역 적격심사 세부기준」에 따라 동일가격으로 입찰한 자가 2인 이상인 경우에는 수행능력 평가결과 최고점수인 자를 낙찰자로 결정하며, 수행능력 평가점수도 동일한 경우에는 추첨으로 낙찰자를 결정한다.(만일, 적격심사 전에 나라장터 상의 동가입찰 낙찰자 자동추첨프로그램으로 자동추첨된 경우에는 이를 무효로 하고, 별도로 현장추첨을 실시한다.)",
         ),
@@ -262,12 +278,25 @@ def test_g10_chungnam_standard_name_variant() -> None:
     assert verdict.rule_key == CHUNGNAM_FACILITY
 
 
-def test_equivalent_band_keeps_key_empty() -> None:
-    """G11 가드: 2억원 미만 두 행 동치 구간에서 선언이 없으면 키를 붙이지 않습니다."""
+def test_equivalent_band_general_row_by_decision() -> None:
+    """G11: 2억원 미만 두 행 동치 구간은 선언이 없으면 일반 행 키와 '두 행 동치' 근거를 냅니다.
+
+    사용자 결정(2026-12-13): 서울 2024-08-12 판과 인천 484/488 판은 추정가격 2억원 미만에서
+    일반 행과 단순노무 행의 입찰가격 산식(90 - 20 x |88 - 투찰률|), 통과점수 95점, 인쇄
+    하한율 87.745%가 같아 동치입니다. 인천 연수구 공고 원문은 '낙찰자 결정은『인천광역시
+    일반용역 적격심사 세부기준』[인천광역시 예규] (추정가격 2억원 미만인 일반용역)에 의하여
+    심사합니다.'와 '낙찰하한율(87.745%) 이상 투찰자 중 최저가로 입찰한 자 순으로 적격심사를
+    하여 종합평점 95점 이상인 자를 낙찰자로 선정'을 적고 단순노무 행 적용을 밝히지 않습니다.
+    서울 관악구 공고 원문은 '추정가격' 175,548,382 와 '낙찰하한율(87.745%) 이상 최저가격으로
+    입찰한 순으로 적격심사하여 종합평점이 95점 이상'을 적고 단순노무 행 적용을 밝히지
+    않습니다.
+    """
     incheon = _judge(date(2026, 3, 24), SEGMENTS["R26BK01416919_000"])
     seoul = _judge(date(2026, 12, 10), SEGMENTS["R26BK01897061_000"])
-    assert incheon.rule_key is None
-    assert seoul.rule_key is None
+    assert incheon.rule_key == INCHEON_GENERAL
+    assert incheon.quote_basis == "두 행 동치"
+    assert seoul.rule_key == SEOUL_GENERAL
+    assert seoul.quote_basis == "두 행 동치"
 
 
 def test_g2_labor_cost_sentence_is_not_declaration() -> None:

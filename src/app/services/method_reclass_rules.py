@@ -5241,8 +5241,9 @@ def _remaining_rule_key(
 # 2026-12-13 ROWSEL 원인 C 규칙(G1~G6·G9·G10)입니다. 조사 근거와 공고별 기대 행은
 # .orca/evidence/core4_rowsel_20261213.md 3장과 같은 이름의 .tsv 에 있습니다. base 와
 # 잔여 규칙이 키를 하나도 내지 못한 문서에만 적용하므로 이미 있는 키를 바꾸지 않습니다.
-# 2억원 미만에서 두 행의 하한율·산식·통과점수가 같은 동치 구간과 결정문장이 없는 미확정
-# 공고에는 키를 붙이지 않습니다(G11·G12 는 범위 밖).
+# 2억원 미만에서 두 행의 하한율·산식·통과점수가 같은 동치 구간은 사용자 결정(2026-12-13)에
+# 따라 단순노무 선언이 없으면 일반 행 키를 붙입니다(G11). 결정문장이 없는 미확정
+# 공고에는 키를 붙이지 않습니다(G12 는 범위 밖).
 _ROWIMPL_EQUIVALENT_UPPER_BOUND = 200_000_000
 # 조달청 일반용역 기준 시설분야용역 별표의 인쇄 하한율과 규칙 ID 입니다. 2026-05-26
 # 개정 전 판은 87.995%, 이후 판은 89.995%를 인쇄하므로 인쇄율 자체가 판본을 가릅니다.
@@ -5875,6 +5876,96 @@ def _rowimpl_local_facility_key(
     return key
 
 
+# '추정가격' 라벨과 금액이 표의 서로 다른 칸으로 추출되면 두 문단이 되어
+# `_remaining_band_spec` 이 금액을 읽지 못합니다. 두 행 동치 판정에만 쓰는 좁은 폴백입니다.
+_EQUIVALENT_BAND_PRICE_LABEL = "추정가격"
+_EQUIVALENT_BAND_CELL_AMOUNT = re.compile(r"(\d{1,3}(?:,\d{3}){1,4})\s*원?")
+
+
+def _equivalent_band_cell_amount(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> tuple[str, int] | None:
+    """'추정가격' 라벨 문단 바로 뒤 금액 문단으로 추정가격 구간을 줍니다.
+
+    표가 칸 단위로 추출된 공고문은 '추정가격'과 금액이 서로 다른 문단이 됩니다. 라벨
+    문단 바로 뒤 문단이 금액 하나뿐일 때만 그 금액을 추정가격으로 읽고, 후보가 둘 이상
+    이거나 금액이 아닌 표기가 오면 구간을 정하지 않습니다.
+    """
+    bands: set[tuple[str, int]] = set()
+    for index, (_segment, text) in enumerate(prepared):
+        if text.compact != _EQUIVALENT_BAND_PRICE_LABEL:
+            continue
+        if index + 1 >= len(prepared):
+            continue
+        match = _EQUIVALENT_BAND_CELL_AMOUNT.fullmatch(prepared[index + 1][1].compact)
+        if match is None:
+            continue
+        bands.add(_remaining_amount_band(int(match.group(1).replace(",", ""))))
+    if len(bands) != 1:
+        return None
+    return next(iter(bands))
+
+
+def _equivalent_band_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """서울·인천 2억원 미만 동치 구간의 일반 행 키를 사용자 결정으로 줍니다(G11).
+
+    결정(2026-12-13): 서울 2024-08-12 판과 인천 484/488 판은 추정가격 2억원 미만에서
+    일반 행과 단순노무 행의 입찰가격 산식(90 - 20 x |88 - 투찰률|), 통과점수 95점, 인쇄
+    하한율 87.745%가 같아 두 행이 동치입니다. 공고 문서가 단순노무 행 적용을 직접 밝히지
+    않았으면 일반용역(단순노무 외) 행 키를 붙이고 판정 근거로 '두 행 동치'를 남길 수 있게
+    그 키를 돌려줍니다. 단순노무 선언이 있으면 키를 내지 않아 SIMPLE_LABOR 판정을 그대로
+    둡니다. 추정가격이 2억원 이상이거나 금액을 원문으로 확정할 수 없으면 키를 붙이지
+    않습니다.
+    """
+    if notice_date is None:
+        return None
+    region_name = _remaining_rule_region(prepared)
+    if region_name not in _REMAINING_EQUIVALENT_RATE_REGIONS:
+        return None
+    # 줄인 시·도 표기만 있는 문서와 분야별 적격심사 세부기준(폐기물처리용역 등)을 인용한
+    # 문서는 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다.
+    if not _rowimpl_full_region_cited(prepared, region_name):
+        return None
+    if not _rowimpl_general_standard_cited(prepared, region_name):
+        return None
+    for _segment, text in prepared:
+        if any(
+            _ROWIMPL_OTHER_STANDARD.search(sentence) is not None
+            and "적격심사" in sentence
+            and ("세부기준" in sentence or "세부지침" in sentence)
+            for sentence in _local_sentences(text)
+        ):
+            return None
+    # 공고문이 낙찰하한율을 적은 결정 문장이 있어야 두 행 동치를 적용할 근거가 됩니다.
+    if not _rowimpl_decision_present(prepared):
+        return None
+    if _rowimpl_declares_simple_row(prepared):
+        return None
+    if _remaining_declares_simple_labor_row(prepared):
+        return None
+    general_key = _local_edition_effective_rule_key(region_name, "GENERAL", notice_date)
+    simple_key = _local_edition_effective_rule_key(region_name, "SIMPLE_LABOR", notice_date)
+    if general_key is None or simple_key is None:
+        return None
+    band = _remaining_band_spec(prepared)
+    if band is None:
+        band = _equivalent_band_cell_amount(prepared)
+    if band != ("under", _ROWIMPL_EQUIVALENT_UPPER_BOUND):
+        return None
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        return None
+    general_rates = _remaining_row_rates(general_key, band)
+    if not general_rates or general_rates != _remaining_row_rates(simple_key, band):
+        return None
+    if rate not in general_rates:
+        return None
+    return general_key
+
+
 def _rowimpl_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -5885,7 +5976,8 @@ def _rowimpl_rule_key(
     (1) 단순노무 행 선언(G2), (2) 인쇄 하한율과 금액 띠로 한 행만 일치(G1·G6·G9),
     (3) 별표 1 단순노무 행 지목(G3), (4) 경기 배점한도표 소계 열(G4), (5) 시·도
     시설분야 별표(G10), (6) 조달청 시설분야 별표(G5)입니다. 2억원 미만에서 두 행의
-    하한율이 같아 인쇄율로 행을 가를 수 없으면 동치로 두고 키를 만들지 않습니다.
+    하한율이 같아 인쇄율로 행을 가를 수 없으면 사용자 결정(2026-12-13)에 따라 단순노무
+    선언이 없을 때 일반 행 키를 냅니다(`_equivalent_band_rule_key`).
     """
     if notice_date is None:
         return None
@@ -5953,8 +6045,9 @@ def _rowimpl_rule_key(
             and band == ("under", _ROWIMPL_EQUIVALENT_UPPER_BOUND)
             and set(matched) == set(rates)
         ):
-            # 두 행 동치 구간은 어느 행도 확정하지 않습니다(G11).
-            return None
+            # 두 행 동치 구간입니다. 사용자 결정(2026-12-13)에 따라 단순노무 선언이 없으면
+            # 일반 행 키를 냅니다.
+            return _equivalent_band_rule_key(prepared, notice_date)
         if resolved is None and len(matched) == 1:
             # 후보 행이 하나뿐인 시·도는 인쇄율 일치만으로 확정하지 않고 별표 1 단순노무
             # 행 지목을 함께 요구합니다.
@@ -6089,6 +6182,12 @@ def _document_rule_key_with_basis(
         remaining_key, basis = _remaining_rule_key(prepared, notice_date)
         if remaining_key is not None or basis is not None:
             return remaining_key, basis
+        # 서울·인천 2억원 미만 동치 구간은 사용자 결정(2026-12-13)에 따라 단순노무 선언이
+        # 없으면 일반 행 키를 붙이고 근거에 동치임을 남깁니다. 잔여 규칙의 4개 업종 업무
+        # 게이트를 통과하지 못한 공고(음식물류 용기 세척 등)도 이 결정의 대상입니다.
+        equivalent_key = _equivalent_band_rule_key(prepared, notice_date)
+        if equivalent_key is not None:
+            return equivalent_key, _REMAINING_EQUIVALENT_BASIS
         rowimpl_key = _rowimpl_rule_key(prepared, notice_date)
         if rowimpl_key is not None:
             return rowimpl_key, None
