@@ -1,7 +1,7 @@
 # 4개 업종 인용 기준 3종 원문 확인과 기관 규칙 등록
 
 > 작성일: 2026-12-13
-> 대상: [core4_rowsel_20261213.md](../../.orca/evidence/core4_rowsel_20261213.md) 3절 G7 미등록 3건
+> 대상: `core4_rowsel_20261213.md`(ROWSEL 조사 문서) 3절 G7 미등록 3건
 > 결론: 원문으로 행이 확정된 2종은 기관 규칙으로 등록하고, 1종은 등록을 보류했습니다.
 > 캡슐: `.orca/capsules/task_core4_instreg_20261213/capsule.yaml`
 
