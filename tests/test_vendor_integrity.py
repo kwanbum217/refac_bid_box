@@ -16,9 +16,7 @@ SOURCE_NAME = "SOURCE.txt"
 VENDOR_PREFIX = "vendor/"
 
 LIBRARY_DIRS = (
-    "bootstrap",
     "chartjs",
-    "daisyui",
     "fontawesome",
     "fonts",
     "jquery",
