@@ -31,6 +31,11 @@ from datetime import date
 from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
 
 FACILITY = "SERVC_QUAL_POST_20260526_ATTACH_01"
+# 조달청 일반용역 세부기준은 개정 전 판(2025-09-01)이 시설분야 낙찰하한율 87.995% 를,
+# 이후 판(2026-05-26)이 89.995% 를 인쇄합니다. main 의 행 선택 규칙 G5 는 인쇄율로 판본을
+# 가르므로, 공고문이 87.995% 를 인쇄하는 문서는 같은 시설분야 별표라도 2025-09-01 판 키가
+# 됩니다. 이 시험의 판정 문장도 87.995% 를 인쇄하므로 PRE 판 키를 기대합니다.
+FACILITY_PRE = "SERVC_QUAL_PRE_20250901_ATTACH_01"
 FREIGHT_UNDER = "SERVC_QUAL_POST_20260526_ATTACH_10"
 FREIGHT_OVER = "SERVC_QUAL_POST_20260526_ATTACH_11"
 NOTICE_DATE = date(2026, 1, 5)
@@ -57,7 +62,8 @@ def test_a5_control_chars_keep_standard_name() -> None:
         "-조달청\u0000일반용역\u0000적격심사\u0000세부기준\u0000제5조제1항제2호[별표2] "
         "(시설분야용역적격심사:추정가격5억원미만)"
     )
-    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+    # 인쇄 하한율 87.995% 는 2025-09-01 판본의 시설분야 별표 값입니다.
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY_PRE
 
 
 def test_a1_citation_verb_beyond_forty_chars() -> None:
@@ -102,13 +108,14 @@ def test_a2_typo_sebun_basis() -> None:
         "[시설분야용역적격심사(조달청일반용역적격심사세부기준).hwp][별표2](제5조제1항제2호관련)"
         "시설분야용역적격심사1.심사항목및배점한도(단위:점)구분심사분야심사항목배점한도"
     )
+    # 판정 문장이 인쇄한 87.995% 는 2025-09-01 판본의 시설분야 별표 값입니다.
     assert (
         _judge(
             ("입찰공고문.hwp", announcement),
             ("적격심사 기준표.zip#file 2", sheet),
             ("입찰공고문.hwp", DECISION),
         )
-        == FACILITY
+        == FACILITY_PRE
     )
 
 
@@ -136,7 +143,8 @@ def test_a3_fifth_article_mapping() -> None:
 def test_a9_designation_without_predicate() -> None:
     """서술어 없이 별표와 세부유형만 붙은 지목도 인용으로 봅니다."""
     paragraph = "나.적격심사대상용역입니다[조달청일반용역적격심사세부기준별표2시설분야용역]"
-    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+    # 인쇄 하한율 87.995% 는 2025-09-01 판본의 시설분야 별표 값입니다.
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY_PRE
 
 
 def test_a7_split_citation_recovers_key() -> None:
@@ -161,13 +169,15 @@ def test_a4_marker_earlier_in_same_paragraph() -> None:
         "6.적격심사및계약체결가.적격심사기준은계약예규및조달청공고(제2025-257호,2025.6.26.)에"
         "의한「조달청일반용역적격심사세부기준」을적용합니다."
     )
-    assert _judge(("붙임 1. 입찰공고문.pdf", paragraph)) == FACILITY
+    # 본문이 인쇄한 87.995% 가 2025-09-01 판본의 시설분야 별표를 가리킵니다.
+    assert _judge(("붙임 1. 입찰공고문.pdf", paragraph)) == FACILITY_PRE
 
 
 def test_a8_junyong_verb() -> None:
     """'준용'을 적용 어구로 읽어 시설분야 별표로 확정합니다."""
     paragraph = "가.조달청일반용역적격심사세부기준준용(시설분야용역,추정가격5억원이상)"
-    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY
+    # 인쇄 하한율 87.995% 는 2025-09-01 판본의 시설분야 별표 값입니다.
+    assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) == FACILITY_PRE
 
 
 def test_a6_notice_file_wins_same_level_tie() -> None:
@@ -220,8 +230,14 @@ def test_negative_reference_regulation_list_gets_no_key() -> None:
     assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) is None
 
 
-def test_negative_private_annex_numbering_gets_no_key() -> None:
-    """사설 번호로 매긴 첨부 심사기준 묶음은 적용 지목으로 세지 않습니다."""
+def test_guard_private_annex_numbering_rejects_wide_path() -> None:
+    """사설 번호로 매긴 첨부 기준표는 인용 인식 확장(원인 A) 경로에서 지목으로 세지 않습니다.
+
+    main 병합 뒤에는 행 선택 규칙 G5 가 인쇄 하한율 87.995% 와 시설분야 표지로 시설분야
+    별표를 먼저 확정하므로 판정 키는 2025-09-01 판 시설분야 별표입니다. 인용 가드는 그대로
+    동작해, 기준명이 인용이 아닌 첨부 표지로만 적힌 이 문서에서 넓은 경로는 키를 내지
+    않습니다.
+    """
     sheet = (
         "[붙임4_심사기준일체/[별표0]시설분야용역적격심사(조달청일반용역적격심사세부기준).hwpx]"
         "[별표0](제5조제1항제2호관련)시설분야용역적격심사1.심사항목및배점한도(단위:점)"
@@ -230,14 +246,19 @@ def test_negative_private_annex_numbering_gets_no_key() -> None:
         "나.본공고에정한사항외에는국가를당사자로하는계약에관한법률및조달청일반용역"
         "적격심사세부기준(조달청공고제2023-53호)등을준용합니다."
     )
-    assert (
-        _judge(
-            ("01. (공고) (붙임4) 심사기준 일체.zip#file 1", sheet),
-            ("01. (공고) 입찰공고.hwp", announcement),
-            ("01. (공고) 입찰공고.hwp", DECISION),
-        )
-        is None
+    paragraphs = (
+        ("01. (공고) (붙임4) 심사기준 일체.zip#file 1", sheet),
+        ("01. (공고) 입찰공고.hwp", announcement),
+        ("01. (공고) 입찰공고.hwp", DECISION),
     )
+    assert _judge(*paragraphs) == FACILITY_PRE
+    from src.app.services.method_reclass_rules import _dedupe_segments, _wide_document_rule_key
+
+    segments = [
+        TextSegment(file_name=file_name, location=f"{file_name}#문단 {index}", text=text)
+        for index, (file_name, text) in enumerate(paragraphs)
+    ]
+    assert _wide_document_rule_key(_dedupe_segments(segments)) is None
 
 
 def test_negative_designated_type_without_band_gets_no_key() -> None:
@@ -335,15 +356,27 @@ def test_positive_wage_form_with_prefix_declaration_keeps_facility_key() -> None
     )
 
 
-def test_negative_read_list_citation_gets_no_key() -> None:
-    """공고문 숙지 목록의 한 항목으로 적힌 기준명은 적용 지목으로 세지 않습니다."""
+def test_guard_read_list_citation_rejects_wide_path() -> None:
+    """숙지 목록의 한 항목으로 적힌 기준명은 인용 인식 확장(원인 A) 경로에서 지목으로 세지 않습니다.
+
+    main 병합 뒤에는 행 선택 규칙 G5 가 숙지 목록의 (시설분야용역) 표기와 인쇄 하한율
+    87.995% 로 시설분야 별표를 확정합니다. 인용 가드는 그대로 동작해 넓은 경로는 이
+    문서에서 키를 내지 않습니다.
+    """
     paragraph = (
         "다음의입찰설명서를구성하는공고서및각종규정등을반드시열람하고숙지하여야하며,"
         "8.용역적격심사및협상에의한낙찰자결정기준(국토교통부)"
         "9.조달청일반용역적격심사세부기준(시설분야용역)"
         "10.건설엔지니어링적격심사및협상에의한낙찰자결정기준"
     )
-    assert _judge(("공고문.pdf", paragraph), ("공고문.pdf", DECISION)) is None
+    assert _judge(("공고문.pdf", paragraph), ("공고문.pdf", DECISION)) == FACILITY_PRE
+    from src.app.services.method_reclass_rules import _dedupe_segments, _wide_document_rule_key
+
+    segments = [
+        TextSegment(file_name="공고문.pdf", location="공고문.pdf#문단 0", text=paragraph),
+        TextSegment(file_name="공고문.pdf", location="공고문.pdf#문단 1", text=DECISION),
+    ]
+    assert _wide_document_rule_key(_dedupe_segments(segments)) is None
 
 
 def test_negative_item_method_reference_gets_no_key() -> None:

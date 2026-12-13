@@ -381,3 +381,87 @@ ID 로 옮깁니다(`_pps_cited_edition_rule_key`). 2016-51호 판본은 별표 
 | R26BK01891035_000 | `SERVC_LOCAL_DAEGU_20260511_ATTACH_01` | A6 동률 해소 | `` |
 | R26BK01892555_000 | `SERVC_QUAL_POST_20260526_ATTACH_01` | 넓은 인용 | `조달청일반용역적격심사세부기준제5조제1항제2호(추정가격5억원미만)〈별표7〉` |
 | R26BK01898658_000 | `SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR` | A5 정규화 | `` |
+
+---
+
+## 9. main 동기화 (MAINSYNC, 2026-12-14)
+
+브랜치 `kwanbum217/core4-citeimpl`(857672ac)에 `main`(b17a5978, ROWIMPL·INSTREG·EDITION 포함)을
+병합했다. 병합 커밋은 `18e9e04f` 이고 부모는 `857672ac`·`b17a5978` 이다.
+
+### 9.1 충돌 해소
+
+| 파일 | 해소 내용 |
+| --- | --- |
+| `src/app/services/method_reclass_rules.py` | `_document_rule_key_with_basis` 를 base → 잔여 규칙(R-A~R-G) → 행 선택 규칙(G1~G10) → 인용 인식 확장(A1~A9) 순으로 두 사슬을 함께 태우도록 합침 |
+| `docs/analysis/index.yaml` | main 항목 값은 그대로 두고 이 브랜치 항목(`core4_citeimpl_20261213.md`)만 정렬 위치에 추가 |
+
+인용 인식 확장을 마지막에 두는 이유는 main 행 선택 규칙 G5 가 인쇄 낙찰하한율로 판본을 고르는
+근거를 이미 갖고 있어, 고시 번호를 적지 않은 인용의 기본값(현행판)보다 근거 등급이 높기 때문이다.
+두 사슬 모두 기준 키·잔여 규칙이 키를 내지 못한 문서에만 호출되고, 인용 가드
+(`_pps_boilerplate_only`)와 오탐 가드(`_rowimpl_*`)는 각 사슬 안에서 그대로 동작한다.
+
+### 9.2 전량 재판정 대조 (40,630건, main 대 병합)
+
+판정 비교는 `.orca/evidence/judge_dump.py` 로 main 트리와 병합 트리를 각각 재계산해 대조했다
+(`.orca/evidence/main_judge_20261214.jsonl`, `.orca/evidence/merged_judge_A_20261214.jsonl`).
+
+| 항목 | 건수 |
+| --- | --- |
+| 공고 집합 | 40,630 = 40,630 (신규·소실 0) |
+| 신규 키 (main 없음, 병합 있음) | 73 |
+| 키 소실 (main 있음, 병합 없음) | 0 |
+| 판본이 바뀐 키 (main ≠ 병합) | 2 |
+| verdict 변경 | 8 |
+
+신규 키 73건의 구성은 `SERVC_QUAL_POST_20260526` 계열 61건, `SERVC_LOCAL_SEOUL_20240812` 계열
+8건, `SERVC_LOCAL_DAEGU_20260511` 2건, `SERVC_QUAL_PRE_20230501` 1건, `SERVC_LOCAL_JEJU_20240101`
+1건이다. 3장·8장의 수치는 병합 전 브랜치 기준 대조이므로 이 표와 모집단이 다르다.
+
+verdict 변경 8건은 병합 전 브랜치가 자기 기준 대비 바꾼 8건과 **같은 집합**이며(집합 동일 확인),
+병합이 새로 만든 verdict 변경은 0건이다. 모두 서울 시·도 단순노무·별표 1 행으로
+`not_qualification` → `qualification` 이다.
+
+판본이 바뀐 2건은 `R26BK01280303_000`·`R26BK01360132_000` 이다. main 은 G5 의 인쇄율 판본
+선택으로 `SERVC_QUAL_PRE_20250901_ATTACH_01` 을, 병합은 A5 정규화로 인용이 읽히면서 기준 경로
+기본값인 `SERVC_QUAL_POST_20260526_ATTACH_01` 을 낸다. 두 공고는 87.995% 만 인쇄하므로 인쇄율
+근거는 PRE 쪽이 강하다. 다만 main 도 같은 기준 경로 기본값을 쓰는 공고 250건에서 87.995%
+인쇄에도 POST 키를 유지하고 있어, 병합본의 POST 는 main 의 기준 경로 기본 동작과 일치한다. 판본
+선택을 인쇄율 기준으로 통일하는 일은 기준 경로 전체에 걸리는 별도 과제로 남긴다.
+
+### 9.3 브랜치 키 보존 대조 (병합 전 857672ac 대 병합)
+
+| 항목 | 건수 |
+| --- | --- |
+| 신규 (병합이 더 얹은 키) | 166 |
+| 소실 (브랜치 키가 사라짐) | 0 |
+| 판본 변경 (POST → PRE) | 42 |
+| verdict 변경 | 0 |
+
+소실 0이므로 브랜치가 회복한 키는 병합 뒤에도 모두 남는다. 판본 변경 42건은 G5 의 인쇄율 판본
+선택이 적용된 결과로, 같은 시설분야 별표를 2025-09-01 판 키로 옮긴 것이다.
+
+### 9.4 행 선택 규칙과 인용 가드의 접점
+
+인쇄 하한율 87.995% 와 시설분야 표지가 있고 조달청 기준을 인용한 문서는 G5 가 시설분야 별표를
+2025-09-01 판으로 먼저 확정한다. 그래서 이 시험의 판정 문장(87.995% 인쇄)은 PRE 판 키가 되며,
+병합 전 기대값(현행판 기본값)을 판본 근거에 맞게 정정했다(A5·A2오타·A9·A4·A8 시험 5건).
+
+인용 가드는 넓은 경로에서 그대로 동작한다. 사설 번호 첨부 표지(`test_guard_private_annex_numbering_rejects_wide_path`)
+와 숙지 목록(`test_guard_read_list_citation_rejects_wide_path`)은 넓은 경로가 키를 내지 않는 것을
+시험으로 고정하고, 같은 문서에서 G5 가 내는 PRE 판 키를 함께 단언한다. 즉 병합 뒤에는 오탐 가드가
+판정 키를 만들지 않고, 행 선택 규칙의 근거(인쇄율·시설분야 표지)만 키를 만든다.
+
+### 9.5 R26BK01533291_000 판본 확인
+
+공고일 2026-05-20. main 트리와 병합 트리 모두 `qualification` /
+`SERVC_QUAL_PRE_20250901_ATTACH_01` 을 낸다(`.orca/evidence/check_r26bk01533291.py`).
+
+### 9.6 검증
+
+| 명령 | 결과 |
+| --- | --- |
+| `uv run pytest tests/ -q -m 'not data_assets'` | 병합 뒤 7건 실패(이 브랜치 시험 기대값) → 기대값·가드 시험 정정 뒤 전량 통과 |
+| `uv run mypy src` | Success: no issues found in 213 source files |
+| `python3 scripts/validate_agent_rules.py --quiet` | 검증 통과: 23/23 건 |
+| main·병합 판정 재계산 대조 | 9.2 표 (신규 73, 소실 0, 판본 2, verdict 8) |
