@@ -1,21 +1,20 @@
 @import "tailwindcss/theme.css";
 @import "tailwindcss/preflight.css";
 
+/* 기본값 보정은 유틸리티보다 앞에 두어야 유틸리티가 이긴다. postcss 단계에서
+   레이어가 풀리므로 이 블록은 유틸리티 앞 레이어 없는 규칙으로 남는다. */
 @layer base {
   *,
   ::before,
   ::after {
-    /* daisyui 4 는 v3 변형 변수로 transform 을 조립한다. v4 에는 --tw-rotate 등이
-       없어 값이 무효가 되므로 v3 기본값을 되돌린다. 이 블록은 postcss 단계에서
-       레이어가 풀려 유틸리티 앞 레이어 없는 규칙으로 남는다. */
-    --tw-translate-x: 0;
-    --tw-translate-y: 0;
-    --tw-rotate: 0;
-    --tw-skew-x: 0;
-    --tw-skew-y: 0;
-    --tw-scale-x: 1;
-    --tw-scale-y: 1;
     border-color: var(--color-gray-200, currentColor);
+  }
+
+  /* 스크롤바 색 지정은 브라우저 기본 스크롤바로 되돌려 폭 계약을 유지한다. 이전 테마
+     번들이 전역으로 걸던 규칙과 같은 값이며, 없으면 `::-webkit-scrollbar` 폭이
+     적용되면서 스크롤바 예약 폭이 15px 에서 6px 로 줄어 모달 폭이 달라진다. */
+  * {
+    scrollbar-color: color-mix(in oklch, currentColor 35%, transparent) transparent;
   }
 
   button,
@@ -29,6 +28,27 @@
   textarea::placeholder {
     color: var(--color-gray-400);
   }
+
+  /* 다크 모드 네이티브 컨트롤·스크롤바 색. 이전 테마 번들이 주던 값을 그대로 둔다. */
+  :root {
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+}
+
+/* 배지 상자. 이전 번들의 .badge 가 주던 높이·테두리·가운데 정렬을 같은 값으로 남긴다.
+   화면별 인라인 정의는 그대로 두며, 배지 통합(후속 과업)에서 .h-badge 로 모은다. */
+.badge {
+  width: fit-content;
+  height: 1.25rem;
+  border-width: 1px;
+  border-style: solid;
+  border-color: oklch(0.232607 0.013807 253.101);
+  justify-content: center;
+  line-height: 1.25rem;
 }
 
 @import "tailwindcss/utilities.css" source(none);
@@ -69,36 +89,6 @@
   --text-9xl--line-height: 1;
 }
 
-@layer base {
-  *,
-  ::before,
-  ::after {
-    /* daisyui 4 는 v3 변형 변수로 transform 을 조립한다. v4 에는 --tw-rotate 등이
-       없어 값이 무효가 되므로 v3 기본값을 되돌린다. 이 블록은 postcss 단계에서
-       레이어가 풀려 유틸리티 앞 레이어 없는 규칙으로 남는다. */
-    --tw-translate-x: 0;
-    --tw-translate-y: 0;
-    --tw-rotate: 0;
-    --tw-skew-x: 0;
-    --tw-skew-y: 0;
-    --tw-scale-x: 1;
-    --tw-scale-y: 1;
-    border-color: var(--color-gray-200, currentColor);
-  }
-
-  button,
-  [type='button'],
-  [type='reset'],
-  [type='submit'] {
-    cursor: pointer;
-  }
-
-  input::placeholder,
-  textarea::placeholder {
-    color: var(--color-gray-400);
-  }
-}
-
 @utility border-white\/12 {
   border-color: rgb(255 255 255 / 0.12);
 }
@@ -136,7 +126,7 @@
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
 }
 
-/* 설정 스위치. daisyUI .toggle-sm 을 대체한다. 상자 크기·모서리·색은 교체 전
+/* 설정 스위치. 이전 번들의 toggle-sm 을 대체한다. 상자 크기·모서리·색은 교체 전
    계산값을 그대로 고정해 화면 차이를 0 으로 둔다(색을 브랜드 토큰으로 바꾸는 일은
    별도 디자인 판단이다). 트랙은 배경, 손잡이는 ::after 원이다. */
 .h-switch {
@@ -196,7 +186,7 @@
   background-color: oklch(0.6569 0.196 275.75);
 }
 
-/* 설정의 갱신 주기 선택 상자. daisyUI .select-sm 이 그리던 화살표·글자·테두리
+/* 설정의 갱신 주기 선택 상자. 이전 번들의 select-sm 이 그리던 화살표·글자·테두리
    색을 같은 값으로 옮긴다. 높이·안쪽 여백은 유틸리티가 맡는다. */
 .h-select {
   appearance: none;
@@ -214,7 +204,7 @@
   border-color: var(--color-slate-700);
 }
 
-/* 설정 모달이 열려 있는 동안 배경 페이지 스크롤을 잠근다. daisyUI 가
+/* 설정 모달이 열려 있는 동안 배경 페이지 스크롤을 잠근다. 이전 번들이
    `:root:has(.modal[open])` 으로 하던 동작을 같은 방식으로 옮긴다. */
 :root:has(#app_settings_modal[open]) {
   overflow: hidden;

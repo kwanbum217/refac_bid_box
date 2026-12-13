@@ -12,7 +12,6 @@
     <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', path='images/android-chrome-192x192.png') }}">
     <link rel="icon" type="image/png" sizes="512x512" href="{{ url_for('static', path='images/favicon-512x512.png') }}">
 
-    <link rel="stylesheet" href="{{ url_for('static', path='vendor/daisyui/4.12.23/full.min.css') }}" type="text/css">
     <link rel="stylesheet" href="{{ url_for('static', path='css/tailwind.css') }}">
 
     <link rel="stylesheet" href="{{ url_for('static', path='vendor/fonts/fonts.css') }}">
@@ -376,7 +375,7 @@
                 </form>
             </div>
         </div>
-        <form method="dialog" class="fixed inset-0 -z-10 bg-slate-900/40 backdrop-blur-xs text-transparent">
+        <form method="dialog" class="fixed inset-0 -z-10 grid bg-slate-900/40 backdrop-blur-xs text-transparent">
             <button type="submit" aria-label="환경 설정 닫기">닫기</button>
         </form>
     </dialog>

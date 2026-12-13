@@ -17,7 +17,6 @@ VENDOR_PREFIX = "vendor/"
 
 LIBRARY_DIRS = (
     "chartjs",
-    "daisyui",
     "fontawesome",
     "fonts",
     "jquery",
