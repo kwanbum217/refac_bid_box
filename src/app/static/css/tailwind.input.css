@@ -50,6 +50,10 @@
   --radius-enterprise: 0.75rem;
   --shadow-h-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --shadow-h-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -1px rgb(0 0 0 / 0.06);
+  /* 글자 크기는 xs(12px) 이상만 쓴다. 공고 상세처럼 배지·표가 조밀한 화면에서만
+     2xs(11px)를 최소 단계로 허용한다. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 0.875rem;
   --text-xs--line-height: 1rem;
   --text-sm--line-height: 1.25rem;
   --text-base--line-height: 1.5rem;
@@ -101,6 +105,21 @@
 
 @utility text-blue-100\/72 {
   color: rgb(219 234 254 / 0.72);
+}
+
+/* harness.css 컴포넌트의 모서리·전환을 토큰 단계에 맞춘다. harness.css 가
+   tailwind.css 뒤에 로드되므로 같은 특이도로는 이길 수 없어 클래스를 두 번 쓴다.
+   모서리는 sm(4px)·lg(8px)·xl(12px) 세 단계만 쓰고, 버튼은 레이아웃 속성을
+   전환하지 않는다. */
+.h-btn.h-btn {
+  border-radius: var(--radius-lg);
+  transition-property: color, background-color, border-color, opacity;
+  transition-duration: 0.2s;
+  transition-timing-function: ease;
+}
+
+.h-card.h-card {
+  border-radius: var(--radius-xl);
 }
 
 /* harness.css 의 h-card 는 항상 흰 배경이라 다크 모드에서도 밝게 남는다.

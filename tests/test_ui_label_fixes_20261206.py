@@ -25,7 +25,7 @@ def test_past_case_rate_without_value_shows_dash() -> None:
 def test_sidebar_role_label_follows_account_permission() -> None:
     from src.app.core.templating import templates
 
-    line = _line_with("base.html", "text-[10px] text-white/40 truncate")
+    line = _line_with("base.html", "text-xs text-white/40 truncate")
     template = templates.env.from_string(line)
 
     # 마이페이지 권한이 '관리자' 인데 사이드바는 항상 '회원' 으로 보였다.
