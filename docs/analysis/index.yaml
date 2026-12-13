@@ -765,6 +765,12 @@ documents:
   status: active
   superseded_by: ''
   note: D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일
+- path: docs/analysis/core4_cite_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '원인 A 79건 인용 판정. 79건 전부 적격심사 확정인데 rule_key 0건, 확정 64·미확정 15. 실패 코드 A1 18·A2 8·A3 10·A4 3·A5 16·A6 2·A7 8·A8 1·A9 4·A12 9, 설계 9규칙과 기대 키 분포'
 - path: docs/analysis/core4_citeimpl_20261213.md
   date: '2026-12-13'
   topic: 기타
@@ -839,6 +845,12 @@ documents:
   superseded_by: ''
   note: '리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226. 8절 MAINSYNC: main 병합 뒤 R26BK01533291 문단 104 별표 2 인용으로 EDITION 시험 기대값을 SERVC_QUAL_PRE_20250901_ATTACH_01 로 정정, 후보 40,630건 HEAD
     대 main 판정 비교로 부수 변경 0 확인'
+- path: docs/analysis/core4_rowsel_20261213.md
+  date: '2026-12-13'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '원인 C 100건 별표·행 판정. 확정 73·동치 21·미등록 3·미확정 3. 현행 엔진+공고일 재판정 시 36건 키 회복, 나머지 64건 실패 지점을 코드 줄로 짚어 규칙 설계안 G1~G12로 묶음'
 - path: docs/analysis/core4_rule_key_gap_20261208.md
   date: '2026-12-08'
   topic: 품질·CI
