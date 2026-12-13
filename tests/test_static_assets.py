@@ -95,9 +95,10 @@ def test_base_html_static_assets_exist_on_disk():
 
     assert not missing_files, f"Missing static files referenced in base.html: {missing_files}"
     # Ensure vendor assets are among the parsed static paths
-    # 2026-11-23 Bootstrap CSS·JS 를 제거했다(!important 유틸리티가 Tailwind 를 덮던 충돌 해소).
+    # 2026-11-23 Bootstrap CSS·JS 를 제거했고, 2026-12-13 daisyUI 전체 번들도 제거했다
+    # (쓰지 않는 컴포넌트가 한 화면 CSS 의 94.5% 를 차지하던 문제).
     assert not any("vendor/bootstrap" in p for p in checked_files)
-    assert any("vendor/daisyui" in p for p in checked_files)
+    assert not any("vendor/daisyui" in p for p in checked_files)
     # Tailwind 는 2026-08-26 에 브라우저 JIT(vendor/tailwindcss/*.js)에서
     # 빌드타임 CSS(css/tailwind.css)로 전환했고 미사용 vendor JS 는 삭제했습니다.
     # base.html 은 더 이상 vendor 의 tailwindcss.js 를 로드하지 않습니다.

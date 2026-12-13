@@ -1,21 +1,20 @@
 @import "tailwindcss/theme.css";
 @import "tailwindcss/preflight.css";
 
+/* 기본값 보정은 유틸리티보다 앞에 두어야 유틸리티가 이긴다. postcss 단계에서
+   레이어가 풀리므로 이 블록은 유틸리티 앞 레이어 없는 규칙으로 남는다. */
 @layer base {
   *,
   ::before,
   ::after {
-    /* daisyui 4 는 v3 변형 변수로 transform 을 조립한다. v4 에는 --tw-rotate 등이
-       없어 값이 무효가 되므로 v3 기본값을 되돌린다. 이 블록은 postcss 단계에서
-       레이어가 풀려 유틸리티 앞 레이어 없는 규칙으로 남는다. */
-    --tw-translate-x: 0;
-    --tw-translate-y: 0;
-    --tw-rotate: 0;
-    --tw-skew-x: 0;
-    --tw-skew-y: 0;
-    --tw-scale-x: 1;
-    --tw-scale-y: 1;
     border-color: var(--color-gray-200, currentColor);
+  }
+
+  /* 스크롤바 색 지정은 브라우저 기본 스크롤바로 되돌려 폭 계약을 유지한다. 이전 테마
+     번들이 전역으로 걸던 규칙과 같은 값이며, 없으면 `::-webkit-scrollbar` 폭이
+     적용되면서 스크롤바 예약 폭이 15px 에서 6px 로 줄어 모달 폭이 달라진다. */
+  * {
+    scrollbar-color: color-mix(in oklch, currentColor 35%, transparent) transparent;
   }
 
   button,
@@ -29,7 +28,69 @@
   textarea::placeholder {
     color: var(--color-gray-400);
   }
+
+  /* 다크 모드 네이티브 컨트롤·스크롤바 색. 이전 테마 번들이 주던 값을 그대로 둔다. */
+  :root {
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
 }
+
+/* 배지 상자. 이전 번들의 .badge 가 주던 높이·테두리·가운데 정렬을 같은 값으로 남긴다.
+   테두리색은 이전 번들의 테마별 --b2 값이다. 라이트는 96.1151% 0 0, 다크는
+   23.2607% 0.013807 253.100675 이며, 두 값을 섞으면 라이트 배지가 어두워진다.
+   화면별 인라인 정의는 그대로 두며, 배지 통합(후속 과업)에서 .h-badge 로 모은다. */
+.badge {
+  width: fit-content;
+  height: 1.25rem;
+  border-width: 1px;
+  border-style: solid;
+  border-color: oklch(96.1151% 0 0);
+  justify-content: center;
+  line-height: 1.25rem;
+}
+
+.dark .badge {
+  border-color: oklch(23.2607% 0.013807 253.100675);
+}
+
+/* 챗봇 로딩 표시. 이전 번들이 주던 회전 스피너를 같은 값으로 남긴다. 회전은
+   CSS 애니메이션이 아니라 마스크 SVG 안의 SMIL 이 만들므로 animation 선언은 없다. */
+.loading {
+  pointer-events: none;
+  display: inline-block;
+  aspect-ratio: 1/1;
+  width: 1.5rem;
+  background-color: currentColor;
+  mask-size: 100%;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-image: url("data:image/svg+xml,%3Csvg width='24' height='24' stroke='black' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cg transform-origin='center'%3E%3Ccircle cx='12' cy='12' r='9.5' fill='none' stroke-width='3' stroke-linecap='round'%3E%3CanimateTransform attributeName='transform' type='rotate' from='0 12 12' to='360 12 12' dur='2s' repeatCount='indefinite'/%3E%3Canimate attributeName='stroke-dasharray' values='0,150;42,150;42,150' keyTimes='0;0.475;1' dur='1.5s' repeatCount='indefinite'/%3E%3Canimate attributeName='stroke-dashoffset' values='0;-16;-59' keyTimes='0;0.475;1' dur='1.5s' repeatCount='indefinite'/%3E%3C/circle%3E%3C/g%3E%3C/svg%3E");
+}
+
+.loading-spinner {
+  mask-image: url("data:image/svg+xml,%3Csvg width='24' height='24' stroke='black' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cg transform-origin='center'%3E%3Ccircle cx='12' cy='12' r='9.5' fill='none' stroke-width='3' stroke-linecap='round'%3E%3CanimateTransform attributeName='transform' type='rotate' from='0 12 12' to='360 12 12' dur='2s' repeatCount='indefinite'/%3E%3Canimate attributeName='stroke-dasharray' values='0,150;42,150;42,150' keyTimes='0;0.475;1' dur='1.5s' repeatCount='indefinite'/%3E%3Canimate attributeName='stroke-dashoffset' values='0;-16;-59' keyTimes='0;0.475;1' dur='1.5s' repeatCount='indefinite'/%3E%3C/circle%3E%3C/g%3E%3C/svg%3E");
+}
+
+.loading-xs {
+  width: 1rem;
+}
+
+.loading-sm {
+  width: 1.25rem;
+}
+
+.loading-md {
+  width: 1.5rem;
+}
+
+.loading-lg {
+  width: 2.5rem;
+}
+
 
 @import "tailwindcss/utilities.css" source(none);
 
@@ -69,36 +130,6 @@
   --text-9xl--line-height: 1;
 }
 
-@layer base {
-  *,
-  ::before,
-  ::after {
-    /* daisyui 4 는 v3 변형 변수로 transform 을 조립한다. v4 에는 --tw-rotate 등이
-       없어 값이 무효가 되므로 v3 기본값을 되돌린다. 이 블록은 postcss 단계에서
-       레이어가 풀려 유틸리티 앞 레이어 없는 규칙으로 남는다. */
-    --tw-translate-x: 0;
-    --tw-translate-y: 0;
-    --tw-rotate: 0;
-    --tw-skew-x: 0;
-    --tw-skew-y: 0;
-    --tw-scale-x: 1;
-    --tw-scale-y: 1;
-    border-color: var(--color-gray-200, currentColor);
-  }
-
-  button,
-  [type='button'],
-  [type='reset'],
-  [type='submit'] {
-    cursor: pointer;
-  }
-
-  input::placeholder,
-  textarea::placeholder {
-    color: var(--color-gray-400);
-  }
-}
-
 @utility border-white\/12 {
   border-color: rgb(255 255 255 / 0.12);
 }
@@ -135,6 +166,92 @@
   border-color: var(--color-slate-700);
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
 }
+
+/* 설정 스위치. 이전 번들의 toggle-sm 을 대체한다. 상자 크기·모서리·색은 교체 전
+   계산값을 그대로 고정해 화면 차이를 0 으로 둔다(색을 브랜드 토큰으로 바꾸는 일은
+   별도 디자인 판단이다). 트랙은 배경, 손잡이는 ::after 원이다. */
+.h-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 1.25rem;
+  appearance: none;
+  cursor: pointer;
+  color: oklch(0.278078 0.029596 256.848 / 0.5);
+  border: 1px solid oklch(0.278078 0.029596 256.848 / 0.5);
+  border-radius: 1.9rem;
+  background-color: oklch(0.278078 0.029596 256.848 / 0.5);
+  transition: background-color 0.2s ease-out, border-color 0.2s ease-out;
+}
+
+.h-switch::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background-color: #FFFFFF;
+  transition: transform 0.2s ease-out;
+}
+
+.h-switch:checked {
+  color: oklch(0.89824 0.06192 275.75);
+  border-color: oklch(0.4912 0.3096 275.75 / 0.1);
+  background-color: oklch(0.4912 0.3096 275.75);
+}
+
+.h-switch:checked::after {
+  transform: translateX(0.75rem);
+}
+
+.h-switch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.dark .h-switch {
+  color: oklch(0.929 0.013 255.508 / 0.5);
+  border-color: oklch(0.929 0.013 255.508 / 0.5);
+  background-color: oklch(0.929 0.013 255.508 / 0.5);
+}
+
+.dark .h-switch::after {
+  background-color: oklch(0.253267 0.015896 252.418);
+}
+
+.dark .h-switch:checked {
+  color: oklch(0.13138 0.0392 275.75);
+  border-color: oklch(0.6569 0.196 275.75 / 0.1);
+  background-color: oklch(0.6569 0.196 275.75);
+}
+
+/* 설정의 갱신 주기 선택 상자. 이전 번들의 select-sm 이 그리던 화살표·글자·테두리
+   색을 같은 값으로 옮긴다. 높이·안쪽 여백은 유틸리티가 맡는다. */
+.h-select {
+  appearance: none;
+  color: oklch(0.208 0.042 265.755);
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 20px) calc(1px + 50%), calc(100% - 16.1px) calc(1px + 50%);
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  border-color: oklch(0.278078 0.029596 256.848 / 0.2);
+}
+
+.dark .h-select {
+  color: var(--color-slate-200);
+  border-color: var(--color-slate-700);
+}
+
+/* 설정 모달이 열려 있는 동안 배경 페이지 스크롤을 잠근다. 이전 번들이
+   `:root:has(.modal[open])` 으로 하던 동작을 같은 방식으로 옮긴다. */
+:root:has(#app_settings_modal[open]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
 
 /* 탭 선택 표시. aria-selected 유틸리티는 속성 선택자가 클래스 뒤에 붙어
    빌드 CSS 검사기의 접미사 판정을 통과하지 못하므로 규칙으로 직접 지정한다. */

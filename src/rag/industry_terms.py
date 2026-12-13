@@ -9,7 +9,8 @@ src/rag/industry_terms.py
 않도록 새 모듈에 둡니다.
 
 업종 낱말이 업종 용역이 아닌 다른 낱말 안에 들어 있는 경우를 걸러내는 잡음 규칙
-R1~R7 은 docs/analysis/core4_industry_misclass_20261213.md 6절을 따릅니다. 잡음
+R1~R7 은 docs/analysis/core4_industry_misclass_20261213.md 6절을, F29-1~F29-11 은
+docs/analysis/core4_industry_f29_20261213.md 를 따릅니다. 잡음
 목록은 이 파일 한 곳에만 두고 SQL 조건과 질의 인식(src/rag/query_planning.py)이
 같은 상수를 읽습니다.
 
@@ -56,12 +57,34 @@ INDUSTRY_TITLE_NOISE_EXEMPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
 # 업종 낱말이 남으면 업종 용역으로 봅니다(별도 청소·경비가 있는 제목 유지).
 # R1 청소년, R3 기관명 시설관리공단·공사·재단, R4 하천 시설관리대장,
 # R5 IT 보안, R5b 경비보안시스템, R6 보안등, R7 위생점검류가 여기에 해당합니다.
+# F29-1~F29-11 은 키 없는 공고 236건 중 업종 외(F) 29건 판정
+# (docs/analysis/core4_industry_f29_20261213.md) 입니다: 위생매립·위생검사,
+# 경비함정·경비과학화시스템·환경비사업, 청소지구·환경미화타운, 저수조·저장탱크·
+# 처리설비·동력제어반·수경시설 특화 청소, 생활폐기물 청소대행·가로청소 대행.
 # 긴 낱말을 먼저 지워야 "경비보안시스템" 이 "보안시스템" 으로 잘못 쪼개지지
 # 않으므로 판정할 때 길이 내림차순으로 지웁니다.
 INDUSTRY_TITLE_EMBEDDED_TERMS: dict[str, tuple[str, ...]] = {
-    "청소": ("청소년",),
+    "청소": (
+        "청소년",
+        "청소지구",
+        "환경미화타운",
+        "저수조청소",
+        "저수조 청소",
+        "저장탱크 내부청소",
+        "저장탱크 청소",
+        "처리설비 청소",
+        "동력제어반 정비 및 청소",
+        "수경시설 청소",
+        "수경시설 저류조 청소",
+        "생활폐기물 수집 운반 청소대행",
+        "가로청소 민간대행",
+        "가로청소 대행",
+    ),
     "경비": (
         "경비보안시스템",
+        "경비과학화시스템",
+        "경비함정",
+        "환경비사업",
         "정보보안",
         "보안솔루션",
         "보안시스템",
@@ -75,7 +98,7 @@ INDUSTRY_TITLE_EMBEDDED_TERMS: dict[str, tuple[str, ...]] = {
         "보안등",
     ),
     "시설관리": ("시설관리공단", "시설관리공사", "시설관리재단", "시설관리대장"),
-    "위생": ("위생점검", "위생교육", "위생용품", "위생물품"),
+    "위생": ("위생점검", "위생교육", "위생용품", "위생물품", "위생매립", "위생검사"),
 }
 # 질문 인식에서 기관명 일부를 업종어로 오인하지 않도록 뒤에 붙는 이름 꼬리를
 # 봅니다. "시설관리공단"·"시설관리공사" 는 업종 지목이 아니라 기관명입니다.
@@ -90,7 +113,7 @@ def _sorted_embedded_terms(label: str) -> tuple[str, ...]:
 
 
 def title_has_industry_work(title: str, label: str) -> bool:
-    """제목 한 건이 해당 업종 용역인지 잡음 규칙 R1~R7 로 판정합니다.
+    """제목 한 건이 해당 업종 용역인지 잡음 규칙 R1~R7·F29-1~F29-11 로 판정합니다.
 
     SQL 조건과 같은 상수를 읽는 판정 함수입니다. 낱말 규칙의 뜻을 문서와 시험이
     같은 기준으로 확인할 수 있게 두며, 업종 코드 보호는 조회 계층이 맡습니다.
@@ -116,7 +139,7 @@ def title_has_industry_work(title: str, label: str) -> bool:
 
 
 def _title_noise_clause(column: Any, label: str) -> Any:
-    """R1~R7 잡음 조건을 SQL 식으로 만듭니다. 잡음이 없으면 None 입니다."""
+    """R1~R7·F29 잡음 조건을 SQL 식으로 만듭니다. 잡음이 없으면 None 입니다."""
     keywords = INDUSTRY_TERM_KEYWORDS.get(label, ())
     clauses: list[Any] = []
     embedded_terms = _sorted_embedded_terms(label)
@@ -146,7 +169,7 @@ def _title_noise_clause(column: Any, label: str) -> Any:
 def _industry_code_protection(column: Any) -> Any:
     """업종 코드가 붙은 공고는 낱말 규칙으로 빼지 않도록 보호하는 조건입니다.
 
-    R1~R7 은 제목만 보므로 코드 보유 복합 계약(예: R26BK01863782)을 잘못 뺄 수
+    R1~R7·F29 는 제목만 보므로 코드 보유 복합 계약(예: R26BK01863782)을 잘못 뺄 수
     있습니다. 공고·낙찰 모델의 공고명 열일 때만 업종 코드 EXISTS 를 붙이고,
     그 밖의 시험용 표에서는 None 을 돌려줍니다.
     """
@@ -171,7 +194,7 @@ def title_keyword_condition(column: Any, filters: dict[str, Any] | None) -> Any:
     """공고명에 업종 키워드가 든 행만 남기는 조건을 만듭니다.
 
     filters["title_keywords"] 의 낱말은 OR 로 묶고, 같은 라벨의 잡음 규칙
-    R1~R7 은 NOT 으로 걷어냅니다. 잡음 목록은 이 모듈의 상수 한 곳에서 읽어
+    R1~R7·F29 는 NOT 으로 걷어냅니다. 잡음 목록은 이 모듈의 상수 한 곳에서 읽어
     SQL 조건과 질의 인식이 어긋나지 않게 합니다. 키워드가 없으면 None 을
     돌려주어 호출한 쪽이 조건을 붙이지 않게 합니다(업종어 없는 질의는 용역
     전체 유지).

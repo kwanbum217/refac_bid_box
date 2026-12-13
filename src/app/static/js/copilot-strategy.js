@@ -30,7 +30,7 @@
     }
 
     var CARD_BASE = 'rounded-lg border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-700 dark:bg-slate-900';
-    var BADGE_BASE = 'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold';
+    var BADGE_BASE = 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold';
     var TONE_CLASSES = {
         blue: 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300',
         green: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
@@ -149,7 +149,7 @@
     }
 
     function renderEvidenceList(evidence) {
-        var list = element('ul', 'mt-1.5 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400');
+        var list = element('ul', 'mt-1.5 space-y-0.5 text-xs text-slate-500 dark:text-slate-400');
         list.hidden = true;
         list.setAttribute('data-copilot-evidence', '');
         (evidence || []).forEach(function (entry) {
@@ -181,7 +181,7 @@
             if (evidence.length > 0) {
                 var toggle = element(
                     'button',
-                    'mt-1.5 text-[11px] font-semibold text-primary hover:underline',
+                    'mt-1.5 text-xs font-semibold text-primary hover:underline',
                     '근거 ' + evidence.length + '건 보기'
                 );
                 toggle.type = 'button';
@@ -231,7 +231,7 @@
         shell.appendChild(cardHeader('qualification', card.verdict));
         shell.appendChild(renderCardItems(card.items));
         if (Array.isArray(card.notices) && card.notices.length > 0) {
-            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            var notes = element('p', 'text-xs text-slate-400 dark:text-slate-500');
             notes.textContent = card.notices.map(String).join(' ');
             shell.appendChild(notes);
         }
@@ -264,7 +264,7 @@
             shell.appendChild(renderCardItems(card.contract_terms));
         }
         if (Array.isArray(card.notices) && card.notices.length > 0) {
-            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            var notes = element('p', 'text-xs text-slate-400 dark:text-slate-500');
             notes.textContent = card.notices.map(String).join(' ');
             shell.appendChild(notes);
         }
@@ -294,7 +294,7 @@
             var ratio = Number(bar.ratio);
             var width = isNaN(ratio) ? 0 : Math.max(0, Math.min(100, ratio * 100));
             var line = element('div', 'flex items-center gap-2');
-            line.appendChild(element('span', 'w-20 shrink-0 text-[10px] text-slate-400', low + '~' + high));
+            line.appendChild(element('span', 'w-20 shrink-0 text-xs text-slate-400', low + '~' + high));
             var track = element('div', 'h-2 flex-1 rounded-full bg-slate-100 dark:bg-slate-800');
             var fill = element('div', 'h-2 rounded-full bg-primary');
             fill.style.width = width + '%';
@@ -312,7 +312,7 @@
         }
         var wrap = element('div', 'rounded-sm border border-slate-100 p-2.5 dark:border-slate-800');
         wrap.id = 'copilot-winners';
-        wrap.appendChild(element('div', 'text-[11px] font-semibold text-slate-500 dark:text-slate-400', '최근 낙찰사'));
+        wrap.appendChild(element('div', 'text-xs font-semibold text-slate-500 dark:text-slate-400', '최근 낙찰사'));
         var list = element('ul', 'mt-1 space-y-0.5 text-xs text-slate-700 dark:text-slate-300');
         winners.forEach(function (winner) {
             if (!winner) {
@@ -325,13 +325,13 @@
         if (details.winner_average_rate) {
             wrap.appendChild(element(
                 'p',
-                'mt-1 text-[11px] text-slate-500 dark:text-slate-400',
+                'mt-1 text-xs text-slate-500 dark:text-slate-400',
                 '평균 투찰률 ' + details.winner_average_rate + '%'
             ));
         }
         wrap.appendChild(element(
             'p',
-            'mt-1 text-[11px] text-slate-400 dark:text-slate-500',
+            'mt-1 text-xs text-slate-400 dark:text-slate-500',
             '개별 업체 투찰률은 제공하지 않습니다.'
         ));
         return wrap;
@@ -378,7 +378,7 @@
             }
         }
         if (Array.isArray(card.notices) && card.notices.length > 0) {
-            var notes = element('p', 'text-[11px] text-slate-400 dark:text-slate-500');
+            var notes = element('p', 'text-xs text-slate-400 dark:text-slate-500');
             notes.textContent = card.notices.map(String).join(' ');
             shell.appendChild(notes);
         }
@@ -448,7 +448,7 @@
             var enabled = question.enabled === true;
             var button = element(
                 'button',
-                'inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors '
+                'inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors '
                     + (enabled
                         ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
                         : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-800/60'),
@@ -458,7 +458,7 @@
             button.setAttribute('data-copilot-question', String(question.key || ''));
             if (!enabled) {
                 button.disabled = true;
-                button.appendChild(element('span', 'text-[10px]', '(준비 중)'));
+                button.appendChild(element('span', 'text-xs', '(준비 중)'));
                 questionsEl.appendChild(button);
                 return;
             }

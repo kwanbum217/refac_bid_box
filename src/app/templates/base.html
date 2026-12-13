@@ -12,7 +12,6 @@
     <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', path='images/android-chrome-192x192.png') }}">
     <link rel="icon" type="image/png" sizes="512x512" href="{{ url_for('static', path='images/favicon-512x512.png') }}">
 
-    <link rel="stylesheet" href="{{ url_for('static', path='vendor/daisyui/4.12.23/full.min.css') }}" type="text/css">
     <link rel="stylesheet" href="{{ url_for('static', path='css/tailwind.css') }}">
 
     <link rel="stylesheet" href="{{ url_for('static', path='vendor/fonts/fonts.css') }}">
@@ -95,7 +94,7 @@
             </a>
 
             {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
-                <i class="fas fa-robot w-5 text-center text-lg"></i>
+                <i class="fas fa-comments w-5 text-center text-lg" aria-hidden="true"></i>
                 <span class="text-sm hidden lg:block">AI 어드바이저</span>
             </a>{% endif %}
 
@@ -175,7 +174,7 @@
             </a>
 
             {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
-                <i class="fas fa-robot w-5 text-center text-lg"></i>
+                <i class="fas fa-comments w-5 text-center text-lg" aria-hidden="true"></i>
                 <span class="text-sm">AI 어드바이저</span>
             </a>{% endif %}
 
@@ -244,7 +243,7 @@
                         class="bg-slate-50 border border-slate-200 rounded-sm pl-9 pr-4 py-1.5 text-xs focus:bg-white focus:ring-4 focus:ring-primary/5 outline-hidden transition-[color,background-color,border-color,box-shadow,opacity] w-64 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900">
                 </form>
 
-                <button type="button" data-toggle-theme class="text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
+                <button type="button" data-toggle-theme aria-label="화면 테마 전환" class="text-slate-500 hover:text-slate-600 dark:hover:text-white transition-colors">
                     <i id="theme-icon" class="fas fa-moon"></i>
                 </button>
                 {# tests/test_dark_mode_rest_20261123.py 가 base.html 줄 번호를 고정하므로 마크업을 옮기면 그 시험도 함께 갱신합니다. #}
@@ -312,13 +311,13 @@
             {% block content %}{% endblock %}
         </main>
 
-        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-xs text-slate-400 font-semibold">
+        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-xs text-slate-600 font-semibold">
             <p>&copy; 2026 BIDBOX · 공공조달 용역 입찰 분석</p>
         </footer>
     </div>
 
-    <dialog id="app_settings_modal" class="modal">
-        <div class="modal-box bg-white dark:bg-slate-900 border border-harness-border dark:border-slate-800 rounded-xl p-8 max-w-lg">
+    <dialog id="app_settings_modal" class="group fixed inset-0 z-[999] m-0 grid h-full w-full max-h-none max-w-none place-items-center overflow-y-hidden bg-transparent p-0 opacity-0 pointer-events-none transition-opacity duration-200 open:pointer-events-auto open:opacity-100">
+        <div class="col-start-1 row-start-1 w-[91.666667%] max-w-lg max-h-[calc(100vh-5em)] overflow-y-auto bg-white dark:bg-slate-900 border border-harness-border dark:border-slate-800 rounded-xl p-8 [box-shadow:0_25px_50px_-12px_rgb(0_0_0/0.25)] scale-90 transition-transform duration-200 group-open:scale-100">
             <div class="flex items-start justify-between gap-4 mb-6">
                 <div>
                     <h3 class="font-bold text-lg text-slate-900 dark:text-white flex items-center gap-2">
@@ -342,7 +341,7 @@
                         <p class="text-sm font-bold text-slate-700 dark:text-slate-200">다크 모드 사용</p>
                         <p class="text-xs text-slate-500">전체 화면 테마를 어두운 배경으로 전환합니다.</p>
                     </div>
-                    <input id="settings-theme-toggle" type="checkbox" class="toggle toggle-primary toggle-sm" />
+                    <input id="settings-theme-toggle" type="checkbox" class="h-switch" />
                 </label>
 
                 <label class="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-harness-border dark:border-slate-700 cursor-pointer">
@@ -350,7 +349,7 @@
                         <p class="text-sm font-bold text-slate-700 dark:text-slate-200">챗봇 응답 근거 표시</p>
                         <p class="text-xs text-slate-500">답변 아래 출처 태그와 인용 번호를 표시합니다.</p>
                     </div>
-                    <input id="settings-show-sources" type="checkbox" class="toggle toggle-primary toggle-sm" />
+                    <input id="settings-show-sources" type="checkbox" class="h-switch" />
                 </label>
 
                 <div class="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-harness-border dark:border-slate-700">
@@ -359,7 +358,7 @@
                         <p class="text-xs text-slate-500">챗봇 자동화 작업의 진행 상태를 확인하는 간격입니다.</p>
                     </div>
                     <label class="sr-only" for="settings-poll-interval">자동 상태 갱신 주기</label>
-                    <select id="settings-poll-interval" class="select select-bordered select-sm w-36 bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
+                    <select id="settings-poll-interval" class="h-select h-8 w-36 rounded-lg border bg-white pl-3 pr-8 text-sm leading-8 dark:bg-slate-900">
                         <option value="3000">빠르게 3초</option>
                         <option value="5000">기본 5초</option>
                         <option value="10000">절전 10초</option>
@@ -376,7 +375,7 @@
                 </form>
             </div>
         </div>
-        <form method="dialog" class="modal-backdrop bg-slate-900/40 backdrop-blur-xs">
+        <form method="dialog" class="fixed inset-0 -z-10 grid bg-slate-900/40 backdrop-blur-xs text-transparent">
             <button type="submit" aria-label="환경 설정 닫기">닫기</button>
         </form>
     </dialog>

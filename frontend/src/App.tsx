@@ -106,6 +106,8 @@ export default function App() {
   const [currentDocs, setCurrentDocs] = useState<unknown[]>([]);
   const [sessionKey, setSessionKey] = useState<string | null>(null);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
+  const [chatError, setChatError] = useState<{ message: string } | null>(null);
+  const [lastChatQuestion, setLastChatQuestion] = useState<string>('');
 
   const refreshStats = async () => {
     const [statsResult, compareResult] = await Promise.all([loadStats(), loadCompareStats()]);
@@ -226,12 +228,14 @@ export default function App() {
     }
   };
 
-  // 챗봇 SSE 스트리밍
-  const handleSendChat = async () => {
-    if (!chatInput.trim() || isStreaming) return;
-    const userQ = chatInput.trim();
+  // 챗봇 SSE 스트리밍. 실패 문구는 원인(HTTP 상태/네트워크)을 구분해 적고,
+  // 같은 질문을 다시 보내는 재시도 버튼을 붙인다.
+  const sendChatQuestion = async (question: string) => {
+    const userQ = question.trim();
+    if (!userQ || isStreaming) return;
+    setChatError(null);
+    setLastChatQuestion(userQ);
     setChatMessages((prev) => [...prev, { role: 'user', text: userQ }]);
-    setChatInput('');
     setCurrentStreamText('');
     setCurrentDocs([]);
     setIsStreaming(true);
@@ -248,7 +252,7 @@ export default function App() {
       });
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      if (!res.body) throw new Error("No response body");
+      if (!res.body) throw new Error('응답 본문 없음');
 
       const reader = res.body.getReader();
 
@@ -270,11 +274,10 @@ export default function App() {
           ]);
         },
         onError: (message, traceId) => {
-          const safeMsg = message || '응답 생성에 실패했습니다. 잠시 후 다시 시도해 주십시오.';
-          setChatMessages((prev) => [
-            ...prev,
-            { role: 'assistant', text: `[오류] ${safeMsg}${traceId ? ` (Trace ID: ${traceId})` : ''}` }
-          ]);
+          const safeMsg = message || '응답 생성에 실패했습니다.';
+          setChatError({
+            message: `${safeMsg}${traceId ? ` (추적 ID: ${traceId})` : ''} 잠시 후 다시 시도해 주세요.`,
+          });
         },
         onAbort: () => {
           setChatMessages((prev) => [
@@ -282,17 +285,15 @@ export default function App() {
             { role: 'assistant', text: '사용자에 의해 중지되었습니다.' }
           ]);
         },
-        onNetworkError: (_message) => {
-          setChatMessages((prev) => [
-            ...prev,
-            { role: 'assistant', text: '[오류] 네트워크 연결에 실패했습니다. 서버 상태 및 네트워크를 확인해 주십시오.' }
-          ]);
+        onNetworkError: () => {
+          setChatError({ message: '서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.' });
         },
         onUnexpectedEnd: (accumulated) => {
-          setChatMessages((prev) => [
-            ...prev,
-            { role: 'assistant', text: accumulated || '응답이 예기치 않게 종료되었습니다. (불완전한 응답)' }
-          ]);
+          setChatError({
+            message: accumulated
+              ? `${accumulated} (응답이 완료되기 전에 연결이 끊겼습니다.)`
+              : '응답이 예기치 않게 종료되었습니다. 잠시 후 다시 시도해 주세요.',
+          });
         },
         onComplete: () => {
           setIsStreaming(false);
@@ -304,16 +305,33 @@ export default function App() {
     } catch (err) {
       console.error('Chat request error:', err);
       if (!(err instanceof Error && err.name === 'AbortError')) {
-         setChatMessages((prev) => [
-            ...prev,
-            { role: 'assistant', text: '[오류] 요청을 처리하는 중 문제가 발생했습니다. 잠시 후 다시 시도해 주십시오.' }
-         ]);
+        const detail = err instanceof Error ? err.message : '';
+        if (detail.startsWith('HTTP ')) {
+          setChatError({ message: `서버가 요청을 처리하지 못했습니다 (${detail}). 잠시 후 다시 시도해 주세요.` });
+        } else if (detail === '응답 본문 없음') {
+          setChatError({ message: '서버가 응답 본문을 보내지 않았습니다. 잠시 후 다시 시도해 주세요.' });
+        } else {
+          setChatError({ message: '서버에 연결하지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.' });
+        }
       }
       setIsStreaming(false);
       setAbortController(null);
       setCurrentStreamText('');
       setCurrentDocs([]);
     }
+  };
+
+  const handleSendChat = async () => {
+    const question = chatInput.trim();
+    if (!question || isStreaming) return;
+    setChatInput('');
+    await sendChatQuestion(question);
+  };
+
+  const retryChat = () => {
+    if (!lastChatQuestion || isStreaming) return;
+    setChatError(null);
+    void sendChatQuestion(lastChatQuestion);
   };
 
   const formatNumber = (value: number) => new Intl.NumberFormat('ko-KR').format(value ?? 0);
@@ -834,6 +852,24 @@ export default function App() {
                 </div>
               </div>
             ))}
+
+            {/* 실패 안내와 재시도. 원인과 다음 행동을 함께 보여 준다. */}
+            {chatError && (
+              <div
+                role="alert"
+                style={{ alignSelf: 'flex-start', maxWidth: '80%', backgroundColor: '#450a0a', border: '1px solid #7f1d1d', borderRadius: '12px', padding: '10px 14px', color: '#fecaca', fontSize: '14px', lineHeight: 1.5 }}
+              >
+                <div style={{ fontWeight: 600 }}>답변을 받지 못했습니다</div>
+                <div style={{ marginTop: '4px' }}>{chatError.message}</div>
+                <button
+                  type="button"
+                  onClick={retryChat}
+                  style={{ marginTop: '8px', backgroundColor: '#991b1b', color: '#fff', border: '1px solid #b91c1c', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}
+                >
+                  다시 시도
+                </button>
+              </div>
+            )}
 
             {/* 스트리밍 중인 답변 */}
             {isStreaming && (

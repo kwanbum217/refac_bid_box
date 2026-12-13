@@ -807,6 +807,12 @@ documents:
   status: active
   superseded_by: ''
   note: 'core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보'
+- path: docs/analysis/core4_industry_f29_20261213.md
+  date: '2026-12-13'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: '4개 업종 키 없는 공고 236건 중 업종 외(F) 29건 판정. 업종 밖 28건에 규칙 F29-1~F29-11 추가, 정수시설물 청소 1건 유지. 전체 2,143행 부수효과 106행 전수 확인'
 - path: docs/analysis/core4_industry_misclass_20261213.md
   date: '2026-12-13'
   topic: 품질·CI
