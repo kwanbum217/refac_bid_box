@@ -346,10 +346,10 @@ export default function App() {
       {/* 상단 헤더 */}
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', borderBottom: '1px solid #334155', paddingBottom: '16px' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: '26px', background: 'linear-gradient(to right, #38bdf8, #818cf8)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
+          <h1 style={{ margin: 0, fontSize: '26px', color: '#0073E6' }}>
             refac_bid_box
           </h1>
-          <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
+          <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '14px' }}>
             조달청 입찰가 예측 &amp; 하이브리드 RAG 챗봇 MLOps 플랫폼 (원본 bid_box 1:1 매핑)
           </p>
         </div>
@@ -370,13 +370,13 @@ export default function App() {
       {(statsError || compareStatsError) && (
         <div
           role="alert"
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', backgroundColor: '#3f1d1d', border: '1px solid #7f1d1d', borderRadius: '8px', padding: '10px 16px', marginBottom: '24px', color: '#fca5a5', fontSize: '13px' }}
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', backgroundColor: '#3f1d1d', border: '1px solid #7f1d1d', borderRadius: '8px', padding: '10px 16px', marginBottom: '24px', color: '#fca5a5', fontSize: '14px' }}
         >
           <span>{[statsError, compareStatsError].filter(Boolean).join(' ')}</span>
           <button
             type="button"
             onClick={refreshStats}
-            style={{ backgroundColor: '#7f1d1d', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}
+            style={{ backgroundColor: '#7f1d1d', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}
           >
             다시 시도
           </button>
@@ -385,46 +385,46 @@ export default function App() {
 
       {/* 대시보드 통계 메트릭 카드 4종 (전부 실집계 API 값) */}
       <section style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '24px' }}>
-        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
           <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600 }}>수집된 입찰 공고</div>
           <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#38bdf8', marginTop: '4px' }}>
             {compareStats ? `${formatNumber(compareStats.announce_count)} 건` : compareStatsError ? '집계 실패' : '집계 중...'}
           </div>
-          <div style={{ fontSize: '11px', color: '#4ade80', marginTop: '4px' }}>bid_announcements 실집계</div>
+          <div style={{ fontSize: '12px', color: '#4ade80', marginTop: '4px' }}>bid_announcements 실집계</div>
         </div>
 
-        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
           <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600 }}>낙찰 결과</div>
           <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#4ade80', marginTop: '4px' }}>
             {stats ? `${formatNumber(stats.total_count)} 건` : statsError ? '집계 실패' : '집계 중...'}
           </div>
-          <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
+          <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>
             {stats ? stats.scope_label : 'bid_results'}
           </div>
         </div>
 
-        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
           <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600 }}>평균 낙찰률</div>
           <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#f59e0b', marginTop: '4px' }}>
             {stats ? `${stats.avg_rate} %` : statsError ? '집계 실패' : '집계 중...'}
           </div>
-          <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
+          <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>
             {stats ? `누적 낙찰액 ${formatEok(stats.total_amount)}` : 'sucsf_bid_rate 평균'}
           </div>
         </div>
 
-        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+        <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
           <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600 }}>공고 대비 낙찰 매칭</div>
           <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#a78bfa', marginTop: '4px' }}>
             {compareStats ? `${formatNumber(compareStats.matched_count)} 건` : compareStatsError ? '집계 실패' : '집계 중...'}
           </div>
-          <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>최근 1년 공고번호 조인</div>
+          <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>최근 1년 공고번호 조인</div>
         </div>
       </section>
 
       {stats && (
         <section style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '24px' }}>
-          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
             <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600, marginBottom: '10px' }}>
               수요기관 TOP 5 (최근 1년 낙찰액)
             </div>
@@ -436,7 +436,7 @@ export default function App() {
             ))}
           </div>
 
-          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '16px' }}>
+          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '16px' }}>
             <div style={{ color: '#94a3b8', fontSize: '12px', fontWeight: 600, marginBottom: '10px' }}>
               월별 낙찰 건수 (최근 1년)
             </div>
@@ -445,9 +445,9 @@ export default function App() {
                 const max = Math.max(...stats.by_month.map((m) => m.count), 1);
                 return (
                   <div key={row.month} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
-                    <div style={{ fontSize: '9px', color: '#64748b' }}>{formatNumber(row.count)}</div>
-                    <div style={{ width: '100%', height: `${(row.count / max) * 90}px`, backgroundColor: '#38bdf8', borderRadius: '3px 3px 0 0' }} />
-                    <div style={{ fontSize: '9px', color: '#64748b' }}>{row.month.slice(2)}</div>
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>{formatNumber(row.count)}</div>
+                    <div style={{ width: '100%', height: `${(row.count / max) * 90}px`, backgroundColor: '#38bdf8', borderRadius: '4px 4px 0 0' }} />
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>{row.month.slice(2)}</div>
                   </div>
                 );
               })}
@@ -465,7 +465,7 @@ export default function App() {
             color: activeTab === 'dashboard' ? '#fff' : '#94a3b8',
             border: 'none',
             padding: '10px 20px',
-            borderRadius: '6px',
+            borderRadius: '8px',
             cursor: 'pointer',
             fontWeight: 600,
             fontSize: '14px',
@@ -481,7 +481,7 @@ export default function App() {
             color: activeTab === 'prediction' ? '#fff' : '#94a3b8',
             border: 'none',
             padding: '10px 20px',
-            borderRadius: '6px',
+            borderRadius: '8px',
             cursor: 'pointer',
             fontWeight: 600,
             fontSize: '14px',
@@ -497,7 +497,7 @@ export default function App() {
             color: activeTab === 'chatbot' ? '#fff' : '#94a3b8',
             border: 'none',
             padding: '10px 20px',
-            borderRadius: '6px',
+            borderRadius: '8px',
             cursor: 'pointer',
             fontWeight: 600,
             fontSize: '14px',
@@ -520,10 +520,10 @@ export default function App() {
                   color: categoryFilter === '' ? '#0f172a' : '#94a3b8',
                   border: '1px solid #334155',
                   padding: '6px 14px',
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   cursor: 'pointer',
                   fontWeight: 600,
-                  fontSize: '13px',
+                  fontSize: '14px',
                 }}
               >
                 전체
@@ -535,10 +535,10 @@ export default function App() {
                   color: categoryFilter === 'Thng' ? '#0f172a' : '#94a3b8',
                   border: '1px solid #334155',
                   padding: '6px 14px',
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   cursor: 'pointer',
                   fontWeight: 600,
-                  fontSize: '13px',
+                  fontSize: '14px',
                 }}
               >
                 물품 (Thng)
@@ -550,10 +550,10 @@ export default function App() {
                   color: categoryFilter === 'Servc' ? '#0f172a' : '#94a3b8',
                   border: '1px solid #334155',
                   padding: '6px 14px',
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   cursor: 'pointer',
                   fontWeight: 600,
-                  fontSize: '13px',
+                  fontSize: '14px',
                 }}
               >
                 용역 (Servc)
@@ -565,10 +565,10 @@ export default function App() {
                   color: categoryFilter === 'Cnstwk' ? '#0f172a' : '#94a3b8',
                   border: '1px solid #334155',
                   padding: '6px 14px',
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   cursor: 'pointer',
                   fontWeight: 600,
-                  fontSize: '13px',
+                  fontSize: '14px',
                 }}
               >
                 공사 (Cnstwk)
@@ -581,9 +581,9 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="공고명 또는 수요기관명 검색..."
-                style={{ padding: '8px 12px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px', fontSize: '13px', width: '240px' }}
+                style={{ padding: '8px 12px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '8px', fontSize: '14px', width: '240px' }}
               />
-              <button type="submit" style={{ backgroundColor: '#2563eb', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
+              <button type="submit" style={{ backgroundColor: '#2563eb', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: 600 }}>
                 검색
               </button>
             </form>
@@ -591,7 +591,7 @@ export default function App() {
 
           {/* 공고 데이터 테이블 */}
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px', textAlign: 'left' }}>
               <thead>
                 <tr style={{ backgroundColor: '#0f172a', borderBottom: '1px solid #334155', color: '#94a3b8' }}>
                   <th style={{ padding: '12px' }}>입찰공고번호</th>
@@ -617,7 +617,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => fetchBids()}
-                        style={{ marginLeft: '12px', backgroundColor: '#7f1d1d', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}
+                        style={{ marginLeft: '12px', backgroundColor: '#7f1d1d', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}
                       >
                         다시 시도
                       </button>
@@ -638,7 +638,7 @@ export default function App() {
                           style={{
                             padding: '2px 8px',
                             borderRadius: '4px',
-                            fontSize: '11px',
+                            fontSize: '12px',
                             fontWeight: 600,
                             backgroundColor: bid.category === 'Thng' ? '#1e1b4b' : bid.category === 'Servc' ? '#064e3b' : '#451a03',
                             color: bid.category === 'Thng' ? '#818cf8' : bid.category === 'Servc' ? '#34d399' : '#fb923c',
@@ -678,7 +678,7 @@ export default function App() {
           </p>
 
           {selectedBid && (
-            <div style={{ backgroundColor: '#0f172a', padding: '12px 16px', borderRadius: '8px', border: '1px solid #38bdf8', marginBottom: '20px', fontSize: '13px' }}>
+            <div style={{ backgroundColor: '#0f172a', padding: '12px 16px', borderRadius: '8px', border: '1px solid #38bdf8', marginBottom: '20px', fontSize: '14px' }}>
               <span style={{ color: '#38bdf8', fontWeight: 600 }}>선택된 공고:</span> {selectedBid.bid_ntce_nm} ({selectedBid.bid_ntce_no}) — <strong style={{ color: '#4ade80' }}>{selectedBid.dminstt_nm}</strong>
             </div>
           )}
@@ -686,31 +686,31 @@ export default function App() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div>
-                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '13px' }}>추정가격 presmpt_prce (원)</label>
+                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '14px' }}>추정가격 presmpt_prce (원)</label>
                 <input
                   type="number"
                   value={presumedPrice}
                   onChange={(e) => setPresumedPrice(Number(e.target.value))}
-                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px' }}
+                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '8px' }}
                 />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '13px' }}>기초금액 base_amount (원)</label>
+                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '14px' }}>기초금액 base_amount (원)</label>
                 <input
                   type="number"
                   value={basePrice}
                   onChange={(e) => setBasePrice(Number(e.target.value))}
-                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px' }}
+                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '8px' }}
                 />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '13px' }}>업무구분 category</label>
+                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '14px' }}>업무구분 category</label>
                 <select
                   value={categoryCode}
                   onChange={(e) => setCategoryCode(e.target.value)}
-                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px' }}
+                  style={{ width: '100%', padding: '10px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '8px' }}
                 >
                   <option value="Thng">물품 (Thng)</option>
                   <option value="Servc">용역 (Servc)</option>
@@ -722,7 +722,7 @@ export default function App() {
               <button
                 onClick={handlePredict}
                 disabled={isPredicting}
-                style={{ backgroundColor: '#10b981', color: '#fff', border: 'none', padding: '12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '14px', marginTop: '8px' }}
+                style={{ backgroundColor: '#10b981', color: '#fff', border: 'none', padding: '12px', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '14px', marginTop: '8px' }}
               >
                 {isPredicting ? 'AI 최적 사투가 계산 중...' : 'AI 최적 사투가 예측 실행'}
               </button>
@@ -731,10 +731,10 @@ export default function App() {
             {/* 예측 결과 표시 창 */}
             <div>
               {predictionResult ? (
-                <div style={{ backgroundColor: '#0f172a', padding: '20px', borderRadius: '10px', border: '1px solid #10b981' }}>
+                <div style={{ backgroundColor: '#0f172a', padding: '20px', borderRadius: '12px', border: '1px solid #10b981' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
                     <h3 style={{ margin: 0, color: '#10b981', fontSize: '16px' }}>AI 최적 사투가 산출 결과</h3>
-                    <span style={{ fontSize: '11px', backgroundColor: '#064e3b', color: '#34d399', padding: '2px 8px', borderRadius: '4px' }}>
+                    <span style={{ fontSize: '12px', backgroundColor: '#064e3b', color: '#34d399', padding: '2px 8px', borderRadius: '4px' }}>
                       {predictionResult.model_version}
                     </span>
                   </div>
@@ -754,14 +754,14 @@ export default function App() {
                   </div>
 
                   {(predictionWarnings.length > 0 || predictionWarningBadgeList.length > 0) && (
-                    <div style={{ marginBottom: '16px', padding: '12px', borderRadius: '6px', border: '1px solid #b45309', backgroundColor: '#451a03' }}>
+                    <div style={{ marginBottom: '16px', padding: '12px', borderRadius: '8px', border: '1px solid #b45309', backgroundColor: '#451a03' }}>
                       <div style={{ color: '#fbbf24', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
                         예측 신뢰도 주의
                       </div>
                       {predictionWarningBadgeList.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
                           {predictionWarningBadgeList.map((badge) => (
-                            <span key={badge} style={{ border: '1px solid #b45309', borderRadius: '4px', padding: '1px 6px', fontSize: '11px', color: '#fbbf24', backgroundColor: '#78350f' }}>
+                            <span key={badge} style={{ border: '1px solid #b45309', borderRadius: '4px', padding: '1px 6px', fontSize: '12px', color: '#fbbf24', backgroundColor: '#78350f' }}>
                               {badge}
                             </span>
                           ))}
@@ -776,7 +776,7 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div style={{ backgroundColor: '#0f172a', padding: '32px', borderRadius: '10px', border: '1px dashed #334155', textAlign: 'center', color: '#64748b', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                <div style={{ backgroundColor: '#0f172a', padding: '32px', borderRadius: '12px', border: '1px dashed #334155', textAlign: 'center', color: '#64748b', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
                   좌측 공고 정보 입력 후 'AI 최적 사투가 예측 실행'을 누르시면 LightGBM/CatBoost Champion 모델 기반 추론 결과가 시각화됩니다.
                 </div>
               )}
@@ -818,15 +818,15 @@ export default function App() {
                     backgroundColor: msg.role === 'user' ? '#2563eb' : '#1e293b',
                     color: '#fff',
                     padding: '10px 14px',
-                    borderRadius: '10px',
+                    borderRadius: '12px',
                     border: msg.role === 'assistant' ? '1px solid #334155' : 'none',
-                    fontSize: '13px',
+                    fontSize: '14px',
                     lineHeight: 1.5,
                   }}
                 >
                   {msg.text}
                   {hasVisualizations(msg.visualizations) && (
-                    <div style={{ marginTop: '8px', padding: '8px', backgroundColor: '#0f172a', borderRadius: '4px', fontSize: '11px', overflowX: 'auto', border: '1px dashed #4ade80' }}>
+                    <div style={{ marginTop: '8px', padding: '8px', backgroundColor: '#0f172a', borderRadius: '4px', fontSize: '12px', overflowX: 'auto', border: '1px dashed #4ade80' }}>
                       <div style={{ color: '#4ade80', marginBottom: '4px', fontWeight: 600 }}>차트 데이터</div>
                       <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{JSON.stringify(msg.visualizations, null, 2)}</pre>
                     </div>
@@ -839,11 +839,11 @@ export default function App() {
             {isStreaming && (
               <div style={{ alignSelf: 'flex-start', maxWidth: '80%' }}>
                 {currentDocs.length > 0 && (
-                  <div style={{ marginBottom: '6px', fontSize: '11px', color: '#a78bfa' }}>
+                  <div style={{ marginBottom: '6px', fontSize: '12px', color: '#a78bfa' }}>
                     참조 문서 {currentDocs.length}건 검색 완료
                   </div>
                 )}
-                <div style={{ backgroundColor: '#1e293b', border: '1px solid #38bdf8', color: '#fff', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', lineHeight: 1.5 }}>
+                <div style={{ backgroundColor: '#1e293b', border: '1px solid #38bdf8', color: '#fff', padding: '10px 14px', borderRadius: '12px', fontSize: '14px', lineHeight: 1.5 }}>
                   {currentStreamText || '지식베이스 검색 및 스트리밍 답변 생성 중...'}
                   <span style={{ color: '#38bdf8', animation: 'blink 1s infinite' }}> |</span>
                 </div>
@@ -858,19 +858,19 @@ export default function App() {
               onChange={(e) => setChatInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSendChat()}
               placeholder="예: 정량점수가 1점 모자라면 투찰률을 얼마나 올려야 하나요?"
-              style={{ flex: 1, padding: '12px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px', fontSize: '13px' }}
+              style={{ flex: 1, padding: '12px', backgroundColor: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '8px', fontSize: '14px' }}
             />
             {isStreaming ? (
               <button
                 onClick={() => abortController?.abort()}
-                style={{ backgroundColor: '#ef4444', color: '#fff', border: 'none', padding: '0 24px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}
+                style={{ backgroundColor: '#ef4444', color: '#fff', border: 'none', padding: '0 24px', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '14px' }}
               >
                 중지
               </button>
             ) : (
               <button
                 onClick={handleSendChat}
-                style={{ backgroundColor: '#6366f1', color: '#fff', border: 'none', padding: '0 24px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}
+                style={{ backgroundColor: '#6366f1', color: '#fff', border: 'none', padding: '0 24px', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '14px' }}
               >
                 전송
               </button>

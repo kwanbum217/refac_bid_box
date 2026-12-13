@@ -14,7 +14,7 @@
                     <h1 class="text-2xl font-bold text-slate-900 tracking-tight">보유 면허·공공 실적</h1>
                     <p class="text-slate-500 text-sm mt-1">AI 입찰 코파일럿이 참가자격을 판정할 때 쓰는 자기 신고 자료입니다.</p>
                 </div>
-                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
+                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-colors hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
                     <i class="fas fa-arrow-left"></i>
                     마이페이지
                 </a>
@@ -50,7 +50,7 @@
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="action" value="license_delete">
                         <input type="hidden" name="record_id" value="{{ row.id }}">
-                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-colors hover:bg-red-50 hover:border-red-300 cursor-pointer">
                             <i class="fas fa-trash-can"></i>
                             삭제
                         </button>
@@ -91,7 +91,7 @@
                         {% if errors.registered_on %}<p class="text-xs text-red-600">{{ errors.registered_on|join(', ') }}</p>{% endif %}
                     </div>
                 </div>
-                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary/90 cursor-pointer">
                     <i class="fas fa-plus"></i>
                     보유 면허 등록
                 </button>
@@ -125,7 +125,7 @@
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="action" value="performance_delete">
                         <input type="hidden" name="record_id" value="{{ row.id }}">
-                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-colors hover:bg-red-50 hover:border-red-300 cursor-pointer">
                             <i class="fas fa-trash-can"></i>
                             삭제
                         </button>
@@ -187,7 +187,7 @@
                         </label>
                     </div>
                 </div>
-                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary/90 cursor-pointer">
                     <i class="fas fa-plus"></i>
                     실적 등록
                 </button>

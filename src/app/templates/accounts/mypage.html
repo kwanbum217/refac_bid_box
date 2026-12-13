@@ -11,14 +11,14 @@
         <!-- 계정 정보 -->
         <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
             <div class="flex items-center gap-4 mb-8">
-                <div class="w-16 h-16 bg-primary/5 rounded-2xl flex items-center justify-center shrink-0">
+                <div class="w-16 h-16 bg-primary/5 rounded-xl flex items-center justify-center shrink-0">
                     <span class="text-primary text-2xl font-bold">{{ account.username[:1]|upper }}</span>
                 </div>
                 <div class="min-w-0">
                     <h1 class="text-2xl font-bold text-slate-900 tracking-tight truncate">{{ account.nickname|default(account.username, true) }}</h1>
                     <p class="text-slate-500 text-sm truncate">{{ account.username }}</p>
                 </div>
-                <a href="{{ url('accounts:mypage_edit') }}" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
+                <a href="{{ url('accounts:mypage_edit') }}" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-colors hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
                     <i class="fas fa-pen"></i>
                     정보 수정
                 </a>
@@ -291,7 +291,7 @@
                 </div>
                 <form action="{{ url('accounts:logout_all') }}" method="POST" data-logout-all-form class="shrink-0">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-bold text-red-600 transition-all hover:bg-red-100 hover:border-red-400 cursor-pointer sm:w-auto">
+                    <button type="submit" class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-bold text-red-600 transition-colors hover:bg-red-100 hover:border-red-400 cursor-pointer sm:w-auto">
                         <i class="fas fa-right-from-bracket"></i>
                         모든 기기에서 로그아웃
                     </button>

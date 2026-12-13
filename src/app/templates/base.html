@@ -51,7 +51,7 @@
 
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb { background: #E2E8F0; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb { background: #E2E8F0; border-radius: 0.5rem; }
         .dark ::-webkit-scrollbar-thumb { background: #334155; }
     </style>
     {% block extra_head %}{% endblock %}
@@ -72,36 +72,36 @@
         </div>
 
         <div class="flex-1 py-6 space-y-1 px-3">
-            <p class="text-[10px] font-bold text-white/20 px-3 mb-4 hidden lg:block">메인 메뉴</p>
+            <p class="text-xs font-bold text-white/20 px-3 mb-4 hidden lg:block">메인 메뉴</p>
 
-            <a href="{{ url('index') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='index' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('index') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='index' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-home w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">홈</span>
             </a>
 
-            <a href="{{ url('bids:bid_list') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='bids' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:bid_list') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='bids' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-search w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">공고 탐색</span>
             </a>
 
-            <a href="{{ url('bids:result_list') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='results' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:result_list') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='results' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-trophy w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">낙찰 결과</span>
             </a>
 
-            <a href="{{ url('bids:compare') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='compare' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:compare') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='compare' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-chart-line w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">비교 분석</span>
             </a>
 
-            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors group {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-robot w-5 text-center text-lg"></i>
                 <span class="text-sm hidden lg:block">AI 어드바이저</span>
             </a>{% endif %}
 
             <div class="pt-6">
-                <p class="text-[10px] font-bold text-white/20 px-3 mb-4 hidden lg:block">설정</p>
-                <a href="#" data-open-settings class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors text-white/60">
+                <p class="text-xs font-bold text-white/20 px-3 mb-4 hidden lg:block">설정</p>
+                <a href="#" data-open-settings class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors text-white/60">
                     <i class="fas fa-cog w-5 text-center text-lg"></i>
                     <span class="text-sm hidden lg:block">환경 설정</span>
                 </a>
@@ -117,7 +117,7 @@
                         </div>
                         <div class="flex-1 min-w-0 hidden lg:block">
                             <p class="text-xs font-bold truncate">{{ user.nickname|default(user.username, true) }}</p>
-                            <p class="text-[10px] text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
+                            <p class="text-xs text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
                         </div>
                     </a>
                     <form action="{{ url('accounts:logout') }}" method="POST" style="display:inline;margin:0;padding:0;">
@@ -146,42 +146,42 @@
                 </div>
                 <span class="text-xl font-bold tracking-tight text-white">BID<span class="text-primary">BOX</span></span>
             </a>
-            <button type="button" data-mobile-nav-close class="inline-flex h-11 w-11 items-center justify-center rounded-md text-white/60 transition-colors hover:bg-white/5 hover:text-white" aria-label="메뉴 닫기">
+            <button type="button" data-mobile-nav-close class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-white/60 transition-colors hover:bg-white/5 hover:text-white" aria-label="메뉴 닫기">
                 <i class="fas fa-times"></i>
             </button>
         </div>
 
         <div class="flex-1 space-y-1 overflow-y-auto px-3 py-6">
-            <p class="text-[10px] font-bold text-white/20 px-3 mb-4">메인 메뉴</p>
+            <p class="text-xs font-bold text-white/20 px-3 mb-4">메인 메뉴</p>
 
-            <a href="{{ url('index') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='index' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('index') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='index' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-home w-5 text-center text-lg"></i>
                 <span class="text-sm">홈</span>
             </a>
 
-            <a href="{{ url('bids:bid_list') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='bids' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:bid_list') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='bids' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-search w-5 text-center text-lg"></i>
                 <span class="text-sm">공고 탐색</span>
             </a>
 
-            <a href="{{ url('bids:result_list') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='results' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:result_list') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='results' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-trophy w-5 text-center text-lg"></i>
                 <span class="text-sm">낙찰 결과</span>
             </a>
 
-            <a href="{{ url('bids:compare') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='compare' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            <a href="{{ url('bids:compare') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='compare' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-chart-line w-5 text-center text-lg"></i>
                 <span class="text-sm">비교 분석</span>
             </a>
 
-            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
+            {% if chatbot_ui_visible(user) %}<a href="{{ url('chatbot:chat_page') }}" data-mobile-nav-link data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors {% if active_nav =='chatbot' %}bg-primary text-white font-bold{% else %}text-white/60{% endif %}">
                 <i class="fas fa-robot w-5 text-center text-lg"></i>
                 <span class="text-sm">AI 어드바이저</span>
             </a>{% endif %}
 
             <div class="pt-6">
-                <p class="text-[10px] font-bold text-white/20 px-3 mb-4">설정</p>
-                <a href="#" data-open-settings data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-md hover:bg-white/5 transition-colors text-white/60">
+                <p class="text-xs font-bold text-white/20 px-3 mb-4">설정</p>
+                <a href="#" data-open-settings data-mobile-nav-close class="flex items-center space-x-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors text-white/60">
                     <i class="fas fa-cog w-5 text-center text-lg"></i>
                     <span class="text-sm">환경 설정</span>
                 </a>
@@ -196,7 +196,7 @@
                     </div>
                     <div class="min-w-0">
                         <p class="text-xs font-bold truncate">{{ user.nickname|default(user.username, true) }}</p>
-                        <p class="text-[10px] text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
+                        <p class="text-xs text-white/40 truncate">{% if user.is_superuser %}최고 관리자{% elif user.is_staff %}관리자{% else %}회원{% endif %}</p>
                     </div>
                 </a>
                 <form action="{{ url('accounts:logout') }}" method="POST" style="display:inline;margin:0;padding:0;">
@@ -224,7 +224,7 @@
                     <i class="fas fa-bars"></i>
                 </button>
                 {% endif %}
-                <div class="flex min-w-0 items-center text-sm font-medium text-slate-400">
+                <div class="flex min-w-0 items-center text-sm font-semibold text-slate-400">
                     {% block breadcrumbs %}
                     <span class="text-slate-900 dark:text-white font-semibold truncate">{% block page_header %}{% endblock %}</span>
                     {% endblock %}
@@ -241,7 +241,7 @@
                         name="q"
                         value="{{ request.query_params.get('q')|default('', true) }}"
                         placeholder="공고명 또는 번호 검색..."
-                        class="bg-slate-50 border border-slate-200 rounded-sm pl-9 pr-4 py-1.5 text-xs focus:bg-white focus:ring-4 focus:ring-primary/5 outline-hidden transition-all w-64 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900">
+                        class="bg-slate-50 border border-slate-200 rounded-sm pl-9 pr-4 py-1.5 text-xs focus:bg-white focus:ring-4 focus:ring-primary/5 outline-hidden transition-[color,background-color,border-color,box-shadow,opacity] w-64 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900">
                 </form>
 
                 <button type="button" data-toggle-theme class="text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
@@ -253,14 +253,14 @@
                     <summary class="relative inline-flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white" aria-label="마감 임박 알림">
                         <i class="fas fa-bell text-sm"></i>
                         {% if closing_soon_notice['count'] is not none and closing_soon_notice['count'] > 0 %}
-                        <span data-closing-soon-badge="{{ closing_soon_notice['count'] }}" class="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white">{% if closing_soon_notice['count'] > 99 %}99+{% else %}{{ closing_soon_notice['count'] }}{% endif %}</span>
+                        <span data-closing-soon-badge="{{ closing_soon_notice['count'] }}" class="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-xs font-bold leading-none text-white">{% if closing_soon_notice['count'] > 99 %}99+{% else %}{{ closing_soon_notice['count'] }}{% endif %}</span>
                         {% endif %}
                     </summary>
                     <div class="absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
                         <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
                             <p class="text-xs font-bold text-slate-900 dark:text-white">이번 주 마감 임박</p>
                             {% if closing_soon_notice['count'] is not none %}
-                            <span class="text-[11px] font-bold text-rose-500 dark:text-rose-400">{{ closing_soon_notice['count'] }}건</span>
+                            <span class="text-xs font-bold text-rose-500 dark:text-rose-400">{{ closing_soon_notice['count'] }}건</span>
                             {% endif %}
                         </div>
                         {% if closing_soon_notice['count'] is none %}
@@ -272,7 +272,7 @@
                                 <a href="{{ url('bids:bid_detail', bid.id) }}" class="block truncate text-sm font-bold text-slate-900 transition-colors hover:text-primary dark:text-white dark:hover:text-blue-300" title="{{ bid.bid_ntce_nm }}">{{ bid.bid_ntce_nm }}</a>
                                 <span class="mt-0.5 flex items-center justify-between gap-2">
                                     <span class="min-w-0 truncate text-xs text-slate-500 dark:text-slate-400" title="{{ bid.dminstt_nm }}">{{ bid.dminstt_nm }}</span>
-                                    <span class="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">{{ bid.deadline_label }}</span>
+                                    <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ bid.deadline_label }}</span>
                                 </span>
                             </li>
                             {% endfor %}
@@ -287,19 +287,19 @@
                 {% if hide_sidebar %}
                     {% if user %}
                         <a href="{{ url('accounts:mypage') }}" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition-colors hover:border-blue-200 hover:text-primary dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 whitespace-nowrap">
-                            <i class="fas fa-user text-[11px]"></i>
+                            <i class="fas fa-user text-xs"></i>
                             마이페이지
                         </a>
                         <form action="{{ url('accounts:logout') }}" method="POST" style="display:inline;margin:0;padding:0;">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition-colors hover:border-red-200 hover:text-red-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer whitespace-nowrap">
-                                <i class="fas fa-sign-out-alt text-[11px]"></i>
+                                <i class="fas fa-sign-out-alt text-xs"></i>
                                 로그아웃
                             </button>
                         </form>
                     {% else %}
                         <a href="{{ url('accounts:login') }}" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition-colors hover:border-blue-200 hover:text-primary dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 whitespace-nowrap">
-                            <i class="fas fa-sign-in-alt text-[11px]"></i>
+                            <i class="fas fa-sign-in-alt text-xs"></i>
                             로그인
                         </a>
                         <a href="{{ url('accounts:signup') }}" class="h-btn h-btn-primary text-xs !py-1.5 !px-4 whitespace-nowrap">회원가입</a>
@@ -312,7 +312,7 @@
             {% block content %}{% endblock %}
         </main>
 
-        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-[10px] text-slate-400 font-medium">
+        <footer class="bg-white border-t border-harness-border flex justify-between items-center px-8 py-4 max-sm:px-4 text-xs text-slate-400 font-semibold">
             <p>&copy; 2026 BIDBOX · 공공조달 용역 입찰 분석</p>
         </footer>
     </div>
@@ -330,7 +330,7 @@
                     </p>
                 </div>
                 <form method="dialog">
-                    <button type="submit" class="w-8 h-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors" aria-label="환경 설정 닫기">
+                    <button type="submit" class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors" aria-label="환경 설정 닫기">
                         <i class="fas fa-times text-xs"></i>
                     </button>
                 </form>
@@ -340,7 +340,7 @@
                 <label class="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-harness-border dark:border-slate-700 cursor-pointer">
                     <div>
                         <p class="text-sm font-bold text-slate-700 dark:text-slate-200">다크 모드 사용</p>
-                        <p class="text-[11px] text-slate-500">전체 화면 테마를 어두운 배경으로 전환합니다.</p>
+                        <p class="text-xs text-slate-500">전체 화면 테마를 어두운 배경으로 전환합니다.</p>
                     </div>
                     <input id="settings-theme-toggle" type="checkbox" class="toggle toggle-primary toggle-sm" />
                 </label>
@@ -348,7 +348,7 @@
                 <label class="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-harness-border dark:border-slate-700 cursor-pointer">
                     <div>
                         <p class="text-sm font-bold text-slate-700 dark:text-slate-200">챗봇 응답 근거 표시</p>
-                        <p class="text-[11px] text-slate-500">답변 아래 출처 태그와 인용 번호를 표시합니다.</p>
+                        <p class="text-xs text-slate-500">답변 아래 출처 태그와 인용 번호를 표시합니다.</p>
                     </div>
                     <input id="settings-show-sources" type="checkbox" class="toggle toggle-primary toggle-sm" />
                 </label>
@@ -356,7 +356,7 @@
                 <div class="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-harness-border dark:border-slate-700">
                     <div>
                         <p class="text-sm font-bold text-slate-700 dark:text-slate-200">자동 상태 갱신 주기</p>
-                        <p class="text-[11px] text-slate-500">챗봇 자동화 작업의 진행 상태를 확인하는 간격입니다.</p>
+                        <p class="text-xs text-slate-500">챗봇 자동화 작업의 진행 상태를 확인하는 간격입니다.</p>
                     </div>
                     <label class="sr-only" for="settings-poll-interval">자동 상태 갱신 주기</label>
                     <select id="settings-poll-interval" class="select select-bordered select-sm w-36 bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
@@ -368,7 +368,7 @@
             </div>
 
             <div class="mt-6 flex items-center justify-between gap-4">
-                <p class="text-[11px] text-slate-400">설정 변경은 즉시 적용됩니다.</p>
+                <p class="text-xs text-slate-400">설정 변경은 즉시 적용됩니다.</p>
                 <form method="dialog">
                     <button type="submit" class="py-2 px-6 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-lg text-xs transition-colors">
                         닫기

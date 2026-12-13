@@ -14,7 +14,7 @@
                     <h1 class="text-2xl font-bold text-slate-900 tracking-tight">사업자등록번호</h1>
                     <p class="text-slate-500 text-sm mt-1">AI 입찰 코파일럿이 부정당 제재와 낙찰 실적을 확인할 때 쓰는 사업자 정보입니다.</p>
                 </div>
-                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
+                <a href="/accounts/mypage/" class="ml-auto inline-flex items-center gap-2 shrink-0 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition-colors hover:border-primary/40 hover:bg-slate-50 hover:text-primary">
                     <i class="fas fa-arrow-left"></i>
                     마이페이지
                 </a>
@@ -51,7 +51,7 @@
                     <form action="/accounts/mypage/business/" method="POST" class="shrink-0">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="action" value="bizno_delete">
-                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-all hover:bg-red-50 hover:border-red-300 cursor-pointer">
+                        <button type="submit" class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-600 transition-colors hover:bg-red-50 hover:border-red-300 cursor-pointer">
                             <i class="fas fa-trash-can"></i>
                             삭제
                         </button>
@@ -75,7 +75,7 @@
                     <input type="text" id="bizno" name="bizno" inputmode="numeric" maxlength="12" autocomplete="off" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="하이픈 포함 또는 10자리 숫자">
                     <p class="text-xs text-slate-400">하이픈 없이 10자리로 입력해도 됩니다. 등록하면 기존 번호를 교체합니다.</p>
                 </div>
-                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-all hover:bg-primary/90 cursor-pointer">
+                <button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary/90 cursor-pointer">
                     <i class="fas fa-plus"></i>
                     {% if has_identity %}사업자번호 변경{% else %}사업자번호 등록{% endif %}
                 </button>

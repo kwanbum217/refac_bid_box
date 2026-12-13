@@ -8,7 +8,7 @@
 <style>
     .bid-row:hover .bid-title { color: var(--h-primary); }
     .search-input:focus { border-color: var(--h-primary); box-shadow: 0 0 0 1px var(--h-primary); }
-    .pagination-btn { transition: all 0.2s ease; }
+    .pagination-btn { transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease; }
     .pagination-btn:hover:not(.active) { border-color: var(--h-primary); color: var(--h-primary); }
     .badge {
         display: inline-flex;
@@ -20,7 +20,7 @@
     }
     .badge-gray { background-color: #F3F4F6; color: #374151; }
     .badge-red { background-color: #FEE2E2; color: #B91C1C; }
-    .badge-indigo { background-color: #E0E7FF; color: #4338CA; }
+    .badge-primary { background-color: var(--h-primary-light); color: var(--h-primary); }
     .badge-amber { background-color: #FEF3C7; color: #92400E; }
 </style>
 {% endblock %}
@@ -42,7 +42,7 @@
                         name="q"
                         value="{{ q }}"
                         placeholder="공고명 또는 번호 검색"
-                        class="search-input w-64 bg-white border border-slate-200 rounded-md pl-9 pr-3 py-2 text-sm outline-hidden transition-all"
+                        class="search-input w-64 bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm outline-hidden transition-colors"
                     >
                 </div>
                 <div class="flex flex-wrap items-center gap-3" title="4개 업종 안에서 좁힙니다. 모두 해제하면 전체 업종입니다.">
@@ -55,21 +55,21 @@
                             class="w-4 h-4 rounded-sm border-slate-300 text-primary focus:ring-primary cursor-pointer"
                             {% if group.selected %}checked{% endif %}
                         >
-                        <span class="text-sm font-medium text-slate-700">{{ group.label }}</span>
+                        <span class="text-sm font-semibold text-slate-700">{{ group.label }}</span>
                     </label>
                     {% endfor %}
                 </div>
                 <label class="flex items-center gap-2">
-                    <span class="text-sm font-medium text-slate-700">적격심사</span>
-                    <select name="qual" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                    <span class="text-sm font-semibold text-slate-700">적격심사</span>
+                    <select name="qual" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
                         <option value="" {% if not qual %}selected{% endif %}>전체</option>
                         <option value="1" {% if qual == '1' %}selected{% endif %}>적격심사 전체</option>
                         <option value="calc" {% if qual == 'calc' %}selected{% endif %}>계산 가능만</option>
                     </select>
                 </label>
                 <label class="flex items-center gap-2">
-                    <span class="text-sm font-medium text-slate-700">금액 구간</span>
-                    <select name="amount" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                    <span class="text-sm font-semibold text-slate-700">금액 구간</span>
+                    <select name="amount" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
                         <option value="" {% if not amount %}selected{% endif %}>전체</option>
                         {% for choice in amount_choices %}
                         <option value="{{ choice.code }}" {% if amount == choice.code %}selected{% endif %}>{{ choice.label }}</option>
@@ -77,22 +77,22 @@
                     </select>
                 </label>
                 <label class="flex items-center gap-2">
-                    <span class="text-sm font-medium text-slate-700">계약방법</span>
-                    <select name="contract" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                    <span class="text-sm font-semibold text-slate-700">계약방법</span>
+                    <select name="contract" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
                         {% for choice in contract_choices %}
                         <option value="{{ choice.code }}" {% if contract == choice.code %}selected{% endif %}>{{ choice.label }}</option>
                         {% endfor %}
                     </select>
                 </label>
-                <select name="sort" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                <select name="sort" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
                     <option value="notice" {% if sort == 'notice' %}selected{% endif %}>공고일</option>
                     <option value="deadline" {% if sort == 'deadline' %}selected{% endif %}>마감일</option>
                     <option value="amount" {% if sort == 'amount' %}selected{% endif %}>금액별</option>
                     <option value="region" {% if sort == 'region' %}selected{% endif %}>지역별</option>
                 </select>
                 <label class="flex items-center gap-2">
-                    <span class="text-sm font-medium text-slate-700">지역 제한</span>
-                    <select name="region" class="bg-white border border-slate-200 rounded-md px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
+                    <span class="text-sm font-semibold text-slate-700">지역 제한</span>
+                    <select name="region" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700 outline-hidden cursor-pointer">
                         <option value="">전체</option>
                         {% for group in region_groups %}
                         <optgroup label="{{ group.label }}">
@@ -105,7 +105,7 @@
                 </label>
                 <button type="submit" class="h-btn h-btn-primary py-2 px-4">검색</button>
                 <a href="{{ url('bids:result_list') }}" class="h-btn h-btn-secondary py-2 px-4">
-                    <i class="fas fa-trophy mr-2 text-[12px]"></i>
+                    <i class="fas fa-trophy mr-2 text-xs"></i>
                     낙찰 결과
                 </a>
             </form>
@@ -143,7 +143,7 @@
                             <td>
                                 <span class="badge badge-gray">{{ bid.category_label }}</span>
                                 {% if qualification_badges and bid.id in qualification_badges %}
-                                <span class="badge badge-indigo mt-1" title="적격심사 공고입니다. 공고 상세에서 적격심사 점수와 입찰가격 보완을 확인하세요">적격심사 분석</span>
+                                <span class="badge badge-primary mt-1" title="적격심사 공고입니다. 공고 상세에서 적격심사 점수와 입찰가격 보완을 확인하세요">적격심사 분석</span>
                                 {% if qualification_badges[bid.id] %}
                                 <span class="badge badge-amber mt-1" title="규칙이 차단되었거나 예정가격 기준액이 없어 점수를 계산할 수 없습니다">{{ qualification_badges[bid.id] }}</span>
                                 {% endif %}
@@ -153,7 +153,7 @@
                                 <div class="bid-title list-clip font-semibold text-slate-900" title="{{ bid.bid_ntce_nm }}">
                                     {{ bid.bid_ntce_nm }}
                                 </div>
-                                <div class="list-clip text-[11px] text-slate-400 mt-0.5">
+                                <div class="list-clip text-xs text-slate-400 mt-0.5">
                                     {{ bid.bid_ntce_no }}-{{ bid.bid_ntce_ord }}
                                 </div>
                                 <div class="flex flex-wrap items-center gap-1 mt-1.5" data-copilot-chips></div>
@@ -166,9 +166,9 @@
                             </td>
                             <td>
                                 <div class="text-xs">
-                                    <span class="list-clip text-[11px] text-slate-400">발주처</span>
-                                    <span class="list-clip font-medium text-slate-700" title="{{ bid.institution_region or '-' }}">{{ bid.institution_region or '-' }}</span>
-                                    <span class="list-clip text-[11px] text-slate-400 mt-1">참가가능</span>
+                                    <span class="list-clip text-xs text-slate-400">발주처</span>
+                                    <span class="list-clip font-semibold text-slate-700" title="{{ bid.institution_region or '-' }}">{{ bid.institution_region or '-' }}</span>
+                                    <span class="list-clip text-xs text-slate-400 mt-1">참가가능</span>
                                     {% if bid.participation_regions %}
                                     <span class="list-clip text-slate-700" title="{{ bid.participation_regions|join(', ') }}">{{ bid.participation_region_preview }}</span>
                                     {% else %}
@@ -177,7 +177,7 @@
                                 </div>
                             </td>
                             <td>
-                                <div class="list-clip text-sm font-medium text-slate-900">
+                                <div class="list-clip text-sm font-semibold text-slate-900">
                                     {% if bid.has_base_amount %}
                                     ₩{{ bid.display_base_amount|intcomma }}
                                     {% else %}
@@ -187,14 +187,14 @@
                             </td>
                             <td>
                                 <div class="text-sm">
-                                    <span class="list-clip text-[11px] text-slate-400 mb-1">공고</span>
+                                    <span class="list-clip text-xs text-slate-400 mb-1">공고</span>
                                     <span class="list-clip font-semibold text-slate-700">{{ bid.bid_ntce_dt|date("Y.m.d H:i")|default("-", true) }}</span>
                                 </div>
                             </td>
                             <td class="text-right">
                                 <div class="flex flex-col items-end">
-                                    <span class="text-[11px] text-slate-400 mb-1">마감</span>
-                                    <span class="badge badge-red text-[10px]">
+                                    <span class="text-xs text-slate-400 mb-1">마감</span>
+                                    <span class="badge badge-red text-xs">
                                         {{ bid.bid_clse_dt|date("m.d H:i") }}
                                     </span>
                                 </div>
@@ -232,7 +232,7 @@
 
                 <div class="flex items-center space-x-2">
                     {% if page_obj.has_previous %}
-                    <a href="?page={{ page_obj.previous_page_number }}&q={{ q|urlencode }}&cat={{ cat }}&sort={{ sort }}&region={{ region }}&lic={{ lic|urlencode }}&qual={{ qual }}&amount={{ amount }}&contract={{ contract }}" class="pagination-btn whitespace-nowrap h-8 px-3 flex items-center justify-center rounded-sm border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                    <a href="?page={{ page_obj.previous_page_number }}&q={{ q|urlencode }}&cat={{ cat }}&sort={{ sort }}&region={{ region }}&lic={{ lic|urlencode }}&qual={{ qual }}&amount={{ amount }}&contract={{ contract }}" class="pagination-btn whitespace-nowrap h-8 px-3 flex items-center justify-center rounded-sm border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50">
                         이전
                     </a>
                     {% endif %}
@@ -242,7 +242,7 @@
                     </span>
 
                     {% if page_obj.has_next %}
-                    <a href="?page={{ page_obj.next_page_number }}&q={{ q|urlencode }}&cat={{ cat }}&sort={{ sort }}&region={{ region }}&lic={{ lic|urlencode }}&qual={{ qual }}&amount={{ amount }}&contract={{ contract }}" class="pagination-btn whitespace-nowrap h-8 px-3 flex items-center justify-center rounded-sm border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                    <a href="?page={{ page_obj.next_page_number }}&q={{ q|urlencode }}&cat={{ cat }}&sort={{ sort }}&region={{ region }}&lic={{ lic|urlencode }}&qual={{ qual }}&amount={{ amount }}&contract={{ contract }}" class="pagination-btn whitespace-nowrap h-8 px-3 flex items-center justify-center rounded-sm border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50">
                         다음
                     </a>
                     {% endif %}

@@ -57,7 +57,7 @@ def test_자리표시가_없으면_설명_줄을_숨긴다():
     """(b) 설명 줄은 기본 숨김이고 자리표시가 목록에 있을 때만 보인다."""
     assert 'id="agencyPlaceholderNote"' in TEMPLATE
     assert (
-        'class="hidden mt-3 text-[11px] font-medium text-slate-400">'
+        'class="hidden mt-3 text-xs font-semibold text-slate-400">'
         "여러 수요기관은 조달청 단가계약 공고입니다</p>" in TEMPLATE
     )
     assert (

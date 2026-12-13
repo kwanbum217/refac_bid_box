@@ -8,7 +8,7 @@
         <!-- Signup Card -->
         <div class="bg-white border border-slate-200 rounded-xl shadow-xs p-8 md:p-10">
             <div class="text-center mb-10">
-                <div class="inline-flex items-center justify-center w-16 h-16 bg-primary/5 rounded-2xl mb-6">
+                <div class="inline-flex items-center justify-center w-16 h-16 bg-primary/5 rounded-xl mb-6">
                     <i class="fas fa-user-plus text-primary text-2xl"></i>
                 </div>
                 <h1 class="text-2xl font-bold text-slate-900 tracking-tight mb-2">새로운 계정 만들기</h1>
@@ -21,7 +21,7 @@
                 {% if form.non_field_errors %}
                 <div class="p-4 bg-red-50 border border-red-100 rounded-lg">
                     {% for error in form.non_field_errors %}
-                    <p class="text-red-500 text-xs font-medium flex items-center">
+                    <p class="text-red-500 text-xs font-semibold flex items-center">
                         <i class="fas fa-circle-exclamation mr-2"></i> {{ error }}
                     </p>
                     {% endfor %}
@@ -49,10 +49,10 @@
                                    name="{{ field.name }}"
                                    id="{{ field.id_for_label }}"
                                    value="{{ field.value|default('', true) }}"
-                                   class="block w-full pl-10 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all">
+                                   class="block w-full pl-10 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]">
                         </div>
                         {% if field.errors %}
-                        <p class="text-red-500 text-[10px] font-bold mt-1">{{ field.errors.0 }}</p>
+                        <p class="text-red-500 text-xs font-bold mt-1">{{ field.errors.0 }}</p>
                         {% endif %}
                     </div>
                     {% elif field.name == 'gender' %}
@@ -62,14 +62,14 @@
                         </span>
                         <div class="grid grid-cols-2 gap-3">
                             {% for choice in field %}
-                            <label for="{{ choice.id_for_label }}" class="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition-all hover:border-primary/40 hover:bg-slate-50 has-[:checked]:border-primary has-[:checked]:bg-primary/5 has-[:checked]:text-primary cursor-pointer">
+                            <label for="{{ choice.id_for_label }}" class="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition-colors hover:border-primary/40 hover:bg-slate-50 has-[:checked]:border-primary has-[:checked]:bg-primary/5 has-[:checked]:text-primary cursor-pointer">
                                 {{ choice.tag }}
                                 <span>{{ choice.choice_label }}</span>
                             </label>
                             {% endfor %}
                         </div>
                         {% if field.errors %}
-                        <p class="text-red-500 text-[10px] font-bold mt-1">{{ field.errors.0 }}</p>
+                        <p class="text-red-500 text-xs font-bold mt-1">{{ field.errors.0 }}</p>
                         {% endif %}
                     </div>
                     {% else %}
@@ -88,11 +88,11 @@
                                    name="{{ field.name }}"
                                    id="{{ field.id_for_label }}"
                                    value="{{ field.value|default('', true) }}"
-                                   class="block w-full pl-10 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
+                                   class="block w-full pl-10 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]"
                                    placeholder="{{ field.label }} 입력">
                         </div>
                         {% if field.errors %}
-                        <p class="text-red-500 text-[10px] font-bold mt-1">{{ field.errors.0 }}</p>
+                        <p class="text-red-500 text-xs font-bold mt-1">{{ field.errors.0 }}</p>
                         {% endif %}
                     </div>
                     {% endif %}
@@ -112,33 +112,33 @@
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div class="space-y-1.5">
                             <label for="{{ form.company_name.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.company_name.label }}</label>
-                            <input type="text" name="company_name" id="{{ form.company_name.id_for_label }}" value="{{ form.company_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="회사명">
-                            {% if form.company_name.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.company_name.errors.0 }}</p>{% endif %}
+                            <input type="text" name="company_name" id="{{ form.company_name.id_for_label }}" value="{{ form.company_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="회사명">
+                            {% if form.company_name.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.company_name.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.representative_name.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.representative_name.label }}</label>
-                            <input type="text" name="representative_name" id="{{ form.representative_name.id_for_label }}" value="{{ form.representative_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="대표자 성명">
-                            {% if form.representative_name.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.representative_name.errors.0 }}</p>{% endif %}
+                            <input type="text" name="representative_name" id="{{ form.representative_name.id_for_label }}" value="{{ form.representative_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="대표자 성명">
+                            {% if form.representative_name.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.representative_name.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5 md:col-span-2">
                             <label for="{{ form.address.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.address.label }}</label>
-                            <input type="text" name="address" id="{{ form.address.id_for_label }}" value="{{ form.address.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="회사 주소">
-                            {% if form.address.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.address.errors.0 }}</p>{% endif %}
+                            <input type="text" name="address" id="{{ form.address.id_for_label }}" value="{{ form.address.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="회사 주소">
+                            {% if form.address.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.address.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.phone.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.phone.label }}</label>
-                            <input type="text" name="phone" id="{{ form.phone.id_for_label }}" value="{{ form.phone.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="회사 전화">
-                            {% if form.phone.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.phone.errors.0 }}</p>{% endif %}
+                            <input type="text" name="phone" id="{{ form.phone.id_for_label }}" value="{{ form.phone.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="회사 전화">
+                            {% if form.phone.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.phone.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.fax.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.fax.label }}</label>
-                            <input type="text" name="fax" id="{{ form.fax.id_for_label }}" value="{{ form.fax.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="팩스">
-                            {% if form.fax.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.fax.errors.0 }}</p>{% endif %}
+                            <input type="text" name="fax" id="{{ form.fax.id_for_label }}" value="{{ form.fax.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="팩스">
+                            {% if form.fax.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.fax.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5 md:col-span-2">
                             <label for="{{ form.company_email.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.company_email.label }}</label>
-                            <input type="email" name="company_email" id="{{ form.company_email.id_for_label }}" value="{{ form.company_email.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="회사 이메일">
-                            {% if form.company_email.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.company_email.errors.0 }}</p>{% endif %}
+                            <input type="email" name="company_email" id="{{ form.company_email.id_for_label }}" value="{{ form.company_email.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="회사 이메일">
+                            {% if form.company_email.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.company_email.errors.0 }}</p>{% endif %}
                         </div>
                     </div>
 
@@ -148,28 +148,28 @@
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div class="space-y-1.5">
                             <label for="{{ form.contact_name.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.contact_name.label }}</label>
-                            <input type="text" name="contact_name" id="{{ form.contact_name.id_for_label }}" value="{{ form.contact_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="담당자 성명">
-                            {% if form.contact_name.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.contact_name.errors.0 }}</p>{% endif %}
+                            <input type="text" name="contact_name" id="{{ form.contact_name.id_for_label }}" value="{{ form.contact_name.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="담당자 성명">
+                            {% if form.contact_name.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.contact_name.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.contact_position.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.contact_position.label }}</label>
-                            <input type="text" name="contact_position" id="{{ form.contact_position.id_for_label }}" value="{{ form.contact_position.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="직책">
-                            {% if form.contact_position.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.contact_position.errors.0 }}</p>{% endif %}
+                            <input type="text" name="contact_position" id="{{ form.contact_position.id_for_label }}" value="{{ form.contact_position.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="직책">
+                            {% if form.contact_position.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.contact_position.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.contact_department.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.contact_department.label }}</label>
-                            <input type="text" name="contact_department" id="{{ form.contact_department.id_for_label }}" value="{{ form.contact_department.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="부서">
-                            {% if form.contact_department.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.contact_department.errors.0 }}</p>{% endif %}
+                            <input type="text" name="contact_department" id="{{ form.contact_department.id_for_label }}" value="{{ form.contact_department.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="부서">
+                            {% if form.contact_department.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.contact_department.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.contact_phone.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.contact_phone.label }}</label>
-                            <input type="text" name="contact_phone" id="{{ form.contact_phone.id_for_label }}" value="{{ form.contact_phone.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="담당자 전화">
-                            {% if form.contact_phone.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.contact_phone.errors.0 }}</p>{% endif %}
+                            <input type="text" name="contact_phone" id="{{ form.contact_phone.id_for_label }}" value="{{ form.contact_phone.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="담당자 전화">
+                            {% if form.contact_phone.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.contact_phone.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5 md:col-span-2">
                             <label for="{{ form.contact_email.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.contact_email.label }}</label>
-                            <input type="email" name="contact_email" id="{{ form.contact_email.id_for_label }}" value="{{ form.contact_email.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="담당자 이메일">
-                            {% if form.contact_email.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.contact_email.errors.0 }}</p>{% endif %}
+                            <input type="email" name="contact_email" id="{{ form.contact_email.id_for_label }}" value="{{ form.contact_email.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="담당자 이메일">
+                            {% if form.contact_email.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.contact_email.errors.0 }}</p>{% endif %}
                         </div>
                     </div>
 
@@ -180,18 +180,18 @@
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div class="space-y-1.5">
                             <label for="{{ form.credit_grade.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.credit_grade.label }} (경영상태)</label>
-                            <select name="credit_grade" id="{{ form.credit_grade.id_for_label }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all">
+                            <select name="credit_grade" id="{{ form.credit_grade.id_for_label }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]">
                                 <option value="">선택 안 함</option>
                                 {% for choice in form.credit_grade %}
                                 <option value="{{ choice.value }}" {% if choice.checked %}selected{% endif %}>{{ choice.value }}</option>
                                 {% endfor %}
                             </select>
-                            {% if form.credit_grade.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.credit_grade.errors.0 }}</p>{% endif %}
+                            {% if form.credit_grade.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.credit_grade.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.credit_evaluated_on.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.credit_evaluated_on.label }}</label>
-                            <input type="date" name="credit_evaluated_on" id="{{ form.credit_evaluated_on.id_for_label }}" value="{{ form.credit_evaluated_on.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all">
-                            {% if form.credit_evaluated_on.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.credit_evaluated_on.errors.0 }}</p>{% endif %}
+                            <input type="date" name="credit_evaluated_on" id="{{ form.credit_evaluated_on.id_for_label }}" value="{{ form.credit_evaluated_on.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]">
+                            {% if form.credit_evaluated_on.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.credit_evaluated_on.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5 md:col-span-2">
                             <span class="block text-xs font-bold text-slate-500">{{ form.reputation_items.label }} (신인도)</span>
@@ -206,12 +206,12 @@
                                     {% elif item.is_range %}
                                     <label for="{{ item.name }}" class="flex items-center gap-2">
                                         <span class="flex-1">{{ item.label }}</span>
-                                        <input type="number" name="{{ item.name }}" id="{{ item.name }}" value="{{ item.selected }}" min="{{ item.min_value }}" max="{{ item.max_value }}" step="0.25" class="w-24 px-2 py-1 bg-white border border-slate-200 rounded text-right text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="{{ item.min_value }} ~ {{ item.max_value }}">
+                                        <input type="number" name="{{ item.name }}" id="{{ item.name }}" value="{{ item.selected }}" min="{{ item.min_value }}" max="{{ item.max_value }}" step="0.25" class="w-24 px-2 py-1 bg-white border border-slate-200 rounded-sm text-right text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="{{ item.min_value }} ~ {{ item.max_value }}">
                                     </label>
                                     {% else %}
                                     <label for="{{ item.name }}" class="flex items-center gap-2">
                                         <span class="flex-1">{{ item.label }}</span>
-                                        <select name="{{ item.name }}" id="{{ item.name }}" class="px-2 py-1 bg-white border border-slate-200 rounded text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                                        <select name="{{ item.name }}" id="{{ item.name }}" class="px-2 py-1 bg-white border border-slate-200 rounded-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary">
                                             <option value="">선택 안 함</option>
                                             {% for option in item.score_options %}
                                             <option value="{{ option }}" {% if item.selected == option %}selected{% endif %}>{{ option }}</option>
@@ -222,12 +222,12 @@
                                 </div>
                                 {% endfor %}
                             </div>
-                            {% if form.reputation_items.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.reputation_items.errors.0 }}</p>{% endif %}
+                            {% if form.reputation_items.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.reputation_items.errors.0 }}</p>{% endif %}
                         </div>
                         <div class="space-y-1.5">
                             <label for="{{ form.non_price_quant_score.id_for_label }}" class="block text-xs font-bold text-slate-500">{{ form.non_price_quant_score.label }}</label>
-                            <input type="number" step="0.01" min="0" max="100" name="non_price_quant_score" id="{{ form.non_price_quant_score.id_for_label }}" value="{{ form.non_price_quant_score.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" placeholder="0 ~ 100">
-                            {% if form.non_price_quant_score.errors %}<p class="text-red-500 text-[10px] font-bold mt-1">{{ form.non_price_quant_score.errors.0 }}</p>{% endif %}
+                            <input type="number" step="0.01" min="0" max="100" name="non_price_quant_score" id="{{ form.non_price_quant_score.id_for_label }}" value="{{ form.non_price_quant_score.value|default('', true) }}" class="block w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary/20 focus:border-primary transition-[color,background-color,border-color,box-shadow,opacity]" placeholder="0 ~ 100">
+                            {% if form.non_price_quant_score.errors %}<p class="text-red-500 text-xs font-bold mt-1">{{ form.non_price_quant_score.errors.0 }}</p>{% endif %}
                         </div>
                     </div>
                 </div>
@@ -263,11 +263,11 @@
                         </div>
                     </div>
                     {% if form.agree_terms.errors or form.agree_privacy.errors %}
-                    <p class="text-red-500 text-[10px] font-bold px-1">필수 약관에 동의해주세요.</p>
+                    <p class="text-red-500 text-xs font-bold px-1">필수 약관에 동의해주세요.</p>
                     {% endif %}
                 </div>
 
-                <button type="submit" class="w-full flex justify-center py-3.5 px-4 border border-transparent rounded-lg shadow-xs text-sm font-bold text-white bg-primary hover:bg-primary/90 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary transition-all transform active:translate-y-0 mt-4">
+                <button type="submit" class="w-full flex justify-center py-3.5 px-4 border border-transparent rounded-lg shadow-xs text-sm font-bold text-white bg-primary hover:bg-primary/90 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary transition-[color,background-color,border-color,opacity,transform] transform active:translate-y-0 mt-4">
                     계정 생성
                 </button>
             </form>
@@ -279,28 +279,28 @@
                         <div class="w-full border-t border-slate-100"></div>
                     </div>
                     <div class="relative flex justify-center text-xs">
-                        <span class="px-3 bg-white text-slate-400 font-medium">또는 소셜 계정으로 가입</span>
+                        <span class="px-3 bg-white text-slate-400 font-semibold">또는 소셜 계정으로 가입</span>
                     </div>
                 </div>
 
                 <div class="mt-6 space-y-3">
                     {% if social_login_providers.kakao %}
                     <a href="{{ provider_login_url('kakao') }}"
-                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-[#FEE500] hover:bg-[#FDD835] transition-all shadow-xs text-slate-900 font-bold text-sm">
+                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-[#FEE500] hover:bg-[#FDD835] transition-colors shadow-xs text-slate-900 font-bold text-sm">
                         <i class="fas fa-comment"></i>
                         <span>카카오로 시작하기</span>
                     </a>
                     {% endif %}
                     {% if social_login_providers.naver %}
                     <a href="{{ provider_login_url('naver') }}"
-                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-[#03C75A] hover:bg-[#02B350] transition-all shadow-xs text-white font-bold text-sm">
-                        <span class="font-black">N</span>
+                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-[#03C75A] hover:bg-[#02B350] transition-colors shadow-xs text-white font-bold text-sm">
+                        <span class="font-bold">N</span>
                         <span>네이버로 시작하기</span>
                     </a>
                     {% endif %}
                     {% if social_login_providers.google %}
                     <a href="{{ provider_login_url('google') }}"
-                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 transition-all shadow-xs text-slate-700 font-bold text-sm">
+                       class="flex items-center justify-center space-x-3 py-3 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 transition-colors shadow-xs text-slate-700 font-bold text-sm">
                         <img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg" alt="Google" class="h-4 w-4">
                         <span>Google로 시작하기</span>
                     </a>
@@ -333,7 +333,7 @@
             <div id="modal-dynamic-content"></div>
         </div>
         <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end">
-            <button data-modal-close class="px-6 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-bold transition-all">닫기</button>
+            <button data-modal-close class="px-6 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-bold transition-colors">닫기</button>
         </div>
     </div>
 </div>
