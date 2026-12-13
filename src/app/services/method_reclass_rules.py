@@ -2296,6 +2296,35 @@ _REMAINING_CORE4_WORK = re.compile(
 # 잔여 규칙 대상 게이트는 경비 업무의 다른 이름인 '보안'까지 봅니다('사옥 보안 용역',
 # '보안인력 용역'). 부정 오탐 가드(R-H)는 종전 낱말 표를 그대로 씁니다.
 _REMAINING_CORE4_GATE_WORK = re.compile(_REMAINING_CORE4_WORK.pattern + r"|보안")
+# 부서명 조직명은 '청소행정과'·'시설관리팀'처럼 업종 낱말 뒤에 조직 접미사가 붙어
+# 끝납니다. 그 꼬리 안의 낱말은 발주 부서 이름이지 업무가 아니므로 근거로 세지 않습니다.
+_REMAINING_HANGUL_RUN = re.compile(r"[가-힣]+")
+_REMAINING_DEPARTMENT_SUFFIXES = ("과", "팀", "센터", "실")
+_REMAINING_DEPARTMENT_TAIL_MAX = 10
+
+
+def _remaining_core4_word_in(text: str) -> bool:
+    """업종 낱말이 부서명 조직 꼬리 안에 있지 않은지 봅니다.
+
+    '청소(?!년|과)'는 '청소행정과'의 '청소'를 막지 못합니다. 낱말 바로 뒤 한글 꼬리가
+    조직 접미사로 끝나면 부서명 안의 낱말로 보고 건너뜁니다. 꼬리에 '용역'이 들면
+    업무 이름('청소용역…시설관리팀')이므로 낱말을 그대로 셉니다.
+    """
+    for match in _REMAINING_CORE4_GATE_WORK.finditer(text):
+        tail_match = _REMAINING_HANGUL_RUN.match(text, match.end())
+        if tail_match is None:
+            return True
+        tail = tail_match.group()
+        if (
+            len(tail) <= _REMAINING_DEPARTMENT_TAIL_MAX
+            and "용역" not in tail
+            and tail.endswith(_REMAINING_DEPARTMENT_SUFFIXES)
+        ):
+            continue
+        return True
+    return False
+
+
 # 공고명 줄이 추출되지 않는 공고가 있어 '용역명'·'공고명'·'사업명'·'건명' 줄과 문서 제목
 # 줄(과업내용서·과업지시서·공고문)을 함께 봅니다. 제목 줄은 길이를 제한해 본문 문장을
 # 업무 낱말 근거로 읽지 않습니다.
@@ -4097,6 +4126,13 @@ _REMAINING_BAND_HINTS = ("적격심사", "세부기준", "낙찰하한율", "별
 # 폐기물처리용역 적격심사 세부기준은 일반용역 기준이 아닙니다. 이 기준을 인용한
 # 문장은 잔여 규칙의 시·도 인용으로 세지 않습니다(준설·석면폐기물 공고 보호).
 _REMAINING_OTHER_STANDARD = re.compile(r"폐기물\s*처리\s*용역|건설\s*폐기물")
+# 위치자격·참가자격 문맥입니다. 본점·사업장 소재지 요건이나 입찰참가자격 등록 요건,
+# 영업구역 포함 요건에 든 시·도는 발주 기준의 시·도가 아니므로 인용 지역으로 세지
+# 않습니다. 같은 문장에 기준 인용이 섞인 경우 시·도 이름 바로 뒤에 인용 표지
+# ('일반용역'·'적격심사'·'세부기준')가 붙은 시·도만 인용 지역으로 셉니다.
+_REMAINING_LOCATION_QUALIFICATION = re.compile(r"소재지|소재한업체|영업구역|입찰참가자격")
+_REMAINING_CITATION_AFTER_REGION = re.compile(r"일반용역|적격심사|세부기준|세부지침")
+_REMAINING_CITATION_AFTER_REGION_WINDOW = 12
 _REMAINING_PRINTED_LWLT = re.compile(r"(\d{2}\.\d{3})\s*%")
 _REMAINING_BAND_UNDER = re.compile(r"(\d+)\s*억\s*원?\s*미만")
 _REMAINING_BAND_OVER = re.compile(r"(\d+)\s*억\s*원?\s*이상")
@@ -4134,7 +4170,10 @@ def _remaining_rule_region(
 
     R-E: '서울시 일반용역 적격심사 세부기준'처럼 줄여 쓴 표기도 서울특별시로 읽습니다.
     시·도가 둘 이상 나오면 하나를 고르지 않습니다. 폐기물처리용역 적격심사
-    세부기준처럼 일반용역 기준이 아닌 인용은 세지 않습니다.
+    세부기준처럼 일반용역 기준이 아닌 인용은 세지 않습니다. 본점소재지 요건처럼
+    위치자격·참가자격 문맥에 든 시·도는 인용 지역으로 세지 않으며(같은 문장에
+    기준 인용이 섞이면 표지가 바로 붙은 시·도만 셉니다), 복수 시·도가 나열되면
+    지역을 미확정으로 둡니다.
     """
     regions: set[str] = set()
     for _segment, text in prepared:
@@ -4143,9 +4182,21 @@ def _remaining_rule_region(
                 continue
             if _REMAINING_OTHER_STANDARD.search(sentence) is not None:
                 continue
-            region_name = _local_region_name_with_shorthand(sentence)
-            if region_name is not None:
-                regions.add(region_name)
+            qualification = _REMAINING_LOCATION_QUALIFICATION.search(sentence) is not None
+            for match in _LOCAL_REGION_PATTERN.finditer(sentence):
+                if (
+                    qualification
+                    and _REMAINING_CITATION_AFTER_REGION.search(
+                        sentence[
+                            match.end() : match.end() + _REMAINING_CITATION_AFTER_REGION_WINDOW
+                        ]
+                    )
+                    is None
+                ):
+                    continue
+                regions.add(_LOCAL_REGION_ALIASES[match.group()])
+            if _SEOUL_SHORT_STANDARD.search(sentence) is not None:
+                regions.add(_SEOUL_REGION_NAME)
     if len(regions) != 1:
         return None
     return next(iter(regions))
@@ -4420,19 +4471,21 @@ def _remaining_core4_work_present(
     공고명·첨부 제목, 첨부 파일 이름, '용역명'·'공고명'·'사업명'·'건명' 줄을 함께 봅니다.
     공고명 줄이 추출되지 않는 공고(첨부만 있는 공고)와 담당 부서 표기를 제외하기 위해서이고,
     낱말 중간이 다른 낱말과 겹치는 표기는 `_REMAINING_CORE4_GATE_WORK` 가 걸러냅니다.
+    부서명(…과·…팀·…센터 등 조직명) 안의 낱말은 `_remaining_core4_word_in` 이
+    업무 근거로 세지 않습니다.
     """
     for title in _local_notice_titles(prepared):
-        if _REMAINING_CORE4_GATE_WORK.search(title) is not None:
+        if _remaining_core4_word_in(title):
             return True
     for segment, text in prepared:
-        if _REMAINING_CORE4_GATE_WORK.search(segment.file_name) is not None:
+        if _remaining_core4_word_in(segment.file_name):
             return True
         for sentence in _local_sentences(text):
             if _REMAINING_WORK_NAME_LINE.search(sentence) is None:
                 continue
             if len(sentence) > _REMAINING_TITLE_LINE_MAX:
                 continue
-            if _REMAINING_CORE4_GATE_WORK.search(sentence) is not None:
+            if _remaining_core4_word_in(sentence):
                 return True
     return False
 
