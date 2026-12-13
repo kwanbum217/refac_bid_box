@@ -3654,6 +3654,115 @@ def _pps_citation_rule_keys(text: _NormalizedText) -> list[tuple[str, int]]:
     return found
 
 
+# 적격심사 평가기준 적용 선언이 아닌 서식 조항·숙지 목록·평가 항목 참조를 가려내는 표지입니다.
+# 근로조건 이행확약서 서식의 인건비 지급 문구는 기준의 별표 2 를 '근로조건이행계획의 적정성
+# 평가기준' 항목 지목으로 인용할 뿐, 그 별표(시설분야용역)가 이 공고의 적격심사 기준이라는
+# 선언이 아닙니다. 이 서식 문구는 실제 평가 기준과 무관하게 널리 배포되므로 선언 문장이 함께
+# 있어야 근거로 셉니다. 공고문 숙지 목록의 한 항목, '경영상태: 신용평가등급에의함(…별표7)'
+# 같은 평가 항목의 평가방법 지목도 같은 이유로 세지 않습니다.
+_PPS_BOILERPLATE_WINDOW = 60
+_PPS_WAGE_FORM_ITEM = re.compile(r"근로(?:\([^()]{0,8}\))?조건이행계획")
+_PPS_READ_LIST_MARK = re.compile(r"숙지")
+_PPS_LIST_ENUMERATOR = re.compile(r"\d{1,2}\.\s*$")
+_PPS_ITEM_METHOD_MARK = re.compile(r"경영상태|신용평가등급|신인도")
+# '적격심사기준은 「조달청 일반용역 적격심사 세부기준」이며 …'처럼 기준명 앞에서 적용을
+# 선언하는 문형입니다.
+_PPS_DECLARATION_BEFORE_WINDOW = 30
+_PPS_DECLARATION_BEFORE = re.compile(r"(?:적격심사|평가|심사)기준은$")
+
+
+def _pps_boilerplate_citation(compact: str, start: int, end: int) -> bool:
+    """기준명 인용이 적용 선언이 아니라 서식 조항·숙지 목록·평가 항목 참조인지 봅니다."""
+    before = compact[max(0, start - _PPS_BOILERPLATE_WINDOW) : start]
+    after = compact[end : end + _PPS_BOILERPLATE_WINDOW]
+    if _PPS_WAGE_FORM_ITEM.search(after) is not None:
+        # 확약서 인건비 조항이 별표를 '근로조건이행계획의 적정성 평가기준' 항목으로 지목한 경우.
+        return True
+    if (
+        _PPS_READ_LIST_MARK.search(before) is not None
+        and _PPS_LIST_ENUMERATOR.search(before) is not None
+    ):
+        # 공고문이 열람·숙지하라고 나열한 문서 목록의 한 항목으로 적힌 기준명.
+        return True
+    return _PPS_ITEM_METHOD_MARK.search(before) is not None
+
+
+def _pps_boilerplate_only(text: _NormalizedText) -> bool:
+    """문단에 적힌 조달청 기준 인용이 모두 서식·목록·항목 참조인지 봅니다."""
+    compact = text.compact
+    matches = list(_PPS_GENERAL_STANDARD_WIDE.finditer(compact))
+    if not matches:
+        return False
+    return all(_pps_boilerplate_citation(compact, match.start(), match.end()) for match in matches)
+
+
+def _pps_key_base(key: str) -> str:
+    """'@under' 띠 표식을 뗀 규칙 ID 입니다. 같은 별표인지 비교할 때 씁니다."""
+    if key.endswith(PPS_DECLARED_UNDER_SUFFIX):
+        return key[: -len(PPS_DECLARED_UNDER_SUFFIX)]
+    return key
+
+
+def _pps_boilerplate_key_supported(
+    key: str,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """서식 조항의 별표 지목을 그 문서의 적용 선언이 뒷받침하는지 봅니다.
+
+    문서가 조달청 일반용역 기준을 적용·준용한다고 밝히면서 그 별표와 다른 세부유형을 지목하지
+    않았을 때만 확약서 서식 조항의 별표 지목을 평가표 근거로 인정합니다. '…을 기초로 별도로
+    우리 청에서 정한 기준'처럼 조달청 기준을 근거로만 삼은 문장과, 육상운송·화물처럼 다른
+    세부유형을 지목한 문장은 이 기준의 적용 선언이 아닙니다.
+    """
+    base = _pps_key_base(key)
+    declared = False
+    for _segment, text in prepared:
+        compact = text.compact
+        for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+            if _pps_boilerplate_citation(compact, match.start(), match.end()):
+                continue
+            after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            before = compact[max(0, match.start() - _PPS_DECLARATION_BEFORE_WINDOW) : match.start()]
+            if _PPS_WIDE_CITATION_VERB.search(after) is None and (
+                _PPS_DECLARATION_BEFORE.search(before) is None
+            ):
+                continue
+            if "기초로" in compact[match.end() : match.end() + _PPS_DESIGNATION_NEAR]:
+                continue
+            declared = True
+            window = compact[
+                max(0, match.start() - _PPS_WIDE_FAMILY_WINDOW) : match.end()
+                + _PPS_WIDE_FAMILY_WINDOW
+            ]
+            for family in _pps_window_markers(window):
+                family_key = _pps_family_rule_key(family, window)
+                if family_key is None or _pps_key_base(family_key) != base:
+                    return False
+    return declared
+
+
+def _pps_declared_keys(
+    keys: Sequence[tuple[str, int, int, bool]],
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[str, int, int]]:
+    """서식 조항·목록·항목 참조 문단에서만 나온 키를 적용 선언 근거가 있을 때만 남깁니다.
+
+    적용 선언 문단이 낸 키는 그대로 두고, 서식 조항·숙지 목록·평가 항목 참조 문단만 낸 키는
+    그 문서에 이 기준의 적용 선언이 있을 때만 남깁니다. 적용 선언과 같은 별표를 가리킨 서식
+    조항 키도 함께 두어, 같은 별표의 띠 표기 차이가 붙은 키가 종전처럼 하나로 확정되게 합니다.
+    """
+    cache: dict[str, bool] = {}
+    kept: list[tuple[str, int, int]] = []
+    for key, level, priority, boilerplate in keys:
+        if boilerplate:
+            if key not in cache:
+                cache[key] = _pps_boilerplate_key_supported(key, prepared)
+            if not cache[key]:
+                continue
+        kept.append((key, level, priority))
+    return kept
+
+
 def _pps_tech_rule_key(text: _NormalizedText) -> str | None:
     """조달청 기술용역 기준을 적용·준용한다고 적힌 문장을 찾습니다."""
     compact = text.compact
@@ -3954,11 +4063,11 @@ def _document_rule_key_base(
     경상북도는 인용 예규 번호나 공고일로 판본을 먼저 정하고 그 판본의 별표 번호 체계로
     세부유형을 다시 읽습니다(_gb_edition_rule_key).
     """
-    keys: list[tuple[str, int, int]] = []
     # 판본 표기와 세부유형이 다른 문단에 떨어지므로 판본은 문서 전체에서 한 번만 정합니다.
     compacts = [text.compact for _segment, text in prepared]
     gb_edition = _gb_document_edition(compacts, notice_date)
     local_editions = _local_document_editions(compacts, notice_date)
+    keys: list[tuple[str, int, int, bool]] = []
 
     def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
         if key is None:
@@ -4054,9 +4163,14 @@ def _document_rule_key_base(
                         key = mapped_local  # type: ignore[assignment]
             if key is not None:
                 level = _KEY_BASIS_NEIGHBOR
-        if key is not None and (key, level, _file_priority(_segment.file_name)) not in keys:
-            keys.append((key, level, _file_priority(_segment.file_name)))
-    if not keys:
+        if key is not None:
+            # 서식 조항·숙지 목록·항목 참조 문단에서만 나온 키를 가려내도록 표시합니다.
+            boilerplate = level != _KEY_BASIS_NEIGHBOR and _pps_boilerplate_only(text)
+            item = (key, level, _file_priority(_segment.file_name), boilerplate)
+            if item not in keys:
+                keys.append(item)
+    declared = _pps_declared_keys(keys, prepared)
+    if not declared:
         for _segment, text in prepared:
             split_key = _local_split_citation_rule_key(_local_sentences(text))
             if split_key is not None:
@@ -4092,8 +4206,8 @@ def _document_rule_key_base(
         if registry_key is not None:
             return registry_key
         return None
-    best_level = max(level for _key, level, _priority in keys)
-    level_keys = [(key, priority) for key, level, priority in keys if level == best_level]
+    best_level = max(level for _key, level, _priority in declared)
+    level_keys = [(key, priority) for key, level, priority in declared if level == best_level]
     # 같은 등급에서 키가 갈리면 근거 파일의 우선순위가 높은 쪽을 씁니다(공고문 > 첨부
     # 예규 전문). 첨부 예규 전문의 별표 목록과 공고문의 적용 별표가 동률로 잡히던
     # 공고(CITE 조사 원인 A6)를 공고문 지목으로 확정하기 위해서입니다.
@@ -4123,17 +4237,20 @@ def _wide_document_rule_key(
     문서에만 호출합니다. 그래야 이미 키가 나온 공고의 판정을 흔들지 않습니다. 후보가
     여럿이면 근거 등급이 높은 쪽, 그다음 근거 파일 우선순위가 높은 쪽을 씁니다.
     """
-    keys: list[tuple[str, int, int]] = []
+    keys: list[tuple[str, int, int, bool]] = []
     for segment, text in prepared:
         priority = _file_priority(segment.file_name)
+        # 서식 조항·숙지 목록·항목 참조 문단만으로 키를 정하지 않도록 문단 단위로 표시합니다.
+        boilerplate = _pps_boilerplate_only(text)
         for wide_key, wide_level in _pps_citation_rule_keys(text):
-            item = (wide_key, wide_level, priority)
+            item = (wide_key, wide_level, priority, boilerplate)
             if item not in keys:
                 keys.append(item)
-    if not keys:
+    declared = _pps_declared_keys(keys, prepared)
+    if not declared:
         return None
-    best_level = max(level for _key, level, _priority in keys)
-    level_keys = [(key, priority) for key, level, priority in keys if level == best_level]
+    best_level = max(level for _key, level, _priority in declared)
+    level_keys = [(key, priority) for key, level, priority in declared if level == best_level]
     best_priority = max(priority for _key, priority in level_keys)
     best = list(dict.fromkeys(key for key, priority in level_keys if priority == best_priority))
     if len(best) != 1:

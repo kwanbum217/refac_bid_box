@@ -239,3 +239,91 @@ def test_negative_designated_type_without_band_gets_no_key() -> None:
     """금액 띠를 밝히지 않은 수요기관지정형은 별표 19 를 대표값으로 고르지 않습니다."""
     paragraph = "○적격심사기준은조달청「일반용역적격심사세부기준」중수요기관지정형을적용합니다."
     assert _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION)) is None
+
+
+# 근로조건 이행확약서 서식의 인건비 지급 문구입니다. 실제 평가 기준과 무관하게 널리 배포되므로
+# 이 문구만으로는 별표 2(시설분야용역) 적용 선언으로 세지 않습니다.
+WAGE_FORM = (
+    "1.인건비는조달청일반용역적격심사세부기준[별표2]"
+    "'3.근로조건이행계획의적정성평가기준'에따라\"예정가격산정시적용한노임에낙찰률을곱한"
+    '수준이상의임금"을지급하겠습니다.'
+)
+
+
+def test_pps_cited_edition_2016_51_moves_to_history_key() -> None:
+    """2016-51호 판본을 인용하면 그 판본의 별표 2(시설분야 접미 02) 키로 옮깁니다."""
+    paragraph = (
+        "-조달청일반용역적격심사세부기준(조달청공고제2016-51호)제5조제1항제2호[별표2]"
+        "에의하여적격심사를실시합니다."
+    )
+    assert (
+        _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION))
+        == "SERVC_QUAL_HIST_2016_51_ATTACH_02"
+    )
+
+
+def test_pps_cited_edition_2023_53_moves_to_pre_key() -> None:
+    """2023-53호 판본을 인용하면 그 판본의 같은 별표 키로 옮깁니다."""
+    paragraph = (
+        "-조달청일반용역적격심사세부기준(조달청공고제2023-53호)제5조제1항제2호[별표2]"
+        "에의하여적격심사를실시합니다."
+    )
+    assert (
+        _judge(("입찰공고문.hwp", paragraph), ("입찰공고문.hwp", DECISION))
+        == "SERVC_QUAL_PRE_20230501_ATTACH_01"
+    )
+
+
+def test_negative_wage_form_boilerplate_gets_no_key() -> None:
+    """확약서 인건비 서식 조항만 있는 공고에는 적용 선언이 없으므로 키를 붙이지 않습니다."""
+    assert _judge(("공고문.hwp", WAGE_FORM), ("공고문.hwp", DECISION)) is None
+
+
+def test_negative_wage_form_with_own_standard_only_gets_no_key() -> None:
+    """조달청 기준을 '기초로' 삼아 자체 기준만 적용하는 공고는 병기 선언이 아니므로 키가 없습니다."""
+    own_standard = (
+        "1.이기준은「적격심사기준(기획재정부계약예규)」제6조에따른조달청일반용역적격심사세부기준"
+        "(조달청)을기초로별도로우리청에서정한적격심사세부기준(이하“세부기준”이라한다)으로"
+        "“사설항로표지위탁관리용역”입찰의낙찰자결정에적용합니다."
+    )
+    assert (
+        _judge(
+            ("적격심사 세부기준.hwpx", own_standard),
+            ("적격심사 세부기준.hwpx", WAGE_FORM),
+            ("공고문.hwp", DECISION),
+        )
+        is None
+    )
+
+
+def test_positive_wage_form_with_mixed_declaration_keeps_facility_key() -> None:
+    """조달청 기준을 자체 기준과 병기해 적용한 공고는 서식 조항의 별표 2 지목을 유지합니다."""
+    declaration = (
+        "라.본용역은「조달청일반용역적격심사세부기준」및우리사무소에서자체마련한"
+        "「2026년풀베기용역적격심사세부기준」이적용되는입찰입니다."
+    )
+    assert (
+        _judge(
+            ("공고문.hwp", declaration),
+            ("적격심사 세부기준.hwpx", WAGE_FORM),
+            ("공고문.hwp", DECISION),
+        )
+        == FACILITY
+    )
+
+
+def test_negative_read_list_citation_gets_no_key() -> None:
+    """공고문 숙지 목록의 한 항목으로 적힌 기준명은 적용 지목으로 세지 않습니다."""
+    paragraph = (
+        "다음의입찰설명서를구성하는공고서및각종규정등을반드시열람하고숙지하여야하며,"
+        "8.용역적격심사및협상에의한낙찰자결정기준(국토교통부)"
+        "9.조달청일반용역적격심사세부기준(시설분야용역)"
+        "10.건설엔지니어링적격심사및협상에의한낙찰자결정기준"
+    )
+    assert _judge(("공고문.pdf", paragraph), ("공고문.pdf", DECISION)) is None
+
+
+def test_negative_item_method_reference_gets_no_key() -> None:
+    """'경영상태: 신용평가등급에의함(…별표7)' 같은 평가 항목 참조는 세부유형 키로 잇지 않습니다."""
+    paragraph = "-경영상태:신용평가등급에의함(조달청일반용역적격심사세부기준(별표7))"
+    assert _judge(("공고문.hwp", paragraph), ("공고문.hwp", DECISION)) is None
