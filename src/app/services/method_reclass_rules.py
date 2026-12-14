@@ -636,17 +636,6 @@ _LOCAL_RULE_ANNEX_NUMBERS: dict[str, str] = {
     "SERVC_LOCAL_JEONNAM_20230302_ATTACH_4_1_4": "4",
     "SERVC_LOCAL_JEONNAM_20230302_ATTACH_5_1_4": "5",
 }
-# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 은 한 별표에 두 산식
-# (① 폐기물처리용역 / ② 생활폐기물 수집운반용역)을 인쇄합니다. 기준 인용 문장만으로는 어느
-# 산식인지 정할 수 없어, 공고명·용역명·과업 문장의 업무명을 읽는
-# `_seoul_waste_formula_rule_key` 만 이 두 규칙을 고릅니다. 기준 인용 자동 경로(시·도·세부유형
-# 대표 규칙표와 일반용역 후보 수)에서 빼 두지 않으면 업무명이 없는 공고에도 ① 키가 붙습니다.
-_LOCAL_WORKNAME_GATED_RULE_IDS = frozenset(
-    {
-        "SERVC_LOCAL_SEOUL_20210106_ATTACH_01",
-        "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD",
-    }
-)
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
     ("청사관리", "BUILDING_MANAGEMENT"),
@@ -914,10 +903,6 @@ def _local_representative_rules() -> dict[tuple[str, str], str | None]:
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
         if not region_name:
-            continue
-        if getattr(rule, "rule_id", "") in _LOCAL_WORKNAME_GATED_RULE_IDS:
-            # 업무명으로만 고르는 규칙(서울 폐기물처리용역 별표1 두 산식)은 기준 인용
-            # 자동 경로에 두지 않습니다.
             continue
         key = (region_name, getattr(rule, "service_type", ""))
         grouped.setdefault(key, []).append(rule)
@@ -1821,10 +1806,6 @@ def _local_generic_rule_counts() -> dict[str, int]:
         if not region_name or service_type not in _GENERIC_SERVICE_TYPES:
             continue
         if service_type == "WASTE_HOUSEHOLD":
-            continue
-        if getattr(rule, "rule_id", "") in _LOCAL_WORKNAME_GATED_RULE_IDS:
-            # 업무명으로만 고르는 서울 폐기물처리용역 산식 규칙은 일반용역 후보 수에 넣지
-            # 않습니다. 넣으면 서울의 일반용역 후보가 둘이 되어 종전 일반용역 판정이 막힙니다.
             continue
         counts[region_name] = counts.get(region_name, 0) + 1
     return counts
@@ -3560,8 +3541,8 @@ def _local_general_row_rule_key(
 # 압축 텍스트에는 공백이 없으므로 '서울특별시폐기물처리용역적격심사세부기준' 꼴로 맞춥니다.
 _SEOUL_WASTE_STANDARD = re.compile(r"서울(?:특별시|시)폐기물처리용역적격심사(?:세부)?기준")
 # 별표1 ① 폐기물처리용역 산식 규칙과 ② 생활폐기물 수집운반용역 산식 규칙입니다.
-# evaluation_rules_local.SEOUL_WASTE_RULE_ID·SEOUL_WASTE_HOUSEHOLD_RULE_ID 와 같은 값이며,
-# 순환 import 를 피하려고 이 모듈에서는 문자열로 둡니다(_LOCAL_INTERNAL_BUCKET_RULES 와 같음).
+# evaluation_rules_local.SEOUL_WASTE_RULES(인용 전용 표, 경기 751 판 GG_751_RULES 와 같은 방식)의
+# 규칙 ID 와 같은 값이며, 순환 import 를 피하려고 이 모듈에서는 문자열로 둡니다.
 _SEOUL_WASTE_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01"
 _SEOUL_WASTE_HOUSEHOLD_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD"
 # ① 폐기물처리용역은 수집·운반이 아니라 처리를 하는 용역입니다. 별표1 이름이 '폐기물 수집운반·
@@ -3660,6 +3641,10 @@ def _seoul_waste_formula_rule_key(
     기준 인용만으로는 산식을 정할 수 없으므로, 문서가 이 기준을 적용 대상으로 지목하고
     업무명이 한 산식만 가리킬 때만 그 산식의 규칙 키를 냅니다. 업무명이 두 산식을 함께
     가리키거나 어느 쪽도 가리키지 않으면 키를 만들지 않습니다(억지 키 금지).
+
+    업무명과 함께 공고가 인쇄한 낙찰하한율도 대조합니다. 인쇄값이 하나이고 그 값이 인쇄된
+    추정가격 구간의 그 산식 하한율과 다르면, 업무명과 인쇄값이 서로 다른 산식을 가리키는
+    것이므로 키를 만들지 않습니다(예: 별표1 2구간 + 87.745% 인쇄 + 대형폐기물 수집운반).
     """
     if not _seoul_waste_standard_cited(prepared):
         return None
@@ -3670,7 +3655,31 @@ def _seoul_waste_formula_rule_key(
     process = _seoul_waste_process_work(work, household=household)
     if process == household:
         return None
-    return _SEOUL_WASTE_HOUSEHOLD_RULE_KEY if household else _SEOUL_WASTE_RULE_KEY
+    key = _SEOUL_WASTE_HOUSEHOLD_RULE_KEY if household else _SEOUL_WASTE_RULE_KEY
+    if not _seoul_waste_printed_rate_agrees(prepared, key):
+        return None
+    return key
+
+
+def _seoul_waste_printed_rate_agrees(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    key: str,
+) -> bool:
+    """공고 인쇄 낙찰하한율이 그 산식의 인쇄 구간 하한율과 맞는지 봅니다.
+
+    인쇄율이 없거나 둘 이상이면 대조하지 않습니다(다른 경로가 이미 판정을 맡습니다).
+    """
+    from src.app.services.evaluation_rules_local import SEOUL_WASTE_RULES
+
+    rule = next((item for item in SEOUL_WASTE_RULES if item.rule_id == key), None)
+    if rule is None:
+        return False
+    printed = _local_printed_lwlt_rates(prepared)
+    if len(printed) != 1:
+        return True
+    rate = next(iter(printed))
+    allowed = _local_rule_band_lwlt_rates(rule, _local_printed_price_band(prepared))
+    return rate in allowed
 
 
 def _local_rule_key(text: _NormalizedText) -> str | None:
@@ -6371,7 +6380,8 @@ def _document_rule_key_with_basis(
         if institution_key is not None:
             return institution_key, None
         # (5) 서울특별시 폐기물처리용역 기준 별표1 은 한 별표가 두 산식(① 폐기물처리용역 /
-        # ② 생활폐기물 수집운반용역)을 인쇄해 기준 인용만으로 행을 정할 수 없습니다. 위의
+        # ② 생활폐기물 수집운반용역)을 인쇄해 기준 인용만으로 행을 정할 수 없고, 두 규칙을
+        # 인용 전용 표(SEOUL_WASTE_RULES)에 두어 자동 선택 경로가 키를 내지 않습니다. 위의
         # 모든 경로가 키를 내지 못한 문서만 업무명으로 산식을 확정합니다(억지 키 금지).
         return _seoul_waste_formula_rule_key(prepared), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
