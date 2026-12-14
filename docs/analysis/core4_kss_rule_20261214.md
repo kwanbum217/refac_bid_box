@@ -1,6 +1,7 @@
 # 한국해운조합 적격심사 기준표(안) 기관 키와 비가격 85점 판정
 
 > 작성일: 2026-12-14
+> 수정일: 2026-12-14 (판정용 필드 지문 시험 추가)
 > 대상: 4개 업종(위생관리·경비) 공고 `R26BK01890920_000`(2027년도 등촌동 사옥 청소 용역)·`R26BK01891364_000`(2027년도 등촌동 사옥 경비 용역), 공고일 2026-12-09
 > 결과: 기관 키 `SERVC_INST_KSS_20261209_CLEANING_SECURITY` 신설, 가격 평점 없는 최저가 적격형(`price_score_absent`) 도입
 > 캡슐: `.orca/capsules/task_848a8aae0e1c/capsule.yaml`
@@ -121,11 +122,33 @@
 
 ---
 
-## 6. 남은 리스크
+## 6. 지문 시험 (change control)
+
+규칙 상수의 기존 지문(`tests/test_evaluation_rules_split_invariance.py`)은
+`sha256(repr(상수))[:16]` 입니다. 이 규칙의 판정용 필드 `price_score_absent`·`non_price_items`·
+`disqualification_items`·`award_basis` 는 `EvaluationRule` 에서 `repr=False` 라 그 지문에
+드러나지 않습니다. 그래서 `tests/test_core4_kss_rule_20261214.py` 에 `dataclasses.fields` 전체
+(`repr=False` 포함)를 `이름=값` 으로 직렬화해 해시하는 지문 시험 2건을 따로 두었습니다.
+기존 규칙 지문 기대값은 바꾸지 않았습니다.
+
+| 시험 | 대상 | 기대값 |
+| --- | --- | --- |
+| `test_kss_rule_all_dataclass_fields_fingerprint_is_pinned` | `EvaluationRule` 필드 전체(중첩 `NonPriceItem`·`NonPriceTier` 포함) | `5655c85bd3cdbdf7` |
+| `test_kss_rule_judging_fields_fingerprint_is_pinned` | 판정에 쓰는 `price_score_absent`·`non_price_items` | `8332a45b8222bb52` |
+
+- 직렬화한 필드 이름 집합이 `dataclasses.fields` 와 같은지도 단언합니다. 지문 입력에서
+  필드를 슬쩍 빼는 회귀가 통과하지 못하게 하기 위해서입니다.
+- 비가격 배점표 한 행의 점수만 바꿔도 두 지문이 모두 달라집니다(이행실적 45 -> 46 확인).
+- `PriceBand.flat_ratio` 처럼 이전부터 `repr=False` 인 필드는 이번 범위에서 고치지 않았습니다.
+
+---
+
+## 7. 남은 리스크
 
 | 항목 | 내용 |
 | --- | --- |
 | 조합 자체 규정 원문 | `data/sources` 에 없습니다. 공고 첨부 기준표(안)이 유일한 원문이며, 조합이 기준표를 개정하면 공고일 기준 새 판본 키가 필요합니다. |
 | 별표 번호 없음 | 첨부 판정이 결정 문구 3종과 기관명에 의존합니다. 기관명 표기가 다른 발췌본(예: "KSA"만 남은 문서)에는 키가 붙지 않습니다. |
 | 공고 API 하한율 | 나라장터 값이 비어 있는 해운조합 공고는 하한율을 비우고 표시합니다. |
+| 규칙 값 변경 | 필드 값이 의도적으로 바뀌면 지문 기대값(`tests/test_core4_kss_rule_20261214.py`)과 이 문서 6절을 함께 갱신해야 합니다. 지문 시험이 붙잡는 것은 값 변경 사실이며, 원문 개정 여부 판단은 사람 몫입니다. |
 | 화면 | 프런트엔드는 API 차단 사유·경고 문장을 그대로 표시합니다. 별도 화면 개편은 이 과업 범위가 아닙니다. |
