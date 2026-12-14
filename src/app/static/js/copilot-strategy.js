@@ -210,6 +210,18 @@
         return parts.join(', ');
     }
 
+    function formatEvidenceLocation(text) {
+        var match = /^(para|page):(\d+)$/.exec(text);
+        if (match) {
+            return (match[1] === 'page' ? '쪽 ' : '문단 ') + match[2];
+        }
+        match = /^cell:t(\d+):c(\d+)$/.exec(text);
+        if (match) {
+            return '표 ' + match[1] + ', 칸 ' + match[2];
+        }
+        return formatEvidencePairs(text);
+    }
+
     function formatEvidenceEntry(entry) {
         var source = entry && entry.source ? String(entry.source) : '';
         var value = entry && entry.value ? String(entry.value) : '';
@@ -218,7 +230,7 @@
         if (!sourceLabel) {
             sourceLabel = /^[a-z0-9_]+$/.test(source) ? '' : source;
         }
-        return [sourceLabel, formatEvidencePairs(value), formatEvidencePairs(ref)]
+        return [sourceLabel, formatEvidencePairs(value), formatEvidenceLocation(ref)]
             .filter(Boolean)
             .join(' · ');
     }
