@@ -5857,6 +5857,126 @@ def _institution_annex_rate_rule_key(
     return candidates[0] if len(candidates) == 1 else None
 
 
+# 공고 첨부가 기관명 없이 기준명만 인쇄한 발췌본일 때 쓰는 표지입니다. 공고문이 붙임
+# "적격심사 세부기준"처럼 기관명을 붙이지 않고 기준명만 인용하면, 기관명 결합
+# (_institution_annex_rate_rule_key)으로는 기관을 가릴 수 없습니다. 이 경로는
+# bare_citation=True 로 선언한 기관 규칙(bare_citation 기본값 False)만 보고, 발췌본이
+# 인쇄한 배점한도·기준비율·평점계수·평탄 구간·통과점수·낙찰하한율이 그 규칙 구간 값과
+# 모두 같아 후보가 하나로 남을 때만 키를 냅니다.
+# 기관명이 기준명 앞에 붙은 인용("한국환경공단 일반용역 적격심사 세부기준",
+# "서울특별시 일반용역 적격심사 세부기준", 기관 「일반용역 적격심사 세부기준」)은
+# 앞 글자가 한글이므로 아래 lookbehind 에서 걸러집니다.
+_BARE_CITATION_STANDARD = re.compile(r"(?<![가-힣])적격심사\s*세부\s*기준")
+_BARE_CITATION_PRICE_SCORE = re.compile(r"입찰가격\s*(\d{1,3})")
+_BARE_CITATION_TOTAL = re.compile(r"합\s*계\s*100")
+# "평점(점) = 배점한도 - 5 x (91/100 - 입찰가격/예정가격) x 100" 의 평점계수와 기준비율입니다.
+_BARE_CITATION_FORMULA = re.compile(
+    r"배점한도[^0-9]{0,8}(\d{1,3})\s*[x×]\s*\(\s*(\d{1,3})\s*/\s*100\s*-"  # noqa: RUF001 - 원문 곱셈표기
+    r"\s*입찰가격\s*/\s*예정가격\s*\)"
+)
+# "예정가격의 94% 이상인 경우에는 입찰가격이 예정가격의 94%인 경우의 점수로 평가" 평탄 조항입니다.
+_BARE_CITATION_FLAT = re.compile(r"(\d{2,3})\s*%\s*이상인\s*경우에는")
+_BARE_CITATION_PASS = re.compile(r"(?:종합평점|적격통과점수|통과점수)[이가은는]?\s*(\d{2,3})\s*점")
+
+
+def _bare_citation_single(
+    pattern: re.Pattern[str],
+    document: str,
+) -> Decimal | None:
+    """문서가 인쇄한 값이 하나뿐이면 그 값을 돌려줍니다."""
+    values = {Decimal(match.group(1)) for match in pattern.finditer(document)}
+    if len(values) != 1:
+        return None
+    return next(iter(values))
+
+
+def _bare_citation_band_matches(
+    rule: object,
+    *,
+    lwlt_rate: Decimal,
+    price_score: Decimal,
+    multiplier: Decimal,
+    base_rate: Decimal,
+    pass_score: Decimal,
+    flat_ratio: Decimal | None,
+) -> bool:
+    """규칙 구간 하나가 발췌본 인쇄값과 모두 같은지 봅니다."""
+    thresholds = {
+        getattr(band, "upper_bound", None): getattr(band, "pass_threshold", None)
+        for band in (getattr(rule, "threshold_bands", None) or ())
+    }
+    for band in getattr(rule, "price_bands", None) or ():
+        if getattr(band, "lwlt_rate", None) != lwlt_rate:
+            continue
+        if getattr(band, "max_price_score", None) != price_score:
+            continue
+        if getattr(band, "multiplier", None) != multiplier:
+            continue
+        if getattr(band, "base_rate", None) != base_rate:
+            continue
+        if flat_ratio is not None and getattr(band, "flat_ratio", None) != flat_ratio:
+            continue
+        if thresholds.get(getattr(band, "upper_bound", None)) != pass_score:
+            continue
+        return True
+    return False
+
+
+def _institution_bare_citation_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """기관명 없는 발췌본 첨부와 인쇄값으로 기관 판본 구간 하나를 확정합니다.
+
+    공고 첨부가 기관명·판본 번호를 인쇄하지 않은 발췌본(한국공항공사 공고
+    R26BK01392260_000 의 '적격심사 세부기준' 표)이면, 값만으로 기관을 가릴 근거가
+    기준명 인용뿐입니다. 이 함수는 (1) 문서가 기관명을 붙이지 않은 기준명을 인용하고,
+    (2) 발췌본이 배점한도 표(입찰가격 배점·합계 100)와 가격 산식(평점계수·기준비율)을
+    인쇄하며, (3) 공고문이 인쇄한 낙찰하한율·통과점수가 (2)의 규칙 구간 값과 모두 같아
+    후보가 하나로 남을 때만 그 규칙 키를 냅니다. bare_citation=True 로 선언한 규칙만
+    보므로 다른 기관·시·도 규칙의 판정은 바뀌지 않습니다.
+    """
+    if notice_date is None:
+        return None
+    document = "".join(text.compact for _segment, text in prepared)
+    if _BARE_CITATION_STANDARD.search(document) is None:
+        return None
+    if _BARE_CITATION_TOTAL.search(document) is None:
+        return None
+    lwlt_rate = _remaining_printed_rate(prepared)
+    if lwlt_rate is None:
+        return None
+    price_score = _bare_citation_single(_BARE_CITATION_PRICE_SCORE, document)
+    formula = _BARE_CITATION_FORMULA.search(document)
+    pass_score = _bare_citation_single(_BARE_CITATION_PASS, document)
+    if price_score is None or formula is None or pass_score is None:
+        return None
+    multiplier = Decimal(formula.group(1))
+    base_rate = Decimal(formula.group(2)) / Decimal("100")
+    flat_rate = _bare_citation_single(_BARE_CITATION_FLAT, document)
+    flat_ratio = flat_rate / Decimal("100") if flat_rate is not None else None
+    candidates: list[str] = []
+    for rule in _institution_registry_rules():
+        if not getattr(rule, "bare_citation", False):
+            continue
+        if not _institution_rule_applies(rule, notice_date):
+            continue
+        if not _bare_citation_band_matches(
+            rule,
+            lwlt_rate=lwlt_rate,
+            price_score=price_score,
+            multiplier=multiplier,
+            base_rate=base_rate,
+            pass_score=pass_score,
+            flat_ratio=flat_ratio,
+        ):
+            continue
+        rule_id = getattr(rule, "rule_id", "")
+        if rule_id and rule_id not in candidates:
+            candidates.append(rule_id)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _rowimpl_local_facility_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     region_name: str | None,
@@ -6231,7 +6351,12 @@ def _document_rule_key_with_basis(
             return facility_key, None
         # (4) 기관명(자기 지칭)과 별표 문장이 같은 문단에 있고 인쇄 하한율이 그 별표 구간과
         # 맞는 기관 자체 기준 공고입니다.
-        return _institution_annex_rate_rule_key(prepared, notice_date), None
+        annex_key = _institution_annex_rate_rule_key(prepared, notice_date)
+        if annex_key is not None:
+            return annex_key, None
+        # (5) 첨부가 기관명 없이 기준명만 인쇄한 발췌본이고, 인쇄 배점·산식·통과점수·하한율이
+        # 기관 규칙 하나의 구간 값과 모두 같은 공고입니다(bare_citation 선언 규칙만 대상).
+        return _institution_bare_citation_rule_key(prepared, notice_date), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
