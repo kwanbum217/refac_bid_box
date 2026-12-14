@@ -834,6 +834,13 @@ documents:
   status: active
   superseded_by: ''
   note: LAST22 K 7건 인용 보완. 경기(문서 단위 결합)·경인권역(인쇄율·통과점수 짝)·농어촌공사(기관 별표 지목)·국방전직교육원(조달청 별표 9 지목) 4건 키 회복, 인천·대전·서울 3건은 2억원 미만 두 행 동치로 키 없음. 국방전직교육원 기대 키를 인쇄값 82.495%에 맞춰 ATTACH_19에서 ATTACH_20으로 정정
+- path: docs/analysis/core4_kss_rule_20261214.md
+  date: '2026-12-14'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 한국해운조합 청소·경비 2건(R26BK01890920_000·R26BK01891364_000, 공고일 2026-12-09) 기관 키 신설(SERVC_INST_KSS_20261209_CLEANING_SECURITY). 기준표(안)는 이행실적 50·경영상태 50·신인도 적/부, 합계 100, 85점 통과이며 입찰가격 평점·산식·낙찰하한율·금액 구간이 없어 price_score_absent=True 로 선언. 하한율은 나라장터 sucsfbidLwltRate(89.6·93)만 근거 표기하고 투찰률 추천은 계산하지 않음. 200건 표본 HEAD 대 main 판정 변화 0
+
 - path: docs/analysis/core4_last22_20261214.md
   date: '2026-12-14'
   topic: 기타
