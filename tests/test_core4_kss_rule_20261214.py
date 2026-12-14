@@ -367,3 +367,74 @@ def test_api_states_three_facts_and_skips_recommendation() -> None:
     assert "투찰률 추천 계산은 하지 않습니다" in message
     assert "sucsfbidLwltRate" in message
     assert "직접노무비" in message
+
+
+# 판정에 쓰는 price_score_absent·non_price_items·disqualification_items·award_basis 는
+# EvaluationRule 에서 repr=False 입니다. 그래서 규칙 상수의 repr 을 해시하는 규칙표 지문
+# (tests/test_evaluation_rules_split_invariance.py)에는 이 값들이 드러나지 않습니다.
+# 아래 지문은 dataclasses.fields 전체를 이름과 값으로 직렬화해 해시하므로, 판정용 필드가
+# 바뀌면 시험이 실패합니다. 기존 규칙 지문 기대값은 건드리지 않습니다.
+EXPECTED_KSS_RULE_FIELD_FINGERPRINT = "5655c85bd3cdbdf7"
+EXPECTED_KSS_JUDGING_FIELDS_FINGERPRINT = "8332a45b8222bb52"
+
+# 이 규칙의 통과·탈락과 API 차단 분기가 실제로 읽는 필드입니다.
+_JUDGING_FIELDS = ("price_score_absent", "non_price_items")
+
+
+def _field_payload(value: object) -> str:
+    """dataclass 필드를 repr=False 까지 포함해 이름=값 문자열로 직렬화합니다."""
+    import dataclasses
+
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        rows = "; ".join(
+            f"{dataclass_field.name}={_field_payload(getattr(value, dataclass_field.name))}"
+            for dataclass_field in dataclasses.fields(value)
+        )
+        return f"{type(value).__name__}({rows})"
+    if isinstance(value, tuple):
+        return "(" + ", ".join(_field_payload(item) for item in value) + ")"
+    return repr(value)
+
+
+def _field_fingerprint(payload: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def test_kss_rule_all_dataclass_fields_fingerprint_is_pinned() -> None:
+    """KSS 규칙은 repr 에서 빠진 필드까지 값이 바뀌면 지문이 달라진다."""
+    import dataclasses
+
+    rule = _rule()
+    payload = _field_payload(rule)
+    field_names = {dataclass_field.name for dataclass_field in dataclasses.fields(rule)}
+    serialized_names = {
+        dataclass_field.name
+        for dataclass_field in dataclasses.fields(rule)
+        if f"{dataclass_field.name}=" in payload
+    }
+    assert serialized_names == field_names
+    # repr=False 로 빠진 판정용 필드도 지문 입력에 실제로 들어 있어야 합니다.
+    assert "price_score_absent=True" in payload
+    assert "NonPriceItem(item='이행실적'" in payload
+    assert "NonPriceItem(item='경영상태'" in payload
+    actual = _field_fingerprint(payload)
+    assert actual == EXPECTED_KSS_RULE_FIELD_FINGERPRINT, (
+        "KSS 규칙 필드 값이 바뀌었습니다. 변경이 의도라면 지문 기대값과 "
+        f"docs/analysis/core4_kss_rule_20261214.md 를 함께 갱신하세요: {actual}"
+    )
+
+
+def test_kss_rule_judging_fields_fingerprint_is_pinned() -> None:
+    """판정에 쓰는 price_score_absent·non_price_items 값이 바뀌면 실패한다."""
+    rule = _rule()
+    payload = "|".join(f"{name}={_field_payload(getattr(rule, name))}" for name in _JUDGING_FIELDS)
+    assert "price_score_absent=True" in payload
+    assert "item='이행실적'" in payload
+    assert "item='경영상태'" in payload
+    actual = _field_fingerprint(payload)
+    assert actual == EXPECTED_KSS_JUDGING_FIELDS_FINGERPRINT, (
+        "KSS 규칙 판정용 필드 값이 바뀌었습니다. 변경이 의도라면 지문 기대값과 "
+        f"docs/analysis/core4_kss_rule_20261214.md 를 함께 갱신하세요: {actual}"
+    )
