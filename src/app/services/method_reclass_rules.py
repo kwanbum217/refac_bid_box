@@ -3564,7 +3564,8 @@ _SEOUL_WASTE_STANDARD = re.compile(r"서울(?:특별시|시)폐기물처리용�
 # 순환 import 를 피하려고 이 모듈에서는 문자열로 둡니다(_LOCAL_INTERNAL_BUCKET_RULES 와 같음).
 _SEOUL_WASTE_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01"
 _SEOUL_WASTE_HOUSEHOLD_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD"
-# ① 폐기물처리용역은 수집·운반이 아니라 처리를 하는 용역입니다.
+# ① 폐기물처리용역은 수집·운반이 아니라 처리를 하는 용역입니다. 별표1 이름이 '폐기물 수집운반·
+# 처리용역 등'이므로 수집·운반 업무도 ② 가 아닌 한 ① 로 봅니다.
 _SEOUL_WASTE_PROCESS_WORDS: tuple[str, ...] = (
     "폐기물처리",
     "처리용역",
@@ -3575,16 +3576,39 @@ _SEOUL_WASTE_PROCESS_WORDS: tuple[str, ...] = (
     "재활용",
     "선별",
 )
-# ② 생활폐기물 수집운반용역은 '생활폐기물'만으로 처리시설 운영과 갈리지 않으므로 수집·운반
-# 표기가 함께 있을 때만 이 산식으로 확정합니다. 가운뎃점은 U+00B7·U+318D·U+30FB 를 받습니다.
-_SEOUL_WASTE_HOUSEHOLD_WORDS: tuple[str, ...] = (
-    "생활폐기물수집",
+# 수집·운반 업무 표기입니다. 생활폐기물이 아니면(대형폐기물·준설폐기물 등) 별표1 ① 이 적용됩니다.
+_SEOUL_WASTE_COLLECT_WORDS: tuple[str, ...] = (
     "수집운반",
     "수집\u00b7운반",
     "수집\u318d운반",
     "수집\u30fb운반",
     "수집및운반",
+    "수집",
+    "운반",
 )
+# ② 생활폐기물 수집운반용역은 원문 행 이름 그대로 '생활폐기물'과 수집·운반이 함께 있어야 합니다.
+# '대형폐기물 수집운반'처럼 생활폐기물이 아닌 수집·운반은 ① 폐기물처리용역 산식 대상입니다.
+_SEOUL_WASTE_HOUSEHOLD_MARKER = "생활폐기물"
+
+
+def _seoul_waste_household_work(work: str) -> bool:
+    """업무명이 별표1 ② 생활폐기물 수집운반용역인지 봅니다."""
+    if _SEOUL_WASTE_HOUSEHOLD_MARKER not in work:
+        return False
+    return any(word in work for word in _SEOUL_WASTE_COLLECT_WORDS)
+
+
+def _seoul_waste_process_work(work: str, *, household: bool) -> bool:
+    """업무명이 별표1 ① 폐기물처리용역인지 봅니다.
+
+    생활폐기물 수집·운반 업무는 ② 가 맡으므로 ① 로 세지 않습니다. 그 밖의 수집·운반 업무
+    (대형폐기물·준설폐기물 등)는 별표1 이름의 '폐기물 수집운반· 처리용역' 범위라 ① 입니다.
+    """
+    if any(word in work for word in _SEOUL_WASTE_PROCESS_WORDS):
+        return True
+    if household:
+        return False
+    return any(word in work for word in _SEOUL_WASTE_COLLECT_WORDS)
 
 
 def _seoul_waste_standard_cited(
@@ -3642,8 +3666,8 @@ def _seoul_waste_formula_rule_key(
     work = _seoul_waste_work_name(prepared)
     if not work:
         return None
-    process = any(word in work for word in _SEOUL_WASTE_PROCESS_WORDS)
-    household = any(word in work for word in _SEOUL_WASTE_HOUSEHOLD_WORDS)
+    household = _seoul_waste_household_work(work)
+    process = _seoul_waste_process_work(work, household=household)
     if process == household:
         return None
     return _SEOUL_WASTE_HOUSEHOLD_RULE_KEY if household else _SEOUL_WASTE_RULE_KEY
