@@ -80,3 +80,18 @@ def test_plain_korean_evidence_is_kept() -> None:
         ]
     )
     assert rendered == ["공고 첨부 · 계약기간 12개월 · 쪽 3", "사용자 입력(지자체 기준 미확보)"]
+
+
+def test_attachment_location_becomes_korean() -> None:
+    rendered = _render(
+        [
+            {"source": "attachment", "ref": "para:320", "value": "일방 해지 문구"},
+            {"source": "attachment", "ref": "page:7", "value": "지체상금"},
+            {"source": "attachment", "ref": "cell:t2:c5", "value": "배점표"},
+        ]
+    )
+    assert rendered == [
+        "공고 첨부 · 일방 해지 문구 · 문단 320",
+        "공고 첨부 · 지체상금 · 쪽 7",
+        "공고 첨부 · 배점표 · 표 2, 칸 5",
+    ]
