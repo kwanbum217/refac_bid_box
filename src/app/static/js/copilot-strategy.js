@@ -148,17 +148,92 @@
         verdictEl.textContent = parts.join(' · ');
     }
 
+    /* evidence-format:start */
+    var EVIDENCE_SOURCE_LABELS = {
+        g2b_license_limit: '나라장터 면허 제한',
+        g2b_region: '나라장터 참가 지역',
+        sanction: '부정당 제재 이력',
+        attachment: '공고 첨부',
+        win_interval: '과거 낙찰 구간',
+        sajeong_stats: '사정률 통계',
+        openg: '개찰 결과',
+        bid_results: '낙찰 결과',
+        automation_api: '자동 수집',
+        chat_api: '챗봇'
+    };
+    var EVIDENCE_KEY_LABELS = {
+        sample: '표본',
+        p50: '중앙값',
+        p25: '하위 25%',
+        p75: '상위 25%',
+        institution_name: '기관',
+        dminstt_nm: '기관',
+        category: '업무',
+        lwlt_rate: '낙찰하한율',
+        avg_participants: '평균 참가',
+        winners: '낙찰사',
+        avg_rate: '평균 투찰률'
+    };
+    var EVIDENCE_HIDDEN_KEYS = { lmt_grp_no: true, lmt_sno: true, scope: true };
+    var EVIDENCE_CATEGORY_LABELS = { Servc: '용역', Cnstwk: '공사', Thng: '물품', Frgcpt: '외자' };
+
+    function formatEvidencePairs(text) {
+        if (!/^[\s\S]*\b[a-z_][a-z0-9_]*=/.test(text)) {
+            return text;
+        }
+        var parts = [];
+        text.split(/,\s*|\s+(?=[a-z_][a-z0-9_]*=)/).forEach(function (chunk) {
+            var match = /^([a-z_][a-z0-9_]*)=(.*)$/.exec(chunk.trim());
+            if (!match) {
+                if (chunk.trim() && !/^[a-z_][a-z0-9_]*$/.test(chunk.trim())) {
+                    parts.push(chunk.trim());
+                }
+                return;
+            }
+            var key = match[1];
+            var value = match[2].trim();
+            if (EVIDENCE_HIDDEN_KEYS[key] || !value) {
+                return;
+            }
+            if (key === 'window_days' || key === 'days') {
+                parts.push('최근 ' + value + '일');
+                return;
+            }
+            if (key === 'category') {
+                value = EVIDENCE_CATEGORY_LABELS[value] || value;
+            }
+            var label = EVIDENCE_KEY_LABELS[key];
+            if (label) {
+                parts.push(label + ' ' + value);
+            }
+        });
+        return parts.join(', ');
+    }
+
+    function formatEvidenceEntry(entry) {
+        var source = entry && entry.source ? String(entry.source) : '';
+        var value = entry && entry.value ? String(entry.value) : '';
+        var ref = entry && entry.ref ? String(entry.ref) : '';
+        var sourceLabel = EVIDENCE_SOURCE_LABELS[source];
+        if (!sourceLabel) {
+            sourceLabel = /^[a-z0-9_]+$/.test(source) ? '' : source;
+        }
+        return [sourceLabel, formatEvidencePairs(value), formatEvidencePairs(ref)]
+            .filter(Boolean)
+            .join(' · ');
+    }
+    /* evidence-format:end */
+
     function renderEvidenceList(evidence) {
         var list = element('ul', 'mt-1.5 space-y-0.5 text-xs text-slate-500 dark:text-slate-400');
         list.hidden = true;
         list.setAttribute('data-copilot-evidence', '');
         (evidence || []).forEach(function (entry) {
-            var item = element('li', '', '');
-            var source = entry && entry.source ? String(entry.source) : '';
-            var value = entry && entry.value ? String(entry.value) : '';
-            var ref = entry && entry.ref ? String(entry.ref) : '';
-            item.textContent = [source, value, ref].filter(Boolean).join(' · ');
-            list.appendChild(item);
+            var text = formatEvidenceEntry(entry);
+            if (!text) {
+                return;
+            }
+            list.appendChild(element('li', '', text));
         });
         return list;
     }
