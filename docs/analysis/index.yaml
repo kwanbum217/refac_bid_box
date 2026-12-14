@@ -828,6 +828,12 @@ documents:
   superseded_by: ''
   note: 'ROWSEL 3절 G7 미등록 3건 중 2건 등록(서울주택도시개발공사 사옥 보안 별표1, 한국농어촌공사 20251001판 별표2 시설분야). 서울 폐기물처리용역 기준은 업무명으로 행이 갈려 보류. 판정 재계산 후보 2,286건 중 2건 키 회복, 회귀 0. 7절 MAINYNC: main 병합 뒤 R26BK01345978 문단 19 인용으로 시험
     기대값을 서울 단순노무 행에서 기관 기준 키로 정정, 후보 3,686건 HEAD 대 main 판정 비교 변화 2건·verdict 변화 0건'
+- path: docs/analysis/core4_annex9_printed_20261214.md
+  date: '2026-12-14'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 조달청 별표 9(수요기관 지정형) 공고의 원문 인쇄값(낙찰하한율·통과점수)을 적격심사 계산에 쓰고 없으면 레지스트리 기본값과 근거를 남기는 경로를 구현. 재분류 판정 행의 기존 quote·pass_score 열만 읽어 새 열·RULE_VERSION 변경 없음. 4개 업종 별표 9 공고 4건 대조(국방전직교육원 인쇄값 82.495%·85점 일치, 벤처기업협회 파견 3건은 원문 미인쇄로 기본값 경로)
 - path: docs/analysis/core4_k7_20261214.md
   date: '2026-12-14'
   topic: 기타

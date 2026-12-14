@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import Decimal
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
@@ -47,10 +48,14 @@ class MethodReclassification(NamedTuple):
 
     판정값만 필요하던 호출부는 `.verdict` 를 쓰고, 재분류 공고의 별표 고정이 필요한
     판별기는 `.rule_key` 를 함께 넘깁니다. 규칙 키가 없는 판정은 None 입니다.
+    `quote`·`pass_score` 는 같은 판정 행의 근거 원문 인용과 인쇄 통과점수로, 별표 9
+    (수요기관 지정형) 공고가 공고마다 다른 값을 쓰는지 계산에서 확인할 때 씁니다.
     """
 
     verdict: str
     rule_key: str | None = None
+    quote: str | None = None
+    pass_score: Decimal | None = None
 
 
 def reclass_verdict_and_rule_key(
@@ -281,7 +286,12 @@ def lookup_method_reclassifications(
         for row in rows:
             key = _reclass_key(row.bid_ntce_no, row.bid_ntce_ord, row.category)
             if key in wanted:
-                found[key] = MethodReclassification(row.verdict, row.rule_key)
+                found[key] = MethodReclassification(
+                    row.verdict,
+                    row.rule_key,
+                    row.quote,
+                    row.pass_score,
+                )
     return found
 
 
