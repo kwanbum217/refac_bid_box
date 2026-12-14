@@ -186,13 +186,15 @@ class EvaluationRule:
     # 표현합니다. True 면 가격 배점한도·평점계수·기준비율·가격 구간을 선언하지 않고,
     # 비가격 배점표(non_price_items)와 통과점수로만 심사합니다. 낙찰자는 "예정가격 이하
     # 최저가격 입찰자 순"으로 정해지므로 투찰률을 역산하지 않습니다.
-    price_score_absent: bool = False
-    non_price_items: tuple[NonPriceItem, ...] = ()
+    # 네 필드는 repr 에서 빼서 기존 규칙 상수의 repr 기반 지문이 바뀌지 않게 합니다
+    # (PriceBand.flat_ratio 와 같은 처리).
+    price_score_absent: bool = field(default=False, repr=False)
+    non_price_items: tuple[NonPriceItem, ...] = field(default=(), repr=False)
     # 기준표가 적/부로 인쇄한 신인도 항목 이름입니다. 하나라도 부적격이면 종합평점과
     # 무관하게 낙찰자로 결정하지 않습니다.
-    disqualification_items: tuple[str, ...] = ()
+    disqualification_items: tuple[str, ...] = field(default=(), repr=False)
     # 낙찰자 결정 방식을 원문 문장으로 남깁니다(예: "예정가격 이하 최저가격 입찰자 순").
-    award_basis: str | None = None
+    award_basis: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_price_score is not None and self.max_price_score_by_500m is not None:
