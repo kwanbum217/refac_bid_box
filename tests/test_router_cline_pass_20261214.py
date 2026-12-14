@@ -99,3 +99,26 @@ def test_reviewer_independence_cline_same_family_rejected():
             builder_provider="cline",
             probe=False,
         )
+
+
+def test_dispatch_reviewer_glm_after_deepseek_builder_same_provider_allowed():
+    """같은 cline 실행기라도 리뷰어 glm 과 빌더 deepseek 은 계열이 달라 독립 리뷰로 인정됩니다."""
+    from scripts.orca_taskctl import resolve_dispatch_model
+
+    result = resolve_dispatch_model(
+        args_model=REVIEWER_ID,
+        capsule_text=f'role: reviewer\nrisk: medium\nbuilder_model: "{BUILDER_ID}"\n',
+    )
+    assert result["model"] == REVIEWER_ID
+
+
+def test_dispatch_reviewer_same_family_same_provider_rejected():
+    """빌더와 같은 계열을 리뷰어로 명시하면 거부됩니다."""
+    from scripts.orca_model_router import ModelRoutingError
+    from scripts.orca_taskctl import resolve_dispatch_model
+
+    with pytest.raises(ModelRoutingError):
+        resolve_dispatch_model(
+            args_model=BUILDER_ID,
+            capsule_text=f'role: reviewer\nrisk: medium\nbuilder_model: "{BUILDER_ID}"\n',
+        )

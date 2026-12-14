@@ -105,6 +105,7 @@ try:
         classify_from_capsule,
         classify_risk,
         is_coordinator_model,
+        model_family,
         normalize_provider_hint,
         pool_for_model,
         provider_for_model,
@@ -123,6 +124,7 @@ except (ModuleNotFoundError, ImportError):
         classify_from_capsule,
         classify_risk,
         is_coordinator_model,
+        model_family,
         normalize_provider_hint,
         pool_for_model,
         provider_for_model,
@@ -4629,8 +4631,14 @@ def resolve_dispatch_model(
     effective_exclude_providers: list[str] = list(exclude_providers) if exclude_providers else []
     builder_prov_unknown = False
     resolved_builder_provider: str | None = None
+    resolved_builder_model: str | None = builder_model
 
     if role == "reviewer":
+        if not resolved_builder_model and intent:
+            resolved_builder_model = intent.get("builder_model")
+        if not resolved_builder_model:
+            with suppress(Exception):
+                resolved_builder_model = parse_capsule_scalar(capsule_text, "builder_model")
         b_prov = builder_provider
         if not b_prov and builder_model:
             try:
@@ -4715,7 +4723,13 @@ def resolve_dispatch_model(
         if role == "reviewer":
             explicit_prov = provider_for_model(args_model, strict=False)
             if resolved_builder_provider and resolved_builder_provider != "unknown":
-                if explicit_prov == resolved_builder_provider:
+                reviewer_family = model_family(args_model)
+                builder_family = model_family(resolved_builder_model)
+                # 같은 실행기(provider)라도 모델 계열이 다르면 route() 와 같이 독립 리뷰로 인정합니다.
+                family_independent = bool(
+                    reviewer_family and builder_family and reviewer_family != builder_family
+                )
+                if explicit_prov == resolved_builder_provider and not family_independent:
                     raise ModelRoutingError(
                         f"리뷰어 명시 지정 모델({args_model}, provider={explicit_prov})이 "
                         f"빌더 provider({resolved_builder_provider})와 동일하여 독립 리뷰 정책을 위반합니다.",
