@@ -4514,6 +4514,8 @@ LAUNCHER_ROUTING_BY_PROVIDER: dict[str, tuple[str, str]] = {
     "grok": ("scripts/orca_grok_launch.py", "grok"),
     # Command Code CLI(cmd). 2026-09-20 빌더 기본 경로입니다.
     "cmd": ("scripts/orca_cmd_launch.py", "cmd"),
+    # Cline CLI(ClinePass). 2026-12-13 빌더·리뷰어 기본 경로입니다.
+    "cline": ("scripts/orca_cline_launch.py", "cline"),
 }
 
 LAUNCHER_PATH_TO_CLI: dict[str, str] = dict(LAUNCHER_ROUTING_BY_PROVIDER.values())

@@ -375,6 +375,9 @@ class TestModelPoolAndSelection:
             # 2026-11-22 등록. OpenCode Go 유료 모델 두 개, 명시 지정 전용입니다.
             "opencode-go-deepseek-v41",
             "opencode-go-glm-flash",
+            # 2026-12-13 사용자 결정 ClinePass 빌더·리뷰어. 명시 지정 전용입니다.
+            "cline-pass-deepseek-v41-1017",
+            "cline-pass-glm-flash",
         }
 
 
