@@ -101,6 +101,15 @@ _SRC_SEOUL = (
     f"{_RECOVER}:90-99 (4.1 서울특별시 별표 1~4 평탄 문장); "
     "EXT/seoul/seoul_general_2024_08_12.tbl.txt:379-384,722-727,1065-1070,1318-1323"
 )
+_SRC_SEOUL_WASTE = (
+    "docs/analysis/core4_seoulwaste_rule_20261214.md:3.1 (서울특별시 폐기물처리용역 적격심사 "
+    "세부기준 별표1 입찰가격 평점산식과 투찰률 고정 조항); "
+    "data/sources/qualification/files/seoul_waste/"
+    "cba6bfb8437b_서울특별시 폐기물처리용역 적격심사 세부기준(2021.1.).pdf 추출본 "
+    ".orca/evidence/seoul_waste_2021_layout.txt:323 (30억원 이상 88.25% 이상 15점), "
+    ":329 (10억원 이상 30억원 미만 88.25% 이상 20점), :497 (90.5% 이상 45점), "
+    ":503,683 (88.25% 이상 45·65점), :677 (89.25% 이상 65점), :825,831 (88.25% 이상 85점)"
+)
 _SRC_BUSAN = (
     f"{_RECOVER}:121-128 (4.2 부산광역시 별표 1 평탄 문장); "
     "EXT/busan/busan_general_2025_1981.txt:149-150"
@@ -359,6 +368,23 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
         Decimal("3000000000"): _zone("0.98", "20", _SRC_SEOUL),
     },
     "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR": _four_band_simple_labor(_SRC_SEOUL),
+    # 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 — 같은 별표가 두 산식
+    # (① 폐기물처리용역 / ② 생활폐기물 수집운반용역)을 인쇄합니다.
+    # ① 은 2억/5억/10억원 미만 세 구간에만 투찰률 고정 조항이 있고(88.25/89.25/90.5%),
+    # 10억원 이상 구간에는 인쇄되지 않아 평탄을 두지 않습니다.
+    "SERVC_LOCAL_SEOUL_20210106_ATTACH_01": {
+        Decimal("200000000"): _zone("0.8825", "85", _SRC_SEOUL_WASTE),
+        Decimal("500000000"): _zone("0.8925", "65", _SRC_SEOUL_WASTE),
+        Decimal("1000000000"): _zone("0.905", "45", _SRC_SEOUL_WASTE),
+    },
+    # ② 는 전 구간 투찰률 88.25% 이상 평점을 B-5(85/65/45/20/15)로 고정합니다.
+    "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD": {
+        Decimal("200000000"): _zone("0.8825", "85", _SRC_SEOUL_WASTE),
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_SEOUL_WASTE),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_SEOUL_WASTE),
+        Decimal("3000000000"): _zone("0.8825", "20", _SRC_SEOUL_WASTE),
+        None: _zone("0.8825", "15", _SRC_SEOUL_WASTE),
+    },
     # 부산광역시 (공고 제2025-1981호) — 10억원 이상을 30억원 경계로 나눠 두 구간 모두 같은 평탄
     "SERVC_LOCAL_BUSAN_20250626_ATTACH_01": _five_band_general(_SRC_BUSAN),
     "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR": _four_band_simple_labor(_SRC_BUSAN),

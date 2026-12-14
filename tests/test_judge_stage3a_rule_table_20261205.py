@@ -69,6 +69,19 @@ def test_institution_rank_rule_stays_out_of_reclass_rule_tables() -> None:
     )
 
 
+def test_local_seoul_waste_rules_stay_out_of_judge_tables() -> None:
+    """서울 폐기물처리용역 두 산식은 지역 규칙 레지스트리에만 있고 판정 표는 그대로다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+    from src.app.services.method_reclass_rules import PATTERN_RULES, STANDARD_RULES
+
+    local_ids = {rule.rule_id for rule in LOCAL_RULES}
+    assert "SERVC_LOCAL_SEOUL_20210106_ATTACH_01" in local_ids
+    assert "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD" in local_ids
+    table_ids = {rule.rule_id for rule in PATTERN_RULES} | {rule.key for rule in STANDARD_RULES}
+    assert "SERVC_LOCAL_SEOUL_20210106_ATTACH_01" not in table_ids
+    assert "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD" not in table_ids
+
+
 def test_rule_spec_tables_are_complete_and_valid() -> None:
     from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS, STANDARD_SPECS
     from src.app.services.judge.types import RuleSpec
