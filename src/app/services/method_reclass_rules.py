@@ -636,6 +636,17 @@ _LOCAL_RULE_ANNEX_NUMBERS: dict[str, str] = {
     "SERVC_LOCAL_JEONNAM_20230302_ATTACH_4_1_4": "4",
     "SERVC_LOCAL_JEONNAM_20230302_ATTACH_5_1_4": "5",
 }
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 은 한 별표에 두 산식
+# (① 폐기물처리용역 / ② 생활폐기물 수집운반용역)을 인쇄합니다. 기준 인용 문장만으로는 어느
+# 산식인지 정할 수 없어, 공고명·용역명·과업 문장의 업무명을 읽는
+# `_seoul_waste_formula_rule_key` 만 이 두 규칙을 고릅니다. 기준 인용 자동 경로(시·도·세부유형
+# 대표 규칙표와 일반용역 후보 수)에서 빼 두지 않으면 업무명이 없는 공고에도 ① 키가 붙습니다.
+_LOCAL_WORKNAME_GATED_RULE_IDS = frozenset(
+    {
+        "SERVC_LOCAL_SEOUL_20210106_ATTACH_01",
+        "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD",
+    }
+)
 _LOCAL_SERVICE_MARKERS: tuple[tuple[str, str], ...] = (
     ("생활폐기물", "WASTE_HOUSEHOLD"),
     ("청사관리", "BUILDING_MANAGEMENT"),
@@ -903,6 +914,10 @@ def _local_representative_rules() -> dict[tuple[str, str], str | None]:
     for rule in LOCAL_RULES:
         region_name = getattr(rule, "region_name", None)
         if not region_name:
+            continue
+        if getattr(rule, "rule_id", "") in _LOCAL_WORKNAME_GATED_RULE_IDS:
+            # 업무명으로만 고르는 규칙(서울 폐기물처리용역 별표1 두 산식)은 기준 인용
+            # 자동 경로에 두지 않습니다.
             continue
         key = (region_name, getattr(rule, "service_type", ""))
         grouped.setdefault(key, []).append(rule)
@@ -1806,6 +1821,10 @@ def _local_generic_rule_counts() -> dict[str, int]:
         if not region_name or service_type not in _GENERIC_SERVICE_TYPES:
             continue
         if service_type == "WASTE_HOUSEHOLD":
+            continue
+        if getattr(rule, "rule_id", "") in _LOCAL_WORKNAME_GATED_RULE_IDS:
+            # 업무명으로만 고르는 서울 폐기물처리용역 산식 규칙은 일반용역 후보 수에 넣지
+            # 않습니다. 넣으면 서울의 일반용역 후보가 둘이 되어 종전 일반용역 판정이 막힙니다.
             continue
         counts[region_name] = counts.get(region_name, 0) + 1
     return counts
@@ -3535,6 +3554,99 @@ def _local_general_row_rule_key(
             if key not in found:
                 found.append(key)
     return found[0] if len(found) == 1 else None
+
+
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 기준 이름입니다.
+# 압축 텍스트에는 공백이 없으므로 '서울특별시폐기물처리용역적격심사세부기준' 꼴로 맞춥니다.
+_SEOUL_WASTE_STANDARD = re.compile(r"서울(?:특별시|시)폐기물처리용역적격심사(?:세부)?기준")
+# 별표1 ① 폐기물처리용역 산식 규칙과 ② 생활폐기물 수집운반용역 산식 규칙입니다.
+# evaluation_rules_local.SEOUL_WASTE_RULE_ID·SEOUL_WASTE_HOUSEHOLD_RULE_ID 와 같은 값이며,
+# 순환 import 를 피하려고 이 모듈에서는 문자열로 둡니다(_LOCAL_INTERNAL_BUCKET_RULES 와 같음).
+_SEOUL_WASTE_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01"
+_SEOUL_WASTE_HOUSEHOLD_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD"
+# ① 폐기물처리용역은 수집·운반이 아니라 처리를 하는 용역입니다.
+_SEOUL_WASTE_PROCESS_WORDS: tuple[str, ...] = (
+    "폐기물처리",
+    "처리용역",
+    "중간처리",
+    "처리시설",
+    "소각",
+    "매립",
+    "재활용",
+    "선별",
+)
+# ② 생활폐기물 수집운반용역은 '생활폐기물'만으로 처리시설 운영과 갈리지 않으므로 수집·운반
+# 표기가 함께 있을 때만 이 산식으로 확정합니다. 가운뎃점은 U+00B7·U+318D·U+30FB 를 받습니다.
+_SEOUL_WASTE_HOUSEHOLD_WORDS: tuple[str, ...] = (
+    "생활폐기물수집",
+    "수집운반",
+    "수집\u00b7운반",
+    "수집\u318d운반",
+    "수집\u30fb운반",
+    "수집및운반",
+)
+
+
+def _seoul_waste_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """문서가 서울특별시 폐기물처리용역 적격심사 세부기준을 적용 기준으로 지목하는지 봅니다.
+
+    기준 이름만 숙지 목록에 나열한 문장(결정 어구 없음)과 첨부한 기준 원문 표지·발령 행은
+    지목으로 세지 않습니다.
+    """
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if _SEOUL_WASTE_STANDARD.search(compact) is None:
+                continue
+            if _is_attached_document_row(compact):
+                continue
+            if not _has_local_citation_verb(compact):
+                continue
+            return True
+    return False
+
+
+def _seoul_waste_work_name(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str:
+    """업무명(공고명·용역명·과업 문장)을 공백 없이 이어 붙입니다.
+
+    업무 낱말은 공고명 계열 제목과 '용역명·과업명·사업명·건명' 라벨 문장에서만 읽습니다.
+    첨부한 기준 원문 본문은 문서 종류가 기타(DOC_OTHER)라 제목에서 빠지고, 본문 전체도
+    읽지 않으므로 기준 원문의 산식 행 이름('생활폐기물 수집운반용역' 등)이 업무명으로
+    새지 않습니다.
+    """
+    parts = [_strip_local_issuer_name(title) for title in _local_notice_titles(prepared)]
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP}:
+            continue
+        for sentence in _local_sentences(text):
+            parts.extend(
+                match.group(1) for match in _LOCAL_WORKLIST_SERVICE_NAME.finditer(sentence)
+            )
+    return _normalize(" ".join(parts)).compact
+
+
+def _seoul_waste_formula_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """서울 폐기물처리용역 기준 별표1 의 두 산식 가운데 업무명이 정하는 하나의 규칙 키를 줍니다.
+
+    기준 인용만으로는 산식을 정할 수 없으므로, 문서가 이 기준을 적용 대상으로 지목하고
+    업무명이 한 산식만 가리킬 때만 그 산식의 규칙 키를 냅니다. 업무명이 두 산식을 함께
+    가리키거나 어느 쪽도 가리키지 않으면 키를 만들지 않습니다(억지 키 금지).
+    """
+    if not _seoul_waste_standard_cited(prepared):
+        return None
+    work = _seoul_waste_work_name(prepared)
+    if not work:
+        return None
+    process = any(word in work for word in _SEOUL_WASTE_PROCESS_WORDS)
+    household = any(word in work for word in _SEOUL_WASTE_HOUSEHOLD_WORDS)
+    if process == household:
+        return None
+    return _SEOUL_WASTE_HOUSEHOLD_RULE_KEY if household else _SEOUL_WASTE_RULE_KEY
 
 
 def _local_rule_key(text: _NormalizedText) -> str | None:
@@ -6231,7 +6343,13 @@ def _document_rule_key_with_basis(
             return facility_key, None
         # (4) 기관명(자기 지칭)과 별표 문장이 같은 문단에 있고 인쇄 하한율이 그 별표 구간과
         # 맞는 기관 자체 기준 공고입니다.
-        return _institution_annex_rate_rule_key(prepared, notice_date), None
+        institution_key = _institution_annex_rate_rule_key(prepared, notice_date)
+        if institution_key is not None:
+            return institution_key, None
+        # (5) 서울특별시 폐기물처리용역 기준 별표1 은 한 별표가 두 산식(① 폐기물처리용역 /
+        # ② 생활폐기물 수집운반용역)을 인쇄해 기준 인용만으로 행을 정할 수 없습니다. 위의
+        # 모든 경로가 키를 내지 못한 문서만 업무명으로 산식을 확정합니다(억지 키 금지).
+        return _seoul_waste_formula_rule_key(prepared), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
