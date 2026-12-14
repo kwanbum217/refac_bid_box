@@ -97,6 +97,14 @@ from src.app.services.demand_institutions import (
     institution_sido,
     is_education_institution,
 )
+from src.app.services.evaluation_annex9_printed import (
+    ANNEX9_AXIS_BASE_RATE,
+    ANNEX9_AXIS_MAX_PRICE_SCORE,
+    ANNEX9_AXIS_MULTIPLIER,
+    ANNEX9_AXIS_PASS_THRESHOLD,
+    Annex9Values,
+    resolve_annex9_values,
+)
 from src.app.services.evaluation_flat_zones import (
     FlatZone,
     flat_zone_for,
@@ -120,6 +128,8 @@ from src.app.services.evaluation_recommendation import (
     summarize_participant_counts,
     theoretical_rate_range,
 )
+
+# 앞 단계(조달청) 결과가 남긴 하한율 경고를 인쇄값으로 덮어쓸 때 함께 거릅니다.
 from src.app.services.evaluation_rules import (
     BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
     BLOCK_CODE_MANUAL_EVALUATION,
@@ -152,6 +162,7 @@ from src.app.services.evaluation_rules import (
     RuleResolutionResult,
     ScoreParamResolution,
     ThresholdBand,
+    _drop_stale_lwlt_warnings,
     credit_score_for_grade,
     demand_agency_credit_deduction,
     extract_contract_regime,
@@ -179,6 +190,7 @@ from src.app.services.evaluation_scoring import (
 )
 from src.app.services.home_summary import load_serving_accuracy
 from src.app.services.method_reclass_store import (
+    MethodReclassification,
     lookup_method_reclassification_for_bid,
     reclass_verdict_and_rule_key,
 )
@@ -247,6 +259,8 @@ TECH_NON_PRICE_REQUIRED_MESSAGE = (
     "기술용역은 사업수행능력평가 등 비가격 점수를 공고마다 입력해야 통과 금액을 계산합니다."
 )
 LOCAL_USER_INPUT_SOURCE = "사용자 입력(지자체 기준 미확보)"
+# 별표 9(수요기관 지정형) 공고의 원문 인쇄값을 계산에 쓸 때 배점표 근거에 남기는 문구입니다.
+ANNEX9_PRINTED_BASIS = "공고 원문 인쇄값(별표 9 수요기관 지정형)"
 # 관리규정외 수기심사 공고는 발주기관 자체 심사기준표가 정본이라, 사용자가 그 값을 입력하면
 # 가격점수 경로를 열고 결과 근거에 사용자 입력임을 남깁니다.
 MANUAL_USER_INPUT_RULE_ID = "SERVC_MANUAL_USER_INPUT"
@@ -377,6 +391,8 @@ def _score_table(
     bid: BidAnnouncement,
     estimated_price: Decimal | None = None,
     estimated_price_source: str | None = None,
+    *,
+    annex9_values: Annex9Values | None = None,
 ) -> tuple[ScoreTable | None, list[str], list[str], ScoreParamResolution]:
     """가격점수에 필요한 배점표 파라미터를 규칙 선언값과 사용자 입력으로 정합니다.
 
@@ -384,6 +400,9 @@ def _score_table(
     덮어쓰는 용도입니다. 선언값도 입력도 없는 필드는 추측하지 않고, 결측 필드명과 사용자가
     선언값과 다르게 입력한 필드명을 함께 돌려 점수 계산을 차단합니다. 기준비율은 규칙
     객체의 선언값을 씁니다.
+
+    annex9_values 는 별표 9(수요기관 지정형) 공고의 공고 원문 인쇄값입니다. 주어지면 규칙
+    선언값보다 우선하고, 인쇄값이 없는 축은 선언값 그대로 씁니다.
 
     유효 추정가격을 넘기지 않으면 공고와 자격 입력에서 직접 구합니다(구 호출부 호환).
     """
@@ -398,6 +417,30 @@ def _score_table(
         or raw_data.get("sucsfbidMthdNm")
         or raw_data.get("sucsfbid_mthd_nm"),
     )
+    if annex9_values is not None:
+        # 인쇄값으로 확정한 축만 덮어씁니다. 인쇄값이 없는 축은 규칙 선언값과 사용자 입력
+        # 경로를 그대로 쓰고, 기본값을 쓴 사실은 판정 근거(경고)에 별도로 남습니다.
+        printed_axes = annex9_values.printed_axes
+        if ANNEX9_AXIS_MAX_PRICE_SCORE in printed_axes and annex9_values.max_price_score:
+            resolution = replace(
+                resolution,
+                max_price_score=annex9_values.max_price_score,
+                max_price_score_basis=ANNEX9_PRINTED_BASIS,
+            )
+        if ANNEX9_AXIS_MULTIPLIER in printed_axes and annex9_values.multiplier:
+            resolution = replace(
+                resolution,
+                multiplier=annex9_values.multiplier,
+                multiplier_basis=ANNEX9_PRINTED_BASIS,
+            )
+        if ANNEX9_AXIS_PASS_THRESHOLD in printed_axes and annex9_values.pass_threshold:
+            resolution = replace(
+                resolution,
+                pass_threshold=annex9_values.pass_threshold,
+                pass_threshold_basis=ANNEX9_PRINTED_BASIS,
+            )
+        if ANNEX9_AXIS_BASE_RATE in printed_axes and annex9_values.base_rate:
+            resolution = replace(resolution, base_rate=annex9_values.base_rate)
     declared: dict[str, Decimal | None] = {
         "max_price_score": resolution.max_price_score,
         "multiplier": resolution.multiplier,
@@ -1892,6 +1935,7 @@ def _resolve_evaluation_inputs(
     attachment_regime: str | None = None,
     method_reclass: str | None = None,
     method_reclass_rule_key: str | None = None,
+    method_reclass_row: MethodReclassification | None = None,
 ) -> _EvaluationInputs:
     """규칙 판별·정량 점수·배점표를 확정합니다. 막히면 단계와 사유를 담아 돌려줍니다.
 
@@ -1996,6 +2040,40 @@ def _resolve_evaluation_inputs(
 
     assert rule_result.rule is not None
     rule = rule_result.rule
+    # 별표 9(수요기관 지정형)는 수요기관이 배점을 정하는 표라 공고 원문 인쇄값을 먼저 봅니다.
+    # 인쇄값이 없는 축은 규칙 레지스트리 기본값을 쓰고, 어느 출처를 썼는지 근거로 남깁니다.
+    annex9_values = resolve_annex9_values(
+        rule.rule_id,
+        quote=getattr(method_reclass_row, "quote", None),
+        printed_pass_score=getattr(method_reclass_row, "pass_score", None),
+        announcement_lwlt_rate=_announcement_lwlt_rate(raw_data),
+        registry_lwlt_rate=rule.lwlt_rate,
+        registry_pass_threshold=rule.pass_threshold,
+        registry_max_price_score=rule.max_price_score,
+        registry_multiplier=rule.multiplier,
+        registry_base_rate=rule.base_rate,
+    )
+    if annex9_values is not None:
+        if annex9_values.lwlt_rate is not None:
+            stale_warnings = (
+                _drop_stale_lwlt_warnings(list(rule_result.warnings))
+                if rule_result.rate_source == "RULE_DEFAULT"
+                else list(rule_result.warnings)
+            )
+            rule_result = replace(
+                rule_result,
+                effective_lwlt_rate=annex9_values.lwlt_rate,
+                rate_source=(
+                    "ANNOUNCEMENT"
+                    if rule_result.rate_source == "RULE_DEFAULT"
+                    else rule_result.rate_source
+                ),
+                warnings=stale_warnings,
+            )
+        rule_result = replace(
+            rule_result,
+            warnings=[*rule_result.warnings, *annex9_values.basis],
+        )
     effective_lwlt = rule_result.effective_lwlt_rate
     if effective_lwlt is None and not user_input_lwlt_unknown:
         # 구간별로 인쇄된 낙찰하한율이 서로 다른 규칙인데 추정가격을 몰라 구간을 고르지
@@ -2141,6 +2219,7 @@ def _resolve_evaluation_inputs(
         bid,
         estimated_price,
         estimated_price_source,
+        annex9_values=annex9_values,
     )
     if table is None:
         return _blocked_inputs(
@@ -2274,6 +2353,7 @@ def _analyze_bid(
     attachment_regime: str | None = None,
     method_reclass: str | None = None,
     method_reclass_rule_key: str | None = None,
+    method_reclass_row: MethodReclassification | None = None,
 ) -> EvaluationResponse:
     """규칙 판별과 점수 계산을 도메인 모듈에 위임한 채 분석 응답을 조립합니다.
 
@@ -2316,6 +2396,7 @@ def _analyze_bid(
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
+        method_reclass_row=method_reclass_row,
     )
     if inputs.is_blocked:
         return with_contract_regime(
@@ -2375,9 +2456,9 @@ def analyze_evaluation(
     institution = _demand_institution_for_bid(db, bid)
     # 같은 요청에서 분석과 스냅샷 문맥이 같은 공고를 두 번 해석하므로 조회는 한 번만 합니다.
     attachment_regime = lookup_attachment_regime_for_bid(db, bid)
-    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
-        lookup_method_reclassification_for_bid(db, bid)
-    )
+    # 판정 행의 근거 인용·통과점수는 별표 9(수요기관 지정형) 공고의 인쇄값 근거로 함께 씁니다.
+    method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
     response = _analyze_bid(
         bid,
         payload,
@@ -2388,6 +2469,7 @@ def analyze_evaluation(
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
+        method_reclass_row=method_reclass_row,
     )
 
     # 차단된 경우도 스냅샷으로 남깁니다. 저장 실패가 응답을 막지는 못합니다.
@@ -3150,9 +3232,8 @@ def recommend_evaluation(
     rate_source = RATE_SOURCE_MEASURED if measured_rate is not None else RATE_SOURCE_THEORETICAL
     rate_notice = measured_rate.notice if measured_rate is not None else THEORETICAL_RATE_NOTICE
 
-    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
-        lookup_method_reclassification_for_bid(db, bid)
-    )
+    method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
     inputs = _resolve_evaluation_inputs(
         bid=bid,
         qualification=qualification,
@@ -3164,6 +3245,7 @@ def recommend_evaluation(
         attachment_regime=lookup_attachment_regime_for_bid(db, bid),
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
+        method_reclass_row=method_reclass_row,
     )
     warnings = list(built.warnings)
     if ignored_user_price:
