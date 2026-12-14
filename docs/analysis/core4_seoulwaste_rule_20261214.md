@@ -208,9 +208,11 @@
 | --- | --- |
 | `uv run pytest tests/test_core4_seoulwaste_rule_20261214.py -q` | 8 passed |
 | `python3 scripts/validate_agent_rules.py --quiet` | AGENT_RULES_OK |
-| `uv run pytest tests/ -q -m 'not data_assets'` | 8절 참조 |
-| `uv run mypy src` | 8절 참조 |
+| `uv run pytest tests/ -q -m 'not data_assets'` | 14404 passed, 42 skipped, 4 deselected, 2 xfailed in 517.47s |
+| `uv run mypy src` | Success: no issues found in 213 source files |
+| `uv run ruff check src/app/services src/ tests/test_core4_seoulwaste_rule_20261214.py tests/test_judge_stage3a_rule_table_20261205.py tests/test_core4_remaining_rules_20261213.py` | All checks passed |
 
-## 8. 검증 결과
-
-(마지막 전량 시험 결과를 이 자리에 적습니다)
+- 전량 시험은 마지막 코드·문서 수정과 커밋(`b65bfbb6`) 뒤에 한 번 돌린 결과입니다. 실패 0건입니다.
+- 고정 시험: `tests/test_core4_seoulwaste_rule_20261214.py` 8건(양성 2·음성 3·대상 공고 유지·규칙 값 2),
+  `tests/test_core4_remaining_rules_20261213.py` 의 4건 재판정(① 부여 2·유지 2),
+  `tests/test_judge_stage3a_rule_table_20261205.py` 의 인용 전용 표 분리 확인 1건.
