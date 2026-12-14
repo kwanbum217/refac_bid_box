@@ -903,6 +903,12 @@ documents:
   status: active
   superseded_by: ''
   note: 2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보
+- path: docs/analysis/core4_t3_resource_20261214.md
+  date: '2026-12-14'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 인수인계 3절 T 3건 원문 재확보. 인천관광공사 2건은 배포용(DRM) HWP 5.0 ViewText 복호·암호화 PDF pdftotext 복호로 공고문 확보, 별표 1 단순노무 행 재판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR(키 없음 13→11, 99.45%). 대전과학산업진흥원 1건은 2단 조판 복원 성공했으나 원문이 별표·금액구간·단순노무를 지목하지 않아 키 없음 유지. 기관 누리집 게시판 3곳도 확인했으나 나라장터 안내만 있고 첨부 0건
 - path: docs/analysis/cpu_utilization_metric_20260828.md
   date: '2026-08-28'
   topic: 기타
