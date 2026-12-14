@@ -32,7 +32,7 @@ def test_interrupted_shadow_load_keeps_flushed_rows_and_resumes(
     factory = _factory(isolated_db)
     calls = {"n": 0}
 
-    def failing_judge(segments, *, notice_date=None):
+    def failing_judge(segments, *, notice_date=None, estimated_price=None):
         calls["n"] += 1
         if calls["n"] == 4:
             raise TimeoutError("중단 모의")
@@ -55,7 +55,7 @@ def test_interrupted_shadow_load_keeps_flushed_rows_and_resumes(
 
     seen: list[int] = []
 
-    def counting_judge(segments, *, notice_date=None):
+    def counting_judge(segments, *, notice_date=None, estimated_price=None):
         seen.append(1)
         return judge_notice_texts(segments, notice_date=notice_date)
 

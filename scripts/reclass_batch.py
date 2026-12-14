@@ -37,6 +37,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -644,6 +645,16 @@ def _notice_date(target: NoticeTarget) -> date | None:
         return None
 
 
+def _estimated_price(target: NoticeTarget) -> int | None:
+    """공고 API 추정가격(presmptPrce)을 정수로 줍니다. 없거나 읽을 수 없으면 None 입니다."""
+    value = target.raw_data.get("presmptPrce")
+    try:
+        price = int(Decimal(str(value).replace(",", "")))
+    except (InvalidOperation, ValueError):
+        return None
+    return price if price > 0 else None
+
+
 def process_notice(
     target: NoticeTarget,
     *,
@@ -745,7 +756,11 @@ def process_notice(
                     text=content,
                 )
             )
-        verdict = judge(segments, notice_date=_notice_date(target))
+        verdict = judge(
+            segments,
+            notice_date=_notice_date(target),
+            estimated_price=_estimated_price(target),
+        )
 
     return build_record(
         target,

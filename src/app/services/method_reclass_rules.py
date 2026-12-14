@@ -19,6 +19,7 @@ N2~N6 제외 -> P1~P6 양성 판정 -> 기준명만이면 보류 -> 텍스트 �
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import re
 import unicodedata
@@ -5009,6 +5010,21 @@ def _remaining_band_spec(
     return None
 
 
+# 공고 문서가 추정가격을 밝히지 않을 때 쓰는 공고 API 추정가격(presmptPrce)입니다.
+# 사용자 결정(2026-12-14)에 따라 잔여 규칙의 금액 구간 폴백에만 씁니다.
+_ESTIMATED_PRICE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "method_reclass_estimated_price", default=None
+)
+
+
+def _estimated_price_band() -> tuple[str, int] | None:
+    """공고 API 추정가격이 있으면 그 금액이 속하는 구간을 줍니다."""
+    price = _ESTIMATED_PRICE.get()
+    if price is None or price <= 0:
+        return None
+    return _remaining_amount_band(price)
+
+
 def _remaining_amount_band(amount: int) -> tuple[str, int]:
     """금액 하나가 속하는 구간을 ('under'|'over', 상한)으로 줍니다."""
     for threshold in _REMAINING_PRICE_THRESHOLDS:
@@ -5200,6 +5216,8 @@ def _remaining_rule_key(
     band = _remaining_band_spec(prepared)
     if band is None:
         band = _remaining_band_spec(prepared, include_other=True)
+    if band is None:
+        band = _estimated_price_band()
     rates = {
         service_type: _remaining_row_rates(key, band) for service_type, key in candidates.items()
     }
@@ -6021,6 +6039,8 @@ def _rowimpl_rule_key(
     }
     rate = _remaining_printed_rate(prepared)
     band = _remaining_band_spec(prepared)
+    if band is None:
+        band = _estimated_price_band()
     resolved: str | None = None
     if candidates:
         if (
@@ -6332,6 +6352,7 @@ def judge_notice_texts(
     segments: Sequence[TextSegment],
     *,
     notice_date: date | None = None,
+    estimated_price: int | None = None,
 ) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
@@ -6340,8 +6361,22 @@ def judge_notice_texts(
     순서는 5.5절과 같다. 중복 문단 제거와 문서 종류 표시(1), N1 문단 음성 확정(2),
     N2~N6 근거 제외(3), P1~P6 양성 판정(4), 기준명만이면 보류(5), 텍스트 미확보·
     첨부 불일치 보류(6). 보류로 끝난 문서에만 R8-B1 좁은 저가 어형 확장, r13
-    조건부 저가 어형 회복, r14 두 문구 유형을 차례로 적용합니다.
+    조건부 저가 어형 회복, r14 두 문구 유형을 차례로 적용합니다. estimated_price 는
+    공고 API 추정가격(presmptPrce)이며, 공고 문서에 금액 구간이 없을 때 잔여 규칙의
+    행 선택에만 씁니다(사용자 결정 2026-12-14).
     """
+    # 금액 폴백은 이 호출 안에서만 보이게 합니다. 다른 공고 판정으로 새지 않습니다.
+    token = _ESTIMATED_PRICE.set(estimated_price)
+    try:
+        return _judge_notice_texts_body(segments, notice_date)
+    finally:
+        _ESTIMATED_PRICE.reset(token)
+
+
+def _judge_notice_texts_body(
+    segments: Sequence[TextSegment],
+    notice_date: date | None,
+) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
     if verdict.verdict == VERDICT_UNDETERMINED:
@@ -6762,6 +6797,7 @@ def judge_notice_texts_engine(
     segments: Sequence[TextSegment],
     *,
     notice_date: date | None = None,
+    estimated_price: int | None = None,
 ) -> JudgeVerdict:
     """기존 판정 함수를 새 엔진 계약으로 감싸는 어댑터.
 
@@ -6769,7 +6805,7 @@ def judge_notice_texts_engine(
     `Finding` 으로 옮기기만 합니다. 판정에 쓰이지 않는 출처 필드는 `Finding.location`
     에 그대로 실어 되돌릴 때 잃지 않게 합니다.
     """
-    verdict = judge_notice_texts(segments, notice_date=notice_date)
+    verdict = judge_notice_texts(segments, notice_date=notice_date, estimated_price=estimated_price)
     location: dict[str, Any] = {
         "file_name": verdict.file_name,
         "location": verdict.location,
