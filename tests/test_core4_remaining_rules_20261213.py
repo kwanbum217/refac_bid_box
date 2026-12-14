@@ -30,6 +30,8 @@ from src.app.services.method_reclass_rules import TextSegment, judge_notice_text
 BUSAN_SIMPLE = "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR"
 SEOUL_GENERAL = "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"
 SEOUL_SIMPLE = "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR"
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 ① 폐기물처리용역 산식입니다.
+SEOUL_WASTE_PROCESS = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01"
 # 서울주택도시개발공사 사옥 보안용역 적격심사 세부기준(2026. 2. 표지) 별표 1 입니다.
 # 공고문이 "｢서울주택도시개발공사 사옥 보안용역 적격심사 세부기준｣〈별표1〉 '1. 추정가격
 # 10억 원 미만 5억 원 이상인 용역'에 의해 심사하고"(R26BK01345978 문단 19)라며 적용 기준을
@@ -1441,10 +1443,14 @@ UNCHANGED_CASES = (
     ("R25BK01216059_000", date(2025, 12, 9), "SERVC_LOCAL_CB_20231020_SIMPLE_LABOR"),
 )
 WASTE_TREATMENT_CASES = (
-    ("R25BK01231301_000", date(2025, 12, 15)),
     ("R26BK01531009_000", date(2026, 5, 19)),
     ("R26BK01546504_000", date(2026, 5, 27)),
 )
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 4구간(2억원 미만)을 지목하고
+# 낙찰하한율 87.745%를 인쇄한 공고입니다. 업무명(폐매트리스 운반·처리)과 인쇄값이 모두 ①
+# 폐기물처리용역 산식과 맞아 그 규칙 키를 냅니다
+# (docs/analysis/core4_seoulwaste_rule_20261214.md 5.1절).
+SEOUL_WASTE_PROCESS_CASES = (("R25BK01231301_000", date(2025, 12, 15)),)
 
 
 @pytest.mark.parametrize(
@@ -1519,14 +1525,20 @@ def test_core4_word_collision_does_not_create_key(
     NON_GENERAL_CASES,
     ids=[case[0] for case in NON_GENERAL_CASES],
 )
-def test_non_general_service_citation_does_not_create_key(
+def test_non_general_service_citation_does_not_become_general_row_key(
     notice_id: str,
     notice_date: date,
 ) -> None:
-    """폐기물처리용역 적격심사 세부기준 인용은 일반용역 기준 인용으로 세지 않습니다."""
+    """폐기물처리용역 적격심사 세부기준 인용은 일반용역 행 키가 아니라 그 기준의 산식 키를 냅니다.
+
+    「서울특별시 폐기물처리용역 적격심사 세부기준」(2021.1.)을 적용해 낙찰하한율 87.745%와
+    배점한도 100(수행능력 10 + 입찰가격 90)을 인쇄하고 업무명이 준설폐기물 처리이므로, 별표1
+    ① 폐기물처리용역 산식 키가 답입니다(docs/analysis/core4_seoulwaste_rule_20261214.md 5.1절).
+    """
     verdict = _judge(notice_date, SEGMENTS[notice_id])
     assert verdict.verdict == "qualification", notice_id
-    assert verdict.rule_key is None, notice_id
+    assert verdict.rule_key == SEOUL_WASTE_PROCESS, notice_id
+    assert verdict.rule_key != SEOUL_GENERAL, notice_id
 
 
 @pytest.mark.parametrize(
@@ -1554,14 +1566,32 @@ def test_waste_treatment_notice_gets_no_key(
     notice_id: str,
     notice_date: date,
 ) -> None:
-    """폐기물처리용역 세부기준을 인용하고 부서명만 남은 공고는 행 키를 받지 않습니다.
+    """별표1 2구간을 지목하고 87.745%를 인쇄한 대형폐기물 수집운반 공고는 행 키를 받지 않습니다.
 
-    위치자격 문장의 복수 시·도 소재지 나열을 발주 지역으로 읽지 않고, '청소행정과'
-    같은 부서명 안의 '청소'를 4개 업종 업무 근거로 읽지 않습니다.
+    업무명(대형폐기물 수집운반)은 ① 폐기물처리용역 산식 쪽인데, 인쇄한 87.745%는 별표1 2구간의
+    ① 하한율(85.495%)과 다릅니다. 업무명과 인쇄값이 서로 다른 산식을 가리키므로 키를 붙이지
+    않습니다. 위치자격 문장의 복수 시·도 소재지 나열을 발주 지역으로 읽지 않고, '청소행정과'
+    같은 부서명 안의 '청소'를 4개 업종 업무 근거로 읽지 않는 것도 그대로입니다
+    (docs/analysis/core4_seoulwaste_rule_20261214.md 5.1절).
     """
     verdict = _judge(notice_date, SEGMENTS[notice_id])
     assert verdict.verdict == "qualification", notice_id
     assert verdict.rule_key is None, notice_id
+
+
+@pytest.mark.parametrize(
+    ("notice_id", "notice_date"),
+    SEOUL_WASTE_PROCESS_CASES,
+    ids=[case[0] for case in SEOUL_WASTE_PROCESS_CASES],
+)
+def test_seoul_waste_process_notice_gets_formula_key(
+    notice_id: str,
+    notice_date: date,
+) -> None:
+    """별표1 4구간을 지목하고 87.745%를 인쇄한 폐매트리스 운반·처리 공고는 ① 키를 받습니다."""
+    verdict = _judge(notice_date, SEGMENTS[notice_id])
+    assert verdict.verdict == "qualification", notice_id
+    assert verdict.rule_key == SEOUL_WASTE_PROCESS, notice_id
 
 
 def test_location_qualification_region_listing_is_not_citation_region() -> None:

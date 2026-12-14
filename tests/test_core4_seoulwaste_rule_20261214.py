@@ -117,7 +117,7 @@ def test_seoul_waste_rule_follows_printed_formula_rows() -> None:
     """① 폐기물처리용역 규칙의 구간 값이 원문 별표1 인쇄값과 같다."""
     from src.app.services import evaluation_rules_local as registry
 
-    rule = next(item for item in registry.LOCAL_RULES if item.rule_id == SEOUL_WASTE)
+    rule = next(item for item in registry.SEOUL_WASTE_RULES if item.rule_id == SEOUL_WASTE)
     assert rule.effective_date == "2021-01-06"
     assert rule.service_type == "WASTE"
     assert [(str(band.max_price_score), str(band.multiplier)) for band in rule.price_bands] == [
@@ -134,6 +134,11 @@ def test_seoul_waste_rule_follows_printed_formula_rows() -> None:
         "77.995",
         "72.995",
     ]
+    # 원문 ① 의 투찰률 고정 조항은 2억/5억/10억원 미만 세 구간뿐입니다.
+    assert [
+        (str(band.flat_ratio), str(band.flat_score)) if band.flat_ratio is not None else None
+        for band in rule.price_bands
+    ] == [("0.8825", "85"), ("0.8925", "65"), ("0.905", "45"), None, None]
     assert {(str(band.upper_bound), str(band.pass_threshold)) for band in rule.threshold_bands} == {
         ("1000000000", "95"),
         ("3000000000", "90"),
@@ -145,7 +150,9 @@ def test_seoul_waste_household_rule_follows_printed_formula_rows() -> None:
     """② 생활폐기물 수집운반용역 규칙의 구간 값이 원문 별표1 인쇄값과 같다."""
     from src.app.services import evaluation_rules_local as registry
 
-    rule = next(item for item in registry.LOCAL_RULES if item.rule_id == SEOUL_WASTE_HOUSEHOLD)
+    rule = next(
+        item for item in registry.SEOUL_WASTE_RULES if item.rule_id == SEOUL_WASTE_HOUSEHOLD
+    )
     assert rule.service_type == "WASTE_HOUSEHOLD"
     assert [(str(band.max_price_score), str(band.multiplier)) for band in rule.price_bands] == [
         ("90", "20"),
@@ -156,33 +163,26 @@ def test_seoul_waste_household_rule_follows_printed_formula_rows() -> None:
     ]
     assert {str(band.lwlt_rate) for band in rule.price_bands} == {"87.745"}
     assert str(rule.lwlt_rate) == "87.745"
+    # ② 는 전 구간 88.25% 이상 평점을 B-5(85/65/45/20/15)로 고정합니다.
+    assert [(str(band.flat_ratio), str(band.flat_score)) for band in rule.price_bands] == [
+        ("0.8825", "85"),
+        ("0.8825", "65"),
+        ("0.8825", "45"),
+        ("0.8825", "20"),
+        ("0.8825", "15"),
+    ]
 
 
-def test_seoul_waste_flat_zones_match_printed_fixed_scores() -> None:
-    """원문의 투찰률 고정 조항(88.25/89.25/90.5%)이 평탄 구간으로 등록되어 있다."""
+def test_seoul_waste_rules_stay_out_of_automatic_selection() -> None:
+    """두 규칙은 자동 선택 표(LOCAL_RULES)에 없고 인용 전용 표에만 있다."""
+    from src.app.services import evaluation_rules_local as registry
+
+    local_ids = {rule.rule_id for rule in registry.LOCAL_RULES}
+    citation_ids = {rule.rule_id for rule in registry.SEOUL_WASTE_RULES}
+    assert citation_ids == {SEOUL_WASTE, SEOUL_WASTE_HOUSEHOLD}
+    assert not citation_ids & local_ids
+    # 평가 해석도 열지 않습니다(경기 751 판 GG_751_RULES 와 같은 방식).
     from src.app.services.evaluation_flat_zones import flat_zone_for
 
-    process_rows = {
-        Decimal("200000000"): ("0.8825", "85"),
-        Decimal("500000000"): ("0.8925", "65"),
-        Decimal("1000000000"): ("0.905", "45"),
-    }
-    for upper, (ratio, score) in process_rows.items():
-        zone = flat_zone_for(SEOUL_WASTE, upper)
-        assert zone is not None, upper
-        assert (str(zone.flat_ratio), str(zone.flat_score)) == (ratio, score)
-    # 원문 ① 의 10억원 이상 구간에는 투찰률 고정 조항이 인쇄되지 않습니다.
-    assert flat_zone_for(SEOUL_WASTE, Decimal("3000000000")) is None
-
-    household_rows: dict[Decimal | None, str] = {
-        Decimal("200000000"): "85",
-        Decimal("500000000"): "65",
-        Decimal("1000000000"): "45",
-        Decimal("3000000000"): "20",
-        None: "15",
-    }
-    for upper, score in household_rows.items():
-        zone = flat_zone_for(SEOUL_WASTE_HOUSEHOLD, upper)
-        assert zone is not None, upper
-        assert str(zone.flat_ratio) == "0.8825"
-        assert str(zone.flat_score) == score
+    assert flat_zone_for(SEOUL_WASTE, Decimal("200000000")) is None
+    assert flat_zone_for(SEOUL_WASTE_HOUSEHOLD, Decimal("200000000")) is None

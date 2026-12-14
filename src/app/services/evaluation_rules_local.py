@@ -986,6 +986,59 @@ def _seoul_five_band_price(source: str) -> tuple[PriceBand, ...]:
     return (*bands[:-1], under_30, over_30)
 
 
+def _seoul_waste_process_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """서울 폐기물처리용역 별표1 ① 폐기물처리용역 산식. 10억원 이상은 30억원 경계로 나눕니다.
+
+    배점한도 90/70/50/30·평점계수 20/4/2/1 이고, 투찰률 고정 조항은 2억원 미만 88.25%→85,
+    5억원 미만 89.25%→65, 10억원 미만 90.5%→45 세 구간에만 인쇄됩니다. 10억원 이상 구간에는
+    고정 조항이 없어 평탄을 두지 않습니다.
+    """
+    fixed = (
+        ("200000000", "90", "20", "0.8825", "85", "87.745", "추정가격 2억원 미만"),
+        ("500000000", "70", "4", "0.8925", "65", "86.745", "5억원 미만 2억원 이상"),
+        ("1000000000", "50", "2", "0.905", "45", "85.495", "10억원 미만 5억원 이상"),
+    )
+    bands = tuple(
+        replace(
+            _local_price_band(upper, b, k, label, source, lwlt_rate=lwlt),
+            flat_ratio=Decimal(ratio),
+            flat_score=Decimal(score),
+        )
+        for upper, b, k, ratio, score, lwlt, label in fixed
+    )
+    return (
+        *bands,
+        _local_price_band(
+            "3000000000", "30", "1", "30억원 미만 10억원 이상", source, lwlt_rate="77.995"
+        ),
+        _local_price_band(None, "30", "1", "추정가격 30억원 이상", source, lwlt_rate="72.995"),
+    )
+
+
+def _seoul_waste_household_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """서울 폐기물처리용역 별표1 ② 생활폐기물 수집운반용역 산식.
+
+    배점한도는 ① 과 같고 평점계수만 60(30억원 이상)/40(10억원 이상 30억원 미만)/20/20/20
+    입니다. 전 구간 투찰률 88.25% 이상 평점 고정 조항이 있고, 통과점수 85/90/95 와 만나
+    구간 하한율이 모두 87.745% 입니다.
+    """
+    specs = (
+        ("200000000", "90", "20", "85", "추정가격 2억원 미만"),
+        ("500000000", "70", "20", "65", "5억원 미만 2억원 이상"),
+        ("1000000000", "50", "20", "45", "10억원 미만 5억원 이상"),
+        ("3000000000", "30", "40", "20", "30억원 미만 10억원 이상"),
+        (None, "30", "60", "15", "추정가격 30억원 이상"),
+    )
+    return tuple(
+        replace(
+            _local_price_band(upper, b, k, label, source, lwlt_rate="87.745"),
+            flat_ratio=Decimal("0.8825"),
+            flat_score=Decimal(score),
+        )
+        for upper, b, k, score, label in specs
+    )
+
+
 def _five_band_price(
     source: str,
     *,
@@ -2603,106 +2656,6 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         threshold_bands=_single_threshold("95", "전 구간 95", _SRC_SEOUL),
         lwlt_rate="87.745",
     ),
-    # 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 — 한 별표가 두 산식
-    # (① 폐기물처리용역 / ② 생활폐기물 수집운반용역)을 인쇄합니다. 기준 인용만으로는 어느
-    # 산식인지 정할 수 없으므로 이 두 규칙은 시·도·세부유형 대표 규칙표에서 빼고, 공고명·
-    # 과업 문장의 업무명을 읽는 판정 축(method_reclass_rules._seoul_waste_formula_rule_key)만
-    # 고릅니다. 업무명으로 확정하지 못하면 키를 붙이지 않습니다(억지 키 금지).
-    _local_rule(
-        SEOUL_WASTE_RULE_ID,
-        sido_code="11",
-        sido_name="서울특별시",
-        service_type="WASTE",
-        effective_date="2021-01-06",
-        source=_SRC_SEOUL_WASTE,
-        service_label="폐기물처리용역",
-        description="서울특별시 폐기물처리용역 적격심사 (별표 1, 폐기물처리용역 산식)",
-        # 별표1 ① 폐기물처리용역 산식입니다. 10억원 이상 구간을 30억원 경계로 나눠 통과점수
-        # 85/90 이 서로 다른 역산 하한율(72.995/77.995)을 붙입니다. 이 구간에는 투찰률 고정
-        # 조항이 인쇄되지 않아 평탄을 두지 않습니다.
-        price_bands=(
-            _local_price_band(
-                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_SEOUL_WASTE, lwlt_rate="87.745"
-            ),
-            _local_price_band(
-                "500000000",
-                "70",
-                "4",
-                "5억원 미만 2억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="86.745",
-            ),
-            _local_price_band(
-                "1000000000",
-                "50",
-                "2",
-                "10억원 미만 5억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="85.495",
-            ),
-            _local_price_band(
-                "3000000000",
-                "30",
-                "1",
-                "30억원 미만 10억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="77.995",
-            ),
-            _local_price_band(
-                None, "30", "1", "추정가격 30억원 이상", _SRC_SEOUL_WASTE, lwlt_rate="72.995"
-            ),
-        ),
-        threshold_bands=_threshold_30_10(_SRC_SEOUL_WASTE),
-        # 5구간 값이 권위이므로 대표 하한율을 두지 않습니다.
-        lwlt_rate=None,
-    ),
-    _local_rule(
-        SEOUL_WASTE_HOUSEHOLD_RULE_ID,
-        sido_code="11",
-        sido_name="서울특별시",
-        service_type="WASTE_HOUSEHOLD",
-        effective_date="2021-01-06",
-        source=_SRC_SEOUL_WASTE,
-        service_label="폐기물처리용역",
-        description="서울특별시 폐기물처리용역 적격심사 (별표 1, 생활폐기물 수집운반용역 산식)",
-        # 별표1 ② 생활폐기물 수집운반용역 산식입니다. 같은 배점한도에서 평점계수만 60(30억원
-        # 이상)/40(10억원 이상 30억원 미만)/20/20/20 이고, 전 구간 투찰률 88.25% 이상 평점 고정
-        # 조항과 통과점수 85/90/95 가 만나 구간 하한율이 모두 87.745% 입니다.
-        price_bands=(
-            _local_price_band(
-                "200000000", "90", "20", "추정가격 2억원 미만", _SRC_SEOUL_WASTE, lwlt_rate="87.745"
-            ),
-            _local_price_band(
-                "500000000",
-                "70",
-                "20",
-                "5억원 미만 2억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="87.745",
-            ),
-            _local_price_band(
-                "1000000000",
-                "50",
-                "20",
-                "10억원 미만 5억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="87.745",
-            ),
-            _local_price_band(
-                "3000000000",
-                "30",
-                "40",
-                "30억원 미만 10억원 이상",
-                _SRC_SEOUL_WASTE,
-                lwlt_rate="87.745",
-            ),
-            _local_price_band(
-                None, "30", "60", "추정가격 30억원 이상", _SRC_SEOUL_WASTE, lwlt_rate="87.745"
-            ),
-        ),
-        threshold_bands=_threshold_30_10(_SRC_SEOUL_WASTE),
-        lwlt_rate="87.745",
-    ),
     # 부산광역시 (공고 제2025-1981호, 시행 2025-06-26) — 서울과 동일 구조
     _local_rule(
         "SERVC_LOCAL_BUSAN_20250626_ATTACH_01",
@@ -3507,6 +3460,58 @@ GG_744_RULES: tuple[EvaluationRule, ...] = (
             _local_threshold_band("1000000000", "95", "추정가격 10억원 미만", _SRC_GG_744),
             _local_threshold_band(None, "90", "추정가격 10억원 이상", _SRC_GG_744),
         ),
+    ),
+)
+
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 두 산식입니다. 별표 하나가
+# 추정가격 4구간마다 ① 폐기물처리용역(평점계수 1/2/4/20)과 ② 생활폐기물 수집운반용역(계수
+# 60/40/20/20/20, 전 구간 투찰률 88.25% 이상 평점 고정)을 함께 인쇄해, 기준 이름과 별표 번호만
+# 인용한 공고는 어느 산식을 적용했는지 원문 문장으로 정할 수 없습니다.
+#
+# 그래서 두 규칙을 LOCAL_RULES 자동 선택 표에 넣지 않습니다(경기 751 판 GG_751_RULES 와 같은
+# '인용 전용 표' 전례). LOCAL_RULES 에 넣으면 지역+세부유형 리졸버(evaluation_rules._select_local_rule)
+# 가 업무명을 보지 않고 세부유형 WASTE 만으로 ① 을 골라, 생활폐기물 수집·운반 공고에도 ① 키가
+# 붙습니다. 대신 공고문이 이 기준을 적용 지목하면 method_reclass_rules._seoul_waste_formula_rule_key
+# 가 공고명·과업 문장의 업무명으로 산식을 확정해 이 표의 규칙 ID 를 붙입니다. 업무명으로 확정하지
+# 못하면 키를 붙이지 않습니다(억지 키 금지).
+#
+# 판정기가 낸 키의 평가 해석은 LOCAL_RULES 에 없으므로 열리지 않고, GG_751_RULES 키와 같은 방식으로
+# 3단계 수기심사 차단으로 남습니다(evaluation_rules._local_rule_for_reclass_key 가 None). 규칙 ID
+# 조회(get_rule_by_id)도 같은 이유로 None 입니다. 두 표를 평가 해석까지 열 때는 LOCAL_RULES 로
+# 옮기고 지역+세부유형 리졸버에도 업무명 축을 함께 넣어야 합니다.
+SEOUL_WASTE_RULES: tuple[EvaluationRule, ...] = (
+    _local_rule(
+        SEOUL_WASTE_RULE_ID,
+        sido_code="11",
+        sido_name="서울특별시",
+        service_type="WASTE",
+        effective_date="2021-01-06",
+        source=_SRC_SEOUL_WASTE,
+        service_label="폐기물처리용역",
+        description="서울특별시 폐기물처리용역 적격심사 (별표 1, 폐기물처리용역 산식)",
+        # 별표1 ① 폐기물처리용역 산식입니다. 10억원 이상 구간을 30억원 경계로 나눠 통과점수
+        # 85/90 이 서로 다른 역산 하한율(72.995/77.995)을 붙입니다. 이 구간에는 투찰률 고정
+        # 조항이 인쇄되지 않아 평탄을 두지 않습니다.
+        price_bands=_seoul_waste_process_price_bands(_SRC_SEOUL_WASTE),
+        threshold_bands=_threshold_30_10(_SRC_SEOUL_WASTE),
+        # 5구간 값이 권위이므로 대표 하한율을 두지 않습니다.
+        lwlt_rate=None,
+    ),
+    _local_rule(
+        SEOUL_WASTE_HOUSEHOLD_RULE_ID,
+        sido_code="11",
+        sido_name="서울특별시",
+        service_type="WASTE_HOUSEHOLD",
+        effective_date="2021-01-06",
+        source=_SRC_SEOUL_WASTE,
+        service_label="폐기물처리용역",
+        description="서울특별시 폐기물처리용역 적격심사 (별표 1, 생활폐기물 수집운반용역 산식)",
+        # 별표1 ② 생활폐기물 수집운반용역 산식입니다. 같은 배점한도에서 평점계수만 60(30억원
+        # 이상)/40(10억원 이상 30억원 미만)/20/20/20 이고, 전 구간 투찰률 88.25% 이상 평점 고정
+        # 조항과 통과점수 85/90/95 가 만나 구간 하한율이 모두 87.745% 입니다.
+        price_bands=_seoul_waste_household_price_bands(_SRC_SEOUL_WASTE),
+        threshold_bands=_threshold_30_10(_SRC_SEOUL_WASTE),
+        lwlt_rate="87.745",
     ),
 )
 

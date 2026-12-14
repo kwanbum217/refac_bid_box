@@ -928,8 +928,8 @@ documents:
   topic: 기타
   status: active
   superseded_by: ''
-  note: 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 두 산식(폐기물처리용역·생활폐기물 수집운반용역)을 규칙 SERVC_LOCAL_SEOUL_20210106_ATTACH_01·_HOUSEHOLD 로 등록하고,
-    업무명(공고명·용역명 라벨 문장)이 산식을 확정할 때만 키를 붙이는 판정 축을 method_reclass_rules 에 추가. 억지 키 금지(업무명 불명·두 산식 동시는 키 없음). R26BK01897527_000 은 SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR 유지. 원문 줄 인용과 구간 값(하한율 역산 87.745/86.745/85.495/77.995/72.995, ② 전 구간 87.745) 표 포함
+  note: 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 두 산식(폐기물처리용역·생활폐기물 수집운반용역)을 인용 전용 표 SEOUL_WASTE_RULES(SERVC_LOCAL_SEOUL_20210106_ATTACH_01·_HOUSEHOLD)로 등록하고,
+    업무명(공고명·용역명 라벨 문장)과 인쇄 낙찰하한율이 한 산식을 가리킬 때만 키를 붙이는 판정 축을 method_reclass_rules 에 추가. LOCAL_RULES 자동 선택 표에는 넣지 않아(GG_751 전례) 지역+세부유형 리졸버는 그대로. 억지 키 금지(업무명 불명·두 산식 동시·인쇄율 엇갈림은 키 없음). R26BK01897527_000 은 SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR 유지. 기존 키 없음 4건 중 근거가 맞는 R25BK01231301_000·R26BK01419405_000 만 ① 키 부여, 서대문구 2건은 인쇄율 엇갈림으로 유지
 - path: docs/analysis/core4_src4_20261213.md
   date: '2026-12-13'
   topic: 기타
