@@ -11,7 +11,9 @@
 (SERVC_INST_KAC_20260302_FACILITY)으로 등록하고, 대상 공고 R26BK01392260_000
 (한국공항공사 김해공항, 공고일 2026-03-13)이 그 키를 받는지 확인합니다. 공고 첨부는
 기관명·판본 번호를 인쇄하지 않은 발췌본이므로, 판정은 인쇄 배점·산식·통과점수·낙찰하한율이
-규칙 구간 값과 모두 같고 후보가 하나로 남을 때만 키를 냅니다.
+규칙 구간 값과 모두 같고 후보가 하나로 남을 때만 키를 냅니다. 값 지문은 기관을 가리지
+못하므로, 공고문 표지의 발주기관·수요기관 표기(한국공항공사 김해공항)가 함께 있어야 하며
+표기가 없거나 타기관인 발췌본은 키를 받지 않습니다(2026-12-14 리뷰 결함 보완).
 
 새 심볼 import 는 시험 함수 안에서 합니다(기준 코드에서 수집 오류가 아니라 단언 실패가
 되게 하기 위해서입니다). 아래 문단은 원문 추출본에서 옮긴 실제 인용문입니다.
@@ -29,8 +31,11 @@ _NOTICE_FILE = (
 _CRITERIA_FILE = (
     "적격심사 세부기준표(김해공항 직원 휴게시설 및 근무시설 위탁관리(시설관리ㆍ미화)용역).pdf"
 )
+# 원문 캐시 R26BK01392260 공고문[쪽 1] 표지의 발주기관·수요기관 표기입니다.
+_INSTITUTION_LINE = "공고기관 한국공항공사 김해공항 수요기관 한국공항공사 김해공항"
 # 원문 캐시 R26BK01392260 공고문[쪽 4]과 첨부 적격심사 세부기준표[쪽 2]입니다.
 _KIMHAE = (
+    (_NOTICE_FILE, "쪽 1", _INSTITUTION_LINE),
     (
         _NOTICE_FILE,
         "쪽 4",
@@ -47,6 +52,10 @@ _KIMHAE = (
         "예정가격의 94%인 경우의 점수로 평가) - 최저평점은 2점으로 함.",
     ),
 )
+# 표지 기관 표기가 빠진 발췌본입니다. 값 지문만으로는 기관을 가릴 수 없습니다.
+_EXCERPT_WITHOUT_MARKER = tuple(segment for segment in _KIMHAE if segment[2] != _INSTITUTION_LINE)
+# 같은 값 지문을 인쇄한 타기관 공고입니다(발주기관·수요기관은 한국서부발전).
+_OTHER_INSTITUTION_LINE = "공고기관 한국서부발전 주식회사 수요기관 한국서부발전 주식회사"
 
 
 def _judge(segments: tuple[tuple[str, str, str], ...], notice_date: date | None):
@@ -84,8 +93,23 @@ def test_notice_after_superseded_date_stays_unmapped() -> None:
 
 def test_notice_without_printed_band_values_stays_unmapped() -> None:
     """배점한도 표·가격 산식이 인쇄되지 않은 문서는 값 대조 근거가 없어 키를 주지 않는다."""
-    only_decision = (_KIMHAE[0],)
+    only_decision = (_KIMHAE[0], _KIMHAE[1])
     verdict = _judge(only_decision, date(2026, 3, 13))
+    assert verdict.verdict == "qualification"
+    _expect_rule_key(verdict, None)
+
+
+def test_excerpt_without_institution_marker_stays_unmapped() -> None:
+    """발주기관·수요기관 표기가 없는 발췌본은 값 지문이 같아도 키를 주지 않는다."""
+    verdict = _judge(_EXCERPT_WITHOUT_MARKER, date(2026, 3, 13))
+    assert verdict.verdict == "qualification"
+    _expect_rule_key(verdict, None)
+
+
+def test_other_institution_excerpt_with_same_fingerprint_stays_unmapped() -> None:
+    """같은 값 지문을 인쇄한 타기관 발췌본 공고는 공항공사 키를 받지 않는다."""
+    body = " ".join((_OTHER_INSTITUTION_LINE, _KIMHAE[1][2], _KIMHAE[2][2]))
+    verdict = _judge(((_NOTICE_FILE, "쪽 1", body),), date(2026, 4, 1))
     assert verdict.verdict == "qualification"
     _expect_rule_key(verdict, None)
 

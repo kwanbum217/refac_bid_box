@@ -5922,6 +5922,54 @@ def _bare_citation_band_matches(
     return False
 
 
+# 발췌본 폴백은 인쇄값 지문만 보므로, 값이 같은 다른 기관 공고에도 같은 키가 붙을 수
+# 있습니다. 그래서 문서가 그 기관을 발주기관·수요기관으로 표기했거나("공고기관 한국공항공사
+# 김해공항"), 기관명을 붙여 공고했을 때("한국공항공사 김해공항 공고 제2026-47호")만 후보로
+# 셉니다. 기관 표기를 찾지 못한 문서는 키를 주지 않습니다(보수적). 하위 조직 표기는 규칙의
+# institution_aliases(한국공항공사 김해공항 등)를 그대로 씁니다.
+_BARE_CITATION_INSTITUTION_LABELS = (
+    "공고기관명",
+    "발주기관명",
+    "수요기관명",
+    "계약기관명",
+    "입찰공고기관",
+    "공고기관",
+    "발주기관",
+    "수요기관",
+    "계약기관",
+)
+# 표지 낱말과 기관명 사이에 낄 수 있는 글자 수(쌍점·가운뎃점 등)와, 기관명과 '공고' 사이
+# 거리입니다. 발주기관 표지 게이트(_institution_annex_rate_rule_key)와 같은 시야를 씁니다.
+_BARE_CITATION_LABEL_GAP = 6
+_BARE_CITATION_NOTICE_GAP = 20
+
+
+def _bare_citation_institution_names(rule: object) -> tuple[str, ...]:
+    """규칙 기관명과 하위 조직 별칭을 공고문 표기(공백 제거)로 줍니다."""
+    institution = getattr(rule, "institution_name", "") or ""
+    names = (institution, *(getattr(rule, "institution_aliases", None) or ()))
+    return tuple(token for token in (_institution_annex_token(name) for name in names) if token)
+
+
+def _bare_citation_institution_bound(document: str, rule: object) -> bool:
+    """문서가 그 규칙의 기관을 발주기관·수요기관으로 표기했는지 봅니다.
+
+    표지 낱말 바로 뒤의 기관명('공고기관 한국공항공사 김해공항')과 기관명 뒤 '공고'
+    ('한국공항공사 김해공항 공고 제2026-47호')만 인정합니다. 기관명이 참고 문헌으로만
+    적힌 문서나 기관 표기가 없는 발췌본은 세지 않습니다.
+    """
+    for name in _bare_citation_institution_names(rule):
+        escaped = re.escape(name)
+        if re.search(escaped + rf"[^\n]{{0,{_BARE_CITATION_NOTICE_GAP}}}?공고", document):
+            return True
+        if any(
+            re.search(label + rf"[^가-힣]{{0,{_BARE_CITATION_LABEL_GAP}}}" + escaped, document)
+            for label in _BARE_CITATION_INSTITUTION_LABELS
+        ):
+            return True
+    return False
+
+
 def _institution_bare_citation_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -5933,8 +5981,10 @@ def _institution_bare_citation_rule_key(
     기준명 인용뿐입니다. 이 함수는 (1) 문서가 기관명을 붙이지 않은 기준명을 인용하고,
     (2) 발췌본이 배점한도 표(입찰가격 배점·합계 100)와 가격 산식(평점계수·기준비율)을
     인쇄하며, (3) 공고문이 인쇄한 낙찰하한율·통과점수가 (2)의 규칙 구간 값과 모두 같아
-    후보가 하나로 남을 때만 그 규칙 키를 냅니다. bare_citation=True 로 선언한 규칙만
-    보므로 다른 기관·시·도 규칙의 판정은 바뀌지 않습니다.
+    후보가 하나로 남을 때만 그 규칙 키를 냅니다. 인쇄값 지문은 기관을 가리지 못하므로,
+    (4) 문서가 그 기관을 발주기관·수요기관으로 표기한 규칙만 후보로 셉니다
+    (`_bare_citation_institution_bound`). bare_citation=True 로 선언한 규칙만 보므로
+    다른 기관·시·도 규칙의 판정은 바뀌지 않습니다.
     """
     if notice_date is None:
         return None
@@ -5960,6 +6010,10 @@ def _institution_bare_citation_rule_key(
         if not getattr(rule, "bare_citation", False):
             continue
         if not _institution_rule_applies(rule, notice_date):
+            continue
+        # 값 지문이 같아도 다른 기관 공고일 수 있으므로, 문서가 그 기관을 발주기관·수요기관으로
+        # 표기한 경우에만 후보로 셉니다.
+        if not _bare_citation_institution_bound(document, rule):
             continue
         if not _bare_citation_band_matches(
             rule,
