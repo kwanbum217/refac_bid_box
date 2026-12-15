@@ -953,6 +953,12 @@ documents:
   superseded_by: ''
   note: 인수인계 3절 T 3건 원문 재확보. 인천관광공사 2건은 배포용(DRM) HWP 5.0 ViewText 복호·암호화 PDF pdftotext 복호로 공고문 확보, 별표 1 단순노무 행 재판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR(키 없음 13→11, 99.45%). 대전과학산업진흥원 1건은 2단 조판 복원
     성공했으나 원문이 별표·금액구간·단순노무를 지목하지 않아 키 없음 유지. 기관 누리집 게시판 3곳도 확인했으나 나라장터 안내만 있고 첨부 0건
+- path: docs/analysis/core4_textgap_20261215.md
+  date: '2026-12-15'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 2026-11-01 이후 4개 업종 적격심사 모집단 1,372 공고번호 중 공유 텍스트 저장소 원문 보유 1,259(91.76%). 원문 없는 113건은 전부 12-13(5)·12-14(108) 등록분이고 원인은 수집 미실행 112·저장 미기록 1, 첨부 없음·추출 실패 0건. 첨부 수집 대상 목록 fetch_targets.txt 112줄 dry-run 422개·18분, 코드 변경 없음
 - path: docs/analysis/core4_yangjae_source2_20261215.md
   date: '2026-12-15'
   topic: 기타
