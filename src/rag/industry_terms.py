@@ -66,6 +66,10 @@ INDUSTRY_TITLE_NOISE_EXEMPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
 INDUSTRY_TITLE_EMBEDDED_TERMS: dict[str, tuple[str, ...]] = {
     "청소": (
         "청소년",
+        # 하천 정비공사 이름("심청소하천", "강청소하천")에 든 "청소" 부분 일치입니다.
+        # 하천 쓰레기 청소처럼 실제 업무면 "청소" 가 따로 남아 지워지지 않습니다.
+        # 이 규칙으로 빠지는 공고 목록은 .orca/evidence/core4_followup/dropped.tsv 입니다.
+        "소하천",
         "청소지구",
         "환경미화타운",
         "저수조청소",
