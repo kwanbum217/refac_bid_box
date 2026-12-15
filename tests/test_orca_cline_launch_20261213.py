@@ -141,7 +141,7 @@ def test_launcher_build_command_pins_worktree_cwd() -> None:
     cmd = build_command("cline-pass/glm-5.3-flash", "지시문", cwd=Path("/work/tree"))
     assert cmd[:6] == ["cline", "-i", "-P", "cline-pass", "-m", "cline-pass/glm-5.3-flash"]
     index = cmd.index("-c")
-    assert cmd[index + 1] == "/work/tree"
+    assert cmd[index + 1] == str(Path("/work/tree"))
     assert cmd[-1] == "지시문"
 
 
