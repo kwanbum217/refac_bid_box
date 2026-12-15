@@ -3903,6 +3903,10 @@ BLOCK_CODE_MANUAL_EVALUATION = "MANUAL_EVALUATION"
 # 2024.4)은 가격 산식도 통과점수·낙찰하한율도 없어 투찰률을 역산하지 않습니다. 화면에는
 # 순위별 가격점수만 안내하고 계산은 차단합니다.
 BLOCK_CODE_RANK_PRICE_SCORES = "RANK_PRICE_SCORES"
+# 입찰가격 평점이 없는 최저가 적격형 기관 기준(예: 한국해운조합 적격심사 기준표(안))은
+# 가격 산식이 없어 투찰률을 역산하지 않습니다. 사용자가 B·k·T 를 입력해도 계산하지 않고
+# 원문 판정 방식만 안내합니다.
+BLOCK_CODE_MIN_PRICE_QUALIFICATION = "MIN_PRICE_QUALIFICATION_NO_PRICE_SCORE"
 BLOCK_CODE_RULE_NOT_FOUND = "RULE_NOT_FOUND"
 BLOCK_CODE_NEGOTIATION_CONTRACT = "NEGOTIATION_CONTRACT"
 BLOCK_CODE_TECH_SERVICE_MISSING_LWLT = "TECH_SERVICE_MISSING_LWLT"

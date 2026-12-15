@@ -112,6 +112,11 @@ from src.app.services.evaluation_flat_zones import (
     pps_flat_zone_for,
     servc_tech_flat_zone_for,
 )
+from src.app.services.evaluation_min_price_qualification import (
+    MIN_PRICE_SOURCE_HINT,
+    min_price_qualification_message,
+    min_price_qualification_rule,
+)
 from src.app.services.evaluation_recommendation import (
     RATE_SOURCE_MEASURED,
     RATE_SOURCE_THEORETICAL,
@@ -133,6 +138,7 @@ from src.app.services.evaluation_recommendation import (
 from src.app.services.evaluation_rules import (
     BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
     BLOCK_CODE_MANUAL_EVALUATION,
+    BLOCK_CODE_MIN_PRICE_QUALIFICATION,
     CREDIT_GRADE_SCORES,
     METHOD_FAMILY_BY_CODE,
     METHOD_SOURCE_CODE,
@@ -175,6 +181,9 @@ from src.app.services.evaluation_rules import (
     resolve_method_name,
     resolve_score_params,
     select_quant_band,
+)
+from src.app.services.evaluation_rules_institution import (
+    QUALIFICATION_STANDARD_INSTITUTION_RULES,
 )
 from src.app.services.evaluation_scoring import (
     InvertRateResult,
@@ -1924,6 +1933,37 @@ def _blocked_inputs(
     )
 
 
+def _min_price_blocked_inputs(
+    rule: EvaluationRule,
+    raw_data: dict[str, Any],
+    warnings: list[str],
+) -> _EvaluationInputs:
+    """가격 평점 없는 최저가 적격형 규칙의 차단 입력을 만듭니다.
+
+    가격 평점·산식이 없어 투찰률을 역산하지 않습니다. 낙찰하한율은 기준표에 인쇄되지
+    않았으므로 공고에 공개된 값만 참고로 표시하고, 없으면 표시하지 않습니다. 안내 문구는
+    항목별 한 줄씩 만들며 내부 필드명을 화면에 내보내지 않습니다.
+    """
+    announcement_lwlt = _announcement_lwlt_rate(raw_data)
+    result = RuleResolutionResult(
+        is_blocked=True,
+        block_reason_code=BLOCK_CODE_MIN_PRICE_QUALIFICATION,
+        block_reason_message=min_price_qualification_message(rule, announcement_lwlt),
+        rule=rule,
+        effective_lwlt_rate=announcement_lwlt,
+        rate_source="ANNOUNCEMENT" if announcement_lwlt is not None else None,
+        warnings=[*warnings, MIN_PRICE_SOURCE_HINT],
+    )
+    return _blocked_inputs(
+        "rule",
+        BLOCK_CODE_MIN_PRICE_QUALIFICATION,
+        result.block_reason_message or "",
+        result,
+        rule=rule,
+        effective_lwlt=announcement_lwlt,
+    )
+
+
 def _resolve_evaluation_inputs(
     bid: BidAnnouncement,
     qualification: QualificationInput,
@@ -1964,6 +2004,14 @@ def _resolve_evaluation_inputs(
     user_input_lwlt_unknown = False
     effective_lwlt: Decimal | None
     rate_source: str | None
+    # 가격 평점이 없는 최저가 적격형 기관 기준(한국해운조합 적격심사 기준표(안))은 가격
+    # 산식이 없어 투찰률을 역산하지 않습니다. 사용자가 B·k·T 를 입력해도 계산하지 않도록
+    # 수기심사 사용자 입력 구제보다 앞에서 원문 판정 방식만 안내하고 멈춥니다.
+    min_price_rule = min_price_qualification_rule(
+        QUALIFICATION_STANDARD_INSTITUTION_RULES, method_reclass_rule_key
+    )
+    if min_price_rule is not None:
+        return _min_price_blocked_inputs(min_price_rule, raw_data, list(rule_result.warnings))
     if rule_result.is_blocked:
         # 지방계약에서 시·도 기준이 없을 때, 사용자가 B·k·기준비율·통과점수를 모두 입력하면
         # 그 값으로 가격점수를 계산합니다(설계 0.1). 하나라도 비면 차단을 유지합니다.
@@ -2040,6 +2088,10 @@ def _resolve_evaluation_inputs(
 
     assert rule_result.rule is not None
     rule = rule_result.rule
+    if rule.price_score_absent:
+        # 낙찰방법명이 적격심사제로 풀려 이 규칙이 직접 선택된 경우에도 가격 산식이 없어
+        # 투찰률을 역산하지 않습니다.
+        return _min_price_blocked_inputs(rule, raw_data, list(rule_result.warnings))
     # 별표 9(수요기관 지정형)는 수요기관이 배점을 정하는 표라 공고 원문 인쇄값을 먼저 봅니다.
     # 인쇄값이 없는 축은 규칙 레지스트리 기본값을 쓰고, 어느 출처를 썼는지 근거로 남깁니다.
     annex9_values = resolve_annex9_values(

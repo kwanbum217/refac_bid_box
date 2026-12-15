@@ -16,6 +16,8 @@ from src.app.services.evaluation_rules_core import (
     QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED,
     RULE_SCOPE_INSTITUTION,
     EvaluationRule,
+    NonPriceItem,
+    NonPriceTier,
     PriceBand,
     PriceRankScore,
     ThresholdBand,
@@ -5068,6 +5070,102 @@ KAC_777_FACILITY_RULE = _institution_rule(
     quant_table=False,
     bare_citation=True,
 )
+# 한국해운조합 사옥 청소·경비 용역 적격심사 기준표(안). 기준표는 공고문 붙임 6 으로만
+# 배포되고 조합 자체 규정 원문(data/sources)은 없습니다. 기준표는 심사항목을 이행실적 50,
+# 경영상태 50, 신인도 적/부로 인쇄하고 합계 100, "부적격 사항 없이 종합평점 85점 이상인 자를
+# 낙찰자로 결정"한다고 적습니다. 입찰가격 평점·산식·낙찰하한율·금액 구간은 기준표에 없고,
+# 공고문 11. 낙찰자 결정 가.항이 "본 입찰은 총액입찰로서 예정가격 이하 최저가격 입찰자 순으로
+# 적격심사를 실시하여, 신인도 부적격 사유가 없고 종합평점 85점 이상인 자를 낙찰자로
+# 결정한다"고 인쇄합니다. 그래서 이 규칙은 가격 평점이 없는 최저가 적격형
+# (price_score_absent=True)으로 선언하고, 가격 배점한도·평점계수·기준비율·금액 구간을
+# 비워 둡니다(원문에 없는 값을 만들지 않음). 낙찰하한율은 기준표에 인쇄되지 않아 규칙
+# 대표값을 비우고, 나라장터 공고 API 의 sucsfbidLwltRate 값만 근거로 씁니다(R26BK01890920
+# 89.6, R26BK01891364 93). 제목이 "(안)"이고 시행일 표기가 없어 첨부 원문이 확인된 공고일
+# (2026-12-09)을 그 판본의 효력 시작으로 두고 종료는 열어 둡니다.
+KSS_MIN_PRICE_RULE_ID = "SERVC_INST_KSS_20261209_CLEANING_SECURITY"
+_SRC_INST_KSS_MIN_PRICE = (
+    "나라장터 공고 R26BK01890920_000(2027년도 등촌동 사옥 청소 용역) 첨부 "
+    "'1. 입찰공고문_2027년도 등촌동 사옥 청소 용역.pdf#쪽 13' "
+    "'2027년도 등촌동 사옥 청소 용역 적격심사 기준표(안)' "
+    "(① 이행실적 50 '200% 이상 50 / 150% 이상 200%미만 45 / 100% 이상 150%미만 40 / "
+    "100% 미만 35', ② 경영상태 50 'A- 이상 50 / BBB+ ~ BBB- 45 / BB+ ~ BB- 40 / "
+    "B+ ~ B- 35 / CCC+ 이하 30', ③ 신인도 적/부 5항목, '합 계 100 부적격 사항 없이 "
+    "종합평점 85점 이상인 자를 낙찰자로 결정'), 공고문 '11. 낙찰자 결정' 가.(문단 44) "
+    "'본 입찰은 총액입찰로서 예정가격 이하 최저가격 입찰자 순으로 적격심사를 실시하여, "
+    "신인도 부적격 사유가 없고 종합평점 85점 이상인 자를 낙찰자로 결정한다', "
+    "붙임 목록 문단 74 '적격심사 기준표 1부'; "
+    "나라장터 공고 R26BK01891364_000(2027년도 등촌동 사옥 경비 용역) 첨부 "
+    "'1. 입찰공고문_2027년도 등촌동 사옥 경비 용역.pdf#쪽 13' 같은 기준표(안)과 "
+    "쪽 4 낙찰자 결정(문단 48); 직접노무비·법정 보험료 감액 금지 문구는 공고문 쪽 2"
+)
+KSS_MIN_PRICE_RULE = EvaluationRule(
+    rule_id=KSS_MIN_PRICE_RULE_ID,
+    service_type="CLEANING_SECURITY",
+    table_name="한국해운조합 적격심사 기준표",
+    description="한국해운조합 적격심사 기준표(안) · 가격 평점 없음 · 비가격 100점 · 85점 통과",
+    effective_date="2026-12-09",
+    source=_SRC_INST_KSS_MIN_PRICE,
+    patterns=("청소용역", "경비용역"),
+    # 기준표에 입찰가격 항목이 없어 하한율도 인쇄되지 않았습니다. 공고 API 값이 있으면
+    # 그 값이 우선하며(rate_source=ANNOUNCEMENT), 규칙은 대표값을 만들지 않습니다.
+    lwlt_rate=None,
+    pass_threshold=Decimal("85"),
+    price_score_absent=True,
+    non_price_items=(
+        NonPriceItem(
+            item="이행실적",
+            max_score=Decimal("50"),
+            basis="최근 3년간 동종 용역 수행 실적 합계액 ÷ 이번 입찰 용역의 예정가격",
+            tiers=(
+                NonPriceTier(label="200% 이상", score=Decimal("50"), lower_ratio=Decimal("2")),
+                NonPriceTier(
+                    label="150% 이상 200%미만",
+                    score=Decimal("45"),
+                    lower_ratio=Decimal("1.5"),
+                    upper_ratio=Decimal("2"),
+                ),
+                NonPriceTier(
+                    label="100% 이상 150%미만",
+                    score=Decimal("40"),
+                    lower_ratio=Decimal("1"),
+                    upper_ratio=Decimal("1.5"),
+                ),
+                NonPriceTier(label="100% 미만", score=Decimal("35"), upper_ratio=Decimal("1")),
+            ),
+            source=f"{_SRC_INST_KSS_MIN_PRICE} ① 이행실적",
+        ),
+        NonPriceItem(
+            item="경영상태",
+            max_score=Decimal("50"),
+            basis="신용평가등급(공고일 기준 유효한 기업신용평가등급)",
+            tiers=(
+                NonPriceTier(label="A- 이상", score=Decimal("50"), grade_floor="A-"),
+                NonPriceTier(label="BBB+ ~ BBB-", score=Decimal("45"), grade_floor="BBB-"),
+                NonPriceTier(label="BB+ ~ BB-", score=Decimal("40"), grade_floor="BB-"),
+                NonPriceTier(label="B+ ~ B-", score=Decimal("35"), grade_floor="B-"),
+                NonPriceTier(label="CCC+ 이하", score=Decimal("30"), grade_ceiling="CCC+"),
+            ),
+            source=f"{_SRC_INST_KSS_MIN_PRICE} ② 경영상태",
+        ),
+    ),
+    disqualification_items=(
+        "4대 사회보험료 완납",
+        "국세·지방세 완납",
+        "최근 3년간 부정당업자 제재·관련법 행정처분 없음",
+        "최근 3년간 중대산업재해 발생 없음",
+        "최근 3년간 동종 용역 계약 중도해지 없음",
+    ),
+    award_basis="예정가격 이하 최저가격 입찰자 순 적격심사",
+    quant_basis=QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED,
+    score_table_source=_SRC_INST_KSS_MIN_PRICE,
+    institution_scope=RULE_SCOPE_INSTITUTION,
+    institution_name="한국해운조합",
+    institution_aliases=("KSA·한국해운조합",),
+)
+# 기준표 제목이 "적격심사 기준표(안)"라 별표 번호가 없습니다. 그래서 이 규칙의 인용 판정은
+# 별표 번호 대신 "총액입찰 + 예정가격 이하 최저가격 + 종합평점 85점" 결정 문구와 발주기관
+# 이름을 함께 봅니다(_ATTACHMENT_CITATION_RULE_IDS).
+_ATTACHMENT_CITATION_RULE_IDS = frozenset({KSS_MIN_PRICE_RULE_ID})
 
 CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     SH_SECURITY_RULE,
@@ -5075,6 +5173,7 @@ CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     KEIMYUNG_FACILITY_RULE,
     KOHOM_RANK_RULE,
     KAC_777_FACILITY_RULE,
+    KSS_MIN_PRICE_RULE,
 )
 
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
@@ -5324,6 +5423,33 @@ def _institution_rank_price_citation(
     return any(name in issuer_document for name in _institution_names(rule))
 
 
+# 별표 번호 없이 "적격심사 기준표" 첨부만 지목하는 기관 기준의 판정 문구입니다. 기준표가
+# 총액입찰·최저가 순 심사·종합평점 85점을 함께 인쇄해야 그 기관의 같은 기준표로 봅니다.
+_ATTACHMENT_DECISION_MARKERS = ("총액입찰", "예정가격이하최저가격", "종합평점85점")
+
+
+def _institution_attachment_citation(
+    rule: EvaluationRule,
+    compacts: Sequence[str],
+    notice_compacts: Sequence[str],
+    spans: Sequence[tuple[str, tuple[int, int]]],
+) -> bool:
+    """별표 번호 없는 첨부 기준표("적격심사 기준표(안)") 인용을 확인합니다.
+
+    (a) 적격심사 문단에서 기준명을 인쇄하고, (b) 문서가 총액입찰·예정가격 이하 최저가격·
+    종합평점 85점 결정 문구를 모두 인쇄하며, (c) 발주기관 이름이 공고문 계열 문서에 적혀
+    있어야 합니다. 기관 이름이 없는 발췌문에는 키를 주지 않아, 다른 기관이 같은 세 문구만
+    옮겨 적은 문서를 이 기관 기준으로 오인하지 않습니다.
+    """
+    if not spans:
+        return False
+    document = "".join(compacts)
+    if not all(marker in document for marker in _ATTACHMENT_DECISION_MARKERS):
+        return False
+    issuer_document = "".join(notice_compacts or compacts)
+    return any(name in issuer_document for name in _institution_names(rule))
+
+
 def _institution_signed_document(rule: EvaluationRule, compacts: Sequence[str]) -> bool:
     """발주기관 이름 바로 뒤에 대표이사 서명 표기가 붙은 문서가 있는지 봅니다."""
     names = _institution_names(rule)
@@ -5424,7 +5550,8 @@ def match_institution_registry_rule_key(
             continue
         annex = _institution_rule_annex(rule)
         rank_rule = rule.rule_id in _RANK_PRICE_CITATION_RULE_IDS
-        if annex is None and not rank_rule:
+        attachment_rule = rule.rule_id in _ATTACHMENT_CITATION_RULE_IDS
+        if annex is None and not rank_rule and not attachment_rule:
             continue
         names = _institution_names(rule)
         qualification_texts = [compact for compact in compacts if "적격심사" in compact]
@@ -5435,9 +5562,13 @@ def match_institution_registry_rule_key(
         ]
         if not spans:
             continue
-        if rank_rule:
-            if _institution_rank_price_citation(rule, compacts, notice_compacts, spans):
-                matched.append(rule.rule_id)
+        if rank_rule and _institution_rank_price_citation(rule, compacts, notice_compacts, spans):
+            matched.append(rule.rule_id)
+            continue
+        if attachment_rule and _institution_attachment_citation(
+            rule, compacts, notice_compacts, spans
+        ):
+            matched.append(rule.rule_id)
             continue
         if annex is None:
             # 위에서 걸러지지만, 별표 번호가 없는 규칙을 아래 인용 판정에 넘기지 않습니다.

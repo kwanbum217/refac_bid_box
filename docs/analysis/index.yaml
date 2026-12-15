@@ -874,6 +874,13 @@ documents:
   note: 한국공항공사 지침 제777호 [별표 2] 시설분야용역 5억원 미만 판본 등록(SERVC_INST_KAC_20260302_FACILITY, 별표 2 B70 k5 기준91 평탄 94%/55점 통과85 하한 87.995). 대상 공고 R26BK01392260_000(김해공항, 2026-03-13)이
     키를 받고, 기관명 붙은 기준 인용·배점표 없는 문서·2026-03-02 이전·2026-08-14 이후는 키 없음. 첨부 발췌본은 기관명·판본 번호 미인쇄라 bare_citation 값 대조 경로로 연결하며,
     발췌본 폴백에 기관 결합 가드를 두어 발주기관·수요기관 표기가 없거나 타기관인 발췌본은 키를 받지 않음(2026-12-14 리뷰 결함 보완)
+- path: docs/analysis/core4_kss_rule_20261214.md
+  date: '2026-12-14'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 한국해운조합 청소·경비 2건(R26BK01890920_000·R26BK01891364_000, 공고일 2026-12-09) 기관 키 신설(SERVC_INST_KSS_20261209_CLEANING_SECURITY). 기준표(안)는 이행실적 50·경영상태 50·신인도 적/부, 합계 100, 85점 통과이며 입찰가격 평점·산식·낙찰하한율·금액 구간이 없어 price_score_absent=True 로 선언. 하한율은 나라장터 sucsfbidLwltRate(89.6·93)만 근거 표기하고 투찰률 추천은 계산하지 않음. 200건 표본 HEAD 대 main 판정 변화 0. 판정용 필드가 repr=False 로 빠지는 지문 사각을 막으려고 dataclasses.fields 전체를 직렬화한 지문 시험 2건(35d4fc600bf913db·8332a45b8222bb52)을 tests/test_core4_kss_rule_20261214.py 에 추가(6절)
+
 - path: docs/analysis/core4_last22_20261214.md
   date: '2026-12-14'
   topic: 기타

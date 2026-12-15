@@ -23,6 +23,13 @@ RULE_SCOPE_VALUES = frozenset({RULE_SCOPE_ALL, RULE_SCOPE_INSTITUTION, RULE_SCOP
 QUANT_BASIS_REGISTRY = "REGISTRY"
 QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED = "AGENCY_DOCUMENT_NOT_LOADED"
 
+# 입찰가격 평점 유무. 기존 규칙은 모두 FORMULA(입찰가격 산식 배점)이고, 기준표가
+# 입찰가격 항목 없이 이행실적·경영상태 등 비가격 항목만 인쇄하고 "예정가격 이하 최저가격
+# 입찰자 순"으로 심사하는 기관 기준만 NONE 입니다. NONE 규칙은 가격 배점한도·평점계수를
+# 선언하지 않고 비가격 배점표(non_price_items)와 통과점수만 선언합니다.
+PRICE_SCORE_FORMULA = "FORMULA"
+PRICE_SCORE_NONE = "NONE"
+
 
 @dataclass(frozen=True)
 class PriceBand:
@@ -52,6 +59,36 @@ class PriceBand:
     # 있으면 언제나 공고값이 우선입니다. 별표가 하한율을 인쇄하지 않아도 기준비율·통과점수·
     # 평점계수가 모두 인쇄되어 계산값이 하나로 확정되는 경우에는 그 계산값을 담습니다.
     lwlt_rate: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class NonPriceTier:
+    """비가격 심사항목 안의 한 행(평점 구간)입니다.
+
+    기준표가 인쇄한 행 순서를 그대로 옮깁니다. 이행실적처럼 금액 배수로 갈리는 항목은
+    lower_ratio(이상)·upper_ratio(미만)를, 경영상태처럼 신용평가등급으로 갈리는 항목은
+    grade_floor(허용되는 가장 낮은 등급)·grade_ceiling(허용되는 가장 높은 등급)을 씁니다.
+    배수가 아닌 항목에 배수를, 등급이 아닌 항목에 등급을 적지 않도록 규칙 선언에서
+    검사합니다.
+    """
+
+    label: str
+    score: Decimal
+    lower_ratio: Decimal | None = None
+    upper_ratio: Decimal | None = None
+    grade_floor: str | None = None
+    grade_ceiling: str | None = None
+
+
+@dataclass(frozen=True)
+class NonPriceItem:
+    """가격 평점이 없는 기준표의 비가격 심사항목 하나(예: 이행실적 50, 경영상태 50)."""
+
+    item: str
+    max_score: Decimal
+    basis: str
+    tiers: tuple[NonPriceTier, ...] = ()
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +207,19 @@ class EvaluationRule:
     # 남을 때만 키를 내므로, 선언한 규칙 밖으로는 번지지 않습니다. 기본 False 이며 repr 에서는
     # 빼서 기존 규칙 상수의 지문(repr 기반)이 바뀌지 않게 합니다.
     bare_citation: bool = field(default=False, repr=False)
+    # 입찰가격 평점이 없는 최저가 적격형 기준표(예: 한국해운조합 적격심사 기준표)를
+    # 표현합니다. True 면 가격 배점한도·평점계수·기준비율·가격 구간을 선언하지 않고,
+    # 비가격 배점표(non_price_items)와 통과점수로만 심사합니다. 낙찰자는 "예정가격 이하
+    # 최저가격 입찰자 순"으로 정해지므로 투찰률을 역산하지 않습니다.
+    # 네 필드는 repr 에서 빼서 기존 규칙 상수의 repr 기반 지문이 바뀌지 않게 합니다
+    # (PriceBand.flat_ratio 와 같은 처리).
+    price_score_absent: bool = field(default=False, repr=False)
+    non_price_items: tuple[NonPriceItem, ...] = field(default=(), repr=False)
+    # 기준표가 적/부로 인쇄한 신인도 항목 이름입니다. 하나라도 부적격이면 종합평점과
+    # 무관하게 낙찰자로 결정하지 않습니다.
+    disqualification_items: tuple[str, ...] = field(default=(), repr=False)
+    # 낙찰자 결정 방식을 원문 문장으로 남깁니다(예: "예정가격 이하 최저가격 입찰자 순").
+    award_basis: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_price_score is not None and self.max_price_score_by_500m is not None:
@@ -240,6 +290,7 @@ class EvaluationRule:
         ):
             raise ValueError("하위 조직 확장은 INSTITUTION 규칙에만 선언할 수 있습니다.")
         self._validate_rank_price_scores()
+        self._validate_non_price_basis()
 
     def _validate_rank_price_scores(self) -> None:
         """순위별 고정 입찰가격 점수 선언의 짝과 순서를 검사합니다.
@@ -271,3 +322,47 @@ class EvaluationRule:
             raise ValueError("순위별 가격점수는 0 이상이어야 합니다.")
         if any(later > earlier for earlier, later in itertools.pairwise(scores)):
             raise ValueError("순위별 가격점수는 순위가 낮을수록 커질 수 없습니다.")
+
+    def _validate_non_price_basis(self) -> None:
+        """입찰가격 평점 없음(non_price_items) 선언의 짝을 검사합니다.
+
+        가격 평점이 없는 규칙은 가격 배점한도·평점계수·가격 구간을 함께 선언할 수 없고,
+        비가격 배점표와 통과점수를 반드시 함께 가져야 합니다. 반대로 비가격 배점표는
+        가격 평점이 없는 규칙에만 붙습니다. 이 검사가 없으면 원문에 없는 가격 산식을
+        규칙에 끼워 넣거나, 통과점수 없이 비가격 표만 남는 선언이 통과합니다.
+        """
+        price_params = (
+            self.max_price_score,
+            self.max_price_score_by_500m,
+            self.multiplier,
+            self.multiplier_by_notice,
+            self.price_bands,
+        )
+        if not self.price_score_absent:
+            if self.non_price_items:
+                raise ValueError("비가격 배점표는 가격 평점이 없는 규칙에만 선언할 수 있습니다.")
+            if self.disqualification_items:
+                raise ValueError(
+                    "신인도 적/부 항목은 가격 평점이 없는 규칙에만 선언할 수 있습니다."
+                )
+            return
+        if any(value is not None for value in price_params):
+            raise ValueError("가격 평점이 없는 규칙에는 입찰가격 배점·산식을 선언할 수 없습니다.")
+        if not self.non_price_items:
+            raise ValueError("가격 평점이 없는 규칙은 비가격 배점표를 함께 선언해야 합니다.")
+        if self.pass_threshold is None:
+            raise ValueError("가격 평점이 없는 규칙은 비가격 통과점수를 함께 선언해야 합니다.")
+        for item in self.non_price_items:
+            if item.max_score <= 0:
+                raise ValueError(f"비가격 항목 배점은 0보다 커야 합니다: {item.item}")
+            for tier in item.tiers:
+                if (
+                    tier.lower_ratio is not None
+                    and tier.upper_ratio is not None
+                    and tier.lower_ratio >= tier.upper_ratio
+                ):
+                    raise ValueError(f"비가격 항목 구간의 하한이 상한 이상입니다: {item.item}")
+                if tier.grade_floor is not None and tier.grade_ceiling is not None:
+                    raise ValueError(
+                        f"신용평가등급 구간은 허용 등급 하나로만 선언합니다: {item.item}"
+                    )
