@@ -42,6 +42,10 @@ from src.app.core.config import settings  # noqa: E402
 from src.app.core.db import SessionLocal  # noqa: E402
 from src.app.core.timeutil import utcnow  # noqa: E402
 from src.app.models.bids import BidAnnouncement, BidResult  # noqa: E402
+from src.app.services.bid_queries import (  # noqa: E402
+    not_cancelled_clause,
+    similar_announcement_latest_filter,
+)
 from src.app.services.kb_builder import rebuild_knowledge_base  # noqa: E402
 from src.app.services.ranking_snapshots import rebuild_ranking_snapshots  # noqa: E402
 from src.app.services.search_index import (  # noqa: E402
@@ -87,14 +91,13 @@ def parse_date_or_datetime(value: str | None) -> datetime | None:
         raise ValueError(f"유효하지 않은 날짜/시각 형식입니다: {value}") from exc
 
 
-def get_db_announcement_notice_numbers(
-    session: Session,
+def _announcement_notice_stmt(
     *,
     collected_since: datetime | None = None,
     start_date: date | None = None,
     end_date: date | None = None,
-) -> set[str]:
-    """대상 구간 DB 공고 식별자(공고번호) 집합을 조회합니다."""
+) -> Any:
+    """대상 구간으로 좁힌 공고번호 조회 문장을 만듭니다."""
     stmt = select(BidAnnouncement.bid_ntce_no)
     if collected_since is not None:
         stmt = stmt.where(BidAnnouncement.collected_at >= collected_since)
@@ -106,8 +109,59 @@ def get_db_announcement_notice_numbers(
             stmt = stmt.where(
                 BidAnnouncement.bid_ntce_dt <= datetime.combine(end_date, datetime.max.time())
             )
+    return stmt
+
+
+def _collect_notice_numbers(session: Session, stmt: Any) -> set[str]:
     rows = session.execute(stmt).scalars().all()
     return {str(r).strip() for r in rows if r}
+
+
+def get_db_announcement_notice_numbers(
+    session: Session,
+    *,
+    collected_since: datetime | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> set[str]:
+    """대상 구간 DB 공고 식별자(공고번호) 집합을 조회합니다.
+
+    차수를 가리지 않으므로 취소공고도 들어옵니다. Meilisearch 공고 색인은 최신
+    차수를 취소 여부와 무관하게 담고 목록 조회에서 is_cancelled 로 거르므로,
+    검색 색인 대조는 이 집합을 씁니다.
+    """
+    stmt = _announcement_notice_stmt(
+        collected_since=collected_since,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    return _collect_notice_numbers(session, stmt)
+
+
+def get_kb_scoped_announcement_notice_numbers(
+    session: Session,
+    *,
+    collected_since: datetime | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> set[str]:
+    """ChromaDB KB 색인 대상과 같은 범위의 DB 공고 식별자 집합을 조회합니다.
+
+    KB 원천(src/app/services/kb_document_builder.py `_latest_announcement_scope`)은
+    공고번호·카테고리별 최신 차수 1행만 남기고 그 차수가 취소공고면 색인하지
+    않습니다. 최신 차수가 취소공고인 공고는 KB 가 일부러 빼는 대상이므로,
+    색인 대조의 DB 쪽 집합에서도 빼야 실제 색인 누락만 남습니다.
+
+    최신 차수·취소 정의는 공고 탐색 목록과 같은 bid_queries 함수를 그대로
+    재사용합니다. 정의를 새로 쓰면 KB 와 대조가 어긋납니다.
+    """
+    stmt = _announcement_notice_stmt(
+        collected_since=collected_since,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    scoped = similar_announcement_latest_filter(stmt).where(not_cancelled_clause())
+    return _collect_notice_numbers(session, scoped)
 
 
 def get_db_result_notice_numbers(
@@ -224,14 +278,15 @@ def verify_reconciliation(
     db_fetcher: Callable[..., set[str]] | None = None,
     db_announcement_fetcher: Callable[..., set[str]] | None = None,
     db_result_fetcher: Callable[..., set[str]] | None = None,
+    db_kb_scope_fetcher: Callable[..., set[str]] | None = None,
     meili_announcement_fetcher: Callable[[], set[str]] | None = None,
     meili_result_fetcher: Callable[[], set[str]] | None = None,
 ) -> dict[str, Any]:
     """저장소마다 그 저장소가 실제로 담는 도메인과 1:1로 차집합을 계산합니다.
 
     세 대조:
-      하나: DB 공고 대 ChromaDB bidding_kb
-      둘: DB 공고 대 Meilisearch announcement
+      하나: DB 공고 대 ChromaDB bidding_kb (KB 원천과 같은 최신 차수·취소 제외 범위)
+      둘: DB 공고 대 Meilisearch announcement (취소공고도 색인되므로 전체 차수)
       셋: DB 낙찰 대 Meilisearch result
     """
     if db_announcement_fetcher is not None:
@@ -278,6 +333,27 @@ def verify_reconciliation(
             end_date=end_date,
         )
 
+    # ChromaDB 색인 대조는 KB 원천이 실제로 색인하는 범위(최신 차수 1행, 최신 차수가
+    # 취소공고인 공고 제외)와 비교합니다. 전체 차수 집합으로 비교하면 KB 가 일부러
+    # 빼는 취소공고가 누락으로 세어져 하류 동기화가 fail-closed 로 멈춥니다.
+    if db_kb_scope_fetcher is not None:
+        db_kb_scope_nos = db_kb_scope_fetcher(
+            db,
+            collected_since=collected_since,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    elif db_announcement_fetcher is not None or db_fetcher is not None:
+        # 호출자가 주입한 집합은 그 자체가 대조 도메인이므로 그대로 씁니다.
+        db_kb_scope_nos = db_announcement_nos
+    else:
+        db_kb_scope_nos = get_kb_scoped_announcement_notice_numbers(
+            db,
+            collected_since=collected_since,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
     chroma_notice_nos = (
         chroma_fetcher() if chroma_fetcher is not None else get_chroma_indexed_notice_numbers()
     )
@@ -294,7 +370,7 @@ def verify_reconciliation(
     else:
         meili_result_nos = get_meilisearch_notice_numbers("result")
 
-    diff_chroma_announcement = db_announcement_nos - chroma_notice_nos
+    diff_chroma_announcement = db_kb_scope_nos - chroma_notice_nos
     diff_meili_announcement = db_announcement_nos - meili_announcement_nos
     diff_meili_result = db_result_nos - meili_result_nos
 
@@ -311,6 +387,7 @@ def verify_reconciliation(
         "missing_in_chroma": diff_chroma_announcement,
         "missing_in_meili": diff_meili_result,
         "db_announcement_count": len(db_announcement_nos),
+        "db_kb_scope_count": len(db_kb_scope_nos),
         "db_result_count": len(db_result_nos),
         "meili_announcement_count": len(meili_announcement_nos),
         "meili_result_count": len(meili_result_nos),
@@ -352,6 +429,7 @@ def execute_consistency_check(
     db_fetcher: Callable[..., set[str]] | None = None,
     db_announcement_fetcher: Callable[..., set[str]] | None = None,
     db_result_fetcher: Callable[..., set[str]] | None = None,
+    db_kb_scope_fetcher: Callable[..., set[str]] | None = None,
     meili_announcement_fetcher: Callable[[], set[str]] | None = None,
     meili_result_fetcher: Callable[[], set[str]] | None = None,
 ) -> dict[str, Any]:
@@ -366,6 +444,7 @@ def execute_consistency_check(
         db_fetcher=db_fetcher,
         db_announcement_fetcher=db_announcement_fetcher,
         db_result_fetcher=db_result_fetcher,
+        db_kb_scope_fetcher=db_kb_scope_fetcher,
         meili_announcement_fetcher=meili_announcement_fetcher,
         meili_result_fetcher=meili_result_fetcher,
     )
@@ -376,7 +455,10 @@ def execute_consistency_check(
         errors = []
         if missing_chroma_ann:
             sample = sorted(missing_chroma_ann)[:5]
-            errors.append(f"ChromaDB 공고 누락 {len(missing_chroma_ann):,}건 (예시: {sample})")
+            errors.append(
+                f"ChromaDB 공고 누락 {len(missing_chroma_ann):,}건 "
+                f"(KB 색인 대상 기준, 예시: {sample})"
+            )
         if missing_meili_ann:
             sample = sorted(missing_meili_ann)[:5]
             errors.append(f"Meilisearch 공고 누락 {len(missing_meili_ann):,}건 (예시: {sample})")
@@ -401,6 +483,7 @@ def run_reconciliation(
     db_fetcher: Callable[..., set[str]] | None = None,
     db_announcement_fetcher: Callable[..., set[str]] | None = None,
     db_result_fetcher: Callable[..., set[str]] | None = None,
+    db_kb_scope_fetcher: Callable[..., set[str]] | None = None,
     meili_announcement_fetcher: Callable[[], set[str]] | None = None,
     meili_result_fetcher: Callable[[], set[str]] | None = None,
 ) -> int:
@@ -469,6 +552,7 @@ def run_reconciliation(
             db_fetcher=db_fetcher,
             db_announcement_fetcher=db_announcement_fetcher,
             db_result_fetcher=db_result_fetcher,
+            db_kb_scope_fetcher=db_kb_scope_fetcher,
             meili_announcement_fetcher=meili_announcement_fetcher,
             meili_result_fetcher=meili_result_fetcher,
         ),
