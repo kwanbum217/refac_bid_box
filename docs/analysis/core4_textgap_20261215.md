@@ -1,10 +1,11 @@
 # core4 텍스트 공백 원인 분류 (TEXTGAP)
 
 > **작성일**: 2026-12-15
-> **작업**: task_010f25a7b296 (core4_textgap_20261215) 1단계 분류, task_fc64fd43f030 (core4_fetch_new_20261215) 2단계 수집·재판정, run_83eecd474fcf
+> **수정일**: 2026-12-15
+> **작업**: task_010f25a7b296 (core4_textgap_20261215) 1단계 분류, task_fc64fd43f030 (core4_fetch_new_20261215) 2단계 수집·재판정, task_69bae32016d3 (core4_newgap2_20261215) 3단계 키 없음 2건 재판정, run_83eecd474fcf
 > **범위**: 2026-11-01 이후 4개 업종(파견·경비·위생관리·유료직업소개) 적격심사 후보 공고 가운데 공유 텍스트 저장소에 원문이 없는 공고
 > **선행**: `docs/handoff/handoff_20261214b_close.md`, `docs/analysis/core4_t3_resource_20261214.md`
-> **코드 변경**: 없음(조사 문서·목록·증거 스크립트 전용). 운영 DB 는 SELECT 만. 2단계에서 공유 텍스트 저장소 쓰기와 나라장터 첨부 수집은 승인 범위 안에서 수행했다(9장).
+> **코드 변경**: 3단계에서 첨부 OCR 렌더 배율 한 곳만 고쳤다(`src/app/services/attachments/extract.py`, 10.2). 1·2단계는 조사 문서·목록·증거 스크립트 전용이었다. 운영 DB 는 전 단계 SELECT 만이고, 공유 텍스트 저장소 쓰기는 2단계 수집과 3단계 `--refetch` 1 건으로 한정했다(9장·10장).
 
 ---
 
@@ -236,6 +237,102 @@ DB 에만 원문이 있던 1 건은 `--refetch` 로 단독 재수집해 저장�
 
 ### 9.6 다음 단계
 
-1. **키 없음 2 건 처리**가 다음 과업이다. `R26BK01900096_000` 은 환경부고시 「건설폐기물처리용역 적격업체 평가기준」 경로에 규칙 키를 붙이는 문제이고, `R26BK01903664_000` 은 스캔 PDF OCR 확보가 선행 조건이다.
+1. **키 없음 2 건 처리**가 다음 과업이었다. 3단계에서 처리했다(10 장). `R26BK01900096_000` 은 4 개 업종이 아닌 공고로 확정해 분모에서 빼고, `R26BK01903664_000` 은 스캔 PDF OCR 확보 뒤 대구광역시 예규 제223호 별표 1 키를 붙였다.
 2. 형식 미지원 5 첨부는 판정 근거가 아니므로 재추출 우선순위가 낮다. 배포용·암호 문서 대기 목록은 비어 있다.
 3. 12-15 이후 등록분은 이번 스냅샷 밖이다. 재판정 전에 모집단을 다시 뽑아야 한다.
+
+---
+
+## 10. 3단계: 키 없음 2건 원문 확정 (NEWGAP2)
+
+> **3단계 작업**: task_69bae32016d3 (core4_newgap2_20261215)
+> **범위**: 2단계에서 `rule_key` 없이 남은 2 건의 원인을 원문으로 확정하고, 원문 근거가 있으면 키를 붙이는 구현까지, 없으면 사유를 문서로 남긴다
+> **코드 변경**: `src/app/services/attachments/extract.py` 첨부 OCR 렌더 배율 1 곳. 운영 DB 는 SELECT 만. 공유 텍스트 저장소는 `--refetch` 1 건(재추출 2 회)만 썼다
+> **증거**: `.orca/evidence/core4_newgap2/`(진단·수집·재판정·재비교 스크립트와 결과)
+
+### 10.1 R26BK01900096_000: 4개 업종이 아니어서 분모에서 제외
+
+이 공고는 **파견·경비·위생관리·유료직업소개 어디에도 속하지 않는다.** 키가 없는 것이 결함이 아니라, 모집단 정의가 낱말 하나로 잘못 잡은 사례다.
+
+| 확인 항목 | 값 | 근거 |
+| --- | --- | --- |
+| 공고명 | 심청소하천 정비사업 건설폐기물 처리 용역(총괄 및 1차분) | `bid_announcements.bid_ntce_nm` |
+| 분류(대>중>세) | 폐기물 처리 및 재활용서비스 > 폐기물 처리 > 건설폐기물처리서비스 | `raw_data.pubPrcrmnt*ClsfcNm` |
+| 업종 제한 | `N`(제한 없음) | `raw_data.indstrytyLmtYn` |
+| 업종 코드 행 | 0 건 | `bid_announcement_license_limits` SELECT |
+| 공고명 낱말 매칭 | `청소` 1 개뿐 | `src/rag/industry_terms.py:115` `title_has_industry_work` |
+| 원문이 지목한 기준 | 「건설폐기물처리용역 적격업체 평가기준」(환경부고시), 낙찰하한율 86.745%, 종합평점 95점 | `1.공고서(심청소하천).hwpx#문단 28` |
+
+- 낱말 매칭 `청소` 는 하천 이름 **"심청소하천"** 의 부분 문자열이다. `심청소하천` 에서 `소하천` 을 떼면 낱말 매칭이 사라진다.
+- 업종 코드 12 개(1172 파견, 1164·1167·1165·1168·2775·1166 경비, 1162 위생관리, 5603·5604·5601·5602 직업소개) 중 붙은 코드가 없고, 원문도 건설폐기물 처리(수집·운반·중간처리) 용역이다.
+- 처리: **키를 붙이지 않고 모집단 분모에서 제외한다.** 환경부고시 기준은 4 개 업종 범위 밖이라 규칙 레지스트리에 키를 만들지 않는다(사용자 결정: 4 개 업종 적격심사 커버리지 100%).
+- 후속: 같은 오분류를 막으려면 공고명 낱말 규칙의 잡음 목록에 `소하천` 을 더해야 한다. `src/rag/industry_terms.py` 는 이 Task 쓰기 범위가 아니어서 손대지 않았다.
+- 증거: `.orca/evidence/core4_newgap2/industry_096.py`, `industry_096.json`
+
+### 10.2 R26BK01903664_000: 원문 근거를 확보해 키를 붙였다
+
+원인은 두 단계였고 둘 다 확인해 고쳤다.
+
+| 단계 | 현상 | 원인 | 확인 |
+| --- | --- | --- | --- |
+| 1 | `1. 입찰공고문(안).pdf`(5.1 MB)의 7 쪽이 모두 0 자 | 쪽 전체가 스캔 이미지라 `pdfplumber` 가 글자를 못 읽음 | `ocr_probe_worktree.json`(7 쪽 0 자) |
+| 1-1 | 스캔 쪽을 읽어 줄 OCR 경로가 조용히 꺼짐 | `DOCUMENT_OCR_MODEL_DIR` 기본값이 `<워크트리>/data/ocr_models` 이고 격리 워크트리에는 `data` 자산이 없다. 모델 파일이 없어 `OcrUnavailableError` 가 나고 `extract.py` 는 빈 텍스트를 그대로 둔다 | 같은 파일 `engine: unavailable`. 주 저장소 모델 디렉터리를 가리키면 `engine: ok` |
+| 2 | 모델을 붙여도 키가 안 붙음 | 기본 렌더 배율 2.0 은 A4 쪽을 1,684 px 로 그려, 파란 강조로 인쇄된 **별표 1 인용 블록**을 통째로 놓친다 | `ocr_probe_main_model.json`(3 쪽 600 자, `대구광역시`·`예규` 인식, `별표 1` 미인식) |
+
+- OCR 은 새 라이브러리 없이 쓸 수 있다. `rapidocr`·`onnxruntime`·`pypdfium2` 가 이미 설치돼 있고, 주 저장소 `data/ocr_models/korean_PP-OCRv5_rec_mobile.onnx`(13 MB)의 해시가 `ocr.MODEL_FILES` 기대값과 맞는다.
+- 코드 수정은 `src/app/services/attachments/extract.py` 한 곳이다. 첨부 쪽을 긴 변 2,200 px 까지(그 상한 안에서 최대 3 배) 그리도록 `_ocr_render_scale` 과 `ATTACHMENT_OCR_MAX_RENDER_SIDE` 를 두고 `page.render` 에 물렸다. 신용평가서 등 다른 경로가 쓰는 `src/app/services/document_extraction/ocr.py` 의 기본 배율·상한은 그대로 둔다.
+
+| 렌더 배율(A4 쪽 폭) | 3 쪽 인식 문자 | `대구광역시`·`예규 제223호` | `별표 1` | 판정 `rule_key` |
+| --- | --- | --- | --- | --- |
+| 2.0 (1,684 px) 수정 전 기본 | 600 | 인식 | 미인식 | 없음 |
+| 2.375 (2,000 px) 이전 상한 | 717 | 깨짐(`('기 릉응 음`) | 인식 | 없음 |
+| 2.613 (2,200 px) 수정 후 | 734 | 인식 | 인식 | `SERVC_LOCAL_DAEGU_20220930_ATTACH_01` |
+
+원문은 3 쪽 다 항에 이렇게 인쇄돼 있다(OCR 로 확보, 스캔 이미지라 검색 불가).
+
+> 적격심사기준은 「대구광역시 일반용역 적격심사 세부기준(예규 제223호) [별표1] 단순노무 일반용역 적격심사 평가 기준 추정가격 2억원 이상 심사 항목 및 배점한도」가 적용되며, 같은 규정에 의하여 예정가격 이하 낙찰하한율 이상의 최저가로 입찰한 자 순으로 심사하여 종합평점이 85점 이상인 자를 낙찰자로 선정합니다.
+
+- 인용 판본은 **예규 제223호**(시행 2022-09-30), 적용 별표는 **별표 1 단순노무**, 금액 구간은 **추정가격 2 억원 이상**(추정가격 787,700,702 원), 통과점수 85 점, 낙찰하한율 87.745%(1 쪽)다. 대구광역시 기준 제2조는 시설물경비용역을 단순노무 일반용역으로 정의하므로 경비용역이 별표 1 에 걸리는 것도 원문과 맞는다.
+- 판정: `qualification` / `SERVC_LOCAL_DAEGU_20220930_ATTACH_01` / `standard_ref=별표 1`, 인용 위치 `1. 입찰공고문(안).pdf` 쪽 3.
+
+| 재판정 | verdict | rule_key | 저장 문단 |
+| --- | --- | --- | --- |
+| 2단계(수정 전) | `undetermined`(`standard_name_only`) | 없음 | 47 |
+| 3단계(수정 후) | `qualification` | `SERVC_LOCAL_DAEGU_20220930_ATTACH_01` | 54 |
+
+- 재수집 때 걸린 함정: `scripts/text_store.py` 의 해시 캐시(`load_hash`)는 저장해 둔 `extractor_version` 을 읽을 때 대조하지 않는다. 그래서 추출기를 고쳐도 0 자 7 쪽 캐시를 그대로 재사용한다. 이번에는 해당 첨부(sha256 `d19e8f546660f5595d6ca0c105d3b5a36cfd5b566c81688f0a17e49ac3b937fd`)의 해시 캐시 1 건을 지우고 `--refetch` 로 다시 추출했다(배율 수정 전 1 회, 수정 후 1 회).
+- 후속: 해시 캐시가 `extractor_version` 을 대조하도록 `scripts/text_store.py`·`scripts/reclass_batch.py` 를 고쳐야 같은 수작업이 반복되지 않는다. 이 Task 쓰기 범위 밖이다.
+- 증거: `.orca/evidence/core4_newgap2/ocr_probe.py`, `ocr_scale26.json`, `refetch_3664.jsonl`(2.375 배율 실패), `refetch_3664b.jsonl`(최종), `notice_p3.png`(3 쪽 원문)
+
+### 10.3 대상 2건 밖의 판정은 바뀌지 않았다
+
+2단계 대상 113 건을 현재 저장소 텍스트로 다시 판정해 2단계 결과와 맞대었다.
+
+| 확인 | 값 |
+| --- | --- |
+| 비교 건수 | 113 |
+| `verdict`·`rule_key`·`pass_score` 가 달라진 건수 | 1(대상 2 건 중 `R26BK01903664_000`) |
+| 대상 2 건 밖 변화 | 0 |
+
+- `R26BK01900096_000` 은 2단계와 같이 `qualification` + `rule_key` 없음이다. 4 개 업종이 아니라 분모에서 빼는 것이므로 판정값 자체는 건드리지 않았다.
+- 증거: `.orca/evidence/core4_newgap2/rejudge_113.jsonl`, `recompare.py`, `recompare.json`
+
+### 10.4 검증
+
+| 확인 | 명령 | 결과 |
+| --- | --- | --- |
+| 새 시험 | `uv run pytest tests/test_core4_newgap2_20261215.py -q` | 4 passed |
+| 전체 시험 | `uv run pytest tests/ -q -m "not data_assets"` | 14,477 passed, 41 skipped, 4 deselected, 2 xfailed |
+| 타입 | `uv run mypy src` | 214 files, no issues |
+| 규칙 정합성 | `python3 scripts/validate_agent_rules.py --quiet` | 23/23 통과 |
+| 대상 2 건 외 무변화 | `.orca/evidence/core4_newgap2/recompare.py` | 113 건 중 변화 1 건(대상) |
+| `rule_key` 조작 없음 | `refetch_3664b.jsonl` 대조 | `judge_notice_texts` 반환값 그대로 |
+
+- 새 시험 4 건 중 2 건(렌더 배율)은 이번에 바뀐 동작을 단언한다. 기준 코드(`HEAD`)에는 `_ocr_render_scale`·`ATTACHMENT_OCR_MAX_RENDER_SIDE` 가 없어(`git show HEAD:src/app/services/attachments/extract.py` 검색 0 건) 그 두 시험은 기준 코드에서 실패한다. 나머지 2 건은 각각 키 부착 경로와 억지 키 금지를 고정하는 회귀 시험이다.
+- 전체 시험은 주 저장소 `.env` 를 주입하지 않은 상태로 돌렸다. 주입하면 `INDUSTRY_SCAN_ENABLED` 등 환경변수 때문에 이번 변경과 무관한 기존 5 시험이 실패한다(주입 없이 84 건 모두 통과 확인).
+
+### 10.5 남은 일
+
+1. `scripts/text_store.py` 해시 캐시가 `extractor_version` 을 대조하도록 고쳐, 추출기 변경 시 자동 재추출되게 한다(이 Task 범위 밖).
+2. `src/rag/industry_terms.py` 잡음 목록에 `소하천` 을 더해 하천 이름으로 청소 라벨이 붙지 않게 한다(이 Task 범위 밖).
+3. 격리 워크트리에서 수집할 때 OCR 모델 경로(`DOCUMENT_OCR_MODEL_DIR`)를 주 저장소로 잡는 절차를 Makefile 또는 수집 문서에 넣는다. 지금은 프로세스 환경변수로만 지정한다.

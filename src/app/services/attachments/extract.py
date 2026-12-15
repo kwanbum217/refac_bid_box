@@ -54,6 +54,12 @@ ZIP_RATIO_MIN_BYTES = 1024 * 1024
 OCR_MIN_TEXT_CHARS = 20
 OCR_MAX_PAGES_PER_FILE = 10
 OCR_TIME_LIMIT_SECONDS = 15.0
+# 첨부 PDF 는 기본 배율 2.0(A4 쪽 1684px) 대신 긴 변 2200px 까지 키워 그립니다.
+# 2.0 에서는 강조 표시된 작은 인용 블록을 통째로 놓쳤습니다(2026-12-15 대구
+# 시설물경비용역 공고문 3쪽의 예규 제223호·별표 1 인용). 상한 2200px 는 A4 쪽을
+# 약 2.6배로 그리는 크기이며, 쪽 이미지 메모리는 여전히 상한으로 묶입니다.
+ATTACHMENT_OCR_RENDER_SCALE = 3.0
+ATTACHMENT_OCR_MAX_RENDER_SIDE = 2200
 
 PDF = "pdf"
 HWPX = "hwpx"
@@ -210,6 +216,14 @@ def _non_space_length(text: str) -> int:
     return sum(1 for char in text if not char.isspace())
 
 
+def _ocr_render_scale(width: float, height: float) -> float:
+    """첨부 쪽 하나를 그릴 배율. 긴 변이 첨부 렌더 상한을 넘지 않게 줄입니다."""
+    longest = max(width, height)
+    if longest <= 0:
+        return ATTACHMENT_OCR_RENDER_SCALE
+    return min(ATTACHMENT_OCR_RENDER_SCALE, ATTACHMENT_OCR_MAX_RENDER_SIDE / longest)
+
+
 def _ocr_page_texts(data: bytes, page_numbers: list[int]) -> dict[int, str]:
     """지정한 1부터 시작하는 쪽 번호만 기존 OCR 엔진으로 읽습니다.
 
@@ -233,7 +247,7 @@ def _ocr_page_texts(data: bytes, page_numbers: list[int]) -> dict[int, str]:
                 break
             page = pdf[page_number - 1]
             try:
-                bitmap = page.render(scale=ocr._render_scale(page.get_width(), page.get_height()))
+                bitmap = page.render(scale=_ocr_render_scale(page.get_width(), page.get_height()))
                 try:
                     image = np.array(bitmap.to_numpy())
                 finally:
