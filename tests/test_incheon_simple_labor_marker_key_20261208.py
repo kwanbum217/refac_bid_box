@@ -328,7 +328,6 @@ def test_reclass_batch_passes_notice_date_to_judge(tmp_path: Path) -> None:
     assert seen == [date(2025, 12, 15), None]
 
 
-CACHE_TEXT_DIR = Path(".cache/manual_eval/texts")
 _CACHED_NOTICES = {
     "R25BK01219067_000": INCHEON_OLD_SIMPLE,
     "R25BK01233284_000": INCHEON_OLD_SIMPLE,
@@ -340,22 +339,23 @@ _CACHED_NOTICES = {
 
 
 def test_cached_priority_notices_rule_keys() -> None:
-    """첨부 원문 캐시가 있으면 대상 6건의 실제 문단으로 키를 다시 확인합니다."""
+    """공유 텍스트 저장소에 원문이 있으면 대상 6건의 실제 문단으로 키를 다시 확인합니다."""
     import gzip
     import json
 
     import pytest
 
+    from scripts.text_store import find_notice_file, resolve_text_store_root
     from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
 
-    missing = [
-        name for name in _CACHED_NOTICES if not (CACHE_TEXT_DIR / f"{name}.json.gz").is_file()
-    ]
+    store = resolve_text_store_root()
+    paths = {name: find_notice_file(store, *name.rsplit("_", 1)) for name in _CACHED_NOTICES}
+    missing = [name for name, path in paths.items() if path is None]
     if missing:
-        pytest.skip(f"첨부 원문 캐시 없음: {missing}")
+        pytest.skip(f"공유 텍스트 저장소에 첨부 원문 없음: {missing}")
 
     for name, expected in _CACHED_NOTICES.items():
-        with gzip.open(CACHE_TEXT_DIR / f"{name}.json.gz", "rt", encoding="utf-8") as handle:
+        with gzip.open(paths[name], "rt", encoding="utf-8") as handle:
             payload = json.load(handle)
         segments = [
             TextSegment(

@@ -115,9 +115,12 @@ flowchart LR
 읽기는 동작하고, 쓰기는 그 경로 아래 `notices/`, `hashes/` 로만 간다. 옛 파일을
 덮어쓰지 않는다.
 
-이번 범위가 아닌 소비자는 옛 캐시를 계속 읽어도 된다: `scripts/copilot_payment_deduction_survey.py`,
-`scripts/judge_llm_review.py`, `scripts/measure_manual_eval_pin.py`,
-`scripts/load_method_reclass.py`. 옛 캐시는 지우지 않는다.
+`scripts/judge_llm_review.py` 와 `scripts/copilot_payment_deduction_survey.py` 도
+2026-12-15 에 공유 저장소 기본값으로 전환했다(병합 67d4099b). 자동 판정 고리 수집
+단계가 옛 `reclass_batch` 캐시를 읽던 경로가 이로써 끊겼다. `scripts/measure_manual_eval_pin.py`
+와 `scripts/load_method_reclass.py` 는 `texts/` 가 아니라 `.cache/*/out.jsonl`,
+`results*.jsonl` 을 읽으므로 대상이 아니다. 옛 캐시 세 곳(`.cache/reclass_batch/texts`,
+`.cache/k2/texts`, `.cache/manual_eval/texts`)은 사용자 승인(2026-12-15)에 따라 지웠다.
 
 ---
 
