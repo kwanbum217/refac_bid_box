@@ -30,9 +30,7 @@
     "refetch_request_budget": 15000,
     "max_attachment_files": 4,
     "download_timeout_seconds": 20.0,
-    "text_cache_fallbacks": [
-      ".cache/k2/texts"
-    ]
+    "text_cache_fallbacks": []
   },
   "deploy": {
     "health_url": "http://127.0.0.1:8000/api/v1/health/ready",

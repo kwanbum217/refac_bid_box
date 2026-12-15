@@ -28,6 +28,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.text_store import (  # noqa: E402
+    DEFAULT_TEXT_STORE,
+    find_notice_file,
+    notice_path,
+    resolve_text_store_root,
+)
+
 SCHEMA_VERSION = "JUDGE_AUTOPILOT_STATE_V1"
 CACHE_UNUSABLE_STATES = ("missing", "corrupt", "bad_format")
 STAGES = (
@@ -71,7 +82,9 @@ BYPASS_ENV_PREFIX = "BYPASS_"
 # orca 가 호출 터미널을 요구하는 명령에 넘길 sender 핸들. 실행기 자신의 터미널이
 # 없으면(launchd·일반 셸) 이 실행 전용 앵커 터미널을 만들어 쓴다.
 ORCA_SENDER_ENV = "ORCA_TERMINAL_HANDLE"
-GATE_TEXT_CACHE = ".cache/reclass_batch/texts"
+# 주 저장소 공유 텍스트 저장소(scripts/text_store.py). 세 캐시를 하나로 합쳤으므로
+# 보조 캐시 경로는 설정에 두지 않는다.
+GATE_TEXT_CACHE = DEFAULT_TEXT_STORE
 GATE_GOLD_CODE = "consensus"
 GATE_GOLD_VERDICTS = {
     "qualification": "positive",
@@ -1031,7 +1044,21 @@ class Autopilot:
         text_cache = self.config.get("text_cache")
         if not text_cache:
             return []
-        return ["--text-cache", str(self.repo_root / str(text_cache))]
+        return ["--text-cache", str(self._text_cache_root())]
+
+    def _text_cache_root(self) -> Path:
+        """공고 첨부 텍스트 저장소 경로.
+
+        설정에 경로가 있으면 ``repo_root`` 기준으로 푼다(기존 동작). 없으면 공유
+        저장소 기본값을 쓰며, 그때는 ``repo_root`` 가 워크트리여도 주 저장소 루트
+        아래 저장소를 본다. 후보 워크트리에는 gitignore 대상 저장소가 없고, 운영
+        판정은 언제나 주 저장소의 저장소를 읽어야 하기 때문이다.
+        """
+        value = self.config.get("text_cache")
+        if value:
+            path = Path(str(value)).expanduser()
+            return path if path.is_absolute() else self.repo_root / path
+        return resolve_text_store_root(None, start=self.repo_root)
 
     @staticmethod
     def _verify_judge_results(path: Path) -> int:
@@ -1753,7 +1780,7 @@ risk: high
         for item in self.context.get("selected_candidates") or []:
             if isinstance(item, Mapping):
                 targeted.update(str(key) for key in item.get("notice_keys") or [])
-        text_cache = self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)
+        text_cache = self._text_cache_root()
         bundle = self.paths["work_dir"] / "gate_gold"
         texts = bundle / "texts"
         if bundle.exists():
@@ -1771,9 +1798,10 @@ risk: high
             verdict = GATE_GOLD_VERDICTS.get(expected)
             if not bid_no or not order or verdict is None:
                 raise AutopilotError(f"합의 골드 항목을 게이트 형식으로 바꿀 수 없습니다: {key}")
-            source = text_cache / f"{bid_no}_{order}.json.gz"
-            if not source.is_file():
-                raise AutopilotError(f"합의 골드 공고의 텍스트 캐시가 없습니다: {source}")
+            source = find_notice_file(text_cache, bid_no, order)
+            if source is None:
+                missing = notice_path(text_cache, bid_no, order)
+                raise AutopilotError(f"합의 골드 공고의 텍스트 캐시가 없습니다: {missing}")
             shutil.copyfile(source, texts / source.name)
             records.append(
                 {
@@ -2123,10 +2151,12 @@ risk: high
                 # 못한다. 요청 상한에서 스스로 멈춰 남은 공고를 미해결로 남긴다.
                 "--refetch-request-budget",
                 str(request_budget),
-                # 후보 워크트리에는 gitignore 대상인 텍스트 캐시가 없다. 주 저장소 캐시를 쓴다.
+                # 후보 워크트리에는 gitignore 대상인 텍스트 저장소가 없다. 주 저장소
+                # 공유 저장소를 쓴다.
                 "--text-cache",
-                str(self.repo_root / str(self.config.get("text_cache") or GATE_TEXT_CACHE)),
-                # reclass_batch 캐시에 없는 공고 대부분이 k2 캐시에 있다. 먼저 읽어 재수집을 줄인다.
+                str(self._text_cache_root()),
+                # 세 캐시를 공유 저장소 하나로 합쳤으므로 기본 보조 경로는 없다.
+                # 설정에 보조 경로가 남아 있으면 그대로 넘긴다.
                 *[
                     item
                     for path in shadow_settings.get("text_cache_fallbacks") or ()

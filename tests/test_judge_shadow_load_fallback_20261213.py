@@ -50,8 +50,12 @@ def test_fallback_cache_hit_avoids_refetch(isolated_db, tmp_path: Path) -> None:
     assert _method_row_count(isolated_db, RULE_VERSION) == 1
 
 
-def test_autopilot_config_lists_k2_fallback() -> None:
+def test_autopilot_config_has_no_separate_text_cache_fallback() -> None:
+    """세 캐시를 공유 저장소 하나로 합쳤으므로 보조 캐시 경로를 두지 않는다."""
     config = json.loads(
         (Path(__file__).parents[1] / "config/judge_autopilot.json").read_text(encoding="utf-8")
     )
-    assert ".cache/k2/texts" in config["shadow"]["text_cache_fallbacks"]
+    from scripts.text_store import DEFAULT_TEXT_STORE
+
+    assert config["shadow"]["text_cache_fallbacks"] == []
+    assert DEFAULT_TEXT_STORE == "data/text_store"
