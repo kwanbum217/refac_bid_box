@@ -486,7 +486,7 @@ def test_screen_message_keeps_six_lines_when_lwlt_is_missing() -> None:
 # (tests/test_evaluation_rules_split_invariance.py)에는 이 값들이 드러나지 않습니다.
 # 아래 지문은 dataclasses.fields 전체를 이름과 값으로 직렬화해 해시하므로, 판정용 필드가
 # 바뀌면 시험이 실패합니다. 기존 규칙 지문 기대값은 건드리지 않습니다.
-EXPECTED_KSS_RULE_FIELD_FINGERPRINT = "5655c85bd3cdbdf7"
+EXPECTED_KSS_RULE_FIELD_FINGERPRINT = "35d4fc600bf913db"
 EXPECTED_KSS_JUDGING_FIELDS_FINGERPRINT = "8332a45b8222bb52"
 
 # 이 규칙의 통과·탈락과 API 차단 분기가 실제로 읽는 필드입니다.

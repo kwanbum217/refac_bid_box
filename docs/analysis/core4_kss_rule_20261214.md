@@ -133,11 +133,17 @@
 
 | 시험 | 대상 | 기대값 |
 | --- | --- | --- |
-| `test_kss_rule_all_dataclass_fields_fingerprint_is_pinned` | `EvaluationRule` 필드 전체(중첩 `NonPriceItem`·`NonPriceTier` 포함) | `5655c85bd3cdbdf7` |
+| `test_kss_rule_all_dataclass_fields_fingerprint_is_pinned` | `EvaluationRule` 필드 전체(중첩 `NonPriceItem`·`NonPriceTier` 포함) | `35d4fc600bf913db` |
 | `test_kss_rule_judging_fields_fingerprint_is_pinned` | 판정에 쓰는 `price_score_absent`·`non_price_items` | `8332a45b8222bb52` |
 
 - 직렬화한 필드 이름 집합이 `dataclasses.fields` 와 같은지도 단언합니다. 지문 입력에서
   필드를 슬쩍 빼는 회귀가 통과하지 못하게 하기 위해서입니다.
+- 2026-12-15 main 병합(b93aef6d) 뒤 `EvaluationRule` 에 `price_rank_scores`·`bare_citation`
+  필드가 생겨 전체 필드 지문이 `5655c85bd3cdbdf7` 에서 `35d4fc600bf913db` 로 달라졌습니다.
+  이 규칙의 값이 바뀐 것이 아니라 필드 집합이 커진 결과이며, 판정용 필드 지문은 그대로입니다.
+  같은 이유로 `tests/test_evaluation_rules_split_invariance.py` 의 4개 업종 인용 기준 벌
+  기대 목록에 `SERVC_INST_KSS_20261209_CLEANING_SECURITY` 1건과 지문
+  `08c063845960f008` 을 함께 맞췄습니다.
 - 비가격 배점표 한 행의 점수만 바꿔도 두 지문이 모두 달라집니다(이행실적 45 -> 46 확인).
 - `PriceBand.flat_ratio` 처럼 이전부터 `repr=False` 인 필드는 이번 범위에서 고치지 않았습니다.
 

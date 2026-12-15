@@ -5432,7 +5432,7 @@ def _institution_attachment_citation(
     rule: EvaluationRule,
     compacts: Sequence[str],
     notice_compacts: Sequence[str],
-    spans: Sequence[tuple[int, int]],
+    spans: Sequence[tuple[str, tuple[int, int]]],
 ) -> bool:
     """별표 번호 없는 첨부 기준표("적격심사 기준표(안)") 인용을 확인합니다.
 

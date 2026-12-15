@@ -445,6 +445,11 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
     2026-12-15 한국공항공사 지침 제777호 시설분야 5억원 미만 규칙
     (SERVC_INST_KAC_20260302_FACILITY)을 더했습니다. bare_citation 은 repr 에서 빠지므로
     그 값은 tests/test_core4_kac_777_20261214.py 가 확인합니다.
+
+    2026-12-15 한국해운조합 적격심사 기준표(안) 규칙
+    (SERVC_INST_KSS_20261209_CLEANING_SECURITY)을 더했습니다. 이 규칙의 판정용 필드
+    (price_score_absent·non_price_items)는 repr 에서 빠지므로 그 값은
+    tests/test_core4_kss_rule_20261214.py 의 dataclasses.fields 지문 시험이 확인합니다.
     """
     rules = evaluation_rules_institution.CORE4_CITATION_INSTITUTION_RULES
     ids = [rule.rule_id for rule in rules]
@@ -454,9 +459,10 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
         "SERVC_INST_KEIMYUNG_20260109_FACILITY",
         "SERVC_INST_KOHOM_20240411_RANK",
         "SERVC_INST_KAC_20260302_FACILITY",
+        "SERVC_INST_KSS_20261209_CLEANING_SECURITY",
     ]
     digest = hashlib.sha256(repr(rules).encode()).hexdigest()[:16]
-    assert digest == "c6e32266c3af2d2d"
+    assert digest == "08c063845960f008"
 
 
 def test_new_modules_import_without_evaluation_rules() -> None:
