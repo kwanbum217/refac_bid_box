@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 import random
 import sys
@@ -21,6 +20,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.reclass_batch import cache_unit_pair, cache_unit_pairs  # noqa: E402
+from scripts.text_store import (  # noqa: E402
+    DEFAULT_TEXT_STORE,
+    find_notice_file,
+    read_payload,
+    resolve_text_store_root,
+)
 from src.app.services.judge import llm_review  # noqa: E402
 
 # 캐시를 쓰는 쪽(scripts/reclass_batch.py)의 형식 정의를 그대로 노출한다.
@@ -52,8 +57,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--text-cache",
         type=Path,
-        default=Path(".cache/reclass_batch/texts"),
-        help="낙찰방법 재분류 배치가 남긴 공고 텍스트 캐시 디렉터리",
+        default=DEFAULT_TEXT_CACHE,
+        help=(
+            "공고 첨부 텍스트 저장소. 기본은 주 저장소 data/text_store 이며 "
+            "notices/ 새 배치를 먼저, 옛 평면 배치를 그다음 읽는다"
+        ),
     )
     parser.add_argument(
         "--confirmed-sample",
@@ -93,28 +101,31 @@ CACHE_BAD_FORMAT = "bad_format"
 CACHE_NOT_USED = "not_used"
 CACHE_STATES = (CACHE_OK, CACHE_MISSING, CACHE_CORRUPT, CACHE_BAD_FORMAT, CACHE_NOT_USED)
 CACHE_UNUSABLE_STATES = (CACHE_MISSING, CACHE_CORRUPT, CACHE_BAD_FORMAT)
+DEFAULT_TEXT_CACHE = DEFAULT_TEXT_STORE
+"""``--text-cache`` 기본값. 주 저장소 공유 텍스트 저장소(``data/text_store``)다."""
 
 
 def _cached_segments(cache_dir: Path, bid_ntce_no: str, bid_ntce_ord: str) -> tuple[list[Any], str]:
-    """재분류 배치 텍스트 캐시에서 공고 문단과 캐시 상태를 읽는다.
+    """공고 첨부 텍스트 저장소에서 공고 문단과 캐시 상태를 읽는다.
 
     ``notice_method_reclassifications.file_id``는 적재기가 채우지 않으므로
-    적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 배치가 남긴 캐시를
-    같은 키로 읽어 후보 근거를 확보한다. 캐시 파일 부재, 압축·JSON 손상,
-    ``units`` 형식 정의는 캐시를 쓰는 ``scripts/reclass_batch.py`` 가 정본이며
-    이 파일은 그 정의를 그대로 쓴다. ``units`` 가 비었거나 항목 하나라도
-    ``[location, content]`` 쌍이 아니면 정상 항목만 골라 쓰지 않고 그 공고
-    전체를 ``bad_format`` 으로 돌린다.
+    적재된 첨부 텍스트만으로는 후보 문단을 만들 수 없다. 저장소의 공고 텍스트를
+    같은 키로 읽어 후보 근거를 확보한다. 경로 해석은
+    ``scripts.text_store.find_notice_file`` 하나만 쓴다. 그래서 주 저장소 공유
+    저장소(``notices/<공고번호>_<차수>.json.gz``)와 옛 평면 배치(``--text-cache``
+    로 옛 디렉터리를 준 경우)를 모두 읽고, 둘 다 있으면 새 배치를 쓴다. 캐시
+    파일 부재, 압축·JSON 손상, ``units`` 형식 정의는 캐시를 쓰는
+    ``scripts/reclass_batch.py`` 가 정본이며 이 파일은 그 정의를 그대로 쓴다.
+    ``units`` 가 비었거나 항목 하나라도 ``[location, content]`` 쌍이 아니면 정상
+    항목만 골라 쓰지 않고 그 공고 전체를 ``bad_format`` 으로 돌린다.
     """
     from src.app.services.method_reclass_rules import TextSegment
 
-    path = cache_dir / f"{bid_ntce_no}_{bid_ntce_ord}.json.gz"
-    if not path.is_file():
+    path = find_notice_file(cache_dir, bid_ntce_no, bid_ntce_ord)
+    if path is None:
         return [], CACHE_MISSING
-    try:
-        raw = path.read_bytes()
-        payload = json.loads(gzip.decompress(raw))
-    except (OSError, EOFError, ValueError):
+    payload = read_payload(path)
+    if payload is None:
         return [], CACHE_CORRUPT
     pairs = cache_unit_pairs(payload.get("units") if isinstance(payload, dict) else None)
     if pairs is None:
@@ -514,7 +525,7 @@ def main() -> int:
             items = _method_items(
                 session,
                 args.limit,
-                args.text_cache,
+                resolve_text_store_root(args.text_cache),
                 confirmed_sample=args.confirmed_sample,
                 confirmed_seed=seed,
             )
