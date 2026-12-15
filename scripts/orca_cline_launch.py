@@ -27,12 +27,24 @@ Cline TUI 는 상태줄에 'ClinePass: <모델 이름> (<등급>)' 과 auto-appr
 표시하고 승인 대화창을 직접 처리합니다. shift+tab 으로 파일 편집 모드를 바꾸는 CLI 가
 아니므로 orca_taskctl 의 승인 준비 4단계는 예약하지 않습니다. 승인 대화창, 구독 한도
 소진, 인증 만료는 scripts/orca_worker_watch.py 가 화면에서 차단으로 보고합니다.
+
+정체 방지는 두 겹입니다(docs/ops/cline_stall_guard.md).
+
+1. PreToolUse 훅: --hooks-dir 로 scripts/orca_cline_hooks 를 넘겨, 워커의
+   `sleep N; grep ... /tmp/x.log` 확인을 `scripts/orca_bg_wait.py` 블로킹 대기로
+   바꿉니다. 로그에 결과가 나오면 즉시, 아니면 25초 뒤에 상태와 안내를 돌려주므로
+   워커가 "기다리겠다"며 턴을 끝내지 않습니다.
+2. 정체 감시기: scripts/orca_cline_supervisor.py 를 워커마다 새 세션으로 띄워,
+   화면이 3회 연속 그대로이고 입력 대기면 배경 로그 결과와 함께 깨웁니다.
+
+--no-stall-guard 로 두 겹을 함께 끌 수 있습니다.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess  # nosec B404 - 코디네이터가 만든 고정 인자 목록으로만 git 과 cline 을 조회·실행합니다
 import sys
 from pathlib import Path
@@ -41,6 +53,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts import orca_cline_supervisor as supervisor  # noqa: E402
 from scripts import orca_worker_launch_common as common  # noqa: E402
 
 DEFAULT_PREAMBLE = common.DEFAULT_PREAMBLE
@@ -51,6 +64,14 @@ REVIEWER_NOTICE = common.REVIEWER_NOTICE
 BINARY = "cline"
 PROVIDER = "cline-pass"
 DEFAULT_THINKING = "high"
+
+# Cline PreToolUse 훅 디렉터리입니다(scripts/orca_cline_hooks/PreToolUse.py). --hooks-dir 로
+# 넘겨 워커의 sleep 확인 명령을 블로킹 대기로 바꿉니다.
+HOOKS_DIR = Path(__file__).resolve().parent / "orca_cline_hooks"
+SUPERVISOR_SCRIPT = Path(__file__).resolve().parent / "orca_cline_supervisor.py"
+SUPERVISOR_LOG_RELATIVE = Path(".orca") / "cline_supervisor.log"
+PREAMBLE_TASK_RE = re.compile(r"^preamble_(task_[0-9A-Za-z]+)_")
+
 
 # cline --help 가 받는 --thinking 값입니다. 이 밖의 값은 CLI 가 조용히 무시할 수
 # 있으므로 런처가 먼저 거부합니다.
@@ -124,21 +145,126 @@ def build_command(
     *,
     thinking: str | None = None,
     cwd: str | Path | None = None,
+    hooks_dir: str | Path | None = HOOKS_DIR,
 ) -> list[str]:
     """cline TUI 기동 명령 배열을 조립합니다.
 
     실측(2026-12-13)한 형태는 `cline -i -P cline-pass -m <id> "<preamble 전문>"` 이며,
     프롬프트를 위치 인자로 주면 TUI 가 뜨면서 첫 지시로 실행됩니다. -i 는 TUI,
     -P 는 공급자, -m 은 모델 ID 입니다. --thinking 은 모델이 지원하는 등급만 싣고,
-    cwd 를 알면 -c 로 워크트리 루트를 고정합니다.
+    cwd 를 알면 -c 로 워크트리 루트를 고정합니다. hooks_dir 를 주면 --hooks-dir 로
+    정체 방지 훅 디렉터리를 넘깁니다(경로 비교는 Windows CI 를 위해 str(Path(...))).
     """
     resolved_model = validate_model(model)
     level = resolve_thinking(resolved_model, thinking)
     cmd = [BINARY, "-i", "-P", PROVIDER, "-m", resolved_model, "--thinking", level]
+    if hooks_dir is not None:
+        cmd.extend(["--hooks-dir", str(Path(hooks_dir))])
     if cwd is not None:
         cmd.extend(["-c", str(cwd)])
     cmd.append(prompt)
     return cmd
+
+
+def task_id_from_preamble(preamble_path: Path | None) -> str | None:
+    """preamble 파일 이름에서 Task id 를 꺼냅니다.
+
+    taskctl 은 `.orca/preamble_<task_id>_<dispatch_id>_<nonce>.txt` 로 씁니다. 이름이
+    그 규칙이 아니면 None 이고, 그때는 감시기가 보고서 경로 조건 없이 동작합니다.
+    """
+    if preamble_path is None:
+        return None
+    match = PREAMBLE_TASK_RE.match(Path(preamble_path).name)
+    return match.group(1) if match else None
+
+
+def build_supervisor_command(
+    *,
+    terminal: str,
+    worktree: Path,
+    log_path: Path,
+    task_id: str | None = None,
+    report_path: Path | None = None,
+) -> list[str]:
+    """정체 감시기 기동 명령 배열을 조립합니다(셸을 거치지 않습니다)."""
+    cmd = [
+        sys.executable,
+        str(SUPERVISOR_SCRIPT),
+        "--terminal",
+        terminal,
+        "--worktree",
+        str(worktree),
+        "--log",
+        str(log_path),
+    ]
+    if task_id:
+        cmd.extend(["--task-id", task_id])
+    if report_path is not None:
+        cmd.extend(["--report", str(report_path)])
+    return cmd
+
+
+def spawn_supervisor(
+    *,
+    terminal: str,
+    worktree: Path,
+    log_path: Path,
+    task_id: str | None = None,
+    report_path: Path | None = None,
+) -> subprocess.Popen[str]:
+    """정체 감시기를 새 세션으로 띄웁니다.
+
+    부모(런처)는 곧 exec 로 cline 이 되므로, 감시기는 start_new_session 으로 따로 떨어져
+    워커 터미널이 살아 있는 동안만 돕니다. 작업 트리를 벗어나지 않도록 감시 로그는
+    <워크트리>/.orca 아래에 씁니다.
+    """
+    cmd = build_supervisor_command(
+        terminal=terminal,
+        worktree=worktree,
+        log_path=log_path,
+        task_id=task_id,
+        report_path=report_path,
+    )
+    return subprocess.Popen(  # nosec B603 - 고정 인자 목록으로만 실행합니다
+        cmd,
+        cwd=str(worktree),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def start_supervisor(
+    *,
+    worktree: Path,
+    worker_handle: str,
+    task_id: str | None = None,
+) -> subprocess.Popen[str] | None:
+    """정체 감시기를 띄우고 실패해도 기동을 막지 않습니다.
+
+    런처는 곧 exec 로 cline 이 되므로, 감시기 프로세스가 워커 터미널을 대신 지켜봅니다.
+    워커 핸들을 모르면 orca terminal read/send 를 할 수 없으니 띄우지 않고 경고만 남깁니다.
+    """
+    log_path = Path(worktree) / SUPERVISOR_LOG_RELATIVE
+    if not worker_handle:
+        print("경고: 워커 터미널 핸들을 확인하지 못해 정체 감시기를 띄우지 않습니다.", flush=True)
+        return None
+    report_path = supervisor.resolve_report_path(task_id, Path(worktree))
+    try:
+        process = spawn_supervisor(
+            terminal=worker_handle,
+            worktree=Path(worktree),
+            log_path=log_path,
+            task_id=task_id,
+            report_path=report_path,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f"경고: 정체 감시기를 띄우지 못했습니다: {err}", flush=True)
+        return None
+    print(f"정체 감시기 기동: pid {process.pid} (로그 {log_path})", flush=True)
+    return process
 
 
 def git_toplevel(cwd: Path, *, runner=None) -> Path | None:
@@ -229,6 +355,22 @@ def main(argv: list[str] | None = None) -> int:
             "정상 기동은 exec 로 제어권을 넘기므로 이 인자는 실패 경로에서만 쓰입니다."
         ),
     )
+    parser.add_argument(
+        "--hooks-dir",
+        type=Path,
+        default=HOOKS_DIR,
+        help=f"Cline --hooks-dir 로 넘길 훅 디렉터리 (기본 {HOOKS_DIR})",
+    )
+    parser.add_argument(
+        "--no-stall-guard",
+        action="store_true",
+        help="정체 방지 두 겹(PreToolUse 훅, 정체 감시기)을 모두 끕니다.",
+    )
+    parser.add_argument(
+        "--task-id",
+        default=None,
+        help="감시기가 보고서 경로(Capsule report_path)를 찾을 때 쓸 Task id. 생략하면 preamble 이름에서 읽습니다.",
+    )
     args = parser.parse_args(argv)
 
     # 허용 목록과 추론 등급은 워크트리 확인보다 먼저 봅니다. 잘못된 모델로 TUI 를 띄우면
@@ -247,13 +389,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"워크트리 확인: {worktree}", flush=True)
 
     print(f"preamble 대기 중: {args.preamble} (최대 {args.timeout_sec:.0f}초)", flush=True)
+    consumed: list[Path] = []
     try:
-        prompt, worker_handle = common.wait_for_preamble_with_handle(
-            args.preamble, args.timeout_sec, wait_fn=wait_for_preamble
+        prompt = wait_for_preamble(
+            args.preamble,
+            args.timeout_sec,
+            1.0,
+            on_consume=consumed.append,
         )
     except (TimeoutError, ValueError) as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    # preamble 옆 같은 nonce 의 워커 핸들 파일을 읽고 지웁니다(공통 계약과 같습니다).
+    worker_handle = common.read_worker_handle(consumed[0]) if consumed else ""
 
     prompt = common.append_role_notice(
         prompt,
@@ -263,13 +411,27 @@ def main(argv: list[str] | None = None) -> int:
 
     # 상속된 코디네이터 핸들을 그대로 쓰면 worker_done 과 escalation 이 거부됩니다.
     env = common.apply_worker_handle(dict(os.environ), worker_handle)
-    cmd = build_command(args.model, prompt, thinking=args.thinking, cwd=worktree)
+    hooks_dir = None if args.no_stall_guard else args.hooks_dir
+    cmd = build_command(
+        args.model,
+        prompt,
+        thinking=args.thinking,
+        cwd=worktree,
+        hooks_dir=hooks_dir,
+    )
 
     print(
         f"기동: cline -i -P {PROVIDER} -m {args.model} --thinking {args.thinking} "
         f"(TUI, 역할 {args.role}, 지시문 {len(prompt)}자)",
         flush=True,
     )
+
+    if not args.no_stall_guard:
+        start_supervisor(
+            worktree=worktree,
+            worker_handle=worker_handle,
+            task_id=args.task_id or task_id_from_preamble(consumed[0] if consumed else None),
+        )
 
     try:
         os.execvpe(cmd[0], cmd, env)  # noqa: S606  # nosec B606 - 셸을 거치지 않고 코디네이터가 만든 인자로 교체합니다
