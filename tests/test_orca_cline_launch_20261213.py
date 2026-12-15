@@ -117,8 +117,8 @@ def test_cline_limit_signal_evidence_file_is_present() -> None:
 
 
 def test_launcher_build_command_uses_tui_argv() -> None:
-    """TUI 기동 argv 는 cline -i -P cline-pass -m <id> 형태여야 합니다."""
-    from scripts.orca_cline_launch import build_command
+    """TUI 기동 argv 는 cline -i -P cline-pass -m <id> --hooks-dir <훅> 형태여야 합니다."""
+    from scripts.orca_cline_launch import HOOKS_DIR, build_command
 
     cmd = build_command("cline-pass/deepseek-v4.1-flash-1017", "지시문")
     assert cmd == [
@@ -130,8 +130,21 @@ def test_launcher_build_command_uses_tui_argv() -> None:
         "cline-pass/deepseek-v4.1-flash-1017",
         "--thinking",
         "high",
+        "--hooks-dir",
+        str(HOOKS_DIR),
         "지시문",
     ]
+    assert Path(cmd[cmd.index("--hooks-dir") + 1]) == HOOKS_DIR
+
+
+def test_launcher_build_command_can_drop_the_hook_directory() -> None:
+    """--no-stall-guard 경로(hooks_dir=None)에서는 --hooks-dir 을 싣지 않습니다."""
+    from scripts.orca_cline_launch import build_command
+
+    cmd = build_command("cline-pass/glm-5.3-flash", "지시문", hooks_dir=None)
+
+    assert "--hooks-dir" not in cmd
+    assert cmd[-1] == "지시문"
 
 
 def test_launcher_build_command_pins_worktree_cwd() -> None:
@@ -426,20 +439,86 @@ def test_main_keeps_terminal_open_when_cline_missing(tmp_path: Path, monkeypatch
     shell.assert_called_once()
 
 
-def test_main_never_spawns_helper_process(tmp_path: Path, monkeypatch) -> None:
-    """런처는 승인 준비 자식도, 헤드리스 실행도 띄우지 않고 exec 만 씁니다."""
-    import subprocess
+class _FakeProcess:
+    """Popen 대역이 돌려주는 최소 프로세스 객체입니다."""
+
+    pid = 4321
+
+
+def _patch_popen(monkeypatch, mod) -> list:
+    """subprocess.Popen 을 기록용 대역으로 바꾸고 호출 기록 목록을 돌려줍니다."""
+    calls: list = []
+
+    def fake_popen(cmd, **kwargs):
+        calls.append((list(cmd), kwargs))
+        return _FakeProcess()
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    return calls
+
+
+def test_main_spawns_only_the_stall_supervisor(tmp_path: Path, monkeypatch) -> None:
+    """런처는 exec 직전에 정체 감시기 하나만 띄우고 나머지는 exec 로 넘깁니다."""
+    from scripts.orca_cline_launch import SUPERVISOR_SCRIPT
+    from scripts.orca_worker_launch_common import write_worker_handle
 
     mod, observed = _prepare_launcher(monkeypatch, tmp_path)
+    calls = _patch_popen(monkeypatch, mod)
+    preamble = tmp_path / "preamble_task_demo_ctx_abc_7.txt"
+    preamble.write_text("지시문", encoding="utf-8")
+    write_worker_handle(preamble, "term_cline_smoke")
 
-    def tracking_popen(*args, **kwargs):
-        raise RuntimeError("subprocess.Popen 이 호출되었습니다")
+    with pytest.raises(SystemExit):
+        mod.main(["--model", MODEL, "--preamble", str(preamble), "--timeout-sec", "1.0"])
 
-    monkeypatch.setattr(subprocess, "Popen", tracking_popen)
-    preamble = tmp_path / "preamble_task_cline_nopopen.txt"
+    assert len(calls) == 1, "감시기 말고 다른 자식 프로세스를 띄우면 안 됩니다"
+    cmd, kwargs = calls[0]
+    assert cmd[1] == str(SUPERVISOR_SCRIPT)
+    assert cmd[cmd.index("--terminal") + 1] == "term_cline_smoke"
+    assert cmd[cmd.index("--worktree") + 1] == str(tmp_path)
+    assert Path(cmd[cmd.index("--log") + 1]) == tmp_path / ".orca" / "cline_supervisor.log"
+    assert cmd[cmd.index("--task-id") + 1] == "task_demo"
+    assert kwargs["start_new_session"] is True
+    assert "--hooks-dir" in observed["cmd"]
+
+
+def test_main_no_stall_guard_disables_both_layers(tmp_path: Path, monkeypatch) -> None:
+    """--no-stall-guard 는 훅 디렉터리와 감시기를 함께 끕니다."""
+    from scripts.orca_worker_launch_common import write_worker_handle
+
+    mod, observed = _prepare_launcher(monkeypatch, tmp_path)
+    calls = _patch_popen(monkeypatch, mod)
+    preamble = tmp_path / "preamble_task_demo_ctx_off_1.txt"
+    preamble.write_text("지시문", encoding="utf-8")
+    write_worker_handle(preamble, "term_cline_smoke")
+
+    with pytest.raises(SystemExit):
+        mod.main(
+            [
+                "--model",
+                MODEL,
+                "--preamble",
+                str(preamble),
+                "--timeout-sec",
+                "1.0",
+                "--no-stall-guard",
+            ]
+        )
+
+    assert calls == []
+    assert "--hooks-dir" not in observed["cmd"]
+
+
+def test_main_keeps_launching_without_a_worker_handle(tmp_path: Path, monkeypatch, capsys) -> None:
+    """워커 핸들을 모르면 감시기를 띄우지 않고 경고만 남긴 뒤 기동합니다(기동 차단 금지)."""
+    mod, observed = _prepare_launcher(monkeypatch, tmp_path)
+    calls = _patch_popen(monkeypatch, mod)
+    preamble = tmp_path / "preamble_task_demo_ctx_noh_1.txt"
     preamble.write_text("지시문", encoding="utf-8")
 
     with pytest.raises(SystemExit):
         mod.main(["--model", MODEL, "--preamble", str(preamble), "--timeout-sec", "1.0"])
 
+    assert calls == []
     assert observed["cmd"][0] == "cline"
+    assert "정체 감시기를 띄우지 않습니다" in capsys.readouterr().out
