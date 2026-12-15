@@ -201,6 +201,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/attach_decrypt_20261215.md
+  date: '2026-12-15'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 정본 첨부 추출기가 배포용(DRM) HWP 5.0 과 빈 사용자 암호 PDF 를 거절하지 않고 본문을 추출. 복호 바이트는 기존 문단·표 셀 파서 경로를 그대로 타고, 비밀번호 걸린 HWP·PDF 는 계속 거절. 실파일 2건(R26BK01270852·R26BK01897546) 인용 7/7·6/6, 판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR. 추출기 지문 8bfa4dae8a5b5b49→d71d56f76efa64e0, 오류 남은 첨부 32건·공고 28건
 - path: docs/analysis/au1_compare_stats_exists_verification_20260910.md
   date: '2026-09-10'
   topic: 기타

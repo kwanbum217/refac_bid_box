@@ -25,6 +25,11 @@ from defusedxml import ElementTree as DefusedElementTree
 
 from src.app.services.attachments import hwp as hwp_decoder
 
+# 사용자 암호가 필요한 PDF 판별은 업로드 검증(`document_extraction/pdf_text.py`)과
+# 같은 정의를 씁니다. pdfplumber 가 pdfminer 의 `PDFPasswordIncorrect` 를 감싸므로
+# 예외 사슬을 따라가며 찾습니다.
+from src.app.services.document_extraction.pdf_text import _chain_contains_password_error
+
 logger = logging.getLogger(__name__)
 
 PDF_MAGIC = b"%PDF-"
@@ -266,14 +271,18 @@ def _fill_missing_pdf_texts(data: bytes, units: list[TextUnit]) -> None:
 
 
 def _extract_pdf(data: bytes) -> list[TextUnit]:
+    """PDF 바이트를 쪽 단위 텍스트로 바꿉니다.
+
+    암호화된 PDF 라도 사용자 암호가 비어 있으면 pdfplumber(pdfminer)가 그대로
+    열어 주므로 본문을 추출합니다. 사용자 암호를 요구해 열리지 않는 PDF 만
+    `CorruptAttachmentError` 로 알립니다.
+    """
     if len(data) > MAX_PDF_BYTES:
         raise ExtractionLimitError("PDF 크기가 상한을 넘습니다.")
     if not data.startswith(PDF_MAGIC):
         raise CorruptAttachmentError("PDF 형식이 아닙니다.")
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            if getattr(pdf.doc, "encryption", None) is not None:
-                raise CorruptAttachmentError("암호화된 PDF 는 읽을 수 없습니다.")
             pages = pdf.pages
             if len(pages) > MAX_PDF_PAGES:
                 raise ExtractionLimitError("PDF 쪽수가 상한을 넘습니다.")
@@ -286,6 +295,8 @@ def _extract_pdf(data: bytes) -> list[TextUnit]:
     except AttachmentExtractionError:
         raise
     except Exception as exc:
+        if _chain_contains_password_error(exc):
+            raise CorruptAttachmentError("사용자 암호가 걸린 PDF 는 읽을 수 없습니다.") from exc
         raise CorruptAttachmentError("PDF 를 읽을 수 없습니다.") from exc
 
 
