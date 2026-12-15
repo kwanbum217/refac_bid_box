@@ -32,6 +32,7 @@ from src.app.services.evaluation_rules_core import (
     RULE_SCOPE_VALUES,  # noqa: F401
     EvaluationRule,
     PriceBand,
+    PriceRankScore,  # noqa: F401
     ThresholdBand,
     _validate_bands,  # noqa: F401
 )
@@ -3583,6 +3584,21 @@ def _institution_match_score(rule: EvaluationRule, text: str) -> int:
     return best
 
 
+def _rank_price_block_message(rule: EvaluationRule) -> str:
+    """순위별 가격점수형 규칙의 계산 차단 사유 문장을 만듭니다.
+
+    원문이 통과점수·낙찰하한율을 인쇄하지 않은 구조를 그대로 설명하고, 가격 산식으로
+    투찰가를 역산하지 않는다는 사실을 남깁니다.
+    """
+    scores = rule.price_rank_scores
+    first, last = scores[0], scores[-1]
+    return (
+        f"{rule.table_name}은 최고점자 선정 방식이며 입찰가격을 "
+        f"{first.rank}~{last.rank}순위별 {first.score}~{last.score}점 고정 배점합니다. "
+        "통과점수와 낙찰하한율이 없어 가격 산식으로 투찰가를 역산하지 않습니다."
+    )
+
+
 def _select_institution_rule(
     method_name: str | None,
     raw_data: dict[str, Any] | None,
@@ -3883,6 +3899,10 @@ RULE_REGIME_BOUNDARIES: tuple[tuple[date, tuple[EvaluationRule, ...]], ...] = (
 BLOCK_CODE_NOT_SERVC = "NOT_SERVC"
 BLOCK_CODE_NON_PRED_PRICE = "NON_PRED_PRICE"
 BLOCK_CODE_MANUAL_EVALUATION = "MANUAL_EVALUATION"
+# 입찰가격 배점을 순위별 고정점수로만 인쇄한 기관 기준(예: 주택관리공단 적격심사 세부기준
+# 2024.4)은 가격 산식도 통과점수·낙찰하한율도 없어 투찰률을 역산하지 않습니다. 화면에는
+# 순위별 가격점수만 안내하고 계산은 차단합니다.
+BLOCK_CODE_RANK_PRICE_SCORES = "RANK_PRICE_SCORES"
 BLOCK_CODE_RULE_NOT_FOUND = "RULE_NOT_FOUND"
 BLOCK_CODE_NEGOTIATION_CONTRACT = "NEGOTIATION_CONTRACT"
 BLOCK_CODE_TECH_SERVICE_MISSING_LWLT = "TECH_SERVICE_MISSING_LWLT"
@@ -4775,12 +4795,11 @@ _DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
 )
 
 
-def display_rule_name_for_key(rule_key: str | None) -> str | None:
-    """규칙 키가 가리키는 레지스트리 규칙의 기준 이름을 돌려줍니다.
+def rule_for_key(rule_key: str | None) -> EvaluationRule | None:
+    """규칙 키가 가리키는 레지스트리 규칙을 모든 축에서 찾아 돌려줍니다.
 
-    첨부 판정은 rule_key 를 정할 때 기준명을 문구 유형의 총칭(예: '기관 적격심사
-    세부기준')으로 남깁니다. 화면에서 그 총칭을 그대로 보여 주면 실제 적용 별표와
-    어긋나므로, 키가 가리키는 규칙의 table_name 으로 표시 이름을 정합니다.
+    첨부 판정의 rule_key 는 시·도·기관·조달청 판을 가리지 않으므로 표시·안내 단계에서는
+    한 벌이 아니라 전부를 봅니다. 키에 붙은 판 표기(@...)는 무시합니다.
     """
     key = (rule_key or "").strip().partition("@")[0]
     if not key:
@@ -4788,8 +4807,21 @@ def display_rule_name_for_key(rule_key: str | None) -> str | None:
     for rules in _DISPLAY_RULE_COLLECTIONS:
         for rule in rules:
             if rule.rule_id == key:
-                return rule.table_name or rule.description or None
+                return rule
     return None
+
+
+def display_rule_name_for_key(rule_key: str | None) -> str | None:
+    """규칙 키가 가리키는 레지스트리 규칙의 기준 이름을 돌려줍니다.
+
+    첨부 판정은 rule_key 를 정할 때 기준명을 문구 유형의 총칭(예: '기관 적격심사
+    세부기준')으로 남깁니다. 화면에서 그 총칭을 그대로 보여 주면 실제 적용 별표와
+    어긋나므로, 키가 가리키는 규칙의 table_name 으로 표시 이름을 정합니다.
+    """
+    rule = rule_for_key(rule_key)
+    if rule is None:
+        return None
+    return rule.table_name or rule.description or None
 
 
 def list_all_rules(
@@ -5362,7 +5394,8 @@ def resolve_evaluation_rule(
     pps_cited_local = _is_pps_cited_local_institution(institution_code)
     if (
         contract_regime != "LOCAL"
-        and result.block_reason_code in (None, BLOCK_CODE_RULE_NOT_FOUND)
+        and result.block_reason_code
+        in (None, BLOCK_CODE_RULE_NOT_FOUND, BLOCK_CODE_MANUAL_EVALUATION)
         and not (result.rule is not None and result.rule.rule_id in SERVC_TECH_QUAL_RULE_IDS)
     ):
         (
@@ -5378,6 +5411,20 @@ def resolve_evaluation_rule(
             announcement_institution_code=announcement_institution_code,
             announcement_institution_name=announcement_institution_name,
         )
+        # 수기심사 차단은 발주기관 자체 기준을 쓰라는 뜻이라, 기관 규칙 가운데 순위별
+        # 가격점수형(최고점자 선정)만 수기심사 차단을 대체합니다. 그 밖의 기관 규칙은
+        # 종전처럼 수기심사 차단을 유지해, 값이 없는 기준을 자동으로 고르지 않습니다.
+        if result.block_reason_code == BLOCK_CODE_MANUAL_EVALUATION and not (
+            institution_selected is not None
+            and institution_selected.price_rank_scores
+            and (
+                announced is None or _rule_applies_to_announcement(institution_selected, announced)
+            )
+        ):
+            institution_selected = None
+            institution_block_code = None
+            institution_block_message = ""
+            institution_warnings = []
         if institution_block_code is not None:
             institution_block = (institution_block_code, institution_block_message)
     attachment_band: tuple[EvaluationRule, str] | None = None
@@ -5420,13 +5467,26 @@ def resolve_evaluation_rule(
     if institution_selected is not None:
         # 수요기관 기관 규칙을 확정했으므로 조달청 매칭 단계의 차단·경고를 기관 규칙 기준으로
         # 다시 적용합니다. 공고 하한율이 있으면 언제나 공고값이 우선합니다.
-        result = replace(
-            _apply_rule_lwlt(result, institution_selected, sucsfbid_lwlt_rate, estimated_price),
-            is_blocked=False,
-            block_reason_code=None,
-            block_reason_message=None,
-        )
-        scope_stage = RULE_SCOPE_INSTITUTION
+        if institution_selected.price_rank_scores:
+            # 순위별 고정점수형은 가격 배점한도·평점계수·기준비율·낙찰하한율·통과점수가
+            # 없어 종전 가격 산식 경로를 타지 않습니다. 규칙은 결과에 남겨 화면이 순위별
+            # 점수와 원문 위치를 안내할 수 있게 하고, 계산은 차단합니다.
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_RANK_PRICE_SCORES,
+                block_reason_message=_rank_price_block_message(institution_selected),
+                rule=institution_selected,
+                warnings=[*result.warnings, *institution_warnings],
+            )
+            scope_stage = RULE_SCOPE_INSTITUTION
+        else:
+            result = replace(
+                _apply_rule_lwlt(result, institution_selected, sucsfbid_lwlt_rate, estimated_price),
+                is_blocked=False,
+                block_reason_code=None,
+                block_reason_message=None,
+            )
+            scope_stage = RULE_SCOPE_INSTITUTION
     elif institution_block is not None:
         result = replace(
             result,

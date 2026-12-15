@@ -9,6 +9,7 @@ src/app/services/evaluation_rules_core.py
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -61,6 +62,18 @@ class ThresholdBand:
     pass_threshold: Decimal
     label: str = ""
     source: str | None = None
+
+
+@dataclass(frozen=True)
+class PriceRankScore:
+    """입찰가격 순위 하나에 인쇄된 고정 점수.
+
+    원문이 입찰가격 배점을 산식이 아니라 순위별 평점표(예: 1순위 30.0, 2순위 27.0)로만
+    인쇄한 기관 기준에 씁니다. rank 는 1부터 시작하는 유효 입찰자 순위입니다.
+    """
+
+    rank: int
+    score: Decimal
 
 
 def _validate_bands(bands: Sequence[Any], *, axis: str, allow_bounded_top: bool = False) -> None:
@@ -145,6 +158,12 @@ class EvaluationRule:
     # - "notice_cited": 원문 제외 문구는 없으나 공고문이 고시를 인용하는 시·도(서울·부산·
     #   제주·경남·충남). 신호 판정은 "named" 와 같고 선언 근거만 다릅니다.
     cdw_exclusion: str | None = None
+    # 입찰가격 배점을 순위별 고정점수로 인쇄한 기관 기준(예: 주택관리공단 적격심사
+    # 세부기준 2024.4)의 순위별 점수입니다. 값이 있으면 가격 배점한도·평점계수·기준비율·
+    # 가격 구간·통과점수·낙찰하한율을 선언하지 않고, 가격 산식 계산 경로를 타지 않습니다.
+    # 선정 방식은 "최고점자 선정"이고 순위별 점수만 안내합니다. repr 에서는 빼서 기존
+    # 규칙 상수의 지문(repr 기반)이 바뀌지 않게 합니다.
+    price_rank_scores: tuple[PriceRankScore, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         if self.max_price_score is not None and self.max_price_score_by_500m is not None:
@@ -210,3 +229,35 @@ class EvaluationRule:
             self.institution_scope != RULE_SCOPE_INSTITUTION
         ):
             raise ValueError("하위 조직 확장은 INSTITUTION 규칙에만 선언할 수 있습니다.")
+        self._validate_rank_price_scores()
+
+    def _validate_rank_price_scores(self) -> None:
+        """순위별 고정 입찰가격 점수 선언의 짝과 순서를 검사합니다.
+
+        순위별 점수는 가격 산식이 없는 규칙이므로 가격 배점한도·평점계수·가격 구간·
+        통과점수·낙찰하한율과 함께 선언할 수 없습니다. 이 검사가 없으면 원문에 없는
+        산식이나 통과점수가 순위 규칙에 섞여 화면 계산이 두 갈래로 갈립니다.
+        """
+        if not self.price_rank_scores:
+            return
+        price_params = (
+            self.max_price_score,
+            self.max_price_score_by_500m,
+            self.multiplier,
+            self.multiplier_by_notice,
+            self.price_bands,
+        )
+        if any(value is not None for value in price_params):
+            raise ValueError("순위별 가격점수 규칙에는 입찰가격 배점·산식을 선언할 수 없습니다.")
+        if self.pass_threshold is not None or self.threshold_bands is not None:
+            raise ValueError("순위별 가격점수 규칙에는 통과점수를 선언할 수 없습니다.")
+        if self.lwlt_rate is not None:
+            raise ValueError("순위별 가격점수 규칙에는 낙찰하한율을 선언할 수 없습니다.")
+        ranks = [item.rank for item in self.price_rank_scores]
+        if ranks != list(range(1, len(ranks) + 1)):
+            raise ValueError("순위별 가격점수의 순위는 1부터 빠짐없이 이어져야 합니다.")
+        scores = [item.score for item in self.price_rank_scores]
+        if any(score < 0 for score in scores):
+            raise ValueError("순위별 가격점수는 0 이상이어야 합니다.")
+        if any(later > earlier for earlier, later in itertools.pairwise(scores)):
+            raise ValueError("순위별 가격점수는 순위가 낮을수록 커질 수 없습니다.")

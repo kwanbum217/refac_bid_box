@@ -48,6 +48,7 @@ from src.app.services.evaluation_rules import (
     BLOCK_CODE_MANUAL_EVALUATION,
     BLOCK_CODE_NON_PRED_PRICE,
     BLOCK_CODE_NOT_SERVC,
+    BLOCK_CODE_RANK_PRICE_SCORES,
     BLOCK_CODE_RULE_NOT_FOUND,
     BLOCK_CODE_RULE_REGIME_MISMATCH,
     BLOCK_CODE_RULE_SCOPE_AMBIGUOUS,
@@ -58,6 +59,7 @@ from src.app.services.evaluation_rules import (
     METHOD_SOURCE_CODE,
     resolve_evaluation_rule_from_raw_data,
     resolve_method_name,
+    rule_for_key,
 )
 from src.app.services.method_reclass_store import (
     MethodReclassification,
@@ -718,6 +720,7 @@ QUALIFICATION_BLOCK_LABELS: dict[str, str] = {
     QUALIFICATION_BLOCK_NO_BASE_AMOUNT: "예정가격 기준액 없음·계산 불가",
     BLOCK_CODE_NOT_SERVC: "일반용역 아님·계산 불가",
     BLOCK_CODE_NON_PRED_PRICE: "비예가·계산 불가",
+    BLOCK_CODE_RANK_PRICE_SCORES: "최고점자 선정·순위별 가격점수",
     BLOCK_CODE_RULE_NOT_FOUND: "별표 미확정·계산 불가",
     BLOCK_CODE_RULE_REGIME_MISMATCH: "공고일 기준 불일치·계산 불가",
     BLOCK_CODE_RULE_SCOPE_AMBIGUOUS: "별표 범위 불명·계산 불가",
@@ -820,6 +823,50 @@ def is_qualification_analyzable(
         )
         is None
     )
+
+
+def qualification_rank_price_guidance(
+    bid: BidAnnouncement,
+    attachment_regime: str | None = None,
+    method_reclass: MethodReclassification | str | None = None,
+    method_reclass_rule_key: str | None = None,
+) -> dict[str, Any] | None:
+    """순위별 고정 입찰가격 점수형 규칙의 안내 자료를 돌려줍니다.
+
+    최고점자 선정 방식이라 통과점수·낙찰하한율이 없고 가격 산식도 없습니다. 화면은
+    하한율·통과 판정 대신 이 함수가 돌려주는 순위별 점수와 원문 위치를 보여 줍니다.
+    규칙은 판별 결과에서 먼저 찾고, 없으면 첨부 판정의 규칙 키로 찾습니다. 어느 쪽도
+    순위별 점수형이 아니면 None 입니다. DB 를 조회하지 않습니다.
+    """
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+        method_reclass, method_reclass_rule_key
+    )
+    raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    resolution = resolve_evaluation_rule_from_raw_data(
+        category=bid.category,
+        raw_data=raw_data,
+        attachment_regime=attachment_regime,
+        method_reclass=method_reclass,
+        method_reclass_rule_key=method_reclass_rule_key,
+    )
+    rule = resolution.rule
+    if rule is None or not rule.price_rank_scores:
+        rule = rule_for_key(method_reclass_rule_key)
+    if rule is None or not rule.price_rank_scores:
+        return None
+    return {
+        "rule_id": rule.rule_id,
+        "table_name": rule.table_name,
+        "institution_name": rule.institution_name,
+        "description": rule.description,
+        "effective_date": rule.effective_date,
+        "source": rule.source,
+        "award_basis": "최고점자 선정",
+        "no_threshold_note": "통과점수·낙찰하한율 없음",
+        "scores": [
+            {"rank": item.rank, "score": f"{item.score:.1f}"} for item in rule.price_rank_scores
+        ],
+    }
 
 
 def qualification_badge_labels(

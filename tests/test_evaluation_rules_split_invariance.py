@@ -433,6 +433,27 @@ def test_institution_rules_is_same_object_in_new_module() -> None:
     assert evaluation_rules.INSTITUTION_RULES is evaluation_rules_institution.INSTITUTION_RULES
 
 
+def test_core4_citation_rules_membership_and_fingerprint() -> None:
+    """4개 업종 인용 기준 벌의 구성과 값이 바뀌면 이 시험이 먼저 막습니다.
+
+    2026-12-14 주택관리공단 적격심사 세부기준 순위별 가격점수 규칙
+    (SERVC_INST_KOHOM_20240411_RANK)을 더했습니다. 이 규칙은 순위별 점수를
+    price_rank_scores 에만 담고 repr 에서는 빼므로, 지문은 규칙의 표 이름·시행일·기관
+    축·패턴을 고정합니다. 순위별 점수 값 자체는
+    tests/test_core4_housing_rank_rule_20261214.py 가 확인합니다.
+    """
+    rules = evaluation_rules_institution.CORE4_CITATION_INSTITUTION_RULES
+    ids = [rule.rule_id for rule in rules]
+    assert ids == [
+        "SERVC_INST_SH_20260220_SECURITY",
+        "SERVC_INST_KRC_20251001_FACILITY",
+        "SERVC_INST_KEIMYUNG_20260109_FACILITY",
+        "SERVC_INST_KOHOM_20240411_RANK",
+    ]
+    digest = hashlib.sha256(repr(rules).encode()).hexdigest()[:16]
+    assert digest == "7bbfc9bce8e4f322"
+
+
 def test_new_modules_import_without_evaluation_rules() -> None:
     """새 모듈은 evaluation_rules 없이 단독으로 import 됩니다(순환 import 없음)."""
     code = (
