@@ -350,8 +350,8 @@ def test_api_inputs_block_with_min_price_code_and_announcement_lwlt() -> None:
     assert inputs.rule.rule_id == KSS_RULE_ID
     assert str(inputs.effective_lwlt) == "89.6"
     message = inputs.block_message or ""
-    assert "가격 평점 없음, 예정가격 이하 최저가, 비가격 85점 통과" in message
-    assert "투찰률 추천 계산은 하지 않습니다" in message
+    assert "이 공고는 입찰가격 점수가 없는 최저가 적격심사입니다" in message
+    assert "투찰률 추천을 하지 않는 이유" in message
     warnings = inputs.rule_result.warnings if inputs.rule_result is not None else []
     assert any("적격심사 기준표(안)" in warning for warning in warnings)
 
@@ -389,6 +389,43 @@ def test_screen_message_hides_internal_field_names() -> None:
     assert "89.6" not in min_price_qualification_message(rule, None)
 
 
+def test_screen_message_matches_approved_seven_lines() -> None:
+    """화면·API 안내 문구는 승인된 7줄과 값 자리만 채운 결과가 글자 그대로 같다."""
+    from decimal import Decimal
+
+    from src.app.services.evaluation_min_price_qualification import (
+        min_price_qualification_lines,
+    )
+
+    def _num(value: Decimal) -> str:
+        return format(value.normalize(), "f")
+
+    rule = _rule()
+    spans = " + ".join(
+        f"{item.item} {_num(item.max_score)}점"
+        f"(구간별 {_num(min(tier.score for tier in item.tiers))}~"
+        f"{_num(max(tier.score for tier in item.tiers))}점)"
+        for item in rule.non_price_items
+    )
+    total = _num(sum((item.max_score for item in rule.non_price_items), Decimal("0")))
+    approved = (
+        f"이 공고는 입찰가격 점수가 없는 최저가 적격심사입니다({rule.table_name}).",
+        "낙찰자 결정: 예정가격 이하로 입찰한 업체 중 가장 낮은 가격을 써낸 업체부터 차례로 "
+        f"적격심사를 합니다. 신인도에서 부적격 사유가 없고 종합평점이 "
+        f"{_num(rule.pass_threshold)}점 이상이면 그 업체가 낙찰자가 됩니다.",
+        "입찰가격 점수가 없다는 뜻: 일반 적격심사는 입찰가격을 점수(입찰가격 평점)로 바꿔 "
+        "다른 점수와 더하지만, 이 기준은 입찰가격 점수와 산식이 없습니다. 입찰가격은 점수가 "
+        "아니라 심사 순서를 정하는 데만 쓰입니다.",
+        f"평가 항목: {spans} = {total}점, 신인도는 적격·부적격만 봅니다.",
+        "투찰률 추천을 하지 않는 이유: 투찰률을 거꾸로 계산할 가격 산식이 없어, 이 화면은 "
+        "추천 투찰률과 예상 점수를 계산하지 않습니다.",
+        "낙찰하한율: 나라장터 공고에 표시된 89.6%를 참고로 보여 드립니다. "
+        "이 기관 기준에는 낙찰하한율이 따로 정해져 있지 않습니다.",
+        "유의 사항: 직접노무비와 법정 보험료는 깎을 수 없어 계약금액에 그대로 반영됩니다.",
+    )
+    assert min_price_qualification_lines(rule, Decimal("89.6")) == approved
+
+
 def test_screen_message_numbers_come_from_rule_values() -> None:
     """항목 이름·배점·구간·통과점수는 규칙 값에서 만들고 하드코딩하지 않는다."""
     from dataclasses import replace
@@ -399,20 +436,6 @@ def test_screen_message_numbers_come_from_rule_values() -> None:
     )
 
     rule = _rule()
-    lines = min_price_qualification_lines(rule, Decimal("89.6"))
-    assert f"종합평점 {rule.pass_threshold}점 이상" in lines[2]
-    for item in rule.non_price_items:
-        assert f"{item.item} {item.max_score}" in lines[3]
-        top = max(item.tiers, key=lambda tier: tier.score)
-        bottom = min(item.tiers, key=lambda tier: tier.score)
-        assert f"{item.item} {item.max_score}점 만점" in lines[4]
-        assert f"({top.label} {top.score}점 ~ {bottom.label} {bottom.score}점)" in lines[4]
-    total = sum((item.max_score for item in rule.non_price_items), Decimal("0"))
-    assert f"합계 {total}점" in lines[3]
-    for disqualification in rule.disqualification_items:
-        assert disqualification in lines[5]
-
-    # 규칙 값을 바꾸면 문구도 따라 바뀌어야 합니다(하드코딩 금지 확인).
     changed_items = tuple(
         replace(
             item,
@@ -423,13 +446,21 @@ def test_screen_message_numbers_come_from_rule_values() -> None:
     )
     changed_rule = replace(rule, non_price_items=changed_items, pass_threshold=Decimal("90"))
     changed_lines = min_price_qualification_lines(changed_rule, Decimal("88"))
-    assert "종합평점 90점 이상" in changed_lines[2]
-    assert "합계 110점" in changed_lines[3]
-    assert "88%" in changed_lines[6]
+    assert "종합평점이 90점 이상이면" in changed_lines[1]
+    for item in changed_rule.non_price_items:
+        bottom = min(tier.score for tier in item.tiers)
+        top = max(tier.score for tier in item.tiers)
+        assert f"{item.item} {item.max_score}점(구간별 {bottom}~{top}점)" in changed_lines[3]
+    total = sum((item.max_score for item in changed_rule.non_price_items), Decimal("0"))
+    assert f"= {total}점" in changed_lines[3]
+    assert "88%" in changed_lines[5]
+    # 신인도 세부 항목은 승인 문구에 나열하지 않는다.
+    for disqualification in rule.disqualification_items:
+        assert disqualification not in "\n".join(changed_lines)
 
 
 def test_screen_message_keeps_six_lines_when_lwlt_is_missing() -> None:
-    """하한율 유무와 상관없이 앞 6줄은 같고 마지막 줄만 달라진다."""
+    """하한율 유무와 상관없이 6줄만 달라지고 나머지 6줄은 같다."""
     from decimal import Decimal
 
     from src.app.services.evaluation_min_price_qualification import (
@@ -441,12 +472,13 @@ def test_screen_message_keeps_six_lines_when_lwlt_is_missing() -> None:
     missing = min_price_qualification_lines(rule, None)
     assert len(announced) == 7
     assert len(missing) == 7
-    assert announced[:6] == missing[:6]
-    assert announced[6] != missing[6]
-    assert "공개된 낙찰하한율 89.6%" in announced[6]
-    assert "공개되지 않아" in missing[6]
-    assert "투찰률 추천 계산은 하지 않습니다" in announced[6]
-    assert "직접노무비" in announced[6]
+    assert announced[:5] == missing[:5]
+    assert announced[5] != missing[5]
+    assert announced[6] == missing[6]
+    assert "표시된 89.6%를 참고로 보여 드립니다" in announced[5]
+    assert "표시된 값이 없고" in missing[5]
+    assert "89.6" not in "\n".join(missing)
+    assert announced[6].startswith("유의 사항: 직접노무비")
 
 
 # 판정에 쓰는 price_score_absent·non_price_items·disqualification_items·award_basis 는

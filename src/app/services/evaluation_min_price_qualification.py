@@ -242,57 +242,53 @@ def min_price_qualification_rule(
 
 
 def _score_span(item: NonPriceItem) -> str:
-    """항목 배점 행의 최고·최저 점수를 원문 행 표기와 함께 씁니다."""
+    """4줄에 쓰는 항목 표기입니다(구간 점수는 그 항목 행의 최소~최대 점수)."""
     if not item.tiers:
-        return f"{item.item} {_plain(item.max_score)}점 만점"
+        return f"{item.item} {_plain(item.max_score)}점"
     top = max(item.tiers, key=lambda tier: tier.score)
     bottom = min(item.tiers, key=lambda tier: tier.score)
     return (
-        f"{item.item} {_plain(item.max_score)}점 만점"
-        f"({top.label} {_plain(top.score)}점 ~ {bottom.label} {_plain(bottom.score)}점)"
+        f"{item.item} {_plain(item.max_score)}점"
+        f"(구간별 {_plain(bottom.score)}~{_plain(top.score)}점)"
     )
 
 
 def min_price_qualification_lines(
     rule: EvaluationRule, lwlt_rate: Decimal | None = None
 ) -> tuple[str, ...]:
-    """화면·API 차단 사유를 항목별 한 줄씩 담아 돌려줍니다.
+    """화면·API 차단 사유를 사용자가 승인한 7줄 문구로 만들어 돌려줍니다.
 
-    문장 안의 항목 이름·배점·구간·통과점수는 모두 규칙 값에서 만들고 하드코딩하지
-    않습니다. 하한율 줄만 공고 공개 여부에 따라 달라지고 앞 6줄은 같습니다.
+    승인 문구를 글자 그대로 쓰고 중괄호 자리만 규칙 값으로 채웁니다. 항목 이름·배점·
+    구간 점수·통과점수는 모두 규칙 값에서 만들고, 승인 문구에 없는 요약 줄을 더하지
+    않습니다. 신인도 세부 항목도 나열하지 않습니다. 1~5줄과 7줄은 같고 6줄(낙찰하한율)
+    만 공고 공개 여부에 따라 달라집니다.
     """
-    items = " + ".join(f"{item.item} {_plain(item.max_score)}" for item in rule.non_price_items)
+    items = " + ".join(_score_span(item) for item in rule.non_price_items)
     max_total = _plain(sum((item.max_score for item in rule.non_price_items), Decimal("0")))
     threshold = _plain(rule.pass_threshold or Decimal("0"))
     lines = [
-        f"이 공고는 {rule.table_name} 방식입니다.",
-        f"판정 요약: {NO_PRICE_SCORE_NOTICE}.",
-        "총액입찰로 예정가격 이하 최저가격 입찰자 순으로 적격심사를 실시해, "
-        f"신인도 부적격 사유가 없고 종합평점 {threshold}점 이상이면 낙찰자로 결정합니다.",
-        f"비가격 배점표는 {items}이고, 합계 {max_total}점입니다. 입찰가격 평점은 없습니다.",
-        "항목별 점수 범위는 "
-        + ", ".join(_score_span(item) for item in rule.non_price_items)
-        + "입니다.",
+        f"이 공고는 입찰가격 점수가 없는 최저가 적격심사입니다({rule.table_name}).",
+        "낙찰자 결정: 예정가격 이하로 입찰한 업체 중 가장 낮은 가격을 써낸 업체부터 차례로 "
+        f"적격심사를 합니다. 신인도에서 부적격 사유가 없고 종합평점이 {threshold}점 이상이면 "
+        "그 업체가 낙찰자가 됩니다.",
+        "입찰가격 점수가 없다는 뜻: 일반 적격심사는 입찰가격을 점수(입찰가격 평점)로 바꿔 "
+        "다른 점수와 더하지만, 이 기준은 입찰가격 점수와 산식이 없습니다. 입찰가격은 점수가 "
+        "아니라 심사 순서를 정하는 데만 쓰입니다.",
+        f"평가 항목: {items} = {max_total}점, 신인도는 적격·부적격만 봅니다.",
+        "투찰률 추천을 하지 않는 이유: 투찰률을 거꾸로 계산할 가격 산식이 없어, 이 화면은 "
+        "추천 투찰률과 예상 점수를 계산하지 않습니다.",
     ]
-    if rule.disqualification_items:
-        lines.append(
-            "신인도는 점수 없이 적/부로만 보고 다음 중 하나라도 해당하면 탈락합니다: "
-            + ", ".join(rule.disqualification_items)
-            + "."
-        )
     if lwlt_rate is not None:
         lines.append(
-            "입찰가격 평점과 산식이 기준표에 없어 투찰률 추천 계산은 하지 않습니다. "
-            f"공고에 공개된 낙찰하한율 {_plain(lwlt_rate)}%는 참고로만 표시하고 투찰가 계산에는 "
-            "쓰지 않습니다. 직접노무비와 법정 보험료는 감액할 수 없어 계약금액에 그대로 "
-            "반영됩니다."
+            f"낙찰하한율: 나라장터 공고에 표시된 {_plain(lwlt_rate)}%를 참고로 보여 드립니다. "
+            "이 기관 기준에는 낙찰하한율이 따로 정해져 있지 않습니다."
         )
     else:
         lines.append(
-            "입찰가격 평점과 산식이 기준표에 없어 투찰률 추천 계산은 하지 않습니다. "
-            "낙찰하한율은 공고에 공개되지 않아 표시하지 않습니다. 직접노무비와 법정 보험료는 "
-            "감액할 수 없어 계약금액에 그대로 반영됩니다."
+            "낙찰하한율: 나라장터 공고에 표시된 값이 없고 이 기관 기준에도 정해져 있지 않아 "
+            "비워 둡니다."
         )
+    lines.append("유의 사항: 직접노무비와 법정 보험료는 깎을 수 없어 계약금액에 그대로 반영됩니다.")
     return tuple(lines)
 
 
