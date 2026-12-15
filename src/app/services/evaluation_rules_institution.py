@@ -5553,7 +5553,6 @@ def match_institution_registry_rule_key(
         attachment_rule = rule.rule_id in _ATTACHMENT_CITATION_RULE_IDS
         if annex is None and not rank_rule and not attachment_rule:
             continue
-            continue
         names = _institution_names(rule)
         qualification_texts = [compact for compact in compacts if "적격심사" in compact]
         spans = [
