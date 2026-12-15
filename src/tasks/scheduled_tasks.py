@@ -145,6 +145,26 @@ def _wait_before_collect_retry(seconds: float) -> None:
     time.sleep(seconds)
 
 
+def _schedule_failure_reason(outcome: Any) -> str | None:
+    """비성공 결과 dict 에서 실행 이력에 남길 실패 사유를 만듭니다.
+
+    파이프라인은 예외 없이 status 만 failed·partial_success 로 돌려주는 경로가
+    있습니다(예: 수집 부분 성공). 그때 error_message 를 비워 두면 실행 이력만
+    보고는 무엇이 실패했는지 알 수 없습니다.
+    """
+    if not isinstance(outcome, dict):
+        return None
+    status = str(outcome.get("status") or "failed")
+    for key in ("error", "message", "reason", "detail"):
+        value = outcome.get(key)
+        if value:
+            return f"{status}: {value}"
+    failed_followups = outcome.get("failed_followups")
+    if isinstance(failed_followups, list) and failed_followups:
+        return f"{status}: 후속 집계 실패 {', '.join(str(key) for key in failed_followups)}"
+    return status
+
+
 def _record_schedule(
     schedule_name: str,
     *,
@@ -155,6 +175,10 @@ def _record_schedule(
     success_statuses 는 반환 status 를 성공으로 볼 집합입니다. 스케줄마다 성공
     규약이 다를 수 있어(낙찰결과 커버리지는 'ok') 필요한 스케줄만 명시적으로
     지정하고 나머지는 기본값을 유지합니다.
+
+    비성공 결과는 반환 dict 의 사유(error·message·reason)를 error_message 로
+    남깁니다. 예외가 없는 실패(수집 부분 성공 등)가 이력에 사유 없이 남으면
+    아무도 그 실패를 알아채지 못합니다.
     """
 
     def decorator(task: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -175,12 +199,15 @@ def _record_schedule(
                 *,
                 error: BaseException | None = None,
             ) -> None:
+                error_message = str(error) if error is not None else None
+                if error_message is None and not success:
+                    error_message = _schedule_failure_reason(outcome)
                 timing = ScheduleRunTiming(
                     started_at=started_at,
                     finished_at=utcnow(),
                     duration_ms=max(0, int((time.monotonic() - started_monotonic) * 1000)),
                     error_type=type(error).__name__ if error is not None else None,
-                    error_message=str(error) if error is not None else None,
+                    error_message=error_message,
                 )
                 token = schedule_run_timing.set(timing)
                 try:
@@ -797,6 +824,18 @@ async def development_data_refresh_task(ctx: dict[str, Any]) -> dict[str, Any]:
         raise
 
     if outcome.get("status") != "success":
+        # 비성공 결과를 알림 없이 돌려주면 수집이 매일 조용히 실패해도 아무도 모릅니다.
+        # 2026-11-18 이후 나라장터 조회 기간 상한이 7일로 줄어 매일 "수집 부분 성공
+        # (낙찰 0건)" 이 기록됐지만 알림이 없어 한 달 가까이 방치됐습니다.
+        reason = _schedule_failure_reason(outcome) or "상태 미확인"
+        detail = f"execution_id {execution_id}"
+        completed = outcome.get("completed_steps")
+        if isinstance(completed, list) and completed:
+            detail += f". 완료 스텝: {', '.join(str(step) for step in completed)}"
+        try:
+            await notify_task_failure("개발 데이터 최신화", reason, detail=detail)
+        except Exception as notify_exc:
+            logger.warning("개발 데이터 최신화 실패 알림 발신 실패: %s", notify_exc)
         return outcome
 
     outcome["ranking_snapshots"] = await asyncio.to_thread(_rebuild_ranking_snapshots)

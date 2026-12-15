@@ -761,6 +761,10 @@ def test_collect_snapshot_reads_suppression_from_settings(monkeypatch):
         def close(self) -> None:
             pass
 
+        def scalar(self, _statement):
+            """낙찰결과 최신 적재 시각 조회. 이 시험은 적재 정체를 보지 않는다."""
+            return None
+
     class _FrozenDate(date):
         @classmethod
         def today(cls) -> date:

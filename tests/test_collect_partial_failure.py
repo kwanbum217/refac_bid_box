@@ -87,7 +87,7 @@ async def test_collect_bids_reports_partial_failure(isolated_db, monkeypatch):
 
     async def fake_stream_announcements(start_date, end_date, sink, category="Thng"):
         if category == "Thng":
-            raise RangeCollectionError("입찰공고", 120, [("20260601", "20260615")])
+            raise RangeCollectionError("입찰공고", 120, [("20260601", "20260607")])
         return 40
 
     monkeypatch.setattr(svc, "stream_bid_announcements", fake_stream_announcements)
@@ -111,7 +111,7 @@ async def test_collect_bids_reports_partial_failure(isolated_db, monkeypatch):
             "category": "Thng",
             "kind": "announcement",
             "start_date": "20260601",
-            "end_date": "20260615",
+            "end_date": "20260607",
         }
     ]
 

@@ -4,7 +4,7 @@ src/app/services/api_collector.py
 조달청(G2B) 공공데이터 API 수집기 (원본 apps/bids/services/api_collector.py 1:1 이식).
 
 원본 정책을 그대로 보존합니다.
-- API 최대 조회 기간 15일 제한에 맞춘 날짜 구간 분할
+- API 최대 조회 기간 7일 제한에 맞춘 날짜 구간 분할
 - 동시 요청 3건 제한 (조달청 서버 연결 거부 방지)
 - 429/502/503/504 및 연결 오류에 대한 5회 지수 백오프 재시도
 - XML 전체 필드를 raw_data 로 보존하여 기초금액 해석 근거 유지
@@ -79,7 +79,20 @@ BID_CATEGORIES: dict[str, dict[str, str]] = {
 # 12 를 넘으면 수확이 급격히 줄고 지연이 늘어납니다. 20 이 무오류 확인 상한이지만
 # 16 대비 1분밖에 못 줄이면서 차단 위험만 커져 16 을 기본으로 둡니다.
 MAX_CONCURRENT = int(os.getenv("G2B_MAX_CONCURRENT", "16"))
-RANGE_DAYS = 15
+
+# 나라장터 OpenAPI 조회 구간 상한. 2026-12-15 실측 기준입니다.
+#
+#   1일, 3일, 7일(20261208~20261214)  resultCode 00 정상
+#   8일(20261207~20261214)            HTTP 200 + resultCode 07 "입력범위값 초과 에러"
+#   14일(20261201~20261214)           HTTP 200 + resultCode 07
+#
+# 상한이 7일로 줄어 기존 15일 구간은 전부 [07] 로 실패했습니다. 낙찰정보·공고·
+# 개찰결과가 같은 게이트웨이 제한을 공유할 수 있으므로 모든 수집이 이 값을 씁니다.
+RANGE_DAYS = 7
+
+# 조회 구간이 상한을 넘으면 나라장터가 HTTP 200 에 resultCode 07(입력범위값 초과)을
+# 실어 보냅니다. 이 코드만 구간을 나눠 재시도합니다.
+RANGE_EXCEEDED_RESULT_CODE = "07"
 
 # DB BigInteger(signed 64-bit int) 범위 (-2^63 ~ 2^63 - 1)
 BIGINT_MIN = -9_223_372_036_854_775_808
@@ -163,7 +176,7 @@ def _parse_rate(rate_str: str | None) -> float | None:
 
 
 def split_date_range(start_date: str, end_date: str) -> list[tuple[str, str]]:
-    """시작일과 종료일을 15일 단위로 분할합니다 (API 최대 조회 기간 제한)."""
+    """시작일과 종료일을 7일 단위로 분할합니다 (API 최대 조회 기간 제한)."""
     try:
         start_dt = datetime.strptime(start_date, "%Y%m%d")
         end_dt = datetime.strptime(end_date, "%Y%m%d")
@@ -177,6 +190,30 @@ def split_date_range(start_date: str, end_date: str) -> list[tuple[str, str]]:
         ranges.append((curr_date.strftime("%Y%m%d"), curr_end.strftime("%Y%m%d")))
         curr_date = curr_end + timedelta(days=1)
     return ranges
+
+
+def split_range_in_half(
+    start_date: str, end_date: str
+) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    """날짜 구간을 절반으로 나눕니다. 하루 구간이면 None 입니다.
+
+    입력범위값 초과([07]) 응답을 받았을 때 구간을 좁혀 다시 조회하기 위한
+    함수입니다. 하루 구간도 [07] 이면 더 나눌 수 없으므로 None 을 돌려주고,
+    호출부는 그 구간을 실패로 남깁니다. 이것이 재시도 폭증을 막는 종료 조건입니다.
+    """
+    try:
+        start_dt = datetime.strptime(start_date, "%Y%m%d")
+        end_dt = datetime.strptime(end_date, "%Y%m%d")
+    except ValueError:
+        return None
+    if end_dt <= start_dt:
+        return None
+    left_end = start_dt + timedelta(days=(end_dt - start_dt).days // 2)
+    right_start = left_end + timedelta(days=1)
+    return (
+        (start_dt.strftime("%Y%m%d"), left_end.strftime("%Y%m%d")),
+        (right_start.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")),
+    )
 
 
 def _resolve_bid_url(category: str) -> str:
@@ -317,6 +354,22 @@ def sanitize_xml_text(xml_text: str) -> str:
     return _INVALID_XML_RAW_CHARS_RE.sub("", cleaned)
 
 
+class ApiResultCodeError(RuntimeError):
+    """나라장터 응답 봉투의 resultCode 가 00 이 아닐 때 발생합니다.
+
+    `_make_request_with_retry` 는 HTTP 상태·연결 오류만 재시도하므로, HTTP 200 에
+    실린 오류 봉투는 이 예외로 올라옵니다. 07(입력범위값 초과)은 조회 구간을
+    좁히면 성공할 수 있어 `_run_ranges` 가 구간을 절반으로 나눠 재시도하고,
+    그 밖의 코드는 종전처럼 그 구간의 실패로 남깁니다.
+    """
+
+    def __init__(self, error_label: str, result_code: str, message: str) -> None:
+        self.error_label = error_label
+        self.result_code = result_code
+        self.message = mask_credentials(message)
+        super().__init__(f"{error_label} API 오류 [{result_code}]: {self.message}")
+
+
 async def _fetch_paged(
     client: httpx.AsyncClient,
     api_url: str,
@@ -358,9 +411,7 @@ async def _fetch_paged(
         result_code = root.findtext(".//resultCode", default="")
         if result_code != "00":
             result_msg = root.findtext(".//resultMsg", default="알 수 없는 오류")
-            raise RuntimeError(
-                f"{error_label} API 오류 [{result_code}]: {mask_credentials(result_msg)}"
-            )
+            raise ApiResultCodeError(error_label, result_code, result_msg)
 
         rows = [mapper(item, _item_raw_data(item)) for item in root.findall(".//item")]
         return rows, int(root.findtext(".//totalCount", default="0"))
@@ -503,7 +554,7 @@ async def _run_ranges(
     sink: Callable[[list[dict[str, Any]]], Any],
     inqry_div: str = "1",
 ) -> int:
-    """15일 구간을 병렬로 받아 끝나는 즉시 `sink` 에 넘기고 메모리에서 버립니다.
+    """7일 구간을 병렬로 받아 끝나는 즉시 `sink` 에 넘기고 메모리에서 버립니다.
 
     sink 는 동기 함수라 이벤트 루프를 막지 않도록 별도 스레드에서 실행하고,
     Session 동시 사용을 막기 위해 한 번에 하나만 수행합니다.
@@ -537,8 +588,39 @@ async def _run_ranges(
                 saved = await asyncio.to_thread(sink, items)
             return saved if isinstance(saved, int) else len(items)
 
+        async def _collect_range(step_start: str, step_end: str) -> int:
+            """구간 하나를 수집합니다. 입력범위값 초과([07])면 절반으로 나눠 재시도합니다.
+
+            조회 기간 상한이 더 줄어도, 또는 7일 창이 경계에서 상한을 넘겨도 조용히
+            실패하지 않도록 절반 분할을 반복합니다. 하루 구간도 [07] 이면 더 나눌 수
+            없으므로 그때 실패로 남깁니다. 다른 오류 코드는 분할하지 않습니다.
+            """
+            try:
+                return await _limited(step_start, step_end)
+            except ApiResultCodeError as exc:
+                if exc.result_code != RANGE_EXCEEDED_RESULT_CODE:
+                    raise
+                halves = split_range_in_half(step_start, step_end)
+                if halves is None:
+                    raise
+                logger.warning(
+                    "%s %s~%s 구간이 입력범위값 초과([%s])로 실패해 %s~%s, %s~%s 로 나눠 재시도합니다",
+                    error_label,
+                    step_start,
+                    step_end,
+                    exc.result_code,
+                    halves[0][0],
+                    halves[0][1],
+                    halves[1][0],
+                    halves[1][1],
+                )
+                split_totals = await asyncio.gather(
+                    _collect_range(*halves[0]), _collect_range(*halves[1])
+                )
+                return sum(split_totals)
+
         results = await asyncio.gather(
-            *[_limited(s, e) for s, e in date_ranges], return_exceptions=True
+            *[_collect_range(s, e) for s, e in date_ranges], return_exceptions=True
         )
 
     failed_ranges: list[tuple[str, str]] = []
@@ -595,7 +677,7 @@ async def stream_bid_data(
     num_of_rows: int = 999,
     category: str = "Thng",
 ) -> int:
-    """낙찰정보를 15일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
+    """낙찰정보를 7일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
     return await _run_ranges(
         _resolve_bid_url(category),
         start_date,
@@ -614,7 +696,7 @@ async def stream_bid_announcements(
     num_of_rows: int = 999,
     category: str = "Thng",
 ) -> int:
-    """입찰공고를 15일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
+    """입찰공고를 7일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
     return await _run_ranges(
         _resolve_announce_url(category),
         start_date,
@@ -666,7 +748,7 @@ async def stream_bid_license_limits(
     sink: Callable[[list[dict[str, Any]]], Any],
     num_of_rows: int = 999,
 ) -> int:
-    """면허제한정보를 15일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
+    """면허제한정보를 7일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
     return await _run_ranges(
         BID_LICENSE_LIMIT_API_URL,
         start_date,
@@ -684,7 +766,7 @@ async def stream_bid_participation_regions(
     sink: Callable[[list[dict[str, Any]]], Any],
     num_of_rows: int = 999,
 ) -> int:
-    """참가가능지역을 15일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
+    """참가가능지역을 7일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
     return await _run_ranges(
         BID_PARTICIPATION_REGION_API_URL,
         start_date,
@@ -771,7 +853,7 @@ async def stream_openg_results(
     num_of_rows: int = 999,
     category: str = "Thng",
 ) -> int:
-    """개찰결과를 15일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
+    """개찰결과를 7일 구간 단위로 받아 즉시 `sink` 로 넘깁니다."""
     return await _run_ranges(
         _resolve_openg_result_url(category),
         start_date,
@@ -789,7 +871,7 @@ async def stream_openg_results(
 #
 # 낙찰정보 오퍼레이션과 같은 서비스(as/ScsbidInfoService) 소속이며 같은 키로
 # 호출합니다. 다만 날짜 형식이 YYYYMMDDHHMM 이고 창 상한이 약 1개월이라
-# 기존 15일 분할 경로를 재사용하지 않고 전용 창 분할을 둡니다. 기존 수집 함수의
+# 기존 날짜 구간 분할(7일) 경로를 재사용하지 않고 전용 창 분할을 둡니다. 기존 수집 함수의
 # 동작은 바꾸지 않습니다.
 # ---------------------------------------------------------------------------
 
