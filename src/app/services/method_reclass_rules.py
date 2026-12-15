@@ -5298,6 +5298,13 @@ _PPS_FACILITY_PRE_EDITION_RATE = Decimal("87.995")
 _PPS_FACILITY_POST_EDITION_RATE = Decimal("89.995")
 # 등록 정보를 근거로 키를 낼 때 판정 근거에 남기는 표기입니다.
 _REGISTRATION_BASIS = "공고 등록 정보"
+# 첨부 원문이 적용 기준명을 인쇄했는지 보는 표지입니다. 판정 엔진은 기준명 패턴과 인용 어구가
+# 함께 있는 문장을 인용으로 읽으므로(`_standard_matches`, `_collect_document_evidence` 의
+# citations), 등록 정보 경로는 그 인용이 하나도 없고 기준 문서 이름 꼴 표지('세부기준'·
+# '세부지침')도 인쇄되지 않았을 때만 씁니다. 원문이 다른 기준(중소기업자간 경쟁제품 계약
+# 이행능력심사 세부기준 등)을 지목한 공고에 등록 정보만으로 조달청 시설분야 키를 붙이지 않기
+# 위한 조건입니다(사용자 결정 2026-12-15).
+_REGISTRATION_STANDARD_MARK = re.compile(r"세부\s*기준|세부\s*지침")
 # 조달청 일반용역 기준에서 시설분야가 아닌 세부유형 표지입니다. 이 표지가 문서에 있으면
 # 인쇄율만으로 시설분야 별표를 붙이지 않습니다.
 _ROWIMPL_PPS_OTHER_SERVICES = re.compile(
@@ -6185,6 +6192,24 @@ def _equivalent_band_rule_key(
     return general_key
 
 
+def _daejeon_equivalent_other_subtype_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """문서가 대전 두 행 동치 구간이 아닌 다른 세부유형 기준을 지목했는지 봅니다.
+
+    '소프트웨어용역 적격심사', '정보통신용역 적격심사' 처럼 별표 6 의 일반/단순노무 두 행
+    밖의 세부유형을 지목한 문장이 있으면 참입니다. 업무 낱말이 4개 업종에 걸려도 인용문이
+    밝힌 세부유형이 우선하므로 두 행 동치 경로는 이 함수가 거짓일 때만 씁니다.
+    """
+    for _segment, text in prepared:
+        if any(
+            _LOCAL_OTHER_SUBTYPE_STANDARD.search(sentence) is not None
+            for sentence in _local_sentences(text)
+        ):
+            return True
+    return False
+
+
 def _daejeon_equivalent_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -6222,6 +6247,11 @@ def _daejeon_equivalent_rule_key(
             return None
     # 인쇄 하한율이 있는 공고는 종전 경로가 판단합니다.
     if _remaining_printed_rate(prepared) is not None:
+        return None
+    # 원문이 다른 세부유형 기준(소프트웨어용역·정보통신용역 등)을 지목하면 별표 6 의
+    # 일반/단순노무 두 행 구분을 적용할 근거가 없습니다. 업무 낱말만으로 다른 세부유형을
+    # 뒤집지 않도록 이 경로를 쓰지 않습니다(R26BK01809733 오탕).
+    if _daejeon_equivalent_other_subtype_cited(prepared):
         return None
     # 4개 업종(파견·경비·위생관리·유료직업소개) 공고만 대상입니다.
     if not _remaining_core4_work_present(prepared):
@@ -6465,6 +6495,24 @@ def _pps_facility_rule_lwlt_rate(rule_id: str) -> Decimal | None:
     return None
 
 
+def _registration_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """첨부 원문이 적용 기준명을 하나라도 인쇄했는지 봅니다.
+
+    판정 엔진이 기준 인용으로 읽는 문장(기준명 패턴과 인용 어구가 함께 있는 문장)이 있으면
+    참입니다. 엔진 패턴에 없는 기준 문서(중소기업자간 경쟁제품 계약이행능력심사 세부기준 등)도
+    기준명을 인쇄한 것이므로, 기준 문서 이름 꼴 표지('세부기준'·'세부지침')가 있는 문서도
+    참으로 봅니다. 등록 정보 경로는 이 함수가 거짓일 때만 씁니다.
+    """
+    for _segment, text in prepared:
+        if _standard_matches(text):
+            return True
+        if _REGISTRATION_STANDARD_MARK.search(text.compact) is not None:
+            return True
+    return False
+
+
 def _registration_pps_facility_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -6482,7 +6530,10 @@ def _registration_pps_facility_key(
 
     원문이 시·도 일반용역 기준을 인용한 공고는 대상이 아닙니다. 발주기관이 나라장터에서
     고른 분류값보다 공고문이 지목한 기준이 우선하기 때문입니다. 조달청 기술용역 기준을
-    적용한다고 밝힌 문서도 대상이 아닙니다.
+    적용한다고 밝힌 문서도 대상이 아닙니다. 첨부 원문이 어떤 기준명이라도 인쇄했으면
+    (`_registration_standard_cited`) 등록 정보 경로를 쓰지 않습니다. 원문이 다른 기준을
+    지목한 공고(중소기업자간 경쟁제품 계약이행능력심사 세부기준 등)에 등록 정보만으로
+    시설분야 키를 붙이지 않기 위해서입니다.
     """
     if notice_date is None:
         return None
@@ -6496,6 +6547,8 @@ def _registration_pps_facility_key(
         return None
     price = _ESTIMATED_PRICE.get()
     if price is None or price <= 0 or price >= _PPS_FACILITY_ESTIMATE_BOUND:
+        return None
+    if _registration_standard_cited(prepared):
         return None
     if _remaining_rule_region(prepared) is not None:
         return None

@@ -243,6 +243,29 @@ def test_daejeon_simple_labor_declaration_keeps_key_empty() -> None:
     assert verdict.rule_key is None
 
 
+def test_daejeon_other_subtype_citation_keeps_key_empty() -> None:
+    """음성: 원문이 다른 세부유형(소프트웨어용역 [별표 1-2])을 지목하면 두 행 동치를 쓰지 않습니다.
+
+    대전 두 행 동치 결정은 원문이 별표·금액 구간·낙찰하한율을 인쇄하지 않아 별표 6 의 두
+    행을 가릴 근거가 없을 때만 씁니다. 원문이 다른 세부유형 기준을 지목했는데 별표 6 일반
+    행 키를 붙이면 업무 낱말만으로 세부유형을 뒤집는 오탐이 됩니다(R26BK01809733:
+    tests/test_djgb_keyword_fallback_20261212.py 의 인용 세부유형 가드).
+    """
+    other = (
+        "공고문(2027년 대전AI배움터 청소 용역).pdf",
+        "쪽 2",
+        "나. 평가기준은 대전광역시 일반용역 적격심사 세부기준 [별표 1-2] 소프트웨어용역 "
+        "적격심사 항목 및 배점한도 추정가격(2억원 미만)입니다.",
+    )
+    verdict = judge_notice_texts(
+        _daejeon_segments(other),
+        notice_date=date(2026, 12, 7),
+        estimated_price=102_486_536,
+    )
+    assert verdict.rule_key is None
+    assert verdict.quote_basis is None
+
+
 def test_yangjae_changed_order_gets_registration_facility_key() -> None:
     """양재 R26BK01846502_001: 등록 정보와 인쇄 하한율 89.995% 가 함께 맞아 시설분야 키입니다."""
     verdict = _judge_yangjae(YANGJAE_TASK_P38_CHANGED)
@@ -299,6 +322,33 @@ def test_yangjae_rate_not_matching_edition_keeps_key_empty() -> None:
     """음성: 공고일이 2026-05-26 이전이면 89.995% 는 그 판본 시설분야 값이 아닙니다."""
     verdict = _judge_yangjae(YANGJAE_TASK_P38_CHANGED, notice_date=date(2026, 1, 19))
     assert verdict.rule_key is None
+
+
+def test_yangjae_other_standard_cited_keeps_key_empty() -> None:
+    """음성: 첨부 원문이 다른 기준명을 인쇄하면 등록 정보 경로를 쓰지 않습니다.
+
+    양재 001 원문에 '중소기업자간 경쟁제품 물품 구매 계약이행능력심사 세부기준' 인용 문단을
+    더하면 적격 판정은 그대로지만 등록 정보 근거 키는 붙이지 않습니다. 실제
+    R26BK01281469_000(한국산업인력공단)이 이 경우였습니다.
+    """
+    other_standard = TextSegment(
+        file_name="2027년 과업지시서.hwp",
+        location="문단 55",
+        text=(
+            "○ 중기부 중소기업자간 경쟁제품 중 물품의 구매에 관한 계약이행능력심사 세부기준 "
+            "제4조 제1항 제3호 [별표3](계약이행능력심사 항목 및 배점한도_추정가격 고시금액 미만)"
+        ),
+    )
+    verdict = judge_notice_texts(
+        [*_yangjae_segments(YANGJAE_TASK_P38_CHANGED, changed=True), other_standard],
+        notice_date=date(2026, 11, 24),
+        estimated_price=29_181_818,
+        registration_standard=YANGJAE_STANDARD,
+        registration_method_name=YANGJAE_METHOD,
+    )
+    assert verdict.verdict == "qualification"
+    assert verdict.rule_key is None
+    assert verdict.quote_basis is None
 
 
 def test_seoul_equivalent_decision_result_unchanged() -> None:
