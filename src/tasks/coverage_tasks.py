@@ -8,6 +8,12 @@ src/tasks/coverage_tasks.py
 전용 src/app/services/result_coverage.py 에 위임하고, 여기서는 실행 순서와
 알림 발신만 담당한다.
 
+매칭률 판정과 별개로 bid_results 의 최신 collected_at 이 기준일(기본 3일)을 넘게
+뒤처지면 적재 정체로 보고 경고 알림을 보내며 status 를 ok 가 아닌 값으로 돌려
+schedule_run_log 에 실패로 남긴다. 2026-11-18 이후 나라장터 조회 구간 상한이
+7일로 줄어 낙찰 수집이 매일 실패했는데도 매칭률만 보던 감시는 매주 ok 를 기록해
+적재 정체를 놓쳤다.
+
 RESULT_COVERAGE_ALERT_SUPPRESS 로 지정한 원인 확인 경고는 만료일까지 알림 본문에서
 빼고, 억제된 경고만 남으면 알림을 보내지 않는다. 억제 여부와 무관하게 판정 목록
 전체는 반환 dict 의 alerts 에 그대로 담는다.
@@ -17,15 +23,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
-from src.app.core.config import settings
+from src.app.core.config import RESULT_COLLECTION_STALE_DAYS, settings
 from src.app.core.db import SessionLocal
 from src.app.core.observability import traced_worker_task
+from src.app.core.timeutil import utcnow
 from src.app.services.result_coverage import (
     compute_result_match_rates,
     evaluate_match_rate_alerts,
+    latest_result_collected_at,
     parse_alert_suppressions,
 )
 from src.tasks.error_payload import safe_error
@@ -61,6 +69,42 @@ def _format_suppressed_summary(suppressed: list[dict[str, Any]]) -> str:
     return f"억제 중: {entries}"
 
 
+def _as_utc(value: datetime) -> datetime:
+    """naive 시각(UTC 저장)을 aware UTC 로 맞춥니다."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _result_collection_staleness(latest: datetime | None, *, now: datetime) -> dict[str, Any]:
+    """낙찰결과 적재 정체 여부를 판정합니다.
+
+    최신 collected_at 이 RESULT_COLLECTION_STALE_DAYS 를 넘겨 뒤처지면 stale 입니다.
+    행이 하나도 없으면 판정하지 않습니다(빈 환경 오경보 방지).
+    """
+    threshold_days = int(RESULT_COLLECTION_STALE_DAYS)
+    if latest is None:
+        return {
+            "stale": False,
+            "elapsed_days": None,
+            "threshold_days": threshold_days,
+            "latest_collected_at": None,
+        }
+    elapsed_days = (_as_utc(now) - _as_utc(latest)).total_seconds() / 86400
+    return {
+        "stale": elapsed_days > threshold_days,
+        "elapsed_days": round(elapsed_days, 1),
+        "threshold_days": threshold_days,
+        "latest_collected_at": latest.isoformat(),
+    }
+
+
+def _format_staleness_reason(staleness: dict[str, Any]) -> str:
+    """실행 이력에 남길 적재 정체 사유 한 줄입니다."""
+    return (
+        f"낙찰결과 적재 정체: 마지막 적재 {staleness.get('latest_collected_at')} 에서 "
+        f"{staleness.get('elapsed_days')}일 경과 (기준 {staleness.get('threshold_days')}일)"
+    )
+
+
 def _collect_snapshot() -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -68,12 +112,18 @@ def _collect_snapshot() -> dict[str, Any]:
         rows = compute_result_match_rates(db, as_of=as_of)
         suppressions = parse_alert_suppressions(settings.RESULT_COVERAGE_ALERT_SUPPRESS)
         alerts = evaluate_match_rate_alerts(rows, suppressions=suppressions, today=as_of)
-        return {
-            "status": "ok",
+        staleness = _result_collection_staleness(latest_result_collected_at(db), now=utcnow())
+        snapshot: dict[str, Any] = {
+            "status": "stale" if staleness["stale"] else "ok",
             "as_of": as_of.isoformat(),
             "alerts": alerts,
             "rows": len(rows),
+            "result_collection": staleness,
         }
+        if staleness["stale"]:
+            # _record_schedule 이 이 값을 error_message 로 남깁니다.
+            snapshot["error"] = _format_staleness_reason(staleness)
+        return snapshot
     finally:
         db.close()
 
@@ -132,6 +182,22 @@ async def _run_result_coverage_monitor() -> dict[str, Any]:
             len(suppressed_alerts),
             _format_suppressed_summary(suppressed_alerts),
         )
+
+    staleness = result.get("result_collection") or {}
+    if staleness.get("stale"):
+        # 매칭률은 옛 데이터로도 계산되므로, 적재 자체가 멈춘 사실은 따로 알립니다.
+        await notify(
+            "낙찰결과 적재 정체 경고",
+            [
+                f"bid_results 최신 적재 시각: {staleness.get('latest_collected_at')}",
+                f"경과 {staleness.get('elapsed_days')}일 "
+                f"(기준 {staleness.get('threshold_days')}일 초과)",
+                "",
+                "낙찰정보 수집이 실패하고 있을 수 있습니다. 수집 로그와 실행 이력을 확인하십시오.",
+                "  uv run python scripts/backfill_from_g2b.py --fetch-type result",
+            ],
+            level="warning",
+        )
     return result
 
 
@@ -142,6 +208,8 @@ async def result_coverage_monitor_task(ctx: dict[str, Any]) -> dict[str, Any]:
 
     DB 오류는 로그만 남기고 status error 로 반환한다. 예외를 올리면 워커의
     재시도 카운트를 소진하고 다른 감시 태스크를 방해하므로 삼킨다.
+    낙찰결과 적재가 기준일 넘게 멈췄으면 status stale 로 반환해 실행 이력에
+    실패로 남긴다(success_statuses 가 ok 뿐이라 stale 은 실패로 기록된다).
     크론과 기동 따라잡기가 같은 선점 키를 공유해 같은 슬롯 감시가 겹치지 않는다.
     """
     claim = _acquire_result_coverage_claim()

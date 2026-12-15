@@ -3,7 +3,10 @@
 parquet 복원으로 메워지지 않은 구간을 G2B API 로 재수집합니다.
 
 parquet 덤프는 카테고리별로 절단 시점이 달라 공백이 남아 있습니다.
-본 스크립트는 카테고리별 최신 적재일 이후부터 오늘까지를 15일 단위로 수집합니다.
+본 스크립트는 카테고리별 최신 적재일 이후부터 오늘까지를 7일 단위로 수집합니다.
+나라장터 조회 기간 상한이 2026-12-15 실측 기준 7일이라 api_collector 와 같은 값을
+쓰며, 그래도 [07] 입력범위값 초과가 오면 api_collector 가 구간을 절반으로 나눠
+재시도합니다.
 
 사용법:
     python scripts/backfill_from_g2b.py
@@ -37,11 +40,11 @@ from src.app.services.api_collector import BID_CATEGORIES, get_service_key  # no
 from src.app.services.collector_service import collect_bids  # noqa: E402
 
 # 한 번의 collect_bids 호출이 담당하는 기간입니다.
-# api_collector 가 이 기간을 15일 구간으로 쪼개 MAX_CONCURRENT(16) 개씩 병렬 요청하므로,
-# 15일로 두면 구간이 1개뿐이라 동시성이 전혀 쓰이지 않습니다. 16배로 잡아
+# api_collector 가 이 기간을 7일 구간으로 쪼개 MAX_CONCURRENT(16) 개씩 병렬 요청하므로,
+# 7일로 두면 구간이 1개뿐이라 동시성이 전혀 쓰이지 않습니다. 16배로 잡아
 # 매 호출마다 16개 구간이 동시에 나가게 합니다. 수신 즉시 적재하고 버려
 # 메모리는 구간 수에 비례한 상한 안에서 유지됩니다.
-CHUNK_DAYS = 15 * 16
+CHUNK_DAYS = 7 * 16
 
 
 def _latest(session, model, column, category: str) -> date | None:

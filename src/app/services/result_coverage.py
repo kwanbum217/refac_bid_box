@@ -49,7 +49,7 @@ import logging
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from src.app.core.config import settings
@@ -308,6 +308,15 @@ def _is_offline_bid(bid_methd_nm: str | None) -> bool:
     if not method:
         return False
     return not method.startswith(ONLINE_METHOD_PREFIX)
+
+
+def latest_result_collected_at(db: Session) -> datetime | None:
+    """bid_results 에 마지막으로 적재된 시각(MAX(collected_at))을 돌려줍니다.
+
+    적재 정체 감시가 쓰는 읽기 전용 조회입니다. 행이 하나도 없으면 None 입니다.
+    collected_at 은 UTC naive 이며, 임계 비교는 호출부가 같은 규약으로 수행합니다.
+    """
+    return db.scalar(select(func.max(BidResult.collected_at)))
 
 
 def compute_result_match_rates(

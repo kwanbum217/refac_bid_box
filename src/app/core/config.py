@@ -1,4 +1,5 @@
 import logging
+import os
 import tomllib
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
@@ -38,6 +39,16 @@ def get_app_version() -> str:
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+# 낙찰결과 적재 정체 판정 기준일(일 단위)입니다. bid_results 의 최신 collected_at 이
+# 이 일수를 넘겨 뒤처지면 매칭률 감시가 "낙찰결과 적재 정체" 경고를 보내고 실행 이력을
+# 실패로 남깁니다. 2026-11-18 이후 나라장터 조회 구간 상한이 7일로 줄어 낙찰 수집이
+# 매일 조용히 실패했는데 감시가 매칭률만 보느라 알아채지 못한 일이 있어 두었습니다.
+#
+# api_collector 의 G2B_MAX_CONCURRENT 처럼 운영 환경변수로 조정하는 값이라 Settings
+# 필드로 두지 않습니다(Settings 필드는 .env.example·환경변수 문서와의 정합 계약이 있어
+# 운영 조정값과는 관리 주기가 다릅니다).
+RESULT_COLLECTION_STALE_DAYS = int(os.getenv("RESULT_COLLECTION_STALE_DAYS", "3"))
 
 # 프로젝트 루트 기준으로 해석해야 하는 경로 설정 필드입니다.
 _PROJECT_PATH_FIELDS = (
