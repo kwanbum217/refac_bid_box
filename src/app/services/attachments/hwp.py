@@ -32,15 +32,24 @@ _FLAG_ENCRYPTED = 0x2
 _FLAG_DISTRIBUTION = 0x4
 
 HWPTAG_BEGIN = 0x10
+HWPTAG_DISTRIBUTE_DOC_DATA = HWPTAG_BEGIN + 12
 HWPTAG_PARA_HEADER = HWPTAG_BEGIN + 50
 HWPTAG_PARA_TEXT = HWPTAG_BEGIN + 51
 HWPTAG_CTRL_HEADER = HWPTAG_BEGIN + 55
 HWPTAG_LIST_HEADER = HWPTAG_BEGIN + 56
 
+# 배포용 문서는 본문을 `ViewText/SectionN` 에 암호화해 두고, 첫 레코드
+# (`HWPTAG_DISTRIBUTE_DOC_DATA`) 256바이트에서 AES-128 키를 유도합니다.
+_DISTRIBUTE_HEAD_BYTES = 256
+_DISTRIBUTE_KEY_BYTES = 16
+_DISTRIBUTE_AES_BLOCK = 16
+_BODY_TEXT = "BodyText"
+_VIEW_TEXT = "ViewText"
+
 # HWP 5.0 은 컨트롤 ID(4CHID)를 역순 바이트로 저장하므로 `tbl ` 은 `b" lbt"` 로
 # 나타납니다. 199개 원문 실측에서 표 컨트롤 2,039건이 모두 이 순서였습니다.
 _TABLE_CTRL_ID = b" lbt"
-_SECTION_RE = re.compile(r"^BodyText/Section(\d+)$")
+_SECTION_RE = re.compile(r"^(?P<storage>BodyText|ViewText)/Section(?P<number>\d+)$")
 
 _EXPANDED_CONTROL_WIDTH = 8
 _EXTENDED_CONTROL_CHARS = frozenset((1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23))
@@ -158,6 +167,81 @@ def _decompress(data: bytes, *, max_bytes: int | None = None) -> bytes:
     return out
 
 
+class _MsvcRandom:
+    """MSVC `rand()` LCG. 배포용 HWP 키스트림 수열을 만듭니다."""
+
+    def __init__(self, seed: int) -> None:
+        self._state = seed
+
+    def rand(self) -> int:
+        self._state = (self._state * 214013 + 2531011) & 0xFFFFFFFF
+        return (self._state >> 16) & 0x7FFF
+
+
+def _distribute_key(head: bytes) -> bytes:
+    """배포용 첫 레코드 256바이트에서 AES-128 키를 유도합니다.
+
+    앞 4바이트 시드로 MSVC `rand()` 를 돌려 키 바이트와 반복 길이를 얻고,
+    4번째 바이트부터 RLE-XOR 로 복호합니다. 복호 결과의
+    `4 + (seed & 0xF)` 오프셋 16바이트가 AES 키입니다(pyhwp `distdoc` 절차).
+    """
+    if len(head) != _DISTRIBUTE_HEAD_BYTES:
+        raise _corrupt("HWP 배포용 문서 머리 크기가 256바이트가 아닙니다.")
+    data = bytearray(head)
+    seed = int.from_bytes(data[:4], "little")
+    random = _MsvcRandom(seed)
+    remaining = 0
+    key_byte = 0
+    for index in range(_DISTRIBUTE_HEAD_BYTES):
+        if remaining == 0:
+            key_byte = random.rand() & 0xFF
+            remaining = (random.rand() & 0xF) + 1
+        if index >= 4:
+            data[index] ^= key_byte
+        remaining -= 1
+    offset = 4 + (seed & 0xF)
+    return bytes(data[offset : offset + _DISTRIBUTE_KEY_BYTES])
+
+
+def _aes128_ecb_decrypt(key: bytes, payload: bytes) -> bytes:
+    """AES-128-ECB 로 복호합니다. 16바이트 배수가 아닌 꼬리는 버립니다."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    usable = len(payload) - (len(payload) % _DISTRIBUTE_AES_BLOCK)
+    if usable <= 0:
+        raise _corrupt("HWP 배포용 본문이 AES 블록보다 짧습니다.")
+    # HWP 5.0 배포용 문서가 AES-128-ECB 를 씁니다.
+    decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()  # noqa: S305  # nosec B305
+    return decryptor.update(payload[:usable]) + decryptor.finalize()
+
+
+def _split_distribute_head(stream: bytes) -> tuple[bytes, bytes]:
+    """배포용 스트림을 첫 레코드(배포 정보)와 암호화된 꼬리로 나눕니다."""
+    if len(stream) < 4:
+        raise _corrupt("HWP 배포용 스트림 머리가 잘렸습니다.")
+    header = int.from_bytes(stream[:4], "little")
+    tag_id = header & 0x3FF
+    size = (header >> 20) & 0xFFF
+    offset = 4
+    if size == 0xFFF:
+        if len(stream) < 8:
+            raise _corrupt("HWP 배포용 확장 크기 헤더가 잘렸습니다.")
+        size = int.from_bytes(stream[4:8], "little")
+        offset = 8
+    if tag_id != HWPTAG_DISTRIBUTE_DOC_DATA:
+        raise _corrupt("HWP 배포용 스트림 첫 레코드가 배포 정보가 아닙니다.")
+    if len(stream) < offset + size:
+        raise _corrupt("HWP 배포용 스트림 머리가 잘렸습니다.")
+    return stream[offset : offset + size], stream[offset + size :]
+
+
+def _decrypt_distribution_section(raw: bytes, *, compressed: bool) -> bytes:
+    """`ViewText/SectionN` 을 복호해 레코드 바이트로 돌려줍니다."""
+    head, tail = _split_distribute_head(raw)
+    plain = _aes128_ecb_decrypt(_distribute_key(head), tail)
+    return _decompress(plain) if compressed else plain
+
+
 def _read_stream(ole: Any, name: str) -> bytes | None:
     exists = getattr(ole, "exists", None)
     if callable(exists) and not exists(name):
@@ -198,13 +282,13 @@ def has_hwp_signature(data: bytes) -> bool | None:
     return header is not None and header.startswith(_FILE_HEADER_SIGNATURE)
 
 
-def _section_streams(ole: Any) -> list[tuple[int, str]]:
+def _section_streams(ole: Any, storage: str = _BODY_TEXT) -> list[tuple[int, str]]:
     sections: list[tuple[int, str]] = []
     for entry in ole.listdir():
         path = "/".join(part for part in entry if part)
         match = _SECTION_RE.match(path)
-        if match is not None:
-            sections.append((int(match.group(1)), path))
+        if match is not None and match.group("storage") == storage:
+            sections.append((int(match.group("number")), path))
     sections.sort()
     return sections
 
@@ -275,8 +359,10 @@ def extract_hwp(data: bytes) -> list[TextUnit]:
 
     본문 문단은 `unit_type='para'`, 표 셀 문단은 `unit_type='cell'` 이며
     셀 문단에는 `table_index`(1부터)와 `cell_index`(표 안에서 1부터)가
-    붙습니다. 암호·배포용 문서는 `UnsupportedFormatError('encrypted'|
-    'distribution')` 로 알립니다.
+    붙습니다. 배포용(DRM) 문서는 `ViewText/SectionN` 을 복호해 같은 문단·표
+    셀 파서로 읽습니다. 비밀번호로 잠긴 문서는
+    `UnsupportedFormatError('encrypted')`, 배포용인데 `ViewText` 가 없어 복호할
+    수 없으면 `UnsupportedFormatError('distribution')` 로 알립니다.
     """
     if not data:
         raise _corrupt("HWP 데이터가 비어 있습니다.")
@@ -293,11 +379,17 @@ def extract_hwp(data: bytes) -> list[TextUnit]:
         flags = _file_flags(header)
         if flags & _FLAG_ENCRYPTED:
             raise _unsupported("encrypted")
-        if flags & _FLAG_DISTRIBUTION:
-            raise _unsupported("distribution")
-        sections = _section_streams(ole)
-        if not sections:
-            raise _corrupt("HWP 본문 스트림이 없습니다.")
+        distribution = bool(flags & _FLAG_DISTRIBUTION)
+        if distribution:
+            # 배포용 문서의 본문은 ViewText 에 암호화되어 있습니다. ViewText 가
+            # 없으면 복호할 본문 자체가 없으므로 배포용으로 알립니다.
+            sections = _section_streams(ole, _VIEW_TEXT)
+            if not sections:
+                raise _unsupported("distribution")
+        else:
+            sections = _section_streams(ole, _BODY_TEXT)
+            if not sections:
+                raise _corrupt("HWP 본문 스트림이 없습니다.")
         if len(sections) > MAX_SECTIONS:
             raise _limit("HWP 구역 수가 상한을 넘습니다.")
         units: list[TextUnit] = []
@@ -308,7 +400,9 @@ def extract_hwp(data: bytes) -> list[TextUnit]:
             raw = _read_stream(ole, path)
             if raw is None:
                 continue
-            if flags & _FLAG_COMPRESSED:
+            if distribution:
+                raw = _decrypt_distribution_section(raw, compressed=bool(flags & _FLAG_COMPRESSED))
+            elif flags & _FLAG_COMPRESSED:
                 raw = _decompress(raw)
             records = parse_records(raw)
             section_units, body_index, cell_index, table_index = _records_to_units(
