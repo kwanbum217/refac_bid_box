@@ -3537,6 +3537,151 @@ def _local_general_row_rule_key(
     return found[0] if len(found) == 1 else None
 
 
+# 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 기준 이름입니다.
+# 압축 텍스트에는 공백이 없으므로 '서울특별시폐기물처리용역적격심사세부기준' 꼴로 맞춥니다.
+_SEOUL_WASTE_STANDARD = re.compile(r"서울(?:특별시|시)폐기물처리용역적격심사(?:세부)?기준")
+# 별표1 ① 폐기물처리용역 산식 규칙과 ② 생활폐기물 수집운반용역 산식 규칙입니다.
+# evaluation_rules_local.SEOUL_WASTE_RULES(인용 전용 표, 경기 751 판 GG_751_RULES 와 같은 방식)의
+# 규칙 ID 와 같은 값이며, 순환 import 를 피하려고 이 모듈에서는 문자열로 둡니다.
+_SEOUL_WASTE_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01"
+_SEOUL_WASTE_HOUSEHOLD_RULE_KEY = "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD"
+# ① 폐기물처리용역은 수집·운반이 아니라 처리를 하는 용역입니다. 별표1 이름이 '폐기물 수집운반·
+# 처리용역 등'이므로 수집·운반 업무도 ② 가 아닌 한 ① 로 봅니다.
+_SEOUL_WASTE_PROCESS_WORDS: tuple[str, ...] = (
+    "폐기물처리",
+    "처리용역",
+    "중간처리",
+    "처리시설",
+    "소각",
+    "매립",
+    "재활용",
+    "선별",
+)
+# 수집·운반 업무 표기입니다. 생활폐기물이 아니면(대형폐기물·준설폐기물 등) 별표1 ① 이 적용됩니다.
+_SEOUL_WASTE_COLLECT_WORDS: tuple[str, ...] = (
+    "수집운반",
+    "수집\u00b7운반",
+    "수집\u318d운반",
+    "수집\u30fb운반",
+    "수집및운반",
+    "수집",
+    "운반",
+)
+# ② 생활폐기물 수집운반용역은 원문 행 이름 그대로 '생활폐기물'과 수집·운반이 함께 있어야 합니다.
+# '대형폐기물 수집운반'처럼 생활폐기물이 아닌 수집·운반은 ① 폐기물처리용역 산식 대상입니다.
+_SEOUL_WASTE_HOUSEHOLD_MARKER = "생활폐기물"
+
+
+def _seoul_waste_household_work(work: str) -> bool:
+    """업무명이 별표1 ② 생활폐기물 수집운반용역인지 봅니다."""
+    if _SEOUL_WASTE_HOUSEHOLD_MARKER not in work:
+        return False
+    return any(word in work for word in _SEOUL_WASTE_COLLECT_WORDS)
+
+
+def _seoul_waste_process_work(work: str, *, household: bool) -> bool:
+    """업무명이 별표1 ① 폐기물처리용역인지 봅니다.
+
+    생활폐기물 수집·운반 업무는 ② 가 맡으므로 ① 로 세지 않습니다. 그 밖의 수집·운반 업무
+    (대형폐기물·준설폐기물 등)는 별표1 이름의 '폐기물 수집운반· 처리용역' 범위라 ① 입니다.
+    """
+    if any(word in work for word in _SEOUL_WASTE_PROCESS_WORDS):
+        return True
+    if household:
+        return False
+    return any(word in work for word in _SEOUL_WASTE_COLLECT_WORDS)
+
+
+def _seoul_waste_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """문서가 서울특별시 폐기물처리용역 적격심사 세부기준을 적용 기준으로 지목하는지 봅니다.
+
+    기준 이름만 숙지 목록에 나열한 문장(결정 어구 없음)과 첨부한 기준 원문 표지·발령 행은
+    지목으로 세지 않습니다.
+    """
+    for _segment, text in prepared:
+        for compact in _local_sentences(text):
+            if _SEOUL_WASTE_STANDARD.search(compact) is None:
+                continue
+            if _is_attached_document_row(compact):
+                continue
+            if not _has_local_citation_verb(compact):
+                continue
+            return True
+    return False
+
+
+def _seoul_waste_work_name(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str:
+    """업무명(공고명·용역명·과업 문장)을 공백 없이 이어 붙입니다.
+
+    업무 낱말은 공고명 계열 제목과 '용역명·과업명·사업명·건명' 라벨 문장에서만 읽습니다.
+    첨부한 기준 원문 본문은 문서 종류가 기타(DOC_OTHER)라 제목에서 빠지고, 본문 전체도
+    읽지 않으므로 기준 원문의 산식 행 이름('생활폐기물 수집운반용역' 등)이 업무명으로
+    새지 않습니다.
+    """
+    parts = [_strip_local_issuer_name(title) for title in _local_notice_titles(prepared)]
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) not in {DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP}:
+            continue
+        for sentence in _local_sentences(text):
+            parts.extend(
+                match.group(1) for match in _LOCAL_WORKLIST_SERVICE_NAME.finditer(sentence)
+            )
+    return _normalize(" ".join(parts)).compact
+
+
+def _seoul_waste_formula_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    """서울 폐기물처리용역 기준 별표1 의 두 산식 가운데 업무명이 정하는 하나의 규칙 키를 줍니다.
+
+    기준 인용만으로는 산식을 정할 수 없으므로, 문서가 이 기준을 적용 대상으로 지목하고
+    업무명이 한 산식만 가리킬 때만 그 산식의 규칙 키를 냅니다. 업무명이 두 산식을 함께
+    가리키거나 어느 쪽도 가리키지 않으면 키를 만들지 않습니다(억지 키 금지).
+
+    업무명과 함께 공고가 인쇄한 낙찰하한율도 대조합니다. 인쇄값이 하나이고 그 값이 인쇄된
+    추정가격 구간의 그 산식 하한율과 다르면, 업무명과 인쇄값이 서로 다른 산식을 가리키는
+    것이므로 키를 만들지 않습니다(예: 별표1 2구간 + 87.745% 인쇄 + 대형폐기물 수집운반).
+    """
+    if not _seoul_waste_standard_cited(prepared):
+        return None
+    work = _seoul_waste_work_name(prepared)
+    if not work:
+        return None
+    household = _seoul_waste_household_work(work)
+    process = _seoul_waste_process_work(work, household=household)
+    if process == household:
+        return None
+    key = _SEOUL_WASTE_HOUSEHOLD_RULE_KEY if household else _SEOUL_WASTE_RULE_KEY
+    if not _seoul_waste_printed_rate_agrees(prepared, key):
+        return None
+    return key
+
+
+def _seoul_waste_printed_rate_agrees(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    key: str,
+) -> bool:
+    """공고 인쇄 낙찰하한율이 그 산식의 인쇄 구간 하한율과 맞는지 봅니다.
+
+    인쇄율이 없거나 둘 이상이면 대조하지 않습니다(다른 경로가 이미 판정을 맡습니다).
+    """
+    from src.app.services.evaluation_rules_local import SEOUL_WASTE_RULES
+
+    rule = next((item for item in SEOUL_WASTE_RULES if item.rule_id == key), None)
+    if rule is None:
+        return False
+    printed = _local_printed_lwlt_rates(prepared)
+    if len(printed) != 1:
+        return True
+    rate = next(iter(printed))
+    allowed = _local_rule_band_lwlt_rates(rule, _local_printed_price_band(prepared))
+    return rate in allowed
+
+
 def _local_rule_key(text: _NormalizedText) -> str | None:
     """시·도 일반용역·청사관리용역 문장에서 그 시·도 별표 규칙 ID 를 찾습니다.
 
@@ -6622,9 +6767,9 @@ def _document_rule_key_with_basis(
             return facility_key, None
         # (4) 기관명(자기 지칭)과 별표 문장이 같은 문단에 있고 인쇄 하한율이 그 별표 구간과
         # 맞는 기관 자체 기준 공고입니다.
-        annex_key = _institution_annex_rate_rule_key(prepared, notice_date)
-        if annex_key is not None:
-            return annex_key, None
+        institution_key = _institution_annex_rate_rule_key(prepared, notice_date)
+        if institution_key is not None:
+            return institution_key, None
         # (5) 대전광역시 판본의 2억원 미만 두 행 동치 구간입니다(사용자 결정 2026-12-15).
         daejeon_key = _daejeon_equivalent_rule_key(prepared, notice_date)
         if daejeon_key is not None:
@@ -6636,7 +6781,14 @@ def _document_rule_key_with_basis(
             return registration_key, _REGISTRATION_BASIS
         # (7) 첨부가 기관명 없이 기준명만 인쇄한 발췌본이고, 인쇄 배점·산식·통과점수·하한율이
         # 기관 규칙 하나의 구간 값과 모두 같은 공고입니다(bare_citation 선언 규칙만 대상).
-        return _institution_bare_citation_rule_key(prepared, notice_date), None
+        bare_key = _institution_bare_citation_rule_key(prepared, notice_date)
+        if bare_key is not None:
+            return bare_key, None
+        # (8) 서울특별시 폐기물처리용역 기준 별표1 은 한 별표가 두 산식(① 폐기물처리용역 /
+        # ② 생활폐기물 수집운반용역)을 인쇄해 기준 인용만으로 행을 정할 수 없고, 두 규칙을
+        # 인용 전용 표(SEOUL_WASTE_RULES)에 두어 자동 선택 경로가 키를 내지 않습니다. 위의
+        # 모든 경로가 키를 내지 못한 문서만 업무명으로 산식을 확정합니다(억지 키 금지).
+        return _seoul_waste_formula_rule_key(prepared), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
