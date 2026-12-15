@@ -4796,6 +4796,12 @@ _REMAINING_RULE_REGIONS = frozenset(
 _REMAINING_EQUIVALENT_RATE_REGIONS = frozenset({_SEOUL_REGION_NAME, _INCHEON_REGION_NAME})
 # 두 행 동치로 일반 행 키를 낼 때 판정 근거에 남기는 표기입니다.
 _REMAINING_EQUIVALENT_BASIS = "두 행 동치"
+# 대전광역시 판본(공고 제2025-9528호)의 별표 6 도 2억원 미만에서 청소·시설물경비·시설물관리
+# 행과 소프트웨어·폐기물처리·기타 일반 행의 산식·통과점수(95점)·낙찰하한율(87.745%)이
+# 같습니다. 사용자 결정(2026-12-15)에 따라 12-13 두 행 동치 결정을 이 판본까지 넓히므로,
+# `_daejeon_equivalent_rule_key` 는 같은 근거 표기를 씁니다.
+_DAEJEON_REGION_NAME = "대전광역시"
+_DAEJEON_EQUIVALENT_UPPER_BOUND = 200_000_000
 # 시·도 기준 인용 문장을 찾는 표지와, 금액 구간·인쇄율을 읽을 문장 표지입니다.
 _REMAINING_CITATION_HINTS = ("적격심사", "세부기준")
 _REMAINING_BAND_HINTS = ("적격심사", "세부기준", "낙찰하한율", "별표")
@@ -5014,6 +5020,16 @@ def _remaining_band_spec(
 # 사용자 결정(2026-12-14)에 따라 잔여 규칙의 금액 구간 폴백에만 씁니다.
 _ESTIMATED_PRICE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "method_reclass_estimated_price", default=None
+)
+# 공고 등록 정보(raw_data.sucsfbidMthdAppStd · sucsfbidMthdNm)입니다. 등록 정보는 공고문이
+# 아니라 발주기관이 나라장터에 고른 분류값이므로, 첨부 원문이 기준을 지목하지 못한 공고에서
+# 사용자 결정(2026-12-15)이 지정한 조건을 모두 채울 때만 시설분야 별표 키의 근거로 씁니다.
+# `judge_notice_texts` 호출 안에서만 보이게 두어 다른 공고 판정으로 새지 않게 합니다.
+_REGISTRATION_STANDARD: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "method_reclass_registration_standard", default=None
+)
+_REGISTRATION_METHOD_NAME: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "method_reclass_registration_method_name", default=None
 )
 
 
@@ -5271,6 +5287,17 @@ _ROWIMPL_PPS_FACILITY_KEYS: dict[Decimal, str] = {
     Decimal("89.995"): "SERVC_QUAL_POST_20260526_ATTACH_01",
 }
 _ROWIMPL_PPS_POST_EFFECTIVE_DATE = "2026-05-26"
+# 공고 등록 정보(raw_data.sucsfbidMthdAppStd · sucsfbidMthdNm)를 근거로 시설분야 별표를
+# 확정하는 경로(사용자 결정 2026-12-15)의 표기와 값입니다. 등록 정보 값은 띄어쓰기가 달라도
+# 같은 뜻이므로 공백을 지운 문자열로 비교하고, 추정가격은 공고 API 값(presmptPrce)을 씁니다.
+_PPS_REGISTRATION_STANDARD_NEEDLE = "조달청일반용역적격심사세부기준"
+_PPS_REGISTRATION_FACILITY_NEEDLE = "시설분야"
+_PPS_REGISTRATION_UNDER_FIVE_NEEDLE = "5억원미만"
+_PPS_FACILITY_ESTIMATE_BOUND = 500_000_000
+_PPS_FACILITY_PRE_EDITION_RATE = Decimal("87.995")
+_PPS_FACILITY_POST_EDITION_RATE = Decimal("89.995")
+# 등록 정보를 근거로 키를 낼 때 판정 근거에 남기는 표기입니다.
+_REGISTRATION_BASIS = "공고 등록 정보"
 # 조달청 일반용역 기준에서 시설분야가 아닌 세부유형 표지입니다. 이 표지가 문서에 있으면
 # 인쇄율만으로 시설분야 별표를 붙이지 않습니다.
 _ROWIMPL_PPS_OTHER_SERVICES = re.compile(
@@ -6158,6 +6185,68 @@ def _equivalent_band_rule_key(
     return general_key
 
 
+def _daejeon_equivalent_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """대전광역시 판본 2억원 미만 두 행 동치 구간의 일반 행 키를 줍니다.
+
+    사용자 결정(2026-12-15)에 따라 12-13 서울·인천 두 행 동치 결정을 대전 기준까지
+    넓힙니다. 대전광역시 일반용역 적격심사 세부기준(공고 제2025-9528호) 별표 6 의
+    청소·시설물경비·시설물관리 행과 소프트웨어·폐기물처리·기타 일반 행은 2억원 미만에서
+    입찰가격 산식(90 - 20 x |88 - 투찰률|)·통과점수 95점·낙찰하한율 87.745% 가 같습니다.
+    그래서 원문이 별표·금액 구간·낙찰하한율을 하나도 인쇄하지 않아 행을 가릴 근거가 없고,
+    추정가격이 2억원 미만이며, 단순노무 행 적용 선언이 없고, 두 행의 등록 하한율이 같을
+    때만 일반용역(단순노무 외) 행 키를 냅니다.
+
+    인쇄 하한율이 있는 공고는 이 경로를 쓰지 않습니다. 인쇄값이 한 행만 가리키면 종전 행
+    선택 규칙이 그 행을 정하고, 두 행에 함께 맞으면 서울·인천 동치 경로가 판단합니다.
+    """
+    if notice_date is None:
+        return None
+    if _remaining_rule_region(prepared) != _DAEJEON_REGION_NAME:
+        return None
+    if not _rowimpl_full_region_cited(prepared, _DAEJEON_REGION_NAME):
+        return None
+    if not _rowimpl_general_standard_cited(prepared, _DAEJEON_REGION_NAME):
+        return None
+    # 폐기물처리용역·건설폐기물 적격심사 세부기준을 함께 인용한 공고는 시·도 일반용역
+    # 별표의 두 행 구분이 적용되지 않습니다.
+    for _segment, text in prepared:
+        if any(
+            _ROWIMPL_OTHER_STANDARD.search(sentence) is not None
+            and "적격심사" in sentence
+            and ("세부기준" in sentence or "세부지침" in sentence)
+            for sentence in _local_sentences(text)
+        ):
+            return None
+    # 인쇄 하한율이 있는 공고는 종전 경로가 판단합니다.
+    if _remaining_printed_rate(prepared) is not None:
+        return None
+    # 4개 업종(파견·경비·위생관리·유료직업소개) 공고만 대상입니다.
+    if not _remaining_core4_work_present(prepared):
+        return None
+    if _rowimpl_declares_simple_row(prepared):
+        return None
+    if _remaining_declares_simple_labor_row(prepared):
+        return None
+    band = _remaining_band_spec(prepared)
+    if band is None:
+        band = _estimated_price_band()
+    if band != ("under", _DAEJEON_EQUIVALENT_UPPER_BOUND):
+        return None
+    general_key = _local_edition_effective_rule_key(_DAEJEON_REGION_NAME, "GENERAL", notice_date)
+    simple_key = _local_edition_effective_rule_key(
+        _DAEJEON_REGION_NAME, "SIMPLE_LABOR", notice_date
+    )
+    if general_key is None or simple_key is None:
+        return None
+    general_rates = _remaining_row_rates(general_key, band)
+    if not general_rates or general_rates != _remaining_row_rates(simple_key, band):
+        return None
+    return general_key
+
+
 def _rowimpl_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
@@ -6355,6 +6444,81 @@ def _pps_facility_rate_score_rule_key(
     return key
 
 
+def _registration_compact(value: str | None) -> str:
+    """공고 등록 정보 문자열에서 공백을 지운 비교용 문자열을 만듭니다."""
+    if not value:
+        return ""
+    return "".join(value.split())
+
+
+def _pps_facility_rule_lwlt_rate(rule_id: str) -> Decimal | None:
+    """조달청 일반용역 기준 규칙 ID 의 대표 낙찰하한율을 판본과 무관하게 줍니다."""
+    from src.app.services.evaluation_rules import POST_20260526_RULES, PRE_20250901_RULES
+
+    for rules in (POST_20260526_RULES, PRE_20250901_RULES):
+        rule = next(
+            (item for item in rules if getattr(item, "rule_id", "") == rule_id),
+            None,
+        )
+        if rule is not None:
+            return getattr(rule, "lwlt_rate", None)
+    return None
+
+
+def _registration_pps_facility_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """공고 등록 정보와 인쇄 하한율이 함께 맞을 때만 조달청 시설분야 별표 키를 냅니다.
+
+    사용자 결정(2026-12-15): 양재종합사회복지관 경비 공고의 변경(001) 차수는 첨부 원문이
+    기준명을 인쇄하지 않지만, 공고 등록 정보가 적용기준을 '조달청 일반용역 적격심사
+    세부기준'으로, 낙찰방법명을 '적격심사제-시설분야용역 적격심사 추정가격 5억원 미만'으로
+    밝히고, 첨부 원문이 인쇄한 낙찰하한율이 공고일에 효력이 있는 조달청 시설분야 행 값과
+    같습니다. 그래서 (1) 등록 적용기준, (2) 등록 낙찰방법명의 시설분야·5억원 미만 표기,
+    (3) 추정가격 5억원 미만, (4) 인쇄 하한율과 그 행 값의 일치를 모두 요구하고, 넷이 다
+    맞을 때만 그 행 키를 냅니다. 하나라도 어긋나면 종전 판정을 그대로 둡니다(같은 공고의
+    최초(000) 차수가 인쇄한 87.745%는 조달청 시설분야 값이 아니라 키를 내지 않습니다).
+
+    원문이 시·도 일반용역 기준을 인용한 공고는 대상이 아닙니다. 발주기관이 나라장터에서
+    고른 분류값보다 공고문이 지목한 기준이 우선하기 때문입니다. 조달청 기술용역 기준을
+    적용한다고 밝힌 문서도 대상이 아닙니다.
+    """
+    if notice_date is None:
+        return None
+    standard = _registration_compact(_REGISTRATION_STANDARD.get())
+    if _PPS_REGISTRATION_STANDARD_NEEDLE not in standard:
+        return None
+    method_name = _registration_compact(_REGISTRATION_METHOD_NAME.get())
+    if _PPS_REGISTRATION_FACILITY_NEEDLE not in method_name:
+        return None
+    if _PPS_REGISTRATION_UNDER_FIVE_NEEDLE not in method_name:
+        return None
+    price = _ESTIMATED_PRICE.get()
+    if price is None or price <= 0 or price >= _PPS_FACILITY_ESTIMATE_BOUND:
+        return None
+    if _remaining_rule_region(prepared) is not None:
+        return None
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        return None
+    edition_rate = (
+        _PPS_FACILITY_POST_EDITION_RATE
+        if notice_date >= _PPS_POST_EFFECTIVE_DATE_VALUE
+        else _PPS_FACILITY_PRE_EDITION_RATE
+    )
+    key = _ROWIMPL_PPS_FACILITY_KEYS[edition_rate]
+    if rate != edition_rate or rate != _pps_facility_rule_lwlt_rate(key):
+        return None
+    for _segment, text in prepared:
+        compact = text.compact
+        if _rowimpl_pps_cited(compact, _PPS_TECH_STANDARD):
+            return None
+        if _ROWIMPL_PPS_OTHER_SERVICES.search(compact) is not None:
+            return None
+    return key
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -6408,7 +6572,16 @@ def _document_rule_key_with_basis(
         annex_key = _institution_annex_rate_rule_key(prepared, notice_date)
         if annex_key is not None:
             return annex_key, None
-        # (5) 첨부가 기관명 없이 기준명만 인쇄한 발췌본이고, 인쇄 배점·산식·통과점수·하한율이
+        # (5) 대전광역시 판본의 2억원 미만 두 행 동치 구간입니다(사용자 결정 2026-12-15).
+        daejeon_key = _daejeon_equivalent_rule_key(prepared, notice_date)
+        if daejeon_key is not None:
+            return daejeon_key, _REMAINING_EQUIVALENT_BASIS
+        # (6) 공고 등록 정보와 인쇄 하한율이 함께 맞는 조달청 시설분야 별표입니다
+        # (사용자 결정 2026-12-15).
+        registration_key = _registration_pps_facility_key(prepared, notice_date)
+        if registration_key is not None:
+            return registration_key, _REGISTRATION_BASIS
+        # (7) 첨부가 기관명 없이 기준명만 인쇄한 발췌본이고, 인쇄 배점·산식·통과점수·하한율이
         # 기관 규칙 하나의 구간 값과 모두 같은 공고입니다(bare_citation 선언 규칙만 대상).
         return _institution_bare_citation_rule_key(prepared, notice_date), None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
@@ -6532,6 +6705,8 @@ def judge_notice_texts(
     *,
     notice_date: date | None = None,
     estimated_price: int | None = None,
+    registration_standard: str | None = None,
+    registration_method_name: str | None = None,
 ) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
@@ -6543,13 +6718,23 @@ def judge_notice_texts(
     조건부 저가 어형 회복, r14 두 문구 유형을 차례로 적용합니다. estimated_price 는
     공고 API 추정가격(presmptPrce)이며, 공고 문서에 금액 구간이 없을 때 잔여 규칙의
     행 선택에만 씁니다(사용자 결정 2026-12-14).
+
+    registration_standard·registration_method_name 은 공고 등록 정보
+    (raw_data.sucsfbidMthdAppStd·sucsfbidMthdNm)입니다. 첨부 원문이 기준을 지목하지
+    못한 공고 가운데 사용자 결정(2026-12-15)이 정한 조건을 모두 채우는 조달청
+    시설분야 별표 하나에만 쓰고, 주지 않으면 종전 판정과 같습니다.
     """
-    # 금액 폴백은 이 호출 안에서만 보이게 합니다. 다른 공고 판정으로 새지 않습니다.
-    token = _ESTIMATED_PRICE.set(estimated_price)
+    # 금액 폴백과 등록 정보 근거는 이 호출 안에서만 보이게 합니다. 다른 공고 판정으로
+    # 새지 않습니다.
+    price_token = _ESTIMATED_PRICE.set(estimated_price)
+    standard_token = _REGISTRATION_STANDARD.set(registration_standard)
+    method_token = _REGISTRATION_METHOD_NAME.set(registration_method_name)
     try:
         return _judge_notice_texts_body(segments, notice_date)
     finally:
-        _ESTIMATED_PRICE.reset(token)
+        _REGISTRATION_METHOD_NAME.reset(method_token)
+        _REGISTRATION_STANDARD.reset(standard_token)
+        _ESTIMATED_PRICE.reset(price_token)
 
 
 def _judge_notice_texts_body(
@@ -6977,14 +7162,23 @@ def judge_notice_texts_engine(
     *,
     notice_date: date | None = None,
     estimated_price: int | None = None,
+    registration_standard: str | None = None,
+    registration_method_name: str | None = None,
 ) -> JudgeVerdict:
     """기존 판정 함수를 새 엔진 계약으로 감싸는 어댑터.
 
     판정은 `judge_notice_texts` 가 한 번만 계산하고, 이 함수는 결과를 `Verdict`·
     `Finding` 으로 옮기기만 합니다. 판정에 쓰이지 않는 출처 필드는 `Finding.location`
-    에 그대로 실어 되돌릴 때 잃지 않게 합니다.
+    에 그대로 실어 되돌릴 때 잃지 않게 합니다. 금액 폴백(estimated_price)과 공고 등록
+    정보(registration_standard·registration_method_name)는 그대로 넘깁니다.
     """
-    verdict = judge_notice_texts(segments, notice_date=notice_date, estimated_price=estimated_price)
+    verdict = judge_notice_texts(
+        segments,
+        notice_date=notice_date,
+        estimated_price=estimated_price,
+        registration_standard=registration_standard,
+        registration_method_name=registration_method_name,
+    )
     location: dict[str, Any] = {
         "file_name": verdict.file_name,
         "location": verdict.location,

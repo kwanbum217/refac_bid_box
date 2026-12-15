@@ -288,7 +288,11 @@ def test_reclass_batch_passes_notice_date_to_judge(tmp_path: Path) -> None:
     seen: list[date | None] = []
 
     def fake_judge(
-        segments, *, notice_date: date | None = None, estimated_price: int | None = None
+        segments,
+        *,
+        notice_date: date | None = None,
+        estimated_price: int | None = None,
+        **registration: str | None,
     ) -> ReclassVerdict:
         seen.append(notice_date)
         return ReclassVerdict(verdict="qualification", reason="fixture", rule_key=INCHEON_SIMPLE)

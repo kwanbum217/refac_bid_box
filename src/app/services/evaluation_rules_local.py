@@ -2646,6 +2646,11 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         lwlt_rate="87.745",
     ),
     # 대전광역시 (공고 제2025-9528호, 시행 2026-01-01) — 별표 6 이 두 행 묶음으로 인쇄됩니다.
+    # 별표 6 의 청소·시설물경비·시설물관리 행(SIMPLE_LABOR)과 소프트웨어·폐기물처리·기타
+    # 일반 행(ATTACH_01)은 2억원 미만 구간에서 입찰가격 산식(90 - 20 x |88 - 투찰률|)·통과점수
+    # 95점·낙찰하한율 87.745% 가 같습니다. 사용자 결정(2026-12-15)에 따라 원문이 별표·금액
+    # 구간·낙찰하한율을 인쇄하지 않아 행을 가릴 근거가 없는 공고에 일반 행 키와 근거
+    # '두 행 동치'를 붙입니다(method_reclass_rules.py 의 _daejeon_equivalent_rule_key).
     _local_rule(
         "SERVC_LOCAL_DAEJEON_20260101_ATTACH_01",
         sido_code="30",

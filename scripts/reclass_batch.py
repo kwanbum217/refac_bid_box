@@ -655,6 +655,28 @@ def _estimated_price(target: NoticeTarget) -> int | None:
     return price if price > 0 else None
 
 
+def _registration_standard(target: NoticeTarget) -> str | None:
+    """공고 등록 정보의 낙찰방법 적용기준(sucsfbidMthdAppStd)을 줍니다.
+
+    첨부 원문이 기준을 지목하지 못한 공고에서 사용자 결정(2026-12-15)이 정한 조건을
+    모두 채울 때만 판정 근거로 쓰이므로, 값이 없으면 None 입니다.
+    """
+    return _raw_text(target.raw_data.get("sucsfbidMthdAppStd"))
+
+
+def _registration_method_name(target: NoticeTarget) -> str | None:
+    """공고 등록 정보의 낙찰방법명(sucsfbidMthdNm)을 줍니다."""
+    return _raw_text(target.raw_data.get("sucsfbidMthdNm"))
+
+
+def _raw_text(value: Any) -> str | None:
+    """raw_data 값이 문자열이면 공백을 정리해 주고, 그 밖의 값이면 None 입니다."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
 def process_notice(
     target: NoticeTarget,
     *,
@@ -760,6 +782,8 @@ def process_notice(
             segments,
             notice_date=_notice_date(target),
             estimated_price=_estimated_price(target),
+            registration_standard=_registration_standard(target),
+            registration_method_name=_registration_method_name(target),
         )
 
     return build_record(
