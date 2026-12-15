@@ -110,7 +110,10 @@ from src.app.services.evaluation_rules import (
     is_qualification_method_name,
 )
 from src.app.services.home_summary import get_home_summary
-from src.app.services.method_reclass_store import lookup_method_reclassifications
+from src.app.services.method_reclass_store import (
+    lookup_method_reclassifications,
+    reclass_verdict_and_rule_key,
+)
 from src.app.services.report import charts as report_charts
 from src.app.services.report.notice_facts import (
     NoticeNotFoundError,
@@ -508,13 +511,21 @@ def bid_detail(
     # 상세 머리글도 목록과 같은 판정을 씁니다. 적격심사 공고이면 뱃지를 달고, 점수를
     # 계산할 수 없으면 그 사유를 뱃지 옆에 짧게 붙입니다.
     detail_keys = [attachment_regime_key(detail["bid"])]
+    detail_regimes = lookup_attachment_regimes(db, detail_keys)
+    detail_reclasses = lookup_method_reclassifications(db, detail_keys)
     qualification_labels = bid_queries.qualification_badge_labels(
         [detail["bid"]],
-        attachment_regimes=lookup_attachment_regimes(db, detail_keys),
-        method_reclassifications=lookup_method_reclassifications(db, detail_keys),
+        attachment_regimes=detail_regimes,
+        method_reclassifications=detail_reclasses,
     )
     detail["qualification_badge"] = qualification_labels.get(detail["bid"].id)
     detail["is_qualification_badge"] = detail["bid"].id in qualification_labels
+    # 순위별 고정 입찰가격 점수형 기관 기준은 하한율·통과 판정이 없어, 화면이 순위별
+    # 가격점수와 원문 위치를 안내할 수 있도록 서버에서 한 번만 확인해 넘깁니다.
+    verdict, rule_key = reclass_verdict_and_rule_key(detail_reclasses.get(detail_keys[0]))
+    detail["qualification_rank_guidance"] = bid_queries.qualification_rank_price_guidance(
+        detail["bid"], detail_regimes.get(detail_keys[0]), verdict, rule_key
+    )
     return _render(request, "bids/detail.html", detail, user, "bids", db=db)
 
 

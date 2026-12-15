@@ -17,6 +17,7 @@ from src.app.services.evaluation_rules_core import (
     RULE_SCOPE_INSTITUTION,
     EvaluationRule,
     PriceBand,
+    PriceRankScore,
     ThresholdBand,
 )
 from src.ml.notice_amount import notice_amount_for_year
@@ -4939,10 +4940,63 @@ KEIMYUNG_FACILITY_RULE = _institution_rule(
     quant_table=False,
 )
 
+# 주택관리공단(주) 적격심사 세부기준(용역·물품·잡수입) 2024.4. 공고 첨부 5건이 같은 문서를
+# 실어 보냅니다. 제1조는 「주택관리업자 및 사업자 선정지침」(국토교통부고시 제2024-196호)
+# [별표 6]에 따라 낙찰자를 정한다고 적고, 부칙은 "2024년 4월 11일 이후 입찰공고 하는 적격심사
+# 대상 용역 등부터 적용한다"고 인쇄합니다. 【별표】 입찰가격(배점한도 30점)은 산식이 아니라
+# 순위별 평점표로 "유효한 입찰자 중 1순위 입찰자 30.0, 2순위 27.0, 3순위 24.0, 4순위 21.0,
+# 5순위 18.0, 6순위 15.0"을 적고, "최저(고)가격 입찰자가 1순위이며 차 순위부터는 투찰금액이
+# 낮은(높은) 순서대로 순위를 매겨 6순위까지 점수를 부여한다"고 합니다. 문서 전체에
+# 통과점수·낙찰하한율 문자열이 0건이라 값을 만들지 않고, 가격 배점한도·평점계수·기준비율·
+# 가격 구간·통과점수·낙찰하한율을 비운 채 순위별 고정점수만 선언합니다.
+# 근거: docs/analysis/core4_housing_rank_rule_20261214.md 3절,
+#       docs/analysis/core4_inst_source_20261214.md 3.1·3.2절
+KOHOM_RANK_RULE_ID = "SERVC_INST_KOHOM_20240411_RANK"
+_SRC_INST_KOHOM_RANK = (
+    "나라장터 공고 R26BK01294956·R26BK01295535·R26BK01812667·R26BK01812865·R26BK01888539 "
+    "첨부 '적격심사 세부기준(용역ㆍ물품ㆍ잡수입) 2024. 4.' "
+    "(표지 '적격심사 세부기준 (용역ㆍ물품ㆍ잡수입) 2024. 4.', 제1조 목적 [para 174], "
+    "제2조 심사대상 [para 176], 부칙 [para 198] '이 세부기준은 2024년 4월 11일 이후 "
+    "입찰공고 하는 적격심사 대상 용역 등부터 적용한다', 【별표】 4. 입찰가격(30점) "
+    "[para 254~255] '1순위 입찰자 30.0 / 2순위 27.0 / 3순위 24.0 / 4순위 21.0 / "
+    "5순위 18.0 / 6순위 15.0', 순위 규칙 [para 257] '최저(고)가격 입찰자가 1순위이며 "
+    "차 순위부터는 투찰금액이 낮은(높은) 순서대로 순위를 매겨 6순위까지 점수를 부여 한다'; "
+    "통과점수·낙찰하한율 문자열 0건; "
+    "docs/analysis/core4_inst_source_20261214.md 3.1·3.2절"
+)
+KOHOM_RANK_RULE = EvaluationRule(
+    rule_id=KOHOM_RANK_RULE_ID,
+    service_type="GENERAL",
+    table_name="주택관리공단 적격심사 세부기준(용역·물품·잡수입)",
+    description="주택관리공단 별표 입찰가격 순위별 고정점수 · 최고점자 선정 · 통과점수 없음",
+    effective_date="2024-04-11",
+    source=_SRC_INST_KOHOM_RANK,
+    patterns=("적격심사", "용역"),
+    lwlt_rate=None,
+    price_rank_scores=(
+        PriceRankScore(rank=1, score=Decimal("30.0")),
+        PriceRankScore(rank=2, score=Decimal("27.0")),
+        PriceRankScore(rank=3, score=Decimal("24.0")),
+        PriceRankScore(rank=4, score=Decimal("21.0")),
+        PriceRankScore(rank=5, score=Decimal("18.0")),
+        PriceRankScore(rank=6, score=Decimal("15.0")),
+    ),
+    quant_basis=QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED,
+    score_table_source=_SRC_INST_KOHOM_RANK,
+    institution_scope=RULE_SCOPE_INSTITUTION,
+    institution_code="Z001428",
+    institution_name="주택관리공단",
+    institution_aliases=("주택관리공단(주)",),
+    # 부산울산지사 공고는 수요기관 코드가 본청(Z001428)과 다릅니다. 원문 적용 범위 조항이
+    # 조직을 한정하지 않으므로 본청 코드와 확인된 지사 코드만 정확 목록으로 붙입니다.
+    subunit_name_prefixes=("주택관리공단(주)",),
+)
+
 CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     SH_SECURITY_RULE,
     KRC_20251001_FACILITY_RULE,
     KEIMYUNG_FACILITY_RULE,
+    KOHOM_RANK_RULE,
 )
 
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
@@ -4957,6 +5011,10 @@ QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
 INSTITUTION_RULE_EXACT_CODES = {
     **INSTITUTION_RULE_EXACT_CODES,
     MND_TECH_RULE_ID: _MND_UNIT_CODES,
+    # 주택관리공단 부산울산지사(R26BK01812667·R26BK01812865)의 수요기관 코드입니다. 본청
+    # 이외 조직에 같은 세부기준을 적용하는 근거는 공고문 지목 문장("당사의 적격심사
+    # 세부기준")이고, 코드는 읽기 전용 DB 조회로 확인한 값만 담습니다.
+    KOHOM_RANK_RULE_ID: frozenset({"D305054"}),
 }
 
 # 공고 판정 경로(judge_notice_texts)에서 기관 자체 기준을 인용한 공고를 레지스트리 규칙
@@ -5156,6 +5214,38 @@ def _institution_annexes_near_span(compact: str, span: tuple[int, int]) -> set[s
     return {match.group(1).replace(" ", "") for match in _INSTITUTION_ANNEX_REF.finditer(window)}
 
 
+# 별표 번호 없이 입찰가격 순위별 평점표만 인쇄한 기관 기준(주택관리공단 적격심사
+# 세부기준 2024.4)의 인용 판정입니다. 적용 근거가 되는 지침 [별표 6]은 별표 번호가 있지만
+# 그것은 국토교통부 지침의 별표이고, 공단 세부기준 자체는 【별표】로만 표기되어 번호가
+# 없습니다. 그래서 규칙이 선언한 순위와 점수를 문서가 모두 인쇄했는지, 발주기관 이름이
+# 문서에 있는지를 함께 봅니다. 지목 문장 한 줄만 옮긴 발췌문에는 키를 주지 않습니다.
+_RANK_PRICE_CITATION_RULE_IDS = frozenset({KOHOM_RANK_RULE_ID})
+
+
+def _institution_rank_price_citation(
+    rule: EvaluationRule,
+    compacts: Sequence[str],
+    notice_compacts: Sequence[str],
+    spans: Sequence[tuple[str, tuple[int, int]]],
+) -> bool:
+    """순위별 평점표를 인쇄한 기관 기준의 인용을 확인합니다.
+
+    (a) 적격심사 문단에서 기준명을 인쇄하고, (b) 문서가 규칙의 모든 순위와 점수를
+    인쇄하며, (c) 발주기관 이름이 공고문 계열 문서에 적혀 있어야 합니다. 순위표와
+    기관명을 함께 요구해, "당사의 적격심사 세부기준"만 인용한 문장이나 다른 기관이
+    같은 문구만 옮긴 문서를 이 규칙으로 오인하지 않습니다.
+    """
+    if not spans or not rule.price_rank_scores:
+        return False
+    document = "".join(compacts)
+    if not all(f"{item.rank}순위" in document for item in rule.price_rank_scores):
+        return False
+    if not all(str(item.score) in document for item in rule.price_rank_scores):
+        return False
+    issuer_document = "".join(notice_compacts or compacts)
+    return any(name in issuer_document for name in _institution_names(rule))
+
+
 def _institution_signed_document(rule: EvaluationRule, compacts: Sequence[str]) -> bool:
     """발주기관 이름 바로 뒤에 대표이사 서명 표기가 붙은 문서가 있는지 봅니다."""
     names = _institution_names(rule)
@@ -5252,8 +5342,11 @@ def match_institution_registry_rule_key(
         if not rule.institution_name or not _institution_edition_applies(rule, notice_date):
             continue
         standard = _institution_standard_name(rule)
+        if standard is None:
+            continue
         annex = _institution_rule_annex(rule)
-        if standard is None or annex is None:
+        rank_rule = rule.rule_id in _RANK_PRICE_CITATION_RULE_IDS
+        if annex is None and not rank_rule:
             continue
         names = _institution_names(rule)
         qualification_texts = [compact for compact in compacts if "적격심사" in compact]
@@ -5263,6 +5356,13 @@ def match_institution_registry_rule_key(
             for span in _institution_standard_spans(compact, standard, names)
         ]
         if not spans:
+            continue
+        if rank_rule:
+            if _institution_rank_price_citation(rule, compacts, notice_compacts, spans):
+                matched.append(rule.rule_id)
+            continue
+        if annex is None:
+            # 위에서 걸러지지만, 별표 번호가 없는 규칙을 아래 인용 판정에 넘기지 않습니다.
             continue
         if rule.rule_id in _NOTICE_BODY_CITATION_RULE_IDS:
             if not _institution_notice_body_citation(rule, notice_compacts, compacts, annex):

@@ -48,6 +48,27 @@ def test_round_trip_rule_tables_match_pre_migration_values() -> None:
     assert digest == BASELINE_RULE_TABLE_SHA256
 
 
+def test_institution_rank_rule_stays_out_of_reclass_rule_tables() -> None:
+    """주택관리공단 순위별 가격점수 기관 규칙은 3a 판정 표에 들어가지 않습니다.
+
+    기관 자체 기준은 인용 문맥으로 기관 레지스트리에서 고르고, 판정 문구 표
+    (STANDARD_RULES·PATTERN_RULES)에는 넣지 않습니다. 이 시험이 없으면 새 기관 규칙을
+    판정 표에 복제해 위 지문(BASELINE_RULE_TABLE_SHA256)이 조용히 깨집니다.
+    """
+    from src.app.services import evaluation_rules_institution as registry
+    from src.app.services.method_reclass_rules import PATTERN_RULES, STANDARD_RULES
+
+    rule_id = getattr(registry, "KOHOM_RANK_RULE_ID", "")
+    standard_keys = {rule.rule_key for rule in STANDARD_RULES if rule.rule_key}
+    pattern_ids = {rule.rule_id for rule in PATTERN_RULES}
+    assert rule_id
+    assert rule_id not in standard_keys
+    assert rule_id not in pattern_ids
+    assert any(
+        rule.rule_id == rule_id for rule in registry.QUALIFICATION_STANDARD_INSTITUTION_RULES
+    )
+
+
 def test_rule_spec_tables_are_complete_and_valid() -> None:
     from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS, STANDARD_SPECS
     from src.app.services.judge.types import RuleSpec

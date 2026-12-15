@@ -285,6 +285,59 @@
             </div>
             {% endif %}
 
+            <!-- 순위별 고정 입찰가격 점수형 기관 기준(예: 주택관리공단 적격심사 세부기준).
+                 통과점수·낙찰하한율이 없어 하한율·통과 판정 대신 순위별 가격점수를 안내한다. -->
+            {% if qualification_rank_guidance %}
+            <div class="h-card p-6 space-y-4" id="qualification-rank-guidance">
+                <h2 class="text-xs font-bold text-slate-900 flex items-center">
+                    <i class="fas fa-ranking-star text-primary mr-2"></i>
+                    {{ qualification_rank_guidance.award_basis }} · 입찰가격 순위별 고정점수
+                </h2>
+                <p class="text-sm leading-relaxed text-slate-700">
+                    이 공고는 <span class="font-semibold text-slate-900">{{ qualification_rank_guidance.table_name }}</span>을 적용합니다.
+                    입찰가격은 산식이 아니라 순위별 고정점수로 평가하며, 최저(고)가격 입찰자가 1순위이고
+                    다음 순위부터 투찰금액이 낮은(높은) 순서로 6순위까지 점수를 부여합니다.
+                    기업신뢰도·업무수행능력·사업제안 점수와 합산해 <span class="font-semibold text-slate-900">최고점자를 낙찰자로 선정</span>합니다.
+                </p>
+                <div class="overflow-x-auto">
+                    <table class="w-full max-w-md text-sm">
+                        <thead>
+                            <tr class="text-left text-xs font-bold text-slate-600">
+                                <th class="whitespace-nowrap p-2 pr-4">입찰가격 순위</th>
+                                <th class="whitespace-nowrap p-2 pr-4 text-right">가격점수</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            {% for row in qualification_rank_guidance.scores %}
+                            <tr>
+                                <td class="p-2 pr-4 font-semibold text-slate-700">{{ row.rank }}순위</td>
+                                <td class="p-2 pr-4 text-right font-bold text-slate-900 tabular-nums">{{ row.score }}점</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <p class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800">
+                    {{ qualification_rank_guidance.no_threshold_note }}: 적격 통과점수 판정과 낙찰하한율 계산을 하지 않습니다.
+                    순위별 가격점수만 안내하며, 가격 산식으로 투찰가를 역산하지 않습니다.
+                </p>
+                <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div>
+                        <dt class="detail-label">적용 기준</dt>
+                        <dd class="text-slate-800">{{ qualification_rank_guidance.table_name }}</dd>
+                    </div>
+                    <div>
+                        <dt class="detail-label">시행일</dt>
+                        <dd class="text-slate-800">{{ qualification_rank_guidance.effective_date }}</dd>
+                    </div>
+                    <div class="sm:col-span-2">
+                        <dt class="detail-label">원문 위치</dt>
+                        <dd class="text-slate-800 break-all">{{ qualification_rank_guidance.source }}</dd>
+                    </div>
+                </dl>
+            </div>
+            {% endif %}
+
             <!-- 공고 기준 분석 카드. 정량평가 입력표와 점수 반영 버튼을 담는다. -->
             <div class="h-card overflow-hidden" id="evaluation-card">
                 <div class="bg-slate-50 px-6 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -984,7 +1037,8 @@ $(document).ready(function() {
             'LWLT_RATE_UNRESOLVED': '추정가격이 없어 적용할 구간 낙찰하한율을 확정하지 못했습니다.',
             'LOCAL_QUANT_REQUIRED': '정량평가 배점표가 기관 원문 미반영이라 정량점수를 직접 입력해야 합니다.',
             'TECH_NON_PRICE_REQUIRED': '기술용역 비가격 점수(사업수행능력평가 등)를 입력해야 통과 금액을 계산할 수 있습니다.',
-            'MISSING_SCORE_TABLE': '공고문 배점표(미확인 항목)를 입력해야 점수를 계산할 수 있습니다.'
+            'MISSING_SCORE_TABLE': '공고문 배점표(미확인 항목)를 입력해야 점수를 계산할 수 있습니다.',
+            'RANK_PRICE_SCORES': '최고점자 선정·입찰가격 순위별 고정점수(통과점수·낙찰하한율 없음)'
         };
         const rawReason = String(code || '');
         const codePrefix = rawReason.match(/^([A-Z][A-Z_]*)\s*:/);
@@ -1009,6 +1063,7 @@ $(document).ready(function() {
             'LOCAL_QUANT_REQUIRED': '입력한 정량점수는 서버가 검증하지 않습니다.',
             'TECH_NON_PRICE_REQUIRED': '공고문의 사업수행능력평가 등 비가격 점수를 확인해 입력하면 최저가·최상가·내 조건 추천가를 계산합니다. 입력한 점수는 서버가 검증하지 않습니다.',
             'MISSING_SCORE_TABLE': '배점표를 입력한 뒤 다시 실행하십시오.',
+            'RANK_PRICE_SCORES': '이 기준은 최고점자를 낙찰자로 선정하고 입찰가격을 1~6순위별 고정점수(30.0~15.0점)로 평가합니다. 통과점수와 낙찰하한율이 없어 가격 산식으로 투찰가를 역산하지 않으며, 위 안내 카드의 순위별 가격점수와 공고문을 확인하십시오.',
             'PRICE_BOUNDS_UNRESOLVED': '가격 배점과 통과점수는 이미 이 공고 별표로 적용되어 있습니다. 경영상태와 신인도는 회원가입 때 저장한 원자료를 그대로 씁니다. 배점표의 나머지 정량 항목은 공고마다 입력하며, 그 점수가 비어 필요한 가격점수가 배점한도를 넘으면 통과 금액을 계산하지 않습니다.'
         };
         const rawReason = String(code || '');
@@ -1769,7 +1824,8 @@ $(document).ready(function() {
         'TECH_SERVICE_MISSING_LWLT': '공고 하한율 없음',
         'LWLT_RATE_UNRESOLVED': '하한율 미확정',
         'PRED_PRICE_UNAVAILABLE': '예정가격 없음',
-        'RULE_SCOPE_AMBIGUOUS': '기관 기준 중복'
+        'RULE_SCOPE_AMBIGUOUS': '기관 기준 중복',
+        'RANK_PRICE_SCORES': '순위별 가격점수'
     };
 
     function applyEvaluationScopeBadge(tone, text, title) {
