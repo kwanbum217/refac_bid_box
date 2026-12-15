@@ -216,3 +216,38 @@
 - 고정 시험: `tests/test_core4_seoulwaste_rule_20261214.py` 8건(양성 2·음성 3·대상 공고 유지·규칙 값 2),
   `tests/test_core4_remaining_rules_20261213.py` 의 4건 재판정(① 부여 2·유지 2),
   `tests/test_judge_stage3a_rule_table_20261205.py` 의 인용 전용 표 분리 확인 1건.
+
+---
+
+## 8. kss 규칙 브랜치 위 rebase 뒤 재비교 (2026-12-15)
+
+`kwanbum217/core4-kss-rule`(해운조합 규칙, `315f5033`) 위로 rebase 했습니다. 충돌 2건은 두 규칙을
+모두 보존하는 방향으로 풀었습니다.
+
+### 8.1 충돌 해소
+
+| 파일 | 해소 |
+| --- | --- |
+| `src/app/services/method_reclass_rules.py` | 대전 동치(5)·공고 등록 대조(6)·발췌본 인용(7) 뒤에 서울 폐기물처리용역 두 산식(8)을 두었습니다. 앞선 경로가 키를 내지 못한 문서만 업무명 축을 쓰므로 해운조합·대전·조달청 판정은 그대로입니다. |
+| `tests/test_judge_stage3a_rule_table_20261205.py` | 해운조합 순위 규칙 표 분리 확인과 두 산식 인용 전용 표 분리 확인을 함께 남겼습니다. |
+
+- 규칙표 지문(`BASELINE_RULE_TABLE_SHA256`)은 바뀌지 않았습니다. 두 산식은 `LOCAL_RULES` 의
+  인용 전용 표 `SEOUL_WASTE_RULES` 에만 있고 판정 문구 표(`STANDARD_RULES`·`PATTERN_RULES`)에
+  들어가지 않기 때문입니다. 해운조합 쪽 커밋(`57cd76a5`)이 이미 갱신한 값이 그대로 맞습니다.
+
+### 8.2 전체 판정 재비교
+
+공유 텍스트 저장소의 공고 24,281건을 rebase 기준 브랜치 코드와 이 브랜치 코드로 각각 판정했습니다.
+공고일과 추정가격은 DB 읽기 전용 질의로 같은 값을 넣었습니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 비교 공고 | 24,281건 |
+| 판정이 바뀐 공고 | 185건 |
+| `키 없음` → `SERVC_LOCAL_SEOUL_20210106_ATTACH_01` | 180건 |
+| `키 없음` → `SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD` | 5건 |
+| 다른 규칙 키로 바뀐 공고 | 0건 |
+| 키가 사라진 공고 | 0건 |
+
+- 12-14 비교의 105건은 모두 그대로이고, 그 뒤 등록한 대형폐기물·생활폐기물 업무명 축이 80건을 더 잡았습니다.
+- 증적: `.orca/evidence/seoulwaste_rebase/diff.tsv`, `base_final.tsv`, `head.tsv`.
