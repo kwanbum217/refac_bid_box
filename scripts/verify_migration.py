@@ -1034,6 +1034,10 @@ def verify_reconciliation(
         5단계가 담당한다).
 
     읽기 전용이며 DDL 이나 DML 을 실행하지 않는다.
+
+    이 검사는 테이블 행 수만 셉니다. 색인 누락 대조(scripts/run_data_reconciliation.py
+    의 ChromaDB 대조)와 목적이 다르므로 최신 차수·취소 제외 범위를 적용하지 않습니다.
+    여기에 그 범위를 적용하면 이행 원본 행 수가 줄어 무손실 판정이 흔들립니다.
     """
     print("[6/6] G1 reconciliation: 원본/수집 성장분 분리 대조...")
 
