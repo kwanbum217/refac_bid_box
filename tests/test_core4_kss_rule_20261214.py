@@ -356,17 +356,97 @@ def test_api_inputs_block_with_min_price_code_and_announcement_lwlt() -> None:
     assert any("적격심사 기준표(안)" in warning for warning in warnings)
 
 
-def test_api_states_three_facts_and_skips_recommendation() -> None:
-    """API 차단 사유 문장이 세 가지 판정 방식과 투찰률 미계산을 명시한다."""
+def test_screen_message_is_seven_lines_with_item_breaks() -> None:
+    """화면·API 안내 문구는 항목별 7줄로 나뉘고 빈 줄이 없다."""
+    from decimal import Decimal
+
     from src.app.services.evaluation_min_price_qualification import (
         min_price_qualification_message,
     )
 
     message = min_price_qualification_message(_rule(), Decimal("89.6"))
-    assert "가격 평점 없음, 예정가격 이하 최저가, 비가격 85점 통과" in message
-    assert "투찰률 추천 계산은 하지 않습니다" in message
-    assert "sucsfbidLwltRate" in message
-    assert "직접노무비" in message
+    lines = message.split("\n")
+    assert len(lines) == 7
+    assert all(line.strip() for line in lines)
+    assert _rule().table_name in lines[0]
+
+
+def test_screen_message_hides_internal_field_names() -> None:
+    """안내 문구에 내부 필드명·수집 경로 이름이 남지 않는다."""
+    from decimal import Decimal
+
+    from src.app.services.evaluation_min_price_qualification import (
+        min_price_qualification_message,
+    )
+
+    rule = _rule()
+    for lwlt_rate in (Decimal("89.6"), None):
+        message = min_price_qualification_message(rule, lwlt_rate)
+        for internal_name in ("sucsfbidLwltRate", "API", "rule_key", "price_score_absent"):
+            assert internal_name not in message
+    # 하한율이 있으면 값만 문장에 남고, 없으면 값을 만들지 않는다.
+    assert "89.6%" in min_price_qualification_message(rule, Decimal("89.6"))
+    assert "89.6" not in min_price_qualification_message(rule, None)
+
+
+def test_screen_message_numbers_come_from_rule_values() -> None:
+    """항목 이름·배점·구간·통과점수는 규칙 값에서 만들고 하드코딩하지 않는다."""
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from src.app.services.evaluation_min_price_qualification import (
+        min_price_qualification_lines,
+    )
+
+    rule = _rule()
+    lines = min_price_qualification_lines(rule, Decimal("89.6"))
+    assert f"종합평점 {rule.pass_threshold}점 이상" in lines[2]
+    for item in rule.non_price_items:
+        assert f"{item.item} {item.max_score}" in lines[3]
+        top = max(item.tiers, key=lambda tier: tier.score)
+        bottom = min(item.tiers, key=lambda tier: tier.score)
+        assert f"{item.item} {item.max_score}점 만점" in lines[4]
+        assert f"({top.label} {top.score}점 ~ {bottom.label} {bottom.score}점)" in lines[4]
+    total = sum((item.max_score for item in rule.non_price_items), Decimal("0"))
+    assert f"합계 {total}점" in lines[3]
+    for disqualification in rule.disqualification_items:
+        assert disqualification in lines[5]
+
+    # 규칙 값을 바꾸면 문구도 따라 바뀌어야 합니다(하드코딩 금지 확인).
+    changed_items = tuple(
+        replace(
+            item,
+            max_score=item.max_score + Decimal("5"),
+            tiers=tuple(replace(tier, score=tier.score + Decimal("1")) for tier in item.tiers),
+        )
+        for item in rule.non_price_items
+    )
+    changed_rule = replace(rule, non_price_items=changed_items, pass_threshold=Decimal("90"))
+    changed_lines = min_price_qualification_lines(changed_rule, Decimal("88"))
+    assert "종합평점 90점 이상" in changed_lines[2]
+    assert "합계 110점" in changed_lines[3]
+    assert "88%" in changed_lines[6]
+
+
+def test_screen_message_keeps_six_lines_when_lwlt_is_missing() -> None:
+    """하한율 유무와 상관없이 앞 6줄은 같고 마지막 줄만 달라진다."""
+    from decimal import Decimal
+
+    from src.app.services.evaluation_min_price_qualification import (
+        min_price_qualification_lines,
+    )
+
+    rule = _rule()
+    announced = min_price_qualification_lines(rule, Decimal("89.6"))
+    missing = min_price_qualification_lines(rule, None)
+    assert len(announced) == 7
+    assert len(missing) == 7
+    assert announced[:6] == missing[:6]
+    assert announced[6] != missing[6]
+    assert "공개된 낙찰하한율 89.6%" in announced[6]
+    assert "공개되지 않아" in missing[6]
+    assert "투찰률 추천 계산은 하지 않습니다" in announced[6]
+    assert "직접노무비" in announced[6]
 
 
 # 판정에 쓰는 price_score_absent·non_price_items·disqualification_items·award_basis 는

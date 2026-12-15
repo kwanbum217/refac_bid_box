@@ -1941,7 +1941,8 @@ def _min_price_blocked_inputs(
     """가격 평점 없는 최저가 적격형 규칙의 차단 입력을 만듭니다.
 
     가격 평점·산식이 없어 투찰률을 역산하지 않습니다. 낙찰하한율은 기준표에 인쇄되지
-    않았으므로 나라장터 공고 API 값(sucsfbidLwltRate)만 표시하고, 없으면 비웁니다.
+    않았으므로 공고에 공개된 값만 참고로 표시하고, 없으면 표시하지 않습니다. 안내 문구는
+    항목별 한 줄씩 만들며 내부 필드명을 화면에 내보내지 않습니다.
     """
     announcement_lwlt = _announcement_lwlt_rate(raw_data)
     result = RuleResolutionResult(

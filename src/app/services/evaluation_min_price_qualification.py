@@ -241,22 +241,64 @@ def min_price_qualification_rule(
     return None
 
 
-def min_price_qualification_message(rule: EvaluationRule, lwlt_rate: Decimal | None = None) -> str:
-    """화면·API 차단 사유에 쓸 원문 판정 방식을 문장으로 만듭니다."""
-    items = " + ".join(f"{item.item} {_plain(item.max_score)}" for item in rule.non_price_items)
-    threshold = _plain(rule.pass_threshold or Decimal("0"))
-    lwlt_text = (
-        f"나라장터 공고 API sucsfbidLwltRate({_plain(lwlt_rate)}%)는 표시만 합니다."
-        if lwlt_rate is not None
-        else "나라장터 공고 API 에 낙찰하한율이 없으면 하한율을 비웁니다."
-    )
+def _score_span(item: NonPriceItem) -> str:
+    """항목 배점 행의 최고·최저 점수를 원문 행 표기와 함께 씁니다."""
+    if not item.tiers:
+        return f"{item.item} {_plain(item.max_score)}점 만점"
+    top = max(item.tiers, key=lambda tier: tier.score)
+    bottom = min(item.tiers, key=lambda tier: tier.score)
     return (
-        f"{rule.table_name} 방식입니다. {NO_PRICE_SCORE_NOTICE}: "
-        "총액입찰, 예정가격 이하 최저가격 입찰자 순으로 적격심사를 실시해 신인도 부적격 사유가 "
-        f"없고 종합평점 {threshold}점 이상이면 낙찰자로 결정합니다. 비가격 배점표는 {items} 이고 "
-        "입찰가격 평점·산식이 기준표에 없어 투찰률 추천 계산은 하지 않습니다. "
-        f"{lwlt_text} 직접노무비·법정 보험료는 감액할 수 없어 계약금액에 그대로 반영됩니다."
+        f"{item.item} {_plain(item.max_score)}점 만점"
+        f"({top.label} {_plain(top.score)}점 ~ {bottom.label} {_plain(bottom.score)}점)"
     )
+
+
+def min_price_qualification_lines(
+    rule: EvaluationRule, lwlt_rate: Decimal | None = None
+) -> tuple[str, ...]:
+    """화면·API 차단 사유를 항목별 한 줄씩 담아 돌려줍니다.
+
+    문장 안의 항목 이름·배점·구간·통과점수는 모두 규칙 값에서 만들고 하드코딩하지
+    않습니다. 하한율 줄만 공고 공개 여부에 따라 달라지고 앞 6줄은 같습니다.
+    """
+    items = " + ".join(f"{item.item} {_plain(item.max_score)}" for item in rule.non_price_items)
+    max_total = _plain(sum((item.max_score for item in rule.non_price_items), Decimal("0")))
+    threshold = _plain(rule.pass_threshold or Decimal("0"))
+    lines = [
+        f"이 공고는 {rule.table_name} 방식입니다.",
+        f"판정 요약: {NO_PRICE_SCORE_NOTICE}.",
+        "총액입찰로 예정가격 이하 최저가격 입찰자 순으로 적격심사를 실시해, "
+        f"신인도 부적격 사유가 없고 종합평점 {threshold}점 이상이면 낙찰자로 결정합니다.",
+        f"비가격 배점표는 {items}이고, 합계 {max_total}점입니다. 입찰가격 평점은 없습니다.",
+        "항목별 점수 범위는 "
+        + ", ".join(_score_span(item) for item in rule.non_price_items)
+        + "입니다.",
+    ]
+    if rule.disqualification_items:
+        lines.append(
+            "신인도는 점수 없이 적/부로만 보고 다음 중 하나라도 해당하면 탈락합니다: "
+            + ", ".join(rule.disqualification_items)
+            + "."
+        )
+    if lwlt_rate is not None:
+        lines.append(
+            "입찰가격 평점과 산식이 기준표에 없어 투찰률 추천 계산은 하지 않습니다. "
+            f"공고에 공개된 낙찰하한율 {_plain(lwlt_rate)}%는 참고로만 표시하고 투찰가 계산에는 "
+            "쓰지 않습니다. 직접노무비와 법정 보험료는 감액할 수 없어 계약금액에 그대로 "
+            "반영됩니다."
+        )
+    else:
+        lines.append(
+            "입찰가격 평점과 산식이 기준표에 없어 투찰률 추천 계산은 하지 않습니다. "
+            "낙찰하한율은 공고에 공개되지 않아 표시하지 않습니다. 직접노무비와 법정 보험료는 "
+            "감액할 수 없어 계약금액에 그대로 반영됩니다."
+        )
+    return tuple(lines)
+
+
+def min_price_qualification_message(rule: EvaluationRule, lwlt_rate: Decimal | None = None) -> str:
+    """화면·API 차단 사유에 쓸 원문 판정 방식을 항목별 줄로 만듭니다."""
+    return "\n".join(min_price_qualification_lines(rule, lwlt_rate))
 
 
 def min_price_qualification_tier_total(item: NonPriceItem) -> Decimal:
