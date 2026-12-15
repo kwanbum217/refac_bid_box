@@ -106,7 +106,9 @@ def test_successful_retry_clears_failure_record(isolated_db, tmp_path: Path) -> 
             )
         ]
 
-    def fake_judge(segments, *, notice_date=None, estimated_price=None) -> ReclassVerdict:
+    def fake_judge(
+        segments, *, notice_date=None, estimated_price=None, **registration
+    ) -> ReclassVerdict:
         assert segments
         return ReclassVerdict(
             verdict="qualification",
