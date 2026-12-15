@@ -23,7 +23,6 @@ from scripts.run_data_reconciliation import (
     STAGE_MEILISEARCH_INDEX,
     STAGE_ORDER,
     get_db_announcement_notice_numbers,
-    get_kb_scoped_announcement_notice_numbers,
     parse_date_or_datetime,
     run_reconciliation,
     verify_reconciliation,
@@ -396,6 +395,8 @@ def _seed_cancelled_and_live_notices(session) -> None:
 
 def test_kb_scoped_notice_numbers_matches_kb_source_scope(announcement_session):
     """KB 원천과 같은 범위(최신 차수 1행, 최신 차수가 취소공고면 제외)로 모으는지 검증."""
+    from scripts.run_data_reconciliation import get_kb_scoped_announcement_notice_numbers
+
     _seed_cancelled_and_live_notices(announcement_session)
 
     scoped = get_kb_scoped_announcement_notice_numbers(announcement_session)
@@ -417,6 +418,8 @@ def test_chroma_check_passes_when_only_latest_cancelled_notice_is_absent(announc
     이것이 결함의 반례입니다. KB 가 일부러 빼는 공고를 누락으로 세면 하류 동기화가
     fail-closed 로 멈춥니다.
     """
+    from scripts.run_data_reconciliation import get_kb_scoped_announcement_notice_numbers
+
     _seed_cancelled_and_live_notices(announcement_session)
 
     res = verify_reconciliation(
@@ -441,6 +444,8 @@ def test_chroma_check_passes_when_only_latest_cancelled_notice_is_absent(announc
 
 def test_chroma_check_still_fails_when_live_notice_is_absent(announcement_session):
     """유효한 최신 공고가 ChromaDB 에 없으면 실제 누락으로 실패하는지 검증."""
+    from scripts.run_data_reconciliation import get_kb_scoped_announcement_notice_numbers
+
     _seed_cancelled_and_live_notices(announcement_session)
 
     res = verify_reconciliation(
@@ -467,6 +472,8 @@ def test_chroma_check_fails_when_previous_order_is_not_indexed(announcement_sess
     KB 는 이전 차수를 대신 넣지 않으므로, 취소되지 않은 이전 차수만 색인되어 있어도
     통과가 아닙니다. 최신 차수가 취소공고면 아예 대조 대상이 아닙니다.
     """
+    from scripts.run_data_reconciliation import get_kb_scoped_announcement_notice_numbers
+
     _seed_cancelled_and_live_notices(announcement_session)
 
     res = verify_reconciliation(
@@ -492,6 +499,8 @@ def test_meili_announcement_check_still_counts_cancelled_notice(announcement_ses
     색인 문서는 최신 차수를 취소 여부와 무관하게 담고 목록 조회에서 is_cancelled 로
     거르므로, 검색 색인 대조까지 취소공고를 빼면 실제 색인 누락을 놓칩니다.
     """
+    from scripts.run_data_reconciliation import get_kb_scoped_announcement_notice_numbers
+
     _seed_cancelled_and_live_notices(announcement_session)
 
     res = verify_reconciliation(
@@ -510,3 +519,32 @@ def test_meili_announcement_check_still_counts_cancelled_notice(announcement_ses
     assert res["passed"] is False
     assert res["missing_in_chroma_announcement"] == set()
     assert res["missing_in_meili_announcement"] == {"R26BK00000001"}
+
+
+def test_chroma_check_uses_kb_scope_when_no_fetcher_injected(announcement_session):
+    """fetcher 를 주입하지 않는 기본 분기도 KB 색인 범위로 대조하는지 검증.
+
+    프로덕션 진입점 main() 과 backfill --sync-downstream 은 db_kb_scope_fetcher 를
+    주입하지 않습니다. 주입 없이 호출하면 verify_reconciliation 이
+    get_kb_scoped_announcement_notice_numbers 로 DB 쪽 집합을 직접 만들어야 하며,
+    전체 차수 집합으로 회귀하면 취소공고가 누락으로 세어져 이 시험이 실패합니다.
+    """
+    _seed_cancelled_and_live_notices(announcement_session)
+
+    res = verify_reconciliation(
+        announcement_session,
+        db_result_fetcher=lambda db, **kw: set(),
+        chroma_fetcher=lambda: {"R26BK00000003", "R26BK00000004"},
+        meili_announcement_fetcher=lambda: {
+            "R26BK00000001",
+            "R26BK00000002",
+            "R26BK00000003",
+            "R26BK00000004",
+        },
+        meili_result_fetcher=lambda: set(),
+    )
+
+    assert res["db_kb_scope_count"] == 2
+    assert res["db_announcement_count"] == 4
+    assert res["missing_in_chroma_announcement"] == set()
+    assert res["passed"] is True
