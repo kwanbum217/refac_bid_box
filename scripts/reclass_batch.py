@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import gzip
 import hashlib
 import json
 import re
@@ -50,6 +49,18 @@ from sqlalchemy import bindparam  # noqa: E402
 from sqlalchemy import text as sql_text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+from scripts.text_store import (  # noqa: E402,F401 - 옛 호출부 호환용 재수출을 포함한다.
+    CACHE_UNIT_FIELDS,
+    DEFAULT_TEXT_STORE,
+    SOURCE_EXTRACT,
+    TextCache,
+    TextStore,
+    cache_unit_pair,
+    cache_unit_pairs,
+    directory_bytes,
+    extractor_version,
+    resolve_text_store_root,
+)
 from src.app.services.attachments.extract import (  # noqa: E402
     AttachmentExtractionError,
     extract_text,
@@ -79,7 +90,9 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 1
 DEFAULT_MAX_FILE_BYTES = 50 * 1024 * 1024
 DEFAULT_WORK_DIR = ".cache/reclass_batch/files"
-DEFAULT_TEXT_CACHE = ".cache/reclass_batch/texts"
+# 주 저장소 공유 텍스트 저장소(scripts/text_store.py). 상대 경로는 주 저장소
+# 루트 기준으로 풀리므로 워크트리에서 실행해도 같은 저장소를 쓴다.
+DEFAULT_TEXT_CACHE = DEFAULT_TEXT_STORE
 DEFAULT_OUT_DIR = ".cache/reclass_batch"
 SECONDS_PER_NOTICE_ESTIMATE = 2.31
 # R-25 5절 비용 산정: 파일당 스로틀 1.05초와 내려받기 0.88초를 더한 값입니다.
@@ -405,163 +418,6 @@ class HttpAttachmentFetcher:
         return None
 
 
-CACHE_UNIT_FIELDS = 2
-"""텍스트 캐시 ``units`` 항목이 가져야 하는 필드 수(``[location, content]``)."""
-
-
-def cache_unit_pair(value: Any) -> tuple[str, str] | None:
-    """텍스트 캐시 unit 한 건이 정본 형식인지 검사해 쌍으로 돌려준다.
-
-    캐시를 쓰는 쪽(``TextCache.save_notice``)과 읽는 쪽
-    (``scripts/judge_llm_review.py``)이 이 정의 하나를 공유한다. 길이가 정확히
-    ``CACHE_UNIT_FIELDS`` 가 아니거나 두 필드가 문자열이 아니거나 본문이 비면
-    앞 필드만 쓰지 않고 ``None`` 을 돌려준다.
-    """
-    if not isinstance(value, (list, tuple)) or len(value) != CACHE_UNIT_FIELDS:
-        return None
-    location, content = value[0], value[1]
-    if not isinstance(location, str) or not isinstance(content, str):
-        return None
-    if not content.strip():
-        return None
-    return location, content
-
-
-def cache_unit_pairs(units: Any) -> list[tuple[str, str]] | None:
-    """``units`` 전체가 정본 형식인지 검사해 쌍 목록으로 돌려준다.
-
-    목록이 아니거나 비었거나 항목 하나라도 정본 형식이 아니면 ``None`` 이다.
-    정상 항목만 골라 쓰지 않는다.
-    """
-    if not isinstance(units, list) or not units:
-        return None
-    pairs: list[tuple[str, str]] = []
-    for item in units:
-        pair = cache_unit_pair(item)
-        if pair is None:
-            return None
-        pairs.append(pair)
-    return pairs
-
-
-def _require_cache_unit(value: Any) -> tuple[str, str]:
-    """쓰는 쪽이 정본 형식이 아닌 unit 을 남기지 않도록 검사한다."""
-    pair = cache_unit_pair(value)
-    if pair is None:
-        raise ValueError(
-            f"텍스트 캐시 unit 은 [location, content] 두 문자열이어야 합니다: {value!r}",
-        )
-    return pair
-
-
-class TextCache:
-    """공고별 추출 텍스트와 파일 해시별 추출 결과를 gzip JSON 으로 보관합니다."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self._size: int | None = None
-
-    def _notice_path(self, bid_no: str, order: str) -> Path:
-        return self.root / f"{bid_no}_{order}.json.gz"
-
-    @staticmethod
-    def _hash_path(root: Path, sha: str) -> Path:
-        return root / f"sha256_{sha}.json.gz"
-
-    def load_notice(self, bid_no: str, order: str) -> list[tuple[str, str]] | None:
-        path = self._notice_path(bid_no, order)
-        if not path.exists():
-            return None
-        try:
-            payload = json.loads(gzip.decompress(path.read_bytes()))
-        except (OSError, ValueError):
-            return None
-        pairs = cache_unit_pairs(payload.get("units"))
-        if pairs is None:
-            return None
-        return pairs
-
-    def save_notice(
-        self,
-        bid_no: str,
-        order: str,
-        pairs: Sequence[tuple[str, str]],
-        *,
-        backup: bool = False,
-    ) -> None:
-        canonical = [_require_cache_unit(pair) for pair in pairs]
-        path = self._notice_path(bid_no, order)
-        if backup and path.exists():
-            backup_path = path.with_name(path.name + ".bak")
-            if not backup_path.exists():
-                backup_path.write_bytes(path.read_bytes())
-        self._write(path, {"units": [[loc, content] for loc, content in canonical]})
-
-    def load_hash(self, sha: str) -> list[tuple[str, int, str, int | None, int | None]] | None:
-        path = self._hash_path(self.root, sha)
-        if not path.exists():
-            return None
-        try:
-            payload = json.loads(gzip.decompress(path.read_bytes()))
-        except (OSError, ValueError):
-            return None
-        units = payload.get("units")
-        if not isinstance(units, list):
-            return None
-        out: list[tuple[str, int, str, int | None, int | None]] = []
-        for item in units:
-            if not isinstance(item, (list, tuple)) or len(item) != 5:
-                continue
-            unit_type, index, content, table_index, cell_index = item
-            out.append(
-                (
-                    str(unit_type),
-                    int(index),
-                    str(content),
-                    int(table_index) if table_index is not None else None,
-                    int(cell_index) if cell_index is not None else None,
-                )
-            )
-        return out
-
-    def save_hash(
-        self,
-        sha: str,
-        units: Sequence[tuple[str, int, str, int | None, int | None]],
-    ) -> None:
-        self._write(
-            self._hash_path(self.root, sha),
-            {"units": [list(unit) for unit in units]},
-        )
-
-    def _write(self, path: Path, payload: dict[str, Any]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        data = gzip.compress(
-            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        )
-        path.write_bytes(data)
-        if self._size is not None:
-            self._size += path.stat().st_size
-
-    def total_bytes(self) -> int:
-        if self._size is None:
-            self._size = _dir_bytes(self.root)
-        return self._size
-
-
-def _dir_bytes(path: Path) -> int:
-    if not path.exists():
-        return 0
-    total = 0
-    for item in path.rglob("*"):
-        try:
-            if item.is_file():
-                total += item.stat().st_size
-        except OSError:
-            continue
-    return total
-
-
 def prepare_output(path: Path) -> set[tuple[str, str, str]]:
     """기존 JSONL 의 완료 키를 읽고, 잘린 마지막 줄은 잘라냅니다."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -839,7 +695,7 @@ def run_batch(
             if stop is not None and stop.is_set():
                 progress_log("중단 요청을 받아 현재 공고 뒤에서 멈춥니다.")
                 break
-            current = text_cache.total_bytes() + _dir_bytes(work_dir)
+            current = text_cache.total_bytes() + directory_bytes(work_dir)
             if current > max_cache_bytes:
                 progress_log(
                     "디스크 사용량 상한을 넘어 멈춥니다: "
@@ -1241,7 +1097,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0, help="코드별 최대 공고 수, 0 은 전체")
     parser.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE)
     parser.add_argument("--out", default=None, help="JSONL 경로, 생략하면 코드별 파일")
-    parser.add_argument("--text-cache", default=DEFAULT_TEXT_CACHE)
+    parser.add_argument(
+        "--text-cache",
+        default=DEFAULT_TEXT_CACHE,
+        help="공고 첨부 텍스트 저장소. 기본은 주 저장소 data/text_store",
+    )
     parser.add_argument("--work-dir", default=DEFAULT_WORK_DIR)
     parser.add_argument(
         "--max-files",
@@ -1278,7 +1138,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         log("처리할 코드가 없습니다.")
         return 2
     since = _parse_since(args.since)
-    text_cache = TextCache(_resolve(args.text_cache))
+    text_cache = TextStore(
+        resolve_text_store_root(args.text_cache),
+        source=SOURCE_EXTRACT,
+        extractor_version=extractor_version(),
+    )
     work_dir = _resolve(args.work_dir)
     max_cache_bytes = int(max(args.max_disk_gb, 0.0) * 1024**3)
 

@@ -35,11 +35,17 @@ from scripts.reclass_batch import (  # noqa: E402
     HttpAttachmentFetcher,
     NoticeTarget,
     RateLimiter,
-    TextCache,
     build_notice_targets,
     load_cached_notice,
     process_notice,
     select_notice_attachments,
+)
+from scripts.text_store import (  # noqa: E402
+    DEFAULT_TEXT_STORE,
+    SOURCE_EXTRACT,
+    TextStore,
+    extractor_version,
+    resolve_text_store_root,
 )
 from src.app.core.db import SessionLocal  # noqa: E402
 from src.app.models.attachments import BidRiskFinding  # noqa: E402
@@ -57,7 +63,8 @@ from src.app.services.method_reclass_rules import (  # noqa: E402
 
 DOMAIN_METHOD = "method_reclass"
 DOMAIN_RISK = "copilot_risk"
-DEFAULT_TEXT_CACHE = ".cache/reclass_batch/texts"
+# 주 저장소 공유 텍스트 저장소(scripts/text_store.py).
+DEFAULT_TEXT_CACHE = DEFAULT_TEXT_STORE
 METHOD_RESULTS_FILE = "method_results.jsonl"
 # 판정 결과를 이 건수마다 적재한다. 끝에 한 번만 적재하면 제한 시간에 걸렸을 때 그때까지의
 # 재판정이 모두 사라지고, 다음 실행이 처음부터 다시 판정한다(2026-12-13 3시간 초과 2회).
@@ -224,17 +231,27 @@ def _method_targets(
     return targets, missing
 
 
-class _ChainedTextCache(TextCache):
-    """주 캐시에 없으면 보조 캐시에서 읽는다. 쓰기는 주 캐시에만 한다.
+class _ChainedTextCache(TextStore):
+    """주 저장소에 없으면 보조 저장소에서 읽는다. 쓰기는 주 저장소에만 한다.
 
     2026-12-13 r16 섀도 대상 중 reclass_batch 캐시에 없는 3,932건 가운데 3,914건이
     k2 캐시(.cache/k2/texts)에 같은 형식으로 있었다. 보조 캐시를 보지 않아 이 공고들을
     매번 다시 내려받았고 단계가 제한 시간을 넘겼다.
+
+    세 캐시를 공유 저장소 하나로 합친 뒤로는 기본 보조 경로가 비어 있다. 보조
+    경로는 ``--text-cache-fallback`` 을 직접 줄 때만 쓴다.
     """
 
-    def __init__(self, root: Path, fallbacks: Sequence[Path] = ()) -> None:
-        super().__init__(root)
-        self._fallbacks = [TextCache(path) for path in fallbacks]
+    def __init__(
+        self,
+        root: Path,
+        fallbacks: Sequence[Path] = (),
+        *,
+        source: str | None = None,
+        extractor_version: str | None = None,
+    ) -> None:
+        super().__init__(root, source=source, extractor_version=extractor_version)
+        self._fallbacks = [TextStore(path) for path in fallbacks]
 
     def load_notice(self, bid_no: str, order: str) -> list[tuple[str, str]] | None:
         pairs = super().load_notice(bid_no, order)
@@ -282,7 +299,12 @@ def _run_method(
     remaining = [
         target for target in targets if (target.bid_ntce_no, target.bid_ntce_ord) not in existing
     ]
-    text_cache = _ChainedTextCache(text_cache_root, text_cache_fallbacks)
+    text_cache = _ChainedTextCache(
+        text_cache_root,
+        text_cache_fallbacks,
+        source=SOURCE_EXTRACT,
+        extractor_version=extractor_version(),
+    )
     unresolved: list[dict[str, str]] = [
         {"bid_ntce_no": key[0], "bid_ntce_ord": key[1], "reason": "announcement_missing"}
         for key in sorted(missing_announcement)
@@ -728,12 +750,12 @@ def run_shadow_load(
             execute=execute,
             allow_refetch=allow_refetch,
             work_dir=resolved_work_dir,
-            text_cache_root=_resolve(text_cache_root),
+            text_cache_root=resolve_text_store_root(text_cache_root),
             session_factory=session_factory,
             download=download,
             extractor=extractor,
             judge=judge,
-            text_cache_fallbacks=[_resolve(path) for path in text_cache_fallbacks],
+            text_cache_fallbacks=[resolve_text_store_root(path) for path in text_cache_fallbacks],
             max_files=max_files,
             download_timeout=download_timeout,
             download_retries=download_retries,
@@ -760,13 +782,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--work-dir", default=None, help="작업 JSONL 디렉터리")
     parser.add_argument(
-        "--text-cache", default=DEFAULT_TEXT_CACHE, help="reclass_batch 텍스트 캐시"
+        "--text-cache",
+        default=DEFAULT_TEXT_CACHE,
+        help="공고 첨부 텍스트 저장소(기본 data/text_store)",
     )
     parser.add_argument(
         "--text-cache-fallback",
         action="append",
         default=[],
-        help="주 캐시에 없을 때 읽을 보조 텍스트 캐시. 여러 번 줄 수 있습니다",
+        help="주 저장소에 없을 때 읽을 보조 텍스트 저장소. 여러 번 줄 수 있습니다",
     )
     parser.add_argument(
         "--max-files",
