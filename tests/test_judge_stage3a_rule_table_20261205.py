@@ -86,3 +86,32 @@ def test_rule_spec_tables_are_complete_and_valid() -> None:
     for spec in specs:
         assert spec.match is not None
         re.compile(spec.match)
+
+
+def test_bare_citation_rules_are_declared_institution_rules() -> None:
+    """기관명 없는 발췌본 인용에 키를 줄 수 있는 규칙은 값이 갖춰진 INSTITUTION 규칙뿐이다.
+
+    2026-12-14 에 판정 경로에 발췌본 인용 대조(`_institution_bare_citation_rule_key`)를
+    더했습니다. 그 경로는 인쇄 배점·산식·통과점수·낙찰하한율을 규칙 구간 값과 맞세우므로,
+    `bare_citation=True` 규칙은 기관 범위·구간·인쇄 하한율을 모두 갖춰야 합니다. 선언 규칙이
+    늘어나면 이 시험이 먼저 드러냅니다.
+    """
+    from src.app.services.evaluation_rules_core import RULE_SCOPE_INSTITUTION
+    from src.app.services.evaluation_rules_institution import (
+        CORE4_CITATION_INSTITUTION_RULES,
+        INSTITUTION_RULES,
+    )
+
+    registry_rules = (*INSTITUTION_RULES, *CORE4_CITATION_INSTITUTION_RULES)
+    declared = [rule for rule in registry_rules if getattr(rule, "bare_citation", False)]
+    assert [rule.rule_id for rule in declared] == ["SERVC_INST_KAC_20260302_FACILITY"]
+    for rule in declared:
+        assert rule.institution_scope == RULE_SCOPE_INSTITUTION
+        assert rule.institution_code or rule.institution_name
+        assert rule.price_bands
+        assert rule.threshold_bands
+        for band in rule.price_bands:
+            assert band.lwlt_rate is not None
+            assert band.base_rate is not None
+            assert band.multiplier is not None
+        assert rule.effective_date

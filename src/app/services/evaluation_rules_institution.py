@@ -313,6 +313,7 @@ def _institution_rule(
     quant_table: bool = True,
     superseded_date: str | None = None,
     cdw_exclusion: str | None = None,
+    bare_citation: bool = False,
 ) -> EvaluationRule:
     """기관 규칙 하나를 구간별 price_bands·threshold_bands 로 만듭니다.
 
@@ -386,6 +387,7 @@ def _institution_rule(
         subunit_code_prefixes=subunit_code_prefixes,
         superseded_date=superseded_date,
         cdw_exclusion=cdw_exclusion,
+        bare_citation=bare_citation,
     )
 
 
@@ -4992,11 +4994,87 @@ KOHOM_RANK_RULE = EvaluationRule(
     subunit_name_prefixes=("주택관리공단(주)",),
 )
 
+
+# 한국공항공사 일반용역 적격심사세부기준 구판(지침 제777호, 2026-02-27 개정, 부칙
+# <26.2.27> "2026년 3월 2일 이후 입찰공고하는 적격심사 대상 용역부터 적용") 제5조 제1항
+# 제2호 [별표 2] 시설분야용역 · 추정가격 5억원 미만 열입니다. 위 20260302 판 학술연구·
+# 보험·소프트웨어 규칙과 같은 판본이지만, 시설분야는 2026-12-14 까지 레지스트리에 없어
+# 이번에 등록합니다(키 자리는 docs/analysis/core4_last22_20261214.md 5.4절이 지목).
+#
+# 원문 값(docs/analysis/core4_inst_source_20261214.md 5.2·5.3절):
+# - [별표 2] 5억원 미만 열: 경영상태 20, 신인도 +4.25~-5.0, 근로조건 이행계획 10,
+#   입찰가격 70, 합계 100. 이행실적은 5억원 미만 열에 인쇄되어 있지 않습니다.
+# - 가격 산식: 평점(점) = 배점한도 - 5 x (91/100 - 입찰가격/예정가격) x 100.
+#   "입찰가격이 예정가격 이하로서 예정가격의 94% 이상인 경우에는 입찰가격이 예정가격의
+#   94%인 경우의 점수로 평가"(70-5x3=55점), 최저평점 2점.
+# - 제10조 ① 통과점수 85점(소프트웨어 중소기업자간 경쟁제품·여객 육상운송은 88점).
+# - 낙찰하한율은 기준 원문에 인쇄되지 않습니다. 85점에 필요한 가격점수 55점이
+#   91-(100-85)/5=88 에서 나와 87.995 이고, 공고문 인쇄값도 87.995% 입니다(계산 근거는
+#   같은 문서 5.3절과 20260814 판 규칙 주석의 산식과 같습니다).
+# - 5억원 이상 열은 이번 등록 범위가 아니라 구간을 만들지 않았고, 추정가격 5억원 이상
+#   공고는 이 규칙에서 구간을 고르지 못해 계산이 차단됩니다(bounded_price_top).
+#
+# 대상 공고 R26BK01392260_000(한국공항공사 김해공항, 공고일 2026-03-13)의 첨부는 기관명·
+# 판본·별표 번호를 인쇄하지 않은 발췌본이라 기준명 인용만으로 기관을 가릴 수 없습니다.
+# 그래서 이 규칙은 bare_citation=True 로 두어, 발췌본이 인쇄한 배점한도·기준비율·평점계수·
+# 평탄 구간·통과점수·낙찰하한율이 이 구간 값과 모두 같고 후보가 하나로 남을 때만
+# method_reclass_rules 의 발췌본 인용 경로가 키를 내게 합니다.
+# 정량평가 배점표(별표 10 경영상태·별표 11 신인도·별표 2-2 근로조건) 명세가 없어
+# quant_table=False 로 두어 종전처럼 정량점수 직접 입력을 유지합니다.
+KAC_777_FACILITY_RULE_ID = "SERVC_INST_KAC_20260302_FACILITY"
+_SRC_INST_KAC_777_FACILITY = (
+    "한국공항공사 일반용역 적격심사세부기준 지침 제777호(2026. 2. 27 개정) 제5조 제1항 "
+    "제2호 [별표 2] 시설분야용역 추정가격 5억원 미만(경영상태 20, 신인도 +4.25~-5.0, "
+    "근로조건 이행계획 10, 입찰가격 70, 합계 100), "
+    "'평점(점) = 배점한도 - 5 x (91/100 - 입찰가격/예정가격) x 100', "
+    "'입찰가격이 예정가격 이하로서 예정가격의 94% 이상인 경우에는 입찰가격이 예정가격의 "
+    "94%인 경우의 점수로 평가', '최저평점은 2점', 제10조 ① '종합평점이 85점 이상이면 "
+    "낙찰자로 결정한다', 부칙<26.2.27> '2026년 3월 2일 이후 입찰공고하는 적격심사 대상 "
+    "용역부터 적용한다'; 원문 사본 manifest 등록분 "
+    "data/sources/qualification/files/kac/763cf4912b0e_한국공항공사_일반용역적격심사세부기준_"
+    "지침제777호_20260227.hwp; 신구대비표_260227.hwpx sha256 "
+    "a50fb34744d9d51e2281bd15e652202398ff832bfb1b5465ecd586d7e0f50736; "
+    "docs/analysis/core4_inst_source_20261214.md:5.2,5.3, "
+    "docs/analysis/core4_last22_20261214.md:5.4; 낙찰하한율은 기준 원문 미인쇄, "
+    "계산값 91-(100-85)/5=88 -> 87.995 이고 공고 R26BK01392260_000 인쇄값 87.995 와 같음"
+)
+
+KAC_777_FACILITY_RULE = _institution_rule(
+    KAC_777_FACILITY_RULE_ID,
+    institution_name="한국공항공사",
+    institution_code="B551178",
+    institution_aliases=_KAC_INSTITUTION_ALIASES,
+    service_type="FACILITY",
+    table_name="한국공항공사 적격심사 세부기준 (시설분야용역, 제777호)",
+    description="한국공항공사 별표 2 시설분야용역 5억원 미만 1구간 (제777호)",
+    effective_date="2026-03-02",
+    superseded_date="2026-08-14",
+    source=_SRC_INST_KAC_777_FACILITY,
+    patterns=("시설분야용역",),
+    bands=(
+        _inst_band(
+            "500000000",
+            "70",
+            "5",
+            "91",
+            "85",
+            "87.995",
+            "별표 2 시설분야용역 · 5억원 미만 (제777호)",
+            _SRC_INST_KAC_777_FACILITY,
+            "0.94",
+            "55",
+        ),
+    ),
+    quant_table=False,
+    bare_citation=True,
+)
+
 CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     SH_SECURITY_RULE,
     KRC_20251001_FACILITY_RULE,
     KEIMYUNG_FACILITY_RULE,
     KOHOM_RANK_RULE,
+    KAC_777_FACILITY_RULE,
 )
 
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (

@@ -441,6 +441,10 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
     price_rank_scores 에만 담고 repr 에서는 빼므로, 지문은 규칙의 표 이름·시행일·기관
     축·패턴을 고정합니다. 순위별 점수 값 자체는
     tests/test_core4_housing_rank_rule_20261214.py 가 확인합니다.
+
+    2026-12-15 한국공항공사 지침 제777호 시설분야 5억원 미만 규칙
+    (SERVC_INST_KAC_20260302_FACILITY)을 더했습니다. bare_citation 은 repr 에서 빠지므로
+    그 값은 tests/test_core4_kac_777_20261214.py 가 확인합니다.
     """
     rules = evaluation_rules_institution.CORE4_CITATION_INSTITUTION_RULES
     ids = [rule.rule_id for rule in rules]
@@ -449,9 +453,10 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
         "SERVC_INST_KRC_20251001_FACILITY",
         "SERVC_INST_KEIMYUNG_20260109_FACILITY",
         "SERVC_INST_KOHOM_20240411_RANK",
+        "SERVC_INST_KAC_20260302_FACILITY",
     ]
     digest = hashlib.sha256(repr(rules).encode()).hexdigest()[:16]
-    assert digest == "7bbfc9bce8e4f322"
+    assert digest == "c6e32266c3af2d2d"
 
 
 def test_new_modules_import_without_evaluation_rules() -> None:
@@ -471,6 +476,38 @@ def test_new_modules_import_without_evaluation_rules() -> None:
         cwd=REPO_ROOT,
     )
     assert result.returncode == 0, result.stderr
+
+
+# 2026-12-14 등록한 한국공항공사 지침 제777호 시설분야 5억원 미만 판본입니다. 인용 기준
+# 벌(CORE4_CITATION_INSTITUTION_RULES)에만 실려 자격기준 벌로도 선택되고, 정량 배점표 계약
+# 대상인 INSTITUTION_RULES 에는 들어가지 않습니다.
+KAC_777_FACILITY_RULE_ID = "SERVC_INST_KAC_20260302_FACILITY"
+
+
+def test_kac_777_facility_rule_keeps_printed_band_after_module_split() -> None:
+    """분리 뒤에도 새 판본 규칙이 한 벌에만 실리고 인쇄값 그대로 남아 있습니다."""
+    rule = next(
+        item
+        for item in evaluation_rules_institution.QUALIFICATION_STANDARD_INSTITUTION_RULES
+        if item.rule_id == KAC_777_FACILITY_RULE_ID
+    )
+    assert rule in evaluation_rules_institution.CORE4_CITATION_INSTITUTION_RULES
+    assert KAC_777_FACILITY_RULE_ID not in {
+        item.rule_id for item in evaluation_rules_institution.INSTITUTION_RULES
+    }
+    assert rule is evaluation_rules_institution.KAC_777_FACILITY_RULE
+    assert rule.effective_date == "2026-03-02"
+    assert rule.superseded_date == "2026-08-14"
+    assert rule.bare_citation is True
+    band = rule.price_bands[0]
+    assert str(band.upper_bound) == "500000000"
+    assert str(band.max_price_score) == "70"
+    assert str(band.multiplier) == "5"
+    assert str(band.base_rate) == "0.91"
+    assert str(band.flat_ratio) == "0.94"
+    assert str(band.flat_score) == "55"
+    assert str(band.lwlt_rate) == "87.995"
+    assert str(rule.threshold_bands[0].pass_threshold) == "85"
 
 
 def test_core_module_holds_shared_rule_types() -> None:

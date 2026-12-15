@@ -164,6 +164,12 @@ class EvaluationRule:
     # 선정 방식은 "최고점자 선정"이고 순위별 점수만 안내합니다. repr 에서는 빼서 기존
     # 규칙 상수의 지문(repr 기반)이 바뀌지 않게 합니다.
     price_rank_scores: tuple[PriceRankScore, ...] = field(default=(), repr=False)
+    # 공고 첨부가 기관명 없이 기준명만 인쇄한 발췌본(예: '적격심사 세부기준' 표)이어도
+    # 판정 키를 줄 수 있는 규칙임을 선언합니다. 판정 경로는 그 발췌본이 인쇄한 배점한도·
+    # 기준비율·평점계수·통과점수·낙찰하한율이 이 규칙의 구간 값과 모두 같고 후보가 하나로
+    # 남을 때만 키를 내므로, 선언한 규칙 밖으로는 번지지 않습니다. 기본 False 이며 repr 에서는
+    # 빼서 기존 규칙 상수의 지문(repr 기반)이 바뀌지 않게 합니다.
+    bare_citation: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_price_score is not None and self.max_price_score_by_500m is not None:
@@ -217,6 +223,10 @@ class EvaluationRule:
             )
         if self.institution_scope not in RULE_SCOPE_VALUES:
             raise ValueError(f"지원하지 않는 기관 범위입니다: {self.institution_scope}")
+        if self.bare_citation and self.institution_scope != RULE_SCOPE_INSTITUTION:
+            raise ValueError(
+                "기관명 없는 발췌본 인용 매칭은 INSTITUTION 규칙에만 선언할 수 있습니다."
+            )
         if self.institution_scope == RULE_SCOPE_INSTITUTION and not (
             self.institution_code or self.institution_name
         ):
