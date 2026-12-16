@@ -43,9 +43,9 @@
 
 | Task | 상태 | 다음 할 일 |
 | --- | --- | --- |
-| `task_652c8c6b2ede` 조율 도구 재작업 | 빌더 진행 중(워크트리 `orca-ops-hardening`) | worker_done 뒤 회수, 리뷰어(glm low, 위험 high) 재검토, Level 1(`--verify "uv run mypy src"`)+premerge 후 병합. 리뷰 결함 2건: 검증 실행기 허용 목록 미대조, 새 이름 리뷰 Task 로 회차 상한 우회 |
-| `task_e7a68e29f232` B 마무리 | 빌더 진행 중(워크트리 `core4-negation14`) | main 위 rebase, 링크 오류·보고서 정정. 이전 리뷰 pass 라 재리뷰는 rebase 의미 손실 여부만. 병합 |
-| `task_5510cb3ecece` r18 후보 수정 | B 병합 뒤 Dispatch | 아래 5절 |
+| 조율 도구 개선(브랜치 kwanbum217/orca-ops-hardening, 커밋 0d3666dc·9e05e9da·87ff04a9, 미병합) | 리뷰 3라운드 모두 fail, 상한 도달로 중단 | 원칙 6 에 따라 접근 재검토. 3차 결함: 87ff04a9 의 review_target_missing 거부가 CLI `create --deps` 를 보지 않아 코디네이터 정상 경로(Intent 본문 deps 없음)를 거부한다. 영수증 세션 분리·검증 실행기 허용 목록·게이트 1~11 무회귀·미러 일치는 리뷰 통과. 권장: 87ff04a9 를 되돌리고(또는 CLI deps 를 Capsule 대상에 반영) 새 Task 로 한 번에 고친 뒤 새 리뷰 계보로 검토. 리뷰 보고 `.orca/evidence/wt_orca-ops-hardening/`(정리 시 보관) |
+| `task_e7a68e29f232` B 마무리 | 병합 완료 `1b2895e9` | - |
+| `task_5510cb3ecece` r18 후보 수정 | 빌더 진행 중(워크트리 `judge-r18-fix`, 브랜치 kwanbum217/judge-r18-fix, dispatch ctx_c42ba2474506) | worker_done 뒤 리뷰(위험 high), 5절 |
 | `task_264490c28518` → `task_0d300ff8878c` → `task_0c1733ae99f3` → `task_f58fe6d38d8d` | 등록됨(직렬) | 조율 도구 병합 뒤 차례로. 수작업 자동화, 시험 보호 게이트+일일 커버리지 기록(분모 제외 목록 포함), judge_verify 단일 명령, 세션 NOTES 생성기 |
 | `task_debc84493676` → `task_b9f0214496d4` → `task_ee631132bc91` → `task_bae74115f635` → `task_6f6f53979ca3` | 등록됨(직렬) | 프런트 검증 환경, ML 시드·특징 게이트, MySQL 방언 게이트, 운영 감시 게이트, RAG 회귀 명령 |
 
