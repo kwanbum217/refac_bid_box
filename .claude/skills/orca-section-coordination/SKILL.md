@@ -144,6 +144,10 @@ python3 scripts/orca_run_verification.py \
 - 각 명령을 순서대로 실행하고 `command`, `result`(ANSI 제거 요약 줄), `exit_code`,
   `passed`, `failed`, `skipped` 를 기록합니다. 실패한 명령이 있어도 멈추지 않습니다.
   실제로 일어난 일을 그대로 남기는 것이 목적입니다.
+- 실행 여부는 게이트 3 과 **같은 판정 함수**(`parse_verification_command`)가 정합니다.
+  허용 목록 밖 명령은 셸로 넘기지 않고 실행하지 않으며, `exit_code 126` 과
+  `executed: false`, 거부 사유가 담긴 `result` 로 기록합니다. 실행 인자도 게이트 3 이
+  만든 `shlex` 인자 목록을 그대로 씁니다.
 - `changed_files` 도 `git diff --name-only <base>...<branch>` 로 계산합니다. gitignore
   대상(`.orca/evidence` 등)은 강제 add 되어 있어도 제외합니다.
 - 보고서가 없으면 `ORCA_WORKER_DONE_V2` 뼈대를 만들어 쓰고, 있으면 `verification` 과
@@ -180,12 +184,18 @@ import 하십시오. 시험 파일 맨 위 import 는 기준 코드에서 수집
 | 지점 | 동작 |
 | --- | --- |
 | `orca_taskctl.py rework` | 회차 상한을 넘는 재작업 Task 발급을 거부하고, 접근 재검토 안내를 냅니다 (종료 코드 5). 반려 기록을 쓰기 전에 판정하므로 거부된 요청은 상태를 남기지 않습니다. |
-| Level 1 게이트 12 | Capsule 의 `task_id` 로 회차를 세고, 상한을 넘은 Task 는 `fail`(required) 입니다. Capsule 이 없으면 `skipped`(not required) 입니다. |
+| `orca_taskctl.py create` (리뷰 Intent) | 같은 원 빌더 Task 의 4회차 리뷰 Task 생성을 거부합니다 (종료 코드 5, `review_round_limit_exceeded`). Capsule 을 만들기 전에 판정합니다. |
+| Level 1 게이트 12 | Capsule 의 `review_target_task_id` 가 있으면 원 빌더 계보로, 없으면 `task_id` 로 회차를 세고, 상한을 넘은 Task 는 `fail`(required) 입니다. Capsule 이 없으면 `skipped`(not required) 입니다. |
 
-회차는 `task_id` 의 `_rework` 접미사 개수로 셉니다(원 Task 가 1회차). 이름을 새로
-붙여 발급한 경우에는 Capsule 디렉터리의 `rejection.json` 수를 하한으로 씁니다.
-의식적으로 연장하려면 `--allow-rework-round-exceed` 를 **재작업 발급과 게이트 양쪽**에
-넣고, 연장 사유를 완료 보고에 적습니다. 플래그 없는 연장은 상한을 없애는 것과 같습니다.
+회차는 `task_id` 의 `_rework` 접미사 개수로 세지 않습니다. 리뷰 Task 는 발급 시
+Capsule 에 원 빌더 Task 를 `review_target_task_id` 로 남기고(`target_task` 계열
+필드나 `deps` 가 있으면 `create` 가 자동으로 채웁니다), 회차는 그 연결을 따라
+**원 빌더 Task 기준**으로 셉니다. 이름을 새로 붙여 발급한 리뷰 Task 도 같은 계보에서
+회차가 늘어납니다. 접미사 계보만 보던 시절에는 `create` 로 새 이름을 붙이면 상한이
+통째로 우회됐습니다. Capsule 디렉터리의 `rejection.json` 수는 하한으로 쓰입니다.
+의식적으로 연장하려면 `--allow-rework-round-exceed` 를 **재작업·리뷰 발급과 게이트
+양쪽**에 넣고, 연장 사유를 완료 보고에 적습니다. 플래그 없는 연장은 상한을 없애는
+것과 같습니다.
 
 ### 2.2 워커 창은 현재 워크트리 하위 세션이 기본입니다
 

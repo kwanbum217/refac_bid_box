@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,22 +39,37 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def _probe(tmp_path: Path, name: str, body: str) -> str:
-    """인용부호 문제 없이 실행할 검증 명령 한 줄을 만듭니다."""
+    """인용부호 문제 없이 실행할 명령 한 줄을 만듭니다."""
     script = tmp_path / name
     script.write_text(body, encoding="utf-8")
     return f"{sys.executable} {script}"
 
 
-def _passing_command(tmp_path: Path) -> str:
-    return _probe(tmp_path, "pass_probe.py", 'print("7 passed, 2 skipped in 1.20s")\n')
+def _fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """허용 목록이 만든 인자 목록을 확인하려고 `uv` 를 가짜로 바꿉니다.
 
-
-def _failing_command(tmp_path: Path) -> str:
-    return _probe(
-        tmp_path,
-        "fail_probe.py",
-        'import sys\nprint("1 failed, 6 passed in 2.40s")\nsys.exit(1)\n',
+    실행기가 게이트 3 의 판정(uv run pytest ...)을 그대로 쓰면 인자 목록에 run,
+    pytest 가 찍힙니다. PATH 앞에 두어 실제 pytest 를 돌리지 않습니다.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "uv_argv.jsonl"
+    script = bindir / "uv"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+        "    handle.write(json.dumps(sys.argv[1:]) + chr(10))\n"
+        "if any('fail' in arg for arg in sys.argv[1:]):\n"
+        "    print('1 failed, 6 passed in 2.40s')\n"
+        "    sys.exit(1)\n"
+        "print('7 passed, 2 skipped in 1.20s')\n",
+        encoding="utf-8",
     )
+    script.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    return env, log
 
 
 def _make_git_repo(tmp_path: Path) -> Path:
@@ -81,6 +97,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
 
 def test_run_verification_records_exit_code_and_counts(tmp_path: Path) -> None:
     repo = _make_git_repo(tmp_path)
+    env, uv_log = _fake_uv(tmp_path)
     report = tmp_path / "worker_done.json"
     proc = _run(
         [
@@ -95,12 +112,13 @@ def test_run_verification_records_exit_code_and_counts(tmp_path: Path) -> None:
             "--branch",
             "HEAD",
             "--command",
-            _passing_command(tmp_path),
+            "pytest tests/case_pass.py -q",
             "--command",
-            _failing_command(tmp_path),
+            "pytest tests/case_fail.py -q",
             "--json",
         ],
         tmp_path,
+        env=env,
     )
     assert proc.returncode == 1, proc.stderr
     payload = json.loads(proc.stdout)
@@ -118,19 +136,66 @@ def test_run_verification_records_exit_code_and_counts(tmp_path: Path) -> None:
     assert failing["failed"] == 1
     assert "1 failed" in failing["result"]
 
+    # 실행 인자는 게이트 3 의 판정 그대로(uv run pytest)입니다.
+    argv_lines = [json.loads(line) for line in uv_log.read_text(encoding="utf-8").splitlines()]
+    assert argv_lines == [
+        ["run", "pytest", "tests/case_pass.py", "-q"],
+        ["run", "pytest", "tests/case_fail.py", "-q"],
+    ]
+
     written = json.loads(report.read_text(encoding="utf-8"))
     assert written["verification"] == payload["verification"]
     # gitignore 대상(.orca/evidence)은 커밋되어 있어도 변경 목록에 넣지 않습니다.
     assert written["changed_files"] == ["b.py"]
 
 
+def test_run_verification_refuses_command_outside_gate3_allowlist(tmp_path: Path) -> None:
+    repo = _make_git_repo(tmp_path)
+    marker = tmp_path / "ran.txt"
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    command = f"{sys.executable} {probe} {marker}"
+    report = tmp_path / "rejected.json"
+    proc = _run(
+        [
+            sys.executable,
+            str(RUN_VERIFICATION),
+            "--repo",
+            str(repo),
+            "--report",
+            str(report),
+            "--base",
+            "main",
+            "--branch",
+            "HEAD",
+            "--command",
+            command,
+            "--json",
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 1, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["failed_count"] == 1
+    entry = payload["verification"][0]
+    # 허용 목록 밖 명령은 실행하지 않고 거부로 기록합니다.
+    assert entry["exit_code"] == 126
+    assert entry["executed"] is False
+    assert "허용 목록" in entry["result"]
+    assert not marker.exists()
+
+
 def test_run_verification_reads_capsule_commands(tmp_path: Path) -> None:
     repo = _make_git_repo(tmp_path)
-    passing = _passing_command(tmp_path)
-    failing = _failing_command(tmp_path)
+    env, _uv_log = _fake_uv(tmp_path)
+    allowed = "pytest tests/case_pass.py -q"
+    blocked = f"{sys.executable} scripts/lint_me.py"
     capsule = tmp_path / "capsule.yaml"
     capsule.write_text(
-        f'task_id: "task_demo"\nverification_commands:\n  - "{passing}"\n  - "{failing}"\n',
+        f'task_id: "task_demo"\nverification_commands:\n  - "{allowed}"\n  - "{blocked}"\n',
         encoding="utf-8",
     )
     report = tmp_path / "capsule_report.json"
@@ -150,12 +215,33 @@ def test_run_verification_reads_capsule_commands(tmp_path: Path) -> None:
             "HEAD",
         ],
         tmp_path,
+        env=env,
     )
     assert proc.returncode == 1, proc.stderr
     written = json.loads(report.read_text(encoding="utf-8"))
-    assert [item["command"] for item in written["verification"]] == [passing, failing]
+    assert [item["command"] for item in written["verification"]] == [allowed, blocked]
+    assert written["verification"][0]["exit_code"] == 0
+    assert written["verification"][1]["exit_code"] == 126
     assert written["task_id"] == "task_demo"
     assert written["schema"] == "ORCA_WORKER_DONE_V2"
+
+
+def _fake_orca(tmp_path: Path) -> dict[str, str]:
+    """시험이 실제 Orca Run·Task 를 만들지 않도록 orca CLI 를 실패 스텁으로 둡니다."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    script = bindir / "orca"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "sys.stderr.write('stub orca: 실제 Task 를 만들지 않습니다\\n')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    return env
 
 
 def _seed_chain(capsule_dir: Path, names: list[str]) -> None:
@@ -164,6 +250,65 @@ def _seed_chain(capsule_dir: Path, names: list[str]) -> None:
         target.mkdir(parents=True, exist_ok=True)
         (target / "capsule.yaml").write_text(f'task_id: "{name}"\n', encoding="utf-8")
         (target / "rejection.json").write_text("{}\n", encoding="utf-8")
+
+
+def _seed_review(capsule_dir: Path, name: str, target_task_id: str) -> None:
+    """원 빌더 Task 를 가리키는 리뷰 Capsule 을 만듭니다."""
+    target = capsule_dir / name
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "capsule.yaml").write_text(
+        f'task_id: "{name}"\nreview_target_task_id: "{target_task_id}"\n',
+        encoding="utf-8",
+    )
+
+
+def _review_intent(tmp_path: Path, target_task_id: str) -> Path:
+    intent = tmp_path / "review_intent.yaml"
+    intent.write_text(
+        'role: "reviewer"\n'
+        'objective: "변경 검토"\n'
+        f'target_task: "{target_task_id}"\n'
+        "review_checklist:\n"
+        '  - id: "scope"\n'
+        '    question: "범위를 넘었는가"\n'
+        '    defect_when: "yes"\n'
+        '    how: "git diff 확인"\n',
+        encoding="utf-8",
+    )
+    return intent
+
+
+def test_create_refuses_fourth_review_round(tmp_path: Path) -> None:
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    for round_no in (1, 2, 3):
+        _seed_review(capsule_dir, f"task_b_review_{round_no}", "task_b")
+    intent = _review_intent(tmp_path, "task_b")
+    proc = _run(
+        [
+            sys.executable,
+            str(TASKCTL),
+            "create",
+            "--intent",
+            str(intent),
+            "--task-id",
+            "task_b_review_4",
+            "--capsule-dir",
+            str(capsule_dir),
+            "--skip-skill-receipt",
+            "--json",
+        ],
+        tmp_path,
+        env=_fake_orca(tmp_path),
+    )
+    assert proc.returncode == 5, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "review_round_limit_exceeded"
+    assert payload["round"]["judged_round"] == 4
+    assert payload["round"]["original_task_id"] == "task_b"
+    assert "--allow-rework-round-exceed" in payload["message"]
+    # 거부된 요청은 새 Capsule 을 남기지 않습니다.
+    assert not (capsule_dir / "task_b_review_4").exists()
 
 
 def test_rework_round_cap_refuses_fourth_round(tmp_path: Path) -> None:
@@ -211,6 +356,7 @@ def test_rework_round_cap_allows_explicit_override(tmp_path: Path) -> None:
             "--json",
         ],
         tmp_path,
+        env=_fake_orca(tmp_path),
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
@@ -254,6 +400,53 @@ def test_gate12_reports_round_cap_violation(tmp_path: Path) -> None:
     assert result["within"]["status"] == "pass"
     assert result["missing"]["status"] == "skipped"
     assert result["missing"]["required"] is False
+
+
+REVIEW_ROUND_PROBE = (
+    "import json, sys\n"
+    "from scripts.orca_level1_gate import review_round_status, run_gate12_rework_round_cap\n"
+    "capsule_dir = sys.argv[1]\n"
+    "next_round = review_round_status(capsule_dir, 'task_b')\n"
+    "second = review_round_status(capsule_dir, 'task_b', task_id='task_b_review_2')\n"
+    "overridden = review_round_status(capsule_dir, 'task_b', allow_exceed=True)\n"
+    "gate_fourth = run_gate12_rework_round_cap(\n"
+    "    capsule_dir + '/task_b_review_4/capsule.yaml', allow_exceed=False\n"
+    ")\n"
+    "gate_second = run_gate12_rework_round_cap(\n"
+    "    capsule_dir + '/task_b_review_2/capsule.yaml', allow_exceed=False\n"
+    ")\n"
+    "print(json.dumps({\n"
+    "    'next_round': {k: next_round[k] for k in ('judged_round', 'exceeded', 'allowed')},\n"
+    "    'second': second['judged_round'],\n"
+    "    'overridden': {k: overridden[k] for k in ('judged_round', 'exceeded', 'allowed')},\n"
+    "    'gate_fourth': gate_fourth.status,\n"
+    "    'gate_second': gate_second.status,\n"
+    "}))\n"
+)
+
+
+def test_review_round_cap_counts_by_original_builder(tmp_path: Path) -> None:
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    for round_no in (1, 2, 3, 4):
+        _seed_review(capsule_dir, f"task_b_review_{round_no}", "task_b")
+    proc = _run(
+        [sys.executable, "-c", REVIEW_ROUND_PROBE, str(capsule_dir)],
+        REPO_ROOT,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    # 다음 리뷰는 다섯번째 회차이므로 거부 대상입니다.
+    assert result["next_round"]["judged_round"] == 5
+    assert result["next_round"]["exceeded"] is True
+    assert result["next_round"]["allowed"] is False
+    # 발급된 리뷰 Task 는 이름순 위치가 곧 회차입니다.
+    assert result["second"] == 2
+    # 명시 플래그가 있으면 상한을 넘어도 허용합니다.
+    assert result["overridden"]["allowed"] is True
+    # 게이트 12 도 같은 계보로 세므로 _rework 접미사가 없어도 4회차를 잡습니다.
+    assert result["gate_fourth"] == "fail"
+    assert result["gate_second"] == "pass"
 
 
 RECEIPT_PROBE = (

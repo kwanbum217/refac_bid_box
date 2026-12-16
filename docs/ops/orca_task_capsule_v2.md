@@ -116,6 +116,7 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `run_id` | string | 예 | 바인딩된 Orca Run ID |
 | `task_id` | string | 예 | 할당된 Orca Task ID |
 | `role` | string | 예 | 담당 역할명 (예: `Antigravity Gemini Flash High`) |
+| `review_target_task_id` | string | 조건부 | 리뷰 Capsule 에서 원 빌더 Task ID. `role: reviewer` Intent 의 `target_task` 계열 필드나 `deps` 로부터 `create`·`expand` 가 자동 기록합니다. 리뷰 회차 상한(게이트 12, `create` 거부 판정)의 기준입니다 (2.4 절) |
 | `objective` | string | 예 | 작업의 최종 완료 상태를 기술한 단일 문단 |
 | `why_now` | string | 예 | 작업 착수 이유 및 상위 의존성 맥락 (1~3문장) |
 | `tdd` | enum | 선택 | TDD 증명 요구. `required`, `exempt(<사유>)`, `unspecified` (2.3 절) |
@@ -277,6 +278,31 @@ tdd: exempt(동작 불변 리팩터링이라 기준 코드에서 실패할 단�
 
 반려 후 재작업을 지시할 때는 `report_path` 를 새 경로로 바꿔 함께 전달합니다.
 
+### 2.10 리뷰 회차 상한과 `review_target_task_id`
+
+같은 원 빌더 Task 에 대한 리뷰는 3회차까지입니다. 4회차는 발급 단계에서 거부되며,
+거부는 두 곳에서 같은 기준으로 판정합니다.
+
+| 지점 | 판정 |
+| --- | --- |
+| `orca_taskctl.py create` (리뷰 Intent) | Capsule 을 쓰기 전에 원 빌더 기준 회차를 세고, 4회차면 `review_round_limit_exceeded` 로 종료 코드 5 를 냅니다 |
+| Level 1 게이트 12 | Capsule 이 있으면 회차를 다시 세고, 상한 초과면 `fail`(required) |
+
+회차는 `task_id` 의 `_rework` 접미사 개수로 세지 않습니다. 리뷰 Capsule 은 원 빌더
+Task 를 `review_target_task_id` 로 남기고, 회차는 그 연결을 따라 원 빌더 기준으로
+셉니다. 그래서 리뷰 Task 에 새 이름을 붙여도 회차가 늘어납니다. Capsule 디렉터리에
+`rejection.json` 이 남아 있으면 하한으로 함께 씁니다.
+
+```yaml
+task_id: "task_review_4"
+role: "reviewer"
+review_target_task_id: "task_builder"
+```
+
+의식적으로 연장할 때는 `create`·`rework` 와 게이트 12 에
+`--allow-rework-round-exceed` 를 함께 넣고, 연장 사유를 완료 보고에 적습니다.
+플래그 없이 상한을 넘기면 `worker_done` 검증에서 막힙니다.
+
 ---
 
 ## 3. Worker Done v2 계약 (`ORCA_WORKER_DONE_V2`)
@@ -343,6 +369,7 @@ tdd: exempt(동작 불변 리팩터링이라 기준 코드에서 실패할 단�
 | `passed` | integer (선택) | 통과 테스트 건수. 기재 시 재실행 출력에서 파싱한 건수와 일치해야 합니다. |
 | `failed` | integer (선택) | 실패 테스트 건수. 기재 시 재실행 출력에서 파싱한 건수와 일치해야 합니다. |
 | `skipped` | integer (선택) | 건너뜀 테스트 건수. 기재 시 재실행 출력에서 파싱한 건수와 일치해야 합니다. |
+| `executed` | boolean (선택) | `false` 면 실행기가 허용 목록 밖 명령으로 판정해 **실행하지 않고 거부로 기록**한 항목입니다. 이때 `exit_code` 는 `126` 입니다. |
 
 **건수 대조 규칙:**
 

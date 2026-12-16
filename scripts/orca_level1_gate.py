@@ -1599,6 +1599,93 @@ def count_rework_rounds(
     }
 
 
+# 리뷰 Task 가 원 빌더 Task 를 가리키는 Capsule 필드입니다. 리뷰 회차를 Task ID
+# 접미사로만 세면 이름을 새로 붙인 리뷰 Task 가 상한을 우회합니다. 발급 시 이
+# 연결을 남기고, 회차는 연결을 따라 원 빌더 Task 기준으로 셉니다.
+REVIEW_TARGET_FIELD = "review_target_task_id"
+
+
+def review_target_of_capsule(capsule_text: str) -> str:
+    """Capsule 이 밝힌 리뷰 대상(원 빌더) Task ID 입니다. 없으면 빈 문자열입니다."""
+    raw = parse_capsule_scalar(capsule_text, REVIEW_TARGET_FIELD)
+    return str(raw or "").strip()
+
+
+def _capsule_review_target(capsule_file: Path) -> str:
+    """Capsule 파일에서 리뷰 대상을 읽습니다. 읽을 수 없으면 빈 문자열입니다."""
+    if not capsule_file.is_file():
+        return ""
+    try:
+        return review_target_of_capsule(load_capsule(capsule_file))
+    except Exception:  # nosec BLE001 - 손상된 Capsule 하나 때문에 전체 집계를 포기하지 않습니다
+        return ""
+
+
+def list_review_tasks(capsule_dir: str | Path, builder_task_id: str) -> list[str]:
+    """원 빌더 Task 를 대상으로 발급된 리뷰 Task ID 를 이름순으로 돌려줍니다.
+
+    Capsule 디렉터리를 훑어 review_target_task_id 가 같은 원 Task 를 가리키는
+    Capsule 만 모읍니다. 재작업 접미사가 붙은 빌더 Task 도 같은 계보로 봅니다.
+    """
+    base = rework_base_task_id(builder_task_id)
+    directory = Path(capsule_dir)
+    reviews: list[str] = []
+    if not base or not directory.is_dir():
+        return reviews
+    for child in sorted(directory.iterdir()):
+        if not child.is_dir():
+            continue
+        capsule_file = child / "capsule.yaml"
+        if not capsule_file.is_file():
+            continue
+        target = _capsule_review_target(capsule_file)
+        if target and rework_base_task_id(target) == base:
+            reviews.append(child.name)
+    return reviews
+
+
+def review_round_status(
+    capsule_dir: str | Path,
+    builder_task_id: str,
+    limit: int = REWORK_ROUND_LIMIT,
+    allow_exceed: bool = False,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    """원 빌더 Task 기준으로 리뷰 회차를 판정합니다.
+
+    발급 직전 판정(create)은 기존 리뷰 수 + 1 을 그 리뷰의 회차로 봅니다.
+    이미 발급된 리뷰 Task 를 판정할 때(task_id 지정)는 그 Task 의 이름순 위치를
+    회차로 씁니다. 어느 쪽이든 접미사 규칙에 기대지 않으므로 이름을 새로 붙인
+    리뷰 Task 도 같은 계보에서 회차를 셉니다.
+    """
+    reviews = list_review_tasks(capsule_dir, builder_task_id)
+    current_task = str(task_id or "").strip()
+    if current_task and current_task in reviews:
+        current_round = reviews.index(current_task) + 1
+        basis = "task_position"
+    else:
+        current_round = len(reviews) + 1
+        basis = "next_task"
+    status: dict[str, Any] = {
+        "original_task_id": rework_base_task_id(builder_task_id),
+        "task_id": current_task,
+        "review_target_task_id": str(builder_task_id or "").strip(),
+        "review_tasks": reviews,
+        "prior_review_count": len(reviews),
+        "round_basis": basis,
+        "current_round": current_round,
+        "next_round": current_round,
+        "judged_round": current_round,
+        "limit": int(limit),
+    }
+    exceeded = current_round > int(limit)
+    status["exceeded"] = exceeded
+    status["allow_exceed"] = bool(allow_exceed)
+    status["allowed"] = (not exceeded) or bool(allow_exceed)
+    status["hint"] = REWORK_ROUND_EXCEED_HINT if exceeded else ""
+    return status
+
+
 def rework_round_status(
     capsule_dir: str | Path,
     task_id: str,
@@ -1663,7 +1750,8 @@ def run_gate12_rework_round_cap(
             required=False,
         )
 
-    task_id = str(parse_capsule_scalar(load_capsule(path), "task_id") or "").strip()
+    capsule_text = load_capsule(path)
+    task_id = str(parse_capsule_scalar(capsule_text, "task_id") or "").strip()
     raw["task_id"] = task_id
     if not task_id:
         return GateResult(
@@ -1674,11 +1762,24 @@ def run_gate12_rework_round_cap(
             required=False,
         )
 
-    status = rework_round_status(
-        path.parent.parent,
-        task_id,
-        allow_exceed=allow_exceed,
-    )
+    # 리뷰 Task 는 원 빌더 Task 기준으로 세야 이름을 새로 붙여도 회차가 늘어납니다.
+    review_target = review_target_of_capsule(capsule_text)
+    if review_target:
+        raw["review_target_task_id"] = review_target
+        raw["round_basis"] = "review_target"
+        status = review_round_status(
+            path.parent.parent,
+            review_target,
+            allow_exceed=allow_exceed,
+            task_id=task_id,
+        )
+    else:
+        raw["round_basis"] = "rework_suffix"
+        status = rework_round_status(
+            path.parent.parent,
+            task_id,
+            allow_exceed=allow_exceed,
+        )
     raw.update(status)
 
     if status["allowed"]:

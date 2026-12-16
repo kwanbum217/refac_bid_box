@@ -36,7 +36,7 @@ try:
         parse_capsule_scalar,
         parse_pytest_summary,
     )
-    from scripts.orca_level1_gate import parse_pytest_output
+    from scripts.orca_level1_gate import parse_pytest_output, parse_verification_command
 except ImportError:
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
@@ -46,11 +46,14 @@ except ImportError:
         parse_capsule_scalar,
         parse_pytest_summary,
     )
-    from scripts.orca_level1_gate import parse_pytest_output
+    from scripts.orca_level1_gate import parse_pytest_output, parse_verification_command
 
 SCHEMA_NAME = "ORCA_WORKER_DONE_V2"
 SCHEMA_VERSION = "2.1.0"
 DEFAULT_TIMEOUT_SECONDS = 1800
+# 이 도구도 게이트 3 과 같은 허용 판정을 거칩니다. 허용 밖 명령은 실행하지 않고
+# 거부로 기록하며, 보고서에는 exit 126 으로 남깁니다.
+REJECTED_EXIT_CODE = 126
 RESULT_MAX_CHARS = 300
 # parse_pytest_output 이 지우지 못하는 잔여 제어 시퀀스(`ESC ( B` 등)를 한 번 더
 # 정리합니다. 보고서에 이상한 바이트가 섞이면 대조와 가독성이 모두 나빠집니다.
@@ -113,6 +116,34 @@ def build_verification_entry(
     return entry
 
 
+def plan_verification_command(command: str, repo: Path) -> dict[str, Any]:
+    """게이트 3 과 같은 함수로 이 명령의 실행 여부와 인자 목록을 정합니다.
+
+    parse_verification_command 는 게이트 3 이 쓰는 유일한 허용 판정입니다.
+    같은 함수를 쓰지 않으면 이 도구만 셸 명령을 받아 주는 구멍이 됩니다.
+    """
+    try:
+        spec = parse_verification_command(command)
+    except ValueError as exc:
+        return {"allowed": False, "argv": [], "cwd": repo, "reason": str(exc)}
+    argv = list(spec.argv) or shlex.split(command)
+    cwd = repo / spec.cwd if spec.cwd else repo
+    return {"allowed": bool(argv), "argv": argv, "cwd": cwd, "reason": ""}
+
+
+def rejected_entry(command: str, reason: str) -> dict[str, Any]:
+    """허용 목록에서 거부되어 실행하지 않은 명령의 기록 항목입니다."""
+    return {
+        "command": command,
+        "result": f"게이트 3 허용 목록 거부 - 실행하지 않음: {reason}",
+        "exit_code": REJECTED_EXIT_CODE,
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "executed": False,
+    }
+
+
 def run_verification_commands(
     commands: list[str],
     repo: Path,
@@ -120,25 +151,17 @@ def run_verification_commands(
 ) -> list[dict[str, Any]]:
     """Capsule 의 검증 명령을 순서대로 실행하고 항목 목록을 돌려줍니다.
 
-    실패(비정상 exit code)해도 멈추지 않습니다. 보고서에는 실제로 일어난 일을
-    그대로 남겨야 하므로 끝까지 실행합니다.
+    허용 목록 밖 명령은 실행하지 않고 거부로 기록합니다. 실행 여부는 게이트 3 과
+    같은 판정 함수가 정하므로 게이트가 통과시킨 명령만 실행됩니다. 거부든 실패든
+    멈추지 않습니다. 보고서에는 실제로 일어난 일을 그대로 남겨야 합니다.
     """
     entries: list[dict[str, Any]] = []
     for command in commands:
-        argv = shlex.split(command)
-        if not argv:
-            entries.append(
-                {
-                    "command": command,
-                    "result": "빈 명령 - 실행하지 않음",
-                    "exit_code": 127,
-                    "passed": 0,
-                    "failed": 0,
-                    "skipped": 0,
-                }
-            )
+        plan = plan_verification_command(command, repo)
+        if not plan["allowed"]:
+            entries.append(rejected_entry(command, plan["reason"]))
             continue
-        exit_code, stdout, stderr = _run(argv, repo, timeout)
+        exit_code, stdout, stderr = _run(plan["argv"], plan["cwd"], timeout)
         entries.append(build_verification_entry(command, exit_code, stdout, stderr))
     return entries
 

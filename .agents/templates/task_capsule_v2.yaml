@@ -4,6 +4,10 @@ mode: worker # worker | reviewer | investigator | benchmarker
 run_id: "<run_id>"
 task_id: "<task_id>"
 role: "builder" # builder | investigator | reviewer | benchmarker | documenter
+# 리뷰 Capsule 에서는 원 빌더 Task ID 를 적습니다. 비우면 create 가 리뷰 Intent 의
+# target_task 계열 필드나 deps 첫 항목으로 채우고, 리뷰 회차 상한(게이트 12,
+# create 거부 판정)은 이 연결을 따라 원 빌더 Task 기준으로 셉니다.
+# review_target_task_id: "<원 빌더 task_id>"
 
 objective: >
   한 문단으로 명확하고 측정 가능한 작업 완료 상태를 정의합니다.

@@ -49,6 +49,7 @@ try:
         REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        review_round_status,
         rework_round_status,
     )
 except (ModuleNotFoundError, ImportError):
@@ -71,6 +72,7 @@ except (ModuleNotFoundError, ImportError):
         REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        review_round_status,
         rework_round_status,
     )
 
@@ -253,6 +255,7 @@ mode: {mode}
 run_id: "{run_id}"
 task_id: "{task_id}"
 role: "{role}"
+{review_target_block}
 
 objective: >
   {objective}
@@ -1239,6 +1242,38 @@ def resolve_intent_deps(intent: dict[str, Any]) -> str | None:
     return json.dumps([cleaned]) if cleaned else None
 
 
+def intent_review_target(intent: dict[str, Any]) -> str:
+    """리뷰 Intent 가 가리키는 원 빌더 Task ID 를 하나 골라 돌려줍니다.
+
+    리뷰 회차 상한을 원 빌더 기준으로 세려면 새 Capsule 에 그 대상이 남아야
+    합니다. target_task 계열 필드가 있으면 그것을, 없으면 deps 첫 항목을 씁니다.
+    """
+    raw = (
+        intent.get("target_task")
+        or intent.get("target_task_id")
+        or intent.get("builder_task")
+        or intent.get("builder_task_id")
+        or intent.get("target_tasks")
+        or intent.get("deps")
+    )
+    if isinstance(raw, list):
+        candidates = [str(item).strip() for item in raw]
+    else:
+        cleaned = str(raw or "").strip()
+        candidates = [cleaned]
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            try:
+                parsed = json.loads(cleaned)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, list):
+                candidates = [str(item).strip() for item in parsed]
+    for candidate in candidates:
+        if candidate:
+            return candidate
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Intent -> Capsule 확장
 # ---------------------------------------------------------------------------
@@ -1389,12 +1424,18 @@ def expand_intent_to_capsule(
     if tdd_mode == TDD_REQUIRED and TDD_REQUIRED_FACT not in extra_facts:
         extra_facts.append(TDD_REQUIRED_FACT)
 
+    review_target = intent_review_target(intent) if is_reviewer else ""
+    review_target_block = (
+        f'review_target_task_id: "{_escape(review_target)}"\n' if review_target else ""
+    )
+
     capsule = CAPSULE_TEMPLATE.format(
         version=CAPSULE_VERSION,
         mode=mode,
         run_id=run_id,
         task_id=task_id,
         role=role,
+        review_target_block=review_target_block,
         objective=objective,
         why_now=why_now,
         tdd=tdd_value,
@@ -3862,6 +3903,41 @@ def cmd_create(args: argparse.Namespace) -> int:
         intent["_industry_scope_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
+    # 리뷰 회차 상한 (게이트 12 와 같은 판정). Task ID 접미사가 아니라 원 빌더
+    # Task 를 기준으로 세므로 이름을 새로 붙여 만든 리뷰 Task 도 상한에 걸립니다.
+    review_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
+    review_round: dict[str, Any] | None = None
+    if review_target:
+        review_round = review_round_status(
+            Path(args.capsule_dir),
+            review_target,
+            allow_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+        )
+        if not review_round["allowed"]:
+            message = (
+                f"원 빌더 Task {review_round['original_task_id']} 의 "
+                f"{review_round['judged_round']}회차 리뷰 - 상한 {review_round['limit']} 초과. "
+                f"{review_round['hint']}"
+            )
+            sys.stderr.write(f"오류 [review_round_limit]: {message}\n")
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "error": "review_round_limit_exceeded",
+                            "status": "review_round_limit_exceeded",
+                            "task_id": task_id,
+                            "review_target_task_id": review_target,
+                            "round": review_round,
+                            "message": message,
+                            "exit_code": 5,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            return 5
+
     # 정본 스킬 영수증 게이트 (2층 검증)
     if getattr(args, "skip_skill_receipt", False):
         sys.stderr.write(
@@ -4017,6 +4093,7 @@ def cmd_create(args: argparse.Namespace) -> int:
                     "spec": spec,
                     "canonical_spec": final_spec,
                     "char_count": char_len(final_capsule),
+                    "review_round": review_round,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -6590,6 +6667,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--skip-skill-receipt",
         action="store_true",
         help="정본 스킬 영수증 검증을 건너뜁니다 (경고 출력).",
+    )
+    crt.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help=(
+            "같은 원 빌더 Task 의 리뷰 회차 상한(3) 초과를 승인하고 리뷰 Task 를 발급"
+            " (기본값: 4번째 리뷰 Task 부터 거부)"
+        ),
     )
     crt.add_argument("--json", action="store_true", help="JSON 출력")
 
