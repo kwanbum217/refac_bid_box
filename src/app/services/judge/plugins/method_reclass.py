@@ -264,6 +264,15 @@ _DOCUMENT_NEGATION_CONTEXT = re.compile(
     r"서류|미첨부|미제출|첨부하지|제출하지|신청서|증빙|평가대상"
 )
 
+# 문장 주어가 특정 입찰자·조건이면 그 제외는 공고 전체 부정이 아닙니다. '적격심사
+# 제출마감일까지 입찰업체가 부도 상태인 경우 해당 업체를 적격심사에서 제외합니다',
+# '낙찰하한선 미만으로 투찰한 업체에 대해서는 적격심사를 실시하지 않습니다' 처럼
+# 업체·입찰자에게 걸린 제외는 공고 전체에 걸린 부정이 아닙니다. 문단의 같은 문장
+# 안에서만 보고, 진짜 부정 문단(적격심사 비대상 선언)은 그대로 둡니다.
+_BIDDER_SCOPE_CONTEXT = re.compile(r"업체|입찰자|공동수급체|구성원|낙찰대상자|투찰자|부적격")
+_BIDDER_SCOPE_WINDOW = 40
+_BIDDER_SCOPE_SEARCH = 120
+
 # 5장 4·5번: 안전점검 비용구간 표가 실제 방식을 정하는 경우입니다. 1억원 미만은
 # 사업수행능력 평가 없이 가격순위로, 5천만원 미만은 입찰가격으로만 평가합니다.
 _COST_BAND_PRICE_ONLY = re.compile(
@@ -400,6 +409,22 @@ def _body_compact(compact: str, segment_text: str) -> str:
         for offset in range(start, min(end, len(chars))):
             chars[offset] = " "
     return "".join(chars)
+
+
+def _bidder_scope_negation(compact: str, start: int, end: int) -> bool:
+    """부정 어구가 특정 입찰자·조건에 걸렸는지 봅니다.
+
+    '적격심사 제출마감일까지 입찰업체가 부도 상태인 경우 해당 업체를 적격심사에서
+    제외합니다', '낙찰하한선 미만으로 투찰한 업체에 대해서는 적격심사를 실시하지
+    않습니다' 처럼 문장 주어가 입찰자인 제외는 공고 전체 부정이 아닙니다. 적격심사
+    자체에 걸린 직접 부정(비대상·대상아님)은 그대로 부정으로 남깁니다.
+    """
+    phrase = compact[start:end]
+    if "비대상" in phrase or "대상아님" in phrase or "대상이아님" in phrase:
+        return False
+    sentence_start = compact.rfind(".", max(0, start - _BIDDER_SCOPE_SEARCH), start) + 1
+    scope = compact[max(sentence_start, start - _BIDDER_SCOPE_WINDOW) : start]
+    return _BIDDER_SCOPE_CONTEXT.search(scope) is not None
 
 
 def _document_negation(compact: str, start: int, end: int) -> bool:
