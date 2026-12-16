@@ -2569,6 +2569,8 @@ def _reference_method_selection_negation(
     text: _NormalizedText,
     start: int,
     end: int,
+    *,
+    file_name: str = "",
 ) -> bool:
     """예규 전문 첨부 문서의 공법선정 부정 문장을 공고 전체 부정에서 뺄지 봅니다.
 
@@ -2579,11 +2581,21 @@ def _reference_method_selection_negation(
     본문에 적격심사 양성 문장이 있으면 같은 부정 오탐으로 봅니다. 예규 전문 첨부의
     공법선정 문장을 공고 전체 부정으로 읽어 `not_qualification` 이 되던 문서를
     되돌리기 위해서입니다. 공고문 본문 근거가 없으면 종전처럼 부정을 유지합니다.
+
+    R-I(2026-12-16): 예규 전문 첨부는 문단 본문이 아니라 첨부 파일 이름으로 드러나는
+    경우가 많습니다(`[개정전문] 지방자치단체 입찰 및 계약집행기준.hwpx`). 예규 전문
+    문단의 공법선정 문장은 그 문서의 서술이므로, 공고 문서가 적격심사 기준을 인쇄한
+    공고에서는 업무 행과 무관하게 공고 전체 부정에서 뺍니다.
     """
     if _METHOD_SELECTION_NEGATION_PHRASE not in text.compact[start:end]:
         return False
-    if _REFERENCE_GUIDELINE_DOCUMENT.search(text.compact) is None:
+    if (
+        _REFERENCE_GUIDELINE_DOCUMENT.search(text.compact) is None
+        and _REFERENCE_GUIDELINE_DOCUMENT.search(file_name) is None
+    ):
         return False
+    if _notice_positive_evidence(prepared):
+        return True
     technical, simple = _local_facility_work_evidence(prepared)
     row = _local_worklist_service_row(prepared, technical_work=technical, simple_work=simple)
     if row == "SIMPLE_LABOR":
@@ -7035,7 +7047,10 @@ def _collect_document_evidence(
             hit
             for hit in _pattern_matches(text, frozenset({KIND_NEGATION}))
             if not _document_negation(text.compact, hit[1], hit[2])
-            and not _reference_method_selection_negation(prepared, text, hit[1], hit[2])
+            and not _bidder_scope_negation(text.compact, hit[1], hit[2])
+            and not _reference_method_selection_negation(
+                prepared, text, hit[1], hit[2], file_name=segment.file_name
+            )
         ]
         if negation_hits:
             rule, start, end = negation_hits[0]
@@ -7059,8 +7074,12 @@ def _collect_document_evidence(
         for rule, start, end in _pattern_matches(text, frozenset({KIND_PRICE_ONLY})):
             price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         paragraph_match = _PARAGRAPH_NEGATION.search(text.compact)
-        if paragraph_match is not None and not _document_negation(
-            text.compact, paragraph_match.start(), paragraph_match.end()
+        if (
+            paragraph_match is not None
+            and not _document_negation(text.compact, paragraph_match.start(), paragraph_match.end())
+            and not _bidder_scope_negation(
+                text.compact, paragraph_match.start(), paragraph_match.end()
+            )
         ):
             paragraph_negations.append(
                 _Hit(
@@ -7497,6 +7516,7 @@ _body_compact = _method_reclass_plugin._body_compact
 _cost_band_price_only = _method_reclass_plugin._cost_band_price_only
 _declared_cost = _method_reclass_plugin._declared_cost
 _document_negation = _method_reclass_plugin._document_negation
+_bidder_scope_negation = _method_reclass_plugin._bidder_scope_negation
 _grade_quote = _method_reclass_plugin._grade_quote
 _heading_only = _method_reclass_plugin._heading_only
 _heading_spans = _method_reclass_plugin._heading_spans
