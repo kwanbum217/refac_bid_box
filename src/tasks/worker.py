@@ -50,6 +50,11 @@ from src.tasks.automation_tasks import (
 )
 from src.tasks.coverage_tasks import result_coverage_monitor_task
 from src.tasks.error_payload import summarize_error
+from src.tasks.judge_daily_task import (
+    JUDGE_DAILY_CRON_UTC,
+    JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+    judge_daily_task,
+)
 from src.tasks.retrain_task import run_retrain_pipeline_task
 from src.tasks.scheduled_tasks import (
     BAND_REGIME_DAILY_HOUR,
@@ -555,6 +560,7 @@ class WorkerSettings:
         compare_stats_snapshot_warm_task,
         warm_rag_region_stats_task,
         intraday_collect_task,
+        judge_daily_task,
         collect_and_analyze_notice,
         analyze_stored_notice,
     ]
@@ -713,6 +719,19 @@ class WorkerSettings:
             timeout=INTRADAY_COLLECT_JOB_TIMEOUT_SECONDS,
         ),
     ]
+    # 4개 업종 새 공고 일일 판정 고리. 수집 뒤 공고가 쌓이면 판정까지 자동으로
+    # 이어지도록 KST 03:30·21:40 두 번 돕니다(JUDGE_DAILY_CRON_UTC 는 UTC 값).
+    # 첨부를 외부에서 내려받아 30분을 넘길 수 있어 타임아웃을 따로 줍니다.
+    for _hour, _minute in JUDGE_DAILY_CRON_UTC:
+        cron_jobs.append(
+            cron(
+                cast(Any, judge_daily_task),
+                hour=_hour,
+                minute=_minute,
+                run_at_startup=False,
+                timeout=JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+            )
+        )
     # 첨부 원문을 외부에서 내려받는 크론이라 플래그가 켜질 때만 등록합니다.
     if settings.BAND_REGIME_SCHEDULE_ENABLED:
         cron_jobs.append(

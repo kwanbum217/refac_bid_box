@@ -1,0 +1,456 @@
+"""4개 업종 새 공고 일일 판정 고리.
+
+파견·경비·위생관리·유료직업소개 4개 업종의 새 공고를 매일 골라 첨부 텍스트
+추출(`data/text_store`)과 낙찰방법 판정을 거쳐 `notice_method_reclassifications`
+에 적재하고, 실행 기록과 알림까지 한 번에 남깁니다. `AGENTS.md` 2026-12-16 결정
+(설계 A안 + B3, T1·T2·T3·T6)의 구현입니다.
+
+흐름:
+1. 모집단 선정 - `scripts.reclass_batch.iter_core4_candidates`. 최근 3일(당일 +
+   유예 2일) 공고 중 4개 업종 적격심사 공고의 최신 차수. 첨부 URL 이 없는 공고도
+   포함합니다.
+2. 이미 판정됨 - 현 `RULE_VERSION` 행이 있는 (공고번호, 차수)는 건너뜁니다.
+3. 판정 - `scripts.reclass_batch.process_notice` 재사용. 첨부 URL 이 아예 없으면
+   내려받기 없이 `undetermined`(사유 `no_attachment_url`)로 기록합니다.
+4. 적재 - `scripts.load_method_reclass.apply_judge_results` 로 행 단위 검증 후
+   insert-only 적재(기존 행 불변).
+5. 알림 - 실패·부분 실패, 또는 24시간 넘은 미판정 잔량이 줄지 않으면 웹훅 1회.
+
+연속 실패 5건이면 실행을 멈추고 실패 목록을 `data/judge_daily/failures_*.json`
+에 남깁니다. 운영 절차는 `docs/ops/judge_daily_loop.md` 를 봅니다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from src.app.core.config import settings
+from src.app.core.db import SessionLocal
+from src.app.core.observability import traced_worker_task
+from src.app.core.timeutil import utcnow
+from src.tasks.error_payload import safe_error
+from src.tasks.notifier import notify
+from src.tasks.scheduled_tasks import (
+    SCHEDULE_CLAIM_MIN_TTL_SECONDS,
+    ScheduleClaimResult,
+    ScheduleClaimStatus,
+    _record_schedule,
+    acquire_schedule_claim,
+    release_schedule_claim,
+)
+
+logger = logging.getLogger(__name__)
+
+JUDGE_DAILY_SCHEDULE_NAME = "judge_daily"
+JUDGE_DAILY_JOB_TIMEOUT_SECONDS = 3600
+JUDGE_DAILY_CLAIM_KEY = "bidbox:schedule:judge_daily_claim"
+# 선점 TTL 은 잡 타임아웃 이상이어야 실행 중 만료로 중복 실행되지 않습니다.
+JUDGE_DAILY_CLAIM_TTL_SECONDS = max(
+    int(JUDGE_DAILY_JOB_TIMEOUT_SECONDS),
+    SCHEDULE_CLAIM_MIN_TTL_SECONDS,
+)
+# KST 03:30·21:40. arq 크론은 UTC 기준이므로 9시간을 뺀 값을 씁니다
+# (03:30 KST = 전날 18:30 UTC, 21:40 KST = 12:40 UTC).
+JUDGE_DAILY_CRON_UTC: tuple[tuple[int, int], ...] = ((18, 30), (12, 40))
+# 판정 창. 당일과 유예 2일입니다. 하루 2회 도는 동안 실패한 공고를 다음 실행이
+# 다시 집어야 하므로 하루보다 넓게 잡습니다.
+JUDGE_DAILY_WINDOW_DAYS = 3
+JUDGE_DAILY_MAX_CONSECUTIVE_FAILURES = 5
+JUDGE_DAILY_OVERDUE_HOURS = 24
+# 잔량 지표는 최근 30일 모집단을 봅니다. 3일 창만 보면 오래 방치된 미판정이
+# 창 밖으로 밀려나며 사라진 것처럼 보입니다.
+JUDGE_DAILY_BACKLOG_WINDOW_DAYS = 30
+JUDGE_DAILY_RUNTIME_DIR = Path("data/judge_daily")
+JUDGE_DAILY_STATE_PATH = JUDGE_DAILY_RUNTIME_DIR / "state.json"
+NO_ATTACHMENT_URL_ERROR = "no_attachment_url"
+
+
+def _naive_utc(value: datetime) -> datetime:
+    """DB 열과 비교할 수 있게 UTC naive 로 맞춥니다."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _judge_daily_enabled() -> bool:
+    """켜짐/꺼짐을 판단합니다.
+
+    설정 클래스에 필드가 있으면 그 값을 따르고, 없으면 `JUDGE_DAILY_ENABLED`
+    환경변수를 읽습니다(기본 켜짐). 설정 필드 등록 전까지의 임시 경로입니다.
+    """
+    configured = getattr(settings, "JUDGE_DAILY_ENABLED", None)
+    if configured is not None:
+        return bool(configured)
+    raw = os.environ.get("JUDGE_DAILY_ENABLED", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def judge_daily_since(
+    now: datetime | None = None,
+    *,
+    window_days: int = JUDGE_DAILY_WINDOW_DAYS,
+) -> datetime:
+    """판정 창 시작(UTC naive)을 구합니다. 창은 당일 포함 window_days 일입니다."""
+    moment = _naive_utc(now or utcnow())
+    days = max(1, int(window_days))
+    return (moment - timedelta(days=days - 1)).replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+
+def _is_download_failure(record: Mapping[str, Any]) -> bool:
+    """내려받기 실패로 판정 근거를 얻지 못한 레코드인지 봅니다.
+
+    첨부 URL 이 없어 근거가 없는 경우(`no_attachment_url`)는 연결 문제가 아니라
+    공고 자체의 상태이므로 실패로 세지 않습니다. 연속 실패 중단이 네트워크
+    장애만 잡도록 경계를 여기에 둡니다.
+    """
+    return "download_failed" in str(record.get("error") or "")
+
+
+def _write_failure_log(runtime_dir: Path, payload: Mapping[str, Any]) -> str | None:
+    """실패 목록을 런타임 파일로 남깁니다. 쓰기 실패는 실행을 막지 않습니다."""
+    run_at = str(payload.get("run_at") or "")
+    name = f"failures_{run_at.replace(':', '').replace('-', '').replace('+', '')}.json"
+    try:
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        (runtime_dir / name).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.warning("판정 실패 목록 파일을 쓰지 못했습니다: %s", runtime_dir)
+        return None
+    return name
+
+
+def _load_state(path: Path) -> dict[str, Any]:
+    """직전 실행 상태를 읽습니다. 없거나 깨졌으면 빈 dict 입니다."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _save_state(path: Path, payload: Mapping[str, Any]) -> None:
+    """다음 실행이 잔량 추이를 볼 수 있게 상태를 남깁니다."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.warning("판정 고리 상태 파일을 쓰지 못했습니다: %s", path)
+
+
+def _alert_reason(result: Mapping[str, Any], previous_overdue: int | None) -> str | None:
+    """알림을 보낼 사유를 정합니다. None 이면 조용히 끝냅니다."""
+    status = str(result.get("status") or "failed")
+    if status in {"failed", "partial", "error", "stale"}:
+        return f"status:{status}"
+    overdue = int(result.get("overdue_24h") or 0)
+    if overdue > 0 and (previous_overdue is None or overdue >= int(previous_overdue)):
+        return "backlog_not_decreasing"
+    return None
+
+
+def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
+    """웹훅 본문을 만듭니다. 사람이 바로 다음 행동을 고를 수 있게 씁니다."""
+    failures = list(result.get("failures") or [])
+    lines = [
+        f"모집단 {int(result.get('candidates') or 0):,}건 · "
+        f"이번 판정 {int(result.get('judged') or 0):,}건 · "
+        f"새 행 {int(result.get('written') or 0):,}건",
+        f"미판정 잔량 {int(result.get('unjudged') or 0):,}건 · "
+        f"24시간 초과 {int(result.get('overdue_24h') or 0):,}건",
+    ]
+    if failures:
+        sample = ", ".join(
+            f"{item.get('bid_ntce_no')}_{item.get('bid_ntce_ord')}" for item in failures[:5]
+        )
+        lines.append(f"이번 실행 실패 {len(failures)}건: {sample}")
+    if result.get("consecutive_failure_stop"):
+        lines.append(
+            f"연속 실패 {JUDGE_DAILY_MAX_CONSECUTIVE_FAILURES}건에서 중단했습니다. "
+            "다음 실행 전에 원인을 확인하십시오."
+        )
+    if reason == "backlog_not_decreasing":
+        lines.append("24시간을 넘긴 미판정 잔량이 줄지 않았습니다.")
+    if result.get("failure_log"):
+        lines.append(f"실패 목록: {JUDGE_DAILY_RUNTIME_DIR / str(result['failure_log'])}")
+    lines.extend(
+        [
+            "",
+            "지연 확인: uv run python scripts/report_judge_freshness.py",
+            "수동 백필: uv run python scripts/reclass_batch.py --core4-dry-run",
+            "절차 문서: docs/ops/judge_daily_loop.md",
+        ]
+    )
+    return lines
+
+
+def _failure_reason(failures: Sequence[Mapping[str, Any]], *, stopped: bool) -> str:
+    """실행 이력에 남길 사유 한 줄입니다."""
+    head = failures[0] if failures else {}
+    detail = f"{head.get('bid_ntce_no')}_{head.get('bid_ntce_ord')} {head.get('error')}"
+    if stopped:
+        return f"연속 실패 {len(failures)}건으로 중단: {detail}"
+    return f"실패 {len(failures)}건: {detail}"
+
+
+def _backlog_report(db: Any, *, now: datetime) -> dict[str, Any]:
+    """미판정 잔량 지표를 신선도 리포트 정의로 셉니다."""
+    from scripts.report_judge_freshness import build_freshness_report
+
+    return build_freshness_report(
+        db,
+        now=now,
+        window_days=JUDGE_DAILY_BACKLOG_WINDOW_DAYS,
+    )
+
+
+def _run_judge_daily(
+    db: Any,
+    *,
+    since: datetime,
+    text_cache: Any,
+    work_dir: Path,
+    runtime_dir: Path,
+    download: Callable[[str], bytes | None],
+    extractor: Any = None,
+    judge: Any = None,
+    limit: int = 0,
+    max_files: int | None = None,
+    max_consecutive_failures: int = JUDGE_DAILY_MAX_CONSECUTIVE_FAILURES,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """판정 창의 새 공고를 골라 판정·적재하고 집계를 돌려줍니다.
+
+    DB 세션·텍스트 저장소·내려받기를 호출부가 주입하므로 시험이 네트워크와 운영
+    DB 없이 같은 경로를 확인할 수 있습니다.
+    """
+    from scripts import load_method_reclass
+    from scripts import reclass_batch as batch
+
+    moment = _naive_utc(now or utcnow())
+    candidates = batch.iter_core4_candidates(db, since=since)
+    judged_keys = batch.find_judged_notice_keys(
+        db,
+        [(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates],
+        rule_version=batch.RULE_VERSION,
+    )
+    pending = [
+        target
+        for target in candidates
+        if (target.bid_ntce_no, target.bid_ntce_ord) not in judged_keys
+    ]
+    skipped_existing = len(candidates) - len(pending)
+    if limit and limit > 0:
+        pending = pending[:limit]
+
+    files_cap = batch.DEFAULT_MAX_FILES if max_files is None else max_files
+    extract = batch.extract_text if extractor is None else extractor
+    decide = batch.judge_notice_texts if judge is None else judge
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    records: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    consecutive = 0
+    stopped = False
+    for target in pending:
+        label = {
+            "bid_ntce_no": target.bid_ntce_no,
+            "bid_ntce_ord": target.bid_ntce_ord,
+        }
+        try:
+            if batch.notice_has_attachment_urls(target):
+                record = batch.process_notice(
+                    target,
+                    max_files=files_cap,
+                    download=download,
+                    extractor=extract,
+                    judge=decide,
+                    text_cache=text_cache,
+                    work_dir=work_dir,
+                )
+            else:
+                # 첨부가 없는 공고도 흔적을 남겨야 미판정 대기와 구분됩니다(G6).
+                record = batch.build_record(
+                    target,
+                    batch.ReclassVerdict(
+                        verdict=batch.VERDICT_UNDETERMINED,
+                        reason=NO_ATTACHMENT_URL_ERROR,
+                    ),
+                    files_total=0,
+                    files_used=0,
+                    extract_failed=True,
+                    error=NO_ATTACHMENT_URL_ERROR,
+                )
+        except Exception as exc:
+            logger.exception(
+                "공고 판정 예외: %s_%s",
+                target.bid_ntce_no,
+                target.bid_ntce_ord,
+            )
+            failures.append({**label, "error": safe_error(exc)})
+            consecutive += 1
+        else:
+            if record is None:
+                # 재판정 캐시가 없는 경우입니다. 다음 실행이 다시 집습니다.
+                continue
+            records.append(record)
+            if _is_download_failure(record):
+                failures.append({**label, "error": record.get("error")})
+                consecutive += 1
+            else:
+                consecutive = 0
+        if consecutive >= max(1, int(max_consecutive_failures)):
+            stopped = True
+            logger.warning(
+                "연속 실패 %d건으로 일일 판정을 중단합니다",
+                consecutive,
+            )
+            break
+
+    applied = load_method_reclass.apply_judge_results(db, records)
+    failure_log = (
+        _write_failure_log(
+            runtime_dir,
+            {
+                "run_at": moment.isoformat(timespec="seconds"),
+                "since": since.isoformat(timespec="seconds"),
+                "failures": failures,
+            },
+        )
+        if failures
+        else None
+    )
+    backlog = _backlog_report(db, now=moment)
+
+    status = "failed" if stopped else ("partial" if failures else "success")
+    result: dict[str, Any] = {
+        "status": status,
+        "since": since.isoformat(timespec="seconds"),
+        "candidates": len(candidates),
+        "skipped_existing": skipped_existing,
+        "pending": len(pending),
+        "judged": len(records),
+        "written": applied["written"],
+        "accepted": applied["accepted"],
+        "record_errors": applied["errors"],
+        "verdicts": applied["verdicts"],
+        "undetermined": sum(
+            1 for record in records if record["verdict"] == batch.VERDICT_UNDETERMINED
+        ),
+        "failures": failures,
+        "consecutive_failure_stop": stopped,
+        "failure_log": failure_log,
+        "unjudged": backlog["unjudged"],
+        "overdue_24h": backlog["overdue_24h"],
+        "max_delay_hours": backlog["max_delay_hours"],
+    }
+    if failures:
+        result["error"] = _failure_reason(failures, stopped=stopped)
+    return result
+
+
+def _run_judge_daily_thread() -> dict[str, Any]:
+    """운영 경로: 운영 DB·공유 텍스트 저장소·HTTP 내려받기로 한 번 돕니다."""
+    from scripts import reclass_batch as batch
+
+    db = SessionLocal()
+    try:
+        now = utcnow()
+        text_cache = batch.TextStore(
+            batch.resolve_text_store_root(),
+            source=batch.SOURCE_EXTRACT,
+            extractor_version=batch.extractor_version(),
+        )
+        fetcher = batch.HttpAttachmentFetcher(batch.RateLimiter())
+        return _run_judge_daily(
+            db,
+            since=judge_daily_since(now),
+            text_cache=text_cache,
+            work_dir=Path(batch.DEFAULT_WORK_DIR),
+            runtime_dir=JUDGE_DAILY_RUNTIME_DIR,
+            download=fetcher.get,
+            now=now,
+        )
+    finally:
+        db.close()
+
+
+def _acquire_judge_daily_claim() -> ScheduleClaimResult:
+    """일일 판정 선점을 원자적으로 얻습니다. Redis 장애는 선점 없이 진행합니다."""
+    return acquire_schedule_claim(
+        JUDGE_DAILY_SCHEDULE_NAME,
+        key=JUDGE_DAILY_CLAIM_KEY,
+        ttl_seconds=JUDGE_DAILY_CLAIM_TTL_SECONDS,
+    )
+
+
+@traced_worker_task
+@_record_schedule(JUDGE_DAILY_SCHEDULE_NAME)
+async def judge_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """4개 업종 새 공고를 판정해 적재하고, 실패나 잔량 정체를 알립니다."""
+    if not _judge_daily_enabled():
+        return {"status": "skipped", "reason": "disabled", "candidates": 0}
+
+    claim = _acquire_judge_daily_claim()
+    if claim.status == ScheduleClaimStatus.ALREADY_CLAIMED:
+        logger.info("일일 판정 고리가 이미 실행 중이라 이번 실행을 건너뜁니다")
+        return {"status": "skipped", "reason": "already_running", "candidates": 0}
+    if not claim.acquired:
+        logger.warning("일일 판정 선점을 얻지 못해 선점 없이 진행합니다: %s", claim.status)
+
+    from src.tasks.worker import heavy_task_guard
+
+    try:
+        async with heavy_task_guard(JUDGE_DAILY_SCHEDULE_NAME):
+            try:
+                result = await asyncio.to_thread(_run_judge_daily_thread)
+            except Exception as exc:
+                logger.exception("일일 판정 고리 실행 실패")
+                result = {
+                    "status": "error",
+                    "candidates": 0,
+                    "judged": 0,
+                    "written": 0,
+                    "failures": [],
+                    **safe_error(exc),
+                }
+            previous = _load_state(JUDGE_DAILY_STATE_PATH).get("overdue_24h")
+            reason = _alert_reason(result, previous)
+            if reason:
+                await notify(
+                    "4개 업종 일일 판정 경고",
+                    _alert_lines(result, reason),
+                    level="warning",
+                )
+                result["alert_sent"] = True
+            _save_state(
+                JUDGE_DAILY_STATE_PATH,
+                {
+                    "checked_at": utcnow().isoformat(timespec="seconds"),
+                    "status": result.get("status"),
+                    "overdue_24h": int(result.get("overdue_24h") or 0),
+                    "unjudged": int(result.get("unjudged") or 0),
+                    "alert_reason": reason,
+                },
+            )
+            return result
+    finally:
+        if claim.acquired and claim.token:
+            release_schedule_claim(key=JUDGE_DAILY_CLAIM_KEY, token=claim.token)

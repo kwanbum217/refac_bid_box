@@ -43,6 +43,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from sqlalchemy import String  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
 from src.app.models.method_reclass import (  # noqa: E402
     VERDICTS,
@@ -387,6 +388,56 @@ def apply_payloads(
         return insert_reclassifications_if_absent(session, list(normalized.values()))
     finally:
         session.close()
+
+
+def apply_judge_results(
+    db: Session,
+    records: Sequence[Mapping[str, Any]],
+    *,
+    commit: bool = True,
+) -> dict[str, Any]:
+    """판정 레코드를 행 단위로 검증해 새 행만 적재하고 집계를 돌려줍니다.
+
+    `apply_payloads` 와 다릅니다.
+    - 레코드 하나가 검증에 걸려도 실행을 멈추지 않고 사유를 모아 돌려줍니다.
+      일일 판정 고리는 하루 수백 건을 한 번에 넣으므로, 한 건의 이상한 레코드가
+      남은 공고 전체를 미판정으로 남기면 안 됩니다.
+    - 호줌 인이 연 세션을 그대로 씁니다. 호출부가 트랜잭션과 마감을 책임집니다.
+
+    반환값은 `records`(입력 수), `accepted`(검증 통과 수), `written`(실제 삽입 행),
+    `errors`(거른 사유), `verdicts`(판정별 통과 수) 입니다.
+    """
+    accepted: list[dict[str, Any]] = []
+    errors: list[str] = []
+    verdicts: dict[str, int] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for record in records:
+        label = f"{record.get('bid_ntce_no')}_{record.get('bid_ntce_ord')}"
+        try:
+            row, _ = normalize_row(record)
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
+            continue
+        key = (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]), str(row["rule_version"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        accepted.append(row)
+        verdict = str(row["verdict"])
+        verdicts[verdict] = verdicts.get(verdict, 0) + 1
+
+    written = 0
+    if accepted:
+        written = insert_reclassifications_if_absent(db, accepted)
+        if commit and written:
+            db.commit()
+    return {
+        "records": len(records),
+        "accepted": len(accepted),
+        "written": written,
+        "errors": errors,
+        "verdicts": verdicts,
+    }
 
 
 def run(

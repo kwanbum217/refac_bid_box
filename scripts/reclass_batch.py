@@ -33,7 +33,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -65,6 +65,7 @@ from src.app.services.attachments.extract import (  # noqa: E402
     AttachmentExtractionError,
     extract_text,
 )
+from src.app.services.bid_queries import BID_INDUSTRY_CODES  # noqa: E402
 from src.app.services.method_reclass_rules import (  # noqa: E402
     RULE_VERSION,
     VERDICT_QUALIFICATION,
@@ -73,6 +74,7 @@ from src.app.services.method_reclass_rules import (  # noqa: E402
     TextSegment,
     judge_notice_texts,
 )
+from src.rag.industry_terms import title_has_industry_work  # noqa: E402
 
 DEFAULT_CODES = "낙030022"
 DEFAULT_SINCE = "2025-01-01"
@@ -97,6 +99,20 @@ DEFAULT_OUT_DIR = ".cache/reclass_batch"
 SECONDS_PER_NOTICE_ESTIMATE = 2.31
 # R-25 5절 비용 산정: 파일당 스로틀 1.05초와 내려받기 0.88초를 더한 값입니다.
 SECONDS_PER_FILE_ESTIMATE = 1.93
+
+# 4개 업종(파견·경비·위생관리·유료직업소개) 적격심사 모집단 정의. 일일 판정
+# 고리와 신선도 리포트가 같은 정의를 읽도록 정본 코드(업종 코드·제목 라벨)를
+# 그대로 부릅니다. 정의를 바꾸려면 `.orca/evidence/core4_prev/coverage.py` 와
+# `docs/analysis/core4_textgap_20261215.md` 2장도 함께 고쳐야 합니다.
+CORE4_ELIGIBLE_METHOD_CODE = "낙030001"
+CORE4_ELIGIBLE_METHOD_NAME_KEYWORD = "적격심사"
+CORE4_CANCELLED_KIND_NAME = "취소공고"
+# `src.rag.industry_terms.INDUSTRY_TERM_KEYWORDS` 의 다섯 라벨. 시설관리 라벨은
+# 4개 업종이 아니므로 뺍니다.
+CORE4_TITLE_LABELS: tuple[str, ...] = ("청소", "경비", "파견", "직업소개", "위생")
+# 공고번호 IN 절 한 번에 넣을 값 수. MySQL max_allowed_packet 과 SQLite 변수
+# 상한을 모두 넘지 않게 둡니다.
+CORE4_QUERY_BATCH = 500
 
 _NOTICE_KEYWORDS = ("공고문", "입찰공고", "공고")
 _TASK_KEYWORDS = ("과업지시서", "과업")
@@ -966,6 +982,237 @@ def _max_orders(
     return {str(row["bid_ntce_no"]): str(row["max_ord"]) for row in rows}
 
 
+def _core4_license_code_pattern() -> re.Pattern[str]:
+    """면허제한 정보에서 4개 업종 코드를 찾는 정규식입니다.
+
+    정본 측정(coverage.py)과 같은 `/코드 + 숫자 아님` 모양만 업종 코드로 봅니다.
+    `11721` 같은 다른 코드가 `1172` 로 잘못 걸리지 않게 합니다.
+    """
+    codes = "|".join(re.escape(code) for code in BID_INDUSTRY_CODES)
+    return re.compile(rf"/({codes})([^0-9]|$)")
+
+
+def _core4_license_hit_bid_nos(session: Session, bid_nos: Sequence[str]) -> set[str]:
+    """면허제한정보에 4개 업종 코드가 적힌 공고번호를 고릅니다."""
+    if not bid_nos:
+        return set()
+    pattern = _core4_license_code_pattern()
+    hits: set[str] = set()
+    for start in range(0, len(bid_nos), CORE4_QUERY_BATCH):
+        chunk = list(bid_nos[start : start + CORE4_QUERY_BATCH])
+        stmt = sql_text(
+            """
+            SELECT bid_ntce_no, lcns_lmt_nm, permsn_indstryty_list
+            FROM bid_announcement_license_limits
+            WHERE bid_ntce_no IN :bid_nos
+            """
+        ).bindparams(bindparam("bid_nos", expanding=True))
+        for row in session.execute(stmt, {"bid_nos": chunk}).mappings():
+            bid_no = str(row["bid_ntce_no"])
+            if bid_no in hits:
+                continue
+            for column in ("lcns_lmt_nm", "permsn_indstryty_list"):
+                value = row[column]
+                if value and pattern.search(str(value)):
+                    hits.add(bid_no)
+                    break
+    return hits
+
+
+def _core4_order_key(value: Any) -> str:
+    """차수를 문자열 정렬 키로 맞춥니다. 정본 정의와 같이 세 자리로 채웁니다."""
+    order = str(value or "").strip()
+    return order.zfill(3) if order.isdigit() else order
+
+
+def _core4_eligible(raw: Mapping[str, Any]) -> bool:
+    """낙찰방법이 적격심사인지 봅니다."""
+    if str(raw.get("sucsfbidMthdCd") or "").strip() == CORE4_ELIGIBLE_METHOD_CODE:
+        return True
+    return CORE4_ELIGIBLE_METHOD_NAME_KEYWORD in str(raw.get("sucsfbidMthdNm") or "")
+
+
+def _core4_title_hit(orders: Sequence[Mapping[str, Any]]) -> bool:
+    """어느 차수의 공고명이든 4개 업종 낱말 규칙에 걸리면 참입니다."""
+    for row in orders:
+        title = str(row["bid_ntce_nm"] or "")
+        if not title:
+            continue
+        if any(title_has_industry_work(title, label) for label in CORE4_TITLE_LABELS):
+            return True
+    return False
+
+
+def _core4_row_raw(row: Mapping[str, Any]) -> dict[str, Any]:
+    """raw_data 열을 dict 로 풀어 돌려줍니다.
+
+    text() 로 직접 읽으면 JSON 열이 드라이버에 따라 문자열로 오므로 여기서 푸릭니다.
+    """
+    value = row["raw_data"]
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            loaded = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+    return {}
+
+
+def _core4_row_dt(row: Mapping[str, Any]) -> datetime | None:
+    """공고일시 열을 datetime 으로 풀어 돌려줍니다. text() 조회는 문자열로 줄 수 있습니다."""
+    value = row["bid_ntce_dt"]
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+
+
+def _core4_target_from_orders(
+    bid_no: str,
+    orders: Sequence[Mapping[str, Any]],
+    *,
+    license_hit: bool,
+) -> NoticeTarget | None:
+    """공고번호 하나의 차수 행들을 모집단 판정해 대상으로 바꿉니다."""
+    latest_index = max(
+        range(len(orders)),
+        key=lambda index: (
+            _core4_order_key(orders[index]["bid_ntce_ord"]),
+            _core4_row_dt(orders[index]) or datetime.min,
+        ),
+    )
+    latest = orders[latest_index]
+    if str(latest["ntce_kind_nm"] or "") == CORE4_CANCELLED_KIND_NAME:
+        return None
+    raw = _core4_row_raw(latest)
+    if not _core4_eligible(raw):
+        return None
+    if not license_hit and not _core4_title_hit(orders):
+        return None
+    other_orders = tuple(
+        (str(row["bid_ntce_ord"]), other_raw)
+        for index, row in enumerate(orders)
+        if index != latest_index and (other_raw := _core4_row_raw(row))
+    )
+    return NoticeTarget(
+        bid_ntce_no=bid_no,
+        bid_ntce_ord=str(latest["bid_ntce_ord"]),
+        category="Servc",
+        source_method_code=str(raw.get("sucsfbidMthdCd") or ""),
+        raw_data=raw,
+        bid_ntce_dt=_core4_row_dt(latest),
+        other_orders=other_orders,
+    )
+
+
+def iter_core4_candidates(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> list[NoticeTarget]:
+    """4개 업종 적격심사 모집단의 최신 차수를 최근 공고부터 모읍니다.
+
+    모집단 정의(최신 차수, 취소 제외, `낙030001` 또는 낙찰방법명 적격심사, 업종
+    코드·제목 라벨)는 `.orca/evidence/core4_prev/coverage.py` 와 같습니다. 다만
+    `iter_targets` 와 달리 **첨부 URL 보유를 요구하지 않습니다.** URL 이 없는
+    공고도 "근거 없음" 판정 기록을 남겨야 미판정과 구분되기 때문입니다(G6).
+
+    업종 판정은 SQL 이 아니라 파이썬에서 합니다. 하루 창(수백 건)이라 비용이
+    작고, 정규식·낱말 규칙을 정본 함수 그대로 쓸 수 있습니다.
+    """
+    sql = """
+        SELECT id, bid_ntce_no, bid_ntce_ord, bid_ntce_nm, bid_ntce_dt, ntce_kind_nm, raw_data
+        FROM bid_announcements
+        WHERE category = 'Servc'
+          AND bid_ntce_dt >= :since
+    """
+    params: dict[str, Any] = {"since": since}
+    if until is not None:
+        sql += "  AND bid_ntce_dt < :until\n"
+        params["until"] = until
+    sql += "        ORDER BY bid_ntce_no, bid_ntce_ord, id\n"
+    rows = list(session.execute(sql_text(sql), params).mappings())
+    if not rows:
+        return []
+    by_bid: dict[str, list[Any]] = {}
+    for row in rows:
+        by_bid.setdefault(str(row["bid_ntce_no"]), []).append(row)
+    license_hits = _core4_license_hit_bid_nos(session, list(by_bid))
+    candidates: list[NoticeTarget] = []
+    for bid_no, orders in by_bid.items():
+        target = _core4_target_from_orders(
+            bid_no,
+            orders,
+            license_hit=bid_no in license_hits,
+        )
+        if target is not None:
+            candidates.append(target)
+    candidates.sort(
+        key=lambda target: (target.bid_ntce_dt or datetime.min, target.bid_ntce_no),
+        reverse=True,
+    )
+    return candidates
+
+
+def count_core4_candidates(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> int:
+    """4개 업종 모집단 크기만 셉니다."""
+    return len(iter_core4_candidates(session, since=since, until=until))
+
+
+def notice_has_attachment_urls(target: NoticeTarget) -> bool:
+    """공고와 다른 차수를 통틀어 내려받을 첨부 URL 이 있는지 봅니다."""
+    if notice_attachments(target.raw_data):
+        return True
+    for _order, other_raw in target.other_orders:
+        if isinstance(other_raw, dict) and notice_attachments(other_raw):
+            return True
+    return False
+
+
+def find_judged_notice_keys(
+    session: Session,
+    keys: Sequence[tuple[str, str]],
+    *,
+    rule_version: str,
+) -> set[tuple[str, str]]:
+    """주어진 (공고번호, 차수) 가운데 해당 규칙 버전 판정 행이 있는 키를 고릅니다."""
+    if not keys:
+        return set()
+    wanted = set(keys)
+    bid_nos = sorted({bid_no for bid_no, _order in wanted})
+    found: set[tuple[str, str]] = set()
+    for start in range(0, len(bid_nos), CORE4_QUERY_BATCH):
+        chunk = bid_nos[start : start + CORE4_QUERY_BATCH]
+        stmt = sql_text(
+            """
+            SELECT bid_ntce_no, bid_ntce_ord
+            FROM notice_method_reclassifications
+            WHERE rule_version = :rule_version
+              AND bid_ntce_no IN :bid_nos
+            """
+        ).bindparams(bindparam("bid_nos", expanding=True))
+        for row in session.execute(
+            stmt,
+            {"rule_version": rule_version, "bid_nos": chunk},
+        ).mappings():
+            key = (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]))
+            if key in wanted:
+                found.add(key)
+    return found
+
+
 def iter_targets(
     session: Session,
     code: str,
@@ -1151,6 +1398,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="같은 공고번호의 다른 차수 raw_data 첨부도 후보에 더함",
     )
     parser.add_argument("--dry-run", action="store_true", help="대상 수와 예상 시간만 출력")
+    parser.add_argument(
+        "--core4-dry-run",
+        action="store_true",
+        help="4개 업종 적격심사 모집단 수와 목록만 출력(내려받기·저장 없음)",
+    )
     parser.add_argument("--progress-every", type=int, default=100)
     return parser.parse_args(argv)
 
@@ -1182,6 +1434,30 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     session = SessionLocal()
     try:
+        if args.core4_dry_run:
+            targets = iter_core4_candidates(session, since=since)
+            judged = find_judged_notice_keys(
+                session,
+                [(target.bid_ntce_no, target.bid_ntce_ord) for target in targets],
+                rule_version=RULE_VERSION,
+            )
+            pending = [
+                target
+                for target in targets
+                if (target.bid_ntce_no, target.bid_ntce_ord) not in judged
+            ]
+            shown = pending[: args.limit] if args.limit else pending
+            log(f"4개 업종 적격심사 모집단 {len(targets)}건 (공고일 {since.date()} 이후)")
+            log(
+                f"현 규칙({RULE_VERSION}) 판정 {len(judged)}건 · "
+                f"미판정 {len(pending)}건 · "
+                f"첨부 없음 {sum(1 for target in targets if not notice_has_attachment_urls(target))}건"
+            )
+            for target in shown:
+                has_url = "첨부 있음" if notice_has_attachment_urls(target) else "첨부 없음"
+                log(f"{target.bid_ntce_no}_{target.bid_ntce_ord} {target.bid_ntce_dt} {has_url}")
+            return 0
+
         if args.dry_run:
             if notices is not None:
                 targets = build_notice_targets(
