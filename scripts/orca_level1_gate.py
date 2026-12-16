@@ -1764,6 +1764,22 @@ def run_gate12_rework_round_cap(
 
     # 리뷰 Task 는 원 빌더 Task 기준으로 세야 이름을 새로 붙여도 회차가 늘어납니다.
     review_target = review_target_of_capsule(capsule_text)
+    role = str(parse_capsule_scalar(capsule_text, "role") or "").strip()
+    raw["role"] = role
+    if role == "reviewer" and not review_target:
+        # 대상 없는 reviewer Capsule 은 회차를 셀 수 없습니다. 계보 접미사로
+        # 대신 세면 새 이름의 리뷰 Task 가 상한을 그대로 통과합니다(2026-12-16 사례).
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="fail",
+            summary="reviewer Capsule 에 리뷰 대상(원 빌더 Task)이 없어 회차를 셀 수 없음",
+            details=[
+                "Capsule 에 review_target_task_id 를 넣어 원 빌더 Task 를 밝히십시오.",
+                REWORK_ROUND_EXCEED_HINT,
+            ],
+            raw_data=raw,
+            required=True,
+        )
     if review_target:
         raw["review_target_task_id"] = review_target
         raw["round_basis"] = "review_target"

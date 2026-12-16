@@ -285,8 +285,11 @@ tdd: exempt(동작 불변 리팩터링이라 기준 코드에서 실패할 단�
 
 | 지점 | 판정 |
 | --- | --- |
-| `orca_taskctl.py create` (리뷰 Intent) | Capsule 을 쓰기 전에 원 빌더 기준 회차를 세고, 4회차면 `review_round_limit_exceeded` 로 종료 코드 5 를 냅니다 |
-| Level 1 게이트 12 | Capsule 이 있으면 회차를 다시 세고, 상한 초과면 `fail`(required) |
+| `orca_taskctl.py create` (리뷰 Intent) | 대상 빌더 Task 가 없으면 `review_target_missing` 으로 종료 코드 5 를 냅니다. 대상이 있으면 Capsule 을 쓰기 전에 원 빌더 기준 회차를 세고, 4회차면 `review_round_limit_exceeded` 로 종료 코드 5 를 냅니다 |
+| Level 1 게이트 12 | `role: reviewer` Capsule 에 `review_target_task_id` 가 없으면 회차를 셀 수 없으므로 `fail`(required) 입니다. 대상이 있으면 회차를 다시 세고, 상한 초과면 `fail`(required) |
+
+대상 없는 리뷰를 허용하면 회차 판정과 게이트 12 집계가 함께 건너뛰어져 상한이
+무력해집니다. 그래서 두 지점 모두 대상을 필수로 봅니다.
 
 회차는 `task_id` 의 `_rework` 접미사 개수로 세지 않습니다. 리뷰 Capsule 은 원 빌더
 Task 를 `review_target_task_id` 로 남기고, 회차는 그 연결을 따라 원 빌더 기준으로

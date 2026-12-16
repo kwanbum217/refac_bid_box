@@ -185,7 +185,7 @@ import 하십시오. 시험 파일 맨 위 import 는 기준 코드에서 수집
 | --- | --- |
 | `orca_taskctl.py rework` | 회차 상한을 넘는 재작업 Task 발급을 거부하고, 접근 재검토 안내를 냅니다 (종료 코드 5). 반려 기록을 쓰기 전에 판정하므로 거부된 요청은 상태를 남기지 않습니다. |
 | `orca_taskctl.py create` (리뷰 Intent) | 같은 원 빌더 Task 의 4회차 리뷰 Task 생성을 거부합니다 (종료 코드 5, `review_round_limit_exceeded`). Capsule 을 만들기 전에 판정합니다. |
-| Level 1 게이트 12 | Capsule 의 `review_target_task_id` 가 있으면 원 빌더 계보로, 없으면 `task_id` 로 회차를 세고, 상한을 넘은 Task 는 `fail`(required) 입니다. Capsule 이 없으면 `skipped`(not required) 입니다. |
+| Level 1 게이트 12 | `role: reviewer` Capsule 은 `review_target_task_id` 로 원 빌더 계보를 세고, 대상이 없으면 회차를 셀 수 없으므로 `fail`(required) 입니다. 빌더 Capsule 은 `task_id` 계보로 세며, 상한을 넘은 Task 는 `fail`(required) 입니다. Capsule 이 없으면 `skipped`(not required) 입니다. |
 
 회차는 `task_id` 의 `_rework` 접미사 개수로 세지 않습니다. 리뷰 Task 는 발급 시
 Capsule 에 원 빌더 Task 를 `review_target_task_id` 로 남기고(`target_task` 계열
@@ -193,6 +193,9 @@ Capsule 에 원 빌더 Task 를 `review_target_task_id` 로 남기고(`target_ta
 **원 빌더 Task 기준**으로 셉니다. 이름을 새로 붙여 발급한 리뷰 Task 도 같은 계보에서
 회차가 늘어납니다. 접미사 계보만 보던 시절에는 `create` 로 새 이름을 붙이면 상한이
 통째로 우회됐습니다. Capsule 디렉터리의 `rejection.json` 수는 하한으로 쓰입니다.
+대상 없는 `role: reviewer` Intent 는 `create` 가 `review_target_missing`(종료 코드 5)
+으로 거부하고, 대상 없는 reviewer Capsule 은 게이트 12 가 `fail` 입니다. 대상을
+비워 두면 회차 집계 자체가 건너뛰어져 상한이 무력해지기 때문입니다.
 의식적으로 연장하려면 `--allow-rework-round-exceed` 를 **재작업·리뷰 발급과 게이트
 양쪽**에 넣고, 연장 사유를 완료 보고에 적습니다. 플래그 없는 연장은 상한을 없애는
 것과 같습니다.

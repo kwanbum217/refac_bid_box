@@ -449,6 +449,98 @@ def test_review_round_cap_counts_by_original_builder(tmp_path: Path) -> None:
     assert result["gate_second"] == "pass"
 
 
+def _review_intent_without_target(tmp_path: Path) -> Path:
+    """대상 빌더 Task 를 밝히지 않은 리뷰 Intent 입니다."""
+    intent = tmp_path / "review_intent_no_target.yaml"
+    intent.write_text(
+        'role: "reviewer"\n'
+        'objective: "변경 검토"\n'
+        "review_checklist:\n"
+        '  - id: "scope"\n'
+        '    question: "범위를 넘었는가"\n'
+        '    defect_when: "yes"\n'
+        '    how: "git diff 확인"\n',
+        encoding="utf-8",
+    )
+    return intent
+
+
+def test_create_refuses_reviewer_intent_without_target(tmp_path: Path) -> None:
+    """대상 없는 리뷰 Intent 는 회차를 셀 수 없으므로 create 가 거부해야 합니다.
+
+    거부하지 않으면 review_target_task_id 가 비어 회차 판정이 통째로 건너뛰어져
+    새 이름의 리뷰 Task 가 상한 없이 발급됩니다.
+    """
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    for round_no in (1, 2, 3):
+        _seed_review(capsule_dir, f"task_b_review_{round_no}", "task_b")
+    intent = _review_intent_without_target(tmp_path)
+    proc = _run(
+        [
+            sys.executable,
+            str(TASKCTL),
+            "create",
+            "--intent",
+            str(intent),
+            "--task-id",
+            "task_b_review_anon",
+            "--capsule-dir",
+            str(capsule_dir),
+            "--skip-skill-receipt",
+            "--json",
+        ],
+        tmp_path,
+        env=_fake_orca(tmp_path),
+    )
+    assert proc.returncode == 5, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "review_target_missing"
+    assert "target_task" in payload["message"]
+    assert "deps" in payload["message"]
+    # 거부된 요청은 새 Capsule 을 남기지 않습니다.
+    assert not (capsule_dir / "task_b_review_anon").exists()
+
+
+GATE12_NO_TARGET_PROBE = (
+    "import json, sys\n"
+    "from scripts.orca_level1_gate import run_gate12_rework_round_cap as gate\n"
+    "capsule_dir = sys.argv[1]\n"
+    "anon = gate(capsule_dir + '/task_b_review_anon/capsule.yaml', allow_exceed=False)\n"
+    "with_target = gate(capsule_dir + '/task_b_review_1/capsule.yaml', allow_exceed=False)\n"
+    "builder = gate(capsule_dir + '/task_b/capsule.yaml', allow_exceed=False)\n"
+    "print(json.dumps({\n"
+    "    'anon': {'status': anon.status, 'required': anon.required},\n"
+    "    'with_target': {'status': with_target.status, 'required': with_target.required},\n"
+    "    'builder': {'status': builder.status, 'required': builder.required},\n"
+    "}))\n"
+)
+
+
+def test_gate12_fails_reviewer_capsule_without_target(tmp_path: Path) -> None:
+    """reviewer Capsule 에 대상이 없으면 게이트 12 는 fail 이어야 합니다."""
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    _seed_review(capsule_dir, "task_b_review_1", "task_b")
+    anon = capsule_dir / "task_b_review_anon"
+    anon.mkdir(parents=True, exist_ok=True)
+    (anon / "capsule.yaml").write_text(
+        'task_id: "task_b_review_anon"\nrole: "reviewer"\n', encoding="utf-8"
+    )
+    proc = _run(
+        [sys.executable, "-c", GATE12_NO_TARGET_PROBE, str(capsule_dir)],
+        REPO_ROOT,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["anon"]["status"] == "fail"
+    assert result["anon"]["required"] is True
+    # 대상이 있는 리뷰는 정상 경로입니다.
+    assert result["with_target"]["status"] == "pass"
+    # 빌더 Capsule 은 회차 계보 판정으로 남아야 합니다.
+    assert result["builder"]["status"] == "pass"
+
+
 RECEIPT_PROBE = (
     "import json, pathlib, sys\n"
     "import scripts.orca_skill_receipt as receipt\n"

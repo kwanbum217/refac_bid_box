@@ -3907,6 +3907,32 @@ def cmd_create(args: argparse.Namespace) -> int:
     # Task 를 기준으로 세므로 이름을 새로 붙여 만든 리뷰 Task 도 상한에 걸립니다.
     review_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
     review_round: dict[str, Any] | None = None
+    if intent.get("role") == "reviewer" and not review_target:
+        # 대상을 밝히지 않은 리뷰는 몇 회차인지 셀 수 없습니다. 그대로 발급하면
+        # 회차 판정과 게이트 12 집계가 모두 건너뛰어져 상한이 무의미해집니다.
+        message = (
+            "reviewer Intent 에 대상 빌더 Task 가 없습니다. "
+            "target_task(또는 target_task_id, builder_task, deps)로 원 빌더 Task 를 밝혀야 "
+            "리뷰 회차 상한을 셀 수 있습니다. "
+            f"{REWORK_ROUND_EXCEED_HINT}"
+        )
+        sys.stderr.write(f"오류 [review_target_missing]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "review_target_missing",
+                        "status": "review_target_missing",
+                        "task_id": task_id,
+                        "role": "reviewer",
+                        "message": message,
+                        "exit_code": 5,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 5
     if review_target:
         review_round = review_round_status(
             Path(args.capsule_dir),
