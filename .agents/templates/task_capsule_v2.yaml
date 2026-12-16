@@ -79,6 +79,9 @@ acceptance:
 # compose 는 docker compose config, .github/workflows 는 actionlint 가 필요합니다.
 # 허용 목록: uv run pytest ..., npm ci, npm run <script>, docker build,
 #            docker compose config, uv run actionlint
+# 워커는 이 목록의 결과를 손으로 적지 않고 아래 실행기로 실제 실행 기록을
+# 보고서에 넣습니다.
+#   python3 scripts/orca_run_verification.py --capsule <capsule> --report <report>
 verification_commands:
   - "uv run pytest tests/ -q"
   - "python3 scripts/validate_agent_rules.py --quiet"

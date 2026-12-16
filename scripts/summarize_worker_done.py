@@ -418,13 +418,26 @@ def summarize_worker_report(
             else:
                 verification_items.append(f"  * [PASS] {cmd_str} ({res_str})")
     elif isinstance(verifications, list):
+        # 실행 기록(exit_code)이 없으면 손으로 적은 결과라는 신호입니다. 다이제스트에
+        # 표시해 코디네이터가 근거 없는 통과 보고를 구분하게 합니다.
+        missing_record = 0
         for v in verifications:
             if isinstance(v, dict):
                 cmd = truncate(str(v.get("command", "")), 80)
                 res = truncate(str(v.get("result", "")), 80)
-                verification_items.append(f"  * [{res}] {cmd}")
+                exit_code = v.get("exit_code")
+                if exit_code is None:
+                    missing_record += 1
+                    verification_items.append(f"  * [기록없음] {res} {cmd}")
+                else:
+                    verification_items.append(f"  * [exit={exit_code}] {res} {cmd}")
             else:
                 verification_items.append(f"  * {truncate(str(v), 80)}")
+        if missing_record:
+            verification_items.append(
+                f"  * 실행 기록 없는 항목 {missing_record}건"
+                " (python3 scripts/orca_run_verification.py)"
+            )
 
     if verification_items:
         current_len = char_len("\n".join(digest_parts)) + 1

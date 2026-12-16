@@ -129,6 +129,30 @@ docker build -t refac-bid-box-frontend:orca-gate frontend # docker_build:fronten
 `docker build`, `docker compose config`, `uv run actionlint`)으로 제한되며,
 그 밖의 문자열은 게이트 3 실패로 거부됩니다.
 
+#### 검증 결과는 실행기로 채웁니다 (`orca_run_verification.py`)
+
+워커가 `worker_done.json` 의 `verification` 을 손으로 적으면 게이트 6 이 재실행
+건수와 대조할 때 불일치가 나고, 통과하더라도 근거가 기억에 남습니다. Capsule 의
+`verification_commands` 를 실제로 실행해 보고서를 채우는 실행기를 씁니다.
+
+```bash
+python3 scripts/orca_run_verification.py \
+  --capsule .orca/capsules/<task_id>/capsule.yaml \
+  --report .orca/capsules/<task_id>/worker_done.json
+```
+
+- 각 명령을 순서대로 실행하고 `command`, `result`(ANSI 제거 요약 줄), `exit_code`,
+  `passed`, `failed`, `skipped` 를 기록합니다. 실패한 명령이 있어도 멈추지 않습니다.
+  실제로 일어난 일을 그대로 남기는 것이 목적입니다.
+- `changed_files` 도 `git diff --name-only <base>...<branch>` 로 계산합니다. gitignore
+  대상(`.orca/evidence` 등)은 강제 add 되어 있어도 제외합니다.
+- 보고서가 없으면 `ORCA_WORKER_DONE_V2` 뼈대를 만들어 쓰고, 있으면 `verification` 과
+  `changed_files` 만 덮어씁니다. 나머지 필드는 워커가 채웁니다.
+- 종료 코드는 모든 명령이 0 이면 0, 하나라도 실패하면 1 입니다. 실패를 통과로
+  바꾸지 않으므로 게이트 6 이 보고서를 대조할 때 그대로 드러납니다.
+- 실행 뒤 값은 고치지 않습니다. 고쳐야 할 사유가 있으면(예: 환경 문제) 그 사실을
+  `blocking_issues`·`remaining_risks` 에 적고 `escalation` 으로 보고합니다.
+
 #### 게이트 11 (실패→통과 증명)
 
 새 시험이 **기준(base) 코드에서는 단언 실패**하고 브랜치에서는 통과해야 병합됩니다.
@@ -147,6 +171,21 @@ docker build -t refac-bid-box-frontend:orca-gate frontend # docker_build:fronten
 남기고 통과하며 리뷰어가 사유의 타당성을 봅니다. 새 심볼은 시험 함수 **안에서**
 import 하십시오. 시험 파일 맨 위 import 는 기준 코드에서 수집 오류(`collection_only`)가
 됩니다. 상세는 `docs/ops/orca_task_capsule_v2.md` 2.3 절을 참조하십시오.
+
+#### 게이트 12 (리뷰 회차 상한)
+
+같은 원 Task 에 대한 리뷰·재작업은 **3회차까지**입니다. 4회차부터는 반려를
+되풀이하는 신호로 보고 기본 거부합니다.
+
+| 지점 | 동작 |
+| --- | --- |
+| `orca_taskctl.py rework` | 회차 상한을 넘는 재작업 Task 발급을 거부하고, 접근 재검토 안내를 냅니다 (종료 코드 5). 반려 기록을 쓰기 전에 판정하므로 거부된 요청은 상태를 남기지 않습니다. |
+| Level 1 게이트 12 | Capsule 의 `task_id` 로 회차를 세고, 상한을 넘은 Task 는 `fail`(required) 입니다. Capsule 이 없으면 `skipped`(not required) 입니다. |
+
+회차는 `task_id` 의 `_rework` 접미사 개수로 셉니다(원 Task 가 1회차). 이름을 새로
+붙여 발급한 경우에는 Capsule 디렉터리의 `rejection.json` 수를 하한으로 씁니다.
+의식적으로 연장하려면 `--allow-rework-round-exceed` 를 **재작업 발급과 게이트 양쪽**에
+넣고, 연장 사유를 완료 보고에 적습니다. 플래그 없는 연장은 상한을 없애는 것과 같습니다.
 
 ### 2.2 워커 창은 현재 워크트리 하위 세션이 기본입니다
 
@@ -317,6 +356,25 @@ pytest 하나만 기다리는 것으로는 부족합니다.
 `test_guarded_scripts_import_guard_under_script_execution` 이며, 검사기를 적용한
 모든 스크립트를 `sys.path[0]=scripts/` 조건으로 하위 프로세스에서 로드해 검사기
 import 성공을 확인합니다.
+
+### 2.10 정본 스킬 영수증은 코디네이터 세션별로 나뉩니다
+
+`orca_taskctl.py` 의 생성·Dispatch 계열 명령은 정본 스킬 영수증을 확인합니다.
+영수증 파일은 `.orca/skill_receipts/<코디네이터 핸들>.json` 으로 **세션별**입니다.
+
+- 두 코디네이터 세션이 동시에 일해도 서로의 영수증을 덮어쓰지 않습니다. 단일 파일
+  `.orca/skill_receipt.json` 을 쓰던 시절에는 나중 세션의 발급이 앞 세션 영수증을
+  지워, 앞 세션이 `receipt_missing` 으로 막혔습니다(2026-11-28 사고).
+- 검증은 현재 세션 파일을 먼저 봅니다. 세션 파일이 없다고 다른 세션 파일로
+  통과하지 않으며(`receipt_missing`), 기존 단일 파일은 마이그레이션용으로만 읽고
+  핸들이 다르면 `coordinator_handle_mismatch` 로 거부합니다.
+- 발급·검증은 계속 `sha256` 과 `appVersion` 을 실시간 대조합니다. 세션 분리는
+  덮어쓰기만 막고 stale 영수증을 통과시키지 않습니다.
+
+```bash
+python3 scripts/orca_skill_receipt.py issue    # 현재 세션 파일 발급 + 본문 주입
+python3 scripts/orca_skill_receipt.py verify --json
+```
 
 ## 3. 감독 절차
 

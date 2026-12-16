@@ -46,8 +46,10 @@ try:
         DEFAULT_GIT_TIMEOUT,
         DEFAULT_PYTEST_TIMEOUT,
         DEFAULT_VALIDATE_TIMEOUT,
+        REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        rework_round_status,
     )
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
@@ -66,8 +68,10 @@ except (ModuleNotFoundError, ImportError):
         DEFAULT_GIT_TIMEOUT,
         DEFAULT_PYTEST_TIMEOUT,
         DEFAULT_VALIDATE_TIMEOUT,
+        REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        rework_round_status,
     )
 
 try:
@@ -909,9 +913,11 @@ TDD_REVIEW_ITEM: dict[str, str] = {
 # command 를 문자 그대로 재실행해 대조하므로 보고 작성 규칙을 상수로 못박는다.
 REWORK_REPORT_RULES_FACT: str = (
     "worker_done.json 의 changed_files 는 git diff --name-only main...HEAD 결과 그대로"
-    "(이전 시도 커밋 포함 main 대비 누적) 적고, verification 의 각 command 는 그대로 셸에서"
-    " 실행 가능한 한 줄로 적으며 (x20) 같은 꼬리말을 붙이지 않고, 반복 실행 결과는 note 에"
-    " 문장으로 적고, 결과 건수는 실제 출력의 passed 수를 그대로 옮긴다."
+    "(이전 시도 커밋 포함 main 대비 누적) 적되, 손으로 적지 말고"
+    " python3 scripts/orca_run_verification.py --capsule <capsule> --report <report> 로"
+    " 채우며, verification 의 각 command 는 그대로 셸에서 실행 가능한 한 줄로 적고"
+    " (x20) 같은 꼬리말을 붙이지 않으며, 각 항목의 exit_code 와 통과·실패·건너뜀 건수는"
+    " 실행기 출력에서 나온 값을 고치지 않고 그대로 옮긴다."
 )
 
 
@@ -2929,6 +2935,12 @@ def build_capsule_notice(
                 if explicit_handle and dispatch_id:
                     guard_args += f" --from {explicit_handle} --dispatch-id {dispatch_id}"
                 parts.append(
+                    f"보고서의 verification 과 changed_files 는 손으로 쓰지 말고 "
+                    f"`python3 scripts/orca_run_verification.py --capsule {relative_capsule} "
+                    f"--report {report_path}` 를 먼저 실행해 Capsule 의 verification_commands "
+                    "실행 기록으로 채운 뒤, 출력된 값을 임의로 고치지 말고 그대로 쓰십시오."
+                )
+                parts.append(
                     f"완료 보고 전송 시에는 직접 orca orchestration send 를 실행하지 말고 "
                     f"`python3 scripts/orca_worker_done_guard.py {guard_args}` "
                     "단일 검증 진입점 명령을 실행하십시오."
@@ -4887,6 +4899,9 @@ def create_rework_capsule(
     return new_text
 
 
+REWORK_ROUND_EXCEED_EXIT_CODE = 5
+
+
 def cmd_rework(args: argparse.Namespace) -> int:
     task_id = args.task_id
     if not task_id:
@@ -4899,6 +4914,39 @@ def cmd_rework(args: argparse.Namespace) -> int:
         return 2
 
     capsule_dir = Path(args.capsule_dir)
+    new_task_id = args.new_task_id or f"{task_id}_rework"
+
+    # 리뷰·재작업 상한을 먼저 봅니다. 반려 기록과 Capsule 을 쓰기 전에 판정해야
+    # 거부된 요청이 절반짜리 상태를 남기지 않습니다.
+    round_status = rework_round_status(
+        capsule_dir,
+        task_id,
+        allow_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+        next_round=True,
+    )
+    round_status["new_task_id"] = new_task_id
+    if not round_status["allowed"]:
+        message = (
+            f"재작업 회차 상한 초과: 원 Task {round_status['original_task_id']} 의 "
+            f"{round_status['judged_round']}번째 리뷰 Task({new_task_id})는 발급하지 않습니다 "
+            f"(상한 {round_status['limit']}). {REWORK_ROUND_EXCEED_HINT}"
+        )
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "status": "rework_round_limit_exceeded",
+                        "error": "rework_round_limit_exceeded",
+                        "message": message,
+                        "round": round_status,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        sys.stderr.write(f"오류 [rework_round_limit]: {message}\n")
+        return REWORK_ROUND_EXCEED_EXIT_CODE
+
     capsule_path = (
         Path(args.capsule).resolve()
         if args.capsule
@@ -4932,7 +4980,6 @@ def cmd_rework(args: argparse.Namespace) -> int:
     rejection_file = capsule_path.parent / "rejection.json"
     _write_json_atomic(rejection_file, rejection_record)
 
-    new_task_id = args.new_task_id or f"{task_id}_rework"
     new_task_dir = capsule_dir / new_task_id
     new_task_dir.mkdir(parents=True, exist_ok=True)
     new_capsule_path = (new_task_dir / "capsule.yaml").resolve()
@@ -5035,6 +5082,7 @@ def cmd_rework(args: argparse.Namespace) -> int:
         "spec_capsule_relative": worktree_relative_capsule_path(new_capsule_path),
         "spec": spec,
         "new_report_path": new_report_rel,
+        "rework_round": round_status,
         "exit_code": 0,
     }
     if worktree_capsule_paths:
@@ -6557,6 +6605,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rwk.add_argument("--task-title", help="새 Task 제목")
     rwk.add_argument("--display-name", help="워커 행에 표시할 이름")
     rwk.add_argument("--deps", help="선행 Task ID JSON 배열 (미지정 시 반려 대상 Task ID)")
+    rwk.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help=(
+            "같은 원 Task 의 리뷰 회차 상한(3) 초과를 승인하고 재작업 Task 를 발급"
+            " (기본값: 4번째 리뷰 Task 부터 거부)"
+        ),
+    )
     rwk.add_argument(
         "--worktree", help="워크트리 경로 (지정 시 해당 워크트리에도 Capsule 사본 자동 배치)"
     )
