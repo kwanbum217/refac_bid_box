@@ -1277,16 +1277,6 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         version=RULE_VERSION,
     ),
     RuleSpec(
-        rule_id="negative_heading_decision_method",
-        stage=2,
-        scope="segment",
-        conclusion=KIND_NEGATION,
-        reason=REASON_NEGATION,
-        priority=50,
-        match=r"\.낙찰자결정방법",
-        version=RULE_VERSION,
-    ),
-    RuleSpec(
         rule_id="negative_price_lowest_bidder_under_estimated",
         stage=2,
         scope="segment",

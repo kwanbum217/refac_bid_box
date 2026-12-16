@@ -181,24 +181,20 @@ def test_r15_negative_price_evaluation_lowest_proposal_pattern_exact() -> None:
     assert "-가격평가:제안최저가평가방식" in normalized.compact
 
 
-def test_r18_negative_heading_decision_method_matches() -> None:
-    """.낙찰자결정방법 헤딩 → not_qualification."""
+def test_r18_negative_heading_decision_method_is_not_registered() -> None:
+    """'낙찰자 결정방법' 절 제목 규칙은 오탐 때문에 등록하지 않는다."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
+    assert "negative_heading_decision_method" not in rule_ids
+
+
+def test_r18_negative_heading_decision_method_heading_alone_not_negation() -> None:
+    """.낙찰자결정방법 제목 한 줄은 부정 근거가 아니다."""
     text = "5. 낙찰자 결정방법"
     verdict = judge_notice_texts(_segments(text))
-    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
-    assert verdict.rule_id == "negative_heading_decision_method"
-    assert verdict.reason == "explicit_negation"
-    assert "낙찰자 결정방법" in (verdict.quote or "")
-
-
-def test_r18_negative_heading_decision_method_pattern_exact() -> None:
-    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
-    from src.app.services.judge.plugins.method_reclass import _normalize
-
-    text = "5. 낙찰자 결정방법"
-    normalized = _normalize(text)
-    # 공백 제거 후 패턴과 정확히 일치해야 함
-    assert ".낙찰자결정방법" in normalized.compact
+    assert verdict.verdict != VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id != "negative_heading_decision_method"
 
 
 def test_r18_negative_price_lowest_bidder_under_estimated_matches() -> None:
@@ -242,21 +238,19 @@ def test_r18_negative_price_lowest_proposer_selected_pattern_exact() -> None:
 
 
 def test_r18_new_rules_in_pattern_specs() -> None:
-    """새 규칙 3개가 PATTERN_SPECS에 등록되었는지 확인."""
+    """후보에서 살린 규칙 2건이 PATTERN_SPECS에 등록되었는지 확인."""
     from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
 
     rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
-    assert "negative_heading_decision_method" in rule_ids
-    assert "negative_price_lowest_bidder_under_estimated" in rule_ids
-    assert "negative_price_lowest_proposer_selected" in rule_ids
+    kept = {
+        "negative_price_lowest_bidder_under_estimated",
+        "negative_price_lowest_proposer_selected",
+    }
+    assert kept <= rule_ids
 
     # 새 규칙의 version 이 현재 RULE_VERSION 과 일치하는지 확인
     for spec in PATTERN_SPECS:
-        if spec.rule_id in {
-            "negative_heading_decision_method",
-            "negative_price_lowest_bidder_under_estimated",
-            "negative_price_lowest_proposer_selected",
-        }:
+        if spec.rule_id in kept:
             assert spec.version == RULE_VERSION
 
 
