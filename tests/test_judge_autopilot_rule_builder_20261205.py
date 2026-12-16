@@ -179,3 +179,87 @@ def test_r15_negative_price_evaluation_lowest_proposal_pattern_exact() -> None:
     normalized = _normalize(text)
     # 공백 제거 후 패턴과 정확히 일치해야 함
     assert "-가격평가:제안최저가평가방식" in normalized.compact
+
+
+def test_r18_negative_heading_decision_method_matches() -> None:
+    """.낙찰자결정방법 헤딩 → not_qualification."""
+    text = "5. 낙찰자 결정방법"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_heading_decision_method"
+    assert verdict.reason == "explicit_negation"
+    assert "낙찰자 결정방법" in (verdict.quote or "")
+
+
+def test_r18_negative_heading_decision_method_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "5. 낙찰자 결정방법"
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert ".낙찰자결정방법" in normalized.compact
+
+
+def test_r18_negative_price_lowest_bidder_under_estimated_matches() -> None:
+    """가.낙찰자결정은예정가격(단일예가)이하최저가투찰자로합니다 → not_qualification."""
+    text = "가. 낙찰자 결정은 예정가격(단일예가) 이하 최저가 투찰자로 합니다."
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_price_lowest_bidder_under_estimated"
+    assert verdict.reason == "price_only"
+    assert "낙찰자 결정은 예정가격(단일예가) 이하 최저가 투찰자로 합니다" in (verdict.quote or "")
+
+
+def test_r18_negative_price_lowest_bidder_under_estimated_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "가. 낙찰자 결정은 예정가격(단일예가) 이하 최저가 투찰자로 합니다."
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "가.낙찰자결정은예정가격(단일예가)이하최저가투찰자로합니다" in normalized.compact
+
+
+def test_r18_negative_price_lowest_proposer_selected_matches() -> None:
+    """가.최저가가격제안사개선정 → not_qualification."""
+    text = "가. 최저가 가격 제안사 1개 선정"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_price_lowest_proposer_selected"
+    assert verdict.reason == "price_only"
+    assert "최저가 가격 제안사 1개 선정" in (verdict.quote or "")
+
+
+def test_r18_negative_price_lowest_proposer_selected_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 정확히 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "가. 최저가 가격 제안사 1개 선정"
+    normalized = _normalize(text)
+    # 공백 제거 후 패턴과 정확히 일치해야 함
+    assert "가.최저가가격제안사1개선정" in normalized.compact
+
+
+def test_r18_new_rules_in_pattern_specs() -> None:
+    """새 규칙 3개가 PATTERN_SPECS에 등록되었는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
+    assert "negative_heading_decision_method" in rule_ids
+    assert "negative_price_lowest_bidder_under_estimated" in rule_ids
+    assert "negative_price_lowest_proposer_selected" in rule_ids
+
+    # 새 규칙의 version 이 현재 RULE_VERSION 과 일치하는지 확인
+    for spec in PATTERN_SPECS:
+        if spec.rule_id in {
+            "negative_heading_decision_method",
+            "negative_price_lowest_bidder_under_estimated",
+            "negative_price_lowest_proposer_selected",
+        }:
+            assert spec.version == RULE_VERSION
+
+
+def test_r18_rule_version_updated() -> None:
+    """규칙 버전이 r18로 갱신되었는지 확인."""
+    assert RULE_VERSION == "r18-20261214"
