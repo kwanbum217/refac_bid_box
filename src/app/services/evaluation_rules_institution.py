@@ -5162,6 +5162,69 @@ KSS_MIN_PRICE_RULE = EvaluationRule(
     institution_name="한국해운조합",
     institution_aliases=("KSA·한국해운조합",),
 )
+# 재단법인 한국안광학산업진흥원(대구광역시 출연기관) 공고 R26BK01811857_000 은 지방계약법
+# 적용 공고로서 공고문이 대구광역시 기준을 지목하고 별표·금액 구간·낙찰하한율을 인쇄합니다.
+# 붙임 3 으로 예규 제223호 전문을 첨부하며, 첨부 별표 1(단순노무 일반용역)의 배점한도는
+# 추정가격 2억원 미만 입찰가격 70 · 2억원 이상 60, 평점계수 60 · 기준비율 88,
+# 적격통과점수 85, 최저 낙찰하한율 87.745 입니다. 재단은 기관명이 대구광역시가 아니므로
+# 지방자치단체 규칙(evaluation_rules_local) 선택 대상이 아니고, 공고문에 인쇄된 기준명
+# "대구광역시 일반용역 적격심사 세부기준"과 기관명·별표 1 로만 이 규칙을 고릅니다.
+_SRC_INST_KAOIF_DAEGU223_SIMPLE_LABOR = (
+    "나라장터 공고 R26BK01811857_000(2026-11-11, 재단법인 한국안광학산업진흥원 "
+    "안경테표면처리센터 시설관리용역) 붙임 1 입찰공고문 쪽 3 '4. 낙찰자 결정방법과 "
+    "적격심사기준' 나. '낙찰자 결정은 입찰자중 예정가격이하로서 낙찰하한율(87.745%)"
+    "이상 최저가격으로 입찰한자 순으로 대구광역시 일반용역 적격심사 세부기준(예규 "
+    "제223호) 별표1의 추정가격 2억원 미만에 따라 심사하여 낙찰자를 결정합니다', "
+    "같은 쪽 참고 '자치법규정보시스템 -> 자치법규검색 -> 대구광역시 일반용역 적격심사 "
+    "세부기준(2022. 09. 30.)'; 붙임 3 '대구광역시 일반용역 적격심사 세부기준(예규 "
+    "제223호)' 쪽 3 제4조 ① 1. '단순노무 일반용역 적격심사 평가기준 : 별표 1', "
+    "쪽 8 제8조 ① '종합평점이 85점(소프트웨어용역 및 육상운송용역의 중소기업자간 "
+    "경쟁대상은 88점, 이하 적격통과점수라 한다) 이상인 자를 낙찰자로 결정한다'; "
+    "별표 1 원문 사본 data/sources/qualification/files/daegu/a15ebda73ce5_byp1.txt:16 "
+    "'최저 낙찰하한율은 87.745% 이상으로 적용', 같은 별표 표 "
+    "data/sources/qualification/files/daegu/036ab03c59cf_tbl1_daegu.txt:50-58 "
+    "'Ⅲ. 입찰가격 60 / 70', :70-87 '평점(점) = 배점한도 - 60 x (88 - 입찰가격/"
+    "예정가격) x 100/100' 및 '입찰가격이 예정가격 이하로서 예정가격의 88.25% 이상인 "
+    "경우에는 입찰가격이 예정가격의 88.25%인 경우의 점수로 평가'; 예규 제238호(시행 "
+    "2026-05-11)가 제223호를 대체했지만 이 공고는 2026-11-11 공고에 제223호를 인쇄하고 "
+    "붙임 3 으로 그 전문을 첨부합니다"
+)
+KAOIF_DAEGU223_RULE_ID = "SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR"
+KAOIF_DAEGU223_RULE = _institution_rule(
+    KAOIF_DAEGU223_RULE_ID,
+    institution_name="대구광역시",
+    service_type="SIMPLE_LABOR",
+    table_name="대구광역시 일반용역 적격심사 세부기준",
+    description="대구광역시 예규 제223호 별표 1 단순노무 2구간",
+    effective_date="2022-09-30",
+    source=_SRC_INST_KAOIF_DAEGU223_SIMPLE_LABOR,
+    patterns=("일반용역", "단순노무", "시설물관리용역", "청소용역", "경비용역"),
+    bands=(
+        _inst_band(
+            "200000000",
+            "70",
+            "60",
+            "88",
+            "85",
+            "87.745",
+            "별표 1 단순노무 · 추정가격 2억원 미만",
+            _SRC_INST_KAOIF_DAEGU223_SIMPLE_LABOR,
+        ),
+        _inst_band(
+            None,
+            "60",
+            "60",
+            "88",
+            "85",
+            "87.745",
+            "별표 1 단순노무 · 추정가격 2억원 이상",
+            _SRC_INST_KAOIF_DAEGU223_SIMPLE_LABOR,
+        ),
+    ),
+    # 별표 1 이 참조하는 경영상태(별표 6)·신인도(별표 7) 표가 첨부에 실리지 않아 정량
+    # 배점표를 선언하지 않습니다(원문에 없는 값을 만들지 않음).
+    quant_table=False,
+)
 # 기준표 제목이 "적격심사 기준표(안)"라 별표 번호가 없습니다. 그래서 이 규칙의 인용 판정은
 # 별표 번호 대신 "총액입찰 + 예정가격 이하 최저가격 + 종합평점 85점" 결정 문구와 발주기관
 # 이름을 함께 봅니다(_ATTACHMENT_CITATION_RULE_IDS).
@@ -5174,6 +5237,7 @@ CORE4_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     KOHOM_RANK_RULE,
     KAC_777_FACILITY_RULE,
     KSS_MIN_PRICE_RULE,
+    KAOIF_DAEGU223_RULE,
 )
 
 QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
@@ -5235,6 +5299,13 @@ _NOTICE_BODY_CITATION_RULE_IDS = frozenset(
         KEIMYUNG_FACILITY_RULE_ID,
     }
 )
+# 판본이 여럿이고 기준명·별표 표기가 같은 규칙은 공고문이 인쇄한 판본 표기를 함께 봅니다.
+# 대구광역시 일반용역 적격심사 세부기준은 예규 제238호(시행 2026-05-11)가 제223호를
+# 대체했으므로, 규칙 배점표가 제223호 별표 1 이면 공고문이 예규 제223호를 인쇄한 경우에만
+# 키를 줍니다(제238호를 인쇄한 공고에 제223호 배점표를 붙이지 않음).
+_EDITION_ANNOTATION_RULES: dict[str, tuple[str, ...]] = {
+    KAOIF_DAEGU223_RULE_ID: ("예규제223호",),
+}
 # 발주기관이 자기 문서에 서명한 표기입니다. 공고문이 첨부되지 않은 공고에서 발주기관과
 # 기준 제정 기관이 같은지를 가리는 데만 씁니다.
 _INSTITUTION_ISSUER_SIGNATURE = "대표이사"
@@ -5328,6 +5399,19 @@ def _institution_annex_with_service_type(
             ):
                 return True
     return False
+
+
+def _institution_annotation_near_span(
+    compact: str,
+    span: tuple[int, int],
+    annotations: tuple[str, ...],
+    *,
+    window: int = _INSTITUTION_CITATION_WINDOW,
+) -> bool:
+    """기준명·별표 인용 자리에 규칙이 선언한 판본 표기가 함께 인쇄됐는지 봅니다."""
+    start = max(0, span[0] - window)
+    end = span[1] + window
+    return any(annotation in compact[start:end] for annotation in annotations)
 
 
 def _institution_name_near_span(
@@ -5562,6 +5646,15 @@ def match_institution_registry_rule_key(
         ]
         if not spans:
             continue
+        annotations = _EDITION_ANNOTATION_RULES.get(rule.rule_id)
+        if annotations is not None:
+            spans = [
+                (compact, span)
+                for compact, span in spans
+                if _institution_annotation_near_span(compact, span, annotations)
+            ]
+            if not spans:
+                continue
         if rank_rule and _institution_rank_price_citation(rule, compacts, notice_compacts, spans):
             matched.append(rule.rule_id)
             continue

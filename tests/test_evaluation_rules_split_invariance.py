@@ -450,6 +450,14 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
     (SERVC_INST_KSS_20261209_CLEANING_SECURITY)을 더했습니다. 이 규칙의 판정용 필드
     (price_score_absent·non_price_items)는 repr 에서 빠지므로 그 값은
     tests/test_core4_kss_rule_20261214.py 의 dataclasses.fields 지문 시험이 확인합니다.
+
+    2026-12-16 재단법인 한국안광학산업진흥원 R26BK01811857 공고가 인쇄한 대구광역시
+    일반용역 적격심사 세부기준 예규 제223호 별표 1 규칙
+    (SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR)을 더했습니다. 이 규칙은 지방자치단체
+    규칙 선택 대상이 아닌 재단법인 발주 공고를 위해 기관 벌에 넣었고, 판본 표기 게이트
+    (_EDITION_ANNOTATION_RULES)는 repr 에서 빠지므로 그 값은
+    tests/test_core4_source_hunt_20261216.py 가 확인합니다. 근거와 전체 판정 비교는
+    docs/analysis/core4_source_hunt_20261216.md 에 있습니다.
     """
     rules = evaluation_rules_institution.CORE4_CITATION_INSTITUTION_RULES
     ids = [rule.rule_id for rule in rules]
@@ -460,9 +468,10 @@ def test_core4_citation_rules_membership_and_fingerprint() -> None:
         "SERVC_INST_KOHOM_20240411_RANK",
         "SERVC_INST_KAC_20260302_FACILITY",
         "SERVC_INST_KSS_20261209_CLEANING_SECURITY",
+        "SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR",
     ]
     digest = hashlib.sha256(repr(rules).encode()).hexdigest()[:16]
-    assert digest == "08c063845960f008"
+    assert digest == "879ae4d61390ee37"
 
 
 def test_new_modules_import_without_evaluation_rules() -> None:
