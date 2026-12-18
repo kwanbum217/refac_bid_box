@@ -3905,14 +3905,48 @@ def cmd_create(args: argparse.Namespace) -> int:
 
     # 리뷰 회차 상한 (게이트 12 와 같은 판정). Task ID 접미사가 아니라 원 빌더
     # Task 를 기준으로 세므로 이름을 새로 붙여 만든 리뷰 Task 도 상한에 걸립니다.
-    review_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
+    intent_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
+    cli_target = (
+        intent_review_target({"deps": args.deps})
+        if intent.get("role") == "reviewer" and getattr(args, "deps", None)
+        else ""
+    )
+    if intent_target and cli_target and intent_target != cli_target:
+        message = (
+            "reviewer Intent 의 대상 빌더 Task 와 --deps 의 첫 Task 가 다릅니다. "
+            f"Intent 대상: {intent_target}, CLI 대상: {cli_target}. 하나의 원 빌더 Task 로 맞추십시오."
+        )
+        sys.stderr.write(f"오류 [review_target_mismatch]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "review_target_mismatch",
+                        "status": "review_target_mismatch",
+                        "task_id": task_id,
+                        "role": "reviewer",
+                        "intent_review_target_task_id": intent_target,
+                        "cli_review_target_task_id": cli_target,
+                        "message": message,
+                        "exit_code": 5,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 5
+    review_target = cli_target or intent_target
+    capsule_intent = intent
+    if cli_target and intent.get("role") == "reviewer":
+        capsule_intent = dict(intent)
+        capsule_intent["target_task"] = cli_target
     review_round: dict[str, Any] | None = None
     if intent.get("role") == "reviewer" and not review_target:
         # 대상을 밝히지 않은 리뷰는 몇 회차인지 셀 수 없습니다. 그대로 발급하면
         # 회차 판정과 게이트 12 집계가 모두 건너뛰어져 상한이 무의미해집니다.
         message = (
             "reviewer Intent 에 대상 빌더 Task 가 없습니다. "
-            "target_task(또는 target_task_id, builder_task, deps)로 원 빌더 Task 를 밝혀야 "
+            "target_task(또는 target_task_id, builder_task, deps, CLI --deps)로 원 빌더 Task 를 밝혀야 "
             "리뷰 회차 상한을 셀 수 있습니다. "
             f"{REWORK_ROUND_EXCEED_HINT}"
         )
@@ -4002,7 +4036,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 
     try:
         capsule = expand_intent_to_capsule(
-            intent,
+            capsule_intent,
             task_id=task_id,
             run_id=args.run_id,
             capsule_path=capsule_path,
@@ -4079,7 +4113,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 
     try:
         final_capsule = expand_intent_to_capsule(
-            intent,
+            capsule_intent,
             task_id=actual_task_id,
             run_id=args.run_id,
             capsule_path=actual_capsule_path,

@@ -244,6 +244,26 @@ def _fake_orca(tmp_path: Path) -> dict[str, str]:
     return env
 
 
+def _fake_orca_create_success(tmp_path: Path) -> dict[str, str]:
+    """시험 전용 task-create 응답으로 Task 생성 경로를 검증합니다."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    script = bindir / "orca"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if sys.argv[1:3] == ['orchestration', 'task-create']:\n"
+        "    print(json.dumps({'ok': True, 'result': {'taskId': 'task_b_review_cli'}}))\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
 def _seed_chain(capsule_dir: Path, names: list[str]) -> None:
     for name in names:
         target = capsule_dir / name
@@ -500,6 +520,96 @@ def test_create_refuses_reviewer_intent_without_target(tmp_path: Path) -> None:
     assert "deps" in payload["message"]
     # 거부된 요청은 새 Capsule 을 남기지 않습니다.
     assert not (capsule_dir / "task_b_review_anon").exists()
+
+
+def test_create_uses_cli_deps_as_reviewer_target(tmp_path: Path) -> None:
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    intent = _review_intent_without_target(tmp_path)
+    proc = _run(
+        [
+            sys.executable,
+            str(TASKCTL),
+            "create",
+            "--intent",
+            str(intent),
+            "--task-id",
+            "task_b_review_cli",
+            "--capsule-dir",
+            str(capsule_dir),
+            "--deps",
+            '["task_b"]',
+            "--skip-skill-receipt",
+            "--json",
+        ],
+        tmp_path,
+        env=_fake_orca_create_success(tmp_path),
+    )
+    assert proc.returncode == 0, proc.stderr
+    capsule = (capsule_dir / "task_b_review_cli" / "capsule.yaml").read_text(encoding="utf-8")
+    assert 'review_target_task_id: "task_b"' in capsule
+
+
+def test_create_rejects_conflicting_intent_and_cli_review_targets(tmp_path: Path) -> None:
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b", "task_c"])
+    intent = _review_intent(tmp_path, "task_b")
+    proc = _run(
+        [
+            sys.executable,
+            str(TASKCTL),
+            "create",
+            "--intent",
+            str(intent),
+            "--task-id",
+            "task_b_review_conflict",
+            "--capsule-dir",
+            str(capsule_dir),
+            "--deps",
+            '["task_c"]',
+            "--skip-skill-receipt",
+            "--json",
+        ],
+        tmp_path,
+        env=_fake_orca(tmp_path),
+    )
+    assert proc.returncode == 5, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "review_target_mismatch"
+    assert not (capsule_dir / "task_b_review_conflict").exists()
+
+
+def test_create_cli_deps_still_enforces_fourth_review_round(tmp_path: Path) -> None:
+    capsule_dir = tmp_path / "capsules"
+    _seed_chain(capsule_dir, ["task_b"])
+    for round_no in (1, 2, 3):
+        _seed_review(capsule_dir, f"task_b_review_{round_no}", "task_b")
+    intent = _review_intent_without_target(tmp_path)
+    proc = _run(
+        [
+            sys.executable,
+            str(TASKCTL),
+            "create",
+            "--intent",
+            str(intent),
+            "--task-id",
+            "task_b_review_cli_4",
+            "--capsule-dir",
+            str(capsule_dir),
+            "--deps",
+            '["task_b"]',
+            "--skip-skill-receipt",
+            "--json",
+        ],
+        tmp_path,
+        env=_fake_orca(tmp_path),
+    )
+    assert proc.returncode == 5, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "review_round_limit_exceeded"
+    assert payload["round"]["judged_round"] == 4
+    assert payload["review_target_task_id"] == "task_b"
+    assert not (capsule_dir / "task_b_review_cli_4").exists()
 
 
 GATE12_NO_TARGET_PROBE = (

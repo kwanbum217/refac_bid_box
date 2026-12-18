@@ -71,7 +71,9 @@
 2. **읽기/쓰기 범위 격리**: `allowed_write_files`는 `scope` 항목으로 구성되며, `allowed_read_files`는 Capsule 자기 경로 + `docs/context/CURRENT_STATE.md` + `allowed_write_files`를 합친 **진상위집합(superset)**으로 자동 구성됩니다.
 3. **검색 범위 변환**: `scope`의 경로 패턴을 `search_scope.allowed_globs` 포맷으로 자동 변환합니다.
 4. **예산 검증**: `char_len` 기준으로 Capsule 크기를 검사하여 일반 위험도는 8,000자, high 위험도는 12,000자 초과 시 경고를 출력합니다.
-5. **리뷰 대상 연결**: `role: reviewer` Intent 의 `target_task`·`target_task_id`·`builder_task`·`builder_task_id`·`target_tasks`·`deps` 중 첫 항목을 `review_target_task_id` 로 Capsule 에 기록합니다. 리뷰 회차 상한(게이트 12)과 `create` 거부 판정이 이 연결을 기준으로 동작합니다. 대상이 하나도 없으면 `create` 가 `review_target_missing` 으로 거부하고, 게이트 12 는 해당 reviewer Capsule 을 `fail`(required) 로 봅니다.
+5. **리뷰 대상 연결**: `role: reviewer` Intent 의 `target_task`·`target_task_id`·`builder_task`·`builder_task_id`·`target_tasks`·`deps` 또는 CLI `--deps` JSON 배열의 첫 항목을 `review_target_task_id` 로 Capsule 에 기록합니다. 본문과 CLI 가 모두 대상을 지정했는데 서로 다르면 `review_target_mismatch` 로 거부합니다. 리뷰 회차 상한(게이트 12)과 `create` 거부 판정이 이 연결을 기준으로 동작합니다. 대상이 하나도 없으면 `create` 가 `review_target_missing` 으로 거부하고, 게이트 12 는 해당 reviewer Capsule 을 `fail`(required) 로 봅니다.
+
+기존 회귀 시험의 `--deps` 우선 처리 단언은 본문 `target_task` 와 CLI 대상이 충돌하면 생성하지 않는 새 계약에 맞춰 거부 단언으로 바꿨습니다.
 
 ### 3.3 검증 및 판정 (`finalize`) 종료 코드 산출 규칙
 
@@ -344,7 +346,7 @@ Finalize나 재수집도 한 번만 반영합니다.
 
 ### 5.2 영수증 데이터 스키마 (`ORCA_SKILL_RECEIPT_V1`)
 
-영수증 파일은 `.orca/skill_receipt.json` 에 Git 미추적으로 저장됩니다.
+새 영수증은 세션별 `.orca/skill_receipts/<핸들>.json` 경로에 우선 저장하며, 세션 파일이 없으면 레거시 `.orca/skill_receipt.json` 경로도 호환을 위해 읽습니다. 두 경로 모두 Git 미추적입니다.
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
@@ -354,6 +356,7 @@ Finalize나 재수집도 한 번만 반영합니다.
 | `sha256` | string | 발급 시점의 정본 스킬 본문 SHA-256 다이제스트 |
 | `app_version` | string | 발급 시점의 Orca 런타임 버전 (`result.runtime.appVersion`) |
 | `coordinator_handle` | string \| null | 발급한 코디네이터 터미널 핸들 |
+| `receipt_scope` | string | 영수증 경로 범위 (`session`, `legacy`, `explicit`) |
 | `issued_at` | number | 발급 시각 Unix 타임스탬프 |
 | `issued_at_iso` | string | 발급 시각 ISO 8601 문자열 |
 
