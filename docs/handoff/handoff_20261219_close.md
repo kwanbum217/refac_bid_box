@@ -5,6 +5,7 @@
 > **Run**: `run_cee81021662d`
 > **이전 문서**: [`handoff_20261216_close.md`](handoff_20261216_close.md)
 > **재개 시각**: 2026-12-19 09:00 KST 이후(openrouter 무료 하루 한도 재설정)
+> **주의**: 이 문서는 브랜치 `kwanbum217/handoff-20261219`(워크트리 `handoff-20261219`)에만 있고 main 미병합이다. 재개 시 `.cache/coord_20261218/merge_handoff.sh` 로 병합한다. 배경 작업은 모두 종료한 상태로 컴퓨터를 껐다.
 
 ---
 
@@ -88,7 +89,7 @@ AI-native SDLC 과업은 다음과 같다.
 | --- | --- |
 | 1차 | `disallowed_change`: 분석 문서 2개가 승격 허용 경로 밖. 문서를 `.cache/coord_20261218/r18_docs/` 에 보관하고 브랜치에서 뺐다 |
 | 2차 | `judge_promote.py` 가 1800초 초과. 전량 시험 기록과 겹친 부하 |
-| 3차 | 00:20 시작, gate 단계 진행 중(`uv run python scripts/judge_autopilot.py --stop-before merge`, 로그 `.cache/coord_20261218/autopilot_r18.log`) |
+| 3차 | 00:20 시작, 00:50 실패. `judge_promote.py` 종료 코드 2(도구 오류). 원인 미조사. 재개 시 후보 워크트리에서 `judge_promote.py` 를 직접 실행해 오류를 본다(4절 명령, `--json`) |
 
 통과하면 shadow 까지 끝나고 merge 직전에서 멈춘다. 이어서 할 일은 다음 순서다.
 
