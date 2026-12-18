@@ -395,6 +395,24 @@ def test_supervisor_sends_background_log_result_in_the_wake(tmp_path) -> None:
     assert str(log) in fake.sent[0]
 
 
+def test_supervisor_reads_windows_background_log_path(monkeypatch) -> None:
+    """Windows 드라이브 경로에서 로그 결과 줄을 찾아 전송합니다."""
+    import scripts.orca_cline_supervisor as supervisor_module
+
+    path = r"C:\Users\worker\AppData\Local\Temp\pytest_full.log"
+    monkeypatch.setattr(
+        supervisor_module,
+        "log_tail",
+        lambda candidate: (
+            "1 failed, 12 passed, 3 warnings in 45.67s\n" if str(candidate) == path else ""
+        ),
+    )
+
+    found = supervisor_module.find_log_result([f"uv run pytest tests/ -q > {path} 2>&1 &"])
+
+    assert found == (path, "1 failed, 12 passed, 3 warnings in 45.67s")
+
+
 def test_supervisor_does_not_repeat_the_same_wake(tmp_path) -> None:
     """같은 화면에는 두 번 보내지 않습니다(중복 전송 방지)."""
     supervisor, fake = make_supervisor(tmp_path, [list(IDLE_SCREEN) for _ in range(5)])

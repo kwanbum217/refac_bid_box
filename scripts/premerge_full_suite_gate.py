@@ -259,6 +259,17 @@ def verify_premerge_gate(
             )
         merge_sha = sha_proc.stdout.strip()
 
+    if runner is run_process:
+        from scripts.ci_main_status_gate import check_main_ci_status
+
+        status_code, status_message = check_main_ci_status(
+            base=target_branch,
+            head=merge_sha,
+            runner=runner,
+        )
+        if status_code != 0:
+            return status_code, status_message
+
     # 5. 증거 경로 해소 및 로드
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)
     evidence, errors = load_evidence(resolved_path)

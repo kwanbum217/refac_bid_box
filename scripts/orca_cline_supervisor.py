@@ -49,7 +49,7 @@ PROMPT_MARKERS: tuple[str, ...] = ("\u276f",)  # Cline TUI 입력 프롬프트(U
 EXITED_STATUSES: frozenset[str] = frozenset({"exited", "closed", "dead", "terminated"})
 # 화면에서 찾는 배경 로그 경로입니다(절대경로·상대경로 모두). 읽을 수 없거나 결과 줄이
 # 없으면 그 후보는 건너뜁니다.
-LOG_PATH_RE = re.compile(r"([\w./~-]+\.log)")
+LOG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][\w.\\/~:-]*\.log|[\w./~-]+\.log)")
 CAPSULE_REPORT_RE = re.compile(r"^report_path:\s*(.+)$", re.MULTILINE)
 DEFAULT_LOG_RELATIVE = Path(".orca") / "cline_supervisor.log"
 
