@@ -4,8 +4,8 @@
   "task_id": "task_0f46938c5a8d",
   "status": "succeeded",
   "branch": "kwanbum217/flow-metrics-ledger",
-  "commit": "",
-  "commit_count": 0,
+  "commit": "b4c0bde1",
+  "commit_count": 1,
   "changed_files": [
     "Makefile",
     "scripts/flow_metrics.py",
@@ -43,6 +43,10 @@
     {
       "command": "plutil -lint ops/launchd/com.refacbidbox.flow-metrics.plist",
       "result": "passed"
+    },
+    {
+      "command": "pre-commit commit gates",
+      "result": "passed (Ruff, Bandit, secret scan, full test suite, Level 1 evidence, judge promotion evidence, commit message)"
     }
   ],
   "verdict": "candidate",
@@ -133,5 +137,6 @@
     "observed_ci_runs": 622,
     "observed_ci_successes": 464,
     "difference": "CI 표본은 622회 중 464회 성공으로 참고치 60회 중 52회 실패와 크게 다릅니다. 기간 길이 또는 workflow 실행 가시성 차이가 원인일 수 있으나 자료만으로 특정할 수 없습니다. 리뷰 JSON이 없어 리뷰 fail 비율은 null입니다."
-  }
+  },
+  "commit_note": "commit 값은 구현·원장·증거를 포함한 최초 작업 커밋입니다. 이 보고서 메타데이터 갱신은 후속 문서 커밋으로 기록합니다."
 }
