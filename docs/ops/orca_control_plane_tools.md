@@ -18,6 +18,7 @@
 | **`orca_taskctl`** | `scripts/orca_taskctl.py` | Task Intent 파싱, Capsule 자동 확장, 워커 기동(Dispatch), 완료 검증(Finalize) 파이프라인 |
 | **`orca_model_router`** | `scripts/orca_model_router.py` | 작업 위험도 분류, 모델 풀 선택·Probe, 역할별 rolling reliability 기록 |
 | **`orca_skill_receipt`** | `scripts/orca_skill_receipt.py` | Orca 정본 스킬(`orca skills get orchestration`) 영수증 발급 및 2층 fail-closed 게이트 검증 |
+| **`orca_run_verification`** | `scripts/orca_run_verification.py` | Capsule 의 `verification_commands` 를 실제로 실행해 `worker_done` 보고서의 `verification`·`changed_files` 를 채웁니다. 실행 여부는 게이트 3 과 같은 판정 함수(`parse_verification_command`)가 정하고, 허용 목록 밖 명령은 실행하지 않고 거부로 기록합니다 (`exit_code 126`, `executed: false`). |
 
 ---
 
@@ -56,8 +57,8 @@
 | --- | --- | --- | --- |
 | **`expand`** | `--intent <path>`<br>`--out <path>`<br>`--task-id <id>`<br>`--run-id <id>`<br>`--json` | `--intent` (필수)<br>`--out` (필수) | Task Intent YAML을 읽어 유효한 `ORCA_TASK_CAPSULE_V2` 파일로 확장합니다. |
 | **`coordinator-capsule`** | `--slug <id>`<br>`--objective <text>`<br>`--scope <path>` (반복)<br>`--out <path>`<br>`--json` | `--slug` (필수)<br>`--objective` (필수)<br>`--scope` (필수, 1개 이상) | 워커 없이 코디네이터가 직접 쓴 브랜치용 최소 `ORCA_TASK_CAPSULE_V2` 를 만듭니다. **Orca Task 를 만들지 않고 `orca` CLI 를 호출하지 않습니다.** `--out` 기본값은 `.orca/capsules/coord_<slug>/capsule.yaml` 이며 이미 있으면 덮어쓰지 않고 종료 코드 2 로 거부합니다. |
-| **`create`** | `--intent <path>`<br>`--run-id <id>`<br>`--task-id <id>`<br>`--capsule-dir <dir>`<br>`--task-title <text>`<br>`--display-name <text>`<br>`--deps <json>`<br>`--skip-skill-receipt`<br>`--json` | `--intent` (필수) | Intent를 Capsule로 확장하고 **Capsule 절대 경로를 담은 spec** 으로 Orca Task를 만듭니다. 정본 영수증 게이트를 기본 검증합니다. Dispatch 전에 이 명령을 씁니다. |
-| **`rework`** | `--task-id <id>`<br>`--reason <text>`<br>`--capsule <path>`<br>`--report <path>`<br>`--new-task-id <id>`<br>`--worktree <path>`<br>`--deps <json>`<br>`--run-id <id>`<br>`--json` | `--task-id` (필수)<br>`--reason` (필수) | 반려 후 재작업 Task를 생성합니다. spec 경로와 새 Task ID 경로 양쪽에 Capsule 사본을 동기화하여 작성하며, `--worktree` 지정 시 워크트리에도 Capsule을 자동 배치합니다. 원본 Task를 `--deps`로 자동 연결합니다. |
+| **`create`** | `--intent <path>`<br>`--run-id <id>`<br>`--task-id <id>`<br>`--capsule-dir <dir>`<br>`--task-title <text>`<br>`--display-name <text>`<br>`--deps <json>`<br>`--skip-skill-receipt`<br>`--allow-rework-round-exceed`<br>`--json` | `--intent` (필수) | Intent를 Capsule로 확장하고 **Capsule 절대 경로를 담은 spec** 으로 Orca Task를 만듭니다. 정본 영수증 게이트를 기본 검증합니다. **리뷰 Intent(`role: reviewer`)는 대상 빌더 Task 가 없으면 `review_target_missing`, 원 빌더 Task 기준 4회차 생성 시 `review_round_limit_exceeded`(둘 다 종료 코드 5)로 거부**하며, Capsule 에 `review_target_task_id` 를 자동으로 기록합니다. Dispatch 전에 이 명령을 씁니다. |
+| **`rework`** | `--task-id <id>`<br>`--reason <text>`<br>`--capsule <path>`<br>`--report <path>`<br>`--new-task-id <id>`<br>`--worktree <path>`<br>`--deps <json>`<br>`--run-id <id>`<br>`--allow-rework-round-exceed`<br>`--json` | `--task-id` (필수)<br>`--reason` (필수) | 반려 후 재작업 Task를 생성합니다. spec 경로와 새 Task ID 경로 양쪽에 Capsule 사본을 동기화하여 작성하며, `--worktree` 지정 시 워크트리에도 Capsule을 자동 배치합니다. 원본 Task를 `--deps`로 자동 연결합니다. 원 Task 기준 4회차는 `--allow-rework-round-exceed` 없이 거부합니다. |
 | **`dispatch`** | `--intent <path>`<br>`--repo <path>`<br>`--model <id>`<br>`--effort <level>`<br>`--task-id <id>`<br>`--run-id <id>`<br>`--capsule-dir <dir>`<br>`--capsule <path>`<br>`--agent <id>`<br>`--terminal <handle>`<br>`--worktree <sel>`<br>`--worktree-name <name>`<br>`--no-probe`<br>`--no-capsule-notice`<br>`--skip-skill-receipt`<br>`--skip-dispatch-receipt`<br>`--dry-run`<br>`--json` | `--intent` (필수)<br>`--agent` 또는 `--terminal` 중 하나 | Intent를 Capsule로 확장하거나 `--capsule`을 확인한 뒤 워커를 기동합니다. 기동 전 Capsule 실존 검증(부재 시 종료 코드 2), 워크트리 내 Capsule 자동 배치, 비감독 영수증 fail-closed(실패 시 종료 코드 2) 검증을 거치며 **Capsule 정본 경로 고지문을 자동 투입**합니다. 의존성 연결은 create/rework 전용이므로 `--deps`는 지원하지 않습니다. |
 | **`finalize`** | `--report <path>`<br>`--capsule <path>`<br>`--repo <path>`<br>`--worktree <path>`<br>`--base <ref>`<br>`--branch <ref>`<br>`--reviewer`<br>`--reviewer-model <id>`<br>`--json` | `--report` (필수)<br>`--capsule` (필수) | `worker_done` 보고 요약 -> Level 1 게이트 -> Level 2 리뷰어 검증을 일괄 실행하고 최종 판정합니다. |
 | **`status`** | `--run-id <id>`<br>`--task-id <id>`<br>`--json` | 선택 | `orca orchestration task-list`를 호출하여 현재 Run/Task 상태를 조회합니다. |
@@ -70,6 +71,9 @@
 2. **읽기/쓰기 범위 격리**: `allowed_write_files`는 `scope` 항목으로 구성되며, `allowed_read_files`는 Capsule 자기 경로 + `docs/context/CURRENT_STATE.md` + `allowed_write_files`를 합친 **진상위집합(superset)**으로 자동 구성됩니다.
 3. **검색 범위 변환**: `scope`의 경로 패턴을 `search_scope.allowed_globs` 포맷으로 자동 변환합니다.
 4. **예산 검증**: `char_len` 기준으로 Capsule 크기를 검사하여 일반 위험도는 8,000자, high 위험도는 12,000자 초과 시 경고를 출력합니다.
+5. **리뷰 대상 연결**: `role: reviewer` Intent 의 `target_task`·`target_task_id`·`builder_task`·`builder_task_id`·`target_tasks`·`deps` 또는 CLI `--deps` JSON 배열의 첫 항목을 `review_target_task_id` 로 Capsule 에 기록합니다. 본문과 CLI 가 모두 대상을 지정했는데 서로 다르면 `review_target_mismatch` 로 거부합니다. 리뷰 회차 상한(게이트 12)과 `create` 거부 판정이 이 연결을 기준으로 동작합니다. 대상이 하나도 없으면 `create` 가 `review_target_missing` 으로 거부하고, 게이트 12 는 해당 reviewer Capsule 을 `fail`(required) 로 봅니다.
+
+기존 회귀 시험의 `--deps` 우선 처리 단언은 본문 `target_task` 와 CLI 대상이 충돌하면 생성하지 않는 새 계약에 맞춰 거부 단언으로 바꿨습니다.
 
 ### 3.3 검증 및 판정 (`finalize`) 종료 코드 산출 규칙
 
@@ -342,7 +346,7 @@ Finalize나 재수집도 한 번만 반영합니다.
 
 ### 5.2 영수증 데이터 스키마 (`ORCA_SKILL_RECEIPT_V1`)
 
-영수증 파일은 `.orca/skill_receipt.json` 에 Git 미추적으로 저장됩니다.
+새 영수증은 세션별 `.orca/skill_receipts/<핸들>.json` 경로에 우선 저장하며, 세션 파일이 없으면 레거시 `.orca/skill_receipt.json` 경로도 호환을 위해 읽습니다. 두 경로 모두 Git 미추적입니다.
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
@@ -352,6 +356,7 @@ Finalize나 재수집도 한 번만 반영합니다.
 | `sha256` | string | 발급 시점의 정본 스킬 본문 SHA-256 다이제스트 |
 | `app_version` | string | 발급 시점의 Orca 런타임 버전 (`result.runtime.appVersion`) |
 | `coordinator_handle` | string \| null | 발급한 코디네이터 터미널 핸들 |
+| `receipt_scope` | string | 영수증 경로 범위 (`session`, `legacy`, `explicit`) |
 | `issued_at` | number | 발급 시각 Unix 타임스탬프 |
 | `issued_at_iso` | string | 발급 시각 ISO 8601 문자열 |
 

@@ -7365,11 +7365,8 @@ review_checklist:
             "--skip-skill-receipt",
         ]
     )
-    assert code == 0
-    cmd = calls[0]
-    assert "--deps" in cmd
-    deps_val = cmd[cmd.index("--deps") + 1]
-    assert json.loads(deps_val) == ["task_explicit_override"]
+    assert code == 5
+    assert calls == []
 
 
 def test_cmd_rework_auto_connects_original_task_as_deps(

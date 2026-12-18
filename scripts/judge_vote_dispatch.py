@@ -567,6 +567,9 @@ def dispatch_batch(
                 task_id,
                 "--run-id",
                 run_id,
+                # 무인 투표 디스패처는 사람 코디네이터의 세션 영수증을 갖지 않는다.
+                # 영수증은 `.orca/skill_receipts/<핸들>.json` 로 세션별이므로, 다른
+                # 세션 영수증을 빌려 검증을 통과시키지 않고 검사만 건너뛴다.
                 "--skip-skill-receipt",
                 "--json",
             ]

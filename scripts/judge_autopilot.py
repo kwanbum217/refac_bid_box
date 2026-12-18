@@ -1569,7 +1569,8 @@ class Autopilot:
                     "--from",
                     sender,
                     # 무인 실행기는 사람 코디네이터의 정본 스킬 영수증을 갖지 않는다.
-                    # 투표 디스패처와 같이 영수증 검사를 건너뛴다.
+                    # 영수증은 코디네이터 세션별 파일(`.orca/skill_receipts/<핸들>.json`)로
+                    # 나뉘므로, 투표 디스패처와 같이 무인 경로는 검사를 건너뛴다.
                     "--skip-skill-receipt",
                     "--json",
                 ]

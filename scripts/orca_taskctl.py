@@ -46,8 +46,11 @@ try:
         DEFAULT_GIT_TIMEOUT,
         DEFAULT_PYTEST_TIMEOUT,
         DEFAULT_VALIDATE_TIMEOUT,
+        REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        review_round_status,
+        rework_round_status,
     )
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
@@ -66,8 +69,11 @@ except (ModuleNotFoundError, ImportError):
         DEFAULT_GIT_TIMEOUT,
         DEFAULT_PYTEST_TIMEOUT,
         DEFAULT_VALIDATE_TIMEOUT,
+        REWORK_ROUND_EXCEED_HINT,
         parse_verification_command,
         required_capabilities,
+        review_round_status,
+        rework_round_status,
     )
 
 try:
@@ -249,6 +255,7 @@ mode: {mode}
 run_id: "{run_id}"
 task_id: "{task_id}"
 role: "{role}"
+{review_target_block}
 
 objective: >
   {objective}
@@ -909,9 +916,11 @@ TDD_REVIEW_ITEM: dict[str, str] = {
 # command 를 문자 그대로 재실행해 대조하므로 보고 작성 규칙을 상수로 못박는다.
 REWORK_REPORT_RULES_FACT: str = (
     "worker_done.json 의 changed_files 는 git diff --name-only main...HEAD 결과 그대로"
-    "(이전 시도 커밋 포함 main 대비 누적) 적고, verification 의 각 command 는 그대로 셸에서"
-    " 실행 가능한 한 줄로 적으며 (x20) 같은 꼬리말을 붙이지 않고, 반복 실행 결과는 note 에"
-    " 문장으로 적고, 결과 건수는 실제 출력의 passed 수를 그대로 옮긴다."
+    "(이전 시도 커밋 포함 main 대비 누적) 적되, 손으로 적지 말고"
+    " python3 scripts/orca_run_verification.py --capsule <capsule> --report <report> 로"
+    " 채우며, verification 의 각 command 는 그대로 셸에서 실행 가능한 한 줄로 적고"
+    " (x20) 같은 꼬리말을 붙이지 않으며, 각 항목의 exit_code 와 통과·실패·건너뜀 건수는"
+    " 실행기 출력에서 나온 값을 고치지 않고 그대로 옮긴다."
 )
 
 
@@ -1233,6 +1242,38 @@ def resolve_intent_deps(intent: dict[str, Any]) -> str | None:
     return json.dumps([cleaned]) if cleaned else None
 
 
+def intent_review_target(intent: dict[str, Any]) -> str:
+    """리뷰 Intent 가 가리키는 원 빌더 Task ID 를 하나 골라 돌려줍니다.
+
+    리뷰 회차 상한을 원 빌더 기준으로 세려면 새 Capsule 에 그 대상이 남아야
+    합니다. target_task 계열 필드가 있으면 그것을, 없으면 deps 첫 항목을 씁니다.
+    """
+    raw = (
+        intent.get("target_task")
+        or intent.get("target_task_id")
+        or intent.get("builder_task")
+        or intent.get("builder_task_id")
+        or intent.get("target_tasks")
+        or intent.get("deps")
+    )
+    if isinstance(raw, list):
+        candidates = [str(item).strip() for item in raw]
+    else:
+        cleaned = str(raw or "").strip()
+        candidates = [cleaned]
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            try:
+                parsed = json.loads(cleaned)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, list):
+                candidates = [str(item).strip() for item in parsed]
+    for candidate in candidates:
+        if candidate:
+            return candidate
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Intent -> Capsule 확장
 # ---------------------------------------------------------------------------
@@ -1383,12 +1424,18 @@ def expand_intent_to_capsule(
     if tdd_mode == TDD_REQUIRED and TDD_REQUIRED_FACT not in extra_facts:
         extra_facts.append(TDD_REQUIRED_FACT)
 
+    review_target = intent_review_target(intent) if is_reviewer else ""
+    review_target_block = (
+        f'review_target_task_id: "{_escape(review_target)}"\n' if review_target else ""
+    )
+
     capsule = CAPSULE_TEMPLATE.format(
         version=CAPSULE_VERSION,
         mode=mode,
         run_id=run_id,
         task_id=task_id,
         role=role,
+        review_target_block=review_target_block,
         objective=objective,
         why_now=why_now,
         tdd=tdd_value,
@@ -2929,6 +2976,12 @@ def build_capsule_notice(
                 if explicit_handle and dispatch_id:
                     guard_args += f" --from {explicit_handle} --dispatch-id {dispatch_id}"
                 parts.append(
+                    f"보고서의 verification 과 changed_files 는 손으로 쓰지 말고 "
+                    f"`python3 scripts/orca_run_verification.py --capsule {relative_capsule} "
+                    f"--report {report_path}` 를 먼저 실행해 Capsule 의 verification_commands "
+                    "실행 기록으로 채운 뒤, 출력된 값을 임의로 고치지 말고 그대로 쓰십시오."
+                )
+                parts.append(
                     f"완료 보고 전송 시에는 직접 orca orchestration send 를 실행하지 말고 "
                     f"`python3 scripts/orca_worker_done_guard.py {guard_args}` "
                     "단일 검증 진입점 명령을 실행하십시오."
@@ -3850,6 +3903,101 @@ def cmd_create(args: argparse.Namespace) -> int:
         intent["_industry_scope_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
+    # 리뷰 회차 상한 (게이트 12 와 같은 판정). Task ID 접미사가 아니라 원 빌더
+    # Task 를 기준으로 세므로 이름을 새로 붙여 만든 리뷰 Task 도 상한에 걸립니다.
+    intent_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
+    cli_target = (
+        intent_review_target({"deps": args.deps})
+        if intent.get("role") == "reviewer" and getattr(args, "deps", None)
+        else ""
+    )
+    if intent_target and cli_target and intent_target != cli_target:
+        message = (
+            "reviewer Intent 의 대상 빌더 Task 와 --deps 의 첫 Task 가 다릅니다. "
+            f"Intent 대상: {intent_target}, CLI 대상: {cli_target}. 하나의 원 빌더 Task 로 맞추십시오."
+        )
+        sys.stderr.write(f"오류 [review_target_mismatch]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "review_target_mismatch",
+                        "status": "review_target_mismatch",
+                        "task_id": task_id,
+                        "role": "reviewer",
+                        "intent_review_target_task_id": intent_target,
+                        "cli_review_target_task_id": cli_target,
+                        "message": message,
+                        "exit_code": 5,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 5
+    review_target = cli_target or intent_target
+    capsule_intent = intent
+    if cli_target and intent.get("role") == "reviewer":
+        capsule_intent = dict(intent)
+        capsule_intent["target_task"] = cli_target
+    review_round: dict[str, Any] | None = None
+    if intent.get("role") == "reviewer" and not review_target:
+        # 대상을 밝히지 않은 리뷰는 몇 회차인지 셀 수 없습니다. 그대로 발급하면
+        # 회차 판정과 게이트 12 집계가 모두 건너뛰어져 상한이 무의미해집니다.
+        message = (
+            "reviewer Intent 에 대상 빌더 Task 가 없습니다. "
+            "target_task(또는 target_task_id, builder_task, deps, CLI --deps)로 원 빌더 Task 를 밝혀야 "
+            "리뷰 회차 상한을 셀 수 있습니다. "
+            f"{REWORK_ROUND_EXCEED_HINT}"
+        )
+        sys.stderr.write(f"오류 [review_target_missing]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "review_target_missing",
+                        "status": "review_target_missing",
+                        "task_id": task_id,
+                        "role": "reviewer",
+                        "message": message,
+                        "exit_code": 5,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 5
+    if review_target:
+        review_round = review_round_status(
+            Path(args.capsule_dir),
+            review_target,
+            allow_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+        )
+        if not review_round["allowed"]:
+            message = (
+                f"원 빌더 Task {review_round['original_task_id']} 의 "
+                f"{review_round['judged_round']}회차 리뷰 - 상한 {review_round['limit']} 초과. "
+                f"{review_round['hint']}"
+            )
+            sys.stderr.write(f"오류 [review_round_limit]: {message}\n")
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "error": "review_round_limit_exceeded",
+                            "status": "review_round_limit_exceeded",
+                            "task_id": task_id,
+                            "review_target_task_id": review_target,
+                            "round": review_round,
+                            "message": message,
+                            "exit_code": 5,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            return 5
+
     # 정본 스킬 영수증 게이트 (2층 검증)
     if getattr(args, "skip_skill_receipt", False):
         sys.stderr.write(
@@ -3888,7 +4036,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 
     try:
         capsule = expand_intent_to_capsule(
-            intent,
+            capsule_intent,
             task_id=task_id,
             run_id=args.run_id,
             capsule_path=capsule_path,
@@ -3965,7 +4113,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 
     try:
         final_capsule = expand_intent_to_capsule(
-            intent,
+            capsule_intent,
             task_id=actual_task_id,
             run_id=args.run_id,
             capsule_path=actual_capsule_path,
@@ -4005,6 +4153,7 @@ def cmd_create(args: argparse.Namespace) -> int:
                     "spec": spec,
                     "canonical_spec": final_spec,
                     "char_count": char_len(final_capsule),
+                    "review_round": review_round,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -4887,6 +5036,9 @@ def create_rework_capsule(
     return new_text
 
 
+REWORK_ROUND_EXCEED_EXIT_CODE = 5
+
+
 def cmd_rework(args: argparse.Namespace) -> int:
     task_id = args.task_id
     if not task_id:
@@ -4899,6 +5051,39 @@ def cmd_rework(args: argparse.Namespace) -> int:
         return 2
 
     capsule_dir = Path(args.capsule_dir)
+    new_task_id = args.new_task_id or f"{task_id}_rework"
+
+    # 리뷰·재작업 상한을 먼저 봅니다. 반려 기록과 Capsule 을 쓰기 전에 판정해야
+    # 거부된 요청이 절반짜리 상태를 남기지 않습니다.
+    round_status = rework_round_status(
+        capsule_dir,
+        task_id,
+        allow_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+        next_round=True,
+    )
+    round_status["new_task_id"] = new_task_id
+    if not round_status["allowed"]:
+        message = (
+            f"재작업 회차 상한 초과: 원 Task {round_status['original_task_id']} 의 "
+            f"{round_status['judged_round']}번째 리뷰 Task({new_task_id})는 발급하지 않습니다 "
+            f"(상한 {round_status['limit']}). {REWORK_ROUND_EXCEED_HINT}"
+        )
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "status": "rework_round_limit_exceeded",
+                        "error": "rework_round_limit_exceeded",
+                        "message": message,
+                        "round": round_status,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        sys.stderr.write(f"오류 [rework_round_limit]: {message}\n")
+        return REWORK_ROUND_EXCEED_EXIT_CODE
+
     capsule_path = (
         Path(args.capsule).resolve()
         if args.capsule
@@ -4932,7 +5117,6 @@ def cmd_rework(args: argparse.Namespace) -> int:
     rejection_file = capsule_path.parent / "rejection.json"
     _write_json_atomic(rejection_file, rejection_record)
 
-    new_task_id = args.new_task_id or f"{task_id}_rework"
     new_task_dir = capsule_dir / new_task_id
     new_task_dir.mkdir(parents=True, exist_ok=True)
     new_capsule_path = (new_task_dir / "capsule.yaml").resolve()
@@ -5035,6 +5219,7 @@ def cmd_rework(args: argparse.Namespace) -> int:
         "spec_capsule_relative": worktree_relative_capsule_path(new_capsule_path),
         "spec": spec,
         "new_report_path": new_report_rel,
+        "rework_round": round_status,
         "exit_code": 0,
     }
     if worktree_capsule_paths:
@@ -6543,6 +6728,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="정본 스킬 영수증 검증을 건너뜁니다 (경고 출력).",
     )
+    crt.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help=(
+            "같은 원 빌더 Task 의 리뷰 회차 상한(3) 초과를 승인하고 리뷰 Task 를 발급"
+            " (기본값: 4번째 리뷰 Task 부터 거부)"
+        ),
+    )
     crt.add_argument("--json", action="store_true", help="JSON 출력")
 
     # rework
@@ -6557,6 +6750,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rwk.add_argument("--task-title", help="새 Task 제목")
     rwk.add_argument("--display-name", help="워커 행에 표시할 이름")
     rwk.add_argument("--deps", help="선행 Task ID JSON 배열 (미지정 시 반려 대상 Task ID)")
+    rwk.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help=(
+            "같은 원 Task 의 리뷰 회차 상한(3) 초과를 승인하고 재작업 Task 를 발급"
+            " (기본값: 4번째 리뷰 Task 부터 거부)"
+        ),
+    )
     rwk.add_argument(
         "--worktree", help="워크트리 경로 (지정 시 해당 워크트리에도 Capsule 사본 자동 배치)"
     )

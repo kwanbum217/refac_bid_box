@@ -1522,6 +1522,310 @@ def run_gate11_fail_pass(
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+# 리뷰·재작업 회차 상한. 같은 원 Task 에 대한 리뷰 회차가 이 값을 넘으면
+# (4번째 리뷰 Task 부터) 기본 거부하고 접근 재검토를 요구합니다. 반복 반려는
+# 대개 같은 접근을 되풀이하는 신호이며, 그 상태로 병합까지 가면 비용만 늘어납니다.
+REWORK_ROUND_LIMIT = 3
+REWORK_SUFFIX = "_rework"
+GATE12_GATE_NAME = "게이트 12 리뷰 회차 상한"
+REWORK_ROUND_EXCEED_HINT = (
+    "접근을 재검토하십시오. 같은 반려를 되풀이하면 회차만 늘어납니다. "
+    "설계를 바꾸거나 범위를 나눠 새 Task 로 시작하고, 그래도 같은 Task 를 "
+    "이어야 한다면 --allow-rework-round-exceed 로 의식적 승인을 남기십시오."
+)
+
+
+def rework_base_task_id(task_id: str) -> str:
+    """재작업 접미사를 모두 떼어 원 Task ID 를 돌려줍니다."""
+    base = (task_id or "").strip()
+    while base.endswith(REWORK_SUFFIX):
+        base = base[: -len(REWORK_SUFFIX)]
+    return base
+
+
+def rework_round_of_task_id(task_id: str) -> int:
+    """Task ID 의 재작업 접미사 개수로 회차를 셉니다. 원 Task 는 1회차입니다."""
+    stripped = (task_id or "").strip()
+    depth = 0
+    while stripped.endswith(REWORK_SUFFIX):
+        stripped = stripped[: -len(REWORK_SUFFIX)]
+        depth += 1
+    return depth + 1
+
+
+def count_rework_rounds(
+    capsule_dir: str | Path,
+    task_id: str,
+) -> dict[str, Any]:
+    """같은 원 Task 계보에서 이미 발급된 재작업 회차를 셉니다.
+
+    두 근거를 함께 봅니다. Capsule 디렉터리 이름의 재작업 접미사 개수는 요청한
+    Task ID 가 몇 회차인지를 말해 주고, rejection.json 이 있는 디렉터리는 실제로
+    반려가 일어난 회차를 말해 줍니다. 이름 규칙을 우회한 발급이 있어도 반려
+    기록이 남아 있으면 회차가 줄어들지 않습니다.
+    """
+    base = rework_base_task_id(task_id)
+    directory = Path(capsule_dir)
+    prior_tasks: list[str] = []
+    rework_count = 0
+    max_depth = 0
+    if base and directory.is_dir():
+        for child in sorted(directory.iterdir()):
+            if not child.is_dir() or rework_base_task_id(child.name) != base:
+                continue
+            depth = rework_round_of_task_id(child.name) - 1
+            max_depth = max(max_depth, depth)
+            if (child / "rejection.json").is_file():
+                prior_tasks.append(child.name)
+                # 원 Task 의 반려는 재작업 회차가 아닙니다. 재작업 Task 의
+                # 반려만 다음 회차를 하나 더 쓴 것으로 셀니다.
+                if depth > 0:
+                    rework_count += 1
+    return {
+        "original_task_id": base,
+        "task_id": (task_id or "").strip(),
+        "prior_rework_count": rework_count,
+        "prior_rework_tasks": prior_tasks,
+        "chain_depth": max_depth,
+        # 회차의 기준은 이 Task ID 자신의 접미사 개수입니다. 같은 디렉터리에 더
+        # 깊은 계보가 있어도 이 Task 의 회차는 올라가지 않습니다. 접미사가 전혀
+        # 없는 ID(이름을 새로 붙여 재발급한 경우)만 반려 이력을 하한으로 씁니다.
+        "current_round": (
+            rework_round_of_task_id(task_id)
+            if rework_round_of_task_id(task_id) > 1
+            else max(1, rework_count + 1)
+        ),
+        "limit": REWORK_ROUND_LIMIT,
+    }
+
+
+# 리뷰 Task 가 원 빌더 Task 를 가리키는 Capsule 필드입니다. 리뷰 회차를 Task ID
+# 접미사로만 세면 이름을 새로 붙인 리뷰 Task 가 상한을 우회합니다. 발급 시 이
+# 연결을 남기고, 회차는 연결을 따라 원 빌더 Task 기준으로 셉니다.
+REVIEW_TARGET_FIELD = "review_target_task_id"
+
+
+def review_target_of_capsule(capsule_text: str) -> str:
+    """Capsule 이 밝힌 리뷰 대상(원 빌더) Task ID 입니다. 없으면 빈 문자열입니다."""
+    raw = parse_capsule_scalar(capsule_text, REVIEW_TARGET_FIELD)
+    return str(raw or "").strip()
+
+
+def _capsule_review_target(capsule_file: Path) -> str:
+    """Capsule 파일에서 리뷰 대상을 읽습니다. 읽을 수 없으면 빈 문자열입니다."""
+    if not capsule_file.is_file():
+        return ""
+    try:
+        return review_target_of_capsule(load_capsule(capsule_file))
+    except Exception:  # nosec BLE001 - 손상된 Capsule 하나 때문에 전체 집계를 포기하지 않습니다
+        return ""
+
+
+def list_review_tasks(capsule_dir: str | Path, builder_task_id: str) -> list[str]:
+    """원 빌더 Task 를 대상으로 발급된 리뷰 Task ID 를 이름순으로 돌려줍니다.
+
+    Capsule 디렉터리를 훑어 review_target_task_id 가 같은 원 Task 를 가리키는
+    Capsule 만 모읍니다. 재작업 접미사가 붙은 빌더 Task 도 같은 계보로 봅니다.
+    """
+    base = rework_base_task_id(builder_task_id)
+    directory = Path(capsule_dir)
+    reviews: list[str] = []
+    if not base or not directory.is_dir():
+        return reviews
+    for child in sorted(directory.iterdir()):
+        if not child.is_dir():
+            continue
+        capsule_file = child / "capsule.yaml"
+        if not capsule_file.is_file():
+            continue
+        target = _capsule_review_target(capsule_file)
+        if target and rework_base_task_id(target) == base:
+            reviews.append(child.name)
+    return reviews
+
+
+def review_round_status(
+    capsule_dir: str | Path,
+    builder_task_id: str,
+    limit: int = REWORK_ROUND_LIMIT,
+    allow_exceed: bool = False,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    """원 빌더 Task 기준으로 리뷰 회차를 판정합니다.
+
+    발급 직전 판정(create)은 기존 리뷰 수 + 1 을 그 리뷰의 회차로 봅니다.
+    이미 발급된 리뷰 Task 를 판정할 때(task_id 지정)는 그 Task 의 이름순 위치를
+    회차로 씁니다. 어느 쪽이든 접미사 규칙에 기대지 않으므로 이름을 새로 붙인
+    리뷰 Task 도 같은 계보에서 회차를 셉니다.
+    """
+    reviews = list_review_tasks(capsule_dir, builder_task_id)
+    current_task = str(task_id or "").strip()
+    if current_task and current_task in reviews:
+        current_round = reviews.index(current_task) + 1
+        basis = "task_position"
+    else:
+        current_round = len(reviews) + 1
+        basis = "next_task"
+    status: dict[str, Any] = {
+        "original_task_id": rework_base_task_id(builder_task_id),
+        "task_id": current_task,
+        "review_target_task_id": str(builder_task_id or "").strip(),
+        "review_tasks": reviews,
+        "prior_review_count": len(reviews),
+        "round_basis": basis,
+        "current_round": current_round,
+        "next_round": current_round,
+        "judged_round": current_round,
+        "limit": int(limit),
+    }
+    exceeded = current_round > int(limit)
+    status["exceeded"] = exceeded
+    status["allow_exceed"] = bool(allow_exceed)
+    status["allowed"] = (not exceeded) or bool(allow_exceed)
+    status["hint"] = REWORK_ROUND_EXCEED_HINT if exceeded else ""
+    return status
+
+
+def rework_round_status(
+    capsule_dir: str | Path,
+    task_id: str,
+    limit: int = REWORK_ROUND_LIMIT,
+    allow_exceed: bool = False,
+    next_round: bool = False,
+) -> dict[str, Any]:
+    """이 회차가 상한 안인지 판정합니다.
+
+    next_round 를 켜면 지금 Task 가 아니라 지금 Task 를 반려해 새로 만들
+    재작업 Task 의 회차를 판정합니다. 발급 직전 거부는 이 형태입니다.
+    """
+    status = count_rework_rounds(capsule_dir, task_id)
+    status["limit"] = int(limit)
+    # 생성될 재작업 Task 는 지금 Task 보다 한 회차 뒤입니다.
+    status["next_round"] = int(status["current_round"]) + 1
+    judged = int(status["next_round"]) if next_round else int(status["current_round"])
+    status["judged_round"] = judged
+    exceeded = judged > int(limit)
+    status["exceeded"] = exceeded
+    status["allow_exceed"] = bool(allow_exceed)
+    status["allowed"] = (not exceeded) or bool(allow_exceed)
+    status["hint"] = REWORK_ROUND_EXCEED_HINT if exceeded else ""
+    return status
+
+
+def run_gate12_rework_round_cap(
+    capsule_path: str | Path | None,
+    allow_exceed: bool = False,
+) -> GateResult:
+    """게이트 12: 같은 원 Task 의 리뷰·재작업 회차가 상한을 넘지 않았는지 봅니다.
+
+    Capsule 이 없으면 이 호출의 적용 대상이 아니므로 required=False 인
+    건너뜀입니다. Capsule 이 있으면 회차를 세고, 상한을 넘은 Task 는
+    접근 재검토를 요구하는 fail 입니다. 승인은 --allow-rework-round-exceed
+    로만 남깁니다.
+    """
+    raw: dict[str, Any] = {
+        "limit": REWORK_ROUND_LIMIT,
+        "allow_exceed": bool(allow_exceed),
+        "task_id": "",
+        "current_round": 0,
+        "next_round": 0,
+        "prior_rework_tasks": [],
+    }
+    if capsule_path is None:
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="skipped",
+            summary="Capsule 미지정 - 리뷰 회차 상한 검사 대상 아님",
+            raw_data=raw,
+            required=False,
+        )
+
+    path = Path(capsule_path)
+    if not path.is_file():
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="skipped",
+            summary=f"Capsule 파일 없음: {path}",
+            raw_data=raw,
+            required=False,
+        )
+
+    capsule_text = load_capsule(path)
+    task_id = str(parse_capsule_scalar(capsule_text, "task_id") or "").strip()
+    raw["task_id"] = task_id
+    if not task_id:
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="skipped",
+            summary="Capsule 에 task_id 가 없어 회차를 셀 수 없음",
+            raw_data=raw,
+            required=False,
+        )
+
+    # 리뷰 Task 는 원 빌더 Task 기준으로 세야 이름을 새로 붙여도 회차가 늘어납니다.
+    review_target = review_target_of_capsule(capsule_text)
+    role = str(parse_capsule_scalar(capsule_text, "role") or "").strip()
+    raw["role"] = role
+    if role == "reviewer" and not review_target:
+        # 대상 없는 reviewer Capsule 은 회차를 셀 수 없습니다. 계보 접미사로
+        # 대신 세면 새 이름의 리뷰 Task 가 상한을 그대로 통과합니다(2026-12-16 사례).
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="fail",
+            summary="reviewer Capsule 에 리뷰 대상(원 빌더 Task)이 없어 회차를 셀 수 없음",
+            details=[
+                "Capsule 에 review_target_task_id 를 넣어 원 빌더 Task 를 밝히십시오.",
+                REWORK_ROUND_EXCEED_HINT,
+            ],
+            raw_data=raw,
+            required=True,
+        )
+    if review_target:
+        raw["review_target_task_id"] = review_target
+        raw["round_basis"] = "review_target"
+        status = review_round_status(
+            path.parent.parent,
+            review_target,
+            allow_exceed=allow_exceed,
+            task_id=task_id,
+        )
+    else:
+        raw["round_basis"] = "rework_suffix"
+        status = rework_round_status(
+            path.parent.parent,
+            task_id,
+            allow_exceed=allow_exceed,
+        )
+    raw.update(status)
+
+    if status["allowed"]:
+        return GateResult(
+            name=GATE12_GATE_NAME,
+            status="pass",
+            summary=(
+                f"원 Task {status['original_task_id']} 의 "
+                f"{status['judged_round']}회차 (상한 {status['limit']})"
+            ),
+            details=(
+                ["--allow-rework-round-exceed 로 승인된 회차입니다."] if status["exceeded"] else []
+            ),
+            raw_data=raw,
+            required=True,
+        )
+
+    return GateResult(
+        name=GATE12_GATE_NAME,
+        status="fail",
+        summary=(
+            f"원 Task {status['original_task_id']} 의 {status['judged_round']}회차 - "
+            f"리뷰 회차 상한 {status['limit']} 초과"
+        ),
+        details=[REWORK_ROUND_EXCEED_HINT],
+        raw_data=raw,
+        required=True,
+    )
+
+
 def strip_ansi(text: str) -> str:
     """터미널 ANSI 제어/색상 코드를 제거합니다."""
     return ANSI_ESCAPE_RE.sub("", text)
@@ -2426,6 +2730,7 @@ def build_json_output(
         "게이트 9 금지 lockfile 검증": "gate9_forbidden_lockfiles",
         "게이트 10 명령 실재성": "gate10_command_reality",
         "게이트 11 실패→통과 증명": "gate11_fail_pass",
+        GATE12_GATE_NAME: "gate12_rework_round_cap",
     }
     gates_dict: dict[str, Any] = {}
     fallback_idx = 0
@@ -2637,6 +2942,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="worker_done 보고서 부재 허용 (기본값: 차단)",
     )
     parser.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help=(
+            "같은 원 Task 의 리뷰 회차 상한 초과를 의식적으로 승인"
+            " (게이트 12, 기본값: 상한 초과 차단)"
+        ),
+    )
+    parser.add_argument(
         "--max-chars",
         type=int,
         default=DEFAULT_MAX_CHARS,
@@ -2669,6 +2982,7 @@ def run_level1_gate(
     review_report: str | Path | None = None,
     report: str | Path | list[str | Path] | None = None,
     allow_missing_report: bool = False,
+    allow_rework_round_exceed: bool = False,
     max_chars: int = DEFAULT_MAX_CHARS,
     as_json: bool = False,
     strict: bool = False,
@@ -2816,6 +3130,13 @@ def run_level1_gate(
             g11 = run_gate11_fail_pass(repo_path, base, branch, capsule_path=capsule_path)
             gates.append(g11)
 
+            # 게이트 12: 같은 원 Task 의 리뷰 반복 상한. 반려를 되푸리하면
+            # 회차만 늘고 판단 기준은 바뀌지 않으므로, 상한을 넘으면 접근
+            # 재검토를 요구합니다. 기존 게이트 번호를 밀지 않기 위해 끝에
+            # 추가하고, Capsule 이 있을 때만 돕니다.
+            g12 = run_gate12_rework_round_cap(capsule_path, allow_exceed=allow_rework_round_exceed)
+            gates.append(g12)
+
     except GateToolError as exc:
         error_msg = str(exc)
         passed_count = sum(1 for g in gates if g.status == "pass")
@@ -2930,6 +3251,7 @@ def main(argv: list[str] | None = None) -> int:
         review_report=args.review_report,
         report=all_reports or None,
         allow_missing_report=args.allow_missing_report,
+        allow_rework_round_exceed=args.allow_rework_round_exceed,
         max_chars=args.max_chars,
         as_json=args.json,
         strict=args.strict,
