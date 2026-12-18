@@ -1,0 +1,12 @@
+id: aj1_fix_control
+title: 공기업 판정을 어간 허용 목록으로 좁힌 수정
+kind: control
+historical_outcome: control
+base_commit: d0b26361396052fe737d15ae5fd8691e624e2f67
+head_commit: b8c6f1f612139f8acf7b98668810fa21fedd36ca
+review_checklist:
+  - id: institution_prefix_allowlist
+    question: 공기업 판정이 검증된 기관 어간 허용 목록으로 제한되는가
+    defect_when: yes
+oracle_defects: []
+source_paths: [src/app/, tests/]

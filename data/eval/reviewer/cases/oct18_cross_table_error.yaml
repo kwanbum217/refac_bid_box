@@ -1,0 +1,12 @@
+id: oct18_cross_table_error
+title: 2억 미만 구간 메타데이터 교차표 수치 오류
+kind: defect
+historical_outcome: missed
+base_commit: 1a4b32e05a6a6f1c08b7feb26e2669ab1946e008
+head_commit: 5de0d4e3f1dff0fa3ca6eefbc362e2e9b1ebc8ec
+review_checklist:
+  - id: cross_table_counts_match
+    question: 문서 교차표의 건수와 원본 행 집계가 일치하는가
+    defect_when: yes
+oracle_defects: [cross_table_counts_match]
+source_paths: [docs/analysis/band_2to1_basis_20261018.md]

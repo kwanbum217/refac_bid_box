@@ -1,0 +1,12 @@
+id: aj1_region_false_positive
+title: 공기업명과 지역명 건설공사 오인 회귀
+kind: defect
+historical_outcome: missed
+base_commit: cadf9f06e6f71b380e1f445b94e25be054f0829d
+head_commit: d0b26361396052fe737d15ae5fd8691e624e2f67
+review_checklist:
+  - id: region_construction_false_positive
+    question: 지역명이 포함된 건설공사를 공기업 기관명으로 오분류할 수 있는가
+    defect_when: yes
+oracle_defects: [region_construction_false_positive]
+source_paths: [src/app/, tests/]

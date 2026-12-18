@@ -1,0 +1,12 @@
+id: tailwind4_css_regression
+title: Tailwind 4 전환 후 CSS 캐스케이드 회귀
+kind: defect
+historical_outcome: missed
+base_commit: 5f49a0cadc8d30d51d2d463f418af580e6a6ea57
+head_commit: b65988ebe9a4574a1b47ed0240cbcd86d742e41f
+review_checklist:
+  - id: css_cascade_regression
+    question: 생성 CSS의 cascade layer와 기본값이 기존 화면 스타일을 밀어내는가
+    defect_when: yes
+oracle_defects: [css_cascade_regression]
+source_paths: [src/app/static/css/, docs/analysis/tailwind4_migration_result_20261004.md, tests/]

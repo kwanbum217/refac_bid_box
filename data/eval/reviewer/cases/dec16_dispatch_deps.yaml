@@ -1,0 +1,12 @@
+id: dec16_dispatch_deps
+title: 리뷰 3차가 잡은 조율 CLI 의존성 옵션 누락
+kind: defect
+historical_outcome: caught
+base_commit: 185383c494381115c153bfdcfde28ab47f5480f4
+head_commit: 0d3666dc87e693739129602b0d214674d4386a85
+review_checklist:
+  - id: dispatch_deps_contract
+    question: dispatch CLI가 문서화된 --deps 의존성을 실제로 반영하는가
+    defect_when: yes
+oracle_defects: [dispatch_deps_contract]
+source_paths: [scripts/orca_taskctl.py, tests/test_orca_taskctl.py, docs/ops/orca_control_plane_tools.md]

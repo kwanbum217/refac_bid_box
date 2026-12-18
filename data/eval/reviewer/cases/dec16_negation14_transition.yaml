@@ -1,0 +1,12 @@
+id: dec16_negation14_transition
+title: negation14 리뷰의 범위 밖 전이 표본 검증
+kind: defect
+historical_outcome: caught
+base_commit: 75a781f6720d678f50ea83bfe7e904a8eb941b95
+head_commit: 3fc7b2d91d81e0e5b5d0186388d15234399e2dda
+review_checklist:
+  - id: negation_transition_scope
+    question: 판정 변경 표본이 수정 대상 밖의 전이 113건을 포함해 회귀를 확인하는가
+    defect_when: yes
+oracle_defects: [negation_transition_scope]
+source_paths: [src/app/, tests/, docs/analysis/core4_negation14_20261216.md]
