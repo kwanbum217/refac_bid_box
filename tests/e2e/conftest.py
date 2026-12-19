@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,9 +38,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.app.core.db import Base, get_db
 from src.app.core.security import SESSION_COOKIE_NAME, create_session, make_password
+from src.app.core.timeutil import utcnow
 from src.app.main import app
 from src.app.models.accounts import CustomUser
+from src.app.models.bid_restrictions import (
+    BidAnnouncementLicenseLimit,
+    BidAnnouncementParticipationRegion,
+)
 from src.app.models.bids import BidAnnouncement, BidResult
+from src.app.models.company_profiles import AccountQualificationFact
+from src.app.models.copilot import AccountHeldLicense
 
 _CHROMIUM_AVAILABLE: bool | None = None
 _CHROMIUM_LAST_FAILURE: str | None = None
@@ -776,3 +783,100 @@ def e2e_seeded_bids(e2e_db_session: Session) -> list[BidAnnouncement]:
         e2e_db_session.refresh(item)
 
     return announcements
+
+
+CORE4_JOURNEY_INDUSTRIES: tuple[tuple[str, str, str], ...] = (
+    ("dispatch", "근로자파견사업", "1172"),
+    ("security", "경비업", "1164"),
+    ("sanitation", "건물위생관리업", "1162"),
+    ("job_placement", "직업소개사업", "5603"),
+)
+
+
+@pytest.fixture
+def core4_journey_bids(
+    e2e_db_session: Session, e2e_test_user: dict[str, Any]
+) -> collections.abc.Generator[dict[str, BidAnnouncement], None, None]:
+    """4개 업종 핵심 여정 시험용 공고 4건과 회원 보유 면허·정량 원자료를 시드합니다.
+
+    업종마다 공고 1건씩, 면허제한 행은 해당 업종 코드 하나만 둔다. 회원은 4개 업종
+    면허를 모두 보유로 신고해 적격심사 판정이 '면허·지역 충족'으로 계산되게 한다.
+    시험이 끝나면 회원 보유 면허와 정량 원자료에 남긴 값을 되돌린다.
+    """
+    now = utcnow()
+    user_id = e2e_test_user["id"]
+    bids: dict[str, BidAnnouncement] = {}
+    for key, label, code in CORE4_JOURNEY_INDUSTRIES:
+        bid_ntce_no = f"E2E-CORE4-{code}"
+        e2e_db_session.query(BidAnnouncementLicenseLimit).filter_by(
+            bid_ntce_no=bid_ntce_no, bid_ntce_ord="00"
+        ).delete()
+        e2e_db_session.query(BidAnnouncementParticipationRegion).filter_by(
+            bid_ntce_no=bid_ntce_no, bid_ntce_ord="00"
+        ).delete()
+        existing = (
+            e2e_db_session.query(BidAnnouncement)
+            .filter_by(bid_ntce_no=bid_ntce_no, bid_ntce_ord="00")
+            .first()
+        )
+        if existing is not None:
+            e2e_db_session.delete(existing)
+        e2e_db_session.commit()
+
+        bid = BidAnnouncement(
+            bid_ntce_no=bid_ntce_no,
+            bid_ntce_ord="00",
+            bid_ntce_nm=f"E2E 4개 업종 여정 {label} 시험 공고",
+            dminstt_nm="테스트 수요기관",
+            ntce_instt_nm="테스트 공고기관",
+            category="Servc",
+            presmpt_prce=400_000_000,
+            base_amount=400_000_000,
+            bid_ntce_dt=now,
+            bid_clse_dt=now + timedelta(days=7),
+            openg_dt=now + timedelta(days=7, hours=1),
+            collected_at=now,
+            raw_data={
+                "prearngPrceDcsnMthdNm": "복수예가",
+                "sucsfbidMthdNm": "시설분야용역 적격심사 추정가격 5억원 미만",
+                "sucsfbidLwltRate": "89.995",
+                "srvceDivNm": "일반용역",
+                "totPrdprcNum": "12",
+                "drwtPrdprcNum": "3",
+            },
+        )
+        e2e_db_session.add(bid)
+        e2e_db_session.commit()
+        e2e_db_session.refresh(bid)
+        e2e_db_session.add(
+            BidAnnouncementLicenseLimit(
+                bid_ntce_no=bid_ntce_no,
+                bid_ntce_ord="00",
+                lmt_grp_no="1",
+                lmt_sno="1",
+                lcns_lmt_nm=f"{label}/{code}",
+                collected_at=now,
+            )
+        )
+        bids[key] = bid
+
+    e2e_db_session.query(AccountHeldLicense).filter_by(user_id=user_id).delete()
+    for _key, label, code in CORE4_JOURNEY_INDUSTRIES:
+        e2e_db_session.add(
+            AccountHeldLicense(user_id=user_id, license_code=code, license_name=label)
+        )
+
+    facts = e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).first()
+    if facts is None:
+        facts = AccountQualificationFact(user_id=user_id)
+        e2e_db_session.add(facts)
+    facts.credit_grade = "BBB+"
+    e2e_db_session.commit()
+    for bid in bids.values():
+        e2e_db_session.refresh(bid)
+
+    try:
+        yield bids
+    finally:
+        e2e_db_session.query(AccountHeldLicense).filter_by(user_id=user_id).delete()
+        e2e_db_session.commit()
