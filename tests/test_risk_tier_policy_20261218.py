@@ -25,13 +25,32 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.orca_risk_tier import (
-    reject_below_floor,
-    risk_to_tier,
-    tier_floor_from_scope,
-    tier_value,
-    validate_intent_risk_tier,
-)
+
+def _risk_tier_module():
+    """기준 코드에는 새 스크립트가 없으므로 import 를 시험 실행 시점까지 미룬다."""
+    from scripts import orca_risk_tier
+
+    return orca_risk_tier
+
+
+def reject_below_floor(*args, **kwargs):
+    return _risk_tier_module().reject_below_floor(*args, **kwargs)
+
+
+def risk_to_tier(*args, **kwargs):
+    return _risk_tier_module().risk_to_tier(*args, **kwargs)
+
+
+def tier_floor_from_scope(*args, **kwargs):
+    return _risk_tier_module().tier_floor_from_scope(*args, **kwargs)
+
+
+def tier_value(*args, **kwargs):
+    return _risk_tier_module().tier_value(*args, **kwargs)
+
+
+def validate_intent_risk_tier(*args, **kwargs):
+    return _risk_tier_module().validate_intent_risk_tier(*args, **kwargs)
 
 
 class TestTierFloorFromScope:

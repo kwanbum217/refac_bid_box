@@ -22,27 +22,36 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from scripts.orca_scope_guard import (
-        check_orca_ignored_additions,
-        check_scope,
-        check_test_integrity_violations,
-        is_git_ignored,
-        is_test_file,
-        is_tracked_file,
-    )
-except ImportError as exc:  # 기준 코드에는 새 심볼이 없으므로 수집 오류 대신 시험 실패로 만든다
-    _import_error = str(exc)
 
-    def _missing_symbol(*_args, **_kwargs):
-        raise AssertionError(f"orca_scope_guard 기능이 구현되지 않았습니다: {_import_error}")
+def _scope_guard_module():
+    """기준 코드에는 새 심볼이 없으므로 import 를 시험 실행 시점까지 미룬다."""
+    from scripts import orca_scope_guard
 
-    check_orca_ignored_additions = _missing_symbol
-    check_scope = _missing_symbol
-    check_test_integrity_violations = _missing_symbol
-    is_git_ignored = _missing_symbol
-    is_test_file = _missing_symbol
-    is_tracked_file = _missing_symbol
+    return orca_scope_guard
+
+
+def check_orca_ignored_additions(*args, **kwargs):
+    return _scope_guard_module().check_orca_ignored_additions(*args, **kwargs)
+
+
+def check_scope(*args, **kwargs):
+    return _scope_guard_module().check_scope(*args, **kwargs)
+
+
+def check_test_integrity_violations(*args, **kwargs):
+    return _scope_guard_module().check_test_integrity_violations(*args, **kwargs)
+
+
+def is_git_ignored(*args, **kwargs):
+    return _scope_guard_module().is_git_ignored(*args, **kwargs)
+
+
+def is_test_file(*args, **kwargs):
+    return _scope_guard_module().is_test_file(*args, **kwargs)
+
+
+def is_tracked_file(*args, **kwargs):
+    return _scope_guard_module().is_tracked_file(*args, **kwargs)
 
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:

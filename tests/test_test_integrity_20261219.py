@@ -22,25 +22,32 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from scripts.test_integrity_check import (
-        check_test_integrity_violations,
-        get_capsule_tests_modifiable,
-        get_diff_files,
-        get_file_diff,
-        is_test_file,
-    )
-except ImportError as exc:  # 기준 코드에는 스크립트가 없으므로 수집 오류 대신 시험 실패로 만든다
-    _import_error = str(exc)
 
-    def _missing_symbol(*_args, **_kwargs):
-        raise AssertionError(f"test_integrity_check 기능이 구현되지 않았습니다: {_import_error}")
+def _integrity_module():
+    """기준 코드에는 새 스크립트가 없으므로 import 를 시험 실행 시점까지 미룬다."""
+    from scripts import test_integrity_check
 
-    check_test_integrity_violations = _missing_symbol
-    get_capsule_tests_modifiable = _missing_symbol
-    get_diff_files = _missing_symbol
-    get_file_diff = _missing_symbol
-    is_test_file = _missing_symbol
+    return test_integrity_check
+
+
+def check_test_integrity_violations(*args, **kwargs):
+    return _integrity_module().check_test_integrity_violations(*args, **kwargs)
+
+
+def get_capsule_tests_modifiable(*args, **kwargs):
+    return _integrity_module().get_capsule_tests_modifiable(*args, **kwargs)
+
+
+def get_diff_files(*args, **kwargs):
+    return _integrity_module().get_diff_files(*args, **kwargs)
+
+
+def get_file_diff(*args, **kwargs):
+    return _integrity_module().get_file_diff(*args, **kwargs)
+
+
+def is_test_file(*args, **kwargs):
+    return _integrity_module().is_test_file(*args, **kwargs)
 
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
