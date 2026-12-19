@@ -449,6 +449,48 @@ def snapshot_data_drift(path: Path, domain: str = DOMAIN_METHOD_RECLASS) -> tupl
     return drift
 
 
+def candidate_new_notices(path: Path) -> tuple[tuple[str, str], ...] | None:
+    """스냅샷 비교에 기록된 후보 창 신규 공고 키 목록을 돌려줍니다.
+
+    candidate_window 메타데이터가 없는 비교 결과는 None 을 돌려줍니다.
+    """
+    try:
+        payload = _read_json_object(path, "스냅샷 비교")
+        window = payload.get("candidate_window")
+        if window is None:
+            return None
+        if not isinstance(window, Mapping):
+            raise ValueError("방법 비교 결과 candidate_window 형식이 올바르지 않습니다.")
+        new_count = _required_int(window, "new_count", "방법 비교 결과 candidate_window")
+        items = _required_list(window, "new_keys", "방법 비교 결과 candidate_window")
+        keys: list[tuple[str, str]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, Mapping):
+                raise ValueError(
+                    f"방법 비교 결과 candidate_window.new_keys 항목이 올바르지 않습니다: #{index}"
+                )
+            notice_no = item.get("bid_ntce_no")
+            notice_ord = item.get("bid_ntce_ord")
+            if not isinstance(notice_no, str) or not notice_no.strip():
+                raise ValueError(
+                    f"방법 비교 결과 candidate_window.new_keys 에 bid_ntce_no가 없습니다: #{index}"
+                )
+            if not isinstance(notice_ord, str):
+                raise ValueError(
+                    f"방법 비교 결과 candidate_window.new_keys 에 bid_ntce_ord가 없습니다: #{index}"
+                )
+            keys.append((notice_no, notice_ord))
+    except PromotionValidationError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise PromotionValidationError("malformed_diff", str(exc)) from exc
+    if len(keys) != new_count or len(set(keys)) != len(keys):
+        raise PromotionValidationError(
+            "malformed_diff", "방법 비교 결과 candidate_window.new_keys 건수가 일치하지 않습니다."
+        )
+    return tuple(keys)
+
+
 def _risk_snapshot_changes(
     payload: Mapping[str, Any], path: Path
 ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
@@ -673,6 +715,7 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
         request.snapshot_diff, DOMAIN_METHOD_RECLASS
     )
     drift = snapshot_data_drift(request.snapshot_diff, DOMAIN_METHOD_RECLASS)
+    new_notices = candidate_new_notices(request.snapshot_diff)
     error_increase = candidate_matrix.confirmed_errors() - base_matrix.confirmed_errors()
     checks: list[dict[str, Any]] = [
         _check(
@@ -714,6 +757,15 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
                 "command": "scripts/judge_snapshot_diff.py diff --json",
                 "result": GATE_OK,
                 "count": len(drift),
+            }
+        )
+    if new_notices is not None:
+        checks.append(
+            {
+                "id": "candidate_new_notices",
+                "command": "scripts/judge_snapshot_diff.py dump --keys-input",
+                "result": GATE_OK,
+                "count": len(new_notices),
             }
         )
     checks.append(
@@ -795,6 +847,7 @@ __all__ = [
     "ConfusionMatrix",
     "PromotionRequest",
     "PromotionValidationError",
+    "candidate_new_notices",
     "evaluate",
     "gold_case_count",
     "gold_content_hashes",

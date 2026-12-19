@@ -43,8 +43,9 @@ def _snapshot_payload(
     content_changed: list[dict[str, str]] | None = None,
     only_before: list[dict[str, str]] | None = None,
     only_after: list[dict[str, str]] | None = None,
+    candidate_window: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "counts": {"changed_notices": 0},
         "changed_notices": [],
         "content_changed": content_changed or [],
@@ -58,6 +59,51 @@ def _snapshot_payload(
             "missing": missing or [],
         },
     }
+    if candidate_window is not None:
+        payload["candidate_window"] = candidate_window
+    return payload
+
+
+def _snapshot_tsv(rows: list[tuple[str, str]], block_code: str = "") -> str:
+    lines = [
+        "\t".join(
+            [
+                "scope",
+                "rule_id",
+                "block_code",
+                "bid_ntce_no",
+                "bid_ntce_ord",
+                "dminstt_cd",
+                "dminstt_nm",
+            ]
+        )
+    ]
+    for notice_no, notice_ord in rows:
+        lines.append(
+            "\t".join(
+                [
+                    "PPS_DEFAULT",
+                    "R_PPS",
+                    block_code,
+                    notice_no,
+                    notice_ord,
+                    "A",
+                    "기관A",
+                ]
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _keys_from_file(path: Path) -> list[tuple[str, str]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    keys: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        columns = line.split("\t")
+        keys.append((columns[0], columns[1]))
+    return keys
 
 
 def test_read_keys_parses_snapshot_header_columns(tmp_path: Path) -> None:
@@ -240,7 +286,11 @@ def test_method_gates_dump_candidate_with_baseline_keys(
             _write_json(output, {"errors": errors})
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         output = Path(argv[argv.index("--output") + 1])
-        output.write_text("", encoding="utf-8")
+        if "--keys-input" in argv:
+            keys = _keys_from_file(Path(argv[argv.index("--keys-input") + 1]))
+        else:
+            keys = [("R25BK0001", "00")]
+        output.write_text(_snapshot_tsv(keys), encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(promote, "_run_subprocess", fake_run)
@@ -261,17 +311,209 @@ def test_method_gates_dump_candidate_with_baseline_keys(
         for argv, cwd in commands
         if "judge_snapshot_diff.py" in " ".join(argv) and "dump" in argv
     ]
-    baseline_argv = next(argv for argv, cwd in dump_commands if cwd == base_repo)
-    candidate_argv = next(argv for argv, cwd in dump_commands if cwd == candidate_repo)
-    assert "--keys-input" not in baseline_argv
-    assert "--keys-input" in candidate_argv
-    assert candidate_argv[candidate_argv.index("--keys-input") + 1] == str(baseline)
+    final_base_argv = next(
+        argv
+        for argv, cwd in dump_commands
+        if cwd == base_repo
+        and argv[argv.index("--output") + 1] == str(work_dir / "method_baseline.tsv")
+    )
+    final_candidate_argv = next(
+        argv
+        for argv, cwd in dump_commands
+        if cwd == candidate_repo
+        and argv[argv.index("--output") + 1] == str(work_dir / "method_candidate.tsv")
+    )
+    union_keys = work_dir / "method_union_keys.tsv"
+    assert final_base_argv[final_base_argv.index("--keys-input") + 1] == str(union_keys)
+    assert final_candidate_argv[final_candidate_argv.index("--keys-input") + 1] == str(union_keys)
+    assert _keys_from_file(union_keys) == [("R25BK0001", "00")]
     assert len(comparison_paths) == 1
     base_comparison, candidate_comparison = comparison_paths[0]
     base_cases = json.loads(base_comparison.read_text(encoding="utf-8"))["cases"]
     candidate_cases = json.loads(candidate_comparison.read_text(encoding="utf-8"))["cases"]
     assert base_cases[0]["actual"] == "not_qualification"
     assert candidate_cases[0]["actual"] == "qualification"
+
+
+def test_candidate_new_notice_is_audited_and_reported_in_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """기준 덤프 이후 후보에만 추가된 공고도 같은 집합으로 덤프·감사됩니다."""
+    from scripts import judge_promote as promote
+    from src.app.services.judge.evaluate import (
+        ConfusionMatrix,
+        PromotionRequest,
+        evaluate,
+    )
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    gold = _write_json(tmp_path / "gold.json", [{"key": "R25BK0001", "source": "human"}])
+    base_comparison = _write_json(
+        tmp_path / "base_comparison.json",
+        {"cases": [{"key": "R25BK0001", "expected": "qualification", "actual": "qualification"}]},
+    )
+    candidate_comparison = _write_json(
+        tmp_path / "candidate_comparison.json",
+        {"cases": [{"key": "R25BK0001", "expected": "qualification", "actual": "qualification"}]},
+    )
+    (tmp_path / "texts").mkdir()
+    expect = _write_text(tmp_path / "expect.txt", "")
+    base_repo = tmp_path / "base_repo"
+    candidate_repo = tmp_path / "candidate_repo"
+    base_repo.mkdir()
+    candidate_repo.mkdir()
+    new_content_changed = {
+        "bid_ntce_no": "R25BK0002",
+        "bid_ntce_ord": "00",
+        "changes": {"block_code": {"before": "", "after": "MANUAL_EVALUATION"}},
+    }
+
+    def fake_run(
+        command: Any, *, cwd: Path, accepted_returncodes: Any = (0,)
+    ) -> subprocess.CompletedProcess[str]:
+        argv = [str(token) for token in command]
+        if "diff" in argv:
+            payload = _snapshot_payload(
+                unexpected=["R25BK0002"],
+                content_changed=[new_content_changed],
+            )
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+        if "eval_method_reclass_rules.py" in " ".join(argv):
+            output = Path(argv[argv.index("--out") + 1])
+            _write_json(output, {"errors": []})
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        output = Path(argv[argv.index("--output") + 1])
+        if "--keys-input" in argv:
+            keys = _keys_from_file(Path(argv[argv.index("--keys-input") + 1]))
+        elif output.name == "method_baseline_window.tsv":
+            keys = [("R25BK0001", "00")]
+        else:
+            keys = [("R25BK0001", "00"), ("R25BK0002", "00")]
+        block_code = "MANUAL_EVALUATION" if cwd == candidate_repo and "--keys-input" in argv else ""
+        output.write_text(_snapshot_tsv(keys, block_code=block_code), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(promote, "_run_subprocess", fake_run)
+
+    baseline, diff_path, _eval_reports, _comparison_paths = promote._run_method_gates(
+        base_repo=base_repo,
+        candidate_repo=candidate_repo,
+        gold_paths=(gold,),
+        expect=expect,
+        as_of="2026-12-19",
+        work_dir=work_dir,
+    )
+
+    assert baseline == work_dir / "method_baseline.tsv"
+    payload = json.loads(diff_path.read_text(encoding="utf-8"))
+    assert "candidate_window" in payload, "후보 창 신규 공고 메타데이터가 필요합니다"
+    window = payload["candidate_window"]
+    assert window["new_count"] == 1
+    assert window["new_keys"] == [{"bid_ntce_no": "R25BK0002", "bid_ntce_ord": "00"}]
+    assert [item["bid_ntce_no"] for item in payload["content_changed"]] == ["R25BK0002"]
+    union_keys = work_dir / "method_union_keys.tsv"
+    assert _keys_from_file(union_keys) == [("R25BK0001", "00"), ("R25BK0002", "00")]
+
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            baseline_snapshot=baseline,
+            gold_paths=(gold,),
+            gold_comparison_paths=((base_comparison, candidate_comparison),),
+            snapshot_diff=diff_path,
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+        )
+    )
+    new_check = next(
+        check for check in evidence["checks"] if check["id"] == "candidate_new_notices"
+    )
+    assert new_check["count"] == 1
+    assert new_check["result"] == "ok"
+    snapshot_check = next(
+        check for check in evidence["checks"] if check["id"] == "snapshot_unexpected"
+    )
+    assert snapshot_check["count"] == 1
+    assert snapshot_check["result"] == "not_met"
+    assert evidence["result"] == "rejected"
+    assert "snapshot_unexpected" in evidence["rejection_reasons"]
+
+
+def test_missing_base_eval_report_rejects_promotion(tmp_path: Path) -> None:
+    """기준 평가 결과 파일이 누락되면 승격이 조용히 통과하지 않고 거부됩니다."""
+    from src.app.services.judge.evaluate import (
+        ConfusionMatrix,
+        PromotionRequest,
+        evaluate,
+    )
+
+    gold = _write_json(tmp_path / "gold.json", [{"key": "R25BK0001", "source": "human"}])
+    base_comparison = _write_json(
+        tmp_path / "base_comparison.json",
+        {"cases": [{"key": "R25BK0001", "expected": "qualification", "actual": "qualification"}]},
+    )
+    candidate_comparison = _write_json(
+        tmp_path / "candidate_comparison.json",
+        {"cases": [{"key": "R25BK0001", "expected": "qualification", "actual": "qualification"}]},
+    )
+    candidate_eval = _write_json(
+        tmp_path / "candidate_eval.json",
+        {
+            "counts": {"records": 1, "dev": 1, "holdout": 0},
+            "splits": {
+                "all": {
+                    "records": 1,
+                    "confusion": {
+                        "positive": {"positive": 1, "negative": 0, "hold": 0},
+                        "negative": {"positive": 0, "negative": 0, "hold": 0},
+                        "hold": {"positive": 0, "negative": 0, "hold": 0},
+                    },
+                    "metrics": {
+                        "true_positive": 0,
+                        "false_positive": 0,
+                        "false_negative": 0,
+                        "true_negative": 0,
+                        "gold_positive": 0,
+                        "predicted_positive": 0,
+                        "precision": None,
+                        "recall": None,
+                    },
+                }
+            },
+            "by_code": {},
+            "by_split_code": {},
+            "errors": [],
+        },
+    )
+    snapshot = _write_json(tmp_path / "diff.json", _snapshot_payload())
+    baseline = _write_text(tmp_path / "baseline.tsv", "bid_ntce_no\tverdict\n")
+
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            baseline_snapshot=baseline,
+            gold_paths=(gold,),
+            gold_comparison_paths=((base_comparison, candidate_comparison),),
+            eval_report_paths=((tmp_path / "missing_base_eval.json", candidate_eval),),
+            snapshot_diff=snapshot,
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+        )
+    )
+
+    malformed = next(check for check in evidence["checks"] if check["id"] == "malformed_eval")
+    assert malformed["result"] == "not_met"
+    assert evidence["result"] == "rejected"
+    assert "malformed_eval" in evidence["rejection_reasons"]
 
 
 def test_snapshot_data_drift_is_not_rejected(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import fnmatch
 import hashlib
 import json
@@ -349,6 +350,36 @@ def _build_gold_comparison(
     _write_json(output_path, {"cases": cases})
 
 
+def _snapshot_keys(path: Path) -> list[tuple[str, str]] | None:
+    """스냅샷 TSV 에서 공고 키 목록을 읽습니다.
+
+    공고 키 헤더가 없는 파일은 스냅샷 형식이 아니므로 None 을 돌려줍니다.
+    """
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            fieldnames = reader.fieldnames or []
+            if "bid_ntce_no" not in fieldnames or "bid_ntce_ord" not in fieldnames:
+                return None
+            keys: list[tuple[str, str]] = []
+            for row in reader:
+                notice_no = (row.get("bid_ntce_no") or "").strip()
+                notice_ord = (row.get("bid_ntce_ord") or "").strip()
+                if notice_no:
+                    keys.append((notice_no, notice_ord))
+    except OSError as exc:
+        raise PromotionInputError(f"스냅샷 TSV 를 읽을 수 없습니다: {path}: {exc}") from exc
+    return keys
+
+
+def _write_keys(path: Path, keys: Sequence[tuple[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(["bid_ntce_no", "bid_ntce_ord"])
+        writer.writerows(keys)
+
+
 def _run_method_gates(
     *,
     base_repo: Path,
@@ -358,26 +389,58 @@ def _run_method_gates(
     as_of: str | None,
     work_dir: Path,
 ) -> tuple[Path, Path, tuple[tuple[Path, Path], ...], tuple[tuple[Path, Path], ...]]:
+    baseline_window = work_dir / "method_baseline_window.tsv"
+    candidate_window = work_dir / "method_candidate_window.tsv"
     baseline_snapshot = work_dir / "method_baseline.tsv"
     candidate_snapshot = work_dir / "method_candidate.tsv"
+    union_keys_path = work_dir / "method_union_keys.tsv"
     dump_command = ["uv", "run", "python", "scripts/judge_snapshot_diff.py", "dump"]
     if as_of is not None:
         dump_command.extend(["--as-of", as_of])
     _run_subprocess(
-        [*dump_command, "--output", str(baseline_snapshot)],
+        [*dump_command, "--output", str(baseline_window)],
         cwd=base_repo,
     )
-    # 후보 덤프는 기준 덤프의 공고 키 집합을 그대로 써서 판정만 다시 계산합니다.
     _run_subprocess(
-        [
-            *dump_command,
-            "--keys-input",
-            str(baseline_snapshot),
-            "--output",
-            str(candidate_snapshot),
-        ],
+        [*dump_command, "--output", str(candidate_window)],
         cwd=candidate_repo,
     )
+    base_keys = _snapshot_keys(baseline_window)
+    candidate_keys = _snapshot_keys(candidate_window)
+    candidate_window_details: dict[str, Any] | None = None
+    if base_keys is not None and candidate_keys is not None:
+        # 기준 창과 후보 창의 키를 모두 넣어 양쪽 덤프를 같은 집합으로 고정합니다.
+        # 기준에 없던 후보 신규 공고도 비교 대상에 들어가 판정 변경을 감사합니다.
+        base_key_set = set(base_keys)
+        new_keys = sorted(set(candidate_keys) - base_key_set)
+        union_keys = sorted(base_key_set | set(candidate_keys))
+        _write_keys(union_keys_path, union_keys)
+        for repo, output in (
+            (base_repo, baseline_snapshot),
+            (candidate_repo, candidate_snapshot),
+        ):
+            _run_subprocess(
+                [
+                    *dump_command,
+                    "--keys-input",
+                    str(union_keys_path),
+                    "--output",
+                    str(output),
+                ],
+                cwd=repo,
+            )
+        candidate_window_details = {
+            "baseline_window_count": len(base_keys),
+            "candidate_window_count": len(candidate_keys),
+            "new_count": len(new_keys),
+            "new_keys": [
+                {"bid_ntce_no": notice_no, "bid_ntce_ord": notice_ord}
+                for notice_no, notice_ord in new_keys
+            ],
+        }
+    else:
+        baseline_window.replace(baseline_snapshot)
+        candidate_window.replace(candidate_snapshot)
 
     diff_result = _run_subprocess(
         [
@@ -396,7 +459,10 @@ def _run_method_gates(
         accepted_returncodes=(0, 1),
     )
     snapshot_diff = work_dir / "method_diff.json"
-    _write_json(snapshot_diff, _parse_json_output(diff_result.stdout, "method snapshot diff"))
+    diff_payload = dict(_parse_json_output(diff_result.stdout, "method snapshot diff"))
+    if candidate_window_details is not None:
+        diff_payload["candidate_window"] = candidate_window_details
+    _write_json(snapshot_diff, diff_payload)
 
     eval_report_paths: list[tuple[Path, Path]] = []
     comparison_paths: list[Path] = []
