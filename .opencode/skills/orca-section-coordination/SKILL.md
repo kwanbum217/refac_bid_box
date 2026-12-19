@@ -916,3 +916,32 @@ DB 접속 키(`DATABASE_URL`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`,
 
 값을 문서나 커밋에 남기지 마십시오. `.env` 는 `.gitignore` 대상이라 커밋되지
 않지만, 워커에게 커밋 금지를 함께 지시하십시오.
+
+---
+
+## 11. 코디네이터 반복 작업 도구 (2026-12-16)
+
+상세 사용법은 [`docs/ops/coordinator_automation_tools_20261216.md`](../../../docs/ops/coordinator_automation_tools_20261216.md) 를 따릅니다.
+
+```bash
+# (a) worker-start 전 Capsule·증거 복사 + orca.capsule(--worktree) + 빈 셸만 닫기
+python3 scripts/orca_worktree_prep.py <워크트리> --repo <주 저장소> \
+  --task-id task_<id> --intent <intent_name> --evidence <증거 이름> --json
+
+# (b) docs/analysis/index.yaml 충돌을 경로 합집합·중복 제거로 해소
+python3 scripts/orca_analysis_index_merge.py --root <저장소> --json
+
+# (c) 브랜치 목록을 Level 1 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리
+python3 scripts/orca_merge_chain.py --repo <주 저장소> <branch1> <branch2> --json
+```
+
+- (a) 는 `.orca/dispatch_receipts/*.json` 과 `.orca/capsules/*/dispatch_receipt*.json` 에
+  기록된 기동 receipt 핸들과 `agentIdentity` 가 있는 창을 제외한 빈 셸만 닫습니다.
+  빈 셸 닫기를 건너뛰려면 `--no-close-shells` 를 씁니다.
+- (b) 는 같은 경로가 양쪽에 있으면 현재 쪽(ours)을 남기고 경로 정렬·`analysis-index-v1`
+  형식으로 다시 씁니다. `--dry-run` 으로 쓰기 없이 확인합니다.
+- (c) 는 실패·충돌 지점에서 멈추고 `stopped.step` 에 단계 이름을 남깁니다. 충돌 시
+  `git merge --abort` 로 main 작업 트리를 되돌린 뒤 이후 브랜치를 처리하지 않습니다.
+- (d) `scripts/orca_taskctl.py` `expand` 는 작업 트리 경계, git 금지, pi 워커, DB
+  실행기 형태, `worker_done` 거부 시 handoff 조항을 Intent 에 없으면 자동 삽입합니다.
+  Intent 에 이미 있는 조항은 앵커로 감지해 중복 삽입하지 않습니다.
