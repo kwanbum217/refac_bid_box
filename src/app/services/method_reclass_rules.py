@@ -7016,6 +7016,17 @@ def _registered_lowest_price_method() -> bool:
     return "최저가" in method and "적격심사" not in method
 
 
+def _price_only_guard_text(raw: str) -> str:
+    """머리글 줄과 다음 본문 줄을 가드 문맥으로 잇지 않도록 압축 텍스트를 만듭니다."""
+    parts: list[str] = []
+    for line in raw.splitlines():
+        compact = _normalize(line).compact
+        if not compact:
+            continue
+        parts.append("." if _method_reclass_plugin._is_heading_line(line) else compact)
+    return "".join(parts)
+
+
 def _r7_fallback_guarded(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> ReclassVerdict | None:
@@ -7025,7 +7036,7 @@ def _r7_fallback_guarded(
         return verdict
     if _registered_lowest_price_method():
         return verdict
-    document = ".".join(text.compact for _segment, text in prepared)
+    document = ".".join(_price_only_guard_text(segment.text) for segment, _text in prepared)
     if _method_reclass_plugin._PRICE_ONLY_DOCUMENT_GUARD.search(document) is not None and not any(
         _PARAGRAPH_NEGATION.search(text.compact) for _segment, text in prepared
     ):
@@ -7042,10 +7053,15 @@ def _r13_low_price_guarded(
         return verdict
     if _registered_lowest_price_method():
         return verdict
-    for segment, text in prepared:
+    for segment, _text in prepared:
         if segment.file_name != verdict.file_name or segment.location != verdict.location:
             continue
-        if _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(text.compact) is not None:
+        if (
+            _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(
+                _price_only_guard_text(segment.text)
+            )
+            is not None
+        ):
             return None
     return verdict
 
@@ -7079,7 +7095,7 @@ def _collect_document_evidence(
     document_price_only_guard = (
         not lowest_price_method
         and _method_reclass_plugin._PRICE_ONLY_DOCUMENT_GUARD.search(
-            ".".join(text.compact for text in texts)
+            ".".join(_price_only_guard_text(segment.text) for segment, _text in prepared)
         )
         is not None
         and not any(_PARAGRAPH_NEGATION.search(text.compact) for text in texts)
@@ -7127,7 +7143,10 @@ def _collect_document_evidence(
             negotiation.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         paragraph_price_only_guard = (
             not lowest_price_method
-            and _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(text.compact) is not None
+            and _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(
+                _price_only_guard_text(segment.text)
+            )
+            is not None
             and _PARAGRAPH_NEGATION.search(text.compact) is None
         )
         if (
