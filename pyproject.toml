@@ -257,7 +257,9 @@ recursive = true
 # pytest
 # ==========================================
 [tool.pytest.ini_options]
-addopts = "-p no:base_url"
+# 파일 단위 분배를 고정해야 고정 스키마를 쓰는 mysql_integration 모듈의 모듈 픽스처가
+# xdist worker 마다 동시에 실행되지 않습니다(tests/test_mysql_concurrency.py).
+addopts = "-p no:base_url --dist loadfile"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]

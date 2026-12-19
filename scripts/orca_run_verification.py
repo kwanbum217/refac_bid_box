@@ -20,13 +20,16 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess  # nosec B404 - Capsule 이 선언한 고정 명령만 쉘 없이 실행합니다
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -67,12 +70,50 @@ RESIDUAL_CONTROL_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\([A-Za-z0-9]|\x1b
 COUNT_KEYS = ("passed", "failed", "skipped")
 
 # 실행 기록 재사용 계약. 기록은 실행기만 쓰고, 게이트는 같은 tree/명령/깨끗한
-# 작업 트리/24시간 이내/종료 코드 0 조건을 모두 만족할 때만 재사용합니다.
-VERIFICATION_RECORDS_SCHEMA = "VERIFICATION_RECORDS_V1"
+# 작업 트리/24시간 이내/종료 코드 0 조건과 함께 검증 영향 입력 지문과 서명이
+# 일치할 때만 재사용합니다.
+VERIFICATION_RECORDS_SCHEMA = "VERIFICATION_RECORDS_V2"
 REUSE_MAX_AGE_SECONDS = 24 * 60 * 60
 DEFAULT_RECORDS_DIR = Path(".cache/verification_records")
 TREE_SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}")
 UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
+RECORD_SIGNING_KEY_FILENAME = "orca_verification_records.key"
+SIGNED_RECORD_FIELDS = (
+    "tree",
+    "command",
+    "exit_code",
+    "worktree_clean",
+    "executed_at",
+    "summary",
+    "passed",
+    "failed",
+    "skipped",
+    "inputs_fingerprint",
+)
+# 검증 영향 입력 지문에서 제외하는 캐시·빌드·런타임 산출물 디렉터리. 이 밖의
+# gitignore 대상 파일(예: .env, 로컬 비밀, 색인)은 모두 지문에 포함합니다.
+IGNORED_INPUT_EXCLUDED_PARTS = frozenset(
+    {
+        ".git",
+        ".cache",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".hypothesis",
+        ".tox",
+        ".nox",
+        ".orca",
+        "catboost_info",
+        "htmlcov",
+        "logs",
+    }
+)
+IGNORED_INPUT_EXCLUDED_SUFFIXES = (".egg-info", ".dist-info")
+IGNORED_INPUT_CONTENT_HASH_LIMIT = 2 * 1024 * 1024
 
 
 def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
@@ -156,20 +197,129 @@ def worktree_is_clean(repo: Path) -> bool:
     return code == 0 and not stdout.strip()
 
 
-def verification_records_dir(repo: Path, *, git_common_dir: str = "") -> Path:
-    """주 저장소 공통 위치 .cache/verification_records 를 git-common-dir 기준으로 해소합니다."""
+def _git_common_dir(repo: Path, *, git_common_dir: str = "") -> Path | None:
+    """git-common-dir 의 절대 경로를 돌려줍니다. git 저장소가 아니면 None 입니다."""
     raw_common = git_common_dir.strip()
     if not raw_common:
         code, stdout, _stderr = _run(["git", "rev-parse", "--git-common-dir"], repo, 60)
-        if code == 0:
-            raw_common = stdout.strip()
+        if code != 0:
+            return None
+        raw_common = stdout.strip()
+    if not raw_common:
+        return None
     base = Path(repo).resolve()
-    if raw_common:
-        common = Path(raw_common)
-        common = (base / common).resolve() if not common.is_absolute() else common.resolve()
+    common = Path(raw_common)
+    common = (base / common).resolve() if not common.is_absolute() else common.resolve()
+    return common
+
+
+def verification_records_dir(repo: Path, *, git_common_dir: str = "") -> Path:
+    """주 저장소 공통 위치 .cache/verification_records 를 git-common-dir 기준으로 해소합니다."""
+    base = Path(repo).resolve()
+    common = _git_common_dir(repo, git_common_dir=git_common_dir)
+    if common is not None:
         repo_root = common.parent if common.name == ".git" else common
         return repo_root / DEFAULT_RECORDS_DIR
     return base / DEFAULT_RECORDS_DIR
+
+
+def _is_excluded_input_path(relative_path: str) -> bool:
+    """지문에서 제외할 캐시·빌드·런타임 산출물 경로인지 판정합니다."""
+    for part in PurePosixPath(relative_path).parts:
+        if part in IGNORED_INPUT_EXCLUDED_PARTS:
+            return True
+        if any(part.endswith(suffix) for suffix in IGNORED_INPUT_EXCLUDED_SUFFIXES):
+            return True
+    return False
+
+
+def verification_inputs_fingerprint(repo: Path) -> str:
+    """gitignore 대상 검증 입력(예: .env)의 내용 지문을 돌려줍니다.
+
+    추적 파일은 tree 해시가 이미 다루므로 여기서는 gitignore 로 숨은 입력만
+    지문에 넣습니다. git 호출이 실패하면 빈 문자열을 돌려주고 재사용 판정은
+    fail-closed 로 거부합니다.
+    """
+    code, stdout, _stderr = _run(
+        ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        repo,
+        120,
+    )
+    if code != 0:
+        return ""
+    base = Path(repo)
+    digest = hashlib.sha256()
+    entries = sorted(path for path in stdout.split("\0") if path)
+    for relative_path in entries:
+        if _is_excluded_input_path(relative_path):
+            continue
+        full_path = base / relative_path
+        digest.update(relative_path.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            stat = full_path.stat()
+        except OSError:
+            digest.update(b"missing\0")
+            continue
+        if stat.st_size <= IGNORED_INPUT_CONTENT_HASH_LIMIT:
+            try:
+                content_digest = hashlib.sha256(full_path.read_bytes()).hexdigest()
+            except OSError:
+                digest.update(f"unreadable:{stat.st_size}:{stat.st_mtime_ns}".encode())
+            else:
+                digest.update(f"file:{stat.st_size}:{content_digest}".encode())
+        else:
+            digest.update(f"large:{stat.st_size}:{stat.st_mtime_ns}".encode())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _signing_key(repo: Path, *, create: bool) -> bytes | None:
+    """실행 기록 서명 키를 주 저장소 git 공통 디렉터리에서 읽습니다.
+
+    키는 작업 트리 밖(.git)에 두어 .cache 기록 JSON 만 손으로 만든 것으로는
+    유효한 서명을 만들 수 없게 합니다. 키가 없거나 손상되면 fail-closed 입니다.
+    """
+    common = _git_common_dir(repo)
+    if common is None or not common.is_dir():
+        return None
+    key_path = common / RECORD_SIGNING_KEY_FILENAME
+    try:
+        if key_path.is_file():
+            raw = key_path.read_text(encoding="utf-8").strip()
+            return raw.encode("utf-8") if len(raw) >= 32 else None
+        if not create:
+            return None
+        secret = secrets.token_hex(32)
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raw = key_path.read_text(encoding="utf-8").strip()
+            return raw.encode("utf-8") if len(raw) >= 32 else None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(secret + "\n")
+        return secret.encode("utf-8")
+    except OSError:
+        return None
+
+
+def _record_signature(record: dict[str, Any], key: bytes) -> str:
+    """서명 대상 필드의 정규 JSON 에 대한 HMAC-SHA256 hex 를 돌려줍니다."""
+    payload = json.dumps(
+        {field: record.get(field) for field in SIGNED_RECORD_FIELDS},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def record_signature_valid(record: dict[str, Any], key: bytes) -> bool:
+    """기록의 서명이 저장소 서명 키와 일치하는지 확인합니다."""
+    signature = record.get("signature")
+    if not isinstance(signature, str) or not signature:
+        return False
+    return hmac.compare_digest(signature, _record_signature(record, key))
 
 
 def normalize_command(command: str) -> str:
@@ -208,10 +358,19 @@ def load_tree_records(
         return []
     if not isinstance(data, dict) or data.get("tree") != tree:
         return []
+    if data.get("schema") != VERIFICATION_RECORDS_SCHEMA:
+        return []
     records = data.get("records")
     if not isinstance(records, list):
         return []
-    return [record for record in records if isinstance(record, dict)]
+    key = _signing_key(repo, create=False)
+    if key is None:
+        return []
+    return [
+        record
+        for record in records
+        if isinstance(record, dict) and record_signature_valid(record, key)
+    ]
 
 
 def make_verification_record(
@@ -225,6 +384,7 @@ def make_verification_record(
     passed: int = 0,
     failed: int = 0,
     skipped: int = 0,
+    inputs_fingerprint: str = "",
 ) -> dict[str, Any]:
     """공용 실행 기록 파일에 저장할 항목 하나를 만듭니다."""
     return {
@@ -237,6 +397,7 @@ def make_verification_record(
         "passed": int(passed),
         "failed": int(failed),
         "skipped": int(skipped),
+        "inputs_fingerprint": inputs_fingerprint,
     }
 
 
@@ -246,13 +407,24 @@ def append_verification_record(
     *,
     records_dir: Path | None = None,
 ) -> Path | None:
-    """명령 실행 기록을 .cache/verification_records/<tree>.json 에 덧붙입니다."""
+    """명령 실행 기록을 서명해 .cache/verification_records/<tree>.json 에 덧붙입니다."""
     tree = str(record.get("tree", "")).strip()
     if not TREE_SHA_RE.fullmatch(tree):
         return None
+    key = _signing_key(repo, create=True)
+    if key is None:
+        return None
+    fingerprint = str(record.get("inputs_fingerprint", "")).strip()
+    if not fingerprint:
+        fingerprint = verification_inputs_fingerprint(repo)
+    if not fingerprint:
+        return None
+    signed_record = dict(record)
+    signed_record["inputs_fingerprint"] = fingerprint
+    signed_record["signature"] = _record_signature(signed_record, key)
     path = verification_record_path(repo, tree, records_dir=records_dir)
     existing = load_tree_records(repo, tree, records_dir=records_dir)
-    existing.append(record)
+    existing.append(signed_record)
     payload = {
         "schema": VERIFICATION_RECORDS_SCHEMA,
         "tree": tree,
@@ -292,12 +464,17 @@ def record_reuse_verdict(
     command: str,
     now: datetime.datetime | None = None,
     max_age_seconds: int = REUSE_MAX_AGE_SECONDS,
+    inputs_fingerprint: str = "",
 ) -> tuple[bool, str]:
     """기록 한 건이 재사용 조건을 모두 만족하는지 판정합니다."""
     if str(record.get("tree", "")).strip() != tree:
         return False, "tree 불일치"
     if not commands_match(str(record.get("command", "")), command):
         return False, "명령 불일치"
+    if not inputs_fingerprint:
+        return False, "검증 입력 지문 없음"
+    if str(record.get("inputs_fingerprint", "")).strip() != inputs_fingerprint:
+        return False, "검증 입력 지문 불일치"
     if record.get("worktree_clean") is not True:
         return False, "작업 트리가 깨끗하지 않음"
     try:
@@ -331,6 +508,9 @@ def find_reusable_record(
     """같은 tree 의 마지막 명령 기록이 재사용 가능할 때만 그 기록을 돌려줍니다."""
     if not TREE_SHA_RE.fullmatch(tree):
         return None
+    fingerprint = verification_inputs_fingerprint(repo)
+    if not fingerprint:
+        return None
     records = load_tree_records(repo, tree, records_dir=records_dir)
     matching = [
         record for record in records if commands_match(str(record.get("command", "")), command)
@@ -338,7 +518,13 @@ def find_reusable_record(
     if not matching:
         return None
     latest = matching[-1]
-    reusable, _reason = record_reuse_verdict(latest, tree=tree, command=command, now=now)
+    reusable, _reason = record_reuse_verdict(
+        latest,
+        tree=tree,
+        command=command,
+        now=now,
+        inputs_fingerprint=fingerprint,
+    )
     return latest if reusable else None
 
 
@@ -356,7 +542,7 @@ def record_command_result(
     skipped: int = 0,
     records_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """실행 결과를 공용 기록 형식으로 만들어 저장합니다."""
+    """실행 결과를 공용 기록 형식으로 만들어 서명 저장합니다."""
     record = make_verification_record(
         tree=tree,
         command=command,
@@ -367,6 +553,7 @@ def record_command_result(
         passed=passed,
         failed=failed,
         skipped=skipped,
+        inputs_fingerprint=verification_inputs_fingerprint(repo),
     )
     append_verification_record(repo, record, records_dir=records_dir)
     return record

@@ -7,10 +7,13 @@
 from __future__ import annotations
 
 import datetime
+import importlib.util
 import inspect
 import json
 import os
 import subprocess
+import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -42,7 +45,7 @@ def _make_repo(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
-    payload = {".gitignore": ".cache/\n", "app.txt": "v1\n"}
+    payload = {".gitignore": ".cache/\n.env\n", "app.txt": "v1\n"}
     if files:
         payload.update(files)
     for rel, content in payload.items():
@@ -68,34 +71,22 @@ def _write_record(
     executed_at: str | None = None,
     summary: str = "10 passed in 0.10s",
 ) -> Path:
+    from scripts import orca_run_verification as vr
+
     timestamp = executed_at or datetime.datetime.now(UTC).isoformat()
-    record = {
-        "tree": tree,
-        "command": command,
-        "exit_code": exit_code,
-        "worktree_clean": worktree_clean,
-        "executed_at": timestamp,
-        "summary": summary,
-        "passed": 10,
-        "failed": 0,
-        "skipped": 0,
-    }
-    path = repo / ".cache" / "verification_records" / f"{tree}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema": "VERIFICATION_RECORDS_V1",
-                "tree": tree,
-                "records": [record],
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
+    vr.record_command_result(
+        repo,
+        tree=tree,
+        command=command,
+        exit_code=exit_code,
+        worktree_clean=worktree_clean,
+        executed_at=timestamp,
+        summary=summary,
+        passed=10,
+        failed=0,
+        skipped=0,
     )
-    return path
+    return repo / ".cache" / "verification_records" / f"{tree}.json"
 
 
 def test_verification_records_dir_uses_git_common_dir(tmp_path: Path):
@@ -135,21 +126,27 @@ def test_runner_records_tree_clean_time_and_shared_record(
     record_path = repo / ".cache" / "verification_records" / f"{tree}.json"
     assert record_path.is_file()
     payload = json.loads(record_path.read_text(encoding="utf-8"))
+    assert hasattr(vr, "verification_inputs_fingerprint")
+    assert payload["schema"] == vr.VERIFICATION_RECORDS_SCHEMA
     record = payload["records"][-1]
     assert record["tree"] == tree
     assert record["command"] == FULL_CMD
     assert record["worktree_clean"] is True
     assert record["executed_at"] == entry["executed_at"]
     assert record["exit_code"] == 0
+    assert record["inputs_fingerprint"] == vr.verification_inputs_fingerprint(repo)
+    assert record["signature"]
 
 
 @pytest.mark.parametrize("mutation", ["tree", "command", "dirty", "old", "failed"])
 def test_reuse_rejects_stale_or_mismatched_records(tmp_path: Path, mutation: str):
     from scripts import orca_run_verification as vr
 
-    assert hasattr(vr, "find_reusable_record")
+    assert hasattr(vr, "verification_inputs_fingerprint")
+    assert "inputs_fingerprint" in inspect.signature(vr.record_reuse_verdict).parameters
     repo = _make_repo(tmp_path)
     tree = _tree(repo)
+    fingerprint = vr.verification_inputs_fingerprint(repo)
     old_time = (datetime.datetime.now(UTC) - datetime.timedelta(hours=25)).isoformat()
     record = {
         "tree": tree,
@@ -158,6 +155,7 @@ def test_reuse_rejects_stale_or_mismatched_records(tmp_path: Path, mutation: str
         "worktree_clean": True,
         "executed_at": datetime.datetime.now(UTC).isoformat(),
         "summary": "10 passed in 0.10s",
+        "inputs_fingerprint": fingerprint,
     }
     if mutation == "tree":
         record["tree"] = "0" * 40
@@ -169,12 +167,97 @@ def test_reuse_rejects_stale_or_mismatched_records(tmp_path: Path, mutation: str
         record["executed_at"] = old_time
     elif mutation == "failed":
         record["exit_code"] = 1
+    reusable, _reason = vr.record_reuse_verdict(
+        record,
+        tree=tree,
+        command=FULL_CMD,
+        inputs_fingerprint=fingerprint,
+    )
+    assert reusable is False
+
+
+def test_reuse_rejects_forged_and_unsupported_schema_records(tmp_path: Path):
+    from scripts import orca_run_verification as vr
+
+    assert hasattr(vr, "record_signature_valid")
+    repo = _make_repo(tmp_path)
+    tree = _tree(repo)
+    fingerprint = vr.verification_inputs_fingerprint(repo)
+    record = {
+        "tree": tree,
+        "command": FULL_CMD,
+        "exit_code": 0,
+        "worktree_clean": True,
+        "executed_at": datetime.datetime.now(UTC).isoformat(),
+        "summary": "10 passed in 0.10s",
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "inputs_fingerprint": fingerprint,
+    }
     path = repo / ".cache" / "verification_records" / f"{tree}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"schema": "VERIFICATION_RECORDS_V1", "tree": tree, "records": [record]}),
+        json.dumps(
+            {
+                "schema": vr.VERIFICATION_RECORDS_SCHEMA,
+                "tree": tree,
+                "records": [record],
+            }
+        ),
         encoding="utf-8",
     )
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema": vr.VERIFICATION_RECORDS_SCHEMA,
+                "tree": tree,
+                "records": [{**record, "signature": "0" * 64}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+    vr.record_command_result(
+        repo,
+        tree=tree,
+        command=FULL_CMD,
+        exit_code=0,
+        worktree_clean=True,
+        executed_at=datetime.datetime.now(UTC).isoformat(),
+        summary="10 passed in 0.10s",
+        passed=10,
+    )
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is not None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["schema"] = "VERIFICATION_RECORDS_V0"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+
+def test_reuse_rejects_changed_ignored_input(tmp_path: Path):
+    from scripts import orca_run_verification as vr
+
+    assert hasattr(vr, "verification_inputs_fingerprint")
+    repo = _make_repo(tmp_path)
+    tree = _tree(repo)
+    (repo / ".env").write_text("SECRET=one\n", encoding="utf-8")
+    vr.record_command_result(
+        repo,
+        tree=tree,
+        command=FULL_CMD,
+        exit_code=0,
+        worktree_clean=True,
+        executed_at=datetime.datetime.now(UTC).isoformat(),
+        summary="10 passed in 0.10s",
+        passed=10,
+    )
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is not None
+    (repo / ".env").write_text("SECRET=two\n", encoding="utf-8")
+    assert vr.worktree_is_clean(repo) is True
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
 
 
@@ -201,6 +284,34 @@ def test_level1_gate_reuses_record_for_same_tree(tmp_path: Path, monkeypatch: py
     assert calls == []
     assert result.raw_data["results"][0].get("reused") is True
     assert "reused " in result.details[0]
+
+
+def test_level1_gate_rejects_reuse_after_ignored_input_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo = _make_repo(tmp_path)
+    from scripts import orca_level1_gate as gate
+
+    (repo / ".env").write_text("SECRET=one\n", encoding="utf-8")
+    tree = _tree(repo)
+    _write_record(repo, tree=tree)
+    (repo / ".env").write_text("SECRET=two\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run_command_safe(argv: list[str], cwd: Path, timeout: int):
+        calls.append(list(argv))
+        return 0, "10 passed in 0.10s", "", False
+
+    monkeypatch.setattr(gate, "run_command_safe", fake_run_command_safe)
+    result = gate.run_gate3_tests(
+        [],
+        repo,
+        commands=[FULL_CMD],
+        capabilities={gate.CAP_BACKEND_PYTEST},
+    )
+    assert result.status == "pass"
+    assert len(calls) == 1
+    assert result.raw_data["results"][0].get("reused") is not True
 
 
 def test_gate3_fresh_execution_records_result_for_next_gate(
@@ -317,3 +428,125 @@ def test_premerge_record_reuses_existing_record(tmp_path: Path, monkeypatch: pyt
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert evidence["reused"] is True
     assert evidence["tree"] == _tree(repo)
+
+
+def test_premerge_rejects_reuse_after_ignored_input_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from scripts import premerge_full_suite_gate as premerge
+
+    repo = _make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    (repo / ".env").write_text("SECRET=one\n", encoding="utf-8")
+    head_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _write_record(repo, tree=_tree(repo), command=CANONICAL_CMD)
+    (repo / ".env").write_text("SECRET=two\n", encoding="utf-8")
+
+    code, message = premerge.verify_premerge_gate(
+        target_branch="main",
+        evidence_path=repo / "missing_evidence.json",
+        source_commit=head_sha,
+        commit_source="merge",
+        runner=premerge.run_process,
+    )
+    assert code == 1
+    assert "reused " not in message
+
+    pytest_calls: list[list[str]] = []
+
+    def fake_runner(cmd):
+        cmd_list = list(cmd)
+        if cmd_list[:3] == ["uv", "run", "pytest"]:
+            pytest_calls.append(cmd_list)
+            return subprocess.CompletedProcess(
+                cmd_list, 0, stdout="12 passed in 0.20s\n", stderr=""
+            )
+        return premerge.run_process(cmd)
+
+    code2, message2 = premerge.record_evidence(
+        evidence_path=repo / "evidence.json", runner=fake_runner
+    )
+    assert code2 == 0, message2
+    assert pytest_calls
+    assert "reused " not in message2
+
+
+def test_conftest_forces_file_level_distribution(monkeypatch: pytest.MonkeyPatch):
+    repo_root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "repo_conftest", repo_root / "tests" / "conftest.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    conftest_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest_module)
+    assert hasattr(conftest_module, "pytest_configure")
+
+    class _Option:
+        numprocesses = "auto"
+        dist = "load"
+
+    class _Config:
+        option = _Option()
+
+    monkeypatch.setenv("MYSQL_TEST_URL", "mysql+pymysql://user:pass@127.0.0.1:3306/probe")
+    fake_config = _Config()
+    conftest_module.pytest_configure(fake_config)
+    assert fake_config.option.dist == "loadfile"
+
+
+def test_xdist_keeps_fixed_schema_module_on_one_worker(tmp_path: Path):
+    repo_root = Path(__file__).resolve().parent.parent
+    config = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    addopts = config["tool"]["pytest"]["ini_options"]["addopts"]
+    addopts_parts = addopts.split()
+    assert "--dist" in addopts_parts
+    assert addopts_parts[addopts_parts.index("--dist") + 1] in {"loadfile", "loadgroup"}
+
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    probe = probe_dir / "test_worker_affinity.py"
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n\n"
+        "def _log(name):\n"
+        "    with Path(os.environ['XDIST_WORKER_LOG']).open('a', encoding='utf-8') as handle:\n"
+        "        handle.write(f\"{name}:{os.environ.get('PYTEST_XDIST_WORKER', 'main')}\\n\")\n\n"
+        "def test_first():\n"
+        "    _log('first')\n\n"
+        "def test_second():\n"
+        "    _log('second')\n",
+        encoding="utf-8",
+    )
+    worker_log = tmp_path / "workers.log"
+    env = {
+        **os.environ,
+        "XDIST_WORKER_LOG": str(worker_log),
+        "MYSQL_TEST_URL": "mysql+pymysql://user:pass@127.0.0.1:3306/probe",
+    }
+    proc = subprocess.run(  # noqa: S603 - 고정 pytest 인자 목록입니다
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(probe),
+            "-q",
+            "-n",
+            "2",
+            "-c",
+            str(repo_root / "pyproject.toml"),
+            "-p",
+            "no:cacheprovider",
+        ],
+        cwd=str(probe_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [line for line in worker_log.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 2
+    workers = {line.split(":", 1)[1] for line in lines}
+    assert len(workers) == 1, f"같은 파일이 여러 xdist worker 로 나뉘었습니다: {sorted(workers)}"

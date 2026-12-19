@@ -718,6 +718,14 @@ premerge 전량 시험 게이트는 병합 결과 트리(`git write-tree`)를 �
 `pytest-xdist` 를 dev 그룹에 두어 `-n auto` 병렬 실행으로 소요를 줄이되, 공유
 자원으로 병렬에서 깨지는 시험은 표지나 고정으로 격리하고 단언은 약화하지 않습니다.
 
+### 4.3.2 검증 입력 지문과 기록 서명, MySQL xdist 파일 분배 (2026-12-19)
+
+4.3.1 의 재사용 조건에 두 가지 신뢰 경계를 더합니다.
+
+- **검증 입력 지문**: 기록에 `inputs_fingerprint` 를 남기고, 재사용 시 현재 작업 트리의 gitignore 대상 검증 입력(`.env`, 로컬 색인 등 `git ls-files --others --ignored --exclude-standard`)의 내용 지문과 대조합니다. `.cache`, `.venv`, `node_modules`, `__pycache__`, 각종 캐시, `.orca`, `*.egg-info` 같은 산출물만 제외하며, 지문 계산 실패는 fail-closed 로 재사용 거부입니다.
+- **기록 서명**: 기록 파일은 작업 트리 밖 git 공통 디렉터리 `.git/orca_verification_records.key` 의 키로 HMAC-SHA256 서명합니다. 스키마(`VERIFICATION_RECORDS_V2`) 불일치, 서명 없음·불일치, 손으로 만든 `.cache` JSON 기록은 재사용하지 않습니다.
+- **xdist 파일 단위 분배**: `pyproject.toml` `addopts` 에 `--dist loadfile` 을 고정하고 `tests/conftest.py` `pytest_configure` 도 파일 단위가 아니면 파일 단위로 강제합니다. `tests/test_mysql_concurrency.py` 의 고정 `concurrency_test` 스키마 모듈 픽스처가 worker 마다 동시에 DROP/CREATE 하지 않게 하기 위함입니다.
+
 ## 5. 상태 표현과 인수인계
 
 사용자에게는 다음 상태를 구분하여 보고합니다.
