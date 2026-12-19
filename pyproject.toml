@@ -62,6 +62,7 @@ dev = [
     "pytest-cov>=5.0.0",
     "pytest-playwright>=0.5.0",
     "pytest-timeout==2.4.0",
+    "pytest-xdist>=3.6.0",
     "ruff>=0.6.0",
     "bandit>=1.7.0",
     "pre-commit>=3.7.0",
@@ -256,7 +257,9 @@ recursive = true
 # pytest
 # ==========================================
 [tool.pytest.ini_options]
-addopts = "-p no:base_url"
+# 파일 단위 분배를 고정해야 고정 스키마를 쓰는 mysql_integration 모듈의 모듈 픽스처가
+# xdist worker 마다 동시에 실행되지 않습니다(tests/test_mysql_concurrency.py).
+addopts = "-p no:base_url --dist loadfile"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]

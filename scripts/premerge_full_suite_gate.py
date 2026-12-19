@@ -148,6 +148,50 @@ def resolve_evidence_path(
     return (Path.cwd() / DEFAULT_EVIDENCE_PATH).resolve()
 
 
+def _records_helpers():
+    """공용 실행 기록 모듈을 지연 import 합니다."""
+    try:
+        from scripts import orca_run_verification as verification_records
+    except ImportError:
+        root = Path(__file__).resolve().parent.parent
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from scripts import orca_run_verification as verification_records
+    return verification_records
+
+
+def _get_tree_sha_runner(runner: Runner, ref: str) -> str:
+    """runner 로 ref 의 tree 해시를 조회하고 40~64자 hex 일 때만 돌려줍니다."""
+    proc = runner(["git", "rev-parse", ref])
+    tree = (proc.stdout or "").strip()
+    if proc.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40,64}", tree):
+        return tree
+    return ""
+
+
+def _get_merge_result_tree(runner: Runner) -> str:
+    """병합 중 인덱스가 나타내는 병합 결과 트리(git write-tree)를 조회합니다."""
+    proc = runner(["git", "write-tree"])
+    tree = (proc.stdout or "").strip()
+    if proc.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40,64}", tree):
+        return tree
+    return ""
+
+
+def _worktree_clean_runner(runner: Runner) -> bool:
+    """runner 로 작업 트리가 깨끗한지 확인합니다."""
+    proc = runner(["git", "status", "--porcelain"])
+    return proc.returncode == 0 and not (proc.stdout or "").strip()
+
+
+def _resolve_records_dir_runner(runner: Runner) -> Path:
+    """runner 의 git-common-dir 기준으로 공용 실행 기록 디렉터리를 해소합니다."""
+    proc = runner(["git", "rev-parse", "--git-common-dir"])
+    common = (proc.stdout or "").strip() if proc.returncode == 0 else ""
+    helper = _records_helpers()
+    return helper.verification_records_dir(Path.cwd(), git_common_dir=common)
+
+
 def get_merge_head_sha(runner: Runner = run_process) -> tuple[str | None, str]:
     """prepare-commit-msg 훅 문맥에서 병합 대상 커밋(MERGE_HEAD) SHA를 조회합니다.
 
@@ -218,6 +262,7 @@ def verify_premerge_gate(
     source_commit: str | None = None,
     commit_source: str | None = "merge",
     runner: Runner = run_process,
+    no_reuse: bool = False,
 ) -> tuple[int, str]:
     """main 브랜치 병합 시점에 전량 테스트 통과 증거를 검증합니다."""
     # 1. 단일 우회 수단 검사
@@ -278,6 +323,25 @@ def verify_premerge_gate(
         if ci_repair_reason:
             print(status_message, file=sys.stdout)
 
+    # 4b. 병합 결과 트리 기준 실행 기록 재사용 검사
+    merge_tree = _get_merge_result_tree(runner)
+    if not no_reuse and merge_tree:
+        helper = _records_helpers()
+        records_dir = _resolve_records_dir_runner(runner)
+        reused_record = helper.find_reusable_record(
+            Path.cwd(),
+            tree=merge_tree,
+            command=" ".join(CANONICAL_FULL_SUITE_CMD),
+            records_dir=records_dir,
+        )
+        if reused_record is not None:
+            reused_at = str(reused_record.get("executed_at") or "")
+            return (
+                0,
+                "[premerge-gate] 전량 테스트 기록 재사용 ("
+                f"reused {reused_at}, tree: {merge_tree[:8]}, exit_code: 0)",
+            )
+
     # 5. 증거 경로 해소 및 로드
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)
     evidence, errors = load_evidence(resolved_path)
@@ -310,25 +374,37 @@ def verify_premerge_gate(
     if ev_exit_code != 0:
         return 1, f"전량 테스트 증거의 종료 코드가 0이 아닙니다 (exit_code: {ev_exit_code})."
 
-    # 8. 증거 필드 검증: commit 일치 여부
+    # 8. 증거 필드 검증: 병합 결과 트리 또는 커밋 일치 여부
     ev_commit = str(evidence.get("commit", "")).strip()
     if not ev_commit:
         return 1, "전량 테스트 증거에 커밋 해시(commit)가 누락되었거나 비어 있습니다."
 
     ev_commit_proc = runner(["git", "rev-parse", "--verify", f"{ev_commit}^{{commit}}"])
     if ev_commit_proc.returncode != 0 or not ev_commit_proc.stdout.strip():
-        if ev_commit != merge_sha:
-            return 1, (
-                f"전량 테스트 증거의 커밋({ev_commit})이 "
-                f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
-            )
+        resolved_ev_commit = ev_commit
     else:
         resolved_ev_commit = ev_commit_proc.stdout.strip()
-        if resolved_ev_commit != merge_sha:
-            return 1, (
-                f"전량 테스트 증거의 커밋({resolved_ev_commit})이 "
-                f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
-            )
+
+    # 증거 커밋이 병합 대상(MERGE_HEAD)과 같으면 기존 동작대로 통과합니다.
+    # main 이 브랜치 분기 뒤 앞서 나가 병합 결과 트리가 달라도 작업 브랜치 HEAD 로
+    # 기록한 증거는 유효합니다. 병합 결과 트리 일치는 아래 재사용 판정에서만 요구합니다.
+    commit_verified = resolved_ev_commit == merge_sha
+    tree_verified = False
+    if not commit_verified and merge_tree:
+        ev_tree = _get_tree_sha_runner(runner, f"{ev_commit}^{{tree}}")
+        if ev_tree:
+            if ev_tree != merge_tree:
+                return 1, (
+                    f"전량 테스트 증거의 트리({ev_tree[:8]})가 "
+                    f"병합 결과 트리({merge_tree[:8]})와 일치하지 않습니다."
+                )
+            tree_verified = True
+
+    if not commit_verified and not tree_verified:
+        return 1, (
+            f"전량 테스트 증거의 커밋({resolved_ev_commit})이 "
+            f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
+        )
 
     return 0, f"[premerge-gate] 전량 테스트 증거 검증 통과 (commit: {merge_sha[:8]}, exit_code: 0)"
 
@@ -340,6 +416,7 @@ def record_evidence(
     *,
     evidence_path: Path | None = None,
     runner: Runner = run_process,
+    no_reuse: bool = False,
 ) -> tuple[int, str]:
     """현재 HEAD 커밋에 대해 전량 테스트를 실행하고 공통 증거 파일에 기록합니다."""
     head_proc = runner(["git", "rev-parse", "--verify", "HEAD"])
@@ -353,9 +430,64 @@ def record_evidence(
     target_path = resolve_evidence_path(evidence_path, runner=runner)
 
     cmd = list(CANONICAL_FULL_SUITE_CMD)
-    print(f"[premerge-gate] 전량 테스트 실행 중: {' '.join(cmd)}")
+    canonical_cmd = " ".join(cmd)
+    helper = _records_helpers()
+    head_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+    clean_before = _worktree_clean_runner(runner)
+    records_dir = _resolve_records_dir_runner(runner)
+    reused_record = None
+    if not no_reuse and head_tree and clean_before:
+        reused_record = helper.find_reusable_record(
+            Path.cwd(),
+            tree=head_tree,
+            command=canonical_cmd,
+            records_dir=records_dir,
+        )
+
+    if reused_record is not None:
+        reused_at = str(reused_record.get("executed_at") or "")
+        summary_line = str(reused_record.get("summary") or "")
+        evidence_data = {
+            "suite": "full",
+            "target": "tests/",
+            "commit": head_sha,
+            "branch": branch_name,
+            "tree": head_tree,
+            "worktree_clean": True,
+            "exit_code": 0,
+            "passed": int(reused_record.get("passed", 0) or 0),
+            "failed": int(reused_record.get("failed", 0) or 0),
+            "skipped": int(reused_record.get("skipped", 0) or 0),
+            "summary": summary_line,
+            "command": canonical_cmd,
+            "failed_tests": [],
+            "failed_tests_truncated": False,
+            "recorded_at": reused_at,
+            "executed_at": reused_at,
+            "reused": True,
+            "reused_at": reused_at,
+        }
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(
+                json.dumps(evidence_data, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            return 1, f"증거 파일 작성 실패 ({target_path}): {exc}"
+        return 0, (
+            f"[premerge-gate] 전량 테스트 통과 및 증거 기록 완료 "
+            f"(reused {reused_at})\n"
+            f"  commit: {head_sha[:8]}\n"
+            f"  summary: {summary_line}\n"
+            f"  file: {target_path}"
+        )
+
+    print(f"[premerge-gate] 전량 테스트 실행 중: {canonical_cmd}")
+    executed_at = datetime.datetime.now(UTC_TZ).isoformat()
 
     test_proc = runner(cmd)
+    clean_after = _worktree_clean_runner(runner)
     combined_output = test_proc.stdout + "\n" + test_proc.stderr
     summary_line = ""
     for line in reversed(combined_output.splitlines()):
@@ -378,15 +510,18 @@ def record_evidence(
         "target": "tests/",
         "commit": head_sha,
         "branch": branch_name,
+        "tree": head_tree,
+        "worktree_clean": bool(clean_before and clean_after),
         "exit_code": test_proc.returncode,
         "passed": counts["passed"],
         "failed": counts["failed"],
         "skipped": counts["skipped"],
         "summary": summary_line,
-        "command": " ".join(cmd),
+        "command": canonical_cmd,
         "failed_tests": recorded_failed_tests,
         "failed_tests_truncated": failed_tests_truncated,
-        "recorded_at": datetime.datetime.now(UTC_TZ).isoformat(),
+        "recorded_at": executed_at,
+        "executed_at": executed_at,
     }
 
     try:
@@ -396,6 +531,21 @@ def record_evidence(
         )
     except OSError as exc:
         return 1, f"증거 파일 작성 실패 ({target_path}): {exc}"
+
+    if head_tree:
+        helper.record_command_result(
+            Path.cwd(),
+            tree=head_tree,
+            command=canonical_cmd,
+            exit_code=test_proc.returncode,
+            worktree_clean=bool(clean_before and clean_after),
+            executed_at=executed_at,
+            summary=summary_line,
+            passed=counts["passed"],
+            failed=counts["failed"],
+            skipped=counts["skipped"],
+            records_dir=records_dir,
+        )
 
     if test_proc.returncode != 0:
         lines = [
@@ -500,6 +650,11 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="검증할 소스 커밋 SHA (미지정 시 git MERGE_HEAD 사용)",
     )
     parser.add_argument(
+        "--no-reuse",
+        action="store_true",
+        help="같은 tree 의 전량 테스트 실행 기록이 있어도 재사용하지 않고 다시 실행합니다.",
+    )
+    parser.add_argument(
         "--commit-source",
         dest="opt_commit_source",
         default=None,
@@ -520,6 +675,7 @@ def main(
         code, message = record_evidence(
             evidence_path=args.evidence_path,
             runner=runner,
+            no_reuse=args.no_reuse,
         )
     else:
         commit_src: str | None
@@ -538,6 +694,7 @@ def main(
             source_commit=args.source_commit,
             commit_source=commit_src,
             runner=runner,
+            no_reuse=args.no_reuse,
         )
 
     stream = sys.stdout if code == 0 else sys.stderr

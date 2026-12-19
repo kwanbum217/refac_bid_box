@@ -709,6 +709,76 @@ Task 의 검증 결과를 기다릴 이유가 없습니다. `worker_done` 을 ac
 Meilisearch 색인, 서빙 트리)을 점유할 때입니다. 그때는 그 검증만 직렬로 돌리고
 나머지는 계속 병렬로 둡니다.
 
+### 4.3.1 검증 실행 기록 재사용과 전량 시험 반복 제거 (2026-12-18)
+
+같은 커밋 트리에서 이미 통과한 검증은 다시 실행하지 않습니다. 검증 실행기
+`scripts/orca_run_verification.py` 와 게이트 3 및 premerge 전량 시험 게이트는
+각 명령 기록에 `git rev-parse HEAD^{tree}` tree 해시, 작업 트리 깨끗함 여부
+(`worktree_clean`), 실행 시각(`executed_at`), 명령 문자열(`command`)을 남기고,
+주 저장소 공통 위치 `.cache/verification_records/<tree>.json`
+(`git rev-parse --git-common-dir` 기준)에도 기록합니다.
+
+재사용 조건은 모두 만족해야 합니다.
+
+| 조건 | 기준 |
+| --- | --- |
+| tree 해시 | 현재 HEAD 의 tree 해시와 기록의 tree 가 같아야 합니다 |
+| 명령 | 기록의 명령이 Capsule 검증 명령(또는 정본 전량 시험 명령)과 정확히 같아야 합니다 |
+| 작업 트리 | 기록 당시 작업 트리가 깨끗해야 합니다(`worktree_clean: true`) |
+| 시각 | 실행 시각이 24시간 이내여야 합니다 |
+| 종료 코드 | `exit_code` 가 0 이어야 합니다 |
+
+재사용하면 명령을 다시 실행하지 않고 출력에 `reused <실행 시각>` 을 남깁니다.
+강제로 다시 실행해야 하면 `--no-reuse` 를 붙입니다. 기록 파일은 실행기만 쓰고,
+게이트는 기록의 명령이 Capsule 검증 명령과 정확히 같은지 대조하므로 다른 명령의
+기록을 끌어다 쓸 수 없습니다.
+
+병합 커밋은 `main` 과 합친 결과 트리를 만들므로 작업 브랜치의 tree 와 해시가
+다릅니다. 따라서 병합 결과 트리에서는 이전 기록을 재사용하지 않습니다.
+premerge 전량 시험 게이트는 병합 결과 트리(`git write-tree`)를 기준으로
+판정하며, 트리가 같아지는 경우(빠른 전진 가능하거나 `main` 이 그대로인 경우)에만
+기록을 재사용합니다. 트리가 다르면 전량 시험을 다시 통과시켜야 합니다.
+
+빌더의 빠른 반복에는 `python3 scripts/impacted_tests.py --base main` 으로 변경
+파일의 import 관계에서 영향 시험만 고를 수 있습니다. 선택 결과가 비면 전량 시험으로
+넘어가며, 게이트와 병합 증거는 계속 전량 시험을 사용합니다. 전량 시험은
+`pytest-xdist` 를 dev 그룹에 두어 `-n auto` 병렬 실행으로 소요를 줄이되, 공유
+자원으로 병렬에서 깨지는 시험은 표지나 고정으로 격리하고 단언은 약화하지 않습니다.
+
+### 4.3.2 검증 입력 지문과 기록 서명, MySQL xdist 파일 분배 (2026-12-19)
+
+4.3.1 의 재사용 조건에 두 가지 신뢰 경계를 더합니다.
+
+- **검증 입력 지문**: 기록에 `inputs_fingerprint` 를 남기고, 재사용 시 현재 작업 트리의 gitignore 대상 검증 입력(`.env`, 로컬 색인 등 `git ls-files --others --ignored --exclude-standard`)의 내용 지문과 대조합니다. `.cache`, `.venv`, `node_modules`, `__pycache__`, 각종 캐시, `.orca`, `*.egg-info` 같은 산출물만 제외하며, 지문 계산 실패는 fail-closed 로 재사용 거부입니다.
+- **기록 서명**: 기록 파일은 작업 트리 밖 git 공통 디렉터리 `.git/orca_verification_records.key` 의 키로 HMAC-SHA256 서명합니다. 스키마(`VERIFICATION_RECORDS_V2`) 불일치, 서명 없음·불일치, 손으로 만든 `.cache` JSON 기록은 재사용하지 않습니다.
+- **xdist 파일 단위 분배**: `pyproject.toml` `addopts` 에 `--dist loadfile` 을 고정하고 `tests/conftest.py` `pytest_configure` 도 파일 단위가 아니면 파일 단위로 강제합니다. `tests/test_mysql_concurrency.py` 의 고정 `concurrency_test` 스키마 모듈 픽스처가 worker 마다 동시에 DROP/CREATE 하지 않게 하기 위함입니다.
+
+### 4.3.3 기록 위협 모델, 큰 입력 지문, xdist 강제 (2026-12-19)
+
+4.3.2 의 기록 서명 문단은 이 소절로 대체합니다.
+
+- **위협 모델**: 기록 재사용의 목적은 우발적 오래된 결과 재사용 방지이며, 같은
+  OS 계정에서 실행되는 악의적 워커의 위조 방어는 비목표입니다. 서명은 손상·우발적
+  수정 탐지용 무결성 검사일 뿐 동일 계정 워커 위조를 막는 권한 경계로 주장하지
+  않습니다. 기록은 실행기만 쓰고, 게이트는 기록 명령이 Capsule 검증 명령(또는 정본
+  전량 시험 명령)과 정확히 같은지, tree 와 `MERGE_HEAD` 병합 트리가 맞는지,
+  `summary_hash` 와 `inputs_fingerprint`, 서명 무결성이 일치하는지 대조합니다.
+  최종 신뢰 경계는 서버 CI 의 필수 검사와 독립 재실행입니다.
+- **기록 형식과 위치**: 스키마는 `VERIFICATION_RECORDS_V3` 이며 기록마다 `command`,
+  `tree`, `exit_code`, `worktree_clean`, `executed_at`, `summary`,
+  `summary_hash`, `inputs_fingerprint`, `signature` 를 담습니다. 필수 필드가 없거나
+  `summary_hash` 가 실제 `summary` 와 다르거나 서명이 손상된 기록은 재사용하지
+  않습니다. 재사용은 주 저장소 git-common-dir 아래 `.cache/verification_records`
+  기록만 받고 워크트리 안의 기록 파일은 받지 않습니다.
+- **검증 입력 지문**: 2MiB 이하 gitignored 검증 입력은 파일 내용 전체 SHA-256 을
+  묶습니다. 2MiB 를 초과하는 gitignored 입력이 하나라도 있으면 크기·mtime 지문을
+  쓰지 않고 재사용을 거부하며 사유를 출력하고 새로 실행합니다. 지문 계산이
+  실패하면 fail-closed 로 재사용을 거부합니다.
+- **xdist 파일 단위 강제**: `tests/conftest.py` `pytest_configure` 는 xdist 병렬
+  실행이면 사용자가 `--dist loadgroup` 이나 `--dist loadscope` 를 지정해도 항상
+  `loadfile` 로 고정합니다. 고정 스키마 `concurrency_test` 를 DROP/CREATE 하는
+  `tests/test_mysql_concurrency.py` 가 worker 간에 충돌하지 않게 하기 위함입니다.
+
 ## 5. 상태 표현과 인수인계
 
 사용자에게는 다음 상태를 구분하여 보고합니다.

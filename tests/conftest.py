@@ -51,6 +51,22 @@ from sqlalchemy.pool import StaticPool
 from src.app.core.db import Base, get_db
 from src.app.main import app  # 모든 모델이 Base.metadata 에 등록되도록 import
 
+
+def pytest_configure(config: pytest.Config) -> None:
+    """xdist 병렬 실행은 파일 단위 분배로 고정합니다.
+
+    `tests/test_mysql_concurrency.py` 는 전량 시험에 포함되는 mysql_integration 모듈이며
+    모듈 픽스처가 고정 `concurrency_test` 스키마를 DROP/CREATE 합니다. 기본 `load`,
+    `loadscope`, `loadgroup` 분배로 한 파일의 항목이 여러 worker 로 나뉘면 worker 별
+    모듈 픽스처가 같은 스키마를 경쟁적으로 초기화하고 삭제합니다. 그래서 xdist 병렬
+    실행에서는 사용자가 고른 분배 방식과 무관하게 파일 단위 분배(`loadfile`)를 강제합니다.
+    """
+    numprocesses = getattr(config.option, "numprocesses", None)
+    if not numprocesses or numprocesses in {"0", 0}:
+        return
+    config.option.dist = "loadfile"
+
+
 # 테스트 전용 결정적 임베딩 차원. chromadb 는 모든 벡터 길이만 같으면 됩니다.
 TEST_EMBEDDING_DIMENSION = 32
 
@@ -349,9 +365,13 @@ def isolated_db():
         finally:
             session.close()
 
+    previous_override = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = override_get_db
     yield session
-    app.dependency_overrides.pop(get_db, None)
+    if previous_override is None:
+        app.dependency_overrides.pop(get_db, None)
+    else:
+        app.dependency_overrides[get_db] = previous_override
     session.close()
     Base.metadata.drop_all(engine)
 
