@@ -925,6 +925,55 @@ TDD_REQUIRED_FACT: str = (
     "(collection_only)가 되어 증명으로 세지 않는다. 공개 진입점(라우트, 기존 서비스 함수, "
     "CLI)으로 동작을 시험하거나, 새 심볼 import 를 시험 함수 안에서 하라."
 )
+# Intent 마다 반복해 적던 금지 조항이다. expand 가 Capsule ground_truth 에
+# 자동 삽입하므로 Intent 에서는 생략할 수 있고, 이미 적힌 항목은 앵커로 감지해
+# 중복 삽입하지 않습니다.
+COMMON_GROUND_TRUTH_FACTS: tuple[tuple[str, str], ...] = (
+    (
+        "작업 트리는 현재 디렉터리이며",
+        "재조사 불필요: 작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다. "
+        "워크트리에 .env 를 새로 만들거나 고치지 말 것. "
+        "주 저장소 .orca/ 와 ~/.claude 에 쓰지 말 것.",
+    ),
+    (
+        "git stash, git add -A",
+        "재조사 불필요: git stash, git add -A, git config 쓰기, 푸시, --no-verify, pkill, killall 금지. "
+        "실제 Orca Run·Task·워커·운영 DB 쓰기 금지(시험은 모의 객체).",
+    ),
+    (
+        "너는 pi 워커다",
+        "재조사 불필요: 너는 pi 워커다. 명령은 앞에서 끝까지 기다린다. "
+        "sleep 폴링·pytest 병렬·새 라이브러리 금지. "
+        "커밋은 feat:·test:·docs: 한국어 subject, Co-Authored-By 줄 없음. "
+        "보고서 verification 은 scripts/orca_run_verification.py(선행 과업 산출물)가 있으면 "
+        "그것으로 채운다.",
+    ),
+    (
+        "uv run python scripts/db_readonly_query.py",
+        "재조사 불필요: 워커의 DB 읽기는 `uv run python scripts/db_readonly_query.py <sql> --json` "
+        "형태로만 한다. docker exec 로 mysql 을 직접 호출하지 않는다. "
+        "`python scripts/db_readonly_query.py`(uv 없이) 와 --json 누락은 거부된다. "
+        "지원되지 않는 SQL(sqlite, postgres 전용 구문)은 쓰지 않는다.",
+    ),
+    (
+        "worker_done 이 신원 문제로 거부되면 --type handoff",
+        "재조사 불필요: worker_done 이 신원 문제로 거부되면 --type handoff 로 보고 경로를 보내고 멈춘다.",
+    ),
+)
+
+
+def _inject_common_ground_truth(extra_facts: list[str]) -> list[str]:
+    """Intent 에 없는 공통 금지 조항만 ground_truth 에 덧붙입니다."""
+    facts = list(extra_facts)
+    normalized = [" ".join(fact.split()) for fact in facts]
+    for anchor, fact in COMMON_GROUND_TRUTH_FACTS:
+        if any(anchor in existing for existing in normalized):
+            continue
+        facts.append(fact)
+        normalized.append(" ".join(fact.split()))
+    return facts
+
+
 TDD_REVIEW_ITEM: dict[str, str] = {
     "id": TDD_REVIEW_ITEM_ID,
     "question": (
@@ -1450,6 +1499,7 @@ def expand_intent_to_capsule(
     extra_facts = [str(item) for item in intent.get("ground_truth", []) if str(item).strip()]
     if tdd_mode == TDD_REQUIRED and TDD_REQUIRED_FACT not in extra_facts:
         extra_facts.append(TDD_REQUIRED_FACT)
+    extra_facts = _inject_common_ground_truth(extra_facts)
 
     review_target = intent_review_target(intent) if is_reviewer else ""
     review_target_block = (

@@ -916,3 +916,41 @@ DB 접속 키(`DATABASE_URL`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`,
 
 값을 문서나 커밋에 남기지 마십시오. `.env` 는 `.gitignore` 대상이라 커밋되지
 않지만, 워커에게 커밋 금지를 함께 지시하십시오.
+
+---
+
+## 11. 코디네이터 반복 작업 도구 (2026-12-16)
+
+상세 사용법은 [`docs/ops/coordinator_automation_tools_20261216.md`](../../../docs/ops/coordinator_automation_tools_20261216.md) 를 따릅니다.
+
+```bash
+# (a) worker-start 전 Capsule·증거 복사 + orca.capsule(--worktree) + 빈 셸만 닫기
+python3 scripts/orca_worktree_prep.py <워크트리> --repo <주 저장소> \
+  --task-id task_<id> --intent <intent_name> --evidence <증거 이름> --json
+
+# (b) docs/analysis/index.yaml 충돌을 경로 합집합·중복 제거로 해소
+python3 scripts/orca_analysis_index_merge.py --root <저장소> --json
+
+# (c) 브랜치 목록을 Level 1 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리
+python3 scripts/orca_merge_chain.py --repo <주 저장소> <branch1> <branch2> --json
+```
+
+- (a) 는 `.orca/dispatch_receipts/*.json` 과 `.orca/capsules/*/dispatch_receipt*.json` 에
+  기록된 기동 receipt 핸들, 역할/소유자 메타데이터나 agent 제목이 있는 창, 워크트리 경로가
+  없는 창, 호출자 자신의 터미널(`ORCA_TERMINAL_HANDLE`), `orca orchestration
+  worker-list` 의 활성 Dispatch terminal, `orca agent list --worktree path:<wt>` 에
+  에이전트 세션이 있거나 안전 확인이 불확실한 경우를 모두 보존하고 안전하게 확인된
+  빈 셸만 닫습니다(`preserved_handles`·`preserved_reasons` 보고). `--shell-handle` 로
+  빈 셸 핸들을 명시할 수 있고, 빈 셸 닫기를 건너뛰려면 `--no-close-shells` 를 씁니다.
+- (b) 는 같은 경로가 양쪽에 있으면 현재 쪽(ours)을 남기고 경로 정렬·`analysis-index-v1`
+  형식으로 다시 씁니다. `--dry-run` 으로 쓰기 없이 확인합니다.
+- (c) 는 실패·충돌 지점에서 멈추고 `stopped.step` 에 단계 이름을 남깁니다. 충돌 시
+  `git merge --abort` 로 main 작업 트리를 되돌린 뒤 이후 브랜치를 처리하지 않습니다.
+  정리 단계는 `.orca/` 증거(그리고 `--archive-cache` 명시 시에만 `.cache/`)를 보관한 뒤
+  `git log <base>..<br>` 의 미병합 커밋을 항상 거부하고, `git status --porcelain
+  --untracked-files=all` 과 `--ignored` 검사에서 dirty·untracked·ignored(`.env` 등) 파일이
+  있거나 `orca worktree rm` 이 실패하면 `git worktree remove --force` 우회 없이 `cleanup`
+  단계에서 멈춰 워크트리를 보존합니다.
+- (d) `scripts/orca_taskctl.py` `expand` 는 작업 트리 경계, git 금지, pi 워커, DB
+  실행기 형태, `worker_done` 거부 시 handoff 조항을 Intent 에 없으면 자동 삽입합니다.
+  Intent 에 이미 있는 조항은 앵커로 감지해 중복 삽입하지 않습니다.
