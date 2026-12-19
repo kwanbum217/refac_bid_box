@@ -379,8 +379,18 @@ def verify_premerge_gate(
     if not ev_commit:
         return 1, "전량 테스트 증거에 커밋 해시(commit)가 누락되었거나 비어 있습니다."
 
+    ev_commit_proc = runner(["git", "rev-parse", "--verify", f"{ev_commit}^{{commit}}"])
+    if ev_commit_proc.returncode != 0 or not ev_commit_proc.stdout.strip():
+        resolved_ev_commit = ev_commit
+    else:
+        resolved_ev_commit = ev_commit_proc.stdout.strip()
+
+    # 증거 커밋이 병합 대상(MERGE_HEAD)과 같으면 기존 동작대로 통과합니다.
+    # main 이 브랜치 분기 뒤 앞서 나가 병합 결과 트리가 달라도 작업 브랜치 HEAD 로
+    # 기록한 증거는 유효합니다. 병합 결과 트리 일치는 아래 재사용 판정에서만 요구합니다.
+    commit_verified = resolved_ev_commit == merge_sha
     tree_verified = False
-    if merge_tree:
+    if not commit_verified and merge_tree:
         ev_tree = _get_tree_sha_runner(runner, f"{ev_commit}^{{tree}}")
         if ev_tree:
             if ev_tree != merge_tree:
@@ -390,21 +400,11 @@ def verify_premerge_gate(
                 )
             tree_verified = True
 
-    if not tree_verified:
-        ev_commit_proc = runner(["git", "rev-parse", "--verify", f"{ev_commit}^{{commit}}"])
-        if ev_commit_proc.returncode != 0 or not ev_commit_proc.stdout.strip():
-            if ev_commit != merge_sha:
-                return 1, (
-                    f"전량 테스트 증거의 커밋({ev_commit})이 "
-                    f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
-                )
-        else:
-            resolved_ev_commit = ev_commit_proc.stdout.strip()
-            if resolved_ev_commit != merge_sha:
-                return 1, (
-                    f"전량 테스트 증거의 커밋({resolved_ev_commit})이 "
-                    f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
-                )
+    if not commit_verified and not tree_verified:
+        return 1, (
+            f"전량 테스트 증거의 커밋({resolved_ev_commit})이 "
+            f"병합 대상 커밋({merge_sha})과 일치하지 않습니다."
+        )
 
     return 0, f"[premerge-gate] 전량 테스트 증거 검증 통과 (commit: {merge_sha[:8]}, exit_code: 0)"
 

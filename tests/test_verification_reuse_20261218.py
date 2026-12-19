@@ -505,6 +505,77 @@ def test_premerge_verify_reuses_record_for_merge_tree(
     assert "reused " not in message2
 
 
+def _write_full_suite_evidence(path: Path, *, commit: str) -> Path:
+    path.write_text(
+        json.dumps(
+            {
+                "suite": "full",
+                "target": "tests/",
+                "command": " ".join(CANONICAL_CMD.split()),
+                "commit": commit,
+                "exit_code": 0,
+                "summary": "12 passed in 0.20s",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_premerge_accepts_merge_head_evidence_when_main_advanced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """main 이 브랜치 분기 뒤 앞서 나가 병합 결과 트리가 달라도 브랜치 HEAD(=MERGE_HEAD)
+    커밋 증거는 통과하고, 엉뚱한 커밋 증거는 계속 거부해야 합니다."""
+    from scripts import premerge_full_suite_gate as premerge
+
+    repo = _make_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    (repo / "feature.txt").write_text("feature\n", encoding="utf-8")
+    _git(repo, "add", "feature.txt")
+    _git(repo, "commit", "-m", "feature")
+    feature_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    _git(repo, "checkout", "main")
+    (repo / "main_only.txt").write_text("main\n", encoding="utf-8")
+    _git(repo, "add", "main_only.txt")
+    _git(repo, "commit", "-m", "main advance")
+    unrelated_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    _git(repo, "merge", "--no-commit", "--no-ff", "feature")
+    merge_head = _git(repo, "rev-parse", "MERGE_HEAD").stdout.strip()
+    merge_tree = _git(repo, "write-tree").stdout.strip()
+    assert merge_head == feature_sha
+    assert merge_tree != _git(repo, "rev-parse", f"{feature_sha}^{{tree}}").stdout.strip()
+    assert merge_tree != _git(repo, "rev-parse", f"{unrelated_sha}^{{tree}}").stdout.strip()
+    monkeypatch.chdir(repo)
+
+    def runner(cmd):
+        return premerge.run_process(cmd)
+
+    code, message = premerge.verify_premerge_gate(
+        target_branch="main",
+        evidence_path=_write_full_suite_evidence(
+            tmp_path / "branch_evidence.json", commit=feature_sha
+        ),
+        commit_source="merge",
+        runner=runner,
+    )
+    assert code == 0, message
+    assert "검증 통과" in message
+
+    code2, message2 = premerge.verify_premerge_gate(
+        target_branch="main",
+        evidence_path=_write_full_suite_evidence(
+            tmp_path / "other_evidence.json", commit=unrelated_sha
+        ),
+        commit_source="merge",
+        runner=runner,
+    )
+    assert code2 == 1
+    assert "일치하지 않습니다" in message2
+
+
 def test_premerge_record_reuses_existing_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from scripts import premerge_full_suite_gate as premerge
 
