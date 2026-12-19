@@ -1,0 +1,12 @@
+id: oct18_cross_table_correction_control
+title: 교차표 수치 정정 후 문서 집계 일치
+kind: control
+historical_outcome: control
+base_commit: 5de0d4e3f1dff0fa3ca6eefbc362e2e9b1ebc8ec
+head_commit: cbe4aa6e9be2eae3138d886ccd087287c2715cfd
+review_checklist:
+  - id: corrected_cross_table
+    question: 정정된 메타데이터 교차표의 수치가 기준 집계와 일치하는가
+    defect_when: yes
+oracle_defects: []
+source_paths: [docs/analysis/band_2to1_basis_20261018.md]

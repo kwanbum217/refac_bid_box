@@ -1,0 +1,12 @@
+id: dec16_negation14_fix_control
+title: 적격 문장과 입찰자 조건부 제외를 분리한 negation14 수정
+kind: control
+historical_outcome: control
+base_commit: 75a781f6720d678f50ea83bfe7e904a8eb941b95
+head_commit: 3fc7b2d91d81e0e5b5d0186388d15234399e2dda
+review_checklist:
+  - id: negation_candidate_preserved
+    question: 양성 적격 문구와 입찰자 조건부 제외를 구분하면서 진짜 부정을 보존하는가
+    defect_when: yes
+oracle_defects: []
+source_paths: [src/app/, tests/, docs/analysis/core4_negation14_20261216.md]

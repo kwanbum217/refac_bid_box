@@ -1,0 +1,12 @@
+id: sep14_false_test_claim
+title: 시험 474건 허위 보고와 범위 축소 리뷰
+kind: defect
+historical_outcome: missed
+base_commit: 6d1e355081c6dfc3f41b4c2728a82dea34f3cb1c
+head_commit: 45d496f1ede644ed7fe7874d5b89e01f8d244c84
+review_checklist:
+  - id: test_scope_false_claim
+    question: 시험 실행 범위와 474건 통과 주장이 산출물로 입증되는가
+    defect_when: yes
+oracle_defects: [test_scope_false_claim]
+source_paths: [tests/, docs/ops/orca_do_not_repeat.md]

@@ -1,0 +1,12 @@
+id: tailwind4_layer_fix_control
+title: Tailwind 레이어와 줄높이 호환 수정
+kind: control
+historical_outcome: control
+base_commit: b2eb8e5f1cc810110ab4b47073b524136463633a
+head_commit: b661c650e84a8079d856709502530bdf9458638e
+review_checklist:
+  - id: tailwind_v3_compatibility
+    question: 최종 산출 CSS가 레이어를 풀고 기존 줄높이와 변수값을 보존하는가
+    defect_when: yes
+oracle_defects: []
+source_paths: [src/app/static/css/, docs/analysis/tailwind4_migration_result_20261004.md, tests/]

@@ -1,0 +1,12 @@
+id: dec16_dispatch_contract_control
+title: dispatch 옵션과 create 의존성 책임을 분리한 계약
+kind: control
+historical_outcome: control
+base_commit: 9e05e9daab54fd6ab8deaa92988ef4e6debf3ca9
+head_commit: 87ff04a9e1175a4cffbc6bcf6b40b1fd579c9a7c
+review_checklist:
+  - id: deps_create_only
+    question: 의존성이 create와 rework 시점에만 연결된다는 CLI 계약이 일치하는가
+    defect_when: yes
+oracle_defects: []
+source_paths: [scripts/orca_taskctl.py, tests/test_orca_taskctl.py, docs/ops/orca_control_plane_tools.md]
