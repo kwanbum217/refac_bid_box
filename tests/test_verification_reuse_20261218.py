@@ -183,6 +183,7 @@ def test_reuse_rejects_inconsistent_and_unsupported_schema_records(tmp_path: Pat
 
     assert hasattr(vr, "record_integrity_valid")
     assert hasattr(vr, "record_summary_hash")
+    assert hasattr(vr, "record_signature_valid")
     repo = _make_repo(tmp_path)
     tree = _tree(repo)
     fingerprint = vr.verification_inputs_fingerprint(repo)
@@ -235,18 +236,24 @@ def test_reuse_rejects_inconsistent_and_unsupported_schema_records(tmp_path: Pat
         passed=10,
     )
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is not None
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload_text = path.read_text(encoding="utf-8")
+    payload = json.loads(payload_text)
+    assert payload["records"][-1]["signature"]
+    forged = json.loads(payload_text)
+    forged["records"][-1]["signature"] = "0" * 64
+    path.write_text(json.dumps(forged), encoding="utf-8")
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+    path.write_text(payload_text, encoding="utf-8")
     payload["schema"] = "VERIFICATION_RECORDS_V0"
     path.write_text(json.dumps(payload), encoding="utf-8")
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
 
 
-def test_local_record_cache_is_not_a_same_account_security_boundary(tmp_path: Path):
+def test_record_integrity_check_is_not_a_same_account_security_boundary(tmp_path: Path):
     from scripts import orca_run_verification as vr
 
     assert hasattr(vr, "record_integrity_valid")
-    assert not hasattr(vr, "RECORD_SIGNING_KEY_FILENAME")
-    assert not hasattr(vr, "record_signature_valid")
+    assert hasattr(vr, "record_signature_valid")
     repo = _make_repo(tmp_path)
     tree = _tree(repo)
     _write_record(repo, tree=tree)
@@ -254,18 +261,23 @@ def test_local_record_cache_is_not_a_same_account_security_boundary(tmp_path: Pa
     common = Path(common_dir)
     if not common.is_absolute():
         common = (repo / common).resolve()
-    assert not (common / "orca_verification_records.key").exists()
+    assert (common / "orca_verification_records.key").is_file()
 
     repo_root = Path(__file__).resolve().parent.parent
     docs = (repo_root / "docs" / "ops" / "orca_control_plane_tools.md").read_text(encoding="utf-8")
-    assert "권한 경계가 아닙니다" in docs
-    assert "같은 OS 계정" in docs
+    assert "위협 모델" in docs
+    assert "목적" in docs
+    assert "비목표" in docs
+    assert "동일 계정 워커 위조" in docs
+    assert "손상·우발적 수정 탐지" in docs
 
 
-def test_reuse_detects_large_ignored_input_content_change(tmp_path: Path):
+def test_large_ignored_input_refuses_reuse_with_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
     from scripts import orca_run_verification as vr
 
-    assert hasattr(vr, "verification_inputs_fingerprint")
+    assert hasattr(vr, "verification_inputs_fingerprint_with_reason")
     repo = _make_repo(tmp_path, {".gitignore": ".cache/\n.env\nlarge.bin\n"})
     tree = _tree(repo)
     payload = b"A" * (2 * 1024 * 1024 + 1024)
@@ -282,13 +294,48 @@ def test_reuse_detects_large_ignored_input_content_change(tmp_path: Path):
         summary="10 passed in 0.10s",
         passed=10,
     )
-    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is not None
+    assert vr.verification_inputs_fingerprint(repo) == ""
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+    captured = capsys.readouterr()
+    assert "2MiB" in captured.err
+    assert "재사용 거부" in captured.err
     large_input.write_bytes(b"B" * len(payload))
     os.utime(large_input, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
     assert large_input.stat().st_size == stat_before.st_size
     assert large_input.stat().st_mtime_ns == stat_before.st_mtime_ns
-    assert vr.worktree_is_clean(repo) is True
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+
+def test_reuse_ignores_records_inside_worktree_cache(tmp_path: Path):
+    from scripts import orca_run_verification as vr
+
+    assert hasattr(vr, "verification_inputs_fingerprint_with_reason")
+    (tmp_path / "main").mkdir()
+    main = _make_repo(tmp_path / "main")
+    tree = _tree(main)
+    vr.record_command_result(
+        main,
+        tree=tree,
+        command=FULL_CMD,
+        exit_code=0,
+        worktree_clean=True,
+        executed_at=datetime.datetime.now(UTC).isoformat(),
+        summary="10 passed in 0.10s",
+        passed=10,
+    )
+    common_record = main / ".cache" / "verification_records" / f"{tree}.json"
+    assert common_record.is_file()
+    linked = tmp_path / "linked"
+    _git(main, "worktree", "add", "--detach", str(linked), "HEAD")
+    assert _tree(linked) == tree
+    assert vr.find_reusable_record(linked, tree=tree, command=FULL_CMD) is not None
+
+    worktree_records = linked / ".cache" / "verification_records"
+    worktree_records.mkdir(parents=True, exist_ok=True)
+    local_record = worktree_records / f"{tree}.json"
+    local_record.write_text(common_record.read_text(encoding="utf-8"), encoding="utf-8")
+    common_record.unlink()
+    assert vr.find_reusable_record(linked, tree=tree, command=FULL_CMD) is None
 
 
 def test_reuse_rejects_changed_ignored_input(tmp_path: Path):

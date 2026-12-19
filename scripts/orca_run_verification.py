@@ -21,9 +21,11 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess  # nosec B404 - Capsule 이 선언한 고정 명령만 쉘 없이 실행합니다
 import sys
@@ -67,15 +69,30 @@ RESIDUAL_CONTROL_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\([A-Za-z0-9]|\x1b
 # 이 대조하는 이름과 같아야 합니다.
 COUNT_KEYS = ("passed", "failed", "skipped")
 
-# 실행 기록 재사용 계약. 기록은 실행기만 쓰고, 게이트는 같은 tree/명령/깨끗한
-# 작업 트리/24시간 이내/종료 코드 0 조건과 함께 검증 영향 입력 지문과 출력 요약
-# 해시가 일치할 때만 재사용합니다. 로컬 캐시 기록은 같은 OS 계정의 악의적 조작을
-# 막는 권한 경계가 아니며 서버 CI 가 최종 병합 검증의 신뢰 기준입니다.
+# 실행 기록 재사용의 목적은 우발적 오래된 결과 재사용을 막는 것이며, 같은 OS 계정의
+# 악의적 워커 위조 방어는 비목표입니다. 서명(signature)은 손상·우발적 수정 탐지용
+# 무결성 검사이며 위조 방어 권한 경계로 주장하지 않습니다. 게이트는 같은 tree/명령/
+# 깨끗한 작업 트리/24시간 이내/종료 코드 0 조건과 함께 검증 영향 입력 지문, 출력 요약
+# 해시, 서명 무결성이 일치할 때만 주 저장소 git-common-dir 아래 기록을 재사용합니다.
 VERIFICATION_RECORDS_SCHEMA = "VERIFICATION_RECORDS_V3"
 REUSE_MAX_AGE_SECONDS = 24 * 60 * 60
 DEFAULT_RECORDS_DIR = Path(".cache/verification_records")
 TREE_SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}")
 UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
+RECORD_SIGNING_KEY_FILENAME = "orca_verification_records.key"
+SIGNED_RECORD_FIELDS = (
+    "tree",
+    "command",
+    "exit_code",
+    "worktree_clean",
+    "executed_at",
+    "summary",
+    "summary_hash",
+    "passed",
+    "failed",
+    "skipped",
+    "inputs_fingerprint",
+)
 REQUIRED_RECORD_FIELDS = (
     "tree",
     "command",
@@ -86,6 +103,7 @@ REQUIRED_RECORD_FIELDS = (
     "summary_hash",
     "inputs_fingerprint",
 )
+IGNORED_INPUT_CONTENT_HASH_LIMIT = 2 * 1024 * 1024
 # 검증 영향 입력 지문에서 제외하는 캐시·빌드·런타임 산출물 디렉터리. 이 밖의
 # gitignore 대상 파일(예: .env, 로컬 비밀, 색인)은 모두 지문에 포함합니다.
 IGNORED_INPUT_EXCLUDED_PARTS = frozenset(
@@ -229,11 +247,18 @@ def _is_excluded_input_path(relative_path: str) -> bool:
 
 
 def verification_inputs_fingerprint(repo: Path) -> str:
-    """gitignore 대상 검증 입력(예: .env)의 내용 지문을 돌려줍니다.
+    """gitignore 대상 검증 입력(예: .env)의 내용 지문을 돌려줍니다."""
+    fingerprint, _reason = verification_inputs_fingerprint_with_reason(repo)
+    return fingerprint
+
+
+def verification_inputs_fingerprint_with_reason(repo: Path) -> tuple[str, str]:
+    """검증 입력 지문과 재사용 거부 사유를 함께 돌려줍니다.
 
     추적 파일은 tree 해시가 이미 다루므로 여기서는 gitignore 로 숨은 입력만
-    지문에 넣습니다. git 호출이 실패하면 빈 문자열을 돌려주고 재사용 판정은
-    fail-closed 로 거부합니다.
+    지문에 넣습니다. 2MiB 이하 입력은 내용 전체를 해시하지만, 2MiB 초과 입력이
+    하나라도 있으면 크기·mtime 지문을 쓰지 않고 빈 지문과 거부 사유를 돌려줍니다.
+    git 호출이나 내용 계산이 실패해도 빈 지문으로 fail-closed 합니다.
     """
     code, stdout, _stderr = _run(
         ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
@@ -241,7 +266,7 @@ def verification_inputs_fingerprint(repo: Path) -> str:
         120,
     )
     if code != 0:
-        return ""
+        return "", "gitignore 대상 입력 목록을 읽지 못했습니다"
     base = Path(repo)
     digest = hashlib.sha256()
     entries = sorted(path for path in stdout.split("\0") if path)
@@ -249,23 +274,79 @@ def verification_inputs_fingerprint(repo: Path) -> str:
         if _is_excluded_input_path(relative_path):
             continue
         full_path = base / relative_path
-        digest.update(relative_path.encode("utf-8"))
-        digest.update(b"\0")
         try:
+            stat = full_path.stat()
+        except OSError:
+            digest.update(relative_path.encode("utf-8"))
+            digest.update(b"\0missing\0")
+            continue
+        if stat.st_size > IGNORED_INPUT_CONTENT_HASH_LIMIT:
+            return (
+                "",
+                f"2MiB 초과 gitignored 입력은 재사용하지 않음: {relative_path} ({stat.st_size} bytes)",
+            )
+        try:
+            content_digest = hashlib.sha256()
+            size = 0
             with full_path.open("rb") as handle:
-                content_digest = hashlib.sha256()
-                size = 0
                 while chunk := handle.read(1024 * 1024):
                     content_digest.update(chunk)
                     size += len(chunk)
-        except FileNotFoundError:
-            digest.update(b"missing\0")
-            continue
         except OSError:
-            return ""
+            return "", f"gitignored 입력 내용을 읽지 못했습니다: {relative_path}"
+        digest.update(relative_path.encode("utf-8"))
+        digest.update(b"\0")
         digest.update(f"file:{size}:{content_digest.hexdigest()}".encode())
         digest.update(b"\0")
-    return digest.hexdigest()
+    return digest.hexdigest(), ""
+
+
+def _signing_key(repo: Path, *, create: bool) -> bytes | None:
+    """기록 서명 키를 주 저장소 git 공통 디렉터리에서 읽습니다.
+
+    서명은 손상·우발적 수정 탐지용 무결성 검사이며 같은 OS 계정 워커의 위조를
+    막는 권한 경계로 주장하지 않습니다. 키가 없거나 손상되면 fail-closed 입니다.
+    """
+    common = _git_common_dir(repo)
+    if common is None or not common.is_dir():
+        return None
+    key_path = common / RECORD_SIGNING_KEY_FILENAME
+    try:
+        if key_path.is_file():
+            raw = key_path.read_text(encoding="utf-8").strip()
+            return raw.encode("utf-8") if len(raw) >= 32 else None
+        if not create:
+            return None
+        secret = secrets.token_hex(32)
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raw = key_path.read_text(encoding="utf-8").strip()
+            return raw.encode("utf-8") if len(raw) >= 32 else None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(secret + "\n")
+        return secret.encode("utf-8")
+    except OSError:
+        return None
+
+
+def _record_signature(record: dict[str, Any], key: bytes) -> str:
+    """서명 대상 필드의 정규 JSON 에 대한 HMAC-SHA256 hex 를 돌려줍니다."""
+    payload = json.dumps(
+        {field: record.get(field) for field in SIGNED_RECORD_FIELDS},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def record_signature_valid(record: dict[str, Any], key: bytes) -> bool:
+    """기록 서명이 저장소 서명 키와 일치하는지 확인합니다."""
+    signature = record.get("signature")
+    if not isinstance(signature, str) or not signature:
+        return False
+    return hmac.compare_digest(signature, _record_signature(record, key))
 
 
 def record_summary_hash(summary: str) -> str:
@@ -340,8 +421,15 @@ def load_tree_records(
     records = data.get("records")
     if not isinstance(records, list):
         return []
+    key = _signing_key(repo, create=False)
+    if key is None:
+        return []
     return [
-        record for record in records if isinstance(record, dict) and record_integrity_valid(record)
+        record
+        for record in records
+        if isinstance(record, dict)
+        and record_integrity_valid(record)
+        and record_signature_valid(record, key)
     ]
 
 
@@ -385,6 +473,9 @@ def append_verification_record(
     tree = str(record.get("tree", "")).strip()
     if not TREE_SHA_RE.fullmatch(tree):
         return None
+    key = _signing_key(repo, create=True)
+    if key is None:
+        return None
     fingerprint = str(record.get("inputs_fingerprint", "")).strip()
     if not fingerprint:
         fingerprint = verification_inputs_fingerprint(repo)
@@ -396,6 +487,9 @@ def append_verification_record(
     stored_record["summary"] = summary
     stored_record["summary_hash"] = record_summary_hash(summary)
     if not record_integrity_valid(stored_record):
+        return None
+    stored_record["signature"] = _record_signature(stored_record, key)
+    if not record_signature_valid(stored_record, key):
         return None
     path = verification_record_path(repo, tree, records_dir=records_dir)
     existing = load_tree_records(repo, tree, records_dir=records_dir)
@@ -485,8 +579,10 @@ def find_reusable_record(
     """같은 tree 의 마지막 명령 기록이 재사용 가능할 때만 그 기록을 돌려줍니다."""
     if not TREE_SHA_RE.fullmatch(tree):
         return None
-    fingerprint = verification_inputs_fingerprint(repo)
+    fingerprint, reason = verification_inputs_fingerprint_with_reason(repo)
     if not fingerprint:
+        if reason:
+            print(f"런타임 실행 기록 재사용 거부: {reason}", file=sys.stderr)
         return None
     records = load_tree_records(repo, tree, records_dir=records_dir)
     matching = [
@@ -519,7 +615,7 @@ def record_command_result(
     skipped: int = 0,
     records_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """실행 결과를 공용 기록 형식으로 만들어 저장합니다."""
+    """실행 결과를 공용 기록 형식으로 만들어 서명 저장합니다."""
     record = make_verification_record(
         tree=tree,
         command=command,
