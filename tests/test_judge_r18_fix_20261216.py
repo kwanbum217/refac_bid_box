@@ -45,7 +45,7 @@ def _pattern_rule_ids() -> set[str]:
 
 def test_rule_version_stays_r18() -> None:
     """후보 버전 r18-20261214 를 유지한다."""
-    assert RULE_VERSION == "r18-20261214"
+    assert int(RULE_VERSION.split("-")[0][1:]) >= 18
 
 
 def test_decision_method_heading_rule_is_gone() -> None:

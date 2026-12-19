@@ -29,7 +29,14 @@ _PARAGRAPH_NEGATION = re.compile(
 # R7 규칙 표(보고서 표 8 rev.2). r6 보류 문서에만 적용하며, 같은 문단에 적격심사
 # 문맥이 있으면 음성(R7-1·R7-2)으로 확정하지 않습니다. 문단에 양성 문맥이 하나라도
 # 있으면 음성보다 먼저 양성으로 확정합니다. 기준명 단독은 양성이 아닙니다(R7-4).
-_R7_CONTEXT = re.compile(r"적격심사|종합평점|통과점수|배점|평점|세부기준")
+_R7_CONTEXT = re.compile(r"적격심사|적격여부를심사|종합평점|통과점수|배점|평점|세부기준")
+# 최저가격 어형이 적격심사 순서 문장 안에 들어 있을 때만 저가 확정을 막습니다.
+# 제출 서류 별표 안내나 다른 문단의 기준명 언급만으로는 price_only 확정을 막지 않습니다.
+_PRICE_ONLY_DOCUMENT_GUARD = re.compile(
+    r"(?:최저가격|최저가|최저입찰가격)[^.]{0,120}(?:적격심사|적격여부를심사)"
+    r"|(?:적격심사|적격여부를심사)[^.]{0,120}(?:최저가격|최저가|최저낙찰)"
+)
+_PRICE_ONLY_PARAGRAPH_GUARD = _PRICE_ONLY_DOCUMENT_GUARD
 
 # r8(R-20): "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지 않게
 # 합니다. 번호·기호로 시작하고 서술어 없이 끝나는 짧은 줄을 머리글로 봅니다.
@@ -702,21 +709,40 @@ def _r8b1_safe_low_price(
     return None
 
 
+def _r13_evidence_segments(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[TextSegment, _NormalizedText]]:
+    """계약일반조건·입찰유의서·청렴서약 계열을 제외한 판정 근거만 돌려줍니다.
+
+    보일러플레이트 문서의 문장이 저가 낙찰 어형을 막거나 만들지 않게 합니다.
+    문서 종류 표는 method_reclass_rules 의 정본을 그대로 씁니다(지연 import 로
+    순환 import 를 피합니다).
+    """
+    from src.app.services.method_reclass_rules import _NON_EVIDENCE_DOCS, _document_kind
+
+    return [
+        (segment, text)
+        for segment, text in prepared
+        if _document_kind(segment.file_name) not in _NON_EVIDENCE_DOCS
+    ]
+
+
 def _r13_conditional_low_price(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> ReclassVerdict | None:
     """보류 문서에서 저가 낙찰 어형 세 갈래를 조건부로 아님으로 회복합니다.
 
-    문서 어디든 적격심사 계열 어구가 있거나 심사로 낙찰자를 정하는 문장이
-    있으면 적용하지 않습니다. 호출부가 보류로 끝난 문서에만 부르므로,
+    판정 근거 문서 안에 적격심사 계열 어구가 있거나 심사로 낙찰자를 정하는
+    문장이 있으면 적용하지 않습니다. 호출부가 보류로 끝난 문서에만 부르므로,
     이미 확정된 적격·비적격 판정을 뒤집지 않습니다.
     """
-    document = "".join(text.compact for _segment, text in prepared)
+    evidence = _r13_evidence_segments(prepared)
+    document = "".join(text.compact for _segment, text in evidence)
     if _R13_DOCUMENT_GUARD.search(document) is not None:
         return None
     if _R13_SCREENING_EXCEPTION.search(document) is not None:
         return None
-    for segment, text in prepared:
+    for segment, text in evidence:
         body = _body_compact(text.compact, segment.text)
         for pattern in _R13_LOW_PRICE_PATTERNS:
             match = pattern.search(body)

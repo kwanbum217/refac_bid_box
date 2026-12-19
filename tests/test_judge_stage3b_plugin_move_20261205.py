@@ -45,7 +45,7 @@ BASELINE_FUNCTION_SHA256 = {
     "_grade_quote": "4c23e9a44fb0fff240c9820ee708109ac5f446f39dcaf96b7fd5f17f0c8cc26f",
     "_scan_method_quote": "00c3ed27823036c26ad5c0a966fd91239c0615f9e3828d9d9a28c3bc8a78da6a",
     "_negative_quote": "610fcfd97f3940e5de7c1593be38b09a0f8c9c6bfb1a3e5c06f726aae0c89d75",
-    "_r13_conditional_low_price": "5760154f4f5aee516b2ef77200920d2358179dc2248efc03b826fb38bb978ca2",
+    "_r13_conditional_low_price": "934891457735d81065a6cebb3531ff66013084d20192fe78ab9bd3c7d6fdf7ac",
     "_r14_decision_context": "32ac7549cd0a1772b18ae419f6d7b3c15bbfb91d75cb9680b5c407a936a77713",
     "_r14_contract_article_decision": "99d8978663d801432415938e44635f395318197d03b368ea36aa49412ed148ba",
     "_r14_limited_low_price": "ea03d4ab65d3c05327d00fb5894eba42b67662522b3c0a15dfa6e1092de6bfe6",

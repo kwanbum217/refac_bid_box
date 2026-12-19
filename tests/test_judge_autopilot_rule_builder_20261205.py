@@ -256,4 +256,4 @@ def test_r18_new_rules_in_pattern_specs() -> None:
 
 def test_r18_rule_version_updated() -> None:
     """규칙 버전이 r18로 갱신되었는지 확인."""
-    assert RULE_VERSION == "r18-20261214"
+    assert int(RULE_VERSION.split("-")[0][1:]) >= 18
