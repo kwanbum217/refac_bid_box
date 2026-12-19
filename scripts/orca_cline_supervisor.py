@@ -49,7 +49,7 @@ PROMPT_MARKERS: tuple[str, ...] = ("\u276f",)  # Cline TUI 입력 프롬프트(U
 EXITED_STATUSES: frozenset[str] = frozenset({"exited", "closed", "dead", "terminated"})
 # 화면에서 찾는 배경 로그 경로입니다(절대경로·상대경로 모두). 읽을 수 없거나 결과 줄이
 # 없으면 그 후보는 건너뜁니다.
-LOG_PATH_RE = re.compile(r"([A-Za-z]:[\\/][\w.\\/~:-]*\.log|[\w./~-]+\.log)")
+LOG_PATH_RE = re.compile(r"""([A-Za-z]:[\\/][^<>|"'\r\n]*?\.log|[\w./~-]+\.log)""")
 CAPSULE_REPORT_RE = re.compile(r"^report_path:\s*(.+)$", re.MULTILINE)
 DEFAULT_LOG_RELATIVE = Path(".orca") / "cline_supervisor.log"
 
@@ -128,17 +128,23 @@ def looks_idle(lines: Sequence[str]) -> bool:
 
 
 def find_log_result(lines: Sequence[str]) -> tuple[str, str] | None:
-    """화면에서 배경 로그 경로를 찾아 그 로그의 결과 줄을 돌려줍니다."""
+    """화면에서 배경 로그 경로를 찾아 그 로그의 결과 줄을 돌려줍니다.
+
+    Windows 에서 경로 구분자가 다를 때를 대비해 Path 로 정규화한 뒤 문자열로
+    돌려줍니다. 이렇게 하면 테스트에서 str(tmp_path / ...) 와 비교할 때
+    플랫폼 네이티브 구분자(백슬래시)로 일치합니다.
+    """
     seen: set[str] = set()
     for line in reversed(list(lines)):
         for match in LOG_PATH_RE.finditer(line):
-            path = match.group(1)
-            if path in seen:
+            raw_path = match.group(1)
+            if raw_path in seen:
                 continue
-            seen.add(path)
-            summary = find_summary(log_tail(Path(path)))
+            seen.add(raw_path)
+            normalized_path = str(Path(raw_path))
+            summary = find_summary(log_tail(Path(normalized_path)))
             if summary:
-                return path, summary
+                return normalized_path, summary
     return None
 
 

@@ -64,8 +64,11 @@ def test_gate_blocks_feature_merge_after_main_ci_is_red_for_24_hours() -> None:
 
 def test_gate_allows_ci_repair_and_offline_merge() -> None:
     gate = load_gate()
-    failing = [{"databaseId": 20, "conclusion": "failure", "createdAt": "2026-12-18T00:00:00Z"}]
-    repair_runner = FakeRunner(failing, changed=["Dockerfile", "scripts/ci_main_status_gate.py"])
+    failing = [
+        {"databaseId": 20, "conclusion": "failure", "createdAt": "2026-12-18T00:00:00Z"},
+        {"databaseId": 19, "conclusion": "success", "createdAt": "2026-12-16T00:00:00Z"},
+    ]
+    repair_runner = FakeRunner(failing, changed=["Dockerfile"])
     offline_runner = FakeRunner([], gh_error=True, changed=["src/api.py"])
 
     repair = gate.check_main_ci_status(
@@ -84,6 +87,62 @@ def test_gate_allows_ci_repair_and_offline_merge() -> None:
     assert repair[0] == 0
     assert offline[0] == 0
     assert "경고" in offline[1]
+
+    explicit_runner = FakeRunner(failing, changed=["scripts/ci_main_status_gate.py"])
+    explicit = gate.check_main_ci_status(
+        base="main",
+        head="MERGE_HEAD",
+        runner=explicit_runner,
+        now=dt.datetime(2026, 12, 18, 12, 0, tzinfo=UTC),
+        ci_repair_reason="CI 장기 실패 복구 코드 변경",
+    )
+    assert explicit[0] == 0
+
+
+def test_gate_requires_explicit_reason_for_non_allowlisted_paths() -> None:
+    gate = load_gate()
+    failing = [
+        {"databaseId": 20, "conclusion": "failure", "createdAt": "2026-12-18T00:00:00Z"},
+        {"databaseId": 19, "conclusion": "success", "createdAt": "2026-12-16T00:00:00Z"},
+    ]
+
+    for path in (".github/ISSUE_TEMPLATE/bug.yml", "scripts/x.py"):
+        runner = FakeRunner(
+            failing,
+            jobs=[{"name": "Test (windows-latest, 3.11)", "conclusion": "failure"}],
+            changed=[path],
+        )
+        code, message = gate.check_main_ci_status(
+            base="main",
+            head="MERGE_HEAD",
+            runner=runner,
+            now=dt.datetime(2026, 12, 18, 12, 0, tzinfo=UTC),
+        )
+        assert code == 1
+        assert "기능 병합을 차단" in message
+
+
+def test_gate_allows_only_named_ci_repair_paths_without_reason() -> None:
+    gate = load_gate()
+    failing = [
+        {"databaseId": 20, "conclusion": "failure", "createdAt": "2026-12-18T00:00:00Z"},
+        {"databaseId": 19, "conclusion": "success", "createdAt": "2026-12-16T00:00:00Z"},
+    ]
+
+    for path in (
+        ".github/workflows/ci.yml",
+        ".github/vulnerability-allowlist.yml",
+        "Dockerfile",
+        ".dockerignore",
+    ):
+        runner = FakeRunner(failing, changed=[path])
+        code, _message = gate.check_main_ci_status(
+            base="main",
+            head="MERGE_HEAD",
+            runner=runner,
+            now=dt.datetime(2026, 12, 18, 12, 0, tzinfo=UTC),
+        )
+        assert code == 0
 
 
 def test_gate_allows_feature_merge_when_ci_failure_is_under_24_hours() -> None:

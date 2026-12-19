@@ -13,16 +13,6 @@ from collections.abc import Callable, Sequence
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 FAILURE_WINDOW = dt.timedelta(hours=24)
 UTC = dt.UTC
-REPAIR_PATHS = {
-    "Dockerfile",
-    "scripts/ci_main_status_gate.py",
-    "scripts/premerge_full_suite_gate.py",
-    "scripts/orca_cline_supervisor.py",
-    "tests/test_ci_main_status_gate_20261218.py",
-    "tests/test_cline_stall_guard_20261215.py",
-    "docs/ops/ci_main_status_gate.md",
-    ".orca/reports/ci_green_restore_20261218.json",
-}
 
 
 def run_process(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -37,10 +27,12 @@ def run_process(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
 def is_repair_change(path: str) -> bool:
     normalized = path.replace("\\", "/").removeprefix("./")
     return (
-        normalized in REPAIR_PATHS
-        or normalized.startswith(".github/")
-        or normalized.startswith(".orca/evidence/")
-    )
+        normalized.startswith(".github/workflows/") and normalized.endswith(".yml")
+    ) or normalized in {
+        ".github/vulnerability-allowlist.yml",
+        "Dockerfile",
+        ".dockerignore",
+    }
 
 
 def parse_time(value: str) -> dt.datetime:
