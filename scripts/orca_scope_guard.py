@@ -18,6 +18,9 @@ staged 상태의 파일들이 allowed_write_files 범위 내에 있는지 fail-c
   7. 병합 중(MERGE_HEAD 존재) staged 내용이 MERGE_HEAD 쪽과 같은 파일은
      범위 검사와 시험 무결성 검사에서 제외합니다. main 에서 들어온 변경은
      작업자가 손댄 것이 아니기 때문입니다. MERGE_HEAD 와 다르면 기존대로 검사합니다.
+     MERGE_HEAD 가 main 이력(동일·조상 커밋) 밖이면 예외를 적용하지 않고,
+     비교는 내용뿐 아니라 파일 모드까지 하며, 삭제는 병합 기준(merge-base)에
+     있던 파일만 main 쪽 삭제로 인정합니다.
 """
 
 from __future__ import annotations
@@ -108,18 +111,23 @@ def get_staged_file_paths(repo: Path) -> list[str]:
     return []
 
 
-def get_merge_head_path(repo: Path) -> Path | None:
-    """병합 중이면 MERGE_HEAD 파일 경로를, 아니면 None 을 반환합니다."""
+def _run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """git 명령을 shell 없이 고정 인자로 실행합니다. 실행 실패 시 None."""
     try:
-        proc = subprocess.run(  # nosec B603 B607 - git rev-parse 를 shell 없이 고정 인자로 실행합니다
-            ["git", "-C", str(repo), "rev-parse", "--git-path", "MERGE_HEAD"],
+        return subprocess.run(  # nosec B603 B607
+            ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
             check=False,
         )
     except (subprocess.SubprocessError, OSError):
         return None
-    if proc.returncode != 0:
+
+
+def get_merge_head_path(repo: Path) -> Path | None:
+    """병합 중이면 MERGE_HEAD 파일 경로를, 아니면 None 을 반환합니다."""
+    proc = _run_git(repo, ["rev-parse", "--git-path", "MERGE_HEAD"])
+    if proc is None or proc.returncode != 0:
         return None
     raw_path = proc.stdout.strip()
     if not raw_path:
@@ -130,40 +138,118 @@ def get_merge_head_path(repo: Path) -> Path | None:
     return merge_head if merge_head.is_file() else None
 
 
-def _git_blob_id(repo: Path, rev_path: str) -> str | None:
-    """revision:path 의 blob 객체 id 를 반환합니다. 없으면 None."""
+def _resolve_commit(repo: Path, revision: str) -> str | None:
+    """revision 이 가리키는 커밋 SHA 를 반환합니다. 없으면 None."""
+    proc = _run_git(repo, ["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"])
+    if proc is None or proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    return sha or None
+
+
+def get_verified_merge_heads(repo: Path) -> list[str]:
+    """MERGE_HEAD 커밋이 모두 main 이력에 있을 때만 그 목록을 반환합니다.
+
+    MERGE_HEAD 파일은 작업자가 임의 커밋 SHA 로 고쳐 쓸 수 있다. 출처를 검증하지
+    않으면 작업자가 만든 커밋과 같은 내용을 스테이징해 범위 검사를 우회할 수
+    있으므로, MERGE_HEAD 의 모든 커밋이 main 브랜치와 같거나 그 조상일 때만
+    신뢰한다. 하나라도 main 이력 밖이면 빈 목록을 반환해 예외를 끈다.
+    """
+    merge_head = get_merge_head_path(repo)
+    if merge_head is None:
+        return []
     try:
-        proc = subprocess.run(  # nosec B603 B607 - git rev-parse 를 shell 없이 고정 인자로 실행합니다
-            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", rev_path],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError):
+        lines = merge_head.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    merge_shas: list[str] = []
+    for line in lines:
+        candidate = line.strip()
+        if not candidate:
+            continue
+        resolved = _resolve_commit(repo, candidate)
+        if resolved is None:
+            return []
+        merge_shas.append(resolved)
+    if not merge_shas:
+        return []
+    main_sha = _resolve_commit(repo, "refs/heads/main")
+    if main_sha is None:
+        return []
+    for sha in merge_shas:
+        if sha == main_sha:
+            continue
+        proc = _run_git(repo, ["merge-base", "--is-ancestor", sha, main_sha])
+        if proc is None or proc.returncode != 0:
+            return []
+    return merge_shas
+
+
+def _index_paths_differing_from_commit(repo: Path, commit: str, paths: list[str]) -> set[str]:
+    """인덱스와 commit 트리에서 내용·모드·존재가 다른 경로 집합 (비교 실패 시 전체)."""
+    proc = _run_git(repo, ["diff-index", "--cached", "--name-only", "-z", commit, "--", *paths])
+    if proc is None or proc.returncode != 0:
+        return set(paths)
+    return {path for path in proc.stdout.split("\0") if path}
+
+
+def _index_entry_paths(repo: Path, paths: list[str]) -> set[str] | None:
+    """인덱스에 항목이 있는 경로 집합. 비교 실패 시 None."""
+    proc = _run_git(repo, ["ls-files", "--stage", "-z", "--", *paths])
+    if proc is None or proc.returncode != 0:
         return None
-    if proc.returncode != 0:
-        return None
-    blob_id = proc.stdout.strip()
-    return blob_id or None
+    entries: set[str] = set()
+    for record in proc.stdout.split("\0"):
+        if "\t" in record:
+            entries.add(record.split("\t", 1)[1])
+    return entries
+
+
+def _merge_base_paths(repo: Path, merge_heads: list[str], paths: list[str]) -> set[str]:
+    """HEAD 와 병합 대상의 공통 조상(merge-base) 트리에 있는 경로 집합."""
+    found: set[str] = set()
+    for commit in merge_heads:
+        proc = _run_git(repo, ["merge-base", "HEAD", commit])
+        if proc is None or proc.returncode != 0:
+            continue
+        base = proc.stdout.strip()
+        if not base:
+            continue
+        tree_proc = _run_git(repo, ["ls-tree", "-r", "--name-only", "-z", base, "--", *paths])
+        if tree_proc is None or tree_proc.returncode != 0:
+            continue
+        found |= {path for path in tree_proc.stdout.split("\0") if path}
+    return found
 
 
 def get_merge_unchanged_files(repo: Path, staged_paths: list[str]) -> set[str]:
-    """병합 중(MERGE_HEAD 존재) staged 내용이 MERGE_HEAD 쪽과 같은 파일 경로 집합.
+    """병합 중(MERGE_HEAD 존재) staged 상태가 MERGE_HEAD 쪽과 같은 파일 경로 집합.
 
     병합 커밋에는 main 에서 들어온 변경이 함께 스테이징된다. 이 파일들은 작업
     브랜치의 Capsule 쓰기 범위 밖이지만 작업자가 손댄 것이 아니므로 범위 검사와
-    시험 무결성 검사에서 제외한다. MERGE_HEAD 와 내용이 다르면(충돌 해소 등으로
-    손댄 파일) 기존대로 검사한다. 삭제는 인덱스와 MERGE_HEAD 양쪽에 없을 때 같다.
+    시험 무결성 검사에서 제외한다.
+    - MERGE_HEAD 커밋이 main 이력에 있는지 먼저 검증한다(작업자 임의 커밋 차단).
+    - 인덱스와 MERGE_HEAD 트리를 내용뿐 아니라 파일 모드까지 비교한다.
+    - 삭제는 인덱스와 MERGE_HEAD 양쪽에 없고 병합 기준(merge-base)에 있던 파일만
+      main 쪽 삭제로 인정한다. 작업 브랜치에만 있던 파일 삭제는 제외하지 않는다.
     """
-    if get_merge_head_path(repo) is None:
+    merge_heads = get_verified_merge_heads(repo)
+    if not merge_heads or not staged_paths:
         return set()
-    unchanged: set[str] = set()
-    for path in staged_paths:
-        index_blob = _git_blob_id(repo, f":{path}")
-        merge_blob = _git_blob_id(repo, f"MERGE_HEAD:{path}")
-        if index_blob == merge_blob:
-            unchanged.add(path)
-    return unchanged
+    differing: set[str] = set()
+    for commit in merge_heads:
+        differing |= _index_paths_differing_from_commit(repo, commit, staged_paths)
+    candidates = [path for path in staged_paths if path not in differing]
+    if not candidates:
+        return set()
+    index_paths = _index_entry_paths(repo, candidates)
+    if index_paths is None:
+        return set()
+    exempt = set(index_paths)
+    deleted = [path for path in candidates if path not in index_paths]
+    if deleted:
+        exempt |= _merge_base_paths(repo, merge_heads, deleted)
+    return exempt
 
 
 def is_git_ignored(repo: Path, path: str) -> bool:
@@ -804,6 +890,7 @@ def check_scope(
     staged_paths = [f.split("\t", 1)[-1] for f in staged_files]
 
     # 7. 병합 중 MERGE_HEAD 쪽과 같은 파일은 범위 검사에서 제외
+    all_staged_files = staged_files
     merge_unchanged = get_merge_unchanged_files(repo, staged_paths)
     if merge_unchanged:
         staged_files = [f for f in staged_files if f.split("\t", 1)[-1] not in merge_unchanged]
@@ -879,7 +966,7 @@ def check_scope(
         return 1
 
     # 5. .orca/ gitignored 강제 추가 거부 (삭제는 허용)
-    orca_ignored_violations = check_orca_ignored_additions(repo, staged_files)
+    orca_ignored_violations = check_orca_ignored_additions(repo, all_staged_files)
     if orca_ignored_violations:
         err_msg = (
             f".orca/ 아래 gitignore 대상 파일의 강제 추가가 감지되었습니다.\n"

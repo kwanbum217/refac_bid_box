@@ -8,6 +8,9 @@ orca_scope_guard.py 병합 커밋 스코프 검사 시험:
 - 병합이 아닌 일반 커밋의 범위 밖 파일 거부 동작 유지
 - MERGE_HEAD 와 같은 시험 파일은 시험 무결성 검사에서도 제외
 - MERGE_HEAD 쪽에서 삭제된 파일(양쪽 부재)도 제외
+- MERGE_HEAD 가 main 이력 밖의 작업자 커밋이면 제외하지 않음
+- 내용이 같아도 파일 모드가 MERGE_HEAD 와 다르면 제외하지 않음
+- 작업 브랜치에만 있던 파일의 삭제는 병합 중에도 제외하지 않음
 """
 
 from __future__ import annotations
@@ -86,6 +89,7 @@ def setup_branch_with_main_advance(
     base_test_content: str | None = None,
     main_test_content: str | None = None,
     main_delete_path: str | None = None,
+    branch_extra_path: str | None = None,
 ) -> Path:
     """main 과 feature 브랜치를 만들고 main 에 변경을 추가합니다.
 
@@ -106,7 +110,11 @@ def setup_branch_with_main_advance(
 
     assert run_git(repo, "checkout", "-b", "feature").returncode == 0
     write_file(repo, "feature.py", "feature work\n")
-    commit_all_named(repo, "feature work", "feature.py")
+    feature_paths = ["feature.py"]
+    if branch_extra_path is not None:
+        write_file(repo, branch_extra_path, "feature only\n")
+        feature_paths.append(branch_extra_path)
+    commit_all_named(repo, "feature work", *feature_paths)
 
     create_capsule(repo, allowed_write=allowed_write or ["feature.py"])
 
@@ -210,6 +218,62 @@ def test_merge_allows_main_origin_deletion_outside_scope(tmp_path):
     result = _check_scope(repo, as_json=True)
 
     assert result == 0
+
+
+def test_merge_rejects_arbitrary_merge_head_outside_main_history(tmp_path):
+    """MERGE_HEAD 가 main 이력 밖의 작업자 커밋이면 범위 검사 예외를 끈다."""
+    repo = init_repo(tmp_path)
+    write_file(repo, "src/app.py", "v0\n")
+    write_file(repo, "feature.py", "base\n")
+    commit_all_named(repo, "base", "src/app.py", "feature.py")
+
+    assert run_git(repo, "checkout", "-b", "payload").returncode == 0
+    write_file(repo, "src/app.py", "worker payload\n")
+    commit_all_named(repo, "payload", "src/app.py")
+    payload_sha = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert run_git(repo, "checkout", "-b", "feature", "main").returncode == 0
+    write_file(repo, "feature.py", "feature work\n")
+    commit_all_named(repo, "feature work", "feature.py")
+    create_capsule(repo, allowed_write=["feature.py"])
+
+    assert run_git(repo, "checkout", "main").returncode == 0
+    write_file(repo, "src/app.py", "main change\n")
+    commit_all_named(repo, "main change", "src/app.py")
+
+    assert run_git(repo, "checkout", "feature").returncode == 0
+    write_file(repo, "src/app.py", "worker payload\n")
+    run_git(repo, "add", "src/app.py")
+    write_file(repo, ".git/MERGE_HEAD", payload_sha + "\n")
+
+    result = _check_scope(repo, as_json=True)
+
+    assert result == 1
+
+
+def test_merge_rejects_mode_change_of_main_origin_file(tmp_path):
+    """내용이 같아도 인덱스 파일 모드가 MERGE_HEAD 와 다르면 거부한다."""
+    repo = setup_branch_with_main_advance(tmp_path, merge=True)
+    (repo / "src/app.py").chmod(0o755)
+    run_git(repo, "add", "src/app.py")
+
+    result = _check_scope(repo, as_json=True)
+
+    assert result == 1
+
+
+def test_merge_rejects_deletion_of_branch_only_file(tmp_path):
+    """병합 기준에 없던 작업 브랜치 전용 파일 삭제는 예외로 보지 않는다."""
+    repo = setup_branch_with_main_advance(
+        tmp_path,
+        merge=True,
+        branch_extra_path="docs/feature_only.md",
+    )
+    run_git(repo, "rm", "--cached", "docs/feature_only.md")
+
+    result = _check_scope(repo, as_json=True)
+
+    assert result == 1
 
 
 if __name__ == "__main__":
