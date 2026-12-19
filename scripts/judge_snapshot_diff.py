@@ -56,6 +56,42 @@ SnapshotKey = tuple[str, str]
 Snapshot = dict[SnapshotKey, dict[str, str]]
 
 
+def read_keys(path: str | Path) -> list[tuple[str, str]]:
+    """키 목록 TSV 를 읽습니다. 머리글 줄과 빈 줄은 건너뜁니다.
+
+    머리글에 bid_ntce_no·bid_ntce_ord 열이 있으면 스냅샷 TSV 처럼 다른 열이 섞여
+    있어도 열 이름으로 꺼냅니다. 한 칸짜리 줄은 차수를 가리지 않는 키(공고번호, "")로
+    읽습니다.
+    """
+    source = Path(path)
+    if not source.is_file():
+        raise FileNotFoundError(f"키 목록 파일이 없습니다: {source}")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t") if lines else []
+    if KEY_COLUMNS[0] in header and KEY_COLUMNS[1] in header:
+        reader = csv.DictReader(lines, delimiter="\t")
+        keys: list[tuple[str, str]] = []
+        for row in reader:
+            notice_no = (row.get("bid_ntce_no") or "").strip()
+            notice_ord = (row.get("bid_ntce_ord") or "").strip()
+            if notice_no:
+                keys.append((notice_no, notice_ord))
+        return keys
+    keys = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = line.split("\t")
+        if parts[0].strip() == KEY_COLUMNS[0]:
+            continue
+        notice_no = parts[0].strip()
+        notice_ord = parts[1].strip() if len(parts) > 1 else ""
+        if notice_no:
+            keys.append((notice_no, notice_ord))
+    return keys
+
+
 def collect_judgments(
     *,
     months: int,
@@ -63,6 +99,7 @@ def collect_judgments(
     method_code: str,
     today: date | None = None,
     engine: Engine | None = None,
+    keys: list[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """공고별 판정과 공고 키를 함께 모읍니다.
 
@@ -70,6 +107,8 @@ def collect_judgments(
     키로 쓸 수 없습니다. 그래서 collect_records 와 같은 조회·판정 함수를 같은 순서로
     불러 레코드를 만들고 공고 키만 그 행에서 덧붙입니다. 세션은 collect_records 와 같이
     READ ONLY 로 열어 SELECT 만 씁니다.
+
+    keys 가 주어지면 해당 공고만 조회하고, 없으면 기간·조건으로 전체를 조회합니다.
     """
     if engine is None:
         from src.app.core.db import engine as default_engine
@@ -83,22 +122,54 @@ def collect_judgments(
     with engine.connect() as conn:
         conn.execute(text("SET SESSION TRANSACTION READ ONLY"))
         institutions = coverage._load_institutions(conn)
-        statement = conn.execution_options(stream_results=True).execute(
-            text(coverage.ANNOUNCEMENT_SQL),
-            {
+        if keys is not None:
+            clauses: list[str] = []
+            params: dict[str, Any] = {
                 "category": category,
-                "window_from": datetime.combine(window_from, day_time.min),
-                "window_end": datetime.combine(window_end, day_time.min),
-            },
-        )
-        rows: Iterable[Any] = statement
-        if method_code:
-            rows = (
-                row
-                for row in statement
-                if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
-                == method_code
+                "window_from": datetime.combine(date(1900, 1, 1), day_time.min),
+                "window_end": datetime.combine(date(2999, 12, 31), day_time.min),
+            }
+            for index, (no, ord_) in enumerate(keys):
+                if ord_:
+                    clauses.append(f"(bid_ntce_no = :no_{index} AND bid_ntce_ord = :ord_{index})")
+                    params[f"ord_{index}"] = ord_
+                else:
+                    clauses.append(f"bid_ntce_no = :no_{index}")
+                params[f"no_{index}"] = no
+            key_filter = " OR ".join(clauses) if clauses else "1 = 0"
+            sql = (
+                f"SELECT * FROM ({coverage.ANNOUNCEMENT_SQL.strip()}) AS announcements "  # noqa: S608  # nosec B608 - 보간값은 고정 열 이름과 내부 상수 조각입니다
+                f"WHERE {key_filter} ORDER BY bid_ntce_no, bid_ntce_ord"
             )
+            statement = conn.execution_options(stream_results=True).execute(
+                text(sql),
+                params,
+            )
+            rows: Iterable[Any] = statement
+            if method_code:
+                rows = (
+                    row
+                    for row in statement
+                    if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
+                    == method_code
+                )
+        else:
+            statement = conn.execution_options(stream_results=True).execute(
+                text(coverage.ANNOUNCEMENT_SQL),
+                {
+                    "category": category,
+                    "window_from": datetime.combine(window_from, day_time.min),
+                    "window_end": datetime.combine(window_end, day_time.min),
+                },
+            )
+            rows: Iterable[Any] = statement
+            if method_code:
+                rows = (
+                    row
+                    for row in statement
+                    if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
+                    == method_code
+                )
         latest_rows, _excluded = coverage.split_by_latest_order(rows)
         statement.close()
         regimes = coverage.lookup_attachment_regimes(
@@ -282,6 +353,9 @@ def _print_diff(result: dict[str, Any], expect_report: dict[str, Any] | None) ->
         print(f"  예상에 없는 변경: {notice}")
 
 
+KEY_COLUMNS: tuple[str, ...] = ("bid_ntce_no", "bid_ntce_ord")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="정량평가 판정 스냅샷 덤프·비교 도구")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -298,6 +372,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--as-of", type=date.fromisoformat, default=None, help="기준일 YYYY-MM-DD. 없으면 오늘"
     )
     dump_parser.add_argument("--output", required=True, help="스냅샷 출력 경로")
+    dump_parser.add_argument(
+        "--keys-input",
+        default=None,
+        help="입력 공고 키 목록 TSV 파일(bid_ntce_no, bid_ntce_ord). 주어지면 기간 조건 대신 이 키만 씁니다.",
+    )
 
     diff_parser = subparsers.add_parser("diff", help="두 TSV 를 공고 키로 비교합니다")
     diff_parser.add_argument("before", help="변경 전 스냅샷 TSV")
@@ -311,18 +390,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_dump(args: argparse.Namespace) -> int:
     today = args.as_of or date.today()
-    records = collect_judgments(
-        months=args.months,
-        category=args.category,
-        method_code=args.method_code,
-        today=today,
-    )
+    collect_kwargs = {
+        "months": args.months,
+        "category": args.category,
+        "method_code": args.method_code,
+        "today": today,
+    }
+    keys = None
+    if args.keys_input:
+        keys = read_keys(args.keys_input)
+        collect_kwargs["keys"] = keys
+    records = collect_judgments(**collect_kwargs)
     rows = build_snapshot(records)
     write_snapshot(args.output, rows)
-    print(
-        f"공고 {len(rows)}건을 썼습니다: {args.output} "
-        f"(기준일 {today.isoformat()}, {args.months}개월, {args.category})"
-    )
+    if keys is not None:
+        print(
+            f"공고 {len(rows)}건을 썼습니다: {args.output} (키 목록 {len(keys)}건, {args.category})"
+        )
+    else:
+        print(
+            f"공고 {len(rows)}건을 썼습니다: {args.output} "
+            f"(기준일 {today.isoformat()}, {args.months}개월, {args.category})"
+        )
     return 0
 
 

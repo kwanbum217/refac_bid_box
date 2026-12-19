@@ -357,20 +357,27 @@ def _run_method_gates(
     expect: Path,
     as_of: str | None,
     work_dir: Path,
-) -> tuple[Path, Path, tuple[tuple[Path, Path], ...], tuple[Path, ...]]:
+) -> tuple[Path, Path, tuple[tuple[Path, Path], ...], tuple[tuple[Path, Path], ...]]:
     baseline_snapshot = work_dir / "method_baseline.tsv"
     candidate_snapshot = work_dir / "method_candidate.tsv"
     dump_command = ["uv", "run", "python", "scripts/judge_snapshot_diff.py", "dump"]
     if as_of is not None:
         dump_command.extend(["--as-of", as_of])
-    for repo, output in (
-        (base_repo, baseline_snapshot),
-        (candidate_repo, candidate_snapshot),
-    ):
-        _run_subprocess(
-            [*dump_command, "--output", str(output)],
-            cwd=repo,
-        )
+    _run_subprocess(
+        [*dump_command, "--output", str(baseline_snapshot)],
+        cwd=base_repo,
+    )
+    # 후보 덤프는 기준 덤프의 공고 키 집합을 그대로 써서 판정만 다시 계산합니다.
+    _run_subprocess(
+        [
+            *dump_command,
+            "--keys-input",
+            str(baseline_snapshot),
+            "--output",
+            str(candidate_snapshot),
+        ],
+        cwd=candidate_repo,
+    )
 
     diff_result = _run_subprocess(
         [
@@ -416,9 +423,11 @@ def _run_method_gates(
                 cwd=repo,
             )
         eval_report_paths.append((base_out, candidate_out))
+        base_comparison_path = work_dir / f"method_base_gold_comparison_{index}.json"
         comparison_path = work_dir / f"method_gold_comparison_{index}.json"
+        _build_gold_comparison(gold, _read_json(base_out), base_comparison_path)
         _build_gold_comparison(gold, _read_json(candidate_out), comparison_path)
-        comparison_paths.append(comparison_path)
+        comparison_paths.append((base_comparison_path, comparison_path))
 
     return baseline_snapshot, snapshot_diff, tuple(eval_report_paths), tuple(comparison_paths)
 
