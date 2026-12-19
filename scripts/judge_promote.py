@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import fnmatch
 import hashlib
 import json
@@ -349,6 +350,50 @@ def _build_gold_comparison(
     _write_json(output_path, {"cases": cases})
 
 
+def _write_empty_snapshot(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "scope",
+        "rule_id",
+        "block_code",
+        "bid_ntce_no",
+        "bid_ntce_ord",
+        "dminstt_cd",
+        "dminstt_nm",
+    ]
+    path.write_text("\t".join(header) + "\n", encoding="utf-8")
+
+
+def _snapshot_keys(path: Path) -> list[tuple[str, str]] | None:
+    """스냅샷 TSV 에서 공고 키 목록을 읽습니다.
+
+    공고 키 헤더가 없는 파일은 스냅샷 형식이 아니므로 None 을 돌려줍니다.
+    """
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            fieldnames = reader.fieldnames or []
+            if "bid_ntce_no" not in fieldnames or "bid_ntce_ord" not in fieldnames:
+                return None
+            keys: list[tuple[str, str]] = []
+            for row in reader:
+                notice_no = (row.get("bid_ntce_no") or "").strip()
+                notice_ord = (row.get("bid_ntce_ord") or "").strip()
+                if notice_no:
+                    keys.append((notice_no, notice_ord))
+    except OSError as exc:
+        raise PromotionInputError(f"스냅샷 TSV 를 읽을 수 없습니다: {path}: {exc}") from exc
+    return keys
+
+
+def _write_keys(path: Path, keys: Sequence[tuple[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(["bid_ntce_no", "bid_ntce_ord"])
+        writer.writerows(keys)
+
+
 def _run_method_gates(
     *,
     base_repo: Path,
@@ -357,20 +402,68 @@ def _run_method_gates(
     expect: Path,
     as_of: str | None,
     work_dir: Path,
-) -> tuple[Path, Path, tuple[tuple[Path, Path], ...], tuple[Path, ...]]:
+) -> tuple[
+    Path,
+    Path,
+    tuple[tuple[Path, Path], ...],
+    tuple[tuple[Path, Path], ...],
+    Path | None,
+]:
+    baseline_window = work_dir / "method_baseline_window.tsv"
+    candidate_window = work_dir / "method_candidate_window.tsv"
     baseline_snapshot = work_dir / "method_baseline.tsv"
     candidate_snapshot = work_dir / "method_candidate.tsv"
+    baseline_keys_path = work_dir / "method_baseline_keys.tsv"
+    new_keys_path = work_dir / "method_new_candidate_keys.tsv"
+    new_candidate_snapshot = work_dir / "method_new_candidate_only.tsv"
     dump_command = ["uv", "run", "python", "scripts/judge_snapshot_diff.py", "dump"]
     if as_of is not None:
         dump_command.extend(["--as-of", as_of])
-    for repo, output in (
-        (base_repo, baseline_snapshot),
-        (candidate_repo, candidate_snapshot),
-    ):
+    # 기준 checkout 은 --keys-input 이 없는 이전 CLI 일 수 있으므로 창 덤프만 실행합니다.
+    _run_subprocess(
+        [*dump_command, "--output", str(baseline_window)],
+        cwd=base_repo,
+    )
+    _run_subprocess(
+        [*dump_command, "--output", str(candidate_window)],
+        cwd=candidate_repo,
+    )
+    base_keys = _snapshot_keys(baseline_window)
+    candidate_keys = _snapshot_keys(candidate_window)
+    new_candidate_path: Path | None = None
+    if base_keys is not None:
+        base_key_set = set(base_keys)
+        _write_keys(baseline_keys_path, sorted(base_key_set))
         _run_subprocess(
-            [*dump_command, "--output", str(output)],
-            cwd=repo,
+            [
+                *dump_command,
+                "--keys-input",
+                str(baseline_keys_path),
+                "--output",
+                str(candidate_snapshot),
+            ],
+            cwd=candidate_repo,
         )
+        baseline_window.replace(baseline_snapshot)
+        new_keys = sorted(set(candidate_keys) - base_key_set) if candidate_keys is not None else []
+        _write_keys(new_keys_path, new_keys)
+        if new_keys:
+            _run_subprocess(
+                [
+                    *dump_command,
+                    "--keys-input",
+                    str(new_keys_path),
+                    "--output",
+                    str(new_candidate_snapshot),
+                ],
+                cwd=candidate_repo,
+            )
+        else:
+            _write_empty_snapshot(new_candidate_snapshot)
+        new_candidate_path = new_candidate_snapshot
+    else:
+        baseline_window.replace(baseline_snapshot)
+        candidate_window.replace(candidate_snapshot)
 
     diff_result = _run_subprocess(
         [
@@ -389,7 +482,8 @@ def _run_method_gates(
         accepted_returncodes=(0, 1),
     )
     snapshot_diff = work_dir / "method_diff.json"
-    _write_json(snapshot_diff, _parse_json_output(diff_result.stdout, "method snapshot diff"))
+    diff_payload = dict(_parse_json_output(diff_result.stdout, "method snapshot diff"))
+    _write_json(snapshot_diff, diff_payload)
 
     eval_report_paths: list[tuple[Path, Path]] = []
     comparison_paths: list[Path] = []
@@ -416,11 +510,19 @@ def _run_method_gates(
                 cwd=repo,
             )
         eval_report_paths.append((base_out, candidate_out))
+        base_comparison_path = work_dir / f"method_base_gold_comparison_{index}.json"
         comparison_path = work_dir / f"method_gold_comparison_{index}.json"
+        _build_gold_comparison(gold, _read_json(base_out), base_comparison_path)
         _build_gold_comparison(gold, _read_json(candidate_out), comparison_path)
-        comparison_paths.append(comparison_path)
+        comparison_paths.append((base_comparison_path, comparison_path))
 
-    return baseline_snapshot, snapshot_diff, tuple(eval_report_paths), tuple(comparison_paths)
+    return (
+        baseline_snapshot,
+        snapshot_diff,
+        tuple(eval_report_paths),
+        tuple(comparison_paths),
+        new_candidate_path,
+    )
 
 
 def _parse_json_output(output: str, label: str) -> Mapping[str, Any]:
@@ -785,7 +887,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             evidence = evaluate(request)
         elif args.domain == DOMAIN_METHOD_RECLASS:
             gold_hashes_before = gold_content_hashes(gold_paths)
-            baseline, snapshot_diff, eval_report_paths, comparison_paths = _run_method_gates(
+            (
+                baseline,
+                snapshot_diff,
+                eval_report_paths,
+                comparison_paths,
+                new_candidate_snapshot,
+            ) = _run_method_gates(
                 base_repo=base_repo,
                 candidate_repo=candidate_repo,
                 gold_paths=gold_paths,
@@ -806,6 +914,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 snapshot_diff=snapshot_diff,
                 eval_report_paths=eval_report_paths,
                 gold_comparison_paths=comparison_paths,
+                new_candidate_snapshot=new_candidate_snapshot,
                 forced_rejection_reasons=tuple(forced_reasons),
             )
             evidence = evaluate(request)
