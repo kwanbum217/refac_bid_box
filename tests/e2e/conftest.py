@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,9 +38,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.app.core.db import Base, get_db
 from src.app.core.security import SESSION_COOKIE_NAME, create_session, make_password
+from src.app.core.timeutil import utcnow
 from src.app.main import app
 from src.app.models.accounts import CustomUser
+from src.app.models.bid_restrictions import (
+    BidAnnouncementLicenseLimit,
+    BidAnnouncementParticipationRegion,
+)
 from src.app.models.bids import BidAnnouncement, BidResult
+from src.app.models.company_profiles import AccountQualificationFact
+from src.app.models.copilot import AccountHeldLicense
 
 _CHROMIUM_AVAILABLE: bool | None = None
 _CHROMIUM_LAST_FAILURE: str | None = None
@@ -137,15 +144,25 @@ def _skip_reason() -> str:
     )
 
 
-def pytest_runtest_setup(item: pytest.Item) -> None:
-    """테스트 실행 전 브라우저 바이너리 유무를 검사하여 없으면 즉시 skip합니다.
+def _is_mandatory_browser_journey(item: pytest.Item) -> bool:
+    """브라우저 부재를 skip 으로 넘기면 안 되는 핵심 여정 시험인지 판별합니다."""
+    path = getattr(item, "path", None) or getattr(item, "fspath", None)
+    return path is not None and Path(str(path)).name == "test_core4_journey.py"
 
-    바이너리가 없는 CI 러너 등에서 에러가 아닌 skip 으로 정상 처리됩니다.
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """테스트 실행 전 브라우저 바이너리 유무를 검사하여 없으면 즉시 실패 또는 skip 합니다.
+
+    기존 E2E 시험은 바이너리가 없는 환경에서 skip 으로 처리하지만, 4개 업종 핵심
+    여정 시험은 skip 을 통과로 보지 않으므로 실패로 처리합니다.
     """
     if (
         "e2e" in item.keywords or "page" in getattr(item, "fixturenames", [])
     ) and not is_chromium_available():
-        pytest.skip(_skip_reason())
+        reason = _skip_reason()
+        if _is_mandatory_browser_journey(item):
+            pytest.fail(reason, pytrace=False)
+        pytest.skip(reason)
 
 
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)
@@ -776,3 +793,164 @@ def e2e_seeded_bids(e2e_db_session: Session) -> list[BidAnnouncement]:
         e2e_db_session.refresh(item)
 
     return announcements
+
+
+CORE4_JOURNEY_INDUSTRIES: tuple[tuple[str, str, str], ...] = (
+    ("dispatch", "근로자파견사업", "1172"),
+    ("security", "경비업", "1164"),
+    ("sanitation", "건물위생관리업", "1162"),
+    ("job_placement", "직업소개사업", "5603"),
+)
+
+
+def _snapshot_rows(session: Session, model: Any, *criteria: Any) -> list[dict[str, Any]]:
+    """모델 행을 컬럼 이름 기준의 순수 사전 목록으로 복사합니다."""
+    query = session.query(model)
+    for criterion in criteria:
+        query = query.filter(criterion)
+    return [
+        {column.name: getattr(row, column.name) for column in model.__table__.columns}
+        for row in query.all()
+    ]
+
+
+@contextlib.contextmanager
+def core4_journey_seed(
+    session: Session, user_id: int
+) -> collections.abc.Iterator[dict[str, BidAnnouncement]]:
+    """4개 업종 핵심 여정 시험용 공고와 회원 자격 원자료를 시드하고 종료 시 복구합니다.
+
+    업종마다 공고 1건씩, 면허제한 행은 해당 업종 코드 하나만 둔다. 회원은 4개 업종
+    면허를 모두 보유로 신고해 적격심사 판정이 '면허·지역 충족'으로 계산되게 한다.
+    종료 시 시드가 건드린 공고·면허제한·참가지역·회원 보유 면허·정량 원자료를
+    시드 이전 스냅샷으로 되돌려 다른 E2E 시험에 남지 않게 한다.
+    """
+    now = utcnow()
+    bid_ntce_nos = [f"E2E-CORE4-{code}" for _key, _label, code in CORE4_JOURNEY_INDUSTRIES]
+    prior_bids = _snapshot_rows(
+        session, BidAnnouncement, BidAnnouncement.bid_ntce_no.in_(bid_ntce_nos)
+    )
+    prior_limits = _snapshot_rows(
+        session,
+        BidAnnouncementLicenseLimit,
+        BidAnnouncementLicenseLimit.bid_ntce_no.in_(bid_ntce_nos),
+    )
+    prior_regions = _snapshot_rows(
+        session,
+        BidAnnouncementParticipationRegion,
+        BidAnnouncementParticipationRegion.bid_ntce_no.in_(bid_ntce_nos),
+    )
+    prior_licenses = _snapshot_rows(
+        session, AccountHeldLicense, AccountHeldLicense.user_id == user_id
+    )
+    prior_facts = _snapshot_rows(
+        session, AccountQualificationFact, AccountQualificationFact.user_id == user_id
+    )
+    scratch_bids: dict[str, BidAnnouncement] = {}
+
+    try:
+        for key, label, code in CORE4_JOURNEY_INDUSTRIES:
+            bid_ntce_no = f"E2E-CORE4-{code}"
+            session.query(BidAnnouncementLicenseLimit).filter_by(
+                bid_ntce_no=bid_ntce_no, bid_ntce_ord="00"
+            ).delete()
+            session.query(BidAnnouncementParticipationRegion).filter_by(
+                bid_ntce_no=bid_ntce_no, bid_ntce_ord="00"
+            ).delete()
+            existing = (
+                session.query(BidAnnouncement)
+                .filter_by(bid_ntce_no=bid_ntce_no, bid_ntce_ord="00")
+                .first()
+            )
+            if existing is not None:
+                session.delete(existing)
+            session.commit()
+
+            bid = BidAnnouncement(
+                bid_ntce_no=bid_ntce_no,
+                bid_ntce_ord="00",
+                bid_ntce_nm=f"E2E 4개 업종 여정 {label} 시험 공고",
+                dminstt_nm="테스트 수요기관",
+                ntce_instt_nm="테스트 공고기관",
+                category="Servc",
+                presmpt_prce=400_000_000,
+                base_amount=400_000_000,
+                bid_ntce_dt=now,
+                bid_clse_dt=now + timedelta(days=7),
+                openg_dt=now + timedelta(days=7, hours=1),
+                collected_at=now,
+                raw_data={
+                    "prearngPrceDcsnMthdNm": "복수예가",
+                    "sucsfbidMthdNm": "시설분야용역 적격심사 추정가격 5억원 미만",
+                    "sucsfbidLwltRate": "89.995",
+                    "srvceDivNm": "일반용역",
+                    "totPrdprcNum": "12",
+                    "drwtPrdprcNum": "3",
+                },
+            )
+            session.add(bid)
+            session.commit()
+            session.refresh(bid)
+            session.add(
+                BidAnnouncementLicenseLimit(
+                    bid_ntce_no=bid_ntce_no,
+                    bid_ntce_ord="00",
+                    lmt_grp_no="1",
+                    lmt_sno="1",
+                    lcns_lmt_nm=f"{label}/{code}",
+                    collected_at=now,
+                )
+            )
+            scratch_bids[key] = bid
+
+        session.query(AccountHeldLicense).filter_by(user_id=user_id).delete()
+        for _key, label, code in CORE4_JOURNEY_INDUSTRIES:
+            session.add(AccountHeldLicense(user_id=user_id, license_code=code, license_name=label))
+
+        facts = session.query(AccountQualificationFact).filter_by(user_id=user_id).first()
+        if facts is None:
+            facts = AccountQualificationFact(user_id=user_id)
+            session.add(facts)
+        facts.credit_grade = "BBB+"
+        session.commit()
+
+        bids = dict(scratch_bids)
+        for bid in bids.values():
+            session.refresh(bid)
+
+        yield bids
+    finally:
+        session.rollback()
+        session.query(BidAnnouncementLicenseLimit).filter(
+            BidAnnouncementLicenseLimit.bid_ntce_no.in_(bid_ntce_nos)
+        ).delete(synchronize_session=False)
+        session.query(BidAnnouncementParticipationRegion).filter(
+            BidAnnouncementParticipationRegion.bid_ntce_no.in_(bid_ntce_nos)
+        ).delete(synchronize_session=False)
+        session.query(BidAnnouncement).filter(BidAnnouncement.bid_ntce_no.in_(bid_ntce_nos)).delete(
+            synchronize_session=False
+        )
+        session.query(AccountHeldLicense).filter_by(user_id=user_id).delete(
+            synchronize_session=False
+        )
+        session.query(AccountQualificationFact).filter_by(user_id=user_id).delete(
+            synchronize_session=False
+        )
+        session.commit()
+        session.expunge_all()
+
+        session.add_all(BidAnnouncement(**row) for row in prior_bids)
+        session.add_all(BidAnnouncementLicenseLimit(**row) for row in prior_limits)
+        session.add_all(BidAnnouncementParticipationRegion(**row) for row in prior_regions)
+        session.add_all(AccountHeldLicense(**row) for row in prior_licenses)
+        session.add_all(AccountQualificationFact(**row) for row in prior_facts)
+        session.commit()
+
+
+@pytest.fixture
+def core4_journey_bids(
+    e2e_db_session: Session, e2e_test_user: dict[str, Any]
+) -> collections.abc.Generator[dict[str, BidAnnouncement], None, None]:
+    """4개 업종 핵심 여정 시험용 공고와 회원 자격 원자료를 시드하고 종료 시 복구합니다."""
+    with core4_journey_seed(e2e_db_session, e2e_test_user["id"]) as bids:
+        yield bids
