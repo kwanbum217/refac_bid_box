@@ -22,6 +22,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 DEFAULT_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.json")
@@ -258,6 +262,21 @@ def verify_premerge_gate(
                 f"지정된 소스 커밋({merge_sha})을 확인할 수 없습니다: {sha_proc.stderr.strip()}",
             )
         merge_sha = sha_proc.stdout.strip()
+
+    if runner is run_process:
+        from scripts.ci_main_status_gate import check_main_ci_status
+
+        ci_repair_reason = os.environ.get("CI_REPAIR_REASON", "").strip() or None
+        status_code, status_message = check_main_ci_status(
+            base=target_branch,
+            head=merge_sha,
+            runner=runner,
+            ci_repair_reason=ci_repair_reason,
+        )
+        if status_code != 0:
+            return status_code, status_message
+        if ci_repair_reason:
+            print(status_message, file=sys.stdout)
 
     # 5. 증거 경로 해소 및 로드
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)

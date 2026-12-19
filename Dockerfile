@@ -1,4 +1,4 @@
-FROM python:3.11-slim@sha256:9534e5a8e315485d4061ed659af0fd78a284c015f9b73661b41d6bab25604534 AS builder
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS builder
 
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
@@ -34,7 +34,7 @@ COPY . /app/
 RUN python3 scripts/fetch_ocr_models.py --dest /opt/ocr_models
 RUN uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps -e .
 
-FROM python:3.11-slim@sha256:9534e5a8e315485d4061ed659af0fd78a284c015f9b73661b41d6bab25604534 AS runtime
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS runtime
 
 # OCR 인식 모델 위치입니다. compose 가 /app/data 를 덮어써도 모델이 남도록
 # 빌드 단계에서 구운 경로를 씁니다. 개발 장비 기본값은 data/ocr_models 입니다.
@@ -72,6 +72,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     perl-base \
     zlib1g \
     libzstd1 \
+    libc6 \
+    libc-bin \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
