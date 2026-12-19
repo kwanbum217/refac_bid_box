@@ -54,6 +54,7 @@ DEFAULT_METHOD_CODE = "낙030001"
 
 SnapshotKey = tuple[str, str]
 Snapshot = dict[SnapshotKey, dict[str, str]]
+KEY_CHUNK_SIZE = 500
 
 
 def read_keys(path: str | Path) -> list[tuple[str, str]]:
@@ -92,6 +93,98 @@ def read_keys(path: str | Path) -> list[tuple[str, str]]:
     return keys
 
 
+def chunk_keys(
+    keys: Iterable[SnapshotKey], chunk_size: int = KEY_CHUNK_SIZE
+) -> list[list[SnapshotKey]]:
+    """키 목록을 공고번호 단위로 묶어 chunk_size 개 이하의 조회 묶음으로 나눕니다.
+
+    같은 공고번호의 다른 차수 키가 서로 다른 묶음으로 갈리지 않게 묶고 중복 키는 한 번만
+    남깁니다. 키가 없으면 빈 목록을 돌려줍니다. 한 공고번호의 키가 chunk_size 보다 많으면
+    그 공고번호만 따로 한 묶음이 됩니다.
+    """
+    if chunk_size < 1:
+        raise ValueError("chunk_size 는 1 이상이어야 합니다")
+    seen: set[SnapshotKey] = set()
+    groups: dict[str, list[SnapshotKey]] = {}
+    for key in keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        groups.setdefault(key[0], []).append(key)
+    chunks: list[list[SnapshotKey]] = []
+    current: list[SnapshotKey] = []
+    for group in groups.values():
+        if current and len(current) + len(group) > chunk_size:
+            chunks.append(current)
+            current = []
+        current.extend(group)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _fetch_key_rows(
+    conn: Any,
+    chunk: list[SnapshotKey],
+    *,
+    category: str,
+    window_from: datetime,
+    window_end: datetime,
+) -> list[Any]:
+    """한 묶음의 공고 키가 가리키는 공고 행을 bid_announcements 인덱스로 조회합니다.
+
+    공고번호 IN 으로 (bid_ntce_no, bid_ntce_ord, category) 인덱스 앞자리를 타고,
+    차수가 있는 키는 (bid_ntce_no, bid_ntce_ord) 조건으로 차수까지 거릅니다. 차수가 빈
+    키는 그 공고번호의 모든 차수를 남깁니다. 열 목록은 ANNOUNCEMENT_SQL 과 같습니다.
+    """
+    params: dict[str, Any] = {
+        "category": category,
+        "window_from": window_from,
+        "window_end": window_end,
+    }
+    number_placeholders: dict[str, str] = {}
+    any_ord_placeholders: list[str] = []
+    exact_placeholders: list[str] = []
+    for index, (no, ord_) in enumerate(chunk):
+        params[f"no_{index}"] = no
+        number_placeholder = number_placeholders.setdefault(no, f":no_{index}")
+        if ord_:
+            params[f"ord_{index}"] = ord_
+            exact_placeholders.append(f"(:no_{index}, :ord_{index})")
+        else:
+            if number_placeholder not in any_ord_placeholders:
+                any_ord_placeholders.append(number_placeholder)
+    exact = set(chunk)
+    any_ord = {no for no, ord_ in chunk if not ord_}
+    number_sql = ", ".join(number_placeholders.values())
+    sql = (
+        "SELECT bid_ntce_no, bid_ntce_ord, category, dminstt_nm, cntrct_mthd_nm, "  # noqa: S608  # nosec B608 - 보간값은 자리표시자 이름뿐이고 값은 모두 바인딩됩니다
+        "presmpt_prce, raw_data FROM bid_announcements "
+        "WHERE category = :category AND bid_ntce_dt >= :window_from "
+        "AND bid_ntce_dt < :window_end "
+        f"AND bid_ntce_no IN ({number_sql})"
+    )
+    key_conditions: list[str] = []
+    if any_ord_placeholders:
+        key_conditions.append(f"bid_ntce_no IN ({', '.join(any_ord_placeholders)})")
+    if exact_placeholders:
+        key_conditions.append(f"(bid_ntce_no, bid_ntce_ord) IN ({', '.join(exact_placeholders)})")
+    if len(key_conditions) == 2:
+        sql += f" AND ({key_conditions[0]} OR {key_conditions[1]})"
+    elif key_conditions:
+        sql += f" AND {key_conditions[0]}"
+    statement = conn.execution_options(stream_results=True).execute(text(sql), params)
+    try:
+        return [
+            row
+            for row in statement
+            if str(row.bid_ntce_no or "") in any_ord
+            or (str(row.bid_ntce_no or ""), str(row.bid_ntce_ord or "")) in exact
+        ]
+    finally:
+        statement.close()
+
+
 def collect_judgments(
     *,
     months: int,
@@ -122,37 +215,23 @@ def collect_judgments(
     with engine.connect() as conn:
         conn.execute(text("SET SESSION TRANSACTION READ ONLY"))
         institutions = coverage._load_institutions(conn)
+        statement: Any = None
         if keys is not None:
-            clauses: list[str] = []
-            params: dict[str, Any] = {
-                "category": category,
-                "window_from": datetime.combine(date(1900, 1, 1), day_time.min),
-                "window_end": datetime.combine(date(2999, 12, 31), day_time.min),
-            }
-            for index, (no, ord_) in enumerate(keys):
-                if ord_:
-                    clauses.append(f"(bid_ntce_no = :no_{index} AND bid_ntce_ord = :ord_{index})")
-                    params[f"ord_{index}"] = ord_
-                else:
-                    clauses.append(f"bid_ntce_no = :no_{index}")
-                params[f"no_{index}"] = no
-            key_filter = " OR ".join(clauses) if clauses else "1 = 0"
-            sql = (
-                f"SELECT * FROM ({coverage.ANNOUNCEMENT_SQL.strip()}) AS announcements "  # noqa: S608  # nosec B608 - 보간값은 고정 열 이름과 내부 상수 조각입니다
-                f"WHERE {key_filter} ORDER BY bid_ntce_no, bid_ntce_ord"
-            )
-            statement = conn.execution_options(stream_results=True).execute(
-                text(sql),
-                params,
-            )
-            rows: Iterable[Any] = statement
-            if method_code:
-                rows = (
-                    row
-                    for row in statement
-                    if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
-                    == method_code
+            window_from_key = datetime.combine(date(1900, 1, 1), day_time.min)
+            window_end_key = datetime.combine(date(2999, 12, 31), day_time.min)
+            merged: list[Any] = []
+            for chunk in chunk_keys(keys):
+                merged.extend(
+                    _fetch_key_rows(
+                        conn,
+                        chunk,
+                        category=category,
+                        window_from=window_from_key,
+                        window_end=window_end_key,
+                    )
                 )
+            merged.sort(key=lambda row: (str(row.bid_ntce_no or ""), str(row.bid_ntce_ord or "")))
+            rows: Iterable[Any] = merged
         else:
             statement = conn.execution_options(stream_results=True).execute(
                 text(coverage.ANNOUNCEMENT_SQL),
@@ -162,16 +241,17 @@ def collect_judgments(
                     "window_end": datetime.combine(window_end, day_time.min),
                 },
             )
-            rows: Iterable[Any] = statement
-            if method_code:
-                rows = (
-                    row
-                    for row in statement
-                    if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
-                    == method_code
-                )
+            rows = statement
+        if method_code:
+            rows = (
+                row
+                for row in rows
+                if str(coverage._as_dict(row.raw_data).get("sucsfbidMthdCd") or "").strip()
+                == method_code
+            )
         latest_rows, _excluded = coverage.split_by_latest_order(rows)
-        statement.close()
+        if statement is not None:
+            statement.close()
         regimes = coverage.lookup_attachment_regimes(
             conn, (coverage.attachment_regime_key(row) for row in latest_rows)
         )
