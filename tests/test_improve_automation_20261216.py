@@ -49,6 +49,21 @@ def _executable(path: Path, body: str) -> Path:
     return path
 
 
+def _write_fake_orca(bindir: Path, body: str) -> None:
+    if os.name == "nt":
+        script = bindir / "orca_impl.py"
+        script.write_text(body, encoding="utf-8")
+        launcher = bindir / "orca.cmd"
+        launcher.write_text(
+            f'@"{sys.executable}" "{script}" %*\r\n',
+            encoding="utf-8",
+        )
+        return
+    script = bindir / "orca"
+    script.write_text(body, encoding="utf-8")
+    script.chmod(0o755)
+
+
 def _init_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     _git(repo, "init", "-b", "main")
@@ -83,9 +98,9 @@ def _fake_orca(
         json.dumps({"ok": True, "result": {"workers": workers or [], "nextCursor": None}}),
         encoding="utf-8",
     )
-    script = bindir / "orca"
     payload = str(terminals_file)
-    script.write_text(
+    _write_fake_orca(
+        bindir,
         "#!/usr/bin/env python3\n"
         "import json, sys\n"
         f"LOG = {str(log)!r}\n"
@@ -108,9 +123,7 @@ def _fake_orca(
         "    print(open(WORKERS, encoding='utf-8').read())\n"
         "    sys.exit(0)\n"
         "print(json.dumps({'ok': True, 'result': {}}))\n",
-        encoding="utf-8",
     )
-    script.chmod(0o755)
     env = dict(os.environ)
     env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
     env.pop("ORCA_TERMINAL_HANDLE", None)
@@ -717,8 +730,8 @@ def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
 
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
-    orca = bindir / "orca"
-    orca.write_text(
+    _write_fake_orca(
+        bindir,
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys\n"
         "from pathlib import Path\n"
@@ -739,9 +752,7 @@ def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
         "    print(json.dumps({'ok': True, 'result': {'removed': True}}))\n"
         "    sys.exit(0)\n"
         "print(json.dumps({'ok': True, 'result': {}}))\n",
-        encoding="utf-8",
     )
-    orca.chmod(0o755)
     env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
     env["FAKE_REPO"] = str(repo)
     return {"repo": repo, "remote": remote, "log": log, "env": env}

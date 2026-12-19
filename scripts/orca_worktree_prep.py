@@ -496,8 +496,15 @@ def find_empty_shell_handles(
     return empty_shells, skipped_receipt, preserved, reasons
 
 
+def resolve_orca_bin() -> str:
+    configured = os.environ.get("ORCA_BIN") or "orca"
+    if os.name != "nt":
+        return configured
+    return shutil.which(configured) or configured
+
+
 def close_shell_handles(worktree: Path, handles: list[str]) -> list[str]:
-    orca_bin = os.environ.get("ORCA_BIN") or "orca"
+    orca_bin = resolve_orca_bin()
     closed: list[str] = []
     failures: list[str] = []
     for handle in handles:
@@ -527,7 +534,7 @@ def close_worktree_empty_shells(
     keep_handles: list[str],
     shell_handles: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str], list[str], dict[str, str]]:
-    orca_bin = os.environ.get("ORCA_BIN") or "orca"
+    orca_bin = resolve_orca_bin()
     list_proc = _run(
         [orca_bin, "terminal", "list", "--worktree", f"path:{worktree}", "--json"],
         timeout=TERMINAL_LIST_TIMEOUT_SEC,

@@ -15,10 +15,13 @@ orca_scope_guard.py 병합 커밋 스코프 검사 시험:
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+GIT_BIN = "/usr/bin/git" if os.name != "nt" else "git"
 
 
 def _check_scope(*args, **kwargs):
@@ -29,7 +32,7 @@ def _check_scope(*args, **kwargs):
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(  # noqa: S603
-        ["/usr/bin/git", "-C", str(repo), *args],
+        [GIT_BIN, "-C", str(repo), *args],
         capture_output=True,
         text=True,
         check=False,
@@ -262,8 +265,7 @@ def test_merge_rejects_arbitrary_merge_head_outside_main_history(tmp_path):
 def test_merge_rejects_mode_change_of_main_origin_file(tmp_path):
     """내용이 같아도 인덱스 파일 모드가 MERGE_HEAD 와 다르면 거부한다."""
     repo = setup_branch_with_main_advance(tmp_path, merge=True)
-    (repo / "src/app.py").chmod(0o755)
-    run_git(repo, "add", "src/app.py")
+    run_git(repo, "update-index", "--chmod=+x", "src/app.py")
 
     result = _check_scope(repo, as_json=True)
 
