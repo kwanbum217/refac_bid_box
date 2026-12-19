@@ -60,7 +60,19 @@ tests_modifiable:
 1. `git config orca.capsule` 로 활성 Capsule 경로 조회
 2. Capsule 이 없으면 일반 커밋으로 통과
 3. Capsule 이 있으면 `allowed_write_files`, `tests_modifiable` 읽기
-4. staged 파일 검사 (규칙 1~6 모두 적용)
+4. staged 파일 검사 (규칙 1~7 모두 적용)
+
+### 병합 커밋 예외 (규칙 7)
+
+작업 브랜치에서 `main` 을 병합할 때는 `main` 에서 들어온 파일이 함께 staged 됩니다. 이 파일은 Capsule 의 `allowed_write_files` 범위 밖이지만 작업자가 수정한 것이 아니므로 그대로 거부하면 병합 커밋을 만들 수 없습니다.
+
+- `git rev-parse --git-path MERGE_HEAD` 로 병합 중인지 확인합니다 (`MERGE_HEAD` 파일 존재).
+- `MERGE_HEAD` 가 가리키는 커밋이 `refs/heads/main` 과 같거나 그 조상(`git merge-base --is-ancestor`)일 때만 예외를 적용합니다. 작업자가 만든 임의 커밋이나 `MERGE_HEAD` 파일을 고쳐 쓴 경우에는 예외를 끄고 기존 검사를 그대로 적용합니다.
+- 각 staged 파일의 인덱스 상태와 `MERGE_HEAD:<경로>` 트리를 `git diff-index --cached` 로 비교해 내용과 파일 모드가 모두 같으면 범위 검사와 시험 무결성 검사에서 제외합니다.
+- 삭제는 인덱스와 `MERGE_HEAD` 양쪽에 항목이 없고 병합 기준(`git merge-base HEAD MERGE_HEAD`) 트리에 있던 파일만 `main` 쪽 삭제로 인정합니다. 작업 브랜치에만 있던 파일의 삭제는 예외로 보지 않습니다.
+- 내용이나 모드가 다르면(충돌 해소 등으로 손댄 파일) 기존대로 범위 검사와 시험 무결성 검사를 적용합니다.
+- `.orca/` gitignore 강제 추가 검사는 병합 예외 파일에도 그대로 적용합니다.
+- 병합이 아닌 일반 커밋에서는 규칙 7 이 적용되지 않아 기존 동작과 같습니다.
 
 ### 2. CI 검사 (수동/파이프라인)
 
@@ -178,3 +190,5 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 2026-12-19 | 1.2.0 | 줄 수가 같은 의미상 단언 약화(`assert x == 3` → `assert True`) 탐지 추가 |
 | 2026-12-19 | 1.3.0 | 비교식 약화(`assert x == 3` → `assert x > 0`)와 import 별칭 skip/xfail 호출 탐지 추가 |
 | 2026-12-19 | 1.4.0 | 탐지 한계(휴리스틱 미탐 범위) 단락 추가 |
+| 2026-12-19 | 1.5.0 | 병합 중(MERGE_HEAD 존재) MERGE_HEAD 와 같은 파일을 범위 검사·시험 무결성 검사에서 제외하는 규칙 7 추가 |
+| 2026-12-19 | 1.6.0 | 규칙 7 보강: MERGE_HEAD 의 main 이력 출처 검증, 파일 모드 비교, 병합 기준 기반 삭제 판정, `.orca/` 강제 추가 검사 유지 |
