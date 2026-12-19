@@ -53,8 +53,8 @@ scope_tier_floor:
     reason: "문서만 수정하는 작업"
 
   - pattern: ".github/**"
-    tier: "routine"
-    reason: "CI/CD 워크플로우 수정"
+    tier: "core"
+    reason: "CI/CD 워크플로우 및 공급망 allowlist 변경 (공유 파이프라인 영향)"
 
   - pattern: "tests/**"
     tier: "routine"
@@ -88,6 +88,50 @@ scope_tier_floor:
   - pattern: "Makefile"
     tier: "core"
     reason: "빌드 진입점 변경 (공유 영향)"
+
+  - pattern: "alembic/**"
+    tier: "core"
+    reason: "DB 스키마 마이그레이션 변경 (데이터 무손실 원칙)"
+
+  - pattern: "data/model_files/**"
+    tier: "core"
+    reason: "모델 가중치/레지스트리 파일 변경 (서빙 영향)"
+
+  - pattern: "scripts/sync_model_files.py"
+    tier: "core"
+    reason: "모델 파일 동기화 스크립트 변경 (모델 승격 영향)"
+
+  - pattern: "scripts/judge_*.py"
+    tier: "core"
+    reason: "판정 자동 고리 스크립트 변경"
+
+  - pattern: "scripts/check_vulnerability_allowlist.py"
+    tier: "core"
+    reason: "공급망 allowlist 검사 변경"
+
+  - pattern: "scripts/backup_*.py"
+    tier: "core"
+    reason: "운영 DB 백업/복구 스크립트 변경"
+
+  - pattern: "scripts/restore_*.py"
+    tier: "core"
+    reason: "운영 DB 복구 스크립트 변경"
+
+  - pattern: "src/app/**/auth*"
+    tier: "core"
+    reason: "인증/권한 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/services/method_reclass_rules.py"
+    tier: "core"
+    reason: "판정 규칙 변경 (전체 판정 비교 필요)"
+
+  - pattern: "src/app/services/judge/**"
+    tier: "core"
+    reason: "판정 엔진 고리 변경"
+
+  - pattern: "src/tasks/judge*.py"
+    tier: "core"
+    reason: "판정 일일 작업 변경"
 
   - pattern: "src/ml/**"
     tier: "core"

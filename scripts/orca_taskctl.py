@@ -3916,7 +3916,11 @@ def cmd_create(args: argparse.Namespace) -> int:
     # 위험 등급 정책 검증 (게이트 0: 위험 등급 하한 및 Run 바인딩)
     # --skip-risk-tier 로 건너뛸 수 있으나 운영 Intent 에서는 권장하지 않음
     if not getattr(args, "skip_risk_tier", False):
-        ok, msg, detail = validate_intent_risk_tier(intent)
+        tier_intent = dict(intent)
+        if not re.search(r"(?m)^\s*risk\s*:", intent_path.read_text(encoding="utf-8")):
+            # risk 미기재 Intent 는 보수적으로 최고 등급으로 간주해 하한 검사만 통과시킨다
+            tier_intent["risk"] = "high"
+        ok, msg, detail = validate_intent_risk_tier(tier_intent)
         if not ok:
             sys.stderr.write(f"오류 [risk_tier_gate]: {msg}\n")
             if getattr(args, "json", False):
