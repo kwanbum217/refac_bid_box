@@ -1,4 +1,4 @@
-.PHONY: help setup import-assets dev dev-fe db-up up down logs build lint format security typecheck quality observability-up observability-down check-rules sync-skills lint-workflows secret-scan check-docs dup-check frontend-deps frontend-check css-check check-tests check-all migrate-verify migrate-current migrate-up migrate-stamp migrate-check model-verify rebuild-rankings rebuild-institution-stats benchmark test test-data-assets test-e2e backup backup-dry-run restore-dry-run backup-verify backup-list render-alertmanager-secret
+.PHONY: help setup import-assets dev dev-fe db-up up down logs build lint format security typecheck quality observability-up observability-down check-rules sync-skills lint-workflows secret-scan check-docs dup-check frontend-deps frontend-check css-check check-tests check-all migrate-verify migrate-current migrate-up migrate-stamp migrate-check model-verify rebuild-rankings rebuild-institution-stats benchmark test test-data-assets test-e2e backup backup-dry-run restore-dry-run backup-verify backup-list render-alertmanager-secret flow-metrics flow-metrics-dry-run
 
 ifeq ($(OS),Windows_NT)
 VENV_PYTHON := .venv/Scripts/python.exe
@@ -44,6 +44,8 @@ help:
 	@echo "  make migrate-stamp  - 기존 Django DB 에 기준선 버전만 기록 (DDL 미실행)"
 	@echo "  make migrate-check  - 모델과 실제 스키마 차이 점검 (읽기 전용)"
 	@echo "  make model-verify   - 모델 직렬화 버전과 서빙 특징 호환성 검증"
+	@echo "  make flow-metrics   - 최근 7일 속도·품질 지표를 원장에 추가"
+	@echo "  make flow-metrics-dry-run - 최근 7일 속도·품질 지표 출력만"
 	@echo "  make rebuild-rankings - 상위 N 집계 스냅샷 재생성"
 	@echo "  make rebuild-institution-stats - 기관별 낙찰률 사전 집계 재생성"
 	@echo "  make render-alertmanager-secret - .env 의 ALERTMANAGER_SLACK_WEBHOOK_URL 로 비밀 파일 생성"
@@ -215,3 +217,9 @@ test-data-assets:
 
 test-e2e:
 	$(PYTHON) -m pytest tests/e2e/ -m e2e
+
+flow-metrics:
+	$(UV) run python scripts/flow_metrics.py
+
+flow-metrics-dry-run:
+	$(UV) run python scripts/flow_metrics.py --dry-run
