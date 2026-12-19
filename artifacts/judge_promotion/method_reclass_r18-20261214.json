@@ -5,7 +5,7 @@
   "rule_version": "r18-20261214",
   "base_version": "r17-20261214",
   "branch": "kwanbum217/judge-r18-fix",
-  "commit": "4bcd15e6b4a0bf759241d90c87754f1fe2ca7ef3",
+  "commit": "5f722b4ae35e5942918292bf8f257f78963c6810",
   "baseline_snapshot_hash": "1794186f105c3d60c0997e26f5bc1a42cd66946a11e8bb178c6371f0264a3d5a",
   "gold_files": [
     {
@@ -70,6 +70,6 @@
       }
     }
   },
-  "candidate_tree": "7dea658615a6e97df2ed1c8dbca22deaf81c6a2b",
+  "candidate_tree": "de26c2de1c4925f3a768a5866ce4ce451c258da7",
   "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
