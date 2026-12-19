@@ -2171,6 +2171,7 @@ def run_gate3_tests(
     required: bool = True,
     commands: list[str] | None = None,
     capabilities: set[str] | None = None,
+    no_reuse: bool = False,
 ) -> GateResult:
     """게이트 3: Capsule 이 지정한 검증 명령을 허용 목록 안에서 실행합니다.
 
@@ -2202,9 +2203,35 @@ def run_gate3_tests(
         covered |= spec.provides
     uncovered = sorted(capabilities - covered)
 
+    try:
+        from scripts import orca_run_verification as verification_records
+    except Exception:
+        verification_records = None
+
     results: list[dict[str, Any]] = []
     details: list[str] = []
     all_passed = True
+
+    def save_record(
+        tree_value: str,
+        clean_before_value: bool,
+        executed_at_value: str,
+        source: str,
+        exit_code_value: int,
+        summary_value: str,
+    ) -> None:
+        if verification_records is None or not tree_value:
+            return
+        clean_after = verification_records.worktree_is_clean(repo)
+        verification_records.record_command_result(
+            repo,
+            tree=tree_value,
+            command=source,
+            exit_code=exit_code_value,
+            worktree_clean=bool(clean_before_value and clean_after),
+            executed_at=executed_at_value,
+            summary=summary_value,
+        )
 
     for spec in executable:
         cwd = repo / spec.cwd if spec.cwd else repo
@@ -2213,6 +2240,35 @@ def run_gate3_tests(
             details.append(f"{spec.source}: 실행 디렉터리 없음 ({cwd})")
             results.append({"target": spec.source, "exit_code": 2, "summary": "실행 디렉터리 없음"})
             continue
+
+        tree = ""
+        clean_before = False
+        executed_at = ""
+        if verification_records is not None:
+            tree = verification_records.current_tree_hash(repo)
+            clean_before = verification_records.worktree_is_clean(repo) if tree else False
+            executed_at = verification_records.utc_now_iso()
+
+        if not no_reuse and verification_records is not None and tree and clean_before:
+            reused_record = verification_records.find_reusable_record(
+                repo, tree=tree, command=spec.source
+            )
+            if reused_record is not None:
+                summary_line = str(reused_record.get("summary") or "reused result")
+                reused_at = str(reused_record.get("executed_at") or "")
+                results.append(
+                    {
+                        "target": spec.source,
+                        "exit_code": 0,
+                        "summary": summary_line,
+                        "failed_nodes": [],
+                        "reused": True,
+                        "reused_at": reused_at,
+                        "tree": tree,
+                    }
+                )
+                details.append(f"{spec.source}: {summary_line} | reused {reused_at}")
+                continue
 
         code, stdout, stderr, timed_out = run_command_safe(spec.argv, cwd, timeout)
         if timed_out:
@@ -2271,6 +2327,7 @@ def run_gate3_tests(
                         f" | 재시도 실패: {format_failed_nodes(retry_failed, max_show=5)}"
                     )
             details.append(detail_line)
+            save_record(tree, clean_before, executed_at, spec.source, code, summary_line)
             continue
         if code != 0:
             all_passed = False
@@ -2287,9 +2344,11 @@ def run_gate3_tests(
         if failed_nodes:
             detail_line += f" | 실패: {format_failed_nodes(failed_nodes, max_show=5)}"
         details.append(detail_line)
+        save_record(tree, clean_before, executed_at, spec.source, code, summary_line)
 
     flaky_passes = sum(1 for r in results if r.get("retried") and r.get("retry_passed"))
     retried_count = sum(1 for r in results if r.get("retried"))
+    reused_count = sum(1 for r in results if r.get("reused"))
     raw_data = {
         "results": results,
         "required_capabilities": sorted(capabilities),
@@ -2298,6 +2357,7 @@ def run_gate3_tests(
         "invalid_commands": invalid,
         "retried_count": retried_count,
         "flaky_pass_count": flaky_passes,
+        "reused_count": reused_count,
     }
 
     if invalid:
@@ -2343,6 +2403,8 @@ def run_gate3_tests(
     summary = f"검증 명령 {len(executable)}건 실행: 전체 통과"
     if flaky_passes:
         summary += f" (pytest 오탐 {flaky_passes}건 단독 재시도 통과)"
+    if reused_count:
+        summary += f" (실행 기록 재사용 {reused_count}건)"
     return GateResult(
         name="게이트 3 테스트",
         status="pass",
@@ -2969,6 +3031,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             f"{DEFAULT_LEVEL1_EVIDENCE_PATH} 에 통과 증거를 기록 (--strict 필수)"
         ),
     )
+    parser.add_argument(
+        "--no-reuse",
+        action="store_true",
+        help="같은 tree 의 검증 실행 기록이 있어도 재사용하지 않고 다시 실행합니다.",
+    )
     return parser.parse_args(argv)
 
 
@@ -2988,6 +3055,7 @@ def run_level1_gate(
     strict: bool = False,
     record_evidence: bool = False,
     reports: list[str | Path] | None = None,
+    no_reuse: bool = False,
 ) -> tuple[int, str]:
     """Level 1 게이트 전체를 실행하고 (exit_code, output_text) 를 반환합니다.
 
@@ -3069,6 +3137,7 @@ def run_level1_gate(
             repo_path,
             commands=commands,
             capabilities=required_capabilities(list(changed_files) + list(rename_sources)),
+            no_reuse=no_reuse,
         )
         gates.append(g3)
 
@@ -3256,6 +3325,7 @@ def main(argv: list[str] | None = None) -> int:
         as_json=args.json,
         strict=args.strict,
         record_evidence=args.record_evidence,
+        no_reuse=args.no_reuse,
     )
     print(output)
     return code

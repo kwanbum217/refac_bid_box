@@ -440,3 +440,11 @@ Finalize나 재수집도 한 번만 반영합니다.
 - **SECRET_KEY 재생성**: 원본 값을 복사하지 않고 워크트리마다 `secrets.token_hex(32)` 로 새로 만듭니다.
 - **기존 .env 정리**: 기존 워크트리 `.env` 에 금지 키가 남아 있거나 `SECRET_KEY` 가 주 저장소 값과 같으면 최소 `.env` 로 다시 씁니다. `--check` 는 그 상태를 미준비로 판정합니다.
 - **잔여 위험**: 허용 목록의 DB 접속 키(`DATABASE_URL`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`)는 읽기 전용 조회(`scripts/db_readonly_query.py`)에 필요해 허용합니다. 같은 자격증명으로 쓰기도 가능한 잔여 위험이 남으므로 워커는 조회에만 사용합니다.
+
+### 6.9 검증 실행 기록 재사용과 전량 시험 반복 제거 (신규 I)
+
+- **공용 실행 기록 위치**: `scripts/orca_run_verification.py` 가 명령마다 `git rev-parse HEAD^{tree}`, 작업 트리 깨끗함 여부, 실행 시각, 명령 문자열을 기록하고 주 저장소 공통 위치 `.cache/verification_records/<tree>.json` (`git rev-parse --git-common-dir` 기준)에 저장합니다. Level 1 게이트 3 과 `scripts/premerge_full_suite_gate.py` 도 같은 형식으로 기록하고 읽습니다.
+- **재사용 조건**: 같은 tree 해시, 같은 명령(기록 명령이 Capsule 검증 명령과 정확히 일치), 깨끗한 작업 트리(`worktree_clean: true`), 24시간 이내 `executed_at`, `exit_code: 0` 을 모두 만족할 때만 명령을 재실행하지 않고 결과를 재사용하며 출력에 `reused <시각>` 을 남깁니다. `--no-reuse` 는 기록이 있어도 강제로 다시 실행합니다.
+- **위조 방지**: 기록 파일은 실행기만 쓰고, 게이트는 기록의 명령이 Capsule 검증 명령(또는 정본 전량 시험 명령)과 정확히 같은지 대조합니다.
+- **병합 트리 기준**: 병합 커밋은 `main` 과 합친 결과 트리가 작업 브랜치 tree 와 다르므로 이전 기록이 재사용되지 않습니다. premerge 전량 시험 게이트는 병합 결과 트리(`git write-tree`) 기준으로 판정하며 트리가 같은 경우(빠른 전진 가능한 트리 동일)에만 재사용합니다.
+- **빠른 루프**: `scripts/impacted_tests.py --base main` 은 `git diff --name-only <base>` 의 변경 파일에서 import 관계로 영향 시험을 고르고, 선택 결과가 비면 전량 시험 명령으로 넘어갑니다. 게이트와 병합 증거는 계속 전량 시험을 사용합니다. 전량 시험은 `pytest-xdist` 로 `-n auto` 병렬 실행이 가능하며 병렬에서 깨지는 시험은 표지나 고정으로 격리합니다.

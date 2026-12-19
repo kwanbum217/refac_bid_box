@@ -19,7 +19,9 @@ changed_files 도 git diff 로 계산해 채우므로 워커가 목록을 지어
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import os
 import re
 import shlex
 import subprocess  # nosec B404 - Capsule 이 선언한 고정 명령만 쉘 없이 실행합니다
@@ -64,6 +66,14 @@ RESIDUAL_CONTROL_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\([A-Za-z0-9]|\x1b
 # 이 대조하는 이름과 같아야 합니다.
 COUNT_KEYS = ("passed", "failed", "skipped")
 
+# 실행 기록 재사용 계약. 기록은 실행기만 쓰고, 게이트는 같은 tree/명령/깨끗한
+# 작업 트리/24시간 이내/종료 코드 0 조건을 모두 만족할 때만 재사용합니다.
+VERIFICATION_RECORDS_SCHEMA = "VERIFICATION_RECORDS_V1"
+REUSE_MAX_AGE_SECONDS = 24 * 60 * 60
+DEFAULT_RECORDS_DIR = Path(".cache/verification_records")
+TREE_SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}")
+UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
+
 
 def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
     """쉘 없이 argv 를 실행하고 (exit code, stdout, stderr) 를 돌려줍니다."""
@@ -99,7 +109,14 @@ def extract_counts(stdout: str, stderr: str) -> dict[str, int]:
 
 
 def build_verification_entry(
-    command: str, exit_code: int, stdout: str, stderr: str
+    command: str,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+    *,
+    tree: str = "",
+    worktree_clean: bool | None = None,
+    executed_at: str = "",
 ) -> dict[str, Any]:
     """명령 하나의 실행 기록을 보고서 항목 하나로 만듭니다."""
     entry: dict[str, Any] = {
@@ -109,11 +126,250 @@ def build_verification_entry(
         "passed": 0,
         "failed": 0,
         "skipped": 0,
+        "tree": tree,
+        "worktree_clean": bool(worktree_clean) if worktree_clean is not None else False,
+        "executed_at": executed_at,
     }
     counts = extract_counts(stdout, stderr)
     if counts:
         entry.update(counts)
     return entry
+
+
+def utc_now_iso() -> str:
+    """재사용 판정에 쓰는 실행 시각을 UTC ISO 문자열로 돌려줍니다."""
+    return datetime.datetime.now(UTC_TZ).isoformat()
+
+
+def current_tree_hash(repo: Path) -> str:
+    """현재 HEAD 커밋의 tree 해시를 돌려줍니다. git 저장소가 아니면 빈 문자열입니다."""
+    code, stdout, _stderr = _run(["git", "rev-parse", "HEAD^{tree}"], repo, 60)
+    tree = stdout.strip()
+    if code == 0 and TREE_SHA_RE.fullmatch(tree):
+        return tree
+    return ""
+
+
+def worktree_is_clean(repo: Path) -> bool:
+    """작업 트리에 추적 변경이나 미추적 파일이 없는지 확인합니다."""
+    code, stdout, _stderr = _run(["git", "status", "--porcelain"], repo, 60)
+    return code == 0 and not stdout.strip()
+
+
+def verification_records_dir(repo: Path, *, git_common_dir: str = "") -> Path:
+    """주 저장소 공통 위치 .cache/verification_records 를 git-common-dir 기준으로 해소합니다."""
+    raw_common = git_common_dir.strip()
+    if not raw_common:
+        code, stdout, _stderr = _run(["git", "rev-parse", "--git-common-dir"], repo, 60)
+        if code == 0:
+            raw_common = stdout.strip()
+    base = Path(repo).resolve()
+    if raw_common:
+        common = Path(raw_common)
+        common = (base / common).resolve() if not common.is_absolute() else common.resolve()
+        repo_root = common.parent if common.name == ".git" else common
+        return repo_root / DEFAULT_RECORDS_DIR
+    return base / DEFAULT_RECORDS_DIR
+
+
+def normalize_command(command: str) -> str:
+    """셸 인용 차이만 흡수해 명령 토큰 문자열을 정규화합니다."""
+    try:
+        return " ".join(shlex.split(command))
+    except ValueError:
+        return command.strip()
+
+
+def commands_match(recorded_command: str, expected_command: str) -> bool:
+    """기록 명령이 기대 명령과 정확히 같은지 확인합니다(셸 인용 차이만 허용)."""
+    if recorded_command.strip() == expected_command.strip():
+        return True
+    return normalize_command(recorded_command) == normalize_command(expected_command)
+
+
+def verification_record_path(repo: Path, tree: str, *, records_dir: Path | None = None) -> Path:
+    """tree 해시 파일 경로를 돌려줍니다."""
+    directory = records_dir if records_dir is not None else verification_records_dir(repo)
+    return directory / f"{tree}.json"
+
+
+def load_tree_records(
+    repo: Path, tree: str, *, records_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """tree 기록 파일을 fail-closed 로 읽어 기록 목록을 돌려줍니다."""
+    if not TREE_SHA_RE.fullmatch(tree):
+        return []
+    path = verification_record_path(repo, tree, records_dir=records_dir)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict) or data.get("tree") != tree:
+        return []
+    records = data.get("records")
+    if not isinstance(records, list):
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def make_verification_record(
+    *,
+    tree: str,
+    command: str,
+    exit_code: int,
+    worktree_clean: bool,
+    executed_at: str,
+    summary: str,
+    passed: int = 0,
+    failed: int = 0,
+    skipped: int = 0,
+) -> dict[str, Any]:
+    """공용 실행 기록 파일에 저장할 항목 하나를 만듭니다."""
+    return {
+        "tree": tree,
+        "command": command,
+        "exit_code": int(exit_code),
+        "worktree_clean": bool(worktree_clean),
+        "executed_at": executed_at,
+        "summary": summary[:RESULT_MAX_CHARS],
+        "passed": int(passed),
+        "failed": int(failed),
+        "skipped": int(skipped),
+    }
+
+
+def append_verification_record(
+    repo: Path,
+    record: dict[str, Any],
+    *,
+    records_dir: Path | None = None,
+) -> Path | None:
+    """명령 실행 기록을 .cache/verification_records/<tree>.json 에 덧붙입니다."""
+    tree = str(record.get("tree", "")).strip()
+    if not TREE_SHA_RE.fullmatch(tree):
+        return None
+    path = verification_record_path(repo, tree, records_dir=records_dir)
+    existing = load_tree_records(repo, tree, records_dir=records_dir)
+    existing.append(record)
+    payload = {
+        "schema": VERIFICATION_RECORDS_SCHEMA,
+        "tree": tree,
+        "records": existing,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        tmp_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+    except OSError:
+        return None
+    return path
+
+
+def parse_executed_at(value: Any) -> datetime.datetime | None:
+    """저장된 실행 시각을 시간대 인식 datetime 으로 파싱합니다."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC_TZ)
+    return parsed
+
+
+def record_reuse_verdict(
+    record: dict[str, Any],
+    *,
+    tree: str,
+    command: str,
+    now: datetime.datetime | None = None,
+    max_age_seconds: int = REUSE_MAX_AGE_SECONDS,
+) -> tuple[bool, str]:
+    """기록 한 건이 재사용 조건을 모두 만족하는지 판정합니다."""
+    if str(record.get("tree", "")).strip() != tree:
+        return False, "tree 불일치"
+    if not commands_match(str(record.get("command", "")), command):
+        return False, "명령 불일치"
+    if record.get("worktree_clean") is not True:
+        return False, "작업 트리가 깨끗하지 않음"
+    try:
+        exit_code = int(record.get("exit_code"))
+    except (TypeError, ValueError):
+        return False, "종료 코드 없음"
+    if exit_code != 0:
+        return False, "종료 코드 0 아님"
+    executed_at = parse_executed_at(record.get("executed_at"))
+    if executed_at is None:
+        return False, "실행 시각 없음"
+    current = now if now is not None else datetime.datetime.now(UTC_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC_TZ)
+    age = (current - executed_at).total_seconds()
+    if age < -300:
+        return False, "실행 시각이 미래"
+    if age > max_age_seconds:
+        return False, "24시간 초과"
+    return True, ""
+
+
+def find_reusable_record(
+    repo: Path,
+    *,
+    tree: str,
+    command: str,
+    records_dir: Path | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any] | None:
+    """같은 tree 의 마지막 명령 기록이 재사용 가능할 때만 그 기록을 돌려줍니다."""
+    if not TREE_SHA_RE.fullmatch(tree):
+        return None
+    records = load_tree_records(repo, tree, records_dir=records_dir)
+    matching = [
+        record for record in records if commands_match(str(record.get("command", "")), command)
+    ]
+    if not matching:
+        return None
+    latest = matching[-1]
+    reusable, _reason = record_reuse_verdict(latest, tree=tree, command=command, now=now)
+    return latest if reusable else None
+
+
+def record_command_result(
+    repo: Path,
+    *,
+    tree: str,
+    command: str,
+    exit_code: int,
+    worktree_clean: bool,
+    executed_at: str,
+    summary: str,
+    passed: int = 0,
+    failed: int = 0,
+    skipped: int = 0,
+    records_dir: Path | None = None,
+) -> dict[str, Any]:
+    """실행 결과를 공용 기록 형식으로 만들어 저장합니다."""
+    record = make_verification_record(
+        tree=tree,
+        command=command,
+        exit_code=exit_code,
+        worktree_clean=worktree_clean,
+        executed_at=executed_at,
+        summary=summary,
+        passed=passed,
+        failed=failed,
+        skipped=skipped,
+    )
+    append_verification_record(repo, record, records_dir=records_dir)
+    return record
 
 
 def plan_verification_command(command: str, repo: Path) -> dict[str, Any]:
@@ -131,7 +387,14 @@ def plan_verification_command(command: str, repo: Path) -> dict[str, Any]:
     return {"allowed": bool(argv), "argv": argv, "cwd": cwd, "reason": ""}
 
 
-def rejected_entry(command: str, reason: str) -> dict[str, Any]:
+def rejected_entry(
+    command: str,
+    reason: str,
+    *,
+    tree: str = "",
+    worktree_clean: bool | None = None,
+    executed_at: str = "",
+) -> dict[str, Any]:
     """허용 목록에서 거부되어 실행하지 않은 명령의 기록 항목입니다."""
     return {
         "command": command,
@@ -141,6 +404,9 @@ def rejected_entry(command: str, reason: str) -> dict[str, Any]:
         "failed": 0,
         "skipped": 0,
         "executed": False,
+        "tree": tree,
+        "worktree_clean": bool(worktree_clean) if worktree_clean is not None else False,
+        "executed_at": executed_at,
     }
 
 
@@ -157,12 +423,46 @@ def run_verification_commands(
     """
     entries: list[dict[str, Any]] = []
     for command in commands:
+        tree = current_tree_hash(repo)
+        clean_before = worktree_is_clean(repo) if tree else False
+        executed_at = utc_now_iso()
         plan = plan_verification_command(command, repo)
         if not plan["allowed"]:
-            entries.append(rejected_entry(command, plan["reason"]))
+            entry = rejected_entry(
+                command,
+                plan["reason"],
+                tree=tree,
+                worktree_clean=clean_before,
+                executed_at=executed_at,
+            )
+            entries.append(entry)
             continue
         exit_code, stdout, stderr = _run(plan["argv"], plan["cwd"], timeout)
-        entries.append(build_verification_entry(command, exit_code, stdout, stderr))
+        clean_after = worktree_is_clean(repo) if tree else False
+        worktree_clean = bool(clean_before and clean_after)
+        entry = build_verification_entry(
+            command,
+            exit_code,
+            stdout,
+            stderr,
+            tree=tree,
+            worktree_clean=worktree_clean,
+            executed_at=executed_at,
+        )
+        entries.append(entry)
+        if tree:
+            record_command_result(
+                repo,
+                tree=tree,
+                command=command,
+                exit_code=exit_code,
+                worktree_clean=worktree_clean,
+                executed_at=executed_at,
+                summary=entry["result"],
+                passed=int(entry.get("passed", 0)),
+                failed=int(entry.get("failed", 0)),
+                skipped=int(entry.get("skipped", 0)),
+            )
     return entries
 
 
