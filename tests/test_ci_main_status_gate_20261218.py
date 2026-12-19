@@ -160,3 +160,60 @@ def test_gate_allows_feature_merge_when_ci_failure_is_under_24_hours() -> None:
     )
 
     assert code == 0
+
+
+def test_premerge_gate_passes_ci_repair_reason_from_env(monkeypatch, capsys, tmp_path) -> None:
+    try:
+        premerge = importlib.import_module("scripts.premerge_full_suite_gate")
+        status_gate = importlib.import_module("scripts.ci_main_status_gate")
+    except ImportError:
+        premerge = None
+        status_gate = None
+    assert premerge is not None
+    assert status_gate is not None
+    captured: dict[str, str | None] = {}
+
+    def fake_check_main_ci_status(
+        *, base, head, runner, now=None, ci_repair_reason=None
+    ) -> tuple[int, str]:
+        captured["ci_repair_reason"] = ci_repair_reason
+        return 0, f"[main-ci-gate] CI 복구 사유로 통과: {ci_repair_reason}"
+
+    def runner(command):
+        if command == ["git", "branch", "--show-current"]:
+            return subprocess.CompletedProcess(command, 0, "main\n", "")
+        if command == ["git", "rev-parse", "--verify", "MERGE_HEAD"]:
+            return subprocess.CompletedProcess(command, 0, "c0ffee1234567890\n", "")
+        if command[:3] == ["git", "rev-parse", "--verify"]:
+            return subprocess.CompletedProcess(
+                command, 0, f"{command[3].replace('^{commit}', '')}\n", ""
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(status_gate, "check_main_ci_status", fake_check_main_ci_status)
+    monkeypatch.setattr(premerge, "run_process", runner)
+    monkeypatch.setenv("CI_REPAIR_REASON", "main CI 장기 실패 복구")
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_text(
+        json.dumps(
+            {
+                "suite": "full",
+                "target": "tests/",
+                "command": "uv run pytest tests/ -q -m 'not data_assets'",
+                "commit": "c0ffee1234567890",
+                "exit_code": 0,
+                "summary": "3216 passed",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code, _message = premerge.verify_premerge_gate(
+        target_branch="main",
+        evidence_path=evidence_path,
+        runner=runner,
+    )
+
+    assert code == 0
+    assert captured["ci_repair_reason"] == "main CI 장기 실패 복구"
+    assert "main CI 장기 실패 복구" in capsys.readouterr().out

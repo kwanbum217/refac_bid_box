@@ -262,13 +262,17 @@ def verify_premerge_gate(
     if runner is run_process:
         from scripts.ci_main_status_gate import check_main_ci_status
 
+        ci_repair_reason = os.environ.get("CI_REPAIR_REASON", "").strip() or None
         status_code, status_message = check_main_ci_status(
             base=target_branch,
             head=merge_sha,
             runner=runner,
+            ci_repair_reason=ci_repair_reason,
         )
         if status_code != 0:
             return status_code, status_message
+        if ci_repair_reason:
+            print(status_message, file=sys.stdout)
 
     # 5. 증거 경로 해소 및 로드
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)
