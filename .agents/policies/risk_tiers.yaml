@@ -1,0 +1,148 @@
+# 변경 위험 등급 및 등급별 승인 수준 정책
+#
+# 작성일: 2026-12-18
+# 버전: v1.0.0
+# 목적: Orca Task Intent 의 쓰기 범위(scope) 기준으로 위험 등급 하한(floor)을 자동 판정하고,
+#       낮게 적힌 risk 값이 정책 하한보다 낮으면 Task 생성을 거부합니다.
+#       Run 코디네이터 바인딩 검증도 Task 생성 전에 수행합니다.
+
+schema: "ORCA_RISK_TIER_POLICY_V1"
+version: "1.0.0"
+
+# 위험 등급 정의 (낮은 순 → 높은 순)
+tiers:
+  - name: "explore"
+    label: "탐색"
+    description: |
+      읽기 전용 조회, 문서 확인, 로그 분석, 메트릭 확인 등 상태를 변경하지 않는 작업.
+      쓰기 범위가 비어 있거나 읽기 전용 경로만 포함됩니다.
+    approval_level: "auto"  # 자동 승인 (코디네이터 개입 없음)
+    min_model_tier: 1       # gemini-flash-low 이상
+    max_concurrent_workers: 10
+
+  - name: "routine"
+    label: "일상"
+    description: |
+      일반적인 기능 개발, 버그 수정, 테스트 추가, 설정 변경 등 제한된 쓰기 범위를 가진 작업.
+      src/, tests/, docs/ 등 일반적인 개발 경로에 쓰기가 국한됩니다.
+    approval_level: "coordinator"  # 코디네이터 승인 필요
+    min_model_tier: 2              # gemini-flash-medium 이상
+    max_concurrent_workers: 3
+
+  - name: "core"
+    label: "핵심"
+    description: |
+      DB 스키마 변경, 모델 레지스트리 승격, 공유 인프라(Docker, CI, 보안 설정) 변경,
+      프로덕션 배포 파이프라인 수정 등 시스템 전체에 영향을 주는 작업.
+      광범위한 쓰기 범위나 공유 자원 독점 소유가 필요합니다.
+    approval_level: "explicit"  # 명시적 사용자 승인 필요 (--allow-core 플래그)
+    min_model_tier: 4           # claude-sonnet-4-6 이상
+    max_concurrent_workers: 1
+
+# 쓰기 범위(scope) 패턴별 최소 위험 등급 매핑
+# 패턴은 순서대로 평가되며, 첫 번째로 매칭되는 패턴의 tier가 floor가 됩니다.
+# 더 구체적인 패턴을 앞에 배치해야 합니다 (fnmatch 순서 중요).
+# glob 패턴 사용 (fnmatch 문법)
+scope_tier_floor:
+  - pattern: ""                    # 쓰기 범위 비어 있음 (읽기 전용)
+    tier: "explore"
+    reason: "쓰기 범위가 비어 있어 읽기 전용 작업으로 간주"
+
+  - pattern: "docs/**"
+    tier: "explore"
+    reason: "문서만 수정하는 작업"
+
+  - pattern: ".github/**"
+    tier: "routine"
+    reason: "CI/CD 워크플로우 수정"
+
+  - pattern: "tests/**"
+    tier: "routine"
+    reason: "테스트 코드만 수정"
+
+  - pattern: "scripts/**"
+    tier: "routine"
+    reason: "운영 스크립트 수정"
+
+  - pattern: ".agents/skills/**"
+    tier: "routine"
+    reason: "스킬 문서 수정"
+
+  # 핵심 등급 패턴들 (구체적 -> 일반적 순서)
+  - pattern: "docker-compose*.yml"
+    tier: "core"
+    reason: "도커 컴포즈 설정 변경 (인프라 영향)"
+
+  - pattern: "Dockerfile*"
+    tier: "core"
+    reason: "도커 이미지 정의 변경 (인프라 영향)"
+
+  - pattern: ".env*"
+    tier: "core"
+    reason: "환경 변수 파일 변경 (보안/설정 영향)"
+
+  - pattern: "pyproject.toml"
+    tier: "core"
+    reason: "의존성/빌드 설정 변경 (공유 영향)"
+
+  - pattern: "Makefile"
+    tier: "core"
+    reason: "빌드 진입점 변경 (공유 영향)"
+
+  - pattern: "src/ml/**"
+    tier: "core"
+    reason: "ML 파이프라인/모델 코드 변경 (학습/서빙 영향)"
+
+  - pattern: "src/db/**"
+    tier: "core"
+    reason: "DB 스키마/마이그레이션 변경 (데이터 무손실 원칙)"
+
+  - pattern: "**/migrations/**"
+    tier: "core"
+    reason: "마이그레이션 파일 변경 (데이터 무손실 원칙)"
+
+  - pattern: "src/api/**"
+    tier: "core"
+    reason: "공개 API 인터페이스 변경 (계약 영향)"
+
+  - pattern: ".orca/**"
+    tier: "core"
+    reason: "Orca 설정/캡슐 템플릿 변경 (조율 인프라 영향)"
+
+  - pattern: "src/**"
+    tier: "routine"
+    reason: "소스 코드 수정 (일반 기능)"
+
+  - pattern: "**"
+    tier: "core"
+    reason: "기타 광범위한 경로 (기본값: 핵심 등급)"
+
+# 위험도(risk) 문자열과 등급 매핑
+risk_to_tier:
+  "low": "explore"
+  "medium": "routine"
+  "high": "core"
+
+# 등급 순서 (비교용)
+tier_order:
+  "explore": 1
+  "routine": 2
+  "core": 3
+
+# Run 코디네이터 바인딩 검증 설정
+run_binding_check:
+  enabled: true
+  description: "Task 생성 전 현재 코디네이터에 바인딩된 Run 이 존재하는지 검증"
+  error_message: |
+    현재 코디네이터에 바인딩된 Run 이 없습니다.
+    'orca orchestration run-create' 또는 'orca orchestration run-use <run_id>' 로 Run 을 먼저 바인딩하십시오.
+
+# 예외 처리
+exceptions:
+  - condition: "role == 'reviewer'"
+    description: "리뷰어 역할은 쓰기 범위가 비어 있으므로 항상 explore 등급으로 처리"
+    override_tier: "explore"
+
+  - condition: "intent.get('tdd') == 'exempt(문서)' and scope only contains 'docs/**'"
+    description: "문서 전용 면제 작업은 explore 등급 허용"
+    override_tier: "explore"

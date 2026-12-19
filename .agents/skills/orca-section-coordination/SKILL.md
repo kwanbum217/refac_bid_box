@@ -200,6 +200,32 @@ Capsule 에 원 빌더 Task 를 `review_target_task_id` 로 남기고(`target_ta
 양쪽**에 넣고, 연장 사유를 완료 보고에 적습니다. 플래그 없는 연장은 상한을 없애는
 것과 같습니다.
 
+#### 게이트 0 (위험 등급 정책 및 Run 바인딩)
+
+Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)와 위험도(`risk`),
+현재 코디네이터의 Run 바인딩을 검증하는 **사전 게이트**입니다.
+
+**정책 파일**: `.agents/policies/risk_tiers.yaml`
+**구현 모듈**: `scripts/orca_risk_tier.py`
+**검증 진입점**: `validate_intent_risk_tier(intent)`
+
+| 단계 | 설명 |
+| --- | --- |
+| 1. 쓰기 범위 → 바닥 등급 | `scope_tier_floor` 패턴 매칭으로 최소 등급(`explore`/`routine`/`core`) 판정 |
+| 2. Intent risk → 등급 변환 | `risk_to_tier`: `low`→`explore`, `medium`→`routine`, `high`→`core` |
+| 3. 하한 검사 | `reject_below_floor`: Intent 등급 < 바닥 등급이면 거부 (종료 코드 6) |
+| 4. Run 바인딩 확인 | `orca orchestration run-current --json` 으로 바인딩된 Run 존재 여부 확인 |
+| 5. 예외 처리 | 리뷰어 역할은 항상 `explore`, 문서 전용 면제(`tdd: exempt(문서)` + `docs/**`)는 `explore` 허용 |
+
+**종료 코드**:
+- 0: 검증 통과
+- 6: 위험 등급 하한 미달 또는 Run 바인딩 없음
+
+**스킵 옵션**: `--skip-risk-tier` (운영 Intent 에서 비권장)
+
+정책 상세는 `.agents/policies/risk_tiers.yaml` 과 `docs/ops/orca_task_capsule_v2.md`
+"위험 등급 정책 (게이트 0)" 절을 참조하십시오.
+
 ### 2.2 워커 창은 현재 워크트리 하위 세션이 기본입니다
 
 공식 스킬의 기본 배치는 `worker-start --worktree current` 입니다. 새 에이전트

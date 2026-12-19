@@ -160,6 +160,16 @@ except (ModuleNotFoundError, ImportError):
         write_worker_handle,
     )
 
+try:
+    from scripts.orca_risk_tier import validate_intent_risk_tier
+
+    RISK_TIER_AVAILABLE = True
+except (ModuleNotFoundError, ImportError):
+    RISK_TIER_AVAILABLE = False
+
+    def validate_intent_risk_tier(intent: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        return True, "위험 등급 검증 모듈 없음 (건너뜀)", {}
+
 # ---------------------------------------------------------------------------
 # 상수
 # ---------------------------------------------------------------------------
@@ -3903,6 +3913,42 @@ def cmd_create(args: argparse.Namespace) -> int:
         intent["_industry_scope_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
+    # 위험 등급 정책 검증 (게이트 0: 위험 등급 하한 및 Run 바인딩)
+    # --skip-risk-tier 로 건너뛸 수 있으나 운영 Intent 에서는 권장하지 않음
+    if not getattr(args, "skip_risk_tier", False):
+        ok, msg, detail = validate_intent_risk_tier(intent)
+        if not ok:
+            sys.stderr.write(f"오류 [risk_tier_gate]: {msg}\n")
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "error": "risk_tier_rejected",
+                            "status": "risk_tier_rejected",
+                            "task_id": task_id,
+                            "message": msg,
+                            "detail": detail,
+                            "exit_code": 6,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                sys.stderr.write(f"  바닥 등급: {detail.get('floor_tier')}\n")
+                sys.stderr.write(
+                    f"  Intent 등급: {detail.get('intent_tier')} (risk={detail.get('intent_risk')})\n"
+                )
+                sys.stderr.write(f"  쓰기 범위: {', '.join(detail.get('scope', [])) or '(없음)'}\n")
+                sys.stderr.write(f"  Run 바인딩: {detail.get('run_binding')}\n")
+            return 6
+        if getattr(args, "json", False) and detail:
+            sys.stderr.write(
+                f"위험 등급 검증 통과: floor={detail.get('floor_tier')}, intent={detail.get('intent_tier')}, run={detail.get('run_binding')}\n"
+            )
+    else:
+        sys.stderr.write("경고: --skip-risk-tier 지정으로 위험 등급 검증을 건너뜁니다.\n")
+
     # 리뷰 회차 상한 (게이트 12 와 같은 판정). Task ID 접미사가 아니라 원 빌더
     # Task 를 기준으로 세므로 이름을 새로 붙여 만든 리뷰 Task 도 상한에 걸립니다.
     intent_target = intent_review_target(intent) if intent.get("role") == "reviewer" else ""
@@ -6727,6 +6773,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--skip-skill-receipt",
         action="store_true",
         help="정본 스킬 영수증 검증을 건너뜁니다 (경고 출력).",
+    )
+    crt.add_argument(
+        "--skip-risk-tier",
+        action="store_true",
+        help="위험 등급 정책 검증(바닥 등급 및 Run 바인딩)을 건너뜁니다 (경고 출력).",
     )
     crt.add_argument(
         "--allow-rework-round-exceed",

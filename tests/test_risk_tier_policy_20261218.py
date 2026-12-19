@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""
+tests/test_risk_tier_policy_20261218.py
+
+위험 등급 정책(게이트 0) 테스트 스위트.
+- tier_floor_from_scope: 쓰기 범위 → 최소 등급 판정
+- reject_below_floor: Intent risk 가 바닥 등급보다 낮으면 거부
+- validate_intent_risk_tier: 종합 검증 (예외 포함)
+- Run 바인딩 검증은 실제 orca CLI 필요하므로 모킹으로 테스트
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+# 프로젝트 루트를 sys.path에 추가
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.orca_risk_tier import (
+    reject_below_floor,
+    risk_to_tier,
+    tier_floor_from_scope,
+    tier_value,
+    validate_intent_risk_tier,
+)
+
+
+class TestTierFloorFromScope:
+    """tier_floor_from_scope 함수 테스트"""
+
+    def test_empty_scope_returns_explore(self):
+        """쓰기 범위가 비어 있으면 explore 반환"""
+        assert tier_floor_from_scope([]) == "explore"
+        assert tier_floor_from_scope(None) == "explore"
+
+    def test_docs_only_returns_explore(self):
+        """docs/**만 있으면 explore"""
+        assert tier_floor_from_scope(["docs/README.md"]) == "explore"
+        assert tier_floor_from_scope(["docs/ops/guide.md"]) == "explore"
+        assert tier_floor_from_scope(["docs/analysis/report.md"]) == "explore"
+
+    def test_tests_only_returns_routine(self):
+        """tests/**만 있으면 routine"""
+        assert tier_floor_from_scope(["tests/test_example.py"]) == "routine"
+        assert tier_floor_from_scope(["tests/unit/test_x.py"]) == "routine"
+
+    def test_scripts_only_returns_routine(self):
+        """scripts/**만 있으면 routine"""
+        assert tier_floor_from_scope(["scripts/orca_taskctl.py"]) == "routine"
+        assert tier_floor_from_scope(["scripts/deploy.sh"]) == "routine"
+
+    def test_src_general_returns_routine(self):
+        """src/** 일반 경로는 routine (core 패턴에 매칭되지 않는 경로)"""
+        assert tier_floor_from_scope(["src/utils/helpers.py"]) == "routine"
+        assert tier_floor_from_scope(["src/frontend/components.tsx"]) == "routine"
+        assert tier_floor_from_scope(["src/common/constants.py"]) == "routine"
+
+    def test_skills_returns_routine(self):
+        """.agents/skills/**는 routine"""
+        assert tier_floor_from_scope([".agents/skills/my-skill/SKILL.md"]) == "routine"
+
+    def test_docker_compose_returns_core(self):
+        """docker-compose*.yml은 core"""
+        assert tier_floor_from_scope(["docker-compose.yml"]) == "core"
+        assert tier_floor_from_scope(["docker-compose.prod.yml"]) == "core"
+
+    def test_dockerfile_returns_core(self):
+        """Dockerfile*은 core"""
+        assert tier_floor_from_scope(["Dockerfile"]) == "core"
+        assert tier_floor_from_scope(["Dockerfile.prod"]) == "core"
+        assert tier_floor_from_scope(["frontend/Dockerfile"]) == "core"
+
+    def test_env_files_return_core(self):
+        """.env* 파일은 core"""
+        assert tier_floor_from_scope([".env"]) == "core"
+        assert tier_floor_from_scope([".env.local"]) == "core"
+        assert tier_floor_from_scope([".env.production"]) == "core"
+
+    def test_pyproject_toml_returns_core(self):
+        """pyproject.toml은 core"""
+        assert tier_floor_from_scope(["pyproject.toml"]) == "core"
+
+    def test_makefile_returns_core(self):
+        """Makefile은 core"""
+        assert tier_floor_from_scope(["Makefile"]) == "core"
+
+    def test_src_ml_returns_core(self):
+        """src/ml/**은 core"""
+        assert tier_floor_from_scope(["src/ml/features.py"]) == "core"
+        assert tier_floor_from_scope(["src/ml/trainer.py"]) == "core"
+        assert tier_floor_from_scope(["src/ml/dataset.py"]) == "core"
+
+    def test_src_db_returns_core(self):
+        """src/db/**는 core"""
+        assert tier_floor_from_scope(["src/db/models.py"]) == "core"
+        assert tier_floor_from_scope(["src/db/migrations/001_init.py"]) == "core"
+
+    def test_migrations_returns_core(self):
+        """**/migrations/**는 core"""
+        assert tier_floor_from_scope(["src/db/migrations/001_init.py"]) == "core"
+        assert tier_floor_from_scope(["alembic/versions/001_init.py"]) == "core"
+
+    def test_src_api_returns_core(self):
+        """src/api/**는 core"""
+        assert tier_floor_from_scope(["src/api/routes.py"]) == "core"
+        assert tier_floor_from_scope(["src/api/schemas.py"]) == "core"
+
+    def test_orca_config_returns_core(self):
+        """.orca/**는 core"""
+        assert tier_floor_from_scope([".orca/capsules/task_1/capsule.yaml"]) == "core"
+        assert tier_floor_from_scope([".orca/templates/task_capsule_v2.yaml"]) == "core"
+
+    def test_multiple_paths_returns_highest_tier(self):
+        """여러 경로 중 가장 높은 등급 반환"""
+        # explore + routine = routine
+        assert tier_floor_from_scope(["docs/README.md", "tests/test_x.py"]) == "routine"
+        # routine + core = core
+        assert tier_floor_from_scope(["src/utils.py", "src/ml/features.py"]) == "core"
+        # explore + core = core
+        assert tier_floor_from_scope(["docs/README.md", "pyproject.toml"]) == "core"
+
+
+class TestRiskToTier:
+    """risk_to_tier 함수 테스트"""
+
+    def test_low_maps_to_explore(self):
+        assert risk_to_tier("low") == "explore"
+        assert risk_to_tier("LOW") == "explore"
+
+    def test_medium_maps_to_routine(self):
+        assert risk_to_tier("medium") == "routine"
+        assert risk_to_tier("MEDIUM") == "routine"
+
+    def test_high_maps_to_core(self):
+        assert risk_to_tier("high") == "core"
+        assert risk_to_tier("HIGH") == "core"
+
+    def test_unknown_defaults_to_routine(self):
+        assert risk_to_tier("unknown") == "routine"
+        assert risk_to_tier("") == "routine"
+
+
+class TestTierValue:
+    """tier_value 함수 테스트"""
+
+    def test_explore_is_1(self):
+        assert tier_value("explore") == 1
+
+    def test_routine_is_2(self):
+        assert tier_value("routine") == 2
+
+    def test_core_is_3(self):
+        assert tier_value("core") == 3
+
+    def test_unknown_defaults_to_2(self):
+        assert tier_value("unknown") == 2
+
+
+class TestRejectBelowFloor:
+    """reject_below_floor 함수 테스트"""
+
+    def test_intent_equal_to_floor_passes(self):
+        """Intent 등급이 바닥 등급과 같으면 통과"""
+        rejected, _ = reject_below_floor("low", "explore")
+        assert rejected is False
+
+        rejected, _ = reject_below_floor("medium", "routine")
+        assert rejected is False
+
+        rejected, _ = reject_below_floor("high", "core")
+        assert rejected is False
+
+    def test_intent_above_floor_passes(self):
+        """Intent 등급이 바닥 등급보다 높으면 통과"""
+        rejected, _ = reject_below_floor("medium", "explore")
+        assert rejected is False
+
+        rejected, _ = reject_below_floor("high", "routine")
+        assert rejected is False
+
+        rejected, _ = reject_below_floor("high", "explore")
+        assert rejected is False
+
+    def test_intent_below_floor_rejected(self):
+        """Intent 등급이 바닥 등급보다 낮으면 거부"""
+        rejected, reason = reject_below_floor("low", "routine")
+        assert rejected is True
+        assert "낮습니다" in reason
+        assert "explore" in reason
+        assert "routine" in reason
+
+        rejected, _ = reject_below_floor("low", "core")
+        assert rejected is True
+
+        rejected, _ = reject_below_floor("medium", "core")
+        assert rejected is True
+
+
+class TestValidateIntentRiskTier:
+    """validate_intent_risk_tier 종합 검증 테스트"""
+
+    def test_reviewer_role_always_explore(self):
+        """리뷰어 역할은 항상 explore로 처리"""
+        intent = {
+            "role": "reviewer",
+            "scope": ["src/ml/features.py"],  # core급 경로라도
+            "risk": "low",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["floor_tier"] == "explore"
+        assert detail["intent_tier"] == "explore"
+        assert "reviewer_role_explore" in detail["exceptions_applied"]
+
+    def test_docs_only_exempt_passes(self):
+        """문서 전용 면제 작업은 explore 허용"""
+        intent = {
+            "role": "builder",
+            "scope": ["docs/README.md", "docs/guide.md"],
+            "risk": "low",
+            "tdd": "exempt(문서)",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["floor_tier"] == "explore"
+        assert "docs_only_exempt" in detail["exceptions_applied"]
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_docs_only_exempt_requires_tdd_exempt(self, mock_check):
+        """tdd: exempt(문서)가 없으면 면제 안 됨 (하지만 docs만 있으면 floor=explore라 통과)"""
+        intent = {
+            "role": "builder",
+            "scope": ["docs/README.md"],
+            "risk": "low",
+            "tdd": "required",  # 면제 아님
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        # docs/**만 있으면 floor가 explore이므로 통과해야 함
+        assert ok is True
+        assert detail["floor_tier"] == "explore"
+        _ = mock_check  # 사용하지 않음
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_docs_with_non_docs_not_exempt(self, mock_check):
+        """문서 외 경로가 포함되면 면제 안 됨"""
+        intent = {
+            "role": "builder",
+            "scope": ["docs/README.md", "src/api/routes.py"],  # core급 포함
+            "risk": "low",
+            "tdd": "exempt(문서)",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert detail["floor_tier"] == "core"
+        assert "docs_only_exempt" not in detail["exceptions_applied"]
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_low_risk_with_core_scope_rejected(self, mock_check):
+        """low risk에 core급 scope면 거부"""
+        intent = {
+            "role": "builder",
+            "scope": ["src/ml/features.py"],
+            "risk": "low",
+            "tdd": "required",
+        }
+        ok, msg, detail = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert detail["floor_tier"] == "core"
+        assert detail["intent_tier"] == "explore"
+        assert "낮습니다" in msg
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_medium_risk_with_core_scope_rejected(self, mock_check):
+        """medium risk에 core급 scope면 거부"""
+        intent = {
+            "role": "builder",
+            "scope": ["docker-compose.yml"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert detail["floor_tier"] == "core"
+        assert detail["intent_tier"] == "routine"
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_high_risk_with_core_scope_passes(self, mock_check):
+        """high risk에 core급 scope면 통과"""
+        intent = {
+            "role": "builder",
+            "scope": ["pyproject.toml"],
+            "risk": "high",
+            "tdd": "required",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["floor_tier"] == "core"
+        assert detail["intent_tier"] == "core"
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_routine_scope_with_medium_risk_passes(self, mock_check):
+        """routine scope에 medium risk면 통과"""
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["floor_tier"] == "routine"
+        assert detail["intent_tier"] == "routine"
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.check_run_binding", return_value=(True, "test_run_123"))
+    def test_explore_scope_with_low_risk_passes(self, mock_check):
+        """explore scope에 low risk면 통과"""
+        intent = {
+            "role": "builder",
+            "scope": ["docs/README.md"],
+            "risk": "low",
+            "tdd": "required",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["floor_tier"] == "explore"
+        assert detail["intent_tier"] == "explore"
+        _ = mock_check
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_success(self, mock_run):
+        """Run 바인딩 확인 성공"""
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["orca", "orchestration", "run-current", "--json"],
+            returncode=0,
+            stdout=json.dumps({"run_id": "run_abc123", "id": "run_abc123"}),
+            stderr="",
+        )
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, _, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["run_binding"] == "run_abc123"
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_failure(self, mock_run):
+        """Run 바인딩 확인 실패 (명령 오류)"""
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["orca", "orchestration", "run-current", "--json"],
+            returncode=1,
+            stdout="",
+            stderr="No run bound",
+        )
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, msg, detail = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert "바인딩된 Run" in msg
+        assert detail["run_binding"] != "run_abc123"
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_timeout(self, mock_run):
+        """Run 바인딩 확인 타임아웃"""
+        mock_run.side_effect = subprocess.TimeoutExpired(
+            cmd=["orca", "orchestration", "run-current", "--json"], timeout=10
+        )
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, msg, _ = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert "타임아웃" in msg
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_orca_not_found(self, mock_run):
+        """orca CLI 없음"""
+        mock_run.side_effect = FileNotFoundError("orca not found")
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, msg, _ = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert "orca CLI" in msg
+
+
+class TestCLI:
+    """CLI 진입점 테스트"""
+
+    def _run_cli_with_mock_orca(
+        self, intent_content: str, tmp_path: Path
+    ) -> subprocess.CompletedProcess:
+        """Mock orca 명령으로 CLI 실행 헬퍼"""
+        import stat
+
+        # Mock orca 스크립트 생성
+        mock_bin = tmp_path / "mock_bin"
+        mock_bin.mkdir()
+        mock_orca = mock_bin / "orca"
+        mock_orca.write_text(
+            """#!/bin/bash
+if [[ "$1" == "orchestration" && "$2" == "run-current" && "$3" == "--json" ]]; then
+    echo '{"run_id": "test_run_123", "id": "test_run_123"}'
+    exit 0
+fi
+echo 'Unknown command' >&2
+exit 1
+""",
+            encoding="utf-8",
+        )
+        mock_orca.chmod(mock_orca.stat().st_mode | stat.S_IEXEC)
+
+        # Intent 파일 생성
+        intent_file = tmp_path / "intent.yaml"
+        intent_file.write_text(intent_content, encoding="utf-8")
+
+        # PATH에 mock_bin 추가하여 실행
+        env = os.environ.copy()
+        env["PATH"] = f"{mock_bin}:{env['PATH']}"
+
+        return subprocess.run(  # noqa: S603
+            [sys.executable, "scripts/orca_risk_tier.py", str(intent_file), "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_cli_with_valid_intent(self, tmp_path):
+        """유효한 Intent 파일로 CLI 실행 (mock orca 사용)"""
+        result = self._run_cli_with_mock_orca(
+            """
+scope:
+  - docs/README.md
+risk: low
+role: builder
+tdd: required
+""",
+            tmp_path,
+        )
+        assert result.returncode == 0
+        data = json.loads(result.stdout)
+        assert data["ok"] is True
+        assert data["detail"]["floor_tier"] == "explore"
+
+    def test_cli_with_invalid_intent(self, tmp_path):
+        """거부되는 Intent 파일로 CLI 실행 (mock orca 사용)"""
+        result = self._run_cli_with_mock_orca(
+            """
+scope:
+  - src/ml/features.py
+risk: low
+role: builder
+tdd: required
+""",
+            tmp_path,
+        )
+        assert result.returncode == 1
+        data = json.loads(result.stdout)
+        assert data["ok"] is False
+        assert data["detail"]["floor_tier"] == "core"
+        assert data["detail"]["intent_tier"] == "explore"
+
+    def test_cli_file_not_found(self):
+        """존재하지 않는 파일"""
+        result = subprocess.run(
+            [sys.executable, "scripts/orca_risk_tier.py", "nonexistent.yaml", "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 2
+
+
+class TestPolicyFile:
+    """정책 파일 로드 및 구조 테스트"""
+
+    def test_policy_file_exists(self):
+        policy_path = REPO_ROOT / ".agents" / "policies" / "risk_tiers.yaml"
+        assert policy_path.exists(), f"정책 파일 없음: {policy_path}"
+
+    def test_policy_has_required_keys(self):
+        import yaml
+
+        policy_path = REPO_ROOT / ".agents" / "policies" / "risk_tiers.yaml"
+        with policy_path.open("r", encoding="utf-8") as f:
+            policy = yaml.safe_load(f)
+
+        assert "tiers" in policy
+        assert "scope_tier_floor" in policy
+        assert "risk_to_tier" in policy
+        assert "tier_order" in policy
+        assert "run_binding_check" in policy
+
+        # 3개 등급 확인
+        tier_names = {t["name"] for t in policy["tiers"]}
+        assert tier_names == {"explore", "routine", "core"}
+
+        # scope_tier_floor 마지막은 ** 패턴 (기본값)
+        last = policy["scope_tier_floor"][-1]
+        assert last["pattern"] == "**"
+        assert last["tier"] == "core"
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
