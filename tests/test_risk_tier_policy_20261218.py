@@ -361,6 +361,48 @@ class TestValidateIntentRiskTier:
         assert detail["run_binding"] == "run_abc123"
 
     @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_parses_cli_result_run_id(self, mock_run):
+        """orca CLI 실제 응답(result.runId)을 Run 바인딩으로 읽는다."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["orca", "orchestration", "run-current", "--json"],
+            returncode=0,
+            stdout=json.dumps({"ok": True, "result": {"runId": "run_cli_123"}}),
+            stderr="",
+        )
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, _msg, detail = validate_intent_risk_tier(intent)
+        assert ok is True
+        assert detail["run_binding"] == "run_cli_123"
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_run_binding_check_missing_run_gives_run_use_guidance(self, mock_run):
+        """바인딩이 없으면 run-use --id 안내를 반환한다."""
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["orca", "orchestration", "run-current", "--json"],
+            returncode=0,
+            stdout=json.dumps({"ok": True, "result": {"runId": None}}),
+            stderr="",
+        )
+
+        intent = {
+            "role": "builder",
+            "scope": ["src/utils.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, msg, detail = validate_intent_risk_tier(intent)
+        assert ok is False
+        assert "바인딩된 Run" in msg
+        assert "run-use --id" in msg
+        assert detail["run_binding"] == msg
+
+    @patch("scripts.orca_risk_tier.subprocess.run")
     def test_run_binding_check_failure(self, mock_run):
         """Run 바인딩 확인 실패 (명령 오류)"""
         mock_run.return_value = subprocess.CompletedProcess(

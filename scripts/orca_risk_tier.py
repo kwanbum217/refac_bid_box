@@ -160,9 +160,17 @@ def check_run_binding() -> tuple[bool, str]:
         import json
 
         data = json.loads(result.stdout)
-        run_id = data.get("run_id") or data.get("id")
+        result_data = data.get("result") if isinstance(data.get("result"), dict) else {}
+        run_obj = result_data.get("run") if isinstance(result_data.get("run"), dict) else {}
+        run_id = (
+            result_data.get("runId") or run_obj.get("id") or data.get("run_id") or data.get("id")
+        )
         if not run_id:
-            return False, "바인딩된 Run ID 를 찾을 수 없습니다."
+            return False, policy.get("run_binding_check", {}).get(
+                "error_message",
+                "현재 코디네이터에 바인딩된 Run 이 없습니다. "
+                "'orca orchestration run-use --id <run>' 로 Run 을 먼저 바인딩하십시오.",
+            )
 
         return True, run_id
 

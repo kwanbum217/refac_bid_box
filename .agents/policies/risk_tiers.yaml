@@ -135,7 +135,7 @@ run_binding_check:
   description: "Task 생성 전 현재 코디네이터에 바인딩된 Run 이 존재하는지 검증"
   error_message: |
     현재 코디네이터에 바인딩된 Run 이 없습니다.
-    'orca orchestration run-create' 또는 'orca orchestration run-use <run_id>' 로 Run 을 먼저 바인딩하십시오.
+    'orca orchestration run-create' 또는 'orca orchestration run-use --id <run>' 로 Run 을 먼저 바인딩하십시오.
 
 # 예외 처리
 exceptions:
