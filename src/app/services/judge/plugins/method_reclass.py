@@ -30,8 +30,13 @@ _PARAGRAPH_NEGATION = re.compile(
 # 문맥이 있으면 음성(R7-1·R7-2)으로 확정하지 않습니다. 문단에 양성 문맥이 하나라도
 # 있으면 음성보다 먼저 양성으로 확정합니다. 기준명 단독은 양성이 아닙니다(R7-4).
 _R7_CONTEXT = re.compile(r"적격심사|적격여부를심사|종합평점|통과점수|배점|평점|세부기준")
-_PRICE_ONLY_DOCUMENT_GUARD = re.compile(r"별표|적격심사낙찰제|적격심사세부기준|적격심사기준")
-_PRICE_ONLY_PARAGRAPH_GUARD = re.compile(r"적격심사|적격여부를심사")
+# 최저가격 어형이 적격심사 순서 문장 안에 들어 있을 때만 저가 확정을 막습니다.
+# 제출 서류 별표 안내나 다른 문단의 기준명 언급만으로는 price_only 확정을 막지 않습니다.
+_PRICE_ONLY_DOCUMENT_GUARD = re.compile(
+    r"(?:최저가격|최저가|최저입찰가격)[^.]{0,120}(?:적격심사|적격여부를심사)"
+    r"|(?:적격심사|적격여부를심사)[^.]{0,120}(?:최저가격|최저가|최저낙찰)"
+)
+_PRICE_ONLY_PARAGRAPH_GUARD = _PRICE_ONLY_DOCUMENT_GUARD
 
 # r8(R-20): "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지 않게
 # 합니다. 번호·기호로 시작하고 서술어 없이 끝나는 짧은 줄을 머리글로 봅니다.

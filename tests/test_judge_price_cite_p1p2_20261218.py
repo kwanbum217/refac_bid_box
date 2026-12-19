@@ -45,8 +45,38 @@ def test_eligible_screening_sentence_does_not_confirm_price_only(notice_id, text
     assert not (verdict.verdict == "not_qualification" and verdict.reason == "price_only")
 
 
+def test_registered_limited_lowest_price_keeps_price_only_even_with_screening_sentence():
+    verdict = judge_notice_texts(
+        [
+            TextSegment(
+                file_name="공고문.txt",
+                location="1",
+                text="예정가격 이하로서 최저가격으로 입찰한 자 순서대로 적격 여부를 심사하여 결정합니다.",
+            )
+        ],
+        registration_method_name="제한적최저가(낙찰하한율)-제한적최저가(낙찰하한율)",
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "price_only"
+
+
 def test_true_lowest_price_without_qualification_context_remains_price_only():
     verdict = _judge("예정가격 이하 최저가격으로 입찰한 자를 낙찰자로 결정합니다.")
+
+    assert verdict.verdict == "not_qualification"
+    assert verdict.reason == "price_only"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "최저가격으로 낙찰자를 선정합니다. 제출 서류는 별표와 같습니다.",
+        "본 입찰은 최저가 낙찰 방식입니다. 제출 서류는 별표 1과 같습니다.",
+    ],
+)
+def test_unrelated_annex_mention_does_not_suppress_price_only(text):
+    verdict = _judge(text)
 
     assert verdict.verdict == "not_qualification"
     assert verdict.reason == "price_only"
