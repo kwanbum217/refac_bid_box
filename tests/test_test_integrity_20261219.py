@@ -319,6 +319,90 @@ def test_case_b():
         violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
         assert any("단언 약화" in v for v in violations)
 
+    def test_detects_assert_comparison_weakening_same_line_count(self, tmp_path):
+        """비자명한 비교식으로 약화(== -> >)한 경우도 탐지한다."""
+        original = """def test_something():
+    result = 3
+    assert result == 3
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        modified = """def test_something():
+    result = 3
+    assert result > 0
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+        run_git(repo, "commit", "-m", "weaken comparison")
+
+        changed = get_diff_files(repo, "HEAD~1")
+        violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
+        assert any("단언 약화" in v for v in violations)
+
+    def test_allows_comparison_strengthening(self, tmp_path):
+        """비교식을 더 강한 비교식으로 바꾸는 것은 허용한다."""
+        original = """def test_something():
+    result = 3
+    assert result > 0
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        modified = """def test_something():
+    result = 3
+    assert result == 3
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+        run_git(repo, "commit", "-m", "strengthen comparison")
+
+        changed = get_diff_files(repo, "HEAD~1")
+        violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
+        assert violations == []
+
+    def test_detects_imported_skip_alias_call_inside_body(self, tmp_path):
+        """from pytest import skip as 별칭 후 별칭 호출도 탐지한다."""
+        original = """def test_something():
+    assert True
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        skip_call = "skip_test(" + '"임시 건너뜀")'
+        modified = f"""from pytest import skip as skip_test
+
+def test_something():
+    {skip_call}
+    assert True
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+        run_git(repo, "commit", "-m", "add imported skip call")
+
+        changed = get_diff_files(repo, "HEAD~1")
+        violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
+        assert any("skip" in v for v in violations)
+
+    def test_detects_imported_xfail_call_inside_body(self, tmp_path):
+        """from pytest import xfail 후 비수식 호출도 탐지한다."""
+        original = """def test_something():
+    assert True
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        xfail_call = "xfail(" + '"알려진 버그")'
+        modified = f"""from pytest import xfail
+
+def test_something():
+    {xfail_call}
+    assert True
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+        run_git(repo, "commit", "-m", "add imported xfail call")
+
+        changed = get_diff_files(repo, "HEAD~1")
+        violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
+        assert any("skip" in v for v in violations)
+
     def test_detects_pytest_skip_call_inside_body(self, tmp_path):
         """시험 함수 본문의 pytest.skip() 호출 추가를 탐지한다."""
         original = """def test_something():

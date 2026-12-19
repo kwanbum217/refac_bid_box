@@ -62,6 +62,20 @@ CLASS_TEST_FUNC_PATTERN = re.compile(r"^\s+(?:async\s+)?def\s+(test_\w+)")
 # pytest.skip()/xfail() 본문 인라인 호출 패턴 (decorator mark 와 별개)
 PYTEST_RUNTIME_SKIP_PATTERN = re.compile(r"\bpytest\.(skip|xfail)\s*\(")
 
+# 비교 연산자별 단언 강도 (같은 좌변일 때 낮을수록 약한 단언)
+COMPARE_STRENGTH = {
+    ast.Eq: 5,
+    ast.Is: 5,
+    ast.Gt: 3,
+    ast.Lt: 3,
+    ast.GtE: 2,
+    ast.LtE: 2,
+    ast.In: 2,
+    ast.NotEq: 1,
+    ast.IsNot: 1,
+    ast.NotIn: 0,
+}
+
 
 def _git_show(repo: Path, revision: str, path: str) -> str | None:
     """지정 revision 의 파일 본문을 반환합니다. revision ':' 는 Git 인덱스를 뜻합니다."""
@@ -127,11 +141,89 @@ def _is_trivial_assert_expression(expr: str) -> bool:
     return isinstance(parsed, (ast.Name, ast.Attribute, ast.Subscript))
 
 
+def _numeric_constant(node: ast.expr) -> float | None:
+    """숫자 상수 노드 값을 반환합니다 (아니면 None)."""
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    ):
+        return float(node.value)
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, (int, float))
+        and not isinstance(node.operand.value, bool)
+    ):
+        return -float(node.operand.value)
+    return None
+
+
+def _single_compare_node(expr: str) -> ast.Compare | None:
+    try:
+        parsed = ast.parse(expr, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(parsed, ast.Compare) and len(parsed.ops) == 1 and len(parsed.comparators) == 1:
+        return parsed
+    return None
+
+
+def _is_weaker_assert_expression(old_expr: str, new_expr: str) -> bool:
+    """이전 단언보다 새 단언이 명백히 약한지 판정합니다."""
+    if _is_trivial_assert_expression(new_expr) and not _is_trivial_assert_expression(old_expr):
+        return True
+    try:
+        old_node = ast.parse(old_expr, mode="eval").body
+        new_node = ast.parse(new_expr, mode="eval").body
+    except SyntaxError:
+        return False
+
+    old_conjuncts = (
+        old_node.values
+        if isinstance(old_node, ast.BoolOp) and isinstance(old_node.op, ast.And)
+        else [old_node]
+    )
+    new_conjuncts = (
+        new_node.values
+        if isinstance(new_node, ast.BoolOp) and isinstance(new_node.op, ast.And)
+        else [new_node]
+    )
+    if len(new_conjuncts) < len(old_conjuncts):
+        old_dumps = {ast.dump(c) for c in old_conjuncts}
+        if all(ast.dump(c) in old_dumps for c in new_conjuncts):
+            return True
+
+    old_cmp = _single_compare_node(old_expr)
+    new_cmp = _single_compare_node(new_expr)
+    if old_cmp is None or new_cmp is None:
+        return False
+    if ast.dump(old_cmp.left) != ast.dump(new_cmp.left):
+        return False
+
+    old_op = old_cmp.ops[0]
+    new_op = new_cmp.ops[0]
+    old_rank = COMPARE_STRENGTH.get(type(old_op), 3)
+    new_rank = COMPARE_STRENGTH.get(type(new_op), 3)
+    if new_rank < old_rank:
+        return True
+    if type(old_op) is type(new_op):
+        old_val = _numeric_constant(old_cmp.comparators[0])
+        new_val = _numeric_constant(new_cmp.comparators[0])
+        if old_val is not None and new_val is not None:
+            if isinstance(old_op, (ast.Gt, ast.GtE)) and new_val < old_val:
+                return True
+            if isinstance(old_op, (ast.Lt, ast.LtE)) and new_val > old_val:
+                return True
+    return False
+
+
 def _detect_assert_weakening(
     old_asserts: dict[str, list[str]] | None,
     new_asserts: dict[str, list[str]] | None,
 ) -> list[tuple[str, str, str]]:
-    """같은 시험 함수에서 구체적 단언이 사소한 단언으로 바뀐 (함수, 이전, 이후) 목록."""
+    """같은 시험 함수에서 더 약한 단언으로 바뀐 (함수, 이전, 이후) 목록."""
     if old_asserts is None or new_asserts is None:
         return []
     weakened: list[tuple[str, str, str]] = []
@@ -147,10 +239,109 @@ def _detect_assert_weakening(
                 removed_strong.append(expr)
         if not removed_strong:
             continue
-        weak_added = [expr for expr in remaining if _is_trivial_assert_expression(expr)]
-        if weak_added:
-            weakened.append((func_name, removed_strong[0], weak_added[0]))
+        for old_expr in removed_strong:
+            weaker_added = [
+                new_expr
+                for new_expr in remaining
+                if _is_weaker_assert_expression(old_expr, new_expr)
+            ]
+            if weaker_added:
+                weakened.append((func_name, old_expr, weaker_added[0]))
+                break
     return weakened
+
+
+def _skip_target_name(
+    node: ast.expr,
+    module_aliases: set[str],
+    skip_aliases: dict[str, str],
+    mark_aliases: set[str],
+) -> str | None:
+    """skip/xfail 호출·마크 대상 노드를 정규화된 이름으로 반환합니다."""
+    if isinstance(node, ast.Name) and node.id in skip_aliases:
+        return skip_aliases[node.id]
+    if isinstance(node, ast.Attribute):
+        attr = node.attr
+        if (
+            attr in {"skip", "xfail"}
+            and isinstance(node.value, ast.Name)
+            and node.value.id in module_aliases
+        ):
+            return f"pytest.{attr}"
+        if attr in {"skip", "skipif", "xfail"}:
+            if isinstance(node.value, ast.Name) and node.value.id in mark_aliases:
+                return f"pytest.mark.{attr}"
+            if (
+                isinstance(node.value, ast.Attribute)
+                and node.value.attr == "mark"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id in module_aliases
+            ):
+                return f"pytest.mark.{attr}"
+    return None
+
+
+def _collect_skip_invocations(source: str | None) -> list[tuple[str, str]] | None:
+    """소스에서 pytest skip/xfail 호출·마크의 (종류, 정규화 이름) 목록을 반환합니다."""
+    if source is None:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+
+    module_aliases = {"pytest"}
+    mark_aliases: set[str] = set()
+    skip_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    module_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in {"pytest", "_pytest.outcomes"}:
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name in {"skip", "xfail"}:
+                    skip_aliases[local] = alias.name
+                elif alias.name == "mark":
+                    mark_aliases.add(local)
+
+    invocations: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call):
+                    continue
+                name = _skip_target_name(decorator, module_aliases, skip_aliases, mark_aliases)
+                if name and name.startswith("pytest.mark."):
+                    invocations.append(("mark", name))
+        if isinstance(node, ast.Call):
+            name = _skip_target_name(node.func, module_aliases, skip_aliases, mark_aliases)
+            if name:
+                category = "mark" if name.startswith("pytest.mark.") else "call"
+                invocations.append((category, name))
+    return invocations
+
+
+def _detect_added_skip_invocations(
+    old_source: str | None,
+    new_source: str | None,
+) -> list[tuple[str, str]]:
+    """이전 소스에 없던 skip/xfail 호출·마크 추가를 반환합니다."""
+    old_invocations = _collect_skip_invocations(old_source)
+    new_invocations = _collect_skip_invocations(new_source)
+    if old_invocations is None or new_invocations is None:
+        return []
+    remaining_old = {}
+    for item in old_invocations:
+        remaining_old[item] = remaining_old.get(item, 0) + 1
+    added: list[tuple[str, str]] = []
+    for item in new_invocations:
+        if remaining_old.get(item, 0) > 0:
+            remaining_old[item] -= 1
+        else:
+            added.append(item)
+    return added
 
 
 def _collect_test_func_names(lines: list[str]) -> set[str]:
@@ -343,19 +534,27 @@ def _append_integrity_violations(
     if len(deleted_asserts) > len(added_asserts):
         violations.append(f"{path}: assert 줄 삭제 감지 - '{deleted_asserts[0].strip()}'")
 
-    # 2. pytest.mark.skip 또는 본문 pytest.skip()/xfail() 추가
-    for added in added_lines:
-        stripped = added.strip()
-        if stripped.startswith(("#", '"', "'")):
-            continue
-        if PYTEST_MARK_SKIP_PATTERN.search(added) or PYTEST_MARK_SKIP_DECORATOR_PATTERN.match(
-            added
-        ):
-            violations.append(f"{path}: pytest.mark.skip/skipif/xfail 추가 감지 - '{stripped}'")
-            break
-        if PYTEST_RUNTIME_SKIP_PATTERN.search(added):
-            violations.append(f"{path}: pytest.skip/xfail 호출 추가 감지 - '{stripped}'")
-            break
+    # 2. pytest.mark.skip 또는 본문 pytest.skip()/xfail() 추가 (import 별칭 포함)
+    added_skips = _detect_added_skip_invocations(old_source, new_source)
+    if added_skips:
+        category, name = added_skips[0]
+        if category == "mark":
+            violations.append(f"{path}: pytest.mark.skip/skipif/xfail 추가 감지 - '{name}'")
+        else:
+            violations.append(f"{path}: pytest.skip/xfail 호출 추가 감지 - '{name}'")
+    else:
+        for added in added_lines:
+            stripped = added.strip()
+            if stripped.startswith(("#", '"', "'")):
+                continue
+            if PYTEST_MARK_SKIP_PATTERN.search(added) or PYTEST_MARK_SKIP_DECORATOR_PATTERN.match(
+                added
+            ):
+                violations.append(f"{path}: pytest.mark.skip/skipif/xfail 추가 감지 - '{stripped}'")
+                break
+            if PYTEST_RUNTIME_SKIP_PATTERN.search(added):
+                violations.append(f"{path}: pytest.skip/xfail 호출 추가 감지 - '{stripped}'")
+                break
 
     # 3. 시험 함수 삭제 (본문 동일성으로 이름 변경은 허용)
     old_bodies = _extract_test_function_bodies(old_source)

@@ -86,6 +86,14 @@ class TestTierFloorFromScope:
         assert tier_floor_from_scope(["scripts/test_integrity_check.py"]) == "core"
         assert tier_floor_from_scope(["scripts/other_helper.py"]) == "routine"
 
+    def test_ci_and_judge_config_paths_return_core(self):
+        """잠금 파일, pre-commit, 마이그레이션 설정, 판정 설정은 core 등급이다."""
+        assert tier_floor_from_scope([".pre-commit-config.yaml"]) == "core"
+        assert tier_floor_from_scope(["uv.lock"]) == "core"
+        assert tier_floor_from_scope(["alembic.ini"]) == "core"
+        assert tier_floor_from_scope(["config/judge_autopilot.json"]) == "core"
+        assert tier_floor_from_scope(["config/judge_voters.json"]) == "core"
+
     def test_docker_compose_returns_core(self):
         """docker-compose*.yml은 core"""
         assert tier_floor_from_scope(["docker-compose.yml"]) == "core"

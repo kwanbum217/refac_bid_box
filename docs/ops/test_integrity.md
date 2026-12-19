@@ -17,8 +17,8 @@
 | 위반 유형 | 설명 | 탐지 방식 |
 |-----------|------|-----------|
 | **assert 줄 순감소** | `assert` 줄이 추가보다 많이 삭제되어 단언이 약화됨. 단언 교체/강화(`assert a` → `assert a and b`)는 허용 | diff `-` / `+` assert 줄 개수 비교 |
-| **단언 약화(의미상)** | 줄 수가 같아도 같은 시험 함수에서 구체적 단언(`assert result == 3`)이 상수·이름 단언(`assert True`, `assert result`)으로 바뀜 | AST 로 시험 함수별 assert 식을 비교해 사라진 구체적 단언과 새 사소 단언을 함께 탐지 |
-| **pytest.mark.skip / 본문 skip 추가** | `@pytest.mark.skip`, `skipif`, `xfail` 데코레이터 또는 시험 함수 본문에 `pytest.skip(...)` / `pytest.xfail(...)` 호출이 추가됨 | diff `+` 줄 패턴 매칭 |
+| **단언 약화(의미상)** | 줄 수가 같아도 같은 시험 함수에서 구체적 단언(`assert result == 3`)이 상수·이름 단언(`assert True`, `assert result`)이나 더 약한 비교식(`assert result > 0`)으로 바뀜. 더 강한 비교식으로의 교체는 허용 | AST 로 시험 함수별 assert 식을 비교해 사라진 구체적 단언과 새 사소·약한 비교 단언을 함께 탐지 |
+| **pytest.mark.skip / 본문 skip 추가** | `@pytest.mark.skip`, `skipif`, `xfail` 데코레이터 또는 시험 함수 본문에 `pytest.skip(...)` / `pytest.xfail(...)` 호출이 추가됨. `from pytest import skip as 별칭` 후 별칭 호출도 포함 | AST 로 skip/xfail 호출·마크와 import 별칭을 정규화해 이전 본문과 비교 |
 | **시험 함수 실삭제** | 시험 함수가 삭제되고 같은 본문의 함수가 새 이름으로 추가되지 않음. 본문이 동일한 이름 변경은 허용 | 삭제/추가 함수명 + Git blob AST 본문 동일성 비교 |
 
 ---
@@ -170,3 +170,4 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 2026-12-19 | 1.0.0 | 최초 작성 (orca_scope_guard.py, test_integrity_check.py 통합) |
 | 2026-12-19 | 1.1.0 | 단언 강화·함수 이름 변경 오탐 제거, 본문 pytest.skip 호출 탐지 추가 |
 | 2026-12-19 | 1.2.0 | 줄 수가 같은 의미상 단언 약화(`assert x == 3` → `assert True`) 탐지 추가 |
+| 2026-12-19 | 1.3.0 | 비교식 약화(`assert x == 3` → `assert x > 0`)와 import 별칭 skip/xfail 호출 탐지 추가 |

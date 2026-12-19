@@ -89,9 +89,25 @@ scope_tier_floor:
     tier: "core"
     reason: "빌드 진입점 변경 (공유 영향)"
 
+  - pattern: "uv.lock"
+    tier: "core"
+    reason: "의존성 잠금 파일 변경 (CI/빌드 재현성 영향)"
+
+  - pattern: ".pre-commit-config.yaml"
+    tier: "core"
+    reason: "pre-commit 공급망 훅 설정 변경 (커밋 게이트 영향)"
+
+  - pattern: "alembic.ini"
+    tier: "core"
+    reason: "DB 마이그레이션 설정 변경 (스키마 적용 영향)"
+
   - pattern: "alembic/**"
     tier: "core"
     reason: "DB 스키마 마이그레이션 변경 (데이터 무손실 원칙)"
+
+  - pattern: "config/judge_*.json"
+    tier: "core"
+    reason: "판정 자동화 설정 변경 (판정 결과 영향)"
 
   - pattern: "data/model_files/**"
     tier: "core"
