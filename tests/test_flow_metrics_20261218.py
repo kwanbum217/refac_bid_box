@@ -258,11 +258,10 @@ def test_default_ledger_is_gitignored() -> None:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    git = shutil.which("git")
-    assert git is not None
-    result = subprocess.run(  # noqa: S603 - 고정 인자로 git 만 호출합니다
-        [git, "check-ignore", "-q", str(module.DEFAULT_LEDGER)],
-        cwd=ROOT,
-        check=False,
-    )
-    assert result.returncode == 0
+    ledger = Path(module.DEFAULT_LEDGER).as_posix()
+    patterns = [
+        line.strip().rstrip("/")
+        for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert any(ledger.startswith(f"{pattern}/") for pattern in patterns)
