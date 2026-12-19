@@ -5,13 +5,15 @@
 
 ## 사례와 도구
 
-`data/eval/reviewer/cases/<id>.yaml` 에 각 사례를 둡니다. 사례는 저장소에 존재하는 `base_commit` 및 `head_commit`, 리뷰 체크리스트, 정답 결함 id 목록(`oracle_defects`), 근거 경로를 포함합니다. 정답이 빈 목록이면 대조 사례입니다. 사례를 추가할 때는 실제 변경과 근거 문서를 확인하고, 두 커밋 모두 `git cat-file -e '<hash>^{commit}'` 으로 확인합니다.
+`data/eval/reviewer/cases/<id>.yaml` 에 각 사례를 둡니다. 사례는 저장소에 존재하는 `base_commit` 및 `head_commit`, 리뷰 체크리스트, 정답 결함 id 목록(`oracle_defects`), 근거 경로를 포함합니다. 정답이 빈 목록이면 대조 사례입니다. 사례를 추가할 때는 실제 변경과 근거 문서를 확인하고, 두 커밋 모두 `git cat-file -e '<hash>^{commit}'` 으로 확인합니다. 두 커밋은 `main` 에서 도달 가능해야 하므로 `git merge-base --is-ancestor <hash> main` 도 함께 확인합니다.
 
 ```sh
 python3 scripts/reviewer_eval.py list
 python3 scripts/reviewer_eval.py capsule aj1_region_false_positive
 python3 scripts/reviewer_eval.py score --reports <리뷰-보고-디렉터리>
 ```
+
+커밋 존재 확인의 대상 저장소는 `--repo <경로>` 로 바꿀 수 있습니다. 저장소 이력이 없는 추출본에서 사례 양식만 검사할 때는 `--skip-commit-check` 를 사용합니다. 시험은 임시 저장소를 만들어 두 옵션을 모두 검증하며 실제 저장소 이력에 의존하지 않습니다.
 
 `capsule <id>` 는 해당 base/head와 `review_checklist` 를 포함한 JSON Capsule 을 표준 출력에 씁니다. 실제 리뷰어 실행은 코디네이터가 수행합니다. 리뷰 보고는 `ORCA_REVIEW_DONE_V2` 형식이며 `case_id` 와 checklist id별 `checklist_results`, 해당하는 `blocking_issues` 를 포함해야 합니다. 점수 도구는 사례별 적중, 놓침, 오탐과 전체 재현율·정밀도를 JSON으로 출력합니다. 체크리스트에서 결함으로 답한 id와 blocking issue id를 검토자가 보고한 결함으로 계산합니다.
 

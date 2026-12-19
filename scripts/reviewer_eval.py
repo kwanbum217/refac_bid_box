@@ -49,7 +49,7 @@ def load_cases(cases_dir: Path) -> list[dict[str, Any]]:
     return cases
 
 
-def verify_commits(cases: list[dict[str, Any]]) -> None:
+def verify_commits(cases: list[dict[str, Any]], repo_root: Path = ROOT) -> None:
     git_executable = shutil.which("git")
     if git_executable is None:
         raise ValueError("git 실행 파일을 찾을 수 없습니다")
@@ -60,7 +60,7 @@ def verify_commits(cases: list[dict[str, Any]]) -> None:
                 raise ValueError(f"{case['id']}: {field} 는 전체 커밋 해시여야 합니다")
             result = subprocess.run(
                 [git_executable, "cat-file", "-e", f"{commit}^{{commit}}"],
-                cwd=ROOT,
+                cwd=repo_root,
                 capture_output=True,
                 check=False,
             )  # nosec B603 - 실행 파일과 인수는 고정되며 해시 형식을 먼저 검증합니다
@@ -146,6 +146,17 @@ def score_reports(cases: list[dict[str, Any]], reports_dir: Path) -> dict[str, A
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="리뷰어 평가 사례 관리 및 보고 채점")
     parser.add_argument("--cases-dir", type=Path, default=DEFAULT_CASES)
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=ROOT,
+        help="base/head 커밋 존재를 확인할 git 저장소 경로",
+    )
+    parser.add_argument(
+        "--skip-commit-check",
+        action="store_true",
+        help="저장소 이력이 없는 추출본에서 커밋 존재 확인을 건너뜀",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="사례와 대조군을 나열")
     capsule_parser = sub.add_parser("capsule", help="리뷰용 Capsule JSON 출력")
@@ -155,7 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         cases = load_cases(args.cases_dir)
-        verify_commits(cases)
+        if not args.skip_commit_check:
+            verify_commits(cases, args.repo)
         if args.command == "list":
             payload = [
                 {
