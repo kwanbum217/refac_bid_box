@@ -12,11 +12,14 @@ orca_scope_guard.py 테스트:
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+GIT_EXECUTABLE = shutil.which("git") or "git"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -57,9 +60,10 @@ def is_tracked_file(*args, **kwargs):
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """Git 명령 실행 헬퍼."""
     return subprocess.run(  # noqa: S603
-        ["/usr/bin/git", "-C", str(repo), *args],
+        [GIT_EXECUTABLE, "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 
@@ -578,6 +582,7 @@ class TestCLI:
             [sys.executable, "scripts/orca_scope_guard.py", "--repo", str(repo), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         assert proc.returncode == 1
         data = json.loads(proc.stdout)

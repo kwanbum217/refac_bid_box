@@ -53,6 +53,7 @@ def get_git_config_capsule(repo: Path) -> str | None:
             ["git", "-C", str(repo), "config", "--get", "orca.capsule"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -69,6 +70,7 @@ def get_staged_files(repo: Path) -> list[str]:
             ["git", "-C", str(repo), "diff", "--cached", "--name-status"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if proc.returncode == 0:
@@ -96,6 +98,7 @@ def get_staged_file_paths(repo: Path) -> list[str]:
             ["git", "-C", str(repo), "diff", "--cached", "--name-only"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if proc.returncode == 0:
@@ -116,6 +119,7 @@ def is_git_ignored(repo: Path, path: str) -> bool:
             ["git", "-C", str(repo), "check-ignore", "--no-index", "-q", "--", path],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         return proc.returncode == 0
@@ -130,6 +134,7 @@ def is_tracked_file(repo: Path, path: str) -> bool:
             ["git", "-C", str(repo), "ls-files", "--error-unmatch", path],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         return proc.returncode == 0
@@ -144,6 +149,7 @@ def is_committed_file(repo: Path, path: str) -> bool:
             ["git", "-C", str(repo), "ls-tree", "-r", "HEAD", "--name-only", path],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         return proc.returncode == 0 and path in proc.stdout
@@ -225,6 +231,7 @@ def _git_show(repo: Path, revision: str, path: str) -> str | None:
             ["git", "-C", str(repo), "show", f"{revision}{path}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if proc.returncode == 0:
@@ -523,6 +530,7 @@ def get_staged_diff(repo: Path, path: str) -> str:
             ["git", "-C", str(repo), "diff", "--cached", "--", path],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if proc.returncode == 0:
