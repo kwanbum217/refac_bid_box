@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 FAILURE_WINDOW = dt.timedelta(hours=24)
-UTC = dt.UTC
+UTC = dt.timezone.utc  # noqa: UP017 - 시스템 python3 3.9 병합 훅 호환
 
 
 def run_process(command: Sequence[str]) -> subprocess.CompletedProcess[str]:

@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 UTC = dt.UTC
 
 
@@ -266,7 +268,23 @@ print(json.dumps({"code": code, "message": message, "calls": calls}))
 """
 
 
-def test_premerge_gate_direct_execution_reaches_ci_gate_import() -> None:
+@pytest.mark.parametrize(
+    "interpreter",
+    [
+        pytest.param(sys.executable, id="sys-executable"),
+        pytest.param(
+            "/usr/bin/python3",
+            id="system-python3",
+            marks=pytest.mark.skipif(
+                not Path("/usr/bin/python3").exists(),
+                reason="시스템 python3 가 없는 환경",
+            ),
+        ),
+    ],
+)
+def test_premerge_gate_direct_execution_reaches_ci_gate_import(
+    interpreter: str,
+) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     env = {
         key: value
@@ -274,8 +292,8 @@ def test_premerge_gate_direct_execution_reaches_ci_gate_import() -> None:
         if key not in {"PYTHONPATH", "CI_REPAIR_REASON"}
     }
 
-    help_proc = subprocess.run(
-        [sys.executable, "scripts/premerge_full_suite_gate.py", "--help"],
+    help_proc = subprocess.run(  # noqa: S603 - 고정 interpreter 와 상수 스크립트만 실행합니다
+        [interpreter, "scripts/premerge_full_suite_gate.py", "--help"],
         cwd=repo_root,
         env=env,
         capture_output=True,
@@ -285,7 +303,7 @@ def test_premerge_gate_direct_execution_reaches_ci_gate_import() -> None:
     assert help_proc.returncode == 0, help_proc.stderr
 
     child = subprocess.run(  # noqa: S603 - 고정 interpreter 와 상수 스크립트만 실행합니다
-        [sys.executable, "-c", DIRECT_EXECUTION_CHILD, str(repo_root)],
+        [interpreter, "-c", DIRECT_EXECUTION_CHILD, str(repo_root)],
         cwd=repo_root,
         env=env,
         capture_output=True,
