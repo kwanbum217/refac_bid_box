@@ -158,8 +158,12 @@ def upsert_reclassifications(db: Session, rows: Sequence[Mapping[str, Any]]) -> 
     return len(payload)
 
 
-def _existing_key_count(db: Session, keys: Sequence[tuple[str, str, str]]) -> int:
-    """주어진 (공고번호, 차수, 규칙 버전) 키에 이미 존재하는 행 수를 셉니다."""
+def _matching_key_count(db: Session, keys: Sequence[tuple[str, str, str]]) -> int:
+    """주어진 (공고번호, 차수, 규칙 버전) 키에 매칭되는 현재 행 수를 DB 에서 셉니다.
+
+    비교는 MySQL 의 utf8mb4_unicode_ci 콜레이션 안에서 이루어지므로 대소문자·
+    후행 공백처럼 콜레이션상 동등한 키도 같은 키로 취급됩니다.
+    """
     model = NoticeMethodReclassification
     stmt = select(func.count(model.id)).where(
         tuple_(model.bid_ntce_no, model.bid_ntce_ord, model.rule_version).in_(keys)
@@ -175,10 +179,12 @@ def insert_reclassifications_if_absent(db: Session, rows: Sequence[Mapping[str, 
     않습니다. 실제로 삽입된 행 수를 돌려줍니다.
 
     MySQL 은 SQLAlchemy 가 CLIENT_FOUND_ROWS 를 켜므로 ON DUPLICATE KEY UPDATE 의
-    rowcount 가 중복 행도 1 로 셉니다. 그래서 넣기 전에 이번 배치의 고유 키 중
-    이미 있는 키를 한 번 세어 `고유 키 수 - 기존 키 수` 를 실제 삽입 건수로 씁니다.
-    이 셈은 조회와 적재 사이에 다른 세션이 같은 키를 먼저 넣으면 그 키를 이번 적재의
-    삽입으로 과대 계산할 수 있습니다(행 자체는 ON DUPLICATE KEY UPDATE 가 보존).
+    rowcount 가 중복 행도 1 로 셉니다. 그래서 적재 전후에 이번 배치의 키에 매칭되는
+    행 수를 DB 에서 두 번 세어 그 차이를 실제 삽입 건수로 씁니다. 두 셈 모두 DB
+    콜레이션 비교를 쓰므로 대소문자·후행 공백처럼 콜레이션상 동등한 키를 Python 이
+    서로 다른 키로 세는 오차가 없습니다. 이 셈은 조회와 적재 사이에 다른 세션이 같은
+    키를 먼저 넣으면 그 키를 이번 적재의 삽입으로 과대 계산할 수 있습니다(행 자체는
+    ON DUPLICATE KEY UPDATE 가 보존).
     """
     if not rows:
         return 0
@@ -195,13 +201,14 @@ def insert_reclassifications_if_absent(db: Session, rows: Sequence[Mapping[str, 
                     (row["bid_ntce_no"], row["bid_ntce_ord"], row["rule_version"]) for row in chunk
                 )
             )
-            existing = _existing_key_count(db, keys)
+            before = _matching_key_count(db, keys)
             mysql_stmt = mysql_insert(NoticeMethodReclassification).values(chunk)
             mysql_stmt = mysql_stmt.on_duplicate_key_update(
                 **{name: mysql_stmt.inserted[name] for name in UPSERT_KEY_COLUMNS}
             )
             db.execute(mysql_stmt)
-            inserted += max(len(keys) - existing, 0)
+            after = _matching_key_count(db, keys)
+            inserted += max(after - before, 0)
         else:
             sqlite_stmt = sqlite_insert(NoticeMethodReclassification).values(chunk)
             sqlite_stmt = sqlite_stmt.on_conflict_do_nothing(

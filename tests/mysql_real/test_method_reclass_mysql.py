@@ -199,6 +199,44 @@ def test_insert_if_absent_keeps_existing_row_on_mysql(mysql_real_session: Sessio
     assert duplicated.quote == "정량평가 배점 합계 85점 이상이면 적격으로 본다."
 
 
+def test_insert_if_absent_counts_collation_equivalent_keys_on_mysql(
+    mysql_real_session: Session,
+) -> None:
+    session = mysql_real_session
+    assert session.get_bind().dialect.name == "mysql"
+
+    inserted = insert_reclassifications_if_absent(
+        session,
+        [
+            _row(bid_ntce_no="R26BK00000801", bid_ntce_ord="000", quote="대문자 키"),
+            _row(bid_ntce_no="r26bk00000801", bid_ntce_ord="000", quote="소문자 키"),
+            _row(bid_ntce_no="R26BK00000802", bid_ntce_ord="000", quote="기준 키"),
+            _row(bid_ntce_no="R26BK00000802 ", bid_ntce_ord="000", quote="후행 공백 키"),
+        ],
+    )
+    assert inserted == 2
+    rows = _all_rows(session)
+    assert len(rows) == 2
+    by_key = {row.bid_ntce_no.strip().casefold(): row for row in rows}
+    assert by_key["r26bk00000801"].quote == "대문자 키"
+    assert by_key["r26bk00000802"].quote == "기준 키"
+
+    inserted = insert_reclassifications_if_absent(
+        session,
+        [
+            _row(bid_ntce_no="r26bk00000801 ", bid_ntce_ord="000", quote="기존 키와 동등"),
+            _row(bid_ntce_no="R26BK00000803", bid_ntce_ord="000", quote="새 키"),
+            _row(bid_ntce_no="r26bk00000803", bid_ntce_ord="000", quote="새 키의 소문자"),
+        ],
+    )
+    assert inserted == 1
+    rows = _all_rows(session)
+    assert len(rows) == 3
+    by_key = {row.bid_ntce_no.strip().casefold(): row for row in rows}
+    assert by_key["r26bk00000801"].quote == "대문자 키"
+    assert by_key["r26bk00000803"].quote == "새 키"
+
+
 def test_latest_verdicts_and_qualification_keys_use_mysql_window_functions(
     mysql_real_session: Session,
 ) -> None:

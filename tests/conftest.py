@@ -41,7 +41,7 @@ os.environ["NTS_BIZ_STATUS_SERVICE_KEY"] = ""
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -611,13 +611,45 @@ MYSQL_REAL_TABLES = (
 )
 
 
-def _mysql_real_server_url():
-    raw = os.getenv("MYSQL_TEST_URL")
+def _local_mysql_settings_url() -> URL | None:
+    """MYSQL_TEST_URL 이 없을 때 로컬 MySQL 설정을 전용 스키마 서버 URL 로 씁니다.
+
+    운영 스키마 이름(procurement 등)으로는 접속하지 않도록 `mysql` 스키마로 바꾸고,
+    원격 호스트를 가리키는 운영 접속 정보는 쓰지 않습니다. SQLite URL 은 돌려주지
+    않으므로 mysql_real 시험이 SQLite 로 대신 돌지 않습니다.
+    """
+    try:
+        from src.app.core.config import settings
+    except Exception:
+        return None
+    raw = getattr(settings, "DATABASE_URL", "") or ""
     if not raw:
-        pytest.skip("MYSQL_TEST_URL 이 설정되지 않아 mysql_real 테스트를 건너뜁니다.")
-    url = make_url(raw)
+        return None
+    try:
+        url = make_url(raw)
+    except Exception:
+        return None
     if url.get_backend_name() != "mysql":
-        pytest.skip("MYSQL_TEST_URL 이 MySQL 방언이 아니어서 mysql_real 테스트를 건너뜁니다.")
+        return None
+    if url.host not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    return url.set(database="mysql")
+
+
+def _mysql_real_server_url() -> URL:
+    raw = os.getenv("MYSQL_TEST_URL")
+    if raw:
+        url = make_url(raw)
+    else:
+        local_url = _local_mysql_settings_url()
+        if local_url is None:
+            pytest.skip(
+                "MYSQL_TEST_URL 이 없고 로컬 MySQL DATABASE_URL 도 없어 "
+                "mysql_real 테스트를 건너뜁니다."
+            )
+        url = local_url
+    if url.get_backend_name() != "mysql":
+        pytest.skip("MySQL 접속 URL 이 MySQL 방언이 아니어서 mysql_real 테스트를 건너뜁니다.")
     return url
 
 

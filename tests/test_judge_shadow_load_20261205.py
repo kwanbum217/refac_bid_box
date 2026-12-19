@@ -532,21 +532,26 @@ def test_mysql_insert_only_sql_only_self_assigns_key_columns() -> None:
         rowcount = 1
 
     class FakeSelectResult:
+        def __init__(self, rows: FakeSession) -> None:
+            self._rows = rows
+
         def scalar_one(self) -> int:
-            return 0
+            return self._rows.key_row_count
 
     class FakeSession:
         def __init__(self) -> None:
             self.statement = None
             self.committed = False
+            self.key_row_count = 0
 
         def get_bind(self):
             return SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
 
         def execute(self, statement):
             if getattr(statement, "is_select", False):
-                return FakeSelectResult()
+                return FakeSelectResult(self)
             self.statement = statement
+            self.key_row_count = 1
             return FakeResult()
 
         def commit(self) -> None:
