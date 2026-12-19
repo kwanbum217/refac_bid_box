@@ -268,7 +268,11 @@ print(json.dumps({"code": code, "message": message, "calls": calls}))
 
 def test_premerge_gate_direct_execution_reaches_ci_gate_import() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTHONPATH", "CI_REPAIR_REASON"}
+    }
 
     help_proc = subprocess.run(
         [sys.executable, "scripts/premerge_full_suite_gate.py", "--help"],
