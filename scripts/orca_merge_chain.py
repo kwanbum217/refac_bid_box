@@ -25,6 +25,7 @@ from typing import Any
 
 GIT_TIMEOUT_SEC = 3600
 COMMIT_TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:\s*(.+)$")
+DISPOSABLE_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 
 
 class ChainError(RuntimeError):
@@ -298,32 +299,113 @@ def push_base(repo: Path, remote: str, base: str) -> None:
         raise ChainError("push", f"push 실패: {_tail(combined)}")
 
 
-def cleanup_worktree(repo: Path, worktree: Path, branch: str) -> str:
+def _is_archived_or_disposable_path(path: str, archive_cache: bool) -> bool:
+    for part in path.strip().strip('"').split(" -> "):
+        components = [item for item in part.replace("\\", "/").split("/") if item]
+        if not components:
+            continue
+        if components[0] == ".orca":
+            return True
+        if archive_cache and components[0] == ".cache":
+            return True
+        if any(item in DISPOSABLE_CACHE_DIRS for item in components):
+            return True
+    return False
+
+
+def dirty_worktree_entries(worktree: Path, *, archive_cache: bool = False) -> list[str]:
+    """커밋되지 않은 변경·untracked·ignored 항목 중 보존이 필요한 것을 돌려줍니다."""
+    plain = _git(worktree, "status", "--porcelain", "--untracked-files=all")
+    if plain.returncode != 0:
+        raise ChainError(
+            "cleanup",
+            f"워크트리 상태 확인 실패: {_tail(plain.stderr or plain.stdout)}",
+        )
+    dirty: list[str] = [line.rstrip() for line in plain.stdout.splitlines() if line.strip()]
+    ignored = _git(
+        worktree,
+        "status",
+        "--porcelain=v1",
+        "--ignored",
+        "--untracked-files=all",
+    )
+    if ignored.returncode != 0:
+        raise ChainError(
+            "cleanup",
+            f"워크트리 상태 확인 실패: {_tail(ignored.stderr or ignored.stdout)}",
+        )
+    for line in ignored.stdout.splitlines():
+        if not line.strip() or not line.startswith("!! "):
+            continue
+        entry = line[3:].strip()
+        if _is_archived_or_disposable_path(entry, archive_cache):
+            continue
+        dirty.append(line.rstrip())
+    return dirty
+
+
+def unmerged_commits(repo: Path, base: str, branch: str) -> str:
+    proc = _git(repo, "log", "--oneline", f"{base}..{branch}")
+    if proc.returncode != 0:
+        raise ChainError(
+            "cleanup",
+            f"미병합 커밋 확인 실패: {_tail(proc.stderr or proc.stdout)}",
+        )
+    return proc.stdout.strip()
+
+
+def cleanup_worktree(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    *,
+    base: str = "main",
+    archive_cache: bool = False,
+) -> str:
     evidence_source = worktree / ".orca"
     evidence_target = repo / ".orca" / "evidence" / f"wt_{worktree.name}"
     try:
         if evidence_source.is_dir():
             evidence_target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(evidence_source, evidence_target, dirs_exist_ok=True)
+        cache_source = worktree / ".cache"
+        if archive_cache and cache_source.is_dir():
+            evidence_target.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(cache_source, evidence_target / ".cache", dirs_exist_ok=True)
     except OSError as exc:
         raise ChainError("cleanup", f"워크트리 증거 복사 실패: {exc}") from exc
 
-    orca_bin = os.environ.get("ORCA_BIN") or "orca"
-    orca_proc: subprocess.CompletedProcess[str] | None = None
-    try:
-        orca_proc = _run(
-            [orca_bin, "worktree", "rm", "--worktree", f"path:{worktree}", "--force"],
-            timeout=600,
-        )
-    except ChainError:
-        orca_proc = None
     if worktree.exists():
-        remove_proc = _git(repo, "worktree", "remove", "--force", str(worktree))
-        if worktree.exists() or remove_proc.returncode != 0:
-            detail = _tail(remove_proc.stderr or remove_proc.stdout)
-            if orca_proc is not None:
-                detail = f"orca: {_tail(orca_proc.stderr or orca_proc.stdout)}; git: {detail}"
-            raise ChainError("cleanup", f"워크트리 제거 실패: {detail}")
+        pending = unmerged_commits(repo, base, branch)
+        if pending:
+            sample = ", ".join(pending.splitlines()[:3])
+            raise ChainError(
+                "cleanup",
+                f"미병합 커밋이 있어 워크트리 제거를 거부합니다(워크트리 보존): {sample}",
+            )
+        dirty = dirty_worktree_entries(worktree, archive_cache=archive_cache)
+        if dirty:
+            sample = ", ".join(dirty[:5])
+            hint = ""
+            if any(".cache" in item for item in dirty):
+                hint = " (.cache 는 --archive-cache 를 주면 증거로 보관 뒤 제거합니다)"
+            raise ChainError(
+                "cleanup",
+                "워크트리에 커밋되지 않은 변경·untracked·ignored 파일이 있어 강제 제거를 "
+                f"중단했습니다(워크트리 보존){hint}: {sample}",
+            )
+
+    orca_bin = os.environ.get("ORCA_BIN") or "orca"
+    orca_proc = _run(
+        [orca_bin, "worktree", "rm", "--worktree", f"path:{worktree}", "--force", "--json"],
+        timeout=600,
+    )
+    if orca_proc.returncode != 0 or worktree.exists():
+        detail = _tail(orca_proc.stderr or orca_proc.stdout)
+        raise ChainError(
+            "cleanup",
+            f"orca worktree rm 실패(워크트리 보존, git force 우회 없음): {detail or 'worktree 잔존'}",
+        )
     _git(repo, "worktree", "prune")
 
     if branch_exists(repo, branch):
@@ -410,7 +492,13 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
-            evidence_target = cleanup_worktree(repo, worktree, branch)
+            evidence_target = cleanup_worktree(
+                repo,
+                worktree,
+                branch,
+                base=args.base,
+                archive_cache=bool(getattr(args, "archive_cache", False)),
+            )
             steps.append(
                 {
                     "branch": branch,
@@ -461,6 +549,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--message",
         default=None,
         help="병합 커밋 메시지 (기본: 브랜치 tip 제목에서 merge: 로 파생)",
+    )
+    parser.add_argument(
+        "--archive-cache",
+        action="store_true",
+        help="정리 전 워크트리 .cache 를 주 저장소 .orca/evidence/wt_<이름>/.cache 로 보관합니다",
     )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)

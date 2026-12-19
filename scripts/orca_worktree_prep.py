@@ -212,45 +212,288 @@ def parse_terminal_list(stdout: str) -> list[dict[str, Any]]:
     return [item for item in terminals if isinstance(item, dict)]
 
 
+SHELL_METADATA_VALUES = {"shell", "worktree-shell", "worktree_shell", "terminal-shell"}
+PROTECTED_METADATA_KEYS = (
+    "role",
+    "owner",
+    "createdBy",
+    "created_by",
+    "creator",
+    "agent",
+    "agentIdentity",
+    "kind",
+    "surface",
+)
+PROTECTED_TITLE_TOKENS = (
+    "worker",
+    "coordinator",
+    "human",
+    "reviewer",
+    "agent",
+    "claude",
+    "codex",
+    "kimi",
+    "opencode",
+)
+ACTIVITY_MARKERS = (
+    "orca orchestration",
+    "worker_done",
+    "pytest",
+    "python3 ",
+    "python scripts/",
+    "uv run",
+    "npm ",
+)
+SHELL_PROMPT_TAIL = ("$", "%", "#", ">", "\u276f", "\u279c")
+ACTIVE_DISPATCH_STATES = frozenset({"running", "ready", "dispatched", "starting", "active"})
+ACTIVE_TERMINAL_STATES = frozenset(
+    {"active", "reclaimable", "retained", "release_pending", "release_unknown"}
+)
+CALLER_HANDLE_ENV_KEYS = (
+    "ORCA_TERMINAL_HANDLE",
+    "ORCA_WORKER_TERMINAL_HANDLE",
+    "ORCA_WORKER_TERMINAL",
+    "ORCA_TERMINAL",
+)
+WORKER_LIST_PAGE_LIMIT = 100
+WORKER_LIST_MAX_PAGES = 10
+
+
 def _matches_worktree(terminal: dict[str, Any], worktree: Path) -> bool:
-    raw = terminal.get("worktreePath") or terminal.get("worktree") or terminal.get("cwd")
-    if not raw:
-        return True
+    raw = (
+        terminal.get("worktreePath")
+        or terminal.get("worktree_path")
+        or terminal.get("worktree")
+        or terminal.get("cwd")
+    )
+    if not isinstance(raw, str) or not raw.strip():
+        return False
     try:
-        return Path(str(raw)).resolve() == worktree.resolve()
+        return Path(raw.strip()).resolve() == worktree.resolve()
     except OSError:
-        return str(raw) == str(worktree)
+        return raw.strip() == str(worktree)
+
+
+def _has_explicit_worktree_path(terminal: dict[str, Any]) -> bool:
+    raw = (
+        terminal.get("worktreePath")
+        or terminal.get("worktree_path")
+        or terminal.get("worktree")
+        or terminal.get("cwd")
+    )
+    return isinstance(raw, str) and bool(raw.strip())
+
+
+def _idle_shell_preview(terminal: dict[str, Any]) -> str | None:
+    preview = terminal.get("preview") or terminal.get("tail")
+    if not isinstance(preview, str):
+        return "preview_missing"
+    lines = [line.strip() for line in preview.splitlines() if line.strip()]
+    if not lines:
+        return "preview_missing"
+    last = lines[-1]
+    lowered = last.lower()
+    if any(marker in lowered for marker in ACTIVITY_MARKERS):
+        return "preview_active"
+    if len(last) > 200 or not last.endswith(SHELL_PROMPT_TAIL):
+        return "preview_not_shell_prompt"
+    return None
+
+
+def _orca_json(
+    orca_bin: str, argv: list[str], timeout: int = TERMINAL_LIST_TIMEOUT_SEC
+) -> dict[str, Any] | None:
+    proc = _run([orca_bin, *argv], timeout=timeout)
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return None
+    return payload
+
+
+def worktree_agent_sessions(orca_bin: str, worktree: Path) -> list[Any] | None:
+    payload = _orca_json(
+        orca_bin,
+        ["agent", "list", "--worktree", f"path:{worktree}", "--json"],
+    )
+    if payload is None:
+        return None
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return None
+    agents = result.get("agents")
+    if not isinstance(agents, list):
+        return None
+    return agents
+
+
+def active_worker_handles(orca_bin: str) -> set[str] | None:
+    handles: set[str] = set()
+    cursor: str | None = None
+    for _ in range(WORKER_LIST_MAX_PAGES):
+        argv = [
+            "orchestration",
+            "worker-list",
+            "--json",
+            "--limit",
+            str(WORKER_LIST_PAGE_LIMIT),
+        ]
+        if cursor:
+            argv.extend(["--cursor", cursor])
+        payload = _orca_json(orca_bin, argv)
+        if payload is None:
+            return None
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return None
+        workers = result.get("workers")
+        if not isinstance(workers, list):
+            return None
+        for worker in workers:
+            if not isinstance(worker, dict):
+                continue
+            terminal = worker.get("terminal") or worker.get("terminalHandle")
+            if not isinstance(terminal, str) or not terminal.strip():
+                continue
+            state = str(worker.get("state") or "").strip().lower()
+            terminal_state = (
+                str(worker.get("terminalState") or worker.get("terminal_state") or "")
+                .strip()
+                .lower()
+            )
+            if state in ACTIVE_DISPATCH_STATES or terminal_state in ACTIVE_TERMINAL_STATES:
+                handles.add(terminal.strip())
+        next_cursor = result.get("nextCursor")
+        if not next_cursor:
+            return handles
+        cursor = str(next_cursor)
+    return None
+
+
+def caller_terminal_handles() -> set[str]:
+    handles: set[str] = set()
+    for key in CALLER_HANDLE_ENV_KEYS:
+        value = os.environ.get(key)
+        if isinstance(value, str) and value.strip():
+            handles.add(value.strip())
+    return handles
+
+
+def classify_terminal(
+    terminal: dict[str, Any],
+    worktree: Path,
+    receipt_handles: set[str],
+    explicit_shell_handles: set[str],
+    *,
+    caller_handles: set[str] | None = None,
+    worker_handles: set[str] | None = None,
+    agent_sessions_present: bool = True,
+    safety_ok: bool = False,
+) -> tuple[str, str | None]:
+    """(분류, 보존 사유) 를 돌려줍니다.
+
+    분류는 ``close``(안전하게 닫을 빈 셸), ``receipt``(기동 receipt 로 보존),
+    ``preserve``(불확실하거나 보호 대상이라 보존) 중 하나입니다. 근거가 부족한
+    terminal 은 모두 ``preserve`` 로 기본 보존합니다.
+    """
+    handle = str(terminal.get("handle") or "").strip()
+    if not handle:
+        return "preserve", "handle_missing"
+    if handle in (caller_handles or set()):
+        return "preserve", "caller_terminal"
+    if handle in receipt_handles:
+        return "receipt", "receipt_handle"
+    if not _has_explicit_worktree_path(terminal):
+        return "preserve", "worktree_path_missing"
+    if not _matches_worktree(terminal, worktree):
+        return "preserve", "other_worktree"
+
+    for key in PROTECTED_METADATA_KEYS:
+        value = terminal.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                continue
+            if cleaned.lower() in SHELL_METADATA_VALUES:
+                continue
+            if key == "agentIdentity":
+                return "preserve", "agent_identity"
+            return "preserve", f"protected_metadata:{key}={cleaned}"
+        return "preserve", f"protected_metadata:{key}"
+
+    title = str(terminal.get("title") or "").strip()
+    lowered_title = title.lower()
+    if any(token in lowered_title for token in PROTECTED_TITLE_TOKENS):
+        return "preserve", "protected_title"
+    if terminal.get("connected") is not True or terminal.get("writable") is not True:
+        return "preserve", "not_connected_shell"
+    if terminal.get("verdict") != "live":
+        return "preserve", "not_live"
+    if terminal.get("orphaned") is True:
+        return "preserve", "orphaned"
+    if handle in (worker_handles or set()):
+        return "preserve", "active_dispatch_terminal"
+    if not safety_ok:
+        return "preserve", "safety_check_unavailable"
+    if agent_sessions_present:
+        return "preserve", "agent_session_present"
+
+    if handle in explicit_shell_handles:
+        return "close", None
+    if title != worktree.name:
+        return "preserve", "title_unverified"
+    preview_reason = _idle_shell_preview(terminal)
+    if preview_reason:
+        return "preserve", preview_reason
+    return "close", None
 
 
 def find_empty_shell_handles(
     terminals: list[dict[str, Any]],
     worktree: Path,
     receipt_handles: set[str],
-) -> tuple[list[str], list[str]]:
+    explicit_shell_handles: set[str] | None = None,
+    *,
+    caller_handles: set[str] | None = None,
+    worker_handles: set[str] | None = None,
+    agent_sessions_present: bool = True,
+    safety_ok: bool = False,
+) -> tuple[list[str], list[str], list[str], dict[str, str]]:
+    explicit = explicit_shell_handles or set()
     empty_shells: list[str] = []
     skipped_receipt: list[str] = []
+    preserved: list[str] = []
+    reasons: dict[str, str] = {}
     for terminal in terminals:
         handle = str(terminal.get("handle") or "").strip()
         if not handle:
             continue
-        if not _matches_worktree(terminal, worktree):
-            continue
-        identity = terminal.get("agentIdentity")
-        if isinstance(identity, str) and identity.strip():
-            continue
-        title = str(terminal.get("title") or "")
-        if title.startswith("worker-"):
-            continue
-        if terminal.get("connected") is False or terminal.get("writable") is False:
-            continue
-        verdict = terminal.get("verdict")
-        if verdict not in (None, "", "live"):
-            continue
-        if handle in receipt_handles:
+        kind, reason = classify_terminal(
+            terminal,
+            worktree,
+            receipt_handles,
+            explicit,
+            caller_handles=caller_handles,
+            worker_handles=worker_handles,
+            agent_sessions_present=agent_sessions_present,
+            safety_ok=safety_ok,
+        )
+        if kind == "close":
+            empty_shells.append(handle)
+        elif kind == "receipt":
             skipped_receipt.append(handle)
-            continue
-        empty_shells.append(handle)
-    return empty_shells, skipped_receipt
+            preserved.append(handle)
+            reasons[handle] = reason or "receipt_handle"
+        else:
+            preserved.append(handle)
+            reasons[handle] = reason or "unverified"
+    return empty_shells, skipped_receipt, preserved, reasons
 
 
 def close_shell_handles(worktree: Path, handles: list[str]) -> list[str]:
@@ -279,8 +522,11 @@ def close_shell_handles(worktree: Path, handles: list[str]) -> list[str]:
 
 
 def close_worktree_empty_shells(
-    repo: Path, worktree: Path, keep_handles: list[str]
-) -> tuple[list[str], list[str], list[str]]:
+    repo: Path,
+    worktree: Path,
+    keep_handles: list[str],
+    shell_handles: list[str] | None = None,
+) -> tuple[list[str], list[str], list[str], list[str], dict[str, str]]:
     orca_bin = os.environ.get("ORCA_BIN") or "orca"
     list_proc = _run(
         [orca_bin, "terminal", "list", "--worktree", f"path:{worktree}", "--json"],
@@ -292,9 +538,22 @@ def close_worktree_empty_shells(
         )
     terminals = parse_terminal_list(list_proc.stdout)
     receipt_handles = load_receipt_handles(repo, worktree, keep_handles)
-    empty_shells, skipped_receipt = find_empty_shell_handles(terminals, worktree, receipt_handles)
+    explicit_shells = {item.strip() for item in (shell_handles or []) if item and item.strip()}
+    agents = worktree_agent_sessions(orca_bin, worktree)
+    workers = active_worker_handles(orca_bin)
+    safety_ok = agents is not None and workers is not None
+    empty_shells, skipped_receipt, preserved, reasons = find_empty_shell_handles(
+        terminals,
+        worktree,
+        receipt_handles,
+        explicit_shells,
+        caller_handles=caller_terminal_handles(),
+        worker_handles=workers or set(),
+        agent_sessions_present=bool(agents),
+        safety_ok=safety_ok,
+    )
     closed = close_shell_handles(worktree, empty_shells)
-    return empty_shells, closed, skipped_receipt
+    return empty_shells, closed, skipped_receipt, preserved, reasons
 
 
 def prepare_worktree(args: argparse.Namespace) -> dict[str, Any]:
@@ -319,9 +578,17 @@ def prepare_worktree(args: argparse.Namespace) -> dict[str, Any]:
     empty_shells: list[str] = []
     closed_handles: list[str] = []
     skipped_receipt: list[str] = []
+    preserved_handles: list[str] = []
+    preserved_reasons: dict[str, str] = {}
     if not args.no_close_shells:
-        empty_shells, closed_handles, skipped_receipt = close_worktree_empty_shells(
-            repo, worktree, list(args.keep_handle or [])
+        (
+            empty_shells,
+            closed_handles,
+            skipped_receipt,
+            preserved_handles,
+            preserved_reasons,
+        ) = close_worktree_empty_shells(
+            repo, worktree, list(args.keep_handle or []), list(args.shell_handle or [])
         )
 
     return {
@@ -336,6 +603,8 @@ def prepare_worktree(args: argparse.Namespace) -> dict[str, Any]:
         "empty_shell_handles": empty_shells,
         "closed_handles": closed_handles,
         "skipped_receipt_handles": skipped_receipt,
+        "preserved_handles": preserved_handles,
+        "preserved_reasons": preserved_reasons,
     }
 
 
@@ -402,6 +671,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         help="닫지 않을 터미널 핸들 (추가 안전 목록)",
+    )
+    parser.add_argument(
+        "--shell-handle",
+        action="append",
+        default=[],
+        help="worktree create 가 만든 빈 셸이라고 명시적으로 아는 핸들 (제목·프롬프트 확인 생략)",
     )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)

@@ -38,12 +38,31 @@ python3 scripts/orca_worktree_prep.py <워크트리> \
   복사합니다. 여러 개면 반복 지정합니다.
 - `git config extensions.worktreeConfig true` 뒤 `git config --worktree orca.capsule
   <Capsule 경로>` 를 실행하고, `--worktree --get` 으로 실제 값을 확인합니다.
-- `orca terminal list --worktree path:<워크트리> --json` 으로 빈 셸만 찾아
-  `orca terminal close --terminal <handle>` 로 닫습니다. 다음은 닫지 않습니다.
+- `orca terminal list --worktree path:<워크트리> --json` 에서 **안전하게 빈 셀로 확인된
+  terminal 만** `orca terminal close --terminal <handle>` 로 닫습니다. 확인되지 않거나
+  조금이라도 불확실한 terminal 은 기본 보존하며 `preserved_handles` 와
+  `preserved_reasons` 에 사유를 남깁니다. 다음은 절대 닫지 않습니다.
   - 주 저장소·워크트리 `.orca/dispatch_receipts/*.json` 과
     `.orca/capsules/*/dispatch_receipt*.json` 에 기록된 기동 receipt 핸들
-  - `agentIdentity` 가 있는 창(워커·리뷰어 에이전트), `worker-` 제목 창
-  - 다른 워크트리의 창, `--keep-handle` 로 지정한 핸들
+  - `agentIdentity`·`role`·`owner`·`creator`·`kind` 등 역할/소유자 메타데이터가 있는 창,
+    `worker-`·`coordinator`·`human`·`reviewer`·에이전트 이름이 제목에 들어간 창
+  - `worktreePath`(또는 `cwd`) 가 없어 소속 워크트리를 확인할 수 없는 창,
+    다른 워크트리의 창, `--keep-handle` 로 지정한 핸들
+  - `connected`·`writable` 가 참이 아니거나 `verdict` 가 `live` 가 아니거나
+    `orphaned` 인 창
+  - 호출한 코디네이터 자신의 터미널(`ORCA_TERMINAL_HANDLE` 등 환경으로 식별)
+  - `orca orchestration worker-list --json` 에서 활성 Dispatch
+    (`running`·`ready`·`dispatched`·`starting`·`active` 또는 활성 terminal 상태)에
+    연결된 terminal
+  - `orca agent list --worktree path:<워크트리> --json` 에 해당 워크트리의 에이전트
+    세션이 하나라도 있거나, `orca agent list`·`orca orchestration worker-list` 호출이
+    실패·해석 불가한 경우(`safety_check_unavailable`, 불확실하면 닫지 않음)
+  - 제목이 워크트리 디렉터리 이름과 다르거나, `preview` 가 없거나 마지막 줄이
+    셸 프롬프트(`$ % # > ❯ ➜`)로 끝나지 않거나 실행 중 표시가 있는 창
+- `orca worktree create` 가 만든 셸임을 명시적으로 아는 핸들은
+  `--shell-handle <handle>` 로 넘겨 제목·프롬프트 확인을 생략할 수 있습니다
+  (receipt 핸들·호출자·활성 Dispatch·에이전트 세션·`agentIdentity` 창은 그래도
+  닫지 않습니다).
 - 빈 셸 닫기를 건너뛰려면 `--no-close-shells` 를 씁니다. 복사할 Capsule 이나 증거가
   없으면 아무것도 바꾸지 않고 실패합니다.
 
@@ -84,15 +103,26 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
 3. 주 저장소가 `main` 인지 확인한 뒤 `git merge --no-ff <br> -m "merge: ..."`
 4. `python3 <주 저장소>/scripts/validate_agent_rules.py --quiet`
 5. `git push origin main`
-6. 워크트리 `.orca/` 를 주 저장소 `.orca/evidence/wt_<워크트리 이름>/` 로 보관한 뒤
-   `orca worktree rm --worktree path:<wt> --force`(실패 시 `git worktree remove --force`)로
-   워크트리를 제거하고 `git branch -d <br>` 로 브랜치를 삭제
+6. 워크트리 `.orca/` 를 주 저장소 `.orca/evidence/wt_<워크트리 이름>/` 로 보관하고,
+   `--archive-cache` 를 명시한 경우에만 워크트리 `.cache/` 도
+   `.orca/evidence/wt_<워크트리 이름>/.cache/` 로 보관합니다. 그 뒤
+   `git log --oneline <base>..<br>` 로 미병합 커밋을 확인해 있으면 항상 `cleanup`
+   단계에서 멈춥니다. 이어 `git status --porcelain --untracked-files=all` 이 비어 있지
+   않거나, `git status --porcelain=v1 --ignored --untracked-files=all` 에서 보관된
+   `.orca/`·산출물 캐시(`__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`)·
+   (`--archive-cache` 를 준 경우의) `.cache/` 외의 미커밋 변경·untracked·ignored
+   파일(예: `.env`)이 있으면 `cleanup` 단계에서 멈추고 워크트리와 브랜치를 보존합니다.
+   깨끗할 때만 `orca worktree rm --worktree path:<wt> --force --json` 으로 제거하고
+   `git branch -d <br>` 로 브랜치를 삭제합니다. `orca worktree rm` 이 실패하면
+   `git worktree remove --force` 로 우회하지 않고 `cleanup` 단계에서 멈춥니다.
 
 - Level 1 게이트 실패, 전량 시험 실패, 병합 충돌, 규칙 검증 실패, 푸시 실패, 정리
-  실패 중 하나라도 나오면 그 지점에서 멈추고 `stopped.step` 에 단계 이름을 남깁니다.
+  실패(dirty 워크트리·`orca worktree rm` 실패 포함) 중 하나라도 나오면 그 지점에서
+  멈추고 `stopped.step` 에 단계 이름을 남깁니다. 정리 단계에서 멈출 때도 main 병합과
+  푸시는 이미 끝난 상태이며 워크트리와 브랜치는 그대로 남습니다.
 - 병합 충돌 시 `git merge --abort` 로 main 작업 트리를 되돌립니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
-  `--message` 로 기본값을 덮어쓸 수 있습니다.
+  `--message`, `--archive-cache` 로 기본값을 덮어쓸 수 있습니다.
 
 ---
 

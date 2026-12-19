@@ -69,13 +69,27 @@ def _init_repo(repo: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _fake_orca(tmp_path: Path, terminals: list[dict[str, Any]]) -> tuple[dict[str, str], Path]:
+def _fake_orca(
+    tmp_path: Path,
+    terminals: list[dict[str, Any]],
+    agents: list[dict[str, Any]] | None = None,
+    workers: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, str], Path]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     log = tmp_path / "orca_calls.jsonl"
     terminals_file = tmp_path / "terminals.json"
     terminals_file.write_text(
         json.dumps({"ok": True, "result": {"terminals": terminals}}), encoding="utf-8"
+    )
+    agents_file = tmp_path / "agents.json"
+    agents_file.write_text(
+        json.dumps({"ok": True, "result": {"agents": agents or []}}), encoding="utf-8"
+    )
+    workers_file = tmp_path / "workers.json"
+    workers_file.write_text(
+        json.dumps({"ok": True, "result": {"workers": workers or [], "nextCursor": None}}),
+        encoding="utf-8",
     )
     script = bindir / "orca"
     payload = str(terminals_file)
@@ -84,6 +98,8 @@ def _fake_orca(tmp_path: Path, terminals: list[dict[str, Any]]) -> tuple[dict[st
         "import json, sys\n"
         f"LOG = {str(log)!r}\n"
         f"TERMINALS = {payload!r}\n"
+        f"AGENTS = {str(agents_file)!r}\n"
+        f"WORKERS = {str(workers_file)!r}\n"
         "args = sys.argv[1:]\n"
         "with open(LOG, 'a', encoding='utf-8') as fh:\n"
         "    fh.write(json.dumps(args) + chr(10))\n"
@@ -93,12 +109,19 @@ def _fake_orca(tmp_path: Path, terminals: list[dict[str, Any]]) -> tuple[dict[st
         "if args[:2] == ['terminal', 'close']:\n"
         "    print(json.dumps({'ok': True, 'result': {}}))\n"
         "    sys.exit(0)\n"
+        "if args[:2] == ['agent', 'list']:\n"
+        "    print(open(AGENTS, encoding='utf-8').read())\n"
+        "    sys.exit(0)\n"
+        "if args[:2] == ['orchestration', 'worker-list']:\n"
+        "    print(open(WORKERS, encoding='utf-8').read())\n"
+        "    sys.exit(0)\n"
         "print(json.dumps({'ok': True, 'result': {}}))\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
     env = dict(os.environ)
     env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    env.pop("ORCA_TERMINAL_HANDLE", None)
     return env, log
 
 
@@ -145,6 +168,8 @@ def _prepare_worktree_fixture(tmp_path: Path) -> dict[str, Any]:
             "connected": True,
             "writable": True,
             "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/wt %",
         },
         {
             "handle": "term_receipt",
@@ -153,6 +178,8 @@ def _prepare_worktree_fixture(tmp_path: Path) -> dict[str, Any]:
             "connected": True,
             "writable": True,
             "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/wt %",
         },
         {
             "handle": "term_worker",
@@ -162,6 +189,48 @@ def _prepare_worktree_fixture(tmp_path: Path) -> dict[str, Any]:
             "writable": True,
             "agentIdentity": "pi",
             "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/wt %",
+        },
+        {
+            "handle": "term_coordinator",
+            "worktreePath": str(wt),
+            "title": "coordinator",
+            "connected": True,
+            "writable": True,
+            "verdict": "live",
+            "orphaned": False,
+            "preview": "orca orchestration send --type worker_done",
+        },
+        {
+            "handle": "term_human_role",
+            "worktreePath": str(wt),
+            "title": "wt",
+            "role": "human",
+            "connected": True,
+            "writable": True,
+            "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/wt %",
+        },
+        {
+            "handle": "term_human_no_path",
+            "title": "wt",
+            "connected": True,
+            "writable": True,
+            "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/wt %",
+        },
+        {
+            "handle": "term_human_active",
+            "worktreePath": str(wt),
+            "title": "wt",
+            "connected": True,
+            "writable": True,
+            "verdict": "live",
+            "orphaned": False,
+            "preview": "100 passed in 2.00s\n",
         },
         {
             "handle": "term_other",
@@ -170,6 +239,8 @@ def _prepare_worktree_fixture(tmp_path: Path) -> dict[str, Any]:
             "connected": True,
             "writable": True,
             "verdict": "live",
+            "orphaned": False,
+            "preview": "~/orca/workspaces/other-wt %",
         },
     ]
     env, log = _fake_orca(tmp_path, terminals)
@@ -229,6 +300,180 @@ def test_worktree_prep_copies_capsules_evidence_sets_config_and_closes_only_empt
     closed_handles = [c[c.index("--terminal") + 1] for c in close_calls]
     assert closed_handles == ["term_shell"]
     assert payload["closed_handles"] == ["term_shell"]
+    assert payload["skipped_receipt_handles"] == ["term_receipt"]
+    preserved = set(payload["preserved_handles"])
+    for handle in (
+        "term_receipt",
+        "term_worker",
+        "term_coordinator",
+        "term_human_role",
+        "term_human_no_path",
+        "term_human_active",
+    ):
+        assert handle in preserved, handle
+    assert payload["preserved_reasons"]["term_human_no_path"] == "worktree_path_missing"
+    assert payload["preserved_reasons"]["term_coordinator"] == "protected_title"
+    assert payload["preserved_reasons"]["term_human_role"].startswith("protected_metadata:")
+    assert payload["preserved_reasons"]["term_human_active"] == "preview_not_shell_prompt"
+
+
+def test_worktree_prep_never_closes_unverified_terminal(tmp_path: Path) -> None:
+    fixture = _prepare_worktree_fixture(tmp_path)
+    repo = fixture["repo"]
+    wt = fixture["wt"]
+    env = fixture["env"]
+    proc = _run(
+        [
+            sys.executable,
+            str(WORKTREE_PREP),
+            str(wt),
+            "--repo",
+            str(repo),
+            "--task-id",
+            "task_abc123",
+            "--json",
+        ],
+        tmp_path,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["closed_handles"] == ["term_shell"]
+    assert "term_shell" not in payload["preserved_handles"]
+    calls = [
+        json.loads(line)
+        for line in fixture["log"].read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    closed_handles = [c[c.index("--terminal") + 1] for c in calls if c[:2] == ["terminal", "close"]]
+    assert closed_handles == ["term_shell"]
+    assert payload["preserved_reasons"]["term_receipt"] == "receipt_handle"
+    assert payload["preserved_reasons"]["term_worker"] == "agent_identity"
+
+
+def _shell_like_terminal(handle: str, wt: Path) -> dict[str, Any]:
+    return {
+        "handle": handle,
+        "worktreePath": str(wt),
+        "title": wt.name,
+        "connected": True,
+        "writable": True,
+        "verdict": "live",
+        "orphaned": False,
+        "preview": f"~/orca/workspaces/{wt.name} %",
+    }
+
+
+def test_worktree_prep_never_closes_caller_or_active_dispatch_terminal(
+    tmp_path: Path,
+) -> None:
+    fixture = _prepare_worktree_fixture(tmp_path)
+    repo = fixture["repo"]
+    wt = fixture["wt"]
+    env = dict(fixture["env"])
+    terminals = [
+        _shell_like_terminal("term_caller", wt),
+        _shell_like_terminal("term_worker_active", wt),
+    ]
+    (tmp_path / "terminals.json").write_text(
+        json.dumps({"ok": True, "result": {"terminals": terminals}}), encoding="utf-8"
+    )
+    workers = [
+        {
+            "taskId": "task_w",
+            "dispatchId": "ctx_w",
+            "state": "ready",
+            "terminal": "term_worker_active",
+            "terminalState": "active",
+        }
+    ]
+    (tmp_path / "workers.json").write_text(
+        json.dumps({"ok": True, "result": {"workers": workers, "nextCursor": None}}),
+        encoding="utf-8",
+    )
+    env["ORCA_TERMINAL_HANDLE"] = "term_caller"
+
+    proc = _run(
+        [
+            sys.executable,
+            str(WORKTREE_PREP),
+            str(wt),
+            "--repo",
+            str(repo),
+            "--task-id",
+            "task_abc123",
+            "--json",
+        ],
+        tmp_path,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["closed_handles"] == []
+    assert payload["preserved_reasons"]["term_caller"] == "caller_terminal"
+    assert payload["preserved_reasons"]["term_worker_active"] == "active_dispatch_terminal"
+
+
+def test_worktree_prep_preserves_shells_when_agent_session_or_check_uncertain(
+    tmp_path: Path,
+) -> None:
+    case1 = tmp_path / "case1"
+    fixture = _prepare_worktree_fixture(case1)
+    wt = fixture["wt"]
+    agents = [
+        {
+            "kind": "terminal",
+            "agent": "pi",
+            "state": "working",
+            "worktreeId": f"repo::{wt}",
+            "title": "pi",
+        }
+    ]
+    (case1 / "agents.json").write_text(
+        json.dumps({"ok": True, "result": {"agents": agents}}), encoding="utf-8"
+    )
+    proc = _run(
+        [
+            sys.executable,
+            str(WORKTREE_PREP),
+            str(wt),
+            "--repo",
+            str(fixture["repo"]),
+            "--task-id",
+            "task_abc123",
+            "--shell-handle",
+            "term_shell",
+            "--json",
+        ],
+        case1,
+        env=fixture["env"],
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["closed_handles"] == []
+    assert payload["preserved_reasons"]["term_shell"] == "agent_session_present"
+
+    case2 = tmp_path / "case2"
+    fixture2 = _prepare_worktree_fixture(case2)
+    (case2 / "workers.json").write_text("not-json", encoding="utf-8")
+    proc2 = _run(
+        [
+            sys.executable,
+            str(WORKTREE_PREP),
+            str(fixture2["wt"]),
+            "--repo",
+            str(fixture2["repo"]),
+            "--task-id",
+            "task_abc123",
+            "--json",
+        ],
+        case2,
+        env=fixture2["env"],
+    )
+    assert proc2.returncode == 0, proc2.stderr or proc2.stdout
+    payload2 = json.loads(proc2.stdout)
+    assert payload2["closed_handles"] == []
+    assert payload2["preserved_reasons"]["term_shell"] == "safety_check_unavailable"
 
 
 def test_worktree_prep_fails_loudly_when_evidence_missing(tmp_path: Path) -> None:
@@ -455,6 +700,10 @@ def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
     _executable(scripts / "premerge_full_suite_gate.py", FAKE_FULL_SUITE)
     _executable(scripts / "validate_agent_rules.py", FAKE_VALIDATE)
     (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(
+        ".orca/\n.cache/\n.pytest_cache/\n__pycache__/\n.ruff_cache/\n.mypy_cache/\n",
+        encoding="utf-8",
+    )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "chore: 기준 커밋")
 
@@ -478,16 +727,30 @@ def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
     orca = bindir / "orca"
     orca.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
+        "import json, os, subprocess, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
         "with Path(os.environ['FAKE_LOG']).open('a', encoding='utf-8') as fh:\n"
         "    fh.write(json.dumps({'script': 'orca', 'argv': args}) + chr(10))\n"
+        "if args[:2] == ['worktree', 'rm']:\n"
+        "    if os.environ.get('FAKE_ORCA_RM_FAIL'):\n"
+        "        print(json.dumps({'ok': False, 'error': {'message': 'rm 실패'}}))\n"
+        "        sys.exit(1)\n"
+        "    selector = args[args.index('--worktree') + 1] if '--worktree' in args else ''\n"
+        "    wt = selector[5:] if selector.startswith('path:') else selector\n"
+        "    if wt:\n"
+        "        subprocess.run(\n"
+        "            ['git', '-C', os.environ['FAKE_REPO'], 'worktree', 'remove', '--force', wt],\n"
+        "            check=False,\n"
+        "        )\n"
+        "    print(json.dumps({'ok': True, 'result': {'removed': True}}))\n"
+        "    sys.exit(0)\n"
         "print(json.dumps({'ok': True, 'result': {}}))\n",
         encoding="utf-8",
     )
     orca.chmod(0o755)
     env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+    env["FAKE_REPO"] = str(repo)
     return {"repo": repo, "remote": remote, "log": log, "env": env}
 
 
@@ -552,6 +815,13 @@ def test_merge_chain_merges_serially_with_evidence_push_and_cleanup(tmp_path: Pa
         },
         "feat: 두 번째 기능",
     )
+    (wt_one / "__pycache__").mkdir()
+    (wt_one / "__pycache__" / "leftover.pyc").write_text("cache", encoding="utf-8")
+    untracked_evidence = wt_one / ".orca" / "evidence" / "prep_copy"
+    untracked_evidence.mkdir(parents=True)
+    (untracked_evidence / "note.txt").write_text("prep copy\n", encoding="utf-8")
+    (wt_two / ".pytest_cache").mkdir()
+    (wt_two / ".pytest_cache" / "cache.txt").write_text("cache", encoding="utf-8")
 
     proc = _run(
         [
@@ -624,6 +894,10 @@ def test_merge_chain_merges_serially_with_evidence_push_and_cleanup(tmp_path: Pa
     assert _git(repo, "branch", "--list", "feat/two").stdout.strip() == ""
     copied = repo / ".orca" / "evidence" / "wt_wt_one" / "capsules" / "task_demo" / "capsule.yaml"
     assert copied.exists()
+    archived_evidence = (
+        repo / ".orca" / "evidence" / "wt_wt_one" / "evidence" / "prep_copy" / "note.txt"
+    )
+    assert archived_evidence.read_text(encoding="utf-8") == "prep copy\n"
 
 
 def test_merge_chain_stops_on_level1_failure_without_later_steps(tmp_path: Path) -> None:
@@ -819,6 +1093,220 @@ def test_merge_chain_stops_on_push_failure_before_cleanup(tmp_path: Path) -> Non
     assert payload["stopped"]["step"] == "push"
     assert payload["merged"] == []
     assert [e["script"] for e in _log_events(log)] == ["level1", "full_suite", "validate"]
+    assert wt_one.exists()
+
+
+def test_merge_chain_cleanup_stops_on_dirty_worktree_and_preserves_changes(
+    tmp_path: Path,
+) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    remote = fixture["remote"]
+    env = fixture["env"]
+    log = fixture["log"]
+
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+    (wt_one / "wm_notes.txt").write_text("잃으면 안 되는 메모\n", encoding="utf-8")
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=env,
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert payload["stopped"]["step"] == "cleanup"
+    assert "wm_notes.txt" in payload["stopped"]["detail"]
+
+    main_subject = _git(repo, "log", "-1", "--format=%s", "main").stdout.strip()
+    assert main_subject == "merge: 첫 번째 기능"
+    assert (
+        _git(remote, "rev-parse", "main").stdout.strip()
+        == _git(repo, "rev-parse", "main").stdout.strip()
+    )
+    assert wt_one.exists()
+    assert (wt_one / "wm_notes.txt").read_text(encoding="utf-8") == "잃으면 안 되는 메모\n"
+    assert _git(repo, "branch", "--list", "feat/one").stdout.strip() != ""
+    copied = repo / ".orca" / "evidence" / "wt_wt_one" / "capsules" / "task_demo" / "capsule.yaml"
+    assert copied.exists()
+    orca_events = [e for e in _log_events(log) if e["script"] == "orca"]
+    assert not [e for e in orca_events if e["argv"][:2] == ["worktree", "rm"]]
+
+
+def test_merge_chain_cleanup_blocks_on_ignored_env_file(tmp_path: Path) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    env = fixture["env"]
+
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".gitignore": ".env\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+    (wt_one / ".env").write_text("SECRET=keep\n", encoding="utf-8")
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=env,
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["stopped"]["step"] == "cleanup"
+    assert ".env" in payload["stopped"]["detail"]
+    assert wt_one.exists()
+    assert (wt_one / ".env").read_text(encoding="utf-8") == "SECRET=keep\n"
+
+
+def test_merge_chain_cleanup_stops_when_orca_worktree_rm_fails_without_git_fallback(
+    tmp_path: Path,
+) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    remote = fixture["remote"]
+    env = dict(fixture["env"])
+    env["FAKE_ORCA_RM_FAIL"] = "1"
+
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=env,
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["stopped"]["step"] == "cleanup"
+    assert wt_one.exists()
+    assert _git(repo, "branch", "--list", "feat/one").stdout.strip() != ""
+    assert _git(repo, "log", "-1", "--format=%s", "main").stdout.strip() == ("merge: 첫 번째 기능")
+    assert (
+        _git(remote, "rev-parse", "main").stdout.strip()
+        == _git(repo, "rev-parse", "main").stdout.strip()
+    )
+
+
+def test_merge_chain_cleanup_blocks_cache_without_flag_and_archives_with_flag(
+    tmp_path: Path,
+) -> None:
+    case1 = tmp_path / "case1"
+    fixture = _merge_fixture(case1)
+    wt_one = case1 / "wt_one"
+    _add_branch_worktree(
+        fixture["repo"],
+        wt_one,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".gitignore": ".cache/\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+    (wt_one / ".cache").mkdir()
+    (wt_one / ".cache" / "keep.txt").write_text("cache data\n", encoding="utf-8")
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(fixture["repo"]), "feat/one", "--json"],
+        case1,
+        env=fixture["env"],
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["stopped"]["step"] == "cleanup"
+    assert ".cache" in payload["stopped"]["detail"]
+    assert wt_one.exists()
+    assert (wt_one / ".cache" / "keep.txt").read_text(encoding="utf-8") == "cache data\n"
+
+    case2 = tmp_path / "case2"
+    fixture2 = _merge_fixture(case2)
+    wt_two = case2 / "wt_one"
+    _add_branch_worktree(
+        fixture2["repo"],
+        wt_two,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".gitignore": ".cache/\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+    (wt_two / ".cache").mkdir()
+    (wt_two / ".cache" / "keep.txt").write_text("cache data\n", encoding="utf-8")
+    proc2 = _run(
+        [
+            sys.executable,
+            str(MERGE_CHAIN),
+            "--repo",
+            str(fixture2["repo"]),
+            "feat/one",
+            "--archive-cache",
+            "--json",
+        ],
+        case2,
+        env=fixture2["env"],
+    )
+    assert proc2.returncode == 0, proc2.stderr or proc2.stdout
+    payload2 = json.loads(proc2.stdout)
+    assert payload2["ok"] is True
+    assert not wt_two.exists()
+    archived = fixture2["repo"] / ".orca" / "evidence" / "wt_wt_one" / ".cache" / "keep.txt"
+    assert archived.read_text(encoding="utf-8") == "cache data\n"
+
+
+def test_cleanup_worktree_rejects_unmerged_commits(tmp_path: Path) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {
+            "tests/test_one.py": "def test_one():\n    assert True\n",
+            ".orca/capsules/task_demo/capsule.yaml": 'task_id: "task_demo"\n',
+        },
+        "feat: 첫 번째 기능",
+    )
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("orca_merge_chain_under_test", MERGE_CHAIN)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(module.ChainError) as excinfo:
+        module.cleanup_worktree(repo, wt_one, "feat/one", base="main")
+    assert excinfo.value.step == "cleanup"
+    assert "미병합" in excinfo.value.detail
     assert wt_one.exists()
 
 
