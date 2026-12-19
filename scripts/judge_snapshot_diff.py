@@ -134,29 +134,45 @@ def _fetch_key_rows(
     """한 묶음의 공고 키가 가리키는 공고 행을 bid_announcements 인덱스로 조회합니다.
 
     공고번호 IN 으로 (bid_ntce_no, bid_ntce_ord, category) 인덱스 앞자리를 타고,
-    차수 조건은 묶음의 키가 요구하는 행만 남기도록 파이썬에서 거릅니다. 차수가 빈 키는
-    그 공고번호의 모든 차수를 남깁니다. 열 목록은 ANNOUNCEMENT_SQL 과 같습니다.
+    차수가 있는 키는 (bid_ntce_no, bid_ntce_ord) 조건으로 차수까지 거릅니다. 차수가 빈
+    키는 그 공고번호의 모든 차수를 남깁니다. 열 목록은 ANNOUNCEMENT_SQL 과 같습니다.
     """
-    numbers = list(dict.fromkeys(no for no, _ord in chunk))
     params: dict[str, Any] = {
         "category": category,
         "window_from": window_from,
         "window_end": window_end,
     }
-    placeholders: list[str] = []
-    for index, no in enumerate(numbers):
-        placeholders.append(f":no_{index}")
+    number_placeholders: dict[str, str] = {}
+    any_ord_placeholders: list[str] = []
+    exact_placeholders: list[str] = []
+    for index, (no, ord_) in enumerate(chunk):
         params[f"no_{index}"] = no
+        number_placeholder = number_placeholders.setdefault(no, f":no_{index}")
+        if ord_:
+            params[f"ord_{index}"] = ord_
+            exact_placeholders.append(f"(:no_{index}, :ord_{index})")
+        else:
+            if number_placeholder not in any_ord_placeholders:
+                any_ord_placeholders.append(number_placeholder)
     exact = set(chunk)
     any_ord = {no for no, ord_ in chunk if not ord_}
-    placeholder_sql = ", ".join(placeholders)
+    number_sql = ", ".join(number_placeholders.values())
     sql = (
         "SELECT bid_ntce_no, bid_ntce_ord, category, dminstt_nm, cntrct_mthd_nm, "  # noqa: S608  # nosec B608 - 보간값은 자리표시자 이름뿐이고 값은 모두 바인딩됩니다
         "presmpt_prce, raw_data FROM bid_announcements "
         "WHERE category = :category AND bid_ntce_dt >= :window_from "
         "AND bid_ntce_dt < :window_end "
-        f"AND bid_ntce_no IN ({placeholder_sql})"
+        f"AND bid_ntce_no IN ({number_sql})"
     )
+    key_conditions: list[str] = []
+    if any_ord_placeholders:
+        key_conditions.append(f"bid_ntce_no IN ({', '.join(any_ord_placeholders)})")
+    if exact_placeholders:
+        key_conditions.append(f"(bid_ntce_no, bid_ntce_ord) IN ({', '.join(exact_placeholders)})")
+    if len(key_conditions) == 2:
+        sql += f" AND ({key_conditions[0]} OR {key_conditions[1]})"
+    elif key_conditions:
+        sql += f" AND {key_conditions[0]}"
     statement = conn.execution_options(stream_results=True).execute(text(sql), params)
     try:
         return [
