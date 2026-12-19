@@ -90,6 +90,7 @@ def setup_branch_with_main_advance(
     main_test_content: str | None = None,
     main_delete_path: str | None = None,
     branch_extra_path: str | None = None,
+    main_gitignored_orca_path: str | None = None,
 ) -> Path:
     """main 과 feature 브랜치를 만들고 main 에 변경을 추가합니다.
 
@@ -106,6 +107,9 @@ def setup_branch_with_main_advance(
     if main_delete_path is not None:
         write_file(repo, main_delete_path, "legacy\n")
         paths.append(main_delete_path)
+    if main_gitignored_orca_path is not None:
+        write_file(repo, ".gitignore", ".orca/evidence/\n")
+        paths.append(".gitignore")
     commit_all_named(repo, "base", *paths)
 
     assert run_git(repo, "checkout", "-b", "feature").returncode == 0
@@ -127,6 +131,10 @@ def setup_branch_with_main_advance(
     if main_delete_path is not None:
         run_git(repo, "rm", main_delete_path)
         main_paths.append(main_delete_path)
+    if main_gitignored_orca_path is not None:
+        write_file(repo, main_gitignored_orca_path, '{"forced": true}\n')
+        run_git(repo, "add", "-f", main_gitignored_orca_path)
+        main_paths.append(main_gitignored_orca_path)
     commit_all_named(repo, "main change", *main_paths)
 
     assert run_git(repo, "checkout", "feature").returncode == 0
@@ -256,6 +264,24 @@ def test_merge_rejects_mode_change_of_main_origin_file(tmp_path):
     repo = setup_branch_with_main_advance(tmp_path, merge=True)
     (repo / "src/app.py").chmod(0o755)
     run_git(repo, "add", "src/app.py")
+
+    result = _check_scope(repo, as_json=True)
+
+    assert result == 1
+
+
+def test_merge_rejects_gitignored_orca_addition_when_only_merge_exempt(tmp_path):
+    """전부 merge-exempt 여도 신규 gitignored .orca 강제 추가는 거부한다."""
+    repo = setup_branch_with_main_advance(
+        tmp_path,
+        merge=True,
+        main_gitignored_orca_path=".orca/evidence/new.json",
+    )
+    from scripts import orca_scope_guard
+
+    assert orca_scope_guard.get_merge_unchanged_files(
+        repo, [".orca/evidence/new.json", "src/app.py"]
+    ) == {".orca/evidence/new.json", "src/app.py"}
 
     result = _check_scope(repo, as_json=True)
 

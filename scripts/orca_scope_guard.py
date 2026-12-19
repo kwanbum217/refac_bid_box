@@ -889,8 +889,34 @@ def check_scope(
 
     staged_paths = [f.split("\t", 1)[-1] for f in staged_files]
 
+    # 5. .orca/ gitignored 강제 추가 거부 (삭제는 허용)
+    # 병합 예외 판정과 무관하게 스테이징 전체에 대해 먼저 검사한다.
+    orca_ignored_violations = check_orca_ignored_additions(repo, staged_files)
+    if orca_ignored_violations:
+        err_msg = (
+            f".orca/ 아래 gitignore 대상 파일의 강제 추가가 감지되었습니다.\n"
+            f"  위반 파일 ({len(orca_ignored_violations)}개): {', '.join(orca_ignored_violations)}\n"
+            f"  이미 추적 중인 파일의 삭제(git rm --cached)는 허용됩니다."
+        )
+        sys.stderr.write(f"오류 [orca_scope_guard]: {err_msg}\n")
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "origin": "worker_scope_violation",
+                        "error": "orca_ignored_addition_forbidden",
+                        "reason": err_msg,
+                        "violations": orca_ignored_violations,
+                        "staged_files": staged_paths,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 1
+
     # 7. 병합 중 MERGE_HEAD 쪽과 같은 파일은 범위 검사에서 제외
-    all_staged_files = staged_files
     merge_unchanged = get_merge_unchanged_files(repo, staged_paths)
     if merge_unchanged:
         staged_files = [f for f in staged_files if f.split("\t", 1)[-1] not in merge_unchanged]
@@ -958,32 +984,6 @@ def check_scope(
                         "violations": excess,
                         "staged_files": staged_paths,
                         "allowed_write_files": allowed_write,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-        return 1
-
-    # 5. .orca/ gitignored 강제 추가 거부 (삭제는 허용)
-    orca_ignored_violations = check_orca_ignored_additions(repo, all_staged_files)
-    if orca_ignored_violations:
-        err_msg = (
-            f".orca/ 아래 gitignore 대상 파일의 강제 추가가 감지되었습니다.\n"
-            f"  위반 파일 ({len(orca_ignored_violations)}개): {', '.join(orca_ignored_violations)}\n"
-            f"  이미 추적 중인 파일의 삭제(git rm --cached)는 허용됩니다."
-        )
-        sys.stderr.write(f"오류 [orca_scope_guard]: {err_msg}\n")
-        if as_json:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "origin": "worker_scope_violation",
-                        "error": "orca_ignored_addition_forbidden",
-                        "reason": err_msg,
-                        "violations": orca_ignored_violations,
-                        "staged_files": staged_paths,
                     },
                     ensure_ascii=False,
                     indent=2,
