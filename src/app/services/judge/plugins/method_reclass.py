@@ -1276,6 +1276,26 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         match=r"\(적격심사\)최저가업체우선협상",
         version=RULE_VERSION,
     ),
+    RuleSpec(
+        rule_id="negative_price_lowest_bidder_under_estimated",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_PRICE_ONLY,
+        reason=REASON_PRICE_ONLY,
+        priority=50,
+        match=r"가\.낙찰자결정은예정가격\(단일예가\)이하최저가투찰자로합니다",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="negative_price_lowest_proposer_selected",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_PRICE_ONLY,
+        reason=REASON_PRICE_ONLY,
+        priority=50,
+        match=r"가\.최저가가격제안사1?개선정",
+        version=RULE_VERSION,
+    ),
 )
 
 
