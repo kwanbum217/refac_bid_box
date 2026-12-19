@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -135,7 +136,7 @@ def test_runner_records_tree_clean_time_and_shared_record(
     assert record["executed_at"] == entry["executed_at"]
     assert record["exit_code"] == 0
     assert record["inputs_fingerprint"] == vr.verification_inputs_fingerprint(repo)
-    assert record["signature"]
+    assert record["summary_hash"] == hashlib.sha256(b"3 passed in 0.01s").hexdigest()
 
 
 @pytest.mark.parametrize("mutation", ["tree", "command", "dirty", "old", "failed"])
@@ -155,6 +156,7 @@ def test_reuse_rejects_stale_or_mismatched_records(tmp_path: Path, mutation: str
         "worktree_clean": True,
         "executed_at": datetime.datetime.now(UTC).isoformat(),
         "summary": "10 passed in 0.10s",
+        "summary_hash": hashlib.sha256(b"10 passed in 0.10s").hexdigest(),
         "inputs_fingerprint": fingerprint,
     }
     if mutation == "tree":
@@ -176,10 +178,11 @@ def test_reuse_rejects_stale_or_mismatched_records(tmp_path: Path, mutation: str
     assert reusable is False
 
 
-def test_reuse_rejects_forged_and_unsupported_schema_records(tmp_path: Path):
+def test_reuse_rejects_inconsistent_and_unsupported_schema_records(tmp_path: Path):
     from scripts import orca_run_verification as vr
 
-    assert hasattr(vr, "record_signature_valid")
+    assert hasattr(vr, "record_integrity_valid")
+    assert hasattr(vr, "record_summary_hash")
     repo = _make_repo(tmp_path)
     tree = _tree(repo)
     fingerprint = vr.verification_inputs_fingerprint(repo)
@@ -190,6 +193,7 @@ def test_reuse_rejects_forged_and_unsupported_schema_records(tmp_path: Path):
         "worktree_clean": True,
         "executed_at": datetime.datetime.now(UTC).isoformat(),
         "summary": "10 passed in 0.10s",
+        "summary_hash": vr.record_summary_hash("10 passed in 0.10s"),
         "passed": 10,
         "failed": 0,
         "skipped": 0,
@@ -197,28 +201,27 @@ def test_reuse_rejects_forged_and_unsupported_schema_records(tmp_path: Path):
     }
     path = repo / ".cache" / "verification_records" / f"{tree}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema": vr.VERIFICATION_RECORDS_SCHEMA,
-                "tree": tree,
-                "records": [record],
-            }
-        ),
-        encoding="utf-8",
-    )
+
+    def _write(records: list[dict[str, object]]) -> None:
+        path.write_text(
+            json.dumps(
+                {
+                    "schema": vr.VERIFICATION_RECORDS_SCHEMA,
+                    "tree": tree,
+                    "records": records,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    missing_hash = {key: value for key, value in record.items() if key != "summary_hash"}
+    _write([missing_hash])
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
 
-    path.write_text(
-        json.dumps(
-            {
-                "schema": vr.VERIFICATION_RECORDS_SCHEMA,
-                "tree": tree,
-                "records": [{**record, "signature": "0" * 64}],
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write([{**record, "summary_hash": "0" * 64}])
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+    _write([{**record, "summary": "10 failed in 0.10s"}])
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
 
     vr.record_command_result(
@@ -235,6 +238,56 @@ def test_reuse_rejects_forged_and_unsupported_schema_records(tmp_path: Path):
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["schema"] = "VERIFICATION_RECORDS_V0"
     path.write_text(json.dumps(payload), encoding="utf-8")
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
+
+
+def test_local_record_cache_is_not_a_same_account_security_boundary(tmp_path: Path):
+    from scripts import orca_run_verification as vr
+
+    assert hasattr(vr, "record_integrity_valid")
+    assert not hasattr(vr, "RECORD_SIGNING_KEY_FILENAME")
+    assert not hasattr(vr, "record_signature_valid")
+    repo = _make_repo(tmp_path)
+    tree = _tree(repo)
+    _write_record(repo, tree=tree)
+    common_dir = _git(repo, "rev-parse", "--git-common-dir").stdout.strip()
+    common = Path(common_dir)
+    if not common.is_absolute():
+        common = (repo / common).resolve()
+    assert not (common / "orca_verification_records.key").exists()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    docs = (repo_root / "docs" / "ops" / "orca_control_plane_tools.md").read_text(encoding="utf-8")
+    assert "권한 경계가 아닙니다" in docs
+    assert "같은 OS 계정" in docs
+
+
+def test_reuse_detects_large_ignored_input_content_change(tmp_path: Path):
+    from scripts import orca_run_verification as vr
+
+    assert hasattr(vr, "verification_inputs_fingerprint")
+    repo = _make_repo(tmp_path, {".gitignore": ".cache/\n.env\nlarge.bin\n"})
+    tree = _tree(repo)
+    payload = b"A" * (2 * 1024 * 1024 + 1024)
+    large_input = repo / "large.bin"
+    large_input.write_bytes(payload)
+    stat_before = large_input.stat()
+    vr.record_command_result(
+        repo,
+        tree=tree,
+        command=FULL_CMD,
+        exit_code=0,
+        worktree_clean=True,
+        executed_at=datetime.datetime.now(UTC).isoformat(),
+        summary="10 passed in 0.10s",
+        passed=10,
+    )
+    assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is not None
+    large_input.write_bytes(b"B" * len(payload))
+    os.utime(large_input, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+    assert large_input.stat().st_size == stat_before.st_size
+    assert large_input.stat().st_mtime_ns == stat_before.st_mtime_ns
+    assert vr.worktree_is_clean(repo) is True
     assert vr.find_reusable_record(repo, tree=tree, command=FULL_CMD) is None
 
 
@@ -471,7 +524,10 @@ def test_premerge_rejects_reuse_after_ignored_input_change(
     assert "reused " not in message2
 
 
-def test_conftest_forces_file_level_distribution(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("configured_dist", ["load", "loadgroup", "loadscope"])
+def test_conftest_forces_file_level_distribution(
+    monkeypatch: pytest.MonkeyPatch, configured_dist: str
+):
     repo_root = Path(__file__).resolve().parent.parent
     spec = importlib.util.spec_from_file_location(
         "repo_conftest", repo_root / "tests" / "conftest.py"
@@ -484,7 +540,7 @@ def test_conftest_forces_file_level_distribution(monkeypatch: pytest.MonkeyPatch
 
     class _Option:
         numprocesses = "auto"
-        dist = "load"
+        dist = configured_dist
 
     class _Config:
         option = _Option()
@@ -519,10 +575,15 @@ def test_xdist_keeps_fixed_schema_module_on_one_worker(tmp_path: Path):
         encoding="utf-8",
     )
     worker_log = tmp_path / "workers.log"
+    pythonpath_entries = [str(repo_root / "tests"), str(repo_root)]
+    existing_pythonpath = os.environ.get("PYTHONPATH")
+    if existing_pythonpath:
+        pythonpath_entries.append(existing_pythonpath)
     env = {
         **os.environ,
         "XDIST_WORKER_LOG": str(worker_log),
         "MYSQL_TEST_URL": "mysql+pymysql://user:pass@127.0.0.1:3306/probe",
+        "PYTHONPATH": os.pathsep.join(pythonpath_entries),
     }
     proc = subprocess.run(  # noqa: S603 - 고정 pytest 인자 목록입니다
         [
@@ -533,8 +594,12 @@ def test_xdist_keeps_fixed_schema_module_on_one_worker(tmp_path: Path):
             "-q",
             "-n",
             "2",
+            "--dist",
+            "loadgroup",
             "-c",
             str(repo_root / "pyproject.toml"),
+            "-p",
+            "conftest",
             "-p",
             "no:cacheprovider",
         ],

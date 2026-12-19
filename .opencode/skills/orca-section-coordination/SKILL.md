@@ -753,6 +753,29 @@ premerge 전량 시험 게이트는 병합 결과 트리(`git write-tree`)를 �
 - **기록 서명**: 기록 파일은 작업 트리 밖 git 공통 디렉터리 `.git/orca_verification_records.key` 의 키로 HMAC-SHA256 서명합니다. 스키마(`VERIFICATION_RECORDS_V2`) 불일치, 서명 없음·불일치, 손으로 만든 `.cache` JSON 기록은 재사용하지 않습니다.
 - **xdist 파일 단위 분배**: `pyproject.toml` `addopts` 에 `--dist loadfile` 을 고정하고 `tests/conftest.py` `pytest_configure` 도 파일 단위가 아니면 파일 단위로 강제합니다. `tests/test_mysql_concurrency.py` 의 고정 `concurrency_test` 스키마 모듈 픽스처가 worker 마다 동시에 DROP/CREATE 하지 않게 하기 위함입니다.
 
+### 4.3.3 기록 신뢰 경계, 큰 입력 지문, xdist 강제 (2026-12-19)
+
+4.3.2 의 기록 서명 문단은 이 소절로 대체합니다.
+
+- **로컬 기록은 권한 경계가 아닙니다**: `.cache/verification_records/<tree>.json` 은
+  같은 OS 계정에서 실행되는 악의적 워커에 대한 권한 경계가 아닙니다. 저장소 안에
+  서명 키를 두는 HMAC 은 제거했습니다. 기록은 실행기만 쓰고, 게이트는 기록의
+  명령이 Capsule 검증 명령(또는 정본 전량 시험 명령)과 정확히 같은지, tree 와
+  `MERGE_HEAD` 병합 트리가 맞는지, `summary_hash` 와 `inputs_fingerprint` 가
+  일치하는지 대조합니다. 신뢰 경계는 서버 CI 의 필수 검사와 독립 재실행입니다.
+- **기록 형식**: 스키마는 `VERIFICATION_RECORDS_V3` 이며 기록마다 `command`,
+  `tree`, `exit_code`, `worktree_clean`, `executed_at`, `summary`,
+  `summary_hash`, `inputs_fingerprint` 를 담습니다. 필수 필드가 없거나
+  `summary_hash` 가 실제 `summary` 와 다르면 재사용하지 않습니다.
+- **검증 입력 지문**: 크기와 무관하게 gitignore 대상 검증 입력의 모든 파일 내용을
+  스트리밍 SHA-256 으로 묶습니다. 2MiB 초과 파일을 크기·mtime 만으로 지문에
+  남기던 빠른 경로는 없으며, 내용 계산이 실패하면 fail-closed 로 재사용을
+  거부합니다.
+- **xdist 파일 단위 강제**: `tests/conftest.py` `pytest_configure` 는 xdist 병렬
+  실행이면 사용자가 `--dist loadgroup` 이나 `--dist loadscope` 를 지정해도 항상
+  `loadfile` 로 고정합니다. 고정 스키마 `concurrency_test` 를 DROP/CREATE 하는
+  `tests/test_mysql_concurrency.py` 가 worker 간에 충돌하지 않게 하기 위함입니다.
+
 ## 5. 상태 표현과 인수인계
 
 사용자에게는 다음 상태를 구분하여 보고합니다.
