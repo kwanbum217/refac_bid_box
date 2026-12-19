@@ -709,21 +709,40 @@ def _r8b1_safe_low_price(
     return None
 
 
+def _r13_evidence_segments(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[TextSegment, _NormalizedText]]:
+    """계약일반조건·입찰유의서·청렴서약 계열을 제외한 판정 근거만 돌려줍니다.
+
+    보일러플레이트 문서의 문장이 저가 낙찰 어형을 막거나 만들지 않게 합니다.
+    문서 종류 표는 method_reclass_rules 의 정본을 그대로 씁니다(지연 import 로
+    순환 import 를 피합니다).
+    """
+    from src.app.services.method_reclass_rules import _NON_EVIDENCE_DOCS, _document_kind
+
+    return [
+        (segment, text)
+        for segment, text in prepared
+        if _document_kind(segment.file_name) not in _NON_EVIDENCE_DOCS
+    ]
+
+
 def _r13_conditional_low_price(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> ReclassVerdict | None:
     """보류 문서에서 저가 낙찰 어형 세 갈래를 조건부로 아님으로 회복합니다.
 
-    문서 어디든 적격심사 계열 어구가 있거나 심사로 낙찰자를 정하는 문장이
-    있으면 적용하지 않습니다. 호출부가 보류로 끝난 문서에만 부르므로,
+    판정 근거 문서 안에 적격심사 계열 어구가 있거나 심사로 낙찰자를 정하는
+    문장이 있으면 적용하지 않습니다. 호출부가 보류로 끝난 문서에만 부르므로,
     이미 확정된 적격·비적격 판정을 뒤집지 않습니다.
     """
-    document = "".join(text.compact for _segment, text in prepared)
+    evidence = _r13_evidence_segments(prepared)
+    document = "".join(text.compact for _segment, text in evidence)
     if _R13_DOCUMENT_GUARD.search(document) is not None:
         return None
     if _R13_SCREENING_EXCEPTION.search(document) is not None:
         return None
-    for segment, text in prepared:
+    for segment, text in evidence:
         body = _body_compact(text.compact, segment.text)
         for pattern in _R13_LOW_PRICE_PATTERNS:
             match = pattern.search(body)

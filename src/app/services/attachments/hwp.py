@@ -329,9 +329,14 @@ def _records_to_units(
         if record.tag_id != HWPTAG_PARA_TEXT:
             continue
         owner_level = record.level - 1
+        context = paragraphs.get(owner_level)
         if owner_level not in paragraphs:
-            continue
-        context = paragraphs[owner_level]
+            # 문단 헤더가 없거나 잘린 레코드에서도 본문 텍스트를 버리지 않습니다.
+            active = tables[-1] if tables else None
+            if active is not None and active["cell_index"] > 0 and record.level > active["level"]:
+                context = (active["table_index"], active["cell_index"])
+            else:
+                context = None
         text = decode_para_text(record.data).strip()
         if not text:
             continue

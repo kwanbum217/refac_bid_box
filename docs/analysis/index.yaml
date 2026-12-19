@@ -1385,6 +1385,13 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/hwp_paragraph_loss_20261219.md
+  date: '2026-12-19'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: R25BK00788552 문단 29 는 HWP 추출과 엔진 입력에 모두 있었다. 2025년 공고이며 2026년 모집단 밖이다. D2_no_signal 원인은 입찰유의서 보일러플레이트의 심사 문장이 R13 조건부 저가 낙찰 회복을 막은 것이어서 R13 가드·심사 예외·저가 어형 검사를 판정 근거 문서로 제한했다. 실제 HWP 381개 파일 문단 텍스트
+    손실 0건, 2026년 4개 업종 적격심사 모집단 2,360건(캐시 2,205) 판정 변경 0건, R25BK 는 undetermined D2_no_signal 에서 not_qualification price_only R13-1 로 바뀌었다.
 - path: docs/analysis/hwp_table_parser_20261013.md
   date: '2026-10-13'
   topic: 기타
@@ -1615,16 +1622,10 @@ documents:
   note: '코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열)'
 - path: docs/analysis/judge_price_cite_p1p2_20261218.md
   date: '2026-12-18'
-  topic: 품질·CI
+  topic: 모델·예측
   status: active
   superseded_by: ''
   note: 적격심사 문장 안의 최저가격 오탐 9건을 가격 단독 확정에서 제외하고, 준용 문장 안의 행정안전부 기준 후보를 제외. 동일 기준일 전체 판정 비교 결과를 포함
-- path: docs/analysis/judge_r18_fix_20261216.md
-  date: '2026-12-16'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: ''
 - path: docs/analysis/jungyong_claim_audit_20261115.md
   date: '2026-11-15'
   topic: 품질·CI
