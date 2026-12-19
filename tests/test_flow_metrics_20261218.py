@@ -6,12 +6,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 GIT_EXECUTABLE = shutil.which("git")
 _run_process = subprocess.run
 
 
 def _run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    kwargs.setdefault("encoding", "utf-8")
     return _run_process(command, **kwargs)
 
 
@@ -141,6 +144,10 @@ def test_installer_defaults_to_print_only(tmp_path):
     assert not (tmp_path / "installed.plist").exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX 셸 가짜 gh 실행기는 Windows 에서 실행할 수 없습니다",
+)
 def test_ci_metrics_query_only_main_branch(tmp_path):
     db = tmp_path / "orca.db"
     connection = sqlite3.connect(db)

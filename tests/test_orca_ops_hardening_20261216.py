@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUN_VERIFICATION = REPO_ROOT / "scripts" / "orca_run_verification.py"
 TASKCTL = REPO_ROOT / "scripts" / "orca_taskctl.py"
@@ -27,6 +29,7 @@ def _run(
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=300,
         check=False,
         env=env,
@@ -95,6 +98,10 @@ def _make_git_repo(tmp_path: Path) -> Path:
     return repo
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX 셸 가짜 uv 실행기는 Windows 에서 실행할 수 없습니다",
+)
 def test_run_verification_records_exit_code_and_counts(tmp_path: Path) -> None:
     repo = _make_git_repo(tmp_path)
     env, uv_log = _fake_uv(tmp_path)
@@ -188,6 +195,10 @@ def test_run_verification_refuses_command_outside_gate3_allowlist(tmp_path: Path
     assert not marker.exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX 셸 가짜 uv 실행기는 Windows 에서 실행할 수 없습니다",
+)
 def test_run_verification_reads_capsule_commands(tmp_path: Path) -> None:
     repo = _make_git_repo(tmp_path)
     env, _uv_log = _fake_uv(tmp_path)
@@ -522,6 +533,10 @@ def test_create_refuses_reviewer_intent_without_target(tmp_path: Path) -> None:
     assert not (capsule_dir / "task_b_review_anon").exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX 셸 가짜 orca 실행기는 Windows 에서 실행할 수 없습니다",
+)
 def test_create_uses_cli_deps_as_reviewer_target(tmp_path: Path) -> None:
     capsule_dir = tmp_path / "capsules"
     _seed_chain(capsule_dir, ["task_b"])

@@ -1178,7 +1178,7 @@ jobs:
           PYTEST_WARNING_BUDGET: '0'
         run: |
           set +e
-          OUTPUT=$(uv run pytest tests/ -q -m 'not data_assets' 2>&1)
+          OUTPUT=$(uv run pytest tests/ -q -m 'not data_assets' --ignore=tests/e2e 2>&1)
           EXIT_CODE=$?
           set -e
           echo "$OUTPUT"

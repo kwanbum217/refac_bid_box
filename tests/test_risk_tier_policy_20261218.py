@@ -573,6 +573,10 @@ exit 1
             env=env,
         )
 
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="POSIX 셸 가짜 orca 실행기는 Windows 에서 실행할 수 없습니다",
+    )
     def test_cli_with_valid_intent(self, tmp_path):
         """유효한 Intent 파일로 CLI 실행 (mock orca 사용)"""
         result = self._run_cli_with_mock_orca(
@@ -590,6 +594,10 @@ tdd: required
         assert data["ok"] is True
         assert data["detail"]["floor_tier"] == "explore"
 
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="POSIX 셸 가짜 orca 실행기는 Windows 에서 실행할 수 없습니다",
+    )
     def test_cli_with_invalid_intent(self, tmp_path):
         """거부되는 Intent 파일로 CLI 실행 (mock orca 사용)"""
         result = self._run_cli_with_mock_orca(

@@ -105,7 +105,11 @@ def _git(repo: Path, *args: str) -> str:
     if GIT_EXECUTABLE is None:
         raise FileNotFoundError("git 실행 파일을 찾지 못했습니다")
     return _run_process(
-        [GIT_EXECUTABLE, "-C", str(repo), *args], check=True, capture_output=True, text=True
+        [GIT_EXECUTABLE, "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     ).stdout
 
 
@@ -184,6 +188,7 @@ def _ci_data(start: datetime, end: datetime) -> list[dict[str, Any]]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
     except OSError:
         return []

@@ -150,6 +150,27 @@ def _is_mandatory_browser_journey(item: pytest.Item) -> bool:
     return path is not None and Path(str(path)).name == "test_core4_journey.py"
 
 
+_E2E_DIR = Path(__file__).resolve().parent
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """tests/e2e 아래 모든 시험을 e2e 마커로 표시합니다.
+
+    브라우저를 설치하지 않는 Test 행렬과 경고 예산 job 은 `-m "not e2e"` 로
+    이 디렉터리를 제외하고, E2E 전용 job 은 `-m e2e` 로 계속 실행합니다.
+    """
+    for item in items:
+        path = getattr(item, "path", None) or getattr(item, "fspath", None)
+        if path is None:
+            continue
+        try:
+            is_e2e = Path(str(path)).resolve().is_relative_to(_E2E_DIR)
+        except OSError:
+            is_e2e = False
+        if is_e2e and item.get_closest_marker("e2e") is None:
+            item.add_marker(pytest.mark.e2e)
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """테스트 실행 전 브라우저 바이너리 유무를 검사하여 없으면 즉시 실패 또는 skip 합니다.
 
