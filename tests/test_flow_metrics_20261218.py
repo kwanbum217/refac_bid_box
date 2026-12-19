@@ -245,3 +245,23 @@ def test_revert_count_excludes_seven_day_followup_window(tmp_path):
     assert result.returncode == 0, result.stderr
     row = json.loads(result.stdout)
     assert row["quality"]["revert_commits"] == 0
+
+
+def test_default_ledger_is_gitignored() -> None:
+    """주간 실행이 main 작업 트리를 더럽혀 병합을 막지 않도록 기본 원장은 gitignore 대상이다."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "flow_metrics_cli", ROOT / "scripts/flow_metrics.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ledger = Path(module.DEFAULT_LEDGER).as_posix()
+    patterns = [
+        line.strip().rstrip("/")
+        for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert any(ledger.startswith(f"{pattern}/") for pattern in patterns)
