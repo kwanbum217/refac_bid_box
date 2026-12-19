@@ -46,7 +46,7 @@ flowchart LR
 | 회원 보유 면허 | `e2e_test_user` 에게 4개 업종 면허를 모두 보유로 신고 |
 | 정량 원자료 | `e2e_test_user` 의 신용평가등급 `BBB+` |
 
-fixture 종료 시 회원 보유 면허 행을 되돌려 다른 E2E 시험에 남지 않게 합니다.
+fixture 종료 시 시드한 공고 4건과 면허제한·참가가능지역 행을 제거하고, 시드 전에 있던 공고·면허제한·참가가능지역·회원 보유 면허·정량 원자료를 스냅샷으로 되돌려 다른 E2E 시험에 남지 않게 합니다. 이 복구 동작은 `test_core4_journey_seed_restores_state_after_teardown` 시험이 검증합니다.
 
 ---
 
@@ -56,7 +56,7 @@ fixture 종료 시 회원 보유 면허 행을 되돌려 다른 E2E 시험에 �
 uv run pytest tests/e2e/test_core4_journey.py -m e2e -q
 ```
 
-브라우저 바이너리가 없는 환경에서는 `-m e2e` 선택 시 기존 규칙대로 skip 됩니다. 사전 준비는 `docs/ops/e2e_testing_guide.md` 를 따릅니다.
+브라우저 바이너리가 없으면 4개 업종 핵심 여정 시험은 skip 되지 않고 실패합니다. 브라우저 부재를 통과로 보지 않기 위해서입니다. 다른 기존 E2E 시험은 종전대로 skip 되며, CI `e2e-browser-test` 잡은 skip 0 을 강제합니다. 사전 준비는 `docs/ops/e2e_testing_guide.md` 를 따릅니다.
 
 ---
 

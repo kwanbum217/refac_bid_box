@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from playwright.async_api import Page, expect
@@ -102,3 +103,63 @@ async def test_core4_journey_find_detail_verdict_recommended_price(
         authenticated_page, bid, industry_label, license_code
     )
     await _recalculate_and_check_recommended_price(authenticated_page)
+
+
+def test_core4_journey_seed_restores_state_after_teardown(
+    e2e_db_session: Any, e2e_test_user: dict[str, Any]
+) -> None:
+    """시드 종료 뒤 공고·면허 제한·회원 자격 원자료가 시드 이전 상태로 복구되는지 검증합니다."""
+    from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
+    from src.app.models.company_profiles import AccountQualificationFact
+    from src.app.models.copilot import AccountHeldLicense
+    from tests.e2e.conftest import CORE4_JOURNEY_INDUSTRIES, core4_journey_seed
+
+    user_id = e2e_test_user["id"]
+    bid_nos = [f"E2E-CORE4-{code}" for _key, _label, code in CORE4_JOURNEY_INDUSTRIES]
+    try:
+        e2e_db_session.add(
+            AccountHeldLicense(user_id=user_id, license_code="0001", license_name="기존 보유 면허")
+        )
+        e2e_db_session.add(AccountQualificationFact(user_id=user_id, credit_grade="A0"))
+        e2e_db_session.commit()
+
+        with core4_journey_seed(e2e_db_session, user_id) as bids:
+            assert len(bids) == 4
+            assert e2e_db_session.query(AccountHeldLicense).filter_by(user_id=user_id).count() == 4
+            assert (
+                e2e_db_session.query(BidAnnouncement)
+                .filter(BidAnnouncement.bid_ntce_no.in_(bid_nos))
+                .count()
+                == 4
+            )
+            assert (
+                e2e_db_session.query(BidAnnouncementLicenseLimit)
+                .filter(BidAnnouncementLicenseLimit.bid_ntce_no.in_(bid_nos))
+                .count()
+                == 4
+            )
+
+        e2e_db_session.expire_all()
+        assert (
+            e2e_db_session.query(BidAnnouncement)
+            .filter(BidAnnouncement.bid_ntce_no.in_(bid_nos))
+            .count()
+            == 0
+        )
+        assert (
+            e2e_db_session.query(BidAnnouncementLicenseLimit)
+            .filter(BidAnnouncementLicenseLimit.bid_ntce_no.in_(bid_nos))
+            .count()
+            == 0
+        )
+        licenses = e2e_db_session.query(AccountHeldLicense).filter_by(user_id=user_id).all()
+        assert [(row.license_code, row.license_name) for row in licenses] == [
+            ("0001", "기존 보유 면허")
+        ]
+        facts = e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).one()
+        assert facts.credit_grade == "A0"
+    finally:
+        e2e_db_session.rollback()
+        e2e_db_session.query(AccountHeldLicense).filter_by(user_id=user_id).delete()
+        e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).delete()
+        e2e_db_session.commit()
