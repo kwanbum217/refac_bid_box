@@ -1,8 +1,8 @@
 # refac_bid_box — Agent Guidelines (정본)
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-12-16
-> **버전**: v0.3.0
+> **수정일**: 2026-12-19
+> **버전**: v0.3.1
 > 본 파일은 모든 AI 코딩 에이전트가 공유하는 **단일 진실 원천(Single Source of Truth)** 입니다.
 > 규칙을 편집할 때는 반드시 이 파일만 수정합니다. 상세한 다중 에이전트 매핑은 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
 
@@ -89,8 +89,9 @@ G3 는 상시 과제이며, 기능 동작만으로 완료가 아니라 실측으
 5.1. **동시 쓰기 워커는 3대를 넘기지 않습니다.** 읽기 전용 워커는 제외하며, 상한 강제 도구와 예외 플래그는 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
 6. **완료 세션은 그 자리에서 회수합니다.** Task 완료 시 병합 대기 없이 워커 터미널을 회수하며, 절차와 감사 도구는 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
 7. Orca 런타임을 사용할 수 없으면 조율 작업을 시작하지 말고 차단 원인을 사용자에게 보고합니다. 진행 중이던 작업은 중단하지 않되 상태 선언을 멈춥니다.
-8. **검증은 완료 순서대로 병렬로 실행합니다.** 워커 종료 즉시 Level 1 게이트와 리뷰어 Dispatch 를 시작하고 `main` 병합만 직렬입니다. 상세는 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
-9. **Dispatch 한 워커는 감시 대상입니다.** 보고 전 감시 도구로 확인하고 사람 개입 차단 발생 시 후속 Dispatch를 중단합니다. 상세는 [`docs/ops/multi_agent_setup.md`](docs/ops/multi_agent_setup.md)를 참조하십시오.
+8. **검증은 완료 순서대로 병렬로 실행합니다.** 워커 종료 즉시 Level 1 게이트와 리뷰어 Dispatch 를 시작하고 `main` 병합만 직렬입니다.
+9. **Dispatch 한 워커는 감시 대상입니다.** 보고 전 감시 도구로 확인하고 사람 개입 차단 발생 시 후속 Dispatch를 중단합니다.
+10. **품질 신호를 지킵니다.** main CI 장기 실패 중엔 기능 병합 중지(복구만 `CI_REPAIR_REASON`), 핵심 경로는 `risk: high`, 리뷰어 교체 전 eval, 다음 개선은 `scripts/flow_metrics.py` 의 최장 대기로 고릅니다.
 
 ## 5. 커뮤니케이션 규칙
 
