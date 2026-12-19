@@ -5,6 +5,7 @@ from pathlib import Path
 
 SENDER_HANDLE = "term_sender_20261206"
 INTENT_BODY = """role: builder
+risk: high
 objective: >
   판정 규칙 후보를 반영한다.
 scope:
@@ -46,6 +47,7 @@ def test_create_forwards_sender_handle_to_task_create(tmp_path: Path, monkeypatc
             "run_20261206",
             "--capsule-dir",
             str(capsule_dir),
+            "--allow-core",
             "--from",
             SENDER_HANDLE,
             "--json",
@@ -86,6 +88,7 @@ def test_create_without_sender_keeps_previous_command_shape(
             "run_20261206",
             "--capsule-dir",
             str(capsule_dir),
+            "--allow-core",
             "--json",
         ]
     )

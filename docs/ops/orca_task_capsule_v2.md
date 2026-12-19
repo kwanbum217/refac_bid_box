@@ -308,6 +308,120 @@ review_target_task_id: "task_builder"
 `--allow-rework-round-exceed` 를 함께 넣고, 연장 사유를 완료 보고에 적습니다.
 플래그 없이 상한을 넘기면 `worker_done` 검증에서 막힙니다.
 
+### 2.11 위험 등급 정책 (게이트 0)
+
+Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)와 위험도(`risk`),
+현재 코디네이터의 Run 바인딩을 검증하는 **사전 게이트**입니다.
+
+#### 2.11.1 정책 파일 및 구현
+
+| 항목 | 경로 |
+| --- | --- |
+| 정책 정의 | `.agents/policies/risk_tiers.yaml` |
+| 구현 모듈 | `scripts/orca_risk_tier.py` |
+| 검증 함수 | `validate_intent_risk_tier(intent, run_id=None)` |
+| CLI 진입점 | `python3 scripts/orca_risk_tier.py <intent_path> [--json]` |
+
+#### 2.11.2 위험 등급 체계
+
+| 등급명 | 레이블 | 승인 수준 | 최소 모델 티어 | 최대 동시 워커 |
+| --- | --- | --- | --- | --- |
+| `explore` | 탐색 | 자동 (auto) | 1 (gemini-flash-low) | 10 |
+| `routine` | 일상 | 코디네이터 승인 | 2 (gemini-flash-medium) | 3 |
+| `core` | 핵심 | 명시적 사용자 승인 | 4 (claude-sonnet-4-6) | 1 |
+
+#### 2.11.3 쓰기 범위(scope) 패턴별 최소 등급 매핑
+
+정책의 `scope_tier_floor` 배열을 순서대로 평가하여 첫 번째로 매칭되는 패턴의 tier를 바닥 등급(floor)으로 채택합니다. 여러 경로가 주어지면 가장 높은 등급(가장 큰 숫자)을 적용합니다. 구체적인 `core` 패턴(`scripts/judge_*.py`, `scripts/sync_model_files.py` 등)은 일반 `scripts/**` 패턴보다 먼저 평가됩니다.
+
+| 패턴 | 최소 등급 | 사유 |
+| --- | --- | --- |
+| (비어 있음) | `explore` | 읽기 전용 작업 |
+| `docs/**` | `explore` | 문서만 수정 |
+| `.github/**` | `core` | CI/CD 워크플로우 변경 |
+| `tests/**` | `routine` | 테스트 코드만 수정 |
+| `docker-compose*.yml` | `core` | 도커 컴포즈 설정 변경 |
+| `Dockerfile*`, `**/Dockerfile*` | `core` | 도커 이미지 정의 변경 |
+| `.env*` | `core` | 환경 변수 파일 변경 |
+| `pyproject.toml` | `core` | 의존성/빌드 설정 변경 |
+| `Makefile` | `core` | 빌드 진입점 변경 |
+| `alembic/**` | `core` | DB 스키마 마이그레이션 변경 |
+| `data/model_files/**` | `core` | 모델 가중치/레지스트리 변경 |
+| `scripts/sync_model_files.py` | `core` | 모델 파일 동기화 스크립트 |
+| `scripts/judge_*.py` | `core` | 판정 자동 고리 스크립트 |
+| `scripts/check_vulnerability_allowlist.py` | `core` | 공급망 allowlist 검사 |
+| `scripts/backup_*.py`, `scripts/restore_*.py` | `core` | 운영 DB 백업/복구 스크립트 |
+| `scripts/orca_taskctl.py` | `core` | Orca Task 조율 강제 게이트 변경 |
+| `scripts/orca_risk_tier.py` | `core` | 위험 등급 정책 게이트 변경 |
+| `scripts/orca_scope_guard.py` | `core` | 쓰기 범위·시험 무결성 가드 변경 |
+| `scripts/test_integrity_check.py` | `core` | 시험 무결성 CI 검사 변경 |
+| `scripts/**` | `routine` | 운영 스크립트 수정 |
+| `.agents/skills/**` | `routine` | 스킬 문서 수정 |
+| `src/app/**/auth*`, `src/app/auth*` | `core` | 인증/권한 코드 변경 |
+| `src/app/services/method_reclass_rules.py` | `core` | 판정 규칙 변경 |
+| `src/app/services/judge/**`, `src/tasks/judge*.py` | `core` | 판정 엔진/일일 작업 변경 |
+| `src/ml/**` | `core` | ML 파이프라인/모델 코드 변경 |
+| `src/db/**` | `core` | DB 스키마/마이그레이션 변경 |
+| `**/migrations/**` | `core` | 마이그레이션 파일 변경 |
+| `src/api/**` | `core` | 공개 API 인터페이스 변경 |
+| `.orca/**` | `core` | Orca 설정/캡슐 템플릿 변경 |
+| `src/**` | `routine` | 소스 코드 수정 (일반 기능) |
+| `**` | `routine` | 목록에 없는 기타 경로 기본값 (명시된 핵심 패턴만 core) |
+
+#### 2.11.4 검증 로직
+
+1. **쓰기 범위 → 바닥 등급**: `tier_floor_from_scope(scope)` 로 최소 등급 판정
+2. **Intent risk → 등급 변환**: `risk_to_tier(risk)` 로 `low/medium/high` → `explore/routine/core` 변환
+3. **하한 검사**: `reject_below_floor(intent_risk, floor_tier)` 로 Intent 등급이 바닥보다 낮으면 거부. `risk` 를 생략한 Intent 는 core 경로가 걸리면 `high` 로 간주해 `--allow-core` 명시 승인을 요구하고, 그 외 경로는 기본 `medium` 으로 둡니다.
+4. **Run 바인딩 확인**: `run_id` 가 명시되어 있고 `run_auto` 가 아니면 `orca orchestration run-current --json` 을 호출하지 않고 그 값을 바인딩으로 인정합니다. 미지정 시 `check_run_binding()` 으로 현재 Run 을 조회하며, `orca_taskctl.py create` 는 Run 바인딩을 확인하지 못하면 경고를 남기고 계속 진행해 시험·비-Orca 환경을 격리합니다.
+5. **예외 처리**:
+   - 리뷰어 역할(`role: reviewer`) → 항상 `explore`
+   - 문서 전용 면제(`tdd: exempt(문서)` + `scope` 가 `docs/**` 만 포함) → `explore` 허용 (`scripts/orca_risk_tier.py` CLI 포함)
+6. **등급별 승인 수준 강제**: `orca_taskctl.py create` 는 최종 등급의 `approval_level` 이 `explicit`(core) 이면 `--allow-core` 플래그를 요구하고, 없으면 종료 코드 6 으로 거부합니다. Intent 에 모델 정보가 없거나 `min_model_tier` 보다 낮으면 경고만 남깁니다.
+
+#### 2.11.5 종료 코드 및 출력
+
+| 코드 | 의미 |
+| --- | --- |
+| 0 | 검증 통과 |
+| 1 | `orca_risk_tier.py` CLI 검증 실패 (하한 미달 또는 Run 바인딩 없음) |
+| 2 | 파일 없음/파싱 오류 |
+| 6 | `orca_taskctl.py create` 통합 거부 코드 (하한 미달, core `--allow-core` 미승인) |
+
+JSON 출력(`--json`) 예시:
+
+```json
+{
+  "ok": false,
+  "message": "Intent risk=low (explore) 가 쓰기 범위 기준 최소 등급 core 보다 낮습니다...",
+  "detail": {
+    "floor_tier": "core",
+    "intent_tier": "explore",
+    "intent_risk": "low",
+    "scope": ["src/ml/features.py"],
+    "run_binding": "not_checked",
+    "exceptions_applied": []
+  }
+}
+```
+
+#### 2.11.6 `orca_taskctl.py create` 통합
+
+`create` 명령에 `--skip-risk-tier` 로 검증을 건너뛸 수 있고(운영 Intent 에서 비권장), core 등급은 `--allow-core` 로 명시 승인합니다.
+
+```bash
+# 정상 실행 (게이트 0 포함)
+python3 scripts/orca_taskctl.py create --intent intent.yaml --run-id run_xxx
+
+# core 등급 명시 승인
+python3 scripts/orca_taskctl.py create --intent core_intent.yaml --run-id run_xxx --allow-core
+
+# 검증 건너뛰기 (경고 출력)
+python3 scripts/orca_taskctl.py create --intent intent.yaml --skip-risk-tier
+```
+
+검증 실패 시 종료 코드 6 반환, JSON 모드 시 `error: "risk_tier_rejected"` 또는 `error: "core_approval_required"` 구조 출력. `--run-id` 를 명시하면 `run-current` 를 호출하지 않아 시험에서 orca CLI 없이도 동작합니다.
+
 ---
 
 ## 3. Worker Done v2 계약 (`ORCA_WORKER_DONE_V2`)

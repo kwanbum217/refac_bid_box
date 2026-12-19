@@ -125,6 +125,9 @@ context: >
   되돌린 3453a3f 의 결함을 고치고 정본 계약을 충족한다.
 """
 
+# scripts/orca_taskctl.py 가 core 경로이므로 create 시험은 risk: high 와 --allow-core 를 쓴다.
+SAMPLE_BUILDER_CORE_INTENT = SAMPLE_BUILDER_INTENT.replace("risk: medium", "risk: high")
+
 SAMPLE_REVIEWER_INTENT_VALID = """schema: ORCA_TASK_INTENT_V1
 role: reviewer
 objective: >
@@ -2529,7 +2532,7 @@ def test_cmd_create_puts_capsule_path_in_task_spec(
 ):
     """create 는 Capsule 의 워크트리 상대 경로를 Orca Task spec 에 넣어야 합니다."""
     intent_file = tmp_path / "intent.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     calls: list[list[str]] = []
 
@@ -2550,6 +2553,7 @@ def test_cmd_create_puts_capsule_path_in_task_spec(
             str(tmp_path / "capsules"),
             "--task-title",
             "제목",
+            "--allow-core",
             "--json",
         ]
     )
@@ -2574,7 +2578,7 @@ def test_cmd_create_reads_task_id_from_task_id_field(
 ):
     """2026-11-03 실측 형태인 result.taskId 에서 Task ID 를 읽어 정상 종료해야 합니다."""
     intent_file = tmp_path / "intent_new_shape.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     def mock_run(cmd, cwd=None, timeout=30):
         return (
@@ -2593,6 +2597,7 @@ def test_cmd_create_reads_task_id_from_task_id_field(
             str(intent_file),
             "--capsule-dir",
             str(capsules_dir),
+            "--allow-core",
             "--json",
         ]
     )
@@ -2611,7 +2616,7 @@ def test_cmd_create_reads_task_id_from_legacy_task_object(
 ):
     """구 형태인 result.task.id 도 계속 읽어야 합니다."""
     intent_file = tmp_path / "intent_legacy_shape.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     def mock_run(cmd, cwd=None, timeout=30):
         return 0, json.dumps({"ok": True, "result": {"task": {"id": "task_legacy_shape"}}}), ""
@@ -2626,6 +2631,7 @@ def test_cmd_create_reads_task_id_from_legacy_task_object(
             str(intent_file),
             "--capsule-dir",
             str(capsules_dir),
+            "--allow-core",
             "--json",
         ]
     )
@@ -2668,6 +2674,7 @@ def test_cmd_create_syncs_actual_task_id_to_capsule_and_spec(
         """schema: ORCA_TASK_INTENT_V1
 role: builder
 task_id: task_provisional_id
+risk: high
 objective: >
   실제 태스크 ID 일치 검증 작업.
 scope:
@@ -2691,6 +2698,7 @@ scope:
             str(intent_file),
             "--capsule-dir",
             str(capsules_dir),
+            "--allow-core",
             "--json",
         ]
     )
@@ -2735,7 +2743,7 @@ def test_cmd_create_atomic_cleanup_on_task_create_exit_failure(
 ):
     """task-create 호출 실패 시 반쪽 Capsule 과 디렉터리가 디스크에 남지 않아야 합니다."""
     intent_file = tmp_path / "intent_fail.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     def mock_run(cmd, cwd=None, timeout=30):
         return 1, "", "네트워크 타임아웃 오류"
@@ -2743,7 +2751,9 @@ def test_cmd_create_atomic_cleanup_on_task_create_exit_failure(
     monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
 
     capsules_dir = tmp_path / "capsules"
-    code = main(["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir)])
+    code = main(
+        ["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir), "--allow-core"]
+    )
     assert code == 1
     assert "task-create 실패" in capsys.readouterr().err
     # 임시 Capsule 파일/디렉터리가 남아있지 않아야 함
@@ -2760,7 +2770,7 @@ def test_cmd_create_preserves_provisional_capsule_when_task_id_missing(
     워커가 첫 턴에 없는 파일을 엽니다 (2026-11-02 인수인계 6절).
     """
     intent_file = tmp_path / "intent_no_id.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     def mock_run(cmd, cwd=None, timeout=30):
         return 0, json.dumps({"ok": True, "result": {"status": "ready"}, "marker": "raw-echo"}), ""
@@ -2768,7 +2778,9 @@ def test_cmd_create_preserves_provisional_capsule_when_task_id_missing(
     monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
 
     capsules_dir = tmp_path / "capsules"
-    code = main(["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir)])
+    code = main(
+        ["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir), "--allow-core"]
+    )
     assert code == 1
 
     err = capsys.readouterr().err
@@ -2789,7 +2801,7 @@ def test_cmd_create_atomic_cleanup_on_reexpansion_error(
 ):
     """Task ID 확정 후 2차 확장 실패 시에도 파일이 남지 않고 종료 코드 2를 반환해야 합니다."""
     intent_file = tmp_path / "intent_reexpand_err.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     call_count = 0
     orig_expand = expand_intent_to_capsule
@@ -2809,7 +2821,9 @@ def test_cmd_create_atomic_cleanup_on_reexpansion_error(
     monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
 
     capsules_dir = tmp_path / "capsules"
-    code = main(["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir)])
+    code = main(
+        ["create", "--intent", str(intent_file), "--capsule-dir", str(capsules_dir), "--allow-core"]
+    )
     assert code == 2
     assert "2차 확장 예외 주입" in capsys.readouterr().err
     if capsules_dir.exists():
@@ -6050,7 +6064,7 @@ def test_cmd_create_refuses_when_skill_receipt_invalid(
 ):
     """정본 스킬 영수증이 유효하지 않을 때 create 가 종료 코드 4로 fail-closed 거부되는지 검증."""
     intent_file = tmp_path / "intent.yaml"
-    intent_file.write_text(SAMPLE_BUILDER_INTENT, encoding="utf-8")
+    intent_file.write_text(SAMPLE_BUILDER_CORE_INTENT, encoding="utf-8")
 
     monkeypatch.setattr(
         "scripts.orca_taskctl.verify_skill_receipt",
@@ -6069,6 +6083,7 @@ def test_cmd_create_refuses_when_skill_receipt_invalid(
             str(intent_file),
             "--capsule-dir",
             str(tmp_path / "capsules"),
+            "--allow-core",
             "--json",
         ]
     )
