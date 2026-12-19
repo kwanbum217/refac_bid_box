@@ -354,6 +354,13 @@ def unmerged_commits(repo: Path, base: str, branch: str) -> str:
     return proc.stdout.strip()
 
 
+def resolve_orca_bin() -> str:
+    configured = os.environ.get("ORCA_BIN") or "orca"
+    if os.name != "nt":
+        return configured
+    return shutil.which(configured) or configured
+
+
 def cleanup_worktree(
     repo: Path,
     worktree: Path,
@@ -395,7 +402,7 @@ def cleanup_worktree(
                 f"중단했습니다(워크트리 보존){hint}: {sample}",
             )
 
-    orca_bin = os.environ.get("ORCA_BIN") or "orca"
+    orca_bin = resolve_orca_bin()
     orca_proc = _run(
         [orca_bin, "worktree", "rm", "--worktree", f"path:{worktree}", "--force", "--json"],
         timeout=600,
