@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
@@ -125,6 +126,7 @@ class PromotionRequest:
     candidate_precision_recall: tuple[float, float] | None = None
     eval_report_paths: tuple[tuple[Path, Path], ...] = ()
     gold_comparison_paths: tuple[tuple[Path, Path], ...] = ()
+    new_candidate_snapshot: Path | None = None
     forced_rejection_reasons: tuple[str, ...] = ()
 
 
@@ -449,46 +451,77 @@ def snapshot_data_drift(path: Path, domain: str = DOMAIN_METHOD_RECLASS) -> tupl
     return drift
 
 
-def candidate_new_notices(path: Path) -> tuple[tuple[str, str], ...] | None:
-    """스냅샷 비교에 기록된 후보 창 신규 공고 키 목록을 돌려줍니다.
-
-    candidate_window 메타데이터가 없는 비교 결과는 None 을 돌려줍니다.
-    """
+def _new_candidate_rows(path: Path) -> list[dict[str, str]]:
+    source = Path(path)
+    if not source.is_file():
+        raise PromotionValidationError(
+            "malformed_new_candidate_snapshot",
+            f"후보 신규 공고 스냅샷 파일이 없습니다: {source}",
+        )
+    required = ("scope", "rule_id", "block_code", "bid_ntce_no", "bid_ntce_ord")
     try:
-        payload = _read_json_object(path, "스냅샷 비교")
-        window = payload.get("candidate_window")
-        if window is None:
-            return None
-        if not isinstance(window, Mapping):
-            raise ValueError("방법 비교 결과 candidate_window 형식이 올바르지 않습니다.")
-        new_count = _required_int(window, "new_count", "방법 비교 결과 candidate_window")
-        items = _required_list(window, "new_keys", "방법 비교 결과 candidate_window")
-        keys: list[tuple[str, str]] = []
-        for index, item in enumerate(items):
-            if not isinstance(item, Mapping):
-                raise ValueError(
-                    f"방법 비교 결과 candidate_window.new_keys 항목이 올바르지 않습니다: #{index}"
+        with source.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            columns = reader.fieldnames or []
+            missing = [column for column in required if column not in columns]
+            if missing:
+                raise PromotionValidationError(
+                    "malformed_new_candidate_snapshot",
+                    f"후보 신규 공고 스냅샷에 없는 열: {source} {', '.join(missing)}",
                 )
-            notice_no = item.get("bid_ntce_no")
-            notice_ord = item.get("bid_ntce_ord")
-            if not isinstance(notice_no, str) or not notice_no.strip():
-                raise ValueError(
-                    f"방법 비교 결과 candidate_window.new_keys 에 bid_ntce_no가 없습니다: #{index}"
+            rows: list[dict[str, str]] = []
+            for line_no, row in enumerate(reader, start=2):
+                notice_no = (row.get("bid_ntce_no") or "").strip()
+                if not notice_no:
+                    raise PromotionValidationError(
+                        "malformed_new_candidate_snapshot",
+                        f"후보 신규 공고 스냅샷에 공고번호가 없습니다: {source}:{line_no}",
+                    )
+                rows.append(
+                    {
+                        "scope": (row.get("scope") or "").strip(),
+                        "rule_id": (row.get("rule_id") or "").strip(),
+                        "block_code": (row.get("block_code") or "").strip(),
+                        "bid_ntce_no": notice_no,
+                        "bid_ntce_ord": (row.get("bid_ntce_ord") or "").strip(),
+                    }
                 )
-            if not isinstance(notice_ord, str):
-                raise ValueError(
-                    f"방법 비교 결과 candidate_window.new_keys 에 bid_ntce_ord가 없습니다: #{index}"
-                )
-            keys.append((notice_no, notice_ord))
     except PromotionValidationError:
         raise
-    except (TypeError, ValueError) as exc:
-        raise PromotionValidationError("malformed_diff", str(exc)) from exc
-    if len(keys) != new_count or len(set(keys)) != len(keys):
+    except OSError as exc:
         raise PromotionValidationError(
-            "malformed_diff", "방법 비교 결과 candidate_window.new_keys 건수가 일치하지 않습니다."
-        )
-    return tuple(keys)
+            "malformed_new_candidate_snapshot",
+            f"후보 신규 공고 스냅샷을 읽을 수 없습니다: {source}: {exc}",
+        ) from exc
+    return rows
+
+
+def new_candidate_only_summary(path: Path) -> dict[str, Any]:
+    """후보에만 새로 생긴 공고 스냅샷의 건수와 판정 분포를 요약합니다."""
+    rows = _new_candidate_rows(path)
+    verdicts: dict[str, dict[str, int]] = {}
+    for field in ("scope", "rule_id", "block_code"):
+        counts: dict[str, int] = {}
+        for row in rows:
+            key = row[field] or "(none)"
+            counts[key] = counts.get(key, 0) + 1
+        verdicts[field] = dict(sorted(counts.items()))
+    return {"count": len(rows), "path": str(path), "verdicts": verdicts}
+
+
+def _matches_new_candidate(key: str, new_keys: Sequence[tuple[str, str]]) -> bool:
+    if not new_keys:
+        return False
+    key_set = set(new_keys)
+    notice_nos = {notice_no for notice_no, _ in new_keys}
+    if key in notice_nos:
+        return True
+    parts = key.split("|")
+    if len(parts) >= 3:
+        code, bid_no, notice_ord = parts[0], parts[1], parts[2]
+        if (f"{code}{bid_no}", notice_ord) in key_set:
+            return True
+    return False
 
 
 def _risk_snapshot_changes(
@@ -608,6 +641,16 @@ def evaluate(request: PromotionRequest) -> dict[str, Any]:
         "result": RESULT_REJECTED if rejection_reasons else RESULT_PROMOTED,
         "rejection_reasons": rejection_reasons,
     }
+    if request.domain == DOMAIN_METHOD_RECLASS and request.new_candidate_snapshot is not None:
+        try:
+            new_candidate_summary = new_candidate_only_summary(request.new_candidate_snapshot)
+        except PromotionValidationError:
+            new_candidate_summary = {
+                "count": 0,
+                "path": str(request.new_candidate_snapshot),
+                "verdicts": {"scope": {}, "rule_id": {}, "block_code": {}},
+            }
+        evidence["data_variation"] = {"new_candidate_only": new_candidate_summary}
     return evidence
 
 
@@ -648,6 +691,13 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
     regressions = 0
     fixed_count = 0
     pre_existing_miss_count = 0
+    new_candidate_keys: tuple[tuple[str, str], ...] = ()
+    if request.new_candidate_snapshot is not None:
+        new_candidate_keys = tuple(
+            (row["bid_ntce_no"], row["bid_ntce_ord"])
+            for row in _new_candidate_rows(request.new_candidate_snapshot)
+        )
+    new_candidate_regressions = 0
     base_confusions: list[ConfusionMatrix] = []
     candidate_confusions: list[ConfusionMatrix] = []
     for index, gold_path in enumerate(request.gold_paths):
@@ -677,6 +727,11 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
             regressions += reg_count
             fixed_count += fix_count
             pre_existing_miss_count += pre_count
+            for case in _comparison_cases(candidate_comparison_path):
+                if str(case.get("expected", "")) == str(case.get("actual", "")):
+                    continue
+                if _matches_new_candidate(str(case["key"]), new_candidate_keys):
+                    new_candidate_regressions += 1
         else:
             comparison_path = Path(entry)
             comparison_keys = tuple(str(case["key"]) for case in _comparison_cases(comparison_path))
@@ -687,6 +742,11 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
                 )
             legacy_count, _legacy_keys = gold_regressions(comparison_path)
             regressions += legacy_count
+            for case in _comparison_cases(comparison_path):
+                if str(case.get("expected", "")) == str(case.get("actual", "")):
+                    continue
+                if _matches_new_candidate(str(case["key"]), new_candidate_keys):
+                    new_candidate_regressions += 1
 
         if request.eval_report_paths:
             base_path, candidate_path = request.eval_report_paths[index]
@@ -715,7 +775,6 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
         request.snapshot_diff, DOMAIN_METHOD_RECLASS
     )
     drift = snapshot_data_drift(request.snapshot_diff, DOMAIN_METHOD_RECLASS)
-    new_notices = candidate_new_notices(request.snapshot_diff)
     error_increase = candidate_matrix.confirmed_errors() - base_matrix.confirmed_errors()
     checks: list[dict[str, Any]] = [
         _check(
@@ -759,14 +818,14 @@ def _method_reclass_checks(request: PromotionRequest) -> Sequence[dict[str, Any]
                 "count": len(drift),
             }
         )
-    if new_notices is not None:
+    if request.new_candidate_snapshot is not None:
         checks.append(
-            {
-                "id": "candidate_new_notices",
-                "command": "scripts/judge_snapshot_diff.py dump --keys-input",
-                "result": GATE_OK,
-                "count": len(new_notices),
-            }
+            _check(
+                "new_candidate_gold_regression",
+                "scripts/eval_method_reclass_rules.py",
+                new_candidate_regressions,
+                limit=GOLD_MAX_REGRESSIONS,
+            )
         )
     checks.append(
         _check(
@@ -847,12 +906,12 @@ __all__ = [
     "ConfusionMatrix",
     "PromotionRequest",
     "PromotionValidationError",
-    "candidate_new_notices",
     "evaluate",
     "gold_case_count",
     "gold_content_hashes",
     "gold_regression_analysis",
     "gold_regressions",
+    "new_candidate_only_summary",
     "sha256_file",
     "snapshot_changes",
     "snapshot_data_drift",

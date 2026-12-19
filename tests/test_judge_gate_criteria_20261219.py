@@ -106,6 +106,20 @@ def _keys_from_file(path: Path) -> list[tuple[str, str]]:
     return keys
 
 
+def _snapshot_keys_in(path: Path) -> list[tuple[str, str]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    no_index = header.index("bid_ntce_no")
+    ord_index = header.index("bid_ntce_ord")
+    keys: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        columns = line.split("\t")
+        keys.append((columns[no_index], columns[ord_index]))
+    return keys
+
+
 def test_read_keys_parses_snapshot_header_columns(tmp_path: Path) -> None:
     """스냅샷 TSV 처럼 다른 열이 섞여도 머리글 이름으로 공고 키를 읽어야 합니다."""
     from scripts import judge_snapshot_diff as script
@@ -236,7 +250,7 @@ def test_dump_keys_input_cli_forwards_each_key(
 def test_method_gates_dump_candidate_with_baseline_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """후보 덤프가 기준 덤프 파일을 --keys-input 으로 받고 비교 결과를 쌍으로 만들어야 합니다."""
+    """기준 checkout 은 창 덤프만 하고 후보 덤프만 기준 키로 고정해야 합니다."""
     from scripts import judge_promote as promote
 
     work_dir = tmp_path / "work"
@@ -285,9 +299,15 @@ def test_method_gates_dump_candidate_with_baseline_keys(
                 ]
             _write_json(output, {"errors": errors})
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if cwd == base_repo:
+            assert "--keys-input" not in argv, (
+                "기준 checkout CLI 는 --keys-input 을 지원하지 않습니다"
+            )
         output = Path(argv[argv.index("--output") + 1])
         if "--keys-input" in argv:
             keys = _keys_from_file(Path(argv[argv.index("--keys-input") + 1]))
+        elif output.name == "method_baseline_window.tsv":
+            keys = [("R25BK0001", "00")]
         else:
             keys = [("R25BK0001", "00")]
         output.write_text(_snapshot_tsv(keys), encoding="utf-8")
@@ -295,7 +315,7 @@ def test_method_gates_dump_candidate_with_baseline_keys(
 
     monkeypatch.setattr(promote, "_run_subprocess", fake_run)
 
-    baseline, diff_path, _eval_reports, comparison_paths = promote._run_method_gates(
+    result = promote._run_method_gates(
         base_repo=base_repo,
         candidate_repo=candidate_repo,
         gold_paths=(gold,),
@@ -303,30 +323,45 @@ def test_method_gates_dump_candidate_with_baseline_keys(
         as_of="2026-12-19",
         work_dir=work_dir,
     )
+    assert len(result) == 5
+    baseline, diff_path, _eval_reports, comparison_paths, new_candidate_path = result
 
     assert baseline == work_dir / "method_baseline.tsv"
     assert diff_path == work_dir / "method_diff.json"
+    assert new_candidate_path == work_dir / "method_new_candidate_only.tsv"
     dump_commands = [
         (argv, cwd)
         for argv, cwd in commands
         if "judge_snapshot_diff.py" in " ".join(argv) and "dump" in argv
     ]
-    final_base_argv = next(
+    base_dump_argv = next(
         argv
         for argv, cwd in dump_commands
         if cwd == base_repo
-        and argv[argv.index("--output") + 1] == str(work_dir / "method_baseline.tsv")
+        and argv[argv.index("--output") + 1] == str(work_dir / "method_baseline_window.tsv")
     )
+    assert "--keys-input" not in base_dump_argv
     final_candidate_argv = next(
         argv
         for argv, cwd in dump_commands
         if cwd == candidate_repo
         and argv[argv.index("--output") + 1] == str(work_dir / "method_candidate.tsv")
     )
-    union_keys = work_dir / "method_union_keys.tsv"
-    assert final_base_argv[final_base_argv.index("--keys-input") + 1] == str(union_keys)
-    assert final_candidate_argv[final_candidate_argv.index("--keys-input") + 1] == str(union_keys)
-    assert _keys_from_file(union_keys) == [("R25BK0001", "00")]
+    baseline_keys = work_dir / "method_baseline_keys.tsv"
+    assert final_candidate_argv[final_candidate_argv.index("--keys-input") + 1] == str(
+        baseline_keys
+    )
+    assert _keys_from_file(baseline_keys) == [("R25BK0001", "00")]
+    new_keys = work_dir / "method_new_candidate_keys.tsv"
+    assert _keys_from_file(new_keys) == []
+    assert not [
+        argv
+        for argv, cwd in dump_commands
+        if cwd == candidate_repo and argv[argv.index("--output") + 1] == str(new_candidate_path)
+    ]
+    assert new_candidate_path.read_text(encoding="utf-8").startswith("scope\trule_id\t")
+    payload = json.loads(diff_path.read_text(encoding="utf-8"))
+    assert "candidate_window" not in payload
     assert len(comparison_paths) == 1
     base_comparison, candidate_comparison = comparison_paths[0]
     base_cases = json.loads(base_comparison.read_text(encoding="utf-8"))["cases"]
@@ -338,7 +373,9 @@ def test_method_gates_dump_candidate_with_baseline_keys(
 def test_candidate_new_notice_is_audited_and_reported_in_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """기준 덤프 이후 후보에만 추가된 공고도 같은 집합으로 덤프·감사됩니다."""
+    """기준에 없던 후보 신규 공고는 별도 덤프로 감사하고 증거 JSON 에 기록합니다."""
+    from dataclasses import fields
+
     from scripts import judge_promote as promote
     from src.app.services.judge.evaluate import (
         ConfusionMatrix,
@@ -346,6 +383,7 @@ def test_candidate_new_notice_is_audited_and_reported_in_evidence(
         evaluate,
     )
 
+    assert "new_candidate_snapshot" in {field.name for field in fields(PromotionRequest)}
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     gold = _write_json(tmp_path / "gold.json", [{"key": "R25BK0001", "source": "human"}])
@@ -363,40 +401,41 @@ def test_candidate_new_notice_is_audited_and_reported_in_evidence(
     candidate_repo = tmp_path / "candidate_repo"
     base_repo.mkdir()
     candidate_repo.mkdir()
-    new_content_changed = {
-        "bid_ntce_no": "R25BK0002",
-        "bid_ntce_ord": "00",
-        "changes": {"block_code": {"before": "", "after": "MANUAL_EVALUATION"}},
-    }
 
     def fake_run(
         command: Any, *, cwd: Path, accepted_returncodes: Any = (0,)
     ) -> subprocess.CompletedProcess[str]:
         argv = [str(token) for token in command]
         if "diff" in argv:
-            payload = _snapshot_payload(
-                unexpected=["R25BK0002"],
-                content_changed=[new_content_changed],
-            )
+            payload = _snapshot_payload()
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
         if "eval_method_reclass_rules.py" in " ".join(argv):
             output = Path(argv[argv.index("--out") + 1])
             _write_json(output, {"errors": []})
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if cwd == base_repo:
+            assert "--keys-input" not in argv, (
+                "기준 checkout CLI 는 --keys-input 을 지원하지 않습니다"
+            )
         output = Path(argv[argv.index("--output") + 1])
         if "--keys-input" in argv:
-            keys = _keys_from_file(Path(argv[argv.index("--keys-input") + 1]))
+            keys_input = Path(argv[argv.index("--keys-input") + 1])
+            keys = _keys_from_file(keys_input)
+            block_code = (
+                "MANUAL_EVALUATION" if keys_input.name == "method_new_candidate_keys.tsv" else ""
+            )
         elif output.name == "method_baseline_window.tsv":
             keys = [("R25BK0001", "00")]
+            block_code = ""
         else:
             keys = [("R25BK0001", "00"), ("R25BK0002", "00")]
-        block_code = "MANUAL_EVALUATION" if cwd == candidate_repo and "--keys-input" in argv else ""
+            block_code = ""
         output.write_text(_snapshot_tsv(keys, block_code=block_code), encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(promote, "_run_subprocess", fake_run)
 
-    baseline, diff_path, _eval_reports, _comparison_paths = promote._run_method_gates(
+    result = promote._run_method_gates(
         base_repo=base_repo,
         candidate_repo=candidate_repo,
         gold_paths=(gold,),
@@ -404,16 +443,17 @@ def test_candidate_new_notice_is_audited_and_reported_in_evidence(
         as_of="2026-12-19",
         work_dir=work_dir,
     )
+    assert len(result) == 5
+    baseline, diff_path, _eval_reports, _comparison_paths, new_candidate_path = result
 
     assert baseline == work_dir / "method_baseline.tsv"
+    assert new_candidate_path == work_dir / "method_new_candidate_only.tsv"
+    assert new_candidate_path is not None
+    assert _snapshot_keys_in(work_dir / "method_candidate.tsv") == [("R25BK0001", "00")]
+    assert _keys_from_file(work_dir / "method_new_candidate_keys.tsv") == [("R25BK0002", "00")]
+    assert _snapshot_keys_in(new_candidate_path) == [("R25BK0002", "00")]
     payload = json.loads(diff_path.read_text(encoding="utf-8"))
-    assert "candidate_window" in payload, "후보 창 신규 공고 메타데이터가 필요합니다"
-    window = payload["candidate_window"]
-    assert window["new_count"] == 1
-    assert window["new_keys"] == [{"bid_ntce_no": "R25BK0002", "bid_ntce_ord": "00"}]
-    assert [item["bid_ntce_no"] for item in payload["content_changed"]] == ["R25BK0002"]
-    union_keys = work_dir / "method_union_keys.tsv"
-    assert _keys_from_file(union_keys) == [("R25BK0001", "00"), ("R25BK0002", "00")]
+    assert "candidate_window" not in payload
 
     evidence = evaluate(
         PromotionRequest(
@@ -426,22 +466,93 @@ def test_candidate_new_notice_is_audited_and_reported_in_evidence(
             gold_paths=(gold,),
             gold_comparison_paths=((base_comparison, candidate_comparison),),
             snapshot_diff=diff_path,
+            new_candidate_snapshot=new_candidate_path,
             base_confusion=ConfusionMatrix(_confusion()),
             candidate_confusion=ConfusionMatrix(_confusion()),
         )
     )
     new_check = next(
-        check for check in evidence["checks"] if check["id"] == "candidate_new_notices"
+        check for check in evidence["checks"] if check["id"] == "new_candidate_gold_regression"
+    )
+    assert new_check["count"] == 0
+    assert new_check["result"] == "ok"
+    variation = evidence["data_variation"]["new_candidate_only"]
+    assert variation["count"] == 1
+    assert variation["path"] == str(new_candidate_path)
+    assert variation["verdicts"]["block_code"] == {"MANUAL_EVALUATION": 1}
+    assert evidence["result"] == "promoted"
+
+
+def test_new_candidate_gold_wrong_rejects_promotion(tmp_path: Path) -> None:
+    """후보 신규 공고가 정답 세트에서 오판이면 기존 미정답이어도 거부합니다."""
+    from dataclasses import fields
+
+    from src.app.services.judge.evaluate import (
+        ConfusionMatrix,
+        PromotionRequest,
+        evaluate,
+    )
+
+    assert "new_candidate_snapshot" in {field.name for field in fields(PromotionRequest)}
+    gold = _write_json(tmp_path / "gold.json", [{"key": "R25|BK0002|00", "source": "human"}])
+    base_comparison = _write_json(
+        tmp_path / "base_comparison.json",
+        {
+            "cases": [
+                {
+                    "key": "R25|BK0002|00",
+                    "expected": "qualification",
+                    "actual": "not_qualification",
+                }
+            ]
+        },
+    )
+    candidate_comparison = _write_json(
+        tmp_path / "candidate_comparison.json",
+        {
+            "cases": [
+                {
+                    "key": "R25|BK0002|00",
+                    "expected": "qualification",
+                    "actual": "not_qualification",
+                }
+            ]
+        },
+    )
+    snapshot = _write_json(tmp_path / "diff.json", _snapshot_payload())
+    baseline = _write_text(tmp_path / "baseline.tsv", "bid_ntce_no\tverdict\n")
+    new_candidate = _write_text(
+        tmp_path / "new_candidate_only.tsv",
+        _snapshot_tsv([("R25BK0002", "00")], block_code="MANUAL_EVALUATION"),
+    )
+
+    evidence = evaluate(
+        PromotionRequest(
+            domain="method_reclass",
+            rule_version="r15",
+            base_version="r14",
+            branch="b",
+            commit="c",
+            baseline_snapshot=baseline,
+            gold_paths=(gold,),
+            gold_comparison_paths=((base_comparison, candidate_comparison),),
+            snapshot_diff=snapshot,
+            new_candidate_snapshot=new_candidate,
+            base_confusion=ConfusionMatrix(_confusion()),
+            candidate_confusion=ConfusionMatrix(_confusion()),
+        )
+    )
+
+    gold_check = next(check for check in evidence["checks"] if check["id"] == "gold_regression")
+    assert gold_check["count"] == 0
+    new_check = next(
+        check for check in evidence["checks"] if check["id"] == "new_candidate_gold_regression"
     )
     assert new_check["count"] == 1
-    assert new_check["result"] == "ok"
-    snapshot_check = next(
-        check for check in evidence["checks"] if check["id"] == "snapshot_unexpected"
-    )
-    assert snapshot_check["count"] == 1
-    assert snapshot_check["result"] == "not_met"
+    assert new_check["result"] == "not_met"
     assert evidence["result"] == "rejected"
-    assert "snapshot_unexpected" in evidence["rejection_reasons"]
+    assert "new_candidate_gold_regression" in evidence["rejection_reasons"]
+    assert evidence["data_variation"]["new_candidate_only"]["count"] == 1
 
 
 def test_missing_base_eval_report_rejects_promotion(tmp_path: Path) -> None:
@@ -633,6 +744,7 @@ def _method_request(
     base_cases: list[dict[str, str]],
     candidate_cases: list[dict[str, str]],
     snapshot_payload: dict[str, Any] | None = None,
+    new_candidate_snapshot: Path | None = None,
 ) -> Any:
     from src.app.services.judge.evaluate import ConfusionMatrix, PromotionRequest
 
@@ -643,19 +755,22 @@ def _method_request(
     )
     snapshot = _write_json(tmp_path / "diff.json", snapshot_payload or _snapshot_payload())
     baseline = _write_text(tmp_path / "baseline.tsv", "bid_ntce_no\tverdict\n")
-    return PromotionRequest(
-        domain="method_reclass",
-        rule_version="r15",
-        base_version="r14",
-        branch="b",
-        commit="c",
-        baseline_snapshot=baseline,
-        gold_paths=(gold,),
-        gold_comparison_paths=((base_comparison, candidate_comparison),),
-        snapshot_diff=snapshot,
-        base_confusion=ConfusionMatrix(_confusion()),
-        candidate_confusion=ConfusionMatrix(_confusion()),
-    )
+    kwargs: dict[str, Any] = {
+        "domain": "method_reclass",
+        "rule_version": "r15",
+        "base_version": "r14",
+        "branch": "b",
+        "commit": "c",
+        "baseline_snapshot": baseline,
+        "gold_paths": (gold,),
+        "gold_comparison_paths": ((base_comparison, candidate_comparison),),
+        "snapshot_diff": snapshot,
+        "base_confusion": ConfusionMatrix(_confusion()),
+        "candidate_confusion": ConfusionMatrix(_confusion()),
+    }
+    if new_candidate_snapshot is not None:
+        kwargs["new_candidate_snapshot"] = new_candidate_snapshot
+    return PromotionRequest(**kwargs)
 
 
 def test_pre_existing_gold_miss_is_not_regression(tmp_path: Path) -> None:
