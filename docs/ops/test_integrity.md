@@ -60,7 +60,17 @@ tests_modifiable:
 1. `git config orca.capsule` 로 활성 Capsule 경로 조회
 2. Capsule 이 없으면 일반 커밋으로 통과
 3. Capsule 이 있으면 `allowed_write_files`, `tests_modifiable` 읽기
-4. staged 파일 검사 (규칙 1~6 모두 적용)
+4. staged 파일 검사 (규칙 1~7 모두 적용)
+
+### 병합 커밋 예외 (규칙 7)
+
+작업 브랜치에서 `main` 을 병합할 때는 `main` 에서 들어온 파일이 함께 staged 됩니다. 이 파일은 Capsule 의 `allowed_write_files` 범위 밖이지만 작업자가 수정한 것이 아니므로 그대로 거부하면 병합 커밋을 만들 수 없습니다.
+
+- `git rev-parse --git-path MERGE_HEAD` 로 병합 중인지 확인합니다 (`MERGE_HEAD` 파일 존재).
+- 각 staged 파일의 인덱스 blob(`:<경로>`)과 `MERGE_HEAD:<경로>` 의 blob 을 비교해 같으면 범위 검사와 시험 무결성 검사에서 제외합니다.
+- 삭제는 인덱스와 `MERGE_HEAD` 양쪽에 blob 이 없을 때 같은 것으로 봅니다.
+- 내용이 다르면(충돌 해소 등으로 손댄 파일) 기존대로 범위 검사와 시험 무결성 검사를 적용합니다.
+- 병합이 아닌 일반 커밋에서는 규칙 7 이 적용되지 않아 기존 동작과 같습니다.
 
 ### 2. CI 검사 (수동/파이프라인)
 
@@ -178,3 +188,4 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 2026-12-19 | 1.2.0 | 줄 수가 같은 의미상 단언 약화(`assert x == 3` → `assert True`) 탐지 추가 |
 | 2026-12-19 | 1.3.0 | 비교식 약화(`assert x == 3` → `assert x > 0`)와 import 별칭 skip/xfail 호출 탐지 추가 |
 | 2026-12-19 | 1.4.0 | 탐지 한계(휴리스틱 미탐 범위) 단락 추가 |
+| 2026-12-19 | 1.5.0 | 병합 중(MERGE_HEAD 존재) MERGE_HEAD 와 같은 파일을 범위 검사·시험 무결성 검사에서 제외하는 규칙 7 추가 |
