@@ -68,6 +68,16 @@ class TestTierFloorFromScope:
         """.agents/skills/**는 routine"""
         assert tier_floor_from_scope([".agents/skills/my-skill/SKILL.md"]) == "routine"
 
+    def test_core_script_paths_beat_generic_scripts_pattern(self):
+        """구체적 core 스크립트 패턴은 scripts/** routine 보다 먼저 적용된다."""
+        assert tier_floor_from_scope(["scripts/judge_autopilot.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/judge_review_loop.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/sync_model_files.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/check_vulnerability_allowlist.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/backup_db.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/restore_db.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/orca_taskctl.py"]) == "routine"
+
     def test_docker_compose_returns_core(self):
         """docker-compose*.yml은 core"""
         assert tier_floor_from_scope(["docker-compose.yml"]) == "core"
@@ -455,6 +465,36 @@ class TestValidateIntentRiskTier:
         assert ok is False
         assert "orca CLI" in msg
 
+    @patch("scripts.orca_risk_tier.subprocess.run")
+    def test_explicit_run_id_skips_run_current_subprocess(self, mock_run):
+        """명시 run_id 가 있으면 orca run-current 를 호출하지 않는다."""
+        mock_run.side_effect = AssertionError("run-current 가 호출되면 안 됩니다")
+
+        intent = {
+            "role": "builder",
+            "scope": ["scripts/judge_autopilot.py"],
+            "risk": "high",
+            "tdd": "required",
+        }
+        ok, _msg, detail = validate_intent_risk_tier(intent, run_id="run_explicit")
+        assert ok is True
+        assert detail["run_binding"] == "run_explicit"
+        assert detail["floor_tier"] == "core"
+        mock_run.assert_not_called()
+
+    def test_core_scope_low_risk_rejected(self):
+        """core 스크립트 경로에 낮은 risk 를 적으면 거부한다."""
+        intent = {
+            "role": "builder",
+            "scope": ["scripts/judge_autopilot.py"],
+            "risk": "medium",
+            "tdd": "required",
+        }
+        ok, msg, detail = validate_intent_risk_tier(intent, run_id="run_explicit")
+        assert ok is False
+        assert detail["floor_tier"] == "core"
+        assert "낮습니다" in msg
+
 
 class TestCLI:
     """CLI 진입점 테스트"""
@@ -542,6 +582,85 @@ tdd: required
             text=True,
         )
         assert result.returncode == 2
+
+
+class TestCreateApprovalGate:
+    """orca_taskctl create 의 core 명시 승인 강제 테스트."""
+
+    CORE_INTENT = """schema: ORCA_TASK_INTENT_V1
+role: builder
+objective: >
+  core 판정 스크립트를 수정한다.
+scope:
+  - "scripts/judge_autopilot.py"
+acceptance:
+  - "pytest 통과"
+risk: high
+"""
+
+    def test_create_rejects_core_without_allow_core(self, tmp_path, monkeypatch, capsys):
+        from scripts import orca_taskctl
+
+        intent_file = tmp_path / "core_intent.yaml"
+        intent_file.write_text(self.CORE_INTENT, encoding="utf-8")
+        calls = []
+
+        def mock_run(cmd, cwd=None, timeout=30):
+            calls.append(cmd)
+            return 0, json.dumps({"ok": True, "result": {"taskId": "task_core"}}), ""
+
+        monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
+        code = orca_taskctl.main(
+            [
+                "create",
+                "--intent",
+                str(intent_file),
+                "--run-id",
+                "run_test_core",
+                "--capsule-dir",
+                str(tmp_path / "capsules"),
+                "--json",
+            ]
+        )
+        assert code == 6
+        assert calls == []
+        captured = capsys.readouterr()
+        assert "core_approval_required" in captured.err + captured.out
+        assert not (tmp_path / "capsules" / "task_core").exists()
+
+    def test_create_accepts_core_with_allow_core_and_warns_missing_model(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from scripts import orca_taskctl
+
+        intent_file = tmp_path / "core_intent.yaml"
+        intent_file.write_text(self.CORE_INTENT, encoding="utf-8")
+        calls = []
+
+        def mock_run(cmd, cwd=None, timeout=30):
+            calls.append(cmd)
+            return 0, json.dumps({"ok": True, "result": {"taskId": "task_core_ok"}}), ""
+
+        monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
+        code = orca_taskctl.main(
+            [
+                "create",
+                "--intent",
+                str(intent_file),
+                "--run-id",
+                "run_test_core",
+                "--allow-core",
+                "--skip-skill-receipt",
+                "--capsule-dir",
+                str(tmp_path / "capsules"),
+                "--json",
+            ]
+        )
+        assert code == 0
+        assert len(calls) == 1
+        captured = capsys.readouterr()
+        assert "모델 정보가 없습니다" in captured.err
+        assert (tmp_path / "capsules" / "task_core_ok" / "capsule.yaml").exists()
 
 
 class TestPolicyFile:

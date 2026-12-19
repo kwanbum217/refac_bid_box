@@ -214,12 +214,13 @@ Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)�
 | 1. 쓰기 범위 → 바닥 등급 | `scope_tier_floor` 패턴 매칭으로 최소 등급(`explore`/`routine`/`core`) 판정 |
 | 2. Intent risk → 등급 변환 | `risk_to_tier`: `low`→`explore`, `medium`→`routine`, `high`→`core` |
 | 3. 하한 검사 | `reject_below_floor`: Intent 등급 < 바닥 등급이면 거부 (종료 코드 6) |
-| 4. Run 바인딩 확인 | `orca orchestration run-current --json` 으로 바인딩된 Run 존재 여부 확인 |
+| 4. Run 바인딩 확인 | `run_id` 명시 시 `run-current` 생략, 미지정 시 `orca orchestration run-current --json` 조회 (실패하면 `create` 는 경고 후 진행) |
 | 5. 예외 처리 | 리뷰어 역할은 항상 `explore`, 문서 전용 면제(`tdd: exempt(문서)` + `docs/**`)는 `explore` 허용 |
+| 6. 승인 수준 강제 | `core` 등급은 `--allow-core` 명시 승인 필수 (없으면 종료 코드 6), 모델 하한 미달/미기재는 경고 |
 
 **종료 코드**:
 - 0: 검증 통과
-- 6: 위험 등급 하한 미달 또는 Run 바인딩 없음
+- 6: 위험 등급 하한 미달 또는 core `--allow-core` 미승인
 
 **스킵 옵션**: `--skip-risk-tier` (운영 Intent 에서 비권장)
 

@@ -16,9 +16,9 @@
 
 | 위반 유형 | 설명 | 탐지 방식 |
 |-----------|------|-----------|
-| **assert 줄 삭제** | `assert ...` 로 시작하는 줄이 삭제됨 | diff `-` 줄에서 패턴 매칭 |
-| **pytest.mark.skip 추가** | `@pytest.mark.skip`, `skipif`, `xfail` 데코레이터가 새로 추가됨 | diff `+` 줄에서 패턴 매칭 |
-| **시험 함수 삭제** | `def test_...` 또는 `async def test_...` 정의가 삭제되고 다시 추가되지 않음 | 삭제된 함수명이 추가된 줄에 없음 |
+| **assert 줄 순감소** | `assert` 줄이 추가보다 많이 삭제되어 단언이 약화됨. 단언 교체/강화(`assert a` → `assert a and b`)는 허용 | diff `-` / `+` assert 줄 개수 비교 |
+| **pytest.mark.skip / 본문 skip 추가** | `@pytest.mark.skip`, `skipif`, `xfail` 데코레이터 또는 시험 함수 본문에 `pytest.skip(...)` / `pytest.xfail(...)` 호출이 추가됨 | diff `+` 줄 패턴 매칭 |
+| **시험 함수 실삭제** | 시험 함수가 삭제되고 같은 본문의 함수가 새 이름으로 추가되지 않음. 본문이 동일한 이름 변경은 허용 | 삭제/추가 함수명 + Git blob AST 본문 동일성 비교 |
 
 ---
 
@@ -139,6 +139,11 @@ tests_modifiable:
 tests/test_example.py: pytest.mark.skip/skipif/xfail 추가 감지 - '@pytest.mark.skip(reason="임시 비활성화")'
 ```
 
+### pytest.skip/skipif/xfail 추가
+```
+tests/test_example.py: pytest.skip/xfail 호출 추가 감지 - 'pytest.skip("임시")'
+```
+
 ### 시험 함수 삭제
 ```
 tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
@@ -162,3 +167,4 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 날짜 | 버전 | 변경 내용 |
 |------|------|-----------|
 | 2026-12-19 | 1.0.0 | 최초 작성 (orca_scope_guard.py, test_integrity_check.py 통합) |
+| 2026-12-19 | 1.1.0 | 단언 강화·함수 이름 변경 오탐 제거, 본문 pytest.skip 호출 탐지 추가 |

@@ -34,7 +34,8 @@ def tier_floor_from_scope(scope: list[str]) -> str:
     """
     Intent 의 쓰기 범위(scope) 리스트로부터 최소 위험 등급(floor)을 판정합니다.
 
-    정책의 scope_tier_floor 목록을 순서대로 평가하여 첫 번째로 매칭되는 패턴의 tier를 반환합니다.
+    정책의 scope_tier_floor 목록을 순서대로 평가하여 첫 번째로 매칭되는 패턴의 tier 를 반환합니다.
+    각 경로별로 판정한 뒤 가장 높은 tier 를 전체 floor 로 선택합니다.
     scope가 비어 있으면 'explore'를 반환합니다.
 
     Args:
@@ -72,7 +73,7 @@ def tier_floor_from_scope(scope: list[str]) -> str:
                 if tier_value > max_tier_value:
                     max_tier_value = tier_value
                     max_tier_name = tier
-                break  # 첫 매칭 패턴만 사용 (순서 중요)
+                break  # 정책 순서상 첫 매칭 패턴을 적용 (구체적 패턴 우선)
 
     return max_tier_name
 
@@ -104,6 +105,21 @@ def tier_value(tier: str) -> int:
     """
     policy = load_policy()
     return policy.get("tier_order", {"explore": 1, "routine": 2, "core": 3}).get(tier, 2)
+
+
+def get_tier_policy(tier: str) -> dict[str, Any]:
+    """등급명에 해당하는 정책 항목(approval_level, min_model_tier 등)을 반환합니다."""
+    policy = load_policy()
+    tiers = policy.get("tiers", [])
+    if isinstance(tiers, list):
+        for entry in tiers:
+            if isinstance(entry, dict) and entry.get("name") == tier:
+                return entry
+    elif isinstance(tiers, dict):
+        entry = tiers.get(tier)
+        if isinstance(entry, dict):
+            return entry
+    return {}
 
 
 def reject_below_floor(intent_risk: str, floor_tier: str) -> tuple[bool, str]:
@@ -184,12 +200,16 @@ def check_run_binding() -> tuple[bool, str]:
         return False, f"Run 바인딩 확인 중 예외 발생: {e}"
 
 
-def validate_intent_risk_tier(intent: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+def validate_intent_risk_tier(
+    intent: dict[str, Any], run_id: str | None = None
+) -> tuple[bool, str, dict[str, Any]]:
     """
     Intent 의 위험 등급을 정책에 따라 종합 검증합니다.
 
     Args:
         intent: 파싱된 Intent 딕셔너리
+        run_id: 명시적으로 전달된 Run ID. 기본 자리표시자(run_auto)가 아니면
+            orca CLI 를 호출하지 않고 그 값을 바인딩으로 인정합니다.
 
     Returns:
         (통과 여부, 메시지, 상세 정보 dict)
@@ -259,8 +279,11 @@ def validate_intent_risk_tier(intent: dict[str, Any]) -> tuple[bool, str, dict[s
             },
         )
 
-    # 3. Run 코디네이터 바인딩 검증
-    binding_ok, binding_msg = check_run_binding()
+    # 3. Run 코디네이터 바인딩 검증 (명시 run_id 는 subprocess 없이 격리)
+    if run_id and run_id not in ("", "run_auto"):
+        binding_ok, binding_msg = True, run_id
+    else:
+        binding_ok, binding_msg = check_run_binding()
     if not binding_ok:
         return (
             False,
@@ -271,6 +294,7 @@ def validate_intent_risk_tier(intent: dict[str, Any]) -> tuple[bool, str, dict[s
                 "intent_risk": intent_risk,
                 "scope": scope,
                 "run_binding": binding_msg,
+                "binding_failed": True,
                 "exceptions_applied": exceptions_applied,
             },
         )

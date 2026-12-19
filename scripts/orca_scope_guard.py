@@ -20,6 +20,7 @@ staged 상태의 파일들이 allowed_write_files 범위 내에 있는지 fail-c
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess  # nosec B404 - git 명령 실행용으로만 subprocess 를 가져옵니다
@@ -199,6 +200,74 @@ TEST_FUNC_PATTERN = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)")
 # 클래스 내 메서드도 포함 (class Test* 내의 def test_*)
 CLASS_TEST_FUNC_PATTERN = re.compile(r"^\s+(?:async\s+)?def\s+(test_\w+)")
 
+# pytest.skip()/xfail() 본문 인라인 호출 패턴 (decorator mark 와 별개)
+PYTEST_RUNTIME_SKIP_PATTERN = re.compile(r"\bpytest\.(skip|xfail)\s*\(")
+
+
+def _git_show(repo: Path, revision: str, path: str) -> str | None:
+    """지정 revision 의 파일 본문을 반환합니다. revision ':' 는 Git 인덱스를 뜻합니다."""
+    try:
+        proc = subprocess.run(  # nosec B603 B607
+            ["git", "-C", str(repo), "show", f"{revision}{path}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return proc.stdout
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
+
+
+def _extract_test_function_bodies(source: str | None) -> dict[str, str] | None:
+    """시험 함수 이름 -> 정규화된 본문 AST dump 매핑을 반환합니다."""
+    if source is None:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    bodies: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+            "test_"
+        ):
+            module = ast.Module(body=list(node.body), type_ignores=[])
+            bodies[node.name] = ast.dump(module, include_attributes=False)
+    return bodies
+
+
+def _collect_test_func_names(lines: list[str]) -> set[str]:
+    names: set[str] = set()
+    for line in lines:
+        for pattern in (TEST_FUNC_PATTERN, CLASS_TEST_FUNC_PATTERN):
+            match = pattern.match(line)
+            if match:
+                names.add(match.group(1))
+    return names
+
+
+def _detect_function_deletions(
+    deleted_lines: list[str],
+    added_lines: list[str],
+    old_bodies: dict[str, str] | None,
+    new_bodies: dict[str, str] | None,
+) -> list[str]:
+    """삭제된 시험 함수 중 본문까지 사라진 함수 이름을 반환합니다(순수 이름 변경은 허용)."""
+    deleted_names = _collect_test_func_names(deleted_lines)
+    added_names = _collect_test_func_names(added_lines)
+    removed = sorted(deleted_names - added_names)
+    if not removed:
+        return []
+    if old_bodies is not None and new_bodies is not None:
+        remaining_bodies = set(new_bodies.values())
+        return [name for name in removed if old_bodies.get(name) not in remaining_bodies]
+    # Git 본문을 읽지 못한 경우: 새 시험 함수가 없을 때만 삭제로 간주한다.
+    if added_names:
+        return []
+    return removed
+
 
 def get_staged_diff(repo: Path, path: str) -> str:
     """staged 파일의 diff 내용을 반환합니다."""
@@ -228,14 +297,12 @@ def check_test_integrity_violations(
 ) -> list[str]:
     """
     기존 tests/ 파일의 무결성 위반을 검사합니다.
-    - assert 줄 삭제
-    - pytest.mark.skip/skipif/xfail 추가
-    - 시험 함수 삭제
+    - assert 줄 순감소 삭제 (강화/교체는 허용)
+    - pytest.mark.skip/skipif/xfail 또는 본문 pytest.skip/xfail 추가
+    - 본문까지 사라진 시험 함수 삭제 (본문 동일 이름 변경은 허용)
     tests_modifiable 에 선언된 파일은 통과시킵니다.
     """
     violations = []
-
-    # tests_modifiable 정규화 (경로 구분자 통일)
     modifiable_set = {p.replace("\\", "/") for p in tests_modifiable}
 
     for entry in staged_files:
@@ -243,16 +310,10 @@ def check_test_integrity_violations(
             status, path = entry.split("\t", 1)
         else:
             status, path = "", entry
-
-        # 새로 추가된 시험 파일은 기존 시험 보호 대상이 아니다
         if status == "A":
             continue
-
-        # tests/ 아래 .py 파일만 검사
         if not is_test_file(path):
             continue
-
-        # tests_modifiable 에 선언된 파일은 건너뜀
         if path in modifiable_set:
             continue
 
@@ -260,61 +321,65 @@ def check_test_integrity_violations(
         if not diff:
             continue
 
-        # diff 파싱: 삭제된 줄(-)과 추가된 줄(+) 분석
-        deleted_lines = []
-        added_lines = []
-
-        for line in diff.splitlines():
-            if line.startswith("---") or line.startswith("+++") or line.startswith("@@"):
-                continue
-            if line.startswith("-"):
-                deleted_lines.append(line[1:])
-            elif line.startswith("+"):
-                added_lines.append(line[1:])
-
-        # 1. assert 줄 삭제 검사
-        for deleted in deleted_lines:
-            if ASSERT_PATTERN.match(deleted):
-                violations.append(f"{path}: assert 줄 삭제 감지 - '{deleted.strip()}'")
-                break  # 파일당 하나만 보고
-
-        # 2. pytest.mark.skip/skipif/xfail 추가 검사
-        for added in added_lines:
-            if PYTEST_MARK_SKIP_PATTERN.search(added) or PYTEST_MARK_SKIP_DECORATOR_PATTERN.match(
-                added
-            ):
-                violations.append(
-                    f"{path}: pytest.mark.skip/skipif/xfail 추가 감지 - '{added.strip()}'"
-                )
-                break
-
-        # 3. 시험 함수 삭제 검사 (삭제된 줄에서 test_ 함수 정의가 사라진 경우)
-        # diff 에서 함수 정의 줄이 삭제되었는지 확인
-        deleted_test_funcs = []
-        for deleted in deleted_lines:
-            match = TEST_FUNC_PATTERN.match(deleted)
-            if match:
-                deleted_test_funcs.append(match.group(1))
-            match = CLASS_TEST_FUNC_PATTERN.match(deleted)
-            if match:
-                deleted_test_funcs.append(match.group(1))
-
-        # 추가된 줄에도 같은 함수 이름이 없으면 진짜 삭제로 간주
-        added_test_funcs = set()
-        for added in added_lines:
-            match = TEST_FUNC_PATTERN.match(added)
-            if match:
-                added_test_funcs.add(match.group(1))
-            match = CLASS_TEST_FUNC_PATTERN.match(added)
-            if match:
-                added_test_funcs.add(match.group(1))
-
-        for func_name in deleted_test_funcs:
-            if func_name not in added_test_funcs:
-                violations.append(f"{path}: 시험 함수 '{func_name}' 삭제 감지")
-                break
-
+        deleted_lines, added_lines = _split_diff_lines(diff)
+        _append_integrity_violations(
+            path,
+            violations,
+            deleted_lines,
+            added_lines,
+            _git_show(repo, "HEAD:", path),
+            _git_show(repo, ":", path),
+        )
     return violations
+
+
+def _split_diff_lines(diff: str) -> tuple[list[str], list[str]]:
+    deleted_lines: list[str] = []
+    added_lines: list[str] = []
+    for line in diff.splitlines():
+        if line.startswith("---") or line.startswith("+++") or line.startswith("@@"):
+            continue
+        if line.startswith("-"):
+            deleted_lines.append(line[1:])
+        elif line.startswith("+"):
+            added_lines.append(line[1:])
+    return deleted_lines, added_lines
+
+
+def _append_integrity_violations(
+    path: str,
+    violations: list[str],
+    deleted_lines: list[str],
+    added_lines: list[str],
+    old_source: str | None,
+    new_source: str | None,
+) -> None:
+    # 1. assert 줄 삭제: 순감소가 있을 때만 위반(교체/강화는 허용)
+    deleted_asserts = [line for line in deleted_lines if ASSERT_PATTERN.match(line)]
+    added_asserts = [line for line in added_lines if ASSERT_PATTERN.match(line)]
+    if len(deleted_asserts) > len(added_asserts):
+        violations.append(f"{path}: assert 줄 삭제 감지 - '{deleted_asserts[0].strip()}'")
+
+    # 2. pytest.mark.skip 또는 본문 pytest.skip()/xfail() 추가
+    for added in added_lines:
+        stripped = added.strip()
+        if stripped.startswith(("#", '"', "'")):
+            continue
+        if PYTEST_MARK_SKIP_PATTERN.search(added) or PYTEST_MARK_SKIP_DECORATOR_PATTERN.match(
+            added
+        ):
+            violations.append(f"{path}: pytest.mark.skip/skipif/xfail 추가 감지 - '{stripped}'")
+            break
+        if PYTEST_RUNTIME_SKIP_PATTERN.search(added):
+            violations.append(f"{path}: pytest.skip/xfail 호출 추가 감지 - '{stripped}'")
+            break
+
+    # 3. 시험 함수 삭제 (본문 동일성으로 이름 변경은 허용)
+    old_bodies = _extract_test_function_bodies(old_source)
+    new_bodies = _extract_test_function_bodies(new_source)
+    for func_name in _detect_function_deletions(deleted_lines, added_lines, old_bodies, new_bodies):
+        violations.append(f"{path}: 시험 함수 '{func_name}' 삭제 감지")
+        break
 
 
 def check_scope(

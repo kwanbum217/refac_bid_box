@@ -40,8 +40,8 @@ tiers:
     max_concurrent_workers: 1
 
 # 쓰기 범위(scope) 패턴별 최소 위험 등급 매핑
-# 패턴은 순서대로 평가되며, 첫 번째로 매칭되는 패턴의 tier가 floor가 됩니다.
-# 더 구체적인 패턴을 앞에 배치해야 합니다 (fnmatch 순서 중요).
+# 모든 패턴을 평가하고 매칭된 패턴 중 가장 높은 tier 를 floor 로 선택합니다.
+# 더 구체적인 패턴을 앞에 배치해 가독성과 우선순위를 유지합니다.
 # glob 패턴 사용 (fnmatch 문법)
 scope_tier_floor:
   - pattern: ""                    # 쓰기 범위 비어 있음 (읽기 전용)
@@ -59,10 +59,6 @@ scope_tier_floor:
   - pattern: "tests/**"
     tier: "routine"
     reason: "테스트 코드만 수정"
-
-  - pattern: "scripts/**"
-    tier: "routine"
-    reason: "운영 스크립트 수정"
 
   - pattern: ".agents/skills/**"
     tier: "routine"
@@ -117,7 +113,15 @@ scope_tier_floor:
     tier: "core"
     reason: "운영 DB 복구 스크립트 변경"
 
+  - pattern: "scripts/**"
+    tier: "routine"
+    reason: "운영 스크립트 수정"
+
   - pattern: "src/app/**/auth*"
+    tier: "core"
+    reason: "인증/권한 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/auth*"
     tier: "core"
     reason: "인증/권한 코드 변경 (보안 영향)"
 

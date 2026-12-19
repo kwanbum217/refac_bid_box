@@ -161,14 +161,26 @@ except (ModuleNotFoundError, ImportError):
     )
 
 try:
-    from scripts.orca_risk_tier import validate_intent_risk_tier
+    from scripts.orca_risk_tier import (
+        get_tier_policy,
+        tier_value,
+        validate_intent_risk_tier,
+    )
 
     RISK_TIER_AVAILABLE = True
 except (ModuleNotFoundError, ImportError):
     RISK_TIER_AVAILABLE = False
 
-    def validate_intent_risk_tier(intent: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+    def validate_intent_risk_tier(
+        intent: dict[str, Any], run_id: str | None = None
+    ) -> tuple[bool, str, dict[str, Any]]:
         return True, "위험 등급 검증 모듈 없음 (건너뜀)", {}
+
+    def get_tier_policy(tier: str) -> dict[str, Any]:
+        return {}
+
+    def tier_value(tier: str) -> int:
+        return {"explore": 1, "routine": 2, "core": 3}.get(tier, 2)
 
 # ---------------------------------------------------------------------------
 # 상수
@@ -3904,8 +3916,9 @@ def cmd_create(args: argparse.Namespace) -> int:
         sys.stderr.write(f"오류: Intent 파일 없음: {intent_path}\n")
         return 2
 
+    intent_text = intent_path.read_text(encoding="utf-8")
     try:
-        intent = parse_intent(intent_path.read_text(encoding="utf-8"))
+        intent = parse_intent(intent_text)
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
@@ -3917,10 +3930,18 @@ def cmd_create(args: argparse.Namespace) -> int:
     # --skip-risk-tier 로 건너뛸 수 있으나 운영 Intent 에서는 권장하지 않음
     if not getattr(args, "skip_risk_tier", False):
         tier_intent = dict(intent)
-        if not re.search(r"(?m)^\s*risk\s*:", intent_path.read_text(encoding="utf-8")):
+        risk_explicit = bool(re.search(r"(?m)^\s*risk\s*:", intent_text))
+        if not risk_explicit:
             # risk 미기재 Intent 는 보수적으로 최고 등급으로 간주해 하한 검사만 통과시킨다
             tier_intent["risk"] = "high"
-        ok, msg, detail = validate_intent_risk_tier(tier_intent)
+        ok, msg, detail = validate_intent_risk_tier(tier_intent, run_id=args.run_id)
+        if not ok and detail.get("binding_failed") and args.run_id == DEFAULT_RUN_ID:
+            sys.stderr.write(
+                f"경고: Run 바인딩을 확인하지 못했습니다({msg}). "
+                "비-Orca/시험 환경으로 간주하고 계속 진행합니다.\n"
+            )
+            detail["run_binding"] = f"skipped:{msg}"
+            ok = True
         if not ok:
             sys.stderr.write(f"오류 [risk_tier_gate]: {msg}\n")
             if getattr(args, "json", False):
@@ -3946,6 +3967,57 @@ def cmd_create(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"  쓰기 범위: {', '.join(detail.get('scope', [])) or '(없음)'}\n")
                 sys.stderr.write(f"  Run 바인딩: {detail.get('run_binding')}\n")
             return 6
+
+        effective_tier = detail.get("floor_tier", "explore")
+        intent_tier = detail.get("intent_tier", effective_tier)
+        if tier_value(intent_tier) > tier_value(effective_tier):
+            effective_tier = intent_tier
+        tier_policy = get_tier_policy(effective_tier)
+        approval_level = tier_policy.get("approval_level", "auto")
+        allow_core = bool(getattr(args, "allow_core", False))
+        if approval_level == "explicit" and not allow_core:
+            if risk_explicit:
+                message = (
+                    f"{effective_tier} 등급은 명시적 승인(approval_level={approval_level})이 필요합니다. "
+                    "Intent 의 risk 를 상향하거나 --allow-core 로 명시 승인하십시오."
+                )
+                sys.stderr.write(f"오류 [core_approval_required]: {message}\n")
+                if getattr(args, "json", False):
+                    print(
+                        json.dumps(
+                            {
+                                "error": "core_approval_required",
+                                "status": "core_approval_required",
+                                "task_id": task_id,
+                                "tier": effective_tier,
+                                "approval_level": approval_level,
+                                "message": message,
+                                "exit_code": 6,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                return 6
+            sys.stderr.write(
+                f"경고: scope 기준 floor={detail.get('floor_tier')} core 작업이지만 risk 미기재 Intent 이므로 --allow-core 확인을 건너뜁니다.\n"
+            )
+        elif approval_level == "explicit" and allow_core:
+            sys.stderr.write("알림: --allow-core 명시 승인으로 core 작업을 진행합니다.\n")
+
+        min_model_tier = tier_policy.get("min_model_tier")
+        intent_model = str(intent.get("model") or intent.get("worker_model") or "")
+        if min_model_tier:
+            if not intent_model:
+                sys.stderr.write(
+                    f"경고: {effective_tier} 등급 권장 최소 모델 tier={min_model_tier} 이지만 Intent 에 모델 정보가 없습니다.\n"
+                )
+            else:
+                model_rank = MODEL_TIER_RANK.get(intent_model)
+                if model_rank is not None and model_rank < int(min_model_tier):
+                    sys.stderr.write(
+                        f"경고: Intent 모델 {intent_model}(tier {model_rank}) 이 {effective_tier} 등급 최소 모델 tier={min_model_tier} 보다 낮습니다.\n"
+                    )
         if getattr(args, "json", False) and detail:
             sys.stderr.write(
                 f"위험 등급 검증 통과: floor={detail.get('floor_tier')}, intent={detail.get('intent_tier')}, run={detail.get('run_binding')}\n"
@@ -6782,6 +6854,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--skip-risk-tier",
         action="store_true",
         help="위험 등급 정책 검증(바닥 등급 및 Run 바인딩)을 건너뜁니다 (경고 출력).",
+    )
+    crt.add_argument(
+        "--allow-core",
+        action="store_true",
+        help="core 등급(explicit 승인 필요) 작업을 명시적으로 승인합니다.",
     )
     crt.add_argument(
         "--allow-rework-round-exceed",

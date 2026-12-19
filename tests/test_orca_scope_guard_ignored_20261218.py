@@ -296,14 +296,12 @@ def test_case_b():
         assert any("시험 함수" in v and "test_case_b" in v for v in violations)
 
     def test_allows_test_function_rename(self, tmp_path):
-        """시험 함수 이름 변경(삭제+추가)은 현재 구현에서 삭제로 감지됨.
-        향후 바디 비교로 리팩토링 시 개선 예정."""
+        """본문이 동일한 시험 함수 이름 변경은 삭제로 오탐하지 않는다."""
         original = """def test_old_name():
     assert True
 """
         repo, test_file = self._setup_repo_with_test(tmp_path, original)
 
-        # 이름 변경 (삭제 + 추가)
         modified = """def test_new_name():
     assert True
 """
@@ -312,10 +310,47 @@ def test_case_b():
 
         staged = ["M\ttests/test_example.py"]
         violations = check_test_integrity_violations(repo, staged, [])
-        # 현재 구현: 함수명이 다르므로 삭제로 감지 (1건)
+        assert violations == []
+
+    def test_allows_assert_strengthening(self, tmp_path):
+        """단언 교체/강화는 삭제로 오탐하지 않는다."""
+        original = """def test_something():
+    result = 2
+    assert result == 2
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        modified = """def test_something():
+    result = 2
+    assert result == 2 and result > 0
+    assert isinstance(result, int)
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+
+        staged = ["M\ttests/test_example.py"]
+        violations = check_test_integrity_violations(repo, staged, [])
+        assert violations == []
+
+    def test_rejects_pytest_skip_call_inside_body(self, tmp_path):
+        """시험 함수 본문의 pytest.skip() 호출 추가를 거부한다."""
+        original = """def test_something():
+    assert True
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        skip_call = "pytest." + 'skip("임시 건너뜀")'
+        modified = f"""def test_something():
+    {skip_call}
+    assert True
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+
+        staged = ["M\ttests/test_example.py"]
+        violations = check_test_integrity_violations(repo, staged, [])
         assert len(violations) == 1
-        assert "시험 함수" in violations[0]
-        assert "test_old_name" in violations[0]
+        assert "pytest.skip" in violations[0]
 
     def test_allows_tests_modifiable_declared(self, tmp_path):
         """tests_modifiable 에 선언된 파일은 허용."""
