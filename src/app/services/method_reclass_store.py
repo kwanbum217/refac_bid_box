@@ -21,7 +21,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect, select, tuple_
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
@@ -158,12 +158,27 @@ def upsert_reclassifications(db: Session, rows: Sequence[Mapping[str, Any]]) -> 
     return len(payload)
 
 
+def _existing_key_count(db: Session, keys: Sequence[tuple[str, str, str]]) -> int:
+    """주어진 (공고번호, 차수, 규칙 버전) 키에 이미 존재하는 행 수를 셉니다."""
+    model = NoticeMethodReclassification
+    stmt = select(func.count(model.id)).where(
+        tuple_(model.bid_ntce_no, model.bid_ntce_ord, model.rule_version).in_(keys)
+    )
+    return int(db.execute(stmt).scalar_one() or 0)
+
+
 def insert_reclassifications_if_absent(db: Session, rows: Sequence[Mapping[str, Any]]) -> int:
     """충돌 시 기존 행을 바꾸지 않고 판정 행을 추가합니다.
 
     쓰기 자체가 원자적인 insert-only 연산이므로, 호출 전 조회와 쓰기 사이에 다른
     세션이 같은 (공고번호, 차수, 규칙 버전) 행을 먼저 넣어도 그 행은 바뀌지
     않습니다. 실제로 삽입된 행 수를 돌려줍니다.
+
+    MySQL 은 SQLAlchemy 가 CLIENT_FOUND_ROWS 를 켜므로 ON DUPLICATE KEY UPDATE 의
+    rowcount 가 중복 행도 1 로 셉니다. 그래서 넣기 전에 이번 배치의 고유 키 중
+    이미 있는 키를 한 번 세어 `고유 키 수 - 기존 키 수` 를 실제 삽입 건수로 씁니다.
+    이 셈은 조회와 적재 사이에 다른 세션이 같은 키를 먼저 넣으면 그 키를 이번 적재의
+    삽입으로 과대 계산할 수 있습니다(행 자체는 ON DUPLICATE KEY UPDATE 가 보존).
     """
     if not rows:
         return 0
@@ -175,18 +190,25 @@ def insert_reclassifications_if_absent(db: Session, rows: Sequence[Mapping[str, 
     for start in range(0, len(payload), BATCH_ROWS):
         chunk = payload[start : start + BATCH_ROWS]
         if dialect in ("mysql", "mariadb"):
+            keys = list(
+                dict.fromkeys(
+                    (row["bid_ntce_no"], row["bid_ntce_ord"], row["rule_version"]) for row in chunk
+                )
+            )
+            existing = _existing_key_count(db, keys)
             mysql_stmt = mysql_insert(NoticeMethodReclassification).values(chunk)
             mysql_stmt = mysql_stmt.on_duplicate_key_update(
                 **{name: mysql_stmt.inserted[name] for name in UPSERT_KEY_COLUMNS}
             )
-            result = db.execute(mysql_stmt)
+            db.execute(mysql_stmt)
+            inserted += max(len(keys) - existing, 0)
         else:
             sqlite_stmt = sqlite_insert(NoticeMethodReclassification).values(chunk)
             sqlite_stmt = sqlite_stmt.on_conflict_do_nothing(
                 index_elements=list(UPSERT_KEY_COLUMNS)
             )
             result = db.execute(sqlite_stmt)
-        inserted += max(int(getattr(result, "rowcount", 0) or 0), 0)
+            inserted += max(int(getattr(result, "rowcount", 0) or 0), 0)
 
     db.commit()
     return inserted

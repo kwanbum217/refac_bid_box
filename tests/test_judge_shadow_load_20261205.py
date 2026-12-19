@@ -531,6 +531,10 @@ def test_mysql_insert_only_sql_only_self_assigns_key_columns() -> None:
     class FakeResult:
         rowcount = 1
 
+    class FakeSelectResult:
+        def scalar_one(self) -> int:
+            return 0
+
     class FakeSession:
         def __init__(self) -> None:
             self.statement = None
@@ -540,6 +544,8 @@ def test_mysql_insert_only_sql_only_self_assigns_key_columns() -> None:
             return SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
 
         def execute(self, statement):
+            if getattr(statement, "is_select", False):
+                return FakeSelectResult()
             self.statement = statement
             return FakeResult()
 

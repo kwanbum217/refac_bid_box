@@ -24,6 +24,8 @@ tests/conftest.py
 
 import hashlib
 import os
+import re
+import uuid
 
 os.environ.setdefault("SKIP_MODEL_LOAD", "true")
 os.environ.setdefault("EMBEDDING_PROVIDER", "default")
@@ -38,7 +40,8 @@ os.environ["NTS_BIZ_STATUS_SERVICE_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -587,3 +590,91 @@ def _reset_login_rate_limit(monkeypatch):
     fake_client = _InMemoryRateLimitClient()
     monkeypatch.setattr(login_rate_limiter._conn, "client", lambda: fake_client)
     return fake_client
+
+
+# MySQL 고유 결함(UNION 콜레이션, 방언 함수)을 실제 MySQL 8 에서 시험하는
+# `mysql_real` 표지용 공용 픽스처. 운영 스키마(`procurement`)는 건드리지 않고
+# `test_mysql_real_*` 전용 스키마를 만들어 시험이 끝나면 DROP 합니다.
+MYSQL_REAL_SCHEMA_PREFIX = "test_mysql_real_"
+_MYSQL_REAL_SCHEMA_NAME_RE = re.compile(rf"^{MYSQL_REAL_SCHEMA_PREFIX}[0-9a-f]{{12}}$")
+_MYSQL_REAL_FORBIDDEN_SCHEMAS = frozenset({"procurement", "mysql", "information_schema"})
+# 운영 테이블 정의를 ORM 모델에서 그대로 복제한다. 외래키 참조 대상이 먼저 오도록 정렬했습니다.
+MYSQL_REAL_TABLES = (
+    "accounts_customuser",
+    "bid_attachment_files",
+    "account_bid_preferences",
+    "account_held_licenses",
+    "bid_risk_findings",
+    "bid_announcement_license_limits",
+    "bid_announcement_participation_regions",
+    "notice_method_reclassifications",
+)
+
+
+def _mysql_real_server_url():
+    raw = os.getenv("MYSQL_TEST_URL")
+    if not raw:
+        pytest.skip("MYSQL_TEST_URL 이 설정되지 않아 mysql_real 테스트를 건너뜁니다.")
+    url = make_url(raw)
+    if url.get_backend_name() != "mysql":
+        pytest.skip("MYSQL_TEST_URL 이 MySQL 방언이 아니어서 mysql_real 테스트를 건너뜁니다.")
+    return url
+
+
+def _unique_mysql_real_schema_name() -> str:
+    name = f"{MYSQL_REAL_SCHEMA_PREFIX}{uuid.uuid4().hex[:12]}"
+    if name in _MYSQL_REAL_FORBIDDEN_SCHEMAS or not _MYSQL_REAL_SCHEMA_NAME_RE.fullmatch(name):
+        raise RuntimeError(f"mysql_real 전용 스키마 이름이 형식과 다릅니다: {name}")
+    return name
+
+
+def _drop_mysql_real_schema(engine: Engine, schema_name: str) -> None:
+    """전용 접두 스키마만 DROP 합니다. 운영 스키마 보호용 가드."""
+    if schema_name in _MYSQL_REAL_FORBIDDEN_SCHEMAS or not _MYSQL_REAL_SCHEMA_NAME_RE.fullmatch(
+        schema_name
+    ):
+        raise RuntimeError(f"mysql_real 전용 스키마가 아니면 DROP 할 수 없습니다: {schema_name}")
+    with engine.begin() as connection:
+        connection.execute(text(f"DROP DATABASE IF EXISTS `{schema_name}`"))
+
+
+@pytest.fixture(scope="session")
+def mysql_real_server_engine() -> Engine:
+    """MYSQL_TEST_URL 이 가리키는 MySQL 서버 연결. 없으면 명시적 사유로 skip 합니다."""
+    url = _mysql_real_server_url()
+    engine = create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as exc:
+        engine.dispose()
+        pytest.skip(f"MySQL 인스턴스에 접속할 수 없어 mysql_real 테스트를 건너뜁니다: {exc}")
+    if engine.dialect.name != "mysql":
+        engine.dispose()
+        pytest.skip("연결된 방언이 MySQL 이 아니어서 mysql_real 테스트를 건너뜁니다.")
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def mysql_real_schema_engine(mysql_real_server_engine: Engine) -> Engine:
+    """운영 테이블 정의를 복제한 `test_mysql_real_*` 전용 스키마 엔진을 만듭니다."""
+    schema_name = _unique_mysql_real_schema_name()
+    with mysql_real_server_engine.begin() as connection:
+        connection.execute(
+            text(
+                f"CREATE DATABASE `{schema_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+        )
+    schema_engine = create_engine(
+        mysql_real_server_engine.url.set(database=schema_name),
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 3},
+    )
+    try:
+        for table_name in MYSQL_REAL_TABLES:
+            Base.metadata.tables[table_name].create(schema_engine, checkfirst=False)
+        yield schema_engine
+    finally:
+        schema_engine.dispose()
+        _drop_mysql_real_schema(mysql_real_server_engine, schema_name)
