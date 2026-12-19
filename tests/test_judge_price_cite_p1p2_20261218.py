@@ -45,6 +45,25 @@ def test_eligible_screening_sentence_does_not_confirm_price_only(notice_id, text
     assert not (verdict.verdict == "not_qualification" and verdict.reason == "price_only")
 
 
+def test_heading_line_and_lowest_price_line_do_not_form_price_only_guard():
+    verdict = _judge(
+        "3. 낙찰자 결정 및 적격심사 방법\n"
+        "낙찰하한율은 88% 이상 최저가로 입찰한 자를 낙찰자로 결정합니다."
+    )
+
+    assert verdict.verdict == "not_qualification"
+    assert "낙찰하한율" in (verdict.quote or "")
+
+
+def test_soft_wrapped_lowest_price_and_screening_sentence_keeps_guard():
+    verdict = _judge(
+        "가. 낙찰자는 예정가격 이하로서 낙찰하한율(87.995%) 이상 최저가격으로 입찰한 자의\n"
+        "순으로 「조달청 일반용역 적격심사 세부기준」에서 정하는 바에 따라 결정합니다."
+    )
+
+    assert verdict.reason != "price_only"
+
+
 def test_registered_limited_lowest_price_keeps_price_only_even_with_screening_sentence():
     verdict = judge_notice_texts(
         [
