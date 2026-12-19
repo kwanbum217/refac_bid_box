@@ -297,7 +297,10 @@ def collect_metrics(
         if (value := _minutes(merge["branch_at"], merge["merged_at"])) is not None
     ]
     commits = git_data["commits"]
-    revert_count = sum("revert" in commit["subject"].lower() for commit in commits)
+    revert_count = sum(
+        "revert" in commit["subject"].lower() and _in_window(commit["at"], start, end)
+        for commit in commits
+    )
     fixed_merges = 0
     for merge in merges:
         merge_time = _instant(merge["merged_at"])

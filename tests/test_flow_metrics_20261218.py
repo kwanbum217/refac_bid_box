@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -138,3 +139,102 @@ def test_installer_defaults_to_print_only(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "StartCalendarInterval" in result.stdout
     assert not (tmp_path / "installed.plist").exists()
+
+
+def test_ci_metrics_query_only_main_branch(tmp_path):
+    db = tmp_path / "orca.db"
+    connection = sqlite3.connect(db)
+    connection.executescript(
+        "create table tasks(id text, task_title text, deps text, created_at text, completed_at text);"
+        "create table dispatch_contexts(task_id text, dispatched_at text, completed_at text, status text);"
+    )
+    connection.commit()
+    connection.close()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    args_file = tmp_path / "gh-args"
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FLOW_METRICS_GH_ARGS\"\nprintf '[]\\n'\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    result = _run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/flow_metrics.py"),
+            "--db",
+            str(db),
+            "--repo",
+            str(repo),
+            "--since",
+            "2026-10-15",
+            "--until",
+            "2026-10-24",
+            "--dry-run",
+        ],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FLOW_METRICS_GH_ARGS": str(args_file),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    args = args_file.read_text(encoding="utf-8").splitlines()
+    assert args[args.index("--branch") + 1] == "main"
+
+
+def test_revert_count_excludes_seven_day_followup_window(tmp_path):
+    db = tmp_path / "orca.db"
+    connection = sqlite3.connect(db)
+    connection.executescript(
+        "create table tasks(id text, task_title text, deps text, created_at text, completed_at text);"
+        "create table dispatch_contexts(task_id text, dispatched_at text, completed_at text, status text);"
+    )
+    connection.commit()
+    connection.close()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+
+    def commit(subject: str, date: str) -> None:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_DATE": date,
+            "GIT_COMMITTER_DATE": date,
+        }
+        _run(
+            [GIT_EXECUTABLE, "-C", str(repo), "commit", "--allow-empty", "-m", subject],
+            check=True,
+            env=env,
+        )
+
+    commit("feat: 기간 내 병합", "2026-10-20T12:00:00+00:00")
+    commit('Revert "feat: 기간 내 병합"', "2026-10-26T12:00:00+00:00")
+    result = _run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/flow_metrics.py"),
+            "--db",
+            str(db),
+            "--repo",
+            str(repo),
+            "--since",
+            "2026-10-15",
+            "--until",
+            "2026-10-24",
+            "--dry-run",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    row = json.loads(result.stdout)
+    assert row["quality"]["revert_commits"] == 0
