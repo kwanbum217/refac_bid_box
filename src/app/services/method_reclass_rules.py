@@ -442,6 +442,11 @@ def _standard_matches(segment: _NormalizedText) -> list[tuple[StandardRule, int,
     for rule in (*STANDARD_RULES, *INSTITUTION_STANDARD_RULES):
         for match in re.finditer(rule.pattern, segment.compact):
             window = segment.compact[match.end() : match.end() + _CITATION_VERB_WINDOW]
+            context = segment.compact[
+                max(0, match.start() - 60) : match.end() + _CITATION_VERB_WINDOW
+            ]
+            if "준용" in window and "행정안전부예규" in context:
+                continue
             if _CITATION_VERB.search(window) is not None:
                 found.append((rule, match.start(), match.end()))
     return found
@@ -6963,7 +6968,7 @@ def _judge_notice_texts_body(
     if verdict.verdict == VERDICT_UNDETERMINED:
         recovered = _r8b1_safe_low_price(prepared)
         if recovered is None:
-            recovered = _r13_conditional_low_price(prepared)
+            recovered = _r13_low_price_guarded(prepared)
         if recovered is None:
             recovered = _r14_contract_article_decision(prepared)
         if recovered is None:
@@ -7005,6 +7010,36 @@ def _with_institution_registry_key(
     return replace(verdict, rule_key=key) if key is not None else verdict
 
 
+def _r7_fallback_guarded(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """기준명·별표가 있는 문서의 저가 어형은 R7-1 음성 확정에서 제외합니다."""
+    verdict = _r7_fallback(prepared)
+    if verdict is None or verdict.reason != REASON_PRICE_ONLY:
+        return verdict
+    document = "".join(text.compact for _segment, text in prepared)
+    if _method_reclass_plugin._PRICE_ONLY_DOCUMENT_GUARD.search(document) is not None and not any(
+        _PARAGRAPH_NEGATION.search(text.compact) for _segment, text in prepared
+    ):
+        return None
+    return verdict
+
+
+def _r13_low_price_guarded(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """같은 문단에서 심사 중인 최저가격 어형은 R13 음성 복구에서 제외합니다."""
+    verdict = _r13_conditional_low_price(prepared)
+    if verdict is None or verdict.reason != REASON_PRICE_ONLY:
+        return verdict
+    for segment, text in prepared:
+        if segment.file_name != verdict.file_name or segment.location != verdict.location:
+            continue
+        if _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(text.compact) is not None:
+            return None
+    return verdict
+
+
 def _collect_document_evidence(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> _DocumentEvidence:
@@ -7030,6 +7065,9 @@ def _collect_document_evidence(
             for text in texts
         )
     )
+    document_price_only_guard = _method_reclass_plugin._PRICE_ONLY_DOCUMENT_GUARD.search(
+        "".join(text.compact for text in texts)
+    ) is not None and not any(_PARAGRAPH_NEGATION.search(text.compact) for text in texts)
 
     for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
@@ -7071,8 +7109,15 @@ def _collect_document_evidence(
             if _inside_spans(start, end, standard_scopes):
                 continue
             negotiation.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
-        for rule, start, end in _pattern_matches(text, frozenset({KIND_PRICE_ONLY})):
-            price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
+        paragraph_price_only_guard = (
+            _method_reclass_plugin._PRICE_ONLY_PARAGRAPH_GUARD.search(text.compact) is not None
+            and _PARAGRAPH_NEGATION.search(text.compact) is None
+        )
+        if (
+            not document_price_only_guard and not paragraph_price_only_guard
+        ) or _cost_band_price_only(text.compact, document_cost):
+            for rule, start, end in _pattern_matches(text, frozenset({KIND_PRICE_ONLY})):
+                price_only.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         paragraph_match = _PARAGRAPH_NEGATION.search(text.compact)
         if (
             paragraph_match is not None
@@ -7251,7 +7296,7 @@ def _judge_document(
             None,
         )
         if mixed_hit is not None:
-            fallback = _r7_fallback(prepared)
+            fallback = _r7_fallback_guarded(prepared)
             if fallback is not None:
                 return _with_document_key(fallback)
             return _verdict_at(
@@ -7321,7 +7366,7 @@ def _judge_document(
         )
 
     if citations:
-        fallback = _r7_fallback(prepared)
+        fallback = _r7_fallback_guarded(prepared)
         if fallback is not None:
             return fallback
         hit = citations[0]
@@ -7341,7 +7386,7 @@ def _judge_document(
         )
 
     if mentions:
-        fallback = _r7_fallback(prepared)
+        fallback = _r7_fallback_guarded(prepared)
         if fallback is not None:
             return fallback
         index, start, end = mentions[0]
@@ -7349,7 +7394,7 @@ def _judge_document(
             VERDICT_UNDETERMINED, REASON_VAGUE, index, start, end, rule_id="D1_mention_only"
         )
 
-    fallback = _r7_fallback(prepared)
+    fallback = _r7_fallback_guarded(prepared)
     if fallback is not None:
         return fallback
     return ReclassVerdict(
