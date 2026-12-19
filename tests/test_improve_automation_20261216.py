@@ -23,14 +23,6 @@ INDEX_MERGE = SCRIPTS / "orca_analysis_index_merge.py"
 MERGE_CHAIN = SCRIPTS / "orca_merge_chain.py"
 
 
-@pytest.fixture(autouse=True)
-def _require_new_scripts() -> None:
-    """기준 코드에는 새 스크립트가 없으므로 모든 시험이 기준 트리에서 단언 실패합니다."""
-    assert WORKTREE_PREP.exists(), WORKTREE_PREP
-    assert INDEX_MERGE.exists(), INDEX_MERGE
-    assert MERGE_CHAIN.exists(), MERGE_CHAIN
-
-
 def _run(
     argv: list[str], cwd: Path, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -477,6 +469,7 @@ def test_worktree_prep_preserves_shells_when_agent_session_or_check_uncertain(
 
 
 def test_worktree_prep_fails_loudly_when_evidence_missing(tmp_path: Path) -> None:
+    assert WORKTREE_PREP.exists(), WORKTREE_PREP
     fixture = _prepare_worktree_fixture(tmp_path)
     repo = fixture["repo"]
     wt = fixture["wt"]
@@ -1298,6 +1291,7 @@ def test_cleanup_worktree_rejects_unmerged_commits(tmp_path: Path) -> None:
     )
     import importlib.util
 
+    assert MERGE_CHAIN.exists(), MERGE_CHAIN
     spec = importlib.util.spec_from_file_location("orca_merge_chain_under_test", MERGE_CHAIN)
     assert spec is not None
     assert spec.loader is not None
@@ -1364,6 +1358,22 @@ def test_expand_does_not_duplicate_common_facts_when_intent_already_has_them() -
             "`python scripts/db_readonly_query.py`(uv 없이) 와 --json 누락은 거부된다. "
             "지원되지 않는 SQL(sqlite, postgres 전용 구문)은 쓰지 않는다."
         ),
+    ]
+    capsule = expand_intent_to_capsule(intent, task_id="task_common", run_id="run_test")
+    for anchor in COMMON_ANCHORS:
+        assert capsule.count(anchor) == 1, anchor
+
+
+def test_expand_injects_missing_common_facts_when_intent_has_only_some() -> None:
+    from scripts.orca_taskctl import expand_intent_to_capsule
+
+    intent = _minimal_intent()
+    intent["ground_truth"] = [
+        (
+            "재조사 불필요: 작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다. "
+            "워크트리에 .env 를 새로 만들거나 고치지 말 것. "
+            "주 저장소 .orca/ 와 ~/.claude 에 쓰지 말 것."
+        )
     ]
     capsule = expand_intent_to_capsule(intent, task_id="task_common", run_id="run_test")
     for anchor in COMMON_ANCHORS:
