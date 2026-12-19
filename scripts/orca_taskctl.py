@@ -163,6 +163,7 @@ except (ModuleNotFoundError, ImportError):
 try:
     from scripts.orca_risk_tier import (
         get_tier_policy,
+        tier_floor_from_scope,
         tier_value,
         validate_intent_risk_tier,
     )
@@ -178,6 +179,9 @@ except (ModuleNotFoundError, ImportError):
 
     def get_tier_policy(tier: str) -> dict[str, Any]:
         return {}
+
+    def tier_floor_from_scope(scope: list[str]) -> str:
+        return "routine"
 
     def tier_value(tier: str) -> int:
         return {"explore": 1, "routine": 2, "core": 3}.get(tier, 2)
@@ -3931,8 +3935,9 @@ def cmd_create(args: argparse.Namespace) -> int:
     if not getattr(args, "skip_risk_tier", False):
         tier_intent = dict(intent)
         risk_explicit = bool(re.search(r"(?m)^\s*risk\s*:", intent_text))
-        if not risk_explicit:
-            # risk 미기재 Intent 는 보수적으로 최고 등급으로 간주해 하한 검사만 통과시킨다
+        # risk 미기재 Intent 는 core 경로가 걸릴 때만 보수적으로 high 로 간주해
+        # 명시 승인(--allow-core)을 요구한다. 일반 경로는 기본 medium 으로 둔다.
+        if not risk_explicit and tier_floor_from_scope(intent.get("scope", [])) == "core":
             tier_intent["risk"] = "high"
         ok, msg, detail = validate_intent_risk_tier(tier_intent, run_id=args.run_id)
         if not ok and detail.get("binding_failed") and args.run_id == DEFAULT_RUN_ID:
@@ -3976,32 +3981,30 @@ def cmd_create(args: argparse.Namespace) -> int:
         approval_level = tier_policy.get("approval_level", "auto")
         allow_core = bool(getattr(args, "allow_core", False))
         if approval_level == "explicit" and not allow_core:
-            if risk_explicit:
-                message = (
-                    f"{effective_tier} 등급은 명시적 승인(approval_level={approval_level})이 필요합니다. "
-                    "Intent 의 risk 를 상향하거나 --allow-core 로 명시 승인하십시오."
-                )
-                sys.stderr.write(f"오류 [core_approval_required]: {message}\n")
-                if getattr(args, "json", False):
-                    print(
-                        json.dumps(
-                            {
-                                "error": "core_approval_required",
-                                "status": "core_approval_required",
-                                "task_id": task_id,
-                                "tier": effective_tier,
-                                "approval_level": approval_level,
-                                "message": message,
-                                "exit_code": 6,
-                            },
-                            ensure_ascii=False,
-                            indent=2,
-                        )
-                    )
-                return 6
-            sys.stderr.write(
-                f"경고: scope 기준 floor={detail.get('floor_tier')} core 작업이지만 risk 미기재 Intent 이므로 --allow-core 확인을 건너뜁니다.\n"
+            # risk 를 생략한 Intent 도 high/core 로 간주했으므로 예외 없이 거부한다.
+            risk_note = "" if risk_explicit else " (risk 미기재 Intent)"
+            message = (
+                f"{effective_tier} 등급{risk_note}은 명시적 승인(approval_level={approval_level})이 필요합니다. "
+                "Intent 의 risk 를 상향하거나 --allow-core 로 명시 승인하십시오."
             )
+            sys.stderr.write(f"오류 [core_approval_required]: {message}\n")
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "error": "core_approval_required",
+                            "status": "core_approval_required",
+                            "task_id": task_id,
+                            "tier": effective_tier,
+                            "approval_level": approval_level,
+                            "message": message,
+                            "exit_code": 6,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            return 6
         elif approval_level == "explicit" and allow_core:
             sys.stderr.write("알림: --allow-core 명시 승인으로 core 작업을 진행합니다.\n")
 

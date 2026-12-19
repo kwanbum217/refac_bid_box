@@ -97,6 +97,62 @@ def _extract_test_function_bodies(source: str | None) -> dict[str, str] | None:
     return bodies
 
 
+def _extract_test_assert_expressions(source: str | None) -> dict[str, list[str]] | None:
+    """시험 함수 이름 -> assert 식 문자열 목록 매핑을 반환합니다."""
+    if source is None:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    asserts: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+            "test_"
+        ):
+            asserts[node.name] = [
+                ast.unparse(stmt.test) for stmt in ast.walk(node) if isinstance(stmt, ast.Assert)
+            ]
+    return asserts
+
+
+def _is_trivial_assert_expression(expr: str) -> bool:
+    """비교/호출 없는 상수·이름 단언처럼 약한 단언인지 판정합니다."""
+    try:
+        parsed = ast.parse(expr, mode="eval").body
+    except SyntaxError:
+        return False
+    if isinstance(parsed, ast.Constant):
+        return bool(parsed.value)
+    return isinstance(parsed, (ast.Name, ast.Attribute, ast.Subscript))
+
+
+def _detect_assert_weakening(
+    old_asserts: dict[str, list[str]] | None,
+    new_asserts: dict[str, list[str]] | None,
+) -> list[tuple[str, str, str]]:
+    """같은 시험 함수에서 구체적 단언이 사소한 단언으로 바뀐 (함수, 이전, 이후) 목록."""
+    if old_asserts is None or new_asserts is None:
+        return []
+    weakened: list[tuple[str, str, str]] = []
+    for func_name, old_exprs in old_asserts.items():
+        if func_name not in new_asserts:
+            continue
+        remaining = list(new_asserts[func_name])
+        removed_strong: list[str] = []
+        for expr in old_exprs:
+            if expr in remaining:
+                remaining.remove(expr)
+            elif not _is_trivial_assert_expression(expr):
+                removed_strong.append(expr)
+        if not removed_strong:
+            continue
+        weak_added = [expr for expr in remaining if _is_trivial_assert_expression(expr)]
+        if weak_added:
+            weakened.append((func_name, removed_strong[0], weak_added[0]))
+    return weakened
+
+
 def _collect_test_func_names(lines: list[str]) -> set[str]:
     names: set[str] = set()
     for line in lines:
@@ -307,6 +363,17 @@ def _append_integrity_violations(
     for func_name in _detect_function_deletions(deleted_lines, added_lines, old_bodies, new_bodies):
         violations.append(f"{path}: 시험 함수 '{func_name}' 삭제 감지")
         break
+
+    # 4. 같은 시험 함수 안에서 구체적 단언이 사소한 단언으로 약화된 경우
+    weakened = _detect_assert_weakening(
+        _extract_test_assert_expressions(old_source),
+        _extract_test_assert_expressions(new_source),
+    )
+    if weakened:
+        func_name, old_expr, new_expr = weakened[0]
+        violations.append(
+            f"{path}: 시험 함수 '{func_name}' 단언 약화 감지 - '{old_expr}' -> '{new_expr}'"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

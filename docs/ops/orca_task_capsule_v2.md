@@ -341,7 +341,7 @@ Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)�
 | `.github/**` | `core` | CI/CD 워크플로우 변경 |
 | `tests/**` | `routine` | 테스트 코드만 수정 |
 | `docker-compose*.yml` | `core` | 도커 컴포즈 설정 변경 |
-| `Dockerfile*` | `core` | 도커 이미지 정의 변경 |
+| `Dockerfile*`, `**/Dockerfile*` | `core` | 도커 이미지 정의 변경 |
 | `.env*` | `core` | 환경 변수 파일 변경 |
 | `pyproject.toml` | `core` | 의존성/빌드 설정 변경 |
 | `Makefile` | `core` | 빌드 진입점 변경 |
@@ -351,6 +351,10 @@ Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)�
 | `scripts/judge_*.py` | `core` | 판정 자동 고리 스크립트 |
 | `scripts/check_vulnerability_allowlist.py` | `core` | 공급망 allowlist 검사 |
 | `scripts/backup_*.py`, `scripts/restore_*.py` | `core` | 운영 DB 백업/복구 스크립트 |
+| `scripts/orca_taskctl.py` | `core` | Orca Task 조율 강제 게이트 변경 |
+| `scripts/orca_risk_tier.py` | `core` | 위험 등급 정책 게이트 변경 |
+| `scripts/orca_scope_guard.py` | `core` | 쓰기 범위·시험 무결성 가드 변경 |
+| `scripts/test_integrity_check.py` | `core` | 시험 무결성 CI 검사 변경 |
 | `scripts/**` | `routine` | 운영 스크립트 수정 |
 | `.agents/skills/**` | `routine` | 스킬 문서 수정 |
 | `src/app/**/auth*`, `src/app/auth*` | `core` | 인증/권한 코드 변경 |
@@ -362,13 +366,13 @@ Task 생성 전(`orca_taskctl.py create`)에 Intent 의 쓰기 범위(`scope`)�
 | `src/api/**` | `core` | 공개 API 인터페이스 변경 |
 | `.orca/**` | `core` | Orca 설정/캡슐 템플릿 변경 |
 | `src/**` | `routine` | 소스 코드 수정 (일반 기능) |
-| `**` | `core` | 기타 광범위한 경로 (기본값) |
+| `**` | `routine` | 목록에 없는 기타 경로 기본값 (명시된 핵심 패턴만 core) |
 
 #### 2.11.4 검증 로직
 
 1. **쓰기 범위 → 바닥 등급**: `tier_floor_from_scope(scope)` 로 최소 등급 판정
 2. **Intent risk → 등급 변환**: `risk_to_tier(risk)` 로 `low/medium/high` → `explore/routine/core` 변환
-3. **하한 검사**: `reject_below_floor(intent_risk, floor_tier)` 로 Intent 등급이 바닥보다 낮으면 거부
+3. **하한 검사**: `reject_below_floor(intent_risk, floor_tier)` 로 Intent 등급이 바닥보다 낮으면 거부. `risk` 를 생략한 Intent 는 core 경로가 걸리면 `high` 로 간주해 `--allow-core` 명시 승인을 요구하고, 그 외 경로는 기본 `medium` 으로 둡니다.
 4. **Run 바인딩 확인**: `run_id` 가 명시되어 있고 `run_auto` 가 아니면 `orca orchestration run-current --json` 을 호출하지 않고 그 값을 바인딩으로 인정합니다. 미지정 시 `check_run_binding()` 으로 현재 Run 을 조회하며, `orca_taskctl.py create` 는 Run 바인딩을 확인하지 못하면 경고를 남기고 계속 진행해 시험·비-Orca 환경을 격리합니다.
 5. **예외 처리**:
    - 리뷰어 역할(`role: reviewer`) → 항상 `explore`

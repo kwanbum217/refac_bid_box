@@ -73,6 +73,10 @@ scope_tier_floor:
     tier: "core"
     reason: "도커 이미지 정의 변경 (인프라 영향)"
 
+  - pattern: "**/Dockerfile*"
+    tier: "core"
+    reason: "하위 디렉터리 도커 이미지 정의 변경 (인프라 영향)"
+
   - pattern: ".env*"
     tier: "core"
     reason: "환경 변수 파일 변경 (보안/설정 영향)"
@@ -112,6 +116,22 @@ scope_tier_floor:
   - pattern: "scripts/restore_*.py"
     tier: "core"
     reason: "운영 DB 복구 스크립트 변경"
+
+  - pattern: "scripts/orca_taskctl.py"
+    tier: "core"
+    reason: "Orca Task 조율 강제 게이트 변경 (Run 바인딩·승인 검증 영향)"
+
+  - pattern: "scripts/orca_risk_tier.py"
+    tier: "core"
+    reason: "위험 등급 정책 게이트 변경 (등급 하한·승인 수준 영향)"
+
+  - pattern: "scripts/orca_scope_guard.py"
+    tier: "core"
+    reason: "쓰기 범위·시험 무결성 가드 변경 (조율 강제 영향)"
+
+  - pattern: "scripts/test_integrity_check.py"
+    tier: "core"
+    reason: "시험 무결성 CI 검사 변경 (시험 보호 영향)"
 
   - pattern: "scripts/**"
     tier: "routine"
@@ -162,8 +182,8 @@ scope_tier_floor:
     reason: "소스 코드 수정 (일반 기능)"
 
   - pattern: "**"
-    tier: "core"
-    reason: "기타 광범위한 경로 (기본값: 핵심 등급)"
+    tier: "routine"
+    reason: "목록에 없는 기타 경로 기본값 (일상 등급, 명시된 핵심 패턴만 core)"
 
 # 위험도(risk) 문자열과 등급 매핑
 risk_to_tier:

@@ -299,6 +299,26 @@ def test_case_b():
         violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
         assert violations == []
 
+    def test_detects_assert_weakening_same_line_count(self, tmp_path):
+        """assert 줄 수를 유지한 의미상 단언 약화 탐지."""
+        original = """def test_something():
+    result = 3
+    assert result == 3
+"""
+        repo, test_file = self._setup_repo_with_test(tmp_path, original)
+
+        modified = """def test_something():
+    result = 3
+    assert True
+"""
+        test_file.write_text(modified, encoding="utf-8")
+        run_git(repo, "add", "tests/test_example.py")
+        run_git(repo, "commit", "-m", "weaken assert")
+
+        changed = get_diff_files(repo, "HEAD~1")
+        violations = check_test_integrity_violations(repo, "HEAD~1", changed, [])
+        assert any("단언 약화" in v for v in violations)
+
     def test_detects_pytest_skip_call_inside_body(self, tmp_path):
         """시험 함수 본문의 pytest.skip() 호출 추가를 탐지한다."""
         original = """def test_something():

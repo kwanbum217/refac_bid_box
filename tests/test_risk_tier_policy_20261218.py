@@ -42,6 +42,10 @@ class TestTierFloorFromScope:
         assert tier_floor_from_scope([]) == "explore"
         assert tier_floor_from_scope(None) == "explore"
 
+    def test_unknown_path_defaults_to_routine(self):
+        """정책 목록에 없는 경로는 기본 routine 등급"""
+        assert tier_floor_from_scope(["unknown/file.xyz"]) == "routine"
+
     def test_docs_only_returns_explore(self):
         """docs/**만 있으면 explore"""
         assert tier_floor_from_scope(["docs/README.md"]) == "explore"
@@ -54,8 +58,8 @@ class TestTierFloorFromScope:
         assert tier_floor_from_scope(["tests/unit/test_x.py"]) == "routine"
 
     def test_scripts_only_returns_routine(self):
-        """scripts/**만 있으면 routine"""
-        assert tier_floor_from_scope(["scripts/orca_taskctl.py"]) == "routine"
+        """일반 scripts/**만 있으면 routine"""
+        assert tier_floor_from_scope(["scripts/generate_report.py"]) == "routine"
         assert tier_floor_from_scope(["scripts/deploy.sh"]) == "routine"
 
     def test_src_general_returns_routine(self):
@@ -76,7 +80,11 @@ class TestTierFloorFromScope:
         assert tier_floor_from_scope(["scripts/check_vulnerability_allowlist.py"]) == "core"
         assert tier_floor_from_scope(["scripts/backup_db.py"]) == "core"
         assert tier_floor_from_scope(["scripts/restore_db.py"]) == "core"
-        assert tier_floor_from_scope(["scripts/orca_taskctl.py"]) == "routine"
+        assert tier_floor_from_scope(["scripts/orca_taskctl.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/orca_risk_tier.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/orca_scope_guard.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/test_integrity_check.py"]) == "core"
+        assert tier_floor_from_scope(["scripts/other_helper.py"]) == "routine"
 
     def test_docker_compose_returns_core(self):
         """docker-compose*.yml은 core"""
@@ -628,6 +636,48 @@ risk: high
         assert "core_approval_required" in captured.err + captured.out
         assert not (tmp_path / "capsules" / "task_core").exists()
 
+    def test_create_rejects_core_risk_omitted_without_allow_core(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from scripts import orca_taskctl
+
+        omitted_intent = """schema: ORCA_TASK_INTENT_V1
+role: builder
+objective: >
+  core 판정 스크립트를 수정한다.
+scope:
+  - "scripts/orca_taskctl.py"
+acceptance:
+  - "pytest 통과"
+"""
+        intent_file = tmp_path / "omitted_intent.yaml"
+        intent_file.write_text(omitted_intent, encoding="utf-8")
+        calls = []
+
+        def mock_run(cmd, cwd=None, timeout=30):
+            calls.append(cmd)
+            return 0, json.dumps({"ok": True, "result": {"taskId": "task_omitted"}}), ""
+
+        monkeypatch.setattr("scripts.orca_taskctl._run_command", mock_run)
+        code = orca_taskctl.main(
+            [
+                "create",
+                "--intent",
+                str(intent_file),
+                "--run-id",
+                "run_test_core",
+                "--skip-skill-receipt",
+                "--capsule-dir",
+                str(tmp_path / "capsules"),
+                "--json",
+            ]
+        )
+        assert code == 6
+        assert calls == []
+        captured = capsys.readouterr()
+        assert "core_approval_required" in captured.err + captured.out
+        assert not (tmp_path / "capsules" / "task_omitted").exists()
+
     def test_create_accepts_core_with_allow_core_and_warns_missing_model(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -687,10 +737,10 @@ class TestPolicyFile:
         tier_names = {t["name"] for t in policy["tiers"]}
         assert tier_names == {"explore", "routine", "core"}
 
-        # scope_tier_floor 마지막은 ** 패턴 (기본값)
+        # scope_tier_floor 마지막은 ** 패턴 (기본값: 일상 등급)
         last = policy["scope_tier_floor"][-1]
         assert last["pattern"] == "**"
-        assert last["tier"] == "core"
+        assert last["tier"] == "routine"
 
 
 if __name__ == "__main__":
