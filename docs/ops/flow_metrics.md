@@ -32,7 +32,7 @@ uv run python scripts/flow_metrics.py
 uv run python scripts/flow_metrics.py --since 2026-12-11 --until 2026-12-18 --dry-run
 ```
 
-`make flow-metrics-dry-run`은 출력만 하고, `make flow-metrics`는 `docs/ops/flow_metrics_ledger.jsonl`에 한 행을 추가합니다. 자동 실행 템플릿은 `ops/launchd/com.refacbidbox.flow-metrics.plist`이며 매주 월요일 09:00(기기 현지 시간)에 실행합니다. 설치 전에 저장소 루트에서 다음 명령으로 생성 결과를 확인합니다.
+`make flow-metrics-dry-run`은 출력만 하고, `make flow-metrics`는 `data/flow_metrics/ledger.jsonl`(gitignore 대상)에 한 행을 추가합니다. 추적 파일에 쓰면 주간 실행이 main 작업 트리를 더럽혀 판정 자동 고리 병합을 막기 때문이며, `docs/ops/flow_metrics_ledger.jsonl` 은 2026-12-18 기준선 기록으로만 둡니다. 자동 실행 템플릿은 `ops/launchd/com.refacbidbox.flow-metrics.plist`이며 매주 월요일 09:00(기기 현지 시간)에 실행합니다. 설치 전에 저장소 루트에서 다음 명령으로 생성 결과를 확인합니다.
 
 ```sh
 uv run python scripts/install_flow_metrics_launchd.py

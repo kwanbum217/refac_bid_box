@@ -15,7 +15,7 @@ from typing import Any
 
 ROW_SCHEMA = "FLOW_METRICS_ROW_1"
 DEFAULT_DB = Path.home() / "Library/Application Support/orca/orchestration.db"
-DEFAULT_LEDGER = Path("docs/ops/flow_metrics_ledger.jsonl")
+DEFAULT_LEDGER = Path("data/flow_metrics/ledger.jsonl")
 GIT_EXECUTABLE = shutil.which("git")
 _run_process = subprocess.run
 
