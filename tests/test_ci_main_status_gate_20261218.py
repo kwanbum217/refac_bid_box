@@ -5,7 +5,10 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 UTC = dt.UTC
 
@@ -217,3 +220,77 @@ def test_premerge_gate_passes_ci_repair_reason_from_env(monkeypatch, capsys, tmp
     assert code == 0
     assert captured["ci_repair_reason"] == "main CI 장기 실패 복구"
     assert "main CI 장기 실패 복구" in capsys.readouterr().out
+
+
+DIRECT_EXECUTION_CHILD = """
+import importlib
+import json
+import pathlib
+import subprocess
+import sys
+
+repo = pathlib.Path(sys.argv[1]).resolve()
+scripts_dir = str(repo / "scripts")
+cleaned = []
+for entry in sys.path:
+    if entry in ("", ".", str(repo)):
+        continue
+    try:
+        if pathlib.Path(entry).resolve() == repo:
+            continue
+    except OSError:
+        pass
+    cleaned.append(entry)
+sys.path[:] = [scripts_dir] + cleaned
+
+premerge = importlib.import_module("premerge_full_suite_gate")
+calls = []
+
+
+def runner(command):
+    calls.append(list(command))
+    if command == ["git", "branch", "--show-current"]:
+        return subprocess.CompletedProcess(command, 0, "main\\n", "")
+    if command == ["git", "rev-parse", "--verify", "MERGE_HEAD"]:
+        return subprocess.CompletedProcess(command, 0, "c0ffee1234567890\\n", "")
+    return subprocess.CompletedProcess(command, 0, "", "")
+
+
+premerge.run_process = runner
+code, message = premerge.verify_premerge_gate(
+    target_branch="main",
+    evidence_path=pathlib.Path("missing-evidence.json"),
+    runner=runner,
+)
+print(json.dumps({"code": code, "message": message, "calls": calls}))
+"""
+
+
+def test_premerge_gate_direct_execution_reaches_ci_gate_import() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+
+    help_proc = subprocess.run(
+        [sys.executable, "scripts/premerge_full_suite_gate.py", "--help"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+
+    child = subprocess.run(  # noqa: S603 - 고정 interpreter 와 상수 스크립트만 실행합니다
+        [sys.executable, "-c", DIRECT_EXECUTION_CHILD, str(repo_root)],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    assert "No module named" not in child.stderr
+    payload = json.loads(child.stdout.splitlines()[-1])
+    assert "No module named" not in payload["message"]
+    gh_calls = [cmd for cmd in payload["calls"] if cmd[:3] == ["gh", "run", "list"]]
+    assert gh_calls, "verify 경로가 main CI 게이트를 호출하지 않았습니다"

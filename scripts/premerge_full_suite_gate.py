@@ -22,6 +22,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 DEFAULT_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.json")
