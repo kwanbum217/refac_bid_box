@@ -170,6 +170,7 @@ logs/
 # 판정 엔진 주간 드리프트 감시 창 이력은 런타임 산출물입니다.
 data/judge_drift/
 data/judge_daily/
+data/flow_metrics/
 # 다중 모델 합의 골드와 사람 검수·감사 표본은 런타임 데이터입니다.
 # 판정 엔진 자기 개선 고리의 상태, 후보, 워크트리, 골드 자료는 런타임 산출물입니다.
 data/judge_autopilot/
