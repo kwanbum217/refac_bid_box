@@ -363,9 +363,13 @@ def isolated_db():
         finally:
             session.close()
 
+    previous_override = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = override_get_db
     yield session
-    app.dependency_overrides.pop(get_db, None)
+    if previous_override is None:
+        app.dependency_overrides.pop(get_db, None)
+    else:
+        app.dependency_overrides[get_db] = previous_override
     session.close()
     Base.metadata.drop_all(engine)
 

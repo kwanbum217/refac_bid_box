@@ -2249,7 +2249,12 @@ def run_gate3_tests(
             clean_before = verification_records.worktree_is_clean(repo) if tree else False
             executed_at = verification_records.utc_now_iso()
 
-        if not no_reuse and verification_records is not None and tree and clean_before:
+        reuse_allowed = (
+            spec.kind == "pytest"
+            and verification_records is not None
+            and verification_records.is_full_suite_pytest_command(spec.source)
+        )
+        if not no_reuse and reuse_allowed and tree and clean_before:
             reused_record = verification_records.find_reusable_record(
                 repo, tree=tree, command=spec.source
             )

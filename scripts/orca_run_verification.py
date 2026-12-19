@@ -337,6 +337,19 @@ def commands_match(recorded_command: str, expected_command: str) -> bool:
     return normalize_command(recorded_command) == normalize_command(expected_command)
 
 
+def is_full_suite_pytest_command(command: str) -> bool:
+    """전체 tests/ 디렉터리를 대상으로 하는 pytest 명령인지 판정합니다."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if not any("pytest" in token for token in tokens):
+        return False
+    if any(token.endswith(".py") or "::" in token for token in tokens):
+        return False
+    return any(token in {"tests", "tests/", "./tests", "./tests/"} for token in tokens)
+
+
 def verification_record_path(repo: Path, tree: str, *, records_dir: Path | None = None) -> Path:
     """tree 해시 파일 경로를 돌려줍니다."""
     directory = records_dir if records_dir is not None else verification_records_dir(repo)
