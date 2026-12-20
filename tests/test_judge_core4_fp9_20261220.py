@@ -189,3 +189,32 @@ def test_task_spec_negotiation_yields_to_notice_criteria_citation():
     assert verdict.rule_id != "D5_mixed_system"
     assert verdict.standard_name == "기관 적격심사 세부기준"
     assert verdict.rule_key == "SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR"
+
+
+def test_true_negotiation_and_lowest_price_stay_negative():
+    negotiation = _judge(
+        [
+            _seg(
+                "공고문.hwp",
+                "문단 1",
+                "○ 협상에 의한 계약 : 제안서 기술능력평가 70점 이상인 자를 협상적격자로 "
+                "선정한 후 협상에 의하여 낙찰자를 결정합니다.",
+            )
+        ]
+    )
+
+    assert negotiation.verdict == "not_qualification"
+    assert negotiation.reason == "negotiation"
+
+    lowest = _judge(
+        [
+            _seg(
+                "공고문.hwp",
+                "문단 1",
+                "○ 낙찰자 결정방법: 예정가격 이하로서 최저가격으로 입찰한 자를 낙찰자로 결정합니다.",
+            )
+        ]
+    )
+
+    assert lowest.verdict == "not_qualification"
+    assert lowest.reason == "price_only"
