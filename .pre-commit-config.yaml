@@ -136,3 +136,10 @@ repos:
         entry: python3 scripts/validate_commit_message.py
         language: system
         stages: [commit-msg]
+
+      - id: premerge-frontend-verify-gate
+        name: Premerge Frontend Verify Evidence Gate
+        entry: python3 scripts/premerge_frontend_verify_gate.py
+        language: system
+        pass_filenames: false
+        stages: [prepare-commit-msg]
