@@ -48,11 +48,14 @@ KEPT_TITLES: dict[str, tuple[str, ...]] = {
         "2027년 과천시 분뇨·개인하수처리시설 청소 및 수집·운반 대행용역(1구역)",
         "2027~2028년 생활폐기물 수집운반 및 거리청소 대행용역(1구역)",
         "체육회관 시설관리(청소·경비) 용역",
+        "도로변 폐토사 청소용역",
+        "환경위생 청소 용역",
     ),
     "경비": (
         "금융보안원 죽전본원 특수경비 용역 업체 선정",
         "2027년 산본공동구 특수경비용역",
         "[긴급]2026년 광안리해변 야간 안전관리 경비 용역",
+        "영천시 운주산승마조련센터 및 동물위생사업소 남부지원 무인경비 용역",
     ),
     "위생": (
         "건물위생관리 용역",
@@ -61,6 +64,7 @@ KEPT_TITLES: dict[str, tuple[str, ...]] = {
     "파견": (
         "2026년 벤처창업진흥 유공 포상 인력 파견 및 관리 위탁 용역",
         "한양사이버대학교 입학상담 전문인력 파견용역(3+1명)",
+        "근로자 파견직원 운영 용역",
     ),
 }
 
@@ -116,3 +120,46 @@ def test_ulsan_citation_fallback_does_not_match_other_region_standard() -> None:
     assert match_institution_registry_rule_key((text,), notice_date=date(2026, 12, 18)) != (
         ULSAN_GENERAL_RULE_ID
     )
+
+
+def test_ulsan_rule_key_not_attached_without_matching_annex_citation() -> None:
+    """울산 기준이라도 별표 인용이 없거나 다른 별표·다른 평점이면 울산 키를 주지 않습니다."""
+    from src.app.services.method_reclass_rules import TextSegment, judge_notice_texts
+
+    base = (
+        "2. 입찰 및 계약방식 : 총액입찰, 전자입찰, "
+        "제한경쟁입찰(소기업·소상공인 간 제한경쟁), 적격심사 대상"
+    )
+    bodies = (
+        "「울산광역시 일반용역 적격심사 세부기준」(울산광역시 공고 제 2022-1100호)에 따라 "
+        "심사하여 종합평점이 95점 이상인 자를 낙찰자로 결정합니다.",
+        "「울산광역시 일반용역 적격심사 세부기준」(울산광역시 공고 제 2022-1100호) [별표 2] "
+        "4. 추정가격 2억원 미만인 일반용역 평가기준에 따라 심사 하여, 종합평점이 95점 이상인 "
+        "자를 낙찰자로 결정합니다.",
+        "「울산광역시 일반용역 적격심사 세부기준」(울산광역시 공고 제 2022-1100호) [별표 1] "
+        "4. 추정가격 2억원 미만인 일반용역 평가기준에 따라 심사 하여, 종합평점이 90점 이상인 "
+        "자를 낙찰자로 결정합니다.",
+    )
+    for body in bodies:
+        segments = tuple(
+            TextSegment(file_name="공고문.pdf", location=f"문단 {index + 1}", text=text)
+            for index, text in enumerate(("2027년 시 청사 통합관리 용역", base, body))
+        )
+        verdict = judge_notice_texts(
+            segments, notice_date=date(2026, 12, 18), estimated_price=31818182
+        )
+        assert verdict.rule_key != ULSAN_GENERAL_RULE_ID, body
+
+    valid_body = (
+        "「울산광역시 일반용역 적격심사 세부기준」(울산광역시 공고 제 2022-1100호) [별표 1] "
+        "4. 추정가격 2억원 미만인 일반용역 평가기준에 따라 심사 하여, 종합평점이 95점 이상인 "
+        "자를 낙찰자로 결정합니다."
+    )
+    old_date_segments = tuple(
+        TextSegment(file_name="공고문.pdf", location=f"문단 {index + 1}", text=text)
+        for index, text in enumerate(("2027년 시 청사 통합관리 용역", base, valid_body))
+    )
+    old_verdict = judge_notice_texts(
+        old_date_segments, notice_date=date(2022, 8, 9), estimated_price=31818182
+    )
+    assert old_verdict.rule_key != ULSAN_GENERAL_RULE_ID
