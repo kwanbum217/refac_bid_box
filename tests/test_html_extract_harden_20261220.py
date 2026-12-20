@@ -22,6 +22,12 @@ NORMAL_CP949_SYMBOLS = FIXTURE_DIR / "normal_cp949_symbols.html"
 NORMAL_CP949_COMPAT_HANJA = FIXTURE_DIR / "normal_cp949_compat_hanja.html"
 NORMAL_CP949_HANJA_SYMBOLS = FIXTURE_DIR / "normal_cp949_hanja_symbols.html"
 NORMAL_UTF8_HANJA_SYMBOLS = FIXTURE_DIR / "normal_utf8_hanja_symbols.html"
+ASCII_PLAIN = FIXTURE_DIR / "ascii_plain.html"
+LATIN_UTF8_DECLARED = FIXTURE_DIR / "latin_utf8_declared.html"
+LATIN_UTF8_PLAIN = FIXTURE_DIR / "latin_utf8_plain.html"
+HANGUL_UTF8_PLAIN = FIXTURE_DIR / "hangul_utf8_plain.html"
+HANGUL_CP949_EUCKR = FIXTURE_DIR / "hangul_cp949_euckr.html"
+HANGUL_CP949_PLAIN = FIXTURE_DIR / "hangul_cp949_plain.html"
 
 
 def test_utf16_le_bom_html_is_detected_and_extracted() -> None:
@@ -91,14 +97,15 @@ def test_declared_utf8_charset_with_cp949_bytes_falls_back() -> None:
     from src.app.services.attachments.extract import detect_format, extract_text
 
     data = MISMATCH_UTF8_CP949.read_bytes()
-    # 선언 charset 으로도 오류 없이 디코드되지만 라틴 문자로 깨지는 픽스처입니다.
+    # utf-8 로는 strict 디코드가 실패하는 cp949 바이트 픽스처입니다.
     assert 'charset="utf-8"' in data.decode("ascii", "ignore")
-    assert data.decode("utf-8") != data.decode("cp949")
+    with pytest.raises(UnicodeDecodeError):
+        data.decode("utf-8")
 
     assert detect_format(data, "공고문.html") == "html"
     units = extract_text(data, "공고문.html")
 
-    assert [unit.text for unit in units] == ["첫째"]
+    assert [unit.text for unit in units] == ["첫째 공고"]
 
 
 def test_declared_utf8_charset_with_plain_cp949_bytes_falls_back() -> None:
@@ -169,3 +176,39 @@ def test_normal_utf8_with_hanja_and_symbols_keeps_original_text() -> None:
     assert [unit.text for unit in units] == [
         "공고문 公告文 豈, 적용 기준 §12, 온도 °C, 허용오차 ±5%, 배율 ×2, 눈금 ¤ 표기",  # noqa: RUF001
     ]
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected_texts"),
+    [
+        (ASCII_PLAIN, ["ASCII only text 2026"]),
+        (LATIN_UTF8_DECLARED, ["Café naïve résumé Übersicht façade"]),
+        (LATIN_UTF8_PLAIN, ["Café naïve résumé Übersicht façade"]),
+        (HANGUL_UTF8_PLAIN, ["위생관리 용역 공고"]),
+        (MISMATCH_UTF8_CP949, ["첫째 공고"]),
+        (HANGUL_CP949_EUCKR, ["위생관리 용역 공고"]),
+        (HANGUL_CP949_PLAIN, ["위생관리 용역 공고"]),
+        (UTF16LE_HTML, ["합성 UTF-16LE 공고문", "구분", "내용"]),
+        (UTF16BE_HTML, ["합성 UTF-16BE 공고문", "품명", "수량"]),
+    ],
+)
+def test_html_encoding_decision_table(fixture: Path, expected_texts: list[str]) -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = fixture.read_bytes()
+
+    units = extract_text(data, "공고문.html")
+
+    assert [unit.text for unit in units] == expected_texts
+
+
+@pytest.mark.parametrize("fixture", [LATIN_UTF8_DECLARED, LATIN_UTF8_PLAIN])
+def test_latin_extended_utf8_is_not_replaced_by_cp949_misread(fixture: Path) -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = fixture.read_bytes()
+
+    texts = [unit.text for unit in extract_text(data, "공고문.html")]
+
+    assert texts == ["Café naïve résumé Übersicht façade"]
+    assert not any("Caf챕" in text or "\ufffd" in text for text in texts)
