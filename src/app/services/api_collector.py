@@ -192,6 +192,28 @@ def split_date_range(start_date: str, end_date: str) -> list[tuple[str, str]]:
     return ranges
 
 
+def ensure_range_within_limit(start_date: str, end_date: str) -> None:
+    """단일 조회 구간의 포함 일수가 7일 상한을 넘으면 거부합니다.
+
+    split_date_range 를 거치지 않는 새 수집 경로가 8일 이상 구간을 직접
+    전달해도 HTTP 요청 전에 실패하게 하는 기계적 게이트입니다.
+    """
+    try:
+        start_dt = datetime.strptime(start_date, "%Y%m%d")
+        end_dt = datetime.strptime(end_date, "%Y%m%d")
+    except ValueError as exc:
+        raise ValueError(
+            f"조회 구간 날짜 형식이 올바르지 않습니다: {start_date}~{end_date}"
+        ) from exc
+    if end_dt < start_dt:
+        raise ValueError(f"조회 구간 시작일이 종료일보다 늦습니다: {start_date}~{end_date}")
+    span_days = (end_dt - start_dt).days + 1
+    if span_days > RANGE_DAYS:
+        raise ValueError(
+            f"조회 구간 폭 {span_days}일이 상한 {RANGE_DAYS}일을 초과했습니다: {start_date}~{end_date}"
+        )
+
+
 def split_range_in_half(
     start_date: str, end_date: str
 ) -> tuple[tuple[str, str], tuple[str, str]] | None:
@@ -387,6 +409,7 @@ async def _fetch_paged(
     페이지를 순차로 돌면 구간당 왕복 지연이 그대로 쌓여, 구간을 아무리
     병렬화해도 이 직렬 구간이 전체 처리량을 결정합니다.
     """
+    ensure_range_within_limit(step_start, step_end)
 
     async def _page(page_no: int) -> tuple[list[dict[str, Any]], int]:
         params: dict[str, str] = {

@@ -306,3 +306,35 @@ async def notify_drift_detected(
         ]
     )
     await notify(title, lines, level="action")
+
+
+async def notify_schedule_catchup_failure(
+    *,
+    target_task: str,
+    status: str,
+    reason: str,
+    error: str,
+    consecutive_failures: int,
+    repeat_every: int,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """야간 스케줄 따라잡기 실패·취소를 운영 경고로 알립니다.
+
+    같은 실패가 매 실행마다 반복 발신되지 않도록 연속 실패 횟수는 호출부가
+    판정하고, 이 함수는 판정된 1건의 알림 본문만 만듭니다.
+    """
+    lines = [
+        f"대상 작업: {target_task}",
+        f"상태: {status} ({reason})",
+        f"원인: {error}",
+        f"연속 실패 {consecutive_failures}회 (재알림 주기 {repeat_every}회)",
+    ]
+    if details:
+        elapsed_hours = details.get("elapsed_hours")
+        latest_collected_at = details.get("latest_collected_at")
+        if elapsed_hours is not None:
+            lines.append(f"마지막 수집 후 경과: {elapsed_hours}시간")
+        if latest_collected_at:
+            lines.append(f"마지막 수집 시각: {latest_collected_at}")
+    lines.append("catch-up 원장과 schedule_run_log 실행 이력에서 상세 원인을 확인하십시오.")
+    await notify("스케줄 따라잡기 실패", lines, level="warning")

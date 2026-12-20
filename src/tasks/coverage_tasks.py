@@ -60,6 +60,22 @@ def _band_label(band: Any) -> str:
     return "소형" if band == "small" else "대형"
 
 
+async def _notify_result_collection_staleness(staleness: dict[str, Any]) -> None:
+    """낙찰결과 적재 정체를 노란 경고로 알립니다."""
+    await notify(
+        "낙찰결과 적재 정체 경고",
+        [
+            f"bid_results 최신 적재 시각: {staleness.get('latest_collected_at')}",
+            f"경과 {staleness.get('elapsed_days')}일 "
+            f"(기준 {staleness.get('threshold_days')}일 초과)",
+            "",
+            "낙찰정보 수집이 실패하고 있을 수 있습니다. 수집 로그와 실행 이력을 확인하십시오.",
+            "  uv run python scripts/backfill_from_g2b.py --fetch-type result",
+        ],
+        level="warning",
+    )
+
+
 def _format_suppressed_summary(suppressed: list[dict[str, Any]]) -> str:
     """억제 중인 경고를 알림 마지막 줄로 요약합니다. 예: 억제 중: Servc 대형(~2026-11-30)"""
     entries = ", ".join(
@@ -186,18 +202,7 @@ async def _run_result_coverage_monitor() -> dict[str, Any]:
     staleness = result.get("result_collection") or {}
     if staleness.get("stale"):
         # 매칭률은 옛 데이터로도 계산되므로, 적재 자체가 멈춘 사실은 따로 알립니다.
-        await notify(
-            "낙찰결과 적재 정체 경고",
-            [
-                f"bid_results 최신 적재 시각: {staleness.get('latest_collected_at')}",
-                f"경과 {staleness.get('elapsed_days')}일 "
-                f"(기준 {staleness.get('threshold_days')}일 초과)",
-                "",
-                "낙찰정보 수집이 실패하고 있을 수 있습니다. 수집 로그와 실행 이력을 확인하십시오.",
-                "  uv run python scripts/backfill_from_g2b.py --fetch-type result",
-            ],
-            level="warning",
-        )
+        await _notify_result_collection_staleness(staleness)
     return result
 
 
