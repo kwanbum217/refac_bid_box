@@ -94,3 +94,121 @@ def test_frontend_failure_screenshot_path_is_posix(monkeypatch: pytest.MonkeyPat
         frontend_verify.failure_screenshot_path(nodeid)
         == "test-results/test_react_spa_dashboard_renders.png"
     )
+
+
+REVIEWER_COUNTEREXAMPLES: dict[str, tuple[str, ...]] = {
+    "청소": (
+        "저수조청소하천 청소",
+        "저수조 청소저수조 청소",
+    ),
+    "경비": ("CCTV경비정보보안",),
+    "위생": (
+        "환경위생(환경위생(",
+        "환경위생 점검환경위생 점검",
+    ),
+}
+
+REVIEWER_PRODUCTION_TITLES: dict[str, tuple[str, ...]] = {
+    "청소": (
+        "청소선 서울916호  선체 및 기관 정비 용역",
+        "청소선 서울916호 선체 및 기관 정비 용역",
+        "청소선 서울916호 정기검사 대비 수리",
+        "청소선 서울916호 정기검사 대비 수리 용역",
+    ),
+    "위생": ("2026년 학교 환경위생 관리 용역(2권역 교내 소독)",),
+}
+
+
+def _kept_titles_sqlite(names: list[str], label: str) -> set[str]:
+    from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, insert, select
+
+    from src.rag.industry_terms import INDUSTRY_TERM_KEYWORDS, title_keyword_condition
+
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    table = Table(
+        "titles",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("bid_ntce_nm", String(300), nullable=False),
+    )
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            insert(table),
+            [{"id": index, "bid_ntce_nm": name} for index, name in enumerate(names, 1)],
+        )
+    condition = title_keyword_condition(
+        table.c.bid_ntce_nm,
+        {
+            "industry_label": label,
+            "title_keywords": list(INDUSTRY_TERM_KEYWORDS[label]),
+        },
+    )
+    with engine.connect() as connection:
+        return set(connection.execute(select(table.c.bid_ntce_nm).where(condition)).scalars())
+
+
+def _mysql_scalar_verdicts(title: str, label: str) -> bool:
+    from sqlalchemy import create_engine, event, literal
+
+    from src.rag.industry_terms import INDUSTRY_TERM_KEYWORDS, title_keyword_condition
+
+    condition = title_keyword_condition(
+        literal(title),
+        {
+            "industry_label": label,
+            "title_keywords": list(INDUSTRY_TERM_KEYWORDS[label]),
+        },
+    )
+    assert (
+        _paren_depth(
+            str(condition.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+        )
+        <= 20
+    )
+    sql = str(condition.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _register_concat(dbapi_connection, _connection_record) -> None:
+        dbapi_connection.create_function("concat", -1, lambda *parts: "".join(parts))
+
+    with engine.connect() as connection:
+        return bool(connection.exec_driver_sql(f"SELECT {sql}").scalar())
+
+
+def _assert_sql_matches_scalar(cases: dict[str, tuple[str, ...]]) -> None:
+    from src.rag.industry_terms import title_has_industry_work
+
+    for label, titles in cases.items():
+        expected = {title for title in titles if title_has_industry_work(title, label)}
+        assert _kept_titles_sqlite(list(titles), label) == expected, (label, titles)
+        for title in titles:
+            assert _mysql_scalar_verdicts(title, label) == (title in expected), (label, title)
+
+
+def test_title_noise_sql_preserves_sequential_replace_counterexamples() -> None:
+    """겹침·반복·교집합 반례에서 SQLite 와 MySQL 방언 SQL 이 판정 함수와 같아야 합니다."""
+    from src.rag.industry_terms import title_has_industry_work
+
+    expected_verdicts = {
+        ("청소", "저수조청소하천 청소"): True,
+        ("청소", "저수조 청소저수조 청소"): False,
+        ("경비", "CCTV경비정보보안"): True,
+        ("위생", "환경위생(환경위생("): False,
+        ("위생", "환경위생 점검환경위생 점검"): False,
+    }
+    for (label, title), expected in expected_verdicts.items():
+        assert title_has_industry_work(title, label) is expected, (label, title)
+    _assert_sql_matches_scalar(REVIEWER_COUNTEREXAMPLES)
+
+
+def test_title_noise_sql_matches_scalar_on_reviewer_production_titles() -> None:
+    """운영 실데이터에서 반전됐던 청소·위생 제목이 판정 함수와 같은 결과를 내야 합니다."""
+    from src.rag.industry_terms import title_has_industry_work
+
+    for label, titles in REVIEWER_PRODUCTION_TITLES.items():
+        for title in titles:
+            assert title_has_industry_work(title, label) is False, (label, title)
+    _assert_sql_matches_scalar(REVIEWER_PRODUCTION_TITLES)

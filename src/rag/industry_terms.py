@@ -23,10 +23,12 @@ docs/analysis/core4_industry_f29_20261213.md 를 따릅니다. 잡음
 
 from __future__ import annotations
 
-from functools import cache
 from typing import Any
 
-from sqlalchemy import Integer, and_, cast, func, literal, not_, or_
+from sqlalchemy import Boolean, and_, false, not_, or_
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql import literal_column
+from sqlalchemy.sql.elements import ColumnElement
 
 # 키워드 근거: .orca/stats_industry_report_20261122.md 4장(인천 용역 5년 표본).
 # "미화" 35건은 "환경미화" 변형이고, "위생" 25건은 공식 업종명
@@ -230,107 +232,74 @@ def title_has_industry_work(title: str, label: str) -> bool:
     return True
 
 
-def _embedded_kw_covered_offsets(pattern: str, keyword: str, terms: tuple[str, ...]) -> int:
-    covered = 0
-    kw_len = len(keyword)
-    for offset in range(len(pattern) - kw_len + 1):
-        if pattern[offset : offset + kw_len] != keyword:
-            continue
-        end = offset + kw_len
-        overlaps = False
-        for term in terms:
-            start = 0
-            while True:
-                found = pattern.find(term, start)
-                if found < 0:
-                    break
-                if found < end and offset < found + len(term):
-                    overlaps = True
-                    break
-                start = found + 1
-            if overlaps:
-                break
-        if overlaps:
-            covered += 1
-    return covered
+class _EmbeddedCleanKeyword(ColumnElement[bool]):
+    """제목에서 내장 낱말을 길이 내림차순으로 차례차례 지운 뒤 업종 낱말이 남는지 봅니다.
+
+    replace 를 깊게 겹쳐 부르면 SQLite 파서 스택이 넘칩니다. 재귀 CTE 로 같은
+    순차 제거 의미(판정 함수의 for term replace 순서)를 유지하면서 식 깊이를
+    일정하게 둡니다.
+    """
+
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(
+        self,
+        column: Any,
+        terms: tuple[str, ...],
+        keywords: tuple[str, ...],
+    ) -> None:
+        self.column = column
+        self.terms = terms
+        self.keywords = keywords
+
+    @property
+    def _from_objects(self) -> list[Any]:
+        return list(getattr(self.column, "_from_objects", ()))
 
 
-@cache
-def _embedded_keyword_patterns(label: str) -> tuple[tuple[str, tuple[tuple[str, int], ...]], ...]:
-    """업종 낱말이 내장 낱말과 겹쳐 지워지는 자리를 평평한 횟수 조건용 패턴으로 만듭니다."""
-    terms = _sorted_embedded_terms(label)
-    keywords = INDUSTRY_TERM_KEYWORDS.get(label, ())
-    result: list[tuple[str, tuple[tuple[str, int], ...]]] = []
-    for keyword in keywords:
-        kw_len = len(keyword)
-        patterns: set[str] = set()
-        for term in terms:
-            term_len = len(term)
-            for shift in range(-term_len + 1, kw_len):
-                left = max(0, shift)
-                right = min(kw_len, shift + term_len)
-                if left >= right:
-                    continue
-                if any(keyword[pos] != term[pos - shift] for pos in range(left, right)):
-                    continue
-                start = min(0, shift)
-                end = max(kw_len, shift + term_len)
-                chars = [""] * (end - start)
-                for pos, char in enumerate(keyword):
-                    chars[pos - start] = char
-                for pos, char in enumerate(term):
-                    chars[shift + pos - start] = char
-                patterns.add("".join(chars))
-        entries: list[tuple[str, int]] = []
-        for pattern in patterns:
-            covered = _embedded_kw_covered_offsets(pattern, keyword, terms)
-            if covered:
-                entries.append((pattern, covered))
-        entries.sort(key=lambda item: (-len(item[0]), item[0]))
-        count = len(entries)
-        coeffs = [[1 if row == col else 0 for col in range(count)] for row in range(count)]
-        for row, (pattern, _covered) in enumerate(entries):
-            for child in range(row + 1, count):
-                child_pattern = entries[child][0]
-                if child_pattern in pattern:
-                    multiplier = pattern.count(child_pattern)
-                    for col in range(count):
-                        coeffs[child][col] -= coeffs[row][col] * multiplier
-        weights = [0] * count
-        for row, (_pattern, covered) in enumerate(entries):
-            for col in range(count):
-                weights[col] += coeffs[row][col] * covered
-        items = tuple(
-            (entries[index][0], weights[index]) for index in range(count) if weights[index]
+def _sql_string_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+@compiles(_EmbeddedCleanKeyword)
+def _compile_embedded_clean_keyword(
+    element: _EmbeddedCleanKeyword,
+    compiler: Any,
+    **kw: Any,
+) -> str:
+    column_sql = compiler.process(element.column, **kw)
+    step_count = len(element.terms)
+    if step_count:
+        when_parts = " ".join(
+            f"WHEN {index} THEN {_sql_string_literal(term)}"
+            for index, term in enumerate(element.terms)
         )
-        result.append((keyword, items))
-    return tuple(result)
-
-
-def _occurrence_count_expr(column: Any, term: str) -> Any:
-    diff = (func.length(column) - func.length(func.replace(column, term, ""))).self_group()
-    return cast(diff.op("/")(literal(len(term))), Integer)
+        term_sql = f"CASE _industry_steps.i {when_parts} ELSE '__never__' END"
+    else:
+        term_sql = "'__never__'"
+    like_parts: list[str] = []
+    for keyword in element.keywords:
+        contains_expr = literal_column("_industry_steps.s").contains(keyword, autoescape=True)
+        like_parts.append("(" + compiler.process(contains_expr, **kw) + ")")
+    clean_sql = " OR ".join(like_parts) if like_parts else "1 = 0"
+    return (
+        "EXISTS (WITH RECURSIVE _industry_steps(i, s) AS ("  # noqa: S608  # nosec B608
+        f"SELECT 0 AS i, {column_sql} AS s "
+        "UNION ALL "
+        "SELECT _industry_steps.i + 1 AS i, "
+        f"replace(_industry_steps.s, {term_sql}, ' ') AS s "
+        f"FROM _industry_steps WHERE _industry_steps.i < {step_count}) "
+        "SELECT 1 AS anon_1 FROM _industry_steps "
+        f"WHERE _industry_steps.i = {step_count} AND ({clean_sql}))"
+    )
 
 
 def _embedded_clean_keyword_expr(column: Any, label: str) -> Any:
-    expressions: list[Any] = []
-    for keyword, weights in _embedded_keyword_patterns(label):
-        total = _occurrence_count_expr(column, keyword)
-        if not weights:
-            expressions.append(total > 0)
-            continue
-        covered: Any = None
-        for pattern, weight in weights:
-            occurrence = _occurrence_count_expr(column, pattern)
-            if weight == 1:
-                part = occurrence
-            elif weight == -1:
-                part = -occurrence
-            else:
-                part = occurrence * weight
-            covered = part if covered is None else covered + part
-        expressions.append(total > covered)
-    return or_(*expressions) if expressions else literal(False)
+    keywords = tuple(INDUSTRY_TERM_KEYWORDS.get(label, ()))
+    if not keywords:
+        return false()
+    return _EmbeddedCleanKeyword(column, _sorted_embedded_terms(label), keywords)
 
 
 def _title_noise_clause(column: Any, label: str) -> Any:
