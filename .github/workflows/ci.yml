@@ -262,6 +262,27 @@ jobs:
       - name: Run mypy Type Check
         run: uv run mypy src/
 
+      # 실사용 질문 회귀는 CI 에서 스키마 검사와 dry-run 만 수행합니다.
+      # 스택·Ollama 가 필요한 실측은 수동·야간 실행으로 둡니다.
+      - name: Validate RAG regression question set (schema and dry-run)
+        run: uv run python scripts/rag_regression.py
+
+      # 한 브랜치가 챗봇 점검 정답 JSON 과 측정기를 함께 고치면 점수는 품질
+      # 근거가 될 수 없으므로 병합 전에 막습니다.
+      - name: Check chat gold and measurer split
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify --quiet 'main^{commit}' >/dev/null; then
+            BASE_REF=main
+          elif git rev-parse --verify --quiet 'origin/main^{commit}' >/dev/null; then
+            BASE_REF=origin/main
+          else
+            echo "기준 브랜치 main 커밋을 찾지 못해 정답·측정기 분리 검사를 수행하지 못합니다." >&2
+            exit 1
+          fi
+          git diff --name-only "${BASE_REF}...HEAD" | uv run python scripts/check_chat_gold_measurer_split.py
+
       - name: Validate Multi-Agent Rules Consistency
         run: python3 scripts/validate_agent_rules.py --quiet
 

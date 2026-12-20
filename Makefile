@@ -1,4 +1,4 @@
-.PHONY: help setup import-assets dev dev-fe db-up up down logs build lint format security typecheck quality observability-up observability-down check-rules sync-skills lint-workflows secret-scan check-docs dup-check frontend-deps frontend-check css-check check-tests check-all migrate-verify migrate-current migrate-up migrate-stamp migrate-check model-verify rebuild-rankings rebuild-institution-stats benchmark test test-data-assets test-e2e backup backup-dry-run restore-dry-run backup-verify backup-list render-alertmanager-secret flow-metrics flow-metrics-dry-run
+.PHONY: help setup import-assets dev dev-fe db-up up down logs build lint format security typecheck quality observability-up observability-down check-rules sync-skills lint-workflows secret-scan check-docs dup-check frontend-deps frontend-check css-check check-tests check-all check-chat-gold-split rag-regression migrate-verify migrate-current migrate-up migrate-stamp migrate-check model-verify rebuild-rankings rebuild-institution-stats benchmark test test-data-assets test-e2e backup backup-dry-run restore-dry-run backup-verify backup-list render-alertmanager-secret flow-metrics flow-metrics-dry-run
 
 ifeq ($(OS),Windows_NT)
 VENV_PYTHON := .venv/Scripts/python.exe
@@ -38,6 +38,8 @@ help:
 	@echo "  make frontend-check - 프런트엔드 타입 검사, 단위 시험, 빌드"
 	@echo "  make css-check      - Tailwind CSS 재생성 드리프트 검사"
 	@echo "  make check-tests    - 커버리지 하한을 포함한 Pytest 전량 실행"
+	@echo "  make check-chat-gold-split - 챗봇 점검 정답 JSON 과 측정기 동시 수정 차단"
+	@echo "  make rag-regression - 실사용 질문 회귀 (기본: 스키마 검사+dry-run, 실측은 ARGS 사용)"
 	@echo "  make migrate-verify - 데이터 보존 무손실 실측 검증"
 	@echo "  make migrate-current - Alembic 적용 상태 읽기 전용 확인"
 	@echo "  make migrate-up     - Alembic 스키마 적용 (신규 환경 전용)"
@@ -125,6 +127,16 @@ render-alertmanager-secret:
 benchmark:
 	$(PYTHON) scripts/benchmark_latency.py
 
+# 인자 없는 기본 실행은 스키마 검사와 dry-run 만 수행해 스택·Ollama 없이 실패를 조기에 잡습니다.
+# 실측: make rag-regression ARGS="--questions <질문 세트> --model-label <라벨> --out <결과 JSON>"
+rag-regression:
+	$(PYTHON) scripts/rag_regression.py $(ARGS)
+
+# 한 브랜치가 챗봇 점검 정답 JSON 과 측정기를 함께 고치면 실패합니다.
+check-chat-gold-split:
+	@git rev-parse --verify --quiet main^{commit} >/dev/null || { echo "기준 브랜치 main 커밋을 찾지 못했습니다."; exit 1; }
+	git diff --name-only main...HEAD | $(PYTHON) scripts/check_chat_gold_measurer_split.py
+
 backup-dry-run:
 	$(PYTHON) scripts/backup_recovery.py backup
 
@@ -206,7 +218,7 @@ css-check:
 check-tests:
 	$(PYTHON) -m pytest tests/ -q -m "not data_assets and not e2e" --cov=src --cov-report=term-missing --cov-fail-under=80 -p no:cacheprovider
 
-check-all: frontend-check secret-scan check-docs css-check lint security typecheck dup-check check-rules check-tests lint-workflows
+check-all: frontend-check secret-scan check-docs css-check lint security typecheck dup-check check-rules check-chat-gold-split check-tests lint-workflows
 	@echo "전체 코드 품질 및 정합성 검사 통과"
 
 test:
