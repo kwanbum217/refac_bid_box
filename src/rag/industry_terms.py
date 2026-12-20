@@ -45,13 +45,31 @@ INDUSTRY_TERM_KEYWORDS: dict[str, tuple[str, ...]] = {
 # 공고명에 업종 키워드가 들어 있어도 업종 용역이 아닌 잡음입니다. 업종 낱말을
 # 그대로 품은 물품·시설 이름("청소차", "경비실")은 그 낱말 자체가 잡음입니다.
 INDUSTRY_TITLE_NOISE_TERMS: dict[str, tuple[str, ...]] = {
-    "청소": ("청소기", "청소용품", "청소차"),
+    # 2026-12-20: 노면 청소로 생긴 폐토사 처리와 공무직(환경미화원) 단체보험은
+    # 청소 용역이 아닙니다(docs/analysis/core4_remain14_20261220.md 3절).
+    "청소": ("청소기", "청소용품", "청소차", "폐토사", "단체보험"),
     "경비": ("경비실",),
 }
 # 잡음 낱말이 있어도 같은 제목에 아래 낱말이 모두 있으면 업종 용역입니다.
 # R2: "노면청소차량 운행" 은 실제 위생관리 용역이라 청소차 잡음에서 살립니다.
 INDUSTRY_TITLE_NOISE_EXEMPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
-    "청소": {"청소차": ("노면청소차량", "운행")},
+    "청소": {
+        "청소차": ("노면청소차량", "운행"),
+        # 도로변 폐토사 청소용역은 폐기물 처리대행이 아니라 청소용역 자체입니다.
+        "폐토사": ("청소용역",),
+    },
+}
+# 잡음 낱말이 있어도 같은 제목에 아래 낱말 중 하나라도 있으면 업종 용역입니다.
+# 경비실(T1)은 건물 이름이 아니라 특수경비·시설경비 등 경비 용역 문맥이 있으면
+# 실제 경비업 공고이므로 잡음으로 끄지 않습니다. 청소차(T2)도 청소용역 문맥이
+# 있으면 차량 명칭 부분일치가 아닌 청소 용역입니다.
+INDUSTRY_TITLE_NOISE_CONTEXT_TERMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "청소": {
+        "청소차": ("청소용역", "청소 용역"),
+    },
+    "경비": {
+        "경비실": ("특수경비", "경비 용역", "경비용역", "시설경비", "경비원", "경비업무"),
+    },
 }
 # 업종 낱말을 품고 있지만 다른 뜻으로 쓰인 낱말입니다. 이 낱말을 지운 뒤에도
 # 업종 낱말이 남으면 업종 용역으로 봅니다(별도 청소·경비가 있는 제목 유지).
@@ -85,11 +103,23 @@ INDUSTRY_TITLE_EMBEDDED_TERMS: dict[str, tuple[str, ...]] = {
         "생활폐기물 수집 운반 청소대행",
         "가로청소 민간대행",
         "가로청소 대행",
+        # 2026-12-20: 기관명·지명·선박명·공사명에 든 "청소" 부분 일치와 폐토사·
+        # 차량청소 폐기물 처리처럼 청소 업무가 아닌 제목입니다.
+        "충청소방학교",
+        "청소선 서울916호",
+        "청소면 진죽리",
+        "청소농어촌 지방상수도",
+        "수중구조물 점검(청소)",
+        "차량청소 폐기물",
     ),
     "경비": (
         "경비보안시스템",
         "경비과학화시스템",
         "경비함정",
+        # 2026-12-20: 경비함·경비정은 함정 이름입니다. '전자경비시스템' 은
+        # 무인전자경비시스템·기계경비 업무를 빼므로 잡음 낱말로 두지 않습니다.
+        "경비함",
+        "경비정",
         "환경비사업",
         "정보보안",
         "보안솔루션",
@@ -107,8 +137,55 @@ INDUSTRY_TITLE_EMBEDDED_TERMS: dict[str, tuple[str, ...]] = {
     # R8(2026-12-16): 대한민국배구협회 4건처럼 "파견 항공권 발권" 은 여행업(1261·1262)
     # 요건의 대행 용역이라 근로자파견사업(1172) 업종이 아닙니다. 낱말을 좁게 두어
     # 같은 제목에 실제 파견 업무가 남으면 업종 용역으로 유지합니다.
-    "파견": ("파견 항공권",),
-    "위생": ("위생점검", "위생교육", "위생용품", "위생물품", "위생매립", "위생검사"),
+    "파견": (
+        "파견 항공권",
+        # 2026-12-20: 통학차량 임차의 파견학급과 해외사무소 생필품 발송대행의
+        # 파견직원은 근로자파견사업 용역이 아닙니다. '파견직원' 단독은 근로자
+        # 파견직원 운영 용역까지 빼므로 공고 문맥을 특정하는 좁은 형태만 둡니다.
+        "파견학급",
+        "해외사무소 파견직원",
+        "파견직원 생필품",
+    ),
+    "위생": (
+        "위생점검",
+        "위생교육",
+        "위생용품",
+        "위생물품",
+        "위생매립",
+        "위생검사",
+        # 2026-12-20: 동물위생시험소·위생처리장·비위생 매립장은 건물위생관리업
+        # 용역이 아닙니다. '동물위생' 단독은 동물위생사업소 무인경비 용역까지
+        # 걸리므로 시험소·시험연구 문맥만 좁혀 둡니다. '환경위생' 단독은
+        # 금융감독원 환경위생관리 용역 같은 위생관리 공고를 빼므로 점검·측정·
+        # 소독·지원 문맥만 좁혀 둡니다.
+        "동물위생시험",
+        "위생처리장",
+        "비위생",
+        "환경위생(",
+        "환경위생 점검",
+        "환경위생점검",
+        "환경위생 특별",
+        "환경위생 측정",
+        "환경위생측정",
+        "환경위생 및",
+        "환경위생개선공사",
+        "환경위생지원",
+        "환경위생과",
+        "환경위생관리자",
+        "환경위생관리업무",
+        "환경위생관리 교내",
+        "환경위생관리 지원",
+        "환경위생관리 먹는",
+        "환경위생관리 저수조",
+        "환경위생관리 용역(",
+        "환경위생 관리 용역(",
+        "환경위생 지도",
+        "환경위생 지원사업",
+        "환경위생 종합환경",
+        "환경위생관리(",
+        "환경위생 관리 매뉴얼",
+        "환경위생종합",
+    ),
 }
 # 질문 인식에서 기관명 일부를 업종어로 오인하지 않도록 뒤에 붙는 이름 꼬리를
 # 봅니다. "시설관리공단"·"시설관리공사" 는 업종 지목이 아니라 기관명입니다.
@@ -138,11 +215,15 @@ def title_has_industry_work(title: str, label: str) -> bool:
     if not any(keyword in cleaned for keyword in keywords):
         return False
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
+    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         if term not in text:
             continue
         required = exemptions.get(term, ())
         if required and all(token in text for token in required):
+            continue
+        context_terms = context_exemptions.get(term, ())
+        if context_terms and any(token in text for token in context_terms):
             continue
         return False
     return True
@@ -164,14 +245,23 @@ def _title_noise_clause(column: Any, label: str) -> Any:
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
+    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         term_clause = column.contains(term, autoescape=True)
+        exempt_parts: list[Any] = []
         required = exemptions.get(term)
         if required:
-            term_clause = and_(
-                term_clause,
-                not_(and_(*[column.contains(token, autoescape=True) for token in required])),
+            exempt_parts.append(
+                and_(*[column.contains(token, autoescape=True) for token in required])
             )
+        context_terms = context_exemptions.get(term)
+        if context_terms:
+            exempt_parts.append(
+                or_(*[column.contains(token, autoescape=True) for token in context_terms])
+            )
+        if exempt_parts:
+            exempt_clause: Any = exempt_parts[0] if len(exempt_parts) == 1 else or_(*exempt_parts)
+            term_clause = and_(term_clause, not_(exempt_clause))
         clauses.append(term_clause)
     return or_(*clauses) if clauses else None
 
