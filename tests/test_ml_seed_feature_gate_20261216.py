@@ -1,0 +1,199 @@
+"""
+tests/test_ml_seed_feature_gate_20261216.py
+
+학습 시드 재현성과 특징 단일 공급원 게이트를 시험으로 고정합니다.
+data/model_files 자산 없이 합성 소형 데이터만 사용합니다.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.ml.trainer import ModelTrainer
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _frame(rows: int = 32) -> pd.DataFrame:
+    base = datetime(2024, 1, 1, 9, 0, 0)
+    return pd.DataFrame(
+        {
+            "presmpt_prce": [100_000_000 + i * 7_000 for i in range(rows)],
+            "base_amount": [95_000_000 + i * 7_000 for i in range(rows)],
+            "category": ["Servc"] * rows,
+            "winning_rate": [84.0 + (i % 9) for i in range(rows)],
+            "openg_dt": [base + timedelta(days=i) for i in range(rows)],
+            "dminstt_nm": [f"기관{i % 5}" for i in range(rows)],
+            "bid_ntce_nm": [f"용역 {i % 20}" for i in range(rows)],
+        }
+    )
+
+
+def _seed_of(model: object) -> object:
+    for candidate in (model, getattr(model, "model", None)):
+        if candidate is None:
+            continue
+        get_params = getattr(candidate, "get_params", None)
+        if callable(get_params):
+            params = get_params()
+            for key in ("random_state", "random_seed"):
+                if key in params:
+                    return params[key]
+        get_all_params = getattr(candidate, "get_all_params", None)
+        if callable(get_all_params):
+            params = get_all_params()
+            for key in ("random_state", "random_seed"):
+                if key in params:
+                    return params[key]
+    return None
+
+
+def test_training_entrypoint_exposes_seed_default_42():
+    signature = inspect.signature(ModelTrainer.train_and_register)
+    assert "seed" in signature.parameters, "학습 진입점에 seed 인자가 있어야 합니다"
+    assert signature.parameters["seed"].default == 42
+
+
+def test_same_seed_trains_identical_predictions(tmp_path):
+    signature = inspect.signature(ModelTrainer.train_and_register)
+    assert "seed" in signature.parameters, "학습 진입점에 seed 인자가 있어야 합니다"
+    assert signature.parameters["seed"].default == 42
+
+    import joblib
+
+    from src.ml.features import apply_categorical_dtypes, build_feature_frame
+
+    frame = _frame(rows=32)
+    small_trees = {
+        "lightgbm": {"n_estimators": 15},
+        "catboost": {"iterations": 15},
+        "lightgbm_quantile": {"n_estimators": 15},
+    }
+    trainer = ModelTrainer(model_name="seed_gate_model", registry_dir=str(tmp_path))
+    first = trainer.train_and_register(frame, hyperparams=small_trees, n_folds=2, seed=42)
+    second = trainer.train_and_register(frame, hyperparams=small_trees, n_folds=2, seed=42)
+
+    assert first["seed"] == 42
+    assert second["seed"] == 42
+    assert first["hyperparams"] == second["hyperparams"]
+    assert first["hyperparams"]["lightgbm"]["random_state"] == 42
+    assert first["hyperparams"]["catboost"]["random_seed"] == 42
+    assert first["hyperparams"]["lightgbm_quantile"]["random_state"] == 42
+    assert set(first["candidate_cv_metrics"]) == {"ridge", "lightgbm", "catboost"}
+
+    first_dir = tmp_path / "seed_gate_model" / first["version"]
+    second_dir = tmp_path / "seed_gate_model" / second["version"]
+    first_model = joblib.load(first_dir / "model.bin")
+    second_model = joblib.load(second_dir / "model.bin")
+
+    records = frame.to_dict(orient="records")
+    features = pd.DataFrame(build_feature_frame(records))
+    metadata = json.loads((first_dir / "metadata.json").read_text(encoding="utf-8"))
+    features = apply_categorical_dtypes(features, metadata["category_levels"])
+    X = features[metadata["features"]]
+
+    first_pred = np.asarray(first_model.predict(X))
+    second_pred = np.asarray(second_model.predict(X))
+    assert np.array_equal(first_pred, second_pred), "같은 시드인데 예측이 달라졌습니다"
+
+
+def test_new_training_path_without_seed_fails():
+    signature = inspect.signature(ModelTrainer.train_and_register)
+    assert "seed" in signature.parameters, "학습 진입점에 seed 인자가 있어야 합니다"
+
+    import src.ml.trainer as trainer_module
+    from src.ml.conformal import QUANTILE_HYPERPARAM_KEY, _train_quantile_models
+    from src.ml.training_config import SEED_PARAM_BY_MODEL, apply_training_seed
+
+    trainers = {
+        name.removeprefix("_train_").removesuffix("_cv"): fn
+        for name, fn in vars(trainer_module).items()
+        if name.startswith("_train_") and name != "_train_quantile_models" and callable(fn)
+    }
+    assert {"ridge", "lightgbm", "catboost"} <= set(trainers)
+    model_names = set(trainers) | {QUANTILE_HYPERPARAM_KEY}
+    missing = sorted(model_names - set(SEED_PARAM_BY_MODEL))
+    assert not missing, f"새 학습 경로에 시드 매핑이 없습니다: {missing}"
+
+    seeded = apply_training_seed({}, seed=31415)
+    for name in model_names:
+        seed_key = SEED_PARAM_BY_MODEL[name]
+        assert seeded[name][seed_key] == 31415
+
+    tiny = pd.DataFrame(
+        {
+            "log_price": [1.0, 2.0, 3.0, 4.0],
+            "month_sin": [0.0, 0.5, -0.5, 0.0],
+            "month_cos": [1.0, 0.5, 0.5, -1.0],
+        }
+    )
+    y = np.array([80.0, 82.0, 84.0, 83.0])
+    small_params = {
+        "ridge": {},
+        "lightgbm": {"n_estimators": 8},
+        "catboost": {"iterations": 8},
+    }
+    for name, train_fn in trainers.items():
+        hyperparams = {**seeded[name], **small_params.get(name, {})}
+        model = train_fn(tiny, y, tiny, y, hyperparams)
+        assert _seed_of(model) == 31415, f"{name} 학습 경로가 시드를 받지 않았습니다"
+
+    quantile_X = pd.concat([tiny] * 3, ignore_index=True)
+    quantile_y = np.tile(y, 3)
+    quantile_params = {**seeded[QUANTILE_HYPERPARAM_KEY], "n_estimators": 6}
+    quantile_models, _, _ = _train_quantile_models(quantile_X, quantile_y, quantile_params)
+    assert quantile_models
+    for quantile_model in quantile_models.values():
+        assert quantile_model.get_params()["random_state"] == 31415
+
+
+def test_feature_single_source_gate_and_allowlist(tmp_path):
+    script = PROJECT_ROOT / "scripts" / "check_feature_single_source.py"
+    assert script.exists(), "특징 단일 공급원 검사 스크립트가 있어야 합니다"
+
+    from scripts import check_feature_single_source as gate
+
+    feature_keys = gate.load_feature_keys(PROJECT_ROOT)
+    assert {"log_price", "inst_hist_rate", "weekday_sin"} <= feature_keys
+    assert gate.find_violations(PROJECT_ROOT, feature_keys) == []
+
+    for relative, reason in {**gate.FEATURE_ALLOWLIST, **gate.RAW_INPUT_PROVIDERS}.items():
+        assert reason.strip(), f"허용 사유가 비었습니다: {relative}"
+        assert (PROJECT_ROOT / relative).exists(), f"허용 목록 파일이 없습니다: {relative}"
+
+    rejected = tmp_path / "scripts" / "new_offline_feature.py"
+    rejected.parent.mkdir(parents=True)
+    rejected.write_text(
+        'def build_new_features(frame):\n    frame["log_price"] = 1.0\n',
+        encoding="utf-8",
+    )
+    violations = gate.find_violations(tmp_path, feature_keys)
+    assert violations, "허용 목록 밖의 특징 생성이 통과했습니다"
+    assert any("log_price" in item.reason for item in violations)
+    assert {item.path for item in violations} == {"scripts/new_offline_feature.py"}
+
+    custom = tmp_path / "src" / "ml" / "custom_features.py"
+    custom.parent.mkdir(parents=True)
+    custom.write_text(
+        'def attach_custom(features):\n    features["custom_win_flag"] = 1.0\n',
+        encoding="utf-8",
+    )
+    violations = gate.find_violations(tmp_path, feature_keys)
+    assert any("custom_win_flag" in item.reason for item in violations)
+
+    allow_root = tmp_path / "allowlisted"
+    allowlisted = allow_root / "scripts" / "eval_servc_flag_features.py"
+    allowlisted.parent.mkdir(parents=True)
+    allowlisted.write_text(
+        'def add_flags(frame):\n    frame["log_price"] = 1.0\n',
+        encoding="utf-8",
+    )
+    assert gate.find_violations(allow_root, feature_keys) == []
+    unallowed = gate.find_violations(allow_root, feature_keys, allowlist={})
+    assert any(item.path == "scripts/eval_servc_flag_features.py" for item in unallowed)

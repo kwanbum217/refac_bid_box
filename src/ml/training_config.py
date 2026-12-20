@@ -41,6 +41,8 @@ from src.ml.repeat_history import REPEAT_FEATURES
 # 탐색에서 0.6/0.8/1.0 의 MAE 가 소수점 넷째 자리까지 같게 나온 것이 그
 # 증거이며, 즉 이 설정은 지금까지 아무 일도 하지 않았습니다. 값을 지우면
 # 과거 아티팩트와 파라미터 비교가 어긋나므로 남기되, 무효임을 여기 적습니다.
+DEFAULT_TRAINING_SEED = 42
+
 LGB_BASE_PARAMS = {
     "n_estimators": 600,
     "learning_rate": 0.05,
@@ -48,7 +50,7 @@ LGB_BASE_PARAMS = {
     "min_child_samples": 40,
     "subsample": 0.8,
     "colsample_bytree": 0.8,
-    "random_state": 42,
+    "random_state": DEFAULT_TRAINING_SEED,
     "verbose": -1,
     "n_jobs": -1,
 }
@@ -209,3 +211,34 @@ def hyperparams_for_category(
     for name, params in (overrides or {}).items():
         effective[name] = {**effective.get(name, {}), **params}
     return effective
+
+
+# 모델 이름별 시드 키. 새 학습 경로를 추가하면 여기에도 시드 키를 등록해야 하며
+# scripts/check_feature_single_source.py 와 학습 시드 시험이 누락을 막습니다.
+SEED_PARAM_BY_MODEL = {
+    "ridge": "random_state",
+    "lightgbm": "random_state",
+    "catboost": "random_seed",
+    "lightgbm_quantile": "random_state",
+}
+
+
+def apply_training_seed(
+    hyperparams: dict[str, dict[str, Any]] | None,
+    seed: int = DEFAULT_TRAINING_SEED,
+) -> dict[str, dict[str, Any]]:
+    """모든 학습 경로의 하이퍼파라미터에 같은 시드를 주입합니다."""
+    effective = {name: dict(params) for name, params in (hyperparams or {}).items()}
+    for model_name, seed_key in SEED_PARAM_BY_MODEL.items():
+        params = effective.setdefault(model_name, {})
+        params[seed_key] = seed
+    return effective
+
+
+def seeded_hyperparams(
+    category_code: str | None,
+    overrides: dict[str, Any] | None = None,
+    seed: int = DEFAULT_TRAINING_SEED,
+) -> dict[str, dict[str, Any]]:
+    """카테고리별 하이퍼파라미터를 병합하고 모든 학습 경로에 시드를 주입합니다."""
+    return apply_training_seed(hyperparams_for_category(category_code, overrides), seed)

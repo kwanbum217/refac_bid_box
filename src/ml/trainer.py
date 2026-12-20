@@ -53,12 +53,14 @@ from src.ml.training_config import (
     CATEGORY_HYPERPARAMS,
     CATEGORY_MODEL_NAMES,
     DEFAULT_MODEL_NAME,
+    DEFAULT_TRAINING_SEED,
     LGB_BASE_PARAMS,
     NUMERIC_FEATURES,
     SERVC_EXTRA_FEATURES,
     TRAINING_FEATURES,
     hyperparams_for_category,
     model_name_for_category,
+    seeded_hyperparams,
     training_features_for_category,
 )
 from src.ml.validate_model import evaluate_model_performance
@@ -164,7 +166,7 @@ def _train_ridge_cv(
     """
     from sklearn.linear_model import Ridge
 
-    params = {"alpha": 1.0, "random_state": 42}
+    params = {"alpha": 1.0, "random_state": DEFAULT_TRAINING_SEED}
     params.update(hyperparams or {})
     model = Ridge(**params).fit(_to_numeric_matrix(X_train), y_train)
     return _RidgeFrameAdapter(model)
@@ -194,10 +196,8 @@ def _train_lightgbm(
     # 위로 밀어 올려, 대다수 건에서 조금씩 빗나갑니다. Huber 로 바꾸면 0.5%p 이내
     # 적중이 45.69% 에서 59.91% 로 오릅니다. 대가는 10%p 초과 오차 1.11% -> 1.56%.
     # 근거: docs/design/servc_repeat_procurement_20260803.md 1장
-    # 용량은 실험 스크립트(scripts/ablation_servc_features.py)에서 실측으로
-    # 검증된 값에 맞춥니다. 종전 200트리/31리프는 실험본(600/63)보다 작아
-    # 같은 데이터에서 2025년 홀드아웃 R2 0.6688 대 0.6967,
-    # 0.5%p 이내 적중 54.77% 대 60.49% 로 뒤졌습니다.
+    # 용량은 실험 스크립트(scripts/ablation_servc_features.py) 실측값(600/63)에
+    # 맞춥니다. 종전 200트리/31리프는 2025년 홀드아웃에서 뒤졌습니다.
     #
     # 용역은 CATEGORY_HYPERPARAMS 에서 quantile(0.5)로 덮어씁니다. 여기 huber 는
     # 물품과 미지정 카테고리의 기본값입니다.
@@ -228,7 +228,7 @@ def _train_catboost(
         "iterations": 200,
         "learning_rate": 0.05,
         "depth": 6,
-        "random_seed": 42,
+        "random_seed": DEFAULT_TRAINING_SEED,
         "verbose": False,
     }
     params.update(hyperparams or {})
@@ -336,10 +336,8 @@ def _cross_validate_model(
         aggregated[f"avg_{key}"] = round(float(np.mean([m[key] for m in fold_metrics])), 4)
         aggregated[f"std_{key}"] = round(float(np.std([m[key] for m in fold_metrics])), 4)
     aggregated["fold_count"] = len(fold_metrics)
-    # 폴드별 원지표를 남깁니다. 평균만 저장하면 설계서 7장 필수 4
-    # (어느 폴드도 R2 > 0.99 아닐 것)를 판정할 근거가 사라집니다.
-    # ssh_hist_premium 은 5폴드 중 3개가 R2 0.9999999999999998 이었는데
-    # 평균만 보면 그 사실이 드러나지 않습니다.
+    # 폴드별 원지표를 남깁니다. 평균만 저장하면 설계서 7장 필수 4(어느 폴드도
+    # R2 > 0.99 아닐 것) 판정 근거가 사라집니다(ssh_hist_premium 사례).
     aggregated["folds"] = fold_metrics
     return aggregated
 
@@ -370,6 +368,7 @@ class ModelTrainer:
         hyperparams: dict[str, Any] | None = None,
         validation_split: float = DEFAULT_VALIDATION_SPLIT,
         n_folds: int = DEFAULT_N_FOLDS,
+        seed: int = DEFAULT_TRAINING_SEED,
     ) -> dict[str, Any]:
         """
         Single Source of Truth features.py로 특징을 산출한 뒤 모델을 학습하고
@@ -391,7 +390,7 @@ class ModelTrainer:
         df_raw = attach_institution_history(df_raw)
         df_raw = attach_repeat_history(df_raw)
         feature_columns = training_features_for_category(self.category_code)
-        effective_hyperparams = hyperparams_for_category(self.category_code, hyperparams)
+        effective_hyperparams = seeded_hyperparams(self.category_code, hyperparams, seed)
 
         # 정렬 기준과 정답을 특징 프레임을 만들기 전에 꺼내 둡니다. 이후 df_raw 는
         # 다시 읽지 않습니다. build_feature_frame 은 새 dict 를 만들어 반환하므로
@@ -442,7 +441,7 @@ class ModelTrainer:
         cv_by_model: dict[str, dict[str, Any]] = {}
         holdout_by_model: dict[str, dict[str, float]] = {}
         for name, model_fn in model_fns.items():
-            params = effective_hyperparams.get(name)
+            params = effective_hyperparams[name]
             # 모델 선택은 학습 구간 내부의 K-Fold 로만 합니다. 홀드아웃 점수로
             # 고르면 그 점수가 선택 편향으로 부풀려져 승격 판단이 낙관적이 됩니다.
             cv = _cross_validate_model(
@@ -543,6 +542,7 @@ class ModelTrainer:
                 # 아래 두 값이 참이면 metrics 를 승격 판단에 쓰면 안 됩니다.
                 "holdout_is_overfit": holdout_is_overfit,
                 "time_sorted_split": bool(has_time_column(df_feat)),
+                "seed": seed,
                 "hyperparams": effective_hyperparams,
                 "interval": interval_meta,
                 "status": "challenger",
