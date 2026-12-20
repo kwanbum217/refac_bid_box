@@ -250,3 +250,90 @@ def test_feature_gate_catches_direct_dict_and_dataframe_returns(tmp_path):
     assert "DataFrame" in by_path["src/ml/direct_frame_features.py"]
     assert "scripts/direct_feature_key.py" in by_path
     assert "log_price" in by_path["scripts/direct_feature_key.py"]
+
+
+def test_feature_gate_scans_additions_after_delegate_call(tmp_path):
+    script = PROJECT_ROOT / "scripts" / "check_feature_single_source.py"
+    assert script.exists(), "특징 단일 공급원 검사 스크립트가 있어야 합니다"
+
+    from scripts import check_feature_single_source as gate
+
+    feature_keys = gate.load_feature_keys(PROJECT_ROOT)
+
+    delegate_then_assign = tmp_path / "scripts" / "delegate_then_assign.py"
+    delegate_then_assign.parent.mkdir(parents=True)
+    delegate_then_assign.write_text(
+        "from src.ml.features import build_feature_frame\n"
+        "def build_features(frame):\n"
+        "    frame = build_feature_frame([frame])[0]\n"
+        "    frame['custom_win_flag'] = 1.0\n"
+        "    return frame\n",
+        encoding="utf-8",
+    )
+    violations = gate.find_violations(tmp_path, feature_keys)
+    assert "scripts/delegate_then_assign.py" in {item.path for item in violations}
+    assert any(
+        "custom_win_flag" in item.reason
+        for item in violations
+        if item.path == "scripts/delegate_then_assign.py"
+    )
+
+    delegates_root = tmp_path / "delegates"
+    variants = {
+        "scripts/update_features.py": (
+            "from src.ml.features import build_feature_dict\n"
+            "def make_features(row, session):\n"
+            "    features = build_feature_dict(row, session)\n"
+            "    features.update({'custom_margin': 0.5})\n"
+            "    return features\n"
+        ),
+        "scripts/assign_features.py": (
+            "from src.ml.features import build_feature_frame\n"
+            "def derive_features(frame):\n"
+            "    frame = build_feature_frame(frame)\n"
+            "    return frame.assign(custom_margin=0.5)\n"
+        ),
+        "src/ml/insert_features.py": (
+            "from src.ml.features import build_feature_frame\n"
+            "def compute_features(frame):\n"
+            "    frame = build_feature_frame(frame)\n"
+            "    frame.insert(0, 'custom_extra', 1.0)\n"
+            "    return frame\n"
+        ),
+    }
+    for relative, source in variants.items():
+        target = delegates_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    variant_violations = gate.find_violations(delegates_root, feature_keys)
+    paths = {item.path for item in variant_violations}
+    assert "scripts/update_features.py" in paths
+    assert "scripts/assign_features.py" in paths
+    assert "src/ml/insert_features.py" in paths
+    assert any("custom_margin" in item.reason for item in variant_violations)
+    assert any("custom_extra" in item.reason for item in variant_violations)
+
+    allowed_root = tmp_path / "allowed"
+    allowed = allowed_root / "scripts" / "delegate_only.py"
+    allowed.parent.mkdir(parents=True)
+    allowed.write_text(
+        "import pandas as pd\n"
+        "from src.ml.features import build_feature_frame\n"
+        "def build_features(records):\n"
+        "    return pd.DataFrame(build_feature_frame(records))\n"
+        "def build_serving_features(bid):\n"
+        "    merged = build_feature_frame([bid])[0]\n"
+        "    merged['_internal_marker'] = True\n"
+        "    return merged\n",
+        encoding="utf-8",
+    )
+    assert gate.find_violations(allowed_root, feature_keys) == []
+
+
+def test_seed_gate_docs_describe_known_limits():
+    doc = PROJECT_ROOT / "docs" / "ops" / "ml_seed_feature_gate_20261216.md"
+    assert doc.exists(), "시드·특징 게이트 문서가 있어야 합니다"
+    text = doc.read_text(encoding="utf-8")
+    assert "알려진 한계" in text
+    assert "tests/test_serving_feature_parity.py" in text
+    assert "동적" in text

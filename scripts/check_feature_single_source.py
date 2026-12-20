@@ -67,6 +67,10 @@ FEATURE_ALLOWLIST: dict[str, str] = {
         "용역 세그먼트별 모델을 비교하는 오프라인 실험 스크립트로 "
         "세그먼트별 특징을 직접 계산합니다."
     ),
+    "scripts/eval_cnstwk_year_holdout.py": (
+        "연도 홀드아웃을 재현하는 오프라인 평가 스크립트로, 공급원이 만든 "
+        "특징 프레임에 정렬 기준 컬럼 openg_dt 만 되돌려 붙입니다."
+    ),
 }
 
 DELEGATE_CALLS = {
@@ -128,12 +132,32 @@ def load_feature_keys(root: Path = PROJECT_ROOT) -> set[str]:
     return keys
 
 
-def _subscript_key(target: ast.AST) -> tuple[str, str] | None:
+def _string_constant(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _subscript_keys(target: ast.AST) -> list[str]:
     if not isinstance(target, ast.Subscript):
+        return []
+    simple = _string_constant(target.slice)
+    if simple is not None:
+        return [simple]
+    if isinstance(target.slice, ast.Tuple) and target.slice.elts:
+        last = _string_constant(target.slice.elts[-1])
+        if last is not None:
+            return [last]
+    return []
+
+
+def _subscript_key(target: ast.AST) -> tuple[str, str] | None:
+    keys = _subscript_keys(target)
+    if not keys or not isinstance(target, ast.Subscript):
         return None
-    if not isinstance(target.slice, ast.Constant) or not isinstance(target.slice.value, str):
+    if _string_constant(target.slice) is None:
         return None
-    return ast.unparse(target.value), target.slice.value
+    return ast.unparse(target.value), keys[0]
 
 
 def _assignment_targets(node: ast.AST) -> list[ast.AST]:
@@ -160,6 +184,48 @@ def _is_dataframe_call(node: ast.AST) -> bool:
     func = node.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
     return name == "DataFrame"
+
+
+def _contains_delegate_call(node: ast.AST) -> bool:
+    for inner in ast.walk(node):
+        if not isinstance(inner, ast.Call):
+            continue
+        func = inner.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name in DELEGATE_CALLS:
+            return True
+    return False
+
+
+def _added_keys(node: ast.AST) -> list[tuple[str, int]]:
+    """대입·update·assign·insert 로 컨테이너에 넣는 문자열 키를 모읍니다."""
+    found: list[tuple[str, int]] = []
+    lineno = getattr(node, "lineno", 0)
+    for target in _assignment_targets(node):
+        for key in _subscript_keys(target):
+            found.append((key, lineno))
+    if not isinstance(node, ast.Call):
+        return found
+    func = node.func
+    method = func.attr if isinstance(func, ast.Attribute) else None
+    if method in {"update", "assign"}:
+        for keyword in node.keywords:
+            if keyword.arg:
+                found.append((keyword.arg, lineno))
+        if method == "update":
+            for argument in node.args:
+                for key in _dict_keys(argument):
+                    found.append((key, lineno))
+    elif method == "insert":
+        column: str | None = None
+        for keyword in node.keywords:
+            if keyword.arg == "column":
+                column = _string_constant(keyword.value)
+        if column is None and len(node.args) >= 2:
+            column = _string_constant(node.args[1])
+        if column:
+            found.append((column, lineno))
+    return found
 
 
 def _calls_delegate(function: ast.AST) -> bool:
@@ -248,20 +314,28 @@ def _scan_tree(relative: str, tree: ast.AST, feature_keys: set[str]) -> list[Vio
             continue
         if not FEATURE_BUILDER_PATTERN.search(node.name):
             continue
-        if _calls_delegate(node):
-            continue
+        delegates = _calls_delegate(node)
         for inner in ast.walk(node):
-            for target in _assignment_targets(inner):
-                parsed = _subscript_key(target)
-                if parsed is not None:
-                    violations.append(
-                        Violation(
-                            relative,
-                            getattr(inner, "lineno", 0),
-                            f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거치지 않고 "
-                            f"'{parsed[1]}'를 직접 만듦",
+            for key, lineno in _added_keys(inner):
+                if delegates and key.startswith("_"):
+                    continue
+                if delegates:
+                    if key in feature_keys:
+                        reason = (
+                            f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거친 뒤 "
+                            f"계약 키 '{key}'를 직접 덮어씀"
                         )
+                    else:
+                        reason = (
+                            f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거친 뒤 "
+                            f"계약에 없는 키 '{key}'를 직접 추가함"
+                        )
+                else:
+                    reason = (
+                        f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거치지 않고 "
+                        f"'{key}'를 직접 만듦"
                     )
+                violations.append(Violation(relative, lineno, reason))
             if isinstance(inner, ast.Return) and inner.value is not None:
                 returned_keys = _dict_keys(inner.value)
                 if returned_keys:
@@ -273,7 +347,9 @@ def _scan_tree(relative: str, tree: ast.AST, feature_keys: set[str]) -> list[Vio
                             f"dict 리터럴({', '.join(returned_keys)})을 직접 반환함",
                         )
                     )
-                elif _is_dataframe_call(inner.value):
+                elif _is_dataframe_call(inner.value) and not (
+                    delegates and _contains_delegate_call(inner.value)
+                ):
                     violations.append(
                         Violation(
                             relative,
