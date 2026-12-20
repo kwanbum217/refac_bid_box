@@ -59,6 +59,18 @@ INDUSTRY_TITLE_NOISE_EXEMPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
         "폐토사": ("청소용역",),
     },
 }
+# 잡음 낱말이 있어도 같은 제목에 아래 낱말 중 하나라도 있으면 업종 용역입니다.
+# 경비실(T1)은 건물 이름이 아니라 특수경비·시설경비 등 경비 용역 문맥이 있으면
+# 실제 경비업 공고이므로 잡음으로 끄지 않습니다. 청소차(T2)도 청소용역 문맥이
+# 있으면 차량 명칭 부분일치가 아닌 청소 용역입니다.
+INDUSTRY_TITLE_NOISE_CONTEXT_TERMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "청소": {
+        "청소차": ("청소용역", "청소 용역"),
+    },
+    "경비": {
+        "경비실": ("특수경비", "경비 용역", "경비용역", "시설경비", "경비원", "경비업무"),
+    },
+}
 # 업종 낱말을 품고 있지만 다른 뜻으로 쓰인 낱말입니다. 이 낱말을 지운 뒤에도
 # 업종 낱말이 남으면 업종 용역으로 봅니다(별도 청소·경비가 있는 제목 유지).
 # R1 청소년, R3 기관명 시설관리공단·공사·재단, R4 하천 시설관리대장,
@@ -203,11 +215,15 @@ def title_has_industry_work(title: str, label: str) -> bool:
     if not any(keyword in cleaned for keyword in keywords):
         return False
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
+    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         if term not in text:
             continue
         required = exemptions.get(term, ())
         if required and all(token in text for token in required):
+            continue
+        context_terms = context_exemptions.get(term, ())
+        if context_terms and any(token in text for token in context_terms):
             continue
         return False
     return True
@@ -229,14 +245,23 @@ def _title_noise_clause(column: Any, label: str) -> Any:
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
+    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         term_clause = column.contains(term, autoescape=True)
+        exempt_parts: list[Any] = []
         required = exemptions.get(term)
         if required:
-            term_clause = and_(
-                term_clause,
-                not_(and_(*[column.contains(token, autoescape=True) for token in required])),
+            exempt_parts.append(
+                and_(*[column.contains(token, autoescape=True) for token in required])
             )
+        context_terms = context_exemptions.get(term)
+        if context_terms:
+            exempt_parts.append(
+                or_(*[column.contains(token, autoescape=True) for token in context_terms])
+            )
+        if exempt_parts:
+            exempt_clause: Any = exempt_parts[0] if len(exempt_parts) == 1 else or_(*exempt_parts)
+            term_clause = and_(term_clause, not_(exempt_clause))
         clauses.append(term_clause)
     return or_(*clauses) if clauses else None
 

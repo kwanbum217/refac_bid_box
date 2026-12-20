@@ -182,3 +182,29 @@ def test_ulsan_rule_key_not_attached_without_matching_annex_citation() -> None:
         old_date_segments, notice_date=date(2022, 8, 9), estimated_price=31818182
     )
     assert old_verdict.rule_key != ULSAN_GENERAL_RULE_ID
+
+
+def test_main_noise_tokens_keep_real_industry_service_titles() -> None:
+    """main 의 경비실·청소차 잡음 낱말이 진짜 경비·청소 용역 공고명을 빼지 않습니다."""
+    from src.rag.industry_terms import title_has_industry_work
+
+    kept = (
+        ("경비", "중저준위 방사성폐기물 처분시설 주정문 경비실 특수경비 용역"),
+        ("경비", "경비실 시설경비 용역"),
+        (
+            "청소",
+            "2026년 천변도시고속화도로 청소용역(8.5톤 이상 진공노면청소차 소유 또는 임차 가능자에 한함)",
+        ),
+        ("청소", "2020년 노면청소차량 대행 청소용역(서부권)"),
+    )
+    for label, title in kept:
+        assert title_has_industry_work(title, label), (label, title)
+
+    noise = (
+        ("경비", "한일전산여고 교문 및 경비실 보수공사"),
+        ("경비", "경비실 리모델링 공사"),
+        ("청소", "2027년도 노면청소차량 운행에 따른 폐토사  처리 용역"),
+        ("청소", "청소차량 도색용역"),
+    )
+    for label, title in noise:
+        assert not title_has_industry_work(title, label), (label, title)
