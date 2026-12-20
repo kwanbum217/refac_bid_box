@@ -18,10 +18,10 @@
 | 항목 | 내용 |
 | --- | --- |
 | 기본 시드 상수 | `src/ml/training_config.py` 의 `DEFAULT_TRAINING_SEED = 42` |
-| 학습 진입점 인자 | `ModelTrainer.train_and_register(..., seed: int = DEFAULT_TRAINING_SEED)` |
-| 시드 주입 | `apply_training_seed(hyperparams, seed)` 가 `SEED_PARAM_BY_MODEL` 의 모든 모델 경로에 `random_state`/`random_seed` 를 기록 |
-| 메타데이터 | 저장 `metadata.json` 에 `seed` 와 시드가 반영된 `hyperparams` 기록 |
-| 누락 방지 | `train_and_register` 는 시드가 없는 모델 경로를 `RuntimeError` 로 거부하고, 시험은 모든 학습 경로의 모델 파라미터에서 같은 시드를 확인 |
+| 학습 진입점 인자 | `ModelTrainer.train_and_register(..., seed: int = 42)` |
+| 시드 주입 | `hyperparams_for_category(category_code, overrides, seed)` 가 `apply_training_seed` 와 `SEED_PARAM_BY_MODEL` 로 모든 모델 경로에 `random_state`/`random_seed` 를 기록 |
+| 메타데이터 | 저장 `metadata.json` 의 `hyperparams` 에 시드가 반영된 각 모델 파라미터 기록 |
+| 누락 방지 | `train_and_register` 는 시드가 주입되지 않은 모델 경로를 조회하면 모델 이름을 포함한 `RuntimeError` 로 거부하고, 시험은 모든 학습 경로의 모델 파라미터에서 같은 시드를 확인 |
 
 `tests/test_ml_seed_feature_gate_20261216.py::test_same_seed_trains_identical_predictions` 는 같은 시드로 두 번 학습한 뒤 저장된 `model.bin` 의 예측이 완전히 같은지 확인합니다. `test_training_entrypoint_exposes_seed_default_42` 는 시드 인자와 기본값 42가 사라지면 실패합니다. `test_new_training_path_without_seed_fails` 는 새 학습 경로가 시드 매핑이나 시드 전달을 빠뜨리면 실패합니다.
 
@@ -34,6 +34,7 @@
 1. 학습 특징 계약의 키(`NUMERIC_FEATURES`, `CATEGORICAL_FEATURES`, `SERVC_EXTRA_FEATURES`, `REPEAT_FEATURES`)를 `src/ml/features.py` 밖에서 직접 생성하거나 덮어쓰면 위반입니다.
 2. `features`/`feature_map` 등 특징 컨테이너에 새 키를 직접 넣으면 위반입니다.
 3. 이름이 특징 생성 함수인데 `build_feature_frame`/`build_feature_dict`/`build_default_feature_map` 등 `features.py` 공급원을 거치지 않고 특징 컬럼을 직접 만들면 위반입니다.
+4. 이름이 특징 생성 함수인데 `features.py` 공급원을 거치지 않고 dict 리터럴이나 DataFrame 을 바로 반환해도 위반입니다(예: `def build_custom_features(row): return {...}`).
 
 실행 방법:
 

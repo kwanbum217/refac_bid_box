@@ -199,18 +199,33 @@ def training_features_for_category(category_code: str | None) -> list[str]:
     return list(TRAINING_FEATURES)
 
 
+class _ModelHyperparamMap(dict):
+    def __missing__(self, key: str) -> Any:
+        raise RuntimeError(
+            f"모델 '{key}' 학습 경로에 시드 하이퍼파라미터가 없습니다. "
+            f"SEED_PARAM_BY_MODEL 에 '{key}' 시드 키를 등록하세요."
+        )
+
+
 def hyperparams_for_category(
     category_code: str | None,
     overrides: dict[str, Any] | None = None,
+    seed: int | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """카테고리 기본값에 호출자 재정의를 모델별로 병합합니다."""
+    """카테고리 기본값에 호출자 재정의를 모델별로 병합합니다.
+
+    seed 를 주면 모든 학습 경로에 시드를 주입해 반환하고, 없는 모델 이름을
+    조회하면 모델 이름을 포함한 RuntimeError 를 냅니다.
+    """
     effective = {
         name: dict(params)
         for name, params in CATEGORY_HYPERPARAMS.get((category_code or "").strip(), {}).items()
     }
     for name, params in (overrides or {}).items():
         effective[name] = {**effective.get(name, {}), **params}
-    return effective
+    if seed is None:
+        return effective
+    return _ModelHyperparamMap(apply_training_seed(effective, seed))
 
 
 # 모델 이름별 시드 키. 새 학습 경로를 추가하면 여기에도 시드 키를 등록해야 하며
@@ -233,12 +248,3 @@ def apply_training_seed(
         params = effective.setdefault(model_name, {})
         params[seed_key] = seed
     return effective
-
-
-def seeded_hyperparams(
-    category_code: str | None,
-    overrides: dict[str, Any] | None = None,
-    seed: int = DEFAULT_TRAINING_SEED,
-) -> dict[str, dict[str, Any]]:
-    """카테고리별 하이퍼파라미터를 병합하고 모든 학습 경로에 시드를 주입합니다."""
-    return apply_training_seed(hyperparams_for_category(category_code, overrides), seed)

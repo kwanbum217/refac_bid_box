@@ -144,6 +144,24 @@ def _assignment_targets(node: ast.AST) -> list[ast.AST]:
     return []
 
 
+def _dict_keys(node: ast.AST) -> list[str]:
+    if not isinstance(node, ast.Dict):
+        return []
+    return [
+        key.value
+        for key in node.keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    ]
+
+
+def _is_dataframe_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    return name == "DataFrame"
+
+
 def _calls_delegate(function: ast.AST) -> bool:
     for node in ast.walk(function):
         if not isinstance(node, ast.Call):
@@ -242,6 +260,26 @@ def _scan_tree(relative: str, tree: ast.AST, feature_keys: set[str]) -> list[Vio
                             getattr(inner, "lineno", 0),
                             f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거치지 않고 "
                             f"'{parsed[1]}'를 직접 만듦",
+                        )
+                    )
+            if isinstance(inner, ast.Return) and inner.value is not None:
+                returned_keys = _dict_keys(inner.value)
+                if returned_keys:
+                    violations.append(
+                        Violation(
+                            relative,
+                            inner.lineno,
+                            f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거치지 않고 "
+                            f"dict 리터럴({', '.join(returned_keys)})을 직접 반환함",
+                        )
+                    )
+                elif _is_dataframe_call(inner.value):
+                    violations.append(
+                        Violation(
+                            relative,
+                            inner.lineno,
+                            f"특징 생성 함수 '{node.name}'이 {FEATURES_REL_PATH}를 거치지 않고 "
+                            "DataFrame을 직접 반환함",
                         )
                     )
     return violations

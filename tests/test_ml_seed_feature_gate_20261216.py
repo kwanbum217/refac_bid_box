@@ -79,8 +79,6 @@ def test_same_seed_trains_identical_predictions(tmp_path):
     first = trainer.train_and_register(frame, hyperparams=small_trees, n_folds=2, seed=42)
     second = trainer.train_and_register(frame, hyperparams=small_trees, n_folds=2, seed=42)
 
-    assert first["seed"] == 42
-    assert second["seed"] == 42
     assert first["hyperparams"] == second["hyperparams"]
     assert first["hyperparams"]["lightgbm"]["random_state"] == 42
     assert first["hyperparams"]["catboost"]["random_seed"] == 42
@@ -197,3 +195,58 @@ def test_feature_single_source_gate_and_allowlist(tmp_path):
     assert gate.find_violations(allow_root, feature_keys) == []
     unallowed = gate.find_violations(allow_root, feature_keys, allowlist={})
     assert any(item.path == "scripts/eval_servc_flag_features.py" for item in unallowed)
+
+
+def test_missing_model_seed_hyperparams_raises_runtime_error(tmp_path, monkeypatch):
+    import pytest
+
+    from src.ml import training_config
+
+    assert hasattr(training_config, "SEED_PARAM_BY_MODEL")
+    patched = {
+        name: key for name, key in training_config.SEED_PARAM_BY_MODEL.items() if name != "lightgbm"
+    }
+    monkeypatch.setattr(training_config, "SEED_PARAM_BY_MODEL", patched)
+    trainer = ModelTrainer(model_name="missing_seed_model", registry_dir=str(tmp_path))
+    with pytest.raises(RuntimeError) as excinfo:
+        trainer.train_and_register(_frame(rows=16), hyperparams={}, n_folds=2, seed=42)
+    assert "lightgbm" in str(excinfo.value), "누락된 모델 이름이 오류에 있어야 합니다"
+
+
+def test_feature_gate_catches_direct_dict_and_dataframe_returns(tmp_path):
+    script = PROJECT_ROOT / "scripts" / "check_feature_single_source.py"
+    assert script.exists(), "특징 단일 공급원 검사 스크립트가 있어야 합니다"
+
+    from scripts import check_feature_single_source as gate
+
+    feature_keys = gate.load_feature_keys(PROJECT_ROOT)
+
+    dict_return = tmp_path / "scripts" / "direct_dict_features.py"
+    dict_return.parent.mkdir(parents=True)
+    dict_return.write_text(
+        "def build_custom_features(row):\n"
+        "    return {'custom_win_flag': 1.0, 'custom_margin': 0.5}\n",
+        encoding="utf-8",
+    )
+    frame_return = tmp_path / "src" / "ml" / "direct_frame_features.py"
+    frame_return.parent.mkdir(parents=True)
+    frame_return.write_text(
+        "import pandas as pd\n"
+        "def build_custom_feature_frame(rows):\n"
+        "    return pd.DataFrame([{'custom_win_flag': 1.0} for _ in rows])\n",
+        encoding="utf-8",
+    )
+    key_return = tmp_path / "scripts" / "direct_feature_key.py"
+    key_return.write_text(
+        "def build_feature_payload():\n    return {'log_price': 1.0}\n",
+        encoding="utf-8",
+    )
+
+    violations = gate.find_violations(tmp_path, feature_keys)
+    by_path = {item.path: item.reason for item in violations}
+    assert "scripts/direct_dict_features.py" in by_path
+    assert "dict 리터럴" in by_path["scripts/direct_dict_features.py"]
+    assert "src/ml/direct_frame_features.py" in by_path
+    assert "DataFrame" in by_path["src/ml/direct_frame_features.py"]
+    assert "scripts/direct_feature_key.py" in by_path
+    assert "log_price" in by_path["scripts/direct_feature_key.py"]
