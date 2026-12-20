@@ -257,11 +257,67 @@ async def test_schedule_catchup_cancellation_notifies(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_schedule_catchup_failure_ledger_persists_when_notifier_raises(monkeypatch):
+    """알림 발신이 예외를 던져도 실패 원장과 연속 실패 횟수는 Redis 에 저장된다."""
+    fake_conn = FakeRedisConnection(FakeRedisClient())
+    scheduled_tasks.set_schedule_redis_conn(fake_conn)
+    try:
+        monkeypatch.setattr(
+            scheduled_tasks,
+            "check_schedule_catchup_needed",
+            lambda db=None: (
+                True,
+                "missed_schedule",
+                {
+                    "target_task": "development_data_refresh",
+                    "elapsed_hours": 1.0,
+                    "latest_collected_at": "2026-12-15T00:00:00+00:00",
+                },
+            ),
+        )
+
+        async def _failed_task(ctx):
+            return {
+                "status": "failed",
+                "reason": "collection_failed",
+                "error": "G2B 07 반복 실패",
+            }
+
+        monkeypatch.setattr(scheduled_tasks, "development_data_refresh_task", _failed_task)
+
+        notify_calls: list[tuple[str, list[str], str]] = []
+
+        async def raising_notify(title, lines, *, level="info"):
+            notify_calls.append((title, lines, level))
+            raise RuntimeError("notifier down")
+
+        monkeypatch.setattr(notifier, "notify", raising_notify)
+
+        for expected_consecutive in (1, 2, 3):
+            outcome = await scheduled_tasks._run_schedule_catchup({})
+            assert outcome["status"] == "failed"
+            ledger = scheduled_tasks.load_catchup_ledger(conn=fake_conn)
+            assert ledger is not None
+            assert ledger["status"] == "failed"
+            assert ledger["consecutive_failures"] == expected_consecutive
+            fake_conn.client().delete(scheduled_tasks.SCHEDULE_CATCHUP_COOLDOWN_KEY)
+
+        assert len(notify_calls) == 2
+    finally:
+        scheduled_tasks.set_schedule_redis_conn(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("_isolate_schedule_run_log_db")
 async def test_schedule_catchup_failure_and_cancellation_record_error_message(monkeypatch):
     """실패와 취소 모두 schedule_run_log.error_message 에 원인을 남긴다."""
     fake_conn = FakeRedisConnection(FakeRedisClient())
     scheduled_tasks.set_schedule_redis_conn(fake_conn)
+
+    async def _noop_notify(title, lines, *, level="info"):
+        return None
+
+    monkeypatch.setattr(notifier, "notify", _noop_notify)
     monkeypatch.setattr(
         scheduled_tasks,
         "check_schedule_catchup_needed",
