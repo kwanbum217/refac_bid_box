@@ -208,3 +208,100 @@ def test_main_noise_tokens_keep_real_industry_service_titles() -> None:
     )
     for label, title in noise:
         assert not title_has_industry_work(title, label), (label, title)
+
+
+def test_noise_context_exemptions_are_in_mysql_sql_predicate() -> None:
+    """SQL predicate 경로도 경비실·청소차 문맥 예외 조건을 MySQL 방언 SQL 에 넣습니다."""
+    from sqlalchemy import Column, MetaData, String, Table
+    from sqlalchemy.dialects import mysql
+
+    from src.rag.industry_terms import title_keyword_condition
+
+    table = Table("titles", MetaData(), Column("bid_ntce_nm", String(200)))
+    dialect = mysql.dialect()
+
+    security_sql = str(
+        title_keyword_condition(
+            table.c.bid_ntce_nm,
+            {"industry_label": "경비", "title_keywords": ["경비", "보안경비"]},
+        ).compile(dialect=dialect, compile_kwargs={"literal_binds": True})
+    )
+    assert "'경비실'" in security_sql
+    for token in ("특수경비", "경비 용역", "경비용역", "시설경비", "경비원", "경비업무"):
+        assert f"'{token}'" in security_sql, token
+
+    cleaning_sql = str(
+        title_keyword_condition(
+            table.c.bid_ntce_nm,
+            {"industry_label": "청소", "title_keywords": ["청소", "미화", "환경미화"]},
+        ).compile(dialect=dialect, compile_kwargs={"literal_binds": True})
+    )
+    assert "'청소차'" in cleaning_sql
+    for token in ("청소용역", "청소 용역"):
+        assert f"'{token}'" in cleaning_sql, token
+
+
+def test_sql_title_predicate_matches_scalar_on_context_samples() -> None:
+    """SQLite 임시 표에서 SQL predicate 결과가 scalar 제목 판정과 같습니다."""
+    from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, insert, select
+
+    from src.rag.industry_terms import title_has_industry_work, title_keyword_condition
+
+    samples: dict[str, tuple[tuple[str, ...], tuple[str, ...], list[str]]] = {
+        "경비": (
+            ("경비", "보안경비"),
+            (
+                "중저준위 방사성폐기물 처분시설 주정문 경비실 특수경비 용역",
+                "경비실 시설경비 용역",
+                "한일전산여고 교문 및 경비실 보수공사",
+                "경비실 리모델링 공사",
+                "경비실 경비원 상주 용역",
+            ),
+            [
+                "중저준위 방사성폐기물 처분시설 주정문 경비실 특수경비 용역",
+                "경비실 시설경비 용역",
+                "경비실 경비원 상주 용역",
+            ],
+        ),
+        "청소": (
+            ("청소", "미화", "환경미화"),
+            (
+                "2026년 천변도시고속화도로 청소용역(8.5톤 이상 진공노면청소차 소유 또는 임차 가능자에 한함)",
+                "2020년 노면청소차량 대행 청소용역(서부권)",
+                "2027년도 노면청소차량 운행에 따른 폐토사  처리 용역",
+                "청소차량 도색용역",
+                "청소차 구매",
+            ),
+            [
+                "2026년 천변도시고속화도로 청소용역(8.5톤 이상 진공노면청소차 소유 또는 임차 가능자에 한함)",
+                "2020년 노면청소차량 대행 청소용역(서부권)",
+            ],
+        ),
+    }
+
+    for index, (label, (keywords, titles, expected)) in enumerate(samples.items(), start=1):
+        engine = create_engine("sqlite://")
+        metadata = MetaData()
+        table = Table(
+            f"titles_{index}",
+            metadata,
+            Column("id", Integer, primary_key=True),
+            Column("bid_ntce_nm", String(300), nullable=False),
+        )
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(
+                insert(table),
+                [{"id": i, "bid_ntce_nm": title} for i, title in enumerate(titles, start=1)],
+            )
+        condition = title_keyword_condition(
+            table.c.bid_ntce_nm,
+            {"industry_label": label, "title_keywords": list(keywords)},
+        )
+        with engine.connect() as connection:
+            selected = set(
+                connection.execute(select(table.c.bid_ntce_nm).where(condition)).scalars()
+            )
+        scalar = {title for title in titles if title_has_industry_work(title, label)}
+        assert selected == scalar, (label, selected ^ scalar)
+        assert selected == set(expected), (label, selected)
