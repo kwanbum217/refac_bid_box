@@ -10,7 +10,6 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -81,19 +80,6 @@ def _executable(path: Path, body: str) -> Path:
     return path
 
 
-def _write_command(bindir: Path, name: str, body: str) -> None:
-    """Windows 에서도 PATH 로 찾히는 실행 파일을 만듭니다."""
-    if os.name == "nt":
-        script = bindir / f"{name}_impl.py"
-        script.write_text(body, encoding="utf-8")
-        launcher = bindir / f"{name}.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
-        return
-    script = bindir / name
-    script.write_text(body, encoding="utf-8")
-    script.chmod(0o755)
-
-
 def _init_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     _git(repo, "init", "-b", "main")
@@ -136,14 +122,11 @@ def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
     hook = remote / "hooks" / "post-receive"
     _executable(hook, f'#!/bin/sh\necho \'{{"script": "push"}}\' >> {str(log)!r}\n')
 
-    bindir = tmp_path / "bin"
-    bindir.mkdir(exist_ok=True)
     return {
         "repo": repo,
         "remote": remote,
         "log": log,
         "env": env,
-        "bindir": bindir,
         "tmp": tmp_path,
     }
 
@@ -252,7 +235,9 @@ def test_commit_hook_failure_aborts_merge_without_push(tmp_path: Path, hook_name
     assert wt_one.exists()
 
 
-def test_source_commit_stage_failure_aborts_merge_without_push(tmp_path: Path) -> None:
+def test_source_commit_stage_failure_aborts_merge_without_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fixture = _merge_fixture(tmp_path)
     repo = fixture["repo"]
     fixture["remote_head"] = _git(fixture["remote"], "rev-parse", "main").stdout.strip()
@@ -265,33 +250,32 @@ def test_source_commit_stage_failure_aborts_merge_without_push(tmp_path: Path) -
         {"tests/test_one.py": "def test_one():\n    assert True\n"},
         "feat: 첫 번째 기능",
     )
-    real_git = shutil.which("git")
-    assert real_git, "git 실행 파일을 찾지 못했습니다"
-    bindir = fixture["bindir"]
-    _write_command(
-        bindir,
-        "git",
-        "#!/usr/bin/env python3\n"
-        "import os, subprocess, sys\n"
-        "args = sys.argv[1:]\n"
-        "if 'add' in args and any('CURRENT_STATE.md' in a for a in args):\n"
-        "    sys.stderr.write('fatal: simulated index write failure\\n')\n"
-        "    sys.exit(1)\n"
-        "sys.exit(subprocess.call([os.environ['FAKE_REAL_GIT'], *args]))\n",
-    )
-    env = dict(fixture["env"])
-    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_REAL_GIT"] = real_git
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    module = importlib.import_module("scripts.orca_merge_chain")
+    real_git = module._git
+    git_calls: list[tuple[str, ...]] = []
 
-    proc = _run(
-        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
-        tmp_path,
-        env=env,
-    )
-    assert proc.returncode != 0
-    payload = json.loads(proc.stdout)
+    def fail_state_add(repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        git_calls.append(tuple(args))
+        if args and args[0] == "add" and any("CURRENT_STATE.md" in arg for arg in args):
+            return subprocess.CompletedProcess(
+                ["git", *args],
+                1,
+                "",
+                "fatal: simulated index write failure\n",
+            )
+        return real_git(repo_path, *args)
+
+    monkeypatch.setattr(module, "_git", fail_state_add)
+    monkeypatch.setenv("FAKE_LOG", str(fixture["log"]))
+    args = module.parse_arguments(["--repo", str(repo), "feat/one", "--json"])
+    payload = module.run_chain(args)
+
     _assert_aborted_without_push(fixture, payload)
     assert "스테이징 실패" in payload["stopped"]["detail"]
+    assert any(call and call[0] == "add" for call in git_calls)
+    assert not any(call and call[0] == "push" for call in git_calls)
     assert _git(repo, "rev-parse", "main").stdout.strip() == head_before
     assert wt_one.exists()
 
