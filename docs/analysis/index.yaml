@@ -712,6 +712,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/copilot_period_value_20261221.md
+  date: '2026-12-21'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: 계약기간 값 불일치 3건을 괄호 명시 일수 우선, 12의 배수 개월 연수x365 환산, 슬래시 날짜 범위 포함 일수 규칙으로 맞춰 업종 정답 세트 period 값 일치 68/68과 10개 조항 정밀도·재현율 1.00을 유지했다. 첫 정답 세트는 동일하고 운영 첨부 스냅숏 diff는 의도 목록 밖 0건이다.
 - path: docs/analysis/copilot_qualification_accuracy_20261203.md
   date: '2026-12-03'
   topic: 기타
