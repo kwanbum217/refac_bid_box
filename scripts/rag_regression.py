@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess  # nosec B404 - 기존 측정기를 자식 프로세스로 실행합니다
 import sys
 from datetime import UTC, datetime
@@ -41,6 +42,10 @@ RAW_RESULT_SCHEMA = "CHAT_USER_QUESTIONS_MEASURE_V1"
 EXIT_OK = 0
 EXIT_REGRESSED = 1
 EXIT_INVALID = 2
+# dry-run 은 DB·HTTP 를 쓰지 않아 Settings 필수 키에 일회성 자리표시자만 준다.
+OFFLINE_SETTINGS_KEY_PLACEHOLDER = (
+    "ci-rag-regression-placeholder-value-not-a-real-secret-0123456789"
+)
 
 
 def check_question_set(question_path: Path) -> list[str]:
@@ -57,8 +62,15 @@ def check_question_set(question_path: Path) -> list[str]:
     return list(errors)
 
 
+def _prepare_offline_settings() -> None:
+    """dry-run 이 비밀값 설정 없이도 Settings 를 만들 수 있게 자리표시자를 채웁니다."""
+    if not os.environ.get("SECRET_KEY"):
+        os.environ["SECRET_KEY"] = OFFLINE_SETTINGS_KEY_PLACEHOLDER
+
+
 def run_dry_run(question_path: Path) -> int:
     """스택·Ollama 없이 질문 세트 스키마와 placeholder 만 검사합니다."""
+    _prepare_offline_settings()
     errors = check_question_set(question_path)
     if errors:
         for error in errors:

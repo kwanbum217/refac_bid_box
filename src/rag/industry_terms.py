@@ -23,9 +23,10 @@ docs/analysis/core4_industry_f29_20261213.md 를 따릅니다. 잡음
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
-from sqlalchemy import and_, func, not_, or_
+from sqlalchemy import Integer, and_, cast, func, literal, not_, or_
 
 # 키워드 근거: .orca/stats_industry_report_20261122.md 4장(인천 용역 5년 표본).
 # "미화" 35건은 "환경미화" 변형이고, "위생" 25건은 공식 업종명
@@ -229,19 +230,118 @@ def title_has_industry_work(title: str, label: str) -> bool:
     return True
 
 
+def _embedded_kw_covered_offsets(pattern: str, keyword: str, terms: tuple[str, ...]) -> int:
+    covered = 0
+    kw_len = len(keyword)
+    for offset in range(len(pattern) - kw_len + 1):
+        if pattern[offset : offset + kw_len] != keyword:
+            continue
+        end = offset + kw_len
+        overlaps = False
+        for term in terms:
+            start = 0
+            while True:
+                found = pattern.find(term, start)
+                if found < 0:
+                    break
+                if found < end and offset < found + len(term):
+                    overlaps = True
+                    break
+                start = found + 1
+            if overlaps:
+                break
+        if overlaps:
+            covered += 1
+    return covered
+
+
+@cache
+def _embedded_keyword_patterns(label: str) -> tuple[tuple[str, tuple[tuple[str, int], ...]], ...]:
+    """업종 낱말이 내장 낱말과 겹쳐 지워지는 자리를 평평한 횟수 조건용 패턴으로 만듭니다."""
+    terms = _sorted_embedded_terms(label)
+    keywords = INDUSTRY_TERM_KEYWORDS.get(label, ())
+    result: list[tuple[str, tuple[tuple[str, int], ...]]] = []
+    for keyword in keywords:
+        kw_len = len(keyword)
+        patterns: set[str] = set()
+        for term in terms:
+            term_len = len(term)
+            for shift in range(-term_len + 1, kw_len):
+                left = max(0, shift)
+                right = min(kw_len, shift + term_len)
+                if left >= right:
+                    continue
+                if any(keyword[pos] != term[pos - shift] for pos in range(left, right)):
+                    continue
+                start = min(0, shift)
+                end = max(kw_len, shift + term_len)
+                chars = [""] * (end - start)
+                for pos, char in enumerate(keyword):
+                    chars[pos - start] = char
+                for pos, char in enumerate(term):
+                    chars[shift + pos - start] = char
+                patterns.add("".join(chars))
+        entries: list[tuple[str, int]] = []
+        for pattern in patterns:
+            covered = _embedded_kw_covered_offsets(pattern, keyword, terms)
+            if covered:
+                entries.append((pattern, covered))
+        entries.sort(key=lambda item: (-len(item[0]), item[0]))
+        count = len(entries)
+        coeffs = [[1 if row == col else 0 for col in range(count)] for row in range(count)]
+        for row, (pattern, _covered) in enumerate(entries):
+            for child in range(row + 1, count):
+                child_pattern = entries[child][0]
+                if child_pattern in pattern:
+                    multiplier = pattern.count(child_pattern)
+                    for col in range(count):
+                        coeffs[child][col] -= coeffs[row][col] * multiplier
+        weights = [0] * count
+        for row, (_pattern, covered) in enumerate(entries):
+            for col in range(count):
+                weights[col] += coeffs[row][col] * covered
+        items = tuple(
+            (entries[index][0], weights[index]) for index in range(count) if weights[index]
+        )
+        result.append((keyword, items))
+    return tuple(result)
+
+
+def _occurrence_count_expr(column: Any, term: str) -> Any:
+    diff = (func.length(column) - func.length(func.replace(column, term, ""))).self_group()
+    return cast(diff.op("/")(literal(len(term))), Integer)
+
+
+def _embedded_clean_keyword_expr(column: Any, label: str) -> Any:
+    expressions: list[Any] = []
+    for keyword, weights in _embedded_keyword_patterns(label):
+        total = _occurrence_count_expr(column, keyword)
+        if not weights:
+            expressions.append(total > 0)
+            continue
+        covered: Any = None
+        for pattern, weight in weights:
+            occurrence = _occurrence_count_expr(column, pattern)
+            if weight == 1:
+                part = occurrence
+            elif weight == -1:
+                part = -occurrence
+            else:
+                part = occurrence * weight
+            covered = part if covered is None else covered + part
+        expressions.append(total > covered)
+    return or_(*expressions) if expressions else literal(False)
+
+
 def _title_noise_clause(column: Any, label: str) -> Any:
     """R1~R7·F29 잡음 조건을 SQL 식으로 만듭니다. 잡음이 없으면 None 입니다."""
-    keywords = INDUSTRY_TERM_KEYWORDS.get(label, ())
     clauses: list[Any] = []
     embedded_terms = _sorted_embedded_terms(label)
     if embedded_terms:
-        cleaned = column
-        for term in embedded_terms:
-            cleaned = func.replace(cleaned, term, " ")
         clauses.append(
             and_(
                 or_(*[column.contains(term, autoescape=True) for term in embedded_terms]),
-                not_(or_(*[cleaned.contains(keyword, autoescape=True) for keyword in keywords])),
+                not_(_embedded_clean_keyword_expr(column, label)),
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})

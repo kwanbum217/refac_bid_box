@@ -120,7 +120,7 @@ def failure_screenshot_path(nodeid: str) -> str:
     """실패한 여정에 conftest 가 저장하는 전체 페이지 스크린샷 경로입니다."""
     test_name = nodeid.rsplit("::", 1)[-1]
     safe_name = sanitize_artifact_name(test_name)
-    return str(SCREENSHOT_DIR / f"{safe_name}.png")
+    return (SCREENSHOT_DIR / f"{safe_name}.png").as_posix()
 
 
 def failure_screenshots(journeys: Sequence[dict[str, str]]) -> list[str]:

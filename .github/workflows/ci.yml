@@ -264,7 +264,11 @@ jobs:
 
       # 실사용 질문 회귀는 CI 에서 스키마 검사와 dry-run 만 수행합니다.
       # 스택·Ollama 가 필요한 실측은 수동·야간 실행으로 둡니다.
+      # 설정은 SECRET_KEY 를 필수로 요구합니다(운영 fail-closed). dry-run 은
+      # DB 를 쓰지 않으므로 일회성 자리표시자만 주입하며 실제 비밀은 두지 않습니다.
       - name: Validate RAG regression question set (schema and dry-run)
+        env:
+          SECRET_KEY: ci-rag-regression-placeholder-value-not-a-real-secret-0123456789
         run: uv run python scripts/rag_regression.py
 
       # 한 브랜치가 챗봇 점검 정답 JSON 과 측정기를 함께 고치면 점수는 품질
