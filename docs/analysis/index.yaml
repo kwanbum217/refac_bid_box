@@ -1608,6 +1608,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/judge_core4_fp9_20261220.md
+  date: '2026-12-20'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: '명시 기준 인용이 상투 음성 문단보다 우선하게 하여 대상 9건 전이 확인. 전체 판정 비교 24,530건 전이 30건(대상 9, 대상 밖 21)과 도구별 비교 차이 기록'
 - path: docs/analysis/judge_hold_candidate_fallback_20261207.md
   date: '2026-12-07'
   topic: 기타

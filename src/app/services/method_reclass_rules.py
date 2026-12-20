@@ -464,6 +464,33 @@ def _pattern_matches(
     return found
 
 
+def _wide_citation_standard_matches(
+    segment: _NormalizedText,
+) -> list[tuple[StandardRule, int, int]]:
+    """표준 창 밖의 조달청 기준 인용(별표·조문 지목 포함)까지 엽니다."""
+    found = _standard_matches(segment)
+    seen = {(rule.key, start, end) for rule, start, end in found}
+    for rule in STANDARD_RULES:
+        if rule.key != "g2b_general_service":
+            continue
+        for match in re.finditer(rule.pattern, segment.compact):
+            after = segment.compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            near = segment.compact[match.end() : match.end() + _PPS_DESIGNATION_NEAR]
+            has_designation = (
+                _TABLE_REF.search(near) is not None
+                or _PPS_FACILITY_ARTICLE.search(near) is not None
+            )
+            if (
+                _PPS_WIDE_CITATION_VERB.search(after) is None and not has_designation
+            ) or _pps_boilerplate_citation(segment.compact, match.start(), match.end()):
+                continue
+            key = (rule.key, match.start(), match.end())
+            if key not in seen:
+                seen.add(key)
+                found.append((rule, match.start(), match.end()))
+    return found
+
+
 def _best_standard(matches: Sequence[tuple[StandardRule, int, int]]) -> StandardRule | None:
     if not matches:
         return None
@@ -3891,6 +3918,11 @@ _PPS_CITED_EDITIONS: tuple[tuple[re.Pattern[str], str, dict[str, str]], ...] = (
         "SERVC_QUAL_PRE_20230501",
         {},
     ),
+    (
+        re.compile(r"조달청공고제?2026-606호|제2026-606호"),
+        "SERVC_QUAL_POST_20260526",
+        {},
+    ),
 )
 _PPS_CITED_RULE_KEY_PREFIX = "SERVC_QUAL_POST_"
 
@@ -6966,12 +6998,19 @@ def _judge_notice_texts_body(
     prepared = _dedupe_segments(segments)
     verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
     if verdict.verdict == VERDICT_UNDETERMINED:
-        recovered = _r8b1_safe_low_price(prepared)
-        if recovered is None:
-            recovered = _r13_low_price_guarded(prepared)
+        criteria_citation_keeps_standard = (
+            verdict.reason == REASON_STANDARD_ONLY
+            and verdict.rule_key is not None
+            and _document_has_explicit_criteria_citation(prepared)
+        )
+        recovered = None
+        if not criteria_citation_keeps_standard:
+            recovered = _r8b1_safe_low_price(prepared)
+            if recovered is None:
+                recovered = _r13_low_price_guarded(prepared)
         if recovered is None:
             recovered = _r14_contract_article_decision(prepared)
-        if recovered is None:
+        if recovered is None and not criteria_citation_keeps_standard:
             recovered = _r14_limited_low_price(prepared)
         if recovered is not None:
             verdict = _gg_744_verdict(recovered, prepared)
@@ -7027,12 +7066,121 @@ def _price_only_guard_text(raw: str) -> str:
     return "".join(parts)
 
 
+_NEGOTIATION_BOILERPLATE_CLAUSE = re.compile(r"협상에의한계약또는2단계경쟁입찰")
+_NEGOTIATION_ATTACHMENT_LIST = re.compile(
+    r"(?:^|[○◦•·ㆍ.\d])\(계약예규\)협상에의한계약체결기준(?:$|[○◦•·ㆍ\d.])"
+)
+_CITATION_OVERRIDABLE_BOILERPLATE_RULES = frozenset(
+    {
+        "N4_submission_clause",
+        "negative_boilerplate_contract",
+        "negative_boilerplate_documents",
+    }
+)
+_AUTO_DRAW_BOILERPLATE = re.compile(
+    r"자동으로추첨|자동추첨|추첨에의하여낙찰자|동일가격입찰.{0,60}?추첨"
+)
+_QUALIFICATION_LOWEST_METHOD_CITATION = re.compile(
+    r"적격심사(?:에의한)?(?:최저가)?낙찰제|적격심사낙찰제"
+)
+
+
+def _local_compact_window(
+    text: _NormalizedText, start: int, end: int, *, left: int = 60, right: int = 120
+) -> str:
+    compact = text.compact
+    return compact[max(0, start - left) : min(len(compact), end + right)]
+
+
+def _negotiation_hit_is_boilerplate(text: _NormalizedText, start: int, end: int) -> bool:
+    """협상계약 음성 근거에서 빼는 상투 문단인지 봅니다."""
+    around = _local_compact_window(text, start, end, left=60, right=160)
+    return (
+        _NEGOTIATION_BOILERPLATE_CLAUSE.search(around) is not None
+        or _NEGOTIATION_ATTACHMENT_LIST.search(text.compact) is not None
+    )
+
+
+def _r7_quote_is_boilerplate(verdict: ReclassVerdict) -> bool:
+    compact = _normalize(verdict.quote or "").compact
+    return (
+        _NEGOTIATION_BOILERPLATE_CLAUSE.search(compact) is not None
+        or _NEGOTIATION_ATTACHMENT_LIST.search(compact) is not None
+        or _AUTO_DRAW_BOILERPLATE.search(compact) is not None
+    )
+
+
+_EXPLICIT_CRITERIA_USAGE = re.compile(r"따라|적용|의거|의하|낙찰자로결정|낙찰자를결정|계약상대자")
+
+
+def _text_has_explicit_criteria_citation(text: _NormalizedText) -> bool:
+    """문단이 적격심사 기준 인용이나 적격심사 낙찰제 문장을 명시하는지 봅니다."""
+    if _pps_citation_rule_keys(text) and not _pps_boilerplate_only(text):
+        return True
+    for standard, start, end in _standard_matches(text):
+        if standard.key == "g2b_general_service":
+            return True
+        if "적격심사" not in (standard.name or ""):
+            continue
+        window = text.compact[end : end + _CITATION_VERB_WINDOW]
+        if "준용" in window:
+            continue
+        context = text.compact[max(0, start - 40) : end + _CITATION_VERB_WINDOW]
+        if _EXPLICIT_CRITERIA_USAGE.search(context) is not None:
+            return True
+    return _QUALIFICATION_LOWEST_METHOD_CITATION.search(text.compact) is not None
+
+
+def _document_has_explicit_criteria_citation(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    return any(
+        _document_kind(segment.file_name) == DOC_NOTICE
+        and _text_has_explicit_criteria_citation(text)
+        for segment, text in prepared
+    )
+
+
+def _notice_criteria_takes_precedence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    positives: Sequence[_Evidence],
+    mixed_hits: Sequence[_Hit],
+) -> bool:
+    """공고문 본문이 기준을 지목하고 과업지시서만 협상을 병기한 경우인지 봅니다."""
+    if not mixed_hits:
+        return False
+    if any(
+        _document_kind(prepared[hit.segment_index][0].file_name) != DOC_TASK_SPEC
+        for hit in mixed_hits
+    ):
+        return False
+    notice_indexes = {
+        index
+        for index, (segment, _text) in enumerate(prepared)
+        if _document_kind(segment.file_name) == DOC_NOTICE
+    }
+    if not any(pos.segment_index in notice_indexes for pos in positives):
+        return False
+    return any(
+        index in notice_indexes and _text_has_explicit_criteria_citation(text)
+        for index, (_segment, text) in enumerate(prepared)
+    )
+
+
 def _r7_fallback_guarded(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> ReclassVerdict | None:
-    """기준명·별표가 있는 문서의 저가 어형은 R7-1 음성 확정에서 제외합니다."""
+    """기준명·별표가 있는 문서의 저가 어형은 R7-1·R7-2 음성 확정에서 제외합니다."""
     verdict = _r7_fallback(prepared)
-    if verdict is None or verdict.reason != REASON_PRICE_ONLY:
+    if verdict is None:
+        return None
+    if (
+        verdict.rule_id == R7_OTHER_METHOD_RULE_ID
+        and _r7_quote_is_boilerplate(verdict)
+        and _document_has_explicit_criteria_citation(prepared)
+    ):
+        return None
+    if verdict.reason != REASON_PRICE_ONLY:
         return verdict
     if _registered_lowest_price_method():
         return verdict
@@ -7100,6 +7248,7 @@ def _collect_document_evidence(
         is not None
         and not any(_PARAGRAPH_NEGATION.search(text.compact) for text in texts)
     )
+    explicit_criteria_citation = _document_has_explicit_criteria_citation(prepared)
 
     for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
@@ -7130,6 +7279,10 @@ def _collect_document_evidence(
             hit
             for hit in _pattern_matches(text, frozenset({KIND_BOILERPLATE}))
             if not _document_negation(text.compact, hit[1], hit[2])
+            and not (
+                explicit_criteria_citation
+                and hit[0].rule_id in _CITATION_OVERRIDABLE_BOILERPLATE_RULES
+            )
         ]
         if boilerplate_hits:
             rule, start, end = boilerplate_hits[0]
@@ -7139,6 +7292,8 @@ def _collect_document_evidence(
         ]
         for rule, start, end in _pattern_matches(text, frozenset({KIND_NEGOTIATION})):
             if _inside_spans(start, end, standard_scopes):
+                continue
+            if _negotiation_hit_is_boilerplate(text, start, end):
                 continue
             negotiation.append(_Hit(rule.kind, rule.reason, rule.rule_id, index, start, end))
         paragraph_price_only_guard = (
@@ -7179,9 +7334,10 @@ def _collect_document_evidence(
             segment_positives = []
         if segment_positives:
             positives.extend(segment_positives)
-        elif _standard_matches(text):
+        elif _wide_citation_standard_matches(text):
             standard_match = min(
-                _standard_matches(text), key=lambda item: (item[0].priority, item[1])
+                _wide_citation_standard_matches(text),
+                key=lambda item: (item[0].priority, item[1]),
             )
             citations.append(
                 _Hit(
@@ -7327,10 +7483,11 @@ def _judge_document(
                 kind=hit.kind,
             )
         positive_segments = {item.segment_index for item in positives}
-        mixed_hit = next(
-            (hit for hit in negotiation if hit.segment_index in positive_segments),
-            None,
-        )
+        mixed_hits = [hit for hit in negotiation if hit.segment_index in positive_segments]
+        notice_precedence = _notice_criteria_takes_precedence(prepared, positives, mixed_hits)
+        if notice_precedence:
+            mixed_hits = []
+        mixed_hit = mixed_hits[0] if mixed_hits else None
         if mixed_hit is not None:
             fallback = _r7_fallback_guarded(prepared)
             if fallback is not None:
@@ -7343,7 +7500,7 @@ def _judge_document(
                 mixed_hit.end,
                 rule_id="D5_mixed_system",
             )
-        return _verdict_at(
+        verdict = _verdict_at(
             VERDICT_QUALIFICATION,
             best.reason,
             best.segment_index,
@@ -7352,6 +7509,11 @@ def _judge_document(
             evidence=best,
             rule_id=best.rule_id,
         )
+        if notice_precedence:
+            institution_key = _institution_registry_key(prepared, notice_date)
+            if institution_key is not None:
+                verdict = replace(verdict, rule_key=institution_key)
+        return verdict
 
     if negations:
         hit = negations[0]
@@ -7407,14 +7569,26 @@ def _judge_document(
             return fallback
         hit = citations[0]
         text = texts[hit.segment_index]
-        standard = _best_standard(_standard_matches(text))
+        standard = _best_standard(_wide_citation_standard_matches(text))
+        rule_key = _standard_rule_key(standard, text)
+        if rule_key is None and standard is not None and standard.key == "g2b_general_service":
+            for other in citations[1:]:
+                other_text = texts[other.segment_index]
+                other_standard = _best_standard(_wide_citation_standard_matches(other_text))
+                other_key = _standard_rule_key(other_standard, other_text)
+                if other_key is not None:
+                    rule_key = other_key
+                    break
+        if rule_key is None and standard is not None and standard.key == "g2b_general_service":
+            document_key, _basis = _document_rule_key_with_basis(prepared, notice_date)
+            rule_key = document_key
         return ReclassVerdict(
             verdict=VERDICT_UNDETERMINED,
             reason=REASON_STANDARD_ONLY,
             standard_name=standard.name if standard is not None else None,
             standard_issuer=standard.issuer if standard is not None else None,
             standard_ref=_standard_ref(text.display),
-            rule_key=_standard_rule_key(standard, text),
+            rule_key=rule_key,
             rule_id=hit.rule_id,
             quote=_quote(text, hit.start, hit.end),
             file_name=prepared[hit.segment_index][0].file_name,
