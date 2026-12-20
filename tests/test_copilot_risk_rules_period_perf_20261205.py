@@ -91,9 +91,9 @@ def test_period_stops_at_bid_schedule_after_duration() -> None:
 
     findings = _clause_findings((text,), PERIOD)
 
-    # 개월 단위 기간은 일수로 환산하고, 뒤따르는 입찰일정 날짜는 값으로 읽지 않습니다.
+    # 정답 세트 기준 통일(12개월=1년 365일)로 환산하고, 뒤따르는 입찰일정 날짜는 값으로 읽지 않습니다.
     assert len(findings) == 1
-    assert int(findings[0].value) == 360
+    assert int(findings[0].value) == 365
 
 
 @pytest.mark.parametrize(
@@ -226,8 +226,9 @@ def test_period_collapses_repeated_work_period_rows() -> None:
 
     findings = _clause_findings(texts, PERIOD)
 
+    # 정답 세트 기준 통일(12개월=1년 365일)을 반영합니다.
     assert len(findings) == 1
-    assert int(findings[0].value) == 360
+    assert int(findings[0].value) == 365
 
 
 @pytest.mark.parametrize(

@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -616,6 +616,96 @@ def _extended_delay_penalty(
     )
 
 
+_SLASH_DATE_RE = re.compile(
+    r"(?<![0-9])(?P<year>[0-9]{4})/(?P<month>[0-9]{1,2})/(?P<day>[0-9]{1,2})(?![0-9])"
+)
+_PAREN_DAY_AFTER_RANGE_RE = re.compile(r"^\s*[\(\uff08]\s*([0-9]+)\s*일\s*[\)\uff09]")
+
+
+def _normalize_slash_dates(sentence: str) -> tuple[str, dict[str, str]]:
+    originals: dict[str, str] = {}
+
+    def substitute(matched: re.Match[str]) -> str:
+        dot = f"{matched.group('year')}.{matched.group('month')}.{matched.group('day')}"
+        originals[dot] = matched.group(0)
+        return dot
+
+    return _SLASH_DATE_RE.sub(substitute, sentence), originals
+
+
+def _period_local_branch(sentence: str) -> tuple[str, str] | None:
+    """플러그인이 먼저 채택하는 기간 문맥과 값 산정 경로를 돌려줍니다."""
+    if _copilot_risk._PERIOD_ANCHOR_RE.search(sentence) is None:
+        return None
+    if any(marker in sentence for marker in _copilot_risk._PERIOD_TAIL_EXCLUDES):
+        return None
+    for matched in _copilot_risk._PERIOD_ANCHOR_RE.finditer(sentence):
+        local = _copilot_risk._period_window(sentence, matched)
+        if _copilot_risk._period_excluded(sentence, matched):
+            continue
+        if _copilot_risk._period_condition_lead(sentence, matched):
+            continue
+        range_days = _copilot_risk._date_range_days(local)
+        if range_days == _copilot_risk._INVALID_DATE_RANGE:
+            continue
+        if range_days is not None:
+            return local, "range"
+        cleaned = _copilot_risk._without_dates(local)
+        days = list(_copilot_risk._DAY_COUNT.finditer(cleaned))
+        if days:
+            if _copilot_risk._period_condition_tail(cleaned[days[-1].end() :]):
+                continue
+            return local, "day"
+        if _copilot_risk._period_duration(cleaned) is not None:
+            duration_match = next(
+                token
+                for token in _copilot_risk._PERIOD_DURATION_TOKEN.finditer(cleaned)
+                if not _copilot_risk._period_blank_form(cleaned, token)
+            )
+            if _copilot_risk._period_condition_tail(cleaned[duration_match.end() :]):
+                continue
+            return local, "duration"
+        if _copilot_risk._open_started_period(local) or _copilot_risk._open_started_period(
+            _copilot_risk._period_head(sentence, matched)
+        ):
+            return local, "open"
+    return None
+
+
+def _parenthesized_day_count_after_range(local: str) -> Decimal | None:
+    matches = list(_copilot_risk._DATE_RANGE_TOKEN.finditer(local))
+    for index in range(len(matches) - 1):
+        start, end = matches[index], matches[index + 1]
+        between = local[start.end() : end.start()]
+        if "부터" not in between and not any(
+            mark in between for mark in _copilot_risk._DATE_RANGE_SEPARATORS
+        ):
+            continue
+        if "부터" in between and "까지" not in local[end.end() : end.end() + 16]:
+            continue
+        annotated = _PAREN_DAY_AFTER_RANGE_RE.match(local[end.end() :])
+        return Decimal(annotated.group(1)) if annotated is not None else None
+    return None
+
+
+def _period_duration_days(cleaned: str) -> Decimal | None:
+    """12의 배수 개월은 1년=365일로, 나머지 기간은 기존 30일 규칙으로 셉니다."""
+    total = Decimal("0")
+    found = False
+    for token in _copilot_risk._PERIOD_DURATION_TOKEN.finditer(cleaned):
+        if _copilot_risk._period_blank_form(cleaned, token):
+            continue
+        amount = Decimal(token.group(1))
+        if token.group(2) == "년":
+            total += amount * Decimal("365")
+        elif amount % 12 == 0:
+            total += amount / Decimal("12") * Decimal("365")
+        else:
+            total += amount * Decimal("30")
+        found = True
+    return total if found else None
+
+
 def _extended_period(
     sentence: str,
     unit: TextUnit,
@@ -625,8 +715,26 @@ def _extended_period(
 ) -> RiskFinding | None:
     """한글 기간 어구가 사라진 PDF에서도 연도 생략 연간 범위를 읽습니다."""
     rule = _copilot_risk._CLAUSE_PREDICATES["_period"]
-    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    normalized, slash_originals = _normalize_slash_dates(sentence)
+    found = rule(normalized, unit, contract_kind, contract_scope, baselines)
     if found is not None:
+        value = found.value
+        quote = found.quote
+        for dot, original in slash_originals.items():
+            quote = quote.replace(dot, original)
+        branch = _period_local_branch(normalized)
+        if branch is not None:
+            local, kind = branch
+            if kind == "range":
+                explicit_days = _parenthesized_day_count_after_range(local)
+                if explicit_days is not None:
+                    value = explicit_days
+            elif kind == "duration":
+                duration_days = _period_duration_days(_copilot_risk._without_dates(local))
+                if duration_days is not None:
+                    value = duration_days
+        if value != found.value or quote != found.quote:
+            found = replace(found, value=value, quote=quote)
         return found
     matched = _FULL_YEAR_RANGE_RE.search(sentence)
     if matched is None:
