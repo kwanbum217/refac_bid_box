@@ -24,6 +24,7 @@ NOISE_TITLES: dict[str, tuple[str, ...]] = {
         "봉화생활폐기물종합위생처리장 가연성생활폐기물 운반용역(긴급)",
         "강화위생처리장 증설공사 기본 및 실시설계 용역(P.Q 후 가격입찰)",
         "2026년 학교 교사 내 환경위생(공기질) 점검 용역",
+        "2026년 학교 환경위생관리(교내 소독) 지원 용역",
         "동물위생시험소 2026년 민간검사기관 가금농장 AI 정밀검사 용역",
         "동물위생시험소 2026년 민간검사기관 구제역백신 항체검사 용역(단가계약)",
         "용인시 사용종료 비위생 매립장 토양오염검사 용역",
@@ -31,8 +32,6 @@ NOISE_TITLES: dict[str, tuple[str, ...]] = {
     "경비": (
         "26년 3000톤 노후대체 경비함 설계 용역(장기1차)",
         "26년 신형 50톤급 경비정 4척 건조감리용역",
-        "2027년 대전교도소 전자경비시스템  유지관리용역",
-        "부산구치소 전자경비시스템 유지보수 용역",
     ),
     "파견": (
         "2026학년도 충주성심학교 청주파견학급 통학차량 임차용역 입찰공고(긴급)",
@@ -60,6 +59,8 @@ KEPT_TITLES: dict[str, tuple[str, ...]] = {
     "위생": (
         "건물위생관리 용역",
         "위생관리 용역",
+        "금융감독원 환경위생관리 용역",
+        "환경위생관리 용역",
     ),
     "파견": (
         "2026년 벤처창업진흥 유공 포상 인력 파견 및 관리 위탁 용역",
@@ -85,6 +86,24 @@ def test_true_industry_titles_stay() -> None:
     for label, titles in KEPT_TITLES.items():
         for title in titles:
             assert title_has_industry_work(title, label), (label, title)
+
+
+def test_electronic_and_machine_security_titles_stay_security() -> None:
+    """전자경비시스템·기계경비 공고명은 경비 잡음 규칙에서 빠지지 않습니다."""
+    from src.rag.industry_terms import title_has_industry_work
+
+    titles = (
+        "무인전자경비시스템 용역 사업자 선정",
+        "2020년도 경북대학교 상주캠퍼스 무인전자경비시스템 용역계약",
+        "서울캠퍼스 통합전자경비시스템 용역업체 선정",
+        "2027년 대전교도소 전자경비시스템  유지관리용역",
+        "부산구치소 전자경비시스템 유지보수 용역",
+        "I-PLEX 광주 무인기계경비용역(장기계속)",
+        "가천대학교 통합경비(G) 및 기계경비(M) 용역 도급 업체 선정",
+        "2026년 청사(본청 외 31개소) 무인기계경비 및 CCTV 용역",
+    )
+    for title in titles:
+        assert title_has_industry_work(title, "경비"), title
 
 
 def test_ulsan_general_citation_attaches_existing_local_rule_key() -> None:
