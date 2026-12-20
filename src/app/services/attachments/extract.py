@@ -108,6 +108,13 @@ _HTML_CHARSET_ALIASES = {
     "x-windows-949": "cp949",
 }
 _HTML_WHITESPACE_RE = re.compile(r"\s+")
+# 선언 charset 과 실제 바이트가 다를 때 잘못 읽은 텍스트를 걸러내는 기준입니다.
+# 치환 문자(U+FFFD), C1 제어 문자, CJK 호환 표의 문자는 즉시 깨진 것으로 보고,
+# 라틴-1/확장·그리스·키릴·한자 문자는 비ASCII 문자 중 비율로 판단합니다.
+_HTML_ALWAYS_BROKEN_CHAR_RE = re.compile(r"[\ufffd\u0080-\u009f\uf900-\ufaff]")
+_HTML_SUSPICIOUS_CHAR_RE = re.compile(r"[\u00a0-\u024f\u0370-\u04ff\u3400-\u4dbf\u4e00-\u9fff]")
+_HTML_MOJIBAKE_MIN_COUNT = 2
+_HTML_MOJIBAKE_RATIO = 0.2
 _HTML_SIGNATURE_RE = re.compile(r"^(?:<!doctype\s+html|<html(?=[\s/>]|$))", re.IGNORECASE)
 _HTML_BLOCK_TAGS = frozenset(
     (
@@ -270,8 +277,24 @@ def _html_declared_charset(data: bytes) -> str | None:
     return name
 
 
+def _html_text_looks_broken(text: str) -> bool:
+    """잘못된 인코딩으로 읽은 흔적이 있는지 판정합니다."""
+    if _HTML_ALWAYS_BROKEN_CHAR_RE.search(text):
+        return True
+    non_ascii = [char for char in "".join(text.split()) if ord(char) > 0x7F]
+    if not non_ascii:
+        return False
+    suspicious = sum(1 for char in non_ascii if _HTML_SUSPICIOUS_CHAR_RE.match(char))
+    if suspicious < _HTML_MOJIBAKE_MIN_COUNT:
+        return False
+    return suspicious / len(non_ascii) >= _HTML_MOJIBAKE_RATIO
+
+
 def _decode_html(data: bytes) -> str:
-    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 HTML 바이트를 읽습니다."""
+    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 HTML 바이트를 읽습니다.
+
+    어떤 후보로 읽은 결과에 치환 문자나 깨진 한글이 있으면 다음 후보로 넘어갑니다.
+    """
     candidates: list[str] = []
     declared = _html_declared_charset(data)
     if declared:
@@ -287,9 +310,12 @@ def _decode_html(data: bytes) -> str:
             continue
         seen.add(encoding)
         try:
-            return data.decode(encoding).lstrip("\ufeff")
+            text = data.decode(encoding).lstrip("\ufeff")
         except (UnicodeDecodeError, LookupError):
             continue
+        if _html_text_looks_broken(text):
+            continue
+        return text
     return data.decode("utf-8", "replace").lstrip("\ufeff")
 
 
