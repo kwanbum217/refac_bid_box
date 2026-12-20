@@ -149,6 +149,7 @@ def test_exclusions_config_marks_decided_notices() -> None:
         "R26BK01809122": ("2026-12-16", "text_not_found"),
         "R26BK01277917": ("2026-12-16", "not_eligible_screening"),
         "R26BK01859078": ("2026-12-20", "not_eligible_screening"),
+        "R26BK01344220": ("2026-12-20", "text_not_found"),
     }
     assert set(table) == set(expected)
     for bid_no, (decided_at, reason) in expected.items():
