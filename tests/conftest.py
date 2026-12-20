@@ -233,6 +233,40 @@ def _isolate_promotion_audit_log(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_catboost_train_dir(tmp_path):
+    """CatBoost 기본 train_dir(catboost_info)이 저장소 루트에 생기지 않게 막습니다.
+
+    CatBoostRegressor 는 allow_writing_files 기본값이 True 라 fit 할 때 현재 작업
+    디렉터리에 catboost_info/ 를 만듭니다. 전량 시험이 워크트리 루트에서 돌면 그
+    디렉터리가 ignored 파일로 남아 orca_merge_chain cleanup 이 매번 멈쳤습니다
+    (2026-12-21 첫 실사용). 운영 코드(src/ml)의 모델 파라미터는 바꾸지 않고 시험
+    프로세스의 생성자 기본값만 임시 디렉터리로 돌립니다.
+
+    테스트가 monkeypatch.undo() 를 불러도 이 격리는 풀리지 않도록 전용
+    MonkeyPatch 인스턴스를 씁니다.
+    """
+    try:
+        import catboost
+    except ImportError:
+        yield
+        return
+    train_dir = tmp_path / "catboost_info"
+    original_init = catboost.CatBoostRegressor.__init__
+
+    def init_without_repo_writes(self, *args, **kwargs):
+        kwargs.setdefault("allow_writing_files", False)
+        kwargs.setdefault("train_dir", str(train_dir))
+        original_init(self, *args, **kwargs)
+
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr(catboost.CatBoostRegressor, "__init__", init_without_repo_writes)
+    try:
+        yield
+    finally:
+        patcher.undo()
+
+
+@pytest.fixture(autouse=True)
 def _stub_restriction_collection(monkeypatch):
     """collect_bids 가 부르는 면허제한정보·참가가능지역 수집을 기본으로 0건 가짜로 바꿉니다.
 

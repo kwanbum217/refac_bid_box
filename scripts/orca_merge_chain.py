@@ -11,6 +11,9 @@
    뒤처짐 하나로만 실패하면 push 없이 `state_refresh_required` 로 멈춤
 5. 원격 main 푸시
 6. 워크트리 `.orca/` 증거 보관 뒤 워크트리·브랜치 정리
+
+5단계 푸시가 성공한 브랜치는 6단계 정리가 실패해도 `merged` 에 남기고 정리 실패는
+`cleanup_pending` 으로 구분해 보고합니다. 정리만 실패한 경우 종료 코드는 3 입니다.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ WORKER_ENV_HEADER = "# 워커 워크트리 최소 .env (scripts/orca_worker_env.
 CURRENT_STATE_REL = Path("docs") / "context" / "CURRENT_STATE.md"
 STATE_SOURCE_COMMIT_RE = re.compile(r"source_commit[*_`\t ]*[:=][*_`\t ]*([0-9a-f]{7,40})\b")
 PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_CLEANUP_PENDING = 3
 PROMOTION_SOURCE_HINT = (
     "승격 브랜치 병합 커밋에서는 CURRENT_STATE 를 갱신하지 않습니다. "
     "코디네이터 브랜치로 돌아가 docs/context/CURRENT_STATE.md 의 source_commit 을 "
@@ -582,6 +588,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
         "base": args.base,
         "remote": args.remote,
         "merged": [],
+        "cleanup_pending": [],
         "stopped": None,
         "steps": [],
     }
@@ -655,14 +662,31 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                     "detail": f"{args.remote} {args.base}",
                 }
             )
+            state["merged"].append(branch)
 
-            evidence_target = cleanup_worktree(
-                repo,
-                worktree,
-                branch,
-                base=args.base,
-                archive_cache=bool(getattr(args, "archive_cache", False)),
-            )
+            try:
+                evidence_target = cleanup_worktree(
+                    repo,
+                    worktree,
+                    branch,
+                    base=args.base,
+                    archive_cache=bool(getattr(args, "archive_cache", False)),
+                )
+            except ChainError as exc:
+                state["ok"] = False
+                state["stopped"] = {"branch": branch, "step": exc.step, "detail": exc.detail}
+                state["cleanup_pending"].append(
+                    {"branch": branch, "step": exc.step, "detail": exc.detail}
+                )
+                steps.append(
+                    {
+                        "branch": branch,
+                        "step": exc.step,
+                        "status": "fail",
+                        "detail": exc.detail,
+                    }
+                )
+                return state
             steps.append(
                 {
                     "branch": branch,
@@ -679,7 +703,6 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             )
             return state
         worktrees.pop(branch, None)
-        state["merged"].append(branch)
 
     return state
 
@@ -728,6 +751,16 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def exit_code_for(payload: dict[str, Any]) -> int:
+    """정리만 실패해도 병합·푸시는 끝난 상태임을 종료 코드로 구분합니다."""
+    if payload.get("ok"):
+        return EXIT_OK
+    stopped = payload.get("stopped") or {}
+    if payload.get("cleanup_pending") and stopped.get("step") == "cleanup":
+        return EXIT_CLEANUP_PENDING
+    return EXIT_FAILURE
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(argv)
     payload: dict[str, Any]
@@ -740,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
             "base": args.base,
             "remote": args.remote,
             "merged": [],
+            "cleanup_pending": [],
             "stopped": {"step": exc.step, "detail": exc.detail},
             "steps": [],
         }
@@ -747,16 +781,18 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, ensure_ascii=False))
         else:
             print(f"STOP {exc.step}: {exc.detail}", file=sys.stderr)
-        return 1
+        return EXIT_FAILURE
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
-    elif payload["ok"]:
+    else:
         for branch in payload["merged"]:
             print(f"MERGED {branch}")
-    else:
-        stopped = payload.get("stopped") or {}
-        print(f"STOP {stopped.get('step')}: {stopped.get('detail')}", file=sys.stderr)
-    return 0 if payload["ok"] else 1
+        if not payload["ok"]:
+            stopped = payload.get("stopped") or {}
+            print(f"STOP {stopped.get('step')}: {stopped.get('detail')}", file=sys.stderr)
+        for item in payload.get("cleanup_pending", []):
+            print(f"CLEANUP_PENDING {item['branch']}: {item['detail']}", file=sys.stderr)
+    return exit_code_for(payload)
 
 
 if __name__ == "__main__":

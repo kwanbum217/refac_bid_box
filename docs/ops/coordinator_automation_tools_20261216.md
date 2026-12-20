@@ -1,8 +1,8 @@
 # 코디네이터 자동화 도구 (2026-12-16)
 
 > 작성일: 2026-12-16
-> 수정일: 2026-12-20
-> 버전: v1.1.0
+> 수정일: 2026-12-21
+> 버전: v1.2.0
 
 ## 1. 목적
 
@@ -139,8 +139,15 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
 - Level 1 게이트 실패, 전량 시험 실패, 병합 충돌, 규칙 검증 실패,
   `state_refresh_required`, 푸시 실패, 정리 실패(dirty 워크트리·`orca worktree rm`
   실패 포함) 중 하나라도 나오면 그 지점에서 멈추고 `stopped.step` 에 단계 이름을
-  남깁니다. 정리 단계에서 멈출 때도 main 병합과 푸시는 이미 끝난 상태이며 워크트리와
-  브랜치는 그대로 남습니다.
+  남깁니다. 푸시가 성공한 브랜치는 정리 단계에서 멈춰도 `merged` 에 남고, 정리
+  실패 항목은 `cleanup_pending`(`branch`·`step`·`detail`)에 따로 기록됩니다.
+  `ok` 는 false 이며 종료 코드 3 으로 정리 실패만 있었음을 구분합니다(정리 외
+  실패는 1, 전체 성공은 0). 정리 단계에서 멈출 때도 main 병합과 푸시는 이미 끝난
+  상태이며 워크트리와 브랜치는 그대로 남습니다.
+- 시험 실행이 워크트리 루트에 `catboost_info/` 를 남기지 않도록 `tests/conftest.py`
+  의 자동 픽스처가 `CatBoostRegressor` 생성자 기본값을 `allow_writing_files=False` 와
+  임시 `train_dir` 로 격리합니다. 운영 코드(`src/ml`)의 모델 파라미터는 바꾸지
+  않습니다.
 - 병합 충돌 시 `git merge --abort` 로 main 작업 트리를 되돌립니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
   `--message`, `--archive-cache`, `--allow-rework-round-exceed` 로 기본값을 덮어쓸 수
