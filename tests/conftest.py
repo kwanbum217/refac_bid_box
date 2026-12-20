@@ -25,6 +25,8 @@ tests/conftest.py
 import hashlib
 import os
 import re
+import shutil
+import tempfile
 import uuid
 
 os.environ.setdefault("SKIP_MODEL_LOAD", "true")
@@ -40,6 +42,10 @@ os.environ["CHATBOT_UI_ENABLED"] = "true"
 os.environ["BIZNO_ENCRYPTION_KEY"] = ""
 os.environ["COPILOT_PDF_FONT_PATH"] = ""
 os.environ["NTS_BIZ_STATUS_SERVICE_KEY"] = ""
+# 시험 세션 전체와 백그라운드 스레드·자식 프로세스가 운영·저장소 루트 chroma_db 를
+# 열지 않도록 conftest 로드 시점부터 환경변수를 임시 경로로 고정합니다.
+_SESSION_CHROMA_ROOT = tempfile.mkdtemp(prefix="bidbox_pytest_chroma_")
+os.environ["CHROMA_DB_PATH"] = os.path.join(_SESSION_CHROMA_ROOT, "chroma_db")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -65,6 +71,11 @@ def pytest_configure(config: pytest.Config) -> None:
     if not numprocesses or numprocesses in {"0", 0}:
         return
     config.option.dist = "loadfile"
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """시험 세션용 격리 ChromaDB 임시 디렉터리를 정리합니다."""
+    shutil.rmtree(_SESSION_CHROMA_ROOT, ignore_errors=True)
 
 
 # 테스트 전용 결정적 임베딩 차원. chromadb 는 모든 벡터 길이만 같으면 됩니다.
@@ -173,6 +184,28 @@ def _isolate_process_cache(monkeypatch):
     monkeypatch.setattr(cache._conn, "_client", None)
     monkeypatch.setattr(cache._conn, "_next_attempt_at", float("inf"))
     monkeypatch.setattr(cache, "_local", {})
+
+
+@pytest.fixture(autouse=True)
+def _isolate_chroma_db_path(tmp_path, monkeypatch):
+    """모든 테스트가 운영·저장소 루트 chroma_db 대신 테스트별 임시 경로를 쓰게 합니다.
+
+    2026-12-21 빌더 워크트리 전량 시험 뒤 워크트리 루트에 chroma_db/chroma.sqlite3 가
+    새로 생겨 병합 체인 정리가 멈췄습니다. 주 저장소에서 같은 경로를 쓰는 시험은
+    운영 벡터DB(bidding_kb, chroma_db/chroma.sqlite3 1.5GB)를 열어 쓸 수 있어
+    G1 데이터 무손실 위험이 있습니다. 테스트가 실제 클라이언트를 열어도 임시
+    디렉터리에만 쓰도록 settings.CHROMA_DB_PATH 를 테스트마다 돌립니다.
+    """
+    from src.app.core.config import settings
+    from src.rag import chroma_client
+
+    isolated_path = str(tmp_path / "chroma_db")
+    # 자식 프로세스(워커·스크립트)도 운영 경로 대신 격리 경로를 보게 합니다.
+    monkeypatch.setenv("CHROMA_DB_PATH", isolated_path)
+    monkeypatch.setattr(settings, "CHROMA_DB_PATH", isolated_path)
+    chroma_client.reset_chroma_client()
+    yield
+    chroma_client.reset_chroma_client()
 
 
 @pytest.fixture(autouse=True)
