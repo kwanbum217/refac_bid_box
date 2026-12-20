@@ -2,7 +2,8 @@
 
 PDF 는 기존 pdfplumber 경로를 쓰되 증명서용 5MB·10쪽 상한 대신 첨부 기준
 상한(50MB·300쪽)을 적용합니다. HWPX 는 표준 라이브러리 zipfile·xml 로,
-HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습니다. DOCX 는
+HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습니다. HTML 은
+표준 라이브러리 `html.parser` 로 문단과 표 셀 텍스트를 뽑습니다. DOCX 는
 `word/document.xml`, XLSX 는 `sharedStrings.xml` 과 시트 XML 을 defusedxml
 로 읽습니다. ZIP 은 안의 지원 파일을 1단계만 메모리에서 풀어 형식별 추출기로
 읽고 파일별 텍스트를 `[압축 안 파일명]` 머리와 함께 잇습니다. DB·Redis·디스크를
@@ -11,11 +12,13 @@ HWP 5.x 는 `hwp` 해독기로 문단과 표 셀 문단을 순서대로 뽑습�
 
 from __future__ import annotations
 
+import codecs
 import io
 import logging
 import re
 import time
 import zipfile
+from html.parser import HTMLParser
 from xml.etree.ElementTree import (
     Element,  # nosec B405 - 타입 표기 전용이며 실제 파싱은 defusedxml 로 합니다
 )
@@ -39,6 +42,7 @@ MAX_HWPX_BYTES = 50 * 1024 * 1024
 MAX_HWPX_XML_BYTES = 100 * 1024 * 1024
 MAX_HWPX_SECTIONS = 50
 
+MAX_HTML_BYTES = 50 * 1024 * 1024
 MAX_DOCX_BYTES = 50 * 1024 * 1024
 MAX_XLSX_BYTES = 50 * 1024 * 1024
 MAX_OFFICE_XML_BYTES = 100 * 1024 * 1024
@@ -72,6 +76,7 @@ HWP = "hwp"
 ZIP = "zip"
 DOCX = "docx"
 XLSX = "xlsx"
+HTML = "html"
 UNKNOWN = "unknown"
 
 PDF_EXTRACTOR = "pdfplumber"
@@ -80,6 +85,7 @@ HWPX_EXTRACTOR = "hwpx"
 HWP_EXTRACTOR = "hwp"
 DOCX_EXTRACTOR = "docx"
 XLSX_EXTRACTOR = "xlsx"
+HTML_EXTRACTOR = "html"
 ZIP_EXTRACTOR = "zip"
 
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -89,6 +95,62 @@ _SHEET_RE = re.compile(r"^xl/worksheets/sheet(\d+)\.xml$")
 _UTF8_NAME_FLAG = 0x800
 _ENCRYPTED_FLAG = 0x1
 _DOCX_BREAK_TAGS = frozenset(("br", "cr", "tab", "lineBreak"))
+_HTML_EXTENSIONS = frozenset(("html", "htm"))
+_HTML_HEAD_BYTES = 8192
+_HTML_META_CHARSET_RE = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_\-:.]+)", re.IGNORECASE)
+_HTML_CHARSET_ALIASES = {
+    "utf8": "utf-8",
+    "euc-kr": "cp949",
+    "euckr": "cp949",
+    "ks_c_5601-1987": "cp949",
+    "ksc5601": "cp949",
+    "windows-949": "cp949",
+    "x-windows-949": "cp949",
+}
+_HTML_WHITESPACE_RE = re.compile(r"\s+")
+_HTML_SIGNATURE_RE = re.compile(r"^(?:<!doctype\s+html|<html(?=[\s/>]|$))", re.IGNORECASE)
+_HTML_BLOCK_TAGS = frozenset(
+    (
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "caption",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+    )
+)
 
 
 class AttachmentExtractionError(Exception):
@@ -116,7 +178,8 @@ class TextUnit:
 
     HWP 표 셀 문단은 `unit_type='cell'` 이며, `table_index`(문서에서 1부터)와
     `cell_index`(표 안에서 1부터)가 붙습니다. 그 밖의 단위는 둘 다 None 입니다.
-    `extractor` 는 이 단위를 만든 추출기(`pdfplumber`/`ocr`/`hwpx`/`hwp`)입니다.
+    `extractor` 는 이 단위를 만든 추출기(`pdfplumber`/`ocr`/`hwpx`/`hwp`/`html`)
+    입니다.
     """
 
     __slots__ = ("cell_index", "extractor", "index", "table_index", "text", "unit_type")
@@ -182,8 +245,56 @@ def _zip_mimetype(data: bytes) -> str:
         return ""
 
 
+def _html_has_signature(data: bytes) -> bool:
+    """앞부분 공백·BOM 뒤의 문서 첫 머리에서 HTML 서명을 찾습니다."""
+    head = data[:2048]
+    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = head.decode("utf-16", "ignore")
+    else:
+        text = head.decode("utf-8", "ignore")
+    text = text.lstrip("\ufeff \t\r\n\f\v")
+    return _HTML_SIGNATURE_RE.match(text) is not None
+
+
+def _html_declared_charset(data: bytes) -> str | None:
+    """HTML 머리의 meta charset 선언을 파이썬 코덱 이름으로 돌려줍니다."""
+    match = _HTML_META_CHARSET_RE.search(data[:_HTML_HEAD_BYTES])
+    if match is None:
+        return None
+    name = match.group(1).decode("ascii", "ignore").strip().lower()
+    name = _HTML_CHARSET_ALIASES.get(name, name)
+    try:
+        codecs.lookup(name)
+    except LookupError:
+        return None
+    return name
+
+
+def _decode_html(data: bytes) -> str:
+    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 HTML 바이트를 읽습니다."""
+    candidates: list[str] = []
+    declared = _html_declared_charset(data)
+    if declared:
+        candidates.append(declared)
+    if data.startswith(codecs.BOM_UTF8):
+        candidates.append("utf-8-sig")
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        candidates.append("utf-16")
+    candidates.extend(("utf-8", "cp949"))
+    seen: set[str] = set()
+    for encoding in candidates:
+        if encoding in seen:
+            continue
+        seen.add(encoding)
+        try:
+            return data.decode(encoding).lstrip("\ufeff")
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", "replace").lstrip("\ufeff")
+
+
 def detect_format(data: bytes, file_name: str = "") -> str:
-    """매직 바이트를 우선하고, 확장자는 OLE 판별의 보조로만 씁니다.
+    """매직 바이트를 우선하고, 확장자는 HTML·OLE 판별의 보조로 씁니다.
 
     OLE 복합 문서는 `FileHeader` 스트림의 `HWP Document File` 서명으로 HWP 5.x 를
     판별합니다. 서명이 없으면 구 오피스 DOC/XLS 이므로 unknown 입니다. 다만
@@ -214,6 +325,8 @@ def detect_format(data: bytes, file_name: str = "") -> str:
         if any(name.startswith("xl/") for name in names):
             return XLSX
         return ZIP
+    if _extension(file_name) in _HTML_EXTENSIONS or _html_has_signature(data):
+        return HTML
     return UNKNOWN
 
 
@@ -791,17 +904,131 @@ def _zip_units(data: bytes) -> list[TextUnit]:
     return units
 
 
+class _HTMLTextExtractor(HTMLParser):
+    """HTML 본문을 문단과 표 셀 단위로 나눕니다."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.units: list[TextUnit] = []
+        self._buffer: list[str] = []
+        self._skip_depth = 0
+        self._table_count = 0
+        self._tables: list[dict[str, int | bool]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in ("script", "style"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag == "table":
+            self._flush()
+            self._table_count += 1
+            self._tables.append(
+                {"table_index": self._table_count, "cell_index": 0, "in_cell": False}
+            )
+            return
+        if tag in ("td", "th"):
+            self._flush()
+            if self._tables:
+                context = self._tables[-1]
+                context["cell_index"] = int(context["cell_index"]) + 1
+                context["in_cell"] = True
+            return
+        if tag in _HTML_BLOCK_TAGS:
+            self._flush()
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in ("script", "style"):
+            if self._skip_depth:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth:
+            return
+        if tag == "table":
+            self._flush()
+            if self._tables:
+                self._tables.pop()
+            return
+        if tag in ("td", "th"):
+            self._flush()
+            if self._tables:
+                self._tables[-1]["in_cell"] = False
+            return
+        if tag in _HTML_BLOCK_TAGS:
+            self._flush()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth:
+            return
+        self._buffer.append(data)
+
+    def finish(self) -> list[TextUnit]:
+        self._flush()
+        return self.units
+
+    def _cell_context(self) -> tuple[int, int] | None:
+        if not self._tables:
+            return None
+        current = self._tables[-1]
+        if not current["in_cell"]:
+            return None
+        return int(current["table_index"]), int(current["cell_index"])
+
+    def _flush(self) -> None:
+        text = _HTML_WHITESPACE_RE.sub(" ", "".join(self._buffer)).strip()
+        self._buffer.clear()
+        if not text:
+            return
+        context = self._cell_context()
+        if context is None:
+            self.units.append(
+                TextUnit(
+                    "para",
+                    len(self.units) + 1,
+                    text,
+                    extractor=HTML_EXTRACTOR,
+                )
+            )
+            return
+        table_index, cell_index = context
+        self.units.append(
+            TextUnit(
+                "cell",
+                len(self.units) + 1,
+                text,
+                table_index=table_index,
+                cell_index=cell_index,
+                extractor=HTML_EXTRACTOR,
+            )
+        )
+
+
+def _html_units(data: bytes) -> list[TextUnit]:
+    """HTML 바이트를 문단과 표 셀 인용 단위로 뽑습니다."""
+    if len(data) > MAX_HTML_BYTES:
+        raise ExtractionLimitError("HTML 크기가 상한을 넘습니다.")
+    parser = _HTMLTextExtractor()
+    parser.feed(_decode_html(data))
+    parser.close()
+    return parser.finish()
+
+
 def extract_text(data: bytes, file_name: str = "") -> list[TextUnit]:
     """첨부 바이트를 인용 단위 목록으로 바꿉니다.
 
-    지원 형식은 PDF·HWPX·HWP 5.x·DOCX·XLSX·ZIP 입니다. ZIP 은 안의 지원
-    파일을 1단계만 풀어 파일별 텍스트를 `[압축 안 파일명]` 머리와 함께 잇습니다.
-    그 밖의 형식은 형식 이름을 담은 `UnsupportedFormatError` 를 던집니다.
-    빈 문서는 빈 목록입니다.
+    지원 형식은 PDF·HWPX·HWP 5.x·HTML·DOCX·XLSX·ZIP 입니다. ZIP 은 안의
+    지원 파일을 1단계만 풀어 파일별 텍스트를 `[압축 안 파일명]` 머리와 함께
+    잇습니다. 그 밖의 형식은 형식 이름을 담은 `UnsupportedFormatError` 를
+    던집니다. 빈 문서는 빈 목록입니다.
     """
     format_name = detect_format(data, file_name)
     if format_name == PDF:
         return _extract_pdf(data)
+    if format_name == HTML:
+        return _html_units(data)
     if format_name == HWPX:
         return _hwpx_units(data)
     if format_name == DOCX:
