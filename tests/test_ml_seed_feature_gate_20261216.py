@@ -54,6 +54,12 @@ def _seed_of(model: object) -> object:
     return None
 
 
+def _assert_no_catboost_info() -> None:
+    """시험이 저장소 루트에 CatBoost 학습 로그 디렉터리를 남기지 않아야 합니다."""
+    leaked = PROJECT_ROOT / "catboost_info"
+    assert not leaked.exists(), f"시험 학습 뒤 저장소 루트에 catboost_info 가 남았습니다: {leaked}"
+
+
 def test_training_entrypoint_exposes_seed_default_42():
     signature = inspect.signature(ModelTrainer.train_and_register)
     assert "seed" in signature.parameters, "학습 진입점에 seed 인자가 있어야 합니다"
@@ -99,6 +105,7 @@ def test_same_seed_trains_identical_predictions(tmp_path):
     first_pred = np.asarray(first_model.predict(X))
     second_pred = np.asarray(second_model.predict(X))
     assert np.array_equal(first_pred, second_pred), "같은 시드인데 예측이 달라졌습니다"
+    _assert_no_catboost_info()
 
 
 def test_new_training_path_without_seed_fails():
@@ -393,6 +400,7 @@ def test_non_default_seed_reaches_model_constructors(tmp_path, monkeypatch):
     assert result["hyperparams"]["lightgbm"]["random_state"] == 7
     assert result["hyperparams"]["catboost"]["random_seed"] == 7
     assert result["hyperparams"]["lightgbm_quantile"]["random_state"] == 7
+    _assert_no_catboost_info()
 
 
 def test_seed_gate_docs_describe_known_limits():

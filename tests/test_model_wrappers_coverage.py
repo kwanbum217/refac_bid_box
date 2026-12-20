@@ -9,6 +9,7 @@ EnsembleV25Wrapper, QuantumLeapRuleWrapper, HistPremiumEnsembleWrapper 의
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
 
@@ -419,6 +420,24 @@ def test_ensemble_v25_wrapper_with_catboost(tmp_path, monkeypatch):
     wrapper = EnsembleV25Wrapper(model_dir=str(tmp_path))
     assert wrapper.cat is mock_cat_instance
     mock_cat_instance.load_model.assert_called_once()
+
+
+def test_ensemble_v25_wrapper_real_catboost_leaves_no_repo_catboost_info(tmp_path):
+    """실제 CatBoost 모델을 학습·로드해도 저장소 루트에 catboost_info 가 생기지 않는다."""
+    catboost = pytest.importorskip("catboost")
+    root_info = Path(__file__).resolve().parents[1] / "catboost_info"
+    assert not root_info.exists(), f"저장소 루트에 catboost_info 가 남아 있습니다: {root_info}"
+    joblib.dump({"threshold": 0.5}, tmp_path / "model.bin")
+    joblib.dump(DummyPredictor(feature_names=["f1"]), tmp_path / "v25_lgbm_final.joblib")
+    train_frame = pd.DataFrame({"f1": [0.0, 1.0, 0.0, 1.0], "f2": [1.0, 0.0, 1.0, 0.0]})
+    model = catboost.CatBoostRegressor(iterations=2, verbose=False)
+    model.fit(train_frame, [1.0, 2.0, 1.5, 2.5])
+    model.save_model(str(tmp_path / "v25_cat_final.bin"))
+
+    wrapper = EnsembleV25Wrapper(model_dir=str(tmp_path))
+
+    assert wrapper.cat is not None
+    assert not root_info.exists()
 
 
 def test_ensemble_v25_wrapper_pipeline(tmp_path, monkeypatch):
