@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -290,25 +291,43 @@ def _is_promotion_branch(repo: Path, base: str, branch: str) -> bool:
 
 
 def _refresh_state_source_commit(repo: Path, pre_merge_head: str) -> bool:
-    """병합 커밋 트리 안에서 CURRENT_STATE 의 source_commit 을 갱신해 스테이징합니다."""
+    """병합 커밋 트리 안에서 CURRENT_STATE 의 source_commit 을 갱신해 스테이징합니다.
+
+    갱신이나 스테이징이 실패하면 작업 트리를 원래 내용으로 되돌린 뒤 멈춥니다.
+    `git merge --abort` 는 스테이징되지 않은 작업 트리 변경을 보존하므로, 여기서
+    되돌리지 않으면 main 작업 트리에 수정된 CURRENT_STATE 가 남습니다.
+    """
     state_path = repo / CURRENT_STATE_REL
     if not state_path.is_file():
         return False
-    text = state_path.read_text(encoding="utf-8")
+    try:
+        text = state_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ChainError("merge", f"CURRENT_STATE 읽기 실패: {exc}") from exc
     match = STATE_SOURCE_COMMIT_RE.search(text)
     if match is None:
         return False
     updated = text[: match.start(1)] + pre_merge_head + text[match.end(1) :]
     if updated == text:
         return False
-    state_path.write_text(updated, encoding="utf-8")
+    try:
+        state_path.write_text(updated, encoding="utf-8")
+    except OSError as exc:
+        _restore_state_text(state_path, text)
+        raise ChainError("merge", f"CURRENT_STATE 갱신 실패: {exc}") from exc
     add = _git(repo, "add", CURRENT_STATE_REL.as_posix())
     if add.returncode != 0:
+        _restore_state_text(state_path, text)
         raise ChainError(
             "merge",
             f"CURRENT_STATE 스테이징 실패: {_tail(add.stderr or add.stdout)}",
         )
     return True
+
+
+def _restore_state_text(state_path: Path, text: str) -> None:
+    with contextlib.suppress(OSError):
+        state_path.write_text(text, encoding="utf-8")
 
 
 def merge_branch(
@@ -334,6 +353,9 @@ def merge_branch(
         except ChainError:
             _git(repo, "merge", "--abort")
             raise
+        except OSError as exc:
+            _git(repo, "merge", "--abort")
+            raise ChainError("merge", f"CURRENT_STATE 갱신 실패: {exc}") from exc
     commit = _git(repo, "commit", "-m", message)
     if commit.returncode != 0:
         combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
