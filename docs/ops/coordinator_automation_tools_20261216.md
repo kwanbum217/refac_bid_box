@@ -98,9 +98,17 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
 브랜치마다 다음을 순서대로 실행합니다.
 
 1. `scripts/orca_level1_gate.py --base main --branch <br> --repo <wt> --capsule <cap>
-   --tests <변경된 tests/*.py> --strict --record-evidence --json`. 이때
+   --tests <변경된 시험 파일> --strict --record-evidence --json`. 이때
    `--allow-rework-round-exceed` 를 병합 체인에 넘기면 같은 플래그를 Level 1 게이트에
    전달해 리뷰 회차 상한 초과 승인을 그대로 통과시킵니다(기본은 전달하지 않음).
+   `--tests` 자동 선택은 `tests/` 아래에서 바뀐 파일 중 파일명이 `test_*.py` 또는
+   `*_test.py` 인 것만 고릅니다(`conftest.py`, `__init__.py`, 도우미 모듈 제외).
+   병합 체인에 `--tests` 를 하나라도 명시하면 자동 선택은 하지 않고 명시한 것만
+   넘깁니다. 바뀐 시험 파일이 없어 자동 목록이 비면 `--tests` 없이 실행하며, Capsule
+   `verification_commands` 를 `--verify` 로 넘기는 검증에 맡깁니다.
+   Level 1 게이트가 실패하면 `stopped.detail` 에 실패 게이트의 요약과 실패 대상의
+   `target`·`exit_code`·실패 노드 앞 5개를 담아 다시 게이트를 돌리지 않고 원인을 알
+   수 있게 합니다.
 2. 워크트리에서 `python3 <주 저장소>/scripts/premerge_full_suite_gate.py --record`
 3. 주 저장소가 `main` 인지 확인한 뒤 `git merge --no-ff --no-commit <br>` 로 병합을
    진행합니다. 충돌이 나면 `git merge --abort` 로 되돌립니다. 판정 승격 브랜치
