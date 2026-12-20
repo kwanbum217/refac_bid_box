@@ -1,8 +1,8 @@
 # 코디네이터 자동화 도구 (2026-12-16)
 
 > 작성일: 2026-12-16
-> 수정일: 2026-12-16
-> 버전: v1.0.0
+> 수정일: 2026-12-20
+> 버전: v1.1.0
 
 ## 1. 목적
 
@@ -98,31 +98,53 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
 브랜치마다 다음을 순서대로 실행합니다.
 
 1. `scripts/orca_level1_gate.py --base main --branch <br> --repo <wt> --capsule <cap>
-   --tests <변경된 tests/*.py> --strict --record-evidence --json`
+   --tests <변경된 tests/*.py> --strict --record-evidence --json`. 이때
+   `--allow-rework-round-exceed` 를 병합 체인에 넘기면 같은 플래그를 Level 1 게이트에
+   전달해 리뷰 회차 상한 초과 승인을 그대로 통과시킵니다(기본은 전달하지 않음).
 2. 워크트리에서 `python3 <주 저장소>/scripts/premerge_full_suite_gate.py --record`
-3. 주 저장소가 `main` 인지 확인한 뒤 `git merge --no-ff <br> -m "merge: ..."`
-4. `python3 <주 저장소>/scripts/validate_agent_rules.py --quiet`
-5. `git push origin main`
+3. 주 저장소가 `main` 인지 확인한 뒤 `git merge --no-ff --no-commit <br>` 로 병합을
+   진행합니다. 충돌이 나면 `git merge --abort` 로 되돌립니다. 판정 승격 브랜치
+   (`main...<br>` 차집합에 `artifacts/judge_promotion/` 증거가 있는 브랜치)가 아닌
+   일반 병합에서는 병합 커밋을 만들기 전에 `docs/context/CURRENT_STATE.md` 의
+   `source_commit` 값을 병합 전 기준 `main` HEAD 의 짧은 해시 8자리
+   (`git rev-parse --short=8 HEAD`, 병합 전 값)로 바꿔 스테이징해 같은 병합 커밋
+   안에 포함합니다. 그 뒤 `git commit -m "merge: ..."` 로 병합 커밋을 만듭니다.
+   판정 승격 브랜치 병합은 승격 증거 훅이 병합 커밋의 CURRENT_STATE 변경을
+   거부하므로 CURRENT_STATE 를 건드리지 않습니다.
+4. `python3 <주 저장소>/scripts/validate_agent_rules.py` (일반 브랜치는 `--quiet`,
+   판정 승격 브랜치는 상세 출력으로 실행)
+5. `git push origin main`. 단 4번이 실패하면 푸시하지 않습니다. 판정 승격 브랜치에서
+   `CURRENT_STATE 필수 필드` 검사 한 건만 `source_commit` 이 HEAD 보다 뒤처짐으로
+   실패하면 `stopped.step` 을 `rules` 가 아니라 `state_refresh_required` 로 남기고
+   멈춥니다. 이때 이미 만든 병합 커밋은 main 에 남아 있으며, 코디네이터 브랜치에서
+   `docs/context/CURRENT_STATE.md` 의 `source_commit` 을 병합 커밋 해시로 갱신해 함께
+   push 하면 됩니다. 그 밖의 규칙 검증 실패는 기존처럼 `rules` 단계 실패입니다.
 6. 워크트리 `.orca/` 를 주 저장소 `.orca/evidence/wt_<워크트리 이름>/` 로 보관하고,
    `--archive-cache` 를 명시한 경우에만 워크트리 `.cache/` 도
    `.orca/evidence/wt_<워크트리 이름>/.cache/` 로 보관합니다. 그 뒤
    `git log --oneline <base>..<br>` 로 미병합 커밋을 확인해 있으면 항상 `cleanup`
    단계에서 멈춥니다. 이어 `git status --porcelain --untracked-files=all` 이 비어 있지
-   않거나, `git status --porcelain=v1 --ignored --untracked-files=all` 에서 보관된
-   `.orca/`·산출물 캐시(`__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`)·
-   (`--archive-cache` 를 준 경우의) `.cache/` 외의 미커밋 변경·untracked·ignored
-   파일(예: `.env`)이 있으면 `cleanup` 단계에서 멈추고 워크트리와 브랜치를 보존합니다.
-   깨끗할 때만 `orca worktree rm --worktree path:<wt> --force --json` 으로 제거하고
+   않으면(추적 파일 변경 또는 무시되지 않은 untracked 파일) `cleanup` 단계에서
+   멈춥니다. `git status --porcelain=v1 --ignored --untracked-files=all` 에서는
+   보관된 `.orca/`, 준비 도구가 만드는 무시 대상(`__pycache__`, `.pytest_cache`,
+   `.ruff_cache`, `.mypy_cache`, `.hypothesis`, `.venv`, `node_modules`, 그리고 첫 줄에
+   `# 워커 워크트리 최소 .env (scripts/orca_worker_env.py 자동 생성)` 머리말이 있는
+   `.env`)과 (`--archive-cache` 를 준 경우의) `.cache/` 만 허용합니다. 그 밖의 무시
+   파일(예: 머리말 없는 `.env` 또는 임의의 로컬 파일)이 있으면 `cleanup` 단계에서
+   멈추고 워크트리와 브랜치를 보존합니다. 통과할 때만
+   `orca worktree rm --worktree path:<wt> --force --json` 으로 제거하고
    `git branch -d <br>` 로 브랜치를 삭제합니다. `orca worktree rm` 이 실패하면
    `git worktree remove --force` 로 우회하지 않고 `cleanup` 단계에서 멈춥니다.
 
-- Level 1 게이트 실패, 전량 시험 실패, 병합 충돌, 규칙 검증 실패, 푸시 실패, 정리
-  실패(dirty 워크트리·`orca worktree rm` 실패 포함) 중 하나라도 나오면 그 지점에서
-  멈추고 `stopped.step` 에 단계 이름을 남깁니다. 정리 단계에서 멈출 때도 main 병합과
-  푸시는 이미 끝난 상태이며 워크트리와 브랜치는 그대로 남습니다.
+- Level 1 게이트 실패, 전량 시험 실패, 병합 충돌, 규칙 검증 실패,
+  `state_refresh_required`, 푸시 실패, 정리 실패(dirty 워크트리·`orca worktree rm`
+  실패 포함) 중 하나라도 나오면 그 지점에서 멈추고 `stopped.step` 에 단계 이름을
+  남깁니다. 정리 단계에서 멈출 때도 main 병합과 푸시는 이미 끝난 상태이며 워크트리와
+  브랜치는 그대로 남습니다.
 - 병합 충돌 시 `git merge --abort` 로 main 작업 트리를 되돌립니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
-  `--message`, `--archive-cache` 로 기본값을 덮어쓸 수 있습니다.
+  `--message`, `--archive-cache`, `--allow-rework-round-exceed` 로 기본값을 덮어쓸 수
+  있습니다.
 
 ---
 

@@ -5,8 +5,10 @@
 
 1. Level 1 strict 게이트 + 통과 증거 기록
 2. 전량 시험 실행 + 증거 기록
-3. main 브랜치로 `git merge --no-ff`
-4. 규칙 검증(`validate_agent_rules.py`)
+3. main 브랜치로 `git merge --no-ff`. 일반 병합이면 병합 커밋 안에서
+   `docs/context/CURRENT_STATE.md` 의 source_commit 을 병합 전 HEAD 짧은 해시로 갱신
+4. 규칙 검증(`validate_agent_rules.py`). 판정 승격 브랜치에서 source_commit
+   뒤처짐 하나로만 실패하면 push 없이 `state_refresh_required` 로 멈춤
 5. 원격 main 푸시
 6. 워크트리 `.orca/` 증거 보관 뒤 워크트리·브랜치 정리
 """
@@ -26,6 +28,18 @@ from typing import Any
 GIT_TIMEOUT_SEC = 3600
 COMMIT_TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:\s*(.+)$")
 DISPOSABLE_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+# 준비 도구(orca_prepare_worktree.py 등)가 만드는 무시 대상입니다. 워크트리 제거
+# 자체가 이 파일들을 함께 지우므로 정리를 막을 이유가 없습니다.
+PREP_TOOL_IGNORED_DIRS = {".venv", ".hypothesis", "node_modules", ".orca"}
+WORKER_ENV_HEADER = "# 워커 워크트리 최소 .env (scripts/orca_worker_env.py 자동 생성)"
+CURRENT_STATE_REL = Path("docs") / "context" / "CURRENT_STATE.md"
+STATE_SOURCE_COMMIT_RE = re.compile(r"source_commit[*_`\t ]*[:=][*_`\t ]*([0-9a-f]{7,40})\b")
+PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
+PROMOTION_SOURCE_HINT = (
+    "승격 브랜치 병합 커밋에서는 CURRENT_STATE 를 갱신하지 않습니다. "
+    "코디네이터 브랜치로 돌아가 docs/context/CURRENT_STATE.md 의 source_commit 을 "
+    "병합 커밋 해시로 갱신한 뒤 함께 push 하십시오."
+)
 
 
 class ChainError(RuntimeError):
@@ -177,6 +191,8 @@ def run_level1_gate(
     capsule: str,
     tests: list[str],
     verify: list[str],
+    *,
+    allow_rework_round_exceed: bool = False,
 ) -> str:
     script = repo / "scripts" / "orca_level1_gate.py"
     if not script.exists():
@@ -200,6 +216,8 @@ def run_level1_gate(
         argv.extend(["--tests", test])
     for command in verify:
         argv.extend(["--verify", command])
+    if allow_rework_round_exceed:
+        argv.append("--allow-rework-round-exceed")
     proc = _run(argv, cwd=repo)
     payload: dict[str, Any] | None = None
     if proc.stdout.strip():
@@ -260,12 +278,67 @@ def check_on_base(repo: Path, base: str) -> None:
         )
 
 
-def merge_branch(repo: Path, branch: str, message: str) -> str:
-    proc = _git(repo, "merge", "--no-ff", branch, "-m", message)
+def _is_promotion_branch(repo: Path, base: str, branch: str) -> bool:
+    """병합 대상 브랜치가 판정 승격 증거(artifacts/judge_promotion/)를 바꾸는지 봅니다."""
+    proc = _git(repo, "diff", "--name-only", f"{base}...{branch}", "--", PROMOTION_EVIDENCE_PREFIX)
+    if proc.returncode != 0:
+        raise ChainError(
+            "merge",
+            f"승격 브랜치 판별 실패: {_tail(proc.stderr or proc.stdout)}",
+        )
+    return any(line.strip() for line in proc.stdout.splitlines())
+
+
+def _refresh_state_source_commit(repo: Path, pre_merge_head: str) -> bool:
+    """병합 커밋 트리 안에서 CURRENT_STATE 의 source_commit 을 갱신해 스테이징합니다."""
+    state_path = repo / CURRENT_STATE_REL
+    if not state_path.is_file():
+        return False
+    text = state_path.read_text(encoding="utf-8")
+    match = STATE_SOURCE_COMMIT_RE.search(text)
+    if match is None:
+        return False
+    updated = text[: match.start(1)] + pre_merge_head + text[match.end(1) :]
+    if updated == text:
+        return False
+    state_path.write_text(updated, encoding="utf-8")
+    add = _git(repo, "add", CURRENT_STATE_REL.as_posix())
+    if add.returncode != 0:
+        raise ChainError(
+            "merge",
+            f"CURRENT_STATE 스테이징 실패: {_tail(add.stderr or add.stdout)}",
+        )
+    return True
+
+
+def merge_branch(
+    repo: Path,
+    branch: str,
+    message: str,
+    *,
+    promotion: bool = False,
+) -> str:
+    head_before = _git(repo, "rev-parse", "--short=8", "HEAD")
+    pre_merge_head = head_before.stdout.strip() if head_before.returncode == 0 else ""
+    proc = _git(repo, "merge", "--no-ff", "--no-commit", branch)
     if proc.returncode != 0:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         _git(repo, "merge", "--abort")
         raise ChainError("merge", f"merge 실패: {_tail(combined)}")
+    if not _resolve_git_path(repo, "MERGE_HEAD").exists():
+        _git(repo, "merge", "--abort")
+        raise ChainError("merge", f"병합할 변경이 없습니다: {branch}")
+    if not promotion and pre_merge_head:
+        try:
+            _refresh_state_source_commit(repo, pre_merge_head)
+        except ChainError:
+            _git(repo, "merge", "--abort")
+            raise
+    commit = _git(repo, "commit", "-m", message)
+    if commit.returncode != 0:
+        combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
+        _git(repo, "merge", "--abort")
+        raise ChainError("merge", f"merge 커밋 실패: {_tail(combined)}")
     merge_head = _resolve_git_path(repo, "MERGE_HEAD")
     if merge_head.exists():
         _git(repo, "merge", "--abort")
@@ -282,14 +355,42 @@ def _resolve_git_path(repo: Path, name: str) -> Path:
     return path if path.is_absolute() else repo / path
 
 
-def validate_rules(repo: Path) -> None:
+def _failure_blocks(output: str) -> list[list[str]]:
+    """validate_agent_rules 출력에서 [FAIL] 검사명과 상세 줄을 묶어 돌려줍니다."""
+    blocks: list[list[str]] = []
+    for line in output.splitlines():
+        if line.startswith("[FAIL] "):
+            blocks.append([line[len("[FAIL] ") :].strip()])
+        elif blocks and line.startswith("       "):
+            blocks[-1].append(line.strip())
+    return blocks
+
+
+def _is_state_refresh_only_failure(output: str) -> bool:
+    blocks = _failure_blocks(output)
+    if len(blocks) != 1:
+        return False
+    name, *details = blocks[0]
+    if name != "CURRENT_STATE 필수 필드":
+        return False
+    detail = " ".join(details)
+    return "source_commit" in detail and "뒤처짐" in detail
+
+
+def validate_rules(repo: Path, *, allow_state_refresh: bool = False) -> str:
     script = repo / "scripts" / "validate_agent_rules.py"
     if not script.exists():
         raise ChainError("rules", f"규칙 검증 스크립트가 없습니다: {script}")
-    proc = _run([sys.executable, str(script), "--quiet"], cwd=repo)
-    if proc.returncode != 0:
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        raise ChainError("rules", f"exit={proc.returncode}; {_tail(combined)}")
+    argv = [sys.executable, str(script)]
+    if not allow_state_refresh:
+        argv.append("--quiet")
+    proc = _run(argv, cwd=repo)
+    if proc.returncode == 0:
+        return "pass" if allow_state_refresh else "quiet"
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if allow_state_refresh and _is_state_refresh_only_failure(combined):
+        return "state_refresh_required"
+    raise ChainError("rules", f"exit={proc.returncode}; {_tail(combined)}")
 
 
 def push_base(repo: Path, remote: str, base: str) -> None:
@@ -299,18 +400,36 @@ def push_base(repo: Path, remote: str, base: str) -> None:
         raise ChainError("push", f"push 실패: {_tail(combined)}")
 
 
-def _is_archived_or_disposable_path(path: str, archive_cache: bool) -> bool:
-    for part in path.strip().strip('"').split(" -> "):
+def _is_worker_env_file(path: Path) -> bool:
+    """orca_prepare_worktree.py 가 만든 최소 .env 인지 첫 줄 머리말로 판별합니다."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and lines[0] == WORKER_ENV_HEADER
+
+
+def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -> bool:
+    entries = path.strip().strip('"').split(" -> ")
+    if not entries:
+        return False
+    for part in entries:
         components = [item for item in part.replace("\\", "/").split("/") if item]
         if not components:
-            continue
+            return False
         if components[0] == ".orca":
-            return True
+            continue
         if archive_cache and components[0] == ".cache":
-            return True
-        if any(item in DISPOSABLE_CACHE_DIRS for item in components):
-            return True
-    return False
+            continue
+        if any(
+            item in DISPOSABLE_CACHE_DIRS or item in PREP_TOOL_IGNORED_DIRS for item in components
+        ):
+            continue
+        if components == [".env"] and _is_worker_env_file(worktree / ".env"):
+            continue
+        return False
+    return True
 
 
 def dirty_worktree_entries(worktree: Path, *, archive_cache: bool = False) -> list[str]:
@@ -338,7 +457,7 @@ def dirty_worktree_entries(worktree: Path, *, archive_cache: bool = False) -> li
         if not line.strip() or not line.startswith("!! "):
             continue
         entry = line[3:].strip()
-        if _is_archived_or_disposable_path(entry, archive_cache):
+        if _is_prep_tool_ignored_path(worktree, entry, archive_cache):
             continue
         dirty.append(line.rstrip())
     return dirty
@@ -459,7 +578,14 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             message = derive_merge_message(repo, branch, args.message)
 
             level1_summary = run_level1_gate(
-                repo, worktree, args.base, branch, capsule, tests, verify
+                repo,
+                worktree,
+                args.base,
+                branch,
+                capsule,
+                tests,
+                verify,
+                allow_rework_round_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
             )
             steps.append(
                 {"branch": branch, "step": "level1_gate", "status": "ok", "detail": level1_summary}
@@ -476,7 +602,8 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             )
 
             check_on_base(repo, args.base)
-            merge_head = merge_branch(repo, branch, message)
+            promotion = _is_promotion_branch(repo, args.base, branch)
+            merge_head = merge_branch(repo, branch, message, promotion=promotion)
             steps.append(
                 {
                     "branch": branch,
@@ -486,8 +613,16 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
-            validate_rules(repo)
-            steps.append({"branch": branch, "step": "rules", "status": "ok", "detail": "quiet"})
+            rules_detail = validate_rules(repo, allow_state_refresh=promotion)
+            if rules_detail == "state_refresh_required":
+                raise ChainError(
+                    "state_refresh_required",
+                    f"source_commit 이 HEAD 보다 뒤처져 규칙 검증이 실패했습니다(HEAD={merge_head}). "
+                    + PROMOTION_SOURCE_HINT,
+                )
+            steps.append(
+                {"branch": branch, "step": "rules", "status": "ok", "detail": rules_detail}
+            )
 
             push_base(repo, args.remote, args.base)
             steps.append(
@@ -561,6 +696,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--archive-cache",
         action="store_true",
         help="정리 전 워크트리 .cache 를 주 저장소 .orca/evidence/wt_<이름>/.cache 로 보관합니다",
+    )
+    parser.add_argument(
+        "--allow-rework-round-exceed",
+        action="store_true",
+        help="Level 1 게이트에 --allow-rework-round-exceed 를 전달해 리뷰 회차 상한을 승인합니다",
     )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)
