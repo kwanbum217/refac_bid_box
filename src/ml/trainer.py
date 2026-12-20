@@ -370,6 +370,7 @@ class ModelTrainer:
         hyperparams: dict[str, Any] | None = None,
         validation_split: float = DEFAULT_VALIDATION_SPLIT,
         n_folds: int = DEFAULT_N_FOLDS,
+        seed: int = 42,
     ) -> dict[str, Any]:
         """
         Single Source of Truth features.py로 특징을 산출한 뒤 모델을 학습하고
@@ -391,7 +392,7 @@ class ModelTrainer:
         df_raw = attach_institution_history(df_raw)
         df_raw = attach_repeat_history(df_raw)
         feature_columns = training_features_for_category(self.category_code)
-        effective_hyperparams = hyperparams_for_category(self.category_code, hyperparams)
+        effective_hyperparams = hyperparams_for_category(self.category_code, hyperparams, seed)
 
         # 정렬 기준과 정답을 특징 프레임을 만들기 전에 꺼내 둡니다. 이후 df_raw 는
         # 다시 읽지 않습니다. build_feature_frame 은 새 dict 를 만들어 반환하므로
@@ -442,7 +443,7 @@ class ModelTrainer:
         cv_by_model: dict[str, dict[str, Any]] = {}
         holdout_by_model: dict[str, dict[str, float]] = {}
         for name, model_fn in model_fns.items():
-            params = effective_hyperparams.get(name)
+            params = effective_hyperparams[name]
             # 모델 선택은 학습 구간 내부의 K-Fold 로만 합니다. 홀드아웃 점수로
             # 고르면 그 점수가 선택 편향으로 부풀려져 승격 판단이 낙관적이 됩니다.
             cv = _cross_validate_model(
