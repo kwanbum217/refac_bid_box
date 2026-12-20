@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("ALLOW_DEMO_SEED") != "1":
         print("ALLOW_DEMO_SEED=1 이 없어 실행하지 않습니다. 시연·검증 환경에서만 지정하세요.")
         return 1
-    if not args.password:
+    if not args.password or not args.password.strip():
         print("비밀번호가 필요합니다. --password 또는 DEMO_MEMBER_PASSWORD 를 지정하세요.")
         return 1
 
