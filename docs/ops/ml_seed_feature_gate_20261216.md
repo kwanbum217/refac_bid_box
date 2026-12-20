@@ -34,7 +34,7 @@
 1. 학습 특징 계약의 키(`NUMERIC_FEATURES`, `CATEGORICAL_FEATURES`, `SERVC_EXTRA_FEATURES`, `REPEAT_FEATURES`)를 `src/ml/features.py` 밖에서 직접 생성하거나 덮어쓰면 위반입니다.
 2. `features`/`feature_map` 등 특징 컨테이너에 새 키를 직접 넣으면 위반입니다.
 3. 이름이 특징 생성 함수인데 `build_feature_frame`/`build_feature_dict`/`build_default_feature_map` 등 `features.py` 공급원을 거치지 않고 특징 컬럼을 직접 만들면 위반입니다.
-4. `features.py` 공급원(delegate)을 호출하더라도 그 함수 안에서 이어지는 대입(`frame["new_key"] = ...`, `frame.loc[:, "new_key"] = ...`), `update`, `assign`, `insert` 로 계약(`TRAINING_FEATURES` 등)에 없는 키를 추가하거나 계약 키를 덮어쓰면 위반입니다. 밑줄로 시작하는 내부 메타 키(`_feature_amount_fallback` 등)만 예외로 봅니다.
+4. `features.py` 공급원(delegate)을 호출하더라도 그 함수 안에서 이어지는 대입(`frame["new_key"] = ...`)과 키워드 인자·딕셔너리 리터럴 형태의 `update`, `assign`, `insert` 로 계약(`TRAINING_FEATURES` 등)에 없는 키를 추가하거나 계약 키를 덮어쓰면 위반입니다. 밑줄로 시작하는 내부 메타 키(`_feature_amount_fallback` 등)만 예외로 봅니다. 키워드 unpack(`**{...}`)과 tuple slice 를 쓰는 `.loc` 대입은 잡지 못하며 5.2절에 적습니다.
 5. 이름이 특징 생성 함수인데 `features.py` 공급원을 거치지 않고 dict 리터럴이나 DataFrame 을 바로 반환해도 위반입니다(예: `def build_custom_features(row): return {...}`). delegate 결과를 `pd.DataFrame(...)` 로 감싸 그대로 반환하는 경우는 공급원을 거친 것으로 봅니다.
 
 실행 방법:
@@ -68,17 +68,26 @@ python3 scripts/check_feature_single_source.py
 
 ---
 
-## 5. 알려진 한계
+## 5. 잡는 형태와 알려진 한계
 
-정적 AST 검사는 다음 형태를 잡습니다.
+### 5.1 잡는 형태
 
-- `features.py` 밖에서 계약 특징 키를 직접 대입하거나 특징 컨테이너(`features`, `feature_map` 등)에 새 키를 넣는 대입
-- 이름이 특징 생성 함수 패턴(`build_*feature*`, `make_*feature*`, `compute_*feature*` 등)인 함수의 직접 대입·`update`·`assign`·`insert` 와 직접 dict/DataFrame 반환
-- delegate(`build_feature_frame` 등)를 호출하더라도 그 함수 안에서 이어지는 비계약 키 추가와 계약 키 덮어쓰기
+정적 AST 검사가 잡는 형태는 다음 네 가지뿐이며, 각 항목에는 회귀 시험이 하나씩 있습니다.
+
+| 잡는 형태 | 회귀 시험 |
+| --- | --- |
+| `features.py` 밖에서 계약 특징 키를 직접 대입 (`frame["log_price"] = 1.0`) | `tests/test_ml_seed_feature_gate_20261216.py::test_feature_single_source_gate_and_allowlist` |
+| 특징 컨테이너(`features`, `feature_map` 등)에 새 키를 직접 대입 (`features["custom_win_flag"] = 1.0`) | `tests/test_ml_seed_feature_gate_20261216.py::test_feature_single_source_gate_and_allowlist` |
+| 이름이 특징 생성 함수 패턴(`build_*feature*`, `make_*feature*`, `compute_*feature*` 등)인 함수의 직접 대입, 키워드 인자·딕셔너리 리터럴 형태의 `update`·`assign`·`insert`, 할당 없이 dict 리터럴·DataFrame 을 바로 반환 | `test_feature_gate_scans_additions_after_delegate_call`, `test_feature_gate_catches_direct_dict_and_dataframe_returns` |
+| delegate(`build_feature_frame` 등) 호출 뒤 같은 함수 안에서 이어지는 비계약 키 추가와 계약 키 덮어쓰기 | `test_feature_gate_scans_additions_after_delegate_call` |
+
+### 5.2 알려진 한계
 
 다음 형태는 정적 AST 검사가 잡지 못합니다.
 
 - 동적 키 이름: `frame[key_var] = ...`, `frame[f"{prefix}_rate"] = ...`, `update({name: value})` 처럼 키가 상수 문자열이 아닌 경우
+- 정적 키워드 unpack: `features.update(**{"custom_key": 1.0})`, `frame.assign(**{"custom_key": 1.0})` 처럼 키 이름이 키워드 인자로 드러나지 않는 경우
+- tuple slice 를 쓰는 `.loc` 대입: 특징 생성 함수 패턴에 맞지 않는 일반 함수의 `frame.loc[:, "log_price"] = 1.0` 은 전역 대입 검사가 키를 읽지 못합니다
 - 다른 모듈·헬퍼 경유: 이름이 특징 생성 함수 패턴에 맞지 않는 헬퍼나 외부 모듈이 dict·DataFrame 을 만들어 호출자가 병합(`{**a, **b}`), `pd.concat`, `merge`, `join` 으로 컬럼을 더하는 경우
 - `eval`/`exec`/`setattr`/`__setitem__` 직접 호출이나 `df.loc[:, cols] = ...` 처럼 슬라이스 키가 상수 문자열이 아닌 동적 컬럼 대입
 - 특징 생성 함수 패턴에 맞지 않는 일반 함수가 자기 지역 변수 dict 를 만들어 반환하는 경우(단, 계약 특징 키 문자열 대입은 파일 전체 검사에서 따로 잡습니다)

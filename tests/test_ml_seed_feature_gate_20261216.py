@@ -278,6 +278,22 @@ def test_feature_gate_scans_additions_after_delegate_call(tmp_path):
         if item.path == "scripts/delegate_then_assign.py"
     )
 
+    delegate_contract = tmp_path / "scripts" / "delegate_then_contract_assign.py"
+    delegate_contract.parent.mkdir(parents=True, exist_ok=True)
+    delegate_contract.write_text(
+        "from src.ml.features import build_feature_frame\n"
+        "def build_contract_features(frame):\n"
+        "    frame = build_feature_frame([frame])[0]\n"
+        "    frame['log_price'] = 2.0\n"
+        "    return frame\n",
+        encoding="utf-8",
+    )
+    contract_violations = gate.find_violations(tmp_path, feature_keys)
+    assert any(
+        item.path == "scripts/delegate_then_contract_assign.py" and "log_price" in item.reason
+        for item in contract_violations
+    ), "delegate 이후 계약 키 덮어쓰기를 잡지 못했습니다"
+
     delegates_root = tmp_path / "delegates"
     variants = {
         "scripts/update_features.py": (
@@ -330,6 +346,55 @@ def test_feature_gate_scans_additions_after_delegate_call(tmp_path):
     assert gate.find_violations(allowed_root, feature_keys) == []
 
 
+def test_non_default_seed_reaches_model_constructors(tmp_path, monkeypatch):
+    signature = inspect.signature(ModelTrainer.train_and_register)
+    assert "seed" in signature.parameters, "학습 진입점에 seed 인자가 있어야 합니다"
+
+    import catboost
+    import lightgbm
+    import sklearn.linear_model
+
+    captured: dict[str, list[dict[str, object]]] = {
+        "ridge": [],
+        "lightgbm": [],
+        "catboost": [],
+    }
+    real_ridge = sklearn.linear_model.Ridge
+    real_lightgbm = lightgbm.LGBMRegressor
+    real_catboost = catboost.CatBoostRegressor
+
+    def make_spy(name: str, factory):
+        def spy(*args, **kwargs):
+            captured[name].append(dict(kwargs))
+            return factory(*args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr(sklearn.linear_model, "Ridge", make_spy("ridge", real_ridge))
+    monkeypatch.setattr(lightgbm, "LGBMRegressor", make_spy("lightgbm", real_lightgbm))
+    monkeypatch.setattr(catboost, "CatBoostRegressor", make_spy("catboost", real_catboost))
+
+    frame = _frame(rows=32)
+    hyperparams = {
+        "ridge": {"alpha": 1.0},
+        "lightgbm": {"n_estimators": 8},
+        "catboost": {"iterations": 8},
+        "lightgbm_quantile": {"n_estimators": 6},
+    }
+    trainer = ModelTrainer(model_name="non_default_seed_model", registry_dir=str(tmp_path))
+    result = trainer.train_and_register(frame, hyperparams=hyperparams, n_folds=2, seed=7)
+
+    for name in ("ridge", "lightgbm", "catboost"):
+        assert captured[name], f"{name} 모델 생성자를 가로채지 못했습니다"
+    assert all(item.get("random_state") == 7 for item in captured["ridge"])
+    assert all(item.get("random_state") == 7 for item in captured["lightgbm"])
+    assert all(item.get("random_seed") == 7 for item in captured["catboost"])
+    assert result["hyperparams"]["ridge"]["random_state"] == 7
+    assert result["hyperparams"]["lightgbm"]["random_state"] == 7
+    assert result["hyperparams"]["catboost"]["random_seed"] == 7
+    assert result["hyperparams"]["lightgbm_quantile"]["random_state"] == 7
+
+
 def test_seed_gate_docs_describe_known_limits():
     doc = PROJECT_ROOT / "docs" / "ops" / "ml_seed_feature_gate_20261216.md"
     assert doc.exists(), "시드·특징 게이트 문서가 있어야 합니다"
@@ -337,3 +402,5 @@ def test_seed_gate_docs_describe_known_limits():
     assert "알려진 한계" in text
     assert "tests/test_serving_feature_parity.py" in text
     assert "동적" in text
+    assert "unpack" in text
+    assert "tuple slice" in text
