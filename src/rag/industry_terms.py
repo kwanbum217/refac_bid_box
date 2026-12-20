@@ -25,7 +25,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, func, not_, or_
+from sqlalchemy import Boolean, and_, false, not_, or_
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql import literal_column
+from sqlalchemy.sql.elements import ColumnElement
 
 # 키워드 근거: .orca/stats_industry_report_20261122.md 4장(인천 용역 5년 표본).
 # "미화" 35건은 "환경미화" 변형이고, "위생" 25건은 공식 업종명
@@ -229,19 +232,85 @@ def title_has_industry_work(title: str, label: str) -> bool:
     return True
 
 
+class _EmbeddedCleanKeyword(ColumnElement[bool]):
+    """제목에서 내장 낱말을 길이 내림차순으로 차례차례 지운 뒤 업종 낱말이 남는지 봅니다.
+
+    replace 를 깊게 겹쳐 부르면 SQLite 파서 스택이 넘칩니다. 재귀 CTE 로 같은
+    순차 제거 의미(판정 함수의 for term replace 순서)를 유지하면서 식 깊이를
+    일정하게 둡니다.
+    """
+
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(
+        self,
+        column: Any,
+        terms: tuple[str, ...],
+        keywords: tuple[str, ...],
+    ) -> None:
+        self.column = column
+        self.terms = terms
+        self.keywords = keywords
+
+    @property
+    def _from_objects(self) -> list[Any]:
+        return list(getattr(self.column, "_from_objects", ()))
+
+
+def _sql_string_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+@compiles(_EmbeddedCleanKeyword)
+def _compile_embedded_clean_keyword(
+    element: _EmbeddedCleanKeyword,
+    compiler: Any,
+    **kw: Any,
+) -> str:
+    column_sql = compiler.process(element.column, **kw)
+    step_count = len(element.terms)
+    if step_count:
+        when_parts = " ".join(
+            f"WHEN {index} THEN {_sql_string_literal(term)}"
+            for index, term in enumerate(element.terms)
+        )
+        term_sql = f"CASE _industry_steps.i {when_parts} ELSE '__never__' END"
+    else:
+        term_sql = "'__never__'"
+    like_parts: list[str] = []
+    for keyword in element.keywords:
+        contains_expr = literal_column("_industry_steps.s").contains(keyword, autoescape=True)
+        like_parts.append("(" + compiler.process(contains_expr, **kw) + ")")
+    clean_sql = " OR ".join(like_parts) if like_parts else "1 = 0"
+    return (
+        "EXISTS (WITH RECURSIVE _industry_steps(i, s) AS ("  # noqa: S608  # nosec B608
+        f"SELECT 0 AS i, {column_sql} AS s "
+        "UNION ALL "
+        "SELECT _industry_steps.i + 1 AS i, "
+        f"replace(_industry_steps.s, {term_sql}, ' ') AS s "
+        f"FROM _industry_steps WHERE _industry_steps.i < {step_count}) "
+        "SELECT 1 AS anon_1 FROM _industry_steps "
+        f"WHERE _industry_steps.i = {step_count} AND ({clean_sql}))"
+    )
+
+
+def _embedded_clean_keyword_expr(column: Any, label: str) -> Any:
+    keywords = tuple(INDUSTRY_TERM_KEYWORDS.get(label, ()))
+    if not keywords:
+        return false()
+    return _EmbeddedCleanKeyword(column, _sorted_embedded_terms(label), keywords)
+
+
 def _title_noise_clause(column: Any, label: str) -> Any:
     """R1~R7·F29 잡음 조건을 SQL 식으로 만듭니다. 잡음이 없으면 None 입니다."""
-    keywords = INDUSTRY_TERM_KEYWORDS.get(label, ())
     clauses: list[Any] = []
     embedded_terms = _sorted_embedded_terms(label)
     if embedded_terms:
-        cleaned = column
-        for term in embedded_terms:
-            cleaned = func.replace(cleaned, term, " ")
         clauses.append(
             and_(
                 or_(*[column.contains(term, autoescape=True) for term in embedded_terms]),
-                not_(or_(*[cleaned.contains(keyword, autoescape=True) for keyword in keywords])),
+                not_(_embedded_clean_keyword_expr(column, label)),
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
