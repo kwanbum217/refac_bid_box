@@ -55,8 +55,14 @@ uv run python scripts/judge_verify.py --baseline base.tsv --dump-out current.tsv
 
 ### 2.2 4개 업종 키 커버리지
 
-- 모집단은 `scripts/reclass_batch.py:iter_core4_candidates` 정의를 그대로 씁니다.
-  `--population` 파일을 주면 DB 대신 그 키 목록을 씁니다.
+- 모집단은 `scripts/reclass_batch.py:iter_core4_candidates` 정의(최신 차수, 취소
+  제외, `낙030001` 또는 낙찰방법명 `적격심사`, 4개 업종 코드·제목 라벨)를 그대로
+  씁니다. `--population` 파일을 주면 DB 대신 그 키 목록을 씁니다.
+- 2026-12-15 사용자 결정으로 정한 분모 제외 공고번호 6건(태재대
+  `R26BK01680099`·`R26BK01726855`, 한양사이버대 `R26BK01783484`·`R26BK01809122`,
+  거제경찰서 `R26BK01277917`, 울산동구보건소 `R26BK01882137`)은
+  `scripts/judge_coverage.py:CORE4_USER_DECIDED_EXCLUSIONS` 로 분모에서 뺍니다.
+  분모 제외는 커버리지 모집단에만 적용하고 판정 자체는 그대로 둡니다.
 - 최신 차수 판정 덤프에서 `rule_key` 가 채워진 키 수를 셉니다.
 - 전체 모집단 대비 비율과 원문 보유 건 대비 비율을 함께 냅니다.
 - 기준 덤프에서 키가 있었는데 현재 잃은 키(`lost_keys`)를 냅니다.
@@ -75,7 +81,8 @@ uv run python scripts/judge_verify.py --baseline base.tsv --dump-out current.tsv
 
 다음 중 하나라도 있으면 회귀입니다.
 
-1. 골든 정확도가 기준 덤프보다 낮아졌다.
+1. 기준이 맞히고 후보가 틀린 골든 사례가 1건이라도 있다(개선 사례와 상쇄하지
+   않으며, 회귀 공고 키 목록을 출력한다).
 2. 4개 업종 키 커버리지가 기준 덤프보다 줄었다(기준에 있던 키를 잃었다).
 3. 기준 덤프에만 있는 키가 있다.
 4. 대상 목록 밖 판정 변화가 있다.
@@ -99,6 +106,9 @@ uv run python scripts/judge_dump.py --out .orca/evidence/dump.tsv
 # 4개 업종 키 커버리지 (기존 coverage.py 대체)
 uv run python scripts/judge_coverage.py --since 2026-01-01 --out coverage.json
 ```
+
+`scripts/judge_coverage.py` 는 정본 모집단 정의를 부르고, 사용자 결정 분모 제외
+목록(`CORE4_USER_DECIDED_EXCLUSIONS`)을 공고번호 단위로 적용합니다.
 
 덤프 TSV 열: `key`, `verdict`, `rule_key`, `rule_id`. 키는 `공고번호_차수` 꼴이며,
 읽을 때 `공고번호:차수` 표기도 같은 키로 정규화합니다.

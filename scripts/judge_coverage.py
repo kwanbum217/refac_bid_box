@@ -40,6 +40,18 @@ from src.app.services.method_reclass_rules import ReclassVerdict, judge_notice_t
 
 DEFAULT_SINCE = "2026-01-01"
 
+# 2026-12-15 사용자 결정으로 4개 업종 적격심사 모집단 분모에서 빼는 공고번호입니다.
+# 원문이 적격심사 기준을 지목하지 않았거나(태재대·한양사이버대·울산동구보건소),
+# 원문상 최저가 낙찰이라 적격심사 대상이 아닌 공고(거제경찰서)입니다.
+CORE4_USER_DECIDED_EXCLUSIONS: dict[str, str] = {
+    "R26BK01680099": "태재대학교 원문 미지목(2026-12-15 사용자 결정)",
+    "R26BK01726855": "태재대학교 원문 미지목(2026-12-15 사용자 결정)",
+    "R26BK01783484": "한양사이버대학교 원문 미지목(2026-12-15 사용자 결정)",
+    "R26BK01809122": "한양사이버대학교 원문 미지목(2026-12-15 사용자 결정)",
+    "R26BK01277917": "거제경찰서 원문상 최저가라 적격심사 모집단 아님(2026-12-15 사용자 결정)",
+    "R26BK01882137": "울산동구보건소 원문 미지목(2026-12-15 사용자 결정)",
+}
+
 
 @dataclass(frozen=True)
 class Core4Coverage:
@@ -125,15 +137,29 @@ def load_population_file(path: Path) -> list[str]:
     return keys
 
 
+def is_user_decided_exclusion(key: str) -> bool:
+    """사용자 결정으로 분모에서 빼는 공고인지 공고번호 단위로 가립니다."""
+    parts = split_key(key)
+    if parts is None:
+        return False
+    bid_no, _order = parts
+    return bid_no in CORE4_USER_DECIDED_EXCLUSIONS
+
+
+def apply_user_decided_exclusions(keys: Sequence[str]) -> list[str]:
+    """정본 모집단 키 목록에서 사용자 결정 분모 제외 공고를 뺍니다."""
+    return [normalize_key(key) for key in keys if not is_user_decided_exclusion(key)]
+
+
 def load_population_keys(
     *,
     population_path: Path | None = None,
     since: str = DEFAULT_SINCE,
     until: str | None = None,
 ) -> list[str]:
-    """모집단 키 목록을 파일 또는 DB(읽기 전용)에서 가져옵니다."""
+    """모집단 키 목록을 파일 또는 DB(읽기 전용)에서 가져와 분모 제외를 적용합니다."""
     if population_path is not None:
-        return load_population_file(population_path)
+        return apply_user_decided_exclusions(load_population_file(population_path))
     from sqlalchemy.orm import Session
 
     from scripts.reclass_batch import iter_core4_candidates
@@ -148,7 +174,9 @@ def load_population_keys(
         )
     finally:
         session.close()
-    return [normalize_key(f"{target.bid_ntce_no}_{target.bid_ntce_ord}") for target in targets]
+    return apply_user_decided_exclusions(
+        [f"{target.bid_ntce_no}_{target.bid_ntce_ord}" for target in targets]
+    )
 
 
 def _meta_from_target(target: Any) -> NoticeMeta:

@@ -676,12 +676,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     diff = compare_dump(baseline_rows, current_rows, targets)
 
     regressions: list[dict[str, Any]] = []
-    if golden.correct < golden.baseline_correct:
+    if golden.regressed:
         regressions.append(
             {
                 "kind": "golden_regression",
-                "detail": f"골든 정확도 {golden.baseline_correct}/{golden.total} -> "
-                f"{golden.correct}/{golden.total}",
+                "detail": f"기준이 맞히고 후보가 틀린 골든 {len(golden.regressed)}건: "
+                f"{', '.join(golden.regressed)} (정확도 "
+                f"{golden.baseline_correct}/{golden.total} -> {golden.correct}/{golden.total})",
                 "keys": golden.regressed,
             }
         )

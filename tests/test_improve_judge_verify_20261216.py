@@ -365,6 +365,153 @@ def test_dump_and_coverage_modules_are_reusable(tmp_path: Path) -> None:
     assert load_population_file(population) == [KEY_A]
 
 
+def test_golden_regression_is_not_cancelled_by_improvement(tmp_path: Path) -> None:
+    store, meta = _make_store(tmp_path)
+    golden = _golden_tsv(tmp_path)
+    results = tmp_path / "gold_results_boundary.json"
+    results.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "key": KEY_B.replace("_", ":"),
+                        "expected": "not_qualification",
+                        "actual": "undetermined",
+                        "source": "consensus",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    baseline = _baseline(
+        tmp_path,
+        [
+            (KEY_A, "undetermined", ""),
+            (KEY_B, "not_qualification", ""),
+        ],
+    )
+    targets = tmp_path / "targets.txt"
+    targets.write_text("\n".join([KEY_A, KEY_B]) + "\n", encoding="utf-8")
+    args = _common_args(tmp_path, store, meta, golden, baseline)
+    args[args.index(str(_gold_results(tmp_path)))] = str(results)
+    report_path = tmp_path / "boundary.json"
+    result = _run(
+        tmp_path,
+        *args,
+        "--targets",
+        str(targets),
+        "--json-out",
+        str(report_path),
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["golden"]["total"] == 2
+    assert report["golden"]["correct"] == 1
+    assert report["golden"]["baseline_correct"] == 1
+    assert report["golden"]["improved"] == [KEY_A]
+    assert report["golden"]["regressed"] == [KEY_B]
+    assert KEY_B in result.stdout
+    regression = next(item for item in report["regressions"] if item["kind"] == "golden_regression")
+    assert regression["keys"] == [KEY_B]
+
+
+def test_coverage_denominator_excludes_user_decided_keys(tmp_path: Path) -> None:
+    from scripts.judge_coverage import CORE4_USER_DECIDED_EXCLUSIONS, load_population_keys
+
+    assert set(CORE4_USER_DECIDED_EXCLUSIONS) == {
+        "R26BK01680099",
+        "R26BK01726855",
+        "R26BK01783484",
+        "R26BK01809122",
+        "R26BK01277917",
+        "R26BK01882137",
+    }
+    population = _population(
+        tmp_path,
+        [
+            KEY_A,
+            "R26BK01680099_000",
+            "R26BK01277917_001",
+            "R26BK01882137_000",
+            "R26BK01809122:000",
+        ],
+    )
+    assert load_population_keys(population_path=population) == [KEY_A]
+
+    store, meta = _make_store(tmp_path)
+    golden = _golden_tsv(tmp_path)
+    baseline = _baseline(tmp_path, [(KEY_A, "qualification", FACILITY_KEY)])
+    report_path = tmp_path / "denominator.json"
+    result = _run(
+        tmp_path,
+        "--baseline",
+        str(baseline),
+        "--text-store",
+        str(store),
+        "--meta",
+        str(meta),
+        "--golden",
+        str(golden),
+        "--gold-results",
+        str(_gold_results(tmp_path)),
+        "--gold-store",
+        str(tmp_path / "absent_gold_store"),
+        "--population",
+        str(population),
+        "--json-out",
+        str(report_path),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["coverage"]["population"] == 1
+    assert report["coverage"]["current_covered"] == 1
+
+
+def test_canonical_denominator_population_rules(isolated_db) -> None:
+    from datetime import datetime
+
+    from scripts.reclass_batch import iter_core4_candidates
+    from src.app.models.bids import BidAnnouncement
+
+    def add(
+        bid_no: str,
+        order: str,
+        *,
+        kind: str = "공고",
+        mthd_cd: str = "낙030001",
+        mthd_nm: str = "적격심사",
+    ) -> None:
+        isolated_db.add(
+            BidAnnouncement(
+                bid_ntce_no=bid_no,
+                bid_ntce_ord=order,
+                bid_ntce_nm="청소 용역",
+                bid_ntce_dt=datetime(2026, 12, 10, 1),
+                ntce_kind_nm=kind,
+                category="Servc",
+                raw_data={"sucsfbidMthdCd": mthd_cd, "sucsfbidMthdNm": mthd_nm},
+            )
+        )
+        isolated_db.flush()
+
+    # 최신 차수가 취소공고 -> 취소 제외
+    add("20261210-301", "000")
+    add("20261210-301", "001", kind="취소공고")
+    # 최신 차수가 적격심사가 아님 -> 적격심사 조건 미충족
+    add("20261210-302", "000")
+    add("20261210-302", "001", mthd_cd="낙030022", mthd_nm="제한경쟁")
+    # 최신 차수가 적격심사 -> 최신 차수만 모집단
+    add("20261210-303", "000")
+    add("20261210-303", "001")
+
+    targets = iter_core4_candidates(isolated_db, since=datetime(2026, 12, 7))
+    assert [(target.bid_ntce_no, target.bid_ntce_ord) for target in targets] == [
+        ("20261210-303", "001")
+    ]
+
+
 def test_judge_dump_and_coverage_cli_work(tmp_path: Path) -> None:
     store, meta = _make_store(tmp_path)
     dump_path = tmp_path / "dump.tsv"
