@@ -254,6 +254,38 @@ _STANDARD_SCOPE_NEGOTIATION = re.compile(
     r"|적격심사(?:및|과|와)?협상에의한낙찰자결정기준"
 )
 
+# D3: 규칙 판정이 보류로 끝난 문서에서만 원문에 드러난 다른 낙찰 방식을 읽습니다.
+# 보류 문서 전용이라 확정 판정을 뒤집지 않고, 문구가 직접 방식·대상 결정을 말할
+# 때만 적용합니다.
+_D3_BODY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "D3_other_method_two_stage",
+        re.compile(r"2단계(?:경쟁|입찰)?[\(\[]?규격[,·\-]?가격(?:분리)?(?:동시)?입찰"),
+    ),
+    (
+        "D3_other_method_private_contract",
+        re.compile(r"수의(?:\(소액\))?계약|소액\(수의\)계약|수의시담|전자시담"),
+    ),
+    (
+        "D3_other_method_catalog_contract",
+        re.compile(r"카탈로그계약|카탈로그평가서"),
+    ),
+    (
+        "D3_other_method_high_score",
+        re.compile(r"고득점자(?:의)?순"),
+    ),
+)
+_D3_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "D3_other_method_filename_private_contract",
+        re.compile(r"수의(?:\(소액\))?계약|소액\(수의\)계약|수의시담|전자시담"),
+    ),
+    (
+        "D3_other_method_filename_catalog_contract",
+        re.compile(r"카탈로그계약|카탈로그평가서"),
+    ),
+)
+
 
 _PASS_SCORE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"통과점수[^0-9]{0,10}(\d{1,3}(?:\.\d+)?)\s*점"),
@@ -6880,6 +6912,27 @@ def _dedupe_segments(
     return prepared
 
 
+def _p1_lock_standard_scope_false_positive(
+    text: _NormalizedText, rule_id: str, start: int, end: int
+) -> bool:
+    """기준명 안의 '적격심사'까지 이어 읽은 P1_lock 오탐을 거릅니다.
+
+    '낙찰자 결정은 ... 적격심사 및 협상에 의한 낙찰자 결정기준 ... 따릅니다'처럼
+    결정 문장 뒤 기준명 첫머리까지만 이어진 일치가 대상입니다. 기준명 뒤의
+    결정 어구까지 이어진 실제 적격심사 문장은 그대로 둡니다.
+    """
+    if rule_id != "P1_lock_decision_context":
+        return False
+    matched = text.compact[start:end]
+    if not matched.endswith("적격심사") or matched.startswith("적격심사"):
+        return False
+    trailing_start = end - len("적격심사")
+    return any(
+        scope.start() <= trailing_start < scope.end()
+        for scope in _STANDARD_SCOPE_NEGOTIATION.finditer(text.compact)
+    )
+
+
 def _positive_evidence(
     segment_index: int,
     text: _NormalizedText,
@@ -6997,6 +7050,10 @@ def _judge_notice_texts_body(
 ) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
+    if verdict.verdict == VERDICT_UNDETERMINED:
+        filename_other = _d3_filename_other_method(segments)
+        if filename_other is not None:
+            verdict = filename_other
     if verdict.verdict == VERDICT_UNDETERMINED:
         criteria_citation_keeps_standard = (
             verdict.reason == REASON_STANDARD_ONLY
@@ -7214,6 +7271,50 @@ def _r13_low_price_guarded(
     return verdict
 
 
+def _d3_explicit_other_method(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict | None:
+    """보류 문서에서 원문이 직접 말한 다른 낙찰 방식을 negative 로 확정합니다."""
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS:
+            continue
+        for rule_id, pattern in _D3_BODY_RULES:
+            match = pattern.search(text.compact)
+            if match is None:
+                continue
+            return ReclassVerdict(
+                verdict=VERDICT_NOT_QUALIFICATION,
+                reason=REASON_NEGOTIATION,
+                rule_id=rule_id,
+                quote=_quote(text, match.start(), match.end()),
+                quote_basis=QUOTE_BASIS_METHOD_MENTION,
+                file_name=segment.file_name,
+                location=segment.location,
+            )
+    return None
+
+
+def _d3_filename_other_method(
+    segments: Sequence[TextSegment],
+) -> ReclassVerdict | None:
+    """본문 추출이 비어도 첨부 파일명이 방식을 밝히면 근거로 읽습니다."""
+    for segment in segments:
+        compact_name = re.sub(r"\s+", "", segment.file_name)
+        for rule_id, pattern in _D3_FILENAME_RULES:
+            if pattern.search(compact_name) is None:
+                continue
+            return ReclassVerdict(
+                verdict=VERDICT_NOT_QUALIFICATION,
+                reason=REASON_NEGOTIATION,
+                rule_id=rule_id,
+                quote=segment.file_name,
+                quote_basis=QUOTE_BASIS_METHOD_MENTION,
+                file_name=segment.file_name,
+                location=segment.location,
+            )
+    return None
+
+
 def _collect_document_evidence(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> _DocumentEvidence:
@@ -7397,6 +7498,20 @@ def _judge_document(
     citations = evidence.citations
     mentions = evidence.mentions
     texts = [text for _segment, text in prepared]
+    if positives and (negations or paragraph_negations or boilerplate or negotiation or price_only):
+        # 기준명 안의 '적격심사'까지 이어 읽은 P1_lock 오탐은 다른 명시적 음성
+        # 신호가 있을 때만 걸러냅니다. 기준명 인용만 있는 공고의 기존 확정 판정은
+        # 유지합니다.
+        positives = [
+            item
+            for item in positives
+            if not (
+                item.rule_id == "P1_lock_decision_context"
+                and _p1_lock_standard_scope_false_positive(
+                    texts[item.segment_index], item.rule_id, item.start, item.end
+                )
+            )
+        ]
 
     def _verdict_at(
         verdict: str,
@@ -7567,6 +7682,9 @@ def _judge_document(
         fallback = _r7_fallback_guarded(prepared)
         if fallback is not None:
             return fallback
+        other_method = _d3_explicit_other_method(prepared)
+        if other_method is not None:
+            return other_method
         hit = citations[0]
         text = texts[hit.segment_index]
         standard = _best_standard(_wide_citation_standard_matches(text))
@@ -7599,6 +7717,9 @@ def _judge_document(
         fallback = _r7_fallback_guarded(prepared)
         if fallback is not None:
             return fallback
+        other_method = _d3_explicit_other_method(prepared)
+        if other_method is not None:
+            return other_method
         index, start, end = mentions[0]
         return _verdict_at(
             VERDICT_UNDETERMINED, REASON_VAGUE, index, start, end, rule_id="D1_mention_only"
@@ -7607,6 +7728,9 @@ def _judge_document(
     fallback = _r7_fallback_guarded(prepared)
     if fallback is not None:
         return fallback
+    other_method = _d3_explicit_other_method(prepared)
+    if other_method is not None:
+        return other_method
     return ReclassVerdict(
         verdict=VERDICT_UNDETERMINED,
         reason=REASON_NO_SIGNAL,
