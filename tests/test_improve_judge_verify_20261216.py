@@ -225,6 +225,7 @@ def test_outside_target_change_exits_one_and_target_file_allows_it(tmp_path: Pat
         {"from": "not_qualification", "to": "undetermined", "count": 1}
     ]
     assert diff["diff"]["changes"][0]["key"] == KEY_B
+    assert [item["kind"] for item in diff["regressions"]] == ["outside_target_changes"]
 
     targets = tmp_path / "targets.txt"
     targets.write_text(KEY_B.replace("_", ":") + "\n", encoding="utf-8")
@@ -257,7 +258,7 @@ def test_coverage_loss_exits_one_even_when_change_is_targeted(tmp_path: Path) ->
     assert report["coverage"]["baseline_covered"] == 2
     assert report["coverage"]["current_covered"] == 1
     assert report["coverage"]["lost_keys"] == [KEY_B]
-    assert any(item["kind"] == "coverage_drop" for item in report["regressions"])
+    assert [item["kind"] for item in report["regressions"]] == ["coverage_drop"]
 
 
 def test_golden_regression_exits_one(tmp_path: Path) -> None:
@@ -287,11 +288,14 @@ def test_golden_regression_exits_one(tmp_path: Path) -> None:
     assert report["golden"]["correct"] == 1
     assert report["golden"]["regressed"] == [KEY_A]
     assert report["diff"]["outside_targets"] == 0
-    assert any(item["kind"] == "golden_regression" for item in report["regressions"])
+    assert [item["kind"] for item in report["regressions"]] == ["golden_regression"]
 
 
 def test_baseline_only_key_exits_one(tmp_path: Path) -> None:
+    """수집 변동(기준·현재 키 집합 차이)은 회귀가 아니므로 종료 코드 0 으로 별도 표기합니다."""
     store, meta = _make_store(tmp_path)
+    key_c = "R26BK00000003_000"
+    _write_notice(store, key_c, [("공고문.hwp#문단 1", NEGATIVE_PARAGRAPH)])
     golden = _golden_tsv(tmp_path)
     baseline = _baseline(
         tmp_path,
@@ -301,9 +305,25 @@ def test_baseline_only_key_exits_one(tmp_path: Path) -> None:
             ("R26BK00000099_000", "qualification", "SERVC_OLD_KEY"),
         ],
     )
-    result = _run(tmp_path, *_common_args(tmp_path, store, meta, golden, baseline))
-    assert result.returncode == 1, result.stdout + result.stderr
+    report_path = tmp_path / "drift.json"
+    result = _run(
+        tmp_path,
+        *_common_args(tmp_path, store, meta, golden, baseline),
+        "--json-out",
+        str(report_path),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "기준에만 있는 키" in result.stdout
+    assert "수집 변동" in result.stdout
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["exit_code"] == 0
+    assert report["regressions"] == []
+    assert report["diff"]["baseline_only"] == ["R26BK00000099_000"]
+    assert report["diff"]["current_only"] == [key_c]
+    assert report["collection_drift"] == {
+        "baseline_only": ["R26BK00000099_000"],
+        "current_only": [key_c],
+    }
 
 
 def test_dump_out_round_trips_as_baseline(tmp_path: Path) -> None:
@@ -413,6 +433,7 @@ def test_golden_regression_is_not_cancelled_by_improvement(tmp_path: Path) -> No
     assert report["golden"]["improved"] == [KEY_A]
     assert report["golden"]["regressed"] == [KEY_B]
     assert KEY_B in result.stdout
+    assert [item["kind"] for item in report["regressions"]] == ["golden_regression"]
     regression = next(item for item in report["regressions"] if item["kind"] == "golden_regression")
     assert regression["keys"] == [KEY_B]
 

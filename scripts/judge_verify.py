@@ -487,10 +487,13 @@ def format_report(
         f"  변화 {diff.changed}건 (대상 목록 밖 {len(diff.outside_targets)}건, "
         f"대상 목록 안 {len(diff.targeted_changes)}건), rule_key 변화 {diff.rule_key_changed}건"
     )
-    lines.append(f"  기준에만 있는 키 {len(diff.baseline_only)}건")
+    lines.append("  수집 변동(회귀 판정 제외):")
+    lines.append(f"    기준에만 있는 키 {len(diff.baseline_only)}건")
     if diff.baseline_only:
-        lines.append(f"    - {', '.join(diff.baseline_only[:20])}")
-    lines.append(f"  현재에만 있는 키 {len(diff.current_only)}건")
+        lines.append(f"      - {', '.join(diff.baseline_only[:20])}")
+    lines.append(f"    현재에만 있는 키 {len(diff.current_only)}건")
+    if diff.current_only:
+        lines.append(f"      - {', '.join(diff.current_only[:20])}")
     if diff.changed_transitions:
         lines.append("  전이표(변화):")
         for item in diff.changed_transitions:
@@ -695,14 +698,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "keys": lost_keys,
             }
         )
-    if diff.baseline_only:
-        regressions.append(
-            {
-                "kind": "baseline_missing_keys",
-                "detail": f"기준 덤프에만 있는 키 {len(diff.baseline_only)}건",
-                "keys": diff.baseline_only,
-            }
-        )
     if diff.outside_targets:
         regressions.append(
             {
@@ -733,6 +728,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "missing_key_keys": list(coverage_current.missing_key_keys),
         },
         "diff": diff.as_dict(),
+        "collection_drift": {
+            "baseline_only": diff.baseline_only,
+            "current_only": diff.current_only,
+        },
         "regressions": regressions,
         "exit_code": exit_code,
     }
