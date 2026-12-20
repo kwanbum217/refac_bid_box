@@ -152,12 +152,22 @@ def resolve_capsule(worktree: Path, explicit: str | None) -> str:
     )
 
 
+def _is_test_module(path: str) -> bool:
+    name = Path(path).name
+    if not name.endswith(".py"):
+        return False
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
 def derive_tests(repo: Path, base: str, branch: str, extra_tests: list[str]) -> list[str]:
-    tests: list[str] = []
+    explicit: list[str] = []
     for item in extra_tests:
         value = item.strip()
-        if value and value not in tests:
-            tests.append(value)
+        if value and value not in explicit:
+            explicit.append(value)
+    if explicit:
+        return explicit
+    tests: list[str] = []
     proc = _git(
         repo,
         "diff",
@@ -170,9 +180,46 @@ def derive_tests(repo: Path, base: str, branch: str, extra_tests: list[str]) -> 
     if proc.returncode == 0:
         for line in proc.stdout.splitlines():
             path = line.strip()
-            if path.endswith(".py") and path not in tests:
+            if _is_test_module(path) and path not in tests:
                 tests.append(path)
     return tests
+
+
+def _failed_gate_descriptions(gates: dict[str, Any], max_failed_nodes: int = 5) -> list[str]:
+    descriptions: list[str] = []
+    for key, result in gates.items():
+        if not isinstance(result, dict) or result.get("status") != "fail":
+            continue
+        label = str(result.get("name") or key)
+        summary = str(result.get("summary") or "").strip()
+        parts = [f"{label}({key}): {summary}" if summary else f"{label}({key})"]
+        targets: list[str] = []
+        results = result.get("results")
+        if isinstance(results, list):
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                target = str(item.get("target") or "?").strip()
+                exit_code = item.get("exit_code")
+                failed_nodes = item.get("failed_nodes")
+                if isinstance(failed_nodes, list) and failed_nodes:
+                    shown = ",".join(str(node) for node in failed_nodes[:max_failed_nodes])
+                    if len(failed_nodes) > max_failed_nodes:
+                        shown += f",...(+{len(failed_nodes) - max_failed_nodes})"
+                    targets.append(f"{target} exit={exit_code} failed=[{shown}]")
+                else:
+                    targets.append(f"{target} exit={exit_code}")
+        if not targets:
+            target_files = result.get("target_files")
+            if isinstance(target_files, list) and target_files:
+                shown = ",".join(str(path) for path in target_files[:max_failed_nodes])
+                if len(target_files) > max_failed_nodes:
+                    shown += f",...(+{len(target_files) - max_failed_nodes})"
+                targets.append(f"target_files=[{shown}]")
+        if targets:
+            parts.append("targets[" + " | ".join(targets) + "]")
+        descriptions.append(" ".join(parts))
+    return descriptions
 
 
 def derive_merge_message(repo: Path, branch: str, explicit: str | None) -> str:
@@ -236,18 +283,22 @@ def run_level1_gate(
             payload = None
     if proc.returncode != 0 or payload is None or payload.get("verdict") != "pass":
         failing: list[str] = []
+        failed_descriptions: list[str] = []
         if payload is not None:
             gates = payload.get("gates")
             if isinstance(gates, dict):
                 for name, result in gates.items():
                     if isinstance(result, dict) and result.get("status") == "fail":
                         failing.append(str(name))
+                failed_descriptions = _failed_gate_descriptions(gates)
         detail_parts = [f"exit={proc.returncode}"]
         if payload is not None:
             detail_parts.append(f"verdict={payload.get('verdict')}")
         if failing:
             detail_parts.append("failing=" + ",".join(failing))
-        error_message = (payload or {}).get("error_message")
+        if failed_descriptions:
+            detail_parts.append("failed=" + " || ".join(failed_descriptions))
+        error_message = (payload or {}).get("error_message") or (payload or {}).get("error")
         if error_message:
             detail_parts.append(str(error_message))
         if payload is None:
