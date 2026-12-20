@@ -109,6 +109,7 @@ refac_bid_box는 **공공조달(G2B/나라장터) 입찰 데이터 수집·분�
 | `retraining-pipeline` | Phase 5 | `.agents/skills/retraining-pipeline/` | 단일 특징 features.py, trainer, ml_registry, PSI 모니터링 |
 | `servc-model-tuning` | 상시 | `.agents/skills/servc-model-tuning/` | 용역 모델 성능 개선. 기각 목록, 쌍대 검정 기준, 측정 함정 |
 | `frontend-streaming` | Phase 6 | `.agents/skills/frontend-streaming/` | SSE/WebSocket 스트리밍, HTMX/React 동적 UI |
+| `frontend-verify` | 공통 | `.agents/skills/frontend-verify/` | 시드 계정·직행 링크 표·브라우저 여정 증거와 병합 게이트 |
 | `validation-cutover` | Phase 7 | `.agents/skills/validation-cutover/` | E2E, P95 레이턴시 벤치마크, 크로스플랫폼 컷오버 |
 | `project-orchestrator` | 운영 | `.agents/skills/project-orchestrator/` | 도커 컨테이너 통째 시동, 헬스체크, 무손실 검증, 레이턴시 벤치마크 자동화 |
 | `platform-health-checklist` | 운영 | `.agents/skills/platform-health-checklist/` | 기능·성능·데이터 무손실 점검표와 통과 기준, 결과 기록 양식 |

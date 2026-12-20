@@ -36,10 +36,13 @@ React SPA는 SSR 앱과 별도 정적 서버(`frontend/dist` 또는 Vite)가 단
 
 ## 2. 검증용 계정 시드
 
-시드 스크립트의 안전장치를 지켜 실행합니다.
+시드 스크립트의 안전장치를 지켜 실행합니다. 실제 비밀번호를 명령줄에 인라인으로 적으면 대화형 셸 기록과 프로세스 인자에 남으므로, 대화형 셸에 직접 치지 말고 `read -s`로 입력받거나 저장소 밖 비공개 파일에서 읽어 환경변수로 넘깁니다. 자세한 절차는 [`docs/ops/frontend_verify_env.md`](../../../docs/ops/frontend_verify_env.md) 1.1절이 정본입니다.
 
 ```bash
-ALLOW_DEMO_SEED=1 DEMO_MEMBER_PASSWORD='<검증용 비밀번호>' uv run python scripts/seed_demo_member.py
+read -r -s -p '검증용 비밀번호: ' DEMO_MEMBER_PASSWORD; echo
+export DEMO_MEMBER_PASSWORD
+ALLOW_DEMO_SEED=1 uv run python scripts/seed_demo_member.py
+unset DEMO_MEMBER_PASSWORD
 ```
 
 - `ALLOW_DEMO_SEED=1`이 없으면 DB 세션을 열기 전에 종료 코드 1로 멈춥니다.
@@ -94,13 +97,13 @@ uv run python scripts/frontend_verify.py
 
 ### 4.1 main 병합 전 증거 공유
 
-화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`)를 바꾼 브랜치는 main 병합 전에 공통 증거를 남깁니다.
+화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`, `src/app/main.py`)를 바꾼 브랜치는 main 병합 전에 공통 증거를 남깁니다.
 
 ```bash
 uv run python scripts/frontend_verify.py --record
 ```
 
-`--record`는 `git rev-parse --git-common-dir` 기준 `.cache/frontend_verify_evidence.json`에도 증거를 씁니다. `scripts/premerge_frontend_verify_gate.py`는 main 대상 병합 커밋에서 화면 변경이 있으면 공통 증거의 `tree`가 `MERGE_HEAD` tree와 정확히 같고 `exit_code`가 0일 때만 통과시키며, 증거가 없거나 tree가 다르거나 실패가 기록됐으면 거부합니다.
+`--record`는 `git rev-parse --git-common-dir` 기준 `.cache/frontend_verify_evidence.json`에도 증거를 씁니다. `scripts/premerge_frontend_verify_gate.py`는 main 대상에서 `MERGE_HEAD`가 있으면 commit source가 `merge`가 아니거나 누락돼도 병합으로 보고, 화면 변경이 있을 때 공통 증거의 `tree`가 `MERGE_HEAD` tree와 정확히 같고 `exit_code`가 0이며 `worktree_clean`이 `true`이고 `journeys`가 비어 있지 않으며 모든 여정 `outcome`이 `passed`일 때만 통과시킵니다. 증거가 없거나 tree가 다르거나 실패·dirty 트리·빈 여정·`passed`가 아닌 여정이 기록됐으면 거부합니다. `MERGE_HEAD`가 없는 일반 커밋은 즉시 통과합니다.
 
 ### 4.2 빌더 완료 조건과 리뷰어 확인
 
@@ -119,4 +122,4 @@ uv run python scripts/frontend_verify.py --record
 | 챗봇 404 | `CHATBOT_UI_ENABLED` 설정 | 검증 환경에서 `CHATBOT_UI_ENABLED=true`인지 확인합니다. |
 | SPA가 옛 화면 | `frontend/dist` 빌드 시각 | `npm --prefix frontend run build`로 다시 빌드합니다. |
 | `/bids/`가 503 | Meilisearch 색인 상태 | `web-platform-launch`와 `windows-onboarding` 4장 재색인 절차를 따릅니다. |
-| 병합 게이트 거부 | 공통 증거의 `tree`·`exit_code` | 브랜치 tip에서 `uv run python scripts/frontend_verify.py --record`를 다시 실행합니다. |
+| 병합 게이트 거부 | 공통 증거의 `tree`·`exit_code`·`worktree_clean`·여정 `outcome` | 브랜치 tip에서 `uv run python scripts/frontend_verify.py --record`를 다시 실행합니다. |

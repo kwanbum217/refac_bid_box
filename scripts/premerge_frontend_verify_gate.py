@@ -4,10 +4,13 @@ scripts/premerge_frontend_verify_gate.py
 
 main 브랜치에 화면 변경을 병합할 때 FRONTEND_VERIFY_V1 증거가 MERGE_HEAD tree 와
 정확히 같은지 검증하는 prepare-commit-msg 게이트입니다. 화면 변경 경로는 frontend/,
-src/app/templates/, src/app/static/, 그리고 SSR 화면 라우트 모듈 src/app/api/ui.py 입니다.
-증거는 git 공통 디렉터리의 .cache/frontend_verify_evidence.json 에서 읽으며, 증거가 없거나
-tree 가 다르거나 exit_code 가 0 이 아니면 fail-closed 로 거부합니다. 화면 변경이 없거나
-일반 커밋이거나 대상 브랜치가 main 이 아니면 즉시 통과합니다.
+src/app/templates/, src/app/static/, 그리고 화면 라우트·정적 마운트를 담은
+src/app/api/ui.py 와 src/app/main.py 입니다. 증거는 git 공통 디렉터리의
+.cache/frontend_verify_evidence.json 에서 읽으며, 증거가 없거나 tree 가 다르거나
+exit_code 가 0 이 아니거나 worktree_clean 이 true 가 아니거나 journeys 가 비어 있거나
+passed 가 아닌 여정이 있으면 fail-closed 로 거부합니다. 대상 브랜치가 main 이 아니거나
+MERGE_HEAD 가 없는 일반 커밋이거나 화면 변경이 없으면 즉시 통과합니다.
+commit source 가 merge 가 아니어도 MERGE_HEAD 가 있으면 병합으로 보고 검사합니다.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ SCREEN_CHANGE_PREFIXES = (
     "src/app/templates/",
     "src/app/static/",
 )
-SCREEN_ROUTE_MODULES = frozenset({"src/app/api/ui.py"})
+SCREEN_ROUTE_MODULES = frozenset({"src/app/api/ui.py", "src/app/main.py"})
 
 
 def run_process(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -109,12 +112,6 @@ def verify_premerge_gate(
     commit_source: str | None = "merge",
     runner: Runner = run_process,
 ) -> tuple[int, str]:
-    if commit_source is not None and commit_source != "merge":
-        return (
-            0,
-            f"[premerge-frontend-verify] 일반 커밋(commit source={commit_source})으로 통과합니다.",
-        )
-
     branch_proc = _git(runner, ["rev-parse", "--abbrev-ref", "HEAD"])
     if branch_proc.returncode != 0:
         detail = branch_proc.stderr.strip() or branch_proc.stdout.strip()
@@ -128,7 +125,10 @@ def verify_premerge_gate(
 
     merge_head = _merge_head_commit(runner, source_commit)
     if merge_head is None:
-        return 0, "[premerge-frontend-verify] MERGE_HEAD 가 없어 일반 커밋으로 통과합니다."
+        return 0, (
+            "[premerge-frontend-verify] MERGE_HEAD 가 없어 일반 커밋으로 통과합니다"
+            f" (commit source={commit_source or 'missing'})."
+        )
 
     changes, error = _changed_screen_files(runner, merge_head)
     if changes is None:
@@ -170,9 +170,41 @@ def verify_premerge_gate(
             f"[premerge-frontend-verify] 증거 exit_code 가 0 이 아닙니다 (exit_code={exit_code!r})."
         )
 
+    if evidence.get("worktree_clean") is not True:
+        return 1, (
+            "[premerge-frontend-verify] 증거 worktree_clean 이 true 가 아닙니다 "
+            f"(worktree_clean={evidence.get('worktree_clean')!r})."
+        )
+
+    journeys = evidence.get("journeys")
+    if not isinstance(journeys, list) or not journeys:
+        return 1, (
+            "[premerge-frontend-verify] 증거 journeys 가 비어 있어 통과할 수 없습니다 "
+            f"(journeys={journeys!r})."
+        )
+    for journey in journeys:
+        if not isinstance(journey, dict):
+            return (
+                1,
+                f"[premerge-frontend-verify] 증거 journeys 항목 형식이 잘못됐습니다: {journey!r}",
+            )
+        nodeid = journey.get("nodeid")
+        outcome = journey.get("outcome")
+        if not isinstance(nodeid, str) or not nodeid:
+            return (
+                1,
+                f"[premerge-frontend-verify] 증거 journeys 항목에 nodeid 가 없습니다: {journey!r}",
+            )
+        if outcome != "passed":
+            return 1, (
+                "[premerge-frontend-verify] passed 가 아닌 여정이 있어 통과할 수 없습니다 "
+                f"(nodeid={nodeid!r}, outcome={outcome!r})."
+            )
+
     return 0, (
         "[premerge-frontend-verify] 화면 변경 병합 증거 확인 완료 "
-        f"(tree={merge_tree[:8]}, changes={len(changes)}, evidence={resolved_evidence_path})"
+        f"(tree={merge_tree[:8]}, changes={len(changes)}, journeys={len(journeys)}, "
+        f"evidence={resolved_evidence_path})"
     )
 
 

@@ -64,18 +64,32 @@ def _merge_branch(repo: Path, branch: str, relpath: str) -> str:
     return merge_head.stdout.strip()
 
 
-def _write_shared_evidence(repo: Path, *, tree: str, exit_code: int = 0) -> Path:
+def _write_shared_evidence(
+    repo: Path,
+    *,
+    tree: str,
+    exit_code: int = 0,
+    worktree_clean: bool = True,
+    journeys: list[dict[str, str]] | None = None,
+) -> Path:
     path = repo / ".cache" / "frontend_verify_evidence.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    if journeys is None:
+        journeys = [
+            {
+                "nodeid": "tests/e2e/test_react_spa.py::test_react_spa_dashboard_renders",
+                "outcome": "passed",
+            }
+        ]
     path.write_text(
         json.dumps(
             {
                 "schema": "FRONTEND_VERIFY_V1",
                 "commit": "abc",
                 "tree": tree,
-                "worktree_clean": True,
+                "worktree_clean": worktree_clean,
                 "executed_at": "2026-12-20T00:00:00+00:00",
-                "journeys": [],
+                "journeys": journeys,
                 "failure_screenshots": [],
                 "exit_code": exit_code,
             }
@@ -473,6 +487,7 @@ def test_gate_passes_merge_without_screen_changes_without_evidence(tmp_path: Pat
         "src/app/templates/index.html",
         "src/app/static/app.css",
         "src/app/api/ui.py",
+        "src/app/main.py",
     ],
 )
 def test_gate_rejects_screen_merge_without_evidence(tmp_path: Path, changed_path: str) -> None:
@@ -514,3 +529,94 @@ def test_gate_passes_screen_merge_with_matching_tree_and_zero_exit_code(tmp_path
     proc = _run_gate(repo, "merge")
     assert proc.returncode == 0, proc.stderr
     assert "화면 변경 병합 증거 확인 완료" in proc.stdout
+
+
+@pytest.mark.parametrize("worktree_clean", [False, None, "true", 1])
+def test_gate_rejects_evidence_with_unclean_or_missing_worktree_clean(
+    tmp_path: Path, worktree_clean: object
+) -> None:
+    assert GATE_PATH.is_file()
+    repo = _init_repo(tmp_path)
+    merge_head = _merge_branch(repo, "screen-change", "frontend/src/App.tsx")
+    tree = _git(repo, "rev-parse", f"{merge_head}^{{tree}}").stdout.strip()
+    _write_shared_evidence(repo, tree=tree, exit_code=0, worktree_clean=worktree_clean)  # type: ignore[arg-type]
+    proc = _run_gate(repo, "merge")
+    assert proc.returncode == 1
+    assert "worktree_clean" in proc.stderr
+
+
+def test_gate_rejects_evidence_with_empty_journeys(tmp_path: Path) -> None:
+    assert GATE_PATH.is_file()
+    repo = _init_repo(tmp_path)
+    merge_head = _merge_branch(repo, "screen-change", "frontend/src/App.tsx")
+    tree = _git(repo, "rev-parse", f"{merge_head}^{{tree}}").stdout.strip()
+    _write_shared_evidence(repo, tree=tree, exit_code=0, journeys=[])
+    proc = _run_gate(repo, "merge")
+    assert proc.returncode == 1
+    assert "journeys" in proc.stderr
+
+
+@pytest.mark.parametrize("outcome", ["skipped", "failed", "error", "xfail"])
+def test_gate_rejects_evidence_with_non_passed_journey(tmp_path: Path, outcome: str) -> None:
+    assert GATE_PATH.is_file()
+    repo = _init_repo(tmp_path)
+    merge_head = _merge_branch(repo, "screen-change", "frontend/src/App.tsx")
+    tree = _git(repo, "rev-parse", f"{merge_head}^{{tree}}").stdout.strip()
+    _write_shared_evidence(
+        repo,
+        tree=tree,
+        exit_code=0,
+        journeys=[
+            {
+                "nodeid": "tests/e2e/test_react_spa.py::test_react_spa_dashboard_renders",
+                "outcome": "passed",
+            },
+            {
+                "nodeid": "tests/e2e/test_core4_journey.py::test_core4_journey_seed_restores_state_after_teardown",
+                "outcome": outcome,
+            },
+        ],
+    )
+    proc = _run_gate(repo, "merge")
+    assert proc.returncode == 1
+    assert "passed" in proc.stderr
+
+
+@pytest.mark.parametrize("commit_source", ["message", "none"])
+def test_gate_inspects_merge_head_even_when_commit_source_is_not_merge(
+    tmp_path: Path, commit_source: str
+) -> None:
+    assert GATE_PATH.is_file()
+    repo = _init_repo(tmp_path)
+    _merge_branch(repo, "screen-change", "frontend/src/App.tsx")
+    proc = _run_gate(repo, commit_source)
+    assert proc.returncode == 1
+    assert "증거가 없습니다" in proc.stderr
+
+
+def test_gate_inspects_merge_head_when_commit_source_is_missing(tmp_path: Path) -> None:
+    assert GATE_PATH.is_file()
+    repo = _init_repo(tmp_path)
+    merge_head = _merge_branch(repo, "screen-change", "frontend/src/App.tsx")
+    tree = _git(repo, "rev-parse", f"{merge_head}^{{tree}}").stdout.strip()
+    _write_shared_evidence(repo, tree=tree, exit_code=0)
+    msg_file = repo / "COMMIT_EDITMSG"
+    msg_file.write_text("merge branch\n", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - 검증 대상 게이트 스크립트를 호출합니다
+        [sys.executable, str(GATE_PATH), str(msg_file)],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "화면 변경 병합 증거 확인 완료" in proc.stdout
+
+
+def test_ops_doc_corrects_inline_env_history_guidance() -> None:
+    assert DOC_PATH.is_file()
+    text = DOC_PATH.read_text(encoding="utf-8")
+    assert "인라인 환경변수는 셸 기록에 남지 않는다" not in text
+    assert "셸 기록" in text
+    assert "read -s" in text
+    assert "비공개 파일" in text

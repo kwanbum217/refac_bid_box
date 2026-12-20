@@ -22,17 +22,27 @@
 
 ### 1.1 시드 실행 절차
 
-저장소 루트에서 검증 DB가 떠 있는 상태로 실행합니다. 비밀번호는 셸 기록에 남지 않도록 환경변수로 넘기는 방식을 권장하며, 문서·시험·보고서에는 실제 값을 적지 않습니다.
+저장소 루트에서 검증 DB가 떠 있는 상태로 실행합니다. 실제 비밀번호를 명령줄에 인라인으로 적으면 대화형 셸 기록(history)과 프로세스 인자에 그대로 남습니다. 실제 값은 대화형 셸에 직접 치지 말고, 권한을 제한한 비공개 파일(저장소 밖, 예: `chmod 600`)에서 읽거나 `read -s` 로 화면에 보이지 않게 입력받아 환경변수에 넣습니다. 문서·시험·보고서에는 실제 값을 적지 않습니다.
+
+`read -s` 로 입력받아 환경변수로 넘기는 예:
 
 ```bash
-ALLOW_DEMO_SEED=1 DEMO_MEMBER_PASSWORD='<검증용 비밀번호>' uv run python scripts/seed_demo_member.py
+read -r -s -p '검증용 비밀번호: ' DEMO_MEMBER_PASSWORD; echo
+export DEMO_MEMBER_PASSWORD
+ALLOW_DEMO_SEED=1 uv run python scripts/seed_demo_member.py
+unset DEMO_MEMBER_PASSWORD
 ```
 
-`--password` 로 넘길 때도 같은 안전장치가 적용됩니다.
+비공개 파일에서 읽는 예(파일은 저장소 밖에 두고 커밋하지 않습니다):
 
 ```bash
-ALLOW_DEMO_SEED=1 uv run python scripts/seed_demo_member.py --password '<검증용 비밀번호>'
+set -a
+source "$HOME/.config/refac_bid_box/demo_seed.env"
+set +a
+ALLOW_DEMO_SEED=1 uv run python scripts/seed_demo_member.py
 ```
+
+`--password` 로 넘길 때도 같은 안전장치가 적용되지만, 인자 값은 셸 기록과 프로세스 목록에 남으므로 실제 비밀번호를 명령줄에 적지 말고 위처럼 환경변수로 넘기는 방식을 씁니다.
 
 성공하면 `시연 회원 준비 완료: demo_member (id=<번호>)` 가 출력되고 종료 코드 0으로 끝납니다. 스크립트는 같은 `username`이 있으면 비밀번호를 새 값으로 바꾸고, 회사 정보·정량평가 원자료를 새 값으로 교체하며, 약관·개인정보 동의 이벤트를 추가합니다.
 
@@ -104,7 +114,7 @@ React Router를 쓰지 않으므로 직행 URL은 진입점 `/` 하나뿐입니�
 | 브라우저 여정 실행기 | `scripts/frontend_verify.py` | `tests/e2e/test_core4_journey.py`와 `tests/e2e/test_react_spa.py`를 한 번만 실행합니다. 재시도하지 않으며 결과를 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 스키마로 남깁니다. |
 | 증거 필드 | `scripts/frontend_verify.py` | `commit`, `tree`, `worktree_clean`, `executed_at`, 여정별 `nodeid`·`outcome`, `failure_screenshots`, `exit_code` |
 | 공통 증거 공유 | `scripts/frontend_verify.py --record` | `git rev-parse --git-common-dir` 기준 `.cache/frontend_verify_evidence.json`에도 같은 증거를 씁니다. 여러 워크트리의 main 병합 게이트가 같은 파일을 봅니다. |
-| 병합 게이트 | `scripts/premerge_frontend_verify_gate.py` | `main` 대상 병합 커밋(`MERGE_HEAD` 존재, commit source `merge`)에서 화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`)가 바뀌면 공통 증거의 `tree`가 `MERGE_HEAD`의 tree와 정확히 같고 `exit_code`가 0일 때만 통과합니다. 증거 없음·tree 불일치·비정상 종료는 거부합니다. |
+| 병합 게이트 | `scripts/premerge_frontend_verify_gate.py` | `main` 대상에서 `MERGE_HEAD`가 있으면 commit source가 `merge`가 아니거나 누락돼도(예: `git commit -m`으로 병합 마무리) 병합으로 보고 검사합니다. 화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`, `src/app/main.py`)가 바뀌면 공통 증거의 `tree`가 `MERGE_HEAD`의 tree와 정확히 같고 `exit_code`가 0이며 `worktree_clean`이 `true`이고 `journeys`가 비어 있지 않으며 모든 여정 `outcome`이 `passed`일 때만 통과합니다. 증거 없음·tree 불일치·비정상 종료·dirty 트리·빈 여정·`passed`가 아닌 여정은 거부합니다. `MERGE_HEAD`가 없는 일반 커밋은 즉시 통과합니다. |
 | 실패 스크린샷 | `tests/e2e/conftest.py` | 실패한 여정은 `test-results/{안전화한 테스트 이름}.png`와 `_trace.zip`을 남기며 실행기가 그 경로를 `failure_screenshots`에 기록합니다. |
 
 실행 예:

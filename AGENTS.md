@@ -148,17 +148,18 @@ G3 는 상시 과제이며, 기능 동작만으로 완료가 아니라 실측으
 | `data-preservation` | Phase 1 | `.agents/skills/data-preservation/` | DB 덤프, 가중치 체크섬, ChromaDB 백업 |
 | `infrastructure-setup` | Phase 2 | `.agents/skills/infrastructure-setup/` | DB ORM 이식, Redis 캐시, 비동기 큐 |
 | `application-migration` | Phase 3 | `.agents/skills/application-migration/` | 백엔드 API 이식, 거대 모듈 분할, async/await |
-| `inference-rag-opt` | Phase 4 | `.agents/skills/inference-rag-opt/` | 싱글톤 로드, 가중치 외부화, RAG 캐싱 |
+| `inference-rag-opt` | Phase 4 | `.agents/skills/inference-rag-opt/` | 싱글톤·가중치 외부화·RAG 캐싱 |
 | `retraining-pipeline` | Phase 5 | `.agents/skills/retraining-pipeline/` | 단일 특징 features.py, trainer, ml_registry, PSI 모니터링 |
-| `servc-model-tuning` | 상시 | `.agents/skills/servc-model-tuning/` | 용역 모델 성능 개선. 기각 목록, 쌍대 검정 기준, 측정 함정 |
-| `frontend-streaming` | Phase 6 | `.agents/skills/frontend-streaming/` | SSE/WebSocket 스트리밍, React 동적 UI |
-| `validation-cutover` | Phase 7 | `.agents/skills/validation-cutover/` | E2E, P95 레이턴시 벤치마크, 크로스플랫폼 컷오버 |
-| `project-orchestrator` | 운영 | `.agents/skills/project-orchestrator/` | 도커 시동·헬스체크·무손실 검증·벤치마크 |
+| `servc-model-tuning` | 상시 | `.agents/skills/servc-model-tuning/` | 용역 모델 성능 개선. 기각 목록·쌍대 검정·측정 함정 |
+| `frontend-streaming` | Phase 6 | `.agents/skills/frontend-streaming/` | SSE/WebSocket 스트리밍, React UI |
+| `frontend-verify` | 공통 | `.agents/skills/frontend-verify/` | 시드·링크·증거 게이트 |
+| `validation-cutover` | Phase 7 | `.agents/skills/validation-cutover/` | E2E·P95·컷오버 |
+| `project-orchestrator` | 운영 | `.agents/skills/project-orchestrator/` | 도커 시동·헬스체크·무손실·벤치마크 |
 | `platform-health-checklist` | 운영 | `.agents/skills/platform-health-checklist/` | 기능·성능·무손실 점검표 |
-| `windows-onboarding` | 공통 | `.agents/skills/windows-onboarding/` | Windows 팀원 클론 후 설치 점검·데이터 확보·웹 실행 |
+| `windows-onboarding` | 공통 | `.agents/skills/windows-onboarding/` | Windows 설치 점검·데이터 확보·웹 실행 |
 | `web-platform-launch` | 공통 | `.agents/skills/web-platform-launch/` | Docker 서버 기동·준비 대기·브라우저 열기·종료 |
-| `git-workflow` | 공통 | `.agents/skills/git-workflow/` | 커밋 컨벤션, pre-commit, 브랜치 -> main 병합 |
-| `orca-section-coordination` | 공통 | `.agents/skills/orca-section-coordination/` | Orca Run·Task·Dispatch 의존성·공유 자원·완료 검증 조율 |
+| `git-workflow` | 공통 | `.agents/skills/git-workflow/` | 커밋 규약, pre-commit, 브랜치 병합 |
+| `orca-section-coordination` | 공통 | `.agents/skills/orca-section-coordination/` | Orca Run·Task 의존성·공유 자원·완료 검증 |
 
 ---
 
