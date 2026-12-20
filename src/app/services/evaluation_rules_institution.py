@@ -5600,6 +5600,37 @@ def _institution_notice_body_citation(
     return any(name in document for name in names)
 
 
+# 2026-12-20 R26BK01915299_000 분류: 울산광역시 일반용역 적격심사 세부기준
+# (울산광역시 공고 제2022-1100호, 시행 2022-08-10) 별표 1 '4. 추정가격 2억원 미만인
+# 일반용역'은 evaluation_rules_local 에 SERVC_LOCAL_ULSAN_20220810_ATTACH_01 로 이미
+# 등록되어 있고, 같은 기준을 인용한 다른 공고도 그 지역 규칙 경로로 키를 받습니다.
+# 다만 method_reclass_rules 의 지역 인용 문형(_LOCAL_GENERAL_AFTER_ANNEX)이 '별표 1'과
+# '일반용역' 사이를 4자 이하로만 읽어, 공고문 쪽 4 나항처럼 구간 머리말
+# '4. 추정가격 2억원 미만인'이 사이에 들어가면 로컬 경로가 키를 못 붙입니다.
+# 판정 규칙 파일은 이번 작업에서 고치지 않으므로 기관 인용 경로에서 이 문형 하나만
+# 좁게 받아 기존 지역 규칙 ID를 돌려줍니다. 새 규칙 값은 만들지 않습니다.
+_ULSAN_LOCAL_GENERAL_RULE_ID = "SERVC_LOCAL_ULSAN_20220810_ATTACH_01"
+_ULSAN_LOCAL_GENERAL_EFFECTIVE_DATE = date(2022, 8, 10)
+_ULSAN_LOCAL_GENERAL_CITATION = re.compile(
+    r"울산광역시일반용역적격심사세부기준"
+    r"(?:울산광역시공고제2022-1100호)?"
+    r".{0,40}별표1.{0,40}추정가격2억원미만인일반용역"
+    r".{0,80}(?:종합평점|평점).{0,10}95점이상"
+)
+
+
+def _ulsan_local_general_citation_key(
+    compacts: Sequence[str],
+    notice_date: date,
+) -> str | None:
+    """울산광역시 별표 1 4구간 인용이 정확히 한 문서에 있으면 기존 지역 규칙 ID를 냅니다."""
+    if notice_date < _ULSAN_LOCAL_GENERAL_EFFECTIVE_DATE:
+        return None
+    if any(_ULSAN_LOCAL_GENERAL_CITATION.search(compact) for compact in compacts):
+        return _ULSAN_LOCAL_GENERAL_RULE_ID
+    return None
+
+
 def match_institution_registry_rule_key(
     texts: Sequence[str],
     *,
@@ -5691,4 +5722,7 @@ def match_institution_registry_rule_key(
         ):
             continue
         matched.append(rule.rule_id)
+    ulsan_key = _ulsan_local_general_citation_key(compacts, notice_date)
+    if ulsan_key is not None:
+        matched.append(ulsan_key)
     return matched[0] if len(matched) == 1 else None
