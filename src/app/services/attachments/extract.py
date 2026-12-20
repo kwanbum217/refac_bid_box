@@ -271,21 +271,33 @@ def _html_declared_charset(data: bytes) -> str | None:
 
 
 def _decode_html(data: bytes) -> str:
-    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 HTML 바이트를 읽습니다."""
+    """BOM, utf-8, 선언 charset, cp949 순으로 읽습니다.
+
+    BOM 이 있으면 BOM 인코딩을 씁니다. 없으면 utf-8 strict 디코드가 성공하는 한
+    항상 utf-8 을 씁니다. utf-8 strict 가 실패할 때만 선언 charset(utf-8 제외)과
+    cp949 를 strict 로 시도하고, 모두 실패하면 utf-8 대체 문자 디코드로 돌아갑니다.
+    """
+    if data.startswith(codecs.BOM_UTF8):
+        try:
+            return data.decode("utf-8-sig").lstrip("\ufeff")
+        except (UnicodeDecodeError, LookupError):
+            pass
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            return data.decode("utf-16").lstrip("\ufeff")
+        except (UnicodeDecodeError, LookupError):
+            pass
+    else:
+        try:
+            return data.decode("utf-8").lstrip("\ufeff")
+        except UnicodeDecodeError:
+            pass
     candidates: list[str] = []
     declared = _html_declared_charset(data)
-    if declared:
+    if declared and declared != "utf-8":
         candidates.append(declared)
-    if data.startswith(codecs.BOM_UTF8):
-        candidates.append("utf-8-sig")
-    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        candidates.append("utf-16")
-    candidates.extend(("utf-8", "cp949"))
-    seen: set[str] = set()
+    candidates.append("cp949")
     for encoding in candidates:
-        if encoding in seen:
-            continue
-        seen.add(encoding)
         try:
             return data.decode(encoding).lstrip("\ufeff")
         except (UnicodeDecodeError, LookupError):
