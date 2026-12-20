@@ -84,6 +84,7 @@ from src.tasks.notifier import (
     notify_collection_gap,
     notify_drift_detected,
     notify_followup_failures,
+    notify_schedule_catchup_failure,
     notify_task_failure,
 )
 from src.tasks.retrain_task import run_retrain_pipeline_task
@@ -199,7 +200,9 @@ def _record_schedule(
                 *,
                 error: BaseException | None = None,
             ) -> None:
-                error_message = str(error) if error is not None else None
+                error_message: str | None = None
+                if error is not None:
+                    error_message = str(error).strip() or type(error).__name__
                 if error_message is None and not success:
                     error_message = _schedule_failure_reason(outcome)
                 timing = ScheduleRunTiming(
@@ -219,6 +222,9 @@ def _record_schedule(
 
             try:
                 outcome = await task(*args, **kwargs)
+            except asyncio.CancelledError as exc:
+                await record(None, False, error=exc)
+                raise
             except Exception as exc:
                 await record(None, False, error=exc)
                 raise
@@ -1763,6 +1769,8 @@ SCHEDULE_CATCHUP_COOLDOWN_KEY = "bidbox:schedule:catchup_cooldown"
 CATCHUP_LAST_ATTEMPT_KEY = SCHEDULE_CATCHUP_COOLDOWN_KEY
 CATCHUP_LEDGER_KEY = "bidbox:schedule:catchup_ledger"
 CATCHUP_LEDGER_TTL_SECONDS = 7 * 24 * 60 * 60
+# 첫 실패는 즉시 알리고, 이어지는 실패는 이 횟수마다 다시 알립니다.
+CATCHUP_FAILURE_ALERT_REPEAT_EVERY = 3
 
 # 스케줄 작업별 cron 타임아웃(초). worker.py 의 cron 등록과 따라잡기 태스크 등록,
 # 그리고 선점 TTL·양보 시간이 모두 이 상수를 파생원으로 씁니다. 한 곳만 고치면
@@ -2255,6 +2263,7 @@ def build_catchup_ledger(
     executed: list[dict[str, Any]] | None = None,
     failed: list[dict[str, Any]] | None = None,
     skipped: list[dict[str, Any]] | None = None,
+    consecutive_failures: int | None = None,
 ) -> dict[str, Any]:
     """따라잡기 원장 본문을 표준 필드로 만듭니다.
 
@@ -2265,7 +2274,7 @@ def build_catchup_ledger(
     targets = [{"name": target_name, "reason": reason}]
     if skipped is None and status == "skipped":
         skipped = [{"name": target_name, "reason": reason}]
-    return {
+    ledger: dict[str, Any] = {
         "status": status,
         "reason": reason,
         "targets": targets,
@@ -2274,6 +2283,59 @@ def build_catchup_ledger(
         "skipped": list(skipped or []),
         "details": details,
     }
+    if consecutive_failures is not None:
+        ledger["consecutive_failures"] = consecutive_failures
+    return ledger
+
+
+def _previous_catchup_failure_count(previous_ledger: dict[str, Any] | None) -> int:
+    if not isinstance(previous_ledger, dict):
+        return 0
+    if previous_ledger.get("status") not in {"failed", "cancelled"}:
+        return 0
+    try:
+        return max(int(previous_ledger.get("consecutive_failures") or 0), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def should_alert_catchup_failure(consecutive_failures: int) -> bool:
+    return consecutive_failures == 1 or (
+        consecutive_failures % CATCHUP_FAILURE_ALERT_REPEAT_EVERY == 0
+    )
+
+
+async def _build_catchup_failure_ledger(
+    *,
+    previous_ledger: dict[str, Any] | None,
+    target_task: str,
+    status: str,
+    reason: str,
+    error: str,
+    details: dict[str, Any],
+) -> dict[str, Any]:
+    consecutive_failures = _previous_catchup_failure_count(previous_ledger) + 1
+    ledger = build_catchup_ledger(
+        status=status,
+        reason=reason,
+        details=details,
+        failed=[{"name": target_task, "error": error}],
+        consecutive_failures=consecutive_failures,
+    )
+    if should_alert_catchup_failure(consecutive_failures):
+        try:
+            await notify_schedule_catchup_failure(
+                target_task=target_task,
+                status=status,
+                reason=reason,
+                error=error,
+                consecutive_failures=consecutive_failures,
+                repeat_every=CATCHUP_FAILURE_ALERT_REPEAT_EVERY,
+                details=details,
+            )
+        except Exception as exc:
+            logger.warning("스케줄 따라잡기 실패 알림 발신 실패: %s", exc)
+    return ledger
 
 
 def _parse_catchup_payload(raw: Any) -> dict[str, Any] | None:
@@ -3170,6 +3232,8 @@ async def _run_schedule_catchup(ctx: dict[str, Any]) -> dict[str, Any]:
             "details": details,
         }
 
+    # 선점 기록이 원장을 덮기 전에 직전 원장을 읽어 연속 실패 횟수를 이어 갑니다.
+    previous_ledger = await asyncio.to_thread(load_catchup_ledger)
     target_task = details["target_task"]
     running_ledger = build_catchup_ledger(
         status="running",
@@ -3203,16 +3267,14 @@ async def _run_schedule_catchup(ctx: dict[str, Any]) -> dict[str, Any]:
         outcome["catchup_details"] = details
         outcome_status = str(outcome.get("status") or "success")
         if outcome_status == "failed":
-            ledger = build_catchup_ledger(
+            failure_reason = str(outcome.get("reason") or "execution_failed")
+            ledger = await _build_catchup_failure_ledger(
+                previous_ledger=previous_ledger,
+                target_task=target_task,
                 status="failed",
-                reason=str(outcome.get("reason") or "execution_failed"),
+                reason=failure_reason,
+                error=str(outcome.get("error") or outcome.get("message") or failure_reason),
                 details=details,
-                failed=[
-                    {
-                        "name": target_task,
-                        "error": str(outcome.get("error") or outcome_status),
-                    }
-                ],
             )
         elif outcome_status == "skipped":
             ledger = build_catchup_ledger(
@@ -3222,11 +3284,14 @@ async def _run_schedule_catchup(ctx: dict[str, Any]) -> dict[str, Any]:
                 skipped=[{"name": target_task, "reason": str(outcome.get("reason") or "skipped")}],
             )
         elif outcome_status == "cancelled":
-            ledger = build_catchup_ledger(
+            cancel_reason = str(outcome.get("reason") or "cancelled")
+            ledger = await _build_catchup_failure_ledger(
+                previous_ledger=previous_ledger,
+                target_task=target_task,
                 status="cancelled",
-                reason=str(outcome.get("reason") or "cancelled"),
+                reason=cancel_reason,
+                error=str(outcome.get("error") or cancel_reason),
                 details=details,
-                failed=[{"name": target_task, "error": str(outcome.get("error") or "cancelled")}],
             )
         else:
             ledger = build_catchup_ledger(
@@ -3234,6 +3299,7 @@ async def _run_schedule_catchup(ctx: dict[str, Any]) -> dict[str, Any]:
                 reason=reason,
                 details=details,
                 executed=[{"name": target_task, "status": outcome_status}],
+                consecutive_failures=0,
             )
         return outcome
     except asyncio.CancelledError as exc:
@@ -3243,20 +3309,24 @@ async def _run_schedule_catchup(ctx: dict[str, Any]) -> dict[str, Any]:
             target_task,
             cancel_reason,
         )
-        ledger = build_catchup_ledger(
+        ledger = await _build_catchup_failure_ledger(
+            previous_ledger=previous_ledger,
+            target_task=target_task,
             status="cancelled",
             reason=cancel_reason,
+            error=cancel_reason,
             details=details,
-            failed=[{"name": target_task, "error": cancel_reason}],
         )
         raise
     except Exception as exc:
         logger.exception("스케줄 따라잡기 실행 실패: %s", exc)
-        ledger = build_catchup_ledger(
+        ledger = await _build_catchup_failure_ledger(
+            previous_ledger=previous_ledger,
+            target_task=target_task,
             status="failed",
             reason="execution_failed",
+            error=summarize_error(exc),
             details=details,
-            failed=[{"name": target_task, "error": summarize_error(exc)}],
         )
         return {
             "status": "failed",
