@@ -14,7 +14,11 @@
    내려받기 없이 `undetermined`(사유 `no_attachment_url`)로 기록합니다.
 4. 적재 - `scripts.load_method_reclass.apply_judge_results` 로 행 단위 검증 후
    insert-only 적재(기존 행 불변).
-5. 알림 - 실패·부분 실패, 또는 24시간 넘은 미판정 잔량이 줄지 않으면 웹훅 1회.
+5. 커버리지 - 정본 모집단의 4개 업종 키 커버리지를 세어
+   `data/judge_daily/coverage_history.jsonl` 에 한 줄 남깁니다(100% 미만이면 키
+   없음 목록 포함). 실패해도 판정 실행은 계속합니다.
+6. 알림 - 실패·부분 실패, 24시간 넘은 미판정 잔량 정체, 또는 전날보다 떨어진
+   키 커버리지를 웹훅 1회로 알립니다.
 
 연속 실패 5건이면 실행을 멈추고 실패 목록을 `data/judge_daily/failures_*.json`
 에 남깁니다. 운영 절차는 `docs/ops/judge_daily_loop.md` 를 봅니다.
@@ -35,6 +39,7 @@ from src.app.core.config import settings
 from src.app.core.db import SessionLocal
 from src.app.core.observability import traced_worker_task
 from src.app.core.timeutil import utcnow
+from src.tasks.core4_coverage_history import record_coverage_history
 from src.tasks.error_payload import safe_error
 from src.tasks.notifier import notify
 from src.tasks.scheduled_tasks import (
@@ -69,6 +74,7 @@ JUDGE_DAILY_OVERDUE_HOURS = 24
 JUDGE_DAILY_BACKLOG_WINDOW_DAYS = 30
 JUDGE_DAILY_RUNTIME_DIR = Path("data/judge_daily")
 JUDGE_DAILY_STATE_PATH = JUDGE_DAILY_RUNTIME_DIR / "state.json"
+JUDGE_DAILY_COVERAGE_HISTORY = JUDGE_DAILY_RUNTIME_DIR / "coverage_history.jsonl"
 NO_ATTACHMENT_URL_ERROR = "no_attachment_url"
 
 
@@ -163,6 +169,9 @@ def _alert_reason(result: Mapping[str, Any], previous_overdue: int | None) -> st
     overdue = int(result.get("overdue_24h") or 0)
     if overdue > 0 and (previous_overdue is None or overdue >= int(previous_overdue)):
         return "backlog_not_decreasing"
+    coverage = result.get("key_coverage")
+    if isinstance(coverage, Mapping) and coverage.get("coverage_dropped"):
+        return "key_coverage_dropped"
     return None
 
 
@@ -190,6 +199,25 @@ def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
         lines.append("24시간을 넘긴 미판정 잔량이 줄지 않았습니다.")
     if result.get("failure_log"):
         lines.append(f"실패 목록: {JUDGE_DAILY_RUNTIME_DIR / str(result['failure_log'])}")
+    coverage = result.get("key_coverage")
+    if isinstance(coverage, Mapping) and coverage.get("coverage_pct") is not None:
+        lines.append(
+            f"4개 업종 키 커버리지 {float(coverage['coverage_pct']):.2f}% "
+            f"(키 있음 {int(coverage.get('with_key') or 0):,}건 · "
+            f"키 없음 {int(coverage.get('without_key') or 0):,}건 · "
+            f"분모 {int(coverage.get('denominator') or 0):,}건 · "
+            f"제외 {int(coverage.get('excluded') or 0):,}건)"
+        )
+        if coverage.get("coverage_dropped"):
+            lines.append(
+                f"전일 커버리지 {float(coverage['previous_coverage_pct']):.2f}% 보다 떨어졌습니다."
+            )
+            missing = list(coverage.get("missing_keys") or [])
+            if missing:
+                sample = ", ".join(str(item.get("bid_ntce_no")) for item in missing[:5])
+                lines.append(f"키 없음 {len(missing)}건: {sample}")
+        if coverage.get("without_key"):
+            lines.append(f"커버리지 이력: {JUDGE_DAILY_COVERAGE_HISTORY}")
     lines.extend(
         [
             "",
@@ -338,6 +366,14 @@ def _run_judge_daily(
         else None
     )
     backlog = _backlog_report(db, now=moment)
+    coverage: dict[str, Any] | None = None
+    coverage_error: dict[str, str] | None = None
+    try:
+        coverage = record_coverage_history(db, runtime_dir=runtime_dir, now=moment)
+    except Exception as exc:
+        # 커버리지 이력은 부가 지표입니다. 실패해도 판정 실행은 계속합니다.
+        logger.warning("4개 업종 키 커버리지 이력을 남기지 못했습니다: %s", exc)
+        coverage_error = safe_error(exc)
 
     status = "failed" if stopped else ("partial" if failures else "success")
     result: dict[str, Any] = {
@@ -361,6 +397,10 @@ def _run_judge_daily(
         "overdue_24h": backlog["overdue_24h"],
         "max_delay_hours": backlog["max_delay_hours"],
     }
+    if coverage is not None:
+        result["key_coverage"] = coverage
+    if coverage_error is not None:
+        result["key_coverage_error"] = coverage_error
     if failures:
         result["error"] = _failure_reason(failures, stopped=stopped)
     return result

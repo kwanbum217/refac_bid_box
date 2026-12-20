@@ -1,9 +1,9 @@
 # 4개 업종 일일 판정 고리
 
 > **작성일**: 2026-12-16
-> **버전**: v1.0.0
+> **버전**: v1.1.0
 > **근거**: `.orca/evidence/core4_prev/core4_autopath_design_20261216.md` 설계 A안 + B3 (T1·T2·T3·T6)
-> **코드**: `src/tasks/judge_daily_task.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
+> **코드**: `src/tasks/judge_daily_task.py`, `src/tasks/core4_coverage_history.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
 
 파견·경비·위생관리·유료직업소개 4개 업종의 **새 공고를 매일 자동으로 골라
 첨부 텍스트 추출 → 낙찰방법 판정 → 운영 DB 적재 → 실행 기록 → 알림**까지 처리하는
@@ -51,7 +51,8 @@ flowchart TD
     I --> K
     K --> L[apply_judge_results: 행 단위 검증 후 insert-only 적재]
     L --> M[잔량 지표 계산]
-    M --> N{실패·부분 실패·잔량 정체?}
+    M --> M2[4개 업종 키 커버리지 계산·이력 한 줄 추가]
+    M2 --> N{실패·부분 실패·잔량 정체·커버리지 하락?}
     N -- 예 --> O[웹훅 알림 1회]
     N -- 아니오 --> P[조용히 종료]
     O --> Q[실행 이력 기록]
@@ -95,6 +96,32 @@ uv run python scripts/report_judge_freshness.py --json --out .orca/reports/judge
 
 ---
 
+## 3.1 4개 업종 키 커버리지 이력
+
+`src/tasks/core4_coverage_history.py` 가 판정 실행 끝에 한 번 돕니다(읽기 전용, SELECT 만).
+
+| 항목 | 정의 |
+| --- | --- |
+| 모집단 | 2026-01-01 이후 4개 업종 적격심사 공고의 최신 차수(`iter_core4_candidates`) |
+| 분모 | 모집단 − 결정 목록으로 뺀 공고(`config/core4_coverage_exclusions.yaml`) |
+| 키 있음 | 그 공고의 어느 차수든 `notice_method_reclassifications.rule_key` 가 있는 행이 있는 건 |
+| `coverage_pct` | 키 있음 ÷ 분모 × 100 (분모가 0이면 `null`) |
+
+- 이력 파일: `data/judge_daily/coverage_history.jsonl`, 실행마다 한 줄입니다.
+  줄에는 `measured_date`, `population`, `excluded`, `excluded_by_reason`,
+  `denominator`, `with_key`, `without_key`, `coverage_pct`, `previous_coverage_pct`,
+  `coverage_dropped` 가 들어갑니다.
+- 100% 미만이면 **키 없음 목록**(`missing_keys`: 공고번호·차수·공고명·공고일시)을
+  같은 줄에 남깁니다. 100% 면 목록을 쓰지 않습니다.
+- **분모 제외**(`config/core4_coverage_exclusions.yaml`)는 결정이 끝난 공고만
+  공고번호와 결정 날짜로 적습니다. 사유 종류는 `text_not_found`(원문 미지목)와
+  `not_eligible_screening`(적격심사 아님) 두 가지이며, 목록에 없거나 사유가
+  이상하면 계산을 멈춥니다.
+- 커버리지 계산이 실패해도 판정 실행은 계속합니다. 결과에는
+  `key_coverage_error` 만 남습니다.
+
+---
+
 ## 4. 알림
 
 `src/tasks/notifier.py` 의 기존 웹훅을 그대로 씁니다. 알림은 **실행 1회당 최대 1건**입니다.
@@ -105,9 +132,12 @@ uv run python scripts/report_judge_freshness.py --json --out .orca/reports/judge
 | `status:partial` | 일부 공고 실패 | 이번 실행 실패 건수와 공고번호 5건 |
 | `status:error` | 실행 자체 예외 | 오류 요약과 스택은 워커 로그 |
 | `backlog_not_decreasing` | `overdue_24h > 0` 이고 직전 실행보다 줄지 않음 | 잔량·24시간 초과 건수 |
+| `key_coverage_dropped` | 키 커버리지가 전날 기록보다 떨어짐 | 커버리지·전날 값·키 없음 목록 5건 |
 
 - 잔량 추이는 `data/judge_daily/state.json` 에 남깁니다(`checked_at`, `overdue_24h`,
   `unjudged`, `alert_reason`). 직전 값과 비교해 "줄었으면 조용히, 그대로면 알림"입니다.
+- 커버리지 비교 대상은 `coverage_history.jsonl` 의 **오늘보다 앞선 가장 최근 날짜**
+  기록입니다. 같은 날 두 번째 실행은 그날 첫 실행이 아니라 전날 기록과 비교합니다.
 - 첫 실행에서 이미 24시간 초과 잔량이 있으면 알립니다(비교 대상이 없는 상태를
   정상으로 보지 않습니다).
 
@@ -160,6 +190,7 @@ uv run python scripts/load_method_reclass.py .cache/judge_daily/retry.jsonl --ex
 | 잔량 추이 | `data/judge_daily/state.json` 과 `scripts/report_judge_freshness.py` |
 | 실패 상세 | `data/judge_daily/failures_*.json`, 워커 로그(`공고 판정 예외`) |
 | 알림 발신 | 웹훅 수신 로그, `state.json` 의 `alert_reason` |
+| 키 커버리지 이력 | `data/judge_daily/coverage_history.jsonl`, 분모 제외 결정은 `config/core4_coverage_exclusions.yaml` |
 
 ---
 
@@ -181,6 +212,21 @@ uv run python scripts/load_method_reclass.py .cache/judge_daily/retry.jsonl --ex
 | `test_cron_registers_two_daily_runs` | 두 번 등록·1시간 타임아웃·기동 시 미실행 |
 | `test_apply_judge_results_isolates_invalid_record` | 레코드 하나 오류가 전체를 막지 않음 |
 
+키 커버리지 이력과 하락 알림은 `tests/test_improve_test_guard_20261216.py` 가 고정합니다.
+
+| 시험 | 확인하는 것 |
+| --- | --- |
+| `test_exclusions_config_marks_decided_notices` | 분모 제외 결정 6건과 사유 종류 |
+| `test_coverage_subtracts_decided_exclusions_from_denominator` | 분모 제외·사유별 집계·키 없음 목록 |
+| `test_coverage_counts_key_from_any_order_and_any_rule_version` | 어느 차수·어느 규칙 버전의 키든 셈 |
+| `test_coverage_omits_missing_keys_at_full_coverage` | 100% 면 키 없음 목록 없음 |
+| `test_record_coverage_history_flags_drop_against_previous_day` | 전날 대비 하락 표시, 같은 날 두 번째 실행은 전날과 비교 |
+| `test_run_judge_daily_records_key_coverage_history` | 판정 고리 끝에 이력 한 줄 기록 |
+| `test_run_judge_daily_survives_coverage_failure` | 커버리지 실패가 판정을 막지 않음 |
+| `test_alert_reason_flags_key_coverage_drop` | 하락 시 알림 사유와 본문 |
+| `test_task_notifies_when_key_coverage_drops` | 기존 notifier 1회 발신 |
+
 ```bash
 uv run pytest tests/test_judge_daily_20261216.py -q
+uv run pytest tests/test_improve_test_guard_20261216.py -q
 ```
