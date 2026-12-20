@@ -16,6 +16,7 @@ import importlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -406,6 +407,8 @@ class _PeriodCarry:
     def context(self, sentence: str) -> str:
         if _copilot_risk._PERIOD_ANCHOR_RE.search(sentence):
             return sentence
+        if _FULL_YEAR_RANGE_RE.search(sentence):
+            return sentence
         parts = [part for part in (self._heading, *self._cells, self._values) if part]
         if not _is_period_fragment(sentence.strip()):
             parts.append(sentence)
@@ -552,11 +555,131 @@ def _scan_sentence(
         predicate = spec.predicate
         if predicate is None:
             continue
-        rule = _copilot_risk._CLAUSE_PREDICATES[predicate]
+        rule = _RULE_OVERRIDES.get(predicate) or _copilot_risk._CLAUSE_PREDICATES[predicate]
         finding = rule(target, unit, contract_kind, contract_scope, baselines)
         if finding is not None:
             findings.append(finding)
     return findings
+
+
+_BUDGET_SCOPE_RE = re.compile(r"예산\s*의?\s*범위\s*내에서")
+_BUDGET_AMOUNT_CHANGE_RE = re.compile(r"계약금액\s*[을를]\s*[^,.;。]{0,10}(?:변경|조정)")
+_FULL_YEAR_RANGE_RE = re.compile(
+    r"(?P<year>20\d{2})\s*\.\s*1\s*\.\s*1\s*\.?\s*[~\uff5e\u223c\u301c]\s*12\s*\.\s*31\s*\.?"
+)
+_BUDGET_CHANGE_LEGAL_MARKERS = (
+    "제23조",
+    "회계연도",
+    "예산배정 전",
+    "예산 배정 전",
+    "예산 확정 전",
+    "예산확정 전",
+    "예산이 확정되지",
+    "발주예정예산",
+    "발주 예정 예산",
+    "발주예산",
+    "발주 예산",
+    "지방의회",
+)
+
+
+def _extended_delay_penalty(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """지체배상금 동의어를 지체상금과 같은 비율 조항으로 읽습니다."""
+    rule = _copilot_risk._CLAUSE_PREDICATES["_delay_penalty"]
+    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if "지체배상" not in sentence and "지체 배상" not in sentence:
+        return None
+    value = _copilot_risk._per_mille_rate(sentence)
+    if value is None:
+        return None
+    baseline = baselines.get(
+        (DELAY_PENALTY, contract_scope, _copilot_risk._DELAY_KIND_KEYS[contract_kind])
+    )
+    level, message = _copilot_risk._compare(value, baseline)
+    return _finding(
+        DELAY_PENALTY,
+        unit,
+        sentence,
+        value=value,
+        unit_name="per_mille_per_day",
+        baseline=baseline,
+        level=level,
+        message=message,
+    )
+
+
+def _extended_period(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """한글 기간 어구가 사라진 PDF에서도 연도 생략 연간 범위를 읽습니다."""
+    rule = _copilot_risk._CLAUSE_PREDICATES["_period"]
+    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    matched = _FULL_YEAR_RANGE_RE.search(sentence)
+    if matched is None:
+        return None
+    year = int(matched.group("year"))
+    days = Decimal((date(year, 12, 31) - date(year, 1, 1)).days + 1)
+    return _finding(
+        PERIOD,
+        unit,
+        matched.group(0).strip(),
+        value=days,
+        unit_name="days",
+        baseline=None,
+        level="info",
+        message=PERIOD_NO_BASELINE,
+    )
+
+
+def _extended_unilateral_change(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """확정 예산 범위 내 계약금액 변경을 법정 예산 조정 문구와 구분합니다."""
+    rule = _copilot_risk._CLAUSE_PREDICATES["_unilateral_change"]
+    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if _BUDGET_SCOPE_RE.search(sentence) is None:
+        return None
+    if _BUDGET_AMOUNT_CHANGE_RE.search(sentence) is None or "수 있" not in sentence:
+        return None
+    if any(marker in sentence for marker in _BUDGET_CHANGE_LEGAL_MARKERS):
+        return None
+    return _finding(
+        UNILATERAL_CHANGE,
+        unit,
+        sentence,
+        value=None,
+        unit_name="",
+        baseline=None,
+        level="caution",
+        message=_copilot_risk.UNILATERAL_MESSAGE,
+    )
+
+
+_RULE_OVERRIDES = {
+    "_delay_penalty": _extended_delay_penalty,
+    "_period": _extended_period,
+    "_unilateral_change": _extended_unilateral_change,
+}
 
 
 def _decimal(raw: str) -> Decimal:
