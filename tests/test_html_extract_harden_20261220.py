@@ -18,6 +18,10 @@ UTF16BE_HTML = FIXTURE_DIR / "utf16be_notice.utf16"
 MISMATCH_UTF8_CP949 = FIXTURE_DIR / "charset_utf8_cp949.html"
 MISMATCH_UTF8_CP949_PLAIN = FIXTURE_DIR / "charset_utf8_cp949_plain.html"
 MISMATCH_EUCKR_UTF8 = FIXTURE_DIR / "charset_euckr_utf8.html"
+NORMAL_CP949_SYMBOLS = FIXTURE_DIR / "normal_cp949_symbols.html"
+NORMAL_CP949_COMPAT_HANJA = FIXTURE_DIR / "normal_cp949_compat_hanja.html"
+NORMAL_CP949_HANJA_SYMBOLS = FIXTURE_DIR / "normal_cp949_hanja_symbols.html"
+NORMAL_UTF8_HANJA_SYMBOLS = FIXTURE_DIR / "normal_utf8_hanja_symbols.html"
 
 
 def test_utf16_le_bom_html_is_detected_and_extracted() -> None:
@@ -118,3 +122,50 @@ def test_declared_euckr_charset_with_utf8_bytes_falls_back() -> None:
     units = extract_text(data, "공고문.html")
 
     assert [unit.text for unit in units] == ["채권 추심"]
+
+
+def test_normal_cp949_with_ks_symbols_is_not_rejected() -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = NORMAL_CP949_SYMBOLS.read_bytes()
+
+    units = extract_text(data, "공고문.html")
+
+    assert [unit.text for unit in units] == [
+        "적용 기준 §12, 온도 °C, 허용오차 ±5%, 배율 ×2, 눈금 ¤ 표기",  # noqa: RUF001
+    ]
+
+
+def test_normal_cp949_with_compat_hanja_is_not_rejected() -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = NORMAL_CP949_COMPAT_HANJA.read_bytes()
+    assert data.decode("cp949").count("豈") == 1
+
+    units = extract_text(data, "공고문.html")
+
+    assert [unit.text for unit in units] == [
+        "입찰 공고 제2026-123호, 공고기관 豈 담당관실, 계약 금액 삼천만원.",
+    ]
+
+
+def test_normal_cp949_with_hanja_and_symbols_is_not_rejected() -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = NORMAL_CP949_HANJA_SYMBOLS.read_bytes()
+
+    units = extract_text(data, "공고문.html")
+
+    assert [unit.text for unit in units] == ["공고문 公告文, 추정가격 三千萬원, 기준 §12 및 ±5%"]
+
+
+def test_normal_utf8_with_hanja_and_symbols_keeps_original_text() -> None:
+    from src.app.services.attachments.extract import extract_text
+
+    data = NORMAL_UTF8_HANJA_SYMBOLS.read_bytes()
+
+    units = extract_text(data, "공고문.html")
+
+    assert [unit.text for unit in units] == [
+        "공고문 公告文 豈, 적용 기준 §12, 온도 °C, 허용오차 ±5%, 배율 ×2, 눈금 ¤ 표기",  # noqa: RUF001
+    ]

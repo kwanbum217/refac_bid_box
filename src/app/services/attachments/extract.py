@@ -18,6 +18,7 @@ import logging
 import re
 import time
 import zipfile
+from functools import lru_cache
 from html.parser import HTMLParser
 from xml.etree.ElementTree import (
     Element,  # nosec B405 - 타입 표기 전용이며 실제 파싱은 defusedxml 로 합니다
@@ -108,12 +109,13 @@ _HTML_CHARSET_ALIASES = {
     "x-windows-949": "cp949",
 }
 _HTML_WHITESPACE_RE = re.compile(r"\s+")
-# 선언 charset 과 실제 바이트가 다를 때 잘못 읽은 텍스트를 걸러내는 기준입니다.
-# 치환 문자(U+FFFD), C1 제어 문자, CJK 호환 표의 문자는 즉시 깨진 것으로 보고,
-# 라틴-1/확장·그리스·키릴·한자 문자는 비ASCII 문자 중 비율로 판단합니다.
-_HTML_ALWAYS_BROKEN_CHAR_RE = re.compile(r"[\ufffd\u0080-\u009f\uf900-\ufaff]")
-_HTML_SUSPICIOUS_CHAR_RE = re.compile(r"[\u00a0-\u024f\u0370-\u04ff\u3400-\u4dbf\u4e00-\u9fff]")
-_HTML_MOJIBAKE_MIN_COUNT = 2
+# 선언 charset 과 실제 바이트가 다를 때 잘못 읽은 흔적을 판정하는 기준입니다.
+# 치환 문자(U+FFFD)와 C1 제어 문자는 즉시 깨진 것으로 봅니다. 그 밖에는 한글 음절이
+# 아닌 비ASCII 문자 가운데 cp949 로 표현할 수 없는 문자(잘못된 디코드에서만 생기는
+# 문자)를 깨짐 후보로 세어 한글 음절 대비 비율로 판단합니다. KS X 1001 기호와
+# 호환용 한자(U+F900~U+FAFF)처럼 cp949 정상 문자는 깨짐 후보에 넣지 않습니다.
+_HTML_ALWAYS_BROKEN_CHAR_RE = re.compile(r"[\ufffd\u0080-\u009f]")
+_HTML_MOJIBAKE_MIN_COUNT = 1
 _HTML_MOJIBAKE_RATIO = 0.2
 _HTML_SIGNATURE_RE = re.compile(r"^(?:<!doctype\s+html|<html(?=[\s/>]|$))", re.IGNORECASE)
 _HTML_BLOCK_TAGS = frozenset(
@@ -277,23 +279,67 @@ def _html_declared_charset(data: bytes) -> str | None:
     return name
 
 
+def _html_is_hangul(code: int) -> bool:
+    return (
+        0xAC00 <= code <= 0xD7A3
+        or 0x1100 <= code <= 0x11FF
+        or 0x3130 <= code <= 0x318F
+        or 0xA960 <= code <= 0xA97F
+        or 0xD7B0 <= code <= 0xD7FF
+    )
+
+
+@lru_cache(maxsize=4096)
+def _html_is_cp949_char(char: str) -> bool:
+    """cp949 로 표현 가능한 문자인지 판정합니다(KS 기호·한자 포함)."""
+    try:
+        char.encode("cp949")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _html_text_profile(text: str) -> tuple[bool, int, int, int]:
+    """(즉시 깨짐, 한글 수, 비ASCII 비한글 수, 깨짐 후보 수)를 돌려줍니다."""
+    hard_broken = _HTML_ALWAYS_BROKEN_CHAR_RE.search(text) is not None
+    hangul = 0
+    other = 0
+    suspicious = 0
+    for char in text:
+        code = ord(char)
+        if code <= 0x7F:
+            continue
+        if _html_is_hangul(code):
+            hangul += 1
+            continue
+        other += 1
+        if not _html_is_cp949_char(char):
+            suspicious += 1
+    return hard_broken, hangul, other, suspicious
+
+
 def _html_text_looks_broken(text: str) -> bool:
     """잘못된 인코딩으로 읽은 흔적이 있는지 판정합니다."""
-    if _HTML_ALWAYS_BROKEN_CHAR_RE.search(text):
+    hard_broken, hangul, other, suspicious = _html_text_profile(text)
+    if hard_broken:
         return True
-    non_ascii = [char for char in "".join(text.split()) if ord(char) > 0x7F]
-    if not non_ascii:
+    if other == 0 or suspicious < _HTML_MOJIBAKE_MIN_COUNT:
         return False
-    suspicious = sum(1 for char in non_ascii if _HTML_SUSPICIOUS_CHAR_RE.match(char))
-    if suspicious < _HTML_MOJIBAKE_MIN_COUNT:
-        return False
-    return suspicious / len(non_ascii) >= _HTML_MOJIBAKE_RATIO
+    return suspicious / (hangul + suspicious) >= _HTML_MOJIBAKE_RATIO
+
+
+def _html_text_quality(text: str) -> tuple[bool, bool, int, int]:
+    """후보 디코드 품질 키. 클수록 좋으며 동률이면 앞선 후보를 고릅니다."""
+    hard_broken, hangul, other, _ = _html_text_profile(text)
+    return (not hard_broken, not _html_text_looks_broken(text), hangul, -other)
 
 
 def _decode_html(data: bytes) -> str:
-    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 HTML 바이트를 읽습니다.
+    """meta charset, BOM, utf-8, cp949(euc-kr) 순으로 후보를 비교해 읽습니다.
 
-    어떤 후보로 읽은 결과에 치환 문자나 깨진 한글이 있으면 다음 후보로 넘어갑니다.
+    선언 charset 으로 읽은 결과에 치환 문자·C1 제어·한글 대비 깨짐 후보 비율 같은
+    강한 깨짐 신호가 있으면 다른 후보와 견줘 더 나은 결과를 고릅니다. 어떤 후보도
+    디코드하지 못하면 utf-8 대체 문자 디코드로 돌아갑니다.
     """
     candidates: list[str] = []
     declared = _html_declared_charset(data)
@@ -305,6 +351,8 @@ def _decode_html(data: bytes) -> str:
         candidates.append("utf-16")
     candidates.extend(("utf-8", "cp949"))
     seen: set[str] = set()
+    best_text: str | None = None
+    best_quality: tuple[bool, bool, int, int] | None = None
     for encoding in candidates:
         if encoding in seen:
             continue
@@ -313,9 +361,12 @@ def _decode_html(data: bytes) -> str:
             text = data.decode(encoding).lstrip("\ufeff")
         except (UnicodeDecodeError, LookupError):
             continue
-        if _html_text_looks_broken(text):
-            continue
-        return text
+        quality = _html_text_quality(text)
+        if best_quality is None or quality > best_quality:
+            best_text = text
+            best_quality = quality
+    if best_text is not None:
+        return best_text
     return data.decode("utf-8", "replace").lstrip("\ufeff")
 
 
