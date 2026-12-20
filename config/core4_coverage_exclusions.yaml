@@ -37,3 +37,7 @@ entries:
     decided_at: "2026-12-20"
     reason: not_eligible_screening
     note: "금융보안원 용역. 원문상 협상에 의한 계약이라 적격심사 모집단에서 뺀다(사용자 결정)."
+  - bid_ntce_no: "R26BK01344220"
+    decided_at: "2026-12-20"
+    reason: text_not_found
+    note: "재단법인 충북문화재단 용역. 최신 정정 차수 001 공고문이 수의계약 운영 요령을 인용하고 적격심사 기준을 지목하지 않아 분모에서 뺀다. 이전 차수 기준은 끌어오지 않는다(사용자 결정)."
