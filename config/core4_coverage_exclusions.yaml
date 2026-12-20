@@ -33,3 +33,7 @@ entries:
     decided_at: "2026-12-16"
     reason: not_eligible_screening
     note: "거제경찰서 청소용역. 결정 원문상 최저가 낙찰이라 적격심사 모집단에서 뺀다."
+  - bid_ntce_no: "R26BK01859078"
+    decided_at: "2026-12-20"
+    reason: not_eligible_screening
+    note: "금융보안원 용역. 원문상 협상에 의한 계약이라 적격심사 모집단에서 뺀다(사용자 결정)."
