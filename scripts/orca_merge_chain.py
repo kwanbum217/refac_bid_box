@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess  # nosec B404 - 호출부가 고정 인자 목록으로 Git·게이트만 실행합니다
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -371,15 +372,80 @@ def run_level1_gate(
     return f"verdict=pass tests={len(tests)}"
 
 
+def _base_is_ancestor_of_branch(repo: Path, base: str, branch: str) -> bool:
+    proc = _git(repo, "merge-base", "--is-ancestor", base, branch)
+    if proc.returncode in (0, 1):
+        return proc.returncode == 0
+    raise ChainError(
+        "full_suite",
+        f"{base} 와 {branch} 의 병합 기준 확인 실패: {_tail(proc.stderr or proc.stdout)}",
+    )
+
+
+def _remove_temp_merge_worktree(repo: Path, worktree: Path) -> None:
+    proc = _git(repo, "worktree", "remove", "--force", str(worktree))
+    if proc.returncode != 0:
+        shutil.rmtree(worktree, ignore_errors=True)
+    _git(repo, "worktree", "prune")
+    shutil.rmtree(worktree.parent, ignore_errors=True)
+
+
+def _prepare_merge_result_worktree(repo: Path, base: str, branch: str) -> Path:
+    """빌더 워크트리를 건드리지 않고 main 을 --no-commit 병합한 분리 워크트리를 만듭니다."""
+    tmp_root = Path(tempfile.mkdtemp(prefix="orca-merge-tree-"))
+    target = tmp_root / "wt"
+    add = _git(repo, "worktree", "add", "--detach", str(target), branch)
+    if add.returncode != 0:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise ChainError(
+            "full_suite",
+            f"병합 결과 트리 워크트리 생성 실패: {_tail(add.stderr or add.stdout)}",
+        )
+    merge = _git(target, "merge", "--no-commit", "--no-ff", base)
+    if merge.returncode != 0:
+        _git(target, "merge", "--abort")
+        _remove_temp_merge_worktree(repo, target)
+        raise ChainError(
+            "merge",
+            f"{branch} 를 {base} 에 병합하는 결과 트리 생성 실패: {_tail(merge.stderr or merge.stdout)}",
+        )
+    return target
+
+
 def run_full_suite_gate(
     repo: Path,
     worktree: Path,
+    base: str = "main",
+    branch: str = "",
     reuse_info: dict[str, Any] | None = None,
 ) -> str:
     script = repo / "scripts" / "premerge_full_suite_gate.py"
     if not script.exists():
         raise ChainError("full_suite", f"전량 시험 게이트 스크립트가 없습니다: {script}")
-    proc = _run([sys.executable, str(script), "--record"], cwd=worktree)
+    tree = "branch_tree"
+    run_cwd = worktree
+    temp_worktree: Path | None = None
+    conflict: ChainError | None = None
+    command = [sys.executable, str(script), "--record"]
+    if branch and not _base_is_ancestor_of_branch(repo, base, branch):
+        try:
+            temp_worktree = _prepare_merge_result_worktree(repo, base, branch)
+        except ChainError as exc:
+            if exc.step != "merge":
+                raise
+            # 병합 결과 트리를 만들 수 없는 충돌 브랜치는 기존처럼 브랜치 워크트리
+            # 기록만 남기고(병합 체인은 곧바로 merge 단계에서 멈춥니다) 기록 오류가
+            # 있으면 그 오류를 우선 보고합니다.
+            conflict = exc
+        else:
+            tree = "merge_tree"
+            run_cwd = temp_worktree
+            command.append("--merge-result-tree")
+    try:
+        proc = _run(command, cwd=run_cwd)
+    finally:
+        if temp_worktree is not None:
+            _remove_temp_merge_worktree(repo, temp_worktree)
     if proc.returncode != 0:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         summary = ""
@@ -394,6 +460,9 @@ def run_full_suite_gate(
     if reuse_info is not None:
         output = proc.stdout or ""
         reuse_info["reused"] = "(reused " in output or "기록 재사용" in output
+        reuse_info["tree"] = tree
+    if conflict is not None:
+        raise conflict
     return "full_suite_recorded"
 
 
@@ -789,10 +858,16 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 run_full_suite_gate,
                 repo,
                 worktree,
+                args.base,
+                branch,
                 reuse_info=premerge_reuse,
             )
             if premerge_reuse.get("reused"):
                 state["reused"]["premerge"] = True
+            premerge_tree = premerge_reuse.get("tree")
+            if premerge_tree:
+                state["timings"]["premerge_tree"] = premerge_tree
+                state["reused"]["premerge_tree"] = premerge_tree
             steps.append(
                 {
                     "branch": branch,
@@ -801,6 +876,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                     "detail": full_suite_summary,
                     "elapsed_seconds": premerge_elapsed,
                     "reused": bool(premerge_reuse.get("reused")),
+                    "tree": premerge_tree or "branch_tree",
                 }
             )
 
