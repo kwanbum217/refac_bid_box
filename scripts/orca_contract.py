@@ -505,7 +505,7 @@ _SUBPROCESS_ENV_DROP = frozenset(
         "GIT_CEILING_DIRECTORIES",
     }
 )
-_SUBPROCESS_ENV_DROP_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "LC_")
+_SUBPROCESS_ENV_DROP_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "LC_", "ORCA_")
 _DEFAULT_PATH_PARTS = (
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -523,9 +523,9 @@ def normalized_subprocess_env(
 ) -> dict[str, str]:
     """launchd 최소 환경과 로그인 셸 환경에서 같은 판정이 나오도록 자식 환경을 정리합니다.
 
-    호출자마다 다른 VIRTUAL_ENV, UV_RUN_RECURSION_DEPTH, GIT_* 설정, 로케일,
-    PYTHONPATH 를 제거하고 UTF-8 과 고정 로케일을 넣습니다. HOME 처럼 필요한
-    값은 호출자 환경을 보존합니다.
+    호출자마다 다른 VIRTUAL_ENV, UV_RUN_RECURSION_DEPTH, ORCA_* 식별 변수,
+    GIT_* 설정, 로케일, PYTHONPATH 를 제거하고 UTF-8 과 고정 로케일을 넣습니다.
+    HOME 처럼 필요한 값은 호출자 환경을 보존합니다.
     """
     env = dict(os.environ if base is None else base)
     for key in list(env):
