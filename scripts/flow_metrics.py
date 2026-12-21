@@ -200,8 +200,9 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _git_data(repo: Path, start: datetime, end: datetime) -> dict[str, Any]:
-    after = start.strftime("%Y-%m-%d")
-    before = end.strftime("%Y-%m-%d")
+    # git 은 날짜만 받으면 그날의 현재 시각으로 해석하므로 시각과 시간대까지 넘깁니다.
+    after = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    before = end.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     merge_lines = _git(
         repo,
         "log",
@@ -232,7 +233,7 @@ def _git_data(repo: Path, start: datetime, end: datetime) -> dict[str, Any]:
             }
         )
 
-    followup_until = (end + timedelta(days=7)).strftime("%Y-%m-%d")
+    followup_until = (end + timedelta(days=7)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     raw = _git(
         repo,
         "log",
