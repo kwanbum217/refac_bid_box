@@ -244,6 +244,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/auto_merge_launchd_env_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/av1_compare_stats_cost_accounting_20260910.md
   date: '2026-09-10'
   topic: 기타
@@ -714,7 +720,7 @@ documents:
   note: ''
 - path: docs/analysis/copilot_period_value_20261221.md
   date: '2026-12-21'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: 계약기간 값 불일치 3건을 괄호 명시 일수 우선, 12의 배수 개월 연수x365 환산, 슬래시 날짜 범위 포함 일수 규칙으로 맞춰 업종 정답 세트 period 값 일치 68/68과 10개 조항 정밀도·재현율 1.00을 유지했다. 첫 정답 세트는 동일하고 운영 첨부 스냅숏 diff는 의도 목록 밖 0건이다.
@@ -732,7 +738,7 @@ documents:
   note: ''
 - path: docs/analysis/copilot_risk_fn3_20261221.md
   date: '2026-12-21'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: 업종 정답 세트 미탐 3건(지체배상금 비율, 한글 손실 PDF 연도 생략 연간 기간, 확정 예산 범위 내 계약금액 변경)을 일반 패턴으로 보정해 10개 조항 정밀도·재현율 1.00 을 만들었다. 첫 정답 세트는 변화 없고 운영 첨부 스냅숏 diff 는 계약기간 5행만 늘어 모두 정답 방향이다.
@@ -1347,7 +1353,7 @@ documents:
   note: ''
 - path: docs/analysis/full_suite_parallel_20261221.md
   date: '2026-12-21'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''

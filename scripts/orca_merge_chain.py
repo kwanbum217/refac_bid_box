@@ -28,8 +28,17 @@ import subprocess  # nosec B404 - 호출부가 고정 인자 목록으로 Git·�
 import sys
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.orca_contract import normalized_subprocess_env
+except (ModuleNotFoundError, ImportError):
+    _repo_root = Path(__file__).resolve().parent.parent
+    if str(_repo_root) not in sys.path:
+        sys.path.insert(0, str(_repo_root))
+    from scripts.orca_contract import normalized_subprocess_env
 
 GIT_TIMEOUT_SEC = 3600
 COMMIT_TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:\s*(.+)$")
@@ -58,6 +67,41 @@ class ChainError(RuntimeError):
         super().__init__(detail)
         self.step = step
         self.detail = detail
+        self.meta: dict[str, Any] = {}
+
+
+def _branch_slug(branch: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch.strip()).strip("-")
+    return slug or "branch"
+
+
+def save_level1_failure_json(
+    repo: Path,
+    branch: str,
+    payload: dict[str, Any] | None,
+    raw_stdout: str,
+    now: datetime | None = None,
+) -> Path:
+    """Level 1 게이트 실패 JSON 전문을 주 저장소 .cache/merge_chain 에 남깁니다."""
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    path = repo / ".cache" / "merge_chain" / f"{stamp}_{_branch_slug(branch)}_level1.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if payload is not None:
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    else:
+        text = raw_stdout if raw_stdout.endswith("\n") else raw_stdout + "\n"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _stopped_payload(exc: ChainError, branch: str | None = None) -> dict[str, Any]:
+    stopped: dict[str, Any] = {
+        "branch": branch,
+        "step": exc.step,
+        "detail": exc.detail,
+    }
+    stopped.update(getattr(exc, "meta", None) or {})
+    return stopped
 
 
 def _run(
@@ -72,6 +116,7 @@ def _run(
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
+            env=normalized_subprocess_env(),
             timeout=timeout,
             check=False,
         )
@@ -306,7 +351,11 @@ def run_level1_gate(
             detail_parts.append(str(error_message))
         if payload is None:
             detail_parts.append(_tail(proc.stderr or proc.stdout))
-        raise ChainError("level1_gate", "; ".join(part for part in detail_parts if part))
+        gate_json_path = save_level1_failure_json(repo, branch, payload, proc.stdout or "")
+        detail_parts.append(f"gate_json={gate_json_path}")
+        exc = ChainError("level1_gate", "; ".join(part for part in detail_parts if part))
+        exc.meta["level1_gate_json"] = str(gate_json_path)
+        raise exc
     if reuse_info is not None:
         reused = False
         gates = payload.get("gates")
@@ -843,7 +892,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             )
         except ChainError as exc:
             state["ok"] = False
-            state["stopped"] = {"branch": branch, "step": exc.step, "detail": exc.detail}
+            state["stopped"] = _stopped_payload(exc, branch)
             steps.append(
                 {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
             )
@@ -920,7 +969,7 @@ def main(argv: list[str] | None = None) -> int:
             "remote": args.remote,
             "merged": [],
             "cleanup_pending": [],
-            "stopped": {"step": exc.step, "detail": exc.detail},
+            "stopped": _stopped_payload(exc),
             "steps": [],
         }
         if args.json:

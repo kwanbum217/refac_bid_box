@@ -39,6 +39,12 @@
     <string>/Users/kwanbum</string>
     <key>LANG</key>
     <string>ko_KR.UTF-8</string>
+    <key>LC_ALL</key>
+    <string>en_US.UTF-8</string>
+    <key>PYTHONUTF8</key>
+    <string>1</string>
+    <key>PYTHONIOENCODING</key>
+    <string>utf-8</string>
   </dict>
   <key>StartInterval</key>
   <integer>600</integer>

@@ -20,10 +20,12 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess  # nosec B404 - git 명령 실행용으로만 subprocess 를 가져옵니다
 import sys
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -480,6 +482,71 @@ def truncate(text: str, limit: int) -> str:
     return text[: limit - char_len(marker)] + marker
 
 
+_SUBPROCESS_ENV_DROP = frozenset(
+    {
+        "VIRTUAL_ENV",
+        "VIRTUAL_ENV_PROMPT",
+        "UV_RUN_RECURSION_DEPTH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_CONFIG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_COUNT",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+_SUBPROCESS_ENV_DROP_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "LC_", "ORCA_")
+_DEFAULT_PATH_PARTS = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+)
+
+
+def normalized_subprocess_env(
+    base: Mapping[str, str] | None = None,
+    *,
+    path_prepend: str | None = None,
+) -> dict[str, str]:
+    """launchd 최소 환경과 로그인 셸 환경에서 같은 판정이 나오도록 자식 환경을 정리합니다.
+
+    호출자마다 다른 VIRTUAL_ENV, UV_RUN_RECURSION_DEPTH, ORCA_* 식별 변수,
+    GIT_* 설정, 로케일, PYTHONPATH 를 제거하고 UTF-8 과 고정 로케일을 넣습니다.
+    HOME 처럼 필요한 값은 호출자 환경을 보존합니다.
+    """
+    env = dict(os.environ if base is None else base)
+    for key in list(env):
+        if key in _SUBPROCESS_ENV_DROP or key.startswith(_SUBPROCESS_ENV_DROP_PREFIXES):
+            env.pop(key, None)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["LANG"] = "en_US.UTF-8"
+    env["LC_ALL"] = "en_US.UTF-8"
+    env.setdefault("HOME", str(Path.home()))
+    raw_path = env.get("PATH", "")
+    parts = [part for part in raw_path.split(os.pathsep) if part]
+    for candidate in _DEFAULT_PATH_PARTS:
+        if candidate not in parts:
+            parts.append(candidate)
+    if path_prepend and path_prepend not in parts:
+        parts.insert(0, path_prepend)
+    env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
 def _run_git_command(repo: str | Path, args: list[str], timeout: int = 10) -> tuple[int, str, str]:
     """git 하위 명령을 실행하고 (returncode, stdout, stderr) 를 반환합니다.
 
@@ -494,6 +561,7 @@ def _run_git_command(repo: str | Path, args: list[str], timeout: int = 10) -> tu
             text=True,
             timeout=timeout,
             check=False,
+            env=normalized_subprocess_env(),
         )
         return proc.returncode, proc.stdout, proc.stderr
     except Exception as exc:
@@ -955,6 +1023,7 @@ def verify_verification_truth(
                     text=True,
                     timeout=effective_timeout,
                     check=False,
+                    env=normalized_subprocess_env(),
                 )
                 code = proc.returncode
                 stdout = proc.stdout

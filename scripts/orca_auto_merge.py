@@ -35,13 +35,13 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.orca_contract import parse_capsule_scalar
+    from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
     from scripts.validate_review_report import evaluate, parse_checklist
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
     if str(_repo_root) not in sys.path:
         sys.path.insert(0, str(_repo_root))
-    from scripts.orca_contract import parse_capsule_scalar
+    from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
     from scripts.validate_review_report import evaluate, parse_checklist
 
 EXIT_OK = 0
@@ -86,6 +86,7 @@ def _git(repo: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProce
             text=True,
             check=False,
             timeout=timeout,
+            env=normalized_subprocess_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(["git", *args], 1, "", str(exc))
@@ -827,6 +828,7 @@ def run_merge_chain(
     message: str | None = None,
     verify_commands: tuple[str, ...] = (DEFAULT_VERIFY,),
     archive_cache: bool = True,
+    capsule: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     script = repo / "scripts" / "orca_merge_chain.py"
     argv = [
@@ -841,6 +843,8 @@ def run_merge_chain(
         remote,
         "--json",
     ]
+    if capsule:
+        argv.extend(["--capsule", str(capsule)])
     for command in verify_commands:
         argv.extend(["--verify", command])
     if archive_cache:
@@ -855,9 +859,22 @@ def run_merge_chain(
             text=True,
             check=False,
             timeout=MERGE_CHAIN_TIMEOUT,
+            env=normalized_subprocess_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(argv, EXIT_FAILURE, "", str(exc))
+
+
+def merge_chain_capsule(candidate: dict[str, Any]) -> str | None:
+    """후보의 원 빌더 Capsule 경로를 병합 체인에 명시적으로 넘깁니다.
+
+    리뷰어 Task 가 같은 워크트리에서 실행되면 워크트리 orca.capsule 이 리뷰 Capsule
+    로 덮일 수 있습니다. 병합 체인이 워크트리 설정을 읽지 않도록 여기서 고정합니다.
+    """
+    raw = candidate.get("builder_capsule")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    return None
 
 
 def _merge_subject(repo: Path, branch: str) -> str:
@@ -1233,6 +1250,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 message=message,
                 verify_commands=(DEFAULT_VERIFY,),
                 archive_cache=True,
+                capsule=merge_chain_capsule(candidate),
             )
             candidate["merge_exit_code"] = int(proc.returncode)
             candidate["merge_message"] = message
