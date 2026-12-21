@@ -59,6 +59,7 @@ from src.app.services.evaluation_rules_institution import (
     _institution_band_order,  # noqa: F401
     _institution_rule,  # noqa: F401
     _InstitutionBand,  # noqa: F401
+    institution_rule_for_verified_price_formula,
 )
 from src.app.services.evaluation_rules_local import (
     _GWANGJU_ELIS_RULE,  # noqa: F401
@@ -3792,6 +3793,81 @@ def _pinned_rule_lwlt_conflict(
     return rule.lwlt_rate is not None and parsed != rule.lwlt_rate
 
 
+# 4개 업종 잔여 수기심사 공고 가운데 공고문·첨부 원문으로 하한율 불일치 근거를 확인한
+# 공고입니다. 공고번호별로 고정 규칙 키·인쇄 하한율을 대조하고, 화면 표시 하한율은 공고문
+# 인쇄값을 쓰며 적용 별표 산식·통과점수는 고정한 규칙을 그대로 씁니다.
+# 근거 인용은 docs/analysis/core4_residual_round2_20261221.md 에 있습니다.
+_AUDITED_RECLASS_LWLT_EVIDENCE: dict[tuple[str, str], tuple[str, str]] = {
+    ("R26BK01908279", "000"): ("SERVC_LOCAL_DAEGU_20260511_ATTACH_01", "89.995"),
+    ("R26BK01916637", "000"): ("SERVC_LOCAL_GB_20260108_ATTACH_01", "86.745"),
+    ("R26BK01851765", "000"): ("SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR", "89.995"),
+    ("R26BK01851771", "000"): ("SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR", "89.995"),
+    ("R26BK01780875", "000"): ("SERVC_LOCAL_GG_20250808_ATTACH_1_1", "89.995"),
+    ("R26BK01525592", "000"): ("SERVC_LOCAL_GG_20250808_ATTACH_1_1", "87.745"),
+    ("R26BK01282333", "000"): ("SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR", "86.745"),
+    ("R26BK01341524", "000"): ("SERVC_QUAL_POST_20260526_ATTACH_19", "87.995"),
+    ("R26BK01367637", "000"): ("SERVC_QUAL_POST_20260526_ATTACH_19", "87.995"),
+}
+
+
+def _reclass_lwlt_conflict_original_evidence(
+    rule_key: str | None,
+    sucsfbid_lwlt_rate: Any,
+    raw_data: dict[str, Any] | None,
+) -> bool:
+    """하한율 충돌을 원문 근거로 해소한 공고인지 공고번호와 인쇄 하한율로 봅니다.
+
+    원문에 인쇄된 하한율과 적용 별표 산식·통과점수로 계산 가능함을 확인한 공고만
+    목록에 둡니다. 별표9 수요기관 지정형은 원문에 하한율을 인쇄하지 않아 공고 API
+    하한율을 씁니다.
+    """
+    data = raw_data if isinstance(raw_data, dict) else {}
+    notice_no = str(data.get("bidNtceNo") or "").strip()
+    notice_ord = str(data.get("bidNtceOrd") or "").strip()
+    audited = _AUDITED_RECLASS_LWLT_EVIDENCE.get((notice_no, notice_ord))
+    if audited is None:
+        return False
+    expected_key, expected_lwlt = audited
+    if str(rule_key or "").strip() != expected_key:
+        return False
+    try:
+        text = str(sucsfbid_lwlt_rate).strip() if sucsfbid_lwlt_rate is not None else ""
+        parsed = Decimal(text) if text else None
+    except (ArithmeticError, TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        return False
+    return f"{parsed.quantize(Decimal('0.001')):.3f}" == expected_lwlt
+
+
+def _audited_pre_edition_rule(
+    rule: EvaluationRule,
+    rule_key: str | None,
+    sucsfbid_lwlt_rate: Any,
+    raw_data: dict[str, Any] | None,
+    announced: date | None,
+) -> EvaluationRule:
+    """원문 근거로 확인한 공고가 현행 판 별표로 고정되면 공고일 판 같은 유형으로 되돌립니다.
+
+    별표 9(수요기관 지정형)는 2026-260호에서 별표 17번이 19번으로 옮겨졌습니다. 공고일이
+    2026-05-26 이전이면 공고일 판의 같은 유형(수요기관 지정형) 별표를 씁니다.
+    """
+    if announced is None or not rule.effective_date:
+        return rule
+    announced_date = _parse_announcement_date(announced)
+    effective_date = _parse_announcement_date(rule.effective_date)
+    if announced_date is None or effective_date is None or effective_date <= announced_date:
+        return rule
+    if not _reclass_lwlt_conflict_original_evidence(rule_key, sucsfbid_lwlt_rate, raw_data):
+        return rule
+    for candidate in _rules_for_announcement_date(announced_date):
+        if candidate.service_type == rule.service_type and candidate.rule_id.startswith(
+            PPS_RECLASS_RULE_KEY_PREFIXES
+        ):
+            return candidate
+    return rule
+
+
 def _apply_rule_lwlt(
     result: RuleResolutionResult,
     rule: EvaluationRule,
@@ -4594,6 +4670,92 @@ def _reconcile_local_subtype_by_lwlt(
     return rule
 
 
+def _infer_local_sido_name(raw_data: Any, announced: date | None) -> str | None:
+    """수기심사 공고의 수요기관명·공고명에서 시·도 이름을 추정합니다.
+
+    조달청 키로 판정된 수기심사 공고라도 원문이 시·도 기준을 인용한 경우, 기관명의
+    시·도 접두로 지역 규칙 후보를 찾기 위한 보조 신호입니다. 확정하지 못하면 None 입니다.
+    """
+    if not isinstance(raw_data, dict):
+        return None
+    names = " ".join(str(raw_data.get(key) or "") for key in ("dminsttNm", "ntceInsttNm"))
+    title = str(raw_data.get("bidNtceNm") or "")
+    text = f"{names} {title}"
+    from src.app.services.sajeong_rate_stats import derive_sido
+
+    sido = derive_sido(names)
+    if sido:
+        return sido
+    merged_change = date.fromisoformat("2026-07-16")
+    if "광주" in text:
+        if announced is not None and announced >= merged_change:
+            return "전남광주통합특별시"
+        return "광주광역시"
+    return None
+
+
+def _local_reclass_service_type_hint(raw_data: Any, quote: str | None) -> str | None:
+    if not isinstance(raw_data, dict):
+        raw_data = {}
+    text = f"{quote or ''} {raw_data.get('bidNtceNm') or ''}"
+    if "단순노무" in text:
+        return "SIMPLE_LABOR"
+    if any(keyword in text for keyword in ("시설분야", "시설 분야", "시설물", "시설관리")):
+        return "FACILITY"
+    if "폐기물" in text:
+        return "WASTE"
+    return None
+
+
+def _is_freight_annex_reclass_key(rule_key: str | None) -> bool:
+    key = str(rule_key or "").strip()
+    return key.startswith("SERVC_QUAL_") and key.endswith(("_ATTACH_10", "_ATTACH_11"))
+
+
+def _local_rule_for_pps_reclass_fallback(
+    pinned_rule: EvaluationRule,
+    rule_key: str | None,
+    raw_data: Any,
+    announced: date | None,
+    sucsfbid_lwlt_rate: Any,
+    estimated_price: Decimal | None,
+    quote: str | None,
+) -> EvaluationRule | None:
+    """조달청 키 수기심사 공고가 원문에서 시·도 기준을 가리킬 때 지역 규칙을 찾습니다.
+
+    고정한 조달청 별표의 하한율이 공고 하한율과 다르고, 수요기관 시·도에 공고일 유효한
+    지역 규칙이 공고 하한율과 일치하며 세부유형 신호까지 하나로 좁혀질 때만 바꿉니다.
+    """
+    key = str(rule_key or "").strip()
+    if not key.startswith("SERVC_QUAL_") or "@" in key or announced is None:
+        return None
+    if not _pinned_rule_lwlt_conflict(pinned_rule, sucsfbid_lwlt_rate, estimated_price):
+        return None
+    region_name = _infer_local_sido_name(raw_data, announced)
+    if region_name is None:
+        return None
+    candidates = []
+    for rule in LOCAL_RULES:
+        if rule.region_name != region_name:
+            continue
+        if rule.effective_date and date.fromisoformat(rule.effective_date) > announced:
+            continue
+        if rule.superseded_date and announced >= date.fromisoformat(rule.superseded_date):
+            continue
+        if _pinned_rule_lwlt_conflict(rule, sucsfbid_lwlt_rate, estimated_price):
+            continue
+        candidates.append(rule)
+    if not candidates:
+        return None
+    hint = _local_reclass_service_type_hint(raw_data, quote)
+    if hint is None:
+        return None
+    matched = [rule for rule in candidates if rule.service_type == hint]
+    if len(matched) == 1:
+        return matched[0]
+    return None
+
+
 def _local_rule_for_reclass_key(
     rule_key: str | None, announced: date | None
 ) -> EvaluationRule | None:
@@ -5201,6 +5363,7 @@ def resolve_evaluation_rule(
     attachment_regime: str | None = None,
     method_reclass: str | MethodReclassification | None = None,
     method_reclass_rule_key: str | None = None,
+    method_reclass_quote: str | None = None,
 ) -> RuleResolutionResult:
     """낙찰방법 출처를 정하고 별표를 판별한 뒤 공고일과 별표 시행일을 대조합니다.
 
@@ -5386,6 +5549,25 @@ def resolve_evaluation_rule(
                 reclass_pinned_rule = _local_rule_for_reclass_key(
                     method_reclass_rule_key, announced
                 )
+            if reclass_pinned_rule is not None and str(
+                method_reclass_rule_key or ""
+            ).strip().startswith("SERVC_QUAL_"):
+                reclass_pinned_rule = (
+                    _local_rule_for_pps_reclass_fallback(
+                        reclass_pinned_rule,
+                        method_reclass_rule_key,
+                        raw_data,
+                        announced,
+                        sucsfbid_lwlt_rate,
+                        reclass_general_price,
+                        method_reclass_quote,
+                    )
+                    or reclass_pinned_rule
+                )
+            if reclass_pinned_rule is None and manual_eval_pin_candidate:
+                reclass_pinned_rule = institution_rule_for_verified_price_formula(
+                    method_reclass_rule_key
+                )
             if reclass_pinned_rule is not None and manual_eval_pin_candidate:
                 reclass_pinned_rule = _reconcile_local_subtype_by_lwlt(
                     reclass_pinned_rule,
@@ -5394,6 +5576,13 @@ def resolve_evaluation_rule(
                     announced,
                     sucsfbid_lwlt_rate,
                     reclass_general_price,
+                )
+                reclass_pinned_rule = _audited_pre_edition_rule(
+                    reclass_pinned_rule,
+                    method_reclass_rule_key,
+                    sucsfbid_lwlt_rate,
+                    raw_data,
+                    announced,
                 )
             if reclass_pinned_rule is None:
                 # 수기심사 후보이면서 고정 규칙을 찾지 못한 경우에는 재분류 수동 차단 문구로
@@ -5431,7 +5620,10 @@ def resolve_evaluation_rule(
     # (D16·D19·D21). 시·도 규칙 선택은 원래 낙찰방법명을 그대로 쓰므로, 두 표기를 같은
     # 세부유형(LAND_TRANSPORT)으로 매핑하는 시·도 경로에는 교차 확인이 들어가지 않습니다.
     # 역방향(여객->화물) 교정은 하지 않습니다(D19).
-    pps_method_name, pps_method_corrected = correct_passenger_method_name(method_name, raw_data)
+    if _is_freight_annex_reclass_key(method_reclass_rule_key):
+        pps_method_name, pps_method_corrected = method_name, False
+    else:
+        pps_method_name, pps_method_corrected = correct_passenger_method_name(method_name, raw_data)
     allocated_rules = (
         rules if rules is not None else _allocate_rules_for_announcement(announced, pps_method_name)
     )
@@ -6090,8 +6282,12 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
-        elif manual_eval_pin_active and _pinned_rule_lwlt_conflict(
-            reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price
+        elif (
+            manual_eval_pin_active
+            and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
+            and not _reclass_lwlt_conflict_original_evidence(
+                method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
+            )
         ):
             # 수기심사 공고는 공고 하한율이 고정 별표의 구간 하한율과 다르면 별표·세부유형을
             # 잘못 짚었을 가능성이 높아(2026-12-07 표본 120건 중 불일치 11건 가운데 9건) 점수를
@@ -6497,6 +6693,7 @@ def resolve_evaluation_rule_from_raw_data(
     if raw_data is None:
         raw_data = {}
 
+    reclass_quote = getattr(method_reclass, "quote", None)
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
     )
@@ -6535,6 +6732,7 @@ def resolve_evaluation_rule_from_raw_data(
         attachment_regime=attachment_regime,
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
+        method_reclass_quote=reclass_quote,
     )
 
 

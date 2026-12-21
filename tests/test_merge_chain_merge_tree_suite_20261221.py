@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MERGE_CHAIN = PROJECT_ROOT / "scripts" / "orca_merge_chain.py"
 PREMERGE_GATE = PROJECT_ROOT / "scripts" / "premerge_full_suite_gate.py"
@@ -87,26 +89,36 @@ def _executable(path: Path, body: str) -> Path:
 
 
 def _write_fake_orca(bindir: Path) -> None:
+    if os.name == "nt":
+        script = bindir / "orca_impl.py"
+        script.write_text(FAKE_ORCA_BODY, encoding="utf-8")
+        (bindir / "orca.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        return
     _executable(
         bindir / "orca",
-        "#!/usr/bin/env python3\n"
-        "import json, os, subprocess, sys\n"
-        "from pathlib import Path\n"
-        "args = sys.argv[1:]\n"
-        "with Path(os.environ['FAKE_LOG']).open('a', encoding='utf-8') as fh:\n"
-        "    fh.write(json.dumps({'script': 'orca', 'argv': args}) + chr(10))\n"
-        "if args[:2] == ['worktree', 'rm']:\n"
-        "    selector = args[args.index('--worktree') + 1] if '--worktree' in args else ''\n"
-        "    wt = selector[5:] if selector.startswith('path:') else selector\n"
-        "    if wt:\n"
-        "        subprocess.run(\n"
-        "            ['git', '-C', os.environ['FAKE_REPO'], 'worktree', 'remove', '--force', wt],\n"
-        "            check=False,\n"
-        "        )\n"
-        "    print(json.dumps({'ok': True, 'result': {'removed': True}}))\n"
-        "    sys.exit(0)\n"
-        "print(json.dumps({'ok': True, 'result': {}}))\n",
+        FAKE_ORCA_BODY,
     )
+
+
+FAKE_ORCA_BODY = (
+    "#!/usr/bin/env python3\n"
+    "import json, os, subprocess, sys\n"
+    "from pathlib import Path\n"
+    "args = sys.argv[1:]\n"
+    "with Path(os.environ['FAKE_LOG']).open('a', encoding='utf-8') as fh:\n"
+    "    fh.write(json.dumps({'script': 'orca', 'argv': args}) + chr(10))\n"
+    "if args[:2] == ['worktree', 'rm']:\n"
+    "    selector = args[args.index('--worktree') + 1] if '--worktree' in args else ''\n"
+    "    wt = selector[5:] if selector.startswith('path:') else selector\n"
+    "    if wt:\n"
+    "        subprocess.run(\n"
+    "            ['git', '-C', os.environ['FAKE_REPO'], 'worktree', 'remove', '--force', wt],\n"
+    "            check=False,\n"
+    "        )\n"
+    "    print(json.dumps({'ok': True, 'result': {'removed': True}}))\n"
+    "    sys.exit(0)\n"
+    "print(json.dumps({'ok': True, 'result': {}}))\n"
+)
 
 
 def _merge_fixture(tmp_path: Path) -> dict[str, Any]:
@@ -241,6 +253,9 @@ def test_branch_containing_main_reuses_branch_tree_record(tmp_path: Path) -> Non
     assert event["argv"] == ["--record"]
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="PATH 의 가짜 uv 셸 스크립트는 Windows CreateProcess 가 찾지 못한다"
+)
 def test_record_merge_result_tree_marks_merge_tree(tmp_path: Path) -> None:
     fixture = _merge_fixture(tmp_path)
     repo = fixture["repo"]
