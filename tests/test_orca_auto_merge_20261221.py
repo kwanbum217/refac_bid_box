@@ -307,7 +307,11 @@ def test_pass_review_merges_with_chain_arguments(tmp_path, clean_env, monkeypatc
     assert notices[0][0] == "term_coord"
     assert "\n" not in notices[0][2]
     assert "kwanbum217/auto-pass" in notices[0][2]
-    result_files = list((repo / ".cache" / "orca_auto_merge").glob("*.json"))
+    result_files = [
+        path
+        for path in (repo / ".cache" / "orca_auto_merge").glob("*.json")
+        if path.name != clean_env.NOTIFY_STATE_FILENAME
+    ]
     assert len(result_files) == 1
     saved = json.loads(result_files[0].read_text(encoding="utf-8"))
     assert saved["status"] == "completed"
@@ -684,7 +688,11 @@ def test_precondition_failures_do_nothing(tmp_path, clean_env, monkeypatch, case
     assert payload["status"] == "noop"
     codes = [item["code"] for item in payload["preconditions"]["failures"]]
     assert expected_code in codes
-    result_files = list((repo / ".cache" / "orca_auto_merge").glob("*.json"))
+    result_files = [
+        path
+        for path in (repo / ".cache" / "orca_auto_merge").glob("*.json")
+        if path.name != clean_env.NOTIFY_STATE_FILENAME
+    ]
     assert len(result_files) == 1
     saved = json.loads(result_files[0].read_text(encoding="utf-8"))
     assert expected_code in [item["code"] for item in saved["preconditions"]["failures"]]

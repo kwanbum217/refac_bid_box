@@ -214,6 +214,17 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   으로 보고하라는 안내로 바꿉니다. 가드를 통과하면 카운터를 삭제합니다.
 - 지시문은 거부 시 stderr 의 실패를 고친 뒤 `orca_run_verification.py` 와 가드를
   다시 실행하라고 안내합니다.
+- `--dispatch-capability` 토큰이 없고 `.orca/dispatch_capabilities/<task_id>.capability`
+  기록도 해소하지 못하면, `orca orchestration worker-show --dispatch <dispatch_id> --json`
+  으로 자기 Dispatch 가 `worker-start` 감독 워커인지 확인합니다. `result.state` 가
+  감독 워커 상태(`starting`·`ready`·`start_unknown`·`stopping`·`stop_unknown`·`succeeded`·
+  `failed`·`stopped`·`abandoned`)이고 `dispatchId`·`taskId`·`terminal` 이 현재 전송
+  신원과 일치할 때만 capability 없이 전송합니다. 조회 실패·JSON 해석 불가·
+  `unsupervised` 상태·식별 불일치는 모두 기존처럼 종료 코드 2 로 거부합니다(fail-closed).
+- 실측(2026-12-21): `worker-start` 로 띄운 감독 워커(`ctx_6a10c4ad7eea`, `term_15e7e678-2994-4550-b816-54c0c6fd5abb`)에서
+  `orca orchestration worker-show --dispatch ... --json` 이 `state=ready` 와 일치하는 `taskId`·`terminal` 을
+  반환했고, `orca orchestration send --dispatch-capability` 없이 보낸 `--type status` 전송이 종료 코드 0 으로
+  접수되었습니다(`recordedOnTask=task_446297b0356a`).
 
 
 ---
@@ -261,8 +272,14 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   셸이 같은 판정을 내리게 합니다.
 - 단일 실행 잠금(fcntl 비차단 잠금, `.cache/orca_auto_merge.lock`)으로 중복 실행을
   거부하고, `--dry-run` 은 후보·판정만 출력하며, `--once` 는 한 실행에서 최대 한 건만
-  병합합니다. `--notify <코디네이터 핸들>` 을 주면 병합·실패마다
-  `orca orchestration send --to <핸들> --type status` 로 한 줄 알립니다.
+  병합합니다. `--notify <코디네이터 핸들>` 을 주면 병합 성공·병합 실패
+  (`merge_chain_failed` 등) 때는 항상 `orca orchestration send --to <핸들> --type status`
+  로 한 줄 알립니다. 선행 조건 미충족 noop·잠금 보유 같은 중단 상태는 직전 회차 상태와
+  같으면 알리지 않고, 선행 조건 실패 코드 집합이 바뀌거나 정상 상태로 복귀한 경우처럼
+  결과 상태가 달라졌을 때만 알립니다. 직전 상태는
+  `.cache/orca_auto_merge/notify_state.json` 에 저장하며, 상태 파일이 없거나 손상됐으면
+  fail-open 으로 한 번 알리고 상태 파일을 다시 기록합니다. 이전 알림 전송이 실패하면
+  상태 파일을 진행하지 않아 다음 회차에 다시 알립니다.
 - 결과는 `.cache/orca_auto_merge/<UTC>.json` 에 남깁니다. `reviews`(리뷰별 실효 판정),
   `candidates`(후보별 결정·사유·브랜치·병합 종료 코드), `merged`, `skipped`,
   `failures`, `preconditions`, `notifications` 를 포함합니다.
@@ -286,7 +303,8 @@ launchctl bootout gui/$(id -u)/com.refacbidbox.auto-merge
 ```
 
 실행 로그는 `.cache/orca_auto_merge/launchd.out.log` 와
-`.cache/orca_auto_merge/launchd.err.log`, 결과 JSON 은 `.cache/orca_auto_merge/` 에 남습니다.
+`.cache/orca_auto_merge/launchd.err.log`, 결과 JSON 과 알림 직전 상태
+(`notify_state.json`)는 `.cache/orca_auto_merge/` 에 남습니다.
 plist 환경에는 `PATH`, `HOME`, `LANG` 외에 `LC_ALL=en_US.UTF-8`,
 `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` 도 넣어 둡니다.
 

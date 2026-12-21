@@ -75,6 +75,19 @@ DISPATCH_CAPABILITY_PATTERN = re.compile(r"dcap_[A-Za-z0-9]+")
 DISPATCH_CAPABILITY_DIRNAME = "dispatch_capabilities"
 DISPATCH_IDENTITY_SUFFIX = ".identity"
 CAPSULE_ASSIGNEE_FIELDS = ("assignee_handle", "assignee")
+SUPERVISED_WORKER_DISPATCH_STATES = frozenset(
+    {
+        "starting",
+        "ready",
+        "start_unknown",
+        "stopping",
+        "stop_unknown",
+        "succeeded",
+        "failed",
+        "stopped",
+        "abandoned",
+    }
+)
 
 
 def mask_dispatch_capability(token: str) -> str:
@@ -173,6 +186,76 @@ def resolve_dispatch_capability(
         f"({cap_file}, 토큰={mask_dispatch_capability(stored)})"
     )
     return stored, provenance
+
+
+def run_orca_worker_show(dispatch_id: str, timeout: int = 30) -> tuple[int, str, str]:
+    """orca orchestration worker-show 로 Dispatch 감독 여부를 조회합니다."""
+    binary = os.environ.get("ORCA_BIN") or "orca"
+    argv = [binary, "orchestration", "worker-show", "--dispatch", dispatch_id, "--json"]
+    try:
+        proc = subprocess.run(  # nosec B603 - 고정 인자 목록으로 조회만 합니다
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 2, "", str(exc)
+
+
+def confirm_supervised_worker_dispatch(
+    dispatch_id: str,
+    *,
+    task_id: str | None = None,
+    terminal: str | None = None,
+) -> tuple[bool, str]:
+    """capability 없이도 감독 워커(worker-start) Dispatch 인지 확인합니다.
+
+    orca orchestration worker-show 결과가 감독 워커 상태이고 dispatchId·taskId·terminal 이
+    현재 전송 신원과 일치할 때만 확인으로 인정합니다. 조회 실패·해석 불가·unsupervised
+    상태·불일치는 모두 확인 불가로 돌려줍니다(fail-closed).
+    """
+    did = (dispatch_id or "").strip()
+    if not did:
+        return False, "dispatch_id 가 비어 감독 워커 여부를 확인할 수 없습니다."
+    code, stdout, stderr = run_orca_worker_show(did)
+    if code != 0:
+        detail = (stderr or stdout or "").strip()
+        return False, f"worker-show 조회 실패 (exit {code}): {detail}"
+    try:
+        payload = json.loads(stdout or "")
+    except (json.JSONDecodeError, ValueError):
+        return False, "worker-show 출력을 JSON 으로 해석하지 못했습니다."
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return False, "worker-show 가 실패 결과를 반환했습니다."
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return False, "worker-show 결과에 result 객체가 없습니다."
+    if str(result.get("dispatchId") or "").strip() != did:
+        return False, "worker-show 의 dispatchId 가 현재 Dispatch 와 다릅니다."
+    state = str(result.get("state") or "").strip().lower()
+    if state not in SUPERVISED_WORKER_DISPATCH_STATES:
+        return False, f"감독 워커 Dispatch 상태가 아닙니다 (state={state or '없음'})."
+    expected_task = (task_id or "").strip()
+    if expected_task:
+        reported_task = str(result.get("taskId") or "").strip()
+        if reported_task != expected_task:
+            return False, "worker-show 의 taskId 가 현재 Task 와 다릅니다."
+    expected_terminal = (terminal or "").strip()
+    if expected_terminal:
+        reported_terminal = str(result.get("terminal") or "").strip()
+        if reported_terminal != expected_terminal:
+            return (
+                False,
+                "worker-show 의 terminal 이 현재 전송 신원과 다릅니다.",
+            )
+    return (
+        True,
+        "orca orchestration worker-show 로 감독 워커 Dispatch 를 확인했습니다 "
+        f"(state={state}, terminal={expected_terminal or '미지정'})",
+    )
 
 
 def read_capsule_assignee(capsule_path: str | Path | None) -> str:
@@ -804,24 +887,36 @@ def main(argv: list[str] | None = None) -> int:
                 repo=repo_path,
             )
         except ValueError as exc:
-            sys.stderr.write(
-                f"오류 [orca_worker_done_guard]: dispatch capability 해소 실패: {exc}\n"
+            capability_error = str(exc)
+            supervised, supervised_detail = confirm_supervised_worker_dispatch(
+                resolved_dispatch,
+                task_id=task_id,
+                terminal=resolved_from,
             )
-            if args.json:
-                print(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "origin": "capability_missing",
-                            "violations": [str(exc)],
-                            "details": details,
-                            "exit_code": 2,
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
+            if not supervised:
+                reason = f"{capability_error} / 감독 워커 확인 불가: {supervised_detail}"
+                sys.stderr.write(
+                    f"오류 [orca_worker_done_guard]: dispatch capability 해소 실패: {reason}\n"
                 )
-            return 2
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "origin": "capability_missing",
+                                "violations": [reason],
+                                "details": details,
+                                "exit_code": 2,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                return 2
+            resolved_capability = ""
+            capability_provenance = [
+                f"dispatch capability 없이 감독 워커 Dispatch 확인으로 전송합니다 ({supervised_detail})"
+            ]
         identity_provenance.extend(capability_provenance)
         code, stdout, stderr = execute_orca_send(
             task_id=task_id,

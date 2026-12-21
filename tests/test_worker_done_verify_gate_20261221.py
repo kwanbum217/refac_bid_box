@@ -370,6 +370,44 @@ def test_non_list_verification_blocks_success_report(tmp_path: Path, monkeypatch
         assert "verification" in captured.err
 
 
+def test_verification_gate_still_blocks_supervised_worker_without_capability(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """capability 없는 감독 워커라도 검증 실패 보고는 worker-show 조회 전에 거부합니다."""
+    cap = tmp_path / "capsule.yaml"
+    report = tmp_path / "worker_done.json"
+    _write_capsule(cap)
+    _write_report(
+        report,
+        verification=[
+            {
+                "command": "uv run pytest tests/test_sample.py -q",
+                "result": "1 failed",
+                "exit_code": 1,
+                "executed": True,
+            }
+        ],
+    )
+    _stub_repo(monkeypatch)
+    captured_send: list[dict] = []
+    _stub_send(monkeypatch, captured_send)
+
+    def fail_worker_show(dispatch_id, timeout=30):
+        raise AssertionError("검증 실패는 worker-show 조회보다 먼저 거부되어야 합니다")
+
+    monkeypatch.setattr("scripts.orca_worker_done_guard.run_orca_worker_show", fail_worker_show)
+    argv = _guard_argv(cap, report, tmp_path)
+    capability_index = argv.index("--dispatch-capability")
+    del argv[capability_index : capability_index + 2]
+
+    code = main(argv)
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert captured_send == []
+    assert "verification" in captured.err
+
+
 def test_capsule_notice_mentions_guard_rejection_rerun(tmp_path: Path) -> None:
     """고지문은 가드 거부 시 실패를 고치고 검증과 가드를 다시 실행하라고 안내합니다."""
     from scripts.orca_taskctl import build_capsule_notice
