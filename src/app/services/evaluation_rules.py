@@ -59,6 +59,7 @@ from src.app.services.evaluation_rules_institution import (
     _institution_band_order,  # noqa: F401
     _institution_rule,  # noqa: F401
     _InstitutionBand,  # noqa: F401
+    institution_rule_for_verified_price_formula,
 )
 from src.app.services.evaluation_rules_local import (
     _GWANGJU_ELIS_RULE,  # noqa: F401
@@ -5384,6 +5385,10 @@ def resolve_evaluation_rule(
             if reclass_pinned_rule is None:
                 reclass_pinned_rule = _local_rule_for_reclass_key(
                     method_reclass_rule_key, announced
+                )
+            if reclass_pinned_rule is None and manual_eval_pin_candidate:
+                reclass_pinned_rule = institution_rule_for_verified_price_formula(
+                    method_reclass_rule_key
                 )
             if reclass_pinned_rule is not None and manual_eval_pin_candidate:
                 reclass_pinned_rule = _reconcile_local_subtype_by_lwlt(

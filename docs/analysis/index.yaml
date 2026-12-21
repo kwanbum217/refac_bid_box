@@ -4899,3 +4899,9 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치
+- path: docs/analysis/core4_inst_price_formula_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 기관 자체 기준 17건의 입찰가격 평점산식 원문 조사와 검증된 9종 기관 키 계산 지원
