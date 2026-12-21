@@ -437,6 +437,7 @@ def _lock_nonblocking(fd: int) -> None:
     if sys.platform == "win32":
         import msvcrt
 
+        os.lseek(fd, 0, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except OSError as exc:
@@ -468,10 +469,8 @@ def acquire_lock(repo: Path) -> Any | None:
     except OSError:
         handle.close()
         return None
-    handle.seek(0)
-    handle.truncate()
-    handle.write(f"pid={os.getpid()} started={_now_iso()}\n")
-    handle.flush()
+    info = path.with_name(path.name + ".info")
+    info.write_text(f"pid={os.getpid()} started={_now_iso()}\n", encoding="utf-8")
     return handle
 
 
