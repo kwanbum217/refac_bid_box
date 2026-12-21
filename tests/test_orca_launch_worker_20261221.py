@@ -590,6 +590,7 @@ def test_workspace_root_falls_back_when_orca_config_missing(
     _base_env(monkeypatch)
     monkeypatch.setattr(mod, "run_command", lambda *a, **k: _completed(["orca"], 1, stderr="down"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     main_repo = tmp_path / "project"
     main_repo.mkdir()
     assert mod.resolve_workspace_root(main_repo, None) == (
@@ -660,6 +661,6 @@ def test_prepare_command_options_match_target_script_parser(
     assert parsed_code == 0
     assert captured["worktree_path"] == worktree
     assert captured["main_repo_path"] == main_repo
-    assert str(captured["capsule_path"]) == ".orca/capsules/task_intent1/capsule.yaml"
+    assert Path(captured["capsule_path"]).as_posix() == ".orca/capsules/task_intent1/capsule.yaml"
     assert captured["check"] is False
     assert captured["with_sources"] is False
