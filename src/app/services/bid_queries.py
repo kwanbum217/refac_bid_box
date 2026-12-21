@@ -771,11 +771,14 @@ def qualification_calculation_block(
     method_reclass: MethodReclassification | str | None = None,
     method_reclass_rule_key: str | None = None,
 ) -> str | None:
-    """적격심사 점수를 계산할 수 없으면 사유 코드를, 계산할 수 있으면 None 을 돌려줍니다.
+    """화면에서 적격심사 계산 지원이 불가하면 사유 코드를, 가능하면 None 을 돌려줍니다.
 
-    분석 API 와 같은 두 조건만 봅니다. 규칙 판별이 차단되면 그 차단 코드가 사유이고,
-    차단되지 않았는데 예정가격 기준액이 없으면 NO_BASE_AMOUNT 입니다. DB 를 조회하지
-    않으므로 목록 한 페이지분이나 검색 문서 생성에 쓸 수 있습니다.
+    규칙 판별이 차단되면 그 차단 코드가 사유이고, 차단되지 않았는데 예정가격 기준액이
+    없으면 NO_BASE_AMOUNT 입니다. 예외로 순위별 고정점수형(`price_rank_scores`)은 저장된
+    재분류 판정이 그 순위표 규칙 키를 인용하면 화면의 순위별 가격점수 표·목표 총점 기준
+    최소 순위/가격점수 계산을 지원하므로 차단하지 않습니다(서버 가격 산식 역산은 하지
+    않습니다). DB 를 조회하지 않으므로 목록 한 페이지분이나 검색 문서 생성에 쓸 수
+    있습니다.
     """
     method_reclass_value = method_reclass
     _, method_reclass_rule_key = reclass_verdict_and_rule_key(
@@ -790,6 +793,18 @@ def qualification_calculation_block(
         method_reclass_rule_key=method_reclass_rule_key,
     )
     if rule.is_blocked:
+        if (
+            rule.block_reason_code == BLOCK_CODE_RANK_PRICE_SCORES
+            and rule.rule is not None
+            and rule.rule.price_rank_scores
+            and method_reclass_rule_key == rule.rule.rule_id
+        ):
+            # 저장된 재분류 판정이 순위표 규칙 키를 인용한 공고는 단일 금액 대신 화면에서
+            # 순위별 가격점수 표와 목표 총점 기준 최소 순위·가격점수 계산을 지원합니다.
+            reference = bid.prediction_reference_amount
+            if reference is None or reference <= 0:
+                return QUALIFICATION_BLOCK_NO_BASE_AMOUNT
+            return None
         return rule.block_reason_code or QUALIFICATION_BLOCK_UNKNOWN
     reference = bid.prediction_reference_amount
     if reference is None or reference <= 0:
@@ -803,13 +818,13 @@ def is_qualification_analyzable(
     method_reclass: MethodReclassification | str | None = None,
     method_reclass_rule_key: str | None = None,
 ) -> bool:
-    """공고 상세의 적격심사 분석(점수와 입찰가격 보완)이 계산되는지 단건 판정합니다.
+    """공고 상세의 적격심사 화면 계산 지원이 가능한지 단건 판정합니다.
 
-    분석 API 와 같은 두 조건을 봅니다. 규칙 판별이 차단되지 않고 예정가격 기준액이
-    있어야 합니다. DB 를 조회하지 않으므로 목록 한 페이지분이나 검색 문서 생성에
-    쓸 수 있습니다. '계산 가능만' qual 필터와 검색 문서의 qualification_analyzable 이
-    이 함수 하나를 씁니다. 적격심사 공고 여부(뱃지 대상)는 is_qualification_announcement
-    가 따로 정합니다.
+    규칙 판별이 차단되지 않고 예정가격 기준액이 있거나, 순위별 고정점수형처럼 화면
+    결정 지원 계산을 제공하는 규칙이면 참입니다. DB 를 조회하지 않으므로 목록 한
+    페이지분이나 검색 문서 생성에 쓸 수 있습니다. '계산 가능만' qual 필터와 검색 문서의
+    qualification_analyzable 이 이 함수 하나를 씁니다. 적격심사 공고 여부(뱃지 대상)는
+    is_qualification_announcement 가 따로 정합니다.
     DB 세션이 있는 호출부는 저장된 첨부 판별 갈래와 재분류 판정을 각각
     attachment_regime·method_reclass 로 넘기고, 없는 호출부는 넘기지 않습니다(None).
     재분류 판정이 인용 규칙 키를 함께 가진 경우(또는 method_reclass_rule_key 로
@@ -867,6 +882,24 @@ def qualification_rank_price_guidance(
         "scores": [
             {"rank": item.rank, "score": f"{item.score:.1f}"} for item in rule.price_rank_scores
         ],
+        "decision_support": {
+            "heading": "투찰 순위별 가격점수 표 · 최소 순위/점수 계산",
+            "input_note": (
+                "다른 업체 가격이 없으면 단일 투찰 금액을 정할 수 없습니다. "
+                "내 비가격 점수와 목표 총점을 입력하면 필요한 최소 가격점수와 "
+                "상위 순위 한계를 계산합니다."
+            ),
+            "non_price_label": "내 비가격 점수(기업신뢰도·업무수행능력·사업제안 합계)",
+            "target_label": "목표 총점(경쟁 예상 총점 등)",
+            "no_threshold_note": (
+                "원문에 통과점수가 없어 절대 최소 순위·점수 기준은 없습니다. "
+                "입력한 목표 총점에 도달하는 최소 순위와 가격점수만 계산합니다."
+            ),
+            "initial_result": (
+                "내 비가격 점수와 목표 총점을 입력하면 필요한 최소 순위와 "
+                "가격점수를 계산합니다. 추천 금액을 지어내지 않습니다."
+            ),
+        },
     }
 
 

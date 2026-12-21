@@ -3902,7 +3902,8 @@ BLOCK_CODE_NON_PRED_PRICE = "NON_PRED_PRICE"
 BLOCK_CODE_MANUAL_EVALUATION = "MANUAL_EVALUATION"
 # 입찰가격 배점을 순위별 고정점수로만 인쇄한 기관 기준(예: 주택관리공단 적격심사 세부기준
 # 2024.4)은 가격 산식도 통과점수·낙찰하한율도 없어 투찰률을 역산하지 않습니다. 화면에는
-# 순위별 가격점수만 안내하고 계산은 차단합니다.
+# 순위별 가격점수 표와 목표 총점 기준 최소 순위·가격점수 계산을 제공하고, 서버 가격 산식
+# 역산과 단일 금액 추천은 차단합니다.
 BLOCK_CODE_RANK_PRICE_SCORES = "RANK_PRICE_SCORES"
 # 입찰가격 평점이 없는 최저가 적격형 기관 기준(예: 한국해운조합 적격심사 기준표(안))은
 # 가격 산식이 없어 투찰률을 역산하지 않습니다. 사용자가 B·k·T 를 입력해도 계산하지 않고
@@ -5579,6 +5580,14 @@ def resolve_evaluation_rule(
             announced is None or _rule_applies_to_announcement(candidate_band_rule, announced)
         ):
             attachment_band = (candidate_band_rule, candidate_warning)
+    if (
+        institution_selected is not None
+        and institution_selected.price_rank_scores
+        and (not result.is_blocked and result.rule is not None)
+    ):
+        # 공고가 조달청 별표를 직접 인용해 이미 가격 산식 규칙이 잡힌 경우에는 기관 자체
+        # 순위표 규칙으로 덮지 않습니다(예: 주택관리공단 시설분야용역 적격심사).
+        institution_selected = None
     if institution_selected is not None:
         # 수요기관 기관 규칙을 확정했으므로 조달청 매칭 단계의 차단·경고를 기관 규칙 기준으로
         # 다시 적용합니다. 공고 하한율이 있으면 언제나 공고값이 우선합니다.

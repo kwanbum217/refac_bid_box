@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
-from typing import Literal
+from typing import Literal, Protocol
 
 # 소수점 4자리 반올림 단위 (가격비율 x 확정용)
 FOUR_DECIMALS = Decimal("0.0001")
@@ -856,4 +856,98 @@ def resolve_price_compensation(
         score_floor_amount=score_floor_amount,
         scenarios=tuple(scenario_rows),
         warnings=tuple(warnings),
+    )
+
+
+class _RankPriceScoreLike(Protocol):
+    """순위별 고정 가격점수 항목이 갖춰야 할 최소 인터페이스."""
+
+    rank: int
+    score: Decimal
+
+
+@dataclass(frozen=True)
+class RankPriceDecisionRow:
+    """순위별 가격점수와 사용자가 입력한 비가격 점수를 합산한 행."""
+
+    rank: int
+    price_score: Decimal
+    total_score: Decimal | None = None
+    meets_target: bool | None = None
+
+
+@dataclass(frozen=True)
+class RankPriceDecisionSupport:
+    """순위별 고정 가격점수형 공고의 의사결정 지원 계산 결과.
+
+    원문에 통과점수가 없으므로 절대 최소 기준을 만들지 않고, 사용자가 입력한
+    목표 총점과 비가격 점수에서 필요한 최소 가격점수와 상위 순위 한계만 계산합니다.
+    """
+
+    rows: tuple[RankPriceDecisionRow, ...]
+    non_price_score: Decimal | None
+    target_total: Decimal | None
+    required_price_score: Decimal | None
+    possible: bool | None
+    rank_limit: int | None
+    rank_limit_price_score: Decimal | None
+
+
+def calculate_rank_price_decision_support(
+    rank_price_scores: Sequence[tuple[int, Decimal] | _RankPriceScoreLike],
+    *,
+    non_price_score: Decimal | None = None,
+    target_total: Decimal | None = None,
+) -> RankPriceDecisionSupport:
+    """투찰 순위별 가격점수 표와 목표 총점에 필요한 최소 순위·가격점수를 계산합니다.
+
+    다른 업체 가격이 없으면 단일 투찰 금액을 정할 수 없으므로 금액을 만들지 않습니다.
+    필요한 최소 가격점수는 목표 총점에서 사용자 비가격 점수를 뺀 값이고, rank_limit 는
+    그 가격점수 이상을 받는 가장 낮은 순위(숫자가 큰 순위)입니다. 상위 rank_limit 순위
+    안에 들면 목표 총점을 충족합니다.
+    """
+    entries: list[tuple[int, Decimal]] = []
+    for item in rank_price_scores:
+        if isinstance(item, tuple):
+            rank, score = item
+        else:
+            rank, score = item.rank, item.score
+        entries.append((rank, score))
+    rows: list[RankPriceDecisionRow] = []
+    required_score: Decimal | None = None
+    if non_price_score is not None and target_total is not None:
+        required_score = max(Decimal("0"), target_total - non_price_score)
+    for rank, price_score in sorted(entries, key=lambda pair: pair[0]):
+        total_score = non_price_score + price_score if non_price_score is not None else None
+        meets_target = (
+            total_score >= target_total
+            if total_score is not None and target_total is not None
+            else None
+        )
+        rows.append(
+            RankPriceDecisionRow(
+                rank=rank,
+                price_score=price_score,
+                total_score=total_score,
+                meets_target=meets_target,
+            )
+        )
+    possible: bool | None = None
+    rank_limit: int | None = None
+    rank_limit_price_score: Decimal | None = None
+    if required_score is not None:
+        qualifying = [row for row in rows if row.price_score >= required_score]
+        possible = bool(qualifying)
+        if qualifying:
+            limit_row = max(qualifying, key=lambda row: row.rank)
+            rank_limit = limit_row.rank
+            rank_limit_price_score = limit_row.price_score
+    return RankPriceDecisionSupport(
+        rows=tuple(rows),
+        non_price_score=non_price_score,
+        target_total=target_total,
+        required_price_score=required_score,
+        possible=possible,
+        rank_limit=rank_limit,
+        rank_limit_price_score=rank_limit_price_score,
     )

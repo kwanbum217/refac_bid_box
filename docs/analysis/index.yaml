@@ -4899,3 +4899,9 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치
+- path: docs/analysis/core4_rank_price_scores_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 적격심사 순위별 가격점수 12건의 원문 산식 유형 판정과 화면 계산 지원(7건 조달청 별표2 산식 전환·5건 순위표 결정 지원 계산)
