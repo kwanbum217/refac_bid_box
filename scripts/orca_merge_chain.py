@@ -10,10 +10,13 @@
 4. 규칙 검증(`validate_agent_rules.py`). 판정 승격 브랜치에서 source_commit
    뒤처짐 하나로만 실패하면 push 없이 `state_refresh_required` 로 멈춤
 5. 원격 main 푸시
-6. 워크트리 `.orca/` 증거 보관 뒤 워크트리·브랜치 정리
+6. 원격 작업 브랜치 정리(푸시 성공 뒤에만, origin/<base> 에 병합된 브랜치만 삭제)
+7. 워크트리 `.orca/` 증거 보관 뒤 워크트리·브랜치 정리
 
-5단계 푸시가 성공한 브랜치는 6단계 정리가 실패해도 `merged` 에 남기고 정리 실패는
+5단계 푸시가 성공한 브랜치는 7단계 정리가 실패해도 `merged` 에 남기고 정리 실패는
 `cleanup_pending` 으로 구분해 보고합니다. 정리만 실패한 경우 종료 코드는 3 입니다.
+6단계 원격 브랜치 삭제는 실패해도 병합을 실패로 바꾸지 않고 결과 JSON 의
+`remote_branch_cleanup` 에 사유를 남깁니다.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_CLEANUP_PENDING = 3
+PROTECTED_REMOTE_BRANCHES = frozenset({"main", "master"})
 PROMOTION_SOURCE_HINT = (
     "승격 브랜치 병합 커밋에서는 CURRENT_STATE 를 갱신하지 않습니다. "
     "코디네이터 브랜치로 돌아가 docs/context/CURRENT_STATE.md 의 source_commit 을 "
@@ -619,6 +623,68 @@ def push_base(repo: Path, remote: str, base: str) -> None:
         raise ChainError("push", f"push 실패: {_tail(combined)}")
 
 
+def cleanup_remote_branch(
+    repo: Path,
+    remote: str,
+    base: str,
+    branch: str,
+    *,
+    active_branches: set[str] | None = None,
+) -> dict[str, Any]:
+    """푸시 뒤 origin/<base> 에 병합된 원격 작업 브랜치만 삭제합니다.
+
+    실패해도 예외를 던지지 않고 사유를 담은 기록을 돌려줍니다. 원격에 브랜치가
+    없거나 미병합이거나 보호 대상(기준·main·master·활성 워크트리)이면 건너킵니다.
+    """
+    entry: dict[str, Any] = {
+        "branch": branch,
+        "status": "skipped",
+        "reason": "",
+        "detail": "",
+    }
+    if branch in PROTECTED_REMOTE_BRANCHES or branch == base:
+        entry["reason"] = "protected_branch"
+        return entry
+    if active_branches and branch in active_branches:
+        entry["reason"] = "active_worktree"
+        return entry
+    try:
+        fetch = _git(repo, "fetch", "--prune", remote)
+        if fetch.returncode != 0:
+            entry["status"] = "failed"
+            entry["reason"] = "fetch_failed"
+            entry["detail"] = _tail(fetch.stderr or fetch.stdout)
+            return entry
+        remote_ref = f"refs/remotes/{remote}/{branch}"
+        if _git(repo, "rev-parse", "--verify", "--quiet", remote_ref).returncode != 0:
+            entry["reason"] = "remote_branch_missing"
+            return entry
+        base_ref = f"refs/remotes/{remote}/{base}"
+        ancestor = _git(repo, "merge-base", "--is-ancestor", remote_ref, base_ref)
+        if ancestor.returncode == 1:
+            entry["reason"] = "not_merged"
+            return entry
+        if ancestor.returncode != 0:
+            entry["status"] = "failed"
+            entry["reason"] = "merge_check_failed"
+            entry["detail"] = _tail(ancestor.stderr or ancestor.stdout)
+            return entry
+        delete = _git(repo, "push", remote, "--delete", branch)
+        if delete.returncode != 0:
+            entry["status"] = "failed"
+            entry["reason"] = "delete_failed"
+            entry["detail"] = _tail(delete.stderr or delete.stdout)
+            return entry
+    except ChainError as exc:
+        entry["status"] = "failed"
+        entry["reason"] = "git_error"
+        entry["detail"] = exc.detail
+        return entry
+    entry["status"] = "deleted"
+    entry["reason"] = "merged_into_remote_base"
+    return entry
+
+
 def _is_worker_env_file(path: Path) -> bool:
     """orca_prepare_worktree.py 가 만든 최소 .env 인지 첫 줄 머리말로 판별합니다."""
     try:
@@ -798,6 +864,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
         "remote": args.remote,
         "merged": [],
         "cleanup_pending": [],
+        "remote_branch_cleanup": [],
         "stopped": None,
         "steps": [],
         "timings": {
@@ -931,6 +998,31 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             )
             state["merged"].append(branch)
 
+            if getattr(args, "keep_remote_branch", False):
+                remote_entry: dict[str, Any] = {
+                    "branch": branch,
+                    "status": "skipped",
+                    "reason": "keep_remote_branch",
+                    "detail": "",
+                }
+            else:
+                remote_entry = cleanup_remote_branch(
+                    repo,
+                    args.remote,
+                    args.base,
+                    branch,
+                    active_branches={name for name in worktrees if name != branch},
+                )
+            state["remote_branch_cleanup"].append(remote_entry)
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "remote_cleanup",
+                    "status": remote_entry["status"],
+                    "detail": remote_entry.get("reason", ""),
+                }
+            )
+
             try:
                 evidence_target, cleanup_elapsed = _timed_step(
                     state,
@@ -1018,6 +1110,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Level 1 게이트에 --allow-rework-round-exceed 를 전달해 리뷰 회차 상한을 승인합니다",
     )
+    parser.add_argument(
+        "--keep-remote-branch",
+        action="store_true",
+        help="병합 뒤 원격 작업 브랜치 삭제를 건너킵니다",
+    )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)
 
@@ -1045,6 +1142,7 @@ def main(argv: list[str] | None = None) -> int:
             "remote": args.remote,
             "merged": [],
             "cleanup_pending": [],
+            "remote_branch_cleanup": [],
             "stopped": _stopped_payload(exc),
             "steps": [],
         }
@@ -1063,6 +1161,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"STOP {stopped.get('step')}: {stopped.get('detail')}", file=sys.stderr)
         for item in payload.get("cleanup_pending", []):
             print(f"CLEANUP_PENDING {item['branch']}: {item['detail']}", file=sys.stderr)
+        for entry in payload.get("remote_branch_cleanup", []):
+            if entry.get("status") == "failed":
+                print(
+                    f"REMOTE_CLEANUP_FAILED {entry.get('branch')}: {entry.get('detail')}",
+                    file=sys.stderr,
+                )
     return exit_code_for(payload)
 
 

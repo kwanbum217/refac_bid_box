@@ -219,3 +219,218 @@ def test_level1_success_does_not_save_failure_json(tmp_path: Path) -> None:
     assert payload["stopped"]["step"] == "full_suite"
     cache_dir = fixture["repo"] / ".cache" / "merge_chain"
     assert list(cache_dir.glob("*_level1.json")) == []
+
+
+FULL_SUITE_OK = """\
+#!/usr/bin/env python3
+print("1 passed in 0.10s")
+"""
+
+ORCA_RM_SCRIPT = """\
+#!/usr/bin/env python3
+import subprocess
+import sys
+
+args = sys.argv[1:]
+target = ""
+for index, value in enumerate(args):
+    if value == "--worktree" and index + 1 < len(args):
+        target = args[index + 1]
+if target.startswith("path:"):
+    target = target[len("path:") :]
+proc = subprocess.run(
+    ["git", "-C", "REPO_PLACEHOLDER", "worktree", "remove", "--force", target],
+    capture_output=True,
+    text=True,
+)
+if proc.returncode != 0:
+    sys.stderr.write(proc.stderr or proc.stdout)
+    sys.exit(proc.returncode)
+print('{"removed": true}')
+"""
+
+
+def _remote_fixture(tmp_path: Path, branch: str = "feat/done") -> dict[str, Any]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    _executable(repo / "scripts" / "orca_level1_gate.py", LEVEL1_OK_SCRIPT)
+    _executable(repo / "scripts" / "premerge_full_suite_gate.py", FULL_SUITE_OK)
+    _executable(repo / "scripts" / "validate_agent_rules.py", FAKE_VALIDATE)
+    (repo / ".gitignore").write_text(".cache/\n.orca/\n__pycache__/\n.venv/\n", encoding="utf-8")
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기준 커밋")
+
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-u", "origin", "main")
+
+    worktree = tmp_path / "wt_done"
+    _git(repo, "worktree", "add", "-b", branch, str(worktree), "main")
+    (worktree / "feature.txt").write_text("done\n", encoding="utf-8")
+    _git(worktree, "add", ".")
+    _git(worktree, "commit", "-m", "feat: 원격 정리 대상")
+    _git(repo, "push", "origin", branch)
+
+    capsule = tmp_path / "capsules" / "task_x" / "capsule.yaml"
+    _executable(capsule, 'schema: ORCA_TASK_CAPSULE_V2\nallowed_write_files:\n  - "feature.txt"\n')
+
+    orca_bin = _executable(
+        tmp_path / "bin" / "orca",
+        ORCA_RM_SCRIPT.replace("REPO_PLACEHOLDER", str(repo)),
+    )
+    env = dict(os.environ)
+    env["ORCA_BIN"] = str(orca_bin)
+    return {
+        "repo": repo,
+        "remote": remote,
+        "worktree": worktree,
+        "branch": branch,
+        "capsule": capsule,
+        "env": env,
+    }
+
+
+def _remote_refs(repo: Path) -> list[str]:
+    proc = _git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _run_remote_chain(
+    fixture: dict[str, Any], *extra: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    proc = _run(
+        [
+            sys.executable,
+            str(MERGE_CHAIN),
+            "--repo",
+            str(fixture["repo"]),
+            "--base",
+            "main",
+            "--capsule",
+            str(fixture["capsule"]),
+            fixture["branch"],
+            "--json",
+            *extra,
+        ],
+        fixture["repo"],
+        env=fixture["env"],
+    )
+    return proc, json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+def _install_pre_receive(remote: Path, body: str) -> None:
+    hook = remote / "hooks" / "pre-receive"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(body, encoding="utf-8")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def test_merged_remote_branch_deleted_after_push(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    proc, payload = _run_remote_chain(fixture)
+    assert proc.returncode == 0, proc.stderr
+    assert payload["ok"] is True
+    assert "feat/done" not in _remote_refs(fixture["remote"])
+    assert "remote_branch_cleanup" in payload
+    entries = payload["remote_branch_cleanup"]
+    assert [entry["branch"] for entry in entries] == ["feat/done"]
+    assert entries[0]["status"] == "deleted"
+    assert entries[0]["reason"] == "merged_into_remote_base"
+    steps = [step for step in payload["steps"] if step["step"] == "remote_cleanup"]
+    assert steps
+    assert steps[0]["status"] == "deleted"
+
+
+def test_keep_remote_branch_flag_skips_deletion(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    proc, payload = _run_remote_chain(fixture, "--keep-remote-branch")
+    assert proc.returncode == 0, proc.stderr
+    assert "remote_branch_cleanup" in payload
+    entries = payload["remote_branch_cleanup"]
+    assert entries[0]["status"] == "skipped"
+    assert entries[0]["reason"] == "keep_remote_branch"
+    assert "feat/done" in _remote_refs(fixture["remote"])
+
+
+def test_unmerged_remote_branch_is_preserved(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    repo = fixture["repo"]
+    _git(repo, "checkout", "-b", "feat/done-extra", "feat/done")
+    (repo / "extra.txt").write_text("extra\n", encoding="utf-8")
+    _git(repo, "add", "extra.txt")
+    _git(repo, "commit", "-m", "feat: 원격 앞선 커밋")
+    _git(repo, "push", "origin", "feat/done-extra:refs/heads/feat/done")
+    _git(repo, "checkout", "main")
+    _git(repo, "branch", "-D", "feat/done-extra")
+
+    proc, payload = _run_remote_chain(fixture)
+    assert proc.returncode == 0, proc.stderr
+    assert "remote_branch_cleanup" in payload
+    entry = payload["remote_branch_cleanup"][0]
+    assert entry["status"] == "skipped"
+    assert entry["reason"] == "not_merged"
+    assert "feat/done" in _remote_refs(fixture["remote"])
+
+
+def test_protected_master_remote_branch_is_preserved(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path, branch="master")
+    proc, payload = _run_remote_chain(fixture)
+    assert proc.returncode == 0, proc.stderr
+    assert "remote_branch_cleanup" in payload
+    entry = payload["remote_branch_cleanup"][0]
+    assert entry["status"] == "skipped"
+    assert entry["reason"] == "protected_branch"
+    assert "master" in _remote_refs(fixture["remote"])
+
+
+def test_remote_delete_failure_does_not_fail_merge(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    _install_pre_receive(
+        fixture["remote"],
+        """#!/usr/bin/env python3
+import sys
+
+for line in sys.stdin:
+    old, new, ref = line.split()
+    if ref == "refs/heads/feat/done":
+        sys.stderr.write("delete rejected by test hook\\n")
+        sys.exit(1)
+""",
+    )
+    proc, payload = _run_remote_chain(fixture)
+    assert proc.returncode == 0, proc.stderr
+    assert payload["ok"] is True
+    assert "remote_branch_cleanup" in payload
+    entry = payload["remote_branch_cleanup"][0]
+    assert entry["status"] == "failed"
+    assert entry["reason"] == "delete_failed"
+    assert "delete rejected by test hook" in entry["detail"]
+    assert "feat/done" in _remote_refs(fixture["remote"])
+
+
+def test_push_failure_never_deletes_remote_branch(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    _install_pre_receive(
+        fixture["remote"],
+        """#!/usr/bin/env python3
+import sys
+
+for line in sys.stdin:
+    old, new, ref = line.split()
+    if ref == "refs/heads/main":
+        sys.stderr.write("main push rejected by test hook\\n")
+        sys.exit(1)
+""",
+    )
+    proc, payload = _run_remote_chain(fixture)
+    assert proc.returncode == 1, proc.stderr
+    assert payload["ok"] is False
+    assert payload["stopped"]["step"] == "push"
+    assert "remote_branch_cleanup" in payload
+    assert payload["remote_branch_cleanup"] == []
+    assert "feat/done" in _remote_refs(fixture["remote"])

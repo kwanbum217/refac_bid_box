@@ -2,7 +2,8 @@
 
 > **작성일**: 2026-07-31
 > **정정일**: 2026-08-01
-> **버전**: v1.1.0
+> **갱신일**: 2026-12-21
+> **버전**: v1.2.0
 > **상태**: 운용 중
 
 본 저장소는 **1인 작업**입니다. 리뷰어가 없어 Pull Request 와 `dev` 통합 브랜치를 두지 않습니다.
@@ -149,3 +150,34 @@ git push origin main
 
 - [changelogs/work_log.md](../changelogs/work_log.md)에 엔트리 추가.
 - 관련 문서 갱신 여부 확인.
+- 병합한 작업 브랜치가 원격·로컬에 남아 있지 않은지 확인합니다(5.1).
+
+### 5.1 병합된 작업 브랜치 정리 규칙 (2026-12-21 합의)
+
+| 규칙 | 내용 |
+| --- | --- |
+| 병합 직후 삭제 | `main` 에 병합된 작업 브랜치는 원격(`origin`)과 로컬 모두 병합 직후 삭제합니다 |
+| 미병합 브랜치는 삭제 금지 | `origin/main` 의 조상(`git merge-base --is-ancestor`)이 아닌 브랜치는 원격·로컬 어느 쪽도 지우지 않습니다 |
+| 보호 브랜치 | `main`·`master`·기준(`--base`) 브랜치와 다른 워크트리에 체크아웃된 활성 브랜치는 절대 지우지 않습니다 |
+| 감사 도구로 0 유지 | `scripts/branch_hygiene_audit.py` 가 병합 후 잔존 브랜치 수를 보고하고, 하나라도 남아 있으면 종료 코드 1 로 실패합니다 |
+
+자동 병합(`scripts/orca_merge_chain.py`, `scripts/orca_auto_merge.py`)은 푸시 단계가
+성공한 뒤에만 `git fetch --prune origin` 으로 갱신한 `origin/<base>` 의 조상임을 확인하고
+병합이 확인된 원격 작업 브랜치만 `git push origin --delete <branch>` 로 지웁니다. 원격에
+브랜치가 없거나 미병합이면 건너뛰고, 삭제가 실패해도 병합은 성공으로 유지하며 결과 JSON
+`remote_branch_cleanup` 에 사유를 남깁니다. 원격 삭제를 끄려면 `--keep-remote-branch` 를
+줍니다.
+
+```bash
+# 감사: 남은 병합 브랜치의 수와 목록. 하나라도 있으면 종료 코드 1
+python3 scripts/branch_hygiene_audit.py --repo <주 저장소> --json
+# 수정: 병합 확인분만 삭제(로컬은 git branch -d 만 사용, -D 금지)
+python3 scripts/branch_hygiene_audit.py --repo <주 저장소> --fix --json
+```
+
+호출 지점:
+
+- `scripts/orca_auto_merge.py` 한 회차가 끝난 뒤 감사를 호출해 `ok` 와
+  `remaining.total` 이 0 인지 확인합니다.
+- 세션 종료 점검에서 같은 감사를 호출해 원격·로컬 모두 잔존 0 을 유지합니다.
+- 감사가 1 을 반환하면 `--fix` 로 병합 확인분만 지운 뒤 다시 감사해 0 을 확인합니다.

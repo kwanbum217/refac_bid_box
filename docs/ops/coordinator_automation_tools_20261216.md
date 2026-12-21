@@ -2,7 +2,7 @@
 
 > 작성일: 2026-12-16
 > 수정일: 2026-12-21
-> 버전: v1.4.0
+> 버전: v1.5.0
 
 ## 1. 목적
 
@@ -14,7 +14,7 @@ Orca Run·Task·워커 생성이나 운영 DB 쓰기를 하지 않습니다.
 | --- | --- | --- |
 | 워크트리 준비 | `scripts/orca_worktree_prep.py` | Capsule·증거 복사, `orca.capsule` 워크트리 설정, 빈 셸 회수 |
 | 원장 병합 | `scripts/orca_analysis_index_merge.py` | `docs/analysis/index.yaml` 충돌을 경로 합집합으로 해소 |
-| 병합 체인 | `scripts/orca_merge_chain.py` | 게이트 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리 |
+| 병합 체인 | `scripts/orca_merge_chain.py` | 게이트 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 원격 브랜치 정리 -> 로컬 정리 |
 | 자동 병합 | `scripts/orca_auto_merge.py` | 리뷰 pass 브랜치를 사전 조건 확인 뒤 병합 체인으로 자동 병합 |
 | Intent 공통 사실 | `scripts/orca_taskctl.py` (`expand`) | 반복 금지 조항을 Capsule `ground_truth` 에 자동 삽입 |
 
@@ -133,7 +133,15 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
    멈춥니다. 이때 이미 만든 병합 커밋은 main 에 남아 있으며, 코디네이터 브랜치에서
    `docs/context/CURRENT_STATE.md` 의 `source_commit` 을 병합 커밋 해시로 갱신해 함께
    push 하면 됩니다. 그 밖의 규칙 검증 실패는 기존처럼 `rules` 단계 실패입니다.
-6. 워크트리 `.orca/` 를 주 저장소 `.orca/evidence/wt_<워크트리 이름>/` 로 보관하고,
+6. 원격 작업 브랜치를 정리합니다. 푸시(5번)가 성공한 뒤에만 `git fetch --prune
+   <remote>` 로 `origin/<base>` 를 갱신하고, `git merge-base --is-ancestor
+   origin/<br> origin/<base>` 가 참인 원격 브랜치만 `git push <remote> --delete
+   <br>` 로 삭제합니다. 원격에 브랜치가 없으면 건너뛰고, `main`·`master`·기준
+   브랜치와 다른 워크트리에 체크아웃된 활성 브랜치는 지우지 않습니다.
+   `--keep-remote-branch` 로 원격 삭제를 끌 수 있습니다. 원격 삭제 실패는 병합을
+   실패로 바꾸지 않고 결과 JSON `remote_branch_cleanup` 에 항목별
+   `branch`·`status`(`deleted`·`skipped`·`failed`)·`reason`·`detail` 사유를 남깁니다.
+7. 워크트리 `.orca/` 를 주 저장소 `.orca/evidence/wt_<워크트리 이름>/` 로 보관하고,
    `--archive-cache` 를 명시한 경우에만 워크트리 `.cache/` 도
    `.orca/evidence/wt_<워크트리 이름>/.cache/` 로 보관합니다. 그 뒤
    `git log --oneline <base>..<br>` 로 미병합 커밋을 확인해 있으면 항상 `cleanup`
@@ -148,7 +156,7 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
    파일(예: 머리말 없는 `.env` 또는 임의의 로컬 파일)이 있으면 `cleanup` 단계에서
    멈추고 워크트리와 브랜치를 보존합니다. 통과할 때만
    `orca worktree rm --worktree path:<wt> --force --json` 으로 제거하고
-   `git branch -d <br>` 로 브랜치를 삭제합니다. `orca worktree rm` 이 실패하면
+   `git branch -d <br>` 로 로컬 브랜치를 삭제합니다. `orca worktree rm` 이 실패하면
    `git worktree remove --force` 로 우회하지 않고 `cleanup` 단계에서 멈춥니다.
 
 - Level 1 게이트 실패, 전량 시험 실패, 병합 충돌, 규칙 검증 실패,
@@ -179,8 +187,14 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
   tree 로 전량 시험을 먼저 검증하므로 병합 뒤 `main` CI 에서야 처음 검증되는 경로를
   막습니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
-  `--message`, `--archive-cache`, `--allow-rework-round-exceed` 로 기본값을 덮어쓸 수
-  있습니다.
+  `--message`, `--archive-cache`, `--allow-rework-round-exceed`, `--keep-remote-branch`
+  로 기본값을 덮어쓸 수 있습니다.
+- 병합된 작업 브랜치의 원격·로컬 잔존 여부는 `scripts/branch_hygiene_audit.py` 로
+  감사합니다. `scripts/orca_auto_merge.py` 한 회차가 끝난 뒤와 세션 종료 점검에서
+  `python3 scripts/branch_hygiene_audit.py --repo <주 저장소> --json` 을 호출해
+  `remaining.total` 이 0 인지 확인하고, 0 이 아니면 `--fix` 로 병합 확인분만 지운 뒤
+  다시 감사해 0 을 확인합니다. 자세한 규칙은
+  `docs/ops/git_branching_strategy.md` 5.1 절을 따릅니다.
 
 ---
 
