@@ -2,7 +2,7 @@
 
 > 작성일: 2026-12-16
 > 수정일: 2026-12-21
-> 버전: v1.3.0
+> 버전: v1.4.0
 
 ## 1. 목적
 
@@ -15,6 +15,7 @@ Orca Run·Task·워커 생성이나 운영 DB 쓰기를 하지 않습니다.
 | 워크트리 준비 | `scripts/orca_worktree_prep.py` | Capsule·증거 복사, `orca.capsule` 워크트리 설정, 빈 셸 회수 |
 | 원장 병합 | `scripts/orca_analysis_index_merge.py` | `docs/analysis/index.yaml` 충돌을 경로 합집합으로 해소 |
 | 병합 체인 | `scripts/orca_merge_chain.py` | 게이트 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리 |
+| 자동 병합 | `scripts/orca_auto_merge.py` | 리뷰 pass 브랜치를 사전 조건 확인 뒤 병합 체인으로 자동 병합 |
 | Intent 공통 사실 | `scripts/orca_taskctl.py` (`expand`) | 반복 금지 조항을 Capsule `ground_truth` 에 자동 삽입 |
 
 ---
@@ -213,3 +214,52 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   으로 보고하라는 안내로 바꿉니다. 가드를 통과하면 카운터를 삭제합니다.
 - 지시문은 거부 시 stderr 의 실패를 고친 뒤 `orca_run_verification.py` 와 가드를
   다시 실행하라고 안내합니다.
+
+
+---
+
+## 7. 자동 병합 (e)
+
+`scripts/orca_auto_merge.py` 는 리뷰 완료 -> main 병합 대기의 코디네이터 처리
+병목(중앙값 47.8분)을 줄이기 위해, 리뷰 판정이 pass 이고 게이트 통과가 확인된
+브랜치를 코디네이터 없이 `scripts/orca_merge_chain.py` 로 병합합니다.
+
+- Orca DB 는 `mode=ro` 로만 열어 이 Run(`--run-id`)의 완료된 reviewer Task 를
+  찾습니다. 리뷰 Capsule 의 `review_target_task_id` 로 빌더 Task·Capsule·브랜치를
+  찾고 재작업 계보면 최신 재작업 Capsule 을 사용합니다.
+- 리뷰 보고는 리뷰 Capsule 의 `report_path`(ORCA_REVIEW_DONE_V2)를 읽어
+  `scripts/validate_review_report.py` 의 실효 판정이 pass 인 것만 후보로 씁니다.
+  review_checklist 가 없거나 비어 있거나 파싱에 실패하면 선언 pass 라도 판정 불가로
+  보고 후보에서 제외하며, 사유를 `reviews` 와 `skipped` 에 남깁니다. 계약 위반·
+  결함 확인으로 실효 판정이 pass 가 아니면 병합하지 않습니다. 같은 원 빌더에 대해
+  더 최신 리뷰가 fail 이면 이전 pass 후보를 건너뜁니다.
+- 이미 main 에 병합된 브랜치, 브랜치가 없는 후보, `artifacts/judge_promotion/` 또는
+  judge 규칙 파일(`src/app/services/method_reclass_rules.py`,
+  `src/app/services/copilot/risk_scan.py`, `src/app/services/judge/`)을 바꾸는 판정
+  승격 경로는 건너뜁니다.
+- 사전 조건: 주 저장소가 `main` 이고 작업 트리가 깨끗해야 하며, Docker 가 기동 중이고
+  다른 병합 체인·`orca_level1_gate.py`·전량 pytest 프로세스가 없어야 하며, main CI 가
+  최근 3회 연속 실패하지 않아야 합니다. 하나라도 어긋나면 아무것도 하지 않고 사유를
+  결과 파일에 남깁니다. Docker/`gh` 확인은 실패 시에도 사유를 남기고 차단합니다.
+- 후보는 리뷰 완료 시각 순으로 하나씩 병합합니다. 병합 체인에는
+  `--verify "uv run mypy src"` 와 `--archive-cache` 를 넘기고 병합 메시지는
+  `merge: <빌더 커밋 제목 subject>` 로 만듭니다. 종료 코드 0·3 은 성공으로 기록하고
+  다음 후보로 가며, 1 이면 그 자리에서 멈추고 남은 후보를 처리하지 않습니다.
+- 단일 실행 잠금(fcntl 비차단 잠금, `.cache/orca_auto_merge.lock`)으로 중복 실행을
+  거부하고, `--dry-run` 은 후보·판정만 출력하며, `--once` 는 한 실행에서 최대 한 건만
+  병합합니다. `--notify <코디네이터 핸들>` 을 주면 병합·실패마다
+  `orca orchestration send --to <핸들> --type status` 로 한 줄 알립니다.
+- 결과는 `.cache/orca_auto_merge/<UTC>.json` 에 남깁니다. `reviews`(리뷰별 실효 판정),
+  `candidates`(후보별 결정·사유·브랜치·병합 종료 코드), `merged`, `skipped`,
+  `failures`, `preconditions`, `notifications` 를 포함합니다. launchd 설치와 주기
+  실행은 이번 범위가 아닙니다.
+
+사용 예:
+```bash
+uv run python scripts/orca_auto_merge.py --repo <주 저장소> --run-id <run_id> --dry-run
+uv run python scripts/orca_auto_merge.py --repo <주 저장소> --run-id <run_id> \
+    --notify <코디네이터 터미널 핸들> --once
+```
+
+시험은 `tests/test_orca_auto_merge_20261221.py` 가 임시 git 저장소·합성 Orca SQLite
+DB·합성 리뷰 보고로 수행합니다.

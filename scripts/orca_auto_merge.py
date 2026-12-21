@@ -1,0 +1,1160 @@
+#!/usr/bin/env python3
+"""
+scripts/orca_auto_merge.py
+
+리뷰 판정이 pass 이고 게이트 통과가 확인된 브랜치를 코디네이터 없이 병합합니다.
+
+동작 요약:
+1. Orca DB(읽기 전용)에서 이 Run 의 완료된 reviewer Task 와 리뷰 보고를 읽어
+   실효 판정이 pass 인 리뷰만 고릅니다.
+2. 리뷰 Capsule 의 review_target_task_id 로 빌더 Task·Capsule·브랜치를 찾습니다.
+   재작업 계보가 있으면 최신 재작업 Capsule 을 사용합니다.
+3. 이미 병합된 브랜치, 없어진 브랜치, 같은 원 빌더의 더 최신 리뷰가 fail 인
+   브랜치, 판정 승격 경로를 바꾸는 브랜치는 건너뜁니다.
+4. 후보를 리뷰 완료 시각 순으로 하나씩 scripts/orca_merge_chain.py 로 병합합니다.
+   종료 코드 0·3 은 성공으로 기록하고 다음 후보로 가며, 1 이면 그 자리에서
+   멈추고 남은 후보를 처리하지 않습니다.
+
+사용 예:
+    uv run python scripts/orca_auto_merge.py --run-id run_xxx --notify term_xxx --once
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess  # nosec B404 - 고정 인자 목록으로 외부 명령을 실행합니다
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+try:
+    from scripts.orca_contract import parse_capsule_scalar
+    from scripts.validate_review_report import evaluate, parse_checklist
+except (ModuleNotFoundError, ImportError):
+    _repo_root = Path(__file__).resolve().parent.parent
+    if str(_repo_root) not in sys.path:
+        sys.path.insert(0, str(_repo_root))
+    from scripts.orca_contract import parse_capsule_scalar
+    from scripts.validate_review_report import evaluate, parse_checklist
+
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_CLEANUP_PENDING = 3
+SUCCESS_EXIT_CODES = {EXIT_OK, EXIT_CLEANUP_PENDING}
+
+DEFAULT_ORCA_DB = Path.home() / "Library" / "Application Support" / "orca" / "orchestration.db"
+DEFAULT_VERIFY = "uv run mypy src"
+RESULT_DIR = Path(".cache") / "orca_auto_merge"
+LOCK_PATH = Path(".cache") / "orca_auto_merge.lock"
+
+PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
+JUDGE_RULE_PATHS = (
+    "src/app/services/method_reclass_rules.py",
+    "src/app/services/copilot/risk_scan.py",
+)
+JUDGE_RULE_PREFIXES = ("src/app/services/judge/",)
+
+COMPLETED_STATUSES = {"completed", "done"}
+CI_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
+MERGE_CHAIN_TIMEOUT = 7200
+
+
+class AutoMergeError(RuntimeError):
+    """설정·저장소 접근처럼 복구할 수 없는 오류입니다."""
+
+
+def _now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def _now_iso() -> str:
+    return _now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git(repo: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # nosec B603 B607 - 고정 토큰 목록으로 git 을 실행합니다
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(["git", *args], 1, "", str(exc))
+
+
+def current_branch(repo: Path) -> str:
+    proc = _git(repo, "branch", "--show-current")
+    if proc.returncode != 0:
+        return ""
+    return (proc.stdout or "").strip()
+
+
+def worktree_dirty_entries(repo: Path) -> list[str]:
+    proc = _git(repo, "status", "--porcelain", "--untracked-files=all")
+    if proc.returncode != 0:
+        return ["<git status failed>"]
+    return [line.rstrip() for line in (proc.stdout or "").splitlines() if line.strip()]
+
+
+def worktree_paths(repo: Path) -> list[Path]:
+    """git worktree list 로 현재 저장소와 연결된 워크트리 경로를 찾습니다."""
+    paths: list[Path] = [repo]
+    proc = _git(repo, "worktree", "list", "--porcelain")
+    if proc.returncode == 0:
+        for line in (proc.stdout or "").splitlines():
+            if not line.startswith("worktree "):
+                continue
+            raw = line[len("worktree ") :].strip()
+            if not raw:
+                continue
+            path = Path(raw)
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
+def check_docker() -> bool:
+    try:
+        proc = subprocess.run(  # nosec B603 B607 - 고정 명령으로 도커 상태를 확인합니다
+            ["docker", "info"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _looks_like_conflicting_process(command: str) -> bool:
+    if any(
+        token in command
+        for token in (
+            "orca_merge_chain.py",
+            "orca_level1_gate.py",
+            "premerge_full_suite_gate.py",
+        )
+    ):
+        return True
+    if not re.search(r"(^|[\s/])pytest(?:\s|$)", command):
+        return False
+    if "::" in command:
+        return False
+    tail = command.split("pytest", 1)[1]
+    parts = tail.split()
+    return not any(
+        part.endswith(".py") or (part.startswith("tests/") and part != "tests/" and "/" in part[6:])
+        for part in parts
+    )
+
+
+def find_busy_processes() -> list[str]:
+    """다른 병합 체인·Level 1 게이트·전량 pytest 실행 중인 프로세스를 찾습니다."""
+    try:
+        proc = subprocess.run(  # nosec B603 B607 - 고정 명령으로 프로세스 목록을 읽습니다
+            ["ps", "-Ao", "pid=,command="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    own_pid = os.getpid()
+    busy: list[str] = []
+    for line in (proc.stdout or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) != 2:
+            continue
+        pid_text, command = parts
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            continue
+        if pid == own_pid:
+            continue
+        if _looks_like_conflicting_process(command):
+            busy.append(f"{pid}:{command}")
+    return busy
+
+
+def check_main_ci_failures(base: str = "main", workflow: str = "ci.yml") -> tuple[bool, str]:
+    """main CI 가 최근 3회 연속 실패했는지 확인합니다. 확인 불가는 차단하지 않습니다."""
+    try:
+        proc = subprocess.run(  # nosec B603 B607 - 고정 인자로 gh 를 실행합니다
+            [
+                "gh",
+                "run",
+                "list",
+                "--workflow",
+                workflow,
+                "--branch",
+                base,
+                "--limit",
+                "3",
+                "--json",
+                "conclusion,createdAt",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "gh-unavailable"
+    if proc.returncode != 0:
+        return False, "gh-failed"
+    try:
+        rows = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return False, "gh-parse-error"
+    if not isinstance(rows, list):
+        return False, "gh-unexpected"
+    conclusions = [
+        str(row.get("conclusion") or "").strip().lower() for row in rows if isinstance(row, dict)
+    ]
+    completed = [item for item in conclusions if item and item not in {"in_progress", "queued"}][:3]
+    if len(completed) >= 3 and all(item in CI_FAILURE_CONCLUSIONS for item in completed):
+        return True, ",".join(completed)
+    return False, ""
+
+
+def gather_preconditions(repo: Path, base: str) -> dict[str, Any]:
+    failures: list[dict[str, str]] = []
+    branch = current_branch(repo)
+    if branch != base:
+        failures.append(
+            {
+                "code": "not_on_base",
+                "detail": f"현재 브랜치가 {base} 가 아닙니다: {branch or '(detached)'}",
+            }
+        )
+    dirty = worktree_dirty_entries(repo)
+    if dirty:
+        failures.append(
+            {
+                "code": "dirty_worktree",
+                "detail": "작업 트리가 dirty 합니다: " + "; ".join(dirty[:5]),
+            }
+        )
+    if not check_docker():
+        failures.append({"code": "docker_unavailable", "detail": "Docker 가 기동되지 않았습니다."})
+    busy = find_busy_processes()
+    if busy:
+        failures.append(
+            {
+                "code": "conflicting_process",
+                "detail": "다른 병합 체인·게이트·전량 pytest 실행 중: " + "; ".join(busy[:3]),
+            }
+        )
+    ci_failed, ci_detail = check_main_ci_failures(base)
+    if ci_failed:
+        failures.append(
+            {
+                "code": "main_ci_failing",
+                "detail": f"main CI 최근 3회 연속 실패: {ci_detail}",
+            }
+        )
+    return {"ok": not failures, "failures": failures}
+
+
+def _lock_nonblocking(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise BlockingIOError(str(exc)) from exc
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def acquire_lock(repo: Path) -> Any | None:
+    path = repo / LOCK_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
+    try:
+        _lock_nonblocking(handle.fileno())
+    except OSError:
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"pid={os.getpid()} started={_now_iso()}\n")
+    handle.flush()
+    return handle
+
+
+def release_lock(handle: Any | None) -> None:
+    if handle is None:
+        return
+    try:
+        _unlock(handle.fileno())
+    finally:
+        handle.close()
+
+
+def _completed_tasks(db_path: Path, run_id: str) -> list[dict[str, Any]]:
+    if not db_path.exists():
+        raise AutoMergeError(f"Orca DB 가 없습니다: {db_path}")
+    uri = f"file:{db_path}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as exc:
+        raise AutoMergeError(f"Orca DB 를 읽기 전용으로 열 수 없습니다: {exc}") from exc
+    try:
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute("SELECT * FROM tasks WHERE run_id = ?", (run_id,)).fetchall()
+        except sqlite3.Error as exc:
+            raise AutoMergeError(f"Orca tasks 조회 실패: {exc}") from exc
+    finally:
+        conn.close()
+    tasks: list[dict[str, Any]] = []
+    for row in rows:
+        task = dict(row)
+        status = str(task.get("status") or "").strip().lower()
+        if status not in COMPLETED_STATUSES:
+            continue
+        tasks.append(task)
+    return tasks
+
+
+def _parse_ts(raw: Any) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    normalized = text.replace(" ", "T")
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def _task_sort_key(task: dict[str, Any]) -> tuple[float, str]:
+    stamp = _parse_ts(task.get("completed_at") or task.get("created_at"))
+    return (stamp, str(task.get("id") or ""))
+
+
+def _capsule_dirs_from_spec(spec: str) -> list[str]:
+    found: list[str] = []
+    for match in re.finditer(r"(\.orca/capsules/[^\s'\"`]+/capsule\.yaml)", spec or ""):
+        value = match.group(1).rstrip(".,;)")
+        if value not in found:
+            found.append(value)
+    return found
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def find_capsule_file(
+    repo: Path,
+    task: dict[str, Any],
+    worktrees: list[Path] | None = None,
+) -> Path | None:
+    task_id = str(task.get("id") or "")
+    spec = str(task.get("spec") or "")
+    bases = worktrees or [repo]
+    candidates: list[Path] = []
+    for base in bases:
+        if task_id:
+            candidates.append(base / ".orca" / "capsules" / task_id / "capsule.yaml")
+        for rel in _capsule_dirs_from_spec(spec):
+            candidates.append(base / rel)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    scan_roots: list[Path] = []
+    for base in bases:
+        scan_roots.extend(
+            [
+                base / ".orca" / "capsules",
+                base / ".orca" / "evidence",
+            ]
+        )
+    scan_roots.append(repo / ".orca" / "evidence")
+    seen: set[Path] = set()
+    for root in scan_roots:
+        if not root.is_dir():
+            continue
+        patterns = (
+            "*/capsule.yaml",
+            "*/*/capsule.yaml",
+            "wt_*/capsules/*/capsule.yaml",
+            "wt_*/capsules/*.yaml",
+        )
+        found_files: list[Path] = []
+        for pattern in patterns:
+            found_files.extend(root.glob(pattern))
+        for path in found_files:
+            resolved = path.resolve()
+            if resolved in seen or not path.is_file():
+                continue
+            seen.add(resolved)
+            text = _read_text(path)
+            capsule_task_id = (parse_capsule_scalar(text, "task_id") or "").strip()
+            if task_id and capsule_task_id == task_id:
+                return path
+            if task_id and path.parent.name == task_id:
+                return path
+    return None
+
+
+def find_report_file(repo: Path, report_path: str, worktrees: list[Path]) -> Path | None:
+    raw = (report_path or "").strip().strip("\"'")
+    if not raw:
+        return None
+    rel = Path(raw)
+    if rel.is_absolute():
+        return rel if rel.is_file() else None
+    for base in worktrees:
+        candidate = base / rel
+        if candidate.is_file():
+            return candidate
+    if raw.startswith(".orca/"):
+        stripped = raw[len(".orca/") :]
+        for evidence in sorted((repo / ".orca" / "evidence").glob("wt_*")):
+            for candidate in (evidence / stripped, evidence / raw):
+                if candidate.is_file():
+                    return candidate
+    basename = rel.name
+    if basename:
+        glob_roots = [base / rel.parent for base in worktrees]
+        for evidence in sorted((repo / ".orca" / "evidence").glob("wt_*")):
+            glob_roots.extend(
+                [evidence / rel.parent, evidence / "reports", evidence / Path(".orca") / rel.parent]
+            )
+        for directory in glob_roots:
+            if not directory.is_dir():
+                continue
+            for candidate in sorted(directory.glob(basename)):
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+def evaluate_review(capsule_text: str, report: Any) -> tuple[str, list[str]]:
+    if not isinstance(report, dict):
+        return "unknown", ["리뷰 보고 JSON 이 없거나 객체가 아닙니다."]
+    text = capsule_text or ""
+    if not re.search(r"^review_checklist\s*:", text, re.MULTILINE):
+        return "unverifiable", [
+            "리뷰 Capsule 에 review_checklist 가 없어 실효 판정을 계산할 수 없습니다."
+        ]
+    try:
+        checklist = parse_checklist(text)
+    except Exception as exc:
+        return "invalid", [f"리뷰 체크리스트 파싱 실패: {exc}"]
+    if not isinstance(checklist, list) or not checklist:
+        return "unverifiable", ["리뷰 체크리스트가 비어 있어 실효 판정을 계산할 수 없습니다."]
+    try:
+        verdict = evaluate(checklist, report)
+    except Exception as exc:  # 손상된 보고는 pass 로 취급하지 않습니다.
+        return "invalid", [f"리뷰 보고 판정 실패: {exc}"]
+    effective = str(verdict.get("effective_verdict") or "").strip().lower()
+    violations = [str(item) for item in (verdict.get("violations") or [])]
+    if effective == "pass" and violations:
+        return "invalid", violations
+    if effective not in {"pass", "fail"}:
+        return effective or "unknown", violations or ["실효 판정을 계산할 수 없습니다."]
+    return effective, violations
+
+
+def review_skip_reason(verdict: str, violations: list[str]) -> str:
+    joined = " ".join(violations)
+    if "review_checklist 가 없" in joined:
+        return "review_checklist_missing"
+    if "체크리스트가 비어" in joined:
+        return "review_checklist_empty"
+    if "체크리스트 파싱 실패" in joined:
+        return "review_checklist_parse_failed"
+    return f"review_verdict_{verdict or 'unknown'}"
+
+
+def parent_task_id(task: dict[str, Any]) -> str | None:
+    task_id = str(task.get("id") or "")
+    title = str(task.get("task_title") or task.get("display_name") or "")
+    spec = str(task.get("spec") or "")
+    match = re.search(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", title)
+    if match and match.group(1) != task_id:
+        return match.group(1)
+    match = re.search(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", spec)
+    if match and match.group(1) != task_id:
+        return match.group(1)
+    for rel in _capsule_dirs_from_spec(spec):
+        match = re.search(r"/capsules/(task_[A-Za-z0-9]+)_rework/capsule\.yaml$", rel)
+        if match and match.group(1) != task_id:
+            return match.group(1)
+    return None
+
+
+def root_builder_id(tasks_by_id: dict[str, dict[str, Any]], task_id: str) -> str:
+    current = task_id
+    seen: set[str] = set()
+    while current and current not in seen:
+        seen.add(current)
+        task = tasks_by_id.get(current)
+        if task is None:
+            break
+        parent = parent_task_id(task)
+        if not parent or parent not in tasks_by_id:
+            break
+        current = parent
+    return current or task_id
+
+
+def latest_lineage_task(tasks_by_id: dict[str, dict[str, Any]], start_id: str) -> str:
+    current = start_id
+    seen: set[str] = set()
+    while current and current not in seen:
+        seen.add(current)
+        children = [
+            task
+            for task in tasks_by_id.values()
+            if str(task.get("id") or "") != current and parent_task_id(task) == current
+        ]
+        if not children:
+            break
+        current = str(max(children, key=_task_sort_key).get("id") or current)
+    return current
+
+
+def extract_branch(text: str, base: str = "main") -> str | None:
+    if not text:
+        return None
+    match = re.search(
+        r"^\s*branch\s*:\s*[\"']?([A-Za-z0-9][A-Za-z0-9._/-]*)",
+        text,
+        re.MULTILINE,
+    )
+    candidates = [match.group(1)] if match else []
+    for found in re.finditer(
+        r"브랜치\s*(?::|\uff1a)?\s*[`'\" ]*([A-Za-z0-9][A-Za-z0-9._/-]*)",
+        text,
+    ):
+        candidates.append(found.group(1))
+    for raw in candidates:
+        branch = raw.strip().rstrip(".,;:)]}")
+        if not branch or branch == base:
+            continue
+        if branch.startswith("-") or ".." in branch:
+            continue
+        return branch
+    return None
+
+
+def _capsule_branch(
+    repo: Path,
+    builder_task: dict[str, Any],
+    worktrees: list[Path],
+    base: str,
+) -> tuple[str | None, Path | None, list[str]]:
+    reasons: list[str] = []
+    capsule_file = find_capsule_file(repo, builder_task, worktrees)
+    if capsule_file is None:
+        reasons.append("builder_capsule_missing")
+        capsule_text = ""
+    else:
+        capsule_text = _read_text(capsule_file)
+    branch = extract_branch(capsule_text, base)
+    if branch:
+        return branch, capsule_file, reasons
+    branch = extract_branch(str(builder_task.get("spec") or ""), base)
+    if branch:
+        return branch, capsule_file, reasons
+    branch = extract_branch(str(builder_task.get("task_title") or ""), base)
+    if branch:
+        return branch, capsule_file, reasons
+    if capsule_file is not None:
+        report_path = parse_capsule_scalar(capsule_text, "report_path")
+        if report_path:
+            report_file = find_report_file(repo, report_path, worktrees)
+            if report_file is not None:
+                try:
+                    report = json.loads(report_file.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    report = None
+                if isinstance(report, dict):
+                    branch = extract_branch(
+                        f"branch: {report.get('branch') or ''}\n", base
+                    ) or extract_branch(str(report.get("branch") or ""), base)
+                    if branch:
+                        return branch, capsule_file, reasons
+    return None, capsule_file, reasons
+
+
+def branch_exists(repo: Path, branch: str) -> bool:
+    proc = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+    return proc.returncode == 0
+
+
+def branch_merged(repo: Path, base: str, branch: str) -> bool:
+    proc = _git(repo, "merge-base", "--is-ancestor", branch, base)
+    return proc.returncode == 0
+
+
+def changed_paths(repo: Path, base: str, branch: str) -> list[str] | None:
+    proc = _git(repo, "diff", "--name-only", f"{base}...{branch}")
+    if proc.returncode != 0:
+        return None
+    return [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+
+
+def is_promotion_path(path: str) -> bool:
+    if path.startswith(PROMOTION_EVIDENCE_PREFIX):
+        return True
+    if path in JUDGE_RULE_PATHS:
+        return True
+    return any(path.startswith(prefix) for prefix in JUDGE_RULE_PREFIXES)
+
+
+def branch_tip_subject(repo: Path, branch: str) -> str:
+    proc = _git(repo, "log", "-1", "--format=%s", branch)
+    if proc.returncode != 0:
+        return ""
+    lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+    return lines[0] if lines else ""
+
+
+def run_merge_chain(
+    repo: Path,
+    branch: str,
+    *,
+    base: str = "main",
+    remote: str = "origin",
+    message: str | None = None,
+    verify_commands: tuple[str, ...] = (DEFAULT_VERIFY,),
+    archive_cache: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    script = repo / "scripts" / "orca_merge_chain.py"
+    argv = [
+        sys.executable,
+        str(script),
+        branch,
+        "--repo",
+        str(repo),
+        "--base",
+        base,
+        "--remote",
+        remote,
+        "--json",
+    ]
+    for command in verify_commands:
+        argv.extend(["--verify", command])
+    if archive_cache:
+        argv.append("--archive-cache")
+    if message:
+        argv.extend(["--message", message])
+    try:
+        return subprocess.run(  # nosec B603 - 고정 토큰 목록으로 병합 체인을 실행합니다
+            argv,
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=MERGE_CHAIN_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(argv, EXIT_FAILURE, "", str(exc))
+
+
+def _merge_subject(repo: Path, branch: str) -> str:
+    subject = branch_tip_subject(repo, branch)
+    return subject or branch
+
+
+def send_notification(
+    notify: str | None,
+    subject: str,
+    body: str,
+    run_id: str | None = None,
+) -> dict[str, Any] | None:
+    if not notify:
+        return None
+    binary = os.environ.get("ORCA_BIN") or "orca"
+    argv = [
+        binary,
+        "orchestration",
+        "send",
+        "--to",
+        notify,
+        "--type",
+        "status",
+        "--subject",
+        subject,
+        "--body",
+        body,
+    ]
+    if run_id:
+        argv.extend(["--run", run_id])
+    try:
+        proc = subprocess.run(  # nosec B603 - 고정 토큰 목록으로 상태를 알립니다
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        return {"ok": proc.returncode == 0, "body": body, "error": (proc.stderr or "").strip()}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "body": body, "error": str(exc)}
+
+
+def _collect_reviews(
+    repo: Path,
+    tasks: list[dict[str, Any]],
+    worktrees: list[Path],
+) -> list[dict[str, Any]]:
+    reviews: list[dict[str, Any]] = []
+    for task in tasks:
+        task_id = str(task.get("id") or "")
+        capsule_file = find_capsule_file(repo, task, worktrees)
+        capsule_text = _read_text(capsule_file) if capsule_file is not None else ""
+        role = ""
+        if capsule_text:
+            role = (parse_capsule_scalar(capsule_text, "role") or "").strip().lower()
+        report_path = (
+            (parse_capsule_scalar(capsule_text, "report_path") or "").strip()
+            if capsule_text
+            else ""
+        )
+        target_id = (
+            (parse_capsule_scalar(capsule_text, "review_target_task_id") or "").strip()
+            if capsule_text
+            else ""
+        )
+        if role and role != "reviewer":
+            continue
+        if not role and not target_id:
+            continue
+        report_data: Any = None
+        report_file = find_report_file(repo, report_path, worktrees) if report_path else None
+        if report_file is not None:
+            try:
+                report_data = json.loads(report_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                report_data = None
+        verdict, violations = evaluate_review(capsule_text, report_data)
+        completed_at = str(task.get("completed_at") or task.get("created_at") or "")
+        reviews.append(
+            {
+                "task_id": task_id,
+                "completed_at": completed_at,
+                "sort_key": (_parse_ts(completed_at), task_id),
+                "capsule_file": str(capsule_file) if capsule_file else None,
+                "report_path": report_path or None,
+                "report_file": str(report_file) if report_file else None,
+                "target_task_id": target_id or None,
+                "verdict": verdict,
+                "violations": violations,
+                "capsule_text": capsule_text,
+            }
+        )
+    reviews.sort(key=lambda item: (item["sort_key"], item["task_id"]))
+    return reviews
+
+
+def _result_path(repo: Path) -> Path:
+    directory = repo / RESULT_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = _now_utc().strftime("%Y%m%dT%H%M%SZ")
+    candidate = directory / f"{stamp}.json"
+    suffix = 2
+    while candidate.exists():
+        candidate = directory / f"{stamp}-{suffix}.json"
+        suffix += 1
+    return candidate
+
+
+def _write_result(repo: Path, payload: dict[str, Any]) -> Path:
+    path = _result_path(repo)
+    payload["result_path"] = str(path.relative_to(repo))
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    repo = Path(args.repo).expanduser().resolve()
+    started_at = _now_iso()
+    payload: dict[str, Any] = {
+        "schema": "ORCA_AUTO_MERGE_RESULT_V1",
+        "run_id": args.run_id,
+        "repo": str(repo),
+        "base": args.base,
+        "dry_run": bool(args.dry_run),
+        "once": bool(args.once),
+        "started_at": started_at,
+        "finished_at": None,
+        "status": "noop",
+        "preconditions": {"ok": True, "failures": []},
+        "reviews": [],
+        "candidates": [],
+        "merged": [],
+        "skipped": [],
+        "failures": [],
+        "notifications": [],
+    }
+    lock_handle = acquire_lock(repo)
+    if lock_handle is None:
+        payload["status"] = "skipped"
+        payload["reason"] = "lock_held"
+        payload["preconditions"] = {
+            "ok": False,
+            "failures": [
+                {
+                    "code": "lock_held",
+                    "detail": "다른 orca_auto_merge 실행기가 잠금을 보유 중입니다.",
+                }
+            ],
+        }
+        payload["finished_at"] = _now_iso()
+        _write_result(repo, payload)
+        return payload, EXIT_OK
+
+    exit_code = EXIT_OK
+    try:
+        if not args.run_id:
+            payload["status"] = "noop"
+            payload["preconditions"] = {
+                "ok": False,
+                "failures": [{"code": "run_id_missing", "detail": "--run-id 가 필요합니다."}],
+            }
+            payload["finished_at"] = _now_iso()
+            _write_result(repo, payload)
+            return payload, EXIT_OK
+
+        preconditions = gather_preconditions(repo, args.base)
+        payload["preconditions"] = preconditions
+        if not preconditions["ok"]:
+            payload["status"] = "noop"
+            payload["finished_at"] = _now_iso()
+            if args.notify and not args.dry_run:
+                codes = ",".join(item["code"] for item in preconditions["failures"])
+                notice = send_notification(
+                    args.notify,
+                    "auto_merge 중단: 사전 조건 미충족",
+                    f"사전 조건 미충족으로 병합을 실행하지 않았습니다: {codes}",
+                    args.run_id,
+                )
+                if notice:
+                    payload["notifications"].append(notice)
+            _write_result(repo, payload)
+            return payload, EXIT_OK
+
+        db_path = Path(args.orca_db).expanduser()
+        tasks = _completed_tasks(db_path, args.run_id)
+        tasks_by_id = {str(task.get("id") or ""): task for task in tasks}
+        worktrees = worktree_paths(repo)
+        reviews = _collect_reviews(repo, tasks, worktrees)
+
+        review_rows: list[dict[str, Any]] = []
+        for review in reviews:
+            target_id = review.get("target_task_id") or ""
+            root_id = root_builder_id(tasks_by_id, target_id) if target_id else ""
+            review["root_builder_task_id"] = root_id or None
+            review_rows.append(
+                {
+                    "task_id": review["task_id"],
+                    "completed_at": review["completed_at"],
+                    "target_task_id": review["target_task_id"],
+                    "root_builder_task_id": review["root_builder_task_id"],
+                    "verdict": review["verdict"],
+                    "violations": review["violations"],
+                }
+            )
+        payload["reviews"] = review_rows
+
+        attempted_merge = False
+        stopped_on_failure = False
+        for review in reviews:
+            if review["verdict"] != "pass":
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review["task_id"],
+                        "branch": None,
+                        "reason": review_skip_reason(review["verdict"], review["violations"]),
+                        "detail": review["violations"][0] if review["violations"] else None,
+                    }
+                )
+                continue
+            review_id = review["task_id"]
+            target_id = review.get("target_task_id") or ""
+            root_id = review.get("root_builder_task_id") or ""
+            candidate: dict[str, Any] = {
+                "review_task_id": review_id,
+                "review_completed_at": review["completed_at"],
+                "root_builder_task_id": root_id or None,
+                "review_verdict": review["verdict"],
+                "builder_task_id": None,
+                "branch": None,
+                "decision": "skipped",
+                "reason": None,
+                "merge_exit_code": None,
+            }
+            payload["candidates"].append(candidate)
+
+            newer_fail = [
+                other
+                for other in reviews
+                if other["task_id"] != review_id
+                and other.get("root_builder_task_id") == root_id
+                and other["sort_key"] > review["sort_key"]
+                and other["verdict"] == "fail"
+            ]
+            if newer_fail:
+                candidate["reason"] = "newer_review_fail"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": None,
+                        "reason": "newer_review_fail",
+                        "newer_review_task_id": newer_fail[-1]["task_id"],
+                    }
+                )
+                continue
+
+            if not target_id:
+                candidate["reason"] = "review_target_missing"
+                payload["skipped"].append(
+                    {"review_task_id": review_id, "branch": None, "reason": "review_target_missing"}
+                )
+                continue
+
+            latest_builder_id = latest_lineage_task(tasks_by_id, target_id)
+            builder_task = tasks_by_id.get(latest_builder_id) or tasks_by_id.get(target_id)
+            if builder_task is None:
+                candidate["reason"] = "builder_task_missing"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": None,
+                        "reason": "builder_task_missing",
+                    }
+                )
+                continue
+            candidate["builder_task_id"] = str(builder_task.get("id") or latest_builder_id)
+
+            branch, capsule_file, capsule_reasons = _capsule_branch(
+                repo, builder_task, worktrees, args.base
+            )
+            candidate["builder_capsule"] = str(capsule_file) if capsule_file else None
+            if not branch:
+                reason = capsule_reasons[0] if capsule_reasons else "branch_missing"
+                if capsule_file is not None and not capsule_reasons:
+                    reason = "branch_unresolved"
+                candidate["reason"] = reason
+                payload["skipped"].append(
+                    {"review_task_id": review_id, "branch": None, "reason": reason}
+                )
+                continue
+            candidate["branch"] = branch
+
+            if branch == args.base or not branch_exists(repo, branch):
+                candidate["reason"] = "branch_missing"
+                payload["skipped"].append(
+                    {"review_task_id": review_id, "branch": branch, "reason": "branch_missing"}
+                )
+                continue
+            if branch_merged(repo, args.base, branch):
+                candidate["reason"] = "already_merged"
+                payload["skipped"].append(
+                    {"review_task_id": review_id, "branch": branch, "reason": "already_merged"}
+                )
+                continue
+            paths = changed_paths(repo, args.base, branch)
+            if paths is None:
+                candidate["reason"] = "diff_failed"
+                payload["skipped"].append(
+                    {"review_task_id": review_id, "branch": branch, "reason": "diff_failed"}
+                )
+                continue
+            promotion_paths = [item for item in paths if is_promotion_path(item)]
+            if promotion_paths:
+                candidate["reason"] = "promotion_path_excluded"
+                candidate["promotion_paths"] = promotion_paths
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "promotion_path_excluded",
+                        "paths": promotion_paths,
+                    }
+                )
+                continue
+
+            if args.dry_run:
+                candidate["decision"] = "planned_merge"
+                candidate["reason"] = "dry_run"
+                continue
+
+            message = f"merge: {_merge_subject(repo, branch)}"
+            proc = run_merge_chain(
+                repo,
+                branch,
+                base=args.base,
+                remote=args.remote,
+                message=message,
+                verify_commands=(DEFAULT_VERIFY,),
+                archive_cache=True,
+            )
+            candidate["merge_exit_code"] = int(proc.returncode)
+            candidate["merge_message"] = message
+            attempted_merge = True
+            if int(proc.returncode) in SUCCESS_EXIT_CODES:
+                candidate["decision"] = "merged"
+                candidate["cleanup_pending"] = int(proc.returncode) == EXIT_CLEANUP_PENDING
+                payload["merged"].append(
+                    {
+                        "branch": branch,
+                        "builder_task_id": candidate["builder_task_id"],
+                        "review_task_id": review_id,
+                        "exit_code": int(proc.returncode),
+                        "cleanup_pending": int(proc.returncode) == EXIT_CLEANUP_PENDING,
+                    }
+                )
+                if args.notify:
+                    notice = send_notification(
+                        args.notify,
+                        f"auto_merge 병합 완료: {branch}",
+                        f"브랜치 {branch} 병합 완료 (review {review_id}, exit {proc.returncode})",
+                        args.run_id,
+                    )
+                    if notice:
+                        payload["notifications"].append(notice)
+            else:
+                tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-800:]
+                candidate["decision"] = "failed"
+                candidate["reason"] = "merge_chain_failed"
+                candidate["merge_output_tail"] = tail
+                payload["failures"].append(
+                    {
+                        "branch": branch,
+                        "builder_task_id": candidate["builder_task_id"],
+                        "review_task_id": review_id,
+                        "exit_code": int(proc.returncode),
+                        "detail": tail,
+                    }
+                )
+                exit_code = EXIT_FAILURE
+                stopped_on_failure = True
+                if args.notify:
+                    notice = send_notification(
+                        args.notify,
+                        f"auto_merge 병합 실패: {branch}",
+                        f"브랜치 {branch} 병합 실패 (review {review_id}, exit {proc.returncode})",
+                        args.run_id,
+                    )
+                    if notice:
+                        payload["notifications"].append(notice)
+            if args.once and attempted_merge:
+                break
+            if stopped_on_failure:
+                break
+
+        if exit_code == EXIT_FAILURE:
+            payload["status"] = "failed"
+        elif args.dry_run:
+            payload["status"] = "dry_run"
+        elif payload["merged"]:
+            payload["status"] = "completed"
+        else:
+            payload["status"] = "noop"
+        payload["finished_at"] = _now_iso()
+        _write_result(repo, payload)
+        return payload, exit_code
+    except AutoMergeError as exc:
+        payload["status"] = "failed"
+        payload["error"] = str(exc)
+        payload["failures"].append({"reason": "orca_db_error", "detail": str(exc)})
+        payload["finished_at"] = _now_iso()
+        _write_result(repo, payload)
+        return payload, EXIT_FAILURE
+    finally:
+        release_lock(lock_handle)
+
+
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="리뷰 pass 브랜치를 코디네이터 없이 병합 체인으로 자동 병합합니다."
+    )
+    parser.add_argument("--repo", default=".", help="주 저장소 경로 (기본: 현재 디렉터리)")
+    parser.add_argument(
+        "--run-id",
+        default=os.environ.get("ORCA_RUN_ID") or None,
+        help="Orca Run ID (기본: ORCA_RUN_ID 환경변수)",
+    )
+    parser.add_argument(
+        "--orca-db",
+        "--db",
+        dest="orca_db",
+        default=str(DEFAULT_ORCA_DB),
+        help="Orca SQLite DB 경로 (읽기 전용으로 엽니다)",
+    )
+    parser.add_argument("--base", default="main", help="병합 대상 기준 브랜치 (기본: main)")
+    parser.add_argument("--remote", default="origin", help="푸시 원격 (기본: origin)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="후보와 판정만 출력하고 실제 병합·알림을 하지 않습니다",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="한 번의 실행에서 최대 한 건의 병합만 시도합니다",
+    )
+    parser.add_argument(
+        "--notify",
+        default=None,
+        help="병합·실패 결과를 orca orchestration send --type status 로 알릴 코디네이터 핸들",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    payload, exit_code = process_once(args)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
