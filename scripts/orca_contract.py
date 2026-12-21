@@ -16,6 +16,8 @@ PyYAML 을 새로 추가하지 않습니다. Capsule 은 중첩이 얕고 형식
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import re
@@ -760,10 +762,48 @@ def _is_failure_result_str(result_str: str) -> bool:
     return any(term in cleaned for term in _KO_FAILURE_TERMS)
 
 
+_VERIFICATION_REUSE_DISABLED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "verification_reuse_disabled",
+    default=False,
+)
+
+
+@contextlib.contextmanager
+def verification_reuse_disabled(disabled: bool = True):
+    """검증 기록 재사용을 끄는 컨텍스트입니다. 게이트 6 의 --no-reuse 전달에 씁니다."""
+    token = _VERIFICATION_REUSE_DISABLED.set(bool(disabled))
+    try:
+        yield
+    finally:
+        _VERIFICATION_REUSE_DISABLED.reset(token)
+
+
+def find_reusable_verification_record(
+    repo: str | Path,
+    command: str,
+) -> dict[str, Any] | None:
+    """전량 시험 명령이면 게이트 3 과 같은 조건의 재사용 기록을 돌려줍니다."""
+    try:
+        from scripts import orca_run_verification as verification_records
+    except ImportError:
+        try:
+            import orca_run_verification as verification_records  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    if not verification_records.is_full_suite_pytest_command(command):
+        return None
+    repo_path = Path(repo)
+    tree = verification_records.current_tree_hash(repo_path)
+    if not tree or not verification_records.worktree_is_clean(repo_path):
+        return None
+    return verification_records.find_reusable_record(repo_path, tree=tree, command=command)
+
+
 def verify_verification_truth(
     repo: str | Path,
     verification: list[Any],
     timeout: int | None = None,
+    no_reuse: bool | None = None,
 ) -> tuple[bool, list[str], list[dict[str, Any]]]:
     """worker_done 의 verification 배열 진실성을 검증합니다.
 
@@ -773,6 +813,8 @@ def verify_verification_truth(
     4. 재실행 타임아웃 및 실행 실패는 fail-closed 로 처리합니다. 타임아웃 발생 시 status='fail' 및 timed_out=True 로 구분 표기합니다.
     5. pytest 결과 건수를 파싱해 보고서 건수와 대조합니다 (결과 동일성 게이트).
     6. 보고서가 건수를 적지 않은 경우 건너뛰고 기존 pass/fail 판정만 적용합니다(하위 호환).
+    7. 전량 시험 명령은 게이트 3 과 같은 조건의 실행 기록이 있으면 재실행하지 않고 재사용합니다.
+       no_reuse=True 또는 verification_reuse_disabled() 컨텍스트가 켜지면 재사용하지 않습니다.
 
     반환값: (all_ok, violations, detailed_results)
     """
@@ -850,21 +892,37 @@ def verify_verification_truth(
             continue
 
         effective_timeout = get_verification_timeout(cmd_clean, timeout)
+        reuse_disabled = _VERIFICATION_REUSE_DISABLED.get() if no_reuse is None else bool(no_reuse)
+        reused_record = None
+        if not reuse_disabled and cmd_type == "pytest":
+            reused_record = find_reusable_verification_record(repo_path, cmd_clean)
+        reused = reused_record is not None
+        reuse_detail = {
+            "reused": reused,
+            "reused_at": str(reused_record.get("executed_at") or "") if reused_record else None,
+            "reused_tree": str(reused_record.get("tree") or "") if reused_record else None,
+        }
 
-        # 화이트리스트 명령: repo 에서 재실행
+        # 화이트리스트 명령: repo 에서 재실행 (재사용 기록이 있으면 실행하지 않음)
         try:
-            proc = subprocess.run(  # nosec B603 - 화이트리스트 명령을 shell 없이 인자 목록으로 실행합니다
-                argv,
-                cwd=str(repo_path),
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                check=False,
-            )
-            code = proc.returncode
-            stdout = proc.stdout
-            stderr = proc.stderr
-            timed_out = False
+            if reused_record is not None:
+                code = 0
+                stdout = str(reused_record.get("summary") or "")
+                stderr = ""
+                timed_out = False
+            else:
+                proc = subprocess.run(  # nosec B603 - 화이트리스트 명령을 shell 없이 인자 목록으로 실행합니다
+                    argv,
+                    cwd=str(repo_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    check=False,
+                )
+                code = proc.returncode
+                stdout = proc.stdout
+                stderr = proc.stderr
+                timed_out = False
         except subprocess.TimeoutExpired as exc:
             code = -1
             stdout = (
@@ -893,6 +951,7 @@ def verify_verification_truth(
                     "count_match": None,
                     "actual_exit_code": None,
                     "stdout_digest": None,
+                    **reuse_detail,
                 }
             )
             continue
@@ -915,6 +974,7 @@ def verify_verification_truth(
                     "count_match": None,
                     "actual_exit_code": code,
                     "stdout_digest": None,
+                    **reuse_detail,
                 }
             )
             continue
@@ -975,6 +1035,7 @@ def verify_verification_truth(
                     "stdout_digest": stdout_digest,
                     "status": "fail",
                     "reason": msg,
+                    **reuse_detail,
                 }
             )
             continue
@@ -1000,6 +1061,7 @@ def verify_verification_truth(
                     "stdout_digest": stdout_digest,
                     "status": "fail",
                     "reason": msg,
+                    **reuse_detail,
                 }
             )
         elif _is_failure_result_str(res_clean) and not explicit_fields_present:
@@ -1022,6 +1084,7 @@ def verify_verification_truth(
                     "stdout_digest": stdout_digest,
                     "status": "fail",
                     "reason": msg,
+                    **reuse_detail,
                 }
             )
         else:
@@ -1076,6 +1139,7 @@ def verify_verification_truth(
                         "stdout_digest": stdout_digest,
                         "status": "fail",
                         "reason": count_violation_msg,
+                        **reuse_detail,
                     }
                 )
             else:
@@ -1091,7 +1155,12 @@ def verify_verification_truth(
                         "count_match": count_match,
                         "stdout_digest": stdout_digest,
                         "status": "pass",
-                        "reason": "재실행 결과 일치 (통과)",
+                        "reason": (
+                            f"기록 재사용 결과 일치 (통과, reused {reuse_detail['reused_at']})"
+                            if reused
+                            else "재실행 결과 일치 (통과)"
+                        ),
+                        **reuse_detail,
                     }
                 )
 

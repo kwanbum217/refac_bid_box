@@ -3059,6 +3059,12 @@ def build_capsule_notice(
                     "실행 기록으로 채운 뒤, 출력된 값을 임의로 고치지 말고 그대로 쓰십시오."
                 )
                 parts.append(
+                    "최종 검증 직전 `git merge --no-edit main` 을 한 번 실행한 뒤 "
+                    "`python3 scripts/orca_run_verification.py` 를 돌려라. "
+                    "병합 결과 tree 가 브랜치 tree 와 같아지면 premerge 전량 시험이 "
+                    "같은 tree 의 실행 기록을 재사용한다."
+                )
+                parts.append(
                     f"완료 보고 전송 시에는 직접 orca orchestration send 를 실행하지 말고 "
                     f"`python3 scripts/orca_worker_done_guard.py {guard_args}` "
                     "단일 검증 진입점 명령을 실행하십시오."

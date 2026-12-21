@@ -31,6 +31,7 @@ try:
         parse_capsule_list,
         parse_capsule_scalar,
         truncate,
+        verification_reuse_disabled,
         verify_changed_files_match,
         write_scope_excess,
     )
@@ -49,6 +50,7 @@ except ModuleNotFoundError:
         parse_capsule_list,
         parse_capsule_scalar,
         truncate,
+        verification_reuse_disabled,
         verify_changed_files_match,
         write_scope_excess,
     )
@@ -2556,6 +2558,7 @@ def run_gate6_worker_done(
     branch: str = "HEAD",
     allow_missing: bool = False,
     reports: list[Path | str] | None = None,
+    no_reuse: bool = False,
 ) -> GateResult:
     """게이트 6: 워커 완료 보고(worker_done) 진실성 및 계약 검증.
 
@@ -2655,31 +2658,32 @@ def run_gate6_worker_done(
     all_violations: list[str] = []
     is_multi = len(resolved_reports) > 1
 
-    for resolved in resolved_reports:
-        try:
-            summ = summarize_worker_report(
-                report_path=resolved,
-                capsule_path=capsule_path,
-                repo_path=repo_path,
-            )
-        except Exception as exc:
-            return GateResult(
-                name="게이트 6 worker_done 보고",
-                status="fail",
-                summary=f"worker_done 보고서 파싱/요약 실패 ({resolved.name}): {exc}",
-                details=[str(exc)],
-                raw_data={"error": str(exc)},
-                required=True,
-            )
-        summaries.append(summ)
-        report_prefix = f"[{resolved.name}] " if is_multi else ""
-        for v in summ.get("violations", []):
-            all_violations.append(f"{report_prefix}{v}")
-        eff_verdict = summ.get("effective_verdict", "")
-        if eff_verdict == "blocked":
-            all_violations.append(f"{report_prefix}verdict 가 blocked 상태임")
-        elif summ.get("exit_code") != 0 and not summ.get("violations"):
-            all_violations.append(f"{report_prefix}보고서 요약 종료 코드가 0이 아님")
+    with verification_reuse_disabled(no_reuse):
+        for resolved in resolved_reports:
+            try:
+                summ = summarize_worker_report(
+                    report_path=resolved,
+                    capsule_path=capsule_path,
+                    repo_path=repo_path,
+                )
+            except Exception as exc:
+                return GateResult(
+                    name="게이트 6 worker_done 보고",
+                    status="fail",
+                    summary=f"worker_done 보고서 파싱/요약 실패 ({resolved.name}): {exc}",
+                    details=[str(exc)],
+                    raw_data={"error": str(exc)},
+                    required=True,
+                )
+            summaries.append(summ)
+            report_prefix = f"[{resolved.name}] " if is_multi else ""
+            for v in summ.get("violations", []):
+                all_violations.append(f"{report_prefix}{v}")
+            eff_verdict = summ.get("effective_verdict", "")
+            if eff_verdict == "blocked":
+                all_violations.append(f"{report_prefix}verdict 가 blocked 상태임")
+            elif summ.get("exit_code") != 0 and not summ.get("violations"):
+                all_violations.append(f"{report_prefix}보고서 요약 종료 코드가 0이 아님")
 
     # changed_files 실제 git diff 대조 (여러 보고인 경우 합집합으로 판정)
     union_changed_files = list(
@@ -3170,6 +3174,7 @@ def run_level1_gate(
                 branch=branch,
                 allow_missing=allow_missing_report,
                 reports=resolved_report_paths if len(resolved_report_paths) > 1 else None,
+                no_reuse=no_reuse,
             )
             gates.append(g6)
 
