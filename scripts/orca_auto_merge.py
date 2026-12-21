@@ -53,6 +53,8 @@ DEFAULT_ORCA_DB = Path.home() / "Library" / "Application Support" / "orca" / "or
 DEFAULT_VERIFY = "uv run mypy src"
 RESULT_DIR = Path(".cache") / "orca_auto_merge"
 LOCK_PATH = Path(".cache") / "orca_auto_merge.lock"
+NOTIFY_STATE_FILENAME = "notify_state.json"
+NOTIFY_STATE_SCHEMA = "ORCA_AUTO_MERGE_NOTIFY_STATE_V1"
 
 PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
 JUDGE_RULE_PATHS = (
@@ -919,6 +921,128 @@ def send_notification(
         return {"ok": False, "body": body, "error": str(exc)}
 
 
+def notify_state_path(repo: Path) -> Path:
+    """직전 회차의 알림 판정 상태 파일 경로를 반환합니다."""
+    return repo / RESULT_DIR / NOTIFY_STATE_FILENAME
+
+
+def compute_notify_state(payload: dict[str, Any]) -> str:
+    """결과 payload 를 알림 중복 판정용 상태 문자열로 요약합니다."""
+    failures = payload.get("failures") or []
+    if payload.get("status") == "failed" or failures:
+        reasons: set[str] = set()
+        for item in failures:
+            if isinstance(item, dict):
+                reason = item.get("reason") or item.get("code")
+                if reason:
+                    reasons.add(str(reason))
+        for candidate in payload.get("candidates") or []:
+            if isinstance(candidate, dict) and candidate.get("decision") == "failed":
+                reasons.add(str(candidate.get("reason") or "merge_chain_failed"))
+        if not reasons:
+            reasons.add("failed")
+        return "failed:" + ",".join(sorted(reasons))
+    if payload.get("status") == "skipped" and payload.get("reason") == "lock_held":
+        return "skipped:lock_held"
+    preconditions = payload.get("preconditions") or {}
+    codes = sorted(
+        {
+            str(item.get("code"))
+            for item in preconditions.get("failures") or []
+            if isinstance(item, dict) and item.get("code")
+        }
+    )
+    if codes:
+        return "preconditions_failed:" + ",".join(codes)
+    return "ok"
+
+
+def load_notify_state(repo: Path) -> tuple[str | None, str]:
+    """직전 상태를 읽습니다. 반환값은 (상태, 상태) 이며 두 번째는 ok/missing/corrupt 입니다."""
+    path = notify_state_path(repo)
+    if not path.exists():
+        return None, "missing"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None, "corrupt"
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != NOTIFY_STATE_SCHEMA
+        or not isinstance(data.get("state"), str)
+        or not data["state"].strip()
+    ):
+        return None, "corrupt"
+    return data["state"].strip(), "ok"
+
+
+def save_notify_state(repo: Path, state: str, payload: dict[str, Any]) -> Path:
+    """이번 회차 상태를 원자적으로 기록합니다."""
+    path = notify_state_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema": NOTIFY_STATE_SCHEMA,
+        "state": state,
+        "status": payload.get("status"),
+        "updated_at": _now_iso(),
+    }
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def should_notify_result(
+    payload: dict[str, Any],
+    previous_state: str | None,
+    state_condition: str,
+) -> tuple[bool, str, str]:
+    """알림 여부·사유·현재 상태를 돌려줍니다.
+
+    병합 성공과 병합 실패는 항상 알립니다. 그 밖에는 상태 파일이 없거나 손상됐으면
+    fail-open 으로 알리고, 직전 상태와 달라졌을 때만 알립니다.
+    """
+    current_state = compute_notify_state(payload)
+    if payload.get("merged"):
+        return True, "merged", current_state
+    if payload.get("status") == "failed" or payload.get("failures"):
+        return True, "failed", current_state
+    if state_condition != "ok" or previous_state is None:
+        return True, f"state_{state_condition}", current_state
+    if current_state != previous_state:
+        return True, "state_changed", current_state
+    return False, "unchanged", current_state
+
+
+def _send_state_notification(
+    repo: Path,
+    notify: str,
+    run_id: str | None,
+    payload: dict[str, Any],
+    previous_state: str | None,
+    state_condition: str,
+    subject: str,
+    body: str,
+) -> list[dict[str, Any]]:
+    """상태 변화 규칙에 따라 필요할 때만 알림을 보내고 상태 파일을 갱신합니다."""
+    should_notify, reason, current_state = should_notify_result(
+        payload, previous_state, state_condition
+    )
+    if not should_notify:
+        return []
+    text = body.replace("\n", " ").strip()
+    if reason == "state_changed":
+        text = f"{text} (직전 상태: {previous_state})"
+    elif reason == "state_missing":
+        text = f"{text} (직전 상태 파일 없음)"
+    elif reason == "state_corrupt":
+        text = f"{text} (직전 상태 파일 손상)"
+    notice = send_notification(notify, subject, text, run_id)
+    if notice is None or notice.get("ok", False):
+        save_notify_state(repo, current_state, payload)
+    return [notice] if notice is not None else []
+
+
 def _collect_reviews(
     repo: Path,
     tasks: list[dict[str, Any]],
@@ -1014,6 +1138,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "notifications": [],
     }
     lock_handle = acquire_lock(repo)
+    notify_enabled = bool(args.notify) and not args.dry_run
     if lock_handle is None:
         payload["status"] = "skipped"
         payload["reason"] = "lock_held"
@@ -1027,6 +1152,20 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             ],
         }
         payload["finished_at"] = _now_iso()
+        if notify_enabled:
+            previous_state, state_condition = load_notify_state(repo)
+            payload["notifications"].extend(
+                _send_state_notification(
+                    repo,
+                    args.notify,
+                    args.run_id,
+                    payload,
+                    previous_state,
+                    state_condition,
+                    "auto_merge 중단: 잠금 보유",
+                    "다른 orca_auto_merge 실행기가 잠금을 보유 중이라 병합을 실행하지 않았습니다.",
+                )
+            )
         _write_result(repo, payload)
         return payload, EXIT_OK
 
@@ -1039,6 +1178,20 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 "failures": [{"code": "run_id_missing", "detail": "--run-id 가 필요합니다."}],
             }
             payload["finished_at"] = _now_iso()
+            if notify_enabled:
+                previous_state, state_condition = load_notify_state(repo)
+                payload["notifications"].extend(
+                    _send_state_notification(
+                        repo,
+                        args.notify,
+                        args.run_id,
+                        payload,
+                        previous_state,
+                        state_condition,
+                        "auto_merge 중단: 사전 조건 미충족",
+                        "사전 조건 미충족으로 병합을 실행하지 않았습니다: run_id_missing",
+                    )
+                )
             _write_result(repo, payload)
             return payload, EXIT_OK
 
@@ -1047,16 +1200,21 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if not preconditions["ok"]:
             payload["status"] = "noop"
             payload["finished_at"] = _now_iso()
-            if args.notify and not args.dry_run:
+            if notify_enabled:
                 codes = ",".join(item["code"] for item in preconditions["failures"])
-                notice = send_notification(
-                    args.notify,
-                    "auto_merge 중단: 사전 조건 미충족",
-                    f"사전 조건 미충족으로 병합을 실행하지 않았습니다: {codes}",
-                    args.run_id,
+                previous_state, state_condition = load_notify_state(repo)
+                payload["notifications"].extend(
+                    _send_state_notification(
+                        repo,
+                        args.notify,
+                        args.run_id,
+                        payload,
+                        previous_state,
+                        state_condition,
+                        "auto_merge 중단: 사전 조건 미충족",
+                        f"사전 조건 미충족으로 병합을 실행하지 않았습니다: {codes}",
+                    )
                 )
-                if notice:
-                    payload["notifications"].append(notice)
             _write_result(repo, payload)
             return payload, EXIT_OK
 
@@ -1315,6 +1473,25 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         else:
             payload["status"] = "noop"
         payload["finished_at"] = _now_iso()
+        if notify_enabled:
+            previous_state, state_condition = load_notify_state(repo)
+            if not payload["merged"] and not payload["failures"]:
+                current_state = compute_notify_state(payload)
+                body = f"자동 병합 결과 상태가 정상입니다 (현재 상태: {current_state})."
+                payload["notifications"].extend(
+                    _send_state_notification(
+                        repo,
+                        args.notify,
+                        args.run_id,
+                        payload,
+                        previous_state,
+                        state_condition,
+                        "auto_merge 상태 변경: 정상",
+                        body,
+                    )
+                )
+            if not any(not item.get("ok", False) for item in payload["notifications"]):
+                save_notify_state(repo, compute_notify_state(payload), payload)
         _write_result(repo, payload)
         return payload, exit_code
     except AutoMergeError as exc:
@@ -1322,6 +1499,8 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         payload["error"] = str(exc)
         payload["failures"].append({"reason": "orca_db_error", "detail": str(exc)})
         payload["finished_at"] = _now_iso()
+        if notify_enabled:
+            save_notify_state(repo, compute_notify_state(payload), payload)
         _write_result(repo, payload)
         return payload, EXIT_FAILURE
     finally:
