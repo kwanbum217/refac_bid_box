@@ -3549,3 +3549,21 @@ GG_751_RULES: tuple[EvaluationRule, ...] = (
         lwlt_rate="87.995",
     ),
 )
+
+
+def same_edition_local_rules(
+    rule: EvaluationRule, service_type: str | None = None
+) -> tuple[EvaluationRule, ...]:
+    """같은 시·도·판본(effective_date·superseded_date)의 시·도 규칙을 돌려줍니다.
+
+    세부유형이 다른 같은 판본 규칙(일반용역↔단순노무)을 비교할 때만 씁니다. 다른 판본의
+    값을 섞지 않도록 시행일과 종료일이 모두 같은 규칙만 고릅니다.
+    """
+    return tuple(
+        candidate
+        for candidate in LOCAL_RULES
+        if candidate.region_code == rule.region_code
+        and candidate.effective_date == rule.effective_date
+        and candidate.superseded_date == rule.superseded_date
+        and (service_type is None or candidate.service_type == service_type)
+    )

@@ -777,7 +777,8 @@ def qualification_calculation_block(
     차단되지 않았는데 예정가격 기준액이 없으면 NO_BASE_AMOUNT 입니다. DB 를 조회하지
     않으므로 목록 한 페이지분이나 검색 문서 생성에 쓸 수 있습니다.
     """
-    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+    method_reclass_value = method_reclass
+    _, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
     )
     raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
@@ -785,7 +786,7 @@ def qualification_calculation_block(
         category=bid.category,
         raw_data=raw_data,
         attachment_regime=attachment_regime,
-        method_reclass=method_reclass,
+        method_reclass=method_reclass_value,
         method_reclass_rule_key=method_reclass_rule_key,
     )
     if rule.is_blocked:
@@ -884,10 +885,11 @@ def qualification_badge_labels(
     labels: dict[int, str | None] = {}
     for bid in bids:
         key = attachment_regime_key(bid)
-        verdict, rule_key = reclass_verdict_and_rule_key(reclasses.get(key))
+        method_reclass = reclasses.get(key)
+        verdict, rule_key = reclass_verdict_and_rule_key(method_reclass)
         if not is_qualification_announcement(bid, verdict, rule_key):
             continue
-        reason = qualification_calculation_block(bid, regimes.get(key), verdict, rule_key)
+        reason = qualification_calculation_block(bid, regimes.get(key), method_reclass, rule_key)
         labels[bid.id] = qualification_block_text(reason) if reason else None
     return labels
 
@@ -908,11 +910,12 @@ def qualification_analyzable_ids(
     analyzable: set[int] = set()
     for bid in bids:
         key = attachment_regime_key(bid)
-        verdict, rule_key = reclass_verdict_and_rule_key(reclasses.get(key))
+        method_reclass = reclasses.get(key)
+        _, rule_key = reclass_verdict_and_rule_key(method_reclass)
         if is_qualification_analyzable(
             bid,
             regimes.get(key),
-            verdict,
+            method_reclass,
             rule_key,
         ):
             analyzable.add(bid.id)

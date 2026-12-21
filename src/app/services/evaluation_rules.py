@@ -126,6 +126,7 @@ from src.app.services.evaluation_rules_local import (
     _seoul_five_band_price,  # noqa: F401
     _single_threshold,  # noqa: F401
     _threshold_30_10,  # noqa: F401
+    same_edition_local_rules,
 )
 from src.app.services.method_reclass_store import (
     MethodReclassification,
@@ -4498,6 +4499,100 @@ def _pps_tech_rule_for_reclass_key(
 LOCAL_RECLASS_RULE_PREFIX = "SERVC_LOCAL_"
 
 
+_OWN_STANDARD_ATTACHMENT_MARKERS = ("적격심사", "세부기준")
+
+
+def _announcement_attaches_own_standard(raw_data: Any) -> bool:
+    """공고가 자체 적격심사 세부기준 파일을 첨부했는지 봅니다.
+
+    기관이 기준 전문을 따로 붙인 공고는 그 문서가 지역 예규와 다르거나 수기로 일부
+    조항을 배제할 수 있어(예: 인천테크노파크 종합시설관리, 2026-06-19) 시·도 규칙의
+    다른 세부유형 행으로 자동 교정하지 않습니다.
+    """
+    if not isinstance(raw_data, dict):
+        return False
+    for index in range(1, 11):
+        name = str(raw_data.get(f"ntceSpecFileNm{index}") or "")
+        if any(marker in name for marker in _OWN_STANDARD_ATTACHMENT_MARKERS):
+            return True
+    return False
+
+
+_LOCAL_SIMPLE_LABOR_CONTEXT_KEYWORDS = (
+    "청소",
+    "경비",
+    "주차",
+    "미화",
+    "시설관리",
+    "시설물",
+    "위생",
+    "파견",
+    "인력공급",
+    "운영보조",
+    "가로녹지",
+    "산림",
+    "해수욕장",
+    "환경",
+)
+
+
+def _has_announcement_service_context(raw_data: Any) -> bool:
+    """공고명이 4개 업종 단순노무 성격 서비스를 가리키는지 봅니다.
+
+    시·도 별표의 단순노무 행 보정은 공고명에 청소·경비·주차·파견 같은 업무 표지가
+    있는 공고로만 한정합니다. 공원 조경·설계·폐기물처럼 같은 하한율 숫자가 우연히
+    겹칠 수 있는 다른 업종 공고의 규칙 선택은 바꾸지 않습니다.
+    """
+    if not isinstance(raw_data, dict):
+        return False
+    name = str(raw_data.get("bidNtceNm") or "")
+    return any(keyword in name for keyword in _LOCAL_SIMPLE_LABOR_CONTEXT_KEYWORDS)
+
+
+def _reconcile_local_subtype_by_lwlt(
+    rule: EvaluationRule,
+    rule_key: str | None,
+    raw_data: Any,
+    announced: date | None,
+    sucsfbid_lwlt_rate: Any,
+    estimated_price: Decimal | None,
+) -> EvaluationRule:
+    """시·도 일반용역 키의 하한율이 같은 판본 단순노무 행과 일치하면 그 행으로 보정합니다.
+
+    시·도 별표 하나가 '단순노무 외'와 '단순노무' 행을 함께 싣는 지역에서, 첨부 판정이
+    공고문의 총칭 인용(일반용역 세부기준)만 보고 GENERAL 키를 냈더라도 공고가 밝힌
+    낙찰하한율이 같은 판본 단순노무 행의 하한율과 정확히 같으면 그 행을 고릅니다.
+    반대 방향(단순노무→일반)과, 자체 기준을 첨부한 공고·다른 판본·하한율이 어느 행과도
+    맞지 않는 경우는 보정하지 않습니다.
+    """
+    if not str(rule_key or "").strip().startswith(LOCAL_RECLASS_RULE_PREFIX):
+        return rule
+    if rule.service_type != "GENERAL":
+        return rule
+    if announced is None:
+        return rule
+    if not _has_announcement_service_context(raw_data):
+        return rule
+    if _announcement_attaches_own_standard(raw_data):
+        return rule
+    if not _pinned_rule_lwlt_conflict(rule, sucsfbid_lwlt_rate, estimated_price):
+        return rule
+    candidates = [
+        candidate
+        for candidate in same_edition_local_rules(rule, service_type="SIMPLE_LABOR")
+        if candidate.service_type == "SIMPLE_LABOR"
+        and date.fromisoformat(candidate.effective_date) <= announced
+        and (
+            candidate.superseded_date is None
+            or announced < date.fromisoformat(candidate.superseded_date)
+        )
+        and not _pinned_rule_lwlt_conflict(candidate, sucsfbid_lwlt_rate, estimated_price)
+    ]
+    if len(candidates) == 1:
+        return candidates[0]
+    return rule
+
+
 def _local_rule_for_reclass_key(
     rule_key: str | None, announced: date | None
 ) -> EvaluationRule | None:
@@ -5268,7 +5363,14 @@ def resolve_evaluation_rule(
             announcement_institution_code or raw_ann_code,
             announcement_institution_name or raw_ann_name,
         )
-        if srvce_div_nm == "일반용역":
+        local_reclass_key = (
+            str(method_reclass_rule_key or "").strip().startswith(LOCAL_RECLASS_RULE_PREFIX)
+        )
+        if srvce_div_nm == "일반용역" or (
+            local_reclass_key
+            and manual_eval_pin_candidate
+            and _has_announcement_service_context(raw_data)
+        ):
             # 원문 고시금액 띠 대신 DB presmptPrce 를 정본으로 써서 같은 별표 안 상위 띠
             # 규칙(소프트웨어 비대상 고시금액 이상·여객 5억원 이상)을 고릅니다.
             reclass_general_price = _normalized_price(
@@ -5282,6 +5384,15 @@ def resolve_evaluation_rule(
             if reclass_pinned_rule is None:
                 reclass_pinned_rule = _local_rule_for_reclass_key(
                     method_reclass_rule_key, announced
+                )
+            if reclass_pinned_rule is not None and manual_eval_pin_candidate:
+                reclass_pinned_rule = _reconcile_local_subtype_by_lwlt(
+                    reclass_pinned_rule,
+                    method_reclass_rule_key,
+                    raw_data,
+                    announced,
+                    sucsfbid_lwlt_rate,
+                    reclass_general_price,
                 )
             if reclass_pinned_rule is None:
                 # 수기심사 후보이면서 고정 규칙을 찾지 못한 경우에는 재분류 수동 차단 문구로
