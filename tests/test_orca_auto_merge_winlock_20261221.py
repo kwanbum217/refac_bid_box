@@ -74,10 +74,11 @@ def test_lock_metadata_is_written_outside_locked_file(tmp_path):
 
     handle = am.acquire_lock(tmp_path)
     assert handle is not None
+    lock_file = tmp_path / am.LOCK_PATH
+    info_file = lock_file.with_name(lock_file.name + ".info")
     try:
-        lock_file = tmp_path / am.LOCK_PATH
-        info_file = lock_file.with_name(lock_file.name + ".info")
-        assert lock_file.read_text(encoding="utf-8") == ""
         assert info_file.read_text(encoding="utf-8").startswith(f"pid={os.getpid()} ")
     finally:
         am.release_lock(handle)
+    # Windows 는 잠긴 바이트를 같은 프로세스도 읽지 못하므로 해제 뒤에 확인합니다.
+    assert lock_file.read_text(encoding="utf-8") == ""
