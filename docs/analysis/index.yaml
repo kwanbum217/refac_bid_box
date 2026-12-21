@@ -991,6 +991,12 @@ documents:
   superseded_by: ''
   note: '리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226. 8절 MAINSYNC: main 병합 뒤 R26BK01533291 문단 104 별표 2 인용으로 EDITION 시험 기대값을 SERVC_QUAL_PRE_20250901_ATTACH_01 로 정정, 후보 40,630건 HEAD
     대 main 판정 비교로 부수 변경 0 확인'
+- path: docs/analysis/core4_residual_round2_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정
 - path: docs/analysis/core4_rowsel_20261213.md
   date: '2026-12-13'
   topic: 기타
@@ -4899,9 +4905,3 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치
-- path: docs/analysis/core4_residual_round2_20261221.md
-  date: '2026-12-21'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정
