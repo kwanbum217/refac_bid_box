@@ -225,8 +225,13 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
 브랜치를 코디네이터 없이 `scripts/orca_merge_chain.py` 로 병합합니다.
 
 - Orca DB 는 `mode=ro` 로만 열어 이 Run(`--run-id`)의 완료된 reviewer Task 를
-  찾습니다. 리뷰 Capsule 의 `review_target_task_id` 로 빌더 Task·Capsule·브랜치를
-  찾고 재작업 계보면 최신 재작업 Capsule 을 사용합니다.
+  찾습니다. 리뷰 Capsule 의 `review_target_task_id` 로 빌더 Task·Capsule 을 찾고
+  재작업 계보면 최신 재작업 Task 를 사용합니다. 브랜치는 Capsule·제목·spec 문구를
+  추측하지 않고 빌더의 worker_done 보고서(`ORCA_WORKER_DONE_V2`, 빌더 Capsule 의
+  `report_path`) `branch` 필드만 써서 정합니다. 보고서가 없거나 `branch` 가 비면
+  `branch_unresolved` 로 제외합니다. 같은 보고서의 `commit` 을 리뷰된 커밋으로 보고,
+  `commit` 이 없으면 `commit_unresolved`, 브랜치 HEAD 가 그 커밋과 다르면(리뷰 뒤
+  추가 커밋) `unreviewed_commits` 로 제외합니다.
 - 리뷰 보고는 리뷰 Capsule 의 `report_path`(ORCA_REVIEW_DONE_V2)를 읽어
   `scripts/validate_review_report.py` 의 실효 판정이 pass 인 것만 후보로 씁니다.
   review_checklist 가 없거나 비어 있거나 파싱에 실패하면 선언 pass 라도 판정 불가로

@@ -58,10 +58,21 @@ def _make_branch(
     _git(repo, "checkout", "main")
 
 
+def _branch_head(repo: Path, branch: str) -> str:
+    proc = subprocess.run(  # noqa: S603 - 시험용 고정 git 인자
+        [_GIT, "-C", str(repo), "rev-parse", "--verify", f"refs/heads/{branch}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (proc.stdout or "").strip() if proc.returncode == 0 else ""
+
+
 def _write_builder_capsule(
     repo: Path, builder_id: str, branch: str, capsule_path: Path | None = None
 ) -> Path:
     path = capsule_path or repo / ".orca" / "capsules" / builder_id / "capsule.yaml"
+    report_rel = f".orca/reports/{builder_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "\n".join(
@@ -69,7 +80,7 @@ def _write_builder_capsule(
                 "version: 2",
                 f"task_id: {builder_id}",
                 "role: builder",
-                f"report_path: .orca/reports/{builder_id}.json",
+                f"report_path: {report_rel}",
                 "objective: >",
                 f"  브랜치 {branch} 를 만든다.",
                 "",
@@ -77,7 +88,27 @@ def _write_builder_capsule(
         ),
         encoding="utf-8",
     )
+    _write_report(
+        repo,
+        report_rel,
+        {
+            "schema": "ORCA_WORKER_DONE_V2",
+            "version": "2.1.0",
+            "task_id": builder_id,
+            "status": "succeeded",
+            "branch": branch,
+            "commit": _branch_head(repo, branch),
+        },
+    )
     return path
+
+
+def _update_builder_report_commit(repo: Path, builder_id: str, branch: str) -> None:
+    rel = f".orca/reports/{builder_id}.json"
+    path = repo / rel
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["commit"] = _branch_head(repo, branch)
+    _write_report(repo, rel, data)
 
 
 def _write_review_capsule(
@@ -391,6 +422,7 @@ def test_promotion_paths_are_excluded(tmp_path, clean_env, monkeypatch, files):
         _git(repo, "add", rel)
     _git(repo, "commit", "-m", "chore: 판정 승격")
     _git(repo, "checkout", "main")
+    _update_builder_report_commit(repo, "task_builder1", branch)
     calls = []
     monkeypatch.setattr(clean_env, "run_merge_chain", lambda *a, **k: calls.append((a, k)))
 
@@ -775,3 +807,128 @@ def test_conflicting_process_heuristics():
     )
     assert not module._looks_like_conflicting_process("pytest tests/test_x.py::test_single -q")
     assert not module._looks_like_conflicting_process("git status")
+
+
+def test_orca_db_is_opened_read_only_and_write_is_rejected(tmp_path, clean_env, monkeypatch):
+    db_path = _make_db(
+        tmp_path,
+        [_builder_task("task_builder1", ".orca/capsules/task_builder1/capsule.yaml")],
+    )
+    captured: dict[str, object] = {}
+    real_connect = sqlite3.connect
+
+    def spy_connect(database, *args, **kwargs):
+        captured["database"] = database
+        captured["uri"] = kwargs.get("uri")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(clean_env.sqlite3, "connect", spy_connect)
+
+    tasks = clean_env._completed_tasks(db_path, "run_test")
+
+    assert [item["id"] for item in tasks] == ["task_builder1"]
+    assert captured["uri"] is True
+    assert "mode=ro" in str(captured["database"])
+    conn = real_connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("UPDATE tasks SET status = 'failed' WHERE id = 'task_builder1'")
+    finally:
+        conn.close()
+    check = real_connect(db_path)
+    try:
+        assert check.execute("SELECT status FROM tasks").fetchone()[0] == "completed"
+    finally:
+        check.close()
+
+
+def test_notification_failure_keeps_merge_decision_and_exit_code(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    db_path = _setup_single_pass(repo, tmp_path, "kwanbum217/notify-fail")
+    monkeypatch.setattr(
+        clean_env,
+        "run_merge_chain",
+        lambda repo_path, branch, **kwargs: subprocess.CompletedProcess(["merge"], 0, "", ""),
+    )
+    monkeypatch.setattr(
+        clean_env,
+        "send_notification",
+        lambda *args, **kwargs: {"ok": False, "body": "", "error": "알림 실패"},
+    )
+
+    payload, exit_code = _run(clean_env, repo, db_path, "--notify", "term_coord")
+
+    assert exit_code == 0
+    assert payload["status"] == "completed"
+    assert [item["branch"] for item in payload["merged"]] == ["kwanbum217/notify-fail"]
+    assert payload["notifications"][0]["ok"] is False
+
+
+def test_notification_failure_on_merge_failure_keeps_exit_code(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    db_path = _setup_single_pass(repo, tmp_path, "kwanbum217/notify-fail-merge")
+    monkeypatch.setattr(
+        clean_env,
+        "run_merge_chain",
+        lambda repo_path, branch, **kwargs: subprocess.CompletedProcess(
+            ["merge"], 1, "", "게이트 실패"
+        ),
+    )
+    monkeypatch.setattr(
+        clean_env,
+        "send_notification",
+        lambda *args, **kwargs: {"ok": False, "body": "", "error": "알림 실패"},
+    )
+
+    payload, exit_code = _run(clean_env, repo, db_path, "--notify", "term_coord")
+
+    assert exit_code == 1
+    assert payload["status"] == "failed"
+    assert payload["candidates"][0]["decision"] == "failed"
+    assert payload["failures"][0]["exit_code"] == 1
+    assert payload["notifications"][0]["ok"] is False
+
+
+def test_missing_orca_db_fails_with_auto_merge_error_and_releases_lock(
+    tmp_path, clean_env, monkeypatch
+):
+    repo = _init_repo(tmp_path)
+    missing_db = tmp_path / "missing.db"
+    calls = []
+    monkeypatch.setattr(clean_env, "run_merge_chain", lambda *a, **k: calls.append((a, k)))
+
+    payload, exit_code = _run(clean_env, repo, missing_db)
+
+    assert exit_code == 1
+    assert calls == []
+    assert payload["status"] == "failed"
+    assert "Orca DB" in payload["error"]
+    assert payload["failures"][0]["reason"] == "orca_db_error"
+    handle = clean_env.acquire_lock(repo)
+    assert handle is not None
+    clean_env.release_lock(handle)
+
+
+def test_merge_chain_timeout_is_failure(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    db_path = _setup_single_pass(repo, tmp_path, "kwanbum217/timeout")
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if any("orca_merge_chain.py" in str(part) for part in argv):
+            raise subprocess.TimeoutExpired(argv, clean_env.MERGE_CHAIN_TIMEOUT)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(clean_env.subprocess, "run", fake_run)
+
+    payload, exit_code = _run(clean_env, repo, db_path)
+
+    assert exit_code == 1
+    assert payload["status"] == "failed"
+    assert payload["merged"] == []
+    candidate = payload["candidates"][0]
+    assert candidate["decision"] == "failed"
+    assert candidate["reason"] == "merge_chain_failed"
+    assert candidate["merge_exit_code"] == 1
+    assert payload["failures"][0]["exit_code"] == 1
+    assert "timed out" in payload["failures"][0]["detail"]
