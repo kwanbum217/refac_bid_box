@@ -4532,7 +4532,7 @@ _LOCAL_SIMPLE_LABOR_CONTEXT_KEYWORDS = (
     "가로녹지",
     "산림",
     "해수욕장",
-    "환경",
+    "환경관리",
 )
 
 

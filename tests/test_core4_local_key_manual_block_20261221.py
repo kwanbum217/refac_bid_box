@@ -180,3 +180,64 @@ def test_control_gg_simple_labor_still_resolves(monkeypatch) -> None:
     assert not result.is_blocked
     assert result.rule is not None
     assert result.rule.rule_id == "SERVC_LOCAL_GG_20250808_ATTACH_1_1"
+
+
+def test_pre2026_gangwon_security_service_resolves(monkeypatch) -> None:
+    """2026 이전 강원 경비용역도 원문이 단순노무 행을 인용하면 계산합니다."""
+    result = _resolve(
+        _raw_data(
+            announced="2025-12-17",
+            price="260322945",
+            lwlt="87.745",
+            name="2026년 도원동 청원건널목 위탁관리 경비용역",
+            srvce_div_nm="기술용역",
+        ),
+        "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR",
+        monkeypatch,
+    )
+
+    assert not result.is_blocked
+    assert result.rule is not None
+    assert result.rule.rule_id == "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR"
+
+
+def test_pre2026_gn_facility_management_resolves(monkeypatch) -> None:
+    """2025년 12월 경남 시설물 종합관리도 청사관리 기준을 인용하면 계산합니다."""
+    result = _resolve(
+        _raw_data(
+            announced="2025-12-19",
+            price="7835276536",
+            lwlt="87.745",
+            name="창원컨벤션센터 시설물 종합관리 용역(긴급)",
+            srvce_div_nm="기술용역",
+            attachments={
+                "ntceSpecFileNm3": (
+                    "(붙임3) 경상남도 청사관리용역 적격심사 세부기준(제2023-23호).hwp"
+                ),
+            },
+        ),
+        "SERVC_LOCAL_GN_20230130_ATTACH_01",
+        monkeypatch,
+    )
+
+    assert not result.is_blocked
+    assert result.rule is not None
+    assert result.rule.rule_id == "SERVC_LOCAL_GN_20230130_ATTACH_01"
+
+
+def test_pre2026_integrated_environment_permit_stays_blocked(monkeypatch) -> None:
+    """통합환경허가 기술용역은 4개 업종이 아니므로 환경 표지만으로 열지 않습니다."""
+    result = _resolve(
+        _raw_data(
+            announced="2025-12-22",
+            price="34181818",
+            lwlt="87.745",
+            name="마산자원회수시설 통합환경허가 재검토 기술용역",
+            srvce_div_nm="기술용역",
+        ),
+        "SERVC_LOCAL_GN_20230105_ATTACH_01",
+        monkeypatch,
+    )
+
+    assert result.is_blocked
+    assert result.block_reason_code == "MANUAL_EVALUATION"

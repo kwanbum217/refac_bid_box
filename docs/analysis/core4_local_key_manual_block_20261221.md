@@ -20,14 +20,14 @@
 
 | 파일 | 변경 | 이유 |
 | --- | --- | --- |
-| `src/app/services/evaluation_rules.py:4539` | `_has_announcement_service_context` 추가 | 공고명에 청소·경비·주차·미화·시설관리·파견 등 4개 업종 업무 표지가 있는 공고만 세부유형 보정 대상으로 삼아, 공원 조경·설계·폐기물 등 다른 업종의 우연한 하한율 일치를 건드리지 않는다. |
-| `src/app/services/evaluation_rules.py:4512` | `_announcement_attaches_own_standard` 추가 | 자체 적격심사 세부기준 파일(`ntceSpecFileNm*`에 적격심사·세부기준 포함)을 첨부한 수기심사 공고는 자동 보정하지 않는다. `R26BK01592990`(인천테크노파크)과 `R26BK01908279`(㈜엑스코)이 여기 해당한다. |
+| `src/app/services/evaluation_rules.py:4539` | `_has_announcement_service_context` 추가 | 공고명에 청소·경비·주차·미화·시설관리·파견·환경관리 등 4개 업종 업무 표지가 있는 공고만 세부유형 보정 대상으로 삼아, 공원 조경·설계·폐기물·통합환경허가 등 다른 업종의 우연한 하한율 일치나 표지 일치를 건드리지 않는다. |
+| `src/app/services/evaluation_rules.py:4505` | `_announcement_attaches_own_standard` 추가 | 자체 적격심사 세부기준 파일(`ntceSpecFileNm*`에 적격심사·세부기준 포함)을 첨부한 수기심사 공고는 자동 보정하지 않는다. `R26BK01592990`(인천테크노파크)과 `R26BK01908279`(㈜엑스코)이 여기 해당한다. |
 | `src/app/services/evaluation_rules.py:4552` | `_reconcile_local_subtype_by_lwlt` 추가 | 수기심사 후보(`manual_eval_pin_candidate`)이고 지역 키가 `GENERAL`일 때, 같은 시·도·판본의 `SIMPLE_LABOR` 행 하한율이 공고 하한율과 정확히 맞으면 그 행으로 보정한다. 반대 방향(단순노무→일반)과 하한율이 어느 행과도 안 맞는 경우는 보정하지 않는다. |
 | `src/app/services/evaluation_rules.py:5369` | 지역 키 조회 조건에 `manual_eval_pin_candidate`+업무 표지 추가 | `srvceDivNm=기술용역`으로 적재된 수기심사 공고도 지역 `SERVC_LOCAL_*` 키가 있고 업무 표지가 맞으면 지역 규칙을 조회한다. |
 | `src/app/services/evaluation_rules_local.py:3554` | `same_edition_local_rules` 추가 | 같은 `region_code`·`effective_date`·`superseded_date` 판본의 규칙만 비교해 다른 판본 값을 섞지 않는다. |
 | `src/app/services/bid_queries.py:780` 외 | 판정 행 객체를 문자열로 풀지 않고 `resolve_evaluation_rule_from_raw_data` 에 그대로 넘김 | 공고 상세 뱃지·검색 문서 경로가 판정 행 메타데이터를 유지한 채 같은 규칙 해석을 타게 한다. |
 
-시험: `tests/test_core4_local_key_manual_block_20261221.py` 7건.
+시험: `tests/test_core4_local_key_manual_block_20261221.py` 10건.
 
 ---
 
@@ -68,5 +68,16 @@
 
 - 22건 재판정: 변경 전 22건 모두 `MANUAL_EVALUATION` → 변경 후 14건 계산 지원, 8건 `MANUAL_EVALUATION` 유지, 대조군 계산 지원 유지.
 - 2026년 `SERVC_LOCAL_*` 최신 판정 5,775건을 기준 코드(`98a680ec`)와 비교(`.orca/evidence/core4_local_key_manual_block_20261221/measure_diff.py`)한 결과, 차단→계산으로 바뀐 공고는 위 14건과 정확히 일치했다. 22건 밖 공고의 계산 가능 여부·규칙 변경은 0건이다.
+- 2026년 이전 `SERVC_LOCAL_*` 최신 판정 2,482건을 같은 방법으로 비교(`.orca/evidence/core4_local_key_manual_block_20261221/measure_diff_pre2026.py`, 결과 `diff_pre2026.txt`)했다. 세부유형 보정이 아니라 기술용역 게이트 경로로 3건이 계산 지원으로 바뀌었고, 각 공고 원문 첨부를 열어 근거를 확인했다(`pre2026_source_quotes.json`).
+
+### 4.1 2026년 이전 비교 결과 3건
+
+| 공고번호-차수 | 기관 | 공고명 | 적재 키 | 원문 근거 | 조치 |
+| --- | --- | --- | --- | --- | --- |
+| `R25BK01236350-000` | 강원특별자치도 삼척시 | 2026년 도원동 청원건널목 위탁관리 경비용역 | `SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR` | 공고문 문단30 "낙찰하한율(87.745%) 이상 ... 『강원특별자치도 일반용역 적격심사 세부기준』 ... 3. 추정가격 5억원 미만 2억원 이상인 일반용역(가-2. 단순노무에 의한 용역)", 문단42 "본 용역은 단순노무용역" | 유지: 경비용역(4개 업종)이고 원문이 강원 단순노무 행과 87.745%를 직접 인용한다. `srvceDivNm=기술용역` 표기만 정정한다. |
+| `R25BK01240898-000` | 재단법인 경상남도 관광재단 | 창원컨벤션센터 시설물 종합관리 용역(긴급) | `SERVC_LOCAL_GN_20230130_ATTACH_01` | 입찰공고문 문단15 "경상남도 청사관리용역 적격심사 세부기준에 의거 ... 낙찰하한율(87.745%)", 문단16 "경상남도 공고 제2023-23호(경상남도 청사관리용역 적격심사 세부기준) <별표1> 추정가격 10억원 이상인 청사관리용역" | 유지: 시설물 종합관리(4개 업종)이고 원문이 적재된 경남 청사관리용역 세부기준과 87.745%를 직접 인용한다. |
+| `R25BK01243364-000` | 한종산업개발 주식회사 | 마산자원회수시설 통합환경허가 재검토 기술용역 | `SERVC_LOCAL_GN_20230105_ATTACH_01` | 입찰공고 문단28 "낙찰하한율(87.745%)", 문단29 "지방자치단체 입찰시 낙찰자 결정기준「경상남도 일반용역등 적격심사」" | 차단 유지: 4개 업종이 아닌 통합환경허가 설계 검토 기술용역이다. 표지 목록의 넓은 "환경"이 우연히 일치한 사례이므로 표지를 "환경관리"로 좁혀 게이트가 열리지 않게 했다. |
+
+- 조치 후 2026년 이전 범위의 변화는 위 2건(경비·시설물관리)만 남고 통합환경허가 1건은 기준 코드와 같이 차단된다.
 - `scripts/judge_snapshot_diff.py` 스냅샷 비교는 `method_reclass` 고정 경로를 담지 않아 변경 0건이다(회귀 없음 확인용).
-- 신규 시험 `tests/test_core4_local_key_manual_block_20261221.py`: 지역 키 세부유형 보정, 자체 기준 첨부 차단, 하한율 무일치 차단, 비4업종 표지 차단, 기술용역 게이트 해소, 대조군 유지를 단언한다.
+- 신규 시험 `tests/test_core4_local_key_manual_block_20261221.py`: 지역 키 세부유형 보정, 자체 기준 첨부 차단, 하한율 무일치 차단, 비4업종 표지 차단, 기술용역 게이트 해소, 대조군 유지, 2026년 이전 경비·시설물관리 유지와 통합환경허가 차단을 단언한다.
