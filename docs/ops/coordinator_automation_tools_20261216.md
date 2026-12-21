@@ -2,7 +2,7 @@
 
 > 작성일: 2026-12-16
 > 수정일: 2026-12-21
-> 버전: v1.4.0
+> 버전: v1.5.0
 
 ## 1. 목적
 
@@ -13,6 +13,7 @@ Orca Run·Task·워커 생성이나 운영 DB 쓰기를 하지 않습니다.
 | 도구 | 스크립트 | 핵심 동작 |
 | --- | --- | --- |
 | 워크트리 준비 | `scripts/orca_worktree_prep.py` | Capsule·증거 복사, `orca.capsule` 워크트리 설정, 빈 셸 회수 |
+| 워커 실행 | `scripts/orca_launch_worker.py` | Docker 확인, 워크트리 생성·준비, `worker-start` 기동 |
 | 원장 병합 | `scripts/orca_analysis_index_merge.py` | `docs/analysis/index.yaml` 충돌을 경로 합집합으로 해소 |
 | 병합 체인 | `scripts/orca_merge_chain.py` | 게이트 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리 |
 | 자동 병합 | `scripts/orca_auto_merge.py` | 리뷰 pass 브랜치를 사전 조건 확인 뒤 병합 체인으로 자동 병합 |
@@ -320,3 +321,40 @@ DB·합성 리뷰 보고로 수행하고, 실행 중 병합 판정 회귀는
 `tests/test_orca_auto_merge_busy_20261221.py` 가 합성 ps 출력으로 확인합니다.
 launchd 환경 회귀와 Capsule 고정은 `tests/test_auto_merge_launchd_env_20261221.py`,
 게이트 실패 JSON 보관은 `tests/test_orca_merge_chain.py` 가 확인합니다.
+
+---
+
+## 8. 워커 실행 (f)
+
+코디네이터가 임시 셸 스크립트로 반복하던 워크트리 생성·준비·`worker-start`
+기동을 `scripts/orca_launch_worker.py` 로 묶었습니다. 주 저장소는 스크립트 위치와
+`git rev-parse --git-common-dir` 로 찾고, 워크트리 루트는 `--workspace-root`,
+`ORCA_WORKSPACE_ROOT`, Orca 의 같은 저장소 워크트리 목록 순으로 결정하므로 사용자
+홈이나 저장소 ID 를 하드코딩하지 않습니다.
+
+```bash
+python3 scripts/orca_launch_worker.py <워크트리 이름> task_<id> <intent_slug> \
+  --model <모델 ID> \
+  --agent pi --effort high \
+  --run <run_id> \
+  --repo-id <저장소 id>
+```
+
+- 위치 인자는 워크트리 이름, 복사하고 기동할 `task_id`, Capsule Intent 슬러그입니다.
+  `.orca/capsules/<task_id>` 와 `.orca/capsules/task_<intent_slug>` 를 대상 워크트리로
+  복사합니다.
+- `--model` 은 필수이며 기본값이 없습니다. `--agent` 기본값은 `pi`, `--effort` 기본값은
+  `high`, `--run` 기본값은 `ORCA_RUN_ID` 환경변수입니다.
+- Docker 가 기동되지 않으면 다른 작업을 하지 않고 종료 코드 7 로 거부합니다.
+- 대상 워크트리가 없으면 `orca worktree create --name <이름> --repo id:<repo-id> 또는
+  path:<주 저장소> --base-branch main --branch kwanbum217/<이름> --setup skip --json`
+  으로 만듭니다. 이어서 `scripts/orca_worktree_prep.py` 의 안전 판정으로 그 워크트리의
+  빈 셸만 닫고, Capsule 을 복사한 뒤 `scripts/orca_prepare_worktree.py` 를 실행하고,
+  `orca orchestration worker-start --task <task_id> --agent <agent> --model <model>
+  --effort <effort> --worktree path:<워크트리> --run <run_id> --json` 을 호출합니다.
+- 결과는 `ok`, `dispatchId`, `state`, `terminal` 을 포함합니다. `--json` 은 이를 기계 판독
+  가능한 JSON 한 건으로 출력하고, `--dry-run` 은 외부 명령을 실행하지 않고 생성·준비·
+  기동 명령만 출력합니다.
+- 시험은 `tests/test_orca_launch_worker_20261221.py` 가 외부 호출을 monkeypatch 로
+  대체해 Docker 거부(종료 코드 7), `--dry-run`, `--json`, Capsule 복사, 빈 셸 안전 판정
+  재사용, 실패 시 중단을 확인합니다.
