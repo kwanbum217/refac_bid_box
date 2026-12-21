@@ -72,4 +72,5 @@
 - 단위 시험: `uv run pytest -q tests/test_core4_inst_price_formula_20261221.py` 통과(4 passed).
 - 실제 DB 17건 재판정(읽기 전용, 플래그 켬): 산식 명시 15건 모두 `is_blocked=False`, 배정 기관 규칙 ID·낙찰하한율 일치. KSS 2건은 종전대로 `MANUAL_EVALUATION`(가격 산식 미등록).
 - 기능 플래그 꺼짐(기본값): `scripts/judge_snapshot_diff.py dump --as-of 2026-12-21 --months 12 --category Servc` 전후 스냅샷 차이 0건으로 종전 판정 보존을 확인했습니다.
+- main(8425f34b) 병합 뒤 같은 조건으로 main 코드와 작업 트리 코드의 스냅숏을 각각 떠 `judge_snapshot_diff.py diff` 로 비교한 결과 28,282건 중 바뀐 공고 0건이었습니다(`.orca/evidence/core4_inst_price_formula_20261221/snapshot_diff_main_vs_branch_20261221.txt`).
 - 같은 기관 키를 쓰는 4개 업종 밖 과거 공고 7건(대구교통공사 기계설비·냉동기·소방점검, 인천공항시설관리 스마트패스 운영위탁)도 같은 규칙 키 고정으로 계산 가능해집니다. 이는 공고별 예외가 아니라 기관 규칙 단위 지원의 자연스러운 범위이며, 검증 목록 9종 밖 다른 기관 규칙 키의 판정은 바뀌지 않습니다.
