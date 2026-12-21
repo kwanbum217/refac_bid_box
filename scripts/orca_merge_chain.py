@@ -505,6 +505,11 @@ def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -
             item in DISPOSABLE_CACHE_DIRS or item in PREP_TOOL_IGNORED_DIRS for item in components
         ):
             continue
+        directory_components = (
+            components if part.replace("\\", "/").endswith("/") else components[:-1]
+        )
+        if any(item.endswith(".egg-info") for item in directory_components):
+            continue
         if components == [".env"] and _is_worker_env_file(worktree / ".env"):
             continue
         return False
