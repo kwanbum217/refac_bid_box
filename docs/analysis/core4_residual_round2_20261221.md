@@ -61,8 +61,9 @@
 
 ## 5. 검증
 
-- `uv run pytest tests/test_core4_residual_round2_20261221.py -q`: 13 passed
-- `uv run pytest tests/ -q -m 'not data_assets'`: 15308 passed, 43 skipped, 2 xfailed in 432.74s
+- `uv run pytest tests/test_core4_residual_round2_20261221.py -q`: 13 passed in 0.28s
+- `uv run pytest tests/ -q -m 'not data_assets'`: 15317 passed, 43 skipped, 2 xfailed in 186.02s
 - `uv run mypy src`: Success: no issues found in 217 source files
 - `python3 scripts/validate_agent_rules.py --quiet`: 23/23 건 통과
 - 재분류 고정 경로(플래그 켜짐)로 11건과 대조군 4건(R26BK01592990, R25BK01239158, R25BK00593541, R26BK01340493)을 확인한 결과, 계산 지원으로 바뀐 공고는 위 9건뿐이고 KSS 2건과 대조군은 종전 차단/판정을 유지했습니다.
+- main(3f538ac3) 병합 뒤 `scripts/judge_snapshot_diff.py dump --months 12 --as-of 2026-12-21 --category Servc` 로 main 과 작업 트리 스냅숏(28,282건)을 떠 `diff` 로 비교한 결과 바뀐 공고 0건입니다. 이 도구는 `method_reclass` 고정 경로를 담지 않으므로 기존 문서와 같은 이유로 0건이 정상이며, 9건 전환은 시험과 고정 경로 대조로 확인했습니다.
