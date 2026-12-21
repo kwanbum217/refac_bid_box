@@ -3063,6 +3063,10 @@ def build_capsule_notice(
                     f"`python3 scripts/orca_worker_done_guard.py {guard_args}` "
                     "단일 검증 진입점 명령을 실행하십시오."
                 )
+                parts.append(
+                    "가드가 거부되면 stderr 의 실패를 고친 뒤 orca_run_verification.py 를 "
+                    "다시 실행하고 가드를 다시 실행하라."
+                )
         if dispatch_id:
             parts.append(f"worker_done 전송 시 dispatchId 는 {dispatch_id} 입니다.")
 

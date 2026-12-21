@@ -62,7 +62,9 @@ def create_sample_report(
         "commit_count": commit_count,
         "changed_files": changed_files,
         "read_files": ["src/app.py"],
-        "verification": [{"command": "pytest", "result": "1 passed"}],
+        "verification": [
+            {"command": "pytest", "result": "1 passed", "exit_code": 0, "executed": True}
+        ],
         "verdict": "candidate",
         "blocking_issues": [],
     }

@@ -65,6 +65,12 @@ REQUIRED_WORKER_DONE_FIELDS = [
 
 FROM_HANDLE_ENV_VAR = "ORCA_TERMINAL_HANDLE"
 
+SUCCESS_STATUSES = frozenset({"succeeded", "completed", "done", "success"})
+DONE_GUARD_ATTEMPTS_FILENAME = "done_guard_attempts.json"
+ESCALATION_HINT_THRESHOLD = 3
+ESCALATION_HINT = "고치지 못하면 status 를 failed 로 바꾸거나 --type escalation 으로 보고하라"
+TREE_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{40,64}")
+
 DISPATCH_CAPABILITY_PATTERN = re.compile(r"dcap_[A-Za-z0-9]+")
 DISPATCH_CAPABILITY_DIRNAME = "dispatch_capabilities"
 DISPATCH_IDENTITY_SUFFIX = ".identity"
@@ -299,6 +305,181 @@ def resolve_sender_identity(
     return resolved_from, resolved_dispatch, provenance
 
 
+def is_success_status(status: Any) -> bool:
+    """보고서 status 가 완료 성공 계열인지 판정합니다."""
+    return str(status or "").strip().lower() in SUCCESS_STATUSES
+
+
+def current_head_tree(repo: str | Path) -> str:
+    """현재 HEAD 커밋의 tree 해시를 돌려줍니다. git 저장소가 아니면 빈 문자열입니다."""
+    try:
+        proc = subprocess.run(  # nosec B603 B607 - 고정 인자 목록으로 git 을 실행합니다
+            ["git", "rev-parse", "HEAD^{tree}"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    tree = (proc.stdout or "").strip()
+    return tree if TREE_SHA_PATTERN.fullmatch(tree) else ""
+
+
+def evaluate_verification_gate(
+    report_data: Mapping[str, Any],
+    repo: str | Path,
+) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+    """성공 계열 보고서의 verification 결과와 tree 신선도를 검사합니다.
+
+    반환: (violations, warnings, failures). 실패·차단 status 보고는 검사하지
+    않고 그대로 허용합니다. tree 기록이 없는 옛 형식은 경고만 남깁니다.
+    """
+    violations: list[str] = []
+    warnings: list[str] = []
+    failures: list[dict[str, Any]] = []
+    if not is_success_status(report_data.get("status")):
+        return violations, warnings, failures
+    verification = report_data.get("verification")
+    if not isinstance(verification, list):
+        kind = type(verification).__name__
+        violation = f"검증 기록 형식 오류: verification 이 리스트가 아닙니다({kind})"
+        violations.append(violation)
+        failures.append(
+            {
+                "index": None,
+                "command": "<verification>",
+                "exit_code": None,
+                "executed": None,
+                "result": "",
+                "reasons": [violation],
+                "tree_mismatch": False,
+            }
+        )
+        return violations, warnings, failures
+    head_tree = current_head_tree(repo)
+    for idx, item in enumerate(verification):
+        if not isinstance(item, Mapping):
+            message = f"verification[{idx}] 항목이 객체가 아닙니다: {type(item).__name__}"
+            violations.append(message)
+            failures.append(
+                {
+                    "index": idx,
+                    "command": f"<verification[{idx}]",
+                    "exit_code": None,
+                    "executed": None,
+                    "result": "",
+                    "reasons": ["형식 오류"],
+                    "tree_mismatch": False,
+                }
+            )
+            continue
+        command = str(item.get("command") or "").strip() or f"<verification[{idx}]>"
+        result = str(item.get("result") or "").strip()
+        executed = item.get("executed", True)
+        raw_exit = item.get("exit_code", 0)
+        try:
+            exit_code = int(raw_exit) if raw_exit is not None else 0
+        except (TypeError, ValueError):
+            exit_code = None
+        reasons: list[str] = []
+        tree_mismatch = False
+        if executed is False:
+            reasons.append("executed=false")
+        if "exit_code" in item and exit_code != 0:
+            reasons.append(f"exit_code={raw_exit}")
+        recorded_tree = str(item.get("tree") or "").strip()
+        if recorded_tree:
+            if head_tree and recorded_tree != head_tree:
+                tree_mismatch = True
+                reasons.append(
+                    f"tree 불일치(기록 {recorded_tree[:12]}, 현재 HEAD {head_tree[:12]})"
+                )
+        else:
+            warnings.append(
+                f"verification[{idx}] '{command}' 에 tree 기록이 없습니다(옛 형식). "
+                "현재 HEAD tree 와 대조하지 못했습니다."
+            )
+        if reasons:
+            failures.append(
+                {
+                    "index": idx,
+                    "command": command,
+                    "exit_code": raw_exit,
+                    "executed": executed,
+                    "result": result,
+                    "reasons": reasons,
+                    "tree_mismatch": tree_mismatch,
+                }
+            )
+            violations.append(
+                f"검증 실패: 명령 '{command}' (exit_code={raw_exit}, executed={executed}, "
+                f"result={result or '요약 없음'})"
+            )
+    return violations, warnings, failures
+
+
+def guard_attempts_file(repo: str | Path, task_id: str | None) -> Path | None:
+    """Task 별 연속 거부 횟수 기록 파일 경로를 반환합니다."""
+    tid = (task_id or "").strip()
+    if not tid:
+        return None
+    safe_task = re.sub(r"[^A-Za-z0-9_-]", "_", tid) or "unknown"
+    return Path(repo) / ".orca" / "capsules" / safe_task / DONE_GUARD_ATTEMPTS_FILENAME
+
+
+def load_guard_attempts(path: Path | None) -> int:
+    """저장된 연속 거부 횟수를 읽습니다. 없거나 깨졌으면 0 입니다."""
+    if path is None:
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    try:
+        return max(0, int(data.get("attempts", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def record_guard_rejection(repo: str | Path, task_id: str | None) -> int:
+    """Task 의 연속 거부 횟수를 하나 늘려 기록하고 새 값을 돌려줍니다."""
+    path = guard_attempts_file(repo, task_id)
+    attempts = load_guard_attempts(path) + 1
+    if path is None:
+        return attempts
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {"task_id": (task_id or "").strip(), "attempts": attempts},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        return attempts
+    return attempts
+
+
+def clear_guard_attempts(repo: str | Path, task_id: str | None) -> None:
+    """통과한 Task 의 연속 거부 횟수 기록을 지웁니다."""
+    path = guard_attempts_file(repo, task_id)
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        return
+
+
 def validate_worker_done(
     capsule_path: Path,
     report_path: Path,
@@ -508,9 +689,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if not ok:
         origin = details.get("origin") or "worker_scope_violation"
+        task_id_for_attempts = details.get("task_id")
+        attempts = record_guard_rejection(repo_path, task_id_for_attempts)
         sys.stderr.write("오류 [orca_worker_done_guard]: 검증 실패\n")
         for v in violations:
             sys.stderr.write(f"  - {v}\n")
+        if attempts >= ESCALATION_HINT_THRESHOLD:
+            sys.stderr.write(f"  {ESCALATION_HINT}\n")
         if args.json:
             print(
                 json.dumps(
@@ -519,6 +704,7 @@ def main(argv: list[str] | None = None) -> int:
                         "origin": origin,
                         "violations": violations,
                         "details": details,
+                        "attempts": attempts,
                         "exit_code": 1,
                     },
                     ensure_ascii=False,
@@ -526,6 +712,61 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         return 1
+
+    if Path(report_path).is_file():
+        try:
+            report_data = load_report(report_path)
+        except ContractError as exc:
+            sys.stderr.write(f"오류 [orca_worker_done_guard]: 보고서 재로드 실패: {exc}\n")
+            return 1
+    else:
+        # validate_worker_done 이 통과했는데 파일이 없는 경우는 단위 시험이
+        # 검증 단계를 대체한 경우뿐입니다. 검사할 보고서가 없으면 게이트를 건너뜁니다.
+        report_data = {}
+
+    ver_violations, ver_warnings, ver_failures = evaluate_verification_gate(report_data, repo_path)
+    for warning in ver_warnings:
+        sys.stderr.write(f"경고 [orca_worker_done_guard]: {warning}\n")
+
+    if ver_violations:
+        task_id_for_attempts = details.get("task_id")
+        attempts = record_guard_rejection(repo_path, task_id_for_attempts)
+        sys.stderr.write("오류 [orca_worker_done_guard]: 검증 결과 게이트 거부\n")
+        for failure in ver_failures:
+            sys.stderr.write(
+                "  - 실패 명령: "
+                f"{failure.get('command')} / exit_code={failure.get('exit_code')} / "
+                f"result={failure.get('result') or '요약 없음'}\n"
+            )
+            reasons = failure.get("reasons") or []
+            if reasons:
+                sys.stderr.write(f"    사유: {', '.join(str(r) for r in reasons)}\n")
+        if any(failure.get("tree_mismatch") for failure in ver_failures):
+            sys.stderr.write(
+                "  검증 뒤 HEAD tree 가 바뀌었습니다. "
+                "`python3 scripts/orca_run_verification.py` 를 다시 실행해 검증 기록을 갱신하십시오.\n"
+            )
+        if attempts >= ESCALATION_HINT_THRESHOLD:
+            sys.stderr.write(f"  {ESCALATION_HINT}\n")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "origin": "verification_gate",
+                        "violations": ver_violations,
+                        "failures": ver_failures,
+                        "details": details,
+                        "attempts": attempts,
+                        "exit_code": 2,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 2
+
+    clear_guard_attempts(repo_path, details.get("task_id"))
 
     send_result = None
     identity_provenance: list[str] = []
