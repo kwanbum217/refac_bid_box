@@ -4893,3 +4893,9 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_local_key_manual_block_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치
