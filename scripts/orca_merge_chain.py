@@ -391,17 +391,23 @@ def _remove_temp_merge_worktree(repo: Path, worktree: Path) -> None:
 
 
 def _prepare_merge_result_worktree(repo: Path, base: str, branch: str) -> Path:
-    """빌더 워크트리를 건드리지 않고 main 을 --no-commit 병합한 분리 워크트리를 만듭니다."""
+    """빌더 워크트리를 건드리지 않고 실제 병합과 같은 방향의 결과 트리를 만듭니다.
+
+    base 를 분리 체크아웃한 뒤 브랜치를 --no-commit 병합해 HEAD 는 base,
+    MERGE_HEAD 는 브랜치가 되게 합니다. 반대 방향(브랜치 위에 base 병합)은 트리는
+    같아도 HEAD 이력에 base 의 최신 커밋이 없어, base 쪽 문서가 가리키는 커밋을
+    찾지 못한 검증기가 실패합니다(2026-12-21 source_commit 사례).
+    """
     tmp_root = Path(tempfile.mkdtemp(prefix="orca-merge-tree-"))
     target = tmp_root / "wt"
-    add = _git(repo, "worktree", "add", "--detach", str(target), branch)
+    add = _git(repo, "worktree", "add", "--detach", str(target), base)
     if add.returncode != 0:
         shutil.rmtree(tmp_root, ignore_errors=True)
         raise ChainError(
             "full_suite",
             f"병합 결과 트리 워크트리 생성 실패: {_tail(add.stderr or add.stdout)}",
         )
-    merge = _git(target, "merge", "--no-commit", "--no-ff", base)
+    merge = _git(target, "merge", "--no-commit", "--no-ff", branch)
     if merge.returncode != 0:
         _git(target, "merge", "--abort")
         _remove_temp_merge_worktree(repo, target)
