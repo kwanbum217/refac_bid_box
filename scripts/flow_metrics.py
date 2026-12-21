@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shutil
 import sqlite3
 import subprocess  # nosec B404
@@ -79,7 +80,9 @@ def statistics_median(values: list[float]) -> float:
     return values[middle] if size % 2 else (values[middle - 1] + values[middle]) / 2
 
 
-def _read_db(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _read_db(
+    db_path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, set[str]]]:
     uri = db_path.resolve().as_uri() + "?mode=ro"
     connection = sqlite3.connect(uri, uri=True)
     connection.row_factory = sqlite3.Row
@@ -96,9 +99,22 @@ def _read_db(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]
                 "select task_id, dispatched_at, completed_at, status from dispatch_contexts"
             )
         ]
+        worktrees: dict[str, set[str]] = {}
+        try:
+            rows = connection.execute(
+                "select d.task_id, w.worktree_id from dispatch_contexts d "
+                "join worker_dispatches w on w.dispatch_id = d.id "
+                "where w.worktree_id is not null and w.worktree_id != ''"
+            )
+        except sqlite3.Error:
+            rows = []
+        for row in rows:
+            worktree_name = str(row["worktree_id"]).rsplit("/", 1)[-1]
+            if worktree_name:
+                worktrees.setdefault(str(row["task_id"]), set()).add(worktree_name)
     finally:
         connection.close()
-    return tasks, dispatches
+    return tasks, dispatches, worktrees
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -124,19 +140,27 @@ def _git_data(repo: Path, start: datetime, end: datetime) -> dict[str, Any]:
         "main",
         f"--since={after}",
         f"--until={before}",
-        "--format=%H%x1f%cI%x1f%P",
+        "--format=%H%x1f%cI%x1f%P%x1f%s",
     ).splitlines()
     merges: list[dict[str, Any]] = []
     for line in merge_lines:
-        parts = line.split("\x1f")
-        if len(parts) != 3:
+        parts = line.split("\x1f", 3)
+        if len(parts) != 4:
             continue
-        commit, merged_at, parents = parts
+        commit, merged_at, parents, subject = parts
         parent_ids = parents.split()
         if len(parent_ids) < 2:
             continue
         branch_at = _git(repo, "show", "-s", "--format=%cI", parent_ids[1]).strip()
-        merges.append({"commit": commit, "merged_at": merged_at, "branch_at": branch_at})
+        merges.append(
+            {
+                "commit": commit,
+                "merged_at": merged_at,
+                "branch_at": branch_at,
+                "branch_commit": parent_ids[1],
+                "subject": subject,
+            }
+        )
 
     followup_until = (end + timedelta(days=7)).strftime("%Y-%m-%d")
     raw = _git(
@@ -234,12 +258,316 @@ def _review_reports(path: Path, start: datetime, end: datetime) -> tuple[int, in
     return total, failed
 
 
+def _capsule_links(repo: Path) -> dict[str, Any]:
+    branch_tasks: dict[str, set[str]] = {}
+    commit_branch: dict[str, str] = {}
+    reflog_branch: dict[str, str] = {}
+    roles: dict[str, str] = {}
+    review_targets: dict[str, str] = {}
+    capsules_dir = repo / ".orca" / "capsules"
+    if capsules_dir.is_dir():
+        for capsule_path in sorted(capsules_dir.glob("*/capsule.yaml")):
+            try:
+                text = capsule_path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            task_match = re.search(r'^task_id:\s*"?([^"\n]+)', text, re.M)
+            task_id = task_match.group(1).strip() if task_match else capsule_path.parent.name
+            role_match = re.search(r'^role:\s*"?([^"\n]+)', text, re.M)
+            if role_match:
+                roles[task_id] = role_match.group(1).strip()
+            target_match = re.search(r'^review_target_task_id:\s*"?([^"\n]+)', text, re.M)
+            if target_match:
+                review_targets[task_id] = target_match.group(1).strip()
+            branches = {
+                match.group(1).rstrip(".,)")
+                for match in re.finditer(r"\ubc84\ub79c\uce58\s+([A-Za-z0-9._/-]+)", text)
+            }
+            branches.update(
+                match.group(1)
+                for match in re.finditer(
+                    r"^[A-Za-z0-9_-]*branch[A-Za-z0-9_-]*:\s*[\"']?([A-Za-z0-9._/-]+)",
+                    text,
+                    re.M,
+                )
+            )
+            for branch in branches:
+                branch_tasks.setdefault(branch, set()).add(task_id)
+        for report_path in sorted(capsules_dir.glob("*/worker_done.json")):
+            try:
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(report, dict):
+                continue
+            task_id = report.get("task_id") or report_path.parent.name
+            branch = report.get("branch")
+            if branch:
+                branch_tasks.setdefault(branch, set()).add(task_id)
+            commit = report.get("commit")
+            if branch and commit:
+                commit_branch[commit] = branch
+    evidence_dir = repo / ".orca" / "evidence"
+    if evidence_dir.is_dir():
+        for report_path in sorted(evidence_dir.glob("wt_*/reports/*.json")):
+            try:
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(report, dict):
+                continue
+            schema = report.get("schema")
+            if schema not in (None, "ORCA_WORKER_DONE_V2"):
+                continue
+            branch = report.get("branch")
+            if not branch:
+                continue
+            task_id = report.get("task_id")
+            if task_id:
+                branch_tasks.setdefault(branch, set()).add(task_id)
+            commit = report.get("commit")
+            if commit:
+                commit_branch[commit] = branch
+    try:
+        reflog = _git(repo, "reflog", "show", "main", "--format=%H%x1f%gs")
+    except (OSError, subprocess.CalledProcessError):
+        reflog = ""
+    for line in reflog.splitlines():
+        if "\x1f" not in line:
+            continue
+        commit, message = line.split("\x1f", 1)
+        match = re.match(r"merge (.+?): ", message)
+        if match:
+            branch = match.group(1)
+            reflog_branch[commit] = branch
+            branch_tasks.setdefault(branch, set())
+    return {
+        "branch_tasks": branch_tasks,
+        "commit_branch": commit_branch,
+        "reflog_branch": reflog_branch,
+        "roles": roles,
+        "review_targets": review_targets,
+    }
+
+
+def _task_deps(task: dict[str, Any]) -> list[str]:
+    try:
+        deps = json.loads(task.get("deps") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return deps if isinstance(deps, list) else []
+
+
+def _branch_from_subject(subject: str) -> str | None:
+    for pattern in (
+        r"^merge\s+([^\s:]+):",
+        r"^Merge (?:remote-tracking )?branch '([^']+)'",
+    ):
+        match = re.match(pattern, subject, re.I)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _merge_wait_breakdown(
+    *,
+    repo: Path,
+    merges: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    dispatches: list[dict[str, Any]],
+    worktrees: dict[str, set[str]],
+    links: dict[str, Any],
+    merge_wait: list[float],
+) -> dict[str, Any]:
+    task_map = {task["id"]: task for task in tasks}
+    dispatch_by_task: dict[str, list[dict[str, Any]]] = {}
+    for dispatch in dispatches:
+        dispatch_by_task.setdefault(dispatch["task_id"], []).append(dispatch)
+    worktree_tasks: dict[str, set[str]] = {}
+    for task_id, names in worktrees.items():
+        for name in names:
+            worktree_tasks.setdefault(name, set()).add(task_id)
+    branch_tasks = {branch: set(ids) for branch, ids in links["branch_tasks"].items()}
+    for branch in list(branch_tasks):
+        short_name = branch.rsplit("/", 1)[-1]
+        branch_tasks[branch].update(worktree_tasks.get(short_name, set()))
+    roles = links["roles"]
+    review_targets = links["review_targets"]
+
+    def is_review(task_id: str, task: dict[str, Any]) -> bool:
+        role = roles.get(task_id)
+        if role:
+            return role == "reviewer"
+        title = str(task.get("task_title") or "").lower()
+        return any(word in title for word in ("review", "\ub9ac\ubdf0"))
+
+    ordered_merges = sorted(
+        merges, key=lambda item: _instant(item.get("merged_at")) or datetime.min.replace(tzinfo=UTC)
+    )
+    previous_merge_at: str | None = None
+    if ordered_merges:
+        try:
+            previous_merge_at = _git(
+                repo,
+                "log",
+                "--merges",
+                "--first-parent",
+                "-1",
+                "--format=%cI",
+                f"{ordered_merges[0]['commit']}^1",
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            previous_merge_at = None
+
+    values: dict[str, list[float]] = {
+        "branch_last_commit_to_builder_done": [],
+        "builder_done_to_review_dispatch": [],
+        "review_dispatch_to_review_done": [],
+        "last_done_to_main_merge": [],
+        "previous_merge_gap": [],
+    }
+    linked = reviewed = unreviewed = 0
+    for merge in ordered_merges:
+        merge_time = _instant(merge.get("merged_at"))
+        branch = links["commit_branch"].get(merge.get("branch_commit") or "")
+        if not branch:
+            branch = links["reflog_branch"].get(merge.get("commit") or "")
+        if not branch:
+            branch = _branch_from_subject(str(merge.get("subject") or ""))
+        builder = None
+        if branch:
+            candidates = [
+                task_id
+                for task_id in branch_tasks.get(branch, set())
+                if task_id in task_map
+                and not is_review(task_id, task_map[task_id])
+                and _instant(task_map[task_id].get("completed_at")) is not None
+                and merge_time is not None
+                and (_instant(task_map[task_id].get("completed_at")) or merge_time)
+                <= merge_time + timedelta(minutes=1)
+            ]
+            branch_at_instant = _instant(merge.get("branch_at"))
+            if candidates:
+                if branch_at_instant is not None:
+                    after = [
+                        task_id
+                        for task_id in candidates
+                        if (_instant(task_map[task_id].get("completed_at")) or branch_at_instant)
+                        >= branch_at_instant
+                    ]
+                    if after:
+                        builder = min(
+                            after,
+                            key=lambda task_id: (
+                                _instant(task_map[task_id].get("completed_at")) or branch_at_instant
+                            ),
+                        )
+                    else:
+                        builder = max(
+                            candidates,
+                            key=lambda task_id: (
+                                _instant(task_map[task_id].get("completed_at")) or branch_at_instant
+                            ),
+                        )
+                else:
+                    builder = max(
+                        candidates,
+                        key=lambda task_id: (
+                            _instant(task_map[task_id].get("completed_at"))
+                            or datetime.min.replace(tzinfo=UTC)
+                        ),
+                    )
+        gap = previous_merge_at
+        if builder and branch and merge_time is not None:
+            linked += 1
+            builder_done = task_map[builder].get("completed_at")
+            stage_a = _minutes(merge.get("branch_at"), builder_done)
+            if stage_a is not None:
+                values["branch_last_commit_to_builder_done"].append(stage_a)
+            review_ids = {
+                review_id for review_id, target in review_targets.items() if target == builder
+            }
+            for task in tasks:
+                if builder in _task_deps(task) and is_review(task["id"], task):
+                    review_ids.add(task["id"])
+            review_dispatches = [
+                dispatch
+                for review_id in review_ids
+                for dispatch in dispatch_by_task.get(review_id, [])
+                if _instant(dispatch.get("dispatched_at")) is not None
+                and (_instant(dispatch.get("dispatched_at")) or merge_time)
+                >= (_instant(builder_done) or merge_time) - timedelta(seconds=1)
+                and (_instant(dispatch.get("dispatched_at")) or merge_time) <= merge_time
+            ]
+            last_done = builder_done
+            if review_dispatches:
+                reviewed += 1
+                first_review = min(
+                    review_dispatches,
+                    key=lambda dispatch: (
+                        _instant(dispatch.get("dispatched_at")) or datetime.min.replace(tzinfo=UTC)
+                    ),
+                )
+                review_dispatch_at = first_review.get("dispatched_at")
+                stage_b = _minutes(builder_done, review_dispatch_at)
+                if stage_b is not None:
+                    values["builder_done_to_review_dispatch"].append(stage_b)
+                completed = [
+                    dispatch.get("completed_at")
+                    for dispatch in review_dispatches
+                    if _instant(dispatch.get("completed_at")) is not None
+                ]
+                review_done_at = (
+                    max(
+                        completed,
+                        key=lambda value: _instant(value) or datetime.min.replace(tzinfo=UTC),
+                    )
+                    if completed
+                    else None
+                )
+                stage_c = _minutes(review_dispatch_at, review_done_at)
+                if stage_c is not None:
+                    values["review_dispatch_to_review_done"].append(stage_c)
+                last_done = review_done_at
+            else:
+                unreviewed += 1
+            stage_d = _minutes(last_done, merge.get("merged_at"))
+            if stage_d is not None:
+                values["last_done_to_main_merge"].append(stage_d)
+            if gap:
+                stage_e = _minutes(gap, merge.get("merged_at"))
+                if stage_e is not None:
+                    values["previous_merge_gap"].append(stage_e)
+        previous_merge_at = merge.get("merged_at")
+
+    baseline_median = statistics_median(sorted(merge_wait)) if merge_wait else None
+
+    def stage_stats(stage_values: list[float]) -> dict[str, Any]:
+        stats = _stats(stage_values)
+        median = stats["median_minutes"]
+        stats["share_of_total_median"] = (
+            median / baseline_median
+            if median is not None and baseline_median not in (None, 0)
+            else None
+        )
+        return stats
+
+    return {
+        "linked_merges": linked,
+        "unlinked_merges": len(ordered_merges) - linked,
+        "reviewed_merges": reviewed,
+        "unreviewed_merges": unreviewed,
+        "baseline_median_minutes": baseline_median,
+        "stages": {name: stage_stats(stage_values) for name, stage_values in values.items()},
+    }
+
+
 def collect_metrics(
     *, db_path: Path, repo: Path, reports_dir: Path, since: str, until: str, now: str | None = None
 ) -> dict[str, Any]:
     start, end = _date(since), _date(until, end=True)
     current = _instant(now) if now else datetime.now(UTC)
-    tasks, dispatches = _read_db(db_path)
+    tasks, dispatches, worktrees = _read_db(db_path)
     in_scope_tasks = [task for task in tasks if _in_window(task.get("created_at"), start, end)]
     task_map = {task["id"]: task for task in tasks}
     dispatch_by_task: dict[str, list[dict[str, Any]]] = {}
@@ -327,6 +655,16 @@ def collect_metrics(
             fixed_merges += 1
 
     report_total, report_failed = _review_reports(reports_dir, start, end)
+    capsule_links = _capsule_links(repo)
+    breakdown = _merge_wait_breakdown(
+        repo=repo,
+        merges=merges,
+        tasks=tasks,
+        dispatches=dispatches,
+        worktrees=worktrees,
+        links=capsule_links,
+        merge_wait=merge_wait,
+    )
     ci_runs = _ci_data(start, end)
     completed_ci = [
         run for run in ci_runs if run.get("status") == "completed" and run.get("conclusion")
@@ -348,6 +686,7 @@ def collect_metrics(
             "builder_complete_to_review_dispatch": _stats(wait_durations),
             "review_dispatch_to_complete": _stats(review_durations),
             "branch_last_commit_to_main_merge": _stats(merge_wait),
+            "merge_wait_breakdown": breakdown,
             "weekly_main_merges": len(merges),
         },
         "quality": {

@@ -2036,6 +2036,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/merge_wait_breakdown_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/method_cross_check_regression_20261107.md
   date: '2026-11-07'
   topic: 품질·CI
