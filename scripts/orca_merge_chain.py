@@ -26,6 +26,8 @@ import re
 import shutil
 import subprocess  # nosec B404 - 호출부가 고정 인자 목록으로 Git·게이트만 실행합니다
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +249,7 @@ def run_level1_gate(
     verify: list[str],
     *,
     allow_rework_round_exceed: bool = False,
+    reuse_info: dict[str, Any] | None = None,
 ) -> str:
     script = repo / "scripts" / "orca_level1_gate.py"
     if not script.exists():
@@ -304,10 +307,26 @@ def run_level1_gate(
         if payload is None:
             detail_parts.append(_tail(proc.stderr or proc.stdout))
         raise ChainError("level1_gate", "; ".join(part for part in detail_parts if part))
+    if reuse_info is not None:
+        reused = False
+        gates = payload.get("gates")
+        if isinstance(gates, dict):
+            for result in gates.values():
+                if not isinstance(result, dict):
+                    continue
+                raw_data = result.get("raw_data")
+                if isinstance(raw_data, dict) and int(raw_data.get("reused_count") or 0) > 0:
+                    reused = True
+                    break
+        reuse_info["reused"] = reused
     return f"verdict=pass tests={len(tests)}"
 
 
-def run_full_suite_gate(repo: Path, worktree: Path) -> str:
+def run_full_suite_gate(
+    repo: Path,
+    worktree: Path,
+    reuse_info: dict[str, Any] | None = None,
+) -> str:
     script = repo / "scripts" / "premerge_full_suite_gate.py"
     if not script.exists():
         raise ChainError("full_suite", f"전량 시험 게이트 스크립트가 없습니다: {script}")
@@ -323,6 +342,9 @@ def run_full_suite_gate(repo: Path, worktree: Path) -> str:
             "full_suite",
             f"exit={proc.returncode}; {summary or _tail(combined)}",
         )
+    if reuse_info is not None:
+        output = proc.stdout or ""
+        reuse_info["reused"] = "(reused " in output or "기록 재사용" in output
     return "full_suite_recorded"
 
 
@@ -628,6 +650,19 @@ def cleanup_worktree(
     return str(evidence_target)
 
 
+def _timed_step(
+    state: dict[str, Any], timing_key: str, func: Callable[..., Any], *args: Any, **kwargs: Any
+) -> tuple[Any, float]:
+    started = time.monotonic()
+    try:
+        result = func(*args, **kwargs)
+    finally:
+        elapsed = round(time.monotonic() - started, 3)
+        timings = state.setdefault("timings", {})
+        timings[timing_key] = round(float(timings.get(timing_key, 0.0)) + elapsed, 3)
+    return result, elapsed
+
+
 def run_chain(args: argparse.Namespace) -> dict[str, Any]:
     repo = Path(args.repo).expanduser().resolve()
     if not (repo / ".git").exists():
@@ -647,6 +682,14 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
         "cleanup_pending": [],
         "stopped": None,
         "steps": [],
+        "timings": {
+            "level1_gate": 0.0,
+            "premerge": 0.0,
+            "merge": 0.0,
+            "push": 0.0,
+            "cleanup": 0.0,
+        },
+        "reused": {"level1_gate": False, "premerge": False},
     }
     steps: list[dict[str, Any]] = state["steps"]
     for branch in branches:
@@ -662,7 +705,11 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             tests = derive_tests(repo, args.base, branch, extra_tests)
             message = derive_merge_message(repo, branch, args.message)
 
-            level1_summary = run_level1_gate(
+            level1_reuse: dict[str, Any] = {"reused": False}
+            level1_summary, level1_elapsed = _timed_step(
+                state,
+                "level1_gate",
+                run_level1_gate,
                 repo,
                 worktree,
                 args.base,
@@ -671,30 +718,61 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 tests,
                 verify,
                 allow_rework_round_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+                reuse_info=level1_reuse,
             )
+            if level1_reuse.get("reused"):
+                state["reused"]["level1_gate"] = True
             steps.append(
-                {"branch": branch, "step": "level1_gate", "status": "ok", "detail": level1_summary}
+                {
+                    "branch": branch,
+                    "step": "level1_gate",
+                    "status": "ok",
+                    "detail": level1_summary,
+                    "elapsed_seconds": level1_elapsed,
+                    "reused": bool(level1_reuse.get("reused")),
+                }
             )
 
-            full_suite_summary = run_full_suite_gate(repo, worktree)
+            premerge_reuse: dict[str, Any] = {"reused": False}
+            full_suite_summary, premerge_elapsed = _timed_step(
+                state,
+                "premerge",
+                run_full_suite_gate,
+                repo,
+                worktree,
+                reuse_info=premerge_reuse,
+            )
+            if premerge_reuse.get("reused"):
+                state["reused"]["premerge"] = True
             steps.append(
                 {
                     "branch": branch,
                     "step": "full_suite",
                     "status": "ok",
                     "detail": full_suite_summary,
+                    "elapsed_seconds": premerge_elapsed,
+                    "reused": bool(premerge_reuse.get("reused")),
                 }
             )
 
             check_on_base(repo, args.base)
             promotion = _is_promotion_branch(repo, args.base, branch)
-            merge_head = merge_branch(repo, branch, message, promotion=promotion)
+            merge_head, merge_elapsed = _timed_step(
+                state,
+                "merge",
+                merge_branch,
+                repo,
+                branch,
+                message,
+                promotion=promotion,
+            )
             steps.append(
                 {
                     "branch": branch,
                     "step": "merge",
                     "status": "ok",
                     "detail": f"HEAD={merge_head}",
+                    "elapsed_seconds": merge_elapsed,
                 }
             )
 
@@ -709,19 +787,30 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 {"branch": branch, "step": "rules", "status": "ok", "detail": rules_detail}
             )
 
-            push_base(repo, args.remote, args.base)
+            _, push_elapsed = _timed_step(
+                state,
+                "push",
+                push_base,
+                repo,
+                args.remote,
+                args.base,
+            )
             steps.append(
                 {
                     "branch": branch,
                     "step": "push",
                     "status": "ok",
                     "detail": f"{args.remote} {args.base}",
+                    "elapsed_seconds": push_elapsed,
                 }
             )
             state["merged"].append(branch)
 
             try:
-                evidence_target = cleanup_worktree(
+                evidence_target, cleanup_elapsed = _timed_step(
+                    state,
+                    "cleanup",
+                    cleanup_worktree,
                     repo,
                     worktree,
                     branch,
@@ -749,6 +838,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                     "step": "cleanup",
                     "status": "ok",
                     "detail": evidence_target,
+                    "elapsed_seconds": cleanup_elapsed,
                 }
             )
         except ChainError as exc:

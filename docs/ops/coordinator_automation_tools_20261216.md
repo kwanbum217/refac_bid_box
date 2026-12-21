@@ -158,6 +158,14 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
   임시 `train_dir` 로 격리합니다. 운영 코드(`src/ml`)의 모델 파라미터는 바꾸지
   않습니다.
 - 병합 충돌 시 `git merge --abort` 로 main 작업 트리를 되돌립니다.
+- JSON 결과에는 단계별 누적 소요 초 `timings`(`level1_gate`, `premerge`, `merge`,
+  `push`, `cleanup`)와 게이트 6·전량 시험 기록 재사용 여부 `reused`
+  (`level1_gate`, `premerge`)가 남습니다. 각 성공 step 에는 그 브랜치에서의
+  `elapsed_seconds` 와 해당 시 재사용 여부 `reused` 가 함께 붙습니다.
+- 빌더 지시문(`scripts/orca_taskctl.py` 의 `build_capsule_notice`)은 최종 검증 직전에
+  `git merge --no-edit main` 을 한 번 실행한 뒤 `scripts/orca_run_verification.py` 를
+  돌리도록 안내합니다. 병합 결과 tree 가 브랜치 tree 와 같아지면 premerge 전량 시험이
+  같은 tree 의 실행 기록을 재사용해 병합 한 건의 전량 시험 중복 실행을 줄입니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
   `--message`, `--archive-cache`, `--allow-rework-round-exceed` 로 기본값을 덮어쓸 수
   있습니다.

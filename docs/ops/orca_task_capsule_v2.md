@@ -536,6 +536,19 @@ Level 1 게이트 6 및 `summarize_worker_report`는 `verification` 항목 중 �
 2. **Fail-Closed 유지**: 재실행 중 타임아웃이 발생하면 게이트는 실패(fail-closed)로 처리되며 실효 verdict는 `blocked`로 격하됩니다.
 3. **타임아웃과 실행 실패의 구분**: 타임아웃 발생 시 결과 상세(`detailed_results`)에 `timed_out: true` 및 적용된 `timeout_seconds`, `command_type`이 기록되며 위반 메시지에 `재실행 타임아웃 ({command_type}, {timeout_seconds}초)` 형태로 명시됩니다.
 
+**전량 시험 기록 재사용:**
+
+`verify_verification_truth` 와 Level 1 게이트 6 은 `verification` 의 명령이 전량
+pytest 명령이면 게이트 3 과 같은 조건(현재 HEAD tree 일치, 작업 트리 깨끗함, 명령
+정확 일치, 24시간 이내, exit 0, `inputs_fingerprint`·서명·`summary_hash` 검증)의
+`orca_run_verification` 실행 기록을 찾아 재사용합니다. 재사용 시 pytest 를 다시
+실행하지 않고 보고된 결과 건수를 기록의 summary 와 대조하며, 상세에 `reused: true`,
+`reused_at`, `reused_tree` 를 남깁니다. 게이트 3 과 마찬가지로 워크트리 안
+`.cache/verification_records` 기록 파일은 신뢰하지 않으며, gitignore 대상 검증 입력이
+바뀌어 지문이 무효화되면 재사용하지 않고 다시 실행합니다. Level 1 게이트 CLI 의
+`--no-reuse` 는 게이트 3 뿐 아니라 게이트 6 에도 전달되어 재사용을 끄고 실제
+재실행 경로로 갑니다.
+
 `read_files`는 작업 중 실제로 읽은 파일 목록을 담는 필수 필드입니다 (규약 2.9.2 참조).
 
 ### 3.2 아티팩트 보고서와 Orca 수명주기 완료 통보의 관계 (중요)
