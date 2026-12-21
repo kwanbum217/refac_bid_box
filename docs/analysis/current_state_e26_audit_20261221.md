@@ -4,7 +4,7 @@
 > **작업**: task_ee81404acf1a (current_state_e26_audit_20261221)
 > **범위**: `docs/context/CURRENT_STATE.md:134` 의 "4개 업종 기관 기준 E 26건 중 10건 미등록(2026-12-13)" 문장과 2026-12-21 `main` 상태 대조
 > **입력**: SRC3 조사표 [`core4_inst_b_job_20261212.md`](core4_inst_b_job_20261212.md) 3절 E(`core4_inst_b_job_20261212.tsv` `section=E` 26행), 읽기 전용 DB `notice_method_reclassifications`, 레지스트리 모듈
-> **증거**: [`.orca/evidence/e26_r20_judgments_20261221.json`](../../.orca/evidence/e26_r20_judgments_20261221.json), [`.orca/evidence/current_state_e26_audit_20261221.json`](../../.orca/evidence/current_state_e26_audit_20261221.json)
+> **증거**: `.orca/evidence/e26_r20_judgments_20261221.json`, `.orca/evidence/current_state_e26_audit_20261221.json`
 > **코드 변경**: 없음 (문서 대조 전용)
 
 ---
