@@ -300,31 +300,42 @@ async def test_ssr_bid_detail_three_amounts_autofilled(
 ) -> None:
     """[점수 반영해 다시 계산]을 누르면 회원 정량 원자료가 반영된 최저가·AI 예측가·최상가가 채워짐을 검증합니다."""
     bid = _seed_recommend_bid(e2e_db_session)
-    facts = (
-        e2e_db_session.query(AccountQualificationFact)
-        .filter_by(user_id=e2e_test_user["id"])
-        .first()
-    )
-    if facts is None:
-        facts = AccountQualificationFact(user_id=e2e_test_user["id"])
-        e2e_db_session.add(facts)
-    facts.credit_grade = "BBB+"
-    e2e_db_session.commit()
+    user_id = e2e_test_user["id"]
+    prior_facts = [
+        {
+            column.name: getattr(row, column.name)
+            for column in AccountQualificationFact.__table__.columns
+        }
+        for row in e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).all()
+    ]
+    try:
+        facts = e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).first()
+        if facts is None:
+            facts = AccountQualificationFact(user_id=user_id)
+            e2e_db_session.add(facts)
+        facts.credit_grade = "BBB+"
+        e2e_db_session.commit()
 
-    await authenticated_page.goto(f"{live_server_url}/bids/{bid.id}/")
-    await _open_price_tab(authenticated_page)
+        await authenticated_page.goto(f"{live_server_url}/bids/{bid.id}/")
+        await _open_price_tab(authenticated_page)
 
-    # 진입만으로는 계산하지 않고, 재계산 버튼을 눌러야 세 금액 카드가 채워진다.
-    await expect(authenticated_page.locator("#btn-predict")).to_have_count(0)
-    await expect(authenticated_page.locator("#prediction-result")).to_be_hidden()
-    await authenticated_page.locator("#btn-recalculate").click()
-    await expect(authenticated_page.locator("#prediction-result")).to_be_visible(timeout=10000)
+        # 진입만으로는 계산하지 않고, 재계산 버튼을 눌러야 세 금액 카드가 채워진다.
+        await expect(authenticated_page.locator("#btn-predict")).to_have_count(0)
+        await expect(authenticated_page.locator("#prediction-result")).to_be_hidden()
+        await authenticated_page.locator("#btn-recalculate").click()
+        await expect(authenticated_page.locator("#prediction-result")).to_be_visible(timeout=10000)
 
-    for element_id in ("#res-min-price", "#res-optimal-price", "#res-max-price"):
-        amount = authenticated_page.locator(element_id)
-        await expect(amount).to_be_visible()
-        text = (await amount.text_content()) or ""
-        assert "₩" in text, f"{element_id} 금액이 채워지지 않음: {text}"
+        for element_id in ("#res-min-price", "#res-optimal-price", "#res-max-price"):
+            amount = authenticated_page.locator(element_id)
+            await expect(amount).to_be_visible()
+            text = (await amount.text_content()) or ""
+            assert "₩" in text, f"{element_id} 금액이 채워지지 않음: {text}"
+    finally:
+        e2e_db_session.rollback()
+        e2e_db_session.query(AccountQualificationFact).filter_by(user_id=user_id).delete()
+        if prior_facts:
+            e2e_db_session.add_all(AccountQualificationFact(**row) for row in prior_facts)
+        e2e_db_session.commit()
 
 
 @pytest.mark.e2e

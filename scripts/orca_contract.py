@@ -760,6 +760,43 @@ def _is_failure_result_str(result_str: str) -> bool:
     return any(term in cleaned for term in _KO_FAILURE_TERMS)
 
 
+_FAILED_NODE_LIMIT = 5
+_FAILED_NODE_LINE_RE = re.compile(r"^\s*(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s+.*)?$")
+
+
+def _extract_failed_node_ids(output: str, repo_path: Path | None = None) -> list[str]:
+    """pytest 실패 출력에서 실패 노드 id 앞 N개를 추출합니다.
+
+    short test summary info 의 FAILED·ERROR 줄을 먼저 읽고, 그런 줄이 없으면
+    `repo_path/.pytest_cache/v/cache/lastfailed` 의 키를 사용합니다.
+    """
+    nodes: list[str] = []
+    for raw in (output or "").splitlines():
+        cleaned = _ANSI_RE.sub("", raw).rstrip()
+        match = _FAILED_NODE_LINE_RE.match(cleaned)
+        if not match:
+            continue
+        node = match.group(1).strip()
+        if node and node not in nodes:
+            nodes.append(node)
+        if len(nodes) >= _FAILED_NODE_LIMIT:
+            break
+    if not nodes and repo_path is not None:
+        cache_file = Path(repo_path) / ".pytest_cache" / "v" / "cache" / "lastfailed"
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            for node in data:
+                key = str(node).strip()
+                if key and key not in nodes:
+                    nodes.append(key)
+                if len(nodes) >= _FAILED_NODE_LIMIT:
+                    break
+    return nodes[:_FAILED_NODE_LIMIT]
+
+
 def verify_verification_truth(
     repo: str | Path,
     verification: list[Any],
@@ -924,6 +961,7 @@ def verify_verification_truth(
         stdout_digest = hashlib.sha256(
             combined_output.encode("utf-8", errors="replace")
         ).hexdigest()[:16]
+        failed_nodes = _extract_failed_node_ids(combined_output, repo_path) if code != 0 else []
 
         # 출력 요약 추출
         summary_text = combined_output.strip()
@@ -973,6 +1011,7 @@ def verify_verification_truth(
                     "reported_counts": reported_counts,
                     "count_match": False,
                     "stdout_digest": stdout_digest,
+                    "failed_nodes": failed_nodes,
                     "status": "fail",
                     "reason": msg,
                 }
@@ -986,6 +1025,8 @@ def verify_verification_truth(
                 f"검증 불일치/실패: '{cmd_clean}' 실제 실행 실패 (exit code {code}), "
                 f"보고서에는 '{res_clean}' 로 기재됨 (출력: {summary_line})"
             )
+            if failed_nodes:
+                msg += f" / 실패 노드: {', '.join(failed_nodes)}"
             violations.append(msg)
             detailed_results.append(
                 {
@@ -998,6 +1039,7 @@ def verify_verification_truth(
                     "reported_counts": reported_counts,
                     "count_match": None,
                     "stdout_digest": stdout_digest,
+                    "failed_nodes": failed_nodes,
                     "status": "fail",
                     "reason": msg,
                 }
@@ -1020,6 +1062,7 @@ def verify_verification_truth(
                     "reported_counts": reported_counts,
                     "count_match": None,
                     "stdout_digest": stdout_digest,
+                    "failed_nodes": failed_nodes,
                     "status": "fail",
                     "reason": msg,
                 }
@@ -1074,6 +1117,7 @@ def verify_verification_truth(
                         "reported_counts": reported_counts,
                         "count_match": count_match,
                         "stdout_digest": stdout_digest,
+                        "failed_nodes": failed_nodes,
                         "status": "fail",
                         "reason": count_violation_msg,
                     }
@@ -1090,6 +1134,7 @@ def verify_verification_truth(
                         "reported_counts": reported_counts,
                         "count_match": count_match,
                         "stdout_digest": stdout_digest,
+                        "failed_nodes": failed_nodes,
                         "status": "pass",
                         "reason": "재실행 결과 일치 (통과)",
                     }

@@ -384,6 +384,21 @@ def live_server_url(e2e_db_engine: Engine) -> collections.abc.Generator[str, Non
         thread.join(timeout=5.0)
 
 
+def _reset_user_qualification_state(session: Session, user_id: int) -> None:
+    """공유 테스트 사용자의 자격·면허 행을 비웁니다.
+
+    세션 범위 격리 SQLite 를 같은 xdist worker 의 여러 e2e 파일이 공유하므로,
+    이전 시험이 남긴 자격·면허 행이 다음 시험의 선행 조건을 깨지 않게
+    시험 시작과 종료 시점 모두에서 초기화합니다.
+    """
+    session.rollback()
+    session.query(AccountHeldLicense).filter_by(user_id=user_id).delete(synchronize_session=False)
+    session.query(AccountQualificationFact).filter_by(user_id=user_id).delete(
+        synchronize_session=False
+    )
+    session.commit()
+
+
 @pytest.fixture
 def e2e_test_user(e2e_db_session: Session) -> dict[str, Any]:
     """격리 DB 에 테스트 사용자를 생성하고 정보를 반환합니다."""
@@ -404,13 +419,17 @@ def e2e_test_user(e2e_db_session: Session) -> dict[str, Any]:
         e2e_db_session.commit()
         e2e_db_session.refresh(user)
 
-    return {
+    user_info = {
         "id": user.id,
         "username": user.username,
         "nickname": user.nickname,
         "email": user.email,
         "password": "e2e_test_password_1234",
     }
+    user_id = user_info["id"]
+    _reset_user_qualification_state(e2e_db_session, user_id)
+    yield user_info
+    _reset_user_qualification_state(e2e_db_session, user_id)
 
 
 @pytest.fixture
