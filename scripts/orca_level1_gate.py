@@ -28,6 +28,7 @@ try:
     from scripts.orca_contract import (
         load_capsule,
         load_report,
+        normalized_subprocess_env,
         parse_capsule_list,
         parse_capsule_scalar,
         truncate,
@@ -47,6 +48,7 @@ except ModuleNotFoundError:
     from scripts.orca_contract import (
         load_capsule,
         load_report,
+        normalized_subprocess_env,
         parse_capsule_list,
         parse_capsule_scalar,
         truncate,
@@ -161,6 +163,7 @@ def run_command_safe(
             text=True,
             timeout=timeout,
             check=False,
+            env=normalized_subprocess_env(),
         )
         return proc.returncode, proc.stdout, proc.stderr, False
     except subprocess.TimeoutExpired as exc:
@@ -718,6 +721,7 @@ def _help_text(argv: list[str]) -> str | None:
             text=True,
             timeout=30,
             check=False,
+            env=normalized_subprocess_env(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
@@ -1111,6 +1115,7 @@ def _gate11_git_bytes(repo: Path, args: list[str], timeout: int) -> bytes:
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=normalized_subprocess_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise GateToolError(f"git {' '.join(args)} 타임아웃 ({timeout}초)") from exc
@@ -1261,6 +1266,7 @@ def _gate11_extract_tree(repo: Path, ref: str, destination: Path, timeout: int) 
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=normalized_subprocess_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise GateToolError(f"{ref} 트리 압축 해제 타임아웃 ({timeout}초)") from exc
@@ -1357,6 +1363,7 @@ def _gate11_run_tree(
             text=True,
             timeout=timeout,
             check=False,
+            env=normalized_subprocess_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise GateToolError(f"{ref} pytest 타임아웃 ({timeout}초)") from exc

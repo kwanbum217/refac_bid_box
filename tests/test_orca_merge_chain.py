@@ -1,0 +1,221 @@
+"""Level 1 게이트 실패 JSON 보관과 Capsule·환경 정규화 회귀 시험(2026-12-21).
+
+launchd 자동 병합이 게이트 실패 시 남기던 detail 한 줄 대신 게이트 JSON 전문을
+주 저장소 .cache/merge_chain 에 보관하는지, 그리고 워크트리 orca.capsule 이
+리뷰 Capsule 로 덮여 있어도 명시한 원 빌더 Capsule 을 사용하는지 확인합니다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MERGE_CHAIN = REPO_ROOT / "scripts" / "orca_merge_chain.py"
+
+FAIL_GATE = """\
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+log = Path(os.environ["FAKE_GATE_LOG"])
+log.write_text(
+    json.dumps({"argv": sys.argv[1:], "env": dict(os.environ)}, ensure_ascii=False),
+    encoding="utf-8",
+)
+print(
+    json.dumps(
+        {
+            "verdict": "fail",
+            "exit_code": 1,
+            "summary": "게이트 실패",
+            "gates": {
+                "gate2_scope": {
+                    "status": "fail",
+                    "summary": "허용 범위 초과 파일 5건 감지",
+                    "details": ["초과 목록: a, b, c, d, e"],
+                }
+            },
+        },
+        ensure_ascii=False,
+    )
+)
+"""
+
+LEVEL1_OK_SCRIPT = """\
+#!/usr/bin/env python3
+import json
+
+print(json.dumps({"verdict": "pass", "gates": {}}))
+"""
+
+FAIL_FULL_SUITE = """\
+#!/usr/bin/env python3
+import sys
+
+print("1 failed in 0.10s")
+sys.exit(1)
+"""
+
+FAKE_VALIDATE = """\
+#!/usr/bin/env python3
+print("통과")
+"""
+
+
+def _run(
+    argv: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - 고정 인자 목록으로 시험용 명령만 실행합니다
+        argv,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+        env=env,
+    )
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    proc = _run(["git", *args], cwd)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    return proc
+
+
+def _executable(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _fixture(tmp_path: Path, gate_body: str) -> dict[str, Any]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    _executable(repo / "scripts" / "orca_level1_gate.py", gate_body)
+    _executable(repo / "scripts" / "premerge_full_suite_gate.py", FAIL_FULL_SUITE)
+    _executable(repo / "scripts" / "validate_agent_rules.py", FAKE_VALIDATE)
+    (repo / ".gitignore").write_text(".cache/\n.orca/\n__pycache__/\n.venv/\n", encoding="utf-8")
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기준 커밋")
+
+    worktree = tmp_path / "wt_fail"
+    _git(repo, "worktree", "add", "-b", "feat/fail", str(worktree), "main")
+    (worktree / "tests").mkdir()
+    (worktree / "tests" / "test_fail.py").write_text(
+        "def test_fail():\n    assert True\n", encoding="utf-8"
+    )
+    _git(worktree, "add", ".")
+    _git(worktree, "commit", "-m", "test: 실패 경로 시험")
+
+    wrong_capsule = worktree / ".orca" / "capsules" / "task_review" / "capsule.yaml"
+    _executable(wrong_capsule, "schema: ORCA_TASK_CAPSULE_V2\nallowed_write_files:\n")
+    _git(worktree, "config", "extensions.worktreeConfig", "true")
+    _git(worktree, "config", "--worktree", "orca.capsule", str(wrong_capsule))
+
+    correct_capsule = tmp_path / "capsules" / "task_builder" / "capsule.yaml"
+    _executable(
+        correct_capsule,
+        'schema: ORCA_TASK_CAPSULE_V2\nallowed_write_files:\n  - "tests/test_fail.py"\n',
+    )
+
+    log = tmp_path / "gate_env.json"
+    env = dict(os.environ)
+    env.update(
+        {
+            "FAKE_GATE_LOG": str(log),
+            "VIRTUAL_ENV": "/tmp/main-repo/.venv",
+            "UV_RUN_RECURSION_DEPTH": "1",
+            "GIT_DIR": "/tmp/other/.git",
+            "PYTHONPATH": "/tmp/polluted",
+            "LANG": "ko_KR.UTF-8",
+        }
+    )
+    return {
+        "repo": repo,
+        "worktree": worktree,
+        "correct_capsule": correct_capsule,
+        "wrong_capsule": wrong_capsule,
+        "log": log,
+        "env": env,
+    }
+
+
+def _run_chain(fixture: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    proc = _run(
+        [
+            sys.executable,
+            str(MERGE_CHAIN),
+            "--repo",
+            str(fixture["repo"]),
+            "--base",
+            "main",
+            "--capsule",
+            str(fixture["correct_capsule"]),
+            "feat/fail",
+            "--json",
+        ],
+        fixture["repo"],
+        env=fixture["env"],
+    )
+    return proc, json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+def test_level1_failure_saves_gate_json_and_records_path(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path, FAIL_GATE)
+    proc, payload = _run_chain(fixture)
+    assert proc.returncode == 1, proc.stderr
+    assert payload["ok"] is False
+    stopped = payload["stopped"]
+    assert stopped["step"] == "level1_gate"
+    saved_path = Path(stopped["level1_gate_json"])
+    assert saved_path.parent == fixture["repo"] / ".cache" / "merge_chain"
+    stem = saved_path.name
+    assert stem.endswith("_feat-fail_level1.json")
+    assert len(stem.removesuffix("_feat-fail_level1.json")) == 16
+    assert saved_path.is_file()
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["verdict"] == "fail"
+    assert saved["gates"]["gate2_scope"]["details"] == ["초과 목록: a, b, c, d, e"]
+    assert "gate_json=" in stopped["detail"]
+
+
+def test_level1_gate_uses_explicit_capsule_and_clean_env(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path, FAIL_GATE)
+    proc, _payload = _run_chain(fixture)
+    assert proc.returncode == 1
+    recorded = json.loads(fixture["log"].read_text(encoding="utf-8"))
+    argv = recorded["argv"]
+    assert "--capsule" in argv
+    capsule_arg = argv[argv.index("--capsule") + 1]
+    assert capsule_arg == str(fixture["correct_capsule"])
+    assert capsule_arg != str(fixture["wrong_capsule"])
+    env = recorded["env"]
+    assert env["FAKE_GATE_LOG"] == str(fixture["log"])
+    assert "VIRTUAL_ENV" not in env
+    assert "UV_RUN_RECURSION_DEPTH" not in env
+    assert "GIT_DIR" not in env
+    assert "PYTHONPATH" not in env
+    assert env["LC_ALL"] == "en_US.UTF-8"
+    assert env["LANG"] == "en_US.UTF-8"
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_level1_success_does_not_save_failure_json(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path, LEVEL1_OK_SCRIPT)
+    proc, payload = _run_chain(fixture)
+    assert proc.returncode == 1
+    assert payload["stopped"]["step"] == "full_suite"
+    cache_dir = fixture["repo"] / ".cache" / "merge_chain"
+    assert list(cache_dir.glob("*_level1.json")) == []

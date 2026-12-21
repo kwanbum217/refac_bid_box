@@ -246,10 +246,19 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   다른 병합 체인·`orca_level1_gate.py`·전량 pytest 프로세스가 없어야 하며, main CI 가
   최근 3회 연속 실패하지 않아야 합니다. 하나라도 어긋나면 아무것도 하지 않고 사유를
   결과 파일에 남깁니다. Docker/`gh` 확인은 실패 시에도 사유를 남기고 차단합니다.
-- 후보는 리뷰 완료 시각 순으로 하나씩 병합합니다. 병합 체인에는
-  `--verify "uv run mypy src"` 와 `--archive-cache` 를 넘기고 병합 메시지는
-  `merge: <빌더 커밋 제목 subject>` 로 만듭니다. 종료 코드 0·3 은 성공으로 기록하고
+- 후보는 리뷰 완료 시각 순으로 하나씩 병합합니다. 병합 체인에는 원 빌더
+  `builder_capsule` 을 `--capsule` 로 명시하고, `--verify "uv run mypy src"` 와
+  `--archive-cache` 를 넘기며 병합 메시지는 `merge: <빌더 커밋 제목 subject>` 로
+  만듭니다. 워크트리 `orca.capsule` 설정이 리뷰 Capsule 로 덮여 있어도 병합 체인이
+  원 빌더 Capsule 을 쓰게 하기 위함입니다. 종료 코드 0·3 은 성공으로 기록하고
   다음 후보로 가며, 1 이면 그 자리에서 멈추고 남은 후보를 처리하지 않습니다.
+- Level 1 게이트가 실패하면 게이트 JSON 전문을 주 저장소
+  `.cache/merge_chain/<UTC>_<브랜치 slug>_level1.json` 에 남기고 결과 JSON 의
+  `stopped.level1_gate_json` 과 `stopped.detail` 에 그 경로를 기록합니다.
+  병합 성공 시에는 남기지 않습니다. 자식 프로세스는 `VIRTUAL_ENV`·`UV_*`·
+  `GIT_*`·`PYTHONPATH` 를 제거하고 `LANG=LC_ALL=en_US.UTF-8`,
+  `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` 로 정규화해 launchd 와 코디네이터
+  셸이 같은 판정을 내리게 합니다.
 - 단일 실행 잠금(fcntl 비차단 잠금, `.cache/orca_auto_merge.lock`)으로 중복 실행을
   거부하고, `--dry-run` 은 후보·판정만 출력하며, `--once` 는 한 실행에서 최대 한 건만
   병합합니다. `--notify <코디네이터 핸들>` 을 주면 병합·실패마다
@@ -278,6 +287,8 @@ launchctl bootout gui/$(id -u)/com.refacbidbox.auto-merge
 
 실행 로그는 `.cache/orca_auto_merge/launchd.out.log` 와
 `.cache/orca_auto_merge/launchd.err.log`, 결과 JSON 은 `.cache/orca_auto_merge/` 에 남습니다.
+plist 환경에는 `PATH`, `HOME`, `LANG` 외에 `LC_ALL=en_US.UTF-8`,
+`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` 도 넣어 둡니다.
 
 사용 예:
 ```bash
@@ -289,3 +300,5 @@ uv run python scripts/orca_auto_merge.py --repo <주 저장소> --run-id <run_id
 시험은 `tests/test_orca_auto_merge_20261221.py` 가 임시 git 저장소·합성 Orca SQLite
 DB·합성 리뷰 보고로 수행하고, 실행 중 병합 판정 회귀는
 `tests/test_orca_auto_merge_busy_20261221.py` 가 합성 ps 출력으로 확인합니다.
+launchd 환경 회귀와 Capsule 고정은 `tests/test_auto_merge_launchd_env_20261221.py`,
+게이트 실패 JSON 보관은 `tests/test_orca_merge_chain.py` 가 확인합니다.
