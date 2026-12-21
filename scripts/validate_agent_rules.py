@@ -77,6 +77,10 @@ CURRENT_STATE_LAG_TOLERANCE = 5
 # git 조회 상한. 검증기는 pre-commit 에서 돌므로 멈추면 커밋이 막힙니다.
 GIT_PROBE_TIMEOUT_SECONDS = 10
 
+# 부하가 걸린 기계에서 첫 조회가 시간 초과하면 한 번 더 길게 기다립니다.
+# 두 번째까지 시간 초과하면 커밋 부재와 구분해 판정 불가(경고)로 남깁니다.
+GIT_PROBE_RETRY_TIMEOUT_SECONDS = 60
+
 # 계약 집합 버전. 세 템플릿이 같은 버전을 공유해야 합니다. 한쪽만 올리면
 # 코디네이터와 워커가 서로 다른 계약을 쓰게 됩니다.
 # 2.1.0: Reviewer 에 review_checklist / checklist_results 를 필수화
@@ -234,16 +238,40 @@ def _pre_commit_stages(config_path: Path) -> list[str]:
     )
 
 
+def _git_probe(
+    root: Path,
+    args: list[str],
+    *,
+    check: bool = False,
+    text: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """git 조회를 실행합니다. 시간 초과는 한 번 더 긴 상한으로 재시도합니다.
+
+    git 이 부하로 시간 초과한 것과 커밋이 실제로 없는 것(CalledProcessError)을
+    구분하기 위해, 두 번째 조회까지 시간 초과하면 TimeoutExpired 를 그대로
+    올려보냅니다. 호출부는 TimeoutExpired 를 판정 불가(경고)로, CalledProcessError
+    를 확정 실패로 다룹니다.
+    """
+    last_timeout: subprocess.TimeoutExpired | None = None
+    for timeout_seconds in (GIT_PROBE_TIMEOUT_SECONDS, GIT_PROBE_RETRY_TIMEOUT_SECONDS):
+        try:
+            return subprocess.run(  # nosec B603 B607 - 고정 인자 목록으로 호출합니다
+                ["git", "-C", str(root), *args],
+                check=check,
+                capture_output=True,
+                text=text,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as exc:
+            last_timeout = exc
+    assert last_timeout is not None
+    raise last_timeout
+
+
 def _git_hooks_path(root: Path) -> Path | None:
     """현재 저장소가 사용하는 hooks 디렉터리를 확인합니다."""
     try:
-        result = subprocess.run(  # nosec B603 B607 - 고정 인자 목록으로 Git hooks 경로만 조회합니다
-            ["git", "-C", str(root), "rev-parse", "--git-path", "hooks"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        result = _git_probe(root, ["rev-parse", "--git-path", "hooks"], check=True)
         raw_path = result.stdout.strip()
         if raw_path:
             path = Path(raw_path)
@@ -680,7 +708,16 @@ def check_current_state_sections(root: Path = PROJECT_ROOT) -> CheckResult:
         return CheckResult(name, False, "source_commit 값에서 커밋 해시를 읽을 수 없음")
 
     recorded = match.group(1)
-    behind = _commits_behind_head(root, recorded)
+    try:
+        behind = _commits_behind_head(root, recorded)
+    except subprocess.TimeoutExpired:
+        return CheckResult(
+            name,
+            True,
+            f"필수 필드 완비. source_commit {recorded} 신선도 확인 git 조회가 "
+            "시간 초과로 끝나 판정할 수 없습니다 (경고)",
+            warn=True,
+        )
     if behind is None:
         # 전체 이력을 가진 저장소에서 커밋을 찾지 못하면 오타, 잘못된 해시,
         # 이력 재작성 중 하나이므로 실패입니다. 다만 얕은 클론은 커밋이 없는
@@ -731,13 +768,7 @@ DEFAULT_BRANCH_NAMES = ("main", "master")
 def _current_branch_name(root: Path) -> str | None:
     """현재 브랜치 이름을 돌려줍니다. detached HEAD 나 판정 실패면 None 입니다."""
     try:
-        out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        out = _git_probe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:
@@ -776,19 +807,8 @@ def _can_verify_commit_history(root: Path) -> bool:
     보면 `fetch-depth: 1` 로 받은 CI 잡이 정상 값을 오타로 판정합니다.
     """
     try:
-        subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-            check=True,
-            capture_output=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
-        shallow = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        _git_probe(root, ["rev-parse", "--verify", "HEAD"], check=True)
+        shallow = _git_probe(root, ["rev-parse", "--is-shallow-repository"], check=True)
         return shallow.stdout.strip() != "true"
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return False
@@ -807,17 +827,15 @@ def _freshness_ref(root: Path) -> str:
     """
     for ref in ("main", "origin/main"):
         try:
-            out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-                ["git", "-C", str(root), "merge-base", "HEAD", ref],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=GIT_PROBE_TIMEOUT_SECONDS,
-            )
+            out = _git_probe(root, ["merge-base", "HEAD", ref], check=True)
             base = out.stdout.strip()
             if base:
                 return base
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        except subprocess.TimeoutExpired:
+            # 시간 초과는 커밋 부재와 다릅니다. HEAD 로 대충 재면 거리 계산이
+            # 틀어지므로 판정 불가 신호를 호출부까지 올려보냅니다.
+            raise
+        except (subprocess.CalledProcessError, OSError):
             continue
     return "HEAD"
 
@@ -827,27 +845,17 @@ def _commits_behind_head(root: Path, commit: str) -> int | None:
     # timeout 을 두지 않으면 git 이 잠기거나 잠금 파일을 기다릴 때 검증기가 함께
     # 멈춥니다. 이 검증기는 pre-commit 에서 돌기 때문에 커밋 자체가 막힙니다.
     try:
-        subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "merge-base", "--is-ancestor", commit, "HEAD"],
-            check=True,
-            capture_output=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        _git_probe(root, ["merge-base", "--is-ancestor", commit, "HEAD"], check=True)
         ref = _freshness_ref(root)
-        out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "rev-list", "--count", "--first-parent", f"{commit}..{ref}"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+        out = _git_probe(
+            root, ["rev-list", "--count", "--first-parent", f"{commit}..{ref}"], check=True
         )
         return int(out.stdout.strip())
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        OSError,
-        ValueError,
-    ):
+    except subprocess.TimeoutExpired:
+        # 시간 초과는 커밋 부재(CalledProcessError)와 다릅니다. 여기서 삼키면
+        # 호출부가 "이력에서 찾을 수 없음" 확정 실패로 오판합니다.
+        raise
+    except (subprocess.CalledProcessError, OSError, ValueError):
         # 확인 불가는 실패가 아닙니다. 호출부가 WARN 으로 처리합니다.
         return None
 
@@ -1566,13 +1574,7 @@ def _get_added_files_from_git(root: Path) -> set[str]:
 
     # 1. Staged additions (pre-commit 핵심)
     try:
-        out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "diff", "--cached", "--name-only", "--diff-filter=A"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        out = _git_probe(root, ["diff", "--cached", "--name-only", "--diff-filter=A"])
         if out.returncode == 0:
             for line in out.stdout.splitlines():
                 item = line.strip()
@@ -1583,13 +1585,7 @@ def _get_added_files_from_git(root: Path) -> set[str]:
 
     # 2. Unstaged tracked additions
     try:
-        out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=A"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
-        )
+        out = _git_probe(root, ["diff", "--name-only", "--diff-filter=A"])
         if out.returncode == 0:
             for line in out.stdout.splitlines():
                 item = line.strip()
@@ -1599,16 +1595,13 @@ def _get_added_files_from_git(root: Path) -> set[str]:
         pass
 
     # 3. Branch commits against merge-base with main
-    base = _freshness_ref(root)
+    try:
+        base = _freshness_ref(root)
+    except (OSError, subprocess.SubprocessError):
+        base = "HEAD"
     if base and base != "HEAD":
         try:
-            out = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-                ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=A", f"{base}..HEAD"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=GIT_PROBE_TIMEOUT_SECONDS,
-            )
+            out = _git_probe(root, ["diff", "--name-only", "--diff-filter=A", f"{base}..HEAD"])
             if out.returncode == 0:
                 for line in out.stdout.splitlines():
                     item = line.strip()
@@ -1655,11 +1648,13 @@ def check_handoff_doc_locations(root: Path = PROJECT_ROOT) -> CheckResult:
     """
     name = "인수인계 문서 위치"
     try:
-        result = subprocess.run(  # nosec B603 B607 - shell 없이 고정 인자 목록으로 호출합니다
-            ["git", "-C", str(root), "ls-files", "--", "docs"],
-            capture_output=True,
-            text=True,
-            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+        result = _git_probe(root, ["ls-files", "--", "docs"])
+    except subprocess.TimeoutExpired as exc:
+        return CheckResult(
+            name,
+            True,
+            f"git ls-files 가 시간 초과로 끝나 인수인계 문서 위치를 판정할 수 없습니다 ({exc})",
+            warn=True,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         # git 조회를 못 하면 검사 대상 목록을 알 수 없습니다. 조회가 실패한 채로

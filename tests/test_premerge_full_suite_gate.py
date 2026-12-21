@@ -723,3 +723,79 @@ def test_verify_accepts_legacy_evidence_without_failed_tests(tmp_path: Path):
     code, msg = verify_premerge_gate(evidence_path=evidence_path, runner=runner)
     assert code == 0
     assert "검증 통과" in msg
+
+
+def test_record_evidence_success_records_empty_failed_test_messages(tmp_path: Path):
+    """통과 시 증거 JSON 에 failed_test_messages 빈 객체가 기록됩니다."""
+    evidence_path = tmp_path / "pass_messages_evidence.json"
+    runner = make_mock_runner(
+        branch="feature/pass-messages",
+        head_sha="aabbcc1122334455",
+        pytest_exit_code=0,
+        pytest_stdout="3216 passed, 31 skipped in 55.0s",
+    )
+
+    code, _ = record_evidence(evidence_path=evidence_path, runner=runner)
+    assert code == 0
+
+    data, _ = load_evidence(evidence_path)
+    assert data is not None
+    assert data["failed_test_messages"] == {}
+
+
+def test_record_evidence_failure_records_failed_test_messages(tmp_path: Path):
+    """증거 JSON 에 각 실패 시험의 단언 메시지 첫 줄이 300자 상한으로 남습니다."""
+    evidence_path = tmp_path / "failed_messages_evidence.json"
+    long_message = "AssertionError: " + "가" * 400
+    stdout = "\n".join(
+        [
+            "FAILED tests/test_x.py::test_y - AssertionError: source_commit ...",
+            f"FAILED tests/test_z.py::test_w - {long_message}",
+            "FAILED tests/test_q.py::test_no_message",
+            "2 failed, 1 passed in 55.0s",
+        ]
+    )
+    runner = make_mock_runner(
+        branch="feature/fail-messages",
+        head_sha="deadbeef5678",
+        pytest_exit_code=1,
+        pytest_stdout=stdout,
+    )
+
+    code, _ = record_evidence(evidence_path=evidence_path, runner=runner)
+    assert code == 1
+
+    data, _ = load_evidence(evidence_path)
+    assert data is not None
+    messages = data.get("failed_test_messages")
+    assert messages is not None
+    assert messages["tests/test_x.py::test_y"] == "AssertionError: source_commit ..."
+    assert messages["tests/test_z.py::test_w"].startswith("AssertionError: ")
+    assert len(messages["tests/test_z.py::test_w"]) == 300
+    assert messages["tests/test_q.py::test_no_message"] == ""
+
+
+def test_record_evidence_failure_limits_failed_test_messages_to_20(tmp_path: Path):
+    """failed_test_messages 는 최대 20건까지만 기록합니다."""
+    evidence_path = tmp_path / "failed_messages_cap_evidence.json"
+    nodeids = [f"tests/test_bulk.py::test_{i:03d}" for i in range(25)]
+    stdout = "\n".join(
+        f"FAILED {nodeid} - AssertionError: boom {index}" for index, nodeid in enumerate(nodeids)
+    )
+    stdout += "\n25 failed, 10 passed in 55.0s"
+    runner = make_mock_runner(
+        branch="feature/fail-messages-cap",
+        head_sha="cafebabe0002",
+        pytest_exit_code=1,
+        pytest_stdout=stdout,
+    )
+
+    code, _ = record_evidence(evidence_path=evidence_path, runner=runner)
+    assert code == 1
+
+    data, _ = load_evidence(evidence_path)
+    assert data is not None
+    messages = data.get("failed_test_messages")
+    assert messages is not None
+    assert list(messages) == nodeids[:20]
+    assert len(messages) == 20
