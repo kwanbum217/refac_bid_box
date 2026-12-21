@@ -1111,6 +1111,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/current_state_e26_audit_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: CURRENT_STATE 6.1 E 26건 기관 기준 등록 대조. r20-20261220 판정에서 22건 rule_key 등록·4건 미등록이며 미등록 4건은 업종 오분류로 모집단 밖. 12-13 이후 주택관리공단 4건(KOHOM_RANK)·서울시 기준 2건(SEOUL ATTACH_01) 등록으로 10건에서 4건으로 감소
 - path: docs/analysis/daegu223_chungnam2019_blocked_11_20261115.md
   date: '2026-11-15'
   topic: 기타
