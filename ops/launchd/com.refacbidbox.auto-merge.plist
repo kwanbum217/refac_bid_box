@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  리뷰 pass 브랜치를 자동 병합하는 scripts/orca_auto_merge.py 를 10분 간격으로 한 번씩 실행한다.
+  launchd 는 로그인 셸 PATH 를 물려주지 않으므로 uv 경로와 PATH 를 직접 적는다.
+  notify 핸들(ProgramArguments 의 notify 다음 값)은 코디네이터 터미널 핸들이라 세션마다 바뀐다.
+  새 코디네이터 세션이 시작되면 이 파일의 핸들을 새 값으로 갱신하고 다시 bootstrap 해야 한다.
+  1. plutil -lint ops/launchd/com.refacbidbox.auto-merge.plist
+  2. cp ops/launchd/com.refacbidbox.auto-merge.plist ~/Library/LaunchAgents/
+  3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.auto-merge.plist
+  4. launchctl print gui/$(id -u)/com.refacbidbox.auto-merge 로 등록 확인
+  해제: launchctl bootout gui/$(id -u)/com.refacbidbox.auto-merge
+  핸들 갱신: 해제 후 새 파일로 다시 bootstrap
+  로그: .cache/orca_auto_merge/launchd.out.log, .cache/orca_auto_merge/launchd.err.log
+-->
+<dict>
+  <key>Label</key>
+  <string>com.refacbidbox.auto-merge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>python</string>
+    <string>scripts/orca_auto_merge.py</string>
+    <string>--run-id</string>
+    <string>run_cee81021662d</string>
+    <string>--once</string>
+    <string>--notify</string>
+    <string>term_e2b66735-893b-4bb7-92ba-77cf2f2ed39c</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/Users/kwanbum/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/kwanbum</string>
+    <key>LANG</key>
+    <string>ko_KR.UTF-8</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/.cache/orca_auto_merge/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/.cache/orca_auto_merge/launchd.err.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
