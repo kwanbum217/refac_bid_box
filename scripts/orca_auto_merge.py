@@ -7,8 +7,9 @@ scripts/orca_auto_merge.py
 동작 요약:
 1. Orca DB(읽기 전용)에서 이 Run 의 완료된 reviewer Task 와 리뷰 보고를 읽어
    실효 판정이 pass 인 리뷰만 고릅니다.
-2. 리뷰 Capsule 의 review_target_task_id 로 빌더 Task·Capsule·브랜치를 찾습니다.
-   재작업 계보가 있으면 최신 재작업 Capsule 을 사용합니다.
+2. 리뷰 Capsule 의 review_target_task_id 로 빌더 Task·Capsule 을 찾고,
+   재작업 계보가 있으면 최신 재작업 Task 를 사용합니다. 브랜치와 리뷰된 커밋은
+   빌더의 worker_done 보고서(ORCA_WORKER_DONE_V2) branch·commit 필드만 씁니다.
 3. 이미 병합된 브랜치, 없어진 브랜치, 같은 원 빌더의 더 최신 리뷰가 fail 인
    브랜치, 판정 승격 경로를 바꾸는 브랜치는 건너뜁니다.
 4. 후보를 리뷰 완료 시각 순으로 하나씩 scripts/orca_merge_chain.py 로 병합합니다.
@@ -558,68 +559,71 @@ def latest_lineage_task(tasks_by_id: dict[str, dict[str, Any]], start_id: str) -
     return current
 
 
-def extract_branch(text: str, base: str = "main") -> str | None:
-    if not text:
-        return None
-    match = re.search(
-        r"^\s*branch\s*:\s*[\"']?([A-Za-z0-9][A-Za-z0-9._/-]*)",
-        text,
-        re.MULTILINE,
-    )
-    candidates = [match.group(1)] if match else []
-    for found in re.finditer(
-        r"브랜치\s*(?::|\uff1a)?\s*[`'\" ]*([A-Za-z0-9][A-Za-z0-9._/-]*)",
-        text,
-    ):
-        candidates.append(found.group(1))
-    for raw in candidates:
-        branch = raw.strip().rstrip(".,;:)]}")
-        if not branch or branch == base:
-            continue
-        if branch.startswith("-") or ".." in branch:
-            continue
-        return branch
-    return None
+BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
 
 
-def _capsule_branch(
+def _builder_report(
     repo: Path,
     builder_task: dict[str, Any],
     worktrees: list[Path],
-    base: str,
-) -> tuple[str | None, Path | None, list[str]]:
-    reasons: list[str] = []
+) -> tuple[dict[str, Any] | None, Path | None, str | None]:
     capsule_file = find_capsule_file(repo, builder_task, worktrees)
     if capsule_file is None:
-        reasons.append("builder_capsule_missing")
-        capsule_text = ""
-    else:
-        capsule_text = _read_text(capsule_file)
-    branch = extract_branch(capsule_text, base)
-    if branch:
-        return branch, capsule_file, reasons
-    branch = extract_branch(str(builder_task.get("spec") or ""), base)
-    if branch:
-        return branch, capsule_file, reasons
-    branch = extract_branch(str(builder_task.get("task_title") or ""), base)
-    if branch:
-        return branch, capsule_file, reasons
-    if capsule_file is not None:
-        report_path = parse_capsule_scalar(capsule_text, "report_path")
-        if report_path:
-            report_file = find_report_file(repo, report_path, worktrees)
-            if report_file is not None:
-                try:
-                    report = json.loads(report_file.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    report = None
-                if isinstance(report, dict):
-                    branch = extract_branch(
-                        f"branch: {report.get('branch') or ''}\n", base
-                    ) or extract_branch(str(report.get("branch") or ""), base)
-                    if branch:
-                        return branch, capsule_file, reasons
-    return None, capsule_file, reasons
+        return None, None, "builder_capsule_missing"
+    capsule_text = _read_text(capsule_file)
+    report_path = (parse_capsule_scalar(capsule_text, "report_path") or "").strip()
+    if not report_path:
+        return None, capsule_file, "branch_unresolved"
+    report_file = find_report_file(repo, report_path, worktrees)
+    if report_file is None:
+        return None, capsule_file, "branch_unresolved"
+    try:
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, capsule_file, "branch_unresolved"
+    if not isinstance(report, dict):
+        return None, capsule_file, "branch_unresolved"
+    return report, capsule_file, None
+
+
+def _report_branch(report: dict[str, Any], base: str) -> str | None:
+    raw = report.get("branch")
+    if not isinstance(raw, str):
+        return None
+    branch = raw.strip()
+    if not branch or branch == base:
+        return None
+    if not BRANCH_NAME_RE.fullmatch(branch):
+        return None
+    if branch.startswith("-") or branch.endswith("/") or ".." in branch:
+        return None
+    return branch
+
+
+def _reviewed_commit(report: dict[str, Any]) -> str:
+    raw = report.get("commit")
+    if not isinstance(raw, str):
+        return ""
+    commit = raw.strip().lower()
+    if not COMMIT_SHA_RE.fullmatch(commit):
+        return ""
+    return commit
+
+
+def _branch_head_commit(repo: Path, branch: str) -> str:
+    proc = _git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+    if proc.returncode != 0:
+        return ""
+    return (proc.stdout or "").strip().lower()
+
+
+def _commit_matches_review(head: str, reviewed: str) -> bool:
+    if not head or not reviewed:
+        return False
+    if head == reviewed:
+        return True
+    return head.startswith(reviewed)
 
 
 def branch_exists(repo: Path, branch: str) -> bool:
@@ -973,17 +977,24 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 continue
             candidate["builder_task_id"] = str(builder_task.get("id") or latest_builder_id)
 
-            branch, capsule_file, capsule_reasons = _capsule_branch(
-                repo, builder_task, worktrees, args.base
-            )
+            report, capsule_file, report_reason = _builder_report(repo, builder_task, worktrees)
             candidate["builder_capsule"] = str(capsule_file) if capsule_file else None
-            if not branch:
-                reason = capsule_reasons[0] if capsule_reasons else "branch_missing"
-                if capsule_file is not None and not capsule_reasons:
-                    reason = "branch_unresolved"
+            if report is None:
+                reason = report_reason or "branch_unresolved"
                 candidate["reason"] = reason
                 payload["skipped"].append(
                     {"review_task_id": review_id, "branch": None, "reason": reason}
+                )
+                continue
+            branch = _report_branch(report, args.base)
+            if not branch:
+                candidate["reason"] = "branch_unresolved"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": None,
+                        "reason": "branch_unresolved",
+                    }
                 )
                 continue
             candidate["branch"] = branch
@@ -994,6 +1005,34 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     {"review_task_id": review_id, "branch": branch, "reason": "branch_missing"}
                 )
                 continue
+            reviewed_commit = _reviewed_commit(report)
+            if not reviewed_commit:
+                candidate["reason"] = "commit_unresolved"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "commit_unresolved",
+                    }
+                )
+                continue
+            head_commit = _branch_head_commit(repo, branch)
+            if not _commit_matches_review(head_commit, reviewed_commit):
+                candidate["reason"] = "unreviewed_commits"
+                candidate["reviewed_commit"] = reviewed_commit
+                candidate["branch_head"] = head_commit or None
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "unreviewed_commits",
+                        "reviewed_commit": reviewed_commit,
+                        "branch_head": head_commit or None,
+                    }
+                )
+                continue
+            candidate["reviewed_commit"] = reviewed_commit
+            candidate["branch_head"] = head_commit
             if branch_merged(repo, args.base, branch):
                 candidate["reason"] = "already_merged"
                 payload["skipped"].append(
