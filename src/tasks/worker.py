@@ -52,6 +52,7 @@ from src.tasks.coverage_tasks import result_coverage_monitor_task
 from src.tasks.error_payload import summarize_error
 from src.tasks.judge_daily_task import (
     JUDGE_DAILY_CRON_UTC,
+    JUDGE_DAILY_JOB_NAME,
     JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
     judge_daily_task,
 )
@@ -721,6 +722,8 @@ class WorkerSettings:
     ]
     # 4개 업종 새 공고 일일 판정 고리. 수집 뒤 공고가 쌓이면 판정까지 자동으로
     # 이어지도록 KST 03:30·21:40 두 번 돕니다(JUDGE_DAILY_CRON_UTC 는 UTC 값).
+    # 낮 증분 수집 뒤 미판정 후보가 있으면 intraday_collect_task 가 같은 잡을
+    # Arq 큐에 한 번 더 넣으며, 중복 실행은 judge_daily_task 의 claim 잠금이 막습니다.
     # 첨부를 외부에서 내려받아 30분을 넘길 수 있어 타임아웃을 따로 줍니다.
     for _hour, _minute in JUDGE_DAILY_CRON_UTC:
         cron_jobs.append(
@@ -891,6 +894,27 @@ def _apply_catchup_job_timeout(functions: list[Any]) -> list[Any]:
     return updated
 
 
+FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
+    JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+}
+
+
+def _apply_function_job_timeout(functions: list[Any]) -> list[Any]:
+    """큐에 직접 넣는 잡도 크론과 같은 타임아웃으로 실행되게 함수 등록을 감쌉니다."""
+    updated: list[Any] = []
+    for fn in functions:
+        target = getattr(fn, "coroutine", fn)
+        fn_name = getattr(target, "__name__", "")
+        timeout = FUNCTION_JOB_TIMEOUTS.get(fn_name)
+        if timeout is None or getattr(fn, "timeout_s", None) is not None:
+            updated.append(fn)
+            continue
+        wrapped = arq_func(target, name=fn_name, timeout=timeout)
+        cast(Any, wrapped).__name__ = fn_name
+        updated.append(wrapped)
+    return updated
+
+
 HEAVY_JOB_TIMEOUT_SECONDS = 10800  # 3시간 (야간 크론 및 따라잡기와 동일한 넉넉한 상한)
 
 
@@ -918,4 +942,5 @@ def _apply_heavy_task_settings(functions: list[Any]) -> list[Any]:
 
 ensure_all_worker_tasks_traced()
 WorkerSettings.functions = _apply_catchup_job_timeout(WorkerSettings.functions)
+WorkerSettings.functions = _apply_function_job_timeout(WorkerSettings.functions)
 WorkerSettings.functions = _apply_heavy_task_settings(WorkerSettings.functions)

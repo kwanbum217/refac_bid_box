@@ -54,6 +54,8 @@ from src.tasks.scheduled_tasks import (
 logger = logging.getLogger(__name__)
 
 JUDGE_DAILY_SCHEDULE_NAME = "judge_daily"
+# 낮 증분 수집 뒤 이어 실행할 때도 같은 Arq 잡 이름으로 큐에 넣습니다.
+JUDGE_DAILY_JOB_NAME = "judge_daily_task"
 JUDGE_DAILY_JOB_TIMEOUT_SECONDS = 3600
 JUDGE_DAILY_CLAIM_KEY = "bidbox:schedule:judge_daily_claim"
 # 선점 TTL 은 잡 타임아웃 이상이어야 실행 중 만료로 중복 실행되지 않습니다.
@@ -112,6 +114,36 @@ def judge_daily_since(
         second=0,
         microsecond=0,
     )
+
+
+def count_pending_core4_candidates(
+    db: Any,
+    *,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """판정 창의 4개 업종 후보 중 현 규칙 버전 미판정 건수를 셉니다.
+
+    `_run_judge_daily` 와 같은 모집단(`iter_core4_candidates`)과 같은 판정 이력
+    (`find_judged_notice_keys`, 현 `RULE_VERSION`)을 써서, 남은 후보가 0건이면
+    판정 작업을 부르지 않도록 합니다.
+    """
+    from scripts import reclass_batch as batch
+
+    since = judge_daily_since(now)
+    candidates = batch.iter_core4_candidates(db, since=since)
+    judged_keys = batch.find_judged_notice_keys(
+        db,
+        [(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates],
+        rule_version=batch.RULE_VERSION,
+    )
+    judged = sum(
+        1 for target in candidates if (target.bid_ntce_no, target.bid_ntce_ord) in judged_keys
+    )
+    return {
+        "candidates": len(candidates),
+        "judged": judged,
+        "pending": len(candidates) - judged,
+    }
 
 
 def _is_download_failure(record: Mapping[str, Any]) -> bool:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import time
 import uuid
@@ -2148,6 +2149,12 @@ def _intraday_collect_thread(
             sync_started = time.perf_counter()
             indexed = sync_search_index(session, collected_since=collected_since)
             sync_seconds = time.perf_counter() - sync_started
+        pending_core4: int | None = None
+        if _judge_after_intraday_enabled():
+            try:
+                pending_core4 = _count_pending_core4_candidates(session)
+            except Exception as exc:
+                logger.warning("낮 수집 뒤 4개 업종 판정 후보 계수 실패: %s", summarize_error(exc))
         return {
             "collect": metrics,
             "indexed": indexed,
@@ -2155,9 +2162,87 @@ def _intraday_collect_thread(
             "api_rate_limited": counter.rate_limited,
             "collect_seconds": round(collect_seconds, 2),
             "sync_seconds": round(sync_seconds, 2),
+            "pending_core4_candidates": pending_core4,
         }
     finally:
         session.close()
+
+
+def _judge_after_intraday_enabled() -> bool:
+    """낮 증분 수집 뒤 판정 이어 실행 플래그(환경변수, 기본 켜짐)."""
+    raw = os.environ.get("JUDGE_AFTER_INTRADAY_COLLECT_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _count_pending_core4_candidates(session: Any) -> int:
+    """수집 세션으로 현 규칙 버전 미판정 4개 업종 후보 수를 셉니다."""
+    from src.tasks.judge_daily_task import count_pending_core4_candidates
+
+    counts = count_pending_core4_candidates(session)
+    return int(counts.get("pending") or 0)
+
+
+def _judge_after_intraday_job_id(now: datetime | None = None) -> str:
+    """같은 KST 시간대 연결 실행이 하나만 대기열에 남도록 결정적 잡 ID 를 만듭니다."""
+    moment = now or utcnow()
+    return f"judge_after_intraday:{kst_now(moment).strftime('%Y%m%d%H')}"
+
+
+async def _enqueue_judge_after_intraday_collect(
+    ctx: dict[str, Any],
+    *,
+    collect_status: str,
+    pending_candidates: int | None,
+) -> dict[str, Any]:
+    """낮 수집 뒤 새 4개 업종 후보가 있으면 판정 작업을 큐에 넣습니다.
+
+    판정은 별도 Arq 작업으로 넣어 실패·지연이 수집 결과에 영향을 주지 않게 하고,
+    중복 실행은 `judge_daily_task` 의 기존 claim 잠금이 막습니다.
+    """
+    if not _judge_after_intraday_enabled():
+        return {"status": "skipped", "reason": "disabled"}
+    if collect_status == "failed":
+        return {"status": "skipped", "reason": "collect_failed"}
+    if pending_candidates is None:
+        logger.warning("낮 수집 뒤 4개 업종 판정 후보 수를 얻지 못해 판정 이어 실행을 건너뜁니다")
+        return {"status": "failed", "reason": "count_failed"}
+    pending = int(pending_candidates)
+    if pending <= 0:
+        return {"status": "skipped", "reason": "no_pending_candidates", "pending": 0}
+    redis = ctx.get("redis") if isinstance(ctx, dict) else None
+    enqueue_job = getattr(redis, "enqueue_job", None)
+    if redis is None or enqueue_job is None:
+        return {"status": "skipped", "reason": "no_arq_redis", "pending": pending}
+    from src.tasks.judge_daily_task import JUDGE_DAILY_JOB_NAME
+
+    job_id = _judge_after_intraday_job_id()
+    try:
+        job = await enqueue_job(JUDGE_DAILY_JOB_NAME, _job_id=job_id)
+    except Exception as exc:
+        logger.warning("일일 판정 작업 큐 적재 실패: %s", summarize_error(exc))
+        return {
+            "status": "failed",
+            "reason": "enqueue_failed",
+            "pending": pending,
+            **safe_error(exc),
+        }
+    if job is None:
+        logger.info(
+            "같은 시간대 일일 판정 작업이 이미 대기열에 있어 새로 넣지 않습니다: %s", job_id
+        )
+        return {
+            "status": "skipped",
+            "reason": "duplicate_job_id",
+            "pending": pending,
+            "job_id": job_id,
+        }
+    return {
+        "status": "enqueued",
+        "pending": pending,
+        "job_id": getattr(job, "job_id", job_id) or job_id,
+    }
 
 
 @traced_worker_task
@@ -2243,6 +2328,17 @@ async def intraday_collect_task(ctx: dict[str, Any]) -> dict[str, Any]:
         outcome["error"] = metrics.get("message")
     if warm_outcome is not None:
         outcome["rag_stats_warm"] = warm_outcome
+    judge_outcome: dict[str, Any] | None = None
+    try:
+        judge_outcome = await _enqueue_judge_after_intraday_collect(
+            ctx,
+            collect_status=collect_status,
+            pending_candidates=result.get("pending_core4_candidates"),
+        )
+    except Exception as exc:
+        logger.warning("일일 판정 이어 실행 처리 실패: %s", summarize_error(exc))
+        judge_outcome = {"status": "failed", "reason": "hook_failed", **safe_error(exc)}
+    outcome["judge_daily"] = judge_outcome
     logger.info(
         "낮 시간 증분 수집 완료: 공고 %s건, 색인 %s건, API 요청 %s회(429 %s회), 수집 %.1f초, 색인 %.1f초",
         outcome["announcement_count"],
