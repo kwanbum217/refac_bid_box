@@ -3793,6 +3793,81 @@ def _pinned_rule_lwlt_conflict(
     return rule.lwlt_rate is not None and parsed != rule.lwlt_rate
 
 
+# 4개 업종 잔여 수기심사 공고 가운데 공고문·첨부 원문으로 하한율 불일치 근거를 확인한
+# 공고입니다. 공고번호별로 고정 규칙 키·인쇄 하한율을 대조하고, 화면 표시 하한율은 공고문
+# 인쇄값을 쓰며 적용 별표 산식·통과점수는 고정한 규칙을 그대로 씁니다.
+# 근거 인용은 docs/analysis/core4_residual_round2_20261221.md 에 있습니다.
+_AUDITED_RECLASS_LWLT_EVIDENCE: dict[tuple[str, str], tuple[str, str]] = {
+    ("R26BK01908279", "000"): ("SERVC_LOCAL_DAEGU_20260511_ATTACH_01", "89.995"),
+    ("R26BK01916637", "000"): ("SERVC_LOCAL_GB_20260108_ATTACH_01", "86.745"),
+    ("R26BK01851765", "000"): ("SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR", "89.995"),
+    ("R26BK01851771", "000"): ("SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR", "89.995"),
+    ("R26BK01780875", "000"): ("SERVC_LOCAL_GG_20250808_ATTACH_1_1", "89.995"),
+    ("R26BK01525592", "000"): ("SERVC_LOCAL_GG_20250808_ATTACH_1_1", "87.745"),
+    ("R26BK01282333", "000"): ("SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR", "86.745"),
+    ("R26BK01341524", "000"): ("SERVC_QUAL_POST_20260526_ATTACH_19", "87.995"),
+    ("R26BK01367637", "000"): ("SERVC_QUAL_POST_20260526_ATTACH_19", "87.995"),
+}
+
+
+def _reclass_lwlt_conflict_original_evidence(
+    rule_key: str | None,
+    sucsfbid_lwlt_rate: Any,
+    raw_data: dict[str, Any] | None,
+) -> bool:
+    """하한율 충돌을 원문 근거로 해소한 공고인지 공고번호와 인쇄 하한율로 봅니다.
+
+    원문에 인쇄된 하한율과 적용 별표 산식·통과점수로 계산 가능함을 확인한 공고만
+    목록에 둡니다. 별표9 수요기관 지정형은 원문에 하한율을 인쇄하지 않아 공고 API
+    하한율을 씁니다.
+    """
+    data = raw_data if isinstance(raw_data, dict) else {}
+    notice_no = str(data.get("bidNtceNo") or "").strip()
+    notice_ord = str(data.get("bidNtceOrd") or "").strip()
+    audited = _AUDITED_RECLASS_LWLT_EVIDENCE.get((notice_no, notice_ord))
+    if audited is None:
+        return False
+    expected_key, expected_lwlt = audited
+    if str(rule_key or "").strip() != expected_key:
+        return False
+    try:
+        text = str(sucsfbid_lwlt_rate).strip() if sucsfbid_lwlt_rate is not None else ""
+        parsed = Decimal(text) if text else None
+    except (ArithmeticError, TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        return False
+    return f"{parsed.quantize(Decimal('0.001')):.3f}" == expected_lwlt
+
+
+def _audited_pre_edition_rule(
+    rule: EvaluationRule,
+    rule_key: str | None,
+    sucsfbid_lwlt_rate: Any,
+    raw_data: dict[str, Any] | None,
+    announced: date | None,
+) -> EvaluationRule:
+    """원문 근거로 확인한 공고가 현행 판 별표로 고정되면 공고일 판 같은 유형으로 되돌립니다.
+
+    별표 9(수요기관 지정형)는 2026-260호에서 별표 17번이 19번으로 옮겨졌습니다. 공고일이
+    2026-05-26 이전이면 공고일 판의 같은 유형(수요기관 지정형) 별표를 씁니다.
+    """
+    if announced is None or not rule.effective_date:
+        return rule
+    announced_date = _parse_announcement_date(announced)
+    effective_date = _parse_announcement_date(rule.effective_date)
+    if announced_date is None or effective_date is None or effective_date <= announced_date:
+        return rule
+    if not _reclass_lwlt_conflict_original_evidence(rule_key, sucsfbid_lwlt_rate, raw_data):
+        return rule
+    for candidate in _rules_for_announcement_date(announced_date):
+        if candidate.service_type == rule.service_type and candidate.rule_id.startswith(
+            PPS_RECLASS_RULE_KEY_PREFIXES
+        ):
+            return candidate
+    return rule
+
+
 def _apply_rule_lwlt(
     result: RuleResolutionResult,
     rule: EvaluationRule,
@@ -5501,6 +5576,13 @@ def resolve_evaluation_rule(
                     sucsfbid_lwlt_rate,
                     reclass_general_price,
                 )
+                reclass_pinned_rule = _audited_pre_edition_rule(
+                    reclass_pinned_rule,
+                    method_reclass_rule_key,
+                    sucsfbid_lwlt_rate,
+                    raw_data,
+                    announced,
+                )
             if reclass_pinned_rule is None:
                 # 수기심사 후보이면서 고정 규칙을 찾지 못한 경우에는 재분류 수동 차단 문구로
                 # 덮어쓰지 않고 3단계 수기심사 차단을 그대로 유지합니다.
@@ -6191,8 +6273,12 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
-        elif manual_eval_pin_active and _pinned_rule_lwlt_conflict(
-            reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price
+        elif (
+            manual_eval_pin_active
+            and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
+            and not _reclass_lwlt_conflict_original_evidence(
+                method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
+            )
         ):
             # 수기심사 공고는 공고 하한율이 고정 별표의 구간 하한율과 다르면 별표·세부유형을
             # 잘못 짚었을 가능성이 높아(2026-12-07 표본 120건 중 불일치 11건 가운데 9건) 점수를
