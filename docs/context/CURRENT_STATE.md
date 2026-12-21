@@ -1,7 +1,7 @@
 # 프로젝트 현재 운영 상태 정본 (CURRENT_STATE)
 
 > **updated_at**: 2026-12-20
-> **source_commit**: `dfe13d5f`
+> **source_commit**: `0671210f`
 > **version**: 0.1.0rc1 (`pyproject.toml` 이 SSoT)
 > 코디네이터가 부트스트랩 시 가장 먼저 읽는 **현재 운영 상태 정본**입니다. 과거 handoff 는 증거이며, 즉시 판단과 정책 결정은 본 문서를 기준으로 합니다.
 
@@ -131,7 +131,7 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 - **손상 탐침 제거 (2026-09-11, 구조적 제거 확정)**: corrupted_probe 0ms, 효과 크기 미확정.
 - **측정 설계와 실행계획 조사 (2026-09-20, 종결)**: 원인은 세미조인 비용 역전과 인덱스 다이브 과대추정의 결합이고 운영 경로는 영향이 없습니다 ([exists_plan_flip_investigation_20260920.md](../analysis/exists_plan_flip_investigation_20260920.md)).
 - **ChromaDB 1.x 업그레이드 (2026-09-13, 보류)**: CVE 미수정, 서버 미노출 예외 유지, 2027-03-31 재확인 ([chromadb_1x_upgrade_plan.md](../analysis/chromadb_1x_upgrade_plan.md)).
-- **4개 업종 기관 기준 E 26건 중 10건 미등록(2026-12-13)**: 나머지는 통과점수 미기재(주택관리공단 4건) 또는 시·도 기준·예규 인용(서울 3·여수 2·부산 1)입니다. 사유는 SRC3 조사표 3절.
+- **4개 업종 기관 기준 E 26건 중 4건 미등록(2026-12-21)**: 22건 등록, 4건은 업종 오분류. [전수 표](../analysis/current_state_e26_audit_20261221.md).
 ### 6.2 정본 갱신 규약 (Update Protocol)
 
 - 운영 지표·게이트·불변 사실이 바뀌면 같은 커밋에서 [CURRENT_STATE.md](CURRENT_STATE.md)와 [current_state_facts.yaml](current_state_facts.yaml)을 함께 갱신합니다.
