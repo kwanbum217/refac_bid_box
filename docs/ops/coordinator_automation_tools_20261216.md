@@ -2,7 +2,7 @@
 
 > 작성일: 2026-12-16
 > 수정일: 2026-12-21
-> 버전: v1.2.0
+> 버전: v1.3.0
 
 ## 1. 목적
 
@@ -181,3 +181,24 @@ Intent 에 같은 조항이 이미 있으면 앵커 문자열(`작업 트리는 
 `git stash, git add -A`, `너는 pi 워커다`, `uv run python
 scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --type handoff`)로
 감지해 중복 삽입하지 않습니다.
+
+---
+
+## 6. worker_done 가드 검증 결과 게이트
+
+`scripts/orca_worker_done_guard.py` 는 보고서 형식·`changed_files`·쓰기 범위와 함께
+성공 계열 status(`succeeded`·`completed`·`done`·`success`) 보고의 `verification`
+실행 결과를 검사합니다.
+
+- `verification` 항목의 `exit_code` 가 0 이 아니거나 `executed` 가 `false` 이면
+  stderr 에 실패 명령·`exit_code`·`result` 요약을 출력하고 종료 코드 2 로 전송을
+  거부합니다. 이때 `orca orchestration send` 는 호출하지 않습니다.
+- 기록된 `tree`(`orca_run_verification.py` 가 남기는 `HEAD^{tree}`)가 현재 HEAD
+  tree 와 다르면 같은 방식으로 거부하고 `orca_run_verification.py` 재실행을
+  안내합니다. `tree` 가 없는 옛 형식 기록은 거부 대신 stderr 경고만 남깁니다.
+- 실패·차단 status 보고는 검증 결과와 무관하게 그대로 전송을 허용합니다.
+- 같은 Task 의 연속 거부 횟수를 `.orca/capsules/<task_id>/done_guard_attempts.json`
+  에 기록하며, 3회째 거부부터는 status 를 failed 로 바꾸거나 `--type escalation`
+  으로 보고하라는 안내로 바꿉니다. 가드를 통과하면 카운터를 삭제합니다.
+- 지시문은 거부 시 stderr 의 실패를 고친 뒤 `orca_run_verification.py` 와 가드를
+  다시 실행하라고 안내합니다.
