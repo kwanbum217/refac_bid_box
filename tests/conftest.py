@@ -58,6 +58,8 @@ from src.app.core.db import Base, get_db
 from src.app.main import app  # 모든 모델이 Base.metadata 에 등록되도록 import
 
 _MIN_PARALLEL_TEST_FILES = 4
+_DEFAULT_PARALLEL_WORKER_CAP = 4
+_PARALLEL_WORKERS_ENV = "PYTEST_XDIST_WORKERS"
 
 
 def _count_test_files_upto(directory: str, limit: int) -> int:
@@ -87,7 +89,20 @@ def _default_parallel_targets_enough(config: pytest.Config) -> bool:
     return False
 
 
+def _configured_parallel_worker_cap() -> int:
+    raw = os.environ.get(_PARALLEL_WORKERS_ENV, "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            parsed = 0
+        if parsed > 0:
+            return parsed
+    return _DEFAULT_PARALLEL_WORKER_CAP
+
+
 def _auto_num_workers(config: pytest.Config) -> int:
+    cap = _configured_parallel_worker_cap()
     hook = getattr(config, "hook", None)
     if hook is not None:
         try:
@@ -95,8 +110,8 @@ def _auto_num_workers(config: pytest.Config) -> int:
         except (AttributeError, TypeError, ValueError):
             workers = 0
         if workers > 0:
-            return workers
-    return max(1, os.cpu_count() or 1)
+            return max(1, min(workers, cap))
+    return max(1, min(os.cpu_count() or 1, cap))
 
 
 def pytest_configure(config: pytest.Config) -> None:

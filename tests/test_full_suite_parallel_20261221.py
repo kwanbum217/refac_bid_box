@@ -46,13 +46,30 @@ class _Config:
         self.invocation_params = _Invocation()
 
 
-def test_default_full_suite_enables_xdist_parallel():
+def test_default_full_suite_enables_xdist_parallel(monkeypatch):
+    monkeypatch.delenv("PYTEST_XDIST_WORKERS", raising=False)
     conftest = _load_repo_conftest()
     config = _Config(args=["tests"])
+    expected_workers = min(os.cpu_count() or 1, 4)
     try:
         conftest.pytest_configure(config)
         assert isinstance(config.option.numprocesses, int)
         assert config.option.numprocesses > 0
+        assert config.option.numprocesses == expected_workers
+        assert config.option.numprocesses <= 4
+        assert config.option.tx == ["popen"] * config.option.numprocesses
+        assert config.option.dist == "loadfile"
+    finally:
+        conftest.pytest_unconfigure(config)
+
+
+def test_worker_cap_can_be_adjusted_by_environment(monkeypatch):
+    monkeypatch.setenv("PYTEST_XDIST_WORKERS", "2")
+    conftest = _load_repo_conftest()
+    config = _Config(args=["tests"])
+    try:
+        conftest.pytest_configure(config)
+        assert config.option.numprocesses == min(os.cpu_count() or 1, 2)
         assert config.option.tx == ["popen"] * config.option.numprocesses
         assert config.option.dist == "loadfile"
     finally:
@@ -113,7 +130,7 @@ def test_default_parallel_actually_runs_workers(tmp_path: Path):
     env.update(
         {
             "XDIST_WORKER_LOG": str(worker_log),
-            "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+            "PYTEST_XDIST_WORKERS": "2",
             "PYTHONPATH": os.pathsep.join(pythonpath_entries),
         }
     )
