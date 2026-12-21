@@ -890,6 +890,12 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류
+- path: docs/analysis/core4_inst_price_formula_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 기관 자체 기준 17건의 입찰가격 평점산식 원문 조사와 검증된 9종 기관 키 계산 지원
 - path: docs/analysis/core4_inst_source_20261214.md
   date: '2026-12-14'
   topic: 기타

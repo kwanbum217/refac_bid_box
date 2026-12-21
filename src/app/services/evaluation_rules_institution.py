@@ -5726,3 +5726,41 @@ def match_institution_registry_rule_key(
     if ulsan_key is not None:
         matched.append(ulsan_key)
     return matched[0] if len(matched) == 1 else None
+
+
+# 원문 기준표에 입찰가격 평점산식(B, k, 기준비율/산식 문구, 통과점수 T, 금액 구간)이
+# 명시된 기관 규칙입니다. 근거는 docs/analysis/core4_inst_price_formula_20261221.md 의
+# 기관별 원문 줄 인용 표이며, 원문에 산식이 없는 한국해운조합(KSS) 키는 넣지 않습니다.
+VERIFIED_MANUAL_EVAL_PRICE_FORMULA_RULE_IDS = frozenset(
+    {
+        "SERVC_INST_ANSAN_20240206_GENERAL",
+        "SERVC_INST_DTC_20241025_GENERAL",
+        "SERVC_INST_IIAFM_20250901_FACILITY",
+        "SERVC_INST_WOOMYEONSAN_20260113_FACILITY",
+        "SERVC_INST_SH_20260220_SECURITY",
+        "SERVC_INST_REB_20260813_CLEANING_SECURITY",
+        "SERVC_INST_KRC_20260624_FACILITY",
+        "SERVC_INST_KRA_20220801_FACILITY",
+        "SERVC_INST_AERAKWON_20261126_SIMPLE_LABOR",
+    }
+)
+
+_INSTITUTION_RULES_BY_ID: dict[str, EvaluationRule] = {
+    rule.rule_id: rule for rule in (*INSTITUTION_RULES, *QUALIFICATION_STANDARD_INSTITUTION_RULES)
+}
+
+
+def institution_rule_for_verified_price_formula(rule_key: str | None) -> EvaluationRule | None:
+    """수기심사 공고에 배정된 기관 규칙 키가 원문 검증된 가격 산식 규칙이면 돌려줍니다.
+
+    규칙 키가 검증 목록에 없거나, 가격 평점이 없는 규칙이거나, 금액 구간·배점 산식이
+    비어 있으면 None 입니다. 이름 패턴 매칭이 실패하는 수기심사 공고도 재분류가
+    배정한 기관 규칙 키가 이 목록에 있으면 같은 규칙으로 계산합니다.
+    """
+    key = (rule_key or "").strip()
+    if key not in VERIFIED_MANUAL_EVAL_PRICE_FORMULA_RULE_IDS:
+        return None
+    rule = _INSTITUTION_RULES_BY_ID.get(key)
+    if rule is None or rule.price_score_absent or not rule.price_bands:
+        return None
+    return rule
