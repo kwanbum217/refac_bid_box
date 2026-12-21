@@ -62,7 +62,7 @@
 ## 5. 검증
 
 - `uv run pytest tests/test_core4_residual_round2_20261221.py -q`: 13 passed
-- `uv run pytest tests/ -q -m 'not data_assets'`: 15308 passed, 43 skipped, 2 xfailed in 464.14s
+- `uv run pytest tests/ -q -m 'not data_assets'`: 15308 passed, 43 skipped, 2 xfailed in 432.74s
 - `uv run mypy src`: Success: no issues found in 217 source files
 - `python3 scripts/validate_agent_rules.py --quiet`: 23/23 건 통과
 - 재분류 고정 경로(플래그 켜짐)로 11건과 대조군 4건(R26BK01592990, R25BK01239158, R25BK00593541, R26BK01340493)을 확인한 결과, 계산 지원으로 바뀐 공고는 위 9건뿐이고 KSS 2건과 대조군은 종전 차단/판정을 유지했습니다.
