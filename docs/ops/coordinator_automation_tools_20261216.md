@@ -135,7 +135,8 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
    않으면(추적 파일 변경 또는 무시되지 않은 untracked 파일) `cleanup` 단계에서
    멈춥니다. `git status --porcelain=v1 --ignored --untracked-files=all` 에서는
    보관된 `.orca/`, 준비 도구가 만드는 무시 대상(`__pycache__`, `.pytest_cache`,
-   `.ruff_cache`, `.mypy_cache`, `.hypothesis`, `.venv`, `node_modules`, 그리고 첫 줄에
+   `.ruff_cache`, `.mypy_cache`, `.hypothesis`, `.venv`, `node_modules`, 디렉터리
+   이름이 `.egg-info` 로 끝나는 패키지 설치 산출물(`*.egg-info/`), 그리고 첫 줄에
    `# 워커 워크트리 최소 .env (scripts/orca_worker_env.py 자동 생성)` 머리말이 있는
    `.env`)과 (`--archive-cache` 를 준 경우의) `.cache/` 만 허용합니다. 그 밖의 무시
    파일(예: 머리말 없는 `.env` 또는 임의의 로컬 파일)이 있으면 `cleanup` 단계에서
