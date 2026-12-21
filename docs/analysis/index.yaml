@@ -974,6 +974,12 @@ documents:
   superseded_by: ''
   note: LAST22 R 9건 기관 규칙 등록. 계명대학교 1건만 등록(SERVC_INST_KEIMYUNG_20260109_FACILITY, 별표1 B70 k5 기준91 통과85 평탄 94%/55점). 한국해운조합 2건은 가격 배점·산식·낙찰하한율·시행일 미인쇄, 주택관리공단 5건은 통과점수·낙찰하한율 없는 최고점자 구조, 한국공항공사 1건은 첨부에 판본
     식별·세부유형·별표 번호 없음으로 미등록. 계명대 언급 후보 14건 HEAD 대 main 판정 변화 1건·verdict 변화 0건
+- path: docs/analysis/core4_rank_price_scores_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 4개 업종 적격심사 순위별 가격점수 12건의 원문 산식 유형 판정과 화면 계산 지원(7건 조달청 별표2 산식 전환·5건 순위표 결정 지원 계산)
 - path: docs/analysis/core4_refetch8_20261216.md
   date: '2026-12-16'
   topic: 기타
@@ -1002,6 +1008,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/core4_residual_round2_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정
 - path: docs/analysis/core4_rowimpl_20261213.md
   date: '2026-12-13'
   topic: 기타
@@ -1009,12 +1021,6 @@ documents:
   superseded_by: ''
   note: '리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226. 8절 MAINSYNC: main 병합 뒤 R26BK01533291 문단 104 별표 2 인용으로 EDITION 시험 기대값을 SERVC_QUAL_PRE_20250901_ATTACH_01 로 정정, 후보 40,630건 HEAD
     대 main 판정 비교로 부수 변경 0 확인'
-- path: docs/analysis/core4_residual_round2_20261221.md
-  date: '2026-12-21'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정
 - path: docs/analysis/core4_rowsel_20261213.md
   date: '2026-12-13'
   topic: 기타
