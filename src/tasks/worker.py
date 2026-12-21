@@ -721,6 +721,8 @@ class WorkerSettings:
     ]
     # 4개 업종 새 공고 일일 판정 고리. 수집 뒤 공고가 쌓이면 판정까지 자동으로
     # 이어지도록 KST 03:30·21:40 두 번 돕니다(JUDGE_DAILY_CRON_UTC 는 UTC 값).
+    # 낮 증분 수집 뒤 미판정 후보가 있으면 intraday_collect_task 가 같은 잡을
+    # Arq 큐에 한 번 더 넣으며, 중복 실행은 judge_daily_task 의 claim 잠금이 막습니다.
     # 첨부를 외부에서 내려받아 30분을 넘길 수 있어 타임아웃을 따로 줍니다.
     for _hour, _minute in JUDGE_DAILY_CRON_UTC:
         cron_jobs.append(
