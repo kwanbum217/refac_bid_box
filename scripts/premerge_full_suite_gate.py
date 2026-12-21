@@ -184,6 +184,15 @@ def _worktree_clean_runner(runner: Runner) -> bool:
     return proc.returncode == 0 and not (proc.stdout or "").strip()
 
 
+def _merge_result_worktree_clean_runner(runner: Runner) -> bool:
+    """--no-commit 병합 트리에서 결과 밖 변경이나 미추적 파일이 없는지 확인합니다."""
+    diff = runner(["git", "diff", "--quiet"])
+    if diff.returncode != 0:
+        return False
+    untracked = runner(["git", "ls-files", "--others", "--exclude-standard"])
+    return untracked.returncode == 0 and not (untracked.stdout or "").strip()
+
+
 def _resolve_records_dir_runner(runner: Runner) -> Path:
     """runner 의 git-common-dir 기준으로 공용 실행 기록 디렉터리를 해소합니다."""
     proc = runner(["git", "rev-parse", "--git-common-dir"])
@@ -417,8 +426,13 @@ def record_evidence(
     evidence_path: Path | None = None,
     runner: Runner = run_process,
     no_reuse: bool = False,
+    merge_result_tree: bool = False,
 ) -> tuple[int, str]:
-    """현재 HEAD 커밋에 대해 전량 테스트를 실행하고 공통 증거 파일에 기록합니다."""
+    """현재 HEAD 커밋에 대해 전량 테스트를 실행하고 공통 증거 파일에 기록합니다.
+
+    merge_result_tree 가 참이면 --no-commit 병합 인덱스가 나타내는 병합 결과 트리를
+    기준으로 기록합니다. 이때 HEAD 커밋은 병합 대상 브랜치 커밋을 가리킵니다.
+    """
     head_proc = runner(["git", "rev-parse", "--verify", "HEAD"])
     if head_proc.returncode != 0 or not head_proc.stdout.strip():
         return 1, f"현재 HEAD 커밋을 확인할 수 없습니다: {head_proc.stderr.strip()}"
@@ -432,8 +446,14 @@ def record_evidence(
     cmd = list(CANONICAL_FULL_SUITE_CMD)
     canonical_cmd = " ".join(cmd)
     helper = _records_helpers()
-    head_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
-    clean_before = _worktree_clean_runner(runner)
+    if merge_result_tree:
+        head_tree = _get_merge_result_tree(runner)
+        if not head_tree:
+            return 1, "병합 결과 트리(git write-tree)를 확인할 수 없습니다."
+        clean_before = _merge_result_worktree_clean_runner(runner)
+    else:
+        head_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+        clean_before = _worktree_clean_runner(runner)
     records_dir = _resolve_records_dir_runner(runner)
     reused_record = None
     if not no_reuse and head_tree and clean_before:
@@ -487,7 +507,11 @@ def record_evidence(
     executed_at = datetime.datetime.now(UTC_TZ).isoformat()
 
     test_proc = runner(cmd)
-    clean_after = _worktree_clean_runner(runner)
+    clean_after = (
+        _merge_result_worktree_clean_runner(runner)
+        if merge_result_tree
+        else _worktree_clean_runner(runner)
+    )
     combined_output = test_proc.stdout + "\n" + test_proc.stderr
     summary_line = ""
     for line in reversed(combined_output.splitlines()):
@@ -630,6 +654,11 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="현재 HEAD 커밋에 대해 전량 테스트를 실행하고 증거 파일을 기록합니다.",
     )
     parser.add_argument(
+        "--merge-result-tree",
+        action="store_true",
+        help="현재 인덱스의 병합 결과 트리(git write-tree) 기준으로 전량 테스트 증거를 기록합니다.",
+    )
+    parser.add_argument(
         "--install-hooks",
         action="store_true",
         help="pre-commit 및 prepare-commit-msg 훅을 Git 저장소에 설치합니다.",
@@ -676,6 +705,7 @@ def main(
             evidence_path=args.evidence_path,
             runner=runner,
             no_reuse=args.no_reuse,
+            merge_result_tree=args.merge_result_tree,
         )
     else:
         commit_src: str | None

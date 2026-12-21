@@ -110,7 +110,12 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
    Level 1 게이트가 실패하면 `stopped.detail` 에 실패 게이트의 요약과 실패 대상의
    `target`·`exit_code`·실패 노드 앞 5개를 담아 다시 게이트를 돌리지 않고 원인을 알
    수 있게 합니다.
-2. 워크트리에서 `python3 <주 저장소>/scripts/premerge_full_suite_gate.py --record`
+2. 전량 시험은 브랜치가 이미 `main` 을 포함하면 기존처럼 워크트리에서
+   `python3 <주 저장소>/scripts/premerge_full_suite_gate.py --record` 를 실행해 브랜치
+   기록을 재사용합니다. `main` 이 앞서 있으면 빌더 워크트리를 건드리지 않고 임시 분리
+   워크트리에서 `main` 을 `--no-commit` 병합한 뒤 그 결과 트리에서
+   `--record --merge-result-tree` 를 실행하고 임시 워크트리를 정리합니다. 증거와 검증
+   기록은 병합 결과 `git write-tree` 트리로 남습니다.
 3. 주 저장소가 `main` 인지 확인한 뒤 `git merge --no-ff --no-commit <br>` 로 병합을
    진행합니다. 충돌이 나면 `git merge --abort` 로 되돌립니다. 판정 승격 브랜치
    (`main...<br>` 차집합에 `artifacts/judge_promotion/` 증거가 있는 브랜치)가 아닌
@@ -161,12 +166,18 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
 - 병합 충돌 시 `git merge --abort` 로 main 작업 트리를 되돌립니다.
 - JSON 결과에는 단계별 누적 소요 초 `timings`(`level1_gate`, `premerge`, `merge`,
   `push`, `cleanup`)와 게이트 6·전량 시험 기록 재사용 여부 `reused`
-  (`level1_gate`, `premerge`)가 남습니다. 각 성공 step 에는 그 브랜치에서의
-  `elapsed_seconds` 와 해당 시 재사용 여부 `reused` 가 함께 붙습니다.
+  (`level1_gate`, `premerge`)가 남습니다. `timings.premerge_tree` 와
+  `reused.premerge_tree` 에는 전량 시험이 실행된 트리(`branch_tree` 또는
+  `merge_tree`)가 남고, `full_suite` step 에는 `elapsed_seconds`·`reused` 와 함께
+  `tree` 가 붙습니다. 각 성공 step 에는 그 브랜치에서의 `elapsed_seconds` 와 해당 시
+  재사용 여부 `reused` 가 함께 붙습니다.
 - 빌더 지시문(`scripts/orca_taskctl.py` 의 `build_capsule_notice`)은 최종 검증 직전에
   `git merge --no-edit main` 을 한 번 실행한 뒤 `scripts/orca_run_verification.py` 를
   돌리도록 안내합니다. 병합 결과 tree 가 브랜치 tree 와 같아지면 premerge 전량 시험이
   같은 tree 의 실행 기록을 재사용해 병합 한 건의 전량 시험 중복 실행을 줄입니다.
+  브랜치가 `main` 보다 뒤처져 있으면 병합 체인이 임시 분리 워크트리에서 병합 결과
+  tree 로 전량 시험을 먼저 검증하므로 병합 뒤 `main` CI 에서야 처음 검증되는 경로를
+  막습니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
   `--message`, `--archive-cache`, `--allow-rework-round-exceed` 로 기본값을 덮어쓸 수
   있습니다.
