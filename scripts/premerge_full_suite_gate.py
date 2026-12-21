@@ -433,7 +433,13 @@ def verify_premerge_gate(
     # 기록한 증거는 유효합니다. 병합 결과 트리 일치는 아래 재사용 판정에서만 요구합니다.
     commit_verified = resolved_ev_commit == merge_sha
     tree_verified = False
-    if not commit_verified and merge_tree:
+    # 병합 결과 트리(--merge-result-tree)로 기록한 증거는 commit 이 base HEAD 이고
+    # 실제 시험한 트리는 tree 필드에 있습니다. commit 의 트리를 다시 계산하면 base
+    # 트리가 나와 정상 증거를 거부합니다(2026-12-21). 기록된 tree 를 먼저 대조합니다.
+    recorded_tree = str(evidence.get("tree", "")).strip()
+    if not commit_verified and merge_tree and recorded_tree == merge_tree:
+        tree_verified = True
+    elif not commit_verified and merge_tree:
         ev_tree = _get_tree_sha_runner(runner, f"{ev_commit}^{{tree}}")
         if ev_tree:
             if ev_tree != merge_tree:
