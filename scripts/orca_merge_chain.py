@@ -415,6 +415,18 @@ def _prepare_merge_result_worktree(repo: Path, base: str, branch: str) -> Path:
             "merge",
             f"{branch} 를 {base} 에 병합하는 결과 트리 생성 실패: {_tail(merge.stderr or merge.stdout)}",
         )
+    # merge_branch 가 병합 커밋 안에서 하는 source_commit 갱신을 똑같이 적용해야
+    # 전량 시험 증거의 트리가 실제 병합 커밋 트리와 일치합니다.
+    head = _git(target, "rev-parse", "--short=8", "HEAD")
+    if head.returncode == 0 and head.stdout.strip():
+        try:
+            _refresh_state_source_commit(target, head.stdout.strip())
+        except (ChainError, OSError) as exc:
+            _git(target, "merge", "--abort")
+            _remove_temp_merge_worktree(repo, target)
+            raise ChainError(
+                "full_suite", f"병합 결과 트리 CURRENT_STATE 갱신 실패: {exc}"
+            ) from exc
     return target
 
 

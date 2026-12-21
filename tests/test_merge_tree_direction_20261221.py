@@ -63,3 +63,36 @@ def test_merge_result_worktree_head_is_base_and_merge_head_is_branch(tmp_path: P
     finally:
         chain._remove_temp_merge_worktree(repo, target)
     assert not target.exists()
+
+
+def test_merge_result_worktree_applies_state_source_commit_refresh(tmp_path: Path) -> None:
+    """실제 병합 커밋처럼 CURRENT_STATE source_commit 갱신까지 반영한 트리여야 합니다.
+
+    병합 단계는 병합 커밋 안에서 source_commit 을 병합 전 base HEAD 로 바꿉니다.
+    임시 워크트리가 이를 빠뜨리면 전량 시험 증거의 트리가 병합 커밋 트리와 달라
+    prepare-commit-msg 훅이 병합을 거부합니다(2026-12-21).
+    """
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import orca_merge_chain as chain
+    finally:
+        sys.path.pop(0)
+
+    repo, main_sha, _feature_sha = _repo_with_lagging_branch(tmp_path)
+    state = repo / "docs" / "context" / "CURRENT_STATE.md"
+    state.parent.mkdir(parents=True)
+    state.write_text("> source_commit: 0000000\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "state")
+    main_sha = _git(repo, "rev-parse", "main")
+
+    target = chain._prepare_merge_result_worktree(repo, "main", "feature")
+    try:
+        text = (target / "docs" / "context" / "CURRENT_STATE.md").read_text(encoding="utf-8")
+        assert main_sha[:8] in text
+        expected_tree = _git(target, "write-tree")
+    finally:
+        chain._remove_temp_merge_worktree(repo, target)
+
+    chain.merge_branch(repo, "feature", "merge: feature")
+    assert _git(repo, "rev-parse", "HEAD^{tree}") == expected_tree
