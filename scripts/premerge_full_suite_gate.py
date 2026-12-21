@@ -33,6 +33,8 @@ BYPASS_ENV_VAR = "BYPASS_PREMERGE_FULL_SUITE_GATE"
 CANONICAL_FULL_SUITE_CMD = ["uv", "run", "pytest", "tests/", "-q", "-m", "not data_assets"]
 MAX_FAILED_TESTS_RECORDED = 50
 MAX_FAILED_TESTS_IN_MESSAGE = 10
+MAX_FAILED_TEST_MESSAGES_RECORDED = 20
+MAX_FAILED_TEST_MESSAGE_CHARS = 300
 
 
 def run_process(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -116,6 +118,38 @@ def extract_failed_nodeids(output: str) -> list[str]:
         seen.add(nodeid)
         nodeids.append(nodeid)
     return nodeids
+
+
+def extract_failed_test_messages(
+    output: str,
+    *,
+    max_tests: int = MAX_FAILED_TEST_MESSAGES_RECORDED,
+    max_chars: int = MAX_FAILED_TEST_MESSAGE_CHARS,
+) -> dict[str, str]:
+    """pytest short test summary 에서 실패 시험별 단언 메시지 첫 줄을 추출합니다.
+
+    노드 ID 와 메시지를 함께 남겨야 원인 확정이 막힐 때 증거만으로 추적할 수 있습니다.
+    항목 수와 길이를 상한으로 잘라 증거 JSON 이 비대해지지 않게 합니다.
+    """
+    lines = [ANSI_ESCAPE_RE.sub("", raw_line) for raw_line in output.splitlines()]
+    header_indexes = [i for i, line in enumerate(lines) if SUMMARY_HEADER_MARKER in line]
+    if header_indexes:
+        lines = lines[header_indexes[-1] + 1 :]
+    messages: dict[str, str] = {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not (line.startswith("FAILED ") or line.startswith("ERROR ")):
+            continue
+        rest = line.split(" ", 1)[1]
+        nodeid, separator, detail = rest.partition(" - ")
+        nodeid = nodeid.strip()
+        if not nodeid or nodeid in messages:
+            continue
+        first_line = detail.splitlines()[0].strip() if separator and detail.strip() else ""
+        messages[nodeid] = first_line[:max_chars]
+        if len(messages) >= max_tests:
+            break
+    return messages
 
 
 def resolve_evidence_path(
@@ -482,6 +516,7 @@ def record_evidence(
             "command": canonical_cmd,
             "failed_tests": [],
             "failed_tests_truncated": False,
+            "failed_test_messages": {},
             "recorded_at": reused_at,
             "executed_at": reused_at,
             "reused": True,
@@ -527,6 +562,7 @@ def record_evidence(
     failed_nodeids = extract_failed_nodeids(combined_output)
     failed_tests_truncated = len(failed_nodeids) > MAX_FAILED_TESTS_RECORDED
     recorded_failed_tests = failed_nodeids[:MAX_FAILED_TESTS_RECORDED]
+    failed_test_messages = extract_failed_test_messages(combined_output)
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
     evidence_data = {
@@ -544,6 +580,7 @@ def record_evidence(
         "command": canonical_cmd,
         "failed_tests": recorded_failed_tests,
         "failed_tests_truncated": failed_tests_truncated,
+        "failed_test_messages": failed_test_messages,
         "recorded_at": executed_at,
         "executed_at": executed_at,
     }

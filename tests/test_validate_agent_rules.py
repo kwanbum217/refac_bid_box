@@ -749,16 +749,18 @@ def test_git_probe_has_timeout_constant():
     """git 조회에 상한이 있어야 합니다.
 
     검증기는 pre-commit 에서 돌기 때문에 git 이 잠기면 커밋 자체가 막힙니다.
+    부하로 인한 시간 초과는 한 번 더 긴 상한으로 재시도합니다.
     """
     assert GIT_PROBE_TIMEOUT_SECONDS > 0
 
     source = (PROJECT_ROOT / "scripts" / "validate_agent_rules.py").read_text(encoding="utf-8")
     run_calls = source.count("subprocess.run(")
-    timeout_args = source.count("timeout=GIT_PROBE_TIMEOUT_SECONDS")
+    timeout_args = source.count("timeout=")
     assert run_calls > 0
     assert timeout_args == run_calls, (
         f"subprocess.run {run_calls}회 중 timeout 지정 {timeout_args}회. 전부 지정해야 합니다"
     )
+    assert "GIT_PROBE_RETRY_TIMEOUT_SECONDS" in source, "시간 초과 재시도 상한이 필요합니다"
 
 
 # ===========================================================================
