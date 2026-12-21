@@ -1339,6 +1339,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/full_suite_parallel_20261221.md
+  date: '2026-12-21'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/g3_cutover_verdict_20260901.md
   date: '2026-09-01'
   topic: 기각·대안
