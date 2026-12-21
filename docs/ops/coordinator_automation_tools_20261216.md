@@ -193,6 +193,8 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
 - `verification` 항목의 `exit_code` 가 0 이 아니거나 `executed` 가 `false` 이면
   stderr 에 실패 명령·`exit_code`·`result` 요약을 출력하고 종료 코드 2 로 전송을
   거부합니다. 이때 `orca orchestration send` 는 호출하지 않습니다.
+- `verification` 이 리스트가 아닌 값(`dict`, 문자열, `null`)인 성공 보고도 같은
+  검증 게이트에서 거부합니다. 형식 오류로 게이트를 우회하지 못합니다.
 - 기록된 `tree`(`orca_run_verification.py` 가 남기는 `HEAD^{tree}`)가 현재 HEAD
   tree 와 다르면 같은 방식으로 거부하고 `orca_run_verification.py` 재실행을
   안내합니다. `tree` 가 없는 옛 형식 기록은 거부 대신 stderr 경고만 남깁니다.

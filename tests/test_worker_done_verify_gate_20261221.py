@@ -23,14 +23,17 @@ def _write_capsule(path: Path, task_id: str = "task_sample") -> None:
     path.write_text(content, encoding="utf-8")
 
 
+_UNSET = object()
+
+
 def _write_report(
     path: Path,
     *,
     task_id: str = "task_sample",
     status: str = "succeeded",
-    verification: list[dict] | None = None,
+    verification: object = _UNSET,
 ) -> None:
-    if verification is None:
+    if verification is _UNSET:
         verification = [
             {
                 "command": "uv run pytest tests/test_sample.py -q",
@@ -337,3 +340,61 @@ def test_three_rejections_escalation_hint_and_pass_clears_counter(
     assert passed == 0
     assert len(captured_send) == 1
     assert not counter.exists()
+
+
+def test_non_list_verification_blocks_success_report(tmp_path: Path, monkeypatch, capsys) -> None:
+    """verification 이 리스트가 아닌 값(dict, 문자열, null)이면 성공 보고를 거부합니다."""
+    cap = tmp_path / "capsule.yaml"
+    report = tmp_path / "worker_done.json"
+    _write_capsule(cap)
+    _stub_repo(monkeypatch)
+    captured_send: list[dict] = []
+    _stub_send(monkeypatch, captured_send)
+
+    for malformed in (
+        {
+            "command": "uv run pytest tests/test_sample.py -q",
+            "result": "1 passed",
+            "exit_code": 0,
+            "executed": True,
+        },
+        "1 passed",
+        None,
+    ):
+        _write_report(report, verification=malformed)
+        code = main(_guard_argv(cap, report, tmp_path))
+        captured = capsys.readouterr()
+
+        assert code == 2
+        assert len(captured_send) == 0
+        assert "verification" in captured.err
+
+
+def test_capsule_notice_mentions_guard_rejection_rerun(tmp_path: Path) -> None:
+    """고지문은 가드 거부 시 실패를 고치고 검증과 가드를 다시 실행하라고 안내합니다."""
+    from scripts.orca_taskctl import build_capsule_notice
+
+    capsule_file = tmp_path / ".orca" / "capsules" / "task_notice" / "capsule.yaml"
+    capsule_file.parent.mkdir(parents=True, exist_ok=True)
+    capsule_file.write_text(
+        """schema: ORCA_TASK_CAPSULE_V2
+version: "2.1.0"
+task_id: "task_notice"
+role: "builder"
+allowed_write_files:
+  - "src/foo.py"
+""",
+        encoding="utf-8",
+    )
+
+    text = build_capsule_notice(
+        capsule_file,
+        report_path=".orca/capsules/task_notice/worker_done.json",
+        dispatch_id="ctx_notice",
+        role="builder",
+    )
+
+    assert (
+        "가드가 거부되면 stderr 의 실패를 고친 뒤 orca_run_verification.py 를 "
+        "다시 실행하고 가드를 다시 실행하라." in text
+    )

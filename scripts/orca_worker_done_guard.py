@@ -345,6 +345,20 @@ def evaluate_verification_gate(
         return violations, warnings, failures
     verification = report_data.get("verification")
     if not isinstance(verification, list):
+        kind = type(verification).__name__
+        violation = f"검증 기록 형식 오류: verification 이 리스트가 아닙니다({kind})"
+        violations.append(violation)
+        failures.append(
+            {
+                "index": None,
+                "command": "<verification>",
+                "exit_code": None,
+                "executed": None,
+                "result": "",
+                "reasons": [violation],
+                "tree_mismatch": False,
+            }
+        )
         return violations, warnings, failures
     head_tree = current_head_tree(repo)
     for idx, item in enumerate(verification):
