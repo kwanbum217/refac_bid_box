@@ -85,7 +85,7 @@ def _write_review_capsule(
     review_id: str,
     target_id: str,
     *,
-    checklist: bool = False,
+    checklist: bool | str = True,
 ) -> str:
     report_rel = f".orca/reports/{review_id}.json"
     lines = [
@@ -97,7 +97,9 @@ def _write_review_capsule(
         "objective: >",
         "  브랜치 리뷰를 판정한다.",
     ]
-    if checklist:
+    if checklist == "empty":
+        lines.append("review_checklist:")
+    elif checklist:
         lines.extend(
             [
                 "review_checklist:",
@@ -694,6 +696,72 @@ def test_missing_run_id_is_precondition_failure(tmp_path, clean_env, monkeypatch
     assert exit_code == 0
     assert payload["status"] == "noop"
     assert payload["preconditions"]["failures"][0]["code"] == "run_id_missing"
+
+
+def _run_unverifiable_review(tmp_path, clean_env, monkeypatch, *, checklist):
+    repo = _init_repo(tmp_path)
+    branch = "kwanbum217/auto-no-checklist"
+    _make_branch(repo, branch, "feat: 판정 불가 리뷰")
+    _write_builder_capsule(repo, "task_builder1", branch)
+    report_rel = _write_review_capsule(repo, "task_review1", "task_builder1", checklist=checklist)
+    _write_report(repo, report_rel, _pass_report("task_review1"))
+    db_path = _make_db(
+        tmp_path,
+        [
+            _builder_task("task_builder1", ".orca/capsules/task_builder1/capsule.yaml"),
+            _review_task("task_review1", "2026-12-21T01:00:00Z"),
+        ],
+    )
+    calls = []
+    monkeypatch.setattr(clean_env, "run_merge_chain", lambda *a, **k: calls.append((a, k)))
+    payload, exit_code = _run(clean_env, repo, db_path)
+    return payload, exit_code, calls
+
+
+def test_missing_checklist_is_excluded_with_reason(tmp_path, clean_env, monkeypatch):
+    payload, exit_code, calls = _run_unverifiable_review(
+        tmp_path, clean_env, monkeypatch, checklist=False
+    )
+
+    assert exit_code == 0
+    assert calls == []
+    assert payload["merged"] == []
+    review = payload["reviews"][0]
+    assert review["verdict"] == "unverifiable"
+    assert any("review_checklist" in item for item in review["violations"])
+    assert any("review_checklist" in item["reason"] for item in payload["skipped"])
+
+
+def test_empty_checklist_is_excluded_with_reason(tmp_path, clean_env, monkeypatch):
+    payload, exit_code, calls = _run_unverifiable_review(
+        tmp_path, clean_env, monkeypatch, checklist="empty"
+    )
+
+    assert exit_code == 0
+    assert calls == []
+    assert payload["merged"] == []
+    review = payload["reviews"][0]
+    assert review["verdict"] == "unverifiable"
+    assert any("체크리스트" in item and "비어" in item for item in review["violations"])
+    assert any("checklist" in item["reason"] for item in payload["skipped"])
+
+
+def test_checklist_parse_failure_is_excluded_with_reason(tmp_path, clean_env, monkeypatch):
+    def broken_parse(capsule_text):
+        raise ValueError("체크리스트 파싱 실패")
+
+    monkeypatch.setattr(clean_env, "parse_checklist", broken_parse)
+    payload, exit_code, calls = _run_unverifiable_review(
+        tmp_path, clean_env, monkeypatch, checklist=True
+    )
+
+    assert exit_code == 0
+    assert calls == []
+    assert payload["merged"] == []
+    review = payload["reviews"][0]
+    assert review["verdict"] == "invalid"
+    assert any("파싱 실패" in item for item in review["violations"])
+    assert any(item["reason"] == "review_checklist_parse_failed" for item in payload["skipped"])
 
 
 def test_conflicting_process_heuristics():

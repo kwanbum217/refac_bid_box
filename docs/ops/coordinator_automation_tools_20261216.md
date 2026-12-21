@@ -229,8 +229,10 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   찾고 재작업 계보면 최신 재작업 Capsule 을 사용합니다.
 - 리뷰 보고는 리뷰 Capsule 의 `report_path`(ORCA_REVIEW_DONE_V2)를 읽어
   `scripts/validate_review_report.py` 의 실효 판정이 pass 인 것만 후보로 씁니다.
-  계약 위반·결함 확인으로 실효 판정이 pass 가 아니면 병합하지 않습니다. 같은 원
-  빌더에 대해 더 최신 리뷰가 fail 이면 이전 pass 후보를 건너뜁니다.
+  review_checklist 가 없거나 비어 있거나 파싱에 실패하면 선언 pass 라도 판정 불가로
+  보고 후보에서 제외하며, 사유를 `reviews` 와 `skipped` 에 남깁니다. 계약 위반·
+  결함 확인으로 실효 판정이 pass 가 아니면 병합하지 않습니다. 같은 원 빌더에 대해
+  더 최신 리뷰가 fail 이면 이전 pass 후보를 건너뜁니다.
 - 이미 main 에 병합된 브랜치, 브랜치가 없는 후보, `artifacts/judge_promotion/` 또는
   judge 규칙 파일(`src/app/services/method_reclass_rules.py`,
   `src/app/services/copilot/risk_scan.py`, `src/app/services/judge/`)을 바꾸는 판정

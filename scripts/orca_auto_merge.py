@@ -475,8 +475,18 @@ def find_report_file(repo: Path, report_path: str, worktrees: list[Path]) -> Pat
 def evaluate_review(capsule_text: str, report: Any) -> tuple[str, list[str]]:
     if not isinstance(report, dict):
         return "unknown", ["리뷰 보고 JSON 이 없거나 객체가 아닙니다."]
+    text = capsule_text or ""
+    if not re.search(r"^review_checklist\s*:", text, re.MULTILINE):
+        return "unverifiable", [
+            "리뷰 Capsule 에 review_checklist 가 없어 실효 판정을 계산할 수 없습니다."
+        ]
     try:
-        checklist = parse_checklist(capsule_text or "")
+        checklist = parse_checklist(text)
+    except Exception as exc:
+        return "invalid", [f"리뷰 체크리스트 파싱 실패: {exc}"]
+    if not isinstance(checklist, list) or not checklist:
+        return "unverifiable", ["리뷰 체크리스트가 비어 있어 실효 판정을 계산할 수 없습니다."]
+    try:
         verdict = evaluate(checklist, report)
     except Exception as exc:  # 손상된 보고는 pass 로 취급하지 않습니다.
         return "invalid", [f"리뷰 보고 판정 실패: {exc}"]
@@ -484,7 +494,20 @@ def evaluate_review(capsule_text: str, report: Any) -> tuple[str, list[str]]:
     violations = [str(item) for item in (verdict.get("violations") or [])]
     if effective == "pass" and violations:
         return "invalid", violations
-    return effective or "unknown", violations
+    if effective not in {"pass", "fail"}:
+        return effective or "unknown", violations or ["실효 판정을 계산할 수 없습니다."]
+    return effective, violations
+
+
+def review_skip_reason(verdict: str, violations: list[str]) -> str:
+    joined = " ".join(violations)
+    if "review_checklist 가 없" in joined:
+        return "review_checklist_missing"
+    if "체크리스트가 비어" in joined:
+        return "review_checklist_empty"
+    if "체크리스트 파싱 실패" in joined:
+        return "review_checklist_parse_failed"
+    return f"review_verdict_{verdict or 'unknown'}"
 
 
 def parent_task_id(task: dict[str, Any]) -> str | None:
@@ -884,6 +907,14 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         stopped_on_failure = False
         for review in reviews:
             if review["verdict"] != "pass":
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review["task_id"],
+                        "branch": None,
+                        "reason": review_skip_reason(review["verdict"], review["violations"]),
+                        "detail": review["violations"][0] if review["violations"] else None,
+                    }
+                )
                 continue
             review_id = review["task_id"]
             target_id = review.get("target_task_id") or ""
