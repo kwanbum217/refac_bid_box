@@ -2,7 +2,7 @@
 
 > **작성일**: 2026-12-16
 > **수정일**: 2026-12-21
-> **버전**: v1.2.0
+> **버전**: v1.3.0
 > **근거**: `.orca/evidence/core4_prev/core4_autopath_design_20261216.md` 설계 A안 + B3 (T1·T2·T3·T6)
 > **코드**: `src/tasks/judge_daily_task.py`, `src/tasks/core4_coverage_history.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
 
@@ -49,7 +49,8 @@
 | `JUDGE_AFTER_INTRADAY_COLLECT_ENABLED=0` | 계수·적재 모두 하지 않고 `judge_daily: skipped(disabled)` |
 | 수집 상태 `failed` | 판정을 부르지 않고 `skipped(collect_failed)` |
 | 후보 0건 | 판정을 부르지 않고 `skipped(no_pending_candidates)` |
-| 후보 1건 이상, Arq Redis 있음 | `judge_daily_task` 를 Arq 큐에 적재(`enqueued`, `pending`, `job_id`) |
+| 후보 1건 이상, Arq Redis 있음 | `judge_daily_task` 를 `_job_id=judge_after_intraday:<KST YYYYMMDDHH>` 로 Arq 큐에 적재(`enqueued`, `pending`, `job_id`) |
+| 같은 KST 시간대 잡이 이미 대기열에 있음 | 새로 넣지 않고 `skipped(duplicate_job_id)` |
 | 후보 1건 이상, Arq Redis 없음 | `skipped(no_arq_redis)` |
 | 계수·적재 실패 | `failed` 로 남기되 수집 결과(`status`, `collect_seconds`, `sync_seconds`, `elapsed_seconds`)는 바꾸지 않음 |
 
@@ -58,6 +59,13 @@
 - 같은 `judge_daily_task` 를 쓰므로 정기 실행(03:30·21:40)과 claim 잠금
   `bidbox:schedule:judge_daily_claim` 을 공유합니다. 이미 실행 중이면
   `skipped(already_running)` 으로 건너뛰고 실행 이력에 남습니다.
+- 큐에 직접 넣은 판정 잡도 크론과 같은 **3600초 상한**으로 실행됩니다.
+  `src/tasks/worker.py` 가 `WorkerSettings.functions` 에 `judge_daily_task` 를
+  `arq_func(timeout=JUDGE_DAILY_JOB_TIMEOUT_SECONDS)` 로 등록하므로 Arq 기본
+  `job_timeout`(1800초)이 아니라 함수 자체 타임아웃이 적용됩니다.
+- Arq 잡 ID 는 `judge_after_intraday:<KST 날짜시>`(예: `judge_after_intraday:2026122112`)
+  로 결정적입니다. 같은 KST 시간대에 수집이 다시 돌아도 새 잡이 쌓이지 않고
+  Arq 가 중복 적재를 거부하면 `skipped(duplicate_job_id)` 로 남습니다.
 - 03:30·21:40 정기 실행은 그대로 두어, 낮에 놓쳤거나 실패한 공고를 보충합니다.
 - 기능 플래그 기본값은 켜짐(`true`)이며 `JUDGE_AFTER_INTRADAY_COLLECT_ENABLED=false`
   로 끌 수 있습니다. `JUDGE_DAILY_ENABLED` 와 같이 `src/app/core/config.py` 설정
@@ -287,3 +295,6 @@ uv run pytest tests/test_improve_test_guard_20261216.py -q
 | `test_judge_daily_task_reuses_existing_claim_and_skips_when_running` | 기존 claim 잠금 공유·중복 건너뜀 |
 | `test_daily_cron_and_judge_function_registration_are_unchanged` | 정기 두 슬롯·함수 등록·중단 플래그 유지 |
 | `test_count_pending_core4_candidates_only_counts_unjudged_in_window` | 판정 창 안 현 규칙 버전 미판정만 계수 |
+| `test_judge_after_intraday_job_id_is_deterministic_per_kst_hour` | 결정적 잡 ID 가 KST 날짜시 기준 |
+| `test_duplicate_enqueue_in_same_kst_hour_is_skipped` | 같은 시간대 중복 적재는 `skipped(duplicate_job_id)` |
+| `test_enqueued_judge_daily_job_uses_cron_timeout_in_arq_worker` | Arq 워커에서 큐 적재 판정 잡의 실제 상한이 3600초 |

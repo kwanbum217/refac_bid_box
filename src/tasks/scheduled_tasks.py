@@ -2184,6 +2184,12 @@ def _count_pending_core4_candidates(session: Any) -> int:
     return int(counts.get("pending") or 0)
 
 
+def _judge_after_intraday_job_id(now: datetime | None = None) -> str:
+    """같은 KST 시간대 연결 실행이 하나만 대기열에 남도록 결정적 잡 ID 를 만듭니다."""
+    moment = now or utcnow()
+    return f"judge_after_intraday:{kst_now(moment).strftime('%Y%m%d%H')}"
+
+
 async def _enqueue_judge_after_intraday_collect(
     ctx: dict[str, Any],
     *,
@@ -2211,8 +2217,9 @@ async def _enqueue_judge_after_intraday_collect(
         return {"status": "skipped", "reason": "no_arq_redis", "pending": pending}
     from src.tasks.judge_daily_task import JUDGE_DAILY_JOB_NAME
 
+    job_id = _judge_after_intraday_job_id()
     try:
-        job = await enqueue_job(JUDGE_DAILY_JOB_NAME)
+        job = await enqueue_job(JUDGE_DAILY_JOB_NAME, _job_id=job_id)
     except Exception as exc:
         logger.warning("일일 판정 작업 큐 적재 실패: %s", summarize_error(exc))
         return {
@@ -2221,10 +2228,20 @@ async def _enqueue_judge_after_intraday_collect(
             "pending": pending,
             **safe_error(exc),
         }
+    if job is None:
+        logger.info(
+            "같은 시간대 일일 판정 작업이 이미 대기열에 있어 새로 넣지 않습니다: %s", job_id
+        )
+        return {
+            "status": "skipped",
+            "reason": "duplicate_job_id",
+            "pending": pending,
+            "job_id": job_id,
+        }
     return {
         "status": "enqueued",
         "pending": pending,
-        "job_id": getattr(job, "job_id", None),
+        "job_id": getattr(job, "job_id", job_id) or job_id,
     }
 
 

@@ -6,6 +6,8 @@
   (d) 후보 계수·큐 적재·Redis 부재가 수집 결과(성공·소요)를 바꾸지 않습니다.
   (e) 판정 태스크는 기존 claim 잠금 키를 그대로 쓰고, 주기 크론과 중단 환경변수는 유지됩니다.
   (f) 계수는 최근 판정 창의 현 규칙 버전 미판정 4개 업종 후보만 셉니다.
+  (g) 큐 적재 잡도 크론과 같은 3600초 상한으로 실행되고, 같은 KST 시간대에는
+      결정적 _job_id 로 하나만 대기열에 남습니다.
 
 실제 DB·Redis·G2B API·Meilisearch 에 연결하지 않습니다.
 """
@@ -100,9 +102,9 @@ def _patch_pending_count(
 def _fake_redis() -> tuple[SimpleNamespace, AsyncMock, list[str]]:
     names: list[str] = []
 
-    async def _enqueue(job_name: str, *_args: Any, **_kwargs: Any) -> SimpleNamespace:
+    async def _enqueue(job_name: str, *_args: Any, **kwargs: Any) -> SimpleNamespace:
         names.append(job_name)
-        return SimpleNamespace(job_id=f"{job_name}-job-1")
+        return SimpleNamespace(job_id=kwargs.get("_job_id") or f"{job_name}-job-1")
 
     enqueue = AsyncMock(side_effect=_enqueue)
     return SimpleNamespace(enqueue_job=enqueue), enqueue, names
@@ -115,7 +117,7 @@ async def test_intraday_collect_enqueues_judge_when_pending_candidates_exist(
     """(a) 새 후보가 있으면 수집 성공 뒤 judge_daily_task 를 큐에 넣습니다."""
     _patch_intraday(monkeypatch)
     count = _patch_pending_count(monkeypatch, 2)
-    redis, _enqueue, names = _fake_redis()
+    redis, enqueue, names = _fake_redis()
     ctx = {"redis": redis}
 
     outcome = await scheduled_tasks.intraday_collect_task(ctx)
@@ -125,9 +127,14 @@ async def test_intraday_collect_enqueues_judge_when_pending_candidates_exist(
     assert isinstance(judge, dict)
     assert judge["status"] == "enqueued"
     assert judge["pending"] == 2
-    assert judge["job_id"] == "judge_daily_task-job-1"
+    assert judge["job_id"] == "judge_after_intraday:2026122112"
     count.assert_called_once()
     assert names.count("judge_daily_task") == 1
+    judge_calls = [
+        call for call in enqueue.await_args_list if call.args and call.args[0] == "judge_daily_task"
+    ]
+    assert len(judge_calls) == 1
+    assert judge_calls[0].kwargs == {"_job_id": "judge_after_intraday:2026122112"}
 
 
 @pytest.mark.asyncio
@@ -266,7 +273,8 @@ def test_daily_cron_and_judge_function_registration_are_unchanged() -> None:
         if getattr(job.coroutine, "__name__", "") == "judge_daily_task"
     ]
     assert len(jobs) == 2
-    assert module.judge_daily_task in worker.WorkerSettings.functions
+    registered_targets = [getattr(fn, "coroutine", fn) for fn in worker.WorkerSettings.functions]
+    assert module.judge_daily_task in registered_targets
 
     monkeypatch_env = pytest.MonkeyPatch()
     try:
@@ -316,6 +324,61 @@ def _add_notice(
             )
         )
     session.flush()
+
+
+def test_judge_after_intraday_job_id_is_deterministic_per_kst_hour() -> None:
+    """(g) 결정적 잡 ID 는 KST 날짜와 시로 만들어져 같은 시간대 하나로 묶입니다."""
+    job_id = _symbol(scheduled_tasks, "_judge_after_intraday_job_id")
+
+    assert job_id(datetime(2026, 12, 21, 3, 0, 0)) == "judge_after_intraday:2026122112"
+    assert job_id(datetime(2026, 12, 21, 15, 30, 0)) == "judge_after_intraday:2026122200"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_enqueue_in_same_kst_hour_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(g) 같은 시간대 Arq 가 중복 적재를 거부하면 건너뜀으로 남깁니다."""
+    _patch_intraday(monkeypatch)
+    _patch_pending_count(monkeypatch, 1)
+    redis, enqueue, _names = _fake_redis()
+    enqueue.side_effect = None
+    enqueue.return_value = None
+
+    outcome = await scheduled_tasks.intraday_collect_task({"redis": redis})
+
+    assert outcome["status"] == "success"
+    judge = outcome.get("judge_daily")
+    assert isinstance(judge, dict)
+    assert judge["status"] == "skipped"
+    assert judge["reason"] == "duplicate_job_id"
+    assert judge["job_id"] == "judge_after_intraday:2026122112"
+    judge_calls = [
+        call for call in enqueue.await_args_list if call.args and call.args[0] == "judge_daily_task"
+    ]
+    assert len(judge_calls) == 1
+    assert judge_calls[0].kwargs == {"_job_id": "judge_after_intraday:2026122112"}
+
+
+def test_enqueued_judge_daily_job_uses_cron_timeout_in_arq_worker() -> None:
+    """(g) 낮 수집 뒤 큐에 넣은 판정 잡도 Arq 워커에서 3600초 상한을 씁니다."""
+    from arq.worker import Worker
+
+    module = _load_module("src.tasks.judge_daily_task")
+    timeout = _symbol(module, "JUDGE_DAILY_JOB_TIMEOUT_SECONDS")
+    job_name = _symbol(module, "JUDGE_DAILY_JOB_NAME")
+    registered = Worker(
+        functions=worker.WorkerSettings.functions,
+        cron_jobs=worker.WorkerSettings.cron_jobs,
+        job_timeout=worker.WorkerSettings.job_timeout,
+        handle_signals=False,
+    )
+
+    function = registered.functions[job_name]
+    effective = registered.job_timeout_s if function.timeout_s is None else function.timeout_s
+    assert timeout == 3600
+    assert registered.job_timeout_s == 1800
+    assert effective == timeout
 
 
 def test_count_pending_core4_candidates_only_counts_unjudged_in_window(isolated_db) -> None:
