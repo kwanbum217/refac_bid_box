@@ -117,6 +117,76 @@ def _read_db(
     return tasks, dispatches, worktrees
 
 
+def _read_db_linkage(db_path: Path) -> dict[str, Any]:
+    payloads: list[dict[str, str]] = []
+    texts: dict[str, list[str]] = {}
+    if not db_path.exists():
+        return {"payloads": payloads, "task_texts": texts}
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        try:
+            rows = connection.execute(
+                "select payload, body from messages where type='worker_done'"
+            ).fetchall()
+        except sqlite3.Error:
+            try:
+                rows = [
+                    (row[0], None)
+                    for row in connection.execute(
+                        "select payload from messages where type='worker_done'"
+                    ).fetchall()
+                ]
+            except sqlite3.Error:
+                try:
+                    rows = [
+                        (row[0], None)
+                        for row in connection.execute("select payload from messages").fetchall()
+                    ]
+                except sqlite3.Error:
+                    rows = []
+        for payload, body in rows:
+            try:
+                decoded = json.loads(payload or "{}")
+            except (json.JSONDecodeError, TypeError):
+                decoded = {}
+            if not isinstance(decoded, dict):
+                decoded = {}
+            task_id = decoded.get("taskId") or decoded.get("task_id")
+            if not task_id:
+                continue
+            task_key = str(task_id)
+            if decoded.get("reportPath"):
+                payloads.append(
+                    {
+                        "task_id": task_key,
+                        "report_path": str(decoded.get("reportPath")),
+                    }
+                )
+            if body:
+                texts.setdefault(task_key, []).append(str(body))
+        try:
+            task_rows = connection.execute(
+                "select id, result, spec, task_title from tasks"
+            ).fetchall()
+        except sqlite3.Error:
+            try:
+                task_rows = connection.execute("select id, result, spec from tasks").fetchall()
+            except sqlite3.Error:
+                try:
+                    task_rows = connection.execute("select id, result from tasks").fetchall()
+                except sqlite3.Error:
+                    task_rows = []
+        for row in task_rows:
+            task_key = str(row[0])
+            parts = [str(value) for value in row[1:] if value]
+            if parts:
+                texts.setdefault(task_key, []).extend(parts)
+    finally:
+        connection.close()
+    return {"payloads": payloads, "task_texts": texts}
+
+
 def _git(repo: Path, *args: str) -> str:
     if GIT_EXECUTABLE is None:
         raise FileNotFoundError("git 실행 파일을 찾지 못했습니다")
@@ -258,14 +328,51 @@ def _review_reports(path: Path, start: datetime, end: datetime) -> tuple[int, in
     return total, failed
 
 
+def _read_orca_report(report_path: Path) -> dict[str, Any] | None:
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return report if isinstance(report, dict) else None
+
+
+def _index_report(
+    report: dict[str, Any],
+    task_id: str,
+    source: str,
+    branch_tasks: dict[str, set[str]],
+    branch_sources: dict[str, set[str]],
+    commit_tasks: dict[str, set[str]],
+    commit_sources: dict[str, set[str]],
+    commit_branch: dict[str, str],
+) -> None:
+    branch = report.get("branch")
+    if branch:
+        branch_tasks.setdefault(str(branch), set()).add(task_id)
+        branch_sources.setdefault(str(branch), set()).add(source)
+    commit = report.get("commit")
+    if commit:
+        commit_key = str(commit)
+        commit_tasks.setdefault(commit_key, set()).add(task_id)
+        commit_sources.setdefault(commit_key, set()).add(source)
+        if branch and (source == "main" or commit_key not in commit_branch):
+            commit_branch[commit_key] = str(branch)
+
+
 def _capsule_links(repo: Path) -> dict[str, Any]:
     branch_tasks: dict[str, set[str]] = {}
+    branch_sources: dict[str, set[str]] = {}
+    commit_tasks: dict[str, set[str]] = {}
+    commit_sources: dict[str, set[str]] = {}
     commit_branch: dict[str, str] = {}
     reflog_branch: dict[str, str] = {}
     roles: dict[str, str] = {}
     review_targets: dict[str, str] = {}
-    capsules_dir = repo / ".orca" / "capsules"
-    if capsules_dir.is_dir():
+
+    def read_capsules(capsules_dir: Path, source: str) -> set[str]:
+        local_tasks: set[str] = set()
+        if not capsules_dir.is_dir():
+            return local_tasks
         for capsule_path in sorted(capsules_dir.glob("*/capsule.yaml")):
             try:
                 text = capsule_path.read_text(encoding="utf-8")
@@ -275,13 +382,13 @@ def _capsule_links(repo: Path) -> dict[str, Any]:
             task_id = task_match.group(1).strip() if task_match else capsule_path.parent.name
             role_match = re.search(r'^role:\s*"?([^"\n]+)', text, re.M)
             if role_match:
-                roles[task_id] = role_match.group(1).strip()
+                roles.setdefault(task_id, role_match.group(1).strip())
             target_match = re.search(r'^review_target_task_id:\s*"?([^"\n]+)', text, re.M)
             if target_match:
-                review_targets[task_id] = target_match.group(1).strip()
+                review_targets.setdefault(task_id, target_match.group(1).strip())
             branches = {
                 match.group(1).rstrip(".,)")
-                for match in re.finditer(r"\ubc84\ub79c\uce58\s+([A-Za-z0-9._/-]+)", text)
+                for match in re.finditer(r"브랜치\s+([A-Za-z0-9._/-]+)", text)
             }
             branches.update(
                 match.group(1)
@@ -293,41 +400,82 @@ def _capsule_links(repo: Path) -> dict[str, Any]:
             )
             for branch in branches:
                 branch_tasks.setdefault(branch, set()).add(task_id)
+                branch_sources.setdefault(branch, set()).add(source)
+            local_tasks.add(task_id)
         for report_path in sorted(capsules_dir.glob("*/worker_done.json")):
-            try:
-                report = json.loads(report_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(report, dict):
+            report = _read_orca_report(report_path)
+            if report is None:
                 continue
             task_id = report.get("task_id") or report_path.parent.name
-            branch = report.get("branch")
-            if branch:
-                branch_tasks.setdefault(branch, set()).add(task_id)
-            commit = report.get("commit")
-            if branch and commit:
-                commit_branch[commit] = branch
-    evidence_dir = repo / ".orca" / "evidence"
-    if evidence_dir.is_dir():
-        for report_path in sorted(evidence_dir.glob("wt_*/reports/*.json")):
-            try:
-                report = json.loads(report_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(report, dict):
+            local_tasks.add(str(task_id))
+            _index_report(
+                report,
+                str(task_id),
+                source,
+                branch_tasks,
+                branch_sources,
+                commit_tasks,
+                commit_sources,
+                commit_branch,
+            )
+        return local_tasks
+
+    def read_reports(reports_dir: Path, source: str) -> set[str]:
+        local_tasks: set[str] = set()
+        if not reports_dir.is_dir():
+            return local_tasks
+        for report_path in sorted(reports_dir.rglob("*.json")):
+            report = _read_orca_report(report_path)
+            if report is None:
                 continue
             schema = report.get("schema")
             if schema not in (None, "ORCA_WORKER_DONE_V2"):
                 continue
-            branch = report.get("branch")
-            if not branch:
-                continue
             task_id = report.get("task_id")
-            if task_id:
-                branch_tasks.setdefault(branch, set()).add(task_id)
-            commit = report.get("commit")
-            if commit:
-                commit_branch[commit] = branch
+            if not task_id and report_path.name == "worker_done.json":
+                task_id = report_path.parent.name
+            if not task_id:
+                continue
+            local_tasks.add(str(task_id))
+            _index_report(
+                report,
+                str(task_id),
+                source,
+                branch_tasks,
+                branch_sources,
+                commit_tasks,
+                commit_sources,
+                commit_branch,
+            )
+        return local_tasks
+
+    read_capsules(repo / ".orca" / "capsules", "main")
+    read_reports(repo / ".orca" / "reports", "main")
+    evidence_dir = repo / ".orca" / "evidence"
+    if evidence_dir.is_dir():
+        for worktree in sorted(evidence_dir.glob("wt_*")):
+            if not worktree.is_dir():
+                continue
+            local_tasks = read_reports(worktree / "reports", "main")
+            local_tasks |= read_capsules(worktree / "capsules", "main")
+            short_name = worktree.name.removeprefix("wt_")
+            if local_tasks and short_name:
+                branch_tasks.setdefault(short_name, set()).update(local_tasks)
+                branch_sources.setdefault(short_name, set()).add("main")
+    archives_root = repo / ".cache"
+    if archives_root.is_dir():
+        for archive_dir in sorted(archives_root.glob("worktree_archive_*")):
+            if not archive_dir.is_dir():
+                continue
+            for worktree in sorted(archive_dir.iterdir()):
+                if not worktree.is_dir():
+                    continue
+                orca_dir = worktree / ".orca"
+                local_tasks = read_reports(orca_dir / "reports", "archive")
+                local_tasks |= read_capsules(orca_dir / "capsules", "archive")
+                if local_tasks:
+                    branch_tasks.setdefault(worktree.name, set()).update(local_tasks)
+                    branch_sources.setdefault(worktree.name, set()).add("archive")
     try:
         reflog = _git(repo, "reflog", "show", "main", "--format=%H%x1f%gs")
     except (OSError, subprocess.CalledProcessError):
@@ -343,6 +491,9 @@ def _capsule_links(repo: Path) -> dict[str, Any]:
             branch_tasks.setdefault(branch, set())
     return {
         "branch_tasks": branch_tasks,
+        "branch_sources": branch_sources,
+        "commit_tasks": commit_tasks,
+        "commit_sources": commit_sources,
         "commit_branch": commit_branch,
         "reflog_branch": reflog_branch,
         "roles": roles,
@@ -388,22 +539,259 @@ def _merge_wait_breakdown(
         for name in names:
             worktree_tasks.setdefault(name, set()).add(task_id)
     branch_tasks = {branch: set(ids) for branch, ids in links["branch_tasks"].items()}
+    branch_sources = {
+        branch: set(sources) for branch, sources in links.get("branch_sources", {}).items()
+    }
     for branch in list(branch_tasks):
         short_name = branch.rsplit("/", 1)[-1]
-        branch_tasks[branch].update(worktree_tasks.get(short_name, set()))
+        worktree_ids = worktree_tasks.get(short_name, set())
+        if worktree_ids:
+            branch_tasks[branch].update(worktree_ids)
+            branch_sources.setdefault(branch, set()).add("main")
     roles = links["roles"]
     review_targets = links["review_targets"]
+    commit_tasks = {commit: set(ids) for commit, ids in links.get("commit_tasks", {}).items()}
+    commit_sources = {
+        commit: set(sources) for commit, sources in links.get("commit_sources", {}).items()
+    }
+    if not commit_tasks:
+        for commit, branch in links.get("commit_branch", {}).items():
+            ids = links["branch_tasks"].get(branch, set())
+            if ids:
+                commit_tasks.setdefault(str(commit), set()).update(ids)
+                commit_sources.setdefault(str(commit), set()).add("main")
 
     def is_review(task_id: str, task: dict[str, Any]) -> bool:
         role = roles.get(task_id)
         if role:
             return role == "reviewer"
+        if task_id in review_targets:
+            return True
         title = str(task.get("task_title") or "").lower()
         return any(word in title for word in ("review", "\ub9ac\ubdf0"))
 
     ordered_merges = sorted(
         merges, key=lambda item: _instant(item.get("merged_at")) or datetime.min.replace(tzinfo=UTC)
     )
+    merge_branch_commits = {
+        str(merge.get("branch_commit") or "").strip()
+        for merge in ordered_merges
+        if str(merge.get("branch_commit") or "").strip()
+    }
+    targets_by_prefix7: dict[str, set[str]] = {}
+    for target in merge_branch_commits:
+        targets_by_prefix7.setdefault(target[:7], set()).add(target)
+
+    def commit_matches(read_value: object, target: str) -> bool:
+        value = str(read_value or "").strip()
+        if not value or not target:
+            return False
+        if value == target:
+            return True
+        if len(value) >= 7 and target.startswith(value):
+            return sum(1 for candidate in merge_branch_commits if candidate.startswith(value)) <= 1
+        if len(target) >= 7:
+            return value.startswith(target)
+        return False
+
+    token_pattern = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
+    db_links = links.get("db_links") or {}
+    db_text_tasks: dict[str, set[str]] = {}
+    for task_id, texts in (db_links.get("task_texts") or {}).items():
+        for text in texts:
+            for token in token_pattern.findall(str(text or "")):
+                if not any(character.isdigit() for character in token):
+                    continue
+                for target in targets_by_prefix7.get(token[:7], set()):
+                    if commit_matches(token, target):
+                        db_text_tasks.setdefault(target, set()).add(str(task_id))
+
+    report_cache: dict[str, Any] = {}
+
+    def resolve_db_report(report_path: str) -> Any:
+        if report_path in report_cache:
+            return report_cache[report_path]
+        path = Path(report_path)
+        candidates: list[Path] = []
+        if path.is_absolute():
+            candidates.append(path)
+        else:
+            candidates.append(repo / path)
+            evidence_dir = repo / ".orca" / "evidence"
+            if evidence_dir.is_dir():
+                candidates.extend(worktree / path for worktree in sorted(evidence_dir.glob("wt_*")))
+            archives_root = repo / ".cache"
+            if archives_root.is_dir():
+                for archive_dir in sorted(archives_root.glob("worktree_archive_*")):
+                    if archive_dir.is_dir():
+                        candidates.extend(
+                            worktree / path
+                            for worktree in sorted(archive_dir.iterdir())
+                            if worktree.is_dir()
+                        )
+        result = None
+        for candidate in candidates:
+            if candidate.is_file():
+                result = _read_orca_report(candidate)
+                if result is not None:
+                    break
+        report_cache[report_path] = result
+        return result
+
+    db_payload_tasks: dict[str, set[str]] = {}
+    db_payload_branch_tasks: dict[str, set[str]] = {}
+    for payload in db_links.get("payloads") or []:
+        if not isinstance(payload, dict):
+            continue
+        task_key = str(payload.get("task_id") or "")
+        report_path = str(payload.get("report_path") or "")
+        if not task_key or not report_path:
+            continue
+        report = resolve_db_report(report_path)
+        if not isinstance(report, dict):
+            continue
+        commit = report.get("commit")
+        if commit:
+            for target in targets_by_prefix7.get(str(commit)[:7], set()):
+                if commit_matches(commit, target):
+                    db_payload_tasks.setdefault(target, set()).add(task_key)
+        branch = report.get("branch")
+        if branch:
+            db_payload_branch_tasks.setdefault(str(branch), set()).add(task_key)
+
+    def pick_builder(
+        candidate_ids: set[str], merge: dict[str, Any], merge_time: datetime | None
+    ) -> str | None:
+        if merge_time is None:
+            return None
+        eligible = [
+            task_id
+            for task_id in candidate_ids
+            if task_id in task_map
+            and not is_review(task_id, task_map[task_id])
+            and _instant(task_map[task_id].get("completed_at")) is not None
+            and (_instant(task_map[task_id].get("completed_at")) or merge_time)
+            <= merge_time + timedelta(minutes=1)
+        ]
+        if not eligible:
+            return None
+        branch_at_instant = _instant(merge.get("branch_at"))
+        if branch_at_instant is not None:
+            after = [
+                task_id
+                for task_id in eligible
+                if (_instant(task_map[task_id].get("completed_at")) or branch_at_instant)
+                >= branch_at_instant
+            ]
+            if after:
+                return min(
+                    after,
+                    key=lambda task_id: (
+                        _instant(task_map[task_id].get("completed_at")) or branch_at_instant
+                    ),
+                )
+            return max(
+                eligible,
+                key=lambda task_id: (
+                    _instant(task_map[task_id].get("completed_at")) or branch_at_instant
+                ),
+            )
+        return max(
+            eligible,
+            key=lambda task_id: (
+                _instant(task_map[task_id].get("completed_at")) or datetime.min.replace(tzinfo=UTC)
+            ),
+        )
+
+    branch_refs: dict[str, list[str]] = {}
+    try:
+        refs_text = _git(
+            repo, "for-each-ref", "--format=%(objectname)%x1f%(refname:short)", "refs/heads"
+        )
+    except (OSError, subprocess.CalledProcessError):
+        refs_text = ""
+    for line in refs_text.splitlines():
+        if "\x1f" in line:
+            ref_commit, ref_name = line.split("\x1f", 1)
+            branch_refs.setdefault(ref_commit, []).append(ref_name)
+
+    def merge_branch_candidates(merge: dict[str, Any]) -> list[str]:
+        values: list[str | None] = [
+            links["commit_branch"].get(str(merge.get("branch_commit") or "")),
+            links["reflog_branch"].get(str(merge.get("commit") or "")),
+            _branch_from_subject(str(merge.get("subject") or "")),
+            *branch_refs.get(str(merge.get("branch_commit") or ""), []),
+        ]
+        branches: list[str] = []
+        for value in values:
+            if value and str(value) not in branches:
+                branches.append(str(value))
+        return branches
+
+    def commit_link(
+        merge: dict[str, Any], merge_time: datetime | None
+    ) -> tuple[str | None, str | None]:
+        target = str(merge.get("branch_commit") or "").strip()
+        if not target:
+            return None, None
+        matched_commits: list[str] = []
+        for commit in commit_tasks:
+            if commit == target or (len(commit) >= 7 and target.startswith(commit)):
+                if (
+                    len(commit) < len(target)
+                    and sum(1 for candidate in merge_branch_commits if candidate.startswith(commit))
+                    > 1
+                ):
+                    continue
+                matched_commits.append(commit)
+            elif len(target) >= 7 and commit.startswith(target):
+                matched_commits.append(commit)
+        candidate_ids = {
+            task_id for commit in matched_commits for task_id in commit_tasks.get(commit, set())
+        }
+        builder = pick_builder(candidate_ids, merge, merge_time)
+        if builder is None:
+            return None, None
+        builder_sources: set[str] = set()
+        for commit in matched_commits:
+            if builder in commit_tasks.get(commit, set()):
+                builder_sources.update(commit_sources.get(commit, {"main"}))
+        method = "sha" if "main" in builder_sources or not builder_sources else "archive"
+        return builder, method
+
+    def branch_link(
+        merge: dict[str, Any], merge_time: datetime | None, branches: list[str]
+    ) -> tuple[str | None, str | None]:
+        for branch in branches:
+            short_name = branch.rsplit("/", 1)[-1]
+            ids = branch_tasks.get(branch, set()) | branch_tasks.get(short_name, set())
+            builder = pick_builder(ids, merge, merge_time)
+            if builder is None:
+                continue
+            sources: set[str] = set()
+            if builder in branch_tasks.get(branch, set()):
+                sources.update(branch_sources.get(branch, set()))
+            if builder in branch_tasks.get(short_name, set()):
+                sources.update(branch_sources.get(short_name, set()))
+            method = "archive" if sources and "main" not in sources else "subject"
+            return builder, method
+        return None, None
+
+    def db_link(
+        merge: dict[str, Any], merge_time: datetime | None, branches: list[str]
+    ) -> str | None:
+        target = str(merge.get("branch_commit") or "").strip()
+        candidate_ids = set(db_text_tasks.get(target, set()))
+        candidate_ids.update(db_payload_tasks.get(target, set()))
+        builder = pick_builder(candidate_ids, merge, merge_time)
+        if builder is not None:
+            return builder
+        branch_ids: set[str] = set()
+        for branch in branches:
+            branch_ids.update(db_payload_branch_tasks.get(branch, set()))
+            branch_ids.update(db_payload_branch_tasks.get(branch.rsplit("/", 1)[-1], set()))
+        return pick_builder(branch_ids, merge, merge_time)
+
     previous_merge_at: str | None = None
     if ordered_merges:
         try:
@@ -426,59 +814,24 @@ def _merge_wait_breakdown(
         "last_done_to_main_merge": [],
         "previous_merge_gap": [],
     }
+    linkage_methods = dict.fromkeys(("sha", "subject", "archive", "db", "unlinked"), 0)
     linked = reviewed = unreviewed = 0
     for merge in ordered_merges:
         merge_time = _instant(merge.get("merged_at"))
-        branch = links["commit_branch"].get(merge.get("branch_commit") or "")
-        if not branch:
-            branch = links["reflog_branch"].get(merge.get("commit") or "")
-        if not branch:
-            branch = _branch_from_subject(str(merge.get("subject") or ""))
-        builder = None
-        if branch:
-            candidates = [
-                task_id
-                for task_id in branch_tasks.get(branch, set())
-                if task_id in task_map
-                and not is_review(task_id, task_map[task_id])
-                and _instant(task_map[task_id].get("completed_at")) is not None
-                and merge_time is not None
-                and (_instant(task_map[task_id].get("completed_at")) or merge_time)
-                <= merge_time + timedelta(minutes=1)
-            ]
-            branch_at_instant = _instant(merge.get("branch_at"))
-            if candidates:
-                if branch_at_instant is not None:
-                    after = [
-                        task_id
-                        for task_id in candidates
-                        if (_instant(task_map[task_id].get("completed_at")) or branch_at_instant)
-                        >= branch_at_instant
-                    ]
-                    if after:
-                        builder = min(
-                            after,
-                            key=lambda task_id: (
-                                _instant(task_map[task_id].get("completed_at")) or branch_at_instant
-                            ),
-                        )
-                    else:
-                        builder = max(
-                            candidates,
-                            key=lambda task_id: (
-                                _instant(task_map[task_id].get("completed_at")) or branch_at_instant
-                            ),
-                        )
-                else:
-                    builder = max(
-                        candidates,
-                        key=lambda task_id: (
-                            _instant(task_map[task_id].get("completed_at"))
-                            or datetime.min.replace(tzinfo=UTC)
-                        ),
-                    )
+        branches = merge_branch_candidates(merge)
+        builder, method = commit_link(merge, merge_time)
+        if builder is None:
+            builder, method = branch_link(merge, merge_time, branches)
+        if builder is None:
+            builder = db_link(merge, merge_time, branches)
+            if builder is not None:
+                method = "db"
+        if builder is not None and method:
+            linkage_methods[method] += 1
+        else:
+            linkage_methods["unlinked"] += 1
         gap = previous_merge_at
-        if builder and branch and merge_time is not None:
+        if builder and merge_time is not None:
             linked += 1
             builder_done = task_map[builder].get("completed_at")
             stage_a = _minutes(merge.get("branch_at"), builder_done)
@@ -558,6 +911,8 @@ def _merge_wait_breakdown(
         "reviewed_merges": reviewed,
         "unreviewed_merges": unreviewed,
         "baseline_median_minutes": baseline_median,
+        "linkage_methods": linkage_methods,
+        "linkage_counts": dict(linkage_methods),
         "stages": {name: stage_stats(stage_values) for name, stage_values in values.items()},
     }
 
@@ -656,6 +1011,7 @@ def collect_metrics(
 
     report_total, report_failed = _review_reports(reports_dir, start, end)
     capsule_links = _capsule_links(repo)
+    capsule_links["db_links"] = _read_db_linkage(db_path)
     breakdown = _merge_wait_breakdown(
         repo=repo,
         merges=merges,
