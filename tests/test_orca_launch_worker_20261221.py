@@ -603,3 +603,63 @@ def test_launcher_reuses_prep_safety_and_has_no_awk_matching() -> None:
     source = script.read_text(encoding="utf-8")
     assert "close_worktree_empty_shells" in source
     assert "awk" not in source.lower()
+
+
+def test_prepare_command_options_match_target_script_parser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+    import sys
+
+    mod = _load_module()
+    script = Path(__file__).resolve().parent.parent / "scripts" / "orca_prepare_worktree.py"
+    assert script.is_file()
+    help_proc = subprocess.run(  # noqa: S603  # nosec B603 - 고정 인자로 대상 스크립트 --help 만 실행합니다
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+    supported = set(re.findall(r"--[a-z0-9][a-z0-9-]*", help_proc.stdout))
+    assert {"--repo", "--capsule"} <= supported
+
+    worktree = Path("/tmp/workspaces/new-wt")
+    main_repo = Path("/tmp/main_repo")
+    command = mod.build_prepare_command(worktree, main_repo, "task_intent1")
+    used = {arg for arg in command[2:] if arg.startswith("--")}
+    unsupported = sorted(used - supported)
+    assert not unsupported, f"orca_prepare_worktree.py 가 지원하지 않는 옵션: {unsupported}"
+    assert command[command.index("--capsule") + 1] == ".orca/capsules/task_intent1/capsule.yaml"
+
+    from scripts import orca_prepare_worktree as prepare_module
+
+    captured: dict[str, object] = {}
+
+    def fake_prepare(
+        worktree_path: Path,
+        main_repo_path: Path | None = None,
+        capsule_path: Path | str | None = None,
+        check: bool = False,
+        with_sources: bool = False,
+    ) -> int:
+        captured["worktree_path"] = worktree_path
+        captured["main_repo_path"] = main_repo_path
+        captured["capsule_path"] = capsule_path
+        captured["check"] = check
+        captured["with_sources"] = with_sources
+        return 0
+
+    monkeypatch.setattr(prepare_module, "prepare_worktree", fake_prepare)
+    try:
+        parsed_code = prepare_module.main(command[2:])
+    except SystemExit as exc:
+        raise AssertionError(
+            f"orca_prepare_worktree.py argparse 가 인자를 거부했습니다: {exc}"
+        ) from exc
+    assert parsed_code == 0
+    assert captured["worktree_path"] == worktree
+    assert captured["main_repo_path"] == main_repo
+    assert str(captured["capsule_path"]) == ".orca/capsules/task_intent1/capsule.yaml"
+    assert captured["check"] is False
+    assert captured["with_sources"] is False

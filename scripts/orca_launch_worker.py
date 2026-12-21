@@ -205,8 +205,6 @@ def build_prepare_command(worktree: Path, main_repo: Path, intent_capsule_name: 
         str(main_repo),
         "--capsule",
         f".orca/capsules/{intent_capsule_name}/capsule.yaml",
-        "--no-close-shells",
-        "--json",
     ]
 
 

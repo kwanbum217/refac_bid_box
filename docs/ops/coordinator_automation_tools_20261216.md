@@ -349,12 +349,17 @@ python3 scripts/orca_launch_worker.py <워크트리 이름> task_<id> <intent_sl
 - 대상 워크트리가 없으면 `orca worktree create --name <이름> --repo id:<repo-id> 또는
   path:<주 저장소> --base-branch main --branch kwanbum217/<이름> --setup skip --json`
   으로 만듭니다. 이어서 `scripts/orca_worktree_prep.py` 의 안전 판정으로 그 워크트리의
-  빈 셸만 닫고, Capsule 을 복사한 뒤 `scripts/orca_prepare_worktree.py` 를 실행하고,
+  빈 셸만 닫고, Capsule 을 복사한 뒤
+  `python3 scripts/orca_prepare_worktree.py <워크트리> --repo <주 저장소> --capsule
+  .orca/capsules/task_<intent>/capsule.yaml` 을 실행하고,
   `orca orchestration worker-start --task <task_id> --agent <agent> --model <model>
   --effort <effort> --worktree path:<워크트리> --run <run_id> --json` 을 호출합니다.
+  `orca_prepare_worktree.py` 에 전달하는 옵션은 대상 스크립트의 argparse 가 받는 옵션만
+  사용합니다.
 - 결과는 `ok`, `dispatchId`, `state`, `terminal` 을 포함합니다. `--json` 은 이를 기계 판독
   가능한 JSON 한 건으로 출력하고, `--dry-run` 은 외부 명령을 실행하지 않고 생성·준비·
   기동 명령만 출력합니다.
 - 시험은 `tests/test_orca_launch_worker_20261221.py` 가 외부 호출을 monkeypatch 로
   대체해 Docker 거부(종료 코드 7), `--dry-run`, `--json`, Capsule 복사, 빈 셸 안전 판정
-  재사용, 실패 시 중단을 확인합니다.
+  재사용, 실패 시 중단을 확인합니다. 또한 `--help` 와 실제 parser 로
+  `orca_prepare_worktree.py` 명령 인자가 지원 옵션만 쓰는지 대조합니다.
