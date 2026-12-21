@@ -4899,3 +4899,9 @@ documents:
   status: active
   superseded_by: ''
   note: 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치
+- path: docs/analysis/core4_residual_round2_20261221.md
+  date: '2026-12-21'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정
