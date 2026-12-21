@@ -807,6 +807,11 @@ def test_conflicting_process_heuristics():
     )
     assert not module._looks_like_conflicting_process("pytest tests/test_x.py::test_single -q")
     assert not module._looks_like_conflicting_process("git status")
+    assert not module._looks_like_conflicting_process(
+        "/bin/zsh -c uv run python scripts/orca_merge_chain.py --repo ."
+    )
+    assert not module._looks_like_conflicting_process("grep orca_merge_chain.py scripts/")
+    assert module._looks_like_conflicting_process("uv run python scripts/orca_level1_gate.py")
 
 
 def test_orca_db_is_opened_read_only_and_write_is_rejected(tmp_path, clean_env, monkeypatch):

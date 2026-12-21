@@ -256,8 +256,28 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   `orca orchestration send --to <핸들> --type status` 로 한 줄 알립니다.
 - 결과는 `.cache/orca_auto_merge/<UTC>.json` 에 남깁니다. `reviews`(리뷰별 실효 판정),
   `candidates`(후보별 결정·사유·브랜치·병합 종료 코드), `merged`, `skipped`,
-  `failures`, `preconditions`, `notifications` 를 포함합니다. launchd 설치와 주기
-  실행은 이번 범위가 아닙니다.
+  `failures`, `preconditions`, `notifications` 를 포함합니다.
+- 실행 중인 다른 병합 체인·게이트·전량 pytest 판정은 셸·편집기·grep 처럼 명령줄에
+  문자열만 가진 프로세스를 제외하고, 실제로 python 이 그 스크립트를 실행 중인
+  프로세스만 차단합니다. 자기 자신과 조상 프로세스도 제외합니다.
+
+### launchd 운용
+
+macOS 주 저장소에서 10분 간격으로 `--once` 실행을 등록하는 작업 정의는
+`ops/launchd/com.refacbidbox.auto-merge.plist` 입니다. `--notify` 핸들은
+코디네이터 터미널 핸들이라 세션마다 바뀌므로 새 코디네이터 세션에서 갱신하고
+다시 bootstrap 합니다.
+
+```bash
+plutil -lint ops/launchd/com.refacbidbox.auto-merge.plist
+cp ops/launchd/com.refacbidbox.auto-merge.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.auto-merge.plist
+launchctl print gui/$(id -u)/com.refacbidbox.auto-merge
+launchctl bootout gui/$(id -u)/com.refacbidbox.auto-merge
+```
+
+실행 로그는 `.cache/orca_auto_merge/launchd.out.log` 와
+`.cache/orca_auto_merge/launchd.err.log`, 결과 JSON 은 `.cache/orca_auto_merge/` 에 남습니다.
 
 사용 예:
 ```bash
@@ -267,4 +287,5 @@ uv run python scripts/orca_auto_merge.py --repo <주 저장소> --run-id <run_id
 ```
 
 시험은 `tests/test_orca_auto_merge_20261221.py` 가 임시 git 저장소·합성 Orca SQLite
-DB·합성 리뷰 보고로 수행합니다.
+DB·합성 리뷰 보고로 수행하고, 실행 중 병합 판정 회귀는
+`tests/test_orca_auto_merge_busy_20261221.py` 가 합성 ps 출력으로 확인합니다.

@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess  # nosec B404 - 고정 인자 목록으로 외부 명령을 실행합니다
 import sys
@@ -135,33 +136,201 @@ def check_docker() -> bool:
     return proc.returncode == 0
 
 
-def _looks_like_conflicting_process(command: str) -> bool:
-    if any(
-        token in command
-        for token in (
-            "orca_merge_chain.py",
-            "orca_level1_gate.py",
-            "premerge_full_suite_gate.py",
-        )
-    ):
-        return True
-    if not re.search(r"(^|[\s/])pytest(?:\s|$)", command):
+CONFLICTING_SCRIPTS = frozenset(
+    {
+        "orca_merge_chain.py",
+        "orca_level1_gate.py",
+        "premerge_full_suite_gate.py",
+    }
+)
+CONFLICTING_MODULES = frozenset(
+    {
+        "orca_merge_chain",
+        "orca_level1_gate",
+        "premerge_full_suite_gate",
+    }
+)
+SHELL_EXECUTABLES = frozenset(
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "fish",
+        "ksh",
+        "mksh",
+        "ash",
+        "csh",
+        "tcsh",
+        "yash",
+        "nu",
+        "xonsh",
+        "elvish",
+    }
+)
+PYTHON_OPTIONS_WITH_VALUE = frozenset({"-W", "-X", "-Q"})
+UV_OPTIONS_WITH_VALUE = frozenset(
+    {
+        "--with",
+        "--python",
+        "--project",
+        "--directory",
+        "--env-file",
+        "--extra",
+        "--group",
+        "--index",
+        "--package",
+        "--config-file",
+        "--cache-dir",
+    }
+)
+
+
+def _split_command(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
+
+
+def _command_basename(name: str) -> str:
+    return name.replace("\\", "/").rsplit("/", 1)[-1].lower().lstrip("-")
+
+
+def _strip_env_prefix(argv: list[str]) -> list[str]:
+    index = 0
+    while index < len(argv) and _command_basename(argv[index]) == "env":
+        index += 1
+        while index < len(argv) and (argv[index].startswith("-") or "=" in argv[index]):
+            index += 1
+    return argv[index:]
+
+
+def _pytest_args_conflict(args: list[str]) -> bool:
+    if any("::" in part for part in args):
         return False
-    if "::" in command:
-        return False
-    tail = command.split("pytest", 1)[1]
-    parts = tail.split()
     return not any(
         part.endswith(".py") or (part.startswith("tests/") and part != "tests/" and "/" in part[6:])
-        for part in parts
+        for part in args
     )
 
 
+def _python_invocation_conflicts(args: list[str]) -> bool:
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            if index >= len(args):
+                return False
+            return _command_basename(args[index]) in CONFLICTING_SCRIPTS
+        if arg == "-c":
+            return False
+        if arg == "-m":
+            module = args[index + 1] if index + 1 < len(args) else ""
+            if module.rsplit(".", 1)[-1] == "pytest":
+                return _pytest_args_conflict(args[index + 2 :])
+            return module.rsplit(".", 1)[-1] in CONFLICTING_MODULES
+        if arg in PYTHON_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            index += 1
+            continue
+        return _command_basename(arg) in CONFLICTING_SCRIPTS
+    return False
+
+
+def _uv_invocation_conflicts(args: list[str]) -> bool:
+    if "run" not in args:
+        return False
+    rest = args[args.index("run") + 1 :]
+    index = 0
+    while index < len(rest):
+        arg = rest[index]
+        if arg == "--":
+            index += 1
+            break
+        if arg in UV_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        break
+    rest = rest[index:]
+    if not rest:
+        return False
+    executable = _command_basename(rest[0])
+    if executable.startswith("python"):
+        return _python_invocation_conflicts(rest[1:])
+    if executable == "pytest":
+        return _pytest_args_conflict(rest[1:])
+    return False
+
+
+def _looks_like_conflicting_process(command: str) -> bool:
+    argv = _strip_env_prefix(_split_command(command))
+    if not argv:
+        return False
+    executable = _command_basename(argv[0])
+    if executable in SHELL_EXECUTABLES:
+        return False
+    if executable.startswith("python"):
+        return _python_invocation_conflicts(argv[1:])
+    if executable == "uv":
+        return _uv_invocation_conflicts(argv[1:])
+    if executable == "pytest":
+        return _pytest_args_conflict(argv[1:])
+    return False
+
+
+def _parse_process_rows(text: str) -> list[tuple[int, int, str]]:
+    rows: list[tuple[int, int, str]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 2)
+        if len(parts) < 2:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        if len(parts) == 2:
+            rows.append((pid, 0, parts[1]))
+            continue
+        try:
+            ppid = int(parts[1])
+        except ValueError:
+            rows.append((pid, 0, f"{parts[1]} {parts[2]}"))
+            continue
+        rows.append((pid, ppid, parts[2]))
+    return rows
+
+
+def _ancestor_pids(pid: int, parent_by_pid: dict[int, int]) -> set[int]:
+    seen = {pid}
+    current = pid
+    while True:
+        parent = parent_by_pid.get(current, 0)
+        if parent <= 0 or parent in seen:
+            break
+        seen.add(parent)
+        current = parent
+    return seen
+
+
 def find_busy_processes() -> list[str]:
-    """다른 병합 체인·Level 1 게이트·전량 pytest 실행 중인 프로세스를 찾습니다."""
+    """다른 병합 체인·Level 1 게이트·전량 pytest 실행 중인 프로세스를 찾습니다.
+
+    셸·편집기·grep 처럼 문자열을 인자로만 가진 프로세스와 자기 자신·조상 프로세스는
+    실행 중으로 보지 않습니다.
+    """
     try:
         proc = subprocess.run(  # nosec B603 B607 - 고정 명령으로 프로세스 목록을 읽습니다
-            ["ps", "-Ao", "pid=,command="],
+            ["ps", "-Ao", "pid=,ppid=,command="],
             capture_output=True,
             text=True,
             check=False,
@@ -171,21 +340,12 @@ def find_busy_processes() -> list[str]:
         return []
     if proc.returncode != 0:
         return []
-    own_pid = os.getpid()
+    rows = _parse_process_rows(proc.stdout or "")
+    parent_by_pid = {pid: ppid for pid, ppid, _command in rows}
+    excluded = _ancestor_pids(os.getpid(), parent_by_pid)
     busy: list[str] = []
-    for line in (proc.stdout or "").splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        parts = stripped.split(None, 1)
-        if len(parts) != 2:
-            continue
-        pid_text, command = parts
-        try:
-            pid = int(pid_text)
-        except ValueError:
-            continue
-        if pid == own_pid:
+    for pid, _ppid, command in rows:
+        if pid in excluded:
             continue
         if _looks_like_conflicting_process(command):
             busy.append(f"{pid}:{command}")
