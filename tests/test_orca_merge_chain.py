@@ -279,10 +279,13 @@ def _remote_fixture(tmp_path: Path, branch: str = "feat/done") -> dict[str, Any]
     capsule = tmp_path / "capsules" / "task_x" / "capsule.yaml"
     _executable(capsule, 'schema: ORCA_TASK_CAPSULE_V2\nallowed_write_files:\n  - "feature.txt"\n')
 
-    orca_bin = _executable(
-        tmp_path / "bin" / "orca",
-        ORCA_RM_SCRIPT.replace("REPO_PLACEHOLDER", str(repo)),
-    )
+    orca_body = ORCA_RM_SCRIPT.replace("REPO_PLACEHOLDER", str(repo).replace("\\", "\\\\"))
+    if os.name == "nt":
+        impl = _executable(tmp_path / "bin" / "orca_impl.py", orca_body)
+        orca_bin = tmp_path / "bin" / "orca.cmd"
+        orca_bin.write_text(f'@"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+    else:
+        orca_bin = _executable(tmp_path / "bin" / "orca", orca_body)
     env = dict(os.environ)
     env["ORCA_BIN"] = str(orca_bin)
     return {
