@@ -81,7 +81,9 @@ def _build_zip(entries: dict[str, bytes]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, payload in entries.items():
-            archive.writestr(name, payload)
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, payload)
     return buffer.getvalue()
 
 
@@ -101,6 +103,13 @@ def test_detect_format_uses_magic_bytes() -> None:
     assert detect_format(_build_zip({"readme.txt": b"hi"}), "a.zip") == "zip"
     assert detect_format(b"RANDOM", "a.bin") == "unknown"
     assert detect_format(b"", "a.bin") == "unknown"
+
+
+def test_zip_fixture_bytes_are_deterministic_across_workers() -> None:
+    data = _build_zip({"readme.txt": b"hi"})
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.infolist()[0].date_time == (2020, 1, 1, 0, 0, 0)
 
 
 def test_extract_pdf_returns_page_units() -> None:
@@ -131,6 +140,7 @@ def test_extract_hwpx_keeps_paragraph_and_table_cell_order() -> None:
         (_build_zip({"readme.txt": b"hi"}), "묶음.zip", "zip"),
         (b"RANDOMBYTES", "알수없음.bin", "unknown"),
     ],
+    ids=["docx-zip", "xlsx-zip", "plain-zip", "unknown"],
 )
 def test_unsupported_formats_are_classified(data: bytes, name: str, format_name: str) -> None:
     from src.app.services.attachments.extract import UnsupportedFormatError, extract_text

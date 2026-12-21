@@ -40,11 +40,30 @@ def _reload_predictor(gc_mode: str):
         return mod
 
 
+def _restore_predictor_module(original_predictor):
+    """테스트가 재임포트한 predictor 모듈을 원래 모듈 객체로 되돌립니다.
+
+    sys.modules 에서만 빼면 `src.ml` 패키지 속성이 이전 모듈 객체를 계속 가리켜
+    이후 테스트의 dotted-path monkeypatch 가 sys.modules 의 다른 모듈을 패치하는
+    불일치가 생깁니다. 모듈 캐시와 패키지 속성을 함께 원복합니다.
+    """
+    src_ml = sys.modules.get("src.ml")
+    if original_predictor is not None:
+        sys.modules["src.ml.predictor"] = original_predictor
+        if src_ml is not None:
+            src_ml.predictor = original_predictor
+    else:
+        sys.modules.pop("src.ml.predictor", None)
+        if src_ml is not None and hasattr(src_ml, "predictor"):
+            delattr(src_ml, "predictor")
+
+
 @pytest.fixture(autouse=True)
 def restore_gc_state():
-    """각 테스트 후 gc 상태를 원래대로 되돌립니다."""
+    """각 테스트 후 gc 상태와 predictor 모듈 캐시를 원래대로 되돌립니다."""
     was_enabled = gc.isenabled()
     original_thresholds = gc.get_threshold()
+    original_predictor = sys.modules.get("src.ml.predictor")
     yield
     gc.set_threshold(*original_thresholds)
     if was_enabled:
@@ -52,7 +71,7 @@ def restore_gc_state():
     else:
         gc.disable()
     gc.unfreeze()
-    sys.modules.pop("src.ml.predictor", None)
+    _restore_predictor_module(original_predictor)
 
 
 class TestDefaultMode:
@@ -217,3 +236,14 @@ class TestPredictionResultUnchanged:
         assert abs(result["predicted_rate"] - 91.0) < 1e-9, (
             f"GC 모드 '{gc_mode}' 에서 예측률이 달라졌습니다: {result['predicted_rate']}"
         )
+
+
+class TestModuleIsolation:
+    """재임포트 뒤에도 predictor 모듈 캐시와 패키지 속성이 일치해야 합니다."""
+
+    def test_predictor_module_cache_and_package_attribute_match(self):
+        import src.ml
+
+        cached = sys.modules.get("src.ml.predictor")
+        assert cached is not None
+        assert getattr(src.ml, "predictor", None) is cached

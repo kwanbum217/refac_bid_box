@@ -57,9 +57,54 @@ from sqlalchemy.pool import StaticPool
 from src.app.core.db import Base, get_db
 from src.app.main import app  # 모든 모델이 Base.metadata 에 등록되도록 import
 
+_MIN_PARALLEL_TEST_FILES = 4
+
+
+def _count_test_files_upto(directory: str, limit: int) -> int:
+    count = 0
+    for _root, _dirs, files in os.walk(directory):
+        for name in files:
+            if name.startswith("test_") and name.endswith(".py"):
+                count += 1
+                if count >= limit:
+                    return count
+    return count
+
+
+def _default_parallel_targets_enough(config: pytest.Config) -> bool:
+    args = [str(arg) for arg in (getattr(config, "args", None) or [])]
+    if not args:
+        return _count_test_files_upto(".", _MIN_PARALLEL_TEST_FILES) >= _MIN_PARALLEL_TEST_FILES
+    count = 0
+    for arg in args:
+        path_part = arg.split("::", 1)[0]
+        if os.path.isdir(path_part):
+            count += _count_test_files_upto(path_part, _MIN_PARALLEL_TEST_FILES)
+        elif os.path.isfile(path_part):
+            count += 1
+        if count >= _MIN_PARALLEL_TEST_FILES:
+            return True
+    return False
+
+
+def _auto_num_workers(config: pytest.Config) -> int:
+    hook = getattr(config, "hook", None)
+    if hook is not None:
+        try:
+            workers = int(hook.pytest_xdist_auto_num_workers(config=config))
+        except (AttributeError, TypeError, ValueError):
+            workers = 0
+        if workers > 0:
+            return workers
+    return max(1, os.cpu_count() or 1)
+
 
 def pytest_configure(config: pytest.Config) -> None:
-    """xdist 병렬 실행은 파일 단위 분배로 고정합니다.
+    """전량 시험은 xdist 기본 병렬로, 작은 실행은 직렬로 돌리고 분배는 파일 단위로 고정합니다.
+
+    정본 전량 시험 명령(`uv run pytest tests/ -q -m "not data_assets"`)의 문자열을 바꾸지
+    않기 위해 -n 이 명시되지 않았고 수집 대상 테스트 파일이 충분할 때만 xdist auto 기본값을
+    켭니다. 단일 파일 실행은 worker 기동 비용을 물지 않도록 직렬로 남깁니다.
 
     `tests/test_mysql_concurrency.py` 는 전량 시험에 포함되는 mysql_integration 모듈이며
     모듈 픽스처가 고정 `concurrency_test` 스키마를 DROP/CREATE 합니다. 기본 `load`,
@@ -68,6 +113,17 @@ def pytest_configure(config: pytest.Config) -> None:
     실행에서는 사용자가 고른 분배 방식과 무관하게 파일 단위 분배(`loadfile`)를 강제합니다.
     """
     numprocesses = getattr(config.option, "numprocesses", None)
+    if (
+        numprocesses is None
+        and hasattr(config.option, "numprocesses")
+        and not hasattr(config, "workerinput")
+        and _default_parallel_targets_enough(config)
+    ):
+        workers = _auto_num_workers(config)
+        config.option.numprocesses = workers
+        config.option.tx = ["popen"] * workers
+        config.option.dist = "loadfile"
+        return
     if not numprocesses or numprocesses in {"0", 0}:
         return
     config.option.dist = "loadfile"
