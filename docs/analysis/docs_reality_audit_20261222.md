@@ -1,8 +1,9 @@
 # 문서 실재성 대조 검사 도구 구축 및 어긋남 목록
 
 > **작성일**: 2026-12-22
+> **수정일**: 2026-12-23
 > **작성자**: Orca Worker `term_a609f22a-fa50-4ebb-b59e-e4b14a227fb1`
-> **Task ID**: `task_d7257bbc5da6`
+> **Task ID**: `task_d7257bbc5da6` (재작업 `task_46707b4debb7`)
 > **검사 도구**: `scripts/validate_doc_reality.py`
 > **기준 목록**: `config/doc_reality_baseline.json`
 > **회귀 시험**: `tests/test_validate_doc_reality_20261222.py`
@@ -35,7 +36,8 @@
 | 제외 문서 | `docs/analysis`, `docs/handoff`, `docs/archive` (당시 기록이므로 현재 정합성 검사 대상에서 제외) |
 | 검사 위치 | 펜스 코드 블록은 제외하고 인라인 코드 스팬만 검사 |
 | 무시 표식 | 해당 줄 또는 바로 이전 줄에 `command-reality-ignore` 가 있으면 검사에서 제외 |
-| 런타임 경로 | 존재하지 않는 경로가 `git check-ignore` 에 걸리면 런타임·gitignore 산출물로 보아 어긋남에서 제외 (예: `.orca/`, `data/feature_store/`, `frontend/dist/`, `docker/secrets/`) |
+| 런타임 경로 | 존재하지 않는 경로가 `git check-ignore` 에 걸리면 런타임·gitignore 산출물로 보아 어긋남에서 제외 (예: `.orca/`, `data/feature_store/`, `frontend/dist/`, `docker/secrets/`). git 정보가 없는 사본에서는 저장소 루트 `.gitignore` 를 직접 읽어 같은 판정을 수행하고, `.gitignore` 도 읽을 수 없으면 경로 누락을 신고하지 않고 건너뛴 수를 보고 |
+| 경고 표시 | compose YAML 을 읽거나 해석하지 못하거나, 문서가 참조한 compose 파일이 없거나, 문서 파일을 읽지 못하면 표준오류로 경고를 출력하고 `warnings` 와 `skipped_*` 통계에 남김 |
 
 ### 2.2 검사 규칙
 
@@ -59,6 +61,7 @@ flowchart LR
 2. **make 대상**: 인라인 코드의 `make <대상>` 토큰을 `Makefile` 의 실제 대상 집합과 대조합니다. `-C`, `-f` 등 값을 받는 옵션은 건너뜁니다.
 3. **환경변수 이름**: `.env.example`, compose 파일, `BaseSettings` 필드, `os.getenv`/`os.environ`, `scripts/`, `src/`, `tests/`, `.github/workflows` 등 저장소 코드와 설정에 등장하는 대문자 식별자를 실제 이름으로 인정합니다. 문서에서는 `NAME=값`, `${NAME}`, `export NAME`, 환경변수 문맥의 대문자 토큰을 검사합니다. `FOO`, `VAR` 같은 자리표시자와 `ORCA_`, `CLINE_`, `GITHUB_`, `PYTHON` 등 외부 런타임 접두사는 오탐 방지를 위해 허용합니다.
 4. **docker compose 서비스**: `docker compose`/`docker-compose` 명령의 `-f` 로 지정된 compose 파일(기본 `docker-compose.yml`)을 찾아 해당 파일의 `services` 키와 대조합니다. `up`, `logs`, `exec`, `run`, `ps` 등 서비스를 받는 하위 명령만 해석하고, 옵션 값과 셸 구분자를 건너뜁니다.
+5. **판정 불가와 경고**: git 을 사용할 수 없으면 루트 `.gitignore` 패턴(디렉터리 패턴, `**`, 부정 패턴 `!`, 문자 클래스 포함)을 같은 규칙으로 적용합니다. git 과 `.gitignore` 를 모두 사용할 수 없으면 존재하지 않는 경로를 어긋남으로 신고하지 않고 `skipped_path_checks` 로 건너뛴 수를 셉니다. compose YAML 파싱 실패·누락, 문서 읽기 실패도 같은 방식으로 경고를 출력하고 `skipped_compose_refs`, `skipped_docs` 에 집계합니다.
 
 ### 2.3 실행 방법과 종료 코드
 
@@ -81,16 +84,26 @@ uv run python scripts/validate_doc_reality.py --write-baseline
 | `--write-baseline` | 현재 검출 결과를 기준 목록으로 저장 |
 | `--quiet` | 사람용 요약 출력 생략 |
 
-종료 코드는 0이면 새 어긋남 없음, 1이면 새 어긋남 있음, 2이면 저장소 루트나 기준 목록을 읽지 못한 도구 오류입니다. 기준 목록은 `(분류, 문서 경로, 대상)` 키의 집합이며 줄 번호를 포함하지 않습니다. 문서 편집으로 줄 번호가 밀려도 기존 기준 항목이 새 어긋남으로 오인되지 않습니다. 기준 목록에 있으나 현재는 사라진 항목은 `stale_baseline` 으로만 보고하며 실패 사유로 삼지 않습니다.
+종료 코드는 0이면 새 어긋남 없음, 1이면 새 어긋남 있음, 2이면 저장소 루트나 기준 목록을 읽지 못한 도구 오류입니다. 기준 목록은 `(분류, 문서 경로, 대상)` 키의 집합이며 줄 번호를 포함하지 않습니다. 문서 편집으로 줄 번호가 밀려도 기존 기준 항목이 새 어긋남으로 오인되지 않습니다. 기준 목록에 있으나 현재는 사라진 항목은 `stale_baseline` 으로만 보고하며 실패 사유로 삼지 않습니다. JSON 결과에는 `ignore_source`(`git`, `gitignore`, `unavailable`, `not_needed`), `warnings`, `stats.skipped_docs`, `stats.skipped_path_checks`, `stats.skipped_compose_refs`, `stats.skipped_total` 이 포함되며, 사람용 요약에도 `건너뜀 N건` 이 표시됩니다.
 
 ### 2.4 검증
 
-`tests/test_validate_doc_reality_20261222.py` 에서 다음 4가지를 검증했고 모두 통과했습니다.
+`tests/test_validate_doc_reality_20261222.py` 에서 다음 8가지를 검증했고 모두 통과했습니다.
 
 1. 임시 저장소 픽스처에서 4개 분류의 어긋남을 모두 검출하고 정상 참조·제외 문서·`docs/analysis` 는 검출하지 않으며 종료 코드 1로 실패한다.
 2. 기준 목록을 쓰면 기존 어긋남은 면제되어 종료 코드 0이 되고, 새 어긋남이 추가되면 그 항목만 `new_findings` 에 담겨 종료 코드 1이 된다.
 3. `command-reality-ignore` 가 같은 줄과 바로 이전 줄에서 동작하고, 두 줄 위의 표식은 적용되지 않는다.
-4. 실제 저장소 전체 문서 검사가 60초 이내에 끝나고 기준 목록 대비 새 어긋남이 없다.
+4. git 저장소가 아닌 사본에서 루트 `.gitignore` 의 디렉터리·부정·`**` 패턴을 적용해 무시 경로는 신고하지 않고 실제 누락만 신고한다.
+5. `.gitignore` 를 읽을 수 없는 사본에서는 존재하지 않는 경로를 신고하지 않고 `skipped_path_checks` 와 사람용 `건너뜀` 건수로 보고한다.
+6. compose YAML 파싱 실패 시 조용히 넘어가지 않고 표준오류 경고와 `skipped_compose_refs` 를 남긴다.
+7. `git archive` 로 푼 사본과 일반 작업 트리의 검사 결과(`findings`, `new_findings`, `stale_baseline`, `scanned_docs`, `categories`, `skipped_total`)가 같다.
+8. 실제 저장소 전체 문서 검사가 60초 이내에 끝나고 기준 목록 대비 새 어긋남이 없다.
+
+### 2.5 2026-12-23 재작업 보강
+
+- git 정보가 없는 `git archive` 사본에서 `.gitignore` 대상 경로를 없는 경로로 신고하던 문제를 루트 `.gitignore` 직접 해석으로 고쳤습니다. 실제 저장소 경로 판정 결과는 git 판정과 동일하며, `git archive` 사본과 일반 작업 트리의 결과 일치를 시험으로 고정했습니다.
+- compose YAML 파싱 실패와 문서 읽기 실패, compose 파일 누락을 경고와 건너뜀 건수로 드러내 조용한 통과를 없앴습니다.
+- 새 라이브러리 없이 표준 라이브러리만 사용하며, `main` 병합 뒤 검증 명령을 다시 실행했습니다.
 
 ---
 

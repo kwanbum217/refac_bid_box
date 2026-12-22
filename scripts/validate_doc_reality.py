@@ -238,26 +238,40 @@ def _load_make_targets(root: Path) -> set[str]:
     return set(MAKE_TARGET_RE.findall(text))
 
 
-def _load_yaml(path: Path) -> object:
+def _load_yaml(path: Path) -> tuple[object, str | None]:
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
-    except yaml.YAMLError:
-        return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return None, f"{path.name} 를 읽지 못했습니다: {exc}"
+    try:
+        return yaml.safe_load(text), None
+    except yaml.YAMLError as exc:
+        return None, f"{path.name} YAML 을 해석하지 못했습니다: {exc.__class__.__name__}"
 
 
-def _load_compose_services(root: Path) -> dict[str, set[str]]:
+def _load_compose_services(root: Path, warnings: list[str]) -> tuple[dict[str, set[str]], set[str]]:
     services: dict[str, set[str]] = {}
+    failed: set[str] = set()
     compose_files = sorted(
         set(root.glob("docker-compose*.yml")) | set(root.glob("docker-compose*.yaml"))
     )
     for path in compose_files:
-        data = _load_yaml(path)
+        data, error = _load_yaml(path)
+        if error is not None:
+            warnings.append(f"compose 경고: {error}")
+            failed.add(path.name)
+            continue
         if not isinstance(data, dict):
+            warnings.append(f"compose 경고: {path.name} 에서 services 를 읽지 못했습니다")
+            failed.add(path.name)
             continue
         raw_services = data.get("services")
         if isinstance(raw_services, dict):
             services[path.name] = set(raw_services)
-    return services
+        else:
+            warnings.append(f"compose 경고: {path.name} 에 services 매핑이 없습니다")
+            failed.add(path.name)
+    return services, failed
 
 
 def _code_files(root: Path) -> list[Path]:
@@ -330,9 +344,135 @@ def _path_exists(root: Path, target: str) -> bool:
     return False
 
 
-def _git_ignored_paths(root: Path, paths: set[str]) -> set[str]:
-    if not paths:
-        return set()
+def _glob_to_regex(pattern: str) -> str:
+    parts: list[str] = ["^"]
+    index = 0
+    length = len(pattern)
+    while index < length:
+        char = pattern[index]
+        if char == "*":
+            if pattern[index : index + 2] == "**":
+                if pattern[index : index + 3] == "**/":
+                    parts.append("(?:.*/)?")
+                    index += 3
+                    continue
+                parts.append(".*")
+                index += 2
+                continue
+            parts.append("[^/]*")
+            index += 1
+            continue
+        if char == "?":
+            parts.append("[^/]")
+            index += 1
+            continue
+        if char == "[":
+            end = index + 1
+            if end < length and pattern[end] in "!^":
+                end += 1
+            if end < length and pattern[end] == "]":
+                end += 1
+            while end < length and pattern[end] != "]":
+                end += 1
+            if end >= length:
+                parts.append(re.escape(char))
+                index += 1
+                continue
+            body = pattern[index + 1 : end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            parts.append("[" + body.replace("\\", "\\\\") + "]")
+            index = end + 1
+            continue
+        parts.append(re.escape(char))
+        index += 1
+    parts.append("$")
+    return "".join(parts)
+
+
+def _load_gitignore_patterns(
+    root: Path,
+) -> list[tuple[bool, bool, bool, re.Pattern[str]]] | None:
+    path = root / ".gitignore"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    patterns: list[tuple[bool, bool, bool, re.Pattern[str]]] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        negated = False
+        if line.startswith("!"):
+            negated = True
+            line = line[1:]
+        elif line.startswith("\\#") or line.startswith("\\!"):
+            line = line[1:]
+        if not line:
+            continue
+        dir_only = line.endswith("/")
+        if dir_only:
+            line = line[:-1]
+        if line.startswith("/"):
+            line = line[1:]
+        if not line:
+            continue
+        anchored = "/" in line
+        try:
+            regex = re.compile(_glob_to_regex(line))
+        except re.error:
+            return None
+        patterns.append((negated, dir_only, anchored, regex))
+    return patterns
+
+
+def _match_gitignore(
+    patterns: list[tuple[bool, bool, bool, re.Pattern[str]]],
+    rel_path: str,
+    is_dir: bool,
+) -> bool:
+    ignored = False
+    basename = rel_path.rsplit("/", 1)[-1]
+    for negated, dir_only, anchored, regex in patterns:
+        if dir_only and not is_dir:
+            continue
+        subject = rel_path if anchored else basename
+        if regex.match(subject):
+            ignored = not negated
+    return ignored
+
+
+def _gitignore_ignored(
+    patterns: list[tuple[bool, bool, bool, re.Pattern[str]]], rel_path: str
+) -> bool:
+    is_dir_query = rel_path.endswith("/")
+    rel = rel_path.strip("/")
+    if not rel:
+        return False
+    parts = rel.split("/")
+    for depth in range(1, len(parts)):
+        ancestor = "/".join(parts[:depth])
+        if _match_gitignore(patterns, ancestor, True):
+            return True
+    return _match_gitignore(patterns, rel, is_dir_query)
+
+
+def _gitignore_ignored_paths(root: Path, paths: set[str]) -> set[str] | None:
+    patterns = _load_gitignore_patterns(root)
+    if patterns is None:
+        return None
+    ignored: set[str] = set()
+    for path in sorted(paths):
+        candidates = [path]
+        if not path.endswith("/"):
+            candidates.append(path + "/")
+        if any(_gitignore_ignored(patterns, candidate) for candidate in candidates):
+            ignored.add(path.rstrip("/"))
+    return ignored
+
+
+def _git_ignored_paths(root: Path, paths: set[str]) -> set[str] | None:
     inputs: list[str] = []
     for path in sorted(paths):
         inputs.append(path)
@@ -347,15 +487,27 @@ def _git_ignored_paths(root: Path, paths: set[str]) -> set[str]:
             check=False,
         )
     except OSError:
-        return set()
+        return None
     if proc.returncode not in (0, 1):
-        return set()
+        return None
     ignored: set[str] = set()
     for line in proc.stdout.splitlines():
         value = line.strip()
         if value:
             ignored.add(value.rstrip("/"))
     return ignored
+
+
+def _ignored_paths(root: Path, paths: set[str]) -> tuple[set[str] | None, str]:
+    if not paths:
+        return set(), "not_needed"
+    git_ignored = _git_ignored_paths(root, paths)
+    if git_ignored is not None:
+        return git_ignored, "git"
+    fallback = _gitignore_ignored_paths(root, paths)
+    if fallback is None:
+        return None, "unavailable"
+    return fallback, "gitignore"
 
 
 def _compose_refs(code: str) -> list[tuple[str, str, list[str]]]:
@@ -430,10 +582,14 @@ def _scan_docs(
     docs: list[Path],
     make_targets: set[str],
     compose_services: dict[str, set[str]],
+    compose_failed: set[str],
     known_symbols: set[str],
-) -> list[dict[str, object]]:
+    warnings: list[str],
+) -> tuple[list[dict[str, object]], dict[str, int], str]:
     findings: list[dict[str, object]] = []
     seen: set[tuple[str, str, int, str]] = set()
+    skipped = {"docs": 0, "path_checks": 0, "compose_refs": 0}
+    warned_missing_compose: set[str] = set()
 
     def add(category: str, rel_file: str, line_no: int, target: str, detail: str) -> None:
         key = (category, rel_file, line_no, target)
@@ -452,7 +608,12 @@ def _scan_docs(
 
     for doc in docs:
         rel_file = doc.relative_to(root).as_posix()
-        lines = doc.read_text(encoding="utf-8", errors="replace").splitlines()
+        try:
+            lines = doc.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            warnings.append(f"문서 경고: {rel_file} 를 읽지 못해 건너뛴다: {exc}")
+            skipped["docs"] += 1
+            continue
         fence: str | None = None
         for line_no, line in enumerate(lines, 1):
             stripped = line.lstrip()
@@ -507,6 +668,16 @@ def _scan_docs(
                 for compose_file, subcommand, services in _compose_refs(code):
                     known_services = compose_services.get(compose_file)
                     if known_services is None:
+                        skipped["compose_refs"] += max(len(services), 1)
+                        if (
+                            compose_file not in compose_failed
+                            and compose_file not in warned_missing_compose
+                        ):
+                            warnings.append(
+                                f"compose 경고: 문서가 참조한 {compose_file} 을 판정할 수 없어 "
+                                "서비스 검사를 건너뛴다"
+                            )
+                            warned_missing_compose.add(compose_file)
                         continue
                     for service in services:
                         if service not in known_services:
@@ -540,14 +711,29 @@ def _scan_docs(
                         )
 
     unique_paths = {str(item["target"]) for item in findings if item["category"] == "path"}
-    ignored_paths = _git_ignored_paths(root, unique_paths)
+    ignored_paths, ignore_source = _ignored_paths(root, unique_paths)
+    if ignored_paths is None:
+        skipped["path_checks"] = sum(1 for item in findings if item["category"] == "path")
+        warnings.append(
+            "경고: git과 .gitignore 를 사용할 수 없어 저장소 경로 판정 "
+            f"{skipped['path_checks']}건을 건너뛴다"
+        )
+        return (
+            [item for item in findings if item["category"] != "path"],
+            skipped,
+            ignore_source,
+        )
     if not ignored_paths:
-        return findings
-    return [
-        item
-        for item in findings
-        if not (item["category"] == "path" and str(item["target"]).rstrip("/") in ignored_paths)
-    ]
+        return findings, skipped, ignore_source
+    return (
+        [
+            item
+            for item in findings
+            if not (item["category"] == "path" and str(item["target"]).rstrip("/") in ignored_paths)
+        ],
+        skipped,
+        ignore_source,
+    )
 
 
 def _waiver_key(item: dict[str, object]) -> tuple[str, str, str]:
@@ -593,7 +779,7 @@ def _print_human(payload: dict[str, object]) -> None:
     print(
         f"문서 실재성 검사: 문서 {stats['scanned_docs']}개, "
         f"어긋남 {stats['findings']}건, 신규 {stats['new_findings']}건, "
-        f"기준 면제 {stats['baseline_waivers']}건"
+        f"기준 면제 {stats['baseline_waivers']}건, 건너뜀 {stats['skipped_total']}건"
     )
     new_findings = payload["new_findings"]
     assert isinstance(new_findings, list)
@@ -601,6 +787,29 @@ def _print_human(payload: dict[str, object]) -> None:
         print(
             f"  [{item['category']}] {item['file']}:{item['line']} {item['target']} - {item['detail']}"
         )
+
+
+def _build_stats(
+    docs_count: int,
+    findings: list[dict[str, object]],
+    new_count: int,
+    baseline_waivers: int,
+    stale_count: int,
+    skipped: dict[str, int],
+) -> dict[str, object]:
+    skipped_total = skipped["docs"] + skipped["path_checks"] + skipped["compose_refs"]
+    return {
+        "scanned_docs": docs_count,
+        "findings": len(findings),
+        "new_findings": new_count,
+        "baseline_waivers": baseline_waivers,
+        "stale_baseline": stale_count,
+        "categories": _category_counts(findings),
+        "skipped_docs": skipped["docs"],
+        "skipped_path_checks": skipped["path_checks"],
+        "skipped_compose_refs": skipped["compose_refs"],
+        "skipped_total": skipped_total,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -628,9 +837,20 @@ def main(argv: list[str] | None = None) -> int:
 
     docs = _iter_docs(root)
     make_targets = _load_make_targets(root)
-    compose_services = _load_compose_services(root)
+    warnings: list[str] = []
+    compose_services, compose_failed = _load_compose_services(root, warnings)
     known_symbols = _load_known_symbols(root)
-    findings = _scan_docs(root, docs, make_targets, compose_services, known_symbols)
+    findings, skipped, ignore_source = _scan_docs(
+        root,
+        docs,
+        make_targets,
+        compose_services,
+        compose_failed,
+        known_symbols,
+        warnings,
+    )
+    for warning in warnings:
+        print(warning, file=sys.stderr)
     findings.sort(
         key=lambda item: (
             str(item["file"]),
@@ -647,14 +867,16 @@ def main(argv: list[str] | None = None) -> int:
             "version": 1,
             "baseline_path": str(baseline_path),
             "written": len({_waiver_key(item) for item in findings}),
-            "stats": {
-                "scanned_docs": len(docs),
-                "findings": len(findings),
-                "new_findings": 0,
-                "baseline_waivers": len({_waiver_key(item) for item in findings}),
-                "stale_baseline": 0,
-                "categories": _category_counts(findings),
-            },
+            "ignore_source": ignore_source,
+            "warnings": warnings,
+            "stats": _build_stats(
+                len(docs),
+                findings,
+                0,
+                len({_waiver_key(item) for item in findings}),
+                0,
+                skipped,
+            ),
             "findings": findings,
             "new_findings": [],
             "stale_baseline": [],
@@ -682,14 +904,16 @@ def main(argv: list[str] | None = None) -> int:
         "tool": "validate_doc_reality",
         "version": 1,
         "baseline_path": str(baseline_path),
-        "stats": {
-            "scanned_docs": len(docs),
-            "findings": len(findings),
-            "new_findings": len(new_findings),
-            "baseline_waivers": len(baseline_keys),
-            "stale_baseline": len(stale),
-            "categories": _category_counts(findings),
-        },
+        "ignore_source": ignore_source,
+        "warnings": warnings,
+        "stats": _build_stats(
+            len(docs),
+            findings,
+            len(new_findings),
+            len(baseline_keys),
+            len(stale),
+            skipped,
+        ),
         "findings": findings,
         "new_findings": new_findings,
         "stale_baseline": stale,

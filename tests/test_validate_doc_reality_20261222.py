@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import io
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -16,6 +20,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _make_fixture(root: Path) -> None:
+    _write(root / ".gitignore", "__pycache__/\n.venv/\n")
     _write(
         root / "Makefile",
         ".PHONY: build\n\nbuild:\n\t@echo build\n",
@@ -59,13 +64,25 @@ def _make_fixture(root: Path) -> None:
     )
 
 
-def _run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    root: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    run_env = None
+    if env is not None:
+        run_env = {**os.environ, **env}
+        run_env.pop("GIT_DIR", None)
+        run_env.pop("GIT_WORK_TREE", None)
     return subprocess.run(  # noqa: S603
         [sys.executable, str(SCRIPT), "--root", str(root), *args],
         text=True,
         capture_output=True,
         check=False,
+        env=run_env,
     )
+
+
+def _isolated_env(root: Path) -> dict[str, str]:
+    return {"GIT_CEILING_DIRECTORIES": str(root.parent)}
 
 
 def test_reports_all_four_categories_and_fails_on_new_mismatches(tmp_path: Path) -> None:
@@ -119,6 +136,7 @@ def test_baseline_waives_existing_and_only_new_mismatch_fails(tmp_path: Path) ->
 
 
 def test_ignore_marker_skips_same_and_previous_line(tmp_path: Path) -> None:
+    _write(tmp_path / ".gitignore", "# fixture\n")
     _write(tmp_path / "README.md", "# fixture\n")
     _write(
         tmp_path / "docs" / "ops" / "ignore.md",
@@ -138,6 +156,127 @@ def test_ignore_marker_skips_same_and_previous_line(tmp_path: Path) -> None:
     payload = json.loads(proc.stdout)
     paths = {item["target"] for item in payload["findings"] if item["category"] == "path"}
     assert paths == {"scripts/flagged_third.py"}
+
+
+def test_gitignore_fallback_matches_git_without_repository(tmp_path: Path) -> None:
+    _write(
+        tmp_path / ".gitignore",
+        "\n".join(
+            [
+                "dist/",
+                ".orca/",
+                "logs/",
+                "*.log",
+                "data/backups/**/*.sql",
+                "benchmarks/*.md",
+                "!benchmarks/keep.md",
+            ]
+        )
+        + "\n",
+    )
+    _write(
+        tmp_path / "docs" / "ops" / "ignore_fallback.md",
+        "\n".join(
+            [
+                "무시 대상: `frontend/dist/bundle.js`, `.orca/evidence/trace.json`, "
+                "`logs/app.log`, `data/backups/model.sql`, `data/backups/nested/model.sql`, "
+                "`benchmarks/drop.md`",
+                "보고 대상: `scripts/missing.py`, `benchmarks/keep.md`",
+                "",
+            ]
+        ),
+    )
+    proc = _run(tmp_path, "--json", env=_isolated_env(tmp_path))
+
+    assert proc.returncode == 1, proc.stderr
+    payload = json.loads(proc.stdout)
+    path_targets = {item["target"] for item in payload["findings"] if item["category"] == "path"}
+    assert path_targets == {"scripts/missing.py", "benchmarks/keep.md"}
+    assert payload.get("ignore_source") == "gitignore"
+    assert payload["stats"].get("skipped_path_checks") == 0
+
+
+def test_unjudgeable_ignore_skips_reporting_and_prints_count(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "docs" / "ops" / "no_ignore.md",
+        "누락 참조: `scripts/missing_one.py`, `scripts/missing_two.py`\n",
+    )
+    proc = _run(tmp_path, "--json", env=_isolated_env(tmp_path))
+
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    path_findings = [item for item in payload["findings"] if item["category"] == "path"]
+    assert path_findings == []
+    assert payload["stats"].get("skipped_path_checks") == 2
+    assert payload.get("ignore_source") == "unavailable"
+
+    human = _run(tmp_path, env=_isolated_env(tmp_path))
+    assert human.returncode == 0, human.stderr
+    assert "건너뜀 2건" in human.stdout
+
+
+def test_compose_yaml_parse_failure_warns_instead_of_silent_skip(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "docs" / "ops" / "compose_broken.md",
+        "서비스 기동: `docker compose up -d app`\n",
+    )
+    _write(tmp_path / "docker-compose.yml", "services:\n  app: [unclosed\n")
+    proc = _run(tmp_path, "--json", env=_isolated_env(tmp_path))
+
+    assert proc.returncode == 0, proc.stderr
+    assert "경고" in proc.stderr
+    assert "docker-compose.yml" in proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["stats"].get("skipped_compose_refs") == 1
+    assert any("docker-compose.yml" in item for item in payload.get("warnings", []))
+    assert not any(item["category"] == "compose_service" for item in payload["findings"])
+
+
+def test_git_archive_copy_matches_working_tree(tmp_path: Path) -> None:
+    archive_root = tmp_path / "archive"
+    archive_root.mkdir()
+    archive_proc = subprocess.run(  # noqa: S603
+        ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", "HEAD"],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    if archive_proc.returncode == 0 and archive_proc.stdout:
+        with tarfile.open(fileobj=io.BytesIO(archive_proc.stdout), mode="r:") as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(archive_root, filter="data")
+            else:
+                tar.extractall(archive_root)  # noqa: S202
+    else:
+        shutil.copytree(
+            REPO_ROOT,
+            archive_root,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(
+                ".git",
+                ".orca",
+                ".venv",
+                "node_modules",
+                "__pycache__",
+                ".pytest_cache",
+                ".mypy_cache",
+                ".ruff_cache",
+            ),
+        )
+
+    working = _run(REPO_ROOT, "--json")
+    copied = _run(archive_root, "--json")
+
+    assert working.returncode == 0, working.stdout + working.stderr
+    assert copied.returncode == 0, copied.stdout + copied.stderr
+    working_payload = json.loads(working.stdout)
+    copied_payload = json.loads(copied.stdout)
+    assert copied_payload["findings"] == working_payload["findings"]
+    assert copied_payload["new_findings"] == working_payload["new_findings"] == []
+    assert copied_payload["stale_baseline"] == working_payload["stale_baseline"]
+    assert copied_payload["stats"]["scanned_docs"] == working_payload["stats"]["scanned_docs"]
+    assert copied_payload["stats"]["categories"] == working_payload["stats"]["categories"]
+    assert copied_payload["stats"].get("skipped_total") == 0
+    assert working_payload["stats"].get("skipped_total") == 0
 
 
 def test_real_repo_scan_finishes_under_sixty_seconds_with_clean_baseline() -> None:
