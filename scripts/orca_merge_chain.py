@@ -1378,14 +1378,18 @@ def _cleanup_batch_attempt(repo: Path, attempt: dict[str, Any]) -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+BATCH_COMMIT_STEP_SECONDS = 1
+
+
 def _batch_base_timestamp(base_commit_ts: int, branch_count: int, now_ts: int) -> int:
     """묶음 병합 커밋 시각의 기준을 정합니다.
 
-    커밋 시각은 기준에서 1분씩 더해 정합니다. 직전 main 커밋만 기준으로 삼으면 묶음
-    병합이 이어질수록 실제 시각보다 뒤처지므로, 마지막 커밋이 현재 시각이 되게 합니다.
-    직전 커밋보다 앞선 시각은 쓰지 않습니다.
+    커밋 시각은 기준에서 1초씩 더해 순서를 만듭니다. 직전 main 커밋만 기준으로 삼으면
+    묶음 병합이 이어질수록 실제 시각보다 뒤처지므로, 마지막 커밋이 계획 시각이 되게
+    합니다. 직전 커밋보다 앞선 시각은 쓰지 않으며, 그때 생기는 몇 초의 차이는 병합 전
+    전량 시험이 도는 동안 지나갑니다.
     """
-    return max(base_commit_ts, now_ts - branch_count * 60)
+    return max(base_commit_ts, now_ts - branch_count * BATCH_COMMIT_STEP_SECONDS)
 
 
 def _simulate_batch_attempt(
@@ -1439,7 +1443,7 @@ def _simulate_batch_attempt(
             except ChainError:
                 _git(wt, "merge", "--abort")
                 raise
-            ts = base_ts + (len(attempt["steps"]) + 1) * 60
+            ts = base_ts + (len(attempt["steps"]) + 1) * BATCH_COMMIT_STEP_SECONDS
             commit_date = f"{ts} +0000"
             commit = _git(
                 wt,

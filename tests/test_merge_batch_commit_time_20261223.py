@@ -63,13 +63,13 @@ def test_batch_merge_commits_use_current_time_when_main_is_old(
         int(value) for value in _git(repo, "log", "--merges", "--format=%ct", "main").stdout.split()
     ]
     assert len(stamps) == 2
-    assert stamps[0] - stamps[1] == 60
+    assert stamps[0] - stamps[1] == 1
     assert started <= stamps[0] <= finished
 
 
 @pytest.mark.parametrize(
     ("base_ts", "count", "now", "expected"),
-    [(1_000, 3, 100_000, 99_820), (100_000, 3, 100_010, 100_000), (200_000, 1, 100_000, 200_000)],
+    [(1_000, 3, 100_000, 99_997), (99_999, 3, 100_000, 99_999), (200_000, 1, 100_000, 200_000)],
 )
 def test_batch_base_timestamp_never_goes_before_base(
     base_ts: int, count: int, now: int, expected: int
@@ -78,3 +78,14 @@ def test_batch_base_timestamp_never_goes_before_base(
     from scripts.orca_merge_chain import _batch_base_timestamp
 
     assert _batch_base_timestamp(base_ts, count, now) == expected
+
+
+@pytest.mark.parametrize("gap", [0, 1, 10, 600])
+@pytest.mark.parametrize("count", [1, 3, 8])
+def test_last_batch_commit_is_at_most_a_few_seconds_after_planning(gap: int, count: int) -> None:
+    """직전 main 커밋이 방금 만들어졌어도 마지막 커밋 시각은 브랜치 수(초)만큼만 앞섭니다."""
+    from scripts.orca_merge_chain import BATCH_COMMIT_STEP_SECONDS, _batch_base_timestamp
+
+    now = 1_800_000_000
+    last = _batch_base_timestamp(now - gap, count, now) + count * BATCH_COMMIT_STEP_SECONDS
+    assert now <= last <= now + max(0, count - gap)
