@@ -210,6 +210,104 @@ def _append_promotion_audit(
         handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def append_promotion_audit(
+    *,
+    model_name: str,
+    version: str,
+    result: str,
+    verdict_file_hash: str = "",
+    artifact_hashes: dict[str, str] | None = None,
+    rejection_reasons: list[str] | None = None,
+    action: str | None = None,
+    details: dict[str, Any] | None = None,
+    audit_log_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """승격 판정·동작을 기존 JSON Lines 감사 로그에 append 합니다.
+
+    기존 `_append_promotion_audit` 의 필수 필드를 유지하고, 자동 승격 엔진처럼
+    추가 맥락이 필요한 호출부는 `action`, `details` 를 선택적으로 덧붙입니다.
+    """
+    path = Path(audit_log_path) if audit_log_path is not None else AUDIT_LOG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry: dict[str, Any] = {
+        "timestamp": utcnow().isoformat(),
+        "model_name": model_name,
+        "version": version,
+        "verdict_file_hash": verdict_file_hash,
+        "artifact_hashes": dict(artifact_hashes or {"challenger": "", "champion": ""}),
+        "result": result,
+        "rejection_reasons": list(rejection_reasons or []),
+    }
+    if action:
+        entry["action"] = action
+    if details:
+        entry["details"] = details
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    return entry
+
+
+def read_promotion_audit(audit_log_path: Path | str | None = None) -> list[dict[str, Any]]:
+    """기존 감사 로그를 줄 단위로 읽습니다. 깨진 줄은 건너뜁니다."""
+    path = Path(audit_log_path) if audit_log_path is not None else AUDIT_LOG_PATH
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            entries.append(parsed)
+    return entries
+
+
+def write_paired_verdict(
+    model_name: str,
+    version: str,
+    *,
+    verdict: str,
+    champion_version: str,
+    champion_checksum: str = "",
+    challenger_checksum: str = "",
+    sample_hash: str = "",
+    code_commit: str = "",
+    decided_at: str | None = None,
+    evidence: str = "",
+    extra: dict[str, Any] | None = None,
+    registry_dir: Path | str = REGISTRY_ROOT,
+) -> Path:
+    """paired_verdict.json 을 create-verdict 와 같은 규격으로 원자적으로 기록합니다."""
+    path = _paired_verdict_path(model_name, version, registry_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "verdict": verdict,
+        "champion_version": champion_version,
+        "challenger_version": version,
+        "champion_checksum": champion_checksum,
+        "challenger_checksum": challenger_checksum,
+        "sample_hash": sample_hash,
+        "code_commit": code_commit,
+        "decided_at": decided_at or utcnow().isoformat(),
+        "evidence": evidence,
+    }
+    for key, value in (extra or {}).items():
+        if key not in payload:
+            payload[key] = value
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 def read_paired_verdict(
     model_name: str,
     version: str,
@@ -225,16 +323,22 @@ def read_paired_verdict(
         return None
 
 
-def latest_version(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> str:
+def list_versions(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> list[str]:
+    """등록된 버전 디렉터리를 최신순으로 돌려줍니다."""
     model_path = Path(registry_dir, model_name)
     if not model_path.exists():
-        raise FileNotFoundError(f"학습 아티팩트가 없습니다: {model_name}")
-    versions = sorted(
-        p.name for p in model_path.iterdir() if p.is_dir() and p.name.startswith("v_")
+        return []
+    return sorted(
+        (p.name for p in model_path.iterdir() if p.is_dir() and p.name.startswith("v_")),
+        reverse=True,
     )
+
+
+def latest_version(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> str:
+    versions = list_versions(model_name, registry_dir)
     if not versions:
         raise FileNotFoundError(f"학습 아티팩트가 없습니다: {model_name}")
-    return versions[-1]
+    return versions[0]
 
 
 def check_promotion_criteria(
