@@ -622,3 +622,138 @@ def test_spec_price_no_prediction_detail_renders_type_and_reason_only():
     assert "$('#res-prediction-not-applicable').removeClass('hidden')" in block
     assert "$('#res-prediction-not-applicable-family').text(notice.method_family" in block
     assert "$('#res-prediction-not-applicable-message').text(notice.message" in block
+
+
+def test_floor_miss_risk_detail_renders_next_to_ai_prediction_from_server_values():
+    """상세 화면은 AI 예측가 옆에 하한 미달 위험 비율·완화 참고 금액·근거를 서버 값으로 그린다."""
+    source = Path("src/app/templates/bids/detail.html").read_text(encoding="utf-8")
+    assert 'id="res-floor-miss-risk"' in source
+    assert 'id="res-restricted-floor-miss-risk"' in source
+    assert "function renderFloorMissRisk(prefix, prediction)" in source
+    start = source.index("function renderFloorMissRisk(prefix, prediction)")
+    end = source.index("function renderScoreRequirement(data)", start)
+    block = source[start:end]
+    assert "prediction.floor_miss_risk" in block
+    assert "risk.risk_percent" in block
+    assert "risk.risk_reduced_amount" in block
+    assert "risk.basis" in block
+    assert "risk.notice" in block
+    assert "risk.reference_amount" in block
+    assert "risk.predicted_rate_percent" in block
+    assert "risk.risk_reduced_rate_percent" in block
+    assert "risk.amounts_hidden" in block
+    assert "renderFloorMissRisk('res-floor-miss-risk', prediction)" in source
+    assert "renderFloorMissRisk('res-restricted-floor-miss-risk', prediction)" in source
+    assert "낙찰하한 미달 위험" in source
+    assert "과거 예정가격 변동 반영 위험 완화 참고 금액" in source
+    for element_id in (
+        "res-floor-miss-risk-predicted-rate",
+        "res-floor-miss-risk-predicted-amount",
+        "res-floor-miss-risk-rate",
+        "res-floor-miss-risk-reference-amount",
+        "res-floor-miss-risk-premise",
+        "res-restricted-floor-miss-risk-predicted-rate",
+        "res-restricted-floor-miss-risk-predicted-amount",
+        "res-restricted-floor-miss-risk-rate",
+        "res-restricted-floor-miss-risk-reference-amount",
+        "res-restricted-floor-miss-risk-premise",
+    ):
+        assert f'id="{element_id}"' in source
+    assert "나라장터에 공개된 기초금액과 같을 때의 금액이며" in source
+    assert "공개된 기초금액에 이 비율을 곱해야 합니다" in source
+
+
+@pytest.mark.e2e
+async def test_floor_miss_risk_browser_shows_rates_premise_and_hides_when_unavailable(
+    authenticated_page: Page,
+    live_server_url: str,
+    e2e_db_session: Session,
+    core4_journey_bids: dict[str, BidAnnouncement],
+) -> None:
+    """실제 브라우저에서 위험 비율·비율·금액·표본 근거·전제 문구를 확인하고 숨김 조건을 검증합니다."""
+    from decimal import Decimal
+
+    from src.app.models.prearng_prices import InstitutionSajeongRateStat
+
+    visible_bid = core4_journey_bids["dispatch"]
+    visible_bid.raw_data = {
+        **(visible_bid.raw_data or {}),
+        "sucsfbidMthdCd": "낙030001",
+        "asignBdgtAmt": 400_000_000,
+    }
+    thin_bid = core4_journey_bids["security"]
+    thin_bid.dminstt_nm = "표본부족기관"
+    thin_bid.raw_data = {
+        **(thin_bid.raw_data or {}),
+        "sucsfbidMthdCd": "낙030001",
+        "asignBdgtAmt": 400_000_000,
+    }
+    no_budget_bid = core4_journey_bids["sanitation"]
+    no_budget_raw = dict(no_budget_bid.raw_data or {})
+    no_budget_raw.pop("asignBdgtAmt", None)
+    no_budget_raw.pop("bdgtAmt", None)
+    no_budget_raw["sucsfbidMthdCd"] = "낙030001"
+    no_budget_bid.raw_data = no_budget_raw
+
+    stat = InstitutionSajeongRateStat(
+        scope="institution",
+        institution_name="테스트 수요기관",
+        category="Servc",
+        window_days=1095,
+        sample_count=60,
+        min_rate=Decimal("99.8000"),
+        max_rate=Decimal("101.4000"),
+        p10_rate=Decimal("100.0000"),
+        p50_rate=Decimal("100.3000"),
+        p90_rate=Decimal("100.8000"),
+        rebuilt_at=utcnow(),
+    )
+    e2e_db_session.add(stat)
+    e2e_db_session.commit()
+    try:
+        await authenticated_page.goto(f"{live_server_url}/bids/{visible_bid.id}/")
+        await _open_price_tab(authenticated_page)
+        await authenticated_page.locator("#btn-recalculate").click()
+
+        risk = authenticated_page.locator("#res-floor-miss-risk")
+        await expect(risk).to_be_visible(timeout=30000)
+        await expect(authenticated_page.locator("#res-floor-miss-risk-percent")).to_contain_text(
+            "%"
+        )
+        await expect(
+            authenticated_page.locator("#res-floor-miss-risk-predicted-rate")
+        ).to_contain_text("%")
+        await expect(authenticated_page.locator("#res-floor-miss-risk-rate")).to_contain_text("%")
+        await expect(authenticated_page.locator("#res-floor-miss-risk-amount")).to_contain_text("₩")
+        await expect(
+            authenticated_page.locator("#res-floor-miss-risk-predicted-amount")
+        ).to_contain_text("₩")
+        premise = authenticated_page.locator("#res-floor-miss-risk-premise")
+        await expect(premise).to_contain_text("기준 금액")
+        await expect(premise).to_contain_text("나라장터에 공개된 기초금액과 같을 때의 금액이며")
+        await expect(premise).to_contain_text("공개된 기초금액에 이 비율을 곱해야 합니다")
+        basis = authenticated_page.locator("#res-floor-miss-risk-basis")
+        await expect(basis).to_contain_text("60건")
+        await expect(basis).to_contain_text("1095")
+
+        await authenticated_page.set_viewport_size({"width": 390, "height": 844})
+        overflow = await authenticated_page.evaluate(
+            "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+        )
+        assert overflow <= 1, overflow
+        assert await risk.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+        await authenticated_page.goto(f"{live_server_url}/bids/{thin_bid.id}/")
+        await _open_price_tab(authenticated_page)
+        await authenticated_page.locator("#btn-recalculate").click()
+        await expect(authenticated_page.locator("#prediction-result")).to_be_visible(timeout=30000)
+        await expect(authenticated_page.locator("#res-floor-miss-risk")).to_be_hidden()
+
+        await authenticated_page.goto(f"{live_server_url}/bids/{no_budget_bid.id}/")
+        await _open_price_tab(authenticated_page)
+        await authenticated_page.locator("#btn-recalculate").click()
+        await expect(authenticated_page.locator("#prediction-result")).to_be_visible(timeout=30000)
+        await expect(authenticated_page.locator("#res-floor-miss-risk")).to_be_hidden()
+    finally:
+        e2e_db_session.delete(stat)
+        e2e_db_session.commit()

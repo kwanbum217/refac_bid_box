@@ -752,6 +752,39 @@ class NonPriceScoreItem(BaseModel):
     score: str = Field(..., description="환산 점수(지수 표기 없는 문자열)")
 
 
+class FloorMissRiskNotice(BaseModel):
+    """AI 예측가의 낙찰하한 미달 위험과 예정가격 변동 반영 완화 참고 금액."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    risk_percent: float = Field(..., description="현재 AI 예측가의 낙찰하한 미달 위험 비율 (%)")
+    risk_reduced_amount: int = Field(
+        ..., description="과거 예정가격 변동을 반영해 위험을 낮춘 참고 금액 (원)"
+    )
+    risk_reduced_risk_percent: float = Field(..., description="완화 금액의 잔여 미달 위험 비율 (%)")
+    target_risk_percent: float = Field(..., description="완화 금액이 목표한 잔여 위험 비율 (%)")
+    reference_amount: int = Field(..., description="비율과 금액 계산의 기준이 된 금액 (원)")
+    predicted_rate_percent: float = Field(
+        ..., description="기준 금액 대비 현재 AI 예측가 비율 (%, 둘째 자리 내림)"
+    )
+    risk_reduced_rate_percent: float = Field(
+        ..., description="기준 금액 대비 위험 완화 금액 비율 (%, 셋째 자리 올림)"
+    )
+    amounts_hidden: bool = Field(
+        False, description="단가 공고 등 금액 단위가 달라 화면에서 금액 표시를 숨길지 여부"
+    )
+    sample_count: int = Field(..., description="위험 계산에 쓴 사정률 표본 수")
+    window_days: int = Field(..., description="사정률 집계 기간 (일)")
+    scope: str = Field(..., description="분포 출처: institution 또는 method")
+    scope_label: str = Field(..., description="분포 출처 표시명")
+    method_code: str = Field(..., description="공고 낙찰방법 코드")
+    lwlt_rate: float = Field(..., description="공고 낙찰하한율 (%)")
+    period_start: str | None = Field(None, description="집계 기간 시작일 (YYYY-MM-DD)")
+    period_end: str | None = Field(None, description="집계 기간 종료일 (YYYY-MM-DD)")
+    basis: str = Field(..., description="표본 수와 집계 기간을 포함한 근거 문장")
+    notice: str = Field(..., description="위험 완화 금액의 한계 안내 문장")
+
+
 class RecommendationPrediction(BaseModel):
     """AI 예측가와 근거 재료(대체 여부, 발주처 과거 낙찰률·표본 수)."""
 
@@ -783,6 +816,9 @@ class RecommendationPrediction(BaseModel):
     floor_applied: bool = Field(False, description="낙찰하한율 하한 규칙 적용 여부")
     floor_rate: float | None = Field(None, description="적용한 공고 낙찰하한율 (%)")
     floor_notice: str | None = Field(None, description="낙찰하한율 하한 적용 안내")
+    floor_miss_risk: FloorMissRiskNotice | None = Field(
+        None, description="낙찰하한 미달 위험 비율과 위험 완화 참고 금액"
+    )
     raw_prediction_rate: float | None = Field(
         None, description="하한 규칙 적용 전 모델 계산 낙찰률 (%)"
     )

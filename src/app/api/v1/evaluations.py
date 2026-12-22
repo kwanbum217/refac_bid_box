@@ -70,6 +70,7 @@ from src.app.schemas.evaluations import (
     EvaluationSnapshotCreate,
     EvaluationSnapshotResponse,
     EvidenceMetadata,
+    FloorMissRiskNotice,
     MemberBidRecommendation,
     NegotiationPricePredictionNotice,
     NegotiationRateDistribution,
@@ -201,6 +202,7 @@ from src.app.services.evaluation_scoring import (
     invert_lowest_bid_rate,
     resolve_price_compensation,
 )
+from src.app.services.floor_miss_risk import build_floor_miss_risk
 from src.app.services.home_summary import load_serving_accuracy
 from src.app.services.method_reclass_store import (
     MethodReclassification,
@@ -3340,6 +3342,20 @@ def recommend_evaluation(
         and not negotiation_prediction_excluded
         else None
     )
+    if prediction is not None and prediction.optimal_price is not None:
+        floor_miss_risk = build_floor_miss_risk(
+            session=db,
+            institution_name=bid.dminstt_nm,
+            category=bid.category,
+            base_amount=bid.resolved_base_amount,
+            predicted_price=prediction.optimal_price,
+            raw_data=raw_data,
+            bid_name=bid.bid_ntce_nm,
+        )
+        if floor_miss_risk is not None:
+            prediction = prediction.model_copy(
+                update={"floor_miss_risk": FloorMissRiskNotice(**floor_miss_risk)}
+            )
     prediction_not_applicable_notice = (
         PredictionNotApplicableNotice(**not_applicable.as_detail())
         if not_applicable is not None
