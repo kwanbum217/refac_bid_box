@@ -2961,6 +2961,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/servc_core4_excess_target_20261223.md
+  date: '2026-12-23'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/servc_failed_bid_design_20260929.md
   date: '2026-09-29'
   topic: 모델·예측
