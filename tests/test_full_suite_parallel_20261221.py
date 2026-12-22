@@ -117,11 +117,14 @@ def test_default_parallel_actually_runs_workers(tmp_path: Path):
             "import os\n"
             "from pathlib import Path\n\n"
             f"def test_probe_{index}():\n"
-            "    with Path(os.environ['XDIST_WORKER_LOG']).open('a', encoding='utf-8') as h:\n"
-            "        h.write(os.environ.get('PYTEST_XDIST_WORKER', 'main') + '\\n')\n",
+            "    Path(os.environ['XDIST_WORKER_PROBE_DIR'], "
+            f"'probe_{index}.log').write_text(\n"
+            "        os.environ.get('PYTEST_XDIST_WORKER', 'main') + '\\n', encoding='utf-8'\n"
+            "    )\n",
             encoding="utf-8",
         )
-    worker_log = tmp_path / "workers.log"
+    worker_dir = tmp_path / "workers"
+    worker_dir.mkdir()
     pythonpath_entries = [str(REPO_ROOT / "tests"), str(REPO_ROOT)]
     existing_pythonpath = os.environ.get("PYTHONPATH")
     if existing_pythonpath:
@@ -129,7 +132,7 @@ def test_default_parallel_actually_runs_workers(tmp_path: Path):
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST_")}
     env.update(
         {
-            "XDIST_WORKER_LOG": str(worker_log),
+            "XDIST_WORKER_PROBE_DIR": str(worker_dir),
             "PYTEST_XDIST_WORKERS": "2",
             "PYTHONPATH": os.pathsep.join(pythonpath_entries),
         }
@@ -156,7 +159,11 @@ def test_default_parallel_actually_runs_workers(tmp_path: Path):
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    workers = [line for line in worker_log.read_text(encoding="utf-8").splitlines() if line]
+    workers = []
+    for path in sorted(worker_dir.glob("probe_*.log")):
+        value = path.read_text(encoding="utf-8").strip()
+        if value:
+            workers.append(value)
     assert len(workers) == 4
     assert any(worker != "main" for worker in workers)
     assert len(set(workers)) == 2
