@@ -6,9 +6,11 @@
 (설계 A안 + B3, T1·T2·T3·T6)의 구현입니다.
 
 흐름:
-1. 모집단 선정 - `scripts.reclass_batch.iter_core4_candidates`. 최근 3일(당일 +
-   유예 2일) 공고 중 4개 업종 적격심사 공고의 최신 차수. 첨부 URL 이 없는 공고도
-   포함합니다.
+1. 모집단 선정 - `scripts.reclass_batch.iter_core4_daily_candidates`. 최근 3일(당일 +
+   유예 2일) 공고 중 4개 업종 적격심사 공고(`iter_core4_candidates`)와 추가 유형
+   낙030022·낙030004 공고(`iter_core4_extra_candidates`)의 최신 차수. 첨부 URL 이
+   없는 공고도 포함합니다. 기존 커버리지 분모는 `iter_core4_candidates` 그대로이고,
+   추가 유형 잔량은 `extra_core4_backlog` 로 따로 보고합니다.
 2. 이미 판정됨 - 현 `RULE_VERSION` 행이 있는 (공고번호, 차수)는 건너뜁니다.
 3. 판정 - `scripts.reclass_batch.process_notice` 재사용. 첨부 URL 이 아예 없으면
    내려받기 없이 `undetermined`(사유 `no_attachment_url`)로 기록합니다.
@@ -121,16 +123,16 @@ def count_pending_core4_candidates(
     *,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """판정 창의 4개 업종 후보 중 현 규칙 버전 미판정 건수를 셉니다.
+    """판정 창의 4개 업종 후보(추가 유형 포함) 중 현 규칙 버전 미판정 건수를 셉니다.
 
-    `_run_judge_daily` 와 같은 모집단(`iter_core4_candidates`)과 같은 판정 이력
-    (`find_judged_notice_keys`, 현 `RULE_VERSION`)을 써서, 남은 후보가 0건이면
+    `_run_judge_daily` 와 같은 모집단(`iter_core4_daily_candidates`)과 같은 판정
+    이력(`find_judged_notice_keys`, 현 `RULE_VERSION`)을 써서, 남은 후보가 0건이면
     판정 작업을 부르지 않도록 합니다.
     """
     from scripts import reclass_batch as batch
 
     since = judge_daily_since(now)
-    candidates = batch.iter_core4_candidates(db, since=since)
+    candidates = batch.iter_core4_daily_candidates(db, since=since)
     judged_keys = batch.find_judged_notice_keys(
         db,
         [(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates],
@@ -227,6 +229,13 @@ def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
             f"연속 실패 {JUDGE_DAILY_MAX_CONSECUTIVE_FAILURES}건에서 중단했습니다. "
             "다음 실행 전에 원인을 확인하십시오."
         )
+    extra_backlog = result.get("extra_core4_backlog")
+    if isinstance(extra_backlog, Mapping) and int(extra_backlog.get("population") or 0) > 0:
+        lines.append(
+            f"추가 유형(낙030022·낙030004) 미판정 "
+            f"{int(extra_backlog.get('unjudged') or 0):,}건 · "
+            f"24시간 초과 {int(extra_backlog.get('overdue_24h') or 0):,}건"
+        )
     if reason == "backlog_not_decreasing":
         lines.append("24시간을 넘긴 미판정 잔량이 줄지 않았습니다.")
     if result.get("failure_log"):
@@ -254,7 +263,8 @@ def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
         [
             "",
             "지연 확인: uv run python scripts/report_judge_freshness.py",
-            "수동 백필: uv run python scripts/reclass_batch.py --core4-dry-run",
+            "수동 백필: uv run python scripts/reclass_batch.py --core4-backfill "
+            "--since YYYY-MM-DD --until YYYY-MM-DD",
             "절차 문서: docs/ops/judge_daily_loop.md",
         ]
     )
@@ -281,10 +291,55 @@ def _backlog_report(db: Any, *, now: datetime) -> dict[str, Any]:
     )
 
 
+def _extra_backlog_report(db: Any, *, now: datetime) -> dict[str, Any]:
+    """추가 유형(낙030022·낙030004) 잔량을 기존 분모와 따로 셉니다."""
+    from datetime import timedelta
+
+    from scripts import reclass_batch as batch
+
+    days = max(1, int(JUDGE_DAILY_BACKLOG_WINDOW_DAYS))
+    since = now - timedelta(days=days)
+    candidates = batch.iter_core4_extra_candidates(db, since=since)
+    keys = [(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates]
+    judged_keys = batch.find_judged_notice_keys(
+        db,
+        keys,
+        rule_version=batch.RULE_VERSION,
+    )
+    unjudged = [
+        target
+        for target in candidates
+        if (target.bid_ntce_no, target.bid_ntce_ord) not in judged_keys
+    ]
+    overdue = 0
+    max_delay = 0.0
+    for target in unjudged:
+        if target.bid_ntce_dt is None:
+            continue
+        dt = target.bid_ntce_dt
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(UTC).replace(tzinfo=None)
+        hours = round((now - dt).total_seconds() / 3600, 1)
+        max_delay = max(max_delay, hours)
+        if hours >= 24:
+            overdue += 1
+    population = len(candidates)
+    return {
+        "window_days": days,
+        "since": since.isoformat(timespec="seconds"),
+        "population": population,
+        "judged": population - len(unjudged),
+        "unjudged": len(unjudged),
+        "overdue_24h": overdue,
+        "max_delay_hours": round(max_delay, 1),
+    }
+
+
 def _run_judge_daily(
     db: Any,
     *,
     since: datetime,
+    until: datetime | None = None,
     text_cache: Any,
     work_dir: Path,
     runtime_dir: Path,
@@ -298,14 +353,18 @@ def _run_judge_daily(
 ) -> dict[str, Any]:
     """판정 창의 새 공고를 골라 판정·적재하고 집계를 돌려줍니다.
 
-    DB 세션·텍스트 저장소·내려받기를 호출부가 주입하므로 시험이 네트워크와 운영
-    DB 없이 같은 경로를 확인할 수 있습니다.
+    모집단은 기존 4개 업종 적격심사(`iter_core4_candidates`)에 추가 유형
+    (`iter_core4_extra_candidates`)을 더합니다. 지연 집계는 기존 분모와 분리해
+    별도 필드로 보고합니다.
     """
     from scripts import load_method_reclass
     from scripts import reclass_batch as batch
 
     moment = _naive_utc(now or utcnow())
-    candidates = batch.iter_core4_candidates(db, since=since)
+    candidates = batch.iter_core4_daily_candidates(db, since=since, until=until)
+    extra_candidates = batch.iter_core4_extra_candidates(db, since=since, until=until)
+    extra_count = len(extra_candidates)
+    core4_count = max(0, len(candidates) - extra_count)
     judged_keys = batch.find_judged_notice_keys(
         db,
         [(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates],
@@ -398,6 +457,7 @@ def _run_judge_daily(
         else None
     )
     backlog = _backlog_report(db, now=moment)
+    extra_backlog = _extra_backlog_report(db, now=moment)
     coverage: dict[str, Any] | None = None
     coverage_error: dict[str, str] | None = None
     try:
@@ -412,6 +472,8 @@ def _run_judge_daily(
         "status": status,
         "since": since.isoformat(timespec="seconds"),
         "candidates": len(candidates),
+        "core4_candidates": core4_count,
+        "extra_candidates": extra_count,
         "skipped_existing": skipped_existing,
         "pending": len(pending),
         "judged": len(records),
@@ -428,6 +490,7 @@ def _run_judge_daily(
         "unjudged": backlog["unjudged"],
         "overdue_24h": backlog["overdue_24h"],
         "max_delay_hours": backlog["max_delay_hours"],
+        "extra_core4_backlog": extra_backlog,
     }
     if coverage is not None:
         result["key_coverage"] = coverage
@@ -436,6 +499,40 @@ def _run_judge_daily(
     if failures:
         result["error"] = _failure_reason(failures, stopped=stopped)
     return result
+
+
+def run_core4_backfill(
+    db: Any,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+    text_cache: Any,
+    work_dir: Path,
+    download: Callable[[str], bytes | None],
+    runtime_dir: Path | None = None,
+    extractor: Any = None,
+    judge: Any = None,
+    limit: int = 0,
+    max_files: int | None = None,
+    max_consecutive_failures: int = JUDGE_DAILY_MAX_CONSECUTIVE_FAILURES,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """기간을 지정한 1회 백필입니다. 일일 판정과 같은 경로로 판정·적재합니다."""
+    return _run_judge_daily(
+        db,
+        since=since,
+        until=until,
+        text_cache=text_cache,
+        work_dir=work_dir,
+        runtime_dir=JUDGE_DAILY_RUNTIME_DIR if runtime_dir is None else runtime_dir,
+        download=download,
+        extractor=extractor,
+        judge=judge,
+        limit=limit,
+        max_files=max_files,
+        max_consecutive_failures=max_consecutive_failures,
+        now=now,
+    )
 
 
 def _run_judge_daily_thread() -> dict[str, Any]:

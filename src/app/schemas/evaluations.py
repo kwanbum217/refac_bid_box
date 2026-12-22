@@ -782,6 +782,17 @@ class RecommendationPrediction(BaseModel):
     uncertainty_warning: str | None = Field(None, description="불확실성 안내 및 경고 메시지")
 
 
+class RestrictedLowestPriceNotice(BaseModel):
+    """제한적최저가(낙찰하한율) 차단 응답에서 예측가를 표시할 때 쓰는 서버 판정."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    method_family: str = Field(..., description="낙찰방법 계열명")
+    method_reclass_verdict: str | None = Field(
+        None, description="저장된 첨부 원문 재분류 판정. 판정이 없으면 None"
+    )
+
+
 class ParticipantCountStats(BaseModel):
     """발주처 과거 참가업체 수(prtcptCnum) 요약. 금액 산식에는 넣지 않는다."""
 
@@ -945,6 +956,10 @@ class EvaluationRecommendResponse(BaseModel):
         None, description="적용 별표 정량평가 배점표"
     )
     prediction: RecommendationPrediction | None = Field(None, description="AI 예측가와 근거 재료")
+    restricted_lowest_price: RestrictedLowestPriceNotice | None = Field(
+        None,
+        description="제한적최저가(낙찰하한율) 공고 차단 응답의 예측가 표시 판정. 해당 없으면 None",
+    )
     price_bounds: RecommendationPriceBounds | None = Field(None, description="최저가·최상가 구간")
     member_bid: MemberBidRecommendation | None = Field(
         None, description="보완 투찰률 기반 내 조건 추천 투찰가. 하한율 미상이면 unverifiable"
