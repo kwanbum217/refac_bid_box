@@ -20,9 +20,11 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
@@ -3892,6 +3894,10 @@ RAG_STATS_WARM_CLAIM_KEY = "bidbox:schedule:rag_stats_warm_claim"
 # 수집 뒤 훅이 큐에 넣는 작업 이름. worker.WorkerSettings.functions 의 함수 이름과
 # 같아야 arq 가 실행합니다.
 RAG_STATS_WARM_JOB_NAME = "warm_rag_region_stats_task"
+# 예열 스레드가 취소 신호를 확인할 수 있게 실행 스레드에 심는 중단 플래그입니다.
+_warm_stop_event: ContextVar[threading.Event | None] = ContextVar(
+    "warm_rag_stats_stop_event", default=None
+)
 
 
 async def _enqueue_rag_stats_warm(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -3927,9 +3933,17 @@ def _warm_rag_stats_thread() -> dict[str, Any]:
 
     session = SessionLocal()
     try:
-        return warm_rag_region_stats(session)
+        return warm_rag_region_stats(session, stop_event=_warm_stop_event.get())
     finally:
         session.close()
+
+
+def _run_warm_thread_with_stop(stop_event: threading.Event) -> dict[str, Any]:
+    token = _warm_stop_event.set(stop_event)
+    try:
+        return _warm_rag_stats_thread()
+    finally:
+        _warm_stop_event.reset(token)
 
 
 async def _run_rag_stats_warm() -> dict[str, Any]:
@@ -3956,8 +3970,38 @@ async def _run_rag_stats_warm() -> dict[str, Any]:
             claim.status.value,
         )
 
+    loop = asyncio.get_running_loop()
+    stop_event = threading.Event()
+    done = asyncio.Event()
+    holder: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            holder["outcome"] = _run_warm_thread_with_stop(stop_event)
+        except BaseException as exc:
+            holder["error"] = exc
+        finally:
+            loop.call_soon_threadsafe(done.set)
+
     try:
-        outcome = await asyncio.to_thread(_warm_rag_stats_thread)
+        loop.run_in_executor(None, _runner)
+        try:
+            await done.wait()
+        except asyncio.CancelledError:
+            # to_thread 와 달리 실행 중 스레드는 취소되지 않습니다. 다음 질문을
+            # 시작하지 않도록 중단 신호를 주고, 현재 질문이 끝나 스레드가 종료된
+            # 뒤에만 선점 키를 풀어 다음 회차와 겹쳐 돌지 않게 합니다.
+            stop_event.set()
+            while not done.is_set():
+                try:
+                    await done.wait()
+                except asyncio.CancelledError:
+                    continue
+            raise
+        error = holder.get("error")
+        if error is not None:
+            raise error
+        outcome = holder["outcome"]
     except Exception as exc:
         logger.exception("시·도 용역 통계 예열 실패")
         return {"status": "failed", **safe_error(exc)}
