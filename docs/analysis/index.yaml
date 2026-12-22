@@ -2095,7 +2095,7 @@ documents:
   topic: KB·RAG
   status: active
   superseded_by: ''
-  note: ''
+  note: '재작업: CPU 단위 정정(25%=0.25코어, 14코어 VM), API 통계(databaseSize 24.30GB·used 18.29GB·문서 8,519,257·대기 0) 반영, 소량 증분 색인 지연 원인(prefixSearch indexingTime·word prefix 후처리 91.3%) 절과 원인별 개선안 표 추가'
 - path: docs/analysis/member_recommended_price_20261116.md
   date: '2026-11-16'
   topic: 모델·예측
