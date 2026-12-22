@@ -114,6 +114,7 @@ from src.app.services.method_reclass_store import (
     lookup_method_reclassifications,
     reclass_verdict_and_rule_key,
 )
+from src.app.services.prediction_applicability import negotiation_price_prediction
 from src.app.services.report import charts as report_charts
 from src.app.services.report.notice_facts import (
     NoticeNotFoundError,
@@ -375,6 +376,10 @@ def bid_list(
             attachment_regimes=attachment_regimes,
             method_reclassifications=method_reclassifications,
         ),
+        "negotiation_price_badges": bid_queries.negotiation_price_badge_rates(
+            page_obj.object_list,
+            method_reclassifications=method_reclassifications,
+        ),
         "page_obj": page_obj,
         "max_page": bid_queries.MAX_LIST_PAGE,
         "is_paginated": page_obj.has_previous or page_obj.has_next,
@@ -525,6 +530,16 @@ def bid_detail(
     verdict, rule_key = reclass_verdict_and_rule_key(detail_reclasses.get(detail_keys[0]))
     detail["qualification_rank_guidance"] = bid_queries.qualification_rank_price_guidance(
         detail["bid"], detail_regimes.get(detail_keys[0]), verdict, rule_key
+    )
+    negotiation_notice = negotiation_price_prediction(
+        detail["bid"].raw_data if isinstance(detail["bid"].raw_data, dict) else None,
+        method_reclass=verdict,
+    )
+    detail["negotiation_price_notice"] = (
+        negotiation_notice.as_detail() if negotiation_notice is not None else None
+    )
+    detail["negotiation_price_notice_message"] = (
+        negotiation_notice.message if negotiation_notice is not None else ""
     )
     return _render(request, "bids/detail.html", detail, user, "bids", db=db)
 

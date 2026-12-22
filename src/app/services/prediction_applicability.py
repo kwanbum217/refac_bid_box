@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from src.app.models.method_reclass import VERDICT_QUALIFICATION
@@ -21,6 +22,8 @@ SPCC_METHOD_CODE = "낙030002"
 SPCC_METHOD_FAMILY = METHOD_FAMILY_BY_CODE[SPCC_METHOD_CODE]
 SPCC_REASON = "낙찰하한율 없이 제안서 통과 업체 중 예정가격 이하 최저가 낙찰"
 PREDICTION_NOT_APPLICABLE_CODE = "PREDICTION_NOT_APPLICABLE"
+NEGOTIATION_METHOD_CODE = "낙030005"
+NEGOTIATION_METHOD_FAMILY = METHOD_FAMILY_BY_CODE[NEGOTIATION_METHOD_CODE]
 
 
 @dataclass(frozen=True)
@@ -70,3 +73,119 @@ def prediction_not_applicable(
             message=SPCC_REASON,
         )
     return None
+
+
+@dataclass(frozen=True)
+class NegotiationPricePrediction:
+    """협상에의한계약(낙030005) 공고 가격평가 배점의 AI 예측 안내 값."""
+
+    method_code: str
+    method_family: str
+    tech_eval_rate: Decimal | None
+    price_eval_rate: Decimal
+    message: str
+
+    @property
+    def tech_eval_rate_text(self) -> str | None:
+        return _format_rate_text(self.tech_eval_rate) if self.tech_eval_rate is not None else None
+
+    @property
+    def price_eval_rate_text(self) -> str:
+        return _format_rate_text(self.price_eval_rate)
+
+    def as_detail(self) -> dict[str, Any]:
+        return {
+            "method_code": self.method_code,
+            "method_family": self.method_family,
+            "tech_eval_rate": (
+                float(self.tech_eval_rate) if self.tech_eval_rate is not None else None
+            ),
+            "price_eval_rate": float(self.price_eval_rate),
+            "message": self.message,
+        }
+
+
+def _parse_eval_rate(raw_data: Mapping[str, Any], *keys: str) -> Decimal | None:
+    for key in keys:
+        value = raw_data.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        try:
+            parsed = Decimal(text)
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if not parsed.is_finite():
+            return None
+        return parsed
+    return None
+
+
+def _format_rate_text(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _negotiation_price_message(price_eval_rate: Decimal) -> str:
+    price_text = _format_rate_text(price_eval_rate)
+    return (
+        f"가격평가 {price_text}점에 대한 AI 예측입니다. "
+        "낙찰자는 제안서 점수를 합산해 정하므로 예측가가 낙찰을 뜻하지 않습니다."
+    )
+
+
+def _negotiation_method_code(raw_data: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(raw_data, Mapping):
+        return None
+    method_code = str(
+        raw_data.get("sucsfbidMthdCd") or raw_data.get("sucsfbid_mthd_cd") or ""
+    ).strip()
+    return method_code or None
+
+
+def negotiation_price_prediction_excluded(
+    raw_data: Mapping[str, Any] | None,
+    *,
+    method_reclass: str | None = None,
+) -> bool:
+    """협상에의한계약 공고에 가격평가 배점이 없어 예측가 자체를 붙이지 않을지 판정합니다."""
+    if method_reclass == VERDICT_QUALIFICATION:
+        return False
+    if _negotiation_method_code(raw_data) != NEGOTIATION_METHOD_CODE:
+        return False
+    return negotiation_price_prediction(raw_data, method_reclass=method_reclass) is None
+
+
+def negotiation_price_prediction(
+    raw_data: Mapping[str, Any] | None,
+    *,
+    method_reclass: str | None = None,
+) -> NegotiationPricePrediction | None:
+    """협상에의한계약(낙030005) 공고에서 가격평가 배점이 있으면 예측 안내 값을 돌려줍니다.
+
+    판정은 낙찰방법 코드와 공고 raw_data 의 평가비율 값으로만 합니다. 공고명이나
+    낙찰방법명 부분 문자열은 쓰지 않습니다. 입찰가격 평가비율(bidPrceEvlRt)이 없거나
+    0 이하이면 None 입니다. 첨부 원문 재분류로 적격심사(qualification) 판정된 공고는
+    기존 동작을 유지하도록 제외합니다.
+    """
+    if method_reclass == VERDICT_QUALIFICATION:
+        return None
+    if not isinstance(raw_data, Mapping):
+        return None
+
+    method_code = _negotiation_method_code(raw_data)
+    if method_code != NEGOTIATION_METHOD_CODE:
+        return None
+
+    price_eval_rate = _parse_eval_rate(raw_data, "bidPrceEvlRt", "bid_prce_evl_rt")
+    if price_eval_rate is None or price_eval_rate <= 0:
+        return None
+    tech_eval_rate = _parse_eval_rate(raw_data, "techAbltEvlRt", "tech_ablt_evl_rt")
+    return NegotiationPricePrediction(
+        method_code=NEGOTIATION_METHOD_CODE,
+        method_family=NEGOTIATION_METHOD_FAMILY,
+        tech_eval_rate=tech_eval_rate,
+        price_eval_rate=price_eval_rate,
+        message=_negotiation_price_message(price_eval_rate),
+    )
