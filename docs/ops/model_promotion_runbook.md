@@ -219,6 +219,7 @@ R2 0.4160이었으며 상세는
 ### 8.4 판정 기록과 감사 로그
 
 - 기존 `paired_verdict.json` 이 있으면 생성 시점의 체크섬과 현재 아티팩트 체크섬을 비교하며, 불일치하면 덮어쓰지 않고 보류합니다. `rejected` 판정은 어떤 경로로도 덮어쓰거나 우회하지 않습니다.
+- 매일 작업은 현재 모델이 낫다는 정상 판정을 `kept_current`(원래 엔진 상태는 `engine_status`)로 바꿔 성공 이력과 "현재 모델 유지" 알림으로 남깁니다. 같은 후보를 이미 거부했으면 다시 알리지 않습니다. 승격 실행 자체가 실패한 `promotion_failed` 만 실패로 남습니다.
 - 판정이 처음 나면 `promotion.write_paired_verdict` 로 기록하고, `promotion.promote(..., force=False)`, `promotion.rollback`, `promotion.check_promotion_criteria` 를 그대로 호출합니다.
 - 모든 판정·승격·스모크 검사·되돌리기·실패는 `data/promotion_audit.log` 의 기존 JSON Lines 형식에 append 됩니다(`append_promotion_audit`, `read_promotion_audit`).
 

@@ -4393,7 +4393,7 @@ ML_AUTO_PROMOTION_CLAIM_TTL_SECONDS = max(
     ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS, SCHEDULE_CLAIM_MIN_TTL_SECONDS
 )
 ML_AUTO_PROMOTION_SUCCESS_STATUSES = frozenset(
-    {"skipped", "no_candidate", "held", "pending", "promoted", "rolled_back"}
+    {"skipped", "no_candidate", "held", "pending", "promoted", "rolled_back", "kept_current"}
 )
 
 
@@ -4431,6 +4431,19 @@ def _run_ml_auto_promotion_engine() -> dict[str, Any]:
         session.close()
 
 
+def _normalize_ml_auto_promotion_result(result: dict[str, Any]) -> dict[str, Any]:
+    """현재 모델이 낫다는 정상 판정을 승격 실행 실패와 구분합니다.
+
+    엔진은 둘 다 rejected 로 돌려주므로 그대로 두면 교체하지 않은 날마다
+    실행 이력과 알림이 실패로 남습니다.
+    """
+    if result.get("status") != "rejected":
+        return result
+    if "promotion_failed" in (result.get("reason_codes") or []):
+        return result
+    return {**result, "status": "kept_current", "engine_status": "rejected"}
+
+
 def _ml_auto_promotion_notification_lines(result: dict[str, Any], status_label: str) -> list[str]:
     lines = [
         f"결과: {status_label} ({result.get('status')})",
@@ -4458,7 +4471,11 @@ def _ml_auto_promotion_notification_lines(result: dict[str, Any], status_label: 
 
 async def _notify_ml_auto_promotion_result(result: dict[str, Any]) -> None:
     status = str(result.get("status") or "")
+    if status == "kept_current" and result.get("already_judged"):
+        # 같은 후보를 이미 거부해 알린 뒤이므로 매일 되풀이하지 않습니다.
+        return
     mapping = {
+        "kept_current": ("ML 자동 승격 판정: 현재 모델 유지", "교체 안 함", "info"),
         "promoted": ("ML 자동 승격 완료", "승격", "info"),
         "rolled_back": ("ML 자동 승격 복구", "복구", "warning"),
         "held": ("ML 자동 승격 보류", "보류", "warning"),
@@ -4512,7 +4529,9 @@ async def ml_auto_promotion_task(ctx: dict[str, Any]) -> dict[str, Any]:
                 logger.info("재학습이 진행 중이어서 ML 자동 승격을 건너뜁니다.")
                 return {"status": "skipped", "reason": "retrain_running"}
             try:
-                result = await asyncio.to_thread(_run_ml_auto_promotion_engine)
+                result = _normalize_ml_auto_promotion_result(
+                    await asyncio.to_thread(_run_ml_auto_promotion_engine)
+                )
             except Exception as exc:
                 logger.exception("ML 자동 승격 실행 실패")
                 result = {"status": "failed", **safe_error(exc)}
