@@ -230,6 +230,22 @@ def test_gate_subprocess_calls_pass_normalized_env(tmp_path: Path, monkeypatch) 
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    from scripts.orca_process_tree import ProcessTreeResult
+
+    def fake_run_tree(argv, *args, **kwargs):
+        cmd = [str(part) for part in argv]
+        seen.append(kwargs.get("env"))
+        junit = next((part for part in cmd if part.startswith("--junitxml=")), None)
+        if junit is not None:
+            Path(junit.split("=", 1)[1]).write_text(
+                '<testsuite tests="1"><testcase classname="t" name="test_ok"/></testsuite>',
+                encoding="utf-8",
+            )
+        return ProcessTreeResult(
+            returncode=0, stdout="1 passed in 0.01s", stderr="", timed_out=False
+        )
+
+    monkeypatch.setattr(gate, "run_process_tree", fake_run_tree)
     repo = tmp_path / "repo"
     repo.mkdir()
     destination = tmp_path / "destination"
@@ -267,6 +283,15 @@ def test_contract_subprocess_calls_pass_normalized_env(tmp_path: Path, monkeypat
         return subprocess.CompletedProcess(list(argv), 0, "1 passed in 0.01s", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    from scripts.orca_process_tree import ProcessTreeResult
+
+    def fake_run_tree(argv, *args, **kwargs):
+        seen.append(kwargs.get("env"))
+        return ProcessTreeResult(
+            returncode=0, stdout="1 passed in 0.01s", stderr="", timed_out=False
+        )
+
+    monkeypatch.setattr(orca_contract, "run_process_tree", fake_run_tree)
 
     assert orca_contract._run_git_command(tmp_path, ["status"])[0] == 0
     verify_verification_truth(

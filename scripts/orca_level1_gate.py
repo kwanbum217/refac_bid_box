@@ -2554,10 +2554,6 @@ def run_gate5_review_report(
 GATE6_REACT_SPA_FIXTURE = "react_spa_url"
 GATE6_REACT_SPA_E2E_DIR = "tests/e2e"
 GATE6_REACT_SPA_TIMEOUT_SECONDS = 180
-GATE6_NODE_RESULT_RE = re.compile(
-    r"^(?P<node>\S+?::[^\s]+)\s+(?P<status>PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b",
-    re.MULTILINE,
-)
 
 
 def _react_spa_test_node_ids(repo: Path) -> list[str] | None:
@@ -2606,33 +2602,77 @@ def _react_spa_test_node_ids(repo: Path) -> list[str] | None:
     return nodes or None
 
 
-def _run_react_spa_nodes(repo: Path, nodes: list[str]) -> dict[str, str] | None:
-    """react_spa_url 노드만 단독 실행해 노드별 결과를 돌려줍니다."""
-    cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-o",
-        "addopts=",
-        "-p",
-        "no:base_url",
-        "-p",
-        "no:cacheprovider",
-        "-v",
-        "--tb=short",
-        *nodes,
-    ]
+def _react_spa_junit_outcomes(xml_path: Path, nodes: list[str]) -> dict[str, str] | None:
+    lookup: dict[tuple[str, str], str] = {}
+    for node in nodes:
+        path_part, _, rest = node.partition("::")
+        module_part = path_part[:-3] if path_part.endswith(".py") else path_part
+        dotted = module_part.replace("/", ".")
+        parts = rest.split("::")
+        if len(parts) == 1:
+            classname = dotted
+            name = parts[0]
+        else:
+            classname = f"{dotted}.{'.'.join(parts[:-1])}"
+            name = parts[-1]
+        lookup[(classname, name)] = node
     try:
-        result = run_process_tree(cmd, cwd=repo, timeout=GATE6_REACT_SPA_TIMEOUT_SECONDS)
-    except OSError:
+        root = ET.parse(xml_path).getroot()  # noqa: S314  # nosec B314 - 로컬 junit XML 만 읽습니다
+    except (ET.ParseError, OSError):
         return None
-    if result.timed_out:
-        return None
-    output = strip_ansi(result.stdout + "\n" + result.stderr)
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     outcomes: dict[str, str] = {}
-    for match in GATE6_NODE_RESULT_RE.finditer(output):
-        outcomes[match.group("node")] = match.group("status")
+    for suite in suites:
+        for case in suite.findall("testcase"):
+            node = lookup.get((case.get("classname", ""), case.get("name", "")))
+            if node is None:
+                continue
+            if case.find("failure") is not None:
+                status = "FAILED"
+            elif case.find("error") is not None:
+                status = "ERROR"
+            elif case.find("skipped") is not None:
+                status = "SKIPPED"
+            else:
+                status = "PASSED"
+            outcomes[node] = status
     return outcomes
+
+
+def _run_react_spa_nodes(repo: Path, nodes: list[str]) -> dict[str, str] | None:
+    """react_spa_url 노드만 -n 0 으로 단독 실행해 junit xml 에서 노드별 결과를 돌려줍니다."""
+    with tempfile.TemporaryDirectory(prefix="gate6_react_junit_") as temp_dir:
+        xml_path = Path(temp_dir) / "react_spa_junit.xml"
+        cmd = [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:base_url",
+            "-p",
+            "no:cacheprovider",
+            "-n",
+            "0",
+            "-q",
+            f"--junitxml={xml_path}",
+            *nodes,
+        ]
+        try:
+            result = run_process_tree(
+                cmd,
+                cwd=repo,
+                timeout=GATE6_REACT_SPA_TIMEOUT_SECONDS,
+                env=normalized_subprocess_env(),
+            )
+        except OSError:
+            return None
+        if result.timed_out:
+            return None
+        if not xml_path.is_file():
+            return None
+        return _react_spa_junit_outcomes(xml_path, nodes)
 
 
 def _react_spa_transition_delta(detail: dict[str, Any]) -> tuple[int, int] | None:

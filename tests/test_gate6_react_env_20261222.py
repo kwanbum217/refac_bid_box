@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import subprocess
-import types
 from pathlib import Path
 
 import pytest
@@ -155,16 +154,14 @@ def _write_capsule_and_report(
 
 def _patch_contract_pytest_output(monkeypatch: pytest.MonkeyPatch, pytest_stdout: str) -> None:
     from scripts import orca_contract
+    from scripts.orca_process_tree import ProcessTreeResult
 
-    real_run = subprocess.run
+    def fake_run_tree(argv, cwd=None, timeout=None, env=None, grace_seconds=0.0):
+        cmd_list = [str(part) for part in argv]
+        assert any("pytest" in part for part in cmd_list)
+        return ProcessTreeResult(returncode=0, stdout=pytest_stdout, stderr="", timed_out=False)
 
-    def fake_run(argv, *args, **kwargs):
-        cmd_list = [str(part) for part in argv] if isinstance(argv, (list, tuple)) else [str(argv)]
-        if any("pytest" in part for part in cmd_list):
-            return types.SimpleNamespace(returncode=0, stdout=pytest_stdout, stderr="")
-        return real_run(argv, *args, **kwargs)
-
-    monkeypatch.setattr(orca_contract.subprocess, "run", fake_run)
+    monkeypatch.setattr(orca_contract, "run_process_tree", fake_run_tree)
 
 
 def test_gate6_allows_react_spa_skip_pass_transition(
@@ -277,3 +274,16 @@ def test_gate6_rejects_when_react_nodes_do_not_pass_now(
     )
     assert result.status == "fail"
     assert any("건수 불일치" in line for line in result.details), result.details
+
+
+def test_run_react_spa_nodes_reports_every_real_repo_node():
+    from scripts import orca_level1_gate as gate
+
+    repo = Path(__file__).resolve().parent.parent
+    nodes = gate._react_spa_test_node_ids(repo)
+    assert nodes is not None
+    assert len(nodes) == 5
+    outcomes = gate._run_react_spa_nodes(repo, nodes)
+    assert outcomes is not None
+    assert set(outcomes) == set(nodes)
+    assert all(status in {"PASSED", "SKIPPED"} for status in outcomes.values())

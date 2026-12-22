@@ -11,10 +11,12 @@ import contextlib
 import os
 import signal
 import subprocess  # nosec B404 - 프로세스 묶음 실행에 필요합니다
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 DEFAULT_GRACE_SECONDS = 2.0
 KILL_WAIT_SECONDS = 5.0
@@ -75,6 +77,16 @@ def _terminate_process_tree(proc: subprocess.Popen[str], grace_seconds: float) -
         time.sleep(POLL_INTERVAL_SECONDS)
 
 
+def _communicate_after_termination(proc: subprocess.Popen[str]) -> tuple[str, str]:
+    try:
+        stdout, stderr = proc.communicate(timeout=KILL_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        stdout, stderr = proc.communicate()
+    return stdout or "", stderr or ""
+
+
 def run_process_tree(
     argv: Sequence[str],
     cwd: str | Path | None = None,
@@ -104,25 +116,46 @@ def run_process_tree(
         creationflags=creationflags,
     )
 
+    previous_sigterm: Any = None
+    sigterm_installed = False
+    if (
+        os.name != "nt"
+        and hasattr(signal, "SIGTERM")
+        and threading.current_thread() is threading.main_thread()
+    ):
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def handle_sigterm(signum: int, frame: Any) -> None:
+            _terminate_process_tree(proc, grace_seconds)
+            signal.signal(signal.SIGTERM, previous_sigterm)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        signal.signal(signal.SIGTERM, handle_sigterm)
+        sigterm_installed = True
+
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        return ProcessTreeResult(
-            returncode=proc.returncode if proc.returncode is not None else -1,
-            stdout=stdout or "",
-            stderr=stderr or "",
-            timed_out=False,
-        )
-    except subprocess.TimeoutExpired:
-        _terminate_process_tree(proc, grace_seconds)
         try:
-            stdout, stderr = proc.communicate(timeout=KILL_WAIT_SECONDS)
+            stdout, stderr = proc.communicate(timeout=timeout)
+            return ProcessTreeResult(
+                returncode=proc.returncode if proc.returncode is not None else -1,
+                stdout=stdout or "",
+                stderr=stderr or "",
+                timed_out=False,
+            )
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                proc.kill()
-            stdout, stderr = proc.communicate()
-        return ProcessTreeResult(
-            returncode=proc.returncode if proc.returncode is not None else -1,
-            stdout=stdout or "",
-            stderr=stderr or "",
-            timed_out=True,
-        )
+            _terminate_process_tree(proc, grace_seconds)
+            stdout, stderr = _communicate_after_termination(proc)
+            return ProcessTreeResult(
+                returncode=proc.returncode if proc.returncode is not None else -1,
+                stdout=stdout or "",
+                stderr=stderr or "",
+                timed_out=True,
+            )
+    except BaseException:
+        _terminate_process_tree(proc, grace_seconds)
+        with contextlib.suppress(Exception):
+            proc.communicate(timeout=KILL_WAIT_SECONDS)
+        raise
+    finally:
+        if sigterm_installed:
+            signal.signal(signal.SIGTERM, previous_sigterm)

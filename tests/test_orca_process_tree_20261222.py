@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -88,8 +89,9 @@ def test_run_process_tree_normal_completion_keeps_env_and_cwd(tmp_path: Path):
     assert Path(lines[1]).resolve() == tmp_path.resolve()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX 프로세스 그룹 시험")
 def test_run_process_tree_uses_new_session_group(tmp_path: Path):
+    if os.name == "nt":
+        return
     from scripts.orca_process_tree import run_process_tree
 
     script = tmp_path / "group.py"
@@ -102,8 +104,9 @@ def test_run_process_tree_uses_new_session_group(tmp_path: Path):
     assert result.stdout.strip() == "True"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX 프로세스 그룹 시험")
 def test_run_process_tree_timeout_kills_and_reaps_grandchild(tmp_path: Path):
+    if os.name == "nt":
+        return
     from scripts.orca_process_tree import run_process_tree
 
     parent_script, pid_file = _write_grandchild_script(tmp_path)
@@ -166,10 +169,11 @@ def test_run_verification_run_maps_timeout_and_missing_binary(
     assert verification._run(["nope"], tmp_path, 7) == (127, "", "실행 파일을 찾을 수 없음: nope")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX git 시험")
 def test_gate11_pytest_run_uses_shared_process_tree_timeout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
+    if os.name == "nt":
+        return
     from scripts import orca_level1_gate as gate
     from scripts.orca_process_tree import ProcessTreeResult
 
@@ -251,3 +255,113 @@ def test_windows_branch_uses_taskkill_tree(monkeypatch: pytest.MonkeyPatch):
     assert calls[0] == ["taskkill", "/T", "/F", "/PID", "9876"]
     assert ["kill"] in calls
     assert ["wait"] in calls
+
+
+def _write_sleep_child(tmp_path: Path) -> tuple[Path, Path]:
+    pid_file = tmp_path / "sleep_child.pid"
+    child = tmp_path / "sleep_child.py"
+    child.write_text(
+        f"import os, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    return child, pid_file
+
+
+def _write_interrupt_helper(tmp_path: Path, repo_root: Path, child_script: Path) -> Path:
+    helper = tmp_path / "interrupt_helper.py"
+    helper.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        "from scripts.orca_process_tree import run_process_tree\n"
+        "try:\n"
+        f"    run_process_tree([sys.executable, {str(child_script)!r}], timeout=60, grace_seconds=0.2)\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted', flush=True)\n"
+        "    sys.exit(130)\n",
+        encoding="utf-8",
+    )
+    return helper
+
+
+def _assert_pid_dead(pid: int) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and _pid_alive(pid):
+        time.sleep(0.05)
+    assert _pid_alive(pid) is False
+
+
+def test_verify_verification_truth_timeout_kills_grandchild(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from scripts import orca_contract
+
+    parent_script, pid_file = _write_grandchild_script(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(
+        orca_contract,
+        "classify_verification_command",
+        lambda command: ("pytest", [sys.executable, str(parent_script)]),
+    )
+    ok, violations, details = orca_contract.verify_verification_truth(
+        repo,
+        [{"command": "uv run pytest tests/test_x.py -q", "result": "1 passed in 0.01s"}],
+        timeout=1,
+        no_reuse=True,
+    )
+    assert ok is False
+    assert details[0]["timed_out"] is True
+    assert details[0]["actual_exit_code"] == -1
+    assert any("재실행 타임아웃" in message for message in violations)
+    _assert_pid_dead(_wait_for_pid_file(pid_file))
+
+
+def test_run_process_tree_sigint_kills_child(tmp_path: Path):
+    if os.name == "nt":
+        return
+    child_script, pid_file = _write_sleep_child(tmp_path)
+    repo_root = Path(__file__).resolve().parent.parent
+    helper = _write_interrupt_helper(tmp_path, repo_root, child_script)
+    proc = subprocess.Popen(  # noqa: S603 - 고정 시험 스크립트 실행입니다
+        [sys.executable, str(helper)],
+        cwd=str(repo_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        child_pid = _wait_for_pid_file(pid_file)
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 130, (stdout, stderr)
+    assert "interrupted" in stdout
+    _assert_pid_dead(child_pid)
+
+
+def test_run_process_tree_sigterm_kills_child_and_exits(tmp_path: Path):
+    if os.name == "nt":
+        return
+    child_script, pid_file = _write_sleep_child(tmp_path)
+    repo_root = Path(__file__).resolve().parent.parent
+    helper = _write_interrupt_helper(tmp_path, repo_root, child_script)
+    proc = subprocess.Popen(  # noqa: S603 - 고정 시험 스크립트 실행입니다
+        [sys.executable, str(helper)],
+        cwd=str(repo_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        child_pid = _wait_for_pid_file(pid_file)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode != 0
+    _assert_pid_dead(child_pid)
