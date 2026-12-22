@@ -17,6 +17,7 @@ retrieve_structured_data 만 호출하고, 계획 수립도 챗봇과 같은 공
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -102,6 +103,7 @@ def warm_rag_region_stats(
     db: Session,
     *,
     questions: Iterable[str] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """질문을 순차로 실행해 RAG 집계 캐시를 채우고 결과를 요약합니다.
 
@@ -113,8 +115,12 @@ def warm_rag_region_stats(
     targets = tuple(questions) if questions is not None else warm_questions()
     succeeded = 0
     skipped = 0
+    stopped = False
     failures: list[dict[str, str]] = []
     for question in targets:
+        if stop_event is not None and stop_event.is_set():
+            stopped = True
+            break
         plan = build_warm_plan(question)
         if not plan.use_sql:
             skipped += 1
@@ -133,7 +139,9 @@ def warm_rag_region_stats(
         succeeded += 1
 
     failed = len(failures)
-    if failed == 0 and skipped == 0:
+    if stopped:
+        status = "cancelled"
+    elif failed == 0 and skipped == 0:
         status = "success"
     elif succeeded == 0:
         status = "failed"
@@ -147,6 +155,8 @@ def warm_rag_region_stats(
         "skipped": skipped,
         "elapsed_seconds": round(time.perf_counter() - started, 2),
     }
+    if stopped:
+        outcome["stopped"] = True
     if failures:
         outcome["failures"] = failures
     return outcome
