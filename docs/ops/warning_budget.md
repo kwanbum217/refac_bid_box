@@ -24,7 +24,9 @@
 
 2026-09-21 실측 3건의 출처는 `tests/test_evaluation_ui.py` 의 클래스 스코프 fixture 를 인스턴스 메서드로 정의해 발생하는 `PytestRemovedIn10Warning` ("Class-scoped fixture defined as instance method is deprecated.") 3건이었습니다. 2026-09-22 에 세 fixture 를 pytest 권고대로 `@classmethod` 로 바꿔 출처를 제거했습니다. 같은 날 CI 경고 예산 잡은 로컬보다 1건 많은 4건을 보고했으므로, CI 에는 출처 미확인 경고 1건이 남아 있을 수 있습니다. 이후 `8164fd5c` CI 에서도 0건을 확인했고, 사용자 결정으로 상한을 5건에서 0건으로 낮췄습니다. 새 경고는 1건이라도 CI 를 막으므로 5장 절차대로 출처를 고치거나 필터를 등록합니다.
 
-상한은 운영 가이드라인에 더해 CI 에서 강제합니다. `.github/workflows/ci.yml` 의 `pytest-warning-budget` 잡(ubuntu-latest, python 3.12)이 전량 pytest 요약 줄의 `N warnings` 를 읽어 0건을 넘으면, 즉 경고가 1건이라도 있으면 실패시킵니다. 경고가 0건이면 요약 줄에 `warnings` 문구가 없으므로 0 으로 봅니다.
+상한은 운영 가이드라인에 더해 CI 와 로컬 병합 전 게이트에서 강제합니다. `.github/workflows/ci.yml` 의 `pytest-warning-budget` 잡(ubuntu-latest, python 3.12)이 전량 pytest 요약 줄의 `N warnings` 를 읽어 0건을 넘으면, 즉 경고가 1건이라도 있으면 실패시킵니다. 경고가 0건이면 요약 줄에 `warnings` 문구가 없으므로 0 으로 봅니다.
+
+로컬 병합 전 전량 시험 게이트(`scripts/premerge_full_suite_gate.py`)도 같은 예산 상수 `PYTEST_WARNING_BUDGET`(0)으로 경고를 판정합니다. 단일 브랜치 증거와 묶음 증거 모두에 `warnings`, `warning_budget`, `warning_details`(원인 시험 이름과 경고 문구, 최대 10건), `e2e_warnings` 필드를 남기고, 경고가 예산을 넘으면 시험이 통과해도 게이트를 실패시킵니다. CI 가 `--ignore=tests/e2e` 로 실행하므로 로컬 게이트도 `tests/e2e` 에서만 난 경고는 예산에서 제외합니다. 경고가 1건 이상인 실행 기록은 재사용하지 않고 다시 실행하며, `warnings` 필드가 없는 기존 증거는 진행 중인 병합을 막지 않도록 기존처럼 받아들입니다. 예산 상수가 CI 의 `PYTEST_WARNING_BUDGET` 값과 같은지는 `tests/test_premerge_warning_budget_20261223.py` 가 확인합니다.
 
 ---
 
@@ -196,4 +198,4 @@ uv run pytest tests/ -q -m 'not data_assets'
 
 예상 결과: `5291 passed, 40 skipped, 3 deselected, 3 warnings in 154.38s` (skip 수와 소요 시간은 환경에 따라 다르다).
 
-상한 강제는 CI 의 `pytest-warning-budget` 잡이 담당하고, 로컬에서는 `tests/test_warning_budget.py` 의 정적 검사로 filterwarnings 계약만 확인한다. 둘 다 전체 스위트를 다시 실행하지 않는다.
+상한 강제는 CI 의 `pytest-warning-budget` 잡과 로컬의 `scripts/premerge_full_suite_gate.py` 가 담당하고, 로컬 정적 검사(`tests/test_warning_budget.py`, `tests/test_premerge_warning_budget_20261223.py`)는 filterwarnings 계약과 예산 상수 일치만 확인한다. 증거 작성 시 실제 전량 시험은 병합 전 게이트가 1회 실행하며, 경고 판정 시험이 전체 스위트를 반복 실행하지는 않는다.
