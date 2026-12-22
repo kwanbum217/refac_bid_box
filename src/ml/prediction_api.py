@@ -160,6 +160,21 @@ def lowest_bid_floor_price(reference_amount: Any, floor_rate: Decimal) -> int:
     return int((amount * floor_rate / Decimal("100")).to_integral_value(rounding=ROUND_CEILING))
 
 
+def _price_matches_reference_rate(
+    reference_amount: Decimal, rate_percent: Decimal, price: int
+) -> bool:
+    """금액이 기준금액 x 낙찰률(퍼센트) 비율로 계산된 값인지 판정합니다.
+
+    낙찰률이 소수 넷째 자리로 반올림돼 원래 비율과 최대 0.00005%p 차이가 날 수
+    있고 원 단위 버림으로 1원까지 적어질 수 있어 그만큼만 허용합니다.
+    """
+    if price < 0:
+        return False
+    expected = reference_amount * rate_percent / Decimal("100")
+    tolerance = reference_amount * Decimal("0.00005") / Decimal("100") + Decimal("2")
+    return abs(Decimal(price) - expected) <= tolerance
+
+
 def apply_lowest_bid_floor(
     *,
     method_code: str | None,
@@ -197,9 +212,21 @@ def apply_lowest_bid_floor(
 
     floor_float = float(floor)
     floor_price = lowest_bid_floor_price(reference_amount, floor)
-    point_below = (_floor_decimal(raw_rate) or Decimal("0")) < floor
+    reference = _floor_decimal(reference_amount)
+    raw_rate_decimal = _floor_decimal(raw_rate) or Decimal("0")
+    point_below = raw_rate_decimal < floor
     new_rate = floor_float if point_below else raw_rate
     new_price = floor_price if point_below else raw_price
+    amount_below = False
+    if (
+        not point_below
+        and reference is not None
+        and reference > Decimal("0")
+        and raw_price < floor_price
+        and _price_matches_reference_rate(reference, raw_rate_decimal, raw_price)
+    ):
+        amount_below = True
+        new_price = floor_price
 
     interval_changed = False
     if rate_low is not None and (_floor_decimal(rate_low) or Decimal("0")) < floor:
@@ -226,6 +253,17 @@ def apply_lowest_bid_floor(
             f"모델 계산값 {raw_text}%({raw_price:,}원)가 공고 낙찰하한율 {floor_text}%보다 낮아 "
             f"하한율을 예측값으로 사용했습니다. {caveat}"
         )
+    elif amount_below:
+        notice = (
+            f"모델 계산 금액 {raw_price:,}원이 공고 낙찰하한율 {floor_text}% 기준 금액 "
+            f"{floor_price:,}원보다 낮아 하한금액으로 올렸습니다."
+        )
+        if interval_changed:
+            notice += (
+                f" 모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 "
+                f"하한 이상으로 올렸습니다."
+            )
+        notice = f"{notice} {caveat}"
     elif interval_changed:
         notice = (
             f"모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 하한 이상으로 "
@@ -234,7 +272,7 @@ def apply_lowest_bid_floor(
     else:
         notice = None
 
-    floor_applied = point_below or interval_changed
+    floor_applied = point_below or amount_below or interval_changed
     return LowestBidFloorApplication(
         floor_applied=floor_applied,
         floor_rate=floor_float if floor_applied else None,

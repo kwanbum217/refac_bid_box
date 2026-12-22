@@ -361,3 +361,126 @@ def test_prediction_common_function_directly_clamps_interval_and_price():
     assert result.rate_high == pytest.approx(87.745)
     assert result.price_low == EXPECTED_FLOOR_PRICE
     assert result.price_high == EXPECTED_FLOOR_PRICE
+
+
+def test_floor_rule_raises_amount_when_rounded_rate_equals_floor():
+    from src.ml.prediction_api import apply_lowest_bid_floor
+
+    result = apply_lowest_bid_floor(
+        method_code="낙030001",
+        lwlt_rate="89.995",
+        reference_amount=200_000_000,
+        predicted_rate_percent=89.995,
+        optimal_price=179_989_920,
+    )
+    assert result.floor_applied is True
+    assert result.floor_rate == pytest.approx(89.995)
+    assert result.prediction_rate == pytest.approx(89.995)
+    assert result.raw_prediction_rate == pytest.approx(89.995)
+    assert result.optimal_price == 179_990_000
+    assert result.raw_optimal_price == 179_989_920
+    assert result.notice is not None
+    assert "179,989,920" in result.notice
+    assert "89.995" in result.notice
+    assert "예정가격" in result.notice
+    assert "보장하지 않습니다" in result.notice
+    assert "모델 계산값 89.995%가 공고 낙찰하한율 89.995%보다 낮" not in result.notice
+    assert "하한율을 예측값으로 사용" not in result.notice
+
+
+def test_floor_rule_raises_truncated_amount_at_exact_floor_rate():
+    from src.ml.prediction_api import apply_lowest_bid_floor
+
+    reference_amount = 123_456_789
+    raw_price = int(Decimal(str(reference_amount)) * Decimal("0.87745"))
+    floor_price = int(
+        (Decimal(str(reference_amount)) * Decimal("87.745") / Decimal("100")).to_integral_value(
+            rounding=ROUND_CEILING
+        )
+    )
+    assert raw_price < floor_price
+
+    result = apply_lowest_bid_floor(
+        method_code="낙030022",
+        lwlt_rate="87.745",
+        reference_amount=reference_amount,
+        predicted_rate_percent=87.745,
+        optimal_price=raw_price,
+    )
+    assert result.floor_applied is True
+    assert result.floor_rate == pytest.approx(87.745)
+    assert result.prediction_rate == pytest.approx(87.745)
+    assert result.optimal_price == floor_price
+    assert result.raw_optimal_price == raw_price
+    assert result.notice is not None
+    assert f"{raw_price:,}" in result.notice
+    assert "87.745" in result.notice
+    assert "모델 계산값 87.745%가 공고 낙찰하한율 87.745%보다 낮" not in result.notice
+
+
+def test_floor_rule_keeps_amount_when_reference_or_ratio_is_not_applicable():
+    from src.ml.prediction_api import apply_lowest_bid_floor
+
+    zero_reference = apply_lowest_bid_floor(
+        method_code="낙030029",
+        lwlt_rate="89.995",
+        reference_amount=0,
+        predicted_rate_percent=89.995,
+        optimal_price=100,
+    )
+    assert zero_reference.floor_applied is False
+    assert zero_reference.optimal_price == 100
+    assert zero_reference.notice is None
+
+    non_ratio = apply_lowest_bid_floor(
+        method_code="낙030029",
+        lwlt_rate="89.995",
+        reference_amount=200_000_000,
+        predicted_rate_percent=89.995,
+        optimal_price=100,
+    )
+    assert non_ratio.floor_applied is False
+    assert non_ratio.optimal_price == 100
+    assert non_ratio.raw_optimal_price == 100
+    assert non_ratio.notice is None
+
+
+def test_floor_rule_never_leaves_final_amount_below_floor_price():
+    from src.ml.prediction_api import apply_lowest_bid_floor
+
+    references = (1, 999, 123_456_789, 200_000_000, 333_333_333)
+    floor_rates = ("87.745", "89.995", "90")
+    offsets = (
+        Decimal("-0.2"),
+        Decimal("-0.00004"),
+        Decimal("0"),
+        Decimal("0.00004"),
+        Decimal("0.2"),
+    )
+    for method_code in FLOOR_METHOD_CODES:
+        for reference_amount in references:
+            for floor_text in floor_rates:
+                floor = Decimal(floor_text)
+                floor_price = int(
+                    (Decimal(str(reference_amount)) * floor / Decimal("100")).to_integral_value(
+                        rounding=ROUND_CEILING
+                    )
+                )
+                for offset in offsets:
+                    rate_percent = floor + offset
+                    raw_price = int(Decimal(str(reference_amount)) * rate_percent / Decimal("100"))
+                    result = apply_lowest_bid_floor(
+                        method_code=method_code,
+                        lwlt_rate=floor_text,
+                        reference_amount=reference_amount,
+                        predicted_rate_percent=round(float(rate_percent), 4),
+                        optimal_price=raw_price,
+                    )
+                    assert result.optimal_price >= floor_price, (
+                        method_code,
+                        reference_amount,
+                        rate_percent,
+                    )
+                    assert result.raw_optimal_price == raw_price
+                    if result.optimal_price != raw_price:
+                        assert result.floor_applied is True
