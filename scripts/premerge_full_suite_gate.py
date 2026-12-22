@@ -42,6 +42,15 @@ MAX_FAILED_TESTS_RECORDED = 50
 MAX_FAILED_TESTS_IN_MESSAGE = 10
 MAX_FAILED_TEST_MESSAGES_RECORDED = 20
 MAX_FAILED_TEST_MESSAGE_CHARS = 300
+FAILURE_RECORD_DIR = Path(".cache/premerge_failures")
+FAILURE_RECORD_MAX_FILES = 50
+FAILURE_RECORD_OUTPUT_TAIL_LINES = 200
+FAILURE_RECORD_NAME_RE = re.compile(r"^\d{8}T\d{12}Z_[0-9a-f]{8}\.json$")
+_URL_CREDENTIAL_RE = re.compile(r"(?i)([a-z][a-z0-9+.\-]*://)([^/\s:@\"']+):([^/\s@\"']+)@")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b([A-Za-z0-9_.-]*(?:KEY|TOKEN|PASSWORD|SECRET|WEBHOOK)[A-Za-z0-9_.-]*)"
+    r"(\s*[:=]\s*)([\"']?)([^\s\"',;]+)(\3)"
+)
 
 
 def run_process(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -606,6 +615,110 @@ def load_evidence(evidence_path: Path) -> tuple[dict[str, Any] | None, list[str]
     return data, []
 
 
+def mask_failure_record_secrets(text: str) -> str:
+    """실패 기록에 남기기 전에 URL 자격증명과 비밀 이름의 대입 값을 가립니다."""
+    masked = _URL_CREDENTIAL_RE.sub(r"\1***@", text)
+    return _SECRET_ASSIGNMENT_RE.sub(r"\1\2\3***\3", masked)
+
+
+def resolve_failure_records_dir(runner: Runner = run_process) -> Path:
+    """git 공통 디렉터리 기준 주 저장소의 실패 기록 디렉터리를 구합니다."""
+    try:
+        proc = runner(["git", "rev-parse", "--git-common-dir"])
+    except (OSError, subprocess.SubprocessError):
+        proc = None
+    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+        common = Path(proc.stdout.strip())
+        if not common.is_absolute():
+            common = Path.cwd() / common
+        common = common.resolve()
+        repo_root = common.parent if common.name == ".git" else common
+        return repo_root / FAILURE_RECORD_DIR
+    return (Path.cwd() / FAILURE_RECORD_DIR).resolve()
+
+
+def _prune_failure_records(records_dir: Path, keep: int = FAILURE_RECORD_MAX_FILES) -> None:
+    try:
+        candidates = [
+            item
+            for item in records_dir.iterdir()
+            if item.is_file() and FAILURE_RECORD_NAME_RE.fullmatch(item.name)
+        ]
+    except OSError:
+        return
+    candidates.sort(key=lambda item: item.name, reverse=True)
+    for old in candidates[keep:]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
+def save_failure_record(
+    *,
+    command: str,
+    branches: Sequence[str],
+    merge_heads: Sequence[str],
+    final_tree: str,
+    counts: dict[str, int],
+    failed_nodeids: Sequence[str],
+    failed_test_messages: dict[str, str],
+    output: str,
+    exit_code: int,
+    executed_at: str,
+    runner: Runner = run_process,
+) -> Path | None:
+    """실패한 전량 시험의 이름과 오류를 원인 조사용으로 남깁니다.
+
+    저장에 실패해도 게이트 판정과 종료 코드를 바꾸지 않도록 예외를 올리지 않습니다.
+    """
+    try:
+        records_dir = resolve_failure_records_dir(runner=runner)
+        records_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.datetime.now(UTC_TZ)
+        stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
+        tree_key = str(final_tree or "").strip().lower()[:8]
+        if not re.fullmatch(r"[0-9a-f]{8}", tree_key):
+            tree_key = "00000000"
+        record_path = records_dir / f"{stamp}_{tree_key}.json"
+        tail_lines = output.splitlines()[-FAILURE_RECORD_OUTPUT_TAIL_LINES:]
+        record_data = {
+            "command": mask_failure_record_secrets(command),
+            "branches": [mask_failure_record_secrets(str(branch)) for branch in branches],
+            "merge_heads": [str(head) for head in merge_heads],
+            "final_tree": final_tree,
+            "exit_code": exit_code,
+            "passed": int(counts.get("passed", 0) or 0),
+            "failed": int(counts.get("failed", 0) or 0),
+            "skipped": int(counts.get("skipped", 0) or 0),
+            "failed_tests": list(failed_nodeids),
+            "failed_test_messages": {
+                str(nodeid): mask_failure_record_secrets(str(message))
+                for nodeid, message in failed_test_messages.items()
+            },
+            "output_tail": [mask_failure_record_secrets(line) for line in tail_lines],
+            "output_tail_text": mask_failure_record_secrets("\n".join(tail_lines)),
+            "executed_at": executed_at,
+            "recorded_at": executed_at,
+            "purpose": "원인 조사용 실패 기록이며 병합 증거로 사용하지 않습니다.",
+        }
+        tmp_path = record_path.with_name(f".{record_path.name}.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(record_data, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, record_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise
+        _prune_failure_records(records_dir)
+        return record_path
+    except Exception as exc:  # 저장 실패가 게이트 판정을 바꾸지 않습니다
+        reason = " ".join(str(exc).split()) or exc.__class__.__name__
+        print(f"[premerge-gate] 실패 기록 저장 실패: {reason}", file=sys.stderr)
+        return None
+
+
 def verify_premerge_gate(
     *,
     target_branch: str = "main",
@@ -1069,6 +1182,21 @@ def record_evidence(
     recorded_failed_tests = failed_nodeids[:MAX_FAILED_TESTS_RECORDED]
     failed_test_messages = extract_failed_test_messages(combined_output)
 
+    if test_proc.returncode != 0:
+        save_failure_record(
+            command=command_str,
+            branches=[branch_name],
+            merge_heads=[head_sha],
+            final_tree=head_tree,
+            counts=counts,
+            failed_nodeids=failed_nodeids,
+            failed_test_messages=failed_test_messages,
+            output=combined_output,
+            exit_code=test_proc.returncode,
+            executed_at=executed_at,
+            runner=runner,
+        )
+
     target_path.parent.mkdir(parents=True, exist_ok=True)
     evidence_data = {
         "suite": "full",
@@ -1240,6 +1368,21 @@ def record_batch_evidence(
     failed_nodeids = extract_failed_nodeids(combined_output)
     failed_tests_truncated = len(failed_nodeids) > MAX_FAILED_TESTS_RECORDED
     failed_test_messages = extract_failed_test_messages(combined_output)
+
+    if test_proc.returncode != 0:
+        save_failure_record(
+            command=command_str,
+            branches=[step["branch"] for step in steps],
+            merge_heads=[step["merge_head"] for step in steps],
+            final_tree=head_tree,
+            counts=counts,
+            failed_nodeids=failed_nodeids,
+            failed_test_messages=failed_test_messages,
+            output=combined_output,
+            exit_code=test_proc.returncode,
+            executed_at=executed_at,
+            runner=runner,
+        )
 
     evidence_data = {
         "kind": "batch",
