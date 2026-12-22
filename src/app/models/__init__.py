@@ -1,6 +1,7 @@
 from src.app.models.accounts import CustomUser, UserAccount
 from src.app.models.announcement_regime import BidAnnouncementRegime
 from src.app.models.attachments import BidAttachmentFile, BidAttachmentText, BidRiskFinding
+from src.app.models.basis_amounts import BidBasisAmount
 from src.app.models.bid_preferences import AccountBidPreference
 from src.app.models.bid_restrictions import (
     BidAnnouncementLicenseLimit,
@@ -72,6 +73,7 @@ __all__ = [
     "BidAnnouncementRegime",
     "BidAttachmentFile",
     "BidAttachmentText",
+    "BidBasisAmount",
     "BidDatasetSummary",
     "BidEvaluationEvidence",
     "BidEvaluationProfile",

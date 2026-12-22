@@ -34,6 +34,7 @@ target_metadata = Base.metadata
 # account_*, accounts_customuser_groups 등)이 그대로 남아 있습니다. 이식본은 이들을
 # ORM 모델로 옮기지 않았으므로, 필터가 없으면 autogenerate 가 전부 DROP 대상으로
 # 잡습니다. 데이터 무손실 원칙(G1)을 지키기 위해 모델에 있는 테이블만 추적합니다.
+# 기초금액 원장(bid_basis_amounts)도 models/__init__.py 에 등록되어 자동 포함됩니다.
 MANAGED_TABLES = frozenset(Base.metadata.tables)
 
 

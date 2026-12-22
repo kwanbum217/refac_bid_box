@@ -49,6 +49,15 @@ from src.tasks.automation_tasks import (
     update_kb_task,
     validate_model_task,
 )
+from src.tasks.basis_amount_task import (
+    BASIS_AMOUNT_DAILY_CRON_HOUR,
+    BASIS_AMOUNT_DAILY_CRON_MINUTE,
+    BASIS_AMOUNT_DAILY_JOB_TIMEOUT_SECONDS,
+    BASIS_AMOUNT_HOURLY_CRON_MINUTE,
+    BASIS_AMOUNT_HOURLY_JOB_TIMEOUT_SECONDS,
+    basis_amount_daily_task,
+    basis_amount_hourly_task,
+)
 from src.tasks.coverage_tasks import result_coverage_monitor_task
 from src.tasks.error_payload import summarize_error
 from src.tasks.judge_daily_task import (
@@ -681,6 +690,22 @@ class WorkerSettings:
             minute=PREARNG_DAILY_MINUTE,
             run_at_startup=False,
             timeout=PREARNG_DAILY_JOB_TIMEOUT_SECONDS,
+        ),
+        # 용역 기초금액·예비가격 범위 정기 수집. 매시 1회 최근 2일과 하루 1회 최근 7일을
+        # 나라장터 등록일시 기준으로 다시 받습니다. UTC 크론에서 매시 10분 증분 수집,
+        # 5분 배수 예열, 판정·야간 수집과 겹치지 않는 분으로 둡니다.
+        cron(
+            cast(Any, basis_amount_hourly_task),
+            minute=BASIS_AMOUNT_HOURLY_CRON_MINUTE,
+            run_at_startup=False,
+            timeout=BASIS_AMOUNT_HOURLY_JOB_TIMEOUT_SECONDS,
+        ),
+        cron(
+            cast(Any, basis_amount_daily_task),
+            hour=BASIS_AMOUNT_DAILY_CRON_HOUR,
+            minute=BASIS_AMOUNT_DAILY_CRON_MINUTE,
+            run_at_startup=False,
+            timeout=BASIS_AMOUNT_DAILY_JOB_TIMEOUT_SECONDS,
         ),
         # 메인 화면 365일·입찰 중 건수 캐시 예열. 요청 경로에서 대형 집계를
         # 돌리지 않게 10분마다 미리 채우고, 기동 직후에도 한 번 채웁니다.
