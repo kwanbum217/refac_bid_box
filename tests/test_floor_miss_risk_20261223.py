@@ -1,11 +1,12 @@
 """낙찰하한 미달 위험 비율과 위험 완화 참고 금액 표시 시험.
 
 정본: .orca/capsules/task_floor_miss_risk_display_20261223/capsule.yaml
-- 예정가격/기초금액 사정률 분포로 AI 예측가의 낙찰하한 미달 위험 비율을 계산한다.
+- 예정가격 사정률 분포로 AI 예측가의 낙찰하한 미달 위험 비율을 계산한다.
 - 과거 예정가격 변동을 반영해 위험을 낮춘 참고 금액을 원 단위 올림으로 계산한다.
 - 기관별 사정률 집계를 먼저 쓰고 표본이 부족하면 낙찰방법별 전체 분포로 물러난다.
-- 대상은 낙찰하한율이 있는 낙030001·낙030022·낙030029 이고 복수예가·기초금액이 있을 때만이다.
-- 표본 수와 집계 기간을 응답에 담고, 표본이 부족하면 표시하지 않는다.
+- 대상은 낙찰하한율이 있는 낙030001·낙030022·낙030029 이고 복수예가·기준 금액이 있을 때만이다.
+- 기준 금액 대비 예측가·위험 완화 금액 비율과 표본 수·집계 기간을 응답에 담는다.
+- 표본이 부족하거나 기준 금액이 없으면 표시하지 않고, 단가 공고는 금액을 숨긴다.
 """
 
 from __future__ import annotations
@@ -95,11 +96,16 @@ def test_compute_floor_miss_risk_returns_measured_risk_and_ceiling_amount():
     assert result["target_risk_percent"] == pytest.approx(5.0)
     assert result["sample_count"] == 120
     assert result["window_days"] == 1095
+    assert result["reference_amount"] == 100_000_000
+    # 기준 금액 대비 예측가 비율은 둘째 자리까지 내리고, 완화 금액 비율은 셋째 자리에서 올린다.
+    assert result["predicted_rate_percent"] == pytest.approx(85.5)
+    assert result["risk_reduced_rate_percent"] == pytest.approx(85.94)
     assert "120건" in result["basis"]
     assert "1095" in result["basis"]
     assert "2026-12-23" in result["basis"]
     assert "낙찰을 보장하지" in result["notice"]
     assert "가격 경쟁" in result["notice"]
+    assert "amounts_hidden" not in result
 
     rounded = compute_floor_miss_risk(
         base_amount=100_000_003,
@@ -127,6 +133,41 @@ def test_compute_floor_miss_risk_returns_measured_risk_and_ceiling_amount():
     assert already_low is not None
     assert already_low["risk_reduced_amount"] == 86_000_000
     assert already_low["risk_reduced_risk_percent"] <= 5.0
+
+
+def test_compute_floor_miss_risk_rounds_predicted_down_and_reduced_up():
+    """기준 금액 대비 비율은 예측가를 내리고 위험 완화 금액을 올린다."""
+    from src.app.services.floor_miss_risk import compute_floor_miss_risk
+
+    result = compute_floor_miss_risk(
+        base_amount=400_000_000,
+        predicted_price=360_000_001,
+        lwlt_rate=89.995,
+        distribution={
+            "scope": "institution",
+            "institution_name": "테스트 수요기관",
+            "category": "Servc",
+            "window_days": 1095,
+            "sample_count": 120,
+            "min_rate": 99.0,
+            "p10_rate": 99.8,
+            "p50_rate": 100.2,
+            "p90_rate": 100.8,
+            "max_rate": 101.4,
+            "rebuilt_at": "2026-12-23T00:00:00",
+        },
+        method_code="낙030001",
+    )
+    assert result is not None
+    assert result["reference_amount"] == 400_000_000
+    # 360,000,001 / 400,000,000 = 90.00000025% -> 둘째 자리 내림 90.0%
+    assert result["predicted_rate_percent"] == pytest.approx(90.0)
+    expected_rate = float(
+        (
+            Decimal(str(result["risk_reduced_amount"])) * Decimal("100") / Decimal("400000000")
+        ).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+    )
+    assert result["risk_reduced_rate_percent"] == pytest.approx(expected_rate)
 
 
 def test_compute_floor_miss_risk_rejects_insufficient_or_invalid_distribution():
@@ -277,6 +318,44 @@ def test_build_floor_miss_risk_gates_methods_prearng_and_base_amount(isolated_db
     assert build(base_raw, base_amount=None) is None
     assert build(base_raw, base_amount=0) is None
     assert build(base_raw, institution_name="자료없는기관") is None
+
+
+def test_build_floor_miss_risk_hides_amounts_for_unit_price_announcement(isolated_db):
+    """단가 공고 키워드가 공고명에 있으면 금액 단위가 달라 금액 표시를 숨긴다."""
+    from src.app.services.floor_miss_risk import build_floor_miss_risk
+
+    isolated_db.add(_stats_row(scope="institution", institution_name="대상기관"))
+    isolated_db.commit()
+    raw_data = {
+        "prearngPrceDcsnMthdNm": "복수예가",
+        "sucsfbidMthdCd": "낙030001",
+        "sucsfbidLwltRate": "85.0",
+    }
+
+    unit_price = build_floor_miss_risk(
+        session=isolated_db,
+        institution_name="대상기관",
+        category="Servc",
+        base_amount=100_000_000,
+        predicted_price=85_500_000,
+        raw_data=raw_data,
+        bid_name="2026학년도 학생복 단가 공고",
+    )
+    assert unit_price is not None
+    assert unit_price["amounts_hidden"] is True
+    assert unit_price["predicted_rate_percent"] == pytest.approx(85.5)
+
+    normal = build_floor_miss_risk(
+        session=isolated_db,
+        institution_name="대상기관",
+        category="Servc",
+        base_amount=100_000_000,
+        predicted_price=85_500_000,
+        raw_data=raw_data,
+        bid_name="일반 용역 공고",
+    )
+    assert normal is not None
+    assert normal["amounts_hidden"] is False
 
 
 def test_rebuild_builds_method_distribution_and_excludes_future_openings(isolated_db):
@@ -478,12 +557,52 @@ def test_recommend_response_includes_floor_miss_risk_with_basis(
     assert risk["sample_count"] == 120
     assert risk["window_days"] == 1095
     assert risk["risk_reduced_amount"] == 363_939_780
+    assert risk["reference_amount"] == 400_000_000
+    assert risk["predicted_rate_percent"] == pytest.approx(90.0)
+    assert risk["risk_reduced_rate_percent"] == pytest.approx(90.99)
+    assert risk["amounts_hidden"] is False
     assert risk["risk_percent"] > 0
     assert risk["risk_reduced_risk_percent"] == pytest.approx(5.0, abs=0.1)
     assert "120건" in risk["basis"]
     assert "1095" in risk["basis"]
     assert "낙찰을 보장하지" in risk["notice"]
     assert "가격 경쟁" in risk["notice"]
+
+
+def test_recommend_response_hides_amounts_for_unit_price_bid(
+    client, isolated_db, as_user, stub_prediction
+):
+    """단가 공고 추천 응답은 비율을 유지하고 금액 숨김 플래그를 참으로 돌려준다."""
+    as_user(10)
+    isolated_db.add(AccountQualificationFact(user_id=10, credit_grade="BBB+"))
+    isolated_db.add(
+        InstitutionSajeongRateStat(
+            scope="institution",
+            institution_name="테스트 수요기관",
+            category="Servc",
+            window_days=1095,
+            sample_count=120,
+            min_rate=Decimal("98.0000"),
+            max_rate=Decimal("101.4000"),
+            p10_rate=Decimal("99.0000"),
+            p50_rate=Decimal("100.0000"),
+            p90_rate=Decimal("100.8000"),
+            rebuilt_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
+    bid = _create_pps_bid(isolated_db, bid_ntce_no="FLOOR-RISK-UNIT-001")
+    bid.bid_ntce_nm = "2026학년도 교복 단가 구매 공고"
+    isolated_db.commit()
+
+    response = client.post(RECOMMEND_URL, json={"bid_id": bid.id, "overrides": {}})
+    assert response.status_code == 200, response.text
+    risk = response.json()["prediction"]["floor_miss_risk"]
+    assert risk is not None
+    assert risk["amounts_hidden"] is True
+    assert risk["reference_amount"] == 400_000_000
+    assert risk["predicted_rate_percent"] == pytest.approx(90.0)
+    assert risk["risk_reduced_rate_percent"] == pytest.approx(90.99)
 
 
 def test_recommend_response_omits_floor_miss_risk_for_single_prearng_or_missing_sample(
@@ -553,3 +672,30 @@ def test_detail_template_renders_floor_miss_risk_next_to_ai_prediction():
     assert "prediction.floor_miss_risk" in source
     assert "낙찰하한 미달 위험" in source
     assert "위험 완화 참고 금액" in source
+    for element_id in (
+        "res-floor-miss-risk-predicted-rate",
+        "res-floor-miss-risk-predicted-amount",
+        "res-floor-miss-risk-rate",
+        "res-floor-miss-risk-reference-amount",
+        "res-floor-miss-risk-premise",
+        "res-restricted-floor-miss-risk-predicted-rate",
+        "res-restricted-floor-miss-risk-predicted-amount",
+        "res-restricted-floor-miss-risk-rate",
+        "res-restricted-floor-miss-risk-reference-amount",
+        "res-restricted-floor-miss-risk-premise",
+    ):
+        assert f'id="{element_id}"' in source
+    assert "나라장터에 공개된 기초금액과 같을 때의 금액이며" in source
+    assert "공개된 기초금액에 이 비율을 곱해야 합니다" in source
+    start = source.index("function renderFloorMissRisk(prefix, prediction)")
+    end = source.index("function renderScoreRequirement(data)", start)
+    block = source[start:end]
+    for field in (
+        "risk.predicted_rate_percent",
+        "risk.risk_reduced_rate_percent",
+        "risk.reference_amount",
+        "risk.amounts_hidden",
+    ):
+        assert field in block
+    # 비율을 금액에서 다시 계산하지 않고 서버 값을 그대로 쓴다.
+    assert "risk.reference_amount) * 100" not in block

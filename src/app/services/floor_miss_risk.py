@@ -1,9 +1,11 @@
 """낙찰하한 미달 위험 계산 공용 함수.
 
-화면의 AI 예측가는 기초금액 기준인데 낙찰하한율은 예정가격 기준입니다. 실제
-예정가격이 기초금액보다 높게 추첨되면 예측 금액이 하한 금액에 미달할 수 있습니다.
+화면의 AI 예측가는 기준 금액(공개 예산금액) 기준인데 낙찰하한율은 예정가격 기준입니다.
+실제 예정가격이 기준 금액보다 높게 추첨되면 예측 금액이 하한 금액에 미달할 수 있습니다.
 기관별(없으면 낙찰방법별 전체) 사정률 분포로 그 미달 위험 비율을 계산하고, 과거
-예정가격 변동을 반영해 위험을 낮춘 참고 금액을 원 단위 올림으로 산출합니다.
+예정가격 변동을 반영해 위험을 낮춘 참고 금액을 원 단위 올림으로 산출합니다. 화면에는
+기준 금액 대비 예측가와 완화 금액의 비율을 함께 돌려주며, 기준 금액을 공개
+기초금액과 혼동하지 않도록 비율의 분모를 응답에 명시합니다.
 
 이 모듈은 표시용 보조 계산만 합니다. 어떤 금액도 낙찰을 보장하거나 추천하지
 않으며, 기존 적격심사 추천가 산식과 표시는 바꾸지 않습니다.
@@ -13,9 +15,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date, timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
+from src.app.services.dashboard import UNIT_PRICE_RESULT_KEYWORDS
 from src.app.services.prediction_applicability import lowest_bid_floor_terms
 from src.app.services.sajeong_rate_stats import (
     DEFAULT_WINDOW_DAYS,
@@ -44,8 +47,24 @@ _SCOPE_LABELS = {
 }
 
 
+def _percent_of(value: int, base_amount: int, *, rounding: str) -> float:
+    """기준 금액 대비 비율(%)을 소수 둘째 자리로 반올림 방식 지정해 계산합니다."""
+    percent = Decimal(int(value)) * Decimal("100") / Decimal(int(base_amount))
+    return float(percent.quantize(Decimal("0.01"), rounding=rounding))
+
+
+def _is_unit_price_announcement(bid_name: str | None) -> bool:
+    """공고명이 단가 공고 키워드에 걸리면 금액 단위가 다를 수 있어 금액을 숨깁니다.
+
+    새 규칙을 만들지 않고 대시보드 낙찰결과 단가 제외와 같은 기존 키워드
+    판정 기준(UNIT_PRICE_RESULT_KEYWORDS)을 그대로 재사용합니다.
+    """
+    name = str(bid_name or "")
+    return any(keyword in name for keyword in UNIT_PRICE_RESULT_KEYWORDS)
+
+
 def _ceil_won(base_amount: int, sajeong_rate_percent: float, lwlt_rate: float) -> int:
-    """기초금액 * 사정률 * 낙찰하한율을 원 단위 올림으로 계산합니다."""
+    """기준 금액 * 사정률 * 낙찰하한율을 원 단위 올림으로 계산합니다."""
     value = (
         Decimal(int(base_amount))
         * Decimal(str(sajeong_rate_percent))
@@ -142,6 +161,10 @@ def compute_floor_miss_risk(
     - `risk_percent`: 예측가가 실제 예정가격 기준 하한 금액에 미달할 실측 위험(%).
     - `risk_reduced_amount`: 잔여 위험이 목표치(기본 5%)가 되는 사정률 분위로 계산한
       원 단위 올림 참고 금액. 낙찰 보장이나 추천가가 아닙니다.
+    - `reference_amount`: 위 비율과 금액 계산의 분모인 기준 금액(원). 공개 기초금액과
+      같은지는 화면에서 전제 문장으로 알립니다.
+    - `predicted_rate_percent`: 기준 금액 대비 현재 예측가 비율(%, 둘째 자리 내림).
+    - `risk_reduced_rate_percent`: 기준 금액 대비 위험 완화 금액 비율(%, 셋째 자리 올림).
     - 표본이 30건 미만이거나 분위수가 무효면 None 을 돌려 표시하지 않습니다.
     """
     if base_amount is None or int(base_amount) <= 0:
@@ -190,10 +213,13 @@ def compute_floor_miss_risk(
     basis = " · ".join(basis_parts)
 
     return {
-        "risk_percent": round(risk_percent, 1),
+        "risk_percent": round(risk_percent, 2),
         "risk_reduced_amount": reduced_amount,
-        "risk_reduced_risk_percent": round(residual_risk, 1),
-        "target_risk_percent": round(float(target_residual_risk_percent), 1),
+        "risk_reduced_risk_percent": round(residual_risk, 2),
+        "target_risk_percent": round(float(target_residual_risk_percent), 2),
+        "reference_amount": base,
+        "predicted_rate_percent": _percent_of(price, base, rounding=ROUND_DOWN),
+        "risk_reduced_rate_percent": _percent_of(reduced_amount, base, rounding=ROUND_CEILING),
         "sample_count": sample_count,
         "window_days": window_days,
         "scope": scope,
@@ -215,13 +241,15 @@ def build_floor_miss_risk(
     base_amount: int | None,
     predicted_price: int | None,
     raw_data: Mapping[str, Any] | None,
+    bid_name: str | None = None,
     min_samples: int = MIN_RISK_SAMPLE_COUNT,
 ) -> dict[str, Any] | None:
     """공고·예측가에서 화면 표시용 하한 미달 위험 재료를 만듭니다.
 
     대상은 공고 낙찰하한율이 있는 적격심사(낙030001)·제한적최저가(낙030022)·
-    소액수의견적(낙030029)이고, 예정가격을 추첨하는 복수예가 공고이며 기초금액이
-    있을 때만입니다. 단일예가·비예가·기초금액 없음·표본 부족은 None 입니다.
+    소액수의견적(낙030029)이고, 예정가격을 추첨하는 복수예가 공고이며 기준 금액이
+    있을 때만입니다. 단일예가·비예가·기준 금액 없음·표본 부족은 None 입니다.
+    단가 공고로 판정된 공고는 `amounts_hidden` 을 True 로 돌려 금액 표시를 숨깁니다.
     """
     if not isinstance(raw_data, Mapping):
         return None
@@ -243,10 +271,14 @@ def build_floor_miss_risk(
         method_code=method_code,
         min_samples=min_samples,
     )
-    return compute_floor_miss_risk(
+    result = compute_floor_miss_risk(
         base_amount=base_amount,
         predicted_price=predicted_price,
         lwlt_rate=lwlt_rate,
         distribution=distribution,
         method_code=method_code,
     )
+    if result is None:
+        return None
+    result["amounts_hidden"] = _is_unit_price_announcement(bid_name)
+    return result

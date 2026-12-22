@@ -763,6 +763,16 @@ class FloorMissRiskNotice(BaseModel):
     )
     risk_reduced_risk_percent: float = Field(..., description="완화 금액의 잔여 미달 위험 비율 (%)")
     target_risk_percent: float = Field(..., description="완화 금액이 목표한 잔여 위험 비율 (%)")
+    reference_amount: int = Field(..., description="비율과 금액 계산의 기준이 된 금액 (원)")
+    predicted_rate_percent: float = Field(
+        ..., description="기준 금액 대비 현재 AI 예측가 비율 (%, 둘째 자리 내림)"
+    )
+    risk_reduced_rate_percent: float = Field(
+        ..., description="기준 금액 대비 위험 완화 금액 비율 (%, 셋째 자리 올림)"
+    )
+    amounts_hidden: bool = Field(
+        False, description="단가 공고 등 금액 단위가 달라 화면에서 금액 표시를 숨길지 여부"
+    )
     sample_count: int = Field(..., description="위험 계산에 쓴 사정률 표본 수")
     window_days: int = Field(..., description="사정률 집계 기간 (일)")
     scope: str = Field(..., description="분포 출처: institution 또는 method")

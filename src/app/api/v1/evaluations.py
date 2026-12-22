@@ -3350,6 +3350,7 @@ def recommend_evaluation(
             base_amount=bid.resolved_base_amount,
             predicted_price=prediction.optimal_price,
             raw_data=raw_data,
+            bid_name=bid.bid_ntce_nm,
         )
         if floor_miss_risk is not None:
             prediction = prediction.model_copy(
