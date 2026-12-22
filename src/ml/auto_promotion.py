@@ -1,0 +1,2066 @@
+"""재학습 후보 자동 승격·복구 엔진.
+
+운영 경로에서 재학습 후보와 현재 서빙 모델을 같은 최근 낙찰 표본으로
+쌍대 비교하고, 모든 기준을 통과하면 승격한 뒤 즉시 운영 경로 스모크
+검사와 사후 악화 감시를 수행합니다.
+
+이 모듈은 환경변수를 읽지 않습니다. 활성화 여부와 승격 실행 여부는
+함수 인자로만 받습니다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import shutil
+import subprocess  # nosec B404 - git rev-parse 만 shell 없이 실행합니다
+import tempfile
+from collections.abc import Callable, Iterable
+from contextlib import suppress
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from sqlalchemy import and_, or_, select
+
+from src.app.core.timeutil import kst_now, utcnow
+from src.app.models.bids import BidAnnouncement, BidResult
+from src.app.services.bid_queries import BID_INDUSTRY_GROUPS, license_match_clause
+from src.ml import promotion
+from src.ml.dataset import MAX_WINNING_RATE, MIN_WINNING_RATE
+from src.ml.model_integrity import write_manifest
+from src.ml.model_registry import (
+    DEFAULT_RATIO_MAX,
+    DEFAULT_RATIO_MIN,
+    ModelRegistry,
+    resolve_serving_tree,
+)
+from src.ml.paired_evaluation import (
+    PAIRED_COLUMNS,
+    classify_pair,
+    covered,
+    decision_scope_frame,
+    empty_paired_frame,
+    evaluate_paired_samples,
+    paired_raw_stats,
+)
+
+DEFAULT_MODEL_NAME = "servc_institution_v1"
+DEFAULT_CATEGORY_CODE = "Servc"
+ENGINE_NAME = "ml_auto_promote"
+
+# 승격 판정 기준. 모두 만족해야 승격 후보가 된다.
+MIN_EVAL_SAMPLES = 1000
+MIN_INDUSTRY_SAMPLES = 100
+PAIRED_T_THRESHOLD = 2.0
+MAX_EVAL_SAMPLES = 5000
+POST_PROMOTION_MIN_SAMPLES = 2
+SMOKE_TEST_SAMPLES = 1
+# 기준일(as-of) 기관 이력을 계산하지 못한 표본 비율 상한. 넘으면 판정 불가입니다.
+MAX_ASOF_EXCLUSION_RATIO = 0.1
+
+# 예측 낙찰률이 정상 범위인지 확인하는 경계 (%).
+VALID_PREDICTION_RATE_MIN = DEFAULT_RATIO_MIN * 100.0
+VALID_PREDICTION_RATE_MAX = DEFAULT_RATIO_MAX * 100.0
+
+INDUSTRY_KEYS: tuple[str, ...] = tuple(key for key, _label, _codes in BID_INDUSTRY_GROUPS)
+INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in BID_INDUSTRY_GROUPS}
+INDUSTRY_CODES_BY_KEY: dict[str, tuple[str, ...]] = {
+    key: tuple(codes) for key, _label, codes in BID_INDUSTRY_GROUPS
+}
+
+ROLLED_BACK_RESULTS = frozenset({"rolled_back", "rollback_failed"})
+
+PredictFn = Callable[[Any, int, str], dict[str, Any] | None]
+CollectFn = Callable[..., list[dict[str, Any]]]
+ReloadFn = Callable[[Path], None]
+AsOfFn = Callable[..., dict[str, Any] | None]
+
+# 현재 예측 호출에 주입할 as-of 기관 이력. 엔진은 단일 프로세스에서 순차 실행합니다.
+_ACTIVE_ASOF_OVERRIDES: ContextVar[dict[str, Any] | None] = ContextVar(
+    "ml_auto_promote_asof_overrides", default=None
+)
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _parse_iso_utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
+
+
+def _trained_at_from_version(version: str) -> datetime | None:
+    parts = version.split("_")
+    if len(parts) < 3 or parts[0] != "v":
+        return None
+    try:
+        return datetime.strptime(f"{parts[1]}_{parts[2]}", "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+
+
+def _trained_at_from_metadata(metadata: dict[str, Any], version: str) -> datetime | None:
+    parsed = _parse_iso_utc(metadata.get("trained_at"))
+    if parsed is not None:
+        return parsed
+    return _trained_at_from_version(version)
+
+
+def _serving_trained_at(
+    model_name: str,
+    serving_metadata: dict[str, Any],
+    registry_root: Path,
+) -> datetime | None:
+    direct = _parse_iso_utc(serving_metadata.get("trained_at"))
+    if direct is not None:
+        return direct
+    version = str(serving_metadata.get("version") or "")
+    if version:
+        registry_metadata = _read_json(registry_root / model_name / version / "metadata.json")
+        if registry_metadata:
+            trained = _trained_at_from_metadata(registry_metadata, version)
+            if trained is not None:
+                return trained
+    parsed = _trained_at_from_version(version)
+    if parsed is not None:
+        return parsed
+    return _parse_iso_utc(serving_metadata.get("promoted_at"))
+
+
+def industry_key_tuple(value: Any) -> tuple[str, ...]:
+    """표본의 업종 키 표현을 튜플로 정규화합니다."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        normalized = value.replace("|", ",")
+        return tuple(part.strip() for part in normalized.split(",") if part.strip())
+    if isinstance(value, Iterable) and not isinstance(value, (bytes, dict)):
+        return tuple(str(part).strip() for part in value if str(part).strip())
+    return ()
+
+
+def collect_recent_won_bids(
+    session: Any,
+    *,
+    since: datetime,
+    category_code: str = DEFAULT_CATEGORY_CODE,
+    limit: int = MAX_EVAL_SAMPLES,
+) -> list[dict[str, Any]]:
+    """since(KST naive) 이후 개찰된 4개 업종 낙찰 결과를 최신순으로 모읍니다.
+
+    업종 판별은 저장소의 기존 공급원(BID_INDUSTRY_GROUPS)과
+    license_match_clause(EXISTS)를 그대로 재사용합니다.
+    """
+    clauses: dict[str, Any] = {
+        key: license_match_clause(
+            codes,
+            bid_ntce_no_column=BidResult.bid_ntce_no,
+            bid_ntce_ord_column=BidResult.bid_ntce_ord,
+        )
+        for key, codes in INDUSTRY_CODES_BY_KEY.items()
+    }
+    statements: list[Any] = [
+        BidAnnouncement.id,
+        BidResult.sucsf_bid_rate,
+        BidResult.rl_openg_dt,
+        BidAnnouncement.openg_dt,
+        BidAnnouncement.dminstt_nm,
+    ]
+    statements.extend(clause.label(f"industry_{key}") for key, clause in clauses.items())
+    stmt = (
+        select(*statements)
+        .join(
+            BidResult,
+            and_(
+                BidResult.bid_ntce_no == BidAnnouncement.bid_ntce_no,
+                BidResult.bid_ntce_ord == BidAnnouncement.bid_ntce_ord,
+                BidResult.category == BidAnnouncement.category,
+            ),
+        )
+        .where(
+            BidAnnouncement.category == category_code,
+            BidResult.sucsf_bid_rate.isnot(None),
+            BidResult.sucsf_bid_rate >= MIN_WINNING_RATE,
+            BidResult.sucsf_bid_rate <= MAX_WINNING_RATE,
+            BidResult.rl_openg_dt.isnot(None),
+            BidResult.rl_openg_dt > since,
+            or_(*clauses.values()),
+        )
+        .order_by(BidResult.rl_openg_dt.desc())
+        .limit(limit)
+    )
+    rows = session.execute(stmt).all()
+    samples: list[dict[str, Any]] = []
+    key_list = list(clauses)
+    for row in rows:
+        opened = row[2]
+        reference_openg = row[3]
+        samples.append(
+            {
+                "bid_id": int(row[0]),
+                "actual_rate": float(row[1]),
+                "opened_at": opened.isoformat() if hasattr(opened, "isoformat") else str(opened),
+                "openg_dt": (
+                    reference_openg.isoformat()
+                    if hasattr(reference_openg, "isoformat")
+                    else reference_openg
+                ),
+                "institution_name": str(row[4] or ""),
+                "industry_keys": tuple(
+                    key for offset, key in enumerate(key_list) if bool(row[5 + offset])
+                ),
+            }
+        )
+    return samples
+
+
+def _predict_request() -> Any:
+    from starlette.requests import Request
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/predictions/predict-price",
+            "headers": [],
+        }
+    )
+
+
+def active_asof_overrides() -> dict[str, Any] | None:
+    """현재 예측 호출에 주입 중인 as-of 기관 이력 값을 돌려줍니다."""
+    return _ACTIVE_ASOF_OVERRIDES.get()
+
+
+def _call_predict_price_api(session: Any, bid_id: int, model_id: str) -> dict[str, Any] | None:
+    from src.app.api.v1.predictions import predict_price_api
+    from src.app.schemas.predictions import PredictPriceRequest
+
+    try:
+        response = predict_price_api(
+            PredictPriceRequest(bid_id=int(bid_id), user_price="0", selected_model=model_id),
+            _predict_request(),
+            db=session,
+        )
+    except Exception:
+        return None
+    if response.prediction_rate is None:
+        return None
+    act_model_id = getattr(response, "model_id", None)
+    req_model = getattr(response, "requested_model", None)
+    fb_used = getattr(response, "fallback_used", None)
+    missing_prov = (
+        not isinstance(act_model_id, str)
+        or not act_model_id.strip()
+        or not isinstance(req_model, str)
+        or not req_model.strip()
+        or not isinstance(fb_used, bool)
+    )
+    return {
+        "pred": float(response.prediction_rate),
+        "model": response.model_name,
+        "low": response.rate_low,
+        "high": response.rate_high,
+        "model_id": act_model_id.strip() if isinstance(act_model_id, str) else "",
+        "requested_model": req_model.strip() if isinstance(req_model, str) else "",
+        "fallback_used": bool(fb_used) if isinstance(fb_used, bool) else False,
+        "missing_provenance": missing_prov,
+    }
+
+
+def _predict_with_feature_overrides(
+    session: Any, bid_id: int, model_id: str, overrides: dict[str, Any]
+) -> dict[str, Any] | None:
+    """운영 예측 API 를 그대로 쓰되 기관 이력 특징에만 as-of 값을 주입합니다.
+
+    build_default_feature_map 은 세 키(inst_hist_rate, inst_sample_cnt,
+    inst_ewm_rate)가 모두 들어 있으면 집계 표 조회를 건너뜁니다.
+    """
+    from src.app.api.v1 import predictions as predictions_module
+
+    module: Any = predictions_module
+    original_build = module.build_feature_dict
+
+    def _injected_build(request_data: dict[str, Any], session_arg: Any = None) -> dict[str, Any]:
+        payload = {**request_data, **overrides}
+        return original_build(payload, session_arg)
+
+    module.build_feature_dict = _injected_build
+    try:
+        return _call_predict_price_api(session, bid_id, model_id)
+    finally:
+        module.build_feature_dict = original_build
+
+
+def predict_one(session: Any, bid_id: int, model_id: str) -> dict[str, Any] | None:
+    """운영 예측 API 를 실제 호출하는 기본 예측 함수입니다."""
+    overrides = active_asof_overrides()
+    if overrides:
+        return _predict_with_feature_overrides(session, bid_id, model_id, overrides)
+    return _call_predict_price_api(session, bid_id, model_id)
+
+
+def build_paired_frame(
+    samples: list[dict[str, Any]],
+    *,
+    predict_fn: PredictFn,
+    session: Any,
+    base_id: str,
+    challenger_id: str,
+    overrides_by_bid: dict[int, dict[str, Any]] | None = None,
+) -> tuple[pd.DataFrame, int, int]:
+    """같은 표본에 두 모델을 운영 경로로 호출해 쌍대 프레임을 만듭니다."""
+    records: list[dict[str, Any]] = []
+    api_error_count = 0
+    requested_pairs = len(samples)
+    for sample in samples:
+        bid_id = int(sample["bid_id"])
+        actual = float(sample["actual_rate"])
+        override = overrides_by_bid.get(bid_id) if overrides_by_bid else None
+        token = _ACTIVE_ASOF_OVERRIDES.set(override)
+        try:
+            base_result = predict_fn(session, bid_id, base_id)
+            challenger_result = predict_fn(session, bid_id, challenger_id)
+        finally:
+            _ACTIVE_ASOF_OVERRIDES.reset(token)
+        if base_result is None or challenger_result is None:
+            api_error_count += 1
+            continue
+        base_pred = float(base_result["pred"])
+        challenger_pred = float(challenger_result["pred"])
+        if not (math.isfinite(base_pred) and math.isfinite(challenger_pred)):
+            api_error_count += 1
+            continue
+        records.append(
+            {
+                "bid_id": bid_id,
+                "actual": actual,
+                "base_err": abs(base_pred - actual),
+                "chal_err": abs(challenger_pred - actual),
+                "base_width": (
+                    float(base_result["high"]) - float(base_result["low"])
+                    if base_result.get("low") is not None and base_result.get("high") is not None
+                    else float("nan")
+                ),
+                "chal_width": (
+                    float(challenger_result["high"]) - float(challenger_result["low"])
+                    if challenger_result.get("low") is not None
+                    and challenger_result.get("high") is not None
+                    else float("nan")
+                ),
+                "base_covered": covered(base_result, actual),
+                "chal_covered": covered(challenger_result, actual),
+                **classify_pair(base_result, challenger_result),
+                "industry_keys": industry_key_tuple(
+                    sample.get("industry_keys", sample.get("industry_key"))
+                ),
+            }
+        )
+    if records:
+        frame = pd.DataFrame(records)
+    else:
+        frame = empty_paired_frame()
+        frame["bid_id"] = pd.Series(dtype="int64")
+        frame["industry_keys"] = pd.Series(dtype="object")
+    return frame, api_error_count, requested_pairs
+
+
+def _industry_mask(decision: pd.DataFrame, key: str) -> pd.Series:
+    if "industry_keys" not in decision.columns or decision.empty:
+        return pd.Series(False, index=decision.index)
+    return decision["industry_keys"].map(lambda value: key in industry_key_tuple(value))
+
+
+def _round_or_none(value: float, digits: int) -> float | None:
+    if not math.isfinite(value):
+        return None
+    return round(value, digits)
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def evaluate_promotion_gate(
+    frame: pd.DataFrame,
+    *,
+    min_eval_samples: int = MIN_EVAL_SAMPLES,
+    min_industry_samples: int = MIN_INDUSTRY_SAMPLES,
+    t_threshold: float = PAIRED_T_THRESHOLD,
+    api_error_count: int = 0,
+    requested_pairs: int = 0,
+    industry_keys: tuple[str, ...] = INDUSTRY_KEYS,
+) -> dict[str, Any]:
+    """표본과 쌍대 통계로 승격 가능 여부를 판정합니다.
+
+    status 는 approved / rejected / held 중 하나입니다.
+    held 는 표본 부족, 업종 표본 부족, 판정 불가(대체 모델·API 오류)이며
+    판정 파일을 쓰지 않습니다. rejected 는 기준 미달입니다.
+    """
+    missing = sorted(set(PAIRED_COLUMNS) - set(frame.columns))
+    if missing:
+        raise ValueError(f"쌍대 평가 컬럼이 없습니다: {missing}")
+
+    evaluation = evaluate_paired_samples(
+        frame, requested_pairs=requested_pairs, api_error_count=api_error_count
+    )
+    decision = decision_scope_frame(frame)
+    n_decision = len(decision)
+    valid_pairs = int(evaluation["valid_pairs"])
+
+    industry_report: dict[str, dict[str, Any]] = {}
+    for key in industry_keys:
+        subset = decision.loc[_industry_mask(decision, key)]
+        n_industry = len(subset)
+        base_mae = float(subset["base_err"].mean()) if n_industry else float("nan")
+        candidate_mae = float(subset["chal_err"].mean()) if n_industry else float("nan")
+        industry_report[key] = {
+            "label": INDUSTRY_LABELS.get(key, key),
+            "n": n_industry,
+            "base_mae": _round_or_none(base_mae, 5),
+            "candidate_mae": _round_or_none(candidate_mae, 5),
+            "degraded": bool(n_industry > 0 and candidate_mae > base_mae + 1e-12),
+        }
+
+    base_mae = float(decision["base_err"].mean()) if n_decision else float("nan")
+    candidate_mae = float(decision["chal_err"].mean()) if n_decision else float("nan")
+    if n_decision:
+        mae_diff, _mae_se, mae_t = paired_raw_stats(
+            (decision["chal_err"] - decision["base_err"]).to_numpy()
+        )
+        squared_diff, _squared_se, squared_t = paired_raw_stats(
+            (decision["chal_err"] ** 2 - decision["base_err"] ** 2).to_numpy()
+        )
+    else:
+        mae_diff = mae_t = squared_diff = squared_t = float("nan")
+
+    metrics: dict[str, Any] = {
+        "requested_pairs": int(evaluation["requested_pairs"]),
+        "complete_pairs": int(evaluation["complete_pairs"]),
+        "valid_pairs": valid_pairs,
+        "decision_n": n_decision,
+        "outside_count": int(evaluation["outside_count"]),
+        "api_error_count": int(evaluation["api_error_count"]),
+        "invalid_provenance_count": int(evaluation["invalid_provenance_count"]),
+        "base_mae": _round_or_none(base_mae, 5),
+        "candidate_mae": _round_or_none(candidate_mae, 5),
+        "mae_diff": _round_or_none(mae_diff, 5),
+        "mae_t": _round_or_none(mae_t, 4),
+        "squared_error_diff": _round_or_none(squared_diff, 5),
+        "squared_error_t": _round_or_none(squared_t, 4),
+        "paired_verdict": evaluation["decision"]["verdict"],
+        "reporting_verdict": evaluation["reporting"]["verdict"],
+        "industry_counts": {key: int(value["n"]) for key, value in industry_report.items()},
+        "industries": industry_report,
+    }
+
+    hold_reasons: list[str] = []
+    hold_codes: list[str] = []
+    if evaluation["fail_closed"]:
+        hold_codes.append("fail_closed")
+        hold_reasons.append(str(evaluation["decision"]["verdict"]))
+    if valid_pairs < min_eval_samples:
+        hold_codes.append("insufficient_samples")
+        hold_reasons.append(f"평가 표본 부족: {valid_pairs} < {min_eval_samples}")
+    insufficient_industries = [
+        key for key in industry_keys if int(industry_report[key]["n"]) < min_industry_samples
+    ]
+    for key in insufficient_industries:
+        hold_codes.append(f"industry_samples_insufficient:{key}")
+        hold_reasons.append(
+            f"업종 표본 부족({key}): {industry_report[key]['n']} < {min_industry_samples}"
+        )
+    if not hold_codes and n_decision < 2:
+        hold_codes.append("decision_samples_insufficient")
+        hold_reasons.append(f"판정 범위 표본 부족: {n_decision} < 2")
+    if hold_codes:
+        return {
+            "status": "held",
+            "reason_codes": hold_codes,
+            "reasons": hold_reasons,
+            "metrics": metrics,
+        }
+
+    reject_reasons: list[str] = []
+    reject_codes: list[str] = []
+    if not (math.isfinite(mae_diff) and mae_diff < 0 and abs(mae_t) > t_threshold):
+        reject_codes.append("not_significantly_better")
+        reject_reasons.append(
+            f"전체 절대오차 유의 개선 없음: diff={mae_diff:.5f}, t={mae_t:.4f}, 기준 |t|>{t_threshold}"
+        )
+    if math.isfinite(squared_t) and abs(squared_t) > t_threshold and squared_diff > 0:
+        reject_codes.append("squared_error_worse")
+        reject_reasons.append(f"제곱오차 유의 악화: diff={squared_diff:.5f}, t={squared_t:.4f}")
+    for key in industry_keys:
+        if bool(industry_report[key]["degraded"]):
+            reject_codes.append(f"industry_degraded:{key}")
+            reject_reasons.append(
+                f"업종 절대오차 악화({key}): "
+                f"{industry_report[key]['base_mae']} -> {industry_report[key]['candidate_mae']}"
+            )
+    if reject_codes:
+        return {
+            "status": "rejected",
+            "reason_codes": reject_codes,
+            "reasons": reject_reasons,
+            "metrics": metrics,
+        }
+    return {
+        "status": "approved",
+        "reason_codes": [],
+        "reasons": [],
+        "metrics": metrics,
+    }
+
+
+def _artifact_checksum(model_dir: Path) -> str:
+    try:
+        return promotion.compute_artifact_checksum(model_dir)
+    except (OSError, OverflowError):
+        return ""
+
+
+def _copy_artifact_pair(source: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("model.bin", "metadata.json"):
+        src = source / name
+        if src.exists():
+            shutil.copy2(src, dest / name)
+
+
+def _check_gate_with_verdict(
+    candidate_metadata: dict[str, Any],
+    *,
+    model_name: str,
+    candidate_version: str,
+    champion_version: str,
+    candidate_dir: Path,
+    champion_dir: Path,
+    verdict_payload: dict[str, Any],
+) -> list[str]:
+    """실제 레지스트리를 건드리지 않고 기존 승격 게이트를 검증합니다."""
+    with tempfile.TemporaryDirectory(prefix="ml_auto_promote_gate_") as tmp:
+        temp_registry = Path(tmp)
+        temp_candidate = temp_registry / model_name / candidate_version
+        _copy_artifact_pair(candidate_dir, temp_candidate)
+        if champion_version:
+            temp_champion = temp_registry / model_name / champion_version
+            if champion_dir.is_dir():
+                _copy_artifact_pair(champion_dir, temp_champion)
+            else:
+                temp_champion.mkdir(parents=True, exist_ok=True)
+        (temp_candidate / "paired_verdict.json").write_text(
+            json.dumps(verdict_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return list(
+            promotion.check_promotion_criteria(candidate_metadata, registry_dir=temp_registry)
+        )
+
+
+def _stage_serving_tree(source: Path, dest: Path) -> None:
+    shutil.copytree(source, dest)
+    write_manifest(dest)
+
+
+def _stage_registry_tree(source: Path, dest: Path, *, category_code: str) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    model_bin = source / "model.bin"
+    if not model_bin.exists():
+        raise FileNotFoundError(f"모델 가중치가 없습니다: {model_bin}")
+    shutil.copy2(model_bin, dest / "model.bin")
+    for quantile in sorted(source.glob("model_q*.bin")):
+        shutil.copy2(quantile, dest / quantile.name)
+    metadata = _read_json(source / "metadata.json")
+    if not metadata:
+        raise FileNotFoundError(f"모델 메타데이터가 없습니다: {source / 'metadata.json'}")
+    serving_metadata = promotion.build_serving_metadata(metadata, category_code)
+    (dest / "metadata.json").write_text(
+        json.dumps(serving_metadata, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    write_manifest(dest)
+
+
+def _set_registry_model_root(root: Path) -> Any:
+    original = ModelRegistry.__dict__.get("_get_model_root")
+    root_str = str(root)
+
+    def _get_model_root(cls: type[ModelRegistry]) -> str:
+        return root_str
+
+    type.__setattr__(ModelRegistry, "_get_model_root", classmethod(_get_model_root))
+    return original
+
+
+def _restore_registry_model_root(original: Any) -> None:
+    if original is None:
+        if "_get_model_root" in ModelRegistry.__dict__:
+            delattr(ModelRegistry, "_get_model_root")
+    else:
+        type.__setattr__(ModelRegistry, "_get_model_root", original)
+
+
+def _default_reload_registry(serving_root: Path) -> None:
+    _set_registry_model_root(serving_root)
+    ModelRegistry.load_all_models(force=True)
+
+
+def _evaluate_operating_path(
+    samples: list[dict[str, Any]],
+    *,
+    base_tree: Path,
+    base_is_serving: bool,
+    challenger_tree: Path,
+    challenger_is_registry: bool,
+    category_code: str,
+    session: Any,
+    predict_fn: PredictFn,
+    overrides_by_bid: dict[int, dict[str, Any]] | None = None,
+) -> tuple[pd.DataFrame, int, int]:
+    """임시 모델 루트에 두 모델을 스테이징하고 운영 경로로 쌍대 평가합니다."""
+    with tempfile.TemporaryDirectory(prefix="ml_auto_promote_models_") as tmp:
+        root = Path(tmp)
+        base_id = ENGINE_NAME + "_base"
+        challenger_id = ENGINE_NAME + "_challenger"
+        if base_is_serving:
+            _stage_serving_tree(base_tree, root / base_id)
+        else:
+            _stage_registry_tree(base_tree, root / base_id, category_code=category_code)
+        if challenger_is_registry:
+            _stage_registry_tree(challenger_tree, root / challenger_id, category_code=category_code)
+        else:
+            _stage_serving_tree(challenger_tree, root / challenger_id)
+
+        original_root = _set_registry_model_root(root)
+        try:
+            with suppress(Exception):
+                ModelRegistry.load_all_models(force=True)
+            return build_paired_frame(
+                samples,
+                predict_fn=predict_fn,
+                session=session,
+                base_id=base_id,
+                challenger_id=challenger_id,
+                overrides_by_bid=overrides_by_bid,
+            )
+        finally:
+            _restore_registry_model_root(original_root)
+
+
+def _default_code_commit() -> str:
+    git_binary = shutil.which("git")
+    if not git_binary:
+        return "unknown"
+    try:
+        # 고정 인자로 git 을 shell 없이 실행합니다.
+        output = subprocess.check_output(  # noqa: S603  # nosec B603
+            [git_binary, "rev-parse", "HEAD"],
+            cwd=str(promotion.PROJECT_ROOT),
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        commit = output.strip()
+        return commit or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _sample_hash(samples: list[dict[str, Any]]) -> str:
+    pairs = sorted(
+        (int(sample["bid_id"]), round(float(sample["actual_rate"]), 6))
+        for sample in samples
+        if "bid_id" in sample and "actual_rate" in sample
+    )
+    raw = json.dumps(pairs, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _verdict_checksum_issues(
+    verdict_data: dict[str, Any],
+    *,
+    model_name: str,
+    candidate_version: str,
+    candidate_dir: Path,
+    registry_root: Path,
+) -> list[str]:
+    issues: list[str] = []
+    recorded_version = str(verdict_data.get("challenger_version") or "")
+    if recorded_version and recorded_version != candidate_version:
+        issues.append("challenger_version_mismatch")
+    recorded_challenger = str(verdict_data.get("challenger_checksum") or "")
+    if recorded_challenger:
+        actual = _artifact_checksum(candidate_dir)
+        if not actual or recorded_challenger != actual:
+            issues.append("challenger_checksum_mismatch")
+    recorded_champion = str(verdict_data.get("champion_checksum") or "")
+    if recorded_champion:
+        champion_version = str(verdict_data.get("champion_version") or "")
+        champion_dir = registry_root / model_name / champion_version
+        actual_champion = _artifact_checksum(champion_dir) if champion_version else ""
+        if not actual_champion or recorded_champion != actual_champion:
+            issues.append("champion_checksum_mismatch")
+    return issues
+
+
+def _blocked_versions(entries: list[dict[str, Any]], model_name: str) -> set[str]:
+    blocked: set[str] = set()
+    for entry in entries:
+        if entry.get("model_name") != model_name:
+            continue
+        if str(entry.get("result") or "") not in ROLLED_BACK_RESULTS:
+            continue
+        version = str(entry.get("version") or "")
+        if version:
+            blocked.add(version)
+    return blocked
+
+
+def _log_audit(
+    audit_path: Path,
+    *,
+    model_name: str,
+    version: str,
+    result: str,
+    action: str,
+    rejection_reasons: Iterable[str] | None = None,
+    details: dict[str, Any] | None = None,
+    verdict_file_hash: str = "",
+    artifact_hashes: dict[str, str] | None = None,
+) -> None:
+    promotion.append_promotion_audit(
+        model_name=model_name,
+        version=version,
+        result=result,
+        action=action,
+        rejection_reasons=list(rejection_reasons or []),
+        details=_json_safe(details) if details else None,
+        verdict_file_hash=verdict_file_hash,
+        artifact_hashes=artifact_hashes,
+        audit_log_path=audit_path,
+    )
+
+
+def _perform_rollback(
+    *,
+    model_name: str,
+    serving_root: Path,
+    backup_root: Path,
+    audit_path: Path,
+    rolled_version: str,
+    reason: str,
+    details: dict[str, Any],
+) -> dict[str, Any]:
+    """rollback 을 실행하고 결과를 감사 로그에 남깁니다. 실패는 성공으로 덮지 않습니다."""
+    try:
+        rollback_result = promotion.rollback(
+            model_name, serving_dir=serving_root, backup_dir=backup_root
+        )
+    except Exception as exc:
+        alert = {
+            "status": "rollback_failed",
+            "model_name": model_name,
+            "version": rolled_version,
+            "reason": reason,
+            "error": str(exc),
+            "details": _json_safe(details),
+            "needs_attention": True,
+        }
+        _log_audit(
+            audit_path,
+            model_name=model_name,
+            version=rolled_version,
+            result="rollback_failed",
+            action="rollback",
+            rejection_reasons=[reason, str(exc)],
+            details=alert,
+        )
+        return {"status": "rollback_failed", "reason": reason, "alert": alert}
+
+    payload = {
+        "status": "rolled_back",
+        "model_name": model_name,
+        "version": rolled_version,
+        "reason": reason,
+        "restored_version": rollback_result.get("restored_version"),
+        "replaced_version": rollback_result.get("replaced_version"),
+        "details": _json_safe(details),
+    }
+    _log_audit(
+        audit_path,
+        model_name=model_name,
+        version=rolled_version,
+        result="rolled_back",
+        action="rollback",
+        rejection_reasons=[reason],
+        details=payload,
+    )
+    return payload
+
+
+def _smoke_failure_reason(response: dict[str, Any] | None, requested_model: str) -> str:
+    if response is None:
+        return "predict_error"
+    pred_value = response.get("pred")
+    if pred_value is None:
+        return "invalid_prediction_rate"
+    try:
+        prediction = float(pred_value)
+    except (TypeError, ValueError):
+        return "invalid_prediction_rate"
+    if (
+        not math.isfinite(prediction)
+        or prediction < VALID_PREDICTION_RATE_MIN
+        or prediction > VALID_PREDICTION_RATE_MAX
+    ):
+        return "out_of_valid_range"
+    if bool(response.get("missing_provenance", False)):
+        return "missing_provenance"
+    if bool(response.get("fallback_used", False)):
+        return "fallback_used"
+    if response.get("model_id") != response.get("requested_model"):
+        return "fallback_used"
+    if response.get("requested_model") != requested_model:
+        return "unexpected_model_id"
+    return ""
+
+
+def _evaluate_post_promotion(
+    samples: list[dict[str, Any]],
+    *,
+    model_name: str,
+    serving_tree: Path,
+    backup_tree: Path,
+    category_code: str,
+    session: Any,
+    predict_fn: PredictFn,
+    t_threshold: float,
+    min_samples: int,
+) -> dict[str, Any]:
+    frame, api_error_count, requested_pairs = _evaluate_operating_path(
+        samples,
+        base_tree=backup_tree,
+        base_is_serving=True,
+        challenger_tree=serving_tree,
+        challenger_is_registry=False,
+        category_code=category_code,
+        session=session,
+        predict_fn=predict_fn,
+    )
+    evaluation = evaluate_paired_samples(
+        frame, requested_pairs=requested_pairs, api_error_count=api_error_count
+    )
+    decision = decision_scope_frame(frame)
+    n = len(decision)
+    diff = t_stat = float("nan")
+    if n >= 2:
+        diff, _se, t_stat = paired_raw_stats(
+            (decision["chal_err"] - decision["base_err"]).to_numpy()
+        )
+    metrics: dict[str, Any] = {
+        "valid_pairs": int(evaluation["valid_pairs"]),
+        "decision_n": n,
+        "api_error_count": api_error_count,
+        "fail_closed": bool(evaluation["fail_closed"]),
+        "mae_diff": _round_or_none(diff, 5),
+        "mae_t": _round_or_none(t_stat, 4),
+        "paired_verdict": evaluation["decision"]["verdict"],
+    }
+    if evaluation["fail_closed"]:
+        return {
+            "status": "rollback",
+            "reason": "post_promotion_fail_closed",
+            "metrics": metrics,
+        }
+    if n < min_samples:
+        return {"status": "pending", "metrics": metrics}
+    if diff > 0 and abs(t_stat) > t_threshold:
+        return {
+            "status": "rollback",
+            "reason": "post_promotion_degraded",
+            "metrics": metrics,
+        }
+    return {"status": "passed", "metrics": metrics}
+
+
+def _parse_naive_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text + "+00:00" if "+" not in text else text
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
+
+
+def _default_asof_provider(
+    session: Any,
+    *,
+    institution_name: str,
+    reference: datetime,
+    category_code: str,
+) -> dict[str, Any] | None:
+    """기준일 이전 낙찰만으로 기관 이력을 계산합니다.
+
+    scripts/eval_servc_asof.py 의 asof_history 주입 방식을 그대로 재사용하고,
+    지수감쇠 특징도 같은 기준일로 기존 학습 정의 함수에서 계산해 집계 표
+    조회가 남지 않도록 합니다. DB 는 읽기만 합니다.
+    """
+    from scripts.eval_servc_asof import asof_history
+    from src.ml.institution_history import calculate_institution_win_rate_training_parity
+
+    if not institution_name or reference is None:
+        return None
+    conn = session.connection()
+    overrides = asof_history(conn, institution_name, reference)
+    if overrides is None:
+        return None
+    ewm_rate, _count, _fallback = calculate_institution_win_rate_training_parity(
+        session, institution_name, reference, category_code
+    )
+    return {
+        **overrides,
+        "inst_ewm_rate": float(ewm_rate),
+    }
+
+
+def _sample_reference_and_institution(
+    session: Any, sample: dict[str, Any]
+) -> tuple[str, datetime | None]:
+    institution = str(sample.get("institution_name") or sample.get("dminstt_nm") or "").strip()
+    reference = _parse_naive_datetime(sample.get("openg_dt") or sample.get("reference_date"))
+    if (not institution or reference is None) and session is not None and hasattr(session, "get"):
+        try:
+            bid = session.get(BidAnnouncement, int(sample["bid_id"]))
+        except Exception:
+            bid = None
+        if bid is not None:
+            if not institution:
+                institution = str(getattr(bid, "dminstt_nm", "") or "").strip()
+            if reference is None:
+                reference = _parse_naive_datetime(getattr(bid, "openg_dt", None))
+    return institution, reference
+
+
+def resolve_asof_overrides(
+    session: Any,
+    samples: list[dict[str, Any]],
+    *,
+    category_code: str,
+    asof_fn: AsOfFn | None = None,
+) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """표본별 기준일 기관 이력 override 를 계산합니다.
+
+    계산하지 못한 표본은 현재 집계 표 값으로 대체하지 않고 제외하며,
+    제외 사유별 건수를 함께 돌려줍니다.
+    """
+    provider = asof_fn or _default_asof_provider
+    overrides_by_bid: dict[int, dict[str, Any]] = {}
+    excluded: list[dict[str, Any]] = []
+    reason_counts: dict[str, int] = {}
+    for sample in samples:
+        bid_id = int(sample["bid_id"])
+        institution, reference = _sample_reference_and_institution(session, sample)
+        reason = ""
+        overrides: dict[str, Any] | None = None
+        if not institution:
+            reason = "missing_institution"
+        elif reference is None:
+            reason = "missing_reference_date"
+        else:
+            try:
+                overrides = provider(
+                    session,
+                    institution_name=institution,
+                    reference=reference,
+                    category_code=category_code,
+                )
+            except Exception:
+                overrides = None
+                reason = "asof_lookup_error"
+            if overrides is None and not reason:
+                reason = "asof_unavailable"
+            elif overrides is not None:
+                required = ("inst_hist_rate", "inst_sample_cnt", "inst_ewm_rate")
+                if any(key not in overrides for key in required):
+                    overrides = None
+                    reason = "asof_incomplete"
+        if overrides is None:
+            excluded.append({"bid_id": bid_id, "reason": reason or "asof_unavailable"})
+            reason_counts[reason or "asof_unavailable"] = (
+                reason_counts.get(reason or "asof_unavailable", 0) + 1
+            )
+            continue
+        overrides_by_bid[bid_id] = dict(overrides)
+    return overrides_by_bid, excluded, reason_counts
+
+
+def evaluate_secondary_operating(
+    frame: pd.DataFrame,
+    *,
+    t_threshold: float = PAIRED_T_THRESHOLD,
+    api_error_count: int = 0,
+    requested_pairs: int = 0,
+) -> dict[str, Any]:
+    """현재 집계 표를 읽는 운영 경로 비교의 보조 판정입니다.
+
+    도전 모델이 유의하게 나쁘면 rejected, 판정 불가면 held, 그 외 passed 입니다.
+    """
+    evaluation = evaluate_paired_samples(
+        frame, requested_pairs=requested_pairs, api_error_count=api_error_count
+    )
+    decision = decision_scope_frame(frame)
+    n = len(decision)
+    diff = t_stat = float("nan")
+    if n >= 2:
+        diff, _se, t_stat = paired_raw_stats(
+            (decision["chal_err"] - decision["base_err"]).to_numpy()
+        )
+    significantly_worse = bool(
+        math.isfinite(diff) and math.isfinite(t_stat) and diff > 0 and abs(t_stat) > t_threshold
+    )
+    fail_closed = bool(evaluation["fail_closed"])
+    metrics: dict[str, Any] = {
+        "valid_pairs": int(evaluation["valid_pairs"]),
+        "decision_n": n,
+        "api_error_count": int(api_error_count),
+        "outside_count": int(evaluation["outside_count"]),
+        "fail_closed": fail_closed,
+        "base_mae": _round_or_none(float(decision["base_err"].mean()) if n else float("nan"), 5),
+        "candidate_mae": _round_or_none(
+            float(decision["chal_err"].mean()) if n else float("nan"), 5
+        ),
+        "mae_diff": _round_or_none(diff, 5),
+        "mae_t": _round_or_none(t_stat, 4),
+        "paired_verdict": evaluation["decision"]["verdict"],
+        "significantly_worse": significantly_worse,
+    }
+    if fail_closed:
+        return {
+            "status": "held",
+            "reason_codes": ["operating_fail_closed"],
+            "reasons": [f"운영 경로 보조 판정 불가: {evaluation['decision']['verdict']}"],
+            "metrics": metrics,
+        }
+    if n < 2:
+        return {
+            "status": "held",
+            "reason_codes": ["operating_decision_samples_insufficient"],
+            "reasons": [f"운영 경로 보조 판정 표본 부족: {n} < 2"],
+            "metrics": metrics,
+        }
+    if significantly_worse:
+        return {
+            "status": "rejected",
+            "reason_codes": ["secondary_operating_path_worse"],
+            "reasons": [
+                f"운영 경로 보조 판정에서 도전 모델 유의 악화: diff={diff:.5f}, t={t_stat:.4f}"
+            ],
+            "metrics": metrics,
+        }
+    return {"status": "passed", "reason_codes": [], "reasons": [], "metrics": metrics}
+
+
+def run_auto_promotion(
+    *,
+    model_name: str = DEFAULT_MODEL_NAME,
+    category_code: str = DEFAULT_CATEGORY_CODE,
+    apply: bool = False,
+    enabled: bool = False,
+    session: Any = None,
+    registry_dir: Path | str | None = None,
+    serving_dir: Path | str | None = None,
+    backup_dir: Path | str | None = None,
+    audit_log_path: Path | str | None = None,
+    min_eval_samples: int = MIN_EVAL_SAMPLES,
+    min_industry_samples: int = MIN_INDUSTRY_SAMPLES,
+    t_threshold: float = PAIRED_T_THRESHOLD,
+    max_eval_samples: int = MAX_EVAL_SAMPLES,
+    post_promotion_min_samples: int = POST_PROMOTION_MIN_SAMPLES,
+    max_asof_exclusion_ratio: float = MAX_ASOF_EXCLUSION_RATIO,
+    collect_fn: CollectFn | None = None,
+    predict_fn: PredictFn | None = None,
+    asof_fn: AsOfFn | None = None,
+    reload_fn: ReloadFn | None = None,
+    code_commit: str | None = None,
+) -> dict[str, Any]:
+    """자동 승격 엔진의 공개 진입점입니다.
+
+    apply=False 이면 예행이며 어떤 레지스트리·서빙·감사 파일도 쓰지 않습니다.
+    apply=True 라도 enabled=False 이면 아무것도 하지 않고 거부합니다.
+    """
+    if apply and not enabled:
+        return {
+            "status": "disabled",
+            "apply": True,
+            "enabled": False,
+            "writes": False,
+            "message": "ML_AUTO_PROMOTION_ENABLED 가 꺼져 있어 --apply 를 거부합니다.",
+        }
+
+    registry_root = Path(registry_dir) if registry_dir is not None else promotion.REGISTRY_ROOT
+    serving_root = Path(serving_dir) if serving_dir is not None else promotion.SERVING_ROOT
+    backup_root = Path(backup_dir) if backup_dir is not None else promotion.BACKUP_ROOT
+    audit_path = Path(audit_log_path) if audit_log_path is not None else promotion.AUDIT_LOG_PATH
+    collector = collect_fn or collect_recent_won_bids
+    predictor = predict_fn or predict_one
+    reloader = reload_fn or _default_reload_registry
+
+    serving_slot = serving_root / model_name
+    serving_tree = resolve_serving_tree(serving_slot)
+    serving_metadata = _read_json(serving_tree / "metadata.json")
+    if not serving_metadata:
+        return {
+            "status": "held",
+            "reason_codes": ["missing_serving_metadata"],
+            "reasons": [f"서빙 메타데이터가 없습니다: {serving_tree / 'metadata.json'}"],
+            "metrics": {},
+        }
+    serving_version = str(serving_metadata.get("version") or "")
+    entries = promotion.read_promotion_audit(audit_path)
+    blocked = _blocked_versions(entries, model_name)
+
+    # 1) 승격 이후 개찰 표본으로 현재 서빙본과 직전 모델을 비교합니다.
+    backup_slot = backup_root / model_name
+    promoted_at = _parse_iso_utc(serving_metadata.get("promoted_at"))
+    if backup_slot.is_dir() and promoted_at is not None and serving_version not in blocked:
+        monitoring_cutoff = kst_now(promoted_at)
+        monitoring_records: list[dict[str, Any]] = []
+        if session is not None or collect_fn is not None:
+            raw_samples = collector(
+                session,
+                since=monitoring_cutoff,
+                category_code=category_code,
+                limit=max_eval_samples,
+            )
+            monitoring_records = _as_sample_records(raw_samples)
+        if len(monitoring_records) >= post_promotion_min_samples:
+            backup_metadata = _read_json(backup_slot / "metadata.json")
+            previous_version = str(backup_metadata.get("version") or "")
+            try:
+                monitoring = _evaluate_post_promotion(
+                    monitoring_records,
+                    model_name=model_name,
+                    serving_tree=serving_tree,
+                    backup_tree=backup_slot,
+                    category_code=category_code,
+                    session=session,
+                    predict_fn=predictor,
+                    t_threshold=t_threshold,
+                    min_samples=post_promotion_min_samples,
+                )
+            except Exception as exc:
+                monitoring = {
+                    "status": "rollback",
+                    "reason": "post_promotion_evaluation_error",
+                    "metrics": {"error": str(exc)},
+                }
+            if monitoring["status"] == "rollback":
+                if not apply:
+                    return {
+                        "status": "would_rollback",
+                        "apply": False,
+                        "writes": False,
+                        "version": serving_version,
+                        "previous_version": previous_version,
+                        "reason": monitoring["reason"],
+                        "metrics": monitoring.get("metrics", {}),
+                    }
+                return _perform_rollback(
+                    model_name=model_name,
+                    serving_root=serving_root,
+                    backup_root=backup_root,
+                    audit_path=audit_path,
+                    rolled_version=serving_version,
+                    reason=str(monitoring["reason"]),
+                    details={
+                        "previous_version": previous_version,
+                        "metrics": monitoring.get("metrics", {}),
+                    },
+                )
+            if apply and monitoring["status"] == "passed":
+                _log_audit(
+                    audit_path,
+                    model_name=model_name,
+                    version=serving_version,
+                    result="monitoring_passed",
+                    action="post_promotion_monitoring",
+                    details={
+                        "previous_version": previous_version,
+                        "metrics": monitoring.get("metrics", {}),
+                    },
+                )
+
+    # 2) 재학습 후보를 찾습니다.
+    try:
+        candidate_version = promotion.latest_version(model_name, registry_root)
+    except FileNotFoundError as exc:
+        return {
+            "status": "no_candidate",
+            "reason_codes": ["no_candidate"],
+            "reasons": [str(exc)],
+            "serving_version": serving_version,
+            "metrics": {},
+        }
+    if candidate_version == serving_version:
+        return {
+            "status": "no_candidate",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["already_serving"],
+            "reasons": ["최신 후보가 이미 서빙 중입니다."],
+            "metrics": {},
+        }
+    if candidate_version in blocked:
+        result: dict[str, Any] = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["rolled_back_version_blocked"],
+            "reasons": [f"되돌린 버전은 다시 자동 승격하지 않습니다: {candidate_version}"],
+            "metrics": {},
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={"reason_codes": result["reason_codes"]},
+            )
+        return result
+
+    candidate_dir = registry_root / model_name / candidate_version
+    candidate_metadata = _read_json(candidate_dir / "metadata.json")
+    if not candidate_metadata:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["missing_candidate_metadata"],
+            "reasons": [f"후보 메타데이터가 없습니다: {candidate_dir / 'metadata.json'}"],
+            "metrics": {},
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={"reason_codes": result["reason_codes"]},
+            )
+        return result
+
+    # 3) 기존 판정 파일이 있으면 체크섬 결속을 먼저 검사합니다.
+    existing_verdict = promotion.read_paired_verdict(model_name, candidate_version, registry_root)
+    verdict_path = candidate_dir / "paired_verdict.json"
+    if existing_verdict is not None:
+        checksum_issues = _verdict_checksum_issues(
+            existing_verdict,
+            model_name=model_name,
+            candidate_version=candidate_version,
+            candidate_dir=candidate_dir,
+            registry_root=registry_root,
+        )
+        if checksum_issues:
+            result = {
+                "status": "held",
+                "serving_version": serving_version,
+                "candidate_version": candidate_version,
+                "reason_codes": checksum_issues,
+                "reasons": [
+                    "판정 파일의 모델 체크섬이 현재 아티팩트와 다릅니다: "
+                    + ", ".join(checksum_issues)
+                ],
+                "metrics": {},
+            }
+            if apply:
+                _log_audit(
+                    audit_path,
+                    model_name=model_name,
+                    version=candidate_version,
+                    result="held",
+                    action="evaluation",
+                    rejection_reasons=result["reasons"],
+                    details={"reason_codes": checksum_issues},
+                    verdict_file_hash=promotion._paired_verdict_checksum(
+                        model_name, candidate_version, registry_root
+                    ),
+                )
+            return result
+
+        if str(existing_verdict.get("verdict") or "") != "approved":
+            reason = str(existing_verdict.get("evidence") or "기존 판정이 승인되지 않았습니다")
+            result = {
+                "status": "rejected",
+                "serving_version": serving_version,
+                "candidate_version": candidate_version,
+                "reason_codes": ["existing_verdict_not_approved"],
+                "reasons": [f"기존 쌍대 판정 유지: {reason}"],
+                "already_judged": True,
+                "metrics": {},
+            }
+            if apply:
+                _log_audit(
+                    audit_path,
+                    model_name=model_name,
+                    version=candidate_version,
+                    result="skipped",
+                    action="evaluation",
+                    rejection_reasons=result["reasons"],
+                    details={"already_judged": True},
+                    verdict_file_hash=promotion._paired_verdict_checksum(
+                        model_name, candidate_version, registry_root
+                    ),
+                )
+            return result
+
+        if existing_verdict.get("engine") == ENGINE_NAME:
+            if not apply:
+                return {
+                    "status": "would_promote",
+                    "apply": False,
+                    "writes": False,
+                    "serving_version": serving_version,
+                    "candidate_version": candidate_version,
+                    "already_judged": True,
+                    "verdict": existing_verdict,
+                    "metrics": existing_verdict.get("judgment") or {},
+                }
+            prior_candidate_trained = _trained_at_from_metadata(
+                candidate_metadata, candidate_version
+            )
+            prior_serving_trained = _serving_trained_at(model_name, serving_metadata, registry_root)
+            smoke_samples: list[dict[str, Any]] = []
+            if (
+                (session is not None or collect_fn is not None)
+                and prior_candidate_trained is not None
+                and prior_serving_trained is not None
+            ):
+                try:
+                    raw_smoke = collector(
+                        session,
+                        since=kst_now(max(prior_candidate_trained, prior_serving_trained)),
+                        category_code=category_code,
+                        limit=max(SMOKE_TEST_SAMPLES * 4, 4),
+                    )
+                    smoke_samples = _as_sample_records(raw_smoke)
+                except Exception:
+                    smoke_samples = []
+            if not smoke_samples:
+                result = {
+                    "status": "held",
+                    "serving_version": serving_version,
+                    "candidate_version": candidate_version,
+                    "reason_codes": ["smoke_sample_unavailable"],
+                    "reasons": ["기존 승인 판정 후보의 스모크 검사 표본이 없습니다."],
+                    "already_judged": True,
+                    "metrics": {},
+                }
+                _log_audit(
+                    audit_path,
+                    model_name=model_name,
+                    version=candidate_version,
+                    result="held",
+                    action="evaluation",
+                    rejection_reasons=result["reasons"],
+                    details={"reason_codes": result["reason_codes"]},
+                )
+                return result
+            return _promote_and_verify(
+                model_name=model_name,
+                category_code=category_code,
+                registry_root=registry_root,
+                serving_root=serving_root,
+                backup_root=backup_root,
+                audit_path=audit_path,
+                serving_version=serving_version,
+                candidate_version=candidate_version,
+                candidate_dir=candidate_dir,
+                candidate_metadata=candidate_metadata,
+                existing_verdict=existing_verdict,
+                samples=smoke_samples,
+                session=session,
+                predictor=predictor,
+                reloader=reloader,
+            )
+
+    # 4) 두 모델 모두 학습하지 않은 표본만 모읍니다.
+    candidate_trained_at = _trained_at_from_metadata(candidate_metadata, candidate_version)
+    serving_trained_at = _serving_trained_at(model_name, serving_metadata, registry_root)
+    if candidate_trained_at is None or serving_trained_at is None:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["missing_trained_at"],
+            "reasons": ["후보 또는 서빙 모델의 trained_at 을 확인할 수 없습니다."],
+            "metrics": {},
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={"reason_codes": result["reason_codes"]},
+            )
+        return result
+    cutoff_utc = max(candidate_trained_at, serving_trained_at)
+    cutoff_kst = kst_now(cutoff_utc)
+
+    if session is None and collect_fn is None:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["no_db_session"],
+            "reasons": ["평가 표본을 조회할 DB 세션이 없습니다."],
+            "metrics": {},
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={"reason_codes": result["reason_codes"]},
+            )
+        return result
+
+    try:
+        raw_samples = collector(
+            session,
+            since=cutoff_kst,
+            category_code=category_code,
+            limit=max_eval_samples,
+        )
+        samples = _as_sample_records(raw_samples)
+    except Exception as exc:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["sample_collection_error"],
+            "reasons": [f"평가 표본 조회 실패: {exc}"],
+            "metrics": {},
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={"reason_codes": result["reason_codes"]},
+            )
+        return result
+
+    # 5) 기준일(as-of) 기관 이력을 주입할 표본을 고릅니다.
+    asof_overrides, asof_excluded, asof_reason_counts = resolve_asof_overrides(
+        session, samples, category_code=category_code, asof_fn=asof_fn
+    )
+    total_sample_count = len(samples)
+    excluded_count = len(asof_excluded)
+    exclusion_ratio = (
+        float(excluded_count) / float(total_sample_count) if total_sample_count else 0.0
+    )
+    asof_meta = {
+        "asof_excluded_count": excluded_count,
+        "asof_exclusion_ratio": round(exclusion_ratio, 6),
+        "asof_exclusion_reasons": asof_reason_counts,
+        "included_samples": total_sample_count - excluded_count,
+    }
+    if total_sample_count and exclusion_ratio > max_asof_exclusion_ratio:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["asof_exclusion_ratio_high"],
+            "reasons": [
+                f"기준일 기관 이력 제외 비율 초과: {excluded_count}/{total_sample_count} "
+                f"({exclusion_ratio:.1%}) > {max_asof_exclusion_ratio:.1%}"
+            ],
+            "metrics": asof_meta,
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={
+                    "reason_codes": result["reason_codes"],
+                    "metrics": asof_meta,
+                },
+            )
+        return result
+
+    included_samples = [sample for sample in samples if int(sample["bid_id"]) in asof_overrides]
+
+    # 6) 주 판정: 기준일(as-of) 기관 이력을 주입한 운영 경로 쌍대 비교.
+    try:
+        frame, api_error_count, requested_pairs = _evaluate_operating_path(
+            included_samples,
+            base_tree=serving_tree,
+            base_is_serving=True,
+            challenger_tree=candidate_dir,
+            challenger_is_registry=True,
+            category_code=category_code,
+            session=session,
+            predict_fn=predictor,
+            overrides_by_bid=asof_overrides,
+        )
+    except Exception as exc:
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["evaluation_error"],
+            "reasons": [f"운영 경로 쌍대 평가 실패: {exc}"],
+            "metrics": asof_meta,
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=result["reasons"],
+                details={
+                    "reason_codes": result["reason_codes"],
+                    "metrics": asof_meta,
+                },
+            )
+        return result
+
+    gate = evaluate_promotion_gate(
+        frame,
+        min_eval_samples=min_eval_samples,
+        min_industry_samples=min_industry_samples,
+        t_threshold=t_threshold,
+        api_error_count=api_error_count,
+        requested_pairs=requested_pairs,
+    )
+    gate["metrics"].update(asof_meta)
+
+    if gate["status"] == "held":
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": gate["reason_codes"],
+            "reasons": gate["reasons"],
+            "metrics": gate["metrics"],
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=gate["reasons"],
+                details={
+                    "reason_codes": gate["reason_codes"],
+                    "metrics": gate["metrics"],
+                },
+            )
+        return result
+
+    # 7) 보조 판정: 현재 집계 표를 읽는 운영 경로 비교. 도전 모델이 유의하게 나쁘면 승격하지 않습니다.
+    try:
+        secondary_frame, secondary_api_errors, secondary_requested = _evaluate_operating_path(
+            included_samples,
+            base_tree=serving_tree,
+            base_is_serving=True,
+            challenger_tree=candidate_dir,
+            challenger_is_registry=True,
+            category_code=category_code,
+            session=session,
+            predict_fn=predictor,
+            overrides_by_bid=None,
+        )
+        secondary = evaluate_secondary_operating(
+            secondary_frame,
+            t_threshold=t_threshold,
+            api_error_count=secondary_api_errors,
+            requested_pairs=secondary_requested,
+        )
+    except Exception as exc:
+        secondary = {
+            "status": "held",
+            "reason_codes": ["operating_evaluation_error"],
+            "reasons": [f"운영 경로 보조 평가 실패: {exc}"],
+            "metrics": {},
+        }
+
+    combined_codes = list(gate["reason_codes"])
+    combined_reasons = list(gate["reasons"])
+    if secondary["status"] == "rejected":
+        combined_codes.extend(secondary["reason_codes"])
+        combined_reasons.extend(secondary["reasons"])
+    if gate["status"] == "rejected" or secondary["status"] == "rejected":
+        overall_status = "rejected"
+    elif secondary["status"] == "held":
+        overall_status = "held"
+        combined_codes.extend(secondary["reason_codes"])
+        combined_reasons.extend(secondary["reasons"])
+    else:
+        overall_status = "approved"
+
+    judgment = {
+        "primary": gate["metrics"],
+        "secondary": secondary["metrics"],
+        **asof_meta,
+    }
+    candidate_checksum = _artifact_checksum(candidate_dir)
+    champion_dir = registry_root / model_name / serving_version
+    champion_checksum = _artifact_checksum(champion_dir)
+    decided_at = utcnow().isoformat()
+    commit = code_commit if code_commit is not None else _default_code_commit()
+    sample_hash = _sample_hash(included_samples)
+    verdict_extra = {
+        "engine": ENGINE_NAME,
+        "judgment": judgment,
+        "criteria": {
+            "min_eval_samples": min_eval_samples,
+            "min_industry_samples": min_industry_samples,
+            "t_threshold": t_threshold,
+            "max_asof_exclusion_ratio": max_asof_exclusion_ratio,
+            "trained_cutoff_kst": cutoff_kst.isoformat(),
+        },
+    }
+    evidence_summary = (
+        f"자동 승격 쌍대 판정: {overall_status}. " + "; ".join(combined_reasons)
+        if combined_reasons
+        else f"자동 승격 쌍대 판정: {overall_status}."
+    )
+
+    if overall_status == "held":
+        result = {
+            "status": "held",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": combined_codes,
+            "reasons": combined_reasons,
+            "metrics": judgment,
+        }
+        if apply:
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="held",
+                action="evaluation",
+                rejection_reasons=combined_reasons,
+                details={
+                    "reason_codes": combined_codes,
+                    "metrics": judgment,
+                },
+            )
+        return result
+
+    if overall_status == "rejected":
+        result = {
+            "status": "rejected",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": combined_codes,
+            "reasons": combined_reasons,
+            "metrics": judgment,
+        }
+        if apply:
+            if existing_verdict is None:
+                promotion.write_paired_verdict(
+                    model_name,
+                    candidate_version,
+                    verdict="rejected",
+                    champion_version=serving_version,
+                    champion_checksum=champion_checksum,
+                    challenger_checksum=candidate_checksum,
+                    sample_hash=sample_hash,
+                    code_commit=commit,
+                    decided_at=decided_at,
+                    evidence=evidence_summary,
+                    extra=verdict_extra,
+                    registry_dir=registry_root,
+                )
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="rejected",
+                action="evaluation",
+                rejection_reasons=combined_reasons,
+                details={
+                    "reason_codes": combined_codes,
+                    "metrics": judgment,
+                    "verdict_written": existing_verdict is None,
+                },
+                verdict_file_hash=promotion._paired_verdict_checksum(
+                    model_name, candidate_version, registry_root
+                ),
+                artifact_hashes={
+                    "challenger": candidate_checksum,
+                    "champion": champion_checksum,
+                },
+            )
+        return result
+
+    # 8) gate 통과. 기존 check_promotion_criteria 를 실제로 통과할 판정인지 검증합니다.
+    prospective_verdict = {
+        "verdict": "approved",
+        "champion_version": serving_version,
+        "challenger_version": candidate_version,
+        "champion_checksum": champion_checksum,
+        "challenger_checksum": candidate_checksum,
+        "sample_hash": sample_hash,
+        "code_commit": commit,
+        "decided_at": decided_at,
+        "evidence": evidence_summary,
+        **verdict_extra,
+    }
+    if existing_verdict is not None:
+        structural_reasons = promotion.check_promotion_criteria(
+            candidate_metadata, registry_dir=registry_root
+        )
+    else:
+        structural_reasons = _check_gate_with_verdict(
+            candidate_metadata,
+            model_name=model_name,
+            candidate_version=candidate_version,
+            champion_version=serving_version,
+            candidate_dir=candidate_dir,
+            champion_dir=champion_dir,
+            verdict_payload=prospective_verdict,
+        )
+    if structural_reasons:
+        result = {
+            "status": "rejected",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["existing_gate_failed"],
+            "reasons": structural_reasons,
+            "metrics": judgment,
+        }
+        if apply:
+            if existing_verdict is None:
+                promotion.write_paired_verdict(
+                    model_name,
+                    candidate_version,
+                    verdict="rejected",
+                    champion_version=serving_version,
+                    champion_checksum=champion_checksum,
+                    challenger_checksum=candidate_checksum,
+                    sample_hash=sample_hash,
+                    code_commit=commit,
+                    decided_at=decided_at,
+                    evidence="기존 승격 게이트 실패: " + "; ".join(structural_reasons),
+                    extra=verdict_extra,
+                    registry_dir=registry_root,
+                )
+            _log_audit(
+                audit_path,
+                model_name=model_name,
+                version=candidate_version,
+                result="rejected",
+                action="evaluation",
+                rejection_reasons=structural_reasons,
+                details={
+                    "reason_codes": ["existing_gate_failed"],
+                    "metrics": judgment,
+                    "verdict_written": existing_verdict is None,
+                },
+                verdict_file_hash=promotion._paired_verdict_checksum(
+                    model_name, candidate_version, registry_root
+                ),
+                artifact_hashes={
+                    "challenger": candidate_checksum,
+                    "champion": champion_checksum,
+                },
+            )
+        return result
+
+    if not apply:
+        return {
+            "status": "would_promote",
+            "apply": False,
+            "writes": False,
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": [],
+            "reasons": [],
+            "metrics": judgment,
+            "verdict": prospective_verdict,
+        }
+
+    if existing_verdict is None:
+        promotion.write_paired_verdict(
+            model_name,
+            candidate_version,
+            verdict="approved",
+            champion_version=serving_version,
+            champion_checksum=champion_checksum,
+            challenger_checksum=candidate_checksum,
+            sample_hash=sample_hash,
+            code_commit=commit,
+            decided_at=decided_at,
+            evidence=evidence_summary,
+            extra=verdict_extra,
+            registry_dir=registry_root,
+        )
+        _log_audit(
+            audit_path,
+            model_name=model_name,
+            version=candidate_version,
+            result="approved",
+            action="evaluation",
+            rejection_reasons=[],
+            details={
+                "reason_codes": [],
+                "metrics": judgment,
+                "verdict_path": str(verdict_path),
+            },
+            verdict_file_hash=promotion._paired_verdict_checksum(
+                model_name, candidate_version, registry_root
+            ),
+            artifact_hashes={
+                "challenger": candidate_checksum,
+                "champion": champion_checksum,
+            },
+        )
+
+    return _promote_and_verify(
+        model_name=model_name,
+        category_code=category_code,
+        registry_root=registry_root,
+        serving_root=serving_root,
+        backup_root=backup_root,
+        audit_path=audit_path,
+        serving_version=serving_version,
+        candidate_version=candidate_version,
+        candidate_dir=candidate_dir,
+        candidate_metadata=candidate_metadata,
+        existing_verdict=existing_verdict,
+        samples=samples,
+        session=session,
+        predictor=predictor,
+        reloader=reloader,
+    )
+
+
+def _as_sample_records(raw_samples: Any) -> list[dict[str, Any]]:
+    if isinstance(raw_samples, pd.DataFrame):
+        records = raw_samples.to_dict("records")
+        normalized: list[dict[str, Any]] = []
+        for record in records:
+            if "actual_rate" not in record and "actual" in record:
+                record["actual_rate"] = record["actual"]
+            normalized.append(dict(record))
+        return normalized
+    return [dict(item) for item in list(raw_samples or [])]
+
+
+def _promote_and_verify(
+    *,
+    model_name: str,
+    category_code: str,
+    registry_root: Path,
+    serving_root: Path,
+    backup_root: Path,
+    audit_path: Path,
+    serving_version: str,
+    candidate_version: str,
+    candidate_dir: Path,
+    candidate_metadata: dict[str, Any],
+    existing_verdict: dict[str, Any] | None,
+    samples: list[dict[str, Any]],
+    session: Any,
+    predictor: PredictFn,
+    reloader: ReloadFn,
+) -> dict[str, Any]:
+    """실제 promote 를 호출하고 즉시 스모크 검사·실패 롤백까지 수행합니다."""
+    try:
+        promote_result = promotion.promote(
+            model_name,
+            candidate_version,
+            category_code=category_code,
+            registry_dir=registry_root,
+            serving_dir=serving_root,
+            backup_dir=backup_root,
+            force=False,
+            audit_log_path=audit_path,
+        )
+    except Exception as exc:
+        reasons = [str(exc)]
+        _log_audit(
+            audit_path,
+            model_name=model_name,
+            version=candidate_version,
+            result="rejected",
+            action="promotion",
+            rejection_reasons=reasons,
+            details={"previous_version": serving_version},
+        )
+        return {
+            "status": "rejected",
+            "serving_version": serving_version,
+            "candidate_version": candidate_version,
+            "reason_codes": ["promotion_failed"],
+            "reasons": reasons,
+            "metrics": {},
+        }
+
+    previous_version = serving_version
+    smoke_bids: list[int] = []
+    for sample in samples:
+        if "bid_id" in sample:
+            with suppress(TypeError, ValueError):
+                smoke_bids.append(int(sample["bid_id"]))
+        if len(smoke_bids) >= SMOKE_TEST_SAMPLES:
+            break
+    if not smoke_bids and existing_verdict is not None:
+        # 이미 판정된 후보 재승격 시에는 스모크 표본이 없을 수 있어 실제 승격 결과를 믿지 않고
+        # 서빙 디렉터리에서 표본을 찾지 못하면 하나도 검사하지 못한 것이므로 실패로 처리합니다.
+        smoke_bids = []
+
+    def _rollback_now(reason: str, details: dict[str, Any]) -> dict[str, Any]:
+        rolled = _perform_rollback(
+            model_name=model_name,
+            serving_root=serving_root,
+            backup_root=backup_root,
+            audit_path=audit_path,
+            rolled_version=candidate_version,
+            reason=reason,
+            details=details,
+        )
+        rolled["previous_version"] = previous_version
+        rolled["candidate_version"] = candidate_version
+        return rolled
+
+    if not smoke_bids:
+        return _rollback_now(
+            "smoke:no_sample",
+            {"previous_version": previous_version, "promote_result": promote_result},
+        )
+
+    try:
+        reloader(serving_root)
+    except Exception as exc:
+        return _rollback_now(
+            "smoke:load_error",
+            {
+                "previous_version": previous_version,
+                "error": str(exc),
+                "promote_result": promote_result,
+            },
+        )
+
+    current_tree = resolve_serving_tree(serving_root / model_name)
+    current_metadata = _read_json(current_tree / "metadata.json")
+    if str(current_metadata.get("version") or "") != candidate_version:
+        return _rollback_now(
+            "smoke:serving_version_mismatch",
+            {
+                "previous_version": previous_version,
+                "serving_version": current_metadata.get("version"),
+                "expected_version": candidate_version,
+            },
+        )
+
+    smoke_results: list[dict[str, Any]] = []
+    for bid_id in smoke_bids:
+        try:
+            response = predictor(session, bid_id, model_name)
+        except Exception as exc:
+            return _rollback_now(
+                "smoke:predict_exception",
+                {
+                    "previous_version": previous_version,
+                    "bid_id": bid_id,
+                    "error": str(exc),
+                    "smoke_results": smoke_results,
+                },
+            )
+        reason = _smoke_failure_reason(response, model_name)
+        smoke_results.append({"bid_id": bid_id, "reason": reason})
+        if reason:
+            return _rollback_now(
+                f"smoke:{reason}",
+                {
+                    "previous_version": previous_version,
+                    "bid_id": bid_id,
+                    "response": response,
+                    "smoke_results": smoke_results,
+                },
+            )
+
+    _log_audit(
+        audit_path,
+        model_name=model_name,
+        version=candidate_version,
+        result="smoke_passed",
+        action="post_promotion_smoke",
+        rejection_reasons=[],
+        details={
+            "previous_version": previous_version,
+            "smoke_results": smoke_results,
+        },
+    )
+    return {
+        "status": "promoted",
+        "serving_version": candidate_version,
+        "previous_version": previous_version,
+        "candidate_version": candidate_version,
+        "promoted": True,
+        "promote_result": promote_result,
+        "smoke_results": smoke_results,
+        "metrics": {},
+    }

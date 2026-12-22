@@ -1,8 +1,9 @@
 # 모델 승격·롤백 런북
 
 > **작성일**: 2026-08-05
-> **버전**: v1.0.0
-> **상태**: 도구 구현 완료. 실서빙 적용은 담당자 판단
+> **수정일**: 2026-12-22
+> **버전**: v1.1.0
+> **상태**: 수동 승격 도구 및 자동 승격·복구 엔진 구현 완료. 자동 승격 스케줄 연결은 후속 과업
 
 ---
 
@@ -164,3 +165,82 @@ R2 0.4160이었으며 상세는
 | 롤백 두 번 | 제자리로 돌아올 것 |
 | 백업 없음 | 명확한 사유와 함께 실패할 것 |
 | 분위 아티팩트 | `model_q*.bin` 이 함께 복사될 것 |
+
+---
+
+## 8. 자동 승격·복구 엔진 (2026-12-22)
+
+엔진은 `src/ml/auto_promotion.py`, CLI 는 `scripts/ml_auto_promote.py` 입니다. 쌍대 비교 통계의 순수 계산부는 `src/ml/paired_evaluation.py` 로 옮겼고 `scripts/compare_servc_models_paired.py` 가 같은 구현을 호출합니다. 스케줄 연결은 후속 과업이며, 활성화 여부는 후속 과업에서 `ML_AUTO_PROMOTION_ENABLED` 설정으로 연결합니다. **엔진 모듈은 환경변수를 읽지 않습니다.**
+
+### 8.1 명령
+
+| 목적 | 명령 |
+| --- | --- |
+| 예행(기본, 아무 파일도 쓰지 않음) | `uv run python scripts/ml_auto_promote.py` |
+| 실제 실행 | `uv run python scripts/ml_auto_promote.py --apply --enabled` |
+| 활성화 스위치 없이 실행 요구 | `--apply` 만 넘기면 종료 코드 2 로 거부되고 아무것도 쓰지 않음 |
+| 기준값 조정 | `--min-eval-samples`, `--min-industry-samples`, `--t-threshold`, `--max-samples`, `--post-promotion-min-samples`, `--max-asof-exclusion-ratio` |
+
+### 8.2 승격 기준
+
+모두 만족해야 승격하며, 하나라도 미달하면 승격하지 않습니다. 이름 있는 상수로 고정했습니다.
+
+| 기준 | 상수 | 기본값 |
+| --- | --- | ---: |
+| 전체 평가 표본 최소 | `MIN_EVAL_SAMPLES` | 1,000 |
+| 업종별 평가 표본 최소 | `MIN_INDUSTRY_SAMPLES` | 100 |
+| 쌍대 t 임계값 | `PAIRED_T_THRESHOLD` | 2.0 |
+| 기준일 이력 제외 비율 상한 | `MAX_ASOF_EXCLUSION_RATIO` | 0.1 |
+| 사후 감시 최소 표본 | `POST_PROMOTION_MIN_SAMPLES` | 2 |
+
+표본은 `BidResult.rl_openg_dt` 가 후보와 서빙 모델의 `trained_at` 보다 모두 뒤인 최근 낙찰만 씁니다. `trained_at` 은 UTC, `rl_openg_dt` 는 KST 무시간대 값이므로 UTC 기준 시각을 KST 로 변환해 비교합니다. 후보는 최소 표본에 이를 때까지 판정 보류(`held`)이며, 보류는 판정 파일을 쓰지 않습니다.
+
+주 판정은 다음을 모두 만족해야 `approved` 입니다.
+
+1. 전체 절대오차 평균 차이(`challenger - base`)가 0 미만이고 쌍대 t 통계량 절댓값이 2.0 초과
+2. 제곱오차가 유의하게 나빠지지 않음(양의 차이, 절댓값 t > 2.0 이면 기각)
+3. 4개 업종(파견, 경비, 위생관리, 유료직업소개) 표본이 각각 100건 이상이고 업종별 절대오차 악화 없음
+4. 기존 `src/ml/promotion.py::check_promotion_criteria` 통과
+
+업종 판별은 `BID_INDUSTRY_GROUPS` 와 `license_match_clause` 를 재사용합니다. 대체 모델·동일 실제 모델·출처 누락·API 오류가 하나라도 있으면 판정 불가(`held`)이며 승격하지 않습니다.
+
+### 8.3 기준일 기관 이력 주입과 이중 판정
+
+운영 예측의 `InstitutionWinRateStat` 사전집계 표는 평가 시점 이후 낙찰까지 반영하는 현재 스냅샷입니다. 과거 공고를 평가할 때 그대로 읽으면 평가 시점 뒤 정보가 섞입니다. 그래서 주 판정은 각 공고의 개찰일(`openg_dt`) 기준으로 `scripts/eval_servc_asof.py::asof_history` 를 재사용해 계산한 기관 이력(`inst_hist_rate`, `inst_sample_cnt`)과 같은 기준일의 지수감쇠 값(`inst_ewm_rate`, `calculate_institution_win_rate_training_parity`)만 `build_feature_dict` 입력 전에 주입합니다. 실제 재집계나 DB 쓰기는 하지 않습니다.
+
+기준일 이력을 계산하지 못한 표본은 현재 집계 표 값으로 대체하지 않고 제외하며 `asof_excluded_count`, `asof_exclusion_ratio`, `asof_exclusion_reasons` 로 남깁니다. 제외 비율이 `MAX_ASOF_EXCLUSION_RATIO` 를 넘으면 판정 불가(`held`)로 승격하지 않습니다.
+
+보조 판정은 현재 집계 표를 그대로 읽는 운영 경로로도 한 번 비교해, 도전 모델이 유의하게 나쁘면 승격하지 않습니다. 두 판정 값은 모두 `paired_verdict.json` 의 `judgment.primary`, `judgment.secondary` 와 감사 로그에 기록됩니다.
+
+### 8.4 판정 기록과 감사 로그
+
+- 기존 `paired_verdict.json` 이 있으면 생성 시점의 체크섬과 현재 아티팩트 체크섬을 비교하며, 불일치하면 덮어쓰지 않고 보류합니다. `rejected` 판정은 어떤 경로로도 덮어쓰거나 우회하지 않습니다.
+- 판정이 처음 나면 `promotion.write_paired_verdict` 로 기록하고, `promotion.promote(..., force=False)`, `promotion.rollback`, `promotion.check_promotion_criteria` 를 그대로 호출합니다.
+- 모든 판정·승격·스모크 검사·되돌리기·실패는 `data/promotion_audit.log` 의 기존 JSON Lines 형식에 append 됩니다(`append_promotion_audit`, `read_promotion_audit`).
+
+### 8.5 자동 복구
+
+1. 승격 직후 `ModelRegistry.load_all_models(force=True)` 로 새 모델을 다시 읽고 운영 예측 API 로 스모크 예측을 1건 실행합니다. 로드 실패, 대체 모델 사용, 유효 범위(75~105%) 밖 값, 오류가 하나라도 있으면 즉시 `rollback` 합니다.
+2. 이후 실행에서는 서빙 메타데이터의 `promoted_at` 이후 개찰 표본으로 직전 백업 모델과 현재 서빙 모델을 쌍대 비교해 유의하게 나빠지면 `rollback` 합니다.
+3. 되돌린 버전은 감사 로그의 `rolled_back` 기록으로 차단되어 다시 자동 승격하지 않습니다.
+4. `rollback` 자체가 실패하면 `status=rollback_failed` 와 `alert`(원인, 버전, `needs_attention=true`)를 돌려주고 실패로 끝냅니다.
+
+### 8.6 운영 확인 사항
+
+| 질문 | 판단 |
+| --- | --- |
+| 실행 중 앱 컨테이너가 재시작 없이 새 LIVE 세대를 읽는가 | 아니다. `src/ml/model_registry.py::_sync_registry` 는 모델 ID 집합만 비교하고, 같은 ID 의 새 세대는 `get_model` 캐시를 유지한다. `get_served_version` 도 래퍼 교체에 재적재가 필요하다고 명시한다. 앱 컨테이너는 재시작하거나 `load_all_models(force=True)` 를 호출해야 새 세대를 본다. 엔진은 스모크 검사 시 `force=True` 로 다시 읽는다 |
+| 승격이 git 추적 파일을 바꾸는가 | 바꾼다. `data/model_files/<모델>/LIVE`, `metadata.json`, `generations/.../metadata.json` 이 추적 대상이다(`git ls-files` 확인). `--apply` 뒤에는 승격 산출물이 작업 트리에 변경으로 나타난다 |
+
+### 8.7 시험
+
+`tests/test_ml_auto_promotion_20261222.py` 가 기준 통과 승격, 표본·업종 부족 보류, 제곱오차·업종 악화 기각, 기준일 이력의 동일 시각·이후 낙찰 제외, 제외 비율 상한, 보조 운영 경로 악화 차단, 기존 게이트 실패, 기존 판정 보존·체크섬 불일치, 예행 무변경, 활성화 거부, 스모크 실패 롤백, 롤백 실패 알림, 사후 악화 롤백과 재승격 차단을 검증합니다.
+
+### 8.8 특징 누출 점검 근거
+
+| 특징 경로 | 코드 확인 | 판정 |
+| --- | --- | --- |
+| 재발주 이력 | `src/ml/repeat_history.py::lookup_repeat_history` 가 `t < reference_ts` 만 반영 | 안전 |
+| 기관 이력 폴백 | `src/ml/institution_history.py::calculate_institution_win_rate` 가 `rl_openg_dt < reference_date` 만 집계 | 안전 |
+| 기관 이력 집계 표 | `lookup_institution_stats` 가 `InstitutionWinRateStat` 현재 집계를 기준일 필터 없이 반환 | 과거 공고 평가에 미래 정보 누출. 자동 승격 주 판정은 8.3 의 기준일 주입으로 차단하고 보조 판정에만 운영 표를 씀 |
+| 공고 특징 | `src/ml/features.py` 가 `openg_dt`/`bid_clse_dt`/`bid_ntce_dt` 기준으로 계산 | 안전 |
