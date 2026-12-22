@@ -62,3 +62,24 @@ test('예측 결과의 features_used 원문을 화면에 그리지 않는다', (
     'features_used 원값을 직렬화해 렌더합니다',
   );
 });
+
+test('규격가격동시입찰 422 응답은 유형명과 이유를 표시한다', () => {
+  assert.ok(source.includes('res.status === 422'));
+  assert.ok(source.includes("detail.code === 'PREDICTION_NOT_APPLICABLE'"));
+  assert.ok(source.includes('detail.method_family'));
+  assert.ok(source.includes('detail.message'));
+  assert.ok(source.includes('{predictionNotApplicable.method_family}'));
+  assert.ok(source.includes('{predictionNotApplicable.message}'));
+  assert.ok(source.includes('setPredictionResult(null)'));
+});
+
+test('규격가격동시입찰이면 예측가·낙찰률 카드를 그리지 않는다', () => {
+  const notApplicableBranch = source.indexOf('{predictionNotApplicable ? (');
+  const predictionBranch = source.indexOf(') : predictionResult ? (');
+  assert.ok(notApplicableBranch >= 0, '예측 불가 분기가 없습니다');
+  assert.ok(
+    predictionBranch > notApplicableBranch,
+    '예측 불가 분기가 예측 결과 분기보다 앞에 와야 합니다',
+  );
+  assert.ok(source.includes('!predictionNotApplicable &&'));
+});

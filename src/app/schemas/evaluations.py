@@ -907,6 +907,16 @@ class WinDistributionPayload(BaseModel):
     window_days: int = Field(365, description="분위표 집계 기간 (일)")
 
 
+class PredictionNotApplicableNotice(BaseModel):
+    """AI 예측가를 산출하지 않는 낙찰방법 안내. 해당 없으면 null."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str = Field(..., description="예측 불가 판정 코드")
+    method_family: str = Field(..., description="낙찰방법 계열명")
+    message: str = Field(..., description="예측가를 산출하지 않는 이유")
+
+
 class EvaluationRecommendResponse(BaseModel):
     """무상태 투찰가 추천 계산 응답. 저장하지 않으며 근거 문장 재료를 구조화해 돌려줍니다."""
 
@@ -959,6 +969,10 @@ class EvaluationRecommendResponse(BaseModel):
     restricted_lowest_price: RestrictedLowestPriceNotice | None = Field(
         None,
         description="제한적최저가(낙찰하한율) 공고 차단 응답의 예측가 표시 판정. 해당 없으면 None",
+    )
+    prediction_not_applicable: PredictionNotApplicableNotice | None = Field(
+        None,
+        description="규격가격동시입찰처럼 AI 예측가를 산출하지 않는 공고의 유형 안내. 해당 없으면 None",
     )
     price_bounds: RecommendationPriceBounds | None = Field(None, description="최저가·최상가 구간")
     member_bid: MemberBidRecommendation | None = Field(

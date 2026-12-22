@@ -307,8 +307,21 @@
     </section>
 
     <section>
-        <h2>3. AI 예측가</h2>
-        {% if facts.prediction %}
+        <h2>{% if facts.prediction and facts.prediction.code == "PREDICTION_NOT_APPLICABLE" %}3. 예측 안내{% else %}3. AI 예측가{% endif %}</h2>
+        {% if facts.prediction and facts.prediction.code == "PREDICTION_NOT_APPLICABLE" %}
+        <table class="detail-report-table">
+            <tbody>
+                <tr>
+                    <th>유형</th>
+                    <td>{{ facts.prediction.method_family }}</td>
+                </tr>
+                <tr>
+                    <th>사유</th>
+                    <td>{{ facts.prediction.message }}</td>
+                </tr>
+            </tbody>
+        </table>
+        {% elif facts.prediction %}
         <table class="detail-report-table">
             <tbody>
                 <tr>
@@ -360,7 +373,7 @@
         {% else %}
         <p class="detail-report-empty">{{ facts.missing.prediction or "AI 예측값을 만들지 못했습니다." }}</p>
         {% endif %}
-        {% if texts.prediction %}
+        {% if texts.prediction and not (facts.prediction and facts.prediction.code == "PREDICTION_NOT_APPLICABLE") %}
         <ul class="detail-report-bullets">
             {% for line in texts.prediction %}<li>{{ line }}</li>{% endfor %}
         </ul>
