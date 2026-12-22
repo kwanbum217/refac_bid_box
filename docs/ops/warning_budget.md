@@ -26,7 +26,9 @@
 
 상한은 운영 가이드라인에 더해 CI 와 로컬 병합 전 게이트에서 강제합니다. `.github/workflows/ci.yml` 의 `pytest-warning-budget` 잡(ubuntu-latest, python 3.12)이 전량 pytest 요약 줄의 `N warnings` 를 읽어 0건을 넘으면, 즉 경고가 1건이라도 있으면 실패시킵니다. 경고가 0건이면 요약 줄에 `warnings` 문구가 없으므로 0 으로 봅니다.
 
-로컬 병합 전 전량 시험 게이트(`scripts/premerge_full_suite_gate.py`)도 같은 예산 상수 `PYTEST_WARNING_BUDGET`(0)으로 경고를 판정합니다. 단일 브랜치 증거와 묶음 증거 모두에 `warnings`, `warning_budget`, `warning_details`(원인 시험 이름과 경고 문구, 최대 10건), `e2e_warnings` 필드를 남기고, 경고가 예산을 넘으면 시험이 통과해도 게이트를 실패시킵니다. CI 가 `--ignore=tests/e2e` 로 실행하므로 로컬 게이트도 `tests/e2e` 에서만 난 경고는 예산에서 제외합니다. 경고가 1건 이상인 실행 기록은 재사용하지 않고 다시 실행하며, `warnings` 필드가 없는 기존 증거는 진행 중인 병합을 막지 않도록 기존처럼 받아들입니다. 예산 상수가 CI 의 `PYTEST_WARNING_BUDGET` 값과 같은지는 `tests/test_premerge_warning_budget_20261223.py` 가 확인합니다.
+로컬 병합 전 전량 시험 게이트(`scripts/premerge_full_suite_gate.py`)도 같은 예산 상수 `PYTEST_WARNING_BUDGET`(0)으로 경고를 판정합니다. 단일 브랜치 증거와 묶음 증거 모두에 `warnings`, `warning_budget`, `warning_details`(원인 시험 이름과 경고 문구, 최대 10건), `e2e_warnings` 필드를 남기고, 경고가 예산을 넘으면 시험이 통과해도 게이트를 실패시킵니다. CI 가 `--ignore=tests/e2e` 로 실행하므로 로컬 게이트도 `tests/e2e` 에서만 난 경고는 예산에서 제외합니다. 병합 게이트는 경고가 1건 이상인 실행 기록을 재사용하지 않고 다시 실행하며, 문구를 해석하지 못한 경고도 1건으로 셉니다. `warnings` 필드가 없는 기존 증거는 진행 중인 병합을 막지 않도록 기존처럼 받아들입니다. 예산 상수가 CI 의 `PYTEST_WARNING_BUDGET` 값과 같은지는 `tests/test_premerge_warning_budget_20261223.py` 가 확인합니다.
+
+Level 1 게이트 3 과 워커 보고 대조(`scripts/orca_contract.py`)는 시험의 통과·실패만 보는 중간 점검이며, 새로 실행할 때도 기록을 재사용할 때도 경고 예산을 판정하지 않습니다. 경고를 막는 지점은 병합 전 전량 시험 게이트와 CI 두 곳입니다.
 
 ---
 

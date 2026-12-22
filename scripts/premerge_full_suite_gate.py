@@ -47,6 +47,7 @@ MAX_WARNINGS_RECORDED = 10
 MAX_WARNINGS_IN_MESSAGE = 10
 MAX_WARNING_MESSAGE_CHARS = 300
 WARNING_SUMMARY_MARKER = "warnings summary"
+UNPARSED_WARNING_MESSAGE = "(문구를 해석하지 못한 경고)"
 E2E_WARNING_PREFIX = "tests/e2e"
 FAILURE_RECORD_DIR = Path(".cache/premerge_failures")
 FAILURE_RECORD_MAX_FILES = 50
@@ -430,7 +431,11 @@ def extract_pytest_warnings(
     *,
     max_chars: int = MAX_WARNING_MESSAGE_CHARS,
 ) -> list[dict[str, str]]:
-    """pytest warnings summary 에서 시험 이름과 경고 문구를 추출합니다."""
+    """pytest warnings summary 에서 시험 이름과 경고 문구를 추출합니다.
+
+    문구 형식을 알아보지 못한 묶음도 버리지 않고 시험 이름으로 남겨, 경고가 0건으로
+    읽히지 않게 합니다.
+    """
     lines = [ANSI_ESCAPE_RE.sub("", raw_line) for raw_line in output.splitlines()]
     header_indexes = [i for i, line in enumerate(lines) if WARNING_SUMMARY_MARKER in line]
     if not header_indexes:
@@ -438,10 +443,21 @@ def extract_pytest_warnings(
     section = lines[header_indexes[-1] + 1 :]
     entries: list[dict[str, str]] = []
     active_tests: list[str] = []
+    block_start = 0
+
+    def close_block() -> None:
+        if active_tests and len(entries) == block_start:
+            entries.extend(
+                {"test": test_name, "message": UNPARSED_WARNING_MESSAGE}
+                for test_name in active_tests
+            )
+
     for raw_line in section:
         stripped = raw_line.strip()
         if not stripped:
+            close_block()
             active_tests = []
+            block_start = len(entries)
             continue
         if stripped.startswith("-- Docs:") or stripped.startswith("="):
             break
@@ -458,6 +474,7 @@ def extract_pytest_warnings(
         if re.search(r":\d+:\s+[\w.]*(?:Warning|Error):", stripped):
             for test_name in active_tests:
                 entries.append({"test": test_name, "message": stripped[:max_chars]})
+    close_block()
     return entries
 
 

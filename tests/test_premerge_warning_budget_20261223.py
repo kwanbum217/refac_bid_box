@@ -504,3 +504,26 @@ def test_verify_gate_reuses_merge_tree_record_only_without_warnings(
     )
     assert (exit_code == 0) is expected_reuse, message
     assert ("기록 재사용" in message) is expected_reuse
+
+
+def test_unparsed_warning_block_is_not_lost_next_to_e2e_warning() -> None:
+    """문구를 해석하지 못한 경고가 e2e 경고에 가려 0건으로 읽히지 않습니다."""
+    summary = "10 passed, 2 warnings in 1.00s"
+    output = "\n".join(
+        [
+            "=============================== warnings summary ===============================",
+            "tests/e2e/test_page.py::test_open",
+            "  /site/lib.py:3: DeprecationWarning: old",
+            "    warnings.warn(",
+            "",
+            "tests/test_local.py::test_custom",
+            "  형식이 다른 경고 문구",
+            "",
+            "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+            summary,
+        ]
+    )
+    info = gate.analyze_pytest_warnings(output, summary)
+    assert info["warnings"] == 1
+    assert info["e2e_warnings"] == 1
+    assert info["warning_details"][0]["test"] == "tests/test_local.py::test_custom"
