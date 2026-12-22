@@ -380,3 +380,54 @@ async def test_ssr_bid_detail_no_amount_shows_blocked_guidance(
     await expect(authenticated_page.locator("#recommend-blocked-reason")).to_contain_text(
         "예정가격"
     )
+
+
+@pytest.mark.e2e
+async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
+    authenticated_page: Page,
+    live_server_url: str,
+    e2e_db_session: Session,
+) -> None:
+    """제한적최저가(낙찰하한율) 공고는 차단 응답이어도 AI 예측가와 하한율 안내를 보여 줍니다."""
+    notice_no = "20261222-RESTRICTED-LP-01"
+    e2e_db_session.query(BidAnnouncement).filter_by(bid_ntce_no=notice_no).delete()
+    bid = BidAnnouncement(
+        bid_ntce_no=notice_no,
+        bid_ntce_ord="000",
+        bid_ntce_nm="제한적최저가 낙찰하한율 시험 공고",
+        dminstt_nm="테스트 수요기관",
+        ntce_instt_nm="테스트 공고기관",
+        category="Servc",
+        presmpt_prce=400_000_000,
+        base_amount=400_000_000,
+        bid_ntce_dt=utcnow(),
+        bid_clse_dt=utcnow() + timedelta(days=5),
+        openg_dt=utcnow() + timedelta(days=5, hours=1),
+        collected_at=utcnow(),
+        raw_data={
+            "prearngPrceDcsnMthdNm": "복수예가",
+            "sucsfbidMthdNm": "제한적최저가(낙찰하한율)-제한적최저가(낙찰하한율)",
+            "sucsfbidMthdCd": "낙030022",
+            "sucsfbidLwltRate": "87.745",
+            "srvceDivNm": "일반용역",
+            "totPrdprcNum": "12",
+            "drwtPrdprcNum": "3",
+        },
+    )
+    e2e_db_session.add(bid)
+    e2e_db_session.commit()
+    e2e_db_session.refresh(bid)
+    bid_id = bid.id
+
+    await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/")
+    await _open_price_tab(authenticated_page)
+    await authenticated_page.locator("#btn-recalculate").click()
+
+    restricted = authenticated_page.locator("#res-restricted-lowest")
+    await expect(restricted).to_be_visible(timeout=10000)
+    await expect(authenticated_page.locator("#res-restricted-lwlt")).to_contain_text("87.745%")
+    await expect(authenticated_page.locator("#res-restricted-optimal-price")).to_contain_text("₩")
+    await expect(authenticated_page.locator("#res-restricted-price-range")).to_contain_text("~")
+    await expect(authenticated_page.locator("#res-restricted-reclass-notice")).to_be_visible()
+    await expect(authenticated_page.locator("#res-standard-result")).to_be_hidden()
+    await expect(authenticated_page.locator("#recommend-blocked")).to_be_hidden()

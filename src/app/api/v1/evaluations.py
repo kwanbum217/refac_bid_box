@@ -85,6 +85,7 @@ from src.app.schemas.evaluations import (
     RecommendationPrediction,
     RecommendationPriceBounds,
     ReputationItemPayload,
+    RestrictedLowestPriceNotice,
     RuleScoreTable,
     ScenarioEvaluationResult,
     WinDistributionPayload,
@@ -139,6 +140,7 @@ from src.app.services.evaluation_rules import (
     BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
     BLOCK_CODE_MANUAL_EVALUATION,
     BLOCK_CODE_MIN_PRICE_QUALIFICATION,
+    BLOCK_CODE_NOT_QUALIFICATION_METHOD,
     CREDIT_GRADE_SCORES,
     METHOD_FAMILY_BY_CODE,
     METHOD_SOURCE_CODE,
@@ -724,6 +726,35 @@ def _announcement_lwlt_rate(raw_data: dict[str, Any]) -> Decimal | None:
     except (ArithmeticError, TypeError, ValueError):
         return None
     return rate if rate > Decimal("0") else None
+
+
+def _restricted_lowest_price_notice(
+    raw_data: dict[str, Any],
+    block_code: str | None,
+    method_reclass: str | None,
+) -> RestrictedLowestPriceNotice | None:
+    """제한적최저가(낙찰하한율) 차단 응답에서 예측가를 표시할지 서버가 판정합니다.
+
+    적격심사가 아닌 낙찰방법 계열을 NOT_QUALIFICATION_METHOD 로 막아도 제한적최저가
+    (낙030022)는 공고 낙찰하한율과 함께 AI 예측가를 참고로 보여 줄 수 있습니다.
+    첨부 원문으로 적격심사에 재분류된 공고는 기존 차단 화면을 유지합니다.
+    """
+    if block_code != BLOCK_CODE_NOT_QUALIFICATION_METHOD:
+        return None
+    if method_reclass == "qualification":
+        return None
+    method_code = str(raw_data.get("sucsfbidMthdCd") or "").strip()
+    method_name, _, _ = resolve_method_name(
+        raw_data.get("sucsfbidMthdNm"), raw_data.get("sucsfbidMthdCd")
+    )
+    method_family = str(method_name or "").split("-", 1)[0].strip()
+    expected_family = METHOD_FAMILY_BY_CODE["낙030022"]
+    if method_code != "낙030022" and method_family != expected_family:
+        return None
+    return RestrictedLowestPriceNotice(
+        method_family=expected_family,
+        method_reclass_verdict=method_reclass,
+    )
 
 
 # =============================================================================
@@ -3307,6 +3338,14 @@ def recommend_evaluation(
 
     rule_result = inputs.rule_result
     if inputs.is_blocked:
+        restricted_notice = (
+            _restricted_lowest_price_notice(raw_data, inputs.block_code, method_reclass)
+            if prediction is not None
+            else None
+        )
+        blocked_lower_bound = inputs.effective_lwlt
+        if blocked_lower_bound is None and restricted_notice is not None:
+            blocked_lower_bound = _announcement_lwlt_rate(raw_data)
         win_distribution_view = _win_distribution_payload(
             stats=_lookup_win_distribution_stats(
                 db=db,
@@ -3328,9 +3367,10 @@ def recommend_evaluation(
             rate_notice=rate_notice,
             base_rate=(_as_percent(inputs.rule.base_rate) if inputs.rule is not None else None),
             lower_bound_rate=(
-                float(inputs.effective_lwlt) if inputs.effective_lwlt is not None else None
+                float(blocked_lower_bound) if blocked_lower_bound is not None else None
             ),
             prediction=prediction,
+            restricted_lowest_price=restricted_notice,
             win_distribution=win_distribution_view,
             participant_stats=participant_stats,
             warnings=[*warnings, *(rule_result.warnings if rule_result is not None else [])],
