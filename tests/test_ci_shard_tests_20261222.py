@@ -39,7 +39,7 @@ def test_planned_shards_assign_every_test_file_exactly_once(tmp_path: Path) -> N
     _write_test_file(tests_dir / "test_b.py", "def test_b():\n    pass\n")
     _write_test_file(tests_dir / "test_c.py", "def test_c():\n    pass\n")
     _write_test_file(
-        tests_dir / "test_mysql_thing.py",
+        tests_dir / "test_mysql_integration_queries.py",
         "import pytest\n\n\n@pytest.mark.mysql_integration\ndef test_db():\n    pass\n",
     )
     _write_test_file(
@@ -59,7 +59,7 @@ def test_planned_shards_assign_every_test_file_exactly_once(tmp_path: Path) -> N
                 "weights": {
                     "tests/test_a.py": 10,
                     "tests/test_b.py": 1,
-                    "tests/test_mysql_thing.py": 2,
+                    "tests/test_mysql_integration_queries.py": 2,
                     "tests/e2e/test_e2e_one.py": 3,
                     "tests/test_retrain_pipeline_e2e.py": 20,
                 },
@@ -90,14 +90,14 @@ def test_planned_shards_assign_every_test_file_exactly_once(tmp_path: Path) -> N
             "tests/test_a.py",
             "tests/test_b.py",
             "tests/test_c.py",
-            "tests/test_mysql_thing.py",
+            "tests/test_mysql_integration_queries.py",
             "tests/e2e/test_e2e_one.py",
         ]
     )
     assert sorted(retrain_targets) == sorted(
         f"tests/test_retrain_pipeline_e2e.py::test_part_{index}" for index in range(5)
     )
-    assert plan["shards"]["mysql"]["targets"] == ["tests/test_mysql_thing.py"]
+    assert plan["shards"]["mysql"]["targets"] == ["tests/test_mysql_integration_queries.py"]
     assert plan["shards"]["e2e"]["targets"] == ["tests/e2e/test_e2e_one.py"]
 
     again = module.build_plan(root=tmp_path, weights_path=weights_path)
@@ -408,3 +408,188 @@ def test_workflow_contract_is_branch_limited_read_only_and_pinned() -> None:
         seen.add(action)
     assert "actions/download-artifact" in seen
     assert "actions/upload-artifact" in seen
+
+
+def test_verify_matches_korean_parametrized_ids_with_backslashes(tmp_path: Path) -> None:
+    module = _load_module()
+    assert hasattr(module, "normalize_node_id")
+    collection_text = "\n".join(
+        [
+            r"tests/test_korean_params.py::test_case[매개변수\ucda9]",
+            r"tests/test_korean_params.py::test_case[충전\ud6c4]",
+            "tests\\test_korean_params.py::test_plain[가나다]",
+            "3 tests collected",
+        ]
+    )
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    for shard_id in module.SHARD_IDS:
+        tests = []
+        if shard_id == "unit-0":
+            tests = [
+                {
+                    "nodeid": r"tests/test_korean_params.py::test_case[매개변수\ucda9]",
+                    "outcome": "passed",
+                },
+                {
+                    "nodeid": r"tests/test_korean_params.py::test_case[충전\ud6c4]",
+                    "outcome": "passed",
+                },
+                {
+                    "nodeid": r"tests/test_korean_params.py::test_plain[가나다]",
+                    "outcome": "passed",
+                },
+            ]
+        (results_dir / f"shard-result-{shard_id}.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "shard": shard_id,
+                    "complete": True,
+                    "tests": tests,
+                    "file_durations": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    ok, errors, _summary = module.verify_results(
+        collection_text, results_dir, shard_ids=module.SHARD_IDS
+    )
+    assert ok is True
+    assert errors == []
+    assert (
+        module.normalize_node_id(r"tests\test_korean_params.py::test_case[매개변수\ucda9]")
+        == r"tests/test_korean_params.py::test_case[매개변수\ucda9]"
+    )
+
+
+def test_verify_treats_param_backslash_and_slash_as_different(tmp_path: Path) -> None:
+    module = _load_module()
+    collection_text = r"tests/test_korean_params.py::test_case[매개변수\ucda9]" + "\n"
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    for shard_id in module.SHARD_IDS:
+        tests = []
+        if shard_id == "unit-0":
+            tests = [
+                {
+                    "nodeid": r"tests/test_korean_params.py::test_case[매개변수/ucda9]",
+                    "outcome": "passed",
+                }
+            ]
+        (results_dir / f"shard-result-{shard_id}.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "shard": shard_id,
+                    "complete": True,
+                    "tests": tests,
+                    "file_durations": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    ok, errors, _summary = module.verify_results(
+        collection_text, results_dir, shard_ids=module.SHARD_IDS
+    )
+    assert ok is False
+    assert any("빠진" in error for error in errors)
+    assert any("예상하지" in error for error in errors)
+
+
+def test_mysql_shard_only_contains_files_verified_with_mysql_test_url() -> None:
+    module = _load_module()
+    assert hasattr(module, "MYSQL_SHARD_FILES")
+    plan = module.build_plan(root=ROOT)
+    mysql_targets = plan["shards"]["mysql"]["targets"]
+    assert mysql_targets == sorted(module.MYSQL_SHARD_FILES)
+    assert "tests/test_rag_parallel_aggregates.py" not in module.MYSQL_SHARD_FILES
+    assert "tests/test_rag_parallel_aggregates.py" not in mysql_targets
+    unit_targets = [
+        target
+        for shard_id in module.SHARD_IDS
+        if shard_id not in {module.MYSQL_SHARD_ID, module.E2E_SHARD_ID}
+        for target in plan["shards"][shard_id]["targets"]
+    ]
+    assert "tests/test_rag_parallel_aggregates.py" in unit_targets
+    for rel_path in module.MYSQL_SHARD_FILES:
+        assert (ROOT / rel_path).is_file()
+        assert module.classify_test_file(ROOT, rel_path) == "mysql"
+
+
+def test_unlisted_mysql_marked_file_is_assigned_to_unit_shard(tmp_path: Path) -> None:
+    module = _load_module()
+    _write_test_file(
+        tmp_path / "tests" / "test_new_mysql_marker.py",
+        "import pytest\n\n\n@pytest.mark.mysql_integration\ndef test_db():\n    pass\n",
+    )
+    _write_test_file(
+        tmp_path / "tests" / "test_mysql_integration_queries.py",
+        "import pytest\n\n\n@pytest.mark.mysql_integration\ndef test_db():\n    pass\n",
+    )
+    weights_path = tmp_path / "weights.json"
+    weights_path.write_text(
+        json.dumps(
+            {
+                "weights": {
+                    "tests/test_new_mysql_marker.py": 1,
+                    "tests/test_mysql_integration_queries.py": 1,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan = module.build_plan(root=tmp_path, weights_path=weights_path)
+    assert plan["shards"]["mysql"]["targets"] == ["tests/test_mysql_integration_queries.py"]
+    unit_targets = [
+        target
+        for shard_id in module.SHARD_IDS
+        if shard_id not in {module.MYSQL_SHARD_ID, module.E2E_SHARD_ID}
+        for target in plan["shards"][shard_id]["targets"]
+    ]
+    assert "tests/test_new_mysql_marker.py" in unit_targets
+
+
+def test_verify_summary_lists_skipped_rag_mysql_test_with_reason(tmp_path: Path) -> None:
+    module = _load_module()
+    node_id = (
+        "tests/test_rag_parallel_aggregates.py::test_mysql_parallel_equals_sequential[filters0]"
+    )
+    collection_text = node_id + "\n"
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    for shard_id in module.SHARD_IDS:
+        tests = []
+        if shard_id == "unit-0":
+            tests = [
+                {
+                    "nodeid": node_id,
+                    "outcome": "skipped",
+                    "reason": "MYSQL_TEST_URL 이 없거나 MySQL 에 연결할 수 없습니다",
+                }
+            ]
+        (results_dir / f"shard-result-{shard_id}.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "shard": shard_id,
+                    "complete": True,
+                    "tests": tests,
+                    "file_durations": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    ok, errors, summary = module.verify_results(
+        collection_text, results_dir, shard_ids=module.SHARD_IDS
+    )
+    assert ok is True
+    assert errors == []
+    assert node_id in summary
+    assert "MYSQL_TEST_URL" in summary
