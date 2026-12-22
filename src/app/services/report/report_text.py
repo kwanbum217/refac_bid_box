@@ -585,20 +585,26 @@ def _prediction_texts(facts: Mapping[str, Any]) -> list[str]:
             )
         else:
             lines.append(f"AI 예측가는 {price:,}원(예측 낙찰률 {_fmt(rate)}%)입니다.")
-    floor_notice = _text(prediction.get("floor_notice"))
-    if floor_notice:
-        lines.append(floor_notice)
+    for key in (
+        "unit_price_notice",
+        "base_amount_notice",
+        "floor_notice",
+        "floor_interval_notice",
+    ):
+        notice = _text(prediction.get(key))
+        if notice:
+            lines.append(notice)
     low = _as_int(prediction.get("interval_low_price"))
     high = _as_int(prediction.get("interval_high_price"))
     if low is not None and high is not None:
         lines.append(f"낙찰 예상금액 범위는 {low:,}원에서 {high:,}원입니다.")
     lower_price = _as_int(prediction.get("lower_limit_price"))
-    if lower_price is not None and len(lines) < 4:
+    if lower_price is not None and len(lines) < 6:
         lines.append(f"낙찰하한가는 {lower_price:,}원입니다.")
     formula = _text(prediction.get("formula_text"))
-    if formula and len(lines) < 4:
+    if formula and len(lines) < 6:
         lines.append(f"{formula}.")
-    return lines[:4] or [_missing_reason(facts, "prediction")]
+    return lines[:6] or [_missing_reason(facts, "prediction")]
 
 
 def _distribution_texts(facts: Mapping[str, Any]) -> list[str]:

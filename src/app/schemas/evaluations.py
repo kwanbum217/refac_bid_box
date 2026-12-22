@@ -764,11 +764,29 @@ class FloorMissRiskNotice(BaseModel):
     risk_reduced_risk_percent: float = Field(..., description="완화 금액의 잔여 미달 위험 비율 (%)")
     target_risk_percent: float = Field(..., description="완화 금액이 목표한 잔여 위험 비율 (%)")
     reference_amount: int = Field(..., description="비율과 금액 계산의 기준이 된 금액 (원)")
+    reference_amount_source: str = Field(
+        ..., description="기준 금액 출처 (public_basis/budget/estimated_price)"
+    )
+    reference_amount_is_public_basis: bool = Field(
+        False, description="나라장터에 공개된 기초금액을 기준으로 계산했는지"
+    )
+    is_unit_price_basis: bool = Field(
+        False, description="공개 기초금액이 비교 금액의 50% 미만인 1단위 단가 기준인지"
+    )
+    comparison_amount: int | None = Field(
+        None, description="단가 기준 판정에 비교한 예산금액 또는 추정가격 (원)"
+    )
+    comparison_source: str | None = Field(
+        None, description="비교 금액 출처 (budget/estimated_price)"
+    )
+    unit_price_notice: str | None = Field(
+        None, description="1단위 단가 기준이며 총사업비가 아님을 알리는 안내"
+    )
     predicted_rate_percent: float = Field(
-        ..., description="기준 금액 대비 현재 AI 예측가 비율 (%, 둘째 자리 내림)"
+        ..., description="기준 금액 대비 현재 AI 예측가 비율 (%, 셋째 자리까지)"
     )
     risk_reduced_rate_percent: float = Field(
-        ..., description="기준 금액 대비 위험 완화 금액 비율 (%, 셋째 자리 올림)"
+        ..., description="기준 금액 대비 위험 완화 금액 비율 (%, 셋째 자리에서 올림)"
     )
     amounts_hidden: bool = Field(
         False, description="단가 공고 등 금액 단위가 달라 화면에서 금액 표시를 숨길지 여부"
@@ -815,7 +833,38 @@ class RecommendationPrediction(BaseModel):
     uncertainty_warning: str | None = Field(None, description="불확실성 안내 및 경고 메시지")
     floor_applied: bool = Field(False, description="낙찰하한율 하한 규칙 적용 여부")
     floor_rate: float | None = Field(None, description="적용한 공고 낙찰하한율 (%)")
-    floor_notice: str | None = Field(None, description="낙찰하한율 하한 적용 안내")
+    floor_notice: str | None = Field(
+        None, description="예측가(비율 또는 금액)를 실제로 올린 경우에만 내는 강조 안내"
+    )
+    floor_interval_notice: str | None = Field(
+        None, description="예측 구간의 아래쪽만 낙찰하한에 맞췄을 때 쓰는 보통 글씨 안내"
+    )
+    floor_price_raised: bool = Field(
+        False, description="낙찰하한 때문에 예측가(비율 또는 금액)가 실제로 올라갔는지"
+    )
+    base_amount: int | None = Field(None, description="예측가에 곱한 기준 금액 (원)")
+    base_amount_source: str | None = Field(
+        None, description="기준 금액 출처 (public_basis/budget/estimated_price)"
+    )
+    base_amount_is_public_basis: bool = Field(
+        False, description="나라장터에 공개된 기초금액을 기준 금액으로 썼는지"
+    )
+    base_amount_notice: str | None = Field(
+        None, description="공개 기초금액이 없을 때 예산금액 기준과 예측 비율을 함께 알리는 안내"
+    )
+    is_unit_price_basis: bool = Field(
+        False,
+        description="공개 기초금액이 비교 금액(예산금액·추정가격)의 50% 미만인 1단위 단가 기준인지",
+    )
+    comparison_amount: int | None = Field(
+        None, description="단가 기준 판정에 비교한 예산금액 또는 추정가격 (원)"
+    )
+    comparison_source: str | None = Field(
+        None, description="비교 금액 출처 (budget/estimated_price)"
+    )
+    unit_price_notice: str | None = Field(
+        None, description="1단위 단가 기준이며 총사업비가 아님을 알리는 안내"
+    )
     floor_miss_risk: FloorMissRiskNotice | None = Field(
         None, description="낙찰하한 미달 위험 비율과 위험 완화 참고 금액"
     )

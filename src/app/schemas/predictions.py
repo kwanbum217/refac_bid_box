@@ -180,7 +180,38 @@ class PredictPriceResponse(BaseModel):
     )
     floor_applied: bool = Field(False, description="낙찰하한율 하한 규칙 적용 여부")
     floor_rate: float | None = Field(None, description="적용한 공고 낙찰하한율 (%)")
-    floor_notice: str | None = Field(None, description="낙찰하한율 하한 적용 안내")
+    floor_notice: str | None = Field(
+        None, description="예측가(비율 또는 금액)를 실제로 올린 경우에만 내는 강조 안내"
+    )
+    floor_interval_notice: str | None = Field(
+        None, description="예측 구간의 아래쪽만 낙찰하한에 맞췄을 때 쓰는 보통 글씨 안내"
+    )
+    floor_price_raised: bool = Field(
+        False, description="낙찰하한 때문에 예측가(비율 또는 금액)가 실제로 올라갔는지"
+    )
+    base_amount: int | None = Field(None, description="예측가에 곱한 기준 금액 (원)")
+    base_amount_source: str | None = Field(
+        None, description="기준 금액 출처 (public_basis/budget/estimated_price)"
+    )
+    base_amount_is_public_basis: bool = Field(
+        False, description="나라장터에 공개된 기초금액을 기준 금액으로 썼는지"
+    )
+    base_amount_notice: str | None = Field(
+        None, description="공개 기초금액이 없을 때 예산금액 기준과 예측 비율을 함께 알리는 안내"
+    )
+    is_unit_price_basis: bool = Field(
+        False,
+        description="공개 기초금액이 비교 금액(예산금액·추정가격)의 50% 미만인 1단위 단가 기준인지",
+    )
+    comparison_amount: int | None = Field(
+        None, description="단가 기준 판정에 비교한 예산금액 또는 추정가격 (원)"
+    )
+    comparison_source: str | None = Field(
+        None, description="비교 금액 출처 (budget/estimated_price)"
+    )
+    unit_price_notice: str | None = Field(
+        None, description="1단위 단가 기준이며 총사업비가 아님을 알리는 안내"
+    )
     raw_prediction_rate: float | None = Field(
         None, description="하한 규칙 적용 전 모델 계산 낙찰률 (%)"
     )

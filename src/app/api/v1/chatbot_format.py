@@ -90,6 +90,29 @@ def _single_price_cell(prediction: dict) -> str:
     return _markdown_cell(_format_won(prediction.get("optimal_price")), bold=True)
 
 
+def _base_amount_table_label(prediction: dict) -> str:
+    source = prediction.get("base_amount_source")
+    if source == "public_basis" or prediction.get("base_amount_is_public_basis"):
+        return "기초금액"
+    if source == "budget":
+        return "예산금액"
+    if source == "estimated_price":
+        return "추정가격"
+    return "기준 금액"
+
+
+def _unit_price_lines(prediction: dict) -> list[str]:
+    notice = str(prediction.get("unit_price_notice") or "").strip()
+    if not notice:
+        return []
+    lines = [notice]
+    comparison = prediction.get("comparison_amount")
+    if comparison is not None:
+        label = prediction.get("comparison_label") or "예산금액"
+        lines.append(f"{label} {_format_won(comparison)}")
+    return lines
+
+
 def _build_direct_tool_answer(tool_context: dict | None) -> str:
     """예측 도구 결과는 LLM 을 거치지 않고 표로 직접 제시합니다 (원본 동일)."""
     tool_results = (tool_context or {}).get("tool_results") or {}
@@ -138,6 +161,24 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
                 f"| {rate_cell} "
                 f"| {price_cell} |"
             )
+        unit_price_items = [item for item in predictions if item.get("unit_price_notice")]
+        if unit_price_items:
+            lines.extend(["", "1단위 단가 기준 안내:"])
+            for item in unit_price_items:
+                bid_no = _format_bid_number(item.get("bid") or {})
+                lines.append(f"- {bid_no}: {' / '.join(_unit_price_lines(item))}")
+        base_notice_items = [item for item in predictions if item.get("base_amount_notice")]
+        if base_notice_items:
+            lines.extend(["", "기준 금액 안내:"])
+            for item in base_notice_items:
+                bid_no = _format_bid_number(item.get("bid") or {})
+                lines.append(f"- {bid_no}: {item.get('base_amount_notice')}")
+        interval_items = [item for item in predictions if item.get("floor_interval_notice")]
+        if interval_items:
+            lines.extend(["", "예측 구간 보정 안내:"])
+            for item in interval_items:
+                bid_no = _format_bid_number(item.get("bid") or {})
+                lines.append(f"- {bid_no}: {item.get('floor_interval_notice')}")
         floor_items = [item for item in predictions if item.get("floor_notice")]
         if floor_items:
             lines.extend(["", "> 낙찰하한율 하한 적용 안내:"])
@@ -173,11 +214,20 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
         f"| 공고번호 | {_markdown_cell(_format_bid_number(bid), code=True)} |",
         f"| 분야 | {_markdown_cell(bid.get('category_label') or bid.get('category'))} |",
         f"| 수요기관 | {_markdown_cell(bid.get('dminstt_nm') or bid.get('ntce_instt_nm'))} |",
-        f"| 기초금액 | {_format_won(prediction.get('reference_amount'))} |",
+        f"| {_base_amount_table_label(prediction)} | {_format_won(prediction.get('reference_amount'))} |",
         f"| 예상 낙찰률 | {_single_rate_cell(prediction)} |",
         f"| 추천 투찰가 | {_single_price_cell(prediction)} |",
         f"| 사용 모델 | {_markdown_cell(prediction.get('model_name') or prediction.get('model_id'), bold=True)} |",
     ]
+    unit_price_lines = _unit_price_lines(prediction)
+    if unit_price_lines:
+        lines.extend(["", " / ".join(unit_price_lines)])
+    base_amount_notice = str(prediction.get("base_amount_notice") or "").strip()
+    if base_amount_notice:
+        lines.extend(["", base_amount_notice])
+    interval_notice = str(prediction.get("floor_interval_notice") or "").strip()
+    if interval_notice:
+        lines.extend(["", interval_notice])
     if prediction.get("skipped"):
         reason = str(prediction.get("skip_reason") or "").strip()
         lines.extend(

@@ -24,6 +24,11 @@ from src.app.api.v1.predictions import build_serving_features
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
 from src.app.models.prearng_prices import BidPrearngPrice
+from src.app.services.basis_amounts import (
+    BaseAmountResolution,
+    format_base_amount_notice,
+    resolve_base_amount,
+)
 from src.app.services.bid_queries import (
     DEFAULT_PREDICTION_MODEL,
     DEFAULT_PREDICTION_MODEL_BY_CATEGORY,
@@ -170,7 +175,20 @@ def _notice_rows(
         _row("공고일시", [_format_dt(bid.bid_ntce_dt)]),
         _row("입찰서 제출", [_format_dt(bid.bid_clse_dt)]),
         _row("마감/개찰", [_format_dt(bid.openg_dt)]),
-        _row("기초금액", [_format_won(bid.base_amount)]),
+        _row(bid.base_amount_field_label or "기준 금액", [_format_won(bid.display_base_amount)]),
+        *(
+            [
+                _row(
+                    "기초금액 단가 기준",
+                    [
+                        bid.base_amount_unit_price_notice,
+                        f"{bid.base_amount_comparison_label or '예산금액'} {_format_won(bid.base_amount_comparison_amount)}",
+                    ],
+                )
+            ]
+            if bid.base_amount_is_unit_price and bid.base_amount_unit_price_notice
+            else []
+        ),
         _row("추정가격", [_format_won(bid.presmpt_prce)]),
         _row("낙찰하한가", [_format_won(lower_limit_price)]),
         _row("계약방법", [bid.cntrct_mthd_nm]),
@@ -458,10 +476,15 @@ def _distribution_section(
 def _prediction_section(
     db: Session,
     bid: BidAnnouncement,
-    base_amount: int | None,
+    base_resolution: BaseAmountResolution | int | None,
     lower_limit_percent: float | None,
 ) -> dict[str, Any] | None:
     """서빙 모델 예측가·구간 절을 만듭니다. 실패는 조용히 None 으로 남깁니다."""
+    if not isinstance(base_resolution, BaseAmountResolution):
+        base_resolution = BaseAmountResolution(
+            base_resolution if isinstance(base_resolution, int) else None, None
+        )
+    base_amount = base_resolution.amount
     if not base_amount or base_amount <= 0:
         return None
     selected_model = DEFAULT_PREDICTION_MODEL_BY_CATEGORY.get(
@@ -533,15 +556,26 @@ def _prediction_section(
     diff_percent_point = (
         round(rate_percent - lower_limit_percent, 4) if lower_limit_percent is not None else None
     )
+    base_label = base_resolution.source_label or "기준 금액"
     formula_text = (
-        f"기준금액 {int(base_amount):,}원 x AI 예측 낙찰률 {rate_percent}% = {ai_price:,}원"
+        f"{base_label} {int(base_amount):,}원 x AI 예측 낙찰률 {rate_percent}% = {ai_price:,}원"
     )
+    base_amount_notice = format_base_amount_notice(base_resolution, rate_percent)
     return {
         "model_name": model_name,
         "fallback_used": bool(outcome.fallback_used),
         "predicted_rate_percent": rate_percent,
         "ai_price": ai_price,
         "base_amount": int(base_amount),
+        "base_amount_source": base_resolution.source,
+        "base_amount_source_label": base_label,
+        "base_amount_is_public_basis": base_resolution.is_public_basis,
+        "base_amount_notice": base_amount_notice,
+        "is_unit_price_basis": base_resolution.is_unit_price,
+        "comparison_amount": base_resolution.comparison_amount,
+        "comparison_source": base_resolution.comparison_source,
+        "comparison_label": base_resolution.comparison_label,
+        "unit_price_notice": base_resolution.unit_price_notice,
         "lower_limit_rate_percent": lower_limit_percent,
         "lower_limit_price": lower_limit_price,
         "minimum_bid_price": minimum_bid_price,
@@ -555,6 +589,8 @@ def _prediction_section(
         "floor_applied": floor_result.floor_applied,
         "floor_rate": floor_result.floor_rate,
         "floor_notice": floor_result.notice,
+        "floor_interval_notice": floor_result.interval_notice,
+        "floor_price_raised": floor_result.price_raised,
         "raw_predicted_rate_percent": floor_result.raw_prediction_rate,
         "raw_ai_price": floor_result.raw_optimal_price,
     }
@@ -645,7 +681,8 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
 
     missing: dict[str, str] = {}
     raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
-    base_amount = bid.prediction_reference_amount
+    base_resolution = resolve_base_amount(db, bid)
+    base_amount = base_resolution.amount
     generated_at = datetime.now(SEOUL_TZ).isoformat(timespec="seconds")
     data_as_of = bid.collected_at.isoformat(timespec="seconds") if bid.collected_at else None
 
@@ -682,7 +719,7 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
 
     prediction = _not_applicable_prediction(db, bid, raw_data)
     if prediction is None:
-        prediction = _prediction_section(db, bid, base_amount, lower_limit_percent)
+        prediction = _prediction_section(db, bid, base_resolution, lower_limit_percent)
     if prediction is None:
         missing["prediction"] = "AI 예측 모델을 쓸 수 없거나 공고 기준금액이 없습니다."
 

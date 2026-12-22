@@ -104,7 +104,7 @@
                 </div>
             </div>
             <div class="mt-4">
-                <div class="detail-label">기초금액</div>
+                <div class="detail-label">{{ bid.base_amount_field_label or '기준 금액' }}</div>
                 <div class="text-2xl font-bold text-primary">
                     {% if bid.has_base_amount %}
                     ₩{{ bid.display_base_amount|intcomma }}
@@ -112,6 +112,9 @@
                     -
                     {% endif %}
                 </div>
+                {% if bid.base_amount_is_unit_price and bid.base_amount_unit_price_notice %}
+                <p id="bid-base-unit-price-notice" class="mt-2 text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}{% if bid.base_amount_comparison_amount %} {{ bid.base_amount_comparison_label or '예산금액' }} ₩{{ bid.base_amount_comparison_amount|intcomma }}{% endif %}</p>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -768,6 +771,7 @@
                                     <button type="button" id="res-optimal-price-cell" data-price-help="optimal" class="mt-2 flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left cursor-pointer hover:border-primary/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary dark:border-slate-700 dark:bg-slate-900" aria-haspopup="dialog">
                                         <i class="fas fa-circle-info text-slate-600 text-xs shrink-0" aria-hidden="true"></i>
                                         <span class="text-xs font-bold text-slate-500 dark:text-slate-600">참고: AI 예측가</span>
+                                        <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">(<span id="res-base-label">기준 금액</span> 기준)</span>
                                         <span id="res-optimal-price" class="text-sm font-bold tracking-tight text-slate-800 tabular-nums dark:text-slate-100">-</span>
                                         <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">(예상 낙찰률</span>
                                         <span id="res-prediction-rate" class="text-xs font-bold text-primary tracking-tighter">-</span>
@@ -778,11 +782,13 @@
                                         <i class="fas fa-circle-info text-slate-300 text-xs shrink-0" aria-hidden="true"></i>
                                     </button>
                                     <p id="res-floor-notice" class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold leading-relaxed text-amber-800 dark:border-amber-600 dark:bg-slate-800 dark:text-amber-200"></p>
+                                    <p id="res-floor-interval-notice" class="hidden mt-1 text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300"></p>
+                                    <p id="res-base-notice" class="hidden mt-1 text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300"></p>
                                     <div id="res-floor-miss-risk" class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs leading-relaxed text-amber-800 dark:border-amber-600 dark:bg-slate-800 dark:text-amber-200">
                                         <p class="break-all">낙찰하한 미달 위험 <span id="res-floor-miss-risk-percent" class="font-bold tabular-nums">-</span></p>
                                         <p class="break-all">AI 예측가 <span id="res-floor-miss-risk-predicted-rate" class="font-bold tabular-nums">-</span> <span class="font-semibold">(기준 금액 대비)</span> <span id="res-floor-miss-risk-predicted-amount" class="font-bold tabular-nums">-</span></p>
                                         <p class="break-all">과거 예정가격 변동 반영 위험 완화 참고 금액 <span id="res-floor-miss-risk-rate" class="font-bold tabular-nums">-</span> <span class="font-semibold">(기준 금액 대비)</span> <span id="res-floor-miss-risk-amount" class="font-bold tabular-nums">-</span> <span id="res-floor-miss-risk-residual" class="font-semibold tabular-nums"></span></p>
-                                        <p id="res-floor-miss-risk-premise" class="break-all">기준 금액 <span id="res-floor-miss-risk-reference-amount" class="font-bold tabular-nums">-</span> 이 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.</p>
+                                        <p id="res-floor-miss-risk-premise" class="break-all"><span id="res-floor-miss-risk-reference-label">기준 금액</span> <span id="res-floor-miss-risk-reference-amount" class="font-bold tabular-nums">-</span> <span id="res-floor-miss-risk-premise-text">이 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.</span></p>
                                         <p id="res-floor-miss-risk-basis" class="font-semibold break-all"></p>
                                         <p id="res-floor-miss-risk-notice" class="break-all"></p>
                                     </div>
@@ -797,23 +803,25 @@
                                             <span id="res-restricted-lwlt" class="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">-</span>
                                         </div>
                                         <div class="flex flex-wrap items-baseline gap-x-2">
-                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측가 (기초금액 기준)</span>
+                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측가 (<span id="res-restricted-base-label">기준 금액</span> 기준)</span>
                                             <span id="res-restricted-optimal-price" class="text-lg font-bold tracking-tight tabular-nums text-slate-900 dark:text-slate-100">-</span>
                                             <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">예상 낙찰률</span>
                                             <span id="res-restricted-prediction-rate" class="text-xs font-bold tabular-nums text-primary">-</span>
                                         </div>
                                         <div class="flex flex-wrap items-baseline gap-x-2">
-                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측 구간 (기초금액 기준)</span>
+                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측 구간 (<span id="res-restricted-range-base-label">기준 금액</span> 기준)</span>
                                             <span id="res-restricted-price-range" class="text-sm font-bold tabular-nums text-slate-800 dark:text-slate-100">-</span>
                                             <span id="res-restricted-rate-range" class="hidden text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-600"></span>
+                                            <span id="res-restricted-floor-interval-notice" class="hidden text-xs font-normal text-slate-600 dark:text-slate-300"></span>
                                         </div>
                                     </div>
                                     <p id="res-restricted-floor-notice" class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold leading-relaxed text-amber-800 dark:border-amber-600 dark:bg-slate-800 dark:text-amber-200"></p>
+                                    <p id="res-restricted-base-notice" class="hidden mt-1 text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300"></p>
                                     <div id="res-restricted-floor-miss-risk" class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs leading-relaxed text-amber-800 dark:border-amber-600 dark:bg-slate-800 dark:text-amber-200">
                                         <p class="break-all">낙찰하한 미달 위험 <span id="res-restricted-floor-miss-risk-percent" class="font-bold tabular-nums">-</span></p>
                                         <p class="break-all">AI 예측가 <span id="res-restricted-floor-miss-risk-predicted-rate" class="font-bold tabular-nums">-</span> <span class="font-semibold">(기준 금액 대비)</span> <span id="res-restricted-floor-miss-risk-predicted-amount" class="font-bold tabular-nums">-</span></p>
                                         <p class="break-all">과거 예정가격 변동 반영 위험 완화 참고 금액 <span id="res-restricted-floor-miss-risk-rate" class="font-bold tabular-nums">-</span> <span class="font-semibold">(기준 금액 대비)</span> <span id="res-restricted-floor-miss-risk-amount" class="font-bold tabular-nums">-</span> <span id="res-restricted-floor-miss-risk-residual" class="font-semibold tabular-nums"></span></p>
-                                        <p id="res-restricted-floor-miss-risk-premise" class="break-all">기준 금액 <span id="res-restricted-floor-miss-risk-reference-amount" class="font-bold tabular-nums">-</span> 이 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.</p>
+                                        <p id="res-restricted-floor-miss-risk-premise" class="break-all"><span id="res-restricted-floor-miss-risk-reference-label">기준 금액</span> <span id="res-restricted-floor-miss-risk-reference-amount" class="font-bold tabular-nums">-</span> <span id="res-restricted-floor-miss-risk-premise-text">이 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.</span></p>
                                         <p id="res-restricted-floor-miss-risk-basis" class="font-semibold break-all"></p>
                                         <p id="res-restricted-floor-miss-risk-notice" class="break-all"></p>
                                     </div>
@@ -830,17 +838,19 @@
                                             <span id="res-negotiation-tech-rate" class="text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-600"></span>
                                         </div>
                                         <div class="flex flex-wrap items-baseline gap-x-2">
-                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측가 (기초금액 기준)</span>
+                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측가 (<span id="res-negotiation-base-label">기준 금액</span> 기준)</span>
                                             <span id="res-negotiation-optimal-price" class="text-lg font-bold tracking-tight tabular-nums text-slate-900 dark:text-slate-100">-</span>
                                             <span class="text-xs font-semibold text-slate-500 dark:text-slate-600">예상 낙찰률</span>
                                             <span id="res-negotiation-prediction-rate" class="text-xs font-bold tabular-nums text-primary">-</span>
                                         </div>
                                         <div class="flex flex-wrap items-baseline gap-x-2">
-                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측 구간 (기초금액 기준)</span>
+                                            <span class="text-xs font-bold text-slate-500 dark:text-slate-600">AI 예측 구간 (<span id="res-negotiation-range-base-label">기준 금액</span> 기준)</span>
                                             <span id="res-negotiation-price-range" class="text-sm font-bold tabular-nums text-slate-800 dark:text-slate-100">-</span>
                                             <span id="res-negotiation-rate-range" class="hidden text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-600"></span>
+                                            <span id="res-negotiation-floor-interval-notice" class="hidden text-xs font-normal text-slate-600 dark:text-slate-300"></span>
                                         </div>
                                     </div>
+                                    <p id="res-negotiation-base-notice" class="hidden mt-1 text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300"></p>
                                     <p id="res-negotiation-price-message" class="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300"></p>
                                 </div>
 
@@ -2709,8 +2719,11 @@ $(document).ready(function() {
         const percentText = function (value) {
             return value == null ? '-' : Number(value).toFixed(2) + '%';
         };
+        const predictedPercentText = function (value) {
+            return value == null ? '-' : Number(value).toFixed(3) + '%';
+        };
         $('#' + prefix + '-percent').text(percentText(risk.risk_percent));
-        $('#' + prefix + '-predicted-rate').text(percentText(risk.predicted_rate_percent));
+        $('#' + prefix + '-predicted-rate').text(predictedPercentText(risk.predicted_rate_percent));
         $('#' + prefix + '-rate').text(percentText(risk.risk_reduced_rate_percent));
         $('#' + prefix + '-predicted-amount')
             .text(hideAmounts ? '' : amountText(prediction.optimal_price))
@@ -2718,16 +2731,58 @@ $(document).ready(function() {
         $('#' + prefix + '-amount')
             .text(hideAmounts ? '' : amountText(risk.risk_reduced_amount))
             .toggleClass('hidden', hideAmounts);
+        const isPublicBasis = risk.reference_amount_is_public_basis === true;
+        $('#' + prefix + '-premise').toggleClass('hidden', hideAmounts);
+        $('#' + prefix + '-reference-label').text(isPublicBasis ? '공개 기초금액' : '기준 금액');
         $('#' + prefix + '-reference-amount')
             .text(hideAmounts ? '' : amountText(risk.reference_amount))
             .toggleClass('hidden', hideAmounts);
-        $('#' + prefix + '-premise').toggleClass('hidden', hideAmounts);
+        $('#' + prefix + '-premise-text').text(
+            isPublicBasis
+                ? '은 나라장터에 공개 기초금액으로 계산한 기준 금액입니다.'
+                : '은 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.'
+        );
         const residual = risk.risk_reduced_risk_percent;
         $('#' + prefix + '-residual').text(
             residual == null ? '' : '(잔여 위험 ' + Number(residual).toFixed(2) + '%)'
         );
-        $('#' + prefix + '-basis').text(risk.basis || '');
+        const basisParts = [];
+        if (risk.basis) basisParts.push(risk.basis);
+        if (risk.unit_price_notice) basisParts.push(risk.unit_price_notice);
+        $('#' + prefix + '-basis').text(basisParts.join(' '));
         $('#' + prefix + '-notice').text(risk.notice || '');
+    }
+
+    function baseAmountLabel(prediction) {
+        if (prediction.base_amount_is_public_basis === true || prediction.base_amount_source === 'public_basis') {
+            return '기초금액';
+        }
+        if (prediction.base_amount_source === 'budget') return '예산금액';
+        if (prediction.base_amount_source === 'estimated_price') return '추정가격';
+        return '기준 금액';
+    }
+
+    function renderBaseAmountDetails(prefix, prediction) {
+        const label = baseAmountLabel(prediction);
+        $('#' + prefix + '-base-label').text(label);
+        $('#' + prefix + '-range-base-label').text(label);
+        const parts = [];
+        if (prediction.unit_price_notice) {
+            parts.push(prediction.unit_price_notice);
+            if (prediction.comparison_amount != null) {
+                const comparisonLabel = prediction.comparison_label
+                    || (prediction.comparison_source === 'estimated_price' ? '추정가격' : '예산금액');
+                parts.push(comparisonLabel + ' ' + amountText(prediction.comparison_amount));
+            }
+        }
+        if (prediction.base_amount_notice) parts.push(prediction.base_amount_notice);
+        $('#' + prefix + '-base-notice')
+            .text(parts.join(' '))
+            .toggleClass('hidden', parts.length === 0);
+        const intervalNotice = prediction.floor_interval_notice || '';
+        $('#' + prefix + '-floor-interval-notice')
+            .text(intervalNotice)
+            .toggleClass('hidden', !intervalNotice);
     }
 
     // 추천 계산 뒤에 내 비가격 점수와 필요한 최소 가격 점수를 쉬운 문장으로 덧붙인다.
@@ -2844,6 +2899,7 @@ $(document).ready(function() {
         $('#res-restricted-floor-notice')
             .text(prediction.floor_notice || '')
             .toggleClass('hidden', !prediction.floor_notice);
+        renderBaseAmountDetails('res-restricted', prediction);
         renderFloorMissRisk('res-restricted-floor-miss-risk', prediction);
         const verdict = notice.method_reclass_verdict;
         $('#res-restricted-reclass-notice').toggleClass(
@@ -2918,6 +2974,7 @@ $(document).ready(function() {
                     : ''
             )
             .toggleClass('hidden', !hasRateRange);
+        renderBaseAmountDetails('res-negotiation', prediction);
         $('#res-negotiation-price-message').text(notice.message || '');
         renderPredictionWarnings(prediction);
     }
@@ -3006,6 +3063,7 @@ $(document).ready(function() {
         $('#res-floor-notice')
             .text(prediction.floor_notice || '')
             .toggleClass('hidden', !prediction.floor_notice);
+        renderBaseAmountDetails('res', prediction);
         renderFloorMissRisk('res-floor-miss-risk', prediction);
         $('#res-min-price').text(boundsReady ? amountText(bounds.min_bid_amount) : '-');
         $('#res-max-price').text(boundsReady ? amountText(bounds.max_bid_amount) : '-');

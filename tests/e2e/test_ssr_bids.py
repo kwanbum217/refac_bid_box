@@ -518,6 +518,15 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_floor_rule_notice(
             prediction["floor_applied"] = True
             prediction["floor_rate"] = 87.745
             prediction["floor_notice"] = floor_notice
+            prediction["floor_interval_notice"] = (
+                "모델 예측 범위의 아래쪽을 공고 낙찰하한율 87.745%에 맞췄습니다."
+            )
+            prediction["floor_price_raised"] = True
+            prediction["base_amount"] = 333_333_333
+            prediction["base_amount_source"] = "public_basis"
+            prediction["base_amount_is_public_basis"] = True
+            prediction["base_amount_notice"] = None
+            prediction["unit_price_notice"] = None
             prediction["raw_prediction_rate"] = 87.6006
             prediction["raw_optimal_price"] = 292_483_333
         await route.fulfill(response=response, json=body)
@@ -538,6 +547,10 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_floor_rule_notice(
     await expect(floor_notice_el).to_contain_text("87.745%")
     await expect(floor_notice_el).to_contain_text("예정가격")
     await expect(floor_notice_el).to_contain_text("보장하지 않습니다")
+    interval_notice_el = authenticated_page.locator("#res-restricted-floor-interval-notice")
+    await expect(interval_notice_el).to_be_visible()
+    await expect(interval_notice_el).to_contain_text("아래쪽")
+    await expect(authenticated_page.locator("#res-restricted-base-label")).to_have_text("기초금액")
 
 
 @pytest.mark.e2e

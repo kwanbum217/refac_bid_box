@@ -24,6 +24,7 @@ from src.app.core.security import SESSION_COOKIE_NAME, create_session, make_pass
 from src.app.core.timeutil import utcnow
 from src.app.main import app
 from src.app.models.accounts import CustomUser
+from src.app.models.basis_amounts import BidBasisAmount
 from src.app.models.bids import BidAnnouncement
 from src.app.models.company_profiles import AccountQualificationFact
 from src.app.models.prearng_prices import BidPrearngPrice, InstitutionSajeongRateStat
@@ -699,3 +700,122 @@ def test_detail_template_renders_floor_miss_risk_next_to_ai_prediction():
         assert field in block
     # 비율을 금액에서 다시 계산하지 않고 서버 값을 그대로 쓴다.
     assert "risk.reference_amount) * 100" not in block
+
+
+def test_recommend_floor_miss_risk_uses_public_basis_without_hiding_amounts(
+    client, isolated_db, as_user, stub_prediction
+):
+    """공개 기초금액을 쓰면 위험 상자의 기준 금액 출처가 공개 기초금액이고 금액을 숨기지 않는다."""
+    as_user(10)
+    isolated_db.add(AccountQualificationFact(user_id=10, credit_grade="BBB+"))
+    isolated_db.add(
+        InstitutionSajeongRateStat(
+            scope="institution",
+            institution_name="공개기초 수요기관",
+            category="Servc",
+            window_days=1095,
+            sample_count=120,
+            min_rate=Decimal("98.0000"),
+            max_rate=Decimal("101.4000"),
+            p10_rate=Decimal("99.0000"),
+            p50_rate=Decimal("100.0000"),
+            p90_rate=Decimal("100.8000"),
+            rebuilt_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
+    bid = _create_pps_bid(
+        isolated_db,
+        bid_ntce_no="FLOOR-RISK-PUBLIC-001",
+        institution_name="공개기초 수요기관",
+    )
+    isolated_db.add(
+        BidBasisAmount(
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord="000",
+            category="Servc",
+            bssamt=380_000_000,
+            collected_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
+
+    response = client.post(RECOMMEND_URL, json={"bid_id": bid.id, "overrides": {}})
+    assert response.status_code == 200, response.text
+    risk = response.json()["prediction"]["floor_miss_risk"]
+    assert risk is not None
+    assert risk["reference_amount"] == 380_000_000
+    assert risk["reference_amount_source"] == "public_basis"
+    assert risk["reference_amount_is_public_basis"] is True
+    assert risk["is_unit_price_basis"] is False
+    assert risk["amounts_hidden"] is False
+
+
+def test_recommend_floor_miss_risk_flags_unit_price_basis_and_keeps_amounts(
+    client, isolated_db, as_user, monkeypatch
+):
+    """공개 기초금액이 예산금액의 50% 미만이면 단가 기준을 알리고 금액을 숨기지 않는다."""
+    as_user(10)
+    isolated_db.add(AccountQualificationFact(user_id=10, credit_grade="BBB+"))
+    isolated_db.add(
+        InstitutionSajeongRateStat(
+            scope="institution",
+            institution_name="단가 수요기관",
+            category="Servc",
+            window_days=1095,
+            sample_count=120,
+            min_rate=Decimal("98.0000"),
+            max_rate=Decimal("101.4000"),
+            p10_rate=Decimal("99.0000"),
+            p50_rate=Decimal("100.0000"),
+            p90_rate=Decimal("100.8000"),
+            rebuilt_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
+    bid = _create_pps_bid(
+        isolated_db,
+        bid_ntce_no="FLOOR-RISK-UNIT-001",
+        institution_name="단가 수요기관",
+    )
+    isolated_db.add(
+        BidBasisAmount(
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord="000",
+            category="Servc",
+            bssamt=788,
+            collected_at=utcnow(),
+        )
+    )
+    isolated_db.commit()
+
+    def _fake_predict(payload, request, db, user=None):
+        return PredictPriceResponse(
+            status="success",
+            optimal_price=710,
+            prediction_rate=89.995,
+            model_name="단가 시험 대역 모델",
+            model_id=payload.selected_model or "default-model",
+            requested_model=payload.selected_model or "default-model",
+            fallback_used=False,
+            fallback_reason=None,
+            message="테스트용 예측 대역 응답",
+        )
+
+    monkeypatch.setattr(evaluations, "predict_price_api", _fake_predict)
+    monkeypatch.setattr(
+        evaluations,
+        "load_serving_accuracy",
+        lambda: {"available": False, "rmse_display": None, "promoted_date": None},
+    )
+    response = client.post(RECOMMEND_URL, json={"bid_id": bid.id, "overrides": {}})
+    assert response.status_code == 200, response.text
+    risk = response.json()["prediction"]["floor_miss_risk"]
+    assert risk is not None
+    assert risk["reference_amount"] == 788
+    assert risk["reference_amount_source"] == "public_basis"
+    assert risk["is_unit_price_basis"] is True
+    assert risk["comparison_amount"] == 400_000_000
+    assert "1단위 단가 기준이며 총사업비가 아님" in risk["unit_price_notice"]
+    assert risk["amounts_hidden"] is False
+    assert risk["predicted_rate_percent"] >= 89.995

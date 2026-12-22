@@ -44,11 +44,13 @@ from src.app.schemas.bids import (
     HomeContextResponse,
 )
 from src.app.services import bid_queries
+from src.app.services.basis_amounts import attach_base_amount_resolutions
 from src.app.services.dashboard import get_compare_stats_data, get_dashboard_stats
 from src.app.services.home_context import (
     DEFAULT_HOME_ANNOUNCEMENT_CATEGORIES,
     get_home_page_context,
 )
+from src.app.services.prediction_applicability import resolve_prediction_reference_amount
 from src.app.services.search_index import SearchBackendUnavailable
 
 logger = logging.getLogger(__name__)
@@ -76,8 +78,24 @@ def _serialize_announcement(bid: BidAnnouncement) -> dict[str, Any]:
         "collected_at": bid.collected_at,
         "category_label": bid.category_label,
         "resolved_base_amount": bid.resolved_base_amount,
+        "display_base_amount": bid.display_base_amount,
         "has_base_amount": bid.has_base_amount,
-        "prediction_reference_amount": bid.prediction_reference_amount,
+        "base_amount_source": bid.base_amount_source,
+        "base_amount_is_public": bid.base_amount_is_public,
+        "base_amount_field_label": bid.base_amount_field_label,
+        "prediction_reference_amount": resolve_prediction_reference_amount(bid),
+        "base_amount_is_unit_price": bool(
+            getattr(getattr(bid, "_base_amount_resolution_cache", None), "is_unit_price", False)
+        ),
+        "base_amount_comparison_amount": getattr(
+            getattr(bid, "_base_amount_resolution_cache", None), "comparison_amount", None
+        ),
+        "base_amount_comparison_source": getattr(
+            getattr(bid, "_base_amount_resolution_cache", None), "comparison_source", None
+        ),
+        "base_amount_unit_price_notice": getattr(
+            getattr(bid, "_base_amount_resolution_cache", None), "unit_price_notice", None
+        ),
     }
 
 
@@ -254,6 +272,11 @@ def api_home_context(
 ):
     enforce_anonymous_api_quota(request, user)
     context = get_home_page_context(db, DEFAULT_HOME_ANNOUNCEMENT_CATEGORIES)
+    home_bids = [
+        *context["recent_bids"],
+        *[bid for section in context["recent_bid_sections"] for bid in section["entries"]],
+    ]
+    attach_base_amount_resolutions(db, home_bids)
     return HomeContextResponse(
         recent_bids=[_serialize_announcement(bid) for bid in context["recent_bids"]],
         recent_results=_serialize_results(db, context["recent_results"]),

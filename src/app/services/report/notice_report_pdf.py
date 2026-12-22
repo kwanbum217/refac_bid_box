@@ -433,6 +433,16 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
             rows.append(("모델 원래 계산값", f"{raw_rate}% / {_won(raw_price)}"))
     if prediction.get("floor_notice"):
         rows.append(("하한 적용 안내", str(prediction.get("floor_notice"))))
+    if prediction.get("floor_interval_notice"):
+        rows.append(("예상 범위 보정", str(prediction.get("floor_interval_notice"))))
+    if prediction.get("unit_price_notice"):
+        rows.append(("단가 기준 안내", str(prediction.get("unit_price_notice"))))
+        comparison = prediction.get("comparison_amount")
+        comparison_label = prediction.get("comparison_label") or "예산금액"
+        if comparison is not None:
+            rows.append((comparison_label, _won(comparison)))
+    if prediction.get("base_amount_notice"):
+        rows.append(("기준 금액 안내", str(prediction.get("base_amount_notice"))))
     low = prediction.get("interval_low_price")
     high = prediction.get("interval_high_price")
     if low is not None and high is not None:
@@ -449,6 +459,10 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
     model = prediction.get("model_name")
     if model:
         rows.append(("예측 모델", str(model)))
+    base_amount = prediction.get("base_amount")
+    if base_amount is not None:
+        base_label = str(prediction.get("base_amount_source_label") or "기준 금액")
+        rows.append(("기준 금액", f"{base_label} {_won(base_amount)}"))
     formula = prediction.get("formula_text")
     if formula:
         rows.append(("계산식", str(formula)))

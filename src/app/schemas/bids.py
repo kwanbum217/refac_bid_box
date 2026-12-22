@@ -39,7 +39,27 @@ class BidAnnouncementResponse(BidAnnouncementBase):
     collected_at: datetime | None = None
     category_label: str = Field("", description="업무구분 한글 라벨")
     resolved_base_amount: int | None = Field(None, description="raw_data 기준 확정 기초금액")
-    has_base_amount: bool = Field(False, description="기초금액 확정 가능 여부")
+    display_base_amount: int | None = Field(
+        None, description="화면 표시 기준 금액(공개 기초금액 우선)"
+    )
+    has_base_amount: bool = Field(False, description="기준 금액 확정 가능 여부")
+    base_amount_source: str | None = Field(
+        None, description="기준 금액 출처 (public_basis/budget/estimated_price)"
+    )
+    base_amount_is_public: bool = Field(False, description="나라장터 공개 기초금액이 있는지")
+    base_amount_field_label: str = Field("", description="화면에서 쓸 기준 금액 칸 이름")
+    base_amount_is_unit_price: bool = Field(
+        False, description="공개 기초금액이 비교 금액의 50% 미만인 1단위 단가 기준인지"
+    )
+    base_amount_comparison_amount: int | None = Field(
+        None, description="단가 기준 판정에 비교한 예산금액 또는 추정가격 (원)"
+    )
+    base_amount_comparison_source: str | None = Field(
+        None, description="비교 금액 출처 (budget/estimated_price)"
+    )
+    base_amount_unit_price_notice: str | None = Field(
+        None, description="1단위 단가 기준이며 총사업비가 아님을 알리는 안내"
+    )
     prediction_reference_amount: int | None = Field(None, description="예측 기준 금액")
 
     model_config = ConfigDict(from_attributes=True)

@@ -11,6 +11,8 @@ src/app/services/basis_amounts.py
   응답만 기존 금액을 갱신합니다.
 - 조회: 요청 경로에서 외부 API 를 부르지 않고 DB 만 읽습니다. 표가 없거나 값이
   없으면 None 을 돌려줍니다.
+- 기준 금액: 예측·위험·챗봇·보고서가 함께 쓰는 기준 금액은 공개 기초금액 ->
+  예산금액 -> 추정가격 순으로 고르며, 출처를 함께 돌려줍니다.
 """
 
 from __future__ import annotations
@@ -49,6 +51,21 @@ BASIS_AMOUNT_MAX_CONCURRENT = 2
 BASIS_AMOUNT_CATEGORY = "Servc"
 BASIS_AMOUNT_DEFAULT_ORD = "000"
 BASIS_AMOUNT_TABLE_NAME = BidBasisAmount.__tablename__
+
+BASE_AMOUNT_SOURCE_PUBLIC_BASIS = "public_basis"
+BASE_AMOUNT_SOURCE_BUDGET = "budget"
+BASE_AMOUNT_SOURCE_ESTIMATED_PRICE = "estimated_price"
+
+BASE_AMOUNT_NOTICE_LABELS = {
+    BASE_AMOUNT_SOURCE_PUBLIC_BASIS: "공개 기초금액",
+    BASE_AMOUNT_SOURCE_BUDGET: "예산금액",
+    BASE_AMOUNT_SOURCE_ESTIMATED_PRICE: "추정가격",
+}
+BASE_AMOUNT_FIELD_LABELS = {
+    BASE_AMOUNT_SOURCE_PUBLIC_BASIS: "기초금액",
+    BASE_AMOUNT_SOURCE_BUDGET: "예산금액",
+    BASE_AMOUNT_SOURCE_ESTIMATED_PRICE: "추정가격",
+}
 
 
 class BasisAmountResponseError(RuntimeError):
@@ -748,20 +765,245 @@ def get_basis_amounts(
 
 get_basis_amounts_for_notices = get_basis_amounts
 
+
+@dataclass(frozen=True)
+class BaseAmountResolution:
+    """예측 금액에 곱한 기준 금액과 그 출처. 단가 기준 여부도 함께 판정합니다."""
+
+    amount: int | None
+    source: str | None
+    basis_amount: BasisAmountInfo | None = None
+    comparison_amount: int | None = None
+    comparison_source: str | None = None
+    is_unit_price: bool = False
+
+    @property
+    def is_unit_price_basis(self) -> bool:
+        return self.is_unit_price
+
+    @property
+    def is_public_basis(self) -> bool:
+        return self.source == BASE_AMOUNT_SOURCE_PUBLIC_BASIS
+
+    @property
+    def source_label(self) -> str:
+        if self.source is None:
+            return ""
+        return BASE_AMOUNT_NOTICE_LABELS.get(self.source, "")
+
+    @property
+    def field_label(self) -> str:
+        if self.source is None:
+            return ""
+        return BASE_AMOUNT_FIELD_LABELS.get(self.source, "")
+
+    @property
+    def comparison_label(self) -> str:
+        if self.comparison_source is None:
+            return ""
+        return BASE_AMOUNT_NOTICE_LABELS.get(self.comparison_source, "")
+
+    @property
+    def unit_price_notice(self) -> str | None:
+        if (
+            not self.is_unit_price
+            or self.amount is None
+            or self.comparison_amount is None
+            or self.comparison_source is None
+        ):
+            return None
+        return format_unit_price_notice(
+            amount=self.amount,
+            comparison_amount=self.comparison_amount,
+            comparison_source=self.comparison_source,
+        )
+
+
+def cached_base_amount_resolution(bid: Any) -> BaseAmountResolution | None:
+    """요청 경로에서 이미 붙인 기준 금액 결정을 꺼냅니다."""
+    resolution = getattr(bid, "_base_amount_resolution_cache", None)
+    return resolution if isinstance(resolution, BaseAmountResolution) else None
+
+
+def _amount_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        return None
+    try:
+        parsed = int(value)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _resolution_from_basis_info(bid: Any, info: BasisAmountInfo | None) -> BaseAmountResolution:
+    raw_budget = bid.resolved_base_amount
+    budget = _amount_int(raw_budget)
+    estimated = _amount_int(getattr(bid, "presmpt_prce", None))
+    public_amount = _amount_int(info.amount) if info is not None else None
+    if public_amount is not None:
+        comparison_source: str | None = None
+        comparison_amount: int | None = None
+        if budget is not None:
+            comparison_source = BASE_AMOUNT_SOURCE_BUDGET
+            comparison_amount = budget
+        elif estimated is not None:
+            comparison_source = BASE_AMOUNT_SOURCE_ESTIMATED_PRICE
+            comparison_amount = estimated
+        is_unit_price = comparison_amount is not None and public_amount * 2 < comparison_amount
+        return BaseAmountResolution(
+            public_amount,
+            BASE_AMOUNT_SOURCE_PUBLIC_BASIS,
+            info,
+            comparison_amount=comparison_amount,
+            comparison_source=comparison_source,
+            is_unit_price=is_unit_price,
+        )
+    if raw_budget is not None:
+        # 예산금액이 0 원이면 그대로 0 원을 쓰고 추정가격으로 대체하지 않습니다.
+        return BaseAmountResolution(
+            int(raw_budget) if _is_number(raw_budget) else 0, BASE_AMOUNT_SOURCE_BUDGET, info
+        )
+    if estimated is not None:
+        return BaseAmountResolution(int(estimated), BASE_AMOUNT_SOURCE_ESTIMATED_PRICE, info)
+    return BaseAmountResolution(None, None, info)
+
+
+def _is_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float, str, Decimal))
+
+
+def register_basis_amount_info(bid: Any, info: BasisAmountInfo | None) -> BaseAmountResolution:
+    """공고 객체에 기준 금액 결정을 캐시해 다른 접근자가 같은 값을 쓰게 합니다."""
+    resolution = _resolution_from_basis_info(bid, info)
+    bid._base_amount_resolution_cache = resolution
+    return resolution
+
+
+def resolve_base_amount(session: Session, bid: Any) -> BaseAmountResolution:
+    """공고 하나의 기준 금액을 정합니다. 공개 기초금액 -> 예산금액 -> 추정가격."""
+    cached = cached_base_amount_resolution(bid)
+    if cached is not None:
+        return cached
+    info = get_basis_amount(
+        session,
+        getattr(bid, "bid_ntce_no", ""),
+        getattr(bid, "bid_ntce_ord", BASIS_AMOUNT_DEFAULT_ORD),
+        category=getattr(bid, "category", None) or BASIS_AMOUNT_CATEGORY,
+    )
+    return register_basis_amount_info(bid, info)
+
+
+def _bid_basis_key(bid: Any) -> tuple[str, str, str] | None:
+    bid_ntce_no = _clean_text(getattr(bid, "bid_ntce_no", None))
+    if bid_ntce_no is None:
+        return None
+    ord_value = normalize_bid_ntce_ord(getattr(bid, "bid_ntce_ord", BASIS_AMOUNT_DEFAULT_ORD))
+    category = _clean_text(getattr(bid, "category", None)) or BASIS_AMOUNT_CATEGORY
+    return bid_ntce_no, ord_value, category
+
+
+def _fetch_basis_infos_for_keys(
+    session: Session, keys: list[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], BasisAmountInfo]:
+    if not keys or not _table_exists(session):
+        return {}
+    found: dict[tuple[str, str, str], BasisAmountInfo] = {}
+    try:
+        for offset in range(0, len(keys), 200):
+            chunk = keys[offset : offset + 200]
+            condition = or_(
+                *[
+                    and_(
+                        BidBasisAmount.bid_ntce_no == key[0],
+                        BidBasisAmount.bid_ntce_ord == key[1],
+                        BidBasisAmount.category == key[2],
+                    )
+                    for key in chunk
+                ]
+            )
+            rows = session.scalars(select(BidBasisAmount).where(condition)).all()
+            for row in rows:
+                found[(row.bid_ntce_no, row.bid_ntce_ord, row.category)] = _to_info(row)
+    except SQLAlchemyError:
+        logger.warning("bid_basis_amounts 묶음 조회 실패로 예산금액으로 진행합니다", exc_info=True)
+        return {}
+    return found
+
+
+def attach_base_amount_resolutions(
+    session: Session, bids: Iterable[Any]
+) -> list[BaseAmountResolution]:
+    """목록 공고들의 기준 금액을 묶음 조회 한 번으로 붙입니다."""
+    bid_list = list(bids)
+    if not bid_list:
+        return []
+    key_by_index: dict[int, tuple[str, str, str]] = {}
+    for index, bid in enumerate(bid_list):
+        key = _bid_basis_key(bid)
+        if key is not None:
+            key_by_index[index] = key
+    unique_keys = list(dict.fromkeys(key_by_index.values()))
+    infos = _fetch_basis_infos_for_keys(session, unique_keys)
+    resolutions: list[BaseAmountResolution] = []
+    for index, bid in enumerate(bid_list):
+        key = key_by_index.get(index)
+        info = infos.get(key) if key is not None else None
+        resolutions.append(register_basis_amount_info(bid, info))
+    return resolutions
+
+
+def format_unit_price_notice(
+    *,
+    amount: int,
+    comparison_amount: int,
+    comparison_source: str = BASE_AMOUNT_SOURCE_BUDGET,
+) -> str:
+    """공개 기초금액이 비교 금액의 50% 미만이면 1단위 단가 기준임을 알립니다."""
+    label = BASE_AMOUNT_NOTICE_LABELS.get(comparison_source, "예산금액")
+    return (
+        f"공개 기초금액 {amount:,}원은 {label} {comparison_amount:,}원의 50% 미만입니다. "
+        "1단위 단가 기준이며 총사업비가 아님을 알립니다."
+    )
+
+
+def format_base_amount_notice(
+    resolution: BaseAmountResolution, predicted_rate_percent: float
+) -> str | None:
+    """공개 기초금액이 없을 때 예산금액·추정가격 기준임을 비율과 함께 알립니다."""
+    if resolution.amount is None or resolution.is_public_basis:
+        return None
+    rate_text = f"{predicted_rate_percent:g}"
+    return (
+        f"나라장터에 기초금액이 아직 공개되지 않아 {resolution.source_label} "
+        f"{resolution.amount:,}원에 예측 낙찰률 {rate_text}%를 곱해 계산했습니다. "
+        "기초금액이 공개되면 예측가가 달라질 수 있습니다."
+    )
+
+
 __all__ = [
+    "BASE_AMOUNT_FIELD_LABELS",
+    "BASE_AMOUNT_NOTICE_LABELS",
+    "BASE_AMOUNT_SOURCE_BUDGET",
+    "BASE_AMOUNT_SOURCE_ESTIMATED_PRICE",
+    "BASE_AMOUNT_SOURCE_PUBLIC_BASIS",
     "BASIS_AMOUNT_API_URL",
     "BASIS_AMOUNT_CATEGORY",
     "BASIS_AMOUNT_DEFAULT_ORD",
     "BASIS_AMOUNT_MAX_CONCURRENT",
     "BASIS_AMOUNT_PAGE_SIZE",
+    "BaseAmountResolution",
     "BasisAmountCollectionResult",
     "BasisAmountCountMismatchError",
     "BasisAmountInfo",
     "BasisAmountResponseError",
     "BasisAmountSaveResult",
+    "attach_base_amount_resolutions",
+    "cached_base_amount_resolution",
     "collect_basis_amounts",
     "fetch_basis_amount_page",
     "fetch_basis_amounts",
+    "format_base_amount_notice",
+    "format_unit_price_notice",
     "get_basis_amount",
     "get_basis_amount_for_notice",
     "get_basis_amounts",
@@ -769,6 +1011,8 @@ __all__ = [
     "map_basis_amount_item",
     "parse_basis_amount_date",
     "parse_basis_amount_payload",
+    "register_basis_amount_info",
+    "resolve_base_amount",
     "save_basis_amount_rows",
     "split_basis_amount_windows",
     "upsert_basis_amounts",

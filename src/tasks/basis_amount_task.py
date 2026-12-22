@@ -8,8 +8,8 @@ src/tasks/basis_amount_task.py
 같은 Redis claim 키를 써서 겹치면 한쪽이 건너뛰고, 실패는 결과의 status 로
 드러내 조용히 success 로 끝나지 않습니다.
 
-설정 값은 이 모듈 상수로 둡니다(환경변수 추가 없음). arq 크론은 UTC 기준이므로
-시각 상수도 UTC 이며, 매시 10분 증분 수집·판정 크론·야간 수집과 겹치지 않는
+설정 값은 이 모듈 상수로 둡니다(환경변수 추가 없음). arq 크론은 컨테이너
+TZ(Asia/Seoul)를 따르는 KST 기준이므로 시각 상수도 KST 이며, 매시 10분 증분 수집·판정 크론·야간 수집과 겹치지 않는
 분을 고릅니다.
 """
 
@@ -54,7 +54,7 @@ BASIS_AMOUNT_CLAIM_TTL_SECONDS = max(
 )
 BASIS_AMOUNT_HOURLY_LOOKBACK_DAYS = 2
 BASIS_AMOUNT_DAILY_LOOKBACK_DAYS = 7
-# UTC 기준. 매시 10분 증분 수집, 판정(18:30·12:40 UTC), 야간 수집(02:00~06:00)과
+# KST 기준. 매시 10분 증분 수집, 판정(18:30·12:40 KST), 야간 수집(02:00~06:00)과
 # 겹치지 않도록 5분 배수도 피합니다.
 BASIS_AMOUNT_HOURLY_CRON_MINUTE = 23
 BASIS_AMOUNT_DAILY_CRON_HOUR = 0

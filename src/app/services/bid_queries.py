@@ -41,6 +41,7 @@ from src.app.services.band_regime_lookup import (
     attachment_regime_key,
     lookup_attachment_regimes,
 )
+from src.app.services.basis_amounts import attach_base_amount_resolutions
 from src.app.services.demand_institutions import describe_contract_regime
 from src.app.services.evaluation_rules import (
     BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
@@ -69,6 +70,7 @@ from src.app.services.method_reclass_store import (
 )
 from src.app.services.prediction_applicability import (
     negotiation_price_prediction,
+    resolve_prediction_reference_amount,
     restricted_lowest_price_prediction_badge,
 )
 from src.ml.model_registry import (
@@ -693,6 +695,12 @@ def _apply_page_limit(page: OffsetPage) -> OffsetPage:
     return page
 
 
+def _with_announcement_basis(db: Session, page: OffsetPage) -> OffsetPage:
+    """공고 목록 한 페이지의 기준 금액을 묶음 조회 한 번으로 붙입니다."""
+    attach_base_amount_resolutions(db, page.object_list)
+    return page
+
+
 def _paginate_without_count(db: Session, stmt, page_number: int) -> OffsetPage:
     page_number = max(page_number, 1)
     offset = (page_number - 1) * PAGE_SIZE
@@ -805,12 +813,12 @@ def qualification_calculation_block(
         ):
             # 저장된 재분류 판정이 순위표 규칙 키를 인용한 공고는 단일 금액 대신 화면에서
             # 순위별 가격점수 표와 목표 총점 기준 최소 순위·가격점수 계산을 지원합니다.
-            reference = bid.prediction_reference_amount
+            reference = resolve_prediction_reference_amount(bid)
             if reference is None or reference <= 0:
                 return QUALIFICATION_BLOCK_NO_BASE_AMOUNT
             return None
         return rule.block_reason_code or QUALIFICATION_BLOCK_UNKNOWN
-    reference = bid.prediction_reference_amount
+    reference = resolve_prediction_reference_amount(bid)
     if reference is None or reference <= 0:
         return QUALIFICATION_BLOCK_NO_BASE_AMOUNT
     return None
@@ -1045,6 +1053,7 @@ def _paginate_qualification(
             break
         scanned += len(rows)
         offset += len(rows)
+        attach_base_amount_resolutions(db, rows)
         regimes = lookup_attachment_regimes(db, (attachment_regime_key(row) for row in rows))
         reclasses = lookup_method_reclassifications(
             db, (attachment_regime_key(row) for row in rows)
@@ -1239,22 +1248,25 @@ def list_announcements(
         return _page_beyond_limit(page_number)
 
     if _meili_enabled():
-        return _apply_page_limit(
-            _search_index_page(
-                db,
-                model=BidAnnouncement,
-                query=query,
-                dataset="announcement",
-                category=cat or None,
-                region=region_code or None,
-                license_codes=license_codes or None,
-                qualification_only=qualification_only,
-                qualification_include_blocked=qualification_include_blocked,
-                sort=_announcement_search_sort(sort_key),
-                page_number=page_number,
-                amount_band=amount_band,
-                contract=contract_filter,
-            )
+        return _with_announcement_basis(
+            db,
+            _apply_page_limit(
+                _search_index_page(
+                    db,
+                    model=BidAnnouncement,
+                    query=query,
+                    dataset="announcement",
+                    category=cat or None,
+                    region=region_code or None,
+                    license_codes=license_codes or None,
+                    qualification_only=qualification_only,
+                    qualification_include_blocked=qualification_include_blocked,
+                    sort=_announcement_search_sort(sort_key),
+                    page_number=page_number,
+                    amount_band=amount_band,
+                    contract=contract_filter,
+                )
+            ),
         )
 
     stmt = select(BidAnnouncement)
@@ -1311,16 +1323,21 @@ def list_announcements(
 
     if qualification_include_blocked:
         # 적격심사 공고 전체는 업종·계산 가능 여부로 후보를 좁히지 않습니다.
-        return _apply_page_limit(
-            _paginate_qualification(db, stmt, page_number, include_blocked=True)
+        return _with_announcement_basis(
+            db,
+            _apply_page_limit(_paginate_qualification(db, stmt, page_number, include_blocked=True)),
         )
 
     if qualification_only:
         # 적격심사 분석 대상은 용역(Servc) 공고에서만 계산되므로 후보를 먼저 좁힙니다.
         stmt = stmt.where(BidAnnouncement.category == "Servc")
-        return _apply_page_limit(_paginate_qualification(db, stmt, page_number))
+        return _with_announcement_basis(
+            db, _apply_page_limit(_paginate_qualification(db, stmt, page_number))
+        )
 
-    return _apply_page_limit(_paginate_without_count(db, stmt, page_number))
+    return _with_announcement_basis(
+        db, _apply_page_limit(_paginate_without_count(db, stmt, page_number))
+    )
 
 
 def list_results(
@@ -1850,6 +1867,8 @@ def get_announcement_detail(db: Session, pk: int) -> dict[str, Any] | None:
     now = kst_now(utcnow())
     similar_bids = _recommended_announcements(db, bid, now)
     past_results = _past_result_candidates(db, bid, now)
+    followup_bids = get_followup_announcements(db, bid)
+    attach_base_amount_resolutions(db, [bid, *similar_bids, *followup_bids])
 
     return {
         "bid": bid,
@@ -1857,7 +1876,7 @@ def get_announcement_detail(db: Session, pk: int) -> dict[str, Any] | None:
         "award_method": describe_award_method(raw_data),
         "similar_bids": list(similar_bids),
         "past_results": past_results,
-        "followup_bids": get_followup_announcements(db, bid),
+        "followup_bids": followup_bids,
         "restrictions": get_announcement_restrictions(db, bid),
         "method_reclass": _method_reclass_context(db, bid),
         "is_negotiation": _is_negotiation(bid),

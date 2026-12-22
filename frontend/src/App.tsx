@@ -26,9 +26,50 @@ interface PredictionResult extends Record<string, unknown> {
   floor_applied?: boolean;
   floor_rate?: number | null;
   floor_notice?: string | null;
+  floor_interval_notice?: string | null;
+  floor_price_raised?: boolean;
+  base_amount?: number | null;
+  base_amount_is_public_basis?: boolean;
+  base_amount_notice?: string | null;
+  is_unit_price_basis?: boolean;
+  comparison_amount?: number | null;
+  comparison_source?: string | null;
+  comparison_label?: string | null;
+  unit_price_notice?: string | null;
   raw_prediction_rate?: number | null;
   raw_optimal_price?: number | null;
 }
+
+type BidWithBasisFields = BidNotice & {
+  base_amount_source?: string | null;
+  base_amount_is_public?: boolean;
+  base_amount_field_label?: string;
+  base_amount_is_unit_price?: boolean;
+  base_amount_comparison_amount?: number | null;
+  base_amount_comparison_source?: string | null;
+  base_amount_unit_price_notice?: string | null;
+};
+
+const bidBasis = (bid: BidNotice): BidWithBasisFields => bid as BidWithBasisFields;
+
+const baseAmountFieldLabel = (bid: BidNotice | null): string => {
+  if (!bid) return '기준 금액';
+  const basis = bidBasis(bid);
+  if (basis.base_amount_field_label) return basis.base_amount_field_label;
+  if (basis.base_amount_is_public) return '기초금액';
+  if (basis.base_amount_source === 'budget') return '예산금액';
+  if (basis.base_amount_source === 'estimated_price') return '추정가격';
+  return '기준 금액';
+};
+
+const predictionBaseLabel = (prediction: PredictionResult): string => {
+  if (prediction.base_amount_is_public_basis || prediction.base_amount_source === 'public_basis') {
+    return '기초금액';
+  }
+  if (prediction.base_amount_source === 'budget') return '예산금액';
+  if (prediction.base_amount_source === 'estimated_price') return '추정가격';
+  return '기준 금액';
+};
 
 interface PredictionNotApplicableNotice {
   method_family: string;
@@ -171,9 +212,9 @@ export default function App() {
   const handleSelectBidForPrediction = (bid: BidNotice) => {
     setSelectedBid(bid);
     // 기초금액이 미수집이면 원본과 동일하게 예측 기준 금액(prediction_reference_amount)으로 대체한다.
-    const reference = bid.prediction_reference_amount ?? bid.presmpt_prce ?? 0;
+    const reference = bid.prediction_reference_amount ?? bid.base_amount ?? bid.presmpt_prce ?? 0;
     setPresumedPrice(bid.presmpt_prce || reference);
-    setBasePrice(bid.base_amount ?? reference);
+    setBasePrice(reference);
     setCategoryCode(bid.category);
     setActiveTab('prediction');
   };
@@ -648,7 +689,7 @@ export default function App() {
                   <th style={{ padding: '12px' }}>입찰공고명</th>
                   <th style={{ padding: '12px' }}>수요기관명</th>
                   <th style={{ padding: '12px', textAlign: 'right' }}>추정가격 (presmpt_prce)</th>
-                  <th style={{ padding: '12px', textAlign: 'right' }}>기초금액 (base_amount)</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>기준 금액</th>
                   <th style={{ padding: '12px', textAlign: 'center' }}>AI 사투가 예측</th>
                 </tr>
               </thead>
@@ -700,7 +741,18 @@ export default function App() {
                       <td style={{ padding: '12px', color: '#f8fafc', fontWeight: 500 }}>{bid.bid_ntce_nm}</td>
                       <td style={{ padding: '12px', color: '#cbd5e1' }}>{bid.dminstt_nm}</td>
                       <td style={{ padding: '12px', textAlign: 'right', color: '#cbd5e1' }}>{formatAmountCell(bid.presmpt_prce)}</td>
-                      <td style={{ padding: '12px', textAlign: 'right', color: '#38bdf8', fontWeight: 600 }}>{formatAmountCell(bid.base_amount)}</td>
+                      <td style={{ padding: '12px', textAlign: 'right', color: '#38bdf8', fontWeight: 600 }}>
+                        <div>{formatAmountCell(bid.prediction_reference_amount ?? bid.base_amount)}</div>
+                        <div style={{ color: '#94a3b8', fontSize: '11px', fontWeight: 400 }}>{baseAmountFieldLabel(bid)}</div>
+                        {bidBasis(bid).base_amount_is_unit_price && bidBasis(bid).base_amount_unit_price_notice && (
+                          <div style={{ color: '#fbbf24', fontSize: '11px', fontWeight: 400, maxWidth: '220px', marginLeft: 'auto' }}>
+                            {bidBasis(bid).base_amount_unit_price_notice}
+                            {bidBasis(bid).base_amount_comparison_amount != null && (
+                              <> {bidBasis(bid).base_amount_comparison_source === 'estimated_price' ? '추정가격' : '예산금액'} {formatNumber(bidBasis(bid).base_amount_comparison_amount as number)} 원</>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td style={{ padding: '12px', textAlign: 'center' }}>
                         <button
                           onClick={() => handleSelectBidForPrediction(bid)}
@@ -745,7 +797,7 @@ export default function App() {
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '14px' }}>기초금액 base_amount (원)</label>
+                <label style={{ display: 'block', marginBottom: '6px', color: '#cbd5e1', fontSize: '14px' }}>{baseAmountFieldLabel(selectedBid)} (원)</label>
                 <input
                   type="number"
                   value={basePrice}
@@ -805,7 +857,23 @@ export default function App() {
                     <div style={{ color: '#94a3b8', fontSize: '12px' }}>AI 추천 최적 사투가</div>
                     <div style={{ fontSize: '28px', fontWeight: 'bold', color: '#38bdf8', marginTop: '4px' }}>
                       {Math.round(predictionResult.predicted_price).toLocaleString()} 원
+                      <span style={{ fontSize: '12px', fontWeight: 500, color: '#94a3b8', marginLeft: '8px' }}>
+                        ({predictionBaseLabel(predictionResult)} 기준)
+                      </span>
                     </div>
+                    {predictionResult.unit_price_notice && (
+                      <p style={{ margin: '8px 0 0', fontSize: '12px', lineHeight: 1.6, color: '#fbbf24' }}>
+                        {predictionResult.unit_price_notice}
+                        {predictionResult.comparison_amount != null && (
+                          <> {predictionResult.comparison_source === 'estimated_price' ? '추정가격' : '예산금액'} {formatNumber(predictionResult.comparison_amount)} 원</>
+                        )}
+                      </p>
+                    )}
+                    {predictionResult.base_amount_notice && (
+                      <p style={{ margin: '6px 0 0', fontSize: '12px', lineHeight: 1.6, color: '#94a3b8' }}>
+                        {predictionResult.base_amount_notice}
+                      </p>
+                    )}
                   </div>
 
                   <div style={{ marginBottom: '16px', paddingBottom: '16px', borderBottom: '1px solid #334155' }}>
@@ -813,6 +881,11 @@ export default function App() {
                     <div style={{ fontSize: '22px', fontWeight: 'bold', color: '#4ade80', marginTop: '4px' }}>
                       {(predictionResult.floor_applied ? predictionResult.predicted_rate.toFixed(3) : predictionResult.predicted_rate.toFixed(4))} %
                     </div>
+                    {predictionResult.floor_interval_notice && (
+                      <p style={{ margin: '6px 0 0', fontSize: '12px', fontWeight: 400, lineHeight: 1.6, color: '#94a3b8' }}>
+                        {predictionResult.floor_interval_notice}
+                      </p>
+                    )}
                   </div>
 
                   {predictionResult.floor_notice && (

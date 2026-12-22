@@ -414,15 +414,76 @@ class BidAnnouncement(Base):
         return None
 
     @property
+    def _base_amount_resolution(self):
+        resolution = getattr(self, "_base_amount_resolution_cache", None)
+        return resolution if resolution is not None and hasattr(resolution, "amount") else None
+
+    @property
     def display_base_amount(self) -> int | None:
+        resolution = self._base_amount_resolution
+        if resolution is not None and resolution.is_public_basis:
+            return resolution.amount
         return self.resolved_base_amount
 
     @property
     def has_base_amount(self) -> bool:
-        return self.resolved_base_amount is not None
+        return self.display_base_amount is not None
+
+    @property
+    def base_amount_source(self) -> str | None:
+        resolution = self._base_amount_resolution
+        if resolution is not None:
+            return resolution.source
+        if self.resolved_base_amount is not None:
+            return "budget"
+        if self.presmpt_prce is not None:
+            return "estimated_price"
+        return None
+
+    @property
+    def base_amount_is_public(self) -> bool:
+        return self.base_amount_source == "public_basis"
+
+    @property
+    def base_amount_field_label(self) -> str:
+        resolution = self._base_amount_resolution
+        if resolution is not None:
+            return resolution.field_label
+        return {
+            "budget": "예산금액",
+            "estimated_price": "추정가격",
+        }.get(self.base_amount_source or "", "")
+
+    @property
+    def base_amount_is_unit_price(self) -> bool:
+        resolution = self._base_amount_resolution
+        return bool(resolution is not None and getattr(resolution, "is_unit_price", False))
+
+    @property
+    def base_amount_comparison_amount(self) -> int | None:
+        resolution = self._base_amount_resolution
+        return getattr(resolution, "comparison_amount", None) if resolution is not None else None
+
+    @property
+    def base_amount_comparison_source(self) -> str | None:
+        resolution = self._base_amount_resolution
+        return getattr(resolution, "comparison_source", None) if resolution is not None else None
+
+    @property
+    def base_amount_comparison_label(self) -> str:
+        resolution = self._base_amount_resolution
+        return getattr(resolution, "comparison_label", "") if resolution is not None else ""
+
+    @property
+    def base_amount_unit_price_notice(self) -> str | None:
+        resolution = self._base_amount_resolution
+        return getattr(resolution, "unit_price_notice", None) if resolution is not None else None
 
     @property
     def prediction_reference_amount(self) -> int | None:
+        resolution = self._base_amount_resolution
+        if resolution is not None:
+            return resolution.amount
         resolved = self.resolved_base_amount
         return resolved if resolved is not None else self.presmpt_prce
 
@@ -467,6 +528,11 @@ def preload_matching_announcements(db: Session, results: Sequence[BidResult]) ->
             .order_by(BidAnnouncement.bid_ntce_no, BidAnnouncement.bid_ntce_ord)
             .all()
         )
+
+    if announcements:
+        from src.app.services.basis_amounts import attach_base_amount_resolutions
+
+        attach_base_amount_resolutions(db, announcements)
 
     candidates_by_pair: dict[tuple[str, str], list[BidAnnouncement]] = {}
     for ann in announcements:

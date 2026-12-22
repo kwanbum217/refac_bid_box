@@ -95,6 +95,7 @@ from src.app.schemas.evaluations import (
 )
 from src.app.schemas.predictions import PredictPriceRequest
 from src.app.services.band_regime_lookup import lookup_attachment_regime_for_bid
+from src.app.services.basis_amounts import resolve_base_amount
 from src.app.services.demand_institutions import (
     classify_contract_regime,
     describe_contract_regime,
@@ -214,6 +215,7 @@ from src.app.services.prediction_applicability import (
     negotiation_price_prediction,
     negotiation_price_prediction_excluded,
     prediction_not_applicable,
+    resolve_prediction_reference_amount,
 )
 from src.app.services.sajeong_rate_stats import (
     SCOPE_CATEGORY,
@@ -1203,8 +1205,8 @@ def _resolve_quant_inputs(
 
 
 def _announcement_pred_price(bid: BidAnnouncement) -> Decimal | None:
-    """공고의 예정가격 기준액. BidAnnouncement.prediction_reference_amount 접근자를 정본으로 씁니다."""
-    reference = bid.prediction_reference_amount
+    """공고의 예정가격 기준액. 기준 금액 공용 결정을 단일 진입점으로 읽습니다."""
+    reference = resolve_prediction_reference_amount(bid)
     if reference is None:
         return None
     value = Decimal(str(reference))
@@ -2763,8 +2765,12 @@ def _recommend_prediction(
     floor_applied = False
     floor_rate: float | None = None
     floor_notice: str | None = None
+    floor_interval_notice: str | None = None
+    floor_price_raised = False
     raw_prediction_rate: float | None = None
     raw_optimal_price: int | None = None
+    base_resolution = resolve_base_amount(db, bid)
+    response_base_amount_notice: str | None = None
     try:
         response = predict_price_api(
             PredictPriceRequest(bid_id=bid.id, selected_model=selected_model, user_price=None),
@@ -2797,8 +2803,11 @@ def _recommend_prediction(
         floor_applied = response.floor_applied
         floor_rate = response.floor_rate
         floor_notice = response.floor_notice
+        floor_interval_notice = response.floor_interval_notice
+        floor_price_raised = response.floor_price_raised
         raw_prediction_rate = response.raw_prediction_rate
         raw_optimal_price = response.raw_optimal_price
+        response_base_amount_notice = response.base_amount_notice
 
     stats = lookup_institution_stats(_recommend_institution_features(bid), db)
     sample_count = int(stats.get("inst_sample_cnt", 0.0))
@@ -2824,6 +2833,16 @@ def _recommend_prediction(
         floor_applied=floor_applied,
         floor_rate=floor_rate,
         floor_notice=floor_notice,
+        floor_interval_notice=floor_interval_notice,
+        floor_price_raised=floor_price_raised,
+        base_amount=base_resolution.amount,
+        base_amount_source=base_resolution.source,
+        base_amount_is_public_basis=base_resolution.is_public_basis,
+        base_amount_notice=response_base_amount_notice,
+        is_unit_price_basis=base_resolution.is_unit_price,
+        comparison_amount=base_resolution.comparison_amount,
+        comparison_source=base_resolution.comparison_source,
+        unit_price_notice=base_resolution.unit_price_notice,
         raw_prediction_rate=raw_prediction_rate,
         raw_optimal_price=raw_optimal_price,
     )
@@ -3310,6 +3329,7 @@ def recommend_evaluation(
     # 차감합니다. 여기서 또 차감하면 같은 사용자 버킷이 두 번 늘어 실효 한도가
     # 절반으로 줄어듭니다.
     bid = _resolve_recommend_bid(db, payload)
+    base_resolution = resolve_base_amount(db, bid)
     facts = _member_qualification_facts(db, user.id)
     built = _build_recommend_inputs(
         payload.overrides,
@@ -3347,10 +3367,13 @@ def recommend_evaluation(
             session=db,
             institution_name=bid.dminstt_nm,
             category=bid.category,
-            base_amount=bid.resolved_base_amount,
+            base_amount=base_resolution.amount,
             predicted_price=prediction.optimal_price,
             raw_data=raw_data,
             bid_name=bid.bid_ntce_nm,
+            base_amount_source=base_resolution.source or "budget",
+            comparison_amount=base_resolution.comparison_amount,
+            comparison_source=base_resolution.comparison_source,
         )
         if floor_miss_risk is not None:
             prediction = prediction.model_copy(

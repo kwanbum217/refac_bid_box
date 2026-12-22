@@ -34,6 +34,7 @@ from src.app.schemas.predictions import (
     PredictPriceScoreVerdict,
 )
 from src.app.services.band_regime_lookup import lookup_attachment_regime_for_bid
+from src.app.services.basis_amounts import format_base_amount_notice, resolve_base_amount
 from src.app.services.bid_queries import (
     DEFAULT_PREDICTION_MODEL,
     DEFAULT_PREDICTION_MODEL_BY_CATEGORY,
@@ -64,6 +65,7 @@ from src.app.services.method_reclass_store import (
 from src.app.services.prediction_applicability import (
     lowest_bid_floor_terms,
     prediction_not_applicable,
+    resolve_prediction_reference_amount,
 )
 from src.app.services.price_score_verification import (
     invert_pass_bid_range,
@@ -196,7 +198,7 @@ def _raw_method_name(bid: BidAnnouncement) -> str | None:
 
 def _band_estimated_price(bid: BidAnnouncement) -> Decimal | None:
     """규모 구간 판정에 쓸 추정가격. 추정가격 우선, 없으면 예측 기준금액을 씁니다."""
-    for candidate in (bid.presmpt_prce, bid.prediction_reference_amount):
+    for candidate in (bid.presmpt_prce, resolve_prediction_reference_amount(bid)):
         if candidate:
             return Decimal(str(candidate))
     return None
@@ -204,7 +206,7 @@ def _band_estimated_price(bid: BidAnnouncement) -> Decimal | None:
 
 def _band_price_from_prediction_reference(bid: BidAnnouncement) -> bool:
     """추정가격이 없어 규모 구간을 예측 기준금액으로 대체했는지 봅니다."""
-    return not bid.presmpt_prce and bool(bid.prediction_reference_amount)
+    return not bid.presmpt_prce and bool(resolve_prediction_reference_amount(bid))
 
 
 _BAND_PRICE_SUBSTITUTION_NOTICE = (
@@ -629,6 +631,7 @@ def predict_price_api(
     if bid is None:
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
 
+    base_resolution = resolve_base_amount(db, bid)
     raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
     method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
     method_reclass, _ = reclass_verdict_and_rule_key(method_reclass_row)
@@ -637,7 +640,7 @@ def predict_price_api(
         raise HTTPException(status_code=422, detail=not_applicable.as_detail())
 
     selected_model = payload.selected_model or _default_model_for_bid(bid)
-    reference_amount = float(bid.prediction_reference_amount or 0)
+    reference_amount = float(base_resolution.amount or 0)
 
     # 원본은 금액이 없어도 예측을 진행해 추천 투찰가 0 원을 돌려줍니다.
     # 0 원은 답이 아니라 오답이므로 여기서 끊습니다. 기초금액과 예정가격이
@@ -749,8 +752,11 @@ def predict_price_api(
     floor_applied = floor_result.floor_applied
     floor_rate = floor_result.floor_rate
     floor_notice = floor_result.notice
+    floor_interval_notice = floor_result.interval_notice
+    floor_price_raised = floor_result.price_raised
     raw_prediction_rate = floor_result.raw_prediction_rate
     raw_optimal_price = floor_result.raw_optimal_price
+    base_amount_notice = format_base_amount_notice(base_resolution, prediction_rate_percent)
 
     # 입력 투찰가가 추천가에 얼마나 가까운지입니다. 모델 불확실성과는 무관하며
     # 종전 이름(confidence)은 사용자가 이를 신뢰도로 읽게 만들었습니다. 모델
@@ -809,6 +815,8 @@ def predict_price_api(
         message += " (낙찰하한율 부재 공고로 예측 불확실성이 큽니다)"
     if floor_notice:
         message += f" {floor_notice}"
+    if base_amount_notice:
+        message += f" {base_amount_notice}"
 
     # 정량평가 점수 통과 판정. 배점표 B·k·T 는 공고 데이터에 없어 사용자 입력이
     # 정본이며, 없으면 점수를 만들지 않고 사유만 돌려줍니다.
@@ -879,6 +887,16 @@ def predict_price_api(
         floor_applied=floor_applied,
         floor_rate=floor_rate,
         floor_notice=floor_notice,
+        floor_interval_notice=floor_interval_notice,
+        floor_price_raised=floor_price_raised,
+        base_amount=base_resolution.amount,
+        base_amount_source=base_resolution.source,
+        base_amount_is_public_basis=base_resolution.is_public_basis,
+        base_amount_notice=base_amount_notice,
+        is_unit_price_basis=base_resolution.is_unit_price,
+        comparison_amount=base_resolution.comparison_amount,
+        comparison_source=base_resolution.comparison_source,
+        unit_price_notice=base_resolution.unit_price_notice,
         raw_prediction_rate=raw_prediction_rate,
         raw_optimal_price=raw_optimal_price,
     )
