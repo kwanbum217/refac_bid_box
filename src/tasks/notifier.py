@@ -239,6 +239,30 @@ async def notify_empty_training_data(trigger_source: str, category: str | None) 
     )
 
 
+async def notify_retrain_skipped_stale_data(
+    trigger_source: str,
+    category: str | None,
+    *,
+    reason: str,
+    new_sample_count: int | None,
+    latest_opening_at: str | None,
+    max_age_days: int,
+) -> None:
+    """새 낙찰 표본 부족이나 개찰일 노후로 재학습을 건너뛰었음을 알립니다."""
+    samples_text = "알 수 없음" if new_sample_count is None else f"{new_sample_count}건"
+    await notify(
+        "재학습 건너뜀: 새 낙찰 데이터 부족",
+        [
+            f"대상 {category or '전체'} / 트리거 {trigger_source}",
+            f"사유 {reason}",
+            f"직전 재학습 이후 신규 표본 {samples_text}",
+            f"최근 개찰일 {latest_opening_at or '없음'}",
+            f"신선도 기준 {max_age_days}일",
+        ],
+        level="warning",
+    )
+
+
 async def notify_drift_detected(
     *,
     model_name: str,

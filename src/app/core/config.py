@@ -99,6 +99,15 @@ class Settings(BaseSettings):
     # 주간 재학습 대상 카테고리. 콤마로 구분하며 비우면 CATEGORY_MODEL_NAMES 전체입니다.
     # 모델 고도화가 용역 우선이라 개발 Compose 는 Servc 만 돌립니다.
     ML_WEEKLY_RETRAIN_CATEGORIES: str = ""
+    # 직전 재학습 이후 새 낙찰 표본이 없거나 최근 개찰일이 이 일수보다 오래되면
+    # 주간·수동 재학습을 건너뜁니다.
+    ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS: int = 7
+    # 드리프트 감지 시 다음 주를 기다리지 않고 재학습 작업을 큐에 요청할지 여부입니다.
+    # 기본값은 꺼짐이며, 켜더라도 대상 카테고리의 최근 재학습 간격을 지킵니다.
+    ML_DRIFT_AUTO_RETRAIN_ENABLED: bool = False
+    # 드리프트 재학습 요청을 억제하는 최소 재학습 간격(일)입니다.
+    # 주간 재학습 주기(7일)보다 짧아야 다음 주 슬롯을 기다리지 않고 요청할 수 있습니다.
+    ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS: int = 3
     # PSI 드리프트 모니터링 정기 검사(매일 04:00) 활성화 여부.
     # Servc baseline(b_20260906_servc_post_regime)이 있어 기본값은 활성(True)입니다.
     # baseline이 없는 모델(예: Thng quantum_leap_v25_pro)은 drift_monitor_task에서

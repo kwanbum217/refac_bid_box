@@ -172,6 +172,50 @@ def find_bypass_variables(environ: Mapping[str, str] | None = None) -> list[str]
     return sorted(key for key in source if key.startswith(BYPASS_ENV_PREFIX))
 
 
+def dotenv_values(repo_root: Path, names: Sequence[str]) -> dict[str, str]:
+    """저장소 루트 .env 에서 지정한 키만 읽는다. 값은 로그·상태에 남기지 않는다."""
+    wanted = set(names)
+    values: dict[str, str] = {}
+    path = Path(repo_root) / ".env"
+    if not path.is_file():
+        return values
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key not in wanted or key in values:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if value:
+            values[key] = value
+    return values
+
+
+def resolve_notification_env(autopilot: Any, names: Sequence[str]) -> str:
+    """환경변수가 비어 있으면 저장소 루트 .env 에서 알림 키만 보충한다."""
+    for name in names:
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value.strip()
+    repo_root = getattr(autopilot, "repo_root", Path.cwd())
+    file_values = dotenv_values(Path(repo_root), names)
+    for name in names:
+        value = file_values.get(name)
+        if value:
+            return value
+    return ""
+
+
 def full_suite_record_command() -> list[str]:
     """후보 워크트리에서 전량 시험 증거를 기록하는 명령을 만든다."""
     return ["python3", "scripts/premerge_full_suite_gate.py", "--record"]
@@ -2527,7 +2571,7 @@ risk: high
     def _validate_http_url(url: str) -> None:
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise AutopilotError(f"HTTP(S) URL만 사용할 수 있습니다: {url}")
+            raise AutopilotError("HTTP(S) URL만 사용할 수 있습니다.")
 
     def _health_check(self, url: str, timeout: float) -> None:
         """재시작 직후 서버가 뜰 때까지 timeout 안에서 다시 묻는다.
@@ -2625,25 +2669,10 @@ risk: high
 
     def _orca_notify_target(self) -> str:
         notification = self.config.get("notification", {})
+        env_name = "JUDGE_AUTOPILOT_ORCA_NOTIFY"
         if isinstance(notification, Mapping):
-            for key in (
-                "orca_notify",
-                "orca_notify_target",
-                "notify",
-                "orca_target",
-                "orca_handle",
-            ):
-                value = notification.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-            env_name = str(notification.get("orca_notify_env") or "JUDGE_AUTOPILOT_ORCA_NOTIFY")
-        else:
-            env_name = "JUDGE_AUTOPILOT_ORCA_NOTIFY"
-        for name in (env_name, "ORCA_NOTIFY"):
-            value = os.environ.get(name)
-            if value and value.strip():
-                return value.strip()
-        return ""
+            env_name = str(notification.get("orca_notify_env") or env_name)
+        return resolve_notification_env(self, (env_name, "ORCA_NOTIFY"))
 
     def _send_orca_notification(self, subject: str, body: str) -> str | None:
         target = self._orca_notify_target()
@@ -2687,7 +2716,7 @@ risk: high
     def _notify(self, *, level: str, title: str, lines: Sequence[str]) -> None:
         notification = self.config.get("notification", {})
         env_name = str(notification.get("webhook_env") or "JUDGE_AUTOPILOT_WEBHOOK_URL")
-        url = os.environ.get(env_name) or os.environ.get("MLOPS_WEBHOOK_URL")
+        url = resolve_notification_env(self, (env_name, "MLOPS_WEBHOOK_URL"))
         prefix = {"info": "[알림]", "warning": "[경고]", "error": "[오류]"}.get(level, "[알림]")
         subject = f"{prefix} {title}"
         body = f"{prefix} {title}\n" + "\n".join(f"  {line}" for line in lines)
@@ -2809,32 +2838,22 @@ PERMANENT_MARKERS = (
 )
 
 
-def _resolve_config_path(autopilot: Autopilot, value: Any) -> Path:
-    path = Path(str(value)).expanduser()
-    if path.is_absolute():
-        return path
-    return Path(getattr(autopilot, "repo_root", Path.cwd())) / path
-
-
 def _drift_state_path(autopilot: Autopilot) -> Path:
-    config = getattr(autopilot, "config", {}) or {}
     paths = getattr(autopilot, "paths", {}) or {}
     if paths.get("drift_state"):
         return Path(paths["drift_state"])
-    for key in ("drift_state", "drift_state_path"):
-        value = config.get(key) if isinstance(config, Mapping) else None
-        if value:
-            return _resolve_config_path(autopilot, value)
-    drift = config.get("drift") if isinstance(config, Mapping) else None
-    if isinstance(drift, Mapping) and drift.get("state_path"):
-        return _resolve_config_path(autopilot, drift["state_path"])
-    env_value = os.environ.get("JUDGE_DRIFT_STATE_PATH")
-    if env_value and env_value.strip():
-        return _resolve_config_path(autopilot, env_value.strip())
     state_path = paths.get("state")
     if state_path is not None:
         return Path(state_path).parent.parent / "judge_drift" / "windows.json"
-    return _resolve_config_path(autopilot, "data/judge_drift/windows.json")
+    return Path(getattr(autopilot, "repo_root", Path.cwd())) / "data/judge_drift/windows.json"
+
+
+def _drift_investigation_enabled(autopilot: Autopilot) -> bool:
+    config = getattr(autopilot, "config", {}) or {}
+    drift = config.get("drift") if isinstance(config, Mapping) else None
+    if not isinstance(drift, Mapping):
+        return True
+    return bool(drift.get("investigate", True))
 
 
 def _pending_drift_window(autopilot: Autopilot, record: Mapping[str, Any]) -> str | None:
@@ -2857,15 +2876,16 @@ def _pending_drift_window(autopilot: Autopilot, record: Mapping[str, Any]) -> st
         entries.append((when, key, value))
     if not entries:
         return None
-    entries.sort(key=lambda entry: entry[0], reverse=True)
-    _, key, latest = entries[0]
-    if latest.get("status") != "DRIFT_DETECTED":
-        return None
     handled = record.get("drift_windows_handled")
     handled_keys = {str(item) for item in handled} if isinstance(handled, list) else set()
-    if key in handled_keys:
-        return None
-    return key
+    entries.sort(key=lambda entry: (entry[0], entry[1]))
+    for _, key, entry in entries:
+        if entry.get("status") != "DRIFT_DETECTED":
+            continue
+        if key in handled_keys:
+            continue
+        return key
+    return None
 
 
 def _retry_settings(autopilot: Autopilot) -> tuple[int, float]:
@@ -2873,26 +2893,8 @@ def _retry_settings(autopilot: Autopilot) -> tuple[int, float]:
     raw = config.get("retry") if isinstance(config, Mapping) else None
     if not isinstance(raw, Mapping):
         raw = {}
-    max_raw: Any = raw.get(
-        "max_retries",
-        raw.get(
-            "retries",
-            raw.get(
-                "attempts",
-                config.get("retry_max_retries", 2) if isinstance(config, Mapping) else 2,
-            ),
-        ),
-    )
-    interval_raw: Any = raw.get(
-        "interval_seconds",
-        raw.get(
-            "delay_seconds",
-            raw.get(
-                "interval",
-                config.get("retry_interval_seconds", 600) if isinstance(config, Mapping) else 600,
-            ),
-        ),
-    )
+    max_raw: Any = raw.get("max_retries", 2)
+    interval_raw: Any = raw.get("interval_seconds", 600)
     try:
         max_retries = max(0, int(max_raw))
     except (TypeError, ValueError):
@@ -3035,7 +3037,11 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
             loaded = json.loads(schedule_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 record = loaded
-    drift_window = _pending_drift_window(autopilot, record)
+    drift_window = (
+        _pending_drift_window(autopilot, record)
+        if _drift_investigation_enabled(autopilot)
+        else None
+    )
     attempted = str(record.get("slot") or "")
     if not drift_window and attempted and attempted >= slot.isoformat():
         print(f"[if-due] 이번 주기({slot.isoformat()})는 이미 시도했습니다: {record.get('result')}")

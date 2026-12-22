@@ -4,10 +4,12 @@
 > **수정일**: 2026-12-22
 > **상태**: 공식 `ci.yml` 적용 (ubuntu 3.11 전량 시험 조각화), Windows 시험은 `windows-daily.yml` 하루 1회
 > **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), [`windows-daily.yml`](../../.github/workflows/windows-daily.yml)
-> **스크립트**: [`scripts/ci_shard_tests.py`](../../scripts/ci_shard_tests.py)
+> **스크립트**: [`scripts/ci_shard_tests.py`](../../scripts/ci_shard_tests.py), [`scripts/orca_test_scope.py`](../../scripts/orca_test_scope.py)
 > **가중치**: [`scripts/ci_shard_weights.json`](../../scripts/ci_shard_weights.json)
+> **분류 목록**: [`config/orca_test_scope.json`](../../config/orca_test_scope.json)
 > **회귀 시험**: [`tests/test_ci_shard_tests_20261222.py`](../../tests/test_ci_shard_tests_20261222.py),
-> [`tests/test_ci_shards_official_20261222.py`](../../tests/test_ci_shards_official_20261222.py)
+> [`tests/test_ci_shards_official_20261222.py`](../../tests/test_ci_shards_official_20261222.py),
+> [`tests/test_orca_test_scope_20261222.py`](../../tests/test_orca_test_scope_20261222.py)
 
 ---
 
@@ -151,6 +153,8 @@ Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
   `windows-daily.yml` 실패로 기능 병합을 막지 않습니다.
 - Windows 회귀가 의심되면 브랜치를 지정해 `windows-daily.yml` 을 수동 실행하거나 로컬
   전량 시험으로 확인합니다.
+- 로컬 전량 시험은 조율 도구 시험만 골라 빼고 실행할 수 있으며, 자세한 조건과 기록 구분은
+  10장을 따릅니다. GitHub CI 의 ubuntu 조각은 계속 전량 시험을 실행합니다.
 
 ---
 
@@ -229,3 +233,45 @@ uv run pytest tests/test_ci_shard_tests_20261222.py tests/test_ci_shards_officia
   아닙니다. 병합 전 판정은 로컬 전량 시험이 정본입니다.
 - 실제 소요 시간과 누락 여부는 브랜치를 푸시한 뒤 Actions 실행 시간과 verify 작업 요약으로
   판단합니다.
+
+---
+
+## 10. 로컬 병합 전 조율 도구 시험 분리
+
+`scripts/premerge_full_suite_gate.py --record` 는 병합 전 로컬 전량 시험에서 AI 워커 조율 도구
+시험만 빼고 실행할 수 있습니다. 판정은 `scripts/orca_test_scope.py` 가 단일 책임지고,
+제외 대상은 저장소에 추적되는 `config/orca_test_scope.json` 의 `excluded_tests` 명시 목록만
+사용합니다. 새 시험 파일은 목록에 없으므로 기본으로 전량 시험에 포함되며, 목록이 없거나
+손상되거나 판단이 애매하면 전량 시험으로 되돌아갑니다(fail-closed).
+
+목록에는 `scripts/orca_*.py`, `scripts/premerge_*.py` 같은 조율 도구만 호출하거나 import 하는
+시험만 올립니다. `src/` 를 import 하거나 서비스 스크립트를 시험하는 파일은 넣지 않습니다.
+
+### 10.1 전량 실행 조건
+
+다음 중 하나라도 해당하면 조율 도구 시험까지 전부 실행합니다.
+
+- 병합 결과 diff 에 조율 도구(`scripts/orca_*.py`, `scripts/premerge_*.py`), 그 제외 시험,
+  `config/orca_test_scope.json`, `pyproject.toml`, `tests/conftest.py`, `.orca/`, `.agents/`
+  변경이 있습니다.
+- 병합 결과의 변경 파일을 확인할 수 없습니다.
+- `main` 이력의 tree 에 최근 24시간 안에 조율 도구 시험까지 포함한 전량 통과 검증 기록이
+  없습니다. 검증 기록은 `.cache/verification_records` 의 서명·tree 검증을 그대로 쓰고,
+  `exit_code` 가 0 이 아닌 실패 기록은 인정하지 않습니다.
+- 묶음 병합 계획의 단계별 diff 중 하나라도 위 조율 도구 경로를 바꿉니다.
+
+### 10.2 축소 실행 기록의 구분
+
+축소 실행은 기본 명령 `uv run pytest tests/ -q -m not data_assets` 에 정확히 분류 목록만큼의
+`--ignore=tests/...py` 를 붙여 실행하고, 증거·검증 기록의 `command` 문자열이 전량 통과 기록과
+다르게 남습니다. 증거에는 `scope: "reduced"`, `excluded_tests`, `excluded_test_count`,
+`scope_reason` 이 함께 남고, 실행 전에 제외한 시험 수와 사유를 출력합니다. 기록 재사용,
+묶음 병합, 증거 검증은 이 축소 기록을 전량 통과로 보지 않고, 축소 증거를 검증할 때도
+변경 파일·24시간 전량 기록 조건을 다시 확인합니다.
+
+### 10.3 로컬 확인
+
+```sh
+uv run pytest tests/test_orca_test_scope_20261222.py tests/test_premerge_full_suite_gate.py -q
+python3 scripts/premerge_full_suite_gate.py --record
+```
