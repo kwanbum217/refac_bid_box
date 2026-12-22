@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -106,6 +106,8 @@ SECONDS_PER_FILE_ESTIMATE = 1.93
 # `docs/analysis/core4_textgap_20261215.md` 2장도 함께 고쳐야 합니다.
 CORE4_ELIGIBLE_METHOD_CODE = "낙030001"
 CORE4_ELIGIBLE_METHOD_NAME_KEYWORD = "적격심사"
+# 첨부 원문상 적격심사인 공고가 낙찰방법 코드만 다르게 올라오는 유형입니다.
+CORE4_EXTRA_METHOD_CODES: tuple[str, ...] = ("낙030022", "낙030004")
 CORE4_CANCELLED_KIND_NAME = "취소공고"
 # `src.rag.industry_terms.INDUSTRY_TERM_KEYWORDS` 의 다섯 라벨. 시설관리 라벨은
 # 4개 업종이 아니므로 뺍니다.
@@ -172,10 +174,10 @@ def log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def _parse_since(value: str) -> datetime:
+def _parse_since(value: str, label: str = "--since") -> datetime:
     cleaned = value.strip().replace("-", "")
     if len(cleaned) != 8 or not cleaned.isdigit():
-        raise ValueError(f"--since 형식이 잘못되었습니다: {value}")
+        raise ValueError(f"{label} 형식이 잘못되었습니다: {value}")
     return datetime(
         year=int(cleaned[:4]),
         month=int(cleaned[4:6]),
@@ -1032,6 +1034,13 @@ def _core4_eligible(raw: Mapping[str, Any]) -> bool:
     return CORE4_ELIGIBLE_METHOD_NAME_KEYWORD in str(raw.get("sucsfbidMthdNm") or "")
 
 
+def _core4_extra_eligible(raw: Mapping[str, Any]) -> bool:
+    """기존 모집단에 없는 추가 유형(낙030022·낙030004)인지 봅니다."""
+    if _core4_eligible(raw):
+        return False
+    return str(raw.get("sucsfbidMthdCd") or "").strip() in CORE4_EXTRA_METHOD_CODES
+
+
 def _core4_title_hit(orders: Sequence[Mapping[str, Any]]) -> bool:
     """어느 차수의 공고명이든 4개 업종 낱말 규칙에 걸리면 참입니다."""
     for row in orders:
@@ -1078,6 +1087,7 @@ def _core4_target_from_orders(
     orders: Sequence[Mapping[str, Any]],
     *,
     license_hit: bool,
+    eligible: Callable[[Mapping[str, Any]], bool] = _core4_eligible,
 ) -> NoticeTarget | None:
     """공고번호 하나의 차수 행들을 모집단 판정해 대상으로 바꿉니다."""
     latest_index = max(
@@ -1091,7 +1101,7 @@ def _core4_target_from_orders(
     if str(latest["ntce_kind_nm"] or "") == CORE4_CANCELLED_KIND_NAME:
         return None
     raw = _core4_row_raw(latest)
-    if not _core4_eligible(raw):
+    if not eligible(raw):
         return None
     if not license_hit and not _core4_title_hit(orders):
         return None
@@ -1111,22 +1121,13 @@ def _core4_target_from_orders(
     )
 
 
-def iter_core4_candidates(
+def _iter_core4_candidates(
     session: Session,
     *,
     since: datetime,
     until: datetime | None = None,
+    eligible: Callable[[Mapping[str, Any]], bool],
 ) -> list[NoticeTarget]:
-    """4개 업종 적격심사 모집단의 최신 차수를 최근 공고부터 모읍니다.
-
-    모집단 정의(최신 차수, 취소 제외, `낙030001` 또는 낙찰방법명 적격심사, 업종
-    코드·제목 라벨)는 `.orca/evidence/core4_prev/coverage.py` 와 같습니다. 다만
-    `iter_targets` 와 달리 **첨부 URL 보유를 요구하지 않습니다.** URL 이 없는
-    공고도 "근거 없음" 판정 기록을 남겨야 미판정과 구분되기 때문입니다(G6).
-
-    업종 판정은 SQL 이 아니라 파이썬에서 합니다. 하루 창(수백 건)이라 비용이
-    작고, 정규식·낱말 규칙을 정본 함수 그대로 쓸 수 있습니다.
-    """
     sql = """
         SELECT id, bid_ntce_no, bid_ntce_ord, bid_ntce_nm, bid_ntce_dt, ntce_kind_nm, raw_data
         FROM bid_announcements
@@ -1151,6 +1152,7 @@ def iter_core4_candidates(
             bid_no,
             orders,
             license_hit=bid_no in license_hits,
+            eligible=eligible,
         )
         if target is not None:
             candidates.append(target)
@@ -1159,6 +1161,102 @@ def iter_core4_candidates(
         reverse=True,
     )
     return candidates
+
+
+def iter_core4_candidates(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> list[NoticeTarget]:
+    """4개 업종 적격심사 모집단의 최신 차수를 최근 공고부터 모읍니다.
+
+    모집단 정의(최신 차수, 취소 제외, `낙030001` 또는 낙찰방법명 적격심사, 업종
+    코드·제목 라벨)는 `.orca/evidence/core4_prev/coverage.py` 와 같습니다. 다만
+    `iter_targets` 와 달리 **첨부 URL 보유를 요구하지 않습니다.** URL 이 없는
+    공고도 "근거 없음" 판정 기록을 남겨야 미판정과 구분되기 때문입니다(G6).
+
+    업종 판정은 SQL 이 아니라 파이썬에서 합니다. 하루 창(수백 건)이라 비용이
+    작고, 정규식·낱말 규칙을 정본 함수 그대로 쓸 수 있습니다.
+    """
+    return _iter_core4_candidates(
+        session,
+        since=since,
+        until=until,
+        eligible=_core4_eligible,
+    )
+
+
+def iter_core4_extra_candidates(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> list[NoticeTarget]:
+    """4개 업종의 추가 유형(낙030022·낙030004) 최신 차수를 모읍니다.
+
+    기존 `iter_core4_candidates` 모집단에 이미 들어간 공고는 빼서 두 모집단을
+    겹치지 않게 합니다. 최신 차수·취소 제외·4개 업종 업종 조건은 기존과 같고,
+    첨부 URL 보유는 요구하지 않습니다.
+    """
+    return _iter_core4_candidates(
+        session,
+        since=since,
+        until=until,
+        eligible=_core4_extra_eligible,
+    )
+
+
+def iter_core4_daily_candidates(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> list[NoticeTarget]:
+    """일일 판정 고리가 처리할 기존 모집단과 추가 유형을 합쳐 돌려줍니다."""
+    candidates = iter_core4_candidates(session, since=since, until=until)
+    extra = iter_core4_extra_candidates(session, since=since, until=until)
+    if not extra:
+        return candidates
+    seen = {(target.bid_ntce_no, target.bid_ntce_ord) for target in candidates}
+    merged = list(candidates)
+    for target in extra:
+        key = (target.bid_ntce_no, target.bid_ntce_ord)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(target)
+    merged.sort(
+        key=lambda target: (target.bid_ntce_dt or datetime.min, target.bid_ntce_no),
+        reverse=True,
+    )
+    return merged
+
+
+def core4_backfill_summary(
+    session: Session,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> dict[str, int]:
+    """기간 백필 dry-run 용 대상·판정 현황을 기존/추가로 나눠 셉니다."""
+    base = iter_core4_candidates(session, since=since, until=until)
+    extra = iter_core4_extra_candidates(session, since=since, until=until)
+    combined_keys = [(t.bid_ntce_no, t.bid_ntce_ord) for t in base] + [
+        (t.bid_ntce_no, t.bid_ntce_ord) for t in extra
+    ]
+    judged = find_judged_notice_keys(session, combined_keys, rule_version=RULE_VERSION)
+    base_pending = sum(1 for t in base if (t.bid_ntce_no, t.bid_ntce_ord) not in judged)
+    extra_pending = sum(1 for t in extra if (t.bid_ntce_no, t.bid_ntce_ord) not in judged)
+    return {
+        "core4_candidates": len(base),
+        "core4_pending": base_pending,
+        "extra_candidates": len(extra),
+        "extra_pending": extra_pending,
+        "extra_with_attachment": sum(1 for target in extra if notice_has_attachment_urls(target)),
+        "total_candidates": len(base) + len(extra),
+        "total_pending": base_pending + extra_pending,
+    }
 
 
 def count_core4_candidates(
@@ -1364,7 +1462,16 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         description="비적격심사 코드 용역 공고 첨부 판정 배치",
     )
     parser.add_argument("--codes", default=DEFAULT_CODES, help="쉼표 구분 업무구분 코드")
-    parser.add_argument("--since", default=DEFAULT_SINCE, help="공고일 하한 YYYY-MM-DD")
+    parser.add_argument(
+        "--since",
+        default=None,
+        help=f"공고일 하한 YYYY-MM-DD (생략하면 {DEFAULT_SINCE})",
+    )
+    parser.add_argument(
+        "--until",
+        default=None,
+        help="공고일 상한 YYYY-MM-DD (포함, 기간 백필·추가 유형 dry-run 용)",
+    )
     parser.add_argument("--limit", type=int, default=0, help="코드별 최대 공고 수, 0 은 전체")
     parser.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE)
     parser.add_argument("--out", default=None, help="JSONL 경로, 생략하면 코드별 파일")
@@ -1403,17 +1510,83 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="4개 업종 적격심사 모집단 수와 목록만 출력(내려받기·저장 없음)",
     )
+    parser.add_argument(
+        "--core4-backfill",
+        action="store_true",
+        help=(
+            "기간(--since, --until)을 지정해 4개 업종 추가 유형(낙030022·낙030004)을 "
+            "포함한 밀린 공고를 1회 판정·적재. --dry-run 이면 대상 수만 출력"
+        ),
+    )
     parser.add_argument("--progress-every", type=int, default=100)
     return parser.parse_args(argv)
 
 
+def _run_core4_backfill_mode(
+    session: Session,
+    *,
+    args: argparse.Namespace,
+    since: datetime,
+    until: datetime | None,
+    text_cache: TextStore,
+    work_dir: Path,
+) -> int:
+    until_label = (until - timedelta(days=1)).date() if until else "현재"
+    if args.dry_run:
+        summary = core4_backfill_summary(session, since=since, until=until)
+        log(
+            f"4개 업종 일일 판정 기간 백필 대상 (공고일 {since.date()} ~ {until_label}): "
+            f"기존 적격심사 {summary['core4_candidates']}건 · "
+            f"추가 유형(낙030022·낙030004) {summary['extra_candidates']}건 · "
+            f"합계 {summary['total_candidates']}건"
+        )
+        log(
+            f"현 규칙({RULE_VERSION}) 기준 미판정 합계 {summary['total_pending']}건 "
+            f"(기존 {summary['core4_pending']}건 · 추가 {summary['extra_pending']}건) · "
+            f"추가 유형 첨부 있음 {summary['extra_with_attachment']}건"
+        )
+        return 0
+
+    from src.tasks.judge_daily_task import run_core4_backfill
+
+    fetcher = HttpAttachmentFetcher(RateLimiter())
+    result = run_core4_backfill(
+        session,
+        since=since,
+        until=until,
+        text_cache=text_cache,
+        work_dir=work_dir,
+        download=fetcher.get,
+        limit=args.limit,
+        max_files=args.max_files,
+    )
+    log(
+        f"기간 백필 완료: status={result.get('status')} · "
+        f"대상 {result.get('candidates')}건(추가 {result.get('extra_candidates')}건) · "
+        f"이번 판정 {result.get('judged')}건 · 새 행 {result.get('written')}건 · "
+        f"실패 {len(result.get('failures') or [])}건"
+    )
+    return 0 if result.get("status") == "success" else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.core4_backfill and not args.since:
+        log("--core4-backfill 은 --since 기간을 지정해야 합니다.")
+        return 2
     codes = [code.strip() for code in args.codes.split(",") if code.strip()]
     if not codes:
         log("처리할 코드가 없습니다.")
         return 2
-    since = _parse_since(args.since)
+    try:
+        since = _parse_since(args.since or DEFAULT_SINCE)
+        until = _parse_since(args.until, "--until") + timedelta(days=1) if args.until else None
+    except ValueError as exc:
+        log(str(exc))
+        return 2
+    if until is not None and until <= since:
+        log("--until 은 --since 이후 날짜여야 합니다.")
+        return 2
     text_cache = TextStore(
         resolve_text_store_root(args.text_cache),
         source=SOURCE_EXTRACT,
@@ -1434,6 +1607,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     session = SessionLocal()
     try:
+        if args.core4_backfill:
+            return _run_core4_backfill_mode(
+                session,
+                args=args,
+                since=since,
+                until=until,
+                text_cache=text_cache,
+                work_dir=work_dir,
+            )
+
         if args.core4_dry_run:
             targets = iter_core4_candidates(session, since=since)
             judged = find_judged_notice_keys(

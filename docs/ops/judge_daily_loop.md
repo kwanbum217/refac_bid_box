@@ -1,8 +1,8 @@
 # 4개 업종 일일 판정 고리
 
 > **작성일**: 2026-12-16
-> **수정일**: 2026-12-21
-> **버전**: v1.3.0
+> **수정일**: 2026-12-22
+> **버전**: v1.4.0
 > **근거**: `.orca/evidence/core4_prev/core4_autopath_design_20261216.md` 설계 A안 + B3 (T1·T2·T3·T6)
 > **코드**: `src/tasks/judge_daily_task.py`, `src/tasks/core4_coverage_history.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
 
@@ -10,6 +10,13 @@
 첨부 텍스트 추출 → 낙찰방법 판정 → 운영 DB 적재 → 실행 기록 → 알림**까지 처리하는
 고리입니다. 지금까지 손으로 돌리던 `scripts/reclass_batch.py` 배치를 데이터 평면에서
 자동화한 것이며, **규칙 버전·규칙 내용·DB 스키마는 건드리지 않습니다.**
+
+2026-12-22 부터 대상에 4개 업종의 낙찰방법 코드 `낙030022`(제한적최저가
+(낙찰하한율))와 `낙030004`(공고서참조) 공고를 더합니다. 첨부 원문상 실제
+적격심사인 공고가 낙찰방법 코드만 다르게 올라오는 경우를 잡기 위해서입니다.
+기존 `iter_core4_candidates` 모집단(낙030001 또는 낙찰방법명 적격심사)과
+커버리지 분모·신선도 지표는 그대로 두고, 추가 유형 잔량은 `extra_core4_backlog`
+로 따로 보고합니다.
 
 ---
 
@@ -24,7 +31,7 @@
 | 동시 실행 | `heavy_task_guard` 로 다른 무거운 작업과 상호 배제 | `src/tasks/worker.py` |
 | 실행 이력 | `schedule_run_log.schedule_name = "judge_daily"` | `_record_schedule` |
 | 중단 플래그 | `JUDGE_DAILY_ENABLED=0` | 환경변수 |
-| 낮 수집 뒤 이어 실행 | 새 4개 업종 후보가 있으면 `intraday_collect_task` 가 같은 잡을 큐에 적재 | `JUDGE_AFTER_INTRADAY_COLLECT_ENABLED` |
+| 낮 수집 뒤 이어 실행 | 새 4개 업종 후보(추가 유형 포함)가 있으면 `intraday_collect_task` 가 같은 잡을 큐에 적재 | `JUDGE_AFTER_INTRADAY_COLLECT_ENABLED` |
 
 - 하루 2회인 이유: 야간 수집(02:00) 뒤 한 번, 낮 증분 수집이 끝난 뒤 한 번 돌려
   당일 공고가 다음 날까지 미판정으로 남지 않게 합니다.
@@ -42,7 +49,8 @@
 
 `src/tasks/scheduled_tasks.py` 의 `intraday_collect_task` 가 수집·색인을 마친 뒤
 같은 세션에서 `count_pending_core4_candidates` 로 **현 규칙 버전 미판정 4개 업종
-후보 수**를 셉니다(모집단·판정 이력 정의는 정기 실행과 같습니다).
+후보 수**를 셉니다(모집단·판정 이력 정의는 정기 실행과 같고, 추가 유형
+`낙030022`·`낙030004` 미판정도 함께 셉니다).
 
 | 조건 | 동작 |
 | --- | --- |
@@ -90,7 +98,7 @@ flowchart TD
     B -- 켜짐 --> C{선점 획득}
     C -- 이미 실행 중 --> Z2[skipped: already_running]
     C -- 획득/Redis 장애 --> D[heavy_task_guard]
-    D --> E[모집단 선정: 최근 3일 4개 업종 적격심사 최신 차수]
+    D --> E[모집단 선정: 최근 3일 4개 업종 적격심사 + 추가 유형 낙030022·낙030004 최신 차수]
     E --> F{현 RULE_VERSION 행 있음?}
     F -- 있음 --> G[건너뜀]
     F -- 없음 --> H{첨부 URL 있음?}
@@ -116,6 +124,9 @@ flowchart TD
   [`text_store.md`](text_store.md) 를 봅니다.
 - 적재는 `scripts/load_method_reclass.apply_judge_results` 를 씁니다. 한 레코드가
   검증에 걸려도 실행을 멈추지 않고 사유만 모으며, 기존 행은 고치지 않습니다.
+- 추가 유형은 기존 모집단에 이미 들어간 공고(낙찰방법명에 `적격심사` 포함)를
+  빼고 세므로 두 모집단이 겹치지 않습니다. 실행 결과의 `candidates`는 합계이고,
+  `core4_candidates`·`extra_candidates`로 나눠 남깁니다.
 
 ---
 
@@ -134,6 +145,13 @@ flowchart TD
 
 옛 규칙 버전 행만 있는 공고는 **미판정으로 셉니다.** 규칙이 바뀌면 다시 판정해야
 하는 대상이기 때문입니다.
+
+- 위 정의와 `report_judge_freshness.py` 의 분모는 기존 `iter_core4_candidates`
+  그대로입니다. 추가 유형(`낙030022`·`낙030004`) 잔량은 `judge_daily_task` 결과의
+  `extra_core4_backlog`(population·judged·unjudged·overdue_24h·max_delay_hours)로
+  기존 분모와 분리해 보고합니다.
+- `count_pending_core4_candidates` 는 낮 수집 뒤 이어 실행을 위해 기존 모집단과
+  추가 유형의 미판정을 합쳐 셉니다.
 
 ```bash
 # 사람이 보는 요약
@@ -207,6 +225,12 @@ uv run python scripts/report_judge_freshness.py --json --out .orca/reports/judge
 # 1. 창 안 모집단 수와 목록만 확인 (내려받기·저장 없음, SELECT 만)
 uv run python scripts/reclass_batch.py --core4-dry-run --since 2026-12-07
 
+# 1-1. 기간을 지정한 1회 백필 dry-run (기존/추가 유형 대상·미판정 건수, SELECT 만)
+uv run python scripts/reclass_batch.py --core4-backfill --since 2026-12-02 --until 2026-12-22 --dry-run
+
+# 1-2. 기간을 지정한 1회 백필 실행 (첨부 추출·판정·insert-only 적재, 운영 DB 수동 실행)
+uv run python scripts/reclass_batch.py --core4-backfill --since 2026-12-02 --until 2026-12-22
+
 # 2. 지연·잔량 확인
 uv run python scripts/report_judge_freshness.py --window-days 7
 
@@ -247,6 +271,17 @@ uv run python scripts/load_method_reclass.py .cache/judge_daily/retry.jsonl --ex
 ## 7. 시험
 
 `tests/test_judge_daily_20261216.py` 가 인수 조건을 고정합니다.
+
+추가 유형(낙030022·낙030004) 선정·분리 집계·기간 백필은
+`tests/test_judge_daily_lowest_reclass_20261222.py` 가 고정합니다.
+
+| 시험 | 확인하는 것 |
+| --- | --- |
+| `test_extra_selection_keeps_core4_population_and_covers_new_methods` | 기존 모집단 선정 유지, 추가 유형만 4개 업종·최신 차수·취소 제외로 선정 |
+| `test_run_judge_daily_includes_extra_and_separates_backlog` | 일일 고리가 추가 유형을 판정하고 잔량을 기존 분모와 분리 |
+| `test_core4_backfill_summary_and_cli_dry_run_separates_extra` | 기간 백필 dry-run 이 추가 유형 건수를 분리 보고하고 쓰지 않음 |
+| `test_run_judge_daily_until_limits_backfill_window` | 기간 상한까지 백필하고 기간 밖은 건드리지 않음 |
+
 
 | 시험 | 확인하는 것 |
 | --- | --- |
