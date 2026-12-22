@@ -437,3 +437,77 @@ for line in sys.stdin:
     assert "remote_branch_cleanup" in payload
     assert payload["remote_branch_cleanup"] == []
     assert "feat/done" in _remote_refs(fixture["remote"])
+
+
+def test_batch_merge_skips_branch_when_head_changes_after_plan(tmp_path: Path) -> None:
+    fixture = _remote_fixture(tmp_path)
+    repo = fixture["repo"]
+    branch = fixture["branch"]
+    old_head = _git(repo, "rev-parse", branch).stdout.strip()
+    tree = _git(repo, "rev-parse", f"{branch}^{{tree}}").stdout.strip()
+
+    ident_env = dict(os.environ)
+    ident_env.update(
+        {
+            "GIT_AUTHOR_NAME": "worker",
+            "GIT_AUTHOR_EMAIL": "worker@example.com",
+            "GIT_COMMITTER_NAME": "worker",
+            "GIT_COMMITTER_EMAIL": "worker@example.com",
+        }
+    )
+    commit = _run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "commit-tree",
+            tree,
+            "-p",
+            old_head,
+            "-m",
+            "feat: 계획 확정 뒤 브랜치 전진",
+        ],
+        repo,
+        env=ident_env,
+    )
+    assert commit.returncode == 0, commit.stderr or commit.stdout
+    advance_sha = commit.stdout.strip()
+
+    advance_script = f"""\
+#!/usr/bin/env python3
+import subprocess
+
+subprocess.run(
+    ["git", "-C", {str(repo)!r}, "update-ref", "refs/heads/{branch}", {advance_sha!r}],
+    check=True,
+)
+print("1 passed in 0.10s")
+"""
+    _executable(repo / "scripts" / "premerge_full_suite_gate.py", advance_script)
+    _git(repo, "add", "scripts/premerge_full_suite_gate.py")
+    _git(repo, "commit", "-m", "test: 계획 뒤 브랜치 변경 훅")
+
+    proc, payload = _run_remote_chain(fixture, "--batch", "--expected-head", f"{branch}={old_head}")
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert payload["ok"] is True
+    assert payload["merged"] == []
+    assert payload["batch"] is None
+    skipped = [
+        entry
+        for entry in payload["skipped"]
+        if entry.get("branch") == branch and entry.get("step") == "merge"
+    ]
+    assert len(skipped) == 1
+    assert skipped[0]["reason"] == "branch_head_changed"
+    assert skipped[0]["expected_head"] == old_head
+    assert skipped[0]["actual_head"] == advance_sha
+    merge_steps = [
+        step
+        for step in payload["steps"]
+        if step.get("branch") == branch
+        and step.get("step") == "merge"
+        and step.get("status") == "skipped"
+    ]
+    assert merge_steps
+    assert merge_steps[-1]["detail"] == "branch_head_changed"
+    assert _git(repo, "rev-parse", branch).stdout.strip() == advance_sha
