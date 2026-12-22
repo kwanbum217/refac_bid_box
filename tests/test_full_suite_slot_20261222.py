@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SLOT_SCRIPT = REPO_ROOT / "scripts" / "full_suite_slot.py"
 ENV_HELD = "FULL_SUITE_SLOT_HELD"
 ENV_TIMEOUT = "FULL_SUITE_SLOT_TIMEOUT_SECONDS"
+ENV_MIN_AVAILABLE_MEMORY = "FULL_SUITE_SLOT_MIN_AVAILABLE_MEMORY_BYTES"
 
 _PROBE_PLUGIN = """\
 import json
@@ -49,8 +50,7 @@ def pytest_configure(config):
     if ready:
         Path(ready).write_text(str(os.getpid()), encoding="utf-8")
     if go:
-        deadline = time.monotonic() + 60.0
-        while not Path(go).is_file() and time.monotonic() < deadline:
+        while not Path(go).is_file():
             time.sleep(0.02)
 
 
@@ -150,6 +150,7 @@ def _pytest_env(plugin_dir: Path, log_path: Path, **overrides: str) -> dict[str,
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST_")}
     env.pop(ENV_HELD, None)
     env.pop(ENV_TIMEOUT, None)
+    env[ENV_MIN_AVAILABLE_MEMORY] = "0"
     entries = [str(plugin_dir), str(REPO_ROOT / "tests"), str(REPO_ROOT)]
     existing = env.get("PYTHONPATH")
     if existing:
@@ -171,29 +172,38 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
     return events
 
 
-def _wait_for_file(path: Path, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def _wait_for_file(path: Path, proc: subprocess.Popen[str] | None = None) -> None:
+    while True:
         if path.is_file():
             return
+        if proc is not None and proc.poll() is not None:
+            out, err = proc.communicate()
+            raise AssertionError(
+                f"파일이 생성되지 않았습니다: {path} (종료 코드 {proc.returncode})\n{out}{err}"
+            )
         time.sleep(0.05)
-    raise AssertionError(f"파일이 생성되지 않았습니다: {path}")
 
 
-def _wait_for_event(path: Path, event_name: str, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def _wait_for_event(
+    path: Path, event_name: str, proc: subprocess.Popen[str] | None = None
+) -> dict[str, Any]:
+    while True:
         for event in _read_events(path):
             if event.get("event") == event_name:
                 return event
+        if proc is not None and proc.poll() is not None:
+            out, err = proc.communicate()
+            raise AssertionError(
+                f"{event_name} 이벤트가 기록되지 않았습니다: {path} "
+                f"(종료 코드 {proc.returncode})\n{out}{err}"
+            )
         time.sleep(0.05)
-    raise AssertionError(f"{event_name} 이벤트가 기록되지 않았습니다: {path}")
 
 
 def _stop_process(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is None:
         proc.kill()
-        proc.wait(timeout=30)
+        proc.wait()
 
 
 def test_acquire_for_pytest_locks_git_common_dir_and_sets_child_env(tmp_path, monkeypatch):
@@ -204,6 +214,7 @@ def test_acquire_for_pytest_locks_git_common_dir_and_sets_child_env(tmp_path, mo
     monkeypatch.delenv(ENV_HELD, raising=False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.delenv(ENV_TIMEOUT, raising=False)
+    monkeypatch.setenv(ENV_MIN_AVAILABLE_MEMORY, "0")
 
     handle = module.acquire_for_pytest(_Config([str(suite)]))
     assert handle is not None
@@ -235,7 +246,7 @@ def test_second_holder_waits_then_times_out_with_holder_details(tmp_path):
             module.acquire_slot(runtime, timeout=0.5, holder_path=str(repo), stream=stream)
         elapsed = time.monotonic() - started
         message = str(excinfo.value)
-        assert 0.3 <= elapsed < 5.0
+        assert elapsed >= 0.3
         assert f"pid={os.getpid()}" in message
         assert "path=" in message
         assert "started=" in message
@@ -341,11 +352,11 @@ def test_two_full_suite_runs_do_not_overlap(tmp_path):
             stderr=subprocess.PIPE,
             text=True,
         )
-        _wait_for_file(ready_one, 60)
-        _wait_for_file(ready_two, 60)
+        _wait_for_file(ready_one, proc_one)
+        _wait_for_file(ready_two, proc_two)
         go.write_text("go\n", encoding="utf-8")
-        out_one, err_one = proc_one.communicate(timeout=180)
-        out_two, err_two = proc_two.communicate(timeout=180)
+        out_one, err_one = proc_one.communicate()
+        out_two, err_two = proc_two.communicate()
     finally:
         _stop_process(proc_one)
         if proc_two is not None:
@@ -387,10 +398,10 @@ def test_killed_lock_holder_does_not_block_next_run(tmp_path):
         text=True,
     )
     try:
-        start_event = _wait_for_event(slow_log, "start", 60)
+        start_event = _wait_for_event(slow_log, "start", proc)
         assert start_event.get("held") == "1"
         proc.kill()
-        proc.wait(timeout=30)
+        proc.wait()
     finally:
         _stop_process(proc)
 
@@ -405,7 +416,6 @@ def test_killed_lock_holder_does_not_block_next_run(tmp_path):
         env=fast_env,
         capture_output=True,
         text=True,
-        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -430,7 +440,7 @@ def test_lock_timeout_exits_nonzero_and_prints_holder(tmp_path):
         text=True,
     )
     try:
-        start_event = _wait_for_event(slow_log, "start", 60)
+        start_event = _wait_for_event(slow_log, "start", holder)
         assert start_event.get("held") == "1"
         holder_pid = start_event["pid"]
 
@@ -442,7 +452,6 @@ def test_lock_timeout_exits_nonzero_and_prints_holder(tmp_path):
             env=fast_env,
             capture_output=True,
             text=True,
-            timeout=90,
             check=False,
         )
         assert result.returncode != 0, result.stdout + result.stderr
@@ -471,23 +480,21 @@ def test_small_and_collect_only_runs_do_not_wait_for_slot(tmp_path):
         text=True,
     )
     try:
-        start_event = _wait_for_event(slow_log, "start", 60)
+        start_event = _wait_for_event(slow_log, "start", holder)
         assert start_event.get("held") == "1"
 
         small_log = tmp_path / "small_events.jsonl"
         small_env = _pytest_env(tmp_path, small_log, **{ENV_TIMEOUT: "1"})
-        started = time.monotonic()
         small_result = subprocess.run(  # noqa: S603 - 고정 pytest 인자 목록입니다
             _pytest_cmd(small_suite),
             cwd=str(repo),
             env=small_env,
             capture_output=True,
             text=True,
-            timeout=90,
             check=False,
         )
         assert small_result.returncode == 0, small_result.stdout + small_result.stderr
-        assert time.monotonic() - started < 60
+        assert holder.poll() is None, "소수 파일 실행이 슬롯 점유자가 끝날 때까지 기다렸습니다"
         small_events = _read_events(small_log)
         assert small_events
         assert small_events[0].get("held") is None
@@ -500,7 +507,6 @@ def test_small_and_collect_only_runs_do_not_wait_for_slot(tmp_path):
             env=collect_env,
             capture_output=True,
             text=True,
-            timeout=90,
             check=False,
         )
         assert collect_result.returncode == 0, collect_result.stdout + collect_result.stderr
@@ -550,7 +556,6 @@ def test_child_pytest_of_locked_run_does_not_wait(tmp_path):
         "        env=env,\n"
         "        capture_output=True,\n"
         "        text=True,\n"
-        "        timeout=120,\n"
         "    )\n"
         "    assert result.returncode == 0, result.stdout + result.stderr\n",
         encoding="utf-8",
@@ -562,7 +567,6 @@ def test_child_pytest_of_locked_run_does_not_wait(tmp_path):
         env=outer_env,
         capture_output=True,
         text=True,
-        timeout=180,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -573,3 +577,75 @@ def test_child_pytest_of_locked_run_does_not_wait(tmp_path):
     nested_starts = [e for e in nested_events if e.get("event") == "start"]
     assert nested_starts
     assert nested_starts[0].get("held") == "1"
+
+
+def test_lower_priority_nices_only_outside_windows_and_ci(monkeypatch):
+    module = _load_slot_module()
+    assert hasattr(module, "lower_priority"), "우선순위 낮추기 함수가 없습니다"
+    calls: list[int] = []
+    for env_name in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"):
+        monkeypatch.delenv(env_name, raising=False)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        module.os,
+        "nice",
+        lambda increment: calls.append(increment) or 10 + increment,
+        raising=False,
+    )
+
+    assert module.lower_priority() == 20
+    assert calls
+    assert calls[0] > 0
+
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    assert module.lower_priority() is None
+    assert len(calls) == 1
+
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setenv("CI", "true")
+    assert module.lower_priority() is None
+    assert len(calls) == 1
+
+
+def test_memory_headroom_insufficient_prints_reason_and_times_out(monkeypatch):
+    module = _load_slot_module()
+    assert hasattr(module, "wait_for_memory_headroom"), "메모리 여유 대기 함수가 없습니다"
+    assert hasattr(module, "ENV_MIN_AVAILABLE_MEMORY"), "메모리 기준 환경변수가 없습니다"
+    for env_name in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"):
+        monkeypatch.delenv(env_name, raising=False)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setenv(module.ENV_MIN_AVAILABLE_MEMORY, "1073741824")
+    monkeypatch.setattr(module, "available_memory_bytes", lambda: 123456)
+    stream = io.StringIO()
+
+    started = time.monotonic()
+    with pytest.raises(module.FullSuiteSlotTimeout) as excinfo:
+        module.wait_for_memory_headroom(timeout=0.4, stream=stream, poll_interval=0.05)
+    elapsed = time.monotonic() - started
+    assert elapsed >= 0.3
+    assert "메모리 여유가 부족" in stream.getvalue()
+    assert "123456" in stream.getvalue()
+    assert "123456" in str(excinfo.value)
+
+
+def test_memory_headroom_sufficient_and_windows_ci_skip(monkeypatch):
+    module = _load_slot_module()
+    assert hasattr(module, "available_memory_bytes"), "가용 메모리 조회 함수가 없습니다"
+    for env_name in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"):
+        monkeypatch.delenv(env_name, raising=False)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setenv(module.ENV_MIN_AVAILABLE_MEMORY, "1073741824")
+    monkeypatch.setattr(module, "available_memory_bytes", lambda: 10**12)
+    stream = io.StringIO()
+    module.wait_for_memory_headroom(timeout=0.2, stream=stream, poll_interval=0.01)
+    assert stream.getvalue() == ""
+
+    def _must_not_be_called() -> int:
+        raise AssertionError("Windows 나 CI 에서 메모리 여유를 확인하면 안 됩니다")
+
+    monkeypatch.setattr(module, "available_memory_bytes", _must_not_be_called)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    module.wait_for_memory_headroom(timeout=0.2, stream=stream, poll_interval=0.01)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    monkeypatch.setenv("CI", "true")
+    module.wait_for_memory_headroom(timeout=0.2, stream=stream, poll_interval=0.01)

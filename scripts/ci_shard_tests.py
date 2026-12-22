@@ -32,6 +32,23 @@ SHARD_IDS: tuple[str, ...] = (
 )
 MYSQL_SHARD_ID = "mysql"
 E2E_SHARD_ID = "e2e"
+CROSS_PLATFORM_SHARD_IDS: tuple[str, ...] = (
+    "unit-0",
+    "unit-1",
+    "unit-2",
+    "unit-3",
+    "unit-4",
+    "unit-5",
+    MYSQL_SHARD_ID,
+)
+SUITE_SHARD_IDS: dict[str, tuple[str, ...]] = {
+    "full": SHARD_IDS,
+    "cross-platform": CROSS_PLATFORM_SHARD_IDS,
+}
+SUITE_EXCLUDED_CATEGORIES: dict[str, frozenset[str]] = {
+    "full": frozenset(),
+    "cross-platform": frozenset({E2E_SHARD_ID}),
+}
 SPLIT_TEST_FILES: frozenset[str] = frozenset({"tests/test_retrain_pipeline_e2e.py"})
 # MYSQL_TEST_URL 과 ngram 초기 스키마로 실제 통과가 확인된 파일만 mysql 조각에 둡니다.
 # 2026-12-22 GitHub Actions run 51007585936 에서 91건 통과한 파일들입니다.
@@ -143,16 +160,25 @@ def median_weight(weights: dict[str, float]) -> float:
 def build_plan(
     root: Path = Path("."),
     weights_path: Path | None = None,
-    shard_ids: Sequence[str] = SHARD_IDS,
+    shard_ids: Sequence[str] | None = None,
+    suite: str = "full",
 ) -> dict[str, Any]:
     """모든 시험 파일을 정확히 한 조각에 배정한 결정적 계획을 돌려줍니다."""
     root = Path(root)
+    if suite not in SUITE_SHARD_IDS:
+        raise ValueError(f"알 수 없는 시험 묶음입니다: {suite}")
+    shard_ids = SUITE_SHARD_IDS[suite] if shard_ids is None else tuple(shard_ids)
+    excluded_categories = SUITE_EXCLUDED_CATEGORIES[suite]
     if weights_path is None:
         weights_path = root / DEFAULT_WEIGHTS_PATH
     weights = load_weights(Path(weights_path))
     split_node_weights = load_split_node_weights(Path(weights_path))
     median = median_weight(weights)
-    discovered = discover_test_files(root)
+    discovered = [
+        rel
+        for rel in discover_test_files(root)
+        if classify_test_file(root, rel) not in excluded_categories
+    ]
     unknown_weight_files = [rel for rel in discovered if rel not in weights]
 
     unit_ids = [sid for sid in shard_ids if sid not in {MYSQL_SHARD_ID, E2E_SHARD_ID}]
@@ -231,6 +257,8 @@ def build_plan(
     }
     return {
         "schema": 1,
+        "suite": suite,
+        "excluded_categories": sorted(excluded_categories),
         "shard_ids": list(shard_ids),
         "shard_count": len(shard_ids),
         "shards": shards,
@@ -489,6 +517,13 @@ def pytest_runtest_logreport(report: Any) -> None:
         record["reason"] = _report_reason(report)
 
 
+def write_text_lf(path: Path, text: str) -> None:
+    """운영체제와 무관하게 LF 바이트로 UTF-8 텍스트를 씁니다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     result_path_value = os.environ.get(RESULT_PATH_ENV)
     if not result_path_value:
@@ -509,8 +544,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         "duration_seconds": duration,
     }
     result_path = Path(result_path_value)
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_lf(result_path, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 # --------------------------------------------------------------------------- #
@@ -522,6 +556,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     plan = build_plan(
         root=Path(args.root),
         weights_path=Path(args.weights) if args.weights else None,
+        suite=args.suite,
     )
     if args.shard not in plan["shards"]:
         print(
@@ -533,8 +568,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     output_text = "\n".join(targets) + ("\n" if targets else "")
     if args.output:
         output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(output_text, encoding="utf-8")
+        write_text_lf(output_path, output_text)
     else:
         print(output_text, end="")
     return 0
@@ -552,8 +586,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     )
     if args.summary_file:
         summary_path = Path(args.summary_file)
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(summary, encoding="utf-8")
+        write_text_lf(summary_path, summary)
     print(summary)
     return 0 if ok else 1
 
@@ -562,6 +595,7 @@ def _cmd_plan_json(args: argparse.Namespace) -> int:
     plan = build_plan(
         root=Path(args.root),
         weights_path=Path(args.weights) if args.weights else None,
+        suite=args.suite,
     )
     print(json.dumps(plan, ensure_ascii=False, indent=2))
     return 0
@@ -573,6 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan_parser = subparsers.add_parser("plan", help="한 조각의 시험 대상을 출력합니다")
     plan_parser.add_argument("--shard", required=True, choices=SHARD_IDS)
+    plan_parser.add_argument("--suite", choices=sorted(SUITE_SHARD_IDS), default="full")
     plan_parser.add_argument("--output", default="")
     plan_parser.add_argument("--root", default=".")
     plan_parser.add_argument("--weights", default="")
@@ -581,6 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan_json_parser = subparsers.add_parser(
         "plan-json", help="전체 조각 계획을 JSON 으로 출력합니다"
     )
+    plan_json_parser.add_argument("--suite", choices=sorted(SUITE_SHARD_IDS), default="full")
     plan_json_parser.add_argument("--root", default=".")
     plan_json_parser.add_argument("--weights", default="")
     plan_json_parser.set_defaults(func=_cmd_plan_json)
