@@ -178,3 +178,12 @@ class PredictPriceResponse(BaseModel):
     score_verdict: PredictPriceScoreVerdict | None = Field(
         None, description="정량평가 점수 통과 판정 결과 (배점표 미입력 시 판정 불가 사유 포함)"
     )
+    floor_applied: bool = Field(False, description="낙찰하한율 하한 규칙 적용 여부")
+    floor_rate: float | None = Field(None, description="적용한 공고 낙찰하한율 (%)")
+    floor_notice: str | None = Field(None, description="낙찰하한율 하한 적용 안내")
+    raw_prediction_rate: float | None = Field(
+        None, description="하한 규칙 적용 전 모델 계산 낙찰률 (%)"
+    )
+    raw_optimal_price: int | None = Field(
+        None, description="하한 규칙 적용 전 모델 계산 투찰가 (원)"
+    )

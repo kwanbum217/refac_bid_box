@@ -330,8 +330,14 @@
                 </tr>
                 <tr>
                     <th>AI 예측 낙찰률</th>
-                    <td>{{ facts.prediction.predicted_rate_percent }}%</td>
+                    <td>{% if facts.prediction.floor_applied %}{{ "%.3f"|format(facts.prediction.predicted_rate_percent) }}{% else %}{{ facts.prediction.predicted_rate_percent }}{% endif %}%</td>
                 </tr>
+                {% if facts.prediction.floor_applied and facts.prediction.raw_predicted_rate_percent is not none and facts.prediction.raw_ai_price is not none %}
+                <tr>
+                    <th>모델 원래 계산값</th>
+                    <td>{{ facts.prediction.raw_predicted_rate_percent }}% / {{ facts.prediction.raw_ai_price|intcomma }}원</td>
+                </tr>
+                {% endif %}
                 {% if facts.prediction.interval_low_price is not none and facts.prediction.interval_high_price is not none %}
                 <tr>
                     <th>예상 범위</th>
@@ -366,6 +372,9 @@
                 </tr>
             </tbody>
         </table>
+        {% if facts.prediction.floor_notice %}
+        <p class="detail-report-warning">{{ facts.prediction.floor_notice }}</p>
+        {% endif %}
         {% if facts.prediction.below_lower_limit %}
         <p class="detail-report-warning">{{ facts.prediction.lower_limit_warning }}{% if facts.prediction.minimum_bid_price is not none %} 최소 투찰 금액은 {{ facts.prediction.minimum_bid_price|intcomma }}원입니다.{% endif %}</p>
         {% endif %}

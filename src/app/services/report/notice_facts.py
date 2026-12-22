@@ -43,7 +43,10 @@ from src.app.services.method_reclass_store import (
     lookup_method_reclassification_for_bid,
     reclass_verdict_and_rule_key,
 )
-from src.app.services.prediction_applicability import prediction_not_applicable
+from src.app.services.prediction_applicability import (
+    lowest_bid_floor_terms,
+    prediction_not_applicable,
+)
 from src.app.services.sajeong_rate_stats import (
     DEFAULT_WINDOW_DAYS as SAJEONG_WINDOW_DAYS,
 )
@@ -67,6 +70,7 @@ from src.ml.model_registry import (
     predict_interval,
     predict_optimal_price_with_provenance,
 )
+from src.ml.prediction_api import apply_lowest_bid_floor
 
 logger = logging.getLogger(__name__)
 
@@ -490,13 +494,30 @@ def _prediction_section(
         interval_low = int(float(base_amount) * low / 100)
         interval_high = int(float(base_amount) * high / 100)
         # 구간은 분위 모델 출력의 중앙 기준이라 점 추정 모델과 독립입니다. 그래서
-        # 예측가가 구간 밖에 떨어질 수 있습니다(하한가로 자르는 코드는 없습니다).
+        # 예측가가 구간 밖에 떨어질 수 있습니다.
         # 화면에서 예측가와 나란히 보여 주므로 예측가를 포함하도록 넓혀 표기를
         # 일치시킵니다. AI 예측가 값 자체는 바꾸지 않습니다.
         if interval_low > ai_price:
             interval_low = ai_price
         if interval_high < ai_price:
             interval_high = ai_price
+
+    raw_data = getattr(bid, "raw_data", None)
+    raw_data = raw_data if isinstance(raw_data, dict) else {}
+    floor_method_code, floor_lwlt_rate = lowest_bid_floor_terms(raw_data)
+    floor_result = apply_lowest_bid_floor(
+        method_code=floor_method_code,
+        lwlt_rate=floor_lwlt_rate,
+        reference_amount=base_amount,
+        predicted_rate_percent=rate_percent,
+        optimal_price=ai_price,
+        price_low=interval_low,
+        price_high=interval_high,
+    )
+    ai_price = floor_result.optimal_price
+    rate_percent = floor_result.prediction_rate
+    interval_low = floor_result.price_low
+    interval_high = floor_result.price_high
 
     wrapper = ModelRegistry.get_model(outcome.actual_model)
     base_name = wrapper.get_display_name() if wrapper else outcome.actual_model
@@ -531,6 +552,11 @@ def _prediction_section(
         "interval_low_price": interval_low,
         "interval_high_price": interval_high,
         "formula_text": formula_text,
+        "floor_applied": floor_result.floor_applied,
+        "floor_rate": floor_result.floor_rate,
+        "floor_notice": floor_result.notice,
+        "raw_predicted_rate_percent": floor_result.raw_prediction_rate,
+        "raw_ai_price": floor_result.raw_optimal_price,
     }
 
 

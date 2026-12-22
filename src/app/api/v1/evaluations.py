@@ -2758,6 +2758,11 @@ def _recommend_prediction(
     wide_interval_warning = False
     lwlt_missing = False
     uncertainty_warning: str | None = None
+    floor_applied = False
+    floor_rate: float | None = None
+    floor_notice: str | None = None
+    raw_prediction_rate: float | None = None
+    raw_optimal_price: int | None = None
     try:
         response = predict_price_api(
             PredictPriceRequest(bid_id=bid.id, selected_model=selected_model, user_price=None),
@@ -2787,6 +2792,11 @@ def _recommend_prediction(
         wide_interval_warning = response.wide_interval_warning
         lwlt_missing = response.lwlt_missing
         uncertainty_warning = response.uncertainty_warning
+        floor_applied = response.floor_applied
+        floor_rate = response.floor_rate
+        floor_notice = response.floor_notice
+        raw_prediction_rate = response.raw_prediction_rate
+        raw_optimal_price = response.raw_optimal_price
 
     stats = lookup_institution_stats(_recommend_institution_features(bid), db)
     sample_count = int(stats.get("inst_sample_cnt", 0.0))
@@ -2809,6 +2819,11 @@ def _recommend_prediction(
         wide_interval_warning=wide_interval_warning,
         lwlt_missing=lwlt_missing,
         uncertainty_warning=uncertainty_warning,
+        floor_applied=floor_applied,
+        floor_rate=floor_rate,
+        floor_notice=floor_notice,
+        raw_prediction_rate=raw_prediction_rate,
+        raw_optimal_price=raw_optimal_price,
     )
 
 
