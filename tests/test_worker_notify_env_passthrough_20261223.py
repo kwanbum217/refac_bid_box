@@ -21,3 +21,14 @@ def test_worker_receives_notification_and_drift_settings(compose_name: str, key:
         item.split("=", 1) for item in compose["services"]["worker"]["environment"] if "=" in item
     )
     assert environment.get(key) == REQUIRED[key]
+
+
+@pytest.mark.parametrize("compose_name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_backup_service_receives_webhook_url_when_present(compose_name: str) -> None:
+    compose = yaml.safe_load((ROOT / compose_name).read_text(encoding="utf-8"))
+    backup = compose["services"].get("backup")
+    if backup is None:
+        assert compose_name == "docker-compose.yml"
+        return
+    environment = dict(item.split("=", 1) for item in backup["environment"] if "=" in item)
+    assert environment.get("MLOPS_WEBHOOK_URL") == REQUIRED["MLOPS_WEBHOOK_URL"]

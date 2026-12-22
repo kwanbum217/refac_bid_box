@@ -39,10 +39,13 @@ JOURNEY_COMMAND = [
 ]
 SCREENSHOT_DIR = Path("test-results")
 FAILED_OUTCOMES = frozenset({"failed", "error"})
+SKIPPED_OUTCOMES = frozenset({"skipped"})
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _VERBOSE_LINE_RE = re.compile(
     r"^(tests/[^\s]+::[^\s]+)\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b"
 )
+_SKIPPED_REASON_RE = re.compile(r"^\((?P<reason>.*?)\)")
+
 _OUTCOME_ALIASES = {
     "PASSED": "passed",
     "FAILED": "failed",
@@ -107,8 +110,30 @@ def parse_journey_outcomes(pytest_output: str) -> list[dict[str, str]]:
         if nodeid in seen:
             continue
         seen.add(nodeid)
-        journeys.append({"nodeid": nodeid, "outcome": _OUTCOME_ALIASES[status]})
+        journey = {"nodeid": nodeid, "outcome": _OUTCOME_ALIASES[status]}
+        if status == "SKIPPED":
+            remainder = raw_line.strip()[match.end() :].strip()
+            reason_match = _SKIPPED_REASON_RE.match(remainder)
+            if reason_match and reason_match.group("reason").strip():
+                journey["reason"] = reason_match.group("reason").strip()
+        journeys.append(journey)
     return journeys
+
+
+def summarize_journeys(journeys: Sequence[dict[str, str]]) -> dict[str, int]:
+    """여정 결과를 passed, failed, skipped, other 로 나눠 셉니다."""
+    counts = {"passed": 0, "failed": 0, "skipped": 0, "other": 0}
+    for journey in journeys:
+        outcome = journey.get("outcome")
+        if outcome == "passed":
+            counts["passed"] += 1
+        elif outcome in FAILED_OUTCOMES:
+            counts["failed"] += 1
+        elif outcome in SKIPPED_OUTCOMES:
+            counts["skipped"] += 1
+        else:
+            counts["other"] += 1
+    return counts
 
 
 def sanitize_artifact_name(name: str) -> str:
@@ -149,6 +174,7 @@ def build_evidence(
         "worktree_clean": worktree_clean,
         "executed_at": executed_at or datetime.datetime.now(datetime.UTC).isoformat(),
         "journeys": journeys,
+        "counts": summarize_journeys(journeys),
         "failure_screenshots": failure_screenshots(journeys),
         "exit_code": exit_code,
     }
@@ -221,12 +247,18 @@ def main(
         record=args.record,
         runner=runner,
     )
-    passed = sum(1 for j in evidence["journeys"] if j["outcome"] == "passed")
-    failed = len(evidence["journeys"]) - passed
+    counts = evidence.get("counts") or summarize_journeys(evidence["journeys"])
     print(
         f"[frontend-verify] exit_code={exit_code} journeys={len(evidence['journeys'])} "
-        f"passed={passed} failed={failed} evidence={target}"
+        f"passed={counts['passed']} failed={counts['failed']} "
+        f"skipped={counts['skipped']} other={counts['other']} evidence={target}"
     )
+    for journey in evidence["journeys"]:
+        if journey.get("outcome") not in SKIPPED_OUTCOMES:
+            continue
+        reason = journey.get("reason")
+        suffix = f" ({reason})" if reason else ""
+        print(f"[frontend-verify] skipped: {journey['nodeid']}{suffix}")
     return exit_code
 
 
