@@ -50,7 +50,7 @@ def _write_joblib_generation(path: Path, version: str, coefficient: float) -> No
     from src.ml.model_integrity import write_manifest
 
     path.mkdir(parents=True, exist_ok=True)
-    model = LinearRegression().fit([[0.0], [1.0]], [0.0, coefficient])
+    model = LinearRegression().fit(pd.DataFrame({"x": [0.0, 1.0]}), [0.0, coefficient])
     joblib.dump(model, path / "model.bin")
     (path / "metadata.json").write_text(
         json.dumps(
