@@ -665,6 +665,11 @@ async def test_retrain_success_record_summary_includes_category(monkeypatch):
     def fake_record(*_args: Any, **kwargs: Any) -> None:
         captured.update(kwargs)
 
+    monkeypatch.setattr(
+        retrain_task,
+        "_assess_retrain_freshness",
+        lambda *_a, **_k: {"should_skip": False, "reason": "fresh"},
+    )
     monkeypatch.setattr(retrain_task, "_build_training_dataset_thread", fake_build)
     monkeypatch.setattr(
         retrain_task, "_load_champion_metrics", lambda *_a, **_k: ("champ", {"rmse": 2.0})
