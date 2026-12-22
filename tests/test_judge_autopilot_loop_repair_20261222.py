@@ -293,9 +293,10 @@ def test_gate_rejection_is_not_retried_and_failure_is_logged(
     assert autopilot.context["notification_errors"]
 
 
-def test_transient_failure_stops_after_configured_retries(tmp_path: Path) -> None:
+def test_transient_failure_stops_after_configured_retries(tmp_path: Path, monkeypatch) -> None:
     from scripts.judge_autopilot import run_if_due
 
+    _clear_notification_env(monkeypatch)
     autopilot = _autopilot(tmp_path)
     autopilot.config["retry"] = {"max_retries": 2, "interval_seconds": 5}
     sleeps: list[float] = []
@@ -331,7 +332,7 @@ def test_transient_failure_stops_after_configured_retries(tmp_path: Path) -> Non
 def test_orca_notification_fallback_is_configurable(tmp_path: Path, monkeypatch) -> None:
     _clear_notification_env(monkeypatch)
     autopilot = _autopilot(tmp_path)
-    autopilot.config["notification"]["orca_notify"] = "term_test"
+    monkeypatch.setenv("JUDGE_AUTOPILOT_ORCA_NOTIFY", "term_test")
     commands: list[list[str]] = []
 
     def runner(argv, **kwargs):
