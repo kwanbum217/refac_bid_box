@@ -94,7 +94,9 @@
 
 | 검사 | 결과 |
 | --- | --- |
-| `python3 scripts/validate_doc_links.py --quiet` | 1344개 파일 링크 검증 통과 |
+| `python3 scripts/validate_doc_links.py --quiet` | 1345개 파일 링크 검증 통과 |
 | `python3 scripts/validate_doc_reality.py --json` | 새 어긋남 0건, 면제 기준 목록 7건, 문서 233개 검사 |
-| `python3 scripts/validate_agent_rules.py --quiet` | 통과 |
-| `uv run pytest tests/test_validate_doc_links.py tests/test_validate_doc_reality_20261222.py tests/test_validate_agent_rules.py -q` | 통과 |
+| `python3 scripts/validate_agent_rules.py --quiet` | 통과 (23/23 건) |
+| `uv run pytest tests/test_validate_doc_links.py tests/test_validate_doc_reality_20261222.py tests/test_validate_agent_rules.py -q` | 84 passed |
+
+기준 목록이 43건에서 7건으로 줄어 `tests/test_validate_doc_reality_20261222.py` 의 실제 저장소 검사 시험이 요구하던 `findings >= 20` 이 더 이상 성립하지 않게 되었습니다. 이 시험은 면제 기준 목록의 항목과 실제 검출 결과가 정확히 같고 `new_findings` 와 `stale_baseline` 이 모두 비어 있음을 단언하도록 갱신했습니다.

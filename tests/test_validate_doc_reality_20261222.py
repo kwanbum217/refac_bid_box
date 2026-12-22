@@ -291,5 +291,13 @@ def test_real_repo_scan_finishes_under_sixty_seconds_with_clean_baseline() -> No
     assert elapsed < 60.0, f"문서 전체 검사가 {elapsed:.2f}초 걸렸다"
     payload = json.loads(proc.stdout)
     assert payload["stats"]["scanned_docs"] >= 100
-    assert len(payload["findings"]) >= 20
+    waiver_keys = {
+        (item["category"], item["file"], item["target"])
+        for item in json.loads(baseline.read_text(encoding="utf-8"))["waivers"]
+    }
+    finding_keys = {
+        (item["category"], item["file"], item["target"]) for item in payload["findings"]
+    }
+    assert finding_keys == waiver_keys
+    assert len(finding_keys) > 0
     assert payload["new_findings"] == []
