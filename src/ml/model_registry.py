@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -45,6 +46,7 @@ from src.ml.serving_tree import (
     LIVE_FILENAME,
     LOCAL_LIVE_FILENAME,
     resolve_serving_tree,
+    serving_disk_state,
     serving_pointer_signature,
 )
 
@@ -81,6 +83,11 @@ CATEGORY_DEFAULT_MODELS = {
 
 DEFAULT_RATIO_MIN = 0.75
 DEFAULT_RATIO_MAX = 1.05
+RELOAD_RETRY_INTERVAL_SECONDS = 60.0
+
+
+def _now() -> float:
+    return time.monotonic()
 
 
 def _coerce_float(value, default=0.0):
@@ -249,6 +256,10 @@ def _preferred_model_for_features(features_dict):
 class ModelRegistry:
     _models: dict[str, Any] = {}
     _serving_signature: tuple[Any, ...] | None = None
+    _serving_state: tuple[Any, ...] | None = None
+    _last_load_attempt: float | None = None
+    _failed_model_ids: frozenset[str] = frozenset()
+    _quiet_failed_ids: frozenset[str] = frozenset()
     _load_lock = threading.RLock()
 
     @classmethod
@@ -277,13 +288,29 @@ class ModelRegistry:
         return serving_pointer_signature(Path(cls._get_model_root()), model_ids)
 
     @classmethod
+    def _disk_state(cls, disk_model_ids: list[str]) -> tuple[Any, ...]:
+        return serving_disk_state(Path(cls._get_model_root()), disk_model_ids)
+
+    @classmethod
+    def _retry_due(cls) -> bool:
+        last = cls._last_load_attempt
+        return last is None or (_now() - last) >= RELOAD_RETRY_INTERVAL_SECONDS
+
+    @classmethod
     def _sync_registry(cls, force=False):
+        if force:
+            cls.load_all_models(force=True)
+            return
         disk_model_ids = cls._discover_model_ids_on_disk()
+        state = cls._disk_state(disk_model_ids)
+        if state != cls._serving_state:
+            cls.load_all_models()
+            return
         loaded_model_ids = sorted(cls._models.keys())
-        signature = cls._serving_pointer_signature(disk_model_ids)
-        pointer_changed = loaded_model_ids == disk_model_ids and signature != cls._serving_signature
-        if force or disk_model_ids != loaded_model_ids or pointer_changed:
-            cls.load_all_models(force=force or pointer_changed)
+        if loaded_model_ids == disk_model_ids and not cls._failed_model_ids:
+            return
+        if cls._retry_due():
+            cls.load_all_models()
 
     @classmethod
     def discover_models(cls, registry: dict[str, Any] | None = None):
@@ -333,7 +360,8 @@ class ModelRegistry:
                     wrapper = JoblibModelWrapper(model_dir, metadata)
                 cls._register(model_id, wrapper, registry=registry)
             except Exception as exc:
-                logger.error("모델 로드 오류 (%s): %s", model_id, exc)
+                if model_id not in cls._quiet_failed_ids:
+                    logger.error("모델 로드 오류 (%s): %s", model_id, exc)
 
     @classmethod
     def _register(cls, model_id, wrapper, registry: dict[str, Any] | None = None):
@@ -373,23 +401,34 @@ class ModelRegistry:
         with cls._load_lock:
             disk_model_ids = cls._discover_model_ids_on_disk()
             signature = cls._serving_pointer_signature(disk_model_ids)
-            if (
-                not force
-                and disk_model_ids == sorted(cls._models.keys())
-                and signature == cls._serving_signature
-            ):
-                return len(cls._models)
+            state = cls._disk_state(disk_model_ids)
+            if not force and state == cls._serving_state:
+                if not cls._failed_model_ids and disk_model_ids == sorted(cls._models.keys()):
+                    return len(cls._models)
+                if not cls._retry_due():
+                    return len(cls._models)
 
             candidate: dict[str, Any] = {}
-            cls.discover_models(registry=candidate)
+            cls._last_load_attempt = _now()
+            cls._quiet_failed_ids = (
+                cls._failed_model_ids if state == cls._serving_state else frozenset()
+            )
+            try:
+                cls.discover_models(registry=candidate)
+            finally:
+                cls._quiet_failed_ids = frozenset()
             if os.getenv("SKIP_MODEL_LOAD", "false").lower() == "true":
                 cls._models = candidate
                 cls._serving_signature = signature
+                cls._serving_state = state
+                cls._failed_model_ids = frozenset()
                 return len(candidate)
             failed = sorted(set(disk_model_ids) - set(candidate))
             if failed and cls._models:
-                # 포인터가 다시 바뀔 때까지 요청마다 전체 재로드를 되풀이하지 않습니다.
+                # 상태가 그대로면 최소 간격 전까지 요청마다 재로드를 되풀이하지 않습니다.
                 cls._serving_signature = signature
+                cls._serving_state = state
+                cls._failed_model_ids = frozenset(failed)
                 logger.warning(
                     "모델 재로드 실패로 기존 모델을 유지합니다 (실패=%s, 유지=%s)",
                     failed,
@@ -398,6 +437,8 @@ class ModelRegistry:
                 return len(cls._models)
             cls._models = candidate
             cls._serving_signature = signature
+            cls._serving_state = state
+            cls._failed_model_ids = frozenset(failed)
             return len(candidate)
 
     @classmethod
@@ -464,7 +505,7 @@ class ModelRegistry:
         resolved_id = _resolve_model_id(model_id)
         cls._sync_registry()
         if resolved_id not in cls._models:
-            cls._sync_registry(force=True)
+            cls._sync_registry()
         return cls._models.get(resolved_id)
 
     @classmethod
