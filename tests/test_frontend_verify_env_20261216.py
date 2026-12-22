@@ -390,8 +390,7 @@ def test_runner_records_journeys_screenshots_tree_clean_and_single_attempt(
 
     assert exit_code == 1
     assert len(pytest_calls) == 1, "실패한 여정을 재실행하면 안 됩니다"
-    assert "tests/e2e/test_core4_journey.py" in pytest_calls[0]
-    assert "tests/e2e/test_react_spa.py" in pytest_calls[0]
+    assert "tests/e2e" in pytest_calls[0], "pytest 명령에 tests/e2e 디렉터리가 있어야 합니다"
     assert evidence["schema"] == "FRONTEND_VERIFY_V1"
     assert evidence["commit"] == head
     assert evidence["tree"] == tree
@@ -422,13 +421,16 @@ def test_runner_records_dirty_worktree_as_false(
     repo = _init_repo(tmp_path)
     (repo / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
     output = "tests/e2e/test_react_spa.py::test_react_spa_dashboard_renders PASSED [100%]\n"
-    exit_code, evidence, _ = _run_runner_test(
+    exit_code, evidence, calls = _run_runner_test(
         repo, monkeypatch, pytest_output=output, pytest_returncode=0
     )
 
+    pytest_calls = [call for call in calls if "pytest" in call]
     assert exit_code == 0
     assert evidence["worktree_clean"] is False
     assert evidence["exit_code"] == 0
+    assert len(pytest_calls) == 1
+    assert "tests/e2e" in pytest_calls[0], "pytest 명령에 tests/e2e 디렉터리가 있어야 합니다"
     assert evidence["journeys"] == [
         {
             "nodeid": "tests/e2e/test_react_spa.py::test_react_spa_dashboard_renders",

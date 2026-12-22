@@ -82,7 +82,7 @@ unset DEMO_MEMBER_PASSWORD
 uv run python scripts/frontend_verify.py
 ```
 
-- `tests/e2e/test_core4_journey.py`와 `tests/e2e/test_react_spa.py`를 정확히 한 번 실행하고 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 증거를 남깁니다.
+- `tests/e2e` 의 여정 전체를 정확히 한 번 실행하고(새 여정 파일은 자동으로 포함) `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 증거를 남깁니다.
 - 각 여정의 `nodeid`와 `outcome`, 실패 스크린샷 경로, `commit`, `tree`, `worktree_clean`, `executed_at`, `exit_code`가 기록됩니다.
 - 실패를 재시도하지 않습니다. 실패한 여정이 있으면 `exit_code`는 0이 아니며 증거에는 실패 `outcome`이 그대로 남습니다.
 

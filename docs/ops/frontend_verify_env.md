@@ -111,7 +111,7 @@ React Router를 쓰지 않으므로 직행 URL은 진입점 `/` 하나뿐입니�
 
 | 항목 | 정본 | 규칙 |
 | --- | --- | --- |
-| 브라우저 여정 실행기 | `scripts/frontend_verify.py` | `tests/e2e/test_core4_journey.py`와 `tests/e2e/test_react_spa.py`를 한 번만 실행합니다. 재시도하지 않으며 결과를 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 스키마로 남깁니다. |
+| 브라우저 여정 실행기 | `scripts/frontend_verify.py` | `tests/e2e` 의 여정 전체를 한 번만 실행합니다. 새 여정 파일은 자동으로 포함됩니다. 재시도하지 않으며 결과를 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 스키마로 남깁니다. |
 | 증거 필드 | `scripts/frontend_verify.py` | `commit`, `tree`, `worktree_clean`, `executed_at`, 여정별 `nodeid`·`outcome`, `failure_screenshots`, `exit_code` |
 | 공통 증거 공유 | `scripts/frontend_verify.py --record` | `git rev-parse --git-common-dir` 기준 `.cache/frontend_verify_evidence.json`에도 같은 증거를 씁니다. 여러 워크트리의 main 병합 게이트가 같은 파일을 봅니다. |
 | 병합 게이트 | `scripts/premerge_frontend_verify_gate.py` | `main` 대상에서 `MERGE_HEAD`가 있으면 commit source가 `merge`가 아니거나 누락돼도(예: `git commit -m`으로 병합 마무리) 병합으로 보고 검사합니다. 화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`, `src/app/main.py`)가 바뀌면 공통 증거의 `tree`가 `MERGE_HEAD`의 tree와 정확히 같고 `exit_code`가 0이며 `worktree_clean`이 `true`이고 `journeys`가 비어 있지 않으며 모든 여정 `outcome`이 `passed`일 때만 통과합니다. 증거 없음·tree 불일치·비정상 종료·dirty 트리·빈 여정·`passed`가 아닌 여정은 거부합니다. `MERGE_HEAD`가 없는 일반 커밋은 즉시 통과합니다. |
