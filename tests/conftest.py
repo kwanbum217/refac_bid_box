@@ -399,7 +399,7 @@ def _isolate_catboost_train_dir(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_verification_records(tmp_path):
+def _isolate_verification_records(tmp_path_factory):
     """검증 기록이 시험 중 실제 저장소 .cache/verification_records 대신 임시 폴더로 가게 합니다.
 
     2026-12-23 전량 시험에서 게이트 3 시험이 Path(".") 실제 저장소를 대상으로 mocked
@@ -407,12 +407,14 @@ def _isolate_verification_records(tmp_path):
     PYTEST_CURRENT_TEST 가 없어 이 지정 수단이 무시되므로 운영 재사용 조건은 바꾸지
     않습니다. 테스트가 monkeypatch.undo() 를 불러도 격리가 풀리지 않도록 전용
     MonkeyPatch 인스턴스를 씁니다. 자식 프로세스에도 환경변수로 상속됩니다.
+
+    2026-12-23 반려: 기록 폴더를 시험의 tmp_path 안에 두면 tmp_path 가 비어 있어야
+    한다는 다른 시험이 실패했습니다. tmp_path 밖에 시험마다 별도 폴더를 만듭니다.
     """
     from pathlib import Path
 
     project_root = Path(__file__).resolve().parent.parent
-    records_dir = tmp_path / "verification_records"
-    records_dir.mkdir(parents=True, exist_ok=True)
+    records_dir = tmp_path_factory.mktemp("verification_records")
     patcher = pytest.MonkeyPatch()
     patcher.setenv("ORCA_TEST_VERIFICATION_RECORDS_DIR", str(records_dir))
     patcher.setenv("ORCA_TEST_VERIFICATION_RECORDS_REPO", str(project_root))

@@ -119,3 +119,29 @@ def test_records_override_is_ignored_outside_pytest_process(tmp_path: Path):
     )
     assert (repo / ".cache" / "verification_records" / f"{tree}.json").is_file()
     assert not (override_dir / f"{tree}.json").exists()
+
+
+_SEEN_RECORDS_DIRS: set[Path] = set()
+
+
+def _current_records_dir() -> Path:
+    raw = os.environ.get("ORCA_TEST_VERIFICATION_RECORDS_DIR", "")
+    assert raw, "검증 기록 격리 픽스처가 활성화되지 않았습니다"
+    current = Path(raw).resolve()
+    assert current.is_dir(), "검증 기록 임시 폴더가 만들어지지 않았습니다"
+    assert current not in _SEEN_RECORDS_DIRS, "시험마다 다른 기록 폴더를 써야 합니다"
+    _SEEN_RECORDS_DIRS.add(current)
+    return current
+
+
+def test_conftest_fixture_leaves_test_tmp_path_empty(tmp_path: Path):
+    records_dir = _current_records_dir()
+    assert list(tmp_path.iterdir()) == []
+    assert tmp_path.resolve() not in records_dir.parents
+    assert records_dir != tmp_path.resolve()
+
+
+def test_conftest_fixture_uses_distinct_records_dir_per_test(tmp_path: Path):
+    records_dir = _current_records_dir()
+    assert list(tmp_path.iterdir()) == []
+    assert tmp_path.resolve() not in records_dir.parents
