@@ -333,8 +333,11 @@ def test_resolve_base_amount_fallback_on_missing_table(isolated_db) -> None:
         isolated_db, notice_no="FALLBACK-006", budget=150_000_000, presmpt=120_000_000
     )
 
-    # 표가 있을 때 조회
-    resolution = resolve_base_amount(isolated_db, bid)
+    # 결정 결과는 공고 객체에 저장되므로, 표가 있을 때의 조회는 다른 공고로 한다
+    before_drop = _create_bid(
+        isolated_db, notice_no="FALLBACK-006-A", budget=150_000_000, presmpt=120_000_000
+    )
+    resolution = resolve_base_amount(isolated_db, before_drop)
     assert resolution.source == "budget"
     assert resolution.amount == 150_000_000
 
