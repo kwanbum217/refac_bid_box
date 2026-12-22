@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# 같은 브랜치에 새 실행이 들어오면 이전 실행을 취소합니다. main 실행은 취소하지 않습니다.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   supply-chain:
     name: 공급망 보안 검증
@@ -386,9 +391,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 배포 런타임은 python:3.11-slim(Linux)입니다. ubuntu 를 빼면 실제
-        # 운영 플랫폼에서 backend 테스트가 한 번도 돌지 않습니다.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows 와 ubuntu 3.11 은 cross-platform-test-shards 조각 matrix 가 맡습니다.
+        # 나머지 플랫폼은 한 번에 전량 시험을 실행해 커버리지와 파일별 게이트를 측정합니다.
+        os: [macos-latest]
         python-version: ['3.11']
         # pyproject 의 requires-python 은 >=3.11,<3.14 입니다. 선언한 상한까지
         # 실제로 검증하기 위해 배포 플랫폼인 ubuntu 에서 3.12, 3.13 을 함께 돌립니다.
@@ -1115,6 +1120,181 @@ jobs:
       # 공고의 인용이 비는지 합성 문장으로 좁게 확인합니다.
       - name: Run reclassification quote selection tests
         run: uv run pytest tests/test_reclass_quote_selection_20261204.py -q -p no:cacheprovider
+
+      # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
+      # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
+      # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
+      # data/benchmarks/perf_unit_baseline.json 과 대조하는 별도 층위다.
+      # wall-clock 은 판정에 쓰지 않으므로 러너 성능 편차의 영향이 없다.
+      # windows·macOS 에서는 실행하지 않는다(ubuntu 전용 게이트).
+      - name: Run unit performance gate
+        if: runner.os == 'Linux'
+        env:
+          # src/ml/model_registry.py 가 "true" 문자열로만 인정한다.
+          SKIP_MODEL_LOAD: 'true'
+        run: uv run pytest tests/test_perf_unit_gate.py tests/test_home_context_query_count.py tests/test_benchmark_home_recent_selection.py tests/test_bid_result_serialization_batch.py -q -p no:cacheprovider
+
+      # G1 데이터 무손실 운영 도구 3종(verify_migration, backup_recovery, promote_model) 개별 커버리지 게이트.
+      # src 전체 게이트 80% 를 희석시키지 않기 위해 별도로 측정하며, 각 도구별 fail_under 를 엄격하게 검증합니다.
+      - name: Run G1 scripts individual coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_g1_reconciliation.py tests/test_g1_schema_signature.py tests/test_restore_drill.py tests/test_restore_drill_docs.py tests/test_verify_migration.py tests/test_verify_migration_fail_closed.py tests/test_verify_migration_serving_generation.py tests/test_backup_fail_closed.py tests/test_backup_recovery.py tests/test_backup_recovery_split.py tests/test_backup_schedule.py tests/test_restore_drill_freshness.py tests/test_promotion_cli.py tests/test_promotion_evidence_binding.py tests/test_promotion_gate.py --cov=scripts.verify_migration --cov=scripts.backup_recovery --cov=scripts.promote_model --cov-fail-under=0 --cov-report=term-missing
+          uv run coverage report --include="*verify_migration.py" --fail-under=70
+          uv run coverage report --include="*backup_recovery.py" --fail-under=80
+          uv run coverage report --include="*promote_model.py" --fail-under=85
+
+      # Orca 조율 도구 6종과 무테스트였던 2종(orca_forbidden_artifacts, orca_codex_launch)
+      # 개별 커버리지 게이트. src 전역 게이트 80% 판정 대상에 scripts 가 섞이지 않도록
+      # G1 3종과 마찬가지로 대상 테스트만 별도 측정하고, 각 도구별 fail_under 로 판정합니다.
+      # 하한 실측값은 docs/analysis/ci_gate_designs_20260927.md 4장과
+      # pyproject.toml [tool.scripts_coverage_gate.thresholds] 주석을 참조합니다.
+      - name: Run orca scripts individual coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_orca_taskctl.py tests/test_orca_taskctl_coordinator_capsule.py tests/test_orca_worker_done_guard.py tests/test_orca_worker_done_gate.py tests/test_orca_identity_sanitize_20261129.py tests/test_orca_contract.py tests/test_ci_path_separator_regression.py tests/test_orca_model_router.py tests/test_orca_level1_gate.py tests/test_orca_gate11_fail_pass.py tests/test_orca_gate11_backfill.py tests/test_orca_command_reality_gate.py tests/test_orca_forbidden_lockfile_gate.py tests/test_orca_auto_approve.py tests/test_orca_auto_approve_expanded.py tests/test_orca_auto_approve_attach.py tests/test_orca_auto_approve_path_confine.py tests/test_validate_agent_rules.py tests/test_benchmark_provenance.py tests/test_cpu_utilization_metric.py tests/test_benchmark_arq_throughput.py tests/test_orca_forbidden_artifacts.py tests/test_orca_codex_launch.py tests/test_orca_worker_permission_policy.py tests/test_measurement_quiet_guard_20261129.py --cov=scripts.orca_taskctl --cov=scripts.measurement_quiet_guard --cov=scripts.orca_model_router --cov=scripts.orca_level1_gate --cov=scripts.orca_auto_approve --cov=scripts.validate_agent_rules --cov=scripts.benchmark_provenance --cov=scripts.orca_forbidden_artifacts --cov=scripts.orca_codex_launch --cov-fail-under=0 --cov-report=term-missing
+          uv run coverage report --include="*orca_taskctl.py" --fail-under=78
+          uv run coverage report --include="*orca_model_router.py" --fail-under=84
+          uv run coverage report --include="*orca_level1_gate.py" --fail-under=74
+          uv run coverage report --include="*orca_auto_approve.py" --fail-under=83
+          uv run coverage report --include="*validate_agent_rules.py" --fail-under=83
+          uv run coverage report --include="*benchmark_provenance.py" --fail-under=80
+          uv run coverage report --include="*orca_forbidden_artifacts.py" --fail-under=98
+          uv run coverage report --include="*orca_codex_launch.py" --fail-under=96
+
+      # 과거 공고(P2 명세) 이력 레지스트리 생성·대응 스크립트 2종 개별 커버리지 게이트.
+      # src 전역 게이트 80% 판정 대상에 scripts 가 섞이지 않도록 G1·orca 3종과 같은 방식으로
+      # 대상 테스트만 별도 측정하고, 도구별 fail_under 로 판정합니다.
+      # 하한은 워크트리 실측값(build_pps_history_rules 98.15, map_past_criteria_to_rules 85.71)
+      # 에서 2%p 뺀 값을 버림으로 고정했습니다.
+      - name: Run history registry scripts coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_evaluation_rules_history.py tests/test_map_past_criteria_to_rules.py --cov=scripts.build_pps_history_rules --cov=scripts.map_past_criteria_to_rules --cov-fail-under=0 --cov-report=term-missing -p no:cacheprovider
+          uv run coverage report --include="*build_pps_history_rules.py" --fail-under=96
+          uv run coverage report --include="*map_past_criteria_to_rules.py" --fail-under=83
+
+  cross-platform-test-shards:
+    name: Test shard (${{ matrix.os }}, py${{ matrix.python-version }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 조각 하나가 실패해도 다른 조각 결과를 모두 받아 누락 대조를 수행합니다.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.11']
+        shard: [unit-0, unit-1, unit-2, unit-3, unit-4, unit-5, mysql]
+    env:
+      PYTHONUTF8: 1
+      PYTHONPATH: .
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. 그런데 uv run 은
+      # 기본 그룹(dev, lint)을 기준으로 환경을 재동기화하므로, 그대로 두면 시험 실행
+      # 직전에 actionlint-py 소스 빌드와 GitHub 릴리스 자산 다운로드가 다시 일어납니다.
+      UV_NO_SYNC: 1
+      CI_SHARD_ID: ${{ matrix.shard }}
+      CI_SHARD_RESULT_PATH: shard-results/shard-result-${{ matrix.shard }}.json
+      COVERAGE_FILE: coverage/shard-${{ matrix.shard }}.coverage
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
+
+      - name: Install dependencies
+        run: uv sync --no-group lint
+
+      - name: Prepare shard output directories
+        shell: bash
+        run: mkdir -p coverage shard-results
+
+      - name: Plan shard targets
+        run: uv run python scripts/ci_shard_tests.py plan --suite cross-platform --shard "${{ matrix.shard }}" --output shard-targets.txt
+
+      - name: Run shard pytest
+        shell: bash
+        run: |
+          mapfile -t TARGETS < shard-targets.txt
+          test "${#TARGETS[@]}" -gt 0
+          uv run pytest -q -n 0 -m "not data_assets and not e2e" --cov=src --cov-report= --cov-fail-under=0 --durations=25 -p no:cacheprovider -p scripts.ci_shard_tests "${TARGETS[@]}"
+
+      - name: Upload shard result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shard-result-${{ matrix.os }}-${{ matrix.shard }}
+          path: shard-results/shard-result-${{ matrix.shard }}.json
+          if-no-files-found: error
+
+      - name: Upload shard coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shard-coverage-${{ matrix.os }}-${{ matrix.shard }}
+          path: coverage/shard-${{ matrix.shard }}.coverage
+          if-no-files-found: error
+
+  cross-platform-test-verify:
+    name: Test shard verify (${{ matrix.os }}, py${{ matrix.python-version }})
+    needs: cross-platform-test-shards
+    if: always()
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.11']
+    env:
+      PYTHONUTF8: 1
+      PYTHONPATH: .
+      UV_NO_SYNC: 1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
+
+      - name: Install dependencies
+        run: uv sync --no-group lint
+
+      - name: Download shard results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shard-result-${{ matrix.os }}-*
+          path: shard-results
+          merge-multiple: true
+
+      - name: Download shard coverage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shard-coverage-${{ matrix.os }}-*
+          path: coverage-artifacts
+          merge-multiple: true
+
+      - name: Collect full suite test list
+        shell: bash
+        run: uv run pytest tests/ -q -m "not data_assets and not e2e" --collect-only -p no:cacheprovider > collected-tests.txt
+
+      - name: Verify shard coverage of collected tests
+        shell: bash
+        run: uv run python scripts/ci_shard_tests.py verify --collection-file collected-tests.txt --results-dir shard-results --shard-ids unit-0 unit-1 unit-2 unit-3 unit-4 unit-5 mysql --summary-file shard-summary.md
+
+      - name: Combine shard coverage and enforce 80 percent
+        shell: bash
+        run: |
+          mkdir -p coverage
+          for file in coverage-artifacts/*.coverage; do
+            base="$(basename "$file" .coverage)"
+            cp "$file" "coverage/.coverage.$base"
+          done
+          uv run coverage combine coverage
+          uv run coverage report --fail-under=80 --show-missing
 
       # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
       # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에

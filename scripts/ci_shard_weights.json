@@ -4,7 +4,8 @@
   "source": [
     "2026-12-22 GitHub Actions run 51007585936 조각 artifact 의 file_durations 실측값(초)",
     "측정되지 않은 data_assets 제외 파일 2건은 이전 추정값 유지",
-    "tests/test_retrain_pipeline_e2e.py 는 시험 단위 실측값(split_nodes)"
+    "tests/test_retrain_pipeline_e2e.py 는 시험 단위 실측값(split_nodes)",
+    "tests/test_ci_shards_official_20261222.py 는 공식 CI 조각 회귀 시험 추가 시점의 추정값(0.5초)"
   ],
   "weights": {
     "tests/e2e/test_core4_journey.py": 11.7823,
@@ -187,6 +188,7 @@
     "tests/test_ci_release_download_hardening_20261201.py": 0.5326,
     "tests/test_ci_repair_20261220.py": 0.3412,
     "tests/test_ci_shard_tests_20261222.py": 6.0068,
+    "tests/test_ci_shards_official_20261222.py": 0.5,
     "tests/test_ci_test_job_no_lint_resync_20261202.py": 0.2117,
     "tests/test_classify_band_regime.py": 0.093,
     "tests/test_cline_stall_guard_20261215.py": 0.7595,

@@ -1,37 +1,46 @@
-# 전량 시험 GitHub Actions 8조각 시험 워크플로
+# 전량 시험 8조각 도구와 공식 CI 적용
 
 > **작성일**: 2026-12-22
-> **상태**: 시험용 (병합 게이트 미적용)
-> **워크플로**: [`.github/workflows/full-suite-shards.yml`](../../.github/workflows/full-suite-shards.yml)
+> **상태**: 공식 `ci.yml` 적용 (Windows·ubuntu 3.11 전량 시험 조각화)
+> **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
 > **스크립트**: [`scripts/ci_shard_tests.py`](../../scripts/ci_shard_tests.py)
 > **가중치**: [`scripts/ci_shard_weights.json`](../../scripts/ci_shard_weights.json)
-> **회귀 시험**: [`tests/test_ci_shard_tests_20261222.py`](../../tests/test_ci_shard_tests_20261222.py)
+> **회귀 시험**: [`tests/test_ci_shard_tests_20261222.py`](../../tests/test_ci_shard_tests_20261222.py),
+> [`tests/test_ci_shards_official_20261222.py`](../../tests/test_ci_shards_official_20261222.py)
 
 ---
 
-## 1. 목적
+## 1. 목적과 현재 상태
 
-이 Mac 에서 전량 시험을 없앨 수 있는지 판단하기 위한 시험용 워크플로입니다.
-전량 시험을 GitHub Actions 에서 8개 조각으로 나눠 동시에 실행하고, 실행 시간과
-로컬 전량 시험 대비 빠지거나 겹친 시험이 없는지를 측정합니다.
+main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 가까이 걸렸고,
+로컬 병합 게이트는 Mac 에서만 돌아 Windows 에서 자주 깨지는 `scripts/orca_*` 도구
+시험이 병합 뒤에야 드러났습니다. 이제 공식 `.github/workflows/ci.yml` 이
+`cross-platform-test` 의 Windows 와 ubuntu 3.11 전량 시험을 조각 matrix 로 나눠
+빠르게 실행하고, 누락·중복 대조와 합산 커버리지 게이트까지 작업 브랜치 푸시마다
+수행합니다.
 
-기존 `.github/workflows/ci.yml` 과 병합 게이트(`scripts/ci_main_status_gate.py`,
-`scripts/premerge_full_suite_gate.py`)는 바꾸지 않습니다.
+시험용으로 쓰던 `.github/workflows/full-suite-shards.yml` 은 공식 CI 로 옮긴 뒤
+삭제했습니다. `scripts/ci_shard_tests.py` 는 두 가지 묶음을 지원합니다.
+
+| 묶음 | 조각 | 대상 |
+| --- | --- | --- |
+| `full` (기본) | 8개 (`unit-0`~`unit-5`, `mysql`, `e2e`) | `pytest tests/ -m "not data_assets"` 전체 |
+| `cross-platform` | 7개 (`unit-0`~`unit-5`, `mysql`) | `cross-platform-test` 와 같은 `-m "not data_assets and not e2e"` |
 
 ---
 
-## 2. 트리거와 권한
+## 2. 트리거·권한·동시성
 
 | 항목 | 값 |
 | --- | --- |
-| 트리거 | `push` 의 `kwanbum217/ci-shard-trial-1222` 브랜치 하나만 |
-| 권한 | `permissions: contents: read` (작업 단위 추가 권한 없음) |
+| 트리거 | 임의 브랜치 `push` (`branches: ['**']`), `main` 대상 `pull_request` |
+| 권한 | 기본 `permissions: contents: read` (쓰기 권한이 필요한 잡만 잡 단위로 부여) |
 | 비밀값 | 사용하지 않음 (`secrets.` 참조 없음) |
-| 커버리지/개별 재실행 | 넣지 않음 |
+| 동시성 | `concurrency.group: ci-${{ github.workflow }}-${{ github.ref }}` |
+| 취소 규칙 | `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` — 같은 브랜치의 이전 실행만 취소하고 main 실행은 취소하지 않음 |
 
-외부 action 은 `ci.yml` 이 이미 쓰는 커밋 해시만 사용합니다. `actions/download-artifact`
-는 `ci.yml` 에 없어 코디네이터 승인(2026-12-22)을 받아 `v4.3.0` 커밋 해시
-`d3f86a106a0bac45b974a628896c90dbdf5c8093` 으로 고정했고 이 워크플로에서만 씁니다.
+외부 action 은 모두 커밋 해시로 고정합니다. `actions/download-artifact` 는 코디네이터
+승인(2026-12-22)을 받아 `v4.3.0` 커밋 해시를 씁니다.
 
 | action | 고정 커밋 해시 |
 | --- | --- |
@@ -44,155 +53,147 @@
 
 ---
 
-## 3. 8개 조각 구성
+## 3. 조각 구성
+
+### 3.1 공식 CI 의 cross-platform 조각
+
+`cross-platform-test-shards` 작업이 `ubuntu-latest`·`windows-latest` × python 3.11 ×
+7개 조각(`unit-0`~`unit-5`, `mysql`)으로 돕니다. 각 조각은 `-n 0` 직렬로 실행하고
+`scripts/ci_shard_tests.py` pytest plugin 으로 결과 JSON(`shard-result-<조각>.json`)을
+남깁니다. 실행 명령은 기존 `cross-platform-test` 와 같은
+`-m "not data_assets and not e2e"` 이며, `tests/e2e/` 파일은 계획 단계에서 제외합니다.
+`mysql` 조각은 기존과 같이 `MYSQL_TEST_URL` 없이 해당 파일을 실행해 환경 의존 시험을
+건너뜁니다.
+
+- 단위 조각은 `scripts/ci_shard_tests.py plan --suite cross-platform` 이 파일 단위로
+  결정적으로 균형 배분합니다. 무거운 순서로 정렬해 가장 적게 쌓인 조각에 넣고, 모든
+  시험 파일은 정확히 한 조각에 들어갑니다.
+- `tests/test_retrain_pipeline_e2e.py` 만 시험 단위(`파일::함수`)로 나눕니다.
+- 가중치가 없는 새 시험 파일은 가중치 중앙값으로 배분합니다.
+- 각 조각은 `--cov=src --cov-report= --cov-fail-under=0` 으로 커버리지 데이터
+  (`coverage/shard-<조각>.coverage`)를 남기고 `if: always()` 로 결과·커버리지 artifact 를
+  올립니다. 조각별 커버리지 하한은 적용하지 않고 아래 합산 게이트에서 판정합니다.
+
+### 3.2 유지되는 `cross-platform-test`
+
+`cross-platform-test` 작업은 `macos-latest`(3.11)와 `ubuntu-latest`(3.12, 3.13)을
+그대로 전량 실행하며 기존 `Run pytest (SQLite in-memory with coverage)`,
+`--cov-fail-under=80`, 파일별 커버리지 게이트를 유지합니다.
+
+### 3.3 `full` 8조각 계획
 
 | 조각 | 실행 내용 | 비고 |
 | --- | --- | --- |
 | `unit-0` ~ `unit-5` | 가중치 균형 배분된 시험 파일 | 6개 조각, 각 조각 `-n 0` 직렬 |
-| `mysql` | `MYSQL_TEST_URL` 스키마 통과가 확인된 7개 파일 | `ci.yml` `mysql-ngram-integration` 과 같은 MySQL 8 이미지·초기화 |
-| `e2e` | `tests/e2e/` 시험 파일 전체 | Playwright Chromium + 프런트엔드 빌드 |
+| `mysql` | `MYSQL_TEST_URL` 스키마 통과가 확인된 7개 파일 | `MYSQL_SHARD_FILES` 허용 목록 |
+| `e2e` | `tests/e2e/` 시험 파일 전체 | 공식 CI 에서는 별도 `e2e-browser-test` 가 담당 |
 
-- 조각 수는 정확히 8개입니다(`SHARD_IDS`).
-- 단위 조각은 `scripts/ci_shard_tests.py plan` 이 파일 단위로 결정적으로 배분합니다.
-  무거운 순서(`-weight`, 대상 경로)로 정렬해 가장 적게 쌓인 조각에 넣고, 동률이면
-  조각 ID 순서를 씁니다. 모든 시험 파일은 정확히 한 조각에 들어갑니다.
-- `tests/test_retrain_pipeline_e2e.py` 만 시험 단위(`파일::함수`)로 나눕니다. 이 파일은
-  CI 에서 한 파일이 2분을 넘습니다. 파일 안에 모듈 범위 픽스처가 없고 `isolated_db`
-  같은 공용 픽스처는 함수 범위임을 확인했습니다(파일 자체는 고치지 않음).
-- 가중치가 없는 새 시험 파일은 가중치 중앙값으로 배분합니다.
-- MySQL·E2E 파일은 가중치 균형 대상이 아니라 각각 전용 조각으로 보냅니다.
-- `mysql` 조각 파일은 `MYSQL_SHARD_FILES` 허용 목록으로 고정합니다. `mysql_integration`
-  표지가 있어도 `MYSQL_TEST_URL` 초기 스키마에 필요한 열이 없어 실패하는
-  `tests/test_rag_parallel_aggregates.py` 는 넣지 않고, 환경변수 없는 단위 조각에서
-  건너뛰게 둡니다. 허용 목록에 없는 새 표지 파일도 단위 조각으로 보내 기본값을
-  안전하게 유지합니다.
-- 각 조각은 `CI_SHARD_RESULT_PATH` 로 결과 JSON 을 남기고, `if: always()` 로 artifact 에
-  올립니다. 조각이 취소되거나 결과 파일이 없으면 artifact 가 없어집니다.
+`full` 묶음은 시험 도구의 기본값으로 남아 있고, 로컬 계획 확인과 회귀 시험에서 씁니다.
+`tests/test_rag_parallel_aggregates.py` 는 `ngram_mysql_init.sql` 에 없는 열을 요구해
+`mysql` 허용 목록에서 빠져 있고 환경변수 없는 단위 조각에서 건너뜁니다.
 
 ---
 
-## 4. 가중치 출처와 갱신
+## 4. 누락·중복 대조와 커버리지 합산
 
-`scripts/ci_shard_weights.json` 의 `weights` 값은 첫 CI 실행 실측값입니다.
+`cross-platform-test-verify` 작업이 `needs: cross-platform-test-shards` 와
+`if: always()` 로 플랫폼별로 실행됩니다.
 
-| 출처 | 사용 방식 |
+1. 해당 플랫폼의 `shard-result-<플랫폼>-*` artifact 를 모두 내려받습니다.
+2. `uv run pytest tests/ -q -m "not data_assets and not e2e" --collect-only` 로 전체
+   시험 ID 를 수집합니다.
+3. `scripts/ci_shard_tests.py verify --shard-ids unit-0 ... mysql` 이 결과와 전체 목록을
+   대조합니다. 결과 파일이 없거나 `complete != true`, 빠진 시험, 중복 실행, 목록 밖
+   시험이 하나라도 있으면 작업이 실패합니다.
+4. `shard-coverage-<플랫폼>-*` artifact 를 `coverage/.coverage.<조각>` 로 모아
+   `coverage combine coverage` 후 `coverage report --fail-under=80 --show-missing` 으로
+   기존과 같은 총 커버리지 80% 기준을 검사합니다.
+5. 기존 파일별 커버리지 게이트(`Run G1 scripts individual coverage gate`,
+   `Run orca scripts individual coverage gate`, `Run history registry scripts coverage gate`)를
+   `cross-platform-test` 와 같은 명령·같은 하한으로 실행합니다. Linux 성능 게이트도
+   같은 조건(`runner.os == 'Linux'`)으로 유지합니다.
+
+---
+
+## 5. 병합 전 Windows 시험 포착
+
+`ci.yml` 은 모든 브랜치 `push` 에서 실행되고 조각 matrix 에 `windows-latest` 가
+포함되므로, Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
+(`tests/test_orca_merge_chain.py`, `tests/test_merge_chain_merge_tree_suite_20261221.py`,
+`tests/test_orca_auto_merge_20261221.py`, `tests/test_orca_process_tree_20261222.py`,
+`tests/test_full_suite_parallel_20261221.py` 등)이 병합 전에 작업 브랜치 CI 에서
+실제 실행됩니다. 로컬 병합 게이트(전량 시험)는 정본으로 그대로 유지합니다.
+
+---
+
+## 6. GitHub 전량 시험 증거 수용 경로(기본 꺼짐)
+
+`scripts/premerge_full_suite_gate.py` 에 로컬 전량 시험 증거 대신 GitHub 조각 CI 결과를
+받아들이는 경로를 준비했습니다.
+
+| 항목 | 값 |
 | --- | --- |
-| GitHub Actions run `51007585936` 조각 artifact `file_durations` (2026-12-22, 읽기만) | 파일별 소요 시간(초)으로 `weights` 와 `split_nodes` 갱신 |
-| `data_assets` 표지로 수집에서 제외된 파일 2건 | 이전 추정값 0.05초 유지 |
+| 환경변수 | `PREMERGE_GITHUB_FULL_SUITE_EVIDENCE` |
+| 기본값 | 꺼짐. 꺼져 있으면 기존 동작과 호출 명령이 완전히 같습니다 |
+| 켠 경우 | 병합 대상 커밋 SHA 로 `ci.yml` 실행을 찾아 아래를 모두 만족할 때만 통과 |
+| 현재 브랜치 연결 | 없음. `scripts/orca_merge_chain.py` 연결도 하지 않음. 켜는 것은 사용자 승인 뒤 별도 과업 |
 
-- `split_nodes` 에는 나눈 파일(`tests/test_retrain_pipeline_e2e.py`)의 21개 시험 단위
-  실측값이 들어갑니다. 값이 없는 노드는 파일 가중치에서 알려진 노드 합을 뺀 나머지를
-  균등 분배합니다.
-- artifact 는 워크트리 안 `.orca/run51007585936/` 에 읽기 전용으로 내려받아
-  `file_durations` 만 합산했습니다.
-- 이 과업에서도 로컬 전량 시험은 돌리지 않았습니다(스왑 고갈 배경).
+켜면 다음을 검증하고, 하나라도 어긋나면 거부합니다.
 
-### 4.1 첫 실행 실측과 새 조각별 예상 시간
+- 시험한 커밋(`gh run list --workflow ci.yml --commit <SHA>`)의 tree 가 병합 결과
+  tree(`git write-tree`)와 같음
+- 최신 실행이 `completed` 이고 `conclusion == success`
+- ubuntu·windows 각각의 필수 조각 job 7개와 누락 대조 job(`Test shard verify (...)`)이
+  모두 존재하고 각각 `completed`·`success`
+- 조회 실패, 진행 중, 일부 성공, 필수 job 누락은 모두 거부
 
-첫 CI 실행(`run 51007585936`) 실측입니다.
-
-| 항목 | 실측 |
-| --- | --- |
-| 조각 최장 (e2e) | 3분 19초 (199초) |
-| 단위 조각 최장 (unit-0) | 2분 58초 (178초) |
-| 대기 포함 전체 | 6분 40초 (400초) |
-| e2e pytest 세션 | 85.4초 |
-| 단위 조각 pytest 세션 합 | 639.3초 (최장 unit-0 147.2초) |
-| mysql pytest 세션 | 7.4초 (91 passed, 2 failed) |
-
-실측 `file_durations` 로 가중치를 바꾼 새 계획의 조각별 예상 시간입니다.
-가중치 합은 pytest 시험 실행 시간 기준이며, 작업 준비·의존성 설치·수집 시간은
-첫 실행의 조각별 차이(단위 약 30초, e2e 약 114초)를 더해 추정했습니다.
-
-| 조각 | 파일 수 | 가중치 합 (예상 pytest 초) | 첫 실행 실측 / 예상 작업 시간 |
-| --- | --- | --- | --- |
-| `unit-0` | 158 | 86.3 | 2분 58초 -> 약 2분 |
-| `unit-1` | 160 | 86.3 | 약 2분 |
-| `unit-2` | 162 | 86.3 | 약 2분 |
-| `unit-3` | 162 | 86.3 | 약 2분 |
-| `unit-4` | 159 | 86.3 | 약 2분 |
-| `unit-5` | 164 | 86.3 | 약 2분 |
-| `mysql` | 7 | 4.6 | 2건 실패 제거 후 약 30초 이내 추정 |
-| `e2e` | 9 | 85.2 | 3분 19초 (준비 포함) |
-
-- 단위 조각은 새 가중치로 86.3초씩 균등 배분되어 첫 실행의 83~147초 편차를 줄입니다.
-- `tests/test_rag_parallel_aggregates.py` 는 mysql 조각에서 단위 조각으로 옮겨져
-  환경변수 없이 건너뛰고, 요약의 건너뜀 목록과 사유에 드러납니다.
-- 첫 실행에서 `verify` 는 매개변수 id 안의 백슬래시를 `/` 로 바꿔 비교해 정상 시험
-  2,557건을 누락·초과로 잘못 보고했습니다. 이제 `normalize_node_id` 가 첫 `::` 앞의
-  파일 경로만 정규화하고 시험 이름은 원문 그대로 양쪽에 적용합니다.
+병합 결과 tree 를 그대로 시험하는 흐름은 코디네이터가 병합 결과 커밋을 임시 브랜치
+(`ci-merge/<이름>` 등)로 푸시해 조각 CI 를 돌리고, 증거 조회는 커밋 SHA 로 실행을
+찾아 tree 일치를 확인하는 형태입니다.
 
 ---
 
-## 5. 누락·중복 대조
+## 7. 전량 시험 슬롯 우선순위와 메모리 대기
 
-마지막 `verify-shards` 작업이 `needs` 와 `if: always()` 로 실행됩니다.
-
-1. 각 조각 결과 artifact(`shard-result-<조각>.json`)를 모두 내려받습니다.
-2. `uv run pytest tests/ -q -m "not data_assets" --collect-only -p no:cacheprovider` 로
-   전체 시험 ID 를 한 번에 수집합니다.
-3. `scripts/ci_shard_tests.py verify` 가 조각 결과의 시험 ID 와 전체 목록을 대조합니다.
-
-다음 중 하나라도 있으면 작업이 실패합니다.
-
-- 8개 조각 중 결과 파일이 없는 조각이 있음(취소·업로드 누락·조각 사라짐)
-- 결과 파일이 `complete != true` 이거나 JSON 형식이 잘못됨
-- 전체 목록에 있는 시험이 실행 결과에 빠짐
-- 같은 시험이 두 조각 이상에서 실행됨(중복)
-- 전체 목록에 없는 시험이 실행됨
-
-요약(`shard-summary.md`)은 GitHub Step Summary 에도 남습니다. 조각별 통과·실패·건너뜀·오류
-수, 건너뛴 시험 ID 와 사유, 오래 걸린 파일 상위 15개를 적습니다. 로컬에서는 통과하지만
-CI 에서 건너뛴 시험은 이 건너뛴 시험 목록의 사유로 드러납니다.
-
-`data_assets` 표지 시험은 로컬 정본(`-m "not data_assets"`)과 같은 기준으로 제외하며,
-수집 목록과 조각 실행 모두 같은 `-m "not data_assets"` 를 씁니다.
+`scripts/full_suite_slot.py` 는 로컬 전량 시험을 시작할 때 프로세스 우선순위를
+낮추고(nice), 가용 메모리 여유가 기준 미만이면 사유를 출력하고 시작을 미룹니다.
+대기 상한(`FULL_SUITE_SLOT_TIMEOUT_SECONDS`, 기본 1500초)을 넘기면
+`FullSuiteSlotTimeout` 을 올려 pytest 가 0 이 아닌 코드로 끝납니다. 메모리 기준은
+`FULL_SUITE_SLOT_MIN_AVAILABLE_MEMORY_BYTES`(기본 512MiB, 0 이면 검사 끔)로 조정합니다.
+Windows 와 CI(`CI`/`GITHUB_ACTIONS` 환경)에서는 nice·메모리 대기를 적용하지 않습니다.
 
 ---
 
-## 6. MySQL·E2E 조각
-
-- `mysql` 조각은 `ci.yml` 의 `mysql-ngram-integration` 과 같은 MySQL 8 이미지
-  다이제스트, 서비스 환경변수, `tests/fixtures/ngram_mysql_init.sql` 초기화,
-  `MYSQL_TEST_URL` 을 씁니다. `mysql_integration` 뿐 아니라 `mysql_real` 표지 시험도
-  같은 MySQL 인스턴스에서 실행됩니다.
-- `MYSQL_SHARD_FILES` 허용 목록은 첫 실행에서 실제로 통과한 7개 파일뿐입니다.
-  `tests/test_rag_parallel_aggregates.py` 는 `ngram_mysql_init.sql` 에 없는
-  `bid_results.sucsf_bid_rate` 열을 요구해 mysql 조각에서 실패했으므로, `main` 의
-  기본 단위 시험과 같은 환경변수 없는 조건(단위 조각)에서 실행되어 건너뜁니다.
-  시험 파일과 스키마 fixture 는 고치지 않았습니다.
-- `e2e` 조각은 `ci.yml` 의 `e2e-browser-test` 와 같은 순서로 Playwright Chromium 설치,
-  Node.js 22, `frontend` 의 `npm ci` + `npm run build` 를 수행한 뒤 `tests/e2e/` 의
-  모든 파일을 실행합니다.
-- 환경 준비가 어려워 건너뛴 시험은 숨기지 않고 요약의 건너뛴 시험 목록과 사유에
-  남습니다.
-
----
-
-## 7. 로컬 확인 명령
+## 8. 로컬 확인 명령
 
 ```sh
-# 전체 배분 계획 확인
+# 전체 배분 계획 확인 (full 8조각 / cross-platform 7조각)
 uv run python scripts/ci_shard_tests.py plan-json
+uv run python scripts/ci_shard_tests.py plan-json --suite cross-platform
 
 # 한 조각 대상 목록 생성
-uv run python scripts/ci_shard_tests.py plan --shard unit-0 --output shard-targets.txt
+uv run python scripts/ci_shard_tests.py plan --suite cross-platform --shard unit-0 --output shard-targets.txt
 
-# 조각 결과 대조(예: 내려받은 결과 디렉터리)
+# 조각 결과 대조
 uv run python scripts/ci_shard_tests.py verify \
   --collection-file collected-tests.txt \
   --results-dir shard-results \
+  --shard-ids unit-0 unit-1 unit-2 unit-3 unit-4 unit-5 mysql \
   --summary-file shard-summary.md
 
 # 관련 회귀 시험
-uv run pytest tests/test_ci_shard_tests_20261222.py -q
+uv run pytest tests/test_ci_shard_tests_20261222.py tests/test_ci_shards_official_20261222.py \
+  tests/test_full_suite_slot_20261222.py tests/test_premerge_full_suite_gate.py -q
 ```
 
 ---
 
-## 8. 한계와 확인 사항
+## 9. 한계와 확인 사항
 
-- 이 워크플로는 시험용이며 기존 `ci.yml` 의 필수 작업이나 병합 게이트에 연결하지 않습니다.
 - 각 조각은 결과 파일 하나를 정확히 한 프로세스가 쓰도록 `-n 0` 직렬로 실행합니다.
-- 실제 소요 시간과 로컬 전량 시험 대비 누락 여부는 코디네이터가 브랜치를 푸시한 뒤
-  Actions 실행 시간과 `verify-shards` 요약으로 판단합니다.
+- 조각별 커버리지 기준은 적용하지 않으며, 기존 80% 총 커버리지와 파일별 게이트는
+  합산·검증 작업에서 지금과 같은 기준으로 판정합니다.
+- GitHub 증거 수용 경로는 설계와 부정 시험만 준비되어 있고 기본 꺼짐입니다. 실제 활성화는
+  브랜치 병합과 새 조각 CI 통과 뒤 별도 과업으로 진행합니다.
+- 실제 소요 시간과 누락 여부는 브랜치를 푸시한 뒤 Actions 실행 시간과 verify 작업 요약으로
+  판단합니다.

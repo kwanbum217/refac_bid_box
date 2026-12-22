@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW_PATH = ROOT / ".github" / "workflows" / "full-suite-shards.yml"
+CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
+TRIAL_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "full-suite-shards.yml"
 WEIGHTS_PATH = ROOT / "scripts" / "ci_shard_weights.json"
 
 
@@ -359,40 +360,46 @@ def test_result_plugin_records_outcomes_and_file_durations(tmp_path: Path) -> No
 
 def test_workflow_contract_is_branch_limited_read_only_and_pinned() -> None:
     module = _load_module()
-    assert WORKFLOW_PATH.is_file(), ".github/workflows/full-suite-shards.yml 이 없습니다"
-    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert hasattr(module, "CROSS_PLATFORM_SHARD_IDS"), "공식 CI 조각 목록이 없습니다"
+    assert CI_WORKFLOW_PATH.is_file(), ".github/workflows/ci.yml 이 없습니다"
+    assert not TRIAL_WORKFLOW_PATH.exists(), "시험용 full-suite-shards.yml 은 지워야 합니다"
+    text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
 
-    assert "kwanbum217/ci-shard-trial-1222" in text
-    trigger_block = text.split("jobs:", 1)[0]
-    assert "push:" in trigger_block
-    assert "pull_request" not in trigger_block
-    assert "workflow_dispatch" not in trigger_block
-    assert "contents: read" in text
+    import yaml
+
+    workflow = yaml.safe_load(text)
+    assert workflow["permissions"] == {"contents": "read"}
     assert "secrets." not in text
     assert "continue-on-error" not in text
-    assert "--cov" not in text
-    assert "if: always()" in text
+    concurrency = workflow["concurrency"]
+    assert concurrency["group"] == "ci-${{ github.workflow }}-${{ github.ref }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.ref != 'refs/heads/main' }}"
 
-    assert list(module.SHARD_IDS) == [
-        "unit-0",
-        "unit-1",
-        "unit-2",
-        "unit-3",
-        "unit-4",
-        "unit-5",
-        "mysql",
-        "e2e",
-    ]
-    for shard_id in module.SHARD_IDS[:6]:
-        assert shard_id in text
-    assert "mysql-shard" in text
-    assert "e2e-shard" in text
+    jobs = workflow["jobs"]
+    assert "cross-platform-test-shards" in jobs
+    shards_job = jobs["cross-platform-test-shards"]
+    matrix = shards_job["strategy"]["matrix"]
+    assert set(matrix["os"]) == {"ubuntu-latest", "windows-latest"}
+    assert matrix["python-version"] == ["3.11"]
+    assert list(matrix["shard"]) == list(module.CROSS_PLATFORM_SHARD_IDS)
+    assert "cross-platform-test-verify" in jobs
+    verify_job = jobs["cross-platform-test-verify"]
+    assert verify_job["needs"] == "cross-platform-test-shards"
+    verify_text = yaml.safe_dump(verify_job, allow_unicode=True)
+    for shard_id in module.CROSS_PLATFORM_SHARD_IDS:
+        assert shard_id in verify_text
+    assert "scripts/ci_shard_tests.py verify" in verify_text
+    assert "coverage report --fail-under=80" in verify_text
+    assert "if: always()" in text
+    assert "--cov-fail-under=80" in text
 
     allowed_actions = {
         "actions/checkout": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
         "actions/setup-python": "a26af69be951a213d495a4c3e4e4022e16d87065",
         "actions/setup-node": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "actions/cache": "0057852bfaa89a56745cba8c7296529d2fc39830",
         "astral-sh/setup-uv": "caf0cab7a618c569241d31dcd442f54681755d39",
+        "aquasecurity/trivy-action": "ed142fd0673e97e23eac54620cfb913e5ce36c25",
         "actions/upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02",
         "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
     }
@@ -408,6 +415,44 @@ def test_workflow_contract_is_branch_limited_read_only_and_pinned() -> None:
         seen.add(action)
     assert "actions/download-artifact" in seen
     assert "actions/upload-artifact" in seen
+
+
+def test_cross_platform_suite_plan_excludes_e2e_and_covers_every_other_file() -> None:
+    module = _load_module()
+    assert hasattr(module, "CROSS_PLATFORM_SHARD_IDS"), "공식 CI 조각 목록이 없습니다"
+    plan = module.build_plan(root=ROOT, suite="cross-platform")
+    assert plan["shard_ids"] == list(module.CROSS_PLATFORM_SHARD_IDS)
+    assert plan["excluded_categories"] == ["e2e"]
+    assert "e2e" not in plan["shards"]
+
+    assigned: dict[str, set[str]] = {}
+    node_targets: list[str] = []
+    for shard_id, shard in plan["shards"].items():
+        for target in shard["targets"]:
+            node_targets.append(target)
+            rel = target.split("::", 1)[0]
+            assigned.setdefault(rel, set()).add(shard_id)
+    all_files = module.discover_test_files(ROOT)
+    expected = [rel for rel in all_files if not rel.startswith("tests/e2e/")]
+    excluded = [rel for rel in all_files if rel.startswith("tests/e2e/")]
+    split_files = {"tests/test_retrain_pipeline_e2e.py"}
+    assert expected
+    assert len(node_targets) == len(set(node_targets))
+    for rel in expected:
+        shards = assigned.get(rel, set())
+        if rel in split_files:
+            assert len(shards) >= 1
+        else:
+            assert len(shards) == 1, f"{rel} 이 한 조각에만 배정되지 않았습니다: {shards}"
+    assert all(rel not in assigned for rel in excluded)
+    for orca_windows_file in (
+        "tests/test_orca_merge_chain.py",
+        "tests/test_merge_chain_merge_tree_suite_20261221.py",
+        "tests/test_orca_auto_merge_20261221.py",
+        "tests/test_orca_process_tree_20261222.py",
+        "tests/test_full_suite_parallel_20261221.py",
+    ):
+        assert orca_windows_file in assigned, f"{orca_windows_file} 이 조각 계획에 없습니다"
 
 
 def test_verify_matches_korean_parametrized_ids_with_backslashes(tmp_path: Path) -> None:
