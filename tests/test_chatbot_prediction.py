@@ -146,7 +146,7 @@ def test_chat_predicts_latest_goods_bid_price_directly(
     called_model_id, called_features = mocked_provenance.call_args.args
     assert called_model_id == "v25"
     assert called_features["category"] == "Thng"
-    assert called_features["presmpt_prce"] == 100000000.0
+    assert called_features["presmpt_prce"] == 90000000.0
 
 
 @patch(CLASSIFY_TARGET, return_value="복수예가")

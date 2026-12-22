@@ -189,7 +189,7 @@
                                 </div>
                                 <div class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ bid.base_amount_field_label }}</div>
                                 {% if bid.base_amount_is_unit_price and bid.base_amount_unit_price_notice %}
-                                <div class="text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}{% if bid.base_amount_comparison_amount %} {{ bid.base_amount_comparison_label or '예산금액' }} ₩{{ bid.base_amount_comparison_amount|intcomma }}{% endif %}</div>
+                                <div class="text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}</div>
                                 {% endif %}
                                 {% else %}
                                 <span class="list-clip text-sm font-semibold text-slate-900">-</span>

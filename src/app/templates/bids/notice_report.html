@@ -377,7 +377,7 @@
             </tbody>
         </table>
         {% if facts.prediction.is_unit_price_basis and facts.prediction.unit_price_notice %}
-        <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.unit_price_notice }}{% if facts.prediction.comparison_amount %} {{ facts.prediction.comparison_label or "예산금액" }} {{ facts.prediction.comparison_amount|intcomma }}원{% endif %}</p>
+        <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.unit_price_notice }}</p>
         {% endif %}
         {% if facts.prediction.base_amount_notice %}
         <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.base_amount_notice }}</p>

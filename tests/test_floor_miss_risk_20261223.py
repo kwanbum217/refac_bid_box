@@ -816,6 +816,6 @@ def test_recommend_floor_miss_risk_flags_unit_price_basis_and_keeps_amounts(
     assert risk["reference_amount_source"] == "public_basis"
     assert risk["is_unit_price_basis"] is True
     assert risk["comparison_amount"] == 400_000_000
-    assert "1단위 단가 기준이며 총사업비가 아님" in risk["unit_price_notice"]
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in risk["unit_price_notice"]
     assert risk["amounts_hidden"] is False
     assert risk["predicted_rate_percent"] >= 89.995

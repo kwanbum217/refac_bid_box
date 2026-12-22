@@ -197,8 +197,16 @@ def _raw_method_name(bid: BidAnnouncement) -> str | None:
 
 
 def _band_estimated_price(bid: BidAnnouncement) -> Decimal | None:
-    """규모 구간 판정에 쓸 추정가격. 추정가격 우선, 없으면 예측 기준금액을 씁니다."""
-    for candidate in (bid.presmpt_prce, resolve_prediction_reference_amount(bid)):
+    """규모 구간 판정에 쓸 추정가격. 추정가격 우선, 없으면 예측 기준금액을 씁니다.
+
+    공개 기초금액이 1단위 단가인 공고는 단가가 공고 규모가 아니므로 비교 금액(예산금액)을 씁니다.
+    """
+    substitute = (
+        bid.base_amount_comparison_amount
+        if bid.base_amount_is_unit_price
+        else resolve_prediction_reference_amount(bid)
+    )
+    for candidate in (bid.presmpt_prce, substitute):
         if candidate:
             return Decimal(str(candidate))
     return None

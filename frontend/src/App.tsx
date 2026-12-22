@@ -747,9 +747,6 @@ export default function App() {
                         {bidBasis(bid).base_amount_is_unit_price && bidBasis(bid).base_amount_unit_price_notice && (
                           <div style={{ color: '#fbbf24', fontSize: '11px', fontWeight: 400, maxWidth: '220px', marginLeft: 'auto' }}>
                             {bidBasis(bid).base_amount_unit_price_notice}
-                            {bidBasis(bid).base_amount_comparison_amount != null && (
-                              <> {bidBasis(bid).base_amount_comparison_source === 'estimated_price' ? '추정가격' : '예산금액'} {formatNumber(bidBasis(bid).base_amount_comparison_amount as number)} 원</>
-                            )}
                           </div>
                         )}
                       </td>
@@ -864,9 +861,6 @@ export default function App() {
                     {predictionResult.unit_price_notice && (
                       <p style={{ margin: '8px 0 0', fontSize: '12px', lineHeight: 1.6, color: '#fbbf24' }}>
                         {predictionResult.unit_price_notice}
-                        {predictionResult.comparison_amount != null && (
-                          <> {predictionResult.comparison_source === 'estimated_price' ? '추정가격' : '예산금액'} {formatNumber(predictionResult.comparison_amount)} 원</>
-                        )}
                       </p>
                     )}
                     {predictionResult.base_amount_notice && (

@@ -113,7 +113,7 @@
                     {% endif %}
                 </div>
                 {% if bid.base_amount_is_unit_price and bid.base_amount_unit_price_notice %}
-                <p id="bid-base-unit-price-notice" class="mt-2 text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}{% if bid.base_amount_comparison_amount %} {{ bid.base_amount_comparison_label or '예산금액' }} ₩{{ bid.base_amount_comparison_amount|intcomma }}{% endif %}</p>
+                <p id="bid-base-unit-price-notice" class="mt-2 text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}</p>
                 {% endif %}
             </div>
         </div>
@@ -2739,7 +2739,7 @@ $(document).ready(function() {
             .toggleClass('hidden', hideAmounts);
         $('#' + prefix + '-premise-text').text(
             isPublicBasis
-                ? '은 나라장터에 공개 기초금액으로 계산한 기준 금액입니다.'
+                ? '은 나라장터에 공개된 금액이며, 위 비율과 금액은 이 금액을 기준으로 계산했습니다.'
                 : '은 나라장터에 공개된 기초금액과 같을 때의 금액이며, 다르면 공개된 기초금액에 이 비율을 곱해야 합니다.'
         );
         const residual = risk.risk_reduced_risk_percent;
@@ -2769,11 +2769,6 @@ $(document).ready(function() {
         const parts = [];
         if (prediction.unit_price_notice) {
             parts.push(prediction.unit_price_notice);
-            if (prediction.comparison_amount != null) {
-                const comparisonLabel = prediction.comparison_label
-                    || (prediction.comparison_source === 'estimated_price' ? '추정가격' : '예산금액');
-                parts.push(comparisonLabel + ' ' + amountText(prediction.comparison_amount));
-            }
         }
         if (prediction.base_amount_notice) parts.push(prediction.base_amount_notice);
         $('#' + prefix + '-base-notice')

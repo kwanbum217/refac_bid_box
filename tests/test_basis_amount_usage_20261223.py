@@ -345,7 +345,7 @@ def test_unit_price_public_basis_below_half_is_flagged_with_comparison(
     assert body.get("comparison_source") == "budget"
     unit_notice = body.get("unit_price_notice")
     assert unit_notice is not None
-    assert "1단위 단가 기준이며 총사업비가 아님" in unit_notice
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in unit_notice
     assert "119,920,000" in unit_notice
 
     _stub_report_model(monkeypatch, predicted_rate=0.9)
@@ -363,7 +363,7 @@ def test_unit_price_public_basis_below_half_is_flagged_with_comparison(
         if isinstance(row, dict)
     }
     assert "기초금액 단가 기준" in row_map
-    assert "1단위 단가 기준이며 총사업비가 아님" in row_map["기초금액 단가 기준"]
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in row_map["기초금액 단가 기준"]
     assert "119,920,000" in row_map["기초금액 단가 기준"]
 
     from src.app.api.v1.chatbot_format import _build_direct_tool_answer
@@ -402,7 +402,7 @@ def test_unit_price_public_basis_below_half_is_flagged_with_comparison(
             }
         }
     )
-    assert "1단위 단가 기준이며 총사업비가 아님" in answer
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in answer
     assert "119,920,000원" in answer
 
 
@@ -503,7 +503,7 @@ def test_floor_miss_risk_uses_three_decimals_public_premise_and_unit_notice():
     assert result["reference_amount_is_public_basis"] is True
     assert result["reference_amount_source"] == "public_basis"
     assert result["is_unit_price_basis"] is True
-    assert "1단위 단가 기준이며 총사업비가 아님" in str(result["unit_price_notice"])
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in str(result["unit_price_notice"])
     assert "300,000,000" in str(result["unit_price_notice"])
 
     from src.app.services import floor_miss_risk
@@ -535,7 +535,7 @@ def test_floor_miss_risk_uses_three_decimals_public_premise_and_unit_notice():
         monkeypatch.undo()
     assert built is not None
     assert built["amounts_hidden"] is False
-    assert "1단위 단가 기준이며 총사업비가 아님" in str(built["unit_price_notice"])
+    assert "1단위 단가 기준이며 총사업비가 아닙니다" in str(built["unit_price_notice"])
 
 
 def test_lowest_bid_floor_emphasis_only_when_price_raised():
@@ -636,3 +636,29 @@ def test_templates_show_source_unit_notice_and_interval_small_text():
     assert "floor_interval_notice" in app_tsx
     assert "unit_price_notice" in app_tsx
     assert "base_amount_notice" in app_tsx
+
+
+def test_band_price_uses_budget_when_public_basis_is_unit_price():
+    from decimal import Decimal
+
+    from src.app.api.v1.predictions import _band_estimated_price
+    from src.app.models.bids import BidAnnouncement
+    from src.app.services.basis_amounts import BaseAmountResolution
+
+    bid = BidAnnouncement(bid_ntce_no="R26BK00000001", bid_ntce_ord="000", category="Servc")
+    bid._base_amount_resolution_cache = BaseAmountResolution(
+        788,
+        "public_basis",
+        comparison_amount=119_920_000,
+        comparison_source="budget",
+        is_unit_price=True,
+    )
+    assert _band_estimated_price(bid) == Decimal("119920000")
+
+    bid._base_amount_resolution_cache = BaseAmountResolution(
+        110_000_000,
+        "public_basis",
+        comparison_amount=119_920_000,
+        comparison_source="budget",
+    )
+    assert _band_estimated_price(bid) == Decimal("110000000")

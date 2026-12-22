@@ -182,7 +182,6 @@ def _notice_rows(
                     "기초금액 단가 기준",
                     [
                         bid.base_amount_unit_price_notice,
-                        f"{bid.base_amount_comparison_label or '예산금액'} {_format_won(bid.base_amount_comparison_amount)}",
                     ],
                 )
             ]

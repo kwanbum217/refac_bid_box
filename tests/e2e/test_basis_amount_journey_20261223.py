@@ -3,7 +3,7 @@
 정본: .orca/capsules/task_basis_amount_usage_20261223/capsule.yaml
 - 실제 브라우저(authenticated_page)와 격리 SQLite, 공고 상세·목록·보고서 화면을 쓴다.
 - 공개 기초금액이 예산금액의 50% 미만이면 목록·상세·보고서·예측 금액 옆에
-  "1단위 단가 기준이며 총사업비가 아님"과 예산금액을 함께 보여 준다.
+  "1단위 단가 기준이며 총사업비가 아닙니다"과 예산금액을 함께 보여 준다.
 - 낙찰하한 강조 상자는 예측가가 실제로 올라간 경우에만 보이고,
   구간만 바뀐 경우에는 작은 보통 글씨 안내만 보인다.
 """
@@ -21,7 +21,7 @@ from src.app.models.basis_amounts import BidBasisAmount
 from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
 from src.app.models.bids import BidAnnouncement
 
-UNIT_NOTICE_FRAGMENT = "1단위 단가 기준이며 총사업비가 아님"
+UNIT_NOTICE_FRAGMENT = "1단위 단가 기준이며 총사업비가 아닙니다"
 INTERVAL_NOTICE = "모델 예측 범위의 아래쪽을 공고 낙찰하한율 89.995%에 맞췄습니다."
 
 
@@ -239,7 +239,7 @@ async def test_unit_price_prediction_shows_warning_and_budget_beside_amount(
     bid_id = bid.id
     unit_notice = (
         "공개 기초금액 788원은 예산금액 119,920,000원의 50% 미만입니다. "
-        "1단위 단가 기준이며 총사업비가 아님을 알립니다."
+        "1단위 단가 기준이며 총사업비가 아닙니다."
     )
 
     async def _add_unit_prediction(route: Route) -> None:

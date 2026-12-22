@@ -962,7 +962,7 @@ def format_unit_price_notice(
     label = BASE_AMOUNT_NOTICE_LABELS.get(comparison_source, "예산금액")
     return (
         f"공개 기초금액 {amount:,}원은 {label} {comparison_amount:,}원의 50% 미만입니다. "
-        "1단위 단가 기준이며 총사업비가 아님을 알립니다."
+        "1단위 단가 기준이며 총사업비가 아닙니다."
     )
 
 

@@ -105,12 +105,7 @@ def _unit_price_lines(prediction: dict) -> list[str]:
     notice = str(prediction.get("unit_price_notice") or "").strip()
     if not notice:
         return []
-    lines = [notice]
-    comparison = prediction.get("comparison_amount")
-    if comparison is not None:
-        label = prediction.get("comparison_label") or "예산금액"
-        lines.append(f"{label} {_format_won(comparison)}")
-    return lines
+    return [notice]
 
 
 def _build_direct_tool_answer(tool_context: dict | None) -> str:
