@@ -33,7 +33,7 @@
 | 홈 정확도 실측 그래프·쉬운 타일 4개 | `035e41c9`, `c7c41792`, `fa6c54d3` | 평균 오차 ±1.10%p, ±1%p 이내 75.8%, 범위 적중 91.4%, 오차 감소 73% |
 | 모델 라우터 opencode Go 두 모델 등록 | `d219bd4c` | 빌더 감독 경로 가능 |
 | 홈·목록 취소공고 제외, 조건 통합 | `3a7a7372`, `12b9ba63`, `09d11961` | 입찰 중 229 → 200건, 목록 취소 0건 |
-| Ollama 병렬도 재측정 보고서 | `ce05e805` | [`docs/analysis/ollama_parallel_remeasure_20261122.md`](../analysis/ollama_parallel_remeasure_20261122.md) |
+| Ollama 병렬도 재측정 보고서 | `ce05e805` | [`docs/analysis/ollama_parallel_remeasure_20261122.md`](../../../analysis/ollama_parallel_remeasure_20261122.md) |
 | 비교 분석 '여러 수요기관' 표시 | `0855d475` | 값·순위 불변 |
 | 비교 통계 차수 중복·취소 제외(정의 v3) | 이 문서의 병합 커밋 | 1년 4대 업종 5,509행 → 4,423건, '각 수요기관' 3,000억 → 1,500억 원 |
 

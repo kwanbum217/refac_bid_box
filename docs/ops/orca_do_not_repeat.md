@@ -113,7 +113,7 @@ API 통과로 바뀐 뒤에도 README 는 2026-08-16 까지 미달로 표시했�
 | `integrate/arq-worker-cutover` | 폐기 | `preprocess.py`, `champion_summary.json` 병합 금지 |
 | `perf/predict-tail` (`0fd489a`) | 병합 불가, 진단 전용 보존 | 관측성 삭제 포함 |
 
-판정 기록: [`phase8_predict_tail_merge_verdict_20260814.md`](phase8_predict_tail_merge_verdict_20260814.md), [`codex_task_routing_branch_verdict_20260814.md`](codex_task_routing_branch_verdict_20260814.md)
+판정 기록: [`phase8_predict_tail_merge_verdict_20260814.md`](phase8_predict_tail_merge_verdict_20260814.md), [`codex_task_routing_branch_verdict_20260814.md`](../archive/ops/codex_task_routing_branch_verdict_20260814.md)
 
 ---
 
@@ -329,7 +329,7 @@ Orca rejected this worker_done: Dispatch <old_id> capability is revoked.
 
 이 관찰 당시 Reviewer 기본 모델은 `gemini-3.7-flash-high`였고 Claude 계열과 검출 성적이 동일했습니다. 현재 정본 정책은 `gemini-3.8-flash-medium`을 기본으로 하며, High는 high 위험도 교차검토에만 `WORKER_MODEL_NOTICE`와 함께 승격합니다.
 
-근거: [`orca_v2_reviewer_plane_20260815.md`](orca_v2_reviewer_plane_20260815.md), [`orca_v2_reviewer_sensitivity_20260815.md`](orca_v2_reviewer_sensitivity_20260815.md)
+근거: [`orca_v2_reviewer_plane_20260815.md`](orca_v2_reviewer_plane_20260815.md), [`orca_v2_reviewer_sensitivity_20260815.md`](../archive/ops/orca_v2_reviewer_sensitivity_20260815.md)
 
 ### 5.2.1 코디네이터 검토를 Level 2 대체로 사용
 

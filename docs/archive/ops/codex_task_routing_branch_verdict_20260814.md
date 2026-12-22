@@ -24,7 +24,7 @@ comm -23 <(git ls-tree -r feat/codex-task-routing --name-only | sort) <(git ls-t
 
 ### 1.2 기 판정 4개 파일
 
-17개 중 다음 4개 파일은 `integrate/arq-worker-cutover` 브랜치와 공유하는 파일로, `docs/ops/arq_branch_file_triage_20260814.md`에서 이미 판정이 완료되었습니다:
+17개 중 다음 4개 파일은 `integrate/arq-worker-cutover` 브랜치와 공유하는 파일로, `docs/archive/ops/arq_branch_file_triage_20260814.md`에서 이미 판정이 완료되었습니다:
 
 | 파일 경로 | 기 판정 결과 | 근거 요약 |
 | --- | --- | --- |
@@ -111,8 +111,8 @@ comm -23 <(git ls-tree -r feat/codex-task-routing --name-only | sort) <(git ls-t
 | --- | --- | :---: | --- |
 | **`codex-task-router` 스킬**<br>(9건) | `.agents/skills/codex-task-router/` (3건)<br>`.claude/skills/codex-task-router/` (3건)<br>`.opencode/skills/codex-task-router/` (3건) | **폐기 권고** | 현행 오케스트레이션 거버넌스는 `orca-section-coordination`, `orca_orchestration_playbook.md`, `agent_worker_launch_reference.md`의 다중 프로바이더 풀 체계로 완전히 전환되었습니다. GPT-5.6 단일 모델군 및 cmux에 의존하는 로컬 라우팅 스킬은 현행 체계에 의해 완전히 대체(superseded)되었으므로 회수하지 않고 폐기합니다. |
 | **`.codex/` 설정**<br>(4건) | `.codex/config.toml`<br>`.codex/agents/explorer.toml`<br>`.codex/agents/implementer.toml`<br>`.codex/agents/risk-reviewer.toml` | **폐기 권고** | Orca 기반 동적 워커 기동 및 Task/Dispatch 거버넌스와 양립하지 않는 레거시 정적 설정 파일이므로 폐기합니다. |
-| **기 판정 공유 파일**<br>(4건) | `.harness/pipeline.yaml`<br>`docs/ops/harness_ci_guide.md` | **폐기 권고** | `docs/ops/arq_branch_file_triage_20260814.md:27-28`에 의해 기 판정 완료. GitHub Actions 및 현행 가이드로 완전 대체되었습니다. |
-| | `data/model_files/quantum_leap_v25_pro/preprocess.py`<br>`data/model_files/quantum_leap_v25_pro/champion_summary.json` | **병합 금지** | `docs/ops/arq_branch_file_triage_20260814.md:140-178`에 의해 기 확정. `features.py` 단일화 규칙 위반 및 78.4만 건 승격 모델에 허위 검증 지표를 노출하는 심각한 위험 산출물입니다. |
+| **기 판정 공유 파일**<br>(4건) | `.harness/pipeline.yaml`<br>`docs/ops/harness_ci_guide.md` | **폐기 권고** | `docs/archive/ops/arq_branch_file_triage_20260814.md:27-28`에 의해 기 판정 완료. GitHub Actions 및 현행 가이드로 완전 대체되었습니다. |
+| | `data/model_files/quantum_leap_v25_pro/preprocess.py`<br>`data/model_files/quantum_leap_v25_pro/champion_summary.json` | **병합 금지** | `docs/archive/ops/arq_branch_file_triage_20260814.md:140-178`에 의해 기 확정. `features.py` 단일화 규칙 위반 및 78.4만 건 승격 모델에 허위 검증 지표를 노출하는 심각한 위험 산출물입니다. |
 
 ---
 
@@ -154,14 +154,14 @@ comm -23 <(git ls-tree -r feat/codex-task-routing --name-only | sort) <(git ls-t
 ### V.3 폐기 판정에 동의합니다
 
 `codex-task-router` 9파일은 Codex 전용 작업 라우팅입니다. 그 역할은 2026-08-14
-제정된 [`orca_orchestration_playbook.md`](orca_orchestration_playbook.md) 4장이
+제정된 [`orca_orchestration_playbook.md`](../../ops/orca_orchestration_playbook.md) 4장이
 **제공자 전체를 아우르는 형태로** 대체했습니다. 4장은 Claude·Antigravity
 Google·Antigravity Claude·Codex·OpenCode·Cerebras 를 풀 단위로 다루고 배정
 기준을 코디네이터 토큰 절감으로 정합니다. **한 제공자에 한정된 라우터를 다시
 들이면 규칙이 두 곳으로 갈립니다.**
 
 `.codex/` 정적 설정 4개도 같습니다. 현행 기동은
-[`agent_worker_launch_reference.md`](agent_worker_launch_reference.md) 의
+[`agent_worker_launch_reference.md`](../../ops/agent_worker_launch_reference.md) 의
 `worker-start --agent codex --model <id>` 로 모델과 추론 수준을 Dispatch 시점에
 정합니다. 정적 에이전트 정의와 양립하지 않습니다.
 

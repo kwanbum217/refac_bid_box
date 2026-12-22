@@ -65,8 +65,8 @@ D1 병합 후 운영 worker 에서 기록·알림 없이 새 판정을 계산했
 
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
-| D3 평가 창 길이 | `81feb4bc` | [`drift_window_length_20260929.md`](../analysis/drift_window_length_20260929.md). 7/14/28/56/90일 창 실측. 28일 창만으로는 비제외 드리프트 공사 4, 용역 6, 물품 5 로 알림 유지, 겹치지 않는 직전 28일 창도 드리프트. 28일 창 + `inst_*` 3종 판정 제외면 세 카테고리 모두 STABLE. 창 길이 변경은 기준선 재생성 불필요 | 리뷰 pass(15개 창·지속성 12건 재실행 일치), strict, premerge 5,698 passed |
-| D4 누적 특징 | `e6a0cbd6` | [`drift_cumulative_features_20260929.md`](../analysis/drift_cumulative_features_20260929.md). 누적 특징 9종이 7일 창 비제외 드리프트 9/16/12건 중 5/6/8건. 전부 제외해도 7일 창에서는 범주·금액 특징이 남아 세 카테고리 모두 DRIFT_DETECTED. 시간 정렬·표준화는 기준선 재생성(특징 정의 변경 시 재학습) 필요 | 리뷰 pass(전 수치 재실행 일치), strict, premerge 5,698 passed |
+| D3 평가 창 길이 | `81feb4bc` | [`drift_window_length_20260929.md`](../../../analysis/drift_window_length_20260929.md). 7/14/28/56/90일 창 실측. 28일 창만으로는 비제외 드리프트 공사 4, 용역 6, 물품 5 로 알림 유지, 겹치지 않는 직전 28일 창도 드리프트. 28일 창 + `inst_*` 3종 판정 제외면 세 카테고리 모두 STABLE. 창 길이 변경은 기준선 재생성 불필요 | 리뷰 pass(15개 창·지속성 12건 재실행 일치), strict, premerge 5,698 passed |
+| D4 누적 특징 | `e6a0cbd6` | [`drift_cumulative_features_20260929.md`](../../../analysis/drift_cumulative_features_20260929.md). 누적 특징 9종이 7일 창 비제외 드리프트 9/16/12건 중 5/6/8건. 전부 제외해도 7일 창에서는 범주·금액 특징이 남아 세 카테고리 모두 DRIFT_DETECTED. 시간 정렬·표준화는 기준선 재생성(특징 정의 변경 시 재학습) 필요 | 리뷰 pass(전 수치 재실행 일치), strict, premerge 5,698 passed |
 | main CI 수정 | `4e0d8cfc` | 이번 세션 병합이 쌓여 `source_commit` 이 6커밋 뒤처져 `8bdd2671` CI 의 `lint-and-validate` 실패. 코디네이터 브랜치로 갱신 | strict, 규칙 21/21 |
 | 취소공고 추가 조회 비용 | - | `compute_result_match_rates(as_of=2026-09-29)` 3회 중 추가 조회 0.54~1.51초(전체 6.5~41.6초의 3.6~8.3%). 공고번호 50,401개를 1,000개 단위 조회, 취소 키 9,454개. 주 1회 작업이라 플래그 꺼짐 생략 최적화 불필요 | 코디네이터 직접 |
 
@@ -119,7 +119,7 @@ D1 병합 후 운영 worker 에서 기록·알림 없이 새 판정을 계산했
 | 대조표 링크·결과 | `03c29980`, `5cb07507` | 우선 5건 공고 상세 링크(API `bidNtceDtlUrl`), 25건 개찰결과 API 대조 결과 4.1절 | strict |
 | C 경고 임시 억제 | - | `.env` `RESULT_COVERAGE_ALERT_SUPPRESS=Servc:large:2026-10-20`, worker 재생성. 판정 목록에 suppressed=True | 코디네이터 직접 |
 | E1(A) 오프라인 분모 제외 | `039cb85a` | `RESULT_COVERAGE_EXCLUDE_OFFLINE_BIDS`(기본 false). 입찰방식이 '전자' 로 시작하지 않는 공고를 매칭 여부와 무관하게 대칭 제외. 비교 필드 `offline_excluded`, `offline_adjusted_*`, `baseline_offline_adjusted_*` 항상 산출. compose 전달 포함 | 리뷰 pass, strict, premerge 5,715 passed |
-| E2(B) 유찰 제외 설계 | `0127c199` | [`servc_failed_bid_design_20260929.md`](../analysis/servc_failed_bid_design_20260929.md). 개찰결과 API(`getOpengResultListInfo<분류>`) 실측, 표본 유찰 비율 Servc 49.2%, Cnstwk 7.4%, Thng 68.3%, 저장은 새 테이블 권고(`bid_results` 유찰 행 삽입은 G1 위반), 일일 3회·백필 약 96회 호출. 구현 Task T1~T5 제안 | 리뷰 pass, strict, premerge 5,706 passed. 결론 한 문장은 코디네이터 정정(아래) |
+| E2(B) 유찰 제외 설계 | `0127c199` | [`servc_failed_bid_design_20260929.md`](../../../analysis/servc_failed_bid_design_20260929.md). 개찰결과 API(`getOpengResultListInfo<분류>`) 실측, 표본 유찰 비율 Servc 49.2%, Cnstwk 7.4%, Thng 68.3%, 저장은 새 테이블 권고(`bid_results` 유찰 행 삽입은 G1 위반), 일일 3회·백필 약 96회 호출. 구현 Task T1~T5 제안 | 리뷰 pass, strict, premerge 5,706 passed. 결론 한 문장은 코디네이터 정정(아래) |
 
 오프라인 제외를 운영 데이터로 대칭 계산한 결과입니다(대형, 취소 제외 끔, 현재 → 제외 후 / 전년 기저 → 제외 후).
 
@@ -157,8 +157,8 @@ D1 병합 후 운영 worker 에서 기록·알림 없이 새 판정을 계산했
 
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
-| F1 유찰 대칭 효과 | `b809e134` | [`servc_failed_bid_symmetric_20260929.md`](../analysis/servc_failed_bid_symmetric_20260929.md). 유찰을 현재 주와 5주 기저에 대칭 제외하면 Servc 대형 격차가 11.81에서 10.80%p(08-24), 12.10에서 11.14%p(08-17)로 약 1%p 만 줄어 임계 10%p 를 계속 넘는다. 현재 41.03에서 51.34%, 기저 51.18에서 59.87%. 오프라인+유찰 동시 제외는 13.53%p. 유찰 비율 Servc 19.78%(전년 15.20%), Thng 28.20%(전년 21.86%). API 147회 | 리뷰 pass(DB 30행 전수, API 2회 표본), strict, premerge 5,715 passed |
-| F2 개정 전 별표 조사 | `4bd9d1e0` | [`servc_pre20260526_rules_sourcing_20260929.md`](../analysis/servc_pre20260526_rules_sourcing_20260929.md). 개정 전 판은 조달청 고시 제2025-257호(시행 2025-09-01)·제2026-15호(시행 2026-03-01) 첨부로 확보 가능. 기준비율 0.88에서 0.90(시설분야 0.91에서 0.93), 다수 별표 하한율 +2%p, 개정 전 전용 별표(수리점검·임대차·수요기관지정형 등) 존재. 전부 넣으면 2025년 22,500건·2026-01~05 10,795건이 계산 후보. 공식 HWPX 원문으로 배점표(B·k·T)를 확정하기 전 구현 금지 권고 | 리뷰 pass(재현 질의 8종 일치, 외부 URL 은 리뷰어 웹 조회 불가로 미검증), strict, premerge 5,715 passed |
+| F1 유찰 대칭 효과 | `b809e134` | [`servc_failed_bid_symmetric_20260929.md`](../../../analysis/servc_failed_bid_symmetric_20260929.md). 유찰을 현재 주와 5주 기저에 대칭 제외하면 Servc 대형 격차가 11.81에서 10.80%p(08-24), 12.10에서 11.14%p(08-17)로 약 1%p 만 줄어 임계 10%p 를 계속 넘는다. 현재 41.03에서 51.34%, 기저 51.18에서 59.87%. 오프라인+유찰 동시 제외는 13.53%p. 유찰 비율 Servc 19.78%(전년 15.20%), Thng 28.20%(전년 21.86%). API 147회 | 리뷰 pass(DB 30행 전수, API 2회 표본), strict, premerge 5,715 passed |
+| F2 개정 전 별표 조사 | `4bd9d1e0` | [`servc_pre20260526_rules_sourcing_20260929.md`](../../../analysis/servc_pre20260526_rules_sourcing_20260929.md). 개정 전 판은 조달청 고시 제2025-257호(시행 2025-09-01)·제2026-15호(시행 2026-03-01) 첨부로 확보 가능. 기준비율 0.88에서 0.90(시설분야 0.91에서 0.93), 다수 별표 하한율 +2%p, 개정 전 전용 별표(수리점검·임대차·수요기관지정형 등) 존재. 전부 넣으면 2025년 22,500건·2026-01~05 10,795건이 계산 후보. 공식 HWPX 원문으로 배점표(B·k·T)를 확정하기 전 구현 금지 권고 | 리뷰 pass(재현 질의 8종 일치, 외부 URL 은 리뷰어 웹 조회 불가로 미검증), strict, premerge 5,715 passed |
 | F3 업종 다중 필터 | `c972dd0a` | 목록 `lic` 가 쉼표 구분 최대 10개 코드를 OR 로 거른다(`lic=1164,1167,1165,1168,2775`). 코드 하나면 기존 필터 그대로, 여럿이면 Meili `license_codes IN [...]`, DB 대체 경로는 LIKE OR. 입력칸 안내 '업종 코드 (쉼표로 여러 개)'. app 재생성으로 반영 | 리뷰 pass, strict, premerge 5,732 passed |
 
 F1 에 따른 판단입니다.

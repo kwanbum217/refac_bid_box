@@ -31,4 +31,4 @@
 
 ## 3. 작성 아티팩트
 
-- 정본 보고서: [`docs/ops/arq_worker_cutover_branch_verdict_20260826.md`](../ops/arq_worker_cutover_branch_verdict_20260826.md)
+- 정본 보고서: [`docs/archive/ops/arq_worker_cutover_branch_verdict_20260826.md`](../archive/ops/arq_worker_cutover_branch_verdict_20260826.md)

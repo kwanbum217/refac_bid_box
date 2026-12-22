@@ -61,7 +61,7 @@ command:
 | 기본값 | `WEB_CONCURRENCY` 미설정 시 `1` (안전 기본값, 단일 워커) |
 | 수동 실험 | `.env`에 `WEB_CONCURRENCY=3`(또는 다른 값) 설정 후 `docker compose up -d app` 재기동하면 다중 워커로 켤 수 있습니다. 4절 실측상 100ms 목표를 충족하지 못하므로 **운영 기본값으로는 사용하지 마십시오** |
 | 되돌리기 | `.env`에서 `WEB_CONCURRENCY`를 지우거나 `1`로 설정 후 재기동. 코드 변경 불필요 |
-| 개발/테스트 직접 실행 | `Dockerfile`의 `CMD`(단일 워커, `--workers` 없음)와 `make run`(`uvicorn --reload`)은 이번 변경과 무관하게 그대로 유지 |
+| 개발/테스트 직접 실행 | `Dockerfile`의 `CMD`(단일 워커, `--workers` 없음)와 `make dev`(`uvicorn --reload`)은 이번 변경과 무관하게 그대로 유지 |
 
 ### 2.1 안전한 exec와 셸 확장 검증
 

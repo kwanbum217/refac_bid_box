@@ -3,7 +3,7 @@
 > **작성일**: 2026-10-07
 > **작성**: Claude 코디네이터 (run_68464f7d6967)
 > **기준 커밋**: `4be7a342` (main)
-> **직전 인수인계**: [handoff_20261006_web_feedback_session_close.md](handoff_20261006_web_feedback_session_close.md)
+> **직전 인수인계**: [handoff_20261006_web_feedback_session_close.md](../../../handoff/handoff_20261006_web_feedback_session_close.md)
 
 ---
 

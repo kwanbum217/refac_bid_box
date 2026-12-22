@@ -3,7 +3,7 @@
 > **측정일**: 2026-08-15
 > **측정자**: 코디네이터 (Claude Opus 5)
 > **판정**: **계약 v2.1 체크리스트가 실효입니다.** 모델 변경은 검출 성적을 바꾸지 않았습니다
-> **선행**: [`orca_v2_reviewer_plane_20260815.md`](orca_v2_reviewer_plane_20260815.md) — 첫 실사용에서 실재 결함 3건을 놓치고 `pass`
+> **선행**: [`orca_v2_reviewer_plane_20260815.md`](../../ops/orca_v2_reviewer_plane_20260815.md) — 첫 실사용에서 실재 결함 3건을 놓치고 `pass`
 > **탐침 커밋**: `d54d8b1` (브랜치 `probe/seeded-defects`, **병합하지 않고 삭제**)
 
 ---
@@ -137,7 +137,7 @@ S2 가 `orca orchestration send --body '<JSON>'` 으로 보고하려다 **셸 �
 artifact 로" 라고 정한 원칙이 **리뷰 보고 자체에도 적용돼야 합니다.**
 
 계약에 `report_path` 를 두어 상세는 파일로 남기고 `--body` 에는 최소 요약만
-넣도록 [`orca_task_capsule_v2.md`](orca_task_capsule_v2.md) 4.1.3 을 추가했습니다.
+넣도록 [`orca_task_capsule_v2.md`](../../ops/orca_task_capsule_v2.md) 4.1.3 을 추가했습니다.
 
 ---
 

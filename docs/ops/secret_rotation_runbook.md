@@ -22,15 +22,15 @@
 
 | 시크릿 | 용도 | 보관 위치 | 영향 서비스 | 회전 주기 권고 |
 | --- | --- | --- | --- | --- |
-| `SECRET_KEY` | 세션 서명 및 CSRF 암호화 | `.env` | web, worker | 90일 |
-| `MYSQL_ROOT_PASSWORD` | MySQL root 관리자 | `.env` | db, web, worker | 90일 |
-| `DB_PASSWORD` | 운영 앱 DB 계정 (`DB_USER` 계정) | `.env` | db, web, worker, backup | 90일 |
+| `SECRET_KEY` | 세션 서명 및 CSRF 암호화 | `.env` | app, worker | 90일 |
+| `MYSQL_ROOT_PASSWORD` | MySQL root 관리자 | `.env` | db, app, worker | 90일 |
+| `DB_PASSWORD` | 운영 앱 DB 계정 (`DB_USER` 계정) | `.env` | db, app, worker, backup | 90일 |
 | `BACKUP_DB_PASSWORD` | 백업 전용 DB 계정 (`BACKUP_DB_USER` 계정) | `.env` | backup | 90일 |
-| `DATABASE_URL` | SQLAlchemy 연결 문자열 (위 비밀번호를 포함) | `.env` | web, worker, backup | 함께 회전 |
-| `MEILI_MASTER_KEY` | Meilisearch 인증 | `.env` | meili, web, worker | 90일 |
-| `GEMINI_API_KEY` | Google Gemini 대체 LLM 인증 | `.env` | web, worker | 90일 |
+| `DATABASE_URL` | SQLAlchemy 연결 문자열 (위 비밀번호를 포함) | `.env` | app, worker, backup | 함께 회전 |
+| `MEILI_MASTER_KEY` | Meilisearch 인증 | `.env` | meilisearch, app, worker | 90일 |
+| `GEMINI_API_KEY` | Google Gemini 대체 LLM 인증 | `.env` | app, worker | 90일 |
 | `G2B_SERVICE_KEY` | 조달청 공공데이터 수집 API 인증 (`serviceKey` 호환 변수 포함) | `.env` | worker | 180일 또는 발급처 정책 |
-| `MLOPS_WEBHOOK_URL` | MLOps 경보 Slack 웹훅 | `.env` | web, worker | 180일 |
+| `MLOPS_WEBHOOK_URL` | MLOps 경보 Slack 웹훅 | `.env` | app, worker | 180일 |
 | `ALERTMANAGER_SLACK_WEBHOOK_URL` | Alertmanager SLO 알람 Slack 웹훅 | `.env` | alertmanager | 180일 |
 | `GF_SECURITY_ADMIN_PASSWORD` | Grafana 관리자 로그인 | `.env` | grafana | 90일 |
 
@@ -45,8 +45,8 @@
 ### 3.1 `SECRET_KEY`
 
 1. 새 값 생성: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`
-2. 반영: `.env` 의 `SECRET_KEY` 교체. compose 가 web, worker 에 주입한다.
-3. 재시작: `docker compose -f docker-compose.prod.yml up -d web worker`
+2. 반영: `.env` 의 `SECRET_KEY` 교체. compose 가 app, worker 에 주입한다.
+3. 재시작: `docker compose -f docker-compose.prod.yml up -d app worker`
 4. 검증: `curl -fsS http://localhost:8000/api/v1/health` 200 확인, 로그인 후 세션 유지 확인
 5. 주의: 키가 바뀌면 기존 세션과 서명 쿠키가 전부 무효화된다. 사용자 재로그인이 예상된다.
 
@@ -58,23 +58,23 @@
    - 백업 계정: `.env` 의 `BACKUP_DB_USER` 계정에 `ALTER USER` 실행
    - root: `mysql -u root -p` 접속 후 root 계정 `ALTER USER` 실행
 3. 반영: `.env` 의 `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `BACKUP_DB_PASSWORD` 및 `DATABASE_URL`, 백업용 `DATABASE_URL` 내 비밀번호 부분 교체
-4. 재시작: `docker compose -f docker-compose.prod.yml up -d web worker backup db`
-5. 검증: `docker compose -f docker-compose.prod.yml ps` 에서 db, web, worker, backup 컨테이너 healthy 확인, `curl -fsS http://localhost:8000/api/v1/health` 200 확인, 백업 1회 수동 실행 성공 확인
+4. 재시작: `docker compose -f docker-compose.prod.yml up -d app worker backup db`
+5. 검증: `docker compose -f docker-compose.prod.yml ps` 에서 db, app, worker, backup 컨테이너 healthy 확인, `curl -fsS http://localhost:8000/api/v1/health` 200 확인, 백업 1회 수동 실행 성공 확인
 6. 주의: `MYSQL_ROOT_PASSWORD` 는 최초 초기화 때만 적용되는 값이므로, 실제 root 비밀번호는 2번 절차의 `ALTER USER` 로 바꿔야 한다. `.env` 와 실제 계정 상태가 어긋나면 헬스체크가 실패한다.
 
 ### 3.3 `MEILI_MASTER_KEY`
 
 1. 새 값 생성: `openssl rand -hex 32`
 2. 반영: `.env` 의 `MEILI_MASTER_KEY` 교체
-3. 재시작: `docker compose -f docker-compose.prod.yml up -d meili web worker`
-4. 검증: meili 컨테이너 healthy 확인, 공고·낙찰 검색 API 응답 200 확인 (`MEILI_ENABLED=true` 환경 기준)
+3. 재시작: `docker compose -f docker-compose.prod.yml up -d meilisearch app worker`
+4. 검증: meilisearch 컨테이너 healthy 확인, 공고·낙찰 검색 API 응답 200 확인 (`MEILI_ENABLED=true` 환경 기준)
 5. 주의: 마스터 키 변경으로 기존 API 키가 무효화되며, 인덱스 데이터는 보존된다.
 
 ### 3.4 `GEMINI_API_KEY`
 
 1. 새 값 발급: Google AI Studio 에서 기존 키 폐기 후 재발급
 2. 반영: `.env` 의 `GEMINI_API_KEY` 교체
-3. 재시작: `docker compose -f docker-compose.prod.yml up -d web worker`
+3. 재시작: `docker compose -f docker-compose.prod.yml up -d app worker`
 4. 검증: LLM 대체 경로 진단(의도 분류 또는 요약 1회 호출) 성공 확인
 
 ### 3.5 `G2B_SERVICE_KEY` (및 호환 `serviceKey`)
@@ -89,7 +89,7 @@
 
 1. 새 값 발급: Slack 앱 설정에서 기존 웹훅 삭제 후 신규 생성
 2. 반영: `.env` 의 해당 변수 교체
-3. 재시작: `docker compose -f docker-compose.prod.yml up -d web worker alertmanager`
+3. 재시작: `docker compose -f docker-compose.prod.yml up -d app worker alertmanager`
 4. 검증: 테스트 알림 1회 발송되어 Slack 채널 수신 확인
 
 ### 3.7 `GF_SECURITY_ADMIN_PASSWORD`
