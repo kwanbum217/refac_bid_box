@@ -142,3 +142,17 @@ def test_isolated_mysql_real_schemas_pass_guard(monkeypatch, database: str) -> N
             pass
     finally:
         engine.dispose()
+
+
+@pytest.mark.allow_local_db
+def test_guard_is_registered_once_when_conftest_is_imported_twice(monkeypatch) -> None:
+    import importlib
+
+    importlib.import_module("tests.conftest")
+    _expect_dbapi_called(monkeypatch)
+    engine = _mysql_engine("mysql+pymysql://guard_test:wrong@127.0.0.1:3306/procurement")
+    try:
+        with pytest.raises(RuntimeError, match="dbapi called"), engine.connect():
+            pass
+    finally:
+        engine.dispose()
