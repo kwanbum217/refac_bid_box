@@ -67,6 +67,10 @@ from src.app.services.method_reclass_store import (
     lookup_method_reclassifications,
     reclass_verdict_and_rule_key,
 )
+from src.app.services.prediction_applicability import (
+    negotiation_price_prediction,
+    restricted_lowest_price_prediction_badge,
+)
 from src.ml.model_registry import (
     CATEGORY_DEFAULT_MODELS,
     UNSUPPORTED_CATEGORY_PREDICTION_MESSAGE,
@@ -903,6 +907,28 @@ def qualification_rank_price_guidance(
     }
 
 
+def restricted_lowest_price_badge_labels(
+    bids: Iterable[BidAnnouncement],
+    method_reclassifications: Mapping[ReclassKey, MethodReclassification | str] | None = None,
+) -> dict[int, str]:
+    """목록에서 제한적최저가(낙030022) AI 예측 표기를 달 공고의 id → 표기 문구입니다.
+
+    상세와 같은 판정 함수를 쓰며, 페이지 단위로 이미 조회한 재분류 매핑만 씁니다.
+    """
+    reclasses = method_reclassifications or {}
+    badges: dict[int, str] = {}
+    for bid in bids:
+        key = attachment_regime_key(bid)
+        verdict, _ = reclass_verdict_and_rule_key(reclasses.get(key))
+        label = restricted_lowest_price_prediction_badge(
+            bid.raw_data if isinstance(bid.raw_data, dict) else None,
+            method_reclass=verdict,
+        )
+        if label is not None:
+            badges[bid.id] = label
+    return badges
+
+
 def qualification_badge_labels(
     bids: Iterable[BidAnnouncement],
     attachment_regimes: Mapping[RegimeKey, str] | None = None,
@@ -925,6 +951,29 @@ def qualification_badge_labels(
         reason = qualification_calculation_block(bid, regimes.get(key), method_reclass, rule_key)
         labels[bid.id] = qualification_block_text(reason) if reason else None
     return labels
+
+
+def negotiation_price_badge_rates(
+    bids: Iterable[BidAnnouncement],
+    method_reclassifications: Mapping[ReclassKey, MethodReclassification | str] | None = None,
+) -> dict[int, str]:
+    """목록에서 가격평가 AI 예측 표기를 달 공고의 id → 가격평가 배점 표기입니다.
+
+    상세와 같은 판정 함수를 쓰며, 재분류 판정은 페이지 단위로 이미 조회한 매핑을 씁니다.
+    공고별 추가 질의를 만들지 않습니다.
+    """
+    reclasses = method_reclassifications or {}
+    badges: dict[int, str] = {}
+    for bid in bids:
+        key = attachment_regime_key(bid)
+        verdict, _ = reclass_verdict_and_rule_key(reclasses.get(key))
+        notice = negotiation_price_prediction(
+            bid.raw_data if isinstance(bid.raw_data, dict) else None,
+            method_reclass=verdict,
+        )
+        if notice is not None:
+            badges[bid.id] = notice.price_eval_rate_text
+    return badges
 
 
 def qualification_analyzable_ids(

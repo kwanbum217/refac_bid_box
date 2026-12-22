@@ -13,7 +13,8 @@
     "gold_store": "data/judge_gold",
     "judge_results": "data/judge_autopilot/rule_judge_results.json",
     "gold_results": "data/judge_autopilot/gold_results.json",
-    "expect": "data/judge_autopilot/expect.json"
+    "expect": "data/judge_autopilot/expect.json",
+    "drift_state": "data/judge_drift/windows.json"
   },
   "builder": {
     "agent": "pi",
@@ -50,6 +51,14 @@
     ]
   },
   "notification": {
-    "webhook_env": "JUDGE_AUTOPILOT_WEBHOOK_URL"
+    "webhook_env": "JUDGE_AUTOPILOT_WEBHOOK_URL",
+    "orca_notify_env": "JUDGE_AUTOPILOT_ORCA_NOTIFY"
+  },
+  "retry": {
+    "max_retries": 2,
+    "interval_seconds": 600
+  },
+  "drift": {
+    "investigate": true
   }
 }

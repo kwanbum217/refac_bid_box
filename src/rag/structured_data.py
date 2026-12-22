@@ -713,6 +713,19 @@ def _identity_statement(stmt):
     return stmt
 
 
+def _not_cancelled_clause():
+    """최신 차수가 취소공고인 행을 거르는 조건입니다.
+
+    bid_queries.not_cancelled_clause 와 같은 SQL 이지만 그 모듈을 가져오면
+    ml.model_registry 초기화까지 딸려 메모리가 100MB 이상 늘어납니다.
+    예열도 같은 SQL 을 반환하도록 여기에 같은 정의를 둡니다.
+    """
+    return or_(
+        BidAnnouncement.ntce_kind_nm.is_(None),
+        BidAnnouncement.ntce_kind_nm != "취소공고",
+    )
+
+
 def _apply_latest_announcement_scope(stmt):
     """공고 집계 문장에 최신 차수 한 행과 취소공고 제외를 겁니다.
 
@@ -725,10 +738,6 @@ def _apply_latest_announcement_scope(stmt):
     취소공고 제외는 최신 차수 판정 뒤에 겁니다. 순서를 뒤집으면 취소된 최신
     차수가 빠진 자리에 이전 차수가 남아 취소된 공고가 다시 세어집니다.
     """
-    # 모듈 최상단에서 import 하면 bid_queries -> ml.model_registry 로 이어지는
-    # 무거운 초기화가 RAG 모듈 로드에 붙습니다. 범위를 걸 때만 가져옵니다.
-    from src.app.services.bid_queries import not_cancelled_clause
-
     newer = aliased(BidAnnouncement, name="latest_ann")
     latest_ord = (
         select(func.max(newer.bid_ntce_ord))
@@ -741,7 +750,7 @@ def _apply_latest_announcement_scope(stmt):
     )
     return stmt.where(
         BidAnnouncement.bid_ntce_ord == latest_ord,
-        not_cancelled_clause(),
+        _not_cancelled_clause(),
     )
 
 

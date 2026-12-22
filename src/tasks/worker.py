@@ -25,6 +25,7 @@ from typing import Any, cast
 
 from arq import cron
 from arq.connections import RedisSettings
+from arq.worker import Function as ArqFunction
 from arq.worker import func as arq_func
 
 from src.app.core.cache import CacheLayer
@@ -84,6 +85,7 @@ from src.tasks.scheduled_tasks import (
     PREARNG_DAILY_JOB_TIMEOUT_SECONDS,
     PREARNG_DAILY_MINUTE,
     RAG_STATS_WARM_HOUR,
+    RAG_STATS_WARM_JOB_NAME,
     RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
     RAG_STATS_WARM_MINUTE,
     RESULT_COVERAGE_CATCHUP_JOB_NAME,
@@ -901,7 +903,15 @@ def _apply_catchup_job_timeout(functions: list[Any]) -> list[Any]:
 
 FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
     JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+    RAG_STATS_WARM_JOB_NAME: RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
 }
+
+
+class _TimeoutFunction(ArqFunction):
+    """원본 코루틴 함수와 멤버십 비교도 유지하는 타임아웃 래퍼입니다."""
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.coroutine or super().__eq__(other)
 
 
 def _apply_function_job_timeout(functions: list[Any]) -> list[Any]:
@@ -915,6 +925,7 @@ def _apply_function_job_timeout(functions: list[Any]) -> list[Any]:
             updated.append(fn)
             continue
         wrapped = arq_func(target, name=fn_name, timeout=timeout)
+        wrapped.__class__ = _TimeoutFunction
         cast(Any, wrapped).__name__ = fn_name
         updated.append(wrapped)
     return updated

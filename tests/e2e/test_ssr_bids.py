@@ -459,6 +459,66 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
     await expect(authenticated_page.locator("#recommend-blocked")).to_be_hidden()
 
 
+@pytest.mark.e2e
+async def test_ssr_bid_detail_negotiation_price_prediction_shows_price_eval_prediction(
+    authenticated_page: Page,
+    live_server_url: str,
+    e2e_db_session: Session,
+) -> None:
+    """협상에의한계약 공고는 가격평가 배점이 AI 예측 항목임을 밝히고 예측가·낙찰률·구간을 보여 줍니다."""
+    notice_no = "20261222-NEGO-PRICE-01"
+    e2e_db_session.query(BidAnnouncement).filter_by(bid_ntce_no=notice_no).delete()
+    bid = BidAnnouncement(
+        bid_ntce_no=notice_no,
+        bid_ntce_ord="000",
+        bid_ntce_nm="협상에의한계약 가격평가 예측 시험 공고",
+        dminstt_nm="테스트 수요기관",
+        ntce_instt_nm="테스트 공고기관",
+        category="Servc",
+        presmpt_prce=400_000_000,
+        base_amount=400_000_000,
+        bid_ntce_dt=utcnow(),
+        bid_clse_dt=utcnow() + timedelta(days=5),
+        openg_dt=utcnow() + timedelta(days=5, hours=1),
+        collected_at=utcnow(),
+        raw_data={
+            "prearngPrceDcsnMthdNm": "복수예가",
+            "sucsfbidMthdNm": "협상에의한계약-협상에 의한 낙찰자 결정",
+            "sucsfbidMthdCd": "낙030005",
+            "techAbltEvlRt": "70",
+            "bidPrceEvlRt": "30",
+            "srvceDivNm": "일반용역",
+            "totPrdprcNum": "12",
+            "drwtPrdprcNum": "3",
+        },
+    )
+    e2e_db_session.add(bid)
+    e2e_db_session.commit()
+    e2e_db_session.refresh(bid)
+    bid_id = bid.id
+
+    await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/")
+    await _open_price_tab(authenticated_page)
+    await authenticated_page.locator("#btn-recalculate").click()
+
+    panel = authenticated_page.locator("#res-negotiation-price")
+    await expect(panel).to_be_visible(timeout=10000)
+    await expect(authenticated_page.locator("#res-negotiation-price-rate")).to_contain_text(
+        "가격평가 30점"
+    )
+    await expect(authenticated_page.locator("#res-negotiation-optimal-price")).to_contain_text("₩")
+    await expect(authenticated_page.locator("#res-negotiation-prediction-rate")).to_contain_text(
+        "%"
+    )
+    await expect(authenticated_page.locator("#res-negotiation-price-range")).to_contain_text("~")
+    await expect(panel).to_contain_text("제안서 점수")
+    await expect(panel).to_contain_text("낙찰을 뜻하지 않습니다")
+    await expect(authenticated_page.locator("#negotiation-price-prediction-note")).to_contain_text(
+        "가격평가 30점"
+    )
+    await expect(authenticated_page.locator("#recommend-blocked")).to_be_hidden()
+
+
 def test_spec_price_no_prediction_detail_renders_type_and_reason_only():
     """규격가격동시입찰 상세는 유형명·이유만 보이고 예측가 요소를 숨기는 계약."""
     source = Path("src/app/templates/bids/detail.html").read_text(encoding="utf-8")
