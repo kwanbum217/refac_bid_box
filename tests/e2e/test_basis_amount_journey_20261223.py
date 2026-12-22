@@ -112,13 +112,13 @@ async def test_unit_price_public_basis_warns_in_list_detail_report(
         await expect(bid_cell).to_contain_text("₩788")
         await expect(bid_cell).to_contain_text("기초금액")
         await expect(bid_cell).to_contain_text(UNIT_NOTICE_FRAGMENT)
-        await expect(bid_cell).to_contain_text("예산금액 ₩119,920,000")
+        await expect(bid_cell).to_contain_text("예산금액 119,920,000원")
 
         await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/")
         unit_notice = authenticated_page.locator("#bid-base-unit-price-notice")
         await expect(unit_notice).to_be_visible()
         await expect(unit_notice).to_contain_text(UNIT_NOTICE_FRAGMENT)
-        await expect(unit_notice).to_contain_text("예산금액 ₩119,920,000")
+        await expect(unit_notice).to_contain_text("예산금액 119,920,000원")
         await expect(authenticated_page.locator("body")).to_contain_text("기초금액")
 
         await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/report")
@@ -216,7 +216,7 @@ async def test_interval_only_notice_is_small_and_public_basis_label_is_used(
         await expect(authenticated_page.locator("#res-base-label")).to_have_text("기초금액")
         await expect(authenticated_page.locator("#res-base-notice")).to_be_hidden()
         await expect(authenticated_page.locator("#res-floor-miss-risk-premise")).to_contain_text(
-            "공개 기초금액으로 계산"
+            "나라장터에 공개된 금액이며"
         )
     finally:
         e2e_db_session.query(BidBasisAmount).filter_by(bid_ntce_no=notice_no).delete()
@@ -281,7 +281,7 @@ async def test_unit_price_prediction_shows_warning_and_budget_beside_amount(
         base_notice = authenticated_page.locator("#res-restricted-base-notice")
         await expect(base_notice).to_be_visible()
         await expect(base_notice).to_contain_text(UNIT_NOTICE_FRAGMENT)
-        await expect(base_notice).to_contain_text("예산금액 ₩119,920,000")
+        await expect(base_notice).to_contain_text("예산금액 119,920,000원")
     finally:
         e2e_db_session.query(BidBasisAmount).filter_by(bid_ntce_no=notice_no).delete()
         e2e_db_session.query(BidAnnouncementLicenseLimit).filter_by(bid_ntce_no=notice_no).delete()
