@@ -821,6 +821,117 @@ def branch_tip_subject(repo: Path, branch: str) -> str:
     return lines[0] if lines else ""
 
 
+def _run_batch_merge_chain_step(
+    repo: Path,
+    branch: str,
+    batch_plan: dict[str, Any],
+    *,
+    base: str = "main",
+    remote: str = "origin",
+    verify_commands: tuple[str, ...] = (DEFAULT_VERIFY,),
+    archive_cache: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    if not batch_plan.get("executed"):
+        candidates = batch_plan.get("candidates") or []
+        branches = [str(item["branch"]) for item in candidates]
+        script = repo / "scripts" / "orca_merge_chain.py"
+        argv = [
+            sys.executable,
+            str(script),
+            "--batch",
+            *branches,
+            "--repo",
+            str(repo),
+            "--base",
+            base,
+            "--remote",
+            remote,
+            "--json",
+        ]
+        for item in candidates:
+            capsule = item.get("capsule")
+            if capsule:
+                argv.extend(["--batch-capsule", f"{item['branch']}={capsule}"])
+        for command in verify_commands:
+            argv.extend(["--verify", command])
+        if archive_cache:
+            argv.append("--archive-cache")
+        try:
+            proc = subprocess.run(  # nosec B603 - 고정 토큰 목록으로 묶음 병합 체인을 실행합니다
+                argv,
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=MERGE_CHAIN_TIMEOUT,
+                env=normalized_subprocess_env(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            proc = subprocess.CompletedProcess(argv, EXIT_FAILURE, "", str(exc))
+        batch_plan["executed"] = True
+        batch_plan["argv"] = argv
+        batch_plan["returncode"] = int(proc.returncode)
+        payload: dict[str, Any] = {}
+        try:
+            parsed = json.loads(proc.stdout or "{}")
+            if isinstance(parsed, dict):
+                payload = parsed
+        except json.JSONDecodeError:
+            payload = {}
+        batch_plan["payload"] = payload
+        branch_results: dict[str, dict[str, Any]] = {}
+        for item in candidates:
+            branch_results[str(item["branch"])] = {
+                "exit_code": 1,
+                "detail": (proc.stderr or proc.stdout or "").strip()[-800:],
+            }
+        merged = payload.get("merged") if isinstance(payload, dict) else None
+        cleanup_pending = payload.get("cleanup_pending") if isinstance(payload, dict) else None
+        pending_branches = {
+            str(entry.get("branch")) for entry in cleanup_pending or [] if isinstance(entry, dict)
+        }
+        if isinstance(merged, list):
+            for name in merged:
+                branch_results[str(name)] = {
+                    "exit_code": 3 if str(name) in pending_branches else 0,
+                    "detail": "",
+                }
+        stopped = payload.get("stopped") if isinstance(payload, dict) else None
+        for skipped in (payload.get("skipped") if isinstance(payload, dict) else None) or []:
+            if not isinstance(skipped, dict):
+                continue
+            name = str(skipped.get("branch") or "")
+            if not name or name not in branch_results:
+                continue
+            if branch_results[name]["exit_code"] in SUCCESS_EXIT_CODES:
+                continue
+            detail = str(skipped.get("detail") or skipped.get("reason") or "")
+            branch_results[name] = {"exit_code": 1, "detail": detail or "묶음 병합 제외"}
+        if isinstance(stopped, dict):
+            name = str(stopped.get("branch") or "")
+            detail = str(stopped.get("detail") or "")
+            if name and name in branch_results:
+                if branch_results[name]["exit_code"] not in SUCCESS_EXIT_CODES:
+                    branch_results[name] = {"exit_code": 1, "detail": detail or "묶음 병합 실패"}
+            elif not merged and proc.returncode != 0:
+                for key in branch_results:
+                    if not detail:
+                        continue
+                    branch_results[key] = {"exit_code": 1, "detail": detail}
+        batch_plan["branch_results"] = branch_results
+    argv = batch_plan.get("argv") or ["orca_merge_chain.py", "--batch"]
+    results = batch_plan.get("branch_results") or {}
+    result = results.get(branch) or {
+        "exit_code": int(batch_plan.get("returncode", 1)),
+        "detail": "",
+    }
+    code = int(result.get("exit_code", 1))
+    detail = str(result.get("detail", ""))
+    return subprocess.CompletedProcess(
+        argv, code, detail if code not in SUCCESS_EXIT_CODES else "", detail
+    )
+
+
 def run_merge_chain(
     repo: Path,
     branch: str,
@@ -831,7 +942,18 @@ def run_merge_chain(
     verify_commands: tuple[str, ...] = (DEFAULT_VERIFY,),
     archive_cache: bool = True,
     capsule: str | None = None,
+    batch_plan: dict[str, Any] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    if batch_plan is not None:
+        return _run_batch_merge_chain_step(
+            repo,
+            branch,
+            batch_plan,
+            base=base,
+            remote=remote,
+            verify_commands=verify_commands,
+            archive_cache=archive_cache,
+        )
     script = repo / "scripts" / "orca_merge_chain.py"
     argv = [
         sys.executable,
@@ -1243,6 +1365,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
         attempted_merge = False
         stopped_on_failure = False
+        pending_merges: list[dict[str, Any]] = []
         for review in reviews:
             if review["verdict"] != "pass":
                 payload["skipped"].append(
@@ -1400,15 +1523,48 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 continue
 
             message = f"merge: {_merge_subject(repo, branch)}"
+            pending_merges.append(
+                {
+                    "candidate": candidate,
+                    "review_id": review_id,
+                    "branch": branch,
+                    "message": message,
+                }
+            )
+
+        batch_plan: dict[str, Any] | None = None
+        if len(pending_merges) >= 2 and not args.once:
+            batch_plan = {
+                "candidates": [
+                    {
+                        "branch": item["branch"],
+                        "message": item["message"],
+                        "capsule": merge_chain_capsule(item["candidate"]),
+                    }
+                    for item in pending_merges
+                ],
+                "executed": False,
+            }
+
+        for item in pending_merges:
+            candidate = item["candidate"]
+            review_id = item["review_id"]
+            branch = item["branch"]
+            message = item["message"]
+            merge_kwargs: dict[str, Any] = {
+                "base": args.base,
+                "remote": args.remote,
+                "message": message,
+                "verify_commands": (DEFAULT_VERIFY,),
+                "archive_cache": True,
+                "capsule": merge_chain_capsule(candidate),
+            }
+            if batch_plan is not None:
+                merge_kwargs["batch_plan"] = batch_plan
             proc = run_merge_chain(
                 repo,
                 branch,
-                base=args.base,
-                remote=args.remote,
-                message=message,
-                verify_commands=(DEFAULT_VERIFY,),
-                archive_cache=True,
-                capsule=merge_chain_capsule(candidate),
+                **merge_kwargs,
             )
             candidate["merge_exit_code"] = int(proc.returncode)
             candidate["merge_message"] = message
@@ -1459,9 +1615,10 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     )
                     if notice:
                         payload["notifications"].append(notice)
+            batch_executed = bool(batch_plan and batch_plan.get("executed"))
             if args.once and attempted_merge:
                 break
-            if stopped_on_failure:
+            if stopped_on_failure and not batch_executed:
                 break
 
         if exit_code == EXIT_FAILURE:
