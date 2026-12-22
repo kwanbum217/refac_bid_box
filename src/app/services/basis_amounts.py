@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
-from sqlalchemy import and_, inspect, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -638,16 +638,6 @@ def upsert_basis_amounts(
 save_basis_amount_rows = upsert_basis_amounts
 
 
-def _table_exists(session: Session) -> bool:
-    try:
-        bind = session.get_bind()
-        if bind is None:
-            return False
-        return bool(inspect(bind).has_table(BASIS_AMOUNT_TABLE_NAME))
-    except SQLAlchemyError:
-        return False
-
-
 def _to_info(row: BidBasisAmount) -> BasisAmountInfo:
     return BasisAmountInfo(
         bid_ntce_no=row.bid_ntce_no,
@@ -670,8 +660,6 @@ def get_basis_amount(
     """공고 하나의 기초금액 정보를 DB 에서 조회합니다. 없으면 None."""
     normalized_no = _clean_text(bid_ntce_no)
     if normalized_no is None:
-        return None
-    if not _table_exists(session):
         return None
     normalized_ord = normalize_bid_ntce_ord(bid_ntce_ord)
     try:
@@ -734,7 +722,7 @@ def get_basis_amounts(
         normalized_keys.append(normalized)
 
     result: dict[tuple[str, str], BasisAmountInfo | None] = dict.fromkeys(normalized_keys)
-    if not normalized_keys or not _table_exists(session):
+    if not normalized_keys:
         return result
 
     try:
@@ -905,7 +893,7 @@ def _bid_basis_key(bid: Any) -> tuple[str, str, str] | None:
 def _fetch_basis_infos_for_keys(
     session: Session, keys: list[tuple[str, str, str]]
 ) -> dict[tuple[str, str, str], BasisAmountInfo]:
-    if not keys or not _table_exists(session):
+    if not keys:
         return {}
     found: dict[tuple[str, str, str], BasisAmountInfo] = {}
     try:

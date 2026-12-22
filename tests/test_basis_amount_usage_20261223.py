@@ -691,3 +691,49 @@ def test_floor_miss_risk_is_hidden_when_only_estimated_price_exists(monkeypatch)
     hidden = floor_miss_risk.build_floor_miss_risk(**common, base_amount_source="estimated_price")
     assert shown is not None
     assert hidden is None
+
+
+def test_winning_rate_uses_public_basis_in_single_and_batch_paths():
+    from decimal import Decimal
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from src.app.core.db import Base
+    from src.app.models.basis_amounts import BidBasisAmount
+    from src.app.models.bids import BidAnnouncement, BidResult, preload_matching_announcements
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BidAnnouncement(
+                bid_ntce_no="R26BK00000009",
+                bid_ntce_ord="000",
+                bid_ntce_nm="낙찰률 경로 공고",
+                category="Servc",
+                base_amount=200_000_000,
+            )
+        )
+        session.add(
+            BidBasisAmount(
+                bid_ntce_no="R26BK00000009",
+                bid_ntce_ord="000",
+                category="Servc",
+                bssamt=100_000_000,
+            )
+        )
+        result = BidResult(
+            bid_ntce_no="R26BK00000009",
+            bid_ntce_ord="000",
+            category="Servc",
+            sucsf_bid_amt=88_000_000,
+        )
+        session.add(result)
+        session.commit()
+        single = result.display_winning_rate(session)
+        session.expunge_all()
+        batch_row = session.query(BidResult).one()
+        preload_matching_announcements(session, [batch_row])
+        batch = batch_row.display_winning_rate(session)
+    assert single == batch == Decimal("88.0000")

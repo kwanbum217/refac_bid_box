@@ -295,6 +295,11 @@ class BidResult(Base):
                     announcement = candidate
                     break
 
+        if announcement is not None:
+            from src.app.services.basis_amounts import resolve_base_amount
+
+            resolve_base_amount(db, announcement)
+
         self._matching_announcement_cache = announcement
         return announcement
 

@@ -226,8 +226,8 @@ def test_bid_detail_places_base_amount_below_notice_name(auth_client, seeded_bid
     body = auth_client.get(f"/bids/{bid.id}/").text
     header = body.split("<h1", 1)[1].split("h-content-padding", 1)[0]
 
-    assert "기초금액" in header
-    assert header.index("게시일") < header.index("기초금액")
+    assert "예산금액" in header
+    assert header.index("게시일") < header.index("예산금액")
     assert f"₩{bid.base_amount:,}" in header
     assert "items-end shrink-0" not in body
 

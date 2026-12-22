@@ -221,6 +221,10 @@ _BAND_PRICE_SUBSTITUTION_NOTICE = (
     "추정가격이 없어 예측 기준금액으로 규모 구간을 판정했습니다. "
     "추정가격이 있는 공고와 구간이 달라질 수 있습니다."
 )
+_BAND_PRICE_BUDGET_NOTICE = (
+    "추정가격이 없고 공개 기초금액이 1단위 단가라 예산금액으로 규모 구간을 판정했습니다. "
+    "추정가격이 있는 공고와 구간이 달라질 수 있습니다."
+)
 
 
 def _flat_zone_for_bid(
@@ -797,7 +801,11 @@ def predict_price_api(
 
     uncertainty_warning: str | None = None
     if _band_price_from_prediction_reference(bid):
-        uncertainty_warning = _BAND_PRICE_SUBSTITUTION_NOTICE
+        uncertainty_warning = (
+            _BAND_PRICE_BUDGET_NOTICE
+            if base_resolution.is_unit_price
+            else _BAND_PRICE_SUBSTITUTION_NOTICE
+        )
     if lwlt_missing:
         uncertainty_warning = _join_warning(
             uncertainty_warning,

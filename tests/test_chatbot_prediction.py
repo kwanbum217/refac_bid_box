@@ -190,7 +190,7 @@ def test_chat_predicts_requested_count_of_latest_goods_bids(
     answer = payload["answer"]
     assert "### 투찰가 예측 결과" in answer
     assert "최근 수집된 물품 공고 **5건**" in answer
-    assert "| # | 공고 | 수요기관 | 기초금액 | 예상 낙찰률 | 추천 투찰가 |" in answer
+    assert "| # | 공고 | 수요기관 | 기준 금액 | 예상 낙찰률 | 추천 투찰가 |" in answer
     assert "**최근 물품 공고" in answer
     assert "**V25 테스트 모델**" in answer
     assert "KB 최신화가" not in answer

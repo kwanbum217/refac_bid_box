@@ -173,7 +173,7 @@ def test_detail_template_renders_restricted_lowest_price_guidance():
     ):
         assert f'id="{element_id}"' in html
     assert "낙찰하한율 (예정가격 기준)" in html
-    assert "AI 예측가 (기초금액 기준)" in html
+    assert 'AI 예측가 (<span id="res-restricted-base-label">기준 금액</span> 기준)' in html
     assert "이 공고는 나라장터에 제한적최저가(낙찰하한율)로 등록된 공고입니다" in html
     assert (
         "적격심사 점수 없이, 낙찰하한율 이상으로 투찰한 업체 중 최저가가 낙찰자가 되는 방식" in html
