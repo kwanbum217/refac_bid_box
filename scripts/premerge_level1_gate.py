@@ -8,8 +8,10 @@ pre-commit 프레임워크의 prepare-commit-msg 스테이지에서 실행되어
 fail-closed 방식으로 차단합니다. 일반 커밋(message, template, squash, commit 등)은 즉시 통과합니다.
 
 증거는 scripts/orca_level1_gate.py --strict --record-evidence 가 주 저장소 공통
-.cache/level1_strict_evidence.json 에 기록합니다. 이 훅은 증거의 commit 이 병합 대상
-커밋(MERGE_HEAD)과 같은지 검사하므로, 다른 커밋의 통과 증거를 재사용할 수 없습니다.
+.cache/level1_strict_evidence.json 과 커밋별 .cache/level1_strict_evidence/<commit>.json 에 기록합니다.
+이 훅은 MERGE_HEAD 와 같은 커밋의 커밋별 증거를 먼저 읽고, 없으면 기존 단일 파일을 읽습니다.
+검사는 어느 파일이든 증거의 commit 이 병합 대상 커밋(MERGE_HEAD)과 같은지 확인하므로,
+다른 커밋의 통과 증거를 재사용할 수 없습니다.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Any
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 DEFAULT_EVIDENCE_PATH = Path(".cache/level1_strict_evidence.json")
+COMMIT_EVIDENCE_DIRNAME = "level1_strict_evidence"
 BYPASS_ENV_VAR = "BYPASS_PREMERGE_LEVEL1_GATE"
 EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
 RECORD_COMMAND = (
@@ -88,6 +91,11 @@ def resolve_evidence_path(
         return common_dir / DEFAULT_EVIDENCE_PATH
 
     return (Path.cwd() / DEFAULT_EVIDENCE_PATH).resolve()
+
+
+def resolve_commit_evidence_path(evidence_path: Path, commit_sha: str) -> Path:
+    """MERGE_HEAD 커밋별 Level 1 strict 증거 경로를 단일 증거 옆 디렉터리에서 품습니다."""
+    return evidence_path.parent / COMMIT_EVIDENCE_DIRNAME / f"{commit_sha}.json"
 
 
 def get_merge_head_sha(runner: Runner = run_process) -> tuple[str | None, str]:
@@ -204,7 +212,11 @@ def verify_premerge_gate(
         merge_sha = sha_proc.stdout.strip()
 
     # 5. 증거 경로 해소 및 로드
+    #    커밋별 증거가 있으면 그것만 검사합니다(fail-closed). 없을 때만 기존 단일 파일로 내려갑니다.
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)
+    commit_path = resolve_commit_evidence_path(resolved_path, merge_sha)
+    if commit_path.exists():
+        resolved_path = commit_path
     evidence, errors = load_evidence(resolved_path)
     if errors:
         return 1, "Level 1 strict 게이트 검증 실패:\n" + "\n".join(errors)

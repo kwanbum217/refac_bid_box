@@ -129,12 +129,13 @@ def render_notice_report_pdf(
     )
 
     story.append(Spacer(1, 2 * mm))
+    prediction_not_applicable = prediction.get("code") == "PREDICTION_NOT_APPLICABLE"
     price_chart = _drawing_for(facts, "price")
     story.extend(
         _section_story(
-            "3. AI 예측가",
+            "3. 예측 안내" if prediction_not_applicable else "3. AI 예측가",
             _prediction_rows(prediction, styles),
-            texts["prediction"],
+            [] if prediction_not_applicable else texts["prediction"],
             styles,
             chart=price_chart,
         )
@@ -409,6 +410,12 @@ def _lower_limit_warning(prediction: Mapping[str, Any]) -> str:
 def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
     if not prediction:
         return []
+    if prediction.get("code") == "PREDICTION_NOT_APPLICABLE":
+        notice_rows = [
+            ("유형", str(prediction.get("method_family") or "-")),
+            ("사유", str(prediction.get("message") or "-")),
+        ]
+        return [_two_column_table(notice_rows, styles), Spacer(1, 2 * mm)]
     rows: list[tuple[str, str]] = []
     ai_price = prediction.get("ai_price")
     if ai_price is not None:
