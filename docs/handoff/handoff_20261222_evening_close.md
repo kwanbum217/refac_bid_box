@@ -62,6 +62,7 @@
 | 화면 증거에서 React 5건이 skip 되면 병합 훅이 거부 | 워크트리에 `frontend/dist` 를 임시로 두고 `uv run python scripts/frontend_verify.py --record`, 끝나면 지운다 |
 | 서버가 느리고 DB 조회가 수 분 걸림 | `/proc/pressure/memory` 를 보고 `worker` 를 먼저 내린다 |
 | 4,566건 전체를 다시 조회하는 분석 질의가 8분 넘게 DB 를 점유 | `judged_at` 으로 바뀐 공고만 조회한다 |
+| 과부하에서 `tests/test_full_suite_slot_20261222.py` 3건과 `test_ssr_bids_list_category_filter` 가 실패(부하 54, 전량 895초) | 단독 재실행은 9건 모두 통과했다. 제한 시간이 고정값이라 부하에 민감하다. 시험 보강이 필요하다 |
 | 자동 병합과 수동 병합이 겹침 | 자동 병합은 10분마다 돈다. 수동 병합 전 `pgrep -f orca_auto_merge` 로 확인한다 |
 
 ## 6. 재시작 절차
@@ -69,7 +70,7 @@
 1. Docker Desktop 을 켜고 `docker compose up -d`, `/api/v1/health/ready` 가 `ready` 인지 확인한다.
 2. main CI 최신 실행이 통과했는지 확인한다.
 3. 새 코디네이터 핸들로 `~/Library/LaunchAgents/com.refacbidbox.auto-merge.plist` 의 `--notify` 를 바꾸고 다시 등록한다. 저장소의 `ops/launchd/` 사본은 옛 핸들이라 설치본과 다르다.
-4. launchd 작업은 로그인하면 자동으로 다시 시작된다.
+4. 자동 병합 launchd 작업은 종료 전에 `launchctl bootout` 으로 내렸다. 설치본 plist 는 남아 있어 로그인하면 다시 시작된다.
 
 ## 7. 정리 상태
 
