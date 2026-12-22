@@ -72,6 +72,8 @@ LATER_TABLES = frozenset(
         "notice_method_reclassifications",
         # 코파일럿 크레딧 원장(f1a2b3c4d5e6)
         "billing_credit_ledger",
+        # 용역 기초금액·예비가격 범위(a2b3c4d5e6f7)
+        "bid_basis_amounts",
     }
 )
 EXPECTED_COLUMNS = (

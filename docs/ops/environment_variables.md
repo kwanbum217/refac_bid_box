@@ -305,6 +305,22 @@ OCR 은 `rapidocr`(onnxruntime)로 로컬에서만 수행합니다. 인식 모�
 
 전체 수집 파이프라인과 개발용 관측성 프로파일은 [`docs/ops/observability.md`](observability.md)를 참조하십시오.
 
+### 2.13 용역 기초금액·예비가격 범위 수집
+
+새 환경변수는 없습니다. 나라장터 인증은 기존 `G2B_SERVICE_KEY`(또는
+`src/app/services/api_collector.py` 의 `get_service_key()` 가 읽는 `.env` 값)를
+그대로 쓰며, 키 값은 문서·로그·오류 메시지에 남기지 않습니다.
+
+수집 주기와 기간은 환경변수가 아니라 `src/tasks/basis_amount_task.py` 의 상수로
+고정되어 있습니다. arq 크론은 UTC 기준이며 평일·주말 모두 매시 `23`분에 최근 2일,
+매일 `00:27` UTC 에 최근 7일을 조회합니다(매시 10분 증분 수집·5분 배수 예열·
+판정·야간 수집과 겹치지 않는 시각). 두 실행은 같은 Redis claim 키로 중복 실행을
+막고, 실패 결과는 `status=failed` 로 남깁니다.
+
+과거 구간 소급 수집은 `scripts/backfill_basis_amounts.py` 에
+`--from YYYY-MM-DD --to YYYY-MM-DD` 를 넘겨 실행하며 기본은 예행입니다.
+실제 저장은 `--apply` 를 붙입니다.
+
 ---
 
 ## 3. 기본값 차이 각주

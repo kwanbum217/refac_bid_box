@@ -12,6 +12,7 @@ SQLite(임시 파일)와 인메모리 SQLite 만 씁니다. 운영 DB·Redis·Do
 | 3 | e3f4a5b6c7d8 | bid_attachment_files, bid_attachment_texts, bid_risk_findings |
 | 4 | e5f6a7b8c9d0 | account_business_identities, g2b_sanctions, account_win_records, copilot_plan_prices, organizations, organization_members |
 | 크레딧 | f1a2b3c4d5e6 | billing_credit_ledger |
+| 기초금액 | a2b3c4d5e6f7 | bid_basis_amounts |
 
 기준선 리비전(0001_django_baseline)은 MySQL 전용 타입을 써서 SQLite 로 그대로
 올릴 수 없습니다. 그래서 기존 테이블은 ORM 메타데이터로 만들고 직전 head 를
@@ -54,6 +55,9 @@ STAGE4_REVISION = "e5f6a7b8c9d0"
 METHOD_RECLASS_REVISION = "b3c4d5e6f7a8"
 BILLING_CREDIT_REVISION = "f1a2b3c4d5e6"
 BILLING_CREDIT_TABLE = "billing_credit_ledger"
+BASIS_AMOUNT_REVISION = "a2b3c4d5e6f7"
+BASIS_AMOUNT_TABLE = "bid_basis_amounts"
+BASIS_AMOUNT_TABLES = ("bid_basis_amounts",)
 BILLING_CREDIT_INDEXES = (
     "ix_billing_credit_ledger_user_created",
     "ix_billing_credit_ledger_notice",
@@ -81,7 +85,9 @@ STAGE4_TABLES = (
     "organization_members",
 )
 BILLING_CREDIT_TABLES = ("billing_credit_ledger",)
-NEW_TABLES = STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES + BILLING_CREDIT_TABLES
+NEW_TABLES = (
+    STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES + BILLING_CREDIT_TABLES + BASIS_AMOUNT_TABLES
+)
 
 NEW_MODEL_CLASSES = {
     "copilot_usage_events": ("src.app.models.copilot", "CopilotUsageEvent"),
@@ -109,6 +115,7 @@ NEW_MODEL_CLASSES = {
     "organizations": ("src.app.models.business", "Organization"),
     "organization_members": ("src.app.models.business", "OrganizationMember"),
     "billing_credit_ledger": ("src.app.models.copilot", "BillingCreditLedger"),
+    "bid_basis_amounts": ("src.app.models.basis_amounts", "BidBasisAmount"),
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -150,6 +157,9 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "billing_credit_ledger": {
         "uq_billing_credit_ledger_idempotency": ("idempotency_key",),
     },
+    "bid_basis_amounts": {
+        "uq_bid_basis_amounts": ("bid_ntce_no", "bid_ntce_ord", "category"),
+    },
 }
 
 EXPECTED_INDEXES = {
@@ -171,6 +181,10 @@ EXPECTED_INDEXES = {
             "bid_ntce_no",
             "bid_ntce_ord",
         ),
+    },
+    "bid_basis_amounts": {
+        "ix_bid_basis_amounts_open_dt": ("bssamt_open_dt",),
+        "ix_bid_basis_amounts_category_collected": ("category", "collected_at"),
     },
 }
 
@@ -288,20 +302,22 @@ def test_revisions_chain_in_stage_order():
     stage4 = _load_migration(STAGE4_REVISION)
     method_reclass = _load_migration(METHOD_RECLASS_REVISION)
     billing_credit = _load_migration(BILLING_CREDIT_REVISION)
+    basis_amount = _load_migration(BASIS_AMOUNT_REVISION)
 
     assert stage2.down_revision == BASE_REVISION
     assert stage3.down_revision == STAGE2_REVISION
     assert stage4.down_revision == STAGE3_REVISION
     assert method_reclass.down_revision == STAGE4_REVISION
     assert billing_credit.down_revision == METHOD_RECLASS_REVISION
+    assert basis_amount.down_revision == BILLING_CREDIT_REVISION
 
     script = ScriptDirectory.from_config(Config(str(PROJECT_ROOT / "alembic.ini")))
     assert len(script.get_heads()) == 1
-    assert script.get_current_head() == BILLING_CREDIT_REVISION
+    assert script.get_current_head() == BASIS_AMOUNT_REVISION
 
 
 def test_upgrade_head_creates_all_new_tables(tmp_path, monkeypatch):
-    """upgrade head 가 신규 15개 테이블을 만들고 기존 테이블은 건드리지 않는다."""
+    """upgrade head 가 신규 테이블을 만들고 기존 테이블은 건드리지 않는다."""
     engine = _prepare_database(tmp_path, monkeypatch)
     config = _alembic_config(monkeypatch)
     try:
@@ -357,6 +373,7 @@ def test_downgrade_removes_each_stage_only(tmp_path, monkeypatch):
         command.downgrade(config, METHOD_RECLASS_REVISION)
         tables = set(inspect(engine).get_table_names())
         assert not set(BILLING_CREDIT_TABLES) & tables
+        assert not set(BASIS_AMOUNT_TABLES) & tables
         assert set(STAGE2_TABLES + STAGE3_TABLES + STAGE4_TABLES) <= tables
 
         command.downgrade(config, STAGE2_REVISION)
@@ -364,6 +381,7 @@ def test_downgrade_removes_each_stage_only(tmp_path, monkeypatch):
         assert not set(STAGE3_TABLES) & tables
         assert not set(STAGE4_TABLES) & tables
         assert not set(BILLING_CREDIT_TABLES) & tables
+        assert not set(BASIS_AMOUNT_TABLES) & tables
         assert set(STAGE2_TABLES) <= tables
         assert "win_interval_stats" in tables
 
@@ -451,6 +469,7 @@ def test_migration_create_table_matches_model(monkeypatch):
         STAGE3_REVISION,
         STAGE4_REVISION,
         BILLING_CREDIT_REVISION,
+        BASIS_AMOUNT_REVISION,
     ):
         migration = _load_migration(revision)
         monkeypatch.setattr(
@@ -490,6 +509,7 @@ def test_upgrade_bodies_are_idempotent(monkeypatch):
             STAGE3_REVISION,
             STAGE4_REVISION,
             BILLING_CREDIT_REVISION,
+            BASIS_AMOUNT_REVISION,
         )
     ]
     try:
