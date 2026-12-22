@@ -33,16 +33,42 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
-    from scripts.orca_contract import normalized_subprocess_env
+    from scripts.orca_contract import (
+        ContractError,
+        load_capsule,
+        normalized_subprocess_env,
+        parse_capsule_list,
+    )
+    from scripts.orca_level1_gate import (
+        CAP_BACKEND_PYTEST,
+        GateToolError,
+        VerificationCommand,
+        get_git_changed_files,
+        parse_verification_command,
+        required_capabilities,
+    )
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
     if str(_repo_root) not in sys.path:
         sys.path.insert(0, str(_repo_root))
-    from scripts.orca_contract import normalized_subprocess_env
+    from scripts.orca_contract import (
+        ContractError,
+        load_capsule,
+        normalized_subprocess_env,
+        parse_capsule_list,
+    )
+    from scripts.orca_level1_gate import (
+        CAP_BACKEND_PYTEST,
+        GateToolError,
+        VerificationCommand,
+        get_git_changed_files,
+        parse_verification_command,
+        required_capabilities,
+    )
 
 GIT_TIMEOUT_SEC = 3600
 COMMIT_TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:\s*(.+)$")
@@ -211,7 +237,131 @@ def _is_test_module(path: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py")
 
 
-def derive_tests(repo: Path, base: str, branch: str, extra_tests: list[str]) -> list[str]:
+PYTEST_VALUE_OPTIONS = frozenset(
+    {
+        "-m",
+        "-k",
+        "-p",
+        "-c",
+        "-o",
+        "-W",
+        "--rootdir",
+        "--ignore",
+        "--deselect",
+        "--junitxml",
+        "--maxfail",
+        "--confcutdir",
+        "--basetemp",
+        "--durations",
+    }
+)
+
+
+def _capsule_command_specs(capsule: str | Path | None) -> list[VerificationCommand]:
+    if not capsule:
+        return []
+    path = Path(capsule)
+    if not path.is_file():
+        return []
+    try:
+        commands = parse_capsule_list(load_capsule(path), "verification_commands")
+    except (ContractError, OSError, ValueError):
+        return []
+    specs: list[VerificationCommand] = []
+    for command in commands:
+        try:
+            specs.append(parse_verification_command(command))
+        except ValueError:
+            continue
+    return specs
+
+
+def _branch_has_path(repo: Path, branch: str, rel: str) -> bool:
+    proc = _git(repo, "cat-file", "-e", f"{branch}:{rel}")
+    return proc.returncode == 0
+
+
+def _valid_test_target(repo: Path, branch: str, token: str) -> str | None:
+    value = token.strip()
+    if value.startswith("./"):
+        value = value[2:]
+    if not value or value.startswith("-") or "\\" in value or "::" in value:
+        return None
+    posix = PurePosixPath(value)
+    if (
+        posix.is_absolute()
+        or ".." in posix.parts
+        or not value.startswith("tests/")
+        or not _is_test_module(value)
+    ):
+        return None
+    if not _branch_has_path(repo, branch, value):
+        return None
+    return value
+
+
+def _capsule_pytest_targets(repo: Path, branch: str, capsule: str | Path | None) -> list[str]:
+    selected: list[str] = []
+    for spec in _capsule_command_specs(capsule):
+        if CAP_BACKEND_PYTEST not in spec.provides or "pytest" not in spec.argv:
+            continue
+        args = spec.argv[spec.argv.index("pytest") + 1 :]
+        skip_next = False
+        for arg in args:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg in PYTEST_VALUE_OPTIONS:
+                skip_next = True
+                continue
+            if arg.startswith("-"):
+                continue
+            target = _valid_test_target(repo, branch, arg)
+            if target and target not in selected:
+                selected.append(target)
+    return selected
+
+
+def _impacted_test_files(repo: Path, branch: str, changed_paths: list[str]) -> list[str]:
+    try:
+        from scripts import impacted_tests
+    except (ModuleNotFoundError, ImportError):
+        return []
+    try:
+        selected = impacted_tests.select_impacted_tests(changed_paths, repo)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    result: list[str] = []
+    for path in selected:
+        posix = PurePosixPath(path)
+        if (
+            path.startswith("tests/")
+            and ".." not in posix.parts
+            and _is_test_module(path)
+            and _branch_has_path(repo, branch, path)
+            and path not in result
+        ):
+            result.append(path)
+    return result
+
+
+def _branch_capabilities(repo: Path, base: str, branch: str) -> tuple[set[str], list[str]]:
+    try:
+        changed_files, _unique_new, rename_sources = get_git_changed_files(repo, base, branch)
+    except (GateToolError, OSError):
+        return set(), []
+    paths = [*changed_files, *rename_sources]
+    return required_capabilities(paths), paths
+
+
+def derive_tests(
+    repo: Path,
+    base: str,
+    branch: str,
+    extra_tests: list[str],
+    *,
+    capsule: str | Path | None = None,
+) -> list[str]:
     explicit: list[str] = []
     for item in extra_tests:
         value = item.strip()
@@ -234,7 +384,53 @@ def derive_tests(repo: Path, base: str, branch: str, extra_tests: list[str]) -> 
             path = line.strip()
             if _is_test_module(path) and path not in tests:
                 tests.append(path)
-    return tests
+    if tests or capsule is None:
+        return tests
+    capabilities, changed_paths = _branch_capabilities(repo, base, branch)
+    if CAP_BACKEND_PYTEST not in capabilities:
+        return []
+    capsule_tests = _capsule_pytest_targets(repo, branch, capsule)
+    if capsule_tests:
+        return capsule_tests
+    return _impacted_test_files(repo, branch, changed_paths)
+
+
+def derive_verify_commands(
+    repo: Path,
+    base: str,
+    branch: str,
+    capsule: str | Path | None,
+    tests: list[str],
+    verify: list[str],
+) -> list[str]:
+    result = list(verify)
+    if not capsule or (not tests and not result):
+        return result
+    capabilities, _changed_paths = _branch_capabilities(repo, base, branch)
+    if not capabilities:
+        return result
+    covered: set[str] = set()
+    if tests:
+        covered.add(CAP_BACKEND_PYTEST)
+    for command in result:
+        try:
+            covered |= set(parse_verification_command(command).provides)
+        except ValueError:
+            continue
+    missing = capabilities - covered - {CAP_BACKEND_PYTEST}
+    if not missing:
+        return result
+    for command in _capsule_command_specs(capsule):
+        provided = set(command.provides) - {CAP_BACKEND_PYTEST}
+        if not provided or not (provided & missing):
+            continue
+        if command.source not in result:
+            result.append(command.source)
+            covered |= provided
+            missing = capabilities - covered - {CAP_BACKEND_PYTEST}
+            if not missing:
+                break
+    return result
 
 
 def _failed_gate_descriptions(gates: dict[str, Any], max_failed_nodes: int = 5) -> list[str]:
@@ -905,7 +1101,8 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                     "worktree_missing", f"브랜치의 워크트리를 찾을 수 없습니다: {branch}"
                 )
             capsule = resolve_capsule(worktree, args.capsule)
-            tests = derive_tests(repo, args.base, branch, extra_tests)
+            tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
+            branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
             message = derive_merge_message(repo, branch, args.message)
 
             level1_reuse: dict[str, Any] = {"reused": False}
@@ -919,7 +1116,7 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
                 branch,
                 capsule,
                 tests,
-                verify,
+                branch_verify,
                 allow_rework_round_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
                 reuse_info=level1_reuse,
             )
