@@ -1409,29 +1409,98 @@ def _attempt_batch_plan(
 def _publish_batch_evidence(repo: Path, plan: dict[str, Any]) -> str:
     target = _batch_evidence_path(repo)
     evidence_data = plan.get("evidence")
-    if not isinstance(evidence_data, dict):
-        evidence_data = {}
+    if not isinstance(evidence_data, dict) or not evidence_data:
+        raise ChainError("evidence", "묶음 전량 시험 증거 파일을 읽지 못했습니다.")
     plan_evidence = plan["evidence_plan"]
     steps = plan_evidence["steps"]
+    if evidence_data.get("exit_code") != 0:
+        raise ChainError(
+            "evidence",
+            f"묶음 전량 시험 종료 코드가 0이 아닙니다 (exit_code={evidence_data.get('exit_code')}).",
+        )
+    evidence_final_tree = str(evidence_data.get("final_tree") or "").strip()
+    if evidence_final_tree.lower() != str(plan_evidence["final_tree"]).lower():
+        raise ChainError(
+            "evidence",
+            "묶음 전량 시험 증거의 최종 트리가 계획 트리와 일치하지 않습니다 "
+            f"(증거 {evidence_final_tree[:8] or '없음'}, 계획 {str(plan_evidence['final_tree'])[:8]}).",
+        )
+    if evidence_data.get("worktree_clean") is not True:
+        raise ChainError(
+            "evidence", "묶음 전량 시험 작업 트리가 깨끗하지 않습니다 (worktree_clean)."
+        )
     data = dict(evidence_data)
-    data.setdefault("kind", "batch")
     data["kind"] = "batch"
     data["suite"] = "full"
     data["target"] = "tests/"
-    data.setdefault("command", CANONICAL_FULL_SUITE_COMMAND)
     data["base"] = plan_evidence["base"]
     data["base_tree"] = plan_evidence["base_tree"]
     data["branches"] = plan_evidence["branches"]
     data["steps"] = steps
     data["final_tree"] = plan_evidence["final_tree"]
     data["tree"] = plan_evidence["final_tree"]
-    data["exit_code"] = 0
     data.setdefault("commit", plan["steps"][-1].get("commit", ""))
     try:
         _write_json_atomic(target, data)
     except OSError as exc:
         raise ChainError("evidence", f"묶음 증거 기록 실패 ({target}): {exc}") from exc
     return str(target)
+
+
+def _batch_created_summary(created: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{item['branch']}@{str(item['head'])[:8]}" for item in created)
+
+
+def _rollback_batch_commits(
+    repo: Path,
+    base_head: str,
+    created: list[dict[str, Any]],
+    state: dict[str, Any],
+    stop: dict[str, Any],
+) -> None:
+    """푸시 전 실패 시 이번 실행이 만든 커밋만 base_head 로 되돌립니다."""
+    if not created:
+        return
+    summary = _batch_created_summary(created)
+    head_proc = _git(repo, "rev-parse", "HEAD")
+    head_now = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    last_head = str(created[-1]["head"])
+    commit_rows = [{"branch": item["branch"], "head": item["head"]} for item in created]
+    result: dict[str, Any] = {
+        "base_head": base_head,
+        "created_commits": commit_rows,
+        "rolled_back": [],
+        "remaining_commits": [],
+    }
+    if not head_now or head_now != last_head:
+        result["remaining_commits"] = commit_rows
+        result["reason"] = "head_changed"
+        stop["detail"] = (
+            f"{stop.get('detail', '')} / 되돌리지 않음: 현재 HEAD({head_now[:8] or '없음'})가 "
+            f"마지막 생성 커밋({last_head[:8]})과 다릅니다. 남은 커밋: {summary}"
+        ).strip()
+        state["rollback"] = result
+        return
+    reset = _git(repo, "reset", "--keep", base_head)
+    if reset.returncode != 0:
+        result["remaining_commits"] = commit_rows
+        result["reason"] = "reset_failed"
+        result["error"] = _tail(reset.stderr or reset.stdout)
+        stop["detail"] = (
+            f"{stop.get('detail', '')} / 되돌리기 실패: {result['error']} 남은 커밋: {summary}"
+        ).strip()
+        state["rollback"] = result
+        return
+    branches = [str(item["branch"]) for item in created]
+    result["rolled_back"] = branches
+    result["reason"] = "rolled_back"
+    state["rollback"] = result
+    state["rolled_back"] = branches
+    for item in created:
+        step_entry = item.get("step_entry")
+        if isinstance(step_entry, dict):
+            step_entry["status"] = "rolled_back"
+            step_entry["detail"] = f"{step_entry.get('detail', '')} (rolled_back)".strip()
 
 
 def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
@@ -1469,6 +1538,8 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         },
         "reused": {"level1_gate": False, "premerge": False},
         "batch": None,
+        "rolled_back": [],
+        "rollback": None,
     }
     steps = state["steps"]
     skipped = state["skipped"]
@@ -1669,16 +1740,19 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         return state
 
     expected_parent = base_head
+    created_commits: list[dict[str, Any]] = []
     for step in plan_steps:
         branch = step["branch"]
         head_now = _git(repo, "rev-parse", "HEAD").stdout.strip()
         if head_now != expected_parent:
             state["ok"] = False
-            state["stopped"] = {
+            stop = {
                 "branch": branch,
                 "step": "merge",
                 "detail": "main HEAD 가 기록된 병합 순서의 기준 커밋과 다릅니다.",
             }
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
             steps.append(
                 {
                     "branch": branch,
@@ -1701,22 +1775,34 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             )
         except ChainError as exc:
             state["ok"] = False
-            state["stopped"] = _stopped_payload(exc, branch)
+            stop = _stopped_payload(exc, branch)
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
             steps.append(
                 {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
             )
             return state
         actual_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
         actual_tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+        step_entry = {
+            "branch": branch,
+            "step": "merge",
+            "status": "ok",
+            "detail": f"HEAD={actual_head[:8]}",
+            "elapsed_seconds": merge_elapsed,
+        }
+        created_commits.append({"branch": branch, "head": actual_head, "step_entry": step_entry})
         if actual_tree.lower() != step["tree"].lower():
             state["ok"] = False
-            state["stopped"] = {
+            stop = {
                 "branch": branch,
                 "step": "merge",
                 "detail": (
                     f"단계 결과 트리({actual_tree[:8]})가 기록({step['tree'][:8]})과 일치하지 않습니다."
                 ),
             }
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
             steps.append(
                 {
                     "branch": branch,
@@ -1726,25 +1812,19 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
             return state
-        steps.append(
-            {
-                "branch": branch,
-                "step": "merge",
-                "status": "ok",
-                "detail": f"HEAD={actual_head[:8]}",
-                "elapsed_seconds": merge_elapsed,
-            }
-        )
+        steps.append(step_entry)
         expected_parent = actual_head
 
     final_head_tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
     if final_head_tree.lower() != plan["final_tree"].lower():
         state["ok"] = False
-        state["stopped"] = {
+        stop = {
             "branch": None,
             "step": "push",
             "detail": "최종 HEAD 트리가 시험한 묶음 트리와 일치하지 않아 푸시하지 않습니다.",
         }
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
         steps.append(
             {"branch": None, "step": "push", "status": "fail", "detail": "final_tree_mismatch"}
         )
@@ -1754,16 +1834,20 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         rules_detail = validate_rules(repo, allow_state_refresh=False)
     except ChainError as exc:
         state["ok"] = False
-        state["stopped"] = _stopped_payload(exc)
+        stop = _stopped_payload(exc)
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
         steps.append({"branch": None, "step": exc.step, "status": "fail", "detail": exc.detail})
         return state
     if rules_detail == "state_refresh_required":
         state["ok"] = False
-        state["stopped"] = {
+        stop = {
             "branch": None,
             "step": "state_refresh_required",
             "detail": "source_commit 이 HEAD 보다 뒤처져 규칙 검증이 실패했습니다.",
         }
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
         steps.append(
             {
                 "branch": None,

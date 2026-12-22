@@ -574,6 +574,9 @@ def _verify_batch_evidence(
             f"묶음 최종 전량 테스트의 종료 코드가 0이 아닙니다 (exit_code: {evidence.get('exit_code')}).",
         )
 
+    if evidence.get("worktree_clean") is not True:
+        return 1, "묶음 증거의 worktree_clean 이 참이 아닙니다."
+
     base_tree = str(evidence.get("base_tree", "")).strip()
     if not _is_hex_sha(base_tree):
         return 1, "묶음 증거에 base_tree 가 없습니다."

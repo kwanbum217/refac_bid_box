@@ -32,14 +32,44 @@ print(json.dumps({"verdict": "pass", "gates": {}}))
 
 FAKE_FULL_SUITE = """\
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
+argv = sys.argv[1:]
 files = sorted(p.name for p in Path(".").glob("*.txt"))
 with Path(os.environ["FAKE_LOG"]).open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"script": "full_suite", "argv": sys.argv[1:], "cwd": os.getcwd(), "files": files}) + chr(10))
+    fh.write(json.dumps({"script": "full_suite", "argv": argv, "cwd": os.getcwd(), "files": files}) + chr(10))
+exit_code = 0
 fail_file = os.environ.get("FAKE_FAIL_FILE")
 if fail_file and Path(fail_file).exists():
+    exit_code = 1
+if "--batch-plan" in argv and "--evidence-path" in argv:
+    plan_path = Path(argv[argv.index("--batch-plan") + 1])
+    evidence_path = Path(argv[argv.index("--evidence-path") + 1])
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    evidence = {
+        "kind": "batch",
+        "suite": "full",
+        "target": "tests/",
+        "command": "uv run pytest tests/ -q -m not data_assets",
+        "base": plan.get("base", "main"),
+        "base_tree": plan["base_tree"],
+        "branches": plan["branches"],
+        "steps": plan["steps"],
+        "final_tree": plan["final_tree"],
+        "tree": plan["final_tree"],
+        "commit": head,
+        "branch": "main",
+        "worktree_clean": os.environ.get("FAKE_EVIDENCE_DIRTY") != "1",
+        "exit_code": exit_code,
+        "summary": "7 passed in 1.00s" if exit_code == 0 else "1 failed, 2 passed in 1.00s",
+    }
+    if os.environ.get("FAKE_EVIDENCE_MISSING") != "1":
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+if exit_code != 0:
     print("1 failed, 2 passed in 1.00s")
     sys.exit(1)
 print("7 passed in 1.00s")
@@ -350,6 +380,7 @@ def test_premerge_gate_accepts_only_exact_batch_step(tmp_path: Path, monkeypatch
         "tree": b1_tree,
         "commit": b1_sha,
         "exit_code": 0,
+        "worktree_clean": True,
     }
     evidence_path.write_text(json.dumps(base_evidence), encoding="utf-8")
 
@@ -404,6 +435,29 @@ def test_premerge_gate_accepts_only_exact_batch_step(tmp_path: Path, monkeypatch
     failed_batch = dict(base_evidence)
     failed_batch["exit_code"] = 1
     evidence_path.write_text(json.dumps(failed_batch), encoding="utf-8")
+    code, _ = verify_premerge_gate(
+        target_branch="main",
+        source_commit=b1_sha,
+        runner=runner,
+        no_reuse=True,
+    )
+    assert code == 1
+
+    # 작업 트리가 깨끗하지 않은 묶음 기록은 거부합니다.
+    dirty_batch = dict(base_evidence)
+    dirty_batch["worktree_clean"] = False
+    evidence_path.write_text(json.dumps(dirty_batch), encoding="utf-8")
+    code, _ = verify_premerge_gate(
+        target_branch="main",
+        source_commit=b1_sha,
+        runner=runner,
+        no_reuse=True,
+    )
+    assert code == 1
+
+    missing_clean = dict(base_evidence)
+    missing_clean.pop("worktree_clean")
+    evidence_path.write_text(json.dumps(missing_clean), encoding="utf-8")
     code, _ = verify_premerge_gate(
         target_branch="main",
         source_commit=b1_sha,
@@ -507,3 +561,269 @@ def test_invalid_merge_title_stops_before_full_suite_single_and_batch(tmp_path: 
     assert payload_batch["stopped"]["step"] == "commit_message"
     assert _events(fixture["log"], "full_suite") == []
     assert _git(repo, "rev-parse", "main").stdout.strip() == head_before
+
+
+def _batch_plan_fixture(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기준")
+    base_tree = _git(repo, "rev-parse", "main^{tree}").stdout.strip()
+    final_tree = _git(repo, "rev-parse", "main^{tree}").stdout.strip()
+    step = {"branch": "feat/b1", "merge_head": "1" * 40, "tree": final_tree}
+    plan_evidence = {
+        "base": "main",
+        "base_tree": base_tree,
+        "branches": ["feat/b1"],
+        "steps": [step],
+        "final_tree": final_tree,
+    }
+    evidence = {
+        "kind": "batch",
+        "suite": "full",
+        "target": "tests/",
+        "command": "uv run pytest tests/ -q -m not data_assets",
+        "base": "main",
+        "base_tree": base_tree,
+        "branches": ["feat/b1"],
+        "steps": [step],
+        "final_tree": final_tree,
+        "tree": final_tree,
+        "exit_code": 0,
+        "worktree_clean": True,
+        "summary": "7 passed in 1.00s",
+    }
+    plan = {
+        "steps": [{"commit": "2" * 40}],
+        "evidence_plan": plan_evidence,
+        "evidence": evidence,
+    }
+    return repo, plan
+
+
+def test_publish_batch_evidence_rejects_missing_or_bad_evidence(tmp_path: Path) -> None:
+    from scripts.orca_merge_chain import ChainError, _publish_batch_evidence
+
+    repo, plan = _batch_plan_fixture(tmp_path)
+    published = _publish_batch_evidence(repo, plan)
+    data = json.loads(Path(published).read_text(encoding="utf-8"))
+    assert data["exit_code"] == 0
+    assert data["worktree_clean"] is True
+
+    cases: list[dict[str, Any]] = []
+    missing = dict(plan)
+    missing["evidence"] = None
+    cases.append(missing)
+    exit_failed = dict(plan)
+    exit_failed["evidence"] = {**plan["evidence"], "exit_code": 1}
+    cases.append(exit_failed)
+    tree_mismatch = dict(plan)
+    tree_mismatch["evidence"] = {**plan["evidence"], "final_tree": "0" * 40}
+    cases.append(tree_mismatch)
+    dirty = dict(plan)
+    dirty["evidence"] = {**plan["evidence"], "worktree_clean": False}
+    cases.append(dirty)
+    clean_missing = dict(plan)
+    clean_missing["evidence"] = {
+        key: value for key, value in plan["evidence"].items() if key != "worktree_clean"
+    }
+    cases.append(clean_missing)
+
+    for bad_plan in cases:
+        import pytest
+
+        with pytest.raises(ChainError) as exc_info:
+            _publish_batch_evidence(repo, bad_plan)
+        assert exc_info.value.step == "evidence"
+
+
+def test_batch_stops_before_merge_when_evidence_is_dirty(tmp_path: Path) -> None:
+    fixture = _batch_fixture(tmp_path)
+    repo = fixture["repo"]
+    for index in (1, 2):
+        _add_branch(
+            repo,
+            tmp_path / f"wt_b{index}",
+            f"feat/b{index}",
+            f"b{index}.txt",
+            f"feat: {index}번 브랜치",
+        )
+    base_head = _git(repo, "rev-parse", "main").stdout.strip()
+    env = dict(fixture["env"])
+    env["FAKE_EVIDENCE_DIRTY"] = "1"
+
+    proc = _run(
+        [
+            sys.executable,
+            str(MERGE_CHAIN),
+            "--batch",
+            "feat/b1",
+            "feat/b2",
+            "--repo",
+            str(repo),
+            "--json",
+        ],
+        tmp_path,
+        env=env,
+    )
+
+    assert proc.returncode == 1, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert payload["stopped"]["step"] == "evidence"
+    assert payload["merged"] == []
+    assert _git(repo, "rev-parse", "main").stdout.strip() == base_head
+    assert _git(repo, "log", "--merges", "--format=%s", "main").stdout.strip() == ""
+    assert not (repo / "b1.txt").exists()
+    assert not (repo / "b2.txt").exists()
+    remote_head = _git(repo, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert remote_head == base_head
+
+
+def test_batch_commit_failure_rolls_back_to_base_head_and_preserves_files(tmp_path: Path) -> None:
+    fixture = _batch_fixture(tmp_path)
+    repo = fixture["repo"]
+    (repo / "notes.txt").write_text("base notes\n", encoding="utf-8")
+    _git(repo, "add", "notes.txt")
+    _git(repo, "commit", "-m", "docs: 메모 기준")
+    _git(repo, "push", "origin", "main")
+    for index in (1, 2):
+        _add_branch(
+            repo,
+            tmp_path / f"wt_b{index}",
+            f"feat/b{index}",
+            f"b{index}.txt",
+            f"feat: {index}번 브랜치",
+        )
+    base_head = _git(repo, "rev-parse", "main").stdout.strip()
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    _executable(
+        hook,
+        """#!/bin/sh
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ "$branch" = "main" ] && git diff --cached --name-only | grep -qx "b2.txt"; then
+  echo "커밋 거부 시험" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+    (repo / "unrelated-untracked.txt").write_text("keep\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("local edit\n", encoding="utf-8")
+
+    proc = _run(
+        [
+            sys.executable,
+            str(MERGE_CHAIN),
+            "--batch",
+            "feat/b1",
+            "feat/b2",
+            "--repo",
+            str(repo),
+            "--json",
+        ],
+        tmp_path,
+        env=fixture["env"],
+    )
+
+    assert proc.returncode == 1, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert payload["stopped"]["step"] == "merge"
+    assert payload["rollback"]["reason"] == "rolled_back"
+    assert payload["rolled_back"] == ["feat/b1"]
+    assert payload["rollback"]["rolled_back"] == ["feat/b1"]
+    assert any(
+        item.get("branch") == "feat/b1" and item.get("status") == "rolled_back"
+        for item in payload["steps"]
+    )
+    assert _git(repo, "rev-parse", "main").stdout.strip() == base_head
+    assert _git(repo, "log", "--merges", "--format=%s", "main").stdout.strip() == ""
+    assert not (repo / "b1.txt").exists()
+    assert (repo / "unrelated-untracked.txt").read_text(encoding="utf-8") == "keep\n"
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "local edit\n"
+    remote_head = _git(repo, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert remote_head == base_head
+
+
+def test_auto_merge_once_runs_batch_chain_once_for_all_candidates(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import importlib
+    import importlib.util
+
+    module = importlib.import_module("scripts.orca_auto_merge")
+    spec = importlib.util.spec_from_file_location(
+        "_auto_merge_helpers", Path(__file__).with_name("test_orca_auto_merge_20261221.py")
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+
+    repo = helpers._init_repo(tmp_path)
+    helpers._make_branch(repo, "kwanbum217/first", "feat: 첫 번째")
+    helpers._make_branch(repo, "kwanbum217/second", "feat: 두 번째")
+    helpers._write_builder_capsule(repo, "task_b1", "kwanbum217/first")
+    helpers._write_builder_capsule(repo, "task_b2", "kwanbum217/second")
+    helpers._write_report(
+        repo,
+        helpers._write_review_capsule(repo, "task_r1", "task_b1"),
+        helpers._pass_report("task_r1"),
+    )
+    helpers._write_report(
+        repo,
+        helpers._write_review_capsule(repo, "task_r2", "task_b2"),
+        helpers._pass_report("task_r2"),
+    )
+    db_path = helpers._make_db(
+        tmp_path,
+        [
+            helpers._builder_task("task_b1", ".orca/capsules/task_b1/capsule.yaml"),
+            helpers._builder_task("task_b2", ".orca/capsules/task_b2/capsule.yaml"),
+            helpers._review_task("task_r1", "2026-12-21T01:00:00Z"),
+            helpers._review_task("task_r2", "2026-12-21T02:00:00Z"),
+        ],
+    )
+    monkeypatch.setattr(module, "check_docker", lambda: True)
+    monkeypatch.setattr(module, "find_busy_processes", lambda: [])
+    monkeypatch.setattr(
+        module, "check_main_ci_failures", lambda base="main", workflow="ci.yml": (False, "")
+    )
+
+    chain_calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if any(str(part).endswith("orca_merge_chain.py") for part in argv) and "--batch" in argv:
+            chain_calls.append([str(part) for part in argv])
+            start = argv.index("--batch") + 1
+            branches: list[str] = []
+            for part in argv[start:]:
+                if str(part).startswith("--"):
+                    break
+                branches.append(str(part))
+            payload = {
+                "ok": True,
+                "merged": branches,
+                "skipped": [],
+                "cleanup_pending": [],
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    payload, exit_code = helpers._run(module, repo, db_path, "--once")
+
+    assert exit_code == 0
+    assert len(chain_calls) == 1
+    assert [item["branch"] for item in payload["merged"]] == [
+        "kwanbum217/first",
+        "kwanbum217/second",
+    ]
+    assert payload["failures"] == []

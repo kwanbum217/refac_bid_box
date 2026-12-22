@@ -1533,7 +1533,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             )
 
         batch_plan: dict[str, Any] | None = None
-        if len(pending_merges) >= 2 and not args.once:
+        if len(pending_merges) >= 2:
             batch_plan = {
                 "candidates": [
                     {
@@ -1616,7 +1616,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     if notice:
                         payload["notifications"].append(notice)
             batch_executed = bool(batch_plan and batch_plan.get("executed"))
-            if args.once and attempted_merge:
+            if args.once and attempted_merge and not batch_executed:
                 break
             if stopped_on_failure and not batch_executed:
                 break
