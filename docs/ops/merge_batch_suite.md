@@ -18,6 +18,8 @@
 - 증거에는 `kind=batch`, `steps`(브랜치별 `merge_head` 와 결과 트리), `final_tree`, `exit_code=0`, `worktree_clean=true` 가 포함되어야 합니다.
 - `scripts/premerge_full_suite_gate.py` 는 묶음 증거의 정확한 단계(병합 대상과 결과 트리 일치)만 허용하고, 실패 묶음이나 작업 트리가 깨끗하지 않은 증거는 거부합니다.
 - `scripts/orca_merge_chain.py` 는 증거 파일이 없거나 `exit_code`, 최종 트리, `worktree_clean` 이 맞지 않으면 병합하지 않습니다.
+- Level 1 strict 통과 증거는 기존 단일 파일 `.cache/level1_strict_evidence.json` 과 함께 커밋 SHA 별 `.cache/level1_strict_evidence/<commit>.json` 에도 기록합니다. 준비 후크 `scripts/premerge_level1_gate.py` 는 `MERGE_HEAD` 와 같은 커밋의 커밋별 증거를 먼저 검사하고, 없을 때만 기존 단일 파일을 읽습니다. 두 경우 모두 스키마, `strict`, `verdict`, `commit` 검사를 동일하게 적용하고 실패하면 닫힙니다(fail-closed).
+- 병합 커밋 제목은 `scripts/validate_commit_message.py` 규칙으로 전량 시험 전에 검사합니다. 자동으로 만든 제목이 `type: 한국어 제목` 규칙을 어기면 그 브랜치를 사유와 함께 멈춥니다.
 
 ## 실패 처리와 되돌리기
 
