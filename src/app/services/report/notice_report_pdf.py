@@ -411,11 +411,11 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
     if not prediction:
         return []
     if prediction.get("code") == "PREDICTION_NOT_APPLICABLE":
-        rows = [
+        notice_rows = [
             ("유형", str(prediction.get("method_family") or "-")),
             ("사유", str(prediction.get("message") or "-")),
         ]
-        return [_two_column_table(rows, styles), Spacer(1, 2 * mm)]
+        return [_two_column_table(notice_rows, styles), Spacer(1, 2 * mm)]
     rows: list[tuple[str, str]] = []
     ai_price = prediction.get("ai_price")
     if ai_price is not None:
