@@ -44,6 +44,32 @@ def test_allowlist_and_forbidden_keys_are_disjoint():
     assert orca_worker_env.SECRET_KEY_NAME not in allowed
 
 
+def test_build_minimal_env_includes_compose_placeholder_without_copying_source_key():
+    """Compose 점검용 키는 가짜 상수이며 주 저장소 값을 복사하지 않습니다."""
+    source_text = SOURCE_ENV + "MEILI_MASTER_KEY=repo-meili-secret\n"
+    result = orca_worker_env.build_minimal_env(source_text)
+    values = orca_worker_env.parse_env(result)
+
+    assert values["MEILI_MASTER_KEY"] == "compose-syntax-check-only"
+    assert "repo-meili-secret" not in result
+    assert orca_worker_env.audit_worker_env(result, source_text) == []
+
+
+def test_audit_worker_env_rebuilds_missing_or_copied_meili_key():
+    """빠진 Compose 키 또는 원본과 같은 키는 정리 대상으로 판정합니다."""
+    source_text = SOURCE_ENV + "MEILI_MASTER_KEY=repo-meili-secret\n"
+    prepared_env = orca_worker_env.build_minimal_env(SOURCE_ENV)
+    missing_key = prepared_env.replace(
+        f"{orca_worker_env.MEILI_MASTER_KEY_NAME}={orca_worker_env.MEILI_MASTER_KEY_PLACEHOLDER}\n",
+        "",
+    )
+    copied_key = prepared_env + "MEILI_MASTER_KEY=repo-meili-secret\n"
+
+    assert "MEILI_MASTER_KEY" in orca_worker_env.audit_worker_env(missing_key, source_text)
+    assert "MEILI_MASTER_KEY" in orca_worker_env.audit_worker_env(copied_key, source_text)
+    assert "repo-meili-secret" not in str(orca_worker_env.audit_worker_env(copied_key, source_text))
+
+
 def test_build_minimal_env_drops_every_forbidden_key():
     """원본에 값이 있어도 금지 키는 결과에서 완전히 빠져야 합니다."""
     result = orca_worker_env.build_minimal_env(SOURCE_ENV)
@@ -62,7 +88,10 @@ def test_build_minimal_env_keeps_only_allowlisted_keys():
     expected = set(orca_worker_env.ALLOWED_WORKER_ENV_KEYS) & set(
         orca_worker_env.parse_env(SOURCE_ENV)
     )
-    assert present == expected | {orca_worker_env.SECRET_KEY_NAME}
+    assert present == expected | {
+        orca_worker_env.SECRET_KEY_NAME,
+        orca_worker_env.MEILI_MASTER_KEY_NAME,
+    }
     assert result.startswith(orca_worker_env.HEADER + "\n")
 
 
