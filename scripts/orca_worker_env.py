@@ -15,6 +15,8 @@ from __future__ import annotations
 import secrets
 
 SECRET_KEY_NAME = "SECRET_KEY"  # noqa: S105  # nosec B105 - 값이 아니라 키 이름 상수입니다
+MEILI_MASTER_KEY_NAME = "MEILI_MASTER_KEY"
+MEILI_MASTER_KEY_PLACEHOLDER = "compose-syntax-check-only"
 
 # 워커 .env 에 담는 최소 허용 목록입니다. 여기 없는 키는 원본에 값이 있어도
 # 옮기지 않습니다. DB 접속 키만 예외로 허용하는 이유는 워커가 읽기 전용 조회
@@ -83,9 +85,8 @@ def forbidden_keys_in(text: str) -> list[str]:
 def audit_worker_env(worker_text: str, repo_text: str | None = None) -> list[str]:
     """기존 워커 .env 를 그대로 두면 안 되는 사유를 키 이름으로 돌려줍니다.
 
-    두 가지를 봅니다. 값이 담긴 금지 키가 남아 있는지, SECRET_KEY 가 주 저장소
-    값과 같은지(복사된 것인지)입니다. 주 저장소 본문을 주지 않으면 SECRET_KEY
-    대조는 건너뜁니다.
+    값이 담긴 금지 키, 복사된 SECRET_KEY, 빠졌거나 원본과 같은 MEILI_MASTER_KEY 를
+    확인합니다. 주 저장소 본문을 주지 않으면 복사 여부 대조는 건너뜁니다.
     """
     worker = parse_env(worker_text)
     reasons = [key for key in FORBIDDEN_WORKER_ENV_KEYS if worker.get(key)]
@@ -95,6 +96,13 @@ def audit_worker_env(worker_text: str, repo_text: str | None = None) -> list[str
         repo_secret = parse_env(repo_text).get(SECRET_KEY_NAME)
     if repo_secret and worker.get(SECRET_KEY_NAME) == repo_secret:
         reasons.append(SECRET_KEY_NAME)
+
+    worker_meili_key = worker.get(MEILI_MASTER_KEY_NAME)
+    repo_meili_key = None
+    if repo_text is not None:
+        repo_meili_key = parse_env(repo_text).get(MEILI_MASTER_KEY_NAME)
+    if not worker_meili_key or (repo_meili_key and worker_meili_key == repo_meili_key):
+        reasons.append(MEILI_MASTER_KEY_NAME)
 
     return sorted(set(reasons))
 
@@ -109,4 +117,5 @@ def build_minimal_env(source_text: str, *, secret_key: str | None = None) -> str
     lines = [HEADER]
     lines.extend(f"{key}={values[key]}" for key in ALLOWED_WORKER_ENV_KEYS if key in values)
     lines.append(f"{SECRET_KEY_NAME}={secret_key or generate_secret_key()}")
+    lines.append(f"{MEILI_MASTER_KEY_NAME}={MEILI_MASTER_KEY_PLACEHOLDER}")
     return "\n".join(lines) + "\n"
