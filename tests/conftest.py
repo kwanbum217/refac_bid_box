@@ -26,6 +26,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 
@@ -54,6 +55,7 @@ from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from scripts.full_suite_slot import FullSuiteSlotTimeout, acquire_for_pytest
 from src.app.core.db import Base, get_db
 from src.app.main import app  # 모든 모델이 Base.metadata 에 등록되도록 import
 
@@ -114,6 +116,25 @@ def _auto_num_workers(config: pytest.Config) -> int:
     return max(1, min(os.cpu_count() or 1, cap))
 
 
+def _acquire_full_suite_slot(config: pytest.Config) -> None:
+    """전량 시험은 같은 git 공통 디렉터리의 다른 워크트리와 한 번에 하나만 실행합니다.
+
+    단위 시험이 가짜 config 로 pytest_configure 를 직접 부를 때는 실제 저장소 잠금을
+    잡지 않도록 실제 pytest Config 인스턴스만 대상으로 합니다.
+    """
+    if not isinstance(config, pytest.Config):
+        return
+    if getattr(config, "_full_suite_slot", None) is not None:
+        return
+    try:
+        handle = acquire_for_pytest(config)
+    except FullSuiteSlotTimeout as exc:
+        print(f"[full_suite_slot] {exc}", file=sys.stderr, flush=True)
+        raise pytest.UsageError(str(exc)) from exc
+    if handle is not None:
+        config._full_suite_slot = handle
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """전량 시험은 xdist 기본 병렬로, 작은 실행은 직렬로 돌리고 분배는 파일 단위로 고정합니다.
 
@@ -127,6 +148,7 @@ def pytest_configure(config: pytest.Config) -> None:
     모듈 픽스처가 같은 스키마를 경쟁적으로 초기화하고 삭제합니다. 그래서 xdist 병렬
     실행에서는 사용자가 고른 분배 방식과 무관하게 파일 단위 분배(`loadfile`)를 강제합니다.
     """
+    _acquire_full_suite_slot(config)
     numprocesses = getattr(config.option, "numprocesses", None)
     if (
         numprocesses is None
@@ -145,7 +167,13 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
-    """시험 세션용 격리 ChromaDB 임시 디렉터리를 정리합니다."""
+    """전량 시험 슬롯 잠금을 풀고 격리 ChromaDB 임시 디렉터리를 정리합니다."""
+    handle = getattr(config, "_full_suite_slot", None)
+    if handle is not None:
+        try:
+            handle.release()
+        finally:
+            config._full_suite_slot = None
     shutil.rmtree(_SESSION_CHROMA_ROOT, ignore_errors=True)
 
 

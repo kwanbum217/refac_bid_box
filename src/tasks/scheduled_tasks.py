@@ -2154,7 +2154,10 @@ def _intraday_collect_thread(
             try:
                 pending_core4 = _count_pending_core4_candidates(session)
             except Exception as exc:
-                logger.warning("낮 수집 뒤 4개 업종 판정 후보 계수 실패: %s", summarize_error(exc))
+                logger.warning(
+                    "낮 수집 뒤 4개 업종 판정 후보(낙030022·낙030004 포함) 계수 실패: %s",
+                    summarize_error(exc),
+                )
         return {
             "collect": metrics,
             "indexed": indexed,
@@ -2177,7 +2180,7 @@ def _judge_after_intraday_enabled() -> bool:
 
 
 def _count_pending_core4_candidates(session: Any) -> int:
-    """수집 세션으로 현 규칙 버전 미판정 4개 업종 후보 수를 셉니다."""
+    """수집 세션으로 현 규칙 버전 미판정 4개 업종 후보(추가 유형 포함) 수를 셉니다."""
     from src.tasks.judge_daily_task import count_pending_core4_candidates
 
     counts = count_pending_core4_candidates(session)
