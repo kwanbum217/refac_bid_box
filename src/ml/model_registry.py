@@ -260,6 +260,7 @@ class ModelRegistry:
     _last_load_attempt: float | None = None
     _failed_model_ids: frozenset[str] = frozenset()
     _quiet_failed_ids: frozenset[str] = frozenset()
+    _loaded_model_root: str | None = None
     _load_lock = threading.RLock()
 
     @classmethod
@@ -399,6 +400,7 @@ class ModelRegistry:
         읽은 모델만이라도 공개합니다.
         """
         with cls._load_lock:
+            model_root = cls._get_model_root()
             disk_model_ids = cls._discover_model_ids_on_disk()
             signature = cls._serving_pointer_signature(disk_model_ids)
             state = cls._disk_state(disk_model_ids)
@@ -408,6 +410,8 @@ class ModelRegistry:
                 if not cls._retry_due():
                     return len(cls._models)
 
+            previous_models = cls._models
+            same_root = cls._loaded_model_root == model_root
             candidate: dict[str, Any] = {}
             cls._last_load_attempt = _now()
             cls._quiet_failed_ids = (
@@ -422,24 +426,29 @@ class ModelRegistry:
                 cls._serving_signature = signature
                 cls._serving_state = state
                 cls._failed_model_ids = frozenset()
+                cls._loaded_model_root = model_root
                 return len(candidate)
             failed = sorted(set(disk_model_ids) - set(candidate))
-            if failed and cls._models:
-                # 상태가 그대로면 최소 간격 전까지 요청마다 재로드를 되풀이하지 않습니다.
-                cls._serving_signature = signature
-                cls._serving_state = state
-                cls._failed_model_ids = frozenset(failed)
-                logger.warning(
-                    "모델 재로드 실패로 기존 모델을 유지합니다 (실패=%s, 유지=%s)",
-                    failed,
-                    sorted(cls._models.keys()),
-                )
-                return len(cls._models)
-            cls._models = candidate
+            new_models = dict(candidate)
+            retained: list[str] = []
+            if same_root:
+                for model_id in failed:
+                    previous_wrapper = previous_models.get(model_id)
+                    if previous_wrapper is not None:
+                        new_models[model_id] = previous_wrapper
+                        retained.append(model_id)
+            cls._models = new_models
             cls._serving_signature = signature
             cls._serving_state = state
             cls._failed_model_ids = frozenset(failed)
-            return len(candidate)
+            cls._loaded_model_root = model_root
+            if retained:
+                logger.warning(
+                    "모델 재로드 실패로 기존 모델을 유지합니다 (실패=%s, 유지=%s)",
+                    failed,
+                    sorted(retained),
+                )
+            return len(new_models)
 
     @classmethod
     def available_models(cls):

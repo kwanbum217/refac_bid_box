@@ -159,3 +159,84 @@ def test_pointer_change_reloads_without_restart(tmp_path, registry):
     assert new_wrapper is not None
     assert new_wrapper is not old_wrapper
     assert new_wrapper.metadata["version"] == "v_new"
+
+
+def test_unrelated_broken_slot_does_not_block_other_model_reload(tmp_path, registry):
+    root = tmp_path
+    good = root / "good"
+    _write_generation(good, "v_old")
+    _write_generation(good, "v_new")
+    (good / "LIVE.local").write_text("v_old\n", encoding="utf-8")
+    _write_model(root, "bad", broken=True)
+
+    old_wrapper = registry.get_model("good")
+    assert old_wrapper is not None
+    assert old_wrapper.metadata["version"] == "v_old"
+    assert registry.get_model("bad") is None
+
+    (good / "LIVE.local").write_text("v_new\n", encoding="utf-8")
+    new_wrapper = registry.get_model("good")
+    assert new_wrapper is not None
+    assert new_wrapper is not old_wrapper
+    assert new_wrapper.metadata["version"] == "v_new"
+
+    joblib.dump(
+        LinearRegression().fit([[0.0], [1.0]], [0.0, 5.0]),
+        good / "generations" / "v_new" / "model.bin",
+    )
+    registry.load_all_models(force=True)
+    reloaded = registry._models["good"]
+    assert reloaded is not new_wrapper
+    assert "bad" not in registry._models
+
+
+def test_broken_model_keeps_previous_wrapper_while_healthy_model_replaced(tmp_path, registry):
+    root = tmp_path
+    good = _write_model(root, "good")
+    bad = _write_model(root, "bad")
+    registry.load_all_models()
+    old_good = registry._models["good"]
+    old_bad = registry._models["bad"]
+
+    (bad / "model.bin").write_bytes(b"corrupted")
+    joblib.dump(
+        LinearRegression().fit([[0.0], [1.0]], [0.0, 4.0]),
+        good / "model.bin",
+    )
+    registry.load_all_models(force=True)
+
+    assert registry._models["good"] is not old_good
+    assert registry._models["bad"] is old_bad
+    assert registry._failed_model_ids == frozenset({"bad"})
+
+
+def test_root_change_does_not_inherit_previous_wrapper(tmp_path, registry, monkeypatch):
+    root_a = tmp_path / "a"
+    root_b = tmp_path / "b"
+    _write_model(root_a, "m")
+    _write_model(root_b, "m", broken=True)
+
+    monkeypatch.setattr(registry, "_get_model_root", classmethod(lambda cls: str(root_a)))
+    assert registry.get_model("m") is not None
+
+    monkeypatch.setattr(registry, "_get_model_root", classmethod(lambda cls: str(root_b)))
+    registry.load_all_models(force=True)
+
+    assert "m" not in registry._models
+
+
+def test_disappeared_model_is_not_retained(tmp_path, registry):
+    import shutil
+
+    root = tmp_path
+    gone = _write_model(root, "gone")
+    good = _write_model(root, "good")
+    registry.load_all_models()
+    assert sorted(registry._models) == ["gone", "good"]
+
+    shutil.rmtree(gone)
+    (good / "model.bin").write_bytes(b"corrupted")
+    registry.load_all_models(force=True)
+
+    assert "gone" not in registry._models
+    assert "good" in registry._models

@@ -587,3 +587,55 @@ def test_floor_rule_shared_for_both_models_in_operating_path(monkeypatch):
     assert challenger is not None
     assert base["pred"] == 88.0
     assert challenger["pred"] == 88.0
+
+
+def test_post_promotion_memory_version_mismatch_rolls_back(tmp_path, monkeypatch):
+    from src.ml.auto_promotion import run_auto_promotion
+    from src.ml.model_registry import ModelRegistry
+
+    env = _make_env(tmp_path)
+    calls: list[str] = []
+
+    def _stale_version(cls, model_id):
+        calls.append(model_id)
+        return {
+            "id": model_id,
+            "loaded_version": "v_20250101_000000_000",
+            "disk_version": "v_20260201_000000_000",
+            "status": "mismatch",
+        }
+
+    monkeypatch.setattr(ModelRegistry, "get_served_version", classmethod(_stale_version))
+
+    result = run_auto_promotion(
+        model_name=MODEL_NAME,
+        category_code="Servc",
+        registry_dir=env["registry"],
+        serving_dir=env["serving"],
+        backup_dir=env["backup"],
+        audit_log_path=env["audit"],
+        session=object(),
+        collect_fn=lambda *a, **k: _samples(120),
+        predict_fn=_good_predictor(),
+        asof_fn=lambda *a, **k: {
+            "inst_hist_rate": 0.9,
+            "inst_sample_cnt": 10,
+            "inst_ewm_rate": 0.9,
+        },
+        reload_fn=lambda serving_root: None,
+        code_commit="test-commit",
+        min_eval_samples=100,
+        min_industry_samples=30,
+        apply=True,
+        enabled=True,
+    )
+
+    assert result["status"] == "rolled_back"
+    assert result["reason"] == "smoke:serving_version_mismatch"
+    entries = [
+        json.loads(line) for line in env["audit"].read_text(encoding="utf-8").splitlines() if line
+    ]
+    assert not any(entry.get("result") == "smoke_passed" for entry in entries)
+    assert not any(entry.get("action") == "post_promotion_smoke" for entry in entries)
+    assert any(entry.get("result") == "rolled_back" for entry in entries)
+    assert calls
