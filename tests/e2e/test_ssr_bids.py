@@ -622,3 +622,23 @@ def test_spec_price_no_prediction_detail_renders_type_and_reason_only():
     assert "$('#res-prediction-not-applicable').removeClass('hidden')" in block
     assert "$('#res-prediction-not-applicable-family').text(notice.method_family" in block
     assert "$('#res-prediction-not-applicable-message').text(notice.message" in block
+
+
+def test_floor_miss_risk_detail_renders_next_to_ai_prediction_from_server_values():
+    """상세 화면은 AI 예측가 옆에 하한 미달 위험 비율·완화 참고 금액·근거를 서버 값으로 그린다."""
+    source = Path("src/app/templates/bids/detail.html").read_text(encoding="utf-8")
+    assert 'id="res-floor-miss-risk"' in source
+    assert 'id="res-restricted-floor-miss-risk"' in source
+    assert "function renderFloorMissRisk(prefix, prediction)" in source
+    start = source.index("function renderFloorMissRisk(prefix, prediction)")
+    end = source.index("function renderScoreRequirement(data)", start)
+    block = source[start:end]
+    assert "prediction.floor_miss_risk" in block
+    assert "risk.risk_percent" in block
+    assert "risk.risk_reduced_amount" in block
+    assert "risk.basis" in block
+    assert "risk.notice" in block
+    assert "renderFloorMissRisk('res-floor-miss-risk', prediction)" in source
+    assert "renderFloorMissRisk('res-restricted-floor-miss-risk', prediction)" in source
+    assert "낙찰하한 미달 위험" in source
+    assert "과거 예정가격 변동 반영 위험 완화 참고 금액" in source
