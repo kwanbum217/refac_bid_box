@@ -334,7 +334,48 @@ def test_drift_auto_retrain_disabled_by_default() -> None:
 
     assert settings.ML_DRIFT_AUTO_RETRAIN_ENABLED is False
     assert settings.ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS == 7
-    assert settings.ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS == 7
+    assert settings.ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS == 3
+
+
+@pytest.mark.asyncio
+async def test_freshness_excludes_future_opening_dates(
+    fresh_db: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app.core.timeutil import kst_now, utcnow
+    from src.tasks import retrain_task
+
+    now = utcnow()
+    _seed_retrain_log(fresh_db, created_at=now - timedelta(days=20))
+    # 직전 재학습 이후이지만 7일보다 오래된 정상 개찰 표본입니다.
+    _seed_bid_result(
+        fresh_db,
+        opening_at=kst_now(now) - timedelta(days=10),
+        notice_no="R_PAST",
+    )
+    # 미래 개찰일 행은 아직 존재하지 않는 표본이므로 최신 개찰일과 신규 건수에서 빠져야 합니다.
+    _seed_bid_result(
+        fresh_db,
+        opening_at=kst_now(now) + timedelta(days=5),
+        notice_no="R_FUTURE",
+    )
+
+    build = MagicMock()
+    monkeypatch.setattr(retrain_task, "_build_training_dataset_thread", build)
+    monkeypatch.setattr(
+        retrain_task, "notify_retrain_skipped_stale_data", AsyncMock(), raising=False
+    )
+    monkeypatch.setattr(retrain_task, "notify_empty_training_data", AsyncMock(), raising=False)
+
+    outcome = await retrain_task.run_retrain_pipeline_task(
+        {}, trigger_source="weekly_schedule", category_code="Servc"
+    )
+
+    assert outcome["status"] == "skipped"
+    assert outcome["reason"] == "stale_bid_results"
+    assert outcome["new_sample_count"] == 1
+    assert datetime.fromisoformat(outcome["latest_opening_at"]) < kst_now(now)
+    build.assert_not_called()
 
 
 def test_recent_retrain_lookup_respects_interval_and_category(fresh_db: Any) -> None:
@@ -366,6 +407,70 @@ def test_recent_retrain_lookup_respects_interval_and_category(fresh_db: Any) -> 
     assert servc["latest_created_at"] is not None
     assert thng["recent"] is False
     assert cnstwk["recent"] is False
+
+
+def test_recent_retrain_lookup_ignores_skipped_and_failed_logs(fresh_db: Any) -> None:
+    from src.app.core.timeutil import utcnow
+    from src.tasks import scheduled_tasks
+
+    now = utcnow()
+    _seed_retrain_log(
+        fresh_db,
+        category="Servc",
+        created_at=now - timedelta(hours=3),
+        trigger_source="weekly_schedule",
+        status="skipped_freshness",
+    )
+    _seed_retrain_log(
+        fresh_db,
+        category="Servc",
+        created_at=now - timedelta(hours=1),
+        trigger_source="weekly_schedule",
+        status="failed",
+    )
+
+    recent = scheduled_tasks._recent_retrain_for_category("Servc", now_utc=now)
+
+    assert recent["recent"] is False
+    assert recent["latest_created_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_drift_request_enqueues_four_days_after_weekly_retrain(
+    fresh_db: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app.core.config import settings
+    from src.app.core.timeutil import utcnow
+    from src.tasks import scheduled_tasks
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.markers: set[str] = set()
+            self.enqueue_calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+        async def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None):
+            if key in self.markers:
+                return False
+            self.markers.add(key)
+            return True
+
+        async def enqueue_job(self, name: str, *args: Any, **kwargs: Any):
+            self.enqueue_calls.append((name, args, kwargs))
+            return object()
+
+    monkeypatch.setattr(settings, "ML_DRIFT_AUTO_RETRAIN_ENABLED", True)
+    monkeypatch.setattr(settings, "ML_WEEKLY_RETRAIN_CATEGORIES", "Servc")
+    # 주간 재학습(7일 주기) 뒤 4일이 지났으면 기본 간격(3일)을 넘겼으므로 요청해야 합니다.
+    _seed_retrain_log(fresh_db, category="Servc", created_at=utcnow() - timedelta(days=4))
+    redis = FakeRedis()
+
+    result = await scheduled_tasks._request_drift_retrain({"redis": redis}, "Servc")
+
+    assert result["requested"] is True
+    assert result["reason"] == "enqueued"
+    assert len(redis.enqueue_calls) == 1
+    assert redis.enqueue_calls[0][1] == ("Servc",)
 
 
 @pytest.mark.asyncio

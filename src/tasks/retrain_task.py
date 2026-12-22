@@ -203,8 +203,13 @@ def _assess_retrain_freshness(
             }
 
         last_retrain_kst = kst_now(last_retrain_at)
+        now_kst = kst_now(now)
+        # 미래 개찰일 행은 아직 존재하지 않는 표본이므로 최신 개찰일·신규 건수에서 제외합니다.
         latest_opening_raw = session.execute(
-            select(func.max(BidResult.rl_openg_dt)).where(BidResult.category == category_code)
+            select(func.max(BidResult.rl_openg_dt)).where(
+                BidResult.category == category_code,
+                BidResult.rl_openg_dt <= now_kst,
+            )
         ).scalar()
         latest_opening = latest_opening_raw if isinstance(latest_opening_raw, datetime) else None
         new_count_raw = session.execute(
@@ -213,10 +218,11 @@ def _assess_retrain_freshness(
             .where(
                 BidResult.category == category_code,
                 BidResult.rl_openg_dt > last_retrain_kst,
+                BidResult.rl_openg_dt <= now_kst,
             )
         ).scalar()
         new_sample_count = int(new_count_raw) if isinstance(new_count_raw, (int, float)) else 0
-        threshold_at = kst_now(now) - timedelta(days=max_age_days)
+        threshold_at = now_kst - timedelta(days=max_age_days)
         stale = latest_opening is None or latest_opening < threshold_at
         no_new = new_sample_count <= 0
         reasons: list[str] = []

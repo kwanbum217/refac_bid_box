@@ -88,7 +88,7 @@ from src.tasks.notifier import (
     notify_schedule_catchup_failure,
     notify_task_failure,
 )
-from src.tasks.retrain_task import run_retrain_pipeline_task
+from src.tasks.retrain_task import TRAINED_RETRAIN_STATUSES, run_retrain_pipeline_task
 
 logger = logging.getLogger(__name__)
 
@@ -1200,7 +1200,9 @@ def _recent_retrain_for_category(
     """간격 안에 해당 카테고리의 재학습 기록이 있는지 조회합니다.
 
     드리프트 감시가 남기는 retrain_logs 행은 감사 로그이지 재학습 기록이 아니므로
-    제외합니다. 최근 기록 조회는 created_at 조건으로 먼저 좁힙니다.
+    제외합니다. 실제 학습까지 끝난 판정(TRAINED_RETRAIN_STATUSES)만 세며 건너뜀·실패
+    기록은 최근 재학습으로 치지 않습니다. 최근 기록 조회는 created_at 조건으로 먼저
+    좁힙니다.
     """
     interval_days = max(int(settings.ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS), 0)
     now = now_utc or utcnow()
@@ -1211,6 +1213,7 @@ def _recent_retrain_for_category(
             select(RetrainLog.created_at, RetrainLog.metrics_summary)
             .where(
                 RetrainLog.trigger_source != "drift_monitor",
+                RetrainLog.status.in_(TRAINED_RETRAIN_STATUSES),
                 RetrainLog.created_at >= cutoff,
             )
             .order_by(RetrainLog.created_at.desc())
