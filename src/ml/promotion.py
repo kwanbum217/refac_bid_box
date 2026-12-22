@@ -19,7 +19,6 @@ import os
 import shutil
 import tempfile
 import uuid
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +29,10 @@ from src.app.core.timeutil import utcnow
 from src.ml.features import unservable_features
 from src.ml.model_integrity import write_manifest
 from src.ml.model_registry import (
+    AUTO_PROMOTED_MARKER,
     GENERATIONS_DIRNAME,
     LIVE_FILENAME,
+    LOCAL_LIVE_FILENAME,
     resolve_serving_tree,
 )
 
@@ -51,6 +52,32 @@ BACKUP_ROOT = Path(settings.MODEL_BACKUPS_DIR)
 METRICS_ROOT = Path(settings.MODEL_METRICS_DIR)
 # 승격 시도는 append-only 런타임 로그에 남깁니다. .gitignore 의 *.log 대상입니다.
 AUDIT_LOG_PATH = PROJECT_ROOT / "data" / "promotion_audit.log"
+
+
+def _is_git_worktree(slot: Path) -> bool:
+    """호스트 작업 트리와 .gitignore 를 포함한 컨테이너 이미지를 모두 Git 관리로 봅니다."""
+    markers = (".git", ".gitignore")
+    return any((parent / marker).exists() for parent in (slot, *slot.parents) for marker in markers)
+
+
+def live_pointer_write_path(slot: Path) -> Path:
+    """Git 관리 슬롯에서는 추적 중인 LIVE 대신 무시 대상인 LIVE.local 에 씁니다."""
+    if _is_git_worktree(slot):
+        return slot / LOCAL_LIVE_FILENAME
+    return slot / LIVE_FILENAME
+
+
+def active_generation_id(slot: Path) -> str:
+    """해석 함수와 같은 우선순위(LIVE.local → LIVE)로 현재 세대 이름을 읽습니다."""
+    tree = resolve_serving_tree(slot)
+    if tree.parent.name == GENERATIONS_DIRNAME:
+        return tree.name
+    return ""
+
+
+def _mark_auto_promoted(tree: Path) -> None:
+    (tree / AUTO_PROMOTED_MARKER).write_text("auto\n", encoding="utf-8")
+
 
 # 판정 파일에 결속할 아티팩트. 순서와 framing 을 고정해야 판정 생성·검증이
 # 동일한 바이트 규칙을 사용하고 파일 경계가 모호해지지 않습니다.
@@ -438,6 +465,7 @@ def promote(
     backup_dir: Path | str | None = None,
     force: bool = False,
     audit_log_path: Path | str | None = None,
+    mark_auto_promoted: bool = False,
 ) -> dict[str, Any]:
     """승격을 시도하고 성공·거부 결과를 append-only 감사 로그에 남깁니다."""
     registry_dir = Path(registry_dir)
@@ -479,6 +507,7 @@ def promote(
             serving_dir=serving_dir,
             backup_dir=backup_dir,
             force=force,
+            mark_auto_promoted=mark_auto_promoted,
         )
     except Exception as exc:
         _append_promotion_audit(
@@ -513,8 +542,12 @@ def _promote_unlogged(
     serving_dir: Path | str = SERVING_ROOT,
     backup_dir: Path | str | None = None,
     force: bool = False,
+    mark_auto_promoted: bool = False,
 ) -> dict[str, Any]:
     """챌린저를 서빙 경로로 승격합니다.
+
+    mark_auto_promoted 는 이 세대를 자동 승격이 만든 세대로 표식하여
+    자동 세대 정리 대상에만 포함되게 합니다.
 
     force 는 구조적 승격 조건 위반을 무시합니다. 그러나 운영 쌍대검정에서
     기각(rejected)된 버전은 force 로도 승격할 수 없습니다.
@@ -583,6 +616,8 @@ def _promote_unlogged(
         # manifest 와 대조가 맞아야 모델을 열므로, 세대 공개 시점에 manifest 가
         # 없거나 뒤늦게 쓰이면 운영에서 로드가 거부됩니다.
         write_manifest(staging)
+        if mark_auto_promoted:
+            _mark_auto_promoted(staging)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -596,11 +631,7 @@ def _promote_unlogged(
     dest_generation = None
     generation_id = generate_generation_id(version)
     target.mkdir(parents=True, exist_ok=True)
-    live_file = target / LIVE_FILENAME
-    previous_live = ""
-    if live_file.is_file():
-        with suppress(OSError):
-            previous_live = live_file.read_text(encoding="utf-8").strip()
+    previous_live = active_generation_id(target)
 
     try:
         current_tree = resolve_serving_tree(target)
@@ -626,13 +657,12 @@ def _promote_unlogged(
     except Exception:
         # 실패 시: 새 세대 디렉터리가 생성되었으나 아직 LIVE 로 공개되지 않은 경우에만 정리합니다.
         # 공개된 세대는 결코 삭제하지 않습니다.
-        if dest_generation is not None and dest_generation.exists():
-            current_live = ""
-            if live_file.is_file():
-                with suppress(OSError):
-                    current_live = live_file.read_text(encoding="utf-8").strip()
-            if current_live != generation_id:
-                shutil.rmtree(dest_generation, ignore_errors=True)
+        if (
+            dest_generation is not None
+            and dest_generation.exists()
+            and active_generation_id(target) != generation_id
+        ):
+            shutil.rmtree(dest_generation, ignore_errors=True)
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -773,26 +803,27 @@ def publish_live(slot: Path, generation_id: str) -> None:
         raise FileNotFoundError(f"유효한 세대 트리가 아닙니다: {gen_dir}")
     tmp_live = slot / f".LIVE_{os.getpid()}_{uuid.uuid4().hex[:6]}.tmp"
     tmp_live.write_text(f"{generation_id}\n", encoding="utf-8")
-    _replace_path(tmp_live, slot / LIVE_FILENAME)
+    _replace_path(tmp_live, live_pointer_write_path(slot))
 
 
 def _prune_generations(slot: Path, keep_generations: set[str]) -> None:
-    """현재 세대와 보존 대상 세대만 남기고 나머지 오래된 세대 디렉터리를 정리합니다."""
+    """자동 승격이 만든 세대 중 현재·직전 세대가 아닌 것만 정리합니다."""
     generations_dir = slot / GENERATIONS_DIRNAME
     if not generations_dir.is_dir():
         return
-    live_path = slot / LIVE_FILENAME
-    active_live = ""
-    if live_path.is_file():
-        with suppress(OSError):
-            active_live = live_path.read_text(encoding="utf-8").strip()
+    active_live = active_generation_id(slot)
     safe_keep = set(keep_generations)
     if active_live:
         safe_keep.add(active_live)
 
     for child in generations_dir.iterdir():
-        if child.is_dir() and child.name not in safe_keep and not child.name.startswith("."):
-            shutil.rmtree(child, ignore_errors=True)
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if child.name in safe_keep:
+            continue
+        if not (child / AUTO_PROMOTED_MARKER).is_file():
+            continue
+        shutil.rmtree(child, ignore_errors=True)
 
 
 class RollbackUnavailable(RuntimeError):
@@ -804,6 +835,7 @@ def rollback(
     *,
     serving_dir: Path | str = SERVING_ROOT,
     backup_dir: Path | str | None = None,
+    mark_auto_promoted: bool = False,
 ) -> dict[str, Any]:
     """직전 서빙본으로 되돌립니다. `promote` 의 짝입니다.
 
@@ -837,11 +869,7 @@ def rollback(
 
     generations_dir = target / GENERATIONS_DIRNAME
     generations_dir.mkdir(parents=True, exist_ok=True)
-    live_file = target / LIVE_FILENAME
-    current_live = ""
-    if live_file.is_file():
-        with suppress(OSError):
-            current_live = live_file.read_text(encoding="utf-8").strip()
+    current_live = active_generation_id(target)
 
     # 백업본으로부터 새 불변 세대 디렉터리를 구성하여 원자 전환합니다.
     # 기존 세대를 제자리에서 덮어쓰거나 지우지 않습니다.
@@ -857,6 +885,8 @@ def rollback(
         # 복원 세트에도 manifest 를 봉인합니다. 레거시 백업에는 manifest 가
         # 없을 수 있고, 없으면 운영 환경 로더가 복원본을 거부합니다.
         write_manifest(restore_staging)
+        if mark_auto_promoted:
+            _mark_auto_promoted(restore_staging)
         _replace_path(restore_staging, restored_generation)
         staging_created = False
 
@@ -869,13 +899,8 @@ def rollback(
     except Exception:
         if staging_created and restore_staging.exists():
             shutil.rmtree(restore_staging, ignore_errors=True)
-        if restored_generation.exists():
-            active_live = ""
-            if live_file.is_file():
-                with suppress(OSError):
-                    active_live = live_file.read_text(encoding="utf-8").strip()
-            if active_live != rollback_gen_id:
-                shutil.rmtree(restored_generation, ignore_errors=True)
+        if restored_generation.exists() and active_generation_id(target) != rollback_gen_id:
+            shutil.rmtree(restored_generation, ignore_errors=True)
         if holding.exists():
             shutil.rmtree(holding, ignore_errors=True)
         raise

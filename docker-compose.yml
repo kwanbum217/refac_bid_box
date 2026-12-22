@@ -193,6 +193,7 @@ services:
       # 승격은 수동이며 운영 Compose 는 꺼 둔 상태를 유지합니다.
       - ML_WEEKLY_RETRAIN_ENABLED=true
       - ML_WEEKLY_RETRAIN_CATEGORIES=Servc
+      - ML_AUTO_PROMOTION_ENABLED=${ML_AUTO_PROMOTION_ENABLED:-false}
       # Arq cron 은 워커의 로컬 시간을 사용하므로 운영 문서의 02:00을 KST로 고정합니다.
       - TZ=Asia/Seoul
     extra_hosts:

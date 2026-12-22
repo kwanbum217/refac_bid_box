@@ -215,6 +215,7 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `OPENG_RESULT_COLLECTION_ENABLED` | 아니오 | `false` | 정기 수집(collect_bids)에서 개찰결과(유찰 포함)를 `bid_openg_results` 에 적재할지 여부. 코드·compose 기본 false |
 | `BAND_REGIME_SCHEDULE_ENABLED` | 아니오 | `false` | 매일 06:10 `2억미만 1억이상` 띠 용역 공고 첨부를 판별해 `bid_announcement_regime` 을 채우는 크론 사용 여부. 최근 14일·외부 호출 60회 상한. 코드·compose 기본 false |
 | `ML_DRIFT_MONITOR_ENABLED` | 아니오 | `true` | 매일 04:00 PSI 드리프트 감시 크론 사용 여부 |
+| `ML_AUTO_PROMOTION_ENABLED` | 아니오 | `false` | 매일 05:30 자동 승격 워커 작업 사용 여부. 꺼져 있으면 승격·복구 판정과 파일 쓰기를 하지 않습니다. 코드·개발·운영 compose 기본 false |
 | `JUDGE_DRIFT_MONITOR_ENABLED` | 아니오 | `true` | 매주 화요일 04:20 판정 엔진 승격 버전의 주간 분포 드리프트 감시 크론 사용 여부. 겹치지 않는 2개 창 연속으로 기준을 넘을 때만 운영 알림을 보냅니다 |
 | `JUDGE_DRIFT_STATE_PATH` | 아니오 | `data/judge_drift/windows.json` | 판정 엔진 주간 드리프트 창 이력을 저장하는 런타임 JSON 경로. DB 판정 행은 변경하지 않습니다 |
 | `RESULT_COVERAGE_EXCLUDE_LATER_CANCELLED` | 아니오 | `false` | 낙찰결과 매칭률에서 같은 공고번호·분류의 더 큰 차수 취소공고가 있는 비취소 공고 미매칭 건을 분모에서 뺄지 여부 |
@@ -317,6 +318,7 @@ OCR 은 `rapidocr`(onnxruntime)로 로컬에서만 수행합니다. 인식 모�
 | `AUTOMATION_NIGHTLY_SCHEDULE_ENABLED` | `false` | `false` | 동일. 코드·개발 예시는 false, 운영 compose 기본 true |
 | `OPENG_RESULT_COLLECTION_ENABLED` | `false` | `false` | 동일. 운영자가 `.env` 로 켜면 두 compose worker 가 전달 |
 | `ML_WEEKLY_RETRAIN_ENABLED` | `true` | `false` | 코드 기본값은 주간 재학습 활성, 개발 예시는 끔 |
+| `ML_AUTO_PROMOTION_ENABLED` | `false` | `false` | 동일. 코드·개발·운영 compose 모두 기본 비활성 |
 | `MEILI_ENABLED` | `false` | `false` | 동일 (명시적 표기) |
 | `CORS_DEV_ALLOW_ALL` | `false` | `false` | 동일. `development` 에서만 효력이 있으며 `staging`·`production` 은 `CORS_ALLOWED_ORIGINS` 명시 필수 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | `http://localhost:4318/v1/traces` | 코드는 비어 있고 예시는 로컬 수집기를 가리킵니다. 컨테이너에서는 서비스명 `otel-collector` 를 써야 합니다 |

@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     # 드리프트 재학습 요청을 억제하는 최소 재학습 간격(일)입니다.
     # 주간 재학습 주기(7일)보다 짧아야 다음 주 슬롯을 기다리지 않고 요청할 수 있습니다.
     ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS: int = 3
+    # 자동 승격 엔진을 매일 도는 워커 작업(05:30)으로 실행할지 여부입니다.
+    # 기본값은 꺼짐이며, 꺼져 있으면 승격·복구 판단과 파일 쓰기를 하지 않습니다.
+    ML_AUTO_PROMOTION_ENABLED: bool = False
     # PSI 드리프트 모니터링 정기 검사(매일 04:00) 활성화 여부.
     # Servc baseline(b_20260906_servc_post_regime)이 있어 기본값은 활성(True)입니다.
     # baseline이 없는 모델(예: Thng quantum_leap_v25_pro)은 drift_monitor_task에서

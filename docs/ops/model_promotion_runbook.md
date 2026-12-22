@@ -176,6 +176,7 @@ R2 0.4160이었으며 상세는
 
 | 목적 | 명령 |
 | --- | --- |
+| 매일 워커 작업 | `ML_AUTO_PROMOTION_ENABLED=true` 일 때 worker 가 05:30 KST 자동 실행(기본 false) |
 | 예행(기본, 아무 파일도 쓰지 않음) | `uv run python scripts/ml_auto_promote.py` |
 | 실제 실행 | `uv run python scripts/ml_auto_promote.py --apply --enabled` |
 | 활성화 스위치 없이 실행 요구 | `--apply` 만 넘기면 종료 코드 2 로 거부되고 아무것도 쓰지 않음 |
@@ -193,7 +194,7 @@ R2 0.4160이었으며 상세는
 | 판정 전 제외 비율 상한 | `MAX_PRE_PROMOTION_EXCLUSION_RATIO` | 0.01 |
 | 기준일 이력 제외 비율 상한 | `MAX_ASOF_EXCLUSION_RATIO` | 0.1 |
 | 사후 감시 최소 표본 | `POST_PROMOTION_MIN_SAMPLES` | 200 |
-| 사후 감시 새 모델 단독 실패 비율 상한 | `MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO` | 0.01 |
+| 사후 감시 새 모델 단독 실패 및 공통 실패 비율 상한 | `MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO` | 0.01 |
 | 스모크 표본 수 | `SMOKE_TEST_SAMPLES` | 20 |
 
 표본은 용역 전체에서 `BidResult.rl_openg_dt` 가 후보와 서빙 모델의 `trained_at` 보다 모두 뒤인 최근 낙찰을 수집합니다(4개 업종 표시를 붙이며, 상한을 넘으면 4개 업종 표본을 모두 남기고 나머지를 고정 시드로 추출). 재학습 직후처럼 최신 후보의 미학습 표본이 부족하면 되돌린 버전을 제외한 후보 중 미학습 표본이 최소 건수를 채운 가장 최근 후보를 평가하며, 건너뛴 후보와 사유를 `skipped_candidates` 와 감사 로그에 기록합니다. `trained_at` 은 UTC, `rl_openg_dt` 는 KST 무시간대 값이므로 UTC 기준 시각을 KST 로 변환해 비교합니다. 후보는 최소 표본에 이를 때까지 판정 보류(`held`)이며, 보류는 판정 파일을 쓰지 않습니다.
@@ -205,7 +206,7 @@ R2 0.4160이었으며 상세는
 3. 4개 업종(파견, 경비, 위생관리, 유료직업소개) 합산 표본이 100건 이상이고 합산 절대오차가 나빠지지 않음. 100건 이상 모인 업종은 업종별로도 유의하게 나빠지지 않아야 하며, 100건 미만 업종은 수치와 건수만 기록하고 보류 사유로 쓰지 않음
 4. 기존 `src/ml/promotion.py::check_promotion_criteria` 통과
 
-업종 판별은 `BID_INDUSTRY_GROUPS` 와 `license_match_clause` 를 재사용합니다. API 오류와 출처 제외 비율이 1% 이하이면 제외 건수를 기록하고 판정하며, 1%를 넘으면 판정 불가(`held`)입니다. 제외 비율 계산은 `excluded_count`, `exclusion_ratio` 로 남깁니다.
+업종 판별은 `BID_INDUSTRY_GROUPS` 와 `license_match_clause` 를 재사용합니다. 표본을 고를 때 운영과 같은 판정 함수(`prediction_not_applicable`, 재분류 결과 포함)로 예측 비적용 공고(예: 규격가격동시입찰)를 먼저 제외하고 `not_applicable_excluded_count`, `not_applicable_exclusion_reasons`, `not_applicable_exclusion_ratio` 로 남깁니다. 그 뒤 실제 API 오류와 출처 제외 비율이 1% 이하이면 제외 건수를 기록하고 판정하며, 1%를 넘으면 판정 불가(`held`)입니다. 제외 비율 계산은 `excluded_count`, `exclusion_ratio` 로 남깁니다.
 
 ### 8.3 기준일 기관 이력 주입과 이중 판정
 
@@ -224,7 +225,7 @@ R2 0.4160이었으며 상세는
 ### 8.5 자동 복구
 
 1. 승격 직후 `ModelRegistry.load_all_models(force=True)` 로 새 모델을 다시 읽고 운영 예측 API 로 최근 20건(`SMOKE_TEST_SAMPLES`) 스모크 예측을 실행합니다. 로드 실패, 대체 모델 사용, 유효 범위(75~105%) 밖 값, 오류가 있으면 즉시 `rollback` 하되, 직전 백업 모델도 같은 공고에서 실패한 경우는 새 모델 실패로 세지 않습니다.
-2. 이후 실행에서는 서빙 메타데이터의 `promoted_at` 이후 개찰 표본으로 직전 백업 모델과 현재 서빙 모델을 쌍대 비교합니다. 최소 표본 200건 전에는 `pending` 으로 두고, 두 모델 공통 오류나 DB 일시 오류도 `pending` 으로 처리합니다. 새 모델에서만 발생한 실패가 표본의 1%를 넘을 때만 `rollback` 하며, 그 밖에는 유의하게 나빠질 때 `rollback` 합니다.
+2. 이후 실행에서는 서빙 메타데이터의 `promoted_at` 이후 개찰 표본으로 직전 백업 모델과 현재 서빙 모델을 쌍대 비교합니다. 먼저 운영 판정 함수로 예측 비적용 표본을 제외하고 건수·사유를 지표에 남깁니다. 최소 표본 200건 전에는 `pending` 으로 두고, 남은 두 모델 공통 오류는 후보 판정과 같은 1% 이하면 집계에서 빼고 계속 판정하며 1%를 넘으면 `pending` 으로 처리합니다. 새 모델에서만 발생한 실패가 표본의 1%를 넘을 때만 `rollback` 하며, 그 밖에는 유의하게 나빠질 때 `rollback` 합니다.
 3. 되돌린 버전은 감사 로그의 `rolled_back` 기록으로 차단되어 다시 자동 승격하지 않습니다.
 4. `rollback` 자체가 실패하면 `status=rollback_failed` 와 `alert`(원인, 버전, `needs_attention=true`)를 돌려주고 실패로 끝냅니다.
 
@@ -232,12 +233,14 @@ R2 0.4160이었으며 상세는
 
 | 질문 | 판단 |
 | --- | --- |
-| 실행 중 앱 컨테이너가 재시작 없이 새 LIVE 세대를 읽는가 | 아니다. `src/ml/model_registry.py::_sync_registry` 는 모델 ID 집합만 비교하고, 같은 ID 의 새 세대는 `get_model` 캐시를 유지한다. `get_served_version` 도 래퍼 교체에 재적재가 필요하다고 명시한다. 앱 컨테이너는 재시작하거나 `load_all_models(force=True)` 를 호출해야 새 세대를 본다. 엔진은 스모크 검사 시 `force=True` 로 다시 읽는다 |
-| 승격이 git 추적 파일을 바꾸는가 | 바꾼다. `data/model_files/<모델>/LIVE`, `metadata.json`, `generations/.../metadata.json` 이 추적 대상이다(`git ls-files` 확인). `--apply` 뒤에는 승격 산출물이 작업 트리에 변경으로 나타난다 |
+| 실행 중 앱이 재시작 없이 새 세대를 읽는가 | 읽는다. `resolve_serving_tree` 는 Git 이 무시하는 `LIVE.local` 을 먼저 읽고 없거나 깨졌으면 경고 뒤 추적 `LIVE` 로 폴백합니다. `ModelRegistry._sync_registry` 는 포인터 파일 stat 시그니처가 바뀌면 `load_all_models` 로 모든 모델을 새로 올려 원자적으로 교체하고, 하나라도 실패하면 기존 모델을 유지하며 경고를 남깁니다 |
+| 승격이 git 추적 파일을 바꾸는가 | 바꾸지 않는다. 승격·복구는 `LIVE.local` 에만 쓰고 새 세대 폴더는 `.gitignore` 대상입니다. 세대 정리는 자동 승격 표식(`.auto_promoted`)이 있는 세대만 지우며 Git 추적 세대와 현재·직전 세대는 보존합니다 |
+| 컨테이너에 `.git` 이 없어도 판정이 도는가 | 돈다. 감사 기록의 코드 커밋은 `unknown` 으로 남고 판정·승격·알림은 계속 진행합니다 |
+| 기본 설정에서 파일을 쓰는가 | 쓰지 않는다. `ML_AUTO_PROMOTION_ENABLED` 기본값은 `false` 이며 꺼져 있으면 워커가 엔진을 호출하지 않고 `skipped(disabled)` 로 기록합니다 |
 
 ### 8.7 시험
 
-`tests/test_ml_auto_promotion_20261222.py` 가 기준 통과 승격, 표본·4개 업종 합산 부족 보류, 100건 미만 업종 기록 전용, 제곱오차·업종 악화 기각, 기준일 이력의 동일 시각·이후 낙찰 제외, 제외 비율 상한, 보조 운영 경로 악화 차단, 기존 게이트 실패, 기존 판정 보존·체크섬 불일치, 예행 무변경, 활성화 거부, 스모크 실패 롤백, 롤백 실패 알림, 사후 악화 롤백과 재승격 차단, 최신 표본 부족 시 이전 후보 평가, 2건 표본 보류, 공통 오류 보류, 레거시 비교 스크립트 재수출을 검증합니다.
+`tests/test_ml_auto_promotion_20261222.py` 가 기준 통과 승격, 표본·4개 업종 합산 부족 보류, 100건 미만 업종 기록 전용, 제곱오차·업종 악화 기각, 기준일 이력의 동일 시각·이후 낙찰 제외, 제외 비율 상한, 보조 운영 경로 악화 차단, 기존 게이트 실패, 기존 판정 보존·체크섬 불일치, 예행 무변경, 활성화 거부, 스모크 실패 롤백, 롤백 실패 알림, 사후 악화 롤백과 재승격 차단, 최신 표본 부족 시 이전 후보 평가, 2건 표본 보류, 공통 오류 비율 상한 보류, 레거시 비교 스크립트 재수출을 검증합니다. `tests/test_ml_auto_promotion_wiring_20261223.py` 가 기본 꺼짐 무변경, 일일 크론 등록, 로컬 포인터 우선·폴백, Git 추적 파일 불변, 자동 세대만 정리, 앱 재로드·실패 유지, 예측 비적용 표본 제외와 경고/지표, 사후 감시 공통 실패 1% 규칙을 검증합니다.
 
 ### 8.8 특징 누출 점검 근거
 
