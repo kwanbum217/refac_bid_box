@@ -1375,6 +1375,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/flow_recalc_20261222.md
+  date: '2026-12-22'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/forest_koem_register_gap_20261015.md
   date: '2026-10-15'
   topic: 기타
