@@ -1433,6 +1433,15 @@ def _publish_batch_evidence(repo: Path, plan: dict[str, Any]) -> str:
     data["kind"] = "batch"
     data["suite"] = "full"
     data["target"] = "tests/"
+    if str(data.get("scope", "full")).strip() == "reduced":
+        if "--ignore=" not in str(data.get("command") or ""):
+            raise ChainError(
+                "evidence",
+                "축소 묶음 시험 증거의 명령 문자열에 제외 대상(--ignore)이 없습니다.",
+            )
+        data["scope"] = "reduced"
+    else:
+        data["scope"] = "full"
     data["base"] = plan_evidence["base"]
     data["base_tree"] = plan_evidence["base_tree"]
     data["branches"] = plan_evidence["branches"]
