@@ -28,7 +28,7 @@ mypy 부채 감축과 `predict_price_api` 재측정은 이미 병합·푸시까�
 
 `integrate/arq-worker-cutover` 는 판정 문서가 없던 유일한 미병합 통합 브랜치였습니다.
 W2 가 트리 고유 파일 4건과 merge base 이후 변경 파일 35건을 전수 대조해
-**전량 폐기 권고**로 판정했습니다([`arq_worker_cutover_branch_verdict_20260826.md`](../../../ops/arq_worker_cutover_branch_verdict_20260826.md)).
+**전량 폐기 권고**로 판정했습니다([`arq_worker_cutover_branch_verdict_20260826.md`](../../ops/arq_worker_cutover_branch_verdict_20260826.md)).
 
 검증은 Level 1 게이트 PASS(통과 4 / 건너뜀 2 / 실패 0)와 코디네이터의 주장 표본
 대조로 했습니다. `manual_retrain_task`, `Frgcpt` 카테고리, `/run/retrain`

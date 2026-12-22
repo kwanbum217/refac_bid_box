@@ -469,7 +469,7 @@ Reviewer는 스타일 선호가 아니라 다음을 우선합니다.
 ### 9.2.2 개선과 감도 측정 (2026-08-15)
 
 첫 실사용 실패 후 계약을 v2.1.0 으로 고치고 seeded defect 로 효과를 측정했습니다.
-상세는 [`orca_v2_reviewer_sensitivity_20260815.md`](orca_v2_reviewer_sensitivity_20260815.md)
+상세는 [`orca_v2_reviewer_sensitivity_20260815.md`](../archive/ops/orca_v2_reviewer_sensitivity_20260815.md)
 입니다.
 
 | 지표 | v2.0 서술형 | v2.1 체크리스트 (같은 모델) |

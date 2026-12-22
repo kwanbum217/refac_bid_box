@@ -2,6 +2,7 @@
 
 > **작성일**: 2026-11-30
 > **상태**: 설계안(구현 전, 사용자 결정 대기 항목 있음, 16장)
+> **구현 상태**: 미구현(2026-12-23 기준). 이 문서의 신규 파일·경로는 전부 구현 예정이며 아직 저장소에 없다.
 > **근거 조사**: `.orca/reports/gongsi_g1_page_20261130.md`, `gongsi_g2_api_20261130.md`, `gongsi_g3_match_20261130.md` (Orca Run `run_c40b52b5a554`)
 > **범위**: 데이터 적재(새 테이블), 비드박스 입찰 데이터 연결, 회원용 조회 화면
 
@@ -105,13 +106,13 @@ flowchart LR
 
 | 층 | 파일(신규) | 책임 |
 | --- | --- | --- |
-| 모델 | `src/app/models/employer_disclosures.py` | 3개 테이블 ORM |
+| 모델 | `src/app/models/employer_disclosures.py` | 3개 테이블 ORM | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
 | 마이그레이션 | `migrations/versions/<rev>_add_employer_disclosure_tables.py` | 새 테이블 생성만 |
-| 적재 | `src/app/services/employer_disclosure_loader.py`, `scripts/load_employer_disclosures.py` | CSV 파싱·검증·upsert·이력 |
-| 연결 | `src/app/services/employer_leads_linker.py` | 이름 정규화, 수요기관·공고기관·낙찰업체 매칭, 집계 |
-| 조회 | `src/app/services/employer_leads.py` | 목록 필터·정렬·페이지, 상세 조립 |
-| 화면 | `src/app/templates/leads/list.html`, `leads/detail.html`, `src/app/api/ui.py` 라우트 | SSR |
-| API | `src/app/api/v1/leads.py` | 같은 서비스의 JSON 노출 |
+| 적재 | `src/app/services/employer_disclosure_loader.py`, `scripts/load_employer_disclosures.py` | CSV 파싱·검증·upsert·이력 | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
+| 연결 | `src/app/services/employer_leads_linker.py` | 이름 정규화, 수요기관·공고기관·낙찰업체 매칭, 집계 | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
+| 조회 | `src/app/services/employer_leads.py` | 목록 필터·정렬·페이지, 상세 조립 | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
+| 화면 | `src/app/templates/leads/list.html`, `leads/detail.html`, `src/app/api/ui.py` 라우트 | SSR | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
+| API | `src/app/api/v1/leads.py` | 같은 서비스의 JSON 노출 | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
 
 ---
 
@@ -208,7 +209,7 @@ sequenceDiagram
 
 ### 5.2 다운로드를 자동화하지 않는 이유
 
-포털 다운로드는 2단계 요청(`selectFileDataDownload.do` → `fileDownload.do`)이고 반복 시 캡차가 요구될 수 있다. 연 1회 1MB 파일이므로 운영자가 받아 `data/external/employer_disclosures/` 에 두고 스크립트를 돌린다. 이 폴더는 `.gitignore` 대상으로 둔다. 파일 갱신 여부 확인만 연 1회 알림으로 둔다(5.6).
+포털 다운로드는 2단계 요청(`selectFileDataDownload.do` → `fileDownload.do`)이고 반복 시 캡차가 요구될 수 있다. 연 1회 1MB 파일이므로 운영자가 받아 `data/external/employer_disclosures/` 에 두고 스크립트를 돌린다. 이 폴더는 `.gitignore` 대상으로 둔다. 파일 갱신 여부 확인만 연 1회 알림으로 둔다(5.6). <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
 
 ### 5.3 검증 규칙(실패 시 종료 코드 1, 부분 적재 없음)
 
@@ -266,7 +267,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `exact_norm` | 정규화 이름 완전 일치 + (수요기관 테이블에 지역이 있으면) 시도 일치 | high |
 | `exact_norm` 지역 미확인 | 정규화 이름 완전 일치, 지역 비교 불가 | medium |
-| `alias` | 수동 별칭 표(`data/reference/employer_aliases.csv`)로 일치 | high |
+| `alias` | 수동 별칭 표(`data/reference/employer_aliases.csv`)로 일치 | high | <!-- command-reality-ignore: 미구현 설계 예정 파일 -->
 | 유사도 매칭 | 하지 않는다. 오매칭이 영업 정보 신뢰를 깨뜨린다 | - |
 
 - 화면에는 high 만 기본 노출하고 medium 은 "이름 일치(지역 미확인)" 표지와 함께 접어서 보여 준다.

@@ -12,7 +12,7 @@
 
 폐기 예정 브랜치인 `integrate/arq-worker-cutover`(12개 커밋, 마지막 2026-08-05)는 Arq 워커 분리 및 Docker Compose 배선 작업을 진행했던 브랜치로, 대다수의 핵심 기능이 이미 `main` 브랜치에 반영되었습니다.
 
-`docs/ops/phase7_gate_and_stale_branch_audit_20260814.md`의 코디네이터 검증 결과에 따라, `main` 최신 트리와 차이가 있는 4건의 파일에 대해 개별 내용 대조 및 코드베이스 영향도 조사를 수행하여 회수 가치 여부를 판정합니다.
+`docs/archive/ops/phase7_gate_and_stale_branch_audit_20260814.md`의 코디네이터 검증 결과에 따라, `main` 최신 트리와 차이가 있는 4건의 파일에 대해 개별 내용 대조 및 코드베이스 영향도 조사를 수행하여 회수 가치 여부를 판정합니다.
 
 > [!NOTE]
 > `data/model_files/quantum_leap_v25_pro/preprocess.py`는 `src/ml/features.py` 단일화 규칙을 위반하고 서빙 시 train/serve skew를 유발하므로 코디네이터 검증에서 이미 **병합 금지**로 확정되어 본 판정 범위에서 제외되었습니다.

@@ -102,6 +102,11 @@ async def test_retrain_failure_notification_masks_service_key_and_path():
     with (
         patch.object(
             retrain_task,
+            "_assess_retrain_freshness",
+            return_value={"should_skip": False, "reason": "fresh"},
+        ),
+        patch.object(
+            retrain_task,
             "_build_training_dataset_thread",
             side_effect=RuntimeError(
                 "API 오류: https://apis.data.go.kr/x?serviceKey=SECRET1234&type=x /Users/x/y.py"

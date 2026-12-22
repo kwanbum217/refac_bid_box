@@ -12,7 +12,7 @@
 | 우선 | 과업 | 제약 |
 | --- | --- | --- |
 | 1 | 이 인수인계까지 푸시한 `main` 의 CI 확인 | 문서는 규칙 변경이 아니다. 통과 기록만 남긴다 |
-| 2 | 원문이 있는 구판만 규칙으로 등록 | 경기 제744호 창과 경북 예규 제1559호 3건. 배점·하한율은 [`old_version_source_ready_20261118.md`](../analysis/old_version_source_ready_20261118.md) 가 줄을 댄 값만 쓴다. 경북 낙찰하한율은 원문에 없으므로 만들지 않는다 |
+| 2 | 원문이 있는 구판만 규칙으로 등록 | 경기 제744호 창과 경북 예규 제1559호 3건. 배점·하한율은 [`old_version_source_ready_20261118.md`](../../../analysis/old_version_source_ready_20261118.md) 가 줄을 댄 값만 쓴다. 경북 낙찰하한율은 원문에 없으므로 만들지 않는다 |
 | 3 | 원문이 없는 구판은 수집 전 계산하지 않음 | 경기 제739호, 부산 공고 제2023-1819호, 지역난방 2023-07-19, 농어촌 2023-09-01. 새 수집은 사용자 승인 전 하지 않는다 |
 | 4 | `R26BK01727058` 자동 회수 확인 | 2026-11-19 야간 수집 이후. 그 전에 불러오지 않는다 |
 | 5 | 재학습 판정, 노출 지연 2차 측정 | 각각 2026-11-23, 2026-11-25 |
@@ -24,9 +24,9 @@
 
 | 병합 | 문서 커밋 | 내용 | 검증 |
 | --- | --- | --- | --- |
-| `8ad40264` | `99814e7e` | [`old_version_source_ready_20261118.md`](../analysis/old_version_source_ready_20261118.md) | OpenCode DeepSeek V4.1 Flash Free 빌더, Codex `gpt-6-luna` 리뷰 pass, Level 1 strict pass, 전량 11,304 passed |
-| `01cf0b04` | `72cb708d` | [`mois_apply_gap22_20261118.md`](../analysis/mois_apply_gap22_20261118.md) | 같은 빌더·리뷰어, Level 1 strict pass, 전량 11,304 passed |
-| `2bd6bfc6` | `f33c5bec` | [`busan_r25bk01244020_simple_labor_design_20261118.md`](../analysis/busan_r25bk01244020_simple_labor_design_20261118.md) | 같은 빌더·리뷰어, Level 1 strict pass, 전량 11,304 passed |
+| `8ad40264` | `99814e7e` | [`old_version_source_ready_20261118.md`](../../../analysis/old_version_source_ready_20261118.md) | OpenCode DeepSeek V4.1 Flash Free 빌더, Codex `gpt-6-luna` 리뷰 pass, Level 1 strict pass, 전량 11,304 passed |
+| `01cf0b04` | `72cb708d` | [`mois_apply_gap22_20261118.md`](../../../analysis/mois_apply_gap22_20261118.md) | 같은 빌더·리뷰어, Level 1 strict pass, 전량 11,304 passed |
+| `2bd6bfc6` | `f33c5bec` | [`busan_r25bk01244020_simple_labor_design_20261118.md`](../../../analysis/busan_r25bk01244020_simple_labor_design_20261118.md) | 같은 빌더·리뷰어, Level 1 strict pass, 전량 11,304 passed |
 
 규칙 코드, 스키마, 시험 파일은 이 세 병합에서 바꾸지 않았다.
 

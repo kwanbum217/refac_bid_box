@@ -109,7 +109,9 @@ uv run python scripts/validate_doc_reality.py --write-baseline
 
 ## 3. 어긋남 목록
 
-아래 43개 고유 항목이 현재 기준 목록에 저장되어 있습니다. `문서:행` 은 실제 인라인 코드가 있는 줄 번호이며, 경로·명령·이름은 모두 이 저장소에서 실제로 존재하지 않는 것을 직접 확인했습니다.
+아래 43개 고유 항목은 2026-12-22 감사 당시 기록입니다. `문서:행` 은 실제 인라인 코드가 있는 줄 번호이며, 경로·명령·이름은 모두 이 저장소에서 실제로 존재하지 않는 것을 직접 확인했습니다.
+
+> **2026-12-23 정리**: [고침] 18건은 문서를 고쳐 해소하고 [보관 이동] 18건은 문서를 `docs/archive/ops/` 로 옮겨 기준 목록에서 제거했습니다. 현재 기준 목록(`config/doc_reality_baseline.json`)에는 [그대로 둠] 7건만 남아 있습니다. 처리 내역은 [`docs_cleanup_20261223.md`](docs_cleanup_20261223.md) 에 있습니다. 아래 표의 [보관 이동] 문서 경로는 이동 후 위치로 표기하며, 인용한 줄 번호는 이동 전 원문 기준입니다.
 
 ### 3.1 운영 문서 — 즉시 수정 권장
 
@@ -127,16 +129,16 @@ uv run python scripts/validate_doc_reality.py --write-baseline
 | `env_var` | `docs/design/REFACTORING_DESIGN.md:59` | `AUTH_PASSWORD_VALIDATORS` | **[그대로 둠]** 리팩토링 전 Django `.env` 문제점을 회고하는 문장입니다. 현행 코드에는 해당 설정이 없으므로 레거시 서술임을 표시하거나 그대로 역사 기록으로 두는 것이 적절합니다. |
 | `env_var` | `docs/ops/environment_variables.md:113` | `BIDBOX_DB_BACKEND` | **[그대로 둠]** 이중화 제거 이력에서 폐지한 fallback 변수로 명시한 문장입니다. 폐지 사실을 설명하는 문맥이므로 문서 오류는 아니며 그대로 두어도 됩니다. |
 | `path` | `docs/design/lwlt_missing_investigation_20260806.md:115` | `src/ml/lwlt_imputation.py` | **[그대로 둠]** 문서가 "구현했던 파일과 배선을 되돌렸다"고 명시한 대상입니다. 삭제된 파일을 회고하는 문맥이므로 그대로 두는 것이 적절합니다. |
-| `path` | `docs/ops/arq_branch_file_triage_20260814.md:28,87,185,198` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** triage 문서가 폐기 권고한 문서입니다. 역사 기록으로 유지하거나, 현행 문서 목록에서 완전히 빠졌음을 상태로 표시하는 것이 좋습니다. |
-| `path` | `docs/ops/arq_worker_cutover_branch_verdict_20260826.md:42` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 폐기 권고된 과거 가이드 문서 참조입니다. 역사 판정 기록 문맥이므로 유지하거나 대체 문서 링크로 갱신합니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:32,114` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 위와 같은 폐기 문서 참조입니다. 판정 기록 문맥이므로 유지 가능합니다. |
-| `path` | `docs/ops/phase7_gate_and_stale_branch_audit_20260814.md:195` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 감사 기록의 폐기 문서 참조입니다. 유지 가능합니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:46,49,52` | `.agents/skills/codex-task-router/SKILL.md` | **[보관 이동]** 현재 제거된 스킬 디렉터리를 가리키는 과거 판정 기록입니다. 역사 기록으로 유지하거나 archive 표시를 권합니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:47,50,53` | `.agents/skills/codex-task-router/agents/openai.yaml` | **[보관 이동]** 위와 동일한 제거된 스킬 파일 참조입니다. 역사 기록 문맥입니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:48,51,54` | `.agents/skills/codex-task-router/references/routing-matrix.md` | **[보관 이동]** 위와 동일한 제거된 스킬 참조입니다. 역사 기록 문맥입니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:73,112` | `.agents/skills/codex-task-router/` | **[보관 이동]** 위와 동일한 제거된 스킬 디렉터리 참조입니다. 역사 기록 문맥입니다. |
-| `path` | `docs/ops/phase7_gate_and_stale_branch_audit_20260814.md:81` | `.agents/skills/codex-task-router/` | **[보관 이동]** 감사 기록의 제거된 스킬 디렉터리 참조입니다. 유지 가능합니다. |
-| `path` | `docs/ops/orca_v2_reviewer_sensitivity_20260815.md:23,174` | `scripts/_seeded_review_probe.py` | **[보관 이동]** 과거 리뷰 민감도 실험 스크립트가 현재 저장소에 없습니다. 실험 기록 문맥이면 유지하고, 재현 가능해야 한다면 스크립트 복원 여부를 결정해야 합니다. |
+| `path` | `docs/archive/ops/arq_branch_file_triage_20260814.md:28,87,185,198` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** triage 문서가 폐기 권고한 문서입니다. 역사 기록으로 유지하거나, 현행 문서 목록에서 완전히 빠졌음을 상태로 표시하는 것이 좋습니다. |
+| `path` | `docs/archive/ops/arq_worker_cutover_branch_verdict_20260826.md:42` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 폐기 권고된 과거 가이드 문서 참조입니다. 역사 판정 기록 문맥이므로 유지하거나 대체 문서 링크로 갱신합니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:32,114` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 위와 같은 폐기 문서 참조입니다. 판정 기록 문맥이므로 유지 가능합니다. |
+| `path` | `docs/archive/ops/phase7_gate_and_stale_branch_audit_20260814.md:195` | `docs/ops/harness_ci_guide.md` | **[보관 이동]** 감사 기록의 폐기 문서 참조입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:46,49,52` | `.agents/skills/codex-task-router/SKILL.md` | **[보관 이동]** 현재 제거된 스킬 디렉터리를 가리키는 과거 판정 기록입니다. 역사 기록으로 유지하거나 archive 표시를 권합니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:47,50,53` | `.agents/skills/codex-task-router/agents/openai.yaml` | **[보관 이동]** 위와 동일한 제거된 스킬 파일 참조입니다. 역사 기록 문맥입니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:48,51,54` | `.agents/skills/codex-task-router/references/routing-matrix.md` | **[보관 이동]** 위와 동일한 제거된 스킬 참조입니다. 역사 기록 문맥입니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:73,112` | `.agents/skills/codex-task-router/` | **[보관 이동]** 위와 동일한 제거된 스킬 디렉터리 참조입니다. 역사 기록 문맥입니다. |
+| `path` | `docs/archive/ops/phase7_gate_and_stale_branch_audit_20260814.md:81` | `.agents/skills/codex-task-router/` | **[보관 이동]** 감사 기록의 제거된 스킬 디렉터리 참조입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/orca_v2_reviewer_sensitivity_20260815.md:23,174` | `scripts/_seeded_review_probe.py` | **[보관 이동]** 과거 리뷰 민감도 실험 스크립트가 현재 저장소에 없습니다. 실험 기록 문맥이면 유지하고, 재현 가능해야 한다면 스크립트 복원 여부를 결정해야 합니다. |
 
 ### 3.3 설계 문서 — 미구현 파일 또는 이전 구조 참조
 
@@ -161,14 +163,14 @@ uv run python scripts/validate_doc_reality.py --write-baseline
 
 | 구분 | 문서:행 | 대상 | 권장 조치 및 내용 |
 | --- | --- | --- | --- |
-| `path` | `docs/ops/arq_branch_file_triage_20260814.md:26,35` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 구형 모델 번들의 추적되지 않은 산출물 경로가 없습니다. 과거 triage 기록이면 유지하고, 현행 안내라면 현재 모델 디렉터리 기준으로 갱신해야 합니다. |
-| `path` | `docs/ops/arq_branch_file_triage_20260814.md:18` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 같은 구형 모델 번들 파일이 없습니다. 역사 기록 문맥이면 유지 가능합니다. |
-| `path` | `docs/ops/arq_worker_cutover_branch_verdict_20260826.md:40` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 판정 기록의 구형 모델 산출물 경로입니다. 역사 기록 문맥이면 유지 가능합니다. |
-| `path` | `docs/ops/arq_worker_cutover_branch_verdict_20260826.md:39` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 판정 기록의 구형 모델 파일 경로입니다. 역사 기록 문맥이면 유지 가능합니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:34,115` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 판정 기록의 구형 모델 산출물 경로입니다. 유지 가능합니다. |
-| `path` | `docs/ops/codex_task_routing_branch_verdict_20260814.md:33,115` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 판정 기록의 구형 모델 파일 경로입니다. 유지 가능합니다. |
-| `path` | `docs/ops/phase7_gate_and_stale_branch_audit_20260814.md:193` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 감사 기록의 구형 모델 산출물 경로입니다. 유지 가능합니다. |
-| `path` | `docs/ops/phase7_gate_and_stale_branch_audit_20260814.md:192` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 감사 기록의 구형 모델 파일 경로입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/arq_branch_file_triage_20260814.md:26,35` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 구형 모델 번들의 추적되지 않은 산출물 경로가 없습니다. 과거 triage 기록이면 유지하고, 현행 안내라면 현재 모델 디렉터리 기준으로 갱신해야 합니다. |
+| `path` | `docs/archive/ops/arq_branch_file_triage_20260814.md:18` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 같은 구형 모델 번들 파일이 없습니다. 역사 기록 문맥이면 유지 가능합니다. |
+| `path` | `docs/archive/ops/arq_worker_cutover_branch_verdict_20260826.md:40` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 판정 기록의 구형 모델 산출물 경로입니다. 역사 기록 문맥이면 유지 가능합니다. |
+| `path` | `docs/archive/ops/arq_worker_cutover_branch_verdict_20260826.md:39` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 판정 기록의 구형 모델 파일 경로입니다. 역사 기록 문맥이면 유지 가능합니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:34,115` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 판정 기록의 구형 모델 산출물 경로입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/codex_task_routing_branch_verdict_20260814.md:33,115` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 판정 기록의 구형 모델 파일 경로입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/phase7_gate_and_stale_branch_audit_20260814.md:193` | `data/model_files/quantum_leap_v25_pro/champion_summary.json` | **[보관 이동]** 과거 감사 기록의 구형 모델 산출물 경로입니다. 유지 가능합니다. |
+| `path` | `docs/archive/ops/phase7_gate_and_stale_branch_audit_20260814.md:192` | `data/model_files/quantum_leap_v25_pro/preprocess.py` | **[보관 이동]** 과거 감사 기록의 구형 모델 파일 경로입니다. 유지 가능합니다. |
 | `path` | `docs/ops/e2e_browser_testing.md:126` | `tests/e2e/test_ssr_dashboard.py` | **[고침]** `tests/e2e/` 에 해당 대시보드 테스트 파일이 없습니다. 실제 테스트 파일명과 대조해 문서 표를 갱신하거나, 테스트가 누락됐다면 파일을 복원·추가해야 합니다. |
 | `path` | `docs/ops/g1_baseline_procedure.md:66` | `data/benchmarks/g1_runs/` | **[그대로 둠]** 문서가 "증적을 만들 때만 생성하며 미리 만들지 않는다"고 명시한 런타임 증적 디렉터리입니다. 문서 오류는 아니므로 유지해도 됩니다. |
 | `path` | `docs/ops/phase7_cutover_report_20260804.md:70` | `data/backups/chroma_source/` | **[그대로 둠]** 컷오버 당시 백업 자산 경로가 현재 워크트리에 없습니다. 백업 보관 위치가 바뀌었으면 문서를 갱신하고, 런타임 보관 자산이면 그대로 둡니다. |

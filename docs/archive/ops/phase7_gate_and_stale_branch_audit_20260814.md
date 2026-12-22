@@ -14,15 +14,15 @@ Phase 7 또는 G3 성능 게이트를 정의하거나 참조하는 `docs/` 내 �
 
 | 문서 | 게이트 관련 내용 |
 | --- | --- |
-| [`docs/design/REFACTORING_DESIGN.md:672-680`](../design/REFACTORING_DESIGN.md#L672-L680) | Phase 7 정의, P95 목표 수치, 실측 결과 기재 |
-| [`docs/ops/phase7_cutover_report_20260804.md`](phase7_cutover_report_20260804.md) | G3 통과/보류 판정, 측정 조건 표 |
-| [`docs/ops/latency_benchmark.md`](latency_benchmark.md) | 측정 도구, 표본 수, 서버 조건 기재 |
-| [`docs/ops/phase7_latency_recheck_20260813.md`](phase7_latency_recheck_20260813.md) | 후보 A/B 재측정, 동시성별 판정 |
-| [`docs/ops/phase8_predict_microbatch_20260814.md`](phase8_predict_microbatch_20260814.md) | 마이크로배칭 c10 반복 측정 |
-| [`docs/design/sse_first_token_20260805.md`](../design/sse_first_token_20260805.md) | SSE 첫 토큰 측정, 표본 10회 |
-| [`docs/archive/handoff/2026-08/2026-08-13_future_work_backlog.md:96-133`](../archive/handoff/2026-08/2026-08-13_future_work_backlog.md#L96-L133) | 컷오버 차단 해소, 완료 기준 |
-| [`docs/archive/handoff/2026-08/2026-08-13_prediction_p95_diagnosis.md:210-233`](../archive/handoff/2026-08/2026-08-13_prediction_p95_diagnosis.md#L210-L233) | 재측정 매트릭스, 판정 기준 표 |
-| [`docs/archive/handoff/2026-08/2026-08-14_session_handoff.md:58-76`](../archive/handoff/2026-08/2026-08-14_session_handoff.md#L58-L76) | 표본 수에 따라 통과/미달이 갈리는 문제 인식 |
+| [`docs/design/REFACTORING_DESIGN.md:672-680`](../../design/REFACTORING_DESIGN.md#L672-L680) | Phase 7 정의, P95 목표 수치, 실측 결과 기재 |
+| [`docs/ops/phase7_cutover_report_20260804.md`](../../ops/phase7_cutover_report_20260804.md) | G3 통과/보류 판정, 측정 조건 표 |
+| [`docs/ops/latency_benchmark.md`](../../ops/latency_benchmark.md) | 측정 도구, 표본 수, 서버 조건 기재 |
+| [`docs/ops/phase7_latency_recheck_20260813.md`](../../ops/phase7_latency_recheck_20260813.md) | 후보 A/B 재측정, 동시성별 판정 |
+| [`docs/ops/phase8_predict_microbatch_20260814.md`](../../ops/phase8_predict_microbatch_20260814.md) | 마이크로배칭 c10 반복 측정 |
+| [`docs/design/sse_first_token_20260805.md`](../../design/sse_first_token_20260805.md) | SSE 첫 토큰 측정, 표본 10회 |
+| [`docs/archive/handoff/2026-08/2026-08-13_future_work_backlog.md:96-133`](../handoff/2026-08/2026-08-13_future_work_backlog.md#L96-L133) | 컷오버 차단 해소, 완료 기준 |
+| [`docs/archive/handoff/2026-08/2026-08-13_prediction_p95_diagnosis.md:210-233`](../handoff/2026-08/2026-08-13_prediction_p95_diagnosis.md#L210-L233) | 재측정 매트릭스, 판정 기준 표 |
+| [`docs/archive/handoff/2026-08/2026-08-14_session_handoff.md:58-76`](../handoff/2026-08/2026-08-14_session_handoff.md#L58-L76) | 표본 수에 따라 통과/미달이 갈리는 문제 인식 |
 
 ### A.2 항목별 판정
 
@@ -167,7 +167,7 @@ daa1287 merge: Arq 워커와 수동 재학습 실행 경로 통합
 ### V.1 A 파트 확인
 
 4개 항목 모두 "규정 없음" 이 맞습니다. 이 결론은
-[`phase8_predict_p95_samplesize_effect_20260814.md`](phase8_predict_p95_samplesize_effect_20260814.md)
+[`phase8_predict_p95_samplesize_effect_20260814.md`](../../ops/phase8_predict_p95_samplesize_effect_20260814.md)
 7.4~7.5 절과 맞물립니다. 같은 날 같은 코드가 워밍업 유무와 표본 수에 따라
 100ms 초과율 0.00% 와 23.4% 로 갈렸습니다. **규약이 없으면 통과·미달이 측정
 조건 선택으로 결정됩니다.** 지금까지의 Phase 7 판정 전부가 이 영향 아래

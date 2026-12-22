@@ -59,7 +59,7 @@
 | --- | --- | --- | --- |
 | Dispatch 점검표 보강 | `3e950a74` | 스킬 3.3 점검표에 재검증 Task `--no-commit-notice`, 빌더 브랜치 코디네이터 커밋 금지 2행. 런처 코드 수정은 불필요(플래그 기존 존재) | 코디네이터 직접. strict, CI 성공 |
 | W2 스케줄 상수·카테고리별 주간 따라잡기 | `34581ce6` | 주간·드리프트·커버리지 cron 타임아웃과 선점 TTL·양보를 scheduled_tasks.py 단일 정의로 묶고 worker.py 가 import(값 불변, TTL=max(타임아웃, 10800)). 주간 재학습 성공 기록 summary 에 category, 따라잡기는 설정 카테고리마다 슬롯 이후 기록 확인(category 없는 과거 행은 단일 카테고리일 때만 인정) | 리뷰 pass, strict, CI 성공. worker 재시작으로 운영 반영 |
-| W1 물품 매칭률 경고 원인 | `7ff3cbfd` | [`thng_match_rate_20260824.md`](../analysis/thng_match_rate_20260824.md). 경고 11.5%p 는 대칭 분해로 방식 구성 변화 4.4%p(38%)와 상류 등록 지연·누락 7.1%p(62%). 물품 고유 수집 결함 없음, 차수 불일치 조인 8건 | 리뷰 fail 후 코디네이터가 수치 서술을 세 차례 정정, 4차 재리뷰 pass. strict |
+| W1 물품 매칭률 경고 원인 | `7ff3cbfd` | [`thng_match_rate_20260824.md`](../../../analysis/thng_match_rate_20260824.md). 경고 11.5%p 는 대칭 분해로 방식 구성 변화 4.4%p(38%)와 상류 등록 지연·누락 7.1%p(62%). 물품 고유 수집 결함 없음, 차수 불일치 조인 8건 | 리뷰 fail 후 코디네이터가 수치 서술을 세 차례 정정, 4차 재리뷰 pass. strict |
 | K3 리뷰 이월 'tz 생략' | - | 기본값이 프로세스 로컬로 설계 의도이므로 결함 아님으로 종결 | - |
 
 드러난 사실입니다.
@@ -79,7 +79,7 @@
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
 | W3 매칭률 경고 보정 | `273cefe7` | 전년 동기 앞뒤 2주 총 5주 합산 기저(A1), 기저 방식 구성비로 가중한 보정률(A2), 최근·직전 성숙 주 2주 연속 조건(A6). 기존 행 필드 불변 | 리뷰 pass, strict, CI 성공. worker 재시작으로 반영. 2026-09-28 기준 경고는 용역만(보정 38.5%/다주 기저 51.2%), 물품 오탐 해소 |
-| W4 차수 불일치 조사 | `f4dbe906` | [`ord_mismatch_20260928.md`](../analysis/ord_mismatch_20260928.md). 변경공고로 옛 차수 공고 행이 남는 구조. 12주 3,525행, 매칭률 영향 2.6~5.7%p. 조인 흡수는 용역을 새로 경고 임계 너머로 밀어 비권고 | 리뷰에서 재현 명령 명세 1건 코디네이터 정정, 재리뷰 pass, strict |
+| W4 차수 불일치 조사 | `f4dbe906` | [`ord_mismatch_20260928.md`](../../../analysis/ord_mismatch_20260928.md). 변경공고로 옛 차수 공고 행이 남는 구조. 12주 3,525행, 매칭률 영향 2.6~5.7%p. 조인 흡수는 용역을 새로 경고 임계 너머로 밀어 비권고 | 리뷰에서 재현 명령 명세 1건 코디네이터 정정, 재리뷰 pass, strict |
 | W5 공고번호 단위 보조 지표 | `3d48d371` | 같은 공고번호·분류의 최대 정규화 차수 행만 세는 notice_* 와 전년 단일 주 baseline_notice_* 를 행에 병행 산출하고 리포트 table 에 표시. 경고 판정은 사용하지 않음 | 리뷰 pass. 빌더 note 600자 초과는 보고서만 재작성(재검증 Task, --no-commit-notice 로 질문 없이 완료), strict |
 
 드러난 사실입니다.
@@ -97,7 +97,7 @@
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
 | 월요일 감시 사전 확인 | - | 운영 worker 에서 알림 없이 판정만 실행. 경고 1건(용역 08-24 주 보정 38.5% / 다주 기저 51.2%, 직전 주 38.9% / 51.8%), 문구에 보정률·다주 기저·2주 연속·실측·전년·공고 수가 모두 찍힘 | 코디네이터 직접 |
-| W6 용역 상류 공백 재조사 | `beec19f8` | [`servc_upstream_recheck_20260928.md`](../analysis/servc_upstream_recheck_20260928.md). 9/26 표본 5건과 08-17~08-30 미매칭 대형 20건 모두 DB·API 양쪽 부재. 수집 누락 0건. 9/26 이후 신규 도착 1건뿐이라 지연보다 상류 영구 누락 우세 | 리뷰 pass(DB 수치 전수 재현), strict. 유효 API 호출 23회, 키·URL 미기록 확인 |
+| W6 용역 상류 공백 재조사 | `beec19f8` | [`servc_upstream_recheck_20260928.md`](../../../analysis/servc_upstream_recheck_20260928.md). 9/26 표본 5건과 08-17~08-30 미매칭 대형 20건 모두 DB·API 양쪽 부재. 수집 누락 0건. 9/26 이후 신규 도착 1건뿐이라 지연보다 상류 영구 누락 우세 | 리뷰 pass(DB 수치 전수 재현), strict. 유효 API 호출 23회, 키·URL 미기록 확인 |
 
 드러난 사실입니다.
 
@@ -113,7 +113,7 @@
 
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
-| W7 나라장터 수동 대조 목록 | `0e04d40d` | [`servc_g2b_manual_checklist_20260928.md`](../analysis/servc_g2b_manual_checklist_20260928.md). W6 표본 25건 대조표(사람이 채울 화면 결과·비고 열), 판정 기준 3가지, 우선 확인 5건, 결과별 후속 조치. 3번 공고(R26BK01659726)는 001 차수가 취소공고라 원 공고 행이 분모에 남은 사례 | 리뷰 pass. 보고서 검증 결과 칸 894자 초과는 보고서만 재작성, strict |
+| W7 나라장터 수동 대조 목록 | `0e04d40d` | [`servc_g2b_manual_checklist_20260928.md`](../../../analysis/servc_g2b_manual_checklist_20260928.md). W6 표본 25건 대조표(사람이 채울 화면 결과·비고 열), 판정 기준 3가지, 우선 확인 5건, 결과별 후속 조치. 3번 공고(R26BK01659726)는 001 차수가 취소공고라 원 공고 행이 분모에 남은 사례 | 리뷰 pass. 보고서 검증 결과 칸 894자 초과는 보고서만 재작성, strict |
 | W8 경고 임시 억제 | `1a07e092` | `RESULT_COVERAGE_ALERT_SUPPRESS='분류:large:만료일'`. 억제 경고는 알림에서만 빠지고 판정 목록에 suppressed=True 로 남음. 만료일 당일까지 억제. 기본값 억제 없음, 운영 미적용 | 리뷰 pass, strict |
 | W9 상류 회복 추적 지표 | `9439e23f` | `src/app/services/result_arrivals.py` 의 compute_late_arrivals, 리포트 `--late-window-days` 와 늦은 도착 표. 2026-09-28 기준선(최근 7일, 개찰 후 28일 초과): 용역 대형 39/154, 소형 66/881, 공사 대형 34/272, 소형 2/793, 물품 대형 8/194, 소형 11/1,137 | 리뷰 pass, strict |
 
@@ -128,8 +128,8 @@
 | 섹션 | 병합 | 내용 | 검증 |
 | --- | --- | --- | --- |
 | W10 CI 플래키 테스트 | `0cbdb019` | `tests/test_benchmark_offload_loop_lag.py` 의 고정 절대 임계를 sleep 기준 상대 단언으로 교체 | 리뷰 pass, strict |
-| W11 나중 차수 취소 분모 | `43ef33fa` | [`cancel_ord_denominator_20260928.md`](../analysis/cancel_ord_denominator_20260928.md). 12주 분모 99,414행 중 6,457행(6.5%, 미매칭 99.75%)이 더 큰 차수에 취소공고가 있는 원 공고 행. 코디네이터 독립 질의 6,473행과의 16행 차이는 공고일 하한 조건 차이로 재현 | 리뷰 pass(전 수치 재실행 일치), strict |
-| W12 드리프트 전 카테고리 | `66300172` | [`drift_all_categories_20260928.md`](../analysis/drift_all_categories_20260928.md). 세 카테고리 드리프트는 7일 창·기준선 구성·누적 특징 정의가 겹친 구조적 오탐. 달력 특징 4종과 `is_post_regime_shift` 는 기준선 버킷만으로 해석적 재현. 재학습 불필요 | 리뷰 pass, strict |
+| W11 나중 차수 취소 분모 | `43ef33fa` | [`cancel_ord_denominator_20260928.md`](../../../analysis/cancel_ord_denominator_20260928.md). 12주 분모 99,414행 중 6,457행(6.5%, 미매칭 99.75%)이 더 큰 차수에 취소공고가 있는 원 공고 행. 코디네이터 독립 질의 6,473행과의 16행 차이는 공고일 하한 조건 차이로 재현 | 리뷰 pass(전 수치 재실행 일치), strict |
+| W12 드리프트 전 카테고리 | `66300172` | [`drift_all_categories_20260928.md`](../../../analysis/drift_all_categories_20260928.md). 세 카테고리 드리프트는 7일 창·기준선 구성·누적 특징 정의가 겹친 구조적 오탐. 달력 특징 4종과 `is_post_regime_shift` 는 기준선 버킷만으로 해석적 재현. 재학습 불필요 | 리뷰 pass, strict |
 | W14 입찰방식별 매칭률(A3) | `1443d4a4` | `src/app/services/result_method_rates.py` 의 compute_method_match_rates, 리포트 `--method-weeks`(기본 4), json `method_rates` 키, 행 표 끝 취소 제외 비교 열 | 리뷰 pass, strict |
 | W13 취소 분모 제외 플래그 | `228ff49e` | `RESULT_COVERAGE_EXCLUDE_LATER_CANCELLED`(기본 false). 미매칭 대상 행만 현재·단일 주 기저·5주 기저에 대칭 제외. 비교 필드 `later_cancelled_excluded`, `cancel_adjusted_*`, `baseline_cancel_adjusted_*` 는 플래그와 무관하게 항상 실림 | 리뷰 pass, strict, W14 와 합친 뒤 관련 테스트 109건 통과 |
 
