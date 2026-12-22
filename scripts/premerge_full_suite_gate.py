@@ -11,6 +11,7 @@ fail-closed 방식으로 차단합니다. 일반 커밋(message, template, squas
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -29,6 +30,7 @@ if str(_REPO_ROOT) not in sys.path:
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 DEFAULT_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.json")
+BATCH_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.batch.json")
 BYPASS_ENV_VAR = "BYPASS_PREMERGE_FULL_SUITE_GATE"
 CANONICAL_FULL_SUITE_CMD = ["uv", "run", "pytest", "tests/", "-q", "-m", "not data_assets"]
 MAX_FAILED_TESTS_RECORDED = 50
@@ -180,6 +182,68 @@ def resolve_evidence_path(
         return common_dir / DEFAULT_EVIDENCE_PATH
 
     return (Path.cwd() / DEFAULT_EVIDENCE_PATH).resolve()
+
+
+def resolve_batch_evidence_path(
+    evidence_path: Path | None = None,
+    runner: Runner = run_process,
+) -> Path:
+    """묶음 전량 테스트 증거 파일 경로를 해소합니다.
+
+    단일 브랜치 증거(.cache/premerge_full_suite_evidence.json)와 분리된
+    .cache/premerge_full_suite_evidence.batch.json 을 기본값으로 사용합니다.
+    """
+    if evidence_path is not None and evidence_path != BATCH_EVIDENCE_PATH:
+        return evidence_path
+
+    proc = runner(["git", "rev-parse", "--git-common-dir"])
+    if proc.returncode == 0 and proc.stdout.strip():
+        common_dir_str = proc.stdout.strip()
+        common_dir = Path(common_dir_str)
+        if not common_dir.is_absolute():
+            common_dir = (Path.cwd() / common_dir).resolve()
+        else:
+            common_dir = common_dir.resolve()
+
+        if common_dir.name == ".git":
+            repo_root = common_dir.parent
+            return repo_root / BATCH_EVIDENCE_PATH
+        return common_dir / BATCH_EVIDENCE_PATH
+
+    return (Path.cwd() / BATCH_EVIDENCE_PATH).resolve()
+
+
+def write_batch_evidence_atomic(path: Path, data: dict[str, Any]) -> None:
+    """묶음 증거 JSON 을 원자적으로 기록해 부분 재작성 상태를 남기지 않습니다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp_path.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_batch_evidence(evidence_path: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    """묶음 전량 테스트 증거 파일을 읽습니다."""
+    if not evidence_path.exists():
+        return None, ["묶음 전량 테스트 증거 파일이 존재하지 않습니다."]
+    try:
+        data = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, [f"묶음 전량 테스트 증거 파일을 읽을 수 없습니다 ({evidence_path}): {exc}"]
+    except json.JSONDecodeError as exc:
+        return None, [
+            f"묶음 전량 테스트 증거 JSON 형식이 올바르지 않습니다 ({evidence_path}): {exc.msg}"
+        ]
+    if not isinstance(data, dict):
+        return None, ["묶음 전량 테스트 증거 데이터가 JSON 객체(dict) 형식이 아닙니다."]
+    return data, []
 
 
 def _records_helpers():
@@ -389,11 +453,35 @@ def verify_premerge_gate(
     resolved_path = resolve_evidence_path(evidence_path, runner=runner)
     evidence, errors = load_evidence(resolved_path)
     if errors:
-        return 1, "전량 테스트 게이트 검증 실패:\n" + "\n".join(errors)
+        single_message = "전량 테스트 게이트 검증 실패:\n" + "\n".join(errors)
+    elif evidence is None:
+        single_message = "전량 테스트 증거가 없습니다."
+    else:
+        single_code, single_message = _verify_single_evidence(
+            evidence, merge_sha, merge_tree, runner
+        )
+        if single_code == 0:
+            return single_code, single_message
 
-    if evidence is None:
-        return 1, "전량 테스트 증거가 없습니다."
+    batch_path = resolve_batch_evidence_path(None, runner=runner)
+    batch_evidence, batch_errors = load_batch_evidence(batch_path)
+    if not batch_errors and batch_evidence is not None:
+        batch_code, batch_message = _verify_batch_evidence(
+            batch_evidence, merge_sha, merge_tree, runner
+        )
+        if batch_code == 0:
+            return batch_code, batch_message
 
+    return 1, single_message
+
+
+def _verify_single_evidence(
+    evidence: dict[str, Any],
+    merge_sha: str,
+    merge_tree: str,
+    runner: Runner,
+) -> tuple[int, str]:
+    """단일 브랜치 증거의 기존 검증 규칙을 적용합니다."""
     # 6. 전량 테스트 대상 검증 (개별 파일/부분 테스트 증거 기각)
     command_str = str(evidence.get("command", "")).strip()
     is_full_suite, cmd_err = is_full_suite_command(command_str)
@@ -456,6 +544,100 @@ def verify_premerge_gate(
         )
 
     return 0, f"[premerge-gate] 전량 테스트 증거 검증 통과 (commit: {merge_sha[:8]}, exit_code: 0)"
+
+
+def _is_hex_sha(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{40,64}", value.strip()))
+
+
+def _verify_batch_evidence(
+    evidence: dict[str, Any],
+    merge_sha: str,
+    merge_tree: str,
+    runner: Runner,
+) -> tuple[int, str]:
+    """묶음 병합 기록의 정확한 한 단계만 통과시킵니다."""
+    if evidence.get("kind") != "batch":
+        return 1, "묶음 전량 테스트 증거의 kind 가 batch 가 아닙니다."
+
+    command_str = str(evidence.get("command", "")).strip()
+    is_full_suite, cmd_err = is_full_suite_command(command_str)
+    if not is_full_suite:
+        return 1, f"묶음 증거가 전량 테스트 증거가 아닙니다: {cmd_err}"
+
+    if evidence.get("suite") != "full" or evidence.get("target") != "tests/":
+        return 1, "묶음 증거의 suite/target 이 전량 테스트가 아닙니다."
+
+    if evidence.get("exit_code") != 0:
+        return (
+            1,
+            f"묶음 최종 전량 테스트의 종료 코드가 0이 아닙니다 (exit_code: {evidence.get('exit_code')}).",
+        )
+
+    if evidence.get("worktree_clean") is not True:
+        return 1, "묶음 증거의 worktree_clean 이 참이 아닙니다."
+
+    base_tree = str(evidence.get("base_tree", "")).strip()
+    if not _is_hex_sha(base_tree):
+        return 1, "묶음 증거에 base_tree 가 없습니다."
+
+    final_tree = str(evidence.get("final_tree", "")).strip()
+    if not _is_hex_sha(final_tree):
+        return 1, "묶음 증거에 final_tree 가 없습니다."
+
+    raw_steps = evidence.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        return 1, "묶음 증거에 단계 기록(steps)이 없습니다."
+
+    steps: list[dict[str, str]] = []
+    seen_branches: set[str] = set()
+    for raw_step in raw_steps:
+        if not isinstance(raw_step, dict):
+            return 1, "묶음 증거의 단계 기록 형식이 올바르지 않습니다."
+        branch = str(raw_step.get("branch", "")).strip()
+        merge_head = str(raw_step.get("merge_head", "")).strip()
+        tree = str(raw_step.get("tree", "")).strip()
+        if not branch or not _is_hex_sha(merge_head) or not _is_hex_sha(tree):
+            return 1, "묶음 증거의 단계 기록에 branch/merge_head/tree 가 올바르지 않습니다."
+        if branch in seen_branches:
+            return 1, f"묶음 증거에 중복 브랜치 단계가 있습니다: {branch}"
+        seen_branches.add(branch)
+        steps.append({"branch": branch, "merge_head": merge_head, "tree": tree})
+
+    branches = evidence.get("branches")
+    if not isinstance(branches, list) or [str(item).strip() for item in branches] != [
+        step["branch"] for step in steps
+    ]:
+        return 1, "묶음 증거의 branches 와 단계 순서가 일치하지 않습니다."
+
+    if final_tree != steps[-1]["tree"]:
+        return 1, "묶음 증거의 final_tree 가 마지막 단계 트리와 일치하지 않습니다."
+
+    matches = [
+        index for index, step in enumerate(steps) if step["merge_head"].lower() == merge_sha.lower()
+    ]
+    if len(matches) != 1:
+        return 1, f"묶음 기록에 병합 대상 커밋({merge_sha[:8]})의 단계가 정확히 하나가 아닙니다."
+    index = matches[0]
+    step = steps[index]
+    if not merge_tree or step["tree"].lower() != merge_tree.lower():
+        return 1, (
+            f"병합 결과 트리({(merge_tree or '(없음)')[:8]})가 "
+            f"묶음 기록의 단계 트리({step['tree'][:8]})와 일치하지 않습니다."
+        )
+
+    head_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+    expected_parent_tree = base_tree if index == 0 else steps[index - 1]["tree"]
+    if head_tree and head_tree.lower() != expected_parent_tree.lower():
+        return 1, (
+            "현재 HEAD 트리가 묶음 기록의 병합 순서와 일치하지 않습니다 "
+            f"(HEAD tree {head_tree[:8]}, 기대 {expected_parent_tree[:8]})."
+        )
+
+    return 0, (
+        f"[premerge-gate] 묶음 전량 테스트 증거 검증 통과 "
+        f"(step {index + 1}/{len(steps)}, branch: {step['branch']}, exit_code: 0)"
+    )
 
 
 UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
@@ -635,6 +817,135 @@ def record_evidence(
     )
 
 
+def record_batch_evidence(
+    *,
+    plan_path: Path,
+    evidence_path: Path | None = None,
+    runner: Runner = run_process,
+    no_reuse: bool = False,
+) -> tuple[int, str]:
+    """현재 트리에서 전량 테스트를 한 번 실행하고 묶음 증거를 기록합니다."""
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return 1, f"묶음 계획 파일을 읽을 수 없습니다 ({plan_path}): {exc}"
+    except json.JSONDecodeError as exc:
+        return 1, f"묶음 계획 JSON 형식이 올바르지 않습니다 ({plan_path}): {exc.msg}"
+    if not isinstance(plan, dict):
+        return 1, "묶음 계획 데이터가 JSON 객체(dict) 형식이 아닙니다."
+
+    raw_steps = plan.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        return 1, "묶음 계획에 단계 기록(steps)이 없습니다."
+    steps: list[dict[str, str]] = []
+    for raw_step in raw_steps:
+        if not isinstance(raw_step, dict):
+            return 1, "묶음 계획 단계 기록 형식이 올바르지 않습니다."
+        step = {
+            "branch": str(raw_step.get("branch", "")).strip(),
+            "merge_head": str(raw_step.get("merge_head", "")).strip(),
+            "tree": str(raw_step.get("tree", "")).strip(),
+        }
+        if (
+            not step["branch"]
+            or not _is_hex_sha(step["merge_head"])
+            or not _is_hex_sha(step["tree"])
+        ):
+            return 1, "묶음 계획 단계에 branch/merge_head/tree 가 올바르지 않습니다."
+        steps.append(step)
+
+    base_tree = str(plan.get("base_tree", "")).strip()
+    if not _is_hex_sha(base_tree):
+        return 1, "묶음 계획에 base_tree 가 없습니다."
+
+    head_proc = runner(["git", "rev-parse", "--verify", "HEAD"])
+    if head_proc.returncode != 0 or not head_proc.stdout.strip():
+        return 1, f"현재 HEAD 커밋을 확인할 수 없습니다: {head_proc.stderr.strip()}"
+    head_sha = head_proc.stdout.strip()
+
+    head_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+    if not head_tree:
+        return 1, "현재 HEAD 트리를 확인할 수 없습니다."
+    planned_final_tree = str(plan.get("final_tree") or steps[-1]["tree"]).strip()
+    if planned_final_tree.lower() != head_tree.lower():
+        return 1, (
+            "현재 HEAD 트리가 묶음 계획의 최종 트리와 일치하지 않습니다 "
+            f"(HEAD {head_tree[:8]}, 계획 {planned_final_tree[:8]})."
+        )
+
+    branch_proc = runner(["git", "branch", "--show-current"])
+    branch_name = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
+    target_path = resolve_batch_evidence_path(evidence_path, runner=runner)
+
+    cmd = list(CANONICAL_FULL_SUITE_CMD)
+    canonical_cmd = " ".join(cmd)
+    print(f"[premerge-gate] 묶음 전량 테스트 실행 중: {canonical_cmd}")
+    executed_at = datetime.datetime.now(UTC_TZ).isoformat()
+    clean_before = _worktree_clean_runner(runner)
+    test_proc = runner(cmd)
+    clean_after = _worktree_clean_runner(runner)
+    combined_output = test_proc.stdout + "\n" + test_proc.stderr
+    summary_line = ""
+    for line in reversed(combined_output.splitlines()):
+        line_clean = line.strip()
+        if line_clean and (
+            "passed" in line_clean or "failed" in line_clean or "error" in line_clean
+        ):
+            summary_line = line_clean
+            break
+    counts = parse_pytest_counts(summary_line)
+    failed_nodeids = extract_failed_nodeids(combined_output)
+    failed_tests_truncated = len(failed_nodeids) > MAX_FAILED_TESTS_RECORDED
+    failed_test_messages = extract_failed_test_messages(combined_output)
+
+    evidence_data = {
+        "kind": "batch",
+        "suite": "full",
+        "target": "tests/",
+        "command": canonical_cmd,
+        "base": str(plan.get("base") or "main"),
+        "base_tree": base_tree,
+        "branches": [step["branch"] for step in steps],
+        "steps": steps,
+        "final_tree": head_tree,
+        "tree": head_tree,
+        "commit": head_sha,
+        "branch": branch_name,
+        "worktree_clean": bool(clean_before and clean_after),
+        "exit_code": test_proc.returncode,
+        "passed": counts["passed"],
+        "failed": counts["failed"],
+        "skipped": counts["skipped"],
+        "summary": summary_line,
+        "failed_tests": failed_nodeids[:MAX_FAILED_TESTS_RECORDED],
+        "failed_tests_truncated": failed_tests_truncated,
+        "failed_test_messages": failed_test_messages,
+        "recorded_at": executed_at,
+        "executed_at": executed_at,
+    }
+    try:
+        write_batch_evidence_atomic(target_path, evidence_data)
+    except OSError as exc:
+        return 1, f"묶음 증거 파일 작성 실패 ({target_path}): {exc}"
+
+    if test_proc.returncode != 0:
+        lines = [
+            f"[premerge-gate] 묶음 전량 테스트 실패 (종료 코드: {test_proc.returncode}).",
+            f"증거가 기록되었으나 실패 상태입니다: {summary_line}",
+        ]
+        if failed_nodeids:
+            lines.append("실패한 테스트:")
+            lines.extend(f"  - {nodeid}" for nodeid in failed_nodeids[:MAX_FAILED_TESTS_IN_MESSAGE])
+        return test_proc.returncode, "\n".join(lines)
+    return 0, (
+        f"[premerge-gate] 묶음 전량 테스트 통과 및 증거 기록 완료\n"
+        f"  commit: {head_sha[:8]}\n"
+        f"  branches: {', '.join(step['branch'] for step in steps)}\n"
+        f"  summary: {summary_line}\n"
+        f"  file: {target_path}"
+    )
+
+
 def install_git_hooks(runner: Runner = run_process) -> tuple[int, str]:
     """pre-commit 및 prepare-commit-msg git hook 을 모두 설치합니다."""
     git_dir_proc = runner(["git", "rev-parse", "--git-dir"])
@@ -702,6 +1013,12 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="현재 인덱스의 병합 결과 트리(git write-tree) 기준으로 전량 테스트 증거를 기록합니다.",
     )
     parser.add_argument(
+        "--batch-plan",
+        type=Path,
+        default=None,
+        help="묶음 병합 계획 JSON 경로. --record 와 함께 쓰면 묶음 증거를 기록합니다.",
+    )
+    parser.add_argument(
         "--install-hooks",
         action="store_true",
         help="pre-commit 및 prepare-commit-msg 훅을 Git 저장소에 설치합니다.",
@@ -743,6 +1060,13 @@ def main(
 
     if args.install_hooks:
         code, message = install_git_hooks(runner=runner)
+    elif args.record and args.batch_plan is not None:
+        code, message = record_batch_evidence(
+            plan_path=args.batch_plan,
+            evidence_path=args.evidence_path,
+            runner=runner,
+            no_reuse=args.no_reuse,
+        )
     elif args.record:
         code, message = record_evidence(
             evidence_path=args.evidence_path,

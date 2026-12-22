@@ -140,14 +140,18 @@ def _run(
     *,
     cwd: Path | None = None,
     timeout: int | None = GIT_TIMEOUT_SEC,
+    env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    env = normalized_subprocess_env()
+    if env_extra:
+        env.update(env_extra)
     try:
         return subprocess.run(  # nosec B603 - shell 없이 고정 인자 목록으로 실행합니다
             argv,
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
-            env=normalized_subprocess_env(),
+            env=env,
             timeout=timeout,
             check=False,
         )
@@ -166,8 +170,10 @@ def _tail(text: str, limit: int = 600) -> str:
     return cleaned[-limit:]
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return _run(["git", "-C", str(repo), *args])
+def _git(
+    repo: Path, *args: str, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return _run(["git", "-C", str(repo), *args], env_extra=env_extra)
 
 
 def parse_branches(raw_values: list[str]) -> list[str]:
@@ -470,10 +476,20 @@ def _failed_gate_descriptions(gates: dict[str, Any], max_failed_nodes: int = 5) 
     return descriptions
 
 
-def derive_merge_message(repo: Path, branch: str, explicit: str | None) -> str:
+def _tip_is_merge_commit(repo: Path, branch: str) -> bool:
+    proc = _git(repo, "log", "-1", "--format=%P", branch)
+    if proc.returncode != 0:
+        return False
+    return len(proc.stdout.split()) > 1
+
+
+def derive_merge_message(repo: Path, branch: str, explicit: str | None, base: str = "main") -> str:
     if explicit:
         return explicit
-    proc = _git(repo, "log", "-1", "--format=%s", branch)
+    if _tip_is_merge_commit(repo, branch):
+        proc = _git(repo, "log", "-1", "--no-merges", "--format=%s", f"{base}..{branch}")
+    else:
+        proc = _git(repo, "log", "-1", "--format=%s", branch)
     subject = proc.stdout.strip() if proc.returncode == 0 else ""
     if not subject:
         return f"merge: {branch} 병합"
@@ -483,6 +499,31 @@ def derive_merge_message(repo: Path, branch: str, explicit: str | None) -> str:
     if match:
         return f"merge: {match.group(1).strip()}"
     return f"merge: {subject}"
+
+
+def validate_merge_message(repo: Path, message: str) -> None:
+    """생성한 병합 커밋 제목을 validate_commit_message.py 와 같은 규칙으로 검사합니다."""
+    try:
+        from scripts.validate_commit_message import validate_commit_message
+    except (ModuleNotFoundError, ImportError):
+        try:
+            from validate_commit_message import validate_commit_message  # type: ignore[no-redef]
+        except (ModuleNotFoundError, ImportError):
+            validate_commit_message = None  # type: ignore[assignment]
+    if validate_commit_message is None:
+        raise ChainError("commit_message", "커밋 메시지 검증 스크립트를 불러올 수 없습니다.")
+    recent_proc = _git(repo, "log", "-40", "--format=%s", "HEAD")
+    recent_subjects = (
+        [line for line in recent_proc.stdout.splitlines() if line.strip()]
+        if recent_proc.returncode == 0
+        else []
+    )
+    ok, reason = validate_commit_message(message, recent_subjects)
+    if not ok:
+        raise ChainError(
+            "commit_message",
+            f"병합 커밋 제목이 규칙에 맞지 않습니다: {reason} (제목: {message})",
+        )
 
 
 def run_level1_gate(
@@ -751,6 +792,7 @@ def merge_branch(
     message: str,
     *,
     promotion: bool = False,
+    commit_date: str | None = None,
 ) -> str:
     head_before = _git(repo, "rev-parse", "--short=8", "HEAD")
     pre_merge_head = head_before.stdout.strip() if head_before.returncode == 0 else ""
@@ -771,7 +813,10 @@ def merge_branch(
         except OSError as exc:
             _git(repo, "merge", "--abort")
             raise ChainError("merge", f"CURRENT_STATE 갱신 실패: {exc}") from exc
-    commit = _git(repo, "commit", "-m", message)
+    commit_env = (
+        {"GIT_AUTHOR_DATE": commit_date, "GIT_COMMITTER_DATE": commit_date} if commit_date else None
+    )
+    commit = _git(repo, "commit", "-m", message, env_extra=commit_env)
     if commit.returncode != 0:
         combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
         _git(repo, "merge", "--abort")
@@ -1061,7 +1106,848 @@ def _timed_step(
     return result, elapsed
 
 
+BATCH_EVIDENCE_REL = Path(".cache/premerge_full_suite_evidence.batch.json")
+CANONICAL_FULL_SUITE_COMMAND = "uv run pytest tests/ -q -m not data_assets"
+
+
+def _batch_evidence_path(repo: Path) -> Path:
+    proc = _git(repo, "rev-parse", "--git-common-dir")
+    if proc.returncode == 0 and proc.stdout.strip():
+        common = Path(proc.stdout.strip())
+        common = (repo / common).resolve() if not common.is_absolute() else common.resolve()
+        root = common.parent if common.name == ".git" else common
+        return root / BATCH_EVIDENCE_REL
+    return (repo / BATCH_EVIDENCE_REL).resolve()
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _batch_capsule_map(raw_values: list[str] | None) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for raw in raw_values or []:
+        if "=" not in raw:
+            raise ChainError("invalid_branch", f"--batch-capsule 형식이 올바르지 않습니다: {raw}")
+        branch, capsule = raw.split("=", 1)
+        branch = branch.strip()
+        capsule = capsule.strip()
+        if branch and capsule:
+            mapping[branch] = capsule
+    return mapping
+
+
+def _cleanup_batch_attempt(repo: Path, attempt: dict[str, Any]) -> None:
+    wt = attempt.get("worktree")
+    if isinstance(wt, Path) and wt.exists():
+        _git(repo, "worktree", "remove", "--force", str(wt))
+    _git(repo, "worktree", "prune")
+    tmp_root = attempt.get("tmp_root")
+    if isinstance(tmp_root, Path):
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def _simulate_batch_attempt(
+    repo: Path,
+    base: str,
+    base_head: str,
+    base_tree: str,
+    base_ts: int,
+    branch_infos: list[dict[str, Any]],
+) -> dict[str, Any]:
+    tmp_root = Path(tempfile.mkdtemp(prefix="orca-batch-merge-"))
+    wt = tmp_root / "wt"
+    add = _git(repo, "worktree", "add", "--detach", str(wt), base_head)
+    if add.returncode != 0:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise ChainError(
+            "full_suite", f"묶음 시험 워크트리 생성 실패: {_tail(add.stderr or add.stdout)}"
+        )
+    attempt: dict[str, Any] = {
+        "tmp_root": tmp_root,
+        "worktree": wt,
+        "steps": [],
+        "conflicts": [],
+        "final_tree": base_tree,
+        "head": base_head,
+    }
+    current_head = base_head
+    current_tree = base_tree
+    try:
+        for info in branch_infos:
+            branch = info["branch"]
+            tip_proc = _git(repo, "rev-parse", "--verify", f"{branch}^{{commit}}")
+            tip = tip_proc.stdout.strip()
+            merge = _git(wt, "merge", "--no-ff", "--no-commit", branch)
+            if merge.returncode != 0 or not _resolve_git_path(wt, "MERGE_HEAD").exists():
+                combined = (merge.stdout or "") + "\n" + (merge.stderr or "")
+                if merge.returncode != 0:
+                    _git(wt, "merge", "--abort")
+                attempt["conflicts"].append(
+                    {
+                        "branch": branch,
+                        "step": "merge",
+                        "reason": "merge_conflict",
+                        "detail": _tail(combined),
+                    }
+                )
+                continue
+            pre_short = current_head[:8]
+            try:
+                _refresh_state_source_commit(wt, pre_short)
+            except ChainError:
+                _git(wt, "merge", "--abort")
+                raise
+            ts = base_ts + (len(attempt["steps"]) + 1) * 60
+            commit_date = f"{ts} +0000"
+            commit = _git(
+                wt,
+                "commit",
+                "-m",
+                info["message"],
+                env_extra={"GIT_AUTHOR_DATE": commit_date, "GIT_COMMITTER_DATE": commit_date},
+            )
+            if commit.returncode != 0:
+                combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
+                _git(wt, "merge", "--abort")
+                raise ChainError("merge", f"묶음 시뮬레이션 커밋 실패: {_tail(combined)}")
+            new_head = _git(wt, "rev-parse", "HEAD").stdout.strip()
+            tree = _git(wt, "rev-parse", "HEAD^{tree}").stdout.strip()
+            if not new_head or not tree:
+                raise ChainError("merge", f"묶음 시뮬레이션 결과를 읽지 못했습니다: {branch}")
+            attempt["steps"].append(
+                {
+                    "branch": branch,
+                    "merge_head": tip,
+                    "tree": tree,
+                    "commit": new_head,
+                    "commit_date": commit_date,
+                    "message": info["message"],
+                }
+            )
+            current_head = new_head
+            current_tree = tree
+        attempt["head"] = current_head
+        attempt["final_tree"] = current_tree
+    except Exception:
+        _cleanup_batch_attempt(repo, attempt)
+        raise
+    return attempt
+
+
+def _run_batch_full_suite_gate(
+    repo: Path,
+    attempt: dict[str, Any],
+    plan_evidence: dict[str, Any],
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    tmp_root = attempt["tmp_root"]
+    plan_path = tmp_root / "batch_plan.json"
+    evidence_tmp = tmp_root / "batch_evidence.json"
+    plan_path.write_text(json.dumps(plan_evidence, ensure_ascii=False), encoding="utf-8")
+    script = repo / "scripts" / "premerge_full_suite_gate.py"
+    if not script.exists():
+        raise ChainError("full_suite", f"전량 시험 게이트 스크립트가 없습니다: {script}")
+    command = [
+        sys.executable,
+        str(script),
+        "--record",
+        "--batch-plan",
+        str(plan_path),
+        "--evidence-path",
+        str(evidence_tmp),
+    ]
+    return _run(command, cwd=attempt["worktree"]), evidence_tmp
+
+
+def _plan_evidence_payload(
+    base: str,
+    base_tree: str,
+    steps: list[dict[str, Any]],
+    final_tree: str,
+) -> dict[str, Any]:
+    return {
+        "base": base,
+        "base_tree": base_tree,
+        "branches": [step["branch"] for step in steps],
+        "steps": [
+            {
+                "branch": step["branch"],
+                "merge_head": step["merge_head"],
+                "tree": step["tree"],
+            }
+            for step in steps
+        ],
+        "final_tree": final_tree,
+    }
+
+
+def _attempt_batch_plan(
+    repo: Path,
+    base: str,
+    base_head: str,
+    base_tree: str,
+    base_ts: int,
+    infos_by_branch: dict[str, dict[str, Any]],
+    branches: list[str],
+    state: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
+    infos = [infos_by_branch[branch] for branch in branches if branch in infos_by_branch]
+    attempt = _simulate_batch_attempt(repo, base, base_head, base_tree, base_ts, infos)
+    dropped: list[dict[str, Any]] = list(attempt["conflicts"])
+    try:
+        steps = attempt["steps"]
+        if not steps:
+            return None, dropped, "병합 가능한 브랜치가 남아 있지 않습니다."
+        plan_evidence = _plan_evidence_payload(base, base_tree, steps, attempt["final_tree"])
+        (proc, evidence_tmp), _premerge_elapsed = _timed_step(
+            state,
+            "premerge",
+            _run_batch_full_suite_gate,
+            repo,
+            attempt,
+            plan_evidence,
+        )
+        if proc.returncode == 0:
+            evidence_data: dict[str, Any] | None = None
+            if evidence_tmp.exists():
+                try:
+                    parsed = json.loads(evidence_tmp.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        evidence_data = parsed
+                except (OSError, json.JSONDecodeError):
+                    evidence_data = None
+            return (
+                {
+                    "steps": steps,
+                    "final_tree": attempt["final_tree"],
+                    "evidence": evidence_data,
+                    "evidence_plan": plan_evidence,
+                },
+                dropped,
+                "",
+            )
+        detail = _tail((proc.stdout or "") + "\n" + (proc.stderr or ""))
+        if len(steps) == 1:
+            dropped.append(
+                {
+                    "branch": steps[0]["branch"],
+                    "step": "full_suite",
+                    "reason": "full_suite_failed",
+                    "detail": detail,
+                }
+            )
+            return None, dropped, detail
+        mid = len(steps) // 2
+        left_branches = [step["branch"] for step in steps[:mid]]
+        right_branches = [step["branch"] for step in steps[mid:]]
+        left_plan, left_dropped, _ = _attempt_batch_plan(
+            repo,
+            base,
+            base_head,
+            base_tree,
+            base_ts,
+            infos_by_branch,
+            left_branches,
+            state,
+        )
+        right_plan, right_dropped, _ = _attempt_batch_plan(
+            repo,
+            base,
+            base_head,
+            base_tree,
+            base_ts,
+            infos_by_branch,
+            right_branches,
+            state,
+        )
+        dropped.extend(left_dropped)
+        dropped.extend(right_dropped)
+        if left_plan is not None and right_plan is not None:
+            combined_branches = [
+                *[step["branch"] for step in left_plan["steps"]],
+                *[step["branch"] for step in right_plan["steps"]],
+            ]
+            combined_branches = [
+                step["branch"] for step in steps if step["branch"] in combined_branches
+            ]
+            combined_plan, combined_dropped, combined_detail = _attempt_batch_plan(
+                repo,
+                base,
+                base_head,
+                base_tree,
+                base_ts,
+                infos_by_branch,
+                combined_branches,
+                state,
+            )
+            dropped.extend(combined_dropped)
+            if combined_plan is not None:
+                return combined_plan, dropped, detail
+            for step in steps:
+                dropped.append(
+                    {
+                        "branch": step["branch"],
+                        "step": "full_suite",
+                        "reason": "batch_full_suite_interaction",
+                        "detail": combined_detail or detail,
+                    }
+                )
+            return None, dropped, combined_detail or detail
+        return left_plan or right_plan, dropped, detail
+    finally:
+        _cleanup_batch_attempt(repo, attempt)
+
+
+def _publish_batch_evidence(repo: Path, plan: dict[str, Any]) -> str:
+    target = _batch_evidence_path(repo)
+    evidence_data = plan.get("evidence")
+    if not isinstance(evidence_data, dict) or not evidence_data:
+        raise ChainError("evidence", "묶음 전량 시험 증거 파일을 읽지 못했습니다.")
+    plan_evidence = plan["evidence_plan"]
+    steps = plan_evidence["steps"]
+    if evidence_data.get("exit_code") != 0:
+        raise ChainError(
+            "evidence",
+            f"묶음 전량 시험 종료 코드가 0이 아닙니다 (exit_code={evidence_data.get('exit_code')}).",
+        )
+    evidence_final_tree = str(evidence_data.get("final_tree") or "").strip()
+    if evidence_final_tree.lower() != str(plan_evidence["final_tree"]).lower():
+        raise ChainError(
+            "evidence",
+            "묶음 전량 시험 증거의 최종 트리가 계획 트리와 일치하지 않습니다 "
+            f"(증거 {evidence_final_tree[:8] or '없음'}, 계획 {str(plan_evidence['final_tree'])[:8]}).",
+        )
+    if evidence_data.get("worktree_clean") is not True:
+        raise ChainError(
+            "evidence", "묶음 전량 시험 작업 트리가 깨끗하지 않습니다 (worktree_clean)."
+        )
+    data = dict(evidence_data)
+    data["kind"] = "batch"
+    data["suite"] = "full"
+    data["target"] = "tests/"
+    data["base"] = plan_evidence["base"]
+    data["base_tree"] = plan_evidence["base_tree"]
+    data["branches"] = plan_evidence["branches"]
+    data["steps"] = steps
+    data["final_tree"] = plan_evidence["final_tree"]
+    data["tree"] = plan_evidence["final_tree"]
+    data.setdefault("commit", plan["steps"][-1].get("commit", ""))
+    try:
+        _write_json_atomic(target, data)
+    except OSError as exc:
+        raise ChainError("evidence", f"묶음 증거 기록 실패 ({target}): {exc}") from exc
+    return str(target)
+
+
+def _batch_created_summary(created: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{item['branch']}@{str(item['head'])[:8]}" for item in created)
+
+
+def _rollback_batch_commits(
+    repo: Path,
+    base_head: str,
+    created: list[dict[str, Any]],
+    state: dict[str, Any],
+    stop: dict[str, Any],
+) -> None:
+    """푸시 전 실패 시 이번 실행이 만든 커밋만 base_head 로 되돌립니다."""
+    if not created:
+        return
+    summary = _batch_created_summary(created)
+    head_proc = _git(repo, "rev-parse", "HEAD")
+    head_now = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    last_head = str(created[-1]["head"])
+    commit_rows = [{"branch": item["branch"], "head": item["head"]} for item in created]
+    result: dict[str, Any] = {
+        "base_head": base_head,
+        "created_commits": commit_rows,
+        "rolled_back": [],
+        "remaining_commits": [],
+    }
+    if not head_now or head_now != last_head:
+        result["remaining_commits"] = commit_rows
+        result["reason"] = "head_changed"
+        stop["detail"] = (
+            f"{stop.get('detail', '')} / 되돌리지 않음: 현재 HEAD({head_now[:8] or '없음'})가 "
+            f"마지막 생성 커밋({last_head[:8]})과 다릅니다. 남은 커밋: {summary}"
+        ).strip()
+        state["rollback"] = result
+        return
+    reset = _git(repo, "reset", "--keep", base_head)
+    if reset.returncode != 0:
+        result["remaining_commits"] = commit_rows
+        result["reason"] = "reset_failed"
+        result["error"] = _tail(reset.stderr or reset.stdout)
+        stop["detail"] = (
+            f"{stop.get('detail', '')} / 되돌리기 실패: {result['error']} 남은 커밋: {summary}"
+        ).strip()
+        state["rollback"] = result
+        return
+    branches = [str(item["branch"]) for item in created]
+    result["rolled_back"] = branches
+    result["reason"] = "rolled_back"
+    state["rollback"] = result
+    state["rolled_back"] = branches
+    for item in created:
+        step_entry = item.get("step_entry")
+        if isinstance(step_entry, dict):
+            step_entry["status"] = "rolled_back"
+            step_entry["detail"] = f"{step_entry.get('detail', '')} (rolled_back)".strip()
+
+
+def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
+    repo = Path(args.repo).expanduser().resolve()
+    if not (repo / ".git").exists():
+        raise ChainError("invalid_repo", f"Git 저장소가 아닙니다: {repo}")
+    branches = parse_branches(args.branches)
+    check_on_base(repo, args.base)
+    for branch in branches:
+        if branch_exists(repo, branch) and _is_promotion_branch(repo, args.base, branch):
+            single_args = argparse.Namespace(**{**vars(args), "batch": False})
+            return run_chain_single(single_args)
+
+    worktrees = map_branch_worktrees(repo)
+    verify = list(args.verify or [])
+    extra_tests = list(args.tests or [])
+    batch_capsules = _batch_capsule_map(getattr(args, "batch_capsule", None))
+    state: dict[str, Any] = {
+        "ok": True,
+        "repo": str(repo),
+        "base": args.base,
+        "remote": args.remote,
+        "merged": [],
+        "cleanup_pending": [],
+        "remote_branch_cleanup": [],
+        "stopped": None,
+        "steps": [],
+        "skipped": [],
+        "timings": {
+            "level1_gate": 0.0,
+            "premerge": 0.0,
+            "merge": 0.0,
+            "push": 0.0,
+            "cleanup": 0.0,
+        },
+        "reused": {"level1_gate": False, "premerge": False},
+        "batch": None,
+        "rolled_back": [],
+        "rollback": None,
+    }
+    steps = state["steps"]
+    skipped = state["skipped"]
+    active_infos: list[dict[str, Any]] = []
+    infos_by_branch: dict[str, dict[str, Any]] = {}
+    for branch in branches:
+        try:
+            if not branch_exists(repo, branch):
+                raise ChainError("branch_missing", f"브랜치가 없습니다: {branch}")
+            worktree = worktrees.get(branch)
+            if worktree is None or not worktree.is_dir():
+                raise ChainError(
+                    "worktree_missing", f"브랜치의 워크트리를 찾을 수 없습니다: {branch}"
+                )
+            ancestor = _git(repo, "merge-base", "--is-ancestor", branch, args.base)
+            if ancestor.returncode == 0:
+                entry = {
+                    "branch": branch,
+                    "step": "merge",
+                    "reason": "already_merged",
+                    "detail": "",
+                }
+                skipped.append(entry)
+                steps.append(
+                    {
+                        "branch": branch,
+                        "step": "merge",
+                        "status": "skipped",
+                        "detail": "already_merged",
+                    }
+                )
+                continue
+            capsule = resolve_capsule(worktree, batch_capsules.get(branch) or args.capsule)
+            tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
+            branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
+            message = derive_merge_message(repo, branch, args.message, base=args.base)
+            validate_merge_message(repo, message)
+            level1_reuse: dict[str, Any] = {"reused": False}
+            level1_summary, level1_elapsed = _timed_step(
+                state,
+                "level1_gate",
+                run_level1_gate,
+                repo,
+                worktree,
+                args.base,
+                branch,
+                capsule,
+                tests,
+                branch_verify,
+                allow_rework_round_exceed=bool(getattr(args, "allow_rework_round_exceed", False)),
+                reuse_info=level1_reuse,
+            )
+            if level1_reuse.get("reused"):
+                state["reused"]["level1_gate"] = True
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "level1_gate",
+                    "status": "ok",
+                    "detail": level1_summary,
+                    "elapsed_seconds": level1_elapsed,
+                    "reused": bool(level1_reuse.get("reused")),
+                }
+            )
+            info = {
+                "branch": branch,
+                "worktree": worktree,
+                "capsule": capsule,
+                "message": message,
+            }
+            active_infos.append(info)
+            infos_by_branch[branch] = info
+        except ChainError as exc:
+            entry = {
+                "branch": branch,
+                "step": exc.step,
+                "reason": exc.step,
+                "detail": exc.detail,
+            }
+            skipped.append(entry)
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": exc.step,
+                    "status": "fail" if exc.step == "commit_message" else "skipped",
+                    "detail": exc.detail,
+                }
+            )
+            if exc.step == "commit_message":
+                state["ok"] = False
+                state["stopped"] = _stopped_payload(exc, branch)
+                return state
+    if not active_infos:
+        state["ok"] = False
+        state["stopped"] = {
+            "branch": None,
+            "step": "level1_gate",
+            "detail": "Level 1 게이트를 통과한 브랜치가 없습니다.",
+        }
+        return state
+
+    base_head = _git(repo, "rev-parse", args.base).stdout.strip()
+    base_tree = _git(repo, "rev-parse", f"{args.base}^{{tree}}").stdout.strip()
+    base_ts_proc = _git(repo, "show", "-s", "--format=%ct", base_head)
+    try:
+        base_ts = int(base_ts_proc.stdout.strip())
+    except ValueError:
+        base_ts = 1700000000
+
+    plan, dropped, failure_detail = _attempt_batch_plan(
+        repo,
+        args.base,
+        base_head,
+        base_tree,
+        base_ts,
+        infos_by_branch,
+        [info["branch"] for info in active_infos],
+        state,
+    )
+    seen_dropped: set[str] = set()
+    deduped_dropped: list[dict[str, Any]] = []
+    for item in dropped:
+        name = item.get("branch")
+        key = name if isinstance(name, str) else ""
+        if key and key in seen_dropped:
+            continue
+        if key:
+            seen_dropped.add(key)
+        deduped_dropped.append(item)
+    for item in deduped_dropped:
+        skipped.append(item)
+        steps.append(
+            {
+                "branch": item.get("branch"),
+                "step": item.get("step", "full_suite"),
+                "status": "skipped",
+                "detail": item.get("detail", ""),
+            }
+        )
+    if plan is None:
+        state["ok"] = False
+        state["stopped"] = {
+            "branch": None,
+            "step": "full_suite",
+            "detail": failure_detail or "묶음 전량 시험을 통과한 조합이 없습니다.",
+        }
+        return state
+
+    try:
+        evidence_file = _publish_batch_evidence(repo, plan)
+    except ChainError as exc:
+        state["ok"] = False
+        state["stopped"] = _stopped_payload(exc)
+        steps.append({"branch": None, "step": exc.step, "status": "fail", "detail": exc.detail})
+        return state
+
+    plan_steps = plan["steps"]
+    state["batch"] = {
+        "branches": [step["branch"] for step in plan_steps],
+        "steps": [
+            {
+                "branch": step["branch"],
+                "merge_head": step["merge_head"],
+                "tree": step["tree"],
+            }
+            for step in plan_steps
+        ],
+        "final_tree": plan["final_tree"],
+        "evidence": evidence_file,
+    }
+    steps.append(
+        {
+            "branch": None,
+            "step": "full_suite",
+            "status": "ok",
+            "detail": "batch_recorded",
+            "tree": plan["final_tree"],
+            "branches": [step["branch"] for step in plan_steps],
+        }
+    )
+    check_on_base(repo, args.base)
+    current_base_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if current_base_head != base_head:
+        state["ok"] = False
+        state["stopped"] = {
+            "branch": None,
+            "step": "merge",
+            "detail": "전량 시험 중 main HEAD 가 바뀌어 병합을 중단합니다.",
+        }
+        steps.append(
+            {
+                "branch": None,
+                "step": "merge",
+                "status": "fail",
+                "detail": "main_head_changed",
+            }
+        )
+        return state
+
+    expected_parent = base_head
+    created_commits: list[dict[str, Any]] = []
+    for step in plan_steps:
+        branch = step["branch"]
+        head_now = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        if head_now != expected_parent:
+            state["ok"] = False
+            stop = {
+                "branch": branch,
+                "step": "merge",
+                "detail": "main HEAD 가 기록된 병합 순서의 기준 커밋과 다릅니다.",
+            }
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "merge",
+                    "status": "fail",
+                    "detail": "main_head_changed",
+                }
+            )
+            return state
+        try:
+            _, merge_elapsed = _timed_step(
+                state,
+                "merge",
+                merge_branch,
+                repo,
+                branch,
+                step["message"],
+                promotion=False,
+                commit_date=step["commit_date"],
+            )
+        except ChainError as exc:
+            state["ok"] = False
+            stop = _stopped_payload(exc, branch)
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
+            steps.append(
+                {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
+            )
+            return state
+        actual_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        actual_tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+        step_entry = {
+            "branch": branch,
+            "step": "merge",
+            "status": "ok",
+            "detail": f"HEAD={actual_head[:8]}",
+            "elapsed_seconds": merge_elapsed,
+        }
+        created_commits.append({"branch": branch, "head": actual_head, "step_entry": step_entry})
+        if actual_tree.lower() != step["tree"].lower():
+            state["ok"] = False
+            stop = {
+                "branch": branch,
+                "step": "merge",
+                "detail": (
+                    f"단계 결과 트리({actual_tree[:8]})가 기록({step['tree'][:8]})과 일치하지 않습니다."
+                ),
+            }
+            _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+            state["stopped"] = stop
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "merge",
+                    "status": "fail",
+                    "detail": "step_tree_mismatch",
+                }
+            )
+            return state
+        steps.append(step_entry)
+        expected_parent = actual_head
+
+    final_head_tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    if final_head_tree.lower() != plan["final_tree"].lower():
+        state["ok"] = False
+        stop = {
+            "branch": None,
+            "step": "push",
+            "detail": "최종 HEAD 트리가 시험한 묶음 트리와 일치하지 않아 푸시하지 않습니다.",
+        }
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
+        steps.append(
+            {"branch": None, "step": "push", "status": "fail", "detail": "final_tree_mismatch"}
+        )
+        return state
+
+    try:
+        rules_detail = validate_rules(repo, allow_state_refresh=False)
+    except ChainError as exc:
+        state["ok"] = False
+        stop = _stopped_payload(exc)
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
+        steps.append({"branch": None, "step": exc.step, "status": "fail", "detail": exc.detail})
+        return state
+    if rules_detail == "state_refresh_required":
+        state["ok"] = False
+        stop = {
+            "branch": None,
+            "step": "state_refresh_required",
+            "detail": "source_commit 이 HEAD 보다 뒤처져 규칙 검증이 실패했습니다.",
+        }
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
+        steps.append(
+            {
+                "branch": None,
+                "step": "rules",
+                "status": "fail",
+                "detail": "state_refresh_required",
+            }
+        )
+        return state
+    steps.append({"branch": None, "step": "rules", "status": "ok", "detail": rules_detail})
+
+    try:
+        _, push_elapsed = _timed_step(state, "push", push_base, repo, args.remote, args.base)
+    except ChainError as exc:
+        state["ok"] = False
+        state["stopped"] = _stopped_payload(exc)
+        steps.append({"branch": None, "step": exc.step, "status": "fail", "detail": exc.detail})
+        return state
+    steps.append(
+        {
+            "branch": None,
+            "step": "push",
+            "status": "ok",
+            "detail": f"{args.remote} {args.base}",
+            "elapsed_seconds": push_elapsed,
+        }
+    )
+    state["merged"] = [step["branch"] for step in plan_steps]
+
+    remaining_active = set(worktrees)
+    for step in plan_steps:
+        branch = step["branch"]
+        remaining_active.discard(branch)
+        if getattr(args, "keep_remote_branch", False):
+            remote_entry: dict[str, Any] = {
+                "branch": branch,
+                "status": "skipped",
+                "reason": "keep_remote_branch",
+                "detail": "",
+            }
+        else:
+            remote_entry = cleanup_remote_branch(
+                repo,
+                args.remote,
+                args.base,
+                branch,
+                active_branches=set(remaining_active),
+            )
+        state["remote_branch_cleanup"].append(remote_entry)
+        steps.append(
+            {
+                "branch": branch,
+                "step": "remote_cleanup",
+                "status": remote_entry["status"],
+                "detail": remote_entry.get("reason", ""),
+            }
+        )
+        worktree = worktrees.get(branch)
+        if worktree is None:
+            continue
+        try:
+            evidence_target, cleanup_elapsed = _timed_step(
+                state,
+                "cleanup",
+                cleanup_worktree,
+                repo,
+                worktree,
+                branch,
+                base=args.base,
+                archive_cache=bool(getattr(args, "archive_cache", False)),
+            )
+        except ChainError as exc:
+            state["ok"] = False
+            state["stopped"] = {"branch": branch, "step": exc.step, "detail": exc.detail}
+            state["cleanup_pending"].append(
+                {"branch": branch, "step": exc.step, "detail": exc.detail}
+            )
+            steps.append(
+                {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
+            )
+            return state
+        steps.append(
+            {
+                "branch": branch,
+                "step": "cleanup",
+                "status": "ok",
+                "detail": evidence_target,
+                "elapsed_seconds": cleanup_elapsed,
+            }
+        )
+    return state
+
+
 def run_chain(args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "batch", False):
+        return run_batch_chain(args)
+    return run_chain_single(args)
+
+
+def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
     repo = Path(args.repo).expanduser().resolve()
     if not (repo / ".git").exists():
         raise ChainError("invalid_repo", f"Git 저장소가 아닙니다: {repo}")
@@ -1103,7 +1989,8 @@ def run_chain(args: argparse.Namespace) -> dict[str, Any]:
             capsule = resolve_capsule(worktree, args.capsule)
             tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
             branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
-            message = derive_merge_message(repo, branch, args.message)
+            message = derive_merge_message(repo, branch, args.message, base=args.base)
+            validate_merge_message(repo, message)
 
             level1_reuse: dict[str, Any] = {"reused": False}
             level1_summary, level1_elapsed = _timed_step(
@@ -1329,6 +2216,17 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--keep-remote-branch",
         action="store_true",
         help="병합 뒤 원격 작업 브랜치 삭제를 건너킵니다",
+    )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="여러 브랜치를 묶어 전량 시험을 한 번만 실행하고 단계별 --no-ff 병합을 수행합니다",
+    )
+    parser.add_argument(
+        "--batch-capsule",
+        action="append",
+        default=[],
+        help="묶음 브랜치별 Capsule 경로 (BRANCH=PATH 형식, 반복 가능)",
     )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)
