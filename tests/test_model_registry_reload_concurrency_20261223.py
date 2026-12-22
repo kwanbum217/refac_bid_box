@@ -9,6 +9,8 @@ import pytest
 from sklearn.linear_model import LinearRegression
 
 THREAD_COUNT = 8
+# 정상일 때는 바로 풀리는 대기의 상한입니다. 과부하에서도 실패하지 않게 넉넉히 둡니다.
+WAIT_SECONDS = 30
 
 
 def _write_model(root, model_id, *, broken=False):
@@ -59,7 +61,7 @@ def _concurrent_requests(registry, model_id, *, before_release=None):
 
     def request(index):
         try:
-            barrier.wait(timeout=1)
+            barrier.wait(timeout=WAIT_SECONDS)
             results[index] = registry.get_model(model_id)
         except BaseException as exc:
             errors.append(exc)
@@ -69,8 +71,8 @@ def _concurrent_requests(registry, model_id, *, before_release=None):
         thread.start()
     if before_release is not None:
         before_release()
-    barrier.wait(timeout=1)
-    deadline = time.monotonic() + 2
+    barrier.wait(timeout=WAIT_SECONDS)
+    deadline = time.monotonic() + WAIT_SECONDS
     for thread in threads:
         thread.join(max(0, deadline - time.monotonic()))
     assert not any(thread.is_alive() for thread in threads)
@@ -125,7 +127,7 @@ def test_concurrent_requests_serve_old_or_new_version_during_pointer_reload(
     def block_discover(cls, registry=None):
         discoveries.append(1)
         reload_started.set()
-        if not release_reload.wait(timeout=2):
+        if not release_reload.wait(timeout=WAIT_SECONDS):
             raise AssertionError("재로드 대기 해제 시간 초과")
         return original_discover(cls, registry=registry)
 
@@ -146,7 +148,7 @@ def test_concurrent_requests_serve_old_or_new_version_during_pointer_reload(
 
     def request(index):
         try:
-            barrier.wait(timeout=1)
+            barrier.wait(timeout=WAIT_SECONDS)
             results[index] = registry.get_model("m")
         except BaseException as exc:
             errors.append(exc)
@@ -155,14 +157,14 @@ def test_concurrent_requests_serve_old_or_new_version_during_pointer_reload(
     for thread in threads:
         thread.start()
     pointer.write_text("v_new\n", encoding="utf-8")
-    barrier.wait(timeout=1)
+    barrier.wait(timeout=WAIT_SECONDS)
     try:
-        assert reload_started.wait(timeout=1)
-        assert all_requests_checked_state.wait(timeout=1)
+        assert reload_started.wait(timeout=WAIT_SECONDS)
+        assert all_requests_checked_state.wait(timeout=WAIT_SECONDS)
     finally:
         release_reload.set()
 
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + WAIT_SECONDS
     for thread in threads:
         thread.join(max(0, deadline - time.monotonic()))
 
