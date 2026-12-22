@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TRIAL_WORKFLOW = ROOT / ".github" / "workflows" / "full-suite-shards.yml"
+WINDOWS_DAILY_WORKFLOW = ROOT / ".github" / "workflows" / "windows-daily.yml"
 
 
 def _load_shard_module():
@@ -51,7 +52,7 @@ def test_windows_and_ubuntu_311_are_split_into_verified_shards() -> None:
 
     shard_job = jobs["cross-platform-test-shards"]
     shard_matrix = shard_job["strategy"]["matrix"]
-    assert set(shard_matrix["os"]) == {"ubuntu-latest", "windows-latest"}
+    assert set(shard_matrix["os"]) == {"ubuntu-latest"}
     assert shard_matrix["python-version"] == ["3.11"]
     assert list(shard_matrix["shard"]) == list(module.CROSS_PLATFORM_SHARD_IDS)
     shard_text = json.dumps(shard_job, ensure_ascii=False)
@@ -62,6 +63,7 @@ def test_windows_and_ubuntu_311_are_split_into_verified_shards() -> None:
     verify_job = jobs["cross-platform-test-verify"]
     assert verify_job["needs"] == "cross-platform-test-shards"
     assert verify_job["if"] == "always()"
+    assert set(verify_job["strategy"]["matrix"]["os"]) == {"ubuntu-latest"}
     verify_text = json.dumps(verify_job, ensure_ascii=False)
     assert "scripts/ci_shard_tests.py verify" in verify_text
     assert "coverage report --fail-under=80" in verify_text
@@ -70,7 +72,21 @@ def test_windows_and_ubuntu_311_are_split_into_verified_shards() -> None:
 
     trigger = workflow.get("on") or workflow.get(True)
     push_branches = trigger["push"]["branches"]
-    assert "**" in push_branches, "작업 브랜치 푸시에서도 Windows 조각 CI 가 돌아야 합니다"
+    assert "**" in push_branches, "작업 브랜치 푸시에서도 ubuntu 조각 CI 가 돌아야 합니다"
+
+    assert WINDOWS_DAILY_WORKFLOW.is_file(), ".github/workflows/windows-daily.yml 이 없습니다"
+    import yaml
+
+    daily = yaml.safe_load(WINDOWS_DAILY_WORKFLOW.read_text(encoding="utf-8"))
+    daily_trigger = daily.get("on") or daily.get(True)
+    assert set(daily_trigger) == {"schedule", "workflow_dispatch"}
+    daily_jobs = daily["jobs"]
+    daily_matrix = daily_jobs["windows-test-shards"]["strategy"]["matrix"]
+    assert list(daily_matrix["shard"]) == list(module.CROSS_PLATFORM_SHARD_IDS)
+    assert daily_jobs["windows-test-shards"]["runs-on"] == "windows-latest"
+    assert daily_jobs["windows-test-verify"]["needs"] == "windows-test-shards"
+    assert "windows-latest" not in json.dumps(shard_job, ensure_ascii=False)
+    assert "windows-latest" not in json.dumps(verify_job, ensure_ascii=False)
 
 
 def test_shard_ci_does_not_weaken_coverage_or_file_gates() -> None:
@@ -128,6 +144,70 @@ def test_concurrency_cancels_branch_runs_but_not_main() -> None:
     assert "!=" in cancel
     assert "==" not in cancel
     assert TRIAL_WORKFLOW.exists() is False, "시험용 full-suite-shards.yml 은 지워야 합니다"
+
+
+def test_github_full_suite_evidence_required_jobs_exclude_windows() -> None:
+    import scripts.premerge_full_suite_gate as gate_module
+
+    module = _load_shard_module()
+    assert gate_module.GITHUB_REQUIRED_PLATFORMS == ("ubuntu-latest",)
+    names = gate_module.expected_github_full_suite_job_names()
+    assert names
+    assert all("windows-latest" not in name for name in names)
+    expected = {
+        f"Test shard (ubuntu-latest, py3.11, {shard_id})"
+        for shard_id in module.CROSS_PLATFORM_SHARD_IDS
+    } | {"Test shard verify (ubuntu-latest, py3.11)"}
+    assert set(names) == expected
+
+    workflow = _load_ci_workflow()
+    shards_matrix = workflow["jobs"]["cross-platform-test-shards"]["strategy"]["matrix"]
+    assert set(shards_matrix["os"]) == {"ubuntu-latest"}
+
+
+def test_main_status_gate_reads_only_ci_workflow_not_windows_daily() -> None:
+    import datetime as dt
+
+    import scripts.ci_main_status_gate as status_gate
+
+    commands: list[list[str]] = []
+
+    def runner(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        cmd_list = list(cmd)
+        commands.append(cmd_list)
+        if cmd_list[:3] == ["git", "diff", "--name-only"]:
+            return subprocess.CompletedProcess(cmd_list, 0, "src/api.py\n", "")
+        if cmd_list[:3] == ["gh", "run", "list"]:
+            workflow = cmd_list[cmd_list.index("--workflow") + 1]
+            if workflow == "ci.yml":
+                payload = [
+                    {"databaseId": 1, "conclusion": "success", "createdAt": "2026-12-22T00:00:00Z"}
+                ]
+                return subprocess.CompletedProcess(cmd_list, 0, json.dumps(payload), "")
+            if workflow == "windows-daily.yml":
+                payload = [
+                    {"databaseId": 2, "conclusion": "failure", "createdAt": "2026-12-22T00:00:00Z"}
+                ]
+                return subprocess.CompletedProcess(cmd_list, 0, json.dumps(payload), "")
+            raise AssertionError(f"예상치 않은 워크플로 조회: {workflow}")
+        if cmd_list[:3] == ["gh", "run", "view"]:
+            raise AssertionError("실패 실행 상세를 조회하지 않아야 합니다")
+        return subprocess.CompletedProcess(cmd_list, 0, "", "")
+
+    code, message = status_gate.check_main_ci_status(
+        base="main",
+        head="MERGE_HEAD",
+        runner=runner,
+        now=dt.datetime(2026, 12, 23, 0, 0, tzinfo=dt.UTC),
+    )
+    assert code == 0, message
+    gh_lists = [cmd for cmd in commands if cmd[:3] == ["gh", "run", "list"]]
+    assert gh_lists, "main CI 실행을 조회해야 합니다"
+    for cmd in gh_lists:
+        assert cmd[cmd.index("--workflow") + 1] == "ci.yml"
+    assert all("windows-daily" not in " ".join(cmd) for cmd in commands)
+    assert status_gate.CI_WORKFLOW_NAME == "ci.yml"
+    assert "windows-daily.yml" in status_gate.NON_GATING_WORKFLOWS
 
 
 def test_shard_verification_rejects_missing_and_duplicate_results(tmp_path: Path) -> None:

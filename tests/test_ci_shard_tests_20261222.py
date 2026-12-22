@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
 TRIAL_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "full-suite-shards.yml"
+WINDOWS_DAILY_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "windows-daily.yml"
 WEIGHTS_PATH = ROOT / "scripts" / "ci_shard_weights.json"
 
 
@@ -379,7 +380,7 @@ def test_workflow_contract_is_branch_limited_read_only_and_pinned() -> None:
     assert "cross-platform-test-shards" in jobs
     shards_job = jobs["cross-platform-test-shards"]
     matrix = shards_job["strategy"]["matrix"]
-    assert set(matrix["os"]) == {"ubuntu-latest", "windows-latest"}
+    assert set(matrix["os"]) == {"ubuntu-latest"}
     assert matrix["python-version"] == ["3.11"]
     assert list(matrix["shard"]) == list(module.CROSS_PLATFORM_SHARD_IDS)
     assert "cross-platform-test-verify" in jobs
@@ -415,6 +416,165 @@ def test_workflow_contract_is_branch_limited_read_only_and_pinned() -> None:
         seen.add(action)
     assert "actions/download-artifact" in seen
     assert "actions/upload-artifact" in seen
+
+
+def test_windows_daily_workflow_is_schedule_only_and_keeps_verification() -> None:
+    module = _load_module()
+    assert hasattr(module, "CROSS_PLATFORM_SHARD_IDS"), "공식 CI 조각 목록이 없습니다"
+    assert WINDOWS_DAILY_WORKFLOW_PATH.is_file(), ".github/workflows/windows-daily.yml 이 없습니다"
+    text = WINDOWS_DAILY_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    import yaml
+
+    workflow = yaml.safe_load(text)
+    trigger = workflow.get("on") or workflow.get(True)
+    assert set(trigger) == {"schedule", "workflow_dispatch"}, (
+        "Windows 하루 1회 시험은 schedule 과 workflow_dispatch 로만 돌아야 합니다"
+    )
+    assert "push" not in trigger
+    assert "pull_request" not in trigger
+    assert trigger["schedule"], "schedule 트리거가 필요합니다"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "secrets." not in text
+    assert "continue-on-error" not in text, "Windows 일일 시험 실패를 무시하지 않습니다"
+
+    jobs = workflow["jobs"]
+    assert "windows-test-shards" in jobs
+    shards_job = jobs["windows-test-shards"]
+    assert shards_job["runs-on"] == "windows-latest"
+    matrix = shards_job["strategy"]["matrix"]
+    assert list(matrix["shard"]) == list(module.CROSS_PLATFORM_SHARD_IDS)
+    assert matrix["python-version"] == ["3.11"]
+    shard_text = yaml.safe_dump(shards_job, allow_unicode=True)
+    assert "scripts/ci_shard_tests.py plan --suite cross-platform" in shard_text
+    assert "-p scripts.ci_shard_tests" in shard_text
+    assert "--cov=src" in shard_text
+
+    assert "windows-test-verify" in jobs
+    verify_job = jobs["windows-test-verify"]
+    assert verify_job["needs"] == "windows-test-shards"
+    assert verify_job["if"] == "always()"
+    assert verify_job["runs-on"] == "windows-latest"
+    verify_text = yaml.safe_dump(verify_job, allow_unicode=True)
+    assert "scripts/ci_shard_tests.py verify" in verify_text
+    assert "coverage report --fail-under=80" in verify_text
+    for shard_id in module.CROSS_PLATFORM_SHARD_IDS:
+        assert shard_id in verify_text
+
+    allowed_actions = {
+        "actions/checkout": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+        "actions/setup-python": "a26af69be951a213d495a4c3e4e4022e16d87065",
+        "astral-sh/setup-uv": "caf0cab7a618c569241d31dcd442f54681755d39",
+        "actions/upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+    }
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- uses:") and not line.startswith("uses:"):
+            continue
+        ref = line.split("uses:", 1)[1].strip()
+        action, _, sha = ref.partition("@")
+        assert action in allowed_actions, f"허용되지 않은 action: {action}"
+        assert sha.split()[0] == allowed_actions[action], f"고정 해시 불일치: {ref}"
+
+
+def test_plan_output_and_summary_file_are_lf_bytes_even_with_windows_translation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import builtins
+    import io
+
+    module = _load_module()
+    shard_ids = list(module.CROSS_PLATFORM_SHARD_IDS)
+    plan = module.build_plan(root=ROOT, suite="cross-platform")
+    output_shard = shard_ids[0]
+    output_path = tmp_path / "shard-targets.txt"
+    summary_path = tmp_path / "shard-summary.md"
+
+    collection_path = tmp_path / "collected.txt"
+    collection = "tests/test_a.py::test_one\n"
+    collection_path.write_text(collection, encoding="utf-8")
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    for index, shard_id in enumerate(shard_ids):
+        tests = [{"nodeid": "tests/test_a.py::test_one", "outcome": "passed"}] if index == 0 else []
+        payload = {
+            "shard": shard_id,
+            "complete": True,
+            "tests": tests,
+            "file_durations": {},
+        }
+        (results_dir / f"shard-result-{shard_id}.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+    real_open = io.open
+
+    def windows_like_open(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        if "w" in mode and newline is None and Path(path) in {output_path, summary_path}:
+            newline = "\r\n"
+        return real_open(path, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(io, "open", windows_like_open)
+    monkeypatch.setattr(builtins, "open", windows_like_open)
+
+    plan_code = module.main(
+        [
+            "plan",
+            "--suite",
+            "cross-platform",
+            "--shard",
+            output_shard,
+            "--output",
+            str(output_path),
+        ]
+    )
+    verify_code = module.main(
+        [
+            "verify",
+            "--collection-file",
+            str(collection_path),
+            "--results-dir",
+            str(results_dir),
+            "--shard-ids",
+            *shard_ids,
+            "--summary-file",
+            str(summary_path),
+        ]
+    )
+    monkeypatch.undo()
+
+    assert plan_code == 0
+    assert verify_code == 0
+    targets = plan["shards"][output_shard]["targets"]
+    assert targets
+    expected = ("\n".join(targets) + "\n").encode("utf-8")
+    assert output_path.read_bytes() == expected
+    assert b"\r" not in output_path.read_bytes()
+    summary_bytes = summary_path.read_bytes()
+    assert summary_bytes
+    assert b"\r" not in summary_bytes
+
+
+def test_split_node_weights_file_is_dict_and_consumed_by_plan() -> None:
+    module = _load_module()
+    assert WEIGHTS_PATH.is_file(), "scripts/ci_shard_weights.json 가 없습니다"
+    data = json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
+    split_nodes = data.get("split_nodes")
+    assert isinstance(split_nodes, dict), (
+        "split_nodes 는 시험 노드 ID 를 키로 하는 딕셔너리여야 합니다"
+    )
+    assert split_nodes
+    loaded = module.load_split_node_weights(WEIGHTS_PATH)
+    assert loaded == {key.replace("\\", "/"): float(value) for key, value in split_nodes.items()}
+    expected_nodes = {
+        f"{split_file}::{name}"
+        for split_file in module.SPLIT_TEST_FILES
+        for name in module.split_test_node_names(ROOT / split_file)
+    }
+    assert expected_nodes
+    missing = expected_nodes - set(loaded)
+    assert not missing, f"split_nodes 에 없어 균등 분할로 대체되는 시험 노드: {sorted(missing)}"
 
 
 def test_cross_platform_suite_plan_excludes_e2e_and_covers_every_other_file() -> None:

@@ -1,8 +1,9 @@
 # 전량 시험 8조각 도구와 공식 CI 적용
 
 > **작성일**: 2026-12-22
-> **상태**: 공식 `ci.yml` 적용 (Windows·ubuntu 3.11 전량 시험 조각화)
-> **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+> **수정일**: 2026-12-22
+> **상태**: 공식 `ci.yml` 적용 (ubuntu 3.11 전량 시험 조각화), Windows 시험은 `windows-daily.yml` 하루 1회
+> **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), [`windows-daily.yml`](../../.github/workflows/windows-daily.yml)
 > **스크립트**: [`scripts/ci_shard_tests.py`](../../scripts/ci_shard_tests.py)
 > **가중치**: [`scripts/ci_shard_weights.json`](../../scripts/ci_shard_weights.json)
 > **회귀 시험**: [`tests/test_ci_shard_tests_20261222.py`](../../tests/test_ci_shard_tests_20261222.py),
@@ -15,12 +16,15 @@
 main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 가까이 걸렸고,
 로컬 병합 게이트는 Mac 에서만 돌아 Windows 에서 자주 깨지는 `scripts/orca_*` 도구
 시험이 병합 뒤에야 드러났습니다. 이제 공식 `.github/workflows/ci.yml` 이
-`cross-platform-test` 의 Windows 와 ubuntu 3.11 전량 시험을 조각 matrix 로 나눠
-빠르게 실행하고, 누락·중복 대조와 합산 커버리지 게이트까지 작업 브랜치 푸시마다
-수행합니다.
+`cross-platform-test` 의 ubuntu 3.11 전량 시험을 조각 matrix 로 나눠 빠르게
+실행하고, 누락·중복 대조와 합산 커버리지 게이트까지 작업 브랜치 푸시마다 수행합니다.
 
-시험용으로 쓰던 `.github/workflows/full-suite-shards.yml` 은 공식 CI 로 옮긴 뒤
-삭제했습니다. `scripts/ci_shard_tests.py` 는 두 가지 묶음을 지원합니다.
+2026-12-22 방침으로 Windows 시험은 병합 조건에서 뺐습니다. Windows 조각과 검증은
+`.github/workflows/windows-daily.yml` 로 옮겨 하루 한 번 `schedule` 과
+`workflow_dispatch` 로만 돌립니다(실패를 무시하는 `continue-on-error` 없음).
+병합 전 Windows 회귀는 `windows-daily.yml` 의 브랜치 실행이나 로컬 전량 시험으로
+확인합니다. 시험용으로 쓰던 `.github/workflows/full-suite-shards.yml` 은 공식 CI 로
+옮긴 뒤 삭제했습니다. `scripts/ci_shard_tests.py` 는 두 가지 묶음을 지원합니다.
 
 | 묶음 | 조각 | 대상 |
 | --- | --- | --- |
@@ -38,6 +42,7 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 | 비밀값 | 사용하지 않음 (`secrets.` 참조 없음) |
 | 동시성 | `concurrency.group: ci-${{ github.workflow }}-${{ github.ref }}` |
 | 취소 규칙 | `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` — 같은 브랜치의 이전 실행만 취소하고 main 실행은 취소하지 않음 |
+| Windows | 별도 워크플로 `windows-daily.yml` 이 `schedule`(매일 00:00 KST, 15:00 UTC)과 `workflow_dispatch` 로만 실행. `ci.yml` 에는 Windows 행렬이 없음 |
 
 외부 action 은 모두 커밋 해시로 고정합니다. `actions/download-artifact` 는 코디네이터
 승인(2026-12-22)을 받아 `v4.3.0` 커밋 해시를 씁니다.
@@ -57,8 +62,7 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 
 ### 3.1 공식 CI 의 cross-platform 조각
 
-`cross-platform-test-shards` 작업이 `ubuntu-latest`·`windows-latest` × python 3.11 ×
-7개 조각(`unit-0`~`unit-5`, `mysql`)으로 돕니다. 각 조각은 `-n 0` 직렬로 실행하고
+`cross-platform-test-shards` 작업이 `ubuntu-latest` × python 3.11 × 7개 조각(`unit-0`~`unit-5`, `mysql`)으로 돕니다. 각 조각은 `-n 0` 직렬로 실행하고
 `scripts/ci_shard_tests.py` pytest plugin 으로 결과 JSON(`shard-result-<조각>.json`)을
 남깁니다. 실행 명령은 기존 `cross-platform-test` 와 같은
 `-m "not data_assets and not e2e"` 이며, `tests/e2e/` 파일은 계획 단계에서 제외합니다.
@@ -69,7 +73,11 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
   결정적으로 균형 배분합니다. 무거운 순서로 정렬해 가장 적게 쌓인 조각에 넣고, 모든
   시험 파일은 정확히 한 조각에 들어갑니다.
 - `tests/test_retrain_pipeline_e2e.py` 만 시험 단위(`파일::함수`)로 나눕니다.
+  `ci_shard_weights.json` 의 `split_nodes` 는 `시험 노드 ID -> 초` 딕셔너리이며 로더가
+  같은 형식을 기대합니다.
 - 가중치가 없는 새 시험 파일은 가중치 중앙값으로 배분합니다.
+- 계획 출력·요약·결과 JSON 은 `newline="\n"` 으로 써서 Windows 에서도 LF 바이트입니다
+  (CRLF 로 쓰면 bash `mapfile` 이 파일 이름 끝에 CR 을 남깁니다).
 - 각 조각은 `--cov=src --cov-report= --cov-fail-under=0` 으로 커버리지 데이터
   (`coverage/shard-<조각>.coverage`)를 남기고 `if: always()` 로 결과·커버리지 artifact 를
   올립니다. 조각별 커버리지 하한은 적용하지 않고 아래 합산 게이트에서 판정합니다.
@@ -80,7 +88,15 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 그대로 전량 실행하며 기존 `Run pytest (SQLite in-memory with coverage)`,
 `--cov-fail-under=80`, 파일별 커버리지 게이트를 유지합니다.
 
-### 3.3 `full` 8조각 계획
+### 3.3 `windows-daily.yml` 의 Windows 조각
+
+`.github/workflows/windows-daily.yml` 이 Windows 조각
+(`windows-test-shards`, `windows-latest` × python 3.11 × 7조각)과 검증
+(`windows-test-verify`)을 매일 00:00 KST 와 수동 실행으로 돌립니다.
+조각 계획·결과 JSON·누락 대조·합산 커버리지 80%·파일별 커버리지 게이트 명령은
+`ci.yml` 과 같고, `continue-on-error` 로 실패를 무시하지 않습니다.
+
+### 3.4 `full` 8조각 계획
 
 | 조각 | 실행 내용 | 비고 |
 | --- | --- | --- |
@@ -96,8 +112,8 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 
 ## 4. 누락·중복 대조와 커버리지 합산
 
-`cross-platform-test-verify` 작업이 `needs: cross-platform-test-shards` 와
-`if: always()` 로 플랫폼별로 실행됩니다.
+`cross-platform-test-verify`(`ci.yml`)와 `windows-test-verify`(`windows-daily.yml`)
+작업이 각각 `needs` 와 `if: always()` 로 실행됩니다.
 
 1. 해당 플랫폼의 `shard-result-<플랫폼>-*` artifact 를 모두 내려받습니다.
 2. `uv run pytest tests/ -q -m "not data_assets and not e2e" --collect-only` 로 전체
@@ -110,19 +126,31 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
    기존과 같은 총 커버리지 80% 기준을 검사합니다.
 5. 기존 파일별 커버리지 게이트(`Run G1 scripts individual coverage gate`,
    `Run orca scripts individual coverage gate`, `Run history registry scripts coverage gate`)를
-   `cross-platform-test` 와 같은 명령·같은 하한으로 실행합니다. Linux 성능 게이트도
-   같은 조건(`runner.os == 'Linux'`)으로 유지합니다.
+   `cross-platform-test` 와 같은 명령·같은 하한으로 실행합니다. Linux 성능 게이트는
+   `ci.yml` 의 같은 조건(`runner.os == 'Linux'`)으로 유지합니다.
+
+런타임에 쓰는 조각 계획 출력 파일은 항상 LF 바이트여야 합니다. 2026-12-22 Windows
+실행(51079608014)에서 CRLF 때문에 `mapfile` 이 남긴 CR 로 조각 7개가 모두
+`file or directory not found` 로 실패한 뒤 `scripts/ci_shard_tests.py` 가
+`newline="\n"` 으로 쓰도록 고쳤고, 바이트 단위 회귀 시험이 이를 고정합니다.
 
 ---
 
-## 5. 병합 전 Windows 시험 포착
+## 5. 병합 조건과 Windows 시험
 
-`ci.yml` 은 모든 브랜치 `push` 에서 실행되고 조각 matrix 에 `windows-latest` 가
-포함되므로, Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
+**병합 게이트의 정본은 로컬 전량 시험(`scripts/premerge_full_suite_gate.py`)입니다.**
+Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
 (`tests/test_orca_merge_chain.py`, `tests/test_merge_chain_merge_tree_suite_20261221.py`,
 `tests/test_orca_auto_merge_20261221.py`, `tests/test_orca_process_tree_20261222.py`,
-`tests/test_full_suite_parallel_20261221.py` 등)이 병합 전에 작업 브랜치 CI 에서
-실제 실행됩니다. 로컬 병합 게이트(전량 시험)는 정본으로 그대로 유지합니다.
+`tests/test_full_suite_parallel_20261221.py` 등)은 병합 전 로컬 전량 시험과
+`windows-daily.yml` 실행으로 잡습니다.
+
+- `ci.yml`(ubuntu 조각, 누락 대조, 커버리지 기준)은 작업 브랜치 푸시마다 병합 전에 돕니다.
+- `windows-daily.yml` 은 하루 한 번 `schedule` 과 `workflow_dispatch` 로만 돌고 병합 조건이
+  아닙니다. `scripts/ci_main_status_gate.py` 는 main 의 `ci.yml` 결과만 보고
+  `windows-daily.yml` 실패로 기능 병합을 막지 않습니다.
+- Windows 회귀가 의심되면 브랜치를 지정해 `windows-daily.yml` 을 수동 실행하거나 로컬
+  전량 시험으로 확인합니다.
 
 ---
 
@@ -143,13 +171,15 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 - 시험한 커밋(`gh run list --workflow ci.yml --commit <SHA>`)의 tree 가 병합 결과
   tree(`git write-tree`)와 같음
 - 최신 실행이 `completed` 이고 `conclusion == success`
-- ubuntu·windows 각각의 필수 조각 job 7개와 누락 대조 job(`Test shard verify (...)`)이
-  모두 존재하고 각각 `completed`·`success`
+- ubuntu 조각 job 7개와 누락 대조 job(`Test shard verify (ubuntu-latest, py3.11)`)이
+  모두 존재하고 각각 `completed`·`success`. Windows 조각은 병합 조건에서 빠졌으므로
+  필수 job 목록에 포함하지 않습니다.
 - 조회 실패, 진행 중, 일부 성공, 필수 job 누락은 모두 거부
 
 병합 결과 tree 를 그대로 시험하는 흐름은 코디네이터가 병합 결과 커밋을 임시 브랜치
 (`ci-merge/<이름>` 등)로 푸시해 조각 CI 를 돌리고, 증거 조회는 커밋 SHA 로 실행을
-찾아 tree 일치를 확인하는 형태입니다.
+찾아 tree 일치를 확인하는 형태입니다. 이 경로는 기본 꺼짐이며, 병합 증거의 정본은
+로컬 전량 시험입니다.
 
 ---
 
@@ -194,6 +224,8 @@ uv run pytest tests/test_ci_shard_tests_20261222.py tests/test_ci_shards_officia
 - 조각별 커버리지 기준은 적용하지 않으며, 기존 80% 총 커버리지와 파일별 게이트는
   합산·검증 작업에서 지금과 같은 기준으로 판정합니다.
 - GitHub 증거 수용 경로는 설계와 부정 시험만 준비되어 있고 기본 꺼짐입니다. 실제 활성화는
-  브랜치 병합과 새 조각 CI 통과 뒤 별도 과업으로 진행합니다.
+  브랜치 병합과 조각 CI 통과 뒤 별도 과업으로 진행합니다.
+- Windows 시험은 하루 1회 `windows-daily.yml` 이므로 작업 브랜치 푸시 CI 의 병합 조건이
+  아닙니다. 병합 전 판정은 로컬 전량 시험이 정본입니다.
 - 실제 소요 시간과 누락 여부는 브랜치를 푸시한 뒤 Actions 실행 시간과 verify 작업 요약으로
   판단합니다.

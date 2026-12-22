@@ -517,6 +517,13 @@ def pytest_runtest_logreport(report: Any) -> None:
         record["reason"] = _report_reason(report)
 
 
+def write_text_lf(path: Path, text: str) -> None:
+    """운영체제와 무관하게 LF 바이트로 UTF-8 텍스트를 씁니다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     result_path_value = os.environ.get(RESULT_PATH_ENV)
     if not result_path_value:
@@ -537,8 +544,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         "duration_seconds": duration,
     }
     result_path = Path(result_path_value)
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_lf(result_path, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 # --------------------------------------------------------------------------- #
@@ -562,8 +568,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     output_text = "\n".join(targets) + ("\n" if targets else "")
     if args.output:
         output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(output_text, encoding="utf-8")
+        write_text_lf(output_path, output_text)
     else:
         print(output_text, end="")
     return 0
@@ -581,8 +586,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     )
     if args.summary_file:
         summary_path = Path(args.summary_file)
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(summary, encoding="utf-8")
+        write_text_lf(summary_path, summary)
     print(summary)
     return 0 if ok else 1
 

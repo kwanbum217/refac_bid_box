@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""main CI 가 24시간 넘게 실패 중일 때 기능 병합을 차단합니다."""
+"""main CI 가 24시간 넘게 실패 중일 때 기능 병합을 차단합니다.
+
+병합 판정은 main 브랜치의 CI 워크플로(`ci.yml`) 결과만 봅니다. Windows 하루 1회
+시험(`windows-daily.yml`)은 병합 조건이 아니므로 조회하지 않습니다.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,8 @@ Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 FAILURE_WINDOW = dt.timedelta(hours=24)
 UTC = dt.timezone.utc  # noqa: UP017 - 시스템 python3 3.9 병합 훅 호환
 CI_WORKFLOW_NAME = "ci.yml"
+# 병합 조건이 아닌 워크플로. ci.yml 조회 결과에 섞이지 않게 명시합니다.
+NON_GATING_WORKFLOWS = ("windows-daily.yml",)
 
 
 def run_process(command: Sequence[str]) -> subprocess.CompletedProcess[str]:

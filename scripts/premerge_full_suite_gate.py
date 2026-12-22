@@ -32,7 +32,8 @@ DEFAULT_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.json")
 BYPASS_ENV_VAR = "BYPASS_PREMERGE_FULL_SUITE_GATE"
 GITHUB_FULL_SUITE_EVIDENCE_ENV_VAR = "PREMERGE_GITHUB_FULL_SUITE_EVIDENCE"
 GITHUB_CI_WORKFLOW = "ci.yml"
-GITHUB_REQUIRED_PLATFORMS = ("ubuntu-latest", "windows-latest")
+# Windows 시험은 windows-daily.yml 하루 1회 실행으로 분리되어 병합 조건이 아닙니다.
+GITHUB_REQUIRED_PLATFORMS = ("ubuntu-latest",)
 GITHUB_REQUIRED_PYTHON = "3.11"
 CANONICAL_FULL_SUITE_CMD = ["uv", "run", "pytest", "tests/", "-q", "-m", "not data_assets"]
 MAX_FAILED_TESTS_RECORDED = 50

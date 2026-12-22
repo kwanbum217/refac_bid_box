@@ -391,7 +391,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows 와 ubuntu 3.11 은 cross-platform-test-shards 조각 matrix 가 맡습니다.
+        # ubuntu 3.11 은 cross-platform-test-shards 조각 matrix 가 맡습니다.
+        # Windows 시험은 .github/workflows/windows-daily.yml 하루 1회 실행으로 분리했습니다.
         # 나머지 플랫폼은 한 번에 전량 시험을 실행해 커버리지와 파일별 게이트를 측정합니다.
         os: [macos-latest]
         python-version: ['3.11']
@@ -435,8 +436,8 @@ jobs:
 
       # 데이터 자산(모델 가중치, chroma_db)은 저장소에 없으므로 G1 검증은 로컬 전용입니다.
       # E2E 브라우저 테스트는 전용 독립 Job(e2e-browser-test)에서 집중 검증하므로 본 매트릭스에서는 제외합니다.
-      # --durations 는 어느 테스트가 오래 걸리는지 로그에 남깁니다. Windows 는 실기가
-      # 없어 로컬에서 재현할 수 없으므로 이 출력이 유일한 관측 수단입니다.
+      # --durations 는 어느 테스트가 오래 걸리는지 로그에 남깁니다. Windows 하루 1회
+      # 시험(windows-daily.yml)도 같은 출력으로 실기 관측을 남깁니다.
       # -p no:cacheprovider 는 러너 캐시 상태에 따라 순서가 달라지는 것을 막습니다.
       # 커버리지 측정과 fail-under 하한(80%) 게이트를 함께 수행합니다.
       - name: Run pytest (SQLite in-memory with coverage)
@@ -1178,7 +1179,7 @@ jobs:
       # 조각 하나가 실패해도 다른 조각 결과를 모두 받아 누락 대조를 수행합니다.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
         python-version: ['3.11']
         shard: [unit-0, unit-1, unit-2, unit-3, unit-4, unit-5, mysql]
     env:
@@ -1243,7 +1244,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
         python-version: ['3.11']
     env:
       PYTHONUTF8: 1
