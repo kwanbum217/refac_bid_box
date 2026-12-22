@@ -25,6 +25,7 @@
   "timeouts": {
     "command": 1800,
     "builder": 14400,
+    "gold_vote": 6000,
     "shadow": 18000
   },
   "shadow": {

@@ -1228,7 +1228,7 @@ class Autopilot:
                     self._ensure_orca_sender(),
                 ]
             )
-        self._run(command)
+        self._run(command, timeout=self._stage_timeout("gold_vote"))
 
     def _stage_gold_collect(self) -> None:
         gold = self.context.get("gold")
