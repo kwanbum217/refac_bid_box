@@ -27,7 +27,7 @@
     <string>run_cee81021662d</string>
     <string>--once</string>
     <string>--notify</string>
-    <string>term_e2b66735-893b-4bb7-92ba-77cf2f2ed39c</string>
+    <string>term_c302a3ee-bfa1-40aa-a98d-4c42c360ca7d</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box</string>
@@ -55,6 +55,6 @@
   <key>StandardErrorPath</key>
   <string>/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/.cache/orca_auto_merge/launchd.err.log</string>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
 </dict>
 </plist>
