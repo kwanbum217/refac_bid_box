@@ -77,10 +77,10 @@ def _write_config(path: Path, models: list[dict] | None = None) -> Path:
 def _expected_voter_configs() -> list[dict]:
     return [
         {
-            "name": "codex-luna",
+            "name": "coarena-luna",
             "family": "openai",
-            "agent": "codex",
-            "model": "gpt-6-luna",
+            "agent": "pi",
+            "model": "coarena/gpt-6-luna",
             "effort": "high",
             "enabled": True,
         },
