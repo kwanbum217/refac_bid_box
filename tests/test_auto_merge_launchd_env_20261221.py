@@ -171,6 +171,13 @@ def test_launchd_plist_sets_locale_and_utf8_environment() -> None:
         assert flag in args
 
 
+def test_launchd_plist_does_not_throttle_full_suite() -> None:
+    import plistlib
+
+    plist = plistlib.loads(Path("ops/launchd/com.refacbidbox.auto-merge.plist").read_bytes())
+    assert plist["ProcessType"] == "Standard"
+
+
 def _set_volatile_launchd_env(monkeypatch) -> None:
     monkeypatch.setenv("VIRTUAL_ENV", "/repo/.venv")
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")

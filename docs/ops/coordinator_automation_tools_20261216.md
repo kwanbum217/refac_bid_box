@@ -334,6 +334,11 @@ launchctl bootout gui/$(id -u)/com.refacbidbox.auto-merge
 plist 환경에는 `PATH`, `HOME`, `LANG` 외에 `LC_ALL=en_US.UTF-8`,
 `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` 도 넣어 둡니다.
 
+`ProcessType` 은 `Standard` 로 둡니다. `Background` 는 macOS 가 CPU 와 디스크 사용을
+낮춥니다. 2026-12-22 자동 병합의 전량 시험은 `Background` 에서 875초(15,323건),
+`Standard` 에서 226초(15,339건)였습니다. 등급마다 한 번씩 잰 값이고 앞 실행 때 호스트
+부하가 더 높았으므로 배율은 참고값입니다.
+
 사용 예:
 ```bash
 uv run python scripts/orca_auto_merge.py --repo <주 저장소> --run-id <run_id> --dry-run
