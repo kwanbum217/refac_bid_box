@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess  # nosec B404 - 외부 CLI는 고정된 인자 목록으로만 실행한다.
 import sys
 import time
@@ -92,6 +93,8 @@ GATE_GOLD_VERDICTS = {
     "undetermined": "partial_reference",
 }
 BUILDER_FAILURE_STATES = frozenset({"failed", "error", "abandoned", "blocked", "cancelled"})
+TIMEOUT_GRACE_SECONDS = 90.0
+PIPE_DRAIN_SECONDS = 10.0
 ORCA_ANCHOR_TERMINAL_TITLE = "judge-autopilot-anchor"
 ORCA_SENDER_CONTEXT_KEY = "orca_sender"
 ORCA_RUN_CONTEXT_KEY = "orca_run_id"
@@ -353,6 +356,63 @@ class LockError(AutopilotError):
     """다른 실행기가 이미 고리를 실행하고 있음."""
 
 
+def _signal_process_group(process: subprocess.Popen[str], signum: int) -> None:
+    try:
+        os.killpg(process.pid, signum)
+    except (ProcessLookupError, PermissionError):
+        return
+
+
+def run_with_tree_cleanup(
+    argv: Sequence[str],
+    *,
+    cwd: str,
+    capture_output: bool,
+    text: bool,
+    timeout: float,
+    check: bool,
+    env: Mapping[str, str],
+    grace_seconds: float = TIMEOUT_GRACE_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    """제한 시간을 넘기면 손자 프로세스까지 끝내는 subprocess.run 대체 함수입니다.
+
+    subprocess.run 은 직접 띄운 uv 만 종료해 투표 실행기가 고아로 남았습니다. 먼저
+    SIGINT 를 보내 투표 실행기가 워커를 회수할 시간을 주고, 그래도 남으면 강제로
+    끝냅니다. 프로세스 그룹이 없는 Windows 에서는 subprocess.run 을 그대로 씁니다.
+    """
+    if os.name == "nt":
+        return subprocess.run(  # nosec B603
+            argv,
+            cwd=cwd,
+            capture_output=capture_output,
+            text=text,
+            timeout=timeout,
+            check=check,
+            env=dict(env),
+        )
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(  # nosec B603
+        argv, cwd=cwd, stdout=pipe, stderr=pipe, text=True, env=dict(env), start_new_session=True
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _signal_process_group(process, signal.SIGINT)
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=grace_seconds)
+        _signal_process_group(process, signal.SIGKILL)
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=PIPE_DRAIN_SECONDS)
+        raise subprocess.TimeoutExpired(argv, timeout) from exc
+    except BaseException:
+        _signal_process_group(process, signal.SIGKILL)
+        process.wait()
+        raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, argv, stdout, stderr)
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 class NoWorkError(AutopilotError):
     """이번 주기에 처리할 후보가 없음."""
 
@@ -495,7 +555,7 @@ class Autopilot:
         self.stop_before = stop_before
         self.config_path = config_path.resolve()
         self.repo_root = repo_root.resolve()
-        self._runner = runner or subprocess.run
+        self._runner = runner or run_with_tree_cleanup
         self._sleeper = sleeper
         self.config = self._load_config(self.config_path)
         self.paths = self._resolve_paths(self.config["paths"])
