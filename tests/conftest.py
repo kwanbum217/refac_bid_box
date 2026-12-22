@@ -58,6 +58,18 @@ from sqlalchemy.pool import StaticPool
 from scripts.full_suite_slot import FullSuiteSlotTimeout, acquire_for_pytest
 from src.app.core.db import Base, get_db
 from src.app.main import app  # 모든 모델이 Base.metadata 에 등록되도록 import
+from tests import local_db_guard
+
+
+@pytest.fixture(autouse=True)
+def _track_local_db_guard_markers(request):
+    previous = local_db_guard.active_markers
+    local_db_guard.active_markers = frozenset(marker.name for marker in request.node.iter_markers())
+    try:
+        yield
+    finally:
+        local_db_guard.active_markers = previous
+
 
 _MIN_PARALLEL_TEST_FILES = 4
 _DEFAULT_PARALLEL_WORKER_CAP = 4
