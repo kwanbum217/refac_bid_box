@@ -802,6 +802,16 @@
                                     <p id="res-restricted-reclass-notice" class="hidden mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold leading-relaxed text-amber-800 dark:border-amber-600 dark:bg-slate-800 dark:text-amber-200">첨부 원문의 낙찰방법 판정이 없어 실제 적격심사 공고일 수 있습니다. 공고문에서 적격심사 여부를 확인하십시오.</p>
                                 </div>
 
+                                <!-- 규격가격동시입찰(낙030002) 공고. 예측가·추천가·구간 없이 유형명과 이유만 보여 준다. -->
+                                <div id="res-prediction-not-applicable" class="hidden mt-4 p-4 bg-white border border-slate-200 rounded-xl shadow-xs dark:border-slate-700 dark:bg-slate-900">
+                                    <div class="flex flex-wrap items-baseline gap-x-2">
+                                        <span class="text-xs font-bold text-slate-500 dark:text-slate-600">낙찰방법 유형</span>
+                                        <span id="res-prediction-not-applicable-family" class="text-base font-bold text-slate-900 dark:text-slate-100"></span>
+                                    </div>
+                                    <p id="res-prediction-not-applicable-message" class="mt-2 text-sm font-semibold leading-relaxed text-slate-700 dark:text-slate-200"></p>
+                                    <p class="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-600">이 유형은 AI 예측가와 낙찰률을 산출하지 않습니다.</p>
+                                </div>
+
                                 <!-- 보완 투찰률 기반 내 조건 추천 투찰가. 정량점수에 따라 금액과 투찰률이 달라진다. -->
                                 <div id="res-member-recommendation" class="hidden mt-4 p-4 bg-amber-50 border-2 border-amber-300 rounded-xl shadow-xs dark:border-amber-600 dark:bg-slate-900">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2639,6 +2649,40 @@ $(document).ready(function() {
             );
     }
 
+    // 규격가격동시입찰(낙030002)은 AI 예측가를 산출하지 않는다. 서버 판정 필드만 보고
+    // 유형명과 이유만 보여 주며 예측가·추천가·구간은 모두 숨긴다.
+    function predictionNotApplicableReady(data) {
+        const notice = data.prediction_not_applicable;
+        return !!notice && !!notice.method_family && !!notice.message;
+    }
+
+    function renderPredictionNotApplicable(data) {
+        const notice = data.prediction_not_applicable || {};
+        $('#score-table-required').addClass('hidden').text('');
+        $('#recommend-blocked').addClass('hidden');
+        $('#recommend-blocked-guidance').text('');
+        $('#recommend-blocked-public').addClass('hidden');
+        $('#blocked-attachment-link').addClass('hidden');
+        $('#recommend-blocked-gap').addClass('hidden');
+        $('#recommend-member-missing').addClass('hidden');
+        $('#recommend-error').addClass('hidden');
+        $('#recommend-guide-label').addClass('hidden');
+        $('#recommend-status').addClass('hidden');
+        $('#prediction-result').removeClass('hidden');
+        $('#res-standard-result').addClass('hidden');
+        $('#res-restricted-lowest').addClass('hidden');
+        $('#res-member-recommendation').addClass('hidden');
+        $('#res-prediction-warning').addClass('hidden');
+        $('#res-rate-notice').addClass('hidden');
+        $('#res-lwlt-missing').addClass('hidden');
+        $('#price-range-chart').addClass('hidden');
+        $('#bid-quantile-curve').addClass('hidden');
+        $('#bid-quantile-distribution-only').addClass('hidden');
+        $('#res-prediction-not-applicable').removeClass('hidden');
+        $('#res-prediction-not-applicable-family').text(notice.method_family || '');
+        $('#res-prediction-not-applicable-message').text(notice.message || '');
+    }
+
     // 제한적최저가(낙찰하한율) 공고는 차단 응답에도 AI 예측가가 실린다. 표시 조건은
     // 화면 문구가 아니라 서버가 판정한 낙찰방법·하한율·예측가 존재 여부로만 정한다.
     function restrictedLowestPriceReady(data) {
@@ -2669,6 +2713,7 @@ $(document).ready(function() {
         $('#prediction-result').removeClass('hidden');
         $('#res-standard-result').addClass('hidden');
         $('#res-restricted-lowest').removeClass('hidden');
+        $('#res-prediction-not-applicable').addClass('hidden');
         $('#price-range-chart').addClass('hidden');
         $('#bid-quantile-curve').addClass('hidden');
         $('#bid-quantile-distribution-only').addClass('hidden');
@@ -2706,6 +2751,10 @@ $(document).ready(function() {
     }
 
     function renderRecommendAmounts(data) {
+        if (predictionNotApplicableReady(data)) {
+            renderPredictionNotApplicable(data);
+            return;
+        }
         if (restrictedLowestPriceReady(data)) {
             renderRestrictedLowestPrice(data);
             return;
@@ -2725,6 +2774,7 @@ $(document).ready(function() {
         if (data.blocked) {
             if (!memberImpossible) {
                 $('#res-restricted-lowest').addClass('hidden');
+                $('#res-prediction-not-applicable').addClass('hidden');
                 $('#res-standard-result').removeClass('hidden');
                 $('#prediction-result').addClass('hidden');
                 $('#res-lwlt-missing').addClass('hidden');
@@ -2762,6 +2812,7 @@ $(document).ready(function() {
         $('#recommend-blocked').addClass('hidden');
         $('#recommend-member-missing').toggleClass('hidden', !memberMissing);
         $('#res-restricted-lowest').addClass('hidden');
+        $('#res-prediction-not-applicable').addClass('hidden');
         $('#res-standard-result').removeClass('hidden');
         $('#prediction-result').removeClass('hidden');
         // 결과가 정상으로 그려졌으므로 하단 안내 라벨과 문단은 더 두지 않는다.
@@ -2961,6 +3012,7 @@ $(document).ready(function() {
                 $('#recommend-intro').addClass('hidden');
                 $('#evaluation-loading').addClass('hidden');
                 $('#prediction-result').addClass('hidden');
+                $('#res-prediction-not-applicable').addClass('hidden');
                 $('#recommend-blocked-gap').addClass('hidden');
                 if (xhr.status === 401) {
                     applyEvaluationScopeBadge('gray', '로그인 후 확인');

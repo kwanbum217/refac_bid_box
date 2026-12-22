@@ -74,6 +74,7 @@ from src.app.schemas.evaluations import (
     NegotiationRateDistribution,
     NonPriceScoreItem,
     ParticipantCountStats,
+    PredictionNotApplicableNotice,
     PriceCompensation,
     PriceCompensationScenario,
     PriceScenarioConfig,
@@ -206,6 +207,7 @@ from src.app.services.method_reclass_store import (
     reclass_verdict_and_rule_key,
 )
 from src.app.services.negotiation_stats import get_negotiation_stats
+from src.app.services.prediction_applicability import prediction_not_applicable
 from src.app.services.sajeong_rate_stats import (
     SCOPE_CATEGORY,
     SCOPE_INSTITUTION,
@@ -3305,18 +3307,23 @@ def recommend_evaluation(
 
     # 입력표를 그리는 사전 요청은 AI 예측가를 조회하지 않습니다. 예측은 사용자가
     # [점수 반영해 다시 계산]을 누른 분석 요청에서만 수행합니다.
+    method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
+    not_applicable = prediction_not_applicable(raw_data, method_reclass=method_reclass)
     prediction = (
         _recommend_prediction(bid, payload.selected_model, request, db, user)
-        if payload.with_prediction
+        if payload.with_prediction and not_applicable is None
+        else None
+    )
+    prediction_not_applicable_notice = (
+        PredictionNotApplicableNotice(**not_applicable.as_detail())
+        if not_applicable is not None
         else None
     )
     participant_stats = _participant_count_stats(db, bid)
     measured_rate = _measured_rate_range(db, bid)
     rate_source = RATE_SOURCE_MEASURED if measured_rate is not None else RATE_SOURCE_THEORETICAL
     rate_notice = measured_rate.notice if measured_rate is not None else THEORETICAL_RATE_NOTICE
-
-    method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
-    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
     inputs = _resolve_evaluation_inputs(
         bid=bid,
         qualification=qualification,
@@ -3371,6 +3378,7 @@ def recommend_evaluation(
             ),
             prediction=prediction,
             restricted_lowest_price=restricted_notice,
+            prediction_not_applicable=prediction_not_applicable_notice,
             win_distribution=win_distribution_view,
             participant_stats=participant_stats,
             warnings=[*warnings, *(rule_result.warnings if rule_result is not None else [])],
@@ -3494,6 +3502,7 @@ def recommend_evaluation(
             else None
         ),
         prediction=prediction,
+        prediction_not_applicable=prediction_not_applicable_notice,
         price_bounds=price_bounds,
         member_bid=member_bid,
         dispersed_bid=dispersed_bid,

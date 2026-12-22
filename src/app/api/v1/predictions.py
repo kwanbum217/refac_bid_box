@@ -57,6 +57,11 @@ from src.app.services.evaluation_rules import (
     resolve_score_params,
 )
 from src.app.services.evaluation_scoring import format_decimal_plain
+from src.app.services.method_reclass_store import (
+    lookup_method_reclassification_for_bid,
+    reclass_verdict_and_rule_key,
+)
+from src.app.services.prediction_applicability import prediction_not_applicable
 from src.app.services.price_score_verification import (
     invert_pass_bid_range,
     verify_price_score,
@@ -620,6 +625,13 @@ def predict_price_api(
     if bid is None:
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다.")
 
+    raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, _ = reclass_verdict_and_rule_key(method_reclass_row)
+    not_applicable = prediction_not_applicable(raw, method_reclass=method_reclass)
+    if not_applicable is not None:
+        raise HTTPException(status_code=422, detail=not_applicable.as_detail())
+
     selected_model = payload.selected_model or _default_model_for_bid(bid)
     reference_amount = float(bid.prediction_reference_amount or 0)
 
@@ -643,7 +655,6 @@ def predict_price_api(
     # 비예가 판정: model_registry.classify_price_decision_method 단일 함수 사용.
     # 명시적 Servc 비예가만 차단하고 missing/unknown/non-Servc는 pass-through 한다.
     # 근거: docs/design/servc_nonprearng_population_cause_20260812.md
-    raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
     method_class = classify_price_decision_method(raw)
     if method_class == PriceDecisionMethod.NON_PREARNG and bid.category == "Servc":
         raise HTTPException(

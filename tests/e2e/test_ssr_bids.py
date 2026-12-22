@@ -12,6 +12,7 @@ SSR 브라우저 E2E 공고 목록 및 상세 화면 검증 테스트.
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from playwright.async_api import Page, Route, expect
@@ -456,3 +457,27 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
     )
     await expect(authenticated_page.locator("#res-standard-result")).to_be_hidden()
     await expect(authenticated_page.locator("#recommend-blocked")).to_be_hidden()
+
+
+def test_spec_price_no_prediction_detail_renders_type_and_reason_only():
+    """규격가격동시입찰 상세는 유형명·이유만 보이고 예측가 요소를 숨기는 계약."""
+    source = Path("src/app/templates/bids/detail.html").read_text(encoding="utf-8")
+    assert "res-prediction-not-applicable" in source
+    assert "res-prediction-not-applicable-family" in source
+    assert "res-prediction-not-applicable-message" in source
+    assert "prediction_not_applicable" in source
+    assert "function renderPredictionNotApplicable" in source
+    start = source.index("function renderPredictionNotApplicable(data)")
+    end = source.index("function restrictedLowestPriceReady", start)
+    block = source[start:end]
+    for selector in (
+        "#res-standard-result",
+        "#res-restricted-lowest",
+        "#res-member-recommendation",
+        "#res-prediction-warning",
+        "#bid-quantile-curve",
+    ):
+        assert selector in block
+    assert "$('#res-prediction-not-applicable').removeClass('hidden')" in block
+    assert "$('#res-prediction-not-applicable-family').text(notice.method_family" in block
+    assert "$('#res-prediction-not-applicable-message').text(notice.message" in block
