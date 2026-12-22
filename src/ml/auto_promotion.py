@@ -197,6 +197,7 @@ def collect_recent_won_bids(
     statements.extend(clause.label(f"industry_{key}") for key, clause in clauses.items())
     stmt = (
         select(*statements)
+        .select_from(BidAnnouncement)
         .join(
             BidResult,
             and_(
