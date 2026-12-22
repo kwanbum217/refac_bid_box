@@ -917,6 +917,18 @@ class PredictionNotApplicableNotice(BaseModel):
     message: str = Field(..., description="예측가를 산출하지 않는 이유")
 
 
+class NegotiationPricePredictionNotice(BaseModel):
+    """협상에의한계약(낙030005) 공고 가격평가 배점의 AI 예측 안내. 해당 없으면 null."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    method_code: str = Field(..., description="낙찰방법 코드")
+    method_family: str = Field(..., description="낙찰방법 계열명")
+    tech_eval_rate: float | None = Field(None, description="제안서(기술능력) 평가비율 (%)")
+    price_eval_rate: float = Field(..., description="입찰가격 평가비율 (%)")
+    message: str = Field(..., description="가격평가 배점 AI 예측 안내 문구")
+
+
 class EvaluationRecommendResponse(BaseModel):
     """무상태 투찰가 추천 계산 응답. 저장하지 않으며 근거 문장 재료를 구조화해 돌려줍니다."""
 
@@ -973,6 +985,10 @@ class EvaluationRecommendResponse(BaseModel):
     prediction_not_applicable: PredictionNotApplicableNotice | None = Field(
         None,
         description="규격가격동시입찰처럼 AI 예측가를 산출하지 않는 공고의 유형 안내. 해당 없으면 None",
+    )
+    negotiation_price_prediction: NegotiationPricePredictionNotice | None = Field(
+        None,
+        description="협상에의한계약 공고 가격평가 배점의 AI 예측 안내. 해당 없으면 None",
     )
     price_bounds: RecommendationPriceBounds | None = Field(None, description="최저가·최상가 구간")
     member_bid: MemberBidRecommendation | None = Field(

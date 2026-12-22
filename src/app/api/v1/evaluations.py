@@ -71,6 +71,7 @@ from src.app.schemas.evaluations import (
     EvaluationSnapshotResponse,
     EvidenceMetadata,
     MemberBidRecommendation,
+    NegotiationPricePredictionNotice,
     NegotiationRateDistribution,
     NonPriceScoreItem,
     ParticipantCountStats,
@@ -207,7 +208,11 @@ from src.app.services.method_reclass_store import (
     reclass_verdict_and_rule_key,
 )
 from src.app.services.negotiation_stats import get_negotiation_stats
-from src.app.services.prediction_applicability import prediction_not_applicable
+from src.app.services.prediction_applicability import (
+    negotiation_price_prediction,
+    negotiation_price_prediction_excluded,
+    prediction_not_applicable,
+)
 from src.app.services.sajeong_rate_stats import (
     SCOPE_CATEGORY,
     SCOPE_INSTITUTION,
@@ -3310,14 +3315,25 @@ def recommend_evaluation(
     method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
     not_applicable = prediction_not_applicable(raw_data, method_reclass=method_reclass)
+    negotiation_prediction_excluded = negotiation_price_prediction_excluded(
+        raw_data, method_reclass=method_reclass
+    )
     prediction = (
         _recommend_prediction(bid, payload.selected_model, request, db, user)
-        if payload.with_prediction and not_applicable is None
+        if payload.with_prediction
+        and not_applicable is None
+        and not negotiation_prediction_excluded
         else None
     )
     prediction_not_applicable_notice = (
         PredictionNotApplicableNotice(**not_applicable.as_detail())
         if not_applicable is not None
+        else None
+    )
+    negotiation_notice = negotiation_price_prediction(raw_data, method_reclass=method_reclass)
+    negotiation_notice_payload = (
+        NegotiationPricePredictionNotice(**negotiation_notice.as_detail())
+        if negotiation_notice is not None
         else None
     )
     participant_stats = _participant_count_stats(db, bid)
@@ -3379,6 +3395,7 @@ def recommend_evaluation(
             prediction=prediction,
             restricted_lowest_price=restricted_notice,
             prediction_not_applicable=prediction_not_applicable_notice,
+            negotiation_price_prediction=negotiation_notice_payload,
             win_distribution=win_distribution_view,
             participant_stats=participant_stats,
             warnings=[*warnings, *(rule_result.warnings if rule_result is not None else [])],
@@ -3503,6 +3520,7 @@ def recommend_evaluation(
         ),
         prediction=prediction,
         prediction_not_applicable=prediction_not_applicable_notice,
+        negotiation_price_prediction=negotiation_notice_payload,
         price_bounds=price_bounds,
         member_bid=member_bid,
         dispersed_bid=dispersed_bid,
