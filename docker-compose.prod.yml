@@ -143,6 +143,10 @@ services:
       - G2B_SERVICE_KEY=${G2B_SERVICE_KEY:-}
       - serviceKey=${serviceKey:-}
       - G2B_USRINFO_SERVICE_KEY=${G2B_USRINFO_SERVICE_KEY:-}
+      # MLOps 알림 주소와 드리프트 자동 재학습 스위치입니다. worker 는 .env 를 읽지 않으므로 여기서 전달해야 동작합니다.
+      - MLOPS_WEBHOOK_URL=${MLOPS_WEBHOOK_URL:-}
+      - ML_DRIFT_AUTO_RETRAIN_ENABLED=${ML_DRIFT_AUTO_RETRAIN_ENABLED:-false}
+      - ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS=${ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS:-3}
       - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:e2b}
