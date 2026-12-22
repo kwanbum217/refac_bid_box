@@ -1625,17 +1625,30 @@ def _capsule_review_target(capsule_file: Path) -> str:
         return ""
 
 
+def _capsule_task_id(capsule_file: Path) -> str:
+    """Capsule 파일에서 task_id 를 읽습니다. 읽을 수 없으면 빈 문자열입니다."""
+    if not capsule_file.is_file():
+        return ""
+    try:
+        return str(parse_capsule_scalar(load_capsule(capsule_file), "task_id") or "").strip()
+    except Exception:  # nosec BLE001 - 손상된 Capsule 하나 때문에 전체 집계를 포기하지 않습니다
+        return ""
+
+
 def list_review_tasks(capsule_dir: str | Path, builder_task_id: str) -> list[str]:
     """원 빌더 Task 를 대상으로 발급된 리뷰 Task ID 를 이름순으로 돌려줍니다.
 
     Capsule 디렉터리를 훑어 review_target_task_id 가 같은 원 Task 를 가리키는
     Capsule 만 모읍니다. 재작업 접미사가 붙은 빌더 Task 도 같은 계보로 봅니다.
+    같은 리뷰 Task 에 Capsule 폴더가 둘 이상 남아 있어도 capsule.yaml 의
+    task_id 로 묶어 한 건으로 셉니다. task_id 가 없거나 읽을 수 없는 Capsule 은
+    폴더 하나를 한 건으로 셉니다.
     """
     base = rework_base_task_id(builder_task_id)
     directory = Path(capsule_dir)
-    reviews: list[str] = []
+    reviews: set[str] = set()
     if not base or not directory.is_dir():
-        return reviews
+        return []
     for child in sorted(directory.iterdir()):
         if not child.is_dir():
             continue
@@ -1643,9 +1656,10 @@ def list_review_tasks(capsule_dir: str | Path, builder_task_id: str) -> list[str
         if not capsule_file.is_file():
             continue
         target = _capsule_review_target(capsule_file)
-        if target and rework_base_task_id(target) == base:
-            reviews.append(child.name)
-    return reviews
+        if not target or rework_base_task_id(target) != base:
+            continue
+        reviews.add(_capsule_task_id(capsule_file) or child.name)
+    return sorted(reviews)
 
 
 def review_round_status(
