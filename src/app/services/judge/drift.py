@@ -10,10 +10,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, inspect, select
 from sqlalchemy.orm import Session
 
 from src.app.models.attachments import BidRiskFinding
+from src.app.models.bids import BidAnnouncement
 from src.app.models.method_reclass import NoticeMethodReclassification
 from src.app.services import method_reclass_rules
 from src.app.services.copilot import risk_scan
@@ -38,37 +39,94 @@ def _window_bounds(evaluation_end: datetime) -> tuple[datetime, datetime, dateti
     return baseline_start, window_start, evaluation_end
 
 
+def _has_announcement_table(session: Session) -> bool:
+    return inspect(session.get_bind()).has_table(BidAnnouncement.__tablename__)
+
+
+def _announcement_keys(start: datetime, end: datetime) -> Any:
+    """공고 시각 범위에 든 공고 키만 추린다. bid_ntce_dt 인덱스를 사용한다."""
+    return (
+        select(
+            BidAnnouncement.bid_ntce_no.label("bid_ntce_no"),
+            BidAnnouncement.bid_ntce_ord.label("bid_ntce_ord"),
+        )
+        .where(
+            BidAnnouncement.bid_ntce_dt >= start,
+            BidAnnouncement.bid_ntce_dt < end,
+        )
+        .distinct()
+        .subquery()
+    )
+
+
 def _eligibility_rows(
     session: Session,
     start: datetime,
     end: datetime,
 ) -> list[tuple[str, str | None]]:
-    statement = (
-        select(
-            NoticeMethodReclassification.verdict,
-            NoticeMethodReclassification.rule_key,
+    # 공고 시각으로 창을 나눠야 규칙 버전을 올린 직후 전량 재판정한 행도
+    # 직전 기준선과 현재 창에 각각 들어가 드리프트를 잴 수 있다.
+    if _has_announcement_table(session):
+        announcements = _announcement_keys(start, end)
+        statement = (
+            select(
+                NoticeMethodReclassification.verdict,
+                NoticeMethodReclassification.rule_key,
+            )
+            .join(
+                announcements,
+                and_(
+                    NoticeMethodReclassification.bid_ntce_no == announcements.c.bid_ntce_no,
+                    NoticeMethodReclassification.bid_ntce_ord == announcements.c.bid_ntce_ord,
+                ),
+            )
+            .where(
+                NoticeMethodReclassification.rule_version == method_reclass_rules.RULE_VERSION,
+                NoticeMethodReclassification.rule_key.is_not(None),
+            )
         )
-        .where(
-            NoticeMethodReclassification.rule_version == method_reclass_rules.RULE_VERSION,
-            NoticeMethodReclassification.rule_key.is_not(None),
-            NoticeMethodReclassification.judged_at >= start,
-            NoticeMethodReclassification.judged_at < end,
+    else:
+        # 레거시 시험 스키마에는 공고 테이블이 없다.
+        statement = (
+            select(
+                NoticeMethodReclassification.verdict,
+                NoticeMethodReclassification.rule_key,
+            )
+            .where(
+                NoticeMethodReclassification.rule_version == method_reclass_rules.RULE_VERSION,
+                NoticeMethodReclassification.rule_key.is_not(None),
+                NoticeMethodReclassification.judged_at >= start,
+                NoticeMethodReclassification.judged_at < end,
+            )
+            .order_by(NoticeMethodReclassification.judged_at, NoticeMethodReclassification.id)
         )
-        .order_by(NoticeMethodReclassification.judged_at, NoticeMethodReclassification.id)
-    )
     return [(str(verdict), rule_key) for verdict, rule_key in session.execute(statement)]
 
 
 def _risk_rows(session: Session, start: datetime, end: datetime) -> list[tuple[str, str]]:
-    statement = (
-        select(BidRiskFinding.clause, BidRiskFinding.level)
-        .where(
-            BidRiskFinding.rule_version == risk_scan.RULE_VERSION,
-            BidRiskFinding.created_at >= start,
-            BidRiskFinding.created_at < end,
+    if _has_announcement_table(session):
+        announcements = _announcement_keys(start, end)
+        statement = (
+            select(BidRiskFinding.clause, BidRiskFinding.level)
+            .join(
+                announcements,
+                and_(
+                    BidRiskFinding.bid_ntce_no == announcements.c.bid_ntce_no,
+                    BidRiskFinding.bid_ntce_ord == announcements.c.bid_ntce_ord,
+                ),
+            )
+            .where(BidRiskFinding.rule_version == risk_scan.RULE_VERSION)
         )
-        .order_by(BidRiskFinding.created_at, BidRiskFinding.id)
-    )
+    else:
+        statement = (
+            select(BidRiskFinding.clause, BidRiskFinding.level)
+            .where(
+                BidRiskFinding.rule_version == risk_scan.RULE_VERSION,
+                BidRiskFinding.created_at >= start,
+                BidRiskFinding.created_at < end,
+            )
+            .order_by(BidRiskFinding.created_at, BidRiskFinding.id)
+        )
     return [(str(clause), str(level)) for clause, level in session.execute(statement)]
 
 
