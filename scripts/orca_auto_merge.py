@@ -709,6 +709,10 @@ def _task_deps(task: dict[str, Any]) -> list[str]:
     return deps
 
 
+def _capsule_has_rejection_record(capsule_text: str) -> bool:
+    return bool(re.search(r"반려|reject(?:ed|ion)", capsule_text, re.IGNORECASE))
+
+
 def _resolve_parent_task(
     task: dict[str, Any],
     role: str = "",
@@ -719,13 +723,17 @@ def _resolve_parent_task(
     spec = str(task.get("spec") or "")
     explicit: set[str] = set()
     for source in (title, spec):
-        for match in re.finditer(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", source):
+        for match in re.finditer(
+            r"(?:재작업|rework)\s*(?::|\uff1a|=)?\s*\(?\s*(task_[A-Za-z0-9]+)",
+            source,
+            re.IGNORECASE,
+        ):
             explicit.add(match.group(1))
     for rel in _capsule_dirs_from_spec(spec):
         match = re.search(r"/capsules/(task_[A-Za-z0-9]+)_rework/capsule\.yaml$", rel)
         if match:
             explicit.add(match.group(1))
-    if capsule_text:
+    if capsule_text and _capsule_has_rejection_record(capsule_text):
         for match in re.finditer(
             r"이전\s*시도\s*\(\s*(?:task_id\s*:\s*)?(task_[A-Za-z0-9]+)\s*\)",
             capsule_text,
@@ -742,10 +750,6 @@ def _resolve_parent_task(
         if deps and set(deps) != {parent}:
             return None, True, explicit | set(deps)
         return parent, False, set()
-    if deps:
-        if len(deps) == 1:
-            return deps[0], False, set()
-        return None, True, set(deps)
     return None, False, set()
 
 
@@ -782,15 +786,18 @@ def _task_meta(
 def _lineage_maps(
     tasks_by_id: dict[str, dict[str, Any]],
     meta: dict[str, dict[str, Any]],
+    branch_lookup: Any | None = None,
+    warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     parents: dict[str, str | None] = {}
     ambiguous: dict[str, set[str]] = {}
     unresolved: set[str] = set()
     for task_id, task in tasks_by_id.items():
         info = meta.get(task_id) or {}
+        role = str(info.get("role") or "")
         parent, is_ambiguous, candidates = _resolve_parent_task(
             task,
-            str(info.get("role") or ""),
+            role,
             str(info.get("capsule_text") or ""),
         )
         if is_ambiguous:
@@ -803,7 +810,45 @@ def _lineage_maps(
             parents[task_id] = None
             unresolved.add(task_id)
             continue
-        parents[task_id] = parent
+        if parent is not None or role == "reviewer":
+            parents[task_id] = parent
+            continue
+        deps = [
+            dep
+            for dep in _task_deps(task)
+            if dep != task_id
+            and dep in tasks_by_id
+            and str((meta.get(dep) or {}).get("role") or "") != "reviewer"
+        ]
+        if not deps:
+            parents[task_id] = None
+            continue
+        self_branch = branch_lookup(task_id) if branch_lookup is not None else None
+        same_branch_deps: list[str] = []
+        for dep in deps:
+            dep_branch = branch_lookup(dep) if branch_lookup is not None else None
+            if self_branch and dep_branch:
+                if self_branch == dep_branch:
+                    same_branch_deps.append(dep)
+                continue
+            if warnings is not None:
+                warnings.append(
+                    {
+                        "reason": "lineage_branch_unknown",
+                        "task_id": task_id,
+                        "dep_task_id": dep,
+                        "detail": (
+                            f"{task_id} 와 의존성 {dep} 의 브랜치를 확인할 수 없어 "
+                            "별개 과업으로 간주했습니다."
+                        ),
+                    }
+                )
+        if len(same_branch_deps) > 1:
+            ambiguous[task_id] = set(same_branch_deps)
+            parents[task_id] = None
+            unresolved.add(task_id)
+            continue
+        parents[task_id] = same_branch_deps[0] if same_branch_deps else None
     roots: dict[str, str] = {}
     for task_id in tasks_by_id:
         current: str | None = task_id
@@ -961,8 +1006,7 @@ def _builder_report(
     return report, capsule_file, None
 
 
-def _report_branch(report: dict[str, Any], base: str) -> str | None:
-    raw = report.get("branch")
+def _valid_branch_name(raw: Any, base: str) -> str | None:
     if not isinstance(raw, str):
         return None
     branch = raw.strip()
@@ -973,6 +1017,128 @@ def _report_branch(report: dict[str, Any], base: str) -> str | None:
     if branch.startswith("-") or branch.endswith("/") or ".." in branch:
         return None
     return branch
+
+
+def _report_branch(report: dict[str, Any], base: str) -> str | None:
+    return _valid_branch_name(report.get("branch"), base)
+
+
+def _worktree_branch_map(repo: Path) -> dict[str, str]:
+    proc = _git(repo, "worktree", "list", "--porcelain")
+    mapping: dict[str, str] = {}
+    if proc.returncode != 0:
+        return mapping
+    current = ""
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("worktree "):
+            current = line[len("worktree ") :].strip()
+            mapping.setdefault(current, "")
+        elif line.startswith("branch ") and current:
+            ref = line[len("branch ") :].strip()
+            if ref.startswith("refs/heads/"):
+                mapping[current] = ref[len("refs/heads/") :]
+    return mapping
+
+
+def _branch_for_worktree_path(path: str, worktree_branches: dict[str, str]) -> str | None:
+    if worktree_branches.get(path):
+        return worktree_branches[path]
+    candidate = Path(path)
+    if not candidate.is_dir():
+        return None
+    proc = _git(candidate, "branch", "--show-current")
+    if proc.returncode != 0:
+        return None
+    return (proc.stdout or "").strip() or None
+
+
+def _dispatch_worktree_paths(db_path: Path, task_ids: set[str]) -> dict[str, list[str]]:
+    if not db_path.exists() or not task_ids:
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+
+    def _extract(raw: str) -> str:
+        value = raw.strip()
+        if "::" in value:
+            value = value.split("::", 1)[1]
+        if value.startswith("path:"):
+            value = value[len("path:") :]
+        return value
+
+    paths: dict[str, set[str]] = {}
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT dc.task_id AS task_id, wd.worktree_id AS worktree_id, "
+            "wd.start_options AS start_options "
+            "FROM dispatch_contexts dc JOIN worker_dispatches wd ON wd.dispatch_id = dc.id"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        conn.close()
+    for row in rows:
+        task_id = str(row["task_id"] or "")
+        if task_id not in task_ids:
+            continue
+        candidates: list[str] = [str(row["worktree_id"] or "")]
+        options_text = row["start_options"]
+        if options_text:
+            try:
+                options = json.loads(str(options_text))
+            except json.JSONDecodeError:
+                options = {}
+            if isinstance(options, dict):
+                for key in ("worktree", "resolvedWorktreeId"):
+                    value = options.get(key)
+                    if isinstance(value, str) and value:
+                        candidates.append(value)
+                        break
+        for raw in candidates:
+            value = _extract(raw)
+            if value:
+                paths.setdefault(task_id, set()).add(value)
+    return {task_id: sorted(values) for task_id, values in paths.items()}
+
+
+def _task_branch_resolver(
+    repo: Path,
+    db_path: Path,
+    worktrees: list[Path],
+    tasks_by_id: dict[str, dict[str, Any]],
+    base: str,
+) -> Any:
+    worktree_branches = _worktree_branch_map(repo)
+    dispatch_paths = _dispatch_worktree_paths(db_path, set(tasks_by_id))
+    cache: dict[str, str | None] = {}
+
+    def resolve(task_id: str) -> str | None:
+        if task_id in cache:
+            return cache[task_id]
+        task = tasks_by_id.get(task_id)
+        if task is None:
+            cache[task_id] = None
+            return None
+        branches: set[str] = set()
+        report, _, _ = _builder_report(repo, task, worktrees)
+        if report is not None:
+            report_branch = _report_branch(report, base)
+            if report_branch:
+                branches.add(report_branch)
+        for raw_path in dispatch_paths.get(task_id, []):
+            branch = _valid_branch_name(
+                _branch_for_worktree_path(raw_path, worktree_branches), base
+            )
+            if branch:
+                branches.add(branch)
+        result = next(iter(branches)) if len(branches) == 1 else None
+        cache[task_id] = result
+        return result
+
+    return resolve
 
 
 def _reviewed_commit(report: dict[str, Any]) -> str:
@@ -1503,6 +1669,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "skipped": [],
         "failures": [],
         "notifications": [],
+        "warnings": [],
     }
     lock_handle = acquire_lock(repo)
     notify_enabled = bool(args.notify) and not args.dry_run
@@ -1595,7 +1762,10 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         tasks_by_id = {str(task.get("id") or ""): task for task in all_tasks}
         worktrees = worktree_paths(repo)
         meta = _task_meta(repo, all_tasks, worktrees)
-        lineage_maps = _lineage_maps(tasks_by_id, meta)
+        branch_lookup = _task_branch_resolver(repo, db_path, worktrees, tasks_by_id, args.base)
+        warnings: list[dict[str, Any]] = []
+        lineage_maps = _lineage_maps(tasks_by_id, meta, branch_lookup, warnings)
+        payload["warnings"] = warnings
         reviews = _collect_reviews(repo, tasks, worktrees)
 
         review_rows: list[dict[str, Any]] = []

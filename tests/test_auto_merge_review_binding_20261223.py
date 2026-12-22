@@ -432,7 +432,7 @@ def test_ambiguous_rework_lineage_blocks_merge(tmp_path, clean_env, monkeypatch)
         ),
         _task_row(
             "task_builder2",
-            "빌더 2",
+            "재작업: task_builder1 / 재작업: task_other",
             "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder2/capsule.yaml 입니다.",
             "completed",
             "2026-12-21T00:40:00Z",
@@ -457,6 +457,195 @@ def test_ambiguous_rework_lineage_blocks_merge(tmp_path, clean_env, monkeypatch)
     assert calls == []
     assert payload["merged"] == []
     assert any(item["reason"] == "lineage_unresolved" for item in payload["skipped"])
+
+
+def _add_dispatch_tables(db_path: Path, entries: list[tuple[str, str]]) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE dispatch_contexts (id TEXT, run_id TEXT, task_id TEXT)")
+    conn.execute(
+        "CREATE TABLE worker_dispatches (dispatch_id TEXT, worktree_id TEXT, start_options TEXT)"
+    )
+    for index, (task_id, worktree_path) in enumerate(entries):
+        ctx_id = f"ctx_{index}"
+        conn.execute(
+            "INSERT INTO dispatch_contexts VALUES (?, ?, ?)", (ctx_id, "run_test", task_id)
+        )
+        conn.execute(
+            "INSERT INTO worker_dispatches VALUES (?, ?, ?)",
+            (
+                ctx_id,
+                f"wt::{worktree_path}",
+                json.dumps({"worktree": f"path:{worktree_path}"}),
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _sequential_chain_setup(tmp_path: Path, second_status: str):
+    repo = _init_repo(tmp_path)
+    first_head = _make_branch(repo, "kwanbum217/chain-first", "feat: 앞 과업")
+    _make_branch(repo, "kwanbum217/chain-second", "feat: 뒤 과업")
+    _write_worker_report(
+        repo,
+        _write_builder_capsule(repo, "task_builder1", "kwanbum217/chain-first"),
+        "task_builder1",
+        "kwanbum217/chain-first",
+        first_head,
+    )
+    _write_pass_report(
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+    )
+    _write_builder_capsule(repo, "task_builder2", "kwanbum217/chain-second")
+    rows = [
+        _task_row(
+            "task_builder1",
+            "빌더 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:10:00Z",
+            "2026-12-21T00:30:00Z",
+        ),
+        _task_row(
+            "task_builder2",
+            "순서 의존 과업",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder2/capsule.yaml 입니다.",
+            second_status,
+            "2026-12-21T00:40:00Z",
+            "2026-12-21T00:55:00Z" if second_status in {"completed", "failed"} else "",
+            deps='["task_builder1"]',
+        ),
+        _task_row(
+            "task_review1",
+            "리뷰 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_review1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:20:00Z",
+            "2026-12-21T01:00:00Z",
+        ),
+    ]
+    return repo, _make_db(tmp_path, rows), first_head
+
+
+def test_sequential_dependency_different_branches_allows_earlier_merge(
+    tmp_path, clean_env, monkeypatch
+):
+    repo, db_path, _first_head = _sequential_chain_setup(tmp_path, "dispatched")
+    second_wt = repo.parent / "wt-chain-second"
+    _git(repo, "worktree", "add", str(second_wt), "kwanbum217/chain-second")
+    _add_dispatch_tables(db_path, [("task_builder2", str(second_wt))])
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert [branch for branch, _ in calls] == ["kwanbum217/chain-first"]
+    assert payload["merged"][0]["branch"] == "kwanbum217/chain-first"
+    blocked = {"rework_in_progress", "rework_unreviewed", "lineage_unresolved"}
+    assert not any(item.get("reason") in blocked for item in payload["skipped"])
+    assert payload["warnings"] == []
+
+
+def test_dependency_same_branch_rework_blocks_earlier_merge(tmp_path, clean_env, monkeypatch):
+    repo, db_path, _first_head = _sequential_chain_setup(tmp_path, "dispatched")
+    same_wt = repo.parent / "wt-same-branch"
+    _git(repo, "worktree", "add", str(same_wt), "kwanbum217/chain-first")
+    _add_dispatch_tables(db_path, [("task_builder2", str(same_wt))])
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert calls == []
+    assert payload["merged"] == []
+    assert any(item["reason"] == "rework_in_progress" for item in payload["skipped"])
+
+
+def test_dependency_without_branch_evidence_warns_and_allows_earlier_merge(
+    tmp_path, clean_env, monkeypatch
+):
+    repo, db_path, _first_head = _sequential_chain_setup(tmp_path, "dispatched")
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert [branch for branch, _ in calls] == ["kwanbum217/chain-first"]
+    assert any(
+        warning.get("reason") == "lineage_branch_unknown"
+        and warning.get("task_id") == "task_builder2"
+        and warning.get("dep_task_id") == "task_builder1"
+        for warning in payload["warnings"]
+    )
+
+
+def test_capsule_previous_attempt_without_rejection_is_not_rework(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    first_head = _make_branch(repo, "kwanbum217/chain-first", "feat: 앞 과업")
+    _write_worker_report(
+        repo,
+        _write_builder_capsule(repo, "task_builder1", "kwanbum217/chain-first"),
+        "task_builder1",
+        "kwanbum217/chain-first",
+        first_head,
+    )
+    _write_pass_report(
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+    )
+    capsule = repo / ".orca" / "capsules" / "task_builder2" / "capsule.yaml"
+    capsule.parent.mkdir(parents=True, exist_ok=True)
+    capsule.write_text(
+        "\n".join(
+            [
+                "version: 2",
+                "task_id: task_builder2",
+                "role: builder",
+                "report_path: .orca/reports/task_builder2.json",
+                "objective: >",
+                "  이전 시도(task_id: task_builder1)를 참고한다.",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    rows = [
+        _task_row(
+            "task_builder1",
+            "빌더 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:10:00Z",
+            "2026-12-21T00:30:00Z",
+        ),
+        _task_row(
+            "task_builder2",
+            "빌더 2",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder2/capsule.yaml 입니다.",
+            "dispatched",
+            "2026-12-21T00:40:00Z",
+            "",
+        ),
+        _task_row(
+            "task_review1",
+            "리뷰 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_review1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:20:00Z",
+            "2026-12-21T01:00:00Z",
+        ),
+    ]
+    db_path = _make_db(tmp_path, rows)
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert [branch for branch, _ in calls] == ["kwanbum217/chain-first"]
+    assert payload["merged"][0]["branch"] == "kwanbum217/chain-first"
 
 
 def _single_merge_fixture(module, repo: Path, branch: str, monkeypatch):
