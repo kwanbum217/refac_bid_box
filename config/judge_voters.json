@@ -3,11 +3,12 @@
   "timeout_seconds": 900,
   "models": [
     {
-      "name": "codex-luna",
+      "name": "coarena-luna",
       "family": "openai",
-      "agent": "codex",
-      "model": "gpt-6-luna",
+      "agent": "pi",
+      "model": "coarena/gpt-6-luna",
       "effort": "high",
+      "timeout_seconds": 1500,
       "enabled": true
     },
     {
@@ -16,6 +17,7 @@
       "agent": "pi",
       "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "effort": "xhigh",
+      "timeout_seconds": 1500,
       "enabled": true
     },
     {
