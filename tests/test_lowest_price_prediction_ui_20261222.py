@@ -169,10 +169,15 @@ def test_detail_template_renders_restricted_lowest_price_guidance():
         "res-restricted-optimal-price",
         "res-restricted-price-range",
         "res-restricted-reclass-notice",
+        "res-prediction-warning",
     ):
         assert f'id="{element_id}"' in html
     assert "낙찰하한율 (예정가격 기준)" in html
     assert "AI 예측가 (기초금액 기준)" in html
+    assert "이 공고는 나라장터에 제한적최저가(낙찰하한율)로 등록된 공고입니다" in html
+    assert (
+        "적격심사 점수 없이, 낙찰하한율 이상으로 투찰한 업체 중 최저가가 낙찰자가 되는 방식" in html
+    )
     assert "실제 낙찰을 보장하지 않으므로" in html
     assert "첨부 원문의 낙찰방법 판정이 없어 실제 적격심사 공고일 수 있습니다" in html
     assert "function restrictedLowestPriceReady(data)" in html
@@ -185,5 +190,11 @@ def test_detail_template_renders_restricted_lowest_price_guidance():
         "function renderRecommendAmounts(data)", 1
     )[0]
     assert "$('#res-standard-result').addClass('hidden')" in restricted_source
+    assert "renderPredictionWarnings(prediction);" in restricted_source
     assert "innerHTML" not in restricted_source
     assert "renderMemberRecommendation" not in restricted_source
+
+    restricted_html = html.split('id="res-restricted-lowest"', 1)[1].split("<!-- 보완 투찰률", 1)[0]
+    assert "적격심사가 아닌" not in restricted_html
+    assert "나라장터에 제한적최저가(낙찰하한율)로 등록된 공고입니다" in restricted_html
+    assert "실제 적격심사 공고일 수 있습니다" in restricted_html

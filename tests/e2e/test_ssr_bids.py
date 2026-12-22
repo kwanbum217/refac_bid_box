@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from playwright.async_api import Page, expect
+from playwright.async_api import Page, Route, expect
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -419,6 +419,20 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
     e2e_db_session.refresh(bid)
     bid_id = bid.id
 
+    async def _add_uncertainty_warning(route: Route) -> None:
+        payload = route.request.post_data_json or {}
+        if not payload.get("with_prediction"):
+            await route.continue_()
+            return
+        response = await route.fetch()
+        body = await response.json()
+        prediction = body.get("prediction")
+        if isinstance(prediction, dict):
+            prediction["uncertainty_warning"] = "시험용 불확실성 경고 문장"
+            prediction["extreme_prediction_warning"] = True
+        await route.fulfill(response=response, json=body)
+
+    await authenticated_page.route("**/api/v1/evaluations/recommend", _add_uncertainty_warning)
     await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/")
     await _open_price_tab(authenticated_page)
     await authenticated_page.locator("#btn-recalculate").click()
@@ -428,6 +442,17 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
     await expect(authenticated_page.locator("#res-restricted-lwlt")).to_contain_text("87.745%")
     await expect(authenticated_page.locator("#res-restricted-optimal-price")).to_contain_text("₩")
     await expect(authenticated_page.locator("#res-restricted-price-range")).to_contain_text("~")
+    await expect(restricted).to_contain_text(
+        "나라장터에 제한적최저가(낙찰하한율)로 등록된 공고입니다"
+    )
+    await expect(restricted).to_contain_text(
+        "적격심사 점수 없이, 낙찰하한율 이상으로 투찰한 업체 중 최저가가 낙찰자가 되는 방식"
+    )
+    await expect(restricted).not_to_contain_text("적격심사가 아닌")
     await expect(authenticated_page.locator("#res-restricted-reclass-notice")).to_be_visible()
+    await expect(authenticated_page.locator("#res-prediction-warning")).to_be_visible()
+    await expect(authenticated_page.locator("#res-prediction-warning-message")).to_contain_text(
+        "시험용 불확실성 경고 문장"
+    )
     await expect(authenticated_page.locator("#res-standard-result")).to_be_hidden()
     await expect(authenticated_page.locator("#recommend-blocked")).to_be_hidden()
