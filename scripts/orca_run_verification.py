@@ -82,6 +82,11 @@ DEFAULT_RECORDS_DIR = Path(".cache/verification_records")
 TREE_SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}")
 UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
 RECORD_SIGNING_KEY_FILENAME = "orca_verification_records.key"
+# pytest 시험 프로세스에서만 기록 위치를 임시 폴더로 돌리는 지정 수단입니다.
+# 운영 게이트 실행에는 PYTEST_CURRENT_TEST 가 없으므로 아래 환경변수는 무시됩니다.
+TEST_RECORDS_DIR_ENV = "ORCA_TEST_VERIFICATION_RECORDS_DIR"
+TEST_RECORDS_REPO_ENV = "ORCA_TEST_VERIFICATION_RECORDS_REPO"
+PYTEST_CURRENT_TEST_ENV = "PYTEST_CURRENT_TEST"
 SIGNED_RECORD_FIELDS = (
     "tree",
     "command",
@@ -223,8 +228,33 @@ def _git_common_dir(repo: Path, *, git_common_dir: str = "") -> Path | None:
     return common
 
 
+def _test_records_override(repo: Path) -> Path | None:
+    """pytest 시험 프로세스에서만 지정한 임시 기록 폴더를 돌려줍니다.
+
+    운영 게이트 실행에는 PYTEST_CURRENT_TEST 가 없으므로 운영 중에는 이 지정
+    수단이 무시됩니다. 기록 위치만 바꾸며 서명 검증과 재사용 조건은 그대로
+    적용됩니다.
+    """
+    if not os.environ.get(PYTEST_CURRENT_TEST_ENV):
+        return None
+    raw_dir = os.environ.get(TEST_RECORDS_DIR_ENV, "").strip()
+    raw_repo = os.environ.get(TEST_RECORDS_REPO_ENV, "").strip()
+    if not raw_dir or not raw_repo:
+        return None
+    try:
+        if Path(repo).resolve() != Path(raw_repo).resolve():
+            return None
+        return Path(raw_dir).resolve()
+    except OSError:
+        return None
+
+
 def verification_records_dir(repo: Path, *, git_common_dir: str = "") -> Path:
     """주 저장소 공통 위치 .cache/verification_records 를 git-common-dir 기준으로 해소합니다."""
+    if not git_common_dir:
+        override = _test_records_override(repo)
+        if override is not None:
+            return override
     base = Path(repo).resolve()
     common = _git_common_dir(repo, git_common_dir=git_common_dir)
     if common is not None:
@@ -304,9 +334,20 @@ def _signing_key(repo: Path, *, create: bool) -> bytes | None:
     서명은 손상·우발적 수정 탐지용 무결성 검사이며 같은 OS 계정 워커의 위조를
     막는 권한 경계로 주장하지 않습니다. 키가 없거나 손상되면 fail-closed 입니다.
     """
-    common = _git_common_dir(repo)
-    if common is None or not common.is_dir():
-        return None
+    override = _test_records_override(repo)
+    if override is not None:
+        common = override
+        if create:
+            try:
+                common.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return None
+        elif not common.is_dir():
+            return None
+    else:
+        common = _git_common_dir(repo)
+        if common is None or not common.is_dir():
+            return None
     key_path = common / RECORD_SIGNING_KEY_FILENAME
     try:
         if key_path.is_file():
@@ -671,6 +712,7 @@ def run_verification_commands(
     commands: list[str],
     repo: Path,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    records_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Capsule 의 검증 명령을 순서대로 실행하고 항목 목록을 돌려줍니다.
 
@@ -719,6 +761,7 @@ def run_verification_commands(
                 passed=int(entry.get("passed", 0)),
                 failed=int(entry.get("failed", 0)),
                 skipped=int(entry.get("skipped", 0)),
+                records_dir=records_dir,
             )
     return entries
 
