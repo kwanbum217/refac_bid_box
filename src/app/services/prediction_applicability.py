@@ -45,6 +45,16 @@ class PredictionNotApplicable:
         }
 
 
+def resolve_prediction_reference_amount(bid: Any) -> int | None:
+    """예측·적격심사 추천 금액이 예정가격 기준액으로 쓰는 금액을 돌려줍니다.
+
+    기준 금액 결정(공개 기초금액 -> 예산금액 -> 추정가격)을 캐시한 공고 객체의
+    `prediction_reference_amount` 를 단일 진입점으로 읽습니다.
+    """
+    value = getattr(bid, "prediction_reference_amount", None)
+    return int(value) if value is not None else None
+
+
 def prediction_not_applicable(
     raw_data: Mapping[str, Any] | None,
     *,

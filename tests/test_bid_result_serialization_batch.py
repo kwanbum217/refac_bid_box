@@ -128,8 +128,8 @@ def test_batch_query_count_does_not_scale_with_rows(isolated_db):
     with QueryCounter(engine) as batch_counter:
         serialized = _serialize_results(isolated_db, results_for_batch)
 
-    # 일괄 경로는 공고 조회 쿼리가 정확히 1회만 발생해야 함
-    assert batch_counter.count == 1
+    # 일괄 경로는 공고 조회 1회와 공개 기초금액 조회 1회만 발생해야 함
+    assert batch_counter.count == 2
     assert len(serialized) == 20
     # 계산된 낙찰률 검증 (88,000,000 / 100,000,000 * 100 = 88.0)
     for item in serialized:
@@ -480,7 +480,8 @@ def test_get_result_detail_preloads_announcements_and_prevents_n_plus_one(isolat
     # 2. related_results 조회 (1회)
     # 3. preload_matching_announcements 일괄 IN 쿼리 (1회)
     # 4. display_winning_rate 루프 내부에서는 캐시를 사용하므로 추가 공고 쿼리 0회
-    # 총 쿼리는 3회만 발생해야 함 (선채움이 없었다면 본건 1회 + 관련 5회 = 최소 8회 이상 발생)
+    # 5. 공개 기초금액 일괄 조회 (1회)
+    # 총 쿼리는 4회만 발생해야 함 (선채움이 없었다면 본건 1회 + 관련 5회 = 최소 8회 이상 발생)
     with QueryCounter(engine) as counter:
         detail = get_result_detail(isolated_db, target_res.id)
 
@@ -489,8 +490,8 @@ def test_get_result_detail_preloads_announcements_and_prevents_n_plus_one(isolat
     assert detail["result"].id == target_res.id
     assert len(detail["related_results"]) == 5
 
-    # 공고 조회 쿼리가 루프 순회에 비례하지 않고 정확히 3회(본건 1 + 관련 1 + 선채움 1)로 한정됨을 검증
-    assert counter.count == 3
+    # 공고 조회 쿼리가 루프 순회에 비례하지 않고 정확히 4회(본건 1 + 관련 1 + 선채움 1 + 기초금액 1)로 한정됨을 검증
+    assert counter.count == 4
 
     # 본건 및 관련 낙찰 5건 모두에 _matching_announcement_cache 가 적재되었음을 검증
     assert hasattr(detail["result"], "_matching_announcement_cache")

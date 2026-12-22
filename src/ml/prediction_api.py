@@ -132,6 +132,8 @@ class LowestBidFloorApplication:
     notice: str | None
     raw_prediction_rate: float
     raw_optimal_price: int
+    interval_notice: str | None = None
+    price_raised: bool = False
 
 
 def _floor_decimal(value: Any) -> Decimal | None:
@@ -248,30 +250,28 @@ def apply_lowest_bid_floor(
         "낙찰하한율은 예정가격 기준이므로 실제 하한 금액은 예정가격이 정해진 뒤 확정되며, "
         "낙찰이나 유효 투찰을 보장하지 않습니다."
     )
+    # 예측 비율이 그대로이고 원 단위 올림으로 1원 안팎만 달라진 경우는
+    # 금액을 올렸다고 강조하지 않습니다.
+    rounding_only_raise = amount_below and not point_below and (floor_price - raw_price) <= 1
+    price_raised = point_below or (amount_below and not rounding_only_raise)
     if point_below:
-        notice = (
+        notice: str | None = (
             f"모델 계산값 {raw_text}%({raw_price:,}원)가 공고 낙찰하한율 {floor_text}%보다 낮아 "
             f"하한율을 예측값으로 사용했습니다. {caveat}"
         )
-    elif amount_below:
+    elif amount_below and not rounding_only_raise:
         notice = (
             f"모델 계산 금액 {raw_price:,}원이 공고 낙찰하한율 {floor_text}% 기준 금액 "
-            f"{floor_price:,}원보다 낮아 하한금액으로 올렸습니다."
-        )
-        if interval_changed:
-            notice += (
-                f" 모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 "
-                f"하한 이상으로 올렸습니다."
-            )
-        notice = f"{notice} {caveat}"
-    elif interval_changed:
-        notice = (
-            f"모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 하한 이상으로 "
-            f"올렸습니다. {caveat}"
+            f"{floor_price:,}원보다 낮아 하한금액으로 올렸습니다. {caveat}"
         )
     else:
         notice = None
 
+    interval_notice = (
+        f"모델 예측 범위의 아래쪽을 공고 낙찰하한율 {floor_text}%에 맞췄습니다."
+        if interval_changed
+        else None
+    )
     floor_applied = point_below or amount_below or interval_changed
     return LowestBidFloorApplication(
         floor_applied=floor_applied,
@@ -285,6 +285,8 @@ def apply_lowest_bid_floor(
         notice=notice,
         raw_prediction_rate=raw_rate,
         raw_optimal_price=raw_price,
+        interval_notice=interval_notice,
+        price_raised=price_raised,
     )
 
 

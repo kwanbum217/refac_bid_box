@@ -15,6 +15,7 @@ def mock_db_session():
 
     mock_bid = MagicMock()
     mock_bid.prediction_reference_amount = 1000000
+    mock_bid.resolved_base_amount = 1000000
     mock_bid.category = "Thng"
     mock_bid.bid_ntce_dt = None
     mock_bid.bid_clse_dt = None
@@ -256,6 +257,7 @@ def test_predict_price_api_missing_reference_amount_422(mock_db_session):
     기초금액/예정가격이 없는 공고는 422를 반환해야 합니다.
     """
     mock_db_session.get.return_value.prediction_reference_amount = 0
+    mock_db_session.get.return_value.resolved_base_amount = 0
     response = client.post(
         "/api/v1/predictions/predict-price",
         json={"bid_id": 12345},

@@ -154,8 +154,8 @@ def test_flag_toggle_and_output_equivalence(isolated_db, monkeypatch):
     with QueryCounter(engine) as counter_a:
         serialized_a = _serialize_results(isolated_db, results_a)
 
-    # 선채움 쿼리 1회만 발생
-    assert counter_a.count == 1
+    # 공고 선채움 1회와 공개 기초금액 일괄 조회 1회만 발생
+    assert counter_a.count == 2
     assert len(serialized_a) == 5
 
     # 2. 플래그가 False 인 상태 (B 경로: 선채움 OFF, 단건 폴백)

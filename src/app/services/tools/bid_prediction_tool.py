@@ -14,10 +14,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.app.models.bids import BidAnnouncement
+from src.app.services.basis_amounts import (
+    BaseAmountResolution,
+    attach_base_amount_resolutions,
+    cached_base_amount_resolution,
+    format_base_amount_notice,
+    register_basis_amount_info,
+    resolve_base_amount,
+)
 from src.app.services.bid_queries import (
     CANCELLED_NTCE_KIND,
     not_cancelled_clause,
@@ -248,15 +256,20 @@ def _build_prediction_features(
     실행하고, 그 결과를 features 에 되돌려 넣어 build_feature_dict 가 같은 조회를
     다시 하지 않게 합니다. 특징 값 자체는 캐시 유무와 무관하게 같습니다.
     """
-    reference_amount = float(bid.prediction_reference_amount or 0)
+    # 상세 API(build_serving_features)와 같은 규칙으로 금액 특징은 추정가격을 씁니다.
+    # 낙찰률에 곱하는 기준 금액(reference_amount)만 공개 기초금액 -> 예산금액 순입니다.
+    resolution = cached_base_amount_resolution(bid) or register_basis_amount_info(bid, None)
+    reference_amount = float(resolution.amount or 0)
+    presmpt_amount = float(bid.presmpt_prce or 0.0)
+    feature_amount = reference_amount if presmpt_amount <= 0 else presmpt_amount
     features = {
         **announcement_feature_payload(bid),
         "title": bid.bid_ntce_nm or "",
         "agency_name": bid.dminstt_nm or bid.ntce_instt_nm or "",
         "scenario_mode": "2",
-        "presmpt_prce": reference_amount,
-        "presmptPrce": reference_amount,
-        "real_budget": reference_amount,
+        "presmpt_prce": feature_amount,
+        "presmptPrce": feature_amount,
+        "real_budget": feature_amount,
         "bid_ntce_nm": bid.bid_ntce_nm or "",
         "ntce_instt_nm": bid.ntce_instt_nm or "",
         "ntceInsttNm": bid.ntce_instt_nm or "",
@@ -274,12 +287,10 @@ def _build_prediction_features(
 
 
 def _latest_predictable_bids(db: Session, category: str = "", limit: int = 1):
-    # NULL 만 거르면 presmpt_prce = 0 인 공고가 통과합니다. 금액이 0 이면
-    # 추천 투찰가가 0 원으로 나와 답변 전체가 무의미해집니다. 외자(Frgcpt)는
-    # 절반 가까이가 이 상태라 필터를 0 초과로 둡니다.
-    stmt = select(BidAnnouncement).where(
-        or_(BidAnnouncement.base_amount > 0, BidAnnouncement.presmpt_prce > 0)
-    )
+    # 금액이 0 인 공고는 추천 투찰가가 0 원이 되므로 제외하지만, 공개 기초금액
+    # 표에만 금액이 있는 공고를 살리려고 SQL 금액 필터를 쓰지 않고 공용 함수로
+    # 기준 금액을 정한 뒤 거릅니다.
+    stmt = select(BidAnnouncement)
     if category:
         stmt = stmt.where(BidAnnouncement.category == category)
     # 같은 공고의 이전 차수를 후보에 두면 최신 차수 대신 옛 차수로 예측합니다.
@@ -290,14 +301,14 @@ def _latest_predictable_bids(db: Session, category: str = "", limit: int = 1):
         BidAnnouncement.collected_at.desc(),
         BidAnnouncement.bid_ntce_dt.desc(),
         BidAnnouncement.id.desc(),
-    ).limit(limit * CANDIDATE_OVERSAMPLE)
+    ).limit(limit * CANDIDATE_OVERSAMPLE * 10)
 
-    # 최종 판정은 prediction_reference_amount 로 합니다. raw_data 의 예산 필드가
-    # "0" 이면 SQL 필터를 통과하고도 기준 금액이 0 이 됩니다.
+    candidates = list(db.execute(stmt).scalars().all())
+    resolutions = attach_base_amount_resolutions(db, candidates)
     rows = [
         row
-        for row in db.execute(stmt).scalars().all()
-        if float(row.prediction_reference_amount or 0) > 0
+        for row, resolution in zip(candidates, resolutions, strict=True)
+        if resolution.amount is not None and resolution.amount > 0
     ]
     return rows[:limit]
 
@@ -327,9 +338,10 @@ def _bid_for_notice_no(
     )
     if latest is None:
         return None, "bid_not_found"
+    resolution = resolve_base_amount(db, latest)
     if latest.ntce_kind_nm == CANCELLED_NTCE_KIND:
         return latest, "cancelled_latest_order"
-    if float(latest.prediction_reference_amount or 0) <= 0:
+    if float(resolution.amount or 0) <= 0:
         return latest, "zero_reference_amount"
     return latest, ""
 
@@ -367,6 +379,37 @@ def _model_display_name(model_id: str) -> str:
     return wrapper.get_display_name() if wrapper else model_id
 
 
+def _base_resolution_for_bid(
+    bid: BidAnnouncement, db: Session | None = None
+) -> BaseAmountResolution:
+    cached = cached_base_amount_resolution(bid)
+    if cached is not None:
+        return cached
+    if db is not None:
+        return resolve_base_amount(db, bid)
+    return register_basis_amount_info(bid, None)
+
+
+def _base_amount_response_fields(
+    resolution: BaseAmountResolution, prediction_rate_percent: float | None = None
+) -> dict[str, Any]:
+    return {
+        "base_amount": resolution.amount,
+        "base_amount_source": resolution.source,
+        "base_amount_is_public_basis": resolution.is_public_basis,
+        "base_amount_notice": (
+            format_base_amount_notice(resolution, prediction_rate_percent)
+            if prediction_rate_percent is not None
+            else None
+        ),
+        "is_unit_price_basis": resolution.is_unit_price,
+        "comparison_amount": resolution.comparison_amount,
+        "comparison_source": resolution.comparison_source,
+        "comparison_label": resolution.comparison_label,
+        "unit_price_notice": resolution.unit_price_notice,
+    }
+
+
 def _predict_bid(
     bid: BidAnnouncement,
     requested_model: str,
@@ -385,8 +428,9 @@ def _predict_bid(
         method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
         method_reclass, _ = reclass_verdict_and_rule_key(method_reclass_row)
     exemption = prediction_not_applicable(raw, method_reclass=method_reclass)
+    resolution = _base_resolution_for_bid(bid, db)
     if exemption is not None:
-        reference_amount = float(bid.prediction_reference_amount or 0)
+        reference_amount = float(resolution.amount or 0)
         return {
             "bid": {
                 "id": bid.id,
@@ -406,6 +450,7 @@ def _predict_bid(
             "fallback_used": False,
             "fallback_reason": "",
             "reference_amount": int(reference_amount),
+            **_base_amount_response_fields(resolution),
             "optimal_price": 0,
             "prediction_rate": 0,
             "skipped": True,
@@ -422,7 +467,7 @@ def _predict_bid(
     # 명시적 Servc 비예가만 차단하고 missing/unknown/non-Servc는 pass-through 한다.
     method_class = classify_price_decision_method(raw)
     if method_class == PriceDecisionMethod.NON_PREARNG and bid.category == "Servc":
-        reference_amount = float(bid.prediction_reference_amount or 0)
+        reference_amount = float(resolution.amount or 0)
         return {
             "bid": {
                 "id": bid.id,
@@ -442,6 +487,7 @@ def _predict_bid(
             "fallback_used": False,
             "fallback_reason": "",
             "reference_amount": int(reference_amount),
+            **_base_amount_response_fields(resolution),
             "optimal_price": 0,
             "prediction_rate": 0,
             "skipped": True,
@@ -460,7 +506,7 @@ def _predict_bid(
     except UnsupportedPredictionCategoryError as exc:
         # 전용 모델이 없는 분야는 오류가 아니라 안내 대상입니다. 챗봇은 예외를
         # 올리지 않고 공용 문구를 그대로 돌려줍니다.
-        reference_amount = float(bid.prediction_reference_amount or 0)
+        reference_amount = float(resolution.amount or 0)
         return {
             "bid": {
                 "id": bid.id,
@@ -480,6 +526,7 @@ def _predict_bid(
             "fallback_used": False,
             "fallback_reason": str(exc),
             "reference_amount": int(reference_amount),
+            **_base_amount_response_fields(resolution),
             "optimal_price": 0,
             "prediction_rate": 0,
             "skipped": True,
@@ -487,7 +534,7 @@ def _predict_bid(
         }
     except Exception:
         # 후보 전량 실패 시 챗봇은 오류 대신 사유를 반환한다.
-        reference_amount = float(bid.prediction_reference_amount or 0)
+        reference_amount = float(resolution.amount or 0)
         return {
             "bid": {
                 "id": bid.id,
@@ -507,6 +554,7 @@ def _predict_bid(
             "fallback_used": True,
             "fallback_reason": "모델 후보 전량 실패",
             "reference_amount": int(reference_amount),
+            **_base_amount_response_fields(resolution),
             "optimal_price": 0,
             "prediction_rate": 0,
             "skipped": True,
@@ -519,7 +567,7 @@ def _predict_bid(
     if outcome.fallback_used:
         model_name = f"{model_name} (Fallback)"
 
-    reference_amount = float(bid.prediction_reference_amount or 0)
+    reference_amount = float(resolution.amount or 0)
     if predicted_rate < 2.0:
         optimal_price = int(reference_amount * predicted_rate)
         prediction_rate_percent = round(predicted_rate * 100, 4)
@@ -559,9 +607,12 @@ def _predict_bid(
         "reference_amount": int(reference_amount),
         "optimal_price": optimal_price,
         "prediction_rate": prediction_rate_percent,
+        **_base_amount_response_fields(resolution, prediction_rate_percent),
         "floor_applied": floor_result.floor_applied,
         "floor_rate": floor_result.floor_rate,
         "floor_notice": floor_result.notice,
+        "floor_interval_notice": floor_result.interval_notice,
+        "floor_price_raised": floor_result.price_raised,
         "raw_prediction_rate": floor_result.raw_prediction_rate,
         "raw_optimal_price": floor_result.raw_optimal_price,
     }

@@ -412,10 +412,35 @@ def test_floor_rule_raises_truncated_amount_at_exact_floor_rate():
     assert result.prediction_rate == pytest.approx(87.745)
     assert result.optimal_price == floor_price
     assert result.raw_optimal_price == raw_price
-    assert result.notice is not None
-    assert f"{raw_price:,}" in result.notice
-    assert "87.745" in result.notice
-    assert "모델 계산값 87.745%가 공고 낙찰하한율 87.745%보다 낮" not in result.notice
+    # 예측 비율이 그대로이고 원 단위 올림으로 1원만 달라진 경우는 강조하지 않습니다.
+    assert result.notice is None
+    assert result.price_raised is False
+    assert result.interval_notice is None
+
+
+def test_floor_rule_interval_only_uses_small_notice_without_emphasis():
+    from src.ml.prediction_api import apply_lowest_bid_floor
+
+    result = apply_lowest_bid_floor(
+        method_code="낙030022",
+        lwlt_rate="87.745",
+        reference_amount=100_000_000,
+        predicted_rate_percent=90.0,
+        optimal_price=90_000_000,
+        rate_low=85.0,
+        rate_high=95.0,
+        price_low=85_000_000,
+        price_high=95_000_000,
+    )
+    assert result.floor_applied is True
+    assert result.notice is None
+    assert result.price_raised is False
+    assert result.interval_notice is not None
+    assert "87.745" in result.interval_notice
+    assert "아래쪽" in result.interval_notice
+    assert result.prediction_rate == pytest.approx(90.0)
+    assert result.optimal_price == 90_000_000
+    assert result.price_low == 87_745_000
 
 
 def test_floor_rule_keeps_amount_when_reference_or_ratio_is_not_applicable():

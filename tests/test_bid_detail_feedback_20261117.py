@@ -88,12 +88,12 @@ def _header_slice(body: str) -> str:
 
 
 def test_header_places_base_amount_under_notice_name(auth_client, isolated_db) -> None:
-    """기초금액은 공고명과 기관·게시일 아래 좌측에 크게 표시한다."""
+    """기준 금액(공개 전에는 예산금액)은 공고명과 기관·게시일 아래 좌측에 크게 표시한다."""
     bid = _create_bid(isolated_db)
     body = auth_client.get(f"/bids/{bid.id}/").text
     header = _header_slice(body)
 
-    assert header.index("게시일") < header.index("기초금액")
+    assert header.index("게시일") < header.index("예산금액")
     assert "₩400,000,000" in header
     # 우측 끝 정렬 블록은 사라졌다.
     assert "items-end shrink-0" not in body
@@ -105,7 +105,7 @@ def test_header_keeps_dash_branch_without_base_amount(auth_client, isolated_db) 
     body = auth_client.get(f"/bids/{bid.id}/").text
 
     match = re.search(
-        r'<div class="mt-4">\s*<div class="detail-label">기초금액</div>\s*<div[^>]*>(.*?)</div>',
+        r'<div class="mt-4">\s*<div class="detail-label">기준 금액</div>\s*<div[^>]*>(.*?)</div>',
         body,
         re.S,
     )

@@ -325,12 +325,16 @@
         <table class="detail-report-table">
             <tbody>
                 <tr>
+                    <th>{{ facts.prediction.base_amount_source_label or "기준 금액" }}</th>
+                    <td>{{ facts.prediction.base_amount|intcomma }}원{% if facts.prediction.is_unit_price_basis and facts.prediction.comparison_amount %} · {{ facts.prediction.comparison_label or "예산금액" }} {{ facts.prediction.comparison_amount|intcomma }}원{% endif %}</td>
+                </tr>
+                <tr>
                     <th>AI 예측가</th>
-                    <td>{{ facts.prediction.ai_price|intcomma }}원</td>
+                    <td>{{ facts.prediction.ai_price|intcomma }}원{% if facts.prediction.is_unit_price_basis %} (1단위 단가 기준, 총사업비 아님){% endif %}</td>
                 </tr>
                 <tr>
                     <th>AI 예측 낙찰률</th>
-                    <td>{% if facts.prediction.floor_applied %}{{ "%.3f"|format(facts.prediction.predicted_rate_percent) }}{% else %}{{ facts.prediction.predicted_rate_percent }}{% endif %}%</td>
+                    <td>{{ "%.3f"|format(facts.prediction.predicted_rate_percent) }}%</td>
                 </tr>
                 {% if facts.prediction.floor_applied and facts.prediction.raw_predicted_rate_percent is not none and facts.prediction.raw_ai_price is not none %}
                 <tr>
@@ -372,6 +376,15 @@
                 </tr>
             </tbody>
         </table>
+        {% if facts.prediction.is_unit_price_basis and facts.prediction.unit_price_notice %}
+        <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.unit_price_notice }}</p>
+        {% endif %}
+        {% if facts.prediction.base_amount_notice %}
+        <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.base_amount_notice }}</p>
+        {% endif %}
+        {% if facts.prediction.floor_interval_notice %}
+        <p class="text-xs font-normal text-slate-600 dark:text-slate-300">{{ facts.prediction.floor_interval_notice }}</p>
+        {% endif %}
         {% if facts.prediction.floor_notice %}
         <p class="detail-report-warning">{{ facts.prediction.floor_notice }}</p>
         {% endif %}

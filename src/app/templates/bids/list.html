@@ -132,7 +132,7 @@
                             <th>공고 정보</th>
                             <th>수요기관</th>
                             <th>지역</th>
-                            <th>기초금액</th>
+                            <th>기준 금액</th>
                             <th>공고일시</th>
                             <th class="text-right">마감일정</th>
                         </tr>
@@ -183,13 +183,17 @@
                                 </div>
                             </td>
                             <td>
+                                {% if bid.has_base_amount %}
                                 <div class="list-clip text-sm font-semibold text-slate-900">
-                                    {% if bid.has_base_amount %}
                                     ₩{{ bid.display_base_amount|intcomma }}
-                                    {% else %}
-                                    -
-                                    {% endif %}
                                 </div>
+                                <div class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ bid.base_amount_field_label }}</div>
+                                {% if bid.base_amount_is_unit_price and bid.base_amount_unit_price_notice %}
+                                <div class="text-xs font-normal leading-relaxed text-amber-800 dark:text-amber-200">{{ bid.base_amount_unit_price_notice }}</div>
+                                {% endif %}
+                                {% else %}
+                                <span class="list-clip text-sm font-semibold text-slate-900">-</span>
+                                {% endif %}
                             </td>
                             <td>
                                 <div class="text-sm">

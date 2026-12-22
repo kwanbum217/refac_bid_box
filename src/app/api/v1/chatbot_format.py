@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.app.api.v1 import chatbot_amount_notices as amount_notices
 from src.app.schemas.chat import ChatPlan
 from src.app.services.advisory_engine import AdvisoryEngine
 from src.app.services.tools.kb_status_tool import build_kb_status_summary
@@ -109,7 +110,7 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
             "",
             f"최근 수집된 물품 공고 **{result_count}건**을 기준으로 예측했습니다.",
             "",
-            "| # | 공고 | 수요기관 | 기초금액 | 예상 낙찰률 | 추천 투찰가 |",
+            "| # | 공고 | 수요기관 | 기준 금액 | 예상 낙찰률 | 추천 투찰가 |",
             "| ---: | --- | --- | ---: | ---: | ---: |",
         ]
         if requested_count and result_count < requested_count:
@@ -138,11 +139,8 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
                 f"| {rate_cell} "
                 f"| {price_cell} |"
             )
-        floor_items = [item for item in predictions if item.get("floor_notice")]
-        if floor_items:
-            lines.extend(["", "> 낙찰하한율 하한 적용 안내:"])
-            for item in floor_items:
-                lines.append(f"> - {_markdown_cell(item.get('floor_notice'))}")
+        lines.extend(amount_notices.multi_amount_notice_lines(predictions, _format_bid_number))
+        lines.extend(amount_notices.multi_floor_notice_lines(predictions, _markdown_cell))
         skipped_items = [item for item in predictions if item.get("skipped")]
         if skipped_items:
             lines.extend(["", f"> {len(skipped_items)}건은 투찰가를 산출하지 못했습니다."])
@@ -173,11 +171,12 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
         f"| 공고번호 | {_markdown_cell(_format_bid_number(bid), code=True)} |",
         f"| 분야 | {_markdown_cell(bid.get('category_label') or bid.get('category'))} |",
         f"| 수요기관 | {_markdown_cell(bid.get('dminstt_nm') or bid.get('ntce_instt_nm'))} |",
-        f"| 기초금액 | {_format_won(prediction.get('reference_amount'))} |",
+        f"| {amount_notices.base_amount_table_label(prediction)} | {_format_won(prediction.get('reference_amount'))} |",
         f"| 예상 낙찰률 | {_single_rate_cell(prediction)} |",
         f"| 추천 투찰가 | {_single_price_cell(prediction)} |",
         f"| 사용 모델 | {_markdown_cell(prediction.get('model_name') or prediction.get('model_id'), bold=True)} |",
     ]
+    lines.extend(amount_notices.single_amount_notice_lines(prediction))
     if prediction.get("skipped"):
         reason = str(prediction.get("skip_reason") or "").strip()
         lines.extend(
