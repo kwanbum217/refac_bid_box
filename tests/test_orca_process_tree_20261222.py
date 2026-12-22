@@ -18,6 +18,15 @@ import pytest
 
 
 def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        # Windows 의 os.kill(pid, 0) 은 생존 확인이 아니라 CTRL_C_EVENT 전송입니다.
+        listing = subprocess.run(  # noqa: S603 - 고정 tasklist 인자 목록입니다
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],  # noqa: S607
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        return f'"{pid}"'.encode() in listing.stdout
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
