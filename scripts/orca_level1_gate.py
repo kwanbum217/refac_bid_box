@@ -126,6 +126,7 @@ GATE11_ISOLATED_PYTEST_BOOTSTRAP = (
 # 주 저장소 공통 .cache/ 에 기록해 main 병합 훅이 워크트리 기록을 그대로 읽습니다.
 LEVEL1_STRICT_EVIDENCE_SCHEMA = "LEVEL1_STRICT_EVIDENCE_V1"
 DEFAULT_LEVEL1_EVIDENCE_PATH = Path(".cache/level1_strict_evidence.json")
+LEVEL1_COMMIT_EVIDENCE_DIRNAME = "level1_strict_evidence"
 GATE11_LEDGER_FILENAME = "gate11_verdicts.jsonl"
 GATE11_LEDGER_SCHEMA = "GATE11_VERDICT_LEDGER_V1"
 UTC_TZ = getattr(datetime, "UTC", datetime.timezone.utc)  # noqa: UP017
@@ -3108,6 +3109,15 @@ def resolve_level1_evidence_path(repo: Path) -> Path:
     return (repo / DEFAULT_LEVEL1_EVIDENCE_PATH).resolve()
 
 
+def resolve_level1_commit_evidence_path(repo: Path, commit_sha: str) -> Path:
+    """커밋별 Level 1 strict 증거 파일 경로를 기존 단일 증거 옆 디렉터리에서 풉니다."""
+    return (
+        resolve_level1_evidence_path(repo).parent
+        / LEVEL1_COMMIT_EVIDENCE_DIRNAME
+        / f"{commit_sha}.json"
+    )
+
+
 def get_git_commit_sha(repo: Path, branch: str) -> str:
     """검증 대상 ref 의 전체 커밋 SHA 를 조회합니다."""
     code, stdout, stderr, timed_out = run_command_safe(
@@ -3184,6 +3194,7 @@ def record_strict_evidence(
         return 2, f"[level1-evidence] {exc}"
 
     target_path = resolve_level1_evidence_path(repo)
+    commit_path = resolve_level1_commit_evidence_path(repo, commit_sha)
     evidence_data = {
         "schema": LEVEL1_STRICT_EVIDENCE_SCHEMA,
         "commit": commit_sha,
@@ -3194,13 +3205,13 @@ def record_strict_evidence(
         "verdict": "pass",
         "recorded_at": datetime.datetime.now(UTC_TZ).isoformat(),
     }
+    payload = json.dumps(evidence_data, indent=2, ensure_ascii=False) + "\n"
 
     try:
+        commit_path.parent.mkdir(parents=True, exist_ok=True)
+        commit_path.write_text(payload, encoding="utf-8")
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(
-            json.dumps(evidence_data, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        target_path.write_text(payload, encoding="utf-8")
     except OSError as exc:
         return 2, f"[level1-evidence] 증거 파일 작성 실패 ({target_path}): {exc}"
 
@@ -3215,7 +3226,8 @@ def record_strict_evidence(
     note = (
         f"[level1-evidence] Level 1 strict 통과 증거 기록 완료\n"
         f"  commit: {commit_sha[:8]}\n"
-        f"  file: {target_path}"
+        f"  file: {target_path}\n"
+        f"  commit_file: {commit_path}"
     )
     if not ledger_ok:
         # 원장은 추이 관측용 부산물이므로 실패를 경고로만 남깁니다.
