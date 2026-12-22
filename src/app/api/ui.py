@@ -380,6 +380,10 @@ def bid_list(
             page_obj.object_list,
             method_reclassifications=method_reclassifications,
         ),
+        "restricted_lowest_price_badges": bid_queries.restricted_lowest_price_badge_labels(
+            page_obj.object_list,
+            method_reclassifications=method_reclassifications,
+        ),
         "page_obj": page_obj,
         "max_page": bid_queries.MAX_LIST_PAGE,
         "is_paginated": page_obj.has_previous or page_obj.has_next,

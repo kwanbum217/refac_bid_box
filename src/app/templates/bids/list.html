@@ -151,6 +151,9 @@
                                 {% if negotiation_price_badges and bid.id in negotiation_price_badges %}
                                 <span class="badge badge-primary mt-1" title="협상에의한계약 공고의 입찰가격 평가({{ negotiation_price_badges[bid.id] }}점)는 AI 예측 항목입니다. 공고 상세에서 예측가와 구간을 확인하세요">가격평가 {{ negotiation_price_badges[bid.id] }}점 AI 예측</span>
                                 {% endif %}
+                                {% if restricted_lowest_price_badges and bid.id in restricted_lowest_price_badges %}
+                                <span class="badge badge-primary mt-1" title="제한적최저가(낙찰하한율) 공고이며 AI 예측 항목입니다. 공고 상세에서 예측가와 구간을 확인하세요">{{ restricted_lowest_price_badges[bid.id] }}</span>
+                                {% endif %}
                             </td>
                             <td>
                                 <div class="bid-title list-clip font-semibold text-slate-900" title="{{ bid.bid_ntce_nm }}">

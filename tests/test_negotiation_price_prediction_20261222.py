@@ -337,6 +337,67 @@ def test_list_badge_mapping_marks_only_negotiation_with_price_rate(isolated_db):
     assert badges == {marked.id: "10"}
 
 
+@pytest.mark.parametrize(
+    ("raw_data", "method_reclass", "expected"),
+    [
+        (
+            {"sucsfbidMthdCd": "낙030022", "sucsfbidLwltRate": "87.745"},
+            None,
+            "제한적최저가 AI 예측",
+        ),
+        ({"sucsfbidMthdCd": "낙030022"}, None, None),
+        (
+            {"sucsfbidMthdCd": "낙030022", "sucsfbidLwltRate": "87.745"},
+            "qualification",
+            None,
+        ),
+        (
+            {"sucsfbidMthdCd": "낙030002", "sucsfbidLwltRate": "87.745"},
+            None,
+            None,
+        ),
+    ],
+)
+def test_restricted_lowest_price_list_badge_conditions(raw_data, method_reclass, expected):
+    from src.app.services import prediction_applicability
+
+    judge = getattr(prediction_applicability, "restricted_lowest_price_prediction_badge", None)
+    assert callable(judge), "제한적최저가 목록 표기 판정 함수가 없습니다"
+    assert judge(raw_data, method_reclass=method_reclass) == expected
+
+
+def test_list_badge_mapping_marks_restricted_lowest_price(isolated_db):
+    from src.app.services import bid_queries
+
+    badge_labels = getattr(bid_queries, "restricted_lowest_price_badge_labels", None)
+    assert callable(badge_labels), "제한적최저가 목록 배지 함수가 없습니다"
+
+    marked = _create_bid(
+        isolated_db,
+        notice_no="NEGO-PRICE-LIST-LWLT-OK",
+        method_name="제한적최저가(낙찰하한율)",
+        method_code="낙030022",
+        raw_data_overrides={"sucsfbidLwltRate": "87.745"},
+    )
+    no_lwlt = _create_bid(
+        isolated_db,
+        notice_no="NEGO-PRICE-LIST-LWLT-NONE",
+        method_name="제한적최저가(낙찰하한율)",
+        method_code="낙030022",
+    )
+    spcc = _create_bid(
+        isolated_db,
+        notice_no="NEGO-PRICE-LIST-LWLT-SPCC",
+        method_name="규격가격동시입찰",
+        method_code="낙030002",
+        raw_data_overrides={"sucsfbidLwltRate": "87.745"},
+    )
+
+    labels = badge_labels([marked, no_lwlt, spcc], {})
+
+    assert labels == {marked.id: "제한적최저가 AI 예측"}
+
+
 def test_detail_template_has_negotiation_price_panel_and_wording():
     source = Path("src/app/templates/bids/detail.html").read_text(encoding="utf-8")
 
@@ -363,3 +424,5 @@ def test_list_template_has_negotiation_price_badge():
 
     assert "negotiation_price_badges" in source
     assert "가격평가 {{ negotiation_price_badges[bid.id] }}점 AI 예측" in source
+    assert "restricted_lowest_price_badges" in source
+    assert "{{ restricted_lowest_price_badges[bid.id] }}" in source

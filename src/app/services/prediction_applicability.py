@@ -24,6 +24,8 @@ SPCC_REASON = "낙찰하한율 없이 제안서 통과 업체 중 예정가격 �
 PREDICTION_NOT_APPLICABLE_CODE = "PREDICTION_NOT_APPLICABLE"
 NEGOTIATION_METHOD_CODE = "낙030005"
 NEGOTIATION_METHOD_FAMILY = METHOD_FAMILY_BY_CODE[NEGOTIATION_METHOD_CODE]
+RESTRICTED_LOWEST_METHOD_CODE = "낙030022"
+RESTRICTED_LOWEST_PREDICTION_BADGE = "제한적최저가 AI 예측"
 
 
 @dataclass(frozen=True)
@@ -135,13 +137,40 @@ def _negotiation_price_message(price_eval_rate: Decimal) -> str:
     )
 
 
-def _negotiation_method_code(raw_data: Mapping[str, Any] | None) -> str | None:
+def _method_code(raw_data: Mapping[str, Any] | None) -> str | None:
     if not isinstance(raw_data, Mapping):
         return None
     method_code = str(
         raw_data.get("sucsfbidMthdCd") or raw_data.get("sucsfbid_mthd_cd") or ""
     ).strip()
     return method_code or None
+
+
+def restricted_lowest_price_prediction_badge(
+    raw_data: Mapping[str, Any] | None,
+    *,
+    method_reclass: str | None = None,
+) -> str | None:
+    """낙찰방법 코드 낙030022 이고 공고에 낙찰하한율이 있으면 목록 표기 문구를 돌려줍니다.
+
+    첨부 원문 재분류로 적격심사(qualification) 판정된 공고와 낙030002 는 표기하지 않습니다.
+    """
+    if method_reclass == VERDICT_QUALIFICATION:
+        return None
+    if _method_code(raw_data) != RESTRICTED_LOWEST_METHOD_CODE:
+        return None
+    lwlt_rate = (
+        _parse_eval_rate(
+            raw_data,
+            "sucsfbidLwltRate",
+            "sucsfbid_lwlt_rate",
+        )
+        if isinstance(raw_data, Mapping)
+        else None
+    )
+    if lwlt_rate is None or lwlt_rate <= 0:
+        return None
+    return RESTRICTED_LOWEST_PREDICTION_BADGE
 
 
 def negotiation_price_prediction_excluded(
@@ -152,7 +181,7 @@ def negotiation_price_prediction_excluded(
     """협상에의한계약 공고에 가격평가 배점이 없어 예측가 자체를 붙이지 않을지 판정합니다."""
     if method_reclass == VERDICT_QUALIFICATION:
         return False
-    if _negotiation_method_code(raw_data) != NEGOTIATION_METHOD_CODE:
+    if _method_code(raw_data) != NEGOTIATION_METHOD_CODE:
         return False
     return negotiation_price_prediction(raw_data, method_reclass=method_reclass) is None
 
@@ -174,7 +203,7 @@ def negotiation_price_prediction(
     if not isinstance(raw_data, Mapping):
         return None
 
-    method_code = _negotiation_method_code(raw_data)
+    method_code = _method_code(raw_data)
     if method_code != NEGOTIATION_METHOD_CODE:
         return None
 
