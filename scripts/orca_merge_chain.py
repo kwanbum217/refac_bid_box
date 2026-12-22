@@ -1581,11 +1581,11 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                     }
                 )
                 continue
+            message = derive_merge_message(repo, branch, args.message, base=args.base)
+            validate_merge_message(repo, message)
             capsule = resolve_capsule(worktree, batch_capsules.get(branch) or args.capsule)
             tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
             branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
-            message = derive_merge_message(repo, branch, args.message, base=args.base)
-            validate_merge_message(repo, message)
             level1_reuse: dict[str, Any] = {"reused": False}
             level1_summary, level1_elapsed = _timed_step(
                 state,
@@ -1996,10 +1996,10 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     "worktree_missing", f"브랜치의 워크트리를 찾을 수 없습니다: {branch}"
                 )
             capsule = resolve_capsule(worktree, args.capsule)
-            tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
-            branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
             message = derive_merge_message(repo, branch, args.message, base=args.base)
             validate_merge_message(repo, message)
+            tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
+            branch_verify = derive_verify_commands(repo, args.base, branch, capsule, tests, verify)
 
             level1_reuse: dict[str, Any] = {"reused": False}
             level1_summary, level1_elapsed = _timed_step(

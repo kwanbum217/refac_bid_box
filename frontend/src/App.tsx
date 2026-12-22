@@ -25,6 +25,11 @@ interface PredictionResult extends Record<string, unknown> {
   uncertainty_warning?: string | null;
 }
 
+interface PredictionNotApplicableNotice {
+  method_family: string;
+  message: string;
+}
+
 const EXTREME_PREDICTION_WARNING_MESSAGE =
   '모델 예측이 경계값에 가까워 신뢰도가 낮습니다. 투찰가 결정에는 참고용으로만 사용하십시오.';
 
@@ -84,6 +89,8 @@ export default function App() {
   const [basePrice, setBasePrice] = useState<number>(495000000);
   const [categoryCode, setCategoryCode] = useState<string>('Thng');
   const [predictionResult, setPredictionResult] = useState<PredictionResult | null>(null);
+  const [predictionNotApplicable, setPredictionNotApplicable] =
+    useState<PredictionNotApplicableNotice | null>(null);
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
 
   // 적격심사 배점표 값. 공고 데이터에 없어 사용자가 입력하며 기본값을 넣지 않는다.
@@ -169,6 +176,7 @@ export default function App() {
   // AI 사투가 예측 실행
   const handlePredict = async () => {
     setIsPredicting(true);
+    setPredictionNotApplicable(null);
     try {
       // 공고가 선택된 경우 원본 predict_price_api 경로를 쓴다.
       // 공고명/기관명이 전달돼야 quantum_leap 모델의 업종 판별과 지역 승수가 적용된다.
@@ -195,6 +203,24 @@ export default function App() {
             ...scorePayload,
           }),
         });
+        if (res.status === 422) {
+          const errorBody = await res.json().catch(() => null);
+          const detail = errorBody?.detail;
+          if (
+            detail &&
+            typeof detail === 'object' &&
+            detail.code === 'PREDICTION_NOT_APPLICABLE' &&
+            typeof detail.method_family === 'string' &&
+            typeof detail.message === 'string'
+          ) {
+            setPredictionNotApplicable({
+              method_family: detail.method_family,
+              message: detail.message,
+            });
+            setPredictionResult(null);
+            return;
+          }
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         // 기존 표시 별칭을 유지하면서 score_verdict 등 전체 응답을 보관한다.
@@ -748,7 +774,20 @@ export default function App() {
 
             {/* 예측 결과 표시 창 */}
             <div>
-              {predictionResult ? (
+              {predictionNotApplicable ? (
+                <div id="prediction-not-applicable" style={{ backgroundColor: '#0f172a', padding: '20px', borderRadius: '12px', border: '1px solid #38bdf8' }}>
+                  <div style={{ color: '#94a3b8', fontSize: '12px' }}>낙찰방법 유형</div>
+                  <div style={{ fontSize: '22px', fontWeight: 'bold', color: '#38bdf8', marginTop: '4px' }}>
+                    {predictionNotApplicable.method_family}
+                  </div>
+                  <p style={{ margin: '12px 0 0', fontSize: '14px', lineHeight: 1.6, color: '#e2e8f0' }}>
+                    {predictionNotApplicable.message}
+                  </p>
+                  <p style={{ margin: '8px 0 0', fontSize: '12px', lineHeight: 1.6, color: '#94a3b8' }}>
+                    이 유형은 AI 예측가와 낙찰률을 산출하지 않습니다.
+                  </p>
+                </div>
+              ) : predictionResult ? (
                 <div style={{ backgroundColor: '#0f172a', padding: '20px', borderRadius: '12px', border: '1px solid #10b981' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
                     <h3 style={{ margin: 0, color: '#10b981', fontSize: '16px' }}>AI 최적 사투가 산출 결과</h3>
@@ -802,14 +841,16 @@ export default function App() {
           </div>
 
           {/* 정량평가 산식 및 점수 판정 카드 */}
-          <ScoreFormulaCard
-            prediction={predictionResult}
-            scoreTable={scoreTable}
-            onChange={handleScoreTableChange}
-            onRecalculate={handlePredict}
-            isRecalculating={isPredicting}
-            bidId={selectedBid?.id ?? null}
-          />
+          {!predictionNotApplicable && (
+            <ScoreFormulaCard
+              prediction={predictionResult}
+              scoreTable={scoreTable}
+              onChange={handleScoreTableChange}
+              onRecalculate={handlePredict}
+              isRecalculating={isPredicting}
+              bidId={selectedBid?.id ?? null}
+            />
+          )}
         </section>
       )}
 
