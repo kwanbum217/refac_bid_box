@@ -1057,7 +1057,16 @@ def test_gate_judges_when_exclusions_are_within_one_percent():
     assert result["metrics"]["exclusion_ratio"] < 0.01
 
 
-def test_smoke_ignores_failure_also_seen_on_old_model(tmp_path):
+def test_smoke_ignores_failure_also_seen_on_old_model(tmp_path, monkeypatch):
+    from src.ml import auto_promotion
+    from src.ml.model_registry import ModelRegistry
+
+    # 가짜 가중치라 실제로 읽히지 않으므로 직전 모델이 정상으로 읽힌 상태를 만듭니다.
+    monkeypatch.setattr(
+        ModelRegistry,
+        "available_models",
+        classmethod(lambda cls: [auto_promotion.ENGINE_NAME + "_legacy"]),
+    )
     env = _make_env(tmp_path)
 
     def _predictor(session, bid_id, model_id):

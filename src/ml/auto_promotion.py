@@ -2161,6 +2161,21 @@ def _as_sample_records(raw_samples: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in list(raw_samples or [])]
 
 
+def _served_version_mismatch(model_name: str, expected_version: str) -> str | None:
+    """인메모리 wrapper 버전이 기대 버전과 다르면 실제 로드된 버전을 돌려줍니다."""
+    expected = str(expected_version or "")
+    if not expected:
+        return None
+    try:
+        served = ModelRegistry.get_served_version(model_name)
+    except Exception:
+        return None
+    loaded = str((served or {}).get("loaded_version") or "")
+    if loaded and loaded != expected:
+        return loaded
+    return None
+
+
 def _legacy_smoke_failed_bids(
     *,
     backup_tree: Path,
@@ -2178,6 +2193,8 @@ def _legacy_smoke_failed_bids(
     if not source.is_dir():
         return set()
     legacy_id = ENGINE_NAME + "_legacy"
+    legacy_metadata = _read_json(source / "metadata.json")
+    legacy_version = str(legacy_metadata.get("version") or "")
     failed: set[int] = set()
     with tempfile.TemporaryDirectory(prefix="ml_auto_promote_legacy_") as tmp:
         root = Path(tmp)
@@ -2189,6 +2206,11 @@ def _legacy_smoke_failed_bids(
         try:
             with suppress(Exception):
                 ModelRegistry.load_all_models(force=True)
+            # 직전 모델을 읽지 못하면 비교 근거가 없으므로 새 모델의 실패를 무시하지 않습니다.
+            if legacy_id not in ModelRegistry.available_models():
+                return set()
+            if _served_version_mismatch(legacy_id, legacy_version) is not None:
+                return set()
             for bid_id in sorted(bid_ids):
                 try:
                     response = predictor(session, bid_id, legacy_id)
@@ -2312,6 +2334,16 @@ def _promote_and_verify(
                 "expected_version": candidate_version,
             },
         )
+    loaded_version = _served_version_mismatch(model_name, candidate_version)
+    if loaded_version is not None:
+        return _rollback_now(
+            "smoke:serving_version_mismatch",
+            {
+                "previous_version": previous_version,
+                "loaded_version": loaded_version,
+                "expected_version": candidate_version,
+            },
+        )
 
     smoke_results: list[dict[str, Any]] = []
     smoke_failures: list[tuple[int, str, Any]] = []
@@ -2350,6 +2382,16 @@ def _promote_and_verify(
                     "previous_version": previous_version,
                     "error": str(exc),
                     "promote_result": promote_result,
+                },
+            )
+        loaded_version = _served_version_mismatch(model_name, candidate_version)
+        if loaded_version is not None:
+            return _rollback_now(
+                "smoke:serving_version_mismatch",
+                {
+                    "previous_version": previous_version,
+                    "loaded_version": loaded_version,
+                    "expected_version": candidate_version,
                 },
             )
         for entry in smoke_results:

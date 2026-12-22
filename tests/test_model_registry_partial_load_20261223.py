@@ -59,3 +59,22 @@ def test_failed_reload_is_not_repeated_until_pointer_changes(tmp_path, registry,
 
     assert registry._models["good"] is kept
     assert len(loads) == 1
+
+
+def test_partial_first_load_is_not_repeated_every_sync(tmp_path, registry, monkeypatch):
+    _write_model(tmp_path, "good")
+    _write_model(tmp_path, "bad", broken=True)
+    registry.load_all_models()
+    loads: list[int] = []
+    original = registry.discover_models.__func__
+
+    def _counted(cls, registry=None):
+        loads.append(1)
+        return original(cls, registry=registry)
+
+    monkeypatch.setattr(registry, "discover_models", classmethod(_counted))
+    for _ in range(10):
+        registry._sync_registry()
+
+    assert sorted(registry._models) == ["good"]
+    assert len(loads) == 0
