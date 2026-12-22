@@ -13,7 +13,7 @@
 
 `integrate/arq-worker-cutover`는 2026-08-05 Arq 비동기 워커 스택 분리, Compose 배선, 수동 재학습 API 연동, MySQL 8 DDL 호환성 확보 및 초기 홈 UI/SSR 개선을 목적으로 분기되었던 통합 브랜치입니다.
 
-본 저장소의 다른 미병합 브랜치(`feat/codex-task-routing`, `feat/phase8-predict-tail`, `feat/phase8-predict-gc` 등)는 2026-08-14 판정 문서가 완료되었으나, 본 브랜치는 2026-08-14 당시 4건의 파일에 대한 부분 점검(`docs/ops/arq_branch_file_triage_20260814.md`)만 수행된 채 브랜치 전체(12개 커밋 및 35개 변경 파일)에 대한 종합 판정 문서가 누락되어 있었습니다.
+본 저장소의 다른 미병합 브랜치(`feat/codex-task-routing`, `feat/phase8-predict-tail`, `feat/phase8-predict-gc` 등)는 2026-08-14 판정 문서가 완료되었으나, 본 브랜치는 2026-08-14 당시 4건의 파일에 대한 부분 점검(`docs/archive/ops/arq_branch_file_triage_20260814.md`)만 수행된 채 브랜치 전체(12개 커밋 및 35개 변경 파일)에 대한 종합 판정 문서가 누락되어 있었습니다.
 
 2026-08-05 이후 `main` 브랜치에는 수백 건의 커밋이 진행되었으며, Arq 워커 정식 안착, 비즈니스 태스크 E2E 실측 완료, SSR/Jinja2/jQuery 프론트엔드 확정(2026-08-25), MLOps 재학습 레지스트리 고도화가 이미 완료되었습니다. 이에 본 보고서에서는 브랜치 고유 파일과 merge base 이후의 변경 파일 35건을 전수 대조하여 회수 대상과 폐기 대상을 확정합니다.
 

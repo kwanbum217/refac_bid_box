@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 736건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 734 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 819건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 817 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -106,11 +106,14 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`as9_review_leftover_20260918.md`](as9_review_leftover_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`at2_coldsql_cause_investigation_20260910.md`](at2_coldsql_cause_investigation_20260910.md) | active | 성능·측정 | 2026-09-10 | - | - |
 | [`at4_compare_stats_optimization_20260910.md`](at4_compare_stats_optimization_20260910.md) | active | 기타 | 2026-09-10 | - | - |
+| [`attach_decrypt_20261215.md`](attach_decrypt_20261215.md) | active | 기타 | 2026-12-15 | - | 정본 첨부 추출기가 배포용(DRM) HWP 5.0 과 빈 사용자 암호 PDF 를 거절하지 않고 본문을 추출. 복호 바이트는 기존 문단·표 셀 파서 경로를 그대로 타고, 비밀번호 걸린 HWP·PDF 는 계속 거절. 실파일 2건(R26BK01270852·R26BK01897546) 인용 7/7·6/6, 판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR. 추출기 지문 8bfa4dae8a5b5b49→d71d56f76efa64e0, 오류 남은 첨부 32건·공고 28건 |
+| [`attachment_html_extract_20261220.md`](attachment_html_extract_20261220.md) | active | 기타 | 2026-12-20 | - | - |
 | [`au1_compare_stats_exists_verification_20260910.md`](au1_compare_stats_exists_verification_20260910.md) | active | 기타 | 2026-09-10 | - | - |
 | [`au2_structured_sql_instrumentation_20260910.md`](au2_structured_sql_instrumentation_20260910.md) | active | 기타 | 2026-09-10 | - | - |
 | [`audit_doc_reconcile_20260824.md`](audit_doc_reconcile_20260824.md) | active | 품질·CI | 2026-08-24 | - | - |
 | [`audit_items_8_9_12_verification_20260824.md`](audit_items_8_9_12_verification_20260824.md) | active | 품질·CI | 2026-08-24 | - | - |
 | [`auth_path_latency_20260919.md`](auth_path_latency_20260919.md) | active | 성능·측정 | 2026-09-19 | - | - |
+| [`auto_merge_launchd_env_20261221.md`](auto_merge_launchd_env_20261221.md) | active | 기타 | 2026-12-21 | - | - |
 | [`av1_compare_stats_cost_accounting_20260910.md`](av1_compare_stats_cost_accounting_20260910.md) | active | 기타 | 2026-09-10 | - | - |
 | [`av1_compare_stats_cost_accounting_review_20260910.md`](av1_compare_stats_cost_accounting_review_20260910.md) | active | 품질·CI | 2026-09-10 | - | - |
 | [`av2_coldsql_segment_measurement_20260910.md`](av2_coldsql_segment_measurement_20260910.md) | active | 성능·측정 | 2026-09-10 | - | - |
@@ -183,9 +186,16 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`contract_regime_display_review_20261003.md`](contract_regime_display_review_20261003.md) | active | 품질·CI | 2026-10-03 | - | - |
 | [`copilot_attachment_failure_rate_20261203.md`](copilot_attachment_failure_rate_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`copilot_c1_performance_20261203.md`](copilot_c1_performance_20261203.md) | active | 성능·측정 | 2026-12-03 | - | - |
+| [`copilot_clause_recall_residue_20261207.md`](copilot_clause_recall_residue_20261207.md) | active | 기타 | 2026-12-07 | - | - |
 | [`copilot_completion_audit_20261204.md`](copilot_completion_audit_20261204.md) | active | 품질·CI | 2026-12-04 | - | - |
+| [`copilot_industry_clause_rules_20261207.md`](copilot_industry_clause_rules_20261207.md) | active | 모델·예측 | 2026-12-07 | - | 재작업 병합(312df58b); main 재채점 staff_replacement 1.00/1.00, payment_deduction 1.00/0.875, liability_shift 1.00/0.86(정답 기준 통일 후) |
+| [`copilot_industry_gold_scoring_20261206.md`](copilot_industry_gold_scoring_20261206.md) | active | 기타 | 2026-12-06 | - | - |
+| [`copilot_payment_deduction_fp_20261207.md`](copilot_payment_deduction_fp_20261207.md) | active | 기타 | 2026-12-07 | - | 실공고 8,636건 표본 100건에서 대가 삭감 오탐 39건(6유형)과 서약서 유형을 찾아 절 단위 제외 추가; payment_deduction 1.00/1.00 유지 |
+| [`copilot_period_fp_20261207.md`](copilot_period_fp_20261207.md) | active | 기타 | 2026-12-07 | - | - |
+| [`copilot_period_value_20261221.md`](copilot_period_value_20261221.md) | active | 기타 | 2026-12-21 | - | 계약기간 값 불일치 3건을 괄호 명시 일수 우선, 12의 배수 개월 연수x365 환산, 슬래시 날짜 범위 포함 일수 규칙으로 맞춰 업종 정답 세트 period 값 일치 68/68과 10개 조항 정밀도·재현율 1.00을 유지했다. 첫 정답 세트는 동일하고 운영 첨부 스냅숏 diff는 의도 목록 밖 0건이다. |
 | [`copilot_qualification_accuracy_20261203.md`](copilot_qualification_accuracy_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`copilot_risk_first_gen_incomplete_20261204.md`](copilot_risk_first_gen_incomplete_20261204.md) | active | 기타 | 2026-12-04 | - | - |
+| [`copilot_risk_fn3_20261221.md`](copilot_risk_fn3_20261221.md) | active | 기타 | 2026-12-21 | - | 업종 정답 세트 미탐 3건(지체배상금 비율, 한글 손실 PDF 연도 생략 연간 기간, 확정 예산 범위 내 계약금액 변경)을 일반 패턴으로 보정해 10개 조항 정밀도·재현율 1.00 을 만들었다. 첫 정답 세트는 변화 없고 운영 첨부 스냅숏 diff 는 계약기간 5행만 늘어 모두 정답 방향이다. |
 | [`copilot_risk_s4_gap_analysis_20261203.md`](copilot_risk_s4_gap_analysis_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`copilot_risk_v1_period_residue_20261204.md`](copilot_risk_v1_period_residue_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`copilot_sanction_cases_20261203.md`](copilot_sanction_cases_20261203.md) | active | 기타 | 2026-12-03 | - | - |
@@ -193,10 +203,61 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`copilot_test_audit_20261203.md`](copilot_test_audit_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
 | [`copilot_v0_precheck_20261201.md`](copilot_v0_precheck_20261201.md) | active | 품질·CI | 2026-12-01 | - | - |
 | [`copilot_win_records_sample_20261204.md`](copilot_win_records_sample_20261204.md) | active | 기타 | 2026-12-04 | - | - |
+| [`core4_ambiguous_rows_20261213.md`](core4_ambiguous_rows_20261213.md) | active | 기타 | 2026-12-13 | - | 모호 11건 원문 재판정. 서울·인천 2억 미만 6건은 두 행 산식이 같아 동치, 인천 5억~2억 1건은 인쇄 86.745%로 일반 행 확정, 주택관리공단 4건은 준용 지침이 최고점자 선정이라 통과점수 원문 부재 |
+| [`core4_annex9_printed_20261214.md`](core4_annex9_printed_20261214.md) | active | 기타 | 2026-12-14 | - | 조달청 별표 9(수요기관 지정형) 공고의 원문 인쇄값(낙찰하한율·통과점수)을 적격심사 계산에 쓰고 없으면 레지스트리 기본값과 근거를 남기는 경로를 구현. 재분류 판정 행의 기존 quote·pass_score 열만 읽어 새 열·RULE_VERSION 변경 없음. 4개 업종 별표 9 공고 4건 대조(국방전직교육원 인쇄값 82.495%·85점 일치, 벤처기업협회 파견 3건은 원문 미인쇄로 기본값 경로) |
+| [`core4_annex_map_20261212.md`](core4_annex_map_20261212.md) | active | 기타 | 2026-12-12 | - | D1 C·D 원인 34건의 시·도 판본별 별표 번호-세부유형 대응표와 배점·통과점수·낙찰하한율·시행일 |
+| [`core4_cite_20261213.md`](core4_cite_20261213.md) | active | 기타 | 2026-12-13 | - | 원인 A 79건 인용 판정. 79건 전부 적격심사 확정인데 rule_key 0건, 확정 64·미확정 15. 실패 코드 A1 18·A2 8·A3 10·A4 3·A5 16·A6 2·A7 8·A8 1·A9 4·A12 9, 설계 9규칙과 기대 키 분포 |
+| [`core4_citeimpl_20261213.md`](core4_citeimpl_20261213.md) | active | 기타 | 2026-12-13 | - | CITE 원인 A 인식 규칙 반영: 확정 64건 중 62건 기대 키 달성(판별기 적용 후), 기존 키 회귀 0, 인용 가드로 대상 밖 부적합 13건 키 제거, 미확정 4건 원문 근거 기록, 가드 지원 판정 두 하위 경로 시험 2건 추가(시험 28건). 2026-12-14 main 병합(18e9e04f) 뒤 행 선택 규칙 G1~G10 과 함께 동작하며, 후보 40,630건 대조로 신규 키 73·키 소실 0·병합이 만든 verdict 변경 0 확인. MAINSYNC2(10절): 인용 인식 확장(A5 제어문자·A6 동률)이 덮어쓴 main 판본 2건(R26BK01280303_000·R26BK01360132_000)을 확장 이전 시야의 행 선택 규칙 판본으로 되돌려 main 키 변경 0·신규 키 73·verdict 8 유지, 회귀 시험 3건 추가 |
+| [`core4_collect83_20261216.md`](core4_collect83_20261216.md) | active | 인프라·데이터 | 2026-12-16 | - | 2026-12-15 등록분 원문 미수집 83건(87차수)의 나라장터 첨부를 받아 공유 텍스트 저장소에 넣었다. dry-run 계획 353개 가운데 326개를 텍스트로 반영했고(첨부 오류 9건), 87차수 처리에 수집 실패·건너뜀 0건이며 공고 캐시는 24,670에서 24,757로 87건만 늘고 다른 공고 캐시 변경 0건으로 무손실을 확인했다. 83건 판정은 키 있음 82건(98.8%)·키 없음 1건(R26BK01906074 한국광기술원, price_only)이고 적격심사 이탈·업종 오분류 0건이다. 12-16 측정 시점 2026년 모집단은 2,242건으로 12-15 2,223건보다 19건 늘었고(모두 원문 미수집 신규 등록분) 키 커버리지는 2,186건 97.50%다. 12-15 main 코드 2,104건 94.65%에서 키 있음이 82건 늘어 정확히 이번 수집분과 일치하며, 울산 동구보건소 제외 시 2,186/2,241 97.55%, 원문이 있는 2,223건만 보면 98.34%다. 남은 키 없음 56건은 원문 미수집 19, price_only 15, explicit_negation 14, 기관 규칙 3, 미판정 4, 협상계약 1로 분류했고 코드는 고치지 않았다. |
+| [`core4_coverage_20261215.md`](core4_coverage_20261215.md) | active | 기타 | 2026-12-15 | - | 배포 추출기(배포용 HWP·암호 PDF 복호, OCR 렌더 배율 상향)로 다시 읽어야 할 공고 387건(복호 실패 28 + 스캔 PDF 359)을 해시 캐시를 우회해 재추출했다. 첨부 1,372개를 다시 받아 문단이 266,535개에서 344,324개로 29.2% 늘고 문단이 줄어든 공고는 0건(1건은 백업 복원), 이 작업 트리 추출기로 같은 대상을 돌린 대조에서 남던 복호 실패 40건이 0건이 됐다. 최신 공고까지 넣은 2026년 4개 업종 적격심사 모집단은 2,223건(12-14 2,004 대비 +219)이고 원문 근거 키 커버리지는 2,102건 94.56%(main 코드 2,104건 94.65%), 키 없음 119건은 원문 미수집 83건(모두 2026-12-15 등록)과 explicit_negation 오탐 14건, price_only 14건, 기관 규칙 3건, 미판정 4건, 협상계약 1건, 해운조합 병합 대기 2건이다. 12-14 덤프 대조로 원문이 있는데 키 없는 38건이 20건(당시 모집단 밖)·13건(같은 값)·3건(explicit_negation 회귀)으로 갈리는 것과 재추출 대상 387건이 그 3건과 겹치지 않음을 확인했다. |
+| [`core4_dj_source_20261215.md`](core4_dj_source_20261215.md) | active | 기타 | 2026-12-15 | - | 대전과학산업진흥원 R26BK01884906_000(부지관리) 적용 별표 3축 조사. 같은 기관 다른 공고 5건 중 2022년 1건만 [별표1-1]·87.745%·95점 지목, 2023년 이후 4건은 기준명만 인쇄. 대전 기준 제2조 ②청소·③시설물경비·④시설물관리 정의에 과업지시서 업무가 모두 들어 별표 1-1 대응(원문에 단순노무 낱말 0회). 별표 6의 2억원 미만 두 행은 산식 90−20×\|88/100−입찰가격/예정가격\|×100·통과점수 95·낙찰하한율 87.745% 로 동치. 결론 후보 나 채택, 코드 변경 없음 |
+| [`core4_djgb_keyword_map_20261212.md`](core4_djgb_keyword_map_20261212.md) | active | 기타 | 2026-12-12 | - | 2차 갱신. 운영 DB 복구 후 판정 불가 46건 재판정, 확정 12건에서 56건으로, 판정 불가 2건 |
+| [`core4_edition_20261213.md`](core4_edition_20261213.md) | active | 기타 | 2026-12-13 | - | 조달청 일반용역 적격심사 세부기준 미등록 판본 2종 등록. 제2026-15호 14개 별표는 PRE_20250901 키에 연결, 제2022-42호는 10개 연결 + 별표1 고시금액 이상(B40) 신설. 대상 3건 판정 불변, 후보 1,345건 재계산 변경 0 |
+| [`core4_equiv_20261214.md`](core4_equiv_20261214.md) | active | 기타 | 2026-12-14 | - | G11 가드에 사용자 결정(2026-12-13) 적용. 서울·인천 2억원 미만 동치 구간은 단순노무 선언이 없으면 일반 행 키와 '두 행 동치' 근거. 대상 2건 키 회복, 전량 40,630건 재계산 신규 키 113건·키 소실·변경 0건 |
+| [`core4_housing_rank_rule_20261214.md`](core4_housing_rank_rule_20261214.md) | active | 품질·CI | 2026-12-14 | - | 주택관리공단 적격심사 세부기준 2024.4 순위별 가격점수 규칙 SERVC_INST_KOHOM_20240411_RANK 등록. 공고 5건(본청 Z001428 3건·부산울산지사 D305054 2건)이 규칙 키와 RANK_PRICE_SCORES 차단 코드를 받고, 입찰가격 1~6순위 30.0~15.0점만 선언하며 통과점수·낙찰하한율·가격 산식은 원문 0건이라 두지 않음. 상세 화면은 순위별 가격점수 안내 카드로 분기, 새 시험 9건과 규칙 벌 지문·판정 표 제외 시험 2건 추가 |
+| [`core4_industry_f29_20261213.md`](core4_industry_f29_20261213.md) | active | 기타 | 2026-12-13 | - | 4개 업종 키 없는 공고 236건 중 업종 외(F) 29건 판정. 업종 밖 28건에 규칙 F29-1~F29-11 추가, 정수시설물 청소 1건 유지. 전체 2,143행 부수효과 106행 전수 확인 |
+| [`core4_industry_misclass_20261213.md`](core4_industry_misclass_20261213.md) | active | 기타 | 2026-12-13 | - | core4 업종 오분류 원인(청소년·청소차·시설관리공단·IT 보안)과 규칙안 실측. 낱말 규칙 216건 제외, 코드 우선 권장 |
+| [`core4_inst_b_job_20261212.md`](core4_inst_b_job_20261212.md) | active | 기타 | 2026-12-12 | - | core4 원인 E 26건·B 4건·유료직업소개 표본 20건 조사. rule_key 0건, 기관 기준 배점 25건 확보 |
+| [`core4_inst_e3_20261213.md`](core4_inst_e3_20261213.md) | active | 기타 | 2026-12-13 | - | 4개 업종 기관 기준·행안부 인용 8건 원문 확보. 주택관리공단 4건은 별표 30/30/10/30=100 확정·통과점수 원문 미기재로 모호, 문래·부산문화회관·여수 2건은 참가자격 업종이 4개 업종 밖이라 업종 오분류 |
+| [`core4_inst_price_formula_20261221.md`](core4_inst_price_formula_20261221.md) | active | 모델·예측 | 2026-12-21 | - | 4개 업종 기관 자체 기준 17건의 입찰가격 평점산식 원문 조사와 검증된 9종 기관 키 계산 지원 |
+| [`core4_inst_source_20261214.md`](core4_inst_source_20261214.md) | active | 기타 | 2026-12-14 | - | R 8건 적용 기준 원문 확보. 지침 제2024-196호 전문·별표 4/5/6(입찰가격 낮은순, 통과점수·하한율 0건), 주택관리공단 세부기준 2024.4(부칙 2024-04-11, 1~6순위 30.0~15.0, 통과점수 0건), 해운조합 기준표(안)(이행실적 50·경영상태 50·신인도 적부, 85점, 가격항목 0건), 공항공사 지침 제777호 2026.2.27(85점, 91/100·k5·94%, 별표2 20/10/70). 공고 첨부는 지침 제777호 5억원 미만 행과 배점·산식·통과점수 일치, 별표 번호만 자체 발췌본. 원문·추출 22건 manifest 등록 |
+| [`core4_instreg_20261213.md`](core4_instreg_20261213.md) | active | 기타 | 2026-12-13 | - | ROWSEL 3절 G7 미등록 3건 중 2건 등록(서울주택도시개발공사 사옥 보안 별표1, 한국농어촌공사 20251001판 별표2 시설분야). 서울 폐기물처리용역 기준은 업무명으로 행이 갈려 보류. 판정 재계산 후보 2,286건 중 2건 키 회복, 회귀 0. 7절 MAINYNC: main 병합 뒤 R26BK01345978 문단 19 인용으로 시험 기대값을 서울 단순노무 행에서 기관 기준 키로 정정, 후보 3,686건 HEAD 대 main 판정 비교 변화 2건·verdict 변화 0건 |
+| [`core4_k7_20261214.md`](core4_k7_20261214.md) | active | 기타 | 2026-12-14 | - | LAST22 K 7건 인용 보완. 경기(문서 단위 결합)·경인권역(인쇄율·통과점수 짝)·농어촌공사(기관 별표 지목)·국방전직교육원(조달청 별표 9 지목) 4건 키 회복, 인천·대전·서울 3건은 2억원 미만 두 행 동치로 키 없음. 국방전직교육원 기대 키를 인쇄값 82.495%에 맞춰 ATTACH_19에서 ATTACH_20으로 정정 |
+| [`core4_kac_777_rule_20261214.md`](core4_kac_777_rule_20261214.md) | active | 품질·CI | 2026-12-14 | - | 한국공항공사 지침 제777호 [별표 2] 시설분야용역 5억원 미만 판본 등록(SERVC_INST_KAC_20260302_FACILITY, 별표 2 B70 k5 기준91 평탄 94%/55점 통과85 하한 87.995). 대상 공고 R26BK01392260_000(김해공항, 2026-03-13)이 키를 받고, 기관명 붙은 기준 인용·배점표 없는 문서·2026-03-02 이전·2026-08-14 이후는 키 없음. 첨부 발췌본은 기관명·판본 번호 미인쇄라 bare_citation 값 대조 경로로 연결하며, 발췌본 폴백에 기관 결합 가드를 두어 발주기관·수요기관 표기가 없거나 타기관인 발췌본은 키를 받지 않음(2026-12-14 리뷰 결함 보완) |
+| [`core4_kss_rule_20261214.md`](core4_kss_rule_20261214.md) | active | 품질·CI | 2026-12-14 | - | 한국해운조합 청소·경비 2건(R26BK01890920_000·R26BK01891364_000, 공고일 2026-12-09) 기관 키 신설(SERVC_INST_KSS_20261209_CLEANING_SECURITY). 기준표(안)는 이행실적 50·경영상태 50·신인도 적/부, 합계 100, 85점 통과이며 입찰가격 평점·산식·낙찰하한율·금액 구간이 없어 price_score_absent=True 로 선언. 하한율은 나라장터 sucsfbidLwltRate(89.6·93)만 근거 표기하고 투찰률 추천은 계산하지 않음. 200건 표본 HEAD 대 main 판정 변화 0. 판정용 필드가 repr=False 로 빠지는 지문 사각을 막으려고 dataclasses.fields 전체를 직렬화한 지문 시험 2건(35d4fc600bf913db·8332a45b8222bb52)을 tests/test_core4_kss_rule_20261214.py 에 추가(6절) |
+| [`core4_last22_20261214.md`](core4_last22_20261214.md) | active | 기타 | 2026-12-14 | - | ROWIMPL·CITEIMPL 병합 뒤 키 없는 4개 업종 22건 원문 재판정. K 7·R 9·N 3·T 3·O 0. K 7건은 인용 문단 경계와 지역명 오귀속으로 기등록 키를 놓친 판정 결함, R 9건은 주택관리공단 5·한국해운조합 2·계명대학교 1·한국공항공사 1 기관 기준 미등록 |
+| [`core4_last2_keys_20261215.md`](core4_last2_keys_20261215.md) | active | 기타 | 2026-12-15 | - | 4개 업종 남은 공고 두 건(대전 R26BK01884906_000, 양재 R26BK01846502_001) 원문 근거 rule_key. 대전은 12-13 두 행 동치 결정을 대전 판본까지 넓혀 일반 행 키와 근거 '두 행 동치', 양재는 등록 정보(적용기준·낙찰방법명)와 인쇄 하한율 89.995% 가 함께 맞고 첨부가 어떤 기준명도 인쇄하지 않을 때만 조달청 시설분야 5억원 미만 키와 근거 '공고 등록 정보'. 판정 비교(후보 1,582건)에서 바뀐 공고는 세 건이고, 두 공고 밖 한 건(R25BK01215932_000)은 같은 기관·업무·서식으로 같은 조건에서 함께 바뀐 대전 공고라 유지. 물품 계약이행능력심사 오탐 1건(R26BK01281469_000)은 기준명 인쇄 시 등록 정보 경로를 쓰지 않는 일반 조건으로 막음. 대전 동치 경로에는 인용문이 다른 세부유형 기준(소프트웨어용역 등)을 지목하면 키를 내지 않는 가드를 더해 R26BK01809733 오탐을 막음 |
+| [`core4_local_key_manual_block_20261221.md`](core4_local_key_manual_block_20261221.md) | active | 기타 | 2026-12-21 | - | 4개 업종 지역 규칙 키 수기심사 22건의 차단 분기·원문 근거와 세부유형·기술용역 보정 조치 |
+| [`core4_n2_source_20261215.md`](core4_n2_source_20261215.md) | active | 기타 | 2026-12-15 | - | LAST22 N 2건(양재종합사회복지관 경비·울산 동구보건소 청소) 원문 재확보·재추출. 첨부 21건 전량 성공·형식 거절 0건, 빠진 문서 없음. 양재는 000 공고문 87.745%에서 재공고 89.995%로 하한율만 바뀌었고 기준명 미지목(이전 기록의 과업지시서 위치를 공고문(재공고) 문단 38로 정정), 같은 기관 경비용역 2022·2024·2025년은 모두 소액수의로 대조 없음, 결론 후보 다. 울산 동구보건소는 같은 구·같은 업종 R26BK01889287 이 울산광역시 세부기준 별표1 4(87.745%·95점·배점 10/90)를 지목하고 동구는 자체 기준 없이 시 기준을 게시·준용하나 대상 원문은 미지목, 결론 후보 나. 행안부 낙찰자 결정기준은 일반용역 세부기준을 두지 않음(시설공사·기술학술·물품만). 구 게시판에 대상 공고 없음, 기관 웹 추가 공고문 0건 |
+| [`core4_negation14_20261216.md`](core4_negation14_20261216.md) | active | 기타 | 2026-12-16 | - | 원문에 적격심사 기준이 인쇄되어 있는데 explicit_negation 으로 not_qualification 이 되던 오탐의 원인 두 가지를 좁혔다. 예규 전문 첨부의 공법선정 감점 문단은 예규 문서 판별을 문단 본문뿐 아니라 첨부 파일 이름에서도 하고 공고가 적격심사 양성 문장을 인쇄했으면 부정에서 빼며, 차순위·낙찰하한선 밖·부적격 상태처럼 문장 주어가 입찰자인 제외는 문단이 아니라 공고 전체 부정으로 세지 않는다(진짜 부정은 그대로 유지). 같은 날 같은 모집단 2,252건에서 커버리지 97.11% 에서 97.74% 로 오르고 대상 14건 전부 키를 얻었으며 키를 잃은 공고는 0건, 전체 캐시 비교 변경 113건은 코드 변경 효과 112건과 텍스트 저장소 재추출 효과 1건(R26BK01897546)으로 나뉘고 그중 2건은 부정당업자 제재 사례 문단이 혼합 판정을 일으켜 undetermined 로 남는다 |
+| [`core4_r9_20261214.md`](core4_r9_20261214.md) | active | 기타 | 2026-12-14 | - | LAST22 R 9건 기관 규칙 등록. 계명대학교 1건만 등록(SERVC_INST_KEIMYUNG_20260109_FACILITY, 별표1 B70 k5 기준91 통과85 평탄 94%/55점). 한국해운조합 2건은 가격 배점·산식·낙찰하한율·시행일 미인쇄, 주택관리공단 5건은 통과점수·낙찰하한율 없는 최고점자 구조, 한국공항공사 1건은 첨부에 판본 식별·세부유형·별표 번호 없음으로 미등록. 계명대 언급 후보 14건 HEAD 대 main 판정 변화 1건·verdict 변화 0건 |
+| [`core4_rank_price_scores_20261221.md`](core4_rank_price_scores_20261221.md) | active | 모델·예측 | 2026-12-21 | - | 4개 업종 적격심사 순위별 가격점수 12건의 원문 산식 유형 판정과 화면 계산 지원(7건 조달청 별표2 산식 전환·5건 순위표 결정 지원 계산) |
+| [`core4_refetch8_20261216.md`](core4_refetch8_20261216.md) | active | 기타 | 2026-12-16 | - | - |
+| [`core4_remain14_20261220.md`](core4_remain14_20261220.md) | active | 기타 | 2026-12-20 | - | 12-20 키 없음 14건을 원문으로 분류했다. 판정 규칙 오탐 8건, 울산광역시 일반용역 별표 1 4구간 인용 문형 1건은 기관 인용 경로로 키를 붙였고, 첨부 미수집 2건, 정정 차수 기준 누락 1건, 원문 상충 1건, 협상계약 1건이다. 업종 잡음 규칙으로 2026년 모집단 31건이 빠지며 대상 14건 업종 오분류는 없었다. 전자경비시스템 잡음 낱말은 기계경비업 공고를 빼므로 제거했고 환경위생은 점검·측정·소독·지원 문맥으로 좁혔다. 경비실·청소차 잡음 낱말은 실제 경비·청소 용역 문맥이 있으면 유지하도록 고쳐 R26BK01340869·R26BK01480663 등을 업종으로 남겼다. SQL predicate 경로도 같은 문맥 예외를 적용하는지 MySQL 컴파일·SQLite 실행 시험으로 확인했다. 결정 질문 3건과 재수집 2건을 남겼다. |
+| [`core4_remain22_20261216.md`](core4_remain22_20261216.md) | active | 기타 | 2026-12-16 | - | 12-15 키 없음 24건(울산 동구 1건은 12-15 결정으로 분석 제외)의 원인을 원문으로 분류했다. 판정 규칙 오탐 9건(negative_price_only·R7-1_low_price 가 적격심사 문장 안 최저가격 어형에 걸려 기준 인쇄 문서를 확정 음성으로 처리), 업종 오분류 4건, 원문 부족 3건, 기준 귀속 2건(인천광역시 예규 제488호 첨부가 행안부 준용 문장으로 귀속), 원문 상충 1건(안광학 대구 예규 제223호), 원문상 가격 결정 1건, 협상계약 1건, 기관 규칙 정상 동작 2건(해운조합). 업종 오분류는 잡음 규칙 R8(파견 항공권)로 고쳐 2026년 모집단 5,741건에서 배구협회 항공권 5건만 빠지고 실제 파견 공고는 빠지지 않는다. 신규 기관 규칙 없음, 결정 질문 3건과 재수집 8건은 문서 6·7절 |
+| [`core4_residual_manual_20261221.md`](core4_residual_manual_20261221.md) | active | 기타 | 2026-12-21 | - | - |
+| [`core4_residual_round2_20261221.md`](core4_residual_round2_20261221.md) | active | 기타 | 2026-12-21 | - | 잔여 수기심사 11건 원문 재판정. 지역 7건·별표9 2건 계산 지원 전환, 한국해운조합 2건 수기심사 확정 |
+| [`core4_rowimpl_20261213.md`](core4_rowimpl_20261213.md) | active | 기타 | 2026-12-13 | - | 리뷰 결함 12건 수정(7장). G5 청소년 복합어 가드, 분야별 기준 인용에 일반용역 요구. 새 키 238 -> 226. 8절 MAINSYNC: main 병합 뒤 R26BK01533291 문단 104 별표 2 인용으로 EDITION 시험 기대값을 SERVC_QUAL_PRE_20250901_ATTACH_01 로 정정, 후보 40,630건 HEAD 대 main 판정 비교로 부수 변경 0 확인 |
+| [`core4_rowsel_20261213.md`](core4_rowsel_20261213.md) | active | 기타 | 2026-12-13 | - | 원인 C 100건 별표·행 판정. 확정 73·동치 21·미등록 3·미확정 3. 현행 엔진+공고일 재판정 시 36건 키 회복, 나머지 64건 실패 지점을 코드 줄로 짚어 규칙 설계안 G1~G12로 묶음 |
+| [`core4_rule_key_gap_20261208.md`](core4_rule_key_gap_20261208.md) | active | 품질·CI | 2026-12-08 | - | 4개 업종 1,335건 rule_key 미부여 341건 원인 분류와 수정 우선순위 |
+| [`core4_seoulwaste_20261214.md`](core4_seoulwaste_20261214.md) | active | 기타 | 2026-12-14 | - | R26BK01897527_000(서울 강북구 공중화장실 청소용역) 키 판정. 원문은 서울특별시 폐기물처리용역 기준 별표1 3구간을 인용하지만 인쇄 배점·산식·실적·기준비율은 서울특별시 일반용역 기준 별표 3구간 단순노무 행과 일치(낙찰하한율 87.745, 70-20x\|88-투찰률\|, 이행실적 7·경영상태 20·지역업체 3·입찰가격 70, 통과 95)해 현행 키 유지(판정 a, src 변경 0). 선행 문서 3절의 산출 하한율 89.245%·88.245% 표기를 86.745%·87.745% 로 정정 |
+| [`core4_seoulwaste_rule_20261214.md`](core4_seoulwaste_rule_20261214.md) | active | 품질·CI | 2026-12-14 | - | 서울특별시 폐기물처리용역 적격심사 세부기준(시행 2021-01-06) 별표1 의 두 산식(폐기물처리용역·생활폐기물 수집운반용역)을 인용 전용 표 SEOUL_WASTE_RULES(SERVC_LOCAL_SEOUL_20210106_ATTACH_01·_HOUSEHOLD)로 등록하고, 업무명(공고명·용역명 라벨 문장)과 인쇄 낙찰하한율이 한 산식을 가리킬 때만 키를 붙이는 판정 축을 method_reclass_rules 에 추가. LOCAL_RULES 자동 선택 표에는 넣지 않아(GG_751 전례) 지역+세부유형 리졸버는 그대로. 억지 키 금지(업무명 불명·두 산식 동시·인쇄율 엇갈림은 키 없음). R26BK01897527_000 은 SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR 유지. 기존 키 없음 4건 중 근거가 맞는 R25BK01231301_000·R26BK01419405_000 만 ① 키 부여, 서대문구 2건은 인쇄율 엇갈림으로 유지 |
+| [`core4_source_hunt_20261216.md`](core4_source_hunt_20261216.md) | active | 기타 | 2026-12-16 | - | 4개 업종 원문 미확보 8건의 기준 원문을 (1) 다른 차수·첨부 URL 필드, (2) 같은 발주기관 앞뒤 연도 공고, (3) 나라장터 HTML 안내서, (4) 자격기준 원문 저장소 순서로 조사해 8건 모두 적용 기준 또는 결정적 원문을 확보했다. 금호중앙중 R26BK01322477 은 첨부 슬롯 1 이 HTML 안내서라 base 판정이 no_signal 이었으나 본문을 curl 로 받아 추출하니 조달청 일반용역 적격심사 세부기준 제5조 제1항 제2호 별표 2(5억원 미만 시설분야)·하한율 87.995%·종합평점 85점을 인쇄한다. 안광학 R26BK01811857 은 공고문이 대구광역시 예규 제223호 별표 1 과 하한율 87.745% 를 인쇄해 기관 규칙 SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR 를 추가했다 (B 70/60·k 60·기준비율 88·통과 85·별표 6·7 미첨부로 정량표 비움, 예규 제223호 인쇄 게이트). 태재대학교 2건·한양사이버대학교 2건·거제경찰서 1건·한국광기술원 1건은 원문이 각각 기준 미지목·자체평가·최저가 낙찰·조달청 준용이라 기관 키를 억지로 붙이지 않았다. 전체 판정 비교 24,375건에서 키 변화는 0건이다(기관 키는 적격심사 확정 판정에만 붙고 8건 판정이 undetermined·not_qualification). 판정 규칙 변경은 금호·광기술원·안광학 3건 제안으로만 적었다 |
+| [`core4_src4_20261213.md`](core4_src4_20261213.md) | active | 기타 | 2026-12-13 | - | 4개 업종 10건 인용 기준의 공고일 시행 판본 원문 확보. 경기·서울·광주·인천은 확보(인천 공고문 미확보), 충남 6건은 인용 기타 일반용역 구간 부재로 확보 실패 |
+| [`core4_src5_20261213.md`](core4_src5_20261213.md) | active | 기타 | 2026-12-13 | - | 인천 R25BK01215041_001 공고문 확보(배포용 HWP 복호화)로 예규 제484호 별표1의 3. 단순노무 단서·인쇄 하한율 87.745%·95점 확정, 충남 당진시청소년재단 6건 인용 기타 일반용역은 충남 4판본 부재 재확인 및 경기 제751호 별표1-6 대조값으로 확정 |
+| [`core4_src6_20261213.md`](core4_src6_20261213.md) | active | 기타 | 2026-12-13 | - | 업종 키 없는 30건 판정. 경기 별표1-1 9건·대구 별표1 2건·공항공사 3건·기관 자체 기준 4건 확정(18), 전남광주 별표1-1 3건·주택관리공단 7건·한국해운조합 2건 원문 부재(12). 김해 하한율·통과점수 인쇄 확인으로 1차 판정 정정 |
+| [`core4_src_gn_cn_20261212.md`](core4_src_gn_cn_20261212.md) | active | 기타 | 2026-12-12 | - | 경상남도 2건·충청남도 현행(2026-1235)·구판(2019-2047)·개정판(2021-1670) 적격심사 별표 원문 확보, 대상 32건 공고일과 판본 시행 구간 전건 대조 후 판 A 19건·판 B 6건·판 E 1건 대응, 충남 지침 2억원 미만 6건 미확보. R25BK01226829 효력판을 2021-1670호로 정정 |
+| [`core4_src_round3_20261212.md`](core4_src_round3_20261212.md) | active | 기타 | 2026-12-12 | - | 2019-2047호 단독 원본·2021-1670호·경남 2023-23호 확보, 충남 기타 일반용역 지침 미확보 |
+| [`core4_t3_resource_20261214.md`](core4_t3_resource_20261214.md) | active | 기타 | 2026-12-14 | - | 인수인계 3절 T 3건 원문 재확보. 인천관광공사 2건은 배포용(DRM) HWP 5.0 ViewText 복호·암호화 PDF pdftotext 복호로 공고문 확보, 별표 1 단순노무 행 재판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR(키 없음 13→11, 99.45%). 대전과학산업진흥원 1건은 2단 조판 복원 성공했으나 원문이 별표·금액구간·단순노무를 지목하지 않아 키 없음 유지. 기관 누리집 게시판 3곳도 확인했으나 나라장터 안내만 있고 첨부 0건 |
+| [`core4_textgap_20261215.md`](core4_textgap_20261215.md) | active | 기타 | 2026-12-15 | - | 2026-11-01 이후 4개 업종 적격심사 모집단 1,372 공고번호 중 공유 텍스트 저장소 원문 보유 1,259(91.76%). 원문 없는 113건은 전부 12-13(5)·12-14(108) 등록분이고 원인은 수집 미실행 112·저장 미기록 1, 첨부 없음·추출 실패 0건. 2단계에서 112건 + DB 전용 1건 첨부를 수집·추출해 저장소에 반영(완료 113, 실패 0, 기존 파일 덮어쓰기 0)하고 재판정 결과 키 있음 111·키 없음 2를 정리. 3단계(NEWGAP2)에서 R26BK01900096은 업종 코드·분류·원문이 모두 건설폐기물처리용역이라 4개 업종이 아닌 공고로 확정해 분모에서 제외(공고명 낱말 '청소'가 하천 이름 심청소하천의 부분 문자열), R26BK01903664는 스캔 공고문 7쪽 OCR을 살려 대구광역시 예규 제223호 별표 1 키를 붙였다(첨부 OCR 렌더 배율을 A4 2.0배에서 2.2천px 상한까지 올림, 재판정 113건 중 변화 1건). 코드 변경은 extract.py 첨부 OCR 배율 1곳 |
+| [`core4_ulsan_source2_20261215.md`](core4_ulsan_source2_20261215.md) | active | 기타 | 2026-12-15 | - | 울산 동구보건소 청소 용역(장기계속) 2차 조사. 표준공고문 URL 이 첨부 1~4와 같은 파일(sha256 일치)이고 첨부 슬롯 5~10 이 공백이라 수기심사 평가표 첨부는 없음. 발주기관 자신의 2022~2026년 청소 용역 5건이 모두 소액수의·적격심사 비대상이라 기관 내 지목 전례가 없고 이 공고가 최초 적격심사다. 울산 기준(제2022-1100호) 원문을 중구 게시판에서 확보해 별표 1 4행(경영상태 10+입찰가격 90)과 별표 3 2억원 미만 행(산식·88.25% 상한·하한율 87.745%가 일반·폐기물·단순노무 세 열 동일)을 인용했고, 두 행의 차이는 별표 4 근로조건 이행계획 감점(최대 6점) 하나로 특정. 결론 후보 나(상위 규정상 적용 대상만 확인) 유지, 키 없음 |
+| [`core4_yangjae_source2_20261215.md`](core4_yangjae_source2_20261215.md) | active | 기타 | 2026-12-15 | - | R26BK01846502 양재종합사회복지관 경비 000·001 2차 조사. 표준 입찰공고서(stdNtceDocUrl)는 별도 문서가 아니라 첨부 묶음의 공고문(fileSeq 1~3 전량 확인, 과업지시서 md5 cdcc5363 일치, fileSeq4 422)이며 사전규격등록번호는 공백·구 사전규격/발주계획 경로는 시간 초과·신 경로는 앱 껍데기로 접근 불가. 개찰은 2026-12-08 완료 250개사 참여이나 낙찰자·결과 내용 미공개(bid_results 0행). 사회복지법인 및 사회복지시설 재무ㆍ회계 규칙 제30조의2가 지방계약법령 준용만 정하고 세부기준 조문(제32~37조의2)은 2009년 전부 삭제. 기관 누리집 메뉴 base64 를 해독해 입찰공고 게시판이 없고 수의계약 내역공고(www46)만 있음을 확인. 결론 후보는 001 가2(공고 등록 정보가 조달청 일반용역 세부기준·시설분야 5억원 미만 지목, 인쇄 89.995% 일치)·000 다(87.745% 는 조달청 시설분야 값 아님)로 갈리며, 현행 엔진은 같은 문서 인용을 요구해 키를 붙이지 않는다 |
+| [`coverage_gap_20261222.md`](coverage_gap_20261222.md) | active | 기타 | 2026-12-22 | - | 4개 업종 --since 2026-01-01 2,375건을 메타 없이와 DB 메타로 두 번 판정해 DB r20과 대조했다. 메타 없이는 2,121건에 키가 있고 254건이 누락되며 88건 키가 다르고, DB 메타로는 2,373건 전부 DB와 같은 키다. 252건 누락은 공고일 등 메타 부재가 원인이고 남은 2건은 DB도 키가 없는 비적격이며, judge_coverage --meta 생략 경로의 수정안을 제안했다. |
 | [`cpu_utilization_metric_20260828.md`](cpu_utilization_metric_20260828.md) | active | 기타 | 2026-08-28 | - | - |
 | [`credit_cert_extractor_fix_20261013.md`](credit_cert_extractor_fix_20261013.md) | active | 기타 | 2026-10-13 | - | - |
 | [`credit_cert_ocr_improve_20261013.md`](credit_cert_ocr_improve_20261013.md) | active | 기타 | 2026-10-13 | - | - |
 | [`credit_cert_web_sample_measure_20261013.md`](credit_cert_web_sample_measure_20261013.md) | active | 성능·측정 | 2026-10-13 | - | - |
+| [`current_state_e26_audit_20261221.md`](current_state_e26_audit_20261221.md) | active | 품질·CI | 2026-12-21 | - | CURRENT_STATE 6.1 E 26건 기관 기준 등록 대조. r20-20261220 판정에서 22건 rule_key 등록·4건 미등록이며 미등록 4건은 업종 오분류로 모집단 밖. 12-13 이후 주택관리공단 4건(KOHOM_RANK)·서울시 기준 2건(SEOUL ATTACH_01) 등록으로 10건에서 4건으로 감소 |
 | [`daegu223_chungnam2019_blocked_11_20261115.md`](daegu223_chungnam2019_blocked_11_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`daegu_academic_scope_20261118.md`](daegu_academic_scope_20261118.md) | active | 기타 | 2026-11-18 | - | - |
 | [`daegu_region_limit_20261019.md`](daegu_region_limit_20261019.md) | active | 기타 | 2026-10-19 | - | - |
@@ -212,7 +273,9 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`detail_query_explain_20260830.md`](detail_query_explain_20260830.md) | active | 기타 | 2026-08-30 | - | - |
 | [`detail_recommend_rework_20261107.md`](detail_recommend_rework_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`doc_link_validation_20260824.md`](doc_link_validation_20260824.md) | active | 품질·CI | 2026-08-24 | - | - |
+| [`docs_cleanup_20261223.md`](docs_cleanup_20261223.md) | active | 기타 | 2026-12-23 | - | - |
 | [`docs_consistency_audit_20260823.md`](docs_consistency_audit_20260823.md) | active | 품질·CI | 2026-08-23 | - | - |
+| [`docs_reality_audit_20261222.md`](docs_reality_audit_20261222.md) | active | 품질·CI | 2026-12-22 | - | 2026-12-23 재작업: git 부재 사본의 .gitignore 대체 판정, compose YAML 경고와 건너뜀 집계, git archive 동등성 시험 보강 |
 | [`drift_all_categories_20260928.md`](drift_all_categories_20260928.md) | active | 모델·예측 | 2026-09-28 | - | - |
 | [`drift_baseline_source_survey_20260906.md`](drift_baseline_source_survey_20260906.md) | active | 모델·예측 | 2026-09-06 | - | - |
 | [`drift_cumulative_features_20260929.md`](drift_cumulative_features_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
@@ -221,6 +284,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`drift_monitor_verify_20260918.md`](drift_monitor_verify_20260918.md) | active | 모델·예측 | 2026-09-18 | - | - |
 | [`drift_psi_sensitivity_20260926.md`](drift_psi_sensitivity_20260926.md) | active | 모델·예측 | 2026-09-26 | - | - |
 | [`drift_window_length_20260929.md`](drift_window_length_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
+| [`e2e_core4_flaky_20261221.md`](e2e_core4_flaky_20261221.md) | active | 프론트엔드 | 2026-12-21 | - | - |
 | [`edu_basis_followup_20261017.md`](edu_basis_followup_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`edu_local_rule_basis_20261017.md`](edu_local_rule_basis_20261017.md) | active | 품질·CI | 2026-10-17 | - | - |
 | [`edu_pps_fallback_apply_20261017.md`](edu_pps_fallback_apply_20261017.md) | active | 기타 | 2026-10-17 | - | - |
@@ -234,8 +298,10 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`fail_bid_t5_prestudy_20261104.md`](fail_bid_t5_prestudy_20261104.md) | active | 기타 | 2026-11-04 | - | - |
 | [`feat_review_repro_20261111.md`](feat_review_repro_20261111.md) | active | 품질·CI | 2026-11-11 | - | - |
 | [`financial_statement_pdf_autofill_design_20261012.md`](financial_statement_pdf_autofill_design_20261012.md) | active | 기타 | 2026-10-12 | - | - |
+| [`flow_recalc_20261222.md`](flow_recalc_20261222.md) | active | 기타 | 2026-12-22 | - | - |
 | [`forest_koem_register_gap_20261015.md`](forest_koem_register_gap_20261015.md) | active | 기타 | 2026-10-15 | - | - |
 | [`forest_koem_registry_survey_20261015.md`](forest_koem_registry_survey_20261015.md) | active | 기타 | 2026-10-15 | - | - |
+| [`full_suite_parallel_20261221.md`](full_suite_parallel_20261221.md) | active | 기타 | 2026-12-21 | - | - |
 | [`g3_cutover_verdict_20260901.md`](g3_cutover_verdict_20260901.md) | active | 기각·대안 | 2026-09-01 | - | - |
 | [`gb_waste_lwlt_fix_regression_20261106.md`](gb_waste_lwlt_fix_regression_20261106.md) | active | 기타 | 2026-11-06 | - | - |
 | [`general_service_reclass_gap_20261203.md`](general_service_reclass_gap_20261203.md) | active | 기타 | 2026-12-03 | - | - |
@@ -248,6 +314,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`gwangju_sw_annex_1_2_20261115.md`](gwangju_sw_annex_1_2_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`home_prefs_open_perf_20261124.md`](home_prefs_open_perf_20261124.md) | active | 성능·측정 | 2026-11-24 | - | - |
 | [`hwp_equation_k_20261013.md`](hwp_equation_k_20261013.md) | active | 기타 | 2026-10-13 | - | - |
+| [`hwp_paragraph_loss_20261219.md`](hwp_paragraph_loss_20261219.md) | active | 기타 | 2026-12-19 | - | R25BK00788552 문단 29 는 HWP 추출과 엔진 입력에 모두 있었다. 2025년 공고이며 2026년 모집단 밖이다. D2_no_signal 원인은 입찰유의서 보일러플레이트의 심사 문장이 R13 조건부 저가 낙찰 회복을 막은 것이어서 R13 가드·심사 예외·저가 어형 검사를 판정 근거 문서로 제한했다. 실제 HWP 381개 파일 문단 텍스트 손실 0건, 2026년 4개 업종 적격심사 모집단 2,360건(캐시 2,205) 판정 변경 0건, R25BK 는 undetermined D2_no_signal 에서 not_qualification price_only R13-1 로 바뀌었다. |
 | [`hwp_table_parser_20261013.md`](hwp_table_parser_20261013.md) | active | 기타 | 2026-10-13 | - | - |
 | [`hwp_threshold_reaudit_20261020.md`](hwp_threshold_reaudit_20261020.md) | active | 품질·CI | 2026-10-20 | - | - |
 | [`hwp_threshold_reaudit_20261021_candidates.md`](hwp_threshold_reaudit_20261021_candidates.md) | active | 품질·CI | 2026-10-21 | - | - |
@@ -255,6 +322,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`hwp_threshold_reaudit_20261021_regime.md`](hwp_threshold_reaudit_20261021_regime.md) | active | 품질·CI | 2026-10-21 | - | - |
 | [`iiac_51_notice_check_20261117.md`](iiac_51_notice_check_20261117.md) | active | 품질·CI | 2026-11-17 | - | - |
 | [`iiac_tech_criteria_version_20261116.md`](iiac_tech_criteria_version_20261116.md) | active | 기타 | 2026-11-16 | - | - |
+| [`incheon_general_lwlt_mismatch_20261208.md`](incheon_general_lwlt_mismatch_20261208.md) | active | 기타 | 2026-12-08 | - | - |
 | [`incheon_predecessor_pass_score_20261019.md`](incheon_predecessor_pass_score_20261019.md) | active | 모델·예측 | 2026-10-19 | - | - |
 | [`industry_license_code_official_check_20261204.md`](industry_license_code_official_check_20261204.md) | active | 품질·CI | 2026-12-04 | - | - |
 | [`inst_band_mismatch_13_20261107.md`](inst_band_mismatch_13_20261107.md) | active | 모델·예측 | 2026-11-07 | - | - |
@@ -279,9 +347,14 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`intraday_collect_20261116.md`](intraday_collect_20261116.md) | active | 인프라·데이터 | 2026-11-16 | - | - |
 | [`intraday_live_check_20261117.md`](intraday_live_check_20261117.md) | active | 품질·CI | 2026-11-17 | - | - |
 | [`jeonnam_1075_blocked_50_20261115.md`](jeonnam_1075_blocked_50_20261115.md) | active | 기타 | 2026-11-15 | - | - |
+| [`jev_stage0_hold_review_20261206.md`](jev_stage0_hold_review_20261206.md) | active | 품질·CI | 2026-12-06 | - | - |
 | [`jngj_annex_choice_20261115.md`](jngj_annex_choice_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`jngj_boundary_recheck_20261017.md`](jngj_boundary_recheck_20261017.md) | active | 품질·CI | 2026-10-17 | - | - |
 | [`jngj_predecessor_apply_20261017.md`](jngj_predecessor_apply_20261017.md) | active | 기타 | 2026-10-17 | - | - |
+| [`judge_core4_fp9_20261220.md`](judge_core4_fp9_20261220.md) | active | 기타 | 2026-12-20 | - | 명시 기준 인용이 상투 음성 문단보다 우선하게 하여 대상 9건 전이 확인. 전체 판정 비교 24,530건 전이 30건(대상 9, 대상 밖 21)과 도구별 비교 차이 기록 |
+| [`judge_hold_candidate_fallback_20261207.md`](judge_hold_candidate_fallback_20261207.md) | active | 기타 | 2026-12-07 | - | - |
+| [`judge_hold_no_signal_27_20261207.md`](judge_hold_no_signal_27_20261207.md) | active | 기타 | 2026-12-07 | - | 코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열) |
+| [`judge_price_cite_p1p2_20261218.md`](judge_price_cite_p1p2_20261218.md) | active | 모델·예측 | 2026-12-18 | - | 적격심사 문장 안의 최저가격 오탐 9건을 가격 단독 확정에서 제외하고, 준용 문장 안의 행정안전부 기준 후보를 제외. 동일 기준일 전체 판정 비교 결과를 포함 |
 | [`jungyong_claim_audit_20261115.md`](jungyong_claim_audit_20261115.md) | active | 품질·CI | 2026-11-15 | - | - |
 | [`kac_annex_3_2_register_20261017.md`](kac_annex_3_2_register_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`kac_partial_followup_20261015.md`](kac_partial_followup_20261015.md) | active | 기타 | 2026-10-15 | - | - |
@@ -315,6 +388,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`local_10eok_lwlt_sources_20261006.md`](local_10eok_lwlt_sources_20261006.md) | active | 기타 | 2026-10-06 | - | - |
 | [`local_academic_band_apply_20261017.md`](local_academic_band_apply_20261017.md) | active | 모델·예측 | 2026-10-17 | - | - |
 | [`local_annex_30_regression_20261107.md`](local_annex_30_regression_20261107.md) | active | 기타 | 2026-11-07 | - | - |
+| [`local_annex_edition_mapping_audit_20261208.md`](local_annex_edition_mapping_audit_20261208.md) | active | 품질·CI | 2026-12-08 | - | - |
 | [`local_annex_reread_20261015.md`](local_annex_reread_20261015.md) | active | 기타 | 2026-10-15 | - | - |
 | [`local_entity_69_citation_check_20261106.md`](local_entity_69_citation_check_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
 | [`local_entity_a_route_regression_20261106.md`](local_entity_a_route_regression_20261106.md) | active | 기타 | 2026-11-06 | - | - |
@@ -338,10 +412,14 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`m7_auto_approve_sandbox_design_20261012.md`](m7_auto_approve_sandbox_design_20261012.md) | active | 기타 | 2026-10-12 | - | - |
 | [`manual_eval_extraction_pilot_20261106.md`](manual_eval_extraction_pilot_20261106.md) | active | 기타 | 2026-11-06 | - | - |
 | [`manual_eval_input_apply_20261017.md`](manual_eval_input_apply_20261017.md) | active | 기타 | 2026-10-17 | - | - |
+| [`manual_eval_reclass_pin_20261207.md`](manual_eval_reclass_pin_20261207.md) | active | 기타 | 2026-12-07 | - | - |
+| [`manual_eval_rule_key_precision_20261208.md`](manual_eval_rule_key_precision_20261208.md) | active | 품질·CI | 2026-12-08 | - | - |
 | [`manual_reclass_evidence_20261203.md`](manual_reclass_evidence_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`measurement_triple_20260824.md`](measurement_triple_20260824.md) | active | 성능·측정 | 2026-08-24 | - | - |
 | [`meili_ranking_sort_first_20261124.md`](meili_ranking_sort_first_20261124.md) | active | KB·RAG | 2026-11-24 | - | - |
+| [`meili_volume_audit_20261222.md`](meili_volume_audit_20261222.md) | active | KB·RAG | 2026-12-22 | - | 재작업: CPU 단위 정정(25%=0.25코어, 14코어 VM), API 통계(databaseSize 24.30GB·used 18.29GB·문서 8,519,257·대기 0) 반영, 소량 증분 색인 지연 원인(prefixSearch indexingTime·word prefix 후처리 91.3%) 절과 원인별 개선안 표 추가 |
 | [`member_recommended_price_20261116.md`](member_recommended_price_20261116.md) | active | 모델·예측 | 2026-11-16 | - | - |
+| [`merge_wait_breakdown_20261221.md`](merge_wait_breakdown_20261221.md) | active | 기타 | 2026-12-21 | - | - |
 | [`method_cross_check_regression_20261107.md`](method_cross_check_regression_20261107.md) | active | 품질·CI | 2026-11-07 | - | - |
 | [`method_name_mismatch_trace_20261107.md`](method_name_mismatch_trace_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`mnd_partial_followup_20261015.md`](mnd_partial_followup_20261015.md) | active | 기타 | 2026-10-15 | - | - |
@@ -421,6 +499,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`qual_missing_sources_20261007.md`](qual_missing_sources_20261007.md) | active | 기타 | 2026-10-07 | - | - |
 | [`qual_missing_sources_retry_20261106.md`](qual_missing_sources_retry_20261106.md) | active | 기타 | 2026-11-06 | - | - |
 | [`qualification_badge_regime_20261109.md`](qualification_badge_regime_20261109.md) | active | 기타 | 2026-11-09 | - | - |
+| [`qualification_institution_criteria_freq_20261207.md`](qualification_institution_criteria_freq_20261207.md) | active | 기타 | 2026-12-07 | - | - |
 | [`quant_band_base_amount_fallback_20261003.md`](quant_band_base_amount_fallback_20261003.md) | active | 모델·예측 | 2026-10-03 | - | - |
 | [`query_latency_breakdown.md`](query_latency_breakdown.md) | active | 성능·측정 | 2026-08-22 | - | - |
 | [`query_rag_latency_instrumentation.md`](query_rag_latency_instrumentation.md) | active | 성능·측정 | 2026-08-22 | - | - |
@@ -432,14 +511,17 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`rag_segment_harness_20260823.md`](rag_segment_harness_20260823.md) | active | KB·RAG | 2026-08-23 | - | - |
 | [`rag_segment_metrics_20260828.md`](rag_segment_metrics_20260828.md) | active | KB·RAG | 2026-08-28 | - | - |
 | [`rag_segments_measure_20260823.md`](rag_segments_measure_20260823.md) | active | 성능·측정 | 2026-08-23 | - | - |
+| [`rag_stats_warm_memory_20261222.md`](rag_stats_warm_memory_20261222.md) | active | 성능·측정 | 2026-12-22 | - | - |
 | [`rag_structured_sql_coldstart_20260830.md`](rag_structured_sql_coldstart_20260830.md) | active | KB·RAG | 2026-08-30 | - | - |
 | [`read_path_ab_confirmation_20260919.md`](read_path_ab_confirmation_20260919.md) | active | 기타 | 2026-09-19 | - | - |
 | [`read_path_concurrency_20260918.md`](read_path_concurrency_20260918.md) | active | 기타 | 2026-09-18 | - | - |
 | [`read_path_g3_rescan_20260920.md`](read_path_g3_rescan_20260920.md) | active | 기타 | 2026-09-20 | - | - |
 | [`reclass_f2_refetch_candidates_r11_20261204.md`](reclass_f2_refetch_candidates_r11_20261204.md) | active | 기타 | 2026-12-04 | - | - |
+| [`reclass_gold_errors_20261221.md`](reclass_gold_errors_20261221.md) | active | 기타 | 2026-12-21 | - | - |
 | [`reclass_judge_precision_20261203.md`](reclass_judge_precision_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_missing_notice_sources_20261203.md`](reclass_missing_notice_sources_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_negative_quote_audit_r9_20261203.md`](reclass_negative_quote_audit_r9_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
+| [`reclass_nosignal_meta_20261221.md`](reclass_nosignal_meta_20261221.md) | active | 기타 | 2026-12-21 | - | 원문 신호 없는 22건의 DB 메타데이터를 조사했다. 19건은 낙030009 수의시담+수의계약+전자시담+낙찰하한율 없음으로 비적격 방향이나 양성 R26BK01308849_000 이 같은 메타데이터라 채택 불가, 낙030002 1건도 양성 R26BK01827762_000 과 충돌한다. 낙030029 1건만 양성 충돌이 없으나 4개 업종 30.3%의 넓은 계열이고 기존 method family 차단과 중복이며, 낙030022 1건은 비적격 신호가 없다. |
 | [`reclass_other_method_codes_20261203.md`](reclass_other_method_codes_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_r14_user_gold_20261204.md`](reclass_r14_user_gold_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`reclass_r7_remaining_undetermined_20261203.md`](reclass_r7_remaining_undetermined_20261203.md) | active | 기타 | 2026-12-03 | - | - |
@@ -794,6 +876,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`token_saving_cmd_ab_20261113.md`](token_saving_cmd_ab_20261113.md) | active | 기타 | 2026-11-13 | - | - |
 | [`token_saving_tools_ab_20261111.md`](token_saving_tools_ab_20261111.md) | active | 기타 | 2026-11-11 | - | - |
 | [`trust_lock_hardening_20260823.md`](trust_lock_hardening_20260823.md) | active | 기타 | 2026-08-23 | - | - |
+| [`ui_unslop_diag_20261213.md`](ui_unslop_diag_20261213.md) | active | 프론트엔드 | 2026-12-13 | - | - |
 | [`unregistered_quant_criteria_survey_20261203.md`](unregistered_quant_criteria_survey_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`vector_metadata_prefilter_verdict_20260901.md`](vector_metadata_prefilter_verdict_20260901.md) | active | 기각·대안 | 2026-09-01 | - | - |
 | [`vector_segment_optimization_20260830.md`](vector_segment_optimization_20260830.md) | active | KB·RAG | 2026-08-30 | - | - |

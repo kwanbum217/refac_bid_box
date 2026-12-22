@@ -2,7 +2,8 @@
 
 > **작성일**: 2026-07-31
 > **정정일**: 2026-09-02
-> **버전**: v1.4.0
+> **수정일**: 2026-12-23
+> **버전**: v1.5.0
 > **상태**: Phase 0~6 완료 / Phase 7 컷오버 보류
 > **적용 범위**: `bid_box` (Django) → `refac_bid_box` (FastAPI + SSR/HTMX) 전환
 
@@ -31,8 +32,14 @@ docs/
 ├── ops/
 ├── analysis/
 ├── handoff/
+├── archive/
 └── changelogs/
 ```
+
+## 보관 문서 (archive/)
+
+`docs/archive/` 는 지난 기록을 삭제하지 않고 옮겨 둔 보관소입니다. 인수인계는 `archive/handoff/YYYY-MM/`, 운영·판정 정리 문서는 `archive/ops/` 에 둡니다.
+저장소 루트 `.ignore` 에 `docs/archive/` 를 적어 두어 ripgrep 계열 AI 도구의 기본 검색에서 제외합니다. 보관 문서가 필요하면 이 인덱스의 경로로 직접 엽니다.
 
 ---
 
@@ -192,8 +199,8 @@ docs/
 | Orca 오케스트레이션 실행 지침 | [`orca_orchestration_playbook.md`](ops/orca_orchestration_playbook.md) | 다중 섹션 병렬 운영 절차. 작업 분해, 모델·effort 배정, 감독, 접합부 검증, 함정 12건 |
 | 에이전트 워커 기동 참조 | [`agent_worker_launch_reference.md`](ops/agent_worker_launch_reference.md) | 제공자별 기동 경로와 모델 ID, 오해하기 쉬운 신호, `worker-start` 차단 시 inject 우회. **기동 불가 판정 전에 필독** |
 | Arq 임계값 도출 및 Provenance | [`arq_threshold_provenance_20260823.md`](ops/arq_threshold_provenance_20260823.md) | Arq 처리량/P95/실패율 게이트 임계값 도출 근거 및 provenance 규약 |
-| Arq 브랜치 잔존 파일 회수 판정 | [`arq_branch_file_triage_20260814.md`](ops/arq_branch_file_triage_20260814.md) | integrate/arq-worker-cutover 고유 파일 4건, 전량 폐기 권고 |
-| Codex 라우팅 브랜치 판정 | [`codex_task_routing_branch_verdict_20260814.md`](ops/codex_task_routing_branch_verdict_20260814.md) | feat/codex-task-routing 고유 파일 17건, 전량 폐기 권고 |
+| Arq 브랜치 잔존 파일 회수 판정 | [`arq_branch_file_triage_20260814.md`](archive/ops/arq_branch_file_triage_20260814.md) | (보관) integrate/arq-worker-cutover 고유 파일 4건, 전량 폐기 권고 |
+| Codex 라우팅 브랜치 판정 | [`codex_task_routing_branch_verdict_20260814.md`](archive/ops/codex_task_routing_branch_verdict_20260814.md) | (보관) feat/codex-task-routing 고유 파일 17건, 전량 폐기 권고 |
 | 호스트 DB 이중화 제거 | [`db_dedup_host_container_20260809.md`](ops/db_dedup_host_container_20260809.md) | 호스트 MariaDB 3307 -> MySQL 8 Docker 3306 통일, 무손실 대조 포함 |
 | 깊은 페이지 지연 개선 | [`deep_page_pagination_20260811.md`](ops/deep_page_pagination_20260811.md) | 도달 가능 페이지 상한(1000) 도입, page=100000 TTFB 1156ms -> 4ms |
 | 환경변수 명세 | [`environment_variables.md`](ops/environment_variables.md) | 모든 환경변수의 단일 명세, 키명·용도·기본값 기록 |
@@ -214,9 +221,9 @@ docs/
 | 프록시 지표 원장 규약 | [`orca_v2_metrics_ledger.md`](ops/orca_v2_metrics_ledger.md) | append-only 원장 정의와 인터프리터 사용법 |
 | 프록시 지표 원시 데이터 | [`orca_v2_metrics_ledger.jsonl`](ops/orca_v2_metrics_ledger.jsonl) | Dispatch마다 누적하는 원장 원시 JSONL |
 | Reviewer 계층 첫 실행 | [`orca_v2_reviewer_plane_20260815.md`](ops/orca_v2_reviewer_plane_20260815.md) | Builder->Reviewer->Coordinator 구조 실사용, pass를 검토 축소 근거로 못 씀 |
-| Reviewer 감도 시험 | [`orca_v2_reviewer_sensitivity_20260815.md`](ops/orca_v2_reviewer_sensitivity_20260815.md) | 체크리스트 계약 효과와 모델 효과 분리, 계약이 실효 |
+| Reviewer 감도 시험 | [`orca_v2_reviewer_sensitivity_20260815.md`](archive/ops/orca_v2_reviewer_sensitivity_20260815.md) | (보관) 체크리스트 계약 효과와 모델 효과 분리, 계약이 실효 |
 | v2 런타임 스모크·부트스트랩 | [`orca_v2_runtime_smoke_20260815.md`](ops/orca_v2_runtime_smoke_20260815.md) | 5대 CLI 부트스트랩 문자 수 실측 (T6) |
-| 게이트 규약·브랜치 감사 | [`phase7_gate_and_stale_branch_audit_20260814.md`](ops/phase7_gate_and_stale_branch_audit_20260814.md) | 성능 게이트 표본 수 규약 구멍 4건, 미병합 브랜치 판정 |
+| 게이트 규약·브랜치 감사 | [`phase7_gate_and_stale_branch_audit_20260814.md`](archive/ops/phase7_gate_and_stale_branch_audit_20260814.md) | (보관) 성능 게이트 표본 수 규약 구멍 4건, 미병합 브랜치 판정 |
 | Phase 7 레이턴시 재검증 | [`phase7_latency_recheck_20260813.md`](ops/phase7_latency_recheck_20260813.md) | SSE 게이트 통과, 예측 API 목표 실패 (후속 실측 포함) |
 | 예측 GC 후보 설계 | [`phase8_predict_gc_candidates_20260814.md`](ops/phase8_predict_gc_candidates_20260814.md) | freeze·threshold·batch-disable 세 후보 정의와 채택 기준 |
 | 예측 GC 채택 판정 | [`phase8_predict_gc_verdict_20260814.md`](ops/phase8_predict_gc_verdict_20260814.md) | freeze 채택, threshold 보류, batch-disable 기각 |
@@ -257,7 +264,7 @@ docs/
 2. [`context/CURRENT_STATE.md`](context/CURRENT_STATE.md) (현재 프로젝트 운영 상태 단일 진실 원천)
 3. 관련 프로토콜 및 ADR ([`ops/latency_gate_protocol.md`](ops/latency_gate_protocol.md), [`design/FRONTEND_DECISION.md`](design/FRONTEND_DECISION.md), [`design/REFACTORING_DESIGN.md`](design/REFACTORING_DESIGN.md))
 4. 최신 실측 증거 ([`analysis/`](analysis/), [`ops/`](ops/) 최신 보고서)
-5. 과거 인수인계 및 작업 이력 ([`handoff/`](handoff/))
+5. 과거 인수인계 및 작업 이력 ([`handoff/`](handoff/), [`archive/`](archive/))
 
 ---
 

@@ -232,7 +232,7 @@ c4 는 게이트 실패가 아닙니다. **`OLLAMA_NUM_PARALLEL` 미설정으로
 
 ### 9.2 `feat/codex-task-routing` 판정 완료 — 전량 폐기
 
-근거는 [`../ops/codex_task_routing_branch_verdict_20260814.md`](../../../ops/codex_task_routing_branch_verdict_20260814.md)
+근거는 [`../ops/codex_task_routing_branch_verdict_20260814.md`](../../ops/codex_task_routing_branch_verdict_20260814.md)
 입니다. 고유 파일 17개 전량 회수 대상이 아니며 그중 2개는 병합 금지입니다.
 
 `codex-task-router` 스킬 9파일을 폐기하는 이유는 그 역할을 이 세션에 제정한

@@ -53,7 +53,7 @@
 | 동시 요청 | 유일 제약 INSERT. `IntegrityError` 면 롤백 후 이미 차감된 것으로 처리 | `src/app/models/copilot.py:167-175`, `src/app/services/copilot/entitlements.py:302-322` |
 | 무료 기능 | 원장에 쓰지 않고 항상 허용 | `src/app/services/copilot/entitlements.py:267-274` |
 | 차감 시점 | 인쇄 라우트는 카드 조립 전, PDF 라우트는 PDF 생성 전에 차감한다 | `src/app/api/ui.py:508-516`, `:591-601` |
-| 부족 화면(인쇄) | 리포트 본문 대신 `quota_blocked` 안내를 렌더한다 | `src/app/api/ui.py:517-526`, `src/app/templates/bids/strategy_print.html:280-286` |
+| 부족 화면(인쇄) | 리포트 본문 대신 `quota_blocked` 안내를 렌더한다 | `src/app/api/ui.py`, `src/app/templates/bids/notice_report_blocked.html` |
 | 부족 응답(PDF) | 403 과 "이번 달 사용량을 모두 사용했습니다" 문구 | `src/app/api/ui.py:597-606` |
 | 마이페이지 | 이번 달 `used / quota` 막대만 보여 준다 | `src/app/api/ui.py:788-790`, `src/app/templates/accounts/mypage.html:51-67` |
 | 관리자 부여 | CLI 스크립트가 기본 dry-run, `--execute` 일 때 `grant_entitlement` 호출 | `scripts/copilot_grant_entitlement.py:69-109`, `src/app/services/copilot/entitlements.py:158-190` |
@@ -235,14 +235,14 @@ flowchart TD
 
 | 화면 | 현재 | 1차 |
 | --- | --- | --- |
-| 인쇄 `strategy_print.html` | `quota_blocked` 이면 이용권 N/M 안내만 표시(`:280-286`) | 이용권이 부족하고 크레딧도 부족하면 "이번 달 이용량 N/M, 보유 크레딧 K개, 필요 1개"와 마이페이지 링크를 표시한다. 크레딧이 있으면 정상 리포트를 보여 준다 |
+| 인쇄 `notice_report_blocked.html` | `quota_blocked` 이면 이용권 N/M 안내만 표시 | 이용권이 부족하고 크레딧도 부족하면 "이번 달 이용량 N/M, 보유 크레딧 K개, 필요 1개"와 마이페이지 링크를 표시한다. 크레딧이 있으면 정상 리포트를 보여 준다 |
 | PDF 라우트 | 403 + 이용권 문구(`src/app/api/ui.py:597-606`) | 403 을 유지하되 문구에 보유 크레딧과 필요 수량을 넣는다. 결제 페이지가 없으므로 "관리자에게 크레딧 지급을 요청" 안내로 끝낸다 |
 | 마이페이지 | 이용권 막대만(`mypage.html:51-67`) | 이용권 막대 아래에 "보유 크레딧 N개"와 최근 10건 내역(일시, 증감, 사유, 공고번호)을 추가한다 |
 
 바꿀 파일:
 
 - `src/app/api/ui.py`: 인쇄·PDF 라우트의 `preview`/`consume` 순서, 부족 문맥, 마이페이지 크레딧 문맥
-- `src/app/templates/bids/strategy_print.html`: 부족 안내에 크레딧 값 추가
+- `src/app/templates/bids/notice_report_blocked.html`: 부족 안내에 크레딧 값 추가
 - `src/app/templates/accounts/mypage.html`: 크레딧 카드와 내역 표 추가
 
 ### 3.6 생성 실패와 환원
@@ -309,7 +309,7 @@ flowchart TD
 | 설정 | `.env.example` | `COPILOT_CREDITS_ENABLED=false` 추가 |
 | API | `src/app/api/v1/copilot.py` | staff 지급·조회·조정 엔드포인트 |
 | 화면 | `src/app/api/ui.py` | 인쇄·PDF 차감 순서, 부족 문맥, 마이페이지 크레딧 문맥 |
-| 화면 | `src/app/templates/bids/strategy_print.html` | 부족 안내에 크레딧 표시 |
+| 화면 | `src/app/templates/bids/notice_report_blocked.html` | 부족 안내에 크레딧 표시 |
 | 화면 | `src/app/templates/accounts/mypage.html` | 잔액·내역 카드 |
 | 운영 | `scripts/copilot_grant_credits.py` | 신규. 기본 dry-run |
 | 시험 | `tests/test_copilot_credits_20261203.py` | 신규. 원장·서비스 |
@@ -319,7 +319,7 @@ flowchart TD
 | 시험 | `tests/test_g1_schema_signature.py` | 신규 모델을 서명 대상에 추가 |
 | 시험 | `tests/test_openg_results_collector.py` | `LATER_TABLES` 에 신규 테이블 추가 |
 | 시험 | `tests/test_copilot_usage_wiring_20261201.py` | 부족 문구·마이페이지 크레딧 단언 보강 |
-| 시험 | `tests/test_copilot_pdf_report_20261201.py` | 403 문구에 크레딧 값 반영 |
+| 시험 | `tests/test_copilot_credit_wiring_20261203.py` | 403 문구에 크레딧 값 반영 |
 
 ---
 
@@ -401,9 +401,9 @@ flowchart LR
 
 | 항목 | 내용 |
 | --- | --- |
-| 범위 파일 | `src/app/services/copilot/entitlements.py`, `src/app/api/ui.py`, `src/app/templates/bids/strategy_print.html`, `src/app/templates/accounts/mypage.html`, `tests/test_copilot_credit_wiring_20261203.py`, `tests/test_copilot_usage_wiring_20261201.py`, `tests/test_copilot_pdf_report_20261201.py` |
+| 범위 파일 | `src/app/services/copilot/entitlements.py`, `src/app/api/ui.py`, `src/app/templates/bids/notice_report_blocked.html`, `src/app/templates/accounts/mypage.html`, `tests/test_copilot_credit_wiring_20261203.py`, `tests/test_copilot_usage_wiring_20261201.py`, `tests/test_copilot_credit_e2e_20261203.py` |
 | 마이그레이션 | 없음 |
-| 시험 | `tests/test_copilot_credit_wiring_20261203.py`, 기존 `tests/test_copilot_usage_wiring_20261201.py`, `tests/test_copilot_pdf_report_20261201.py`, `tests/test_copilot_entitlements_20261201.py` |
+| 시험 | `tests/test_copilot_credit_wiring_20261203.py`, 기존 `tests/test_copilot_usage_wiring_20261201.py`, `tests/test_copilot_credit_e2e_20261203.py`, `tests/test_copilot_entitlements_20261201.py` |
 | 수용 기준 | 이용권 한도가 남아 있으면 크레딧 행이 생기지 않는다. 이용권이 부족하고 잔액이 있으면 크레딧 1행만 생긴다. 둘 다 부족하면 기존 `quota_exceeded` 와 크레딧 값이 함께 돌아온다. 같은 공고 인쇄+PDF 는 1행이다. 생성 예외 시 원장 행이 0건이다. 마이페이지에 잔액과 최근 내역이 보인다 |
 | 겹치는 파일 | `entitlements.py`·`ui.py`·템플릿은 C2 만 쓴다. C3 는 `api/v1/copilot.py` 만 쓴다 |
 
