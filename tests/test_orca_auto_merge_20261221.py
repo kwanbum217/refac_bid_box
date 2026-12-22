@@ -517,8 +517,11 @@ def test_latest_rework_capsule_branch_is_used(tmp_path, clean_env, monkeypatch):
 
     payload, _ = _run(clean_env, repo, db_path)
 
-    assert calls == ["kwanbum217/rework-branch"]
-    assert payload["candidates"][0]["builder_task_id"] == "task_builder2"
+    assert calls == []
+    assert payload["merged"] == []
+    assert payload["candidates"][0]["builder_task_id"] is None
+    assert payload["candidates"][0]["reason"] == "rework_unreviewed"
+    assert any(item["reason"] == "rework_unreviewed" for item in payload["skipped"])
 
 
 def test_cleanup_pending_exit_code_3_is_success_and_continues(tmp_path, clean_env, monkeypatch):

@@ -64,6 +64,16 @@ JUDGE_RULE_PATHS = (
 JUDGE_RULE_PREFIXES = ("src/app/services/judge/",)
 
 COMPLETED_STATUSES = {"completed", "done"}
+IN_PROGRESS_STATUSES = {
+    "ready",
+    "pending",
+    "dispatched",
+    "blocked",
+    "running",
+    "in_progress",
+    "in-progress",
+    "queued",
+}
 CI_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 MERGE_CHAIN_TIMEOUT = 7200
 
@@ -485,7 +495,7 @@ def release_lock(handle: Any | None) -> None:
         handle.close()
 
 
-def _completed_tasks(db_path: Path, run_id: str) -> list[dict[str, Any]]:
+def _tasks(db_path: Path, run_id: str) -> list[dict[str, Any]]:
     if not db_path.exists():
         raise AutoMergeError(f"Orca DB 가 없습니다: {db_path}")
     uri = f"file:{db_path}?mode=ro"
@@ -501,9 +511,12 @@ def _completed_tasks(db_path: Path, run_id: str) -> list[dict[str, Any]]:
             raise AutoMergeError(f"Orca tasks 조회 실패: {exc}") from exc
     finally:
         conn.close()
+    return [dict(row) for row in rows]
+
+
+def _completed_tasks(db_path: Path, run_id: str) -> list[dict[str, Any]]:
     tasks: list[dict[str, Any]] = []
-    for row in rows:
-        task = dict(row)
+    for task in _tasks(db_path, run_id):
         status = str(task.get("status") or "").strip().lower()
         if status not in COMPLETED_STATUSES:
             continue
@@ -673,21 +686,220 @@ def review_skip_reason(verdict: str, violations: list[str]) -> str:
     return f"review_verdict_{verdict or 'unknown'}"
 
 
-def parent_task_id(task: dict[str, Any]) -> str | None:
+def _task_deps(task: dict[str, Any]) -> list[str]:
+    raw = task.get("deps")
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        items = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = [part for part in re.split(r"[,\s]+", text) if part]
+        items = parsed if isinstance(parsed, list) else [parsed]
+    deps: list[str] = []
+    for item in items:
+        value = str(item or "").strip()
+        if value.startswith("task_") and value not in deps:
+            deps.append(value)
+    return deps
+
+
+def _resolve_parent_task(
+    task: dict[str, Any],
+    role: str = "",
+    capsule_text: str = "",
+) -> tuple[str | None, bool, set[str]]:
     task_id = str(task.get("id") or "")
     title = str(task.get("task_title") or task.get("display_name") or "")
     spec = str(task.get("spec") or "")
-    match = re.search(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", title)
-    if match and match.group(1) != task_id:
-        return match.group(1)
-    match = re.search(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", spec)
-    if match and match.group(1) != task_id:
-        return match.group(1)
+    explicit: set[str] = set()
+    for source in (title, spec):
+        for match in re.finditer(r"재작업\s*(?::|\uff1a)\s*(task_[A-Za-z0-9]+)", source):
+            explicit.add(match.group(1))
     for rel in _capsule_dirs_from_spec(spec):
         match = re.search(r"/capsules/(task_[A-Za-z0-9]+)_rework/capsule\.yaml$", rel)
-        if match and match.group(1) != task_id:
-            return match.group(1)
-    return None
+        if match:
+            explicit.add(match.group(1))
+    if capsule_text:
+        for match in re.finditer(
+            r"이전\s*시도\s*\(\s*(?:task_id\s*:\s*)?(task_[A-Za-z0-9]+)\s*\)",
+            capsule_text,
+        ):
+            explicit.add(match.group(1))
+    explicit.discard(task_id)
+    deps = [dep for dep in _task_deps(task) if dep != task_id]
+    if role == "reviewer":
+        return None, False, set()
+    if explicit:
+        if len(explicit) != 1:
+            return None, True, explicit | set(deps)
+        parent = next(iter(explicit))
+        if deps and set(deps) != {parent}:
+            return None, True, explicit | set(deps)
+        return parent, False, set()
+    if deps:
+        if len(deps) == 1:
+            return deps[0], False, set()
+        return None, True, set(deps)
+    return None, False, set()
+
+
+def parent_task_id(task: dict[str, Any]) -> str | None:
+    parent, _, _ = _resolve_parent_task(task)
+    return parent
+
+
+def _task_meta(
+    repo: Path,
+    tasks: list[dict[str, Any]],
+    worktrees: list[Path],
+) -> dict[str, dict[str, Any]]:
+    meta: dict[str, dict[str, Any]] = {}
+    for task in tasks:
+        task_id = str(task.get("id") or "")
+        if not task_id:
+            continue
+        capsule_file = find_capsule_file(repo, task, worktrees)
+        capsule_text = _read_text(capsule_file) if capsule_file else ""
+        role = (parse_capsule_scalar(capsule_text, "role") or "").strip().lower()
+        target = (parse_capsule_scalar(capsule_text, "review_target_task_id") or "").strip()
+        if not role and target:
+            role = "reviewer"
+        meta[task_id] = {
+            "role": role,
+            "review_target_task_id": target or None,
+            "capsule_file": capsule_file,
+            "capsule_text": capsule_text,
+        }
+    return meta
+
+
+def _lineage_maps(
+    tasks_by_id: dict[str, dict[str, Any]],
+    meta: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    parents: dict[str, str | None] = {}
+    ambiguous: dict[str, set[str]] = {}
+    unresolved: set[str] = set()
+    for task_id, task in tasks_by_id.items():
+        info = meta.get(task_id) or {}
+        parent, is_ambiguous, candidates = _resolve_parent_task(
+            task,
+            str(info.get("role") or ""),
+            str(info.get("capsule_text") or ""),
+        )
+        if is_ambiguous:
+            ambiguous[task_id] = set(candidates)
+            parents[task_id] = None
+            unresolved.add(task_id)
+            continue
+        if parent and parent not in tasks_by_id:
+            ambiguous[task_id] = {parent}
+            parents[task_id] = None
+            unresolved.add(task_id)
+            continue
+        parents[task_id] = parent
+    roots: dict[str, str] = {}
+    for task_id in tasks_by_id:
+        current: str | None = task_id
+        seen: set[str] = set()
+        root: str | None = None
+        bad = False
+        while current:
+            if current in seen or current in ambiguous:
+                bad = True
+                break
+            seen.add(current)
+            parent = parents.get(current)
+            if not parent:
+                root = current
+                break
+            if parent not in tasks_by_id:
+                bad = True
+                break
+            current = parent
+        if bad or root is None:
+            unresolved.add(task_id)
+        else:
+            roots[task_id] = root
+    return {
+        "parents": parents,
+        "ambiguous": ambiguous,
+        "roots": roots,
+        "unresolved": unresolved,
+    }
+
+
+def _is_in_progress(task: dict[str, Any]) -> bool:
+    status = str(task.get("status") or "").strip().lower()
+    return status in IN_PROGRESS_STATUSES
+
+
+def _lineage_review_status(
+    task_id: str,
+    tasks_by_id: dict[str, dict[str, Any]],
+    meta: dict[str, dict[str, Any]],
+    maps: dict[str, Any],
+) -> dict[str, Any]:
+    roots = maps["roots"]
+    unresolved = maps["unresolved"]
+    ambiguous = maps["ambiguous"]
+    root_id = roots.get(task_id)
+    if not root_id or task_id in unresolved:
+        return {"reason": "lineage_unresolved", "root_id": None, "lineage_ids": set()}
+    lineage_ids = {tid for tid, root in roots.items() if root == root_id}
+    if any(tid in unresolved for tid in lineage_ids):
+        return {"reason": "lineage_unresolved", "root_id": root_id, "lineage_ids": lineage_ids}
+    for candidates in ambiguous.values():
+        if candidates & lineage_ids:
+            return {"reason": "lineage_unresolved", "root_id": root_id, "lineage_ids": lineage_ids}
+    if any(_is_in_progress(tasks_by_id[tid]) for tid in lineage_ids):
+        return {"reason": "rework_in_progress", "root_id": root_id, "lineage_ids": lineage_ids}
+    completed = [
+        tasks_by_id[tid]
+        for tid in lineage_ids
+        if str(tasks_by_id[tid].get("status") or "").strip().lower() in COMPLETED_STATUSES
+    ]
+    if not completed:
+        return {"reason": "builder_task_missing", "root_id": root_id, "lineage_ids": lineage_ids}
+    latest = max(completed, key=_task_sort_key)
+    latest_id = str(latest.get("id") or "")
+    if latest_id != task_id:
+        return {
+            "reason": "rework_unreviewed",
+            "root_id": root_id,
+            "lineage_ids": lineage_ids,
+            "latest_builder_id": latest_id,
+        }
+    for other_id, other in tasks_by_id.items():
+        if not _is_in_progress(other):
+            continue
+        info = meta.get(other_id) or {}
+        role = str(info.get("role") or "")
+        target = str(info.get("review_target_task_id") or "")
+        if role != "reviewer" and not target:
+            continue
+        if target and (target in lineage_ids or roots.get(target) == root_id):
+            return {"reason": "review_in_progress", "root_id": root_id, "lineage_ids": lineage_ids}
+        if not target:
+            deps = set(_task_deps(other))
+            if deps & lineage_ids:
+                return {
+                    "reason": "review_in_progress",
+                    "root_id": root_id,
+                    "lineage_ids": lineage_ids,
+                }
+    return {
+        "reason": None,
+        "root_id": root_id,
+        "lineage_ids": lineage_ids,
+        "latest_builder_id": latest_id,
+    }
 
 
 def root_builder_id(tasks_by_id: dict[str, dict[str, Any]], task_id: str) -> str:
@@ -830,6 +1042,7 @@ def _run_batch_merge_chain_step(
     remote: str = "origin",
     verify_commands: tuple[str, ...] = (DEFAULT_VERIFY,),
     archive_cache: bool = True,
+    expected_head: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if not batch_plan.get("executed"):
         candidates = batch_plan.get("candidates") or []
@@ -852,6 +1065,9 @@ def _run_batch_merge_chain_step(
             capsule = item.get("capsule")
             if capsule:
                 argv.extend(["--batch-capsule", f"{item['branch']}={capsule}"])
+            expected_head = item.get("expected_head")
+            if expected_head:
+                argv.extend(["--expected-head", f"{item['branch']}={expected_head}"])
         for command in verify_commands:
             argv.extend(["--verify", command])
         if archive_cache:
@@ -906,7 +1122,12 @@ def _run_batch_merge_chain_step(
             if branch_results[name]["exit_code"] in SUCCESS_EXIT_CODES:
                 continue
             detail = str(skipped.get("detail") or skipped.get("reason") or "")
-            branch_results[name] = {"exit_code": 1, "detail": detail or "묶음 병합 제외"}
+            reason = str(skipped.get("reason") or "")
+            branch_results[name] = {
+                "exit_code": 1,
+                "detail": detail or "묶음 병합 제외",
+                "skipped_reason": reason or None,
+            }
         if isinstance(stopped, dict):
             name = str(stopped.get("branch") or "")
             detail = str(stopped.get("detail") or "")
@@ -927,9 +1148,14 @@ def _run_batch_merge_chain_step(
     }
     code = int(result.get("exit_code", 1))
     detail = str(result.get("detail", ""))
-    return subprocess.CompletedProcess(
+    proc = subprocess.CompletedProcess(
         argv, code, detail if code not in SUCCESS_EXIT_CODES else "", detail
     )
+    skipped_reason = result.get("skipped_reason")
+    if skipped_reason:
+        proc.merge_skipped_reason = str(skipped_reason)
+        proc.merge_skipped_detail = detail
+    return proc
 
 
 def run_merge_chain(
@@ -943,6 +1169,7 @@ def run_merge_chain(
     archive_cache: bool = True,
     capsule: str | None = None,
     batch_plan: dict[str, Any] | None = None,
+    expected_head: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if batch_plan is not None:
         return _run_batch_merge_chain_step(
@@ -953,6 +1180,7 @@ def run_merge_chain(
             remote=remote,
             verify_commands=verify_commands,
             archive_cache=archive_cache,
+            expected_head=expected_head,
         )
     script = repo / "scripts" / "orca_merge_chain.py"
     argv = [
@@ -975,8 +1203,10 @@ def run_merge_chain(
         argv.append("--archive-cache")
     if message:
         argv.extend(["--message", message])
+    if expected_head:
+        argv.extend(["--expected-head", f"{branch}={expected_head}"])
     try:
-        return subprocess.run(  # nosec B603 - 고정 토큰 목록으로 병합 체인을 실행합니다
+        proc = subprocess.run(  # nosec B603 - 고정 토큰 목록으로 병합 체인을 실행합니다
             argv,
             cwd=str(repo),
             capture_output=True,
@@ -987,6 +1217,21 @@ def run_merge_chain(
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(argv, EXIT_FAILURE, "", str(exc))
+    if proc.returncode in SUCCESS_EXIT_CODES:
+        try:
+            parsed = json.loads(proc.stdout or "{}")
+        except json.JSONDecodeError:
+            parsed = {}
+        if isinstance(parsed, dict):
+            for entry in parsed.get("skipped") or []:
+                if not isinstance(entry, dict) or entry.get("branch") != branch:
+                    continue
+                reason = str(entry.get("reason") or "")
+                if reason:
+                    proc.merge_skipped_reason = reason
+                    proc.merge_skipped_detail = str(entry.get("detail") or "")
+                    break
+    return proc
 
 
 def merge_chain_capsule(candidate: dict[str, Any]) -> str | None:
@@ -1341,15 +1586,22 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             return payload, EXIT_OK
 
         db_path = Path(args.orca_db).expanduser()
-        tasks = _completed_tasks(db_path, args.run_id)
-        tasks_by_id = {str(task.get("id") or ""): task for task in tasks}
+        all_tasks = _tasks(db_path, args.run_id)
+        tasks = [
+            task
+            for task in all_tasks
+            if str(task.get("status") or "").strip().lower() in COMPLETED_STATUSES
+        ]
+        tasks_by_id = {str(task.get("id") or ""): task for task in all_tasks}
         worktrees = worktree_paths(repo)
+        meta = _task_meta(repo, all_tasks, worktrees)
+        lineage_maps = _lineage_maps(tasks_by_id, meta)
         reviews = _collect_reviews(repo, tasks, worktrees)
 
         review_rows: list[dict[str, Any]] = []
         for review in reviews:
             target_id = review.get("target_task_id") or ""
-            root_id = root_builder_id(tasks_by_id, target_id) if target_id else ""
+            root_id = lineage_maps["roots"].get(target_id, "") if target_id else ""
             review["root_builder_task_id"] = root_id or None
             review_rows.append(
                 {
@@ -1420,7 +1672,32 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 )
                 continue
 
-            latest_builder_id = latest_lineage_task(tasks_by_id, target_id)
+            if target_id not in tasks_by_id:
+                candidate["reason"] = "builder_task_missing"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": None,
+                        "reason": "builder_task_missing",
+                    }
+                )
+                continue
+
+            lineage_status = _lineage_review_status(target_id, tasks_by_id, meta, lineage_maps)
+            lineage_reason = lineage_status.get("reason")
+            if lineage_reason:
+                candidate["reason"] = lineage_reason
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": None,
+                        "reason": lineage_reason,
+                        "review_target_task_id": target_id,
+                    }
+                )
+                continue
+
+            latest_builder_id = str(lineage_status.get("latest_builder_id") or target_id)
             builder_task = tasks_by_id.get(latest_builder_id) or tasks_by_id.get(target_id)
             if builder_task is None:
                 candidate["reason"] = "builder_task_missing"
@@ -1540,6 +1817,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                         "branch": item["branch"],
                         "message": item["message"],
                         "capsule": merge_chain_capsule(item["candidate"]),
+                        "expected_head": item["candidate"].get("branch_head"),
                     }
                     for item in pending_merges
                 ],
@@ -1558,6 +1836,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 "verify_commands": (DEFAULT_VERIFY,),
                 "archive_cache": True,
                 "capsule": merge_chain_capsule(candidate),
+                "expected_head": candidate.get("branch_head"),
             }
             if batch_plan is not None:
                 merge_kwargs["batch_plan"] = batch_plan
@@ -1569,7 +1848,20 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             candidate["merge_exit_code"] = int(proc.returncode)
             candidate["merge_message"] = message
             attempted_merge = True
-            if int(proc.returncode) in SUCCESS_EXIT_CODES:
+            skipped_reason = getattr(proc, "merge_skipped_reason", None)
+            if skipped_reason:
+                candidate["decision"] = "skipped"
+                candidate["reason"] = str(skipped_reason)
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": str(skipped_reason),
+                        "detail": getattr(proc, "merge_skipped_detail", ""),
+                        "expected_head": candidate.get("branch_head"),
+                    }
+                )
+            elif int(proc.returncode) in SUCCESS_EXIT_CODES:
                 candidate["decision"] = "merged"
                 candidate["cleanup_pending"] = int(proc.returncode) == EXIT_CLEANUP_PENDING
                 payload["merged"].append(
