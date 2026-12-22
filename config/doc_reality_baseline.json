@@ -1,0 +1,221 @@
+{
+  "version": 1,
+  "generated_by": "scripts/validate_doc_reality.py",
+  "waivers": [
+    {
+      "category": "compose_service",
+      "file": "docs/ops/secret_rotation_runbook.md",
+      "target": "meili"
+    },
+    {
+      "category": "compose_service",
+      "file": "docs/ops/secret_rotation_runbook.md",
+      "target": "web"
+    },
+    {
+      "category": "env_var",
+      "file": "docs/context/current_state_history.md",
+      "target": "GC_MODE"
+    },
+    {
+      "category": "env_var",
+      "file": "docs/design/REFACTORING_DESIGN.md",
+      "target": "AUTH_PASSWORD_VALIDATORS"
+    },
+    {
+      "category": "env_var",
+      "file": "docs/ops/environment_variables.md",
+      "target": "BIDBOX_DB_BACKEND"
+    },
+    {
+      "category": "make_target",
+      "file": "docs/ops/uvicorn_worker_scaling_candidate_20260813.md",
+      "target": "run"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/FRONTEND_DECISION.md",
+      "target": "config/urls.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/FRONTEND_DECISION.md",
+      "target": "src/app/templates/bids/dashboard.html"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/copilot_credit_plan_20261203.md",
+      "target": "src/app/templates/bids/strategy_print.html"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/copilot_credit_plan_20261203.md",
+      "target": "tests/test_copilot_pdf_report_20261201.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "data/external/employer_disclosures/"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "data/reference/employer_aliases.csv"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "scripts/load_employer_disclosures.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/api/v1/leads.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/models/employer_disclosures.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/services/employer_disclosure_loader.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/services/employer_leads.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/services/employer_leads_linker.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/employer_disclosure_leads_design_20261130.md",
+      "target": "src/app/templates/leads/list.html"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/lwlt_missing_investigation_20260806.md",
+      "target": "src/ml/lwlt_imputation.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/design/rag_embedding_korean_20260806.md",
+      "target": "data/backups/chroma_source"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_branch_file_triage_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/champion_summary.json"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_branch_file_triage_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/preprocess.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_branch_file_triage_20260814.md",
+      "target": "docs/ops/harness_ci_guide.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_worker_cutover_branch_verdict_20260826.md",
+      "target": "data/model_files/quantum_leap_v25_pro/champion_summary.json"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_worker_cutover_branch_verdict_20260826.md",
+      "target": "data/model_files/quantum_leap_v25_pro/preprocess.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/arq_worker_cutover_branch_verdict_20260826.md",
+      "target": "docs/ops/harness_ci_guide.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": ".agents/skills/codex-task-router/"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": ".agents/skills/codex-task-router/SKILL.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": ".agents/skills/codex-task-router/agents/openai.yaml"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": ".agents/skills/codex-task-router/references/routing-matrix.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/champion_summary.json"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/preprocess.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/codex_task_routing_branch_verdict_20260814.md",
+      "target": "docs/ops/harness_ci_guide.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/e2e_browser_testing.md",
+      "target": "tests/e2e/test_ssr_dashboard.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/g1_baseline_procedure.md",
+      "target": "data/benchmarks/g1_runs/"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/orca_v2_reviewer_sensitivity_20260815.md",
+      "target": "scripts/_seeded_review_probe.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/phase7_cutover_report_20260804.md",
+      "target": "data/backups/chroma_source/"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/phase7_gate_and_stale_branch_audit_20260814.md",
+      "target": ".agents/skills/codex-task-router/"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/phase7_gate_and_stale_branch_audit_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/champion_summary.json"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/phase7_gate_and_stale_branch_audit_20260814.md",
+      "target": "data/model_files/quantum_leap_v25_pro/preprocess.py"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/phase7_gate_and_stale_branch_audit_20260814.md",
+      "target": "docs/ops/harness_ci_guide.md"
+    },
+    {
+      "category": "path",
+      "file": "docs/ops/production_rollout_checklist_20260916.md",
+      "target": "data/model_files/servc_institution_v1/generations/v_20260915_133523_756_20260915_135842_a4470852/"
+    }
+  ]
+}
