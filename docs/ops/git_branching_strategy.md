@@ -2,8 +2,8 @@
 
 > **작성일**: 2026-07-31
 > **정정일**: 2026-08-01
-> **갱신일**: 2026-12-21
-> **버전**: v1.2.0
+> **갱신일**: 2026-12-22
+> **버전**: v1.3.0
 > **상태**: 운용 중
 
 본 저장소는 **1인 작업**입니다. 리뷰어가 없어 Pull Request 와 `dev` 통합 브랜치를 두지 않습니다.
@@ -143,6 +143,42 @@ git push origin main
 | CI 비차단 확인 | 푸시 뒤 CI 완료를 기다리지 않고 다음 작업을 진행합니다. **다음 병합 직전과 세션 종료 전에는 직전 `main` CI 결과를 반드시 확인**하고, 실패면 추가 병합을 멈추고 먼저 고칩니다 |
 
 마지막 행의 확인을 건너뛰면 2026-09-11 처럼 `main` CI 가 확인 없이 연속 실패합니다(11회).
+
+### 4.4 Windows 영향 변경의 사전 Windows CI 확인 (2026-12-22 합의)
+
+CI 는 모든 브랜치 push 에서 돌므로(`.github/workflows/ci.yml` 의 `on.push.branches: ['**']`), Windows 실패가 `main` 에 들어가지 않도록 Windows 영향이 있는 변경은 `main` 병합 전에 작업 브랜치를 원격에 올려 Windows job 통과를 확인합니다.
+
+**판단 기준(하나라도 해당하면 적용):**
+
+| 기준 | 예 |
+| --- | --- |
+| 프로세스·신호 | `os.kill(pid, 0)` 생존 확인, 시그널 전달, 프로세스 종료 감지 |
+| 경로 구분자 | `/` 하드코딩, `os.sep`·드라이브 문자·UNC 경로·대소문자 구분 |
+| 파일 잠금 | 열린 파일 삭제·이름 변경·`NamedTemporaryFile` 재열기, 동시 읽기/쓰기 |
+| subprocess | 실행 파일 이름, `shell=True`, 인자 인용, `creationflags`·드라이브 경로 |
+| 셸 의존 | POSIX 셸 명령·유틸리티(`sh`, `sed`, `pgrep` 등), 파이프·리다이렉션·환경변수 문법 |
+
+해당 변경은 작업 브랜치에서 커밋한 뒤 원격에 push 합니다(PR 은 만들지 않습니다).
+
+```bash
+# 1) 작업 브랜치 push 후 현재 커밋의 CI 실행 찾기 (push 뒤 반영까지 잠시 걸릴 수 있음)
+branch=$(git branch --show-current)
+run_id=$(gh run list --workflow CI --branch "$branch" --commit "$(git rev-parse HEAD)" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+echo "$run_id"
+
+# 2) 실행 완료 대기(실패 시 비정상 종료)
+gh run watch "$run_id" --exit-status --compact
+
+# 3) Windows job 상태 확인 (job 이름은 Test (windows-latest, py3.11))
+gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name | contains("windows-latest")) | "\(.name)\t\(.status)\t\(.conclusion)"'
+```
+
+**실패 시 처리:**
+
+1. Windows job 실패는 병합 차단 사유로 기록하고 `main` 에 병합하지 않습니다.
+2. 실패 step 로그를 확인합니다: `gh run view "$run_id" --log-failed`.
+3. 작업 브랜치에서 수정·커밋한 뒤 다시 push 하여 새 CI 실행의 Windows job 이 `success` 가 될 때까지 반복합니다.
+4. 이 호스트에서 Windows 실기 검증이 아니라 CI 결과만으로 확인한 경우, 테스트 자체가 플랫폼 차이를 재현하도록 고치고 macOS 만 통과한 상태로 병합하지 않습니다.
 
 ---
 
