@@ -245,6 +245,9 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `MODEL_MANIFEST_SIGNING_KEY` | staging·production은 **예** | (없음) | 서빙 모델 무결성 manifest(`artifact_manifest.json`)의 HMAC-SHA256 서명 키. 비면 서명 없이 기록됩니다 |
 | `ML_WEEKLY_RETRAIN_ENABLED` | 아니오 | `true` | 매주 월요일 03:00 재학습 크론 사용 여부 |
 | `ML_WEEKLY_RETRAIN_CATEGORIES` | 아니오 | (없음) | 주간 재학습 대상 카테고리 (콤마 구분). 비면 전체 카테고리입니다 |
+| `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` | 아니오 | `7` | 직전 재학습 이후 새 낙찰 표본이 없거나 최근 개찰일이 이 일수보다 오래되면 재학습을 건너뜁니다 |
+| `ML_DRIFT_AUTO_RETRAIN_ENABLED` | 아니오 | `false` | 드리프트 감지 시 다음 주를 기다리지 않고 재학습 작업을 큐에 요청할지 여부. 기본 꺼짐 |
+| `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` | 아니오 | `3` | 드리프트 재학습 요청을 억제하는 최소 재학습 간격(일) |
 | `MLOPS_WEBHOOK_URL` | 아니오 | (없음) | 재학습 실패·승격 권고를 보낼 **Slack Incoming Webhook** 주소. 비면 알림을 보내지 않습니다 |
 | `LATENCY_SEGMENT_LOGGING` | 아니오 | `false` | 구간별 지연 구조화 로그 활성화. 진단 전용이며 정식 레이턴시 게이트에서는 기본 끔 |
 | `PREDICTION_GC_MODE` | 아니오 | (없음) | 예측기의 GC 동작 모드. 정본 측정 설정은 `freeze` 이며 운영 compose 가 기본으로 전달합니다 |

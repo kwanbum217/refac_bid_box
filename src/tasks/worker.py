@@ -25,6 +25,7 @@ from typing import Any, cast
 
 from arq import cron
 from arq.connections import RedisSettings
+from arq.worker import Function as ArqFunction
 from arq.worker import func as arq_func
 
 from src.app.core.cache import CacheLayer
@@ -84,6 +85,7 @@ from src.tasks.scheduled_tasks import (
     PREARNG_DAILY_JOB_TIMEOUT_SECONDS,
     PREARNG_DAILY_MINUTE,
     RAG_STATS_WARM_HOUR,
+    RAG_STATS_WARM_JOB_NAME,
     RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
     RAG_STATS_WARM_MINUTE,
     RESULT_COVERAGE_CATCHUP_JOB_NAME,
@@ -105,6 +107,7 @@ from src.tasks.scheduled_tasks import (
     copilot_events_purge_task,
     development_data_refresh_task,
     drift_monitor_task,
+    drift_retrain_task,
     intraday_collect_task,
     judge_drift_monitor_task,
     nightly_schedule_task,
@@ -155,6 +158,9 @@ HEAVY_TASK_NAMES: frozenset[str] = frozenset(
         # job_timeout 안에서 흐른다. 기본 1800초로는 앞선 무거운 작업이 길 때 대기 중
         # 타임아웃되므로 원 태스크와 같은 3시간 상한을 받게 한다.
         "run_weekly_retrain_catchup_task",
+        # 드리프트 감지로 요청되는 재학습도 주간 fan-out 과 같은 학습을 수행하므로
+        # 기본 1800초 대신 3시간 타임아웃을 받게 한다.
+        "drift_retrain_task",
     }
 )
 
@@ -547,6 +553,7 @@ class WorkerSettings:
         run_retrain_pipeline_task,
         development_data_refresh_task,
         drift_monitor_task,
+        drift_retrain_task,
         judge_drift_monitor_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
@@ -896,7 +903,15 @@ def _apply_catchup_job_timeout(functions: list[Any]) -> list[Any]:
 
 FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
     JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+    RAG_STATS_WARM_JOB_NAME: RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
 }
+
+
+class _TimeoutFunction(ArqFunction):
+    """원본 코루틴 함수와 멤버십 비교도 유지하는 타임아웃 래퍼입니다."""
+
+    def __eq__(self, other: object) -> bool:
+        return other is self.coroutine or super().__eq__(other)
 
 
 def _apply_function_job_timeout(functions: list[Any]) -> list[Any]:
@@ -910,6 +925,7 @@ def _apply_function_job_timeout(functions: list[Any]) -> list[Any]:
             updated.append(fn)
             continue
         wrapped = arq_func(target, name=fn_name, timeout=timeout)
+        wrapped.__class__ = _TimeoutFunction
         cast(Any, wrapped).__name__ = fn_name
         updated.append(wrapped)
     return updated

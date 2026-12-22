@@ -452,6 +452,24 @@ async def test_champion_is_read_before_training(isolated_db, monkeypatch, tmp_pa
     _seed(isolated_db, count=80, with_announcement=False)
     monkeypatch.setattr(retrain_task, "SessionLocal", lambda: isolated_db)
     monkeypatch.setattr(retrain_task, "trainer", _Trainer(registry_dir=str(tmp_path)))
+    # 이 시험은 champion 조회 시점만 고정합니다. 신선도 점검은 주입해 두 번째 호출이
+    # 신선도 가드에 막히지 않게 합니다. 기준 코드에는 이 함수가 없으므로 raising=False 를 줍니다.
+    monkeypatch.setattr(
+        retrain_task,
+        "_assess_retrain_freshness",
+        lambda category_code, **kwargs: {
+            "category": category_code,
+            "should_skip": False,
+            "reason": "fresh",
+            "reasons": [],
+            "new_sample_count": 1,
+            "latest_opening_at": None,
+            "last_retrain_at": None,
+            "max_age_days": 7,
+            "threshold_at": None,
+        },
+        raising=False,
+    )
     isolated_db.close = lambda: None
 
     first = await retrain_task.run_retrain_pipeline_task(

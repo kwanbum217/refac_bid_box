@@ -54,6 +54,13 @@ def run_process(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _scope_helpers() -> Any:
+    """조율 도구 시험 범위 판정 모듈을 불러옵니다."""
+    from scripts import orca_test_scope as test_scope
+
+    return test_scope
+
+
 def is_bypass_active() -> bool:
     """우회 환경변수가 설정되어 있는지 단일 판정합니다."""
     val = os.environ.get(BYPASS_ENV_VAR, "").strip().lower()
@@ -243,6 +250,78 @@ def is_full_suite_command(command: str) -> tuple[bool, str]:
     if not has_tests_target:
         return False, f"전체 테스트 디렉터리(tests/)가 대상에 포함되지 않았습니다: {command}"
 
+    return True, ""
+
+
+def _canonical_full_suite_command() -> str:
+    return " ".join(CANONICAL_FULL_SUITE_CMD)
+
+
+def _recent_main_full_suite_pass(
+    runner: Runner, records_dir: Path, base_ref: str
+) -> dict[str, Any] | None:
+    return _scope_helpers().find_main_full_suite_pass(
+        Path.cwd(),
+        runner=runner,
+        records_dir=records_dir,
+        base_ref=base_ref or "main",
+        canonical_command=_canonical_full_suite_command(),
+    )
+
+
+def _decide_test_scope(
+    changed_files: list[str] | None,
+    *,
+    runner: Runner,
+    records_dir: Path,
+    base_ref: str,
+) -> Any:
+    scope = _scope_helpers()
+    excluded = scope.load_excluded_tests(Path.cwd())
+    daily_full_pass = False
+    if (
+        excluded
+        and changed_files is not None
+        and not scope.find_sensitive_changes(changed_files, excluded)
+    ):
+        daily_full_pass = _recent_main_full_suite_pass(runner, records_dir, base_ref) is not None
+    return scope.decide_scope(
+        changed_files=changed_files,
+        daily_full_pass=daily_full_pass,
+        excluded_tests=excluded,
+    )
+
+
+def _validate_reduced_evidence(
+    command_str: str,
+    changed_files: list[str] | None,
+    *,
+    runner: Runner,
+    records_dir: Path,
+    base_ref: str,
+) -> tuple[bool, str]:
+    scope = _scope_helpers()
+    excluded = scope.load_excluded_tests(Path.cwd())
+    valid, reason = scope.reduced_command_matches(command_str, CANONICAL_FULL_SUITE_CMD, excluded)
+    if not valid:
+        return False, reason
+    if changed_files is None:
+        return (
+            False,
+            "병합 결과의 변경 파일을 확인할 수 없어 축소 시험 증거를 검증할 수 없습니다.",
+        )
+    sensitive = scope.find_sensitive_changes(changed_files, excluded)
+    if sensitive:
+        preview = ", ".join(sensitive[:5])
+        return False, (
+            "조율 도구 관련 파일이 바뀐 병합의 축소 시험 증거는 사용할 수 없습니다 "
+            f"({len(sensitive)}건: {preview})."
+        )
+    if _recent_main_full_suite_pass(runner, records_dir, base_ref) is None:
+        return False, (
+            "최근 24시간 안에 조율 도구 시험까지 포함한 main 전량 통과 기록이 없어 "
+            "축소 시험 증거를 검증할 수 없습니다."
+        )
     return True, ""
 
 
@@ -629,7 +708,7 @@ def verify_premerge_gate(
         single_message = "전량 테스트 증거가 없습니다."
     else:
         single_code, single_message = _verify_single_evidence(
-            evidence, merge_sha, merge_tree, runner
+            evidence, merge_sha, merge_tree, runner, target_branch=target_branch
         )
         if single_code == 0:
             return single_code, single_message
@@ -638,7 +717,7 @@ def verify_premerge_gate(
     batch_evidence, batch_errors = load_batch_evidence(batch_path)
     if not batch_errors and batch_evidence is not None:
         batch_code, batch_message = _verify_batch_evidence(
-            batch_evidence, merge_sha, merge_tree, runner
+            batch_evidence, merge_sha, merge_tree, runner, target_branch=target_branch
         )
         if batch_code == 0:
             return batch_code, batch_message
@@ -651,19 +730,42 @@ def _verify_single_evidence(
     merge_sha: str,
     merge_tree: str,
     runner: Runner,
+    *,
+    target_branch: str = "main",
 ) -> tuple[int, str]:
     """단일 브랜치 증거의 기존 검증 규칙을 적용합니다."""
     # 6. 전량 테스트 대상 검증 (개별 파일/부분 테스트 증거 기각)
     command_str = str(evidence.get("command", "")).strip()
-    is_full_suite, cmd_err = is_full_suite_command(command_str)
-    if not is_full_suite:
-        return 1, (
-            f"전량 테스트 증거가 아닙니다. 개별 파일이나 하위 집합만 실행된 증거는 병합 게이트를 통과할 수 없습니다.\n"
-            f"  사유: {cmd_err}\n"
-            f"  실행 명령: {command_str or '(없음)'}\n"
-            f"전량 테스트 증거를 다시 생성하십시오:\n"
-            f"  python3 scripts/premerge_full_suite_gate.py --record"
+    scope_name = str(evidence.get("scope", "full") or "full").strip()
+    if scope_name not in {"full", "reduced"}:
+        return 1, f"증거의 scope 속성이 올바르지 않습니다: {scope_name}"
+    if scope_name == "reduced":
+        records_dir = _resolve_records_dir_runner(runner)
+        base_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+        changed_files = _scope_helpers().changed_files_between_trees(runner, base_tree, merge_tree)
+        reduced_ok, reduced_reason = _validate_reduced_evidence(
+            command_str,
+            changed_files,
+            runner=runner,
+            records_dir=records_dir,
+            base_ref=target_branch,
         )
+        if not reduced_ok:
+            return 1, (
+                "축소 전량 테스트 증거가 아닙니다. "
+                f"{reduced_reason}\n"
+                f"  실행 명령: {command_str or '(없음)'}"
+            )
+    else:
+        is_full_suite, cmd_err = is_full_suite_command(command_str)
+        if not is_full_suite:
+            return 1, (
+                f"전량 테스트 증거가 아닙니다. 개별 파일이나 하위 집합만 실행된 증거는 병합 게이트를 통과할 수 없습니다.\n"
+                f"  사유: {cmd_err}\n"
+                f"  실행 명령: {command_str or '(없음)'}\n"
+                f"전량 테스트 증거를 다시 생성하십시오:\n"
+                f"  python3 scripts/premerge_full_suite_gate.py --record"
+            )
 
     if evidence.get("suite") != "full" or evidence.get("target") != "tests/":
         return 1, (
@@ -726,15 +828,21 @@ def _verify_batch_evidence(
     merge_sha: str,
     merge_tree: str,
     runner: Runner,
+    *,
+    target_branch: str = "main",
 ) -> tuple[int, str]:
     """묶음 병합 기록의 정확한 한 단계만 통과시킵니다."""
     if evidence.get("kind") != "batch":
         return 1, "묶음 전량 테스트 증거의 kind 가 batch 가 아닙니다."
 
     command_str = str(evidence.get("command", "")).strip()
-    is_full_suite, cmd_err = is_full_suite_command(command_str)
-    if not is_full_suite:
-        return 1, f"묶음 증거가 전량 테스트 증거가 아닙니다: {cmd_err}"
+    scope_name = str(evidence.get("scope", "full") or "full").strip()
+    if scope_name not in {"full", "reduced"}:
+        return 1, f"묶음 증거의 scope 속성이 올바르지 않습니다: {scope_name}"
+    if scope_name != "reduced":
+        is_full_suite, cmd_err = is_full_suite_command(command_str)
+        if not is_full_suite:
+            return 1, f"묶음 증거가 전량 테스트 증거가 아닙니다: {cmd_err}"
 
     if evidence.get("suite") != "full" or evidence.get("target") != "tests/":
         return 1, "묶음 증거의 suite/target 이 전량 테스트가 아닙니다."
@@ -783,6 +891,23 @@ def _verify_batch_evidence(
 
     if final_tree != steps[-1]["tree"]:
         return 1, "묶음 증거의 final_tree 가 마지막 단계 트리와 일치하지 않습니다."
+
+    if scope_name == "reduced":
+        records_dir = _resolve_records_dir_runner(runner)
+        changed_files = _scope_helpers().changed_files_across_steps(runner, base_tree, steps)
+        reduced_ok, reduced_reason = _validate_reduced_evidence(
+            command_str,
+            changed_files,
+            runner=runner,
+            records_dir=records_dir,
+            base_ref=target_branch,
+        )
+        if not reduced_ok:
+            return 1, (
+                "묶음 축소 전량 테스트 증거가 아닙니다. "
+                f"{reduced_reason}\n"
+                f"  실행 명령: {command_str or '(없음)'}"
+            )
 
     matches = [
         index for index, step in enumerate(steps) if step["merge_head"].lower() == merge_sha.lower()
@@ -897,7 +1022,28 @@ def record_evidence(
             f"  file: {target_path}"
         )
 
-    print(f"[premerge-gate] 전량 테스트 실행 중: {canonical_cmd}")
+    if merge_result_tree:
+        base_tree = _get_tree_sha_runner(runner, "HEAD^{tree}")
+        changed_files = _scope_helpers().changed_files_between_trees(runner, base_tree, head_tree)
+    else:
+        changed_files = _scope_helpers().changed_files_from_base(runner, "main")
+    decision = _decide_test_scope(
+        changed_files, runner=runner, records_dir=records_dir, base_ref="main"
+    )
+    if decision.reduced:
+        cmd = _scope_helpers().build_reduced_command(
+            CANONICAL_FULL_SUITE_CMD, decision.excluded_tests
+        )
+    else:
+        cmd = list(CANONICAL_FULL_SUITE_CMD)
+    command_str = " ".join(cmd)
+    print(_scope_helpers().format_scope_message(decision))
+
+    print(
+        f"[premerge-gate] 전량 테스트 실행 중: {command_str}"
+        if not decision.reduced
+        else f"[premerge-gate] 축소 전량 테스트 실행 중: {command_str}"
+    )
     executed_at = datetime.datetime.now(UTC_TZ).isoformat()
 
     test_proc = runner(cmd)
@@ -927,6 +1073,7 @@ def record_evidence(
     evidence_data = {
         "suite": "full",
         "target": "tests/",
+        "scope": "reduced" if decision.reduced else "full",
         "commit": head_sha,
         "branch": branch_name,
         "tree": head_tree,
@@ -936,13 +1083,17 @@ def record_evidence(
         "failed": counts["failed"],
         "skipped": counts["skipped"],
         "summary": summary_line,
-        "command": canonical_cmd,
+        "command": command_str,
         "failed_tests": recorded_failed_tests,
         "failed_tests_truncated": failed_tests_truncated,
         "failed_test_messages": failed_test_messages,
         "recorded_at": executed_at,
         "executed_at": executed_at,
     }
+    if decision.reduced:
+        evidence_data["excluded_tests"] = list(decision.excluded_tests)
+        evidence_data["excluded_test_count"] = len(decision.excluded_tests)
+        evidence_data["scope_reason"] = decision.reason
 
     try:
         target_path.write_text(
@@ -956,7 +1107,7 @@ def record_evidence(
         helper.record_command_result(
             Path.cwd(),
             tree=head_tree,
-            command=canonical_cmd,
+            command=command_str,
             exit_code=test_proc.returncode,
             worktree_clean=bool(clean_before and clean_after),
             executed_at=executed_at,
@@ -967,10 +1118,15 @@ def record_evidence(
             records_dir=records_dir,
         )
 
+    scope_detail = (
+        f"\n  scope: reduced (제외 {len(decision.excluded_tests)}개, 사유: {decision.reason})"
+        if decision.reduced
+        else ""
+    )
     if test_proc.returncode != 0:
         lines = [
             f"[premerge-gate] 전량 테스트 실패 (종료 코드: {test_proc.returncode}).",
-            f"증거가 기록되었으나 실패 상태입니다: {summary_line}",
+            f"증거가 기록되었으나 실패 상태입니다: {summary_line}{scope_detail}",
         ]
         if failed_nodeids:
             lines.append("실패한 테스트:")
@@ -981,7 +1137,7 @@ def record_evidence(
         return test_proc.returncode, "\n".join(lines)
 
     return 0, (
-        f"[premerge-gate] 전량 테스트 통과 및 증거 기록 완료\n"
+        f"[premerge-gate] 전량 테스트 통과 및 증거 기록 완료{scope_detail}\n"
         f"  commit: {head_sha[:8]}\n"
         f"  summary: {summary_line}\n"
         f"  file: {target_path}"
@@ -1048,9 +1204,25 @@ def record_batch_evidence(
     branch_name = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     target_path = resolve_batch_evidence_path(evidence_path, runner=runner)
 
-    cmd = list(CANONICAL_FULL_SUITE_CMD)
-    canonical_cmd = " ".join(cmd)
-    print(f"[premerge-gate] 묶음 전량 테스트 실행 중: {canonical_cmd}")
+    base_ref = str(plan.get("base") or "main")
+    records_dir = _resolve_records_dir_runner(runner)
+    changed_files = _scope_helpers().changed_files_across_steps(runner, base_tree, steps)
+    decision = _decide_test_scope(
+        changed_files, runner=runner, records_dir=records_dir, base_ref=base_ref
+    )
+    if decision.reduced:
+        cmd = _scope_helpers().build_reduced_command(
+            CANONICAL_FULL_SUITE_CMD, decision.excluded_tests
+        )
+    else:
+        cmd = list(CANONICAL_FULL_SUITE_CMD)
+    command_str = " ".join(cmd)
+    print(_scope_helpers().format_scope_message(decision))
+    print(
+        f"[premerge-gate] 묶음 전량 테스트 실행 중: {command_str}"
+        if not decision.reduced
+        else f"[premerge-gate] 묶음 축소 전량 테스트 실행 중: {command_str}"
+    )
     executed_at = datetime.datetime.now(UTC_TZ).isoformat()
     clean_before = _worktree_clean_runner(runner)
     test_proc = runner(cmd)
@@ -1073,7 +1245,8 @@ def record_batch_evidence(
         "kind": "batch",
         "suite": "full",
         "target": "tests/",
-        "command": canonical_cmd,
+        "scope": "reduced" if decision.reduced else "full",
+        "command": command_str,
         "base": str(plan.get("base") or "main"),
         "base_tree": base_tree,
         "branches": [step["branch"] for step in steps],
@@ -1094,22 +1267,46 @@ def record_batch_evidence(
         "recorded_at": executed_at,
         "executed_at": executed_at,
     }
+    if decision.reduced:
+        evidence_data["excluded_tests"] = list(decision.excluded_tests)
+        evidence_data["excluded_test_count"] = len(decision.excluded_tests)
+        evidence_data["scope_reason"] = decision.reason
     try:
         write_batch_evidence_atomic(target_path, evidence_data)
     except OSError as exc:
         return 1, f"묶음 증거 파일 작성 실패 ({target_path}): {exc}"
 
+    helper = _records_helpers()
+    helper.record_command_result(
+        Path.cwd(),
+        tree=head_tree,
+        command=command_str,
+        exit_code=test_proc.returncode,
+        worktree_clean=bool(clean_before and clean_after),
+        executed_at=executed_at,
+        summary=summary_line,
+        passed=counts["passed"],
+        failed=counts["failed"],
+        skipped=counts["skipped"],
+        records_dir=records_dir,
+    )
+
+    scope_detail = (
+        f"\n  scope: reduced (제외 {len(decision.excluded_tests)}개, 사유: {decision.reason})"
+        if decision.reduced
+        else ""
+    )
     if test_proc.returncode != 0:
         lines = [
             f"[premerge-gate] 묶음 전량 테스트 실패 (종료 코드: {test_proc.returncode}).",
-            f"증거가 기록되었으나 실패 상태입니다: {summary_line}",
+            f"증거가 기록되었으나 실패 상태입니다: {summary_line}{scope_detail}",
         ]
         if failed_nodeids:
             lines.append("실패한 테스트:")
             lines.extend(f"  - {nodeid}" for nodeid in failed_nodeids[:MAX_FAILED_TESTS_IN_MESSAGE])
         return test_proc.returncode, "\n".join(lines)
     return 0, (
-        f"[premerge-gate] 묶음 전량 테스트 통과 및 증거 기록 완료\n"
+        f"[premerge-gate] 묶음 전량 테스트 통과 및 증거 기록 완료{scope_detail}\n"
         f"  commit: {head_sha[:8]}\n"
         f"  branches: {', '.join(step['branch'] for step in steps)}\n"
         f"  summary: {summary_line}\n"
