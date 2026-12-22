@@ -4376,3 +4376,167 @@ async def win_records_refresh_task(ctx: dict[str, Any]) -> dict[str, Any]:
         "rows_scanned": result.rows_scanned,
         "records_written": result.records_written,
     }
+
+
+# ============================================================================
+# ML 자동 승격 매일 워커 작업
+# ============================================================================
+
+ML_AUTO_PROMOTION_SCHEDULE_NAME = "ml_auto_promotion"
+# 05:30 KST. 월요일 03:00 주간 재학습, 매일 04:00 드리프트 감시, 05:00 커버리지,
+# 05:20 제재 수집, 06:00 예정가격/06:10 밴드 레짐과 겹치지 않는 시각입니다.
+ML_AUTO_PROMOTION_HOUR = 5
+ML_AUTO_PROMOTION_MINUTE = 30
+ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS = 3600
+ML_AUTO_PROMOTION_CLAIM_KEY = "bidbox:schedule:ml_auto_promotion_claim"
+ML_AUTO_PROMOTION_CLAIM_TTL_SECONDS = max(
+    ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS, SCHEDULE_CLAIM_MIN_TTL_SECONDS
+)
+ML_AUTO_PROMOTION_SUCCESS_STATUSES = frozenset(
+    {"skipped", "no_candidate", "held", "pending", "promoted", "rolled_back", "kept_current"}
+)
+
+
+def _acquire_ml_auto_promotion_claim() -> ScheduleClaimResult:
+    return acquire_schedule_claim(
+        "ml_auto_promotion",
+        key=ML_AUTO_PROMOTION_CLAIM_KEY,
+        ttl_seconds=ML_AUTO_PROMOTION_CLAIM_TTL_SECONDS,
+    )
+
+
+def _weekly_retrain_claim_held() -> bool:
+    """주간·드리프트 재학습이 같은 선점 키를 잡고 있으면 True 를 돌려줍니다."""
+    client = get_schedule_redis_conn().client()
+    if client is None:
+        return False
+    try:
+        return bool(client.get(WEEKLY_RETRAIN_CLAIM_KEY))
+    except Exception as exc:
+        logger.warning("재학습 선점 상태 조회 실패: %s", exc)
+        return False
+
+
+def _run_ml_auto_promotion_engine() -> dict[str, Any]:
+    from src.ml.auto_promotion import run_auto_promotion
+
+    session = SessionLocal()
+    try:
+        return run_auto_promotion(
+            session=session,
+            apply=True,
+            enabled=bool(getattr(settings, "ML_AUTO_PROMOTION_ENABLED", False)),
+        )
+    finally:
+        session.close()
+
+
+def _normalize_ml_auto_promotion_result(result: dict[str, Any]) -> dict[str, Any]:
+    """현재 모델이 낫다는 정상 판정을 승격 실행 실패와 구분합니다.
+
+    엔진은 둘 다 rejected 로 돌려주므로 그대로 두면 교체하지 않은 날마다
+    실행 이력과 알림이 실패로 남습니다.
+    """
+    if result.get("status") != "rejected":
+        return result
+    if "promotion_failed" in (result.get("reason_codes") or []):
+        return result
+    return {**result, "status": "kept_current", "engine_status": "rejected"}
+
+
+def _ml_auto_promotion_notification_lines(result: dict[str, Any], status_label: str) -> list[str]:
+    lines = [
+        f"결과: {status_label} ({result.get('status')})",
+        f"서빙 버전: {result.get('serving_version') or '-'}",
+        f"후보 버전: {result.get('candidate_version') or result.get('version') or '-'}",
+    ]
+    reason_codes = result.get("reason_codes") or result.get("reason")
+    if reason_codes:
+        lines.append(f"사유: {reason_codes}")
+    reasons = result.get("reasons")
+    if reasons:
+        for reason in reasons[:3]:
+            lines.append(f"- {reason}")
+    metrics = result.get("metrics") or {}
+    if "not_applicable_excluded_count" in metrics:
+        excluded_count = metrics.get("not_applicable_excluded_count")
+        excluded_reasons = metrics.get("not_applicable_exclusion_reasons") or {}
+        lines.append(f"예측 비적용 제외: {excluded_count}건 {excluded_reasons}")
+    if metrics.get("shared_error_count"):
+        lines.append(f"공통 실패: {metrics.get('shared_error_count')}건")
+    if metrics.get("excluded_count"):
+        lines.append(f"표본 제외: {metrics.get('excluded_count')}건")
+    return lines
+
+
+async def _notify_ml_auto_promotion_result(result: dict[str, Any]) -> None:
+    status = str(result.get("status") or "")
+    if status == "kept_current" and result.get("already_judged"):
+        # 같은 후보를 이미 거부해 알린 뒤이므로 매일 되풀이하지 않습니다.
+        return
+    mapping = {
+        "kept_current": ("ML 자동 승격 판정: 현재 모델 유지", "교체 안 함", "info"),
+        "promoted": ("ML 자동 승격 완료", "승격", "info"),
+        "rolled_back": ("ML 자동 승격 복구", "복구", "warning"),
+        "held": ("ML 자동 승격 보류", "보류", "warning"),
+        "pending": ("ML 자동 승격 보류", "보류", "warning"),
+        "rejected": ("ML 자동 승격 실패", "실패", "error"),
+        "rollback_failed": ("ML 자동 승격 실패", "복구 실패", "error"),
+        "failed": ("ML 자동 승격 실패", "실패", "error"),
+    }
+    entry = mapping.get(status)
+    if entry is None:
+        return
+    title, status_label, level = entry
+    try:
+        await notify(
+            title,
+            _ml_auto_promotion_notification_lines(result, status_label),
+            level=level,
+        )
+    except Exception as exc:
+        logger.warning("ML 자동 승격 알림 발신 실패: %s", exc)
+
+
+@traced_worker_task
+@_record_schedule(
+    ML_AUTO_PROMOTION_SCHEDULE_NAME,
+    success_statuses=ML_AUTO_PROMOTION_SUCCESS_STATUSES,
+)
+async def ml_auto_promotion_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 05:30 KST, 꺼져 있지 않으면 자동 승격 엔진을 한 번 돌립니다."""
+    if not bool(getattr(settings, "ML_AUTO_PROMOTION_ENABLED", False)):
+        logger.info("자동 승격이 비활성화되어 있어 건너뜁니다.")
+        return {"status": "skipped", "reason": "disabled"}
+
+    # worker.py 가 이 모듈을 import 하므로 순환 import 를 피해 호출 시점에 가져옵니다.
+    from src.tasks.worker import heavy_task_guard
+
+    async with heavy_task_guard("ml_auto_promotion_task"):
+        claim = _acquire_ml_auto_promotion_claim()
+        if claim.status == ScheduleClaimStatus.ALREADY_CLAIMED:
+            logger.info("ML 자동 승격이 이미 실행 중이어서 건너뜁니다.")
+            return {"status": "skipped", "reason": "already_running"}
+        if not claim.acquired:
+            logger.warning(
+                "Redis 접근 불가로 ML 자동 승격 선점 없이 진행합니다 (key=%s, status=%s)",
+                ML_AUTO_PROMOTION_CLAIM_KEY,
+                claim.status.value,
+            )
+
+        try:
+            if await asyncio.to_thread(_weekly_retrain_claim_held):
+                logger.info("재학습이 진행 중이어서 ML 자동 승격을 건너뜁니다.")
+                return {"status": "skipped", "reason": "retrain_running"}
+            try:
+                result = _normalize_ml_auto_promotion_result(
+                    await asyncio.to_thread(_run_ml_auto_promotion_engine)
+                )
+            except Exception as exc:
+                logger.exception("ML 자동 승격 실행 실패")
+                result = {"status": "failed", **safe_error(exc)}
+            await _notify_ml_auto_promotion_result(result)
+            return result
+        finally:
+            if claim.acquired and claim.token:
+                release_schedule_claim(key=ML_AUTO_PROMOTION_CLAIM_KEY, token=claim.token)

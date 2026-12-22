@@ -16,7 +16,7 @@ import math
 import shutil
 import subprocess  # nosec B404 - git rev-parse 만 shell 없이 실행합니다
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -29,6 +29,8 @@ from sqlalchemy import and_, select
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
 from src.app.services.bid_queries import BID_INDUSTRY_GROUPS, license_match_clause
+from src.app.services.method_reclass_store import lookup_method_reclassifications
+from src.app.services.prediction_applicability import prediction_not_applicable
 from src.ml import promotion
 from src.ml.dataset import MAX_WINNING_RATE, MIN_WINNING_RATE
 from src.ml.model_integrity import write_manifest
@@ -66,6 +68,33 @@ MAX_PRE_PROMOTION_EXCLUSION_RATIO = 0.01
 MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO = 0.01
 # 기준일(as-of) 기관 이력을 계산하지 못한 표본 비율 상한. 넘으면 판정 불가입니다.
 MAX_ASOF_EXCLUSION_RATIO = 0.1
+
+
+def _not_applicable_sample_reason(sample: Mapping[str, Any]) -> str | None:
+    """운영 예측 API 와 같은 판정 함수로 예측 비적용 표본 사유를 돌려줍니다."""
+    raw_data = sample.get("raw_data")
+    if not isinstance(raw_data, Mapping):
+        return None
+    method_reclass = sample.get("method_reclass")
+    notice = prediction_not_applicable(raw_data, method_reclass=method_reclass)
+    if notice is None:
+        return None
+    return str(notice.code or "PREDICTION_NOT_APPLICABLE")
+
+
+def _exclude_not_applicable_samples(
+    samples: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+    kept: list[dict[str, Any]] = []
+    reason_counts: dict[str, int] = {}
+    for sample in samples:
+        reason = _not_applicable_sample_reason(sample)
+        if reason is None:
+            kept.append(sample)
+        else:
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    return kept, sum(reason_counts.values()), reason_counts
+
 
 # 예측 낙찰률이 정상 범위인지 확인하는 경계 (%).
 VALID_PREDICTION_RATE_MIN = DEFAULT_RATIO_MIN * 100.0
@@ -195,6 +224,14 @@ def collect_recent_won_bids(
         BidAnnouncement.dminstt_nm,
     ]
     statements.extend(clause.label(f"industry_{key}") for key, clause in clauses.items())
+    statements.extend(
+        [
+            BidAnnouncement.bid_ntce_no,
+            BidAnnouncement.bid_ntce_ord,
+            BidAnnouncement.category,
+            BidAnnouncement.raw_data,
+        ]
+    )
     stmt = (
         select(*statements)
         .select_from(BidAnnouncement)
@@ -219,25 +256,37 @@ def collect_recent_won_bids(
     rows = session.execute(stmt).all()
     samples: list[dict[str, Any]] = []
     key_list = list(clauses)
+    reclass_keys: dict[int, tuple[str, str, str]] = {}
     for row in rows:
         opened = row[2]
         reference_openg = row[3]
-        samples.append(
-            {
-                "bid_id": int(row[0]),
-                "actual_rate": float(row[1]),
-                "opened_at": opened.isoformat() if hasattr(opened, "isoformat") else str(opened),
-                "openg_dt": (
-                    reference_openg.isoformat()
-                    if hasattr(reference_openg, "isoformat")
-                    else reference_openg
-                ),
-                "institution_name": str(row[4] or ""),
-                "industry_keys": tuple(
-                    key for offset, key in enumerate(key_list) if bool(row[5 + offset])
-                ),
-            }
-        )
+        sample: dict[str, Any] = {
+            "bid_id": int(row[0]),
+            "actual_rate": float(row[1]),
+            "opened_at": opened.isoformat() if hasattr(opened, "isoformat") else str(opened),
+            "openg_dt": (
+                reference_openg.isoformat()
+                if hasattr(reference_openg, "isoformat")
+                else reference_openg
+            ),
+            "institution_name": str(row[4] or ""),
+            "industry_keys": tuple(
+                key for offset, key in enumerate(key_list) if bool(row[5 + offset])
+            ),
+        }
+        if len(row) > 12:
+            raw_data = row[12]
+            sample["raw_data"] = dict(raw_data) if isinstance(raw_data, Mapping) else {}
+            reclass_keys[len(samples)] = (str(row[9] or ""), str(row[10] or ""), str(row[11] or ""))
+        samples.append(sample)
+    if reclass_keys:
+        try:
+            reclass_map = lookup_method_reclassifications(session, reclass_keys.values())
+        except Exception:
+            reclass_map = {}
+        for index, key in reclass_keys.items():
+            verdict = reclass_map.get(key)
+            samples[index]["method_reclass"] = getattr(verdict, "verdict", None)
     if len(samples) <= limit:
         return samples
     core = [sample for sample in samples if sample["industry_keys"]]
@@ -858,7 +907,10 @@ def _perform_rollback(
     """rollback 을 실행하고 결과를 감사 로그에 남깁니다. 실패는 성공으로 덮지 않습니다."""
     try:
         rollback_result = promotion.rollback(
-            model_name, serving_dir=serving_root, backup_dir=backup_root
+            model_name,
+            serving_dir=serving_root,
+            backup_dir=backup_root,
+            mark_auto_promoted=True,
         )
     except Exception as exc:
         alert = {
@@ -941,10 +993,16 @@ def _evaluate_post_promotion(
     t_threshold: float,
     min_samples: int,
 ) -> dict[str, Any]:
+    has_applicability_metadata = any(
+        isinstance(sample.get("raw_data"), Mapping) for sample in samples
+    )
+    applicable_samples, not_applicable_excluded, not_applicable_reasons = (
+        _exclude_not_applicable_samples(samples)
+    )
     error_counts: dict[str, int] = {}
     try:
         frame, api_error_count, requested_pairs = _evaluate_operating_path(
-            samples,
+            applicable_samples,
             base_tree=backup_tree,
             base_is_serving=True,
             challenger_tree=serving_tree,
@@ -958,7 +1016,11 @@ def _evaluate_post_promotion(
         return {
             "status": "pending",
             "reason": "post_promotion_evaluation_error",
-            "metrics": {"error": str(exc)},
+            "metrics": {
+                "error": str(exc),
+                "not_applicable_excluded_count": not_applicable_excluded,
+                "not_applicable_exclusion_reasons": not_applicable_reasons,
+            },
         }
     evaluation = evaluate_paired_samples(
         frame,
@@ -994,7 +1056,13 @@ def _evaluate_post_promotion(
         float(challenger_failures) / float(requested_pairs) if requested_pairs else 0.0
     )
     shared_failures = shared_errors + base_only_errors + base_only_invalid + shared_invalid
+    shared_failure_ratio = (
+        float(shared_failures) / float(requested_pairs) if requested_pairs else 0.0
+    )
     metrics: dict[str, Any] = {
+        "not_applicable_excluded_count": not_applicable_excluded,
+        "not_applicable_exclusion_reasons": not_applicable_reasons,
+        "shared_failure_ratio": _round_or_none(shared_failure_ratio, 6),
         "valid_pairs": int(evaluation["valid_pairs"]),
         "decision_n": n,
         "api_error_count": api_error_count,
@@ -1013,7 +1081,12 @@ def _evaluate_post_promotion(
             "reason": "post_promotion_challenger_error_rate",
             "metrics": metrics,
         }
-    if shared_failures > 0:
+    # 운영 표본 수집기(raw_data 포함)에서는 1% 이하 공통 실패를 집계에서 빼고 계속 판정합니다.
+    # raw_data 메타데이터가 없는 레거시 표본은 기존처럼 공통 실패가 있으면 보류합니다.
+    if shared_failures > 0 and (
+        not has_applicability_metadata
+        or shared_failure_ratio > MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO
+    ):
         return {
             "status": "pending",
             "reason": "post_promotion_shared_error",
@@ -1290,18 +1363,24 @@ def run_auto_promotion(
                 limit=max_eval_samples,
             )
             monitoring_records = _as_sample_records(raw_samples)
-        if 0 < len(monitoring_records) < post_promotion_min_samples:
+        _, monitoring_excluded_count, monitoring_excluded_reasons = _exclude_not_applicable_samples(
+            monitoring_records
+        )
+        monitoring_applicable_count = len(monitoring_records) - monitoring_excluded_count
+        if 0 < monitoring_applicable_count < post_promotion_min_samples:
             monitoring_pending = {
                 "reason_codes": ["post_promotion_samples_insufficient"],
                 "reasons": [
-                    f"사후 감시 표본 부족: {len(monitoring_records)} < {post_promotion_min_samples}"
+                    f"사후 감시 표본 부족: {monitoring_applicable_count} < {post_promotion_min_samples}"
                 ],
                 "metrics": {
-                    "monitoring_samples": len(monitoring_records),
+                    "monitoring_samples": monitoring_applicable_count,
                     "post_promotion_min_samples": post_promotion_min_samples,
+                    "not_applicable_excluded_count": monitoring_excluded_count,
+                    "not_applicable_exclusion_reasons": monitoring_excluded_reasons,
                 },
             }
-        if len(monitoring_records) >= post_promotion_min_samples:
+        if monitoring_applicable_count >= post_promotion_min_samples:
             backup_metadata = _read_json(backup_slot / "metadata.json")
             previous_version = str(backup_metadata.get("version") or "")
             try:
@@ -1419,6 +1498,9 @@ def run_auto_promotion(
                 {"version": version, "reason": "sample_collection_error", "error": str(exc)}
             )
             continue
+        version_samples, version_not_applicable_count, version_not_applicable_reasons = (
+            _exclude_not_applicable_samples(version_samples)
+        )
         if len(version_samples) < min_eval_samples:
             skipped_candidates.append(
                 {
@@ -1426,6 +1508,8 @@ def run_auto_promotion(
                     "reason": "insufficient_unlearned_samples",
                     "unlearned_sample_count": len(version_samples),
                     "min_eval_samples": min_eval_samples,
+                    "not_applicable_excluded_count": version_not_applicable_count,
+                    "not_applicable_exclusion_reasons": version_not_applicable_reasons,
                 }
             )
             continue
@@ -1436,6 +1520,8 @@ def run_auto_promotion(
             "trained_at": version_trained,
             "cutoff_kst": version_cutoff_kst,
             "samples": version_samples,
+            "not_applicable_excluded_count": version_not_applicable_count,
+            "not_applicable_exclusion_reasons": version_not_applicable_reasons,
         }
         break
 
@@ -1502,6 +1588,8 @@ def run_auto_promotion(
     candidate_metadata = dict(selected["metadata"])
     cutoff_kst = selected["cutoff_kst"]
     samples = list(selected["samples"])
+    selected_not_applicable_count = int(selected.get("not_applicable_excluded_count") or 0)
+    selected_not_applicable_reasons = dict(selected.get("not_applicable_exclusion_reasons") or {})
 
     # 3) 기존 판정 파일이 있으면 체크섬 결속을 먼저 검사합니다.
     existing_verdict = promotion.read_paired_verdict(model_name, candidate_version, registry_root)
@@ -1600,6 +1688,7 @@ def run_auto_promotion(
                         limit=max(SMOKE_TEST_SAMPLES * 4, 4),
                     )
                     smoke_samples = _as_sample_records(raw_smoke)
+                    smoke_samples, _, _ = _exclude_not_applicable_samples(smoke_samples)
                 except Exception:
                     smoke_samples = []
             if not smoke_samples:
@@ -1640,6 +1729,7 @@ def run_auto_promotion(
                 predictor=predictor,
                 reloader=reloader,
                 skipped_candidates=skipped_candidates,
+                evaluation_metrics=existing_verdict.get("judgment") or {},
             )
 
     # 4) 두 모델 모두 학습하지 않은 표본은 후보 선정 단계에서 이미 모았습니다.
@@ -1653,11 +1743,19 @@ def run_auto_promotion(
     exclusion_ratio = (
         float(excluded_count) / float(total_sample_count) if total_sample_count else 0.0
     )
+    collected_sample_count = total_sample_count + selected_not_applicable_count
     asof_meta = {
         "asof_excluded_count": excluded_count,
         "asof_exclusion_ratio": round(exclusion_ratio, 6),
         "asof_exclusion_reasons": asof_reason_counts,
         "included_samples": total_sample_count - excluded_count,
+        "not_applicable_excluded_count": selected_not_applicable_count,
+        "not_applicable_exclusion_reasons": selected_not_applicable_reasons,
+        "not_applicable_exclusion_ratio": (
+            round(float(selected_not_applicable_count) / float(collected_sample_count), 6)
+            if collected_sample_count
+            else 0.0
+        ),
     }
     if total_sample_count and exclusion_ratio > max_asof_exclusion_ratio:
         result = {
@@ -2047,6 +2145,7 @@ def run_auto_promotion(
         predictor=predictor,
         reloader=reloader,
         skipped_candidates=skipped_candidates,
+        evaluation_metrics=gate["metrics"],
     )
 
 
@@ -2121,6 +2220,7 @@ def _promote_and_verify(
     predictor: PredictFn,
     reloader: ReloadFn,
     skipped_candidates: list[dict[str, Any]] | None = None,
+    evaluation_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """실제 promote 를 호출하고 즉시 스모크 검사·실패 롤백까지 수행합니다."""
     try:
@@ -2133,6 +2233,7 @@ def _promote_and_verify(
             backup_dir=backup_root,
             force=False,
             audit_log_path=audit_path,
+            mark_auto_promoted=True,
         )
     except Exception as exc:
         reasons = [str(exc)]
@@ -2277,6 +2378,7 @@ def _promote_and_verify(
         details={
             "previous_version": previous_version,
             "smoke_results": smoke_results,
+            "metrics": evaluation_metrics or {},
         },
     )
     return {
@@ -2288,5 +2390,5 @@ def _promote_and_verify(
         "promote_result": promote_result,
         "smoke_results": smoke_results,
         "skipped_candidates": skipped_candidates or [],
-        "metrics": {},
+        "metrics": evaluation_metrics or {},
     }

@@ -90,6 +90,9 @@ from src.tasks.scheduled_tasks import (
     JUDGE_DRIFT_JOB_TIMEOUT_SECONDS,
     JUDGE_DRIFT_MINUTE,
     JUDGE_DRIFT_WEEKDAY,
+    ML_AUTO_PROMOTION_HOUR,
+    ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS,
+    ML_AUTO_PROMOTION_MINUTE,
     PREARNG_DAILY_HOUR,
     PREARNG_DAILY_JOB_TIMEOUT_SECONDS,
     PREARNG_DAILY_MINUTE,
@@ -119,6 +122,7 @@ from src.tasks.scheduled_tasks import (
     drift_retrain_task,
     intraday_collect_task,
     judge_drift_monitor_task,
+    ml_auto_promotion_task,
     nightly_schedule_task,
     prearng_daily_task,
     run_drift_monitor_catchup_task,
@@ -170,6 +174,9 @@ HEAVY_TASK_NAMES: frozenset[str] = frozenset(
         # 드리프트 감지로 요청되는 재학습도 주간 fan-out 과 같은 학습을 수행하므로
         # 기본 1800초 대신 3시간 타임아웃을 받게 한다.
         "drift_retrain_task",
+        # 자동 승격은 표본 수천 건을 운영 경로로 예측하고 세대를 교체하므로
+        # 무거운 작업 가드와 3시간 타임아웃을 받게 한다.
+        "ml_auto_promotion_task",
     }
 )
 
@@ -564,6 +571,7 @@ class WorkerSettings:
         drift_monitor_task,
         drift_retrain_task,
         judge_drift_monitor_task,
+        ml_auto_promotion_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
         run_drift_monitor_catchup_task,
@@ -667,6 +675,15 @@ class WorkerSettings:
             minute=WIN_RECORDS_REFRESH_MINUTE,
             run_at_startup=False,
             timeout=WIN_RECORDS_REFRESH_JOB_TIMEOUT_SECONDS,
+        ),
+        # ML 자동 승격 엔진을 매일 한 번 실행합니다. 기본값은 꺼짐이며,
+        # 꺼져 있으면 작업 안에서 판정·파일 쓰기 없이 건너뜁니다.
+        cron(
+            cast(Any, ml_auto_promotion_task),
+            hour=ML_AUTO_PROMOTION_HOUR,
+            minute=ML_AUTO_PROMOTION_MINUTE,
+            run_at_startup=False,
+            timeout=ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(

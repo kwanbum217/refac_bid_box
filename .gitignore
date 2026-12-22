@@ -237,6 +237,10 @@ data/model_backups/
 # 생성·배포되는 머신별 산출물이라 추적하지 않습니다. metadata.json 은 계속 추적합니다.
 data/model_files/*/artifact_manifest.json
 data/model_files/*/generations/*/artifact_manifest.json
+# 자동 승격이 쓰는 무시 대상 로컬 포인터와 새 세대 폴더입니다.
+# Git 이 추적하는 LIVE 와 기존 generations/*/metadata.json 은 건드리지 않습니다.
+data/model_files/*/LIVE.local
+data/model_files/*/generations/
 *.arrow
 # Large binaries
 *.exe
