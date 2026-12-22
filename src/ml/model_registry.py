@@ -39,6 +39,14 @@ from src.ml.prediction_api import (
     predict_optimal_price_batch,
     predict_optimal_price_with_provenance,
 )
+from src.ml.serving_tree import (
+    AUTO_PROMOTED_MARKER,
+    GENERATIONS_DIRNAME,
+    LIVE_FILENAME,
+    LOCAL_LIVE_FILENAME,
+    resolve_serving_tree,
+    serving_pointer_signature,
+)
 
 logger = logging.getLogger(__name__)
 latency_logger = logging.getLogger("uvicorn.error")
@@ -73,65 +81,6 @@ CATEGORY_DEFAULT_MODELS = {
 
 DEFAULT_RATIO_MIN = 0.75
 DEFAULT_RATIO_MAX = 1.05
-
-LIVE_FILENAME = "LIVE"
-LOCAL_LIVE_FILENAME = "LIVE.local"
-GENERATIONS_DIRNAME = "generations"
-AUTO_PROMOTED_MARKER = ".auto_promoted"
-
-
-def _safe_generation_version(version: str) -> bool:
-    value = Path(version)
-    return (
-        bool(version)
-        and not value.is_absolute()
-        and len(value.parts) == 1
-        and version not in {".", ".."}
-    )
-
-
-def _valid_generation_tree(slot_path: Path, version: str) -> Path | None:
-    if not _safe_generation_version(version):
-        return None
-    gen_dir = slot_path / GENERATIONS_DIRNAME / version
-    if (gen_dir / "metadata.json").is_file():
-        return gen_dir
-    return None
-
-
-def _pointer_version(pointer: Path) -> str:
-    try:
-        return pointer.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return ""
-
-
-def resolve_serving_tree(slot: Path | str) -> Path:
-    """서빙 슬롯 디렉터리에서 실제 서빙할 모델 트리의 경로를 반환합니다.
-
-    1. Git 이 무시하는 slot / LIVE.local 이 유효한 세대를 가리키면 그 세대를 반환합니다.
-    2. LIVE.local 이 없거나 깨졌으면 경고를 남기고 Git 이 추적하는 slot / LIVE 를 읽습니다.
-    3. 둘 다 없거나 세대가 온전하지 않으면 레거시 슬롯 루트(slot)를 반환합니다.
-    """
-    slot_path = Path(slot)
-    local_pointer = slot_path / LOCAL_LIVE_FILENAME
-    if local_pointer.is_file():
-        version = _pointer_version(local_pointer)
-        gen_dir = _valid_generation_tree(slot_path, version)
-        if gen_dir is not None:
-            return gen_dir
-        logger.warning(
-            "로컬 LIVE 포인터가 온전한 세대를 가리키지 않아 %s 로 폴백합니다 (slot=%s, version=%r)",
-            LIVE_FILENAME,
-            slot_path,
-            version,
-        )
-    live_file = slot_path / LIVE_FILENAME
-    if live_file.is_file():
-        gen_dir = _valid_generation_tree(slot_path, _pointer_version(live_file))
-        if gen_dir is not None:
-            return gen_dir
-    return slot_path
 
 
 def _coerce_float(value, default=0.0):
@@ -325,21 +274,7 @@ class ModelRegistry:
 
     @classmethod
     def _serving_pointer_signature(cls, model_ids: list[str]) -> tuple[Any, ...]:
-        """포인터 파일 stat 만으로 서빙 시그니처를 만들어 매 요청 디스크 읽기를 줄입니다."""
-        model_root = Path(cls._get_model_root())
-        entries: list[tuple[str, tuple[Any, ...]]] = []
-        for model_id in model_ids:
-            slot = model_root / model_id
-            states: list[tuple[str, tuple[int, int, int] | None]] = []
-            for name in (LOCAL_LIVE_FILENAME, LIVE_FILENAME):
-                try:
-                    stat = (slot / name).stat()
-                except OSError:
-                    states.append((name, None))
-                else:
-                    states.append((name, (stat.st_ino, stat.st_mtime_ns, stat.st_size)))
-            entries.append((model_id, tuple(states)))
-        return tuple(entries)
+        return serving_pointer_signature(Path(cls._get_model_root()), model_ids)
 
     @classmethod
     def _sync_registry(cls, force=False):
@@ -430,7 +365,11 @@ class ModelRegistry:
 
     @classmethod
     def load_all_models(cls, force=False):
-        """모델을 전부 새로 올려 원자적으로 교체하고, 하나라도 실패하면 기존 모델을 유지합니다."""
+        """모델을 전부 새로 올려 원자적으로 교체합니다.
+
+        실행 중 하나라도 실패하면 기존 모델을 유지하고, 유지할 모델이 없는 첫 적재에서는
+        읽은 모델만이라도 공개합니다.
+        """
         with cls._load_lock:
             disk_model_ids = cls._discover_model_ids_on_disk()
             signature = cls._serving_pointer_signature(disk_model_ids)
@@ -447,8 +386,10 @@ class ModelRegistry:
                 cls._models = candidate
                 cls._serving_signature = signature
                 return len(candidate)
-            if set(candidate) != set(disk_model_ids):
-                failed = sorted(set(disk_model_ids) - set(candidate))
+            failed = sorted(set(disk_model_ids) - set(candidate))
+            if failed and cls._models:
+                # 포인터가 다시 바뀔 때까지 요청마다 전체 재로드를 되풀이하지 않습니다.
+                cls._serving_signature = signature
                 logger.warning(
                     "모델 재로드 실패로 기존 모델을 유지합니다 (실패=%s, 유지=%s)",
                     failed,
@@ -565,11 +506,13 @@ _pred_api._normalize_prediction_rate = _normalize_prediction_rate
 _pred_api._prediction_supported = prediction_supported_for_category
 
 __all__ = [
+    "AUTO_PROMOTED_MARKER",
     "CATEGORY_DEFAULT_MODELS",
     "DEFAULT_RATIO_MAX",
     "DEFAULT_RATIO_MIN",
     "GENERATIONS_DIRNAME",
     "LIVE_FILENAME",
+    "LOCAL_LIVE_FILENAME",
     "MODEL_ALIASES",
     "MODEL_FILES_ROOT",
     "PROJECT_ROOT",
