@@ -1378,6 +1378,16 @@ def _cleanup_batch_attempt(repo: Path, attempt: dict[str, Any]) -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def _batch_base_timestamp(base_commit_ts: int, branch_count: int, now_ts: int) -> int:
+    """묶음 병합 커밋 시각의 기준을 정합니다.
+
+    커밋 시각은 기준에서 1분씩 더해 정합니다. 직전 main 커밋만 기준으로 삼으면 묶음
+    병합이 이어질수록 실제 시각보다 뒤처지므로, 마지막 커밋이 현재 시각이 되게 합니다.
+    직전 커밋보다 앞선 시각은 쓰지 않습니다.
+    """
+    return max(base_commit_ts, now_ts - branch_count * 60)
+
+
 def _simulate_batch_attempt(
     repo: Path,
     base: str,
@@ -1895,6 +1905,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         base_ts = int(base_ts_proc.stdout.strip())
     except ValueError:
         base_ts = 1700000000
+    base_ts = _batch_base_timestamp(base_ts, len(active_infos), int(time.time()))
 
     seen_dropped: set[str] = set()
     plan: dict[str, Any] | None = None
