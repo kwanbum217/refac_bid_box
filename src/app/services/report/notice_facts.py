@@ -39,6 +39,11 @@ from src.app.services.copilot.risk_scan import INFO_CLAUSES, displayed_risk_clau
 from src.app.services.evaluation_recommendation import extract_participant_count
 from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
 from src.app.services.evaluation_scoring import generate_pred_price_scenarios
+from src.app.services.method_reclass_store import (
+    lookup_method_reclassification_for_bid,
+    reclass_verdict_and_rule_key,
+)
+from src.app.services.prediction_applicability import prediction_not_applicable
 from src.app.services.sajeong_rate_stats import (
     DEFAULT_WINDOW_DAYS as SAJEONG_WINDOW_DAYS,
 )
@@ -529,6 +534,22 @@ def _prediction_section(
     }
 
 
+def _not_applicable_prediction(
+    db: Session,
+    bid: BidAnnouncement,
+    raw_data: dict[str, Any],
+) -> dict[str, Any] | None:
+    """예측가를 산출하지 않는 공고는 숫자 없이 유형명과 이유만 돌려줍니다."""
+    if prediction_not_applicable(raw_data) is None:
+        return None
+    reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    method_reclass, _rule_key = reclass_verdict_and_rule_key(reclass_row)
+    notice = prediction_not_applicable(raw_data, method_reclass=method_reclass)
+    if notice is None:
+        return None
+    return {"applicable": False, **notice.as_detail()}
+
+
 def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     key = (bid.bid_ntce_no, bid.bid_ntce_ord)
     stored = load_findings(db, [key]).get(key) or ()
@@ -633,7 +654,9 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
     sajeong_range, sajeong_rates = _sajeong_range(db, bid, base_amount)
     competition = _competition_section(db, bid, rows, sajeong_range, sajeong_rates)
 
-    prediction = _prediction_section(db, bid, base_amount, lower_limit_percent)
+    prediction = _not_applicable_prediction(db, bid, raw_data)
+    if prediction is None:
+        prediction = _prediction_section(db, bid, base_amount, lower_limit_percent)
     if prediction is None:
         missing["prediction"] = "AI 예측 모델을 쓸 수 없거나 공고 기준금액이 없습니다."
 

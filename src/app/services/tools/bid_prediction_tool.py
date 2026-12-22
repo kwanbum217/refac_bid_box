@@ -23,6 +23,11 @@ from src.app.services.bid_queries import (
     not_cancelled_clause,
     similar_announcement_latest_filter,
 )
+from src.app.services.method_reclass_store import (
+    lookup_method_reclassification_for_bid,
+    reclass_verdict_and_rule_key,
+)
+from src.app.services.prediction_applicability import prediction_not_applicable
 from src.ml.dataset import announcement_feature_payload
 from src.ml.features import build_feature_dict
 from src.ml.institution_history import lookup_institution_stats
@@ -370,11 +375,47 @@ def _predict_bid(
     모델 출처는 predict_optimal_price_with_provenance 가 추적하므로
     이 함수에서 별도 재시도를 하지 않는다.
     """
+    raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
+    method_reclass = None
+    if db is not None:
+        method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+        method_reclass, _ = reclass_verdict_and_rule_key(method_reclass_row)
+    exemption = prediction_not_applicable(raw, method_reclass=method_reclass)
+    if exemption is not None:
+        reference_amount = float(bid.prediction_reference_amount or 0)
+        return {
+            "bid": {
+                "id": bid.id,
+                "bid_ntce_no": bid.bid_ntce_no,
+                "bid_ntce_ord": bid.bid_ntce_ord,
+                "bid_ntce_nm": bid.bid_ntce_nm or "",
+                "dminstt_nm": bid.dminstt_nm or "",
+                "ntce_instt_nm": bid.ntce_instt_nm or "",
+                "category": bid.category,
+                "category_label": bid.category_label,
+                "bid_ntce_dt": (bid.bid_ntce_dt.isoformat() if bid.bid_ntce_dt else ""),
+                "collected_at": (bid.collected_at.isoformat() if bid.collected_at else ""),
+            },
+            "model_id": "",
+            "model_name": "",
+            "requested_model": requested_model,
+            "fallback_used": False,
+            "fallback_reason": "",
+            "reference_amount": int(reference_amount),
+            "optimal_price": 0,
+            "prediction_rate": 0,
+            "skipped": True,
+            "method_family": exemption.method_family,
+            "skip_reason": (
+                f"{exemption.method_family} 공고는 AI 예측가를 산출하지 않습니다. "
+                f"{exemption.message}"
+            ),
+        }
+
     features = _build_prediction_features(bid, db, cache)
 
     # 비예가 판정: model_registry.classify_price_decision_method 단일 함수 사용.
     # 명시적 Servc 비예가만 차단하고 missing/unknown/non-Servc는 pass-through 한다.
-    raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
     method_class = classify_price_decision_method(raw)
     if method_class == PriceDecisionMethod.NON_PREARNG and bid.category == "Servc":
         reference_amount = float(bid.prediction_reference_amount or 0)

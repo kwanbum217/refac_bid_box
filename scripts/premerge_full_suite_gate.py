@@ -32,6 +32,11 @@ Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 DEFAULT_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.json")
 BATCH_EVIDENCE_PATH = Path(".cache/premerge_full_suite_evidence.batch.json")
 BYPASS_ENV_VAR = "BYPASS_PREMERGE_FULL_SUITE_GATE"
+GITHUB_FULL_SUITE_EVIDENCE_ENV_VAR = "PREMERGE_GITHUB_FULL_SUITE_EVIDENCE"
+GITHUB_CI_WORKFLOW = "ci.yml"
+# Windows 시험은 windows-daily.yml 하루 1회 실행으로 분리되어 병합 조건이 아닙니다.
+GITHUB_REQUIRED_PLATFORMS = ("ubuntu-latest",)
+GITHUB_REQUIRED_PYTHON = "3.11"
 CANONICAL_FULL_SUITE_CMD = ["uv", "run", "pytest", "tests/", "-q", "-m", "not data_assets"]
 MAX_FAILED_TESTS_RECORDED = 50
 MAX_FAILED_TESTS_IN_MESSAGE = 10
@@ -53,6 +58,166 @@ def is_bypass_active() -> bool:
     """우회 환경변수가 설정되어 있는지 단일 판정합니다."""
     val = os.environ.get(BYPASS_ENV_VAR, "").strip().lower()
     return val in {"1", "true", "yes"}
+
+
+def is_github_full_suite_evidence_enabled() -> bool:
+    """GitHub 전량 시험 증거 수용 경로가 켜져 있는지 판정합니다(기본 꺼짐)."""
+    val = os.environ.get(GITHUB_FULL_SUITE_EVIDENCE_ENV_VAR, "").strip().lower()
+    return val in {"1", "true", "yes"}
+
+
+def expected_github_full_suite_job_names() -> list[str]:
+    """GitHub 증거에서 모두 성공해야 하는 조각 및 누락 대조 job 이름을 돌려줍니다."""
+    from scripts.ci_shard_tests import CROSS_PLATFORM_SHARD_IDS
+
+    names: list[str] = []
+    for platform in GITHUB_REQUIRED_PLATFORMS:
+        for shard_id in CROSS_PLATFORM_SHARD_IDS:
+            names.append(f"Test shard ({platform}, py{GITHUB_REQUIRED_PYTHON}, {shard_id})")
+        names.append(f"Test shard verify ({platform}, py{GITHUB_REQUIRED_PYTHON})")
+    return names
+
+
+def _github_failure(message: str) -> tuple[int, str]:
+    return 1, f"[premerge-gate] GitHub 전량 시험 증거 거부: {message}"
+
+
+def verify_github_full_suite_evidence(
+    *,
+    commit_sha: str,
+    merge_tree: str,
+    runner: Runner = run_process,
+) -> tuple[int, str]:
+    """GitHub 조각 CI 증거가 병합 결과 트리와 정확히 일치하고 전부 성공했는지 검증합니다."""
+    if not commit_sha:
+        return _github_failure("시험할 커밋 SHA 가 비어 있습니다.")
+    if not merge_tree:
+        return _github_failure("병합 결과 트리를 계산하지 못했습니다.")
+
+    tested_tree = _get_tree_sha_runner(runner, f"{commit_sha}^{{tree}}")
+    if not tested_tree:
+        return _github_failure(f"시험한 커밋의 트리를 확인할 수 없습니다: {commit_sha}")
+    if tested_tree != merge_tree:
+        return _github_failure(
+            f"시험한 커밋 트리({tested_tree[:8]})가 "
+            f"병합 결과 트리({merge_tree[:8]})와 일치하지 않습니다."
+        )
+
+    list_cmd = [
+        "gh",
+        "run",
+        "list",
+        "--workflow",
+        GITHUB_CI_WORKFLOW,
+        "--commit",
+        commit_sha,
+        "--limit",
+        "10",
+        "--json",
+        "databaseId,headSha,status,conclusion",
+    ]
+    try:
+        list_proc = runner(list_cmd)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _github_failure(f"실행 조회 실패: {exc}")
+    if list_proc.returncode != 0:
+        detail = (list_proc.stderr or "").strip() or "gh run list 실패"
+        return _github_failure(f"실행 조회 실패: {detail}")
+    try:
+        runs = json.loads(list_proc.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        return _github_failure(f"실행 목록 응답 해석 실패: {exc}")
+    if not isinstance(runs, list):
+        return _github_failure("실행 목록 응답이 배열이 아닙니다.")
+
+    matching = [
+        run
+        for run in runs
+        if isinstance(run, dict) and str(run.get("headSha") or "").lower() == commit_sha.lower()
+    ]
+    if not matching:
+        return _github_failure(f"커밋 {commit_sha[:12]} 의 GitHub CI 실행을 찾지 못했습니다.")
+
+    def _run_id(item: dict[str, Any]) -> int:
+        try:
+            return int(item.get("databaseId") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    latest = max(matching, key=_run_id)
+    latest_status = str(latest.get("status") or "")
+    if latest_status != "completed":
+        return _github_failure(
+            f"실행이 아직 진행 중입니다(status: {latest_status or '알 수 없음'})."
+        )
+    if latest.get("conclusion") != "success":
+        return _github_failure(
+            f"실행이 성공하지 못했습니다(conclusion: {latest.get('conclusion') or '없음'})."
+        )
+    run_id = str(latest.get("databaseId") or "")
+    if not run_id:
+        return _github_failure("실행 ID 가 없습니다.")
+
+    try:
+        view_proc = runner(
+            [
+                "gh",
+                "run",
+                "view",
+                run_id,
+                "--json",
+                "headSha,status,conclusion,jobs",
+            ]
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _github_failure(f"실행 상세 조회 실패: {exc}")
+    if view_proc.returncode != 0:
+        detail = (view_proc.stderr or "").strip() or "gh run view 실패"
+        return _github_failure(f"실행 상세 조회 실패: {detail}")
+    try:
+        run_data = json.loads(view_proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return _github_failure(f"실행 상세 응답 해석 실패: {exc}")
+    if not isinstance(run_data, dict):
+        return _github_failure("실행 상세 응답이 객체가 아닙니다.")
+    if str(run_data.get("headSha") or "").lower() != commit_sha.lower():
+        return _github_failure("실행 상세의 커밋 SHA 가 시험 대상 커밋과 다릅니다.")
+    if str(run_data.get("status") or "") != "completed":
+        return _github_failure(
+            f"실행 상세가 완료 상태가 아닙니다(status: {run_data.get('status') or '알 수 없음'})."
+        )
+    if run_data.get("conclusion") != "success":
+        return _github_failure(
+            f"실행 상세 결론이 성공이 아닙니다(conclusion: {run_data.get('conclusion') or '없음'})."
+        )
+
+    raw_jobs = run_data.get("jobs")
+    jobs = [job for job in raw_jobs if isinstance(job, dict)] if isinstance(raw_jobs, list) else []
+    by_name: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        name = str(job.get("name") or "")
+        if name:
+            by_name[name] = job
+    failures: list[str] = []
+    for expected_name in expected_github_full_suite_job_names():
+        job = by_name.get(expected_name)
+        if job is None:
+            failures.append(f"필수 job 이 없습니다: {expected_name}")
+            continue
+        if str(job.get("status") or "") != "completed":
+            failures.append(f"job 이 진행 중입니다: {expected_name}")
+            continue
+        if job.get("conclusion") != "success":
+            failures.append(
+                f"job 이 성공하지 못했습니다: {expected_name} "
+                f"(conclusion: {job.get('conclusion') or '없음'})"
+            )
+    if failures:
+        return _github_failure("\n".join(failures[:10]))
+    return 0, (
+        "[premerge-gate] GitHub 전량 시험 증거 검증 통과 "
+        f"(commit: {commit_sha[:8]}, tree: {merge_tree[:8]}, run: {run_id})"
+    )
 
 
 def is_full_suite_command(command: str) -> tuple[bool, str]:
@@ -432,6 +597,12 @@ def verify_premerge_gate(
 
     # 4b. 병합 결과 트리 기준 실행 기록 재사용 검사
     merge_tree = _get_merge_result_tree(runner)
+    if is_github_full_suite_evidence_enabled():
+        return verify_github_full_suite_evidence(
+            commit_sha=merge_sha,
+            merge_tree=merge_tree,
+            runner=runner,
+        )
     if not no_reuse and merge_tree:
         helper = _records_helpers()
         records_dir = _resolve_records_dir_runner(runner)
