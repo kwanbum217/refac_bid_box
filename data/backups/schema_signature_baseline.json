@@ -2509,6 +2509,133 @@
       ],
       "hash": "3be1aee2374a0ed32fdd8110c112e93b26a4ea0207d214ef9673434b01069664"
     },
+    "bid_basis_amounts": {
+      "name": "bid_basis_amounts",
+      "columns": [
+        {
+          "name": "bid_clsfc_no",
+          "type": "VARCHAR(20) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_nm",
+          "type": "VARCHAR(500) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_no",
+          "type": "VARCHAR(50) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bid_ntce_ord",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bssamt",
+          "type": "BIGINT",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "bssamt_open_dt",
+          "type": "DATETIME",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "category",
+          "type": "VARCHAR(10) COLLATE \"UTF8MB4_UNICODE_CI\"",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "collected_at",
+          "type": "DATETIME",
+          "nullable": false,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "id",
+          "type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "default": null
+        },
+        {
+          "name": "inpt_dt",
+          "type": "DATETIME",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "raw_data",
+          "type": "JSON",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "rsrvtn_prce_rng_bgn_rate",
+          "type": "DECIMAL(8, 3)",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        },
+        {
+          "name": "rsrvtn_prce_rng_end_rate",
+          "type": "DECIMAL(8, 3)",
+          "nullable": true,
+          "primary_key": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "ix_bid_basis_amounts_category_collected",
+          "column_names": [
+            "category",
+            "collected_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_bid_basis_amounts_open_dt",
+          "column_names": [
+            "bssamt_open_dt"
+          ],
+          "unique": false
+        },
+        {
+          "name": "uq_bid_basis_amounts",
+          "column_names": [
+            "bid_ntce_no",
+            "bid_ntce_ord",
+            "category"
+          ],
+          "unique": true
+        }
+      ],
+      "hash": "94a4f9910f6c82bde1a9382a78082cb63c0fb7179973d959a8faad46972e50d9"
+    },
     "bid_compare_stats_snapshots": {
       "name": "bid_compare_stats_snapshots",
       "columns": [
@@ -6653,6 +6780,7 @@
     "bid_announcements": "40f449d077d7cd44ab68367ab4b11a593b63e403b143677f842e2172885fd654",
     "bid_attachment_files": "2b47cf6f1750a2c3dcb7fffb07a22ceddee253c2a7b3c43e0b73a428d98f6ea8",
     "bid_attachment_texts": "3be1aee2374a0ed32fdd8110c112e93b26a4ea0207d214ef9673434b01069664",
+    "bid_basis_amounts": "94a4f9910f6c82bde1a9382a78082cb63c0fb7179973d959a8faad46972e50d9",
     "bid_compare_stats_snapshots": "d9e0fe67e1318a2cdf02ff0b2fc15dd89716a4495bde95d916749105311dac60",
     "bid_dataset_summaries": "db63132629b7fd7a107d4ef8dd88e3b75db7645da6e724d0df92115af9288501",
     "bid_evaluation_evidence": "4664a85be484a7370d271c9681a0a07a0ea5e3c539e5073f2075250925f5a79a",
@@ -6693,7 +6821,7 @@
     "socialaccount_socialtoken": "cc685815f9224b0530e825dcc70ae5468ef4617435605c79a362449b19766c8e",
     "win_interval_stats": "be06ffe56f7ff95d81fb4a32cae5edaa26fa7c1a6289d3ab59bc8388e838d337"
   },
-  "overall_hash": "53d3867c7bfbc3272a7a5752c08cb05d4531ad9304ab914d0d31f6cfe1709b8a",
+  "overall_hash": "21cb14213ad8587e2917711ecdeb62c3de4850d0006f446eaefb7a717d81ad8a",
   "orm_tables": [
     "account_bid_preferences",
     "account_business_identities",
@@ -6714,6 +6842,7 @@
     "bid_announcements",
     "bid_attachment_files",
     "bid_attachment_texts",
+    "bid_basis_amounts",
     "bid_compare_stats_snapshots",
     "bid_dataset_summaries",
     "bid_evaluation_evidence",
@@ -6772,6 +6901,7 @@
     "bid_announcements",
     "bid_attachment_files",
     "bid_attachment_texts",
+    "bid_basis_amounts",
     "bid_compare_stats_snapshots",
     "bid_dataset_summaries",
     "bid_evaluation_evidence",
@@ -6813,10 +6943,10 @@
     "win_interval_stats"
   ],
   "metadata": {
-    "generated_at": "2026-12-03T08:51:32.640058+00:00",
+    "generated_at": "2026-12-22T17:24:56.427412+00:00",
     "database_identifier": "mysql+pymysql://root:***@127.0.0.1:3306/procurement",
     "generated_by": "kwanbum",
     "tool_version": "2.0.0",
-    "git_head": "0442e871a69d35d3b967b028256f6cec3e79b9a7"
+    "git_head": "d242775bfefd6a1bd3bd9f7457f4858b99dd0f9b"
   }
 }

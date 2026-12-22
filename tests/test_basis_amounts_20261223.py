@@ -161,6 +161,7 @@ def test_migration_contract_and_downgrade_drops_only_new_table() -> None:
         create_index=lambda name, table, cols, **kw: indexes.append((name, table, tuple(cols))),
         drop_table=lambda name: dropped.append(name),
         get_bind=lambda: None,
+        get_context=lambda: SimpleNamespace(as_sql=False),
     )
     migration.op = fake_op
     migration._existing_tables = lambda: set()

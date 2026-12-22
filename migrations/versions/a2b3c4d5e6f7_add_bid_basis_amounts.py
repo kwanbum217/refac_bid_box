@@ -22,6 +22,11 @@ depends_on: str | Sequence[str] | None = None
 TABLE_NAME = "bid_basis_amounts"
 
 
+def _offline() -> bool:
+    """오프라인 SQL 생성 모드(--sql)에서는 DB 를 조회할 수 없습니다."""
+    return bool(getattr(op.get_context(), "as_sql", False))
+
+
 def _existing_tables() -> set[str]:
     inspector = sa.inspect(op.get_bind())
     return set(inspector.get_table_names())
@@ -29,10 +34,9 @@ def _existing_tables() -> set[str]:
 
 def upgrade() -> None:
     """Create bid_basis_amounts without touching existing tables."""
-    if TABLE_NAME in _existing_tables():
+    if not _offline() and TABLE_NAME in _existing_tables():
         return
-    op.create_table(
-        TABLE_NAME,
+    op.create_table('bid_basis_amounts',
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("bid_ntce_no", sa.String(length=50), nullable=False),
         sa.Column("bid_ntce_ord", sa.String(length=10), nullable=False),
@@ -72,5 +76,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Drop bid_basis_amounts."""
-    if TABLE_NAME in _existing_tables():
-        op.drop_table(TABLE_NAME)
+    if not _offline() and TABLE_NAME not in _existing_tables():
+        return
+    op.drop_table(TABLE_NAME)
