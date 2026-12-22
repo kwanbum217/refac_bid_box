@@ -179,7 +179,7 @@ docs/design/REFACTORING_DESIGN.md:677
 | `REFACTORING_DESIGN.md:677` | 목표 문장에 동시성 조건이 없습니다 |
 
 즉 **SSE 동시성 수준별 기준은 존재하지 않습니다.** 규약 감사
-([`phase7_gate_and_stale_branch_audit_20260814.md`](phase7_gate_and_stale_branch_audit_20260814.md))
+([`phase7_gate_and_stale_branch_audit_20260814.md`](../archive/ops/phase7_gate_and_stale_branch_audit_20260814.md))
 가 "SSE 엔드포인트는 동시성 수준별 기준 자체가 없다" 로 판정한 그 항목입니다.
 
 따라서 c4 첫 토큰 18.09초를 3초와 비교해 "미달" 로 쓰는 것은 c1 출처의 목표를

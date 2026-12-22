@@ -10,7 +10,7 @@
 
 ## 1. 한 줄 요약
 
-외부 분석 보고서 30건을 대조했습니다(판정표: [`external_report_audit_20260927.md`](../analysis/external_report_audit_20260927.md)). P2·P3 18건은 조사 워커 3대가 확인했고, 작고 결정이 필요 없는 5건을 빌더로 고쳐 병합했습니다. 워커 배정은 빌더·조사 cmd GLM-5.3 Flash, 리뷰어 OpenCode Muse Spark 1.3 입니다.
+외부 분석 보고서 30건을 대조했습니다(판정표: [`external_report_audit_20260927.md`](../../../analysis/external_report_audit_20260927.md)). P2·P3 18건은 조사 워커 3대가 확인했고, 작고 결정이 필요 없는 5건을 빌더로 고쳐 병합했습니다. 워커 배정은 빌더·조사 cmd GLM-5.3 Flash, 리뷰어 OpenCode Muse Spark 1.3 입니다.
 
 ---
 

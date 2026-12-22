@@ -75,7 +75,7 @@ HTMX 기각은 **잔여 외부 CDN 의존과 무관합니다.** `base.html` 의 
 | `bids/detail.html` | `src/app/templates/bids/detail.html` | `GET /bids/{pk}/` |
 | `bids/results.html` | `src/app/templates/bids/results.html` | `GET /results/` |
 | `bids/result_detail.html` | `src/app/templates/bids/result_detail.html` | `GET /results/{pk}/` |
-| `bids/dashboard.html` | `src/app/templates/bids/dashboard.html` | `GET /dashboard/` |
+| `bids/dashboard.html` | (SSR 템플릿 없음. React SPA `src/app/templates/index.html` 이 대시보드를 담당) | `GET /bids/dashboard/` -> `/` 302 |
 | `bids/compare.html` | `src/app/templates/bids/compare.html` | `GET /compare/` |
 | `chatbot/chat.html` | `src/app/templates/chatbot/chat.html` | `GET /chat/` |
 | `accounts/login.html` | `src/app/templates/accounts/login.html` | `GET /accounts/login/` |
@@ -143,7 +143,7 @@ React 를 원본 디자인으로 전면 재구현하는 방안을 설계까지 �
 
 ## URL 경로 정본 복원 (2026-08-04)
 
-이식 초기에 SSR 경로를 `/results/`, `/dashboard/` 처럼 짧게 줄여 두어 원본과 주소가 달랐습니다. 원본(`apps/bids/urls.py`, `config/urls.py`)을 정본으로 되돌렸습니다.
+이식 초기에 SSR 경로를 `/results/`, `/dashboard/` 처럼 짧게 줄여 두어 원본과 주소가 달랐습니다. 원본 Django 시절(`apps/bids/urls.py`, `config/urls.py`)을 정본으로 되돌렸습니다. 현행 라우터는 `src/app/api/ui.py` 입니다. <!-- command-reality-ignore: 리팩토링 전 Django 역사 경로 -->
 
 | 원본 = 현재 정본 | 이식 초기 단축 경로 |
 | --- | --- |

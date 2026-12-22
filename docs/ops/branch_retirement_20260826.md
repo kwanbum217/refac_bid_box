@@ -1,7 +1,7 @@
 # 폐기 브랜치 삭제 기록 (2026-08-26)
 
 > **작성일**: 2026-08-26
-> **근거 판정**: [`bakeoff_branches_verdict_20260826.md`](bakeoff_branches_verdict_20260826.md), [`arq_worker_cutover_branch_verdict_20260826.md`](arq_worker_cutover_branch_verdict_20260826.md), [`codex_task_routing_branch_verdict_20260814.md`](codex_task_routing_branch_verdict_20260814.md), [`phase8_predict_tail_merge_verdict_20260814.md`](phase8_predict_tail_merge_verdict_20260814.md)
+> **근거 판정**: [`bakeoff_branches_verdict_20260826.md`](bakeoff_branches_verdict_20260826.md), [`arq_worker_cutover_branch_verdict_20260826.md`](../archive/ops/arq_worker_cutover_branch_verdict_20260826.md), [`codex_task_routing_branch_verdict_20260814.md`](../archive/ops/codex_task_routing_branch_verdict_20260814.md), [`phase8_predict_tail_merge_verdict_20260814.md`](phase8_predict_tail_merge_verdict_20260814.md)
 > **사용자 승인**: 2026-08-26 세션에서 삭제 승인
 
 ---

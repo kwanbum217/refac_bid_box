@@ -198,6 +198,7 @@ KB는 최근 24시간 적재분만 멱등 upsert하므로 50만 건 전체를 �
 ## 문서
 
 - [문서 인덱스](docs/README.md)
+- [보관 문서](docs/archive/) 는 지난 기록이며 `.ignore` 로 AI 도구 기본 검색에서 제외됩니다. 필요할 때 [문서 인덱스](docs/README.md) 경로로 직접 엽니다.
 - [리팩토링 설계서](docs/design/REFACTORING_DESIGN.md)
 - [프론트엔드 결정](docs/design/FRONTEND_DECISION.md)
 - [SKILLS.md](SKILLS.md) / [AGENTS.md](AGENTS.md)

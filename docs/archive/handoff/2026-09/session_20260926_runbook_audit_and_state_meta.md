@@ -4,7 +4,7 @@
 > **작성자**: Claude Opus 5.5 (Orca 코디네이터)
 > **기준 커밋**: `main` `b6fd30b0` (세션 종료 시점)
 > **Orca Run**: `run_1bfc04b2de02` (워커 터미널 전부 회수)
-> **이어받은 문서**: [`session_20260925_handoff_parallel_and_rto_drill.md`](session_20260925_handoff_parallel_and_rto_drill.md)
+> **이어받은 문서**: [`session_20260925_handoff_parallel_and_rto_drill.md`](../../../handoff/session_20260925_handoff_parallel_and_rto_drill.md)
 
 ---
 

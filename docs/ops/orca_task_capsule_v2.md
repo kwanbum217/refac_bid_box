@@ -699,7 +699,7 @@ uv run python scripts/validate_review_report.py \
 **중첩 JSON 을 `--body` 로 보내면 셸 이스케이프에서 실패합니다.** 2026-08-15 감도
 시험에서 Reviewer 가 `blocking_issues` 의 dict 배열을 `orca orchestration send
 --body` 로 전달하려다 실패해 파일 우회를 택했습니다
-([`orca_v2_reviewer_sensitivity_20260815.md`](orca_v2_reviewer_sensitivity_20260815.md) 5장).
+([`orca_v2_reviewer_sensitivity_20260815.md`](../archive/ops/orca_v2_reviewer_sensitivity_20260815.md) 5장).
 
 설계 8.1 의 "worker_done 은 인덱스이고 긴 내용은 artifact 로" 원칙을 **리뷰 보고
 자체에도 적용합니다.**
