@@ -585,6 +585,9 @@ def _prediction_texts(facts: Mapping[str, Any]) -> list[str]:
             )
         else:
             lines.append(f"AI 예측가는 {price:,}원(예측 낙찰률 {_fmt(rate)}%)입니다.")
+    floor_notice = _text(prediction.get("floor_notice"))
+    if floor_notice:
+        lines.append(floor_notice)
     low = _as_int(prediction.get("interval_low_price"))
     high = _as_int(prediction.get("interval_high_price"))
     if low is not None and high is not None:

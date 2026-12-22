@@ -66,10 +66,22 @@ def _format_model_summary(predictions: list[dict]) -> str:
     return f"사용 모델: **{_markdown_cell(', '.join(model_names))}**"
 
 
+def _format_prediction_rate(prediction: dict) -> str:
+    if prediction.get("floor_applied"):
+        value = prediction.get("prediction_rate")
+        if value is None:
+            return "-"
+        try:
+            return f"{float(value):.3f}%"
+        except (TypeError, ValueError):
+            return "-"
+    return _format_percent(prediction.get("prediction_rate"))
+
+
 def _single_rate_cell(prediction: dict) -> str:
     if prediction.get("skipped"):
         return "-"
-    return _format_percent(prediction.get("prediction_rate"))
+    return _format_prediction_rate(prediction)
 
 
 def _single_price_cell(prediction: dict) -> str:
@@ -113,7 +125,7 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
             )
             # 산출하지 못한 공고를 0원·0.0% 로 적으면 실패가 정상 예측으로 보입니다.
             skipped = bool(item.get("skipped"))
-            rate_cell = "-" if skipped else _format_percent(item.get("prediction_rate"))
+            rate_cell = "-" if skipped else _format_prediction_rate(item)
             price_cell = (
                 "산출 불가"
                 if skipped
@@ -126,6 +138,11 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
                 f"| {rate_cell} "
                 f"| {price_cell} |"
             )
+        floor_items = [item for item in predictions if item.get("floor_notice")]
+        if floor_items:
+            lines.extend(["", "> 낙찰하한율 하한 적용 안내:"])
+            for item in floor_items:
+                lines.append(f"> - {_markdown_cell(item.get('floor_notice'))}")
         skipped_items = [item for item in predictions if item.get("skipped")]
         if skipped_items:
             lines.extend(["", f"> {len(skipped_items)}건은 투찰가를 산출하지 못했습니다."])
@@ -174,6 +191,9 @@ def _build_direct_tool_answer(tool_context: dict | None) -> str:
                 "기본 모델로 fallback했습니다.",
             ]
         )
+    floor_notice = str(prediction.get("floor_notice") or "").strip()
+    if floor_notice:
+        lines.extend(["", f"> {_markdown_cell(floor_notice)}"])
     return "\n".join(lines)
 
 

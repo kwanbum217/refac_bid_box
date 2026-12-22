@@ -460,6 +460,87 @@ async def test_ssr_bid_detail_restricted_lowest_price_shows_prediction(
 
 
 @pytest.mark.e2e
+async def test_ssr_bid_detail_restricted_lowest_price_shows_floor_rule_notice(
+    authenticated_page: Page,
+    live_server_url: str,
+    e2e_db_session: Session,
+) -> None:
+    """하한 규칙이 적용된 제한적최저가 공고는 3자리 낙찰률과 하한 안내를 보여 줍니다."""
+    notice_no = "20261223-RESTRICTED-FLOOR-01"
+    e2e_db_session.query(BidAnnouncement).filter_by(bid_ntce_no=notice_no).delete()
+    bid = BidAnnouncement(
+        bid_ntce_no=notice_no,
+        bid_ntce_ord="000",
+        bid_ntce_nm="제한적최저가 낙찰하한율 하한 규칙 시험 공고",
+        dminstt_nm="테스트 수요기관",
+        ntce_instt_nm="테스트 공고기관",
+        category="Servc",
+        presmpt_prce=333_333_333,
+        base_amount=333_333_333,
+        bid_ntce_dt=utcnow(),
+        bid_clse_dt=utcnow() + timedelta(days=5),
+        openg_dt=utcnow() + timedelta(days=5, hours=1),
+        collected_at=utcnow(),
+        raw_data={
+            "prearngPrceDcsnMthdNm": "복수예가",
+            "sucsfbidMthdNm": "제한적최저가(낙찰하한율)-제한적최저가(낙찰하한율)",
+            "sucsfbidMthdCd": "낙030022",
+            "sucsfbidLwltRate": "87.745",
+            "srvceDivNm": "일반용역",
+            "totPrdprcNum": "12",
+            "drwtPrdprcNum": "3",
+        },
+    )
+    e2e_db_session.add(bid)
+    e2e_db_session.commit()
+    e2e_db_session.refresh(bid)
+    bid_id = bid.id
+
+    floor_notice = (
+        "모델 계산값 87.6006%(292,483,333원)가 공고 낙찰하한율 87.745%보다 낮아 "
+        "하한율을 예측값으로 사용했습니다. 낙찰하한율은 예정가격 기준이므로 실제 하한 금액은 "
+        "예정가격이 정해진 뒤 확정되며, 낙찰이나 유효 투찰을 보장하지 않습니다."
+    )
+
+    async def _add_floor_rule(route: Route) -> None:
+        payload = route.request.post_data_json or {}
+        if not payload.get("with_prediction"):
+            await route.continue_()
+            return
+        response = await route.fetch()
+        body = await response.json()
+        prediction = body.get("prediction")
+        if isinstance(prediction, dict):
+            prediction["predicted_rate"] = 87.745
+            prediction["optimal_price"] = 292_483_334
+            prediction["predicted_rate_low"] = 87.745
+            prediction["predicted_price_low"] = 292_483_334
+            prediction["floor_applied"] = True
+            prediction["floor_rate"] = 87.745
+            prediction["floor_notice"] = floor_notice
+            prediction["raw_prediction_rate"] = 87.6006
+            prediction["raw_optimal_price"] = 292_483_333
+        await route.fulfill(response=response, json=body)
+
+    await authenticated_page.route("**/api/v1/evaluations/recommend", _add_floor_rule)
+    await authenticated_page.goto(f"{live_server_url}/bids/{bid_id}/")
+    await _open_price_tab(authenticated_page)
+    await authenticated_page.locator("#btn-recalculate").click()
+
+    restricted = authenticated_page.locator("#res-restricted-lowest")
+    await expect(restricted).to_be_visible(timeout=10000)
+    await expect(authenticated_page.locator("#res-restricted-prediction-rate")).to_contain_text(
+        "87.745%"
+    )
+    floor_notice_el = authenticated_page.locator("#res-restricted-floor-notice")
+    await expect(floor_notice_el).to_be_visible()
+    await expect(floor_notice_el).to_contain_text("모델 계산값 87.6006%")
+    await expect(floor_notice_el).to_contain_text("87.745%")
+    await expect(floor_notice_el).to_contain_text("예정가격")
+    await expect(floor_notice_el).to_contain_text("보장하지 않습니다")
+
+
+@pytest.mark.e2e
 async def test_ssr_bid_detail_negotiation_price_prediction_shows_price_eval_prediction(
     authenticated_page: Page,
     live_server_url: str,

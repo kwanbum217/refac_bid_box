@@ -17,6 +17,7 @@ from typing import Any
 
 from src.app.models.method_reclass import VERDICT_QUALIFICATION
 from src.app.services.evaluation_rules import METHOD_FAMILY_BY_CODE, resolve_method_name
+from src.ml.prediction_api import LOWEST_BID_FLOOR_METHOD_CODES
 
 SPCC_METHOD_CODE = "낙030002"
 SPCC_METHOD_FAMILY = METHOD_FAMILY_BY_CODE[SPCC_METHOD_CODE]
@@ -144,6 +145,23 @@ def _method_code(raw_data: Mapping[str, Any] | None) -> str | None:
         raw_data.get("sucsfbidMthdCd") or raw_data.get("sucsfbid_mthd_cd") or ""
     ).strip()
     return method_code or None
+
+
+def lowest_bid_floor_terms(
+    raw_data: Mapping[str, Any] | None,
+) -> tuple[str | None, float | None]:
+    """하한 규칙 입력인 낙찰방법 코드와 공고 낙찰하한율(%)을 꺼냅니다.
+
+    세 낙찰방법 코드가 아니거나 낙찰하한율이 없거나 0 이하이면 하한율을 None 으로
+    돌려주어 적용 대상에서 빠지게 합니다.
+    """
+    method_code = _method_code(raw_data)
+    if method_code not in LOWEST_BID_FLOOR_METHOD_CODES or not isinstance(raw_data, Mapping):
+        return method_code, None
+    rate = _parse_eval_rate(raw_data, "sucsfbidLwltRate", "sucsfbid_lwlt_rate")
+    if rate is None or rate <= Decimal("0"):
+        return method_code, None
+    return method_code, float(rate)
 
 
 def restricted_lowest_price_prediction_badge(

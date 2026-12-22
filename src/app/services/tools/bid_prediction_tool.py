@@ -27,7 +27,10 @@ from src.app.services.method_reclass_store import (
     lookup_method_reclassification_for_bid,
     reclass_verdict_and_rule_key,
 )
-from src.app.services.prediction_applicability import prediction_not_applicable
+from src.app.services.prediction_applicability import (
+    lowest_bid_floor_terms,
+    prediction_not_applicable,
+)
 from src.ml.dataset import announcement_feature_payload
 from src.ml.features import build_feature_dict
 from src.ml.institution_history import lookup_institution_stats
@@ -39,6 +42,7 @@ from src.ml.model_registry import (
     classify_price_decision_method,
     predict_optimal_price_with_provenance,
 )
+from src.ml.prediction_api import apply_lowest_bid_floor
 from src.ml.repeat_history import (
     DEFAULT_REPEAT_RATE,
     NO_HISTORY_DAYS,
@@ -523,6 +527,17 @@ def _predict_bid(
         optimal_price = int(predicted_rate)
         prediction_rate_percent = round(predicted_rate, 4)
 
+    floor_method_code, floor_lwlt_rate = lowest_bid_floor_terms(raw)
+    floor_result = apply_lowest_bid_floor(
+        method_code=floor_method_code,
+        lwlt_rate=floor_lwlt_rate,
+        reference_amount=reference_amount,
+        predicted_rate_percent=prediction_rate_percent,
+        optimal_price=optimal_price,
+    )
+    optimal_price = floor_result.optimal_price
+    prediction_rate_percent = floor_result.prediction_rate
+
     return {
         "bid": {
             "id": bid.id,
@@ -544,6 +559,11 @@ def _predict_bid(
         "reference_amount": int(reference_amount),
         "optimal_price": optimal_price,
         "prediction_rate": prediction_rate_percent,
+        "floor_applied": floor_result.floor_applied,
+        "floor_rate": floor_result.floor_rate,
+        "floor_notice": floor_result.notice,
+        "raw_prediction_rate": floor_result.raw_prediction_rate,
+        "raw_optimal_price": floor_result.raw_optimal_price,
     }
 
 

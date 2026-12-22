@@ -422,7 +422,17 @@ def _prediction_rows(prediction: Mapping[str, Any], styles: dict[str, ParagraphS
         rows.append(("AI 예측가", _won(ai_price)))
     rate = prediction.get("predicted_rate_percent")
     if rate is not None:
-        rows.append(("AI 예측 낙찰률", f"{rate}%"))
+        if prediction.get("floor_applied"):
+            rows.append(("AI 예측 낙찰률", f"{float(rate):.3f}%"))
+        else:
+            rows.append(("AI 예측 낙찰률", f"{rate}%"))
+    if prediction.get("floor_applied"):
+        raw_rate = prediction.get("raw_predicted_rate_percent")
+        raw_price = prediction.get("raw_ai_price")
+        if raw_rate is not None and raw_price is not None:
+            rows.append(("모델 원래 계산값", f"{raw_rate}% / {_won(raw_price)}"))
+    if prediction.get("floor_notice"):
+        rows.append(("하한 적용 안내", str(prediction.get("floor_notice"))))
     low = prediction.get("interval_low_price")
     high = prediction.get("interval_high_price")
     if low is not None and high is not None:

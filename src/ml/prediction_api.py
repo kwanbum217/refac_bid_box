@@ -1,6 +1,7 @@
 import logging
 import time
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
@@ -111,6 +112,180 @@ class PredictionOutcome:
     actual_model: str
     fallback_used: bool
     fallback_reason: str | None = None
+
+
+LOWEST_BID_FLOOR_METHOD_CODES = frozenset({"낙030001", "낙030022", "낙030029"})
+
+
+@dataclass(frozen=True)
+class LowestBidFloorApplication:
+    """낙찰하한율 하한 규칙 적용 결과. 원래 모델 계산값은 따로 보존합니다."""
+
+    floor_applied: bool
+    floor_rate: float | None
+    prediction_rate: float
+    optimal_price: int
+    rate_low: float | None
+    rate_high: float | None
+    price_low: int | None
+    price_high: int | None
+    notice: str | None
+    raw_prediction_rate: float
+    raw_optimal_price: int
+
+
+def _floor_decimal(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _floor_rate_text(value: Decimal) -> str:
+    text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def lowest_bid_floor_price(reference_amount: Any, floor_rate: Decimal) -> int:
+    """낙찰하한율 금액을 원 단위 올림으로 계산합니다."""
+    amount = _floor_decimal(reference_amount) or Decimal("0")
+    return int((amount * floor_rate / Decimal("100")).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _price_matches_reference_rate(
+    reference_amount: Decimal, rate_percent: Decimal, price: int
+) -> bool:
+    """금액이 기준금액 x 낙찰률(퍼센트) 비율로 계산된 값인지 판정합니다.
+
+    낙찰률이 소수 넷째 자리로 반올림돼 원래 비율과 최대 0.00005%p 차이가 날 수
+    있고 원 단위 버림으로 1원까지 적어질 수 있어 그만큼만 허용합니다.
+    """
+    if price < 0:
+        return False
+    expected = reference_amount * rate_percent / Decimal("100")
+    tolerance = reference_amount * Decimal("0.00005") / Decimal("100") + Decimal("2")
+    return abs(Decimal(price) - expected) <= tolerance
+
+
+def apply_lowest_bid_floor(
+    *,
+    method_code: str | None,
+    lwlt_rate: Any,
+    reference_amount: Any,
+    predicted_rate_percent: float,
+    optimal_price: int,
+    rate_low: float | None = None,
+    rate_high: float | None = None,
+    price_low: int | None = None,
+    price_high: int | None = None,
+) -> LowestBidFloorApplication:
+    """적격심사·제한적최저가·소액수의견적 예측에 낙찰하한율 하한을 적용합니다.
+
+    API·화면·보고서·챗봇이 각자 계산하지 않도록 하한 규칙은 이 함수 하나만 씁니다.
+    """
+    raw_rate = float(predicted_rate_percent)
+    raw_price = int(optimal_price)
+    code = str(method_code or "").strip()
+    floor = _floor_decimal(lwlt_rate)
+    if code not in LOWEST_BID_FLOOR_METHOD_CODES or floor is None or floor <= Decimal("0"):
+        return LowestBidFloorApplication(
+            floor_applied=False,
+            floor_rate=None,
+            prediction_rate=raw_rate,
+            optimal_price=raw_price,
+            rate_low=rate_low,
+            rate_high=rate_high,
+            price_low=price_low,
+            price_high=price_high,
+            notice=None,
+            raw_prediction_rate=raw_rate,
+            raw_optimal_price=raw_price,
+        )
+
+    floor_float = float(floor)
+    floor_price = lowest_bid_floor_price(reference_amount, floor)
+    reference = _floor_decimal(reference_amount)
+    raw_rate_decimal = _floor_decimal(raw_rate) or Decimal("0")
+    point_below = raw_rate_decimal < floor
+    new_rate = floor_float if point_below else raw_rate
+    new_price = floor_price if point_below else raw_price
+    amount_below = False
+    if (
+        not point_below
+        and reference is not None
+        and reference > Decimal("0")
+        and raw_price < floor_price
+        and _price_matches_reference_rate(reference, raw_rate_decimal, raw_price)
+    ):
+        amount_below = True
+        new_price = floor_price
+
+    interval_changed = False
+    if rate_low is not None and (_floor_decimal(rate_low) or Decimal("0")) < floor:
+        rate_low = floor_float
+        interval_changed = True
+    if rate_high is not None and (_floor_decimal(rate_high) or Decimal("0")) < floor:
+        rate_high = floor_float
+        interval_changed = True
+    if price_low is not None and price_low < floor_price:
+        price_low = floor_price
+        interval_changed = True
+    if price_high is not None and price_high < floor_price:
+        price_high = floor_price
+        interval_changed = True
+
+    floor_text = _floor_rate_text(floor)
+    raw_text = _floor_rate_text(_floor_decimal(raw_rate) or Decimal("0"))
+    caveat = (
+        "낙찰하한율은 예정가격 기준이므로 실제 하한 금액은 예정가격이 정해진 뒤 확정되며, "
+        "낙찰이나 유효 투찰을 보장하지 않습니다."
+    )
+    if point_below:
+        notice = (
+            f"모델 계산값 {raw_text}%({raw_price:,}원)가 공고 낙찰하한율 {floor_text}%보다 낮아 "
+            f"하한율을 예측값으로 사용했습니다. {caveat}"
+        )
+    elif amount_below:
+        notice = (
+            f"모델 계산 금액 {raw_price:,}원이 공고 낙찰하한율 {floor_text}% 기준 금액 "
+            f"{floor_price:,}원보다 낮아 하한금액으로 올렸습니다."
+        )
+        if interval_changed:
+            notice += (
+                f" 모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 "
+                f"하한 이상으로 올렸습니다."
+            )
+        notice = f"{notice} {caveat}"
+    elif interval_changed:
+        notice = (
+            f"모델 예측 구간이 공고 낙찰하한율 {floor_text}%보다 낮아 구간을 하한 이상으로 "
+            f"올렸습니다. {caveat}"
+        )
+    else:
+        notice = None
+
+    floor_applied = point_below or amount_below or interval_changed
+    return LowestBidFloorApplication(
+        floor_applied=floor_applied,
+        floor_rate=floor_float if floor_applied else None,
+        prediction_rate=new_rate,
+        optimal_price=new_price,
+        rate_low=rate_low,
+        rate_high=rate_high,
+        price_low=price_low,
+        price_high=price_high,
+        notice=notice,
+        raw_prediction_rate=raw_rate,
+        raw_optimal_price=raw_price,
+    )
 
 
 def predict_interval(model_id, features_dict):

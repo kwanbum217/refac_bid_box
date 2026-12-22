@@ -61,7 +61,10 @@ from src.app.services.method_reclass_store import (
     lookup_method_reclassification_for_bid,
     reclass_verdict_and_rule_key,
 )
-from src.app.services.prediction_applicability import prediction_not_applicable
+from src.app.services.prediction_applicability import (
+    lowest_bid_floor_terms,
+    prediction_not_applicable,
+)
 from src.app.services.price_score_verification import (
     invert_pass_bid_range,
     verify_price_score,
@@ -78,6 +81,7 @@ from src.ml.model_registry import (
     predict_optimal_price_with_provenance,
     prediction_supported_for_category,
 )
+from src.ml.prediction_api import apply_lowest_bid_floor
 from src.ml.predictor import predictor
 
 logger = logging.getLogger(__name__)
@@ -707,20 +711,6 @@ def predict_price_api(
         optimal_price = int(predicted_rate)
         prediction_rate_percent = round(predicted_rate, 4)
 
-    # 입력 투찰가가 추천가에 얼마나 가까운지입니다. 모델 불확실성과는 무관하며
-    # 종전 이름(confidence)은 사용자가 이를 신뢰도로 읽게 만들었습니다. 모델
-    # 불확실성은 아래 예측 구간으로 전달합니다.
-    # 값이 낮을 때 난수로 채우던 종전 동작은 제거했습니다. 같은 입력은 항상
-    # 같은 응답을 내야 합니다.
-    user_bid_similarity = None
-    try:
-        user_price_value = float(user_price) if user_price else 0.0
-    except ValueError:
-        user_price_value = 0.0
-    if user_price_value > 0 and estimated_price > 0:
-        diff_ratio = abs(user_price_value - optimal_price) / estimated_price
-        user_bid_similarity = max(0, min(100, int(100 - (diff_ratio * 400))))
-
     # 예측 구간. 큰 건일수록 산포가 커지므로 단일 숫자만 주면 사용자가 그 값을
     # 그대로 신뢰합니다. 구 모델은 분위 아티팩트가 없어 None 이 나옵니다.
     # 점 추정을 낸 모델과 같은 모델에서 뽑아야 합니다.
@@ -736,19 +726,59 @@ def predict_price_api(
         price_low = int(estimated_price * low / 100)
         price_high = int(estimated_price * high / 100)
 
+    raw_rate_low, raw_rate_high = rate_low, rate_high
+    raw_prediction_rate_percent = prediction_rate_percent
+    floor_method_code, floor_lwlt_rate = lowest_bid_floor_terms(raw)
+    floor_result = apply_lowest_bid_floor(
+        method_code=floor_method_code,
+        lwlt_rate=floor_lwlt_rate,
+        reference_amount=estimated_price,
+        predicted_rate_percent=prediction_rate_percent,
+        optimal_price=optimal_price,
+        rate_low=rate_low,
+        rate_high=rate_high,
+        price_low=price_low,
+        price_high=price_high,
+    )
+    prediction_rate_percent = floor_result.prediction_rate
+    optimal_price = floor_result.optimal_price
+    rate_low = floor_result.rate_low
+    rate_high = floor_result.rate_high
+    price_low = floor_result.price_low
+    price_high = floor_result.price_high
+    floor_applied = floor_result.floor_applied
+    floor_rate = floor_result.floor_rate
+    floor_notice = floor_result.notice
+    raw_prediction_rate = floor_result.raw_prediction_rate
+    raw_optimal_price = floor_result.raw_optimal_price
+
+    # 입력 투찰가가 추천가에 얼마나 가까운지입니다. 모델 불확실성과는 무관하며
+    # 종전 이름(confidence)은 사용자가 이를 신뢰도로 읽게 만들었습니다. 모델
+    # 불확실성은 아래 예측 구간으로 전달합니다.
+    # 값이 낮을 때 난수로 채우던 종전 동작은 제거했습니다. 같은 입력은 항상
+    # 같은 응답을 내야 합니다.
+    user_bid_similarity = None
+    try:
+        user_price_value = float(user_price) if user_price else 0.0
+    except ValueError:
+        user_price_value = 0.0
+    if user_price_value > 0 and estimated_price > 0:
+        diff_ratio = abs(user_price_value - optimal_price) / estimated_price
+        user_bid_similarity = max(0, min(100, int(100 - (diff_ratio * 400))))
+
     # missing_lwlt 취약 집단 판정 (features.py 의 단일 특징 공급원 기준)
     lwlt_missing = bool(features.get("lwlt_rate_missing", 0.0) == 1.0)
     lwlt_missing_reason = _classify_lwlt_missing_reason(features, bid) if lwlt_missing else None
 
     # 구간 폭 및 극단 예측 경고 판정 (docs/analysis/servc_missing_lwlt_policy_20260902.md 4.2절)
     wide_interval_warning = False
-    if rate_low is not None and rate_high is not None:
-        interval_width = rate_high - rate_low
+    if raw_rate_low is not None and raw_rate_high is not None:
+        interval_width = raw_rate_high - raw_rate_low
         wide_interval_warning = interval_width > WIDE_INTERVAL_THRESHOLD_PERCENT
 
     extreme_prediction_warning = (
-        prediction_rate_percent < EXTREME_RATE_MIN_PERCENT
-        or prediction_rate_percent > EXTREME_RATE_MAX_PERCENT
+        raw_prediction_rate_percent < EXTREME_RATE_MIN_PERCENT
+        or raw_prediction_rate_percent > EXTREME_RATE_MAX_PERCENT
     )
 
     uncertainty_warning: str | None = None
@@ -777,6 +807,8 @@ def predict_price_api(
         )
     if lwlt_missing:
         message += " (낙찰하한율 부재 공고로 예측 불확실성이 큽니다)"
+    if floor_notice:
+        message += f" {floor_notice}"
 
     # 정량평가 점수 통과 판정. 배점표 B·k·T 는 공고 데이터에 없어 사용자 입력이
     # 정본이며, 없으면 점수를 만들지 않고 사유만 돌려줍니다.
@@ -844,6 +876,11 @@ def predict_price_api(
         uncertainty_warning=uncertainty_warning,
         message=message,
         score_verdict=score_verdict,
+        floor_applied=floor_applied,
+        floor_rate=floor_rate,
+        floor_notice=floor_notice,
+        raw_prediction_rate=raw_prediction_rate,
+        raw_optimal_price=raw_optimal_price,
     )
 
 

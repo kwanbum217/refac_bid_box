@@ -780,6 +780,15 @@ class RecommendationPrediction(BaseModel):
     predicted_price_high: int | None = Field(None, description="예측 낙찰가 상단 (원)")
     lwlt_missing: bool = Field(False, description="낙찰하한율 결측 여부 (제도적 부재)")
     uncertainty_warning: str | None = Field(None, description="불확실성 안내 및 경고 메시지")
+    floor_applied: bool = Field(False, description="낙찰하한율 하한 규칙 적용 여부")
+    floor_rate: float | None = Field(None, description="적용한 공고 낙찰하한율 (%)")
+    floor_notice: str | None = Field(None, description="낙찰하한율 하한 적용 안내")
+    raw_prediction_rate: float | None = Field(
+        None, description="하한 규칙 적용 전 모델 계산 낙찰률 (%)"
+    )
+    raw_optimal_price: int | None = Field(
+        None, description="하한 규칙 적용 전 모델 계산 투찰가 (원)"
+    )
 
 
 class RestrictedLowestPriceNotice(BaseModel):

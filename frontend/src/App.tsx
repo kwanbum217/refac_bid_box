@@ -23,6 +23,11 @@ interface PredictionResult extends Record<string, unknown> {
   wide_interval_warning?: boolean;
   lwlt_missing?: boolean;
   uncertainty_warning?: string | null;
+  floor_applied?: boolean;
+  floor_rate?: number | null;
+  floor_notice?: string | null;
+  raw_prediction_rate?: number | null;
+  raw_optimal_price?: number | null;
 }
 
 interface PredictionNotApplicableNotice {
@@ -806,9 +811,27 @@ export default function App() {
                   <div style={{ marginBottom: '16px', paddingBottom: '16px', borderBottom: '1px solid #334155' }}>
                     <div style={{ color: '#94a3b8', fontSize: '12px' }}>AI 예측 투찰률</div>
                     <div style={{ fontSize: '22px', fontWeight: 'bold', color: '#4ade80', marginTop: '4px' }}>
-                      {predictionResult.predicted_rate.toFixed(4)} %
+                      {(predictionResult.floor_applied ? predictionResult.predicted_rate.toFixed(3) : predictionResult.predicted_rate.toFixed(4))} %
                     </div>
                   </div>
+
+                  {predictionResult.floor_notice && (
+                    <div style={{ marginBottom: '16px', padding: '12px', borderRadius: '8px', border: '1px solid #b45309', backgroundColor: '#451a03' }}>
+                      <div style={{ color: '#fbbf24', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
+                        낙찰하한율 하한 적용
+                      </div>
+                      <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.6, color: '#fde68a' }}>
+                        {predictionResult.floor_notice}
+                      </p>
+                      {predictionResult.floor_applied
+                        && predictionResult.raw_prediction_rate != null
+                        && predictionResult.raw_optimal_price != null && (
+                        <p style={{ margin: '4px 0 0', fontSize: '12px', lineHeight: 1.6, color: '#fcd34d' }}>
+                          모델 원래 계산값: {predictionResult.raw_prediction_rate}% / {Math.round(predictionResult.raw_optimal_price).toLocaleString()} 원
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {(predictionWarnings.length > 0 || predictionWarningBadgeList.length > 0) && (
                     <div style={{ marginBottom: '16px', padding: '12px', borderRadius: '8px', border: '1px solid #b45309', backgroundColor: '#451a03' }}>
