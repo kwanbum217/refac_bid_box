@@ -1,6 +1,6 @@
 version: "2.0"
 description: "CURRENT_STATE 부팅 판정에 쓰이는 기계 검증 사실 원장입니다. 상세 로그와 과거 경위는 current_state_history.md에 보존합니다."
-updated_at: "2026-12-04"
+updated_at: "2026-12-22"
 facts:
   - id: gate_g1
     status: closed
@@ -470,14 +470,25 @@ facts:
   - id: rule_coverage
     status: active
     decision_date: "2026-11-15"
-    claim: "기관·지역 산식 규칙은 규칙 ID 236종(기관 97종)이 있습니다. 2026-11-15 원장 기준 최근 12개월 Servc 공고 27,638건(취소공고 제외) 중 지역 565건·전국 18,351건·기관 131건에 적용되고 8,591건은 차단됩니다. 그중 8,420건은 사용자 입력으로 계산됩니다. 원문 보완 진행 중."
-    document_anchor: "기관·지역 산식 규칙은 규칙 ID 236종"
+    claim: "기관·지역 산식 규칙은 규칙 ID 262종(기관 101종)이 있습니다. 2026-11-15 원장 기준 최근 12개월 Servc 공고 27,638건(취소공고 제외) 중 지역 14건·전국 18,892건·기관 141건에 적용되고 8,591건은 차단됩니다. 그중 8,420건은 사용자 입력으로 계산됩니다. 원문 보완 진행 중."
+    document_anchor: "기관·지역 산식 규칙은 규칙 ID 262종"
     evidence:
       - src/app/services/evaluation_rules.py
       - data/reference/rule_coverage_ledger.yaml
     related_documents:
       - docs/context/CURRENT_STATE.md
       - docs/handoff/handoff_20261019_close.md
+  - id: core4_coverage
+    status: active
+    decision_date: "2026-12-22"
+    claim: "4개 업종 커버리지는 2026-12-22 실측 기준 DB 적재 2,372/2,372(분모 제외 2건)와 화면 계산 가능 2,366/2,369, 판정기 단독 2,120/2,374(89.3%)입니다. 254건 차이는 원인 확인 진행 중입니다."
+    document_anchor: "4개 업종 커버리지는 2026-12-22 실측 기준"
+    evidence:
+      - docs/handoff/handoff_20261222_close.md
+      - docs/analysis/current_state_e26_audit_20261221.md
+    related_documents:
+      - docs/context/CURRENT_STATE.md
+      - docs/handoff/handoff_20261222_close.md
   - id: coldsql_rerun
     status: closed
     decision_date: "2026-09-13"
@@ -493,10 +504,11 @@ facts:
   - id: supply_chain_gate
     status: closed
     decision_date: "2026-09-04"
-    claim: "공급망 스캔은 모두 차단 모드로 운영하며, chromadb 3건(만료일 2027-03-31)의 allowlist 한시 예외를 두고 CRITICAL 및 HIGH 차단 게이트를 통과 기준으로 유지합니다."
+    claim: "공급망 스캔은 모두 차단 모드로 운영하며, chromadb 3건·orjson 3건·lightgbm·pillow 각 1건(만료일 2027-03-31)과 picomatch 1건(만료일 2027-01-31)의 allowlist 한시 예외를 두고 CRITICAL 및 HIGH 차단 게이트를 통과 기준으로 유지합니다."
     document_anchor: "공급망 스캔은 모두 차단 모드로 운영"
     evidence:
       - docs/ops/supply_chain_policy.md
+      - .github/vulnerability-allowlist.yml
     related_documents:
       - docs/context/CURRENT_STATE.md
       - docs/ops/supply_chain_policy.md

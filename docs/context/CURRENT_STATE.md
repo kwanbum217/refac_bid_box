@@ -1,7 +1,7 @@
 # 프로젝트 현재 운영 상태 정본 (CURRENT_STATE)
 
-> **updated_at**: 2026-12-20
-> **source_commit**: `f6492847`
+> **updated_at**: 2026-12-22
+> **source_commit**: `8707afeb`
 > **version**: 0.1.0rc1 (`pyproject.toml` 이 SSoT)
 > 코디네이터가 부트스트랩 시 가장 먼저 읽는 **현재 운영 상태 정본**입니다. 과거 handoff 는 증거이며, 즉시 판단과 정책 결정은 본 문서를 기준으로 합니다.
 
@@ -55,7 +55,7 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **history_preservation**: CURRENT_STATE의 상세 로그와 과거 경위는 current_state_history.md로 보존하고 분리 상태를 통과 기준으로 유지합니다.
 
-- **supply_chain_gate**: 공급망 스캔은 모두 차단 모드로 운영하며, chromadb 3건(만료일 2027-03-31)의 allowlist 한시 예외를 두고 CRITICAL 및 HIGH 차단 게이트를 통과 기준으로 유지합니다.
+- **supply_chain_gate**: 공급망 스캔은 모두 차단 모드로 운영하며, chromadb 3건·orjson 3건·lightgbm·pillow 각 1건(만료일 2027-03-31)과 picomatch 1건(만료일 2027-01-31)의 allowlist 한시 예외를 두고 CRITICAL 및 HIGH 차단 게이트를 통과 기준으로 유지합니다.
 
 - **ci_windows**: CI Windows job은 continue-on-error 없이 정규 게이트로 통과 상태를 유지합니다 (GHA Run 33947859707, fa1202f 실측).
 
@@ -103,15 +103,13 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - **score_params_absence**: B·k·T 는 나라장터 OpenAPI 113개 항목과 공고 본문에 없음이 실측으로 종결됐고, 유일한 획득 경로는 공고에 첨부된 적격심사 세부기준 별표 문서입니다.
 
-- **core4_institution_rules_e2**: 보류했던 기관 기준 3건(한국부동산원·대구 애락원·우면산인프라웨이)을 등록하고 매칭을 발주 문서 자기 인용과 발주기관 = 제정 기관으로 좁혔습니다. 원문 캐시 33,699건 재판정은 소실 0·교체 0·판정 변화 0, 새 키 3건이 모두 대상 공고입니다.
-
-- **core4_indimpl**: 잡음 R1~R7, 216건 제외.
-
 ### active 사실
 
 - **drift_job**: 드리프트 감시는 Servc·Thng·Cnstwk 세 baseline을 모두 갖춰 전 카테고리 진행 중입니다(ML_DRIFT_MONITOR_ENABLED 기본값 True). Thng b_20260915_thng_post_regime(18,069건) 적재로 건너뛰기 예외는 없어졌고, ml_registry는 Git 미추적이라 운영 재생성이 필요합니다.
 
-- **rule_coverage**: 기관·지역 산식 규칙은 규칙 ID 236종(기관 97종)이 있습니다. 2026-11-15 원장 기준 최근 12개월 Servc 공고 27,638건(취소공고 제외) 중 지역 565건·전국 18,351건·기관 131건에 적용되고 8,591건은 차단됩니다. 그중 8,420건은 사용자 입력으로 계산됩니다. 원문 보완 진행 중.
+- **rule_coverage**: 기관·지역 산식 규칙은 규칙 ID 262종(기관 101종)이 있습니다. 2026-11-15 원장 기준 최근 12개월 Servc 공고 27,638건(취소공고 제외) 중 지역 14건·전국 18,892건·기관 141건에 적용되고 8,591건은 차단됩니다. 그중 8,420건은 사용자 입력으로 계산됩니다. 원문 보완 진행 중.
+
+- **core4_coverage**: 4개 업종 커버리지는 2026-12-22 실측 기준 DB 적재 2,372/2,372(분모 제외 2건)와 화면 계산 가능 2,366/2,369, 판정기 단독 2,120/2,374(89.3%)입니다. 254건 차이는 원인 확인 진행 중입니다.
 
 ### blocked 사실
 
@@ -143,6 +141,6 @@ G1~G3의 세부 근거와 수치는 아래 기계 원장 및 보존 이력을 �
 
 - 기계 원장: [docs/context/current_state_facts.yaml](current_state_facts.yaml)
 - 컷오버·레이턴시 규약: [latency_gate_protocol.md](../ops/latency_gate_protocol.md), [phase7_cutover_declaration_20260901.md](../ops/phase7_cutover_declaration_20260901.md)
-- 현재 잔여 과업: [handoff_20261214_close.md](../handoff/handoff_20261214_close.md)
+- 현재 잔여 과업: [handoff_20261222_close.md](../handoff/handoff_20261222_close.md)
 - 공고 금액 이상치·오버플로우: [announcement_amount_outliers_20260904.md](../ops/announcement_amount_outliers_20260904.md)
 - 데이터·특징: [db_migration_runbook.md](../migration/db_migration_runbook.md), [features.py](../../src/ml/features.py)
