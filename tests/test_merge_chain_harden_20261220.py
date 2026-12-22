@@ -472,3 +472,99 @@ def test_cleanup_allows_prep_tool_ignored_files_but_blocks_others(tmp_path: Path
     assert "local_secret.dat" in other_payload["stopped"]["detail"]
     assert other_wt.exists()
     assert (other_wt / "local_secret.dat").read_text(encoding="utf-8") == "keep\n"
+
+
+def _ignore_frontend_dist(repo: Path) -> None:
+    gitignore = repo / ".gitignore"
+    gitignore.write_text(
+        gitignore.read_text(encoding="utf-8") + "frontend/dist/\n", encoding="utf-8"
+    )
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-m", "chore: 화면 빌드 산출물 무시")
+
+
+def test_ignored_frontend_dist_does_not_block_cleanup(tmp_path: Path) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    _ignore_frontend_dist(repo)
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {"tests/test_one.py": "def test_one():\n    assert True\n"},
+        "feat: 첫 번째 기능",
+    )
+    assets = wt_one / "frontend" / "dist" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+    (wt_one / "frontend" / "dist" / "index.html").write_text("<html></html>\n", encoding="utf-8")
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=fixture["env"],
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert not wt_one.exists()
+    cleanup = [step for step in payload["steps"] if step["step"] == "cleanup"]
+    assert cleanup
+    assert cleanup[0]["status"] == "ok"
+
+
+def test_non_ignored_frontend_dist_still_blocks_cleanup(tmp_path: Path) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {"tests/test_one.py": "def test_one():\n    assert True\n"},
+        "feat: 첫 번째 기능",
+    )
+    assets = wt_one / "frontend" / "dist" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=fixture["env"],
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert payload["cleanup_pending"]
+    assert wt_one.exists()
+
+
+def test_ignored_frontend_dist_does_not_hide_other_unarchived_files(tmp_path: Path) -> None:
+    fixture = _merge_fixture(tmp_path)
+    repo = fixture["repo"]
+    _ignore_frontend_dist(repo)
+    wt_one = tmp_path / "wt_one"
+    _add_branch_worktree(
+        repo,
+        wt_one,
+        "feat/one",
+        {"tests/test_one.py": "def test_one():\n    assert True\n"},
+        "feat: 첫 번째 기능",
+    )
+    assets = wt_one / "frontend" / "dist" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+    (wt_one / "notes.txt").write_text("keep\n", encoding="utf-8")
+
+    proc = _run(
+        [sys.executable, str(MERGE_CHAIN), "--repo", str(repo), "feat/one", "--json"],
+        tmp_path,
+        env=fixture["env"],
+    )
+    assert proc.returncode != 0
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert "notes.txt" in payload["stopped"]["detail"]
+    assert wt_one.exists()

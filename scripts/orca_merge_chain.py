@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess  # nosec B404 - 호출부가 고정 인자 목록으로 Git·게이트만 실행합니다
 import sys
 import tempfile
@@ -1020,6 +1022,14 @@ def _is_worker_env_file(path: Path) -> bool:
     return bool(lines) and lines[0] == WORKER_ENV_HEADER
 
 
+FRONTEND_DIST_REL = "frontend/dist"
+
+
+def _git_path_is_ignored(worktree: Path, path: str) -> bool:
+    proc = _git(worktree, "check-ignore", "-q", "--", path)
+    return proc.returncode == 0
+
+
 def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -> bool:
     entries = path.strip().strip('"').split(" -> ")
     if not entries:
@@ -1034,6 +1044,13 @@ def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -
             continue
         if any(
             item in DISPOSABLE_CACHE_DIRS or item in PREP_TOOL_IGNORED_DIRS for item in components
+        ):
+            continue
+        if (
+            len(components) >= 2
+            and components[0] == "frontend"
+            and components[1] == "dist"
+            and _git_path_is_ignored(worktree, FRONTEND_DIST_REL)
         ):
             continue
         directory_components = (
@@ -1095,6 +1112,111 @@ def resolve_orca_bin() -> str:
     return shutil.which(configured) or configured
 
 
+ARCHIVE_MANIFEST_FILENAME = "archive_manifest.json"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _identical_regular_file(source: Path, candidate: Path) -> tuple[bool, str | None]:
+    """심볼릭 링크를 따라가지 않고 두 일반 파일의 크기와 SHA-256 이 같은지 봅니다."""
+    try:
+        source_stat = source.lstat()
+        candidate_stat = candidate.lstat()
+    except OSError:
+        return False, None
+    if not stat.S_ISREG(source_stat.st_mode) or not stat.S_ISREG(candidate_stat.st_mode):
+        return False, None
+    if source_stat.st_size != candidate_stat.st_size:
+        return False, None
+    try:
+        source_hash = _sha256_file(source)
+        candidate_hash = _sha256_file(candidate)
+    except OSError:
+        return False, None
+    if source_hash != candidate_hash:
+        return False, source_hash
+    return True, source_hash
+
+
+def _remove_archive_destination(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _archive_directory(
+    repo: Path,
+    worktree: Path,
+    evidence_target: Path,
+    source_root: Path,
+    target_root: Path,
+    copied: list[dict[str, Any]],
+    skipped: list[dict[str, Any]],
+) -> None:
+    target_root.mkdir(parents=True, exist_ok=True)
+
+    def recurse(source_dir: Path, target_dir: Path) -> None:
+        with os.scandir(source_dir) as iterator:
+            entries = sorted(iterator, key=lambda entry: entry.name)
+        for entry in entries:
+            source_path = Path(entry.path)
+            relative_path = source_path.relative_to(worktree).as_posix()
+            destination = target_dir / entry.name
+            archive_path = destination.relative_to(evidence_target).as_posix()
+            if entry.is_symlink():
+                link_target = os.readlink(source_path)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                _remove_archive_destination(destination)
+                os.symlink(link_target, destination)
+                copied.append(
+                    {
+                        "relative_path": relative_path,
+                        "archive_path": archive_path,
+                        "type": "symlink",
+                        "link_target": link_target,
+                        "original_path": str(source_path),
+                    }
+                )
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                destination.mkdir(parents=True, exist_ok=True)
+                recurse(source_path, destination)
+                continue
+            identical, digest = _identical_regular_file(source_path, repo / relative_path)
+            if identical:
+                skipped.append(
+                    {
+                        "relative_path": relative_path,
+                        "archive_path": archive_path,
+                        "sha256": digest,
+                        "original_path": str(repo / relative_path),
+                    }
+                )
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _remove_archive_destination(destination)
+            shutil.copy2(source_path, destination)
+            if digest is None:
+                digest = _sha256_file(source_path)
+            copied.append(
+                {
+                    "relative_path": relative_path,
+                    "archive_path": archive_path,
+                    "sha256": digest,
+                    "original_path": str(source_path),
+                }
+            )
+
+    recurse(source_root, target_root)
+
+
 def cleanup_worktree(
     repo: Path,
     worktree: Path,
@@ -1102,17 +1224,52 @@ def cleanup_worktree(
     *,
     base: str = "main",
     archive_cache: bool = False,
+    archive_stats: dict[str, int] | None = None,
 ) -> str:
     evidence_source = worktree / ".orca"
     evidence_target = repo / ".orca" / "evidence" / f"wt_{worktree.name}"
+    copied: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    archived = False
     try:
-        if evidence_source.is_dir():
-            evidence_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(evidence_source, evidence_target, dirs_exist_ok=True)
+        if evidence_source.is_dir() and not evidence_source.is_symlink():
+            archived = True
+            _archive_directory(
+                repo,
+                worktree,
+                evidence_target,
+                evidence_source,
+                evidence_target,
+                copied,
+                skipped,
+            )
         cache_source = worktree / ".cache"
-        if archive_cache and cache_source.is_dir():
-            evidence_target.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(cache_source, evidence_target / ".cache", dirs_exist_ok=True)
+        if archive_cache and cache_source.is_dir() and not cache_source.is_symlink():
+            archived = True
+            _archive_directory(
+                repo,
+                worktree,
+                evidence_target,
+                cache_source,
+                evidence_target / ".cache",
+                copied,
+                skipped,
+            )
+        if archived:
+            manifest = {
+                "schema": "ORCA_WORKTREE_ARCHIVE_MANIFEST_V1",
+                "worktree": str(worktree),
+                "repo": str(repo),
+                "archive": str(evidence_target),
+                "copied_count": len(copied),
+                "skipped_count": len(skipped),
+                "copied": copied,
+                "skipped": skipped,
+            }
+            _write_json_atomic(evidence_target / ARCHIVE_MANIFEST_FILENAME, manifest)
+        if archive_stats is not None:
+            archive_stats["archive_copied"] = len(copied)
+            archive_stats["archive_skipped"] = len(skipped)
     except OSError as exc:
         raise ChainError("cleanup", f"워크트리 증거 복사 실패: {exc}") from exc
 
@@ -2056,6 +2213,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         worktree = worktrees.get(branch)
         if worktree is None:
             continue
+        archive_stats: dict[str, int] = {}
         try:
             evidence_target, cleanup_elapsed = _timed_step(
                 state,
@@ -2066,6 +2224,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                 branch,
                 base=args.base,
                 archive_cache=bool(getattr(args, "archive_cache", False)),
+                archive_stats=archive_stats,
             )
         except ChainError as exc:
             state["ok"] = False
@@ -2077,15 +2236,15 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                 {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
             )
             return state
-        steps.append(
-            {
-                "branch": branch,
-                "step": "cleanup",
-                "status": "ok",
-                "detail": evidence_target,
-                "elapsed_seconds": cleanup_elapsed,
-            }
-        )
+        cleanup_step: dict[str, Any] = {
+            "branch": branch,
+            "step": "cleanup",
+            "status": "ok",
+            "detail": evidence_target,
+            "elapsed_seconds": cleanup_elapsed,
+        }
+        cleanup_step.update(archive_stats)
+        steps.append(cleanup_step)
     return state
 
 
@@ -2302,6 +2461,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
+            archive_stats: dict[str, int] = {}
             try:
                 evidence_target, cleanup_elapsed = _timed_step(
                     state,
@@ -2312,6 +2472,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     branch,
                     base=args.base,
                     archive_cache=bool(getattr(args, "archive_cache", False)),
+                    archive_stats=archive_stats,
                 )
             except ChainError as exc:
                 state["ok"] = False
@@ -2328,15 +2489,15 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     }
                 )
                 return state
-            steps.append(
-                {
-                    "branch": branch,
-                    "step": "cleanup",
-                    "status": "ok",
-                    "detail": evidence_target,
-                    "elapsed_seconds": cleanup_elapsed,
-                }
-            )
+            cleanup_step: dict[str, Any] = {
+                "branch": branch,
+                "step": "cleanup",
+                "status": "ok",
+                "detail": evidence_target,
+                "elapsed_seconds": cleanup_elapsed,
+            }
+            cleanup_step.update(archive_stats)
+            steps.append(cleanup_step)
         except ChainError as exc:
             state["ok"] = False
             state["stopped"] = _stopped_payload(exc, branch)
