@@ -286,10 +286,13 @@ def build_floor_miss_risk(
 
     대상은 공고 낙찰하한율이 있는 적격심사(낙030001)·제한적최저가(낙030022)·
     소액수의견적(낙030029)이고, 예정가격을 추첨하는 복수예가 공고이며 기준 금액이
-    있을 때만입니다. 단일예가·비예가·기준 금액 없음·표본 부족은 None 입니다.
+    있을 때만입니다. 단일예가·비예가·기준 금액 없음·추정가격뿐인 공고·표본 부족은 None 입니다.
     단가 공고로 판정된 공고는 `amounts_hidden` 을 True 로 돌려 금액 표시를 숨기지만,
     나라장터 공개 기초금액을 쓰는 경우에는 금액을 숨기지 않습니다.
     """
+    if base_amount_source == "estimated_price":
+        # 추정가격은 부가세를 뺀 금액이라 예정가격과 비교하는 기준이 될 수 없습니다.
+        return None
     if not isinstance(raw_data, Mapping):
         return None
     raw = dict(raw_data)

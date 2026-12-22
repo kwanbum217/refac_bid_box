@@ -662,3 +662,32 @@ def test_band_price_uses_budget_when_public_basis_is_unit_price():
         comparison_source="budget",
     )
     assert _band_estimated_price(bid) == Decimal("110000000")
+
+
+def test_floor_miss_risk_is_hidden_when_only_estimated_price_exists(monkeypatch):
+    from src.app.services import floor_miss_risk
+
+    monkeypatch.setattr(
+        floor_miss_risk,
+        "compute_floor_miss_risk",
+        lambda **_kwargs: {"risk_percent": 50.0},
+    )
+    for name in dir(floor_miss_risk):
+        if "distribution" in name and callable(getattr(floor_miss_risk, name)):
+            monkeypatch.setattr(floor_miss_risk, name, lambda *_a, **_k: {"sample_count": 60})
+    common = {
+        "session": None,
+        "institution_name": "테스트 수요기관",
+        "category": "Servc",
+        "base_amount": 400_000_000,
+        "predicted_price": 360_000_000,
+        "raw_data": {
+            "sucsfbidMthdCd": "낙030001",
+            "sucsfbidLwltRate": "87.745",
+            "prearngPrceDcsnMthdNm": "복수예가",
+        },
+    }
+    shown = floor_miss_risk.build_floor_miss_risk(**common, base_amount_source="budget")
+    hidden = floor_miss_risk.build_floor_miss_risk(**common, base_amount_source="estimated_price")
+    assert shown is not None
+    assert hidden is None
