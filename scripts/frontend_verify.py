@@ -3,10 +3,11 @@
 scripts/frontend_verify.py
 
 주요 화면 브라우저 여정을 한 번 실행하고 FRONTEND_VERIFY_V1 증거를 남기는 실행기입니다.
-대상은 tests/e2e/test_core4_journey.py 와 tests/e2e/test_react_spa.py 이며, 실패한 여정을
-다시 실행해 통과로 바꾸지 않습니다. 결과는 항상 .orca/evidence/frontend_verify.json 에
-기록하고, --record 를 주면 git 공통 디렉터리의 .cache/frontend_verify_evidence.json 에도
-같은 증거를 기록해 main 병합 게이트가 사용하게 합니다.
+대상은 tests/e2e 디렉터리 전체의 test_*.py 파일이며, 실패한 여정을
+다시 실행해 통과로 바꾸지 않습니다. 새 여정 파일이 추가되면 자동으로 포함됩니다.
+결과는 항상 .orca/evidence/frontend_verify.json 에 기록하고, --record 를 주면
+git 공통 디렉터리의 .cache/frontend_verify_evidence.json 에도 같은 증거를 기록해
+main 병합 게이트가 사용하게 합니다.
 """
 
 from __future__ import annotations
@@ -25,15 +26,11 @@ Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 SCHEMA = "FRONTEND_VERIFY_V1"
 DEFAULT_EVIDENCE_PATH = Path(".orca/evidence/frontend_verify.json")
 SHARED_EVIDENCE_PATH = Path(".cache/frontend_verify_evidence.json")
-JOURNEY_TEST_FILES = (
-    "tests/e2e/test_core4_journey.py",
-    "tests/e2e/test_react_spa.py",
-)
 JOURNEY_COMMAND = [
     "uv",
     "run",
     "pytest",
-    *JOURNEY_TEST_FILES,
+    "tests/e2e",
     "-v",
     "--tb=short",
 ]
