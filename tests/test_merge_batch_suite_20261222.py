@@ -157,8 +157,14 @@ def _batch_fixture(tmp_path: Path) -> dict[str, Any]:
     env["FAKE_LOG"] = str(log)
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
-    orca = _executable(bindir / "orca", FAKE_ORCA_BODY)
+    if os.name == "nt":
+        impl = _executable(bindir / "orca_impl.py", FAKE_ORCA_BODY)
+        orca = bindir / "orca.cmd"
+        orca.write_text(f'@"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+    else:
+        orca = _executable(bindir / "orca", FAKE_ORCA_BODY)
     env["PATH"] = f"{orca.parent}{os.pathsep}{env.get('PATH', '')}"
+    env["ORCA_BIN"] = str(orca)
     env["FAKE_REPO"] = str(repo)
     return {"repo": repo, "remote": remote, "log": log, "env": env}
 

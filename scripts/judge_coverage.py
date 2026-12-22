@@ -30,6 +30,7 @@ from scripts.judge_dump import (  # noqa: E402
     DumpRow,
     NoticeMeta,
     judge_pairs,
+    load_db_meta,
     load_meta,
     normalize_key,
     parse_day,
@@ -310,11 +311,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:
         print(f"모집단을 읽을 수 없습니다: {exc}", file=sys.stderr)
         return 2
-    metas = load_meta(Path(args.meta)) if args.meta else None
+    missing_meta_keys: list[str] = []
+    if args.meta:
+        metas = load_meta(Path(args.meta))
+    else:
+        try:
+            metas = load_db_meta(keys)
+        except Exception as exc:
+            print(f"공고 정보를 DB 에서 읽을 수 없습니다: {exc}", file=sys.stderr)
+            return 3
+        if keys and not metas:
+            print(
+                "공고 정보를 DB 에서 읽지 못했습니다: 결과를 만들지 않습니다.",
+                file=sys.stderr,
+            )
+            return 3
+        missing_meta_keys = [normalize_key(key) for key in keys if normalize_key(key) not in metas]
+        if missing_meta_keys:
+            print(
+                "경고: DB 에서 공고 정보를 읽지 못한 공고 "
+                f"{len(missing_meta_keys)}건: " + ", ".join(missing_meta_keys),
+                file=sys.stderr,
+            )
     coverage = measure_population(keys, text_store_root=root, metas=metas)
     payload = coverage.as_dict()
     payload["since"] = args.since
     payload["until"] = args.until
+    payload["missing_meta_count"] = len(missing_meta_keys)
+    payload["missing_meta_keys"] = missing_meta_keys
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         out_path = Path(args.out)
