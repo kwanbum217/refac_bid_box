@@ -414,5 +414,8 @@ def test_rework_builder_report_branch_is_used(tmp_path, clean_env, monkeypatch):
     payload, exit_code = _run(clean_env, repo, db_path)
 
     assert exit_code == 0
-    assert calls == ["kwanbum217/rework-branch"]
-    assert payload["candidates"][0]["builder_task_id"] == "task_builder2"
+    assert calls == []
+    assert payload["merged"] == []
+    assert payload["candidates"][0]["builder_task_id"] is None
+    assert payload["candidates"][0]["reason"] == "rework_unreviewed"
+    assert payload["skipped"][0]["reason"] == "rework_unreviewed"

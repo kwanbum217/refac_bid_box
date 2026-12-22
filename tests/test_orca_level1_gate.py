@@ -267,10 +267,10 @@ FAILED tests/test_demo.py::test_seven - AssertionError: 7 != 8
     assert "tests/test_demo.py::test_six" not in formatted
 
 
-def test_gate3_handles_test_failure_exit_code_and_skipped():
+def test_gate3_handles_test_failure_exit_code_and_skipped(tmp_path: Path):
     """(4) Gate 3 실행 시 실패 및 미지정(skipped)을 검증합니다."""
     # 1. 미지정 시 skipped
-    g_skip = run_gate3_tests([], Path("."))
+    g_skip = run_gate3_tests([], tmp_path)
     assert g_skip.status == "skipped"
 
     # 2. 실행 실패 모의
@@ -281,7 +281,7 @@ def test_gate3_handles_test_failure_exit_code_and_skipped():
             "",
             False,
         )
-        g_fail = run_gate3_tests(["tests/test_a.py"], Path("."))
+        g_fail = run_gate3_tests(["tests/test_a.py"], tmp_path)
         assert g_fail.status == "fail"
         assert g_fail.raw_data["results"][0]["failed_nodes"] == ["tests/test_a.py::test_bad"]
 
@@ -820,13 +820,13 @@ def test_parse_verification_command_allows_only_known_runners():
             parse_verification_command(rejected)
 
 
-def test_gate3_blocks_frontend_change_verified_only_by_backend_pytest():
+def test_gate3_blocks_frontend_change_verified_only_by_backend_pytest(tmp_path: Path):
     """무관한 backend pytest 통과로 frontend 변경이 게이트를 넘으면 안 됩니다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "3 passed in 0.10s", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["uv run pytest tests/ -q"],
             capabilities={"backend_pytest", "frontend_test"},
         )
@@ -852,22 +852,23 @@ def test_gate3_passes_when_every_required_domain_is_covered(tmp_path: Path):
     assert len(g.raw_data["results"]) == 2
 
 
-def test_gate3_rejects_unknown_verification_command():
+def test_gate3_rejects_unknown_verification_command(tmp_path: Path):
     """인식하지 못한 명령을 조용히 버리면 검증한 적 없는 Task 가 통과합니다."""
-    g = run_gate3_tests([], Path("."), commands=["make lint"], capabilities={"backend_pytest"})
+    g = run_gate3_tests([], tmp_path, commands=["make lint"], capabilities={"backend_pytest"})
     assert g.status == "fail"
     assert g.raw_data["invalid_commands"]
 
 
-def test_frontend_lint_alone_does_not_cover_test_and_build():
+def test_frontend_lint_alone_does_not_cover_test_and_build(tmp_path: Path):
     """영역이 아니라 능력으로 봐야 lint 하나가 test 와 build 를 대신하지 못합니다."""
+    (tmp_path / "frontend").mkdir()
     assert parse_verification_command("npm --prefix frontend run lint").provides == frozenset()
 
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "lint ok", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["npm --prefix frontend run lint"],
             capabilities={"frontend_test", "frontend_build"},
         )
@@ -877,13 +878,13 @@ def test_frontend_lint_alone_does_not_cover_test_and_build():
     assert g.raw_data["uncovered_capabilities"] == ["frontend_build", "frontend_test"]
 
 
-def test_dockerfile_change_is_not_covered_by_backend_pytest():
+def test_dockerfile_change_is_not_covered_by_backend_pytest(tmp_path: Path):
     """infra 변경을 무관한 backend pytest 통과로 넘기면 안 됩니다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "5 passed in 1s", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["uv run pytest tests/ -q"],
             capabilities=required_capabilities(["Dockerfile"]),
         )
@@ -892,13 +893,13 @@ def test_dockerfile_change_is_not_covered_by_backend_pytest():
     assert g.raw_data["uncovered_capabilities"] == ["docker_build:."]
 
 
-def test_workflow_change_is_not_covered_by_backend_pytest():
+def test_workflow_change_is_not_covered_by_backend_pytest(tmp_path: Path):
     """워크플로우 변경을 pytest 통과로 넘기면 안 됩니다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "5 passed in 1s", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["uv run pytest tests/ -q"],
             capabilities=required_capabilities([".github/workflows/ci.yml"]),
         )
@@ -907,13 +908,13 @@ def test_workflow_change_is_not_covered_by_backend_pytest():
     assert g.raw_data["uncovered_capabilities"] == ["workflow_lint"]
 
 
-def test_root_docker_build_does_not_cover_frontend_dockerfile():
+def test_root_docker_build_does_not_cover_frontend_dockerfile(tmp_path: Path):
     """루트 .dockerignore 가 frontend/ 를 제외하므로 루트 빌드는 그 파일을 읽지 않습니다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "Successfully built", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["docker build -t refac-bid-box-root:orca-gate ."],
             capabilities=required_capabilities(["frontend/Dockerfile"]),
         )
@@ -925,7 +926,7 @@ def test_root_docker_build_does_not_cover_frontend_dockerfile():
         mock_cmd.return_value = (0, "Successfully built", "", False)
         g_ok = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["docker build -t refac-bid-box-frontend:orca-gate frontend"],
             capabilities=required_capabilities(["frontend/Dockerfile"]),
         )
@@ -933,14 +934,14 @@ def test_root_docker_build_does_not_cover_frontend_dockerfile():
     assert g_ok.status == "pass"
 
 
-def test_gate3_blocks_template_change_without_css_commands():
+def test_gate3_blocks_template_change_without_css_commands(tmp_path: Path):
     """템플릿 변경을 pytest 만으로 덮으면 안 됩니다. CSS 재빌드와 diff 확인이 필요합니다."""
     required = required_capabilities(["src/app/templates/bids/detail.html"])
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "5 passed in 1s", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["uv run pytest tests/ -q"],
             capabilities=required,
         )
@@ -973,13 +974,13 @@ def test_gate3_passes_when_css_build_and_diff_cover_css_capabilities(tmp_path: P
     ]
 
 
-def test_gate3_build_css_alone_is_not_enough():
+def test_gate3_build_css_alone_is_not_enough(tmp_path: Path):
     """재빌드만 있고 커밋본 대조가 없으면 css_diff 가 미검증으로 남습니다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (0, "ok", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["npm run build:css"],
             capabilities={"css_build", "css_diff"},
         )
@@ -1439,7 +1440,7 @@ def test_compose_file_option_rejects_absolute_and_escape():
             parse_verification_command(rejected)
 
 
-def test_compose_file_option_same_capability_regardless_of_flag():
+def test_compose_file_option_same_capability_regardless_of_flag(tmp_path: Path):
     """-f 유무와 무관하게 같은 compose_config 능력을 덮습니다."""
     plain = parse_verification_command("docker compose config")
     flagged = parse_verification_command("docker compose -f docker-compose.prod.yml config")
@@ -1449,7 +1450,7 @@ def test_compose_file_option_same_capability_regardless_of_flag():
         mock_cmd.return_value = (0, "ok", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["docker compose -f docker-compose.prod.yml config -q"],
             capabilities=required_capabilities(["docker-compose.prod.yml"]),
         )
@@ -1477,7 +1478,7 @@ def test_compose_rejects_options_outside_allowlist():
 # ---------------------------------------------------------------------------
 
 
-def test_gate3_retries_failed_nodes_once_and_passes_on_flake():
+def test_gate3_retries_failed_nodes_once_and_passes_on_flake(tmp_path: Path):
     """첫 실패 후 실패 노드만 한 번 재실행해 통과하면 게이트는 통과한다."""
     from scripts.orca_level1_gate import build_pytest_retry_argv
 
@@ -1494,7 +1495,7 @@ def test_gate3_retries_failed_nodes_once_and_passes_on_flake():
             (1, "FAILED tests/test_a.py::test_bad\n1 failed in 0.01s", "", False),
             (0, "1 passed in 0.01s", "", False),
         ]
-        g = run_gate3_tests(["tests/test_a.py"], Path("."))
+        g = run_gate3_tests(["tests/test_a.py"], tmp_path)
 
     assert g.status == "pass"
     assert "오탐" in g.summary
@@ -1511,14 +1512,14 @@ def test_gate3_retries_failed_nodes_once_and_passes_on_flake():
     assert any("재시도 통과" in line for line in g.details)
 
 
-def test_gate3_retry_failure_keeps_fail():
+def test_gate3_retry_failure_keeps_fail(tmp_path: Path):
     """단독 재실행도 실패하면 게이트는 실패를 유지한다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.side_effect = [
             (1, "FAILED tests/test_a.py::test_bad\n1 failed in 0.01s", "", False),
             (1, "FAILED tests/test_a.py::test_bad\n1 failed in 0.01s", "", False),
         ]
-        g = run_gate3_tests(["tests/test_a.py"], Path("."))
+        g = run_gate3_tests(["tests/test_a.py"], tmp_path)
 
     assert g.status == "fail"
     assert mock_cmd.call_count == 2
@@ -1530,24 +1531,24 @@ def test_gate3_retry_failure_keeps_fail():
     assert any("재시도 실패" in line for line in g.details)
 
 
-def test_gate3_no_retry_without_failed_nodes():
+def test_gate3_no_retry_without_failed_nodes(tmp_path: Path):
     """실패 노드를 못 구하면 원 명령을 다시 돌리지 않고 실패로 남긴다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (1, "1 failed in 0.01s", "", False)
-        g = run_gate3_tests(["tests/test_a.py"], Path("."))
+        g = run_gate3_tests(["tests/test_a.py"], tmp_path)
 
     assert g.status == "fail"
     assert mock_cmd.call_count == 1
     assert g.raw_data["results"][0].get("retried") is not True
 
 
-def test_gate3_non_pytest_command_is_not_retried():
+def test_gate3_non_pytest_command_is_not_retried(tmp_path: Path):
     """pytest 가 아닌 검증 명령은 실패해도 재시도하지 않는다."""
     with patch("scripts.orca_level1_gate.run_command_safe") as mock_cmd:
         mock_cmd.return_value = (1, "mypy error", "", False)
         g = run_gate3_tests(
             [],
-            Path("."),
+            tmp_path,
             commands=["uv run mypy src"],
             capabilities={"backend_mypy"},
         )
