@@ -2623,19 +2623,97 @@ risk: high
             self._run(["git", "branch", "-d", branch], cwd=self.repo_root, check=False)
         self.context["cleanup"] = {"worktree": str(worktree), "branch": branch}
 
+    def _orca_notify_target(self) -> str:
+        notification = self.config.get("notification", {})
+        if isinstance(notification, Mapping):
+            for key in (
+                "orca_notify",
+                "orca_notify_target",
+                "notify",
+                "orca_target",
+                "orca_handle",
+            ):
+                value = notification.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+            env_name = str(notification.get("orca_notify_env") or "JUDGE_AUTOPILOT_ORCA_NOTIFY")
+        else:
+            env_name = "JUDGE_AUTOPILOT_ORCA_NOTIFY"
+        for name in (env_name, "ORCA_NOTIFY"):
+            value = os.environ.get(name)
+            if value and value.strip():
+                return value.strip()
+        return ""
+
+    def _send_orca_notification(self, subject: str, body: str) -> str | None:
+        target = self._orca_notify_target()
+        if not target:
+            return None
+        binary = os.environ.get("ORCA_BIN") or "orca"
+        result = self._run(
+            [
+                binary,
+                "orchestration",
+                "send",
+                "--to",
+                target,
+                "--type",
+                "status",
+                "--subject",
+                subject,
+                "--body",
+                body,
+            ],
+            check=False,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-500:]
+            raise OSError(
+                f"orca 알림 명령이 종료 코드 {result.returncode}로 실패했습니다: {detail}"
+            )
+        return target
+
+    def _record_notification(self, *, status: str, sent: bool, target: str = "") -> None:
+        self.context["notification_status"] = status
+        self.context["notification_sent"] = sent
+        if target:
+            self.context["notification_target"] = target
+        else:
+            self.context.pop("notification_target", None)
+        if not sent:
+            self.context["notification_not_sent"] = True
+
     def _notify(self, *, level: str, title: str, lines: Sequence[str]) -> None:
         notification = self.config.get("notification", {})
         env_name = str(notification.get("webhook_env") or "JUDGE_AUTOPILOT_WEBHOOK_URL")
         url = os.environ.get(env_name) or os.environ.get("MLOPS_WEBHOOK_URL")
+        prefix = {"info": "[알림]", "warning": "[경고]", "error": "[오류]"}.get(level, "[알림]")
+        subject = f"{prefix} {title}"
+        body = f"{prefix} {title}\n" + "\n".join(f"  {line}" for line in lines)
         if not url:
+            try:
+                target = self._send_orca_notification(subject, body)
+            except Exception as exc:
+                self.context.setdefault("notification_errors", []).append(str(exc))
+                self._record_notification(status="error", sent=False)
+                return
+            if target:
+                self._record_notification(status="sent_orca", sent=True, target=target)
+                return
+            message = "알림을 보내지 못했습니다: 웹훅 주소와 Orca 알림 대상이 설정되지 않았습니다."
+            errors = self.context.setdefault("notification_errors", [])
+            if message not in errors:
+                errors.append(message)
+            self.context["notification_missing"] = True
+            self._record_notification(status="missing_config", sent=False)
             return
         try:
             self._validate_http_url(url)
         except AutopilotError as exc:
             self.context.setdefault("notification_errors", []).append(str(exc))
+            self._record_notification(status="error", sent=False)
             return
-        prefix = {"info": "[알림]", "warning": "[경고]", "error": "[오류]"}.get(level, "[알림]")
-        body = f"{prefix} {title}\n" + "\n".join(f"  {line}" for line in lines)
         request = urllib.request.Request(
             url,
             data=json.dumps({"text": body}, ensure_ascii=False).encode("utf-8"),
@@ -2648,6 +2726,17 @@ risk: high
                     raise OSError(f"HTTP {response.status}")
         except Exception as exc:
             self.context.setdefault("notification_errors", []).append(str(exc))
+            try:
+                target = self._send_orca_notification(subject, body)
+            except Exception as fallback_exc:
+                self.context.setdefault("notification_errors", []).append(str(fallback_exc))
+                target = None
+            if target:
+                self._record_notification(status="sent_orca_fallback", sent=True, target=target)
+            else:
+                self._record_notification(status="error", sent=False)
+            return
+        self._record_notification(status="sent_webhook", sent=True)
 
 
 SCHEDULE_WEEKDAY = 2  # 수요일(월요일 0)
@@ -2669,12 +2758,273 @@ def latest_slot(now: datetime) -> datetime:
     return slot
 
 
+TRANSIENT_ERROR_TYPES = frozenset(
+    {
+        "TimeoutError",
+        "TimeoutExpired",
+        "URLError",
+        "ConnectionError",
+        "ConnectionResetError",
+        "ConnectionRefusedError",
+        "ConnectionAbortedError",
+        "BrokenPipeError",
+        "ReadTimeout",
+        "ConnectTimeout",
+    }
+)
+TRANSIENT_MARKERS = (
+    "시간 초과",
+    "끝나지 않았",
+    "timeout",
+    "timed out",
+    "준비 안 됨",
+    "not ready",
+    "readiness",
+    "네트워크",
+    "network",
+    "연결",
+    "connection",
+    "urlerror",
+    "urlopen",
+    "temporar",
+    "reset",
+    "refused",
+    "503",
+    "502",
+    "504",
+    "429",
+    "dns",
+)
+PERMANENT_MARKERS = (
+    "게이트 탈락",
+    "탈락",
+    "게이트 거부",
+    "rejected",
+    "회귀",
+    "오판",
+    "정답",
+    "보호 게이트",
+    "금지",
+    "검증 실패",
+)
+
+
+def _resolve_config_path(autopilot: Autopilot, value: Any) -> Path:
+    path = Path(str(value)).expanduser()
+    if path.is_absolute():
+        return path
+    return Path(getattr(autopilot, "repo_root", Path.cwd())) / path
+
+
+def _drift_state_path(autopilot: Autopilot) -> Path:
+    config = getattr(autopilot, "config", {}) or {}
+    paths = getattr(autopilot, "paths", {}) or {}
+    if paths.get("drift_state"):
+        return Path(paths["drift_state"])
+    for key in ("drift_state", "drift_state_path"):
+        value = config.get(key) if isinstance(config, Mapping) else None
+        if value:
+            return _resolve_config_path(autopilot, value)
+    drift = config.get("drift") if isinstance(config, Mapping) else None
+    if isinstance(drift, Mapping) and drift.get("state_path"):
+        return _resolve_config_path(autopilot, drift["state_path"])
+    env_value = os.environ.get("JUDGE_DRIFT_STATE_PATH")
+    if env_value and env_value.strip():
+        return _resolve_config_path(autopilot, env_value.strip())
+    state_path = paths.get("state")
+    if state_path is not None:
+        return Path(state_path).parent.parent / "judge_drift" / "windows.json"
+    return _resolve_config_path(autopilot, "data/judge_drift/windows.json")
+
+
+def _pending_drift_window(autopilot: Autopilot, record: Mapping[str, Any]) -> str | None:
+    path = _drift_state_path(autopilot)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    windows = payload.get("windows") if isinstance(payload, Mapping) else None
+    if not isinstance(windows, Mapping) or not windows:
+        return None
+    entries: list[tuple[str, str, Mapping[str, Any]]] = []
+    for fallback_key, value in windows.items():
+        if not isinstance(value, Mapping):
+            continue
+        key = str(value.get("window_key") or fallback_key)
+        when = str(value.get("window_end") or key)
+        entries.append((when, key, value))
+    if not entries:
+        return None
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    _, key, latest = entries[0]
+    if latest.get("status") != "DRIFT_DETECTED":
+        return None
+    handled = record.get("drift_windows_handled")
+    handled_keys = {str(item) for item in handled} if isinstance(handled, list) else set()
+    if key in handled_keys:
+        return None
+    return key
+
+
+def _retry_settings(autopilot: Autopilot) -> tuple[int, float]:
+    config = getattr(autopilot, "config", {}) or {}
+    raw = config.get("retry") if isinstance(config, Mapping) else None
+    if not isinstance(raw, Mapping):
+        raw = {}
+    max_raw: Any = raw.get(
+        "max_retries",
+        raw.get(
+            "retries",
+            raw.get(
+                "attempts",
+                config.get("retry_max_retries", 2) if isinstance(config, Mapping) else 2,
+            ),
+        ),
+    )
+    interval_raw: Any = raw.get(
+        "interval_seconds",
+        raw.get(
+            "delay_seconds",
+            raw.get(
+                "interval",
+                config.get("retry_interval_seconds", 600) if isinstance(config, Mapping) else 600,
+            ),
+        ),
+    )
+    try:
+        max_retries = max(0, int(max_raw))
+    except (TypeError, ValueError):
+        max_retries = 2
+    try:
+        interval_seconds = max(0.0, float(interval_raw))
+    except (TypeError, ValueError):
+        interval_seconds = 600.0
+    return max_retries, interval_seconds
+
+
+def _is_transient_failure(
+    *,
+    stage: str,
+    reason: str,
+    error_type: str = "",
+    exc: BaseException | None = None,
+) -> bool:
+    text = f"{reason} {exc or ''}".lower()
+    if any(marker in text for marker in PERMANENT_MARKERS):
+        return False
+    if stage == "gate" and not any(marker in text for marker in TRANSIENT_MARKERS):
+        return False
+    error_name = error_type or (exc.__class__.__name__ if exc is not None else "")
+    if error_name in TRANSIENT_ERROR_TYPES:
+        return True
+    if isinstance(exc, (TimeoutError, ConnectionError, urllib.error.URLError)):
+        return True
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return True
+    return any(marker in text for marker in TRANSIENT_MARKERS)
+
+
+def _state_failure_details(state: Mapping[str, Any]) -> tuple[str, str, str]:
+    stage = str(state.get("current_stage") or state.get("failed_stage") or "run")
+    if stage == "done":
+        stage = "run"
+    reason = ""
+    error_type = ""
+    stages = state.get("stages")
+    stage_state = stages.get(stage) if isinstance(stages, Mapping) else None
+    if isinstance(stage_state, Mapping):
+        reason = str(stage_state.get("reason") or "")
+        result = stage_state.get("result")
+        if not reason and isinstance(result, Mapping):
+            reason = str(result.get("error") or "")
+        error_type = str(stage_state.get("error_type") or "")
+    if not reason:
+        reason = str(state.get("reason") or state.get("error") or "상태가 failed 로 끝났습니다.")
+    return stage, reason, error_type
+
+
+def _persist_notification_context(autopilot: Autopilot) -> None:
+    context = getattr(autopilot, "context", None)
+    if not isinstance(context, dict):
+        return
+    state_path = (getattr(autopilot, "paths", {}) or {}).get("state")
+    if state_path is None or not Path(state_path).is_file():
+        return
+    keys = (
+        "notification_status",
+        "notification_sent",
+        "notification_not_sent",
+        "notification_missing",
+        "notification_target",
+        "notification_errors",
+    )
+    notification_values = {key: context[key] for key in keys if key in context}
+    if not notification_values:
+        return
+    try:
+        payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    state_context = payload.get("context")
+    if not isinstance(state_context, dict):
+        state_context = {}
+    state_context.update(notification_values)
+    payload["context"] = state_context
+    try:
+        Path(state_path).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        return
+
+
+def _notify_failure(
+    autopilot: Autopilot,
+    *,
+    stage: str,
+    reason: str,
+    state: Mapping[str, Any] | None = None,
+) -> None:
+    state_context = state.get("context") if isinstance(state, Mapping) else None
+    if isinstance(state_context, Mapping) and (
+        "notification_status" in state_context or "notification_errors" in state_context
+    ):
+        return
+    notify = getattr(autopilot, "_notify", None)
+    if not callable(notify):
+        return
+    try:
+        notify(
+            level="error",
+            title="판정 엔진 자기 개선 고리 중단",
+            lines=[
+                f"단계: {stage}",
+                f"사유: {reason}",
+                "자동 롤백을 수행하지 않았습니다.",
+                f"상태: {autopilot.paths['state']}",
+            ],
+        )
+    except Exception as exc:
+        context = getattr(autopilot, "context", None)
+        if isinstance(context, dict):
+            context.setdefault("notification_errors", []).append(str(exc))
+            _persist_notification_context(autopilot)
+        return
+    _persist_notification_context(autopilot)
+
+
 def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
-    """정기 시각을 놓친 주기를 Orca·Docker·앱이 모두 준비됐을 때 한 번 실행한다.
+    """정기 시각 또는 미처리 드리프트 신호가 있으면 한 번 실행한다.
 
     launchd 가 짧은 주기로 부른다. 이번 주기(가장 최근 수요일 05:00 이후)를 이미
-    시도했거나 준비가 안 됐으면 아무것도 하지 않고 0 으로 끝난다. 시도 기록은 실행
-    전에 남겨, 실패한 주기를 30분마다 다시 돌려 워커를 반복 Dispatch 하지 않는다.
+    시도했거나 준비가 안 됐으면 아무것도 하지 않고 0 으로 끝난다. 일시 원인 실패는
+    같은 주기 안에서 정해진 횟수만큼 간격을 두고 다시 시도하며, 게이트 탈락은
+    재시도하지 않는다.
     """
     current = now or datetime.now(UTC)
     slot = latest_slot(current)
@@ -2685,41 +3035,172 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
             loaded = json.loads(schedule_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 record = loaded
+    drift_window = _pending_drift_window(autopilot, record)
     attempted = str(record.get("slot") or "")
-    if attempted and attempted >= slot.isoformat():
+    if not drift_window and attempted and attempted >= slot.isoformat():
         print(f"[if-due] 이번 주기({slot.isoformat()})는 이미 시도했습니다: {record.get('result')}")
         return 0
+    max_retries, interval_seconds = _retry_settings(autopilot)
+    sleeper = getattr(autopilot, "_sleeper", None)
     missing = autopilot.readiness_problems()
+    readiness_retry = 0
+    while missing and readiness_retry < max_retries:
+        readiness_retry += 1
+        print(f"[if-due] 준비 안 됨 재시도 {readiness_retry}/{max_retries}: {', '.join(missing)}")
+        if callable(sleeper) and interval_seconds > 0:
+            sleeper(interval_seconds)
+        missing = autopilot.readiness_problems()
     if missing:
         print(f"[if-due] 대기: {', '.join(missing)} 준비 안 됨 (주기 {slot.isoformat()})")
         return 0
     previous = dict(record)
-    record = {
-        "slot": slot.isoformat(),
-        "attempted_at": current.astimezone(SCHEDULE_TZ).isoformat(),
-        "result": "running",
-    }
+    handled_raw = record.get("drift_windows_handled")
+    handled = [str(item) for item in handled_raw] if isinstance(handled_raw, list) else []
+    if drift_window and drift_window not in handled:
+        handled.append(drift_window)
+    if drift_window:
+        record = {
+            **previous,
+            "slot": slot.isoformat(),
+            "trigger": "drift",
+            "drift_window": drift_window,
+            "drift_windows_handled": handled,
+            "attempted_at": current.astimezone(SCHEDULE_TZ).isoformat(),
+            "result": "running",
+        }
+        for stale_key in (
+            "finished_at",
+            "failed_stage",
+            "failure_stage",
+            "stage",
+            "reason",
+            "error",
+            "error_type",
+            "failure",
+        ):
+            record.pop(stale_key, None)
+    else:
+        record = {
+            "slot": slot.isoformat(),
+            "trigger": "schedule",
+            "drift_windows_handled": handled,
+            "attempted_at": current.astimezone(SCHEDULE_TZ).isoformat(),
+            "result": "running",
+        }
     schedule_path.parent.mkdir(parents=True, exist_ok=True)
     schedule_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    try:
-        state = autopilot.run()
-        result = str(state.get("status") or "unknown")
-    except LockError:
-        # 다른 실행이 돌고 있다. 이번 주기를 소비하지 않고 다음 호출에 맡긴다.
-        if previous:
-            schedule_path.write_text(
-                json.dumps(previous, ensure_ascii=False, indent=2) + "\n", "utf-8"
-            )
+
+    attempts = 0
+    result = "unknown"
+    failure_stage = ""
+    failure_reason = ""
+    error_type = ""
+    final_state: Mapping[str, Any] | None = None
+    while True:
+        exc_obj: BaseException | None = None
+        final_state = None
+        try:
+            state = autopilot.run()
+            final_state = state
+            result = str(state.get("status") or "unknown")
+        except LockError:
+            # 다른 실행이 돌고 있다. 이번 주기와 드리프트 신호를 소비하지 않고 다음 호출에 맡긴다.
+            if previous:
+                schedule_path.write_text(
+                    json.dumps(previous, ensure_ascii=False, indent=2) + "\n", "utf-8"
+                )
+            else:
+                schedule_path.unlink(missing_ok=True)
+            print("[if-due] 다른 실행기가 잠금을 보유하고 있어 이번 호출은 건너뜁니다.")
+            return 0
+        except Exception as exc:
+            exc_obj = exc
+            failure_stage = str(getattr(exc, "stage", "") or "run")
+            failure_reason = str(exc) or exc.__class__.__name__
+            error_type = exc.__class__.__name__
+            result = "failed"
         else:
-            schedule_path.unlink(missing_ok=True)
-        print("[if-due] 다른 실행기가 잠금을 보유하고 있어 이번 호출은 건너뜁니다.")
-        return 0
-    except AutopilotError as exc:
-        result = f"error: {exc}"[:500]
-    record["result"] = result
-    record["finished_at"] = datetime.now(UTC).astimezone(SCHEDULE_TZ).isoformat()
+            if result == "failed":
+                failure_stage, failure_reason, error_type = _state_failure_details(state)
+        if result == "failed":
+            if not failure_reason:
+                failure_reason = "상태가 failed 로 끝났습니다."
+            if not failure_stage:
+                failure_stage = "run"
+            record["attempts"] = attempts + 1
+            record.update(
+                {
+                    "result": "failed",
+                    "failed_stage": failure_stage,
+                    "failure_stage": failure_stage,
+                    "stage": failure_stage,
+                    "reason": failure_reason,
+                    "error": failure_reason,
+                    "error_type": error_type,
+                    "failure": {
+                        "stage": failure_stage,
+                        "reason": failure_reason,
+                        "error_type": error_type,
+                    },
+                }
+            )
+            schedule_path.write_text(
+                json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8"
+            )
+            print(f"[if-due] 실패 단계: {failure_stage} 사유: {failure_reason}")
+            transient = _is_transient_failure(
+                stage=failure_stage,
+                reason=failure_reason,
+                error_type=error_type,
+                exc=exc_obj,
+            )
+            if transient and attempts < max_retries:
+                attempts += 1
+                print(
+                    f"[if-due] 일시 오류 재시도 {attempts}/{max_retries} "
+                    f"({interval_seconds:g}초 뒤): {failure_reason}"
+                )
+                record["result"] = "retrying"
+                record["attempts"] = attempts + 1
+                schedule_path.write_text(
+                    json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8"
+                )
+                if callable(sleeper) and interval_seconds > 0:
+                    sleeper(interval_seconds)
+                continue
+            break
+        break
+
+    if result == "failed":
+        _notify_failure(
+            autopilot,
+            stage=failure_stage,
+            reason=failure_reason,
+            state=final_state,
+        )
+        record["result"] = "failed"
+        record["finished_at"] = datetime.now(UTC).astimezone(SCHEDULE_TZ).isoformat()
+    else:
+        record["result"] = result
+        record["finished_at"] = datetime.now(UTC).astimezone(SCHEDULE_TZ).isoformat()
+        for stale_key in (
+            "failed_stage",
+            "failure_stage",
+            "stage",
+            "reason",
+            "error",
+            "error_type",
+            "failure",
+        ):
+            record.pop(stale_key, None)
     schedule_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    print(f"[if-due] 주기 {slot.isoformat()} 실행 결과: {result}")
+    if result == "failed":
+        print(
+            f"[if-due] 주기 {slot.isoformat()} 실행 결과: {result} "
+            f"(단계 {failure_stage}, 사유 {failure_reason})"
+        )
+    else:
+        print(f"[if-due] 주기 {slot.isoformat()} 실행 결과: {result}")
     return 0 if result == "done" else 1
 
 
