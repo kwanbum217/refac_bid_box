@@ -37,6 +37,7 @@ try:
         write_scope_excess,
     )
     from scripts.orca_forbidden_artifacts import FORBIDDEN_PACKAGE_MANAGER_ARTIFACTS
+    from scripts.orca_process_tree import run_process_tree
     from scripts.summarize_worker_done import summarize_worker_report
     from scripts.validate_commit_message import validate_commit_subject
     from scripts.validate_review_report import evaluate, parse_checklist
@@ -57,6 +58,7 @@ except ModuleNotFoundError:
         write_scope_excess,
     )
     from scripts.orca_forbidden_artifacts import FORBIDDEN_PACKAGE_MANAGER_ARTIFACTS
+    from scripts.orca_process_tree import run_process_tree
     from scripts.summarize_worker_done import summarize_worker_report
     from scripts.validate_commit_message import validate_commit_subject
     from scripts.validate_review_report import evaluate, parse_checklist
@@ -154,26 +156,17 @@ def run_command_safe(
     cwd: Path,
     timeout: int,
 ) -> tuple[int, str, str, bool]:
-    """subprocess 명령을 실행하고 (returncode, stdout, stderr, timed_out) 을 반환합니다."""
+    """프로세스 묶음으로 명령을 실행하고 (returncode, stdout, stderr, timed_out) 을 반환합니다."""
     try:
-        proc = subprocess.run(  # nosec B603 - shell 없이 고정 인자 목록으로 호출합니다
+        result = run_process_tree(
             cmd,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
+            cwd=cwd,
             timeout=timeout,
-            check=False,
             env=normalized_subprocess_env(),
         )
-        return proc.returncode, proc.stdout, proc.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout or ""
-        stderr = exc.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
-        return -1, stdout, stderr, True
+        if result.timed_out:
+            return -1, result.stdout, result.stderr, True
+        return result.returncode, result.stdout, result.stderr, False
     except FileNotFoundError as exc:
         raise GateToolError(f"실행 파일을 찾을 수 없음 ({cmd[0]}): {exc}") from exc
     except Exception as exc:
@@ -1356,23 +1349,24 @@ def _gate11_run_tree(
         *target_files,
     ]
     try:
-        proc = subprocess.run(  # nosec B603 - shell 없이 고정 인자 목록으로 호출합니다
+        result = run_process_tree(
             cmd,
-            cwd=str(destination),
-            capture_output=True,
-            text=True,
+            cwd=destination,
             timeout=timeout,
-            check=False,
             env=normalized_subprocess_env(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise GateToolError(f"{ref} pytest 타임아웃 ({timeout}초)") from exc
     except FileNotFoundError as exc:
         raise GateToolError(f"실행 파이썬을 찾을 수 없음 ({python_executable}): {exc}") from exc
+    except Exception as exc:
+        raise GateToolError(f"{ref} pytest 실행 실패 ({exc})") from exc
+    if result.timed_out:
+        raise GateToolError(f"{ref} pytest 타임아웃 ({timeout}초)")
 
     if not xml_path.is_file():
-        tail = strip_ansi(((proc.stdout or "") + "\n" + (proc.stderr or "")).strip())[-300:]
-        raise GateToolError(f"{ref} pytest junit xml 미생성 (종료 코드 {proc.returncode}): {tail}")
+        tail = strip_ansi((result.stdout + "\n" + result.stderr).strip())[-300:]
+        raise GateToolError(
+            f"{ref} pytest junit xml 미생성 (종료 코드 {result.returncode}): {tail}"
+        )
     return _gate11_parse_junit(xml_path)
 
 
@@ -2557,6 +2551,210 @@ def run_gate5_review_report(
     )
 
 
+GATE6_REACT_SPA_FIXTURE = "react_spa_url"
+GATE6_REACT_SPA_E2E_DIR = "tests/e2e"
+GATE6_REACT_SPA_TIMEOUT_SECONDS = 180
+GATE6_NODE_RESULT_RE = re.compile(
+    r"^(?P<node>\S+?::[^\s]+)\s+(?P<status>PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b",
+    re.MULTILINE,
+)
+
+
+def _react_spa_test_node_ids(repo: Path) -> list[str] | None:
+    """tests/e2e 에서 react_spa_url 픽스처를 직접 쓰는 시험 노드 id 를 돌려줍니다.
+
+    노드를 정적으로 특정할 수 없으면(파싱 실패, 파라미터화 등) None 을 돌려줍니다.
+    """
+    e2e_dir = repo / GATE6_REACT_SPA_E2E_DIR
+    if not e2e_dir.is_dir():
+        return None
+    nodes: list[str] = []
+
+    def uses_fixture(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+        return any(arg.arg == GATE6_REACT_SPA_FIXTURE for arg in args)
+
+    def is_parametrized(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        for deco in fn.decorator_list:
+            target = deco.func if isinstance(deco, ast.Call) else deco
+            if isinstance(target, ast.Attribute) and target.attr == "parametrize":
+                return True
+            if isinstance(target, ast.Name) and target.id == "parametrize":
+                return True
+        return False
+
+    for path in sorted(e2e_dir.rglob("test*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            return None
+        rel = path.relative_to(repo).as_posix()
+        for top in tree.body:
+            if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if uses_fixture(top):
+                    if is_parametrized(top):
+                        return None
+                    nodes.append(f"{rel}::{top.name}")
+            elif isinstance(top, ast.ClassDef) and top.name.startswith("Test"):
+                for item in top.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and uses_fixture(
+                        item
+                    ):
+                        if is_parametrized(item):
+                            return None
+                        nodes.append(f"{rel}::{top.name}::{item.name}")
+    return nodes or None
+
+
+def _run_react_spa_nodes(repo: Path, nodes: list[str]) -> dict[str, str] | None:
+    """react_spa_url 노드만 단독 실행해 노드별 결과를 돌려줍니다."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-o",
+        "addopts=",
+        "-p",
+        "no:base_url",
+        "-p",
+        "no:cacheprovider",
+        "-v",
+        "--tb=short",
+        *nodes,
+    ]
+    try:
+        result = run_process_tree(cmd, cwd=repo, timeout=GATE6_REACT_SPA_TIMEOUT_SECONDS)
+    except OSError:
+        return None
+    if result.timed_out:
+        return None
+    output = strip_ansi(result.stdout + "\n" + result.stderr)
+    outcomes: dict[str, str] = {}
+    for match in GATE6_NODE_RESULT_RE.finditer(output):
+        outcomes[match.group("node")] = match.group("status")
+    return outcomes
+
+
+def _react_spa_transition_delta(detail: dict[str, Any]) -> tuple[int, int] | None:
+    """건수 불일치가 passed/skipped 전환만으로 이뤄졌으면 (delta_passed, delta_skipped) 를 돌려줍니다."""
+    if detail.get("status") != "fail":
+        return None
+    if not str(detail.get("reason", "")).startswith("건수 불일치:"):
+        return None
+    if detail.get("actual_exit_code") != 0:
+        return None
+    if "pytest" not in str(detail.get("command", "")):
+        return None
+    actual = detail.get("actual_counts")
+    reported = detail.get("reported_counts")
+    if not isinstance(actual, dict) or not isinstance(reported, dict):
+        return None
+    if int(actual.get("failed", 0) or 0) != 0 or int(reported.get("failed", 0) or 0) != 0:
+        return None
+    if int(actual.get("errors", 0) or 0) != 0 or int(reported.get("errors", 0) or 0) != 0:
+        return None
+    allowed_keys = {"passed", "skipped", "failed", "errors", "warning"}
+    for key in set(actual) | set(reported):
+        if key in allowed_keys or key in ("xfailed", "xpassed", "deselected"):
+            continue
+        if int(actual.get(key, 0) or 0) != int(reported.get(key, 0) or 0):
+            return None
+    for key in ("xfailed", "xpassed", "deselected"):
+        if int(actual.get(key, 0) or 0) != int(reported.get(key, 0) or 0):
+            return None
+    actual_passed = int(actual.get("passed", 0) or 0)
+    reported_passed = int(reported.get("passed", 0) or 0)
+    actual_skipped = int(actual.get("skipped", 0) or 0)
+    reported_skipped = int(reported.get("skipped", 0) or 0)
+    if actual_passed + actual_skipped != reported_passed + reported_skipped:
+        return None
+    delta_passed = actual_passed - reported_passed
+    delta_skipped = actual_skipped - reported_skipped
+    if delta_passed == 0 or delta_passed != -delta_skipped:
+        return None
+    return delta_passed, delta_skipped
+
+
+def _confirm_react_spa_transition(
+    repo: Path,
+    detail: dict[str, Any],
+    delta: tuple[int, int],
+) -> tuple[bool, str]:
+    delta_passed, delta_skipped = delta
+    nodes = _react_spa_test_node_ids(repo)
+    if not nodes:
+        return False, "react_spa_url 노드를 특정할 수 없음"
+    expected_delta = abs(delta_passed)
+    if len(nodes) != expected_delta:
+        return (
+            False,
+            f"건수 차이 {expected_delta}건이 react_spa_url 노드 {len(nodes)}건과 일치하지 않음",
+        )
+    outcomes = _run_react_spa_nodes(repo, nodes)
+    if outcomes is None:
+        return False, "react_spa_url 노드 단독 실행 결과를 확인할 수 없음"
+    expected_status = "PASSED" if delta_passed > 0 else "SKIPPED"
+    if any(outcomes.get(node) != expected_status for node in nodes):
+        return False, f"react_spa_url 노드가 모두 {expected_status} 상태가 아님"
+    command = detail.get("command", "")
+    direction = "skip->pass" if delta_passed > 0 else "pass->skip"
+    actual = detail.get("actual_counts") or {}
+    passed_after = int(actual.get("passed", 0) or 0)
+    passed_before = passed_after - delta_passed
+    skipped_after = int(actual.get("skipped", 0) or 0)
+    skipped_before = skipped_after - delta_skipped
+    note = (
+        f"React E2E 건수 차이 허용: '{command}' passed {passed_before}->{passed_after}, "
+        f"skipped {skipped_before}->{skipped_after}, react_spa_url 노드 {len(nodes)}건 "
+        f"{direction} 확인 ({', '.join(nodes)})"
+    )
+    return True, note
+
+
+def _apply_react_spa_transition_allowance(
+    summ: dict[str, Any],
+    repo: Path,
+) -> list[str]:
+    """게이트 6 요약에서 react_spa_url E2E 전환으로만 설명되는 건수 불일치를 허용합니다."""
+    details = summ.get("verification_details")
+    if not isinstance(details, list):
+        return []
+    notes: list[str] = []
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        delta = _react_spa_transition_delta(detail)
+        if delta is None:
+            continue
+        confirmed, note = _confirm_react_spa_transition(repo, detail, delta)
+        if not confirmed:
+            continue
+        reason = str(detail.get("reason", ""))
+        violations = summ.get("violations")
+        if not isinstance(violations, list) or reason not in violations:
+            continue
+        violations.remove(reason)
+        nodes = _react_spa_test_node_ids(repo) or []
+        delta_passed, delta_skipped = delta
+        detail["status"] = "pass"
+        detail["reason"] = note
+        detail["react_spa_transition"] = {
+            "allowed": True,
+            "direction": "skip->pass" if delta_passed > 0 else "pass->skip",
+            "nodes": nodes,
+            "delta_passed": delta_passed,
+            "delta_skipped": delta_skipped,
+        }
+        notes.append(note)
+    if notes and isinstance(summ.get("violations"), list):
+        summ["violations_count"] = len(summ["violations"])
+        declared = str(summ.get("declared_verdict", ""))
+        if not summ["violations"] and declared in ("pass", "candidate"):
+            summ["effective_verdict"] = declared
+            summ["exit_code"] = 0
+    return notes
+
+
 def run_gate6_worker_done(
     report_path: Path | str | list[Path | str] | None = None,
     capsule_path: Path | None = None,
@@ -2663,6 +2861,7 @@ def run_gate6_worker_done(
 
     summaries: list[dict[str, Any]] = []
     all_violations: list[str] = []
+    react_spa_notes: list[str] = []
     is_multi = len(resolved_reports) > 1
 
     with verification_reuse_disabled(no_reuse):
@@ -2682,8 +2881,10 @@ def run_gate6_worker_done(
                     raw_data={"error": str(exc)},
                     required=True,
                 )
-            summaries.append(summ)
             report_prefix = f"[{resolved.name}] " if is_multi else ""
+            for note in _apply_react_spa_transition_allowance(summ, Path(repo_path)):
+                react_spa_notes.append(f"{report_prefix}{note}")
+            summaries.append(summ)
             for v in summ.get("violations", []):
                 all_violations.append(f"{report_prefix}{v}")
             eff_verdict = summ.get("effective_verdict", "")
@@ -2718,7 +2919,7 @@ def run_gate6_worker_done(
             name="게이트 6 worker_done 보고",
             status="fail",
             summary=f"worker_done 보고 진실성/계약 검증 실패 (위반 {len(all_violations)}건)",
-            details=all_violations,
+            details=[*all_violations, *react_spa_notes],
             raw_data=raw_data,
             required=True,
         )
@@ -2732,6 +2933,8 @@ def run_gate6_worker_done(
         **summaries[0],
         "diff_match": True,
     }
+    if react_spa_notes:
+        raw_data["react_spa_transition_notes"] = react_spa_notes
     if is_multi:
         raw_data["reports"] = summaries
         raw_data["union_changed_files"] = union_changed_files
@@ -2740,7 +2943,7 @@ def run_gate6_worker_done(
         name="게이트 6 worker_done 보고",
         status="pass",
         summary=summary_text,
-        details=[],
+        details=react_spa_notes,
         raw_data=raw_data,
         required=True,
     )
