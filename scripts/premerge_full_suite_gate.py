@@ -420,6 +420,11 @@ def parse_pytest_warning_count(summary_line: str) -> int:
     return int(matches[-1]) if matches else 0
 
 
+def _record_exceeds_warning_budget(record: dict[str, Any]) -> bool:
+    """실행 기록의 요약 줄에 예산을 넘는 경고가 있으면 재사용할 수 없습니다."""
+    return parse_pytest_warning_count(str(record.get("summary") or "")) > PYTEST_WARNING_BUDGET
+
+
 def extract_pytest_warnings(
     output: str,
     *,
@@ -941,7 +946,7 @@ def verify_premerge_gate(
             command=" ".join(CANONICAL_FULL_SUITE_CMD),
             records_dir=records_dir,
         )
-        if reused_record is not None:
+        if reused_record is not None and not _record_exceeds_warning_budget(reused_record):
             reused_at = str(reused_record.get("executed_at") or "")
             return (
                 0,
@@ -1237,10 +1242,8 @@ def record_evidence(
             command=canonical_cmd,
             records_dir=records_dir,
         )
-        if reused_record is not None:
-            reused_summary = str(reused_record.get("summary") or "")
-            if parse_pytest_warning_count(reused_summary) > PYTEST_WARNING_BUDGET:
-                reused_record = None
+        if reused_record is not None and _record_exceeds_warning_budget(reused_record):
+            reused_record = None
 
     if reused_record is not None:
         reused_at = str(reused_record.get("executed_at") or "")

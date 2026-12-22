@@ -473,3 +473,34 @@ def test_record_evidence_reused_warning_summary_is_not_reused(
     assert data["warnings"] == 1
     assert recorded
     assert recorded[-1]["exit_code"] == 1
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected_reuse"),
+    [("3216 passed, 2 warnings in 55.0s", False), ("3216 passed in 55.0s", True)],
+)
+def test_verify_gate_reuses_merge_tree_record_only_without_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, summary: str, expected_reuse: bool
+) -> None:
+    """병합 결과 트리 기록에 경고가 있으면 재사용하지 않고 증거 검증으로 넘어갑니다."""
+    base_runner = _make_runner(branch="main", merge_head="b" * 40)
+
+    def runner(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if list(cmd) == ["git", "write-tree"]:
+            return subprocess.CompletedProcess(list(cmd), 0, stdout="c" * 40 + "\n", stderr="")
+        return base_runner(cmd)
+
+    class FakeRecords:
+        @staticmethod
+        def find_reusable_record(repo: Path, **kwargs: object) -> dict[str, object]:
+            return {"executed_at": "2026-12-23T00:00:00+00:00", "summary": summary}
+
+    monkeypatch.setattr(gate, "_records_helpers", lambda: FakeRecords)
+    monkeypatch.setattr(gate, "_resolve_records_dir_runner", lambda _runner: tmp_path)
+    monkeypatch.delenv(gate.BYPASS_ENV_VAR, raising=False)
+    monkeypatch.delenv(gate.GITHUB_FULL_SUITE_EVIDENCE_ENV_VAR, raising=False)
+    exit_code, message = gate.verify_premerge_gate(
+        runner=runner, evidence_path=tmp_path / "missing.json"
+    )
+    assert (exit_code == 0) is expected_reuse, message
+    assert ("기록 재사용" in message) is expected_reuse
