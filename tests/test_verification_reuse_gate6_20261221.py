@@ -89,22 +89,19 @@ def _patch_subprocess_for_contract(
     pytest_stdout: str = "10 passed in 0.10s",
     fail_on_pytest: bool = False,
 ) -> list[list[str]]:
-    """orca_contract 의 subprocess.run 을 가로채 pytest 호출을 기록합니다."""
+    """orca_contract 의 run_process_tree 를 가로채 pytest 호출을 기록합니다."""
     from scripts import orca_contract
 
-    real_run = subprocess.run
     pytest_calls: list[list[str]] = []
 
-    def fake_run(argv, *args, **kwargs):
+    def fake_run_tree(argv, *args, **kwargs):
         cmd_list = [str(part) for part in argv] if isinstance(argv, (list, tuple)) else [str(argv)]
-        if any("pytest" in part for part in cmd_list):
-            pytest_calls.append(cmd_list)
-            if fail_on_pytest:
-                raise AssertionError("재사용 가능한 기록이 있는데 전량 시험을 다시 실행했습니다")
-            return types.SimpleNamespace(returncode=0, stdout=pytest_stdout, stderr="")
-        return real_run(argv, *args, **kwargs)
+        pytest_calls.append(cmd_list)
+        if fail_on_pytest:
+            raise AssertionError("재사용 가능한 기록이 있는데 전량 시험을 다시 실행했습니다")
+        return types.SimpleNamespace(returncode=0, stdout=pytest_stdout, stderr="", timed_out=False)
 
-    monkeypatch.setattr(orca_contract.subprocess, "run", fake_run)
+    monkeypatch.setattr(orca_contract, "run_process_tree", fake_run_tree)
     return pytest_calls
 
 

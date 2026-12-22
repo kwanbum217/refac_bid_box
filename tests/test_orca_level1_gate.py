@@ -1009,12 +1009,13 @@ def test_count_mismatch_propagates_to_gate6_failure(tmp_path: Path):
         }
     ]
 
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
 
         class _Proc:
             returncode = 0
             stdout = actual_output
             stderr = ""
+            timed_out = False
 
         mock_run.return_value = _Proc()
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
@@ -1252,6 +1253,7 @@ def test_gate6_multi_report_union_diff_success_and_failure(tmp_path: Path):
         returncode = 0
         stdout = "1 passed in 0.01s"
         stderr = ""
+        timed_out = False
 
     orig_run = subprocess.run
 
@@ -1261,7 +1263,7 @@ def test_gate6_multi_report_union_diff_success_and_failure(tmp_path: Path):
             return orig_run(cmd, *args, **kwargs)
         return _Proc()
 
-    with patch("scripts.orca_contract.subprocess.run", side_effect=mock_run):
+    with patch("scripts.orca_contract.run_process_tree", side_effect=mock_run):
         # 1. 두 보고서를 모두 전달 -> 합집합(mod_a.py, mod_b.py)이 diff와 일치하여 PASS
         g6_multi = run_gate6_worker_done(
             repo_path=repo,

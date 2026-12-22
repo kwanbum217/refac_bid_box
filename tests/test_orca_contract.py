@@ -342,8 +342,8 @@ def test_parse_pytest_summary_finds_summary_not_only_last_line():
 # ---------------------------------------------------------------------------
 
 
-def _mock_proc(stdout: str = "", returncode: int = 0):
-    """subprocess.run 모의 반환값을 생성합니다."""
+def _mock_proc(stdout: str = "", returncode: int = 0, timed_out: bool = False):
+    """run_process_tree 모의 반환값을 생성합니다."""
 
     class _Proc:
         pass
@@ -352,6 +352,7 @@ def _mock_proc(stdout: str = "", returncode: int = 0):
     p.returncode = returncode
     p.stdout = stdout
     p.stderr = ""
+    p.timed_out = timed_out
     return p
 
 
@@ -364,7 +365,7 @@ def test_verify_verification_truth_count_mismatch_fails(tmp_path):
             "result": "500 passed in 9.9s",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -385,7 +386,7 @@ def test_verify_verification_truth_count_match_passes(tmp_path):
             "result": "43 passed, 2 skipped in 12.34s",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -407,7 +408,7 @@ def test_verify_verification_truth_omitted_warning_count_passes(tmp_path):
             "result": "2495 passed, 6 skipped, 3 deselected in 117.47s",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -425,7 +426,7 @@ def test_verify_verification_truth_omitted_skipped_count_passes(tmp_path):
             "result": "43 passed",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -443,7 +444,7 @@ def test_verify_verification_truth_reported_warning_mismatch_ignored(tmp_path):
             "result": "43 passed, 1 warning in 12.34s",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -461,7 +462,7 @@ def test_verify_verification_truth_no_counts_in_report_passes(tmp_path):
             "result": "tests passed",  # 건수 없는 간단한 보고
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -481,7 +482,7 @@ def test_verify_verification_truth_explicit_passed_mismatch_fails(tmp_path):
             "passed": 999,  # 명시적으로 잘못 기재
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -500,7 +501,7 @@ def test_verify_verification_truth_explicit_exit_code_mismatch_fails(tmp_path):
             "exit_code": 1,  # 실제는 0 인데 1 로 기재
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -518,7 +519,7 @@ def test_verify_verification_truth_details_have_required_fields(tmp_path):
             "result": "43 passed, 2 skipped in 12.34s",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(actual_output, 0)
         _ok, _violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -605,7 +606,7 @@ def test_get_verification_timeout():
 def test_verify_verification_truth_applies_pytest_timeout(tmp_path):
     """(a) pytest 계열 명령에 적용되는 기본 타임아웃이 30 이 아니라 900 초입니다."""
     verification = [{"command": "uv run pytest tests/ -q", "result": "1 passed"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc("1 passed in 1.0s", 0)
         ok, _violations, _details = verify_verification_truth(str(tmp_path), verification)
 
@@ -622,7 +623,7 @@ def test_verify_verification_truth_applies_validate_timeout(tmp_path):
             "result": "검증 통과: 12/12 건.",
         }
     ]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc("검증 통과: 12/12 건.", 0)
         ok, _violations, _details = verify_verification_truth(str(tmp_path), verification)
 
@@ -634,7 +635,7 @@ def test_verify_verification_truth_applies_validate_timeout(tmp_path):
 def test_verify_verification_truth_explicit_timeout_takes_precedence(tmp_path):
     """(c) 호출자가 timeout 을 명시하면 그 값이 우선합니다."""
     verification = [{"command": "uv run pytest tests/ -q", "result": "1 passed"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc("1 passed in 1.0s", 0)
         ok, _violations, _details = verify_verification_truth(
             str(tmp_path), verification, timeout=120
@@ -646,13 +647,9 @@ def test_verify_verification_truth_explicit_timeout_takes_precedence(tmp_path):
 
 def test_verify_verification_truth_timeout_marks_status_and_fails_closed(tmp_path):
     """(d), (e) 타임아웃 발생 시 status 가 fail 및 timed_out=True 로 표기되고, 게이트는 fail-closed 로 처리됩니다."""
-    import subprocess as sp
-
     verification = [{"command": "uv run pytest tests/ -q", "result": "2495 passed"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
-        mock_run.side_effect = sp.TimeoutExpired(
-            cmd=["uv", "run", "pytest", "tests/", "-q"], timeout=900
-        )
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
+        mock_run.return_value = _mock_proc("", 0, timed_out=True)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
     # (e) fail-closed 검증
