@@ -27,6 +27,20 @@ def fake_pool(monkeypatch):
     return _apply
 
 
+@pytest.fixture(autouse=True)
+def _block_real_model_listing(monkeypatch):
+    """대역을 빠뜨린 시험이 진짜 모델 조회 CLI 를 실행하면 바로 실패시킵니다.
+
+    `opencode models` 는 상주 서비스를 켜고 폴더마다 MCP 보조 프로세스 묶음을 띄웁니다.
+    2026-12-23 에 전량 시험이 이것을 회차당 11번 불러 컨테이너 24개가 쌓였습니다.
+    """
+
+    def _blocked(cmd: list[str]) -> set[str]:
+        pytest.fail(f"시험이 진짜 모델 조회 명령을 실행하려 했습니다: {' '.join(cmd)}")
+
+    monkeypatch.setattr(audit_tool, "_run_listing", _blocked)
+
+
 @pytest.fixture
 def temp_state_path() -> Path:
     """임시 상태 파일 경로를 반환합니다."""
@@ -421,6 +435,7 @@ def test_corrupt_state_file_non_dict(fake_pool, monkeypatch, temp_state_path):
     with pytest.raises(audit_tool.CorruptHistoryError):
         audit_tool._load_history(temp_state_path)
 
+    monkeypatch.setattr(audit_tool, "_run_listing", lambda cmd: {"opencode/alive-free"})
     ret = audit_tool.main(["--state", str(temp_state_path)])
     assert ret == 2
 
