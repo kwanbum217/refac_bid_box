@@ -11,6 +11,7 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
+import pytest
 from sklearn.linear_model import LinearRegression
 
 MODEL_NAME = "test_model"
@@ -639,3 +640,33 @@ def test_post_promotion_memory_version_mismatch_rolls_back(tmp_path, monkeypatch
     assert not any(entry.get("action") == "post_promotion_smoke" for entry in entries)
     assert any(entry.get("result") == "rolled_back" for entry in entries)
     assert calls
+
+
+@pytest.mark.parametrize("broken", ["missing", "stale"])
+def test_unreadable_previous_model_does_not_excuse_new_model_failures(
+    tmp_path, monkeypatch, broken
+):
+    from src.ml import auto_promotion
+    from src.ml.model_registry import ModelRegistry
+
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / "metadata.json").write_text(json.dumps({"version": "v_old"}), encoding="utf-8")
+    legacy_id = auto_promotion.ENGINE_NAME + "_legacy"
+    available = [] if broken == "missing" else [legacy_id]
+    monkeypatch.setattr(ModelRegistry, "load_all_models", classmethod(lambda cls, force=False: 0))
+    monkeypatch.setattr(ModelRegistry, "available_models", classmethod(lambda cls: available))
+    monkeypatch.setattr(
+        ModelRegistry,
+        "get_served_version",
+        classmethod(lambda cls, model_id: {"loaded_version": "v_other"}),
+    )
+
+    excused = auto_promotion._legacy_smoke_failed_bids(
+        backup_tree=backup,
+        session=object(),
+        predictor=lambda session, bid_id, model_id: None,
+        bid_ids={1, 2},
+    )
+
+    assert excused == set()

@@ -2206,8 +2206,11 @@ def _legacy_smoke_failed_bids(
         try:
             with suppress(Exception):
                 ModelRegistry.load_all_models(force=True)
+            # 직전 모델을 읽지 못하면 비교 근거가 없으므로 새 모델의 실패를 무시하지 않습니다.
+            if legacy_id not in ModelRegistry.available_models():
+                return set()
             if _served_version_mismatch(legacy_id, legacy_version) is not None:
-                return set(bid_ids)
+                return set()
             for bid_id in sorted(bid_ids):
                 try:
                     response = predictor(session, bid_id, legacy_id)
