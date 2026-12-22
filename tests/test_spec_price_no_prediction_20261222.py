@@ -355,3 +355,120 @@ def test_detail_template_renders_type_and_reason_only():
     assert "#res-prediction-not-applicable').removeClass('hidden')" in block
     assert "notice.method_family" in block
     assert "notice.message" in block
+
+
+def test_report_facts_spec_price_returns_type_and_reason_without_prediction(
+    isolated_db, monkeypatch
+):
+    from src.app.services.report import notice_facts
+
+    bid = _create_bid(isolated_db, notice_no="SPCC-REPORT-001")
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("규격가격동시입찰 공고 보고서는 예측 모델을 호출하면 안 됩니다")
+
+    monkeypatch.setattr(notice_facts, "build_serving_features", _fail)
+    monkeypatch.setattr(notice_facts, "predict_optimal_price_with_provenance", _fail)
+    monkeypatch.setattr(notice_facts, "predict_interval", _fail)
+
+    facts = notice_facts.build_notice_report_facts(isolated_db, bid.id)
+    prediction = facts["prediction"]
+
+    assert prediction is not None
+    assert prediction["applicable"] is False
+    assert prediction["code"] == "PREDICTION_NOT_APPLICABLE"
+    assert prediction["method_family"] == SPCC_FAMILY
+    assert prediction["message"] == SPCC_REASON
+    for key in (
+        "ai_price",
+        "predicted_rate_percent",
+        "interval_low_price",
+        "interval_high_price",
+        "base_amount",
+        "lower_limit_price",
+        "minimum_bid_price",
+        "diff_amount",
+        "model_name",
+    ):
+        assert key not in prediction
+    assert "prediction" not in facts["missing"]
+
+
+def test_report_web_and_pdf_show_type_and_reason_instead_of_prediction(isolated_db, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from src.app.api import ui
+    from src.app.core.security import SESSION_COOKIE_NAME, create_session, make_password
+    from src.app.main import app
+    from src.app.models.accounts import CustomUser
+    from src.app.services.report import notice_facts, notice_report_pdf
+    from src.app.services.report.report_text import SummaryResult
+
+    bid = _create_bid(isolated_db, notice_no="SPCC-REPORT-002")
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("규격가격동시입찰 공고 보고서는 예측 모델을 호출하면 안 됩니다")
+
+    monkeypatch.setattr(notice_facts, "build_serving_features", _fail)
+    monkeypatch.setattr(notice_facts, "predict_optimal_price_with_provenance", _fail)
+    monkeypatch.setattr(notice_facts, "predict_interval", _fail)
+    monkeypatch.setattr(
+        ui,
+        "llm_summary",
+        lambda _facts, backend=None: SummaryResult(lines=["요약"], source="template"),
+        raising=False,
+    )
+    facts = notice_facts.build_notice_report_facts(isolated_db, bid.id)
+
+    user = CustomUser(
+        username="spcc-report-user",
+        password=make_password("pw-spcc-1234"),
+        email="spcc-report@example.com",
+        nickname="규격 예측 차단 검증",
+        is_active=True,
+        is_staff=False,
+        is_superuser=False,
+        date_joined=utcnow(),
+    )
+    isolated_db.add(user)
+    isolated_db.commit()
+    token = create_session(user.id, user.username)
+    web_client = TestClient(app, cookies={SESSION_COOKIE_NAME: token})
+
+    page = web_client.get(f"/bids/{bid.id}/report")
+    assert page.status_code == 200, page.text
+    body = page.text
+    assert SPCC_FAMILY in body
+    assert SPCC_REASON in body
+    assert "AI 예측가" not in body
+    assert "AI 예측 낙찰률" not in body
+
+    api_response = web_client.get(f"/api/v1/reports/notices/{bid.id}/facts")
+    assert api_response.status_code == 200, api_response.text
+    api_prediction = api_response.json()["prediction"]
+    assert api_prediction["code"] == "PREDICTION_NOT_APPLICABLE"
+    assert api_prediction["method_family"] == SPCC_FAMILY
+    assert api_prediction["message"] == SPCC_REASON
+    assert "ai_price" not in api_prediction
+    assert "predicted_rate_percent" not in api_prediction
+
+    rows = notice_report_pdf._prediction_rows(
+        facts["prediction"], notice_report_pdf._build_styles("Helvetica")
+    )
+    table = rows[0]
+    flattened = " ".join(
+        str(cell.text if hasattr(cell, "text") else cell)
+        for row in table._cellvalues
+        for cell in row
+    )
+    assert SPCC_FAMILY in flattened
+    assert SPCC_REASON in flattened
+    assert "AI 예측가" not in flattened
+
+    pdf_bytes = notice_report_pdf.render_notice_report_pdf(
+        facts,
+        summary_lines=["요약"],
+        font_path=None,
+    )
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert b"%%EOF" in pdf_bytes[-2048:]
