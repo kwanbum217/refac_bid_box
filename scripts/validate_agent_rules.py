@@ -64,6 +64,9 @@ ANTIGRAVITY_CHAR_CAP = 12000
 # 강화합니다. 자동 주입 문서가 커지면 모든 워커의 시작 비용이 함께 늘어납니다.
 AGENTS_CHAR_BUDGET = 8000
 CURRENT_STATE_CHAR_BUDGET = 8000
+# 조율 때마다 읽는 스킬 문서의 상한. 워커 시작 비용에 직접 들어갑니다.
+ORCA_SKILL_CHAR_BUDGET = 20000
+ORCA_SKILL_REL = (".agents", "skills", "orca-section-coordination", "SKILL.md")
 
 # CURRENT_STATE.md 필수 필드 (설계 6.1). 이 문서가 v2 의 현재 상태 정본이므로
 # 존재와 형식을 기계로 검증합니다.
@@ -864,12 +867,19 @@ def check_context_budgets(root: Path = PROJECT_ROOT) -> CheckResult:
     """자동 주입 문서의 크기 예산을 확인합니다 (설계 5장).
 
     자동 주입 문서는 모든 워커의 시작 비용이므로 예산 초과 시 WARN 이 아닌 FAIL 로 처리합니다.
+    조율 스킬 SKILL.md 도 같은 이유로 ORCA_SKILL_CHAR_BUDGET 상한을 강제합니다.
     """
     name = "컨텍스트 예산"
     targets = [
         (root / "AGENTS.md", AGENTS_CHAR_BUDGET),
         (_current_state_path(root), CURRENT_STATE_CHAR_BUDGET),
     ]
+    # 스킬 부재는 check_orca_coordination_skill 이 FAIL 로 잡으므로 여기서는
+    # 존재할 때만 상한을 잡습니다. 부재를 여기서 missing 으로 세면 파일 하나를
+    # 지우는 것만으로 다른 대상의 예산 검사까지 덮이게 됩니다.
+    skill_path = root.joinpath(*ORCA_SKILL_REL)
+    if skill_path.exists():
+        targets.append((skill_path, ORCA_SKILL_CHAR_BUDGET))
     over = []
     sizes = []
     missing = []
