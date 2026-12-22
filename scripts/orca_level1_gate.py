@@ -2176,6 +2176,7 @@ def run_gate3_tests(
     commands: list[str] | None = None,
     capabilities: set[str] | None = None,
     no_reuse: bool = False,
+    records_dir: Path | None = None,
 ) -> GateResult:
     """게이트 3: Capsule 이 지정한 검증 명령을 허용 목록 안에서 실행합니다.
 
@@ -2183,6 +2184,8 @@ def run_gate3_tests(
     verification_commands 원문입니다. 실행 대상이 하나도 없거나 변경이 요구하는
     검증 능력을 덮는 명령이 없으면 --strict 에서 실패합니다. pytest 만 실행하던
     시절에는 frontend 변경이 무관한 backend pytest 통과로 이 게이트를 넘었습니다.
+    records_dir 는 기본 기록 위치를 명시적으로 덮어쓸 때만 쓰며 재사용 조건은
+    바꾸지 않습니다.
     """
     if capabilities is None:
         capabilities = {CAP_BACKEND_PYTEST} if required else set()
@@ -2235,6 +2238,7 @@ def run_gate3_tests(
             worktree_clean=bool(clean_before_value and clean_after),
             executed_at=executed_at_value,
             summary=summary_value,
+            records_dir=records_dir,
         )
 
     for spec in executable:
@@ -2260,7 +2264,7 @@ def run_gate3_tests(
         )
         if not no_reuse and reuse_allowed and tree and clean_before:
             reused_record = verification_records.find_reusable_record(
-                repo, tree=tree, command=spec.source
+                repo, tree=tree, command=spec.source, records_dir=records_dir
             )
             if reused_record is not None:
                 summary_line = str(reused_record.get("summary") or "reused result")

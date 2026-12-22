@@ -216,6 +216,72 @@ def branch_exists(repo: Path, branch: str) -> bool:
     return proc.returncode == 0
 
 
+def _branch_tip(repo: Path, branch: str) -> str:
+    proc = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip().lower()
+
+
+def _head_matches(expected: str | None, actual: str) -> bool:
+    if not expected:
+        return True
+    exp = expected.strip().lower()
+    act = actual.strip().lower()
+    if not exp or not act:
+        return False
+    return act == exp or act.startswith(exp) or exp.startswith(act)
+
+
+def _expected_heads(raw_values: list[str] | None, branches: list[str]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for raw in raw_values or []:
+        value = str(raw or "").strip()
+        if not value:
+            continue
+        if "=" in value:
+            branch, expected = value.split("=", 1)
+            branch = branch.strip()
+            expected = expected.strip()
+        elif len(branches) == 1:
+            branch = branches[0]
+            expected = value
+        else:
+            raise ChainError(
+                "invalid_branch",
+                f"--expected-head 는 BRANCH=SHA 형식이어야 합니다: {raw}",
+            )
+        if not branch or not expected:
+            raise ChainError(
+                "invalid_branch",
+                f"--expected-head 형식이 올바르지 않습니다: {raw}",
+            )
+        mapping[branch] = expected.lower()
+    return mapping
+
+
+def _head_binding_skip(
+    repo: Path,
+    branch: str,
+    expected: str | None,
+    *,
+    step: str = "merge",
+) -> dict[str, Any] | None:
+    if not expected:
+        return None
+    actual = _branch_tip(repo, branch)
+    if _head_matches(expected, actual):
+        return None
+    return {
+        "branch": branch,
+        "step": step,
+        "reason": "branch_head_changed",
+        "detail": f"expected={expected[:12]} actual={actual[:12] or 'missing'}",
+        "expected_head": expected,
+        "actual_head": actual or None,
+    }
+
+
 def resolve_capsule(worktree: Path, explicit: str | None) -> str:
     if explicit:
         return explicit
@@ -1517,6 +1583,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     if not (repo / ".git").exists():
         raise ChainError("invalid_repo", f"Git 저장소가 아닙니다: {repo}")
     branches = parse_branches(args.branches)
+    expected_heads = _expected_heads(getattr(args, "expected_head", None), branches)
     check_on_base(repo, args.base)
     for branch in branches:
         if branch_exists(repo, branch) and _is_promotion_branch(repo, args.base, branch):
@@ -1613,6 +1680,20 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                     "reused": bool(level1_reuse.get("reused")),
                 }
             )
+            skip_entry = _head_binding_skip(
+                repo, branch, expected_heads.get(branch), step="level1_gate"
+            )
+            if skip_entry:
+                skipped.append(skip_entry)
+                steps.append(
+                    {
+                        "branch": branch,
+                        "step": "level1_gate",
+                        "status": "skipped",
+                        "detail": "branch_head_changed",
+                    }
+                )
+                continue
             info = {
                 "branch": branch,
                 "worktree": worktree,
@@ -1658,44 +1739,77 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     except ValueError:
         base_ts = 1700000000
 
-    plan, dropped, failure_detail = _attempt_batch_plan(
-        repo,
-        args.base,
-        base_head,
-        base_tree,
-        base_ts,
-        infos_by_branch,
-        [info["branch"] for info in active_infos],
-        state,
-    )
     seen_dropped: set[str] = set()
-    deduped_dropped: list[dict[str, Any]] = []
-    for item in dropped:
-        name = item.get("branch")
-        key = name if isinstance(name, str) else ""
-        if key and key in seen_dropped:
-            continue
-        if key:
-            seen_dropped.add(key)
-        deduped_dropped.append(item)
-    for item in deduped_dropped:
-        skipped.append(item)
-        steps.append(
-            {
-                "branch": item.get("branch"),
-                "step": item.get("step", "full_suite"),
-                "status": "skipped",
-                "detail": item.get("detail", ""),
-            }
+    plan: dict[str, Any] | None = None
+    failure_detail = ""
+    while True:
+        plan, dropped, failure_detail = _attempt_batch_plan(
+            repo,
+            args.base,
+            base_head,
+            base_tree,
+            base_ts,
+            infos_by_branch,
+            [info["branch"] for info in active_infos],
+            state,
         )
-    if plan is None:
-        state["ok"] = False
-        state["stopped"] = {
-            "branch": None,
-            "step": "full_suite",
-            "detail": failure_detail or "묶음 전량 시험을 통과한 조합이 없습니다.",
-        }
-        return state
+        deduped_dropped: list[dict[str, Any]] = []
+        for item in dropped:
+            name = item.get("branch")
+            key = name if isinstance(name, str) else ""
+            if key and key in seen_dropped:
+                continue
+            if key:
+                seen_dropped.add(key)
+            deduped_dropped.append(item)
+        for item in deduped_dropped:
+            skipped.append(item)
+            steps.append(
+                {
+                    "branch": item.get("branch"),
+                    "step": item.get("step", "full_suite"),
+                    "status": "skipped",
+                    "detail": item.get("detail", ""),
+                }
+            )
+        if plan is None:
+            state["ok"] = False
+            state["stopped"] = {
+                "branch": None,
+                "step": "full_suite",
+                "detail": failure_detail or "묶음 전량 시험을 통과한 조합이 없습니다.",
+            }
+            return state
+        changed: list[dict[str, Any]] = []
+        for step in plan["steps"]:
+            name = str(step["branch"])
+            skip_entry = _head_binding_skip(repo, name, expected_heads.get(name), step="merge")
+            if skip_entry:
+                changed.append(skip_entry)
+        if not changed:
+            break
+        for entry in changed:
+            name = str(entry["branch"])
+            skipped.append(entry)
+            steps.append(
+                {
+                    "branch": name,
+                    "step": "merge",
+                    "status": "skipped",
+                    "detail": "branch_head_changed",
+                }
+            )
+            infos_by_branch.pop(name, None)
+        active_infos = [
+            info
+            for info in active_infos
+            if info["branch"] not in {str(entry["branch"]) for entry in changed}
+        ]
+        if not active_infos:
+            state["ok"] = True
+            state["stopped"] = None
+            state["batch"] = None
+            return state
 
     try:
         evidence_file = _publish_batch_evidence(repo, plan)
@@ -1752,6 +1866,31 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     created_commits: list[dict[str, Any]] = []
     for step in plan_steps:
         branch = step["branch"]
+        skip_entry = _head_binding_skip(repo, branch, expected_heads.get(branch), step="merge")
+        if skip_entry:
+            _rollback_batch_commits(
+                repo,
+                base_head,
+                created_commits,
+                state,
+                {
+                    "branch": branch,
+                    "step": "merge",
+                    "detail": skip_entry["detail"],
+                },
+            )
+            skipped.append(skip_entry)
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "merge",
+                    "status": "skipped",
+                    "detail": "branch_head_changed",
+                }
+            )
+            state["ok"] = True
+            state["stopped"] = None
+            return state
         head_now = _git(repo, "rev-parse", "HEAD").stdout.strip()
         if head_now != expected_parent:
             state["ok"] = False
@@ -1961,6 +2100,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
     if not (repo / ".git").exists():
         raise ChainError("invalid_repo", f"Git 저장소가 아닙니다: {repo}")
     branches = parse_branches(args.branches)
+    expected_heads = _expected_heads(getattr(args, "expected_head", None), branches)
     check_on_base(repo, args.base)
     worktrees = map_branch_worktrees(repo)
     verify = list(args.verify or [])
@@ -1976,6 +2116,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
         "remote_branch_cleanup": [],
         "stopped": None,
         "steps": [],
+        "skipped": [],
         "timings": {
             "level1_gate": 0.0,
             "premerge": 0.0,
@@ -1986,6 +2127,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
         "reused": {"level1_gate": False, "premerge": False},
     }
     steps: list[dict[str, Any]] = state["steps"]
+    skipped: list[dict[str, Any]] = state["skipped"]
     for branch in branches:
         try:
             if not branch_exists(repo, branch):
@@ -2028,6 +2170,20 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     "reused": bool(level1_reuse.get("reused")),
                 }
             )
+            skip_entry = _head_binding_skip(
+                repo, branch, expected_heads.get(branch), step="level1_gate"
+            )
+            if skip_entry:
+                skipped.append(skip_entry)
+                steps.append(
+                    {
+                        "branch": branch,
+                        "step": "level1_gate",
+                        "status": "skipped",
+                        "detail": "branch_head_changed",
+                    }
+                )
+                continue
 
             premerge_reuse: dict[str, Any] = {"reused": False}
             full_suite_summary, premerge_elapsed = _timed_step(
@@ -2059,6 +2215,18 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
             )
 
             check_on_base(repo, args.base)
+            skip_entry = _head_binding_skip(repo, branch, expected_heads.get(branch), step="merge")
+            if skip_entry:
+                skipped.append(skip_entry)
+                steps.append(
+                    {
+                        "branch": branch,
+                        "step": "merge",
+                        "status": "skipped",
+                        "detail": "branch_head_changed",
+                    }
+                )
+                continue
             promotion = _is_promotion_branch(repo, args.base, branch)
             merge_head, merge_elapsed = _timed_step(
                 state,
@@ -2236,6 +2404,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         help="묶음 브랜치별 Capsule 경로 (BRANCH=PATH 형식, 반복 가능)",
+    )
+    parser.add_argument(
+        "--expected-head",
+        action="append",
+        default=[],
+        help="후보 선택 시점의 브랜치 HEAD (BRANCH=SHA 형식, 반복 가능). 달라지면 병합을 건너뜁니다",
     )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
     return parser.parse_args(argv)
