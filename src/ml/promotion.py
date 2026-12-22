@@ -323,16 +323,22 @@ def read_paired_verdict(
         return None
 
 
-def latest_version(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> str:
+def list_versions(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> list[str]:
+    """등록된 버전 디렉터리를 최신순으로 돌려줍니다."""
     model_path = Path(registry_dir, model_name)
     if not model_path.exists():
-        raise FileNotFoundError(f"학습 아티팩트가 없습니다: {model_name}")
-    versions = sorted(
-        p.name for p in model_path.iterdir() if p.is_dir() and p.name.startswith("v_")
+        return []
+    return sorted(
+        (p.name for p in model_path.iterdir() if p.is_dir() and p.name.startswith("v_")),
+        reverse=True,
     )
+
+
+def latest_version(model_name: str, registry_dir: Path | str = REGISTRY_ROOT) -> str:
+    versions = list_versions(model_name, registry_dir)
     if not versions:
         raise FileNotFoundError(f"학습 아티팩트가 없습니다: {model_name}")
-    return versions[-1]
+    return versions[0]
 
 
 def check_promotion_criteria(

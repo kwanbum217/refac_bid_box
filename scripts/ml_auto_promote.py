@@ -36,6 +36,7 @@ SUCCESS_STATUSES = {
     "no_candidate",
     "rolled_back",
     "would_rollback",
+    "pending",
 }
 
 

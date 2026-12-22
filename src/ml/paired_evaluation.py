@@ -118,9 +118,16 @@ def paired_stats(diff: np.ndarray, label: str, lower_is_better: bool = True) -> 
 
 
 def evaluate_paired_samples(
-    frame: pd.DataFrame, requested_pairs: int = 0, api_error_count: int = 0
+    frame: pd.DataFrame,
+    requested_pairs: int = 0,
+    api_error_count: int = 0,
+    max_exclusion_ratio: float | None = None,
 ) -> dict:
-    """전량 보고와 학습 범위 내 판정을 함께 계산합니다."""
+    """전량 보고와 학습 범위 내 판정을 함께 계산합니다.
+
+    max_exclusion_ratio 가 None 이면 기존처럼 제외가 하나라도 있을 때 판정 불가로
+    처리합니다. 값을 주면 제외 비율이 그 상한을 넘을 때만 판정 불가로 처리합니다.
+    """
     missing = sorted(set(PAIRED_COLUMNS) - set(frame.columns))
     if missing:
         raise ValueError(f"쌍대 평가 컬럼이 없습니다: {missing}")
@@ -157,7 +164,12 @@ def evaluate_paired_samples(
     counts = {name: int(df[name].sum()) for name in PROVENANCE_CATEGORIES}
     counts["api_error"] = int(api_error_count)
 
-    fail_closed = invalid_provenance_count > 0 or api_error_count > 0
+    total_excluded = invalid_provenance_count + int(api_error_count)
+    exclusion_ratio = _ratio(total_excluded, requested_pairs)
+    if max_exclusion_ratio is None:
+        fail_closed = total_excluded > 0
+    else:
+        fail_closed = exclusion_ratio > max_exclusion_ratio
     if fail_closed:
         verdict = (
             FAIL_CLOSED_VERDICT if invalid_provenance_count > 0 else FAIL_CLOSED_API_ERROR_VERDICT
@@ -172,6 +184,8 @@ def evaluate_paired_samples(
         "api_error_count": int(api_error_count),
         "api_error_ratio": _ratio(api_error_count, requested_pairs),
         "exclusion_counts": counts,
+        "excluded_count": int(total_excluded),
+        "exclusion_ratio": exclusion_ratio,
         "missing_provenance_count": counts["missing_provenance"],
         "invalid_provenance_count": invalid_provenance_count,
         "invalid_provenance_ratio": _ratio(invalid_provenance_count, requested_pairs),

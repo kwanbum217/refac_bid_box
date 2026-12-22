@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
@@ -57,8 +57,13 @@ MIN_EVAL_SAMPLES = 1000
 MIN_INDUSTRY_SAMPLES = 100
 PAIRED_T_THRESHOLD = 2.0
 MAX_EVAL_SAMPLES = 5000
-POST_PROMOTION_MIN_SAMPLES = 2
-SMOKE_TEST_SAMPLES = 1
+COLLECT_SAMPLE_SEED = 20261222
+POST_PROMOTION_MIN_SAMPLES = 200
+SMOKE_TEST_SAMPLES = 20
+# 판정 전 API 오류·출처 제외 비율 상한. 넘으면 판정 불가입니다.
+MAX_PRE_PROMOTION_EXCLUSION_RATIO = 0.01
+# 승격 후 새 모델에서만 발생한 실패 비율 상한. 넘을 때만 되돌립니다.
+MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO = 0.01
 # 기준일(as-of) 기관 이력을 계산하지 못한 표본 비율 상한. 넘으면 판정 불가입니다.
 MAX_ASOF_EXCLUSION_RATIO = 0.1
 
@@ -168,10 +173,11 @@ def collect_recent_won_bids(
     category_code: str = DEFAULT_CATEGORY_CODE,
     limit: int = MAX_EVAL_SAMPLES,
 ) -> list[dict[str, Any]]:
-    """since(KST naive) 이후 개찰된 4개 업종 낙찰 결과를 최신순으로 모읍니다.
+    """since(KST naive) 이후 개찰된 용역 낙찰 결과를 최신순으로 모읍니다.
 
-    업종 판별은 저장소의 기존 공급원(BID_INDUSTRY_GROUPS)과
-    license_match_clause(EXISTS)를 그대로 재사용합니다.
+    용역 전체를 모으고 업종 판별은 저장소의 기존 공급원(BID_INDUSTRY_GROUPS)과
+    license_match_clause(EXISTS)를 그대로 재사용합니다. 상한을 넘으면 4개 업종
+    표본은 모두 남기고 나머지를 고정 시드로 추립니다.
     """
     clauses: dict[str, Any] = {
         key: license_match_clause(
@@ -206,10 +212,8 @@ def collect_recent_won_bids(
             BidResult.sucsf_bid_rate <= MAX_WINNING_RATE,
             BidResult.rl_openg_dt.isnot(None),
             BidResult.rl_openg_dt > since,
-            or_(*clauses.values()),
         )
-        .order_by(BidResult.rl_openg_dt.desc())
-        .limit(limit)
+        .order_by(BidResult.rl_openg_dt.desc(), BidAnnouncement.id.desc())
     )
     rows = session.execute(stmt).all()
     samples: list[dict[str, Any]] = []
@@ -233,7 +237,27 @@ def collect_recent_won_bids(
                 ),
             }
         )
-    return samples
+    if len(samples) <= limit:
+        return samples
+    core = [sample for sample in samples if sample["industry_keys"]]
+    remaining = max(limit - len(core), 0)
+    if remaining <= 0:
+        return core
+    rest = [sample for sample in samples if not sample["industry_keys"]]
+    if len(rest) <= remaining:
+        return samples
+
+    def _seed_order(sample: dict[str, Any]) -> str:
+        token = f"{COLLECT_SAMPLE_SEED}:{int(sample['bid_id'])}".encode()
+        return hashlib.sha256(token).hexdigest()
+
+    rest_sorted = sorted(rest, key=_seed_order)
+    chosen_ids = {int(sample["bid_id"]) for sample in rest_sorted[:remaining]}
+    return [
+        sample
+        for sample in samples
+        if sample["industry_keys"] or int(sample["bid_id"]) in chosen_ids
+    ]
 
 
 def _predict_request() -> Any:
@@ -330,11 +354,24 @@ def build_paired_frame(
     base_id: str,
     challenger_id: str,
     overrides_by_bid: dict[int, dict[str, Any]] | None = None,
+    error_sink: dict[str, int] | None = None,
 ) -> tuple[pd.DataFrame, int, int]:
     """같은 표본에 두 모델을 운영 경로로 호출해 쌍대 프레임을 만듭니다."""
     records: list[dict[str, Any]] = []
     api_error_count = 0
     requested_pairs = len(samples)
+
+    def _record_error(base_bad: bool, challenger_bad: bool) -> None:
+        if error_sink is None:
+            return
+        if base_bad and challenger_bad:
+            key = "shared"
+        elif challenger_bad:
+            key = "challenger_only"
+        else:
+            key = "base_only"
+        error_sink[key] = error_sink.get(key, 0) + 1
+
     for sample in samples:
         bid_id = int(sample["bid_id"])
         actual = float(sample["actual_rate"])
@@ -347,11 +384,15 @@ def build_paired_frame(
             _ACTIVE_ASOF_OVERRIDES.reset(token)
         if base_result is None or challenger_result is None:
             api_error_count += 1
+            _record_error(base_result is None, challenger_result is None)
             continue
         base_pred = float(base_result["pred"])
         challenger_pred = float(challenger_result["pred"])
-        if not (math.isfinite(base_pred) and math.isfinite(challenger_pred)):
+        base_bad = not math.isfinite(base_pred)
+        challenger_bad = not math.isfinite(challenger_pred)
+        if base_bad or challenger_bad:
             api_error_count += 1
+            _record_error(base_bad, challenger_bad)
             continue
         records.append(
             {
@@ -430,7 +471,10 @@ def evaluate_promotion_gate(
         raise ValueError(f"쌍대 평가 컬럼이 없습니다: {missing}")
 
     evaluation = evaluate_paired_samples(
-        frame, requested_pairs=requested_pairs, api_error_count=api_error_count
+        frame,
+        requested_pairs=requested_pairs,
+        api_error_count=api_error_count,
+        max_exclusion_ratio=MAX_PRE_PROMOTION_EXCLUSION_RATIO,
     )
     decision = decision_scope_frame(frame)
     n_decision = len(decision)
@@ -442,13 +486,38 @@ def evaluate_promotion_gate(
         n_industry = len(subset)
         base_mae = float(subset["base_err"].mean()) if n_industry else float("nan")
         candidate_mae = float(subset["chal_err"].mean()) if n_industry else float("nan")
+        significantly_degraded = False
+        if n_industry:
+            key_diff, key_se, key_t = paired_raw_stats(
+                (subset["chal_err"] - subset["base_err"]).to_numpy()
+            )
+            if math.isfinite(key_diff) and key_diff > 0:
+                significantly_degraded = bool(
+                    n_industry < 2 or key_se == 0 or abs(key_t) > t_threshold
+                )
         industry_report[key] = {
             "label": INDUSTRY_LABELS.get(key, key),
             "n": n_industry,
             "base_mae": _round_or_none(base_mae, 5),
             "candidate_mae": _round_or_none(candidate_mae, 5),
             "degraded": bool(n_industry > 0 and candidate_mae > base_mae + 1e-12),
+            "significantly_degraded": significantly_degraded,
+            "used_for_decision": bool(n_industry >= min_industry_samples),
         }
+
+    core_mask = pd.Series(False, index=decision.index)
+    for key in industry_keys:
+        core_mask = core_mask | _industry_mask(decision, key)
+    core_subset = decision.loc[core_mask]
+    n_core = len(core_subset)
+    core_base_mae = float(core_subset["base_err"].mean()) if n_core else float("nan")
+    core_candidate_mae = float(core_subset["chal_err"].mean()) if n_core else float("nan")
+    combined_industry = {
+        "n": n_core,
+        "base_mae": _round_or_none(core_base_mae, 5),
+        "candidate_mae": _round_or_none(core_candidate_mae, 5),
+        "degraded": bool(n_core > 0 and core_candidate_mae > core_base_mae + 1e-12),
+    }
 
     base_mae = float(decision["base_err"].mean()) if n_decision else float("nan")
     candidate_mae = float(decision["chal_err"].mean()) if n_decision else float("nan")
@@ -470,6 +539,8 @@ def evaluate_promotion_gate(
         "outside_count": int(evaluation["outside_count"]),
         "api_error_count": int(evaluation["api_error_count"]),
         "invalid_provenance_count": int(evaluation["invalid_provenance_count"]),
+        "excluded_count": int(evaluation["excluded_count"]),
+        "exclusion_ratio": _round_or_none(float(evaluation["exclusion_ratio"]), 6),
         "base_mae": _round_or_none(base_mae, 5),
         "candidate_mae": _round_or_none(candidate_mae, 5),
         "mae_diff": _round_or_none(mae_diff, 5),
@@ -479,6 +550,7 @@ def evaluate_promotion_gate(
         "paired_verdict": evaluation["decision"]["verdict"],
         "reporting_verdict": evaluation["reporting"]["verdict"],
         "industry_counts": {key: int(value["n"]) for key, value in industry_report.items()},
+        "combined_industry": combined_industry,
         "industries": industry_report,
     }
 
@@ -490,14 +562,9 @@ def evaluate_promotion_gate(
     if valid_pairs < min_eval_samples:
         hold_codes.append("insufficient_samples")
         hold_reasons.append(f"평가 표본 부족: {valid_pairs} < {min_eval_samples}")
-    insufficient_industries = [
-        key for key in industry_keys if int(industry_report[key]["n"]) < min_industry_samples
-    ]
-    for key in insufficient_industries:
-        hold_codes.append(f"industry_samples_insufficient:{key}")
-        hold_reasons.append(
-            f"업종 표본 부족({key}): {industry_report[key]['n']} < {min_industry_samples}"
-        )
+    if n_core < min_industry_samples:
+        hold_codes.append("industry_samples_insufficient:combined")
+        hold_reasons.append(f"4개 업종 합산 표본 부족: {n_core} < {min_industry_samples}")
     if not hold_codes and n_decision < 2:
         hold_codes.append("decision_samples_insufficient")
         hold_reasons.append(f"판정 범위 표본 부족: {n_decision} < 2")
@@ -519,11 +586,19 @@ def evaluate_promotion_gate(
     if math.isfinite(squared_t) and abs(squared_t) > t_threshold and squared_diff > 0:
         reject_codes.append("squared_error_worse")
         reject_reasons.append(f"제곱오차 유의 악화: diff={squared_diff:.5f}, t={squared_t:.4f}")
+    if bool(combined_industry["degraded"]):
+        reject_codes.append("industry_degraded:combined")
+        reject_reasons.append(
+            "4개 업종 합산 절대오차 악화: "
+            f"{combined_industry['base_mae']} -> {combined_industry['candidate_mae']}"
+        )
     for key in industry_keys:
-        if bool(industry_report[key]["degraded"]):
+        if bool(industry_report[key]["used_for_decision"]) and bool(
+            industry_report[key]["significantly_degraded"]
+        ):
             reject_codes.append(f"industry_degraded:{key}")
             reject_reasons.append(
-                f"업종 절대오차 악화({key}): "
+                f"업종 절대오차 유의 악화({key}): "
                 f"{industry_report[key]['base_mae']} -> {industry_report[key]['candidate_mae']}"
             )
     if reject_codes:
@@ -643,6 +718,7 @@ def _evaluate_operating_path(
     session: Any,
     predict_fn: PredictFn,
     overrides_by_bid: dict[int, dict[str, Any]] | None = None,
+    error_sink: dict[str, int] | None = None,
 ) -> tuple[pd.DataFrame, int, int]:
     """임시 모델 루트에 두 모델을 스테이징하고 운영 경로로 쌍대 평가합니다."""
     with tempfile.TemporaryDirectory(prefix="ml_auto_promote_models_") as tmp:
@@ -669,6 +745,7 @@ def _evaluate_operating_path(
                 base_id=base_id,
                 challenger_id=challenger_id,
                 overrides_by_bid=overrides_by_bid,
+                error_sink=error_sink,
             )
         finally:
             _restore_registry_model_root(original_root)
@@ -863,18 +940,30 @@ def _evaluate_post_promotion(
     t_threshold: float,
     min_samples: int,
 ) -> dict[str, Any]:
-    frame, api_error_count, requested_pairs = _evaluate_operating_path(
-        samples,
-        base_tree=backup_tree,
-        base_is_serving=True,
-        challenger_tree=serving_tree,
-        challenger_is_registry=False,
-        category_code=category_code,
-        session=session,
-        predict_fn=predict_fn,
-    )
+    error_counts: dict[str, int] = {}
+    try:
+        frame, api_error_count, requested_pairs = _evaluate_operating_path(
+            samples,
+            base_tree=backup_tree,
+            base_is_serving=True,
+            challenger_tree=serving_tree,
+            challenger_is_registry=False,
+            category_code=category_code,
+            session=session,
+            predict_fn=predict_fn,
+            error_sink=error_counts,
+        )
+    except Exception as exc:
+        return {
+            "status": "pending",
+            "reason": "post_promotion_evaluation_error",
+            "metrics": {"error": str(exc)},
+        }
     evaluation = evaluate_paired_samples(
-        frame, requested_pairs=requested_pairs, api_error_count=api_error_count
+        frame,
+        requested_pairs=requested_pairs,
+        api_error_count=api_error_count,
+        max_exclusion_ratio=1.0,
     )
     decision = decision_scope_frame(frame)
     n = len(decision)
@@ -883,19 +972,50 @@ def _evaluate_post_promotion(
         diff, _se, t_stat = paired_raw_stats(
             (decision["chal_err"] - decision["base_err"]).to_numpy()
         )
+
+    challenger_only_errors = int(error_counts.get("challenger_only", 0))
+    shared_errors = int(error_counts.get("shared", 0))
+    base_only_errors = int(error_counts.get("base_only", 0))
+    challenger_invalid = 0
+    shared_invalid = 0
+    if not frame.empty:
+        chal_fallback = frame["challenger_fallback"].astype(bool)
+        base_fallback = frame["base_fallback"].astype(bool)
+        missing_prov = frame["missing_provenance"].astype(bool)
+        same_model = frame["same_actual_model"].astype(bool)
+        challenger_invalid = int((chal_fallback & ~base_fallback).sum())
+        base_only_invalid = int((base_fallback & ~chal_fallback).sum())
+        shared_invalid = int(((chal_fallback & base_fallback) | missing_prov | same_model).sum())
+    else:
+        base_only_invalid = 0
+    challenger_failures = challenger_only_errors + challenger_invalid
+    challenger_failure_ratio = (
+        float(challenger_failures) / float(requested_pairs) if requested_pairs else 0.0
+    )
+    shared_failures = shared_errors + base_only_errors + base_only_invalid + shared_invalid
     metrics: dict[str, Any] = {
         "valid_pairs": int(evaluation["valid_pairs"]),
         "decision_n": n,
         "api_error_count": api_error_count,
+        "challenger_only_errors": challenger_only_errors,
+        "challenger_invalid_count": challenger_invalid,
+        "challenger_failure_ratio": _round_or_none(challenger_failure_ratio, 6),
+        "shared_error_count": shared_failures,
         "fail_closed": bool(evaluation["fail_closed"]),
         "mae_diff": _round_or_none(diff, 5),
         "mae_t": _round_or_none(t_stat, 4),
         "paired_verdict": evaluation["decision"]["verdict"],
     }
-    if evaluation["fail_closed"]:
+    if challenger_failure_ratio > MAX_POST_PROMOTION_UNIQUE_FAILURE_RATIO:
         return {
             "status": "rollback",
-            "reason": "post_promotion_fail_closed",
+            "reason": "post_promotion_challenger_error_rate",
+            "metrics": metrics,
+        }
+    if shared_failures > 0:
+        return {
+            "status": "pending",
+            "reason": "post_promotion_shared_error",
             "metrics": metrics,
         }
     if n < min_samples:
@@ -1156,6 +1276,7 @@ def run_auto_promotion(
 
     # 1) 승격 이후 개찰 표본으로 현재 서빙본과 직전 모델을 비교합니다.
     backup_slot = backup_root / model_name
+    monitoring_pending: dict[str, Any] | None = None
     promoted_at = _parse_iso_utc(serving_metadata.get("promoted_at"))
     if backup_slot.is_dir() and promoted_at is not None and serving_version not in blocked:
         monitoring_cutoff = kst_now(promoted_at)
@@ -1168,6 +1289,17 @@ def run_auto_promotion(
                 limit=max_eval_samples,
             )
             monitoring_records = _as_sample_records(raw_samples)
+        if 0 < len(monitoring_records) < post_promotion_min_samples:
+            monitoring_pending = {
+                "reason_codes": ["post_promotion_samples_insufficient"],
+                "reasons": [
+                    f"사후 감시 표본 부족: {len(monitoring_records)} < {post_promotion_min_samples}"
+                ],
+                "metrics": {
+                    "monitoring_samples": len(monitoring_records),
+                    "post_promotion_min_samples": post_promotion_min_samples,
+                },
+            }
         if len(monitoring_records) >= post_promotion_min_samples:
             backup_metadata = _read_json(backup_slot / "metadata.json")
             previous_version = str(backup_metadata.get("version") or "")
@@ -1185,9 +1317,19 @@ def run_auto_promotion(
                 )
             except Exception as exc:
                 monitoring = {
-                    "status": "rollback",
+                    "status": "pending",
                     "reason": "post_promotion_evaluation_error",
                     "metrics": {"error": str(exc)},
+                }
+            if monitoring["status"] == "pending":
+                reason = str(monitoring.get("reason") or "post_promotion_pending")
+                return {
+                    "status": "pending",
+                    "serving_version": serving_version,
+                    "previous_version": previous_version,
+                    "reason_codes": [reason],
+                    "reasons": ["사후 감시가 보류 상태입니다."],
+                    "metrics": monitoring.get("metrics", {}),
                 }
             if monitoring["status"] == "rollback":
                 if not apply:
@@ -1225,69 +1367,140 @@ def run_auto_promotion(
                     },
                 )
 
-    # 2) 재학습 후보를 찾습니다.
+    # 2) 재학습 후보를 찾습니다. 되돌린 버전과 학습 이후 표본이 부족한 후보는 건너뜁니다.
+    skipped_candidates: list[dict[str, Any]] = []
     try:
-        candidate_version = promotion.latest_version(model_name, registry_root)
-    except FileNotFoundError as exc:
+        candidate_versions = promotion.list_versions(model_name, registry_root)
+    except Exception:
+        candidate_versions = []
+    if not candidate_versions:
         return {
             "status": "no_candidate",
             "reason_codes": ["no_candidate"],
-            "reasons": [str(exc)],
+            "reasons": [f"학습 아티팩트가 없습니다: {model_name}"],
             "serving_version": serving_version,
+            "skipped_candidates": skipped_candidates,
             "metrics": {},
         }
-    if candidate_version == serving_version:
-        return {
-            "status": "no_candidate",
-            "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["already_serving"],
-            "reasons": ["최신 후보가 이미 서빙 중입니다."],
-            "metrics": {},
+
+    serving_trained_at = _serving_trained_at(model_name, serving_metadata, registry_root)
+    selected: dict[str, Any] | None = None
+    for version in candidate_versions:
+        if version == serving_version:
+            skipped_candidates.append({"version": version, "reason": "already_serving"})
+            continue
+        if version in blocked:
+            skipped_candidates.append({"version": version, "reason": "rolled_back_version_blocked"})
+            continue
+        version_dir = registry_root / model_name / version
+        version_metadata = _read_json(version_dir / "metadata.json")
+        if not version_metadata:
+            skipped_candidates.append({"version": version, "reason": "missing_candidate_metadata"})
+            continue
+        version_trained = _trained_at_from_metadata(version_metadata, version)
+        if version_trained is None or serving_trained_at is None:
+            skipped_candidates.append({"version": version, "reason": "missing_trained_at"})
+            continue
+        version_cutoff_kst = kst_now(max(version_trained, serving_trained_at))
+        if session is None and collect_fn is None:
+            skipped_candidates.append({"version": version, "reason": "no_db_session"})
+            continue
+        try:
+            raw_version_samples = collector(
+                session,
+                since=version_cutoff_kst,
+                category_code=category_code,
+                limit=max_eval_samples,
+            )
+            version_samples = _as_sample_records(raw_version_samples)
+        except Exception as exc:
+            skipped_candidates.append(
+                {"version": version, "reason": "sample_collection_error", "error": str(exc)}
+            )
+            continue
+        if len(version_samples) < min_eval_samples:
+            skipped_candidates.append(
+                {
+                    "version": version,
+                    "reason": "insufficient_unlearned_samples",
+                    "unlearned_sample_count": len(version_samples),
+                    "min_eval_samples": min_eval_samples,
+                }
+            )
+            continue
+        selected = {
+            "version": version,
+            "dir": version_dir,
+            "metadata": version_metadata,
+            "trained_at": version_trained,
+            "cutoff_kst": version_cutoff_kst,
+            "samples": version_samples,
         }
-    if candidate_version in blocked:
+        break
+
+    if selected is None:
+        reason_codes: list[str] = []
+        reasons: list[str] = []
+        skip_reasons = {item["reason"] for item in skipped_candidates}
+        if "rolled_back_version_blocked" in skip_reasons:
+            reason_codes.append("rolled_back_version_blocked")
+            reasons.append("되돌린 버전은 다시 자동 승격하지 않습니다.")
+        if "insufficient_unlearned_samples" in skip_reasons:
+            reason_codes.append("insufficient_samples")
+            reasons.append("미학습 낙찰 표본이 기준을 채운 후보가 없습니다.")
+        for code in (
+            "missing_candidate_metadata",
+            "missing_trained_at",
+            "no_db_session",
+            "sample_collection_error",
+        ):
+            if code in skip_reasons:
+                reason_codes.append(code)
+                reasons.append(f"후보 평가 불가: {code}")
+        if monitoring_pending is not None and "rolled_back_version_blocked" not in skip_reasons:
+            return {
+                "status": "pending",
+                "serving_version": serving_version,
+                "reason_codes": list(monitoring_pending["reason_codes"]),
+                "reasons": list(monitoring_pending["reasons"]),
+                "skipped_candidates": skipped_candidates,
+                "metrics": monitoring_pending["metrics"],
+            }
+        all_serving = bool(skipped_candidates) and skip_reasons == {"already_serving"}
+        if all_serving or not reason_codes:
+            reason_codes = ["already_serving"]
+            reasons = ["최신 후보가 이미 서빙 중입니다."]
         result: dict[str, Any] = {
-            "status": "held",
+            "status": "no_candidate" if all_serving else "held",
             "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["rolled_back_version_blocked"],
-            "reasons": [f"되돌린 버전은 다시 자동 승격하지 않습니다: {candidate_version}"],
-            "metrics": {},
+            "candidate_version": (
+                skipped_candidates[0]["version"] if skipped_candidates else candidate_versions[0]
+            ),
+            "reason_codes": reason_codes,
+            "reasons": reasons,
+            "skipped_candidates": skipped_candidates,
+            "metrics": {"skipped_candidates": skipped_candidates},
         }
-        if apply:
+        if apply and result["status"] == "held":
             _log_audit(
                 audit_path,
                 model_name=model_name,
-                version=candidate_version,
+                version=str(result["candidate_version"]),
                 result="held",
                 action="evaluation",
                 rejection_reasons=result["reasons"],
-                details={"reason_codes": result["reason_codes"]},
+                details={
+                    "reason_codes": reason_codes,
+                    "skipped_candidates": skipped_candidates,
+                },
             )
         return result
 
-    candidate_dir = registry_root / model_name / candidate_version
-    candidate_metadata = _read_json(candidate_dir / "metadata.json")
-    if not candidate_metadata:
-        result = {
-            "status": "held",
-            "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["missing_candidate_metadata"],
-            "reasons": [f"후보 메타데이터가 없습니다: {candidate_dir / 'metadata.json'}"],
-            "metrics": {},
-        }
-        if apply:
-            _log_audit(
-                audit_path,
-                model_name=model_name,
-                version=candidate_version,
-                result="held",
-                action="evaluation",
-                rejection_reasons=result["reasons"],
-                details={"reason_codes": result["reason_codes"]},
-            )
-        return result
+    candidate_version = str(selected["version"])
+    candidate_dir = Path(selected["dir"])
+    candidate_metadata = dict(selected["metadata"])
+    cutoff_kst = selected["cutoff_kst"]
+    samples = list(selected["samples"])
 
     # 3) 기존 판정 파일이 있으면 체크섬 결속을 먼저 검사합니다.
     existing_verdict = promotion.read_paired_verdict(model_name, candidate_version, registry_root)
@@ -1310,6 +1523,7 @@ def run_auto_promotion(
                     "판정 파일의 모델 체크섬이 현재 아티팩트와 다릅니다: "
                     + ", ".join(checksum_issues)
                 ],
+                "skipped_candidates": skipped_candidates,
                 "metrics": {},
             }
             if apply:
@@ -1336,6 +1550,7 @@ def run_auto_promotion(
                 "reason_codes": ["existing_verdict_not_approved"],
                 "reasons": [f"기존 쌍대 판정 유지: {reason}"],
                 "already_judged": True,
+                "skipped_candidates": skipped_candidates,
                 "metrics": {},
             }
             if apply:
@@ -1363,6 +1578,7 @@ def run_auto_promotion(
                     "candidate_version": candidate_version,
                     "already_judged": True,
                     "verdict": existing_verdict,
+                    "skipped_candidates": skipped_candidates,
                     "metrics": existing_verdict.get("judgment") or {},
                 }
             prior_candidate_trained = _trained_at_from_metadata(
@@ -1393,6 +1609,7 @@ def run_auto_promotion(
                     "reason_codes": ["smoke_sample_unavailable"],
                     "reasons": ["기존 승인 판정 후보의 스모크 검사 표본이 없습니다."],
                     "already_judged": True,
+                    "skipped_candidates": skipped_candidates,
                     "metrics": {},
                 }
                 _log_audit(
@@ -1421,83 +1638,10 @@ def run_auto_promotion(
                 session=session,
                 predictor=predictor,
                 reloader=reloader,
+                skipped_candidates=skipped_candidates,
             )
 
-    # 4) 두 모델 모두 학습하지 않은 표본만 모읍니다.
-    candidate_trained_at = _trained_at_from_metadata(candidate_metadata, candidate_version)
-    serving_trained_at = _serving_trained_at(model_name, serving_metadata, registry_root)
-    if candidate_trained_at is None or serving_trained_at is None:
-        result = {
-            "status": "held",
-            "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["missing_trained_at"],
-            "reasons": ["후보 또는 서빙 모델의 trained_at 을 확인할 수 없습니다."],
-            "metrics": {},
-        }
-        if apply:
-            _log_audit(
-                audit_path,
-                model_name=model_name,
-                version=candidate_version,
-                result="held",
-                action="evaluation",
-                rejection_reasons=result["reasons"],
-                details={"reason_codes": result["reason_codes"]},
-            )
-        return result
-    cutoff_utc = max(candidate_trained_at, serving_trained_at)
-    cutoff_kst = kst_now(cutoff_utc)
-
-    if session is None and collect_fn is None:
-        result = {
-            "status": "held",
-            "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["no_db_session"],
-            "reasons": ["평가 표본을 조회할 DB 세션이 없습니다."],
-            "metrics": {},
-        }
-        if apply:
-            _log_audit(
-                audit_path,
-                model_name=model_name,
-                version=candidate_version,
-                result="held",
-                action="evaluation",
-                rejection_reasons=result["reasons"],
-                details={"reason_codes": result["reason_codes"]},
-            )
-        return result
-
-    try:
-        raw_samples = collector(
-            session,
-            since=cutoff_kst,
-            category_code=category_code,
-            limit=max_eval_samples,
-        )
-        samples = _as_sample_records(raw_samples)
-    except Exception as exc:
-        result = {
-            "status": "held",
-            "serving_version": serving_version,
-            "candidate_version": candidate_version,
-            "reason_codes": ["sample_collection_error"],
-            "reasons": [f"평가 표본 조회 실패: {exc}"],
-            "metrics": {},
-        }
-        if apply:
-            _log_audit(
-                audit_path,
-                model_name=model_name,
-                version=candidate_version,
-                result="held",
-                action="evaluation",
-                rejection_reasons=result["reasons"],
-                details={"reason_codes": result["reason_codes"]},
-            )
-        return result
+    # 4) 두 모델 모두 학습하지 않은 표본은 후보 선정 단계에서 이미 모았습니다.
 
     # 5) 기준일(as-of) 기관 이력을 주입할 표본을 고릅니다.
     asof_overrides, asof_excluded, asof_reason_counts = resolve_asof_overrides(
@@ -1520,6 +1664,7 @@ def run_auto_promotion(
             "serving_version": serving_version,
             "candidate_version": candidate_version,
             "reason_codes": ["asof_exclusion_ratio_high"],
+            "skipped_candidates": skipped_candidates,
             "reasons": [
                 f"기준일 기관 이력 제외 비율 초과: {excluded_count}/{total_sample_count} "
                 f"({exclusion_ratio:.1%}) > {max_asof_exclusion_ratio:.1%}"
@@ -1563,6 +1708,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": ["evaluation_error"],
             "reasons": [f"운영 경로 쌍대 평가 실패: {exc}"],
+            "skipped_candidates": skipped_candidates,
             "metrics": asof_meta,
         }
         if apply:
@@ -1597,6 +1743,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": gate["reason_codes"],
             "reasons": gate["reasons"],
+            "skipped_candidates": skipped_candidates,
             "metrics": gate["metrics"],
         }
         if apply:
@@ -1676,6 +1823,7 @@ def run_auto_promotion(
             "max_asof_exclusion_ratio": max_asof_exclusion_ratio,
             "trained_cutoff_kst": cutoff_kst.isoformat(),
         },
+        "skipped_candidates": skipped_candidates,
     }
     evidence_summary = (
         f"자동 승격 쌍대 판정: {overall_status}. " + "; ".join(combined_reasons)
@@ -1690,6 +1838,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": combined_codes,
             "reasons": combined_reasons,
+            "skipped_candidates": skipped_candidates,
             "metrics": judgment,
         }
         if apply:
@@ -1714,6 +1863,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": combined_codes,
             "reasons": combined_reasons,
+            "skipped_candidates": skipped_candidates,
             "metrics": judgment,
         }
         if apply:
@@ -1788,6 +1938,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": ["existing_gate_failed"],
             "reasons": structural_reasons,
+            "skipped_candidates": skipped_candidates,
             "metrics": judgment,
         }
         if apply:
@@ -1837,6 +1988,7 @@ def run_auto_promotion(
             "candidate_version": candidate_version,
             "reason_codes": [],
             "reasons": [],
+            "skipped_candidates": skipped_candidates,
             "metrics": judgment,
             "verdict": prospective_verdict,
         }
@@ -1893,6 +2045,7 @@ def run_auto_promotion(
         session=session,
         predictor=predictor,
         reloader=reloader,
+        skipped_candidates=skipped_candidates,
     )
 
 
@@ -1906,6 +2059,47 @@ def _as_sample_records(raw_samples: Any) -> list[dict[str, Any]]:
             normalized.append(dict(record))
         return normalized
     return [dict(item) for item in list(raw_samples or [])]
+
+
+def _legacy_smoke_failed_bids(
+    *,
+    backup_tree: Path,
+    session: Any,
+    predictor: PredictFn,
+    bid_ids: set[int],
+) -> set[int]:
+    """직전 모델로 같은 공고를 예측해 실패한 공고 ID 를 돌려줍니다."""
+    if not bid_ids:
+        return set()
+    try:
+        source = resolve_serving_tree(backup_tree)
+    except Exception:
+        source = backup_tree
+    if not source.is_dir():
+        return set()
+    legacy_id = ENGINE_NAME + "_legacy"
+    failed: set[int] = set()
+    with tempfile.TemporaryDirectory(prefix="ml_auto_promote_legacy_") as tmp:
+        root = Path(tmp)
+        try:
+            _stage_serving_tree(source, root / legacy_id)
+        except Exception:
+            return set()
+        original_root = _set_registry_model_root(root)
+        try:
+            with suppress(Exception):
+                ModelRegistry.load_all_models(force=True)
+            for bid_id in sorted(bid_ids):
+                try:
+                    response = predictor(session, bid_id, legacy_id)
+                except Exception:
+                    failed.add(bid_id)
+                    continue
+                if _smoke_failure_reason(response, legacy_id):
+                    failed.add(bid_id)
+        finally:
+            _restore_registry_model_root(original_root)
+    return failed
 
 
 def _promote_and_verify(
@@ -1925,6 +2119,7 @@ def _promote_and_verify(
     session: Any,
     predictor: PredictFn,
     reloader: ReloadFn,
+    skipped_candidates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """실제 promote 를 호출하고 즉시 스모크 검사·실패 롤백까지 수행합니다."""
     try:
@@ -1955,6 +2150,7 @@ def _promote_and_verify(
             "candidate_version": candidate_version,
             "reason_codes": ["promotion_failed"],
             "reasons": reasons,
+            "skipped_candidates": skipped_candidates or [],
             "metrics": {},
         }
 
@@ -2016,6 +2212,7 @@ def _promote_and_verify(
         )
 
     smoke_results: list[dict[str, Any]] = []
+    smoke_failures: list[tuple[int, str, Any]] = []
     for bid_id in smoke_bids:
         try:
             response = predictor(session, bid_id, model_name)
@@ -2032,6 +2229,33 @@ def _promote_and_verify(
         reason = _smoke_failure_reason(response, model_name)
         smoke_results.append({"bid_id": bid_id, "reason": reason})
         if reason:
+            smoke_failures.append((bid_id, reason, response))
+
+    if smoke_failures:
+        failed_ids = {bid_id for bid_id, _reason, _response in smoke_failures}
+        legacy_failed = _legacy_smoke_failed_bids(
+            backup_tree=backup_root / model_name,
+            session=session,
+            predictor=predictor,
+            bid_ids=failed_ids,
+        )
+        try:
+            reloader(serving_root)
+        except Exception as exc:
+            return _rollback_now(
+                "smoke:load_error",
+                {
+                    "previous_version": previous_version,
+                    "error": str(exc),
+                    "promote_result": promote_result,
+                },
+            )
+        for entry in smoke_results:
+            if entry["bid_id"] in legacy_failed and entry["reason"]:
+                entry["ignored_legacy_failure"] = True
+        remaining = [item for item in smoke_failures if item[0] not in legacy_failed]
+        if remaining:
+            bid_id, reason, response = remaining[0]
             return _rollback_now(
                 f"smoke:{reason}",
                 {
@@ -2062,5 +2286,6 @@ def _promote_and_verify(
         "promoted": True,
         "promote_result": promote_result,
         "smoke_results": smoke_results,
+        "skipped_candidates": skipped_candidates or [],
         "metrics": {},
     }

@@ -303,10 +303,10 @@ def test_gate_holds_when_samples_short_or_fail_closed():
     short_industry = evaluate_promotion_gate(
         _gate_frame(base, chal),
         min_eval_samples=40,
-        min_industry_samples=11,
+        min_industry_samples=41,
     )
     assert short_industry["status"] == "held"
-    assert "industry_samples_insufficient:dispatch" in short_industry["reason_codes"]
+    assert "industry_samples_insufficient:combined" in short_industry["reason_codes"]
 
     frame = _gate_frame(base, chal)
     frame.loc[0, "challenger_fallback"] = True
@@ -602,7 +602,7 @@ def test_post_promotion_degradation_rolls_back_and_blocks_repeat(tmp_path):
     assert first["status"] == "promoted"
 
     stage["worse"] = True
-    second = _run(env, collect_fn=lambda *a, **k: _samples(), predict_fn=predictor)
+    second = _run(env, collect_fn=lambda *a, **k: _samples(220), predict_fn=predictor)
     assert second["status"] == "rolled_back"
     assert second["reason"] == "post_promotion_degraded"
     assert json.loads((env["serving_slot"] / "metadata.json").read_text())["version"] == (
@@ -873,3 +873,231 @@ def test_secondary_operating_path_significantly_worse_blocks_promotion(tmp_path)
     assert json.loads((env["serving_slot"] / "metadata.json").read_text())["version"] == (
         CHAMPION_VERSION
     )
+
+
+def test_gate_allows_zero_samples_in_one_core_industry():
+    from src.ml.auto_promotion import INDUSTRY_KEYS, evaluate_promotion_gate
+
+    keys = [INDUSTRY_KEYS[index % 3] for index in range(90)]  # 유료직업소개 0건
+    base = [2.0 if index % 2 == 0 else 2.1 for index in range(90)]
+    chal = [1.0 if index % 2 == 0 else 1.2 for index in range(90)]
+    result = evaluate_promotion_gate(
+        _gate_frame(base, chal, keys),
+        min_eval_samples=40,
+        min_industry_samples=30,
+    )
+    assert result["status"] == "approved"
+    assert result["metrics"]["industry_counts"]["job_placement"] == 0
+    assert result["metrics"]["industries"]["job_placement"]["used_for_decision"] is False
+
+
+def test_gate_rejects_when_combined_four_industries_degrade():
+    from src.ml.auto_promotion import evaluate_promotion_gate
+
+    base = [2.0] * 240
+    chal = [2.1] * 240
+    keys = [INDUSTRIES[index % 4] for index in range(240)]
+    result = evaluate_promotion_gate(
+        _gate_frame(base, chal, keys),
+        min_eval_samples=200,
+        min_industry_samples=100,
+    )
+    assert result["status"] == "rejected"
+    assert "industry_degraded:combined" in result["reason_codes"]
+
+
+def test_retraining_evaluates_previous_candidate_with_enough_unlearned_samples(tmp_path):
+    from src.ml.model_integrity import write_manifest
+
+    env = _make_env(tmp_path)
+    newest_version = "v_20260301_000000"
+    newest_dir = env["registry"] / MODEL_NAME / newest_version
+    _write_model_dir(newest_dir, _model_metadata(newest_version, "2026-03-01T00:00:00"))
+    write_manifest(newest_dir)
+    captured: list[datetime] = []
+
+    def _collect(session, *, since, category_code, limit):
+        del session, category_code, limit
+        captured.append(since)
+        if since >= datetime(2026, 3, 1):
+            return []
+        return _samples()
+
+    result = _run(env, apply=False, collect_fn=_collect)
+
+    assert result["status"] == "would_promote"
+    assert result["candidate_version"] == CHALLENGER_VERSION
+    assert any(
+        item["version"] == newest_version and item["reason"] == "insufficient_unlearned_samples"
+        for item in result["skipped_candidates"]
+    )
+    assert not (newest_dir / "paired_verdict.json").exists()
+
+
+def test_post_promotion_two_samples_does_not_rollback(tmp_path):
+    env = _make_env(tmp_path)
+    stage = {"worse": False}
+    predictor = _good_predictor(stage)
+    first = _run(env, collect_fn=lambda *a, **k: _samples(120), predict_fn=predictor)
+    assert first["status"] == "promoted"
+
+    stage["worse"] = True
+    second = _run(env, collect_fn=lambda *a, **k: _samples(2), predict_fn=predictor)
+    assert second["status"] == "pending"
+    from src.ml.promotion import resolve_serving_tree
+
+    served = resolve_serving_tree(env["serving_slot"]) / "metadata.json"
+    assert json.loads(served.read_text())["version"] == CHALLENGER_VERSION
+
+
+def test_post_promotion_shared_error_does_not_rollback(tmp_path):
+    env = _make_env(tmp_path)
+    stage = {"worse": False, "fail_ids": set()}
+    base_predictor = _good_predictor(stage)
+
+    def _predictor(session, bid_id, model_id):
+        if bid_id in stage["fail_ids"]:
+            return None
+        return base_predictor(session, bid_id, model_id)
+
+    first = _run(env, collect_fn=lambda *a, **k: _samples(220), predict_fn=_predictor)
+    assert first["status"] == "promoted"
+
+    stage["worse"] = True
+    stage["fail_ids"] = {1}
+    second = _run(env, collect_fn=lambda *a, **k: _samples(220), predict_fn=_predictor)
+    assert second["status"] == "pending"
+    assert "post_promotion_shared_error" in second["reason_codes"]
+    from src.ml.promotion import resolve_serving_tree
+
+    served = resolve_serving_tree(env["serving_slot"]) / "metadata.json"
+    assert json.loads(served.read_text())["version"] == CHALLENGER_VERSION
+
+
+def test_collect_caps_all_servc_keeping_core_industries_and_fixed_seed():
+    from src.ml.auto_promotion import collect_recent_won_bids
+
+    rows = [
+        (
+            index,
+            90.0,
+            datetime(2026, 3, 1, 10, 0, 0),
+            datetime(2026, 3, 2, 10, 0, 0),
+            "기관",
+            index <= 2,
+            False,
+            False,
+            False,
+        )
+        for index in range(1, 11)
+    ]
+
+    class _Result:
+        def all(self):
+            return rows
+
+    class _Session:
+        def __init__(self):
+            self.statement = None
+
+        def execute(self, statement):
+            self.statement = statement
+            return _Result()
+
+    first_session = _Session()
+    first = collect_recent_won_bids(
+        first_session,
+        since=datetime(2026, 2, 1, 0, 0, 0),
+        category_code="Servc",
+        limit=5,
+    )
+    second = collect_recent_won_bids(
+        _Session(),
+        since=datetime(2026, 2, 1, 0, 0, 0),
+        category_code="Servc",
+        limit=5,
+    )
+    core_ids = {1, 2}
+    assert len(first) == 5
+    assert core_ids.issubset({row["bid_id"] for row in first})
+    assert [row["bid_id"] for row in first] == [row["bid_id"] for row in second]
+    assert " limit " not in str(first_session.statement).lower()
+
+
+def test_legacy_compare_scripts_import_reexported_evaluate_scope():
+    import importlib
+
+    price_basis = importlib.import_module("scripts.compare_servc_price_basis_paired")
+    inst_fallback = importlib.import_module("scripts.compare_servc_inst_fallback_paired")
+    assert callable(price_basis._evaluate_scope)
+    assert callable(inst_fallback._evaluate_scope)
+
+    from scripts.compare_servc_models_paired import __all__, _evaluate_scope
+
+    assert "_evaluate_scope" in __all__
+    assert callable(_evaluate_scope)
+
+
+def test_gate_judges_when_exclusions_are_within_one_percent():
+    from src.ml.auto_promotion import evaluate_promotion_gate
+
+    base = [2.0 if index % 2 == 0 else 2.1 for index in range(1000)]
+    chal = [1.0 if index % 2 == 0 else 1.2 for index in range(1000)]
+    frame = _gate_frame(base, chal)
+    frame.loc[0, "challenger_fallback"] = True
+    result = evaluate_promotion_gate(
+        frame,
+        min_eval_samples=40,
+        min_industry_samples=30,
+        api_error_count=1,
+        requested_pairs=1001,
+    )
+    assert result["status"] == "approved"
+    assert result["metrics"]["excluded_count"] == 2
+    assert result["metrics"]["exclusion_ratio"] < 0.01
+
+
+def test_smoke_ignores_failure_also_seen_on_old_model(tmp_path):
+    env = _make_env(tmp_path)
+
+    def _predictor(session, bid_id, model_id):
+        if bid_id == 1 and not (model_id.endswith("_base") or model_id.endswith("_challenger")):
+            return {
+                "pred": 125.0,
+                "model": model_id,
+                "low": None,
+                "high": None,
+                "model_id": model_id,
+                "requested_model": model_id,
+                "fallback_used": False,
+                "missing_provenance": False,
+            }
+        return _good_predictor()(session, bid_id, model_id)
+
+    result = _run(
+        env,
+        collect_fn=lambda *a, **k: _samples(),
+        predict_fn=_predictor,
+    )
+    assert result["status"] == "promoted"
+    assert any(item.get("ignored_legacy_failure") for item in result["smoke_results"])
+
+
+def test_post_promotion_challenger_only_failures_rollback(tmp_path):
+    env = _make_env(tmp_path)
+    stage = {"worse": False, "fail_challenger_ids": set()}
+    base_predictor = _good_predictor(stage)
+
+    def _predictor(session, bid_id, model_id):
+        if not model_id.endswith("_base") and bid_id in stage["fail_challenger_ids"]:
+            return None
+        return base_predictor(session, bid_id, model_id)
+
+    first = _run(env, collect_fn=lambda *a, **k: _samples(220), predict_fn=_predictor)
+    assert first["status"] == "promoted"
+
+    stage["worse"] = True
+    stage["fail_challenger_ids"] = set(range(1, 6))
+    second = _run(env, collect_fn=lambda *a, **k: _samples(220), predict_fn=_predictor)
+    assert second["status"] == "rolled_back"
+    assert second["reason"] == "post_promotion_challenger_error_rate"
