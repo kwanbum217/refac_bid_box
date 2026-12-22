@@ -1249,6 +1249,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/docs_reality_audit_20261222.md
+  date: '2026-12-22'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: '2026-12-23 재작업: git 부재 사본의 .gitignore 대체 판정, compose YAML 경고와 건너뜀 집계, git archive 동등성 시험 보강'
 - path: docs/analysis/drift_all_categories_20260928.md
   date: '2026-09-28'
   topic: 모델·예측
