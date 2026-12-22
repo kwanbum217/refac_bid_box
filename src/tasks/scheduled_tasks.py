@@ -1097,6 +1097,7 @@ async def run_retrain_category_fanout(
     guard_name: str,
     log_label: str,
     notify_title: str,
+    skip_freshness_check: bool = False,
 ) -> dict[str, Any]:
     """카테고리별 재학습 fan-out. 주간 크론과 수동 재학습이 함께 씁니다.
 
@@ -1144,11 +1145,13 @@ async def run_retrain_category_fanout(
             for category in categories:
                 try:
                     logger.info("%s 시작: 카테고리 %s", log_label, category)
-                    cat_result = await run_retrain_pipeline_task(
-                        ctx,
-                        trigger_source=trigger_source,
-                        category_code=category,
-                    )
+                    pipeline_kwargs: dict[str, Any] = {
+                        "trigger_source": trigger_source,
+                        "category_code": category,
+                    }
+                    if skip_freshness_check:
+                        pipeline_kwargs["skip_freshness_check"] = True
+                    cat_result = await run_retrain_pipeline_task(ctx, **pipeline_kwargs)
                     results[category] = cat_result
                 except Exception as exc:
                     logger.exception("%s 카테고리 %s 실패", log_label, category)
@@ -1187,6 +1190,169 @@ async def run_retrain_category_fanout(
             # 성공, 실패, 예외, 취소 어느 경로로 끝나도 자기 토큰일 때만 해제합니다.
             if claim.acquired and claim.token:
                 release_schedule_claim(key=WEEKLY_RETRAIN_CLAIM_KEY, token=claim.token)
+
+
+def _recent_retrain_for_category(
+    category_code: str,
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """간격 안에 해당 카테고리의 재학습 기록이 있는지 조회합니다.
+
+    드리프트 감시가 남기는 retrain_logs 행은 감사 로그이지 재학습 기록이 아니므로
+    제외합니다. 최근 기록 조회는 created_at 조건으로 먼저 좁힙니다.
+    """
+    interval_days = max(int(settings.ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS), 0)
+    now = now_utc or utcnow()
+    cutoff = now - timedelta(days=interval_days)
+    session = SessionLocal()
+    try:
+        rows = session.execute(
+            select(RetrainLog.created_at, RetrainLog.metrics_summary)
+            .where(
+                RetrainLog.trigger_source != "drift_monitor",
+                RetrainLog.created_at >= cutoff,
+            )
+            .order_by(RetrainLog.created_at.desc())
+            .limit(500)
+        ).all()
+        for created_at, summary in rows:
+            if isinstance(summary, dict) and summary.get("category") == category_code:
+                return {
+                    "recent": True,
+                    "latest_created_at": (
+                        created_at.isoformat()
+                        if isinstance(created_at, datetime)
+                        else str(created_at)
+                    ),
+                    "interval_days": interval_days,
+                }
+        return {"recent": False, "latest_created_at": None, "interval_days": interval_days}
+    finally:
+        session.close()
+
+
+async def _request_drift_retrain(
+    ctx: dict[str, Any],
+    category: str,
+) -> dict[str, Any]:
+    """DRIFT_DETECTED 시 재학습 작업을 큐에 한 번만 요청합니다.
+
+    설정이 꺼져 있거나 재학습 대상 카테고리가 아니거나 최근 재학습 기록이 간격
+    안에 있으면 건너뜁니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과
+    arq job id 로 막고, 실제 실행은 주간 재학습과 같은 선점 키를 씁니다.
+    """
+    if not settings.ML_DRIFT_AUTO_RETRAIN_ENABLED:
+        return {"requested": False, "reason": "disabled"}
+    targets = settings.weekly_retrain_categories or list(CATEGORY_MODEL_NAMES)
+    if category not in targets:
+        return {"requested": False, "reason": "not_retrain_target"}
+    try:
+        recent = await asyncio.to_thread(_recent_retrain_for_category, category)
+    except Exception as exc:
+        logger.warning("카테고리 %s 드리프트 재학습 간격 조회 실패: %s", category, exc)
+        return {
+            "requested": False,
+            "reason": "interval_check_failed",
+            **safe_error(exc),
+        }
+    if recent.get("recent"):
+        return {"requested": False, "reason": "recent_retrain", **recent}
+
+    redis = ctx.get("redis") if isinstance(ctx, dict) else None
+    enqueue_job = getattr(redis, "enqueue_job", None)
+    if redis is None or enqueue_job is None:
+        return {"requested": False, "reason": "no_arq_redis"}
+
+    marker_key = f"{DRIFT_RETRAIN_REQUEST_KEY_PREFIX}:{category}"
+    marker_acquired = None
+    set_fn = getattr(redis, "set", None)
+    if callable(set_fn):
+        try:
+            marker_acquired = await set_fn(
+                marker_key,
+                "1",
+                nx=True,
+                ex=DRIFT_RETRAIN_REQUEST_DEDUPE_TTL_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("드리프트 재학습 요청 표식 기록 실패 (무시): %s", exc)
+        if marker_acquired is False:
+            return {"requested": False, "reason": "already_requested", "category": category}
+
+    job_id = f"{DRIFT_RETRAIN_JOB_ID_PREFIX}:{category}"
+    try:
+        job = await enqueue_job(DRIFT_RETRAIN_JOB_NAME, category, _job_id=job_id)
+    except Exception as exc:
+        logger.warning("카테고리 %s 드리프트 재학습 요청 큐 적재 실패: %s", category, exc)
+        if marker_acquired:
+            delete_fn = getattr(redis, "delete", None)
+            if callable(delete_fn):
+                try:
+                    await delete_fn(marker_key)
+                except Exception:
+                    logger.warning("드리프트 재학습 요청 표식 정리 실패: %s", marker_key)
+        return {
+            "requested": False,
+            "reason": "enqueue_failed",
+            "category": category,
+            **safe_error(exc),
+        }
+    if job is None:
+        return {
+            "requested": False,
+            "reason": "duplicate_job_id",
+            "category": category,
+            "job_id": job_id,
+        }
+    return {
+        "requested": True,
+        "reason": "enqueued",
+        "category": category,
+        "job_id": job_id,
+        "job_name": DRIFT_RETRAIN_JOB_NAME,
+    }
+
+
+@traced_worker_task
+async def drift_retrain_task(
+    ctx: dict[str, Any],
+    category: str | None = None,
+) -> dict[str, Any]:
+    """드리프트 감지로 큐에 요청된 재학습을 실행합니다.
+
+    요청 뒤에도 최근 재학습 기록과 대상 카테고리를 다시 확인하고, 주간 재학습
+    fan-out 과 같은 선점 키를 공유해 주간 크론과 겹치지 않게 합니다.
+    """
+    if not settings.ML_DRIFT_AUTO_RETRAIN_ENABLED:
+        return {"status": "skipped", "reason": "disabled"}
+    targets = settings.weekly_retrain_categories or list(CATEGORY_MODEL_NAMES)
+    if category is not None and category not in targets:
+        return {
+            "status": "skipped",
+            "reason": "not_retrain_target",
+            "category": category,
+        }
+    if category is not None:
+        try:
+            recent = await asyncio.to_thread(_recent_retrain_for_category, category)
+        except Exception as exc:
+            logger.warning("카테고리 %s 드리프트 재학습 간격 재확인 실패: %s", category, exc)
+            recent = {"recent": False}
+        if recent.get("recent"):
+            return {
+                "status": "skipped",
+                "reason": "recent_retrain",
+                "category": category,
+                **recent,
+            }
+    return await run_retrain_category_fanout(
+        ctx,
+        trigger_source="drift_monitor_request",
+        guard_name="drift_retrain_task",
+        log_label="드리프트 감지 재학습",
+        notify_title="드리프트 감지 재학습",
+    )
 
 
 def summarize_retrain_outcome(outcome: dict[str, Any]) -> str:
@@ -1704,7 +1870,8 @@ async def _run_drift_monitor(
                     "drift_subgroup_type": drift_verdict.get("drift_subgroup_type"),
                 }
 
-                # 드리프트 감지 시 알림 발신 (자동 재학습·승격은 수행하지 않음)
+                # 드리프트 감지 시 알림 발신. 자동 재학습은 설정이 켜진 경우에만
+                # 간격과 선점 키를 확인한 뒤 큐에 한 번 요청합니다(승격은 수동 유지).
                 if drift_verdict["status"] == "DRIFT_DETECTED":
                     await notify_drift_detected(
                         model_name=model_name,
@@ -1716,6 +1883,9 @@ async def _run_drift_monitor(
                         recent_samples=drift_verdict["recent_samples"],
                         drift_by_subgroup=drift_verdict.get("by_subgroup"),
                         drift_subgroup_type=drift_verdict.get("drift_subgroup_type"),
+                    )
+                    results[category]["retrain_request"] = await _request_drift_retrain(
+                        ctx, category
                     )
 
             except Exception as cat_exc:
@@ -1792,6 +1962,13 @@ WEEKLY_RETRAIN_CLAIM_TTL_SECONDS = max(
 )
 WEEKLY_RETRAIN_CATCHUP_JOB_NAME = "run_weekly_retrain_catchup_task"
 WEEKLY_RETRAIN_CATCHUP_JOB_ID = "weekly-retrain-catchup-startup"
+
+# 드리프트 감지 재학습 요청은 같은 카테고리·같은 날 중복 적재를 막고,
+# 실행 시 run_retrain_category_fanout 이 주간 재학습과 같은 선점 키를 공유합니다.
+DRIFT_RETRAIN_JOB_NAME = "drift_retrain_task"
+DRIFT_RETRAIN_JOB_ID_PREFIX = "drift-retrain-request"
+DRIFT_RETRAIN_REQUEST_KEY_PREFIX = "bidbox:schedule:drift_retrain_request"
+DRIFT_RETRAIN_REQUEST_DEDUPE_TTL_SECONDS = 24 * 60 * 60
 
 # 다음 주간 슬롯이 잡 타임아웃 이내로 임박하면 따라잡기는 크론에 양보합니다.
 WEEKLY_RETRAIN_YIELD_BEFORE_SLOT_SECONDS = WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS

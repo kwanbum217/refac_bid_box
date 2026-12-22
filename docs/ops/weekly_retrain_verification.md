@@ -1,9 +1,10 @@
 # 주간 재학습 검증 및 데이터셋 출처 가이드
 
 > **작성일**: 2026-09-16
+> **수정일**: 2026-12-22
 > **작성자**: 코디네이터/워커 조율팀
 > **기준 커밋**: 261fa9a8
-> **대상 컴포넌트**: `scripts/retrain_servc_from_parquet.py`, `src/tasks/retrain_task.py`, `src/tasks/scheduled_tasks.py`
+> **대상 컴포넌트**: `scripts/retrain_servc_from_parquet.py`, `src/tasks/retrain_task.py`, `src/tasks/scheduled_tasks.py`, `src/tasks/notifier.py`, `src/tasks/worker.py`
 
 ---
 
@@ -117,7 +118,36 @@ ls -l data/feature_store/dataset_Servc.parquet
 
 ---
 
-## 4. 실패했을 때의 판단 순서
+## 4. 온라인 재학습 신선도 가드와 드리프트 재학습 요청
+
+주간·수동 재학습이 새 낙찰 데이터 없이 도는 것을 막고, 분포 변화가 감지되면 다음 주 슬롯을 기다리지 않고 재학습을 요청합니다.
+
+### 4.1 온라인 재학습 신선도 가드
+
+- **적용 위치**: `src/tasks/retrain_task.py::run_retrain_pipeline_task` 의 데이터셋 빌드 직전. 주간 크론, 기동 따라잡기, 수동 자동화(`manual_api`) 등 모든 fan-out 경로가 이 파이프라인을 통과합니다.
+- **설정**: `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` (기본 7일).
+- **기준**: 해당 카테고리의 직전 실제 재학습 기록(`retrain_logs`, `trigger_source != 'drift_monitor'`, 판정 `PROMOTE_CHALLENGER`·`REJECT_CHALLENGER`)을 기준으로 `bid_results` 의 `category`·`rl_openg_dt` 인덱스 조건만 조회합니다. `raw_data` 본문은 읽지 않습니다.
+- **건너뜀 조건**: 직전 재학습 이후 신규 개찰 표본이 0건(`no_new_bid_results`)이거나 최근 개찰일이 기준일보다 오래된 경우(`stale_bid_results`)입니다. 직전 재학습 기록이 없는 첫 실행은 기준 시각이 없으므로 막지 않습니다.
+- **기록과 알림**: 학습을 시작하지 않고 `retrain_logs.status = 'skipped_freshness'` 와 `metrics_summary`(`reason`, `new_sample_count`, `latest_opening_at`, `last_retrain_at`, `max_age_days`, `threshold_at`)를 남긴 뒤 `notify_retrain_skipped_stale_data` 로 알립니다. 결과 dict 는 `status='skipped'` 와 사유·표본 수를 반환합니다.
+- **조회 실패**: DB 조회가 실패하면 학습을 막고 `retrain_logs.status = 'failed'`, `reason = 'freshness_check_failed'` 로 기록한 뒤 예외를 다시 올려 기존 실패 알림 경로로 통지합니다.
+- **수동 우회**: `run_retrain_pipeline_task(..., skip_freshness_check=True)` 또는 `run_retrain_category_fanout(..., skip_freshness_check=True)` 를 명시적으로 전달한 경우에만 검사를 건너뜁니다.
+
+### 4.2 드리프트 감지 재학습 요청
+
+- **설정**: `ML_DRIFT_AUTO_RETRAIN_ENABLED` (기본 `false`), `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` (기본 7일).
+- **동작**: `_run_drift_monitor` 가 `DRIFT_DETECTED` 를 기록·알림한 뒤 `_request_drift_retrain` 으로 `drift_retrain_task` 를 큐에 한 번 요청합니다. 결과에는 `retrain_request` 가 포함됩니다.
+- **대상과 간격**: 재학습 대상 카테고리(`ML_WEEKLY_RETRAIN_CATEGORIES`, 비우면 전체)만 요청하며, `trigger_source != 'drift_monitor'` 인 최근 재학습 기록이 간격 안에 있으면 `recent_retrain` 으로 건너뜁니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과 고정 arq job id 로 막습니다.
+- **선점 공유**: `drift_retrain_task` 는 요청 시점과 실행 시점 모두 간격을 재확인하고 `run_retrain_category_fanout` 을 통해 주간 재학습과 같은 `WEEKLY_RETRAIN_CLAIM_KEY` 를 사용하므로 주간 크론과 겹치지 않습니다. 매일 `DRIFT_DETECTED` 가 나와도 간격 안에는 추가 재학습을 요청하지 않습니다.
+
+### 4.3 검증
+
+```bash
+uv run pytest tests/test_ml_retrain_freshness_20261222.py -q
+```
+
+---
+
+## 5. 실패했을 때의 판단 순서
 
 주간 재학습 실행 과정에서 실패가 감지되었을 때 순서대로 다음 항목을 점검합니다.
 

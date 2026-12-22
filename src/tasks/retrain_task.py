@@ -17,15 +17,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.app.core.config import settings
 from src.app.core.db import SessionLocal
 from src.app.core.observability import traced_worker_task
+from src.app.core.timeutil import kst_now, utcnow
+from src.app.models.bids import BidResult
 from src.app.models.predictions import RetrainLog
 from src.ml.dataset import build_training_dataset
 from src.ml.trainer import ModelTrainer, trainer
@@ -35,6 +39,7 @@ from src.tasks.error_payload import summarize_error
 from src.tasks.notifier import (
     notify_empty_training_data,
     notify_retrain_result,
+    notify_retrain_skipped_stale_data,
     notify_task_failure,
 )
 
@@ -145,6 +150,96 @@ def _record(
             session.close()
 
 
+TRAINED_RETRAIN_STATUSES = ("PROMOTE_CHALLENGER", "REJECT_CHALLENGER")
+FRESHNESS_SKIP_STATUS = "skipped_freshness"
+FRESHNESS_REASON_NO_NEW = "no_new_bid_results"
+FRESHNESS_REASON_STALE = "stale_bid_results"
+FRESHNESS_REASON_FAILED = "freshness_check_failed"
+
+
+def _isoformat_or_none(value: datetime | None) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _assess_retrain_freshness(
+    category_code: str,
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """직전 재학습 이후 새 낙찰 표본과 최근 개찰일을 한 세션으로 점검합니다.
+
+    bid_results 본문(raw_data)은 읽지 않고 category·rl_openg_dt 인덱스 조건만
+    사용합니다. 직전 재학습 이력이 없으면 기준 시각이 없으므로 막지 않습니다.
+    """
+    max_age_days = max(int(settings.ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS), 1)
+    now = now_utc or utcnow()
+    session = SessionLocal()
+    try:
+        rows = session.execute(
+            select(RetrainLog.created_at, RetrainLog.metrics_summary)
+            .where(RetrainLog.trigger_source != "drift_monitor")
+            .where(RetrainLog.status.in_(TRAINED_RETRAIN_STATUSES))
+            .order_by(RetrainLog.created_at.desc())
+            .limit(1000)
+        ).all()
+        last_retrain_at: datetime | None = None
+        for created_at, summary in rows:
+            if not isinstance(created_at, datetime):
+                continue
+            if isinstance(summary, dict) and summary.get("category") == category_code:
+                last_retrain_at = created_at
+                break
+
+        if last_retrain_at is None:
+            return {
+                "category": category_code,
+                "should_skip": False,
+                "reason": "no_previous_retrain",
+                "new_sample_count": None,
+                "latest_opening_at": None,
+                "last_retrain_at": None,
+                "max_age_days": max_age_days,
+                "threshold_at": None,
+            }
+
+        last_retrain_kst = kst_now(last_retrain_at)
+        latest_opening_raw = session.execute(
+            select(func.max(BidResult.rl_openg_dt)).where(BidResult.category == category_code)
+        ).scalar()
+        latest_opening = latest_opening_raw if isinstance(latest_opening_raw, datetime) else None
+        new_count_raw = session.execute(
+            select(func.count())
+            .select_from(BidResult)
+            .where(
+                BidResult.category == category_code,
+                BidResult.rl_openg_dt > last_retrain_kst,
+            )
+        ).scalar()
+        new_sample_count = int(new_count_raw) if isinstance(new_count_raw, (int, float)) else 0
+        threshold_at = kst_now(now) - timedelta(days=max_age_days)
+        stale = latest_opening is None or latest_opening < threshold_at
+        no_new = new_sample_count <= 0
+        reasons: list[str] = []
+        if no_new:
+            reasons.append(FRESHNESS_REASON_NO_NEW)
+        if stale:
+            reasons.append(FRESHNESS_REASON_STALE)
+        reason = reasons[0] if reasons else "fresh"
+        return {
+            "category": category_code,
+            "should_skip": bool(reasons),
+            "reason": reason,
+            "reasons": reasons,
+            "new_sample_count": new_sample_count,
+            "latest_opening_at": _isoformat_or_none(latest_opening),
+            "last_retrain_at": _isoformat_or_none(last_retrain_at),
+            "max_age_days": max_age_days,
+            "threshold_at": _isoformat_or_none(threshold_at),
+        }
+    finally:
+        session.close()
+
+
 def _build_training_dataset_thread(
     category_code: str,
     output_dir: str,
@@ -170,6 +265,7 @@ async def run_retrain_pipeline_task(
     category_code: str | None = None,
     require_announcement: bool = True,
     output_dir: str = DEFAULT_FEATURE_STORE_DIR,
+    skip_freshness_check: bool = False,
 ) -> dict[str, Any]:
     """재학습 전 주기: 데이터셋 빌드 -> 학습 -> 홀드아웃 평가 -> 승격 판정 -> 이력 기록.
 
@@ -185,6 +281,52 @@ async def run_retrain_pipeline_task(
         )
 
     try:
+        if not skip_freshness_check:
+            try:
+                freshness = await asyncio.to_thread(_assess_retrain_freshness, code)
+            except Exception as exc:
+                try:
+                    await asyncio.to_thread(
+                        _record,
+                        trigger_source=trigger_source,
+                        champion="",
+                        challenger="",
+                        status="failed",
+                        summary={
+                            "category": code,
+                            "reason": FRESHNESS_REASON_FAILED,
+                            "error": summarize_error(exc),
+                        },
+                    )
+                except Exception:
+                    logger.exception("재학습 신선도 점검 실패 이력 기록 실패 (%s)", code)
+                raise
+            if freshness["should_skip"]:
+                await asyncio.to_thread(
+                    _record,
+                    trigger_source=trigger_source,
+                    champion="",
+                    challenger="",
+                    status=FRESHNESS_SKIP_STATUS,
+                    summary=freshness,
+                )
+                await notify_retrain_skipped_stale_data(
+                    trigger_source,
+                    code,
+                    reason=freshness["reason"],
+                    new_sample_count=freshness["new_sample_count"],
+                    latest_opening_at=freshness["latest_opening_at"],
+                    max_age_days=freshness["max_age_days"],
+                )
+                return {
+                    "status": "skipped",
+                    "reason": freshness["reason"],
+                    "category": code,
+                    "new_sample_count": freshness["new_sample_count"],
+                    "latest_opening_at": freshness["latest_opening_at"],
+                    "max_age_days": freshness["max_age_days"],
+                }
+
         df_train = await asyncio.to_thread(
             _build_training_dataset_thread,
             category_code=code,
