@@ -42,6 +42,13 @@ MAX_FAILED_TESTS_RECORDED = 50
 MAX_FAILED_TESTS_IN_MESSAGE = 10
 MAX_FAILED_TEST_MESSAGES_RECORDED = 20
 MAX_FAILED_TEST_MESSAGE_CHARS = 300
+PYTEST_WARNING_BUDGET = 0
+MAX_WARNINGS_RECORDED = 10
+MAX_WARNINGS_IN_MESSAGE = 10
+MAX_WARNING_MESSAGE_CHARS = 300
+WARNING_SUMMARY_MARKER = "warnings summary"
+UNPARSED_WARNING_MESSAGE = "(문구를 해석하지 못한 경고)"
+E2E_WARNING_PREFIX = "tests/e2e"
 FAILURE_RECORD_DIR = Path(".cache/premerge_failures")
 FAILURE_RECORD_MAX_FILES = 50
 FAILURE_RECORD_OUTPUT_TAIL_LINES = 200
@@ -405,6 +412,158 @@ def extract_failed_test_messages(
         if len(messages) >= max_tests:
             break
     return messages
+
+
+def parse_pytest_warning_count(summary_line: str) -> int:
+    """pytest 요약 줄에서 경고 수를 읽습니다. 0건이면 요약 줄에 warnings 문구가 없습니다."""
+    clean = ANSI_ESCAPE_RE.sub("", summary_line)
+    matches = re.findall(r"(?<![\w.])(\d+)\s+warnings?\b", clean)
+    return int(matches[-1]) if matches else 0
+
+
+def _record_exceeds_warning_budget(record: dict[str, Any]) -> bool:
+    """실행 기록의 요약 줄에 예산을 넘는 경고가 있으면 재사용할 수 없습니다."""
+    return parse_pytest_warning_count(str(record.get("summary") or "")) > PYTEST_WARNING_BUDGET
+
+
+def extract_pytest_warnings(
+    output: str,
+    *,
+    max_chars: int = MAX_WARNING_MESSAGE_CHARS,
+) -> list[dict[str, str]]:
+    """pytest warnings summary 에서 시험 이름과 경고 문구를 추출합니다.
+
+    문구 형식을 알아보지 못한 묶음도 버리지 않고 시험 이름으로 남겨, 경고가 0건으로
+    읽히지 않게 합니다.
+    """
+    lines = [ANSI_ESCAPE_RE.sub("", raw_line) for raw_line in output.splitlines()]
+    header_indexes = [i for i, line in enumerate(lines) if WARNING_SUMMARY_MARKER in line]
+    if not header_indexes:
+        return []
+    section = lines[header_indexes[-1] + 1 :]
+    entries: list[dict[str, str]] = []
+    active_tests: list[str] = []
+    block_start = 0
+
+    def close_block() -> None:
+        if active_tests and len(entries) == block_start:
+            entries.extend(
+                {"test": test_name, "message": UNPARSED_WARNING_MESSAGE}
+                for test_name in active_tests
+            )
+
+    for raw_line in section:
+        stripped = raw_line.strip()
+        if not stripped:
+            close_block()
+            active_tests = []
+            block_start = len(entries)
+            continue
+        if stripped.startswith("-- Docs:") or stripped.startswith("="):
+            break
+        if re.match(
+            r"^\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed|deselected)\b",
+            stripped,
+        ):
+            break
+        if not raw_line[:1].isspace():
+            active_tests.append(stripped)
+            continue
+        if not active_tests:
+            continue
+        if re.search(r":\d+:\s+[\w.]*(?:Warning|Error):", stripped):
+            for test_name in active_tests:
+                entries.append({"test": test_name, "message": stripped[:max_chars]})
+    close_block()
+    return entries
+
+
+def _is_e2e_warning(test_name: str) -> bool:
+    normalized = test_name.strip().replace("\\", "/")
+    return normalized == E2E_WARNING_PREFIX or normalized.startswith(f"{E2E_WARNING_PREFIX}/")
+
+
+def analyze_pytest_warnings(output: str, summary_line: str) -> dict[str, Any]:
+    """요약 줄과 warnings summary 를 합쳐 예산 판정에 쓸 경고 정보를 만듭니다.
+
+    tests/e2e 경고는 CI 처럼 예산에서 제외합니다. xdist 는 같은 경고를 여러 번 셀 수
+    있으므로 건수는 참고값이고 판정은 0건 여부로 합니다.
+    """
+    summary_count = parse_pytest_warning_count(summary_line)
+    entries = extract_pytest_warnings(output)
+    e2e_entries = [entry for entry in entries if _is_e2e_warning(entry["test"])]
+    local_entries = [entry for entry in entries if not _is_e2e_warning(entry["test"])]
+    warnings = len(local_entries) if entries else summary_count
+    return {
+        "warnings": warnings,
+        "warning_details": local_entries[:MAX_WARNINGS_RECORDED],
+        "e2e_warnings": len(e2e_entries),
+        "summary_warnings": summary_count,
+    }
+
+
+def warning_evidence_fields(warning_info: dict[str, Any]) -> dict[str, Any]:
+    """증거 JSON 에 추가할 경고 예산 필드를 만듭니다."""
+    return {
+        "warnings": int(warning_info.get("warnings", 0)),
+        "warning_budget": PYTEST_WARNING_BUDGET,
+        "warning_details": list(warning_info.get("warning_details", []))[:MAX_WARNINGS_RECORDED],
+        "e2e_warnings": int(warning_info.get("e2e_warnings", 0)),
+    }
+
+
+def verify_warning_budget(evidence: dict[str, Any]) -> tuple[int, str] | None:
+    """증거의 경고 수가 예산을 넘으면 실패로 판정합니다.
+
+    기존 증거에는 warnings 필드가 없으므로 그 경우에는 기존처럼 통과시킵니다.
+    """
+    if "warnings" not in evidence or evidence.get("warnings") is None:
+        return None
+    raw_warnings = evidence.get("warnings")
+    if isinstance(raw_warnings, bool):
+        return (
+            1,
+            f"전량 테스트 증거의 warnings 값이 올바르지 않습니다 (warnings: {raw_warnings!r}).",
+        )
+    try:
+        warnings = int(raw_warnings)
+    except (TypeError, ValueError):
+        return (
+            1,
+            f"전량 테스트 증거의 warnings 값이 올바르지 않습니다 (warnings: {raw_warnings!r}).",
+        )
+    if warnings < 0:
+        return 1, f"전량 테스트 증거의 warnings 값이 음수입니다 (warnings: {warnings})."
+    if warnings > PYTEST_WARNING_BUDGET:
+        return 1, (
+            "전량 테스트 증거의 경고 수가 예산을 초과했습니다 "
+            f"(warnings: {warnings}, budget: {PYTEST_WARNING_BUDGET})."
+        )
+    return None
+
+
+def format_warning_budget_failure(
+    warning_info: dict[str, Any],
+    summary_line: str,
+    *,
+    prefix: str,
+    scope_detail: str = "",
+) -> str:
+    """경고 예산 초과 시 원인 시험과 문구를 최대 10건까지 담은 메시지를 만듭니다."""
+    warnings = int(warning_info.get("warnings", 0))
+    details = list(warning_info.get("warning_details", []))[:MAX_WARNINGS_IN_MESSAGE]
+    lines = [
+        f"[premerge-gate] {prefix}경고 예산 초과 (경고 {warnings}건, 예산 {PYTEST_WARNING_BUDGET}건).",
+        f"증거가 기록되었으나 실패 상태입니다: {summary_line}{scope_detail}",
+    ]
+    if details:
+        lines.append("경고 원인:")
+        for detail in details:
+            lines.append(f"  - {detail.get('test', '')}: {detail.get('message', '')}")
+        remaining = warnings - len(details)
+        if remaining > 0:
+            lines.append(f"  ... 외 {remaining}건")
+    return "\n".join(lines)
 
 
 def resolve_evidence_path(
@@ -804,7 +963,7 @@ def verify_premerge_gate(
             command=" ".join(CANONICAL_FULL_SUITE_CMD),
             records_dir=records_dir,
         )
-        if reused_record is not None:
+        if reused_record is not None and not _record_exceeds_warning_budget(reused_record):
             reused_at = str(reused_record.get("executed_at") or "")
             return (
                 0,
@@ -886,10 +1045,13 @@ def _verify_single_evidence(
             "전량 테스트 증거가 필요합니다."
         )
 
-    # 7. 증거 필드 검증: exit_code == 0
+    # 7. 증거 필드 검증: exit_code == 0 및 경고 예산
     ev_exit_code = evidence.get("exit_code")
     if ev_exit_code != 0:
         return 1, f"전량 테스트 증거의 종료 코드가 0이 아닙니다 (exit_code: {ev_exit_code})."
+    warning_failure = verify_warning_budget(evidence)
+    if warning_failure is not None:
+        return warning_failure
 
     # 8. 증거 필드 검증: 병합 결과 트리 또는 커밋 일치 여부
     ev_commit = str(evidence.get("commit", "")).strip()
@@ -965,6 +1127,9 @@ def _verify_batch_evidence(
             1,
             f"묶음 최종 전량 테스트의 종료 코드가 0이 아닙니다 (exit_code: {evidence.get('exit_code')}).",
         )
+    warning_failure = verify_warning_budget(evidence)
+    if warning_failure is not None:
+        return warning_failure
 
     if evidence.get("worktree_clean") is not True:
         return 1, "묶음 증거의 worktree_clean 이 참이 아닙니다."
@@ -1094,6 +1259,8 @@ def record_evidence(
             command=canonical_cmd,
             records_dir=records_dir,
         )
+        if reused_record is not None and _record_exceeds_warning_budget(reused_record):
+            reused_record = None
 
     if reused_record is not None:
         reused_at = str(reused_record.get("executed_at") or "")
@@ -1114,6 +1281,13 @@ def record_evidence(
             "failed_tests": [],
             "failed_tests_truncated": False,
             "failed_test_messages": {},
+            **warning_evidence_fields(
+                {
+                    "warnings": 0,
+                    "warning_details": [],
+                    "e2e_warnings": 0,
+                }
+            ),
             "recorded_at": reused_at,
             "executed_at": reused_at,
             "reused": True,
@@ -1176,6 +1350,13 @@ def record_evidence(
             break
 
     counts = parse_pytest_counts(summary_line)
+    warning_info = analyze_pytest_warnings(combined_output, summary_line)
+    warning_budget_exceeded = (
+        test_proc.returncode == 0 and int(warning_info["warnings"]) > PYTEST_WARNING_BUDGET
+    )
+    gate_exit_code = (
+        test_proc.returncode if test_proc.returncode != 0 else (1 if warning_budget_exceeded else 0)
+    )
 
     failed_nodeids = extract_failed_nodeids(combined_output)
     failed_tests_truncated = len(failed_nodeids) > MAX_FAILED_TESTS_RECORDED
@@ -1206,7 +1387,7 @@ def record_evidence(
         "branch": branch_name,
         "tree": head_tree,
         "worktree_clean": bool(clean_before and clean_after),
-        "exit_code": test_proc.returncode,
+        "exit_code": gate_exit_code,
         "passed": counts["passed"],
         "failed": counts["failed"],
         "skipped": counts["skipped"],
@@ -1215,6 +1396,7 @@ def record_evidence(
         "failed_tests": recorded_failed_tests,
         "failed_tests_truncated": failed_tests_truncated,
         "failed_test_messages": failed_test_messages,
+        **warning_evidence_fields(warning_info),
         "recorded_at": executed_at,
         "executed_at": executed_at,
     }
@@ -1236,7 +1418,7 @@ def record_evidence(
             Path.cwd(),
             tree=head_tree,
             command=command_str,
-            exit_code=test_proc.returncode,
+            exit_code=gate_exit_code,
             worktree_clean=bool(clean_before and clean_after),
             executed_at=executed_at,
             summary=summary_line,
@@ -1263,6 +1445,13 @@ def record_evidence(
             if remaining > 0:
                 lines.append(f"  ... 외 {remaining}건")
         return test_proc.returncode, "\n".join(lines)
+    if warning_budget_exceeded:
+        return 1, format_warning_budget_failure(
+            warning_info,
+            summary_line,
+            prefix="전량 테스트는 통과했으나 ",
+            scope_detail=scope_detail,
+        )
 
     return 0, (
         f"[premerge-gate] 전량 테스트 통과 및 증거 기록 완료{scope_detail}\n"
@@ -1365,6 +1554,13 @@ def record_batch_evidence(
             summary_line = line_clean
             break
     counts = parse_pytest_counts(summary_line)
+    warning_info = analyze_pytest_warnings(combined_output, summary_line)
+    warning_budget_exceeded = (
+        test_proc.returncode == 0 and int(warning_info["warnings"]) > PYTEST_WARNING_BUDGET
+    )
+    gate_exit_code = (
+        test_proc.returncode if test_proc.returncode != 0 else (1 if warning_budget_exceeded else 0)
+    )
     failed_nodeids = extract_failed_nodeids(combined_output)
     failed_tests_truncated = len(failed_nodeids) > MAX_FAILED_TESTS_RECORDED
     failed_test_messages = extract_failed_test_messages(combined_output)
@@ -1399,7 +1595,7 @@ def record_batch_evidence(
         "commit": head_sha,
         "branch": branch_name,
         "worktree_clean": bool(clean_before and clean_after),
-        "exit_code": test_proc.returncode,
+        "exit_code": gate_exit_code,
         "passed": counts["passed"],
         "failed": counts["failed"],
         "skipped": counts["skipped"],
@@ -1407,6 +1603,7 @@ def record_batch_evidence(
         "failed_tests": failed_nodeids[:MAX_FAILED_TESTS_RECORDED],
         "failed_tests_truncated": failed_tests_truncated,
         "failed_test_messages": failed_test_messages,
+        **warning_evidence_fields(warning_info),
         "recorded_at": executed_at,
         "executed_at": executed_at,
     }
@@ -1424,7 +1621,7 @@ def record_batch_evidence(
         Path.cwd(),
         tree=head_tree,
         command=command_str,
-        exit_code=test_proc.returncode,
+        exit_code=gate_exit_code,
         worktree_clean=bool(clean_before and clean_after),
         executed_at=executed_at,
         summary=summary_line,
@@ -1448,6 +1645,13 @@ def record_batch_evidence(
             lines.append("실패한 테스트:")
             lines.extend(f"  - {nodeid}" for nodeid in failed_nodeids[:MAX_FAILED_TESTS_IN_MESSAGE])
         return test_proc.returncode, "\n".join(lines)
+    if warning_budget_exceeded:
+        return 1, format_warning_budget_failure(
+            warning_info,
+            summary_line,
+            prefix="묶음 전량 테스트는 통과했으나 ",
+            scope_detail=scope_detail,
+        )
     return 0, (
         f"[premerge-gate] 묶음 전량 테스트 통과 및 증거 기록 완료{scope_detail}\n"
         f"  commit: {head_sha[:8]}\n"
