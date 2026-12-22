@@ -17,6 +17,7 @@ def _mock_proc(stdout: str = "", stderr: str = "", returncode: int = 0):
     p.returncode = returncode
     p.stdout = stdout
     p.stderr = stderr
+    p.timed_out = False
     return p
 
 
@@ -35,7 +36,7 @@ def test_gate6_failure_detail_records_first_five_failed_node_ids(tmp_path: Path)
         "1 failed, 1 passed in 1.23s\n"
     )
     verification = [{"command": "uv run pytest tests/ -q", "result": "1 passed in 1.0s"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(stdout, returncode=1)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -58,7 +59,7 @@ def test_gate6_failure_detail_falls_back_to_lastfailed_cache(tmp_path: Path) -> 
     (cache_dir / "lastfailed").write_text(json.dumps(dict.fromkeys(nodes, True)), encoding="utf-8")
     stdout = "F......\n1 failed, 6 passed in 2.00s\n"
     verification = [{"command": "uv run pytest tests/ -q", "result": "6 passed in 2.0s"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(stdout, returncode=1)
         ok, _violations, details = verify_verification_truth(str(tmp_path), verification)
 
@@ -70,7 +71,7 @@ def test_gate6_pass_detail_has_empty_failed_nodes(tmp_path: Path) -> None:
     """통과 재실행의 상세에는 실패 노드 id 가 비어 있다."""
     stdout = "12 passed in 1.00s\n"
     verification = [{"command": "uv run pytest tests/ -q", "result": "12 passed in 1.0s"}]
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with patch("scripts.orca_contract.run_process_tree") as mock_run:
         mock_run.return_value = _mock_proc(stdout, returncode=0)
         ok, violations, details = verify_verification_truth(str(tmp_path), verification)
 

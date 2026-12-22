@@ -29,6 +29,11 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+try:
+    from scripts.orca_process_tree import run_process_tree
+except ModuleNotFoundError:
+    from orca_process_tree import run_process_tree
+
 
 class ContractError(Exception):
     """Capsule 또는 보고가 계약 형식을 만족하지 않을 때 발생합니다."""
@@ -1016,32 +1021,18 @@ def verify_verification_truth(
                 stderr = ""
                 timed_out = False
             else:
-                proc = subprocess.run(  # nosec B603 - 화이트리스트 명령을 shell 없이 인자 목록으로 실행합니다
+                result = run_process_tree(
                     argv,
-                    cwd=str(repo_path),
-                    capture_output=True,
-                    text=True,
+                    cwd=repo_path,
                     timeout=effective_timeout,
-                    check=False,
                     env=normalized_subprocess_env(),
                 )
-                code = proc.returncode
-                stdout = proc.stdout
-                stderr = proc.stderr
-                timed_out = False
-        except subprocess.TimeoutExpired as exc:
-            code = -1
-            stdout = (
-                exc.stdout
-                if isinstance(exc.stdout, str)
-                else (exc.stdout or b"").decode("utf-8", errors="replace")
-            )
-            stderr = (
-                exc.stderr
-                if isinstance(exc.stderr, str)
-                else (exc.stderr or b"").decode("utf-8", errors="replace")
-            )
-            timed_out = True
+                code = result.returncode
+                stdout = result.stdout
+                stderr = result.stderr
+                timed_out = result.timed_out
+                if timed_out:
+                    code = -1
         except Exception as exc:
             msg = f"재실행 실패: '{cmd_clean}' 실행 불가 ({exc})"
             violations.append(msg)

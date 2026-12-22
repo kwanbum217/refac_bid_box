@@ -42,6 +42,7 @@ try:
         parse_pytest_summary,
     )
     from scripts.orca_level1_gate import parse_pytest_output, parse_verification_command
+    from scripts.orca_process_tree import run_process_tree
 except ImportError:
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
@@ -52,6 +53,7 @@ except ImportError:
         parse_pytest_summary,
     )
     from scripts.orca_level1_gate import parse_pytest_output, parse_verification_command
+    from scripts.orca_process_tree import run_process_tree
 
 SCHEMA_NAME = "ORCA_WORKER_DONE_V2"
 SCHEMA_VERSION = "2.1.0"
@@ -130,21 +132,16 @@ IGNORED_INPUT_EXCLUDED_SUFFIXES = (".egg-info", ".dist-info")
 
 
 def _run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
-    """쉘 없이 argv 를 실행하고 (exit code, stdout, stderr) 를 돌려줍니다."""
+    """쉘 없이 argv 를 프로세스 묶음으로 실행하고 (exit code, stdout, stderr) 를 돌려줍니다."""
     try:
-        proc = subprocess.run(  # nosec B603 - 쉘 없이 고정 인자 목록으로 실행합니다
-            argv,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        result = run_process_tree(argv, cwd=cwd, timeout=timeout)
     except FileNotFoundError:
         return 127, "", f"실행 파일을 찾을 수 없음: {argv[0]}"
-    except subprocess.TimeoutExpired:
+    except OSError as exc:
+        return 126, "", f"실행 실패: {exc}"
+    if result.timed_out:
         return 124, "", f"시간 초과({timeout}초): {' '.join(argv)}"
-    return proc.returncode, proc.stdout or "", proc.stderr or ""
+    return result.returncode, result.stdout, result.stderr
 
 
 def summarize_result(stdout: str, stderr: str) -> str:

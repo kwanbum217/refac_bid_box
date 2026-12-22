@@ -439,8 +439,12 @@ def test_summarize_worker_report_full_pytest_uses_extended_timeout(tmp_path: Pat
         returncode = 0
         stdout = "2495 passed, 6 skipped, 3 deselected in 117.47s"
         stderr = ""
+        timed_out = False
 
-    with patch("scripts.orca_contract.subprocess.run") as mock_run:
+    with (
+        patch("scripts.orca_contract.run_process_tree") as mock_run,
+        patch("scripts.orca_contract._run_git_command", return_value=(0, "ok", "")),
+    ):
         mock_run.return_value = _MockProc()
         result = summarize_worker_report(report_file, capsule_file, repo_path=tmp_path)
 
@@ -470,8 +474,12 @@ def test_summarize_worker_reports_multi_union_and_failure(tmp_path: Path):
         returncode = 0
         stdout = "9 passed"
         stderr = ""
+        timed_out = False
 
-    with patch("scripts.orca_contract.subprocess.run", return_value=_MockProc()):
+    with (
+        patch("scripts.orca_contract.run_process_tree", return_value=_MockProc()),
+        patch("scripts.orca_contract._run_git_command", return_value=(0, "ok", "")),
+    ):
         # 1. 정상 보고서 2건 -> exit_code 0, effective_verdict pass, changed_files 합집합
         result = summarize_worker_reports([r1, r2], repo_path=tmp_path)
         assert result["exit_code"] == 0
