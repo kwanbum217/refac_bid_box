@@ -108,7 +108,9 @@ def _write_builder_capsule(repo: Path, builder_id: str, branch: str) -> None:
     )
 
 
-def _write_review_capsule(repo: Path, review_id: str, target_id: str) -> None:
+def _write_review_capsule(
+    repo: Path, review_id: str, target_id: str, branch: str, commit: str
+) -> None:
     report_rel = f".orca/reports/{review_id}.json"
     path = repo / ".orca" / "capsules" / review_id / "capsule.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,6 +140,8 @@ def _write_review_capsule(repo: Path, review_id: str, target_id: str) -> None:
             "schema": "ORCA_REVIEW_DONE_V2",
             "version": "2",
             "task_id": review_id,
+            "reviewed_branch": branch,
+            "reviewed_commit": commit,
             "verdict": "pass",
             "checklist_results": [{"id": "C1", "answer": "no", "evidence": "검증 명령 통과"}],
             "blocking_issues": [],
@@ -213,7 +217,7 @@ def test_auto_merge_uses_last_non_merge_korean_title_for_main_merge_tip(
     branch = "kwanbum217/auto-merge-subject"
     _make_main_merge_tip_branch(repo, branch, "fix: 낙찰가 예측 보정")
     _write_builder_capsule(repo, "task_builder1", branch)
-    _write_review_capsule(repo, "task_review1", "task_builder1")
+    _write_review_capsule(repo, "task_review1", "task_builder1", branch, _branch_head(repo, branch))
     db_path = _write_db(tmp_path, "task_builder1", "task_review1")
     calls = []
 

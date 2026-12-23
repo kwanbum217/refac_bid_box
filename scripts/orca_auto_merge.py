@@ -665,7 +665,7 @@ def evaluate_review(capsule_text: str, report: Any) -> tuple[str, list[str]]:
     if not isinstance(checklist, list) or not checklist:
         return "unverifiable", ["리뷰 체크리스트가 비어 있어 실효 판정을 계산할 수 없습니다."]
     try:
-        verdict = evaluate(checklist, report)
+        verdict = evaluate(checklist, report, require_reviewed_ref=False)
     except Exception as exc:  # 손상된 보고는 pass 로 취급하지 않습니다.
         return "invalid", [f"리뷰 보고 판정 실패: {exc}"]
     effective = str(verdict.get("effective_verdict") or "").strip().lower()
@@ -982,6 +982,7 @@ def latest_lineage_task(tasks_by_id: dict[str, dict[str, Any]], start_id: str) -
 
 BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
+FULL_COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 def _builder_report(
@@ -1023,6 +1024,24 @@ def _valid_branch_name(raw: Any, base: str) -> str | None:
 
 def _report_branch(report: dict[str, Any], base: str) -> str | None:
     return _valid_branch_name(report.get("branch"), base)
+
+
+def _reviewed_branch(report: Any, base: str) -> str | None:
+    if not isinstance(report, dict):
+        return None
+    raw = report.get("reviewed_branch")
+    if not isinstance(raw, str) or raw != raw.strip():
+        return None
+    return _valid_branch_name(raw, base)
+
+
+def _full_reviewed_commit(report: Any) -> str | None:
+    if not isinstance(report, dict):
+        return None
+    value = report.get("reviewed_commit")
+    if not isinstance(value, str) or not FULL_COMMIT_SHA_RE.fullmatch(value):
+        return None
+    return value
 
 
 def _worktree_branch_map(repo: Path) -> dict[str, str]:
@@ -1653,6 +1672,7 @@ def _collect_reviews(
                 "verdict": verdict,
                 "violations": violations,
                 "capsule_text": capsule_text,
+                "report_data": report_data,
             }
         )
     reviews.sort(key=lambda item: (item["sort_key"], item["task_id"]))
@@ -1949,6 +1969,54 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     }
                 )
                 continue
+            review_report = review.get("report_data")
+            reviewed_branch = _reviewed_branch(review_report, args.base)
+            if not reviewed_branch:
+                candidate["reason"] = "reviewed_branch_unresolved"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "reviewed_branch_unresolved",
+                    }
+                )
+                continue
+            review_commit = _full_reviewed_commit(review_report)
+            if not review_commit:
+                candidate["reason"] = "reviewed_commit_unresolved"
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "reviewed_commit_unresolved",
+                    }
+                )
+                continue
+            if reviewed_branch != branch:
+                candidate["reason"] = "reviewed_branch_mismatch"
+                candidate["reviewed_branch"] = reviewed_branch
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "reviewed_branch_mismatch",
+                        "reviewed_branch": reviewed_branch,
+                    }
+                )
+                continue
+            if review_commit != reviewed_commit:
+                candidate["reason"] = "reviewed_commit_mismatch"
+                candidate["reviewed_commit"] = review_commit
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": "reviewed_commit_mismatch",
+                        "reviewed_commit": review_commit,
+                    }
+                )
+                continue
+            reviewed_commit = review_commit
             head_commit = _branch_head_commit(repo, branch)
             if not _commit_matches_review(head_commit, reviewed_commit):
                 candidate["reason"] = "unreviewed_commits"

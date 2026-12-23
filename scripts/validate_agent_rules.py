@@ -180,6 +180,8 @@ REVIEW_DONE_REQUIRED_KEYS = [
     "version",
     "task_id",
     "dispatch_id",
+    "reviewed_branch",
+    "reviewed_commit",
     "verdict",
     "blocking_issues",
     "unverified_claims",

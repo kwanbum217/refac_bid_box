@@ -135,23 +135,28 @@ def _write_review_capsule(repo: Path, review_id: str, target_id: str) -> str:
     return report_rel
 
 
-def _write_pass_report(repo: Path, rel: str, review_id: str) -> None:
+def _write_pass_report(
+    repo: Path,
+    rel: str,
+    review_id: str,
+    reviewed_branch: str | None = None,
+    reviewed_commit: str | None = None,
+) -> None:
+    payload: dict[str, object] = {
+        "schema": "ORCA_REVIEW_DONE_V2",
+        "version": "2",
+        "task_id": review_id,
+        "verdict": "pass",
+        "checklist_results": [{"id": "C1", "answer": "no", "evidence": "통과"}],
+        "blocking_issues": [],
+    }
+    if reviewed_branch is not None:
+        payload["reviewed_branch"] = reviewed_branch
+    if reviewed_commit is not None:
+        payload["reviewed_commit"] = reviewed_commit
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema": "ORCA_REVIEW_DONE_V2",
-                "version": "2",
-                "task_id": review_id,
-                "verdict": "pass",
-                "checklist_results": [{"id": "C1", "answer": "no", "evidence": "통과"}],
-                "blocking_issues": [],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def _task_row(
@@ -254,6 +259,8 @@ def _rework_setup(tmp_path: Path, status: str, *, deps: str = '["task_builder1"]
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
         "task_review1",
+        "kwanbum217/old-base",
+        old_head,
     )
     rows = [
         _task_row(
@@ -303,6 +310,8 @@ def test_review_of_latest_rework_passes_expected_head(tmp_path, clean_env, monke
         repo,
         _write_review_capsule(repo, "task_review2", "task_builder2"),
         "task_review2",
+        "kwanbum217/rework-branch",
+        rework_head,
     )
     # 리뷰 2 를 완료 상태로 추가한다.
     conn = sqlite3.connect(db_path)
@@ -366,6 +375,8 @@ def test_in_progress_review_blocks_merge(tmp_path, clean_env, monkeypatch):
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
         "task_review1",
+        "kwanbum217/review-running",
+        head,
     )
     _write_review_capsule(repo, "task_review2", "task_builder1")
     rows = [
@@ -419,6 +430,8 @@ def test_ambiguous_rework_lineage_blocks_merge(tmp_path, clean_env, monkeypatch)
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
         "task_review1",
+        "kwanbum217/ambiguous",
+        head,
     )
     _write_builder_capsule(repo, "task_builder2", "kwanbum217/ambiguous")
     rows = [
@@ -497,6 +510,8 @@ def _sequential_chain_setup(tmp_path: Path, second_status: str):
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
         "task_review1",
+        "kwanbum217/chain-first",
+        first_head,
     )
     _write_builder_capsule(repo, "task_builder2", "kwanbum217/chain-second")
     rows = [
@@ -595,6 +610,8 @@ def test_capsule_previous_attempt_without_rejection_is_not_rework(tmp_path, clea
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
         "task_review1",
+        "kwanbum217/chain-first",
+        first_head,
     )
     capsule = repo / ".orca" / "capsules" / "task_builder2" / "capsule.yaml"
     capsule.parent.mkdir(parents=True, exist_ok=True)
@@ -820,3 +837,201 @@ def test_batch_skips_branch_whose_head_changed_during_full_suite(tmp_path, monke
         item.get("branch") == branch_b and item.get("reason") == "branch_head_changed"
         for item in payload.get("skipped", [])
     )
+
+
+def _write_single_review_fixture(
+    repo: Path,
+    tmp_path: Path,
+    *,
+    builder_branch: str,
+    builder_commit: str,
+    reviewed_branch: str | None,
+    reviewed_commit: str | None,
+) -> Path:
+    _write_worker_report(
+        repo,
+        _write_builder_capsule(repo, "task_builder1", builder_branch),
+        "task_builder1",
+        builder_branch,
+        builder_commit,
+    )
+    _write_pass_report(
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        reviewed_branch,
+        reviewed_commit,
+    )
+    rows = [
+        _task_row(
+            "task_builder1",
+            "빌더 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_builder1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:10:00Z",
+            "2026-12-21T00:30:00Z",
+        ),
+        _task_row(
+            "task_review1",
+            "리뷰 1",
+            "정본 사양(Capsule): 현재 작업 디렉터리의 .orca/capsules/task_review1/capsule.yaml 입니다.",
+            "completed",
+            "2026-12-21T00:20:00Z",
+            "2026-12-21T01:00:00Z",
+        ),
+    ]
+    return _make_db(tmp_path, rows)
+
+
+def _skipped_reasons(payload: dict) -> set[str]:
+    return {str(item.get("reason") or "") for item in payload["skipped"]}
+
+
+def test_review_on_other_branch_does_not_merge_builder_original_branch(
+    tmp_path, clean_env, monkeypatch
+):
+    """2026-12-23 06:35 사고 재현: 리뷰는 새 브랜치에서 pass 했고 빌더 보고는 원래 브랜치입니다."""
+    repo = _init_repo(tmp_path)
+    original_branch = "kwanbum217/original-work"
+    original_head = _make_branch(repo, original_branch, "feat: 원래 빌더 브랜치")
+    reviewed_branch = "kwanbum217/reviewed-new-branch"
+    reviewed_head = _make_branch(repo, reviewed_branch, "feat: 리뷰한 새 브랜치")
+    db_path = _write_single_review_fixture(
+        repo,
+        tmp_path,
+        builder_branch=original_branch,
+        builder_commit=original_head,
+        reviewed_branch=reviewed_branch,
+        reviewed_commit=reviewed_head,
+    )
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert calls == []
+    assert payload["merged"] == []
+    assert "reviewed_branch_mismatch" in _skipped_reasons(payload)
+
+
+def test_review_missing_reference_fields_excluded_from_merge(tmp_path, clean_env, monkeypatch):
+    """옛 리뷰 보고처럼 두 칸이 없으면 자동 병합 후보에서 빠집니다."""
+    repo = _init_repo(tmp_path)
+    branch = "kwanbum217/legacy-review"
+    head = _make_branch(repo, branch, "feat: 옛 리뷰 보고 시험")
+    db_path = _write_single_review_fixture(
+        repo,
+        tmp_path,
+        builder_branch=branch,
+        builder_commit=head,
+        reviewed_branch=None,
+        reviewed_commit=None,
+    )
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert calls == []
+    assert payload["merged"] == []
+    assert "reviewed_branch_unresolved" in _skipped_reasons(payload)
+
+
+@pytest.mark.parametrize(
+    "commit_value",
+    ["abc1234", "A" * 40, "0" * 39],
+    ids=["short-sha", "uppercase-sha", "short-39"],
+)
+def test_review_commit_must_be_full_lowercase_sha(tmp_path, clean_env, monkeypatch, commit_value):
+    repo = _init_repo(tmp_path)
+    branch = "kwanbum217/bad-review-commit"
+    head = _make_branch(repo, branch, "feat: 잘못된 커밋 표기 시험")
+    db_path = _write_single_review_fixture(
+        repo,
+        tmp_path,
+        builder_branch=branch,
+        builder_commit=head,
+        reviewed_branch=branch,
+        reviewed_commit=commit_value,
+    )
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert calls == []
+    assert payload["merged"] == []
+    assert "reviewed_commit_unresolved" in _skipped_reasons(payload)
+
+
+def test_review_commit_mismatch_excluded_from_merge(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    branch = "kwanbum217/reviewed-commit-mismatch"
+    head = _make_branch(repo, branch, "feat: 커밋 불일치 시험")
+    db_path = _write_single_review_fixture(
+        repo,
+        tmp_path,
+        builder_branch=branch,
+        builder_commit=head,
+        reviewed_branch=branch,
+        reviewed_commit="f" * 40,
+    )
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert calls == []
+    assert payload["merged"] == []
+    assert "reviewed_commit_mismatch" in _skipped_reasons(payload)
+
+
+def test_review_reference_matches_builder_and_head_merges(tmp_path, clean_env, monkeypatch):
+    repo = _init_repo(tmp_path)
+    branch = "kwanbum217/review-bound-pass"
+    head = _make_branch(repo, branch, "feat: 정상 바인딩 병합")
+    db_path = _write_single_review_fixture(
+        repo,
+        tmp_path,
+        builder_branch=branch,
+        builder_commit=head,
+        reviewed_branch=branch,
+        reviewed_commit=head,
+    )
+    calls: list[tuple[str, dict]] = []
+    _install_merge_spy(clean_env, monkeypatch, calls)
+
+    payload, _ = _run(clean_env, repo, db_path)
+
+    assert [name for name, _ in calls] == [branch]
+    assert payload["merged"][0]["branch"] == branch
+
+
+def test_reviewer_instructions_require_reviewed_branch_and_commit():
+    """리뷰어가 실제로 받는 지시 문구와 양식에 두 칸과 git 명령이 있어야 합니다."""
+    from scripts import orca_run_reviewer, orca_taskctl, orca_worker_launch_common
+
+    prompt = orca_run_reviewer.build_prompt(
+        [{"id": "C1", "question": "q", "defect_when": "yes", "how": ""}],
+        ["src/app.py"],
+        "diff --git a/src/app.py b/src/app.py\n+pass\n",
+    )
+    notice = orca_taskctl.build_capsule_notice(
+        Path(".orca/capsules/task_review/capsule.yaml"),
+        role="reviewer",
+        return_contract="ORCA_REVIEW_DONE_V2",
+        capsule_text="role: reviewer\nreturn_contract: ORCA_REVIEW_DONE_V2\n",
+    )
+    texts = {
+        "runner prompt": prompt,
+        "worker notice": orca_worker_launch_common.REVIEWER_NOTICE,
+        "taskctl notice": notice,
+        "taskctl schema": orca_taskctl.REVIEW_REPORT_SCHEMA,
+        "template": Path(".agents/templates/review_done_v2.json").read_text(encoding="utf-8"),
+    }
+    for name, text in texts.items():
+        assert "reviewed_branch" in text, name
+        assert "reviewed_commit" in text, name
+    for name in ("runner prompt", "worker notice", "taskctl notice", "taskctl schema"):
+        assert "git branch --show-current" in texts[name], name
+        assert "git rev-parse HEAD" in texts[name], name
