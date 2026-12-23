@@ -454,4 +454,12 @@ Finalize나 재수집도 한 번만 반영합니다.
 
 - **검증 명령 허용 목록**: `scripts/orca_level1_gate.py` 의 `parse_verification_command` 가 `uv run bandit [-q] -c pyproject.toml -r src/ scripts/` 형태 하나만 허용하며, 다른 경로·설정·제외·심각도 완화 옵션은 거부합니다. bandit 은 기존 Capsule 에 강제 능력으로 추가하지 않아 발급된 Capsule 의 기존 판정을 깨지 않습니다.
 - **푸시 전 자체 보안 검사**: `scripts/orca_merge_chain.py` 는 순차(`run_chain_single`)·묶음(`run_batch_chain`) 모두 병합 결과 트리에서 `src/` 또는 `scripts/` 의 `.py` 파일이 바뀌었으면 `uv run bandit -c pyproject.toml -r src/ scripts/` 를 직접 실행합니다. 실패·실행 불가·제한 시간 초과이면 커밋을 되돌리고 푸시하지 않고 `stopped.step = "bandit"` 과 사유를 결과에 남깁니다. 문서만 바뀐 병합은 검사를 건너뜁니다.
-- **pre-commit 훅이 놓친 이유**: `.pre-commit-config.yaml` 에 bandit 훅이 있어도 2026-12-23 작업 커밋 `7631c14f` 와 병합 커밋 `00c4d2c9` 는 pre-commit 훅 검사 없이(`--no-verify`/`SKIP` 우회 또는 훅 미실행 환경) 들어와 CI 가 뒤늦게 B105 를 발견했으므로, 로컬 훅에 의존하지 않고 병합 도구 자체가 푸시 전에 검사합니다.
+- **pre-commit 훅이 놓친 이유**: `.pre-commit-config.yaml` 에 bandit 훅이 있어도 2026-12-23 작업 커밋 `7631c14f` 는 `git commit --no-verify` 로 커밋되어 pre-commit 단계 훅이 실행되지 않았고, 이어 병합 커밋 `00c4d2c9` 에서도 pre-commit 단계 훅이 다시 돌지 않아 CI 가 뒤늦게 같은 파일에서 bandit 1.9.4 의 B105 를 발견했습니다. 따라서 로컬 훅에 의존하지 않고 병합 도구 자체가 푸시 전에 검사합니다.
+
+### 6.11 훅 우회 재검사 게이트 13 (2026-12-23)
+
+- **적용 경로**: `scripts/orca_level1_gate.py` 의 게이트 13(`gate13_hook_recheck`)이 Capsule 을 받는 Level 1 병합 판정에서 돕니다. 자동 병합기(`scripts/orca_merge_chain.py`)와 수동 병합 훅(`scripts/premerge_level1_gate.py` 가 검증하는 Level 1 strict 증거)이 같은 게이트 판정을 쓰므로 `--no-verify` 로 훅을 건너뛴 커밋도 main 에 들어가지 않습니다.
+- **재실행 범위**: 기준 브랜치(`main`)가 아닌 브랜치가 더하는 변경 파일 전체에 대해 pre-commit 단계의 읽기 전용 검사를 다시 돌립니다. 다른 게이트가 이미 반복하는 orca-scope-guard(게이트 2), validate-agent-rules(게이트 4), ruff 린트(게이트 4b), bandit(병합 체인)는 중복하지 않고, 나머지 pre-commit 단계 훅인 ruff-format 검사, check-yaml, check-toml, check-merge-conflict, trailing-whitespace, end-of-file-fixer 를 재실행합니다.
+- **비밀값 검사**: gitleaks 를 마지막 파일 내용이 아니라 `main..브랜치` 의 모든 커밋을 대상으로 실행합니다. 한 커밋에서 추가되고 다음 커밋에서 삭제된 비밀값도 막습니다. 찾은 비밀값 값은 출력·결과 JSON·로그 어디에도 남기지 않고 규칙 이름(`RuleID`)과 파일 위치만 남깁니다.
+- **차단과 기록**: 검사 실패, `main` 에 있던 `.pre-commit-config.yaml` 의 브랜치 삭제, ruff/uv/gitleaks 등 도구 실행 불가, 제한 시간 초과는 모두 `required=True` 실패로 병합을 막고 어떤 검사가 어떤 파일에서 실패했는지 `details` 와 `raw_data.failures` 에 남깁니다. 문서만 바뀐 변경처럼 해당 검사의 대상 파일이 없으면 건너뛴 검사를 `raw_data.skipped_checks` 와 `details` 에 남깁니다.
+- **부작용 없음**: 검사는 브랜치 tree 의 파일 내용을 읽고 임시 디렉터리(`orca-precommit-*`)에서 ruff 를 실행한 뒤 정리하므로 작업 트리와 `HEAD` 를 바꾸지 않고 임시 폴더를 남기지 않습니다. 네트워크로 도구를 새로 받지 않으며(`uv --offline --no-sync` 또는 로컬 실행 파일), 도구를 실행할 수 없으면 fail-closed 로 막습니다.

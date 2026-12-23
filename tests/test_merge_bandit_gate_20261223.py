@@ -185,6 +185,7 @@ def _install_bandit_stub(
     *,
     exit_code: int = 0,
     missing: bool = False,
+    timeout: bool = False,
     calls: list[list[str]] | None = None,
 ) -> None:
     import scripts.orca_merge_chain as chain
@@ -197,6 +198,11 @@ def _install_bandit_stub(
                 calls.append(list(argv))
             if missing:
                 raise chain.ChainError("command", "명령을 찾을 수 없습니다: uv")
+            if timeout:
+                raise chain.ChainError(
+                    "timeout",
+                    f"명령이 제한 시간(600초)을 초과했습니다: {' '.join(argv)}",
+                )
             return subprocess.CompletedProcess(
                 argv, exit_code, "", "B105 hardcoded password" if exit_code else ""
             )
@@ -377,3 +383,108 @@ def test_batch_merge_bandit_failure_blocks_push_and_rolls_back(
     assert _remote_main(remote) == before_remote
     assert _git(repo, "rev-parse", "main").stdout.strip() == before_local
     assert payload["rollback"]["reason"] == "rolled_back"
+
+
+def test_single_merge_bandit_pass_then_pushes_main(tmp_path: Path, monkeypatch: Any) -> None:
+    import scripts.orca_merge_chain as chain
+
+    fixture = _fixture(
+        tmp_path,
+        branch="feat/bandit-pass",
+        changed_rel="scripts/clean.py",
+        content="VALUE = 1\n",
+    )
+    remote = fixture["remote"]
+    repo = fixture["repo"]
+    before_remote = _remote_main(remote)
+    monkeypatch.setenv("ORCA_BIN", str(fixture["orca_bin"]))
+    calls: list[list[str]] = []
+    _install_bandit_stub(monkeypatch, exit_code=0, calls=calls)
+
+    payload = chain.run_chain_single(_single_args(fixture))
+
+    assert payload["ok"] is True
+    assert calls
+    assert calls[-1][2:] == [
+        "bandit",
+        "-c",
+        "pyproject.toml",
+        "-r",
+        "src/",
+        "scripts/",
+    ]
+    bandit_steps = [step for step in payload["steps"] if step.get("step") == "bandit"]
+    assert bandit_steps
+    assert bandit_steps[-1]["status"] == "ok"
+    push_steps = [step for step in payload["steps"] if step.get("step") == "push"]
+    assert push_steps
+    assert push_steps[-1]["status"] == "ok"
+    local_main = _git(repo, "rev-parse", "main").stdout.strip()
+    assert _remote_main(remote) == local_main
+    assert local_main != before_remote
+
+
+def test_single_merge_bandit_timeout_blocks_push_and_rolls_back(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import scripts.orca_merge_chain as chain
+
+    fixture = _fixture(
+        tmp_path,
+        branch="feat/bandit-timeout",
+        changed_rel="src/slow.py",
+        content="VALUE = 1\n",
+    )
+    remote = fixture["remote"]
+    repo = fixture["repo"]
+    before_remote = _remote_main(remote)
+    before_local = _git(repo, "rev-parse", "main").stdout.strip()
+    calls: list[list[str]] = []
+    _install_bandit_stub(monkeypatch, timeout=True, calls=calls)
+
+    payload = chain.run_chain_single(_single_args(fixture))
+
+    assert payload["ok"] is False
+    assert payload["stopped"]["step"] == "bandit"
+    assert "제한 시간" in payload["stopped"]["detail"]
+    assert "초과" in payload["stopped"]["detail"]
+    assert calls
+    assert _remote_main(remote) == before_remote
+    assert _git(repo, "rev-parse", "main").stdout.strip() == before_local
+    assert not any(step.get("step") == "push" for step in payload["steps"])
+
+
+def test_batch_merge_docs_only_skips_bandit_and_pushes(tmp_path: Path, monkeypatch: Any) -> None:
+    import scripts.orca_merge_chain as chain
+
+    fixture = _fixture(
+        tmp_path,
+        branch="feat/batch-docs",
+        changed_rel="docs/batch_note.md",
+        content="# 배치 문서\n",
+    )
+    remote = fixture["remote"]
+    repo = fixture["repo"]
+    before_remote = _remote_main(remote)
+    monkeypatch.setenv("ORCA_BIN", str(fixture["orca_bin"]))
+    calls: list[list[str]] = []
+    _install_bandit_stub(monkeypatch, calls=calls)
+
+    args = _single_args(fixture)
+    args.expected_head = None
+    args.batch_capsule = None
+    args.batch_message = None
+    args.allow_rework_round_exceed = False
+    payload = chain.run_batch_chain(args)
+
+    assert payload["ok"] is True
+    assert calls == []
+    bandit_steps = [step for step in payload["steps"] if step.get("step") == "bandit"]
+    assert bandit_steps
+    assert bandit_steps[-1]["status"] == "skipped"
+    push_steps = [step for step in payload["steps"] if step.get("step") == "push"]
+    assert push_steps
+    assert push_steps[-1]["status"] == "ok"
+    local_main = _git(repo, "rev-parse", "main").stdout.strip()
+    assert _remote_main(remote) == local_main
+    assert local_main != before_remote

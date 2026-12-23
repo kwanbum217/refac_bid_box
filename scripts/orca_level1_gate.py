@@ -18,6 +18,7 @@ import subprocess  # nosec B404 - 개발 스크립트가 고정 인자 목록으
 import sys
 import tempfile
 import time
+import tomllib
 import xml.etree.ElementTree as ET  # nosec B405 - 로컬 pytest 가 만든 junit xml 만 읽습니다
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -1533,6 +1534,8 @@ def run_gate11_fail_pass(
 REWORK_ROUND_LIMIT = 3
 REWORK_SUFFIX = "_rework"
 GATE12_GATE_NAME = "게이트 12 리뷰 회차 상한"
+GATE13_GATE_NAME = "게이트 13 훅 우회 재검사"
+GATE13_TIMEOUT_SECONDS = 300
 REWORK_ROUND_EXCEED_HINT = (
     "접근을 재검토하십시오. 같은 반려를 되풀이하면 회차만 늘어납니다. "
     "설계를 바꾸거나 범위를 나눠 새 Task 로 시작하고, 그래도 같은 Task 를 "
@@ -3110,6 +3113,7 @@ def build_json_output(
         "게이트 10 명령 실재성": "gate10_command_reality",
         "게이트 11 실패→통과 증명": "gate11_fail_pass",
         GATE12_GATE_NAME: "gate12_rework_round_cap",
+        GATE13_GATE_NAME: "gate13_hook_recheck",
     }
     gates_dict: dict[str, Any] = {}
     fallback_idx = 0
@@ -3290,6 +3294,362 @@ def record_strict_evidence(
         # 원장은 추이 관측용 부산물이므로 실패를 경고로만 남깁니다.
         note = f"{note}\n  {ledger_note}"
     return 0, note
+
+
+PRECOMMIT_CONFIG_RELPATH = ".pre-commit-config.yaml"
+PRECOMMIT_GLOBAL_EXCLUDE_RE = re.compile(r"^(data/|chroma_db/|ml_registry/|migrations/|\.venv/)")
+PRECOMMIT_TAIL_LOG_RE = re.compile(r"^benchmarks/free_workers/.*\.tail\.log$")
+PRECOMMIT_MERGE_CONFLICT_RE = re.compile(r"^(<<<<<<< |=======|>>>>>>> )", re.MULTILINE)
+
+
+def _precommit_find_tool(name: str) -> str | None:
+    return shutil.which(name)
+
+
+def _precommit_ruff_command(repo: Path) -> list[str] | None:
+    for candidate in (
+        repo / ".venv" / "bin" / "ruff",
+        repo / ".venv" / "Scripts" / "ruff.exe",
+    ):
+        if candidate.is_file():
+            return [str(candidate)]
+    direct = _precommit_find_tool("ruff")
+    if direct:
+        return [direct]
+    uv = _precommit_find_tool("uv")
+    if uv:
+        return [uv, "run", "--offline", "--no-sync", "ruff"]
+    return None
+
+
+def _precommit_git_has_path(repo: Path, ref: str, relpath: str, timeout: int) -> bool:
+    code, _, _, timed_out = run_command_safe(
+        ["git", "cat-file", "-e", f"{ref}:{relpath}"], repo, timeout
+    )
+    if timed_out:
+        raise GateToolError(f"git cat-file 타임아웃 ({timeout}초)")
+    return code == 0
+
+
+def _precommit_read_blob(repo: Path, ref: str, relpath: str, timeout: int) -> str | None:
+    code, stdout, _, timed_out = run_command_safe(
+        ["git", "show", f"{ref}:{relpath}"], repo, timeout
+    )
+    if timed_out:
+        raise GateToolError(f"git show {relpath} 타임아웃 ({timeout}초)")
+    if code != 0:
+        return None
+    return stdout
+
+
+def _precommit_failure(check: str, file: str, reason: str) -> dict[str, str]:
+    return {"check": check, "file": file, "reason": reason}
+
+
+def _precommit_gitleaks_config(repo: Path, base: str, branch: str, timeout: int) -> str | None:
+    for ref in (base, branch):
+        content = _precommit_read_blob(repo, ref, ".gitleaks.toml", timeout)
+        if content is not None:
+            return content
+    return None
+
+
+def run_gate13_precommit_recheck(
+    repo: Path,
+    base: str,
+    branch: str,
+    changed_files: list[str],
+    timeout: int = GATE13_TIMEOUT_SECONDS,
+) -> GateResult:
+    """게이트 13: pre-commit 단계의 읽기 전용 검사를 브랜치 변경 전체에 다시 돌립니다.
+
+    워커가 --no-verify 로 커밋 훅을 건너뛰어도 병합 전에 같은 검사를 다시
+    실행해 main 에 들어가지 않게 합니다. 작업 트리와 HEAD 는 바꾸지 않으며,
+    비밀값 검사는 마지막 파일 내용이 아니라 브랜치의 모든 커밋을 봅니다.
+    """
+    base_has_config = _precommit_git_has_path(repo, base, PRECOMMIT_CONFIG_RELPATH, timeout)
+    branch_has_config = _precommit_git_has_path(repo, branch, PRECOMMIT_CONFIG_RELPATH, timeout)
+    if not base_has_config and not branch_has_config:
+        return GateResult(
+            name=GATE13_GATE_NAME,
+            status="skipped",
+            summary="pre-commit 설정 파일이 없어 훅 재검사 대상이 아님",
+            details=[],
+            raw_data={
+                "skipped_checks": {"pre-commit": "설정 파일 없음"},
+                "failures": [],
+            },
+            required=False,
+        )
+
+    if base_has_config and not branch_has_config:
+        failure = _precommit_failure(
+            "pre-commit-config",
+            PRECOMMIT_CONFIG_RELPATH,
+            "기준 브랜치에 있던 pre-commit 설정 파일이 브랜치에서 삭제됨",
+        )
+        return GateResult(
+            name=GATE13_GATE_NAME,
+            status="fail",
+            summary="훅 우회 재검사 실패 1건 (pre-commit-config)",
+            details=[f"{failure['check']}: {failure['file']} - {failure['reason']}"],
+            raw_data={"failures": [failure], "skipped_checks": {}},
+            required=True,
+        )
+
+    failures: list[dict[str, str]] = []
+    skipped: dict[str, str] = {}
+    targets = [p for p in changed_files if p]
+    common_targets = [p for p in targets if not PRECOMMIT_GLOBAL_EXCLUDE_RE.match(p)]
+
+    text_contents: dict[str, str] = {}
+    for rel in common_targets:
+        content = _precommit_read_blob(repo, branch, rel, timeout)
+        if content is None:
+            failures.append(
+                _precommit_failure("파일 읽기", rel, "브랜치에서 파일 내용을 읽을 수 없음")
+            )
+            continue
+        if "\x00" in content:
+            continue
+        text_contents[rel] = content
+
+    yaml_targets = [
+        p for p in common_targets if p.lower().endswith((".yaml", ".yml")) and p in text_contents
+    ]
+    toml_targets = [p for p in common_targets if p.lower().endswith(".toml") and p in text_contents]
+    py_targets = [
+        p for p in common_targets if p.lower().endswith((".py", ".pyi")) and p in text_contents
+    ]
+
+    if yaml_targets:
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            failures.append(
+                _precommit_failure(
+                    "check-yaml", ", ".join(yaml_targets), "실행할 수 없음 (PyYAML 없음)"
+                )
+            )
+        else:
+            for rel in yaml_targets:
+                try:
+                    yaml.safe_load(text_contents[rel])
+                except Exception as exc:
+                    problem = str(getattr(exc, "problem", "") or exc)[:160]
+                    mark = getattr(exc, "problem_mark", None)
+                    location = ""
+                    if mark is not None:
+                        location = f" (line {mark.line + 1}, col {mark.column + 1})"
+                    failures.append(
+                        _precommit_failure(
+                            "check-yaml", rel, f"YAML 파싱 실패: {problem}{location}"
+                        )
+                    )
+    else:
+        skipped["check-yaml"] = "YAML 변경 없음"
+
+    if toml_targets:
+        for rel in toml_targets:
+            try:
+                tomllib.loads(text_contents[rel])
+            except tomllib.TOMLDecodeError as exc:
+                failures.append(
+                    _precommit_failure("check-toml", rel, f"TOML 파싱 실패: {str(exc)[:160]}")
+                )
+    else:
+        skipped["check-toml"] = "TOML 변경 없음"
+
+    for rel, content in text_contents.items():
+        match = PRECOMMIT_MERGE_CONFLICT_RE.search(content)
+        if match is not None:
+            line_no = content.count("\n", 0, match.start()) + 1
+            failures.append(
+                _precommit_failure(
+                    "check-merge-conflict", rel, f"{line_no}행에 병합 표식이 남아 있음"
+                )
+            )
+        if PRECOMMIT_TAIL_LOG_RE.match(rel):
+            continue
+        for lineno, line in enumerate(content.splitlines(), 1):
+            if line.endswith((" ", "\t")):
+                failures.append(
+                    _precommit_failure("trailing-whitespace", rel, f"{lineno}행 끝에 공백이 있음")
+                )
+                break
+        if content and (not content.endswith("\n") or content.endswith("\n\n")):
+            failures.append(
+                _precommit_failure("end-of-file-fixer", rel, "파일 끝 개행이 정확히 한 줄이 아님")
+            )
+
+    with tempfile.TemporaryDirectory(prefix="orca-precommit-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        materialized: list[str] = []
+        if not py_targets:
+            skipped["ruff-format"] = "파이썬 변경 없음"
+        else:
+            ruff_cmd = _precommit_ruff_command(repo)
+            if ruff_cmd is None:
+                failures.append(
+                    _precommit_failure(
+                        "ruff-format",
+                        ", ".join(py_targets),
+                        "실행할 수 없음 (ruff/uv 를 찾지 못함)",
+                    )
+                )
+            else:
+                for rel in py_targets:
+                    dest = tmp_root / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(text_contents[rel], encoding="utf-8", newline="")
+                    materialized.append(rel)
+                argv = [*ruff_cmd, "--no-cache"]
+                pyproject = repo / "pyproject.toml"
+                if pyproject.is_file():
+                    argv += ["--config", str(pyproject)]
+                argv += [
+                    "format",
+                    "--check",
+                    *[str(tmp_root / rel) for rel in materialized],
+                ]
+                code, stdout, stderr, timed_out = run_command_safe(argv, repo, timeout)
+                if timed_out:
+                    failures.append(
+                        _precommit_failure(
+                            "ruff-format",
+                            ", ".join(materialized),
+                            f"제한 시간 초과 ({timeout}초)",
+                        )
+                    )
+                elif code != 0:
+                    raw_lines = [
+                        ln.strip() for ln in f"{stdout}\n{stderr}".splitlines() if ln.strip()
+                    ]
+                    reason_lines = [
+                        ln.replace(str(tmp_root), "").lstrip("/\\")[:200] for ln in raw_lines[:5]
+                    ]
+                    reason = "; ".join(reason_lines) or f"종료 코드 {code}"
+                    failures.append(
+                        _precommit_failure("ruff-format", ", ".join(materialized), reason)
+                    )
+
+        gitleaks = _precommit_find_tool("gitleaks")
+        if gitleaks is None:
+            failures.append(
+                _precommit_failure(
+                    "gitleaks",
+                    "(브랜치 커밋)",
+                    "실행할 수 없음 (gitleaks 바이너리를 찾지 못함)",
+                )
+            )
+        else:
+            report_path = tmp_root / "gitleaks-report.json"
+            argv = [
+                gitleaks,
+                "git",
+                "--no-banner",
+                "--redact",
+                "--report-format",
+                "json",
+                "--report-path",
+                str(report_path),
+                "--log-opts",
+                f"{base}..{branch}",
+            ]
+            gitleaks_config = _precommit_gitleaks_config(repo, base, branch, timeout)
+            if gitleaks_config is not None:
+                config_path = tmp_root / ".gitleaks.toml"
+                config_path.write_text(gitleaks_config, encoding="utf-8")
+                argv += ["--config", str(config_path)]
+            argv.append(str(repo))
+            code, _, _, timed_out = run_command_safe(argv, repo, timeout)
+            if timed_out:
+                failures.append(
+                    _precommit_failure("gitleaks", "(브랜치 커밋)", f"제한 시간 초과 ({timeout}초)")
+                )
+            elif code == 0:
+                pass
+            elif code == 1:
+                findings: list[dict[str, str]] = []
+                if report_path.is_file():
+                    try:
+                        report_data = json.loads(report_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        report_data = None
+                    if isinstance(report_data, list):
+                        seen: set[tuple[str, str]] = set()
+                        for item in report_data:
+                            if not isinstance(item, dict):
+                                continue
+                            rule = str(
+                                item.get("RuleID")
+                                or item.get("RuleId")
+                                or item.get("rule_id")
+                                or "unknown-rule"
+                            )
+                            rel_file = str(item.get("File") or item.get("file") or "(알 수 없음)")
+                            key = (rule, rel_file)
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            findings.append(
+                                _precommit_failure(
+                                    "gitleaks",
+                                    rel_file,
+                                    f"비밀값 규칙 {rule} 탐지",
+                                )
+                            )
+                if findings:
+                    failures.extend(findings)
+                else:
+                    failures.append(
+                        _precommit_failure(
+                            "gitleaks",
+                            "(브랜치 커밋)",
+                            "비밀값 탐지 (종료 코드 1)",
+                        )
+                    )
+            else:
+                failures.append(
+                    _precommit_failure(
+                        "gitleaks",
+                        "(브랜치 커밋)",
+                        f"실행 실패 (종료 코드 {code})",
+                    )
+                )
+
+    details = [f"{item['check']}: {item['file']} - {item['reason']}" for item in failures]
+    if failures:
+        failed_checks = ", ".join(sorted({item["check"] for item in failures}))
+        return GateResult(
+            name=GATE13_GATE_NAME,
+            status="fail",
+            summary=f"훅 우회 재검사 실패 {len(failures)}건 ({failed_checks})",
+            details=details,
+            raw_data={
+                "failures": failures,
+                "targets": common_targets,
+                "skipped_checks": skipped,
+            },
+            required=True,
+        )
+
+    skipped_notes = [f"건너뜀: {name} ({reason})" for name, reason in skipped.items()]
+    return GateResult(
+        name=GATE13_GATE_NAME,
+        status="pass",
+        summary=(
+            f"pre-commit 읽기 전용 검사 통과 (대상 {len(common_targets)}개, "
+            f"건너뜀 {len(skipped)}개)"
+        ),
+        details=skipped_notes,
+        raw_data={
+            "failures": [],
+            "targets": common_targets,
+            "skipped_checks": skipped,
+        },
+        required=True,
+    )
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -3534,6 +3894,17 @@ def run_level1_gate(
             # 추가하고, Capsule 이 있을 때만 돕니다.
             g12 = run_gate12_rework_round_cap(capsule_path, allow_exceed=allow_rework_round_exceed)
             gates.append(g12)
+
+            # 게이트 13: pre-commit 훅을 건너뛴 커밋(--no-verify 등)도 병합 전에
+            # 같은 읽기 전용 검사를 브랜치 변경 전체에 다시 돌립니다. 실패나
+            # 도구 미실행은 병합을 막고 검사 이름과 파일을 결과에 남깁니다.
+            g13 = run_gate13_precommit_recheck(
+                repo_path,
+                base,
+                branch,
+                [p for p in changed_files if p not in deleted_files],
+            )
+            gates.append(g13)
 
     except GateToolError as exc:
         error_msg = str(exc)
