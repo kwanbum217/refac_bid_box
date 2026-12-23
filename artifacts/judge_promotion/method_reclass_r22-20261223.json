@@ -1,0 +1,75 @@
+{
+  "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+  "version": "1.0.0",
+  "domain": "method_reclass",
+  "rule_version": "r22-20261223",
+  "base_version": "r20-20261220",
+  "branch": "judge/autopilot/judge-20261222-202147-7b44fc",
+  "commit": "042234d419311481fcc7731188335dd79853dc40",
+  "baseline_snapshot_hash": "020a55a8e0224dcc13b8a8953bc73f3c8f14d796e64faaec69cb0bfc03575104",
+  "gold_files": [
+    {
+      "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/work/gate_gold/gold.json",
+      "sha256": "405a5514aa2e30588de298d140ce7441624653dabcbb01847e70aa9886d02e33"
+    }
+  ],
+  "checks": [
+    {
+      "id": "gold_regression",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "gold_fixed",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 2
+    },
+    {
+      "id": "pre_existing_gold_miss",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 4
+    },
+    {
+      "id": "snapshot_unexpected",
+      "command": "scripts/judge_snapshot_diff.py diff --json --expect",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "snapshot_data_drift",
+      "command": "scripts/judge_snapshot_diff.py diff --json",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "new_candidate_gold_regression",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "confusion_confirmed_errors",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    }
+  ],
+  "result": "promoted",
+  "rejection_reasons": [],
+  "data_variation": {
+    "new_candidate_only": {
+      "count": 0,
+      "path": "/private/tmp/claude-501/s/385841656786/scratchpad/r22_promote/method_new_candidate_only.tsv",
+      "verdicts": {
+        "scope": {},
+        "rule_id": {},
+        "block_code": {}
+      }
+    }
+  },
+  "candidate_tree": "c0249a632edc367732ff7fc90eb349a1f55cccaf",
+  "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
