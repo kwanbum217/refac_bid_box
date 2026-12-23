@@ -12,19 +12,17 @@
       "enabled": true
     },
     {
-      "name": "pi-nemotron",
-      "family": "nvidia",
-      "agent": "pi",
-      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "effort": "xhigh",
-      "timeout_seconds": 1500,
+      "name": "opencode-mimo",
+      "family": "xiaomi",
+      "agent": "opencode",
+      "model": "opencode/mimo-v2.6-flash-free",
       "enabled": true
     },
     {
       "name": "opencode-deepseek",
       "family": "deepseek",
       "agent": "opencode",
-      "model": "opencode/deepseek-v4.1-free",
+      "model": "opencode/deepseek-v4.1-flash-free",
       "enabled": true
     },
     {
