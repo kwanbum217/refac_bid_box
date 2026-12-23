@@ -851,7 +851,7 @@ def run_evaluation_phase(
             "selected_arm": "A",
             "base_arm": "A",
             "per_seed": paired_by_seed,
-            "all_seeds_pass": False,
+            "all_seeds_pass": False,  # nosec B105  비밀번호가 아닌 판정 결과
             "verdict": "keep_current_A",
             "note": "선택 방식이 현재 A 와 같습니다.",
         }
