@@ -28,18 +28,18 @@ def test_win_simulation_matches_twelve_hand_calculations():
     module = _load("eval_servc_win_outcome")
     cases = [
         # (B, P, W, L, pred, sajeong, expected_win, expected_floor_fail, expected_high_fail)
-        (1000, 900, 820, 88.0, 91.0, None, True, False, False),
-        (1000, 900, 820, 88.0, 88.0, None, True, False, False),
-        (1000, 900, 820, 88.0, 87.9, None, False, True, False),
-        (1000, 900, 820, 88.0, 92.0, None, False, False, True),
-        (1000, 900, 828, 88.0, 92.0, None, False, False, True),
-        (1000, 900, 828, 88.0, 92.0, 100.0, True, False, False),
-        (1000, 900, 828, 88.0, 92.0, 99.0, False, True, False),
-        (1000, 900, 828, 88.0, 92.0, 90.5, True, False, False),
-        (1000, 900, 828, 88.0, 88.0, 101.0, True, False, False),
-        (1000, 900, 828, 90.0, 88.0, None, False, True, False),
+        (1000, 1000, 900, 80.0, 80.0, None, True, False, False),
+        (1000, 1000, 900, 80.0, 79.9, None, False, True, False),
+        (1000, 1000, 900, 80.0, 90.0, None, False, False, True),
+        (1000, 1000, 900, 80.0, 89.9, None, True, False, False),
+        (1000, 1000, 900, 80.0, 80.0, 100.0, True, False, False),
+        (1000, 1000, 900, 80.0, 80.0, 99.0, False, True, False),
+        (1000, 1000, 900, 80.0, 89.0, 101.0, True, False, False),
+        (1000, 1000, 900, 80.0, 89.0, 102.0, False, False, True),
         (2000, 1800, 1650, 87.745, 87.745, None, False, False, True),
-        (2000, 1800, 1650, 87.745, 87.745, 89.0, True, False, False),
+        (2000, 1800, 1650, 87.745, 80.0, None, True, False, False),
+        (2000, 1800, 1650, 87.745, 80.0, 95.0, False, True, False),
+        (2000, 1800, 1650, 87.745, 80.0, 100.0, True, False, False),
     ]
     for index, (
         base,
@@ -96,8 +96,8 @@ def test_error_diagnostics_marks_small_groups_underpowered():
     result = module.diagnostic_summary(actual, predicted)
     assert result["n"] == 4
     assert result["sufficient"] is False
-    assert np.isclose(result["mae"], 0.5)
-    assert np.isclose(result["bias"], -0.25)
+    assert np.isclose(result["mae"], 0.75)
+    assert np.isclose(result["bias"], 0.25)
     assert np.isclose(result["error_gt_1pct"], 0.25)
 
     big = module.diagnostic_summary(np.zeros(30), np.ones(30))
@@ -175,10 +175,10 @@ def test_competition_quantile_loss_and_decision_boundaries():
 
 def test_competition_log_excess_target_clips_nonpositive_to_epsilon():
     module = _load("eval_servc_competition_interval")
-    values = np.array([2.0, 0.0, -1.0], dtype=float)
-    got = module.log_excess_target(values, lwlt=np.array([88.0, 88.0, 88.0]))
-    # lwlt + excess = winning_rate 이므로 excess 는 winning_rate - lwlt 로 해석한다.
-    assert got.shape == (3,)
+    winning = np.array([90.0, 88.0, 87.0], dtype=float)
+    lwlt = np.array([88.0, 88.0, 88.0], dtype=float)
+    got = module.log_excess_target(winning, lwlt)
+    assert np.allclose(got, np.log(np.array([2.0, 0.001, 0.001])))
 
 
 def test_diagnostic_grouping_suppresses_small_groups():
@@ -195,3 +195,145 @@ def test_diagnostic_grouping_suppresses_small_groups():
     assert rows["a"]["sufficient"] is False
     assert rows["b"]["sufficient"] is True
     assert np.isclose(rows["b"]["mae"], 1.5)
+
+
+def test_ten_real_notices_match_hand_calculated_bid_outcomes():
+    module = _load("eval_servc_win_outcome")
+    rows = [
+        (
+            "R25BK01116940",
+            482565120.0,
+            481597600.0,
+            423830960.0,
+            87.995,
+            88.00254503181947,
+            88.00027432535444,
+            (False, False, True),
+            (False, False, True),
+        ),
+        (
+            "R25BK01156039",
+            368933000.0,
+            368969950.0,
+            323768820.0,
+            87.745,
+            87.76167116393258,
+            87.75008108610142,
+            (False, False, True),
+            (False, True, False),
+        ),
+        (
+            "R25BK01169598",
+            416744000.0,
+            416779475.0,
+            365711200.0,
+            87.745,
+            87.745,
+            87.75548704122019,
+            (False, True, False),
+            (False, False, True),
+        ),
+        (
+            "R25BK01116971",
+            353633390.0,
+            357571150.0,
+            314784999.0,
+            87.995,
+            88.00219398690723,
+            88.00050028091532,
+            (False, True, False),
+            (False, True, False),
+        ),
+        (
+            "R25BK01125158",
+            8464104000.0,
+            8423243600.0,
+            7484800000.0,
+            87.995,
+            88.60160623170647,
+            88.07050586164468,
+            (False, False, True),
+            (True, False, False),
+        ),
+        (
+            "R25BK01194422",
+            100557820.0,
+            100574975.0,
+            88529550.0,
+            88.0,
+            88.0,
+            88.02554960899121,
+            (False, True, False),
+            (True, False, False),
+        ),
+        (
+            "R25BK01174910",
+            783318000.0,
+            780760475.0,
+            687470200.0,
+            87.745,
+            87.745,
+            87.78640490820744,
+            (True, False, False),
+            (False, False, True),
+        ),
+        (
+            "R25BK01188291",
+            521385000.0,
+            522623325.0,
+            460521100.0,
+            87.745,
+            87.9715855481084,
+            87.88912640337365,
+            (True, False, False),
+            (False, True, False),
+        ),
+        (
+            "R25BK01128363",
+            318144000.0,
+            315601275.0,
+            281606000.0,
+            87.745,
+            87.76640404673788,
+            87.7674936717333,
+            (True, False, False),
+            (True, False, False),
+        ),
+        (
+            "R26BK01532964",
+            1100426000.0,
+            1111581625.0,
+            999710000.0,
+            87.995,
+            88.25134374368591,
+            88.02880858976091,
+            (False, True, False),
+            (False, True, False),
+        ),
+    ]
+    assert len(rows) == 10
+    for (
+        notice,
+        base,
+        price,
+        winning,
+        floor,
+        na_rate,
+        sa_rate,
+        expected_na,
+        expected_sa,
+    ) in rows:
+        for predicted, expected in ((na_rate, expected_na), (sa_rate, expected_sa)):
+            out = module.simulate_bid_outcomes(
+                base_amount=base,
+                presumed_price=price,
+                winning_amount=winning,
+                floor_rate=floor,
+                predicted_rate=predicted,
+            )
+            got = (
+                bool(out["win"][0]),
+                bool(out["fail_floor"][0]),
+                bool(out["fail_high"][0]),
+            )
+            assert got == expected, notice
