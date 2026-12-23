@@ -81,7 +81,7 @@ CI_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 MERGE_CHAIN_TIMEOUT = 7200
 
 HEAVY_OPERATION_TIMEZONE = ZoneInfo("Asia/Seoul")
-HEAVY_OPERATION_LEAD_SECONDS = 10 * 60
+HEAVY_OPERATION_LEAD_SECONDS = 15 * 60
 HEAVY_OPERATION_SCHEDULES_KST: tuple[tuple[str, int | None, int, int], ...] = (
     ("core4_floor_retrain_task", None, 0, 30),
     ("development_data_refresh_task", None, 2, 0),
