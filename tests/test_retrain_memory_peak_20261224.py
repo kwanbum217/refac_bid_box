@@ -597,3 +597,36 @@ def test_default_dataset_session_can_run_followup_query(isolated_db, tmp_path):
     )
     assert len(df) == 1
     assert isolated_db.execute(text("SELECT 1")).scalar() == 1
+
+
+def test_numeric_matrix_keeps_legacy_memory_order_and_ridge_predictions():
+    """수치 행렬이 이전 DataFrame.to_numpy 와 같은 F 순서·값·Ridge 예측을 냅니다."""
+    import numpy as np
+    from sklearn.linear_model import Ridge
+
+    import src.ml.trainer as trainer_module
+
+    X = pd.DataFrame(
+        {
+            "tech_ablt_evl_rt": [1.0, 2.5, 3.0, 4.25, 5.5],
+            "tot_prdprc_num": [10.0, 20.0, 30.0, 40.0, 50.0],
+            "srvce_div_nm": pd.Categorical(["가", "나", "가", "다", "나"]),
+            "lrg_clsfc_nm": pd.Categorical(["x", "y", "y", "x", "x"]),
+        }
+    )
+    y = np.asarray([85.0, 87.5, 90.0, 92.5, 95.0])
+
+    legacy = X.copy()
+    for column in trainer_module._present_categoricals(legacy):
+        legacy[column] = legacy[column].cat.codes.astype(float)
+    legacy_matrix = np.asarray(legacy.to_numpy(dtype=float))
+    matrix = trainer_module._to_numeric_matrix(X)
+
+    assert legacy_matrix.flags.f_contiguous is True
+    assert matrix.flags.f_contiguous is True
+    assert np.array_equal(matrix, legacy_matrix)
+
+    legacy_model = Ridge(alpha=1.0, random_state=42).fit(legacy_matrix, y)
+    legacy_pred = legacy_model.predict(legacy_matrix)
+    branch_model = trainer_module._train_ridge_cv(X, y, X, y, {"alpha": 1.0, "random_state": 42})
+    assert np.array_equal(branch_model.predict(X), legacy_pred)

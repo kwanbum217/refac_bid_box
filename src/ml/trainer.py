@@ -147,7 +147,9 @@ def _to_numeric_matrix(X: pd.DataFrame) -> np.ndarray:
     """
     columns = list(X.columns)
     categorical = set(_present_categoricals(X))
-    matrix = np.empty((len(X), len(columns)), dtype=float)
+    # 이전 DataFrame.to_numpy(dtype=float) 와 같은 F 순서(열 우선)를 유지해야
+    # Ridge 내부 선형대수 순서가 같아 예측값이 비트 단위로 같습니다.
+    matrix = np.empty((len(X), len(columns)), dtype=float, order="F")
     for index, column in enumerate(columns):
         if column in categorical:
             matrix[:, index] = X[column].cat.codes.to_numpy(dtype=float)

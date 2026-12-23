@@ -91,7 +91,8 @@
   들고 있다가, 선택이 끝나면 두 구간을 원래 행 순서로 합쳐 복원합니다.
   선택되지 않은 후보 모델과 평가용 폴드 사본은 평가 직후 놓습니다.
 - `_to_numeric_matrix` 는 전체 프레임 사본을 만들지 않고 float 행렬 하나에
-  열을 바로 채웁니다.
+  열을 바로 채웁니다. 이전 `DataFrame.to_numpy(dtype=float)` 와 같은 F 순서(열
+  우선)를 유지해 Ridge 예측값이 비트 단위로 같습니다.
 - baseline 은 열 목록 계약(`excluded_features`)을 유지하는 가벼운 뷰
   (`_BaselineFrameView`)를 넘겨 특징 열 요약과 집단 분리만 계산합니다.
 - 기존 공개 진입점과 함수 시그니처(`train_and_register`, `_cross_validate_model`,
@@ -137,6 +138,8 @@
   가능한지 확인합니다.
 - `test_default_dataset_session_can_run_followup_query`: 실제 SQLAlchemy 세션에서
   기본 경로 실행 뒤 다음 질의가 되는지 확인합니다.
+- `test_numeric_matrix_keeps_legacy_memory_order_and_ridge_predictions`: 수치
+  행렬의 F 순서·값과 Ridge 예측값이 이전 방식과 정확히 같은지 단언합니다.
 - `test_synthetic_peak_increase_is_at_least_30_percent_lower`: 3만 행 표본의
   최고 메모리 증가분이 기준 코드 535.7MB 대비 30% 이상 작아야 합니다.
 - 기존 `tests/test_trainer_memory.py` 의 시험들은 수정하지 않았습니다.
