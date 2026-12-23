@@ -202,6 +202,9 @@ services:
       # 승격은 수동이며 운영 Compose 는 꺼 둔 상태를 유지합니다.
       - ML_WEEKLY_RETRAIN_ENABLED=true
       - ML_WEEKLY_RETRAIN_CATEGORIES=Servc
+      # 재학습 시작 전 메모리·신선도 기준입니다. worker 는 .env 를 읽지 않으므로 여기서 전달해야 운영에서 조정할 수 있습니다.
+      - ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB=${ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB:-7000}
+      - ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS=${ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS:-7}
       - ML_AUTO_PROMOTION_ENABLED=${ML_AUTO_PROMOTION_ENABLED:-false}
       # 코어4 하한율 초과분 모델 스위치입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘겨야 켜집니다.
       - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}

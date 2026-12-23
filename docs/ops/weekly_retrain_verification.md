@@ -126,6 +126,7 @@ ls -l data/feature_store/dataset_Servc.parquet
 
 - **적용 위치**: `src/tasks/retrain_task.py::run_retrain_pipeline_task` 의 데이터셋 빌드 직전. 주간 크론, 기동 따라잡기, 수동 자동화(`manual_api`) 등 모든 fan-out 경로가 이 파이프라인을 통과합니다.
 - **설정**: `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` (기본 7일).
+- **운영 조정**: `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` 와 `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` 는 두 compose 파일의 `worker` 가 `${VAR:-기본값}` 형식으로 전달합니다. `.env` 를 고친 뒤 이미지를 다시 만들지 않고 worker 컨테이너만 다시 만들면 적용됩니다. 개발은 `docker compose up -d --no-deps --force-recreate worker`, 운영은 `docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate worker` 를 실행하십시오. `.env` 의 값이 비어 있으면 compose 가 코드 기본값으로 채웁니다.
 - **기준**: 해당 카테고리의 직전 실제 재학습 기록(`retrain_logs`, `trigger_source != 'drift_monitor'`, 판정 `PROMOTE_CHALLENGER`·`REJECT_CHALLENGER`)을 기준으로 `bid_results` 의 `category`·`rl_openg_dt` 인덱스 조건만 조회합니다. `raw_data` 본문은 읽지 않으며, 현재 시각(KST)보다 미래인 `rl_openg_dt` 행은 최신 개찰일과 신규 표본 건수에서 제외합니다.
 - **건너뜀 조건**: 직전 재학습 이후 신규 개찰 표본이 0건(`no_new_bid_results`)이거나 최근 개찰일이 기준일보다 오래된 경우(`stale_bid_results`)입니다. 직전 재학습 기록이 없는 첫 실행은 기준 시각이 없으므로 막지 않습니다.
 - **기록과 알림**: 학습을 시작하지 않고 `retrain_logs.status = 'skipped_freshness'` 와 `metrics_summary`(`reason`, `new_sample_count`, `latest_opening_at`, `last_retrain_at`, `max_age_days`, `threshold_at`)를 남긴 뒤 `notify_retrain_skipped_stale_data` 로 알립니다. 결과 dict 는 `status='skipped'` 와 사유·표본 수를 반환합니다.
