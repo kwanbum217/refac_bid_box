@@ -470,11 +470,14 @@ def test_merge_chain_check_failure_and_timeout_are_unverifiable(
 
     monkeypatch.setattr(chain, "CONTAINER_CODE_CHECK_TIMEOUT_SECONDS", 0.0)
     monkeypatch.setattr(chain, "run_container_code_check", lambda *_a, **_k: _match_result())
+    ticks = iter([100.0, 101.5])
+    monkeypatch.setattr(chain, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     slow_payload: dict[str, Any] = {"ok": True, "merged": ["branch-b"]}
     chain.attach_container_code_check(tmp_path, slow_payload)
     slow_check = slow_payload["container_code_check"]
     assert slow_check["status"] == "unverifiable"
     assert "확인 불가" in slow_check["summary"]
+    assert "확인 제한 시간 0초를 넘겼습니다" in slow_check["summary"]
 
 
 def test_auto_merge_completion_notification_includes_warning() -> None:
