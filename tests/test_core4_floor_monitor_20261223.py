@@ -101,14 +101,25 @@ def _fake_asof(
     return {"inst_hist_rate": 61.5, "inst_sample_cnt": 17, "inst_ewm_rate": 62.5}
 
 
-def test_state_directory_is_gitignored():
+def test_state_directory_is_gitignored(tmp_path):
     _load_monitor()
     root = Path(__file__).resolve().parents[1]
     git_bin = shutil.which("git")
     assert git_bin is not None
+    # 게이트 11 은 .git 이 없는 복사본에서 시험을 돌리므로, 저장소의 .gitignore 를
+    # 임시 저장소에 옮겨 규칙 자체를 판정합니다.
+    shutil.copyfile(root / ".gitignore", tmp_path / ".gitignore")
+    subprocess.run([git_bin, "init", "-q", str(tmp_path)], check=True)  # noqa: S603
     ignored = subprocess.run(  # noqa: S603
-        [git_bin, "check-ignore", "-q", "data/core4_floor_monitor/state.json"],
-        cwd=root,
+        [
+            git_bin,
+            "-c",
+            "core.excludesFile=",
+            "check-ignore",
+            "-q",
+            "data/core4_floor_monitor/state.json",
+        ],
+        cwd=tmp_path,
         check=False,
     )
     assert ignored.returncode == 0, "data/core4_floor_monitor/ 가 .gitignore 에 없습니다"
