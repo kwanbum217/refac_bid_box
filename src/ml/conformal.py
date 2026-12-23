@@ -241,7 +241,7 @@ def train_log_excess_quantile_models(
             fit_params["n_estimators"] = rounds[target_quantile]
         model = lgb.LGBMRegressor(objective="quantile", alpha=target_quantile, **fit_params)
         model.fit(X_fit, y_fit, categorical_feature=categorical)
-        q90_cal = model.predict(X_cal)
+        q90_cal = np.asarray(model.predict(X_cal), dtype=float)
         del model
         delta = one_sided_log_excess_delta(y_cal, q90_cal, target_coverage)
         calibration = {"calibrated": True, "calibration_samples": len(X_cal)}
