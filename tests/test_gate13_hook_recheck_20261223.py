@@ -78,7 +78,7 @@ while index < len(args):
 log_args = ["git", "-C", repo, "log", "-p", "--format=commit %H"]
 if log_opts:
     log_args.extend(log_opts.split())
-proc = subprocess.run(log_args, capture_output=True, text=True, check=False)
+proc = subprocess.run(log_args, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
 findings = []
 current_file = "(unknown)"
 for line in proc.stdout.splitlines():
@@ -110,6 +110,8 @@ def _run(
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         check=False,
         env=env,
@@ -134,7 +136,7 @@ def _tool(bin_dir: Path, name: str, body: str) -> Path:
     impl = _executable(bin_dir / f"{name}_impl.py", body)
     if os.name == "nt":
         cmd = bin_dir / f"{name}.cmd"
-        cmd.write_text(f'@"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+        cmd.write_bytes(f'@"{sys.executable}" "{impl}" %*\r\n'.encode())
         return cmd
     script = bin_dir / name
     script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
