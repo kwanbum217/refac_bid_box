@@ -474,3 +474,10 @@ Finalize나 재수집도 한 번만 반영합니다.
 - **실행 여부 확인 불가 시 fail-closed**: Redis 연결·조회가 실패하면 `heavy_operation_status_unavailable` 사유를 결과 `preconditions.failures` 에 남기고 병합을 실행하지 않습니다. 이 코드는 정상 회피가 아니라 사전 조건 실패이므로 상태 전이 알림(중복 방지 포함)을 보내고, detail 에는 예외 원문 대신 오류 종류 이름만 남깁니다.
 - **여러 후보 재확인**: 첫 후보 전 사전 조건 검사 뒤에도 실제 병합 체인을 시작하기 직전에 후보마다 다시 확인하고, 충돌하면 그 후보와 남은 후보를 건너뜁니다. 묶음 병합(`--batch`)은 이미 실행한 호출의 결과를 기록하는 후속 순회에서 중복 확인하지 않습니다.
 - **알림 중복 방지**: 실행 중(`heavy_operation_running`)이나 시작 직전(`heavy_operation_upcoming`) 회피만으로 끝난 회차는 `heavy_operation_avoided` 로 표시하고 상태 알림을 새로 보내지 않으며 기존 `notify_state.json` 을 바꾸지 않습니다. 앞선 정상 회차나 다른 사전 조건 실패 알림이 회피 회차 때문에 중복 발송되지 않습니다.
+
+### 6.13 같은 브랜치 중복 리뷰 최신 판정 단일화 (2026-12-24)
+
+- **브랜치 단위 최신 리뷰 선택**: `scripts/orca_auto_merge.py` 는 리뷰 Task 를 브랜치별로 묶고, 같은 브랜치에 리뷰가 여러 건이면 가장 최근 리뷰 하나만 병합 후보로 씁니다. 대상 빌더 보고서의 브랜치를 우선 쓰고 없으면 실행 기록의 브랜치 조회, 리뷰 보고서의 `reviewed_branch` 순으로 확인합니다.
+- **최신 순서 기준**: Task 에 기록된 `created_at` 과 `completed_at` 만 사용하며 Task id 순서는 쓰지 않습니다. 같은 브랜치 리뷰의 최신 순서를 기록값으로 가릴 수 없으면 `review_recency_undetermined` 사유로 병합하지 않습니다.
+- **최신 리뷰가 통과가 아닐 때**: 최신 리뷰가 fail, 진행 중, 중지, 보고 없음이면 앞선 pass 로 병합하지 않습니다. 밀려난 pass 리뷰는 `newer_review_fail`, `newer_review_in_progress`, `newer_review_stopped`, `newer_review_report_missing`, `newer_review_pass` 중 해당 사유와 `latest_review_task_id` 를 결과 JSON `skipped` 에 남깁니다. 최신 리뷰가 진행 중이거나 중지된 경우에도 각각 `review_in_progress`, `review_stopped` 사유를 남깁니다.
+- **중복 병합 방지**: 같은 브랜치의 pass 리뷰가 여러 건이어도 최신 리뷰 하나만 후보가 되어 병합 체인에 브랜치가 한 번만 넘어갑니다. 옛 fail 뒤 최신 pass 이면 최신 pass 로 정상 병합합니다.

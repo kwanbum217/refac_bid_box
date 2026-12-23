@@ -1819,12 +1819,12 @@ def _send_state_notification(
     return [notice] if notice is not None else []
 
 
-def _collect_reviews(
+def _collect_review_entries(
     repo: Path,
     tasks: list[dict[str, Any]],
     worktrees: list[Path],
 ) -> list[dict[str, Any]]:
-    reviews: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
     for task in tasks:
         task_id = str(task.get("id") or "")
         capsule_file = find_capsule_file(repo, task, worktrees)
@@ -1853,11 +1853,28 @@ def _collect_reviews(
                 report_data = json.loads(report_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 report_data = None
-        verdict, violations = evaluate_review(capsule_text, report_data)
-        completed_at = str(task.get("completed_at") or task.get("created_at") or "")
-        reviews.append(
+        status = str(task.get("status") or "").strip().lower()
+        completed = status in COMPLETED_STATUSES
+        if completed:
+            verdict, violations = evaluate_review(capsule_text, report_data)
+            state = "completed"
+        elif _is_in_progress(task):
+            verdict, violations = "in_progress", []
+            state = "in_progress"
+        else:
+            verdict, violations = "stopped", []
+            state = "stopped"
+        created_at = str(task.get("created_at") or "")
+        raw_completed_at = str(task.get("completed_at") or "")
+        completed_at = raw_completed_at or created_at
+        entries.append(
             {
                 "task_id": task_id,
+                "status": status or None,
+                "state": state,
+                "completed": completed,
+                "created_at": created_at,
+                "raw_completed_at": raw_completed_at,
                 "completed_at": completed_at,
                 "sort_key": (_parse_ts(completed_at), task_id),
                 "capsule_file": str(capsule_file) if capsule_file else None,
@@ -1870,8 +1887,124 @@ def _collect_reviews(
                 "report_data": report_data,
             }
         )
+    return entries
+
+
+def _collect_reviews(
+    repo: Path,
+    tasks: list[dict[str, Any]],
+    worktrees: list[Path],
+) -> list[dict[str, Any]]:
+    reviews = [
+        entry for entry in _collect_review_entries(repo, tasks, worktrees) if entry["completed"]
+    ]
     reviews.sort(key=lambda item: (item["sort_key"], item["task_id"]))
     return reviews
+
+
+def _review_branch_key(
+    repo: Path,
+    review: dict[str, Any],
+    tasks_by_id: dict[str, dict[str, Any]],
+    worktrees: list[Path],
+    branch_lookup: Any,
+    base: str,
+) -> str | None:
+    target_id = str(review.get("target_task_id") or "")
+    branch = None
+    if target_id:
+        target = tasks_by_id.get(target_id)
+        if target is not None:
+            report, _, _ = _builder_report(repo, target, worktrees)
+            if report is not None:
+                branch = _report_branch(report, base)
+        if not branch:
+            branch = branch_lookup(target_id)
+    if not branch:
+        branch = _reviewed_branch(review.get("report_data"), base)
+    return branch or None
+
+
+def _newest_review(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if len(entries) <= 1:
+        return entries[0] if entries else None
+    created = [_parse_ts(entry.get("created_at")) for entry in entries]
+    completed = [_parse_ts(entry.get("raw_completed_at")) for entry in entries]
+    if all(value > 0 for value in created):
+        if len(set(created)) == len(entries):
+            return entries[max(range(len(entries)), key=lambda index: created[index])]
+        if all(value > 0 for value in completed):
+            keys = list(zip(created, completed, strict=True))
+            if len(set(keys)) == len(entries):
+                return entries[max(range(len(entries)), key=lambda index: keys[index])]
+        return None
+    if all(value > 0 for value in completed) and len(set(completed)) == len(entries):
+        return entries[max(range(len(entries)), key=lambda index: completed[index])]
+    return None
+
+
+def _displaced_review_reason(latest: dict[str, Any]) -> str:
+    state = latest.get("state")
+    if state == "in_progress":
+        return "newer_review_in_progress"
+    if state == "stopped":
+        return "newer_review_stopped"
+    verdict = str(latest.get("verdict") or "")
+    if verdict == "pass":
+        return "newer_review_pass"
+    if verdict == "fail":
+        return "newer_review_fail"
+    if verdict == "unknown" or latest.get("report_data") is None:
+        return "newer_review_report_missing"
+    return f"newer_review_{verdict or 'unknown'}"
+
+
+def _latest_review_decisions(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_branch: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        branch = entry.get("branch_key")
+        if not branch:
+            continue
+        by_branch.setdefault(str(branch), []).append(entry)
+    decisions: dict[str, dict[str, Any]] = {}
+    for group in by_branch.values():
+        if len(group) == 1:
+            entry = group[0]
+            decisions[entry["task_id"]] = {
+                "status": "latest",
+                "latest_task_id": entry["task_id"],
+                "latest_state": entry.get("state"),
+                "latest_verdict": entry.get("verdict"),
+            }
+            continue
+        latest = _newest_review(group)
+        if latest is None:
+            for entry in group:
+                decisions[entry["task_id"]] = {
+                    "status": "undetermined",
+                    "latest_task_id": None,
+                    "latest_state": "undetermined",
+                    "latest_verdict": None,
+                }
+            continue
+        displaced_reason = _displaced_review_reason(latest)
+        for entry in group:
+            if entry is latest:
+                decisions[entry["task_id"]] = {
+                    "status": "latest",
+                    "latest_task_id": entry["task_id"],
+                    "latest_state": entry.get("state"),
+                    "latest_verdict": entry.get("verdict"),
+                }
+            else:
+                decisions[entry["task_id"]] = {
+                    "status": "displaced",
+                    "latest_task_id": latest["task_id"],
+                    "latest_state": latest.get("state"),
+                    "latest_verdict": latest.get("verdict"),
+                    "displaced_reason": displaced_reason,
+                }
+    return decisions
 
 
 def _result_path(repo: Path) -> Path:
@@ -2001,11 +2134,6 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
         db_path = Path(args.orca_db).expanduser()
         all_tasks = _tasks(db_path, args.run_id)
-        tasks = [
-            task
-            for task in all_tasks
-            if str(task.get("status") or "").strip().lower() in COMPLETED_STATUSES
-        ]
         tasks_by_id = {str(task.get("id") or ""): task for task in all_tasks}
         worktrees = worktree_paths(repo)
         meta = _task_meta(repo, all_tasks, worktrees)
@@ -2013,13 +2141,22 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         warnings: list[dict[str, Any]] = []
         lineage_maps = _lineage_maps(tasks_by_id, meta, branch_lookup, warnings)
         payload["warnings"] = warnings
-        reviews = _collect_reviews(repo, tasks, worktrees)
-
-        review_rows: list[dict[str, Any]] = []
-        for review in reviews:
+        all_reviews = _collect_review_entries(repo, all_tasks, worktrees)
+        for review in all_reviews:
             target_id = review.get("target_task_id") or ""
             root_id = lineage_maps["roots"].get(target_id, "") if target_id else ""
             review["root_builder_task_id"] = root_id or None
+            review["branch_key"] = _review_branch_key(
+                repo, review, tasks_by_id, worktrees, branch_lookup, args.base
+            )
+        reviews = sorted(
+            [review for review in all_reviews if review["completed"]],
+            key=lambda item: (item["sort_key"], item["task_id"]),
+        )
+        review_decisions = _latest_review_decisions(all_reviews)
+
+        review_rows: list[dict[str, Any]] = []
+        for review in reviews:
             review_rows.append(
                 {
                     "task_id": review["task_id"],
@@ -2032,19 +2169,64 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             )
         payload["reviews"] = review_rows
 
+        for review in all_reviews:
+            if review["completed"]:
+                continue
+            decision = review_decisions.get(review["task_id"]) or {}
+            if decision.get("status") != "latest":
+                continue
+            reason = "review_in_progress" if review["state"] == "in_progress" else "review_stopped"
+            payload["skipped"].append(
+                {
+                    "review_task_id": review["task_id"],
+                    "branch": review.get("branch_key"),
+                    "reason": reason,
+                    "detail": f"최신 리뷰 상태: {review.get('status') or 'unknown'}",
+                }
+            )
+
         attempted_merge = False
         stopped_on_failure = False
         pending_merges: list[dict[str, Any]] = []
         for review in reviews:
-            if review["verdict"] != "pass":
+            decision = review_decisions.get(review["task_id"]) or {}
+            decision_status = decision.get("status")
+            if decision_status == "undetermined" and review["verdict"] == "pass":
                 payload["skipped"].append(
                     {
                         "review_task_id": review["task_id"],
-                        "branch": None,
-                        "reason": review_skip_reason(review["verdict"], review["violations"]),
-                        "detail": review["violations"][0] if review["violations"] else None,
+                        "branch": review.get("branch_key"),
+                        "reason": "review_recency_undetermined",
+                        "detail": (
+                            "같은 브랜치 리뷰의 최신 순서를 기록된 시각으로 "
+                            "정할 수 없어 병합하지 않습니다."
+                        ),
                     }
                 )
+                continue
+            if decision_status == "displaced" and review["verdict"] == "pass":
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review["task_id"],
+                        "branch": review.get("branch_key"),
+                        "reason": decision.get("displaced_reason") or "newer_review",
+                        "latest_review_task_id": decision.get("latest_task_id"),
+                    }
+                )
+                continue
+            if review["verdict"] != "pass":
+                skipped_entry: dict[str, Any] = {
+                    "review_task_id": review["task_id"],
+                    "branch": None,
+                    "reason": review_skip_reason(review["verdict"], review["violations"]),
+                    "detail": review["violations"][0] if review["violations"] else None,
+                }
+                if decision_status == "displaced":
+                    skipped_entry["latest_review_task_id"] = decision.get("latest_task_id")
+                    skipped_entry["superseded_by_newer_review"] = True
+                elif decision_status == "undetermined":
+                    skipped_entry["review_recency_undetermined"] = True
+                payload["skipped"].append(skipped_entry)
                 continue
             review_id = review["task_id"]
             target_id = review.get("target_task_id") or ""
@@ -2062,22 +2244,25 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             }
             payload["candidates"].append(candidate)
 
+            review_stamp = _parse_ts(review["completed_at"])
             newer_fail = [
                 other
                 for other in reviews
                 if other["task_id"] != review_id
                 and other.get("root_builder_task_id") == root_id
-                and other["sort_key"] > review["sort_key"]
                 and other["verdict"] == "fail"
+                and review_stamp > 0
+                and _parse_ts(other["completed_at"]) > review_stamp
             ]
             if newer_fail:
                 candidate["reason"] = "newer_review_fail"
                 payload["skipped"].append(
                     {
                         "review_task_id": review_id,
-                        "branch": None,
+                        "branch": review.get("branch_key"),
                         "reason": "newer_review_fail",
                         "newer_review_task_id": newer_fail[-1]["task_id"],
+                        "latest_review_task_id": newer_fail[-1]["task_id"],
                     }
                 )
                 continue
