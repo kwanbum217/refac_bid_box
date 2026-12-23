@@ -33,6 +33,7 @@ from src.app.services.method_reclass_store import lookup_method_reclassification
 from src.app.services.prediction_applicability import prediction_not_applicable
 from src.ml import promotion
 from src.ml.dataset import MAX_WINNING_RATE, MIN_WINNING_RATE
+from src.ml.floor_excess_model import suppress_core4_floor_selection
 from src.ml.model_integrity import write_manifest
 from src.ml.model_registry import (
     DEFAULT_RATIO_MAX,
@@ -333,11 +334,12 @@ def _call_predict_price_api(session: Any, bid_id: int, model_id: str) -> dict[st
     from src.app.schemas.predictions import PredictPriceRequest
 
     try:
-        response = predict_price_api(
-            PredictPriceRequest(bid_id=int(bid_id), user_price="0", selected_model=model_id),
-            _predict_request(),
-            db=session,
-        )
+        with suppress_core4_floor_selection():
+            response = predict_price_api(
+                PredictPriceRequest(bid_id=int(bid_id), user_price="0", selected_model=model_id),
+                _predict_request(),
+                db=session,
+            )
     except Exception:
         return None
     if response.prediction_rate is None:
@@ -428,8 +430,9 @@ def build_paired_frame(
         override = overrides_by_bid.get(bid_id) if overrides_by_bid else None
         token = _ACTIVE_ASOF_OVERRIDES.set(override)
         try:
-            base_result = predict_fn(session, bid_id, base_id)
-            challenger_result = predict_fn(session, bid_id, challenger_id)
+            with suppress_core4_floor_selection():
+                base_result = predict_fn(session, bid_id, base_id)
+                challenger_result = predict_fn(session, bid_id, challenger_id)
         finally:
             _ACTIVE_ASOF_OVERRIDES.reset(token)
         if base_result is None or challenger_result is None:
@@ -2213,7 +2216,8 @@ def _legacy_smoke_failed_bids(
                 return set()
             for bid_id in sorted(bid_ids):
                 try:
-                    response = predictor(session, bid_id, legacy_id)
+                    with suppress_core4_floor_selection():
+                        response = predictor(session, bid_id, legacy_id)
                 except Exception:
                     failed.add(bid_id)
                     continue
@@ -2349,7 +2353,8 @@ def _promote_and_verify(
     smoke_failures: list[tuple[int, str, Any]] = []
     for bid_id in smoke_bids:
         try:
-            response = predictor(session, bid_id, model_name)
+            with suppress_core4_floor_selection():
+                response = predictor(session, bid_id, model_name)
         except Exception as exc:
             return _rollback_now(
                 "smoke:predict_exception",

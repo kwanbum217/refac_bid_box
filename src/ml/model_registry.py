@@ -20,7 +20,7 @@ from src.ml.features import (
     prepare_input_frame,
     unservable_features,
 )
-from src.ml.floor_excess_model import FloorExcessModelWrapper
+from src.ml.floor_excess_model import FloorExcessModelWrapper, visible_registry_models
 from src.ml.model_wrappers import (
     BaseModelWrapper,
     EnsembleV25Wrapper,
@@ -524,7 +524,7 @@ class ModelRegistry:
     def list_models_info(cls):
         cls._sync_registry()
         ordered = sorted(
-            cls._models.items(),
+            visible_registry_models(cls._models.items()),
             key=lambda item: (item[0] != "v25", item[0]),
         )
         return [

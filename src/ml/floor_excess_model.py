@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import contextvars
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -28,6 +30,29 @@ CORE4_FLOOR_APPLICABLE_KEY = "_servc_core4_floor_applicable"
 CORE4_FLOOR_FEATURE = "lwlt_rate"
 CORE4_FLOOR_MIN_EXCESS = 0.001
 CORE4_FLOOR_INTERVAL_METHOD = FLOOR_EXCESS_INTERVAL_METHOD
+
+_CORE4_FLOOR_SELECTION_SUPPRESSED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "core4_floor_selection_suppressed", default=False
+)
+
+
+@contextmanager
+def suppress_core4_floor_selection() -> Iterator[None]:
+    """기존 모델을 직접 지정해 평가하는 동안만 기본 모델 치환을 끕니다."""
+    token = _CORE4_FLOOR_SELECTION_SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _CORE4_FLOOR_SELECTION_SUPPRESSED.reset(token)
+
+
+def visible_registry_models(items):
+    """스위치가 꺼져 있으면 사용자 모델 목록에서 코어4 하한율 모델을 숨깁니다."""
+    from src.app.core import config
+
+    if config.ML_CORE4_FLOOR_MODEL_ENABLED:
+        return list(items)
+    return [item for item in items if item[0] != CORE4_FLOOR_MODEL_ID]
 
 
 def core4_industry_codes() -> tuple[str, ...]:
@@ -110,6 +135,8 @@ def select_model_for_features(
     features_dict: Mapping[str, Any] | None,
 ) -> str:
     """플래그를 읽어 대상 공고의 기본 모델 요청만 새 모델로 바꿉니다."""
+    if _CORE4_FLOOR_SELECTION_SUPPRESSED.get():
+        return requested_model_id
     from src.app.core import config
 
     return resolve_model_for_features(

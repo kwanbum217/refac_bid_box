@@ -62,6 +62,8 @@ services:
       # freeze 로 되돌려 버리므로 끌 수단이 없어집니다.
       # batch-disable 은 기각됐으니 운영에 쓰지 마십시오(기본보다 꼬리가 나쁩니다).
       - PREDICTION_GC_MODE=${PREDICTION_GC_MODE-freeze}
+      # 코어4 하한율 초과분 모델 스위치입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘겨야 켜집니다.
+      - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}
       - LATENCY_SEGMENT_LOGGING=${LATENCY_SEGMENT_LOGGING:-false}
       - NGRAM_PREFILTER_ENABLED=${NGRAM_PREFILTER_ENABLED:-false}
       # 등급확인서 PDF 추출 API 토글입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘겨야 켜집니다.
@@ -198,6 +200,8 @@ services:
       - ML_WEEKLY_RETRAIN_ENABLED=true
       - ML_WEEKLY_RETRAIN_CATEGORIES=Servc
       - ML_AUTO_PROMOTION_ENABLED=${ML_AUTO_PROMOTION_ENABLED:-false}
+      # 코어4 하한율 초과분 모델 스위치입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘겨야 켜집니다.
+      - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}
       # Arq cron 은 워커의 로컬 시간을 사용하므로 운영 문서의 02:00을 KST로 고정합니다.
       - TZ=Asia/Seoul
     extra_hosts:

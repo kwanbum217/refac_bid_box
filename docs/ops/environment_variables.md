@@ -248,6 +248,7 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `ML_WEEKLY_RETRAIN_CATEGORIES` | 아니오 | (없음) | 주간 재학습 대상 카테고리 (콤마 구분). 비면 전체 카테고리입니다 |
 | `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` | 아니오 | `7` | 직전 재학습 이후 새 낙찰 표본이 없거나 최근 개찰일이 이 일수보다 오래되면 재학습을 건너뜁니다 |
 | `ML_DRIFT_AUTO_RETRAIN_ENABLED` | 아니오 | `false` | 드리프트 감지 시 다음 주를 기다리지 않고 재학습 작업을 큐에 요청할지 여부. 기본 꺼짐 |
+| `ML_CORE4_FLOOR_MODEL_ENABLED` | 아니오 | `false` | 4개 업종·하한율 보유 용역 공고의 기본 예측을 `servc_core4_floor_v1`(하한율 초과분 모델)로 보낼지 여부. 꺼져 있으면 모델 목록·예측 응답·질의 횟수가 이전과 같습니다. 개발·운영 compose app·worker 가 기본 false 로 전달하며 `.env.example` 은 주석 처리된 예시만 둡니다 |
 | `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` | 아니오 | `3` | 드리프트 재학습 요청을 억제하는 최소 재학습 간격(일) |
 | `MLOPS_WEBHOOK_URL` | 아니오 | (없음) | 재학습 실패·승격 권고를 보낼 **Slack Incoming Webhook** 주소. 비면 알림을 보내지 않습니다 |
 | `LATENCY_SEGMENT_LOGGING` | 아니오 | `false` | 구간별 지연 구조화 로그 활성화. 진단 전용이며 정식 레이턴시 게이트에서는 기본 끔 |
@@ -335,6 +336,7 @@ OCR 은 `rapidocr`(onnxruntime)로 로컬에서만 수행합니다. 인식 모�
 | `OPENG_RESULT_COLLECTION_ENABLED` | `false` | `false` | 동일. 운영자가 `.env` 로 켜면 두 compose worker 가 전달 |
 | `ML_WEEKLY_RETRAIN_ENABLED` | `true` | `false` | 코드 기본값은 주간 재학습 활성, 개발 예시는 끔 |
 | `ML_AUTO_PROMOTION_ENABLED` | `false` | `false` | 동일. 코드·개발·운영 compose 모두 기본 비활성 |
+| `ML_CORE4_FLOOR_MODEL_ENABLED` | `false` | `# ML_CORE4_FLOOR_MODEL_ENABLED=false`(주석 예시) | 코드·개발·운영 compose 모두 기본 비활성. `.env.example` 은 주석 처리된 예시만 둡니다. 감사 근거는 [코어4 하한율 모델 활성화 감사](core4_floor_activation_audit_20261223.md) |
 | `MEILI_ENABLED` | `false` | `false` | 동일 (명시적 표기) |
 | `CORS_DEV_ALLOW_ALL` | `false` | `false` | 동일. `development` 에서만 효력이 있으며 `staging`·`production` 은 `CORS_ALLOWED_ORIGINS` 명시 필수 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | `http://localhost:4318/v1/traces` | 코드는 비어 있고 예시는 로컬 수집기를 가리킵니다. 컨테이너에서는 서비스명 `otel-collector` 를 써야 합니다 |
