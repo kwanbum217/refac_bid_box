@@ -235,6 +235,54 @@ def _read_training_frame_compact(
     return result
 
 
+def _read_training_frame_streamed(
+    db_session: Session,
+    stmt: Any,
+    columns: list[str],
+) -> pd.DataFrame:
+    """기본 읽기 경로도 행 dict 목록을 만들지 않고 열별 목록으로 모읍니다.
+
+    반환 프레임의 열 순서·자료형·값(None 과 NaN 구분)·인덱스가 이전
+    ``pd.DataFrame([dict(row) for row in rows], columns=columns)`` 와 같아야 합니다.
+    반복 문자열은 같은 객체를 다시 써서 행 버퍼의 Python 문자열 객체를 줄이고,
+    서버 커서는 모두 읽은 뒤 finally 에서 닫아 같은 세션의 다음 질의와 충돌하지
+    않게 합니다.
+    """
+    streamed = db_session.execute(stmt.execution_options(stream_results=True)).mappings()
+    result_keys = list(streamed.keys())
+    buffers: dict[str, list[Any]] = {column: [] for column in columns}
+    string_cache: dict[str, str] = {}
+    row_count = 0
+    try:
+        for row in streamed:
+            row_count += 1
+            for column in result_keys:
+                if column not in buffers:
+                    continue
+                value = row[column]
+                if isinstance(value, str):
+                    cached = string_cache.get(value)
+                    if cached is None:
+                        if len(string_cache) >= 8192:
+                            string_cache.clear()
+                        string_cache[value] = value
+                        cached = value
+                    value = cached
+                buffers[column].append(value)
+    finally:
+        streamed.close()
+    if row_count:
+        for column in columns:
+            missing = row_count - len(buffers[column])
+            if missing > 0:
+                buffers[column].extend([float("nan")] * missing)
+        df = pd.DataFrame(buffers, columns=columns)
+    else:
+        df = pd.DataFrame(columns=columns)
+    del buffers, string_cache, streamed
+    return df
+
+
 def build_training_dataset(
     db_session: Session,
     category_code: str,
@@ -339,10 +387,7 @@ def build_training_dataset(
     if compact:
         df = _read_training_frame_compact(db_session, stmt, columns, chunk_size=chunk_size)
     else:
-        # 기본 경로의 반환 계약은 그대로 두고, RowMapping 목록을 통째로 들지 않도록
-        # 스트림에서 dict 목록 하나만 만들어 DataFrame 에 넘깁니다.
-        rows = db_session.execute(stmt).mappings()
-        df = pd.DataFrame([dict(row) for row in rows], columns=list(TRAINING_COLUMNS))
+        df = _read_training_frame_streamed(db_session, stmt, columns)
 
     if df.empty:
         logger.warning(

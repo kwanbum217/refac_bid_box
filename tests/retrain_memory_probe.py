@@ -25,7 +25,7 @@ from src.ml.trainer import ModelTrainer
 
 FAST_HYPERPARAMS = {
     "lightgbm": {"n_estimators": 8},
-    "catboost": {"iterations": 8},
+    "catboost": {"iterations": 8, "allow_writing_files": False},
     "lightgbm_quantile": {"n_estimators": 8},
 }
 
@@ -168,7 +168,7 @@ def _trainer_result(rows: int, *, fast: bool, n_folds: int, trace: bool) -> dict
     return result
 
 
-def _dataset_result(rows: int, *, fast: bool) -> dict[str, object]:
+def _dataset_result(rows: int, *, compact: bool) -> dict[str, object]:
     from src.ml.dataset import build_training_dataset
 
     columns = list(_dataset_columns())
@@ -204,6 +204,12 @@ def _dataset_result(rows: int, *, fast: bool) -> dict[str, object]:
             for values in self._data.itertuples(index=False, name=None):
                 yield _Row(values, positions)
 
+        def mappings(self):
+            return self
+
+        def all(self):
+            return list(self)
+
         def close(self):
             return None
 
@@ -224,14 +230,14 @@ def _dataset_result(rows: int, *, fast: bool) -> dict[str, object]:
             category_code="Servc",
             output_dir=Path(out_dir),
             require_announcement=False,
-            compact=fast,
+            compact=compact,
             persist=False,
         )
     elapsed = round(time.time() - started, 2)
     result: dict[str, object] = {
         "mode": "dataset",
         "rows": rows,
-        "compact": fast,
+        "compact": compact,
         "elapsed_s": elapsed,
         "output_rows": len(df),
         "input_mb": round(input_mb, 1),
@@ -248,10 +254,16 @@ def _dataset_columns() -> tuple[str, ...]:
 
 
 def run(
-    rows: int, *, fast: bool, n_folds: int, trace: bool, mode: str = "trainer"
+    rows: int,
+    *,
+    fast: bool,
+    n_folds: int,
+    trace: bool,
+    mode: str = "trainer",
+    compact: bool = False,
 ) -> dict[str, object]:
     if mode == "dataset":
-        return _dataset_result(rows, fast=fast)
+        return _dataset_result(rows, compact=compact)
     return _trainer_result(rows, fast=fast, n_folds=n_folds, trace=trace)
 
 
@@ -262,6 +274,7 @@ def main() -> None:
     parser.add_argument("--n-folds", type=int, default=3)
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--mode", choices=["trainer", "dataset"], default="trainer")
+    parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -271,6 +284,7 @@ def main() -> None:
                 n_folds=args.n_folds,
                 trace=args.trace,
                 mode=args.mode,
+                compact=args.compact,
             ),
             ensure_ascii=False,
         )

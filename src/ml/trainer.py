@@ -341,19 +341,15 @@ def _build_feature_frame_reduced_chunked(
         del records
         if features_list and not original_columns:
             original_columns = list(features_list[0].keys())
-        chunk = pd.DataFrame(
-            {column: [row.get(column) for row in features_list] for column in feature_columns}
-        )
-        del features_list
         for column in feature_columns:
-            pieces[column].append(chunk[column].reset_index(drop=True).copy())
-        del chunk
+            pieces[column].append(_feature_column_series(features_list, column))
+        del features_list
 
     if total_rows == 0:
         return pd.DataFrame(columns=feature_columns), original_columns
     result = pd.DataFrame(index=pd.RangeIndex(total_rows))
     for column in feature_columns:
-        result[column] = pd.concat(pieces.pop(column), ignore_index=True)
+        result[column] = _concat_series_stable(column, pieces.pop(column))
     return result, original_columns
 
 
@@ -373,6 +369,34 @@ def _apply_categorical_dtypes_inplace(
     return df_feat
 
 
+def _feature_column_series(features_list: list[dict[str, Any]], column: str) -> pd.Series:
+    """묶음 하나의 특징 열을 원래 값 구분을 보존하는 Series 로 만듭니다.
+
+    전부 None, 정수/실수 혼합, 문자열+None 처럼 묶음별 자료형이 갈리는 값은
+    object 로 원본 객체를 그대로 보관해, 합칠 때 전체 열 기준 추론과 같아지게 합니다.
+    """
+    values = [row.get(column) for row in features_list]
+    types = {type(value) for value in values}
+    if len(types) == 1 and next(iter(types)) in {float, int, str, bool}:
+        return pd.Series(values)
+    return pd.Series(values, dtype=object)
+
+
+def _concat_series_stable(column: str, pieces: list[pd.Series]) -> pd.Series:
+    """청크별 자료형이 갈려도 전체 열 기준 추론 결과와 같게 합칩니다.
+
+    전부 None 인 묶음(object)과 숫자 묶음(int/float), 문자열+None 묶음이 이어지면
+    pandas concat 은 object 로 뭉쳐 전체 표본을 한 번에 만들 때와 dtype 이 달라집니다.
+    """
+    dtypes = {series.dtype for series in pieces}
+    if len(dtypes) == 1 and str(next(iter(dtypes))) != "object":
+        return pd.concat(pieces, ignore_index=True)
+    values: list[Any] = []
+    for series in pieces:
+        values.extend(series.tolist())
+    return pd.DataFrame({column: values})[column]
+
+
 def _build_feature_frame_chunked(df: pd.DataFrame) -> pd.DataFrame:
     """특징 구축을 청크로 나눠 처리합니다.
 
@@ -384,11 +408,28 @@ def _build_feature_frame_chunked(df: pd.DataFrame) -> pd.DataFrame:
     for start in range(0, len(df), FEATURE_CHUNK_ROWS):
         records = df.iloc[start : start + FEATURE_CHUNK_ROWS].to_dict(orient="records")
         features_list = build_feature_frame(records)
-        frames.append(pd.DataFrame(features_list))
+        if features_list:
+            columns = list(features_list[0].keys())
+            frames.append(
+                pd.DataFrame(
+                    {column: _feature_column_series(features_list, column) for column in columns},
+                    columns=columns,
+                )
+            )
         del records, features_list
     if not frames:
         return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
+    return _assemble_feature_columns(frames, list(frames[0].columns))
+
+
+def _assemble_feature_columns(frames: list[pd.DataFrame], columns: list[str]) -> pd.DataFrame:
+    total_rows = sum(len(frame) for frame in frames)
+    result = pd.DataFrame(index=pd.RangeIndex(total_rows))
+    for column in columns:
+        pieces = [frame.pop(column) for frame in frames]
+        result[column] = _concat_series_stable(column, pieces)
+        del pieces
+    return result
 
 
 def _collect_category_levels_chunked(df: pd.DataFrame) -> dict[str, list[str]]:

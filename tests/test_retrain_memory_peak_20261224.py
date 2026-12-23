@@ -294,7 +294,7 @@ def test_predictions_metrics_metadata_and_baseline_match_legacy(tmp_path, monkey
 def test_synthetic_peak_increase_is_at_least_30_percent_lower():
     """합성 3만행 표본의 최고 메모리 증가분이 기준 코드보다 30% 이상 작아야 합니다.
 
-    같은 측정기에서 기준 코드는 540.1 MB, 브랜치 코드는 347.2 MB 였습니다.
+    같은 측정기에서 기준 코드는 535.7 MB, 브랜치 코드는 343.0 MB 였습니다.
     """
     import json
     import subprocess
@@ -313,3 +313,287 @@ def test_synthetic_peak_increase_is_at_least_30_percent_lower():
     )
     result = json.loads(completed.stdout.strip().splitlines()[-1])
     assert result["peak_increase_mb"] <= 430.0, result
+
+
+def test_chunked_feature_frame_preserves_whole_column_dtypes(monkeypatch):
+    """묶음별 자료형이 갈려도 전체 열 기준 추론과 dtype·값이 같아야 합니다."""
+    import src.ml.trainer as trainer_module
+    from src.ml.trainer import _build_feature_frame_chunked
+
+    monkeypatch.setattr(trainer_module, "FEATURE_CHUNK_ROWS", 20)
+    raw = _frame(rows=240)
+    raw["row_tag"] = range(len(raw))
+    original_build = trainer_module.build_feature_frame
+
+    def shaped(records):
+        features = original_build(records)
+        for record, feature in zip(records, features, strict=True):
+            tag = record["row_tag"]
+            if tag < 20:
+                feature["tech_ablt_evl_rt"] = None
+            elif tag < 40:
+                feature["tech_ablt_evl_rt"] = tag
+            elif tag < 60:
+                feature["tech_ablt_evl_rt"] = tag + 0.5
+            else:
+                feature["tech_ablt_evl_rt"] = 80.0
+
+            if tag < 20:
+                feature["lrg_clsfc_nm"] = None
+            elif tag < 40:
+                feature["lrg_clsfc_nm"] = tag % 7
+            elif tag < 60:
+                feature["lrg_clsfc_nm"] = tag + 0.25
+            elif tag < 80:
+                feature["lrg_clsfc_nm"] = None if tag % 2 else "청소"
+            else:
+                feature["lrg_clsfc_nm"] = "경비" if tag % 3 else None
+
+            if tag < 20:
+                feature["srvce_div_nm"] = None
+            elif tag < 60:
+                feature["srvce_div_nm"] = None if tag % 2 else "기술용역"
+            else:
+                feature["srvce_div_nm"] = "일반용역"
+        return features
+
+    monkeypatch.setattr(trainer_module, "build_feature_frame", shaped)
+    batch = pd.DataFrame(shaped(raw.to_dict(orient="records")))
+    chunked = _build_feature_frame_chunked(raw)
+    assert_frame_equal(chunked, batch, check_exact=True, check_dtype=True)
+
+
+def test_training_reduced_frame_preserves_mixed_dtype_chunks(tmp_path, monkeypatch):
+    """학습이 쓰는 축소 특징 프레임도 작은 묶음에서 dtype·값이 유지됩니다."""
+    import src.ml.trainer as trainer_module
+    from src.ml.training_config import training_features_for_category
+
+    monkeypatch.setattr(trainer_module, "FEATURE_CHUNK_ROWS", 20)
+    raw = _frame(rows=240)
+    raw["row_tag"] = range(len(raw))
+    feature_columns = list(training_features_for_category(None))
+    original_build = trainer_module.build_feature_frame
+
+    def shaped(records):
+        features = original_build(records)
+        for record, feature in zip(records, features, strict=True):
+            tag = record["row_tag"]
+            if tag < 20:
+                feature["lrg_clsfc_nm"] = None
+            elif tag < 40:
+                feature["lrg_clsfc_nm"] = tag % 7
+            elif tag < 60:
+                feature["lrg_clsfc_nm"] = tag + 0.25
+            elif tag < 80:
+                feature["lrg_clsfc_nm"] = None if tag % 2 else "청소"
+            else:
+                feature["lrg_clsfc_nm"] = "경비" if tag % 3 else None
+        return features
+
+    monkeypatch.setattr(trainer_module, "build_feature_frame", shaped)
+    from src.ml.institution_history import attach_institution_history
+    from src.ml.repeat_history import attach_repeat_history
+
+    attached = attach_repeat_history(attach_institution_history(raw.copy()))
+    expected = pd.DataFrame(shaped(attached.to_dict(orient="records")))[feature_columns]
+    captured: dict[str, pd.DataFrame] = {}
+    original_collect = trainer_module._collect_category_levels_chunked
+
+    def spy_collect(df, *args, **kwargs):
+        captured["df"] = df.copy()
+        return original_collect(df, *args, **kwargs)
+
+    monkeypatch.setattr(trainer_module, "_collect_category_levels_chunked", spy_collect)
+
+    ModelTrainer(registry_dir=str(tmp_path)).train_and_register(
+        raw, hyperparams=_fast_hyperparams(), n_folds=3
+    )
+
+    assert_frame_equal(captured["df"], expected, check_exact=True, check_dtype=True)
+
+
+def _legacy_dataset_frame(rows: list[dict], columns: list[str]) -> pd.DataFrame:
+    from src.ml.dataset import (
+        MAX_PRESMPT_PRCE,
+        MAX_WINNING_RATE,
+        MIN_PRESMPT_PRCE,
+        MIN_WINNING_RATE,
+    )
+
+    df = pd.DataFrame([dict(row) for row in rows], columns=columns)
+    df["winning_rate"] = pd.to_numeric(df["winning_rate"], errors="coerce")
+    df = df[df["winning_rate"].between(MIN_WINNING_RATE, MAX_WINNING_RATE)]
+    df = df.dropna(subset=["sucsf_bid_amt", "winning_rate"])
+    df["presmpt_prce"] = pd.to_numeric(df["presmpt_prce"], errors="coerce")
+    df = df[df["presmpt_prce"].between(MIN_PRESMPT_PRCE, MAX_PRESMPT_PRCE)]
+    for column in ("lwlt_rate", "tech_ablt_evl_rt", "bid_prce_evl_rt"):
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    for column in ("tot_prdprc_num", "drwt_prdprc_num"):
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    df.loc[df["lwlt_rate"] == 0, "lwlt_rate"] = pd.NA
+    return df
+
+
+def test_default_dataset_matches_legacy_frame_parquet_and_closes_cursor(tmp_path):
+    """기본 경로가 이전 dict 목록 방식과 프레임·parquet·커서 정리를 같게 합니다."""
+    import numpy as np
+
+    from src.ml.dataset import TRAINING_COLUMNS, build_training_dataset
+
+    columns = list(TRAINING_COLUMNS)
+    rows: list[dict] = []
+    for index in range(24):
+        row = dict.fromkeys(columns)
+        row.update(
+            {
+                "bid_ntce_no": f"S{index:06d}",
+                "bid_ntce_nm": f"용역 {index}",
+                "ntce_instt_nm": None if index % 4 == 0 else f"기관{index % 3}",
+                "dminstt_nm": None if index % 7 == 0 else f"기관{index % 5}",
+                "category": "Servc",
+                "cntrct_mthd_nm": None if index % 3 == 0 else "제한경쟁",
+                "ntce_kind_nm": "등록공고",
+                "bid_methd_nm": "전자입찰",
+                "presmpt_prce": 110_000_000 + index * 1_000,
+                "base_amount": 105_000_000 + index * 1_000,
+                "bid_ntce_dt": f"2024-01-{index % 20 + 1:02d} 09:00:00",
+                "bid_clse_dt": f"2024-02-{index % 20 + 1:02d} 09:00:00",
+                "openg_dt": f"2024-03-{index % 20 + 1:02d} 09:00:00",
+                "sucsf_bid_amt": None if index == 23 else 100_000_000 + index * 1_000,
+                "winning_rate": 88.0 + index * 0.1,
+                "lwlt_rate": None if index % 5 == 0 else (0.0 if index % 6 == 0 else 87.7),
+                "prearng_mthd": None if index % 2 else "복수예가",
+                "sucsfbid_mthd_nm": "적격심사",
+                "srvce_div_nm": None if index % 8 == 0 else "기술용역",
+                "lrg_clsfc_nm": "청소",
+                "mid_clsfc_nm": None,
+                "clsfc_nm": "소분류",
+                "intrbid_yn": "N",
+                "ppsw_gnrl_srvce_yn": "N",
+                "tech_ablt_evl_rt": None if index % 3 == 0 else (90 if index % 2 else 90.5),
+                "bid_prce_evl_rt": None if index % 4 == 0 else 10.0,
+                "tot_prdprc_num": np.nan if index % 5 == 0 else 15,
+                "drwt_prdprc_num": 4,
+            }
+        )
+        rows.append(row)
+
+    class _Row:
+        def __init__(self, values):
+            self._values = values
+
+        def keys(self):
+            return columns
+
+        def __getitem__(self, key):
+            return self._values[key]
+
+    class _Result:
+        def __init__(self, data, session):
+            self._data = data
+            self._session = session
+            self.open = False
+            self.closed = False
+
+        def keys(self):
+            return columns
+
+        def mappings(self):
+            self.open = True
+            self._session.open_results.add(self)
+            return self
+
+        def __iter__(self):
+            return iter(_Row(row) for row in self._data)
+
+        def all(self):
+            return list(self)
+
+        def close(self):
+            self.open = False
+            self.closed = True
+            self._session.open_results.discard(self)
+
+    class _Session:
+        def __init__(self, data):
+            self._data = data
+            self.open_results: set[_Result] = set()
+            self.results: list[_Result] = []
+
+        def execute(self, stmt):
+            if self.open_results:
+                raise RuntimeError("이전 서버 커서가 닫히지 않았습니다")
+            result = _Result(self._data, self)
+            self.results.append(result)
+            return result
+
+    session = _Session(rows)
+    df = build_training_dataset(
+        session,
+        category_code="Servc",
+        output_dir=tmp_path,
+        require_announcement=False,
+        persist=True,
+    )
+    expected = _legacy_dataset_frame(rows, columns)
+    assert_frame_equal(df, expected, check_exact=True, check_dtype=True)
+    parquet_path = tmp_path / "dataset_Servc.parquet"
+    assert parquet_path.exists()
+    assert_frame_equal(pd.read_parquet(parquet_path), expected, check_exact=True, check_dtype=True)
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_path = legacy_dir / "dataset_Servc.parquet"
+    expected.to_parquet(legacy_path, index=False)
+    assert parquet_path.read_bytes() == legacy_path.read_bytes()
+    assert session.results
+    assert all(result.closed for result in session.results)
+    assert not session.open_results
+    followup = session.execute(object())
+    assert followup.open is False
+
+
+def test_default_dataset_session_can_run_followup_query(isolated_db, tmp_path):
+    """스트림 커서를 닫은 뒤 같은 SQLAlchemy 세션에서 다음 질의가 됩니다."""
+    from datetime import datetime
+
+    from sqlalchemy import text
+
+    from src.app.models.bids import BidAnnouncement, BidResult
+    from src.ml.dataset import build_training_dataset
+
+    base = datetime(2024, 1, 1, 9, 0, 0)
+    isolated_db.add(
+        BidResult(
+            bid_ntce_no="CUR01",
+            bid_ntce_ord="00",
+            category="Servc",
+            bid_ntce_nm="용역 커서",
+            dminstt_nm="기관1",
+            sucsf_bid_amt=100_000_000,
+            sucsf_bid_rate=88.5,
+            rl_openg_dt=base,
+            collected_at=base,
+        )
+    )
+    isolated_db.add(
+        BidAnnouncement(
+            bid_ntce_no="CUR01",
+            bid_ntce_ord="000",
+            category="Servc",
+            bid_ntce_nm="용역 커서",
+            ntce_instt_nm="발주기관1",
+            dminstt_nm="기관1",
+            presmpt_prce=110_000_000,
+            base_amount=105_000_000,
+            bid_ntce_dt=base,
+            bid_clse_dt=base,
+            collected_at=base,
+        )
+    )
+    isolated_db.commit()
+
+    df = build_training_dataset(
+        isolated_db, category_code="Servc", output_dir=tmp_path, persist=False
+    )
+    assert len(df) == 1
+    assert isolated_db.execute(text("SELECT 1")).scalar() == 1
