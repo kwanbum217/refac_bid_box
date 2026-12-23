@@ -39,6 +39,7 @@ from src.tasks.error_payload import summarize_error
 from src.tasks.notifier import (
     notify_empty_training_data,
     notify_retrain_result,
+    notify_retrain_skipped_low_memory,
     notify_retrain_skipped_stale_data,
     notify_task_failure,
 )
@@ -155,6 +156,9 @@ FRESHNESS_SKIP_STATUS = "skipped_freshness"
 FRESHNESS_REASON_NO_NEW = "no_new_bid_results"
 FRESHNESS_REASON_STALE = "stale_bid_results"
 FRESHNESS_REASON_FAILED = "freshness_check_failed"
+MEMORY_SKIP_STATUS = "skipped_memory"
+MEMORY_REASON_LOW = "insufficient_memory"
+PROC_MEMINFO_PATH = "/proc/meminfo"
 
 
 def _isoformat_or_none(value: datetime | None) -> str | None:
@@ -246,6 +250,65 @@ def _assess_retrain_freshness(
         session.close()
 
 
+def _read_available_memory_mb(path: str | None = None) -> int | None:
+    """리눅스 /proc/meminfo 의 MemAvailable 을 MB 단위로 읽습니다.
+
+    파일이 없거나 형식이 다른 환경(macOS, Windows)에서는 None 을 돌려줍니다.
+    """
+    target = path or PROC_MEMINFO_PATH
+    try:
+        text = Path(target).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("MemAvailable:"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            return None
+        try:
+            kb = int(parts[1])
+        except ValueError:
+            return None
+        return kb // 1024
+    return None
+
+
+def _assess_retrain_memory() -> dict[str, Any]:
+    """재학습을 시작하기 전에 VM 전체 가용 메모리가 필요량 이상인지 봅니다.
+
+    설정이 0 이하이거나 MemAvailable 을 읽을 수 없으면 막지 않습니다.
+    정확히 필요량과 같으면 진행합니다.
+    """
+    required_mb = int(settings.ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB)
+    if required_mb <= 0:
+        return {
+            "should_skip": False,
+            "reason": "memory_check_disabled",
+            "available_memory_mb": None,
+            "required_memory_mb": required_mb,
+        }
+    available_mb = _read_available_memory_mb()
+    if available_mb is None:
+        logger.warning(
+            "MemAvailable 을 읽지 못해 재학습 메모리 확인을 건너뜁니다 (필요량 %dMB).",
+            required_mb,
+        )
+        return {
+            "should_skip": False,
+            "reason": "memory_unavailable",
+            "available_memory_mb": None,
+            "required_memory_mb": required_mb,
+        }
+    low = available_mb < required_mb
+    return {
+        "should_skip": low,
+        "reason": MEMORY_REASON_LOW if low else "enough_memory",
+        "available_memory_mb": available_mb,
+        "required_memory_mb": required_mb,
+    }
+
+
 def _build_training_dataset_thread(
     category_code: str,
     output_dir: str,
@@ -332,6 +395,36 @@ async def run_retrain_pipeline_task(
                     "latest_opening_at": freshness["latest_opening_at"],
                     "max_age_days": freshness["max_age_days"],
                 }
+
+        memory = await asyncio.to_thread(_assess_retrain_memory)
+        if memory["should_skip"]:
+            await asyncio.to_thread(
+                _record,
+                trigger_source=trigger_source,
+                champion="",
+                challenger="",
+                status=MEMORY_SKIP_STATUS,
+                summary={
+                    "category": code,
+                    "reason": memory["reason"],
+                    "available_memory_mb": memory["available_memory_mb"],
+                    "required_memory_mb": memory["required_memory_mb"],
+                },
+            )
+            await notify_retrain_skipped_low_memory(
+                trigger_source,
+                code,
+                reason=memory["reason"],
+                available_memory_mb=memory["available_memory_mb"],
+                required_memory_mb=memory["required_memory_mb"],
+            )
+            return {
+                "status": "skipped",
+                "reason": memory["reason"],
+                "category": code,
+                "available_memory_mb": memory["available_memory_mb"],
+                "required_memory_mb": memory["required_memory_mb"],
+            }
 
         df_train = await asyncio.to_thread(
             _build_training_dataset_thread,

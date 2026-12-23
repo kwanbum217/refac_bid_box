@@ -263,6 +263,28 @@ async def notify_retrain_skipped_stale_data(
     )
 
 
+async def notify_retrain_skipped_low_memory(
+    trigger_source: str,
+    category: str | None,
+    *,
+    reason: str,
+    available_memory_mb: int | None,
+    required_memory_mb: int,
+) -> None:
+    """가용 메모리 부족으로 재학습을 시작하지 않았음을 알립니다."""
+    available_text = "알 수 없음" if available_memory_mb is None else f"{available_memory_mb}MB"
+    await notify(
+        "재학습 건너뜀: 가용 메모리 부족",
+        [
+            f"대상 {category or '전체'} / 트리거 {trigger_source}",
+            f"사유 {reason}",
+            f"가용 메모리 {available_text} / 필요 메모리 {required_memory_mb}MB",
+            "메모리를 확보한 뒤 재실행하거나 ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB 를 조정하십시오.",
+        ],
+        level="warning",
+    )
+
+
 async def notify_drift_detected(
     *,
     model_name: str,
