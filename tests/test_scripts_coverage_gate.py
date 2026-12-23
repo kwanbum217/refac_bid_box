@@ -15,6 +15,7 @@ orca_level1_gate, orca_auto_approve, validate_agent_rules, benchmark_provenance)
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -160,6 +161,43 @@ def test_ci_workflow_scripts_coverage_gate_step():
     # 측정만 하고 판정하지 않는 형태를 막기 위해 -m 필터와 fail_under=0 측정 플래그를 확인합니다.
     assert '-m "not data_assets and not e2e"' in orca_gate_run
     assert "--cov-fail-under=0" in orca_gate_run
+
+
+def test_orca_coverage_gate_steps_share_test_list_including_gate13():
+    """모든 orca 개별 커버리지 게이트 스텝이 같은 시험 목록을 쓰고 게이트 13 시험을 포함하는지 검증합니다."""
+    ci_yaml_path = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+    ci_config = yaml.safe_load(ci_yaml_path.read_text(encoding="utf-8"))
+
+    gate_runs = [
+        step.get("run", "")
+        for job in ci_config.get("jobs", {}).values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Run orca scripts individual coverage gate"
+    ]
+    assert len(gate_runs) >= 2, (
+        f"orca 개별 커버리지 게이트 스텝이 복수 job 에 있어야 합니다: {len(gate_runs)}"
+    )
+
+    test_lists = []
+    for run in gate_runs:
+        pytest_lines = [line for line in run.splitlines() if "pytest" in line and "tests/" in line]
+        assert pytest_lines, "커버리지 게이트 스텝에 pytest 시험 목록이 있어야 합니다."
+        files = re.findall(r"tests/[\w./-]+\.py", " ".join(pytest_lines))
+        assert files, "커버리지 게이트 스텝에서 시험 파일 목록을 찾지 못했습니다."
+        test_lists.append(files)
+
+    expected_gate13 = [
+        "tests/test_gate13_hook_recheck_20261223.py",
+        "tests/test_gate13_real_tools_20261223.py",
+    ]
+    for files in test_lists:
+        assert files == test_lists[0], (
+            "orca 개별 커버리지 게이트 스텝의 시험 목록이 서로 달라졌습니다."
+        )
+        for gate13_test in expected_gate13:
+            assert gate13_test in files, (
+                f"orca 개별 커버리지 게이트 스텝에 {gate13_test} 가 없습니다."
+            )
 
 
 def test_coverage_gate_failure_reproduction(tmp_path: Path):
