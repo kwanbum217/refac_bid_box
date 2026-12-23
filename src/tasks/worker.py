@@ -46,6 +46,18 @@ from src.ml.core4_floor_monitor import (
     CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
     core4_floor_coverage_monitor_task,
 )
+from src.ml.core4_prospective import (
+    PREDICTION_HOUR as CORE4_PROSPECTIVE_PREDICTION_HOUR,
+)
+from src.ml.core4_prospective import (
+    PREDICTION_MINUTE as CORE4_PROSPECTIVE_PREDICTION_MINUTE,
+)
+from src.ml.core4_prospective import (
+    SCORING_HOUR as CORE4_PROSPECTIVE_SCORING_HOUR,
+)
+from src.ml.core4_prospective import (
+    SCORING_MINUTE as CORE4_PROSPECTIVE_SCORING_MINUTE,
+)
 from src.tasks.automation_tasks import (
     collect_bids_task,
     manual_full_task,
@@ -90,6 +102,9 @@ from src.tasks.scheduled_tasks import (
     CORE4_FLOOR_RETRAIN_HOUR,
     CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
     CORE4_FLOOR_RETRAIN_MINUTE,
+    CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_PREDICT_TASK_NAME,
+    CORE4_PROSPECTIVE_SCORE_TASK_NAME,
     DRIFT_MONITOR_CATCHUP_JOB_NAME,
     DRIFT_MONITOR_JOB_TIMEOUT_SECONDS,
     HOME_SUMMARY_WARM_JOB_TIMEOUT_SECONDS,
@@ -127,6 +142,8 @@ from src.tasks.scheduled_tasks import (
     compare_stats_snapshot_warm_task,
     copilot_events_purge_task,
     core4_floor_retrain_task,
+    core4_prospective_predict_task,
+    core4_prospective_score_task,
     development_data_refresh_task,
     drift_monitor_task,
     drift_retrain_task,
@@ -474,6 +491,42 @@ def _record_schedule_run(schedule_name: str, outcome: Any, success: bool) -> Non
         logger.warning("스케줄 실행 이력 DB 기록 실패 (무시됨): %s", schedule_name, exc_info=True)
 
 
+def record_schedule_success_with_times(
+    schedule_name: str,
+    *,
+    started_at: datetime,
+    finished_at: datetime,
+    status: str = "success",
+) -> None:
+    """명시한 시작·종료 시각으로 성공 실행 1건을 DB 에 남깁니다.
+
+    긴 태스크 안의 하위 작업(예: 검색 색인 동기화)처럼 태스크 전체와 다른
+    구간을 성공 기록으로 남겨야 하는 경우에 씁니다. 기록 실패는 경고만 남기고
+    삼킵니다.
+    """
+    duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
+    row = ScheduleRunLog(
+        schedule_name=schedule_name,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        success=True,
+        status=_trim_text(status, 32),
+        error_type=None,
+        error_message=None,
+        worker_id=_worker_id,
+    )
+    try:
+        session = SessionLocal()
+        try:
+            session.add(row)
+            session.commit()
+        finally:
+            session.close()
+    except Exception:
+        logger.warning("스케줄 실행 이력 DB 기록 실패 (무시됨): %s", schedule_name, exc_info=True)
+
+
 def read_schedule_status() -> dict[str, Any]:
     """Redis 스케줄 상태를 읽습니다.
 
@@ -590,6 +643,8 @@ class WorkerSettings:
         ml_auto_promotion_task,
         core4_floor_retrain_task,
         core4_floor_coverage_monitor_task,
+        core4_prospective_predict_task,
+        core4_prospective_score_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
         run_drift_monitor_catchup_task,
@@ -723,6 +778,23 @@ class WorkerSettings:
             minute=CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
             run_at_startup=False,
             timeout=CORE4_FLOOR_COVERAGE_MONITOR_JOB_TIMEOUT_SECONDS,
+        ),
+        # 4개 업종 학습 범위 비교: 07:00 수집 뒤 매일 07:17 에 개찰 전 예측을
+        # 별도 프로세스로 저장하고, 07:47 에 개찰 결과가 생긴 기록을 채점합니다.
+        # 매시 5분·5분 배수·10분 배수·매시 23분과 겹치지 않는 분입니다.
+        cron(
+            cast(Any, core4_prospective_predict_task),
+            hour=CORE4_PROSPECTIVE_PREDICTION_HOUR,
+            minute=CORE4_PROSPECTIVE_PREDICTION_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+        ),
+        cron(
+            cast(Any, core4_prospective_score_task),
+            hour=CORE4_PROSPECTIVE_SCORING_HOUR,
+            minute=CORE4_PROSPECTIVE_SCORING_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(
@@ -986,6 +1058,8 @@ FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
     JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
     RAG_STATS_WARM_JOB_NAME: RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
     "core4_floor_retrain_task": CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_PREDICT_TASK_NAME: CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_SCORE_TASK_NAME: CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
 }
 
 
