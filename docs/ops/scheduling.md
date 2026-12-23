@@ -27,12 +27,15 @@
 | `weekly_retrain_task` | 매주 월 03:00 | **False** | 카테고리별 모델 자동 재학습 파이프라인 (fan-out) |
 | `drift_monitor_task` | 매일 04:00 | **False** | 7일 윈도우 개찰 데이터 기반 다차원 PSI 드리프트 모니터링 |
 | `backup_schedule_task` | 매일 03:00 | **False** | MySQL/ChromaDB/가중치 정기 통합 스냅샷 백업 |
-| `intraday_collect_task` | 평일 07~20시 매시 10분 | **True** | 오늘(KST) 공고 4종과 면허제한·참가가능지역만 증분 수집, 이번 회차 적재분만 검색 색인 반영 |
-| `intraday_collect_task` | 토·일 12:10 | **True** | 주말 낮 1회 증분 수집 (평일과 같은 범위) |
+| `intraday_collect_task` | 평일 07~20시 매시 10분 | **True** | 오늘(KST) 공고 4종과 면허제한·참가가능지역만 증분 수집, 설정 시각에 묶어 검색 색인 반영 |
+| `intraday_collect_task` | 토·일 12:10 | **True** | 주말 낮 1회 증분 수집 (평일과 같은 범위), 검색 색인은 항상 반영 |
 
 - `development_data_refresh_task`와 `nightly_schedule_task`는 상호 배타적입니다. `AUTOMATION_NIGHTLY_SCHEDULE_ENABLED=True`인 경우 `development_data_refresh_task`는 `skipped:nightly_schedule_enabled`로 안전하게 건너뜁니다.
 - 개발 환경 및 도커 컴포즈 표준 구성에서는 가벼운 `development_data_refresh_task`가 기본 활성화(True)되며, 전체 검증·재학습을 수반하는 `nightly_schedule_task`는 비활성화(False)됩니다.
 - `intraday_collect_task`는 `INTRADAY_COLLECT_ENABLED`(기본 True)로 끌 수 있습니다. 낙찰·개찰 결과 수집, KB 재구축, 대시보드 집계 재계산은 하지 않습니다.
+- 검색 색인 반영 주기: `INTRADAY_SEARCH_INDEX_SYNC_TIMES`가 비면 모든 회차가 지금과 같은 인자(회차 시작 시각)로 색인합니다. `HH:MM` KST 목록(예: `10:10,15:10,20:10`)을 넣으면 평일에는 현재 시각이 목록에 있는지가 아니라 **마지막 성공 색인 이후 지나간 예정 시각이 있는지**로 판정합니다. 따라서 무거운 작업으로 회차를 건너뛰거나 색인이 실패하면 다음 수집 회차가 빠진 구간까지 대신 색인합니다. 주말 12:10 회차는 목록과 무관하게 항상 색인합니다.
+- 색인 구간 시작은 마지막 성공 색인의 시작 시각에서 약간 겹치게 앞당깁니다. 성공 기록이 없거나 24시간보다 오래됐거나 조회에 실패하면 24시간 전으로 잡습니다. 색인 성공은 `schedule_run_log`의 별도 스케줄 이름(`intraday_search_index`)으로 남기고, 색인이 실패하면 성공으로 기록하지 않습니다. 이 별도 이름은 기존 감시·따라잡기 판정이 참조하지 않습니다.
+- docker-compose worker 서비스는 컨테이너가 `.env`를 직접 읽지 않으므로 `INTRADAY_SEARCH_INDEX_SYNC_TIMES`를 빈 기본값으로 전달합니다. 운영에서 시각 목록을 켜려면 배포 환경의 환경변수로 지정합니다.
 - 겹침 방지: 낮 수집은 무거운 작업 잠금이 잡혀 있으면 대기하지 않고 `skipped:heavy_task_running`으로 끝납니다. 수집 claim 키(`bidbox:schedule:collection_claim`)를 야간 수집·기동 따라잡기와 공유하고, 해제는 `finally`에서 자기 토큰으로만 수행합니다.
 - 야간 누락일 계산과 기동 따라잡기 판정은 오늘(KST) 0시 이전 게시 공고만 체크포인트로 봅니다. 낮 수집분이 야간 슬롯 누락을 가리지 않습니다.
 - 야간 낙찰 결과 수집은 등록일시보다 늦게 API 에 노출되는 결과를 놓치지 않도록, 체크포인트와 무관하게 최근 14일(어제 포함) 구간을 매일 다시 받습니다. 적재는 INSERT IGNORE 라 중복 행이 생기지 않으며, 공고만 받는 낮 수집과 개찰결과 수집 구간은 바뀌지 않습니다.
@@ -110,6 +113,7 @@ flowchart TD
 | `AUTOMATION_SCHEDULE_CATCHUP_ENABLED` | bool | `False` | 기동 시 누락 수집 따라잡기 활성화 |
 | `AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS` | int | `24` | 수집 누락 판정 기준 경과 시간 (시간 단위, 슬롯 누락 미발화 시 백스톱) |
 | `AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS` | int | `6` | 재시작 루프 방어 재시도 쿨다운 (시간 단위) |
+| `INTRADAY_SEARCH_INDEX_SYNC_TIMES` | str | `(빈 값)` | 낮 시간 수집 뒤 검색 색인 반영을 묶을 KST 시각 목록(`HH:MM`, 쉼표 구분). 비면 매 회차 색인, 잘못된 값은 설정 로드에서 거부 |
 
 ---
 
