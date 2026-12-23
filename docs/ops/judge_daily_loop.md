@@ -1,8 +1,8 @@
 # 4개 업종 일일 판정 고리
 
 > **작성일**: 2026-12-16
-> **수정일**: 2026-12-22
-> **버전**: v1.4.0
+> **수정일**: 2026-12-23
+> **버전**: v1.5.0
 > **근거**: `.orca/evidence/core4_prev/core4_autopath_design_20261216.md` 설계 A안 + B3 (T1·T2·T3·T6)
 > **코드**: `src/tasks/judge_daily_task.py`, `src/tasks/core4_coverage_history.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
 
@@ -24,7 +24,7 @@
 
 | 항목 | 값 | 위치 |
 | --- | --- | --- |
-| 실행 시각 | KST 03:30 · 21:40 (UTC 18:30 · 12:40), 하루 2회 | `JUDGE_DAILY_CRON_UTC` |
+| 실행 시각 | KST 03:30 · 21:40, 하루 2회 | `JUDGE_DAILY_CRON_KST` |
 | 판정 창 | 최근 3일(당일 + 유예 2일) | `JUDGE_DAILY_WINDOW_DAYS` |
 | 잡 타임아웃 | 3600초 | `JUDGE_DAILY_JOB_TIMEOUT_SECONDS` |
 | 선점 키 | `bidbox:schedule:judge_daily_claim`, TTL 3600초 이상 | `JUDGE_DAILY_CLAIM_KEY` |
@@ -197,7 +197,7 @@ uv run python scripts/report_judge_freshness.py --json --out .orca/reports/judge
 | --- | --- | --- |
 | `status:failed` | 연속 실패 한도로 중단 | 실패 건수·첫 실패 공고·실패 목록 경로·수동 절차 |
 | `status:partial` | 일부 공고 실패 | 이번 실행 실패 건수와 공고번호 5건 |
-| `status:error` | 실행 자체 예외 | 오류 요약과 스택은 워커 로그 |
+| `status:error` | 실행 자체 예외 | 첫 줄에 실행 실패·오류 종류·`safe_error` 로 마스킹한 메시지 요약, 수집 0건은 미수집·미집계로 표시(스택은 워커 로그) |
 | `backlog_not_decreasing` | `overdue_24h > 0` 이고 직전 실행보다 줄지 않음 | 잔량·24시간 초과 건수 |
 | `key_coverage_dropped` | 키 커버리지가 전날 기록보다 떨어짐 | 커버리지·전날 값·키 없음 목록 5건 |
 
@@ -207,6 +207,9 @@ uv run python scripts/report_judge_freshness.py --json --out .orca/reports/judge
   기록입니다. 같은 날 두 번째 실행은 그날 첫 실행이 아니라 전날 기록과 비교합니다.
 - 첫 실행에서 이미 24시간 초과 잔량이 있으면 알립니다(비교 대상이 없는 상태를
   정상으로 보지 않습니다).
+- `status:error` 경고 제목은 `4개 업종 일일 판정 실행 실패` 이며 첫 줄에 실패 원인이
+  드러납니다. 예외 원문 대신 `safe_error`(`error_type`, `error`)의 마스킹된 요약만
+  쓰고, 모집단·판정·새 행의 0건은 정상 0건이 아니라 미수집·미집계 값으로 적습니다.
 
 ---
 
@@ -247,7 +250,7 @@ uv run python scripts/load_method_reclass.py .cache/judge_daily/retry.jsonl --ex
 | --- | --- |
 | 일시 중지 | `.env` 에 `JUDGE_DAILY_ENABLED=0` 후 워커 재시작 |
 | 낮 수집 뒤 이어 실행만 중지 | `.env` 에 `JUDGE_AFTER_INTRADAY_COLLECT_ENABLED=false` 후 워커 재시작(정기 실행은 유지) |
-| 즉시 중지 | 워커를 내리거나 `src/tasks/worker.py` 의 `JUDGE_DAILY_CRON_UTC` 등록을 빼고 재배포 |
+| 즉시 중지 | 워커를 내리거나 `src/tasks/worker.py` 의 `JUDGE_DAILY_CRON_KST` 등록을 빼고 재배포 |
 | 잘못 적재됨 | 행을 지우지 않고 사유를 기록한 뒤 규칙 버전을 올려 재판정(기존 운영 방식과 같음) |
 
 `JUDGE_DAILY_ENABLED` 는 아직 `src/app/core/config.py` 의 설정 필드가 아니라

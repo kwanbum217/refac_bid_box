@@ -66,6 +66,7 @@ def detail_bids(isolated_db, monkeypatch):
     from src.app.core.timeutil import utcnow
     from src.app.models.bids import BidAnnouncement
     from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION
 
     monkeypatch.setattr(settings, "MEILI_ENABLED", False, raising=False)
 
@@ -111,7 +112,7 @@ def detail_bids(isolated_db, monkeypatch):
                 rule_key=rule_key,
                 location="p.3",
                 quote="정량평가 배점 합계가 85점 이상이면 적격으로 본다.",
-                rule_version="r15-20261205",
+                rule_version=RULE_VERSION,
                 judged_at=now,
             )
         )
