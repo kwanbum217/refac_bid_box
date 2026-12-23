@@ -201,13 +201,12 @@ def test_floor_excess_math_and_missing_floor_failure():
         floor_rate_from_features({"lwlt_rate_missing": 0.0})
 
 
-def test_floor_excess_wrapper_restores_point_and_interval():
+def _floor_excess_stub_wrapper(interval_meta, quantiles):
     try:
         from src.ml.floor_excess_model import FloorExcessModelWrapper
     except ImportError:
         FloorExcessModelWrapper = None
     assert FloorExcessModelWrapper is not None
-    wrapper_cls = FloorExcessModelWrapper
 
     class _StubModel:
         feature_name_ = ("lwlt_rate",)
@@ -218,39 +217,120 @@ def test_floor_excess_wrapper_restores_point_and_interval():
         def predict(self, frame):
             return np.array([self.value], dtype=float)
 
-    wrapper = object.__new__(wrapper_cls)
+    wrapper = object.__new__(FloorExcessModelWrapper)
     wrapper.model_dir = "stub"
     wrapper.metadata = {
-        "target_transform": {
-            "type": "floor_excess_log",
-            "conformal_delta": 0.5,
-            "conformal_space": "log_excess",
-        },
-        "interval": {"conformal_scale": 0.5, "conformal_delta": 0.5},
+        "target_transform": {"type": "floor_excess_log"},
+        "interval": interval_meta,
         "category_levels": {},
     }
     wrapper.model = _StubModel(-2.0)
-    wrapper._quantile_models = {0.1: _StubModel(-4.0), 0.9: _StubModel(-1.0)}
+    wrapper._quantile_models = {q: _StubModel(v) for q, v in quantiles.items()}
     frame = pd.DataFrame([{"lwlt_rate": 88.0, "lwlt_rate_missing": 0.0}])
     frame.attrs["feature_defaults"] = {"lwlt_rate": 88.0, "lwlt_rate_missing": 0.0}
+    return wrapper, frame
 
+
+def test_floor_excess_wrapper_restores_point_and_interval():
+    try:
+        from src.ml.conformal import FLOOR_EXCESS_INTERVAL_METHOD
+        from src.ml.floor_excess_model import FloorExcessModelWrapper
+    except ImportError:
+        FLOOR_EXCESS_INTERVAL_METHOD = None
+        FloorExcessModelWrapper = None
+    assert FLOOR_EXCESS_INTERVAL_METHOD is not None
+    assert FloorExcessModelWrapper is not None
+
+    wrapper, frame = _floor_excess_stub_wrapper(
+        {
+            "method": FLOOR_EXCESS_INTERVAL_METHOD,
+            "conformal_delta": 0.3,
+            "target_coverage": 0.9,
+            "quantiles": [0.9],
+        },
+        {0.9: -1.0},
+    )
     point = wrapper.predict(frame)
     bounds = wrapper.predict_interval(frame)
     assert point == pytest.approx(88.0 + math.exp(-2.0))
     assert bounds is not None
     low, high = bounds
-    assert low == pytest.approx(88.0 + math.exp(-4.5))
-    assert high == pytest.approx(88.0 + math.exp(-0.5))
-    assert low > 88.0
+    assert low == 88.0
+    assert high == pytest.approx(88.0 + math.exp(-0.7))
     assert point >= low
     assert point <= high
 
 
+def test_floor_excess_interval_includes_floor_equal_winning_and_negative_delta():
+    try:
+        from src.ml.conformal import FLOOR_EXCESS_INTERVAL_METHOD
+    except ImportError:
+        FLOOR_EXCESS_INTERVAL_METHOD = None
+    assert FLOOR_EXCESS_INTERVAL_METHOD is not None
+
+    wrapper, frame = _floor_excess_stub_wrapper(
+        {
+            "method": FLOOR_EXCESS_INTERVAL_METHOD,
+            "conformal_delta": -0.4,
+            "target_coverage": 0.9,
+            "quantiles": [0.9],
+        },
+        {0.9: -1.0},
+    )
+    bounds = wrapper.predict_interval(frame)
+    assert bounds is not None
+    low, high = bounds
+    # 하한율과 정확히 같은 낙찰률(하한율 이상 조건의 경계)을 구간이 포함합니다.
+    assert low == 88.0
+    assert high == pytest.approx(88.0 + math.exp(-1.4))
+    assert low <= 88.0 <= high
+    assert high > low
+
+
+def test_floor_excess_interval_rejects_missing_or_unknown_method():
+    try:
+        from src.ml.conformal import FLOOR_EXCESS_INTERVAL_METHOD, restore_floor_excess_interval
+    except ImportError:
+        FLOOR_EXCESS_INTERVAL_METHOD = None
+        restore_floor_excess_interval = None
+    assert FLOOR_EXCESS_INTERVAL_METHOD is not None
+    assert restore_floor_excess_interval is not None
+
+    for interval_meta in (
+        {},
+        {"conformal_delta": 0.3},
+        {"method": "bidirectional_quantile", "conformal_delta": 0.3},
+        {"method": FLOOR_EXCESS_INTERVAL_METHOD},
+    ):
+        wrapper, frame = _floor_excess_stub_wrapper(interval_meta, {0.9: -1.0})
+        assert wrapper.predict_interval(frame) is None
+        assert restore_floor_excess_interval(88.0, -1.0, {"interval": interval_meta}) is None
+
+
+def test_conformal_one_sided_log_excess_delta_uses_finite_sample_quantile():
+    try:
+        from src.ml.conformal import one_sided_log_excess_delta
+    except ImportError:
+        one_sided_log_excess_delta = None
+    assert one_sided_log_excess_delta is not None
+
+    y = np.array([-3.0, -2.0, -1.5, -1.4, -1.1])
+    q90 = np.array([-1.0, -1.0, -1.0, -1.0, -1.0])
+    # 점수 [-2,-1,-0.5,-0.4,-0.1], n=5, 표본 유한 보정 90% 는 최댓값이고 음수다.
+    assert one_sided_log_excess_delta(y, q90) == pytest.approx(-0.1)
+    assert one_sided_log_excess_delta(y, q90) <= 0.0
+
+
 def test_conformal_log_excess_training_returns_log_space_calibration():
     try:
-        from src.ml.conformal import train_log_excess_quantile_models
+        from src.ml.conformal import (
+            FLOOR_EXCESS_INTERVAL_METHOD,
+            train_log_excess_quantile_models,
+        )
     except ImportError:
+        FLOOR_EXCESS_INTERVAL_METHOD = None
         train_log_excess_quantile_models = None
+    assert FLOOR_EXCESS_INTERVAL_METHOD is not None
     assert train_log_excess_quantile_models is not None
 
     rng = np.random.default_rng(7)
@@ -265,13 +345,16 @@ def test_conformal_log_excess_training_returns_log_space_calibration():
         X,
         y,
         calibration_fraction=0.2,
-        num_boost_rounds={0.1: 5, 0.9: 5},
+        num_boost_rounds={0.9: 5},
         n_jobs=1,
     )
-    assert set(models) == {0.1, 0.9}
+    assert set(models) == {0.9}
     assert calibration["calibrated"] is True
+    assert calibration["method"] == FLOOR_EXCESS_INTERVAL_METHOD
     assert calibration["conformal_space"] == "log_excess"
-    assert calibration["conformal_delta"] >= 0.0
+    assert calibration["quantiles"] == [0.9]
+    assert calibration["lower_bound"] == "floor_rate"
+    assert isinstance(calibration["conformal_delta"], float)
 
 
 def test_provenance_swaps_to_candidate_and_falls_back(monkeypatch):

@@ -28,7 +28,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / ".cache" / "exp" / "core4_floor_model"
 DEFAULT_CANDIDATE_SLOT = DEFAULT_OUTPUT_ROOT / "comparison" / "servc_core4_floor_v1"
-DEFAULT_OUTPUT = DEFAULT_OUTPUT_ROOT / "comparison_result.json"
+DEFAULT_OUTPUT = DEFAULT_OUTPUT_ROOT / "interval_20261223" / "comparison_result.json"
+DEFAULT_RECORDS_OUTPUT = DEFAULT_OUTPUT_ROOT / "interval_20261223" / "comparison_records.jsonl"
+DEFAULT_PREVIOUS_RECORDS = DEFAULT_OUTPUT_ROOT / "comparison_records.jsonl"
 SERVING_MODEL_ID = "servc_institution_v1"
 CANDIDATE_MODEL_ID = "servc_core4_floor_v1"
 BOOTSTRAP_SAMPLES = 5000
@@ -316,6 +318,9 @@ def _summarize(
     point_outside_interval = 0
     new_model_used = 0
     fallback_count = 0
+    floor_lower_equal_count = 0
+    floor_lower_mismatch_count = 0
+    boundary_rounding_cases = 0
     for row in records:
         floor = row["floor_rate"]
         response = row["new"]
@@ -332,12 +337,23 @@ def _summarize(
             rate_low = response.get("rate_low")
             if rate_low is not None and float(rate_low) < float(floor) - 1e-9:
                 below_floor_low += 1
+            if rate_low is not None:
+                if abs(float(rate_low) - float(floor)) <= 1e-9:
+                    floor_lower_equal_count += 1
+                else:
+                    floor_lower_mismatch_count += 1
         rate_low = response.get("rate_low")
         rate_high = response.get("rate_high")
         if rate_low is not None and rate_high is not None:
             pred = float(response["prediction_rate"])
             if pred < float(rate_low) - 1e-9 or pred > float(rate_high) + 1e-9:
                 point_outside_interval += 1
+            actual_value = float(row["actual"])
+            if (
+                abs(actual_value - float(rate_low)) <= 5e-5
+                or abs(actual_value - float(rate_high)) <= 5e-5
+            ):
+                boundary_rounding_cases += 1
 
     insufficient = n < MIN_PAIR_SAMPLE
     criterion_1 = below_floor_point == 0 and below_floor_low == 0 and floor_applied_count == 0
@@ -385,6 +401,9 @@ def _summarize(
             "below_floor_low": below_floor_low,
             "floor_applied_count": floor_applied_count,
             "point_outside_interval": point_outside_interval,
+            "floor_lower_equal_count": floor_lower_equal_count,
+            "floor_lower_mismatch_count": floor_lower_mismatch_count,
+            "boundary_rounding_cases": boundary_rounding_cases,
         },
         "criteria": {
             "criterion_1_below_floor_zero": criterion_1,
@@ -397,13 +416,48 @@ def _summarize(
     }
 
 
+def _compare_previous_points(records: list[dict[str, Any]], previous_path: Path) -> dict[str, Any]:
+    """앞 과업 비교 결과와 같은 공고의 점 예측 값이 완전히 같은지 확인합니다."""
+    if not previous_path.is_file():
+        return {"available": False, "path": str(previous_path), "compared": 0, "identical": 0}
+    previous: dict[int, float] = {}
+    with previous_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            rate = (row.get("new") or {}).get("prediction_rate")
+            if rate is not None:
+                previous[int(row["bid_id"])] = float(rate)
+    compared = 0
+    identical = 0
+    mismatches: list[dict[str, Any]] = []
+    for row in records:
+        bid_id = int(row["bid_id"])
+        if bid_id not in previous:
+            continue
+        compared += 1
+        current = float(row["new"]["prediction_rate"])
+        if current == previous[bid_id]:
+            identical += 1
+        elif len(mismatches) < 10:
+            mismatches.append({"bid_id": bid_id, "previous": previous[bid_id], "current": current})
+    return {
+        "available": True,
+        "path": str(previous_path),
+        "compared": compared,
+        "identical": identical,
+        "all_identical": compared > 0 and identical == compared,
+        "mismatches": mismatches,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="하한율 초과분 모델 운영 경로 비교")
     parser.add_argument("--candidate-slot", default=str(DEFAULT_CANDIDATE_SLOT))
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
-    parser.add_argument(
-        "--records-output", default=str(DEFAULT_OUTPUT_ROOT / "comparison_records.jsonl")
-    )
+    parser.add_argument("--records-output", default=str(DEFAULT_RECORDS_OUTPUT))
+    parser.add_argument("--previous-records", default=str(DEFAULT_PREVIOUS_RECORDS))
     parser.add_argument("--non-target-limit", type=int, default=600)
     args = parser.parse_args()
 
@@ -432,6 +486,7 @@ def main() -> int:
     result["candidate_slot"] = str(candidate_slot)
     result["serving_since_kst"] = _serving_since_kst().isoformat()
     result["generated_at"] = datetime.now().isoformat()
+    result["previous_point_check"] = _compare_previous_points(records, Path(args.previous_records))
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -1,7 +1,7 @@
 # 4개 업종·하한율 보유 용역 공고 하한율 초과분 모델 서비스 연결과 운영 비교
 
 > **작성일**: 2026-12-23
-> **상태**: 불합격 (사전 고정 기준 4번 미달, 기준 변경 없음)
+> **상태**: 1차 불합격 기록 유지, 예측 범위 한쪽 등각 방식으로 재판정 (10장)
 > **근거 실험**: `docs/analysis/servc_positive_excess_20261223.md` 의 (사) 전체
 
 ---
@@ -194,11 +194,80 @@ printf '%s\n' '<version>' > data/model_files/servc_core4_floor_v1/LIVE
 ## 9. 재현 명령과 검증
 
 ```bash
-uv run python scripts/train_servc_core4_floor_model.py --train-end serving --tag comparison
-uv run python scripts/train_servc_core4_floor_model.py --train-end 2026-12-23T23:59:59 --tag production
-uv run python scripts/compare_servc_core4_floor_model.py
+# 앞 과업 세대가 이미 있는 상태에서 구간 메타데이터만 새 세대로 다시 만든다
+uv run python scripts/train_servc_core4_floor_model.py --tag comparison --rebuild-interval
+uv run python scripts/train_servc_core4_floor_model.py --tag production --rebuild-interval
+uv run python scripts/train_servc_core4_floor_model.py --auxiliary-segments
+uv run python scripts/compare_servc_core4_floor_model.py \
+  --output .cache/exp/core4_floor_model/interval_20261223/comparison_result.json \
+  --records-output .cache/exp/core4_floor_model/interval_20261223/comparison_records.jsonl
 uv run pytest tests/test_servc_core4_floor_model_20261223.py -q
 uv run pytest tests/ -q -m 'not data_assets'
 uv run mypy src
 python3 scripts/validate_agent_rules.py --quiet
 ```
+
+---
+
+## 10. 예측 범위 한쪽 등각 보정 방식과 사전 고정 기준 (2026-12-23 재판정)
+
+앞 장의 불합격 판정과 수치는 그대로 둔다. 5.2절에서 확인한 구조적 충돌(하한율과 같은
+낙찰률 154건이 구간 하단보다 작아져 빠짐)을 없애기 위해 예측 범위만 아래와 같이 바꾼다.
+점 예측과 0.9 분위 모델은 다시 학습하지 않고, 앞 과업 세대의 `model.bin` 과
+`model_q90.bin` 파일을 새 세대 폴더로 복사한다. 0.1 분위 모델은 범위에 쓰지 않는다.
+
+### 10.1 범위 방식
+
+| 항목 | 값 |
+| --- | --- |
+| 아래 끝 | `low = 하한율` (하한율과 정확히 같은 낙찰률을 포함하는 닫힌 구간) |
+| 위 끝 | `high = 하한율 + exp(q90_output + d)` |
+| 한쪽 등각 점수 | `score = log(max(낙찰률 - 하한율, 0.001)) - q90_output` |
+| 보정값 d | 점수의 90% 표본 유한 보정 분위수: `np.quantile(score, min(1, ceil((n+1)*0.9)/n), method="higher")` |
+| d 부호 | 음수 가능, 0으로 자르지 않음 |
+| 목표 피복률 | 0.90 (위쪽 한쪽) |
+| 메타데이터 | `interval.method = "floor_lower_q90_one_sided_log_excess"`, `interval.conformal_delta = d` |
+| 방식 이름 없음/불일치 | 래퍼와 `src/ml/conformal.py` 가 범위를 만들지 않는다 |
+
+- 보정 자료는 비교 모델의 학습 종료 시각 `2026-11-16T13:34:45`(KST) 이전 행 중 검증
+  구간(시간순 마지막 20%)에서 4개 업종·세 낙찰방법(적격심사·제한적최저가·소액수의견적)만
+  사용한다. 평가 공고 1,216건의 결과는 방식·d·목표 비율·보정 기간 어느 것도 정하는 데
+  쓰지 않는다.
+- 기존 세대의 0.9 분위 모델 파일을 복사하므로 검증 구간에 대한 그 모델의 예측으로 d 를
+  다시 계산한다. 이 방식과 계산식은 위 표에 고정한다.
+- 범위 아래 끝이 하한율과 같은지, 하한율과 같은 낙찰률이 포함되는지, d 가 음수여도
+  복원되는지, 방식 이름이 없거나 모르는 값이면 범위를 내지 않는지를 시험으로 고정한다.
+- 비교 모델과 운영 후보의 메타데이터만 새 세대 폴더에서 다시 만들고 `LIVE` 를 새 세대로
+  바꾼다. 기존 세대 파일은 남긴다.
+
+### 10.2 합격 기준 (2장과 동일, 변경 없음)
+
+1. 보정 전 점 예측과 예측 범위 아래 끝이 하한율 미만인 공고 0건 (범위 아래 끝은 하한율과 같음)
+2. 화면 값 기준 절대오차의 짝 차이 평균이 0 미만이고 공고 단위 부트스트랩 95% 상한이 0.005%p 이하
+3. 0.5%p 적중률 차이의 95% 하한이 -1.0%p 이상
+4. 예측 구간 포함률 88% 이상이고 평균 폭이 현재 화면 구간의 1.05배 이하
+5. 대상이 아닌 공고 500건 이상에서 플래그를 켜도 응답 값이 완전히 같음
+6. 세 진입점(예측 API, 보고서 사실, 챗봇 도구)의 점 예측과 예측 범위가 서로 일치
+
+- 구간 포함률은 반올림된 화면 값 `rate_low <= 실제 <= rate_high` 로 허용 오차 없이 센다.
+  반올림 경계 때문에 갈리는 건수는 따로 적는다.
+- 점 예측이 구간 밖인 건수는 값을 억지로 맞추지 않고 건수와 원인을 그대로 적는다.
+- 점 예측 값이 앞 과업 비교 기록과 완전히 같은지 공고별로 대조한다.
+- 평가는 앞 과업과 같은 `predict_price_api` 경로, 같은 대상 1,216건과 비대상 600건으로
+  수행하고 결과는 새 폴더 `.cache/exp/core4_floor_model/interval_20261223/` 에 남긴다.
+  앞 과업의 `comparison_result.json` 과 `comparison_records.jsonl` 은 덮어쓰지 않는다.
+
+### 10.3 보조 점검 (합격 기준 아님)
+
+평가 공고 1,216건을 이미 본 뒤이므로 아래 구간별 점검은 합격 기준이 아니다. 각 구간
+시작 전 자료만으로 0.9 분위 모델을 학습하고 같은 방식으로 d 를 보정한 뒤, 구간별 피복률·
+평균 폭·위쪽 초과율을 보고한다. 어느 구간이든 피복률이 88% 미만이면 결론에 그 사실을
+분명히 적는다.
+
+| 구간 | 기간 |
+| --- | --- |
+| A | 2025-11-01 ~ 2026-01-01 |
+| B | 2026-01-01 ~ 2026-05-26 |
+| C | 2026-05-26 ~ 2026-11-16 |
+
+이 절을 포함한 커밋이 평가 결과 커밋보다 앞선다.

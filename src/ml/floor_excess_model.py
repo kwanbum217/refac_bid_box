@@ -14,6 +14,11 @@ from typing import Any
 import numpy as np
 
 from src.ml import model_wrappers as _wrappers
+from src.ml.conformal import (
+    FLOOR_EXCESS_INTERVAL_METHOD,
+    floor_excess_interval_delta,
+    restore_floor_excess_interval,
+)
 from src.ml.model_wrappers import JoblibModelWrapper
 
 CORE4_FLOOR_MODEL_ID = "servc_core4_floor_v1"
@@ -22,6 +27,7 @@ CORE4_FLOOR_TARGET_TRANSFORM = "floor_excess_log"
 CORE4_FLOOR_APPLICABLE_KEY = "_servc_core4_floor_applicable"
 CORE4_FLOOR_FEATURE = "lwlt_rate"
 CORE4_FLOOR_MIN_EXCESS = 0.001
+CORE4_FLOOR_INTERVAL_METHOD = FLOOR_EXCESS_INTERVAL_METHOD
 
 
 def core4_industry_codes() -> tuple[str, ...]:
@@ -185,9 +191,12 @@ class FloorExcessModelWrapper(JoblibModelWrapper):
         return restore_floor_excess_prediction(floor_rate, raw)
 
     def predict_interval(self, df):
-        transform = self._target_transform()
+        self._target_transform()
+        if floor_excess_interval_delta(self.metadata) is None:
+            return None
         models = self._load_quantile_models()
-        if len(models) < 2:
+        q90_model = models.get(0.9)
+        if q90_model is None:
             return None
         values = df.iloc[0].to_dict()
         defaults = df.attrs.get("feature_defaults")
@@ -201,14 +210,5 @@ class FloorExcessModelWrapper(JoblibModelWrapper):
             self.get_category_levels(),
             defaults=defaults,
         )
-        raw_bounds = sorted(
-            float(np.asarray(model.predict(frame)).reshape(-1)[0]) for model in models.values()
-        )
-        interval_meta = self.metadata.get("interval") or {}
-        delta = float(transform.get("conformal_delta", interval_meta.get("conformal_scale") or 0.0))
-        low_log = raw_bounds[0] - delta
-        high_log = raw_bounds[-1] + delta
-        return (
-            restore_floor_excess_prediction(floor_rate, low_log),
-            restore_floor_excess_prediction(floor_rate, high_log),
-        )
+        q90_log = float(np.asarray(q90_model.predict(frame)).reshape(-1)[0])
+        return restore_floor_excess_interval(floor_rate, q90_log, self.metadata)
