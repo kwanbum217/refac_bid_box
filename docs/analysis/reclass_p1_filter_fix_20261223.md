@@ -226,7 +226,7 @@ r20 저장 판정과 수정 후 판정 모두 `qualification` 이므로 이번 �
 
 | 점검 | 결과 |
 | --- | --- |
-| `uv run pytest tests/ -q -m 'not data_assets'` | 15,789 passed, 52 skipped, 2 xfailed (229.41s) |
+| `uv run pytest tests/ -q -m 'not data_assets'` | 15,799 passed, 52 skipped, 2 xfailed (249.45s) |
 | `uv run mypy src` | Success: no issues found in 226 source files |
 | `python3 scripts/validate_agent_rules.py --quiet` | 23/23 통과 |
 | `uv run ruff check` (수정 파일) | All checks passed |
