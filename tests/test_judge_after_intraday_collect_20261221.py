@@ -264,8 +264,8 @@ def test_daily_cron_and_judge_function_registration_are_unchanged() -> None:
     module = _load_module("src.tasks.judge_daily_task")
     _symbol(module, "JUDGE_DAILY_JOB_NAME")
 
-    cron_utc = _symbol(module, "JUDGE_DAILY_CRON_UTC")
-    assert cron_utc == ((18, 30), (12, 40))
+    cron_kst = _symbol(module, "JUDGE_DAILY_CRON_KST")
+    assert cron_kst == ((3, 30), (21, 40))
 
     jobs = [
         job
