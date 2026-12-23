@@ -127,13 +127,28 @@ def _open_file_session(path: Path) -> Any:
 def _pid_alive(pid: int) -> bool:
     if os.name == "nt":
         import ctypes
+        from ctypes import wintypes
 
         kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
             return False
-        kernel32.CloseHandle(handle)
-        return True
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -612,6 +627,12 @@ kb_builder.rebuild_knowledge_base = slow_rebuild
         pids.append(process.pid)
         return process
 
+    grace = 0.5 if os.name == "nt" else None
+    if grace is not None:
+        from src.rag import kb_index_runner
+
+        monkeypatch.setattr(kb_index_runner, "KB_INDEX_TERMINATE_GRACE_SECONDS", grace)
+
     with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=record_exec)):
         task = asyncio.create_task(_run_step_rag(None, execution_id="exec-sigterm"))
         for _ in range(300):
@@ -627,5 +648,10 @@ kb_builder.rebuild_knowledge_base = slow_rebuild
 
     if os.name != "nt":
         assert marker.read_text(encoding="utf-8") == "cleaned"
-    assert elapsed < 4.0
+        assert elapsed < 4.0
+    else:
+        assert grace is not None
+        assert elapsed >= grace
+        assert elapsed < 4.0
+        assert marker.read_text(encoding="utf-8") == "started"
     await _assert_pid_gone(pids[0])

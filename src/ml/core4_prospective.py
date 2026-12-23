@@ -16,7 +16,6 @@ import json
 import logging
 import math
 import os
-import resource
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -352,8 +351,16 @@ def _calibration_rows_from_training(
     return val_rows.reset_index(drop=True), "all_floor_servc"
 
 
-def _max_rss_mb() -> float:
-    value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+def _max_rss_mb() -> float | None:
+    """최고 상주 메모리(MB)를 돌려줍니다. 측정할 수 없으면 None 입니다."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    try:
+        value = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except (AttributeError, OSError):
+        return None
     # Linux 는 KiB, macOS 는 바이트 단위입니다.
     if value > 10_000_000:
         return round(value / (1024.0 * 1024.0), 2)

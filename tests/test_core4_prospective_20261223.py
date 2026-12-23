@@ -457,8 +457,8 @@ def test_worker_schedules_predict_and_score_without_minute_collisions() -> None:
     assert prospective.PREDICTION_HOUR == 7
     assert prospective.SCORING_HOUR == 7
     assert prospective.SCORING_MINUTE > prospective.PREDICTION_MINUTE
-    assert str(prospective.DEFAULT_MODEL_ROOT).endswith("data/core4_prospective/models")
-    assert ".cache" not in str(prospective.DEFAULT_MODEL_ROOT)
+    assert prospective.DEFAULT_MODEL_ROOT.as_posix().endswith("data/core4_prospective/models")
+    assert ".cache" not in prospective.DEFAULT_MODEL_ROOT.as_posix()
 
 
 def test_recorded_at_uses_clock_just_before_write_and_skips_expired(
