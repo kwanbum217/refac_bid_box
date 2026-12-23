@@ -235,8 +235,17 @@ def test_compose_yaml_parse_failure_warns_instead_of_silent_skip(tmp_path: Path)
 def test_git_archive_copy_matches_working_tree(tmp_path: Path) -> None:
     archive_root = tmp_path / "archive"
     archive_root.mkdir()
+    # 병합 도구는 병합 결과를 커밋하기 전(staged) 상태에서 시험하므로 HEAD 가 아니라
+    # 색인 트리를 복제합니다. HEAD 를 쓰면 새 문서를 더하는 병합이 항상 실패합니다.
+    tree_proc = subprocess.run(  # noqa: S603
+        ["git", "-C", str(REPO_ROOT), "write-tree"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    archive_ref = tree_proc.stdout.strip() if tree_proc.returncode == 0 else "HEAD"
     archive_proc = subprocess.run(  # noqa: S603
-        ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", "HEAD"],  # noqa: S607
+        ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", archive_ref],  # noqa: S607
         capture_output=True,
         check=False,
     )
