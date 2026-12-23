@@ -1,8 +1,8 @@
 # 코디네이터 자동화 도구 (2026-12-16)
 
 > 작성일: 2026-12-16
-> 수정일: 2026-12-21
-> 버전: v1.5.0
+> 수정일: 2026-12-23
+> 버전: v1.6.0
 
 ## 1. 목적
 
@@ -187,6 +187,25 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
   브랜치가 `main` 보다 뒤처져 있으면 병합 체인이 임시 분리 워크트리에서 병합 결과
   tree 로 전량 시험을 먼저 검증하므로 병합 뒤 `main` CI 에서야 처음 검증되는 경로를
   막습니다.
+- 병합·푸시 뒤에는 `scripts/check_container_code.py` 를 한 번 실행합니다. 실행 중인
+  `app`·`worker` 컨테이너의 `/app/scripts` 와 이미지에 구워지는 코드·의존성 파일
+  (`pyproject.toml`, `uv.lock` 포함, `.dockerignore` 제외, `src` 등 마운트 제외)을
+  저장소 HEAD blob 해시와 비교합니다. 종료 코드는 0 일치, 1 불일치(다른 파일 목록과
+  해결 명령 출력), 2 확인 불가(docker 꺼짐·컨테이너 없음·시간 초과)이며, `src` 가
+  직접 import 하는 `scripts` 모듈(`importlib.import_module("scripts.X")` 포함) 차이는
+  더 심각한 항목으로 따로 표시하고 요약·경고 목록 맨 앞에 둡니다. 그다음 `scripts/`,
+  의존성 파일, `config/`·`migrations/` 순으로 적습니다. `*.md`, `.gitignore`, `.ignore`,
+  `.env.example`, `docker-compose*.yml`, `ops/`, `.github/` 만 다르면 실행 영향 없는
+  참고 건수만 적고 경고 없이 종료 코드 0 으로 끝냅니다.
+  ```bash
+  python3 scripts/check_container_code.py --repo <주 저장소> [--json]
+  ```
+  불일치 해결은 출력된 `docker compose build app worker` 뒤
+  `docker compose up -d --no-deps app worker` 순서입니다. 병합 체인은 결과를 JSON
+  `container_code_check` 와 `WARN` 사람 출력으로 남기고, 확인 실패·30초 초과는 확인
+  불가로만 적으며 병합 성공 여부·종료 코드를 바꾸거나 자동 빌드·재시작하지 않습니다.
+- `scripts/orca_auto_merge.py` 의 병합 완료 알림 본문에는 병합 체인이 남긴 컨테이너 코드
+  확인 경고가 한 줄 덧붙습니다.
 - `--base`(기본 `main`), `--remote`(기본 `origin`), `--tests`, `--verify`, `--capsule`,
   `--message`, `--archive-cache`, `--allow-rework-round-exceed`, `--keep-remote-branch`
   로 기본값을 덮어쓸 수 있습니다.

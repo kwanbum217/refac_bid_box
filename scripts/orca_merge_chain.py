@@ -33,7 +33,7 @@ import subprocess  # nosec B404 - 호출부가 고정 인자 목록으로 Git·�
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -2525,6 +2525,80 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
     return state
 
 
+CONTAINER_CODE_CHECK_TIMEOUT_SECONDS = 30.0
+
+
+def _load_check_container_code() -> Callable[..., dict[str, Any]]:
+    try:
+        from scripts.check_container_code import check_container_code
+    except ImportError:
+        from check_container_code import check_container_code
+    return check_container_code
+
+
+def run_container_code_check(
+    repo: Path, timeout: float = CONTAINER_CODE_CHECK_TIMEOUT_SECONDS
+) -> dict[str, Any]:
+    checker = _load_check_container_code()
+    result = checker(repo, timeout=timeout)
+    if not isinstance(result, dict):
+        raise TypeError("check_container_code 결과 형식이 dict 가 아닙니다")
+    return result
+
+
+def _unverifiable_container_check(summary: str, detail: str) -> dict[str, Any]:
+    return {
+        "status": "unverifiable",
+        "exit_code": 2,
+        "summary": summary,
+        "differences": [],
+        "imported_by_src_mismatches": [],
+        "unverifiable": [detail],
+        "fix_commands": [],
+    }
+
+
+def attach_container_code_check(repo: Path, payload: dict[str, Any]) -> None:
+    """병합·푸시 뒤 컨테이너 코드를 한 번 확인하고 결과를 페이로드에 남깁니다.
+
+    확인 실패·지연은 확인 불가 경고로만 남기고 병합 성공 여부나 종료 코드,
+    자동 빌드·재시작 여부는 건드리지 않습니다.
+    """
+    if not payload.get("merged"):
+        return
+    started = time.monotonic()
+    try:
+        result = run_container_code_check(repo, CONTAINER_CODE_CHECK_TIMEOUT_SECONDS)
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        result = _unverifiable_container_check(f"컨테이너 코드 확인 불가: {detail}", detail)
+    elapsed = time.monotonic() - started
+    if elapsed > CONTAINER_CODE_CHECK_TIMEOUT_SECONDS:
+        detail = (
+            f"확인 제한 시간 {CONTAINER_CODE_CHECK_TIMEOUT_SECONDS:g}초를 넘겼습니다"
+            f"({elapsed:.1f}초)"
+        )
+        result = _unverifiable_container_check(f"컨테이너 코드 확인 불가: {detail}", detail)
+    payload["container_code_check"] = result
+
+
+def container_code_warning_lines(check: Mapping[str, Any]) -> list[str]:
+    status = str(check.get("status") or "")
+    if not status or status == "match":
+        return []
+    lines = [
+        f"WARN 컨테이너 코드 확인: {check.get('summary') or status}",
+    ]
+    for item in list(check.get("differences") or [])[:10]:
+        mark = " [심각: src 가 import]" if item.get("severity") == "imported_by_src" else ""
+        lines.append(
+            f"WARN 차이 {item.get('service')} {item.get('path')}: {item.get('reason')}{mark}"
+        )
+    for command in list(check.get("fix_commands") or []):
+        lines.append(f"WARN 해결 명령: {command}")
+    return lines
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="브랜치 목록을 Level 1 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리까지 직렬 처리합니다"
@@ -2623,8 +2697,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"STOP {exc.step}: {exc.detail}", file=sys.stderr)
         return EXIT_FAILURE
+    attach_container_code_check(Path(args.repo).expanduser().resolve(), payload)
+    warning_lines = container_code_warning_lines(payload.get("container_code_check") or {})
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
+        for line in warning_lines:
+            print(line, file=sys.stderr)
     else:
         for branch in payload["merged"]:
             print(f"MERGED {branch}")
@@ -2639,6 +2717,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"REMOTE_CLEANUP_FAILED {entry.get('branch')}: {entry.get('detail')}",
                     file=sys.stderr,
                 )
+        for line in warning_lines:
+            print(line, file=sys.stderr)
     return exit_code_for(payload)
 
 
