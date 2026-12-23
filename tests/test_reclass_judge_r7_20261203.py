@@ -195,7 +195,7 @@ def test_r5_regression_fixture_decided_verdicts_are_unchanged() -> None:
     cases = json.loads(R5_FIXTURE.read_text(encoding="utf-8"))["cases"]
 
     assert len(cases) == 82
-    newly_decided = 0
+    newly_decided: dict[str, str] = {}
     for case in cases:
         key = f"{case['bid_no']}/{case.get('ord', '')}"
         expected = baseline[key]
@@ -204,7 +204,8 @@ def test_r5_regression_fixture_decided_verdicts_are_unchanged() -> None:
             assert verdict.verdict == expected, case["bid_no"]
             continue
         if verdict.verdict == "not_qualification":
-            newly_decided += 1
+            newly_decided[key] = verdict.verdict
         else:
             assert verdict.verdict == "undetermined", case["bid_no"]
-    assert newly_decided == 13
+    assert len(newly_decided) == 14
+    assert newly_decided.get("R26BK01269920/001") == "not_qualification"

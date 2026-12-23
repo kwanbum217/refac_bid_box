@@ -1,8 +1,8 @@
 # Orca Task Capsule v2 및 보고 계약 규약
 
 > **작성일**: 2026-08-15
-> **수정일**: 2026-12-04
-> **버전**: v2.0.0
+> **수정일**: 2026-12-23
+> **버전**: v2.1.0
 > **상태**: 확정 정본
 > **대상**: Orca 코디네이터, 빌더 워커, 리뷰어 워커, 감사 에이전트
 > **상위 설계**: [`orca_coordinator_token_optimization_v2.md`](orca_coordinator_token_optimization_v2.md)
@@ -49,6 +49,20 @@ objective: >
 why_now: >
   현재 이 작업이 필요한 이유와 선행/후속 맥락을 1~3문장으로 기술합니다.
 
+# 빌더 Intent 필수 칸입니다(2.12 절). 빠지거나 자리표시 문장뿐이면 create 가 거부합니다.
+cause: >
+  지금 동작이 잘못된 원인을 사실로 적습니다. 구현 방법은 적지 않습니다.
+
+preserve_behavior:
+  - "이번 변경으로 깨지면 안 되는 기존 동작을 적습니다."
+
+constraints:
+  - constraint: "지켜야 하는 제약을 적습니다."
+    reason: "그 제약이 필요한 이유를 적습니다."
+
+suggestions:
+  - "참고 제안은 빌더가 따르지 않아도 됩니다. 다르게 구현하면 보고서 notes 에 이유를 적습니다."
+
 tdd: unspecified # required | exempt(<사유>) | unspecified (2.3 절)
 industry_scope: "core4" # core4 | all(<사유>) | other(<사용자 승인 근거>) (AGENTS.md 1장)
 
@@ -56,6 +70,11 @@ ground_truth:
   - fact: "확정된 운영 지표 또는 아키텍처 사실"
     evidence: "docs/context/CURRENT_STATE.md"
     recheck: false
+
+# 공통 규칙 중 작성자가 이유와 함께 빼기로 밝힌 규칙만 옮겨집니다(2.12 절).
+exclude_common_rules: []
+  # - rule: main_merge
+  #   reason: "이 브랜치는 리뷰 전용이라 main 에 합치지 않는다."
 
 allowed_read_files:
   - "src/..."
@@ -121,6 +140,11 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `review_target_task_id` | string | 조건부 | 리뷰 Capsule 에서 원 빌더 Task ID. `role: reviewer` Intent 의 `target_task` 계열 필드나 `deps` 로부터 `create`·`expand` 가 자동 기록합니다. 리뷰 회차 상한(게이트 12, `create` 거부 판정)의 기준입니다 (2.4 절) |
 | `objective` | string | 예 | 작업의 최종 완료 상태를 기술한 단일 문단 |
 | `why_now` | string | 예 | 작업 착수 이유 및 상위 의존성 맥락 (1~3문장) |
+| `cause` | string | 예(빌더) | 지금 동작이 잘못된 원인. 구현 방법이 아니라 사실을 적습니다. 새 빌더 Intent 에서 비었거나 자리표시 문장뿐이면 `create` 가 종료 코드 2로 거부합니다 (2.12 절) |
+| `preserve_behavior` | list[string] | 예(빌더) | 이번 변경으로 깨지면 안 되는 기존 동작. 새 빌더 Intent 에서 비었거나 자리표시 문장뿐이면 `create` 가 거부합니다 (2.12 절) |
+| `constraints` | list[object] | 조건부 | `constraint` 와 `reason` 을 가진 제약 목록. 이유가 비었거나 자리표시 문장뿐인 제약은 `create` 가 거부합니다. 제약이 없으면 `constraints: []` 로 적습니다 (2.12 절) |
+| `suggestions` | list[string] | 선택 | 구현 방법에 대한 참고 제안. 빌더는 따르지 않아도 되며 다르게 구현하면 보고서 `notes` 에 이유를 적습니다 (2.12 절) |
+| `exclude_common_rules` | list[object] | 선택 | 작성자가 이유와 함께 뺄 공통 규칙 목록. 각 항목은 `rule`(규칙 id)과 비어 있지 않은 `reason` 을 가지며, 이유가 없거나 모르는 규칙이면 `create`·`expand` 가 종료 코드 2로 거부합니다. 명시한 규칙만 빠지고 자유 문장의 우연한 표현은 규칙을 빼지 않으며 경고만 냅니다. 빠진 규칙과 이유는 등록 출력과 Capsule 의 같은 이름 칸에 보입니다 (2.12 절) |
 | `tdd` | enum | 선택 | TDD 증명 요구. `required`, `exempt(<사유>)`, `unspecified` (2.3 절) |
 | `ground_truth` | list[object] | 예 | 이미 검증된 불변 사실 목록. `recheck: false` 명시로 재조사 방지 |
 | `allowed_read_files` | list[string] | 예 | 워커가 읽을 수 있는 파일 또는 경로 glob 목록 |
@@ -428,6 +452,74 @@ python3 scripts/orca_taskctl.py create --intent intent.yaml --skip-risk-tier
 ```
 
 검증 실패 시 종료 코드 6 반환, JSON 모드 시 `error: "risk_tier_rejected"` 또는 `error: "core_approval_required"` 구조 출력. `--run-id` 를 명시하면 `run-current` 를 호출하지 않아 시험에서 orca CLI 없이도 동작합니다.
+
+### 2.12 빌더 Intent 새 양식과 필수 칸
+
+빌더 지시서는 **원인(`cause`)**, **지켜야 할 동작(`preserve_behavior`)**, **합격 기준(`acceptance`)**, **이유가 붙은 제약(`constraints`)** 을 서로 구분해 전달합니다. 구현 방법은 적지 않고 빌더가 제약 안에서 스스로 고르게 둡니다. `suggestions` 는 참고 제안일 뿐이며 빌더가 따르지 않아도 되고, 다르게 구현하면 보고서 `notes` 에 이유를 적습니다.
+
+- 새 빌더 Intent 에서 `cause`, `preserve_behavior`, `acceptance` 중 하나라도 없거나 `TODO`·`작성 예정`·`테스트 통과` 같은 뜻 없는 자리표시 문장뿐이면 `create` 가 어느 칸이 문제인지 알리고 종료 코드 2로 등록을 거부합니다.
+- `constraints` 항목에 이유(`reason`)가 없거나 자리표시 문장뿐이면 같은 방식으로 거부합니다. 제약이 없으면 빈 목록(`constraints: []`)을 씁니다.
+- Intent 에 적은 `escalate_when` 항목은 기본 에스컬레이션 조건과 합쳐져 빠짐없이 Capsule 에 들어갑니다.
+- 기존에 등록된 과업, 이미 만들어진 Capsule, `rework`, 리뷰어 지시서, 조사(investigator) 지시서는 이 검사 대상이 아니며 계속 등록되고 동작합니다.
+- 모든 빌더 Capsule 에는 구현 전에 합격 기준이 제약 아래에서 달성 가능한지 먼저 확인하고 불가능하면 바로 질문하라는 지시, 참고 제안 안내, 작업 트리 경계, 커밋 형식, 보고서 작성·전송, `main` 병합 시점 규칙이 자동으로 들어갑니다. 작성자가 이미 같은 규칙을 적었으면 중복해 넣지 않습니다.
+- 공통 규칙은 자유 문장에 우연히 스친 표현만으로 빼지 않습니다. 예를 들어 `ground_truth` 의 "비교 스크립트는 .cache/exp/ 에 두고 커밋하지 않는다", "보고서와 챗봇이 각자 다시 계산하지 않는다", "값은 보고서 어디에도 남기지 않는다", "시험은 실제 main 병합을 하지 않는다" 같은 사실은 커밋 형식·보고서 선언·`main` 병합 규칙을 그대로 둡니다. 도구는 충돌이 의심되는 표현을 발견하면 규칙을 넣은 채 stderr 경고로 알립니다.
+- 규칙을 실제로 빼는 방법은 작성자가 Intent 의 `exclude_common_rules` 에 `rule`(규칙 id)과 `reason`(제외 이유)을 함께 적는 것뿐입니다. `reason` 이 없거나 자리표시 문장뿐이거나 모르는 규칙 id 이면 `create` 와 `expand` 가 종료 코드 2로 거부합니다. 명시한 규칙만 빠지며 빠진 규칙과 이유는 등록·확장 출력과 Capsule 의 `exclude_common_rules` 칸에 그대로 보입니다.
+- 역할별 주입 범위: `commit_format`, `report_declaration`, `main_merge` 와 빌더 사전 확인·참고 제안 안내는 `builder` Capsule 에만 들어가고 `reviewer`·`investigator` Capsule 에는 들어가지 않습니다. 작업 트리 경계, 위험 git 명령 금지, pi 워커 실행 규칙, DB 읽기, 신원 오류 handoff 규칙은 모든 역할에 들어갑니다.
+- 제외할 수 있는 공통 규칙 id: `worktree_boundary`(작업 트리 경계), `git_safety`(위험한 git 명령 금지), `worker_behavior`(pi 워커 실행 규칙), `commit_format`(커밋 형식), `report_declaration`(보고서 작성·전송), `main_merge`(`main` 병합 시점), `db_read`(DB 읽기 전용 조회), `worker_done_handoff`(신원 오류 handoff), `builder_precondition_check`(합격 기준 사전 확인), `builder_suggestion_guidance`(참고 제안 안내).
+- 작성자가 `ground_truth` 에 적은 사실 문장은 어느 역할에서도 도구가 지우거나 바꾸지 않습니다. 도구가 붙인 공통 규칙 중 제외된 규칙만 빠지며, 작성자가 적은 문장은 남습니다.
+
+#### 2.12.2 공통 규칙 제외 예시
+
+```yaml
+exclude_common_rules:
+  - rule: main_merge
+    reason: "이 브랜치는 리뷰 전용이라 main 에 합치지 않는다."
+```
+
+위 Intent 를 확장하면 `main_merge` 규칙만 빠지고, 등록 출력과 Capsule 에
+`exclude_common_rules` 항목으로 `rule: "main_merge"` 와 이유가 보입니다.
+다른 공통 규칙은 그대로 들어갑니다. 이유가 없거나 알 수 없는 `rule` 이면 등록이 거부됩니다.
+
+#### 2.12.1 새 빌더 Intent 예시
+
+```yaml
+schema: ORCA_TASK_INTENT_V1
+role: builder
+industry_scope: "core4"
+risk: high
+objective: >
+  빌더 지시서가 원인, 지켜야 할 동작, 합격 기준, 이유가 붙은 제약을 구분해
+  전달하도록 등록 도구와 양식을 바꾼다.
+why_now: >
+  구현 방법을 지시하면 빌더가 대안을 검토하지 못하므로 지금 바꾼다.
+cause: >
+  기존 등록 도구는 원인과 지켜야 할 동작을 구분하지 못하고 구현 방법만 나열했다.
+preserve_behavior:
+  - "기존 등록 거부 조건과 종료 코드의 의미는 그대로 유지한다."
+  - "이미 등록된 과업과 이미 만들어진 Capsule 은 계속 동작한다."
+acceptance:
+  - "빠진 칸이 있는 새 빌더 Intent 는 어느 칸이 빠졌는지 알리고 종료 코드 2로 거부된다."
+  - "새 빌더 Intent 가 원인, 지켜야 할 동작, 이유 있는 제약을 구분해 Capsule 에 담는다."
+constraints:
+  - constraint: "기존 DB 스키마는 바꾸지 않는다."
+    reason: "데이터 무손실 원칙(G1) 때문이다."
+  - constraint: "허용 쓰기 범위 밖 파일은 고치지 않는다."
+    reason: "쓰기 범위 계약을 지키기 위해서다."
+suggestions:
+  - "파서를 작은 함수로 나누는 방법을 참고할 수 있다."
+required_change:
+  - "새 빌더 Intent 필수 칸이 빠지면 등록을 거부한다."
+escalate_when:
+  - "기존 공개 API 응답 형식을 바꿔야 하는 경우"
+scope:
+  - "scripts/orca_taskctl.py"
+  - "tests/test_intent_spec_format_20261223.py"
+required_write_files:
+  - "scripts/orca_taskctl.py"
+  - "tests/test_intent_spec_format_20261223.py"
+verification_commands:
+  - "uv run pytest tests/test_intent_spec_format_20261223.py -q"
+```
 
 ---
 

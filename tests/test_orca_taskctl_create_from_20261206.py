@@ -8,12 +8,19 @@ INTENT_BODY = """role: builder
 risk: high
 objective: >
   판정 규칙 후보를 반영한다.
+cause: >
+  승인된 판정 규칙 후보가 아직 규칙 표에 반영되지 않았다.
+preserve_behavior:
+  - "기존 규칙의 판정 결과가 유지된다."
 scope:
   - scripts/judge_autopilot.py
 required_write_files:
   - scripts/judge_autopilot.py
 acceptance:
   - 후보가 규칙 표에 반영된다.
+constraints:
+  - constraint: "승격 게이트 범위 밖 파일은 고치지 않는다."
+    reason: "범위 밖 변경은 게이트가 거부한다."
 """
 
 
