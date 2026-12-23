@@ -166,6 +166,9 @@ services:
       # '2억미만 1억이상' 띠 용역 공고 첨부 판별 일일 크론(매일 06:10) 스위치입니다.
       - BAND_REGIME_SCHEDULE_ENABLED=${BAND_REGIME_SCHEDULE_ENABLED:-false}
       - ML_WEEKLY_RETRAIN_ENABLED=${ML_WEEKLY_RETRAIN_ENABLED:-false}
+      # 재학습 시작 전 메모리·신선도 기준입니다. worker 는 .env 를 읽지 않으므로 여기서 전달해야 운영에서 조정할 수 있습니다.
+      - ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB=${ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB:-7000}
+      - ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS=${ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS:-7}
       - ML_AUTO_PROMOTION_ENABLED=${ML_AUTO_PROMOTION_ENABLED:-false}
       # 정기 백업은 backup 전용 서비스가 담당합니다. 워커에서는 항상 비활성입니다.
       - BACKUP_SCHEDULE_ENABLED=false
