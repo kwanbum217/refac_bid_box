@@ -18,7 +18,6 @@ import subprocess  # nosec B404 - 개발 스크립트가 고정 인자 목록으
 import sys
 import tempfile
 import time
-import tomllib
 import xml.etree.ElementTree as ET  # nosec B405 - 로컬 pytest 가 만든 junit xml 만 읽습니다
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -3450,13 +3449,29 @@ def run_gate13_precommit_recheck(
         skipped["check-yaml"] = "YAML 변경 없음"
 
     if toml_targets:
-        for rel in toml_targets:
+        try:
+            import tomllib as toml_parser
+        except ModuleNotFoundError:
             try:
-                tomllib.loads(text_contents[rel])
-            except tomllib.TOMLDecodeError as exc:
-                failures.append(
-                    _precommit_failure("check-toml", rel, f"TOML 파싱 실패: {str(exc)[:160]}")
+                import tomli as toml_parser
+            except ModuleNotFoundError:
+                toml_parser = None
+        if toml_parser is None:
+            failures.append(
+                _precommit_failure(
+                    "check-toml",
+                    ", ".join(toml_targets),
+                    "실행할 수 없음 (TOML 파서 없음)",
                 )
+            )
+        else:
+            for rel in toml_targets:
+                try:
+                    toml_parser.loads(text_contents[rel])
+                except Exception as exc:
+                    failures.append(
+                        _precommit_failure("check-toml", rel, f"TOML 파싱 실패: {str(exc)[:160]}")
+                    )
     else:
         skipped["check-toml"] = "TOML 변경 없음"
 
