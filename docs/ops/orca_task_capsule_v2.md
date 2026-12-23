@@ -219,7 +219,7 @@ tdd: exempt(동작 불변 리팩터링이라 기준 코드에서 실패할 단�
 
 ### 2.2.1 시간 예산과 재작업 고정 문구
 
-- Intent 와 Capsule 상단 메타의 `time_budget_minutes` 로 과업별 시간 예산을 정합니다. `exit code` 계산에는 쓰지 않습니다. 예산을 넘기면 워커는 현황을 보고하고 계속 진행하며, `scripts/orca_worker_watch.py` 는 워크트리별 Capsule 예산과 저장소 루트 `.orca` 의 Dispatch 시작 시각을 읽어 경과 초과를 참고 표시합니다. 초과는 차단(`blocked`)이나 종료 코드 1의 조건이 아닙니다.
+- Intent 와 Capsule 상단 메타의 `time_budget_minutes` 로 과업별 시간 예산을 정합니다. `exit code` 계산에는 쓰지 않습니다. 예산을 넘기면 워커는 현황을 보고하고 계속 진행하며, `scripts/orca_worker_watch.py` 는 워크트리별 Capsule 예산과 Dispatch 시작 시각을 읽어 경과 초과를 참고 표시합니다. 비감독 Dispatch 는 저장소 루트 `.orca` 의 Dispatch 영수증을, `orca orchestration worker-start` 로 띄운 감독 워커는 `worker-list --json` 의 진행 중 워커와 `dispatch-show --task <task_id> --json` 의 UTC `dispatched_at` 을 함께 읽습니다. 둘 다 있으면 더 최근 시작을 쓰고, Orca 조회 실패·시간 초과·형식 변화에서는 예산 표시만 생략하며 감시 결과와 종료 코드는 바꾸지 않습니다. 초과는 차단(`blocked`)이나 종료 코드 1의 조건이 아닙니다.
 - `create_rework_capsule` 은 반려 사유로 표시하지 않은 요구가 그대로 남고 합격 기준 목록이 이전 시도와 동일하다는 고정 사실을 재작업 Capsule `ground_truth` 에 항상 한 번 붙입니다. 재작업은 `acceptance` 목록을 바꾸지 않습니다.
 
 ## 2.9 Capsule 배치 규약 (필수)

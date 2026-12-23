@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -219,3 +221,187 @@ def test_watcher_ignores_legacy_capsule_without_budget(
     assert "time_budget_minutes" in payload
     assert payload["time_budget_minutes"] is None
     assert payload["time_budget_overrun"] is False
+
+
+def _supervised_watch_repo(
+    tmp_path: Path, budget_key: str | None = "40", task_id: str = "task_supervised"
+) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    worktree = tmp_path / "wt_supervised"
+    worktree.mkdir()
+    capsule_dir = worktree / ".orca" / "capsules" / task_id
+    capsule_dir.mkdir(parents=True)
+    capsule_text = 'schema: ORCA_TASK_CAPSULE_V2\nversion: "2.1.0"\nrole: "builder"\n'
+    if budget_key is not None:
+        capsule_text += f"time_budget_minutes: {budget_key}\n"
+    (capsule_dir / "capsule.yaml").write_text(capsule_text, encoding="utf-8")
+    return repo, worktree
+
+
+def _patch_fake_orca(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_list: object,
+    dispatch_show: object | Callable[[str], object],
+    calls: list[list[str]],
+) -> None:
+    def fake_run(args: list[str], timeout: int = 30) -> str:
+        calls.append(list(args))
+        if args[:3] == ["orca", "orchestration", "worker-list"]:
+            response = worker_list
+        elif args[:3] == ["orca", "orchestration", "dispatch-show"]:
+            task_id = args[args.index("--task") + 1] if "--task" in args else ""
+            response = dispatch_show(task_id) if callable(dispatch_show) else dispatch_show
+        else:
+            return ""
+        if isinstance(response, BaseException):
+            raise response
+        return response if isinstance(response, str) else json.dumps(response)
+
+    monkeypatch.setattr("scripts.orca_worker_watch._run", fake_run)
+
+
+def test_supervised_worker_start_budget_uses_orca_dispatch_utc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import scripts.orca_worker_watch as watch
+
+    repo, worktree = _supervised_watch_repo(tmp_path, "40")
+    _patch_watch_worktree(monkeypatch, worktree)
+    calls: list[list[str]] = []
+    worker_list = {
+        "ok": True,
+        "result": {
+            "workers": [
+                {
+                    "dispatchId": "ctx_sup",
+                    "taskId": "task_supervised",
+                    "state": "ready",
+                    "outcome": "in_progress",
+                    "liveness": "live",
+                    "workspace": f"repo-id::{worktree}",
+                },
+                {
+                    "dispatchId": "ctx_done",
+                    "taskId": "task_done",
+                    "state": "stopped",
+                    "liveness": "exited",
+                    "workspace": f"repo-id::{worktree}",
+                },
+            ]
+        },
+    }
+    dispatch_show = {
+        "ok": True,
+        "result": {
+            "dispatch": {
+                "id": "ctx_sup",
+                "task_id": "task_supervised",
+                "status": "dispatched",
+                "dispatched_at": "2026-12-23 02:44:10",
+            }
+        },
+    }
+    _patch_fake_orca(monkeypatch, worker_list, dispatch_show, calls)
+    dispatched_epoch = datetime(2026, 12, 23, 2, 44, 10, tzinfo=UTC).timestamp()
+    states = watch.collect(repo, now=dispatched_epoch + 55 * 60)
+    assert len(states) == 1
+    payload = states[0].as_dict()
+    assert payload.get("time_budget_minutes") == 40
+    assert payload.get("elapsed_minutes") == pytest.approx(55.0)
+    assert payload.get("time_budget_overrun") is True
+    assert payload["blocked"] is False
+    lines = watch.format_worker_state(states[0])
+    assert any("시간 예산" in line and "55.0분 / 40분" in line and "초과" in line for line in lines)
+    dispatch_calls = [
+        call for call in calls if call[:3] == ["orca", "orchestration", "dispatch-show"]
+    ]
+    assert len(dispatch_calls) == 1
+    assert "task_supervised" in dispatch_calls[0]
+    assert "task_done" not in dispatch_calls[0]
+
+    monkeypatch.setattr(watch, "collect", lambda *args, **kwargs: [states[0]])
+    assert watch.watch_loop(repo, max_iterations=1, sleep_func=lambda _: None) == 0
+
+
+def test_orca_lookup_failure_and_timeout_keep_watch_result_and_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import subprocess
+
+    import scripts.orca_worker_watch as watch
+
+    repo, worktree = _supervised_watch_repo(tmp_path, "40")
+    _patch_watch_worktree(monkeypatch, worktree)
+    baseline_calls: list[list[str]] = []
+    _patch_fake_orca(monkeypatch, "", "", baseline_calls)
+    baseline = watch.collect(repo, now=2000.0)[0].as_dict()
+    assert baseline.get("time_budget_minutes") is None
+
+    failures: list[object] = [
+        "not json",
+        {"ok": True, "result": {}},
+        subprocess.TimeoutExpired(["orca", "orchestration", "worker-list"], 5),
+    ]
+    for failure in failures:
+        calls: list[list[str]] = []
+        _patch_fake_orca(monkeypatch, failure, failure, calls)
+        state = watch.collect(repo, now=2000.0)[0]
+        assert state.as_dict() == baseline
+        original_collect = watch.collect
+        monkeypatch.setattr(watch, "collect", lambda *args, _state=state, **kwargs: [_state])
+        assert watch.watch_loop(repo, max_iterations=1, sleep_func=lambda _: None) == 0
+        monkeypatch.setattr(watch, "collect", original_collect)
+
+
+def test_watch_uses_more_recent_start_when_receipt_and_orca_both_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import scripts.orca_worker_watch as watch
+
+    repo, worktree = _supervised_watch_repo(tmp_path, "25", task_id="task_supervised")
+    receipt_capsule = repo / ".orca" / "capsules" / "task_receipt"
+    receipt_capsule.mkdir(parents=True)
+    (receipt_capsule / "capsule.yaml").write_text(
+        'schema: ORCA_TASK_CAPSULE_V2\nversion: "2.1.0"\nrole: "builder"\n'
+        "time_budget_minutes: 40\n",
+        encoding="utf-8",
+    )
+    receipt_dir = repo / ".orca" / "dispatch_receipts"
+    receipt_dir.mkdir(parents=True)
+    (receipt_dir / "task_receipt.json").write_text(
+        json.dumps({"task_id": "task_receipt", "worktree": str(worktree), "started_at": 1000.0}),
+        encoding="utf-8",
+    )
+    _patch_watch_worktree(monkeypatch, worktree)
+    calls: list[list[str]] = []
+    worker_list = {
+        "ok": True,
+        "result": {
+            "workers": [
+                {
+                    "dispatchId": "ctx_sup",
+                    "taskId": "task_supervised",
+                    "state": "dispatched",
+                    "workspace": f"repo-id::{worktree}",
+                }
+            ]
+        },
+    }
+    dispatch_show = {
+        "ok": True,
+        "result": {
+            "dispatch": {
+                "id": "ctx_sup",
+                "status": "dispatched",
+                "dispatched_at": "2026-12-23 02:44:10",
+            }
+        },
+    }
+    _patch_fake_orca(monkeypatch, worker_list, dispatch_show, calls)
+    dispatched_epoch = datetime(2026, 12, 23, 2, 44, 10, tzinfo=UTC).timestamp()
+    state = watch.collect(repo, now=dispatched_epoch + 10 * 60)[0]
+    payload = state.as_dict()
+    assert payload.get("time_budget_minutes") == 25
+    assert payload.get("elapsed_minutes") == pytest.approx(10.0)
+    assert payload.get("time_budget_overrun") is False

@@ -39,6 +39,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -870,19 +871,28 @@ def _parse_capsule_time_budget(capsule_path: Path) -> int | None:
     return None
 
 
-def load_worktree_budgets(repo: Path) -> dict[Path, tuple[int, float]]:
-    """워크트리별 (예산 분, 시작 시각) 을 저장소 루트 .orca 근거에서 읽습니다.
+def load_worktree_budgets(
+    repo: Path, worktree_paths: set[Path] | None = None
+) -> dict[Path, tuple[int, float]]:
+    """워크트리별 (예산 분, 시작 시각) 을 Capsule 과 Dispatch 근거에서 읽습니다.
 
-    시작 시각은 Capsule 밖의 Dispatch 영수증에 있으므로 저장소 루트 .orca 에서
-    읽습니다. Capsule 에 time_budget_minutes 키가 없는 기존 Task 는 건너뜁니다.
+    비감독 Dispatch 영수증과 worker-start 로 띄운 감독 워커의 Orca dispatch
+    기록을 모두 읽습니다. Capsule 에 time_budget_minutes 키가 없는 기존 Task 는
+    건너집니다. Orca 조회가 실패하거나 형식이 달라도 예산 표시만 생략합니다.
     """
     root = Path(repo)
+    budgets: dict[Path, tuple[int, float]] = {}
+
+    def consider(worktree_path: Path, budget: int, started_at: float) -> None:
+        previous = budgets.get(worktree_path)
+        if previous is None or started_at >= previous[1]:
+            budgets[worktree_path] = (budget, started_at)
+
     receipt_files: list[Path] = []
     receipt_files.extend((root / ".orca" / "dispatch_receipts").glob("*.json"))
     capsule_dir = root / ".orca" / "capsules"
     if capsule_dir.is_dir():
         receipt_files.extend(capsule_dir.glob("*/dispatch_receipt.json"))
-    budgets: dict[Path, tuple[int, float]] = {}
     for receipt_path in receipt_files:
         try:
             record = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -908,11 +918,143 @@ def load_worktree_budgets(repo: Path) -> dict[Path, tuple[int, float]]:
                     break
         if budget is None:
             continue
-        worktree_path = Path(worktree).resolve()
-        previous = budgets.get(worktree_path)
-        if previous is None or float(started_at) >= previous[1]:
-            budgets[worktree_path] = (budget, float(started_at))
+        consider(Path(worktree).resolve(), budget, float(started_at))
+
+    try:
+        orca_entries = _load_orca_worktree_budgets(root, worktree_paths)
+    except Exception:
+        orca_entries = []
+    for worktree_path, budget, started_at in orca_entries:
+        consider(worktree_path, budget, started_at)
     return budgets
+
+
+ORCA_QUERY_TIMEOUT_SECONDS = 5
+INACTIVE_WORKER_STATES = frozenset(
+    {
+        "stopped",
+        "succeeded",
+        "failed",
+        "completed",
+        "exited",
+        "cancelled",
+        "canceled",
+        "archived",
+    }
+)
+
+
+def _read_orca_json(args: list[str]) -> Any:
+    try:
+        out = _run(args, timeout=ORCA_QUERY_TIMEOUT_SECONDS)
+    except Exception:
+        return None
+    if not out:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def _is_in_progress_worker(worker: dict[str, Any]) -> bool:
+    state = str(worker.get("state") or "").strip().lower()
+    if state in INACTIVE_WORKER_STATES:
+        return False
+    outcome = str(worker.get("outcome") or "").strip().lower()
+    if outcome == "in_progress":
+        return True
+    if state in {"dispatched", "ready", "running", "starting", "active"}:
+        return True
+    liveness = str(worker.get("liveness") or "").strip().lower()
+    return liveness == "live"
+
+
+def _worktree_from_workspace(workspace: Any) -> Path | None:
+    if not isinstance(workspace, str) or "::" not in workspace:
+        return None
+    _, _, raw_path = workspace.partition("::")
+    raw_path = raw_path.strip()
+    if not raw_path:
+        return None
+    path = Path(raw_path)
+    if not path.is_absolute():
+        return None
+    return path.resolve()
+
+
+def _parse_orca_dispatched_at(raw: Any) -> float | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def _load_orca_worktree_budgets(
+    root: Path, worktree_paths: set[Path] | None = None
+) -> list[tuple[Path, int, float]]:
+    payload = _read_orca_json(["orca", "orchestration", "worker-list", "--json"])
+    if not isinstance(payload, dict):
+        return []
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return []
+    workers = result.get("workers")
+    if not isinstance(workers, list):
+        return []
+    entries: list[tuple[Path, int, float]] = []
+    seen: set[tuple[str, Path]] = set()
+    for worker in workers:
+        if not isinstance(worker, dict) or not _is_in_progress_worker(worker):
+            continue
+        task_id = str(worker.get("taskId") or "").strip()
+        worktree_path = _worktree_from_workspace(worker.get("workspace"))
+        if not task_id or worktree_path is None:
+            continue
+        if worktree_paths is not None and worktree_path not in worktree_paths:
+            continue
+        key = (task_id, worktree_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        detail = _read_orca_json(
+            ["orca", "orchestration", "dispatch-show", "--task", task_id, "--json"]
+        )
+        if not isinstance(detail, dict):
+            continue
+        detail_result = detail.get("result")
+        dispatch = detail_result.get("dispatch") if isinstance(detail_result, dict) else None
+        if not isinstance(dispatch, dict):
+            continue
+        status = dispatch.get("status")
+        if status is not None and str(status).strip().lower() != "dispatched":
+            continue
+        started_at = _parse_orca_dispatched_at(dispatch.get("dispatched_at"))
+        if started_at is None:
+            continue
+        budget: int | None = None
+        for candidate in (
+            Path(root) / ".orca" / "capsules" / task_id / "capsule.yaml",
+            worktree_path / ".orca" / "capsules" / task_id / "capsule.yaml",
+        ):
+            if candidate.is_file():
+                budget = _parse_capsule_time_budget(candidate)
+                if budget is not None:
+                    break
+        if budget is None:
+            continue
+        entries.append((worktree_path, budget, started_at))
+    return entries
 
 
 def collect(
@@ -925,9 +1067,10 @@ def collect(
 ) -> list[WorkerState]:
     terminals = terminal_map()
     states: list[WorkerState] = []
-    budgets = load_worktree_budgets(repo)
+    worktrees = list_worktrees(repo)
+    budgets = load_worktree_budgets(repo, {Path(path).resolve() for _, path, _ in worktrees})
     current_time = time.time() if now is None else now
-    for name, path, branch in list_worktrees(repo):
+    for name, path, branch in worktrees:
         status_lines: list[str] = []
         commits, dirty = worktree_progress(path, base, status_lines)
         state = WorkerState(name=name, path=path, branch=branch, commits=commits, dirty=dirty)
