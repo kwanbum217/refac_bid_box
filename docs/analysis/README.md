@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 819건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 817 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 825건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 823 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -517,12 +517,13 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`read_path_concurrency_20260918.md`](read_path_concurrency_20260918.md) | active | 기타 | 2026-09-18 | - | - |
 | [`read_path_g3_rescan_20260920.md`](read_path_g3_rescan_20260920.md) | active | 기타 | 2026-09-20 | - | - |
 | [`reclass_f2_refetch_candidates_r11_20261204.md`](reclass_f2_refetch_candidates_r11_20261204.md) | active | 기타 | 2026-12-04 | - | - |
-| [`reclass_gold_errors_20261221.md`](reclass_gold_errors_20261221.md) | active | 기타 | 2026-12-21 | - | - |
+| [`reclass_gold_errors_20261221.md`](reclass_gold_errors_20261221.md) | active | 기타 | 2026-12-21 | - | 2026-12-23 정정: docs/analysis/reclass_p1_filter_fix_20261223.md |
 | [`reclass_judge_precision_20261203.md`](reclass_judge_precision_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_missing_notice_sources_20261203.md`](reclass_missing_notice_sources_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_negative_quote_audit_r9_20261203.md`](reclass_negative_quote_audit_r9_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
 | [`reclass_nosignal_meta_20261221.md`](reclass_nosignal_meta_20261221.md) | active | 기타 | 2026-12-21 | - | 원문 신호 없는 22건의 DB 메타데이터를 조사했다. 19건은 낙030009 수의시담+수의계약+전자시담+낙찰하한율 없음으로 비적격 방향이나 양성 R26BK01308849_000 이 같은 메타데이터라 채택 불가, 낙030002 1건도 양성 R26BK01827762_000 과 충돌한다. 낙030029 1건만 양성 충돌이 없으나 4개 업종 30.3%의 넓은 계열이고 기존 method family 차단과 중복이며, 낙030022 1건은 비적격 신호가 없다. |
 | [`reclass_other_method_codes_20261203.md`](reclass_other_method_codes_20261203.md) | active | 기타 | 2026-12-03 | - | - |
+| [`reclass_p1_filter_fix_20261223.md`](reclass_p1_filter_fix_20261223.md) | active | 기타 | 2026-12-23 | - | - |
 | [`reclass_r14_user_gold_20261204.md`](reclass_r14_user_gold_20261204.md) | active | 기타 | 2026-12-04 | - | - |
 | [`reclass_r7_remaining_undetermined_20261203.md`](reclass_r7_remaining_undetermined_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`reclass_rule_coverage_20261203.md`](reclass_rule_coverage_20261203.md) | active | 품질·CI | 2026-12-03 | - | - |
@@ -560,6 +561,9 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`servc_2023_53_original_attachments_20261003.md`](servc_2023_53_original_attachments_20261003.md) | active | 모델·예측 | 2026-10-03 | - | - |
 | [`servc_2023_53_score_params_reconstruction.md`](servc_2023_53_score_params_reconstruction.md) | active | 모델·예측 | 2026-10-02 | - | - |
 | [`servc_api_path_remeasurement_20260826.md`](servc_api_path_remeasurement_20260826.md) | active | 성능·측정 | 2026-08-26 | - | - |
+| [`servc_core4_excess_target_20261223.md`](servc_core4_excess_target_20261223.md) | active | 모델·예측 | 2026-12-23 | - | - |
+| [`servc_core4_floor_model_20261223.md`](servc_core4_floor_model_20261223.md) | active | 모델·예측 | 2026-12-23 | - | 한쪽 등각 예측 범위 재판정 합격, 보조 C 구간 포함률 88% 미만 |
+| [`servc_core4_training_scope_20261223.md`](servc_core4_training_scope_20261223.md) | active | 모델·예측 | 2026-12-23 | - | - |
 | [`servc_failed_bid_design_20260929.md`](servc_failed_bid_design_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
 | [`servc_failed_bid_symmetric_20260929.md`](servc_failed_bid_symmetric_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
 | [`servc_formula_collection_central_20261004.md`](servc_formula_collection_central_20261004.md) | active | 모델·예측 | 2026-10-04 | - | - |
@@ -579,6 +583,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`servc_lwlt_missing_20260830.md`](servc_lwlt_missing_20260830.md) | active | 모델·예측 | 2026-08-30 | - | - |
 | [`servc_lwlt_path_reconfirmation_20260901.md`](servc_lwlt_path_reconfirmation_20260901.md) | active | 모델·예측 | 2026-09-01 | - | - |
 | [`servc_missing_lwlt_policy_20260902.md`](servc_missing_lwlt_policy_20260902.md) | active | 모델·예측 | 2026-09-02 | - | - |
+| [`servc_positive_excess_20261223.md`](servc_positive_excess_20261223.md) | active | 모델·예측 | 2026-12-23 | - | - |
 | [`servc_post_rules_audit_20260929.md`](servc_post_rules_audit_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
 | [`servc_pre20260526_rules_sourcing_20260929.md`](servc_pre20260526_rules_sourcing_20260929.md) | active | 모델·예측 | 2026-05-26 | - | - |
 | [`servc_pre_rules_2023_53_reconstruction_20260929.md`](servc_pre_rules_2023_53_reconstruction_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
@@ -590,6 +595,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`servc_score_param_band_review_20261003.md`](servc_score_param_band_review_20261003.md) | active | 모델·예측 | 2026-10-03 | - | - |
 | [`servc_table_mapping_reference.md`](servc_table_mapping_reference.md) | active | 모델·예측 | 2026-10-01 | - | - |
 | [`servc_upstream_recheck_20260928.md`](servc_upstream_recheck_20260928.md) | active | 모델·예측 | 2026-09-28 | - | - |
+| [`servc_win_outcome_experiments_20261223.md`](servc_win_outcome_experiments_20261223.md) | active | 모델·예측 | 2026-12-23 | - | - |
 | [`session_git_ci_verify_20260918.md`](session_git_ci_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_hold_items_20260918.md`](session_hold_items_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_start_verify_20260918.md`](session_start_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
