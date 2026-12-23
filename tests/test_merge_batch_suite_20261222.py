@@ -779,12 +779,16 @@ def test_auto_merge_once_runs_batch_chain_once_for_all_candidates(
     helpers._write_report(
         repo,
         helpers._write_review_capsule(repo, "task_r1", "task_b1"),
-        helpers._pass_report("task_r1"),
+        helpers._pass_report(
+            "task_r1", "kwanbum217/first", helpers._branch_head(repo, "kwanbum217/first")
+        ),
     )
     helpers._write_report(
         repo,
         helpers._write_review_capsule(repo, "task_r2", "task_b2"),
-        helpers._pass_report("task_r2"),
+        helpers._pass_report(
+            "task_r2", "kwanbum217/second", helpers._branch_head(repo, "kwanbum217/second")
+        ),
     )
     db_path = helpers._make_db(
         tmp_path,

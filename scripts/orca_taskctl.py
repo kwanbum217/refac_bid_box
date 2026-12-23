@@ -407,6 +407,8 @@ def compare_capsule_contracts(cap1_text: str, cap2_text: str) -> tuple[bool, str
 REVIEW_REPORT_SCHEMA = """report_schema:
   schema: "ORCA_REVIEW_DONE_V2"
   version: "2.1.0"
+  reviewed_branch: "문자열. 실제로 검토한 브랜치 이름. git branch --show-current 로 확인"
+  reviewed_commit: "문자열. 실제로 검토한 전체 40자리(또는 64자리) 소문자 커밋 SHA. git rev-parse HEAD 로 확인"
   verdict: "pass 또는 fail 문자열 하나. 객체나 배열로 쓰지 않는다"
   checklist_results: "배열. 각 항목은 id, answer, evidence 키를 가진다. checklist 라는 이름을 쓰지 않는다"
   blocking_issues: "배열. 결함 항목마다 id, file, description"
@@ -3813,6 +3815,11 @@ def build_capsule_notice(
     if eff_role == "reviewer":
         parts.append("리뷰어 역할입니다. 소스 코드를 변경하거나 커밋을 생성하지 마십시오.")
         parts.append("파일 수정 없이 검토 및 판정 보고서만 작성합니다.")
+        parts.append(
+            "리뷰 보고에는 `reviewed_branch` 와 `reviewed_commit`(전체 40자리 커밋 SHA)을 "
+            "넣으십시오. `git branch --show-current` 와 `git rev-parse HEAD` 로 실제로 "
+            "검토한 브랜치와 커밋을 확인하십시오."
+        )
         if report_path:
             validate_contained_path(report_path, field_name="report_path")
             parts.append(f"보고 JSON 은 {report_path} 에 {eff_contract} 계약으로 씁니다.")
