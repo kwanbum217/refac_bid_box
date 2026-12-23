@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import sys
 from datetime import datetime
@@ -42,6 +43,10 @@ def _install():
     def wrap(original):
         @functools.wraps(original)
         def wrapper(self, *args, **kwargs):
+            print("child stdout noise")
+            import logging
+
+            logging.getLogger("src.app.services.kb_builder").info("kb index updated 2 docs")
             if kwargs.get("embedding_function") is None:
                 kwargs["embedding_function"] = _FAKE
             return original(self, *args, **kwargs)
@@ -147,7 +152,7 @@ async def _assert_pid_gone(pid: int) -> None:
 
 
 async def _run_step_rag_with_script(
-    script: str, *, timeout: float | None = None
+    script: str, *, timeout: float | None = None, grace: float | None = None
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     real_exec = asyncio.create_subprocess_exec
     recorded: dict[str, Any] = {}
@@ -156,7 +161,7 @@ async def _run_step_rag_with_script(
         recorded["args"] = list(args)
         recorded["kwargs"] = dict(kwargs)
         child_kwargs: dict[str, Any] = {}
-        for key in ("stdout", "stderr", "cwd"):
+        for key in ("stdout", "stderr", "cwd", "creationflags"):
             if key in kwargs:
                 child_kwargs[key] = kwargs[key]
         if kwargs.get("start_new_session"):
@@ -170,10 +175,17 @@ async def _run_step_rag_with_script(
         stack.enter_context(
             patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=fake_exec))
         )
-        if timeout is not None:
+        if timeout is not None or grace is not None:
             from src.rag import kb_index_runner
 
-            stack.enter_context(patch.object(kb_index_runner, "KB_INDEX_TIMEOUT_SECONDS", timeout))
+            if timeout is not None:
+                stack.enter_context(
+                    patch.object(kb_index_runner, "KB_INDEX_TIMEOUT_SECONDS", timeout)
+                )
+            if grace is not None:
+                stack.enter_context(
+                    patch.object(kb_index_runner, "KB_INDEX_TERMINATE_GRACE_SECONDS", grace)
+                )
         result = await _run_step_rag(None, execution_id="exec-script")
     finally:
         stack.close()
@@ -182,7 +194,7 @@ async def _run_step_rag_with_script(
 
 @pytest.mark.asyncio
 async def test_real_child_indexes_temp_chroma_and_parent_has_no_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """실제 자식 프로세스가 임시 색인을 갱신하고 부모는 Chroma 클라이언트를 열지 않는다."""
     _assert_async_subprocess_step()
@@ -220,13 +232,18 @@ async def test_real_child_indexes_temp_chroma_and_parent_has_no_client(
     monkeypatch.setenv("CHROMA_DB_PATH", str(chroma_b))
     monkeypatch.setenv("EMBEDDING_PROVIDER", "default")
 
-    with patch(
-        "chromadb.PersistentClient",
-        side_effect=AssertionError("부모 프로세스가 Chroma 클라이언트를 열었습니다"),
+    with (
+        caplog.at_level(logging.INFO, logger="src.rag.kb_index_runner"),
+        patch(
+            "chromadb.PersistentClient",
+            side_effect=AssertionError("부모 프로세스가 Chroma 클라이언트를 열었습니다"),
+        ),
     ):
         status, summary, metrics = await _run_step_rag(None, execution_id="exec-compare")
 
     assert status == "success"
+    assert "[INFO] src.app.services.kb_builder: kb index updated 2 docs" in caplog.text
+    assert "child stdout noise" in caplog.text
     assert summary == expected["summary"]
     expected_metrics = dict(expected["metrics"])
     expected_metrics.setdefault("vector_count", expected_metrics.get("source_bid_count", 0))
@@ -268,7 +285,11 @@ async def test_step_rag_passes_execution_and_collected_since_to_child() -> None:
     async def fake_exec(*args: Any, **kwargs: Any) -> Any:
         recorded["args"] = list(args)
         recorded["kwargs"] = dict(kwargs)
-        child_kwargs = {key: kwargs[key] for key in ("stdout", "stderr", "cwd") if key in kwargs}
+        child_kwargs = {
+            key: kwargs[key]
+            for key in ("stdout", "stderr", "cwd", "creationflags")
+            if key in kwargs
+        }
         if kwargs.get("start_new_session"):
             child_kwargs["start_new_session"] = True
         process = await real_exec(sys.executable, "-c", script, **child_kwargs)
@@ -295,7 +316,7 @@ async def test_child_timeout_fails_and_leaves_no_child() -> None:
 
     started = asyncio.get_running_loop().time()
     (status, summary, metrics), recorded = await _run_step_rag_with_script(
-        "import time; time.sleep(60)", timeout=0.5
+        "import time; time.sleep(60)", timeout=0.5, grace=0.5
     )
     elapsed = asyncio.get_running_loop().time() - started
 
@@ -309,6 +330,7 @@ async def test_child_timeout_fails_and_leaves_no_child() -> None:
 @pytest.mark.asyncio
 async def test_cancelled_step_rag_kills_child() -> None:
     _assert_async_subprocess_step()
+    from src.rag import kb_index_runner
     from src.tasks.automation_steps import _step_rag
 
     real_exec = asyncio.create_subprocess_exec
@@ -316,7 +338,11 @@ async def test_cancelled_step_rag_kills_child() -> None:
     pids: list[int] = []
 
     async def fake_exec(*_args: Any, **kwargs: Any) -> Any:
-        child_kwargs = {key: kwargs[key] for key in ("stdout", "stderr", "cwd") if key in kwargs}
+        child_kwargs = {
+            key: kwargs[key]
+            for key in ("stdout", "stderr", "cwd", "creationflags")
+            if key in kwargs
+        }
         if kwargs.get("start_new_session"):
             child_kwargs["start_new_session"] = True
         process = await real_exec(
@@ -326,7 +352,10 @@ async def test_cancelled_step_rag_kills_child() -> None:
         spawned.set()
         return process
 
-    with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=fake_exec)):
+    with (
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=fake_exec)),
+        patch.object(kb_index_runner, "KB_INDEX_TERMINATE_GRACE_SECONDS", 1.0),
+    ):
         task = asyncio.create_task(_step_rag(None))
         await asyncio.wait_for(spawned.wait(), timeout=5)
         task.cancel()
@@ -337,17 +366,26 @@ async def test_cancelled_step_rag_kills_child() -> None:
 
 
 @pytest.mark.asyncio
-async def test_nonzero_exit_is_failed_even_with_success_payload() -> None:
+async def test_nonzero_exit_is_failed_even_with_success_payload(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     _assert_async_subprocess_step()
     script = (
         'import json, sys; print(json.dumps({"status": "success", "summary": "가짜 성공", '
-        '"metrics": {}})); sys.exit(3)'
+        '"metrics": {}})); print("password=supersecret /internal/path", file=sys.stderr); '
+        "sys.exit(3)"
     )
-    (status, summary, metrics), recorded = await _run_step_rag_with_script(script)
+    with caplog.at_level(logging.INFO, logger="src.rag.kb_index_runner"):
+        (status, summary, metrics), recorded = await _run_step_rag_with_script(script)
 
     assert status == "failed"
     assert "returncode=3" in summary
+    assert "가짜 성공" not in summary
+    assert "supersecret" not in summary
+    assert "/internal/path" not in summary
     assert metrics["reason"] == "nonzero_exit"
+    assert "supersecret" not in caplog.text
+    assert "password=***" in caplog.text
     await _assert_pid_gone(recorded["pid"])
 
 
@@ -367,40 +405,227 @@ async def test_failed_payload_nonzero_preserves_summary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_broken_child_output_is_failed() -> None:
+async def test_broken_child_output_is_failed(caplog: pytest.LogCaptureFixture) -> None:
     _assert_async_subprocess_step()
-    (status, summary, metrics), recorded = await _run_step_rag_with_script(
-        "print('this is not json')"
-    )
+    script = "import sys; print('this is not json'); print('api_key=supersecret', file=sys.stderr)"
+    with caplog.at_level(logging.INFO, logger="src.rag.kb_index_runner"):
+        (status, summary, metrics), recorded = await _run_step_rag_with_script(script)
 
     assert status == "failed"
     assert "해석하지 못했습니다" in summary
+    assert "supersecret" not in summary
     assert metrics["reason"] == "invalid_output"
+    assert "supersecret" not in caplog.text
+    assert "api_key=***" in caplog.text
     await _assert_pid_gone(recorded["pid"])
 
 
 @pytest.mark.asyncio
-async def test_spawn_failure_is_structured_failure() -> None:
+async def test_spawn_failure_is_structured_failure(caplog: pytest.LogCaptureFixture) -> None:
     _assert_async_subprocess_step()
-    with patch(
-        "asyncio.create_subprocess_exec",
-        new=AsyncMock(side_effect=OSError("spawn boom")),
+    error = RuntimeError("connect serviceKey=supersecret /internal/path failed")
+    with (
+        caplog.at_level(logging.INFO, logger="src.rag.kb_index_runner"),
+        patch(
+            "asyncio.create_subprocess_exec",
+            new=AsyncMock(side_effect=error),
+        ),
     ):
         status, summary, metrics = await _run_step_rag(None)
 
     assert status == "failed"
     assert "시작 실패" in summary
+    assert "RuntimeError" in summary
+    assert "supersecret" not in summary
+    assert "/internal/path" not in summary
     assert metrics["reason"] == "spawn_failed"
+    assert "supersecret" not in caplog.text
+    assert "/internal/path" not in caplog.text
 
 
-@pytest.mark.skipif(os.name == "nt", reason="신호 종료 코드 해석은 POSIX 기준입니다")
 @pytest.mark.asyncio
-async def test_signal_death_is_failed_and_leaves_no_child() -> None:
+async def test_signal_death_is_failed_and_leaves_no_child(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     _assert_async_subprocess_step()
-    script = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
-    (status, summary, metrics), recorded = await _run_step_rag_with_script(script)
+    if os.name == "nt":
+        script = (
+            "import json, sys; print(json.dumps({'status': 'success', 'summary': 'ok', "
+            "'metrics': {}})); print('token=supersecret', file=sys.stderr); sys.exit(9)"
+        )
+    else:
+        script = (
+            "import os, signal, sys; print('token=supersecret', file=sys.stderr); "
+            "os.kill(os.getpid(), signal.SIGKILL)"
+        )
+    with caplog.at_level(logging.INFO, logger="src.rag.kb_index_runner"):
+        (status, summary, metrics), recorded = await _run_step_rag_with_script(script)
 
     assert status == "failed"
-    assert "신호" in summary
-    assert metrics["reason"] == "signal"
+    assert "supersecret" not in summary
+    assert "supersecret" not in caplog.text
+    if os.name == "nt":
+        assert "returncode=9" in summary
+        assert metrics["reason"] == "nonzero_exit"
+    else:
+        assert "신호" in summary
+        assert metrics["reason"] == "signal"
     await _assert_pid_gone(recorded["pid"])
+
+
+@pytest.mark.asyncio
+async def test_sigterm_grace_allows_child_cleanup(tmp_path: Path) -> None:
+    _assert_async_subprocess_step()
+    marker = tmp_path / "cleanup.txt"
+    script = f"""
+import signal, sys, time
+
+def handle(signum, frame):
+    with open({str(marker)!r}, "w", encoding="utf-8") as handle_file:
+        handle_file.write("handled")
+    sys.exit(7)
+
+signal.signal(signal.SIGTERM, handle)
+if hasattr(signal, "SIGBREAK"):
+    signal.signal(signal.SIGBREAK, handle)
+time.sleep(60)
+"""
+    started = asyncio.get_running_loop().time()
+    grace = 0.5 if os.name == "nt" else 5.0
+    (status, _summary, metrics), recorded = await _run_step_rag_with_script(
+        script, timeout=0.3, grace=grace
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert status == "failed"
+    assert metrics["reason"] == "timeout"
+    if os.name != "nt":
+        assert marker.read_text(encoding="utf-8") == "handled"
+    assert elapsed < 4.0
+    await _assert_pid_gone(recorded["pid"])
+
+
+@pytest.mark.asyncio
+async def test_sigterm_ignored_child_is_force_killed_after_grace() -> None:
+    _assert_async_subprocess_step()
+    script = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    started = asyncio.get_running_loop().time()
+    (status, _summary, metrics), recorded = await _run_step_rag_with_script(
+        script, timeout=0.2, grace=0.5
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert status == "failed"
+    assert metrics["reason"] == "timeout"
+    if os.name != "nt":
+        assert elapsed >= 0.5
+    assert elapsed < 10.0
+    await _assert_pid_gone(recorded["pid"])
+
+
+@pytest.mark.asyncio
+async def test_second_cancellation_during_grace_still_kills_child() -> None:
+    _assert_async_subprocess_step()
+    from src.rag import kb_index_runner
+    from src.tasks.automation_steps import _step_rag
+
+    real_exec = asyncio.create_subprocess_exec
+    spawned = asyncio.Event()
+    pids: list[int] = []
+    script = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "hasattr(signal, 'SIGBREAK') and signal.signal(signal.SIGBREAK, signal.SIG_IGN); "
+        "time.sleep(60)"
+    )
+
+    async def fake_exec(*_args: Any, **kwargs: Any) -> Any:
+        child_kwargs = {
+            key: kwargs[key]
+            for key in ("stdout", "stderr", "cwd", "creationflags")
+            if key in kwargs
+        }
+        if kwargs.get("start_new_session"):
+            child_kwargs["start_new_session"] = True
+        process = await real_exec(sys.executable, "-c", script, **child_kwargs)
+        pids.append(process.pid)
+        spawned.set()
+        return process
+
+    with (
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=fake_exec)),
+        patch.object(kb_index_runner, "KB_INDEX_TIMEOUT_SECONDS", 0.2),
+        patch.object(kb_index_runner, "KB_INDEX_TERMINATE_GRACE_SECONDS", 0.8),
+    ):
+        task = asyncio.create_task(_step_rag(None))
+        await asyncio.wait_for(spawned.wait(), timeout=5)
+        await asyncio.sleep(0.3)
+        task.cancel()
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    await _assert_pid_gone(pids[0])
+
+
+@pytest.mark.asyncio
+async def test_cli_sigterm_handler_cleans_up_inflight_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _assert_async_subprocess_step()
+    marker = tmp_path / "cli_cleanup.txt"
+    site_dir = tmp_path / "site_sigterm"
+    site_dir.mkdir()
+    sitecustomize = f"""
+import os, sys, time
+sys.path.insert(0, os.getcwd())
+from src.app.services import kb_builder
+
+MARKER = {str(marker)!r}
+
+def slow_rebuild(db, pipeline_run_id="", collected_since=None, **kwargs):
+    try:
+        with open(MARKER, "w", encoding="utf-8") as handle_file:
+            handle_file.write("started")
+        time.sleep(60)
+    finally:
+        with open(MARKER, "w", encoding="utf-8") as handle_file:
+            handle_file.write("cleaned")
+
+kb_builder.rebuild_knowledge_base = slow_rebuild
+"""
+    (site_dir / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
+    existing_pythonpath = os.environ.get("PYTHONPATH", "")
+    child_pythonpath = str(site_dir)
+    if existing_pythonpath:
+        child_pythonpath = child_pythonpath + os.pathsep + existing_pythonpath
+    monkeypatch.setenv("PYTHONPATH", child_pythonpath)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'cli.sqlite3'}")
+    monkeypatch.setenv("CHROMA_DB_PATH", str(tmp_path / "cli_chroma"))
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "default")
+
+    real_exec = asyncio.create_subprocess_exec
+    pids: list[int] = []
+
+    async def record_exec(*args: Any, **kwargs: Any) -> Any:
+        process = await real_exec(*args, **kwargs)
+        pids.append(process.pid)
+        return process
+
+    with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=record_exec)):
+        task = asyncio.create_task(_run_step_rag(None, execution_id="exec-sigterm"))
+        for _ in range(300):
+            if marker.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert marker.read_text(encoding="utf-8") == "started"
+        task.cancel()
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        elapsed = asyncio.get_running_loop().time() - started
+
+    if os.name != "nt":
+        assert marker.read_text(encoding="utf-8") == "cleaned"
+    assert elapsed < 4.0
+    await _assert_pid_gone(pids[0])

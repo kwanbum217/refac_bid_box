@@ -14,23 +14,65 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from src.app.services.api_collector import mask_credentials
 from src.app.services.automation_orchestrator import STATUS_FAILED, STATUS_SUCCESS
+from src.tasks.error_payload import safe_error
 
 logger = logging.getLogger(__name__)
 
 KB_INDEX_MODULE = "src.rag.kb_index_cli"
 KB_INDEX_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-KB_INDEX_TIMEOUT_SECONDS = 3600
+# 야간 전체 갱신·수동 KB 갱신의 기존 작업 제한(10800초)과 같은 상한을 쓴다.
+KB_INDEX_TIMEOUT_SECONDS = 10800
+KB_INDEX_TERMINATE_GRACE_SECONDS = 20
+
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]*@")
+# Windows subprocess.CREATE_NEW_PROCESS_GROUP 상수와 같은 값이다.
+_WINDOWS_CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
-def _signal_kb_index_process(process: asyncio.subprocess.Process) -> None:
-    """색인 자식 프로세스와 그 자식들을 함께 종료합니다."""
+def _redact_log_text(text: str) -> str:
+    redacted = mask_credentials(text)
+    return _URL_USERINFO_RE.sub(r"\1***@", redacted)
+
+
+def _forward_kb_child_logs(stderr_text: str, *, failed: bool) -> None:
+    text = _redact_log_text(stderr_text.strip())
+    if not text:
+        return
+    log = logger.error if failed else logger.info
+    for line in text.splitlines():
+        if line.strip():
+            log("KB 색인 자식: %s", line)
+
+
+def _request_graceful_stop(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is not None:
+        return
+    if os.name == "nt":
+        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if ctrl_break is not None:
+            with contextlib.suppress(AttributeError, OSError, ProcessLookupError):
+                process.send_signal(ctrl_break)
+                return
+        with contextlib.suppress(ProcessLookupError, OSError):
+            process.terminate()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        with contextlib.suppress(ProcessLookupError, OSError):
+            process.terminate()
+
+
+def _force_kill_kb_index_process(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
     if os.name != "nt":
@@ -41,9 +83,31 @@ def _signal_kb_index_process(process: asyncio.subprocess.Process) -> None:
 
 
 async def _terminate_kb_index_process(process: asyncio.subprocess.Process) -> None:
-    _signal_kb_index_process(process)
-    with contextlib.suppress(Exception):
-        await asyncio.wait_for(process.communicate(), timeout=5)
+    """SIGTERM 유예 뒤에도 남은 자식 프로세스 그룹만 SIGKILL 로 끝냅니다."""
+    if process.returncode is not None:
+        return
+    _request_graceful_stop(process)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + KB_INDEX_TERMINATE_GRACE_SECONDS
+    interrupted = False
+    while process.returncode is None and loop.time() < deadline:
+        remaining = deadline - loop.time()
+        try:
+            await asyncio.sleep(min(0.1, max(0.0, remaining)))
+        except asyncio.CancelledError:
+            interrupted = True
+    if process.returncode is None:
+        _force_kill_kb_index_process(process)
+    while True:
+        try:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.communicate(), timeout=5)
+            break
+        except asyncio.CancelledError:
+            interrupted = True
+            _force_kill_kb_index_process(process)
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 def _parse_kb_index_output(stdout: str) -> dict[str, Any] | None:
@@ -75,15 +139,18 @@ async def run_kb_index_subprocess(
         "stderr": asyncio.subprocess.PIPE,
         "cwd": str(KB_INDEX_PROJECT_ROOT),
     }
-    if os.name != "nt":
+    if os.name == "nt":
+        spawn_kwargs["creationflags"] = _WINDOWS_CREATE_NEW_PROCESS_GROUP
+    else:
         spawn_kwargs["start_new_session"] = True
     try:
         process = await asyncio.create_subprocess_exec(*args, **spawn_kwargs)
     except Exception as exc:
-        logger.exception("KB 색인 자식 프로세스 시작 실패")
+        error = safe_error(exc)
+        logger.error("KB 색인 자식 프로세스 시작 실패: %s", error)
         return {
             "status": STATUS_FAILED,
-            "summary": f"KB 색인 자식 프로세스 시작 실패: {exc}",
+            "summary": f"KB 색인 자식 프로세스 시작 실패 ({error['error_type']})",
             "metrics": {"reason": "spawn_failed"},
         }
 
@@ -110,10 +177,11 @@ async def run_kb_index_subprocess(
         raise
     except Exception as exc:
         await _terminate_kb_index_process(process)
-        logger.exception("KB 색인 자식 프로세스 실행 실패")
+        error = safe_error(exc)
+        logger.error("KB 색인 자식 프로세스 실행 실패: %s", error)
         return {
             "status": STATUS_FAILED,
-            "summary": f"KB 색인 자식 프로세스 실행 실패: {exc}",
+            "summary": f"KB 색인 자식 프로세스 실행 실패 ({error['error_type']})",
             "metrics": {"reason": "exec_failed"},
         }
     finally:
@@ -124,48 +192,49 @@ async def run_kb_index_subprocess(
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
     stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
     if returncode < 0:
+        _forward_kb_child_logs(stderr_text, failed=True)
         logger.error(
-            "KB 색인 자식 프로세스가 %s로 종료되었습니다: %s",
+            "KB 색인 자식 프로세스가 %s로 종료되었습니다.",
             _describe_exit_code(returncode),
-            stderr_text[-1000:],
         )
         return {
             "status": STATUS_FAILED,
-            "summary": (
-                f"KB 색인 자식 프로세스가 {_describe_exit_code(returncode)}로 종료되었습니다. "
-                f"{stderr_text[-500:]}"
-            ).strip(),
+            "summary": f"KB 색인 자식 프로세스가 {_describe_exit_code(returncode)}로 종료되었습니다.",
             "metrics": {"reason": "signal", "returncode": returncode},
         }
     payload = _parse_kb_index_output(stdout_text)
+    payload_status = str(payload.get("status") or "") if payload is not None else ""
+    failed = (
+        payload is None
+        or returncode != 0
+        or payload_status not in {STATUS_SUCCESS, "partial_success"}
+    )
+    _forward_kb_child_logs(stderr_text, failed=failed)
     if payload is None:
         logger.error(
-            "KB 색인 자식 프로세스 출력을 해석하지 못했습니다 (%s): %s",
+            "KB 색인 자식 프로세스 출력을 해석하지 못했습니다 (%s).",
             _describe_exit_code(returncode),
-            stderr_text[-1000:],
         )
         return {
             "status": STATUS_FAILED,
             "summary": (
                 "KB 색인 자식 프로세스 출력을 해석하지 못했습니다 "
-                f"({_describe_exit_code(returncode)}). {stderr_text[-500:]}"
-            ).strip(),
+                f"({_describe_exit_code(returncode)})."
+            ),
             "metrics": {"reason": "invalid_output", "returncode": returncode},
         }
 
     status = str(payload.get("status") or "")
     if returncode != 0 and status not in {STATUS_FAILED, "error"}:
         logger.error(
-            "KB 색인 자식 프로세스가 비정상 종료했습니다 (%s): %s",
+            "KB 색인 자식 프로세스가 비정상 종료했습니다 (%s).",
             _describe_exit_code(returncode),
-            stderr_text[-1000:],
         )
         return {
             "status": STATUS_FAILED,
             "summary": (
-                "KB 색인 자식 프로세스가 비정상 종료했습니다 "
-                f"({_describe_exit_code(returncode)}). {payload.get('summary', '')}"
-            ).strip(),
+                f"KB 색인 자식 프로세스가 비정상 종료했습니다 ({_describe_exit_code(returncode)})."
+            ),
             "metrics": {
                 **dict(payload.get("metrics") or {}),
                 "reason": "nonzero_exit",
