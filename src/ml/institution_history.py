@@ -249,10 +249,12 @@ def attach_institution_history(
         out["inst_ewm_rate"] = out["inst_hist_rate"]
         return out
     if out.index.has_duplicates:
+        # 이전 구현은 마지막 reindex 에서 중복 인덱스를 거부했습니다.
         raise ValueError("cannot reindex on an axis with duplicate labels")
 
     n = len(out)
     rate = pd.to_numeric(out[RATE_COLUMN], errors="coerce")
+    # 오류값을 NaN 으로 만들면 expanding 평균과 건수 집계에서 자동으로 빠집니다.
     rate = rate.where(rate.between(VALID_RATE_MIN, VALID_RATE_MAX))
     if TIME_COLUMN in out.columns:
         time_index = pd.to_datetime(out[TIME_COLUMN], errors="coerce")
@@ -260,6 +262,8 @@ def attach_institution_history(
         time_index = pd.Series(range(n), index=out.index)
 
     codes = _institution_key_codes(out[INSTITUTION_COLUMN])
+    # 안정 정렬이라 개찰일이 같은 행끼리는 원래 순서를 지킵니다.
+    # 날짜를 못 읽은 행은 맨 앞에 둬 뒤쪽 행의 이력을 오염시키지 않게 합니다.
     sort_order = _time_sort_order(time_index)
     codes_time = codes[sort_order]
     group_order = np.argsort(codes_time, kind="stable")
@@ -291,6 +295,9 @@ def attach_institution_history(
             del shifted
         del group_start, starts, ends
 
+        # 같은 개찰 시각의 다른 결과는 예측 시점에 알 수 없습니다. 그룹 첫 행의
+        # 직전 값을 위치 그대로 복제해야 하며, pandas "first" 집계는 NaN 을 건너뛰어
+        # 첫 시각에 자기 결과를 누출하므로 사용하지 않습니다.
         t_na = pd.isna(t_g)
         same_time = np.zeros(n, dtype=bool)
         same_time[1:] = (
@@ -305,6 +312,7 @@ def attach_institution_history(
         del t_na, same_time, run_ids, run_starts, first_values
     del rate_g, t_g, codes_g
 
+    # 정렬 전 순서로 되돌립니다.
     hist_orig = np.empty(n, dtype=float)
     count_orig = np.empty(n, dtype=float)
     ewm_orig = np.empty(n, dtype=float)

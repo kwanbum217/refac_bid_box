@@ -28,6 +28,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from src.ml.institution_history import _time_sort_order
+
 if TYPE_CHECKING:
     import pandas as pd
 
@@ -91,17 +93,6 @@ def repeat_key(institution: Any, title: Any) -> str:
     return f"{str(institution).strip()}|{normalized}"
 
 
-def _time_sort_order(time_index):
-    """개찰일 안정 정렬 순서를 원래 행 위치로 돌려줍니다. 결측 날짜는 맨 앞입니다."""
-    import numpy as np
-    import pandas as pd
-
-    if len(time_index) == 0:
-        return np.empty(0, dtype=np.int64)
-    ordered = pd.Series(time_index.to_numpy()).sort_values(kind="mergesort", na_position="first")
-    return ordered.index.to_numpy(dtype=np.int64)
-
-
 def _repeat_key_codes(out: pd.DataFrame) -> Any:
     """기관+정규화 공고명 키를 정수 코드로 바꿉니다. 빈 키는 -1 입니다."""
     import numpy as np
@@ -162,17 +153,21 @@ def attach_repeat_history(df: pd.DataFrame) -> pd.DataFrame:
     if not required.issubset(out.columns):
         return _fill_defaults(out)
     if TIME_COLUMN not in out.columns:
+        # 이전 구현은 시각 열이 없으면 .dt 접근에서 같은 AttributeError 로 멈춥니다.
         raise AttributeError("Can only use .dt accessor with datetimelike values")
     if out.index.has_duplicates:
+        # 중복 인덱스는 이전 구현도 reindex 단계에서 같은 ValueError 로 거부했습니다.
         raise ValueError("cannot reindex on an axis with duplicate labels")
 
     n = len(out)
     codes = _repeat_key_codes(out)
+    # 키가 비면(제목이 너무 짧으면) 이력을 무효로 둡니다.
     key_valid = codes >= 0
     rate = pd.to_numeric(out[RATE_COLUMN], errors="coerce")
     rate = rate.where(rate.between(VALID_RATE_MIN, VALID_RATE_MAX))
     time_index = pd.to_datetime(out[TIME_COLUMN], errors="coerce")
 
+    # 안정 정렬이라 개찰일이 같은 행끼리는 원래 순서를 지킵니다.
     sort_order = _time_sort_order(time_index)
     codes_time = codes[sort_order]
     group_order = np.argsort(codes_time, kind="stable")
@@ -185,6 +180,7 @@ def attach_repeat_history(df: pd.DataFrame) -> pd.DataFrame:
     codes_g = codes[orig_positions]
     del rate, time_index, codes
     if n == 0:
+        # 빈 입력에서 이전 구현은 시각 차감에서 UFuncTypeError 로 멈추므로 같은 예외를 유지합니다.
         empty_t = pd.Series(t_g)
         prev_time_empty = empty_t.groupby(codes_g).transform(lambda values: values.shift(1))
         _ = empty_t - prev_time_empty
@@ -214,6 +210,17 @@ def attach_repeat_history(df: pd.DataFrame) -> pd.DataFrame:
             del shifted, t_series, prev_time
         del group_start, starts, ends
 
+        # 같은 시각에 열린 같은 사업의 다른 공고는 서로를 보면 안 됩니다. `shift(1)` 은
+        # 자기 자신만 뺄 뿐이라 정렬 순서상 앞선 동시각 행이 이력으로 들어갑니다.
+        # 운영에서는 알 수 없는 값이므로 누수이며, 추론 경로(`lookup_repeat_history`)
+        # 는 `t < reference_ts` 로 이미 제외하고 있어 정의가 갈려 있었습니다.
+        #
+        # 규모는 작지 않습니다. 용역 917,060행 중 같은 키·같은 개찰시각이 2건 이상인
+        # 행이 5.6%(51,175행)이고, 그중 실제로 동시각을 이력으로 쓴 행이 3.7%입니다.
+        # 2026-08-05 대조에서 이 특징들의 일치율이 94~96% 로 나온 원인입니다.
+        #
+        # (키, 개찰시각) 그룹의 **첫 행 값**을 그룹 전체에 뿌려 시각 경계를 만듭니다.
+        # 첫 행의 shift 값은 그 시각 이전까지만 반영합니다.
         t_na = pd.isna(t_g)
         same_time = np.zeros(n, dtype=bool)
         same_time[1:] = (
@@ -230,6 +237,7 @@ def attach_repeat_history(df: pd.DataFrame) -> pd.DataFrame:
         del t_na, same_time, run_ids, starts, invalid
     del rate_g, t_g, codes_g
 
+    # 정렬 전 순서로 되돌립니다.
     def _original(values_g: Any) -> Any:
         values = np.empty(n, dtype=float)
         values[orig_positions] = values_g
