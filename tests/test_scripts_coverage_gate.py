@@ -200,6 +200,61 @@ def test_orca_coverage_gate_steps_share_test_list_including_gate13():
             )
 
 
+def test_all_orca_coverage_gate_workflows_share_list_including_gate13():
+    """ci.yml 과 windows-daily.yml 의 모든 orca 커버리지 게이트 스텝이 같은 시험 목록과 게이트 13 시험을 쓰는지 검증합니다."""
+    workflow_paths = [
+        PROJECT_ROOT / ".github" / "workflows" / "ci.yml",
+        PROJECT_ROOT / ".github" / "workflows" / "windows-daily.yml",
+    ]
+    gate_runs_by_workflow: dict[str, list[str]] = {}
+    for workflow_path in workflow_paths:
+        config = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        runs = [
+            step.get("run", "")
+            for job in config.get("jobs", {}).values()
+            for step in job.get("steps", [])
+            if step.get("name") == "Run orca scripts individual coverage gate"
+        ]
+        assert runs, f"{workflow_path.name} 에 orca 개별 커버리지 게이트 스텝이 있어야 합니다."
+        gate_runs_by_workflow[workflow_path.name] = runs
+
+    assert len(gate_runs_by_workflow["ci.yml"]) >= 2, (
+        "ci.yml 의 orca 개별 커버리지 게이트 스텝이 복수 job 에 있어야 합니다: "
+        f"{len(gate_runs_by_workflow['ci.yml'])}"
+    )
+    assert len(gate_runs_by_workflow["windows-daily.yml"]) >= 1, (
+        "windows-daily.yml 의 orca 개별 커버리지 게이트 스텝이 있어야 합니다."
+    )
+
+    test_lists = []
+    for workflow_name, runs in gate_runs_by_workflow.items():
+        for run in runs:
+            pytest_lines = [
+                line for line in run.splitlines() if "pytest" in line and "tests/" in line
+            ]
+            assert pytest_lines, (
+                f"{workflow_name} 커버리지 게이트 스텝에 pytest 시험 목록이 있어야 합니다."
+            )
+            files = re.findall(r"tests/[\w./-]+\.py", " ".join(pytest_lines))
+            assert files, (
+                f"{workflow_name} 커버리지 게이트 스텝에서 시험 파일 목록을 찾지 못했습니다."
+            )
+            test_lists.append(files)
+
+    expected_gate13 = [
+        "tests/test_gate13_hook_recheck_20261223.py",
+        "tests/test_gate13_real_tools_20261223.py",
+    ]
+    for files in test_lists:
+        assert files == test_lists[0], (
+            "orca 개별 커버리지 게이트 스텝의 시험 목록이 서로 달라졌습니다."
+        )
+        for gate13_test in expected_gate13:
+            assert gate13_test in files, (
+                f"orca 개별 커버리지 게이트 스텝에 {gate13_test} 가 없습니다."
+            )
+
+
 def test_coverage_gate_failure_reproduction(tmp_path: Path):
     """임계값 미달 시 coverage report 가 실제로 0이 아닌 종료 코드로 실패하는지 확인합니다.
 

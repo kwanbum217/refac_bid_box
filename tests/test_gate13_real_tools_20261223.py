@@ -48,6 +48,8 @@ def _run(
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         check=False,
         env=env,
@@ -72,7 +74,7 @@ def _tool(bin_dir: Path, name: str, body: str) -> Path:
     impl = _executable(bin_dir / f"{name}_impl.py", body)
     if os.name == "nt":
         cmd = bin_dir / f"{name}.cmd"
-        cmd.write_text(f'@"{sys.executable}" "{impl}" %*\r\n', encoding="utf-8")
+        cmd.write_bytes(f'@"{sys.executable}" "{impl}" %*\r\n'.encode())
         return cmd
     script = bin_dir / name
     script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
