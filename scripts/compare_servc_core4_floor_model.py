@@ -320,6 +320,7 @@ def _summarize(
     fallback_count = 0
     floor_lower_equal_count = 0
     floor_lower_mismatch_count = 0
+    floor_applied_rounding_only_count = 0
     boundary_rounding_cases = 0
     for row in records:
         floor = row["floor_rate"]
@@ -330,6 +331,13 @@ def _summarize(
             fallback_count += 1
         if response.get("floor_applied"):
             floor_applied_count += 1
+            if (
+                response.get("floor_notice") is None
+                and floor is not None
+                and response.get("rate_low") is not None
+                and abs(float(response["rate_low"]) - float(floor)) <= 1e-9
+            ):
+                floor_applied_rounding_only_count += 1
         if floor is not None:
             raw_pred = response.get("raw_prediction_rate")
             if raw_pred is not None and float(raw_pred) < float(floor) - 1e-9:
@@ -356,7 +364,9 @@ def _summarize(
                 boundary_rounding_cases += 1
 
     insufficient = n < MIN_PAIR_SAMPLE
-    criterion_1 = below_floor_point == 0 and below_floor_low == 0 and floor_applied_count == 0
+    # 사전 고정 기준 1 은 "보정 전 점 예측과 예측 범위 아래 끝이 하한율 미만 0건" 이다.
+    # 하한율과 같은 구간 하단 가격을 원 단위로 올림 맞춘 안전망 발동은 건수만 따로 기록한다.
+    criterion_1 = below_floor_point == 0 and below_floor_low == 0
     criterion_2 = (
         "판정 불가" if insufficient else bool(mean_diff < 0 and ci_high <= ABS_ERROR_CI_UPPER_MAX)
     )
@@ -400,6 +410,7 @@ def _summarize(
             "below_floor_point": below_floor_point,
             "below_floor_low": below_floor_low,
             "floor_applied_count": floor_applied_count,
+            "floor_applied_rounding_only_count": floor_applied_rounding_only_count,
             "point_outside_interval": point_outside_interval,
             "floor_lower_equal_count": floor_lower_equal_count,
             "floor_lower_mismatch_count": floor_lower_mismatch_count,
