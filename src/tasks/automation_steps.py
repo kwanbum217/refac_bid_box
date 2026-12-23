@@ -13,10 +13,6 @@ from sqlalchemy import func, select
 from src.app.core.config import settings
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
-from src.app.services.automation_orchestrator import (
-    STATUS_FAILED,
-    STATUS_SUCCESS,
-)
 
 
 def _count_today_announcements_sync(db) -> int:
@@ -96,32 +92,28 @@ async def _step_collect(db, *, refresh_aggregates: bool = True) -> tuple[str, st
     return status, summary, res_metrics
 
 
-def _step_rag(
+async def _run_kb_index_subprocess(
+    execution_id: str = "", collected_since: datetime | None = None
+) -> dict[str, Any]:
+    from src.rag.kb_index_runner import run_kb_index_subprocess
+
+    return await run_kb_index_subprocess(execution_id=execution_id, collected_since=collected_since)
+
+
+async def _step_rag(
     db, execution_id: str = "", collected_since: datetime | None = None
 ) -> tuple[str, str, dict[str, Any]]:
     """ChromaDB 지식베이스 재구축 (원본 update_hybrid_kb 명령 대응).
 
-    3요소 튜플로 status 를 그대로 전파합니다. rebuild_knowledge_base 의 status 를
-    버리고 2요소 튜플을 돌려주면 디스패치 루프가 성공으로 승격합니다.
+    색인은 별도 프로세스에서 실행해 worker 가 벡터 인덱스 메모리를 들고 있지
+    않게 합니다. 3요소 튜플로 status 를 그대로 전파합니다.
     """
-    from src.app.services.kb_builder import rebuild_knowledge_base
+    from src.rag.kb_index_runner import outcome_to_step_result
 
-    outcome = rebuild_knowledge_base(
-        db, pipeline_run_id=execution_id, collected_since=collected_since
+    outcome = await _run_kb_index_subprocess(
+        execution_id=execution_id, collected_since=collected_since
     )
-    metrics = dict(outcome.get("metrics") or {})
-    metrics.setdefault("vector_count", metrics.get("source_bid_count", 0))
-    status = str(outcome.get("status") or "")
-    allowed_statuses = {STATUS_SUCCESS, "partial_success", STATUS_FAILED, "error"}
-    if status not in allowed_statuses:
-        status = STATUS_FAILED
-        summary = (
-            f"KB 재구축 상태를 알 수 없어 실패 처리했습니다"
-            f" (status={outcome.get('status')!r}). {outcome.get('summary', '')}".strip()
-        )
-        return status, summary, metrics
-    summary = str(outcome.get("summary") or "")
-    return status, summary, metrics
+    return outcome_to_step_result(outcome)
 
 
 def _step_search(db, collected_since: datetime | None = None) -> tuple[str, dict[str, Any]]:
