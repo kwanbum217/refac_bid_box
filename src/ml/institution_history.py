@@ -194,6 +194,34 @@ VALID_RATE_MAX = 120.0
 EWM_HALFLIFE = 20
 
 
+def _institution_key_codes(series) -> Any:
+    """기관명 열을 문자열 동치 기준 정수 코드로 바꿉니다. 결측은 -1 입니다."""
+    import numpy as np
+    import pandas as pd
+
+    if isinstance(series.dtype, pd.CategoricalDtype) and all(
+        isinstance(category, str) for category in series.dtype.categories
+    ):
+        return series.cat.codes.to_numpy(dtype=np.int64)
+    if str(series.dtype) in {"str", "string"} or isinstance(series.dtype, pd.StringDtype):
+        converted = series
+    else:
+        converted = series.astype("string")
+    codes, _ = pd.factorize(converted, sort=False, use_na_sentinel=True)
+    return np.asarray(codes, dtype=np.int64)
+
+
+def _time_sort_order(time_index) -> Any:
+    """개찰일 안정 정렬 순서를 원래 행 위치로 돌려줍니다. 결측 날짜는 맨 앞입니다."""
+    import numpy as np
+    import pandas as pd
+
+    if len(time_index) == 0:
+        return np.empty(0, dtype=np.int64)
+    ordered = pd.Series(time_index.to_numpy()).sort_values(kind="mergesort", na_position="first")
+    return ordered.index.to_numpy(dtype=np.int64)
+
+
 def attach_institution_history(
     df: pd.DataFrame,
     *,
@@ -211,6 +239,7 @@ def attach_institution_history(
         `inst_hist_rate`(0~1 비율)와 `inst_sample_cnt` 가 추가된 새 프레임.
         입력 행 순서는 그대로 유지됩니다.
     """
+    import numpy as np
     import pandas as pd
 
     out = df.copy()
@@ -219,42 +248,83 @@ def attach_institution_history(
         out["inst_sample_cnt"] = 0
         out["inst_ewm_rate"] = out["inst_hist_rate"]
         return out
+    if out.index.has_duplicates:
+        # 이전 구현은 마지막 reindex 에서 중복 인덱스를 거부했습니다.
+        raise ValueError("cannot reindex on an axis with duplicate labels")
 
+    n = len(out)
     rate = pd.to_numeric(out[RATE_COLUMN], errors="coerce")
     # 오류값을 NaN 으로 만들면 expanding 평균과 건수 집계에서 자동으로 빠집니다.
     rate = rate.where(rate.between(VALID_RATE_MIN, VALID_RATE_MAX))
-
     if TIME_COLUMN in out.columns:
         time_index = pd.to_datetime(out[TIME_COLUMN], errors="coerce")
     else:
-        time_index = pd.Series(range(len(out)), index=out.index)
+        time_index = pd.Series(range(n), index=out.index)
 
-    work = pd.DataFrame(
-        {"key": out[INSTITUTION_COLUMN].astype("string"), "rate": rate, "t": time_index}
-    )
+    codes = _institution_key_codes(out[INSTITUTION_COLUMN])
     # 안정 정렬이라 개찰일이 같은 행끼리는 원래 순서를 지킵니다.
     # 날짜를 못 읽은 행은 맨 앞에 둬 뒤쪽 행의 이력을 오염시키지 않게 합니다.
-    ordered = work.sort_values("t", kind="mergesort", na_position="first")
+    sort_order = _time_sort_order(time_index)
+    codes_time = codes[sort_order]
+    group_order = np.argsort(codes_time, kind="stable")
+    del codes_time
+    orig_positions = sort_order[group_order]
+    del sort_order, group_order
 
-    grouped = ordered.groupby("key", sort=False)["rate"]
-    hist = grouped.transform(lambda s: s.shift(1).expanding().mean())
-    count = grouped.transform(lambda s: s.shift(1).expanding().count())
-    ewm = grouped.transform(lambda s: s.shift(1).ewm(halflife=EWM_HALFLIFE, ignore_na=True).mean())
-    # 같은 개찰 시각의 다른 결과는 예측 시점에 알 수 없습니다. 그룹 첫 행의
-    # 직전 값을 위치 그대로 복제해야 하며, pandas "first" 집계는 NaN 을 건너뛰어
-    # 첫 시각에 자기 결과를 누출하므로 사용하지 않습니다.
-    ewm = ewm.groupby([ordered["key"], ordered["t"]], observed=True).transform(
-        lambda values: values.iloc[0]
-    )
+    rate_g = rate.to_numpy()[orig_positions]
+    t_g = time_index.to_numpy()[orig_positions]
+    codes_g = codes[orig_positions]
+    del rate, time_index, codes
+
+    hist_g = np.full(n, np.nan, dtype=float)
+    count_g = np.full(n, np.nan, dtype=float)
+    ewm_g = np.full(n, np.nan, dtype=float)
+    if n:
+        group_start = np.empty(n, dtype=bool)
+        group_start[0] = True
+        group_start[1:] = codes_g[1:] != codes_g[:-1]
+        starts = np.flatnonzero(group_start)
+        ends = np.r_[starts[1:], n]
+        for start, end in zip(starts, ends, strict=False):
+            if codes_g[start] < 0 or end - start <= 1:
+                continue
+            shifted = pd.Series(rate_g[start:end]).shift(1)
+            hist_g[start:end] = shifted.expanding().mean().to_numpy()
+            count_g[start:end] = shifted.expanding().count().to_numpy()
+            ewm_g[start:end] = shifted.ewm(halflife=EWM_HALFLIFE, ignore_na=True).mean().to_numpy()
+            del shifted
+        del group_start, starts, ends
+
+        # 같은 개찰 시각의 다른 결과는 예측 시점에 알 수 없습니다. 그룹 첫 행의
+        # 직전 값을 위치 그대로 복제해야 하며, pandas "first" 집계는 NaN 을 건너뛰어
+        # 첫 시각에 자기 결과를 누출하므로 사용하지 않습니다.
+        t_na = pd.isna(t_g)
+        same_time = np.zeros(n, dtype=bool)
+        same_time[1:] = (
+            (codes_g[1:] == codes_g[:-1]) & (~t_na[1:]) & (~t_na[:-1]) & (t_g[1:] == t_g[:-1])
+        )
+        run_ids = np.cumsum(~same_time) - 1
+        run_starts = np.flatnonzero(~same_time)
+        first_values = ewm_g[run_starts]
+        ewm_scope = first_values[run_ids]
+        ewm_scope[(codes_g < 0) | t_na] = np.nan
+        ewm_g = ewm_scope
+        del t_na, same_time, run_ids, run_starts, first_values
+    del rate_g, t_g, codes_g
 
     # 정렬 전 순서로 되돌립니다.
-    hist = hist.reindex(out.index)
-    count = count.reindex(out.index).fillna(0)
-    ewm = ewm.reindex(out.index)
+    hist_orig = np.empty(n, dtype=float)
+    count_orig = np.empty(n, dtype=float)
+    ewm_orig = np.empty(n, dtype=float)
+    hist_orig[orig_positions] = hist_g
+    count_orig[orig_positions] = count_g
+    ewm_orig[orig_positions] = ewm_g
+    hist = pd.Series(hist_orig, index=out.index)
+    count = pd.Series(count_orig, index=out.index).fillna(0)
+    ewm = pd.Series(ewm_orig, index=out.index)
 
     fallback = _default_institution_rate(_frame_category(out))
     usable = hist.notna() & (count >= min_samples)
-
     out["inst_hist_rate"] = (hist / 100.0).where(usable, fallback)
     out["inst_sample_cnt"] = count.astype(int)
     out["inst_ewm_rate"] = (ewm / 100.0).where(usable & ewm.notna(), fallback)
