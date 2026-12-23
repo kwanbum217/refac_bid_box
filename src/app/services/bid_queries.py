@@ -62,6 +62,7 @@ from src.app.services.evaluation_rules import (
     resolve_method_name,
     rule_for_key,
 )
+from src.app.services.method_reclass_rules import RULE_VERSION
 from src.app.services.method_reclass_store import (
     MethodReclassification,
     ReclassKey,
@@ -1787,32 +1788,17 @@ def _reclass_table_present(db: Session) -> bool:
 def _method_reclass_context(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     """첨부 원문으로 적격심사에 재분류된 공고의 출처·근거를 상세 문맥으로 만듭니다.
 
-    최신 판정 한 건을 첨부 파일명과 함께 질의 1회로 읽습니다. 재분류 verdict 가
-    qualification 일 때만 블록을 만들고, not_qualification·undetermined·판정 없음은
-    None 입니다. rule_key 가 없으면 수동 평가로 안내합니다.
+    운영 판정 버전의 최신 한 건을 첨부 파일명과 함께 질의 1회로 읽습니다. 재분류
+    verdict 가 qualification 일 때만 블록을 만들고, not_qualification·undetermined·
+    판정 없음은 None 입니다. rule_key 가 없으면 수동 평가로 안내합니다.
     """
     if not _reclass_table_present(db):
         return None
     model = NoticeMethodReclassification
-    ranked = (
-        select(
-            model.id.label("id"),
-            func.row_number()
-            .over(
-                partition_by=(model.bid_ntce_no, model.bid_ntce_ord, model.category),
-                order_by=(model.judged_at.desc(), model.id.desc()),
-            )
-            .label("rn"),
-        )
-        .where(
-            model.bid_ntce_no == bid.bid_ntce_no,
-            model.bid_ntce_ord == bid.bid_ntce_ord,
-            model.category == bid.category,
-        )
-        .subquery()
-    )
     stmt = (
         select(
+            model.id,
+            model.judged_at,
             model.verdict,
             model.rule_key,
             model.standard_name,
@@ -1823,9 +1809,16 @@ def _method_reclass_context(db: Session, bid: BidAnnouncement) -> dict[str, Any]
             model.rule_version,
             BidAttachmentFile.file_name,
         )
-        .join(ranked, model.id == ranked.c.id)
+        .select_from(model)
         .outerjoin(BidAttachmentFile, model.file_id == BidAttachmentFile.id)
-        .where(ranked.c.rn == 1)
+        .where(
+            model.bid_ntce_no == bid.bid_ntce_no,
+            model.bid_ntce_ord == bid.bid_ntce_ord,
+            model.category == bid.category,
+            model.rule_version == RULE_VERSION,
+        )
+        .order_by(model.judged_at.desc(), model.id.desc())
+        .limit(1)
     )
     try:
         row = db.execute(stmt).first()
@@ -1836,20 +1829,20 @@ def _method_reclass_context(db: Session, bid: BidAnnouncement) -> dict[str, Any]
             exc_info=True,
         )
         return None
-    if row is None or row[0] != VERDICT_QUALIFICATION:
+    if row is None or row[2] != VERDICT_QUALIFICATION:
         return None
     return {
-        "verdict": row[0],
+        "verdict": row[2],
         # rule_key 가 있으면 공고일 판 별표로 자동 계산하고, 없으면 수동 평가입니다.
-        "rule_key": row[1],
-        "rule_fixed": bool(row[1]),
-        "standard_name": row[2],
-        "standard_issuer": row[3],
-        "standard_ref": row[4],
-        "quote": _display_reclass_quote(row[5]),
-        "location": row[6],
-        "rule_version": row[7],
-        "file_name": row[8],
+        "rule_key": row[3],
+        "rule_fixed": bool(row[3]),
+        "standard_name": row[4],
+        "standard_issuer": row[5],
+        "standard_ref": row[6],
+        "quote": _display_reclass_quote(row[7]),
+        "location": row[8],
+        "rule_version": row[9],
+        "file_name": row[10],
     }
 
 
