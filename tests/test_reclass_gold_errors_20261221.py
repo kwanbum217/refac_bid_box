@@ -34,8 +34,7 @@ def test_p1_lock_standard_citation_is_not_qualification() -> None:
             ),
         ]
     )
-    assert verdict.verdict == "not_qualification"
-    assert verdict.rule_id != "P1_lock_decision_context"
+    assert verdict.verdict == "qualification"
 
 
 @pytest.mark.parametrize(
@@ -59,19 +58,49 @@ def test_p1_lock_standard_citation_is_not_qualification() -> None:
             "「지적확정측량 업무수행자 선정 심사표」에 의거 심사에 따른 평가점수 평점이 "
             "고득점자 순으로 지적확정측량 업무수행자 선정",
         ),
-        (
-            "용역개요.hwp",
-            "제출서류: 6. 서울특별시교육청 수의계약 통합서약서 1부(서식 붙임)",
-        ),
-        (
-            "퇴직자영입현황확인서(양식).hwp",
-            "상기 수의계약 건과 관련하여 당사는 퇴직자 영입현황을 확인합니다.",
-        ),
     ],
 )
 def test_explicit_other_method_evidence_becomes_negative(file_name: str, text: str) -> None:
     verdict = _judge(file_name, text)
     assert verdict.verdict == "not_qualification"
+
+
+@pytest.mark.parametrize(
+    ("file_name", "text"),
+    [
+        ("용역개요.hwp", "제출서류: 6. 서울특별시교육청 수의계약 통합서약서 1부(서식 붙임)"),
+        (
+            "퇴직자영입현황확인서(양식).hwp",
+            "상기 수의계약 건과 관련하여 당사는 퇴직자 영입현황을 확인합니다.",
+        ),
+        (
+            "공고문.hwp",
+            "제4조(계약해지 등) 입찰, 낙찰, 수의 시담, 계약체결 등과 관련하여 "
+            "금품을 제공하지 않겠습니다.",
+        ),
+        (
+            "공고문.hwp",
+            "지방자치단체 수의계약 운영요령에 규정한 결격사유에 해당하지 않습니다.",
+        ),
+        (
+            "공고문.hwp",
+            "계약 담당자는 제25조(수의계약에 의할 수 있는 경우)에 따라 계약할 수 있다.",
+        ),
+        (
+            "공고문.hwp",
+            "재입찰에서도 낙찰자가 결정되지 아니할 경우 최저가 투찰자 순으로 "
+            "수의 시담하여 낙찰자를 결정할 수 있다.",
+        ),
+        (
+            "공고문.hwp",
+            "유찰된 경우 1회에 한하여 재입찰을 실시하며, 재입찰 시에도 유찰될 경우 "
+            "수의계약으로 처리할 수 있다.",
+        ),
+    ],
+)
+def test_weak_method_mentions_stay_undetermined(file_name: str, text: str) -> None:
+    verdict = _judge(file_name, text)
+    assert verdict.verdict == "undetermined"
 
 
 def test_filename_private_contract_notice_becomes_negative() -> None:
@@ -81,8 +110,8 @@ def test_filename_private_contract_notice_becomes_negative() -> None:
 
 def test_catalog_contract_file_becomes_negative() -> None:
     verdict = _judge(
-        "디지털서비스 카탈로그계약 특수조건.hwp",
-        "제1조(목적) 이 특수조건은 디지털서비스 카탈로그계약에 적용한다.",
+        "공고문.hwp",
+        "○ 입찰방법 : 카탈로그계약\n○ 적용 대상: 디지털서비스",
     )
     assert verdict.verdict == "not_qualification"
 

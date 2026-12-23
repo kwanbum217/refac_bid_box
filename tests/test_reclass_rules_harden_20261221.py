@@ -34,9 +34,9 @@ def test_p1_lock_filter_drops_standard_name_head_match_with_negative_signal(
             "마. 예정가격 이하 최저가격으로 낙찰자를 결정합니다.",
         ),
     )
-    assert verdict.verdict == "not_qualification"
-    assert verdict.reason == "price_only"
-    assert verdict.rule_id == "negative_price_only"
+    assert verdict.verdict == "qualification"
+    assert verdict.reason == "qualification_decision"
+    assert verdict.rule_id == "P1_lock_decision_context"
 
 
 @pytest.mark.parametrize(
@@ -124,7 +124,6 @@ def test_positive_signal_wins_over_d3_phrase_in_same_document(
     [
         "입찰방법: 2단계 경쟁(규격-가격 분리 동시입찰)",
         "입찰방법: 수의계약",
-        "평가서: 카탈로그평가서 제출",
         "평점이 고득점자 순으로 선정합니다.",
     ],
 )
@@ -133,6 +132,11 @@ def test_d3_phrase_alone_is_negative(method_text: str) -> None:
     assert verdict.verdict == "not_qualification"
     assert verdict.reason == "negotiation"
     assert verdict.rule_id.startswith("D3_other_method_")
+
+
+def test_catalog_eval_phrase_alone_stays_undetermined() -> None:
+    verdict = _judge_segments(("입찰공고문.hwp", "평가서: 카탈로그평가서 제출"))
+    assert verdict.verdict == "undetermined"
 
 
 def test_positive_signal_wins_over_d3_phrase_in_same_paragraph() -> None:

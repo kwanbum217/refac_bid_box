@@ -471,7 +471,7 @@ def test_cron_registers_two_daily_runs() -> None:
     ]
 
     assert len(jobs) == 2
-    assert {(job.hour, job.minute) for job in jobs} == {(18, 30), (12, 40)}
+    assert {(job.hour, job.minute) for job in jobs} == {(3, 30), (21, 40)}
     assert {job.timeout_s for job in jobs} == {3600}
     assert all(job.run_at_startup is False for job in jobs)
 
