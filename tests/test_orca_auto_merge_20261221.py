@@ -299,7 +299,7 @@ def test_pass_review_merges_with_chain_arguments(tmp_path, clean_env, monkeypatc
     assert len(calls) == 1
     _, branch, kwargs = calls[0]
     assert branch == "kwanbum217/auto-pass"
-    assert kwargs["message"] == "merge: feat: 자동 병합 시험"
+    assert kwargs["message"] == "merge: 자동 병합 시험"
     assert kwargs["verify_commands"] == (clean_env.DEFAULT_VERIFY,)
     assert kwargs["archive_cache"] is True
     assert kwargs["base"] == "main"

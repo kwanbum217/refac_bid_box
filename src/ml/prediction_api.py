@@ -5,6 +5,8 @@ from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
+from src.ml.floor_excess_model import select_model_for_features
+
 logger = logging.getLogger(__name__)
 latency_logger = logging.getLogger("uvicorn.error")
 
@@ -342,6 +344,7 @@ def predict_optimal_price_with_provenance(
     _require_supported_category(features_dict)
     requested_id = _resolve_model_id(model_id or _preferred_model_for_features(features_dict))
     preferred_id = _preferred_model_for_features(features_dict)
+    requested_id = select_model_for_features(requested_id, preferred_id, features_dict)
     candidate_ids = []
     # v25 는 원시 출력이 낙찰률 비율이 아니라 대체 후보로 쓰면 틀린 값이 나갑니다.
     for candidate in (requested_id, preferred_id, "v13_hybrid"):
@@ -440,12 +443,20 @@ def predict_optimal_price_batch(model_id, features_dicts, full_maps=None):
         _resolve_model_id(model_id or _preferred_model_for_features(item))
         for item in features_dicts
     ]
+    preferred_ids = [_preferred_model_for_features(item) for item in features_dicts]
+    if len(set(preferred_ids)) != 1:
+        raise ValueError("배치 요청의 기본 모델이 서로 다릅니다.")
+    requested_ids = [
+        select_model_for_features(
+            _resolve_model_id(model_id or _preferred_model_for_features(item)),
+            preferred_id,
+            item,
+        )
+        for item, preferred_id in zip(features_dicts, preferred_ids, strict=True)
+    ]
     if len(set(requested_ids)) != 1:
         raise ValueError("배치 요청의 모델 식별자가 서로 다릅니다.")
     requested_id = requested_ids[0]
-    preferred_ids = [_preferred_model_for_features(item) for item in features_dicts]
-    if len(set(preferred_ids)) != 1 or preferred_ids[0] != requested_id:
-        raise ValueError("배치 요청의 기본 모델이 서로 다릅니다.")
     wrapper = ModelRegistry.get_model(requested_id)
     if wrapper is None or not hasattr(wrapper, "predict_batch"):
         raise ValueError(f"모델 '{requested_id}'이 배치 추론을 지원하지 않습니다.")

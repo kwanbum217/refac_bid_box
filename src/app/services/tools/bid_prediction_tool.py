@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.app.core import config as app_config
 from src.app.models.bids import BidAnnouncement
 from src.app.services.basis_amounts import (
     BaseAmountResolution,
@@ -48,6 +49,7 @@ from src.ml.model_registry import (
     PriceDecisionMethod,
     UnsupportedPredictionCategoryError,
     classify_price_decision_method,
+    predict_interval,
     predict_optimal_price_with_provenance,
 )
 from src.ml.prediction_api import apply_lowest_bid_floor
@@ -283,7 +285,21 @@ def _build_prediction_features(
     }
     if cache is not None:
         cache.fill(features)
-    return {**features, **build_feature_dict(features, db)}
+    merged = {**features, **build_feature_dict(features, db)}
+    if app_config.ML_CORE4_FLOOR_MODEL_ENABLED:
+        from src.ml.floor_excess_model import (
+            CORE4_FLOOR_APPLICABLE_KEY,
+            core4_floor_applicable,
+        )
+
+        merged[CORE4_FLOOR_APPLICABLE_KEY] = core4_floor_applicable(
+            category=bid.category,
+            raw_data=bid.raw_data,
+            db=db,
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord=bid.bid_ntce_ord,
+        )
+    return merged
 
 
 def _latest_predictable_bids(db: Session, category: str = "", limit: int = 1):
@@ -586,6 +602,19 @@ def _predict_bid(
     optimal_price = floor_result.optimal_price
     prediction_rate_percent = floor_result.prediction_rate
 
+    interval_fields: dict[str, Any] = {}
+    from src.ml.floor_excess_model import CORE4_FLOOR_MODEL_ID
+
+    if actual_model == CORE4_FLOOR_MODEL_ID:
+        bounds = predict_interval(actual_model, features)
+        if bounds is not None:
+            low, high, coverage = bounds
+            interval_fields = {
+                "rate_low": round(low, 4),
+                "rate_high": round(high, 4),
+                "interval_coverage": coverage,
+            }
+
     return {
         "bid": {
             "id": bid.id,
@@ -615,6 +644,7 @@ def _predict_bid(
         "floor_price_raised": floor_result.price_raised,
         "raw_prediction_rate": floor_result.raw_prediction_rate,
         "raw_optimal_price": floor_result.raw_optimal_price,
+        **interval_fields,
     }
 
 

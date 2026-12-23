@@ -507,6 +507,7 @@ def _prediction_section(
     interval_low: int | None = None
     interval_high: int | None = None
     try:
+        # 새 모델(servc_core4_floor_v1)도 outcome.actual_model 로 같은 구간 함수를 탑니다.
         bounds = predict_interval(outcome.actual_model, features)
     except Exception as exc:
         logger.info("보고서 예측 구간을 만들지 못했습니다 (공고 %s): %s", bid.id, exc)
