@@ -97,6 +97,15 @@
   (`_BaselineFrameView`)를 넘겨 특징 열 요약과 집단 분리만 계산합니다.
 - 기존 공개 진입점과 함수 시그니처(`train_and_register`, `_cross_validate_model`,
   `_build_feature_frame_chunked` 등)는 그대로 두었습니다.
+- 메모리용 프레임 조립 함수(`_BaselineFrameView`, `_build_feature_frame_reduced_chunked`,
+  `_feature_column_series`, `_concat_series_stable`, `_assemble_feature_columns`,
+  `_apply_categorical_dtypes_inplace`, 관련 상수)는 `src/ml/training_frames.py` 로
+  분리했습니다. `trainer.py` 는 기존 이름(`FEATURE_CHUNK_ROWS`,
+  `_build_feature_frame_chunked`, `_collect_category_levels_chunked`)을 그대로
+  제공하고, 호출 시점에 trainer 모듈의 현재 청크 크기·특징 빌더·범주 적용기를
+  새 모듈에 넘겨 기존 시험의 `monkeypatch` 가 헛돌지 않게 합니다.
+- `trainer.py` 의 기존 docstring 과 주석은 원문 그대로 복원했고, 줄 수 한도
+  600줄은 `src/ml/training_frames.py` 분리로 맞췄습니다(현재 591줄).
 
 ### 4.2 `src/ml/dataset.py`
 
@@ -140,6 +149,9 @@
   기본 경로 실행 뒤 다음 질의가 되는지 확인합니다.
 - `test_numeric_matrix_keeps_legacy_memory_order_and_ridge_predictions`: 수치
   행렬의 F 순서·값과 Ridge 예측값이 이전 방식과 정확히 같은지 단언합니다.
+- `test_trainer_chunk_rows_patch_reaches_training_frames`: trainer 의
+  `FEATURE_CHUNK_ROWS`·`build_feature_frame` 바꿔치기가 새 모듈 호출에 전달되는지
+  확인합니다.
 - `test_synthetic_peak_increase_is_at_least_30_percent_lower`: 3만 행 표본의
   최고 메모리 증가분이 기준 코드 535.7MB 대비 30% 이상 작아야 합니다.
 - 기존 `tests/test_trainer_memory.py` 의 시험들은 수정하지 않았습니다.

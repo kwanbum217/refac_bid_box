@@ -324,8 +324,10 @@ def test_chunked_feature_frame_preserves_whole_column_dtypes(monkeypatch):
     raw = _frame(rows=240)
     raw["row_tag"] = range(len(raw))
     original_build = trainer_module.build_feature_frame
+    seen_lengths: list[int] = []
 
     def shaped(records):
+        seen_lengths.append(len(records))
         features = original_build(records)
         for record, feature in zip(records, features, strict=True):
             tag = record["row_tag"]
@@ -373,8 +375,10 @@ def test_training_reduced_frame_preserves_mixed_dtype_chunks(tmp_path, monkeypat
     raw["row_tag"] = range(len(raw))
     feature_columns = list(training_features_for_category(None))
     original_build = trainer_module.build_feature_frame
+    seen_lengths: list[int] = []
 
     def shaped(records):
+        seen_lengths.append(len(records))
         features = original_build(records)
         for record, feature in zip(records, features, strict=True):
             tag = record["row_tag"]
@@ -396,6 +400,7 @@ def test_training_reduced_frame_preserves_mixed_dtype_chunks(tmp_path, monkeypat
 
     attached = attach_repeat_history(attach_institution_history(raw.copy()))
     expected = pd.DataFrame(shaped(attached.to_dict(orient="records")))[feature_columns]
+    expected_calls = len(seen_lengths)
     captured: dict[str, pd.DataFrame] = {}
     original_collect = trainer_module._collect_category_levels_chunked
 
@@ -410,6 +415,10 @@ def test_training_reduced_frame_preserves_mixed_dtype_chunks(tmp_path, monkeypat
     )
 
     assert_frame_equal(captured["df"], expected, check_exact=True, check_dtype=True)
+    training_chunks = seen_lengths[expected_calls:]
+    assert training_chunks
+    assert sum(training_chunks) == len(raw)
+    assert max(training_chunks) <= 20
 
 
 def _legacy_dataset_frame(rows: list[dict], columns: list[str]) -> pd.DataFrame:
@@ -630,3 +639,21 @@ def test_numeric_matrix_keeps_legacy_memory_order_and_ridge_predictions():
     legacy_pred = legacy_model.predict(legacy_matrix)
     branch_model = trainer_module._train_ridge_cv(X, y, X, y, {"alpha": 1.0, "random_state": 42})
     assert np.array_equal(branch_model.predict(X), legacy_pred)
+
+
+def test_trainer_chunk_rows_patch_reaches_training_frames(monkeypatch):
+    """trainer 의 FEATURE_CHUNK_ROWS·build_feature_frame 바꿔치기가 새 모듈에 적용됩니다."""
+    import src.ml.trainer as trainer_module
+    from src.ml.trainer import _build_feature_frame_chunked
+
+    monkeypatch.setattr(trainer_module, "FEATURE_CHUNK_ROWS", 2)
+    seen: list[int] = []
+    original_build = trainer_module.build_feature_frame
+
+    def spy_build(records):
+        seen.append(len(records))
+        return original_build(records)
+
+    monkeypatch.setattr(trainer_module, "build_feature_frame", spy_build)
+    _build_feature_frame_chunked(_frame(rows=5))
+    assert seen == [2, 2, 1]
