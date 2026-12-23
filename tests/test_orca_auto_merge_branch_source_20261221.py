@@ -141,7 +141,9 @@ def _write_review_capsule(repo: Path, review_id: str, target_id: str) -> str:
     return report_rel
 
 
-def _write_pass_report(repo: Path, rel: str, review_id: str) -> None:
+def _write_pass_report(
+    repo: Path, rel: str, review_id: str, reviewed_branch: str, reviewed_commit: str
+) -> None:
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -150,6 +152,8 @@ def _write_pass_report(repo: Path, rel: str, review_id: str) -> None:
                 "schema": "ORCA_REVIEW_DONE_V2",
                 "version": "2",
                 "task_id": review_id,
+                "reviewed_branch": reviewed_branch,
+                "reviewed_commit": reviewed_commit,
                 "verdict": "pass",
                 "checklist_results": [{"id": "C1", "answer": "no", "evidence": "통과"}],
                 "blocking_issues": [],
@@ -244,7 +248,11 @@ def test_report_branch_wins_over_tree_guess_in_capsule_text(tmp_path, clean_env,
     )
     _write_worker_report(repo, report_rel, "task_builder1", branch=REAL_BRANCH, commit=head)
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        REAL_BRANCH,
+        head,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     calls: list[str] = []
@@ -268,7 +276,11 @@ def test_missing_builder_report_is_branch_unresolved(tmp_path, clean_env, monkey
         report_rel=".orca/reports/missing.json",
     )
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        REAL_BRANCH,
+        "a" * 40,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     calls: list[str] = []
@@ -293,7 +305,11 @@ def test_empty_report_branch_is_branch_unresolved(tmp_path, clean_env, monkeypat
     )
     _write_worker_report(repo, report_rel, "task_builder1", branch="")
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        REAL_BRANCH,
+        "a" * 40,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     calls: list[str] = []
@@ -320,7 +336,11 @@ def test_branch_head_after_reviewed_commit_is_unreviewed_commits(tmp_path, clean
         repo, report_rel, "task_builder1", branch=REAL_BRANCH, commit=reviewed_commit
     )
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        REAL_BRANCH,
+        reviewed_commit,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     calls: list[str] = []
@@ -345,7 +365,11 @@ def test_missing_report_commit_is_excluded(tmp_path, clean_env, monkeypatch):
     )
     _write_worker_report(repo, report_rel, "task_builder1", branch=REAL_BRANCH, commit=None)
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        REAL_BRANCH,
+        head,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     calls: list[str] = []
@@ -388,7 +412,11 @@ def test_rework_builder_report_branch_is_used(tmp_path, clean_env, monkeypatch):
         commit=rework_head,
     )
     _write_pass_report(
-        repo, _write_review_capsule(repo, "task_review1", "task_builder1"), "task_review1"
+        repo,
+        _write_review_capsule(repo, "task_review1", "task_builder1"),
+        "task_review1",
+        "kwanbum217/old-base",
+        old_head,
     )
     db_path = _make_db(tmp_path, "task_builder1", "task_review1")
     conn = sqlite3.connect(db_path)
