@@ -36,12 +36,14 @@ from typing import Any
 
 try:
     from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
+    from scripts.orca_merge_chain import derive_merge_message
     from scripts.validate_review_report import evaluate, parse_checklist
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
     if str(_repo_root) not in sys.path:
         sys.path.insert(0, str(_repo_root))
     from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
+    from scripts.orca_merge_chain import derive_merge_message
     from scripts.validate_review_report import evaluate, parse_checklist
 
 EXIT_OK = 0
@@ -1191,14 +1193,6 @@ def is_promotion_path(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in JUDGE_RULE_PREFIXES)
 
 
-def branch_tip_subject(repo: Path, branch: str) -> str:
-    proc = _git(repo, "log", "-1", "--format=%s", branch)
-    if proc.returncode != 0:
-        return ""
-    lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
-    return lines[0] if lines else ""
-
-
 def _run_batch_merge_chain_step(
     repo: Path,
     branch: str,
@@ -1234,6 +1228,9 @@ def _run_batch_merge_chain_step(
             expected_head = item.get("expected_head")
             if expected_head:
                 argv.extend(["--expected-head", f"{item['branch']}={expected_head}"])
+            message = item.get("message")
+            if message:
+                argv.extend(["--batch-message", f"{item['branch']}={message}"])
         for command in verify_commands:
             argv.extend(["--verify", command])
         if archive_cache:
@@ -1447,11 +1444,6 @@ def merge_chain_capsule(candidate: dict[str, Any]) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return raw
     return None
-
-
-def _merge_subject(repo: Path, branch: str) -> str:
-    subject = branch_tip_subject(repo, branch)
-    return subject or branch
 
 
 def send_notification(
@@ -2006,7 +1998,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 candidate["reason"] = "dry_run"
                 continue
 
-            message = f"merge: {_merge_subject(repo, branch)}"
+            message = derive_merge_message(repo, branch, None, base=args.base)
             pending_merges.append(
                 {
                     "candidate": candidate,
