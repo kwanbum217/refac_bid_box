@@ -66,7 +66,7 @@
 ## 4. 모델 슬롯 설치와 배포 호환
 
 - `data/model_files/servc_core4_floor_v1/LIVE` 는 `v_20261223_055456_570_production` 을 가리킵니다.
-- 활성 세대의 `metadata.json` 만 git 추적 대상으로 커밋하고 `model.bin` 은 `.gitignore`(`*.bin`) 대상이라 커밋하지 않습니다. 조정자가 병합 직후 `model.bin` 을 넣습니다.
+- 세대 폴더(`generations/`)는 `.gitignore` 대상이라 `model.bin`, `model_q90.bin`, `metadata.json`, 서명 파일 `artifact_manifest.json` 을 모두 커밋하지 않습니다. 병합 직후 운영 머신의 세대 폴더에 함께 설치합니다.
 - `model.bin` 이 없는 CI·새 작업 폴더에서는 `ModelRegistry` 가 해당 슬롯 로드 실패를 격리해 기록하므로 시험 수집과 서버 시작이 실패하지 않습니다.
 - 스위치가 꺼진 환경에서는 `list_models_info` 가 새 슬롯을 사용자 목록에서 제외하고, `select_model_for_features` 가 어떤 예측도 새 모델로 보내지 않습니다.
 - 서빙 버전 감시는 `CATEGORY_DEFAULT_MODELS` 의 기존 서빙 모델만 확인하므로 새 슬롯의 부재·로드 실패로 오판하지 않습니다. 무결성·백업 점검은 `data/model_files` 아래 로컬 슬롯 디렉터리를 그대로 다루며 새 슬롯을 별도 하드코딩하지 않습니다.
