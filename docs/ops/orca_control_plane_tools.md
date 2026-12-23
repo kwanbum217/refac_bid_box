@@ -466,3 +466,11 @@ Finalize나 재수집도 한 번만 반영합니다.
 - **비밀값 검사**: gitleaks 를 마지막 파일 내용이 아니라 `main..브랜치` 의 모든 커밋에 `-m` 을 붙여 병합 커밋의 부모별 차이까지 검사합니다. 병합 커밋 finding 이 기준 브랜치(`main`) 파일에 이미 있던 줄과 같으면 main 에서 온 내용으로 보고 제외하며, 병합 커밋에서 새로 들어온 비밀값과 병합 뒤 다음 커밋에서 지운 비밀값은 막습니다. 찾은 비밀값 값은 출력·결과 JSON·로그 어디에도 남기지 않고 규칙 이름(`RuleID`)과 파일 위치만 남깁니다.
 - **차단과 기록**: 검사 실패, `main` 에 있던 `.pre-commit-config.yaml` 의 브랜치 삭제, ruff/uv/gitleaks 등 도구 실행 불가, 제한 시간 초과는 모두 `required=True` 실패로 병합을 막고 어떤 검사가 어떤 파일에서 실패했는지 `details` 와 `raw_data.failures` 에 남깁니다. 문서만 바뀐 변경처럼 해당 검사의 대상 파일이 없으면 건너뛴 검사를 `raw_data.skipped_checks` 와 `details` 에 남깁니다. 2026-12-23 `main` 의 최근 첫 부모 병합 40건에 두 부모를 base·branch 로 넣어 재실행한 결과 40건 통과, 오차단 0건이었습니다.
 - **부작용 없음**: 검사는 브랜치 tree 의 파일 내용을 읽고 임시 디렉터리(`orca-precommit-*`)에서 ruff 를 실행한 뒤 정리하므로 작업 트리와 `HEAD` 를 바꾸지 않고 임시 폴더를 남기지 않습니다. 네트워크로 도구를 새로 받지 않으며(`uv --offline --no-sync` 또는 로컬 실행 파일), 도구를 실행할 수 없으면 fail-closed 로 막습니다.
+
+### 6.12 자동 병합기 무거운 운영 작업 회피 (2026-12-24)
+
+- **대상 작업**: `scripts/orca_auto_merge.py` 는 재학습·일일 갱신·판정·하한율 감시처럼 메모리를 많이 쓰는 worker 작업과 겹치면 전량 시험을 시작하지 않고 병합을 건너뜁니다. 실행 중 판정은 Redis 의 `arq:in-progress:*` 키를 읽어 cron 작업 이름(`cron:<task>:<ms>`)과 수동 작업의 `arq:job:<id>` payload 함수 이름을 대조합니다. 5분 간격 예열(`warm_home_summary_task` 등), 매시 수집(`refresh_institution_catalog_task` 등), 일반 수집 작업은 `HEAVY_OPERATION_TASK_NAMES` 에 넣지 않아 낮 시간 병합을 막지 않습니다.
+- **정기 시작 직전 차단(KST)**: worker 컨테이너 `TZ=Asia/Seoul` 과 arq cron 의 로컬 시각 해석에 맞춰 상수 `HEAVY_OPERATION_SCHEDULES_KST` 에 `core4_floor_retrain_task 00:30`, `development_data_refresh_task`·`nightly_schedule_task 02:00`, `weekly_retrain_task 월요일 03:00`, `judge_daily_task 03:30`·`21:40`, `drift_monitor_task 04:00`, `ml_auto_promotion_task 05:30`, `core4_floor_coverage_monitor_task 05:37` 을 둡니다. 시작 직전 여유는 상수 `HEAVY_OPERATION_LEAD_SECONDS` (5분, 전량 시험 1건이 끝날 만큼의 여유)로 두고, `tests/test_auto_merge_heavy_ops_20261224.py` 가 `src/tasks/worker.py` 의 실제 cron 정의와 대조해 시각이 어긋나면 실패합니다.
+- **실행 여부 확인 불가 시 fail-closed**: Redis 연결·조회가 실패하면 `heavy_operation_status_unavailable` 사유를 결과 `preconditions.failures` 에 남기고 병합을 실행하지 않습니다.
+- **여러 후보 재확인**: 첫 후보 전 사전 조건 검사 뒤에도 실제 병합 체인을 시작하기 직전에 후보마다 다시 확인하고, 충돌하면 그 후보와 남은 후보를 건너뜁니다. 묶음 병합(`--batch`)은 이미 실행한 호출의 결과를 기록하는 후속 순회에서 중복 확인하지 않습니다.
+- **알림 중복 방지**: 무거운 작업 회피만으로 끝난 회차는 `heavy_operation_avoided` 로 표시하고 상태 알림을 새로 보내지 않으며 기존 `notify_state.json` 을 바꾸지 않습니다. 앞선 정상 회차나 다른 사전 조건 실패 알림이 회피 회차 때문에 중복 발송되지 않습니다.

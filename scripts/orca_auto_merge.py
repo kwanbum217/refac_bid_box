@@ -30,9 +30,10 @@ import shlex
 import sqlite3
 import subprocess  # nosec B404 - 고정 인자 목록으로 외부 명령을 실행합니다
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 try:
     from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
@@ -78,6 +79,44 @@ IN_PROGRESS_STATUSES = {
 }
 CI_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 MERGE_CHAIN_TIMEOUT = 7200
+
+HEAVY_OPERATION_TIMEZONE = ZoneInfo("Asia/Seoul")
+HEAVY_OPERATION_LEAD_SECONDS = 5 * 60
+HEAVY_OPERATION_SCHEDULES_KST: tuple[tuple[str, int | None, int, int], ...] = (
+    ("core4_floor_retrain_task", None, 0, 30),
+    ("development_data_refresh_task", None, 2, 0),
+    ("nightly_schedule_task", None, 2, 0),
+    ("weekly_retrain_task", 0, 3, 0),
+    ("judge_daily_task", None, 3, 30),
+    ("drift_monitor_task", None, 4, 0),
+    ("ml_auto_promotion_task", None, 5, 30),
+    ("core4_floor_coverage_monitor_task", None, 5, 37),
+    ("judge_daily_task", None, 21, 40),
+)
+HEAVY_OPERATION_TASK_NAMES = frozenset(
+    {
+        "collect_bids_task",
+        "update_kb_task",
+        "manual_full_task",
+        "refresh_data_task",
+        "manual_retrain_task",
+        "run_retrain_pipeline_task",
+        "run_schedule_catchup_task",
+        "run_weekly_retrain_catchup_task",
+        "run_drift_monitor_catchup_task",
+        "drift_retrain_task",
+        "ml_auto_promotion_task",
+        "core4_floor_retrain_task",
+        "core4_floor_coverage_monitor_task",
+        "development_data_refresh_task",
+        "nightly_schedule_task",
+        "weekly_retrain_task",
+        "drift_monitor_task",
+        "judge_daily_task",
+    }
+)
+REDIS_IN_PROGRESS_PREFIX = "arq:in-progress:"
+ARQ_JOB_PREFIX = "arq:job:"
 
 
 class AutoMergeError(RuntimeError):
@@ -408,6 +447,156 @@ def check_main_ci_failures(base: str = "main", workflow: str = "ci.yml") -> tupl
     return False, ""
 
 
+def _as_aware_utc(moment: datetime | None) -> datetime:
+    value = moment or datetime.now(UTC)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _next_heavy_operation_start(
+    current_kst: datetime, weekday: int | None, hour: int, minute: int
+) -> datetime:
+    candidate = current_kst.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if weekday is None:
+        if candidate < current_kst:
+            candidate += timedelta(days=1)
+        return candidate
+    candidate += timedelta(days=(weekday - current_kst.weekday()) % 7)
+    if candidate < current_kst:
+        candidate += timedelta(days=7)
+    return candidate
+
+
+def _upcoming_heavy_operation_failures(now: datetime) -> list[dict[str, str]]:
+    current = now.astimezone(HEAVY_OPERATION_TIMEZONE)
+    failures: list[dict[str, str]] = []
+    for task_name, weekday, hour, minute in HEAVY_OPERATION_SCHEDULES_KST:
+        start = _next_heavy_operation_start(current, weekday, hour, minute)
+        seconds_until = (start - current).total_seconds()
+        if 0 <= seconds_until <= HEAVY_OPERATION_LEAD_SECONDS:
+            failures.append(
+                {
+                    "code": "heavy_operation_upcoming",
+                    "detail": (
+                        f"무거운 운영 작업 {task_name} 가 KST {start.strftime('%H:%M')} 에 "
+                        f"시작합니다({int(seconds_until)}초 전)."
+                    ),
+                    "task": task_name,
+                    "start_kst": start.isoformat(),
+                    "seconds_until_start": str(int(seconds_until)),
+                }
+            )
+    return failures
+
+
+def _task_name_from_job_id(job_id: str) -> str | None:
+    if job_id.startswith("cron:"):
+        remainder = job_id[len("cron:") :]
+        return remainder.rsplit(":", 1)[0] if ":" in remainder else remainder
+    if job_id.startswith("judge_after_intraday:"):
+        return "judge_daily_task"
+    if job_id.startswith("drift-retrain-request:"):
+        return "drift_retrain_task"
+    if job_id == "schedule-catchup-startup":
+        return "run_schedule_catchup_task"
+    if job_id == "weekly-retrain-catchup-startup":
+        return "run_weekly_retrain_catchup_task"
+    if job_id == "drift-monitor-catchup-startup":
+        return "run_drift_monitor_catchup_task"
+    for task_name in sorted(HEAVY_OPERATION_TASK_NAMES, key=len, reverse=True):
+        if task_name in job_id:
+            return task_name
+    return None
+
+
+def _function_name_from_payload(payload: bytes) -> str | None:
+    for task_name in sorted(HEAVY_OPERATION_TASK_NAMES, key=len, reverse=True):
+        if task_name.encode("utf-8") in payload:
+            return task_name
+    return None
+
+
+def _redis_client() -> Any:
+    import redis
+
+    url = os.environ.get("ORCA_AUTO_MERGE_REDIS_URL") or "redis://127.0.0.1:6379/0"
+    return redis.Redis.from_url(
+        url,
+        socket_connect_timeout=1.0,
+        socket_timeout=1.0,
+        decode_responses=False,
+    )
+
+
+def list_running_heavy_operations() -> list[dict[str, str]]:
+    client = _redis_client()
+    try:
+        raw_keys = client.scan_iter(match=REDIS_IN_PROGRESS_PREFIX + "*", count=100)
+        job_ids = sorted(
+            (key.decode("utf-8", "replace") if isinstance(key, bytes) else str(key))[
+                len(REDIS_IN_PROGRESS_PREFIX) :
+            ]
+            for key in raw_keys
+        )
+        running: list[dict[str, str]] = []
+        for job_id in job_ids:
+            task_name = _task_name_from_job_id(job_id)
+            if task_name is None:
+                payload = client.get(ARQ_JOB_PREFIX + job_id)
+                if not payload:
+                    continue
+                if isinstance(payload, str):
+                    payload = payload.encode("utf-8")
+                task_name = _function_name_from_payload(payload)
+            if task_name in HEAVY_OPERATION_TASK_NAMES:
+                running.append(
+                    {
+                        "task": task_name,
+                        "job_id": job_id,
+                        "key": REDIS_IN_PROGRESS_PREFIX + job_id,
+                    }
+                )
+        return running
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+
+def check_heavy_operation_conflicts(now: datetime | None = None) -> list[dict[str, str]]:
+    moment = _as_aware_utc(now)
+    failures = _upcoming_heavy_operation_failures(moment)
+    try:
+        running = list_running_heavy_operations()
+    except Exception as exc:
+        failures.append(
+            {
+                "code": "heavy_operation_status_unavailable",
+                "detail": f"Redis 의 arq:in-progress:* 키를 확인할 수 없습니다: {exc}",
+            }
+        )
+        return failures
+    for item in running:
+        failures.append(
+            {
+                "code": "heavy_operation_running",
+                "detail": (
+                    f"무거운 운영 작업 {item['task']} 가 실행 중입니다(job_id={item['job_id']})."
+                ),
+                "task": item["task"],
+                "job_id": item["job_id"],
+            }
+        )
+    return failures
+
+
+def _heavy_operation_only_failures(failures: list[dict[str, Any]]) -> bool:
+    return bool(failures) and all(
+        str(item.get("code") or "").startswith("heavy_operation_") for item in failures
+    )
+
+
 def gather_preconditions(repo: Path, base: str) -> dict[str, Any]:
     failures: list[dict[str, str]] = []
     branch = current_branch(repo)
@@ -444,6 +633,7 @@ def gather_preconditions(repo: Path, base: str) -> dict[str, Any]:
                 "detail": f"main CI 최근 3회 연속 실패: {ci_detail}",
             }
         )
+    failures.extend(check_heavy_operation_conflicts())
     return {"ok": not failures, "failures": failures}
 
 
@@ -1782,8 +1972,11 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         payload["preconditions"] = preconditions
         if not preconditions["ok"]:
             payload["status"] = "noop"
+            heavy_only = _heavy_operation_only_failures(preconditions["failures"])
+            if heavy_only:
+                payload["heavy_operation_avoided"] = True
             payload["finished_at"] = _now_iso()
-            if notify_enabled:
+            if notify_enabled and not heavy_only:
                 codes = ",".join(item["code"] for item in preconditions["failures"])
                 previous_state, state_condition = load_notify_state(repo)
                 payload["notifications"].extend(
@@ -2096,6 +2289,34 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             review_id = item["review_id"]
             branch = item["branch"]
             message = item["message"]
+            batch_already_executed = bool(batch_plan and batch_plan.get("executed"))
+            heavy_conflicts = [] if batch_already_executed else check_heavy_operation_conflicts()
+            if heavy_conflicts:
+                first = heavy_conflicts[0]
+                reason = str(first.get("code") or "heavy_operation_running")
+                detail = str(first.get("detail") or "")
+                candidate["decision"] = "skipped"
+                candidate["reason"] = reason
+                candidate["heavy_operation_detail"] = detail
+                payload["skipped"].append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": reason,
+                        "detail": detail,
+                        "expected_head": candidate.get("branch_head"),
+                    }
+                )
+                payload["heavy_operation_avoided"] = True
+                payload.setdefault("heavy_operation_avoidances", []).append(
+                    {
+                        "review_task_id": review_id,
+                        "branch": branch,
+                        "reason": reason,
+                        "detail": detail,
+                    }
+                )
+                break
             merge_kwargs: dict[str, Any] = {
                 "base": args.base,
                 "remote": args.remote,
@@ -2189,9 +2410,14 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         else:
             payload["status"] = "noop"
         payload["finished_at"] = _now_iso()
+        heavy_avoided_only = (
+            bool(payload.get("heavy_operation_avoided"))
+            and not payload["merged"]
+            and not payload["failures"]
+        )
         if notify_enabled:
             previous_state, state_condition = load_notify_state(repo)
-            if not payload["merged"] and not payload["failures"]:
+            if not payload["merged"] and not payload["failures"] and not heavy_avoided_only:
                 current_state = compute_notify_state(payload)
                 body = f"자동 병합 결과 상태가 정상입니다 (현재 상태: {current_state})."
                 payload["notifications"].extend(
@@ -2206,7 +2432,9 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                         body,
                     )
                 )
-            if not any(not item.get("ok", False) for item in payload["notifications"]):
+            if not heavy_avoided_only and not any(
+                not item.get("ok", False) for item in payload["notifications"]
+            ):
                 save_notify_state(repo, compute_notify_state(payload), payload)
         _write_result(repo, payload)
         return payload, exit_code

@@ -801,6 +801,8 @@ def test_auto_merge_once_runs_batch_chain_once_for_all_candidates(
     )
     monkeypatch.setattr(module, "check_docker", lambda: True)
     monkeypatch.setattr(module, "find_busy_processes", lambda: [])
+    if hasattr(module, "check_heavy_operation_conflicts"):
+        monkeypatch.setattr(module, "check_heavy_operation_conflicts", lambda now=None: [])
     monkeypatch.setattr(
         module, "check_main_ci_failures", lambda base="main", workflow="ci.yml": (False, "")
     )
