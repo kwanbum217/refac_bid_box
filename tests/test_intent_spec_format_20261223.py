@@ -387,3 +387,168 @@ review_checklist:
     assert "constraints:" in reworked
     assert "suggestions:" in reworked
     assert parse_capsule_scalar(reworked, "task_id") == "task_old_rework"
+
+
+BUILDER_ONLY_RULE_ANCHORS = (
+    "커밋 형식은 feat:",
+    "보고서는 report_path 이름 그대로 저장하고",
+    "완료 전송은 scripts/orca_worker_done_guard.py --send",
+    "최종 검증 직전 git merge --no-edit main",
+)
+
+SHARED_ROLE_RULE_ANCHORS = (
+    "작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다",
+    "git stash, git add -A",
+    "uv run python scripts/db_readonly_query.py",
+)
+
+
+def _expand_via_cli(tmp_path: Path, name: str, intent_text: str) -> str:
+    intent_path = tmp_path / f"{name}_intent.yaml"
+    intent_path.write_text(intent_text, encoding="utf-8")
+    out_path = tmp_path / f"{name}_capsule.yaml"
+    code = main(
+        [
+            "expand",
+            "--intent",
+            str(intent_path),
+            "--out",
+            str(out_path),
+            "--task-id",
+            f"task_{name}",
+            "--run-id",
+            "run_role_scope",
+        ]
+    )
+    assert code == 0
+    return out_path.read_text(encoding="utf-8")
+
+
+def _reviewer_intent_text(extra_ground_truth: str = "") -> str:
+    text = """role: reviewer
+task_id: task_review_role
+target_task: task_builder_role
+objective: 역할별 공통 규칙 범위를 확인한다.
+scope:
+  - "docs/ops/orca_task_capsule_v2.md"
+review_checklist:
+  - id: "C1"
+    question: "빠진 칸이 있는가?"
+    defect_when: "yes"
+    how: "시험 실행"
+"""
+    if extra_ground_truth:
+        text += f"ground_truth:\n  - {extra_ground_truth}\n"
+    return text
+
+
+def test_role_scoped_common_rules_exclude_builder_only_and_keep_shared(tmp_path: Path) -> None:
+    from scripts.judge_vote_dispatch import VoterConfig, build_worker_intent, render_intent_yaml
+
+    voter = VoterConfig(
+        name="claude-sonnet-4-6",
+        model="claude-sonnet-4-6",
+        agent="claude",
+        family="anthropic",
+    )
+    investigator_text = render_intent_yaml(
+        build_worker_intent(
+            voter,
+            request_rel="data/judge/batch/request.json",
+            votes_rel="data/judge/batch/votes/claude-sonnet-4-6.json",
+        )
+    )
+    for name, text in (
+        ("investigator", investigator_text),
+        ("reviewer", _reviewer_intent_text()),
+    ):
+        capsule = _expand_via_cli(tmp_path, name, text)
+        for anchor in BUILDER_ONLY_RULE_ANCHORS:
+            assert anchor not in capsule, (name, anchor)
+        for anchor in SHARED_ROLE_RULE_ANCHORS:
+            assert capsule.count(anchor) == 1, (name, anchor)
+
+    builder_capsule = _expand_via_cli(tmp_path, "builder", FULL_BUILDER_INTENT)
+    for anchor in BUILDER_ONLY_RULE_ANCHORS + SHARED_ROLE_RULE_ANCHORS:
+        assert builder_capsule.count(anchor) == 1, ("builder", anchor)
+
+
+def test_builder_intent_forbidding_main_merge_does_not_receive_merge_rule(tmp_path: Path) -> None:
+    intent_text = (
+        FULL_BUILDER_INTENT
+        + """ground_truth:
+  - "이 브랜치는 리뷰 전용이므로 main 을 합치지 말라."
+"""
+    )
+    capsule = _expand_via_cli(tmp_path, "no_merge", intent_text)
+    assert "main 을 합치지 말라" in capsule
+    assert "git merge --no-edit main" not in capsule
+
+
+def test_author_report_mention_fact_survives_all_roles_and_direct_expansion(tmp_path: Path) -> None:
+    from scripts.judge_vote_dispatch import VoterConfig, build_worker_intent, render_intent_yaml
+    from scripts.orca_taskctl import strip_worker_report_declaration
+
+    author_fact = (
+        "보고서 경로 메모: report_path 는 .orca/reports/custom.json 이고 "
+        "전송 도구는 scripts/orca_worker_done_guard.py --send 이다."
+    )
+    voter = VoterConfig(
+        name="claude-sonnet-4-6",
+        model="claude-sonnet-4-6",
+        agent="claude",
+        family="anthropic",
+    )
+    investigator = build_worker_intent(
+        voter,
+        request_rel="data/judge/batch/request.json",
+        votes_rel="data/judge/batch/votes/claude-sonnet-4-6.json",
+    )
+    investigator["ground_truth"].append(author_fact)
+    roles = (
+        ("investigator", render_intent_yaml(investigator)),
+        ("reviewer", _reviewer_intent_text(f'"{author_fact}"')),
+        (
+            "builder",
+            FULL_BUILDER_INTENT + f'ground_truth:\n  - "{author_fact}"\n',
+        ),
+    )
+    builder_capsule = ""
+    for name, text in roles:
+        capsule = _expand_via_cli(tmp_path, f"report_{name}", text)
+        assert author_fact in capsule, name
+        if name == "builder":
+            builder_capsule = capsule
+
+    stripped = strip_worker_report_declaration(builder_capsule)
+    assert author_fact in stripped
+    assert "보고서는 report_path 이름 그대로 저장하고" not in stripped
+
+
+def test_anchor_phrase_mention_does_not_suppress_required_common_rule(tmp_path: Path) -> None:
+    brushing_facts = [
+        "작업 트리는 현재 디렉터리이며 검토 대상만 나열했다.",
+        "git stash, git add -A 정도는 알아본다.",
+        "너는 pi 워커다. 라는 문구를 봤다.",
+        "uv run python scripts/db_readonly_query.py 파일을 읽었다.",
+        "커밋 형식 논의가 아니라 문서만 고친다.",
+        "참고로 scripts/orca_worker_done_guard.py --send 사용법을 조사했다.",
+        "git merge --no-edit main 문구를 문서에서 보았다.",
+        "합격 기준이 달성 가능한지 검토만 했다.",
+        "제안은 따르지 않아도 된다고 메모했다.",
+    ]
+    ground_truth = "\n".join(f'  - "{fact}"' for fact in brushing_facts)
+    intent_text = FULL_BUILDER_INTENT + f"ground_truth:\n{ground_truth}\n"
+    capsule = _expand_via_cli(tmp_path, "brushing", intent_text)
+
+    for fact in brushing_facts:
+        assert fact in capsule
+    assert "그 밖에 쓰면 계약 위반이다" in capsule
+    assert "--no-verify" in capsule
+    assert "명령은 앞에서 끝까지 기다린다" in capsule
+    assert "형태로만 한다" in capsule
+    assert "커밋 형식은 feat:" in capsule
+    assert "보고서는 report_path 이름 그대로 저장하고" in capsule
+    assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" in capsule
+    assert "질문(orca orchestration ask)" in capsule
+    assert "보고서 notes 에 이유를 적는다" in capsule

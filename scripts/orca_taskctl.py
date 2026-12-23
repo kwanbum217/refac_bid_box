@@ -29,6 +29,7 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -983,50 +984,152 @@ TDD_REQUIRED_FACT: str = (
     "CLI)으로 동작을 시험하거나, 새 심볼 import 를 시험 함수 안에서 하라."
 )
 # Intent 마다 반복해 적던 금지 조항이다. expand 가 Capsule ground_truth 에
-# 자동 삽입하므로 Intent 에서는 생략할 수 있고, 이미 적힌 항목은 앵커로 감지해
-# 중복 삽입하지 않습니다.
-COMMON_GROUND_TRUTH_FACTS: tuple[tuple[str, str], ...] = (
-    (
-        "작업 트리는 현재 디렉터리이며",
-        "재조사 불필요: 작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다. "
-        "워크트리에 .env 를 새로 만들거나 고치지 말 것. "
-        "주 저장소 .orca/ 와 ~/.claude 에 쓰지 말 것.",
+# 자동 삽입하므로 Intent 에서는 생략할 수 있고, 이미 적힌 항목은 규칙 신호로
+# 감지해 중복 삽입하지 않습니다. 작성자가 반대 규칙을 적은 경우에도 넣지 않습니다.
+BUILDER_ONLY_ROLES = frozenset({"builder"})
+
+
+@dataclass(frozen=True)
+class CommonGroundTruthRule:
+    fact: str
+    presence_groups: tuple[tuple[str, ...], ...]
+    roles: frozenset[str] | None = None
+    conflict_patterns: tuple[re.Pattern[str], ...] = ()
+
+
+BUILDER_REPORT_DECLARATION_FACT: str = (
+    "재조사 불필요: 보고서는 report_path 이름 그대로 저장하고 branch 칸에는 "
+    "git branch --show-current 값을 적으며 notes 는 600자 이내다. "
+    "verification 은 scripts/orca_run_verification.py 로 채우고 "
+    "완료 전송은 scripts/orca_worker_done_guard.py --send 로 한다."
+)
+
+MAIN_MERGE_CONFLICT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?is)(?:main|메인)[^.\n]{0,60}(?:merge|병합|합치|머지|합병)[^.\n]{0,40}"
+        r"(?:하지\s*않|하지\s*말|하지\s*마|말라|말고|말\s*것|마라|금지|않는다|"
+        r"안\s*한다|안\s*된다|안\s*함|필요\s*없|불필요|없이)"
     ),
-    (
-        "git stash, git add -A",
-        "재조사 불필요: git stash, git add -A, git config 쓰기, 푸시, --no-verify, pkill, killall 금지. "
-        "실제 Orca Run·Task·워커·운영 DB 쓰기 금지(시험은 모의 객체).",
+    re.compile(
+        r"(?is)(?:merge|병합|합치|머지|합병)[^.\n]{0,60}(?:main|메인)[^.\n]{0,40}"
+        r"(?:하지\s*않|하지\s*말|하지\s*마|말라|말고|말\s*것|마라|금지|않는다|"
+        r"안\s*한다|안\s*된다|안\s*함|필요\s*없|불필요|없이)"
     ),
-    (
-        "너는 pi 워커다",
-        "재조사 불필요: 너는 pi 워커다. 명령은 앞에서 끝까지 기다린다. "
-        "sleep 폴링·pytest 병렬·새 라이브러리 금지.",
+    re.compile(
+        r"(?is)\b(?:do\s+not|don't|dont|never|no)\b[^.\n]{0,40}\bmerge\b[^.\n]{0,40}\bmain\b"
     ),
-    (
-        "한국어 subject|한국어 제목|커밋 형식|커밋 메시지",
-        "재조사 불필요: 커밋 형식은 feat:·test:·docs: 한국어 제목이고 Co-Authored-By 줄을 넣지 않는다.",
+    re.compile(
+        r"(?is)\bmain\b[^.\n]{0,40}\b(?:not|never|no|must\s+not|should\s+not)\b[^.\n]{0,40}\bmerge[d]?\b"
     ),
-    (
-        "orca_run_verification.py|orca_worker_done_guard.py|report_path 이름 그대로",
-        "재조사 불필요: 보고서는 report_path 이름 그대로 저장하고 branch 칸에는 "
-        "git branch --show-current 값을 적으며 notes 는 600자 이내다. "
-        "verification 은 scripts/orca_run_verification.py 로 채우고 "
-        "완료 전송은 scripts/orca_worker_done_guard.py --send 로 한다.",
+)
+
+COMMIT_CONFLICT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:커밋(?:을|은|이|도)?|git\s+commit(?:을|은|이|도)?)\s*"
+        r"(?:하지\s*(?:않|말|마)|금지|안\s*(?:한다|된다)|만들지\s*않|"
+        r"생성하지\s*않|남기지\s*않|필요\s*없|불필요)"
     ),
-    (
-        "git merge --no-edit main",
-        "재조사 불필요: 최종 검증 직전 git merge --no-edit main 한 번 수행한다.",
+)
+
+REPORT_CONFLICT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:보고서|report_path|worker_done|완료\s*전송|완료\s*통보)[^.\n]{0,20}?"
+        r"(?:쓰지\s*않|사용하지\s*않|작성하지\s*않|보내지\s*않|전송하지\s*않|"
+        r"금지|필요\s*없|불필요|하지\s*말|하지\s*않|안\s*한다|않는다)"
     ),
-    (
-        "uv run python scripts/db_readonly_query.py",
-        "재조사 불필요: 워커의 DB 읽기는 `uv run python scripts/db_readonly_query.py <sql> --json` "
-        "형태로만 한다. docker exec 로 mysql 을 직접 호출하지 않는다. "
-        "`python scripts/db_readonly_query.py`(uv 없이) 와 --json 누락은 거부된다. "
-        "지원되지 않는 SQL(sqlite, postgres 전용 구문)은 쓰지 않는다.",
+)
+
+QUESTION_CONFLICT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:질문하지\s*말|질문\s*금지|묻지\s*말|ask\s*(?:하지\s*않|금지))", re.I),
+)
+
+COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
+    CommonGroundTruthRule(
+        fact=(
+            "재조사 불필요: 작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다. "
+            "워크트리에 .env 를 새로 만들거나 고치지 말 것. "
+            "주 저장소 .orca/ 와 ~/.claude 에 쓰지 말 것."
+        ),
+        presence_groups=(("그 밖에 쓰면 계약 위반",),),
     ),
-    (
-        "worker_done 이 신원 문제로 거부되면 --type handoff",
-        "재조사 불필요: worker_done 이 신원 문제로 거부되면 --type handoff 로 보고 경로를 보내고 멈춘다.",
+    CommonGroundTruthRule(
+        fact=(
+            "재조사 불필요: git stash, git add -A, git config 쓰기, 푸시, --no-verify, pkill, killall 금지. "
+            "실제 Orca Run·Task·워커·운영 DB 쓰기 금지(시험은 모의 객체)."
+        ),
+        presence_groups=(
+            ("git stash, git add -A",),
+            ("git config 쓰기",),
+            ("--no-verify",),
+        ),
+    ),
+    CommonGroundTruthRule(
+        fact=(
+            "재조사 불필요: 너는 pi 워커다. 명령은 앞에서 끝까지 기다린다. "
+            "sleep 폴링·pytest 병렬·새 라이브러리 금지."
+        ),
+        presence_groups=(
+            ("너는 pi 워커다",),
+            ("명령은 앞에서 끝까지 기다린다",),
+        ),
+    ),
+    CommonGroundTruthRule(
+        fact=(
+            "재조사 불필요: 커밋 형식은 feat:·test:·docs: 한국어 제목이고 "
+            "Co-Authored-By 줄을 넣지 않는다."
+        ),
+        presence_groups=(
+            ("한국어 subject", "한국어 제목", "커밋 형식", "커밋 메시지"),
+            ("feat:",),
+            ("Co-Authored-By",),
+        ),
+        roles=BUILDER_ONLY_ROLES,
+        conflict_patterns=COMMIT_CONFLICT_PATTERNS,
+    ),
+    CommonGroundTruthRule(
+        fact=BUILDER_REPORT_DECLARATION_FACT,
+        presence_groups=(
+            (
+                "report_path 이름 그대로",
+                "report_path 에 저장",
+                "report_path 로 저장",
+                "report_path 경로에 저장",
+            ),
+            ("git branch --show-current",),
+            ("orca_run_verification.py",),
+            ("orca_worker_done_guard.py --send",),
+        ),
+        roles=BUILDER_ONLY_ROLES,
+        conflict_patterns=REPORT_CONFLICT_PATTERNS,
+    ),
+    CommonGroundTruthRule(
+        fact="재조사 불필요: 최종 검증 직전 git merge --no-edit main 한 번 수행한다.",
+        presence_groups=(
+            ("git merge --no-edit main",),
+            ("한 번", "수행한다", "실행한다"),
+        ),
+        roles=BUILDER_ONLY_ROLES,
+        conflict_patterns=MAIN_MERGE_CONFLICT_PATTERNS,
+    ),
+    CommonGroundTruthRule(
+        fact=(
+            "재조사 불필요: 워커의 DB 읽기는 `uv run python scripts/db_readonly_query.py <sql> --json` "
+            "형태로만 한다. docker exec 로 mysql 을 직접 호출하지 않는다. "
+            "`python scripts/db_readonly_query.py`(uv 없이) 와 --json 누락은 거부된다. "
+            "지원되지 않는 SQL(sqlite, postgres 전용 구문)은 쓰지 않는다."
+        ),
+        presence_groups=(
+            ("uv run python scripts/db_readonly_query.py",),
+            ("--json",),
+            ("형태로만",),
+        ),
+    ),
+    CommonGroundTruthRule(
+        fact="재조사 불필요: worker_done 이 신원 문제로 거부되면 --type handoff 로 보고 경로를 보내고 멈춘다.",
+        presence_groups=(
+            ("worker_done 이 신원 문제로 거부되면",),
+            ("--type handoff",),
+        ),
     ),
 )
 
@@ -1038,42 +1141,74 @@ BUILDER_PRECONDITION_FACT: str = (
 BUILDER_SUGGESTION_GUIDANCE_FACT: str = (
     "참고 제안은 따르지 않아도 되며, 다르게 구현하면 보고서 notes 에 이유를 적는다."
 )
-BUILDER_ROLE_FACTS: tuple[tuple[str, str], ...] = (
-    ("달성 가능한지", BUILDER_PRECONDITION_FACT),
-    ("따르지 않아도", BUILDER_SUGGESTION_GUIDANCE_FACT),
+BUILDER_ROLE_FACTS: tuple[CommonGroundTruthRule, ...] = (
+    CommonGroundTruthRule(
+        fact=BUILDER_PRECONDITION_FACT,
+        presence_groups=(
+            ("합격 기준",),
+            ("달성 가능한지",),
+            ("질문", "orca orchestration ask"),
+        ),
+        roles=BUILDER_ONLY_ROLES,
+        conflict_patterns=QUESTION_CONFLICT_PATTERNS,
+    ),
+    CommonGroundTruthRule(
+        fact=BUILDER_SUGGESTION_GUIDANCE_FACT,
+        presence_groups=(
+            ("참고 제안", "제안은"),
+            ("따르지 않아도",),
+            ("notes",),
+        ),
+        roles=BUILDER_ONLY_ROLES,
+    ),
 )
 
 
-def _fact_present(normalized_facts: list[str], anchor: str) -> bool:
-    alternatives = [part.strip() for part in anchor.split("|") if part.strip()]
-    return any(
-        alternative in existing for existing in normalized_facts for alternative in alternatives
-    )
+def _normalize_fact(text: str) -> str:
+    return " ".join(str(text).split())
 
 
-def _inject_common_ground_truth(extra_facts: list[str]) -> list[str]:
-    """Intent 에 없는 공통 금지 조항만 ground_truth 에 덧붙입니다."""
+def _rule_applies_to_role(rule: CommonGroundTruthRule, role: str) -> bool:
+    return rule.roles is None or role in rule.roles
+
+
+def _rule_conflicts(normalized_facts: list[str], rule: CommonGroundTruthRule) -> bool:
+    if not rule.conflict_patterns:
+        return False
+    corpus = "\n".join(normalized_facts)
+    return any(pattern.search(corpus) for pattern in rule.conflict_patterns)
+
+
+def _rule_present(normalized_facts: list[str], rule: CommonGroundTruthRule) -> bool:
+    corpus = "\n".join(normalized_facts)
+    if _normalize_fact(rule.fact) in corpus:
+        return True
+    return all(any(option in corpus for option in group) for group in rule.presence_groups)
+
+
+def _inject_common_ground_truth(extra_facts: list[str], role: str = "builder") -> list[str]:
+    """Intent 에 없는 공통 규칙을 역할 범위 안에서 ground_truth 에 덧붙입니다."""
     facts = list(extra_facts)
-    normalized = [" ".join(fact.split()) for fact in facts]
-    for anchor, fact in COMMON_GROUND_TRUTH_FACTS:
-        if _fact_present(normalized, anchor):
+    normalized = [_normalize_fact(fact) for fact in facts]
+    for rule in COMMON_GROUND_TRUTH_FACTS:
+        if not _rule_applies_to_role(rule, role):
             continue
-        facts.append(fact)
-        normalized.append(" ".join(fact.split()))
+        if _rule_conflicts(normalized, rule) or _rule_present(normalized, rule):
+            continue
+        facts.append(rule.fact)
     return facts
 
 
 def _inject_builder_facts(extra_facts: list[str], role: str) -> list[str]:
     """빌더 Capsule 에만 필요한 공통 지시를 중복 없이 덧붙입니다."""
-    if role != "builder":
-        return extra_facts
     facts = list(extra_facts)
-    normalized = [" ".join(fact.split()) for fact in facts]
-    for anchor, fact in BUILDER_ROLE_FACTS:
-        if _fact_present(normalized, anchor):
+    normalized = [_normalize_fact(fact) for fact in facts]
+    for rule in BUILDER_ROLE_FACTS:
+        if not _rule_applies_to_role(rule, role):
             continue
-        facts.append(fact)
-        normalized.append(" ".join(fact.split()))
+        if _rule_conflicts(normalized, rule) or _rule_present(normalized, rule):
+            continue
+        facts.append(rule.fact)
     return facts
 
 
@@ -1910,7 +2045,11 @@ def expand_intent_to_capsule(
     )
     if budget_fact not in extra_facts:
         extra_facts.append(budget_fact)
-    extra_facts = _inject_builder_facts(_inject_common_ground_truth(extra_facts), role)
+    author_facts = list(extra_facts)
+    extra_facts = _inject_common_ground_truth(author_facts, role)
+    extra_facts.extend(
+        fact for fact in _inject_builder_facts(author_facts, role) if fact not in extra_facts
+    )
 
     review_target = intent_review_target(intent) if is_reviewer else ""
     review_target_block = (
@@ -4142,12 +4281,14 @@ def strip_worker_report_declaration(capsule: str) -> str:
     --strict 가 'worker_done 보고 파일 없음' 으로 실패합니다. expand 의 기존
     호출자(expand, create, dispatch, rework) 출력은 그대로 두고 이 경로에서만
     보고 선언 세 곳, 곧 report_path 줄과 return_contract 줄, artifact_paths
-    목록의 보고 파일 경로 항목을 지웁니다. 다른 줄은 건드리지 않습니다.
+    목록의 보고 파일 경로 항목과 도구가 넣은 보고 작성 fact 한 줄만 지웁니다.
+    작성자가 적은 report_path·전송 도구 언급 fact 는 건드리지 않습니다.
     """
     report_path = parse_capsule_scalar(capsule, "report_path")
     if not report_path:
         return capsule
 
+    injected_report_line = f'- fact: "{_escape(BUILDER_REPORT_DECLARATION_FACT)}"'
     report_item = f'- "{report_path}"'
     kept: list[str] = []
     in_artifact_paths = False
@@ -4165,9 +4306,7 @@ def strip_worker_report_declaration(capsule: str) -> str:
             continue
         if stripped.startswith(("report_path:", "return_contract:")):
             continue
-        if stripped.startswith("- fact:") and (
-            "report_path" in stripped or "orca_worker_done_guard.py" in stripped
-        ):
+        if stripped == injected_report_line:
             continue
         kept.append(line)
     return "\n".join(kept) + "\n"
