@@ -151,22 +151,26 @@ def _write_report(repo: Path, rel: str, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def _pass_report(review_id: str) -> dict:
+def _pass_report(review_id: str, branch: str, commit: str) -> dict:
     return {
         "schema": "ORCA_REVIEW_DONE_V2",
         "version": "2",
         "task_id": review_id,
+        "reviewed_branch": branch,
+        "reviewed_commit": commit,
         "verdict": "pass",
         "checklist_results": [{"id": "C1", "answer": "no", "evidence": "검증 명령 통과"}],
         "blocking_issues": [],
     }
 
 
-def _fail_report(review_id: str) -> dict:
+def _fail_report(review_id: str, branch: str, commit: str) -> dict:
     return {
         "schema": "ORCA_REVIEW_DONE_V2",
         "version": "2",
         "task_id": review_id,
+        "reviewed_branch": branch,
+        "reviewed_commit": commit,
         "verdict": "fail",
         "checklist_results": [{"id": "C1", "answer": "yes", "evidence": "결함 재현"}],
         "blocking_issues": [{"id": "C1", "detail": "결함"}],
@@ -263,7 +267,7 @@ def _setup_single_pass(
     _make_branch(repo, branch, subject)
     _write_builder_capsule(repo, builder_id, branch)
     report_rel = _write_review_capsule(repo, review_id, builder_id)
-    _write_report(repo, report_rel, _pass_report(review_id))
+    _write_report(repo, report_rel, _pass_report(review_id, branch, _branch_head(repo, branch)))
     db_path = _make_db(
         tmp_path,
         [
@@ -324,7 +328,9 @@ def test_failed_review_is_not_merged(tmp_path, clean_env, monkeypatch):
     _make_branch(repo, branch, "fix: 실패 리뷰")
     _write_builder_capsule(repo, "task_builder1", branch)
     report_rel = _write_review_capsule(repo, "task_review1", "task_builder1")
-    _write_report(repo, report_rel, _fail_report("task_review1"))
+    _write_report(
+        repo, report_rel, _fail_report("task_review1", branch, _branch_head(repo, branch))
+    )
     db_path = _make_db(
         tmp_path,
         [
@@ -349,7 +355,7 @@ def test_declared_pass_with_defect_downgrades_to_not_pass(tmp_path, clean_env, m
     _make_branch(repo, branch, "fix: 결함")
     _write_builder_capsule(repo, "task_builder1", branch)
     report_rel = _write_review_capsule(repo, "task_review1", "task_builder1", checklist=True)
-    report = _pass_report("task_review1")
+    report = _pass_report("task_review1", branch, _branch_head(repo, branch))
     report["checklist_results"] = [{"id": "C1", "answer": "yes", "evidence": "결함 재현"}]
     report["blocking_issues"] = [{"id": "C1", "detail": "결함"}]
     _write_report(repo, report_rel, report)
@@ -389,7 +395,7 @@ def test_missing_branch_is_skipped(tmp_path, clean_env, monkeypatch):
     repo = _init_repo(tmp_path)
     _write_builder_capsule(repo, "task_builder1", "kwanbum217/not-there")
     report_rel = _write_review_capsule(repo, "task_review1", "task_builder1")
-    _write_report(repo, report_rel, _pass_report("task_review1"))
+    _write_report(repo, report_rel, _pass_report("task_review1", "kwanbum217/not-there", "a" * 40))
     db_path = _make_db(
         tmp_path,
         [
@@ -427,6 +433,10 @@ def test_promotion_paths_are_excluded(tmp_path, clean_env, monkeypatch, files):
     _git(repo, "commit", "-m", "chore: 판정 승격")
     _git(repo, "checkout", "main")
     _update_builder_report_commit(repo, "task_builder1", branch)
+    review_rel = ".orca/reports/task_review1.json"
+    review_data = json.loads((repo / review_rel).read_text(encoding="utf-8"))
+    review_data["reviewed_commit"] = _branch_head(repo, branch)
+    _write_report(repo, review_rel, review_data)
     calls = []
     monkeypatch.setattr(clean_env, "run_merge_chain", lambda *a, **k: calls.append((a, k)))
 
@@ -447,15 +457,16 @@ def test_newer_review_fail_for_same_root_builder_skips_older_pass(tmp_path, clea
         branch,
         capsule_path=repo / ".orca" / "capsules" / "task_builder1_rework" / "capsule.yaml",
     )
+    head = _branch_head(repo, branch)
     _write_report(
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
-        _pass_report("task_review1"),
+        _pass_report("task_review1", branch, head),
     )
     _write_report(
         repo,
         _write_review_capsule(repo, "task_review2", "task_builder2"),
-        _fail_report("task_review2"),
+        _fail_report("task_review2", branch, head),
     )
     db_path = _make_db(
         tmp_path,
@@ -493,7 +504,9 @@ def test_latest_rework_capsule_branch_is_used(tmp_path, clean_env, monkeypatch):
     _write_report(
         repo,
         _write_review_capsule(repo, "task_review1", "task_builder1"),
-        _pass_report("task_review1"),
+        _pass_report(
+            "task_review1", "kwanbum217/old-base", _branch_head(repo, "kwanbum217/old-base")
+        ),
     )
     db_path = _make_db(
         tmp_path,
@@ -530,8 +543,18 @@ def test_cleanup_pending_exit_code_3_is_success_and_continues(tmp_path, clean_en
     _make_branch(repo, "kwanbum217/second", "feat: 두 번째")
     _write_builder_capsule(repo, "task_b1", "kwanbum217/first")
     _write_builder_capsule(repo, "task_b2", "kwanbum217/second")
-    _write_report(repo, _write_review_capsule(repo, "task_r1", "task_b1"), _pass_report("task_r1"))
-    _write_report(repo, _write_review_capsule(repo, "task_r2", "task_b2"), _pass_report("task_r2"))
+    first_head = _branch_head(repo, "kwanbum217/first")
+    second_head = _branch_head(repo, "kwanbum217/second")
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r1", "task_b1"),
+        _pass_report("task_r1", "kwanbum217/first", first_head),
+    )
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r2", "task_b2"),
+        _pass_report("task_r2", "kwanbum217/second", second_head),
+    )
     db_path = _make_db(
         tmp_path,
         [
@@ -563,8 +586,18 @@ def test_failure_exit_code_1_stops_remaining_candidates(tmp_path, clean_env, mon
     _make_branch(repo, "kwanbum217/second", "feat: 두 번째")
     _write_builder_capsule(repo, "task_b1", "kwanbum217/first")
     _write_builder_capsule(repo, "task_b2", "kwanbum217/second")
-    _write_report(repo, _write_review_capsule(repo, "task_r1", "task_b1"), _pass_report("task_r1"))
-    _write_report(repo, _write_review_capsule(repo, "task_r2", "task_b2"), _pass_report("task_r2"))
+    first_head = _branch_head(repo, "kwanbum217/first")
+    second_head = _branch_head(repo, "kwanbum217/second")
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r1", "task_b1"),
+        _pass_report("task_r1", "kwanbum217/first", first_head),
+    )
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r2", "task_b2"),
+        _pass_report("task_r2", "kwanbum217/second", second_head),
+    )
     db_path = _make_db(
         tmp_path,
         [
@@ -606,8 +639,18 @@ def test_once_attempts_only_one_merge(tmp_path, clean_env, monkeypatch):
     _make_branch(repo, "kwanbum217/second", "feat: 두 번째")
     _write_builder_capsule(repo, "task_b1", "kwanbum217/first")
     _write_builder_capsule(repo, "task_b2", "kwanbum217/second")
-    _write_report(repo, _write_review_capsule(repo, "task_r1", "task_b1"), _pass_report("task_r1"))
-    _write_report(repo, _write_review_capsule(repo, "task_r2", "task_b2"), _pass_report("task_r2"))
+    first_head = _branch_head(repo, "kwanbum217/first")
+    second_head = _branch_head(repo, "kwanbum217/second")
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r1", "task_b1"),
+        _pass_report("task_r1", "kwanbum217/first", first_head),
+    )
+    _write_report(
+        repo,
+        _write_review_capsule(repo, "task_r2", "task_b2"),
+        _pass_report("task_r2", "kwanbum217/second", second_head),
+    )
     db_path = _make_db(
         tmp_path,
         [
@@ -747,7 +790,9 @@ def _run_unverifiable_review(tmp_path, clean_env, monkeypatch, *, checklist):
     _make_branch(repo, branch, "feat: 판정 불가 리뷰")
     _write_builder_capsule(repo, "task_builder1", branch)
     report_rel = _write_review_capsule(repo, "task_review1", "task_builder1", checklist=checklist)
-    _write_report(repo, report_rel, _pass_report("task_review1"))
+    _write_report(
+        repo, report_rel, _pass_report("task_review1", branch, _branch_head(repo, branch))
+    )
     db_path = _make_db(
         tmp_path,
         [

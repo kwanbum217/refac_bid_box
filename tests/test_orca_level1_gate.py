@@ -407,6 +407,8 @@ review_checklist:
     pass_report.write_text(
         json.dumps(
             {
+                "reviewed_branch": "kwanbum217/test-branch",
+                "reviewed_commit": "a" * 40,
                 "verdict": "pass",
                 "checklist_results": [{"id": "check_1", "answer": "yes", "evidence": "good"}],
                 "blocking_issues": [],
@@ -419,6 +421,8 @@ review_checklist:
     fail_report.write_text(
         json.dumps(
             {
+                "reviewed_branch": "kwanbum217/test-branch",
+                "reviewed_commit": "a" * 40,
                 "verdict": "pass",
                 "checklist_results": [
                     {"id": "check_1", "answer": "no", "evidence": "defect found"}

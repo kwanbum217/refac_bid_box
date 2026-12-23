@@ -3,7 +3,7 @@ scripts/validate_review_report.py
 
 ORCA_REVIEW_DONE_V2 리뷰 보고가 계약 조건을 만족하는지 기계로 판정합니다.
 
-조건은 docs/ops/orca_task_capsule_v2.md 4.1.2 절의 네 항목입니다. 조항만 두고
+조건은 docs/ops/orca_task_capsule_v2.md 4.1.2 절의 항목과 검토 대상 식별 항목입니다. 조항만 두고
 손으로 대조하면 놓칩니다. 2026-08-15 감도 시험에서 Reviewer 한 대가 조건 3 을
 어겼고 코디네이터가 우연히 발견했습니다.
 
@@ -27,6 +27,8 @@ CHECKLIST_ITEM_FIELDS = ("id", "question", "defect_when")
 # 결함을 시사하는 answer 로 인정하는 표기. 모델이 대소문자나 한국어를 섞어 씁니다.
 _YES = {"yes", "y", "true", "예", "있음"}
 _NO = {"no", "n", "false", "아니오", "아니요", "없음"}
+_FULL_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
 
 def _normalize_answer(value: Any) -> str | None:
@@ -144,8 +146,36 @@ def _blocking_contains_id(blocking: Any, target_id: str) -> bool:
     return _issue_matches_id(blocking, target_id)
 
 
-def evaluate(checklist: list[dict[str, str]], report: dict[str, Any]) -> dict[str, Any]:
-    """네 조건을 판정하고 실효 verdict 를 냅니다."""
+def _reviewed_ref_violations(report: dict[str, Any]) -> list[str]:
+    """실제로 검토한 브랜치와 전체 커밋 SHA 가 보고에 있는지 확인합니다."""
+    violations: list[str] = []
+    branch = report.get("reviewed_branch")
+    if (
+        not isinstance(branch, str)
+        or not branch
+        or branch != branch.strip()
+        or ".." in branch
+        or not _BRANCH_REF_RE.fullmatch(branch)
+    ):
+        violations.append(
+            f"조건5 위반: reviewed_branch 가 없거나 브랜치 이름 형식이 아님 ({branch!r})"
+        )
+    commit = report.get("reviewed_commit")
+    if not isinstance(commit, str) or not _FULL_SHA_RE.fullmatch(commit):
+        violations.append(
+            "조건5 위반: reviewed_commit 은 전체 소문자 40자리(또는 64자리) 커밋 SHA 여야 함"
+            f" ({commit!r})"
+        )
+    return violations
+
+
+def evaluate(
+    checklist: list[dict[str, str]],
+    report: dict[str, Any],
+    *,
+    require_reviewed_ref: bool = True,
+) -> dict[str, Any]:
+    """조건과 실효 verdict 를 판정합니다."""
     results = report.get("checklist_results") or []
     by_id = {str(r.get("id")): r for r in results if isinstance(r, dict)}
     blocking = report.get("blocking_issues") or []
@@ -197,6 +227,10 @@ def evaluate(checklist: list[dict[str, str]], report: dict[str, Any]) -> dict[st
         violations.append(
             f"조건4 적용: 결함 {defects} 을 확인했는데 pass 를 선언해 실효 판정을 fail 로 정정"
         )
+
+    # 조건 5: 실제로 검토한 브랜치와 전체 커밋 SHA 를 보고에 남긴다
+    if require_reviewed_ref:
+        violations.extend(_reviewed_ref_violations(report))
 
     return {
         "checklist_count": len(checklist),

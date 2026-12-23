@@ -214,10 +214,16 @@ def build_prompt(
 5. `verdict` 규칙:
    - 결함이 0건이고 모든 체크리스트를 통과했으면 "pass"
    - 결함이 1건 이상 존재하면 "fail"
-6. 아래 JSON 구조를 준수하십시오:
+6. 실제로 검토한 브랜치와 커밋을 고정합니다:
+   - `reviewed_branch`: `git branch --show-current` 결과를 넣으십시오.
+   - `reviewed_commit`: `git rev-parse HEAD` 결과를 전체 40자리 SHA 로 넣으십시오.
+   - 두 값이 빌더 보고의 branch, commit 및 현재 브랜치 HEAD 와 같아야 자동 병합 후보가 됩니다.
+7. 아래 JSON 구조를 준수하십시오:
 {{
   "schema": "ORCA_REVIEW_DONE_V2",
   "version": "2.1.0",
+  "reviewed_branch": "kwanbum217/feature-branch",
+  "reviewed_commit": "0123456789abcdef0123456789abcdef01234567",
   "verdict": "pass",
   "checklist_results": [
     {{

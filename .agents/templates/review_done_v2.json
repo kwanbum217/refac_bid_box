@@ -3,6 +3,8 @@
   "version": "2.1.0",
   "task_id": "<task_id>",
   "dispatch_id": "<dispatch_id>",
+  "reviewed_branch": "<실제로 검토한 브랜치 이름: git branch --show-current>",
+  "reviewed_commit": "<실제로 검토한 전체 40자리 커밋 SHA: git rev-parse HEAD>",
   "verdict": "pass",
   "checklist_results": [
     {
@@ -18,6 +20,8 @@
   "missing_tests": [],
   "requested_context": [],
   "commands_to_verify": [
+    "git branch --show-current",
+    "git rev-parse HEAD",
     "git diff --stat main...HEAD",
     "uv run pytest tests/ -q",
     "python3 scripts/validate_agent_rules.py --quiet"

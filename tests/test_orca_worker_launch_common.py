@@ -368,6 +368,10 @@ def test_reviewer_notice_contract_content():
     assert "git add" in REVIEWER_NOTICE
     assert "review_done.json" in REVIEWER_NOTICE
     assert "worker_done" in REVIEWER_NOTICE
+    assert "reviewed_branch" in REVIEWER_NOTICE
+    assert "reviewed_commit" in REVIEWER_NOTICE
+    assert "git branch --show-current" in REVIEWER_NOTICE
+    assert "git rev-parse HEAD" in REVIEWER_NOTICE
 
 
 def test_resolve_notice_with_auto():
