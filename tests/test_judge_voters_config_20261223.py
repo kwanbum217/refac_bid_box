@@ -31,6 +31,18 @@ def test_openai_voter_does_not_use_codex_account() -> None:
     assert voter.timeout_seconds > default_timeout
 
 
+def test_replaced_voters_are_not_enabled() -> None:
+    """지시를 어긴 투표자와 공급사가 내린 모델 이름이 되돌아오지 않아야 합니다."""
+    from scripts.judge_vote_dispatch import load_voter_config
+
+    voters, _ = load_voter_config(CONFIG_PATH)
+    models = {voter.model for voter in voters}
+
+    assert not any("nemotron" in model for model in models)
+    assert "opencode/deepseek-v4.1-free" not in models
+    assert {"opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free"} <= models
+
+
 def test_vote_stage_timeout_covers_all_voters_in_sequence() -> None:
     """투표자는 한 명씩 차례로 돌므로 단계 제한은 제한 시간의 합보다 길어야 합니다."""
     from scripts.judge_vote_dispatch import load_voter_config
