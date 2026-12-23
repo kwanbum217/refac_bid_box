@@ -47,6 +47,18 @@ from src.ml.core4_floor_monitor import (
     CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
     core4_floor_coverage_monitor_task,
 )
+from src.ml.core4_prospective import (
+    PREDICTION_HOUR as CORE4_PROSPECTIVE_PREDICTION_HOUR,
+)
+from src.ml.core4_prospective import (
+    PREDICTION_MINUTE as CORE4_PROSPECTIVE_PREDICTION_MINUTE,
+)
+from src.ml.core4_prospective import (
+    SCORING_HOUR as CORE4_PROSPECTIVE_SCORING_HOUR,
+)
+from src.ml.core4_prospective import (
+    SCORING_MINUTE as CORE4_PROSPECTIVE_SCORING_MINUTE,
+)
 from src.tasks.automation_tasks import (
     collect_bids_task,
     manual_full_task,
@@ -91,6 +103,9 @@ from src.tasks.scheduled_tasks import (
     CORE4_FLOOR_RETRAIN_HOUR,
     CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
     CORE4_FLOOR_RETRAIN_MINUTE,
+    CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_PREDICT_TASK_NAME,
+    CORE4_PROSPECTIVE_SCORE_TASK_NAME,
     DRIFT_MONITOR_CATCHUP_JOB_NAME,
     DRIFT_MONITOR_JOB_TIMEOUT_SECONDS,
     HOME_SUMMARY_WARM_JOB_TIMEOUT_SECONDS,
@@ -128,6 +143,8 @@ from src.tasks.scheduled_tasks import (
     compare_stats_snapshot_warm_task,
     copilot_events_purge_task,
     core4_floor_retrain_task,
+    core4_prospective_predict_task,
+    core4_prospective_score_task,
     development_data_refresh_task,
     drift_monitor_task,
     drift_retrain_task,
@@ -598,6 +615,8 @@ class WorkerSettings:
         ml_auto_promotion_task,
         core4_floor_retrain_task,
         core4_floor_coverage_monitor_task,
+        core4_prospective_predict_task,
+        core4_prospective_score_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
         run_drift_monitor_catchup_task,
@@ -731,6 +750,23 @@ class WorkerSettings:
             minute=CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
             run_at_startup=False,
             timeout=CORE4_FLOOR_COVERAGE_MONITOR_JOB_TIMEOUT_SECONDS,
+        ),
+        # 4개 업종 학습 범위 비교: 07:00 수집 뒤 매일 07:17 에 개찰 전 예측을
+        # 별도 프로세스로 저장하고, 07:47 에 개찰 결과가 생긴 기록을 채점합니다.
+        # 매시 5분·5분 배수·10분 배수·매시 23분과 겹치지 않는 분입니다.
+        cron(
+            cast(Any, core4_prospective_predict_task),
+            hour=CORE4_PROSPECTIVE_PREDICTION_HOUR,
+            minute=CORE4_PROSPECTIVE_PREDICTION_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+        ),
+        cron(
+            cast(Any, core4_prospective_score_task),
+            hour=CORE4_PROSPECTIVE_SCORING_HOUR,
+            minute=CORE4_PROSPECTIVE_SCORING_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(
@@ -994,6 +1030,8 @@ FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
     JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
     RAG_STATS_WARM_JOB_NAME: RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
     "core4_floor_retrain_task": CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_PREDICT_TASK_NAME: CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+    CORE4_PROSPECTIVE_SCORE_TASK_NAME: CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
 }
 
 
