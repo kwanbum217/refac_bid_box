@@ -304,8 +304,13 @@ scripts/db_readonly_query.py`, `worker_done 이 신원 문제로 거부되면 --
   결과 파일에 남깁니다. Docker/`gh` 확인은 실패 시에도 사유를 남기고 차단합니다.
 - 후보는 리뷰 완료 시각 순으로 하나씩 병합합니다. 병합 체인에는 원 빌더
   `builder_capsule` 을 `--capsule` 로 명시하고, `--verify "uv run mypy src"` 와
-  `--archive-cache` 를 넘기며 병합 메시지는 `merge: <빌더 커밋 제목 subject>` 로
-  만듭니다. 워크트리 `orca.capsule` 설정이 리뷰 Capsule 로 덮여 있어도 병합 체인이
+  `--archive-cache` 를 넘기며 병합 메시지는 `scripts/orca_merge_chain.py` 의
+  `derive_merge_message` 로 `merge: <커밋 제목>` 을 파생합니다. 브랜치 끝이 병합
+  커밋이면 `base..branch` 의 마지막 비병합 커밋 제목을 쓰고, 이미 `merge:` 로
+  시작하면 겹쳐 붙이지 않으며, 제목이 없거나 git 조회가 실패하면
+  `merge: <브랜치> 병합` 을 씁니다. 묶음 병합에는 브랜치별 파생 제목을
+  `--batch-message BRANCH=MESSAGE` 로 넘겨 단건과 같은 제목을 쓰게 합니다.
+  워크트리 `orca.capsule` 설정이 리뷰 Capsule 로 덮여 있어도 병합 체인이
   원 빌더 Capsule 을 쓰게 하기 위함입니다. 종료 코드 0·3 은 성공으로 기록하고
   다음 후보로 가며, 1 이면 그 자리에서 멈추고 남은 후보를 처리하지 않습니다.
 - Level 1 게이트가 실패하면 게이트 JSON 전문을 주 저장소
