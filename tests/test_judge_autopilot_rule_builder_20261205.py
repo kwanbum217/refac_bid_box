@@ -257,3 +257,91 @@ def test_r18_new_rules_in_pattern_specs() -> None:
 def test_r18_rule_version_updated() -> None:
     """규칙 버전이 r18로 갱신되었는지 확인."""
     assert int(RULE_VERSION.split("-")[0][1:]) >= 18
+
+
+def test_r21_positive_method_field_qualification_target_matches() -> None:
+    """입찰방법의 적격심사 대상 표기 → qualification."""
+    text = "입찰방법 : 총액입찰, 제한경쟁, 적격심사 대상"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_QUALIFICATION
+    assert verdict.rule_id == "positive_method_field_qualification_target"
+    assert verdict.reason == "target_declaration"
+    assert "입찰방법" in (verdict.quote or "")
+
+
+def test_r21_positive_method_field_qualification_target_pattern_exact() -> None:
+    """패턴이 공백 제거된 정규화 텍스트에 매치되는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import _normalize
+
+    text = "입찰방법 : 총액입찰, 제한경쟁, 적격심사 대상"
+    normalized = _normalize(text)
+    assert "입찰방법:총액입찰,제한경쟁,적격심사대상" in normalized.compact
+
+
+def test_r21_negative_qualification_non_target_sentence_matches() -> None:
+    """적격심사 비대상입니다 → not_qualification."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    text = "적격심사 비대상입니다"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert "negative_qualification_non_target_sentence" in {spec.rule_id for spec in PATTERN_SPECS}
+    assert verdict.reason == "explicit_negation"
+    assert "적격심사 비대상입니다" in (verdict.quote or "")
+
+
+def test_r21_negative_quantitative_qualitative_evaluation_matches() -> None:
+    """정량적·정성적 평가 배점 문구 → not_qualification."""
+    text = "정량적 평가(20점)+정성적 평가(80점)"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id == "negative_quantitative_qualitative_evaluation"
+    assert verdict.reason == "negotiation"
+
+
+def test_r21_quantitative_qualitative_requires_both_score_terms() -> None:
+    """한쪽 평가 항목만 있거나 연결 표기가 다르면 후보 규칙을 쓰지 않는다."""
+    for text in (
+        "정량적 평가(20점)",
+        "정성적 평가(80점)",
+        "정량적 평가(20점)와 정성적 평가(80점)",
+    ):
+        verdict = judge_notice_texts(_segments(text))
+        assert verdict.rule_id != "negative_quantitative_qualitative_evaluation"
+
+
+def test_r21_method_field_qualification_target_no_false_positive_for_non_target() -> None:
+    """같은 입찰방법 표기라도 비대상이면 양성 규칙이 걸리지 않는다."""
+    text = "입찰방법 : 총액입찰, 제한경쟁, 적격심사 비대상입니다"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_NOT_QUALIFICATION
+    assert verdict.rule_id != "positive_method_field_qualification_target"
+
+
+def test_r21_qualification_target_without_method_field_stays_generic() -> None:
+    """입찰방법 표기가 없는 적격심사 대상 문장은 기존 규칙을 유지한다."""
+    text = "적격심사 대상입니다"
+    verdict = judge_notice_texts(_segments(text))
+    assert verdict.verdict == VERDICT_QUALIFICATION
+    assert verdict.rule_id == "P2_target_declaration"
+
+
+def test_r21_new_rules_in_pattern_specs() -> None:
+    """승인 후보 3건이 PATTERN_SPECS에 등록되었는지 확인."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
+    rule_ids = {spec.rule_id for spec in PATTERN_SPECS}
+    added = {
+        "positive_method_field_qualification_target",
+        "negative_qualification_non_target_sentence",
+        "negative_quantitative_qualitative_evaluation",
+    }
+    assert added <= rule_ids
+    for spec in PATTERN_SPECS:
+        if spec.rule_id in added:
+            assert spec.version == RULE_VERSION
+
+
+def test_r21_rule_version_updated() -> None:
+    """규칙 버전이 r20 이후로 단조 증가했는지 확인."""
+    assert int(RULE_VERSION.split("-")[0][1:]) >= 21

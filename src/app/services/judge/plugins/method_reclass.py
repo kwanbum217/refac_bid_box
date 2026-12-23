@@ -1322,6 +1322,38 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         match=r"가\.최저가가격제안사1?개선정",
         version=RULE_VERSION,
     ),
+    # 표 순서가 규칙 선택 순서입니다(먼저 맞은 규칙을 씁니다). 승인된 보완 규칙은
+    # 기존 규칙과 겹칠 때 기존 규칙의 이름표를 빼앗지 않도록 표 맨 뒤에 둡니다.
+    RuleSpec(
+        rule_id="positive_method_field_qualification_target",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_POSITIVE,
+        reason=REASON_TARGET_DECLARATION,
+        priority=89,
+        match=r"입찰방법:?총액입찰,?제한경쟁,?적격심사대상(?=[^가-힣]|$|입니다)",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="negative_qualification_non_target_sentence",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_NEGATION,
+        reason=REASON_NEGATION,
+        priority=91,
+        match=r"적격심사비대상입니다",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="negative_quantitative_qualitative_evaluation",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_NEGOTIATION,
+        reason=REASON_NEGOTIATION,
+        priority=50,
+        match=r"정량적평가\([^)]{0,12}?점\)\+정성적평가\([^)]{0,12}?점\)",
+        version=RULE_VERSION,
+    ),
 )
 
 
