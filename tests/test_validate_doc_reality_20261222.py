@@ -9,6 +9,7 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "validate_doc_reality.py"
@@ -310,3 +311,64 @@ def test_real_repo_scan_finishes_under_sixty_seconds_with_clean_baseline() -> No
     assert finding_keys == waiver_keys
     assert len(finding_keys) > 0
     assert payload["new_findings"] == []
+
+
+def _load_validator_module() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("validate_doc_reality_under_test", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_git_ignored_paths_passes_nul_bytes_without_carriage_returns(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    module = _load_validator_module()
+    ignored_path = "docs/운영 비밀/메모.md"
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=ignored_path.encode("utf-8") + b"\0", stderr=b""
+        )
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    ignored = module._git_ignored_paths(tmp_path, {ignored_path, "scripts/tool.py"})
+
+    assert ignored == {ignored_path}
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert "-z" in argv
+    assert kwargs.get("text") in (None, False)
+    payload = kwargs.get("input")
+    assert isinstance(payload, bytes)
+    assert b"\r" not in payload
+    assert payload.endswith(b"\0")
+    entries = payload.split(b"\0")[:-1]
+    assert ignored_path.encode("utf-8") in entries
+    assert b"scripts/tool.py" in entries
+
+
+def test_git_check_ignore_recognizes_korean_and_space_paths_in_temp_repo(
+    tmp_path: Path,
+) -> None:
+    subprocess.run(
+        ["git", "init"],  # noqa: S607
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+    )
+    _write(tmp_path / ".gitignore", "docs/운영 비밀/\n")
+    ignored_path = "docs/운영 비밀/메모.md"
+    _write(tmp_path / ignored_path, "비밀\n")
+
+    module = _load_validator_module()
+    ignored, source = module._ignored_paths(tmp_path, {ignored_path, "scripts/tool.py"})
+
+    assert source == "git"
+    assert ignored == {ignored_path}
