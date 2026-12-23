@@ -202,6 +202,8 @@ services:
       - ML_AUTO_PROMOTION_ENABLED=${ML_AUTO_PROMOTION_ENABLED:-false}
       # 코어4 하한율 초과분 모델 스위치입니다. 컨테이너는 .env 를 읽지 않으므로 여기서 넘겨야 켜집니다.
       - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}
+      # 검색 색인 반영을 묶을 KST 시각 목록입니다. 비면 매 회차 색인합니다.
+      - INTRADAY_SEARCH_INDEX_SYNC_TIMES=${INTRADAY_SEARCH_INDEX_SYNC_TIMES:-}
       # Arq cron 은 워커의 로컬 시간을 사용하므로 운영 문서의 02:00을 KST로 고정합니다.
       - TZ=Asia/Seoul
     extra_hosts:

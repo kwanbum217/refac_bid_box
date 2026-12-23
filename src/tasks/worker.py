@@ -474,6 +474,42 @@ def _record_schedule_run(schedule_name: str, outcome: Any, success: bool) -> Non
         logger.warning("스케줄 실행 이력 DB 기록 실패 (무시됨): %s", schedule_name, exc_info=True)
 
 
+def record_schedule_success_with_times(
+    schedule_name: str,
+    *,
+    started_at: datetime,
+    finished_at: datetime,
+    status: str = "success",
+) -> None:
+    """명시한 시작·종료 시각으로 성공 실행 1건을 DB 에 남깁니다.
+
+    긴 태스크 안의 하위 작업(예: 검색 색인 동기화)처럼 태스크 전체와 다른
+    구간을 성공 기록으로 남겨야 하는 경우에 씁니다. 기록 실패는 경고만 남기고
+    삼킵니다.
+    """
+    duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
+    row = ScheduleRunLog(
+        schedule_name=schedule_name,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        success=True,
+        status=_trim_text(status, 32),
+        error_type=None,
+        error_message=None,
+        worker_id=_worker_id,
+    )
+    try:
+        session = SessionLocal()
+        try:
+            session.add(row)
+            session.commit()
+        finally:
+            session.close()
+    except Exception:
+        logger.warning("스케줄 실행 이력 DB 기록 실패 (무시됨): %s", schedule_name, exc_info=True)
+
+
 def read_schedule_status() -> dict[str, Any]:
     """Redis 스케줄 상태를 읽습니다.
 
