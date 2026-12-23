@@ -409,9 +409,10 @@ def test_scheduled_tasks_run_comparison_in_separate_process(monkeypatch: Any) ->
     import asyncio
     import inspect
 
-    from src.tasks import scheduled_tasks
+    from src.tasks import scheduled_tasks, worker
 
     calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(worker, "record_schedule_result", lambda *args, **kwargs: None)
 
     class _FakeProcess:
         returncode = 0
@@ -810,6 +811,22 @@ def test_run_predict_isolates_single_bid_failure_and_cli_reports_partial_failure
     saved = prospective.load_prediction_records(data_dir)
     assert [row["bid_ntce_no"] for row in saved] == ["R26BK0001", "R26BK0003"]
 
+    def all_bids_fail(loaded_map: Any, features: Any, floor: float):
+        raise RuntimeError("every bid prediction failed")
+
+    monkeypatch.setattr(prospective, "predict_all_arms", all_bids_fail)
+    all_failed = prospective.run_predict(
+        SimpleNamespace(),
+        now=datetime(2026, 12, 24, 8, 0, 0),
+        model_root=tmp_path / "models",
+        data_dir=tmp_path / "all_failed_data",
+        dry_run=True,
+    )
+    assert all_failed["status"] == "failed"
+    assert all_failed["predicted_count"] == 0
+    assert all_failed["succeeded_count"] == 0
+    assert all_failed["failed_count"] == 3
+
     def failing_connection(loaded_map: Any, features: Any, floor: float):
         raise prospective.sqlalchemy_exc.OperationalError(
             "SELECT 1", {}, RuntimeError("database connection lost")
@@ -1008,3 +1025,322 @@ def test_collect_due_scoring_targets_picks_latest_opened_result_row(
     assert targets[0]["actual_rate"] == 92.0
     assert targets[0]["opening_at"] == latest_time
     assert targets[0]["opening_changed"] is True
+
+
+def test_core4_prospective_tasks_record_success_without_notifying(
+    monkeypatch: Any,
+) -> None:
+    import asyncio
+
+    from src.tasks import scheduled_tasks, worker
+
+    recorded: list[tuple[str, Any, bool]] = []
+    notified: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        worker,
+        "record_schedule_result",
+        lambda name, outcome, success: recorded.append((name, outcome, success)),
+    )
+
+    async def fake_notify(title: str, error: str, *, detail: str = "") -> None:
+        notified.append((title, error))
+
+    async def fake_cli(subcommand: str) -> dict[str, Any]:
+        return {"status": "ok", "command": subcommand}
+
+    monkeypatch.setattr(scheduled_tasks, "notify_task_failure", fake_notify)
+    monkeypatch.setattr(scheduled_tasks, "_run_core4_prospective_cli", fake_cli)
+
+    predict_result = asyncio.run(scheduled_tasks.core4_prospective_predict_task({}))
+    score_result = asyncio.run(scheduled_tasks.core4_prospective_score_task({}))
+
+    assert predict_result == {"status": "ok", "command": "predict"}
+    assert score_result == {"status": "ok", "command": "score"}
+    assert recorded == [
+        (scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME, predict_result, True),
+        (scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME, score_result, True),
+    ]
+    assert notified == []
+
+
+def test_core4_prospective_tasks_record_and_notify_partial_and_total_failure(
+    monkeypatch: Any,
+) -> None:
+    import asyncio
+
+    from src.tasks import scheduled_tasks, worker
+
+    recorded: list[tuple[str, Any, bool]] = []
+    notified: list[tuple[str, str, str]] = []
+    partial_result = {
+        "status": "partial_failure",
+        "failed_count": 2,
+        "failures": [
+            {
+                "bid_ntce_no": "R26BK0002",
+                "error_type": "RuntimeError",
+                "error": "mysql://root:secret@10.0.0.5/db connection refused",
+            },
+            {
+                "bid_ntce_no": "R26BK0003",
+                "error_type": "ValueError",
+                "error": "password=secret after closing db.internal",
+            },
+        ],
+    }
+    failed_result = {
+        "status": "failed",
+        "failed_count": 3,
+        "failures": [
+            {
+                "bid_ntce_no": "R26BK0001",
+                "error_type": "RuntimeError",
+                "error": "connect host=db.internal user=root",
+            },
+            {
+                "bid_ntce_no": "R26BK0002",
+                "error_type": "RuntimeError",
+                "error": "connect host=db.internal user=root",
+            },
+            {
+                "bid_ntce_no": "R26BK0003",
+                "error_type": "RuntimeError",
+                "error": "connect host=db.internal user=root",
+            },
+        ],
+    }
+    monkeypatch.setattr(
+        worker,
+        "record_schedule_result",
+        lambda name, outcome, success: recorded.append((name, outcome, success)),
+    )
+
+    async def fake_notify(title: str, error: str, *, detail: str = "") -> None:
+        notified.append((title, error, detail))
+
+    async def fake_cli(subcommand: str) -> dict[str, Any]:
+        return partial_result if subcommand == "predict" else failed_result
+
+    monkeypatch.setattr(scheduled_tasks, "notify_task_failure", fake_notify)
+    monkeypatch.setattr(scheduled_tasks, "_run_core4_prospective_cli", fake_cli)
+
+    assert asyncio.run(scheduled_tasks.core4_prospective_predict_task({})) == partial_result
+    assert asyncio.run(scheduled_tasks.core4_prospective_score_task({})) == failed_result
+
+    assert recorded == [
+        (scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME, partial_result, False),
+        (scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME, failed_result, False),
+    ]
+    assert len(notified) == 2
+    partial_title, partial_body, partial_detail = notified[0]
+    assert partial_title
+    assert partial_detail == ""
+    assert "실패 2건" in partial_body
+    assert "RuntimeError" in partial_body
+    assert "ValueError" in partial_body
+    for hidden in (
+        "mysql://",
+        "secret",
+        "10.0.0.5",
+        "connection refused",
+        "password",
+        "db.internal",
+        "R26BK0002",
+    ):
+        assert hidden not in partial_body
+    _, failed_body, _ = notified[1]
+    assert "실패 3건" in failed_body
+    assert "RuntimeError" in failed_body
+    assert "db.internal" not in failed_body
+    assert "user=root" not in failed_body
+    assert "R26BK0001" not in failed_body
+
+
+def test_core4_prospective_task_timeout_records_failed_and_notifies_timeout(
+    monkeypatch: Any,
+) -> None:
+    import asyncio
+
+    from src.tasks import scheduled_tasks, worker
+
+    recorded: list[tuple[str, Any, bool]] = []
+    notified: list[tuple[str, str]] = []
+
+    class _TimeoutProcess:
+        returncode = None
+
+        def __init__(self) -> None:
+            self.killed = False
+            self.communications = 0
+
+        def kill(self) -> None:
+            self.killed = True
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            self.communications += 1
+            if self.communications == 1:
+                raise TimeoutError()
+            return (b"", b"")
+
+    process = _TimeoutProcess()
+
+    async def fake_create_subprocess_exec(*args: Any, **kwargs: Any) -> _TimeoutProcess:
+        return process
+
+    async def fake_notify(title: str, error: str, *, detail: str = "") -> None:
+        notified.append((title, error))
+
+    monkeypatch.setattr(
+        scheduled_tasks.asyncio,
+        "create_subprocess_exec",
+        fake_create_subprocess_exec,
+    )
+    monkeypatch.setattr(
+        worker,
+        "record_schedule_result",
+        lambda name, outcome, success: recorded.append((name, outcome, success)),
+    )
+    monkeypatch.setattr(scheduled_tasks, "notify_task_failure", fake_notify)
+
+    result = asyncio.run(scheduled_tasks.core4_prospective_predict_task({}))
+
+    assert result == {"status": "failed", "reason": "timeout", "command": "predict"}
+    assert process.killed is True
+    assert recorded == [
+        (scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME, result, False),
+    ]
+    assert len(notified) == 1
+    assert "실패 1건" in notified[0][1]
+    assert "TimeoutError" in notified[0][1]
+
+
+def test_core4_prospective_task_keeps_result_when_record_and_notify_fail(
+    monkeypatch: Any,
+) -> None:
+    import asyncio
+
+    from src.tasks import scheduled_tasks, worker
+
+    payload = {
+        "status": "partial_failure",
+        "failed_count": 1,
+        "failures": [{"error_type": "ValueError"}],
+    }
+    record_calls: list[tuple[str, Any, bool]] = []
+    notify_calls: list[tuple[str, str]] = []
+
+    def raising_record(name: str, outcome: Any, success: bool) -> None:
+        record_calls.append((name, outcome, success))
+        raise RuntimeError("schedule log db down")
+
+    async def raising_notify(title: str, error: str, *, detail: str = "") -> None:
+        notify_calls.append((title, error))
+        raise RuntimeError("webhook down")
+
+    async def fake_cli(subcommand: str) -> dict[str, Any]:
+        return payload
+
+    monkeypatch.setattr(worker, "record_schedule_result", raising_record)
+    monkeypatch.setattr(scheduled_tasks, "notify_task_failure", raising_notify)
+    monkeypatch.setattr(scheduled_tasks, "_run_core4_prospective_cli", fake_cli)
+
+    result = asyncio.run(scheduled_tasks.core4_prospective_score_task({}))
+
+    assert result == payload
+    assert record_calls == [
+        (scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME, payload, False),
+    ]
+    assert len(notify_calls) == 1
+    assert "실패 1건" in notify_calls[0][1]
+    assert "ValueError" in notify_calls[0][1]
+
+
+def test_core4_prospective_schedule_names_do_not_change_existing_catchup_queries(
+    isolated_db: Any,
+) -> None:
+    from datetime import timedelta
+
+    from src.app.models.schedule_run_log import ScheduleRunLog
+    from src.tasks import scheduled_tasks
+
+    for existing_name in (
+        "drift_monitor",
+        scheduled_tasks.RESULT_COVERAGE_SCHEDULE_NAME,
+        "weekly_retrain",
+    ):
+        assert existing_name not in {
+            scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME,
+            scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME,
+        }
+
+    reference = datetime(2026, 12, 30, 4, 0, 0)
+    isolated_db.add(
+        ScheduleRunLog(
+            schedule_name="drift_monitor",
+            started_at=reference - timedelta(hours=1),
+            finished_at=reference - timedelta(minutes=55),
+            duration_ms=1,
+            success=True,
+            status="ok",
+            worker_id="test-worker",
+        )
+    )
+    isolated_db.commit()
+    drift_before = scheduled_tasks.get_latest_successful_schedule_time(
+        "drift_monitor", db=isolated_db
+    )
+    weekly_before = scheduled_tasks.get_latest_successful_schedule_time(
+        "weekly_retrain", db=isolated_db
+    )
+    status_entry = {
+        scheduled_tasks.RESULT_COVERAGE_SCHEDULE_NAME: {
+            "last_run_at": reference.isoformat(),
+            "success": True,
+        }
+    }
+    coverage_before = scheduled_tasks.check_result_coverage_catchup_needed(
+        now=reference,
+        status_reader=lambda: status_entry,
+    )
+
+    for name in (
+        scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME,
+        scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME,
+    ):
+        isolated_db.add(
+            ScheduleRunLog(
+                schedule_name=name,
+                started_at=reference + timedelta(minutes=1),
+                finished_at=reference + timedelta(minutes=2),
+                duration_ms=1,
+                success=True,
+                status="ok",
+                worker_id="test-worker",
+            )
+        )
+    isolated_db.commit()
+
+    assert (
+        scheduled_tasks.get_latest_successful_schedule_time("drift_monitor", db=isolated_db)
+        == drift_before
+    )
+    assert (
+        scheduled_tasks.get_latest_successful_schedule_time("weekly_retrain", db=isolated_db)
+        == weekly_before
+    )
+    status_with_core4 = {
+        **status_entry,
+        scheduled_tasks.CORE4_PROSPECTIVE_PREDICT_TASK_NAME: {
+            "last_run_at": reference.isoformat(),
+            "success": False,
+        },
+        scheduled_tasks.CORE4_PROSPECTIVE_SCORE_TASK_NAME: {
+            "last_run_at": reference.isoformat(),
+            "success": False,
+        },
+    }
+    coverage_after = scheduled_tasks.check_result_coverage_catchup_needed(
+        now=reference,
+        status_reader=lambda: status_with_core4,
+    )
+    assert coverage_after == coverage_before

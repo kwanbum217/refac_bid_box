@@ -1340,7 +1340,7 @@ def run_predict(
                 getattr(bid, "bid_ntce_no", ""),
                 getattr(bid, "bid_ntce_ord", ""),
                 type(exc).__name__,
-                exc,
+                summarize_error(exc),
             )
             failures.append(
                 _failure_payload(
@@ -1391,7 +1391,9 @@ def run_predict(
         1 for record in records if record.get("feature_source") == "fallback"
     )
     return {
-        "status": "partial_failure" if failures else "ok",
+        "status": (
+            "ok" if not failures else ("partial_failure" if succeeded_count > 0 else "failed")
+        ),
         "dry_run": dry_run,
         "now": format_kst(now),
         "eligible_count": len(bids),
@@ -1436,7 +1438,7 @@ def run_score(
                 key[0],
                 key[1],
                 type(exc).__name__,
-                exc,
+                summarize_error(exc),
             )
             failures.append(_failure_payload(key[0], key[1], exc))
             continue
@@ -1449,7 +1451,9 @@ def run_score(
     all_scores = load_scored_records(data_dir)
     verdict = evaluate_verdict(all_scores, data_dir=data_dir)
     return {
-        "status": "partial_failure" if failures else "ok",
+        "status": (
+            "ok" if not failures else ("partial_failure" if succeeded_count > 0 else "failed")
+        ),
         "now": format_kst(now),
         "pending_prediction_keys": len(grouped),
         "already_scored": len(scored_keys),
