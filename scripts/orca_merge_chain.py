@@ -1368,6 +1368,19 @@ def _batch_capsule_map(raw_values: list[str] | None) -> dict[str, str]:
     return mapping
 
 
+def _batch_message_map(raw_values: list[str] | None) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for raw in raw_values or []:
+        if "=" not in raw:
+            raise ChainError("invalid_branch", f"--batch-message 형식이 올바르지 않습니다: {raw}")
+        branch, message = raw.split("=", 1)
+        branch = branch.strip()
+        message = message.strip()
+        if branch and message:
+            mapping[branch] = message
+    return mapping
+
+
 def _cleanup_batch_attempt(repo: Path, attempt: dict[str, Any]) -> None:
     wt = attempt.get("worktree")
     if isinstance(wt, Path) and wt.exists():
@@ -1765,6 +1778,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     verify = list(args.verify or [])
     extra_tests = list(args.tests or [])
     batch_capsules = _batch_capsule_map(getattr(args, "batch_capsule", None))
+    batch_messages = _batch_message_map(getattr(args, "batch_message", None))
     state: dict[str, Any] = {
         "ok": True,
         "repo": str(repo),
@@ -1819,7 +1833,8 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                     }
                 )
                 continue
-            message = derive_merge_message(repo, branch, args.message, base=args.base)
+            explicit_message = batch_messages.get(branch) or args.message
+            message = derive_merge_message(repo, branch, explicit_message, base=args.base)
             validate_merge_message(repo, message)
             capsule = resolve_capsule(worktree, batch_capsules.get(branch) or args.capsule)
             tests = derive_tests(repo, args.base, branch, extra_tests, capsule=capsule)
@@ -2654,6 +2669,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         help="묶음 브랜치별 Capsule 경로 (BRANCH=PATH 형식, 반복 가능)",
+    )
+    parser.add_argument(
+        "--batch-message",
+        action="append",
+        default=[],
+        help="묶음 브랜치별 병합 커밋 메시지 (BRANCH=MESSAGE 형식, 반복 가능)",
     )
     parser.add_argument(
         "--expected-head",
