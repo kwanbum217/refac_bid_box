@@ -295,8 +295,19 @@ def render_intent_yaml(intent: dict[str, Any]) -> str:
     lines: list[str] = []
     for key, value in intent.items():
         if isinstance(value, (list, tuple)):
+            if not value:
+                lines.append(f"{key}: []")
+                continue
             lines.append(f"{key}:")
-            lines.extend(f"  - {_yaml_scalar(item)}" for item in value)
+            for item in value:
+                if isinstance(item, dict):
+                    first = True
+                    for sub_key, sub_value in item.items():
+                        prefix = "  - " if first else "    "
+                        lines.append(f"{prefix}{sub_key}: {_yaml_scalar(sub_value)}")
+                        first = False
+                else:
+                    lines.append(f"  - {_yaml_scalar(item)}")
         else:
             lines.append(f"{key}: {_yaml_scalar(value)}")
     return "\n".join(lines) + "\n"

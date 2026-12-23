@@ -634,10 +634,17 @@ class TestCreateApprovalGate:
 role: builder
 objective: >
   core 판정 스크립트를 수정한다.
+cause: >
+  core 경로 판정 규칙이 현재 동작과 맞지 않는다.
+preserve_behavior:
+  - "기존 판정 스크립트의 정상 경로가 유지된다."
 scope:
   - "scripts/judge_autopilot.py"
 acceptance:
   - "pytest 통과"
+constraints:
+  - constraint: "기존 DB 스키마는 바꾸지 않는다."
+    reason: "데이터 무손실 원칙을 지킨다."
 risk: high
 """
 

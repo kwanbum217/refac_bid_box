@@ -116,9 +116,16 @@ objective: >
 scope:
   - "scripts/orca_taskctl.py"
   - "tests/test_orca_taskctl.py"
+cause: >
+  되돌린 3453a3f 의 결함 때문에 등록 도구가 계약을 충족하지 못한다.
+preserve_behavior:
+  - "기존 등록 명령의 정상 경로가 계속 동작한다."
 acceptance:
   - "pytest 전량 통과"
   - "ruff 린터 통과"
+constraints:
+  - constraint: "기존 DB 스키마는 바꾸지 않는다."
+    reason: "데이터 무손실 원칙을 지킨다."
 risk: medium
 context: >
   되돌린 3453a3f 의 결함을 고치고 정본 계약을 충족한다.
@@ -2676,6 +2683,12 @@ task_id: task_provisional_id
 risk: high
 objective: >
   실제 태스크 ID 일치 검증 작업.
+cause: >
+  임시 Task ID 가 Capsule 에 남으면 워커가 잘못된 경로를 연다.
+preserve_behavior:
+  - "기존 Capsule 필드와 보고 경로가 계속 동작한다."
+acceptance:
+  - "Capsule 의 task_id 가 Orca 가 반환한 실제 ID 와 같다."
 scope:
   - scripts/orca_taskctl.py
 """,
