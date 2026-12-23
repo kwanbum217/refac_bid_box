@@ -2980,6 +2980,18 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/servc_core4_floor_model_20261223.md
+  date: '2026-12-23'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: 한쪽 등각 예측 범위 재판정 합격, 보조 C 구간 포함률 88% 미만
+- path: docs/analysis/servc_core4_training_scope_20261223.md
+  date: '2026-12-23'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/servc_failed_bid_design_20260929.md
   date: '2026-09-29'
   topic: 모델·예측
@@ -3094,13 +3106,6 @@ documents:
   status: active
   superseded_by: ''
   note: ''
-- path: docs/analysis/servc_core4_floor_model_20261223.md
-  date: '2026-12-23'
-  topic: 모델·예측
-  status: active
-  superseded_by: ''
-  note: '한쪽 등각 예측 범위 재판정 합격, 보조 C 구간 포함률 88% 미만'
-
 - path: docs/analysis/servc_positive_excess_20261223.md
   date: '2026-12-23'
   topic: 모델·예측
