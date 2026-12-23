@@ -292,27 +292,31 @@ def test_predictions_metrics_metadata_and_baseline_match_legacy(tmp_path, monkey
     reason="RSS 측정은 POSIX 에서만 가능합니다",
 )
 def test_synthetic_peak_increase_is_at_least_30_percent_lower():
-    """합성 3만행 표본의 최고 메모리 증가분이 기준 코드보다 30% 이상 작아야 합니다.
-
-    같은 측정기에서 기준 코드는 535.7 MB, 브랜치 코드는 343.0 MB 였습니다.
-    """
-    import json
-    import subprocess
-    import sys
+    """합성 10만행 이력 표본의 tracemalloc 최고값이 이전 구현보다 30% 이상 낮아야 합니다."""
+    import importlib.util
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1]
-    probe = Path(__file__).resolve().parent / "retrain_memory_probe.py"
-    completed = subprocess.run(  # noqa: S603
-        [sys.executable, str(probe), "--rows", "30000", "--fast"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=True,
-    )
-    result = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert result["peak_increase_mb"] <= 430.0, result
+    helper_path = Path(__file__).resolve().parent / "test_history_memory_20261224.py"
+    spec = importlib.util.spec_from_file_location("_history_memory_reference", helper_path)
+    assert spec is not None
+    assert spec.loader is not None
+    reference = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+    from src.ml.institution_history import attach_institution_history
+    from src.ml.repeat_history import attach_repeat_history
+
+    frame = reference._make_memory_frame(100_000)
+    for legacy_function, new_function in (
+        (
+            reference._legacy_attach_institution_history,
+            attach_institution_history,
+        ),
+        (reference._legacy_attach_repeat_history, attach_repeat_history),
+    ):
+        legacy_peak = reference._measure_tracemalloc_peak_mb(legacy_function, frame)
+        new_peak = reference._measure_tracemalloc_peak_mb(new_function, frame)
+        assert legacy_peak > 0
+        assert new_peak <= legacy_peak * 0.7
 
 
 def test_chunked_feature_frame_preserves_whole_column_dtypes(monkeypatch):
