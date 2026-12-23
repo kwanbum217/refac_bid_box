@@ -39,7 +39,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -930,6 +930,7 @@ def load_worktree_budgets(
 
 
 ORCA_QUERY_TIMEOUT_SECONDS = 5
+TASK_ID_DIRECTORY_RE = re.compile(r"^task_[0-9a-f]{12}$")
 INACTIVE_WORKER_STATES = frozenset(
     {
         "stopped",
@@ -996,64 +997,88 @@ def _parse_orca_dispatched_at(raw: Any) -> float | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
+        parsed = parsed.replace(tzinfo=timezone.utc)  # noqa: UP017 - Python 3.9 호환
     return parsed.timestamp()
+
+
+def _find_task_budget(root: Path, worktree_path: Path, task_id: str) -> int | None:
+    for candidate in (
+        Path(root) / ".orca" / "capsules" / task_id / "capsule.yaml",
+        worktree_path / ".orca" / "capsules" / task_id / "capsule.yaml",
+    ):
+        if candidate.is_file():
+            budget = _parse_capsule_time_budget(candidate)
+            if budget is not None:
+                return budget
+    return None
 
 
 def _load_orca_worktree_budgets(
     root: Path, worktree_paths: set[Path] | None = None
 ) -> list[tuple[Path, int, float]]:
-    payload = _read_orca_json(["orca", "orchestration", "worker-list", "--json"])
-    if not isinstance(payload, dict):
-        return []
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        return []
-    workers = result.get("workers")
-    if not isinstance(workers, list):
-        return []
     entries: list[tuple[Path, int, float]] = []
     seen: set[tuple[str, Path]] = set()
-    for worker in workers:
-        if not isinstance(worker, dict) or not _is_in_progress_worker(worker):
-            continue
-        task_id = str(worker.get("taskId") or "").strip()
-        worktree_path = _worktree_from_workspace(worker.get("workspace"))
-        if not task_id or worktree_path is None:
-            continue
-        if worktree_paths is not None and worktree_path not in worktree_paths:
-            continue
+
+    def add_entry(worktree_path: Path, task_id: str, budget: int) -> None:
         key = (task_id, worktree_path)
         if key in seen:
-            continue
+            return
         seen.add(key)
         detail = _read_orca_json(
             ["orca", "orchestration", "dispatch-show", "--task", task_id, "--json"]
         )
         if not isinstance(detail, dict):
-            continue
+            return
         detail_result = detail.get("result")
         dispatch = detail_result.get("dispatch") if isinstance(detail_result, dict) else None
         if not isinstance(dispatch, dict):
-            continue
+            return
         status = dispatch.get("status")
         if status is not None and str(status).strip().lower() != "dispatched":
-            continue
+            return
         started_at = _parse_orca_dispatched_at(dispatch.get("dispatched_at"))
         if started_at is None:
-            continue
-        budget: int | None = None
-        for candidate in (
-            Path(root) / ".orca" / "capsules" / task_id / "capsule.yaml",
-            worktree_path / ".orca" / "capsules" / task_id / "capsule.yaml",
-        ):
-            if candidate.is_file():
-                budget = _parse_capsule_time_budget(candidate)
-                if budget is not None:
-                    break
-        if budget is None:
-            continue
+            return
         entries.append((worktree_path, budget, started_at))
+
+    payload = _read_orca_json(["orca", "orchestration", "worker-list", "--json"])
+    result = payload.get("result") if isinstance(payload, dict) else None
+    workers = result.get("workers") if isinstance(result, dict) else None
+    if isinstance(workers, list):
+        for worker in workers:
+            if not isinstance(worker, dict) or not _is_in_progress_worker(worker):
+                continue
+            task_id = str(worker.get("taskId") or "").strip()
+            worktree_path = _worktree_from_workspace(worker.get("workspace"))
+            if not task_id or worktree_path is None:
+                continue
+            if worktree_paths is not None and worktree_path not in worktree_paths:
+                continue
+            budget = _find_task_budget(root, worktree_path, task_id)
+            if budget is None:
+                continue
+            add_entry(worktree_path, task_id, budget)
+
+    # worker-list 는 호출한 터미널에 묶인 Run 만 돌려주므로, 다른 Run 의
+    # worker-start 워커는 감시 대상 워크트리의 Capsule 에서 찾는다.
+    for worktree_path in sorted(worktree_paths or ()):
+        capsules_dir = worktree_path / ".orca" / "capsules"
+        if not capsules_dir.is_dir():
+            continue
+        try:
+            capsule_dirs = sorted(capsules_dir.iterdir())
+        except OSError:
+            continue
+        for capsule_dir in capsule_dirs:
+            if not TASK_ID_DIRECTORY_RE.match(capsule_dir.name) or not capsule_dir.is_dir():
+                continue
+            capsule_path = capsule_dir / "capsule.yaml"
+            if not capsule_path.is_file():
+                continue
+            budget = _parse_capsule_time_budget(capsule_path)
+            if budget is None:
+                continue
+            add_entry(worktree_path, capsule_dir.name, budget)
     return entries
 
 
