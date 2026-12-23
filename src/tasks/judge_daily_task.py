@@ -65,9 +65,9 @@ JUDGE_DAILY_CLAIM_TTL_SECONDS = max(
     int(JUDGE_DAILY_JOB_TIMEOUT_SECONDS),
     SCHEDULE_CLAIM_MIN_TTL_SECONDS,
 )
-# KST 03:30·21:40. arq 크론은 UTC 기준이므로 9시간을 뺀 값을 씁니다
-# (03:30 KST = 전날 18:30 UTC, 21:40 KST = 12:40 UTC).
-JUDGE_DAILY_CRON_UTC: tuple[tuple[int, int], ...] = ((18, 30), (12, 40))
+# KST 03:30·21:40. 컨테이너 TZ 가 Asia/Seoul 이고 WorkerSettings 에 timezone 을
+# 따로 두지 않아 arq 크론은 이 KST 시각을 그대로 해석합니다.
+JUDGE_DAILY_CRON_KST: tuple[tuple[int, int], ...] = ((3, 30), (21, 40))
 # 판정 창. 당일과 유예 2일입니다. 하루 2회 도는 동안 실패한 공고를 다음 실행이
 # 다시 집어야 하므로 하루보다 넓게 잡습니다.
 JUDGE_DAILY_WINDOW_DAYS = 3
@@ -209,16 +209,39 @@ def _alert_reason(result: Mapping[str, Any], previous_overdue: int | None) -> st
     return None
 
 
+def _alert_title(result: Mapping[str, Any]) -> str:
+    if str(result.get("status") or "") == "error":
+        return "4개 업종 일일 판정 실행 실패"
+    return "4개 업종 일일 판정 경고"
+
+
 def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
     """웹훅 본문을 만듭니다. 사람이 바로 다음 행동을 고를 수 있게 씁니다."""
     failures = list(result.get("failures") or [])
-    lines = [
-        f"모집단 {int(result.get('candidates') or 0):,}건 · "
-        f"이번 판정 {int(result.get('judged') or 0):,}건 · "
-        f"새 행 {int(result.get('written') or 0):,}건",
-        f"미판정 잔량 {int(result.get('unjudged') or 0):,}건 · "
-        f"24시간 초과 {int(result.get('overdue_24h') or 0):,}건",
-    ]
+    status = str(result.get("status") or "")
+    candidates = int(result.get("candidates") or 0)
+    if status == "error":
+        error_type = str(result.get("error_type") or "Exception")
+        error_summary = str(result.get("error") or "요약 없음")
+        population = (
+            f"모집단 수집 {candidates:,}건(미수집)"
+            if candidates == 0
+            else f"모집단 {candidates:,}건"
+        )
+        lines = [
+            f"실행 실패: {error_type}: {error_summary} · {population} · "
+            f"이번 판정 {int(result.get('judged') or 0):,}건(미집계) · "
+            f"새 행 {int(result.get('written') or 0):,}건(미집계)",
+            "미판정 잔량 미집계 · 24시간 초과 미집계",
+        ]
+    else:
+        lines = [
+            f"모집단 {candidates:,}건 · "
+            f"이번 판정 {int(result.get('judged') or 0):,}건 · "
+            f"새 행 {int(result.get('written') or 0):,}건",
+            f"미판정 잔량 {int(result.get('unjudged') or 0):,}건 · "
+            f"24시간 초과 {int(result.get('overdue_24h') or 0):,}건",
+        ]
     if failures:
         sample = ", ".join(
             f"{item.get('bid_ntce_no')}_{item.get('bid_ntce_ord')}" for item in failures[:5]
@@ -604,7 +627,7 @@ async def judge_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
             reason = _alert_reason(result, previous)
             if reason:
                 await notify(
-                    "4개 업종 일일 판정 경고",
+                    _alert_title(result),
                     _alert_lines(result, reason),
                     level="warning",
                 )

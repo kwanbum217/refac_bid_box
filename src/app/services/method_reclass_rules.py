@@ -285,6 +285,16 @@ _D3_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"카탈로그계약|카탈로그평가서"),
     ),
 )
+_D3_METHOD_FIELD_LABEL = re.compile(
+    r"(?:입찰|계약|낙찰|선정)방법(?:은|는)?(?::|\uff1a)?[\"'「『\[\(○●\-○※]{0,3}$"
+)
+_D3_TITLE_MARKER = re.compile(r"공고|견적서?제출|안내|전자시담")
+_D3_WEAK_MARKER = re.compile(
+    r"서약|확인서|결격|제한|위반|금품|유찰|재입찰|아니|않|수있다|경우|고시|특례|해지|제\d+조"
+)
+_D3_FILENAME_DENY = re.compile(r"서약|확인서|제한|결격|서식|양식|특수조건|유의")
+_D3_HIGH_SCORE_WEAK = re.compile(r"서약|금품|결격|위반")
+_D3_HIGH_SCORE_VERDICT = re.compile(r"선정|결정|낙찰")
 
 
 _PASS_SCORE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -6912,27 +6922,6 @@ def _dedupe_segments(
     return prepared
 
 
-def _p1_lock_standard_scope_false_positive(
-    text: _NormalizedText, rule_id: str, start: int, end: int
-) -> bool:
-    """기준명 안의 '적격심사'까지 이어 읽은 P1_lock 오탐을 거릅니다.
-
-    '낙찰자 결정은 ... 적격심사 및 협상에 의한 낙찰자 결정기준 ... 따릅니다'처럼
-    결정 문장 뒤 기준명 첫머리까지만 이어진 일치가 대상입니다. 기준명 뒤의
-    결정 어구까지 이어진 실제 적격심사 문장은 그대로 둡니다.
-    """
-    if rule_id != "P1_lock_decision_context":
-        return False
-    matched = text.compact[start:end]
-    if not matched.endswith("적격심사") or matched.startswith("적격심사"):
-        return False
-    trailing_start = end - len("적격심사")
-    return any(
-        scope.start() <= trailing_start < scope.end()
-        for scope in _STANDARD_SCOPE_NEGOTIATION.finditer(text.compact)
-    )
-
-
 def _positive_evidence(
     segment_index: int,
     text: _NormalizedText,
@@ -7271,35 +7260,67 @@ def _r13_low_price_guarded(
     return verdict
 
 
+def _d3_is_method_field(compact: str, start: int) -> bool:
+    return _D3_METHOD_FIELD_LABEL.search(compact[max(0, start - 18) : start]) is not None
+
+
+def _d3_is_title(compact: str, start: int, end: int) -> bool:
+    if start > 80:
+        return False
+    window_end = min(len(compact), end + 24)
+    if _D3_TITLE_MARKER.search(compact[:window_end]) is None:
+        return False
+    local = compact[max(0, start - 16) : window_end]
+    return _D3_WEAK_MARKER.search(local) is None
+
+
+def _d3_match_is_explicit(rule_id: str, compact: str, match: re.Match[str]) -> bool:
+    start, end = match.start(), match.end()
+    if rule_id == "D3_other_method_high_score":
+        local = compact[max(0, start - 16) : min(len(compact), end + 50)]
+        return (
+            _D3_HIGH_SCORE_WEAK.search(local) is None
+            and _D3_HIGH_SCORE_VERDICT.search(local) is not None
+        )
+    if rule_id == "D3_other_method_two_stage":
+        local = compact[max(0, start - 24) : min(len(compact), end + 24)]
+        return _D3_WEAK_MARKER.search(local) is None
+    return _d3_is_method_field(compact, start) or _d3_is_title(compact, start, end)
+
+
 def _d3_explicit_other_method(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> ReclassVerdict | None:
-    """보류 문서에서 원문이 직접 말한 다른 낙찰 방식을 negative 로 확정합니다."""
+    """보류 문서에서 제목·입찰방법 칸이 직접 밝힌 다른 낙찰 방식만 확정합니다."""
     for segment, text in prepared:
         if _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS:
             continue
         for rule_id, pattern in _D3_BODY_RULES:
-            match = pattern.search(text.compact)
-            if match is None:
-                continue
-            return ReclassVerdict(
-                verdict=VERDICT_NOT_QUALIFICATION,
-                reason=REASON_NEGOTIATION,
-                rule_id=rule_id,
-                quote=_quote(text, match.start(), match.end()),
-                quote_basis=QUOTE_BASIS_METHOD_MENTION,
-                file_name=segment.file_name,
-                location=segment.location,
-            )
+            for match in pattern.finditer(text.compact):
+                if not _d3_match_is_explicit(rule_id, text.compact, match):
+                    continue
+                return ReclassVerdict(
+                    verdict=VERDICT_NOT_QUALIFICATION,
+                    reason=REASON_NEGOTIATION,
+                    rule_id=rule_id,
+                    quote=_quote(text, match.start(), match.end()),
+                    quote_basis=QUOTE_BASIS_METHOD_MENTION,
+                    file_name=segment.file_name,
+                    location=segment.location,
+                )
     return None
 
 
 def _d3_filename_other_method(
     segments: Sequence[TextSegment],
 ) -> ReclassVerdict | None:
-    """본문 추출이 비어도 첨부 파일명이 방식을 밝히면 근거로 읽습니다."""
+    """첨부 파일명이 공고 제목으로 방식을 직접 밝힐 때만 근거로 읽습니다."""
     for segment in segments:
         compact_name = re.sub(r"\s+", "", segment.file_name)
+        if _D3_FILENAME_DENY.search(compact_name) is not None:
+            continue
+        if _D3_TITLE_MARKER.search(compact_name) is None and "카탈로그평가서" not in compact_name:
+            continue
         for rule_id, pattern in _D3_FILENAME_RULES:
             if pattern.search(compact_name) is None:
                 continue
@@ -7498,20 +7519,6 @@ def _judge_document(
     citations = evidence.citations
     mentions = evidence.mentions
     texts = [text for _segment, text in prepared]
-    if positives and (negations or paragraph_negations or boilerplate or negotiation or price_only):
-        # 기준명 안의 '적격심사'까지 이어 읽은 P1_lock 오탐은 다른 명시적 음성
-        # 신호가 있을 때만 걸러냅니다. 기준명 인용만 있는 공고의 기존 확정 판정은
-        # 유지합니다.
-        positives = [
-            item
-            for item in positives
-            if not (
-                item.rule_id == "P1_lock_decision_context"
-                and _p1_lock_standard_scope_false_positive(
-                    texts[item.segment_index], item.rule_id, item.start, item.end
-                )
-            )
-        ]
 
     def _verdict_at(
         verdict: str,

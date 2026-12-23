@@ -2124,7 +2124,8 @@ def parse_verification_command(command: str) -> VerificationCommand:
         raise ValueError(f"명령 파싱 실패: {exc}") from exc
     if not tokens:
         raise ValueError("빈 명령")
-    if tokens[:2] == ["uv", "run"]:
+    had_uv_run = tokens[:2] == ["uv", "run"]
+    if had_uv_run:
         tokens = tokens[2:]
     if not tokens:
         raise ValueError("실행 대상이 없는 명령")
@@ -2154,6 +2155,23 @@ def parse_verification_command(command: str) -> VerificationCommand:
     if head == "actionlint":
         return VerificationCommand(
             command, ["uv", "run", "actionlint", *tokens[1:]], None, frozenset({CAP_WORKFLOW_LINT})
+        )
+    if (
+        not had_uv_run
+        and head in {"python", "python3", sys.executable}
+        and len(tokens) > 1
+        and Path(tokens[1]).name == "impacted_tests.py"
+    ):
+        if tokens[1:] != ["scripts/impacted_tests.py", "--base", "main", "--run"]:
+            raise ValueError(
+                "영향 시험 명령은 'python3 scripts/impacted_tests.py --base main --run' 형태만 허용합니다"
+            )
+        return VerificationCommand(
+            command,
+            [sys.executable, "scripts/impacted_tests.py", "--base", "main", "--run"],
+            None,
+            frozenset({CAP_BACKEND_PYTEST}),
+            "raw",
         )
     if (
         head in {"python", "python3", sys.executable}

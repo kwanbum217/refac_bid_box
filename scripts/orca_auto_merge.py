@@ -1317,11 +1317,46 @@ def _run_batch_merge_chain_step(
     proc = subprocess.CompletedProcess(
         argv, code, detail if code not in SUCCESS_EXIT_CODES else "", detail
     )
+    batch_payload = batch_plan.get("payload")
+    if isinstance(batch_payload, dict) and "container_code_check" in batch_payload:
+        proc.container_code_check = batch_payload.get("container_code_check")
     skipped_reason = result.get("skipped_reason")
     if skipped_reason:
         proc.merge_skipped_reason = str(skipped_reason)
         proc.merge_skipped_detail = detail
     return proc
+
+
+def container_code_warning_line(proc: subprocess.CompletedProcess[str]) -> str | None:
+    """merge_chain 결과의 컨테이너 코드 확인 경고를 완료 알림 한 줄로 만듭니다."""
+    check = getattr(proc, "container_code_check", None)
+    if check is None:
+        try:
+            parsed = json.loads(proc.stdout or "{}")
+        except (json.JSONDecodeError, TypeError):
+            parsed = {}
+        if isinstance(parsed, dict):
+            check = parsed.get("container_code_check")
+    if not isinstance(check, dict):
+        return None
+    status = str(check.get("status") or "")
+    if not status or status == "match":
+        return None
+    summary = " ".join(str(check.get("summary") or "").split())
+    if not summary:
+        summary = f"컨테이너 코드 확인 상태: {status}"
+    return f"컨테이너 코드 확인 경고: {summary}"
+
+
+def merge_completion_body(
+    branch: str, review_id: Any, proc: subprocess.CompletedProcess[str]
+) -> str:
+    """병합 완료 알림 본문을 만듭니다. 컨테이너 코드 확인 경고는 한 줄 덧붙입니다."""
+    body = f"브랜치 {branch} 병합 완료 (review {review_id}, exit {proc.returncode})"
+    warning = container_code_warning_line(proc)
+    if warning:
+        body = f"{body}\n{warning}"
+    return body
 
 
 def run_merge_chain(
@@ -1389,6 +1424,8 @@ def run_merge_chain(
         except json.JSONDecodeError:
             parsed = {}
         if isinstance(parsed, dict):
+            if "container_code_check" in parsed:
+                proc.container_code_check = parsed.get("container_code_check")
             for entry in parsed.get("skipped") or []:
                 if not isinstance(entry, dict) or entry.get("branch") != branch:
                     continue
@@ -2047,7 +2084,7 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     notice = send_notification(
                         args.notify,
                         f"auto_merge 병합 완료: {branch}",
-                        f"브랜치 {branch} 병합 완료 (review {review_id}, exit {proc.returncode})",
+                        merge_completion_body(branch, review_id, proc),
                         args.run_id,
                     )
                     if notice:

@@ -33,6 +33,7 @@ def provenance_bids(isolated_db, monkeypatch):
     from src.app.models.attachments import BidAttachmentFile
     from src.app.models.bids import BidAnnouncement
     from src.app.models.method_reclass import NoticeMethodReclassification
+    from src.app.services.method_reclass_rules import RULE_VERSION
 
     monkeypatch.setattr(settings, "MEILI_ENABLED", False, raising=False)
 
@@ -100,7 +101,7 @@ def provenance_bids(isolated_db, monkeypatch):
                 rule_key=rule_key,
                 location=LOCATION,
                 quote=quote,
-                rule_version="r1-20261203",
+                rule_version=RULE_VERSION,
                 file_id=attachment.id,
                 judged_at=now,
             )
