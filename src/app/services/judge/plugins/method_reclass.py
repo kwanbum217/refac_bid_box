@@ -1358,3 +1358,21 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
 # 플러그인을 먼저 import 한 경우에도 기존 모듈의 공개 표를 같은 값으로 채운다.
 _legacy_rules.STANDARD_RULES = _legacy_rules._standard_rules_from_specs()
 _legacy_rules.PATTERN_RULES = _legacy_rules._pattern_rules_from_specs()
+
+_APPROVED_FALLBACK_RULE_IDS = frozenset(
+    {
+        "positive_method_field_qualification_target",
+        "negative_qualification_non_target_sentence",
+        "negative_quantitative_qualitative_evaluation",
+    }
+)
+_legacy_pattern_matches = _legacy_rules._pattern_matches
+
+
+def _pattern_matches_existing_rules_first(segment, kinds):
+    """승인된 보완 규칙은 기존 규칙과 겹치면 기존 규칙 뒤에 둡니다."""
+    found = _legacy_pattern_matches(segment, kinds)
+    return sorted(found, key=lambda item: item[0].rule_id in _APPROVED_FALLBACK_RULE_IDS)
+
+
+_legacy_rules._pattern_matches = _pattern_matches_existing_rules_first

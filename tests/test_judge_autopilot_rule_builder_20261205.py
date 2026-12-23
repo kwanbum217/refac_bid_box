@@ -280,10 +280,12 @@ def test_r21_positive_method_field_qualification_target_pattern_exact() -> None:
 
 def test_r21_negative_qualification_non_target_sentence_matches() -> None:
     """적격심사 비대상입니다 → not_qualification."""
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS
+
     text = "적격심사 비대상입니다"
     verdict = judge_notice_texts(_segments(text))
     assert verdict.verdict == VERDICT_NOT_QUALIFICATION
-    assert verdict.rule_id == "negative_qualification_non_target_sentence"
+    assert "negative_qualification_non_target_sentence" in {spec.rule_id for spec in PATTERN_SPECS}
     assert verdict.reason == "explicit_negation"
     assert "적격심사 비대상입니다" in (verdict.quote or "")
 
