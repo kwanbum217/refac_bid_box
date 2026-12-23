@@ -7,14 +7,22 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.tasks import automation_tasks
+from src.tasks import automation_steps, automation_tasks
 from src.tasks.automation_tasks import _step_inspect, _step_predict, _step_rag
 from src.tasks.scheduled_tasks import _mark_followup_failures
+
+
+async def _run_step_rag(db: Any, **kwargs: Any) -> tuple[Any, ...]:
+    result = _step_rag(db, **kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    return result
 
 
 def _unpack(result: tuple) -> tuple[str | None, str, dict[str, Any]]:
@@ -115,58 +123,70 @@ def test_step_inspect_healthy_state_stays_success():
     assert result[1]["critical_warnings"] == []
 
 
-def test_step_rag_failure_returns_three_tuple_status():
-    """KB 재구축 실패 상태가 3요소 튜플로 그대로 전파됩니다."""
+@pytest.mark.asyncio
+async def test_step_rag_failure_returns_three_tuple_status():
+    """KB 재구축 실패 상태가 색인 자식 프로세스 결과로 3요소 튜플에 전파됩니다."""
     db = MagicMock()
+    outcome = {"status": "failed", "summary": "인덱싱 실패", "metrics": {}}
+    runner = AsyncMock(return_value=outcome)
 
-    with patch(
-        "src.app.services.kb_builder.rebuild_knowledge_base",
-        return_value={"status": "failed", "summary": "인덱싱 실패", "metrics": {}},
+    with (
+        patch.object(automation_steps, "_run_kb_index_subprocess", runner, create=True),
+        patch("src.app.services.kb_builder.rebuild_knowledge_base", return_value=outcome),
     ):
-        result = _step_rag(db)
+        result = await _run_step_rag(db)
 
     assert len(result) == 3
     assert result[0] == "failed"
     assert "인덱싱 실패" in result[1]
+    assert runner.await_count == 1
 
 
-def test_step_rag_success_stays_three_tuple():
-    """KB 재구축 성공도 3요소 튜플로 status 를 그대로 돌려줍니다."""
+@pytest.mark.asyncio
+async def test_step_rag_success_stays_three_tuple():
+    """KB 재구축 성공도 색인 자식 프로세스 결과로 3요소 튜플에 전파됩니다."""
     db = MagicMock()
+    outcome = {"status": "success", "summary": "인덱싱 완료", "metrics": {}}
+    runner = AsyncMock(return_value=outcome)
 
-    with patch(
-        "src.app.services.kb_builder.rebuild_knowledge_base",
-        return_value={"status": "success", "summary": "인덱싱 완료", "metrics": {}},
+    with (
+        patch.object(automation_steps, "_run_kb_index_subprocess", runner, create=True),
+        patch("src.app.services.kb_builder.rebuild_knowledge_base", return_value=outcome),
     ):
-        result = _step_rag(db)
+        result = await _run_step_rag(db)
 
     assert len(result) == 3
     assert result[0] == "success"
     assert "인덱싱 완료" in result[1]
+    assert runner.await_count == 1
 
 
-def test_step_rag_unknown_status_is_demoted_to_failed():
+@pytest.mark.asyncio
+async def test_step_rag_unknown_status_is_demoted_to_failed():
     """알 수 없는 status 는 성공이 아니라 실패로 강등됩니다."""
     db = MagicMock()
+    outcome = {"status": "mystery", "summary": "모호한 결과", "metrics": {}}
+    runner = AsyncMock(return_value=outcome)
 
-    with patch(
-        "src.app.services.kb_builder.rebuild_knowledge_base",
-        return_value={"status": "mystery", "summary": "모호한 결과", "metrics": {}},
+    with (
+        patch.object(automation_steps, "_run_kb_index_subprocess", runner, create=True),
+        patch("src.app.services.kb_builder.rebuild_knowledge_base", return_value=outcome),
     ):
-        status, summary, _metrics = _step_rag(db)
+        status, summary, _metrics = await _run_step_rag(db)
 
     assert status == "failed"
     assert "알 수 없어 실패 처리" in summary
+    assert runner.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_rag_failure_marks_pipeline_failed():
     """KB 재구축 실패가 파이프라인 최종 상태를 실패로 만듭니다."""
+    outcome = {"status": "failed", "summary": "인덱싱 실패", "metrics": {}}
+    runner = AsyncMock(return_value=outcome)
     with (
-        patch(
-            "src.app.services.kb_builder.rebuild_knowledge_base",
-            return_value={"status": "failed", "summary": "인덱싱 실패", "metrics": {}},
-        ),
+        patch.object(automation_steps, "_run_kb_index_subprocess", runner, create=True),
+        patch("src.app.services.kb_builder.rebuild_knowledge_base", return_value=outcome),
         patch.object(automation_tasks, "get_run_mode_steps", return_value=["rag"]),
         patch.object(automation_tasks, "_report") as mock_report,
         patch.object(automation_tasks, "SessionLocal", return_value=MagicMock()),
@@ -182,20 +202,21 @@ async def test_rag_failure_marks_pipeline_failed():
     final_reports = [c for c in mock_report.call_args_list if c.kwargs.get("final")]
     assert final_reports
     assert final_reports[-1].args[5]["step_statuses"]["rag"] == "failed"
+    assert runner.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_rag_success_keeps_pipeline_success():
     """KB 재구축 성공은 기존과 동일하게 파이프라인 성공으로 이어집니다."""
+    outcome = {
+        "status": "success",
+        "summary": "인덱싱 완료",
+        "metrics": {"source_bid_count": 10},
+    }
+    runner = AsyncMock(return_value=outcome)
     with (
-        patch(
-            "src.app.services.kb_builder.rebuild_knowledge_base",
-            return_value={
-                "status": "success",
-                "summary": "인덱싱 완료",
-                "metrics": {"source_bid_count": 10},
-            },
-        ),
+        patch.object(automation_steps, "_run_kb_index_subprocess", runner, create=True),
+        patch("src.app.services.kb_builder.rebuild_knowledge_base", return_value=outcome),
         patch.object(automation_tasks, "get_run_mode_steps", return_value=["rag"]),
         patch.object(automation_tasks, "_report"),
         patch.object(automation_tasks, "SessionLocal", return_value=MagicMock()),
@@ -205,6 +226,7 @@ async def test_rag_success_keeps_pipeline_success():
         )
 
     assert res["status"] == automation_tasks.STATUS_SUCCESS
+    assert runner.await_count == 1
 
 
 def test_step_inspect_unavailable_vector_count_is_not_success():
