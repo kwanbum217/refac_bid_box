@@ -669,7 +669,7 @@ def _live_pointer_generation_names(slot_dir: Path) -> set[str]:
     for pointer_name in ("LIVE", "LIVE.local"):
         try:
             value = (slot_dir / pointer_name).read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
+        except FileNotFoundError:
             continue
         if value:
             names.add(value)
@@ -681,22 +681,32 @@ def _cleanup_failed_generations(
     preexisting_names: set[str],
 ) -> list[str]:
     """이번 실행이 새로 만든 불완전한 세대 폴더만 정리합니다."""
-    generations_dir = slot_dir / "generations"
-    if not generations_dir.is_dir():
+    try:
+        generations_dir = slot_dir / "generations"
+        if not generations_dir.is_dir():
+            return []
+        protected = set(preexisting_names) | _live_pointer_generation_names(slot_dir)
+        active = promotion.active_generation_id(slot_dir)
+        if active:
+            protected.add(active)
+        children = sorted(generations_dir.iterdir(), key=lambda path: path.name)
+    except Exception as exc:
+        logger.warning(
+            "보호할 세대를 확인하지 못해 실패 세대 정리를 건너뜁니다: %s (%s)",
+            slot_dir,
+            exc,
+            exc_info=True,
+        )
         return []
-    protected = set(preexisting_names) | _live_pointer_generation_names(slot_dir)
-    active = promotion.active_generation_id(slot_dir)
-    if active:
-        protected.add(active)
     removed: list[str] = []
-    for child in sorted(generations_dir.iterdir(), key=lambda path: path.name):
-        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
-            continue
-        if child.name in protected:
-            continue
-        if (child / "metadata.json").is_file():
-            continue
+    for child in children:
         try:
+            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                continue
+            if child.name in protected:
+                continue
+            if (child / "metadata.json").is_file():
+                continue
             shutil.rmtree(child)
         except Exception as exc:
             logger.warning(
@@ -769,7 +779,14 @@ def run_core4_floor_retrain(
             if not (generation_dir / "metadata.json").is_file():
                 raise FileNotFoundError(f"후보 세대 메타데이터가 없습니다: {generation_dir}")
         except Exception:
-            _cleanup_failed_generations(slot, preexisting_generation_names)
+            try:
+                _cleanup_failed_generations(slot, preexisting_generation_names)
+            except Exception as exc:
+                logger.warning(
+                    "실패한 재학습 세대 정리 중 오류가 발생했습니다: %s",
+                    exc,
+                    exc_info=True,
+                )
             raise
         write_manifest(generation_dir)
         candidate_cutoff = generation_training_cutoff(slot, version)

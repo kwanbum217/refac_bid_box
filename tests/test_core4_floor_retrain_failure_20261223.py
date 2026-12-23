@@ -221,3 +221,190 @@ def test_rollback_without_previous_generation_restores_backup_snapshot_content(t
         entry.get("details", {}).get("restored_strategy") == "backup_snapshot"
         for entry in audit_entries
     )
+
+
+def _run_failing_retrain(slot: Path, trainer):
+    from src.ml.core4_floor_retrain import run_core4_floor_retrain
+
+    return run_core4_floor_retrain(
+        slot_dir=slot,
+        enabled=True,
+        now=datetime(2026, 12, 23, 8, 30, tzinfo=UTC),
+        session=object(),
+        trainer=trainer,
+        collector=lambda **_kwargs: {},
+    )
+
+
+def test_cleanup_listing_failure_keeps_training_exception_and_generations(
+    tmp_path, monkeypatch, caplog
+):
+    import pytest
+
+    from src.ml import core4_floor_retrain
+
+    slot = _make_slot(tmp_path)
+    _write_generation(slot, "v_other_complete", model_bytes=b"other-complete")
+    existing_partial = slot / "generations" / "v_existing_partial"
+    existing_partial.mkdir(parents=True)
+    (existing_partial / "model.bin").write_bytes(b"existing-partial")
+    before = _slot_snapshot(slot)
+    partial = slot / "generations" / "v_new_partial"
+
+    original_iterdir = Path.iterdir
+    fail_listing = {"enabled": False}
+
+    def flaky_iterdir(self):
+        if fail_listing["enabled"] and self == slot / "generations":
+            raise OSError("cannot list generations")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+    caplog.set_level(logging.WARNING, logger=core4_floor_retrain.__name__)
+
+    def trainer(**kwargs):
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "model.bin").write_bytes(b"new-partial")
+        fail_listing["enabled"] = True
+        raise RuntimeError("train crashed")
+
+    with pytest.raises(RuntimeError, match="train crashed") as excinfo:
+        _run_failing_retrain(slot, trainer)
+    fail_listing["enabled"] = False
+
+    assert str(excinfo.value) == "train crashed"
+    assert existing_partial.exists()
+    assert partial.exists()
+    assert _slot_snapshot(slot) == before | {"generations/v_new_partial/model.bin": b"new-partial"}
+    assert any(
+        "정리를 건너뜁니다" in record.getMessage()
+        and "cannot list generations" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_cleanup_live_read_failure_keeps_training_exception_and_generations(
+    tmp_path, monkeypatch, caplog
+):
+    import pytest
+
+    from src.ml import core4_floor_retrain
+
+    slot = _make_slot(tmp_path)
+    _write_generation(slot, "v_other_complete", model_bytes=b"other-complete")
+    existing_partial = slot / "generations" / "v_existing_partial"
+    existing_partial.mkdir(parents=True)
+    (existing_partial / "model.bin").write_bytes(b"existing-partial")
+    before = _slot_snapshot(slot)
+    partial = slot / "generations" / "v_new_partial"
+
+    original_read_text = Path.read_text
+    fail_live = {"enabled": False}
+    live_paths = {slot / "LIVE", slot / "LIVE.local"}
+
+    def flaky_read_text(self, *args, **kwargs):
+        if fail_live["enabled"] and self in live_paths:
+            raise OSError("cannot read LIVE")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    caplog.set_level(logging.WARNING, logger=core4_floor_retrain.__name__)
+
+    def trainer(**kwargs):
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "model.bin").write_bytes(b"new-partial")
+        fail_live["enabled"] = True
+        raise RuntimeError("train crashed")
+
+    with pytest.raises(RuntimeError, match="train crashed") as excinfo:
+        _run_failing_retrain(slot, trainer)
+    fail_live["enabled"] = False
+
+    assert str(excinfo.value) == "train crashed"
+    assert existing_partial.exists()
+    assert partial.exists()
+    assert _slot_snapshot(slot) == before | {"generations/v_new_partial/model.bin": b"new-partial"}
+    assert any(
+        "정리를 건너뜁니다" in record.getMessage() and "cannot read LIVE" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_cleanup_active_generation_failure_keeps_training_exception(tmp_path, monkeypatch, caplog):
+    import pytest
+
+    from src.ml import core4_floor_retrain, promotion
+
+    slot = _make_slot(tmp_path)
+    before = _slot_snapshot(slot)
+    partial = slot / "generations" / "v_new_partial"
+
+    original_active = promotion.active_generation_id
+    fail_active = {"enabled": False}
+
+    def flaky_active(slot_dir):
+        if fail_active["enabled"]:
+            raise OSError("cannot resolve active generation")
+        return original_active(slot_dir)
+
+    monkeypatch.setattr(promotion, "active_generation_id", flaky_active)
+    caplog.set_level(logging.WARNING, logger=core4_floor_retrain.__name__)
+
+    def trainer(**kwargs):
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "model.bin").write_bytes(b"new-partial")
+        fail_active["enabled"] = True
+        raise RuntimeError("train crashed")
+
+    with pytest.raises(RuntimeError, match="train crashed") as excinfo:
+        _run_failing_retrain(slot, trainer)
+    fail_active["enabled"] = False
+
+    assert str(excinfo.value) == "train crashed"
+    assert partial.exists()
+    assert _slot_snapshot(slot) == before | {"generations/v_new_partial/model.bin": b"new-partial"}
+    assert any(
+        "정리를 건너뜁니다" in record.getMessage()
+        and "cannot resolve active generation" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_cleanup_is_dir_failure_keeps_training_exception(tmp_path, monkeypatch, caplog):
+    import pytest
+
+    from src.ml import core4_floor_retrain
+
+    slot = _make_slot(tmp_path)
+    before = _slot_snapshot(slot)
+    partial = slot / "generations" / "v_new_partial"
+
+    original_is_dir = Path.is_dir
+    fail_is_dir = {"enabled": False}
+
+    def flaky_is_dir(self, *args, **kwargs):
+        if fail_is_dir["enabled"] and self == slot / "generations":
+            raise OSError("cannot stat generations")
+        return original_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", flaky_is_dir)
+    caplog.set_level(logging.WARNING, logger=core4_floor_retrain.__name__)
+
+    def trainer(**kwargs):
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "model.bin").write_bytes(b"new-partial")
+        fail_is_dir["enabled"] = True
+        raise RuntimeError("train crashed")
+
+    with pytest.raises(RuntimeError, match="train crashed") as excinfo:
+        _run_failing_retrain(slot, trainer)
+    fail_is_dir["enabled"] = False
+
+    assert str(excinfo.value) == "train crashed"
+    assert partial.exists()
+    assert _slot_snapshot(slot) == before | {"generations/v_new_partial/model.bin": b"new-partial"}
+    assert any(
+        "정리를 건너뜁니다" in record.getMessage()
+        and "cannot stat generations" in record.getMessage()
+        for record in caplog.records
+    )
