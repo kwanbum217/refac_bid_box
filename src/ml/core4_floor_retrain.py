@@ -664,6 +664,62 @@ def _reject_pending(
     }
 
 
+def _live_pointer_generation_names(slot_dir: Path) -> set[str]:
+    names: set[str] = set()
+    for pointer_name in ("LIVE", "LIVE.local"):
+        try:
+            value = (slot_dir / pointer_name).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if value:
+            names.add(value)
+    return names
+
+
+def _cleanup_failed_generations(
+    slot_dir: Path,
+    preexisting_names: set[str],
+) -> list[str]:
+    """이번 실행이 새로 만든 불완전한 세대 폴더만 정리합니다."""
+    try:
+        generations_dir = slot_dir / "generations"
+        if not generations_dir.is_dir():
+            return []
+        protected = set(preexisting_names) | _live_pointer_generation_names(slot_dir)
+        active = promotion.active_generation_id(slot_dir)
+        if active:
+            protected.add(active)
+        children = sorted(generations_dir.iterdir(), key=lambda path: path.name)
+    except Exception as exc:
+        logger.warning(
+            "보호할 세대를 확인하지 못해 실패 세대 정리를 건너뜁니다: %s (%s)",
+            slot_dir,
+            exc,
+            exc_info=True,
+        )
+        return []
+    removed: list[str] = []
+    for child in children:
+        try:
+            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                continue
+            if child.name in protected:
+                continue
+            if (child / "metadata.json").is_file():
+                continue
+            shutil.rmtree(child)
+        except Exception as exc:
+            logger.warning(
+                "실패한 재학습 세대를 정리하지 못했습니다: %s (%s)",
+                child,
+                exc,
+                exc_info=True,
+            )
+            continue
+        removed.append(child.name)
+    return removed
+
+
 def run_core4_floor_retrain(
     *,
     slot_dir: Path | str | None = None,
@@ -697,24 +753,41 @@ def run_core4_floor_retrain(
         if not base_generation_id:
             return {"status": "failed", "reason": "serving_generation_missing"}
         training_cutoff = _kst_cutoff_from_now(now_value)
-        trainer_fn = trainer or _default_trainer
-        trained = dict(
-            trainer_fn(
-                slot_dir=slot,
-                training_cutoff=training_cutoff,
-                session=session,
-                frame_builder=frame_builder,
-                train_output_root=Path(train_output_root)
-                if train_output_root is not None
-                else slot / WORK_DIR_NAME / "training",
-            )
+        generations_dir = slot / "generations"
+        preexisting_generation_names = (
+            {child.name for child in generations_dir.iterdir() if child.is_dir()}
+            if generations_dir.is_dir()
+            else set()
         )
-        version = str(trained.get("version") or "")
-        if not version:
-            raise RuntimeError("재학습 결과에 후보 버전이 없습니다.")
-        generation_dir = Path(trained.get("generation_dir") or slot / "generations" / version)
-        if not (generation_dir / "metadata.json").is_file():
-            raise FileNotFoundError(f"후보 세대 메타데이터가 없습니다: {generation_dir}")
+        trainer_fn = trainer or _default_trainer
+        try:
+            trained = dict(
+                trainer_fn(
+                    slot_dir=slot,
+                    training_cutoff=training_cutoff,
+                    session=session,
+                    frame_builder=frame_builder,
+                    train_output_root=Path(train_output_root)
+                    if train_output_root is not None
+                    else slot / WORK_DIR_NAME / "training",
+                )
+            )
+            version = str(trained.get("version") or "")
+            if not version:
+                raise RuntimeError("재학습 결과에 후보 버전이 없습니다.")
+            generation_dir = Path(trained.get("generation_dir") or slot / "generations" / version)
+            if not (generation_dir / "metadata.json").is_file():
+                raise FileNotFoundError(f"후보 세대 메타데이터가 없습니다: {generation_dir}")
+        except Exception:
+            try:
+                _cleanup_failed_generations(slot, preexisting_generation_names)
+            except Exception as exc:
+                logger.warning(
+                    "실패한 재학습 세대 정리 중 오류가 발생했습니다: %s",
+                    exc,
+                    exc_info=True,
+                )
+            raise
         write_manifest(generation_dir)
         candidate_cutoff = generation_training_cutoff(slot, version)
 
