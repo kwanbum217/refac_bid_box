@@ -114,28 +114,17 @@ def test_schedule_window_blocks_five_minutes_before_start(
     assert task_name in [item["task"] for item in upcoming]
 
 
-def test_lead_margin_is_ten_minutes(monkeypatch) -> None:
-    module = _module()
-    monkeypatch.setattr(module, "HEAVY_OPERATION_LEAD_SECONDS", 10 * 60)
-    checker = _check_heavy(module)
-    _empty_redis(monkeypatch, module)
-    at_edge = checker(_at(0, 20))
-    assert any(
-        item["code"] == "heavy_operation_upcoming" and item["task"] == "core4_floor_retrain_task"
-        for item in at_edge
-    )
-    assert checker(datetime(2026, 12, 24, 0, 19, 59, tzinfo=KST)) == []
-
-
 def test_lead_margin_is_fifteen_minutes(monkeypatch) -> None:
     module = _module()
     checker = _check_heavy(module)
     _empty_redis(monkeypatch, module)
-    failures = checker(_at(0, 15, 1))
-    assert any(
-        item["code"] == "heavy_operation_upcoming" and item["task"] == "core4_floor_retrain_task"
-        for item in failures
-    )
+    for moment in (_at(0, 15, 1), _at(0, 15)):
+        failures = checker(moment)
+        assert any(
+            item["code"] == "heavy_operation_upcoming"
+            and item["task"] == "core4_floor_retrain_task"
+            for item in failures
+        )
     assert checker(_at(0, 14, 59)) == []
 
 
