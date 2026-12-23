@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import resource
 import time
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -782,6 +784,79 @@ def build_prediction_records(
     return records
 
 
+def _parse_jsonl_line(raw: bytes) -> Any:
+    return json.loads(raw.decode("utf-8"))
+
+
+def _persist_truncated_tail(sidecar: Path, tail: bytes) -> None:
+    try:
+        existing = sidecar.read_bytes()
+    except FileNotFoundError:
+        existing = b""
+    if existing.endswith(tail):
+        return
+    with sidecar.open("ab") as handle:
+        if existing and not existing.endswith(b"\n"):
+            handle.write(b"\n")
+        handle.write(tail)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _recover_truncated_jsonl_tail(path: Path, prefix: bytes, tail: bytes) -> None:
+    sidecar = path.with_name(path.name + ".truncated")
+    _persist_truncated_tail(sidecar, tail)
+    with path.open("r+b") as handle:
+        handle.truncate(len(prefix))
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _read_jsonl_records(path: Path) -> list[Any]:
+    """JSONL 을 읽고, 줄바꿈 없이 잘린 마지막 줄만 옆 파일에 보존한 뒤 제거한다."""
+    data = path.read_bytes()
+    if not data:
+        return []
+    if data.endswith(b"\n"):
+        completed_lines = data[:-1].split(b"\n")
+        tail = b""
+        has_tail = False
+    else:
+        parts = data.split(b"\n")
+        completed_lines = parts[:-1]
+        tail = parts[-1]
+        has_tail = True
+    records: list[Any] = []
+    for raw in completed_lines:
+        if not raw.strip():
+            continue
+        records.append(_parse_jsonl_line(raw))
+    if not has_tail or not tail.strip():
+        return records
+    try:
+        records.append(_parse_jsonl_line(tail))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        prefix = data[: len(data) - len(tail)]
+        _recover_truncated_jsonl_tail(path, prefix, tail)
+    return records
+
+
+def _append_jsonl_records(target: Path, records: list[dict[str, Any]]) -> None:
+    if target.exists() and target.stat().st_size > 0:
+        _read_jsonl_records(target)
+        needs_newline = not target.read_bytes().endswith(b"\n")
+    else:
+        needs_newline = False
+    with target.open("ab") as handle:
+        if needs_newline:
+            handle.write(b"\n")
+        for record in records:
+            line = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            handle.write(line + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def append_predictions(
     records: list[dict[str, Any]],
     *,
@@ -794,9 +869,7 @@ def append_predictions(
     paths = data_paths(data_dir)
     paths["predictions"].mkdir(parents=True, exist_ok=True)
     target = paths["predictions"] / f"{date_label}.jsonl"
-    with target.open("a", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    _append_jsonl_records(target, records)
     return target
 
 
@@ -806,11 +879,7 @@ def load_prediction_records(data_dir: Path = DEFAULT_DATA_DIR) -> list[dict[str,
         return []
     records: list[dict[str, Any]] = []
     for path in sorted(predictions_dir.glob("*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
+        for record in _read_jsonl_records(path):
             record["_source_file"] = path.name
             records.append(record)
     return records
@@ -866,9 +935,7 @@ def append_scores(
     paths = data_paths(data_dir)
     paths["root"].mkdir(parents=True, exist_ok=True)
     target = paths["scores"]
-    with target.open("a", encoding="utf-8") as handle:
-        for score in scores:
-            handle.write(json.dumps(score, ensure_ascii=False, sort_keys=True) + "\n")
+    _append_jsonl_records(target, scores)
     return target
 
 
@@ -878,11 +945,7 @@ def load_scored_records(data_dir: Path = DEFAULT_DATA_DIR) -> list[dict[str, Any
         return []
     seen: set[tuple[str, str]] = set()
     rows: list[dict[str, Any]] = []
-    for line in target.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
+    for row in _read_jsonl_records(target):
         key = (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]))
         if key in seen:
             continue
@@ -1209,6 +1272,34 @@ def evaluate_verdict(
 # CLI 진입점 도우미
 
 
+def _is_fatal_prospective_error(exc: BaseException) -> bool:
+    return isinstance(
+        exc,
+        (
+            ModelNotReadyError,
+            ModelIntegrityError,
+            sqlalchemy_exc.OperationalError,
+            sqlalchemy_exc.InterfaceError,
+            sqlalchemy_exc.DisconnectionError,
+            sqlalchemy_exc.TimeoutError,
+            ConnectionError,
+        ),
+    )
+
+
+def _failure_payload(
+    bid_ntce_no: Any,
+    bid_ntce_ord: Any,
+    exc: BaseException,
+) -> dict[str, Any]:
+    return {
+        "bid_ntce_no": str(bid_ntce_no),
+        "bid_ntce_ord": str(bid_ntce_ord),
+        "error_type": type(exc).__name__,
+        "error": summarize_error(exc),
+    }
+
+
 def run_predict(
     session: Session,
     *,
@@ -1227,22 +1318,44 @@ def run_predict(
         bids = bids[:limit]
     wrapper, generation = load_operational_model()
     records: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    succeeded_count = 0
     saved_path: str | None = None
     for bid in bids:
-        single_records = build_prediction_records(
-            [bid],
-            session,
-            loaded=loaded,
-            now=now,
-            clock=clock,
-            operational_wrapper=wrapper,
-            operational_generation=generation,
-        )
+        try:
+            single_records = build_prediction_records(
+                [bid],
+                session,
+                loaded=loaded,
+                now=now,
+                clock=clock,
+                operational_wrapper=wrapper,
+                operational_generation=generation,
+            )
+        except Exception as exc:
+            if _is_fatal_prospective_error(exc):
+                raise
+            logger.warning(
+                "예측 실패로 공고를 건너뜁니다: %s-%s (%s: %s)",
+                getattr(bid, "bid_ntce_no", ""),
+                getattr(bid, "bid_ntce_ord", ""),
+                type(exc).__name__,
+                exc,
+            )
+            failures.append(
+                _failure_payload(
+                    getattr(bid, "bid_ntce_no", ""),
+                    getattr(bid, "bid_ntce_ord", ""),
+                    exc,
+                )
+            )
+            continue
         if not single_records:
             continue
         if not dry_run:
             saved_path = str(append_predictions(single_records, data_dir=data_dir))
         records.extend(single_records)
+        succeeded_count += 1
     arm_diffs: dict[str, Any] = {}
     if records:
         for candidate in ("B2", "C30"):
@@ -1278,11 +1391,14 @@ def run_predict(
         1 for record in records if record.get("feature_source") == "fallback"
     )
     return {
-        "status": "ok",
+        "status": "partial_failure" if failures else "ok",
         "dry_run": dry_run,
         "now": format_kst(now),
         "eligible_count": len(bids),
         "predicted_count": len(records),
+        "succeeded_count": succeeded_count,
+        "failed_count": len(failures),
+        "failures": failures,
         "elapsed_seconds": round(time.time() - started, 2),
         "saved_path": saved_path,
         "arm_differences": arm_diffs,
@@ -1305,17 +1421,42 @@ def run_score(
     scored_keys = {(str(row["bid_ntce_no"]), str(row["bid_ntce_ord"])) for row in scored}
     grouped = group_prediction_records(records)
     targets = collect_due_scoring_targets(session, grouped, scored_keys, now)
-    new_scores = score_due_targets(targets, now=now)
+    new_scores: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    succeeded_count = 0
+    for target in targets:
+        try:
+            target_scores = score_due_targets([target], now=now)
+        except Exception as exc:
+            if _is_fatal_prospective_error(exc):
+                raise
+            key = target.get("key") or ("", "")
+            logger.warning(
+                "채점 실패로 공고를 건너뜁니다: %s-%s (%s: %s)",
+                key[0],
+                key[1],
+                type(exc).__name__,
+                exc,
+            )
+            failures.append(_failure_payload(key[0], key[1], exc))
+            continue
+        if not target_scores:
+            continue
+        new_scores.extend(target_scores)
+        succeeded_count += 1
     if new_scores:
         append_scores(new_scores, data_dir=data_dir)
     all_scores = load_scored_records(data_dir)
     verdict = evaluate_verdict(all_scores, data_dir=data_dir)
     return {
-        "status": "ok",
+        "status": "partial_failure" if failures else "ok",
         "now": format_kst(now),
         "pending_prediction_keys": len(grouped),
         "already_scored": len(scored_keys),
         "newly_scored": len(new_scores),
+        "succeeded_count": succeeded_count,
+        "failed_count": len(failures),
+        "failures": failures,
         "scored_total": len(all_scores),
         "verdict": verdict,
     }
@@ -1334,6 +1475,10 @@ def _cli_parse_now(value: str | None) -> datetime:
 
 def _cli_print(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, default=str))
+
+
+def _result_succeeded(result: dict[str, Any]) -> bool:
+    return result.get("status") == "ok" and int(result.get("failed_count") or 0) == 0
 
 
 def _cli_session() -> Session:
@@ -1402,7 +1547,7 @@ def _cli_predict(args: argparse.Namespace) -> int:
             limit=args.limit,
         )
     _cli_print(result)
-    return 0
+    return 0 if _result_succeeded(result) else 1
 
 
 def _cli_score(args: argparse.Namespace) -> int:
@@ -1414,7 +1559,7 @@ def _cli_score(args: argparse.Namespace) -> int:
             data_dir=Path(args.data_dir),
         )
     _cli_print(result)
-    return 0
+    return 0 if _result_succeeded(result) else 1
 
 
 def _cli_report(args: argparse.Namespace) -> int:

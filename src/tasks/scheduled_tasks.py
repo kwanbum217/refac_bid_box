@@ -4718,13 +4718,21 @@ async def _run_core4_prospective_cli(subcommand: str) -> dict[str, Any]:
             process.returncode,
             stderr_text[-1000:],
         )
-        return {
-            "status": "failed",
-            "reason": "nonzero_exit",
-            "returncode": process.returncode,
-            "command": subcommand,
-            "stderr": stderr_text[-1000:],
-        }
+        payload: Any = None
+        if stdout_text:
+            try:
+                payload = json.loads(stdout_text)
+            except json.JSONDecodeError:
+                payload = None
+        result: dict[str, Any] = payload if isinstance(payload, dict) else {}
+        result.setdefault("status", "failed")
+        if result.get("status") == "ok":
+            result["status"] = "failed"
+        result.setdefault("reason", "nonzero_exit")
+        result["returncode"] = process.returncode
+        result["command"] = subcommand
+        result["stderr"] = stderr_text[-1000:]
+        return result
     try:
         payload = json.loads(stdout_text) if stdout_text else {}
     except json.JSONDecodeError:

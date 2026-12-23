@@ -592,3 +592,419 @@ def test_run_predict_summary_counts_operational_missing_and_fallback(
     assert result["missing_operational_count"] == 1
     assert result["fallback_feature_count"] == 1
     assert result["sample"][0]["feature_source"] == "fallback"
+
+
+def test_jsonl_tail_recovery_for_predictions_and_scores_preserves_truncated_bytes(
+    tmp_path: Path,
+) -> None:
+    from src.ml import core4_prospective as prospective
+
+    first = _record(recorded_at="2026-12-23T07:17:00+09:00")
+    second = _record(no="R26BK0002", recorded_at="2026-12-23T07:17:00+09:00")
+    prediction_path = prospective.append_predictions([first], data_dir=tmp_path)
+    partial_prediction = (
+        b'{"schema":"core4_prospective_prediction_v1","bid_ntce_no":"R26PARTIAL",'
+        b'"bid_ntce_nm":"' + "잘린".encode()[:-1]
+    )
+    with prediction_path.open("ab") as handle:
+        handle.write(partial_prediction)
+
+    prospective.append_predictions([second], data_dir=tmp_path)
+    loaded_predictions = prospective.load_prediction_records(tmp_path)
+
+    assert [row["bid_ntce_no"] for row in loaded_predictions] == ["R26BK0001", "R26BK0002"]
+    prediction_sidecar = prediction_path.with_name(prediction_path.name + ".truncated")
+    assert prediction_sidecar.exists()
+    assert prediction_sidecar.read_bytes().endswith(partial_prediction)
+    assert partial_prediction not in prediction_path.read_bytes()
+
+    score_one = _score_row(1)
+    score_two = _score_row(2)
+    prospective.append_scores([score_one], data_dir=tmp_path)
+    score_path = tmp_path / "scores.jsonl"
+    partial_score = (
+        b'{"schema":"core4_prospective_score_v1","bid_ntce_no":"R26BROKEN",'
+        b'"bid_ntce_nm":"' + "깨진".encode()[:-1]
+    )
+    with score_path.open("ab") as handle:
+        handle.write(partial_score)
+
+    prospective.append_scores([score_two], data_dir=tmp_path)
+    loaded_scores = prospective.load_scored_records(tmp_path)
+
+    assert [row["bid_ntce_no"] for row in loaded_scores] == [
+        "R26BK00001",
+        "R26BK00002",
+    ]
+    score_sidecar = score_path.with_name(score_path.name + ".truncated")
+    assert score_sidecar.exists()
+    assert score_sidecar.read_bytes().endswith(partial_score)
+    assert partial_score not in score_path.read_bytes()
+
+
+def test_jsonl_tail_recovery_complete_line_empty_file_and_interrupted_recovery(
+    tmp_path: Path,
+) -> None:
+    from src.ml import core4_prospective as prospective
+
+    empty_dir = tmp_path / "empty"
+    predictions_dir = prospective.data_paths(empty_dir)["predictions"]
+    predictions_dir.mkdir(parents=True)
+    empty_prediction = predictions_dir / "2026-12-23.jsonl"
+    empty_prediction.write_bytes(b"")
+    score_path = prospective.data_paths(empty_dir)["scores"]
+    score_path.write_bytes(b"")
+    assert prospective.load_prediction_records(empty_dir) == []
+    assert prospective.load_scored_records(empty_dir) == []
+    prospective.append_predictions(
+        [_record(recorded_at="2026-12-23T07:17:00+09:00")], data_dir=empty_dir
+    )
+    assert len(prospective.load_prediction_records(empty_dir)) == 1
+    prospective.append_scores([_score_row(1)], data_dir=empty_dir)
+    assert len(prospective.load_scored_records(empty_dir)) == 1
+
+    complete_dir = tmp_path / "complete"
+    first = _record(recorded_at="2026-12-23T07:17:00+09:00")
+    second = _record(no="R26BK0002", recorded_at="2026-12-23T07:17:00+09:00")
+    path = prospective.append_predictions([first], data_dir=complete_dir)
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    original_bytes = path.read_bytes()
+    assert len(prospective.load_prediction_records(complete_dir)) == 1
+    assert not path.with_name(path.name + ".truncated").exists()
+    prospective.append_predictions([second], data_dir=complete_dir)
+    assert path.read_bytes().startswith(original_bytes)
+    assert len(prospective.load_prediction_records(complete_dir)) == 2
+
+    interrupted_dir = tmp_path / "interrupted"
+    path = prospective.append_predictions([first], data_dir=interrupted_dir)
+    tail = b'{"bid_ntce_no":"R26CUT","bid_ntce_nm":"' + "중간".encode()[:-1]
+    with path.open("ab") as handle:
+        handle.write(tail)
+    sidecar = path.with_name(path.name + ".truncated")
+    sidecar.write_bytes(tail)
+    assert len(prospective.load_prediction_records(interrupted_dir)) == 1
+    assert sidecar.read_bytes() == tail
+
+    half_written_dir = tmp_path / "half_written"
+    path = prospective.append_predictions([first], data_dir=half_written_dir)
+    with path.open("ab") as handle:
+        handle.write(tail)
+    path.with_name(path.name + ".truncated").write_bytes(tail[: len(tail) // 2])
+    assert len(prospective.load_prediction_records(half_written_dir)) == 1
+    sidecar = path.with_name(path.name + ".truncated")
+    assert sidecar.read_bytes().endswith(tail)
+    prospective.append_predictions([second], data_dir=half_written_dir)
+    assert len(prospective.load_prediction_records(half_written_dir)) == 2
+
+
+def test_jsonl_middle_corruption_still_fails_without_touching_files(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    from src.ml import core4_prospective as prospective
+
+    predictions_dir = prospective.data_paths(tmp_path)["predictions"]
+    predictions_dir.mkdir(parents=True)
+    valid_first = json.dumps(
+        _record(recorded_at="2026-12-23T07:17:00+09:00"), ensure_ascii=False
+    ).encode("utf-8")
+    valid_last = json.dumps(
+        _record(no="R26BK0002", recorded_at="2026-12-23T07:17:00+09:00"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    prediction_path = predictions_dir / "2026-12-23.jsonl"
+    prediction_bytes = valid_first + b'\n{"broken":\n' + valid_last + b"\n"
+    prediction_path.write_bytes(prediction_bytes)
+
+    with pytest.raises(ValueError):
+        prospective.load_prediction_records(tmp_path)
+    assert prediction_path.read_bytes() == prediction_bytes
+    assert not prediction_path.with_name(prediction_path.name + ".truncated").exists()
+    with pytest.raises(ValueError):
+        prospective.append_predictions(
+            [_record(no="R26BK0003", recorded_at="2026-12-23T07:17:00+09:00")],
+            data_dir=tmp_path,
+        )
+    assert prediction_path.read_bytes() == prediction_bytes
+
+    score_path = prospective.data_paths(tmp_path)["scores"]
+    score_one = json.dumps(_score_row(1), ensure_ascii=False).encode("utf-8")
+    score_two = json.dumps(_score_row(2), ensure_ascii=False).encode("utf-8")
+    score_bytes = score_one + b'\n{"broken":\n' + score_two + b"\n"
+    score_path.write_bytes(score_bytes)
+    with pytest.raises(ValueError):
+        prospective.load_scored_records(tmp_path)
+    assert score_path.read_bytes() == score_bytes
+    assert not score_path.with_name(score_path.name + ".truncated").exists()
+
+
+def test_run_predict_isolates_single_bid_failure_and_cli_reports_partial_failure(
+    monkeypatch: Any, tmp_path: Path, capsys: Any
+) -> None:
+    from types import SimpleNamespace
+
+    from src.ml import core4_prospective as prospective
+
+    class _Bid:
+        def __init__(self, index: int) -> None:
+            self.bid_ntce_no = f"R26BK000{index}"
+            self.bid_ntce_ord = "00"
+            self.bid_ntce_nm = f"시험 공고 {index}"
+            self.category = "Servc"
+            self.bid_clse_dt = datetime(2026, 12, 24, 10, 0, 0)
+            self.openg_dt = datetime(2026, 12, 24, 11, 0, 0)
+            self.raw_data: dict[str, Any] = {}
+
+    loaded = {arm: {"metadata": {"model_sha256": f"hash-{arm}"}} for arm in prospective.ARMS}
+
+    def build_features(bid: Any, db: Any):
+        return ({"bid_index": float(bid.bid_ntce_no[-1])}, 1000.0, "fallback")
+
+    def predict_arms(loaded_map: Any, features: Any, floor: float):
+        if features.get("bid_index") == 2.0:
+            raise RuntimeError("second bid prediction failed")
+        return {arm: {"point": 90.0, "low": 87.0, "high": 95.0} for arm in prospective.ARMS}
+
+    monkeypatch.setattr(prospective, "load_arm_models", lambda root: loaded)
+    monkeypatch.setattr(
+        prospective,
+        "select_eligible_announcements",
+        lambda db, now: [_Bid(1), _Bid(2), _Bid(3)],
+    )
+    monkeypatch.setattr(prospective, "load_operational_model", lambda: (None, None))
+    monkeypatch.setattr(prospective, "_serve_fallback_features", build_features)
+    monkeypatch.setattr(prospective, "_floor_rate_from_bid", lambda bid, features: 87.0)
+    monkeypatch.setattr(prospective, "predict_all_arms", predict_arms)
+    monkeypatch.setattr(prospective, "missing_model_components", lambda root: [])
+
+    class _SessionContext:
+        def __enter__(self):
+            return SimpleNamespace()
+
+        def __exit__(self, *args: Any):
+            return False
+
+    monkeypatch.setattr(prospective, "_cli_session", lambda: _SessionContext())
+    data_dir = tmp_path / "cli_predict_data"
+    exit_code = prospective.main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--model-root",
+            str(tmp_path / "models"),
+            "predict",
+            "--now",
+            "2026-12-24T08:00:00+09:00",
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+
+    assert exit_code != 0
+    assert result["status"] != "ok"
+    assert result["predicted_count"] == 2
+    assert result["succeeded_count"] == 2
+    assert result["failed_count"] == 1
+    assert result["failures"][0]["bid_ntce_no"] == "R26BK0002"
+    assert result["failures"][0]["error_type"] == "RuntimeError"
+    saved = prospective.load_prediction_records(data_dir)
+    assert [row["bid_ntce_no"] for row in saved] == ["R26BK0001", "R26BK0003"]
+
+    def failing_connection(loaded_map: Any, features: Any, floor: float):
+        raise prospective.sqlalchemy_exc.OperationalError(
+            "SELECT 1", {}, RuntimeError("database connection lost")
+        )
+
+    monkeypatch.setattr(prospective, "predict_all_arms", failing_connection)
+    import pytest
+
+    with pytest.raises(prospective.sqlalchemy_exc.OperationalError):
+        prospective.run_predict(
+            SimpleNamespace(),
+            now=datetime(2026, 12, 24, 8, 0, 0),
+            model_root=tmp_path / "models",
+            data_dir=tmp_path / "fatal_data",
+            dry_run=True,
+        )
+
+
+def test_run_score_isolates_single_bid_failure_and_cli_reports_partial_failure(
+    monkeypatch: Any, tmp_path: Path, capsys: Any
+) -> None:
+    from types import SimpleNamespace
+
+    from src.ml import core4_prospective as prospective
+
+    def make_target(index: int) -> dict[str, Any]:
+        record = _record(no=f"R26BK000{index}", recorded_at="2026-12-24T07:17:00+09:00")
+        return {
+            "key": (record["bid_ntce_no"], record["bid_ntce_ord"]),
+            "record": record,
+            "actual_rate": 91.0,
+            "floor_rate": 87.0,
+            "opening_at": datetime(2026, 12, 24, 12, 0, 0),
+            "deadline_at": datetime(2026, 12, 24, 10, 0, 0),
+            "opening_changed": False,
+        }
+
+    targets = [make_target(1), make_target(2), make_target(3)]
+    monkeypatch.setattr(
+        prospective,
+        "collect_due_scoring_targets",
+        lambda db, grouped, scored_keys, now: [
+            target for target in targets if target["key"] not in scored_keys
+        ],
+    )
+    real_score_arm = prospective.score_arm_record
+
+    def flaky_score_arm(record: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        if record["bid_ntce_no"] == "R26BK0002":
+            raise ValueError("second bid scoring failed")
+        return real_score_arm(record, **kwargs)
+
+    monkeypatch.setattr(prospective, "score_arm_record", flaky_score_arm)
+
+    class _SessionContext:
+        def __enter__(self):
+            return SimpleNamespace()
+
+        def __exit__(self, *args: Any):
+            return False
+
+    monkeypatch.setattr(prospective, "_cli_session", lambda: _SessionContext())
+    data_dir = tmp_path / "cli_score_data"
+    prospective.append_predictions(
+        [
+            _record(no="R26BK0001", recorded_at="2026-12-24T07:17:00+09:00"),
+            _record(no="R26BK0002", recorded_at="2026-12-24T07:17:00+09:00"),
+            _record(no="R26BK0003", recorded_at="2026-12-24T07:17:00+09:00"),
+        ],
+        data_dir=data_dir,
+    )
+    exit_code = prospective.main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "score",
+            "--now",
+            "2026-12-24T13:00:00+09:00",
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+
+    assert exit_code != 0
+    assert result["status"] != "ok"
+    assert result["newly_scored"] == 2
+    assert result["succeeded_count"] == 2
+    assert result["failed_count"] == 1
+    assert result["failures"][0]["bid_ntce_no"] == "R26BK0002"
+    assert result["failures"][0]["error_type"] == "ValueError"
+    saved = prospective.load_scored_records(data_dir)
+    assert [row["bid_ntce_no"] for row in saved] == ["R26BK0001", "R26BK0003"]
+
+
+def test_scheduled_prospective_task_returns_counts_from_nonzero_cli_payload(
+    monkeypatch: Any,
+) -> None:
+    import asyncio
+
+    from src.tasks import scheduled_tasks
+
+    class _FakeProcess:
+        returncode = 1
+
+        async def communicate(self):
+            payload = {
+                "status": "partial_failure",
+                "succeeded_count": 2,
+                "failed_count": 1,
+                "failures": [
+                    {
+                        "bid_ntce_no": "R26BK0002",
+                        "bid_ntce_ord": "00",
+                        "error_type": "RuntimeError",
+                    }
+                ],
+            }
+            return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), b"partial")
+
+    async def fake_create_subprocess_exec(*args: Any, **kwargs: Any):
+        return _FakeProcess()
+
+    monkeypatch.setattr(
+        scheduled_tasks.asyncio, "create_subprocess_exec", fake_create_subprocess_exec
+    )
+    result = asyncio.run(scheduled_tasks._run_core4_prospective_cli("predict"))
+
+    assert result["status"] != "ok"
+    assert result["succeeded_count"] == 2
+    assert result["failed_count"] == 1
+    assert result["failures"][0]["bid_ntce_no"] == "R26BK0002"
+
+
+def test_collect_due_scoring_targets_picks_latest_opened_result_row(
+    isolated_db: Any,
+) -> None:
+    from decimal import Decimal
+
+    from src.app.models.bids import BidAnnouncement, BidResult
+    from src.ml import core4_prospective as prospective
+
+    notice = "20261224001"
+    isolated_db.add(
+        BidAnnouncement(
+            bid_ntce_no=notice,
+            bid_ntce_ord="001",
+            category="Servc",
+            bid_ntce_nm="용역 최신 개찰 결과 선택",
+            ntce_instt_nm="기관A",
+            dminstt_nm="기관A",
+            cntrct_mthd_nm="제한경쟁",
+            ntce_kind_nm="일반공고",
+            bid_methd_nm="전자입찰",
+            presmpt_prce=100_000_000,
+            base_amount=100_000_000,
+            bid_ntce_dt=datetime(2026, 12, 10, 10, 0, 0),
+            bid_clse_dt=datetime(2026, 12, 24, 10, 0, 0),
+            openg_dt=datetime(2026, 12, 24, 11, 0, 0),
+            raw_data={},
+        )
+    )
+    latest_time = datetime(2026, 12, 24, 12, 0, 0)
+    results = [
+        ("Servc", latest_time, Decimal("91.5")),
+        ("Cnstwk", datetime(2026, 12, 24, 11, 0, 0), Decimal("88.0")),
+        ("Thng", None, Decimal("99.0")),
+        ("Frgcpt", latest_time, Decimal("92.0")),
+    ]
+    for category, opened_at, rate in results:
+        isolated_db.add(
+            BidResult(
+                bid_ntce_no=notice,
+                bid_ntce_ord="001",
+                category=category,
+                bid_ntce_nm="용역 최신 개찰 결과 선택",
+                dminstt_nm="기관A",
+                rl_openg_dt=opened_at,
+                sucsf_bid_amt=90_000_000,
+                sucsf_bid_rate=rate,
+                raw_data={},
+            )
+        )
+    isolated_db.commit()
+
+    record = _record(recorded_at="2026-12-24T07:17:00+09:00")
+    record["bid_ntce_no"] = notice
+    record["bid_ntce_ord"] = "001"
+    grouped = {(notice, "001"): [record]}
+    targets = prospective.collect_due_scoring_targets(
+        isolated_db,
+        grouped,
+        set(),
+        datetime(2026, 12, 24, 13, 0, 0),
+    )
+
+    assert len(targets) == 1
+    assert targets[0]["actual_rate"] == 92.0
+    assert targets[0]["opening_at"] == latest_time
+    assert targets[0]["opening_changed"] is True
