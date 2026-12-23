@@ -199,10 +199,12 @@ def attach_announcement_history(df: pd.DataFrame) -> pd.DataFrame:
     ]
     repeat = _repeat_arrays(t_source, t_target, rate, repeat_keys)
     out = df.copy()
-    out["inst_hist_rate"] = hist
-    out["inst_sample_cnt"] = count
-    out["inst_ewm_rate"] = ewm
-    for column, values in repeat.items():
+    institution_values = {
+        "inst_hist_rate": hist,
+        "inst_sample_cnt": count,
+        "inst_ewm_rate": ewm,
+    }
+    for column, values in {**institution_values, **repeat}.items():
         out[column] = values
     return out
 
