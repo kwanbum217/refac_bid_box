@@ -40,7 +40,7 @@
 | --- | ---: | ---: | ---: |
 | 30,000 | 402 | 305 | 24.1% |
 | 100,000 | 688 | 451 | 34.4% |
-| 300,000 | 1,424 | 코디네이터 재측정 예정 | - |
+| 300,000 | 1,424 | 755 | 47.0% |
 
 100,000 행 단계 추적(최적화 전): 시작 452 -> `attach_institution_history` 뒤 559
 (도중 692) -> `attach_repeat_history` 뒤 828 (도중 898, 전체 최고)
@@ -50,9 +50,27 @@
 
 실데이터 948,725행 전체에서 두 이력 함수의 결과는 이전과 완전히 같았고
 (`assert_frame_equal`, `check_exact`), 실행 시간은 291초에서 24초로 줄었습니다.
-300,000 행 리눅스 최고 메모리는 코디네이터가 곧 알려 줍니다.
+300,000 행 리눅스 최고 메모리는 수정 후 755MB 로, 1,424MB 에서 47.0% 줄었습니다.
 
-### 3.2 `tracemalloc` 합성 표본 비교 (이전 구현 대비, OS 독립)
+### 3.2 실데이터 948,725행 리눅스 실측
+
+2026-12-24 `main` 476d69d8, 리눅스 운영 이미지, 실데이터 948,725행, 5폴드 기준입니다.
+
+| 설정 | 이전 코드 MB | 수정 후 MB |
+| --- | ---: | ---: |
+| 운영 하이퍼파라미터 | 약 4,900 (추정) | 3,812 |
+| 학습 반복 8회 | 미측정 | 2,735 |
+
+운영 설정 최고 상주 메모리 3,812MB 는 CatBoost 전량 재적합에서 나왔고, 전체 실행은
+206초였습니다. 상한 3,584MB 컨테이너에서는 이 최고점 때문에 종료 코드 137 로
+죽었습니다. 이전 코드의 948,725행 실측은 없고 약 4.9GB 는 추정입니다.
+
+측정 범위에는 DB 적재 단계가 들어 있지 않습니다. 300,000행 합성 표본과 948,725행
+실데이터 수치 모두 학습·평가 경로의 최고 상주 메모리이며, 이번 CatBoost 단계 변경
+뒤의 리눅스 최고 메모리는 코디네이터가 다시 잽니다. macOS RSS 는 메모리 압축 때문에
+근거로 쓰지 않습니다.
+
+### 3.3 `tracemalloc` 합성 표본 비교 (이전 구현 대비, OS 독립)
 
 `tests/test_history_memory_20261224.py` 의 이전 구현 복사본과 같은 합성 표본으로
 측정한 최고 추적 메모리 증가분입니다.
@@ -63,6 +81,9 @@
 | `attach_institution_history` | 300,000 | 78.96 | 37.83 | 52.1% |
 | `attach_repeat_history` | 100,000 | 33.11 | 12.87 | 61.1% |
 | `attach_repeat_history` | 300,000 | 101.11 | 38.43 | 62.0% |
+
+CatBoost 학습·예측 입력 준비의 `tracemalloc` 최고값 비교는
+`tests/test_catboost_memory_20261224.py` 가 이전 구현 복사본과 함께 측정합니다.
 
 실행 시간(같은 합성 표본, 초): 기관 이력 100,000 행 0.156 -> 0.053,
 300,000 행 0.212 -> 0.076; 재발주 이력 100,000 행 0.339 -> 0.289,
@@ -146,6 +167,17 @@ macOS 에서 측정한 이전 3.1/3.2/3.3 표의 36~42% RSS 감소율과 4.7GB �
 - 개찰일 안정 정렬 순서 계산(`_time_sort_order`)은 `institution_history.py` 한 곳에
   두고 `repeat_history.py` 가 가져다 씁니다.
 
+### 4.4 CatBoost 입력 프레임 (`prepare_catboost_frame`)
+
+- `_train_catboost` 와 `_CatBoostFrameAdapter.predict` 는 프레임 전체를 깊은 복사한
+  뒤 모든 범주형 열을 `astype(str)` 로 바꾸지 않습니다. 문자열 수준만 가진 범주형
+  열은 CatBoost 가 범주형 dtype 을 그대로 읽으므로 원본 프레임을 그대로 넘깁니다.
+- 문자열 수준이 아닌 범주형 열이나 범주형이 아닌 `cat_features` 열만 얕은 사본에서
+  `astype(str)` 로 바꿉니다. 호출자 프레임과 나머지 열 배열은 바꾸지 않습니다.
+- 이전 구현이 저장한 CatBoost 어댑터는 같은 `model`·`cat_features` 상태를 그대로
+  가지므로 새 `predict` 가 이전과 같은 예측을 냅니다. 학습 설정과 저장 형식은
+  바꾸지 않았습니다.
+
 ---
 
 ## 5. 동작 보존 확인
@@ -189,6 +221,10 @@ macOS 에서 측정한 이전 3.1/3.2/3.3 표의 36~42% RSS 감소율과 4.7GB �
   표본의 `tracemalloc` 최고값을 이전 구현과 비교해 30% 이상 낮아야 합니다
   (고정 MB 문턱 제거).
 - 기존 `tests/test_trainer_memory.py` 의 시험들은 수정하지 않았습니다.
+- `tests/test_catboost_memory_20261224.py` 는 범주형·결측·정수 범주 표본에서 이전
+  전체 복사 경로와 새 CatBoost 예측이 완전히 같음, 이전 클래스 구조로 저장한
+  어댑터의 로드·예측 일치, 호출자 프레임 비변경, CatBoost 학습·예측 입력 준비의
+  `tracemalloc` 최고 메모리 감소를 단언합니다.
 
 ---
 
@@ -198,5 +234,6 @@ macOS 에서 측정한 이전 3.1/3.2/3.3 표의 36~42% RSS 감소율과 4.7GB �
 uv run pytest tests/test_history_memory_20261224.py
 uv run pytest tests/test_institution_history.py tests/test_repeat_history.py
 uv run pytest tests/test_retrain_memory_peak_20261224.py
+uv run pytest tests/test_catboost_memory_20261224.py
 uv run python tests/retrain_memory_probe.py --rows 240000 --mode dataset
 ```

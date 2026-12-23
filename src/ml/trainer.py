@@ -62,7 +62,11 @@ from src.ml.training_config import (
     model_name_for_category,
     training_features_for_category,
 )
-from src.ml.training_frames import ATTACH_INPUT_COLUMNS, FEATURE_CHUNK_ROWS
+from src.ml.training_frames import (
+    ATTACH_INPUT_COLUMNS,
+    FEATURE_CHUNK_ROWS,
+    prepare_catboost_frame,
+)
 from src.ml.validate_model import evaluate_model_performance
 
 __all__ = [
@@ -233,13 +237,11 @@ def _train_catboost(
     params.update(hyperparams or {})
 
     # CatBoost 는 범주형 컬럼에 결측을 허용하지 않습니다. features.py 가
-    # MISSING_CATEGORY 로 채워 주지만 문자열로 넘겨야 코드 해석이 어긋나지 않습니다.
+    # MISSING_CATEGORY 로 채운 문자열 범주형은 그대로 넘기고, 문자열 수준이
+    # 아닌 범주형 열만 문자열로 바꿉니다.
     cat_features = _present_categoricals(X_train)
-    train_frame = X_train.copy()
-    valid_frame = X_valid.copy()
-    for column in cat_features:
-        train_frame[column] = train_frame[column].astype(str)
-        valid_frame[column] = valid_frame[column].astype(str)
+    train_frame = prepare_catboost_frame(X_train, cat_features)
+    valid_frame = prepare_catboost_frame(X_valid, cat_features)
 
     model = CatBoostRegressor(**params)
     model.fit(
@@ -253,16 +255,14 @@ def _train_catboost(
 
 
 class _CatBoostFrameAdapter:
-    """범주형을 문자열로 되돌려 예측합니다. 학습 때와 표현을 맞춰야 합니다."""
+    """범주형 표현을 맞춰 예측합니다. 학습 때와 같은 CatBoost 입력을 씁니다."""
 
     def __init__(self, model: Any, cat_features: list[str]):
         self.model = model
         self.cat_features = cat_features
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        frame = X.copy()
-        for column in self.cat_features:
-            frame[column] = frame[column].astype(str)
+        frame = prepare_catboost_frame(X, self.cat_features)
         return np.asarray(self.model.predict(frame))
 
 
