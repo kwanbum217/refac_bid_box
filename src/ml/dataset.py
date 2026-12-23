@@ -150,6 +150,83 @@ def _normalized_ord():
     return func.substr(literal("000").concat(BidResult.bid_ntce_ord), -3, 3)
 
 
+_COMPACT_NUMERIC_COLUMNS = (
+    "presmpt_prce",
+    "base_amount",
+    "sucsf_bid_amt",
+    "winning_rate",
+    "lwlt_rate",
+    "tech_ablt_evl_rt",
+    "bid_prce_evl_rt",
+    "tot_prdprc_num",
+    "drwt_prdprc_num",
+)
+_COMPACT_DATETIME_COLUMNS = ("bid_ntce_dt", "bid_clse_dt", "openg_dt")
+
+
+def _read_training_frame_compact(
+    db_session: Session,
+    stmt: Any,
+    columns: list[str],
+    *,
+    chunk_size: int = 50_000,
+) -> pd.DataFrame:
+    """서버 커서 행을 묶음 DataFrame 으로 바로 접어 문자열·숫자 메모리를 줄입니다."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size 는 1 이상이어야 합니다.")
+    streamed = db_session.execute(stmt.execution_options(stream_results=True))
+    frames: list[pd.DataFrame] = []
+    buffers: dict[str, list[Any]] = {column: [] for column in columns}
+    buffered = 0
+    result_keys = list(streamed.keys())
+    positional = result_keys == columns
+
+    def _flush() -> None:
+        nonlocal buffered
+        if buffered == 0:
+            return
+        chunk = pd.DataFrame(buffers, columns=columns)
+        for column in _COMPACT_NUMERIC_COLUMNS:
+            if column in chunk.columns:
+                chunk[column] = pd.to_numeric(chunk[column], errors="coerce")
+        for column in _COMPACT_DATETIME_COLUMNS:
+            if column in chunk.columns:
+                chunk[column] = pd.to_datetime(chunk[column], errors="coerce")
+        for column in columns:
+            if (
+                column in chunk.columns
+                and column not in _COMPACT_NUMERIC_COLUMNS + _COMPACT_DATETIME_COLUMNS
+            ):
+                chunk[column] = chunk[column].astype("category")
+        frames.append(chunk)
+        for values in buffers.values():
+            values.clear()
+        buffered = 0
+
+    try:
+        if positional:
+            for row in streamed:
+                for index, column in enumerate(columns):
+                    buffers[column].append(row[index])
+                buffered += 1
+                if buffered >= chunk_size:
+                    _flush()
+        else:
+            for row in streamed:
+                mapping = row._mapping
+                for column in columns:
+                    buffers[column].append(mapping.get(column))
+                buffered += 1
+                if buffered >= chunk_size:
+                    _flush()
+        _flush()
+    finally:
+        streamed.close()
+    if not frames:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(frames, ignore_index=True)
+
+
 def build_training_dataset(
     db_session: Session,
     category_code: str,
@@ -160,6 +237,8 @@ def build_training_dataset(
     start_at: datetime | str | None = None,
     end_at: datetime | str | None = None,
     persist: bool = True,
+    compact: bool = False,
+    chunk_size: int = 50_000,
 ) -> pd.DataFrame:
     """DB 조인 및 정제를 거친 학습 데이터셋을 만들고 parquet 으로 캐싱합니다.
 
@@ -245,8 +324,16 @@ def build_training_dataset(
     else:
         stmt = stmt.order_by(BidResult.rl_openg_dt.asc())
 
-    rows = db_session.execute(stmt).mappings().all()
-    df = pd.DataFrame([dict(row) for row in rows], columns=list(TRAINING_COLUMNS))
+    columns = list(TRAINING_COLUMNS)
+    # 전체 이력(약 95만행)을 RowMapping 목록과 dict 목록으로 두 번 복제하면
+    # 적재 피크가 4GB 를 넘고 오래 걸립니다. 서버 커서로 흘리며 같은 열 계약과
+    # 순서를 유지하고, compact 경로는 묶음마다 자료형을 줄여 피크를 낮춥니다.
+    if compact:
+        df = _read_training_frame_compact(db_session, stmt, columns, chunk_size=chunk_size)
+    else:
+        # 기존 주간 재학습 경로는 동작을 바꾸지 않도록 원래 두 줄을 유지합니다.
+        rows = db_session.execute(stmt).mappings().all()
+        df = pd.DataFrame([dict(row) for row in rows], columns=list(TRAINING_COLUMNS))
 
     if df.empty:
         logger.warning(

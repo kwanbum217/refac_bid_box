@@ -29,9 +29,7 @@ from src.ml.promotion import publish_live
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MODEL_ID = "servc_core4_floor_v1"
 DEFAULT_MODEL_FILES_DIR = PROJECT_ROOT / "data" / "model_files"
-DEFAULT_FRAME_PATH = PROJECT_ROOT / ".cache" / "exp" / "positive_excess" / "frame_step1_v1.parquet"
-DEFAULT_DATASET_PATH = PROJECT_ROOT / ".cache" / "exp" / "dataset_Servc.parquet"
-DEFAULT_WORK_ROOT = PROJECT_ROOT / ".cache" / "exp" / "core4_floor_retrain"
+WORK_DIR_NAME = ".work"
 
 PENDING_MARKER_NAME = ".pending_retrain.json"
 STATE_MARKER_NAME = ".retrain_state.json"
@@ -109,8 +107,11 @@ def select_comparison_records(
         opened = _opened_at(record)
         if opened is None or opened <= cutoff_ts:
             continue
+        raw_bid_id = record.get("bid_id")
+        if raw_bid_id is None:
+            continue
         try:
-            bid_id = int(record.get("bid_id"))
+            bid_id = int(str(raw_bid_id))
         except (TypeError, ValueError):
             continue
         if bid_id in excluded:
@@ -241,8 +242,8 @@ def _default_trainer(
     *,
     slot_dir: Path,
     training_cutoff: pd.Timestamp,
-    frame_path: Path | None = None,
-    dataset_path: Path | None = None,
+    session: Any,
+    frame_builder: Callable[..., pd.DataFrame] | None = None,
     train_output_root: Path | None = None,
     **_kwargs: Any,
 ) -> dict[str, Any]:
@@ -252,14 +253,22 @@ def _default_trainer(
         sys.path.insert(0, str(PROJECT_ROOT))
     from scripts.train_servc_core4_floor_model import train
 
-    output_root = Path(train_output_root) if train_output_root else DEFAULT_WORK_ROOT / "training"
+    if frame_builder is None:
+        from src.ml.core4_floor_frame import build_live_training_frame
+
+        frame_builder = build_live_training_frame
+    frame = frame_builder(session)
+    output_root = (
+        Path(train_output_root)
+        if train_output_root is not None
+        else Path(slot_dir) / WORK_DIR_NAME / "training"
+    )
     tag = f"retrain_{training_cutoff.strftime('%Y%m%d_%H%M%S')}"
     return train(
         train_end_value=training_cutoff.isoformat(sep=" "),
         tag=tag,
         output_root=output_root,
-        frame_path=Path(frame_path) if frame_path is not None else DEFAULT_FRAME_PATH,
-        dataset_path=Path(dataset_path) if dataset_path is not None else DEFAULT_DATASET_PATH,
+        frame=frame,
         slot_dir=Path(slot_dir),
         write_live=False,
     )
@@ -407,7 +416,7 @@ def collect_comparison_records(
     if not staged_targets:
         return {"records": [], "summary": summary}
 
-    work_root = DEFAULT_WORK_ROOT / "compare_tmp" / uuid.uuid4().hex[:10]
+    work_root = Path(slot_dir) / WORK_DIR_NAME / "compare_tmp" / uuid.uuid4().hex[:10]
     work_root.mkdir(parents=True, exist_ok=True)
     base_predictions: dict[int, dict[str, Any]] = {}
     candidate_predictions: dict[int, dict[str, Any]] = {}
@@ -664,8 +673,7 @@ def run_core4_floor_retrain(
     trainer: Callable[..., Mapping[str, Any]] | None = None,
     collector: Callable[..., Mapping[str, Any] | list[dict[str, Any]]] | None = None,
     post_promotion_probe: Callable[..., Mapping[str, Any]] | None = None,
-    frame_path: Path | str | None = None,
-    dataset_path: Path | str | None = None,
+    frame_builder: Callable[..., pd.DataFrame] | None = None,
     train_output_root: Path | str | None = None,
     audit_path: Path | str | None = None,
     force_train: bool = False,
@@ -694,13 +702,11 @@ def run_core4_floor_retrain(
             trainer_fn(
                 slot_dir=slot,
                 training_cutoff=training_cutoff,
-                frame_path=Path(frame_path) if frame_path is not None else DEFAULT_FRAME_PATH,
-                dataset_path=Path(dataset_path)
-                if dataset_path is not None
-                else DEFAULT_DATASET_PATH,
+                session=session,
+                frame_builder=frame_builder,
                 train_output_root=Path(train_output_root)
                 if train_output_root is not None
-                else DEFAULT_WORK_ROOT / "training",
+                else slot / WORK_DIR_NAME / "training",
             )
         )
         version = str(trained.get("version") or "")

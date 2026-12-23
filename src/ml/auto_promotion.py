@@ -2511,9 +2511,13 @@ def _core4_gate_row(record: Mapping[str, Any]) -> dict[str, Any] | None:
     candidate = record.get("new") if record.get("new") is not None else record.get("candidate")
     if not isinstance(base, Mapping) or not isinstance(candidate, Mapping):
         return None
+    actual_raw = record.get("actual")
+    floor_raw = record.get("floor_rate")
+    if actual_raw is None or floor_raw is None:
+        return None
     try:
-        actual = float(record.get("actual"))
-        floor = float(record.get("floor_rate"))
+        actual = float(actual_raw)
+        floor = float(floor_raw)
     except (TypeError, ValueError):
         return None
     if not math.isfinite(actual) or not math.isfinite(floor) or floor <= 0.0:
@@ -2524,7 +2528,14 @@ def _core4_gate_row(record: Mapping[str, Any]) -> dict[str, Any] | None:
     base_high = _finite_response_number(base, ("rate_high", "high"))
     new_low = _finite_response_number(candidate, ("rate_low", "low"))
     new_high = _finite_response_number(candidate, ("rate_high", "high"))
-    if None in (base_pred, new_pred, base_low, base_high, new_low, new_high):
+    if (
+        base_pred is None
+        or new_pred is None
+        or base_low is None
+        or base_high is None
+        or new_low is None
+        or new_high is None
+    ):
         return None
     if base_high < base_low or new_high < new_low:
         return None

@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,8 +27,8 @@ import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-if str(PROJECT_ROOT) not in os.sys.path:
-    os.sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / ".cache" / "exp" / "core4_floor_model"
 DEFAULT_FRAME_PATH = PROJECT_ROOT / ".cache" / "exp" / "positive_excess" / "frame_step1_v1.parquet"
@@ -241,15 +242,22 @@ def train(
     train_end_value: str,
     tag: str,
     output_root: Path,
-    frame_path: Path | None = None,
-    dataset_path: Path | None = None,
+    frame: pd.DataFrame | None = None,
     slot_dir: Path | None = None,
     write_live: bool = True,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     _nice_ten()
     train_end = _parse_train_end(train_end_value)
-    frame = _load_training_frame(frame_path, dataset_path)
+    if frame is None:
+        from src.app.core.db import SessionLocal
+        from src.ml.core4_floor_frame import build_live_training_frame
+
+        session = SessionLocal()
+        try:
+            frame = build_live_training_frame(session)
+        finally:
+            session.close()
     selected = _select_rows(frame, train_end)
     if len(selected) < 1000:
         raise RuntimeError(f"학습 행이 너무 적습니다: {len(selected)}")

@@ -511,3 +511,296 @@ def test_existing_auto_promotion_gate_still_holds_insufficient_samples():
 
     verdict = evaluate_promotion_gate(empty_paired_frame())
     assert verdict["status"] == "held"
+
+
+def test_live_training_frame_reads_latest_db_result_and_any4(isolated_db):
+    from datetime import datetime
+    from decimal import Decimal
+
+    import pandas as pd
+
+    from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
+    from src.app.models.bids import BidAnnouncement, BidResult
+    from src.ml.core4_floor_frame import build_live_training_frame
+    from src.ml.training_config import training_features_for_category
+
+    def add_bid(notice: str, opened_at: datetime, license_code: str | None) -> None:
+        announcement = BidAnnouncement(
+            bid_ntce_no=notice,
+            bid_ntce_ord="001",
+            category="Servc",
+            bid_ntce_nm=f"용역 {notice}",
+            ntce_instt_nm="기관A",
+            dminstt_nm="기관A",
+            cntrct_mthd_nm="제한경쟁",
+            ntce_kind_nm="일반공고",
+            bid_methd_nm="전자입찰",
+            presmpt_prce=100_000_000,
+            base_amount=100_000_000,
+            bid_ntce_dt=opened_at - timedelta(days=14),
+            bid_clse_dt=opened_at - timedelta(days=1),
+            openg_dt=opened_at,
+            raw_data={
+                "sucsfbidLwltRate": "88.0",
+                "sucsfbidMthdNm": "적격심사",
+                "prearngPrceDcsnMthdNm": "단일예가",
+                "srvceDivNm": "일반용역",
+                "intrbidYn": "N",
+                "ppswGnrlSrvceYn": "Y",
+            },
+        )
+        result = BidResult(
+            bid_ntce_no=notice,
+            bid_ntce_ord="001",
+            category="Servc",
+            bid_ntce_nm=f"용역 {notice}",
+            dminstt_nm="기관A",
+            rl_openg_dt=opened_at,
+            sucsf_bid_amt=90_000_000,
+            sucsf_bid_rate=Decimal("90.0"),
+            raw_data={"sucsfbidLwltRate": "88.0"},
+        )
+        isolated_db.add_all([announcement, result])
+        if license_code is not None:
+            isolated_db.add(
+                BidAnnouncementLicenseLimit(
+                    bid_ntce_no=notice,
+                    bid_ntce_ord="001",
+                    lmt_grp_no="1",
+                    lmt_sno="1",
+                    lcns_lmt_nm=license_code,
+                )
+            )
+
+    old_time = datetime(2026, 12, 20, 10, 0)
+    latest_time = datetime(2026, 12, 23, 17, 0)
+    add_bid("20261220001", old_time, None)
+    add_bid("20261223001", latest_time, "/1172")
+    isolated_db.commit()
+
+    frame = build_live_training_frame(isolated_db, feature_batch_size=1, flag_window_days=2)
+
+    features = training_features_for_category("Servc")
+    assert len(features) == 35
+    assert all(column in frame.columns for column in features)
+    assert set(frame["bid_ntce_no"]) == {"20261220001", "20261223001"}
+    assert frame["openg_dt"].max() == pd.Timestamp(latest_time)
+    latest = frame[frame["bid_ntce_no"] == "20261223001"].iloc[0]
+    old = frame[frame["bid_ntce_no"] == "20261220001"].iloc[0]
+    assert bool(latest["any4"]) is True
+    assert bool(latest["dispatch"]) is True
+    assert bool(latest["security"]) is False
+    assert bool(old["any4"]) is False
+    assert float(latest["winning_rate"]) == 90.0
+    assert float(latest["raw_lwlt"]) == 88.0
+    assert latest["family"] == "적격심사"
+    assert float(latest["log_price"]) > 0.0
+
+
+def test_default_retrain_builds_live_frame_without_cache_files(tmp_path, monkeypatch):
+    from src.ml import core4_floor_frame, core4_floor_retrain
+    from src.ml.core4_floor_retrain import run_core4_floor_retrain
+
+    slot = _make_slot(tmp_path)
+    cutoff = datetime(2026, 12, 23, 8, 30, tzinfo=UTC)
+    built = {"called": 0, "train": {}}
+    frame = __import__("pandas").DataFrame({"openg_dt": [cutoff.replace(tzinfo=None)]})
+    script_module = __import__("scripts.train_servc_core4_floor_model", fromlist=["train"])
+
+    def fake_build(session, **_kwargs):
+        built["called"] += 1
+        assert session is not None
+        return frame
+
+    def fake_train(**kwargs):
+        built["train"] = kwargs
+        gen = _write_generation(Path(kwargs["slot_dir"]), "v_live_built", kwargs["train_end_value"])
+        return {
+            "version": "v_live_built",
+            "generation_dir": gen,
+            "training_rows": len(kwargs["frame"]),
+        }
+
+    monkeypatch.setattr(core4_floor_frame, "build_live_training_frame", fake_build)
+    monkeypatch.setattr(script_module, "train", fake_train)
+    result = run_core4_floor_retrain(
+        slot_dir=slot,
+        enabled=True,
+        now=cutoff,
+        session=object(),
+        collector=lambda **_kwargs: {"records": [], "summary": {"target_count": 0}},
+    )
+
+    assert result["status"] == "wait"
+    assert built["called"] == 1
+    assert built["train"]["frame"] is frame
+    assert "frame_path" not in built["train"]
+    assert "dataset_path" not in built["train"]
+    assert not (tmp_path / ".cache" / "exp").exists()
+    assert core4_floor_retrain.WORK_DIR_NAME == ".work"
+
+
+def test_slot_runtime_state_is_gitignored_without_repo_git_directory(tmp_path):
+    import shutil
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+    shutil.copyfile(root / ".gitignore", tmp_path / ".gitignore")
+    subprocess.run([git_bin, "init", "-q", str(tmp_path)], check=True)  # noqa: S603
+    ignored_paths = [
+        "data/model_files/servc_core4_floor_v1/.pending_retrain.json",
+        "data/model_files/servc_core4_floor_v1/.retrain_state.json",
+        "data/model_files/servc_core4_floor_v1/.last_promotion.json",
+        "data/model_files/servc_core4_floor_v1/.rejected_generations/v1/model.bin",
+        "data/model_files/servc_core4_floor_v1/.backups/servc_core4_floor_v1/metadata.json",
+        "data/model_files/servc_core4_floor_v1/.work/training/summary.json",
+    ]
+    for relative in ignored_paths:
+        result = subprocess.run(  # noqa: S603
+            [
+                git_bin,
+                "-c",
+                "core.excludesFile=",
+                "check-ignore",
+                "-q",
+                relative,
+            ],
+            cwd=tmp_path,
+            check=False,
+        )
+        assert result.returncode == 0, f"{relative} 가 .gitignore 에 없습니다"
+
+
+def test_compact_dataset_matches_default_rows_order_values_and_35_features(
+    isolated_db, monkeypatch
+):
+    from datetime import datetime
+    from decimal import Decimal
+
+    import numpy as np
+    import pandas as pd
+
+    from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
+    from src.app.models.bids import BidAnnouncement, BidResult
+    from src.ml import dataset as dataset_module
+    from src.ml.core4_floor_frame import build_live_training_frame
+    from src.ml.training_config import training_features_for_category
+
+    def add_bid(
+        notice: str, opened_at: datetime, license_code: str | None, rate: Decimal | None
+    ) -> None:
+        isolated_db.add(
+            BidAnnouncement(
+                bid_ntce_no=notice,
+                bid_ntce_ord="001",
+                category="Servc",
+                bid_ntce_nm=f"용역 {notice}",
+                ntce_instt_nm="기관A",
+                dminstt_nm="기관A" if notice != "20261223002" else None,
+                cntrct_mthd_nm="제한경쟁" if notice != "20261223002" else None,
+                ntce_kind_nm="일반공고",
+                bid_methd_nm="전자입찰",
+                presmpt_prce=100_000_000,
+                base_amount=100_000_000,
+                bid_ntce_dt=opened_at - timedelta(days=14),
+                bid_clse_dt=opened_at - timedelta(days=1),
+                openg_dt=opened_at,
+                raw_data={
+                    "sucsfbidLwltRate": "88.0" if notice != "20261223002" else None,
+                    "sucsfbidMthdNm": "적격심사" if notice != "20261223002" else None,
+                    "prearngPrceDcsnMthdNm": "단일예가",
+                    "srvceDivNm": "일반용역",
+                    "intrbidYn": "N",
+                    "ppswGnrlSrvceYn": "Y",
+                },
+            )
+        )
+        isolated_db.add(
+            BidResult(
+                bid_ntce_no=notice,
+                bid_ntce_ord="001",
+                category="Servc",
+                bid_ntce_nm=f"용역 {notice}",
+                dminstt_nm="기관A" if notice != "20261223002" else None,
+                rl_openg_dt=opened_at,
+                sucsf_bid_amt=90_000_000,
+                sucsf_bid_rate=rate,
+                raw_data={},
+            )
+        )
+        if license_code is not None:
+            isolated_db.add(
+                BidAnnouncementLicenseLimit(
+                    bid_ntce_no=notice,
+                    bid_ntce_ord="001",
+                    lmt_grp_no="1",
+                    lmt_sno="1",
+                    lcns_lmt_nm=license_code,
+                )
+            )
+
+    add_bid("20261220001", datetime(2026, 12, 20, 10, 0), None, Decimal("90.0"))
+    add_bid("20261220002", datetime(2026, 12, 20, 11, 0), "/1172", Decimal("91.0"))
+    add_bid("20261223001", datetime(2026, 12, 23, 17, 0), "/1172", Decimal("92.0"))
+    add_bid("20261223002", datetime(2026, 12, 23, 18, 0), None, Decimal("89.0"))
+    isolated_db.commit()
+
+    default_df = dataset_module.build_training_dataset(
+        isolated_db, category_code="Servc", persist=False
+    )
+    compact_df = dataset_module.build_training_dataset(
+        isolated_db,
+        category_code="Servc",
+        persist=False,
+        compact=True,
+        chunk_size=2,
+    )
+
+    assert list(default_df.columns) == list(compact_df.columns)
+    assert len(default_df) == len(compact_df) == 4
+    for column in default_df.columns:
+        left = default_df[column].tolist()
+        right = compact_df[column].tolist()
+        for a, b in zip(left, right, strict=True):
+            a_missing = a is None or (isinstance(a, float) and np.isnan(a)) or pd.isna(a)
+            b_missing = b is None or (isinstance(b, float) and np.isnan(b)) or pd.isna(b)
+            if a_missing or b_missing:
+                assert a_missing, f"{column}: {a!r} vs {b!r}"
+                assert b_missing, f"{column}: {a!r} vs {b!r}"
+            elif isinstance(a, (int, float, Decimal)) and isinstance(b, (int, float, Decimal)):
+                assert float(a) == float(b), f"{column}: {a!r} vs {b!r}"
+            else:
+                assert str(a) == str(b), f"{column}: {a!r} vs {b!r}"
+
+    # 같은 입력에서 기본 경로와 compact 경로의 최종 특징 35개가 같은지 확인합니다.
+    original = dataset_module.build_training_dataset
+
+    def legacy_loader(*args, **kwargs):
+        kwargs["compact"] = False
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, "build_training_dataset", legacy_loader)
+    # core4_floor_frame 은 함수 안에서 dataset 모듈 함수를 import 하므로 속성을 패치합니다.
+    frame_legacy = build_live_training_frame(isolated_db, feature_batch_size=2, flag_window_days=2)
+    monkeypatch.setattr(dataset_module, "build_training_dataset", original)
+    # compact 경로는 함수가 명시적으로 compact=True 를 넘기므로 기본 함수 그대로 실행됩니다.
+    frame_compact = build_live_training_frame(isolated_db, feature_batch_size=2, flag_window_days=2)
+
+    features = training_features_for_category("Servc")
+    assert len(features) == 35
+    assert frame_legacy["bid_ntce_no"].tolist() == frame_compact["bid_ntce_no"].tolist()
+    for column in features:
+        left = frame_legacy[column].astype(object).tolist()
+        right = frame_compact[column].astype(object).tolist()
+        for a, b in zip(left, right, strict=True):
+            a_missing = a is None or pd.isna(a)
+            b_missing = b is None or pd.isna(b)
+            if a_missing or b_missing:
+                assert a_missing, f"{column}: {a!r} vs {b!r}"
+                assert b_missing, f"{column}: {a!r} vs {b!r}"
+            elif isinstance(a, (int, float, np.number)) and isinstance(b, (int, float, np.number)):
+                assert float(a) == float(b), f"{column}: {a!r} vs {b!r}"
+            else:
+                assert str(a) == str(b), f"{column}: {a!r} vs {b!r}"
