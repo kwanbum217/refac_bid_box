@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -4672,3 +4673,75 @@ async def core4_floor_retrain_task(ctx: dict[str, Any]) -> dict[str, Any]:
         finally:
             if claim.acquired and claim.token:
                 release_schedule_claim(key=CORE4_FLOOR_RETRAIN_CLAIM_KEY, token=claim.token)
+
+
+# ---------------------------------------------------------------------------
+# 4개 업종 학습 범위 비교: 개찰 전 예측 저장과 개찰 뒤 자동 채점
+# ---------------------------------------------------------------------------
+CORE4_PROSPECTIVE_PREDICT_TASK_NAME = "core4_prospective_predict_task"
+CORE4_PROSPECTIVE_SCORE_TASK_NAME = "core4_prospective_score_task"
+CORE4_PROSPECTIVE_MODULE = "src.ml.core4_prospective"
+CORE4_PROSPECTIVE_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS = 3600
+
+
+async def _run_core4_prospective_cli(subcommand: str) -> dict[str, Any]:
+    """비교 실험은 별도 프로세스에서 돌려 서빙 프로세스 전역 상태를 건드리지 않는다."""
+    args = [sys.executable, "-m", CORE4_PROSPECTIVE_MODULE, subcommand]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(CORE4_PROSPECTIVE_PROJECT_ROOT),
+        )
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                process.communicate(),
+                timeout=CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            process.kill()
+            await process.communicate()
+            logger.error("코어4 비교 실험 %s 작업이 제한 시간을 넘어 종료되었습니다.", subcommand)
+            return {"status": "failed", "reason": "timeout", "command": subcommand}
+    except Exception as exc:
+        logger.exception("코어4 비교 실험 %s 작업 실행 실패", subcommand)
+        return {"status": "failed", **safe_error(exc), "command": subcommand}
+
+    stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    if process.returncode != 0:
+        logger.error(
+            "코어4 비교 실험 %s 작업 실패 (code=%s): %s",
+            subcommand,
+            process.returncode,
+            stderr_text[-1000:],
+        )
+        return {
+            "status": "failed",
+            "reason": "nonzero_exit",
+            "returncode": process.returncode,
+            "command": subcommand,
+            "stderr": stderr_text[-1000:],
+        }
+    try:
+        payload = json.loads(stdout_text) if stdout_text else {}
+    except json.JSONDecodeError:
+        payload = {"stdout": stdout_text[-1000:]}
+    if isinstance(payload, dict):
+        payload.setdefault("status", "ok")
+        return payload
+    return {"status": "ok", "result": payload}
+
+
+@traced_worker_task
+async def core4_prospective_predict_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 07:17 KST, 아직 마감·개찰 전인 대상 공고에 세 예측을 저장합니다."""
+    return await _run_core4_prospective_cli("predict")
+
+
+@traced_worker_task
+async def core4_prospective_score_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 07:47 KST, 개찰 결과가 생긴 예측 기록을 자동 채점합니다."""
+    return await _run_core4_prospective_cli("score")
