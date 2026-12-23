@@ -3166,6 +3166,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/servc_win_outcome_experiments_20261223.md
+  date: '2026-12-23'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/session_git_ci_verify_20260918.md
   date: '2026-09-18'
   topic: 품질·CI
