@@ -286,3 +286,6 @@ docs/orca/
 # Claude Code: per-machine settings (may contain provider config / keys)
 .claude/settings.local.json
 .claude/settings.local.json.bak*
+
+# 4개 업종 하한율 모델 예측 구간 적중률 감시 상태 (매일 실행 중 갱신)
+data/core4_floor_monitor/
