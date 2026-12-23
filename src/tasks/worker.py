@@ -40,6 +40,7 @@ from src.app.core.observability import (
 )
 from src.app.core.timeutil import utcnow
 from src.app.models.schedule_run_log import ScheduleRunLog
+from src.app.services.automation_stale_cleanup import run_worker_startup_cleanup
 from src.ml.core4_floor_monitor import (
     CORE4_FLOOR_COVERAGE_MONITOR_HOUR,
     CORE4_FLOOR_COVERAGE_MONITOR_JOB_TIMEOUT_SECONDS,
@@ -609,6 +610,13 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
         setup_observability(engine=engine)
     await asyncio.to_thread(record_worker_heartbeat)
     ctx["worker_heartbeat_task"] = asyncio.create_task(_heartbeat_loop())
+    try:
+        await asyncio.to_thread(run_worker_startup_cleanup, SessionLocal)
+    except Exception:
+        logger.warning(
+            "오래된 자동화 실행 정리 실패 (워커 기동은 계속 진행)",
+            exc_info=True,
+        )
     if settings.AUTOMATION_SCHEDULE_CATCHUP_ENABLED:
         ctx["schedule_catchup_task"] = asyncio.create_task(_run_catchup_background(ctx))
 
