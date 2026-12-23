@@ -250,6 +250,7 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `ML_WEEKLY_RETRAIN_ENABLED` | 아니오 | `true` | 매주 월요일 03:00 재학습 크론 사용 여부 |
 | `ML_WEEKLY_RETRAIN_CATEGORIES` | 아니오 | (없음) | 주간 재학습 대상 카테고리 (콤마 구분). 비면 전체 카테고리입니다 |
 | `ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS` | 아니오 | `7` | 직전 재학습 이후 새 낙찰 표본이 없거나 최근 개찰일이 이 일수보다 오래되면 재학습을 건너뜁니다 |
+| `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` | 아니오 | `7000` | 재학습 시작 전 `/proc/meminfo` `MemAvailable` 이 이 값(MB)보다 적으면 데이터를 읽기 전에 건너뜁니다. `0` 이면 확인하지 않습니다. 2026-12-24 04:16 용역 재학습(표본 948,725행)이 anon-rss 약 6.2GB 를 쓰다 13.6GB Docker VM(app 3.8GB + db 2.6GB + meili 1~3GB, 여유 5.8GB 안팎)에서 강제 종료됐고, 학습 피크를 7GB 로 잡았습니다. `/proc/meminfo` 를 읽을 수 없는 macOS·Windows 에서는 막지 않고 경고 로그만 남깁니다 |
 | `ML_DRIFT_AUTO_RETRAIN_ENABLED` | 아니오 | `false` | 드리프트 감지 시 다음 주를 기다리지 않고 재학습 작업을 큐에 요청할지 여부. 기본 꺼짐 |
 | `ML_CORE4_FLOOR_MODEL_ENABLED` | 아니오 | `false` | 4개 업종·하한율 보유 용역 공고의 기본 예측을 `servc_core4_floor_v1`(하한율 초과분 모델)로 보낼지 여부. 꺼져 있으면 모델 목록·예측 응답·질의 횟수가 이전과 같습니다. 개발·운영 compose app·worker 가 기본 false 로 전달하며 `.env.example` 은 주석 처리된 예시만 둡니다 |
 | `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` | 아니오 | `3` | 드리프트 재학습 요청을 억제하는 최소 재학습 간격(일) |

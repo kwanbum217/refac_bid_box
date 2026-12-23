@@ -132,11 +132,19 @@ ls -l data/feature_store/dataset_Servc.parquet
 - **조회 실패**: DB 조회가 실패하면 학습을 막고 `retrain_logs.status = 'failed'`, `reason = 'freshness_check_failed'` 로 기록한 뒤 예외를 다시 올려 기존 실패 알림 경로로 통지합니다.
 - **수동 우회**: `run_retrain_pipeline_task(..., skip_freshness_check=True)` 또는 `run_retrain_category_fanout(..., skip_freshness_check=True)` 를 명시적으로 전달한 경우에만 검사를 건너뜁니다.
 
+### 4.1.1 재학습 메모리 가드
+
+- **적용 위치**: `src/tasks/retrain_task.py::run_retrain_pipeline_task` 의 신선도 점검 뒤, 데이터셋 빌드 직전. 주간·드리프트·수동(`skip_freshness_check=True` 포함) 경로가 모두 확인을 거칩니다. 코어4 하한율 재학습(`core4_floor_retrain_task`)은 대상이 아닙니다.
+- **설정**: `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` (기본 7000MB, `0` 이면 확인하지 않음).
+- **실측 근거**: 2026-12-24 04:00 드리프트 감시가 요청한 용역 재학습(표본 948,725행)이 04:16:16 에 anon-rss 약 6.2GB 를 쓰다 Docker VM 메모리 고갈로 강제 종료됐습니다. VM 은 13.6GB 이고 평소 app 3.8GB, db 2.6GB, meili 1~3GB 로 worker 여유는 5.8GB 안팎이라 학습 피크를 7GB 로 잡았습니다. 학습 메모리가 줄면 설정만 낮추면 됩니다.
+- **기준**: 리눅스 `/proc/meminfo` 의 `MemAvailable`(MB 내림)이 필요량보다 **적을 때만** 건너뜁니다. 정확히 같으면 진행합니다. `/proc/meminfo` 를 읽을 수 없는 환경(macOS, Windows)에서는 막지 않고 경고 로그만 남깁니다.
+- **기록과 알림**: 데이터셋을 만들지 않고 `retrain_logs.status = 'skipped_memory'` 와 `metrics_summary`(`reason='insufficient_memory'`, `available_memory_mb`, `required_memory_mb`, `category`)를 남긴 뒤 `notify_retrain_skipped_low_memory` 로 가용량·필요량을 알립니다. 결과 dict 는 `status='skipped'` 와 사유·가용량·필요량을 반환하며 예외를 올리지 않으므로 arq 가 재시도하지 않습니다. `TRAINED_RETRAIN_STATUSES` 에 없으므로 최근 재학습으로 세지 않습니다.
+
 ### 4.2 드리프트 감지 재학습 요청
 
 - **설정**: `ML_DRIFT_AUTO_RETRAIN_ENABLED` (기본 `false`), `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` (기본 3일). 주간 재학습 주기(7일)보다 짧은 3일 간격이므로 주간 재학습 뒤 4일 지점에 드리프트가 감지되면 다음 주를 기다리지 않고 요청합니다.
 - **동작**: `_run_drift_monitor` 가 `DRIFT_DETECTED` 를 기록·알림한 뒤 `_request_drift_retrain` 으로 `drift_retrain_task` 를 큐에 한 번 요청합니다. 결과에는 `retrain_request` 가 포함됩니다.
-- **대상과 간격**: 재학습 대상 카테고리(`ML_WEEKLY_RETRAIN_CATEGORIES`, 비우면 전체)만 요청하며, `trigger_source != 'drift_monitor'` 이고 실제 학습까지 끝난 판정(`TRAINED_RETRAIN_STATUSES`)인 최근 재학습 기록이 간격 안에 있으면 `recent_retrain` 으로 건너뜁니다. 건너뜀(`skipped_freshness`)·실패(`failed`) 기록은 최근 재학습으로 세지 않습니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과 고정 arq job id 로 막습니다.
+- **대상과 간격**: 재학습 대상 카테고리(`ML_WEEKLY_RETRAIN_CATEGORIES`, 비우면 전체)만 요청하며, `trigger_source != 'drift_monitor'` 이고 실제 학습까지 끝난 판정(`TRAINED_RETRAIN_STATUSES`)인 최근 재학습 기록이 간격 안에 있으면 `recent_retrain` 으로 건너뜁니다. 건너뜀(`skipped_freshness`, `skipped_memory`)·실패(`failed`) 기록은 최근 재학습으로 세지 않습니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과 고정 arq job id 로 막습니다.
 - **선점 공유**: `drift_retrain_task` 는 요청 시점과 실행 시점 모두 간격을 재확인하고 `run_retrain_category_fanout` 을 통해 주간 재학습과 같은 `WEEKLY_RETRAIN_CLAIM_KEY` 를 사용하므로 주간 크론과 겹치지 않습니다. 매일 `DRIFT_DETECTED` 가 나와도 간격 안에는 추가 재학습을 요청하지 않습니다.
 
 ### 4.3 검증
