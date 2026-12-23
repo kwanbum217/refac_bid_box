@@ -40,6 +40,12 @@ from src.app.core.observability import (
 )
 from src.app.core.timeutil import utcnow
 from src.app.models.schedule_run_log import ScheduleRunLog
+from src.ml.core4_floor_monitor import (
+    CORE4_FLOOR_COVERAGE_MONITOR_HOUR,
+    CORE4_FLOOR_COVERAGE_MONITOR_JOB_TIMEOUT_SECONDS,
+    CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
+    core4_floor_coverage_monitor_task,
+)
 from src.tasks.automation_tasks import (
     collect_bids_task,
     manual_full_task,
@@ -177,6 +183,9 @@ HEAVY_TASK_NAMES: frozenset[str] = frozenset(
         # 자동 승격은 표본 수천 건을 운영 경로로 예측하고 세대를 교체하므로
         # 무거운 작업 가드와 3시간 타임아웃을 받게 한다.
         "ml_auto_promotion_task",
+        # 하한율 모델 적중률 감시는 자동 승격과 같은 heavy_task_guard 를 잡아
+        # 두 작업이 같은 프로세스에서 예측 특징 주입을 동시에 바꿔 끼우지 않게 한다.
+        "core4_floor_coverage_monitor_task",
     }
 )
 
@@ -572,6 +581,7 @@ class WorkerSettings:
         drift_retrain_task,
         judge_drift_monitor_task,
         ml_auto_promotion_task,
+        core4_floor_coverage_monitor_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
         run_drift_monitor_catchup_task,
@@ -684,6 +694,16 @@ class WorkerSettings:
             minute=ML_AUTO_PROMOTION_MINUTE,
             run_at_startup=False,
             timeout=ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS,
+        ),
+        # 4개 업종 하한율 모델(servc_core4_floor_v1) 예측 구간 적중률 일일 감시.
+        # 05:30 자동 승격 뒤 KST 05:37 에 돌며, 매시 5분·5분 배수·10분 배수·매시 23분과
+        # 겹치지 않는 분을 골랐습니다.
+        cron(
+            cast(Any, core4_floor_coverage_monitor_task),
+            hour=CORE4_FLOOR_COVERAGE_MONITOR_HOUR,
+            minute=CORE4_FLOOR_COVERAGE_MONITOR_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_FLOOR_COVERAGE_MONITOR_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(
