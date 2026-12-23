@@ -3041,6 +3041,10 @@ def test_expand_reviewer_capsule_enumerates_report_fields():
     assert "checklist_results" in capsule
     assert "checklist 라는 이름을 쓰지 않는다" in capsule
     assert "pass 또는 fail 문자열 하나" in capsule
+    assert "reviewed_branch" in capsule
+    assert "reviewed_commit" in capsule
+    assert "git branch --show-current" in capsule
+    assert "git rev-parse HEAD" in capsule
 
 
 def test_expand_builder_capsule_enumerates_report_fields():

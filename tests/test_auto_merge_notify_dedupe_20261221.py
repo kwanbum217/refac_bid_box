@@ -59,11 +59,13 @@ def _write_report(repo: Path, rel: str, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def _pass_report(review_id: str) -> dict:
+def _pass_report(review_id: str, branch: str, commit: str) -> dict:
     return {
         "schema": "ORCA_REVIEW_DONE_V2",
         "version": "2",
         "task_id": review_id,
+        "reviewed_branch": branch,
+        "reviewed_commit": commit,
         "verdict": "pass",
         "checklist_results": [{"id": "C1", "answer": "no", "evidence": "검증 명령 통과"}],
         "blocking_issues": [],
@@ -186,7 +188,7 @@ def _setup_single_pass(repo: Path, tmp_path: Path, branch: str) -> Path:
         + "\n",
         encoding="utf-8",
     )
-    _write_report(repo, f".orca/reports/{review_id}.json", _pass_report(review_id))
+    _write_report(repo, f".orca/reports/{review_id}.json", _pass_report(review_id, branch, head))
     return _make_db(
         tmp_path,
         [

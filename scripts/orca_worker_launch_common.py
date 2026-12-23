@@ -56,7 +56,10 @@ REVIEWER_NOTICE = (
     "결과를 기다리겠다며 턴을 끝내면 작업이 멈추므로 같은 턴에 review_done.json 작성과 "
     "worker_done 전송까지 마치십시오. "
     "검토를 마치면 review_done.json 작성과 orca orchestration send --type worker_done 전송을 "
-    "둘 다 마쳐야 완료입니다."
+    "둘 다 마쳐야 완료입니다. "
+    "리뷰 보고에는 실제로 검토한 브랜치 이름을 reviewed_branch 에, 전체 40자리 커밋 SHA 를 "
+    "reviewed_commit 에 넣으십시오. 값은 git branch --show-current 와 git rev-parse HEAD 로 "
+    "확인해 적으십시오."
 )
 
 

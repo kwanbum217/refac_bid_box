@@ -46,6 +46,8 @@ review_checklist: []
 SAMPLE_VALID_REPORT = {
     "schema": "ORCA_REVIEW_DONE_V2",
     "version": "2.1.0",
+    "reviewed_branch": "kwanbum217/test-branch",
+    "reviewed_commit": "a" * 40,
     "verdict": "pass",
     "checklist_results": [
         {

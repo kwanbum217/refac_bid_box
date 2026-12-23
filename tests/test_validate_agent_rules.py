@@ -430,6 +430,8 @@ return_contract: ORCA_WORKER_DONE_V2
         "version": CONTRACT_VERSION,
         "task_id": "task-456",
         "dispatch_id": "ctx-1",
+        "reviewed_branch": "kwanbum217/test-branch",
+        "reviewed_commit": "a" * 40,
         "verdict": "pass",
         "blocking_issues": [],
         "unverified_claims": [],

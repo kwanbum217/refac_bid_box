@@ -24,6 +24,8 @@ allowed_read_files:
 def _report(**over: object) -> dict:
     base = {
         "schema": "ORCA_REVIEW_DONE_V2",
+        "reviewed_branch": "kwanbum217/test-branch",
+        "reviewed_commit": "a" * 40,
         "verdict": "fail",
         "checklist_results": [
             {"id": "C1", "answer": "no", "evidence": "x.py:10 timeout 0회"},
@@ -135,6 +137,8 @@ def test_evaluate_rejects_prefix_id_matching():
     """결함 5: C10 이 blocking_issues 에 있어도 C1 요구가 충족되지 않습니다."""
     checklist = [{"id": "C1", "defect_when": "yes"}]
     report = {
+        "reviewed_branch": "kwanbum217/test-branch",
+        "reviewed_commit": "a" * 40,
         "checklist_results": [{"id": "C1", "answer": "yes", "evidence": "e"}],
         "blocking_issues": ["C10"],
         "verdict": "fail",
@@ -154,3 +158,43 @@ def test_parse_checklist_folded_scalar():
     assert items[0]["id"] == "C1"
     assert items[0]["question"] == "abc def"
     assert items[0]["defect_when"] == "yes"
+
+
+def test_condition5_requires_reviewed_branch_and_commit():
+    rep = _report()
+    del rep["reviewed_branch"]
+    del rep["reviewed_commit"]
+    res = evaluate(parse_checklist(CAPSULE), rep)
+    assert not res["ok"]
+    assert any("조건5" in v and "reviewed_branch" in v for v in res["violations"])
+    assert any("조건5" in v and "reviewed_commit" in v for v in res["violations"])
+
+
+def test_condition5_rejects_short_commit_and_uppercase_sha():
+    short_res = evaluate(parse_checklist(CAPSULE), _report(reviewed_commit="abc1234"))
+    assert not short_res["ok"]
+    assert any("조건5" in v and "reviewed_commit" in v for v in short_res["violations"])
+
+    upper_res = evaluate(parse_checklist(CAPSULE), _report(reviewed_commit="A" * 40))
+    assert not upper_res["ok"]
+    assert any("조건5" in v and "reviewed_commit" in v for v in upper_res["violations"])
+
+
+def test_legacy_report_keeps_old_verdict_when_reviewed_ref_not_required():
+    rep = _report()
+    del rep["reviewed_branch"]
+    del rep["reviewed_commit"]
+    res = evaluate(parse_checklist(CAPSULE), rep, require_reviewed_ref=False)
+    assert res["ok"], res["violations"]
+    assert res["effective_verdict"] == "fail"
+
+
+def test_main_requires_reviewed_reference_fields(tmp_path: Path):
+    cap = tmp_path / "capsule.yaml"
+    cap.write_text(CAPSULE, encoding="utf-8")
+    rep = tmp_path / "report.json"
+    report = _report()
+    del report["reviewed_branch"]
+    del report["reviewed_commit"]
+    rep.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    assert main(["--capsule", str(cap), "--report", str(rep)]) == 1
