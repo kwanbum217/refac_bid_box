@@ -71,6 +71,11 @@ ground_truth:
     evidence: "docs/context/CURRENT_STATE.md"
     recheck: false
 
+# 공통 규칙 중 작성자가 이유와 함께 빼기로 밝힌 규칙만 옮겨집니다(2.12 절).
+exclude_common_rules: []
+  # - rule: main_merge
+  #   reason: "이 브랜치는 리뷰 전용이라 main 에 합치지 않는다."
+
 allowed_read_files:
   - "src/..."
   - "tests/..."
@@ -139,6 +144,7 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `preserve_behavior` | list[string] | 예(빌더) | 이번 변경으로 깨지면 안 되는 기존 동작. 새 빌더 Intent 에서 비었거나 자리표시 문장뿐이면 `create` 가 거부합니다 (2.12 절) |
 | `constraints` | list[object] | 조건부 | `constraint` 와 `reason` 을 가진 제약 목록. 이유가 비었거나 자리표시 문장뿐인 제약은 `create` 가 거부합니다. 제약이 없으면 `constraints: []` 로 적습니다 (2.12 절) |
 | `suggestions` | list[string] | 선택 | 구현 방법에 대한 참고 제안. 빌더는 따르지 않아도 되며 다르게 구현하면 보고서 `notes` 에 이유를 적습니다 (2.12 절) |
+| `exclude_common_rules` | list[object] | 선택 | 작성자가 이유와 함께 뺄 공통 규칙 목록. 각 항목은 `rule`(규칙 id)과 비어 있지 않은 `reason` 을 가지며, 이유가 없거나 모르는 규칙이면 `create`·`expand` 가 종료 코드 2로 거부합니다. 명시한 규칙만 빠지고 자유 문장의 우연한 표현은 규칙을 빼지 않으며 경고만 냅니다. 빠진 규칙과 이유는 등록 출력과 Capsule 의 같은 이름 칸에 보입니다 (2.12 절) |
 | `tdd` | enum | 선택 | TDD 증명 요구. `required`, `exempt(<사유>)`, `unspecified` (2.3 절) |
 | `ground_truth` | list[object] | 예 | 이미 검증된 불변 사실 목록. `recheck: false` 명시로 재조사 방지 |
 | `allowed_read_files` | list[string] | 예 | 워커가 읽을 수 있는 파일 또는 경로 glob 목록 |
@@ -456,6 +462,23 @@ python3 scripts/orca_taskctl.py create --intent intent.yaml --skip-risk-tier
 - Intent 에 적은 `escalate_when` 항목은 기본 에스컬레이션 조건과 합쳐져 빠짐없이 Capsule 에 들어갑니다.
 - 기존에 등록된 과업, 이미 만들어진 Capsule, `rework`, 리뷰어 지시서, 조사(investigator) 지시서는 이 검사 대상이 아니며 계속 등록되고 동작합니다.
 - 모든 빌더 Capsule 에는 구현 전에 합격 기준이 제약 아래에서 달성 가능한지 먼저 확인하고 불가능하면 바로 질문하라는 지시, 참고 제안 안내, 작업 트리 경계, 커밋 형식, 보고서 작성·전송, `main` 병합 시점 규칙이 자동으로 들어갑니다. 작성자가 이미 같은 규칙을 적었으면 중복해 넣지 않습니다.
+- 공통 규칙은 자유 문장에 우연히 스친 표현만으로 빼지 않습니다. 예를 들어 `ground_truth` 의 "비교 스크립트는 .cache/exp/ 에 두고 커밋하지 않는다", "보고서와 챗봇이 각자 다시 계산하지 않는다", "값은 보고서 어디에도 남기지 않는다", "시험은 실제 main 병합을 하지 않는다" 같은 사실은 커밋 형식·보고서 선언·`main` 병합 규칙을 그대로 둡니다. 도구는 충돌이 의심되는 표현을 발견하면 규칙을 넣은 채 stderr 경고로 알립니다.
+- 규칙을 실제로 빼는 방법은 작성자가 Intent 의 `exclude_common_rules` 에 `rule`(규칙 id)과 `reason`(제외 이유)을 함께 적는 것뿐입니다. `reason` 이 없거나 자리표시 문장뿐이거나 모르는 규칙 id 이면 `create` 와 `expand` 가 종료 코드 2로 거부합니다. 명시한 규칙만 빠지며 빠진 규칙과 이유는 등록·확장 출력과 Capsule 의 `exclude_common_rules` 칸에 그대로 보입니다.
+- 역할별 주입 범위: `commit_format`, `report_declaration`, `main_merge` 와 빌더 사전 확인·참고 제안 안내는 `builder` Capsule 에만 들어가고 `reviewer`·`investigator` Capsule 에는 들어가지 않습니다. 작업 트리 경계, 위험 git 명령 금지, pi 워커 실행 규칙, DB 읽기, 신원 오류 handoff 규칙은 모든 역할에 들어갑니다.
+- 제외할 수 있는 공통 규칙 id: `worktree_boundary`(작업 트리 경계), `git_safety`(위험한 git 명령 금지), `worker_behavior`(pi 워커 실행 규칙), `commit_format`(커밋 형식), `report_declaration`(보고서 작성·전송), `main_merge`(`main` 병합 시점), `db_read`(DB 읽기 전용 조회), `worker_done_handoff`(신원 오류 handoff), `builder_precondition_check`(합격 기준 사전 확인), `builder_suggestion_guidance`(참고 제안 안내).
+- 작성자가 `ground_truth` 에 적은 사실 문장은 어느 역할에서도 도구가 지우거나 바꾸지 않습니다. 도구가 붙인 공통 규칙 중 제외된 규칙만 빠지며, 작성자가 적은 문장은 남습니다.
+
+#### 2.12.2 공통 규칙 제외 예시
+
+```yaml
+exclude_common_rules:
+  - rule: main_merge
+    reason: "이 브랜치는 리뷰 전용이라 main 에 합치지 않는다."
+```
+
+위 Intent 를 확장하면 `main_merge` 규칙만 빠지고, 등록 출력과 Capsule 에
+`exclude_common_rules` 항목으로 `rule: "main_merge"` 와 이유가 보입니다.
+다른 공통 규칙은 그대로 들어갑니다. 이유가 없거나 알 수 없는 `rule` 이면 등록이 거부됩니다.
 
 #### 2.12.1 새 빌더 Intent 예시
 

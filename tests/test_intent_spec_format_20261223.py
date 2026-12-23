@@ -473,16 +473,23 @@ def test_role_scoped_common_rules_exclude_builder_only_and_keep_shared(tmp_path:
         assert builder_capsule.count(anchor) == 1, ("builder", anchor)
 
 
-def test_builder_intent_forbidding_main_merge_does_not_receive_merge_rule(tmp_path: Path) -> None:
+def test_builder_intent_forbidding_main_merge_does_not_receive_merge_rule(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """자유 문장의 반대 표현은 예전처럼 규칙을 빼지 않는다. 규칙을 넣은 채 경고한다."""
     intent_text = (
         FULL_BUILDER_INTENT
         + """ground_truth:
-  - "이 브랜치는 리뷰 전용이므로 main 을 합치지 말라."
+  - "시험은 실제 main 병합을 하지 않는다."
 """
     )
     capsule = _expand_via_cli(tmp_path, "no_merge", intent_text)
-    assert "main 을 합치지 말라" in capsule
-    assert "git merge --no-edit main" not in capsule
+    err = capsys.readouterr().err
+    assert "시험은 실제 main 병합을 하지 않는다." in capsule
+    assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" in capsule
+    assert "경고" in err
+    assert "main_merge" in err
+    assert "exclude_common_rules" in err
 
 
 def test_author_report_mention_fact_survives_all_roles_and_direct_expansion(tmp_path: Path) -> None:
@@ -552,3 +559,158 @@ def test_anchor_phrase_mention_does_not_suppress_required_common_rule(tmp_path: 
     assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" in capsule
     assert "질문(orca orchestration ask)" in capsule
     assert "보고서 notes 에 이유를 적는다" in capsule
+
+
+def test_real_dec_builder_sentences_keep_commit_report_and_merge_rules(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    facts = [
+        "비교 스크립트는 .cache/exp/ 에 두고 커밋하지 않는다.",
+        "보고서와 챗봇이 각자 다시 계산하지 않는다.",
+        "값은 보고서 어디에도 남기지 않는다.",
+        "시험은 실제 main 병합을 하지 않는다.",
+    ]
+    ground_truth = "\n".join(f'  - "{fact}"' for fact in facts)
+    intent_text = FULL_BUILDER_INTENT + f"ground_truth:\n{ground_truth}\n"
+    capsule = _expand_via_cli(tmp_path, "dec_builder_facts", intent_text)
+    err = capsys.readouterr().err
+
+    for fact in facts:
+        assert fact in capsule
+    assert "커밋 형식은 feat:" in capsule
+    assert "보고서는 report_path 이름 그대로 저장하고" in capsule
+    assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" in capsule
+    assert "경고" in err
+    for rule_id in ("commit_format", "report_declaration", "main_merge"):
+        assert rule_id in err, rule_id
+
+
+def test_explicit_common_rule_exclusion_omits_only_that_rule_and_shows_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reason = "이 작업은 보고서를 만들지 않고 검증 결과만 남긴다."
+    intent_text = (
+        FULL_BUILDER_INTENT
+        + f"""exclude_common_rules:
+  - rule: report_declaration
+    reason: "{reason}"
+"""
+    )
+    code, captured = _run_create(tmp_path, monkeypatch, intent_text)
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert any("task-create" in cmd for cmd in captured)
+    capsule_path = tmp_path / "capsules" / "task_created_20261223" / "capsule.yaml"
+    capsule = capsule_path.read_text(encoding="utf-8")
+
+    assert "보고서는 report_path 이름 그대로 저장하고" not in capsule
+    assert "커밋 형식은 feat:" in capsule
+    assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" in capsule
+    assert "exclude_common_rules:" in capsule
+    assert 'rule: "report_declaration"' in capsule
+    assert reason in capsule
+    assert "report_declaration" in out.out
+    assert reason in out.out
+
+
+def test_exclusion_without_reason_or_unknown_rule_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    no_reason = (
+        FULL_BUILDER_INTENT
+        + """exclude_common_rules:
+  - rule: main_merge
+"""
+    )
+    code, captured = _run_create(tmp_path / "no_reason", monkeypatch, no_reason)
+    err = capsys.readouterr().err
+    assert code == 2
+    assert not any("task-create" in cmd for cmd in captured)
+    assert "exclude_common_rules" in err
+    assert "reason" in err
+    assert "main_merge" in err
+
+    blank_reason = (
+        FULL_BUILDER_INTENT
+        + """exclude_common_rules:
+  - rule: main_merge
+    reason: "   "
+"""
+    )
+    code, captured = _run_create(tmp_path / "blank_reason", monkeypatch, blank_reason)
+    err = capsys.readouterr().err
+    assert code == 2
+    assert not any("task-create" in cmd for cmd in captured)
+    assert "exclude_common_rules" in err
+    assert "reason" in err
+
+    unknown_rule = (
+        FULL_BUILDER_INTENT
+        + """exclude_common_rules:
+  - rule: no_such_rule
+    reason: "없는 규칙을 빼려 했다."
+"""
+    )
+    code, captured = _run_create(tmp_path / "unknown_rule", monkeypatch, unknown_rule)
+    err = capsys.readouterr().err
+    assert code == 2
+    assert not any("task-create" in cmd for cmd in captured)
+    assert "no_such_rule" in err
+
+
+def test_expand_rejects_exclusion_without_reason(tmp_path: Path) -> None:
+    intent_path = tmp_path / "bad_expand.yaml"
+    intent_text = (
+        FULL_BUILDER_INTENT
+        + """exclude_common_rules:
+  - rule: main_merge
+    reason: ""
+"""
+    )
+    intent_path.write_text(intent_text, encoding="utf-8")
+    code = main(
+        [
+            "expand",
+            "--intent",
+            str(intent_path),
+            "--out",
+            str(tmp_path / "bad_expand_capsule.yaml"),
+            "--task-id",
+            "task_bad_expand",
+            "--run-id",
+            "run_role_scope",
+        ]
+    )
+    assert code == 2
+
+
+def test_render_intent_yaml_keeps_common_rule_exclusions_for_auto_engine() -> None:
+    from scripts.judge_vote_dispatch import render_intent_yaml
+
+    intent = {
+        "role": "builder",
+        "objective": "자동 엔진 경로에서 제외 칸이 보존되는지 확인한다.",
+        "cause": "render_intent_yaml 이 중첩 제외 항목을 버릴 수 있다.",
+        "preserve_behavior": ["기존 역할별 규칙 주입은 그대로다."],
+        "acceptance": ["제외 칸이 해석과 확장을 지나 Capsule 에 보인다."],
+        "constraints": [],
+        "scope": ["docs/ops/orca_task_capsule_v2.md"],
+        "exclude_common_rules": [
+            {
+                "rule": "main_merge",
+                "reason": "시험 브랜치라 main 에 합치지 않는다.",
+            }
+        ],
+    }
+    rendered = render_intent_yaml(intent)
+    parsed = parse_intent(rendered)
+    assert parsed["exclude_common_rules"] == [
+        {
+            "rule": "main_merge",
+            "reason": "시험 브랜치라 main 에 합치지 않는다.",
+        }
+    ]
+    capsule = expand_intent_to_capsule(parsed, task_id="task_auto_path", run_id="run_auto")
+    assert "최종 검증 직전 git merge --no-edit main 한 번 수행한다" not in capsule
+    assert "exclude_common_rules:" in capsule
+    assert "시험 브랜치라 main 에 합치지 않는다." in capsule

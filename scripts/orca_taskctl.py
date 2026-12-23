@@ -16,6 +16,7 @@ Capsule 확장, 모델 라우팅, Worktree 관리, Worker 기동, 완료 검증�
 from __future__ import annotations
 
 import argparse
+import contextvars
 import hashlib
 import json
 import os
@@ -305,7 +306,7 @@ industry_scope: "{industry_scope}"
 ground_truth:
 {ground_truth}
 
-allowed_read_files:
+{exclude_common_rules_block}allowed_read_files:
 {allowed_read_files}
 
 allowed_write_files:
@@ -991,6 +992,8 @@ BUILDER_ONLY_ROLES = frozenset({"builder"})
 
 @dataclass(frozen=True)
 class CommonGroundTruthRule:
+    rule_id: str
+    label: str
     fact: str
     presence_groups: tuple[tuple[str, ...], ...]
     roles: frozenset[str] | None = None
@@ -1045,6 +1048,8 @@ QUESTION_CONFLICT_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
     CommonGroundTruthRule(
+        rule_id="worktree_boundary",
+        label="작업 트리 경계",
         fact=(
             "재조사 불필요: 작업 트리는 현재 디렉터리이며 그 밖에 쓰면 계약 위반이다. "
             "워크트리에 .env 를 새로 만들거나 고치지 말 것. "
@@ -1053,6 +1058,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         presence_groups=(("그 밖에 쓰면 계약 위반",),),
     ),
     CommonGroundTruthRule(
+        rule_id="git_safety",
+        label="위험한 git 명령 금지",
         fact=(
             "재조사 불필요: git stash, git add -A, git config 쓰기, 푸시, --no-verify, pkill, killall 금지. "
             "실제 Orca Run·Task·워커·운영 DB 쓰기 금지(시험은 모의 객체)."
@@ -1064,6 +1071,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         ),
     ),
     CommonGroundTruthRule(
+        rule_id="worker_behavior",
+        label="pi 워커 실행 규칙",
         fact=(
             "재조사 불필요: 너는 pi 워커다. 명령은 앞에서 끝까지 기다린다. "
             "sleep 폴링·pytest 병렬·새 라이브러리 금지."
@@ -1074,6 +1083,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         ),
     ),
     CommonGroundTruthRule(
+        rule_id="commit_format",
+        label="커밋 형식",
         fact=(
             "재조사 불필요: 커밋 형식은 feat:·test:·docs: 한국어 제목이고 "
             "Co-Authored-By 줄을 넣지 않는다."
@@ -1087,6 +1098,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         conflict_patterns=COMMIT_CONFLICT_PATTERNS,
     ),
     CommonGroundTruthRule(
+        rule_id="report_declaration",
+        label="보고서 작성·전송",
         fact=BUILDER_REPORT_DECLARATION_FACT,
         presence_groups=(
             (
@@ -1103,6 +1116,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         conflict_patterns=REPORT_CONFLICT_PATTERNS,
     ),
     CommonGroundTruthRule(
+        rule_id="main_merge",
+        label="main 병합 시점",
         fact="재조사 불필요: 최종 검증 직전 git merge --no-edit main 한 번 수행한다.",
         presence_groups=(
             ("git merge --no-edit main",),
@@ -1112,6 +1127,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         conflict_patterns=MAIN_MERGE_CONFLICT_PATTERNS,
     ),
     CommonGroundTruthRule(
+        rule_id="db_read",
+        label="DB 읽기 전용 조회",
         fact=(
             "재조사 불필요: 워커의 DB 읽기는 `uv run python scripts/db_readonly_query.py <sql> --json` "
             "형태로만 한다. docker exec 로 mysql 을 직접 호출하지 않는다. "
@@ -1125,6 +1142,8 @@ COMMON_GROUND_TRUTH_FACTS: tuple[CommonGroundTruthRule, ...] = (
         ),
     ),
     CommonGroundTruthRule(
+        rule_id="worker_done_handoff",
+        label="신원 오류 handoff",
         fact="재조사 불필요: worker_done 이 신원 문제로 거부되면 --type handoff 로 보고 경로를 보내고 멈춘다.",
         presence_groups=(
             ("worker_done 이 신원 문제로 거부되면",),
@@ -1143,6 +1162,8 @@ BUILDER_SUGGESTION_GUIDANCE_FACT: str = (
 )
 BUILDER_ROLE_FACTS: tuple[CommonGroundTruthRule, ...] = (
     CommonGroundTruthRule(
+        rule_id="builder_precondition_check",
+        label="합격 기준 사전 확인",
         fact=BUILDER_PRECONDITION_FACT,
         presence_groups=(
             ("합격 기준",),
@@ -1153,6 +1174,8 @@ BUILDER_ROLE_FACTS: tuple[CommonGroundTruthRule, ...] = (
         conflict_patterns=QUESTION_CONFLICT_PATTERNS,
     ),
     CommonGroundTruthRule(
+        rule_id="builder_suggestion_guidance",
+        label="참고 제안 안내",
         fact=BUILDER_SUGGESTION_GUIDANCE_FACT,
         presence_groups=(
             ("참고 제안", "제안은"),
@@ -1186,28 +1209,123 @@ def _rule_present(normalized_facts: list[str], rule: CommonGroundTruthRule) -> b
     return all(any(option in corpus for option in group) for group in rule.presence_groups)
 
 
-def _inject_common_ground_truth(extra_facts: list[str], role: str = "builder") -> list[str]:
-    """Intent 에 없는 공통 규칙을 역할 범위 안에서 ground_truth 에 덧붙입니다."""
+COMMON_RULE_EXCLUSION_FIELD = "exclude_common_rules"
+ALL_COMMON_RULES: tuple[CommonGroundTruthRule, ...] = COMMON_GROUND_TRUTH_FACTS + BUILDER_ROLE_FACTS
+COMMON_RULES_BY_ID: dict[str, CommonGroundTruthRule] = {
+    rule.rule_id: rule for rule in ALL_COMMON_RULES
+}
+
+
+def _conflict_warning(rule: CommonGroundTruthRule) -> str:
+    return (
+        f"경고: ground_truth 의 자유 문장 표현이 공통 규칙 '{rule.rule_id}'({rule.label})와 "
+        "충돌하는지 확인이 필요합니다. 규칙은 그대로 넣었습니다. "
+        f"정말 빼려면 Intent 의 {COMMON_RULE_EXCLUSION_FIELD} 에 "
+        f"rule: {rule.rule_id} 와 reason 을 적으십시오.\n"
+    )
+
+
+def normalize_common_rule_exclusions(intent: dict[str, Any]) -> list[dict[str, str]]:
+    """Intent 의 제외 칸을 검증된 (rule, label, reason) 기록으로 정리합니다."""
+    raw = intent.get(COMMON_RULE_EXCLUSION_FIELD)
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    exclusions: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        rule_id = str(item.get("rule") or item.get("rule_id") or "").strip()
+        reason = " ".join(str(item.get("reason") or "").split()).strip()
+        if (
+            not rule_id
+            or rule_id not in COMMON_RULES_BY_ID
+            or rule_id in seen
+            or _is_placeholder_text(reason)
+        ):
+            continue
+        seen.add(rule_id)
+        rule = COMMON_RULES_BY_ID[rule_id]
+        exclusions.append({"rule": rule_id, "label": rule.label, "reason": reason})
+    return exclusions
+
+
+def validate_common_rule_exclusions(intent: dict[str, Any]) -> list[str]:
+    """제외 칸은 알려진 규칙 id 와 비어 있지 않은 이유를 함께 요구합니다."""
+    raw = intent.get(COMMON_RULE_EXCLUSION_FIELD)
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        return [f"{COMMON_RULE_EXCLUSION_FIELD} 칸은 목록이어야 합니다"]
+    problems: list[str] = []
+    for index, item in enumerate(raw):
+        prefix = f"{COMMON_RULE_EXCLUSION_FIELD}[{index}]"
+        if not isinstance(item, dict):
+            problems.append(f"{prefix}: rule 과 reason 이 있는 매핑이어야 합니다")
+            continue
+        rule_id = str(item.get("rule") or item.get("rule_id") or "").strip()
+        reason = str(item.get("reason") or "").strip()
+        if not rule_id:
+            problems.append(f"{prefix}: rule 이 비어 있습니다")
+            continue
+        if rule_id not in COMMON_RULES_BY_ID:
+            allowed = ", ".join(COMMON_RULES_BY_ID)
+            problems.append(
+                f"{prefix}: 알 수 없는 공통 규칙 '{rule_id}' 입니다 (가능한 값: {allowed})"
+            )
+            continue
+        if _is_placeholder_text(reason):
+            problems.append(
+                f"{prefix} ({rule_id}): reason 이 비어 있거나 뜻 없는 자리표시 문장입니다. "
+                "제외 이유를 적으십시오"
+            )
+    return problems
+
+
+def _inject_common_ground_truth(
+    extra_facts: list[str],
+    role: str = "builder",
+    excluded_rule_ids: frozenset[str] | set[str] = frozenset(),
+    warnings: list[str] | None = None,
+) -> list[str]:
+    """Intent 에 없는 공통 규칙을 역할 범위 안에서 ground_truth 에 덧붙입니다.
+
+    자유 문장의 우연한 표현만으로 규칙을 빼지 않습니다. 작성자가 제외 칸에서
+    분명히 밝힌 규칙만 빼고, 충돌 의심 표현은 규칙을 넣은 채 경고로 남깁니다.
+    """
     facts = list(extra_facts)
     normalized = [_normalize_fact(fact) for fact in facts]
     for rule in COMMON_GROUND_TRUTH_FACTS:
         if not _rule_applies_to_role(rule, role):
             continue
-        if _rule_conflicts(normalized, rule) or _rule_present(normalized, rule):
+        if rule.rule_id in excluded_rule_ids or _rule_present(normalized, rule):
             continue
+        if _rule_conflicts(normalized, rule) and warnings is not None:
+            warnings.append(_conflict_warning(rule))
         facts.append(rule.fact)
     return facts
 
 
-def _inject_builder_facts(extra_facts: list[str], role: str) -> list[str]:
+def _inject_builder_facts(
+    extra_facts: list[str],
+    role: str,
+    excluded_rule_ids: frozenset[str] | set[str] = frozenset(),
+    warnings: list[str] | None = None,
+) -> list[str]:
     """빌더 Capsule 에만 필요한 공통 지시를 중복 없이 덧붙입니다."""
     facts = list(extra_facts)
     normalized = [_normalize_fact(fact) for fact in facts]
     for rule in BUILDER_ROLE_FACTS:
         if not _rule_applies_to_role(rule, role):
             continue
-        if _rule_conflicts(normalized, rule) or _rule_present(normalized, rule):
+        if rule.rule_id in excluded_rule_ids or _rule_present(normalized, rule):
             continue
+        if _rule_conflicts(normalized, rule) and warnings is not None:
+            warnings.append(_conflict_warning(rule))
         facts.append(rule.fact)
     return facts
 
@@ -1260,6 +1378,22 @@ def _format_ground_truth(extra_facts: list[str]) -> str:
         lines.append('    evidence: "코디네이터 확인 사실"')
         lines.append("    recheck: false")
     return "\n".join(lines)
+
+
+def _format_common_rule_exclusions_block(exclusions: list[dict[str, str]]) -> str:
+    if not exclusions:
+        return ""
+    lines = [f"{COMMON_RULE_EXCLUSION_FIELD}:"]
+    for item in exclusions:
+        lines.append(f'  - rule: "{_escape(item["rule"])}"')
+        lines.append(f'    label: "{_escape(item.get("label", ""))}"')
+        lines.append(f'    reason: "{_escape(item.get("reason", ""))}"')
+    return "\n".join(lines) + "\n\n"
+
+
+def _emit_common_rule_warnings(warnings: list[str]) -> None:
+    for warning in warnings:
+        sys.stderr.write(warning if warning.endswith("\n") else warning + "\n")
 
 
 def _escape(text: str) -> str:
@@ -1376,6 +1510,7 @@ def parse_intent(text: str) -> dict[str, Any]:
         "preserve_behavior": [],
         "acceptance": [],
         "constraints": [],
+        "exclude_common_rules": [],
         "suggestions": [],
         "escalate_when": [],
         "risk": "medium",
@@ -1505,6 +1640,80 @@ def parse_intent(text: str) -> dict[str, Any]:
             if current_constraint:
                 constraints.append(current_constraint)
             result["constraints"] = constraints
+            continue
+
+        # exclude_common_rules 특별 처리
+        if re.match(r"^exclude_common_rules:\s*(?:\[\]\s*)?(?:#.*)?$", stripped):
+            if re.match(r"^exclude_common_rules:\s*\[\]\s*(?:#.*)?$", stripped):
+                result["exclude_common_rules"] = []
+                i += 1
+                continue
+            exclusions: list[Any] = []
+            i += 1
+            current_exclusion: dict[str, str] = {}
+            while i < total_lines:
+                raw_sub = lines[i]
+                if raw_sub and not raw_sub[0].isspace() and not raw_sub.startswith("#"):
+                    break
+                sub_stripped = raw_sub.strip()
+                if not sub_stripped or sub_stripped.startswith("#"):
+                    i += 1
+                    continue
+
+                if sub_stripped.startswith("- "):
+                    if current_exclusion:
+                        exclusions.append(current_exclusion)
+                        current_exclusion = {}
+                    sub_content = sub_stripped[2:].strip()
+                    dash_indent = len(raw_sub) - len(raw_sub.lstrip())
+                    key_indent = dash_indent + 2
+                    m = re.match(r"^([a-z_]+):\s*(.*)$", sub_content)
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if v in (">", "|", ">-", "|-"):
+                            i += 1
+                            parts: list[str] = []
+                            while i < total_lines:
+                                raw_cont = lines[i]
+                                if not raw_cont.strip():
+                                    i += 1
+                                    continue
+                                cont_indent = len(raw_cont) - len(raw_cont.lstrip())
+                                if cont_indent <= key_indent:
+                                    break
+                                parts.append(raw_cont.strip())
+                                i += 1
+                            current_exclusion[k] = " ".join(parts).strip()
+                            continue
+                        current_exclusion[k] = _strip_matching_quotes(v)
+                    else:
+                        exclusions.append(_strip_matching_quotes(sub_content))
+                else:
+                    key_indent = len(raw_sub) - len(raw_sub.lstrip())
+                    m = re.match(r"^([a-z_]+):\s*(.*)$", sub_stripped)
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if v in (">", "|", ">-", "|-"):
+                            i += 1
+                            parts = []
+                            while i < total_lines:
+                                raw_cont = lines[i]
+                                if not raw_cont.strip():
+                                    i += 1
+                                    continue
+                                cont_indent = len(raw_cont) - len(raw_cont.lstrip())
+                                if cont_indent <= key_indent:
+                                    break
+                                parts.append(raw_cont.strip())
+                                i += 1
+                            current_exclusion[k] = " ".join(parts).strip()
+                            continue
+                        current_exclusion[k] = _strip_matching_quotes(v)
+                i += 1
+
+            if current_exclusion:
+                exclusions.append(current_exclusion)
+            result["exclude_common_rules"] = exclusions
             continue
 
         # shared_resources 특별 처리
@@ -1909,6 +2118,11 @@ def _format_escalate_when(intent: dict[str, Any]) -> str:
     return _format_yaml_list(items)
 
 
+_COMMON_RULE_DIAGNOSTICS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "orca_common_rule_diagnostics", default=None
+)
+
+
 def expand_intent_to_capsule(
     intent: dict[str, Any],
     task_id: str | None = None,
@@ -1918,6 +2132,16 @@ def expand_intent_to_capsule(
     """Task Intent 를 규약 준수 ORCA_TASK_CAPSULE_V2 로 확장합니다."""
     if task_id is None:
         task_id = intent.get("task_id") or f"task_{uuid.uuid4().hex[:12]}"
+
+    exclusion_problems = validate_common_rule_exclusions(intent)
+    if exclusion_problems:
+        raise ValueError(
+            f"{COMMON_RULE_EXCLUSION_FIELD} 칸이 올바르지 않습니다: "
+            + "; ".join(exclusion_problems)
+        )
+    exclusions = normalize_common_rule_exclusions(intent)
+    excluded_rule_ids = frozenset(item["rule"] for item in exclusions)
+    rule_warnings: list[str] = []
 
     role = intent.get("role", "builder")
     is_reviewer = role == "reviewer"
@@ -2046,10 +2270,18 @@ def expand_intent_to_capsule(
     if budget_fact not in extra_facts:
         extra_facts.append(budget_fact)
     author_facts = list(extra_facts)
-    extra_facts = _inject_common_ground_truth(author_facts, role)
+    extra_facts = _inject_common_ground_truth(author_facts, role, excluded_rule_ids, rule_warnings)
     extra_facts.extend(
-        fact for fact in _inject_builder_facts(author_facts, role) if fact not in extra_facts
+        fact
+        for fact in _inject_builder_facts(author_facts, role, excluded_rule_ids, rule_warnings)
+        if fact not in extra_facts
     )
+    diagnostics = _COMMON_RULE_DIAGNOSTICS.get()
+    if diagnostics is not None:
+        diagnostics[COMMON_RULE_EXCLUSION_FIELD] = exclusions
+        diagnostics["common_rule_warnings"] = rule_warnings
+    else:
+        _emit_common_rule_warnings(rule_warnings)
 
     review_target = intent_review_target(intent) if is_reviewer else ""
     review_target_block = (
@@ -2074,6 +2306,7 @@ def expand_intent_to_capsule(
         required_write_files=required_write_formatted,
         allowed_globs=allowed_globs_formatted,
         ground_truth=_format_ground_truth(extra_facts),
+        exclude_common_rules_block=_format_common_rule_exclusions_block(exclusions),
         required_change=required_change_formatted,
         acceptance=acceptance_formatted,
         shared_resources=_format_shared_resources(
@@ -4217,6 +4450,8 @@ def cmd_expand(args: argparse.Namespace) -> int:
         intent["_industry_scope_required"] = True
 
     out_path = Path(args.out)
+    diagnostics: dict[str, Any] = {}
+    diag_token = _COMMON_RULE_DIAGNOSTICS.set(diagnostics)
     try:
         capsule = expand_intent_to_capsule(
             intent,
@@ -4227,6 +4462,10 @@ def cmd_expand(args: argparse.Namespace) -> int:
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    finally:
+        _COMMON_RULE_DIAGNOSTICS.reset(diag_token)
+    _emit_common_rule_warnings(diagnostics.get("common_rule_warnings", []))
+    excluded_rules = diagnostics.get(COMMON_RULE_EXCLUSION_FIELD, [])
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(capsule, encoding="utf-8")
@@ -4245,6 +4484,8 @@ def cmd_expand(args: argparse.Namespace) -> int:
             "risk": intent.get("risk", "medium"),
             "role": parsed_role,
             "write_files_count": len(write_files),
+            COMMON_RULE_EXCLUSION_FIELD: excluded_rules,
+            "common_rule_warnings": diagnostics.get("common_rule_warnings", []),
         }
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
@@ -4253,6 +4494,10 @@ def cmd_expand(args: argparse.Namespace) -> int:
         print(f"  위험도:  {intent.get('risk', 'medium')}")
         print(f"  역할:    {parsed_role}")
         print(f"  쓰기 범위: {len(write_files)}개 항목")
+        if excluded_rules:
+            print(f"  제외한 공통 규칙: {len(excluded_rules)}개")
+            for item in excluded_rules:
+                print(f"    - {item['rule']} ({item['label']}): {item['reason']}")
 
     return 0
 
@@ -4795,11 +5040,36 @@ def cmd_create(args: argparse.Namespace) -> int:
             )
         return 2
 
+    exclusion_problems = validate_common_rule_exclusions(capsule_intent)
+    if exclusion_problems:
+        message = f"{COMMON_RULE_EXCLUSION_FIELD} 칸이 올바르지 않습니다: " + "; ".join(
+            exclusion_problems
+        )
+        sys.stderr.write(f"오류 [common_rule_exclusion]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "common_rule_exclusion_rejected",
+                        "status": "common_rule_exclusion_rejected",
+                        "task_id": task_id,
+                        "problems": exclusion_problems,
+                        "message": message,
+                        "exit_code": 2,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 2
+
     capsule_dir = Path(args.capsule_dir)
     task_capsule_dir = capsule_dir / task_id
     task_capsule_dir.mkdir(parents=True, exist_ok=True)
     capsule_path = (task_capsule_dir / "capsule.yaml").resolve()
 
+    diagnostics: dict[str, Any] = {}
+    diag_token = _COMMON_RULE_DIAGNOSTICS.set(diagnostics)
     try:
         capsule = expand_intent_to_capsule(
             capsule_intent,
@@ -4810,6 +5080,10 @@ def cmd_create(args: argparse.Namespace) -> int:
     except ValueError as err:
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    finally:
+        _COMMON_RULE_DIAGNOSTICS.reset(diag_token)
+    _emit_common_rule_warnings(diagnostics.get("common_rule_warnings", []))
+    excluded_rules = diagnostics.get(COMMON_RULE_EXCLUSION_FIELD, [])
     capsule_path.write_text(capsule, encoding="utf-8")
 
     bare_dirs = bare_directory_write_scopes(
@@ -4877,6 +5151,8 @@ def cmd_create(args: argparse.Namespace) -> int:
     actual_capsule_dir.mkdir(parents=True, exist_ok=True)
     actual_capsule_path = (actual_capsule_dir / "capsule.yaml").resolve()
 
+    final_diagnostics: dict[str, Any] = {}
+    diag_token = _COMMON_RULE_DIAGNOSTICS.set(final_diagnostics)
     try:
         final_capsule = expand_intent_to_capsule(
             capsule_intent,
@@ -4894,6 +5170,8 @@ def cmd_create(args: argparse.Namespace) -> int:
             task_capsule_dir.rmdir()
         sys.stderr.write(f"오류: {err}\n")
         return 2
+    finally:
+        _COMMON_RULE_DIAGNOSTICS.reset(diag_token)
 
     actual_capsule_path.write_text(final_capsule, encoding="utf-8")
 
@@ -4920,6 +5198,12 @@ def cmd_create(args: argparse.Namespace) -> int:
                     "canonical_spec": final_spec,
                     "char_count": char_len(final_capsule),
                     "review_round": review_round,
+                    COMMON_RULE_EXCLUSION_FIELD: final_diagnostics.get(
+                        COMMON_RULE_EXCLUSION_FIELD, excluded_rules
+                    ),
+                    "common_rule_warnings": final_diagnostics.get(
+                        "common_rule_warnings", diagnostics.get("common_rule_warnings", [])
+                    ),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -4930,6 +5214,11 @@ def cmd_create(args: argparse.Namespace) -> int:
         print(f"Capsule: {actual_capsule_path}")
         if capsule_path != actual_capsule_path:
             print(f"spec 이 가리키는 Capsule 사본: {capsule_path}")
+        shown_exclusions = final_diagnostics.get(COMMON_RULE_EXCLUSION_FIELD, excluded_rules)
+        if shown_exclusions:
+            print(f"제외한 공통 규칙: {len(shown_exclusions)}개")
+            for item in shown_exclusions:
+                print(f"  - {item['rule']} ({item['label']}): {item['reason']}")
     if capsule_path != actual_capsule_path:
         sys.stderr.write(
             "안내: 워크트리에는 .orca/capsules/ 전체를 복사하십시오. "

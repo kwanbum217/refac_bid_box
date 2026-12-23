@@ -60,6 +60,14 @@ ground_truth:
     evidence: "docs/context/CURRENT_STATE.md"
     recheck: false
 
+# 공통 규칙은 자유 문장에 우연히 스친 표현만으로 빠지지 않습니다. 작성자가
+# Intent 의 exclude_common_rules 에 rule(규칙 id)과 reason(제외 이유)을 함께
+# 적은 규칙만 빠지며, 이유가 없으면 create 가 종료 코드 2로 거부합니다.
+# 빠진 규칙과 이유는 등록 출력과 Capsule 의 이 칸에 그대로 보입니다.
+exclude_common_rules: []
+  # - rule: main_merge
+  #   reason: "이 브랜치는 리뷰 전용이라 main 에 합치지 않는다."
+
 allowed_read_files:
   # 이 Capsule 자신의 경로를 반드시 포함하십시오. 없으면 계약을 읽는 행위가
   # 위반이 되어 경계가 무의미해집니다. 규약은 orca_task_capsule_v2.md 2.9 절입니다.
