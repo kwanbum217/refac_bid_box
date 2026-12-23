@@ -212,6 +212,8 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `AUTOMATION_SCHEDULE_CATCHUP_ENABLED` | 아니오 | `false` | 워커 기동 시 누락된 일일 정기 수집을 1회 따라잡을지 여부 (운영 compose worker 기본 true) |
 | `AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS` | 아니오 | `24` | 마지막 수집 이후 이 시간을 넘겼을 때만 따라잡기를 실행합니다 |
 | `AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS` | 아니오 | `6` | 따라잡기 재실행을 막는 최소 쿨다운 (시간) |
+| `AUTOMATION_STALE_CLEANUP_ENABLED` | 아니오 | `false` | 워커 기동 시 강제 종료로 running 에 남은 오래된 자동화 실행을 failed 로 정리할지 여부 |
+| `AUTOMATION_STALE_CLEANUP_GRACE_SECONDS` | 아니오 | `1800` | 실행 종류별 최대 실행 시간에 더해 정리 대상으로 볼 여유 시간 (초) |
 | `OPENG_RESULT_COLLECTION_ENABLED` | 아니오 | `false` | 정기 수집(collect_bids)에서 개찰결과(유찰 포함)를 `bid_openg_results` 에 적재할지 여부. 코드·compose 기본 false |
 | `BAND_REGIME_SCHEDULE_ENABLED` | 아니오 | `false` | 매일 06:10 `2억미만 1억이상` 띠 용역 공고 첨부를 판별해 `bid_announcement_regime` 을 채우는 크론 사용 여부. 최근 14일·외부 호출 60회 상한. 코드·compose 기본 false |
 | `ML_DRIFT_MONITOR_ENABLED` | 아니오 | `true` | 매일 04:00 PSI 드리프트 감시 크론 사용 여부 |

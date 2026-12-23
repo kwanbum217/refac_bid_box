@@ -156,3 +156,36 @@ flowchart TD
        "success": true
      }
      ```
+
+---
+
+## 6. 워커 강제 종료로 남은 자동화 실행 정리
+
+워커 프로세스가 메모리 부족 등으로 강제 종료되면 `pipeline_executions` 행의 `status` 는 `running` 에서 바뀌지 않는다. 상태 갱신은 작업이 정상 종료하거나 예외를 잡았을 때만 돌기 때문이다. 이를 정리하는 기능은 데이터 변경을 동반하므로 기본값을 꺼 둔다.
+
+### 6.1 설정
+
+| 설정 키 | 기본값 | 역할 |
+| --- | :---: | --- |
+| `AUTOMATION_STALE_CLEANUP_ENABLED` | `False` | 워커 기동 시 한 번 정리 실행. 꺼져 있으면 대상 건수만 로그에 남기고 어떤 행도 바꾸지 않는다 |
+| `AUTOMATION_STALE_CLEANUP_GRACE_SECONDS` | `1800` | 실행 종류별 최대 실행 시간에 더하는 여유 시간(초) |
+
+### 6.2 대상 판정
+
+1. `status == "running"` 이고 `started_at` 과 `run_mode` 가 있는 행만 검토한다.
+2. 실행 종류별 최대 실행 시간(기본 1800초, 무거운 실행 모드 10800초)에 여유 시간을 더한 값을 경과했을 때만 후보로 본다. 경계값과 같으면 최근 실행으로 남긴다.
+3. 다음 진행 증거가 하나라도 있으면 실제로 도는 실행으로 보고 건드리지 않는다.
+   - 같은 프로세스의 무거운 작업 잠금(`heavy_task_guard`)
+   - Redis 스케줄 claim(`bidbox:schedule:collection_claim`, `bidbox:schedule:weekly_retrain_claim`)
+   - Arq 진행 표시(`arq:in-progress:<job_id>`) 또는 대기열 잔존(`arq:queue`)
+4. Redis 조회 실패, 최대 실행 시간을 모르는 `run_mode`, 시작 시각 누락처럼 진행 여부를 확인할 수 없으면 건드리지 않는다.
+5. 대상이면 `status` 를 `failed`, `ended_at` 을 현재 시각으로 바꾸고 `logs_summary` 와 `raw_status_payload.stale_execution_cleanup` 에 이유를 남긴다. 기존 `raw_status_payload` 키와 `started_at` 은 보존하며, `status == "running"` 조건을 붙여 원자적으로 갱신한다.
+
+### 6.3 미리보기
+
+쓰기 없이 바뀔 행의 실행 식별자, 시작 시각, 이유를 JSON 으로 출력한다. 테이블과 컬럼은 바꾸지 않았으므로 별도 마이그레이션이 필요 없다.
+
+```sh
+uv run python scripts/automation_stale_preview.py
+uv run python scripts/automation_stale_preview.py --now 2026-12-23T12:00:00
+```

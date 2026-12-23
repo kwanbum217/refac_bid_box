@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     # 스케줄 따라잡기 재시도 방지 쿨다운 시간(시간 단위).
     # 워커 재시작 루프나 수집 실패 시 반복 실행을 방지하기 위한 최소 재시도 간격입니다.
     AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS: int = 6
+    # 워커 강제 종료 뒤 running 으로 남은 자동화 실행 정리 여부.
+    # 꺼져 있으면 미리보기 대상 건수만 로그에 남기고 어떤 행도 바꾸지 않습니다.
+    AUTOMATION_STALE_CLEANUP_ENABLED: bool = False
+    # 정리 대상 판정에 더하는 여유 시간(초). 실행 종류별 최대 실행 시간에 더합니다.
+    AUTOMATION_STALE_CLEANUP_GRACE_SECONDS: int = 1800
     # 원본 Airflow narabid_weekly_retrain(매주 월요일 03:00) 대체.
     ML_WEEKLY_RETRAIN_ENABLED: bool = True
     # 주간 재학습 대상 카테고리. 콤마로 구분하며 비우면 CATEGORY_MODEL_NAMES 전체입니다.

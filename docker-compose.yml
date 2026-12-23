@@ -194,6 +194,9 @@ services:
       - AUTOMATION_SCHEDULE_CATCHUP_ENABLED=true
       - AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS=${AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS:-24}
       - AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS=${AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS:-6}
+      # 워커 강제 종료로 running 에 남은 자동화 실행 정리 스위치입니다. 기본 꺼짐입니다.
+      - AUTOMATION_STALE_CLEANUP_ENABLED=${AUTOMATION_STALE_CLEANUP_ENABLED:-false}
+      - AUTOMATION_STALE_CLEANUP_GRACE_SECONDS=${AUTOMATION_STALE_CLEANUP_GRACE_SECONDS:-1800}
       # 2026-09-15 최신성 쌍대 실험(docs/design/servc_freshness_retrain_20260915.md)에서
       # 8주 최신 모델이 MAE -0.0255 로 유의하게 좋아 개발 환경은 용역만 매주 재학습합니다.
       # 승격은 수동이며 운영 Compose 는 꺼 둔 상태를 유지합니다.
