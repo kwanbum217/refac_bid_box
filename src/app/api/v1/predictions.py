@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from src.app.api.v1.accounts import get_current_user
+from src.app.core import config as app_config
 from src.app.core.config import settings
 from src.app.core.db import get_db
 from src.app.core.security import enforce_anonymous_api_quota
@@ -601,6 +602,19 @@ def build_serving_features(
     merged = {**features, **build_feature_dict(features, db)}
     if amount_fallback:
         merged["_feature_amount_fallback"] = True
+    if app_config.ML_CORE4_FLOOR_MODEL_ENABLED:
+        from src.ml.floor_excess_model import (
+            CORE4_FLOOR_APPLICABLE_KEY,
+            core4_floor_applicable,
+        )
+
+        merged[CORE4_FLOOR_APPLICABLE_KEY] = core4_floor_applicable(
+            category=bid.category,
+            raw_data=bid.raw_data,
+            db=db,
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord=bid.bid_ntce_ord,
+        )
     return merged
 
 
