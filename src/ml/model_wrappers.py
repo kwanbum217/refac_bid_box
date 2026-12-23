@@ -32,6 +32,8 @@ except ImportError:
 _coerce_float = None
 _apply_inference_thread_budget = None
 _prepare_input_frame = None
+# 하한율 초과분 모델(FloorExcessModelWrapper)은 순환 import 를 피하기 위해
+# src/ml/floor_excess_model.py 에 두고 여기서는 주입된 _prepare_input_frame 을 씁니다.
 
 
 class BaseModelWrapper(ABC):

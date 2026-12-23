@@ -20,6 +20,7 @@ from src.ml.features import (
     prepare_input_frame,
     unservable_features,
 )
+from src.ml.floor_excess_model import FloorExcessModelWrapper
 from src.ml.model_wrappers import (
     BaseModelWrapper,
     EnsembleV25Wrapper,
@@ -355,6 +356,8 @@ class ModelRegistry:
                     wrapper = QuantumLeapRuleWrapper(model_dir, metadata)
                 elif model_type == "hist_premium_ensemble":
                     wrapper = HistPremiumEnsembleWrapper(model_dir, metadata)
+                elif model_type == "floor_excess_joblib":
+                    wrapper = FloorExcessModelWrapper(model_dir, metadata)
                 elif model_type == "keras":
                     wrapper = KerasModelWrapper(model_dir, metadata)
                 else:

@@ -132,3 +132,81 @@ def _train_quantile_models(
         }
     )
     return models, scale, calibration
+
+
+def _conformal_log_delta(
+    y_cal: np.ndarray,
+    lo_cal: np.ndarray,
+    hi_cal: np.ndarray,
+    target: float,
+) -> float:
+    """로그 공간에서 구간을 양쪽으로 같은 양만큼 넓혀 목표 피복률에 닿는 덧셈 보정값."""
+    score = np.maximum(np.maximum(lo_cal - y_cal, y_cal - hi_cal), 0.0)
+    return float(np.quantile(score, target))
+
+
+def train_log_excess_quantile_models(
+    X: pd.DataFrame,
+    y_log: np.ndarray,
+    *,
+    hyperparams: dict[str, Any] | None = None,
+    target_coverage: float = INTERVAL_TARGET_COVERAGE,
+    calibration_fraction: float = CALIBRATION_SPLIT,
+    num_boost_rounds: dict[float, int] | None = None,
+    n_jobs: int = 4,
+) -> tuple[dict[float, Any], dict[str, Any]]:
+    """로그 초과분 0.1/0.9 분위 모델과 로그 공간 등각 보정값을 만듭니다.
+
+    시간순 뒷부분을 보정에 떼어 로그 공간 덧셈 보정값을 산정한 뒤 분위 모델은
+    전체 구간으로 다시 적합합니다. num_boost_rounds 는 조기 종료가 고른 트리 수를
+    분위별로 고정해 전달하는 통로입니다.
+    """
+    import lightgbm as lgb
+
+    params = {**LGB_BASE_PARAMS, **QUANTILE_PARAM_OVERRIDES, **(hyperparams or {})}
+    params.pop("objective", None)
+    params.pop("alpha", None)
+    params["n_jobs"] = min(4, max(1, int(n_jobs or 4)))
+    categorical = _present_categoricals(X)
+    rounds = {float(q): int(r) for q, r in (num_boost_rounds or {}).items()}
+
+    split_at = int(len(X) * (1.0 - calibration_fraction))
+    delta = 0.0
+    calibration: dict[str, Any] = {"calibrated": False, "calibration_samples": 0}
+    if 0 < split_at < len(X):
+        X_fit, X_cal = X.iloc[:split_at], X.iloc[split_at:]
+        y_fit, y_cal = y_log[:split_at], y_log[split_at:]
+        bounds = []
+        for q in INTERVAL_QUANTILES:
+            fit_params = dict(params)
+            if rounds.get(float(q)):
+                fit_params["n_estimators"] = rounds[float(q)]
+            model = lgb.LGBMRegressor(objective="quantile", alpha=q, **fit_params)
+            model.fit(X_fit, y_fit, categorical_feature=categorical)
+            bounds.append(model.predict(X_cal))
+            del model
+        lo_cal = np.minimum(bounds[0], bounds[1])
+        hi_cal = np.maximum(bounds[0], bounds[1])
+        delta = _conformal_log_delta(y_cal, lo_cal, hi_cal, target_coverage)
+        calibration = {"calibrated": True, "calibration_samples": len(X_cal)}
+
+    models: dict[float, Any] = {}
+    for q in INTERVAL_QUANTILES:
+        fit_params = dict(params)
+        if rounds.get(float(q)):
+            fit_params["n_estimators"] = rounds[float(q)]
+        model = lgb.LGBMRegressor(objective="quantile", alpha=q, **fit_params)
+        model.fit(X, y_log, categorical_feature=categorical)
+        models[q] = model
+
+    calibration.update(
+        {
+            "quantiles": list(INTERVAL_QUANTILES),
+            "target_coverage": target_coverage,
+            "conformal_scale": round(delta, 6),
+            "conformal_delta": round(delta, 6),
+            "conformal_space": "log_excess",
+            "num_leaves": params.get("num_leaves"),
+        }
+    )
+    return models, calibration

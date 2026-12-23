@@ -294,6 +294,10 @@ def announcement_feature_payload(bid: BidAnnouncement) -> dict:
     떨어집니다. 학습은 raw_data JSON 에서 뽑아 쓰는데 API 가 안 뽑아 주면
     같은 모델이 학습 때와 다른 입력을 보게 됩니다(train/serve skew).
     키 매핑은 INSTITUTION_FIELDS 단일 정의를 그대로 씁니다.
+
+    하한율 초과분 모델의 `_servc_core4_floor_applicable` 표시는 서빙 경로가
+    면허 제한을 조회해 특징 딕셔너리에 덧붙이는 값이며, 이 함수나 학습 특징
+    (`training_features_for_category`)에는 넣지 않습니다.
     """
     raw: dict[str, Any] = bid.raw_data if isinstance(bid.raw_data, dict) else {}
     payload = {
