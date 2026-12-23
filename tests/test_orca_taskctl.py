@@ -19,7 +19,6 @@ from scripts.orca_taskctl import (
     ACTIVE_TASK_STATUSES,
     BACKEND_VERIFICATION_COMMAND,
     DEFAULT_RUN_ID,
-    DEFAULT_VERIFICATION_COMMANDS,
     FILE_EDIT_AUTO_APPROVE_SEQUENCE,
     LAUNCHER_ROUTING_BY_PROVIDER,
     MAX_CONCURRENT_WRITE_WORKERS,
@@ -3519,14 +3518,17 @@ def test_intent_verification_commands_are_honored():
         {"verification_commands": ["uv run pytest tests/test_x.py -q"]}, ["src/x.py"]
     ) == ["uv run pytest tests/test_x.py -q"]
 
-    # 미지정 시 src/ 하위는 backend pytest, mypy, rules 가 자동 부착됩니다.
+    # 미지정 시 빌더의 일반 위험 src/ 하위는 변경 영향 시험, mypy, rules 가 자동 부착됩니다.
     assert resolve_verification_commands({}, ["src/x.py"]) == [
-        BACKEND_VERIFICATION_COMMAND,
+        "python3 scripts/impacted_tests.py --base main --run",
         MYPY_VERIFICATION_COMMAND,
         RULES_VERIFICATION_COMMAND,
     ]
-    # src/ 가 아닌 백엔드 파일은 기본값(pytest, rules)입니다.
-    assert resolve_verification_commands({}, ["manage.py"]) == DEFAULT_VERIFICATION_COMMANDS
+    # src/ 가 아닌 백엔드 파일도 빌더 일반 위험은 변경 영향 시험과 rules 입니다.
+    assert resolve_verification_commands({}, ["manage.py"]) == [
+        "python3 scripts/impacted_tests.py --base main --run",
+        RULES_VERIFICATION_COMMAND,
+    ]
 
 
 def test_intent_shared_resources_and_mypy_expand():

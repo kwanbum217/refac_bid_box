@@ -325,6 +325,9 @@ class WorkerState:
     forbidden_lockfiles: list[str] = field(default_factory=list)
     stall_candidate: bool = False
     unchanged_seconds: float = 0.0
+    time_budget_minutes: int | None = None
+    elapsed_minutes: float | None = None
+    time_budget_overrun: bool = False
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -347,6 +350,11 @@ class WorkerState:
             "forbidden_lockfiles": list(self.forbidden_lockfiles),
             "stall_candidate": self.stall_candidate,
             "unchanged_seconds": round(self.unchanged_seconds, 1),
+            "time_budget_minutes": self.time_budget_minutes,
+            "elapsed_minutes": (
+                round(self.elapsed_minutes, 1) if self.elapsed_minutes is not None else None
+            ),
+            "time_budget_overrun": self.time_budget_overrun,
             "notes": list(self.notes),
         }
 
@@ -364,6 +372,11 @@ def format_worker_state(s: WorkerState) -> list[str]:
     lines.append(f"[{mark}] {s.name}  branch={s.branch}  commits={s.commits}  dirty={s.dirty}")
     if s.terminal:
         lines.append(f"        터미널: {s.terminal}")
+    if s.time_budget_minutes is not None and s.elapsed_minutes is not None:
+        overrun_mark = " 초과" if s.time_budget_overrun else ""
+        lines.append(
+            f"        시간 예산: {s.elapsed_minutes:.1f}분 / {s.time_budget_minutes}분{overrun_mark}"
+        )
     if s.blocked:
         kind_label = BLOCK_KIND_LABELS.get(s.blocked_kind or "", s.blocked_kind or "")
         lines.append(f"        분류: {kind_label}")
@@ -841,6 +854,67 @@ def collect_unanswered_questions(limit: int = 60) -> list[dict[str, Any]]:
     return pending
 
 
+def _parse_capsule_time_budget(capsule_path: Path) -> int | None:
+    try:
+        text = capsule_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("time_budget_minutes:"):
+            continue
+        raw = line.split(":", 1)[1].strip().strip("\"'")
+        if not raw.isdigit():
+            return None
+        value = int(raw)
+        return value if value > 0 else None
+    return None
+
+
+def load_worktree_budgets(repo: Path) -> dict[Path, tuple[int, float]]:
+    """워크트리별 (예산 분, 시작 시각) 을 저장소 루트 .orca 근거에서 읽습니다.
+
+    시작 시각은 Capsule 밖의 Dispatch 영수증에 있으므로 저장소 루트 .orca 에서
+    읽습니다. Capsule 에 time_budget_minutes 키가 없는 기존 Task 는 건너뜁니다.
+    """
+    root = Path(repo)
+    receipt_files: list[Path] = []
+    receipt_files.extend((root / ".orca" / "dispatch_receipts").glob("*.json"))
+    capsule_dir = root / ".orca" / "capsules"
+    if capsule_dir.is_dir():
+        receipt_files.extend(capsule_dir.glob("*/dispatch_receipt.json"))
+    budgets: dict[Path, tuple[int, float]] = {}
+    for receipt_path in receipt_files:
+        try:
+            record = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        task_id = str(record.get("task_id") or "").strip()
+        worktree = str(record.get("worktree") or record.get("worktree_path") or "").strip()
+        started_at = record.get("started_at")
+        if not task_id or not worktree or not isinstance(started_at, (int, float)):
+            continue
+        candidates = [
+            root / ".orca" / "capsules" / task_id / "capsule.yaml",
+            Path(worktree) / ".orca" / "capsules" / task_id / "capsule.yaml",
+            receipt_path.parent / "capsule.yaml",
+        ]
+        budget: int | None = None
+        for candidate in candidates:
+            if candidate.is_file():
+                budget = _parse_capsule_time_budget(candidate)
+                if budget is not None:
+                    break
+        if budget is None:
+            continue
+        worktree_path = Path(worktree).resolve()
+        previous = budgets.get(worktree_path)
+        if previous is None or float(started_at) >= previous[1]:
+            budgets[worktree_path] = (budget, float(started_at))
+    return budgets
+
+
 def collect(
     repo: Path,
     base: str = "main",
@@ -851,10 +925,21 @@ def collect(
 ) -> list[WorkerState]:
     terminals = terminal_map()
     states: list[WorkerState] = []
+    budgets = load_worktree_budgets(repo)
+    current_time = time.time() if now is None else now
     for name, path, branch in list_worktrees(repo):
         status_lines: list[str] = []
         commits, dirty = worktree_progress(path, base, status_lines)
         state = WorkerState(name=name, path=path, branch=branch, commits=commits, dirty=dirty)
+        budget_info = budgets.get(Path(path).resolve())
+        if budget_info is not None:
+            budget_minutes, started_at = budget_info
+            elapsed_minutes = max(0.0, (current_time - started_at) / 60.0)
+            state.time_budget_minutes = budget_minutes
+            state.elapsed_minutes = elapsed_minutes
+            state.time_budget_overrun = elapsed_minutes > budget_minutes
+            if state.time_budget_overrun:
+                state.notes.append("시간 예산 초과: 워커는 현황을 보고하고 계속 진행합니다")
         state.forbidden_lockfiles = find_forbidden_lockfiles(Path(path), status_lines)
         if state.forbidden_lockfiles:
             state.notes.append(
@@ -1037,6 +1122,8 @@ def watch_loop(
                 s.blocked_source,
                 tuple(s.forbidden_lockfiles),
                 s.stall_candidate,
+                s.time_budget_minutes,
+                s.time_budget_overrun,
             )
             for s in states
         }

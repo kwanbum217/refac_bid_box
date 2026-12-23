@@ -232,8 +232,15 @@ WORKER_SUMMARY_FINALIZE_TIMEOUT = LEVEL1_FINALIZE_TIMEOUT
 # 넣으면 문서만 고친 Task 도 전량 pytest 를 돌립니다. 쓰기 범위 성격에 맞춰 붙입니다.
 RULES_VERIFICATION_COMMAND = "python3 scripts/validate_agent_rules.py --quiet"
 BACKEND_VERIFICATION_COMMAND = "uv run pytest tests/ -q -m 'not data_assets'"
+# 변경 영향 시험만 브랜치에서 돌리는 기본 명령입니다. 선택 결과가 비면
+# scripts/impacted_tests.py 가 스스로 전량 시험으로 넘어갑니다.
+IMPACTED_TESTS_VERIFICATION_COMMAND = "python3 scripts/impacted_tests.py --base main --run"
 MYPY_VERIFICATION_COMMAND = "uv run mypy src"
 DEFAULT_VERIFICATION_COMMANDS = [BACKEND_VERIFICATION_COMMAND, RULES_VERIFICATION_COMMAND]
+
+# 시간 예산(분). 키가 없는 기존 Capsule 은 예산 없음으로 보고 그대로 동작합니다.
+TIME_BUDGET_FIELD = "time_budget_minutes"
+DEFAULT_TIME_BUDGET_MINUTES = {"builder": 40, "investigator": 40, "reviewer": 25}
 
 # 화면 템플릿이나 컴파일된 Tailwind CSS 를 고치는 Task 의 CSS 검증입니다. 재빌드가
 # 먼저, 커밋본과의 일치 확인이 다음입니다. 재빌드만 하고 결과를 커밋하지 않으면
@@ -281,6 +288,7 @@ mode: {mode}
 run_id: "{run_id}"
 task_id: "{task_id}"
 role: "{role}"
+time_budget_minutes: {time_budget_minutes}
 {review_target_block}
 
 objective: >
@@ -735,9 +743,53 @@ def _normalize_declared_pytest_command(cmd: str) -> str:
     return f"{raw_cmd} -m 'not data_assets'"
 
 
+def parse_time_budget_minutes(raw: Any) -> int:
+    """time_budget_minutes 값을 양의 정수로 검증해 돌려줍니다."""
+    if isinstance(raw, bool):
+        raise ValueError(f"{TIME_BUDGET_FIELD} 는 양의 정수여야 합니다: {raw!r}")
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not re.fullmatch(r"[0-9]+", text):
+            raise ValueError(f"{TIME_BUDGET_FIELD} 는 양의 정수여야 합니다: {raw!r}")
+        value = int(text)
+    else:
+        raise ValueError(f"{TIME_BUDGET_FIELD} 는 양의 정수여야 합니다: {raw!r}")
+    if value <= 0:
+        raise ValueError(f"{TIME_BUDGET_FIELD} 는 양의 정수여야 합니다: {raw!r}")
+    return value
+
+
+def resolve_time_budget_minutes(intent: dict[str, Any], role: str | None = None) -> int:
+    """Intent 의 시간 예산을 검증하고 없으면 역할별 기본값을 돌려줍니다."""
+    raw = intent.get(TIME_BUDGET_FIELD)
+    if TIME_BUDGET_FIELD in intent and raw is not None:
+        return parse_time_budget_minutes(raw)
+    resolved_role = str(role or intent.get("role") or "builder").strip()
+    return DEFAULT_TIME_BUDGET_MINUTES.get(resolved_role, DEFAULT_TIME_BUDGET_MINUTES["builder"])
+
+
+def should_use_impacted_tests(
+    intent: dict[str, Any],
+    write_files: list[str],
+    role: str | None = None,
+) -> bool:
+    """기본 pytest 검증을 변경 영향 시험 명령으로 바꿀지 판정합니다."""
+    resolved_role = str(role or intent.get("role") or "builder").strip()
+    if resolved_role != "builder":
+        return False
+    risk = str(intent.get("risk") or "medium").strip().lower()
+    if risk != "low" and risk != "medium":
+        return False
+    paths = [str(path).strip() for path in write_files if str(path).strip()]
+    return tier_floor_from_scope(paths) != "core"
+
+
 def resolve_verification_commands(
     intent: dict[str, Any],
     write_files: list[str],
+    role: str | None = None,
 ) -> list[str]:
     """Task Intent 와 쓰기 범위로부터 Capsule 의 verification_commands 를 정합니다.
 
@@ -753,6 +805,7 @@ def resolve_verification_commands(
     ]
     paths = [str(path).strip() for path in write_files if str(path).strip()]
     needed = required_capabilities(paths)
+    use_impacted = should_use_impacted_tests(intent, paths, role=role)
     # 재빌드와 diff 확인은 한 쌍입니다. 하나만 붙으면 게이트 3 이 나머지 능력을
     # 미검증으로 보아 Capsule 이 통과하지 못합니다.
     css_needed = bool(needed & {CAP_CSS_BUILD, CAP_CSS_DIFF})
@@ -764,7 +817,15 @@ def resolve_verification_commands(
             commands += CSS_VERIFICATION_COMMANDS
         return list(dict.fromkeys(commands))
 
-    commands = [command for capability, command in CAPABILITY_COMMANDS if capability in needed]
+    commands = [
+        (
+            IMPACTED_TESTS_VERIFICATION_COMMAND
+            if capability == CAP_BACKEND_PYTEST and use_impacted
+            else command
+        )
+        for capability, command in CAPABILITY_COMMANDS
+        if capability in needed
+    ]
     commands += [
         _docker_build_command(capability)
         for capability in sorted(needed)
@@ -997,6 +1058,12 @@ REWORK_REPORT_RULES_FACT: str = (
     " 채우며, verification 의 각 command 는 그대로 셸에서 실행 가능한 한 줄로 적고"
     " (x20) 같은 꼬리말을 붙이지 않으며, 각 항목의 exit_code 와 통과·실패·건너뜀 건수는"
     " 실행기 출력에서 나온 값을 고치지 않고 그대로 옮긴다."
+)
+
+
+# 재작업 Capsule 에 항상 붙는 요구 변경 고정 문구.
+REWORK_SCOPE_PRESERVATION_FACT: str = (
+    "반려 사유로 표시하지 않은 부분은 그대로 두고, 합격 기준 목록은 이전 시도와 동일하다."
 )
 
 
@@ -1283,6 +1350,8 @@ def parse_intent(text: str) -> dict[str, Any]:
         validate_contained_path(item, field_name="required_write_files")
     if result.get("report_path"):
         validate_contained_path(result["report_path"], field_name="report_path")
+    if TIME_BUDGET_FIELD in result:
+        result[TIME_BUDGET_FIELD] = parse_time_budget_minutes(result[TIME_BUDGET_FIELD])
 
     return result
 
@@ -1382,6 +1451,8 @@ def expand_intent_to_capsule(
 
     role = intent.get("role", "builder")
     is_reviewer = role == "reviewer"
+
+    time_budget_minutes = resolve_time_budget_minutes(intent, role)
 
     # TDD 증명 요구. tdd 키가 없으면 아무것도 붙이지 않고 unspecified 로 남깁니다.
     tdd_mode, tdd_reason = resolve_tdd(intent)
@@ -1494,11 +1565,16 @@ def expand_intent_to_capsule(
     # 쓰고 verdict 를 객체로 냈습니다. 기계 집계가 깨지므로 필드명을 열거합니다.
     report_schema = REVIEW_REPORT_SCHEMA if is_reviewer else WORKER_REPORT_SCHEMA
 
-    verification_commands = resolve_verification_commands(intent, write_files)
+    verification_commands = resolve_verification_commands(intent, write_files, role=role)
 
     extra_facts = [str(item) for item in intent.get("ground_truth", []) if str(item).strip()]
     if tdd_mode == TDD_REQUIRED and TDD_REQUIRED_FACT not in extra_facts:
         extra_facts.append(TDD_REQUIRED_FACT)
+    budget_fact = (
+        f"시간 예산은 {time_budget_minutes}분이다. 예산을 넘기면 현황을 보고하고 계속 진행한다."
+    )
+    if budget_fact not in extra_facts:
+        extra_facts.append(budget_fact)
     extra_facts = _inject_common_ground_truth(extra_facts)
 
     review_target = intent_review_target(intent) if is_reviewer else ""
@@ -1512,6 +1588,7 @@ def expand_intent_to_capsule(
         run_id=run_id,
         task_id=task_id,
         role=role,
+        time_budget_minutes=time_budget_minutes,
         review_target_block=review_target_block,
         objective=objective,
         why_now=why_now,
@@ -5200,6 +5277,14 @@ def create_rework_capsule(
         f'    evidence: "{_escape("2026-10-18 Level 1 게이트 6 실패 사례")}"\n'
         f"    recheck: false\n"
     )
+    # 요구 변경 고정 문구. 이미 같은 문구가 있으면 중복으로 붙이지 않는다.
+    preservation_fact_line = f'  - fact: "{_escape(REWORK_SCOPE_PRESERVATION_FACT)}"'
+    if preservation_fact_line not in original_capsule_text:
+        gt_addition += (
+            f'  - fact: "{_escape(REWORK_SCOPE_PRESERVATION_FACT)}"\n'
+            f'    evidence: "{_escape("재작업 요구 범위 고정")}"\n'
+            f"    recheck: false\n"
+        )
 
     if "ground_truth:\n" in new_text:
         new_text = new_text.replace("ground_truth:\n", f"ground_truth:\n{gt_addition}", 1)

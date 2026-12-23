@@ -4,6 +4,9 @@ mode: worker # worker | reviewer | investigator | benchmarker
 run_id: "<run_id>"
 task_id: "<task_id>"
 role: "builder" # builder | investigator | reviewer | benchmarker | documenter
+# 시간 예산(분). 양의 정수만 허용합니다. 생략하면 빌더·조사 40, 리뷰어 25 가 기본입니다.
+# 예산을 넘기면 워커는 현황을 보고하고 계속 진행하며, 감시 도구는 초과를 참고로 표시합니다.
+time_budget_minutes: 40
 # 리뷰 Capsule 에서는 원 빌더 Task ID 를 적습니다. 비우면 create 가 리뷰 Intent 의
 # target_task 계열 필드나 deps 첫 항목으로 채우고, 리뷰 회차 상한(게이트 12,
 # create 거부 판정)은 이 연결을 따라 원 빌더 Task 기준으로 셉니다.
@@ -81,8 +84,10 @@ acceptance:
 # 게이트 3 이 이 목록을 그대로 실행하고, 변경이 요구하는 검증 능력을 전부
 # 덮는지 확인합니다. frontend 는 npm test 와 build, Dockerfile 은 docker build,
 # compose 는 docker compose config, .github/workflows 는 actionlint 가 필요합니다.
-# 허용 목록: uv run pytest ..., npm ci, npm run <script>, docker build,
-#            docker compose config, uv run actionlint
+# 허용 목록: uv run pytest ..., python3 scripts/impacted_tests.py --base main --run,
+#            npm ci, npm run <script>, docker build, docker compose config, uv run actionlint
+# 빌더의 기본 pytest 검증은 변경 영향 시험 명령이며, high 위험이거나 core 바닥 범위
+# (DB 마이그레이션, src/ml, 판정 규칙)는 전량 pytest 를 기본으로 씁니다.
 # 워커는 이 목록의 결과를 손으로 적지 않고 아래 실행기로 실제 실행 기록을
 # 보고서에 넣습니다.
 #   python3 scripts/orca_run_verification.py --capsule <capsule> --report <report>

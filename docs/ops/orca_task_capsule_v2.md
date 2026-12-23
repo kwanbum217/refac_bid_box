@@ -41,6 +41,7 @@ mode: worker # worker | reviewer | investigator | benchmarker
 run_id: "<run_id>"
 task_id: "<task_id>"
 role: "builder" # builder | investigator | reviewer | benchmarker | documenter
+time_budget_minutes: 40 # 양의 정수. 생략 시 빌더·조사 40, 리뷰어 25
 
 objective: >
   한 문단으로 명확하고 측정 가능한 작업 완료 상태를 정의합니다.
@@ -115,7 +116,8 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `mode` | enum | 예 | `worker`, `reviewer`, `investigator`, `benchmarker` |
 | `run_id` | string | 예 | 바인딩된 Orca Run ID |
 | `task_id` | string | 예 | 할당된 Orca Task ID |
-| `role` | string | 예 | 담당 역할명 (예: `Antigravity Gemini Flash High`) |
+| `role` | string | 예 | 담당 역할명 (예: `builder`, `reviewer`, `investigator`) |
+| `time_budget_minutes` | int | 선택 | 과업 시간 예산(분). 양의 정수만 허용하며 잘못된 값은 `create` 가 거부합니다. 생략 시 빌더·조사 40, 리뷰어 25 입니다. 키가 없는 기존 Capsule 은 예산 없음으로 보고 그대로 동작합니다 |
 | `review_target_task_id` | string | 조건부 | 리뷰 Capsule 에서 원 빌더 Task ID. `role: reviewer` Intent 의 `target_task` 계열 필드나 `deps` 로부터 `create`·`expand` 가 자동 기록합니다. 리뷰 회차 상한(게이트 12, `create` 거부 판정)의 기준입니다 (2.4 절) |
 | `objective` | string | 예 | 작업의 최종 완료 상태를 기술한 단일 문단 |
 | `why_now` | string | 예 | 작업 착수 이유 및 상위 의존성 맥락 (1~3문장) |
@@ -129,7 +131,7 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `shared_resources` | list[object] | 예 | Docker, DB, 서빙 모델 루트 등 공유 자원의 소유권 수준 |
 | `required_change` | list[string] | 예 | 구체적으로 수행해야 하는 변경 항목 목록 |
 | `acceptance` | list[string] | 예 | 객관적으로 검증 가능한 완료 판정 기준 |
-| `verification_commands` | list[string] | 예 | 워커가 로컬에서 실행하고 통과해야 하는 검증 명령어. Level 1 게이트 3 이 그대로 실행하므로 허용 목록(`uv run pytest ...`, `npm ci`, `npm run <script>`, `docker build`, `docker compose config`, `uv run actionlint`)만 쓸 수 있고, 변경이 요구하는 검증 능력을 전부 덮어야 합니다 |
+| `verification_commands` | list[string] | 예 | 워커가 로컬에서 실행하고 통과해야 하는 검증 명령어. Level 1 게이트 3 이 그대로 실행하므로 허용 목록(`uv run pytest ...`, `python3 scripts/impacted_tests.py --base main --run`, `npm ci`, `npm run <script>`, `docker build`, `docker compose config`, `uv run actionlint`)만 쓸 수 있고, 변경이 요구하는 검증 능력을 전부 덮어야 합니다. 빌더의 기본 pytest 검증은 변경 영향 시험 명령이며, `risk: high` 또는 쓰기 범위의 바닥 등급이 `core` 인 과업(DB 마이그레이션, `src/ml`, 판정 규칙)은 전량 pytest 를 기본으로 씁니다. 전량 시험은 병합 결과 트리에서 한 번만 실행합니다 |
 | `artifact_paths` | list[string] | 선택 | 생성될 상세 보고서/벤치마크 데이터 파일 경로 |
 | `escalate_when` | list[string] | 예 | 자의적 판단 대신 코디네이터에게 에스컬레이션해야 하는 조건 |
 | `return_contract` | enum | 예 | 반환 보고 형식 (`ORCA_WORKER_DONE_V2` 또는 `ORCA_REVIEW_DONE_V2`) |
@@ -214,6 +216,11 @@ tdd: exempt(동작 불변 리팩터링이라 기준 코드에서 실패할 단�
 | 시험은 바뀐 동작을 단언합니다 | 기준 코드에서도 통과하면 `not_proven` 입니다 |
 
 ---
+
+### 2.2.1 시간 예산과 재작업 고정 문구
+
+- Intent 와 Capsule 상단 메타의 `time_budget_minutes` 로 과업별 시간 예산을 정합니다. `exit code` 계산에는 쓰지 않습니다. 예산을 넘기면 워커는 현황을 보고하고 계속 진행하며, `scripts/orca_worker_watch.py` 는 워크트리별 Capsule 예산과 저장소 루트 `.orca` 의 Dispatch 시작 시각을 읽어 경과 초과를 참고 표시합니다. 초과는 차단(`blocked`)이나 종료 코드 1의 조건이 아닙니다.
+- `create_rework_capsule` 은 반려 사유로 표시하지 않은 요구가 그대로 남고 합격 기준 목록이 이전 시도와 동일하다는 고정 사실을 재작업 Capsule `ground_truth` 에 항상 한 번 붙입니다. 재작업은 `acceptance` 목록을 바꾸지 않습니다.
 
 ## 2.9 Capsule 배치 규약 (필수)
 
