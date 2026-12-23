@@ -1095,8 +1095,8 @@ def test_config_builder_model_updated(tmp_path: Path) -> None:
 
     builder = config.get("builder", {})
     assert builder.get("agent") == "pi"
-    assert builder.get("model") == "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
-    assert builder.get("effort") == "xhigh"
+    assert builder.get("model") == "opencode-go/deepseek-v4.1-flash"
+    assert builder.get("effort") == "high"
     assert builder.get("max_candidates") == 3
 
 

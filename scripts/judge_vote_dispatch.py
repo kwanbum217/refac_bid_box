@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -513,6 +514,46 @@ def _contains_intervention(stdout: str) -> bool:
 def _contains_timeout(stdout: str) -> bool:
     lowered = stdout.lower()
     return "timeout" in lowered or "timed out" in lowered or "시간 초과" in stdout
+
+
+def _opencode_service_state(command_runner: CommandRunner, cwd: Path) -> str:
+    """opencode 상주 서버 상태. 확인하지 못하면 unknown 이며 서버를 건드리지 않는다."""
+    result = _run_captured(
+        command_runner,
+        ["opencode", "service", "status"],
+        cwd=cwd,
+        timeout=_COMMAND_TIMEOUT_SECONDS,
+    )
+    lines = result.stdout.strip().splitlines()
+    if result.returncode != 0 or not lines:
+        return "unknown"
+    return "stopped" if lines[0].strip().lower() == "stopped" else "running"
+
+
+@contextmanager
+def opencode_service_scope(
+    voters: Sequence[VoterConfig], *, command_runner: CommandRunner, cwd: Path
+) -> Iterator[None]:
+    """투표 때문에 켜진 opencode 상주 서버를 투표가 끝나면 끈다.
+
+    opencode 화면은 닫혀도 상주 서버가 남고, 연결 도구(MCP)가 세션마다 그 서버에
+    쌓인다. 2026-12-23 에 도구 프로세스 169개가 남아 스왑이 19GB 까지 찼다.
+    투표 전에 이미 켜져 있던 서버는 사용자가 쓰는 것이므로 끄지 않는다.
+    """
+    uses_opencode = any(voter.agent == "opencode" for voter in voters)
+    stop_after = uses_opencode and _opencode_service_state(command_runner, cwd) == "stopped"
+    try:
+        yield
+    finally:
+        if stop_after and _opencode_service_state(command_runner, cwd) == "running":
+            stopped = _run_captured(
+                command_runner,
+                ["opencode", "service", "stop"],
+                cwd=cwd,
+                timeout=_COMMAND_TIMEOUT_SECONDS,
+            )
+            if stopped.returncode != 0:
+                sys.stderr.write(f"경고: {_command_error(stopped, 'opencode 서버 종료')}\n")
 
 
 def dispatch_batch(
@@ -1027,15 +1068,17 @@ def main(
             print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
             return 2
     try:
-        results = dispatch_batch(
-            batch_dir=args.batch_dir,
-            config_path=args.config,
-            run_id=run_id,
-            cwd=cwd,
-            timeout_seconds=args.timeout_seconds,
-            command_runner=command_runner,
-            sender=sender,
-        )
+        voters, _ = load_voter_config(args.config)
+        with opencode_service_scope(voters, command_runner=command_runner, cwd=cwd):
+            results = dispatch_batch(
+                batch_dir=args.batch_dir,
+                config_path=args.config,
+                run_id=run_id,
+                cwd=cwd,
+                timeout_seconds=args.timeout_seconds,
+                command_runner=command_runner,
+                sender=sender,
+            )
     except ValueError as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
         return 2

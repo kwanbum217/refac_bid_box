@@ -18,8 +18,8 @@
   },
   "builder": {
     "agent": "pi",
-    "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-    "effort": "xhigh",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "effort": "high",
     "max_candidates": 3
   },
   "timeouts": {
