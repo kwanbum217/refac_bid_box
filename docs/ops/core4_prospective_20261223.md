@@ -44,9 +44,13 @@
 - 원천 파일 해시
   - `frame_step1_v1.parquet`: `9846ea30e99e44956f21073aa8cbbf50b438a5e968c137901b3f69900f56bad1`
   - `dataset_Servc.parquet`: `769a3bcea460e8472452ddc06cb41fe7f6834ac5ff8ec4276dd13e37c55a0da2`
-- 모델 저장 위치: `.cache/exp/core4_prospective/models/{A,B2,C30}/`
-  (`metadata.json`, `model.bin`, `model_q90.bin`). 한 번 학습한 뒤에는
-  `train_all_arms` 가 기존 메타데이터를 발견하면 재학습을 거부한다.
+- 운영 조회 위치: `data/core4_prospective/models/{A,B2,C30}/`
+  (`metadata.json`, `model.bin`, `model_q90.bin`). 학습 산출물은 `.cache/exp/core4_prospective/models/`
+  에 그대로 두고 조율자가 운영 위치로 복사하며, 위 표의 해시로 복사본을 확인한다.
+  한 번 학습한 뒤에는 `train_all_arms` 가 기존 메타데이터를 발견하면 재학습을 거부한다.
+- 예측 전에 운영 위치의 `model.bin`·`model_q90.bin` sha256 을 각 `metadata.json` 의
+  `model_sha256`·`q90_sha256` 과 대조한다. 파일이 없거나 일부만 있거나 해시가 다르면
+  예측을 저장하지 않고 0 이 아닌 종료 코드로 실패한다.
 
 | 방식 | 학습 행 | 4개 업종 행 | 보정 행 | 보정값 | 학습 시간 | 최대 RSS | model.bin SHA-256 | model_q90.bin SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -58,21 +62,35 @@
 
 ## 4. 개찰 전 예측
 
-- 실행: `uv run python scripts/core4_prospective.py predict`
-- 매일 07:17 KST 자동 실행(`core4_prospective_predict_task`). 07:00 수집 뒤이며
-  매시 5분·5분 배수·10분 배수·매시 23분과 겹치지 않는다. 다른 정기 작업(00:30, 02:00,
-  03:00, 04:00, 05:30, 05:37)과도 겹치지 않는다.
+- 실행: `uv run python -m src.ml.core4_prospective predict`
+  (`scripts/core4_prospective.py` 는 같은 처리를 부르는 얇은 진입점이다.)
+- 매일 07:17 KST 자동 실행(`core4_prospective_predict_task`). 낮 수집은 07:10 이며
+  시작 뒤 매시 5분·5분 배수·10분 배수·매시 23분과 겹치지 않는다. 다른 정기 작업
+  (00:30, 02:00, 03:00, 04:00, 05:30, 05:37)과도 겹치지 않는다.
+- 07:17 에 수집이 끝나지 않았으면 그 시점까지 DB 에 저장된 공고만 대상으로 예측하고,
+  그 뒤에 수집된 공고는 그날 예측에서 빠진 채 다음 날 예측·채점 흐름으로 넘어간다.
+- worker 컨테이너에는 저장소의 `src`, `data`, `ml_registry`, `chroma_db` 만 연결되어
+  있으므로 예약 작업은 `python -m src.ml.core4_prospective predict|score` 로 실행하며
+  `scripts/` 나 `.cache/` 경로를 쓰지 않는다.
 - 대상 공고 조건
   - `category == "Servc"`, `bid_clse_dt > now`, `openg_dt > now` (둘 다 아직 미래)
   - 취소 공고(`ntce_kind_nm` 또는 `raw_data` 취소 표시) 제외
   - 4개 업종 하한율 모델 대상 판정은 운영 단일 함수 `core4_floor_applicable` 만 쓴다.
 - 저장: `data/core4_prospective/predictions/YYYY-MM-DD.jsonl` 에 줄을 덧붙인다.
   이미 쓴 기록은 고치거나 지우지 않는다.
+- 기록 시각(`recorded_at`)은 실행 시작 시각이 아니라 각 기록을 파일에 쓰기 직전에
+  찍는다. 그 기록 시각에 이미 입찰 마감이나 개찰 시각이 되었거나 지난 공고는 저장하지
+  않는다.
 - 한 기록에 같은 입력으로 만든 세 방식 예측(`point`, `low`, `high`), 모델 해시,
-  하한율, 기준 금액, 입찰 마감·예상 개찰 시각, 기록 시각을 넣는다.
+  하한율, 기준 금액, 입찰 마감·예상 개찰 시각, 기록 시각, 특징 경로(`feature_source`:
+  `serving` 또는 `fallback`)를 넣는다. 실행 결과 요약에는 운영 예측 누락 건수
+  (`missing_operational_count`)와 대체 특징 사용 건수(`fallback_feature_count`)를 넣는다.
+  운영 모델 로드·예측과 서빙 특징 생성이 실패하면 경고 로그를 남기고 기존 동작을
+  유지하며, 로그에는 자격 증명을 지우는 `summarize_error` 를 쓴다.
 - 운영 모델 `servc_core4_floor_v1` 을 읽을 수 있으면 그 시각의 예측값과 세대 ID 도
   `operational` 에 함께 저장한다. 현재 격리 작업 트리에는 `data/model_files/servc_core4_floor_v1/`
-  에 `LIVE` 포인터만 있고 실제 세대·모델 파일이 없어 `operational` 은 null 로 저장된다.
+  에 `LIVE` 포인터만 있고 실제 세대·모델 파일이 없어 `operational` 은 null 로 저장되며
+  경고 로그와 누락 건수가 남는다.
 - `--dry-run` 은 대상을 계산하고 예측하되 파일을 쓰지 않는다.
 
 ### 4.1 실제 개찰 전 공고 읽기 전용 시험
@@ -98,7 +116,7 @@ A 는 운영과 같은 전체 용역 학습 범위를 쓰지만 학습 마감 �
 
 ## 5. 개찰 뒤 채점
 
-- 실행: `uv run python scripts/core4_prospective.py score`
+- 실행: `uv run python -m src.ml.core4_prospective score`
 - 매일 07:47 KST 자동 실행(`core4_prospective_score_task`).
 - 채점 대상은 예측 기록이 있고 개찰 결과(`sucsf_bid_rate`)가 생긴 공고다.
 - 채점 기록 선택 규칙
@@ -140,9 +158,9 @@ A 는 운영과 같은 전체 용역 학습 범위를 쓰지만 학습 마감 �
 ## 7. 실행과 검증
 
 ```sh
-uv run python scripts/core4_prospective.py train      # 최초 1회, 이후 재학습 거부
-uv run python scripts/core4_prospective.py predict --dry-run
-uv run python scripts/core4_prospective.py score
-uv run python scripts/core4_prospective.py report
+uv run python -m src.ml.core4_prospective train      # 최초 1회, 이후 재학습 거부
+uv run python -m src.ml.core4_prospective predict --dry-run
+uv run python -m src.ml.core4_prospective score
+uv run python -m src.ml.core4_prospective report
 uv run pytest tests/test_core4_prospective_20261223.py -q
 ```

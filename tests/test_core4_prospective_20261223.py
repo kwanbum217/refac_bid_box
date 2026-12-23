@@ -432,12 +432,16 @@ def test_scheduled_tasks_run_comparison_in_separate_process(monkeypatch: Any) ->
     assert predict_result["status"] == "ok"
     assert score_result["status"] == "ok"
     assert len(calls) == 2
-    assert calls[0][-2].endswith("scripts/core4_prospective.py")
-    assert calls[0][-1] == "predict"
-    assert calls[1][-1] == "score"
+    assert calls[0][1:4] == ("-m", "src.ml.core4_prospective", "predict")
+    assert calls[1][1:4] == ("-m", "src.ml.core4_prospective", "score")
+    command_text = " ".join(calls[0][1:]) + " " + " ".join(calls[1][1:])
+    assert "scripts/" not in command_text
+    assert ".cache" not in command_text
     source = inspect.getsource(scheduled_tasks._run_core4_prospective_cli)
     assert "create_subprocess_exec" in source
     assert "predict_price_api" not in source
+    assert "scripts/" not in source
+    assert ".cache" not in source
 
 
 def test_worker_schedules_predict_and_score_without_minute_collisions() -> None:
@@ -452,5 +456,139 @@ def test_worker_schedules_predict_and_score_without_minute_collisions() -> None:
     assert prospective.PREDICTION_HOUR == 7
     assert prospective.SCORING_HOUR == 7
     assert prospective.SCORING_MINUTE > prospective.PREDICTION_MINUTE
-    assert ".cache" in str(prospective.DEFAULT_MODEL_ROOT)
-    assert "data/model_files" not in str(prospective.DEFAULT_MODEL_ROOT)
+    assert str(prospective.DEFAULT_MODEL_ROOT).endswith("data/core4_prospective/models")
+    assert ".cache" not in str(prospective.DEFAULT_MODEL_ROOT)
+
+
+def test_recorded_at_uses_clock_just_before_write_and_skips_expired(
+    monkeypatch: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from src.ml import core4_prospective as prospective
+
+    class _Bid:
+        def __init__(self, no: str) -> None:
+            self.bid_ntce_no = no
+            self.bid_ntce_ord = "00"
+            self.bid_ntce_nm = "시험 공고"
+            self.category = "Servc"
+            self.raw_data: dict[str, Any] = {}
+            self.bid_clse_dt = datetime(2026, 12, 24, 10, 0, 0)
+            self.openg_dt = datetime(2026, 12, 24, 11, 0, 0)
+
+    monkeypatch.setattr(
+        prospective,
+        "_serve_fallback_features",
+        lambda bid, db: ({"x": 1.0}, 1000.0, "fallback"),
+    )
+    monkeypatch.setattr(prospective, "_floor_rate_from_bid", lambda bid, features: 87.0)
+    fixed_predictions = {
+        arm: {"point": 90.0, "low": 87.0, "high": 95.0} for arm in prospective.ARMS
+    }
+    monkeypatch.setattr(
+        prospective, "predict_all_arms", lambda loaded, features, floor: fixed_predictions
+    )
+    monkeypatch.setattr(prospective, "operational_prediction", lambda wrapper, features: None)
+    loaded = {arm: {"metadata": {"model_sha256": f"hash-{arm}"}} for arm in prospective.ARMS}
+    times = iter(
+        [
+            datetime(2026, 12, 24, 9, 59, 59),
+            datetime(2026, 12, 24, 10, 0, 0),
+        ]
+    )
+    records = prospective.build_prediction_records(
+        [_Bid("R26BK0001"), _Bid("R26BK0002")],
+        SimpleNamespace(),  # type: ignore[arg-type]
+        loaded=loaded,
+        now=datetime(2026, 12, 24, 8, 0, 0),
+        clock=lambda: next(times),
+    )
+    assert len(records) == 1
+    assert records[0]["bid_ntce_no"] == "R26BK0001"
+    assert records[0]["recorded_at"] == "2026-12-24T09:59:59+09:00"
+    assert records[0]["feature_source"] == "fallback"
+
+
+def test_missing_or_tampered_models_fail_with_nonzero_exit(tmp_path: Path, capsys: Any) -> None:
+    from src.ml import core4_prospective as prospective
+
+    missing_code = prospective.main(
+        ["--model-root", str(tmp_path), "--data-dir", str(tmp_path), "predict", "--dry-run"]
+    )
+    assert missing_code != 0
+    missing_output = json.loads(capsys.readouterr().out)
+    assert missing_output["status"] == "failed"
+    assert missing_output["reason"] == "models_not_ready"
+
+    for arm in prospective.ARMS:
+        arm_dir = tmp_path / arm
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        (arm_dir / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "features": [],
+                    "model_sha256": "deadbeef",
+                    "q90_sha256": "deadbeef",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (arm_dir / "model.bin").write_bytes(b"tampered")
+        (arm_dir / "model_q90.bin").write_bytes(b"tampered")
+    tampered_code = prospective.main(
+        ["--model-root", str(tmp_path), "--data-dir", str(tmp_path), "predict", "--dry-run"]
+    )
+    assert tampered_code != 0
+    tampered_output = json.loads(capsys.readouterr().out)
+    assert tampered_output["status"] == "failed"
+    assert tampered_output["reason"] == "model_integrity_error"
+    assert "해시가 metadata 와 다릅니다" in tampered_output["error"]
+
+
+def test_run_predict_summary_counts_operational_missing_and_fallback(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from src.ml import core4_prospective as prospective
+
+    class _Bid:
+        bid_ntce_no = "R26BK0001"
+        bid_ntce_ord = "00"
+        bid_ntce_nm = "시험 공고"
+        category = "Servc"
+        bid_clse_dt = datetime(2026, 12, 24, 10, 0, 0)
+        openg_dt = datetime(2026, 12, 24, 11, 0, 0)
+
+        def __init__(self) -> None:
+            self.raw_data: dict[str, Any] = {}
+
+    loaded = {arm: {"metadata": {"model_sha256": f"hash-{arm}"}} for arm in prospective.ARMS}
+    monkeypatch.setattr(prospective, "load_arm_models", lambda root: loaded)
+    monkeypatch.setattr(prospective, "select_eligible_announcements", lambda db, now: [_Bid()])
+    monkeypatch.setattr(prospective, "load_operational_model", lambda: (None, None))
+    monkeypatch.setattr(
+        prospective,
+        "_serve_fallback_features",
+        lambda bid, db: ({"x": 1.0}, 1000.0, "fallback"),
+    )
+    monkeypatch.setattr(prospective, "_floor_rate_from_bid", lambda bid, features: 87.0)
+    monkeypatch.setattr(
+        prospective,
+        "predict_all_arms",
+        lambda loaded_map, features, floor: {
+            arm: {"point": 90.0, "low": 87.0, "high": 95.0} for arm in prospective.ARMS
+        },
+    )
+    result = prospective.run_predict(
+        SimpleNamespace(),  # type: ignore[arg-type]
+        now=datetime(2026, 12, 24, 8, 0, 0),
+        model_root=tmp_path,
+        data_dir=tmp_path / "data",
+        dry_run=True,
+        clock=lambda: datetime(2026, 12, 24, 9, 0, 0),
+    )
+    assert result["missing_operational_count"] == 1
+    assert result["fallback_feature_count"] == 1
+    assert result["sample"][0]["feature_source"] == "fallback"

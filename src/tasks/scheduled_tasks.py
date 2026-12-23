@@ -4680,21 +4680,20 @@ async def core4_floor_retrain_task(ctx: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 CORE4_PROSPECTIVE_PREDICT_TASK_NAME = "core4_prospective_predict_task"
 CORE4_PROSPECTIVE_SCORE_TASK_NAME = "core4_prospective_score_task"
-CORE4_PROSPECTIVE_SCRIPT_PATH = (
-    Path(__file__).resolve().parents[2] / "scripts" / "core4_prospective.py"
-)
+CORE4_PROSPECTIVE_MODULE = "src.ml.core4_prospective"
+CORE4_PROSPECTIVE_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE4_PROSPECTIVE_JOB_TIMEOUT_SECONDS = 3600
 
 
 async def _run_core4_prospective_cli(subcommand: str) -> dict[str, Any]:
     """비교 실험은 별도 프로세스에서 돌려 서빙 프로세스 전역 상태를 건드리지 않는다."""
-    args = [sys.executable, str(CORE4_PROSPECTIVE_SCRIPT_PATH), subcommand]
+    args = [sys.executable, "-m", CORE4_PROSPECTIVE_MODULE, subcommand]
     try:
         process = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=str(CORE4_PROSPECTIVE_SCRIPT_PATH.parent.parent),
+            cwd=str(CORE4_PROSPECTIVE_PROJECT_ROOT),
         )
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(

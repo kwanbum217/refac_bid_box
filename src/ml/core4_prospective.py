@@ -10,11 +10,14 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import logging
 import math
 import resource
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -25,12 +28,16 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.tasks.error_payload import summarize_error
+
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 EVIDENCE_DIR = PROJECT_ROOT / ".orca" / "evidence" / "training_scope_1223"
 DEFAULT_FRAME_PATH = EVIDENCE_DIR / "frame_step1_v1.parquet"
 DEFAULT_DATASET_PATH = EVIDENCE_DIR / "dataset_Servc.parquet"
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data" / "core4_prospective"
-DEFAULT_MODEL_ROOT = PROJECT_ROOT / ".cache" / "exp" / "core4_prospective" / "models"
+DEFAULT_MODEL_ROOT = PROJECT_ROOT / "data" / "core4_prospective" / "models"
 
 ARMS: tuple[str, ...] = ("A", "B2", "C30")
 ARM_DESCRIPTIONS: dict[str, str] = {
@@ -65,6 +72,14 @@ SCORING_MINUTE = 47
 
 KST = timezone(timedelta(hours=9))
 CANCELLED_LABEL = "취소"
+
+
+class ModelNotReadyError(RuntimeError):
+    """세 방식 모델 파일이 없거나 일부만 있을 때 발생한다."""
+
+
+class ModelIntegrityError(RuntimeError):
+    """모델 파일의 sha256 이 metadata 해시와 다를 때 발생한다."""
 
 
 def kst_now() -> datetime:
@@ -493,15 +508,38 @@ def models_ready(model_root: Path = DEFAULT_MODEL_ROOT) -> bool:
     )
 
 
+def missing_model_components(model_root: Path = DEFAULT_MODEL_ROOT) -> list[str]:
+    root = Path(model_root)
+    missing: list[str] = []
+    for arm in ARMS:
+        for name in ("metadata.json", "model.bin", "model_q90.bin"):
+            path = root / arm / name
+            if not path.is_file():
+                missing.append(str(path))
+    return missing
+
+
 def load_arm_models(model_root: Path = DEFAULT_MODEL_ROOT) -> dict[str, dict[str, Any]]:
+    missing = missing_model_components(model_root)
+    if missing:
+        raise ModelNotReadyError("세 방식 모델 파일이 준비되지 않았습니다: " + ", ".join(missing))
     root = Path(model_root)
     loaded: dict[str, dict[str, Any]] = {}
     for arm in ARMS:
         arm_dir = root / arm
-        metadata_path = arm_dir / "metadata.json"
-        if not metadata_path.exists():
-            raise FileNotFoundError(f"방식 {arm} 모델 메타데이터가 없습니다: {metadata_path}")
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata = json.loads((arm_dir / "metadata.json").read_text(encoding="utf-8"))
+        for filename, hash_key in (
+            ("model.bin", "model_sha256"),
+            ("model_q90.bin", "q90_sha256"),
+        ):
+            model_path = arm_dir / filename
+            expected = str(metadata.get(hash_key) or "")
+            actual = sha256_file(model_path)
+            if not expected or actual != expected:
+                raise ModelIntegrityError(
+                    f"방식 {arm} {filename} 해시가 metadata 와 다릅니다: "
+                    f"expected={expected or 'missing'} actual={actual}"
+                )
         loaded[arm] = {
             "metadata": metadata,
             "point_model": joblib.load(arm_dir / "model.bin"),
@@ -563,7 +601,8 @@ def load_operational_model() -> tuple[Any | None, str | None]:
             or (slot / "LIVE").read_text(encoding="utf-8").strip()
         )
         return wrapper, generation
-    except Exception:
+    except Exception as exc:
+        logger.warning("운영 모델 로드 실패: %s", summarize_error(exc))
         return None, None
 
 
@@ -585,7 +624,8 @@ def operational_prediction(
             return (round(point, 6), None, None)  # type: ignore[return-value]
         low, high = interval
         return (round(point, 6), round(float(low), 6), round(float(high), 6))
-    except Exception:
+    except Exception as exc:
+        logger.warning("운영 모델 예측 실패: %s", summarize_error(exc))
         return None
 
 
@@ -593,7 +633,7 @@ def operational_prediction(
 # 개찰 전 예측 저장
 
 
-def _serve_fallback_features(bid: Any, db: Session) -> tuple[dict[str, Any], float]:
+def _serve_fallback_features(bid: Any, db: Session) -> tuple[dict[str, Any], float, str]:
     from src.app.services.basis_amounts import resolve_base_amount
 
     resolution = resolve_base_amount(db, bid)
@@ -602,7 +642,9 @@ def _serve_fallback_features(bid: Any, db: Session) -> tuple[dict[str, Any], flo
         from src.app.api.v1.predictions import build_serving_features
 
         features = build_serving_features(bid, db, reference_amount)
-    except Exception:
+        feature_source = "serving"
+    except Exception as exc:
+        logger.warning("서빙 특징 생성 실패, 대체 특징 사용: %s", summarize_error(exc))
         from src.ml.dataset import announcement_feature_payload
         from src.ml.features import build_feature_dict
 
@@ -619,7 +661,8 @@ def _serve_fallback_features(bid: Any, db: Session) -> tuple[dict[str, Any], flo
             "openg_dt": bid.openg_dt,
         }
         features = {**payload, **build_feature_dict(payload, db)}
-    return features, reference_amount
+        feature_source = "fallback"
+    return features, reference_amount, feature_source
 
 
 def _floor_rate_from_bid(bid: Any, features: dict[str, Any]) -> float | None:
@@ -682,25 +725,32 @@ def build_prediction_records(
     *,
     loaded: dict[str, dict[str, Any]],
     now: datetime,
+    clock: Callable[[], datetime] | None = None,
     operational_wrapper: Any | None = None,
     operational_generation: str | None = None,
     model_hashes: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """저장 직전 시계로 recorded_at 을 찍고 그 시각에 이미 마감·개찰된 공고는 뺀다."""
     records: list[dict[str, Any]] = []
     hashes = model_hashes or {
         arm: str(loaded[arm]["metadata"].get("model_sha256", "")) for arm in ARMS
     }
+    current_clock = clock or kst_now
+    start_now = parse_kst(now) or now
     for bid in bids:
         deadline = parse_kst(bid.bid_clse_dt)
         opening = parse_kst(bid.openg_dt)
-        if not is_prediction_eligible(now, deadline, opening):
+        if not is_prediction_eligible(start_now, deadline, opening):
             continue
-        features, reference_amount = _serve_fallback_features(bid, db)
+        features, reference_amount, feature_source = _serve_fallback_features(bid, db)
         floor_rate = _floor_rate_from_bid(bid, features)
         if floor_rate is None:
             continue
         predictions = predict_all_arms(loaded, features, floor_rate)
         op_point = operational_prediction(operational_wrapper, features)
+        recorded_at = parse_kst(current_clock()) or start_now
+        if not is_prediction_eligible(recorded_at, deadline, opening):
+            continue
         operational: dict[str, Any] | None = None
         if op_point is not None and operational_wrapper is not None:
             operational = {
@@ -713,8 +763,8 @@ def build_prediction_records(
         records.append(
             {
                 "schema": PREDICTION_SCHEMA,
-                "recorded_at": format_kst(now),
-                "run_date": now.strftime("%Y-%m-%d"),
+                "recorded_at": format_kst(recorded_at),
+                "run_date": recorded_at.strftime("%Y-%m-%d"),
                 "bid_ntce_no": str(bid.bid_ntce_no),
                 "bid_ntce_ord": str(bid.bid_ntce_ord),
                 "category": "Servc",
@@ -723,6 +773,7 @@ def build_prediction_records(
                 "expected_openg_dt": format_kst(opening) if opening else None,
                 "floor_rate": round(floor_rate, 6),
                 "base_amount": reference_amount,
+                "feature_source": feature_source,
                 "model_hashes": hashes,
                 "predictions": predictions,
                 "operational": operational,
@@ -1166,27 +1217,32 @@ def run_predict(
     data_dir: Path = DEFAULT_DATA_DIR,
     dry_run: bool = False,
     limit: int | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
     started = time.time()
     now = parse_kst(now) or now
-    if not models_ready(model_root):
-        return {"status": "skipped", "reason": "models_not_ready"}
     loaded = load_arm_models(model_root)
     bids = select_eligible_announcements(session, now)
     if limit is not None:
         bids = bids[:limit]
     wrapper, generation = load_operational_model()
-    records = build_prediction_records(
-        bids,
-        session,
-        loaded=loaded,
-        now=now,
-        operational_wrapper=wrapper,
-        operational_generation=generation,
-    )
+    records: list[dict[str, Any]] = []
     saved_path: str | None = None
-    if records and not dry_run:
-        saved_path = str(append_predictions(records, data_dir=data_dir))
+    for bid in bids:
+        single_records = build_prediction_records(
+            [bid],
+            session,
+            loaded=loaded,
+            now=now,
+            clock=clock,
+            operational_wrapper=wrapper,
+            operational_generation=generation,
+        )
+        if not single_records:
+            continue
+        if not dry_run:
+            saved_path = str(append_predictions(single_records, data_dir=data_dir))
+        records.extend(single_records)
     arm_diffs: dict[str, Any] = {}
     if records:
         for candidate in ("B2", "C30"):
@@ -1217,6 +1273,10 @@ def run_predict(
                 "max_abs_point_diff_vs_A": round(float(np.max(diffs)), 6),
                 "generation_id": generation,
             }
+    missing_operational_count = sum(1 for record in records if record.get("operational") is None)
+    fallback_feature_count = sum(
+        1 for record in records if record.get("feature_source") == "fallback"
+    )
     return {
         "status": "ok",
         "dry_run": dry_run,
@@ -1227,6 +1287,8 @@ def run_predict(
         "saved_path": saved_path,
         "arm_differences": arm_diffs,
         "operational_difference": operational_diff,
+        "missing_operational_count": missing_operational_count,
+        "fallback_feature_count": fallback_feature_count,
         "sample": records[:3],
     }
 
@@ -1257,3 +1319,161 @@ def run_score(
         "scored_total": len(all_scores),
         "verdict": verdict,
     }
+
+
+# ---------------------------------------------------------------------------
+# 명령줄 진입점 (python -m src.ml.core4_prospective <command>)
+
+
+def _cli_parse_now(value: str | None) -> datetime:
+    parsed = parse_kst(kst_now() if value is None else value)
+    if parsed is None:
+        raise ValueError(f"시각을 해석할 수 없습니다: {value}")
+    return parsed
+
+
+def _cli_print(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, default=str))
+
+
+def _cli_session() -> Session:
+    from src.app.core.db import SessionLocal
+
+    return SessionLocal()
+
+
+def _cli_train(args: argparse.Namespace) -> int:
+    try:
+        summary = train_all_arms(
+            model_root=Path(args.model_root),
+            frame_path=Path(args.frame_path),
+            dataset_path=Path(args.dataset_path),
+        )
+    except (FileExistsError, ValueError) as exc:
+        _cli_print({"status": "failed", "error": summarize_error(exc)})
+        return 1
+    _cli_print({"status": "ok", **summary})
+    return 0
+
+
+def _cli_predict(args: argparse.Namespace) -> int:
+    model_root = Path(args.model_root)
+    missing = missing_model_components(model_root)
+    if missing:
+        _cli_print(
+            {
+                "status": "failed",
+                "reason": "models_not_ready",
+                "error": summarize_error(
+                    ModelNotReadyError("모델 파일 누락: " + ", ".join(missing))
+                ),
+            }
+        )
+        return 1
+    now = _cli_parse_now(args.now)
+    try:
+        loaded = load_arm_models(model_root)
+        del loaded
+    except ModelIntegrityError as exc:
+        _cli_print(
+            {
+                "status": "failed",
+                "reason": "model_integrity_error",
+                "error": summarize_error(exc),
+            }
+        )
+        return 1
+    except ModelNotReadyError as exc:
+        _cli_print(
+            {
+                "status": "failed",
+                "reason": "models_not_ready",
+                "error": summarize_error(exc),
+            }
+        )
+        return 1
+    with _cli_session() as session:
+        result = run_predict(
+            session,
+            now=now,
+            model_root=model_root,
+            data_dir=Path(args.data_dir),
+            dry_run=bool(args.dry_run),
+            limit=args.limit,
+        )
+    _cli_print(result)
+    return 0
+
+
+def _cli_score(args: argparse.Namespace) -> int:
+    now = _cli_parse_now(args.now)
+    with _cli_session() as session:
+        result = run_score(
+            session,
+            now=now,
+            data_dir=Path(args.data_dir),
+        )
+    _cli_print(result)
+    return 0
+
+
+def _cli_report(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir)
+    scores = load_scored_records(data_dir)
+    paths = data_paths(data_dir)
+    if paths["verdict"].exists():
+        verdict = json.loads(paths["verdict"].read_text(encoding="utf-8"))
+    else:
+        verdict = evaluate_verdict(scores, data_dir=data_dir)
+    payload = {
+        "status": "ok",
+        "scored_total": len(scores),
+        "verdict": verdict,
+        "aggregate": aggregate_scores(scores),
+    }
+    _cli_print(payload)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data-dir",
+        default=str(DEFAULT_DATA_DIR),
+        help="예측·채점 JSONL 저장 디렉터리",
+    )
+    parser.add_argument(
+        "--model-root",
+        default=str(DEFAULT_MODEL_ROOT),
+        help="학습한 세 모델을 저장·조회할 디렉터리",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    train = subparsers.add_parser("train", help="세 방식을 고정 설정으로 한 번 학습합니다")
+    train.add_argument("--frame-path", default=str(DEFAULT_FRAME_PATH))
+    train.add_argument("--dataset-path", default=str(DEFAULT_DATASET_PATH))
+    train.set_defaults(func=_cli_train)
+
+    predict = subparsers.add_parser("predict", help="개찰 전 대상 공고에 세 예측을 저장합니다")
+    predict.add_argument("--now", default=None, help="기준 시각 ISO8601 (기본: 현재 KST)")
+    predict.add_argument("--dry-run", action="store_true", help="저장하지 않고 요약만 출력합니다")
+    predict.add_argument("--limit", type=int, default=None)
+    predict.set_defaults(func=_cli_predict)
+
+    score = subparsers.add_parser("score", help="개찰 결과가 생긴 기록을 자동 채점합니다")
+    score.add_argument("--now", default=None, help="기준 시각 ISO8601 (기본: 현재 KST)")
+    score.set_defaults(func=_cli_score)
+
+    report = subparsers.add_parser("report", help="현재 채점 집계와 판정 상태를 출력합니다")
+    report.set_defaults(func=_cli_report)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
