@@ -77,7 +77,7 @@ while index < len(args):
     index += 1
 log_args = ["git", "-C", repo, "log", "-p", "--format=commit %H"]
 if log_opts:
-    log_args.append(log_opts)
+    log_args.extend(log_opts.split())
 proc = subprocess.run(log_args, capture_output=True, text=True, check=False)
 findings = []
 current_file = "(unknown)"

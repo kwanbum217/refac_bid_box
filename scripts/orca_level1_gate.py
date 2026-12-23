@@ -3298,7 +3298,6 @@ def record_strict_evidence(
 PRECOMMIT_CONFIG_RELPATH = ".pre-commit-config.yaml"
 PRECOMMIT_GLOBAL_EXCLUDE_RE = re.compile(r"^(data/|chroma_db/|ml_registry/|migrations/|\.venv/)")
 PRECOMMIT_TAIL_LOG_RE = re.compile(r"^benchmarks/free_workers/.*\.tail\.log$")
-PRECOMMIT_MERGE_CONFLICT_RE = re.compile(r"^(<<<<<<< |=======|>>>>>>> )", re.MULTILINE)
 
 
 def _precommit_find_tool(name: str) -> str | None:
@@ -3330,15 +3329,57 @@ def _precommit_git_has_path(repo: Path, ref: str, relpath: str, timeout: int) ->
     return code == 0
 
 
-def _precommit_read_blob(repo: Path, ref: str, relpath: str, timeout: int) -> str | None:
-    code, stdout, _, timed_out = run_command_safe(
-        ["git", "show", f"{ref}:{relpath}"], repo, timeout
-    )
-    if timed_out:
-        raise GateToolError(f"git show {relpath} 타임아웃 ({timeout}초)")
-    if code != 0:
+def _precommit_read_blob_bytes(repo: Path, ref: str, relpath: str, timeout: int) -> bytes | None:
+    try:
+        proc = subprocess.run(  # nosec B603 B607 - 고정 인자로 git 만 실행합니다
+            ["git", "show", f"{ref}:{relpath}"],
+            cwd=str(repo),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env=normalized_subprocess_env(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GateToolError(f"git show {relpath} 타임아웃 ({timeout}초)") from exc
+    except OSError as exc:
+        raise GateToolError(f"git show {relpath} 실행 실패: {exc}") from exc
+    if proc.returncode != 0:
         return None
-    return stdout
+    return proc.stdout
+
+
+def _precommit_decode_text(data: bytes) -> str | None:
+    if b"\x00" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _precommit_find_merge_conflict_line(content: str) -> int | None:
+    start_line: int | None = None
+    saw_separator = False
+    for lineno, line in enumerate(content.splitlines(), 1):
+        if line.startswith("<<<<<<< "):
+            start_line = lineno
+            saw_separator = False
+        elif start_line is not None and not saw_separator and line == "=======":
+            saw_separator = True
+        elif start_line is not None and saw_separator and line.startswith(">>>>>>> "):
+            return start_line
+    return None
+
+
+def _precommit_eof_violation(content: str) -> bool:
+    if not content:
+        return False
+    if content.endswith("\r\n"):
+        before_last_newline = content[:-2]
+        return before_last_newline.endswith(("\n", "\r"))
+    if content.endswith("\n"):
+        return content.endswith("\n\n")
+    return True
 
 
 def _precommit_failure(check: str, file: str, reason: str) -> dict[str, str]:
@@ -3347,10 +3388,58 @@ def _precommit_failure(check: str, file: str, reason: str) -> dict[str, str]:
 
 def _precommit_gitleaks_config(repo: Path, base: str, branch: str, timeout: int) -> str | None:
     for ref in (base, branch):
-        content = _precommit_read_blob(repo, ref, ".gitleaks.toml", timeout)
-        if content is not None:
-            return content
+        raw = _precommit_read_blob_bytes(repo, ref, ".gitleaks.toml", timeout)
+        if raw is not None:
+            return raw.decode("utf-8", errors="replace")
     return None
+
+
+def _precommit_merge_guard_line(
+    repo: Path, commit: str, rel_file: str, start_line: int | None, timeout: int
+) -> str | None:
+    if start_line is None or start_line < 1:
+        return None
+    raw = _precommit_read_blob_bytes(repo, commit, rel_file, timeout)
+    if raw is None:
+        return None
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+    if start_line > len(lines):
+        return None
+    return lines[start_line - 1]
+
+
+def _precommit_finding_from_base(
+    repo: Path,
+    base: str,
+    commit: str,
+    rel_file: str,
+    start_line: int | None,
+    timeout: int,
+) -> bool:
+    """병합 커밋 finding 이 기준 브랜치(main)에 이미 있던 내용인지 판정합니다."""
+    offending_line = _precommit_merge_guard_line(repo, commit, rel_file, start_line, timeout)
+    if offending_line is None:
+        return False
+    base_raw = _precommit_read_blob_bytes(repo, base, rel_file, timeout)
+    if base_raw is None:
+        return False
+    try:
+        base_lines = base_raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return False
+    return offending_line in base_lines
+
+
+def _precommit_commit_is_merge(repo: Path, commit: str, timeout: int) -> bool:
+    code, stdout, _, timed_out = run_command_safe(
+        ["git", "rev-list", "--parents", "-n", "1", commit], repo, timeout
+    )
+    if timed_out or code != 0:
+        return False
+    return len(stdout.split()) > 2
 
 
 def run_gate13_precommit_recheck(
@@ -3398,20 +3487,26 @@ def run_gate13_precommit_recheck(
 
     failures: list[dict[str, str]] = []
     skipped: dict[str, str] = {}
+    skipped_binary_files: list[str] = []
     targets = [p for p in changed_files if p]
     common_targets = [p for p in targets if not PRECOMMIT_GLOBAL_EXCLUDE_RE.match(p)]
 
+    blob_bytes: dict[str, bytes] = {}
     text_contents: dict[str, str] = {}
     for rel in common_targets:
-        content = _precommit_read_blob(repo, branch, rel, timeout)
-        if content is None:
+        raw = _precommit_read_blob_bytes(repo, branch, rel, timeout)
+        if raw is None:
             failures.append(
                 _precommit_failure("파일 읽기", rel, "브랜치에서 파일 내용을 읽을 수 없음")
             )
             continue
-        if "\x00" in content:
+        blob_bytes[rel] = raw
+        decoded = _precommit_decode_text(raw)
+        if decoded is None:
+            skipped_binary_files.append(rel)
+            skipped[f"binary:{rel}"] = "이진 파일이라 텍스트 검사에서 제외"
             continue
-        text_contents[rel] = content
+        text_contents[rel] = decoded
 
     yaml_targets = [
         p for p in common_targets if p.lower().endswith((".yaml", ".yml")) and p in text_contents
@@ -3476,12 +3571,11 @@ def run_gate13_precommit_recheck(
         skipped["check-toml"] = "TOML 변경 없음"
 
     for rel, content in text_contents.items():
-        match = PRECOMMIT_MERGE_CONFLICT_RE.search(content)
-        if match is not None:
-            line_no = content.count("\n", 0, match.start()) + 1
+        conflict_line = _precommit_find_merge_conflict_line(content)
+        if conflict_line is not None:
             failures.append(
                 _precommit_failure(
-                    "check-merge-conflict", rel, f"{line_no}행에 병합 표식이 남아 있음"
+                    "check-merge-conflict", rel, f"{conflict_line}행에 병합 표식이 남아 있음"
                 )
             )
         if PRECOMMIT_TAIL_LOG_RE.match(rel):
@@ -3492,7 +3586,7 @@ def run_gate13_precommit_recheck(
                     _precommit_failure("trailing-whitespace", rel, f"{lineno}행 끝에 공백이 있음")
                 )
                 break
-        if content and (not content.endswith("\n") or content.endswith("\n\n")):
+        if _precommit_eof_violation(content):
             failures.append(
                 _precommit_failure("end-of-file-fixer", rel, "파일 끝 개행이 정확히 한 줄이 아님")
             )
@@ -3516,18 +3610,14 @@ def run_gate13_precommit_recheck(
                 for rel in py_targets:
                     dest = tmp_root / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(text_contents[rel], encoding="utf-8", newline="")
+                    dest.write_bytes(blob_bytes[rel])
                     materialized.append(rel)
-                argv = [*ruff_cmd, "--no-cache"]
+                argv = [*ruff_cmd, "format", "--check", "--force-exclude", "--no-cache"]
                 pyproject = repo / "pyproject.toml"
                 if pyproject.is_file():
                     argv += ["--config", str(pyproject)]
-                argv += [
-                    "format",
-                    "--check",
-                    *[str(tmp_root / rel) for rel in materialized],
-                ]
-                code, stdout, stderr, timed_out = run_command_safe(argv, repo, timeout)
+                argv += materialized
+                code, stdout, stderr, timed_out = run_command_safe(argv, tmp_root, timeout)
                 if timed_out:
                     failures.append(
                         _precommit_failure(
@@ -3569,7 +3659,7 @@ def run_gate13_precommit_recheck(
                 "--report-path",
                 str(report_path),
                 "--log-opts",
-                f"{base}..{branch}",
+                f"{base}..{branch} -m",
             ]
             gitleaks_config = _precommit_gitleaks_config(repo, base, branch, timeout)
             if gitleaks_config is not None:
@@ -3603,6 +3693,27 @@ def run_gate13_precommit_recheck(
                                 or "unknown-rule"
                             )
                             rel_file = str(item.get("File") or item.get("file") or "(알 수 없음)")
+                            commit = str(item.get("Commit") or item.get("commit") or "")
+                            start_line_raw = item.get("StartLine") or item.get("startLine")
+                            start_line = (
+                                int(start_line_raw)
+                                if isinstance(start_line_raw, (int, str))
+                                and str(start_line_raw).isdigit()
+                                else None
+                            )
+                            if (
+                                commit
+                                and _precommit_commit_is_merge(repo, commit, timeout)
+                                and _precommit_finding_from_base(
+                                    repo,
+                                    base,
+                                    commit,
+                                    rel_file,
+                                    start_line,
+                                    timeout,
+                                )
+                            ):
+                                continue
                             key = (rule, rel_file)
                             if key in seen:
                                 continue
@@ -3645,6 +3756,7 @@ def run_gate13_precommit_recheck(
                 "failures": failures,
                 "targets": common_targets,
                 "skipped_checks": skipped,
+                "skipped_files": skipped_binary_files,
             },
             required=True,
         )
@@ -3662,6 +3774,7 @@ def run_gate13_precommit_recheck(
             "failures": [],
             "targets": common_targets,
             "skipped_checks": skipped,
+            "skipped_files": skipped_binary_files,
         },
         required=True,
     )
