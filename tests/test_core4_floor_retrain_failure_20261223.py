@@ -408,3 +408,42 @@ def test_cleanup_is_dir_failure_keeps_training_exception(tmp_path, monkeypatch, 
         and "cannot stat generations" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_pretraining_generation_listing_failure_skips_training_and_next_run_proceeds(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    slot = _make_slot(tmp_path)
+    _write_generation(slot, "v_other_complete", model_bytes=b"other-complete")
+    before = _slot_snapshot(slot)
+
+    original_iterdir = Path.iterdir
+    fail_listing = {"enabled": True}
+
+    def flaky_iterdir(self):
+        if fail_listing["enabled"] and self == slot / "generations":
+            raise OSError("cannot list generations")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+    calls: list[dict] = []
+
+    def trainer(**kwargs):
+        calls.append(kwargs)
+        _write_generation(slot, "v_after_listing_failure", model_bytes=b"candidate")
+        return {"version": "v_after_listing_failure", "training_rows": 10}
+
+    with pytest.raises(OSError, match="cannot list generations"):
+        _run_failing_retrain(slot, trainer)
+
+    assert calls == []
+    assert _slot_snapshot(slot) == before
+
+    fail_listing["enabled"] = False
+    result = _run_failing_retrain(slot, trainer)
+
+    assert len(calls) == 1
+    assert result["status"] == "wait"
+    assert (slot / "generations" / "v_after_listing_failure" / "metadata.json").is_file()

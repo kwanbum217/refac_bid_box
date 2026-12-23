@@ -222,6 +222,10 @@ def _record_schedule(
                     # 스케줄 결과 기록은 동기 Redis 왕복과 DB INSERT 를 포함하므로
                     # 이벤트 루프 밖에서 실행합니다.
                     await asyncio.to_thread(record_schedule_result, schedule_name, outcome, success)
+                except Exception:
+                    logger.warning(
+                        "스케줄 결과 기록 실패 (무시됨): %s", schedule_name, exc_info=True
+                    )
                 finally:
                     schedule_run_timing.reset(token)
 
@@ -4822,13 +4826,21 @@ async def _run_core4_prospective_cli(subcommand: str) -> dict[str, Any]:
             process.returncode,
             stderr_text[-1000:],
         )
-        return {
-            "status": "failed",
-            "reason": "nonzero_exit",
-            "returncode": process.returncode,
-            "command": subcommand,
-            "stderr": stderr_text[-1000:],
-        }
+        payload: Any = None
+        if stdout_text:
+            try:
+                payload = json.loads(stdout_text)
+            except json.JSONDecodeError:
+                payload = None
+        result: dict[str, Any] = payload if isinstance(payload, dict) else {}
+        result.setdefault("status", "failed")
+        if result.get("status") == "ok":
+            result["status"] = "failed"
+        result.setdefault("reason", "nonzero_exit")
+        result["returncode"] = process.returncode
+        result["command"] = subcommand
+        result["stderr"] = stderr_text[-1000:]
+        return result
     try:
         payload = json.loads(stdout_text) if stdout_text else {}
     except json.JSONDecodeError:
@@ -4839,13 +4851,80 @@ async def _run_core4_prospective_cli(subcommand: str) -> dict[str, Any]:
     return {"status": "ok", "result": payload}
 
 
+def _core4_prospective_failure_counts(result: Any) -> tuple[int, list[str]]:
+    outcome = result if isinstance(result, dict) else {}
+    failures = outcome.get("failures")
+    raw_failed = outcome.get("failed_count")
+    if isinstance(raw_failed, int) and not isinstance(raw_failed, bool):
+        failed_count = raw_failed
+    elif isinstance(failures, list):
+        failed_count = len(failures)
+    else:
+        failed_count = 1
+    error_types: set[str] = set()
+    if isinstance(failures, list):
+        for item in failures:
+            if isinstance(item, dict) and item.get("error_type"):
+                error_types.add(str(item["error_type"]))
+    single_type = outcome.get("error_type")
+    if single_type:
+        error_types.add(str(single_type))
+    if not error_types:
+        reason = str(outcome.get("reason") or "")
+        if reason == "timeout":
+            error_types.add("TimeoutError")
+        elif reason:
+            error_types.add(reason)
+        else:
+            error_types.add("UnknownError")
+    return failed_count, sorted(error_types)
+
+
+def _notify_core4_prospective_failure(
+    task_title: str,
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """성공이 아닌 비교 실험 결과를 건수·오류 종류만으로 알립니다."""
+
+    def decorator(task: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @wraps(task)
+        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+            try:
+                result = await task(*args, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                summary = f"실패 1건 / 오류 종류: {type(exc).__name__}"
+                try:
+                    await notify_task_failure(task_title, summary)
+                except Exception:
+                    logger.warning("코어4 비교 실험 실패 알림 발신 실패 (무시됨): %s", task_title)
+                raise
+            if isinstance(result, dict) and result.get("status") == "ok":
+                return result
+            failed_count, error_types = _core4_prospective_failure_counts(result)
+            summary = f"실패 {failed_count}건 / 오류 종류: {', '.join(error_types)}"
+            try:
+                await notify_task_failure(task_title, summary)
+            except Exception:
+                logger.warning("코어4 비교 실험 실패 알림 발신 실패 (무시됨): %s", task_title)
+            return result
+
+        return wrapped
+
+    return decorator
+
+
 @traced_worker_task
+@_notify_core4_prospective_failure("코어4 개찰 전 예측 비교")
+@_record_schedule(CORE4_PROSPECTIVE_PREDICT_TASK_NAME, success_statuses=frozenset({"ok"}))
 async def core4_prospective_predict_task(ctx: dict[str, Any]) -> dict[str, Any]:
     """매일 07:17 KST, 아직 마감·개찰 전인 대상 공고에 세 예측을 저장합니다."""
     return await _run_core4_prospective_cli("predict")
 
 
 @traced_worker_task
+@_notify_core4_prospective_failure("코어4 개찰 후 채점 비교")
+@_record_schedule(CORE4_PROSPECTIVE_SCORE_TASK_NAME, success_statuses=frozenset({"ok"}))
 async def core4_prospective_score_task(ctx: dict[str, Any]) -> dict[str, Any]:
     """매일 07:47 KST, 개찰 결과가 생긴 예측 기록을 자동 채점합니다."""
     return await _run_core4_prospective_cli("score")

@@ -1,7 +1,8 @@
 # 4개 업종 학습 범위 비교: 개찰 전 예측 저장과 개찰 뒤 자동 채점
 
 > 작성일: 2026-12-23
-> 버전: v1.0
+> 수정일: 2026-12-31
+> 버전: v1.1
 > 관련 코드: `src/ml/core4_prospective.py`, `scripts/core4_prospective.py`
 > 예약 작업: `src/tasks/scheduled_tasks.py`, `src/tasks/worker.py`
 
@@ -78,6 +79,19 @@
   - 4개 업종 하한율 모델 대상 판정은 운영 단일 함수 `core4_floor_applicable` 만 쓴다.
 - 저장: `data/core4_prospective/predictions/YYYY-MM-DD.jsonl` 에 줄을 덧붙인다.
   이미 쓴 기록은 고치거나 지우지 않는다.
+  - 파일 끝이 줄바꿈 없이 잘린 줄이면 그 잘린 바이트를 옆의
+    `YYYY-MM-DD.jsonl.truncated` 로 옮겨 보존하고 원본은 마지막 줄바꿈까지 남긴 뒤
+    새 기록을 새 줄에서 시작한다. 줄바꿈 없이 끝났지만 JSON 으로 온전한 마지막 줄은
+    그대로 판독하며 다음 기록을 쓸 때만 줄바꿈을 앞에 둔다.
+  - 파일 중간의 깨진 줄은 복구하지 않고 읽기·추가를 실패로 끝낸다. 복구가 중간에
+    다시 끊겨도 원본과 옆 파일을 합쳐 잘린 내용이 남도록 재시도한다.
+- 공고 하나를 예측하다가 실패하면 그 공고만 건너뛰고 공고 번호·차수와 오류 종류를
+  결과 `failures` 에 남긴다. 나머지 공고의 예측과 저장은 계속한다. 일부라도
+  실패하면 결과 `status` 는 `partial_failure`, 종료 코드는 0이 아니며 결과의
+  `succeeded_count`·`failed_count` 를 예약 작업 반환값에서도 볼 수 있다. 다만 DB 연결
+  자체의 실패(`OperationalError`·`InterfaceError` 등)와 모델 해시 불일치는 기존처럼
+  전체 작업을 멈춘다. 건너뛰기 경고 로그에는 원문 예외 대신 `summarize_error` 요약을
+  남긴다.
 - 기록 시각(`recorded_at`)은 실행 시작 시각이 아니라 각 기록을 파일에 쓰기 직전에
   찍는다. 그 기록 시각에 이미 입찰 마감이나 개찰 시각이 되었거나 지난 공고는 저장하지
   않는다.
@@ -119,6 +133,9 @@ A 는 운영과 같은 전체 용역 학습 범위를 쓰지만 학습 마감 �
 - 실행: `uv run python -m src.ml.core4_prospective score`
 - 매일 07:47 KST 자동 실행(`core4_prospective_score_task`).
 - 채점 대상은 예측 기록이 있고 개찰 결과(`sucsf_bid_rate`)가 생긴 공고다.
+- 같은 공고·차수에 개찰 결과가 여러 행이면 `rl_openg_dt` 가 가장 늦은 행을 고른다.
+  같은 시각이면 id 가 큰 행을 쓰며, `rl_openg_dt` 가 없는 행은 실제 개찰 시각이 있는
+  행보다 뒤로 밀린다.
 - 채점 기록 선택 규칙
   - `recorded_at` 이 실제 개찰 시각보다 **엄격히 이른** 기록 중 마지막 기록만 쓴다.
     개찰 시각과 같거나 늦은 기록은 쓰지 않는다.
@@ -131,6 +148,21 @@ A 는 운영과 같은 전체 용역 학습 범위를 쓰지만 학습 마감 �
 - 저장: `data/core4_prospective/scores.jsonl` 에 추가만 한다. 같은 공고·차수 키가 이미
   있으면 다시 채점하지 않는다. 채점 결과에는 세 방식별 점·구간·절대오차·0.5%p 적중·
   구간 포함·하한율 미만 여부를 남긴다.
+  - 예측 파일과 같은 규칙으로 줄바꿈 없이 잘린 마지막 줄은
+    `scores.jsonl.truncated` 로 보존한 뒤 다음 채점 기록을 새 줄에 쓴다. 중간의 깨진
+    줄은 실패로 끝내고 기존 기록을 바꾸지 않는다.
+  - 공고 하나를 채점하다가 실패하면 그 공고만 건너뛰고 공고 번호·차수와 오류 종류를
+    결과 `failures` 에 남긴다. 나머지 공고의 채점과 저장은 계속한다. 일부라도 실패하면
+    결과 `status` 는 `partial_failure`, 종료 코드는 0이 아니며 결과의
+    `succeeded_count`·`failed_count` 를 예약 작업 반환값에서도 볼 수 있다. DB 연결
+    자체의 실패는 기존처럼 전체 작업을 멈춘다. 건너뛰기 경고 로그에는 원문 예외 대신
+    `summarize_error` 요약을 남긴다.
+- 두 예약 작업(`core4_prospective_predict_task`, `core4_prospective_score_task`)은
+  실행 결과를 `schedule_run_log` 에 남기며 `status == "ok"` 일 때만 성공으로 기록한다.
+  성공이 아니면 `notify_task_failure` 로 알리되 알림 본문에는 실패 건수와 오류 종류만
+  넣고 원문 오류나 접속 정보를 넣지 않는다. 기록·알림이 실패해도 작업 결과는 그대로
+  반환한다. 새 스케줄 이름은 기존 드리프트·커버리지 감시와 따라잡기 조회가 고정 이름으로
+  찾으므로 그 판정을 바꾸지 않는다.
 
 ---
 
@@ -164,3 +196,13 @@ uv run python -m src.ml.core4_prospective score
 uv run python -m src.ml.core4_prospective report
 uv run pytest tests/test_core4_prospective_20261223.py -q
 ```
+
+- `tests/test_core4_prospective_20261223.py` 는 마지막 잘린 줄 복구와 옆 파일 보존,
+  중간 깨진 줄 실패, 공고 하나의 예측·채점 실패 격리와 0이 아닌 종료 코드, 예약
+  작업의 성공·실패 건수 반환, 같은 공고·차수의 여러 개찰 결과 중 최신 시각 행 선택을
+  단언한다. 예약 작업의 정상·일부 실패·전체 실패·제한 시간 초과별 `schedule_run_log`
+  기록 값과 알림 호출 여부, 알림 본문의 건수·오류 종류 외 비노출, 기록·알림 함수가
+  예외를 내도 결과가 유지됨, 새 스케줄 이름이 기존 감시·따라잡기 조회에 영향이 없음을
+  함께 단언한다.
+- `tests/test_core4_floor_retrain_failure_20261223.py` 는 학습 시작 전 세대 목록 읽기
+  실패 시 학습 미시작·삭제 없음과 정리를 건너뛴 다음 실행의 정상 진행을 단언한다.
