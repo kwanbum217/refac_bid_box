@@ -92,14 +92,14 @@ def test_heavy_schedules_match_worker_cron_definitions() -> None:
 @pytest.mark.parametrize(
     ("moment", "task_name"),
     [
-        (_at(0, 25), "core4_floor_retrain_task"),
-        (_at(1, 55), "development_data_refresh_task"),
-        (_at(1, 55), "nightly_schedule_task"),
-        (_at(3, 25), "judge_daily_task"),
-        (_at(4, 0), "drift_monitor_task"),
-        (_at(5, 25), "ml_auto_promotion_task"),
-        (_at(5, 32), "core4_floor_coverage_monitor_task"),
-        (_at(21, 35), "judge_daily_task"),
+        (_at(0, 20), "core4_floor_retrain_task"),
+        (_at(1, 50), "development_data_refresh_task"),
+        (_at(1, 50), "nightly_schedule_task"),
+        (_at(3, 20), "judge_daily_task"),
+        (_at(3, 50), "drift_monitor_task"),
+        (_at(5, 20), "ml_auto_promotion_task"),
+        (_at(5, 27), "core4_floor_coverage_monitor_task"),
+        (_at(21, 30), "judge_daily_task"),
     ],
 )
 def test_schedule_window_blocks_five_minutes_before_start(
@@ -112,6 +112,18 @@ def test_schedule_window_blocks_five_minutes_before_start(
     upcoming = [item for item in failures if item["code"] == "heavy_operation_upcoming"]
     assert all(item["task"] for item in upcoming)
     assert task_name in [item["task"] for item in upcoming]
+
+
+def test_lead_margin_is_ten_minutes(monkeypatch) -> None:
+    module = _module()
+    checker = _check_heavy(module)
+    _empty_redis(monkeypatch, module)
+    at_edge = checker(_at(0, 20))
+    assert any(
+        item["code"] == "heavy_operation_upcoming" and item["task"] == "core4_floor_retrain_task"
+        for item in at_edge
+    )
+    assert checker(datetime(2026, 12, 24, 0, 19, 59, tzinfo=KST)) == []
 
 
 def test_weekly_retrain_window_only_on_monday(monkeypatch) -> None:
@@ -190,7 +202,10 @@ def test_redis_unavailable_fails_closed_with_reason(monkeypatch) -> None:
     _use_redis(monkeypatch, module, _FakeRedis([], error=ConnectionError("redis down")))
     failures = checker(_at(12, 0))
     assert [item["code"] for item in failures] == ["heavy_operation_status_unavailable"]
-    assert "확인할 수 없습니다" in failures[0]["detail"]
+    detail = failures[0]["detail"]
+    assert "확인할 수 없습니다" in detail
+    assert "ConnectionError" in detail
+    assert "redis down" not in detail
 
 
 def test_gather_preconditions_reports_heavy_conflict(tmp_path, clean_merge_env, monkeypatch):
@@ -214,24 +229,27 @@ def test_gather_preconditions_reports_heavy_conflict(tmp_path, clean_merge_env, 
 
 
 @pytest.mark.parametrize(
-    ("code", "detail"),
+    ("code", "detail", "avoided"),
     [
         (
             "heavy_operation_running",
             "무거운 운영 작업 judge_daily_task 가 실행 중입니다.",
+            True,
         ),
         (
             "heavy_operation_upcoming",
             "무거운 운영 작업 nightly_schedule_task 가 시작합니다.",
+            True,
         ),
         (
             "heavy_operation_status_unavailable",
-            "Redis 의 arq:in-progress:* 키를 확인할 수 없습니다.",
+            "Redis 의 arq:in-progress:* 키를 확인할 수 없습니다(ConnectionError).",
+            False,
         ),
     ],
 )
 def test_heavy_gate_skips_without_notification_or_merge_chain(
-    tmp_path, clean_merge_env, monkeypatch, code: str, detail: str
+    tmp_path, clean_merge_env, monkeypatch, code: str, detail: str, avoided: bool
 ):
     module = clean_merge_env
     _check_heavy(module)
@@ -257,11 +275,12 @@ def test_heavy_gate_skips_without_notification_or_merge_chain(
         "send_notification",
         lambda *args, **kwargs: notices.append((args, kwargs)) or {"ok": True},
     )
-    monkeypatch.setattr(
-        module,
-        "load_notify_state",
-        lambda repo_path: pytest.fail("heavy operation avoidance must not touch notify state"),
-    )
+    if avoided:
+        monkeypatch.setattr(
+            module,
+            "load_notify_state",
+            lambda repo_path: pytest.fail("heavy operation avoidance must not touch notify state"),
+        )
     args = module.parse_arguments(
         [
             "--repo",
@@ -276,11 +295,17 @@ def test_heavy_gate_skips_without_notification_or_merge_chain(
     payload, exit_code = module.process_once(args)
     assert exit_code == 0
     assert payload["status"] == "noop"
-    assert payload["heavy_operation_avoided"] is True
     assert payload["preconditions"]["failures"][0]["code"] == code
-    assert payload["notifications"] == []
-    assert notices == []
     assert merge_calls == []
+    if avoided:
+        assert payload["heavy_operation_avoided"] is True
+        assert payload["notifications"] == []
+        assert notices == []
+    else:
+        assert payload.get("heavy_operation_avoided") is not True
+        assert len(payload["notifications"]) == 1
+        assert len(notices) == 1
+        assert "사전 조건" in notices[0][0][1]
 
 
 def test_normal_path_merges_when_no_heavy_operations(tmp_path, clean_merge_env, monkeypatch):
@@ -426,3 +451,103 @@ def test_recovery_round_after_avoidance_does_not_duplicate_state_notification(
     assert avoided["notifications"] == []
     assert recovered["notifications"] == []
     assert notices == []
+
+
+def test_unavailable_alert_once_then_recovery_once_across_avoidance(
+    tmp_path, clean_merge_env, monkeypatch
+):
+    from tests.test_orca_auto_merge_20261221 import _init_repo, _make_db, _run
+
+    module = clean_merge_env
+    _check_heavy(module)
+    repo = _init_repo(tmp_path)
+    db_path = _make_db(tmp_path, [])
+    notices: list[tuple] = []
+    monkeypatch.setattr(
+        module,
+        "send_notification",
+        lambda *args, **kwargs: notices.append((args, kwargs)) or {"ok": True},
+    )
+    unavailable = {
+        "code": "heavy_operation_status_unavailable",
+        "detail": "Redis 의 arq:in-progress:* 키를 확인할 수 없습니다(ConnectionError).",
+    }
+    avoidance = {
+        "code": "heavy_operation_running",
+        "detail": "무거운 운영 작업 judge_daily_task 가 실행 중입니다.",
+    }
+    checks = iter(
+        [
+            [dict(unavailable)],
+            [dict(unavailable)],
+            [dict(avoidance)],
+            [dict(unavailable)],
+            [],
+        ]
+    )
+    monkeypatch.setattr(module, "check_heavy_operation_conflicts", lambda now=None: next(checks))
+
+    runs = [_run(module, repo, db_path, "--notify", "term_coord")[0] for _ in range(5)]
+
+    assert [len(run["notifications"]) for run in runs] == [1, 0, 0, 0, 1]
+    assert len(notices) == 2
+    assert "사전 조건" in notices[0][0][1]
+    assert "정상" in notices[1][0][1]
+    assert runs[2]["heavy_operation_avoided"] is True
+    assert "heavy_operation_status_unavailable" in notices[0][0][2]
+
+
+def test_candidate_unavailable_uses_state_transition_notification(
+    tmp_path, clean_merge_env, monkeypatch
+):
+    from tests.test_orca_auto_merge_20261221 import _init_repo, _run, _setup_single_pass
+
+    module = clean_merge_env
+    _check_heavy(module)
+    repo = _init_repo(tmp_path)
+    db_path = _setup_single_pass(repo, tmp_path, "kwanbum217/auto-unavailable")
+    notices: list[tuple] = []
+    merge_calls: list[tuple] = []
+    unavailable = {
+        "code": "heavy_operation_status_unavailable",
+        "detail": "Redis 의 arq:in-progress:* 키를 확인할 수 없습니다(ConnectionError).",
+    }
+    avoidance = {
+        "code": "heavy_operation_running",
+        "detail": "무거운 운영 작업 judge_daily_task 가 실행 중입니다.",
+    }
+    checks = iter(
+        [
+            [],
+            [dict(unavailable)],
+            [],
+            [dict(unavailable)],
+            [],
+            [dict(avoidance)],
+            [],
+            [dict(unavailable)],
+        ]
+    )
+    monkeypatch.setattr(module, "check_heavy_operation_conflicts", lambda now=None: next(checks))
+    monkeypatch.setattr(
+        module,
+        "run_merge_chain",
+        lambda *args, **kwargs: (
+            merge_calls.append((args, kwargs))
+            or subprocess.CompletedProcess(["merge"], 0, "{}", "")
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "send_notification",
+        lambda *args, **kwargs: notices.append((args, kwargs)) or {"ok": True},
+    )
+
+    runs = [_run(module, repo, db_path, "--notify", "term_coord")[0] for _ in range(4)]
+
+    assert [len(run["notifications"]) for run in runs] == [1, 0, 0, 0]
+    assert len(notices) == 1
+    assert runs[0]["skipped"][-1]["reason"] == "heavy_operation_status_unavailable"
+    assert runs[0]["preconditions"]["failures"][-1]["code"] == "heavy_operation_status_unavailable"
+    assert runs[2]["heavy_operation_avoided"] is True
+    assert merge_calls == []

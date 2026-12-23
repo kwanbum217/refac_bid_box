@@ -81,7 +81,7 @@ CI_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 MERGE_CHAIN_TIMEOUT = 7200
 
 HEAVY_OPERATION_TIMEZONE = ZoneInfo("Asia/Seoul")
-HEAVY_OPERATION_LEAD_SECONDS = 5 * 60
+HEAVY_OPERATION_LEAD_SECONDS = 10 * 60
 HEAVY_OPERATION_SCHEDULES_KST: tuple[tuple[str, int | None, int, int], ...] = (
     ("core4_floor_retrain_task", None, 0, 30),
     ("development_data_refresh_task", None, 2, 0),
@@ -573,7 +573,9 @@ def check_heavy_operation_conflicts(now: datetime | None = None) -> list[dict[st
         failures.append(
             {
                 "code": "heavy_operation_status_unavailable",
-                "detail": f"Redis 의 arq:in-progress:* 키를 확인할 수 없습니다: {exc}",
+                "detail": (
+                    f"Redis 의 arq:in-progress:* 키를 확인할 수 없습니다({type(exc).__name__})."
+                ),
             }
         )
         return failures
@@ -591,9 +593,12 @@ def check_heavy_operation_conflicts(now: datetime | None = None) -> list[dict[st
     return failures
 
 
+HEAVY_OPERATION_AVOIDANCE_CODES = frozenset({"heavy_operation_running", "heavy_operation_upcoming"})
+
+
 def _heavy_operation_only_failures(failures: list[dict[str, Any]]) -> bool:
     return bool(failures) and all(
-        str(item.get("code") or "").startswith("heavy_operation_") for item in failures
+        str(item.get("code") or "") in HEAVY_OPERATION_AVOIDANCE_CODES for item in failures
     )
 
 
@@ -2307,15 +2312,22 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                         "expected_head": candidate.get("branch_head"),
                     }
                 )
-                payload["heavy_operation_avoided"] = True
-                payload.setdefault("heavy_operation_avoidances", []).append(
-                    {
-                        "review_task_id": review_id,
-                        "branch": branch,
-                        "reason": reason,
-                        "detail": detail,
-                    }
-                )
+                if _heavy_operation_only_failures(heavy_conflicts):
+                    payload["heavy_operation_avoided"] = True
+                    payload.setdefault("heavy_operation_avoidances", []).append(
+                        {
+                            "review_task_id": review_id,
+                            "branch": branch,
+                            "reason": reason,
+                            "detail": detail,
+                        }
+                    )
+                else:
+                    preconditions = payload.setdefault(
+                        "preconditions", {"ok": True, "failures": []}
+                    )
+                    preconditions["ok"] = False
+                    preconditions.setdefault("failures", []).extend(heavy_conflicts)
                 break
             merge_kwargs: dict[str, Any] = {
                 "base": args.base,
@@ -2415,9 +2427,24 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             and not payload["merged"]
             and not payload["failures"]
         )
+        precondition_failures = (payload.get("preconditions") or {}).get("failures") or []
         if notify_enabled:
             previous_state, state_condition = load_notify_state(repo)
-            if not payload["merged"] and not payload["failures"] and not heavy_avoided_only:
+            if precondition_failures and not heavy_avoided_only and not payload["merged"]:
+                codes = ",".join(str(item.get("code") or "") for item in precondition_failures)
+                payload["notifications"].extend(
+                    _send_state_notification(
+                        repo,
+                        args.notify,
+                        args.run_id,
+                        payload,
+                        previous_state,
+                        state_condition,
+                        "auto_merge 중단: 사전 조건 미충족",
+                        f"사전 조건 미충족으로 병합을 실행하지 않았습니다: {codes}",
+                    )
+                )
+            elif not payload["merged"] and not payload["failures"] and not heavy_avoided_only:
                 current_state = compute_notify_state(payload)
                 body = f"자동 병합 결과 상태가 정상입니다 (현재 상태: {current_state})."
                 payload["notifications"].extend(
