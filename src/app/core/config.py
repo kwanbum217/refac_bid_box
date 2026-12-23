@@ -1,6 +1,8 @@
 import logging
 import os
+import re
 import tomllib
+from datetime import time
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
@@ -81,6 +83,8 @@ class Settings(BaseSettings):
     # 낮 시간 증분 수집 크론. 평일 07~20시 매시 10분, 주말 12시 10분에 오늘(KST)
     # 공고만 수집하고 이번 회차 적재분만 검색 색인에 반영합니다. 기본값은 활성(True)입니다.
     INTRADAY_COLLECT_ENABLED: bool = True
+    # 검색 색인 반영을 묶을 KST 시각 목록(쉼표 구분 HH:MM). 비면 매 회차 색인합니다.
+    INTRADAY_SEARCH_INDEX_SYNC_TIMES: str = ""
     # 원본 Harness 야간 트리거(매일 02:00) 대체. 전체 예측 검증·재학습을 포함하며 기본값은 비활성(False)입니다.
     AUTOMATION_NIGHTLY_SCHEDULE_ENABLED: bool = False
     # 기동 시 스케줄 따라잡기(catch-up) 활성화 여부.
@@ -367,6 +371,15 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     @property
+    def intraday_search_index_sync_times(self) -> list[time]:
+        """INTRADAY_SEARCH_INDEX_SYNC_TIMES 를 KST 시각 목록으로 변환합니다."""
+        return [
+            time(hour=int(part[:2]), minute=int(part[3:]))
+            for part in self.INTRADAY_SEARCH_INDEX_SYNC_TIMES.split(",")
+            if part
+        ]
+
+    @property
     def weekly_retrain_categories(self) -> list[str]:
         """ML_WEEKLY_RETRAIN_CATEGORIES 를 카테고리 코드 목록으로 변환합니다."""
         return [
@@ -393,6 +406,34 @@ class Settings(BaseSettings):
         if self.OTEL_METRICS_ENABLED is not None:
             return self.OTEL_METRICS_ENABLED
         return self.OTEL_ENABLED
+
+    @field_validator("INTRADAY_SEARCH_INDEX_SYNC_TIMES", mode="before")
+    @classmethod
+    def validate_intraday_search_index_sync_times(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(
+                "INTRADAY_SEARCH_INDEX_SYNC_TIMES 는 쉼표로 구분한 HH:MM KST 시각 문자열이어야 합니다."
+            )
+        raw = v.strip()
+        if not raw:
+            return ""
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for token in raw.split(","):
+            item = token.strip()
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", item):
+                raise ValueError(
+                    f"INTRADAY_SEARCH_INDEX_SYNC_TIMES 에 유효하지 않은 시각이 있습니다: {token!r}"
+                )
+            if item in seen:
+                raise ValueError(
+                    f"INTRADAY_SEARCH_INDEX_SYNC_TIMES 에 중복된 시각이 있습니다: {item!r}"
+                )
+            seen.add(item)
+            normalized.append(item)
+        return ",".join(normalized)
 
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod

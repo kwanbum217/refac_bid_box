@@ -2298,6 +2298,75 @@ INTRADAY_COLLECT_SCHEDULE_NAME = "intraday_collect"
 # 수집 claim TTL(1800초) 안에서 넉넉히 끝나도록 기본값과 같은 3600초를 씁니다.
 INTRADAY_COLLECT_JOB_TIMEOUT_SECONDS = 3600
 INTRADAY_COLLECT_CLAIM_TTL_SECONDS = 1800
+INTRADAY_SEARCH_INDEX_SCHEDULE_NAME = "intraday_search_index"
+INTRADAY_SEARCH_INDEX_WINDOW = timedelta(hours=24)
+INTRADAY_SEARCH_INDEX_OVERLAP = timedelta(minutes=5)
+_INTRADAY_SEARCH_INDEX_KST_OFFSET = timedelta(hours=9)
+
+
+def _intraday_search_index_baseline(now: datetime, last_success: datetime | None) -> datetime:
+    """색인 여부와 구간 시작의 기준 시각을 정합니다.
+
+    마지막 성공 기록이 없거나, 24시간보다 오래됐거나, 미래로 보이면 24시간 전을
+    기준으로 삼습니다. 조회 실패도 호출자가 None 을 넘겨 같은 기준을 씁니다.
+    """
+    if (
+        last_success is None
+        or last_success > now
+        or last_success <= now - INTRADAY_SEARCH_INDEX_WINDOW
+    ):
+        return now - INTRADAY_SEARCH_INDEX_WINDOW
+    return last_success
+
+
+def _intraday_search_index_due(
+    *,
+    now: datetime,
+    scheduled_times: list[Any],
+    last_success: datetime | None,
+) -> bool:
+    """마지막 성공 색인 뒤 지나간 예정 시각이 있으면 색인할 때인지 판정합니다.
+
+    주말 회차는 설정과 무관하게 항상 색인합니다. 평일에는 마지막 성공 색인이
+    있었던 구간에 예정 시각이 하나라도 지나갔는지로 정하므로, 무거운 작업으로
+    회차를 건너뛰거나 색인이 실패해도 다음 수집 회차가 대신 색인합니다.
+    """
+    now_kst = kst_now(now)
+    if now_kst.weekday() >= 5:
+        return True
+    baseline = _intraday_search_index_baseline(now, last_success)
+    day = kst_now(baseline).date()
+    end_day = now_kst.date()
+    while day <= end_day:
+        for scheduled in scheduled_times:
+            candidate_utc = (
+                datetime(day.year, day.month, day.day, scheduled.hour, scheduled.minute)
+                - _INTRADAY_SEARCH_INDEX_KST_OFFSET
+            )
+            if baseline < candidate_utc <= now:
+                return True
+        day += timedelta(days=1)
+    return False
+
+
+def _intraday_search_index_since(
+    *,
+    now: datetime,
+    last_success: datetime | None,
+) -> datetime:
+    """색인 구간의 시작 시각을 정합니다.
+
+    마지막 성공 색인의 시작 시각에서 약간 겹치게 앞당겨 경계에 걸린 공고를
+    놓치지 않게 합니다. 성공 기록이 없거나 24시간보다 오래됐거나 읽지 못하면
+    24시간 전으로 잡습니다.
+    """
+    if (
+        last_success is None
+        or last_success > now
+        or last_success <= now - INTRADAY_SEARCH_INDEX_WINDOW
+    ):
+        return now - INTRADAY_SEARCH_INDEX_WINDOW
+    return last_success - INTRADAY_SEARCH_INDEX_OVERLAP
 
 
 def _intraday_collect_thread(
@@ -2327,12 +2396,47 @@ def _intraday_collect_thread(
             collect_seconds = time.perf_counter() - collect_started
         indexed = {"announcements": 0, "results": 0}
         sync_seconds = 0.0
-        if settings.MEILI_ENABLED:
+        scheduled_times = settings.intraday_search_index_sync_times
+        should_index = True
+        index_since = collected_since
+        last_success: datetime | None = None
+        if scheduled_times:
+            try:
+                last_success = get_latest_successful_schedule_time(
+                    INTRADAY_SEARCH_INDEX_SCHEDULE_NAME, session
+                )
+            except Exception as exc:
+                logger.warning(
+                    "검색 색인 마지막 성공 시각 조회 실패, 24시간 전부터 색인합니다: %s",
+                    summarize_error(exc),
+                )
+                last_success = None
+            should_index = _intraday_search_index_due(
+                now=collected_since,
+                scheduled_times=scheduled_times,
+                last_success=last_success,
+            )
+            if should_index:
+                index_since = _intraday_search_index_since(
+                    now=collected_since,
+                    last_success=last_success,
+                )
+        if settings.MEILI_ENABLED and should_index:
             from src.app.services.search_index import sync_search_index
 
+            sync_started_at = utcnow() if scheduled_times else collected_since
             sync_started = time.perf_counter()
-            indexed = sync_search_index(session, collected_since=collected_since)
+            indexed = sync_search_index(session, collected_since=index_since)
             sync_seconds = time.perf_counter() - sync_started
+            if scheduled_times:
+                sync_finished_at = utcnow()
+                from src.tasks.worker import record_schedule_success_with_times
+
+                record_schedule_success_with_times(
+                    INTRADAY_SEARCH_INDEX_SCHEDULE_NAME,
+                    started_at=sync_started_at,
+                    finished_at=sync_finished_at,
+                )
         pending_core4: int | None = None
         if _judge_after_intraday_enabled():
             try:
