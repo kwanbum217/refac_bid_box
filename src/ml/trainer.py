@@ -21,6 +21,7 @@ import pandas as pd
 
 from src.app.core.config import settings
 from src.app.core.timeutil import utcnow
+from src.ml import training_frames as frames
 from src.ml.conformal import (
     CALIBRATION_SPLIT,
     INTERVAL_QUANTILES,
@@ -61,6 +62,7 @@ from src.ml.training_config import (
     model_name_for_category,
     training_features_for_category,
 )
+from src.ml.training_frames import ATTACH_INPUT_COLUMNS, FEATURE_CHUNK_ROWS
 from src.ml.validate_model import evaluate_model_performance
 
 __all__ = [
@@ -144,10 +146,7 @@ def _to_numeric_matrix(X: pd.DataFrame) -> np.ndarray:
     적합하지 않지만, Ridge 는 트리 모델이 실패할 때의 폴백 기준선이므로
     비교 가능한 값만 내면 충분합니다.
     """
-    numeric = X.copy()
-    for column in _present_categoricals(numeric):
-        numeric[column] = numeric[column].cat.codes.astype(float)
-    return np.asarray(numeric.to_numpy(dtype=float))
+    return frames.numeric_matrix(X, _present_categoricals(X))
 
 
 def _train_ridge_cv(
@@ -267,9 +266,6 @@ class _CatBoostFrameAdapter:
         return np.asarray(self.model.predict(frame))
 
 
-FEATURE_CHUNK_ROWS = 50_000
-
-
 def _build_feature_frame_chunked(df: pd.DataFrame) -> pd.DataFrame:
     """특징 구축을 청크로 나눠 처리합니다.
 
@@ -277,15 +273,7 @@ def _build_feature_frame_chunked(df: pd.DataFrame) -> pd.DataFrame:
     와 특징 dict 를 통째로 만들면 수 GiB 가 동시에 살아 있으므로 동시 상주분을
     청크 크기로 제한합니다.
     """
-    frames = []
-    for start in range(0, len(df), FEATURE_CHUNK_ROWS):
-        records = df.iloc[start : start + FEATURE_CHUNK_ROWS].to_dict(orient="records")
-        features_list = build_feature_frame(records)
-        frames.append(pd.DataFrame(features_list))
-        del records, features_list
-    if not frames:
-        return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
+    return frames._build_feature_frame_chunked(df, FEATURE_CHUNK_ROWS, build_feature_frame)
 
 
 def _collect_category_levels_chunked(df: pd.DataFrame) -> dict[str, list[str]]:
@@ -294,12 +282,19 @@ def _collect_category_levels_chunked(df: pd.DataFrame) -> dict[str, list[str]]:
     각 청크의 수준 집합을 합쳐 정렬하면 전체 수집 목록과 같고, 열별 문자열
     사본이 청크 크기로 제한됩니다.
     """
-    seen: dict[str, set[str]] = {}
-    for start in range(0, len(df), FEATURE_CHUNK_ROWS):
-        chunk_levels = collect_category_levels(df.iloc[start : start + FEATURE_CHUNK_ROWS])
-        for column, values in chunk_levels.items():
-            seen.setdefault(column, set()).update(values)
-    return {column: sorted(values) for column, values in seen.items()}
+    return frames._collect_category_levels_chunked(df, FEATURE_CHUNK_ROWS, collect_category_levels)
+
+
+def _build_feature_frame_reduced_chunked(raw_frame, attached, feature_columns):
+    return frames._build_feature_frame_reduced_chunked(
+        raw_frame, attached, feature_columns, FEATURE_CHUNK_ROWS, build_feature_frame
+    )
+
+
+def _apply_categorical_dtypes_inplace(df_feat, category_levels):
+    return frames._apply_categorical_dtypes_inplace(
+        df_feat, category_levels, apply_categorical_dtypes
+    )
 
 
 def _cross_validate_model(
@@ -309,23 +304,21 @@ def _cross_validate_model(
     hyperparams: dict[str, Any] | None,
     n_folds: int,
     feature_columns: list[str] | None = None,
+    splits: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, Any]:
     """K-Fold 교차 검증을 수행하고 평균 지표를 반환합니다."""
-    X = df[feature_columns or TRAINING_FEATURES]
+    selection = list(feature_columns or TRAINING_FEATURES)
+    X = df if list(df.columns) == selection else df[selection]
     fold_metrics = []
-
-    for _fold_idx, (train_idx, valid_idx) in enumerate(_time_based_kfold_splits(df, n_folds)):
-        model = model_fn(
-            X.iloc[train_idx],
-            y[train_idx],
-            X.iloc[valid_idx],
-            y[valid_idx],
-            hyperparams,
-        )
-        preds = model.predict(X.iloc[valid_idx])
+    if splits is None:
+        splits = _time_based_kfold_splits(df, n_folds)
+    for _fold_idx, (train_idx, valid_idx) in enumerate(splits):
+        X_fold_train, X_fold_valid = X.iloc[train_idx], X.iloc[valid_idx]
+        model = model_fn(X_fold_train, y[train_idx], X_fold_valid, y[valid_idx], hyperparams)
+        preds = model.predict(X_fold_valid)
         metrics = evaluate_model_performance(np.asarray(y[valid_idx]), np.asarray(preds))
         # 폴드 모델은 지표만 남기고 즉시 반납합니다.
-        del model
+        del model, X_fold_train, X_fold_valid
         fold_metrics.append(metrics)
 
     if not fold_metrics:
@@ -389,39 +382,41 @@ class ModelTrainer:
         # 기관 이력을 프레임 단위로 먼저 붙입니다. features.py 는 입력에 있는
         # inst_hist_rate 를 그대로 쓰므로, 여기서 채우면 단일 공급원이 유지됩니다.
         # 행당 DB 조회로는 32시간이 걸려 배치 계산을 씁니다.
+        raw_frame = df_raw
+        attach_columns = [column for column in ATTACH_INPUT_COLUMNS if column in raw_frame.columns]
+        df_raw = raw_frame[attach_columns].copy()
         df_raw = attach_institution_history(df_raw)
         df_raw = attach_repeat_history(df_raw)
         feature_columns = training_features_for_category(self.category_code)
         effective_hyperparams = hyperparams_for_category(self.category_code, hyperparams, seed)
 
-        # 정렬 기준과 정답을 특징 프레임을 만들기 전에 꺼내 둡니다. 이후 df_raw 는
+        # 정렬 기준과 정답을 특징 프레임을 만들기 전에 꺼내 둡니다. 이후 raw_frame 은
         # 다시 읽지 않습니다. build_feature_frame 은 새 dict 를 만들어 반환하므로
         # 개찰일이 사라집니다. 시계열 분할이 프레임 순서로 조용히 폴백하지 않도록
         # 여기서 다시 싣고, 정렬 기준이므로 TRAINING_FEATURES 에는 넣지 않습니다.
-        has_time = has_time_column(df_raw)
-        time_column = df_raw[TIME_SORT_COLUMN].to_numpy() if has_time else None
-        if "winning_rate" in df_raw.columns:
-            y = df_raw["winning_rate"].values
+        has_time = has_time_column(raw_frame)
+        time_column = raw_frame[TIME_SORT_COLUMN].to_numpy() if has_time else None
+        if "winning_rate" in raw_frame.columns:
+            y = raw_frame["winning_rate"].values
         else:
-            y = np.full(len(df_raw), 88.0)
-
+            y = np.full(len(raw_frame), 88.0)
+        samples_count = len(raw_frame)
         # 단일 특징 공급원 적용. 행 dict 와 특징 dict 가 통째로 살아 있으면
         # 최대 메모리가 불어나므로 청크로 나눠 만듭니다.
-        df_feat = _build_feature_frame_chunked(df_raw)
-
+        X, original_feature_columns = _build_feature_frame_reduced_chunked(
+            raw_frame, df_raw, feature_columns
+        )
+        del df_raw, raw_frame
         # 범주 수준을 여기서 확정해 모델과 함께 저장합니다. 추론 시점에 같은
         # 수준으로 복원하지 않으면 범주 코드가 어긋나 조용히 다른 값을 읽습니다.
-        category_levels = _collect_category_levels_chunked(df_feat)
-        df_feat = apply_categorical_dtypes(df_feat, category_levels)
-
-        if time_column is not None:
-            df_feat[TIME_SORT_COLUMN] = time_column
-
+        category_levels = _collect_category_levels_chunked(X)
+        _apply_categorical_dtypes_inplace(X, category_levels)
         # 시계열 분할: 과거를 학습, 미래를 검증
-        train_idx, valid_idx, y_train, y_valid = _time_based_split(df_feat, y, validation_split)
-        X = df_feat[feature_columns]
+        train_idx, valid_idx, y_train, y_valid, fold_splits = frames.time_split_frames(
+            len(X), time_column, y, validation_split, n_folds
+        )
         X_train, X_valid = X.iloc[train_idx], X.iloc[valid_idx]
-
+        del X
         # 데이터가 너무 적으면 트리 모델이 실패하므로 Ridge 로 폴백합니다.
         # 정기 실행이 멈추지 않도록 최소 2건 이상 확보 시에만 트리 모델을 시도합니다.
         use_tree_models = len(X_train) >= 2 and len(X_valid) >= 2
@@ -436,9 +431,6 @@ class ModelTrainer:
         if use_tree_models:
             model_fns["lightgbm"] = _train_lightgbm
             model_fns["catboost"] = _train_catboost
-
-        df_train = df_feat.iloc[train_idx].reset_index(drop=True)
-
         candidates = []
         cv_by_model: dict[str, dict[str, Any]] = {}
         holdout_by_model: dict[str, dict[str, float]] = {}
@@ -447,7 +439,13 @@ class ModelTrainer:
             # 모델 선택은 학습 구간 내부의 K-Fold 로만 합니다. 홀드아웃 점수로
             # 고르면 그 점수가 선택 편향으로 부풀려져 승격 판단이 낙관적이 됩니다.
             cv = _cross_validate_model(
-                df_train, y_train, model_fn, params, n_folds, feature_columns
+                X_train,
+                y_train,
+                model_fn,
+                params,
+                n_folds,
+                feature_columns,
+                splits=fold_splits,
             )
             model = model_fn(X_train, y_train, X_valid, y_valid, params)
             best_iteration = _best_iteration_of(model, name)
@@ -473,6 +471,8 @@ class ModelTrainer:
         _, model_type, best_iteration, cv_metrics, valid_metrics = min(
             candidates, key=lambda item: item[0]
         )
+        X = frames.restore_feature_frame(X_train, X_valid, holdout_is_overfit)
+        del X_train, X_valid, fold_splits, time_column
 
         # **선택이 끝나면 전량으로 다시 적합합니다.**
         #
@@ -527,7 +527,7 @@ class ModelTrainer:
                 "model_name": self.model_name,
                 "version": version,
                 "trained_at": utcnow().isoformat(),
-                "samples_count": len(df_raw),
+                "samples_count": samples_count,
                 "train_samples": len(train_idx),
                 "validation_samples": len(valid_idx),
                 # metrics 는 앞 80% 로 학습한 모델의 홀드아웃 값이고, 저장된 가중치는
@@ -543,7 +543,7 @@ class ModelTrainer:
                 "candidate_holdout_metrics": holdout_by_model,
                 # 아래 두 값이 참이면 metrics 를 승격 판단에 쓰면 안 됩니다.
                 "holdout_is_overfit": holdout_is_overfit,
-                "time_sorted_split": bool(has_time_column(df_feat)),
+                "time_sorted_split": bool(has_time),
                 "hyperparams": effective_hyperparams,
                 "interval": interval_meta,
                 "status": "challenger",
@@ -555,7 +555,7 @@ class ModelTrainer:
             baseline_staging = staging / "baseline"
             baseline_staging.mkdir(parents=True, exist_ok=True)
             save_baseline_distributions(
-                df_feat=df_feat,
+                df_feat=frames.baseline_view(X, original_feature_columns, has_time),
                 feature_columns=list(feature_columns),
                 target_dir=baseline_staging,
                 model_name=self.model_name,

@@ -169,7 +169,7 @@ def _read_training_frame_compact(
     stmt: Any,
     columns: list[str],
     *,
-    chunk_size: int = 50_000,
+    chunk_size: int = 10_000,
 ) -> pd.DataFrame:
     """서버 커서 행을 묶음 DataFrame 으로 바로 접어 문자열·숫자 메모리를 줄입니다."""
     if chunk_size <= 0:
@@ -224,7 +224,63 @@ def _read_training_frame_compact(
         streamed.close()
     if not frames:
         return pd.DataFrame(columns=columns)
-    return pd.concat(frames, ignore_index=True)
+    total_rows = sum(len(frame) for frame in frames)
+    result = pd.DataFrame(index=pd.RangeIndex(total_rows))
+    # 묶음 프레임 목록과 완성 프레임을 동시에 통째로 들지 않도록 열을 하나씩
+    # 옮기며 묶음에서 바로 꺼냅니다.
+    for column in columns:
+        pieces = [frame.pop(column) for frame in frames]
+        result[column] = pd.concat(pieces, ignore_index=True)
+        del pieces
+    return result
+
+
+def _read_training_frame_streamed(
+    db_session: Session,
+    stmt: Any,
+    columns: list[str],
+) -> pd.DataFrame:
+    """기본 읽기 경로도 행 dict 목록을 만들지 않고 열별 목록으로 모읍니다.
+
+    반환 프레임의 열 순서·자료형·값(None 과 NaN 구분)·인덱스가 이전
+    ``pd.DataFrame([dict(row) for row in rows], columns=columns)`` 와 같아야 합니다.
+    반복 문자열은 같은 객체를 다시 써서 행 버퍼의 Python 문자열 객체를 줄이고,
+    서버 커서는 모두 읽은 뒤 finally 에서 닫아 같은 세션의 다음 질의와 충돌하지
+    않게 합니다.
+    """
+    streamed = db_session.execute(stmt.execution_options(stream_results=True)).mappings()
+    result_keys = list(streamed.keys())
+    buffers: dict[str, list[Any]] = {column: [] for column in columns}
+    string_cache: dict[str, str] = {}
+    row_count = 0
+    try:
+        for row in streamed:
+            row_count += 1
+            for column in result_keys:
+                if column not in buffers:
+                    continue
+                value = row[column]
+                if isinstance(value, str):
+                    cached = string_cache.get(value)
+                    if cached is None:
+                        if len(string_cache) >= 8192:
+                            string_cache.clear()
+                        string_cache[value] = value
+                        cached = value
+                    value = cached
+                buffers[column].append(value)
+    finally:
+        streamed.close()
+    if row_count:
+        for column in columns:
+            missing = row_count - len(buffers[column])
+            if missing > 0:
+                buffers[column].extend([float("nan")] * missing)
+        df = pd.DataFrame(buffers, columns=columns)
+    else:
+        df = pd.DataFrame(columns=columns)
+    del buffers, string_cache, streamed
+    return df
 
 
 def build_training_dataset(
@@ -238,7 +294,7 @@ def build_training_dataset(
     end_at: datetime | str | None = None,
     persist: bool = True,
     compact: bool = False,
-    chunk_size: int = 50_000,
+    chunk_size: int = 10_000,
 ) -> pd.DataFrame:
     """DB 조인 및 정제를 거친 학습 데이터셋을 만들고 parquet 으로 캐싱합니다.
 
@@ -331,9 +387,7 @@ def build_training_dataset(
     if compact:
         df = _read_training_frame_compact(db_session, stmt, columns, chunk_size=chunk_size)
     else:
-        # 기존 주간 재학습 경로는 동작을 바꾸지 않도록 원래 두 줄을 유지합니다.
-        rows = db_session.execute(stmt).mappings().all()
-        df = pd.DataFrame([dict(row) for row in rows], columns=list(TRAINING_COLUMNS))
+        df = _read_training_frame_streamed(db_session, stmt, columns)
 
     if df.empty:
         logger.warning(
@@ -346,14 +400,22 @@ def build_training_dataset(
 
     before = len(df)
     df["winning_rate"] = pd.to_numeric(df["winning_rate"], errors="coerce")
-    df = df[df["winning_rate"].between(MIN_WINNING_RATE, MAX_WINNING_RATE)]
-    df = df.dropna(subset=["sucsf_bid_amt", "winning_rate"])
+    winning_mask = (
+        df["winning_rate"].between(MIN_WINNING_RATE, MAX_WINNING_RATE)
+        & df["sucsf_bid_amt"].notna()
+        & df["winning_rate"].notna()
+    )
 
     # 추정가격 이상값을 걸러냅니다. 공고를 붙이지 않는 경로는 이 컬럼이 낙찰금액
-    # 이므로 같은 규칙을 적용해도 의미가 어긋나지 않습니다.
-    df["presmpt_prce"] = pd.to_numeric(df["presmpt_prce"], errors="coerce")
-    after_rate = len(df)
-    df = df[df["presmpt_prce"].between(MIN_PRESMPT_PRCE, MAX_PRESMPT_PRCE)]
+    # 이므로 같은 규칙을 적용해도 의미가 어긋나지 않습니다. 행 조건을 한 번에
+    # 모아 프레임 사본을 한 번만 만들되, 변환은 원래 통과 행 집합 기준으로 합니다.
+    presmpt_after_rate = pd.to_numeric(df["presmpt_prce"][winning_mask], errors="coerce")
+    presmpt_mask = presmpt_after_rate.between(MIN_PRESMPT_PRCE, MAX_PRESMPT_PRCE)
+    final_mask = pd.Series(False, index=df.index)
+    final_mask.loc[winning_mask] = presmpt_mask.to_numpy()
+    after_rate = int(winning_mask.sum())
+    df = df[final_mask]
+    df["presmpt_prce"] = presmpt_after_rate[presmpt_mask]
     if after_rate != len(df):
         logger.info("추정가격 이상값 %d행 제외", after_rate - len(df))
 
