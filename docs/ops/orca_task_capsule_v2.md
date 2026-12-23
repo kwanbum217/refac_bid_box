@@ -739,6 +739,8 @@ review_checklist:
   "schema": "ORCA_REVIEW_DONE_V2",
   "version": "2.1.0",
   "verdict": "pass",
+  "reviewed_branch": "feat/review-target",
+  "reviewed_commit": "0123456789abcdef0123456789abcdef01234567",
   "checklist_results": [
     {
       "id": "C1",
@@ -765,8 +767,9 @@ review_checklist:
 | 2 | 각 항목이 `answer` 와 **`evidence`(file:line 또는 명령 출력)** 를 가진다 |
 | 3 | 결함을 시사하는 `answer` 가 있으면 대응하는 `blocking_issues` 항목이 있고, **그 항목이 체크리스트 `id` 를 포함한다** |
 | 4 | `verdict` 가 `pass` 인데 `checklist_results` 가 비어 있으면 **`insufficient_context` 로 간주한다** |
+| 5 | `reviewed_branch` 가 리뷰 대상 브랜치 이름이고 `reviewed_commit` 이 리뷰 대상 커밋의 40자리(또는 64자리) 소문자 전체 해시다 |
 
-네 조건은 손으로 대조하지 않고 **기계로 판정합니다.**
+다섯 조건은 손으로 대조하지 않고 **기계로 판정합니다.**
 
 ```bash
 uv run python scripts/validate_review_report.py \
@@ -780,6 +783,9 @@ uv run python scripts/validate_review_report.py \
 조건 3 이 **`blocking_issues` 항목에 체크리스트 `id` 를 넣으라고 요구하는 이유**는
 대응 관계를 기계로 확인할 수 있게 하기 위함입니다. `file:line` 만 적으면 어느
 체크리스트 항목에 대한 것인지 자동으로 이을 수 없습니다.
+
+조건 5 는 리뷰 보고를 실제 검토한 브랜치와 커밋 해시에 묶어, 다른 브랜치나
+나중에 바뀐 커밋에 대한 `pass` 가 재사용되지 않게 합니다.
 
 2026-08-15 감도 시험에서 Reviewer 한 대가 조건 3 을 어겼고(체크리스트에서 결함을
 확인했으나 `blocking_issues` 로 옮기지 않음) **코디네이터가 손으로 대조해 겨우

@@ -272,6 +272,7 @@ CAP_FRONTEND_BUILD = "frontend_build"
 CAP_DOCKER_BUILD = "docker_build"
 CAP_COMPOSE_CONFIG = "compose_config"
 CAP_WORKFLOW_LINT = "workflow_lint"
+CAP_SECURITY_BANDIT = "security_bandit"
 # 화면 템플릿과 컴파일된 Tailwind CSS. 재빌드와 diff 확인은 서로 다른 실패를
 # 잡습니다(빌드 자체 실패, 커밋본과의 불일치). 한 능력으로 묶으면 둘 중 하나만
 # 붙은 Capsule 도 덮인 것으로 보이므로 나눠 둡니다.
@@ -2110,6 +2111,24 @@ def _parse_git_command(source: str, tokens: list[str]) -> VerificationCommand:
     return VerificationCommand(source, list(tokens), None, frozenset({CAP_CSS_DIFF}), "raw")
 
 
+def _parse_bandit_command(command: str, tokens: list[str]) -> VerificationCommand:
+    args = tokens[1:]
+    if args.count("-q") > 1:
+        raise ValueError("bandit 검증 명령의 -q 는 한 번만 허용합니다")
+    normalized = [arg for arg in args if arg != "-q"]
+    if normalized != ["-c", "pyproject.toml", "-r", "src/", "scripts/"]:
+        raise ValueError(
+            "bandit 검증 명령은 'uv run bandit [-q] -c pyproject.toml -r src/ scripts/' 형태만 허용합니다"
+        )
+    return VerificationCommand(
+        command,
+        ["uv", "run", "bandit", *args],
+        None,
+        frozenset({CAP_SECURITY_BANDIT}),
+        "raw",
+    )
+
+
 def parse_verification_command(command: str) -> VerificationCommand:
     """Capsule 의 검증 명령 문자열을 허용 목록에 대조해 실행 사양으로 바꿉니다.
 
@@ -2156,6 +2175,8 @@ def parse_verification_command(command: str) -> VerificationCommand:
         return VerificationCommand(
             command, ["uv", "run", "actionlint", *tokens[1:]], None, frozenset({CAP_WORKFLOW_LINT})
         )
+    if head == "bandit":
+        return _parse_bandit_command(command, tokens)
     if (
         not had_uv_run
         and head in {"python", "python3", sys.executable}
