@@ -549,10 +549,12 @@ class Autopilot:
         runner: Runner | None = None,
         sleeper: Callable[[float], None] = time.sleep,
         stop_before: str | None = None,
+        approved_core_run: str | None = None,
     ) -> None:
         if stop_before is not None and stop_before not in STAGES:
             raise AutopilotError(f"알 수 없는 단계입니다: {stop_before}")
         self.stop_before = stop_before
+        self.approved_core_run = approved_core_run
         self.config_path = config_path.resolve()
         self.repo_root = repo_root.resolve()
         self._runner = runner or run_with_tree_cleanup
@@ -868,6 +870,8 @@ class Autopilot:
         self._acquire_lock()
         try:
             state = self._read_state()
+            if self.approved_core_run is not None:
+                self._require_approved_run(state)
             if state is None or state.get("status") == "done":
                 state = self._new_state()
             else:
@@ -979,6 +983,16 @@ class Autopilot:
         finally:
             self._close_orca_sender()
             self._release_lock()
+
+    def _require_approved_run(self, state: Mapping[str, Any] | None) -> None:
+        """사용자 승인은 후보를 보고 내린 실행 하나에만 적용한다."""
+        current = str((state or {}).get("run_id") or "")
+        status = str((state or {}).get("status") or "")
+        if not current or status == "done" or current != self.approved_core_run:
+            raise AutopilotError(
+                "승인한 실행과 현재 실행이 다릅니다: "
+                f"승인 {self.approved_core_run} / 현재 {current or '없음'}({status or '없음'})"
+            )
 
     def _fail_completed_stage(
         self,
@@ -1657,6 +1671,13 @@ class Autopilot:
             # Run 을 이번 실행에서 확정해 두 명령에 함께 넘긴다.
             sender = self._ensure_orca_sender()
             orchestration_run_id = self._ensure_orchestration_run()
+            core_approval: list[str] = []
+            if self.approved_core_run is not None:
+                core_approval = ["--allow-core"]
+                self.context["core_approval"] = {
+                    "run_id": self.approved_core_run,
+                    "approved_at": _utc_now(),
+                }
             create_result = self._run(
                 [
                     "uv",
@@ -1676,6 +1697,7 @@ class Autopilot:
                     # 영수증은 코디네이터 세션별 파일(`.orca/skill_receipts/<핸들>.json`)로
                     # 나뉘므로, 투표 디스패처와 같이 무인 경로는 검사를 건너뛴다.
                     "--skip-skill-receipt",
+                    *core_approval,
                     "--json",
                 ]
             )
@@ -3285,6 +3307,13 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="이 단계 직전에서 멈춘다(상태 paused). 옵션 없이 다시 실행하면 이어서 진행한다.",
     )
     parser.add_argument(
+        "--approve-core-run",
+        metavar="RUN_ID",
+        default=None,
+        help="사용자가 규칙 후보를 보고 승인한 실행의 run_id. 그 실행의 빌더 Task 에만 "
+        "--allow-core 를 넘긴다. 다음 실행에는 적용되지 않으며 --if-due 와 함께 쓸 수 없다.",
+    )
+    parser.add_argument(
         "--if-due",
         action="store_true",
         help="정기 시각(수요일 05:00) 이후 이번 주기를 아직 시도하지 않았고 Orca·Docker·앱이 "
@@ -3295,9 +3324,19 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.if_due and args.approve_core_run is not None:
+        sys.stderr.write(
+            "judge autopilot 실패: 무인 실행에는 --approve-core-run 을 쓸 수 없습니다.\n"
+        )
+        return 1
     root = Path.cwd().resolve()
     try:
-        autopilot = Autopilot(config_path=args.config, repo_root=root, stop_before=args.stop_before)
+        autopilot = Autopilot(
+            config_path=args.config,
+            repo_root=root,
+            stop_before=args.stop_before,
+            approved_core_run=args.approve_core_run,
+        )
         if args.if_due:
             return run_if_due(autopilot)
         state = autopilot.run()
