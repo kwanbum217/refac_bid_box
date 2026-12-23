@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
@@ -4540,3 +4541,134 @@ async def ml_auto_promotion_task(ctx: dict[str, Any]) -> dict[str, Any]:
         finally:
             if claim.acquired and claim.token:
                 release_schedule_claim(key=ML_AUTO_PROMOTION_CLAIM_KEY, token=claim.token)
+
+
+# ---------------------------------------------------------------------------
+# 코어4 하한율 초과분 모델 정기 재학습·자동 교체
+# ---------------------------------------------------------------------------
+CORE4_FLOOR_RETRAIN_SCHEDULE_NAME = "core4_floor_retrain"
+# 00:30 KST. 매일 02:00 데이터 최신화, 월요일 03:00 주간 재학습, 매일 04:00
+# 드리프트 감시, 매일 05:30 자동 승격과 겹치지 않는 시각입니다. 후보 학습은
+# 7일 간격으로만 하고, 대기 중 후보의 짝 비교는 매일 이 슬롯에서 확인합니다.
+CORE4_FLOOR_RETRAIN_HOUR = 0
+CORE4_FLOOR_RETRAIN_MINUTE = 30
+CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS = 10800
+CORE4_FLOOR_RETRAIN_CLAIM_KEY = "bidbox:schedule:core4_floor_retrain_claim"
+CORE4_FLOOR_RETRAIN_CLAIM_TTL_SECONDS = max(
+    CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS, SCHEDULE_CLAIM_MIN_TTL_SECONDS
+)
+CORE4_FLOOR_RETRAIN_SUCCESS_STATUSES = frozenset(
+    {
+        "disabled",
+        "fresh",
+        "wait",
+        "reject",
+        "promoted",
+        "rolled_back",
+        "skipped",
+    }
+)
+
+
+def _acquire_core4_floor_retrain_claim() -> ScheduleClaimResult:
+    return acquire_schedule_claim(
+        "core4_floor_retrain",
+        key=CORE4_FLOOR_RETRAIN_CLAIM_KEY,
+        ttl_seconds=CORE4_FLOOR_RETRAIN_CLAIM_TTL_SECONDS,
+    )
+
+
+def _core4_floor_conflicting_claim_held() -> bool:
+    """무거운 다른 스케줄 선점이 살아 있으면 True 를 돌려줍니다."""
+    client = get_schedule_redis_conn().client()
+    if client is None:
+        return False
+    watched = (
+        SCHEDULE_COLLECTION_CLAIM_KEY,
+        WEEKLY_RETRAIN_CLAIM_KEY,
+        DRIFT_MONITOR_CLAIM_KEY,
+        ML_AUTO_PROMOTION_CLAIM_KEY,
+    )
+    try:
+        return any(bool(client.get(key)) for key in watched)
+    except Exception as exc:
+        logger.warning("코어4 재학습 충돌 선점 상태 조회 실패: %s", exc)
+        return False
+
+
+def _run_core4_floor_retrain_engine() -> dict[str, Any]:
+    from src.ml.core4_floor_retrain import run_core4_floor_retrain
+
+    session = SessionLocal()
+    try:
+        return run_core4_floor_retrain(session=session)
+    finally:
+        session.close()
+
+
+async def _notify_core4_floor_retrain_result(result: dict[str, Any]) -> None:
+    payload = result.get("notification") if isinstance(result, dict) else None
+    if not isinstance(payload, dict):
+        return
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        return
+    lines = [str(line) for line in (payload.get("lines") or [])]
+    level = str(payload.get("level") or "info")
+    try:
+        await notify(title, lines, level=level)
+    except Exception as exc:
+        logger.warning("코어4 하한율 재학습 알림 발신 실패: %s", exc)
+
+
+@traced_worker_task
+@_record_schedule(
+    CORE4_FLOOR_RETRAIN_SCHEDULE_NAME,
+    success_statuses=CORE4_FLOOR_RETRAIN_SUCCESS_STATUSES,
+)
+async def core4_floor_retrain_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 00:30 KST, 스위치가 켜져 있고 주기가 되었거나 대기 후보가 있으면 실행합니다."""
+    from src.app.core import config as app_config
+
+    if not bool(getattr(app_config, "ML_CORE4_FLOOR_MODEL_ENABLED", False)):
+        logger.info("코어4 하한율 모델 스위치가 꺼져 있어 정기 재학습을 건너뜁니다.")
+        return {"status": "disabled", "reason": "ML_CORE4_FLOOR_MODEL_ENABLED=false"}
+
+    # worker.py 가 이 모듈을 import 하므로 순환 import 를 피해 호출 시점에 가져옵니다.
+    from src.tasks.worker import heavy_task_guard
+
+    async with heavy_task_guard("core4_floor_retrain_task"):
+        claim = _acquire_core4_floor_retrain_claim()
+        if claim.status == ScheduleClaimStatus.ALREADY_CLAIMED:
+            logger.info("코어4 하한율 정기 재학습이 이미 실행 중이어서 건너뜁니다.")
+            return {"status": "skipped", "reason": "already_running"}
+        if not claim.acquired:
+            logger.error(
+                "코어4 하한율 정기 재학습 claim 획득 실패 (fail-closed, status=%s, detail=%s)",
+                claim.status.value,
+                claim.detail,
+            )
+            return {
+                "status": "failed",
+                "reason": claim.status.value,
+                "error": claim.detail,
+            }
+
+        try:
+            if await asyncio.to_thread(_core4_floor_conflicting_claim_held):
+                logger.info("다른 무거운 작업 선점이 살아 있어 코어4 재학습을 건너뜁니다.")
+                return {"status": "skipped", "reason": "conflicting_heavy_task"}
+            try:
+                result = await asyncio.to_thread(_run_core4_floor_retrain_engine)
+            except Exception as exc:
+                logger.exception("코어4 하한율 정기 재학습 실행 실패")
+                result = {"status": "failed", **safe_error(exc)}
+                with suppress(Exception):
+                    await notify_task_failure(
+                        "코어4 하한율 정기 재학습", str(result.get("error") or exc)
+                    )
+            await _notify_core4_floor_retrain_result(result)
+            return result
+        finally:
+            if claim.acquired and claim.token:
+                release_schedule_claim(key=CORE4_FLOOR_RETRAIN_CLAIM_KEY, token=claim.token)

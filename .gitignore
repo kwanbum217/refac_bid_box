@@ -289,3 +289,12 @@ docs/orca/
 
 # 4개 업종 하한율 모델 예측 구간 적중률 감시 상태 (매일 실행 중 갱신)
 data/core4_floor_monitor/
+
+# 코어4 하한율 모델 정기 재학습·교체 런타임 상태. 슬롯 아래 숨김 파일/폴더라
+# 추적 대상 metadata·LIVE 와 달리 작업 트리에 남으면 병합을 막으므로 제외합니다.
+data/model_files/*/.pending_retrain.json
+data/model_files/*/.retrain_state.json
+data/model_files/*/.last_promotion.json
+data/model_files/*/.rejected_generations/
+data/model_files/*/.backups/
+data/model_files/*/.work/
