@@ -142,12 +142,18 @@ def _to_numeric_matrix(X: pd.DataFrame) -> np.ndarray:
 
     Ridge 는 범주형을 다루지 못합니다. 코드는 순서에 의미가 없어 선형모형에
     적합하지 않지만, Ridge 는 트리 모델이 실패할 때의 폴백 기준선이므로
-    비교 가능한 값만 내면 충분합니다.
+    비교 가능한 값만 내면 충분합니다. 전체 프레임 사본과 float 행렬을 동시에
+    들지 않도록 열 순서대로 한 행렬에 바로 채웁니다.
     """
-    numeric = X.copy()
-    for column in _present_categoricals(numeric):
-        numeric[column] = numeric[column].cat.codes.astype(float)
-    return np.asarray(numeric.to_numpy(dtype=float))
+    columns = list(X.columns)
+    categorical = set(_present_categoricals(X))
+    matrix = np.empty((len(X), len(columns)), dtype=float)
+    for index, column in enumerate(columns):
+        if column in categorical:
+            matrix[:, index] = X[column].cat.codes.to_numpy(dtype=float)
+        else:
+            matrix[:, index] = X[column].to_numpy(dtype=float)
+    return matrix
 
 
 def _train_ridge_cv(
@@ -267,7 +273,104 @@ class _CatBoostFrameAdapter:
         return np.asarray(self.model.predict(frame))
 
 
-FEATURE_CHUNK_ROWS = 50_000
+FEATURE_CHUNK_ROWS = 4_000
+
+# 이력 첨부 함수가 실제로 읽는 입력 열입니다. 프레임 전체를 복사해 넘기면
+# 학습 표본 95만행에서 복사본 두 개가 동시에 살아남습니다.
+ATTACH_INPUT_COLUMNS = (
+    "dminstt_nm",
+    "bid_ntce_nm",
+    "winning_rate",
+    "openg_dt",
+    "category",
+)
+ATTACHED_HISTORY_COLUMNS = (
+    "inst_hist_rate",
+    "inst_sample_cnt",
+    "inst_ewm_rate",
+    "is_repeat",
+    "repeat_cnt",
+    "repeat_hist_rate",
+    "repeat_prev_rate",
+    "repeat_hist_std",
+    "repeat_days_since",
+)
+
+
+class _BaselineFrameView:
+    """baseline 계약의 열 목록은 유지하고 요약은 필요한 열만 담은 프레임으로 합니다.
+
+    save_baseline_distributions 는 excluded_features 를 df_feat.columns 에서
+    계산하지만 특징 요약과 lwlt_rate_missing 분리에는 특징 열만 씁니다.
+    """
+
+    def __init__(self, frame: pd.DataFrame, columns: list[str]):
+        self._frame = frame
+        self.columns = pd.Index(columns)
+
+    def __len__(self) -> int:
+        return len(self._frame)
+
+    def __getitem__(self, key):
+        return self._frame[key]
+
+
+def _build_feature_frame_reduced_chunked(
+    raw_frame: pd.DataFrame,
+    attached: pd.DataFrame,
+    feature_columns: list[str],
+) -> tuple[pd.DataFrame, list[str]]:
+    """학습에 필요한 특징 열만 청크로 쌓고 마지막에 한 번 조립합니다.
+
+    build_feature_frame 은 항상 전체 특징 사전을 주지만 모델과 baseline 이 쓰는
+    열은 일부입니다. 청크별 열 조각을 모아 두었다가 열 단위로 합치면 전체
+    특징 프레임과 concat 복사본이 동시에 살아남지 않습니다.
+    """
+    total_rows = len(raw_frame)
+    history_columns = [c for c in ATTACHED_HISTORY_COLUMNS if c in attached.columns]
+    raw_columns = [c for c in raw_frame.columns if c not in history_columns]
+    pieces: dict[str, list[pd.Series]] = {column: [] for column in feature_columns}
+    original_columns: list[str] = []
+
+    for start in range(0, total_rows, FEATURE_CHUNK_ROWS):
+        end = min(start + FEATURE_CHUNK_ROWS, total_rows)
+        raw_chunk = raw_frame.iloc[start:end][raw_columns]
+        history_chunk = attached.iloc[start:end][history_columns]
+        records = pd.concat([raw_chunk, history_chunk], axis=1).to_dict(orient="records")
+        features_list = build_feature_frame(records)
+        del records
+        if features_list and not original_columns:
+            original_columns = list(features_list[0].keys())
+        chunk = pd.DataFrame(
+            {column: [row.get(column) for row in features_list] for column in feature_columns}
+        )
+        del features_list
+        for column in feature_columns:
+            pieces[column].append(chunk[column].reset_index(drop=True).copy())
+        del chunk
+
+    if total_rows == 0:
+        return pd.DataFrame(columns=feature_columns), original_columns
+    result = pd.DataFrame(index=pd.RangeIndex(total_rows))
+    for column in feature_columns:
+        result[column] = pd.concat(pieces.pop(column), ignore_index=True)
+    return result, original_columns
+
+
+def _apply_categorical_dtypes_inplace(
+    df_feat: pd.DataFrame,
+    category_levels: dict[str, list[str]],
+) -> pd.DataFrame:
+    """학습기가 직접 만든 프레임을 한 열씩 제자리에서 범주형으로 바꿉니다.
+
+    전체 프레임 사본을 만들지 않도록 단일 공급원 함수를 한 열씩 호출합니다.
+    """
+    for column, categories in category_levels.items():
+        if column not in df_feat.columns:
+            continue
+        converted = apply_categorical_dtypes(df_feat[[column]], {column: categories})
+        df_feat[column] = converted[column]
+    return df_feat
 
 
 def _build_feature_frame_chunked(df: pd.DataFrame) -> pd.DataFrame:
@@ -309,23 +412,29 @@ def _cross_validate_model(
     hyperparams: dict[str, Any] | None,
     n_folds: int,
     feature_columns: list[str] | None = None,
+    splits: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, Any]:
     """K-Fold 교차 검증을 수행하고 평균 지표를 반환합니다."""
-    X = df[feature_columns or TRAINING_FEATURES]
+    selection = list(feature_columns or TRAINING_FEATURES)
+    X = df if list(df.columns) == selection else df[selection]
     fold_metrics = []
 
-    for _fold_idx, (train_idx, valid_idx) in enumerate(_time_based_kfold_splits(df, n_folds)):
+    if splits is None:
+        splits = _time_based_kfold_splits(df, n_folds)
+    for _fold_idx, (train_idx, valid_idx) in enumerate(splits):
+        X_fold_train = X.iloc[train_idx]
+        X_fold_valid = X.iloc[valid_idx]
         model = model_fn(
-            X.iloc[train_idx],
+            X_fold_train,
             y[train_idx],
-            X.iloc[valid_idx],
+            X_fold_valid,
             y[valid_idx],
             hyperparams,
         )
-        preds = model.predict(X.iloc[valid_idx])
+        preds = model.predict(X_fold_valid)
         metrics = evaluate_model_performance(np.asarray(y[valid_idx]), np.asarray(preds))
         # 폴드 모델은 지표만 남기고 즉시 반납합니다.
-        del model
+        del model, X_fold_train, X_fold_valid
         fold_metrics.append(metrics)
 
     if not fold_metrics:
@@ -389,6 +498,11 @@ class ModelTrainer:
         # 기관 이력을 프레임 단위로 먼저 붙입니다. features.py 는 입력에 있는
         # inst_hist_rate 를 그대로 쓰므로, 여기서 채우면 단일 공급원이 유지됩니다.
         # 행당 DB 조회로는 32시간이 걸려 배치 계산을 씁니다.
+        # 이력 첨부는 일부 열만 읽습니다. 입력 프레임 전체를 두 번 복사하지 않도록
+        # 필요한 열만 복사해 넘기고, 호출자 프레임은 건드리지 않습니다.
+        raw_frame = df_raw
+        attach_columns = [column for column in ATTACH_INPUT_COLUMNS if column in raw_frame.columns]
+        df_raw = raw_frame[attach_columns].copy()
         df_raw = attach_institution_history(df_raw)
         df_raw = attach_repeat_history(df_raw)
         feature_columns = training_features_for_category(self.category_code)
@@ -398,29 +512,42 @@ class ModelTrainer:
         # 다시 읽지 않습니다. build_feature_frame 은 새 dict 를 만들어 반환하므로
         # 개찰일이 사라집니다. 시계열 분할이 프레임 순서로 조용히 폴백하지 않도록
         # 여기서 다시 싣고, 정렬 기준이므로 TRAINING_FEATURES 에는 넣지 않습니다.
-        has_time = has_time_column(df_raw)
-        time_column = df_raw[TIME_SORT_COLUMN].to_numpy() if has_time else None
-        if "winning_rate" in df_raw.columns:
-            y = df_raw["winning_rate"].values
+        has_time = has_time_column(raw_frame)
+        time_column = raw_frame[TIME_SORT_COLUMN].to_numpy() if has_time else None
+        if "winning_rate" in raw_frame.columns:
+            y = raw_frame["winning_rate"].values
         else:
-            y = np.full(len(df_raw), 88.0)
+            y = np.full(len(raw_frame), 88.0)
+        samples_count = len(raw_frame)
 
-        # 단일 특징 공급원 적용. 행 dict 와 특징 dict 가 통째로 살아 있으면
-        # 최대 메모리가 불어나므로 청크로 나눠 만듭니다.
-        df_feat = _build_feature_frame_chunked(df_raw)
+        # 단일 특징 공급원 적용. 학습에 쓰지 않는 열과 중간 프레임을 만들지 않고
+        # 청크마다 필요한 열 조각만 모아 마지막에 한 번 조립합니다.
+        df_feat, original_feature_columns = _build_feature_frame_reduced_chunked(
+            raw_frame, df_raw, feature_columns
+        )
+        del df_raw, raw_frame
 
         # 범주 수준을 여기서 확정해 모델과 함께 저장합니다. 추론 시점에 같은
         # 수준으로 복원하지 않으면 범주 코드가 어긋나 조용히 다른 값을 읽습니다.
         category_levels = _collect_category_levels_chunked(df_feat)
-        df_feat = apply_categorical_dtypes(df_feat, category_levels)
+        _apply_categorical_dtypes_inplace(df_feat, category_levels)
 
-        if time_column is not None:
-            df_feat[TIME_SORT_COLUMN] = time_column
+        split_frame = (
+            pd.DataFrame({TIME_SORT_COLUMN: time_column})
+            if time_column is not None
+            else pd.DataFrame(index=pd.RangeIndex(len(df_feat)))
+        )
 
         # 시계열 분할: 과거를 학습, 미래를 검증
-        train_idx, valid_idx, y_train, y_valid = _time_based_split(df_feat, y, validation_split)
-        X = df_feat[feature_columns]
+        train_idx, valid_idx, y_train, y_valid = _time_based_split(split_frame, y, validation_split)
+        fold_splits = _time_based_kfold_splits(
+            split_frame.iloc[train_idx].reset_index(drop=True), n_folds
+        )
+        X = df_feat
+        del df_feat
         X_train, X_valid = X.iloc[train_idx], X.iloc[valid_idx]
+        # 후보 모델 평가 동안에는 학습 구간과 검증 구간 사본만 둡니다.
+        del X
 
         # 데이터가 너무 적으면 트리 모델이 실패하므로 Ridge 로 폴백합니다.
         # 정기 실행이 멈추지 않도록 최소 2건 이상 확보 시에만 트리 모델을 시도합니다.
@@ -437,8 +564,6 @@ class ModelTrainer:
             model_fns["lightgbm"] = _train_lightgbm
             model_fns["catboost"] = _train_catboost
 
-        df_train = df_feat.iloc[train_idx].reset_index(drop=True)
-
         candidates = []
         cv_by_model: dict[str, dict[str, Any]] = {}
         holdout_by_model: dict[str, dict[str, float]] = {}
@@ -447,7 +572,13 @@ class ModelTrainer:
             # 모델 선택은 학습 구간 내부의 K-Fold 로만 합니다. 홀드아웃 점수로
             # 고르면 그 점수가 선택 편향으로 부풀려져 승격 판단이 낙관적이 됩니다.
             cv = _cross_validate_model(
-                df_train, y_train, model_fn, params, n_folds, feature_columns
+                X_train,
+                y_train,
+                model_fn,
+                params,
+                n_folds,
+                feature_columns,
+                splits=fold_splits,
             )
             model = model_fn(X_train, y_train, X_valid, y_valid, params)
             best_iteration = _best_iteration_of(model, name)
@@ -473,6 +604,14 @@ class ModelTrainer:
         _, model_type, best_iteration, cv_metrics, valid_metrics = min(
             candidates, key=lambda item: item[0]
         )
+        if holdout_is_overfit:
+            X = X_train
+            del X_valid
+        else:
+            X = pd.concat([X_train, X_valid])
+            del X_train, X_valid
+        X = X.sort_index()
+        del fold_splits, split_frame, time_column
 
         # **선택이 끝나면 전량으로 다시 적합합니다.**
         #
@@ -527,7 +666,7 @@ class ModelTrainer:
                 "model_name": self.model_name,
                 "version": version,
                 "trained_at": utcnow().isoformat(),
-                "samples_count": len(df_raw),
+                "samples_count": samples_count,
                 "train_samples": len(train_idx),
                 "validation_samples": len(valid_idx),
                 # metrics 는 앞 80% 로 학습한 모델의 홀드아웃 값이고, 저장된 가중치는
@@ -543,7 +682,7 @@ class ModelTrainer:
                 "candidate_holdout_metrics": holdout_by_model,
                 # 아래 두 값이 참이면 metrics 를 승격 판단에 쓰면 안 됩니다.
                 "holdout_is_overfit": holdout_is_overfit,
-                "time_sorted_split": bool(has_time_column(df_feat)),
+                "time_sorted_split": bool(has_time),
                 "hyperparams": effective_hyperparams,
                 "interval": interval_meta,
                 "status": "challenger",
@@ -555,7 +694,13 @@ class ModelTrainer:
             baseline_staging = staging / "baseline"
             baseline_staging.mkdir(parents=True, exist_ok=True)
             save_baseline_distributions(
-                df_feat=df_feat,
+                df_feat=_BaselineFrameView(
+                    X,
+                    [
+                        *original_feature_columns,
+                        *([TIME_SORT_COLUMN] if has_time else []),
+                    ],
+                ),
                 feature_columns=list(feature_columns),
                 target_dir=baseline_staging,
                 model_name=self.model_name,

@@ -169,7 +169,7 @@ def _read_training_frame_compact(
     stmt: Any,
     columns: list[str],
     *,
-    chunk_size: int = 50_000,
+    chunk_size: int = 10_000,
 ) -> pd.DataFrame:
     """서버 커서 행을 묶음 DataFrame 으로 바로 접어 문자열·숫자 메모리를 줄입니다."""
     if chunk_size <= 0:
@@ -224,7 +224,15 @@ def _read_training_frame_compact(
         streamed.close()
     if not frames:
         return pd.DataFrame(columns=columns)
-    return pd.concat(frames, ignore_index=True)
+    total_rows = sum(len(frame) for frame in frames)
+    result = pd.DataFrame(index=pd.RangeIndex(total_rows))
+    # 묶음 프레임 목록과 완성 프레임을 동시에 통째로 들지 않도록 열을 하나씩
+    # 옮기며 묶음에서 바로 꺼냅니다.
+    for column in columns:
+        pieces = [frame.pop(column) for frame in frames]
+        result[column] = pd.concat(pieces, ignore_index=True)
+        del pieces
+    return result
 
 
 def build_training_dataset(
@@ -238,7 +246,7 @@ def build_training_dataset(
     end_at: datetime | str | None = None,
     persist: bool = True,
     compact: bool = False,
-    chunk_size: int = 50_000,
+    chunk_size: int = 10_000,
 ) -> pd.DataFrame:
     """DB 조인 및 정제를 거친 학습 데이터셋을 만들고 parquet 으로 캐싱합니다.
 
@@ -331,8 +339,9 @@ def build_training_dataset(
     if compact:
         df = _read_training_frame_compact(db_session, stmt, columns, chunk_size=chunk_size)
     else:
-        # 기존 주간 재학습 경로는 동작을 바꾸지 않도록 원래 두 줄을 유지합니다.
-        rows = db_session.execute(stmt).mappings().all()
+        # 기본 경로의 반환 계약은 그대로 두고, RowMapping 목록을 통째로 들지 않도록
+        # 스트림에서 dict 목록 하나만 만들어 DataFrame 에 넘깁니다.
+        rows = db_session.execute(stmt).mappings()
         df = pd.DataFrame([dict(row) for row in rows], columns=list(TRAINING_COLUMNS))
 
     if df.empty:
@@ -346,14 +355,22 @@ def build_training_dataset(
 
     before = len(df)
     df["winning_rate"] = pd.to_numeric(df["winning_rate"], errors="coerce")
-    df = df[df["winning_rate"].between(MIN_WINNING_RATE, MAX_WINNING_RATE)]
-    df = df.dropna(subset=["sucsf_bid_amt", "winning_rate"])
+    winning_mask = (
+        df["winning_rate"].between(MIN_WINNING_RATE, MAX_WINNING_RATE)
+        & df["sucsf_bid_amt"].notna()
+        & df["winning_rate"].notna()
+    )
 
     # 추정가격 이상값을 걸러냅니다. 공고를 붙이지 않는 경로는 이 컬럼이 낙찰금액
-    # 이므로 같은 규칙을 적용해도 의미가 어긋나지 않습니다.
-    df["presmpt_prce"] = pd.to_numeric(df["presmpt_prce"], errors="coerce")
-    after_rate = len(df)
-    df = df[df["presmpt_prce"].between(MIN_PRESMPT_PRCE, MAX_PRESMPT_PRCE)]
+    # 이므로 같은 규칙을 적용해도 의미가 어긋나지 않습니다. 행 조건을 한 번에
+    # 모아 프레임 사본을 한 번만 만들되, 변환은 원래 통과 행 집합 기준으로 합니다.
+    presmpt_after_rate = pd.to_numeric(df["presmpt_prce"][winning_mask], errors="coerce")
+    presmpt_mask = presmpt_after_rate.between(MIN_PRESMPT_PRCE, MAX_PRESMPT_PRCE)
+    final_mask = pd.Series(False, index=df.index)
+    final_mask.loc[winning_mask] = presmpt_mask.to_numpy()
+    after_rate = int(winning_mask.sum())
+    df = df[final_mask]
+    df["presmpt_prce"] = presmpt_after_rate[presmpt_mask]
     if after_rate != len(df):
         logger.info("추정가격 이상값 %d행 제외", after_rate - len(df))
 

@@ -2860,6 +2860,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/retrain_memory_peak_20261224.md
+  date: '2026-12-24'
+  topic: 성능·측정
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/retrieval_miss_investigation_20260827.md
   date: '2026-08-27'
   topic: KB·RAG
