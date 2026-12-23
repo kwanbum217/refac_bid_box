@@ -18,6 +18,25 @@ objective: >
 why_now: >
   현재 이 작업이 필요한 이유와 선행/후속 맥락을 1~3문장으로 기술합니다.
 
+# 빌더 Intent 필수 칸입니다. 새 빌더 Intent 에서 원인(cause), 지켜야 할 동작
+# (preserve_behavior), 합격 기준(acceptance) 중 하나라도 빠지거나 뜻 없는
+# 자리표시 문장뿐이면 create 가 종료 코드 2로 등록을 거부합니다.
+cause: >
+  지금 동작이 잘못된 원인을 사실로 적습니다. 구현 방법은 적지 않습니다.
+
+preserve_behavior:
+  - "이번 변경으로 깨지면 안 되는 기존 동작을 적습니다."
+
+# 제약은 반드시 이유(reason)를 붙입니다. 이유 없는 제약은 등록이 거부됩니다.
+# 제약이 없으면 constraints: [] 로 적습니다.
+constraints:
+  - constraint: "지켜야 하는 제약을 적습니다."
+    reason: "그 제약이 필요한 이유를 적습니다."
+
+# 참고 제안은 빌더가 따르지 않아도 됩니다. 다르게 구현하면 보고서 notes 에 이유를 적습니다.
+suggestions:
+  - "구현 방법에 대한 참고 제안을 선택적으로 적습니다."
+
 # TDD 증명 요구. 허용 값은 required, exempt(<사유>), unspecified 입니다.
 #   required      빌더 Capsule 에 '새·수정 시험은 기준 코드에서 단언 실패해야 한다'는
 #                 사실과 review_checklist 의 test_proves_change 항목을 자동 부착합니다.

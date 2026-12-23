@@ -338,7 +338,23 @@ def test_taskctl_create_blocked_without_receipt(tmp_path: Path, monkeypatch):
 
 def test_taskctl_create_skip_flag_bypasses(tmp_path: Path, monkeypatch):
     intent_file = tmp_path / "intent.yaml"
-    intent_file.write_text("objective: Test\nscope:\n  - file.py\n", encoding="utf-8")
+    intent_file.write_text(
+        """role: builder
+objective: Test
+cause: >
+  스킬 영수증 검사 건너뛰기를 확인한다.
+preserve_behavior:
+  - "기존 등록 경로가 유지된다."
+acceptance:
+  - "검증 명령이 통과한다."
+constraints:
+  - constraint: "기존 DB 스키마는 바꾸지 않는다."
+    reason: "데이터 무손실 원칙을 지킨다."
+scope:
+  - file.py
+""",
+        encoding="utf-8",
+    )
 
     # 영수증 검증 실패 모킹
     monkeypatch.setattr(

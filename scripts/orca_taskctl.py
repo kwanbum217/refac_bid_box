@@ -297,7 +297,7 @@ objective: >
 why_now: >
   {why_now}
 
-tdd: {tdd}
+{intent_spec_block}tdd: {tdd}
 
 industry_scope: "{industry_scope}"
 
@@ -345,11 +345,7 @@ artifact_paths:
 {artifact_paths}
 
 escalate_when:
-  - "allowed_write_files 범위를 벗어난 파일 수정이 필요한 경우"
-  - "ground_truth와 실제 코드/동작이 충돌하는 경우"
-  - "새로운 외부 패키지/의존성 추가가 필요한 경우"
-  - "DB 스키마 변경 또는 데이터 삭제가 필요한 경우"
-  - "테스트 실패 원인이 Task 범위 밖의 레거시 결함인 경우"
+{escalate_when_block}
 
 report_path: "{report_path}"
 return_contract: {return_contract}
@@ -1004,10 +1000,22 @@ COMMON_GROUND_TRUTH_FACTS: tuple[tuple[str, str], ...] = (
     (
         "너는 pi 워커다",
         "재조사 불필요: 너는 pi 워커다. 명령은 앞에서 끝까지 기다린다. "
-        "sleep 폴링·pytest 병렬·새 라이브러리 금지. "
-        "커밋은 feat:·test:·docs: 한국어 subject, Co-Authored-By 줄 없음. "
-        "보고서 verification 은 scripts/orca_run_verification.py(선행 과업 산출물)가 있으면 "
-        "그것으로 채운다.",
+        "sleep 폴링·pytest 병렬·새 라이브러리 금지.",
+    ),
+    (
+        "한국어 subject|한국어 제목|커밋 형식|커밋 메시지",
+        "재조사 불필요: 커밋 형식은 feat:·test:·docs: 한국어 제목이고 Co-Authored-By 줄을 넣지 않는다.",
+    ),
+    (
+        "orca_run_verification.py|orca_worker_done_guard.py|report_path 이름 그대로",
+        "재조사 불필요: 보고서는 report_path 이름 그대로 저장하고 branch 칸에는 "
+        "git branch --show-current 값을 적으며 notes 는 600자 이내다. "
+        "verification 은 scripts/orca_run_verification.py 로 채우고 "
+        "완료 전송은 scripts/orca_worker_done_guard.py --send 로 한다.",
+    ),
+    (
+        "git merge --no-edit main",
+        "재조사 불필요: 최종 검증 직전 git merge --no-edit main 한 번 수행한다.",
     ),
     (
         "uv run python scripts/db_readonly_query.py",
@@ -1023,12 +1031,46 @@ COMMON_GROUND_TRUTH_FACTS: tuple[tuple[str, str], ...] = (
 )
 
 
+BUILDER_PRECONDITION_FACT: str = (
+    "구현 전에 합격 기준이 제약 아래에서 달성 가능한지 먼저 확인하고, "
+    "불가능하면 구현을 시작하지 말고 바로 질문(orca orchestration ask)으로 알린다."
+)
+BUILDER_SUGGESTION_GUIDANCE_FACT: str = (
+    "참고 제안은 따르지 않아도 되며, 다르게 구현하면 보고서 notes 에 이유를 적는다."
+)
+BUILDER_ROLE_FACTS: tuple[tuple[str, str], ...] = (
+    ("달성 가능한지", BUILDER_PRECONDITION_FACT),
+    ("따르지 않아도", BUILDER_SUGGESTION_GUIDANCE_FACT),
+)
+
+
+def _fact_present(normalized_facts: list[str], anchor: str) -> bool:
+    alternatives = [part.strip() for part in anchor.split("|") if part.strip()]
+    return any(
+        alternative in existing for existing in normalized_facts for alternative in alternatives
+    )
+
+
 def _inject_common_ground_truth(extra_facts: list[str]) -> list[str]:
     """Intent 에 없는 공통 금지 조항만 ground_truth 에 덧붙입니다."""
     facts = list(extra_facts)
     normalized = [" ".join(fact.split()) for fact in facts]
     for anchor, fact in COMMON_GROUND_TRUTH_FACTS:
-        if any(anchor in existing for existing in normalized):
+        if _fact_present(normalized, anchor):
+            continue
+        facts.append(fact)
+        normalized.append(" ".join(fact.split()))
+    return facts
+
+
+def _inject_builder_facts(extra_facts: list[str], role: str) -> list[str]:
+    """빌더 Capsule 에만 필요한 공통 지시를 중복 없이 덧붙입니다."""
+    if role != "builder":
+        return extra_facts
+    facts = list(extra_facts)
+    normalized = [" ".join(fact.split()) for fact in facts]
+    for anchor, fact in BUILDER_ROLE_FACTS:
+        if _fact_present(normalized, anchor):
             continue
         facts.append(fact)
         normalized.append(" ".join(fact.split()))
@@ -1193,9 +1235,14 @@ def parse_intent(text: str) -> dict[str, Any]:
         "schema": "ORCA_TASK_INTENT_V1",
         "role": "builder",
         "objective": "",
+        "cause": "",
         "scope": [],
         "read_scope": [],
+        "preserve_behavior": [],
         "acceptance": [],
+        "constraints": [],
+        "suggestions": [],
+        "escalate_when": [],
         "risk": "medium",
         "context": "",
         "ground_truth": [],
@@ -1251,6 +1298,80 @@ def parse_intent(text: str) -> dict[str, Any]:
             result["review_checklist"] = checklist
             continue
 
+        # constraints 특별 처리
+        if re.match(r"^constraints:\s*(?:\[\]\s*)?(?:#.*)?$", stripped):
+            if re.match(r"^constraints:\s*\[\]\s*(?:#.*)?$", stripped):
+                result["constraints"] = []
+                i += 1
+                continue
+            constraints: list[Any] = []
+            i += 1
+            current_constraint: dict[str, str] = {}
+            while i < total_lines:
+                raw_sub = lines[i]
+                if raw_sub and not raw_sub[0].isspace() and not raw_sub.startswith("#"):
+                    break
+                sub_stripped = raw_sub.strip()
+                if not sub_stripped or sub_stripped.startswith("#"):
+                    i += 1
+                    continue
+
+                if sub_stripped.startswith("- "):
+                    if current_constraint:
+                        constraints.append(current_constraint)
+                        current_constraint = {}
+                    sub_content = sub_stripped[2:].strip()
+                    dash_indent = len(raw_sub) - len(raw_sub.lstrip())
+                    key_indent = dash_indent + 2
+                    m = re.match(r"^([a-z_]+):\s*(.*)$", sub_content)
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if v in (">", "|", ">-", "|-"):
+                            i += 1
+                            parts: list[str] = []
+                            while i < total_lines:
+                                raw_cont = lines[i]
+                                if not raw_cont.strip():
+                                    i += 1
+                                    continue
+                                cont_indent = len(raw_cont) - len(raw_cont.lstrip())
+                                if cont_indent <= key_indent:
+                                    break
+                                parts.append(raw_cont.strip())
+                                i += 1
+                            current_constraint[k] = " ".join(parts).strip()
+                            continue
+                        current_constraint[k] = _strip_matching_quotes(v)
+                    else:
+                        constraints.append(_strip_matching_quotes(sub_content))
+                else:
+                    key_indent = len(raw_sub) - len(raw_sub.lstrip())
+                    m = re.match(r"^([a-z_]+):\s*(.*)$", sub_stripped)
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if v in (">", "|", ">-", "|-"):
+                            i += 1
+                            parts = []
+                            while i < total_lines:
+                                raw_cont = lines[i]
+                                if not raw_cont.strip():
+                                    i += 1
+                                    continue
+                                cont_indent = len(raw_cont) - len(raw_cont.lstrip())
+                                if cont_indent <= key_indent:
+                                    break
+                                parts.append(raw_cont.strip())
+                                i += 1
+                            current_constraint[k] = " ".join(parts).strip()
+                            continue
+                        current_constraint[k] = _strip_matching_quotes(v)
+                i += 1
+
+            if current_constraint:
+                constraints.append(current_constraint)
+            result["constraints"] = constraints
+            continue
+
         # shared_resources 특별 처리
         if re.match(r"^shared_resources:\s*(?:#.*)?$", stripped):
             shared_res: list[Any] = []
@@ -1297,7 +1418,10 @@ def parse_intent(text: str) -> dict[str, Any]:
             if key in (
                 "scope",
                 "read_scope",
+                "preserve_behavior",
                 "acceptance",
+                "suggestions",
+                "escalate_when",
                 "ground_truth",
                 "required_change",
                 "required_write_files",
@@ -1315,7 +1439,24 @@ def parse_intent(text: str) -> dict[str, Any]:
                         break
                     sub_stripped = raw_sub.strip()
                     if sub_stripped and sub_stripped.startswith("- "):
-                        items.append(_strip_matching_quotes(sub_stripped[2:]))
+                        item_val = sub_stripped[2:].strip()
+                        if item_val in (">", "|", ">-", "|-"):
+                            dash_indent = len(raw_sub) - len(raw_sub.lstrip())
+                            i += 1
+                            parts: list[str] = []
+                            while i < total_lines:
+                                raw_cont = lines[i]
+                                if not raw_cont.strip():
+                                    i += 1
+                                    continue
+                                cont_indent = len(raw_cont) - len(raw_cont.lstrip())
+                                if cont_indent <= dash_indent:
+                                    break
+                                parts.append(raw_cont.strip())
+                                i += 1
+                            items.append(" ".join(parts))
+                            continue
+                        items.append(_strip_matching_quotes(item_val))
                     i += 1
                 result[key] = items
                 continue
@@ -1342,6 +1483,9 @@ def parse_intent(text: str) -> dict[str, Any]:
 
         i += 1
 
+    if not result.get("cause") and result.get("root_cause"):
+        result["cause"] = result["root_cause"]
+
     for item in result.get("scope", []):
         validate_contained_path(item, field_name="scope")
     for item in result.get("read_scope", []):
@@ -1354,6 +1498,135 @@ def parse_intent(text: str) -> dict[str, Any]:
         result[TIME_BUDGET_FIELD] = parse_time_budget_minutes(result[TIME_BUDGET_FIELD])
 
     return result
+
+
+BUILDER_FIELD_LABELS: dict[str, str] = {
+    "cause": "원인(cause)",
+    "preserve_behavior": "지켜야 할 동작(preserve_behavior)",
+    "acceptance": "합격 기준(acceptance)",
+    "constraints": "이유가 붙은 제약(constraints)",
+}
+
+_PLACEHOLDER_TEXTS = frozenset(
+    {
+        "todo",
+        "tbd",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "placeholder",
+        "xxx",
+        "...",
+        "미정",
+        "미기재",
+        "작성 예정",
+        "추후 작성",
+        "추후 기재",
+        "채운다",
+        "작성한다",
+        "테스트 통과",
+        "규칙 검증 통과",
+        "작업 목표 미지정",
+        "(작업 목표 참조)",
+        "구체적 완료 조건 및 기능/성능 만족 기준",
+        "요구되는 구체적 코드 또는 문서 변경 사항",
+        "요구되는 구체적 코드 또는 문서 변경 사항 1",
+        "확정된 운영 지표 또는 아키텍처 사실",
+        "예시",
+        "샘플",
+        "기본 문구",
+        "자리표시",
+        "원인",
+        "지켜야 할 동작",
+        "합격 기준",
+        "제약",
+        "이유",
+        "제안",
+        "지금 동작이 잘못된 원인을 사실로 적습니다. 구현 방법은 적지 않습니다",
+        "이번 변경으로 깨지면 안 되는 기존 동작을 적습니다",
+        "지켜야 하는 제약을 적습니다",
+        "그 제약이 필요한 이유를 적습니다",
+        "구현 방법에 대한 참고 제안을 선택적으로 적습니다",
+        "요구되는 구체적 코드 또는 문서 변경 사항 2",
+    }
+)
+
+
+def _is_placeholder_text(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    text = " ".join(value.split()).strip().strip("\"'`")
+    if len(text) < 2 or not re.search(r"[0-9A-Za-z가-힣]", text):
+        return True
+    normalized = text.rstrip(".!?。").strip().lower()
+    if normalized in _PLACEHOLDER_TEXTS:
+        return True
+    return any(
+        normalized.startswith(prefix)
+        for prefix in (
+            "todo",
+            "tbd",
+            "placeholder",
+            "작성 예정",
+            "추후 작성",
+            "추후 기재",
+            "미정",
+            "미기재",
+            "작성 필요",
+            "기재 필요",
+        )
+    )
+
+
+def validate_builder_intent(intent: dict[str, Any]) -> list[str]:
+    """새 빌더 Intent 의 필수 칸과 이유 있는 제약을 검사합니다."""
+    role = str(intent.get("role") or "builder").strip()
+    if role != "builder":
+        return []
+    problems: list[str] = []
+    cause = intent.get("cause")
+    if _is_placeholder_text(cause):
+        problems.append(
+            f"{BUILDER_FIELD_LABELS['cause']} 칸이 비어 있거나 뜻 없는 자리표시 문장입니다"
+        )
+    for field in ("preserve_behavior", "acceptance"):
+        items = intent.get(field)
+        if not isinstance(items, list) or not items:
+            problems.append(
+                f"{BUILDER_FIELD_LABELS[field]} 칸이 비어 있거나 뜻 없는 자리표시 문장입니다"
+            )
+            continue
+        if any(_is_placeholder_text(str(item)) for item in items):
+            problems.append(f"{BUILDER_FIELD_LABELS[field]} 칸에 뜻 없는 자리표시 문장이 있습니다")
+    constraints = intent.get("constraints")
+    if constraints is not None:
+        if not isinstance(constraints, list):
+            problems.append(f"{BUILDER_FIELD_LABELS['constraints']} 칸은 목록이어야 합니다")
+        else:
+            for index, item in enumerate(constraints, 1):
+                if isinstance(item, dict):
+                    constraint_text = (
+                        item.get("constraint") or item.get("rule") or item.get("text") or ""
+                    )
+                    reason_text = item.get("reason") or ""
+                elif isinstance(item, str):
+                    if "::" in item:
+                        constraint_text, reason_text = item.split("::", 1)
+                    elif " — " in item:
+                        constraint_text, reason_text = item.split(" — ", 1)
+                    else:
+                        constraint_text, reason_text = item, ""
+                else:
+                    constraint_text, reason_text = "", ""
+                if _is_placeholder_text(str(constraint_text)) or _is_placeholder_text(
+                    str(reason_text)
+                ):
+                    problems.append(
+                        f"{BUILDER_FIELD_LABELS['constraints']} {index}번째 항목에 "
+                        "제약 문장이나 이유(reason)가 비어 있거나 뜻 없는 자리표시 문장입니다"
+                    )
+    return problems
 
 
 def resolve_intent_deps(intent: dict[str, Any]) -> str | None:
@@ -1437,6 +1710,68 @@ def role_default_report_path(capsule_dir: str, role: str | None) -> str:
     if not base or base == ".":
         return filename
     return f"{base}/{filename}"
+
+
+DEFAULT_ESCALATE_WHEN: tuple[str, ...] = (
+    "allowed_write_files 범위를 벗어난 파일 수정이 필요한 경우",
+    "ground_truth와 실제 코드/동작이 충돌하는 경우",
+    "새로운 외부 패키지/의존성 추가가 필요한 경우",
+    "DB 스키마 변경 또는 데이터 삭제가 필요한 경우",
+    "테스트 실패 원인이 Task 범위 밖의 레거시 결함인 경우",
+)
+
+
+def _indent_folded(text: str) -> str:
+    lines = [line.strip() for line in str(text).splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return "\n".join(f"  {line}" for line in lines)
+
+
+def _format_intent_spec_block(intent: dict[str, Any], role: str) -> str:
+    blocks: list[str] = []
+    cause = str(intent.get("cause") or intent.get("root_cause") or "").strip()
+    if cause:
+        blocks.append("cause: >\n" + _indent_folded(cause))
+    preserve_behavior = [
+        str(item).strip() for item in intent.get("preserve_behavior", []) if str(item).strip()
+    ]
+    if preserve_behavior:
+        blocks.append("preserve_behavior:\n" + _format_yaml_list(preserve_behavior))
+    constraints = intent.get("constraints") or []
+    if isinstance(constraints, list) and constraints:
+        lines = ["constraints:"]
+        for item in constraints:
+            if isinstance(item, dict):
+                constraint_text = (
+                    item.get("constraint") or item.get("rule") or item.get("text") or ""
+                )
+                reason_text = item.get("reason") or ""
+            elif isinstance(item, str):
+                if "::" in item:
+                    constraint_text, reason_text = item.split("::", 1)
+                elif " — " in item:
+                    constraint_text, reason_text = item.split(" — ", 1)
+                else:
+                    constraint_text, reason_text = item, ""
+            else:
+                constraint_text, reason_text = "", ""
+            lines.append(f'  - constraint: "{_escape(str(constraint_text).strip())}"')
+            lines.append(f'    reason: "{_escape(str(reason_text).strip())}"')
+        blocks.append("\n".join(lines))
+    suggestions = [str(item).strip() for item in intent.get("suggestions", []) if str(item).strip()]
+    if role == "builder" or suggestions:
+        lines = ["suggestions:"]
+        for item in suggestions:
+            lines.append(f'  - "{_escape(item)}"')
+        blocks.append("\n".join(lines))
+    return ("\n\n".join(blocks) + "\n\n") if blocks else ""
+
+
+def _format_escalate_when(intent: dict[str, Any]) -> str:
+    custom = [str(item).strip() for item in intent.get("escalate_when", []) if str(item).strip()]
+    items = list(dict.fromkeys(list(DEFAULT_ESCALATE_WHEN) + custom))
+    return _format_yaml_list(items)
 
 
 def expand_intent_to_capsule(
@@ -1575,7 +1910,7 @@ def expand_intent_to_capsule(
     )
     if budget_fact not in extra_facts:
         extra_facts.append(budget_fact)
-    extra_facts = _inject_common_ground_truth(extra_facts)
+    extra_facts = _inject_builder_facts(_inject_common_ground_truth(extra_facts), role)
 
     review_target = intent_review_target(intent) if is_reviewer else ""
     review_target_block = (
@@ -1592,6 +1927,7 @@ def expand_intent_to_capsule(
         review_target_block=review_target_block,
         objective=objective,
         why_now=why_now,
+        intent_spec_block=_format_intent_spec_block(intent, role),
         tdd=tdd_value,
         industry_scope=_escape(industry_scope),
         allowed_read_files=allowed_read_formatted,
@@ -1606,6 +1942,7 @@ def expand_intent_to_capsule(
         ),
         verification_commands=_format_yaml_list(verification_commands),
         artifact_paths=artifact_paths_formatted,
+        escalate_when_block=_format_escalate_when(intent),
         report_path=report_path,
         return_contract=return_contract,
         report_schema=report_schema,
@@ -3828,6 +4165,10 @@ def strip_worker_report_declaration(capsule: str) -> str:
             continue
         if stripped.startswith(("report_path:", "return_contract:")):
             continue
+        if stripped.startswith("- fact:") and (
+            "report_path" in stripped or "orca_worker_done_guard.py" in stripped
+        ):
+            continue
         kept.append(line)
     return "\n".join(kept) + "\n"
 
@@ -4291,6 +4632,29 @@ def cmd_create(args: argparse.Namespace) -> int:
                     )
                 )
             return 4
+
+    builder_problems = validate_builder_intent(capsule_intent)
+    if builder_problems:
+        message = "빌더 Intent 필수 칸이 빠졌거나 뜻 없는 자리표시 문장입니다: " + "; ".join(
+            builder_problems
+        )
+        sys.stderr.write(f"오류 [intent_fields]: {message}\n")
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "error": "intent_fields_rejected",
+                        "status": "intent_fields_rejected",
+                        "task_id": task_id,
+                        "problems": builder_problems,
+                        "message": message,
+                        "exit_code": 2,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 2
 
     capsule_dir = Path(args.capsule_dir)
     task_capsule_dir = capsule_dir / task_id
