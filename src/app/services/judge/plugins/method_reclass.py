@@ -1083,16 +1083,6 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         version=RULE_VERSION,
     ),
     RuleSpec(
-        rule_id="positive_method_field_qualification_target",
-        stage=2,
-        scope="segment",
-        conclusion=KIND_POSITIVE,
-        reason=REASON_TARGET_DECLARATION,
-        priority=89,
-        match=r"입찰방법:?총액입찰,?제한경쟁,?적격심사대상(?=[^가-힣]|$|입니다)",
-        version=RULE_VERSION,
-    ),
-    RuleSpec(
         rule_id="P3_contract_method",
         stage=2,
         scope="segment",
@@ -1163,16 +1153,6 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         version=RULE_VERSION,
     ),
     RuleSpec(
-        rule_id="negative_qualification_non_target_sentence",
-        stage=2,
-        scope="segment",
-        conclusion=KIND_NEGATION,
-        reason=REASON_NEGATION,
-        priority=91,
-        match=r"적격심사비대상입니다",
-        version=RULE_VERSION,
-    ),
-    RuleSpec(
         rule_id="N1_explicit_negation",
         stage=2,
         scope="segment",
@@ -1200,16 +1180,6 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         reason=REASON_NEGOTIATION,
         priority=50,
         match="협상에의한계약|협상적격자|제안서[^.]{0,10}?(?:정량|기술)평가",
-        version=RULE_VERSION,
-    ),
-    RuleSpec(
-        rule_id="negative_quantitative_qualitative_evaluation",
-        stage=2,
-        scope="segment",
-        conclusion=KIND_NEGOTIATION,
-        reason=REASON_NEGOTIATION,
-        priority=50,
-        match=r"정량적평가\([^)]{0,12}?점\)\+정성적평가\([^)]{0,12}?점\)",
         version=RULE_VERSION,
     ),
     RuleSpec(
@@ -1352,27 +1322,41 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         match=r"가\.최저가가격제안사1?개선정",
         version=RULE_VERSION,
     ),
+    # 표 순서가 규칙 선택 순서입니다(먼저 맞은 규칙을 씁니다). 승인된 보완 규칙은
+    # 기존 규칙과 겹칠 때 기존 규칙의 이름표를 빼앗지 않도록 표 맨 뒤에 둡니다.
+    RuleSpec(
+        rule_id="positive_method_field_qualification_target",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_POSITIVE,
+        reason=REASON_TARGET_DECLARATION,
+        priority=89,
+        match=r"입찰방법:?총액입찰,?제한경쟁,?적격심사대상(?=[^가-힣]|$|입니다)",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="negative_qualification_non_target_sentence",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_NEGATION,
+        reason=REASON_NEGATION,
+        priority=91,
+        match=r"적격심사비대상입니다",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
+        rule_id="negative_quantitative_qualitative_evaluation",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_NEGOTIATION,
+        reason=REASON_NEGOTIATION,
+        priority=50,
+        match=r"정량적평가\([^)]{0,12}?점\)\+정성적평가\([^)]{0,12}?점\)",
+        version=RULE_VERSION,
+    ),
 )
 
 
 # 플러그인을 먼저 import 한 경우에도 기존 모듈의 공개 표를 같은 값으로 채운다.
 _legacy_rules.STANDARD_RULES = _legacy_rules._standard_rules_from_specs()
 _legacy_rules.PATTERN_RULES = _legacy_rules._pattern_rules_from_specs()
-
-_APPROVED_FALLBACK_RULE_IDS = frozenset(
-    {
-        "positive_method_field_qualification_target",
-        "negative_qualification_non_target_sentence",
-        "negative_quantitative_qualitative_evaluation",
-    }
-)
-_legacy_pattern_matches = _legacy_rules._pattern_matches
-
-
-def _pattern_matches_existing_rules_first(segment, kinds):
-    """승인된 보완 규칙은 기존 규칙과 겹치면 기존 규칙 뒤에 둡니다."""
-    found = _legacy_pattern_matches(segment, kinds)
-    return sorted(found, key=lambda item: item[0].rule_id in _APPROVED_FALLBACK_RULE_IDS)
-
-
-_legacy_rules._pattern_matches = _pattern_matches_existing_rules_first
