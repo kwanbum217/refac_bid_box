@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import and_, select
 
@@ -2439,3 +2440,243 @@ def _promote_and_verify(
         "skipped_candidates": skipped_candidates or [],
         "metrics": evaluation_metrics or {},
     }
+
+
+# ---------------------------------------------------------------------------
+# 코어4 하한율 초과분 모델 정기 재학습 승격 기준
+# ---------------------------------------------------------------------------
+
+CORE4_FLOOR_MIN_PROMOTION_SAMPLES = 200
+CORE4_FLOOR_HIT_TOLERANCE_PP = 0.5
+CORE4_FLOOR_HIT_DIFF_MIN_PP = -1.0
+CORE4_FLOOR_MIN_COVERAGE = 0.88
+CORE4_FLOOR_MAX_WIDTH_RATIO = 1.05
+CORE4_FLOOR_BOOTSTRAP_RESAMPLES = 2000
+CORE4_FLOOR_BOOTSTRAP_SEED = 20261223
+_CORE4_FLOOR_EPS = 1e-9
+
+
+def paired_bootstrap_mean_ci(
+    values: Iterable[float],
+    *,
+    level: float = 0.95,
+    resamples: int = CORE4_FLOOR_BOOTSTRAP_RESAMPLES,
+    seed: int = CORE4_FLOOR_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """같은 표본의 짝 차이 평균에 대한 고정 시드 부트스트랩 신뢰구간."""
+    arr = np.asarray(list(values), dtype=float)
+    if arr.size == 0:
+        return {"n": 0, "mean": float("nan"), "lower": float("nan"), "upper": float("nan")}
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("부트스트랩 입력에 비유한 값이 있습니다.")
+    if not 0.0 < level < 1.0:
+        raise ValueError("신뢰 수준은 0과 1 사이여야 합니다.")
+    rng = np.random.default_rng(seed)
+    chunk = max(1, min(resamples, 200))
+    means: list[np.ndarray] = []
+    remaining = int(resamples)
+    while remaining > 0:
+        size = min(chunk, remaining)
+        indices = rng.integers(0, arr.size, size=(size, arr.size))
+        means.append(arr[indices].mean(axis=1))
+        remaining -= size
+    sample_means = np.concatenate(means)
+    alpha = (1.0 - level) / 2.0
+    return {
+        "n": int(arr.size),
+        "mean": float(arr.mean()),
+        "lower": float(np.quantile(sample_means, alpha)),
+        "upper": float(np.quantile(sample_means, 1.0 - alpha)),
+        "resamples": int(resamples),
+    }
+
+
+def _finite_response_number(response: Mapping[str, Any], keys: tuple[str, ...]) -> float | None:
+    for key in keys:
+        if key not in response:
+            continue
+        value = response[key]
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+    return None
+
+
+def _core4_gate_row(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    base = record.get("base")
+    candidate = record.get("new") if record.get("new") is not None else record.get("candidate")
+    if not isinstance(base, Mapping) or not isinstance(candidate, Mapping):
+        return None
+    try:
+        actual = float(record.get("actual"))
+        floor = float(record.get("floor_rate"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(actual) or not math.isfinite(floor) or floor <= 0.0:
+        return None
+    base_pred = _finite_response_number(base, ("prediction_rate", "pred"))
+    new_pred = _finite_response_number(candidate, ("prediction_rate", "pred"))
+    base_low = _finite_response_number(base, ("rate_low", "low"))
+    base_high = _finite_response_number(base, ("rate_high", "high"))
+    new_low = _finite_response_number(candidate, ("rate_low", "low"))
+    new_high = _finite_response_number(candidate, ("rate_high", "high"))
+    if None in (base_pred, new_pred, base_low, base_high, new_low, new_high):
+        return None
+    if base_high < base_low or new_high < new_low:
+        return None
+    new_raw = _finite_response_number(candidate, ("raw_prediction_rate", "raw_pred"))
+    return {
+        "actual": actual,
+        "floor_rate": floor,
+        "base_pred": float(base_pred),
+        "new_pred": float(new_pred),
+        "base_low": float(base_low),
+        "base_high": float(base_high),
+        "new_low": float(new_low),
+        "new_high": float(new_high),
+        "new_raw": new_raw,
+    }
+
+
+def evaluate_core4_floor_retrain_gate(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """코어4 하한율 모델 후보 세대의 짝 비교 승격 판정을 계산합니다.
+
+    모든 기준을 통과하고 표본이 충분할 때만 promote, 표본이 모자라면 wait,
+    하나라도 어기거나 응답 형식이 잘못되면 reject 를 돌려줍니다.
+    """
+    rows: list[dict[str, Any]] = []
+    invalid_count = 0
+    for record in records:
+        row = _core4_gate_row(record) if isinstance(record, Mapping) else None
+        if row is None:
+            invalid_count += 1
+            continue
+        rows.append(row)
+
+    n = len(rows)
+    if n == 0:
+        criteria = {
+            "sample_sufficient": False,
+            "abs_error": False,
+            "hit_rate": False,
+            "coverage": False,
+            "width": False,
+            "below_floor_zero": False,
+        }
+        return {
+            "status": "reject" if invalid_count else "wait",
+            "metrics": {"n": 0, "invalid_count": invalid_count},
+            "criteria": criteria,
+            "reasons": ["invalid_records"] if invalid_count else ["insufficient_samples"],
+        }
+
+    actual = np.array([row["actual"] for row in rows], dtype=float)
+    floor = np.array([row["floor_rate"] for row in rows], dtype=float)
+    base_pred = np.array([row["base_pred"] for row in rows], dtype=float)
+    new_pred = np.array([row["new_pred"] for row in rows], dtype=float)
+    base_low = np.array([row["base_low"] for row in rows], dtype=float)
+    base_high = np.array([row["base_high"] for row in rows], dtype=float)
+    new_low = np.array([row["new_low"] for row in rows], dtype=float)
+    new_high = np.array([row["new_high"] for row in rows], dtype=float)
+
+    base_err = np.abs(base_pred - actual)
+    new_err = np.abs(new_pred - actual)
+    error_diff = new_err - base_err
+    error_ci = paired_bootstrap_mean_ci(error_diff)
+
+    base_hit = np.abs(base_pred - actual) <= CORE4_FLOOR_HIT_TOLERANCE_PP + _CORE4_FLOOR_EPS
+    new_hit = np.abs(new_pred - actual) <= CORE4_FLOOR_HIT_TOLERANCE_PP + _CORE4_FLOOR_EPS
+    hit_diff = new_hit.astype(float) - base_hit.astype(float)
+    hit_ci = paired_bootstrap_mean_ci(hit_diff)
+
+    base_width = base_high - base_low
+    new_width = new_high - new_low
+    base_mean_width = float(base_width.mean())
+    new_mean_width = float(new_width.mean())
+    width_ratio = new_mean_width / base_mean_width if base_mean_width > 0.0 else float("inf")
+
+    covered = (new_low <= actual) & (actual <= new_high)
+    new_coverage = float(covered.mean())
+
+    below_floor_point = int((new_pred < floor - _CORE4_FLOOR_EPS).sum())
+    below_floor_low = int((new_low < floor - _CORE4_FLOOR_EPS).sum())
+    raw_below_floor = 0
+    for row in rows:
+        raw = row["new_raw"]
+        if raw is not None and raw < row["floor_rate"] - _CORE4_FLOOR_EPS:
+            raw_below_floor += 1
+
+    criteria = {
+        "sample_sufficient": n >= CORE4_FLOOR_MIN_PROMOTION_SAMPLES and invalid_count == 0,
+        "abs_error": bool(error_ci["mean"] < 0.0 and error_ci["upper"] <= 0.0 + _CORE4_FLOOR_EPS),
+        "hit_rate": bool(hit_ci["lower"] * 100.0 >= CORE4_FLOOR_HIT_DIFF_MIN_PP - _CORE4_FLOOR_EPS),
+        "coverage": bool(new_coverage >= CORE4_FLOOR_MIN_COVERAGE - _CORE4_FLOOR_EPS),
+        "width": bool(width_ratio <= CORE4_FLOOR_MAX_WIDTH_RATIO + _CORE4_FLOOR_EPS),
+        "below_floor_zero": bool(
+            below_floor_point == 0 and below_floor_low == 0 and raw_below_floor == 0
+        ),
+    }
+    reasons = [name for name, passed in criteria.items() if not passed]
+    if invalid_count:
+        reasons.append("invalid_records")
+    if n < CORE4_FLOOR_MIN_PROMOTION_SAMPLES:
+        status = "wait"
+    elif all(criteria.values()) and invalid_count == 0:
+        status = "promote"
+    else:
+        status = "reject"
+
+    return {
+        "status": status,
+        "metrics": {
+            "n": n,
+            "invalid_count": invalid_count,
+            "base_abs_error_mean": float(base_err.mean()),
+            "new_abs_error_mean": float(new_err.mean()),
+            "abs_error_diff_mean": float(error_ci["mean"]),
+            "abs_error_diff_ci_low": float(error_ci["lower"]),
+            "abs_error_diff_ci_high": float(error_ci["upper"]),
+            "base_hit_rate": float(base_hit.mean()),
+            "new_hit_rate": float(new_hit.mean()),
+            "hit_diff_pp": float(hit_ci["mean"] * 100.0),
+            "hit_diff_pp_ci_low": float(hit_ci["lower"] * 100.0),
+            "hit_diff_pp_ci_high": float(hit_ci["upper"] * 100.0),
+            "new_coverage": new_coverage,
+            "base_mean_width": base_mean_width,
+            "new_mean_width": new_mean_width,
+            "width_ratio": width_ratio,
+            "below_floor_point_count": below_floor_point,
+            "below_floor_low_count": below_floor_low,
+            "raw_below_floor_count": raw_below_floor,
+        },
+        "criteria": criteria,
+        "reasons": reasons,
+    }
+
+
+def record_core4_floor_retrain_audit(
+    *,
+    version: str,
+    result: str,
+    action: str,
+    audit_path: Path | str | None = None,
+    rejection_reasons: Iterable[str] | None = None,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """코어4 하한율 모델 재학습·승격·롤백을 기존 승격 감사 원장에 남깁니다."""
+    from src.ml.floor_excess_model import CORE4_FLOOR_MODEL_ID
+
+    path = Path(audit_path) if audit_path is not None else promotion.AUDIT_LOG_PATH
+    return promotion.append_promotion_audit(
+        model_name=CORE4_FLOOR_MODEL_ID,
+        version=version,
+        result=result,
+        rejection_reasons=list(rejection_reasons or []),
+        action=action,
+        details=details,
+        audit_log_path=path,
+    )

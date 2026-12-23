@@ -68,15 +68,19 @@ def _parse_train_end(value: str) -> pd.Timestamp:
     return parsed
 
 
-def _load_training_frame() -> pd.DataFrame:
-    if not DEFAULT_FRAME_PATH.is_file():
+def _load_training_frame(
+    frame_path: Path | None = None, dataset_path: Path | None = None
+) -> pd.DataFrame:
+    resolved_frame = Path(frame_path) if frame_path is not None else DEFAULT_FRAME_PATH
+    resolved_dataset = Path(dataset_path) if dataset_path is not None else DATASET_PATH
+    if not resolved_frame.is_file():
         raise FileNotFoundError(
-            f"캐시 프레임이 없습니다: {DEFAULT_FRAME_PATH}. "
+            f"캐시 프레임이 없습니다: {resolved_frame}. "
             "scripts/eval_servc_positive_excess.py 의 캐시를 먼저 만드세요."
         )
-    if not DATASET_PATH.is_file():
-        raise FileNotFoundError(f"데이터셋이 없습니다: {DATASET_PATH}")
-    frame = pd.read_parquet(DEFAULT_FRAME_PATH)
+    if not resolved_dataset.is_file():
+        raise FileNotFoundError(f"데이터셋이 없습니다: {resolved_dataset}")
+    frame = pd.read_parquet(resolved_frame)
     return frame
 
 
@@ -237,11 +241,15 @@ def train(
     train_end_value: str,
     tag: str,
     output_root: Path,
+    frame_path: Path | None = None,
+    dataset_path: Path | None = None,
+    slot_dir: Path | None = None,
+    write_live: bool = True,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     _nice_ten()
     train_end = _parse_train_end(train_end_value)
-    frame = _load_training_frame()
+    frame = _load_training_frame(frame_path, dataset_path)
     selected = _select_rows(frame, train_end)
     if len(selected) < 1000:
         raise RuntimeError(f"학습 행이 너무 적습니다: {len(selected)}")
@@ -324,7 +332,8 @@ def train(
 
     now = datetime.now(UTC)
     version = f"v_{now.strftime('%Y%m%d_%H%M%S_%f')[:-3]}_{tag}"
-    slot_dir = output_root / tag / MODEL_ID
+    if slot_dir is None:
+        slot_dir = output_root / tag / MODEL_ID
     gen_dir = slot_dir / "generations" / version
     gen_dir.mkdir(parents=True, exist_ok=True)
 
@@ -358,7 +367,8 @@ def train(
     (gen_dir / "metadata.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (slot_dir / "LIVE").write_text(version + "\n", encoding="utf-8")
+    if write_live:
+        (slot_dir / "LIVE").write_text(version + "\n", encoding="utf-8")
     summary = {
         "tag": tag,
         "version": version,
@@ -369,6 +379,7 @@ def train(
         "holdout": holdout,
         "elapsed_seconds": round(time.perf_counter() - started, 1),
     }
+    (output_root / tag).mkdir(parents=True, exist_ok=True)
     (output_root / tag / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )

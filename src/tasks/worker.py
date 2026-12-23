@@ -81,6 +81,9 @@ from src.tasks.scheduled_tasks import (
     COPILOT_EVENTS_PURGE_HOUR,
     COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
     COPILOT_EVENTS_PURGE_MINUTE,
+    CORE4_FLOOR_RETRAIN_HOUR,
+    CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
+    CORE4_FLOOR_RETRAIN_MINUTE,
     DRIFT_MONITOR_CATCHUP_JOB_NAME,
     DRIFT_MONITOR_JOB_TIMEOUT_SECONDS,
     HOME_SUMMARY_WARM_JOB_TIMEOUT_SECONDS,
@@ -117,6 +120,7 @@ from src.tasks.scheduled_tasks import (
     collect_and_analyze_notice,
     compare_stats_snapshot_warm_task,
     copilot_events_purge_task,
+    core4_floor_retrain_task,
     development_data_refresh_task,
     drift_monitor_task,
     drift_retrain_task,
@@ -177,6 +181,9 @@ HEAVY_TASK_NAMES: frozenset[str] = frozenset(
         # 자동 승격은 표본 수천 건을 운영 경로로 예측하고 세대를 교체하므로
         # 무거운 작업 가드와 3시간 타임아웃을 받게 한다.
         "ml_auto_promotion_task",
+        # 코어4 하한율 모델 재학습은 대용량 프레임 학습과 운영 경로 짝 비교를
+        # 수행하므로 다른 무거운 작업과 같은 잠금·상한을 받게 한다.
+        "core4_floor_retrain_task",
     }
 )
 
@@ -572,6 +579,7 @@ class WorkerSettings:
         drift_retrain_task,
         judge_drift_monitor_task,
         ml_auto_promotion_task,
+        core4_floor_retrain_task,
         run_schedule_catchup_task,
         run_weekly_retrain_catchup_task,
         run_drift_monitor_catchup_task,
@@ -684,6 +692,17 @@ class WorkerSettings:
             minute=ML_AUTO_PROMOTION_MINUTE,
             run_at_startup=False,
             timeout=ML_AUTO_PROMOTION_JOB_TIMEOUT_SECONDS,
+        ),
+        # 코어4 하한율 초과분 모델 정기 재학습·자동 교체. 매일 00:30 KST 에
+        # 대기 후보를 확인하고, 7일 주기가 되면 새 후보를 학습합니다. 02:00
+        # 데이터 최신화, 03:00 주간 재학습, 04:00 드리프트, 05:30 자동 승격과
+        # 시각이 겹치지 않으며 꺼져 있으면 작업 안에서 판정 없이 건너뜁니다.
+        cron(
+            cast(Any, core4_floor_retrain_task),
+            hour=CORE4_FLOOR_RETRAIN_HOUR,
+            minute=CORE4_FLOOR_RETRAIN_MINUTE,
+            run_at_startup=False,
+            timeout=CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
         ),
         # RAG 기관명 해석 목록. 매시 덮어써 요청 경로의 콜드 목록 생성을 없앱니다.
         cron(
@@ -946,6 +965,7 @@ def _apply_catchup_job_timeout(functions: list[Any]) -> list[Any]:
 FUNCTION_JOB_TIMEOUTS: dict[str, int] = {
     JUDGE_DAILY_JOB_NAME: JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
     RAG_STATS_WARM_JOB_NAME: RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
+    "core4_floor_retrain_task": CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
 }
 
 
