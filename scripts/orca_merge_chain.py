@@ -950,6 +950,55 @@ def push_base(repo: Path, remote: str, base: str) -> None:
         raise ChainError("push", f"push 실패: {_tail(combined)}")
 
 
+BANDIT_ARGV = ["uv", "run", "bandit", "-c", "pyproject.toml", "-r", "src/", "scripts/"]
+BANDIT_TIMEOUT_SECONDS = 600
+BANDIT_PATH_PREFIXES = ("src/", "scripts/")
+
+
+def _changed_bandit_paths(repo: Path, base_ref: str, head_ref: str = "HEAD") -> list[str]:
+    proc = _git(repo, "diff", "--name-only", "--no-renames", f"{base_ref}..{head_ref}")
+    if proc.returncode != 0:
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        raise ChainError(
+            "bandit",
+            f"병합 결과의 변경 경로를 확인할 수 없습니다: {_tail(combined) or '출력 없음'}",
+        )
+    return [
+        path
+        for path in (line.strip() for line in proc.stdout.splitlines())
+        if path and path.endswith(".py") and path.startswith(BANDIT_PATH_PREFIXES)
+    ]
+
+
+def run_bandit_gate(
+    repo: Path,
+    base_ref: str,
+    head_ref: str = "HEAD",
+    targets: list[str] | None = None,
+) -> tuple[bool, str]:
+    if targets is None:
+        targets = _changed_bandit_paths(repo, base_ref, head_ref)
+    if not targets:
+        return False, "src/ scripts/ 파이썬 변경 없음"
+    try:
+        proc = _run(list(BANDIT_ARGV), cwd=repo, timeout=BANDIT_TIMEOUT_SECONDS)
+    except ChainError as exc:
+        raise ChainError("bandit", f"bandit 검사를 실행할 수 없습니다: {exc.detail}") from exc
+    except OSError as exc:
+        raise ChainError(
+            "bandit",
+            f"bandit 검사를 실행할 수 없습니다: {type(exc).__name__}: {exc}",
+        ) from exc
+    if proc.returncode != 0:
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        raise ChainError(
+            "bandit",
+            f"bandit 검사 실패 (exit {proc.returncode}): {_tail(combined) or '출력 없음'}",
+        )
+    sample = ", ".join(targets[:5]) + (" 등" if len(targets) > 5 else "")
+    return True, f"bandit 통과 ({len(targets)}개 경로: {sample})"
+
+
 def cleanup_remote_branch(
     repo: Path,
     remote: str,
@@ -2195,6 +2244,30 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     steps.append({"branch": None, "step": "rules", "status": "ok", "detail": rules_detail})
 
     try:
+        bandit_targets = _changed_bandit_paths(repo, base_head, "HEAD")
+        if bandit_targets:
+            (bandit_ran, bandit_detail), _ = _timed_step(
+                state, "bandit", run_bandit_gate, repo, base_head, "HEAD", bandit_targets
+            )
+        else:
+            bandit_ran, bandit_detail = False, "src/ scripts/ 파이썬 변경 없음"
+    except ChainError as exc:
+        state["ok"] = False
+        stop = _stopped_payload(exc)
+        _rollback_batch_commits(repo, base_head, created_commits, state, stop)
+        state["stopped"] = stop
+        steps.append({"branch": None, "step": exc.step, "status": "fail", "detail": exc.detail})
+        return state
+    steps.append(
+        {
+            "branch": None,
+            "step": "bandit",
+            "status": "ok" if bandit_ran else "skipped",
+            "detail": bandit_detail,
+        }
+    )
+
+    try:
         _, push_elapsed = _timed_step(state, "push", push_base, repo, args.remote, args.base)
     except ChainError as exc:
         state["ok"] = False
@@ -2416,6 +2489,13 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     }
                 )
                 continue
+            pre_merge_proc = _git(repo, "rev-parse", "HEAD")
+            if pre_merge_proc.returncode != 0 or not pre_merge_proc.stdout.strip():
+                raise ChainError(
+                    "merge",
+                    f"병합 전 HEAD 를 확인할 수 없습니다: {_tail(pre_merge_proc.stderr or pre_merge_proc.stdout) or '출력 없음'}",
+                )
+            pre_merge_head = pre_merge_proc.stdout.strip()
             promotion = _is_promotion_branch(repo, args.base, branch)
             merge_head, merge_elapsed = _timed_step(
                 state,
@@ -2426,15 +2506,14 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 message,
                 promotion=promotion,
             )
-            steps.append(
-                {
-                    "branch": branch,
-                    "step": "merge",
-                    "status": "ok",
-                    "detail": f"HEAD={merge_head}",
-                    "elapsed_seconds": merge_elapsed,
-                }
-            )
+            merge_step = {
+                "branch": branch,
+                "step": "merge",
+                "status": "ok",
+                "detail": f"HEAD={merge_head}",
+                "elapsed_seconds": merge_elapsed,
+            }
+            steps.append(merge_step)
 
             rules_detail = validate_rules(repo, allow_state_refresh=promotion)
             if rules_detail == "state_refresh_required":
@@ -2445,6 +2524,45 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 )
             steps.append(
                 {"branch": branch, "step": "rules", "status": "ok", "detail": rules_detail}
+            )
+
+            try:
+                bandit_targets = _changed_bandit_paths(repo, pre_merge_head, "HEAD")
+                if bandit_targets:
+                    (bandit_ran, bandit_detail), _ = _timed_step(
+                        state,
+                        "bandit",
+                        run_bandit_gate,
+                        repo,
+                        pre_merge_head,
+                        "HEAD",
+                        bandit_targets,
+                    )
+                else:
+                    bandit_ran, bandit_detail = False, "src/ scripts/ 파이썬 변경 없음"
+            except ChainError as exc:
+                state["ok"] = False
+                stop = _stopped_payload(exc, branch)
+                rollback_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+                _rollback_batch_commits(
+                    repo,
+                    pre_merge_head,
+                    [{"branch": branch, "head": rollback_head, "step_entry": merge_step}],
+                    state,
+                    stop,
+                )
+                state["stopped"] = stop
+                steps.append(
+                    {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
+                )
+                return state
+            steps.append(
+                {
+                    "branch": branch,
+                    "step": "bandit",
+                    "status": "ok" if bandit_ran else "skipped",
+                    "detail": bandit_detail,
+                }
             )
 
             _, push_elapsed = _timed_step(
