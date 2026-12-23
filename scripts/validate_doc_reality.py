@@ -478,11 +478,11 @@ def _git_ignored_paths(root: Path, paths: set[str]) -> set[str] | None:
         inputs.append(path)
         if not path.endswith("/"):
             inputs.append(path + "/")
+    payload = b"".join(path.encode("utf-8") + b"\0" for path in inputs)
     try:
         proc = subprocess.run(  # nosec B603 B607 - 쉘 없이 고정 git 명령만 실행
-            ["git", "-C", str(root), "check-ignore", "--stdin"],
-            input="\n".join(inputs) + "\n",
-            text=True,
+            ["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
+            input=payload,
             capture_output=True,
             check=False,
         )
@@ -491,10 +491,12 @@ def _git_ignored_paths(root: Path, paths: set[str]) -> set[str] | None:
     if proc.returncode not in (0, 1):
         return None
     ignored: set[str] = set()
-    for line in proc.stdout.splitlines():
-        value = line.strip()
+    for raw in proc.stdout.split(b"\0"):
+        if not raw:
+            continue
+        value = raw.decode("utf-8", "surrogateescape").rstrip("/")
         if value:
-            ignored.add(value.rstrip("/"))
+            ignored.add(value)
     return ignored
 
 

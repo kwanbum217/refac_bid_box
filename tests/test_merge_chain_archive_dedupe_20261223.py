@@ -209,7 +209,7 @@ def test_archive_skips_identical_files_and_records_manifest(tmp_path: Path) -> N
     repo = fixture["repo"]
     repo_capsule = repo / ".orca" / "capsules" / "task_demo" / "capsule.yaml"
     repo_capsule.parent.mkdir(parents=True, exist_ok=True)
-    repo_capsule.write_text(CAPSULE_TEXT, encoding="utf-8")
+    repo_capsule.write_text(CAPSULE_TEXT, encoding="utf-8", newline="\n")
 
     wt_one = tmp_path / "wt_one"
     _add_branch_worktree(
@@ -221,7 +221,7 @@ def test_archive_skips_identical_files_and_records_manifest(tmp_path: Path) -> N
     )
     wt_capsule = wt_one / ".orca" / "capsules" / "task_demo" / "capsule.yaml"
     wt_capsule.parent.mkdir(parents=True, exist_ok=True)
-    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8")
+    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8", newline="\n")
     wt_diff = wt_one / ".orca" / "capsules" / "task_demo" / "branch_only.json"
     wt_diff.write_text('{"branch": "feat/one"}\n', encoding="utf-8")
     repo_diff = repo / ".orca" / "capsules" / "task_demo" / "branch_only.json"
@@ -242,7 +242,8 @@ def test_archive_skips_identical_files_and_records_manifest(tmp_path: Path) -> N
     skipped = {entry["relative_path"]: entry for entry in manifest["skipped"]}
     assert set(skipped) == {".orca/capsules/task_demo/capsule.yaml"}
     skipped_entry = skipped[".orca/capsules/task_demo/capsule.yaml"]
-    assert skipped_entry["sha256"] == hashlib.sha256(CAPSULE_TEXT.encode("utf-8")).hexdigest()
+    assert repo_capsule.read_bytes() == CAPSULE_TEXT.encode("utf-8")
+    assert skipped_entry["sha256"] == hashlib.sha256(repo_capsule.read_bytes()).hexdigest()
     assert skipped_entry["original_path"] == str(repo_capsule)
     assert not (evidence_target / "capsules" / "task_demo" / "capsule.yaml").exists()
 
@@ -284,7 +285,7 @@ def test_archive_preserves_symlink_without_following(tmp_path: Path) -> None:
     )
     wt_capsule = wt_one / ".orca" / "capsules" / "task_demo" / "capsule.yaml"
     wt_capsule.parent.mkdir(parents=True, exist_ok=True)
-    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8")
+    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8", newline="\n")
     link = wt_one / ".orca" / "capsules" / "task_demo" / "linked.txt"
     os.symlink(secret, link)
 
@@ -319,7 +320,7 @@ def test_archive_failure_keeps_worktree(tmp_path: Path) -> None:
     )
     wt_capsule = wt_one / ".orca" / "capsules" / "task_demo" / "capsule.yaml"
     wt_capsule.parent.mkdir(parents=True, exist_ok=True)
-    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8")
+    wt_capsule.write_text(CAPSULE_TEXT, encoding="utf-8", newline="\n")
     blocking = repo / ".orca" / "evidence" / "wt_wt_one"
     blocking.parent.mkdir(parents=True, exist_ok=True)
     blocking.write_text("blocked\n", encoding="utf-8")
