@@ -5,8 +5,8 @@
   "rule_version": "r22-20261223",
   "base_version": "r20-20261220",
   "branch": "judge/autopilot/judge-20261222-202147-7b44fc",
-  "commit": "042234d419311481fcc7731188335dd79853dc40",
-  "baseline_snapshot_hash": "020a55a8e0224dcc13b8a8953bc73f3c8f14d796e64faaec69cb0bfc03575104",
+  "commit": "e4c01245ff2478aeaa18508378bd8d65df89bedc",
+  "baseline_snapshot_hash": "4169b4311cf22fe53ba4e810dec2117de48228bfaf60992005a719761d725987",
   "gold_files": [
     {
       "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/work/gate_gold/gold.json",
@@ -62,7 +62,7 @@
   "data_variation": {
     "new_candidate_only": {
       "count": 0,
-      "path": "/private/tmp/claude-501/s/385841656786/scratchpad/r22_promote/method_new_candidate_only.tsv",
+      "path": "/private/tmp/claude-501/s/385841656786/scratchpad/r22_promote2/method_new_candidate_only.tsv",
       "verdicts": {
         "scope": {},
         "rule_id": {},
@@ -70,6 +70,6 @@
       }
     }
   },
-  "candidate_tree": "c0249a632edc367732ff7fc90eb349a1f55cccaf",
+  "candidate_tree": "5e079879da9eb351805852f897571f1e104f3c86",
   "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
