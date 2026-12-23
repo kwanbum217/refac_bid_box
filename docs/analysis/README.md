@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 825건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 823 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 826건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 824 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -416,6 +416,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`manual_eval_rule_key_precision_20261208.md`](manual_eval_rule_key_precision_20261208.md) | active | 품질·CI | 2026-12-08 | - | - |
 | [`manual_reclass_evidence_20261203.md`](manual_reclass_evidence_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`measurement_triple_20260824.md`](measurement_triple_20260824.md) | active | 성능·측정 | 2026-08-24 | - | - |
+| [`meili_incremental_slow_20261223.md`](meili_incremental_slow_20261223.md) | active | KB·RAG | 2026-12-23 | - | - |
 | [`meili_ranking_sort_first_20261124.md`](meili_ranking_sort_first_20261124.md) | active | KB·RAG | 2026-11-24 | - | - |
 | [`meili_volume_audit_20261222.md`](meili_volume_audit_20261222.md) | active | KB·RAG | 2026-12-22 | - | 재작업: CPU 단위 정정(25%=0.25코어, 14코어 VM), API 통계(databaseSize 24.30GB·used 18.29GB·문서 8,519,257·대기 0) 반영, 소량 증분 색인 지연 원인(prefixSearch indexingTime·word prefix 후처리 91.3%) 절과 원인별 개선안 표 추가 |
 | [`member_recommended_price_20261116.md`](member_recommended_price_20261116.md) | active | 모델·예측 | 2026-11-16 | - | - |
