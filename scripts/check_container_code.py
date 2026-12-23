@@ -35,6 +35,8 @@ REASON_LABELS = {
     "missing_in_container": "컨테이너에 없습니다(저장소에 새로 추가됨)",
     "extra_in_container": "컨테이너에만 있습니다(저장소에서 삭제됨)",
 }
+REFERENCE_ONLY_DIRS = ("ops/", ".github/")
+REFERENCE_ONLY_FILES = (".gitignore", ".ignore", ".env.example")
 
 # 컨테이너 안에서 한 번 실행해 바인드 마운트를 뺀 /app 전체 파일의
 # git blob sha1(저장소 HEAD blob 해시와 같은 형식)을 모읍니다.
@@ -153,7 +155,44 @@ def scripts_modules_imported_by_src(repo: Path) -> set[str]:
             match = re.match(r"import\s+scripts\.([A-Za-z0-9_.]+)", line)
             if match:
                 modules.update(_scripts_module_paths(match.group(1)))
+            for dynamic in re.finditer(
+                r"import_module\s*\(\s*['\"]scripts\.([A-Za-z0-9_.]+)['\"]", line
+            ):
+                modules.update(_scripts_module_paths(dynamic.group(1)))
     return modules
+
+
+def is_reference_only(rel_path: str) -> bool:
+    """실행에 영향이 없는 참고 파일인지 판별합니다."""
+    path = rel_path.strip("/")
+    if path.startswith(REFERENCE_ONLY_DIRS):
+        return True
+    name = path.rsplit("/", 1)[-1]
+    if name in REFERENCE_ONLY_FILES:
+        return True
+    if fnmatch.fnmatch(name, "*.md"):
+        return True
+    return fnmatch.fnmatch(name, "docker-compose*.yml")
+
+
+def _difference_order(item: Mapping[str, Any]) -> tuple[int, str, str, str]:
+    path = str(item.get("path") or "")
+    if item.get("severity") == "imported_by_src":
+        group = 0
+    elif path.startswith("scripts/"):
+        group = 1
+    elif path in {"pyproject.toml", "uv.lock", "Dockerfile"}:
+        group = 2
+    elif path.startswith(("config/", "migrations/")):
+        group = 3
+    else:
+        group = 4
+    return (
+        group,
+        path,
+        str(item.get("service") or ""),
+        str(item.get("reason") or ""),
+    )
 
 
 def head_blob_hashes(
@@ -229,18 +268,29 @@ def _container_hashes(
     return {str(key): str(value) for key, value in parsed.items()}, None
 
 
-def _summary(differences: list[dict[str, str]], unavailable: list[str]) -> str:
+def _summary(
+    differences: list[dict[str, Any]],
+    unavailable: list[str],
+    reference_count: int = 0,
+) -> str:
     if differences:
         sample = ", ".join(
             f"{item['service']}:{item['path']}({item['reason']})" for item in differences[:5]
         )
         extra = f" 외 {len(differences) - 5}건" if len(differences) > 5 else ""
         base = f"컨테이너 코드 불일치 {len(differences)}건: {sample}{extra}"
+        if reference_count:
+            base += f" · 참고(실행 영향 없음) {reference_count}건"
         if unavailable:
             base += f" · 확인 불가: {'; '.join(unavailable)}"
         return base
     if unavailable:
         return f"컨테이너 코드 확인 불가: {'; '.join(unavailable)}"
+    if reference_count:
+        return (
+            "실행 영향 파일은 저장소 HEAD 와 일치합니다. "
+            f"참고: 실행 영향 없는 파일 {reference_count}건 다름"
+        )
     return "app, worker 컨테이너의 구워진 코드가 저장소 HEAD 와 일치합니다."
 
 
@@ -266,6 +316,8 @@ def check_container_code(
             "exit_code": EXIT_UNVERIFIABLE,
             "summary": _summary([], unavailable),
             "differences": [],
+            "reference_differences": [],
+            "reference_count": 0,
             "imported_by_src_mismatches": [],
             "unverifiable": unavailable,
             "fix_commands": [],
@@ -284,7 +336,7 @@ def check_container_code(
     }
     imported_modules = scripts_modules_imported_by_src(repo_path)
 
-    differences: list[dict[str, str]] = []
+    all_differences: list[dict[str, Any]] = []
     unavailable: list[str] = []
     if not (repo_path / "docker-compose.yml").is_file():
         unavailable.append("docker-compose.yml 파일이 저장소에 없습니다")
@@ -309,27 +361,33 @@ def check_container_code(
                     reason = "content_differs"
                 else:
                     continue
-                differences.append(
+                all_differences.append(
                     {
                         "service": service,
                         "path": path,
                         "reason": reason,
                         "severity": ("imported_by_src" if path in imported_modules else "normal"),
+                        "reference_only": is_reference_only(path),
                     }
                 )
             for path in sorted(visible):
                 if not path.startswith("scripts/") or path in expected:
                     continue
-                differences.append(
+                all_differences.append(
                     {
                         "service": service,
                         "path": path,
                         "reason": "extra_in_container",
                         "severity": ("imported_by_src" if path in imported_modules else "normal"),
+                        "reference_only": is_reference_only(path),
                     }
                 )
 
-    differences.sort(key=lambda item: (item["service"], item["path"], item["reason"]))
+    differences = [item for item in all_differences if not item["reference_only"]]
+    reference_differences = [item for item in all_differences if item["reference_only"]]
+    differences.sort(key=_difference_order)
+    reference_differences.sort(key=lambda item: (item["path"], item["service"], item["reason"]))
+    reference_count = len(reference_differences)
     imported_mismatches = [item for item in differences if item["severity"] == "imported_by_src"]
     if differences:
         status = "mismatch"
@@ -343,8 +401,10 @@ def check_container_code(
     return {
         "status": status,
         "exit_code": exit_code,
-        "summary": _summary(differences, unavailable),
+        "summary": _summary(differences, unavailable, reference_count),
         "differences": differences,
+        "reference_differences": reference_differences,
+        "reference_count": reference_count,
         "imported_by_src_mismatches": imported_mismatches,
         "unverifiable": unavailable,
         "fix_commands": list(FIX_COMMANDS) if differences else [],

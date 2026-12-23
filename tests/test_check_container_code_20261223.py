@@ -111,6 +111,8 @@ def _match_result() -> dict[str, Any]:
         "exit_code": 0,
         "summary": "app, worker 컨테이너의 구워진 코드가 저장소 HEAD 와 일치합니다.",
         "differences": [],
+        "reference_differences": [],
+        "reference_count": 0,
         "imported_by_src_mismatches": [],
         "unverifiable": [],
         "fix_commands": [],
@@ -123,12 +125,15 @@ def _mismatch_result(path: str = "scripts/report.py") -> dict[str, Any]:
         "path": path,
         "reason": "content_differs",
         "severity": "normal",
+        "reference_only": False,
     }
     return {
         "status": "mismatch",
         "exit_code": 1,
         "summary": f"컨테이너 코드 불일치 1건: worker:{path}(content_differs)",
         "differences": [difference],
+        "reference_differences": [],
+        "reference_count": 0,
         "imported_by_src_mismatches": [],
         "unverifiable": [],
         "fix_commands": list(FIX_COMMANDS),
@@ -170,6 +175,7 @@ def test_check_reports_content_diff_and_one_stale_container(tmp_path: Path) -> N
             "path": "scripts/report.py",
             "reason": "content_differs",
             "severity": "normal",
+            "reference_only": False,
         }
     ]
     assert result["fix_commands"] == FIX_COMMANDS
@@ -219,6 +225,114 @@ def test_check_marks_script_imported_by_src_as_critical(tmp_path: Path) -> None:
     output = "\n".join(module.format_output(result))
     assert "심각" in output
     assert "scripts/helper.py" in output
+
+
+def test_check_ignores_reference_only_differences_for_exit_and_warning(tmp_path: Path) -> None:
+    module = _load_check_module()
+    from scripts import orca_merge_chain as chain
+
+    sources = _base_sources()
+    reference_paths = [
+        "README.md",
+        ".gitignore",
+        ".ignore",
+        ".env.example",
+        "docker-compose.override.yml",
+        "ops/launchd/job.plist",
+        ".github/workflows/ci.yml",
+    ]
+    for rel in reference_paths:
+        sources[rel] = f"reference {rel}\n"
+    repo, head = _make_repo(tmp_path, sources)
+    baked = _baked_from_head(head)
+    stale = dict(baked)
+    for rel in reference_paths:
+        stale[rel] = _git_blob(f"changed {rel}\n")
+    runner = FakeRunner(head, {"app": stale, "worker": dict(baked)})
+
+    result = module.check_container_code(repo, runner=runner, timeout=5.0)
+
+    assert result["status"] == "match"
+    assert result["exit_code"] == 0
+    assert result["differences"] == []
+    assert result["reference_count"] == len(reference_paths)
+    assert {item["path"] for item in result["reference_differences"]} == set(reference_paths)
+    assert result["fix_commands"] == []
+    assert "참고" in result["summary"]
+    assert f"{len(reference_paths)}건" in result["summary"]
+    output = "\n".join(module.format_output(result))
+    assert "OK 일치" in output
+    assert f"{len(reference_paths)}건" in output
+    assert chain.container_code_warning_lines(result) == []
+
+
+def test_check_orders_imported_modules_first_then_runtime_impact(
+    tmp_path: Path,
+) -> None:
+    module = _load_check_module()
+    from scripts import orca_merge_chain as chain
+
+    sources = _base_sources()
+    sources["src/tasks/consumer.py"] = "from scripts import reclass_batch\n"
+    sources["scripts/reclass_batch.py"] = "VALUE = 1\n"
+    sources["scripts/aaa_report.py"] = "print('aaa')\n"
+    sources["config/setting.yml"] = "value: 1\n"
+    sources[".gitignore"] = "cache/\n"
+    for index in range(12):
+        sources[f"scripts/zz_{index:02d}.py"] = f"VALUE = {index}\n"
+    repo, head = _make_repo(tmp_path, sources)
+    baked = _baked_from_head(head)
+    stale = dict(baked)
+    changed = ["scripts/reclass_batch.py", "scripts/aaa_report.py", "config/setting.yml"]
+    changed.extend(f"scripts/zz_{index:02d}.py" for index in range(12))
+    for rel in changed:
+        stale[rel] = _git_blob(f"stale {rel}\n")
+    stale[".gitignore"] = _git_blob("other cache/\n")
+    stale["Dockerfile"] = _git_blob("stale Dockerfile\n")
+    runner = FakeRunner(head, {"app": stale, "worker": dict(baked)})
+
+    result = module.check_container_code(repo, runner=runner, timeout=5.0)
+
+    paths = [item["path"] for item in result["differences"]]
+    assert paths[0] == "scripts/reclass_batch.py"
+    assert paths[1] == "scripts/aaa_report.py"
+    assert "Dockerfile" in paths
+    assert ".gitignore" not in paths
+    assert result["reference_count"] == 1
+    assert "참고" in result["summary"]
+    summary_sample = result["summary"].split(":", 1)[1]
+    assert summary_sample.index("scripts/reclass_batch.py") < summary_sample.index(
+        "scripts/aaa_report.py"
+    )
+
+    warning_lines = chain.container_code_warning_lines(result)
+    difference_lines = [line for line in warning_lines if line.startswith("WARN 차이 ")]
+    assert len(difference_lines) == 10
+    assert difference_lines[0].startswith("WARN 차이 app scripts/reclass_batch.py")
+    assert difference_lines[1].startswith("WARN 차이 app scripts/aaa_report.py")
+
+
+def test_check_marks_importlib_import_module_target_as_critical(tmp_path: Path) -> None:
+    module = _load_check_module()
+    sources = _base_sources()
+    sources["src/tasks/dynamic.py"] = (
+        'import importlib\nmod = importlib.import_module("scripts.reclass_batch")\n'
+    )
+    sources["scripts/reclass_batch.py"] = "VALUE = 1\n"
+    repo, head = _make_repo(tmp_path, sources)
+    baked = _baked_from_head(head)
+    app_map = dict(baked)
+    app_map["scripts/reclass_batch.py"] = _git_blob("VALUE = 2\n")
+    runner = FakeRunner(head, {"app": app_map, "worker": dict(baked)})
+
+    result = module.check_container_code(repo, runner=runner, timeout=5.0)
+
+    assert result["status"] == "mismatch"
+    assert result["differences"][0]["path"] == "scripts/reclass_batch.py"
+    assert result["differences"][0]["severity"] == "imported_by_src"
+    assert [item["path"] for item in result["imported_by_src_mismatches"]] == [
+        "scripts/reclass_batch.py"
+    ]
 
 
 def test_check_unverifiable_when_container_not_running(tmp_path: Path) -> None:

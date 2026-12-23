@@ -192,7 +192,11 @@ python3 scripts/orca_merge_chain.py --repo <주 저장소> kwanbum217/branch-a k
   (`pyproject.toml`, `uv.lock` 포함, `.dockerignore` 제외, `src` 등 마운트 제외)을
   저장소 HEAD blob 해시와 비교합니다. 종료 코드는 0 일치, 1 불일치(다른 파일 목록과
   해결 명령 출력), 2 확인 불가(docker 꺼짐·컨테이너 없음·시간 초과)이며, `src` 가
-  직접 import 하는 `scripts` 모듈 차이는 더 심각한 항목으로 따로 표시합니다.
+  직접 import 하는 `scripts` 모듈(`importlib.import_module("scripts.X")` 포함) 차이는
+  더 심각한 항목으로 따로 표시하고 요약·경고 목록 맨 앞에 둡니다. 그다음 `scripts/`,
+  의존성 파일, `config/`·`migrations/` 순으로 적습니다. `*.md`, `.gitignore`, `.ignore`,
+  `.env.example`, `docker-compose*.yml`, `ops/`, `.github/` 만 다르면 실행 영향 없는
+  참고 건수만 적고 경고 없이 종료 코드 0 으로 끝냅니다.
   ```bash
   python3 scripts/check_container_code.py --repo <주 저장소> [--json]
   ```
