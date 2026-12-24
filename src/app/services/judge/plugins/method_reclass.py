@@ -264,6 +264,10 @@ _R14_DECISION_CONTEXT = re.compile(
 )
 _R14_SECTION_HEADING = re.compile(r"^\d{1,3}[.)]")
 _R14_CONTEXT_WINDOW = 12
+# 기준명과 적용 서술어가 서로 다른 문단에 끊긴 r14 인용을 같은 파일·같은 절 안에서만
+# 이어 읽는 최대 문단 수와 절 머리글 경계입니다.
+_R14_SPLIT_CITATION_MAX_PARAGRAPHS = 5
+_R14_SPLIT_CLAUSE_BOUNDARY = re.compile(r"^(?:\d{1,3}[.)]|[가-하][.)]|[①-⑳])")
 
 # 5장 2·3번: 서류·입찰자처럼 다른 대상에 걸린 제외는 공고 전체의 적격심사 부정이
 # 아닙니다. '서류 미첨부시 적격심사 대상에서 제외(실격처리)' 유형을 걸러 냅니다.
@@ -782,6 +786,43 @@ def _r14_decision_context(
         if _R14_SECTION_HEADING.match(compact) is not None:
             return _R14_DECISION_CONTEXT.search(compact) is not None
     return False
+
+
+def _r14_split_citation_text(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    file_name: str | None,
+    location: str | None,
+) -> str | None:
+    """r14 인용 문단과 같은 파일·같은 절의 바로 뒤 문단을 이어 붙입니다.
+
+    기준명·고시 번호·별표 번호·시설분야 표지·적용 서술어가 여러 문단에 나뉜 공고에서만
+    근거 창을 넓힙니다. 다음 번호·기호 절 머리글을 만나거나 파일이 바뀌면 멈추고,
+    이어지는 문단이 없으면 None 을 돌려줍니다.
+    """
+    if not file_name or not location:
+        return None
+    start: int | None = None
+    for index, (segment, _text) in enumerate(prepared):
+        if segment.file_name == file_name and segment.location == location:
+            start = index
+            break
+    if start is None:
+        return None
+    segment, text = prepared[start]
+    parts = [text.compact]
+    for cursor in range(start + 1, len(prepared)):
+        next_segment, next_text = prepared[cursor]
+        if next_segment.file_name != segment.file_name:
+            break
+        compact = next_text.compact
+        if _R14_SPLIT_CLAUSE_BOUNDARY.match(compact) is not None:
+            break
+        parts.append(compact)
+        if len(parts) >= _R14_SPLIT_CITATION_MAX_PARAGRAPHS:
+            break
+    if len(parts) == 1:
+        return None
+    return "".join(parts)
 
 
 def _r14_contract_article_decision(
