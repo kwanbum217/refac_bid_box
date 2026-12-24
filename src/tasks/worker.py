@@ -20,13 +20,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from arq import cron
 from arq.connections import RedisSettings
 from arq.worker import Function as ArqFunction
 from arq.worker import func as arq_func
+from sqlalchemy import select
 
 from src.app.core.cache import CacheLayer
 from src.app.core.config import settings
@@ -59,6 +60,7 @@ from src.ml.core4_prospective import (
 from src.ml.core4_prospective import (
     SCORING_MINUTE as CORE4_PROSPECTIVE_SCORING_MINUTE,
 )
+from src.tasks import notifier, schedule_run_markers
 from src.tasks.automation_tasks import (
     collect_bids_task,
     manual_full_task,
@@ -385,6 +387,22 @@ def _redis_queue_length() -> int | None:
     return metrics["pending"] if metrics is not None else None
 
 
+def _observation_redis_client() -> Any | None:
+    """관측 기록용 원시 Redis 클라이언트. 사용할 수 없으면 None 입니다.
+
+    CacheLayer 의 메모리 대체값은 쓸 수 없습니다. Redis 가 없을 때 메모리
+    값으로 생존 여부를 판정하면 다른 worker 의 살아 있는 실행을 죽은 것으로
+    오판할 수 있습니다.
+    """
+    try:
+        getter = getattr(_worker_cache, "client", None)
+        if getter is None:
+            return None
+        return getter()
+    except Exception:
+        return None
+
+
 def record_worker_heartbeat(key: str = WORKER_HEARTBEAT_KEY) -> None:
     """워커 생존 시각, 식별자와 관측 시점의 큐 적체를 기록합니다."""
     now = _now_iso()
@@ -396,6 +414,13 @@ def record_worker_heartbeat(key: str = WORKER_HEARTBEAT_KEY) -> None:
         )
     except Exception:
         logger.debug("워커 heartbeat 기록 실패 (무시됨)")
+
+    try:
+        client = _observation_redis_client()
+        if client is not None:
+            schedule_run_markers.refresh_worker_liveness(client, _worker_id)
+    except Exception:
+        logger.debug("워커 생존 표식 갱신 실패 (무시됨)")
 
     if key != WORKER_HEARTBEAT_KEY:
         return
@@ -541,10 +566,173 @@ def read_schedule_status() -> dict[str, Any]:
     return current if isinstance(current, dict) else {}
 
 
+def start_schedule_run_marker(schedule_name: str, started_at: datetime) -> str | None:
+    """스케줄 실행 시작 표식을 남깁니다. Redis 를 쓸 수 없으면 None 입니다."""
+    client = _observation_redis_client()
+    if client is None:
+        return None
+    try:
+        return schedule_run_markers.register_schedule_run(
+            client,
+            schedule_name=schedule_name,
+            started_at=started_at,
+            worker_id=_worker_id,
+            run_id=uuid.uuid4().hex,
+        )
+    except Exception:
+        logger.debug("스케줄 실행 표식 기록 실패 (무시됨): %s", schedule_name)
+        return None
+
+
+def clear_schedule_run_marker(marker_key: str) -> None:
+    """정상 종료한 스케줄 실행 표식을 지웁니다. 실패는 삼킵니다."""
+    client = _observation_redis_client()
+    if client is None:
+        return
+    try:
+        schedule_run_markers.clear_schedule_run(client, marker_key)
+    except Exception:
+        logger.debug("스케줄 실행 표식 삭제 실패 (무시됨): %s", marker_key)
+
+
+def claim_killed_schedule_runs() -> list[schedule_run_markers.ScheduleRunMarker]:
+    """주인 worker 가 사라진 스케줄 실행 표식을 원자적으로 선점합니다.
+
+    Redis 를 쓸 수 없거나 상태를 알 수 없으면 아무것도 실패로 처리하지
+    않습니다.
+    """
+    client = _observation_redis_client()
+    if client is None:
+        return []
+    try:
+        return schedule_run_markers.find_and_claim_killed_runs(
+            client,
+            exclude_worker_id=_worker_id,
+        )
+    except Exception:
+        logger.warning("죽은 스케줄 실행 표식 탐지 실패 (무시됨)", exc_info=True)
+        return []
+
+
+def _schedule_run_already_recorded(marker: schedule_run_markers.ScheduleRunMarker) -> bool:
+    """같은 실행의 schedule_run_log 행이 이미 있는지 확인합니다.
+
+    MySQL DATETIME 은 초 단위로 반올림되므로 시작 시각 차이 1초 이내를 같은
+    실행으로 봅니다. 조회에 실패하면 확인하지 못한 것으로 보고 기록과 알림을
+    진행합니다.
+    """
+    started_at = marker.started_at
+    window_start = started_at - timedelta(seconds=1)
+    window_end = started_at + timedelta(seconds=1)
+    try:
+        session = SessionLocal()
+        try:
+            stmt = (
+                select(ScheduleRunLog.id)
+                .where(
+                    ScheduleRunLog.schedule_name == marker.schedule_name,
+                    ScheduleRunLog.worker_id == marker.worker_id,
+                    ScheduleRunLog.started_at >= window_start,
+                    ScheduleRunLog.started_at <= window_end,
+                )
+                .limit(1)
+            )
+            return session.scalar(stmt) is not None
+        finally:
+            session.close()
+    except Exception:
+        logger.warning(
+            "기존 스케줄 실행 기록 조회 실패 (기록과 알림 진행): %s",
+            marker.schedule_name,
+            exc_info=True,
+        )
+        return False
+
+
+def _record_killed_schedule_run(marker: schedule_run_markers.ScheduleRunMarker) -> None:
+    """강제 종료로 판정한 실행 1건을 실패 행으로 남깁니다."""
+    finished_at = utcnow()
+    duration_ms = max(0, int((finished_at - marker.started_at).total_seconds() * 1000))
+    row = ScheduleRunLog(
+        schedule_name=marker.schedule_name,
+        started_at=marker.started_at,
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        success=False,
+        status="killed",
+        error_type="WorkerKilled",
+        error_message="worker 강제 종료로 실행 완료를 확인하지 못했습니다",
+        worker_id=marker.worker_id,
+    )
+    try:
+        session = SessionLocal()
+        try:
+            session.add(row)
+            session.commit()
+        finally:
+            session.close()
+    except Exception:
+        logger.warning(
+            "강제 종료 스케줄 실행 이력 DB 기록 실패 (무시됨): %s",
+            marker.schedule_name,
+            exc_info=True,
+        )
+
+
+async def _notify_killed_schedule_run(marker: schedule_run_markers.ScheduleRunMarker) -> None:
+    await notifier.notify_task_failure(
+        marker.schedule_name,
+        "worker 강제 종료로 실행이 실패 처리되었습니다 (status=killed)",
+        detail=(f"시작 시각: {marker.started_at.isoformat()} / worker: {marker.worker_id}"),
+    )
+
+
+async def detect_and_recover_killed_schedule_runs() -> None:
+    """강제 종료로 남은 스케줄 실행 표식을 찾아 기록하고 알림을 보냅니다."""
+    try:
+        claimed = await asyncio.to_thread(claim_killed_schedule_runs)
+    except Exception:
+        logger.warning("죽은 스케줄 실행 탐지 실패 (무시됨)", exc_info=True)
+        return
+    for marker in claimed:
+        try:
+            already_recorded = await asyncio.to_thread(_schedule_run_already_recorded, marker)
+        except Exception:
+            already_recorded = False
+        if already_recorded:
+            logger.info(
+                "이미 기록된 스케줄 실행 표식이라 강제 종료 처리를 건너뜁니다: %s",
+                marker.schedule_name,
+            )
+            continue
+        try:
+            await asyncio.to_thread(_record_killed_schedule_run, marker)
+        except Exception:
+            logger.warning(
+                "강제 종료 스케줄 실행 기록 실패 (무시됨): %s",
+                marker.schedule_name,
+                exc_info=True,
+            )
+        try:
+            await _notify_killed_schedule_run(marker)
+        except Exception:
+            logger.warning(
+                "강제 종료 스케줄 실행 알림 실패 (무시됨): %s",
+                marker.schedule_name,
+                exc_info=True,
+            )
+
+
 async def _heartbeat_loop(key: str = WORKER_HEARTBEAT_KEY) -> None:
     # 관측 기록은 동기 Redis 왕복을 포함하므로 이벤트 루프 밖 스레드에서 실행합니다.
     while True:
         await asyncio.to_thread(record_worker_heartbeat, key)
+        try:
+            await detect_and_recover_killed_schedule_runs()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("죽은 스케줄 실행 탐지 주기 실행 실패 (무시됨)", exc_info=True)
         await asyncio.sleep(settings.WORKER_HEARTBEAT_INTERVAL_SECONDS)
 
 
@@ -610,6 +798,13 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
         setup_observability(engine=engine)
     await asyncio.to_thread(record_worker_heartbeat)
     ctx["worker_heartbeat_task"] = asyncio.create_task(_heartbeat_loop())
+    try:
+        await detect_and_recover_killed_schedule_runs()
+    except Exception:
+        logger.warning(
+            "죽은 스케줄 실행 복구 실패 (워커 기동은 계속 진행)",
+            exc_info=True,
+        )
     try:
         await asyncio.to_thread(run_worker_startup_cleanup, SessionLocal)
     except Exception:
@@ -953,6 +1148,13 @@ async def _on_backup_startup(ctx: dict[str, Any]) -> None:
         setup_observability(engine=engine)
     await asyncio.to_thread(record_worker_heartbeat, BACKUP_WORKER_HEARTBEAT_KEY)
     ctx["worker_heartbeat_task"] = asyncio.create_task(_heartbeat_loop(BACKUP_WORKER_HEARTBEAT_KEY))
+    try:
+        await detect_and_recover_killed_schedule_runs()
+    except Exception:
+        logger.warning(
+            "죽은 스케줄 실행 복구 실패 (백업 워커 기동은 계속 진행)",
+            exc_info=True,
+        )
 
 
 async def _on_backup_shutdown(ctx: dict[str, Any]) -> None:

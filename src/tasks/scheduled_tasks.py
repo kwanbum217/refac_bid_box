@@ -198,12 +198,23 @@ def _record_schedule(
         async def tracked(*args: Any, **kwargs: Any) -> Any:
             from src.tasks.worker import (
                 ScheduleRunTiming,
+                clear_schedule_run_marker,
                 record_schedule_result,
                 schedule_run_timing,
+                start_schedule_run_marker,
             )
 
             started_at = utcnow()
             started_monotonic = time.monotonic()
+            marker_key: str | None = None
+            try:
+                marker_key = await asyncio.to_thread(
+                    start_schedule_run_marker, schedule_name, started_at
+                )
+            except Exception:
+                logger.warning(
+                    "스케줄 실행 표식 기록 실패 (무시됨): %s", schedule_name, exc_info=True
+                )
 
             async def record(
                 outcome: Any,
@@ -236,16 +247,25 @@ def _record_schedule(
                     schedule_run_timing.reset(token)
 
             try:
-                outcome = await task(*args, **kwargs)
-            except asyncio.CancelledError as exc:
-                await record(None, False, error=exc)
-                raise
-            except Exception as exc:
-                await record(None, False, error=exc)
-                raise
-            success = isinstance(outcome, dict) and outcome.get("status") in success_statuses
-            await record(outcome, success)
-            return outcome
+                try:
+                    outcome = await task(*args, **kwargs)
+                except asyncio.CancelledError as exc:
+                    await record(None, False, error=exc)
+                    raise
+                except Exception as exc:
+                    await record(None, False, error=exc)
+                    raise
+                success = isinstance(outcome, dict) and outcome.get("status") in success_statuses
+                await record(outcome, success)
+                return outcome
+            finally:
+                if marker_key is not None:
+                    try:
+                        await asyncio.to_thread(clear_schedule_run_marker, marker_key)
+                    except Exception:
+                        logger.warning(
+                            "스케줄 실행 표식 삭제 실패 (무시됨): %s", schedule_name, exc_info=True
+                        )
 
         return cast(Any, tracked)
 

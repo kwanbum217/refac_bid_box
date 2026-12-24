@@ -193,3 +193,29 @@ flowchart TD
 uv run python scripts/automation_stale_preview.py
 uv run python scripts/automation_stale_preview.py --now 2026-12-23T12:00:00
 ```
+
+---
+
+## 7. 워커 강제 종료로 남은 스케줄 실행 기록 복구
+
+스케줄 실행 기록은 태스크가 끝날 때 한 번만 남으므로, 프로세스가 SIGKILL 등으로 사라지면 `schedule_run_log` 에 아무 행도 남지 않는다. 실행 시작 시 Redis 에 실행 표식을 남기고, 다음 기동 또는 하트비트 반복에서 주인이 사라진 표식을 찾아 실패 기록과 알림을 남긴다.
+
+### 7.1 Redis 표식
+
+| 키 | TTL | 내용 |
+| --- | :---: | --- |
+| `bidbox:schedule:run:<schedule_name>:<run_id>` | 24시간 | 스케줄 이름, 시작 시각(UTC naive), worker 식별자, 실행별 고유 id |
+| `bidbox:worker:alive:<worker_id>` | 하트비트 간격의 4배(최소 600초) | worker 생존 표식. 일반·백업 worker 모두 `record_worker_heartbeat` 에서 갱신 |
+
+실행 표식 TTL 은 가장 긴 스케줄 타임아웃(3시간)보다 길게 둔다. 표식 키는 실행별로 따로 두어 같은 스케줄이 겹쳐 돌 수 있다. DB 테이블과 컬럼은 바꾸지 않는다.
+
+### 7.2 판정과 선점
+
+1. 탐지기는 `_on_startup`, `_on_backup_startup`, `_heartbeat_loop` 에서 이벤트 루프 밖 스레드로 실행한다.
+2. Redis 를 `SCAN` 으로 훑어 실행 표식을 읽는다. 자기 worker 의 실행 표식은 생존 표식이 없어도 절대 선점하지 않는다.
+3. 다른 worker 의 실행은 생존 표식이 한 번 보이지 않았다고 바로 강제 종료로 판정하지 않는다. 프로세스 메모리에 단조 시계로 처음 보지 못한 시각을 기억하고, 하트비트 간격 이상 떨어진 뒤의 탐지에서도 보이지 않을 때만 선점한다. 중간에 생존 표식이 확인되면 기억을 지운다. 기동 직후 탐지와 첫 하트비트 탐지가 거의 동시에 돌아도 두 번으로 세지 않는다.
+4. 같은 컨테이너가 바로 재시작해 이전 생존 표식이 남아 있어도 TTL(최소 600초)이 지나면 뒤이은 반복에서 찾는다. 최소 TTL 은 Mac 잠자기, 이벤트 루프를 오래 막는 작업, Redis 재시작 뒤의 짧은 생존 표식 부재를 견디기 위한 것이다.
+5. 표식 삭제(`DEL`)가 1을 돌려준 탐지기만 기록과 알림을 수행해, 두 탐지기가 동시에 찾아도 한 번만 남는다.
+6. 선점한 뒤 기록하기 전에 `schedule_run_log` 에 같은 `schedule_name`, 같은 `worker_id`, 시작 시각 차이 1초 이내(MySQL DATETIME 초 단위 반올림)인 행이 있으면 기록과 알림을 모두 하지 않는다. 끝 처리에서 표식 삭제가 Redis 순간 장애로 실패해 표식이 남은 완료 실행의 중복 오탐을 막는다. 이 조회가 실패하면 기록과 알림을 진행한다.
+7. 선점한 실행마다 `schedule_run_log` 한 행(`success=False`, `status="killed"`, 시작 시각은 표식 값)과 기존 notifier 의 `notify_task_failure` 알림 한 번을 남긴다. 기록 실패와 알림 실패는 서로를 막지 않는다.
+8. Redis 를 쓸 수 없으면 아무것도 실패로 처리하지 않으며 작업과 워커 기동을 막지 않는다. `CacheLayer` 의 메모리 대체값은 판정에 쓰지 않는다. `automation_stale_cleanup` 설정과 동작은 건드리지 않는다.
