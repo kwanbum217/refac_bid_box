@@ -1425,6 +1425,7 @@ async def _schedule_drift_retrain_retries(
 
 
 @traced_worker_task
+@_record_schedule("drift_retrain")
 async def drift_retrain_task(
     ctx: dict[str, Any],
     category: str | None = None,
