@@ -116,4 +116,8 @@ uv run actionlint
 python3 scripts/validate_agent_rules.py --quiet
 ```
 
-운영 compose 스모크는 별도 프로젝트 이름과 임시 볼륨으로 실행한 뒤 `docker compose down -v` 로 컨테이너와 볼륨을 정리했습니다. 로컬 작업공간에 gitignore 된 모델 가중치(`model.bin`)와 초기 `chroma_db` 가 없어 app 준비 상태는 `model_registry` 503 이 남습니다. 이는 데이터 자산이 준비된 배포 서버에서는 해소되는 조건이며, 데이터 자산을 커밋하거나 조작하지 않았습니다. 이 한계는 보고서 remaining_risks 에도 기록합니다.
+운영 compose 스모크는 별도 프로젝트 이름과 빈 named volume(db·redis·meilisearch)으로 실행한 뒤 `docker compose down -v` 로 컨테이너·네트워크·볼륨을 정리했습니다.
+
+- 첫 스모크(저장소의 gitignore 된 모델 가중치와 `chroma_db` 데이터가 없는 상태): db·redis·meilisearch·worker 는 `healthy`, app 은 `model_registry` 503 으로 `unhealthy` 였습니다. 이는 배포 데이터 자산 부재 때문이며 코드 결함이 아닙니다.
+- 격리 스모크(커밋하지 않은 임시 `.orca` 디렉터리에 더미 `model.bin`, 테스트 서명 `MANIFEST`, 초기 `bidding_kb` Chroma 컬렉션을 만들어 app·worker 에만 bind mount): 빈 db·redis·meilisearch 볼륨에서 `db`, `redis`, `meilisearch`, `app`, `worker` 가 모두 `healthy` 가 되었고 `/api/v1/health/ready` 는 Ollama 미기동·선택 예열 실패에도 `200` 을 돌려줬습니다. 임시 데이터와 이미지는 스모크 뒤 모두 삭제했습니다.
+- 컨테이너·볼륨·네트워크 잔존 여부는 `docker ps -a`, `docker volume ls`, `docker network ls` 에서 `prodready_` 이름으로 0건임을 확인했습니다. 로컬 작업공간에 실제 모델 가중치가 없어 기본 마운트만으로는 app 이 `healthy` 가 되지 않는 점은 보고서 `remaining_risks` 에 기록합니다.
