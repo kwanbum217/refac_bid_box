@@ -456,6 +456,18 @@ def build_backend(provider: str | None = None) -> LLMBackend | None:
         gemini_backend = GeminiBackend()
         return gemini_backend if gemini_backend.available() else None
 
+    if resolved in ("openai_compatible", "anthropic"):
+        # 설정이 비었을 때 다른 회사로 조용히 넘어가지 않고 문장 틀 답변을 씁니다.
+        from src.rag.llm_api import AnthropicBackend, OpenAICompatibleBackend
+
+        api_backend: LLMBackend = (
+            AnthropicBackend() if resolved == "anthropic" else OpenAICompatibleBackend()
+        )
+        if api_backend.available():
+            return api_backend
+        logger.warning("%s 설정(주소, 모델, 키)이 비어 있어 생성 모델을 쓰지 않습니다.", resolved)
+        return None
+
     ollama_backend = OllamaBackend()
     if ollama_backend.available():
         return ollama_backend
