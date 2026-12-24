@@ -415,8 +415,10 @@ def test_daily_time_budget_reports_remaining_separately_from_failure(monkeypatch
     monkeypatch.setattr(
         scheduled_tasks, "_select_new_servc_notices_thread", lambda: ["R1", "R2", "R3"]
     )
+    seen_kwargs: dict[str, Any] = {}
 
     async def fake_stream(notices, sink, **kwargs):
+        seen_kwargs.update(kwargs)
         kwargs["deferred_out"].append("R3")
         kwargs["deferred_reasons_out"]["R3"] = "time_budget"
         return 2
@@ -435,22 +437,42 @@ def test_daily_time_budget_reports_remaining_separately_from_failure(monkeypatch
     assert outcome["deferred_time_count"] == 1
     assert "R3" not in outcome.get("failed_notices", [])
     assert recorded[0][2] is True
+    assert seen_kwargs["min_request_interval_seconds"] > 0
 
 
 def test_quota_response_stops_without_retry(monkeypatch) -> None:
+    from types import SimpleNamespace
+
     import httpx
 
     import src.app.services.api_collector as collector
 
     monkeypatch.setattr(collector, "get_service_key", lambda: "test-key")
+    clock = {"now": 0.0, "sleeps": []}
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["sleeps"].append(seconds)
+        clock["now"] += max(seconds, 0.0)
+        await real_sleep(0)
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(collector.asyncio, "sleep", fake_sleep)
 
     class _Client:
-        calls = 0
+        def __init__(self) -> None:
+            self.calls = 0
+            self.headers: dict[str, str] = {}
 
         async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
             self.calls += 1
             request = httpx.Request("GET", url)
-            return httpx.Response(429, request=request, json={})
+            return httpx.Response(
+                429,
+                request=request,
+                headers={"x-ratelimit-limit": "30", "x-ratelimit-remaining": "0"},
+                json={},
+            )
 
     quota_state: dict[str, Any] = {}
     client = _Client()
@@ -469,11 +491,301 @@ def test_quota_response_stops_without_retry(monkeypatch) -> None:
     with pytest.raises(collector.PrearngResponseError) as exc_info:
         asyncio.run(run())
 
-    assert exc_info.value.quota_exceeded is True
-    assert exc_info.value.retryable is False
-    assert client.calls == 1
+    assert exc_info.value.quota_exceeded is False
+    assert exc_info.value.retryable is True
+    assert client.calls == collector.PREARNG_RATE_LIMIT_MAX_RETRIES + 1
+    assert clock["sleeps"] == [10.0, 20.0, 30.0, 30.0]
+    assert clock["now"] == 90.0
     assert quota_state["exceeded"] is True
     assert collector.PrearngResponseError("22", "일일 트래픽 초과").quota_exceeded is True
+
+    # 높은 일일 한도와 remaining=0 이 함께 있으면 즉시 하루 한도로 판정합니다.
+    class _RemainingZeroClient:
+        calls = 0
+
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            self.calls += 1
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                429,
+                request=request,
+                headers={
+                    "x-ratelimit-limit": "100000",
+                    "x-ratelimit-remaining": "0",
+                },
+                json={},
+            )
+
+    zero_state: dict[str, Any] = {}
+    zero_client = _RemainingZeroClient()
+
+    async def run_zero() -> None:
+        await collector.fetch_prearng_page(
+            zero_client,
+            asyncio.Semaphore(1),
+            page_no=1,
+            num_of_rows=500,
+            inqry_div="2",
+            bid_ntce_no="R26BK962002",
+            quota_state=zero_state,
+        )
+
+    with pytest.raises(collector.PrearngResponseError) as zero_exc:
+        asyncio.run(run_zero())
+
+    assert zero_exc.value.quota_exceeded is True
+    assert zero_exc.value.retryable is False
+    assert zero_client.calls == 1
+    assert zero_state["exceeded"] is True
+
+    # 작은 순간 제한 한도와 remaining=0 은 재시도해 정상 응답까지 회복합니다.
+    class _TransientClient:
+        calls = 0
+
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            self.calls += 1
+            request = httpx.Request("GET", url)
+            if self.calls == 1:
+                return httpx.Response(
+                    429,
+                    request=request,
+                    headers={"x-ratelimit-limit": "30", "x-ratelimit-remaining": "0"},
+                    json={},
+                )
+            return httpx.Response(
+                200,
+                request=request,
+                headers={"x-ratelimit-limit": "100000", "x-ratelimit-remaining": "97007"},
+                json={
+                    "response": {
+                        "header": {"resultCode": "00"},
+                        "body": {"items": [], "totalCount": 0},
+                    }
+                },
+            )
+
+    transient_state: dict[str, Any] = {}
+    transient_client = _TransientClient()
+
+    async def run_transient() -> None:
+        await collector.fetch_prearng_page(
+            transient_client,
+            asyncio.Semaphore(1),
+            page_no=1,
+            num_of_rows=500,
+            inqry_div="2",
+            bid_ntce_no="R26BK962004",
+            quota_state=transient_state,
+        )
+
+    asyncio.run(run_transient())
+    assert transient_client.calls == 2
+    assert transient_state.get("exceeded") is not True
+
+    # 결과코드 22 는 재시도 없이 즉시 한도 초과로 멈춥니다.
+    class _Code22Client:
+        calls = 0
+
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            self.calls += 1
+            request = httpx.Request("GET", url)
+            payload = {
+                "response": {
+                    "header": {"resultCode": "22", "resultMsg": "일일 트래픽 초과"},
+                    "body": {},
+                }
+            }
+            return httpx.Response(200, request=request, json=payload)
+
+    code22_state: dict[str, Any] = {}
+    code22_client = _Code22Client()
+
+    async def run_code22() -> None:
+        await collector.fetch_prearng_page(
+            code22_client,
+            asyncio.Semaphore(1),
+            page_no=1,
+            num_of_rows=500,
+            inqry_div="2",
+            bid_ntce_no="R26BK962003",
+            quota_state=code22_state,
+        )
+
+    with pytest.raises(collector.PrearngResponseError) as code22_exc:
+        asyncio.run(run_code22())
+
+    assert code22_exc.value.result_code == "22"
+    assert code22_exc.value.quota_exceeded is True
+    assert code22_client.calls == 1
+
+
+def test_stream_default_interval_spaces_requests_and_recovers_from_transient_429(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    import src.app.services.api_collector as collector
+
+    monkeypatch.setattr(collector, "get_service_key", lambda: "test-key")
+    clock = {"now": 0.0, "sleeps": []}
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["sleeps"].append(seconds)
+        clock["now"] += max(seconds, 0.0)
+        await real_sleep(0)
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(collector.asyncio, "sleep", fake_sleep)
+
+    attempts: dict[str, int] = {}
+    call_times: list[tuple[str, float]] = []
+    rate_limited_at: list[float] = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
+
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            notice = str((params or {}).get("bidNtceNo") or "")
+            attempts[notice] = attempts.get(notice, 0) + 1
+            call_times.append((notice, clock["now"]))
+            request = httpx.Request("GET", url)
+            if notice == "R26BK963001" and clock["now"] < 60.0:
+                rate_limited_at.append(clock["now"])
+                return httpx.Response(
+                    429,
+                    request=request,
+                    headers={"x-ratelimit-limit": "30", "x-ratelimit-remaining": "0"},
+                    json={},
+                )
+            payload = {
+                "response": {
+                    "header": {"resultCode": "00", "resultMsg": "NORMAL SERVICE."},
+                    "body": {
+                        "items": {
+                            "item": [
+                                {
+                                    "bidNtceNo": notice,
+                                    "bidNtceOrd": "000",
+                                    "bidClsfcNo": "0",
+                                    "rbidNo": "000",
+                                    "bssamt": "1000000",
+                                    "plnprc": "990000",
+                                }
+                            ]
+                        },
+                        "totalCount": 1,
+                        "pageNo": 1,
+                        "numOfRows": 500,
+                    },
+                }
+            }
+            return httpx.Response(200, request=request, json=payload)
+
+    monkeypatch.setattr(collector.httpx, "AsyncClient", _Client)
+    saved_rows: list[dict[str, Any]] = []
+    deferred: list[str] = []
+    reasons: dict[str, str] = {}
+
+    async def run() -> int:
+        return await collector.stream_servc_prearng_by_notices(
+            ["R26BK963001", "R26BK963002", "R26BK963003"],
+            lambda rows: saved_rows.extend(rows) or len(rows),
+            deferred_out=deferred,
+            deferred_reasons_out=reasons,
+        )
+
+    total = asyncio.run(run())
+
+    assert total == 3
+    assert deferred == []
+    assert reasons == {}
+    assert sorted(row["bid_ntce_no"] for row in saved_rows) == [
+        "R26BK963001",
+        "R26BK963002",
+        "R26BK963003",
+    ]
+    assert attempts["R26BK963001"] == 5
+    ordered_times = sorted(time_value for _, time_value in call_times)
+    gaps = [ordered_times[idx + 1] - ordered_times[idx] for idx in range(len(ordered_times) - 1)]
+    assert gaps
+    assert all(gap >= 0.149 for gap in gaps)
+    assert len(rate_limited_at) == 4
+    assert rate_limited_at[0] == 0.0
+    assert all(
+        time_value >= rate_limited_at[-1] + 30.0
+        for _, time_value in call_times
+        if time_value > rate_limited_at[-1]
+    )
+
+
+def test_429_respects_time_budget_instead_of_sleeping_past_deadline(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    import src.app.services.api_collector as collector
+
+    monkeypatch.setattr(collector, "get_service_key", lambda: "test-key")
+    clock = {"now": 0.0, "sleeps": []}
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["sleeps"].append(seconds)
+        clock["now"] += max(seconds, 0.0)
+        await real_sleep(0)
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(collector.asyncio, "sleep", fake_sleep)
+
+    class _Client:
+        calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args: Any) -> bool:
+            return False
+
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            self.calls += 1
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                429,
+                request=request,
+                headers={"x-ratelimit-remaining": "99999"},
+                json={},
+            )
+
+    client = _Client()
+    monkeypatch.setattr(collector.httpx, "AsyncClient", lambda: client)
+    deferred: list[str] = []
+    reasons: dict[str, str] = {}
+
+    async def run() -> int:
+        return await collector.stream_servc_prearng_by_notices(
+            ["R26BK964001"],
+            lambda rows: len(rows),
+            min_request_interval_seconds=0.15,
+            budget_seconds=0.05,
+            deferred_out=deferred,
+            deferred_reasons_out=reasons,
+        )
+
+    total = asyncio.run(run())
+
+    assert total == 0
+    assert client.calls == 1
+    assert deferred == ["R26BK964001"]
+    assert reasons == {"R26BK964001": "time_budget"}
+    assert clock["now"] <= 0.1
+    assert all(seconds <= 0.05 for seconds in clock["sleeps"])
 
 
 def test_judge_drift_insufficient_data_is_recorded_as_skipped(monkeypatch) -> None:
@@ -875,3 +1187,126 @@ def test_backfill_core4_only_option_filters_dry_run(monkeypatch, capsys) -> None
     finally:
         db.close()
         engine.dispose()
+
+
+def test_prearng_429_then_200_resets_retry_index_for_five_notices(monkeypatch) -> None:
+    """막힘-풀림-막힘이 5회 반복돼도 정상 응답 뒤에 rate_limit_retry_index 가 0 으로
+    리셋되면 모든 공고를 수신한다."""
+    from types import SimpleNamespace
+
+    import httpx
+
+    import src.app.services.api_collector as collector
+
+    monkeypatch.setattr(collector, "get_service_key", lambda: "test-key")
+    clock = {"now": 0.0, "sleeps": []}
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["sleeps"].append(seconds)
+        clock["now"] += max(seconds, 0.0)
+        await real_sleep(0)
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(collector.asyncio, "sleep", fake_sleep)
+
+    call_count = 0
+
+    class _AlternatingClient:
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            nonlocal call_count
+            call_count += 1
+            request = httpx.Request("GET", url)
+            if call_count % 2 == 1:
+                return httpx.Response(
+                    429,
+                    request=request,
+                    headers={"x-ratelimit-limit": "30", "x-ratelimit-remaining": "0"},
+                    json={},
+                )
+            return httpx.Response(
+                200,
+                request=request,
+                headers={"x-ratelimit-limit": "100000", "x-ratelimit-remaining": "99845"},
+                json={
+                    "response": {
+                        "header": {"resultCode": "00"},
+                        "body": {"items": [], "totalCount": 0},
+                    }
+                },
+            )
+
+    quota_state: dict[str, Any] = {}
+    client = _AlternatingClient()
+
+    async def run() -> None:
+        for idx in range(5):
+            await collector.fetch_prearng_page(
+                client,
+                asyncio.Semaphore(1),
+                page_no=1,
+                num_of_rows=500,
+                inqry_div="2",
+                bid_ntce_no=f"R26BK964{idx:03d}",
+                quota_state=quota_state,
+            )
+
+    asyncio.run(run())
+
+    assert call_count == 10
+    assert clock["sleeps"] == [10.0] * 5
+    assert quota_state.get("exceeded") is not True
+
+
+def test_prearng_continuous_429_stops_after_about_90_seconds(monkeypatch) -> None:
+    """429 가 계속 오면 재시도 대기 10+20+30+30=90초 뒤에 멈추고 미룬 건수를 남긴다."""
+    from types import SimpleNamespace
+
+    import httpx
+
+    import src.app.services.api_collector as collector
+
+    monkeypatch.setattr(collector, "get_service_key", lambda: "test-key")
+    clock = {"now": 0.0, "sleeps": []}
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["sleeps"].append(seconds)
+        clock["now"] += max(seconds, 0.0)
+        await real_sleep(0)
+
+    monkeypatch.setattr(collector, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(collector.asyncio, "sleep", fake_sleep)
+
+    class _Always429Client:
+        async def get(self, url: str, params: dict | None = None, timeout: int | None = None):
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                429,
+                request=request,
+                headers={"x-ratelimit-limit": "30", "x-ratelimit-remaining": "0"},
+                json={},
+            )
+
+    quota_state: dict[str, Any] = {}
+    client = _Always429Client()
+
+    async def run() -> None:
+        await collector.fetch_prearng_page(
+            client,
+            asyncio.Semaphore(1),
+            page_no=1,
+            num_of_rows=500,
+            inqry_div="2",
+            bid_ntce_no="R26BK965001",
+            quota_state=quota_state,
+        )
+
+    with pytest.raises(collector.PrearngResponseError) as exc_info:
+        asyncio.run(run())
+
+    assert exc_info.value.quota_exceeded is False
+    assert exc_info.value.retryable is True
+    assert clock["sleeps"] == [10.0, 20.0, 30.0, 30.0]
+    assert clock["now"] == 90.0
+    assert quota_state["exceeded"] is True

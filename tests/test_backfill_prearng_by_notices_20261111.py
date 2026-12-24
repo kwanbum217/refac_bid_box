@@ -147,7 +147,7 @@ def test_limit_is_not_forwarded_as_page_size(monkeypatch) -> None:
 
     assert code == 0
     assert calls["stream"] == [["R1"]]
-    assert calls["kwargs"] == {}
+    assert calls["kwargs"]["min_request_interval_seconds"] == pytest.approx(0.15)
 
 
 # ============================================================================
@@ -181,7 +181,7 @@ def test_candidates_filter_range_category_and_collected(db_session) -> None:
 def test_followup_runs_once_when_rows_saved(monkeypatch, capsys) -> None:
     calls: dict[str, list[Any]] = {"stream": [], "followup": []}
 
-    async def _stream(notices, sink, num_of_rows: int = 500) -> int:
+    async def _stream(notices, sink, **kwargs: Any) -> int:
         calls["stream"].append(list(notices))
         return 3
 
@@ -209,7 +209,7 @@ def test_followup_runs_once_when_rows_saved(monkeypatch, capsys) -> None:
 def test_followup_is_skipped_when_nothing_saved(monkeypatch) -> None:
     calls: dict[str, list[int]] = {"followup": []}
 
-    async def _stream(notices, sink, num_of_rows: int = 500) -> int:
+    async def _stream(notices, sink, **kwargs: Any) -> int:
         return 0
 
     async def _followup(saved: int) -> dict[str, Any]:
@@ -237,7 +237,7 @@ def test_followup_is_skipped_when_nothing_saved(monkeypatch) -> None:
 
 
 def test_failed_notices_exit_with_code_one(monkeypatch, capsys) -> None:
-    async def _stream(notices, sink, num_of_rows: int = 500) -> int:
+    async def _stream(notices, sink, **kwargs: Any) -> int:
         raise RangeCollectionError("예비가격상세", 2, [("R2", "R2")])
 
     async def _followup(saved: int) -> dict[str, Any]:

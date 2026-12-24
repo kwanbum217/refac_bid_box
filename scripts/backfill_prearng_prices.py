@@ -139,7 +139,7 @@ async def _execute_windows(
 ) -> tuple[int, list[str]]:
     """창을 하나씩 순차 실행해 호출 상한과 속도 제한을 지킵니다.
 
-    한도 초과(HTTP 429 또는 결과코드 22) 응답을 만나면 남은 창을 호출하지
+    한도 초과(재시도 후에도 계속되는 HTTP 429 또는 결과코드 22) 응답을 만나면 남은 창을 호출하지
     않고 중단합니다. 그 밖의 실패는 해당 창만 실패로 남기고 다음 창으로
     넘어갑니다.
     """
@@ -166,7 +166,7 @@ async def _execute_windows(
             failed_months.append(month)
             if _is_quota_error(exc.failed_error_types):
                 print(
-                    f"한도 초과 응답(HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
+                    f"한도 초과 응답(재시도 후에도 HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
                     f"중단합니다(사유: {_describe_error_types(exc.failed_error_types)}). "
                     f"남은 창 {remaining_windows}개는 다음 실행에서 "
                     "이어서 받으십시오.",
@@ -182,7 +182,7 @@ async def _execute_windows(
             failed_months.append(month)
             if exc.quota_exceeded:
                 print(
-                    f"한도 초과 응답(HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
+                    f"한도 초과 응답(재시도 후에도 HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
                     f"중단합니다(사유: PrearngResponseError:{exc.result_code}). "
                     f"남은 창 {remaining_windows}개는 다음 실행에서 "
                     "이어서 받으십시오.",

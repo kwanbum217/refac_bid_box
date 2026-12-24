@@ -30,6 +30,7 @@ import httpx
 from defusedxml import ElementTree as DefusedET
 from defusedxml.common import DefusedXmlException
 
+from src.app.core import config as app_config
 from src.app.core.cache import CacheLayer
 from src.app.models.bids import extract_business_budget, normalize_bid_ntce_ord
 
@@ -924,9 +925,13 @@ PREARNG_PRICE_API_URL = (
 )
 PREARNG_PAGE_SIZE = 500
 PREARNG_RESULT_ERROR_CODES = frozenset({"06", "07"})
-# 공공데이터포털 일일 트래픽 초과(22)와 게이트웨이 429 는 재시도해도 풀리지 않아
-# 다른 수집까지 막지 않도록 해당 회차의 새 호출을 즉시 멈춥니다.
-PREARNG_QUOTA_RESULT_CODES = frozenset({"22", "429"})
+# 공공데이터포털 일일 트래픽 초과(22)는 재시도해도 풀리지 않아 해당 회차의 새
+# 호출을 즉시 멈춥니다. HTTP 429 는 작은 제한이나 머리글 누락이면 순간 제한으로
+# 보고 대기 후 재시도하며, 큰 일일 한도와 남은 횟수 0 이 함께 확인돼야 멈춥니다.
+PREARNG_QUOTA_RESULT_CODES = frozenset({"22"})
+PREARNG_RATE_LIMIT_BACKOFF_SECONDS = (10.0, 20.0, 30.0, 30.0)
+PREARNG_RATE_LIMIT_MAX_RETRIES = len(PREARNG_RATE_LIMIT_BACKOFF_SECONDS)
+PREARNG_DAILY_RATE_LIMIT_MIN = 1000
 
 
 class _PrearngBudgetExhausted(Exception):
@@ -940,6 +945,83 @@ class _PrearngQuotaStop(Exception):
 _prearng_stream_context: ContextVar[dict[str, Any] | None] = ContextVar(
     "prearng_stream_context", default=None
 )
+
+
+def _prearng_remaining_quota(resp: httpx.Response) -> int | None:
+    """응답의 남은 호출 횟수 머리글을 정수로 읽습니다. 없으면 None 입니다."""
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("x-ratelimit-remaining")
+    if raw is None:
+        return None
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return None
+
+
+def _prearng_daily_quota_exhausted(resp: httpx.Response) -> bool:
+    """큰 일일 한도와 남은 횟수 0 이 모두 확인될 때만 일일 한도로 봅니다."""
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return False
+    try:
+        limit = int(str(headers.get("x-ratelimit-limit", "")).strip())
+    except ValueError:
+        return False
+    return limit >= PREARNG_DAILY_RATE_LIMIT_MIN and _prearng_remaining_quota(resp) == 0
+
+
+def _prearng_request_state(quota_state: dict[str, Any] | None) -> dict[str, Any]:
+    """요청 간격과 429 공유 대기 상태를 담을 dict 를 준비합니다."""
+    state = quota_state if quota_state is not None else {}
+    state.setdefault("min_request_interval_seconds", 0.0)
+    state.setdefault("pace_next", 0.0)
+    state.setdefault("rate_limit_retry_index", 0)
+    if "pace_lock" not in state:
+        state["pace_lock"] = asyncio.Lock()
+    return state
+
+
+async def _prearng_schedule_rate_limit_pause(state: dict[str, Any]) -> float:
+    """동시에 온 429 는 기존 공통 대기를 공유하고, 새 대기는 한 번만 늘립니다."""
+    async with state["pace_lock"]:
+        now = time.monotonic()
+        pause_until = float(state.get("pause_until") or 0.0)
+        if pause_until > now:
+            return pause_until - now
+        retry_index = int(state.get("rate_limit_retry_index") or 0)
+        if retry_index >= len(PREARNG_RATE_LIMIT_BACKOFF_SECONDS):
+            return 0.0
+        delay = PREARNG_RATE_LIMIT_BACKOFF_SECONDS[retry_index]
+        state["rate_limit_retry_index"] = retry_index + 1
+        state["pause_until"] = now + delay
+        return delay
+
+
+async def _prearng_wait_request_slot(state: dict[str, Any], deadline: float | None) -> None:
+    """최소 간격과 429 공유 대기가 끝난 뒤에만 다음 요청을 시작합니다."""
+    interval = max(0.0, float(state.get("min_request_interval_seconds") or 0.0))
+    async with state["pace_lock"]:
+        while True:
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                raise _PrearngBudgetExhausted()
+            pause_until = float(state.get("pause_until") or 0.0)
+            pace_next = float(state.get("pace_next") or 0.0) if interval > 0 else 0.0
+            target = max(pause_until, pace_next)
+            if target <= now:
+                if interval > 0:
+                    state["pace_next"] = now + interval
+                return
+            wait = target - now
+            if deadline is not None:
+                remaining = deadline - now
+                if remaining <= 0:
+                    raise _PrearngBudgetExhausted()
+                wait = min(wait, remaining)
+            await asyncio.sleep(wait)
 
 
 # 정상 응답인데 행이 0건이던 공고를 이 기간 동안 후보에서 뺍니다. 나라장터
@@ -989,9 +1071,14 @@ class PrearngResponseError(RuntimeError):
     창 단위 실패 원장으로 곧바로 기록됩니다.
     """
 
-    def __init__(self, result_code: str, message: str) -> None:
+    def __init__(
+        self, result_code: str, message: str, *, quota_exceeded: bool | None = None
+    ) -> None:
         self.result_code = result_code
         self.message = message
+        self._quota_exceeded = (
+            result_code in PREARNG_QUOTA_RESULT_CODES if quota_exceeded is None else quota_exceeded
+        )
         super().__init__(f"예비가격상세 API 오류 [{result_code}]: {mask_credentials(message)}")
 
     @property
@@ -1001,8 +1088,8 @@ class PrearngResponseError(RuntimeError):
 
     @property
     def quota_exceeded(self) -> bool:
-        """일일 호출 한도 초과 응답인지 확인합니다."""
-        return self.result_code in PREARNG_QUOTA_RESULT_CODES
+        """명시적인 일일 호출 한도 초과인지 확인합니다."""
+        return self._quota_exceeded
 
 
 def _prearng_text(item: dict[str, Any], key: str) -> str | None:
@@ -1237,22 +1324,54 @@ async def fetch_prearng_page(
     if bid_ntce_no is not None:
         params["bidNtceNo"] = bid_ntce_no
 
+    state = _prearng_request_state(quota_state)
     async with sem:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise _PrearngBudgetExhausted()
-        if quota_state is not None and quota_state.get("exceeded"):
-            raise _PrearngQuotaStop()
-        try:
-            resp = await _make_request_with_retry(
-                client, PREARNG_PRICE_API_URL, params, retry_429=False
-            )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 429:
-                if quota_state is not None:
-                    quota_state["exceeded"] = True
-                    quota_state["code"] = "429"
-                raise PrearngResponseError("429", "HTTP 429 요청 한도 초과") from exc
-            raise
+        rate_limit_retries = 0
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _PrearngBudgetExhausted()
+            if state.get("exceeded"):
+                raise _PrearngQuotaStop()
+            await _prearng_wait_request_slot(state, deadline)
+            if state.get("exceeded"):
+                raise _PrearngQuotaStop()
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _PrearngBudgetExhausted()
+            try:
+                resp = await _make_request_with_retry(
+                    client, PREARNG_PRICE_API_URL, params, retry_429=False
+                )
+                state["rate_limit_retry_index"] = 0
+                break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 429:
+                    raise
+                _count_rate_limited()
+                if _prearng_daily_quota_exhausted(exc.response):
+                    state["exceeded"] = True
+                    state["code"] = "429"
+                    raise PrearngResponseError(
+                        "429", "HTTP 429 일일 호출 한도 소진", quota_exceeded=True
+                    ) from exc
+                if rate_limit_retries < PREARNG_RATE_LIMIT_MAX_RETRIES:
+                    delay = await _prearng_schedule_rate_limit_pause(state)
+                    if delay > 0:
+                        rate_limit_retries += 1
+                        logger.warning(
+                            "예비가격상세 HTTP 429 순간 제한. %.1f초 뒤 재시도 (%d/%d)",
+                            delay,
+                            rate_limit_retries,
+                            PREARNG_RATE_LIMIT_MAX_RETRIES,
+                        )
+                        continue
+                state["exceeded"] = True
+                state["code"] = "429"
+                raise PrearngResponseError(
+                    "429", "HTTP 429 요청 제한(재시도 후에도 지속)", quota_exceeded=False
+                ) from exc
+    if _prearng_daily_quota_exhausted(resp):
+        state["exceeded"] = True
+        state["code"] = "429"
     try:
         payload = resp.json()
     except ValueError as exc:
@@ -1410,7 +1529,7 @@ async def stream_servc_prearng_by_notices(
     sink: Callable[[list[dict[str, Any]]], Any],
     num_of_rows: int = PREARNG_PAGE_SIZE,
     *,
-    min_request_interval_seconds: float = 0.0,
+    min_request_interval_seconds: float | None = None,
     budget_seconds: float | None = None,
     deferred_out: list[str] | None = None,
     deferred_reasons_out: dict[str, str] | None = None,
@@ -1420,19 +1539,26 @@ async def stream_servc_prearng_by_notices(
     일일 증분 경로입니다. 실패한 공고번호는 `RangeCollectionError.failed_ranges`
     에 (공고번호, 공고번호) 쌍으로 남겨 수동 재수집 근거로 삼습니다.
     min_request_interval_seconds 가 양수면 요청 시작 사이 최소 간격을 지켜
-    나라장터 호출 속도를 제한합니다. budget_seconds 를 넘기면 그 시각 전에 새
-    요청을 멈추고 못 부른 공고를 `deferred_out`·`deferred_reasons_out` 에
-    남깁니다. 일일 트래픽 한도 응답을 만나면 즉시 남은 호출을 멈춥니다.
+    나라장터 호출 속도를 제한합니다. 지정하지 않으면
+    PREARNG_REQUEST_INTERVAL_SECONDS(기본 0.15초)를 씁니다. budget_seconds 를
+    넘기면 그 시각 전에 새 요청을 멈추고 못 부른 공고를 `deferred_out`·
+    `deferred_reasons_out` 에 남깁니다. 일일 트래픽 한도 응답(22 또는 한도 소진
+    머리글)을 만나면 즉시 남은 호출을 멈춥니다. 순간 제한 429 는 제한 횟수만큼
+    지연 후 재시도하며 지속되면 해당 공고만 실패로 기록합니다.
     """
     notice_list = [str(notice).strip() for notice in notices if str(notice).strip()]
     if not notice_list:
         return 0
 
+    if min_request_interval_seconds is None:
+        min_request_interval_seconds = app_config.PREARNG_REQUEST_INTERVAL_SECONDS
     sem = asyncio.Semaphore(MAX_CONCURRENT)
     sink_lock = asyncio.Lock()
-    pace_lock = asyncio.Lock()
-    pace_next = 0.0
-    quota_state: dict[str, Any] = {}
+    quota_state: dict[str, Any] = {
+        "min_request_interval_seconds": max(0.0, float(min_request_interval_seconds)),
+        "pace_lock": asyncio.Lock(),
+        "pace_next": 0.0,
+    }
     deadline = time.monotonic() + budget_seconds if budget_seconds is not None else None
     total = 0
 
@@ -1444,22 +1570,10 @@ async def stream_servc_prearng_by_notices(
 
     async with httpx.AsyncClient() as client:
 
-        async def _pace() -> None:
-            nonlocal pace_next
-            if min_request_interval_seconds <= 0:
-                return
-            async with pace_lock:
-                now = time.monotonic()
-                wait = pace_next - now
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                pace_next = time.monotonic() + min_request_interval_seconds
-
         async def _one(bid_ntce_no: str) -> int:
             try:
                 if quota_state.get("exceeded"):
                     raise _PrearngQuotaStop()
-                await _pace()
                 rows = await _fetch_prearng_notice(
                     client,
                     sem,
@@ -1473,10 +1587,11 @@ async def stream_servc_prearng_by_notices(
                 _defer(bid_ntce_no, "quota_limit")
                 return 0
             except PrearngResponseError as exc:
-                if exc.quota_exceeded:
+                if exc.quota_exceeded or exc.result_code == "429":
                     quota_state["exceeded"] = True
                     quota_state["code"] = exc.result_code
-                    _defer(bid_ntce_no, "quota_limit")
+                    reason = "quota_limit" if exc.quota_exceeded else "rate_limit_exhausted"
+                    _defer(bid_ntce_no, reason)
                     return 0
                 raise
             if not rows:
