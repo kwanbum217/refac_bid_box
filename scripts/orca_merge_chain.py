@@ -178,6 +178,17 @@ def _git(
     return _run(["git", "-C", str(repo), *args], env_extra=env_extra)
 
 
+def _make_temp_dir(prefix: str) -> Path:
+    """병합 시험용 임시 폴더를 사용자 캐시 폴더 아래에 만듭니다.
+
+    macOS 는 매일 새벽 $TMPDIR 에서 오래된 날짜의 파일을 지웁니다. uv 가 설치한
+    파일은 옛 날짜를 유지해 시험 도중 .venv 일부가 사라질 수 있습니다.
+    """
+    parent = Path.home() / ".cache" / "refac_bid_box" / "merge-trees"
+    parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
 def parse_branches(raw_values: list[str]) -> list[str]:
     branches: list[str] = []
     for value in raw_values:
@@ -707,7 +718,7 @@ def _prepare_merge_result_worktree(repo: Path, base: str, branch: str) -> Path:
     같아도 HEAD 이력에 base 의 최신 커밋이 없어, base 쪽 문서가 가리키는 커밋을
     찾지 못한 검증기가 실패합니다(2026-12-21 source_commit 사례).
     """
-    tmp_root = Path(tempfile.mkdtemp(prefix="orca-merge-tree-"))
+    tmp_root = _make_temp_dir("orca-merge-tree-")
     target = tmp_root / "wt"
     add = _git(repo, "worktree", "add", "--detach", str(target), base)
     if add.returncode != 0:
@@ -1462,7 +1473,7 @@ def _simulate_batch_attempt(
     base_ts: int,
     branch_infos: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    tmp_root = Path(tempfile.mkdtemp(prefix="orca-batch-merge-"))
+    tmp_root = _make_temp_dir("orca-batch-merge-")
     wt = tmp_root / "wt"
     add = _git(repo, "worktree", "add", "--detach", str(wt), base_head)
     if add.returncode != 0:
