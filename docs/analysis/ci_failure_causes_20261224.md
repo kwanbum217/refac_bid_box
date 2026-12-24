@@ -34,13 +34,20 @@
 
 ### 1.3 로컬 Docker 검증 결과
 
-2026-12-24 에 Ubuntu 24.04 컨테이너(Docker Desktop arm64, Python 3.11, 의존성은 `uv sync --no-group lint`)에서
-워크플로와 같은 절차를 실제로 실행했습니다.
+2026-12-24 에 Ubuntu 24.04 컨테이너(Docker Desktop arm64 및 Rosetta x86_64, Python 3.11.18,
+`uv sync --no-group lint`, 저장소와 분리된 `.git` 사본)에서 워크플로와 같은 절차를 실행했습니다.
 
-- `apt-get install faketime` 후 `faketime --exclude-monotonic -f '+30d'` 의 벽시계 이동은 `2592000`초(30일)였습니다.
-- `time.sleep(0.050)` 는 시계 이동 상태에서도 약 `0.050`초 만에 끝났고 단조 시계 경과는 5초 미만이었습니다.
-- `uv run pytest tests/ -q -m 'not data_assets' --ignore=tests/e2e` 결과는 `16096 passed, 105 skipped, 2 xfailed, 32 failed`(종료 코드 1)였습니다.
-- 실패 32건에는 컨테이너에 작업 트리의 `.git` 메타데이터를 넣지 않아 생긴 git 의존 실패와 `faketime` 과 파일 시각(`os.utime`)의 상호작용으로 생긴 실패가 섞여 있습니다. 날짜 전진 작업은 종료 코드 1을 그대로 드러내 미래 깨짐을 알리는 신호로 쓰며, `continue-on-error` 로 숨기지 않습니다.
+- `faketime -m --exclude-monotonic -f '+30d'` 의 벽시계 이동은 `2592000`초(30일)였고 단조 시계는 보존됐습니다.
+- 같은 py3.11 에서 `NO_FAKE_STAT` 없이 `os.utime`/`copy2` 로 고정한 mtime 을 쓰면 stat 결과가 `+2592000`초 이동해 대표 6개 파일 81개 시험 중 9건이 실패했습니다. `NO_FAKE_STAT=1` 에서는 고정 epoch(`1000000000`), 상대 mtime age(`3600`초), `os.utime`·`shutil.copy2` 가 모두 보존돼 81개 시험이 0건 실패했습니다.
+- Python 3.11 standalone 의 `time.sleep` 은 `faketime` 아래에서 `OSError EINVAL` 을 내므로 venv site-packages 에 `.pth` 로 `select` 기반 shim 을 설치했습니다. `PYTHONPATH` 의 `sitecustomize.py` 방식은 하위 프로세스 `PYTHONPATH` 맨 앞에 자기 `sitecustomize` 를 끼우는 시험이 shim 을 가려 `tests/test_refresh_index_memory_20261224.py::test_cli_sigterm_handler_cleans_up_inflight_rebuild` 가 깨집니다. `.pth` 는 site 초기화 때 실행돼 가려지지 않습니다.
+- `faketime -m`(README 의 pthread 동기화 `libfaketimeMT.so.1`)을 씁니다. 기본 `libfaketime.so.1` 은 시간 캐시 접근이 pthread 동기화되지 않는다고 README 가 경고합니다.
+- 독립 `.git` 사본에서 3묶음으로 전량 시험을 실행했을 때 미래 시계(+30일, 2027-01-23)에서 실제로 실패한 날짜 의존 시험은 7건입니다.
+  1. `tests/test_copilot_usage_wiring_20261201.py` 3건: 2026-12 기간으로 고정한 사용량과 현재 월(2027-01)이 달라져 월간 사용량이 리셋됩니다.
+  2. `tests/test_copilot_credit_wiring_20261203.py` 3건: 같은 고정 기간 사용량 때문에 크레딧/이용권 소진 조건이 성립하지 않습니다.
+  3. `tests/test_backend_rest_fixes.py::test_bid_ntce_dt_feeds_time_features`: 현재 월(1월)과 `2024-01-02` 의 월이 같아져 `month` 특징이 달라져야 한다는 가정이 깨집니다(1월에 재현).
+- 같은 사본에서 로컬 컨테이너 한정 현상도 확인했습니다. `/.dockerenv` 가 있어 `test_meili_ranking_rules_20261124.py` 가 호스트 부하 측정을 거부했고(파일 제거 시 통과), `faketime` 아래 xdist worker 세그폴트 2건은 해당 시험을 단독 재실행하면 통과했습니다. 나머지 비-날짜 실패는 없었습니다.
+- 기존 32건은 `.git` 메타데이터가 없는 사본에서 `NO_FAKE_STAT` 없이 돌린 기록입니다. 이번에 확인한 재현 가능한 실패는 `utime` 상호작용 9건과 미래 날짜 결함 7건으로 합계 16건이며, 나머지 16건은 독립 `.git` 사본에서 재현되지 않았습니다.
+- 날짜 전진 작업은 종료 코드 1을 그대로 드러내 미래 깨짐을 알리는 신호로 쓰며 `continue-on-error` 로 숨기지 않습니다.
 
 ### 1.4 이번 변경으로 막은 지점
 

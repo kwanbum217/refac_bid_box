@@ -205,6 +205,56 @@ def _check_status(runner: object) -> tuple[int, str]:
     )
 
 
+def test_clock_forward_full_suite_uses_multithreaded_libfaketime() -> None:
+    workflow = _load_yaml(CLOCK_FORWARD_WORKFLOW)
+    job = next(iter(workflow["jobs"].values()))
+    run_step = next(
+        step for step in job["steps"] if step.get("name") == "Run full pytest 30 days ahead"
+    )
+    run = run_step["run"]
+    assert "faketime -m --exclude-monotonic -f '+30d' uv run pytest tests/ -q" in run
+    assert "faketime --exclude-monotonic" not in run
+
+
+def test_clock_forward_sleep_shim_is_not_shadowed_by_test_sitecustomize() -> None:
+    workflow = _load_yaml(CLOCK_FORWARD_WORKFLOW)
+    job = next(iter(workflow["jobs"].values()))
+    shim_step = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Install real-relative sleep shim for faketime"
+    )
+    shim_run = shim_step["run"]
+    assert ".pth" in shim_run
+    assert "site.getsitepackages()" in shim_run
+    assert "faketime_sleep_shim" in shim_run
+    assert "sitecustomize" not in shim_run
+    assert "GITHUB_ENV" not in shim_run
+
+
+def test_clock_forward_disables_file_stat_faking_and_keeps_clock_shift() -> None:
+    workflow = _load_yaml(CLOCK_FORWARD_WORKFLOW)
+    job = next(iter(workflow["jobs"].values()))
+    env = job.get("env", {})
+    assert str(env.get("NO_FAKE_STAT")) == "1"
+
+    steps = job["steps"]
+    verify_step = next(
+        step for step in steps if step.get("name") == "Verify clock shift and monotonic clock"
+    )
+    verify_run = verify_step["run"]
+    assert "faketime -m --exclude-monotonic -f '+30d'" in verify_run
+    assert "faketime --exclude-monotonic" not in verify_run
+    assert "os.utime" in verify_run
+    assert "shutil.copy2" in verify_run
+    assert "1_000_000_000" in verify_run
+    assert "os.stat" in verify_run
+    assert "REAL_EPOCH" in verify_run
+    assert "29 * 86400" in verify_run
+    assert "31 * 86400" in verify_run
+    assert "time.time()" in verify_run
+
+
 def test_main_status_gate_ignores_cancelled_only_jobs_with_output() -> None:
     runner = _status_runner(
         jobs=[

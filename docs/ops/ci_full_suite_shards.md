@@ -115,22 +115,28 @@ in-memory with coverage)`, `--cov-fail-under=80`, 파일별 커버리지 게이�
 기록되지만 병합 조건은 아닙니다.
 
 `.github/workflows/clock-forward-daily.yml` 은 ubuntu 러너에서 의존성을 설치한 뒤
-apt 패키지 `faketime` 을 설치하고, `faketime --exclude-monotonic -f '+30d'` 로
+apt 패키지 `faketime` 을 설치하고, `faketime -m --exclude-monotonic -f '+30d'` 로
 UTC 벽시계만 30일 앞당겨 `uv run pytest tests/ -q -m 'not data_assets'
 --ignore=tests/e2e` 전량 시험을 실행합니다. 단조 시계는 `--exclude-monotonic` 과
 `FAKETIME_DONT_FAKE_MONOTONIC=1` 로 바꾸지 않습니다. Ubuntu 24.04 의 libfaketime
-0.9.10 은 단조 시계를 보존해도 `clock_nanosleep(TIMER_ABSTIME)` 에서 음수 시각을
-넘겨 Python `time.sleep` 을 `EINVAL` 로 실패시키므로, 워크플로가 상대 대기
-`select` 로 `time.sleep` 만 우회하는 `sitecustomize.py` 를 `RUNNER_TEMP` 에 만들어
-`PYTHONPATH` 앞에 둡니다. 새 Python 라이브러리는 추가하지 않습니다.
+0.9.10 은 파일 stat 계열에도 +30일을 적용해 `os.utime`/`shutil.copy2` 로 고정한
+mtime 시험이 날짜 결함 없이 실패하므로 `NO_FAKE_STAT=1` 로 파일 시각 가짜 처리만
+끄고 벽시계 이동은 유지합니다. 또한 단조 시계를 보존해도
+`clock_nanosleep(TIMER_ABSTIME)` 에서 음수 시각을 넘겨 Python `time.sleep` 을
+`EINVAL` 로 실패시키므로, 워크플로가 상대 대기 `select` 로 `time.sleep` 만 우회하는
+shim 을 `RUNNER_TEMP` 에 만들고 venv site-packages 의 `.pth` 로 불러옵니다.
+`PYTHONPATH` 의 `sitecustomize.py` 는 시험이 하위 프로세스 `PYTHONPATH` 맨 앞에 자기
+`sitecustomize` 를 끼우면 가려지므로 쓰지 않습니다. `-m` 은 README 가 pthread 동기화를
+위해 제공하는 `libfaketimeMT.so.1` 을 선택합니다. 새 Python 라이브러리는 추가하지
+않습니다. `Verify clock shift and monotonic clock` 단계가 벽시계 이동, 실제 단조 경과,
+고정 mtime/`copy2`/상대 age 보존을 함께 검증합니다.
 
-로컬 Docker 검증(2026-12-24, Ubuntu 24.04 arm64, Python 3.11)에서
-`faketime --exclude-monotonic -f '+30d'` 의 이동은 `2592000`초였고
-`time.sleep(0.050)` 는 약 `0.050`초, 단조 경과는 5초 미만이었습니다. 같은 컨테이너의
-전량 시험은 `16096 passed, 105 skipped, 2 xfailed, 32 failed`(종료 코드 1)였으며,
-`.git` 메타데이터가 없는 복사본이라 생긴 git 의존 실패와 `faketime` 과 `os.utime`
-파일 시각의 상호작용이 섞여 있습니다. 날짜 전진 작업은 이 실패를 숨기지 않고 미래
-깨짐 신호로 보고합니다.
+로컬 Docker 검증(2026-12-24, Ubuntu 24.04 arm64·Rosetta x86_64, Python 3.11.18, 독립
+`.git` 사본)에서 `NO_FAKE_STAT=1` 로 대표 6개 파일 81개 시험의 utime 실패 9건이 0건이
+됐고, 전량 시험을 미래 시계로 돌려 7건의 실제 날짜 결함(고정 2026-12 기간 사용량 시험
+6건과 1월에 깨지는 `month` 특징 시험 1건)을 분류했습니다. 세부 결과와 기존 32건 분류는
+`docs/analysis/ci_failure_causes_20261224.md` 1.3절에 기록했습니다. 날짜 전진 작업은
+이 실패를 숨기지 않고 미래 깨짐 신호로 보고합니다.
 
 macOS 일일 시험과 날짜 전진 시험은 **자동 재시도하지 않습니다.** GitHub Actions 는
 "러너를 배정받지 못해 취소된 작업"만 골라 같은 워크플로 안에서 재실행하는 공식
