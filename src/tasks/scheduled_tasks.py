@@ -92,7 +92,13 @@ from src.tasks.notifier import (
     notify_schedule_catchup_failure,
     notify_task_failure,
 )
-from src.tasks.retrain_task import TRAINED_RETRAIN_STATUSES, run_retrain_pipeline_task
+from src.tasks.retrain_task import (
+    DRIFT_RETRAIN_MAX_RETRIES,
+    DRIFT_RETRAIN_RETRY_DELAY_SECONDS,
+    MEMORY_REASON_LOW,
+    TRAINED_RETRAIN_STATUSES,
+    run_retrain_pipeline_task,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1126,6 +1132,7 @@ async def run_retrain_category_fanout(
     log_label: str,
     notify_title: str,
     skip_freshness_check: bool = False,
+    retry_attempt: int | None = None,
 ) -> dict[str, Any]:
     """카테고리별 재학습 fan-out. 주간 크론과 수동 재학습이 함께 씁니다.
 
@@ -1179,6 +1186,8 @@ async def run_retrain_category_fanout(
                     }
                     if skip_freshness_check:
                         pipeline_kwargs["skip_freshness_check"] = True
+                    if retry_attempt is not None:
+                        pipeline_kwargs["retry_attempt"] = retry_attempt
                     cat_result = await run_retrain_pipeline_task(ctx, **pipeline_kwargs)
                     results[category] = cat_result
                 except Exception as exc:
@@ -1345,10 +1354,81 @@ async def _request_drift_retrain(
     }
 
 
+def _drift_memory_skipped_categories(outcome: dict[str, Any]) -> list[str]:
+    categories = outcome.get("categories") if isinstance(outcome, dict) else None
+    if isinstance(categories, dict):
+        return [
+            category
+            for category, result in categories.items()
+            if isinstance(result, dict)
+            and result.get("status") == "skipped"
+            and result.get("reason") == MEMORY_REASON_LOW
+        ]
+    if (
+        isinstance(outcome, dict)
+        and outcome.get("status") == "skipped"
+        and outcome.get("reason") == MEMORY_REASON_LOW
+    ):
+        category = outcome.get("category")
+        return [category] if isinstance(category, str) and category else []
+    return []
+
+
+async def _schedule_drift_retrain_retries(
+    ctx: dict[str, Any],
+    outcome: dict[str, Any],
+    retry_count: int,
+) -> None:
+    if retry_count >= DRIFT_RETRAIN_MAX_RETRIES:
+        return
+    categories = _drift_memory_skipped_categories(outcome)
+    if not categories:
+        return
+    next_retry = retry_count + 1
+    redis = ctx.get("redis") if isinstance(ctx, dict) else None
+    enqueue_job = getattr(redis, "enqueue_job", None)
+    if redis is None or not callable(enqueue_job):
+        logger.warning(
+            "드리프트 재학습 재시도(%d/%d) 적재를 건너뜁니다: arq Redis 를 쓸 수 없습니다 (카테고리 %s).",
+            next_retry,
+            DRIFT_RETRAIN_MAX_RETRIES,
+            categories,
+        )
+        return
+    for category in categories:
+        job_id = f"{DRIFT_RETRAIN_JOB_ID_PREFIX}:{category}:retry:{next_retry}"
+        try:
+            job = await enqueue_job(
+                DRIFT_RETRAIN_JOB_NAME,
+                category,
+                next_retry,
+                _job_id=job_id,
+                _defer_by=timedelta(seconds=DRIFT_RETRAIN_RETRY_DELAY_SECONDS),
+            )
+        except Exception as exc:
+            logger.warning(
+                "카테고리 %s 드리프트 재학습 재시도(%d/%d) 큐 적재 실패: %s",
+                category,
+                next_retry,
+                DRIFT_RETRAIN_MAX_RETRIES,
+                exc,
+            )
+            continue
+        if job is None:
+            logger.warning(
+                "카테고리 %s 드리프트 재학습 재시도(%d/%d) 큐 적재가 거절되었습니다 (job_id=%s).",
+                category,
+                next_retry,
+                DRIFT_RETRAIN_MAX_RETRIES,
+                job_id,
+            )
+
+
 @traced_worker_task
 async def drift_retrain_task(
     ctx: dict[str, Any],
     category: str | None = None,
+    retry_count: int = 0,
 ) -> dict[str, Any]:
     """드리프트 감지로 큐에 요청된 재학습을 실행합니다.
 
@@ -1377,13 +1457,17 @@ async def drift_retrain_task(
                 "category": category,
                 **recent,
             }
-    return await run_retrain_category_fanout(
+    count = max(int(retry_count or 0), 0)
+    outcome = await run_retrain_category_fanout(
         ctx,
         trigger_source="drift_monitor_request",
         guard_name="drift_retrain_task",
         log_label="드리프트 감지 재학습",
         notify_title="드리프트 감지 재학습",
+        retry_attempt=count,
     )
+    await _schedule_drift_retrain_retries(ctx, outcome, count)
+    return outcome
 
 
 def summarize_retrain_outcome(outcome: dict[str, Any]) -> str:
@@ -1999,7 +2083,7 @@ WEEKLY_RETRAIN_CATCHUP_JOB_ID = "weekly-retrain-catchup-startup"
 DRIFT_RETRAIN_JOB_NAME = "drift_retrain_task"
 DRIFT_RETRAIN_JOB_ID_PREFIX = "drift-retrain-request"
 DRIFT_RETRAIN_REQUEST_KEY_PREFIX = "bidbox:schedule:drift_retrain_request"
-DRIFT_RETRAIN_REQUEST_DEDUPE_TTL_SECONDS = 24 * 60 * 60
+DRIFT_RETRAIN_REQUEST_DEDUPE_TTL_SECONDS = 20 * 60 * 60
 
 # 다음 주간 슬롯이 잡 타임아웃 이내로 임박하면 따라잡기는 크론에 양보합니다.
 WEEKLY_RETRAIN_YIELD_BEFORE_SLOT_SECONDS = WEEKLY_RETRAIN_JOB_TIMEOUT_SECONDS
