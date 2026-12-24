@@ -52,6 +52,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 # 운영 조정값과는 관리 주기가 다릅니다).
 RESULT_COLLECTION_STALE_DAYS = int(os.getenv("RESULT_COLLECTION_STALE_DAYS", "3"))
 
+# 챗봇 정형 통계 질의에 거는 MySQL 서버 실행 상한(밀리초)입니다. 한 질의가 DB 를
+# 오래 붙잡지 않도록 SELECT 에 MAX_EXECUTION_TIME 힌트로 전달합니다. 0 이하면
+# 상한을 걸지 않습니다. 야간 예열은 한 번에 넓은 구간을 집계하므로 별도 상한을
+# 씁니다. 두 값 모두 운영 환경변수로 조정하는 값이라 Settings 필드로 두지 않습니다.
+RAG_STATS_QUERY_MAX_EXECUTION_TIME_MS = int(
+    os.getenv("RAG_STATS_QUERY_MAX_EXECUTION_TIME_MS", "60000")
+)
+RAG_STATS_WARM_MAX_EXECUTION_TIME_MS = int(
+    os.getenv("RAG_STATS_WARM_MAX_EXECUTION_TIME_MS", "300000")
+)
+
 # 프로젝트 루트 기준으로 해석해야 하는 경로 설정 필드입니다.
 _PROJECT_PATH_FIELDS = (
     "CHROMA_DB_PATH",

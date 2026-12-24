@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import Boolean, and_, false, not_, or_
+from sqlalchemy import Boolean, and_, case, false, not_, or_
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import literal_column
 from sqlalchemy.sql.elements import ColumnElement
@@ -307,10 +307,15 @@ def _title_noise_clause(column: Any, label: str) -> Any:
     clauses: list[Any] = []
     embedded_terms = _sorted_embedded_terms(label)
     if embedded_terms:
+        # 내장 낱말이 전혀 없는 제목은 재귀 CTE 를 계산하지 않도록 CASE 로 먼저
+        # 거릅니다. 결과 집합은 기존 AND 조건과 같고, 잡음 판정 비용만 줄입니다.
         clauses.append(
-            and_(
-                or_(*[column.contains(term, autoescape=True) for term in embedded_terms]),
-                not_(_embedded_clean_keyword_expr(column, label)),
+            case(
+                (
+                    or_(*[column.contains(term, autoescape=True) for term in embedded_terms]),
+                    not_(_embedded_clean_keyword_expr(column, label)),
+                ),
+                else_=false(),
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})

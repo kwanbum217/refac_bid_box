@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,6 +18,51 @@ router = APIRouter(prefix="/health", tags=["Health"])
 
 CHECK_TIMEOUT_SECONDS = 2.0
 WARMUP_TIMEOUT_SECONDS = 300.0
+# 실행 중인 확인을 추적해 타임아웃 뒤에도 끝나지 않은 확인을 같은 이름으로
+# 다시 띄우지 않습니다. 의존성 하나가 막히면 요청마다 스레드가 쌓이던 문제입니다.
+_inflight_checks: dict[tuple[str, Callable[..., Any]], threading.Thread] = {}
+_inflight_lock = threading.Lock()
+_ORIGINAL_TO_THREAD = asyncio.to_thread
+
+
+def _start_daemon_check(name: str, check: Callable[[], Any]) -> asyncio.Future | None:
+    """같은 확인이 아직 살아 있으면 None, 아니면 데몬 스레드를 띄워 Future 를 돌려줍니다."""
+    key = (name, check)
+    loop = asyncio.get_running_loop()
+    with _inflight_lock:
+        previous = _inflight_checks.get(key)
+        if previous is not None and previous.is_alive():
+            return None
+        future: asyncio.Future = loop.create_future()
+
+        def worker() -> None:
+            outcome: Any = None
+            error: BaseException | None = None
+            try:
+                outcome = check()
+            except Exception as exc:
+                error = exc
+            try:
+
+                def resolve() -> None:
+                    if future.done():
+                        return
+                    if error is not None:
+                        future.set_exception(error)
+                    else:
+                        future.set_result(outcome)
+
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(resolve)
+            finally:
+                with _inflight_lock:
+                    if _inflight_checks.get(key) is threading.current_thread():
+                        _inflight_checks.pop(key, None)
+
+        thread = threading.Thread(target=worker, name=f"health-check-{name}", daemon=True)
+        _inflight_checks[key] = thread
+        thread.start()
+        return future
 
 
 def _check_mysql() -> None:
@@ -286,21 +333,89 @@ def _determine_readiness_status(
 
 async def _run_check(name: str, check: Callable[[], None]) -> tuple[str, dict[str, Any]]:
     started_at = time.perf_counter()
-    try:
-        await asyncio.wait_for(
-            asyncio.to_thread(check),
-            timeout=CHECK_TIMEOUT_SECONDS,
-        )
-    except TimeoutError as exc:
-        logger.warning("헬스체크 시간 초과: %s", name)
-        result = {"ok": False, "detail": _safe_failure_detail(exc)}
-    except Exception as exc:
-        logger.exception("헬스체크 실패: %s", name)
-        result = {"ok": False, "detail": _safe_failure_detail(exc)}
+    if asyncio.to_thread is not _ORIGINAL_TO_THREAD:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(check), timeout=CHECK_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            logger.warning("헬스체크 시간 초과: %s", name)
+            result = {"ok": False, "detail": _safe_failure_detail(exc)}
+        except Exception as exc:
+            logger.exception("헬스체크 실패: %s", name)
+            result = {"ok": False, "detail": _safe_failure_detail(exc)}
+        else:
+            result = {"ok": True, "detail": None}
+        result["latency_ms"] = round((time.perf_counter() - started_at) * 1000, 3)
+        return name, result
+    future = _start_daemon_check(name, check)
+    if future is None:
+        logger.warning("헬스체크가 이전 실행에서 아직 끝나지 않았습니다: %s", name)
+        result = {"ok": False, "detail": _safe_failure_detail(TimeoutError())}
     else:
-        result = {"ok": True, "detail": None}
+        try:
+            await asyncio.wait_for(future, timeout=CHECK_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            logger.warning("헬스체크 시간 초과: %s", name)
+            result = {"ok": False, "detail": _safe_failure_detail(exc)}
+        except Exception as exc:
+            logger.exception("헬스체크 실패: %s", name)
+            result = {"ok": False, "detail": _safe_failure_detail(exc)}
+        else:
+            result = {"ok": True, "detail": None}
     result["latency_ms"] = round((time.perf_counter() - started_at) * 1000, 3)
     return name, result
+
+
+async def _run_llm_check() -> dict[str, Any]:
+    """LLM 확인에도 시간 제한을 걸고, 끝나지 않은 이전 확인은 다시 띄우지 않습니다."""
+    started_at = time.perf_counter()
+    if asyncio.to_thread is not _ORIGINAL_TO_THREAD:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_check_llm), timeout=CHECK_TIMEOUT_SECONDS
+            )
+        except TimeoutError as exc:
+            logger.warning("LLM 헬스체크 시간 초과")
+            return {
+                "ok": False,
+                "provider": getattr(settings, "LLM_PROVIDER", "unknown"),
+                "detail": _safe_failure_detail(exc),
+                "latency_ms": round((time.perf_counter() - started_at) * 1000, 3),
+            }
+    future = _start_daemon_check("llm", _check_llm)
+    if future is None:
+        logger.warning("LLM 헬스체크가 이전 실행에서 아직 끝나지 않았습니다")
+        return {
+            "ok": False,
+            "provider": getattr(settings, "LLM_PROVIDER", "unknown"),
+            "detail": _safe_failure_detail(TimeoutError()),
+            "latency_ms": round((time.perf_counter() - started_at) * 1000, 3),
+        }
+    try:
+        result = await asyncio.wait_for(future, timeout=CHECK_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        logger.warning("LLM 헬스체크 시간 초과")
+        return {
+            "ok": False,
+            "provider": getattr(settings, "LLM_PROVIDER", "unknown"),
+            "detail": _safe_failure_detail(exc),
+            "latency_ms": round((time.perf_counter() - started_at) * 1000, 3),
+        }
+    except Exception as exc:
+        logger.warning("LLM 헬스체크 실패: %s", exc)
+        return {
+            "ok": False,
+            "provider": getattr(settings, "LLM_PROVIDER", "unknown"),
+            "detail": _safe_failure_detail(exc),
+            "latency_ms": round((time.perf_counter() - started_at) * 1000, 3),
+        }
+    if not isinstance(result, dict):
+        return {
+            "ok": False,
+            "provider": getattr(settings, "LLM_PROVIDER", "unknown"),
+            "detail": _safe_failure_detail(RuntimeError("invalid_llm_check_result")),
+            "latency_ms": round((time.perf_counter() - started_at) * 1000, 3),
+        }
+    return result
 
 
 @router.get("")
@@ -372,7 +487,7 @@ async def readiness_check(response: Response):
         )
     )
 
-    llm_status = await asyncio.to_thread(_check_llm)
+    llm_status = await _run_llm_check()
     warmup_status = warmup_state.get_summary()
 
     readiness_status, not_ready = _determine_readiness_status(

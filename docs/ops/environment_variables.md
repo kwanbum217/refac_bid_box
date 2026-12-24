@@ -178,6 +178,8 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `EMBEDDING_PROVIDER` | 아니오 | `ollama` | 임베딩 제공자. `ollama` 기본, `default` 는 ChromaDB 내장 all-MiniLM-L6-v2 |
 | `EMBEDDING_MODEL` | 아니오 | `bge-m3` | 임베딩 모델명. `EMBEDDING_PROVIDER=ollama`일 때 사용 |
 | `KB_MAX_DOCUMENTS` | 아니오 | `520000` | KB 색인 1회 처리 상한 건수. 비우거나 0 이하이면 코드 기본값 520,000 을 씁니다 |
+| `RAG_STATS_QUERY_MAX_EXECUTION_TIME_MS` | 아니오 | `60000` | 챗봇 정형 통계 질의 SELECT 에 거는 MySQL `MAX_EXECUTION_TIME` 상한(밀리초). 상한에 걸리면 남은 집계를 멈추고 사용자에게 조건을 좁혀 달라고 안내합니다. 0 이하면 상한을 걸지 않습니다 |
+| `RAG_STATS_WARM_MAX_EXECUTION_TIME_MS` | 아니오 | `300000` | 야간 RAG 통계 예열(`warm_rag_region_stats`)처럼 오래 걸려도 되는 호출에 따로 쓰는 실행 상한(밀리초). 0 이하면 상한을 걸지 않습니다 |
 
 > `default` 제공자(all-MiniLM-L6-v2)는 영어 전용이라 한국어 검색 적중률이 top-5에서 4%에 그칩니다 (2026-08-06 실측, bge-m3는 100%). 임베딩 모델 교체는 보존된 `bidding_kb` 임베딩과의 정합성 때문에 금지됩니다 (G1 데이터 무손실).
 

@@ -3226,6 +3226,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/slow_paths_20261225.md
+  date: '2026-12-25'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/source_check_11_20261115.md
   date: '2026-11-15'
   topic: 품질·CI
