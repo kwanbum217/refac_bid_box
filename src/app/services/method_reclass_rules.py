@@ -91,7 +91,10 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # 원가 항목이라 세부유형 근거에서 빼고, 같은 파일 앞뒤 문단에 있는 별표만 보충하며,
 # '정보통신용역'을 SW 동의어로 읽습니다. 판정(verdict) 규칙은 바꾸지 않고 rule_key
 # 결정만 보강하며, 규칙 표(version)는 r15 판을 그대로 씁니다.
-RULE_VERSION = "r22-20261223"
+#
+# r23 은 4개 업종 공고 29건 조사로 고친 규칙을 묶습니다. 지역 이름만 인용한 기준의
+# 기준표 배정, 제한적 최저가 공고의 적격심사 오판정, 첨부 선택 순서를 바로잡았습니다.
+RULE_VERSION = "r23-20261225"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
