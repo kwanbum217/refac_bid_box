@@ -159,6 +159,9 @@ FRESHNESS_REASON_FAILED = "freshness_check_failed"
 MEMORY_SKIP_STATUS = "skipped_memory"
 MEMORY_REASON_LOW = "insufficient_memory"
 PROC_MEMINFO_PATH = "/proc/meminfo"
+PROC_SELF_STATUS_PATH = "/proc/self/status"
+DRIFT_RETRAIN_MAX_RETRIES = 3
+DRIFT_RETRAIN_RETRY_DELAY_SECONDS = 60 * 60
 
 
 def _isoformat_or_none(value: datetime | None) -> str | None:
@@ -250,18 +253,48 @@ def _assess_retrain_freshness(
         session.close()
 
 
+def _read_meminfo_mb(path: str | None = None) -> dict[str, int | None]:
+    """리눅스 /proc/meminfo 에서 진단용 지표를 MB(내림)로 읽습니다."""
+    names = ("MemTotal", "MemAvailable", "AnonPages", "Cached", "SwapFree")
+    values: dict[str, int | None] = dict.fromkeys(names)
+    target = path or PROC_MEMINFO_PATH
+    try:
+        text = Path(target).read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        name = name.strip()
+        if name not in values:
+            continue
+        parts = rest.split()
+        if not parts:
+            continue
+        try:
+            kb = int(parts[0])
+        except ValueError:
+            continue
+        values[name] = kb // 1024
+    return values
+
+
 def _read_available_memory_mb(path: str | None = None) -> int | None:
     """리눅스 /proc/meminfo 의 MemAvailable 을 MB 단위로 읽습니다.
 
     파일이 없거나 형식이 다른 환경(macOS, Windows)에서는 None 을 돌려줍니다.
     """
-    target = path or PROC_MEMINFO_PATH
+    return _read_meminfo_mb(path)["MemAvailable"]
+
+
+def _read_worker_rss_mb(path: str | None = None) -> int | None:
+    """현재 worker 프로세스의 상주 메모리(VmRSS)를 MB(내림)로 읽습니다."""
+    target = path or PROC_SELF_STATUS_PATH
     try:
         text = Path(target).read_text(encoding="utf-8")
     except OSError:
         return None
     for line in text.splitlines():
-        if not line.startswith("MemAvailable:"):
+        if not line.startswith("VmRSS:"):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -274,12 +307,33 @@ def _read_available_memory_mb(path: str | None = None) -> int | None:
     return None
 
 
+def _format_drift_retry_note(retry_count: int) -> str:
+    if retry_count >= DRIFT_RETRAIN_MAX_RETRIES:
+        return (
+            f"마지막 시도였습니다 (재시도 {DRIFT_RETRAIN_MAX_RETRIES}/{DRIFT_RETRAIN_MAX_RETRIES})."
+        )
+    next_at = kst_now(utcnow() + timedelta(seconds=DRIFT_RETRAIN_RETRY_DELAY_SECONDS))
+    return (
+        f"다음 시도 예정: {next_at:%Y-%m-%d %H:%M} KST "
+        f"(재시도 {retry_count + 1}/{DRIFT_RETRAIN_MAX_RETRIES})."
+    )
+
+
 def _assess_retrain_memory() -> dict[str, Any]:
     """재학습을 시작하기 전에 VM 전체 가용 메모리가 필요량 이상인지 봅니다.
 
     설정이 0 이하이거나 MemAvailable 을 읽을 수 없으면 막지 않습니다.
-    정확히 필요량과 같으면 진행합니다.
+    정확히 필요량과 같으면 진행합니다. 진단용 worker 상주 메모리와 meminfo
+    지표는 읽지 못하면 None 이며 재학습 여부를 막지 않습니다.
     """
+    meminfo = _read_meminfo_mb()
+    diagnostics: dict[str, Any] = {
+        "worker_rss_mb": _read_worker_rss_mb(),
+        "mem_total_mb": meminfo["MemTotal"],
+        "anon_pages_mb": meminfo["AnonPages"],
+        "cached_mb": meminfo["Cached"],
+        "swap_free_mb": meminfo["SwapFree"],
+    }
     required_mb = int(settings.ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB)
     if required_mb <= 0:
         return {
@@ -287,8 +341,9 @@ def _assess_retrain_memory() -> dict[str, Any]:
             "reason": "memory_check_disabled",
             "available_memory_mb": None,
             "required_memory_mb": required_mb,
+            **diagnostics,
         }
-    available_mb = _read_available_memory_mb()
+    available_mb = meminfo["MemAvailable"]
     if available_mb is None:
         logger.warning(
             "MemAvailable 을 읽지 못해 재학습 메모리 확인을 건너뜁니다 (필요량 %dMB).",
@@ -299,6 +354,7 @@ def _assess_retrain_memory() -> dict[str, Any]:
             "reason": "memory_unavailable",
             "available_memory_mb": None,
             "required_memory_mb": required_mb,
+            **diagnostics,
         }
     low = available_mb < required_mb
     return {
@@ -306,6 +362,7 @@ def _assess_retrain_memory() -> dict[str, Any]:
         "reason": MEMORY_REASON_LOW if low else "enough_memory",
         "available_memory_mb": available_mb,
         "required_memory_mb": required_mb,
+        **diagnostics,
     }
 
 
@@ -335,6 +392,7 @@ async def run_retrain_pipeline_task(
     require_announcement: bool = True,
     output_dir: str = DEFAULT_FEATURE_STORE_DIR,
     skip_freshness_check: bool = False,
+    retry_attempt: int = 0,
 ) -> dict[str, Any]:
     """재학습 전 주기: 데이터셋 빌드 -> 학습 -> 홀드아웃 평가 -> 승격 판정 -> 이력 기록.
 
@@ -409,14 +467,27 @@ async def run_retrain_pipeline_task(
                     "reason": memory["reason"],
                     "available_memory_mb": memory["available_memory_mb"],
                     "required_memory_mb": memory["required_memory_mb"],
+                    "worker_rss_mb": memory["worker_rss_mb"],
+                    "mem_total_mb": memory["mem_total_mb"],
+                    "anon_pages_mb": memory["anon_pages_mb"],
+                    "cached_mb": memory["cached_mb"],
+                    "swap_free_mb": memory["swap_free_mb"],
                 },
             )
+            notify_kwargs: dict[str, Any] = {}
+            if trigger_source == "drift_monitor_request":
+                notify_kwargs = {
+                    "worker_rss_mb": memory["worker_rss_mb"],
+                    "include_worker_rss": True,
+                    "retry_note": _format_drift_retry_note(retry_attempt),
+                }
             await notify_retrain_skipped_low_memory(
                 trigger_source,
                 code,
                 reason=memory["reason"],
                 available_memory_mb=memory["available_memory_mb"],
                 required_memory_mb=memory["required_memory_mb"],
+                **notify_kwargs,
             )
             return {
                 "status": "skipped",
@@ -424,6 +495,7 @@ async def run_retrain_pipeline_task(
                 "category": code,
                 "available_memory_mb": memory["available_memory_mb"],
                 "required_memory_mb": memory["required_memory_mb"],
+                "worker_rss_mb": memory["worker_rss_mb"],
             }
 
         df_train = await asyncio.to_thread(
