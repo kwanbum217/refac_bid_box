@@ -7546,9 +7546,10 @@ def _instruction_conditional_p1(
     segment: TextSegment,
     text: _NormalizedText,
     evidence: _Evidence,
+    facility_work: bool,
 ) -> bool:
     """입찰설명서·유의서의 조건부 적격심사 문형은 강한 양성에서 뺍니다."""
-    if evidence.rule_id != "P1_lock_decision_context":
+    if not facility_work or evidence.rule_id != "P1_lock_decision_context":
         return False
     if (
         _document_kind(segment.file_name) not in _NON_EVIDENCE_DOCS
@@ -7595,6 +7596,7 @@ def _collect_document_evidence(
     )
     explicit_criteria_citation = _document_has_explicit_criteria_citation(prepared)
 
+    facility_work = _local_facility_work_evidence(prepared)[1]
     for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
         non_evidence = _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS
@@ -7605,7 +7607,7 @@ def _collect_document_evidence(
                 evidence
                 for evidence in _positive_evidence(index, text, priority, segment.text)
                 if evidence.rule_id in _STRONG_DECISION_RULES
-                and not _instruction_conditional_p1(segment, text, evidence)
+                and not _instruction_conditional_p1(segment, text, evidence, facility_work)
             )
             continue
         negation_hits = [
@@ -7676,7 +7678,7 @@ def _collect_document_evidence(
         segment_positives = [
             evidence
             for evidence in _positive_evidence(index, text, priority, segment.text)
-            if not _instruction_conditional_p1(segment, text, evidence)
+            if not _instruction_conditional_p1(segment, text, evidence, facility_work)
         ]
         if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
             # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
