@@ -82,10 +82,6 @@ else:
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "index.html").write_text("<html>partial</html>", encoding="utf-8")
 
-# 시간 초과 시 안내문에 들어갈 부분 출력.
-sys.stdout.write("fake npm partial output\\n")
-sys.stdout.flush()
-
 delay = float(os.environ.get("FAKE_NPM_DELAY", "0"))
 if delay > 0:
     time.sleep(delay)
@@ -471,7 +467,7 @@ def test_dead_builder_releases_lock_and_next_run_rebuilds(
     assert len(counter.read_text(encoding="utf-8").splitlines()) == 1
 
 
-def test_build_timeout_decodes_partial_output_and_cleans_up(
+def test_build_timeout_stops_npm_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     namespace = _load_dist_helpers()
@@ -480,16 +476,42 @@ def test_build_timeout_decodes_partial_output_and_cleans_up(
     frontend_dir = tmp_path / "frontend"
     (frontend_dir / "node_modules").mkdir(parents=True)
     npm_bin = _make_fake_npm(tmp_path / "bin")
-    counter = tmp_path / "build_count.txt"
-    monkeypatch.setenv("FAKE_NPM_COUNTER", str(counter))
+    monkeypatch.setenv("FAKE_NPM_COUNTER", str(tmp_path / "build_count.txt"))
     monkeypatch.setenv("FAKE_NPM_DELAY", "30")
     monkeypatch.setenv("FAKE_NPM_EXIT", "0")
 
-    with pytest.raises(error_type) as excinfo:
+    with pytest.raises(error_type, match="제한 시간"):
         ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=0.5)
 
-    assert "fake npm partial output" in str(excinfo.value)
     assert not (frontend_dir / "dist" / "index.html").exists()
+    assert list((frontend_dir / ".cache").glob("react-dist-build-*")) == []
+
+
+def test_build_timeout_decodes_partial_output_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """시간 초과 예외의 출력은 text=True 여도 bytes 로 옵니다.
+
+    실제 프로세스가 제한 시간 안에 글을 냈는지는 장비 속도에 달려 있어 예외를
+    직접 만들어 확인합니다.
+    """
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    error_type = _require(namespace, "ReactDistBuildError")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+
+    def timed_out(argv: list[str], **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(
+            argv, kwargs["timeout"], output="빌드 중 끝".encode() + b"\xff", stderr=None
+        )
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+    with pytest.raises(error_type) as excinfo:
+        ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=1)
+
+    assert "빌드 중 끝" in str(excinfo.value)
     assert list((frontend_dir / ".cache").glob("react-dist-build-*")) == []
 
 
