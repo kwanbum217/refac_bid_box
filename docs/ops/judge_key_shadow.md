@@ -137,8 +137,9 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `needs_human.jsonl` | 사람 확인 필요 목록(공고·사유 코드·사유 문장) |
 | `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·선택지·후보 문단의 해시 |
 | `state.json` | 마지막 회차 요약, 알림 날짜 |
-| `eval_*.json` | 정확도 측정 결과(`scripts/judge_key_shadow_eval.py`) |
-| `set_b.lock.json` | 고정한 정답 세트 B 22건 |
+| `eval_*.json` | 정확도 측정 결과(`scripts/judge_key_shadow_eval.py`), 추정 3건 답 포함 |
+| `set_a.lock.json` | 고정한 세트 A 분할(조정 50 / 최종 100) |
+| `measurements.jsonl` | 측정 이력(프롬프트 버전, 세트 이름) |
 
 기록에는 API 키·비밀값을 넣지 않습니다. 투표자 예외는 예외 이름만 남기고
 메시지는 버립니다.
@@ -167,15 +168,20 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 ## 8. 실행과 측정
 
 ```bash
-# 정답 세트 B 22건을 지금 고정 (DB 읽기만)
-uv run python scripts/judge_key_shadow_eval.py --set b --lock-set-b
+# 세트 A 분할 고정 (DB 읽기만, 조정 50 / 최종 100)
+uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a
 
 # 세트 A(조정 50 / 최종 100)와 세트 B 정확도 측정
-uv run python scripts/judge_key_shadow_eval.py --set both --measure
+uv run python scripts/judge_key_shadow_eval.py --set both --final
 
 # 특정 투표자 구성으로만 측정
-uv run python scripts/judge_key_shadow_eval.py --set b --measure --voters ollama
+uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 ```
+
+세트 B 22건은 배정 가능 11건, 확인 필요 8건, **추정 3건(채점 제외)** 으로 나뉩니다.
+추정 3건은 r23 규칙이 기관·용역 종류만 보고 별표를 추정 배정했고 공고문에 별표 번호가
+없는 건이라 정답이 없습니다. 채점 분모에서 빼고 AI 답만 `estimated_answers` 에
+남깁니다(자세한 이유는 `docs/analysis/judge_key_shadow_20261224.md` 4.2).
 
 측정 도구는 **정답 키를 AI 입력에 넣지 않습니다.** 선택지는 공고 정보만 보고
 좁히고, 정답은 채점 단계에서만 씁니다. 세트 B 는 처음 한 번 고정한 파일을 이후
@@ -266,6 +272,7 @@ uv run pytest tests/test_judge_key_shadow_20261224.py -q
 | `test_daily_step_absorbs_shadow_failure` | 시험 단계 실패가 판정을 깨지 않음 |
 | `test_after_daily_marks_state_when_disabled` | 비활성 시 즉시 종료 |
 | `test_reason_codes_have_korean_text` | 사유 코드에 한국어 문장 |
-| `test_eval_set_b_matches_hand_verified_22` | 세트 B 22건(11+11) 고정 |
+| `test_eval_set_b_matches_hand_verified_22` | 세트 B 22건(배정 11 + 확인 필요 8 + 추정 3) 고정 |
+| `test_eval_estimated_entries_are_excluded_from_scoring` | 추정 3건 채점 제외, 답만 기록 |
 | `test_eval_stratified_sample_covers_rules_and_institutions` | 세트 A 층화 표본 |
 | `test_eval_option_building_ignores_gold` | 선택지 축소에 정답 미사용 |

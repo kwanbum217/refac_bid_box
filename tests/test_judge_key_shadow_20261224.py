@@ -534,15 +534,65 @@ def test_reason_codes_have_korean_text() -> None:
 
 
 def test_eval_set_b_matches_hand_verified_22() -> None:
-    from scripts.judge_key_shadow_eval import SET_B, SET_B_ANSWERABLE
+    from scripts.judge_key_shadow_eval import (
+        SET_B,
+        SET_B_ANSWERABLE,
+        SET_B_ESTIMATED,
+        SET_B_NEEDS_HUMAN,
+    )
 
     assert len(SET_B) == 22
-    assert SET_B_ANSWERABLE == 11
-    golds = [entry["gold"] for entry in SET_B]
-    assert golds.count("none") == 11
+    assert (SET_B_ANSWERABLE, SET_B_NEEDS_HUMAN, SET_B_ESTIMATED) == (11, 8, 3)
+    labels = [entry["label"] for entry in SET_B]
+    assert labels.count("estimated") == 3
     assert len({entry["bid_ntce_no"] for entry in SET_B}) == 22
+    golds = [entry["gold"] for entry in SET_B if entry["label"] != "estimated"]
+    assert golds.count("none") == 8
     assert "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01" in golds
     assert "SERVC_QUAL_PRE_20250901_ATTACH_01" in golds
+
+
+def test_eval_estimated_entries_are_excluded_from_scoring() -> None:
+    from scripts.judge_key_shadow_eval import summarize
+
+    items = [
+        {
+            "notice_key": "A:000",
+            "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01",
+            "classification": "assigned",
+            "chosen": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01",
+            "gold_in_options": True,
+            "text_found": True,
+        },
+        {
+            "notice_key": "B:000",
+            "gold": "none",
+            "classification": "needs_human",
+            "chosen": None,
+            "gold_in_options": True,
+            "text_found": True,
+            "reasons": ["voter_disagreement"],
+        },
+        {
+            "notice_key": "C:000",
+            "gold": None,
+            "classification": "assigned",
+            "chosen": "SERVC_QUAL_PRE_20250901_ATTACH_01",
+            "gold_in_options": None,
+            "text_found": True,
+        },
+    ]
+    report = summarize(items, label="B")
+
+    assert report["scored"] == 2
+    assert report["estimated"] == 1
+    assert report["accuracy"] == 0.5
+    # 틀린 배정은 채점 대상에서만 셉니다. 추정 항목의 답은 따로 기록합니다.
+    assert report["false_assign"] == 0
+    assert len(report["estimated_answers"]) == 1
+    assert report["estimated_answers"][0]["notice_key"] == "C:000"
+    assert report["estimated_answers"][0]["chosen"] == "SERVC_QUAL_PRE_20250901_ATTACH_01"
+    assert report["held"] == 1
 
 
 def test_eval_stratified_sample_covers_rules_and_institutions() -> None:

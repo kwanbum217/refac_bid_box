@@ -67,34 +67,86 @@ KEYED_POPULATION_SQL = (
     "ORDER BY bid_ntce_no DESC, bid_ntce_ord DESC LIMIT :limit"
 )
 
-# 사람이 원문을 조사해 확정한 정답 세트 B 22건 (2026-12-24).
-# 배정 가능 11건: 원문에 기준표 이름이 있고 등록 규칙과 하한율이 맞는다.
-# 사람 확인 필요 11건: 기준 이름이 없거나 등록 규칙과 하한율이 어긋난다.
-SET_B: tuple[dict[str, str], ...] = (
-    {"bid_ntce_no": "R26BK01311488", "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01293386", "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01339539", "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01619052", "gold": "SERVC_QUAL_POST_20260526_ATTACH_19"},
-    {"bid_ntce_no": "R26BK01659497", "gold": "SERVC_QUAL_POST_20260526_ATTACH_19"},
-    {"bid_ntce_no": "R26BK01268757", "gold": "SERVC_LOCAL_SEOUL_20240812_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01816486", "gold": "SERVC_LOCAL_JNGJ_20260716_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01879162", "gold": "SERVC_LOCAL_CB_20231020_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01907765", "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01916466", "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01823373", "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01"},
-    {"bid_ntce_no": "R26BK01304229", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01396197", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01378792", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01395091", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01395099", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01296892", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01402792", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01396247", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01378902", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01719384", "gold": NO_STANDARD},
-    {"bid_ntce_no": "R26BK01892432", "gold": NO_STANDARD},
+# 사람이 원문을 조사해 확정한 정답 세트 B 22건 (2026-12-24, 코디네이터 정정 반영).
+#
+# - label="answerable" 11건: 원문에 기준표 이름이 있고 등록 규칙과 낙찰하한율이 맞는다.
+# - label="needs_human" 8건: 기준 이름이 없거나 등록 규칙과 하한율이 어긋나 사람이 봐야 한다.
+# - label="estimated" 3건: r23 규칙(`inferred_pps_facility_rate`)이
+#   `SERVC_QUAL_PRE_20250901_ATTACH_01` 로 **추정** 배정했을 뿐 공고문에 별표 번호가
+#   없어 정답도 오답도 아니다. 채점에서 빼고 AI 답만 따로 기록한다.
+SET_B: tuple[dict[str, Any], ...] = (
+    {
+        "bid_ntce_no": "R26BK01311488",
+        "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01293386",
+        "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01339539",
+        "gold": "SERVC_QUAL_PRE_20250901_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01619052",
+        "gold": "SERVC_QUAL_POST_20260526_ATTACH_19",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01659497",
+        "gold": "SERVC_QUAL_POST_20260526_ATTACH_19",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01268757",
+        "gold": "SERVC_LOCAL_SEOUL_20240812_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01816486",
+        "gold": "SERVC_LOCAL_JNGJ_20260716_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01879162",
+        "gold": "SERVC_LOCAL_CB_20231020_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01907765",
+        "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01916466",
+        "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01",
+        "label": "answerable",
+    },
+    {
+        "bid_ntce_no": "R26BK01823373",
+        "gold": "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01",
+        "label": "answerable",
+    },
+    {"bid_ntce_no": "R26BK01395091", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01395099", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01296892", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01402792", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01396247", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01378902", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01719384", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01892432", "gold": NO_STANDARD, "label": "needs_human"},
+    {"bid_ntce_no": "R26BK01304229", "gold": None, "label": "estimated"},
+    {"bid_ntce_no": "R26BK01396197", "gold": None, "label": "estimated"},
+    {"bid_ntce_no": "R26BK01378792", "gold": None, "label": "estimated"},
 )
-SET_B_ANSWERABLE = sum(1 for entry in SET_B if entry["gold"] != NO_STANDARD)
+SET_B_ANSWERABLE = sum(1 for entry in SET_B if entry["label"] == "answerable")
+SET_B_NEEDS_HUMAN = sum(1 for entry in SET_B if entry["label"] == "needs_human")
+SET_B_ESTIMATED = sum(1 for entry in SET_B if entry["label"] == "estimated")
+# 추정 3건에 r23 이 붙인 참고 키. 채점에는 쓰지 않고 기록에만 남깁니다.
+ESTIMATED_REFERENCE_RULE_ID = "SERVC_QUAL_PRE_20250901_ATTACH_01"
 
 
 def _rule_version() -> str:
@@ -171,7 +223,8 @@ def load_notices(session: Any, entries: Sequence[Mapping[str, Any]]) -> list[Any
                 bid_ntce_ord=str(found["bid_ntce_ord"]),
                 bid_ntce_dt=found["bid_ntce_dt"],
                 raw_data=raw,
-                gold_rule_key=entry.get("gold") or entry.get("rule_key"),
+                gold_rule_key=entry.get("gold") if "gold" in entry else entry.get("rule_key"),
+                entry_label=entry.get("label"),
             )
         )
     return notices
@@ -246,6 +299,7 @@ def evaluate_notice(
     result: dict[str, Any] = {
         "notice_key": context.notice_key,
         "title": context.title,
+        "label": getattr(notice, "entry_label", None),
         "gold": gold,
         "text_found": bool(segments),
         "option_count": 0,
@@ -291,9 +345,16 @@ def evaluate_notice(
 
 
 def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, Any]:
-    total = len(items)
-    answerable = [item for item in items if item.get("gold") not in (None, NO_STANDARD)]
-    unanswerable = [item for item in items if item.get("gold") == NO_STANDARD]
+    """채점 대상(정답이 있는 19건)으로 정확도를 내고, 추정 3건은 답만 따로 남깁니다.
+
+    추정 3건은 공고문에 별표 번호가 없어 정답이 없습니다. 채점 분모에서 빼되
+    AI 가 무엇을 골랐는지는 `estimated_answers` 에 그대로 남겨, 나중에 사람이
+    확인할 때 근거로 씁니다.
+    """
+    scored = [item for item in items if item.get("gold") is not None]
+    estimated = [item for item in items if item.get("gold") is None]
+    answerable = [item for item in scored if item.get("gold") != NO_STANDARD]
+    unanswerable = [item for item in scored if item.get("gold") == NO_STANDARD]
 
     def _rate(hits: int, base: int) -> float | None:
         return round(hits / base, 4) if base else None
@@ -301,35 +362,33 @@ def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
     def _avg(values: Sequence[float]) -> float:
         return round(sum(values) / len(values), 4) if values else 0.0
 
-    assigned = [item for item in items if item.get("classification") == ASSIGNED]
+    assigned = [item for item in scored if item.get("classification") == ASSIGNED]
     wrong = [item for item in assigned if item.get("chosen") != item.get("gold")]
     reasons: dict[str, int] = {}
-    for item in items:
+    for item in scored:
         for reason in item.get("reasons") or ():
             reasons[str(reason)] = reasons.get(str(reason), 0) + 1
     return {
         "label": label,
-        "entries": total,
+        "entries": len(items),
+        "scored": len(scored),
         "answerable": len(answerable),
-        "unanswerable": len(unanswerable),
+        "needs_human": len(unanswerable),
+        "estimated": len(estimated),
         "text_found": sum(1 for item in items if item.get("text_found")),
         "assigned": len(assigned),
-        "assign_rate": _rate(len(assigned), total),
-        "needs_human": total - len(assigned),
-        "needs_human_rate": _rate(total - len(assigned), total),
-        "correct": sum(1 for item in items if item.get("chosen") == item.get("gold")),
+        "assign_rate": _rate(len(assigned), len(scored)),
+        "held": len(unanswerable) - len([i for i in assigned if i.get("gold") == NO_STANDARD]),
+        "held_rate": _rate(
+            len(unanswerable) - len([i for i in assigned if i.get("gold") == NO_STANDARD]),
+            len(unanswerable),
+        ),
+        "correct": sum(1 for item in scored if item.get("chosen") == item.get("gold")),
         "accuracy": _rate(
-            sum(1 for item in items if item.get("chosen") == item.get("gold")), total
-        ),
-        "answerable_assigned_accuracy": _rate(
-            sum(1 for item in answerable if item.get("chosen") == item.get("gold")),
-            len([item for item in answerable if item.get("classification") == ASSIGNED]),
-        ),
-        "unanswerable_held": sum(
-            1 for item in unanswerable if item.get("classification") == NEEDS_HUMAN
+            sum(1 for item in scored if item.get("chosen") == item.get("gold")), len(scored)
         ),
         "false_assign": len(wrong),
-        "false_assign_rate": _rate(len(wrong), total),
+        "false_assign_rate": _rate(len(wrong), len(scored)),
         "wrong_assignments": [
             {
                 "notice_key": item.get("notice_key"),
@@ -338,10 +397,19 @@ def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
             }
             for item in wrong
         ],
-        "gold_in_options": sum(1 for item in items if item.get("gold_in_options")),
+        "gold_in_options": sum(1 for item in scored if item.get("gold_in_options")),
         "gold_in_options_rate": _rate(
-            sum(1 for item in items if item.get("gold_in_options")), total
+            sum(1 for item in scored if item.get("gold_in_options")), len(scored)
         ),
+        "estimated_answers": [
+            {
+                "notice_key": item.get("notice_key"),
+                "classification": item.get("classification"),
+                "chosen": item.get("chosen"),
+                "reasons": list(item.get("reasons") or ()),
+            }
+            for item in estimated
+        ],
         "avg_seconds_per_notice": _avg(
             [float(item.get("elapsed_seconds") or 0.0) for item in items]
         ),
@@ -441,7 +509,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "rule_version": _rule_version(),
         "prompt_changed_after_lock": prompt_changed,
         "set_a_locked_at": lock.get("locked_at"),
-        "set_b_source": "capsule 2026-12-24 (사람이 원문 조사)",
+        "set_b_source": "capsule 2026-12-24 + 코디네이터 정정(추정 3건 분리)",
+        "set_b_shape": {
+            "answerable": SET_B_ANSWERABLE,
+            "needs_human": SET_B_NEEDS_HUMAN,
+            "estimated": SET_B_ESTIMATED,
+            "estimated_reference_key": ESTIMATED_REFERENCE_RULE_ID,
+        },
         "voters": [str(getattr(voter, "name", "unknown")) for voter in voters],
         "reports": reports,
     }
@@ -464,14 +538,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     for report in reports:
         print(
-            f"{report['label']}: {report['entries']}건 · 정확도 {report['accuracy']} · "
-            f"배정 비율 {report['assign_rate']} · 오배정 {report['false_assign']}건 · "
-            f"확인 필요 비율 {report['needs_human_rate']} · "
+            f"{report['label']}: 채점 {report['scored']}건(배정 가능 {report['answerable']} · "
+            f"확인 필요 {report['needs_human']}) · 추정 {report['estimated']}건 · "
+            f"정확도 {report['accuracy']} · 배정 비율 {report['assign_rate']} · "
+            f"오배정 {report['false_assign']}건 · 확인 필요 유지 {report['held_rate']} · "
             f"정답이 선택지에 있음 {report['gold_in_options_rate']} · "
             f"건당 {report['avg_seconds_per_notice']}초 ${report['avg_cost_usd']}"
         )
         if report["wrong_assignments"]:
             print(f"  틀린 배정: {report['wrong_assignments']}")
+        if report["estimated_answers"]:
+            print(f"  추정 3건의 AI 답(채점 제외): {report['estimated_answers']}")
         if report["reasons"]:
             print(f"  사유: {report['reasons']}")
     print(f"기록: {out_path}")

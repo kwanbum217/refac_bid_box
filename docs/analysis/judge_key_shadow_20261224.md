@@ -34,7 +34,7 @@
 | `src/tasks/judge_daily_task.py` | 판정 뒤 `_run_key_shadow_step` 호출(예외·시간 초과 격리) |
 | `src/app/core/config.py` | `JUDGE_KEY_SHADOW_*` 설정 6개 |
 | `scripts/judge_key_shadow_eval.py` | 정답 세트 A(조정 50 / 최종 100)·B(22) 정확도 측정 |
-| `tests/test_judge_key_shadow_20261224.py` | 26개 시험 |
+| `tests/test_judge_key_shadow_20261224.py` | 27개 시험 |
 | `docker-compose.yml`, `.env.example`, `.gitignore` | 워커 환경 전달, 문서화, 런타임 산출물 제외 |
 
 운영 DB·화면·예측 경로는 바꾸지 않았습니다. `key_shadow` 모듈에는 DB 쓰기 코드가
@@ -65,7 +65,8 @@
 | 기준 | 값 | 판정 방법 |
 | --- | --- | --- |
 | 배정 후보 정확도 | 세트 A 최종 100건에서 **98% 이상** | `--set a --final` 의 `accuracy` |
-| 세트 B 오배정 | 확인 필요 11건에 **잘못 배정 0건** | `--set b` 의 `false_assign`·`wrong_assignments` |
+| 세트 B 오배정 | 확인 필요 **8건**에 **잘못 배정 0건** | `--set b` 의 `false_assign`·`wrong_assignments` |
+| 세트 B 추정 3건 | 채점 제외, AI 답만 기록 | `estimated_answers` |
 | 정답이 선택지에 있음 | 세트 A 최종 100건 **95% 이상** | `gold_in_options_rate` |
 | 화면·예측·운영 DB 무변경 | 시험 + 코드 검사 | `test_shadow_module_never_writes_to_database`, 변경 파일 목록 |
 | 일일 판정 영향 | 판정 결과·소요 불변 | `test_daily_step_absorbs_shadow_failure` |
@@ -80,25 +81,40 @@
   `data/judge_key_shadow/set_a.lock.json` 에 굳힙니다. 최종 100건은 `--final` 로
   한 번만 씁니다. **세트 A 정답은 규칙이 만든 것**이라 사람이 확인한 정답이
   아니며, 규칙이 틀린 공고에서는 정답도 틀릴 수 있습니다.
-- **세트 B(22건)** = 사람이 원문을 조사해 확정한 정답입니다. 배정 가능 11건:
-  R26BK01311488·R26BK01293386·R26BK01339539(`SERVC_QUAL_PRE_20250901_ATTACH_01`),
-  R26BK01619052·R26BK01659497(`SERVC_QUAL_POST_20260526_ATTACH_19`),
-  R26BK01268757(`SERVC_LOCAL_SEOUL_20240812_ATTACH_01`),
-  R26BK01816486(`SERVC_LOCAL_JNGJ_20260716_ATTACH_01`),
-  R26BK01879162(`SERVC_LOCAL_CB_20231020_ATTACH_01`),
-  R26BK01907765·R26BK01916466·R26BK01823373(`SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01`).
-  사람 확인 필요 11건: R26BK01304229·R26BK01396197·R26BK01378792·R26BK01395091·
-  R26BK01395099·R26BK01296892·R26BK01402792·R26BK01396247·R26BK01378902(근거 부족),
-  R26BK01719384(기준 이름 없음), R26BK01892432(등록 규칙과 하한율 불일치).
+- **세트 B(22건)** = 사람이 원문을 조사해 확정한 정답입니다. 2026-12-24 코디네이터
+  정정으로 세 갈래로 나눴습니다.
+  - **배정 가능 11건**: R26BK01311488·R26BK01293386·R26BK01339539
+    (`SERVC_QUAL_PRE_20250901_ATTACH_01`), R26BK01619052·R26BK01659497
+    (`SERVC_QUAL_POST_20260526_ATTACH_19`), R26BK01268757
+    (`SERVC_LOCAL_SEOUL_20240812_ATTACH_01`), R26BK01816486
+    (`SERVC_LOCAL_JNGJ_20260716_ATTACH_01`), R26BK01879162
+    (`SERVC_LOCAL_CB_20231020_ATTACH_01`), R26BK01907765·R26BK01916466·R26BK01823373
+    (`SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01`).
+  - **확인 필요 8건**: R26BK01395091·R26BK01395099·R26BK01296892·R26BK01402792·
+    R26BK01396247·R26BK01378902(근거 부족), R26BK01719384(기준 이름 없음),
+    R26BK01892432(등록 규칙과 하한율 불일치).
+  - **추정 3건(채점 제외)**: R26BK01304229·R26BK01396197·R26BK01378792. r23 규칙
+    (`inferred_pps_facility_rate`, `docs/analysis/key29_fix_a_20261224.md` 1.4)이
+    `SERVC_QUAL_PRE_20250901_ATTACH_01` 로 **추정** 배정했을 뿐 공고문에 별표 번호가
+    없어 정답도 오답도 아닙니다. 채점 분모에서 빼고 AI 가 고른 답과 사유만
+    `estimated_answers` 에 남겨, 나중에 사람이 확인할 근거로 씁니다.
   이 목록은 코드(`scripts/judge_key_shadow_eval.py` 의 `SET_B`)에 고정되어 있습니다.
 
----
+### 4.2 왜 추정 3건을 채점에서 뺐는가
+
+세트 B 를 처음 만들 때 이 3건은 "기준 이름 없음" 쪽(사람 확인 필요)에 넣었습니다.
+그 뒤 r23 규칙이 기관·용역 종류만 보고 `SERVC_QUAL_PRE_20250901_ATTACH_01` 를 추정
+배정했는데, 공고문에는 별표 번호가 없어 **사람이 확인한 정답이 아닙니다.** 이걸
+정답으로 채점하면 규칙의 추정을 정답으로 굳히는 자기충족이 되고, 오답으로 채점하면
+규칙이 맞았을 수도 있는 건을 틀렸다고 세게 됩니다. 그래서 정답을 비우고(`gold: null`)
+채점에서 제외하되 AI 답은 버리지 않고 따로 남깁니다. 확인 필요 8건 기준의
+"오배정 0건" 합격 기준은 그대로 유지됩니다.
 
 ## 5. 측정 상태
 
 | 항목 | 상태 | 비고 |
 | --- | --- | --- |
-| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 26개 통과 |
+| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 27개 통과 |
 | 세트 A 분할 고정 | **대기** | 주 저장소에서 `--set a` 1회(운영 DB 읽기) |
 | 세트 A·B 정확도 | **대기** | Jev 키(`TYPESAFE_API_KEY`)와 Ollama(`gemma4:e2b`) 필요 |
 | 일일 판정 회차 실측 | **대기** | 기본 활성이므로 다음 `judge_daily` 회차에서 자동 실행 |
@@ -111,6 +127,9 @@
 uv run python scripts/judge_key_shadow_eval.py --set b
 uv run python scripts/judge_key_shadow_eval.py --set both --final
 ```
+
+세트 B 결과는 채점 19건(배정 가능 11 · 확인 필요 8)과 추정 3건을 나눠서 읽습니다.
+정확도·오배정은 19건 기준이고, 추정 3건은 `estimated_answers` 에 AI 답만 남습니다.
 
 측정 결과는 `data/judge_key_shadow/eval_*.json` 에 남고, 요약을 이 문서 5절 표에
 덧붙입니다(측정 전에는 값을 적지 않습니다).
@@ -132,7 +151,7 @@ uv run python scripts/judge_key_shadow_eval.py --set both --final
 
 ## 7. 남은 일
 
-1. 주 저장소에서 세트 B 고정과 정확도 측정을 실행하고 결과를 5절에 채웁니다.
+1. 주 저장소에서 세트 A 분할 고정과 세트 A·B 정확도 측정을 실행하고 결과를 5절에 채웁니다.
 2. 오배정이 0건이 아니면 선택지 축소 규칙(특히 가격 띠 별표)을 다시 봅니다.
 3. 배정 후보를 실제 `rule_key` 로 승격하려면 별도 승격 과제에서
    `key_coverage` 지표와 함께 검증합니다.
