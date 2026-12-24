@@ -51,6 +51,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 # 필드로 두지 않습니다(Settings 필드는 .env.example·환경변수 문서와의 정합 계약이 있어
 # 운영 조정값과는 관리 주기가 다릅니다).
 RESULT_COLLECTION_STALE_DAYS = int(os.getenv("RESULT_COLLECTION_STALE_DAYS", "3"))
+# 용역 예비가격 일일 증분 수집(매일 06:00) 1회 최대 공고 조회 수입니다. 일일
+# 개찰 최대 1,850건과 실패 재시도 500건을 함께 소화하도록 2,400건을 기본값으로
+# 두고, 나라장터 호출 한도가 낮은 계정에서는 환경변수로 낮춰 실행합니다.
+PREARNG_DAILY_MAX_NOTICES = int(os.getenv("PREARNG_DAILY_MAX_NOTICES", "2400"))
 
 # 프로젝트 루트 기준으로 해석해야 하는 경로 설정 필드입니다.
 _PROJECT_PATH_FIELDS = (

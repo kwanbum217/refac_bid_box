@@ -52,6 +52,10 @@ DEFAULT_LIMIT = 2000
 MAX_LIMIT = 5000
 CANDIDATE_POOL_LIMIT = 50_000
 SAMPLE_SIZE = 10
+DEFAULT_CHUNK_SIZE = 200
+DEFAULT_DELAY_SECONDS = 2.0
+# 2026-12-24 감사에서 실측한 500건/720초(약 0.70회/초)를 dry-run 소요 예측에 씁니다.
+OBSERVED_CALLS_PER_SECOND = 500 / 720
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +73,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_LIMIT,
         help=f"호출 상한. 기본 {DEFAULT_LIMIT}, 최대 {MAX_LIMIT}",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=DEFAULT_CHUNK_SIZE,
+        help=f"한 묶음의 공고 호출 수. 기본 {DEFAULT_CHUNK_SIZE}",
+    )
+    parser.add_argument(
+        "--delay-seconds",
+        type=float,
+        default=DEFAULT_DELAY_SECONDS,
+        help=f"묶음 사이 대기 초. 기본 {DEFAULT_DELAY_SECONDS}",
     )
     parser.add_argument(
         "--execute",
@@ -120,23 +136,36 @@ def select_backfill_candidates(
             BidAnnouncement.openg_dt <= until_dt,
         )
         .group_by(BidAnnouncement.bid_ntce_no)
-        .order_by(func.max(BidAnnouncement.openg_dt).desc(), BidAnnouncement.bid_ntce_no)
-        .limit(limit)
     )
-    return [(row[0], row[1]) for row in db.execute(stmt).all() if row[0]]
+    by_notice = {row[0]: row[1] for row in db.execute(stmt).all() if row[0]}
+    # pool 이 이미 4개 업종 우선, 최근 개찰 순이므로 그 순서를 유지한 채 자릅니다.
+    return [(notice, by_notice[notice]) for notice in pool if notice in by_notice][:limit]
 
 
-async def _collect(notices: list[str]) -> tuple[int, list[str], dict[str, Any]]:
-    """공고번호 단건 수집을 수행하고 실패 목록과 후속 집계 결과를 돌려줍니다."""
-    try:
-        saved = await stream_servc_prearng_by_notices(notices, _persist_prearng_rows)
-        failed: list[str] = []
-    except RangeCollectionError as exc:
-        saved = exc.saved
-        failed = [notice for notice, _ in exc.failed_ranges]
+async def _collect(
+    notices: list[str],
+    *,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    delay_seconds: float = DEFAULT_DELAY_SECONDS,
+) -> tuple[int, list[str], dict[str, Any]]:
+    """공고번호 단건 수집을 묶음으로 나눠 속도를 제한하며 수행합니다."""
+    saved_total = 0
+    failed: list[str] = []
+    size = max(1, chunk_size)
+    chunks = [notices[index : index + size] for index in range(0, len(notices), size)]
+    for index, chunk in enumerate(chunks):
+        if index and delay_seconds > 0:
+            await asyncio.sleep(delay_seconds)
+        try:
+            saved = await stream_servc_prearng_by_notices(chunk, _persist_prearng_rows)
+        except RangeCollectionError as exc:
+            saved_total += exc.saved
+            failed.extend(notice for notice, _ in exc.failed_ranges)
+            break
+        saved_total += saved
 
-    followup = await _run_sajeong_stats_followup(saved) if saved >= 1 else {}
-    return saved, failed, followup
+    followup = await _run_sajeong_stats_followup(saved_total) if saved_total >= 1 else {}
+    return saved_total, failed, followup
 
 
 def _print_distribution(candidates: list[tuple[str, datetime]]) -> None:
@@ -169,6 +198,12 @@ def run(argv: Sequence[str] | None = None) -> int:
     if not 1 <= args.limit <= MAX_LIMIT:
         print(f"입력 오류: --limit 은 1 이상 {MAX_LIMIT} 이하여야 합니다.", file=sys.stderr)
         return 2
+    if args.chunk_size < 1:
+        print("입력 오류: --chunk-size 는 1 이상이어야 합니다.", file=sys.stderr)
+        return 2
+    if args.delay_seconds < 0:
+        print("입력 오류: --delay-seconds 는 0 이상이어야 합니다.", file=sys.stderr)
+        return 2
 
     session = SessionLocal()
     excluded: list[int] = []
@@ -191,13 +226,25 @@ def run(argv: Sequence[str] | None = None) -> int:
     print(f"표본 {min(SAMPLE_SIZE, len(candidates))}건:")
     for notice, openg_dt in candidates[:SAMPLE_SIZE]:
         print(f"  {notice}  {openg_dt:%Y-%m-%d %H:%M}")
+    estimated_minutes = max(1, round(len(candidates) / OBSERVED_CALLS_PER_SECOND / 60))
+    print(
+        f"예상 호출 {len(candidates)}회 (공고당 1회, 이번 실행 상한 {args.limit}회), "
+        f"예상 소요 약 {estimated_minutes}분 (실측 {OBSERVED_CALLS_PER_SECOND:.2f}회/초 기준), "
+        f"묶음 {args.chunk_size}건·묶음 사이 {args.delay_seconds:g}초 대기"
+    )
+    print(
+        "4개 업종 우선·최근 개찰 순으로 조회하며, 중단 뒤 다시 실행하면 "
+        "이미 적재된 공고는 후보에서 빠지고 남은 공고부터 이어서 수집합니다."
+    )
 
     if not args.execute:
         print("dry-run 입니다. 실제 호출·적재는 --execute 를 명시해야 수행합니다.")
         return 0
 
     notices = [notice for notice, _ in candidates]
-    saved, failed, followup = asyncio.run(_collect(notices))
+    saved, failed, followup = asyncio.run(
+        _collect(notices, chunk_size=args.chunk_size, delay_seconds=args.delay_seconds)
+    )
     print(f"적재 완료: {saved}건 (조회 {len(notices)}건)")
     if saved >= 1:
         print(

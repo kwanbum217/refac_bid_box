@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 import xml.etree.ElementTree as ET  # nosec B405 - 신뢰하는 공공데이터 XML 응답만 파싱합니다
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -292,9 +293,18 @@ def _count_rate_limited() -> None:
 
 
 async def _make_request_with_retry(
-    client: httpx.AsyncClient, url: str, params: dict, max_retries: int = 5
+    client: httpx.AsyncClient,
+    url: str,
+    params: dict,
+    max_retries: int = 5,
+    *,
+    retry_429: bool = True,
 ) -> httpx.Response:
-    """429 및 50x(502, 503, 504) 에러 발생 시 재시도합니다."""
+    """429 및 50x(502, 503, 504) 에러 발생 시 재시도합니다.
+
+    retry_429=False 는 예비가격 일일 수집처럼 다른 수집을 막지 않도록 429 한도
+    응답을 만나면 재시도 없이 즉시 멈춰야 하는 호출에 씁니다.
+    """
     last_error: Exception | None = None
     for attempt in range(max_retries):
         try:
@@ -304,12 +314,14 @@ async def _make_request_with_retry(
             return resp
         except httpx.HTTPStatusError as exc:
             last_error = exc
-            if exc.response.status_code in (429, 502, 503, 504) and attempt < max_retries - 1:
-                if exc.response.status_code == 429:
+            status_code = exc.response.status_code
+            retryable = status_code in (429, 502, 503, 504) and (status_code != 429 or retry_429)
+            if retryable and attempt < max_retries - 1:
+                if status_code == 429:
                     _count_rate_limited()
                 logger.warning(
                     "서버 응답 에러(%s). %s/%s 재시도 대기",
-                    exc.response.status_code,
+                    status_code,
                     attempt + 1,
                     max_retries,
                 )
@@ -528,13 +540,22 @@ class RangeCollectionError(Exception):
     성공한 구간의 적재는 이미 끝났으므로 `saved` 로 함께 전달합니다. 실패
     구간을 조용히 버리면 체크포인트가 MAX(date) 기준이라 그 구멍을 다시
     조회하지 않아 영구 누락이 됩니다. 호출부는 반드시 수집 상태에 반영해야
-    합니다.
+    합니다. `failed_error_types` 는 실패 항목별 오류 종류를 남겨 사람이 원인을
+    구분하고 다음 회차 재시도 대상을 고를 수 있게 합니다.
     """
 
-    def __init__(self, error_label: str, saved: int, failed_ranges: list[tuple[str, str]]) -> None:
+    def __init__(
+        self,
+        error_label: str,
+        saved: int,
+        failed_ranges: list[tuple[str, str]],
+        *,
+        failed_error_types: dict[str, str] | None = None,
+    ) -> None:
         self.error_label = error_label
         self.saved = saved
         self.failed_ranges = failed_ranges
+        self.failed_error_types = dict(failed_error_types or {})
         ranges_text = ", ".join(f"{s}~{e}" for s, e in failed_ranges)
         super().__init__(f"{error_label} {len(failed_ranges)}개 구간 수집 실패: {ranges_text}")
 
@@ -903,21 +924,45 @@ PREARNG_PRICE_API_URL = (
 )
 PREARNG_PAGE_SIZE = 500
 PREARNG_RESULT_ERROR_CODES = frozenset({"06", "07"})
+# 공공데이터포털 일일 트래픽 초과(22)와 게이트웨이 429 는 재시도해도 풀리지 않아
+# 다른 수집까지 막지 않도록 해당 회차의 새 호출을 즉시 멈춥니다.
+PREARNG_QUOTA_RESULT_CODES = frozenset({"22", "429"})
+
+
+class _PrearngBudgetExhausted(Exception):
+    """일일 작업 시간 예산이 끝나 새 요청을 시작하지 않습니다."""
+
+
+class _PrearngQuotaStop(Exception):
+    """일일 호출 한도 초과가 확인되어 남은 공고 호출을 멈춥니다."""
+
+
+_prearng_stream_context: ContextVar[dict[str, Any] | None] = ContextVar(
+    "prearng_stream_context", default=None
+)
+
 
 # 정상 응답인데 행이 0건이던 공고를 이 기간 동안 후보에서 뺍니다. 나라장터
 # 예비가격은 개찰 뒤 늦게 올라올 수 있어 영구 제외하지 않습니다.
 PREARNG_EMPTY_SKIP_PREFIX = "prearng:empty:"
 PREARNG_EMPTY_SKIP_TTL_SECONDS = 3 * 24 * 3600
+# 두 번째 이후에도 계속 0건이면 14일 lookback 창 안에서 3일마다 다시 부르지
+# 않도록 더 길게 잡습니다. 3일 TTL 은 유지하고 반복 0건만 재확인 주기를 늘립니다.
+PREARNG_EMPTY_RECHECK_TTL_SECONDS = 30 * 24 * 3600
 
 _prearng_empty_cache = CacheLayer()
+_prearng_empty_history = CacheLayer()
 
 
 def mark_prearng_notice_empty(bid_ntce_no: str) -> None:
     """정상 응답이 0건이던 공고를 TTL 동안 후보에서 빼도록 기록합니다."""
+    key = f"{PREARNG_EMPTY_SKIP_PREFIX}{bid_ntce_no}"
     try:
-        _prearng_empty_cache.set(
-            f"{PREARNG_EMPTY_SKIP_PREFIX}{bid_ntce_no}", 1, PREARNG_EMPTY_SKIP_TTL_SECONDS
-        )
+        prior = _prearng_empty_history.get(key)
+        hits = (int(prior) if isinstance(prior, (int, float)) else 0) + 1
+        _prearng_empty_history.set(key, hits, PREARNG_EMPTY_RECHECK_TTL_SECONDS)
+        ttl = PREARNG_EMPTY_SKIP_TTL_SECONDS if hits <= 1 else PREARNG_EMPTY_RECHECK_TTL_SECONDS
+        _prearng_empty_cache.set(key, 1, ttl)
     except Exception as exc:
         logger.warning("예비가격 자료 없음 기록 실패 (%s): %s", bid_ntce_no, exc)
 
@@ -951,8 +996,13 @@ class PrearngResponseError(RuntimeError):
 
     @property
     def retryable(self) -> bool:
-        """06/07(형식·범위 오류)은 재시도해도 실패하므로 False 입니다."""
-        return self.result_code not in PREARNG_RESULT_ERROR_CODES
+        """06/07(형식·범위 오류)과 한도 초과는 재시도해도 실패하므로 False 입니다."""
+        return self.result_code not in PREARNG_RESULT_ERROR_CODES and not self.quota_exceeded
+
+    @property
+    def quota_exceeded(self) -> bool:
+        """일일 호출 한도 초과 응답인지 확인합니다."""
+        return self.result_code in PREARNG_QUOTA_RESULT_CODES
 
 
 def _prearng_text(item: dict[str, Any], key: str) -> str | None:
@@ -1169,6 +1219,8 @@ async def fetch_prearng_page(
     inqry_bgn_dt: str | None = None,
     inqry_end_dt: str | None = None,
     bid_ntce_no: str | None = None,
+    deadline: float | None = None,
+    quota_state: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """예비가격 상세 한 페이지를 요청해 행별 매핑 결과와 totalCount 를 돌려줍니다."""
     params: dict[str, str] = {
@@ -1186,7 +1238,21 @@ async def fetch_prearng_page(
         params["bidNtceNo"] = bid_ntce_no
 
     async with sem:
-        resp = await _make_request_with_retry(client, PREARNG_PRICE_API_URL, params)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _PrearngBudgetExhausted()
+        if quota_state is not None and quota_state.get("exceeded"):
+            raise _PrearngQuotaStop()
+        try:
+            resp = await _make_request_with_retry(
+                client, PREARNG_PRICE_API_URL, params, retry_429=False
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                if quota_state is not None:
+                    quota_state["exceeded"] = True
+                    quota_state["code"] = "429"
+                raise PrearngResponseError("429", "HTTP 429 요청 한도 초과") from exc
+            raise
     try:
         payload = resp.json()
     except ValueError as exc:
@@ -1242,6 +1308,9 @@ async def _fetch_prearng_notice(
     num_of_rows: int,
 ) -> list[dict[str, Any]]:
     """공고번호 단건(inqryDiv=2)을 페이지 끝까지 받아 1행으로 집약합니다."""
+    context = _prearng_stream_context.get()
+    deadline = context.get("deadline") if context is not None else None
+    quota_state = context.get("quota_state") if context is not None else None
     rows, total_count = await fetch_prearng_page(
         client,
         sem,
@@ -1249,6 +1318,8 @@ async def _fetch_prearng_notice(
         num_of_rows=num_of_rows,
         inqry_div="2",
         bid_ntce_no=bid_ntce_no,
+        deadline=deadline,
+        quota_state=quota_state,
     )
     last_page = -(-total_count // num_of_rows) if num_of_rows else 1
     if last_page > 1:
@@ -1261,6 +1332,8 @@ async def _fetch_prearng_notice(
                     num_of_rows=num_of_rows,
                     inqry_div="2",
                     bid_ntce_no=bid_ntce_no,
+                    deadline=deadline,
+                    quota_state=quota_state,
                 )
                 for page in range(2, last_page + 1)
             ]
@@ -1268,6 +1341,13 @@ async def _fetch_prearng_notice(
         for page_rows, _ in rest:
             rows.extend(page_rows)
     return aggregate_prearng_prices(rows)
+
+
+def _prearng_error_type(exc: BaseException) -> str:
+    """실패 원인을 사람이 구분할 수 있는 짧은 오류 종류로 분류합니다."""
+    if isinstance(exc, PrearngResponseError):
+        return f"PrearngResponseError:{exc.result_code or 'unknown'}"
+    return type(exc).__name__
 
 
 async def stream_servc_prearng_range(
@@ -1301,6 +1381,7 @@ async def stream_servc_prearng_range(
         )
 
     failed_windows: list[tuple[str, str]] = []
+    failed_error_types: dict[str, str] = {}
     for (bgn, end), result in zip(windows, results, strict=True):
         if isinstance(result, BaseException):
             logger.error(
@@ -1310,11 +1391,17 @@ async def stream_servc_prearng_range(
                 mask_credentials(result),
             )
             failed_windows.append((bgn, end))
+            failed_error_types[f"{bgn}~{end}"] = _prearng_error_type(result)
             continue
         total += result
 
     if failed_windows:
-        raise RangeCollectionError("예비가격상세", total, failed_windows)
+        raise RangeCollectionError(
+            "예비가격상세",
+            total,
+            failed_windows,
+            failed_error_types=failed_error_types,
+        )
     return total
 
 
@@ -1322,11 +1409,20 @@ async def stream_servc_prearng_by_notices(
     notices: Iterable[str],
     sink: Callable[[list[dict[str, Any]]], Any],
     num_of_rows: int = PREARNG_PAGE_SIZE,
+    *,
+    min_request_interval_seconds: float = 0.0,
+    budget_seconds: float | None = None,
+    deferred_out: list[str] | None = None,
+    deferred_reasons_out: dict[str, str] | None = None,
 ) -> int:
     """신규 용역 공고를 공고번호 단건(inqryDiv=2)으로 1콜씩 수집합니다.
 
     일일 증분 경로입니다. 실패한 공고번호는 `RangeCollectionError.failed_ranges`
     에 (공고번호, 공고번호) 쌍으로 남겨 수동 재수집 근거로 삼습니다.
+    min_request_interval_seconds 가 양수면 요청 시작 사이 최소 간격을 지켜
+    나라장터 호출 속도를 제한합니다. budget_seconds 를 넘기면 그 시각 전에 새
+    요청을 멈추고 못 부른 공고를 `deferred_out`·`deferred_reasons_out` 에
+    남깁니다. 일일 트래픽 한도 응답을 만나면 즉시 남은 호출을 멈춥니다.
     """
     notice_list = [str(notice).strip() for notice in notices if str(notice).strip()]
     if not notice_list:
@@ -1334,12 +1430,55 @@ async def stream_servc_prearng_by_notices(
 
     sem = asyncio.Semaphore(MAX_CONCURRENT)
     sink_lock = asyncio.Lock()
+    pace_lock = asyncio.Lock()
+    pace_next = 0.0
+    quota_state: dict[str, Any] = {}
+    deadline = time.monotonic() + budget_seconds if budget_seconds is not None else None
     total = 0
+
+    def _defer(bid_ntce_no: str, reason: str) -> None:
+        if deferred_out is not None:
+            deferred_out.append(bid_ntce_no)
+        if deferred_reasons_out is not None:
+            deferred_reasons_out[bid_ntce_no] = reason
 
     async with httpx.AsyncClient() as client:
 
+        async def _pace() -> None:
+            nonlocal pace_next
+            if min_request_interval_seconds <= 0:
+                return
+            async with pace_lock:
+                now = time.monotonic()
+                wait = pace_next - now
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                pace_next = time.monotonic() + min_request_interval_seconds
+
         async def _one(bid_ntce_no: str) -> int:
-            rows = await _fetch_prearng_notice(client, sem, bid_ntce_no, num_of_rows)
+            try:
+                if quota_state.get("exceeded"):
+                    raise _PrearngQuotaStop()
+                await _pace()
+                rows = await _fetch_prearng_notice(
+                    client,
+                    sem,
+                    bid_ntce_no,
+                    num_of_rows,
+                )
+            except _PrearngBudgetExhausted:
+                _defer(bid_ntce_no, "time_budget")
+                return 0
+            except _PrearngQuotaStop:
+                _defer(bid_ntce_no, "quota_limit")
+                return 0
+            except PrearngResponseError as exc:
+                if exc.quota_exceeded:
+                    quota_state["exceeded"] = True
+                    quota_state["code"] = exc.result_code
+                    _defer(bid_ntce_no, "quota_limit")
+                    return 0
+                raise
             if not rows:
                 await asyncio.to_thread(mark_prearng_notice_empty, bid_ntce_no)
                 return 0
@@ -1347,11 +1486,18 @@ async def stream_servc_prearng_by_notices(
                 saved = await asyncio.to_thread(sink, rows)
             return saved if isinstance(saved, int) else len(rows)
 
-        results = await asyncio.gather(
-            *[_one(notice) for notice in notice_list], return_exceptions=True
+        context_token = _prearng_stream_context.set(
+            {"deadline": deadline, "quota_state": quota_state}
         )
+        try:
+            results = await asyncio.gather(
+                *[_one(notice) for notice in notice_list], return_exceptions=True
+            )
+        finally:
+            _prearng_stream_context.reset(context_token)
 
     failed_notices: list[tuple[str, str]] = []
+    failed_error_types: dict[str, str] = {}
     for bid_ntce_no, result in zip(notice_list, results, strict=True):
         if isinstance(result, BaseException):
             logger.error(
@@ -1360,11 +1506,17 @@ async def stream_servc_prearng_by_notices(
                 mask_credentials(result),
             )
             failed_notices.append((bid_ntce_no, bid_ntce_no))
+            failed_error_types[bid_ntce_no] = _prearng_error_type(result)
             continue
         total += result
 
     if failed_notices:
-        raise RangeCollectionError("예비가격상세", total, failed_notices)
+        raise RangeCollectionError(
+            "예비가격상세",
+            total,
+            failed_notices,
+            failed_error_types=failed_error_types,
+        )
     return total
 
 
