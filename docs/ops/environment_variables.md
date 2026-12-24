@@ -136,10 +136,10 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `SEARCH_WARMUP_ON_STARTUP` | 아니오 | `true` | 기동 시 Meilisearch 검색을 한 번 미리 실행해 색인 첫 적재 비용을 흡수합니다 |
 | `LLM_THINKING` | 아니오 | `false` | 사고(thinking) 단계 사용 여부 |
 | `LLM_TIMEOUT_SECONDS` | 아니오 | `120.0` | LLM 요청 타임아웃(초) |
-| `LLM_API_BASE_URL` | 아니오 | - | OpenAI 호환·Anthropic API 백엔드의 기본 URL. 현재는 설정과 운영 compose 전달만 하며 실제 연결 코드는 후속 과업에서 사용합니다 |
-| `LLM_API_MODEL` | 아니오 | - | API 백엔드 모델 이름. 현재는 설정과 운영 compose 전달만 하며 실제 연결 코드는 후속 과업에서 사용합니다 |
+| `LLM_API_BASE_URL` | 아니오 | - | OpenAI 호환·Anthropic API 백엔드의 기본 URL. 회사별 값은 `docs/ops/llm_api_backend.md` 1장 |
+| `LLM_API_MODEL` | 아니오 | - | API 백엔드 모델 이름. 회사별 값은 `docs/ops/llm_api_backend.md` 1장 |
 | `LLM_API_KEY` | 아니오 | - | API 백엔드 인증 키. 값을 저장소·문서·이미지에 기록하지 않습니다 |
-| `LLM_API_TIMEOUT_SECONDS` | 아니오 | `120.0` | API 백엔드 요청 타임아웃(초). 현재는 설정과 운영 compose 전달만 합니다 |
+| `LLM_API_TIMEOUT_SECONDS` | 아니오 | `120.0` | API 백엔드 요청 타임아웃(초). 보고서 요약은 이 값과 무관하게 8초를 넘기지 않습니다 |
 | `LLM_TEMPERATURE` | 아니오 | `0.2` | 생성 온도 |
 | `RAG_EXPOSE_SEGMENT_METRICS` | 아니오 | `false` | RAG 응답 메타데이터에 `sql_ms`·`vector_ms`·`lexical_ms`·`llm_ms` 등 구간 계측값을 노출할지 여부 |
 | `NUMERIC_OMISSION_DETECTION` | 아니오 | `false` | RAG 답변의 낙찰금액·낙찰률 누락을 결정론적으로 검출해 로그로 남길지 여부 |
