@@ -2451,6 +2451,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/police_split_citation_key_20261224.md
+  date: '2026-12-24'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/post_rev_old_annex_apply_20261017.md
   date: '2026-10-17'
   topic: 기타
