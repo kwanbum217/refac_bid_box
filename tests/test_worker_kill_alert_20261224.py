@@ -174,11 +174,17 @@ def env(
         notifications.append((task_name, error, detail))
 
     monkeypatch.setattr(notifier, "notify_task_failure", fake_notify)
+    from src.tasks import schedule_run_markers as markers
+
+    markers.reset_missing_liveness_state()
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(markers, "_monotonic", lambda: clock.now)
     return SimpleNamespace(
         redis=redis,
         cache=cache,
         notifications=notifications,
         session_factory=session_factory,
+        clock=clock,
     )
 
 
@@ -210,6 +216,12 @@ async def _idle_heartbeat_loop(key: str = worker.WORKER_HEARTBEAT_KEY) -> None:
     await asyncio.Event().wait()
 
 
+def _advance_detection_clock(env: SimpleNamespace, seconds: float | None = None) -> None:
+    if seconds is None:
+        seconds = 31.0
+    env.clock.now += seconds
+
+
 @pytest.mark.asyncio
 async def test_startup_records_killed_row_and_alert_once(
     env: SimpleNamespace,
@@ -230,6 +242,18 @@ async def test_startup_records_killed_row_and_alert_once(
     ctx: dict[str, Any] = {}
     await worker._on_startup(ctx)
     try:
+        # 기동 직후 첫 관측만으로는 죽은 실행으로 단정하지 않는다.
+        assert _rows(env) == []
+        assert env.notifications == []
+        assert env.redis.keys_with_prefix(MARKER_KEY_PREFIX) != []
+        # 첫 하트비트 탐지가 기동 직후 거의 동시에 돌아도 두 번으로 세지 않는다.
+        _advance_detection_clock(env, 0.5)
+        await worker.detect_and_recover_killed_schedule_runs()
+        assert _rows(env) == []
+        assert env.redis.keys_with_prefix(MARKER_KEY_PREFIX) != []
+
+        _advance_detection_clock(env)
+        await worker.detect_and_recover_killed_schedule_runs()
         rows = _rows(env)
         assert len(rows) == 1
         row = rows[0]
@@ -261,6 +285,8 @@ async def test_live_other_worker_run_is_not_marked_killed(
     markers.refresh_worker_liveness(env.redis, "live-worker")
 
     await worker.detect_and_recover_killed_schedule_runs()
+    _advance_detection_clock(env)
+    await worker.detect_and_recover_killed_schedule_runs()
 
     assert _rows(env) == []
     assert env.notifications == []
@@ -288,7 +314,11 @@ async def test_fast_restart_finds_run_after_liveness_ttl_expires(
 
     # 새 프로세스가 곧바로 기동해도 이전 프로세스 생존 표식은 TTL 동안 남는다.
     env.redis.advance(markers.worker_liveness_ttl_seconds() + 1)
+    _advance_detection_clock(env, markers.worker_liveness_ttl_seconds() + 1)
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
 
+    _advance_detection_clock(env)
     await worker.detect_and_recover_killed_schedule_runs()
     rows = _rows(env)
     assert len(rows) == 1
@@ -309,6 +339,9 @@ async def test_concurrent_detectors_record_and_notify_once(
         started_at=started_at,
         worker_id="dead-worker",
     )
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+    _advance_detection_clock(env)
     # 두 탐지기가 같은 표식을 동시에 읽고 선점을 경쟁하도록 강제한다.
     env.redis.attach_get_barrier(2, MARKER_KEY_PREFIX)
 
@@ -399,17 +432,25 @@ async def test_heartbeat_iteration_detects_dead_run(
     env: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.tasks import schedule_run_markers as markers
+
     _seed_run(
         env.redis,
         schedule_name="development_data_refresh",
         started_at=datetime(2026, 12, 24, 2, 0, 0),
         worker_id="dead-worker",
     )
-    monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 1)
+    monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+
+    def ticking_clock() -> float:
+        env.clock.now += 30.0
+        return env.clock.now
+
+    monkeypatch.setattr(markers, "_monotonic", ticking_clock)
 
     task = asyncio.create_task(worker._heartbeat_loop())
     try:
-        for _ in range(200):
+        for _ in range(400):
             if _rows(env):
                 break
             await asyncio.sleep(0.01)
@@ -445,6 +486,8 @@ def test_marker_ttl_and_payload_contract(env: SimpleNamespace) -> None:
     from src.tasks import schedule_run_markers as markers
 
     assert markers.SCHEDULE_RUN_MARKER_TTL_SECONDS > 3 * 60 * 60
+    assert markers.WORKER_LIVENESS_MIN_TTL_SECONDS == 600
+    assert markers.worker_liveness_ttl_seconds() >= 600
     assert markers.worker_liveness_ttl_seconds() > settings.WORKER_HEARTBEAT_INTERVAL_SECONDS * 2
 
     started_at = datetime(2026, 12, 24, 2, 0, 0)
@@ -464,3 +507,222 @@ def test_marker_ttl_and_payload_contract(env: SimpleNamespace) -> None:
     }
     markers.clear_schedule_run(env.redis, key)
     assert env.redis.get(key) is None
+
+
+@pytest.mark.asyncio
+async def test_existing_row_within_one_second_suppresses_killed_record_and_alert(
+    env: SimpleNamespace,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    started_at = datetime(2026, 12, 24, 2, 0, 0, 600000)
+    _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=started_at,
+        worker_id="worker-x",
+    )
+    # MySQL DATETIME 초 단위 반올림을 흉내 내 0.4초 차이의 정상 기록을 남긴다.
+    with env.session_factory() as session:
+        session.add(
+            ScheduleRunLog(
+                schedule_name="nightly",
+                started_at=datetime(2026, 12, 24, 2, 0, 0, 200000),
+                finished_at=datetime(2026, 12, 24, 2, 5, 0),
+                duration_ms=1000,
+                success=True,
+                status="success",
+                error_type=None,
+                error_message=None,
+                worker_id="worker-x",
+            )
+        )
+        session.commit()
+
+    env.clock.now = 1000.0
+    await worker.detect_and_recover_killed_schedule_runs()
+    _advance_detection_clock(env, markers.missing_liveness_min_gap_seconds() + 1)
+    await worker.detect_and_recover_killed_schedule_runs()
+
+    rows = _rows(env)
+    assert len(rows) == 1
+    assert rows[0].success is True
+    assert env.notifications == []
+    assert env.redis.keys_with_prefix(MARKER_KEY_PREFIX) == []
+
+
+@pytest.mark.asyncio
+async def test_existing_row_outside_one_second_still_records_killed(
+    env: SimpleNamespace,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    started_at = datetime(2026, 12, 24, 2, 0, 2, 500000)
+    _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=started_at,
+        worker_id="worker-x",
+    )
+    with env.session_factory() as session:
+        session.add(
+            ScheduleRunLog(
+                schedule_name="nightly",
+                started_at=datetime(2026, 12, 24, 2, 0, 0),
+                finished_at=datetime(2026, 12, 24, 2, 5, 0),
+                duration_ms=1000,
+                success=True,
+                status="success",
+                error_type=None,
+                error_message=None,
+                worker_id="worker-x",
+            )
+        )
+        session.commit()
+
+    await worker.detect_and_recover_killed_schedule_runs()
+    _advance_detection_clock(env, markers.missing_liveness_min_gap_seconds() + 1)
+    await worker.detect_and_recover_killed_schedule_runs()
+
+    rows = _rows(env)
+    assert len(rows) == 2
+    assert rows[1].status == "killed"
+    assert rows[1].started_at == started_at
+    assert len(env.notifications) == 1
+
+
+@pytest.mark.asyncio
+async def test_existing_row_query_failure_still_records_and_alerts(
+    env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=datetime(2026, 12, 24, 2, 0, 0),
+        worker_id="worker-x",
+    )
+
+    def failing_lookup(marker: Any) -> bool:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(worker, "_schedule_run_already_recorded", failing_lookup)
+
+    await worker.detect_and_recover_killed_schedule_runs()
+    _advance_detection_clock(env, markers.missing_liveness_min_gap_seconds() + 1)
+    await worker.detect_and_recover_killed_schedule_runs()
+
+    rows = _rows(env)
+    assert len(rows) == 1
+    assert rows[0].status == "killed"
+    assert len(env.notifications) == 1
+
+
+@pytest.mark.asyncio
+async def test_own_worker_marker_is_never_claimed_even_without_liveness(
+    env: SimpleNamespace,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    marker_key = _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=datetime(2026, 12, 24, 2, 0, 0),
+        worker_id=worker._worker_id,
+    )
+
+    await worker.detect_and_recover_killed_schedule_runs()
+    _advance_detection_clock(env, markers.missing_liveness_min_gap_seconds() + 1)
+    await worker.detect_and_recover_killed_schedule_runs()
+
+    assert _rows(env) == []
+    assert env.notifications == []
+    assert marker_key in env.redis.keys_with_prefix(MARKER_KEY_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_missing_liveness_needs_two_observations_at_least_heartbeat_interval_apart(
+    env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=datetime(2026, 12, 24, 2, 0, 0),
+        worker_id="dead-worker",
+    )
+    monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 30)
+    min_gap = markers.missing_liveness_min_gap_seconds()
+    assert min_gap == 30
+
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+    assert env.notifications == []
+
+    _advance_detection_clock(env, min_gap - 1.0)
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+    assert env.notifications == []
+    assert env.redis.keys_with_prefix(MARKER_KEY_PREFIX) != []
+
+    _advance_detection_clock(env, 2.0)
+    await worker.detect_and_recover_killed_schedule_runs()
+    rows = _rows(env)
+    assert len(rows) == 1
+    assert rows[0].status == "killed"
+    assert len(env.notifications) == 1
+
+
+@pytest.mark.asyncio
+async def test_alive_observation_clears_first_missing_state(
+    env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    _seed_run(
+        env.redis,
+        schedule_name="nightly",
+        started_at=datetime(2026, 12, 24, 2, 0, 0),
+        worker_id="worker-x",
+    )
+    monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 30)
+
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+
+    _advance_detection_clock(env, 10.0)
+    markers.refresh_worker_liveness(env.redis, "worker-x")
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+
+    env.redis.delete(markers.worker_liveness_key("worker-x"))
+    _advance_detection_clock(env, 25.0)
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+    assert env.redis.keys_with_prefix(MARKER_KEY_PREFIX) != []
+
+    _advance_detection_clock(env, 29.0)
+    await worker.detect_and_recover_killed_schedule_runs()
+    assert _rows(env) == []
+
+    _advance_detection_clock(env, 2.0)
+    await worker.detect_and_recover_killed_schedule_runs()
+    rows = _rows(env)
+    assert len(rows) == 1
+    assert rows[0].status == "killed"
+    assert len(env.notifications) == 1
+
+
+def test_liveness_minimum_ttl_stays_600_seconds_for_short_heartbeat_interval(
+    env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.tasks import schedule_run_markers as markers
+
+    monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 10)
+    assert markers.worker_liveness_ttl_seconds() == 600

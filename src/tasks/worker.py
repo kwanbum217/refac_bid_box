@@ -20,13 +20,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from arq import cron
 from arq.connections import RedisSettings
 from arq.worker import Function as ArqFunction
 from arq.worker import func as arq_func
+from sqlalchemy import select
 
 from src.app.core.cache import CacheLayer
 from src.app.core.config import settings
@@ -604,10 +605,48 @@ def claim_killed_schedule_runs() -> list[schedule_run_markers.ScheduleRunMarker]
     if client is None:
         return []
     try:
-        return schedule_run_markers.find_and_claim_killed_runs(client)
+        return schedule_run_markers.find_and_claim_killed_runs(
+            client,
+            exclude_worker_id=_worker_id,
+        )
     except Exception:
         logger.warning("죽은 스케줄 실행 표식 탐지 실패 (무시됨)", exc_info=True)
         return []
+
+
+def _schedule_run_already_recorded(marker: schedule_run_markers.ScheduleRunMarker) -> bool:
+    """같은 실행의 schedule_run_log 행이 이미 있는지 확인합니다.
+
+    MySQL DATETIME 은 초 단위로 반올림되므로 시작 시각 차이 1초 이내를 같은
+    실행으로 봅니다. 조회에 실패하면 확인하지 못한 것으로 보고 기록과 알림을
+    진행합니다.
+    """
+    started_at = marker.started_at
+    window_start = started_at - timedelta(seconds=1)
+    window_end = started_at + timedelta(seconds=1)
+    try:
+        session = SessionLocal()
+        try:
+            stmt = (
+                select(ScheduleRunLog.id)
+                .where(
+                    ScheduleRunLog.schedule_name == marker.schedule_name,
+                    ScheduleRunLog.worker_id == marker.worker_id,
+                    ScheduleRunLog.started_at >= window_start,
+                    ScheduleRunLog.started_at <= window_end,
+                )
+                .limit(1)
+            )
+            return session.scalar(stmt) is not None
+        finally:
+            session.close()
+    except Exception:
+        logger.warning(
+            "기존 스케줄 실행 기록 조회 실패 (기록과 알림 진행): %s",
+            marker.schedule_name,
+            exc_info=True,
+        )
+        return False
 
 
 def _record_killed_schedule_run(marker: schedule_run_markers.ScheduleRunMarker) -> None:
@@ -656,6 +695,16 @@ async def detect_and_recover_killed_schedule_runs() -> None:
         logger.warning("죽은 스케줄 실행 탐지 실패 (무시됨)", exc_info=True)
         return
     for marker in claimed:
+        try:
+            already_recorded = await asyncio.to_thread(_schedule_run_already_recorded, marker)
+        except Exception:
+            already_recorded = False
+        if already_recorded:
+            logger.info(
+                "이미 기록된 스케줄 실행 표식이라 강제 종료 처리를 건너뜁니다: %s",
+                marker.schedule_name,
+            )
+            continue
         try:
             await asyncio.to_thread(_record_killed_schedule_run, marker)
         except Exception:
