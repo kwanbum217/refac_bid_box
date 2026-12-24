@@ -1,7 +1,7 @@
 # 환경변수 명세
 
 > **작성일**: 2026-07-31
-> **갱신일**: 2026-12-03
+> **갱신일**: 2026-12-25
 > **상태**: 운영 계약
 > **관련**: [`.env.example`](../../.env.example)
 
@@ -24,7 +24,8 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `DEBUG` | 아니오 | `false` | 디버그 모드 (운영은 `false` 강제) |
 | `LOG_LEVEL` | 아니오 | `INFO` | 애플리케이션·워커 로그 레벨. `DEBUG`·`INFO`·`WARNING`·`ERROR`·`CRITICAL` 만 허용하며 그 외 값은 기동을 거부합니다 |
 | `CSRF_PROTECTION_ENABLED` | 아니오 | `true` | SSR 상태 변경 폼의 CSRF 이중 제출 토큰 검증 여부 |
-| `CHATBOT_UI_ENABLED` | 아니오 | `true` | 챗봇 화면 노출 여부. `false` 이면 메뉴·바로가기를 숨기고 `/chatbot/`·`/chat/` 페이지와 `/api/v1/chatbot` 하위 API 를 404 로 막습니다. 관리자(`is_staff`)는 `false` 에서도 접근할 수 있습니다 |
+| `CHATBOT_UI_ENABLED` | 아니오 | `true` | 챗봇 화면 노출 여부. `false` 이면 메뉴·바로가기를 숨기고 `/chatbot/`·`/chat/` 페이지와 `/api/v1/chatbot` 하위 API 를 404 로 막습니다. 관리자(`is_staff`)는 `false` 에서도 접근할 수 있습니다. 운영 compose 기본값은 `false` 이며 관리자도 비밀번호 보호가 필요합니다 |
+| `CHATBOT_BACKGROUND_ENABLED` | 아니오 | `true` | 챗봇 전용 배경 작업 스위치. `false` 이면 기동 벡터 예열, RAG 통계 예열 크론·수집 뒤 큐 적재, 야간 파이프라인의 `rag` 단계를 건너뜁니다. 개발 기본값 `true` 로 기존 동작을 유지하고 운영 compose 기본값은 `false` 입니다 |
 | `COPILOT_PDF_FONT_PATH` | 아니오 | - | AI 입찰 코파일럿 PDF 리포트(설계서 8.6)에 임베딩할 한글 글꼴 파일(TTF/OTF) 경로. 절대 경로 또는 프로젝트 루트 기준 상대 경로이며 저장소에는 글꼴을 넣지 않습니다. 비어 있거나 파일이 없으면 `/bids/{pk}/strategy/report.pdf` 와 인쇄 화면의 PDF 내려받기 링크를 끄고 404 로 응답합니다 |
 | `COPILOT_CREDITS_ENABLED` | 아니오 | `false` | 코파일럿 크레딧 차감 활성화 여부. 원장 배포 뒤 스모크 시험을 거쳐 켭니다. `false` 이면 차감 연결이 크레딧을 쓰지 않습니다 |
 | `COPILOT_CREDIT_GRANT_MAX` | 아니오 | `1000` | 관리자 1회 크레딧 지급 상한(개). 1회 1~이 값이며 지급 사유가 필수입니다 |
@@ -42,11 +43,13 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `ANONYMOUS_API_RATE_LIMIT_MAX_REQUESTS` | 아니오 | `30` | 익명 API 요청 쿼터 (IP별 윈도우당 최대 횟수) |
 | `ANONYMOUS_API_RATE_LIMIT_WINDOW_SECONDS` | 아니오 | `60` | 익명 API 요청 쿼터 윈도우 (초) |
 | `RATE_LIMIT_EXEMPT_USERNAMES` | 아니오 | - | 로그인 사용자 API 한도에서 면제할 사용자 이름 목록 (콤마 구분). 성능 측정 전용이며 `ENVIRONMENT=production` 에서는 값이 있어도 무시합니다 |
-| `READINESS_REQUIRE_WARMUP` | 아니오 | `false` | warmup 미완료를 503(`not_ready`)으로 승격할지 여부. 운영 compose 는 `true` |
+| `READINESS_REQUIRE_WARMUP` | 아니오 | `false` | warmup 미완료를 503(`not_ready`)으로 승격할지 여부. 운영 compose 는 `true`. 예열이 끝난 뒤에는 선택 항목(`llm`·`vector_search`·`search`) 실패만 있으면 `degraded` 200 으로 통과하고 실패 항목을 응답에 남기며, predictor 실패는 계속 503 입니다. 예열이 300초를 넘기면 남은 작업을 실패로 간주합니다 |
 | `READINESS_REQUIRE_LLM` | 아니오 | `false` | LLM 미가용을 503(`not_ready`)으로 승격할지 여부. 운영 compose 는 `false` 라 LLM 장애는 `degraded` 로 통과합니다 |
 | `SIGNUP_RATE_LIMIT_MAX` | 아니오 | `10` | IP 축 회원가입 최대 허용 횟수 (고정 윈도우). Redis 장애 시 로그인·회원가입은 503, 익명 API 는 통과 |
 | `SIGNUP_RATE_LIMIT_WINDOW_SECONDS` | 아니오 | `3600` | 회원가입 시도 제한 윈도우 시간 (초, 기본 3600초 = 1시간) |
 | `WEB_CONCURRENCY` | 아니오 | `1` | Docker Compose app 서비스의 Uvicorn 워커 프로세스 수. FastAPI 설정 모델이 읽는 값이 아니라 `docker-compose.yml`의 `command`가 직접 소비합니다. 3워커 이상은 100ms 목표에 실패해 기본값에서 철회된 수동 실험 옵션입니다 |
+| `APP_MEMORY_LIMIT` | 아니오 | `6G` | 운영 compose app 컨테이너 메모리 한도. 실측 최대 4.1GiB 보다 여유 있게 잡은 기본값이며 `docker-compose.prod.yml` 보간 변수입니다 |
+| `WORKER_MEMORY_LIMIT` | 아니오 | `6G` | 운영 compose worker 컨테이너 메모리 한도. 재학습 최대 3.7GB 와 동시 작업을 고려한 기본값이며 `docker-compose.prod.yml` 보간 변수입니다 |
 | `TZ` | 아니오 | `Asia/Seoul` | 컨테이너 OS 시간대. `docker-compose.yml`과 `docker-compose.prod.yml`의 app·worker·backup 서비스가 같은 값을 받습니다. `date.today()` 기반 마감 창을 KST 로 계산하기 위한 Compose 전용 값이며 애플리케이션 설정 모델은 읽지 않습니다 |
 
 요청 제한 정책: Redis 장애 시 로그인·회원가입은 503, 익명 API 는 통과합니다. 인증 보안을 위해 로그인 및 회원가입 시도 제한은 fail-closed 로 처리하며, 일반 서비스 가용성을 위해 익명 API 요청 제한은 fail-open 으로 통과시킵니다. 로그인 사용자에게는 별도의 인증 사용자 쿼터(사용자당 60초 120회)가 챗봇·예측·평가 API 에 적용되며, 이 한도는 코드 상수라 환경변수로 조정하지 않습니다.
@@ -120,11 +123,11 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 `DB_PASSWORD`를 일치시켜야 하며, 둘 중 하나라도 기본 비밀번호가 남으면
 애플리케이션이 시동을 거부합니다.
 
-### 2.3 LLM (로컬 Ollama / Google Gemini)
+### 2.3 LLM (로컬 Ollama / Google Gemini / API)
 
 | 변수 | 필수 | 기본값 | 설명 |
 | --- | --- | --- | --- |
-| `LLM_PROVIDER` | 아니오 | `ollama` | 생성 LLM 백엔드. `gemini` 로 원본 경로 복원 |
+| `LLM_PROVIDER` | 아니오 | `ollama` | 생성 LLM 백엔드. `ollama`, `gemini`, `openai_compatible`, `anthropic` 중 하나입니다 |
 | `OLLAMA_BASE_URL` | 아니오 | `http://localhost:11434` | Ollama 서버 주소 |
 | `OLLAMA_MODEL` | 아니오 | `gemma4:e2b` | 로컬 생성 모델. 운영 compose 도 `gemma4:e2b` 를 기본값으로 넘깁니다 |
 | `OLLAMA_KEEP_ALIVE` | 아니오 | `-1` | 모델을 메모리에 붙잡아 두는 시간. `-1` 무기한, `30m` 30분 |
@@ -133,6 +136,10 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `SEARCH_WARMUP_ON_STARTUP` | 아니오 | `true` | 기동 시 Meilisearch 검색을 한 번 미리 실행해 색인 첫 적재 비용을 흡수합니다 |
 | `LLM_THINKING` | 아니오 | `false` | 사고(thinking) 단계 사용 여부 |
 | `LLM_TIMEOUT_SECONDS` | 아니오 | `120.0` | LLM 요청 타임아웃(초) |
+| `LLM_API_BASE_URL` | 아니오 | - | OpenAI 호환·Anthropic API 백엔드의 기본 URL. 현재는 설정과 운영 compose 전달만 하며 실제 연결 코드는 후속 과업에서 사용합니다 |
+| `LLM_API_MODEL` | 아니오 | - | API 백엔드 모델 이름. 현재는 설정과 운영 compose 전달만 하며 실제 연결 코드는 후속 과업에서 사용합니다 |
+| `LLM_API_KEY` | 아니오 | - | API 백엔드 인증 키. 값을 저장소·문서·이미지에 기록하지 않습니다 |
+| `LLM_API_TIMEOUT_SECONDS` | 아니오 | `120.0` | API 백엔드 요청 타임아웃(초). 현재는 설정과 운영 compose 전달만 합니다 |
 | `LLM_TEMPERATURE` | 아니오 | `0.2` | 생성 온도 |
 | `RAG_EXPOSE_SEGMENT_METRICS` | 아니오 | `false` | RAG 응답 메타데이터에 `sql_ms`·`vector_ms`·`lexical_ms`·`llm_ms` 등 구간 계측값을 노출할지 여부 |
 | `NUMERIC_OMISSION_DETECTION` | 아니오 | `false` | RAG 답변의 낙찰금액·낙찰률 누락을 결정론적으로 검출해 로그로 남길지 여부 |

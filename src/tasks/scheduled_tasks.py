@@ -4304,6 +4304,9 @@ async def _enqueue_rag_stats_warm(ctx: dict[str, Any]) -> dict[str, Any]:
     무관하게 끝나고, 실제 예열은 워커의 warm_rag_region_stats_task 가 순차로
     수행합니다. 적재 실패는 수집 결과를 바꾸지 않고 결과에만 드러냅니다.
     """
+    if not settings.CHATBOT_BACKGROUND_ENABLED:
+        logger.info("챗봇 배경 작업이 꺼져 있어 시·도 용역 통계 예열을 큐에 넣지 않습니다.")
+        return {"status": "skipped", "reason": "chatbot_background_disabled"}
     redis = ctx.get("redis") if isinstance(ctx, dict) else None
     enqueue_job = getattr(redis, "enqueue_job", None)
     if redis is None or enqueue_job is None:
@@ -4349,6 +4352,9 @@ async def _run_rag_stats_warm() -> dict[str, Any]:
     실패해도 수집 결과를 바꾸지 않아야 하고, 앞선 예열이 아직 돌고 있으면 겹쳐
     돌지 않도록 warm_home_summary_task 와 같은 Redis 선점을 씁니다.
     """
+    if not settings.CHATBOT_BACKGROUND_ENABLED:
+        logger.info("챗봇 배경 작업이 꺼져 있어 시·도 용역 통계 예열을 건너뜁니다.")
+        return {"status": "skipped", "reason": "chatbot_background_disabled"}
     claim = await asyncio.to_thread(
         acquire_schedule_claim,
         RAG_STATS_WARM_SCHEDULE_NAME,

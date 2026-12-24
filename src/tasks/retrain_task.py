@@ -160,6 +160,8 @@ MEMORY_SKIP_STATUS = "skipped_memory"
 MEMORY_REASON_LOW = "insufficient_memory"
 PROC_MEMINFO_PATH = "/proc/meminfo"
 PROC_SELF_STATUS_PATH = "/proc/self/status"
+CGROUP_MEMORY_MAX_PATH = "/sys/fs/cgroup/memory.max"
+CGROUP_MEMORY_CURRENT_PATH = "/sys/fs/cgroup/memory.current"
 DRIFT_RETRAIN_MAX_RETRIES = 3
 DRIFT_RETRAIN_RETRY_DELAY_SECONDS = 60 * 60
 
@@ -286,6 +288,44 @@ def _read_available_memory_mb(path: str | None = None) -> int | None:
     return _read_meminfo_mb(path)["MemAvailable"]
 
 
+def _read_cgroup_memory_mb(
+    max_path: str | None = None,
+    current_path: str | None = None,
+) -> dict[str, int | None]:
+    """cgroup v2 메모리 한도·사용량·남은 한도를 MB(내림)로 읽습니다.
+
+    memory.max 가 없거나 "max" 이면 한도가 없는 것으로 봅니다. 파일이 없는
+    환경(macOS, Windows, cgroup v2 미사용)에서는 모두 None 을 돌려줍니다.
+    """
+    result: dict[str, int | None] = {
+        "limit_mb": None,
+        "current_mb": None,
+        "available_mb": None,
+    }
+    try:
+        raw_limit = Path(max_path or CGROUP_MEMORY_MAX_PATH).read_text(encoding="utf-8").strip()
+        raw_current = (
+            Path(current_path or CGROUP_MEMORY_CURRENT_PATH).read_text(encoding="utf-8").strip()
+        )
+    except OSError:
+        return result
+    if raw_limit == "max":
+        return result
+    try:
+        limit_bytes = int(raw_limit)
+        current_bytes = int(raw_current)
+    except ValueError:
+        return result
+    if limit_bytes < 0 or current_bytes < 0:
+        return result
+    limit_mb = limit_bytes // (1024 * 1024)
+    current_mb = current_bytes // (1024 * 1024)
+    result["limit_mb"] = limit_mb
+    result["current_mb"] = current_mb
+    result["available_mb"] = max(limit_mb - current_mb, 0)
+    return result
+
+
 def _read_worker_rss_mb(path: str | None = None) -> int | None:
     """현재 worker 프로세스의 상주 메모리(VmRSS)를 MB(내림)로 읽습니다."""
     target = path or PROC_SELF_STATUS_PATH
@@ -327,12 +367,16 @@ def _assess_retrain_memory() -> dict[str, Any]:
     지표는 읽지 못하면 None 이며 재학습 여부를 막지 않습니다.
     """
     meminfo = _read_meminfo_mb()
+    cgroup_memory = _read_cgroup_memory_mb()
     diagnostics: dict[str, Any] = {
         "worker_rss_mb": _read_worker_rss_mb(),
         "mem_total_mb": meminfo["MemTotal"],
         "anon_pages_mb": meminfo["AnonPages"],
         "cached_mb": meminfo["Cached"],
         "swap_free_mb": meminfo["SwapFree"],
+        "cgroup_memory_limit_mb": cgroup_memory["limit_mb"],
+        "cgroup_memory_current_mb": cgroup_memory["current_mb"],
+        "cgroup_memory_available_mb": cgroup_memory["available_mb"],
     }
     required_mb = int(settings.ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB)
     if required_mb <= 0:
@@ -344,6 +388,11 @@ def _assess_retrain_memory() -> dict[str, Any]:
             **diagnostics,
         }
     available_mb = meminfo["MemAvailable"]
+    cgroup_available_mb = cgroup_memory["available_mb"]
+    if cgroup_available_mb is not None:
+        available_mb = (
+            cgroup_available_mb if available_mb is None else min(available_mb, cgroup_available_mb)
+        )
     if available_mb is None:
         logger.warning(
             "MemAvailable 을 읽지 못해 재학습 메모리 확인을 건너뜁니다 (필요량 %dMB).",

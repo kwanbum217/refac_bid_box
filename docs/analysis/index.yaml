@@ -2565,6 +2565,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/prod_ready_a_20261225.md
+  date: '2026-12-25'
+  topic: 인프라·데이터
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/prov_start_end_invalidation_20260823.md
   date: '2026-08-23'
   topic: 기타
