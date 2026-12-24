@@ -18,7 +18,7 @@
 | **`orca_taskctl`** | `scripts/orca_taskctl.py` | Task Intent 파싱, Capsule 자동 확장, 워커 기동(Dispatch), 완료 검증(Finalize) 파이프라인 |
 | **`orca_model_router`** | `scripts/orca_model_router.py` | 작업 위험도 분류, 모델 풀 선택·Probe, 역할별 rolling reliability 기록 |
 | **`orca_skill_receipt`** | `scripts/orca_skill_receipt.py` | Orca 정본 스킬(`orca skills get orchestration`) 영수증 발급 및 2층 fail-closed 게이트 검증 |
-| **`orca_run_verification`** | `scripts/orca_run_verification.py` | Capsule 의 `verification_commands` 를 실제로 실행해 `worker_done` 보고서의 `verification`·`changed_files` 를 채웁니다. 실행 여부는 게이트 3 과 같은 판정 함수(`parse_verification_command`)가 정하고, 허용 목록 밖 명령은 실행하지 않고 거부로 기록합니다 (`exit_code 126`, `executed: false`). |
+| **`orca_run_verification`** | `scripts/orca_run_verification.py` | Capsule 의 `verification_commands` 를 실제로 실행해 `worker_done` 보고서의 `verification`·`changed_files`, `branch`, `commit`, `commit_count` 를 채웁니다. 실행 여부는 게이트 3 과 같은 판정 함수(`parse_verification_command`)가 정하고, 허용 목록 밖 명령은 실행하지 않고 거부로 기록합니다 (`exit_code 126`, `executed: false`). |
 
 ---
 
