@@ -55,6 +55,11 @@ RESULT_COLLECTION_STALE_DAYS = int(os.getenv("RESULT_COLLECTION_STALE_DAYS", "3"
 # 개찰 최대 1,850건과 실패 재시도 500건을 함께 소화하도록 2,400건을 기본값으로
 # 두고, 나라장터 호출 한도가 낮은 계정에서는 환경변수로 낮춰 실행합니다.
 PREARNG_DAILY_MAX_NOTICES = int(os.getenv("PREARNG_DAILY_MAX_NOTICES", "2400"))
+# 나라장터 예비가격 상세 호출 사이 최소 간격(초)입니다. 0.15초면 2,400건을
+# 부를 때 약 360초가 걸려 순간 호출 제한(HTTP 429)을 피할 수 있습니다.
+PREARNG_REQUEST_INTERVAL_SECONDS = max(
+    0.0, float(os.getenv("PREARNG_REQUEST_INTERVAL_SECONDS", "0.15"))
+)
 
 # 프로젝트 루트 기준으로 해석해야 하는 경로 설정 필드입니다.
 _PROJECT_PATH_FIELDS = (

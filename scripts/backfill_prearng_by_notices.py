@@ -38,6 +38,7 @@ from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+from src.app.core import config as app_config  # noqa: E402
 from src.app.core.db import SessionLocal  # noqa: E402
 from src.app.core.timeutil import kst_today, utcnow  # noqa: E402
 from src.app.models.bids import BidAnnouncement  # noqa: E402
@@ -214,12 +215,14 @@ async def _collect(
             await asyncio.sleep(delay_seconds)
         chunk_deferred: list[str] = []
         chunk_reasons: dict[str, str] = {}
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {
+            "min_request_interval_seconds": app_config.PREARNG_REQUEST_INTERVAL_SECONDS
+        }
         if accepts_deferred:
-            kwargs = {
-                "deferred_out": chunk_deferred,
-                "deferred_reasons_out": chunk_reasons,
-            }
+            kwargs.update(
+                deferred_out=chunk_deferred,
+                deferred_reasons_out=chunk_reasons,
+            )
         try:
             saved = await stream_servc_prearng_by_notices(chunk, _persist_prearng_rows, **kwargs)
         except RangeCollectionError as exc:

@@ -3895,6 +3895,9 @@ PREARNG_DAILY_LOOKBACK_DAYS = 14
 # 최대 1,850건과 실패 재시도 500건을 함께 소화하도록 기본값은 설정
 # PREARNG_DAILY_MAX_NOTICES(2,400)를 따릅니다.
 PREARNG_DAILY_MAX_NOTICES = app_config.PREARNG_DAILY_MAX_NOTICES
+# 예비가격 상세 호출 사이 최소 간격(초)입니다. 순간 429 를 피하도록 기본 0.15초를
+# 쓰고 환경변수 PREARNG_REQUEST_INTERVAL_SECONDS 로 조정합니다.
+PREARNG_REQUEST_INTERVAL_SECONDS = app_config.PREARNG_REQUEST_INTERVAL_SECONDS
 # 개찰 수 대비 적재 비율이 이 아래로 떨어지면 사람에게 알립니다.
 PREARNG_COVERAGE_ALERT_RATIO = 0.3
 # 작업 제한 3,600초 전에 새 호출을 멈춰 처리분을 정상 기록할 시간을 남깁니다.
@@ -4233,23 +4236,29 @@ async def prearng_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
     stream_func = stream_servc_prearng_by_notices
     try:
         stream_signature = inspect.signature(stream_func)
-        accepts_budget_kwargs = "budget_seconds" in stream_signature.parameters or any(
+        stream_parameters = stream_signature.parameters
+        has_var_keyword = any(
             parameter.kind is inspect.Parameter.VAR_KEYWORD
-            for parameter in stream_signature.parameters.values()
+            for parameter in stream_parameters.values()
+        )
+        accepts_budget_kwargs = "budget_seconds" in stream_parameters or has_var_keyword
+        accepts_interval_kwarg = (
+            "min_request_interval_seconds" in stream_parameters or has_var_keyword
         )
     except (TypeError, ValueError):
         accepts_budget_kwargs = False
+        accepts_interval_kwarg = False
+    stream_kwargs: dict[str, Any] = {}
+    if accepts_interval_kwarg:
+        stream_kwargs["min_request_interval_seconds"] = PREARNG_REQUEST_INTERVAL_SECONDS
+    if accepts_budget_kwargs:
+        stream_kwargs.update(
+            budget_seconds=PREARNG_DAILY_CALL_BUDGET_SECONDS,
+            deferred_out=deferred,
+            deferred_reasons_out=deferred_reasons,
+        )
     try:
-        if accepts_budget_kwargs:
-            saved = await stream_func(
-                notices,
-                _persist_prearng_rows,
-                budget_seconds=PREARNG_DAILY_CALL_BUDGET_SECONDS,
-                deferred_out=deferred,
-                deferred_reasons_out=deferred_reasons,
-            )
-        else:
-            saved = await stream_func(notices, _persist_prearng_rows)
+        saved = await stream_func(notices, _persist_prearng_rows, **stream_kwargs)
     except RangeCollectionError as exc:
         logger.error("예비가격 일일 증분 부분 실패: %s", mask_credentials(exc))
         failed_notices = [notice for notice, _ in exc.failed_ranges]
