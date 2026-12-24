@@ -28,7 +28,7 @@ REQUIRED_DUMMY: dict[str, str] = {
     "BACKUP_DB_PASSWORD": "backup-password-for-test-only",
     "GF_SECURITY_ADMIN_PASSWORD": "admin-password-for-test-only",
     "TLS_DOMAIN": "example.com",
-    "TLS_CERT_DIR": "deploy/certs",
+    "TLS_CERT_DIR": "./deploy/certs",
     "MODEL_MANIFEST_SIGNING_KEY": "signing-key-for-test-only",
 }
 
@@ -280,3 +280,40 @@ def test_cli_문제가_있으면_종료_코드_1(tmp_path: Path):
         timeout=30,
     )
     assert completed.returncode == 1
+
+
+def test_운영이_아닌_환경_이름이면_실패(tmp_path: Path, monkeypatch):
+    findings = _run_checks(tmp_path, {**REQUIRED_DUMMY, "ENVIRONMENT": "staging"}, monkeypatch)
+    assert any("ENVIRONMENT" in finding and "production" in finding for finding in findings)
+
+
+def test_인증서_폴더가_절대_경로여도_찾는다(tmp_path: Path, monkeypatch):
+    cert_dir = tmp_path / "external-certs"
+    cert_dir.mkdir()
+    (cert_dir / "fullchain.pem").write_text("cert", encoding="utf-8")
+    (cert_dir / "privkey.pem").write_text("key", encoding="utf-8")
+    findings = _run_checks(tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": str(cert_dir)}, monkeypatch)
+    assert not any("TLS_CERT_DIR" in finding for finding in findings)
+
+
+def test_환경_예시는_운영_compose_가_읽는_변수만_담는다():
+    import re
+
+    compose = (REPO_ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    compose_names = set(re.findall(r"\$\{([A-Z0-9_]+)", compose))
+    rendered_by_script = {
+        "ALERTMANAGER_SLACK_WEBHOOK_URL",
+        "ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL",
+    }
+    example = ENV_EXAMPLE.read_text(encoding="utf-8")
+    names = set(re.findall(r"^(?:# )?([A-Z][A-Z0-9_]+)=", example, flags=re.MULTILINE))
+    assert names - compose_names - rendered_by_script == set()
+    required = set(re.findall(r"\$\{([A-Z0-9_]+):\?", compose))
+    assert required - names == set()
+
+
+def test_인증서_폴더가_볼륨_이름처럼_보이면_실패(tmp_path: Path, monkeypatch):
+    findings = _run_checks(
+        tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": "deploy/certs"}, monkeypatch
+    )
+    assert any("TLS_CERT_DIR" in finding and "볼륨" in finding for finding in findings)

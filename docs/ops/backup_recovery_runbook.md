@@ -226,14 +226,14 @@ make restore-dry-run
 # 개발 머신(호스트): 특정 스냅샷 지정 점검
 uv run python scripts/backup_recovery.py restore --snapshot-dir data/backups/snapshots/snapshot_20260902_153000
 
-# 운영 서버(backup 컨테이너 안): 덮어쓸 대상을 먼저 확인
-docker compose -f docker-compose.prod.yml exec backup \
+# 운영 서버(worker 서비스): 덮어쓸 대상을 먼저 확인
+docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps worker \
   python3 scripts/backup_recovery.py restore --snapshot-dir data/backups/snapshots/snapshot_20260902_153000
 ```
 
 ### 4.2 실제 복원 실행
 
-실제 복원을 수행하려면 `--execute`와 함께 `--confirm` 플래그(또는 대화형 터미널에서 `yes` 입력)를 지정해야 합니다. 운영 복원은 `db`가 `internal` 전용이므로 `backup` 컨테이너 안에서 실행합니다.
+실제 복원을 수행하려면 `--execute`와 함께 `--confirm` 플래그(또는 대화형 터미널에서 `yes` 입력)를 지정해야 합니다. 운영 복원은 `db`가 `internal` 전용이므로 컨테이너 안에서 실행하며, 쓰기 권한이 있는 `worker` 서비스를 씁니다.
 
 ```bash
 # 개발 머신(호스트): 특정 스냅샷으로 복원 실행
@@ -242,15 +242,15 @@ uv run python scripts/backup_recovery.py restore \
   --execute \
   --confirm
 
-# 운영 서버(backup 컨테이너 안): 비대화형이므로 --confirm 을 반드시 붙입니다
-docker compose -f docker-compose.prod.yml exec backup \
+# 운영 서버(worker 서비스): 비대화형이므로 --confirm 을 반드시 붙입니다
+docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps worker \
   python3 scripts/backup_recovery.py restore \
   --snapshot-dir data/backups/snapshots/snapshot_20260902_153000 \
   --execute \
   --confirm
 ```
 
-복원은 덤프와 달리 대상 DB에 쓰기 권한이 필요합니다. `backup` 서비스의 계정은 덤프 전용 최소권한(`BACKUP_DB_USER`)이므로, 복원 전에 그 계정이 스키마 변경과 대량 INSERT 를 수행할 수 있는지 확인하십시오. 권한이 없으면 복원 권한을 가진 계정으로 백업 컨테이너의 DB 접속 환경을 맞춘 뒤 실행합니다.
+복원은 덤프와 달리 대상 DB에 쓰기 권한이 필요합니다. `backup` 서비스의 계정은 덤프 전용 최소권한(`BACKUP_DB_USER`)이고 `chroma_db`·`ml_registry`도 읽기 전용이라 복원에 쓸 수 없습니다. 복원 전에 `app`, `worker`, `backup`을 멈추고, 전체 순서는 [`production_deployment.md`](production_deployment.md) 10단계 분기 B를 따릅니다.
 
 ### 4.3 복원 후 자동 무손실 검증
 
@@ -274,7 +274,7 @@ Meilisearch 색인은 백업 대상이 아닙니다. Meilisearch 는 MySQL 에�
 개발 compose 는 Meilisearch 호스트 포트를 게시하므로 재색인은 앱 컨테이너에서, 완료 확인은 호스트에서 할 수 있습니다.
 
 ```bash
-docker compose -f docker-compose.prod.yml exec app env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
+docker compose exec app env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
 ```
 
 `MEILI_MASTER_KEY` 는 `.env` 에만 있고 호스트 셸에는 기본으로 없으므로 저장소 루트에서 값을 먼저 읽어 오며, 읽은 값은 화면에 출력하거나 문서·셸 이력에 남기지 않습니다:
@@ -311,8 +311,8 @@ docker compose -f docker-compose.prod.yml exec meilisearch sh -c \
 재색인은 upsert 만 하므로 원본에서 삭제된 행의 문서가 색인에 남습니다. 야간 건수 대조가 불일치(`diff` 양수)를 알리면 잔존 문서를 정리합니다. 삭제는 되돌리는 데 전체 재색인이 필요하므로 자동화하지 않으며, 아래 스크립트를 사람이 직접 실행합니다.
 
 ```bash
-docker compose -f docker-compose.prod.yml exec app python3 scripts/sync_search_index_deletions.py
-docker compose -f docker-compose.prod.yml exec app python3 scripts/sync_search_index_deletions.py --execute
+docker compose exec app python3 scripts/sync_search_index_deletions.py
+docker compose exec app python3 scripts/sync_search_index_deletions.py --execute
 ```
 
 기본은 dry-run 이며 후보 건수와 표본 20건만 출력합니다. 후보가 데이터셋 색인 건수의 1% 를 넘으면 아무것도 지우지 않고 종료 코드 2 로 끝납니다. 원본 데이터나 색인 상태를 먼저 확인하고, 의도한 규모일 때만 `--max-ratio 0.05` 처럼 상한을 명시 상향하십시오. 삭제 후 4.3.1.1 의 `/tasks` 로 반영을 확인하고 `python3 scripts/sync_search_index.py` 로 누락분을 다시 채웁니다.
@@ -435,7 +435,7 @@ uv run python scripts/backup_recovery.py prune --retain-count 7 --delete
 
 ## 8. 운영 배포 단계와의 연계
 
-본 런북은 [`production_deployment.md`](production_deployment.md) 의 배포 순서와 함께 사용합니다.
+새 서버에 올리거나 이전 버전으로 되돌릴 때의 순서는 [`production_deployment.md`](production_deployment.md)를 따릅니다.
 
-- **배포 후 첫 백업**: 배포 절차의 '백업 첫 실행 확인' 단계에 따라 `backup --execute` 후 `verify`로 스냅샷 무결성을 확인합니다.
-- **되돌리기**: 앱 이미지는 직전 릴리스 태그로 `up -d --force-recreate` 하고, DB·파일은 직전 정상 스냅샷에서 `restore --snapshot-dir <경로> --execute --confirm`으로 되돌린 뒤 `scripts/verify_migration.py`로 무손실을 재확인합니다.
+- **운영 복원은 `worker` 서비스로 실행합니다.** `backup` 서비스는 DB 계정이 읽기 전용이고 `chroma_db`·`ml_registry`도 읽기 전용으로 연결되어 복원할 수 없습니다. 명령은 배포 절차 10단계 분기 B에 있습니다.
+- **배포 뒤 첫 백업**은 배포 절차 17단계에서 만들고 `verify`로 무결성을 확인합니다.

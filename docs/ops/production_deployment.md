@@ -3,7 +3,7 @@
 > **작성일**: 2026-12-25
 > **상태**: 필수
 > **관련 문서**: [`docs/ops/production_compose_runbook.md`](production_compose_runbook.md), [`docs/ops/backup_recovery_runbook.md`](backup_recovery_runbook.md), [`docs/ops/backup_least_privilege.md`](backup_least_privilege.md), [`docs/ops/production_rollout_checklist_20260916.md`](production_rollout_checklist_20260916.md), [`docs/ops/text_store.md`](text_store.md)
-> **감사 증거**: [리눅스 배포 감사 보고서](../../.orca/evidence/audit_linux/audit_linux_deploy_20261225.md)
+> **감사 증거**: `.orca/evidence/audit_linux/audit_linux_deploy_20261225.md`(저장소에 커밋되지 않는 로컬 파일)
 > **대상**: 처음 보는 사람이 새 리눅스 서버에 서비스를 올리고, 기존 데이터를 이관하고, 필요하면 되돌릴 수 있게 쓴다.
 > **규칙**: 이 문서의 모든 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용한다. 비밀 값(비밀번호·API 키·웹훅 URL)은 서버 관리자만 알고, 문서·로그·이메일에 기록하지 않는다. `.env.prod`는 커밋하지 않는다(`.gitignore`의 `.env.*` 패턴이 차단).
 > **4대 핵심 업종 우선**: 파견·경비·위생관리·유료직업소개 공고 수집·예측 대상. 그 밖 업종은 `industry_scope` 게이트 후 사용자 승인을 받는다.
@@ -14,6 +14,13 @@
 
 - 새 리눅스 서버(x86_64 또는 arm64/aarch64)에 Docker Engine, Docker Compose 플러그인, `git`, `uv`, `python3`이 설치되어 있다.
 - 작업 디렉터리는 저장소 루트(`refac_bid_box` 클론 경로)다.
+- 아래의 모든 운영 명령은 같은 앞부분을 쓴다. 셸을 새로 열 때마다 함수를 다시 정의한다. `--env-file`을 빠뜨리면 필수 변수 오류로 실패한다.
+
+```bash
+dcp() { docker compose -f docker-compose.prod.yml --env-file .env.prod "$@"; }
+```
+
+- 운영 DB·Redis·Meilisearch는 호스트에 포트를 열지 않는다. 그래서 `make migrate-up`, `uv run python scripts/verify_migration.py`처럼 **호스트에서 DB에 붙는 명령은 실패한다.** 앱·워커 이미지에 `alembic`, `migrations/`, `scripts/`, `mysql`이 들어 있으므로 컨테이너 안에서 실행한다.
 
 ---
 
@@ -49,11 +56,12 @@ python3 --version
 
 ```bash
 git fetch --tags
-git checkout <메인-브랜치-또는-릴리스-태그>
+git checkout main   # 또는 배포할 릴리스 태그
 ```
 
 이관 대상 데이터 목록(원본 장비에서 저장소 루트의 같은 경로로 복사):
 - `data/`, `data/text_store`, `data/model_files`, `data/model_backups`, `data/model_metrics`, `data/attachments`, `data/feature_store`, `chroma_db`, `ml_registry`
+- 컨테이너는 uid/gid 1000으로 실행된다. 복사한 뒤 소유자를 맞춘다: `sudo chown -R 1000:1000 data chroma_db ml_registry`. 소유자가 다르면 백업·재학습·복원이 권한 오류로 실패한다.
 - 원본에 `data/text_store`나 `.cache/*/texts`가 있으면 [`docs/ops/text_store.md`](text_store.md)의 `scripts/migrate_text_caches.py` 이관 순서를 따른다.
 
 ### 4단계: 환경 파일 준비
@@ -62,11 +70,11 @@ git checkout <메인-브랜치-또는-릴리스-태그>
 cp .env.prod.example .env.prod
 ```
 
-`.env.prod`의 **1. 필수** 항목 전체를 운영 서버의 실제 값으로 채운다(비워 두면 compose 기동 시 실패). `DATABASE_URL`, `REDIS_URL`, `MEILI_URL`은 Compose가 서비스 간 연결로 직접 구성하므로 이 템플릿에 채울 필요 없다.
+`.env.prod`의 **1. 필수** 항목 전체를 운영 서버의 실제 값으로 채운다(비워 두면 compose 기동 시 실패). `DATABASE_URL`, `REDIS_URL`, `MEILI_URL`은 Compose가 직접 만들므로 적지 않는다. 기존 데이터를 옮길 때 `BIZNO_ENCRYPTION_KEY`는 원본 서버와 같은 값이어야 이미 저장된 사업자번호를 읽을 수 있다. 파일 권한은 `chmod 600 .env.prod`로 제한한다.
 
 ### 5단계: TLS 인증서 준비
 
-`TLS_CERT_DIR` 아래에 `fullchain.pem`과 `privkey.pem`을 둔다(`TLS_DOMAIN`과 일치). 인증서 발급 자체는 이 절차 범위 밖이다.
+`TLS_CERT_DIR`는 절대 경로나 `./`로 시작하는 경로로 적는다. `certs`처럼 적으면 Compose가 볼륨 이름으로 해석해 기동하지 않는다. 그 폴더 아래에 `fullchain.pem`과 `privkey.pem`을 둔다(`TLS_DOMAIN`과 일치). 인증서 발급 자체는 이 절차 범위 밖이다.
 
 ### 6단계: 알림 시크릿 파일 렌더링
 
@@ -79,7 +87,7 @@ uv run python scripts/render_alertmanager_secret.py --env-file .env.prod
 ### 7단계: 구성 검사
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod config -q
+dcp config -q
 python3 scripts/check_prod_env.py --env-file .env.prod
 uv run pytest tests/test_prod_compose_topology.py -q
 python3 scripts/validate_agent_rules.py --quiet
@@ -87,113 +95,133 @@ python3 scripts/validate_agent_rules.py --quiet
 
 - `config -q` 실패: `.env.prod` 필수 변수와 Compose 보간 오류를 먼저 수정한 뒤 다시 점검한다.
 - `check_prod_env.py` 실패: 출력된 문제 목록을 모두 수정한 뒤 다시 점검한다(종료 코드 1).
-- `test_prod_compose_topology.py` 실패: 운영 Compose 토폴리(네트워크·환경변수 전달)를 고친다.
+- `test_prod_compose_topology.py` 실패: 운영 Compose 토폴로지(네트워크·환경변수 전달)를 고친다.
 - `validate_agent_rules.py` 실패: 에이전트 규칙 위반을 수정한다.
 
 ---
 
 ## 배포
 
-### 8단계: 이미지 빌드와 되돌리기 태그 기록
+### 8단계: 되돌리기 태그 기록과 이미지 빌드
 
-되돌릴 수 있도록 이미지 빌드 **직전**에 현재 운영 이미지를 직전 릴리스 태그로 기록한다. 최초 배포(이전 이미지 없음)는 이 태그 기록을 건너뛴다.
-
-이미지 이름은 `docker compose -f docker-compose.prod.yml config`의 빌드 이미지 블록에서 서비스별로 확인한다(빌드 이미지는 기본적으로 `<프로젝트이름>-<서비스>`).
+서비스별 이미지 이름은 추측하지 말고 확인한다.
 
 ```bash
-# 예: 이전 운영 이미지가 있을 때만 직전 릴리스 태그로 기록
-docker tag <앱-이미지>:latest <앱-이미지>:<직전-릴리스-태그>
-docker tag <워커-이미지>:latest <워커-이미지>:<직전-릴리스-태그>
-docker tag <백업-이미지>:latest <백업-이미지>:<직전-릴리스-태그>
+dcp config --images | sort -u
 ```
 
-빌드:
+**재배포일 때만** 빌드 **전에** 현재 이미지를 보관한다. 빌드 뒤에 붙이면 새 이미지가 직전 이미지로 기록된다. 첫 배포는 직전 이미지가 없으므로 건너뛴다.
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod build
+PREV=before-$(date +%Y%m%d-%H%M)
+for image in <app-이미지> <worker-이미지> <backup-이미지>; do
+  docker tag "$image:latest" "$image:$PREV"
+done
+echo "$PREV"   # 18단계에서 쓰므로 배포 기록에 적는다
 ```
 
-성공 확인: `docker images`에 새 이미지와 직전 태그 이미지가 모두 표시되며, `docker compose config`의 이미지 이름과 대조된다.
+```bash
+dcp build
+```
 
-실패 조치: Dockerfile 또는 빌드 컨텍스트 오류를 수정하고 다시 빌드한다. 이미지나 볼륨을 삭제하는 명령(`docker builder prune`, `docker volume rm` 등)은 데이터 손실 위험이 있어 이 문서에서 권장하지 않는다.
+성공 확인: `docker images`에 새 `latest`와 보관한 태그가 함께 보인다. 빌드가 실패하면 오류를 고치고 다시 빌드한다. 실행 중인 서비스는 13단계 전까지 이전 이미지로 계속 동작한다.
 
 ### 9단계: DB 기동
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d db
+dcp up -d db
 ```
 
-성공 확인: `docker compose -f docker-compose.prod.yml ps`에서 `db`가 `healthy`.
+성공 확인: `dcp ps`에서 `db`가 `healthy`.
 
-### 10단계: 백업 복원 또는 Alembic 스키마 적용(이관 분기)
+### 10단계: DB 준비(둘 중 하나만)
 
-새 서버 상태에 따라 한 가지 분기만 선택한다. 두 분기를 섞지 않는다.
-
-**분기 A — 신규 서버(빈 DB 볼륨): 실제 스키마 경로**
+**분기 A. 데이터가 없는 새 서버(빈 DB)**
 
 ```bash
-make migrate-up   # alembic upgrade head
+dcp run --rm --no-deps app python -m alembic upgrade head
+dcp run --rm --no-deps app python -m alembic current
 ```
 
-성공 확인: `make migrate-current`(`alembic current`)가 `head` 버전을 표시한다. 이미 Django로 구축된 DB에는 이 명령을 절대 쓰지 않는다(기존 DB에는 `migrate-stamp`를 쓴다).
+성공 확인: `current` 출력에 `(head)`가 붙는다. 2026-12-25에 빈 MySQL 8.0에서 실제로 실행해 끝까지 성공했고 표 50개가 생겼다. 개발 서버의 표는 67개인데, 차이는 옛 Django 관리용 표와 검증 작업용 표(`servc_inst_verify`)이며 서비스는 쓰지 않는다. 빈 DB는 기존 데이터 건수를 확인하는 15단계를 통과할 수 없으므로 15단계를 건너뛴다.
 
-**분기 B — 기존 데이터 이관: 백업 복원 + alembic current**
+**분기 B. 기존 데이터를 옮기는 서버(백업 복원)**
 
-1. `docker compose -f docker-compose.prod.yml -f docker-compose.restore.yml config -q`로 복원 오버레이를 검증한다(개발용 `docker-compose.yml`은 섞지 않는다).
-2. `docker compose -f docker-compose.prod.yml -f docker-compose.restore.yml up -d db`로 복원 전용 DB만 기동한다(백업 컨테이너는 아직 띄우지 않는다).
-3. 스냅샷 무결성 검증:
-   ```bash
-   uv run python scripts/backup_recovery.py verify --snapshot-dir data/backups/snapshots/<스냅샷>
-   ```
-4. 복원 실행(비대화형이므로 `--confirm` 필수):
-   ```bash
-   docker compose -f docker-compose.prod.yml -f docker-compose.restore.yml run --rm backup \
-     python3 scripts/backup_recovery.py restore \
-     --snapshot-dir /backups/snapshots/<스냅샷> \
-     --execute --confirm
-   ```
-   복원은 DB에 쓰기 권한이 필요한 고위험 작업이다. [`docs/ops/backup_least_privilege.md`](backup_least_privilege.md) 5.3 절에 따라 복원 전에 스키마 변경과 대량 INSERT 권한을 가진 계정으로 백업 컨테이너의 DB 접속 환경을 맞춘다(`BACKUP_DB_USER`는 덤프 전용 최소권한이므로 복원에는 부족하다).
-5. `docker compose -f docker-compose.prod.yml -f docker-compose.restore.yml down`으로 복원 전용 DB를 내리고, 일반 운영 스택으로 원복한다.
-6. `make migrate-current`(`alembic current`)가 `head` 버전을 표시하는지 확인한다.
+복원은 대상 DB를 덮어쓴다. 새 서버의 빈 볼륨이 아니면 담당자 확인 없이 진행하지 않는다.
 
-**`alembic stamp`는 예외적으로만 사용한다**: 기존 Django DB에 스키마 테이블은 있으나 `alembic_version` 테이블만 없을 때만 `make migrate-stamp`(기준선 버전만 기록, DDL 미실행)를 쓴다. 검증하지 못한 항목(예: 데이터 행 수 보존)은 `unverified`로 기록하고 덮어쓰지 않는다.
+`backup` 서비스로는 복원할 수 없다. DB 계정이 읽기 전용이고 `chroma_db`와 `ml_registry`도 읽기 전용으로 연결된다. 쓰기가 가능한 `worker` 서비스로 실행한다.
 
-두 분기 모두 15단계(`verify_migration.py`)로 무손실 검증을 완료해야 배포를 마무리한다.
+```bash
+# 1) 스냅샷을 data/backups/snapshots/ 아래에 복사하고 소유자를 맞춘 뒤 무결성 확인
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py verify \
+  --snapshot-dir data/backups/snapshots/<스냅샷>
+
+# 2) 덮어쓸 대상만 출력(쓰기 없음)
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py restore \
+  --snapshot-dir data/backups/snapshots/<스냅샷>
+
+# 3) 앱이 DB를 쓰지 않게 멈춘 뒤 복원
+dcp stop app worker backup
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py restore \
+  --snapshot-dir data/backups/snapshots/<스냅샷> --execute --confirm
+
+# 4) 스키마 버전 확인, head 가 아니면 upgrade head 실행
+dcp run --rm --no-deps app python -m alembic current
+```
+
+- **미검증**: 이 복원 명령은 권한과 연결 구성을 코드로 확인했을 뿐, 전체 데이터(약 52GB)로 실행해 보지 않았다. 본 이관 전에 새 서버에서 한 번 연습한다.
+- `docker-compose.restore.yml`은 운영 구성과 함께 쓰지 않는다. InnoDB 버퍼를 6GB로 잡는데 운영 `db`의 메모리 상한은 4GB라 강제 종료될 수 있다.
+
+**`alembic stamp`는 표를 만들지 않고 버전만 적는다.** 빈 DB에 쓰면 표가 없는데 최신으로 표시된다. Django 표만 있고 `alembic_version`이 없는 옛 DB는 `alembic stamp 0001_django_baseline` 다음에 `alembic upgrade head`를 실행한다. `make migrate-stamp`는 곧바로 head로 표시해 그사이 마이그레이션을 빠뜨리므로 쓰지 않는다.
 
 ### 11단계: 백업 계정 생성
 
-운영 DB는 호스트 포트를 열지 않으므로, `db` 컨테이너 안에서 계정을 만든다([`docs/ops/backup_least_privilege.md`](backup_least_privilege.md)의 최소권한 SQL과 [`docs/ops/production_rollout_checklist_20260916.md`](production_rollout_checklist_20260916.md) 체크리스트를 따른다).
+`scripts/create_backup_db_user.sql`에는 자리표시자 비밀번호(`CHANGE_ME_BACKUP_PASSWORD`), 계정 이름(`bidbox_backup`), DB 이름(`procurement`)이 적혀 있다. 저장소 파일은 고치지 않고, 권한을 제한한 임시 사본에서 `.env.prod`의 `BACKUP_DB_PASSWORD`, `BACKUP_DB_USER`, `DB_NAME`과 같게 바꾼다.
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T db \
-  mysql -uroot -p"${MYSQL_ROOT_PASSWORD}" < scripts/create_backup_db_user.sql
+umask 077
+SQL_COPY=$(mktemp)
+cp scripts/create_backup_db_user.sql "$SQL_COPY"
+"${EDITOR:-vi}" "$SQL_COPY"   # 비밀번호·계정·DB 이름 수정
+dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' < "$SQL_COPY"
+rm -f "$SQL_COPY"
 ```
 
-비밀번호는 명령줄에 직접 쓰지 않고 컨테이너 환경변수를 읽어 쓴다(예: `MYSQL_PWD` 또는 `.env.prod`의 `BACKUP_DB_PASSWORD`). `SHOW GRANTS FOR 'bidbox_backup'@'%';`로 최소 권한(덤프에 필요한 읽기 중심 권한)을 확인한다.
-
-### 12단계: 모델 파일 이관과 서명 키 적용
-
-원본 장비의 `data/model_files`, `data/model_backups`, `data/model_metrics`, `ml_registry`를 이관한다([`scripts/sync_model_files.py`](../../scripts/sync_model_files.py)).
+관리자 비밀번호는 `db` 컨테이너 안의 환경변수에서 읽으므로 명령줄과 셸 이력에 남지 않는다. 권한 확인:
 
 ```bash
-uv run python scripts/sync_model_files.py
+dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SELECT user, host FROM mysql.user"'
 ```
 
-운영 키로 매니페스트를 재봉인한다. `MODEL_MANIFEST_SIGNING_KEY`는 `.env.prod`의 필수 항목으로 채워야 한다(미설정 시 predictor가 모델 로드를 거부하고 503이 발생). 키는 `openssl rand -hex 32` 등으로 생성해 서버 관리자만 보관한다.
+최소 권한의 근거는 [`backup_least_privilege.md`](backup_least_privilege.md)를 따른다.
+
+### 12단계: 모델 파일 이관과 서명
+
+운영 환경은 `MODEL_MANIFEST_SIGNING_KEY`가 비어 있거나 모델 서명이 맞지 않으면 모델을 불러오지 않는다. 키는 `openssl rand -hex 32`로 만들어 `.env.prod`에만 둔다.
+
+원본 장비에서 묶음을 만든다.
 
 ```bash
-uv run python scripts/write_model_manifests.py --model-files-dir data/model_files
+uv run python scripts/sync_model_files.py export --output dist/model_files_bundle.tar.gz
 ```
 
-성공 확인: `data/model_files` 아래 `artifact_manifest.json`이 생성되고, 앱 기동 후 모델 로드 실패 로그가 없다.
+새 서버의 `data/` 아래로 묶음을 복사한 뒤 확인하고 들여온다. 호스트에서 실행하면 `.env.prod`의 서명 키가 적용되지 않으므로 컨테이너에서 실행한다.
+
+```bash
+dcp run --rm --no-deps worker python3 scripts/sync_model_files.py verify --input data/model_files_bundle.tar.gz
+dcp run --rm --no-deps worker python3 scripts/sync_model_files.py import --input data/model_files_bundle.tar.gz
+dcp run --rm --no-deps worker python3 scripts/write_model_manifests.py --model-files-dir data/model_files
+```
+
+10단계 분기 B로 복원했으면 모델 파일도 함께 복원되므로 마지막 줄(운영 키로 다시 서명)만 실행한다. 성공 확인: 13단계 뒤 앱 로그에 모델 무결성 오류가 없고 예측 API가 503을 내지 않는다.
 
 ### 13단계: 전체 기동
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+dcp up -d
 ```
 
-성공 확인: `docker compose -f docker-compose.prod.yml ps`에서 모든 서비스가 `healthy`(`starting` 후 `healthy`).
+성공 확인: `dcp ps`에서 모든 서비스가 `healthy`(`starting` 후 `healthy`).
 
 참고: 호스트에는 443만 게시되며(`proxy`만), 8000/7700/3306/6379는 호스트 포트가 없다. 기동 후 확인은 컨테이너 내부에서 하거나 `https://<TLS_DOMAIN>`로 수행한다(14단계 참조). 비밀 키와 웹훅 URL을 명령어나 화면에 남기지 않는다.
 
@@ -202,23 +230,23 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 Meilisearch 색인은 백업 대상이 아니므로, 복원 후 MySQL 데이터에서 다시 만든다.
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec app \
+dcp exec app \
   env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
 ```
 
 완료 확인은 스크립트 종료가 아니라 미완료 작업이 0이 될 때까지:
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec meilisearch sh -c \
+dcp exec meilisearch sh -c \
   'curl -s -H "Authorization: Bearer $MEILI_MASTER_KEY" "http://localhost:7700/tasks?statuses=enqueued,processing&limit=1"'
 ```
 
 `total`이 0이면 재색인 완료. `$MEILI_MASTER_KEY`는 컨테이너 환경변수에 이미 주입되어 있으므로 호스트 셸에서 `.env`를 다시 읽지 않으며, 키를 화면이나 셸 이력에 남기지 않는다.
 
-### 15단계: 무손실 확인
+### 15단계: 무손실 확인(데이터를 옮긴 서버만)
 
 ```bash
-uv run python scripts/verify_migration.py
+dcp run --rm --no-deps worker python3 scripts/verify_migration.py
 ```
 
 5단계(ML 가중치 체크섬, ChromaDB 컬렉션, DB 필수 테이블, DB 스키마 서명, 데이터 행 수 하한)를 전량 검증한다. 실패 시 복원 결과를 검토하고 다시 시도한다.
@@ -229,7 +257,7 @@ uv run python scripts/verify_migration.py
 
 ```bash
 if command -v ufw >/dev/null 2>&1; then
-  sudo ufw allow 22/tcp   # SSH 먼저(잠김 방지)
+  sudo ufw allow 22/tcp   # SSH 먼저(접속 끊김 방지). SSH 포트를 바꿨으면 그 번호를 쓴다
   sudo ufw allow 443/tcp
   sudo ufw deny 3306/tcp   # MySQL
   sudo ufw deny 6379/tcp   # Redis
@@ -238,29 +266,31 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 ```
 
-확인: `sudo ufw status numbered`로 443만 허용, 3306/6379/7700 거부. `ufw`가 없으면 클라우드 콘솔 보안 그룹 설정을 캡처해 보관한다. 80/tcp는 Compose가 게시하지 않으므로 허용 대상에서 뺀다.
+확인: `sudo ufw status numbered`로 22와 443만 허용, 3306/6379/7700 거부. `ufw`가 없으면 클라우드 콘솔 보안 그룹 설정을 캡처해 보관한다. 80/tcp는 Compose가 게시하지 않으므로 허용 대상에서 뺀다.
 
 ### 17단계: 백업 첫 실행 확인
 
 배포 직후 한 번만 즉시 백업을 만든다(운영 서버의 `backup` 컨테이너 안에서만 실행; 개발 머신의 `make backup`은 내부 전용 DB에 접속하지 못해 실패한다).
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec backup \
-  python3 scripts/backup_recovery.py backup --execute
+dcp exec backup python3 scripts/backup_recovery.py backup --execute
+dcp exec backup python3 scripts/backup_recovery.py list
 ```
 
-성공 확인: `data/backups/snapshots/snapshot_YYYYMMDD_HHMMSS/`에 `db_dump.sql.gz`, `chroma_db.tar.gz`, `models.tar.gz`, `backup_manifest.json`이 생성되고 `make backup-list`에 표시된다.
+성공 확인: `data/backups/snapshots/snapshot_YYYYMMDD_HHMMSS/`에 `db_dump.sql.gz`, `chroma_db.tar.gz`, `models.tar.gz`, `backup_manifest.json`이 생성되고 `list` 출력에 표시된다.
 
 ### 18단계: 되돌리기(rollback)
 
-**앱/워커/백업 이미지 되돌리기**: 8단계에서 기록한 직전 태그를 다시 `latest`로 덮어쓴 뒤, 빌드하지 않고 재기동한다.
+**앱/워커/백업 이미지 되돌리기**: 8단계에서 적어 둔 태그(`$PREV`)를 `latest`로 되돌린 뒤 빌드 없이 다시 띄운다.
 
 ```bash
-docker tag <앱-이미지>:<직전-릴리스-태그> <앱-이미지>:latest
-docker tag <워커-이미지>:<직전-릴리스-태그> <워커-이미지>:latest
-docker tag <백업-이미지>:<직전-릴리스-태그> <백업-이미지>:latest
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-build --force-recreate app worker backup
+for image in <app-이미지> <worker-이미지> <backup-이미지>; do
+  docker tag "$image:$PREV" "$image:latest"
+done
+dcp up -d --no-build --force-recreate app worker backup
 ```
+
+새 배포에 DB 마이그레이션이 들어 있었다면 이전 코드가 새 스키마에서 동작하는지 먼저 확인한다.
 
 **DB/파일 되돌리기**: 10단계 분기 B의 직전 스냅샷을 다시 복원한다. 복원 시점 이후에 생긴 DB 행과 파일은 사라지므로, 되돌리기 전 해당 데이터를 별도로 보관할지 결정한다.
 

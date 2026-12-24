@@ -45,6 +45,7 @@ REQUIRED_VARS: list[str] = [
 
 # 값이 그대로 남아 있으면 위험한 개발 기본값입니다.
 DEV_DEFAULT_ENVIRONMENT = "development"
+PRODUCTION_ENVIRONMENT = "production"
 DEV_DEFAULT_DB_USER = "root"
 MIN_SECRET_KEY_LEN = 32
 
@@ -105,10 +106,13 @@ def check_required(values: dict[str, str], findings: list[str]) -> None:
 
 
 def check_dev_defaults(values: dict[str, str], findings: list[str]) -> None:
-    if values.get("ENVIRONMENT") == DEV_DEFAULT_ENVIRONMENT:
+    environment = values.get("ENVIRONMENT", "")
+    if environment == DEV_DEFAULT_ENVIRONMENT:
         findings.append(
             f"개발 기본값이 여전히 남아 있습니다: ENVIRONMENT={DEV_DEFAULT_ENVIRONMENT}"
         )
+    elif environment and environment != PRODUCTION_ENVIRONMENT:
+        findings.append(f"ENVIRONMENT 값은 {PRODUCTION_ENVIRONMENT} 이어야 합니다")
     if values.get("DB_USER") == DEV_DEFAULT_DB_USER:
         findings.append(f"개발 기본값이 여전히 남아 있습니다: DB_USER={DEV_DEFAULT_DB_USER}")
     secret_key = values.get("SECRET_KEY", "")
@@ -123,6 +127,10 @@ def check_dev_defaults(values: dict[str, str], findings: list[str]) -> None:
 def check_secret_files(values: dict[str, str], project_root: Path, findings: list[str]) -> None:
     tls_cert_dir = values.get("TLS_CERT_DIR")
     if tls_cert_dir:
+        if not tls_cert_dir.startswith(("/", "./", "../")):
+            findings.append(
+                "TLS_CERT_DIR 은 / 또는 ./ 로 시작해야 합니다(아니면 볼륨 이름으로 해석됨)"
+            )
         cert_dir = project_root / tls_cert_dir
         if not cert_dir.is_dir():
             findings.append(f"TLS 인증서 디렉터리가 없습니다: TLS_CERT_DIR={tls_cert_dir}")
