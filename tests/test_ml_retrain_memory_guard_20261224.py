@@ -77,10 +77,10 @@ def _patch_pipeline(monkeypatch: pytest.MonkeyPatch, build: MagicMock) -> AsyncM
     return notify
 
 
-def test_memory_guard_default_setting_is_7000() -> None:
+def test_memory_guard_default_setting_is_5000() -> None:
     from src.app.core.config import settings
 
-    assert getattr(settings, "ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB", None) == 7000
+    assert getattr(settings, "ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB", None) == 5000
 
 
 @pytest.mark.asyncio

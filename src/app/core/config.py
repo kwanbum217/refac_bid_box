@@ -112,11 +112,13 @@ class Settings(BaseSettings):
     # 주간·수동 재학습을 건너뜁니다.
     ML_RETRAIN_FRESHNESS_MAX_AGE_DAYS: int = 7
     # 재학습 시작 전에 확인하는 최소 가용 메모리(MB). 0 이면 확인하지 않습니다.
-    # 2026-12-24 04:16 용역 재학습(표본 948,725행)이 anon-rss 약 6.2GB 를 쓰다
-    # Docker VM(13.6GB, 평소 app 3.8GB+db 2.6GB+meili 1~3GB 로 여유 5.8GB 안팎)
-    # 에서 강제 종료됐습니다. 학습 피크를 7GB 로 잡아 데이터를 읽기 전에 거부합니다.
+    # 리눅스 운영 이미지 실측(실데이터 948,725행, 각 1회)에서 DB 적재 단계 최고
+    # 3,039MB(끝난 뒤 1,075MB), 학습 단계 최고 3,664MB 였습니다. 두 단계는 따로 잰
+    # 값이며 한 프로세스로 이어서 잰 값이 아닙니다. 학습 최고값에 약 1.3GB 여유를
+    # 더한 5000MB 를 기준으로 삼습니다. 시작할 때 한 번만 확인하므로 실행 도중 다른
+    # 작업이 메모리를 쓰면 부족할 수 있습니다.
     # 리눅스 /proc/meminfo MemAvailable 을 읽으며, 읽을 수 없는 환경은 막지 않습니다.
-    ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB: int = 7000
+    ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB: int = 5000
     # 드리프트 감지 시 다음 주를 기다리지 않고 재학습 작업을 큐에 요청할지 여부입니다.
     # 기본값은 꺼짐이며, 켜더라도 대상 카테고리의 최근 재학습 간격을 지킵니다.
     ML_DRIFT_AUTO_RETRAIN_ENABLED: bool = False

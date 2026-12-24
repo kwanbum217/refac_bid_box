@@ -136,8 +136,8 @@ ls -l data/feature_store/dataset_Servc.parquet
 ### 4.1.1 재학습 메모리 가드
 
 - **적용 위치**: `src/tasks/retrain_task.py::run_retrain_pipeline_task` 의 신선도 점검 뒤, 데이터셋 빌드 직전. 주간·드리프트·수동(`skip_freshness_check=True` 포함) 경로가 모두 확인을 거칩니다. 코어4 하한율 재학습(`core4_floor_retrain_task`)은 대상이 아닙니다.
-- **설정**: `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` (기본 7000MB, `0` 이면 확인하지 않음).
-- **실측 근거**: 2026-12-24 04:00 드리프트 감시가 요청한 용역 재학습(표본 948,725행)이 04:16:16 에 anon-rss 약 6.2GB 를 쓰다 Docker VM 메모리 고갈로 강제 종료됐습니다. VM 은 13.6GB 이고 평소 app 3.8GB, db 2.6GB, meili 1~3GB 로 worker 여유는 5.8GB 안팎이라 학습 피크를 7GB 로 잡았습니다. 학습 메모리가 줄면 설정만 낮추면 됩니다.
+- **설정**: `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` (기본 5000MB, `0` 이면 확인하지 않음).
+- **실측 근거**: 리눅스 운영 이미지 실측(실데이터 948,725행, 각 1회)에서 DB 적재 단계 최고 3,039MB(464초, 끝난 뒤 1,075MB), 학습 단계 최고 3,664MB(운영 하이퍼파라미터, 5폴드, 200초)였습니다. 두 단계는 따로 잰 값이며 한 프로세스로 이어서 잰 값이 아닙니다. 학습 최고값에 약 1.3GB 여유를 더해 5000MB 를 기준으로 삼았습니다. 실행 도중 다른 작업이 메모리를 쓰면 부족할 수 있고, 가드가 시작할 때 한 번만 확인하는 한계가 있습니다. 2026-12-24 04:16 강제 종료 이력과 07:00 가용 4,082MB 로 건너뛴 사례를 거쳐 이 기준으로 낮췄습니다.
 - **기준**: 리눅스 `/proc/meminfo` 의 `MemAvailable`(MB 내림)이 필요량보다 **적을 때만** 건너뜁니다. 정확히 같으면 진행합니다. `/proc/meminfo` 를 읽을 수 없는 환경(macOS, Windows)에서는 막지 않고 경고 로그만 남깁니다.
 - **기록과 알림**: 데이터셋을 만들지 않고 `retrain_logs.status = 'skipped_memory'` 와 `metrics_summary`(`reason='insufficient_memory'`, `available_memory_mb`, `required_memory_mb`, `category`)를 남긴 뒤 `notify_retrain_skipped_low_memory` 로 가용량·필요량을 알립니다. 결과 dict 는 `status='skipped'` 와 사유·가용량·필요량을 반환하며 예외를 올리지 않으므로 arq 가 재시도하지 않습니다. `TRAINED_RETRAIN_STATUSES` 에 없으므로 최근 재학습으로 세지 않습니다.
 
