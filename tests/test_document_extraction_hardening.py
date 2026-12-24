@@ -264,20 +264,22 @@ def test_timed_out_thread_keeps_slot_until_it_finishes(api, monkeypatch) -> None
             assert documents._EXTRACTION_SLOTS.acquire(blocking=False) is False
             documents._EXTRACTION_SLOTS.release()
 
+            released = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            original_release = documents._EXTRACTION_SLOTS.release
+
+            def release_and_signal() -> None:
+                original_release()
+                if documents._EXTRACTION_SLOTS._value >= documents.MAX_CONCURRENT_EXTRACTIONS:
+                    loop.call_soon_threadsafe(released.set)
+
+            monkeypatch.setattr(documents._EXTRACTION_SLOTS, "release", release_and_signal)
             release.set()
-            recovered = False
-            for _ in range(300):
-                first = documents._EXTRACTION_SLOTS.acquire(blocking=False)
-                second = documents._EXTRACTION_SLOTS.acquire(blocking=False) if first else False
-                if first and second:
-                    documents._EXTRACTION_SLOTS.release()
-                    documents._EXTRACTION_SLOTS.release()
-                    recovered = True
-                    break
-                if first:
-                    documents._EXTRACTION_SLOTS.release()
-                await asyncio.sleep(0.01)
-            assert recovered
+            await asyncio.wait_for(released.wait(), timeout=10.0)
+            assert documents._EXTRACTION_SLOTS.acquire(blocking=False) is True
+            assert documents._EXTRACTION_SLOTS.acquire(blocking=False) is True
+            documents._EXTRACTION_SLOTS.release()
+            documents._EXTRACTION_SLOTS.release()
 
     asyncio.run(_run())
 

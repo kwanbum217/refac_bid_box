@@ -12,6 +12,7 @@ import contextlib
 import inspect
 import logging
 import os
+import socket
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -159,11 +160,12 @@ def _pid_alive(pid: int) -> bool:
 
 
 async def _assert_pid_gone(pid: int) -> None:
-    for _ in range(100):
-        if not _pid_alive(pid):
-            return
+    loop = asyncio.get_running_loop()
+    # 조건이 끝내고, 상한은 무한 대기 방지용 안전 장치입니다(기존 최대 5초와 같음).
+    deadline = loop.time() + 5.0
+    while _pid_alive(pid):
+        assert loop.time() < deadline, f"자식 프로세스 {pid} 가 종료되지 않고 남아 있습니다"
         await asyncio.sleep(0.05)
-    assert not _pid_alive(pid), f"자식 프로세스 {pid} 가 종료되지 않고 남아 있습니다"
 
 
 async def _run_step_rag_with_script(
@@ -591,8 +593,21 @@ async def test_cli_sigterm_handler_cleans_up_inflight_rebuild(
     marker = tmp_path / "cli_cleanup.txt"
     site_dir = tmp_path / "site_sigterm"
     site_dir.mkdir()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    started_port = server.getsockname()[1]
+
+    def _accept_started() -> None:
+        try:
+            server.settimeout(30.0)
+            connection, _ = server.accept()
+            connection.close()
+        finally:
+            server.close()
+
     sitecustomize = f"""
-import os, sys, time
+import os, socket, sys, time
 sys.path.insert(0, os.getcwd())
 from src.app.services import kb_builder
 
@@ -602,6 +617,8 @@ def slow_rebuild(db, pipeline_run_id="", collected_since=None, **kwargs):
     try:
         with open(MARKER, "w", encoding="utf-8") as handle_file:
             handle_file.write("started")
+        with socket.create_connection(("127.0.0.1", {started_port}), timeout=5):
+            pass
         time.sleep(60)
     finally:
         with open(MARKER, "w", encoding="utf-8") as handle_file:
@@ -633,25 +650,29 @@ kb_builder.rebuild_knowledge_base = slow_rebuild
 
         monkeypatch.setattr(kb_index_runner, "KB_INDEX_TERMINATE_GRACE_SECONDS", grace)
 
-    with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=record_exec)):
-        task = asyncio.create_task(_run_step_rag(None, execution_id="exec-sigterm"))
-        for _ in range(300):
-            if marker.exists():
-                break
-            await asyncio.sleep(0.05)
-        assert marker.read_text(encoding="utf-8") == "started"
-        task.cancel()
+    startup = asyncio.create_task(asyncio.to_thread(_accept_started))
+    try:
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=record_exec)):
+            task = asyncio.create_task(_run_step_rag(None, execution_id="exec-sigterm"))
+            # 자식이 표지를 쓴 직후 접속을 보내므로 대기는 사건으로 끝나고, 상한은 무한 대기 방지용입니다.
+            await asyncio.wait_for(asyncio.shield(startup), timeout=35.0)
+            assert marker.read_text(encoding="utf-8") == "started"
+            task.cancel()
         started = asyncio.get_running_loop().time()
         with pytest.raises(asyncio.CancelledError):
             await task
         elapsed = asyncio.get_running_loop().time() - started
 
-    if os.name != "nt":
-        assert marker.read_text(encoding="utf-8") == "cleaned"
-        assert elapsed < 4.0
-    else:
-        assert grace is not None
-        assert elapsed >= grace
-        assert elapsed < 4.0
-        assert marker.read_text(encoding="utf-8") == "started"
-    await _assert_pid_gone(pids[0])
+        if os.name != "nt":
+            assert marker.read_text(encoding="utf-8") == "cleaned"
+            assert elapsed < 4.0
+        else:
+            assert grace is not None
+            assert elapsed >= grace
+            assert elapsed < 4.0
+            assert marker.read_text(encoding="utf-8") == "started"
+        await _assert_pid_gone(pids[0])
+    finally:
+        startup.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await startup
