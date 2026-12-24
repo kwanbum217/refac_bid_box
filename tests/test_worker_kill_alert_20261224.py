@@ -726,3 +726,30 @@ def test_liveness_minimum_ttl_stays_600_seconds_for_short_heartbeat_interval(
 
     monkeypatch.setattr(settings, "WORKER_HEARTBEAT_INTERVAL_SECONDS", 10)
     assert markers.worker_liveness_ttl_seconds() == 600
+
+
+@pytest.mark.asyncio
+async def test_schedule_run_marker_exists_only_while_task_body_runs(
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = FakeRedis()
+    cache = FakeCache(redis)
+    monkeypatch.setattr(worker, "_worker_cache", cache)
+    monkeypatch.setattr(worker, "SessionLocal", session_factory)
+    marker_counts_during_run: list[int] = []
+
+    async def task(_ctx: dict[str, Any]) -> dict[str, Any]:
+        marker_counts_during_run.append(len(redis.keys_with_prefix(MARKER_KEY_PREFIX)))
+        return {"status": "success"}
+
+    result = await _record_schedule("nightly")(task)({})
+
+    assert result == {"status": "success"}
+    assert marker_counts_during_run == [1]
+    assert redis.keys_with_prefix(MARKER_KEY_PREFIX) == []
+    with session_factory() as session:
+        rows = list(session.scalars(select(ScheduleRunLog)))
+    assert [(row.schedule_name, row.success, row.status) for row in rows] == [
+        ("nightly", True, "success")
+    ]
