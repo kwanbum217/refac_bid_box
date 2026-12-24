@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/health", tags=["Health"])
 
 CHECK_TIMEOUT_SECONDS = 2.0
+WARMUP_TIMEOUT_SECONDS = 300.0
 
 
 def _check_mysql() -> None:
@@ -77,10 +78,15 @@ class WarmupState:
 
     def __init__(self) -> None:
         self._started: bool = False
+        self._started_at: float | None = None
         self._llm: bool = True
         self._predictor: bool = True
         self._vector: bool = True
         self._search: bool = True
+        self._llm_done: bool = True
+        self._predictor_done: bool = True
+        self._vector_done: bool = True
+        self._search_done: bool = True
         self._llm_error: str | None = None
         self._predictor_error: str | None = None
         self._vector_error: str | None = None
@@ -88,10 +94,15 @@ class WarmupState:
 
     def start(self) -> None:
         self._started = True
+        self._started_at = time.monotonic()
         self._llm = False
         self._predictor = False
         self._vector = False
         self._search = False
+        self._llm_done = False
+        self._predictor_done = False
+        self._vector_done = False
+        self._search_done = False
         self._llm_error = None
         self._predictor_error = None
         self._vector_error = None
@@ -99,10 +110,15 @@ class WarmupState:
 
     def reset(self) -> None:
         self._started = False
+        self._started_at = None
         self._llm = True
         self._predictor = True
         self._vector = True
         self._search = True
+        self._llm_done = True
+        self._predictor_done = True
+        self._vector_done = True
+        self._search_done = True
         self._llm_error = None
         self._predictor_error = None
         self._vector_error = None
@@ -112,46 +128,84 @@ class WarmupState:
         self, success: bool = True, skipped: bool = False, error: str | None = None
     ) -> None:
         self._llm = success or skipped
+        self._llm_done = True
         self._llm_error = error
 
     def mark_predictor_done(
         self, success: bool = True, skipped: bool = False, error: str | None = None
     ) -> None:
         self._predictor = success or skipped
+        self._predictor_done = True
         self._predictor_error = error
 
     def mark_vector_done(
         self, success: bool = True, skipped: bool = False, error: str | None = None
     ) -> None:
         self._vector = success or skipped
+        self._vector_done = True
         self._vector_error = error
 
     def mark_search_done(
         self, success: bool = True, skipped: bool = False, error: str | None = None
     ) -> None:
         self._search = success or skipped
+        self._search_done = True
         self._search_error = error
 
     @property
     def is_started(self) -> bool:
         return self._started
 
+    def _snapshot(self) -> tuple[dict[str, dict[str, Any]], bool]:
+        """현재 예열 상태와 모든 작업의 종료 여부를 계산합니다.
+
+        예열이 일정 시간 넘게 끝나지 않으면 남은 작업을 실패로 간주해 ready 응답이
+        영구 503 에 갇히지 않게 합니다.
+        """
+        timed_out = (
+            self._started
+            and self._started_at is not None
+            and (time.monotonic() - self._started_at) >= WARMUP_TIMEOUT_SECONDS
+        )
+        raw = (
+            ("llm", self._llm, self._llm_done, self._llm_error),
+            ("predictor", self._predictor, self._predictor_done, self._predictor_error),
+            ("vector_search", self._vector, self._vector_done, self._vector_error),
+            ("search", self._search, self._search_done, self._search_error),
+        )
+        details: dict[str, dict[str, Any]] = {}
+        finished = True
+        for name, ok, done, error in raw:
+            if timed_out and not done:
+                ok = False
+                done = True
+                error = error or "warmup_timeout"
+            if not done:
+                finished = False
+            details[name] = {"ok": ok, "error": error}
+        return details, finished
+
     @property
     def completed(self) -> bool:
         if not self._started:
             return True
-        return self._llm and self._predictor and self._vector and self._search
+        details, _ = self._snapshot()
+        return all(detail["ok"] for detail in details.values())
+
+    @property
+    def finished(self) -> bool:
+        if not self._started:
+            return True
+        _, finished = self._snapshot()
+        return finished
 
     def get_summary(self) -> dict[str, Any]:
+        details, finished = self._snapshot()
         return {
-            "completed": self.completed,
+            "completed": all(detail["ok"] for detail in details.values()),
+            "finished": finished,
             "started": self._started,
-            "details": {
-                "llm": {"ok": self._llm, "error": self._llm_error},
-                "predictor": {"ok": self._predictor, "error": self._predictor_error},
-                "vector_search": {"ok": self._vector, "error": self._vector_error},
-                "search": {"ok": self._search, "error": self._search_error},
-            },
+            "details": details,
         }
 
 
@@ -208,8 +262,14 @@ def _determine_readiness_status(
         critical_checks.add("llm")
 
     critical_failed = any(not checks[name]["ok"] for name in ("mysql", "redis", "model_registry"))
-    if "warmup" in critical_checks and not warmup_status["completed"]:
-        critical_failed = True
+    if "warmup" in critical_checks:
+        warmup_finished = bool(warmup_status.get("finished", warmup_status.get("completed", False)))
+        predictor = warmup_status.get("details", {}).get("predictor", {})
+        predictor_failed = bool(warmup_status.get("started")) and not bool(
+            predictor.get("ok", True)
+        )
+        if not warmup_finished or predictor_failed:
+            critical_failed = True
     if "llm" in critical_checks and not llm_status["ok"]:
         critical_failed = True
 

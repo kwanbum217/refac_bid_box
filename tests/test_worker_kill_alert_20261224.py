@@ -448,12 +448,18 @@ async def test_heartbeat_iteration_detects_dead_run(
 
     monkeypatch.setattr(markers, "_monotonic", ticking_clock)
 
+    recorded = asyncio.Event()
+    original_notify = worker._notify_killed_schedule_run
+
+    async def notify_and_signal(marker: Any) -> None:
+        await original_notify(marker)
+        recorded.set()
+
+    monkeypatch.setattr(worker, "_notify_killed_schedule_run", notify_and_signal)
     task = asyncio.create_task(worker._heartbeat_loop())
     try:
-        for _ in range(400):
-            if _rows(env):
-                break
-            await asyncio.sleep(0.01)
+        # 탐지 알림이 오는 사건을 기다리고, 상한은 무한 대기 방지용으로만 둡니다.
+        await asyncio.wait_for(recorded.wait(), timeout=30)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

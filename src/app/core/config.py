@@ -277,6 +277,9 @@ class Settings(BaseSettings):
     # /chatbot/·/chat/ 페이지와 /api/v1/chatbot 하위 API 를 404 로 막습니다.
     # 관리자(is_staff)는 재개 전 검증을 위해 False 에서도 접근할 수 있습니다.
     CHATBOT_UI_ENABLED: bool = True
+    # 챗봇 전용 배경 작업(벡터 예열, RAG 통계 예열, 야간 RAG 색인) 스위치입니다.
+    # 개발 기본값은 True 로 기존 동작을 유지하고, 운영 compose 에서 false 로 끕니다.
+    CHATBOT_BACKGROUND_ENABLED: bool = True
 
     # AI 입찰 코파일럿 PDF 리포트(설계서 8.6)에 임베딩할 한글 글꼴 파일 경로입니다.
     # TTF/OTF 절대 경로 또는 프로젝트 루트 기준 상대 경로이며 저장소에는 글꼴을
@@ -301,9 +304,14 @@ class Settings(BaseSettings):
     COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE: str = "unilateral_termination,extra_compensation"
 
     # LLM & RAG
-    # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b) 또는 "gemini"(원본 경로)
+    # 생성 LLM 백엔드: "ollama"(기본, 로컬 gemma4:e2b), "gemini", "openai_compatible", "anthropic"
     LLM_PROVIDER: str = "ollama"
     LLM_TIMEOUT_SECONDS: float = 120.0
+    # OpenAI 호환/Anthropic 등 HTTP API 백엔드의 공통 접속 정보입니다.
+    LLM_API_BASE_URL: str = ""
+    LLM_API_MODEL: str = ""
+    LLM_API_KEY: str = ""
+    LLM_API_TIMEOUT_SECONDS: float = 120.0
     LLM_TEMPERATURE: float = 0.2
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "gemma4:e2b"

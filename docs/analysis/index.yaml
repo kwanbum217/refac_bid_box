@@ -1827,6 +1827,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/key29_fix_a_20261224.md
+  date: '2026-12-24'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/koem_branch_code_gap_20261015.md
   date: '2026-10-15'
   topic: 기타
@@ -2571,6 +2577,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/prod_ready_a_20261225.md
+  date: '2026-12-25'
+  topic: 인프라·데이터
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/prov_start_end_invalidation_20260823.md
   date: '2026-08-23'
   topic: 기타
@@ -3271,6 +3283,12 @@ documents:
 - path: docs/analysis/stats_sql_latency_20261122.md
   date: '2026-11-22'
   topic: 성능·측정
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/suite_stability_20261224.md
+  date: '2026-12-24'
+  topic: 품질·CI
   status: active
   superseded_by: ''
   note: ''

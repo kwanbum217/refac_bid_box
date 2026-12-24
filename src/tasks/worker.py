@@ -829,6 +829,21 @@ async def _on_shutdown(ctx: dict[str, Any]) -> None:
         await asyncio.gather(catchup_task, return_exceptions=True)
 
 
+def _rag_stats_warm_cron_jobs() -> list[Any]:
+    """챗봇 배경 작업이 켜진 경우에만 RAG 통계 예열 크론을 등록합니다."""
+    if not settings.CHATBOT_BACKGROUND_ENABLED:
+        return []
+    return [
+        cron(
+            cast(Any, warm_rag_region_stats_task),
+            hour=RAG_STATS_WARM_HOUR,
+            minute=RAG_STATS_WARM_MINUTE,
+            run_at_startup=False,
+            timeout=RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
+        )
+    ]
+
+
 class WorkerSettings:
     functions = [
         preflight_check_task,
@@ -1055,14 +1070,9 @@ class WorkerSettings:
             timeout=COMPARE_STATS_WARM_JOB_TIMEOUT_SECONDS,
         ),
         # 시·도 용역 통계 RAG 캐시 예열. 캐시가 비면 첫 질문이 1분을 넘기므로
-        # 수집 뒤 훅과 함께 이른 아침 한 번 더 채웁니다.
-        cron(
-            cast(Any, warm_rag_region_stats_task),
-            hour=RAG_STATS_WARM_HOUR,
-            minute=RAG_STATS_WARM_MINUTE,
-            run_at_startup=False,
-            timeout=RAG_STATS_WARM_JOB_TIMEOUT_SECONDS,
-        ),
+        # 수집 뒤 훅과 함께 이른 아침 한 번 더 채웁니다. 챗봇 배경 작업이 꺼져
+        # 있으면 등록하지 않습니다.
+        *_rag_stats_warm_cron_jobs(),
         # 낮 시간 증분 수집. 야간 수집(02:00)까지 기다리지 않고 그날 공고를 웹에
         # 노출하기 위해 평일 07~20시 매시 10분, 주말 12:10 에 오늘(KST) 공고만
         # 수집합니다. 무거운 작업이 도는 중이면 대기하지 않고 건너뜁니다.

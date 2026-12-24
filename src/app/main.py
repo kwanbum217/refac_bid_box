@@ -140,7 +140,7 @@ async def _warm_vector_search() -> None:
     LLM·예측기 예열과 같은 이유로 배경 태스크이며, 실패해도 첫 질의가 지연 로드로
     처리합니다. **결과에는 영향이 없습니다.** 같은 코드 경로를 한 번 더 부를 뿐입니다.
     """
-    if not settings.VECTOR_WARMUP_ON_STARTUP:
+    if not settings.CHATBOT_BACKGROUND_ENABLED or not settings.VECTOR_WARMUP_ON_STARTUP:
         warmup_state.mark_vector_done(skipped=True)
         return
 
