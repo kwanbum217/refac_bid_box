@@ -5056,3 +5056,9 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/year_rollover_20261225.md
+  date: '2026-12-25'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
