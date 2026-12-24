@@ -826,10 +826,29 @@ def skeleton_report(
         "artifacts": [],
         "reproduce": [],
     }
+    report.update(git_branch_facts(repo, base=base, branch=branch))
+    return report
+
+
+def git_branch_facts(repo: Path, base: str, branch: str) -> dict[str, Any]:
+    """보고서의 branch, commit, commit_count 를 Git 의 실제 값으로 돌려줍니다.
+
+    워커가 뼈대의 기본값(HEAD, 0)을 그대로 두면 게이트 6 이 병합 단계에서야
+    거부하므로 검증을 돌릴 때마다 실제 값으로 덮어씁니다. 읽지 못한 값은 빼서
+    기존 값을 지우지 않습니다.
+    """
+    facts: dict[str, Any] = {}
+    name = ["git", "rev-parse", "--abbrev-ref", branch]
+    code, stdout, _stderr = _run(name, repo, 60)
+    if code == 0 and stdout.strip() not in ("", "HEAD"):
+        facts["branch"] = stdout.strip()
     code, stdout, _stderr = _run(["git", "rev-parse", branch], repo, 60)
     if code == 0 and stdout.strip():
-        report["commit"] = stdout.strip()
-    return report
+        facts["commit"] = stdout.strip()
+    code, stdout, _stderr = _run(["git", "rev-list", "--count", f"{base}..{branch}"], repo, 60)
+    if code == 0 and stdout.strip().isdigit():
+        facts["commit_count"] = int(stdout.strip())
+    return facts
 
 
 def fill_report(
@@ -865,10 +884,7 @@ def fill_report(
     entries = run_verification_commands(commands, repo_path, timeout=timeout)
     report["verification"] = entries
     report["changed_files"] = git_changed_files(repo_path, base=base, branch=branch)
-    if not report.get("commit"):
-        code, stdout, _stderr = _run(["git", "rev-parse", branch], repo_path, 60)
-        if code == 0 and stdout.strip():
-            report["commit"] = stdout.strip()
+    report.update(git_branch_facts(repo_path, base=base, branch=branch))
 
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(

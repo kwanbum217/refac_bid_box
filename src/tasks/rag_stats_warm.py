@@ -30,7 +30,7 @@ from src.rag.query_planning import (
     replace_whole_period_insufficiency_hint,
 )
 from src.rag.schemas import RetrievalPlan
-from src.rag.structured_data import retrieve_structured_data
+from src.rag.structured_data import QUERY_TIME_LIMIT_HINT, retrieve_structured_data
 from src.tasks.error_payload import safe_error, summarize_error
 
 logger = logging.getLogger(__name__)
@@ -127,7 +127,7 @@ def warm_rag_region_stats(
             logger.warning("RAG 통계 예열 질문이 정형 경로가 아닙니다: %s", question)
             continue
         try:
-            retrieve_structured_data(db, plan)
+            result = retrieve_structured_data(db, plan)
         except Exception as exc:
             failures.append({"question": question, **safe_error(exc)})
             logger.warning("RAG 통계 예열 실패 (%s): %s", question, summarize_error(exc))
@@ -135,6 +135,12 @@ def warm_rag_region_stats(
                 db.rollback()
             except Exception:
                 logger.debug("예열 실패 뒤 세션 롤백도 실패했습니다.", exc_info=True)
+            continue
+        # 실행 시간 상한에 걸리면 예외가 아니라 빈 결과가 옵니다. 캐시가 채워지지
+        # 않았으므로 성공으로 세지 않습니다.
+        if QUERY_TIME_LIMIT_HINT in ((result or {}).get("insufficiency_hints") or []):
+            failures.append({"question": question, "error_type": "QueryTimeLimitExceeded"})
+            logger.warning("RAG 통계 예열이 실행 시간 상한에 걸렸습니다: %s", question)
             continue
         succeeded += 1
 
