@@ -413,3 +413,34 @@ def test_보고서_요약이_API_백엔드로_동작한다(monkeypatch):
         _compatible(OPENAI, "gpt-6-luna"), "지시", MESSAGES, SCHEMA, 8.0, 40
     )
     assert report_text._parse_picks(raw) == [2, 1, 3]
+
+
+@pytest.mark.parametrize(
+    ("make", "events", "message"),
+    [
+        (
+            lambda: _compatible(OPENAI, "gpt-6-luna"),
+            [
+                {"choices": [{"delta": {"refusal": "거절"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ],
+            "refusal",
+        ),
+        (
+            lambda: _compatible(OPENAI, "gpt-6-luna"),
+            [{"choices": [{"delta": {}, "finish_reason": "stop"}]}],
+            "비어",
+        ),
+        (
+            _anthropic,
+            [{"type": "message_delta", "delta": {"stop_reason": "end_turn"}}],
+            "비어",
+        ),
+    ],
+)
+def test_스트리밍_거절과_빈_답은_실패다(monkeypatch, make, events, message):
+    from src.rag.llm_api import LLMAPIError
+
+    _Server(monkeypatch, _sse(*events))
+    with pytest.raises(LLMAPIError, match=message):
+        list(make().stream_generate("지시", MESSAGES))

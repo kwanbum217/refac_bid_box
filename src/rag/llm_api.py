@@ -262,6 +262,8 @@ class _HTTPBackend:
             problem = self._stop_problem(stop_reason)
             if problem:
                 raise LLMAPIError(f"{self.name} 답이 정상 종료되지 않았습니다: {problem}")
+            if first:
+                raise LLMAPIError(f"{self.name} 답이 비어 있습니다.")
             outcome = "success"
         except GeneratorExit:
             # 기존 백엔드와 같이 사용자가 중간에 끊은 호출은 성공도 실패도 아닙니다.
@@ -368,7 +370,10 @@ class OpenAICompatibleBackend(_HTTPBackend):
         choices = event.get("choices") or []
         if not choices:
             return "", ""
-        text = str((choices[0].get("delta") or {}).get("content") or "")
+        delta = choices[0].get("delta") or {}
+        if delta.get("refusal"):
+            raise LLMAPIError(f"{self.name} 답이 정상 종료되지 않았습니다: refusal")
+        text = str(delta.get("content") or "")
         return text, str(choices[0].get("finish_reason") or "")
 
 
