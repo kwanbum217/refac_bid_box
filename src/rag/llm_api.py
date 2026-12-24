@@ -86,6 +86,7 @@ class _HTTPBackend:
 
     name = ""
     path = ""
+    normal_stop = ""
 
     def __init__(
         self,
@@ -128,8 +129,13 @@ class _HTTPBackend:
     def _read_usage(self, body: dict[str, Any]) -> tuple[int | None, int | None]:
         raise NotImplementedError
 
-    def _read_stream_event(self, event: dict[str, Any]) -> str:
+    def _read_stream_event(self, event: dict[str, Any]) -> tuple[str, str]:
+        """(글 조각, 종료 사유)를 돌려줍니다. 아직 끝나지 않았으면 사유는 빈 문자열입니다."""
         raise NotImplementedError
+
+    def _stop_problem(self, reason: str) -> str:
+        """정상 종료면 빈 문자열, 아니면 문제를 돌려줍니다. 사유 누락도 중단으로 봅니다."""
+        return "" if reason == self.normal_stop else reason or "종료 표시 없음"
 
     def generate(
         self,
@@ -156,30 +162,46 @@ class _HTTPBackend:
         if not self.available():
             raise LLMAPIError(f"{self.name} 설정(주소, 모델, 키)이 비어 있어 요청하지 않습니다.")
 
+    def _read_response(self, payload: dict[str, Any], deadline: float) -> tuple[int, bytes]:
+        """(상태 번호, 본문)을 받습니다.
+
+        httpx 의 시간 제한은 읽기 한 번마다 새로 셉니다. 본문이 조금씩 계속 오면
+        끝나지 않을 수 있어 조각을 받을 때마다 전체 상한을 확인하고 연결을 닫습니다.
+        """
+        with httpx.stream(
+            "POST",
+            f"{self.base_url}{self.path}",
+            headers=self._headers(),
+            json=payload,
+            timeout=max(0.1, deadline - time.monotonic()),
+        ) as response:
+            if response.status_code != 200:
+                return response.status_code, b""
+            chunks: list[bytes] = []
+            for chunk in response.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise LLMAPIError(f"{self.name} 답이 시간 상한 안에 끝나지 않았습니다.")
+                chunks.append(chunk)
+            return response.status_code, b"".join(chunks)
+
     def _send(self, payload: dict[str, Any], timeout_s: float) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_s
         for attempt in range(2):
-            remaining = deadline - time.monotonic()
             try:
-                response = httpx.post(
-                    f"{self.base_url}{self.path}",
-                    headers=self._headers(),
-                    json=payload,
-                    timeout=max(0.1, remaining),
-                )
+                status, content = self._read_response(payload, deadline)
             except httpx.TransportError as exc:
                 reason, retryable = type(exc).__name__, True
             else:
-                if response.status_code == 200:
+                if status == 200:
                     try:
-                        body = response.json()
+                        body = json.loads(content)
                     except ValueError:
                         body = None
                     if isinstance(body, dict):
                         return body
                     raise LLMAPIError(f"{self.name} 응답이 JSON 객체가 아닙니다.")
-                reason = f"HTTP {response.status_code}"
-                retryable = response.status_code in _RETRY_STATUS
+                reason = f"HTTP {status}"
+                retryable = status in _RETRY_STATUS
             has_time = deadline - time.monotonic() > RETRY_WAIT_SECONDS * 2
             if attempt == 0 and retryable and has_time:
                 time.sleep(RETRY_WAIT_SECONDS)
@@ -213,6 +235,7 @@ class _HTTPBackend:
         t_start = time.perf_counter()
         outcome: str | None = "error"
         first = True
+        stop_reason = ""
         try:
             with httpx.stream(
                 "POST",
@@ -226,7 +249,8 @@ class _HTTPBackend:
                 for event in _sse_events(response):
                     if event.get("type") == "error" or event.get("error"):
                         raise LLMAPIError(f"{self.name} 스트림 도중 오류가 왔습니다.")
-                    text = self._read_stream_event(event)
+                    text, event_stop = self._read_stream_event(event)
+                    stop_reason = event_stop or stop_reason
                     if text:
                         if first:
                             record_llm_ttft(
@@ -234,8 +258,11 @@ class _HTTPBackend:
                             )
                             first = False
                         yield text
-            outcome = "success"
             self._record_usage(self.last_usage["input_tokens"], self.last_usage["output_tokens"])
+            problem = self._stop_problem(stop_reason)
+            if problem:
+                raise LLMAPIError(f"{self.name} 답이 정상 종료되지 않았습니다: {problem}")
+            outcome = "success"
         except GeneratorExit:
             # 기존 백엔드와 같이 사용자가 중간에 끊은 호출은 성공도 실패도 아닙니다.
             outcome = None
@@ -264,6 +291,7 @@ class OpenAICompatibleBackend(_HTTPBackend):
 
     name = "openai_compatible"
     path = "/chat/completions"
+    normal_stop = "stop"
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"}
@@ -325,7 +353,7 @@ class OpenAICompatibleBackend(_HTTPBackend):
         if message.get("refusal"):
             return "", "refusal"
         reason = str(choice.get("finish_reason") or "")
-        return str(message.get("content") or ""), "" if reason in ("", "stop") else reason
+        return str(message.get("content") or ""), self._stop_problem(reason)
 
     def _read_usage(self, body: dict[str, Any]) -> tuple[int | None, int | None]:
         usage = body.get("usage") or {}
@@ -333,14 +361,15 @@ class OpenAICompatibleBackend(_HTTPBackend):
             usage.get("completion_tokens")
         )
 
-    def _read_stream_event(self, event: dict[str, Any]) -> str:
+    def _read_stream_event(self, event: dict[str, Any]) -> tuple[str, str]:
         if event.get("usage"):
             input_tokens, output_tokens = self._read_usage(event)
             self.last_usage = {"input_tokens": input_tokens, "output_tokens": output_tokens}
         choices = event.get("choices") or []
         if not choices:
-            return ""
-        return str((choices[0].get("delta") or {}).get("content") or "")
+            return "", ""
+        text = str((choices[0].get("delta") or {}).get("content") or "")
+        return text, str(choices[0].get("finish_reason") or "")
 
 
 class AnthropicBackend(_HTTPBackend):
@@ -348,6 +377,7 @@ class AnthropicBackend(_HTTPBackend):
 
     name = "anthropic"
     path = "/v1/messages"
+    normal_stop = "end_turn"
     default_base_url = "https://api.anthropic.com"
 
     def __init__(
@@ -398,13 +428,13 @@ class AnthropicBackend(_HTTPBackend):
             if isinstance(block, dict) and block.get("type") == "text"
         )
         reason = str(body.get("stop_reason") or "")
-        return text, "" if reason in ("", "end_turn") else reason
+        return text, self._stop_problem(reason)
 
     def _read_usage(self, body: dict[str, Any]) -> tuple[int | None, int | None]:
         usage = body.get("usage") or {}
         return _token_count(usage.get("input_tokens")), _token_count(usage.get("output_tokens"))
 
-    def _read_stream_event(self, event: dict[str, Any]) -> str:
+    def _read_stream_event(self, event: dict[str, Any]) -> tuple[str, str]:
         kind = event.get("type")
         if kind == "message_start":
             input_tokens, _ = self._read_usage(event.get("message") or {})
@@ -412,6 +442,7 @@ class AnthropicBackend(_HTTPBackend):
         elif kind == "message_delta":
             _, output_tokens = self._read_usage(event)
             self.last_usage["output_tokens"] = output_tokens
+            return "", str((event.get("delta") or {}).get("stop_reason") or "")
         elif kind == "content_block_delta":
-            return str((event.get("delta") or {}).get("text") or "")
-        return ""
+            return str((event.get("delta") or {}).get("text") or ""), ""
+        return "", ""

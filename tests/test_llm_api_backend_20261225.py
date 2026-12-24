@@ -39,12 +39,11 @@ class _Server:
         self._answers = list(answers)
         client = httpx.Client(transport=httpx.MockTransport(self._handle))
 
-        def post(url: str, **kwargs: Any) -> httpx.Response:
+        def stream(method: str, url: str, **kwargs: Any) -> Any:
             self.timeouts.append(kwargs["timeout"])
-            return client.post(url, **kwargs)
+            return client.stream(method, url, **kwargs)
 
-        monkeypatch.setattr(llm_api.httpx, "post", post)
-        monkeypatch.setattr(llm_api.httpx, "stream", client.stream)
+        monkeypatch.setattr(llm_api.httpx, "stream", stream)
         monkeypatch.setattr(llm_api.time, "sleep", self.waits.append)
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
@@ -178,6 +177,8 @@ def test_anthropic_요청_본문과_답_읽기(monkeypatch):
         (lambda: _compatible(OPENAI, "gpt-6-luna"), httpx.Response(200, text="<html>")),
         (_anthropic, _claude("일부", "max_tokens")),
         (_anthropic, _claude("거절", "refusal")),
+        (_anthropic, _claude("사유 없음", "")),
+        (lambda: _compatible(OPENAI, "gpt-6-luna"), _chat("사유 없음", "")),
     ],
 )
 def test_잘리거나_비었거나_거절된_답은_오류다(monkeypatch, make, answer):
@@ -257,7 +258,8 @@ def test_openai_스트리밍은_글과_사용량을_읽는다(monkeypatch):
         monkeypatch,
         _sse(
             {"choices": [{"delta": {"content": "안"}}]},
-            {"choices": [{"delta": {"content": "녕"}}]},
+            {"choices": [{"delta": {"content": "녕"}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
             done=True,
         ),
@@ -274,7 +276,11 @@ def test_anthropic_스트리밍은_시작과_끝_이벤트의_사용량을_읽�
         _sse(
             {"type": "message_start", "message": {"usage": {"input_tokens": 5}}},
             {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "네"}},
-            {"type": "message_delta", "usage": {"output_tokens": 4}},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 4},
+            },
         ),
     )
     backend = _anthropic()
@@ -282,15 +288,73 @@ def test_anthropic_스트리밍은_시작과_끝_이벤트의_사용량을_읽�
     assert backend.last_usage == {"input_tokens": 5, "output_tokens": 4}
 
 
+_OPENAI_PART = {"choices": [{"delta": {"content": "일부"}}]}
+_CLAUDE_PART = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "일부"}}
+
+
+@pytest.mark.parametrize(
+    ("make", "events"),
+    [
+        (
+            lambda: _compatible(OPENAI, "gpt-6-luna"),
+            [_OPENAI_PART, {"choices": [{"delta": {}, "finish_reason": "length"}]}],
+        ),
+        (lambda: _compatible(OPENAI, "gpt-6-luna"), [_OPENAI_PART]),
+        (
+            _anthropic,
+            [_CLAUDE_PART, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}],
+        ),
+        (_anthropic, [_CLAUDE_PART]),
+        (_anthropic, [_CLAUDE_PART, {"type": "error", "error": {}}]),
+    ],
+)
+def test_스트리밍이_잘리거나_종료_표시_없이_끊기면_실패로_기록한다(monkeypatch, make, events):
+    from src.rag import llm_api
+
+    outcomes: list[str] = []
+    monkeypatch.setattr(llm_api, "record_llm_request", lambda *_, outcome: outcomes.append(outcome))
+    _Server(monkeypatch, _sse(*events))
+    stream = make().stream_generate("지시", MESSAGES)
+    assert next(stream) == "일부"
+    with pytest.raises(llm_api.LLMAPIError):
+        next(stream)
+    assert outcomes == ["error"]
+
+
 def test_스트리밍_오류와_빈_응답(monkeypatch):
     from src.rag.llm_api import LLMAPIError
 
     _Server(monkeypatch, _sse(), _sse({"type": "error", "error": {}}), httpx.Response(401))
     backend = _anthropic()
-    assert list(backend.stream_generate("지시", MESSAGES)) == []
-    for _ in range(2):
-        with pytest.raises(LLMAPIError):
+    for message in ("종료 표시 없음", "스트림 도중 오류", "401"):
+        with pytest.raises(LLMAPIError, match=message):
             list(backend.stream_generate("지시", MESSAGES))
+
+
+def test_본문이_조금씩_계속_와도_전체_시간_상한에서_끊는다(monkeypatch):
+    from src.rag import llm_api
+
+    clock = [0.0]
+    sent = []
+    closed = []
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            for index in range(1000):
+                clock[0] += 1.0
+                sent.append(index)
+                yield b" "
+
+        def close(self):
+            closed.append(True)
+
+    server = _Server(monkeypatch, httpx.Response(200, stream=Trickle()))
+    monkeypatch.setattr(llm_api.time, "monotonic", lambda: clock[0])
+    with pytest.raises(llm_api.LLMAPIError, match="시간 상한"):
+        _compatible(OPENAI, "gpt-6-luna").generate_structured("지시", MESSAGES, schema=SCHEMA)
+    assert len(sent) <= llm_api.STRUCTURED_TIMEOUT_SECONDS + 1
+    assert closed
+    assert len(server.requests) == 1
 
 
 @pytest.mark.parametrize("provider", ["openai_compatible", "anthropic"])
@@ -308,6 +372,37 @@ def test_설정만으로_백엔드가_바뀌고_비면_다른_회사로_넘어�
     assert backend.name == provider
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
     assert build_backend() is None
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_설정된_API_로_보고서_요약을_만들고_실패하면_문장_틀을_쓴다(monkeypatch, status):
+    from src.app.core.config import settings
+    from src.app.services.report.report_text import llm_summary, template_summary
+    from src.rag.llm import build_backend
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(settings, "LLM_API_BASE_URL", OPENAI)
+    monkeypatch.setattr(settings, "LLM_API_MODEL", "gpt-6-luna")
+    monkeypatch.setattr(settings, "LLM_API_KEY", KEY)
+    facts = {
+        "prediction": {
+            "ai_price": 88_000_000,
+            "predicted_rate_percent": 88.0,
+            "diff_amount": 500_000,
+            "diff_percent_point": 0.5,
+            "base_amount": 100_000_000,
+        }
+    }
+    answer = _chat('{"picks":[4,3,1]}') if status == 200 else httpx.Response(status)
+    server = _Server(monkeypatch, answer)
+    result = llm_summary(facts, build_backend())
+    assert len(server.requests) == 1
+    if status == 200:
+        assert result.source == "llm"
+        assert "기초금액" in result.lines[0]
+    else:
+        assert result.source != "llm"
+        assert result.lines == template_summary(facts)
 
 
 def test_보고서_요약이_API_백엔드로_동작한다(monkeypatch):
