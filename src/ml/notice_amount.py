@@ -1,5 +1,9 @@
 """연도별 WTO 정부조달협정 기준 고시금액."""
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 # ML 특징 전용 표입니다. src/ml/features.py 의 notice_amt_ratio, is_over_notice_amt 가
 # 직접 읽습니다. 값을 바꾸면 학습 특징 정의가 바뀌므로, 정정은 재학습·승격 판단과 함께
 # 별도 Task 로 다룹니다.
@@ -14,7 +18,8 @@ DEFAULT_NOTICE_AMOUNT = 220_000_000
 
 # 규칙(적격심사 배점표 등)이 쓰는 연도별 용역 고시금액입니다.
 # 출처: 기획재정부 고시 제2020-39호(2020-12-30, 시행 2021-01-01) 2.1억,
-# 제2022-32호(2022-12-30) 2.2억, 제2024-42호(2024-12-24) 2.3억.
+# 제2022-32호(2022-12-30) 2.2억, 제2024-42호(2024-12-24) 2.3억,
+# 재정경제부 보도자료(2026-12-16) 국제입찰 대상금액 변경 고시 2.5억(2027-01-01~2028-12-31).
 RULE_NOTICE_AMOUNT_BY_YEAR = {
     2021: 210_000_000,  # 기획재정부 고시 제2020-39호(2020-12-30)
     2022: 210_000_000,  # 기획재정부 고시 제2020-39호(2020-12-30)
@@ -22,10 +27,23 @@ RULE_NOTICE_AMOUNT_BY_YEAR = {
     2024: 220_000_000,  # 기획재정부 고시 제2022-32호(2022-12-30)
     2025: 230_000_000,  # 기획재정부 고시 제2024-42호(2024-12-24)
     2026: 230_000_000,  # 기획재정부 고시 제2024-42호(2024-12-24)
+    2027: 250_000_000,  # 재정경제부 보도자료(2026-12-16), 2027-01-01~2028-12-31
+    2028: 250_000_000,  # 재정경제부 보도자료(2026-12-16), 2027-01-01~2028-12-31
 }
-# 규칙용 기본값입니다. 표에 없는 해의 기존 동작(2.2억)을 유지합니다.
+# 규칙용 기본값입니다. 표에 없는 과거 해의 기존 동작(2.2억)을 유지합니다.
 RULE_DEFAULT_NOTICE_AMOUNT = 220_000_000
+_RULE_LATEST_YEAR = max(RULE_NOTICE_AMOUNT_BY_YEAR)
 
 
 def notice_amount_for_year(year: int) -> int:
-    return RULE_NOTICE_AMOUNT_BY_YEAR.get(year, RULE_DEFAULT_NOTICE_AMOUNT)
+    if year in RULE_NOTICE_AMOUNT_BY_YEAR:
+        return RULE_NOTICE_AMOUNT_BY_YEAR[year]
+    if year > _RULE_LATEST_YEAR:
+        latest = RULE_NOTICE_AMOUNT_BY_YEAR[_RULE_LATEST_YEAR]
+        logger.warning(
+            "고시금액 표에 없는 해 %s년은 가장 최근 고시금액 %s원을 사용합니다",
+            year,
+            latest,
+        )
+        return latest
+    return RULE_DEFAULT_NOTICE_AMOUNT

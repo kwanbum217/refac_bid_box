@@ -28,7 +28,7 @@ def test_rule_notice_amount_keeps_later_years() -> None:
 
 def test_rule_notice_amount_defaults_to_220m_for_unknown_year() -> None:
     assert notice_amount_for_year(2019) == 220_000_000
-    assert notice_amount_for_year(2027) == 220_000_000
+    assert notice_amount_for_year(2020) == 220_000_000
 
 
 def test_ml_feature_table_excludes_2021_and_2022() -> None:

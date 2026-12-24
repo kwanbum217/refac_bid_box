@@ -1325,6 +1325,52 @@ def _servc_tech_threshold_bands(base_source: str) -> tuple[ThresholdBand, ...]:
     )
 
 
+_STATIC_NOTICE_AMOUNT = Decimal("230000000")
+_LEGACY_NOTICE_BOUNDARY_MARKER = "고시금액"
+_LEGACY_NOTICE_BOUNDARY_START_YEAR = 2027
+
+
+def _announcement_year(value: date | datetime | str | None) -> int | None:
+    try:
+        if isinstance(value, (date, datetime)):
+            return value.year
+        if value:
+            return date.fromisoformat(str(value)[:10]).year
+    except ValueError:
+        pass
+    return None
+
+
+def _uses_static_notice_boundary(band: PriceBand | ThresholdBand) -> bool:
+    return band.upper_bound == _STATIC_NOTICE_AMOUNT and _LEGACY_NOTICE_BOUNDARY_MARKER in (
+        band.label or ""
+    )
+
+
+def _legacy_price_bands_for_year(
+    bands: tuple[PriceBand, ...], year: int | None
+) -> tuple[PriceBand, ...]:
+    if year is None or year < _LEGACY_NOTICE_BOUNDARY_START_YEAR:
+        return bands
+    notice_amount = Decimal(str(notice_amount_for_year(year)))
+    return tuple(
+        replace(band, upper_bound=notice_amount) if _uses_static_notice_boundary(band) else band
+        for band in bands
+    )
+
+
+def _legacy_threshold_bands_for_year(
+    bands: tuple[ThresholdBand, ...], year: int | None
+) -> tuple[ThresholdBand, ...]:
+    if year is None or year < _LEGACY_NOTICE_BOUNDARY_START_YEAR:
+        return bands
+    notice_amount = Decimal(str(notice_amount_for_year(year)))
+    return tuple(
+        replace(band, upper_bound=notice_amount) if _uses_static_notice_boundary(band) else band
+        for band in bands
+    )
+
+
 def _boundary_label_for_announcement(rule: EvaluationRule) -> str | None:
     """고시금액 경계를 공고일 연도 값으로 바꿀 규칙이면 그 구간 라벨을 돌려줍니다.
 
@@ -1343,8 +1389,10 @@ def _price_bands_for_announcement(rule: EvaluationRule, year: int | None) -> tup
     """고시금액 경계가 있는 규칙의 그 구간 상한을 공고일 연도 값으로 바꿉니다."""
     bands = rule.price_bands or ()
     label = _boundary_label_for_announcement(rule)
-    if year is None or label is None:
+    if year is None:
         return bands
+    if label is None:
+        return _legacy_price_bands_for_year(bands, year)
     notice_amount = Decimal(str(notice_amount_for_year(year)))
     return tuple(
         replace(band, upper_bound=notice_amount) if band.label == label else band for band in bands
@@ -1357,8 +1405,10 @@ def _threshold_bands_for_announcement(
     """통과점수 구간도 고시금액 경계를 공고일 연도 값으로 맞춥니다."""
     bands = rule.threshold_bands or ()
     label = _boundary_label_for_announcement(rule)
-    if year is None or label is None:
+    if year is None:
         return bands
+    if label is None:
+        return _legacy_threshold_bands_for_year(bands, year)
     notice_amount = Decimal(str(notice_amount_for_year(year)))
     return tuple(
         replace(band, upper_bound=notice_amount) if band.label == label else band for band in bands
@@ -3711,7 +3761,10 @@ def _normalized_price(value: Decimal | str | float | int | None) -> Decimal | No
 
 
 def _band_lwlt_rate(
-    rule: EvaluationRule, estimated_price: Decimal | None
+    rule: EvaluationRule,
+    estimated_price: Decimal | None,
+    *,
+    bands: tuple[PriceBand, ...] | None = None,
 ) -> tuple[Decimal | None, str | None, str | None]:
     """공고 하한율이 없을 때 쓸 구간 하한율을 고릅니다.
 
@@ -3720,7 +3773,8 @@ def _band_lwlt_rate(
     하한율을 미확정으로 남깁니다. 구간 하한율이 없는 규칙은 사유 없이 (None, None, None)
     이라 기존 규칙 대표값 경로가 그대로 유지됩니다.
     """
-    bands = rule.price_bands or ()
+    if bands is None:
+        bands = rule.price_bands or ()
     band_rates = {band.lwlt_rate for band in bands if band.lwlt_rate is not None}
     if not band_rates:
         return None, None, None
@@ -3873,6 +3927,8 @@ def _apply_rule_lwlt(
     rule: EvaluationRule,
     sucsfbid_lwlt_rate: Decimal | str | float | None,
     estimated_price: Decimal | str | float | int | None = None,
+    *,
+    announced: date | datetime | str | None = None,
 ) -> RuleResolutionResult:
     """선택한 규칙으로 하한율을 다시 적용합니다. 공고 하한율이 별표 기본값보다 우선합니다.
 
@@ -3881,6 +3937,12 @@ def _apply_rule_lwlt(
     못하면 대표값으로 추측하지 않고 하한율을 미확정으로 남깁니다. 별표와 구간 어디에도
     하한율이 인쇄되지 않은 규칙은 대표값도 None 이라 하한율을 비우고 차단하지 않습니다.
     """
+    year = _announcement_year(announced)
+    adjusted_bands = (
+        _price_bands_for_announcement(rule, year)
+        if year is not None and year >= _LEGACY_NOTICE_BOUNDARY_START_YEAR
+        else (rule.price_bands or ())
+    )
     parsed: Decimal | None = None
     if sucsfbid_lwlt_rate is not None:
         try:
@@ -3891,7 +3953,7 @@ def _apply_rule_lwlt(
             parsed = None
     if parsed is None or parsed <= 0:
         band_rate, band_label, band_reason = _band_lwlt_rate(
-            rule, _normalized_price(estimated_price)
+            rule, _normalized_price(estimated_price), bands=adjusted_bands
         )
         if band_reason is not None:
             return replace(
@@ -3936,10 +3998,12 @@ def _apply_rule_lwlt(
     warnings = list(result.warnings)
     # 구간 하한율이 있는 규칙은 대표값 대신 구간값과 견줍니다. 공고값이 어느 구간값과도
     # 같지 않을 때만 알리고, 비교값은 추정가격이 고른 구간값(모르면 구간값 집합)입니다.
-    band_rates = [band.lwlt_rate for band in (rule.price_bands or ()) if band.lwlt_rate is not None]
+    band_rates = [band.lwlt_rate for band in adjusted_bands if band.lwlt_rate is not None]
     if band_rates:
         if parsed not in band_rates:
-            band_rate, _, _ = _band_lwlt_rate(rule, _normalized_price(estimated_price))
+            band_rate, _, _ = _band_lwlt_rate(
+                rule, _normalized_price(estimated_price), bands=adjusted_bands
+            )
             comparison = (
                 f"{band_rate}%"
                 if band_rate is not None
@@ -5797,7 +5861,13 @@ def resolve_evaluation_rule(
             scope_stage = RULE_SCOPE_INSTITUTION
         else:
             result = replace(
-                _apply_rule_lwlt(result, institution_selected, sucsfbid_lwlt_rate, estimated_price),
+                _apply_rule_lwlt(
+                    result,
+                    institution_selected,
+                    sucsfbid_lwlt_rate,
+                    estimated_price,
+                    announced=announced,
+                ),
                 is_blocked=False,
                 block_reason_code=None,
                 block_reason_message=None,
@@ -5817,7 +5887,13 @@ def resolve_evaluation_rule(
     elif attachment_band is not None:
         attachment_band_rule, attachment_warning = attachment_band
         result = replace(
-            _apply_rule_lwlt(result, attachment_band_rule, sucsfbid_lwlt_rate, estimated_price),
+            _apply_rule_lwlt(
+                result,
+                attachment_band_rule,
+                sucsfbid_lwlt_rate,
+                estimated_price,
+                announced=announced,
+            ),
             is_blocked=False,
             block_reason_code=None,
             block_reason_message=None,
@@ -6047,6 +6123,7 @@ def resolve_evaluation_rule(
                     selected,
                     sucsfbid_lwlt_rate,
                     estimated_price,
+                    announced=announced,
                 ),
                 is_blocked=False,
                 block_reason_code=None,
@@ -6096,7 +6173,11 @@ def resolve_evaluation_rule(
                 if stated_moe_rule is not None:
                     result = replace(
                         _apply_rule_lwlt(
-                            result, stated_moe_rule, sucsfbid_lwlt_rate, estimated_price
+                            result,
+                            stated_moe_rule,
+                            sucsfbid_lwlt_rate,
+                            estimated_price,
+                            announced=announced,
                         ),
                         is_blocked=False,
                         block_reason_code=None,
@@ -6154,7 +6235,13 @@ def resolve_evaluation_rule(
             academic_band_rule = select_mois_academic_band_rule(method_name, raw_data, announced)
         if academic_band_rule is not None:
             result = replace(
-                _apply_rule_lwlt(result, academic_band_rule, sucsfbid_lwlt_rate, estimated_price),
+                _apply_rule_lwlt(
+                    result,
+                    academic_band_rule,
+                    sucsfbid_lwlt_rate,
+                    estimated_price,
+                    announced=announced,
+                ),
                 is_blocked=False,
                 block_reason_code=None,
                 block_reason_message=None,
@@ -6176,7 +6263,11 @@ def resolve_evaluation_rule(
         if jeonnam_general_band_rule is not None:
             result = replace(
                 _apply_rule_lwlt(
-                    result, jeonnam_general_band_rule, sucsfbid_lwlt_rate, estimated_price
+                    result,
+                    jeonnam_general_band_rule,
+                    sucsfbid_lwlt_rate,
+                    estimated_price,
+                    announced=announced,
                 ),
                 is_blocked=False,
                 block_reason_code=None,
@@ -6201,7 +6292,13 @@ def resolve_evaluation_rule(
                 else MOE_CDW_WARNING
             )
             result = replace(
-                _apply_rule_lwlt(result, moe_rule, sucsfbid_lwlt_rate, estimated_price),
+                _apply_rule_lwlt(
+                    result,
+                    moe_rule,
+                    sucsfbid_lwlt_rate,
+                    estimated_price,
+                    announced=announced,
+                ),
                 is_blocked=False,
                 block_reason_code=None,
                 block_reason_message=None,
@@ -6234,7 +6331,13 @@ def resolve_evaluation_rule(
         # 낙030001 기술용역도 조달청 총괄 규칙을 쓰므로 종전 결과를 유지합니다.
         if reclass_tech_rule is not None:
             result = replace(
-                _apply_rule_lwlt(result, reclass_tech_rule, sucsfbid_lwlt_rate, reclass_tech_price),
+                _apply_rule_lwlt(
+                    result,
+                    reclass_tech_rule,
+                    sucsfbid_lwlt_rate,
+                    reclass_tech_price,
+                    announced=announced,
+                ),
                 is_blocked=False,
                 block_reason_code=None,
                 block_reason_message=None,
@@ -6312,6 +6415,7 @@ def resolve_evaluation_rule(
                 reclass_pinned_rule,
                 sucsfbid_lwlt_rate,
                 reclass_price,
+                announced=announced,
             )
             result = replace(
                 pinned_result,
