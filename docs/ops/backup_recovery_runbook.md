@@ -274,7 +274,7 @@ Meilisearch 색인은 백업 대상이 아닙니다. Meilisearch 는 MySQL 에�
 개발 compose 는 Meilisearch 호스트 포트를 게시하므로 재색인은 앱 컨테이너에서, 완료 확인은 호스트에서 할 수 있습니다.
 
 ```bash
-docker compose exec app env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
+docker compose -f docker-compose.prod.yml exec app env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
 ```
 
 `MEILI_MASTER_KEY` 는 `.env` 에만 있고 호스트 셸에는 기본으로 없으므로 저장소 루트에서 값을 먼저 읽어 오며, 읽은 값은 화면에 출력하거나 문서·셸 이력에 남기지 않습니다:
@@ -311,8 +311,8 @@ docker compose -f docker-compose.prod.yml exec meilisearch sh -c \
 재색인은 upsert 만 하므로 원본에서 삭제된 행의 문서가 색인에 남습니다. 야간 건수 대조가 불일치(`diff` 양수)를 알리면 잔존 문서를 정리합니다. 삭제는 되돌리는 데 전체 재색인이 필요하므로 자동화하지 않으며, 아래 스크립트를 사람이 직접 실행합니다.
 
 ```bash
-docker compose exec app python3 scripts/sync_search_index_deletions.py
-docker compose exec app python3 scripts/sync_search_index_deletions.py --execute
+docker compose -f docker-compose.prod.yml exec app python3 scripts/sync_search_index_deletions.py
+docker compose -f docker-compose.prod.yml exec app python3 scripts/sync_search_index_deletions.py --execute
 ```
 
 기본은 dry-run 이며 후보 건수와 표본 20건만 출력합니다. 후보가 데이터셋 색인 건수의 1% 를 넘으면 아무것도 지우지 않고 종료 코드 2 로 끝납니다. 원본 데이터나 색인 상태를 먼저 확인하고, 의도한 규모일 때만 `--max-ratio 0.05` 처럼 상한을 명시 상향하십시오. 삭제 후 4.3.1.1 의 `/tasks` 로 반영을 확인하고 `python3 scripts/sync_search_index.py` 로 누락분을 다시 채웁니다.

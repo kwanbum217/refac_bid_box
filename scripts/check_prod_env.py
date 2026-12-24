@@ -40,6 +40,7 @@ REQUIRED_VARS: list[str] = [
     "GF_SECURITY_ADMIN_PASSWORD",
     "TLS_DOMAIN",
     "TLS_CERT_DIR",
+    "MODEL_MANIFEST_SIGNING_KEY",
 ]
 
 # 값이 그대로 남아 있으면 위험한 개발 기본값입니다.
@@ -50,8 +51,10 @@ MIN_SECRET_KEY_LEN = 32
 # 이 주소가 값에 포함되어 있으면 개발 환경 잔여로 간주합니다.
 DEV_HOST_HINTS = ("localhost", "127.0.0.1")
 
-DEFAULT_MIN_DISK_GB = 30
-DEFAULT_MIN_MEMORY_GB = 2
+# 감사 보고서 측정값 기준: named volume(MySQL 약 52GB + Meilisearch 약 24GB),
+# 7세대 백업, 이미지·빌드 캐시, OOM 여유를 고려한 최소 사양.
+DEFAULT_MIN_DISK_GB = 100
+DEFAULT_MIN_MEMORY_GB = 16
 ALLOWED_CPU: list[str] = ["x86_64", "AMD64", "aarch64", "arm64"]
 
 ALERTMANAGER_SECRET_DIR = PROJECT_ROOT / "docker" / "secrets"
@@ -129,15 +132,9 @@ def check_secret_files(values: dict[str, str], project_root: Path, findings: lis
                     findings.append(f"인증서 파일이 없습니다: TLS_CERT_DIR/{file_name}")
 
     secret_dir = project_root / "docker" / "secrets"
-    if (
-        values.get("ALERTMANAGER_SLACK_WEBHOOK_URL")
-        and not (secret_dir / ALERTMANAGER_CRITICAL_FILE).is_file()
-    ):
+    if not (secret_dir / ALERTMANAGER_CRITICAL_FILE).is_file():
         findings.append(f"알림 비밀 파일이 없습니다: {ALERTMANAGER_CRITICAL_FILE}")
-    if (
-        values.get("ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL")
-        and not (secret_dir / ALERTMANAGER_WARNING_FILE).is_file()
-    ):
+    if not (secret_dir / ALERTMANAGER_WARNING_FILE).is_file():
         findings.append(f"알림 비밀 파일이 없습니다: {ALERTMANAGER_WARNING_FILE}")
 
 
@@ -163,12 +160,17 @@ def run_checks(
     min_memory_gb: int,
     allowed_cpu: list[str],
     project_root: Path = PROJECT_ROOT,
+    resources_only: bool = False,
 ) -> list[str]:
     values = load_env_file(env_file_path)
     findings: list[str] = []
-    check_required(values, findings)
-    check_dev_defaults(values, findings)
-    check_secret_files(values, project_root, findings)
+    if resources_only:
+        if not env_file_path.is_file():
+            print(f"환경 파일이 없습니다(건너뜀): {env_file_path}")
+    else:
+        check_required(values, findings)
+        check_dev_defaults(values, findings)
+        check_secret_files(values, project_root, findings)
     check_resources(min_disk_gb, min_memory_gb, findings)
     check_cpu(allowed_cpu, findings)
     return findings
@@ -200,6 +202,11 @@ def main(argv: list[str] | None = None) -> int:
         default=",".join(ALLOWED_CPU),
         help="허용 CPU 아키텍처(쉼표 구분, 기본 x86_64,AMD64,aarch64,arm64)",
     )
+    parser.add_argument(
+        "--resources-only",
+        action="store_true",
+        help="환경 파일/비밀 파일 점검 없이 디스크·메모리·CPU 만 점검합니다",
+    )
     args = parser.parse_args(argv)
 
     allowed_cpu = [item.strip() for item in args.cpu.split(",") if item.strip()]
@@ -208,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         args.min_disk_gb,
         args.min_memory_gb,
         allowed_cpu,
+        resources_only=args.resources_only,
     )
 
     for finding in findings:

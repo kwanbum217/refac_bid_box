@@ -29,6 +29,7 @@ REQUIRED_DUMMY: dict[str, str] = {
     "GF_SECURITY_ADMIN_PASSWORD": "admin-password-for-test-only",
     "TLS_DOMAIN": "example.com",
     "TLS_CERT_DIR": "deploy/certs",
+    "MODEL_MANIFEST_SIGNING_KEY": "signing-key-for-test-only",
 }
 
 
@@ -41,9 +42,13 @@ def _write_env(tmp_path: Path, values: dict[str, str]) -> Path:
 
 def _make_project_root(tmp_path: Path) -> Path:
     root = tmp_path / "project"
-    (root / "docker" / "secrets").mkdir(parents=True)
-    (root / "docker" / "secrets" / "alertmanager_slack_url").write_text(
+    secret_dir = root / "docker" / "secrets"
+    secret_dir.mkdir(parents=True)
+    (secret_dir / "alertmanager_slack_url").write_text(
         "https://hooks.slack.com/services/test", encoding="utf-8"
+    )
+    (secret_dir / "alertmanager_slack_warning_url").write_text(
+        "https://hooks.slack.com/services/test-warning", encoding="utf-8"
     )
     cert_dir = root / "deploy" / "certs"
     cert_dir.mkdir(parents=True)
@@ -199,6 +204,50 @@ def test_메모리_부족_시_실패(tmp_path: Path, monkeypatch):
 def test_지원_하지_않는_CPU_시_실패(tmp_path: Path, monkeypatch):
     findings = _run_checks(tmp_path, REQUIRED_DUMMY, monkeypatch, machine="m68k")
     assert any("CPU 아키텍처" in finding for finding in findings)
+
+
+def test_모델_서명_키_필수_누락_시_실패(tmp_path: Path, monkeypatch):
+    values = dict(REQUIRED_DUMMY)
+    del values["MODEL_MANIFEST_SIGNING_KEY"]
+    findings = _run_checks(tmp_path, values, monkeypatch)
+    assert any("MODEL_MANIFEST_SIGNING_KEY" in finding for finding in findings)
+
+
+def test_리소스_전용_점검_환경_파일_없어도_필수_변수_보고_안함(tmp_path: Path, monkeypatch, capsys):
+    from scripts import check_prod_env
+
+    monkeypatch.setattr(check_prod_env, "total_memory_bytes", lambda: 16 * (2**30))
+    monkeypatch.setattr(check_prod_env, "disk_free_bytes", lambda: 200 * (2**30))
+    monkeypatch.setattr(check_prod_env.platform, "machine", lambda: "x86_64")
+    project_root = _make_project_root(tmp_path)
+    findings = check_prod_env.run_checks(
+        tmp_path / "does-not-exist.env",
+        100,
+        16,
+        ["x86_64"],
+        project_root=project_root,
+        resources_only=True,
+    )
+    captured = capsys.readouterr()
+    assert any("환경 파일이 없습니다(건너뜀)" in line for line in captured.out.splitlines())
+    assert not any("비어 있습니다:" in finding for finding in findings)
+    assert not findings
+
+
+def test_웹훅_비밀_파일_값_무관_존재_확인(tmp_path: Path, monkeypatch):
+    from scripts import check_prod_env
+
+    monkeypatch.setattr(check_prod_env, "total_memory_bytes", lambda: 16 * (2**30))
+    monkeypatch.setattr(check_prod_env, "disk_free_bytes", lambda: 200 * (2**30))
+    monkeypatch.setattr(check_prod_env.platform, "machine", lambda: "x86_64")
+    env_file = _write_env(tmp_path, REQUIRED_DUMMY)
+    # 알림 웹훅 값을 넣지 않아도 두 비밀 파일이 모두 존재해야 통과한다.
+    project_root = _make_project_root(tmp_path)
+    findings = check_prod_env.run_checks(env_file, 100, 16, ["x86_64"], project_root=project_root)
+    assert not findings, findings
+    (project_root / "docker" / "secrets" / "alertmanager_slack_url").unlink()
+    findings = check_prod_env.run_checks(env_file, 100, 16, ["x86_64"], project_root=project_root)
+    assert any("alertmanager_slack_url" in finding for finding in findings)
 
 
 def test_환경_파일_없어도_죽지_않고_필수_건만_보고(tmp_path: Path, monkeypatch):

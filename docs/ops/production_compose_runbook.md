@@ -13,7 +13,7 @@
 
 ```bash
 python3 scripts/check_prod_env.py \
-  --min-disk-gb 30 --min-memory-gb 2 \
+  --min-disk-gb 100 --min-memory-gb 16 \
   --cpu x86_64,aarch64
 ```
 
@@ -23,14 +23,14 @@ python3 scripts/check_prod_env.py \
 
 ```bash
 command -v docker
-command -v docker compose
+docker compose version
 command -v uv
 command -v python3
 command -v git
 command -v curl
 ```
 
-모든 도구가 PATH에 있어야 합니다. 이 문서의 배포 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용합니다.
+모든 도구가 PATH에 있어야 합니다(`docker compose`는 `command -v` 만으로는 플러그인 동작을 보장하지 않으므로 `docker compose version` 으로 확인한다). 이 문서의 배포 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용합니다.
 
 ### 운영 서버에 띄우지 않는 항목
 
