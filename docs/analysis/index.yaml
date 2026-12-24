@@ -2109,6 +2109,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/meili_incremental_cost_20261225.md
+  date: '2026-12-25'
+  topic: KB·RAG
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/meili_incremental_slow_20261223.md
   date: '2026-12-23'
   topic: KB·RAG
