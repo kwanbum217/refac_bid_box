@@ -79,6 +79,12 @@ React Router를 쓰지 않으므로 직행 URL은 진입점 `/` 하나뿐입니�
 | 예측 시뮬레이터 탭 | `/` + 버튼 `AI 낙찰가 예측 시뮬레이터` | 불필요 | `h2` 텍스트 `AI 최적 사투가 예측 시뮬레이터`, `h3` 텍스트 `AI 최적 사투가 산출 결과` |
 | RAG 챗봇 탭 | `/` + 버튼 `하이브리드 RAG 챗봇 (SSE 실시간)` | 불필요 | `h2` 텍스트 `하이브리드 RAG 챗봇 (Ollama gemma4:e4b + ChromaDB)`, `placeholder="예: 정량점수가 1점 모자라면 투찰률을 얼마나 올려야 하나요?"` |
 
+### 2.1.1 React SPA dist 빌드 잠금
+
+`tests/e2e/conftest.py` 의 `react_spa_url` 픽스처는 `ensure_react_dist` 로 `frontend/dist/index.html` 을 확보합니다. 이미 만들어진 dist 가 있으면 그대로 쓰고, 없으면 `frontend/.cache/react_dist_build.lock` 파일 잠금으로 한 프로세스만 `npm run build` 를 수행합니다. 나머지 프로세스는 잠금이 해제될 때까지 기다렸다가 같은 dist 를 재사용하므로, 브라우저 시험을 병렬로 처음 돌릴 때 여러 프로세스가 동시에 dist 를 만들어 실패하던 문제가 사라집니다.
+
+빌드는 `frontend/.cache/react-dist-build-<pid>-<타임스탬프>/` 임시 폴더에서 만든 뒤 완성되는 순간에만 `dist` 로 바꿔 끼우므로, 빌드 도중에 강제 종료되거나 실패해도 다음 실행이 다시 만들어 깨진 dist 를 읽지 않습니다. `npm` 이 없거나 `frontend/node_modules` 가 없으면 건너뛰고, 그 외 빌드 실패는 오류 출력 끝부분과 함께 실패로 끝납니다(건너뛰거나 자동 재시도하지 않습니다). 제한 시간은 기본 120초이며 `E2E_REACT_DIST_BUILD_TIMEOUT` 환경변수로 바꿀 수 있습니다.
+
 ### 2.2 SSR 화면 (`src/app/api/ui.py`)
 
 | 화면 | 경로 | 필요한 로그인 상태 | 확인해야 할 DOM 요소 |
