@@ -299,3 +299,8 @@ data/model_files/*/.last_promotion.json
 data/model_files/*/.rejected_generations/
 data/model_files/*/.backups/
 data/model_files/*/.work/
+
+# 적격심사 기준표 시험 모드(shadow)의 회차 기록·질문 캐시·고정 정답 세트.
+# 매일 실행으로 갱신되는 런타임 산출물이라 커밋하지 않고, 규칙·측정 결과는
+# docs/ops/judge_key_shadow.md 와 docs/analysis/judge_key_shadow_20261224.md 에 남깁니다.
+data/judge_key_shadow/

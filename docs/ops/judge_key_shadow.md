@@ -1,0 +1,271 @@
+# 적격심사 기준표 시험 모드 (judge key shadow)
+
+> **작성일**: 2026-12-24
+> **수정일**: 2026-12-24
+> **버전**: v1.0.0
+> **코드**: `src/app/services/judge/key_shadow.py`, `src/tasks/judge_key_shadow.py`, `src/tasks/judge_daily_task.py`, `scripts/judge_key_shadow_eval.py`
+> **측정 기록**: `docs/analysis/judge_key_shadow_20261224.md`
+
+적격심사로 판정됐지만 계산 기준표(`rule_key`)가 비어 낙찰하한율을 계산할 수 없는
+4개 업종 공고를 매일 자동으로 모아, **이미 등록된 기준표 가운데 하나를 AI 투표로
+고르게 하고 결과를 시험 기록으로만 남깁니다.** 화면·예측·운영 DB 는 바뀌지
+않습니다. 배정 결과를 실제 판정 키로 쓰는 일은 이 문서 범위 밖이며, 별도 승격
+과제로 다룹니다.
+
+---
+
+## 1. 왜 필요한가
+
+`judge_daily` 는 판정 결과가 `undetermined` 인 공고만 `judge_llm_review` 로 다시
+모읍니다. `qualification` 인데 `rule_key` 가 빈 공고는 어느 자동 고리도 집지
+않아 사람이 하나씩 조사해 왔습니다. 이 시험 모드는 그 구멍을 메우되, 운영 판정을
+흔들지 않도록 **읽기 전용 + 기록 전용**으로만 돕니다.
+
+---
+
+## 2. 도는 자리
+
+```mermaid
+flowchart LR
+    A[judge_daily 판정·적재] --> B[키 커버리지 이력]
+    B --> C{이 시험 단계}
+    C -->|비활성| D[종료]
+    C -->|활성| E[모집단 조회<br/>qualification + rule_key 없음]
+    E --> F[텍스트 저장소에서 원문 읽기]
+    F --> G[선택지 기계 축소]
+    G --> H[두 AI 투표]
+    H --> I[규칙·근거 검사]
+    I --> J[배정 후보 / 사람 확인 필요]
+    J --> K[data/judge_key_shadow 기록]
+    K --> L[하루 한 번 알림]
+```
+
+| 항목 | 값 | 위치 |
+| --- | --- | --- |
+| 실행 시점 | `judge_daily` 판정·적재·커버리지 기록 **뒤** | `src/tasks/judge_daily_task.py` `_run_key_shadow_step` |
+| 기본 상태 | 활성(사용자 결정 2026-12-24), 끄려면 false | `JUDGE_KEY_SHADOW_ENABLED=true` |
+| 회차 상한 | 40건 | `JUDGE_KEY_SHADOW_MAX_NOTICES` |
+| 회차 시간 예산 | 600초 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` |
+| 일일 판정 대기 한도 | 900초 | `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` |
+| 기록 위치 | `data/judge_key_shadow/` (커밋 제외) | `JUDGE_KEY_SHADOW_DIR` |
+
+시험 단계의 예외·시간 초과·키 없음은 `judge_daily` 의 `status`·건수·알림을
+바꾸지 않습니다. 결과 요약은 `judge_daily` 반환값의 `key_shadow` 키에만 붙습니다.
+
+---
+
+## 3. 모집단
+
+- 정본은 `scripts/reclass_batch.py` 의 `iter_core4_candidates`(낙030001 또는
+  낙찰방법명 적격심사)와 `iter_core4_extra_candidates`(낙030022·낙030004)입니다.
+  모집단을 새로 정의하지 않습니다.
+- 그 최신 차수 가운데 **현행 `RULE_VERSION` 판정 행이 `qualification` 이고
+  `rule_key` 가 빈** 공고만 대상입니다.
+- `config/core4_coverage_exclusions.yaml` 의 제외 공고는 뺍니다.
+- 1년치 공고를 한 번에 메모리에 올리지 않도록, 대상 공고의 공고일을 월 단위
+  창으로 묶어 기존 함수를 창마다 부릅니다(`_windows_for`).
+
+---
+
+## 4. 선택지 축소 (기계)
+
+AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁힙니다.
+
+| 축 | 방법 |
+| --- | --- |
+| 시·도 | 발주기관명에서 시·도 약칭을 찾아 `LOCAL_RULES` 의 지역 코드와 맞춥니다. 지역을 못 찾으면 시·도 축을 열지 않고 `region_unknown` 을 남깁니다. |
+| 공고일 판 | 조달청 별표는 `_rules_for_announcement_date(공고일)` 이 고른 **한 개정 판**만 씁니다. 지난 고시 별표가 같은 목록에 나란히 놓이지 않습니다. |
+| 업종 | 기술용역 축(조달청 기술용역·행안부 예규)은 공고명·업종이 기술용역 계열을 가리킬 때만 넣습니다. |
+| 계산 가능성 | `_local_rule_for_reclass_key`·`_pps_rule_for_reclass_key`·`_pps_tech_rule_for_reclass_key`·`_mois_tech_rule_for_reclass_key` 가 그 공고일·추정가격에서 실제 규칙을 돌려주는 키만 남깁니다. |
+| 상한 | 후보가 28개를 넘으면 정렬 순서대로 자르고 `options_truncated` 를 남깁니다. |
+
+선택지 마지막에는 항상 **"해당 기준표 없음"**(`none`)을 넣습니다. AI 가 근거를
+찾지 못하면 이 선택지를 고르도록 프롬프트에 적습니다.
+
+---
+
+## 5. 투표와 검증
+
+| 투표자 | 호출 | 특징 |
+| --- | --- | --- |
+| `jev` | TypeSafe Jev `jev-1.14.0` (`/v1/systemone`, `TYPESAFE_API_KEY`) | 선택지별 확률을 돌려줍니다. 입력 토큰 단가로 비용을 셉니다. |
+| 그 밖의 이름 | `src/rag/llm.py` 의 `build_backend(이름)` | Ollama 는 `generate_structured`(스키마 고정, 온도 0)로 답합니다. |
+
+투표 AI 목록은 `JUDGE_KEY_SHADOW_VOTERS` 로 바꿉니다. `build_backend` 규약을
+그대로 쓰므로 나중에 공급자를 갈아 끼울 때 이 모듈을 고치지 않습니다.
+
+**배정 후보가 되는 조건(모두 만족):**
+
+1. 응답한 AI 가 둘 이상이고 모두 같은 선택지를 골랐다.
+2. 고른 선택지가 "해당 기준표 없음" 이 아니다.
+3. 각 AI 가 든 근거 문단이 **원문에 글자 그대로** 있다.
+4. 근거 문단이 적격심사·기준표·배점표 낱말과 기관(또는 시·도) 낱말을 함께 담는다.
+5. 규칙 검사를 통과한다: 조회 함수가 규칙을 돌려주고, 공고일 판과 가격 구간이
+   맞고, 공고에 적힌 낙찰하한율과 모순되지 않는다.
+
+하나라도 어긋나면 **사람 확인 필요**로 내려가며 이유 코드를 함께 남깁니다.
+
+### 5.1 사유 코드
+
+| 코드 | 뜻 |
+| --- | --- |
+| `text_missing` | 공고 원문 텍스트를 찾지 못함 |
+| `region_unknown` | 발주기관 지역을 알아내지 못함 |
+| `no_option` | 계산 가능한 등록 기준표가 없음 |
+| `options_truncated` | 선택지 상한으로 일부를 잘랐음 |
+| `voter_unavailable` | AI 하나가 응답하지 않음(다음 회차 재시도) |
+| `voters_answered_lt_2` | 응답한 AI 가 둘 미만 |
+| `voter_disagreement` | AI 들의 답이 다름 |
+| `no_standard_selected` | AI 가 "해당 기준표 없음" 을 고름 |
+| `option_out_of_range` | 선택지 밖 답(버림) |
+| `evidence_missing` | 근거 문단을 고르지 않음 |
+| `evidence_not_in_source` | 근거가 원문에 글자 그대로 없음 |
+| `evidence_weak` | 근거가 기준표 문구를 뒷받침하지 않음 |
+| `not_computable` | 고른 키를 이 공고일·추정가격에서 계산할 수 없음 |
+| `price_out_of_band` | 추정가격이 규칙의 구간 밖 |
+| `regime_mismatch` | 규칙 시행일과 공고일 불일치 |
+| `lwlt_mismatch` | 공고의 낙찰하한율과 규칙의 하한율 불일치 |
+| `internal_error` | 처리 중 오류 |
+
+---
+
+## 6. 남기는 파일
+
+| 파일 | 내용 |
+| --- | --- |
+| `records_YYYYMMDD.jsonl` | 공고별 한 줄: 공고 정보, 선택지, 투표(확률·지연), 근거 문단, 규칙 검사, 분류, 비용 |
+| `needs_human.jsonl` | 사람 확인 필요 목록(공고·사유 코드·사유 문장) |
+| `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·선택지·후보 문단의 해시 |
+| `state.json` | 마지막 회차 요약, 알림 날짜 |
+| `eval_*.json` | 정확도 측정 결과(`scripts/judge_key_shadow_eval.py`) |
+| `set_b.lock.json` | 고정한 정답 세트 B 22건 |
+
+기록에는 API 키·비밀값을 넣지 않습니다. 투표자 예외는 예외 이름만 남기고
+메시지는 버립니다.
+
+---
+
+## 7. 설정
+
+| 변수 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `JUDGE_KEY_SHADOW_ENABLED` | `true` | 시험 단계 활성화(끄려면 false) |
+| `JUDGE_KEY_SHADOW_VOTERS` | `jev,ollama` | 투표자 목록 |
+| `JUDGE_KEY_SHADOW_MAX_NOTICES` | `40` | 회차당 공고 수 |
+| `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | `600` | 회차 시간 예산 |
+| `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | `900` | 일일 판정이 기다리는 상한 |
+| `JUDGE_KEY_SHADOW_DIR` | `data/judge_key_shadow` | 기록 위치 |
+| `TYPESAFE_API_KEY` | (빈 값) | Jev 투표자 키 |
+
+`docker-compose.yml` 의 `worker` 환경에 같은 이름과 `TYPESAFE_API_KEY` 를 넘깁니다.
+워커 컨테이너는 `.env` 를 읽지 않기 때문입니다. 운영 compose(`docker-compose.prod.yml`)
+에도 같은 키를 넘겨야 하며, 이 파일과 `docs/ops/environment_variables.md` 표는 이번
+과제의 쓰기 범위 밖이라 코디네이터 승인 뒤에 채웁니다(11절 참조).
+
+---
+
+## 8. 실행과 측정
+
+```bash
+# 정답 세트 B 22건을 지금 고정 (DB 읽기만)
+uv run python scripts/judge_key_shadow_eval.py --set b --lock-set-b
+
+# 세트 A(조정 50 / 최종 100)와 세트 B 정확도 측정
+uv run python scripts/judge_key_shadow_eval.py --set both --measure
+
+# 특정 투표자 구성으로만 측정
+uv run python scripts/judge_key_shadow_eval.py --set b --measure --voters ollama
+```
+
+측정 도구는 **정답 키를 AI 입력에 넣지 않습니다.** 선택지는 공고 정보만 보고
+좁히고, 정답은 채점 단계에서만 씁니다. 세트 B 는 처음 한 번 고정한 파일을 이후
+실행에서 그대로 읽으므로 DB 가 바뀌어도 정답이 흔들리지 않습니다. 프롬프트
+버전이 바뀌면 측정 기록에 `prompt_changed_after_lock` 을 남기고, 최종 측정에는
+`--allow-prompt-change` 를 요구합니다.
+
+네트워크·키가 없는 작업 트리에서는 실제 호출을 하지 않습니다. 측정은 주 저장소의
+워커 환경에서 돌립니다.
+
+---
+
+## 9. 한계와 하지 않는 일
+
+- **운영 판정에 쓰지 않습니다.** 이 배정 후보를 `rule_key` 로 적재하는 일은 별도
+  승격 과제이며, 이 모듈은 DB 쓰기 코드가 없습니다(시험 `test_shadow_module_never_writes_to_database`).
+- 가격 띠 별표(`ATTACH_12~14`)의 적용 여부는 공고문 표기가 정본이라 선택지에서
+  가격으로 미리 자르지 않습니다. 대신 최종 규칙 검사에서 낙찰하한율·구간 모순을
+  잡습니다.
+- 원문에서 기준표 문구를 못 찾는 공고는 계속 사람 확인 필요로 남습니다. 이것이
+  정상 동작이며, 커버리지 개선은 첨부 추출 쪽 과제입니다.
+- 회차 시간 예산을 넘긴 공고는 다음 회차로 넘어갑니다. 처리 순서는 DB 최신순이라
+  오래된 잔량은 뒤로 밀립니다.
+
+
+---
+
+## 10. 사람 확인 필요 처리 절차
+
+1. `data/judge_key_shadow/needs_human.jsonl` 에서 `reasons` 를 봅니다. 사유 코드의
+   뜻은 5.1 표에 있습니다.
+2. `text_missing` 은 원문 추출 문제입니다. 첨부 수집·추출 쪽을 먼저 확인하고, 원문
+   확보 뒤 다음 회차를 기다립니다(캐시 키가 원문 해시라 자동으로 다시 묻습니다).
+3. `lwlt_mismatch`·`not_computable`·`price_out_of_band`·`regime_mismatch` 는 규칙
+   등록부 문제입니다. 해당 공고 원문의 기준표 이름과 하한율을 확인해 규칙 추가·수정
+   과제로 넘깁니다.
+4. `voter_unavailable` 은 같은 공고가 다음 회차에 자동으로 다시 올라옵니다. 계속
+   쌓이면 `TYPESAFE_API_KEY` 와 Ollama 상태를 봅니다.
+5. `voter_disagreement`·`evidence_weak` 는 AI 판단이 갈린 경우입니다. 사람이 원문을
+   확인해 정답을 확정하고, 필요하면 `scripts/judge_key_shadow_eval.py` 의 세트 B 에
+   추가해 다음 측정에 반영합니다.
+6. 배정 후보(`records_*.jsonl` 의 `classification=assigned`)는 **아직 운영 키가
+   아닙니다.** 실제 `rule_key` 로 쓰는 일은 승격 과제에서 별도로 검증합니다.
+
+---
+
+## 11. 상시 서버로 옮길 때 필요한 것
+
+| 항목 | 내용 |
+| --- | --- |
+| 프로세스 | worker 컨테이너. Orca·launchd·pi 에 기대지 않고 파이썬과 HTTP 호출만 씁니다. |
+| 진입점 | `judge_daily_task` 판정·커버리지 뒤 `_run_key_shadow_step` 이 자동 호출 |
+| 환경변수 | 7절 표. `TYPESAFE_API_KEY` 는 worker 서비스에만 |
+| 네트워크 | Jev `https://api.type-safe.com`(기본 `JEV_BASE_URL`), 운영 서버에서는 Ollama 대신 API 모델(`JUDGE_KEY_SHADOW_VOTERS=jev,gemini` 등) |
+| 저장소 | 공유 텍스트 저장소 읽기 경로와 `data/judge_key_shadow/` 쓰기 경로가 볼륨에 남아야 합니다 |
+| 남은 승인 작업 | `docker-compose.prod.yml` worker·app 환경에 `JUDGE_KEY_SHADOW_*` 와 `TYPESAFE_API_KEY` 전달, `docs/ops/environment_variables.md` 표에 6개 키 등록(둘 다 이번 과제 쓰기 범위 밖) |
+
+---
+
+## 12. 시험
+
+```bash
+uv run pytest tests/test_judge_key_shadow_20261224.py -q
+```
+
+| 시험 | 확인하는 것 |
+| --- | --- |
+| `test_options_carry_regional_rule_and_none_sentinel` | 지역 별표 포함, "없음" 선택지 마지막 |
+| `test_options_drop_other_region_and_uncomputable_keys` | 다른 시·도·계산 불가 키·지난 개정 판 제외 |
+| `test_unknown_region_keeps_region_reason` | 지역 미확인 시 시·도 축을 열지 않음 |
+| `test_rule_check_flags_lwlt_mismatch` | 하한율 모순 검출 |
+| `test_rule_check_rejects_key_from_other_edition` | 계산 불가 키 거부 |
+| `test_two_agreeing_voters_with_verbatim_evidence_assign` | 일치·근거·규칙 통과 시 배정 후보 |
+| `test_silent_voter_blocks_assignment` | AI 하나 무응답 시 사람 확인 필요 |
+| `test_disagreement_blocks_assignment` | 불일치 시 사람 확인 필요 |
+| `test_answer_outside_options_is_dropped` | 선택지 밖 답 폐기 |
+| `test_evidence_not_in_source_blocks_assignment` | 근거 없는 답 거부 |
+| `test_evidence_paragraph_without_standard_wording_is_weak` | 약한 근거 거부 |
+| `test_no_standard_answer_never_assigns` | "없음" 답은 배정하지 않음 |
+| `test_run_writes_records_and_asks_once` | 기록 형식, 같은 질문 재호출 없음 |
+| `test_needs_human_file_keeps_reason` | 사람 확인 목록에 사유 유지 |
+| `test_missing_text_marks_needs_human_without_asking` | 원문 없으면 호출 없이 사람 확인 |
+| `test_failing_voter_and_loader_do_not_raise` | 투표자·원문 실패 격리 |
+| `test_records_never_contain_secret` | 기록에 키 값 없음 |
+| `test_shadow_module_never_writes_to_database` | DB 쓰기 코드 없음 |
+| `test_voter_prompt_has_no_answer_field` | 프롬프트에 정답 없음 |
+| `test_daily_step_runs_by_default_and_can_be_turned_off` | 기본 활성·끄기 스위치, 판정 결과 불변 |
+| `test_daily_step_absorbs_shadow_failure` | 시험 단계 실패가 판정을 깨지 않음 |
+| `test_after_daily_marks_state_when_disabled` | 비활성 시 즉시 종료 |
+| `test_reason_codes_have_korean_text` | 사유 코드에 한국어 문장 |
+| `test_eval_set_b_matches_hand_verified_22` | 세트 B 22건(11+11) 고정 |
+| `test_eval_stratified_sample_covers_rules_and_institutions` | 세트 A 층화 표본 |
+| `test_eval_option_building_ignores_gold` | 선택지 축소에 정답 미사용 |

@@ -80,6 +80,30 @@ JUDGE_DAILY_RUNTIME_DIR = Path("data/judge_daily")
 JUDGE_DAILY_STATE_PATH = JUDGE_DAILY_RUNTIME_DIR / "state.json"
 JUDGE_DAILY_COVERAGE_HISTORY = JUDGE_DAILY_RUNTIME_DIR / "coverage_history.jsonl"
 NO_ATTACHMENT_URL_ERROR = "no_attachment_url"
+# 기준표가 빈 공고를 골라 보는 시험 단계의 결과 키입니다. 판정 결과를 바꾸지 않고
+# 실패해도 판정 실행을 실패시키지 않습니다.
+JUDGE_KEY_SHADOW_RESULT_KEY = "key_shadow"
+
+
+async def _run_key_shadow_step(result: dict[str, Any]) -> None:
+    """일일 판정 뒤에 기준표 시험 단계를 돌려 결과에 요약만 붙입니다.
+
+    판정 결과(status·건수·알림)는 건드리지 않습니다. 단계가 실패·시간 초과·비활성이면
+    그 사실만 `key_shadow` 에 적고 넘어갑니다.
+    """
+    if not bool(getattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)):
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "disabled"}
+        return
+    timeout = float(getattr(settings, "JUDGE_KEY_SHADOW_TIMEOUT_SECONDS", 900.0))
+    try:
+        from src.tasks.judge_key_shadow import run_after_daily
+
+        shadow = await asyncio.wait_for(run_after_daily(result), timeout=timeout)
+    except Exception as exc:
+        logger.warning("기준표 시험 단계를 건너뜁니다: %s", type(exc).__name__)
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "error", "error": type(exc).__name__}
+        return
+    result[JUDGE_KEY_SHADOW_RESULT_KEY] = shadow
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -623,6 +647,7 @@ async def judge_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
                     "failures": [],
                     **safe_error(exc),
                 }
+            await _run_key_shadow_step(result)
             previous = _load_state(JUDGE_DAILY_STATE_PATH).get("overdue_24h")
             reason = _alert_reason(result, previous)
             if reason:

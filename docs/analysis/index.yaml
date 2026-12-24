@@ -5068,3 +5068,9 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/judge_key_shadow_20261224.md
+  date: '2026-12-24'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
