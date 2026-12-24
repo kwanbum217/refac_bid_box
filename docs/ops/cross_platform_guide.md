@@ -1,7 +1,7 @@
 # 크로스 플랫폼 호환 가이드 (macOS / Windows)
 
 > **작성일**: 2026-07-31
-> **갱신일**: 2026-11-06
+> **갱신일**: 2026-12-24
 > **상태**: 2026-09-05 원격 CI run `33947859707` (`fa1202f`) 에서 ubuntu·macOS·windows 전부 green / Windows Docker Desktop 실기 미수행 (G2 판정: 보류)
 > **관련**: [`docs/design/REFACTORING_DESIGN.md`](../design/REFACTORING_DESIGN.md) 6장
 
@@ -189,19 +189,30 @@ powershell -ExecutionPolicy Bypass -File scripts/validate_windows.ps1
 
 ## 7. CI 크로스 플랫폼 검증
 
-GitHub Actions에서 macOS/Windows의 Python 테스트를 수행합니다. GitHub 호스팅
+GitHub Actions 는 ubuntu·Windows·macOS 의 Python 테스트를 수행합니다. GitHub 호스팅
 Windows 러너는 Linux 컨테이너 기반 전체 Compose 스택 검증을 대신하지 않습니다.
 
+2026-12-24 방침으로 병합 조건인 `.github/workflows/ci.yml` 에는 ubuntu 작업만 둡니다.
+Windows 시험은 `.github/workflows/windows-daily.yml`(매일 00:00 KST), macOS 전량
+시험은 `.github/workflows/macos-daily.yml`(매일 01:00 KST)이 맡으며 각각 `schedule` 과
+`workflow_dispatch` 로만 실행합니다. macOS 전량 시험은 기존 `ci.yml` 의 macOS 단계
+(`brew install libomp`, pytest, 커버리지·파일별 게이트)를 그대로 옮겼습니다. macOS
+러너 장비 미배정으로 작업이 취소되어도 병합 조건 CI 는 붉어지지 않습니다. 날짜에
+기대는 시험은 `.github/workflows/clock-forward-daily.yml` 이 UTC 시계를 30일 앞당겨
+미리 찾습니다.
+
 ```yaml
-# .github/workflows/ci.yml (개념)
+# .github/workflows/ci.yml (개념): 병합 조건은 ubuntu 만 실행
 strategy:
   matrix:
-    os: [ubuntu-latest, macos-latest, windows-latest]
+    os: [ubuntu-latest]
+    python-version: ['3.12', '3.13']
 runs-on: ${{ matrix.os }}
 steps:
-  - uses: actions/checkout@v4
-  - uses: astral-sh/setup-uv@v3
-  - run: uv sync
+  - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+  - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+  - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
+  - run: uv sync --no-group lint
   - run: uv run pytest -q
 ```
 

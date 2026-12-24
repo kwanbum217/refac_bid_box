@@ -511,3 +511,32 @@ def test_scheduled_tasks_are_registered_and_failures_are_not_success(
     assert start_2 <= end_2
     assert len(start_2) == 8
     assert len(end_2) == 8
+
+
+def test_collect_dedupes_overlap_before_count_mismatch() -> None:
+    service = _load_service()
+    service.get_service_key = lambda: "x" * 16
+
+    def respond(params: dict[str, Any]) -> dict[str, Any]:
+        if int(params.get("pageNo", 1)) == 1:
+            return _payload([_item()], total_count=2)
+        return _payload([_item(), _item(no="R26BK01506723")], total_count=2)
+
+    saved: list[dict[str, Any]] = []
+
+    async def run() -> Any:
+        client = _FakeClient(respond)
+        return await service.collect_basis_amounts(
+            "2026-12-01",
+            "2026-12-02",
+            lambda rows: saved.extend(rows),
+            num_of_rows=1,
+            client=client,
+        )
+
+    try:
+        result = asyncio.run(run())
+    except Exception as exc:
+        pytest.fail(f"중복만 있는 응답을 실패로 처리했습니다: {exc}")
+    assert result.fetched == 2
+    assert len(saved) == 2

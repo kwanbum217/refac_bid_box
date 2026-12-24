@@ -1,0 +1,797 @@
+# macOS 전량 시험 하루 1회 실행.
+# 2026-12-24 방침: GitHub macOS 러너 장비 미배정으로 작업이 취소되어 main CI 가
+# 실패로 끝나지 않도록 macOS 시험은 병합 조건에서 빼고 schedule 과 workflow_dispatch
+# 로만 돌립니다. ubuntu 조각·누락 대조·커버리지 기준은 .github/workflows/ci.yml 이 담당합니다.
+name: macOS Daily Full Suite
+
+on:
+  schedule:
+    # 매일 01:00 KST (16:00 UTC) 하루 한 번 실행합니다. Windows(15:00 UTC)와 다른 시각입니다.
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-daily-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-platform-test:
+    name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 무거운 전량 시험은 macOS 일일 워크플로 macos-daily.yml 이 하루 1회 실행합니다.
+        os: [macos-latest]
+        python-version: ['3.11']
+    env:
+      PYTHONUTF8: 1
+      # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. 그런데 uv run 은
+      # 기본 그룹(dev, lint)을 기준으로 환경을 재동기화하므로, 그대로 두면 시험 실행
+      # 직전에 actionlint-py 소스 빌드와 GitHub 릴리스 자산 다운로드가 다시 일어납니다
+      # (2026-12-01 HTTP 618 실패). 작업 단위로 재동기화를 끕니다. UV_NO_SYNC 는
+      # uv sync 자체에는 적용되지 않아 설치 단계는 그대로 동작합니다(uv 0.12.19 확인).
+      UV_NO_SYNC: 1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
+
+      # actionlint-py 는 PyPI 에 sdist 만 있어 설치할 때마다 GitHub 릴리스
+      # 바이너리를 내려받습니다. 시험 작업은 이 그룹을 빼서 다운로드 실패로
+      # 간헐 실패하지 않게 합니다(워크플로 정적 검사는 lint-and-validate 담당).
+      - name: Install dependencies
+        run: uv sync --no-group lint
+
+      - name: Install macOS OpenMP runtime
+        if: matrix.os == 'macos-latest'
+        env:
+          HOMEBREW_NO_REQUIRE_TAP_TRUST: 1
+        run: brew install libomp
+
+      # 데이터 자산(모델 가중치, chroma_db)은 저장소에 없으므로 G1 검증은 로컬 전용입니다.
+      # E2E 브라우저 테스트는 전용 독립 Job(e2e-browser-test)에서 집중 검증하므로 본 매트릭스에서는 제외합니다.
+      # --durations 는 어느 테스트가 오래 걸리는지 로그에 남깁니다. Windows 하루 1회
+      # 시험(windows-daily.yml)도 같은 출력으로 실기 관측을 남깁니다.
+      # -p no:cacheprovider 는 러너 캐시 상태에 따라 순서가 달라지는 것을 막습니다.
+      # 커버리지 측정과 fail-under 하한(80%) 게이트를 함께 수행합니다.
+      - name: Run pytest (SQLite in-memory with coverage)
+        run: uv run pytest -q -m "not data_assets and not e2e" --cov=src --cov-report=term-missing --cov-fail-under=80 --durations=25 -p no:cacheprovider
+
+      # 보고서 문장·요약 모듈은 문장 틀 숫자가 facts 와 일치하는지, LLM 경로가
+      # 실패·환각 숫자·긴 출력에서 문장 틀로 대체되는지, 보고서당 추정 토큰이
+      # 300 을 넘지 않는지를 전량 시험과 별도로 빠르게 확인합니다. 가짜
+      # 백엔드만 쓰고 운영 LLM·DB·Redis 에 닿지 않습니다.
+      - name: Run report text token cap tests
+        run: uv run pytest tests/test_report_text_20261204.py tests/test_report_summary_select_20261204.py -q -p no:cacheprovider
+
+      # 공고분석 보고서 실기 확인 결함(구조화 요약·하한가 경고·분위 문구·PDF 쪽
+      # 낭비)의 회귀를 전량 시험과 별도로 빠르게 확인합니다. 가짜 백엔드와 합성
+      # 계약 dict 만 쓰고 운영 Ollama·DB·네트워크에 닿지 않습니다.
+      - name: Run notice report fix tests
+        run: uv run pytest tests/test_notice_report_fixes_20261207.py -q -p no:cacheprovider
+
+      # MySQL 8 은 외래 키가 쓰는 인덱스를 drop_index 로 지우면 error 1553 으로
+      # 거부합니다. SQLite 는 이 순서를 문제 삼지 않아 전량 pytest 만으로는
+      # 드러나지 않으므로, 모든 리비전의 op 호출 순서를 가짜 op 로 기록해
+      # drop_index 뒤 drop_table 순서가 없는지 별도로 확인합니다. DB 접속은 없습니다.
+      - name: Run migration downgrade foreign key order gate
+        run: uv run pytest tests/test_migration_downgrade_fk_order_20261203.py -q -p no:cacheprovider
+
+      # 낙찰 실적 자동 산출의 NULL 금액 처리(건수만 집계)와 최근 3년 창 경계는
+      # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영
+      # DB·네트워크에는 닿지 않습니다.
+      - name: Run win records amount and window tests
+        run: uv run pytest tests/test_win_records_amount_window_20261204.py -q -p no:cacheprovider
+
+      # 첨부 재분류 판정이 목록 필터·공고 상세·홈 집계·평가 API·색인 문서 다섯
+      # 경로에서 같은 결론인지 전량 시험과 별도로 빠르게 확인합니다. 운영 DB·Redis·
+      # Meilisearch 에 닿지 않고 SQLite 인메모리와 문서 생성 함수 출력만 씁니다.
+      - name: Run reclassification end-to-end consistency tests
+        run: uv run pytest tests/test_reclass_e2e_20261203.py tests/test_detail_reclass_provenance_20261203.py -q -p no:cacheprovider
+
+      # 낙찰방법명이 '적격심사제-관리규정외 수기심사'(낙030001)인 용역 공고가 첨부 판정에서
+      # qualification 과 등록된 규칙 키를 함께 찾았을 때만 그 규칙으로 계산하고, 키 없음·
+      # 미등록 키·not_qualification·추정가격 띠 충돌은 기존 MANUAL_EVALUATION 차단을
+      # 유지하는지 전량 시험과 별도로 빠르게 확인합니다. 기능 플래그는 기본 꺼짐이며,
+      # 꺼져 있을 때의 기존 판정 불변도 같은 시험에서 봅니다. DB·Redis·Docker·네트워크에
+      # 닿지 않는 단위 시험입니다.
+      - name: Run manual evaluation reclass pin tests
+        run: uv run pytest tests/test_manual_eval_reclass_pin_20261207.py -q -p no:cacheprovider
+      # 수기심사 공고 첨부 판정의 규칙 키 선택 회귀를 전량 시험과 별도로 빠르게
+      # 확인합니다. '단순노무 외' 용역 기준을 단순노무 별표로 고르지 않는지, 별표
+      # 근거가 없을 때 키를 비우는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·네트워크·
+      # 파일에 닿지 않습니다.
+      - name: Run manual evaluation rule key precision tests
+        run: uv run pytest tests/test_manual_eval_rule_key_precision_20261208.py -q -p no:cacheprovider
+      # 인천 일반용역 [별표 1] 인용이 '(단순노무용역 적용)' 세부유형을 밝힌 수기심사
+      # 공고에서 단순노무 키와 인용 예규 판(제484호/제488호)에 맞는 판본 키를 내는지
+      # 확인합니다. 적용 배제 문장·제외 표기·노무비 문맥을 단순노무 적용으로 읽지
+      # 않는지, 인천 외 시·도 키를 바꾸지 않는지도 함께 봅니다. SQLite 인메모리만
+      # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Incheon simple labor marker key tests
+        run: uv run pytest tests/test_incheon_simple_labor_marker_key_20261208.py -q -p no:cacheprovider
+      # 인천광역시 일반용역 적격심사 세부기준 후속 판(예규 제488호, 시행 2025-12-24)
+      # 별표 1·2 판본 선택 회귀를 전량 시험과 별도로 빠르게 확인합니다. 별표 2 는
+      # 제488호 판 값이 제484호와 같아 새 규칙 ID 없이 시행 구간 메타데이터로 잇는지,
+      # 일반용역·폐기물 공고가 인용 예규 번호와 공고일로 제484호/제488호 판을 고르는지,
+      # 두 번호를 함께 인용하면 현행 인용을 우선하는지 봅니다. SQLite 인메모리만 쓰고
+      # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Incheon edition 488 tests
+        run: uv run pytest tests/test_incheon_edition_488_20261212.py -q -p no:cacheprovider
+      # 경상남도 생활폐기물 수집·운반(판 A)·단순노무(판 B)와 충청남도 판 E 규칙 등록
+      # 회귀를 전량 시험과 별도로 빠르게 확인합니다. 생활폐기물 기준 인용의 판 A 키,
+      # 2024-01-01 시행 전 공고의 키 비움, 문장 경계로 끊긴 단순노무 인용과 금액 구간을
+      # 밝힌 인용의 일반용역 별표1 키, 충남 판 E 시행 구간과 별표1 배점·평탄점을 봅니다.
+      # SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run Gyeongnam Chungnam registry tests
+        run: uv run pytest tests/test_gncn_registry_20261212.py -q -p no:cacheprovider
+      # 4개 업종 공고의 시·도 별표 미등록(원인 D) 회수를 전량 시험과 별도로 빠르게
+      # 확인합니다. 광주광역시 예규 제377호 별표 1-1(청소·시설물경비·시설물관리)과
+      # 인천광역시 예규 제484호 별표 2 폐기물처리용역의 규칙 값, 별표를 적은 공고와
+      # 제목만 청소·환경미화를 밝힌 공고의 키 회수, 같은 시·도 다른 세부유형·다른
+      # 시·도 공고가 키를 빼앗기지 않는 반례를 봅니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 local registry D tests
+        run: uv run pytest tests/test_core4_local_registry_d_20261208.py -q -p no:cacheprovider
+      # 경상북도 예규 판본 선택 회귀를 전량 시험과 별도로 빠르게 확인합니다. 1568호
+      # 인용·시행일 이전 공고가 최신판 별표 번호로 해석되지 않는지, 1568 별표 3
+      # 정보통신처럼 등록 규칙이 없는 판본은 키를 비우는지, 공고일이 없으면 종전 키를
+      # 유지하는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에
+      # 닿지 않습니다.
+      - name: Run Gyeongbuk edition selection tests
+        run: uv run pytest tests/test_gb1568_edition_select_20261208.py -q -p no:cacheprovider
+      # 시·도 일반용역 세부기준 인용 폴백을 전량 시험과 별도로 빠르게 확인합니다.
+      # 별표 매핑·미등록 별표·업무 낱말 경로의 회수와 후보 2개·번호 불일치·시행
+      # 구간 밖·공고일 없음의 거부를 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·
+      # Docker·네트워크에 닿지 않습니다.
+      - name: Run local citation fallback tests
+        run: uv run pytest tests/test_core4_citation_fallback_20261208.py -q -p no:cacheprovider
+      # 경기도 예규 제744호 판 등록과 별표 번호 메타데이터 회귀를 전량 시험과 별도로
+      # 빠르게 확인합니다. 744 판 5종 값이 원문과 같은지, 공고일만으로 744 판을 고르지
+      # 않는지, 공고문이 제744호를 명시 인용한 경우에만 별표 1-5 를 744 판 기타
+      # 일반용역으로 읽는지, 751 판(2026-04-15)이 748 판과 값이 같아 새 규칙을 만들지
+      # 않았는지, 원문 별표 번호 메타데이터 7건이 선언됐는지 봅니다. SQLite
+      # 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Gyeonggi edition registry tests
+        run: uv run pytest tests/test_local_registry_gg_r2_20261208.py -q -p no:cacheprovider
+      # 별표 1 한 별표가 '단순노무 외'와 '단순노무' 행을 함께 싣는 부산·서울·울산·
+      # 전북·충북의 행 선택과 경북 1571·1568, 경기 751 생활폐기물·748 보험 판본
+      # 선택을 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run annex map registry tests
+        run: uv run pytest tests/test_annex_map_registry_20261212.py -q -p no:cacheprovider
+      # 시·도 기준명만 인용하고 별표·세부유형 표기가 없는 공고의 행 선택을 전량 시험과
+      # 별도로 빠르게 확인합니다. 과업 목록이 청소·경비·검침·순찰뿐이면 단순노무 행,
+      # 운전·정비·점검 업무나 기술 자격(기사·산업기사·기능사·소방안전관리자) 보유 요구가
+      # 섞이면 행을 확정하지 않는지, 장소 이름 나열과 안전보건관리 의무 문구를 기술 업무로
+      # 읽지 않는지, 공고일로 판본을 고르는지, 업무 목록 보충이 이미 확정한 별표 1 행 키를
+      # 덮지 않는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지
+      # 않습니다.
+      - name: Run standard-name-only annex row tests
+        run: uv run pytest tests/test_core4_noannex_citation_20261213.py -q -p no:cacheprovider
+      # 시·도 기준명만 인용한 일반용역(단순노무 외) 공고의 행 선택을 전량 시험과 별도로
+      # 빠르게 확인합니다. 인용한 추정가격 구간이 세부기준의 일반용역 행과 맞으면 그 행을,
+      # 인천처럼 별표 1 안의 '일반용역(단순노무용역)' 행을 직접 적으면 단순노무 행을,
+      # 원문이 없는 충청남도는 키를 비우는지 봅니다. 공고문이 인쇄한 낙찰하한율이 두 행
+      # 가운데 한 행의 구간 율과만 같으면 그 행을 고르고, 두 행의 율이 같은 금액 띠에서는
+      # 공고문·과업지시서가 단순노무 행 적용을 밝힐 때만 단순노무 행을 고르는지도 함께
+      # 봅니다. 공고일로 판본을 고르는지도 확인합니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run general-service annex row tests
+        run: uv run pytest tests/test_core4_gensvc_rows_20261213.py -q -p no:cacheprovider
+      # 경상남도·광주광역시·대구광역시·대전광역시·충청남도 판본 선택 회귀를 전량
+      # 시험과 별도로 빠르게 확인합니다. 판본이 둘 이상인 지역에서 공고일이나 인용
+      # 예규·공고 번호로 구판·신판을 가르는지, notice_date 가 없으면 종전 최신판
+      # 키를 유지하는지 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·
+      # 네트워크에 닿지 않습니다.
+      - name: Run local edition selection tests
+        run: uv run pytest tests/test_local_edition_select_general_20261208.py -q -p no:cacheprovider
+      # 대전·경북 4개 업종 공고의 업무 낱말 폴백을 전량 시험과 별도로 빠르게 확인합니다.
+      # 판정 확정 56건이 정답 세트와 같은 규칙 키를 얻는지, 가운뎃점(U+30FB) 표기를
+      # 읽는지, 공고일이 없거나 판본 시행 전이면 폴백을 쓰지 않는지, 충돌 낱말과
+      # 발주기관 이름이 업무 낱말로 오인되지 않는지 봅니다. 인용문이 별표·세부유형
+      # (예: [별표 1-2] 소프트웨어용역)을 밝히면 공고명 업무 낱말이 그와 다른 키를
+      # 내지 않고, 공고명에 업무 낱말이 없으면 본문 용역내용 열거로 키를 내지 않는지도
+      # 함께 봅니다. 이 시험은 정답 세트 TSV 를 읽기만 하고, SQLite 인메모리만 쓰며
+      # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run Daejeon and Gyeongbuk keyword fallback tests
+        run: uv run pytest tests/test_djgb_keyword_fallback_20261212.py -q -p no:cacheprovider
+      # 기관 자체 적격심사 기준 레지스트리(evaluation_rules_institution) 연결 회귀를
+      # 전량 시험과 별도로 빠르게 확인합니다. 원문으로 등록된 기관(한국석유공사·
+      # 인천공항시설관리) 기준을 인용하고 공고일이 판본 시행 구간에 드는 공고만
+      # 그 기관 규칙 키를 받는지, 기관명·별표 인용이 없거나 공고일이 시행 전이면
+      # 키를 비우는지, 기존 시·도 키가 그대로인지 봅니다. SQLite 인메모리만 쓰고
+      # 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run institution registry wiring tests
+        run: uv run pytest tests/test_institution_registry_wiring_20261212.py -q -p no:cacheprovider
+      # 4개 업종 기관 자체 기준(E) 26건 가운데 원문 값이 있는 대구교통공사·안산도시개발(주)·
+      # 한국마사회·한국부동산원 규칙 등록을 전량 시험과 별도로 빠르게 확인합니다. 그 기관이
+      # 자기 기준을 인용한 공고가 기관 키를 받는지, 공고일이 판본 시행 전이거나 발행 기관이
+      # 다르거나 등록하지 않은 별표를 인용하면 키를 비우는지, 등록한 배점·평점계수·기준비율·
+      # 통과점수·낙찰하한율이 조사표 원문 값 그대로인지 봅니다. SQLite 인메모리만 쓰고 운영
+      # DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 institution rules E tests
+        run: uv run pytest tests/test_institution_rules_e_20261212.py -q -p no:cacheprovider
+      # 위 E 26건 가운데 매칭 구조 때문에 보류했던 한국부동산원·대구 애락원·우면산인프라웨이
+      # 3건의 등록과 매칭 축소를 확인합니다. 공고문 본문이 기준명과 그 별표를 함께 인용하면
+      # 대상 공고가 기관 키를 받는지, 첨부 세부기준 전문에 별표 3이 실려 있어도 공고문이
+      # 별표 2를 인용하면 키를 비우는지, 공고문이 없으면 발주기관 대표이사 서명으로만
+      # 인정하는지, 등록한 배점·계수·기준비율·통과점수·낙찰하한율이 원문 값 그대로인지
+      # 봅니다. SQLite 인메모리만 쓰고 운영 DB·Redis·Docker·네트워크·파일에 닿지 않습니다.
+      - name: Run core4 institution rules E2 tests
+        run: uv run pytest tests/test_institution_rules_e2_20261213.py -q -p no:cacheprovider
+      # 수기심사 고정 공고 상세 화면의 문구·배지 결함 네 가지를 전량 시험과 별도로
+      # 빠르게 확인합니다. 원 낙찰방법이 적격심사 계열인지에 따른 안내 분기, 고정
+      # 성공 결과의 후보 별표 경고 제거, 회원 점수 통과 불가 배지, 시·도 기준명
+      # 표시를 봅니다. SQLite 인메모리와 Node 문자열 실행만 쓰고 운영 DB·네트워크에
+      # 닿지 않습니다.
+      - name: Run manual evaluation pin UI text tests
+        run: uv run pytest tests/test_manual_eval_pin_ui_text_20261208.py -q -p no:cacheprovider
+
+      # ZIP 안 지원 파일과 DOCX·XLSX 본문 추출은 재분류 배치의 원문 회복 경로라
+      # 전량 시험과 별도로 빠르게 확인합니다. 새 형식 추출 회귀 시험과 기존
+      # 첨부 추출 결함 시험, 저장 경로가 행별 추출기(OCR)와 새 형식을 기록하는지
+      # 확인하는 시험과 HWP·HWPX·PDF·ZIP 저장 결과 불변 회귀 시험을 함께 돌립니다.
+      - name: Run attachment extraction format tests
+        run: uv run pytest tests/test_attachment_zip_docx_xlsx_20261203.py tests/test_attachment_extraction_fixes_20261203.py tests/test_attachment_store_extractor_formats_20261203.py tests/test_attachment_store_hwp_invariance_20261203.py -q -p no:cacheprovider
+
+      # 코파일럿 4단계 실회원 경로(등록 POST -> 저장·복호화 -> 01 카드 제재 판정 ->
+      # PDF 내려받기)를 시험용 Fernet 키로 한 흐름에 확인합니다. 운영 DB·Redis·
+      # 국세청 API 에 닿지 않고 SQLite 인메모리와 시험용 글꼴만 씁니다.
+      - name: Run copilot member path end-to-end tests
+        run: uv run pytest tests/test_copilot_member_path_e2e_20261203.py -q -p no:cacheprovider
+
+      # 03 카드 발주처 단위 집계(최근 낙찰사·경쟁) Redis 캐시가 반복 호출에서
+      # 두 질의를 다시 실행하지 않고, 적중·미적중 결과가 같으며 Redis 오류·손상
+      # 값에서도 DB 로 물러나는지 전량 시험과 별도로 빠르게 확인합니다. 가짜
+      # Redis 만 쓰고 운영 Redis·DB·Docker 에 닿지 않습니다.
+      - name: Run copilot market cache tests
+        run: uv run pytest tests/test_copilot_market_cache_20261203.py -q -p no:cacheprovider
+
+      # 서비스 4개 업종(근로자파견·경비·건물위생관리·직업소개) 과업지시서의 불리한 조항
+      # 5개가 플래그(COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED)를 켰을 때만 스캔 결과와
+      # 02 카드에 나타나고, 꺼져 있으면 기존 5개 조항 결과가 그대로인지 확인합니다.
+      - name: Run copilot risk industry clause tests
+        run: uv run pytest tests/test_risk_scan_industry_clauses_20261203.py -q -p no:cacheprovider
+
+      # A·B 라벨 98건 실측에서 드러난 업종 조항 위양성(부가세·이윤 차감, 계약보증금
+      # 정산, 지체배상금 공제)과 미검출(해지 후 면책, 동의 없는 해지, 교체 요구 즉시
+      # 이행)을 규칙 보정으로 줄였는지, 플래그를 끄면 기존 5개 조항 결과가 그대로인지
+      # 좁게 확인합니다.
+      - name: Run copilot risk industry precision tests
+        run: uv run pytest tests/test_risk_scan_industry_precision_20261203.py -q -p no:cacheprovider
+
+      # S-4 설계 7장 R1~R7(줄바꿈 정규화, 조항 머리글 상속, 문장 창, 어휘·게이트
+      # 확장, 제재 조치 결합, 제외 범위 축소, 추가 변상 무제한 패턴)을 98건에서
+      # 놓친 대표 문장으로 확인합니다. 플래그를 끄면 기존 5개 조항 결과가 그대로인지도
+      # 함께 봅니다.
+      - name: Run copilot risk multisentence rule tests
+        run: uv run pytest tests/test_risk_scan_multisentence_20261204.py -q -p no:cacheprovider
+
+      # 납기·계약기간 규칙이 '2027년 1월 1일부터 2028년 12월 31일까지' 같은
+      # 달력 날짜의 일(day)을 기간 일수로 읽던 결함을 고정합니다. 날짜 범위는
+      # 종료일을 포함한 일수로 계산하고, 날짜만 있는 문장은 기간 발견을 만들지
+      # 않는지 전량 시험과 별도로 빠르게 확인합니다.
+      - name: Run copilot risk period date misread tests
+        run: uv run pytest tests/test_copilot_risk_period_date_misread_20261204.py -q -p no:cacheprovider
+
+      # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 납기·계약기간 미검출과
+      # 실적 제한 위양성을 규칙 보정으로 줄였는지 좁게 확인합니다. 표에서 머리글과
+      # 날짜 값이 다른 단위·셀로 나뉜 문서, 시작일이 미정이고 종료일만 적은 문구,
+      # 두 자리 연도 표기, 한 줄로 합쳐진 공고문의 입찰일정 날짜를 다룹니다.
+      # 저장된 첨부 전수 비교에서 드러난 같은 기간 문구 복제, 개월 단위 기간의
+      # 빈 값, 계약서 보관 안내 오검출도 이 시험이 좁게 고정합니다. 법령·일반조건
+      # 본문의 예시·기준 숫자와 채우지 않은 서식 칸도 마찬가지입니다. 기간 머리글은
+      # 바로 다음 단위가 날짜·기간 값으로 시작할 때만 이어 붙이므로, `담당자 문의 연락`
+      # 같은 짧은 무관 문구나 다른 머리글 칸이 끼면 뒤 날짜를 계약기간으로 읽지 않습니다.
+      # SQLite 인메모리 DB·운영 DB·Redis·Docker·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot risk period and performance limit rule tests
+        run: uv run pytest tests/test_copilot_risk_rules_period_perf_20261205.py -q -p no:cacheprovider
+
+      # 기간 조건문의 기간 길이 오탐과 띄어 쓴 표 머리글의 다음 문단 날짜 연결을 확인합니다.
+      - name: Run copilot period scanner regression tests
+        run: uv run pytest tests/test_copilot_period_scanner_20261207.py -q -p no:cacheprovider
+
+      # 사람 검수 정답(4개 업종 100공고) 재채점에서 남은 미탐 중 규칙으로 고친 네
+      # 유형(과업 미준수 지급 유보, 두 단 PDF가 섞인 사고 책임, 담합 손해배상액,
+      # 사건 시점 종료 기간)과 표 머리글·값 줄 사이에 다른 칸이 끼는 기간 표
+      # 구조를 좁게 확인합니다. 무관한 칸 뒤 날짜나 다른 기간 칸 날짜를 기간으로
+      # 잡지 않는 반례도 함께 봅니다. DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot clause recall residue tests
+        run: uv run pytest tests/test_copilot_clause_recall_20261207.py -q -p no:cacheprovider
+
+      # 대가 삭감 오탐 유형(보험 자기부담금, 세액공제·상생결제, 안전보건관리비
+      # 미사용분, 설계변경·단가 조정, 상계·증빙 정산, 예산 사정, 서약서 조세포탈
+      # 해제·해지)을 제외하면서 귀책 기반 대가 삭감 참 예는 계속 잡는지 좁게
+      # 확인합니다. DB·Redis·Docker·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot payment deduction false positive tests
+        run: uv run pytest tests/test_copilot_payment_deduction_fp_20261207.py -q -p no:cacheprovider
+
+      # 사람 검수 정답(4개 업종 100공고) 채점에서 드러난 일방 과업변경·추가 보상·
+      # 책임 전가·일방 해지 미검출을 규칙 보정으로 줄였는지 좁게 확인합니다.
+      # 기관 이름이 발주처·수요기관·위탁자로 달라도 발주기관 판단만으로 과업이
+      # 바뀌는 문구, 비용 부담 없이 응하도록 강제하는 문구, 법령 위반에
+      # 손해배상액 납부를 붙이는 문구, 불가항력 사유로
+      # 사업·계약을 일방 취소하는 문구, 해지에 손해배상금 납부나 청구 포기를 붙이는
+      # 문구, 원인을 가리지 않고 재해 책임을 전부 지우는 문구를 다룹니다. 협의 변경,
+      # 입찰보증금 산정, 선금 지급 한도, 지체상금 누적 해지, 귀책 기반 해지, 안전관리
+      # 의무 같은 정상 문장은
+      # 잡지 않습니다. SQLite 인메모리 DB·운영 DB·Redis·Docker·네트워크에 닿지 않는
+      # 단위 시험입니다.
+      - name: Run copilot risk change and compensation rule tests
+        run: uv run pytest tests/test_copilot_risk_rules_change_comp_20261205.py -q -p no:cacheprovider
+
+      # 독소조항 계약기간 같은 일수 값이 보고서와 02 카드에서 천 단위 구분(1,096일)으로
+      # 표시되는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run copilot risk days thousands separator tests
+        run: uv run pytest tests/test_risk_days_thousands_20261206.py -q -p no:cacheprovider
+
+      # 독소조항 판정 전수 비교 도구(dump·diff)가 저장된 첨부가 있는 공고를
+      # 결정적으로 덤프하고, --expect 목록 밖 변경에 종료 코드 1, 두 dump 의
+      # 입력 키 목록 불일치에 2 를 내는지 SQLite 인메모리 DB 로 확인합니다.
+      # 판정은 저장소를 바꾸지 않는 현재 스캐너를 그대로 쓰고 운영 DB·Redis·
+      # Docker·모델 가중치에 닿지 않습니다.
+      - name: Run copilot risk snapshot diff tests
+        run: uv run pytest tests/test_copilot_risk_snapshot_diff_20261205.py -q -p no:cacheprovider
+
+      # 추천 계산이 차단되거나 회원 하한이 없어도 공고 상세가 과거 낙찰 실적 분포만
+      # 그리고, 내 추천가 선·요약 둘째 줄은 추천이 있을 때만 표시하는지 전량 시험과
+      # 별도로 빠르게 확인합니다. SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker·
+      # 모델 가중치에 닿지 않습니다.
+      - name: Run quantile distribution only tests
+        run: uv run pytest tests/test_quantile_distribution_only_20261204.py -q -p no:cacheprovider
+
+      # 규칙 버전을 올려도 옛 버전 결과가 카드·요약·목록 칩에 남지 않도록 읽기
+      # 경로가 현재 RULE_VERSION 만 거르는지, 옛 버전 행만 남은 공고는 저장된
+      # 첨부로 재분석 작업을 큐에 넣는지, 일괄 재분석 스크립트가 드라이런에서
+      # 쓰지 않고 --apply 에서 옛 행을 지우지 않는지 SQLite 로 확인합니다.
+      - name: Run copilot risk rule version filter tests
+        run: uv run pytest tests/test_copilot_risk_version_filter_20261204.py -q -p no:cacheprovider
+
+      # 규칙 보류 건의 LLM 그림자 검토가 확정 판정을 호출하지 않고, 잘못된 응답을
+      # 거절하며, 런타임 JSONL 을 멱등 기록하고 정답 세트 문턱을 평가하는지
+      # 확인합니다. 운영 DB·Ollama·네트워크에는 닿지 않습니다.
+      - name: Run judge LLM hold review tests
+        run: uv run pytest tests/test_judge_llm_review_20261205.py -q -p no:cacheprovider
+      # 규칙 확정 건 표본에서 Jev 가 높은 확신도로 반대할 때만 judge_results 에
+      # verdict=undetermined, actual=규칙판정, source=confirmed_disagreement 로
+      # 기록되는 경로를 확인합니다. 운영 DB·Ollama·네트워크에는 닿지 않습니다.
+      - name: Run judge confirmed disagreement tests
+        run: uv run pytest tests/test_judge_confirmed_disagreement_20261207.py -q -p no:cacheprovider
+      # 공고 목록·검색·상세의 적격심사 뱃지가 점수 계산 가능 여부와 분리되어
+      # 차단된 적격심사 공고에도 뱃지와 계산 불가 사유를 보이는지, qual 필터의
+      # 적격심사 전체와 '계산 가능만' 선택지가 나뉘는지 확인합니다. SQLite 인메모리
+      # DB 와 httpx 대역만 쓰고 운영 DB·Meilisearch·Redis·네트워크에 닿지 않습니다.
+      - name: Run qualification badge split tests
+        run: uv run pytest tests/test_qualification_badge_split_20261207.py -q -p no:cacheprovider
+
+      # 공고분석 보고서 벡터 차트 4종이 합성 입력에서 Drawing 과 SVG 를 만들고
+      # 축 좌표가 입력 값을 왜곡하지 않는지 전량 시험과 별도로 빠르게 확인합니다.
+      # reportlab 만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run report chart tests
+        run: uv run pytest tests/test_report_charts_20261204.py -q -p no:cacheprovider
+
+      # 공고분석 보고서 데이터 계약(notice_report_facts.v1)이 계약 키·분포·질의
+      # 예산을 지키는지 확인합니다. 실제 모델 가중치 대신 고정 예측 값을 주입해
+      # 격리 작업 트리에서도 같은 결과가 나오게 합니다. SQLite 인메모리 DB 만
+      # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run report notice facts contract tests
+        run: uv run pytest tests/test_report_notice_facts_20261204.py -q -p no:cacheprovider
+      # job_placement 업종은 유료(5603, 5604)·무료(5601, 5602) 직업소개사업을 모두
+      # 포함하므로 화면·상수 표기가 실제 면허 범위와 일치하는지 전량 시험과 별도로
+      # 빠르게 확인합니다. 템플릿 원문과 업종 상수만 읽고 DB·Redis·Docker 에 닿지 않습니다.
+      - name: Run industry label job placement tests
+        run: uv run pytest tests/test_industry_label_job_placement_20261204.py -q -p no:cacheprovider
+
+      # 코파일럿 크레딧 관리자 지급·조정·조회 API 와 운영 지급 스크립트의 staff 가드,
+      # 멱등 키 중복·충돌(409), 음수 잔액 조정 거부(422), dry-run/execute 계약을
+      # 전량 시험과 별도로 빠르게 확인합니다. SQLite 인메모리만 쓰고 운영 DB·Redis·
+      # 네트워크에 닿지 않습니다.
+      - name: Run copilot credit admin tests
+        run: uv run pytest tests/test_copilot_credit_admin_20261203.py -q -p no:cacheprovider
+
+      # 코파일럿 크레딧 차감 연결(이용권 우선, 크레딧 1행, 부족 안내, 마이페이지
+      # 잔액·내역)을 전량 시험과 별도로 빠르게 확인합니다. 플래그를 켠 상태의
+      # SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker 에 닿지 않습니다.
+      - name: Run copilot credit wiring tests
+        run: uv run pytest tests/test_copilot_credit_wiring_20261203.py -q -p no:cacheprovider
+
+      # 코파일럿 크레딧 1차 통합 시나리오(관리자 지급 -> 인쇄 -> PDF -> 같은 공고
+      # 재열람 -> 잔액 부족 -> 마이페이지 -> 관리자 조회 -> 플래그 끄기)를 한 시험으로
+      # 고정합니다. 플래그를 켠 SQLite 인메모리 앱만 쓰고 운영 DB 마이그레이션과
+      # 운영 플래그 변경, MySQL·Redis·Docker·네트워크에는 닿지 않습니다.
+      - name: Run copilot credit end-to-end scenario tests
+        run: uv run pytest tests/test_copilot_credit_e2e_20261203.py -q -p no:cacheprovider
+
+      # 02 카드 첨부 수집이 저장 0건(첨부 없음, 전부 skipped)으로 끝난 뒤에도
+      # 실패 표시를 남겨 카드 요청마다 다시 큐에 들어가지 않는지, 저장 1건 이상
+      # 경로는 계속 억제하지 않는지 전량 시험과 별도로 좁게 확인합니다.
+      # SQLite 인메모리 DB 와 대역 Redis 만 쓰고 운영 DB·Redis·Docker·네트워크에
+      # 닿지 않습니다.
+      - name: Run copilot collect requeue loop tests
+        run: uv run pytest tests/test_copilot_collect_requeue_loop_20261203.py -q -p no:cacheprovider
+
+      # 02 카드 첨부 수집이 MySQL 일시 오류(교착 1213, 잠금 대기 초과 1205)에는
+      # 새 세션으로 짧게 재시도하고, 재시도까지 실패했을 때만 짧은 억제 TTL 을
+      # 남기는지, 일시 오류가 아닌 예외와 저장 0건 종료는 24시간을 유지하는지
+      # 전량 시험과 별도로 좁게 확인합니다. SQLite 인메모리 DB 와 대역 Redis 만
+      # 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot collect transient retry tests
+        run: uv run pytest tests/test_copilot_collect_transient_retry_20261204.py -q -p no:cacheprovider
+
+      # 02 카드 첨부 수집이 저장 0건으로 끝났을 때 첫 실패 사유별로 재시도 억제
+      # 기간을 나누는지(내려받기·추출 실패 1시간, 첨부 없음·전부 건너뜀 24시간),
+      # 저장 1건 이상은 억제하지 않는지 전량 시험과 별도로 좁게 확인합니다.
+      # SQLite 인메모리 DB 와 대역 Redis 만 쓰고 운영 DB·Redis·Docker·네트워크에
+      # 닿지 않습니다.
+      - name: Run copilot collect suppression ttl by reason tests
+        run: uv run pytest tests/test_copilot_collect_suppress_ttl_by_reason_20261204.py -q -p no:cacheprovider
+
+      # 02 독소조항 카드가 24시간 재시도 억제 중인 공고와 Redis·큐 일시 장애를
+      # 구분하는지 좁게 확인합니다. 억제 중이면 재시도 예정 시각(KST)과 첨부 부재
+      # 가능성을 안내하고 retry_after 를 덧붙이며, 표시가 없거나 TTL 을 읽을 수
+      # 없으면 기존 문구를 유지합니다. SQLite 인메모리 DB 와 대역 Redis 만 쓰고
+      # 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot risk card suppressed notice tests
+        run: uv run pytest tests/test_copilot_risk_card_suppressed_notice_20261204.py -q -p no:cacheprovider
+
+      # 02 카드의 값 정보 4종(지체상금률·하자담보책임기간·용역·계약기간·실적
+      # 제한)이 '계약 조건 정보'로만 보이고 독소조항 건수·고위험 칩·요약에서는
+      # 빠지는지, 나머지 6종은 그대로 세는지 좁게 확인합니다. SQLite 인메모리
+      # DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot risk info split tests
+        run: uv run pytest tests/test_copilot_risk_info_split_20261204.py -q -p no:cacheprovider
+      - name: Copilot industry clause visibility tests
+        run: uv run pytest tests/test_copilot_industry_visible_20261206.py -q -p no:cacheprovider
+      - name: UI label fix tests
+        run: uv run pytest tests/test_ui_label_fixes_20261206.py -q -p no:cacheprovider
+
+      # 02 카드가 pending·collecting·unavailable·ready 어느 상태로 답하든
+      # contract_terms 키(빈 목록 포함)를 같은 모양으로 돌려주는지 좁게 확인합니다.
+      # 순수 카드 조립 함수만 쓰고 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run copilot card key consistency tests
+        run: uv run pytest tests/test_copilot_card_keys_consistent_20261205.py -q -p no:cacheprovider
+
+      # 공고분석 보고서 통합 계층이 합성 계약 dict 로 PDF 바이트를 만들고, 웹
+      # 보고서가 3줄 요약과 인라인 SVG 그래프 4종을 내보내는지, 옛 전략 리포트
+      # 주소가 새 경로로 307 만 돌려주는지 좁게 확인합니다. 글꼴 인자에
+      # reportlab 기본 글꼴을 써도 되도록 실제 Ollama·운영 DB·Redis·Docker 에는
+      # 닿지 않고 SQLite 인메모리 DB 만 씁니다.
+      - name: Run notice report integration tests
+        run: uv run pytest tests/test_notice_report_integration_20261205.py -q -p no:cacheprovider
+
+      # 공고분석 보고서의 운영 LLM 3줄 요약과 웹 한도 초과 HTML 안내를
+      # 확인합니다. SQLite 인메모리 DB만 쓰며 운영 LLM·DB·Redis·Docker에 닿지 않습니다.
+      - name: Run notice report LLM and blocked page tests
+        run: uv run pytest tests/test_notice_report_followup_20261205.py -q -p no:cacheprovider
+
+      # 마이페이지 'AI 입찰 코파일럿 이용량' 카드가 무료 tier 에서 열람 횟수만
+      # 보이고 '0 / 0' 과 퍼센트·막대를 숨기는지, 유료 tier 로 바뀌면 기존
+      # used / quota 표기로 돌아가는지 좁게 확인합니다.
+      # SQLite 인메모리 DB 만 쓰고 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run mypage copilot usage free tier tests
+        run: uv run pytest tests/test_mypage_usage_free_20261205.py -q -p no:cacheprovider
+
+      # r7 보류 재분류 규칙(R7-1~R7-3)이 r6 확정 판정을 바꾸지 않고 보류만
+      # 확정하는지, R7-4 기준명 단독 양성 금지가 지켜지는지 좁게 확인합니다.
+      - name: Run reclassification r7 judge tests
+        run: uv run pytest tests/test_reclass_judge_r7_20261203.py -q -p no:cacheprovider
+
+      # R8-B1 저가 어형 안전 확장이 조사에서 반례 0건으로 확인한 좁은 어형
+      # 다섯 개만 보류 문서에서 회복하는지, 문서 단위 적격심사 가드와 넓은 어형
+      # 미적용을 좁게 확인합니다.
+      - name: Run reclassification R8-B1 safe low price tests
+        run: uv run pytest tests/test_reclass_lowprice_safe_forms_20261204.py -q -p no:cacheprovider
+
+      # r13 조건부 저가 어형 규칙이 보류 문서만 회복하고, 문서 단위 적격심사
+      # 가드와 자격·서류 심사 예외로 확정 적격 판정을 뒤집지 않는지 좁게
+      # 확인합니다.
+      - name: Run reclassification r13 conditional low price tests
+        run: uv run pytest tests/test_reclass_lowprice_broad_guarded_20261204.py -q -p no:cacheprovider
+
+      # r14 사용자 검수 두 문구 유형(제42조·적격심사 기준 동시 인용, 낙찰하한율
+      # 이상 최저가격 낙찰)이 보류 문서만 확정하고, 참가자격·서류 제출 맥락과
+      # 배점 신호 공존을 확정하지 않는지 좁게 확인합니다.
+      - name: Run reclassification r14 user gold tests
+        run: uv run pytest tests/test_reclass_user_gold_r14_20261204.py -q -p no:cacheprovider
+
+      # 판정 엔진 3a의 적격심사 RuleSpec 표가 이관 전 표준·패턴 규칙의 값과
+      # 순서를 그대로 보존하는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run judge engine stage 3a rule table tests
+        run: uv run pytest tests/test_judge_stage3a_rule_table_20261205.py -q -p no:cacheprovider
+
+      # 판정 엔진 3b의 적격심사 특수 함수가 플러그인으로 순수 이동됐고 기존
+      # 이름이 같은 객체를 가리키는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run judge engine stage 3b plugin move tests
+        run: uv run pytest tests/test_judge_stage3b_plugin_move_20261205.py -q -p no:cacheprovider
+
+      # 판정 엔진 4단계의 독소조항 함수가 플러그인으로 순수 이동됐고 RuleSpec 표가
+      # 조항 실행 순서를 보존하는지 확인합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run judge engine stage 4 copilot risk tests
+        run: uv run pytest tests/test_judge_stage4_copilot_risk_20261205.py -q -p no:cacheprovider
+
+      # 판정 엔진 2단계 골격의 적격심사·독소조항 어댑터가 기존 판정 함수와 같은
+      # 결과를 내는지, r14 사용자 검수 입력과 기존 시험 입력 20건 이상에서
+      # 자료형 전체를 비교합니다. DB·네트워크에 닿지 않는 단위 시험입니다.
+      - name: Run judge engine stage 2 parity tests
+        run: uv run pytest tests/test_judge_engine_parity_20261205.py -q -p no:cacheprovider
+
+      # 적격심사 재분류 조회가 judged_at 최신 행이 아니라 현재 승격 버전 행만
+      # 읽는지, 전환 전후 차이와 승격 버전 미존재 공고 분류가 정확한지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge engine stage 2 version read tests
+        run: uv run pytest tests/test_reclass_version_read_20261205.py tests/test_reclass_version_read_compare_20261205.py -q -p no:cacheprovider
+
+      # 판정 승격 게이트(사용자 정답 회귀, 대상 밖 변경, 혼동행렬 확정 오판)와
+      # 증거 JSON 필수 키를 합성 입력으로 확인합니다. 운영 DB·네트워크에 닿지 않습니다.
+      - name: Run judge promotion gate tests
+        run: uv run pytest tests/test_judge_evaluate_20261205.py tests/test_judge_promote_cli_20261205.py -q -p no:cacheprovider
+
+      # 승격 CLI 의 입력 경로·기대 파일·정답 파일·규칙 버전·게이트 출력 형식 검사에서
+      # 기존 시험이 덮지 않은 거부·예외 분기를 합성 입력으로 고정합니다. 운영 DB·네트워크·
+      # 실제 승격에는 닿지 않습니다.
+      - name: Run judge promotion CLI gap tests
+        run: uv run pytest tests/test_judge_promote_cli_gaps_20261208.py -q -p no:cacheprovider
+
+      # 판정 규칙 버전 변경 병합에 필요한 승격 증거 게이트를 임시 Git 저장소에서
+      # 확인합니다. 운영 저장소·운영 데이터는 변경하지 않습니다.
+      - name: Run judge promotion pre-merge gate tests
+        run: uv run pytest tests/test_premerge_judge_promotion_gate_20261205.py -q -p no:cacheprovider
+      # 다중 모델 합의 골드가 서로 다른 계열의 엄격한 합의를 요구하고, 사람
+      # 골드 우선·무효화·감사 표본·게이트 내보내기를 지키는지 확인합니다.
+      # 합성 표만 쓰며 운영 DB·네트워크·실제 모델은 호출하지 않습니다.
+      - name: Run judge consensus gold tests
+        run: uv run pytest tests/test_judge_consensus_gold_20261205.py -q -p no:cacheprovider
+
+      # 판정 엔진 자기 개선 고리의 단계 전이, 게이트·섀도 실패 차단, 잠금,
+      # 재실행, 병합 안전 규칙을 합성 입력으로 확인합니다. 운영 DB·Redis·
+      # Docker·Git 원격에는 닿지 않습니다.
+      - name: Run judge autopilot state machine tests
+        run: uv run pytest tests/test_judge_autopilot_20261205.py tests/test_judge_autopilot_evidence_snapshot_20261207.py tests/test_judge_autopilot_lock_windows_20261206.py -q -p no:cacheprovider
+
+      # 후보 HEAD 가 단계 사이에 바뀐(빌더 추가 커밋·외부 리베이스·브랜치 강제 이동)
+      # 뒤 재개할 때 낡은 평가·증거를 재사용하지 않고 게이트·섀도를 다시 실행하거나
+      # 병합을 거부하는지 임시 Git 저장소로 확인합니다.
+      - name: Run judge autopilot candidate head resume tests
+        run: uv run pytest tests/test_judge_autopilot_head_resume_20261208.py -q -p no:cacheprovider
+
+      # 판정 자동 실행기의 단계 간 연결을 끝에서 끝까지 확인합니다. collect 가 쓴
+      # 규칙 판정 결과를 gold_prepare·gold_vote·gold_collect·candidates 가 실제
+      # 파일로 이어 받는지 보며, DB 조회와 모델 호출만 대체합니다.
+      - name: Run judge autopilot end to end wiring tests
+        run: uv run pytest tests/test_judge_autopilot_e2e_20261206.py -q -p no:cacheprovider
+
+      # 실행기가 Orca 터미널 밖(launchd·일반 셀)에서 돌더라도 앵커 sender 터미널을
+      # 만들어 run-create·task-create·worker-start 에 --from 을 넘기고, 끝나면
+      # 직접 만든 앵커만 닫는지 확인합니다. 실제 orca·워커·Docker 에는 닿지 않습니다.
+      - name: Run judge autopilot orca sender tests
+        run: uv run pytest tests/test_judge_autopilot_orca_sender_20261206.py -q -p no:cacheprovider
+
+      # 앵커 sender 를 하위 프로세스 환경에 실어 --from 을 받지 않는 중첩 orca 호출
+      # (투표 task-update 등)도 호출 터미널을 찾는지 확인합니다.
+      - name: Run judge autopilot sender env tests
+        run: uv run pytest tests/test_judge_autopilot_sender_env_20261206.py -q -p no:cacheprovider
+
+      # 투표·빌더 Intent 가 orca_taskctl 정규식 파서로 기본값 없이 읽히는지 확인합니다.
+      - name: Run judge vote intent yaml tests
+        run: uv run pytest tests/test_judge_vote_intent_yaml_20261206.py -q -p no:cacheprovider
+
+      # 검증을 통과한 기존 투표 표는 재개 때 다시 띄우지 않고, 지시문이 투표 model 이름과 배열 형식을 못 박는지 확인합니다.
+      - name: Run judge vote resume tests
+        run: uv run pytest tests/test_judge_vote_resume_20261206.py -q -p no:cacheprovider
+
+      # 공유 메일함에서 다른 투표자의 question·escalation 을 자기 개입 요청으로 읽지 않는지 확인합니다.
+      - name: Run judge vote mailbox filter tests
+        run: uv run pytest tests/test_judge_vote_mailbox_filter_20261212.py -q -p no:cacheprovider
+
+      # 합의 골드 인용에서 규칙 후보를 뽑아 빌더에 넘기는지 확인합니다.
+      - name: Run judge autopilot gold candidate tests
+        run: uv run pytest tests/test_judge_autopilot_gold_candidates_20261206.py -q -p no:cacheprovider
+
+      # 실패로 끝난 빌더 디스패치를 버리고 다시 띄우는지 확인합니다.
+      - name: Run judge autopilot builder retry tests
+        run: uv run pytest tests/test_judge_autopilot_builder_retry_20261206.py -q -p no:cacheprovider
+
+      # 빌더 허용 범위의 규칙 표 해시 시험과 섀도 단계 전용 제한 시간을 확인합니다.
+      - name: Run judge autopilot stage timeout tests
+        run: uv run pytest tests/test_judge_autopilot_stage_timeout_20261213.py -q -p no:cacheprovider
+
+      # 게이트 증거 커밋 제목이 평가 커밋마다 달라지는지 확인합니다.
+      - name: Run judge autopilot evidence message tests
+        run: uv run pytest tests/test_judge_autopilot_evidence_message_20261213.py -q -p no:cacheprovider
+
+      # 합의 골드를 승격 게이트의 평가 형식과 텍스트 폴더로 옮기는지 확인합니다.
+      - name: Run judge autopilot gate gold tests
+        run: uv run pytest tests/test_judge_autopilot_gate_gold_20261206.py -q -p no:cacheprovider
+
+      # 배포 헬스체크 재시도와 섀도 적재의 첨부 재수집을 확인합니다.
+      - name: Run judge autopilot deploy retry tests
+        run: uv run pytest tests/test_judge_autopilot_deploy_retry_20261206.py -q -p no:cacheprovider
+      # 정기 시각을 놓친 주기를 준비됐을 때 한 번만 실행하는지 확인합니다.
+      - name: Run judge autopilot if-due tests
+        run: uv run pytest tests/test_judge_autopilot_if_due_20261206.py -q -p no:cacheprovider
+
+      # 병합·배포가 끝난 후보 워크트리와 브랜치를 정리하는지 확인합니다.
+      - name: Run judge autopilot cleanup tests
+        run: uv run pytest tests/test_judge_autopilot_cleanup_20261206.py -q -p no:cacheprovider
+
+      # Jev 판정 API 보류 그림자 검토 백엔드를 확인합니다.
+      - name: Run judge Jev hold review tests
+        run: uv run pytest tests/test_judge_jev_review_20261206.py -q -p no:cacheprovider
+      - name: Judge hold candidate fallback tests
+        run: uv run pytest tests/test_judge_candidate_fallback_20261207.py -q -p no:cacheprovider
+
+      # orca_taskctl create 가 --from 을 받아 task-create 에 그대로 넘기는지,
+      # 미지정 시 종전 명령 형태를 유지하는지 확인합니다.
+      - name: Run orca taskctl create sender tests
+        run: uv run pytest tests/test_orca_taskctl_create_from_20261206.py -q -p no:cacheprovider
+      - name: Orca 핵심 업종 범위 게이트 시험
+        run: uv run pytest tests/test_orca_industry_scope_20261208.py -q -p no:cacheprovider
+
+      # 재분류 배치가 쓴 텍스트 캐시를 판정 수집기가 같은 형식 정의로 읽는지
+      # 확인합니다. 길이 0·1·3 이상, 비문자열, None 은 모두 bad_format 이며
+      # 운영 DB·네트워크·모델에는 닿지 않습니다.
+      - name: Run judge text cache roundtrip tests
+        run: uv run pytest tests/test_reclass_batch_cache_roundtrip_20261206.py -q -p no:cacheprovider
+
+      # 승격 버전의 적격심사·독소조항 주간 분포를 직전 4주 기준선과 비교하고,
+      # 겹치지 않는 2개 창 연속 드리프트에서만 경보하는지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge weekly drift gate tests
+        run: uv run pytest tests/test_judge_drift_20261205.py -q -p no:cacheprovider
+
+      # 그림자 적재 실행기가 승격 버전의 모든 공고에 후보 버전 행을 만들고,
+      # 새 버전 행이 없는 공고에서 종료 코드 1을 내는지 확인합니다.
+      # SQLite 인메모리만 쓰며 운영 DB·Redis·Docker·네트워크에 닿지 않습니다.
+      - name: Run judge shadow load coverage tests
+        run: uv run pytest tests/test_judge_shadow_load_20261205.py -q -p no:cacheprovider
+
+      # 섀도 적재가 중단돼도 적재한 결과를 남기고 이어서 하는지 확인합니다.
+      - name: Run judge shadow load flush tests
+        run: uv run pytest tests/test_judge_shadow_load_flush_20261213.py -q -p no:cacheprovider
+
+      # 섀도 적재가 주 캐시에 없는 공고를 보조 캐시에서 읽는지 확인합니다.
+      - name: Run judge shadow load fallback cache tests
+        run: uv run pytest tests/test_judge_shadow_load_fallback_20261213.py -q -p no:cacheprovider
+
+      # 기준 판정도 빈 텍스트 미정이던 공고를 같은 미정 행으로 적재하는지 확인합니다.
+      - name: Run judge shadow load no-text tests
+        run: uv run pytest tests/test_judge_shadow_load_notext_20261213.py -q -p no:cacheprovider
+
+      # 재수집에 실패한 공고를 기록해 다음 실행이 같은 다운로드를 반복하지 않는지,
+      # 요청 상한에서 제한 시간 전에 스스로 멈추는지 확인합니다. 네트워크를 쓰지 않습니다.
+      - name: Run judge shadow load refetch failure tests
+        run: uv run pytest tests/test_judge_shadow_load_refetch_20261213.py -q -p no:cacheprovider
+      # 합의 골드 투표 워커의 모델별 기동, 완료·시간 초과 회수, 투표표 검증과
+      # 워크트리 경계 차단이 올바른지 확인합니다. 실제 Orca 워커는 띄우지 않습니다.
+      - name: Run judge vote dispatch tests
+        run: uv run pytest tests/test_judge_vote_dispatch_20261205.py -q -p no:cacheprovider
+
+      # R-25 지정 공고 재수집 경로(공고 목록 파싱, 다른 차수 첨부 병합, 캐시
+      # 무시 재수집과 .bak 보존, sha 재추출 생략, dry-run 집계)를 전량 시험과
+      # 별도로 확인합니다. DB·네트워크·운영 캐시에 닿지 않는 단위 시험입니다.
+      - name: Run reclassification refetch tests
+        run: uv run pytest tests/test_reclass_batch_refetch_20261203.py -q -p no:cacheprovider
+
+      # 사업자번호 등록의 화면 경계(중복·휴폐업 표시, 국세청 코드·라벨 불일치,
+      # 국세청 예외, 형식 오류, CSRF, 키 미설정 안내)와 서비스 계약을 전량 시험과
+      # 별도로 빠르게 확인합니다. 국세청 호출은 시험 안에서만 대체하며 운영
+      # DB·Redis·네트워크에 닿지 않습니다.
+      - name: Run business identity route edge tests
+        run: uv run pytest tests/test_business_identity_20261201.py tests/test_copilot_identity_route_edges_20261203.py -q -p no:cacheprovider
+
+      # 4개 서비스 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업) 정답 세트
+      # 후보 도구의 업종 필터·업종별 할당을 전량 시험과 별도로 확인합니다.
+      # 업종 판정은 bid_queries 의 면허 코드 묶음과 license_match_clause 만 쓰고,
+      # 운영 DB·네트워크에 닿지 않는 SQLite 인메모리 시험입니다.
+      - name: Run copilot gold candidate industry tests
+        run: uv run pytest tests/test_copilot_gold_candidates_industry_20261203.py -q -p no:cacheprovider
+
+      # 업종 정답 세트의 새 라벨 JSON 병합, 업종 조항 오프라인 재스캔, 존재 여부
+      # 채점을 전량 시험과 별도로 확인합니다. 합성 픽스처만 쓰고 운영 DB·네트워크·
+      # data/gold 실데이터에 닿지 않습니다.
+      - name: Run copilot gold industry scoring tests
+        run: uv run pytest tests/test_copilot_gold_industry_scoring_20261203.py -q -p no:cacheprovider
+
+      # 사람이 채운 검수지(txt)를 병합 결정 CSV 로 바꾸는 파서를 전량 시험과
+      # 별도로 확인합니다. 합성 검수지만 쓰고 운영 DB·네트워크·data/gold
+      # 실데이터에 닿지 않습니다.
+      - name: Run copilot gold checklist parse tests
+        run: uv run pytest tests/test_copilot_gold_checklist_parse_20261203.py -q -p no:cacheprovider
+
+      # 전체 조항 재스캔(--all-clauses) 옵션과 기본값 동작을 합성 픽스처로
+      # 검증합니다. 운영 DB·네트워크·data/gold 실데이터에 닿지 않습니다.
+      - name: Run copilot gold rescan all clauses tests
+        run: uv run pytest tests/test_copilot_gold_rescan_all_clauses_20261207.py -q -p no:cacheprovider
+
+      # R-20: "낙찰자 결정 및 적격심사 방법" 같은 머리글만으로 양성이 되지
+      # 않는지, 머리글 뒤 본문이 최저가 결정이면 음성·본문이 없으면 보류가
+      # 되는지 좁게 확인합니다. R7-3 꼬리의 배점표 언급 위양성도 함께 봅니다.
+      - name: Run reclassification heading-only tests
+        run: uv run pytest tests/test_reclass_heading_only_20261203.py -q -p no:cacheprovider
+
+      # 사업자번호 정규화의 전각 숫자·유니코드 대시·전각 공백과 전부 0 번호 무효
+      # 경계를 전량 시험과 별도로 빠르게 고정합니다.
+      - name: Run bizno edge normalization tests
+        run: uv run pytest tests/test_bizno_edge_normalization_20261203.py -q -p no:cacheprovider
+
+      # r9: r8 의 좁아진 머리글 판정이 "라벨 : 본문" 한 줄을 머리글로 보아
+      # 본문 근거를 버리던 회귀를 확인합니다. r7 에서 적격심사 아님으로 판정되던
+      # 29건이 다시 not_qualification 이 되는지, 결정 표현 없는 머리글과 콜론 뒤가
+      # 빈 줄, 콜론 없이 '결정·선정' 명사로 끝나는 제목 꼴은 보류로 남는지,
+      # 조건을 나열한 콜론 없는 본문 줄은 음성 근거로 남는지 좁게 봅니다.
+      - name: Run reclassification label colon tests
+        run: uv run pytest tests/test_reclass_colon_body_20261203.py -q -p no:cacheprovider
+
+      # r10: P1_lock_decision_context 의 '부' 후방탐색이 '제2부' 같은 편·부 번호
+      # 표기 뒤 적격심사까지 막지 않는지, 업체 조건문 안 '적격심사 비대상'이 같은
+      # 문서의 결정 양성을 이기지 않는지, 공고 수준 비대상과 '부적격' 문맥은 그대로
+      # 음성으로 남는지 좁게 확인합니다.
+      - name: Run reclassification part prefix and negation scope tests
+        run: uv run pytest tests/test_reclass_part_prefix_negation_scope_20261203.py -q -p no:cacheprovider
+
+      # r12: 근거 인용이 본점·콜센터·표 머리글·제목을 가리키던 오인용을 고칩니다.
+      # 판정은 유지하고 인용과 quote_basis 만 달라지는지, 보일러플레이트만 걸린
+      # 공고의 인용이 비는지 합성 문장으로 좁게 확인합니다.
+      - name: Run reclassification quote selection tests
+        run: uv run pytest tests/test_reclass_quote_selection_20261204.py -q -p no:cacheprovider
+
+      # D-14 CI 단위 성능 게이트(docs/ops/latency_gate_protocol.md 9장). HTTP P95
+      # 게이트는 규약 조건(600 표본, warmup, 주변 부하 실측)과 러너 성능 편차 때문에
+      # CI 에 둘 수 없으므로, 결정적 단위 지표를 추적 기준선
+      # data/benchmarks/perf_unit_baseline.json 과 대조하는 별도 층위다.
+      # wall-clock 은 판정에 쓰지 않으므로 러너 성능 편차의 영향이 없다.
+      # windows·macOS 에서는 실행하지 않는다(ubuntu 전용 게이트).
+      - name: Run unit performance gate
+        if: runner.os == 'Linux'
+        env:
+          # src/ml/model_registry.py 가 "true" 문자열로만 인정한다.
+          SKIP_MODEL_LOAD: 'true'
+        run: uv run pytest tests/test_perf_unit_gate.py tests/test_home_context_query_count.py tests/test_benchmark_home_recent_selection.py tests/test_bid_result_serialization_batch.py -q -p no:cacheprovider
+
+      # G1 데이터 무손실 운영 도구 3종(verify_migration, backup_recovery, promote_model) 개별 커버리지 게이트.
+      # src 전체 게이트 80% 를 희석시키지 않기 위해 별도로 측정하며, 각 도구별 fail_under 를 엄격하게 검증합니다.
+      - name: Run G1 scripts individual coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_g1_reconciliation.py tests/test_g1_schema_signature.py tests/test_restore_drill.py tests/test_restore_drill_docs.py tests/test_verify_migration.py tests/test_verify_migration_fail_closed.py tests/test_verify_migration_serving_generation.py tests/test_backup_fail_closed.py tests/test_backup_recovery.py tests/test_backup_recovery_split.py tests/test_backup_schedule.py tests/test_restore_drill_freshness.py tests/test_promotion_cli.py tests/test_promotion_evidence_binding.py tests/test_promotion_gate.py --cov=scripts.verify_migration --cov=scripts.backup_recovery --cov=scripts.promote_model --cov-fail-under=0 --cov-report=term-missing
+          uv run coverage report --include="*verify_migration.py" --fail-under=70
+          uv run coverage report --include="*backup_recovery.py" --fail-under=80
+          uv run coverage report --include="*promote_model.py" --fail-under=85
+
+      # Orca 조율 도구 6종과 무테스트였던 2종(orca_forbidden_artifacts, orca_codex_launch)
+      # 개별 커버리지 게이트. src 전역 게이트 80% 판정 대상에 scripts 가 섞이지 않도록
+      # G1 3종과 마찬가지로 대상 테스트만 별도 측정하고, 각 도구별 fail_under 로 판정합니다.
+      # 하한 실측값은 docs/analysis/ci_gate_designs_20260927.md 4장과
+      # pyproject.toml [tool.scripts_coverage_gate.thresholds] 주석을 참조합니다.
+      - name: Run orca scripts individual coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_orca_taskctl.py tests/test_orca_taskctl_coordinator_capsule.py tests/test_orca_worker_done_guard.py tests/test_orca_worker_done_gate.py tests/test_orca_identity_sanitize_20261129.py tests/test_orca_contract.py tests/test_ci_path_separator_regression.py tests/test_orca_model_router.py tests/test_orca_level1_gate.py tests/test_orca_gate11_fail_pass.py tests/test_orca_gate11_backfill.py tests/test_orca_command_reality_gate.py tests/test_orca_forbidden_lockfile_gate.py tests/test_orca_auto_approve.py tests/test_orca_auto_approve_expanded.py tests/test_orca_auto_approve_attach.py tests/test_orca_auto_approve_path_confine.py tests/test_validate_agent_rules.py tests/test_benchmark_provenance.py tests/test_cpu_utilization_metric.py tests/test_benchmark_arq_throughput.py tests/test_orca_forbidden_artifacts.py tests/test_orca_codex_launch.py tests/test_orca_worker_permission_policy.py tests/test_measurement_quiet_guard_20261129.py tests/test_gate13_hook_recheck_20261223.py tests/test_gate13_real_tools_20261223.py --cov=scripts.orca_taskctl --cov=scripts.measurement_quiet_guard --cov=scripts.orca_model_router --cov=scripts.orca_level1_gate --cov=scripts.orca_auto_approve --cov=scripts.validate_agent_rules --cov=scripts.benchmark_provenance --cov=scripts.orca_forbidden_artifacts --cov=scripts.orca_codex_launch --cov-fail-under=0 --cov-report=term-missing
+          uv run coverage report --include="*orca_taskctl.py" --fail-under=78
+          uv run coverage report --include="*orca_model_router.py" --fail-under=84
+          uv run coverage report --include="*orca_level1_gate.py" --fail-under=74
+          uv run coverage report --include="*orca_auto_approve.py" --fail-under=83
+          uv run coverage report --include="*validate_agent_rules.py" --fail-under=83
+          uv run coverage report --include="*benchmark_provenance.py" --fail-under=80
+          uv run coverage report --include="*orca_forbidden_artifacts.py" --fail-under=98
+          uv run coverage report --include="*orca_codex_launch.py" --fail-under=96
+
+      # 과거 공고(P2 명세) 이력 레지스트리 생성·대응 스크립트 2종 개별 커버리지 게이트.
+      # src 전역 게이트 80% 판정 대상에 scripts 가 섞이지 않도록 G1·orca 3종과 같은 방식으로
+      # 대상 테스트만 별도 측정하고, 도구별 fail_under 로 판정합니다.
+      # 하한은 워크트리 실측값(build_pps_history_rules 98.15, map_past_criteria_to_rules 85.71)
+      # 에서 2%p 뺀 값을 버림으로 고정했습니다.
+      - name: Run history registry scripts coverage gate
+        run: |
+          uv run pytest -q -m "not data_assets and not e2e" tests/test_evaluation_rules_history.py tests/test_map_past_criteria_to_rules.py --cov=scripts.build_pps_history_rules --cov=scripts.map_past_criteria_to_rules --cov-fail-under=0 --cov-report=term-missing -p no:cacheprovider
+          uv run coverage report --include="*build_pps_history_rules.py" --fail-under=96
+          uv run coverage report --include="*map_past_criteria_to_rules.py" --fail-under=83

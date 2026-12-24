@@ -24,7 +24,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.app.core.db import Base
-from src.app.core.timeutil import utcnow
+from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement
 from src.app.models.prearng_prices import BidPrearngPrice
 from src.app.services.api_collector import RangeCollectionError
@@ -179,7 +179,7 @@ async def test_daily_task_forwards_selected_notices_and_persists(monkeypatch, fa
 
     calls: dict[str, Any] = {}
 
-    async def _fake_stream(notice_list, sink, num_of_rows=500):
+    async def _fake_stream(notice_list, sink, num_of_rows=500, **kwargs):
         calls["notices"] = list(notice_list)
         rows = [{"bid_ntce_no": "R25BK000001", "category": "Servc"}]
         return sink(rows)
@@ -243,7 +243,7 @@ async def test_daily_task_creates_sessions_inside_worker_threads(monkeypatch) ->
     )
     monkeypatch.setattr("src.tasks.worker.record_schedule_result", lambda *args, **kwargs: None)
 
-    async def _fake_stream(notice_list, sink, num_of_rows=500):
+    async def _fake_stream(notice_list, sink, num_of_rows=500, **kwargs):
         rows = [{"bid_ntce_no": "R1", "category": "Servc"}]
         return await asyncio.to_thread(sink, rows)
 
@@ -284,7 +284,7 @@ async def test_daily_task_reports_partial_failure(monkeypatch, fake_env) -> None
     _session, recorded = fake_env
     monkeypatch.setattr(scheduled_tasks, "select_new_servc_notices", lambda db: ["R1", "R2"])
 
-    async def _fake_stream(notice_list, sink, num_of_rows=500):
+    async def _fake_stream(notice_list, sink, num_of_rows=500, **kwargs):
         raise RangeCollectionError("예비가격상세", 1, [("R2", "R2")])
 
     monkeypatch.setattr(scheduled_tasks, "stream_servc_prearng_by_notices", _fake_stream)
@@ -326,3 +326,20 @@ def test_prearng_daily_task_registered_in_worker_cron() -> None:
     assert _contains(job.hour, PREARNG_DAILY_HOUR)
     assert _contains(job.minute, PREARNG_DAILY_MINUTE)
     assert job.timeout_s == PREARNG_DAILY_JOB_TIMEOUT_SECONDS
+
+
+def test_select_new_servc_notices_skips_future_and_year_mismatch(announcement_session) -> None:
+    session = announcement_session
+    now = kst_now(utcnow())
+    _add_announcement(session, "R26BK970001", openg_dt=now + timedelta(hours=1))
+    _add_announcement(session, "R24BK970002", openg_dt=now - timedelta(days=1))
+    _add_announcement(session, "R26BK970003", openg_dt=now - timedelta(days=1))
+    _add_announcement(session, "R25BK970004", openg_dt=now - timedelta(days=1))
+    session.commit()
+
+    selected = select_new_servc_notices(session, now=now, limit=10)
+
+    assert "R26BK970001" not in selected
+    assert "R24BK970002" not in selected
+    assert "R26BK970003" in selected
+    assert "R25BK970004" in selected
