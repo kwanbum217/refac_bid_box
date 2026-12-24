@@ -421,7 +421,7 @@ def test_lock_timeout_reports_reason(tmp_path: Path) -> None:
         _wait_for_file(ready)
         started = time.monotonic()
         with pytest.raises(timeout_type) as excinfo:
-            ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=0.5)
+            ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=0.25)
         elapsed = time.monotonic() - started
     finally:
         _terminate(holder)
