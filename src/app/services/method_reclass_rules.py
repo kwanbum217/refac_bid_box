@@ -5919,6 +5919,54 @@ _PPS_DEMAND_AGENCY_RULE_IDS: tuple[str, ...] = (
 )
 # 현행판(제2026-260호) 시행일입니다. 이 날 이전 공고는 이 경로로 판본을 정하지 않습니다.
 _PPS_POST_EFFECTIVE_DATE_VALUE = date(2026, 5, 26)
+# r14 회복 판정에서 기준명과 적용 서술어가 여러 문단에 끊긴 조달청 시설분야 별표 인용을
+# 확인하는 표지입니다. 적용 서술어는 '평가기준' 같은 명사 표지를 빼고 적용·준용 어형만 봅니다.
+_SPLIT_CITATION_FACILITY_MARK = re.compile(r"시설분야")
+_SPLIT_CITATION_APPLY_VERB = re.compile(r"적용|준용|의거|의하|의해|의함|따라|따른|따름")
+
+
+def _split_citation_pps_facility_rule_key(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """여러 문단에 끊긴 조달청 시설분야 별표 인용에 공고일 판의 별표 키를 붙입니다.
+
+    회복 판정이고 키가 빈 적격심사 확정일 때만, 인용 문단과 같은 파일·같은 절의 뒤
+    문단을 이어 읽습니다. 기준명·고시 판본·시설분야 별표 번호·시설분야 표지·적용
+    서술어가 모두 확인될 때만 그 별표를 공고일 판의 시설분야 키로 옮기고, 하나라도
+    빠지면 키를 비워 둡니다.
+    """
+    if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+        return None
+    if notice_date is None:
+        return None
+    window = _r14_split_citation_text(prepared, verdict.file_name, verdict.location)
+    if window is None:
+        return None
+    if _PPS_TECH_STANDARD.search(window) is not None:
+        return None
+    if _PPS_GENERAL_STANDARD_WIDE.search(window) is None:
+        return None
+    editions = [
+        overrides for pattern, _prefix, overrides in _PPS_CITED_EDITIONS if pattern.search(window)
+    ]
+    if len(editions) != 1:
+        return None
+    facility_annex = _pps_annex_token(editions[0].get("01", "01"))
+    annex_tokens = {_pps_annex_token(match.group(1)) for match in _TABLE_REF.finditer(window)}
+    if facility_annex not in annex_tokens:
+        return None
+    if _SPLIT_CITATION_FACILITY_MARK.search(window) is None:
+        return None
+    if _SPLIT_CITATION_APPLY_VERB.search(window) is None:
+        return None
+    edition_rate = (
+        _PPS_FACILITY_POST_EDITION_RATE
+        if notice_date >= _PPS_POST_EFFECTIVE_DATE_VALUE
+        else _PPS_FACILITY_PRE_EDITION_RATE
+    )
+    return _ROWIMPL_PPS_FACILITY_KEYS.get(edition_rate)
 
 
 def _pps_post_rule_lwlt_rate(rule_id: str) -> Decimal | None:
@@ -7060,6 +7108,9 @@ def _judge_notice_texts_body(
             recovered = _r14_limited_low_price(prepared)
         if recovered is not None:
             verdict = _gg_744_verdict(recovered, prepared)
+            split_key = _split_citation_pps_facility_rule_key(verdict, prepared, notice_date)
+            if split_key is not None:
+                verdict = replace(verdict, rule_key=split_key)
     return _with_institution_registry_key(verdict, prepared, notice_date)
 
 
@@ -7912,6 +7963,7 @@ _negative_quote = _method_reclass_plugin._negative_quote
 _quote_title_like = _method_reclass_plugin._quote_title_like
 _r13_conditional_low_price = _method_reclass_plugin._r13_conditional_low_price
 _r14_contract_article_decision = _method_reclass_plugin._r14_contract_article_decision
+_r14_split_citation_text = _method_reclass_plugin._r14_split_citation_text
 _r14_decision_context = _method_reclass_plugin._r14_decision_context
 _r14_limited_low_price = _method_reclass_plugin._r14_limited_low_price
 _r7_fallback = _method_reclass_plugin._r7_fallback
