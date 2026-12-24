@@ -432,3 +432,10 @@ uv run python scripts/backup_recovery.py prune --retain-count 7 --delete
 - [ ] 복원 모의 훈련 시 `restore-dry-run`으로 덮어쓸 대상 목록 확인 (운영은 `docker compose -f docker-compose.prod.yml exec backup python3 scripts/backup_recovery.py restore --snapshot-dir <스냅샷 경로>`)
 - [ ] 복원 완료 후 `scripts/verify_migration.py` 5단계 검증 전량 통과 확인
 - [ ] 복원 후 4.3.1절 재색인을 `MEILI_TIMEOUT_SECONDS=30` 으로 실행하고 `/tasks` 의 enqueued·processing 이 0 인지 확인
+
+## 8. 운영 배포 단계와의 연계
+
+본 런북은 [`production_deployment.md`](production_deployment.md) 의 배포 순서와 함께 사용합니다.
+
+- **배포 후 첫 백업**: 배포 절차의 '백업 첫 실행 확인' 단계에 따라 `backup --execute` 후 `verify`로 스냅샷 무결성을 확인합니다.
+- **되돌리기**: 앱 이미지는 직전 릴리스 태그로 `up -d --force-recreate` 하고, DB·파일은 직전 정상 스냅샷에서 `restore --snapshot-dir <경로> --execute --confirm`으로 되돌린 뒤 `scripts/verify_migration.py`로 무손실을 재확인합니다.
