@@ -27,6 +27,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     command:
       - python3
       - -m
@@ -67,6 +68,27 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:e2b}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite-preview}
+      - LLM_API_BASE_URL=${LLM_API_BASE_URL:-}
+      - LLM_API_MODEL=${LLM_API_MODEL:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_API_TIMEOUT_SECONDS=${LLM_API_TIMEOUT_SECONDS:-120}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-ollama}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
+      - BIZNO_ENCRYPTION_KEY=${BIZNO_ENCRYPTION_KEY:-}
+      - NTS_BIZ_STATUS_SERVICE_KEY=${NTS_BIZ_STATUS_SERVICE_KEY:-}
+      - CHATBOT_UI_ENABLED=${CHATBOT_UI_ENABLED:-false}
+      - CHATBOT_BACKGROUND_ENABLED=${CHATBOT_BACKGROUND_ENABLED:-false}
+      - COPILOT_PDF_FONT_PATH=${COPILOT_PDF_FONT_PATH:-}
+      - COPILOT_CREDITS_ENABLED=${COPILOT_CREDITS_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED=${COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE=${COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE:-unilateral_termination,extra_compensation}
+      - MANUAL_EVAL_RECLASS_PIN_ENABLED=${MANUAL_EVAL_RECLASS_PIN_ENABLED:-false}
+      - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}
+      - OTEL_METRIC_EXPORT_INTERVAL_MILLIS=${OTEL_METRIC_EXPORT_INTERVAL_MILLIS:-60000}
+      - RATE_LIMIT_EXEMPT_USERNAMES=${RATE_LIMIT_EXEMPT_USERNAMES:-}
+      - READ_PATH_PRELOAD_ANNOUNCEMENTS=${READ_PATH_PRELOAD_ANNOUNCEMENTS:-true}
       - TRUSTED_PROXY_IPS=${TRUSTED_PROXY_IPS:?TRUSTED_PROXY_IPS must be set}
       - READINESS_REQUIRE_WARMUP=true
       - READINESS_REQUIRE_LLM=false
@@ -101,7 +123,7 @@ services:
       resources:
         limits:
           cpus: "2.0"
-          memory: 2G
+          memory: ${APP_MEMORY_LIMIT:-6G}
         reservations:
           cpus: "0.5"
           memory: 512M
@@ -126,6 +148,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
     command: ["arq", "src.tasks.worker.WorkerSettings"]
     environment:
       - ENVIRONMENT=${ENVIRONMENT:?ENVIRONMENT must be set}
@@ -150,6 +173,32 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma4:e2b}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite-preview}
+      - LLM_API_BASE_URL=${LLM_API_BASE_URL:-}
+      - LLM_API_MODEL=${LLM_API_MODEL:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_API_TIMEOUT_SECONDS=${LLM_API_TIMEOUT_SECONDS:-120}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-ollama}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
+      - BIZNO_ENCRYPTION_KEY=${BIZNO_ENCRYPTION_KEY:-}
+      - NTS_BIZ_STATUS_SERVICE_KEY=${NTS_BIZ_STATUS_SERVICE_KEY:-}
+      - CHATBOT_UI_ENABLED=${CHATBOT_UI_ENABLED:-false}
+      - CHATBOT_BACKGROUND_ENABLED=${CHATBOT_BACKGROUND_ENABLED:-false}
+      - COPILOT_PDF_FONT_PATH=${COPILOT_PDF_FONT_PATH:-}
+      - COPILOT_CREDITS_ENABLED=${COPILOT_CREDITS_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED=${COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED:-false}
+      - COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE=${COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE:-unilateral_termination,extra_compensation}
+      - MANUAL_EVAL_RECLASS_PIN_ENABLED=${MANUAL_EVAL_RECLASS_PIN_ENABLED:-false}
+      - ML_CORE4_FLOOR_MODEL_ENABLED=${ML_CORE4_FLOOR_MODEL_ENABLED:-false}
+      - OTEL_METRIC_EXPORT_INTERVAL_MILLIS=${OTEL_METRIC_EXPORT_INTERVAL_MILLIS:-60000}
+      - READ_PATH_PRELOAD_ANNOUNCEMENTS=${READ_PATH_PRELOAD_ANNOUNCEMENTS:-true}
+      - INTRADAY_SEARCH_INDEX_SYNC_TIMES=${INTRADAY_SEARCH_INDEX_SYNC_TIMES:-}
+      - ML_WEEKLY_RETRAIN_CATEGORIES=${ML_WEEKLY_RETRAIN_CATEGORIES:-Servc}
+      - AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS=${AUTOMATION_SCHEDULE_CATCHUP_COOLDOWN_HOURS:-6}
+      - AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS=${AUTOMATION_SCHEDULE_CATCHUP_THRESHOLD_HOURS:-24}
+      - AUTOMATION_STALE_CLEANUP_ENABLED=${AUTOMATION_STALE_CLEANUP_ENABLED:-false}
+      - AUTOMATION_STALE_CLEANUP_GRACE_SECONDS=${AUTOMATION_STALE_CLEANUP_GRACE_SECONDS:-1800}
       - NGRAM_PREFILTER_ENABLED=${NGRAM_PREFILTER_ENABLED:-false}
       # 서빙 모델 매니페스트 서명 키입니다. 워커도 모델을 로드하므로 함께 전달합니다.
       - MODEL_MANIFEST_SIGNING_KEY=${MODEL_MANIFEST_SIGNING_KEY:-}
@@ -212,7 +261,7 @@ services:
       resources:
         limits:
           cpus: "2.0"
-          memory: 2G
+          memory: ${WORKER_MEMORY_LIMIT:-6G}
         reservations:
           cpus: "0.5"
           memory: 512M
@@ -381,12 +430,26 @@ services:
     networks:
       - internal
 
+  meilisearch-init:
+    image: getmeili/meilisearch:v1.14@sha256:8cd411ba5d9ec2dfce02e241305208eebacce0fd74a72bece21cadd03dc566ce
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /meili_data && chown -R 1000:1000 /meili_data"]
+    volumes:
+      - meilisearch_data:/meili_data
+    networks:
+      - internal
+
   meilisearch:
     restart: unless-stopped
     image: getmeili/meilisearch:v1.14@sha256:8cd411ba5d9ec2dfce02e241305208eebacce0fd74a72bece21cadd03dc566ce
     environment:
       - MEILI_MASTER_KEY=${MEILI_MASTER_KEY:?MEILI_MASTER_KEY must be set}
       - MEILI_NO_ANALYTICS=true
+    depends_on:
+      meilisearch-init:
+        condition: service_completed_successfully
     volumes:
       - meilisearch_data:/meili_data
     healthcheck:

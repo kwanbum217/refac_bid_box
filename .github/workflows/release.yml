@@ -54,7 +54,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.readiness.outputs.tag }}
         run: |
-          docker buildx build --load -t "refac-bid-box:${RELEASE_TAG}" .
+          docker buildx build --load --target runtime -t "refac-bid-box:${RELEASE_TAG}" .
 
       - name: Scan container image
         id: trivy-scan
