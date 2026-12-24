@@ -4,7 +4,7 @@
 > **작성자**: 코디네이터(Claude Opus 5.6)
 > **Run**: `run_cee81021662d`
 > **이전 문서**: [`handoff_20261223_evening_close.md`](handoff_20261223_evening_close.md)
-> **배경**: 사용자가 13:00 전에 컴퓨터를 끈다. 이 문서만 읽고 이어서 할 수 있게 적는다.
+> **배경**: 사용자가 13:00 전에 컴퓨터를 끈다. 이 문서만 읽고 이어서 할 수 있게 적는다. 이 문서는 아직 main 에 병합되지 않았다.
 
 ---
 
@@ -16,11 +16,19 @@
 | 2 | 꺼져 있던 동안 빠진 예약 작업을 확인한다(3장) | `schedule_run_log`, worker 로그 |
 | 3 | Orca 터미널 핸들을 확인하고 정본 스킬 영수증을 새로 발급한다 | `python3 scripts/orca_skill_receipt.py issue` |
 | 4 | 자동 병합기 알림 대상(`~/Library/LaunchAgents/com.refacbidbox.auto-merge.plist` 의 `--notify`)을 새 핸들로 바꾼다 | 다음 10분 회차의 알림 |
-| 5 | worker 강제 종료 알림 브랜치를 이어서 끝낸다(2.1 절) | 전량 시험, 리뷰, 병합 |
+| 5 | **깨진 시험을 먼저 고친다**(2.0 절). 고치기 전에는 모든 병합이 막히고 다음 main CI 도 실패한다 | 해당 시험과 전량 시험 통과 |
+| 6 | 이 인수인계 브랜치 `kwanbum217/handoff-1224` 를 병합한다. `data/` 파일이 있어 전량 시험이 필요하다 | `git log main` |
+| 7 | worker 강제 종료 알림 브랜치를 이어서 끝낸다(2.1 절) | 전량 시험, 리뷰, 병합 |
 
 시간순 기록은 `.cache/keep/coordinator_20261223/night_notes.md`, 보조 스크립트 사본은 `.cache/keep/coordinator_20261224/` 에 있다.
 
 ## 2. 진행 중이거나 남은 일
+
+### 2.0 날짜 때문에 깨진 시험 (최우선)
+
+- `tests/test_core4_prospective_20261223.py::test_run_predict_isolates_single_bid_failure_and_cli_reports_partial_failure` 가 2026-12-24 10:00 KST 뒤로 항상 실패한다(`predicted_count` 0, 기대 2). 12:39 전량 시험은 1건 실패, 16,173건 통과다.
+- 공고 마감을 2026-12-24 10:00 으로 고정했는데, 코드는 저장 직전에 실제 시계로 마감 여부를 다시 확인한다. 운영 동작은 맞고 시험이 잘못됐다.
+- 시험에서 기록 시각 시계를 고정하도록 고친다. 마감을 먼 미래로 미루기만 하면 같은 문제가 남는다. 같은 파일의 다른 시험도 실제 시계를 쓰는지 함께 본다. 별도 브랜치로 고치고 리뷰를 받는다.
 
 ### 2.1 worker 강제 종료 기록과 알림 (병합 전)
 
