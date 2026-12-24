@@ -2553,6 +2553,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/prearng_gap_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/prearng_price_collection_feasibility_20261006.md
   date: '2026-10-06'
   topic: 모델·예측

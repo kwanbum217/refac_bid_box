@@ -16,6 +16,7 @@ src/tasks/scheduled_tasks.py
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -35,11 +36,12 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from scripts.backup_recovery_core import DEFAULT_SNAPSHOTS_DIR
+from src.app.core import config as app_config
 from src.app.core.cache import RedisConnection
 from src.app.core.config import settings
 from src.app.core.db import SessionLocal
@@ -54,12 +56,13 @@ from src.app.models.schedule_run_log import ScheduleRunLog
 from src.app.services.api_collector import (
     RangeCollectionError,
     api_call_counter,
-    filter_prearng_empty_notices,
+    is_prearng_notice_empty,
     mask_credentials,
     stream_servc_prearng_by_notices,
 )
 from src.app.services.automation_orchestrator import STATUS_RUNNING
 from src.app.services.bid_preferences import warm_stored_bid_preference
+from src.app.services.bid_queries import industry_code_match_clause
 from src.app.services.collector_service import _bulk_insert, collect_bids
 from src.app.services.home_summary import warm_home_summary_cache
 from src.app.services.judge.drift import mark_alert_sent, run_judge_drift_monitor
@@ -171,6 +174,24 @@ def _schedule_failure_reason(outcome: Any) -> str | None:
         value = outcome.get(key)
         if value:
             return f"{status}: {value}"
+    failed_notices = outcome.get("failed_notices")
+    if isinstance(failed_notices, list) and failed_notices:
+        failed_types = outcome.get("failed_types")
+        type_counts = (
+            ", ".join(f"{name} {count}건" for name, count in sorted(failed_types.items()))
+            if isinstance(failed_types, dict) and failed_types
+            else "원인 미상"
+        )
+        error_types = outcome.get("failed_error_types")
+        samples: list[str] = []
+        for notice in failed_notices[:20]:
+            code = error_types.get(str(notice)) if isinstance(error_types, dict) else None
+            samples.append(f"{notice}[{code}]" if code else str(notice))
+        suffix = f" 외 {len(failed_notices) - 20}건" if len(failed_notices) > 20 else ""
+        return (
+            f"{status}: 실패 공고 {len(failed_notices)}건 ({type_counts}): "
+            f"{', '.join(samples)}{suffix}"
+        )
     failed_followups = outcome.get("failed_followups")
     if isinstance(failed_followups, list) and failed_followups:
         return f"{status}: 후속 집계 실패 {', '.join(str(key) for key in failed_followups)}"
@@ -181,6 +202,7 @@ def _record_schedule(
     schedule_name: str,
     *,
     success_statuses: frozenset[str] = frozenset({"success", "skipped"}),
+    skipped_statuses: frozenset[str] = frozenset(),
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """스케줄 결과를 기록하되 기록 실패가 작업을 방해하지 않게 합니다.
 
@@ -227,6 +249,8 @@ def _record_schedule(
                     error_message = str(error).strip() or type(error).__name__
                 if error_message is None and not success:
                     error_message = _schedule_failure_reason(outcome)
+                if error_message is None and isinstance(outcome, dict) and outcome.get("note"):
+                    error_message = str(outcome["note"])
                 timing = ScheduleRunTiming(
                     started_at=started_at,
                     finished_at=utcnow(),
@@ -255,8 +279,18 @@ def _record_schedule(
                 except Exception as exc:
                     await record(None, False, error=exc)
                     raise
-                success = isinstance(outcome, dict) and outcome.get("status") in success_statuses
-                await record(outcome, success)
+                status = outcome.get("status") if isinstance(outcome, dict) else None
+                success = isinstance(outcome, dict) and (
+                    status in success_statuses or status in skipped_statuses
+                )
+                recorded_outcome = outcome
+                if isinstance(outcome, dict) and status in skipped_statuses:
+                    recorded_outcome = {
+                        **outcome,
+                        "status": "skipped",
+                        "reason": outcome.get("reason") or status,
+                    }
+                await record(recorded_outcome, success)
                 return outcome
             finally:
                 if marker_key is not None:
@@ -1776,7 +1810,11 @@ async def drift_monitor_task(
 
 
 @traced_worker_task
-@_record_schedule("judge_drift_monitor")
+@_record_schedule(
+    "judge_drift_monitor",
+    success_statuses=frozenset({"success", "skipped", "STABLE", "DRIFT_DETECTED", "DRIFT_PENDING"}),
+    skipped_statuses=frozenset({"INSUFFICIENT_DATA"}),
+)
 async def judge_drift_monitor_task(ctx: dict[str, Any]) -> dict[str, Any]:
     """승격 버전의 적격심사·독소조항 분포를 주간으로 비교한다."""
     if not settings.JUDGE_DRIFT_MONITOR_ENABLED:
@@ -3853,13 +3891,78 @@ PREARNG_DAILY_JOB_TIMEOUT_SECONDS = 3600
 # 있어 며칠 되돌아보고, 이미 적재된 공고번호는 제외해 재수집하지 않습니다.
 PREARNG_DAILY_LOOKBACK_DAYS = 14
 
-# 하루 신규 공고가 이 수를 넘으면 다음 날 이어서 수집합니다. 나라장터 동시
-# 요청 상한(MAX_CONCURRENT) 안에서 한 번에 감당할 양으로 자릅니다.
-PREARNG_DAILY_MAX_NOTICES = 500
+# 하루 신규 공고가 이 수를 넘으면 다음 날 이어서 수집합니다. 일일 개찰
+# 최대 1,850건과 실패 재시도 500건을 함께 소화하도록 기본값은 설정
+# PREARNG_DAILY_MAX_NOTICES(2,400)를 따릅니다.
+PREARNG_DAILY_MAX_NOTICES = app_config.PREARNG_DAILY_MAX_NOTICES
+# 개찰 수 대비 적재 비율이 이 아래로 떨어지면 사람에게 알립니다.
+PREARNG_COVERAGE_ALERT_RATIO = 0.3
+# 작업 제한 3,600초 전에 새 호출을 멈춰 처리분을 정상 기록할 시간을 남깁니다.
+PREARNG_DAILY_CALL_BUDGET_SECONDS = PREARNG_DAILY_JOB_TIMEOUT_SECONDS - 600
 
 # 야간 수집(02:00)과 결과 커버리지 감시(월요일 05:00) 뒤에 둡니다.
 PREARNG_DAILY_HOUR = 6
 PREARNG_DAILY_MINUTE = 0
+
+
+def _notice_number_year(bid_ntce_no: str | None) -> int | None:
+    """공고번호 접두에서 개찰 연도를 읽습니다. 알 수 없으면 None 입니다."""
+    text = (bid_ntce_no or "").strip()
+    if len(text) >= 3 and text[0] == "R" and text[1:3].isdigit():
+        return 2000 + int(text[1:3])
+    if len(text) >= 8 and text[:4].isdigit():
+        return int(text[:4])
+    return None
+
+
+def _is_open_date_consistent(bid_ntce_no: str, openg_dt: datetime) -> bool:
+    """공고번호 연도와 개찰 연도가 맞는지 확인합니다.
+
+    공고번호에서 연도를 읽을 수 없는 시험용 번호는 거르지 않습니다. 실제
+    11자리 레거시 번호와 RYY 접두 번호는 연도가 어긋나면 깨진 행으로 봅니다.
+    """
+    year = _notice_number_year(bid_ntce_no)
+    # 12월 공고가 다음 해 1월에 개찰되는 정상 공고가 있으므로 개찰 연도는
+    # 공고 연도와 같거나 바로 다음 해까지만 허용합니다.
+    return year is None or year <= openg_dt.year <= year + 1
+
+
+def _prearng_candidate_rows(
+    db: Session, *, since: datetime, reference: datetime
+) -> list[tuple[str, datetime, bool]]:
+    """기간 안의 미적재 용역 공고를 4개 업종 여부와 함께 읽습니다."""
+    collected_exists = (
+        select(BidPrearngPrice.bid_ntce_no)
+        .where(
+            BidPrearngPrice.bid_ntce_no == BidAnnouncement.bid_ntce_no,
+            BidPrearngPrice.category == "Servc",
+        )
+        .exists()
+    )
+    filters = (
+        BidAnnouncement.category == "Servc",
+        BidAnnouncement.bid_ntce_no.is_not(None),
+        BidAnnouncement.openg_dt.is_not(None),
+        BidAnnouncement.openg_dt >= since,
+        BidAnnouncement.openg_dt <= reference,
+        ~collected_exists,
+    )
+    industry_expr = case((industry_code_match_clause(), True), else_=False)
+    stmt = select(
+        BidAnnouncement.bid_ntce_no,
+        BidAnnouncement.openg_dt,
+        industry_expr.label("is_core4"),
+    ).where(*filters)
+    try:
+        rows = db.execute(stmt).all()
+        return [(str(no), openg_dt, bool(flag)) for no, openg_dt, flag in rows]
+    except OperationalError as exc:
+        message = str(exc).lower()
+        if "bid_announcement_license_limits" not in message:
+            raise
+        # 업종 제한 표가 없는 경량 시험 DB 는 업종 우선 없이 최근 개찰 순만 씁니다.
+        fallback = select(BidAnnouncement.bid_ntce_no, BidAnnouncement.openg_dt).where(*filters)
+        return [(str(no), openg_dt, False) for no, openg_dt in db.execute(fallback).all()]
 
 
 def select_new_servc_notices(
@@ -3867,45 +3970,79 @@ def select_new_servc_notices(
     *,
     now: datetime | None = None,
     lookback_days: int = PREARNG_DAILY_LOOKBACK_DAYS,
-    limit: int = PREARNG_DAILY_MAX_NOTICES,
+    limit: int | None = None,
     excluded_out: list[int] | None = None,
 ) -> list[str]:
     """최근 개찰한 용역 공고 중 예비가격이 아직 없는 공고번호만 고릅니다.
 
-    과거 기간 소급이 아니라 일일 증분이므로 개찰일이 lookback_days 이내인
-    공고만 봅니다. bid_prearng_prices 에 같은 업무구분(Servc) 행이 있는
-    공고번호는 제외해 INSERT IGNORE 멱등 적재와 함께 재수집을 막습니다.
-    정상 응답이 0건이던 공고는 Redis 기록이 남아 있는 동안 제외하고, 그 뒤에도
-    limit 을 채우도록 SQL 은 3배를 먼저 가져옵니다. 제외 건수는 로그와
-    excluded_out 에 남깁니다.
+    개찰일이 이미 지난 공고만 보고(lookback_days 이내), 공고번호 연도와 개찰
+    연도가 어긋난 깨진 행을 뺍니다. 4개 업종(파견·경비·위생관리·유료직업소개)
+    공고를 먼저, 그다음 최근 개찰 순으로 고릅니다. bid_prearng_prices 에 같은
+    업무구분(Servc) 행이 있는 공고번호는 제외해 INSERT IGNORE 멱등 적재와 함께
+    재수집을 막고, 정상 응답이 0건이던 공고는 Redis 기록이 남아 있는 동안
+    제외합니다. 제외 건수는 로그와 excluded_out 에 남깁니다.
     """
-    from sqlalchemy import select
-
     reference = now or kst_now(utcnow())
+    effective_limit = app_config.PREARNG_DAILY_MAX_NOTICES if limit is None else limit
+    if effective_limit <= 0:
+        return []
     since = reference - timedelta(days=lookback_days)
-    already_collected = select(BidPrearngPrice.bid_ntce_no).where(
-        BidPrearngPrice.category == "Servc"
-    )
-    stmt = (
-        select(BidAnnouncement.bid_ntce_no)
-        .where(
-            BidAnnouncement.category == "Servc",
-            BidAnnouncement.openg_dt.is_not(None),
-            BidAnnouncement.openg_dt >= since,
-            BidAnnouncement.bid_ntce_no.not_in(already_collected),
-        )
-        .distinct()
-        .order_by(BidAnnouncement.bid_ntce_no)
-        .limit(limit * 3)
-    )
-    rows = [row[0] for row in db.execute(stmt).all() if row[0]]
-    remaining = filter_prearng_empty_notices(rows)
-    excluded = len(rows) - len(remaining)
-    if excluded:
-        logger.info("예비가격 자료 없음으로 후보 %d건을 제외했습니다.", excluded)
+    raw_rows = _prearng_candidate_rows(db, since=since, reference=reference)
+
+    # 같은 공고번호의 여러 차수는 한 번만 보고, 업종 해당 여부는 하나라도 있으면 참입니다.
+    by_notice: dict[str, tuple[datetime, bool]] = {}
+    for notice, openg_dt, is_core4 in raw_rows:
+        existing = by_notice.get(notice)
+        if existing is None or openg_dt > existing[0] or (openg_dt == existing[0] and is_core4):
+            by_notice[notice] = (openg_dt, is_core4)
+
+    items = [(notice, openg_dt, flag) for notice, (openg_dt, flag) in by_notice.items()]
+    items.sort(key=lambda item: item[0])
+    items.sort(key=lambda item: item[1], reverse=True)
+    items.sort(key=lambda item: 0 if item[2] else 1)
+
+    selected: list[str] = []
+    empty_excluded = 0
+    broken_excluded = 0
+    for notice, openg_dt, _is_core4 in items:
+        if not _is_open_date_consistent(notice, openg_dt):
+            broken_excluded += 1
+            continue
+        if is_prearng_notice_empty(notice):
+            empty_excluded += 1
+            continue
+        selected.append(notice)
+        if len(selected) >= effective_limit:
+            break
+
+    if broken_excluded:
+        logger.info("예비가격 후보에서 개찰일이 깨진 공고 %d건을 제외했습니다.", broken_excluded)
+    if empty_excluded:
+        logger.info("예비가격 자료 없음으로 후보 %d건을 제외했습니다.", empty_excluded)
     if excluded_out is not None:
-        excluded_out.append(excluded)
-    return remaining[:limit]
+        excluded_out.append(empty_excluded)
+    return selected
+
+
+async def _notify_prearng_coverage_drop(
+    notice_count: int, saved: int, *, failed_count: int = 0
+) -> None:
+    """개찰 대비 적재 비율이 크게 떨어지거나 절반 이상 실패하면 알립니다."""
+    if notice_count <= 0:
+        return
+    ratio = saved / notice_count
+    failed_ratio = failed_count / notice_count
+    if ratio >= PREARNG_COVERAGE_ALERT_RATIO and failed_ratio < 0.5:
+        return
+    await notify(
+        "예비가격 일일 적재 비율 급락",
+        [
+            f"대상 공고 {notice_count}건 중 적재 {saved}건 ({ratio:.1%})",
+            f"실패 공고 {failed_count}건 ({failed_ratio:.1%})",
+            f"경보 기준 적재 {PREARNG_COVERAGE_ALERT_RATIO:.0%} 미만 또는 실패 50% 이상",
+        ],
+        level="warning",
+    )
 
 
 def _select_new_servc_notices_thread() -> list[str]:
@@ -4061,7 +4198,12 @@ async def band_regime_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 @traced_worker_task
-@_record_schedule(PREARNG_DAILY_SCHEDULE_NAME)
+@_record_schedule(
+    PREARNG_DAILY_SCHEDULE_NAME,
+    success_statuses=frozenset(
+        {"success", "skipped", "partial_time_budget", "partial_quota_limit"}
+    ),
+)
 async def prearng_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
     """최근 개찰한 신규 용역 공고의 예비가격 상세를 매일 증분 수집합니다.
 
@@ -4080,19 +4222,95 @@ async def prearng_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
         return {"status": "skipped", "reason": "no_new_notices", "notice_count": 0}
 
     logger.info("예비가격 일일 증분 수집 시작 (신규 용역 공고 %d건)", len(notices))
+    deferred: list[str] = []
+    deferred_reasons: dict[str, str] = {}
+
+    def _deferred_counts() -> tuple[int, int, int]:
+        time_count = sum(1 for reason in deferred_reasons.values() if reason == "time_budget")
+        quota_count = sum(1 for reason in deferred_reasons.values() if reason == "quota_limit")
+        return len(deferred), time_count, quota_count
+
+    stream_func = stream_servc_prearng_by_notices
     try:
-        saved = await stream_servc_prearng_by_notices(notices, _persist_prearng_rows)
+        stream_signature = inspect.signature(stream_func)
+        accepts_budget_kwargs = "budget_seconds" in stream_signature.parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in stream_signature.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_budget_kwargs = False
+    try:
+        if accepts_budget_kwargs:
+            saved = await stream_func(
+                notices,
+                _persist_prearng_rows,
+                budget_seconds=PREARNG_DAILY_CALL_BUDGET_SECONDS,
+                deferred_out=deferred,
+                deferred_reasons_out=deferred_reasons,
+            )
+        else:
+            saved = await stream_func(notices, _persist_prearng_rows)
     except RangeCollectionError as exc:
         logger.error("예비가격 일일 증분 부분 실패: %s", mask_credentials(exc))
+        failed_notices = [notice for notice, _ in exc.failed_ranges]
+        failed_error_types = dict(exc.failed_error_types)
+        failed_types: dict[str, int] = {}
+        for notice in failed_notices:
+            error_type = failed_error_types.get(notice, "unknown")
+            failed_types[error_type] = failed_types.get(error_type, 0) + 1
+        deferred_count, time_count, quota_count = _deferred_counts()
+        attempted_count = len(notices) - deferred_count
+        await _notify_prearng_coverage_drop(
+            attempted_count, exc.saved, failed_count=len(failed_notices)
+        )
         followup = await _run_sajeong_stats_followup(exc.saved)
-        return {
+        outcome: dict[str, Any] = {
             "status": "partial_failure",
             "notice_count": len(notices),
             "saved": exc.saved,
-            "failed_notices": [notice for notice, _ in exc.failed_ranges],
+            "failed_count": len(failed_notices),
+            "failed_notices": failed_notices,
+            "failed_types": failed_types,
+            "failed_error_types": failed_error_types,
+            "deferred_count": deferred_count,
+            "deferred_time_count": time_count,
+            "deferred_quota_count": quota_count,
             **followup,
         }
+        if deferred_count:
+            outcome["note"] = (
+                f"실패 {len(failed_notices)}건, 시간·한도 예산으로 {deferred_count}건 남음 "
+                f"(시간 부족 {time_count}건, 호출 한도 {quota_count}건)"
+            )
+        return outcome
+    deferred_count, time_count, quota_count = _deferred_counts()
+    attempted_count = len(notices) - deferred_count
+    await _notify_prearng_coverage_drop(attempted_count, saved)
     followup = await _run_sajeong_stats_followup(saved)
+    if deferred_count:
+        status = "partial_quota_limit" if quota_count else "partial_time_budget"
+        logger.warning(
+            "예비가격 일일 증분이 %s 상태로 종료: 처리 %d건, 남은 %d건 (시간 %d, 한도 %d)",
+            status,
+            attempted_count,
+            deferred_count,
+            time_count,
+            quota_count,
+        )
+        outcome = {
+            "status": status,
+            "notice_count": len(notices),
+            "saved": saved,
+            "deferred_count": deferred_count,
+            "deferred_time_count": time_count,
+            "deferred_quota_count": quota_count,
+            "note": (
+                f"시간·한도 예산으로 {deferred_count}건 남음 "
+                f"(시간 부족 {time_count}건, 호출 한도 {quota_count}건)"
+            ),
+            **followup,
+        }
+        return outcome
     return {"status": "success", "notice_count": len(notices), "saved": saved, **followup}
 
 

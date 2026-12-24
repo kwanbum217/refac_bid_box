@@ -368,6 +368,24 @@ async def fetch_basis_amount_page(
     return [map_basis_amount_item(entry, category=category) for entry in entries], total_count
 
 
+def _dedupe_basis_amount_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """페이지 경계에서 겹친 행을 공고 키로 합칩니다. 먼저 받은 행을 남깁니다."""
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for row in rows:
+        key = (
+            row.get("category"),
+            row.get("bid_ntce_no"),
+            row.get("bid_ntce_ord"),
+            row.get("bid_clsfc_no"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(row)
+    return deduped
+
+
 async def _fetch_basis_amount_window(
     client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
@@ -391,7 +409,7 @@ async def _fetch_basis_amount_window(
     )
     if total_count == 0:
         if first_rows:
-            raise BasisAmountCountMismatchError(label, total_count, len(first_rows))
+            return _dedupe_basis_amount_rows(first_rows)
         return []
     if total_count < 0:
         raise BasisAmountResponseError("", f"totalCount 가 음수입니다: {total_count}")
@@ -417,14 +435,16 @@ async def _fetch_basis_amount_window(
         )
 
     rows = list(first_rows)
+    expected_total = total_count
     for page_rows, page_total in page_results:
-        if page_total != total_count:
-            raise BasisAmountCountMismatchError(label, total_count, len(rows) + len(page_rows))
         rows.extend(page_rows)
+        if page_total > expected_total:
+            expected_total = page_total
 
-    if len(rows) != total_count:
-        raise BasisAmountCountMismatchError(label, total_count, len(rows))
-    return rows
+    unique_rows = _dedupe_basis_amount_rows(rows)
+    if len(unique_rows) < expected_total:
+        raise BasisAmountCountMismatchError(label, expected_total, len(unique_rows))
+    return unique_rows
 
 
 async def collect_basis_amounts(
