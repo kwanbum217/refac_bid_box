@@ -236,6 +236,8 @@ _KAC_INSTITUTION_ALIASES: tuple[str, ...] = (
     "한국공항공사 사천지사",
     "한국공항공사 항로시설본부",
 )
+# 정적 규칙 데이터의 기준값입니다. 해석 단계에서 공고일 연도의 고시금액으로 다시
+# 계산하므로(past year 는 종전 정적값 유지), 이 상수는 정적 표와 지문 호환에만 씁니다.
 _INSTITUTION_NOTICE_AMOUNT = Decimal(str(notice_amount_for_year(2026)))
 
 # (상한, 배점한도 B, 평점계수 k, 기준비율, 통과점수, 하한율, 구간 라벨, 구간 근거,

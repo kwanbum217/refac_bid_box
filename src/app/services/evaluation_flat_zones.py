@@ -23,13 +23,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from src.ml.notice_amount import notice_amount_for_year
+from src.ml.notice_amount import (
+    DEFAULT_NOTICE_AMOUNT,
+    RULE_DEFAULT_NOTICE_AMOUNT,
+    RULE_NOTICE_AMOUNT_BY_YEAR,
+    notice_amount_for_year,
+)
 
 _COLLECTION = "docs/analysis/servc_formula_collection_local_20261004.md"
 _RECOVER = "docs/analysis/servc_formula_recover_c_20261005.md"
 # 기관 구판 규칙(한국농어촌공사 20251001판, 한국공항공사 10차판)의 별표 평탄 근거입니다.
 _INST_REGIME = "docs/analysis/inst_regime_remaining_20261020.md"
 _INSTITUTION_NOTICE_AMOUNT = Decimal(str(notice_amount_for_year(2026)))
+_NOTICE_AMOUNT_KEYS = {
+    Decimal(str(value))
+    for value in (
+        *RULE_NOTICE_AMOUNT_BY_YEAR.values(),
+        RULE_DEFAULT_NOTICE_AMOUNT,
+        DEFAULT_NOTICE_AMOUNT,
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -462,7 +475,13 @@ def flat_zone_for(rule_id: str, upper_bound: Decimal | int | str | None) -> Flat
         return None
     if upper_bound is None:
         return zones.get(None)
-    return zones.get(Decimal(str(upper_bound)))
+    key = Decimal(str(upper_bound))
+    zone = zones.get(key)
+    if zone is not None:
+        return zone
+    if key in _NOTICE_AMOUNT_KEYS:
+        return zones.get(_INSTITUTION_NOTICE_AMOUNT)
+    return None
 
 
 def flat_zone_entries() -> tuple[tuple[str, Decimal | None, FlatZone], ...]:
