@@ -783,10 +783,25 @@ def _tail_build_output(text: str) -> str:
 
 
 def _publish_react_dist(staging_dir: Path, dist_dir: Path) -> None:
-    """완성된 staging 디렉터리를 dist 로 한 번에 바꿔 끼웁니다."""
+    """완성된 staging 디렉터리를 dist 로 한 번에 바꿔 끼웁니다.
+
+    dist 가 이미 있으면(부분 빌드 잔여물이나 index.html 없는 상태 포함) 먼저
+    제거한 뒤 교체하므로, 소비자는 언제나 완성된 dist 만 읽는다. staging 과 dist
+    는 같은 부모 디렉터리 아래에 있으므로 os.replace 로 원자적으로 바꿔 끼운다.
+    Windows 에서 다른 프로세스가 dist 파일을 열어 둔 상태면 제거가 일시 실패할
+    수 있으므로 제한 시간 내 재시도한다.
+    """
 
     if dist_dir.exists():
-        shutil.rmtree(dist_dir)
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                shutil.rmtree(dist_dir)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
     os.replace(staging_dir, dist_dir)
 
 
@@ -839,8 +854,10 @@ def ensure_react_dist(
                     "build",
                     "--prefix",
                     str(frontend_dir),
+                    "--",
                     "--outDir",
                     str(staging_dir),
+                    "--emptyOutDir",
                 ],
                 capture_output=True,
                 text=True,

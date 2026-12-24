@@ -51,9 +51,30 @@ with counter.open("a", encoding="utf-8") as handle:
     handle.write(f"{os.getpid()}\\n")
     handle.flush()
 
+# 실제 npm 은 '--' 이전의 모르는 옵션을 "Unknown cli flag" 로 거부하고,
+# '--' 이후만 빌드 도구(vite) 인자로 넘긴다. 가짜 npm 도 같은 규칙을 따른다.
+if "--" in args:
+    npm_args, build_args = args[: args.index("--")], args[args.index("--") + 1 :]
+else:
+    npm_args, build_args = args, []
+
+index = 0
+while index < len(npm_args):
+    argument = npm_args[index]
+    if argument == "--prefix":
+        index += 2
+        continue
+    if argument == "run":
+        index += 1
+        continue
+    if argument.startswith("-"):
+        sys.stderr.write(f"npm error Unknown cli flag: {argument}\\n")
+        sys.exit(1)
+    index += 1
+
 out_dir = None
-if "--outDir" in args:
-    out_dir = Path(args[args.index("--outDir") + 1])
+if "--outDir" in build_args:
+    out_dir = Path(build_args[build_args.index("--outDir") + 1])
 else:
     out_dir = Path.cwd() / "dist"
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -198,6 +219,87 @@ def _terminate(process: subprocess.Popen[str]) -> None:
 def test_conftest_exposes_ensure_react_dist() -> None:
     namespace = _load_dist_helpers()
     assert "ensure_react_dist" in namespace
+
+
+def test_fake_npm_unknown_option_before_double_dash_is_rejected(tmp_path: Path) -> None:
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    staging_dir = tmp_path / "staging"
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+    counter = tmp_path / "build_count.txt"
+    env = os.environ.copy()
+    env["FAKE_NPM_COUNTER"] = str(counter)
+    env["FAKE_NPM_DELAY"] = "0"
+    env["FAKE_NPM_EXIT"] = "0"
+
+    # 고치기 전 명령: '--' 없이 --outDir 가 npm 옵션으로 보여 실제 npm 처럼 실패해야 한다.
+    rejected = subprocess.run(  # noqa: S603 - 고정 인자 목록으로 가짜 npm 동작을 검증합니다
+        [
+            str(npm_bin),
+            "run",
+            "build",
+            "--prefix",
+            str(frontend_dir),
+            "--outDir",
+            str(staging_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert rejected.returncode != 0, rejected.stderr
+    assert "Unknown cli flag: --outDir" in rejected.stderr
+
+    # '--' 구분자를 넣으면 빌드 도구 인자로 전달되어 성공해야 한다.
+    accepted = subprocess.run(  # noqa: S603 - 고정 인자 목록으로 가짜 npm 동작을 검증합니다
+        [
+            str(npm_bin),
+            "run",
+            "build",
+            "--prefix",
+            str(frontend_dir),
+            "--",
+            "--outDir",
+            str(staging_dir),
+            "--emptyOutDir",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    assert (staging_dir / "index.html").read_text(encoding="utf-8") == "<html>final</html>"
+
+
+def test_ensure_react_dist_uses_double_dash_before_build_options(tmp_path: Path) -> None:
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+    counter = tmp_path / "build_count.txt"
+    saved = {
+        key: os.environ.get(key)
+        for key in (
+            "FAKE_NPM_COUNTER",
+            "FAKE_NPM_DELAY",
+            "FAKE_NPM_EXIT",
+        )
+    }
+    os.environ["FAKE_NPM_COUNTER"] = str(counter)
+    os.environ["FAKE_NPM_DELAY"] = "0"
+    os.environ["FAKE_NPM_EXIT"] = "0"
+    try:
+        dist_dir = ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=30)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    assert dist_dir == frontend_dir / "dist"
+    assert (dist_dir / "index.html").read_text(encoding="utf-8") == "<html>final</html>"
+    assert len(counter.read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_parallel_first_build_runs_once_five_rounds(tmp_path: Path) -> None:
