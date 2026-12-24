@@ -2357,7 +2357,8 @@ _LOCAL_SPECIAL_ANNEX_WORK = {
 # 인용 문장이 밝힌 예규·공고·고시 번호입니다. 후보 규칙의 출처에 같은 번호가 있어야
 # 그 판본을 인용한 것으로 봅니다.
 _LOCAL_EDITION_NUMBER = re.compile(
-    r"(예규|공고|고시|부칙)\s*제?\s*(\d{4}\s*-\s*\d{1,5}|\d{1,4})\s*호"
+    r"(예규|공고|고시|부칙)\s*제?\s*"
+    r"(\d{4}\s*호\s*-\s*\d{1,5}|\d{4}\s*-\s*\d{1,5}|\d{1,4})\s*호"
 )
 # 인용 문장이 밝힌 추정가격 상한입니다. 후보 규칙의 가격 구간에 그 상한이 있어야 합니다.
 _LOCAL_STATED_PRICE_UPPER = re.compile(r"추정가격\s*(\d+)\s*억원\s*미만")
@@ -2369,10 +2370,12 @@ _LOCAL_FILE_TITLE = re.compile(r"\[([^\[\]]{2,80})\]")
 
 def _local_edition_numbers(compact: str) -> set[tuple[str, str]]:
     """문장에서 (예규·공고·고시·부칙, 번호) 표기를 모읍니다."""
-    return {
-        (match.group(1), re.sub(r"\s+", "", match.group(2)))
-        for match in _LOCAL_EDITION_NUMBER.finditer(compact)
-    }
+    numbers: set[tuple[str, str]] = set()
+    for match in _LOCAL_EDITION_NUMBER.finditer(compact):
+        number = re.sub(r"\s+", "", match.group(2))
+        number = re.sub(r"^(\d{4})호-(\d{1,5})$", r"\1-\2", number)
+        numbers.add((match.group(1), number))
+    return numbers
 
 
 @lru_cache(maxsize=1)
@@ -2907,6 +2910,10 @@ _LOCAL_CONTEXT_SERVICE_FALLBACKS: dict[str, dict[str, str]] = {
     # 낱말(청소·경비·시설관리)로 단순노무를 고른 공고가 일반용역 별표 1 의 금액 구간을
     # 인용하면 그 별표의 일반용역 규칙을 씁니다.
     "경상남도": {"SIMPLE_LABOR": "GENERAL"},
+    # 전남광주통합특별시와 충청남도는 일반용역·단순노무 행이 따로 없고 시설분야 별표만
+    # 등록되어 있습니다. 두 지역 일반용역 기준을 인용한 공고는 시설분야 별표로 읽습니다.
+    "전남광주통합특별시": {"GENERAL": "FACILITY", "SIMPLE_LABOR": "FACILITY"},
+    "충청남도": {"GENERAL": "FACILITY", "SIMPLE_LABOR": "FACILITY"},
 }
 # 별표 인용 문장에 금액 구간 표기('5억원 미만')가 함께 있으면 특수 분야 별표라도 그
 # 별표가 가리키는 세부유형을 확정할 만큼 구체적입니다. 예: '충청남도 일반용역 적격심사
@@ -5030,6 +5037,10 @@ _REMAINING_RULE_REGIONS = frozenset(
 # 행을 가를 근거가 없습니다. 공고문이 단순노무 행 적용을 직접 밝히면 그 행을, 밝히지
 # 않으면 두 행이 동치이므로 일반용역(단순노무 외) 행을 씁니다(R-G, 2026-12-13 변경).
 _REMAINING_EQUIVALENT_RATE_REGIONS = frozenset({_SEOUL_REGION_NAME, _INCHEON_REGION_NAME})
+# 충청북도도 2억원 미만에서 일반행·단순노무행의 하한율·산식·통과점수가 같습니다. 잔여
+# 규칙이 이미 행을 고른 공고는 그대로 두고, 키를 내지 못한 문서의 동치 밴드 폴백에서만
+# 충청북도를 허용합니다.
+_ROWIMPL_EQUIVALENT_RATE_REGIONS = _REMAINING_EQUIVALENT_RATE_REGIONS | {"충청북도"}
 # 두 행 동치로 일반 행 키를 낼 때 판정 근거에 남기는 표기입니다.
 _REMAINING_EQUIVALENT_BASIS = "두 행 동치"
 # 대전광역시 판본(공고 제2025-9528호)의 별표 6 도 2억원 미만에서 청소·시설물경비·시설물관리
@@ -5049,6 +5060,10 @@ _REMAINING_OTHER_STANDARD = re.compile(r"폐기물\s*처리\s*용역|건설\s*�
 # 않습니다. 같은 문장에 기준 인용이 섞인 경우 시·도 이름 바로 뒤에 인용 표지
 # ('일반용역'·'적격심사'·'세부기준')가 붙은 시·도만 인용 지역으로 셉니다.
 _REMAINING_LOCATION_QUALIFICATION = re.compile(r"소재지|소재한업체|영업구역|입찰참가자격")
+# 문의처·연락처 문맥의 기관명 안 지역명은 발주 기준의 시·도가 아닙니다.
+_REMAINING_CONTACT_CONTEXT = re.compile(r"문의|연락처|전화|팩스|☎")
+# '(광주광역시 예규)' 같은 발행처 괄호 안 지역명은 보조 표기로 봅니다.
+_REMAINING_ISSUER_NOTE = re.compile(r"예규|공고|고시")
 _REMAINING_CITATION_AFTER_REGION = re.compile(r"일반용역|적격심사|세부기준|세부지침")
 _REMAINING_CITATION_AFTER_REGION_WINDOW = 12
 _REMAINING_PRINTED_LWLT = re.compile(r"(\d{2}\.\d{3})\s*%")
@@ -5100,10 +5115,28 @@ def _remaining_rule_region(
                 continue
             if _REMAINING_OTHER_STANDARD.search(sentence) is not None:
                 continue
-            qualification = _REMAINING_LOCATION_QUALIFICATION.search(sentence) is not None
-            for match in _LOCAL_REGION_PATTERN.finditer(sentence):
+            protected = (
+                _REMAINING_LOCATION_QUALIFICATION.search(sentence) is not None
+                or _REMAINING_CONTACT_CONTEXT.search(sentence) is not None
+            )
+            matches = list(_LOCAL_REGION_PATTERN.finditer(sentence))
+            issuer_spans = [
+                note.span()
+                for note in re.finditer(r"\([^)]*\)", sentence)
+                if _REMAINING_ISSUER_NOTE.search(note.group()) is not None
+            ]
+            outside_note = [
+                match
+                for match in matches
+                if not any(start <= match.start() < end for start, end in issuer_spans)
+            ]
+            for match in matches:
+                if outside_note and any(
+                    start <= match.start() < end for start, end in issuer_spans
+                ):
+                    continue
                 if (
-                    qualification
+                    protected
                     and _REMAINING_CITATION_AFTER_REGION.search(
                         sentence[
                             match.end() : match.end() + _REMAINING_CITATION_AFTER_REGION_WINDOW
@@ -5481,11 +5514,16 @@ def _remaining_rule_key(
     matched = [service_type for service_type, values in rates.items() if rate in values]
     if "SIMPLE_LABOR" in matched and _remaining_declares_simple_labor_row(prepared):
         return candidates["SIMPLE_LABOR"], None
+    chungbuk_without_context = (
+        region_name in _ROWIMPL_EQUIVALENT_RATE_REGIONS
+        and region_name not in _REMAINING_EQUIVALENT_RATE_REGIONS
+        and _remaining_context_row(prepared, region_name) is None
+    )
     equivalent_band = (
         band == ("under", _REMAINING_PRICE_THRESHOLDS[0])
         and rates["GENERAL"] == rates["SIMPLE_LABOR"]
         and set(matched) == {"GENERAL", "SIMPLE_LABOR"}
-        and region_name in _REMAINING_EQUIVALENT_RATE_REGIONS
+        and (region_name in _REMAINING_EQUIVALENT_RATE_REGIONS or chungbuk_without_context)
     )
     if equivalent_band:
         # 두 행의 인쇄 하한율·산식·통과점수가 같아 행을 가릴 근거가 없습니다. 단순노무
@@ -5609,6 +5647,11 @@ _ROWIMPL_STANDARD_DOCUMENT_NAME = re.compile(r"세부기준|세부지침|적격�
 # 파일 이름에 '청렴'·'서약'이 붙어도 '공고문'이 함께 있으면 공고문 본문입니다. 문서
 # 종류 표가 청렴을 먼저 읽어 공고문을 청렴서약 문서로 분류한 경우를 되돌립니다.
 _ROWIMPL_NOTICE_NAME = re.compile(r"공고문|공고서|입찰공고")
+# 파일 이름에 '공고' 표지가 없어 첨부로 분류된 공고 본문(용역 공고문)을 되돌립니다.
+_ROWIMPL_SERVICE_NOTICE_NAME = re.compile(r"용역")
+_ROWIMPL_SERVICE_ATTACHMENT_NAME = re.compile(
+    r"과업지시서|시방서|특수조건|산출내역|내역서|도면|서식|확약서|서약서"
+)
 # 공고문이 낙찰자 결정 문장에서 밝힌 낙찰하한율·낙찰하한선 표기입니다.
 _ROWIMPL_DECISION_LWLT = re.compile(r"낙찰하한[율률선]")
 # 조달청 기준 인용 어구입니다. '…세부기준에 따른다'처럼 '따른' 꼴도 인용으로 읽습니다.
@@ -5698,6 +5741,12 @@ def _rowimpl_is_notice_document(file_name: str) -> bool:
     """
     kind = _document_kind(file_name)
     if kind in {DOC_NOTICE, DOC_TASK_SPEC, DOC_RFP, DOC_CONTRACT}:
+        return True
+    if (
+        kind == DOC_OTHER
+        and _ROWIMPL_SERVICE_NOTICE_NAME.search(file_name) is not None
+        and _ROWIMPL_SERVICE_ATTACHMENT_NAME.search(file_name) is None
+    ):
         return True
     return kind == DOC_INTEGRITY and _ROWIMPL_NOTICE_NAME.search(file_name) is not None
 
@@ -6455,7 +6504,7 @@ def _equivalent_band_rule_key(
     if notice_date is None:
         return None
     region_name = _remaining_rule_region(prepared)
-    if region_name not in _REMAINING_EQUIVALENT_RATE_REGIONS:
+    if region_name not in _ROWIMPL_EQUIVALENT_RATE_REGIONS:
         return None
     # 줄인 시·도 표기만 있는 문서와 분야별 적격심사 세부기준(폐기물처리용역 등)을 인용한
     # 문서는 시·도 별표 1 의 일반/단순노무 행 구분이 적용되지 않습니다.
