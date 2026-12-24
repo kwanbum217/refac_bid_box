@@ -217,7 +217,7 @@ dcp run --rm --no-deps worker python3 scripts/sync_model_files.py verify --input
 dcp run --rm --no-deps worker python3 scripts/sync_model_files.py import --input data/model_files_bundle.tar.gz --force
 ```
 
-저장소를 받으면 `data/model_files`에 설명 파일이 이미 들어 있어 `--force` 없이는 중단된다. `--force`는 묶음에 있는 파일을 같은 이름 위에 덮어쓴다. **이미 운영 중인 서버**에서는 실행하기 전에 `data/model_files`를 다른 폴더에 복사해 둔다.
+저장소를 받으면 `data/model_files`에 설명 파일이 이미 들어 있어 `--force` 없이는 중단된다. `--force`는 묶음에 있는 파일을 같은 이름 위에 덮어쓴다. **이미 운영 중인 서버**에서는 실행하기 전에 `data/model_files`, `data/model_backups`, `data/model_metrics`를 다른 폴더에 복사해 둔다(셋 다 덮어쓰기 대상이다).
 
 모델에 운영 키로 서명한다. 모든 서버에서 실행한다.
 
