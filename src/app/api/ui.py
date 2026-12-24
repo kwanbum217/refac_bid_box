@@ -134,6 +134,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ui"])
 
 
+def _llm_model_label() -> str:
+    """화면에 적는 생성 모델 이름입니다. `build_backend` 와 같은 공급자 값을 봅니다."""
+    provider = (settings.LLM_PROVIDER or "ollama").strip().lower()
+    if provider == "gemini":
+        return settings.GEMINI_MODEL
+    if provider in ("openai_compatible", "anthropic"):
+        return settings.LLM_API_MODEL or "모델 미설정"
+    return f"Ollama {settings.OLLAMA_MODEL}"
+
+
 def require_chatbot_ui_access(user: CustomUser | None = Depends(get_current_user)) -> None:
     """CHATBOT_UI_ENABLED 가 False 이면 관리자 외 접근을 404 로 숨깁니다."""
     if settings.CHATBOT_UI_ENABLED or (user is not None and user.is_staff):
@@ -860,10 +870,7 @@ def chat_page(
     # 원본은 모델명과 색인 건수가 하드코딩("Gemini 3.1 Flash-Lite preview", "842K")되어
     # 있었습니다. LLM 백엔드를 Ollama 로 바꾼 이상 그대로 두면 사실과 달라지므로
     # 실제 설정값과 실집계로 연결합니다.
-    if settings.LLM_PROVIDER == "gemini":
-        llm_model_label = settings.GEMINI_MODEL
-    else:
-        llm_model_label = f"Ollama {settings.OLLAMA_MODEL}"
+    llm_model_label = _llm_model_label()
 
     # 색인 문서 수는 서로 다른 공고 수입니다. 같은 공고의 차수 행을 모두 세는
     # 전체 행 수를 쓰면 화면 값이 색인 실체와 어긋납니다.
