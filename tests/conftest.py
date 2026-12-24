@@ -147,6 +147,31 @@ def _acquire_full_suite_slot(config: pytest.Config) -> None:
         config._full_suite_slot = handle
 
 
+_SUITE_SHUFFLE_SEED_ENV = "PYTEST_SUITE_SHUFFLE_SEED"
+
+
+def _resolve_suite_shuffle_seed(config: pytest.Config) -> int | None:
+    """파일 순서를 섞을 씨앗을 환경변수에서 읽고, 무작위 요청이면 구체값을 전파합니다."""
+    raw = os.environ.get(_SUITE_SHUFFLE_SEED_ENV, "").strip()
+    if not raw:
+        config._suite_shuffle_seed = None
+        return None
+    if raw.lower() == "random":
+        seed = int.from_bytes(os.urandom(4), "big")
+        os.environ[_SUITE_SHUFFLE_SEED_ENV] = str(seed)
+    else:
+        try:
+            seed = int(raw)
+        except ValueError as exc:
+            raise pytest.UsageError(
+                f"{_SUITE_SHUFFLE_SEED_ENV} 는 정수 또는 random 이어야 합니다: {raw!r}"
+            ) from exc
+    config._suite_shuffle_seed = seed
+    if isinstance(config, pytest.Config) and not hasattr(config, "workerinput"):
+        print(f"suite_shuffle_seed={seed}", file=sys.stderr, flush=True)
+    return seed
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """전량 시험은 xdist 기본 병렬로, 작은 실행은 직렬로 돌리고 분배는 파일 단위로 고정합니다.
 
@@ -160,6 +185,7 @@ def pytest_configure(config: pytest.Config) -> None:
     모듈 픽스처가 같은 스키마를 경쟁적으로 초기화하고 삭제합니다. 그래서 xdist 병렬
     실행에서는 사용자가 고른 분배 방식과 무관하게 파일 단위 분배(`loadfile`)를 강제합니다.
     """
+    _resolve_suite_shuffle_seed(config)
     _acquire_full_suite_slot(config)
     numprocesses = getattr(config.option, "numprocesses", None)
     if (
@@ -176,6 +202,24 @@ def pytest_configure(config: pytest.Config) -> None:
     if not numprocesses or numprocesses in {"0", 0}:
         return
     config.option.dist = "loadfile"
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    seed = getattr(config, "_suite_shuffle_seed", None)
+    if seed is None:
+        return []
+    return [f"suite_shuffle_seed={seed}"]
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """환경변수 씨앗이 있을 때만 파일 순서를 섞고 파일 내부 순서는 유지합니다."""
+    seed = getattr(config, "_suite_shuffle_seed", None)
+    if seed is None or not items:
+        return
+    file_order = list(dict.fromkeys(str(item.path) for item in items))
+    file_order.sort(key=lambda path: hashlib.sha256(f"{seed}:{path}".encode()).digest())
+    positions = {path: index for index, path in enumerate(file_order)}
+    items.sort(key=lambda item: positions[str(item.path)])
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
