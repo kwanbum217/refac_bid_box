@@ -604,6 +604,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/ci_failure_causes_20261224.md
+  date: '2026-12-24'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/ci_gate_designs_20260927.md
   date: '2026-09-27'
   topic: 품질·CI

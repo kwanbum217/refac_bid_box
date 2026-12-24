@@ -393,16 +393,12 @@ jobs:
       matrix:
         # ubuntu 3.11 은 cross-platform-test-shards 조각 matrix 가 맡습니다.
         # Windows 시험은 .github/workflows/windows-daily.yml 하루 1회 실행으로 분리했습니다.
-        # 나머지 플랫폼은 한 번에 전량 시험을 실행해 커버리지와 파일별 게이트를 측정합니다.
-        os: [macos-latest]
-        python-version: ['3.11']
-        # pyproject 의 requires-python 은 >=3.11,<3.14 입니다. 선언한 상한까지
-        # 실제로 검증하기 위해 배포 플랫폼인 ubuntu 에서 3.12, 3.13 을 함께 돌립니다.
-        include:
-          - os: ubuntu-latest
-            python-version: '3.12'
-          - os: ubuntu-latest
-            python-version: '3.13'
+        # macOS 는 GitHub 장비 부족으로 취소된 작업이 main CI 실패로 이어지지 않도록
+        # .github/workflows/macos-daily.yml 하루 1회 실행으로 분리했습니다.
+        # 여기서는 배포 플랫폼 ubuntu 의 3.12, 3.13 전량 시험을 실행해 커버리지와
+        # 파일별 게이트를 측정합니다.
+        os: [ubuntu-latest]
+        python-version: ['3.12', '3.13']
     env:
       PYTHONUTF8: 1
       # 위 설치 단계는 --no-group lint 로 actionlint-py 를 뺍니다. 그런데 uv run 은
@@ -427,12 +423,6 @@ jobs:
       # 간헐 실패하지 않게 합니다(워크플로 정적 검사는 lint-and-validate 담당).
       - name: Install dependencies
         run: uv sync --no-group lint
-
-      - name: Install macOS OpenMP runtime
-        if: matrix.os == 'macos-latest'
-        env:
-          HOMEBREW_NO_REQUIRE_TAP_TRUST: 1
-        run: brew install libomp
 
       # 데이터 자산(모델 가중치, chroma_db)은 저장소에 없으므로 G1 검증은 로컬 전용입니다.
       # E2E 브라우저 테스트는 전용 독립 Job(e2e-browser-test)에서 집중 검증하므로 본 매트릭스에서는 제외합니다.
