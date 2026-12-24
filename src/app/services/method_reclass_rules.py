@@ -5267,6 +5267,11 @@ _REGISTRATION_STANDARD: contextvars.ContextVar[str | None] = contextvars.Context
 _REGISTRATION_METHOD_NAME: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "method_reclass_registration_method_name", default=None
 )
+# 공고 등록 정보의 낙찰하한율(raw_data.sucsfbidLwltRate)입니다. 조달청 일반용역
+# 시설분야 별표를 추정 배정할 때만 읽고, 주지 않으면 종전 판정과 같습니다.
+_REGISTRATION_LOWER_RATE: contextvars.ContextVar[Decimal | None] = contextvars.ContextVar(
+    "method_reclass_registration_lower_rate", default=None
+)
 
 
 def _estimated_price_band() -> tuple[str, int] | None:
@@ -5534,6 +5539,23 @@ _PPS_FACILITY_PRE_EDITION_RATE = Decimal("87.995")
 _PPS_FACILITY_POST_EDITION_RATE = Decimal("89.995")
 # 등록 정보를 근거로 키를 낼 때 판정 근거에 남기는 표기입니다.
 _REGISTRATION_BASIS = "공고 등록 정보"
+_INFERRED_PPS_FACILITY_RULE_ID = "inferred_pps_facility_rate"
+_INFERRED_PPS_FACILITY_BASIS_PREFIX = "시설분야 추정: "
+_INFERRED_PPS_OTHER_STANDARD = re.compile(
+    r"국토교통부[^.]{0,30}?적격심사"
+    r"|우리\s*(?:사무소|청|기관|공사|공단)[^.]{0,40}?적격심사"
+    r"|시설물\s*청소용역\s*적격심사"
+    r"|지방자치단체[^.]{0,30}?적격심사"
+    r"|지자체[^.]{0,20}?적격심사"
+)
+_INFERRED_DIRECT_LOWEST_PRICE_DECISION = re.compile(
+    r"최저가(?:격)?(?:으로)?입찰(?:서를)?(?:제출)?한자(?:를|가)?낙찰자로(?:결정|선정)"
+)
+_CONDITIONAL_P1_BOILERPLATE = re.compile(
+    r"적격심사기준[」』]?을적용하여낙찰자를결정할경우"
+    r"|적격심사기준[」』]?에의하는경우"
+    r"|적격심사제에의한낙찰자선정시"
+)
 # 첨부 원문이 적용 기준명을 인쇄했는지 보는 표지입니다. 판정 엔진은 기준명 패턴과 인용 어구가
 # 함께 있는 문장을 인용으로 읽으므로(`_standard_matches`, `_collect_document_evidence` 의
 # citations), 등록 정보 경로는 그 인용이 하나도 없고 기준 문서 이름 꼴 표지('세부기준'·
@@ -6856,6 +6878,128 @@ def _registration_pps_facility_key(
     return key
 
 
+def _parse_lower_rate(value: Any) -> Decimal | None:
+    """등록 하한율 문자열을 Decimal 로 파싱하고 빈 값·숫자 아님은 None 으로 둡니다."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip().removesuffix("%").strip()
+    if not text:
+        return None
+    try:
+        return Decimal(text)
+    except ArithmeticError:
+        return None
+
+
+def _inferred_pps_general_standard_declared(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """조달청 일반용역 적격심사 세부기준을 적용한다는 선언이 있는지 봅니다."""
+    for _segment, text in prepared:
+        compact = text.compact
+        if _PPS_TECH_STANDARD.search(compact) is not None:
+            continue
+        for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+            if _pps_boilerplate_citation(compact, match.start(), match.end()):
+                continue
+            before = compact[max(0, match.start() - _PPS_DECLARATION_BEFORE_WINDOW) : match.start()]
+            after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            if _PPS_DECLARATION_BEFORE.search(before) is not None:
+                return True
+            if _PPS_WIDE_CITATION_VERB.search(after) is not None:
+                return True
+    return False
+
+
+def _inferred_pps_other_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """다른 세부유형 별표나 기관 자체 기준 인용, 상충하는 최저가 결정이 있으면 막습니다."""
+    for _segment, text in prepared:
+        compact = text.compact
+        if _PPS_TECH_STANDARD.search(compact) is not None:
+            return True
+        if _INFERRED_PPS_OTHER_STANDARD.search(compact) is not None:
+            return True
+        for match in _TABLE_REF.finditer(compact):
+            if _pps_annex_token(match.group(1)) != "2":
+                return True
+        if (
+            _INFERRED_DIRECT_LOWEST_PRICE_DECISION.search(compact) is not None
+            and re.search(r"적격심사|종합평점|통과점수|평가기준", compact) is None
+        ):
+            return True
+    return False
+
+
+def _inferred_pps_facility_rule_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> tuple[str, str] | None:
+    """조건을 모두 만족할 때만 조달청 시설분야 별표 키를 추정 배정합니다.
+
+    조달청 일반용역 기준 인용, 청소·경비·시설관리 같은 시설분야 업무, 공고일 판
+    시설분야 하한율과 정확히 같은 하한율(원문 또는 등록 정보), 통과 점수 모순 없음,
+    다른 별표나 기관 자체 기준 인용 없음이 모두 확인될 때만 씁니다.
+    """
+    if notice_date is None:
+        return None
+    printed = _remaining_printed_rate(prepared)
+    registered = _REGISTRATION_LOWER_RATE.get()
+    if printed is not None and registered is not None and printed != registered:
+        return None
+    rate = printed if printed is not None else registered
+    if rate is None:
+        return None
+    edition_rate = (
+        _PPS_FACILITY_POST_EDITION_RATE
+        if notice_date >= _PPS_POST_EFFECTIVE_DATE_VALUE
+        else _PPS_FACILITY_PRE_EDITION_RATE
+    )
+    key = _ROWIMPL_PPS_FACILITY_KEYS[edition_rate]
+    if rate != edition_rate or rate != _pps_facility_rule_lwlt_rate(key):
+        return None
+    _technical, simple_work = _local_facility_work_evidence(prepared)
+    if not (_rowimpl_facility_service_evidence(prepared) or simple_work):
+        return None
+    scores = _rowimpl_printed_pass_scores(prepared)
+    if scores and scores != frozenset({Decimal("85")}):
+        return None
+    if not _inferred_pps_general_standard_declared(prepared):
+        return None
+    if _inferred_pps_other_standard_cited(prepared):
+        return None
+    source = "원문" if printed is not None else "공고 등록 정보"
+    score_note = "통과점수 85점 일치" if scores else "통과점수 미인쇄"
+    basis = (
+        f"{_INFERRED_PPS_FACILITY_BASIS_PREFIX}하한율 {rate}%({source}), "
+        f"{score_note}, 다른 기준·별표 인용 없음"
+    )
+    return key, basis
+
+
+def _with_inferred_pps_facility_key(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> ReclassVerdict:
+    """키가 빈 적격심사 확정 판정에만 조건을 모두 만족한 시설분야 추정 키를 붙입니다."""
+    if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+        return verdict
+    inferred = _inferred_pps_facility_rule_key(prepared, notice_date)
+    if inferred is None:
+        return verdict
+    key, basis = inferred
+    return replace(
+        verdict,
+        rule_key=key,
+        rule_id=_INFERRED_PPS_FACILITY_RULE_ID,
+        quote_basis=basis,
+    )
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -6927,7 +7071,14 @@ def _document_rule_key_with_basis(
         # ② 생활폐기물 수집운반용역)을 인쇄해 기준 인용만으로 행을 정할 수 없고, 두 규칙을
         # 인용 전용 표(SEOUL_WASTE_RULES)에 두어 자동 선택 경로가 키를 내지 않습니다. 위의
         # 모든 경로가 키를 내지 못한 문서만 업무명으로 산식을 확정합니다(억지 키 금지).
-        return _seoul_waste_formula_rule_key(prepared), None
+        seoul_key = _seoul_waste_formula_rule_key(prepared)
+        if seoul_key is not None:
+            return seoul_key, None
+        # (9) 조율된 조건을 모두 만족하는 조달청 시설분야 별표 추정 배정입니다.
+        inferred = _inferred_pps_facility_rule_key(prepared, notice_date)
+        if inferred is not None:
+            return inferred
+        return None, None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
     return (refined if refined is not None else key), None
@@ -7051,6 +7202,7 @@ def judge_notice_texts(
     estimated_price: int | None = None,
     registration_standard: str | None = None,
     registration_method_name: str | None = None,
+    registration_lower_rate: str | Decimal | None = None,
 ) -> ReclassVerdict:
     """추출 문단 목록으로 정량평가(적격심사) 배점 기준 안내 여부를 판정합니다.
 
@@ -7073,9 +7225,11 @@ def judge_notice_texts(
     price_token = _ESTIMATED_PRICE.set(estimated_price)
     standard_token = _REGISTRATION_STANDARD.set(registration_standard)
     method_token = _REGISTRATION_METHOD_NAME.set(registration_method_name)
+    lower_rate_token = _REGISTRATION_LOWER_RATE.set(_parse_lower_rate(registration_lower_rate))
     try:
         return _judge_notice_texts_body(segments, notice_date)
     finally:
+        _REGISTRATION_LOWER_RATE.reset(lower_rate_token)
         _REGISTRATION_METHOD_NAME.reset(method_token)
         _REGISTRATION_STANDARD.reset(standard_token)
         _ESTIMATED_PRICE.reset(price_token)
@@ -7111,7 +7265,8 @@ def _judge_notice_texts_body(
             split_key = _split_citation_pps_facility_rule_key(verdict, prepared, notice_date)
             if split_key is not None:
                 verdict = replace(verdict, rule_key=split_key)
-    return _with_institution_registry_key(verdict, prepared, notice_date)
+    verdict = _with_institution_registry_key(verdict, prepared, notice_date)
+    return _with_inferred_pps_facility_key(verdict, prepared, notice_date)
 
 
 def _institution_registry_key(
@@ -7387,6 +7542,24 @@ def _d3_filename_other_method(
     return None
 
 
+def _instruction_conditional_p1(
+    segment: TextSegment,
+    text: _NormalizedText,
+    evidence: _Evidence,
+    facility_work: bool,
+) -> bool:
+    """입찰설명서·유의서의 조건부 적격심사 문형은 강한 양성에서 뺍니다."""
+    if not facility_work or evidence.rule_id != "P1_lock_decision_context":
+        return False
+    if (
+        _document_kind(segment.file_name) not in _NON_EVIDENCE_DOCS
+        and "입찰설명서" not in segment.file_name
+    ):
+        return False
+    snippet = text.compact[max(0, evidence.start - 20) : evidence.end + 20]
+    return _CONDITIONAL_P1_BOILERPLATE.search(snippet) is not None
+
+
 def _collect_document_evidence(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> _DocumentEvidence:
@@ -7423,6 +7596,7 @@ def _collect_document_evidence(
     )
     explicit_criteria_citation = _document_has_explicit_criteria_citation(prepared)
 
+    facility_work = _local_facility_work_evidence(prepared)[1]
     for index, (segment, text) in enumerate(prepared):
         priority = _file_priority(segment.file_name)
         non_evidence = _document_kind(segment.file_name) in _NON_EVIDENCE_DOCS
@@ -7433,6 +7607,7 @@ def _collect_document_evidence(
                 evidence
                 for evidence in _positive_evidence(index, text, priority, segment.text)
                 if evidence.rule_id in _STRONG_DECISION_RULES
+                and not _instruction_conditional_p1(segment, text, evidence, facility_work)
             )
             continue
         negation_hits = [
@@ -7500,7 +7675,11 @@ def _collect_document_evidence(
                     paragraph_match.end(),
                 )
             )
-        segment_positives = _positive_evidence(index, text, priority, segment.text)
+        segment_positives = [
+            evidence
+            for evidence in _positive_evidence(index, text, priority, segment.text)
+            if not _instruction_conditional_p1(segment, text, evidence, facility_work)
+        ]
         if _cost_band_price_only(text.compact, document_cost) or document_low_cost_price_only:
             # 비용구간 표가 가격순위·평가 생략을 지시하면 상위 구간 배점표 인용은
             # 이 공고의 방식이 아닙니다.
@@ -7593,6 +7772,10 @@ def _judge_document(
             quote, quote_basis = _negative_quote(prepared, index, start, end, kind=kind)
         elif verdict == VERDICT_QUALIFICATION:
             key, rule_basis = _document_rule_key_with_basis(prepared, notice_date)
+            if rule_basis is not None and rule_basis.startswith(
+                _INFERRED_PPS_FACILITY_BASIS_PREFIX
+            ):
+                rule_id = _INFERRED_PPS_FACILITY_RULE_ID
         return ReclassVerdict(
             verdict=verdict,
             reason=reason,
@@ -7825,6 +8008,7 @@ def judge_notice_texts_engine(
     estimated_price: int | None = None,
     registration_standard: str | None = None,
     registration_method_name: str | None = None,
+    registration_lower_rate: str | Decimal | None = None,
 ) -> JudgeVerdict:
     """기존 판정 함수를 새 엔진 계약으로 감싸는 어댑터.
 
@@ -7839,6 +8023,7 @@ def judge_notice_texts_engine(
         estimated_price=estimated_price,
         registration_standard=registration_standard,
         registration_method_name=registration_method_name,
+        registration_lower_rate=registration_lower_rate,
     )
     location: dict[str, Any] = {
         "file_name": verdict.file_name,

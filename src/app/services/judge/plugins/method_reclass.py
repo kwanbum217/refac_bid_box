@@ -22,7 +22,7 @@ _PARAGRAPH_NEGATION = re.compile(
     r"(?:공고|입찰|용역|사업|건|계약)?"
     r"(?:에서는|에서|에는|에|은|는|이|가)?"
     r"(?:비대상|미적용|생략|제외대상|제외|대상아님|대상이아님"
-    r"|적용하지않|적용하지아니|실시하지않|시행하지않|없이|없는|없음|미실시|적용되지않|대상이아닌"
+    r"|적용하지않|적용하지아니|실시하지않|시행하지않|하지않|하지아니|없이|없는|없음|미실시|적용되지않|대상이아닌"
     r")"
 )
 
@@ -433,8 +433,12 @@ def _bidder_scope_negation(compact: str, start: int, end: int) -> bool:
     phrase = compact[start:end]
     if "비대상" in phrase or "대상아님" in phrase or "대상이아님" in phrase:
         return False
-    sentence_start = compact.rfind(".", max(0, start - _BIDDER_SCOPE_SEARCH), start) + 1
-    scope = compact[max(sentence_start, start - _BIDDER_SCOPE_WINDOW) : start]
+    search_start = max(0, start - _BIDDER_SCOPE_SEARCH)
+    sentence_start = compact.rfind(".", search_start, start) + 1
+    comma_start = compact.rfind(",", search_start, start) + 1
+    semicolon_start = compact.rfind(";", search_start, start) + 1
+    boundary = max(sentence_start, comma_start, semicolon_start)
+    scope = compact[max(boundary, start - _BIDDER_SCOPE_WINDOW) : start]
     return _BIDDER_SCOPE_CONTEXT.search(scope) is not None
 
 
