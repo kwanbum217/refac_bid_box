@@ -1,6 +1,7 @@
 # Windows 전량 시험 하루 1회 실행.
 # 2026-12-22 방침: Windows 시험은 병합 조건이 아닙니다. schedule 과 workflow_dispatch
 # 로만 돌리고, ubuntu 조각·누락 대조·커버리지 기준은 .github/workflows/ci.yml 이 담당합니다.
+# 2026-12-24: macOS 전량 시험은 macos-daily.yml, 날짜 전진 시험은 clock-forward-daily.yml 이 맡습니다.
 name: Windows Daily Full Suite
 
 on:

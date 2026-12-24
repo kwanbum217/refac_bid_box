@@ -1,14 +1,15 @@
 # 전량 시험 8조각 도구와 공식 CI 적용
 
 > **작성일**: 2026-12-22
-> **수정일**: 2026-12-22
-> **상태**: 공식 `ci.yml` 적용 (ubuntu 3.11 전량 시험 조각화), Windows 시험은 `windows-daily.yml` 하루 1회
-> **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), [`windows-daily.yml`](../../.github/workflows/windows-daily.yml)
+> **수정일**: 2026-12-24
+> **상태**: 공식 `ci.yml` 적용 (ubuntu 3.11 전량 시험 조각화, ubuntu 3.12/3.13 전량 시험), Windows 시험은 `windows-daily.yml`, macOS·날짜 전진 시험은 각각 `macos-daily.yml`·`clock-forward-daily.yml` 하루 1회
+> **워크플로**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), [`windows-daily.yml`](../../.github/workflows/windows-daily.yml), [`macos-daily.yml`](../../.github/workflows/macos-daily.yml), [`clock-forward-daily.yml`](../../.github/workflows/clock-forward-daily.yml)
 > **스크립트**: [`scripts/ci_shard_tests.py`](../../scripts/ci_shard_tests.py), [`scripts/orca_test_scope.py`](../../scripts/orca_test_scope.py)
 > **가중치**: [`scripts/ci_shard_weights.json`](../../scripts/ci_shard_weights.json)
 > **분류 목록**: [`config/orca_test_scope.json`](../../config/orca_test_scope.json)
 > **회귀 시험**: [`tests/test_ci_shard_tests_20261222.py`](../../tests/test_ci_shard_tests_20261222.py),
 > [`tests/test_ci_shards_official_20261222.py`](../../tests/test_ci_shards_official_20261222.py),
+> [`tests/test_ci_macos_daily_20261224.py`](../../tests/test_ci_macos_daily_20261224.py),
 > [`tests/test_orca_test_scope_20261222.py`](../../tests/test_orca_test_scope_20261222.py)
 
 ---
@@ -45,6 +46,8 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 | 동시성 | `concurrency.group: ci-${{ github.workflow }}-${{ github.ref }}` |
 | 취소 규칙 | `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` — 같은 브랜치의 이전 실행만 취소하고 main 실행은 취소하지 않음 |
 | Windows | 별도 워크플로 `windows-daily.yml` 이 `schedule`(매일 00:00 KST, 15:00 UTC)과 `workflow_dispatch` 로만 실행. `ci.yml` 에는 Windows 행렬이 없음 |
+| macOS | 별도 워크플로 `macos-daily.yml` 이 `schedule`(매일 01:00 KST, 16:00 UTC)과 `workflow_dispatch` 로만 실행. `ci.yml` 에는 `macos-latest` 행렬이 없음 |
+| 날짜 전진 | 별도 워크플로 `clock-forward-daily.yml` 이 `schedule`(매일 03:30 KST, 18:30 UTC)과 `workflow_dispatch` 로만 실행. UTC 시계를 30일 앞당겨 전량 시험을 실행 |
 
 외부 action 은 모두 커밋 해시로 고정합니다. `actions/download-artifact` 는 코디네이터
 승인(2026-12-22)을 받아 `v4.3.0` 커밋 해시를 씁니다.
@@ -86,9 +89,13 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 
 ### 3.2 유지되는 `cross-platform-test`
 
-`cross-platform-test` 작업은 `macos-latest`(3.11)와 `ubuntu-latest`(3.12, 3.13)을
-그대로 전량 실행하며 기존 `Run pytest (SQLite in-memory with coverage)`,
-`--cov-fail-under=80`, 파일별 커버리지 게이트를 유지합니다.
+`ci.yml` 의 `cross-platform-test` 작업은 `ubuntu-latest`(3.12, 3.13)만 전량 실행하며
+기존 `Run pytest (SQLite in-memory with coverage)`, `--cov-fail-under=80`, 파일별
+커버리지 게이트를 유지합니다. ubuntu 3.11 전량 시험과 누락 대조는
+`cross-platform-test-shards` 와 `cross-platform-test-verify` 가 담당하고,
+`lint-and-validate`, `supply-chain`, `pytest-warning-budget`, `e2e-browser-test`,
+`docker-build`, `mysql-ngram-integration`, `g1-schema-signature` 는 모두 병합 조건으로
+남습니다.
 
 ### 3.3 `windows-daily.yml` 의 Windows 조각
 
@@ -98,7 +105,40 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 조각 계획·결과 JSON·누락 대조·합산 커버리지 80%·파일별 커버리지 게이트 명령은
 `ci.yml` 과 같고, `continue-on-error` 로 실패를 무시하지 않습니다.
 
-### 3.4 `full` 8조각 계획
+### 3.4 `macos-daily.yml` 과 `clock-forward-daily.yml`
+
+`.github/workflows/macos-daily.yml` 은 기존 `ci.yml` 의 macOS 전량 시험 단계를
+빠짐없이 옮긴 `cross-platform-test`(`macos-latest` × python 3.11) 작업입니다.
+`brew install libomp` 단계, ubuntu 3.11 전량 시험과 같은 `Run pytest (SQLite
+in-memory with coverage)`, `--cov-fail-under=80`, 파일별 커버리지 게이트를 그대로
+가지며 `continue-on-error` 는 없습니다. macOS 장비 미배정으로 취소된 작업은 실패로
+기록되지만 병합 조건은 아닙니다.
+
+`.github/workflows/clock-forward-daily.yml` 은 ubuntu 러너에서 의존성을 설치한 뒤
+apt 패키지 `faketime` 을 설치하고, `faketime --exclude-monotonic -f '+30d'` 로
+UTC 벽시계만 30일 앞당겨 `uv run pytest tests/ -q -m 'not data_assets'
+--ignore=tests/e2e` 전량 시험을 실행합니다. 단조 시계는 `--exclude-monotonic` 과
+`FAKETIME_DONT_FAKE_MONOTONIC=1` 로 바꾸지 않습니다. Ubuntu 24.04 의 libfaketime
+0.9.10 은 단조 시계를 보존해도 `clock_nanosleep(TIMER_ABSTIME)` 에서 음수 시각을
+넘겨 Python `time.sleep` 을 `EINVAL` 로 실패시키므로, 워크플로가 상대 대기
+`select` 로 `time.sleep` 만 우회하는 `sitecustomize.py` 를 `RUNNER_TEMP` 에 만들어
+`PYTHONPATH` 앞에 둡니다. 새 Python 라이브러리는 추가하지 않습니다.
+
+로컬 Docker 검증(2026-12-24, Ubuntu 24.04 arm64, Python 3.11)에서
+`faketime --exclude-monotonic -f '+30d'` 의 이동은 `2592000`초였고
+`time.sleep(0.050)` 는 약 `0.050`초, 단조 경과는 5초 미만이었습니다. 같은 컨테이너의
+전량 시험은 `16096 passed, 105 skipped, 2 xfailed, 32 failed`(종료 코드 1)였으며,
+`.git` 메타데이터가 없는 복사본이라 생긴 git 의존 실패와 `faketime` 과 `os.utime`
+파일 시각의 상호작용이 섞여 있습니다. 날짜 전진 작업은 이 실패를 숨기지 않고 미래
+깨짐 신호로 보고합니다.
+
+macOS 일일 시험과 날짜 전진 시험은 **자동 재시도하지 않습니다.** GitHub Actions 는
+"러너를 배정받지 못해 취소된 작업"만 골라 같은 워크플로 안에서 재실행하는 공식
+기능을 제공하지 않습니다. `gh run rerun --failed` 는 시험 실패 작업까지 함께
+재실행하므로 "시험 실패는 재시도하지 않는다"는 요구와 충돌해 넣지 않았습니다.
+수동으로는 `gh run rerun <id> --job <macos-job-id>` 처럼 작업을 지정할 수 있습니다.
+
+### 3.5 `full` 8조각 계획
 
 | 조각 | 실행 내용 | 비고 |
 | --- | --- | --- |
@@ -138,7 +178,7 @@ main CI 의 Windows 작업은 전량 시험과 개별 재실행이 겹쳐 26분 
 
 ---
 
-## 5. 병합 조건과 Windows 시험
+## 5. 병합 조건과 Windows·macOS 시험
 
 **병합 게이트의 정본은 로컬 전량 시험(`scripts/premerge_full_suite_gate.py`)입니다.**
 Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
@@ -148,10 +188,18 @@ Windows 에서 자주 깨지는 `scripts/orca_*` 도구 시험
 `windows-daily.yml` 실행으로 잡습니다.
 
 - `ci.yml`(ubuntu 조각, 누락 대조, 커버리지 기준)은 작업 브랜치 푸시마다 병합 전에 돕니다.
-- `windows-daily.yml` 은 하루 한 번 `schedule` 과 `workflow_dispatch` 로만 돌고 병합 조건이
-  아닙니다. `scripts/ci_main_status_gate.py` 는 main 의 `ci.yml` 결과만 보고
-  `windows-daily.yml` 실패로 기능 병합을 막지 않습니다.
-- Windows 회귀가 의심되면 브랜치를 지정해 `windows-daily.yml` 을 수동 실행하거나 로컬
+- `windows-daily.yml`, `macos-daily.yml`, `clock-forward-daily.yml` 은 하루 한 번
+  `schedule` 과 `workflow_dispatch` 로만 돌고 병합 조건이 아닙니다.
+  `scripts/ci_main_status_gate.py` 의 `NON_GATING_WORKFLOWS` 와 설명에 세 워크플로를
+  명시했고, 이 스크립트는 main 의 `ci.yml` 결과만 봅니다. 세 워크플로 실패로 기능 병합을
+  막지 않습니다.
+- `ci.yml` 의 main 실행이 `failure` 여도 실제 `failure` 작업이 없고 `cancelled` 작업만
+  있으면 `scripts/ci_main_status_gate.py` 는 시험 실패로 세지 않고 통과하며, 통과 출력에
+  취소 작업 이름과 마지막 성공 이후 시간을 밝힙니다. `failure` 작업이 하나라도 있거나
+  실행 결과 조회(`gh run list`)로 CI 복구·24시간 경과를 확인했는데 `gh run view` 실패,
+  JSON 해석 실패, 작업 목록이 비어 있으면 막습니다. `gh run list` 자체가 불가능한 오프라인
+  판정은 기존처럼 통과합니다.
+- Windows·macOS 회귀가 의심되면 브랜치를 지정해 각 일일 워크플로를 수동 실행하거나 로컬
   전량 시험으로 확인합니다.
 - 로컬 전량 시험은 조율 도구 시험만 골라 빼고 실행할 수 있으며, 자세한 조건과 기록 구분은
   10장을 따릅니다. GitHub CI 의 ubuntu 조각은 계속 전량 시험을 실행합니다.
@@ -217,7 +265,8 @@ uv run python scripts/ci_shard_tests.py verify \
 
 # 관련 회귀 시험
 uv run pytest tests/test_ci_shard_tests_20261222.py tests/test_ci_shards_official_20261222.py \
-  tests/test_full_suite_slot_20261222.py tests/test_premerge_full_suite_gate.py -q
+  tests/test_ci_macos_daily_20261224.py tests/test_full_suite_slot_20261222.py \
+  tests/test_premerge_full_suite_gate.py -q
 ```
 
 ---
@@ -229,8 +278,17 @@ uv run pytest tests/test_ci_shard_tests_20261222.py tests/test_ci_shards_officia
   합산·검증 작업에서 지금과 같은 기준으로 판정합니다.
 - GitHub 증거 수용 경로는 설계와 부정 시험만 준비되어 있고 기본 꺼짐입니다. 실제 활성화는
   브랜치 병합과 조각 CI 통과 뒤 별도 과업으로 진행합니다.
-- Windows 시험은 하루 1회 `windows-daily.yml` 이므로 작업 브랜치 푸시 CI 의 병합 조건이
-  아닙니다. 병합 전 판정은 로컬 전량 시험이 정본입니다.
+- Windows·macOS 시험과 날짜 전진 시험은 각각 하루 1회 일일 워크플로이므로 작업 브랜치
+  푸시 CI 의 병합 조건이 아닙니다. 병합 전 판정은 로컬 전량 시험이 정본입니다.
+- GitHub Actions 의 공식 기능만으로 "장비 미배정 취소 작업만" 재시도하는 방법은 없어
+  넣지 않았습니다(3.4절).
+- orca 커버리지 게이트 목록 누락은 `tests/test_ci_macos_daily_20261224.py` 가
+  `ci.yml`·`windows-daily.yml`·`macos-daily.yml` 목록이 같은지, 목록의 시험 파일이
+  존재하는지, `tests/test_gate13_*.py` 가 모두 들어 있는지 로컬 전량 시험에서 검사합니다.
+  모든 시험 파일을 모듈 import 여부로 자동 분류하는 규칙은 기존 시험 다수가 커버리지
+  목록 밖에서 같은 모듈을 간접 호출해 오탐이 커지고 연결 근거가 불확실하므로 넣지
+  않았습니다. 새 게이트 시험을 목록에 넣을 때는 파일명 규칙이나 명시 목록을 함께
+  갱신해야 합니다.
 - 실제 소요 시간과 누락 여부는 브랜치를 푸시한 뒤 Actions 실행 시간과 verify 작업 요약으로
   판단합니다.
 
