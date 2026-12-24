@@ -139,19 +139,20 @@ ls -l data/feature_store/dataset_Servc.parquet
 - **설정**: `ML_RETRAIN_MIN_AVAILABLE_MEMORY_MB` (기본 5000MB, `0` 이면 확인하지 않음).
 - **실측 근거**: 리눅스 운영 이미지 실측(실데이터 948,725행, 각 1회)에서 DB 적재 단계 최고 3,039MB(464초, 끝난 뒤 1,075MB), 학습 단계 최고 3,664MB(운영 하이퍼파라미터, 5폴드, 200초)였습니다. 두 단계는 따로 잰 값이며 한 프로세스로 이어서 잰 값이 아닙니다. 학습 최고값에 약 1.3GB 여유를 더해 5000MB 를 기준으로 삼았습니다. 실행 도중 다른 작업이 메모리를 쓰면 부족할 수 있고, 가드가 시작할 때 한 번만 확인하는 한계가 있습니다. 2026-12-24 04:16 강제 종료 이력과 07:00 가용 4,082MB 로 건너뛴 사례를 거쳐 이 기준으로 낮췄습니다.
 - **기준**: 리눅스 `/proc/meminfo` 의 `MemAvailable`(MB 내림)이 필요량보다 **적을 때만** 건너뜁니다. 정확히 같으면 진행합니다. `/proc/meminfo` 를 읽을 수 없는 환경(macOS, Windows)에서는 막지 않고 경고 로그만 남깁니다.
-- **기록과 알림**: 데이터셋을 만들지 않고 `retrain_logs.status = 'skipped_memory'` 와 `metrics_summary`(`reason='insufficient_memory'`, `available_memory_mb`, `required_memory_mb`, `category`)를 남긴 뒤 `notify_retrain_skipped_low_memory` 로 가용량·필요량을 알립니다. 결과 dict 는 `status='skipped'` 와 사유·가용량·필요량을 반환하며 예외를 올리지 않으므로 arq 가 재시도하지 않습니다. `TRAINED_RETRAIN_STATUSES` 에 없으므로 최근 재학습으로 세지 않습니다.
+- **기록과 알림**: 데이터셋을 만들지 않고 `retrain_logs.status = 'skipped_memory'` 와 `metrics_summary`(`reason='insufficient_memory'`, `available_memory_mb`, `required_memory_mb`, `category`, `worker_rss_mb`, `mem_total_mb`, `anon_pages_mb`, `cached_mb`, `swap_free_mb`)를 남긴 뒤 `notify_retrain_skipped_low_memory` 로 가용량·필요량을 알립니다. worker 상주 메모리(`worker_rss_mb`)는 드리프트 감지 알림에 함께 싣고 주간·수동 재학습 알림 문구는 그대로 둡니다. worker 상주 메모리는 `/proc/self/status` 의 `VmRSS`, 나머지 진단값은 `/proc/meminfo` 에서 읽으며, 읽지 못하면 `None` 이고 재학습 진행을 막지 않습니다. 결과 dict 는 `status='skipped'` 와 사유·가용량·필요량·worker 상주 메모리를 반환하며 예외를 올리지 않으므로 arq 가 자동 재시도하지 않습니다. 드리프트 재학습만 아래 4.2 의 별도 재시도 규칙을 씁니다. `TRAINED_RETRAIN_STATUSES` 에 없으므로 최근 재학습으로 세지 않습니다.
 
 ### 4.2 드리프트 감지 재학습 요청
 
 - **설정**: `ML_DRIFT_AUTO_RETRAIN_ENABLED` (기본 `false`), `ML_DRIFT_AUTO_RETRAIN_MIN_INTERVAL_DAYS` (기본 3일). 주간 재학습 주기(7일)보다 짧은 3일 간격이므로 주간 재학습 뒤 4일 지점에 드리프트가 감지되면 다음 주를 기다리지 않고 요청합니다.
 - **동작**: `_run_drift_monitor` 가 `DRIFT_DETECTED` 를 기록·알림한 뒤 `_request_drift_retrain` 으로 `drift_retrain_task` 를 큐에 한 번 요청합니다. 결과에는 `retrain_request` 가 포함됩니다.
-- **대상과 간격**: 재학습 대상 카테고리(`ML_WEEKLY_RETRAIN_CATEGORIES`, 비우면 전체)만 요청하며, `trigger_source != 'drift_monitor'` 이고 실제 학습까지 끝난 판정(`TRAINED_RETRAIN_STATUSES`)인 최근 재학습 기록이 간격 안에 있으면 `recent_retrain` 으로 건너뜁니다. 건너뜀(`skipped_freshness`, `skipped_memory`)·실패(`failed`) 기록은 최근 재학습으로 세지 않습니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과 고정 arq job id 로 막습니다.
-- **선점 공유**: `drift_retrain_task` 는 요청 시점과 실행 시점 모두 간격을 재확인하고 `run_retrain_category_fanout` 을 통해 주간 재학습과 같은 `WEEKLY_RETRAIN_CLAIM_KEY` 를 사용하므로 주간 크론과 겹치지 않습니다. 매일 `DRIFT_DETECTED` 가 나와도 간격 안에는 추가 재학습을 요청하지 않습니다.
+- **대상과 간격**: 재학습 대상 카테고리(`ML_WEEKLY_RETRAIN_CATEGORIES`, 비우면 전체)만 요청하며, `trigger_source != 'drift_monitor'` 이고 실제 학습까지 끝난 판정(`TRAINED_RETRAIN_STATUSES`)인 최근 재학습 기록이 간격 안에 있으면 `recent_retrain` 으로 건너뜁니다. 건너뜀(`skipped_freshness`, `skipped_memory`)·실패(`failed`) 기록은 최근 재학습으로 세지 않습니다. 같은 날 같은 카테고리 중복 요청은 Redis 표식과 고정 arq job id 로 막습니다. Redis 표식 TTL 은 20시간(`DRIFT_RETRAIN_REQUEST_DEDUPE_TTL_SECONDS = 20 * 60 * 60`)입니다. 24시간이면 전날 04:00:10.8 에 만든 표식이 다음 날 04:00:09 요청을 막으므로, 같은 날 두 번째 요청만 막고 다음 날 요청은 막지 않도록 20시간으로 둡니다.
+- **메모리 부족 재시도**: `drift_retrain_task` 의 fan-out 결과에서 `categories[카테고리]` 의 `status='skipped'`, `reason='insufficient_memory'` 인 카테고리만 60분 뒤 같은 카테고리로 다시 큐에 넣습니다. 재시도 횟수는 작업 인자 `retry_count`(최초 0)로 넘기고 회차마다 다른 arq job id(`drift-retrain-request:<카테고리>:retry:<회차>`)를 쓰며, 하루 최대 3회 재시도(회차 1~3) 뒤 멈춥니다. 표식은 재시도에 적용하지 않습니다. 다른 사유의 건너뜀(`skipped_freshness`, `recent_retrain`, `already_running` 등), 성공, 실패는 재시도하지 않습니다. 큐 적재 실패나 arq job id 거절은 경고 로그만 남기고 원래 fan-out 결과를 돌려줍니다. 메모리로 건너뛴 드리프트 알림에는 다음 시도 예정 시각(또는 회차 3의 마지막 시도였음)을 한 줄로 덧붙이며, 주간·수동 재학습 알림에는 이 재시도 문구를 넣지 않습니다.
+- **선점 공유**: `drift_retrain_task` 는 요청 시점과 실행 시점 모두 간격을 재확인하고 `run_retrain_category_fanout` 을 통해 주간 재학습과 같은 `WEEKLY_RETRAIN_CLAIM_KEY` 를 사용하므로 주간 크론과 겹치지 않습니다. 매일 `DRIFT_DETECTED` 가 나와도 간격 안에는 추가 재학습을 요청하지 않습니다. 재시도 실행도 같은 선점 키와 `heavy_task_guard` 를 쓰므로 같은 날 두 번 학습을 끝내지 않습니다.
 
 ### 4.3 검증
 
 ```bash
-uv run pytest tests/test_ml_retrain_freshness_20261222.py -q
+uv run pytest tests/test_ml_retrain_freshness_20261222.py tests/test_drift_retrain_retry_20261224.py -q
 ```
 
 ---
