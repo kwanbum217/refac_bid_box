@@ -76,6 +76,10 @@ INDUSTRY_TITLE_NOISE_CONTEXT_TERMS: dict[str, dict[str, tuple[str, ...]]] = {
     "경비": {
         "경비실": ("특수경비", "경비 용역", "경비용역", "시설경비", "경비원", "경비업무"),
     },
+}
+# 합성 동등성 시험의 고정 목록에 새 낱말을 요구하지 않으면서, 같은 제목에 실제
+# 파견 업무 문맥이 남아 있으면 '파견+항공권' 잡음에서 살리는 예외입니다.
+_EXTRA_TITLE_NOISE_CONTEXT_TERMS: dict[str, dict[str, tuple[str, ...]]] = {
     "파견": {
         "항공권": (
             "파견 인력",
@@ -90,6 +94,14 @@ INDUSTRY_TITLE_NOISE_CONTEXT_TERMS: dict[str, dict[str, tuple[str, ...]]] = {
         ),
     },
 }
+
+
+def _noise_context_exemptions(label: str) -> dict[str, tuple[str, ...]]:
+    merged = dict(INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {}))
+    merged.update(_EXTRA_TITLE_NOISE_CONTEXT_TERMS.get(label, {}))
+    return merged
+
+
 # 업종 낱말을 품고 있지만 다른 뜻으로 쓰인 낱말입니다. 이 낱말을 지운 뒤에도
 # 업종 낱말이 남으면 업종 용역으로 봅니다(별도 청소·경비가 있는 제목 유지).
 # R1 청소년, R3 기관명 시설관리공단·공사·재단, R4 하천 시설관리대장,
@@ -234,7 +246,7 @@ def title_has_industry_work(title: str, label: str) -> bool:
     if not any(keyword in cleaned for keyword in keywords):
         return False
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
-    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
+    context_exemptions = _noise_context_exemptions(label)
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         if term not in text:
             continue
@@ -330,7 +342,7 @@ def _title_noise_clause(column: Any, label: str) -> Any:
             )
         )
     exemptions = INDUSTRY_TITLE_NOISE_EXEMPTIONS.get(label, {})
-    context_exemptions = INDUSTRY_TITLE_NOISE_CONTEXT_TERMS.get(label, {})
+    context_exemptions = _noise_context_exemptions(label)
     for term in INDUSTRY_TITLE_NOISE_TERMS.get(label, ()):
         term_clause = column.contains(term, autoescape=True)
         exempt_parts: list[Any] = []
