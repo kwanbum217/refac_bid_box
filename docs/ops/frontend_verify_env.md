@@ -83,7 +83,7 @@ React Router를 쓰지 않으므로 직행 URL은 진입점 `/` 하나뿐입니�
 
 `tests/e2e/conftest.py` 의 `react_spa_url` 픽스처는 `ensure_react_dist` 로 `frontend/dist/index.html` 을 확보합니다. 이미 만들어진 dist 가 있으면 그대로 쓰고, 없으면 `frontend/.cache/react_dist_build.lock` 파일 잠금으로 한 프로세스만 `npm run build --prefix <프런트> -- --outDir <임시 폴더> --emptyOutDir` 을 수행합니다(`--` 뒤 인자는 vite 에 그대로 전달). 나머지 프로세스는 잠금이 해제될 때까지 기다렸다가 같은 dist 를 재사용하므로, 브라우저 시험을 병렬로 처음 돌릴 때 여러 프로세스가 동시에 dist 를 만들어 실패하던 문제가 사라집니다.
 
-빌드는 `frontend/.cache/react-dist-build-<pid>-<타임스탬프>/` 임시 폴더에서 만든 뒤 완성되는 순간에만 `dist` 로 바꿔 끼우므로, 빌드 도중에 강제 종료되거나 실패해도 다음 실행이 다시 만들어 깨진 dist 를 읽지 않습니다. `npm` 이 없거나 `frontend/node_modules` 가 없으면 건너뛰고, 그 외 빌드 실패는 오류 출력 끝부분과 함께 실패로 끝납니다(건너뛰거나 자동 재시도하지 않습니다). 제한 시간은 기본 120초이며 `E2E_REACT_DIST_BUILD_TIMEOUT` 환경변수로 바꿀 수 있습니다.
+빌드는 `frontend/.cache/react-dist-build-<pid>-<타임스탬프>/` 임시 폴더에서 만든 뒤 완성되는 순간에만 `dist` 로 바꿔 끼우므로, 빌드 도중에 강제 종료되거나 실패해도 다음 실행이 다시 만들어 깨진 dist 를 읽지 않습니다. 기존 `dist` 에 `index.html` 이 없으면 불완전한 디렉터리를 제거하고 다시 빌드합니다. 제한 시간 초과 때는 표준 출력과 오류 출력을 UTF-8(`errors="replace"`)로 복구해 오류 끝부분을 보여주며, 자식 빌드 프로세스는 `subprocess.run` 이 종료합니다. `npm` 이 없거나 `frontend/node_modules` 가 없으면 건너뛰고, 그 외 빌드 실패는 오류 출력 끝부분과 함께 실패로 끝납니다(건너뛰거나 자동 재시도하지 않습니다). 제한 시간은 기본 120초이며 `E2E_REACT_DIST_BUILD_TIMEOUT` 환경변수로 바꿀 수 있습니다.
 
 ### 2.2 SSR 화면 (`src/app/api/ui.py`)
 

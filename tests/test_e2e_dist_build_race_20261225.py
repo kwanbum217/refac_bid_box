@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,10 @@ else:
     out_dir = Path.cwd() / "dist"
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "index.html").write_text("<html>partial</html>", encoding="utf-8")
+
+# 시간 초과 시 안내문에 들어갈 부분 출력.
+sys.stdout.write("fake npm partial output\\n")
+sys.stdout.flush()
 
 delay = float(os.environ.get("FAKE_NPM_DELAY", "0"))
 if delay > 0:
@@ -463,3 +469,78 @@ def test_dead_builder_releases_lock_and_next_run_rebuilds(
     dist_dir = ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=10)
     assert (dist_dir / "index.html").read_text(encoding="utf-8") == "<html>final</html>"
     assert len(counter.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_build_timeout_decodes_partial_output_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    error_type = _require(namespace, "ReactDistBuildError")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+    counter = tmp_path / "build_count.txt"
+    monkeypatch.setenv("FAKE_NPM_COUNTER", str(counter))
+    monkeypatch.setenv("FAKE_NPM_DELAY", "30")
+    monkeypatch.setenv("FAKE_NPM_EXIT", "0")
+
+    with pytest.raises(error_type) as excinfo:
+        ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=0.5)
+
+    assert "fake npm partial output" in str(excinfo.value)
+    assert not (frontend_dir / "dist" / "index.html").exists()
+    assert list((frontend_dir / ".cache").glob("react-dist-build-*")) == []
+
+
+def test_existing_dist_without_index_is_rebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    dist_dir = frontend_dir / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "stale.js").write_text("partial", encoding="utf-8")
+    counter = tmp_path / "build_count.txt"
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+    monkeypatch.setenv("FAKE_NPM_COUNTER", str(counter))
+    monkeypatch.setenv("FAKE_NPM_EXIT", "0")
+    monkeypatch.delenv("FAKE_NPM_DELAY", raising=False)
+
+    result = ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=30)
+
+    assert result == dist_dir
+    assert (dist_dir / "index.html").read_text(encoding="utf-8") == "<html>final</html>"
+    assert not (dist_dir / "stale.js").exists()
+    assert len(counter.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_real_npm_forwards_build_options(tmp_path: Path) -> None:
+    npm_bin = shutil.which("npm")
+    if npm_bin is None:
+        raise unittest.SkipTest("npm 이 없어 실제 npm 인자 전달을 확인할 수 없습니다.")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    (frontend_dir / "package.json").write_text(
+        '{"name":"npm-args-probe","version":"1.0.0","scripts":{"build":"node build-probe.js"}}',
+        encoding="utf-8",
+    )
+    (frontend_dir / "build-probe.js").write_text(
+        "const fs = require('node:fs');\n"
+        "const path = require('node:path');\n"
+        "const args = process.argv.slice(2);\n"
+        "const output = args[args.indexOf('--outDir') + 1];\n"
+        "fs.mkdirSync(output, { recursive: true });\n"
+        "fs.writeFileSync(path.join(output, 'index.html'), JSON.stringify(args));\n",
+        encoding="utf-8",
+    )
+
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    dist_dir = ensure(frontend_dir, npm_bin=npm_bin, timeout_seconds=30)
+
+    forwarded = json.loads((dist_dir / "index.html").read_text(encoding="utf-8"))
+    assert "--outDir" in forwarded
+    assert "--emptyOutDir" in forwarded

@@ -874,7 +874,13 @@ def ensure_react_dist(
         except ReactDistBuildError:
             raise
         except subprocess.TimeoutExpired as exc:
-            combined = (exc.stdout or "") + (exc.stderr or "")
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            combined = stdout + stderr
             raise ReactDistBuildError(
                 f"React SPA dist 빌드가 제한 시간({timeout:g}초)을 넘겼습니다. 출력 끝:\n"
                 f"{_tail_build_output(combined)}"
