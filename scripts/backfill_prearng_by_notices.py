@@ -84,9 +84,15 @@ def _supports_deferred_kwargs(func: Any) -> bool:
         parameters = inspect.signature(func).parameters
     except (TypeError, ValueError):
         return False
-    return "deferred_out" in parameters or any(
+    if "deferred_out" in parameters:
+        return True
+    has_var_keyword = any(
         parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
     )
+    has_var_positional = any(
+        parameter.kind is inspect.Parameter.VAR_POSITIONAL for parameter in parameters.values()
+    )
+    return has_var_keyword and not has_var_positional
 
 
 def build_parser() -> argparse.ArgumentParser:
