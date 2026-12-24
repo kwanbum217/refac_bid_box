@@ -3,7 +3,7 @@
 > **작성일**: 2026-12-25
 > **상태**: 필수
 > **관련 문서**: [`docs/ops/production_compose_runbook.md`](production_compose_runbook.md), [`docs/ops/backup_recovery_runbook.md`](backup_recovery_runbook.md), [`docs/ops/backup_least_privilege.md`](backup_least_privilege.md), [`docs/ops/production_rollout_checklist_20260916.md`](production_rollout_checklist_20260916.md), [`docs/ops/text_store.md`](text_store.md)
-> **감사 증거**: `.orca/evidence/audit_linux/audit_linux_deploy_20261225.md`(저장소에 커밋되지 않는 로컬 파일)
+> **측정 근거**: 이 문서의 용량과 메모리는 2026-12-25 개발 서버(macOS, Docker)에서 잰 값이다. 리눅스 서버에서 잰 값이 아니며 원본 기록은 저장소에 없다. 배포한 뒤 `docker system df -v`와 `docker stats --no-stream`으로 다시 잰다
 > **대상**: 처음 보는 사람이 새 리눅스 서버에 서비스를 올리고, 기존 데이터를 이관하고, 필요하면 되돌릴 수 있게 쓴다.
 > **규칙**: 이 문서의 모든 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용한다. 비밀 값(비밀번호·API 키·웹훅 URL)은 서버 관리자만 알고, 문서·로그·이메일에 기록하지 않는다. `.env.prod`는 커밋하지 않는다(`.gitignore`의 `.env.*` 패턴이 차단).
 > **4대 핵심 업종 우선**: 파견·경비·위생관리·유료직업소개 공고 수집·예측 대상. 그 밖 업종은 `industry_scope` 게이트 후 사용자 승인을 받는다.
@@ -26,9 +26,9 @@ dcp() { docker compose -f docker-compose.prod.yml --env-file .env.prod "$@"; }
 
 ## 사전 준비
 
-### 1단계: 서버 사양 확인(감사 보고서 측정값 기준)
+### 1단계: 서버 사양 확인
 
-감사 보고서 실측: MySQL 볼륨 약 52GB + Meilisearch 인덱스 약 24GB ≈ 76GB(named volume). 이미지와 빌드 캐시, 7세대 백업 스냅샷, OOM 여유를 더하면 새 서버 디스크는 **최소 100GB, 권장 200GB** 이상이 필요하다. 메모리는 앱+DB+워커+Meilisearch+Redis 실측 합계 약 6.9GiB에 관측 스택과 OOM 여유를 더해 **최소 16GB, 권장 32GB** 이상이다(앱 실측 4.13GiB 등 측정값과 관측 스택 추가분의 추정치를 구분한다).
+개발 서버의 데이터는 MySQL 볼륨 약 52GB와 Meilisearch 인덱스 약 24GB를 합쳐 약 76GB다. 이미지와 빌드 캐시, 7세대 백업 스냅샷, OOM 여유를 더하면 새 서버 디스크는 **최소 100GB, 권장 200GB** 이상이 필요하다. 메모리는 앱+DB+워커+Meilisearch+Redis 실측 합계 약 6.9GiB에 관측 스택과 OOM 여유를 더해 **최소 16GB, 권장 32GB** 이상이다(앱 실측 4.13GiB 등 측정값과 관측 스택 추가분의 추정치를 구분한다).
 
 ```bash
 python3 scripts/check_prod_env.py --resources-only --cpu x86_64,aarch64
@@ -82,7 +82,9 @@ cp .env.prod.example .env.prod
 uv run python scripts/render_alertmanager_secret.py --env-file .env.prod
 ```
 
-`.env.prod`의 `ALERTMANAGER_SLACK_WEBHOOK_URL`과 `ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL`을 읽어 `docker/secrets/alertmanager_slack_url`과 `docker/secrets/alertmanager_slack_warning_url`을 생성한다. 사전 점검 도구는 웹훅 값 여부와 무관하게 두 파일이 존재하는지 점검한다. 비밀 파일 내용은 화면에 출력하거나 셸 이력에 남기지 않는다.
+`.env.prod`의 `ALERTMANAGER_SLACK_WEBHOOK_URL`과 `ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL`을 읽어 `docker/secrets/alertmanager_slack_url`과 `docker/secrets/alertmanager_slack_warning_url`을 생성한다. `ALERTMANAGER_SLACK_WEBHOOK_URL`은 **반드시 채운다.** 비어 있으면 이 명령은 안내만 하고 성공으로 끝나지만 파일이 만들어지지 않아 7단계 점검에서 실패하고, Alertmanager도 정상으로 뜨지 않는다. `ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL`은 비워 두면 앞의 주소를 함께 쓴다.
+
+성공 확인: `ls -l docker/secrets`에 두 파일이 보인다. 비밀 파일 내용은 화면에 출력하거나 셸 이력에 남기지 않는다.
 
 ### 7단계: 구성 검사
 

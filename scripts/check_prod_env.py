@@ -52,7 +52,7 @@ MIN_SECRET_KEY_LEN = 32
 # 이 주소가 값에 포함되어 있으면 개발 환경 잔여로 간주합니다.
 DEV_HOST_HINTS = ("localhost", "127.0.0.1")
 
-# 감사 보고서 측정값 기준: named volume(MySQL 약 52GB + Meilisearch 약 24GB),
+# 2026-12-25 개발 서버 측정값 기준: named volume(MySQL 약 52GB + Meilisearch 약 24GB),
 # 7세대 백업, 이미지·빌드 캐시, OOM 여유를 고려한 최소 사양.
 DEFAULT_MIN_DISK_GB = 100
 DEFAULT_MIN_MEMORY_GB = 16
@@ -141,7 +141,11 @@ def check_secret_files(values: dict[str, str], project_root: Path, findings: lis
 
     secret_dir = project_root / "docker" / "secrets"
     if not (secret_dir / ALERTMANAGER_CRITICAL_FILE).is_file():
-        findings.append(f"알림 비밀 파일이 없습니다: {ALERTMANAGER_CRITICAL_FILE}")
+        findings.append(
+            f"알림 비밀 파일이 없습니다: {ALERTMANAGER_CRITICAL_FILE}"
+            " (ALERTMANAGER_SLACK_WEBHOOK_URL 을 채우고"
+            " scripts/render_alertmanager_secret.py 를 실행하십시오)"
+        )
     if not (secret_dir / ALERTMANAGER_WARNING_FILE).is_file():
         findings.append(f"알림 비밀 파일이 없습니다: {ALERTMANAGER_WARNING_FILE}")
 

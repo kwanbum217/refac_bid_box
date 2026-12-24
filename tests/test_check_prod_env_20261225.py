@@ -317,3 +317,22 @@ def test_인증서_폴더가_볼륨_이름처럼_보이면_실패(tmp_path: Path
         tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": "deploy/certs"}, monkeypatch
     )
     assert any("TLS_CERT_DIR" in finding and "볼륨" in finding for finding in findings)
+
+
+def test_웹훅을_비우고_렌더하면_점검이_채울_값을_알려준다(tmp_path: Path, monkeypatch):
+    from scripts import render_alertmanager_secret as render
+
+    for name in ("ALERTMANAGER_SLACK_WEBHOOK_URL", "ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL"):
+        monkeypatch.delenv(name, raising=False)
+    values = {**REQUIRED_DUMMY, "ALERTMANAGER_SLACK_WEBHOOK_URL": ""}
+    secret_file = tmp_path / "rendered" / "alertmanager_slack_url"
+    secret_file.parent.mkdir()
+    assert render.render_alertmanager_secret(_write_env(tmp_path, values), secret_file) is False
+    assert not secret_file.exists()
+    findings = _run_checks(tmp_path, values, monkeypatch, with_secret_file=False)
+    assert any("ALERTMANAGER_SLACK_WEBHOOK_URL" in item for item in findings)
+
+
+def test_환경_예시는_웹훅을_필수로_안내한다():
+    example = ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert "\nALERTMANAGER_SLACK_WEBHOOK_URL=\n" in example
