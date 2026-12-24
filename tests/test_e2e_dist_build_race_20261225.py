@@ -566,3 +566,32 @@ def test_real_npm_forwards_build_options(tmp_path: Path) -> None:
     forwarded = json.loads((dist_dir / "index.html").read_text(encoding="utf-8"))
     assert "--outDir" in forwarded
     assert "--emptyOutDir" in forwarded
+
+
+def test_waiter_outlasts_a_build_that_ends_just_before_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """기다리는 시간은 빌드 제한 시간보다 길어야 합니다."""
+    namespace = _load_dist_helpers()
+    ensure = _require(namespace, "ensure_react_dist")
+    frontend_dir = tmp_path / "frontend"
+    (frontend_dir / "node_modules").mkdir(parents=True)
+    npm_bin = _make_fake_npm(tmp_path / "bin")
+    limits: dict[str, float] = {}
+
+    @contextlib.contextmanager
+    def lock(_path: Path, seconds: float):
+        limits["wait"] = seconds
+        yield
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        limits["build"] = kwargs["timeout"]
+        out_dir = Path(argv[argv.index("--outDir") + 1])
+        (out_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setitem(ensure.__globals__, "_react_dist_build_lock", lock)
+    monkeypatch.setattr(subprocess, "run", run)
+    ensure(frontend_dir, npm_bin=str(npm_bin), timeout_seconds=10)
+    assert limits["build"] == 10
+    assert limits["wait"] >= limits["build"] * 2

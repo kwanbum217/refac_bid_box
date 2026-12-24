@@ -689,7 +689,7 @@ class _SPAProxyHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(str(exc).encode())
 
 
-DEFAULT_REACT_DIST_BUILD_TIMEOUT_SECONDS = 120.0
+DEFAULT_REACT_DIST_BUILD_TIMEOUT_SECONDS = 300.0
 REACT_DIST_BUILD_TIMEOUT_ENV_VAR = "E2E_REACT_DIST_BUILD_TIMEOUT"
 _DIST_BUILD_LOCK_POLL_SECONDS = 0.05
 _DIST_BUILD_OUTPUT_TAIL_CHARS = 2000
@@ -836,7 +836,9 @@ def ensure_react_dist(
     timeout = _resolve_react_dist_build_timeout(timeout_seconds)
     lock_path = frontend_dir / ".cache" / "react_dist_build.lock"
 
-    with _react_dist_build_lock(lock_path, timeout):
+    # 기다리는 쪽이 만드는 쪽과 같은 시간만 기다리면, 빌드가 제한 시간 직전에
+    # 성공해도 먼저 포기합니다. 교체 시간까지 넉넉히 두 배를 기다립니다.
+    with _react_dist_build_lock(lock_path, timeout * 2):
         if (dist_dir / "index.html").exists():
             return dist_dir
 
