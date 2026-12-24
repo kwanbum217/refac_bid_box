@@ -222,7 +222,7 @@ def test_bid_ntce_dt_feeds_time_features():
     """A10: 공고일시가 있으면 레짐·월 특징이 요청 시각이 아니라 그 시각 기준이다."""
     base = {"presumed_price": 100000000, "base_price": 110000000, "category_code": "Thng"}
 
-    without_dt = build_feature_dict(dict(base), None)
+    without_dt = build_feature_dict({**base, "bid_clse_dt": "2026-12-15T10:00:00"}, None)
     with_dt = build_feature_dict({**base, "bid_ntce_dt": "2024-01-02T10:00:00"}, None)
 
     assert without_dt["is_post_regime_shift"] == 1.0

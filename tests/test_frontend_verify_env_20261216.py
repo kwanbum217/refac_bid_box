@@ -622,3 +622,240 @@ def test_ops_doc_corrects_inline_env_history_guidance() -> None:
     assert "셸 기록" in text
     assert "read -s" in text
     assert "비공개 파일" in text
+
+
+# ---------------------------------------------------------------------------
+# (f) 병렬(xdist) 결과 파일·0건 실패·요약 불일치
+# ---------------------------------------------------------------------------
+
+
+def _run_xdist_runner(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pytest_output: str,
+    pytest_returncode: int,
+    report_journeys: list[dict[str, str]] | None = None,
+) -> tuple[int, dict, list[list[str]]]:
+    from scripts.frontend_verify import run_frontend_verify, run_process
+
+    calls: list[list[str]] = []
+
+    def fake_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        cmd_list = list(cmd)
+        calls.append(cmd_list)
+        if "pytest" in cmd_list:
+            if report_journeys is not None and "--frontend-verify-report" in cmd_list:
+                report_index = cmd_list.index("--frontend-verify-report") + 1
+                report_path = Path(cmd_list[report_index])
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(
+                    json.dumps({"journeys": report_journeys}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            return subprocess.CompletedProcess(
+                cmd_list, pytest_returncode, stdout=pytest_output, stderr=""
+            )
+        return run_process(cmd_list)
+
+    monkeypatch.chdir(repo)
+    exit_code, evidence, _ = run_frontend_verify(
+        evidence_path=repo / ".orca" / "evidence" / "frontend_verify.json",
+        record=False,
+        runner=fake_runner,
+    )
+    return exit_code, evidence, calls
+
+
+def test_parse_journey_outcomes_handles_xdist_verbose_lines() -> None:
+    from scripts.frontend_verify import parse_journey_outcomes
+
+    output = (
+        "[gw0] [ 50%] PASSED tests/e2e/test_react_spa.py::test_dashboard\n"
+        "[gw1] [100%] FAILED tests/e2e/test_core4_journey.py::test_journey\n"
+    )
+
+    journeys = parse_journey_outcomes(output)
+
+    assert journeys == [
+        {"nodeid": "tests/e2e/test_react_spa.py::test_dashboard", "outcome": "passed"},
+        {"nodeid": "tests/e2e/test_core4_journey.py::test_journey", "outcome": "failed"},
+    ]
+
+
+def test_serial_and_xdist_outputs_record_the_same_journeys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serial = (
+        "tests/e2e/test_core4_journey.py::test_journey PASSED [ 50%]\n"
+        "tests/e2e/test_react_spa.py::test_dashboard PASSED [100%]\n"
+        "====== 2 passed in 1.20s ======\n"
+    )
+    xdist = (
+        "[gw1] [ 50%] PASSED tests/e2e/test_react_spa.py::test_dashboard\n"
+        "[gw0] [ 50%] PASSED tests/e2e/test_core4_journey.py::test_journey\n"
+        "====== 2 passed in 1.20s ======\n"
+    )
+
+    serial_root = tmp_path / "serial"
+    serial_root.mkdir()
+    xdist_root = tmp_path / "xdist"
+    xdist_root.mkdir()
+    serial_exit, serial_evidence, _ = _run_xdist_runner(
+        _init_repo(serial_root),
+        monkeypatch,
+        pytest_output=serial,
+        pytest_returncode=0,
+    )
+    xdist_exit, xdist_evidence, _ = _run_xdist_runner(
+        _init_repo(xdist_root),
+        monkeypatch,
+        pytest_output=xdist,
+        pytest_returncode=0,
+    )
+
+    assert serial_exit == 0
+    assert xdist_exit == 0
+    assert xdist_evidence["journeys"] == serial_evidence["journeys"]
+    assert xdist_evidence["counts"] == {"passed": 2, "failed": 0, "skipped": 0, "other": 0}
+
+
+def test_runner_prefers_pytest_report_file_over_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exit_code, evidence, _ = _run_xdist_runner(
+        _init_repo(tmp_path),
+        monkeypatch,
+        pytest_output="====== 1 passed in 0.10s ======\n",
+        pytest_returncode=0,
+        report_journeys=[
+            {
+                "nodeid": "tests/e2e/test_react_spa.py::test_dashboard",
+                "outcome": "passed",
+            }
+        ],
+    )
+
+    assert exit_code == 0
+    assert evidence["journeys"] == [
+        {
+            "nodeid": "tests/e2e/test_react_spa.py::test_dashboard",
+            "outcome": "passed",
+        }
+    ]
+
+
+def test_runner_fails_when_zero_journeys_despite_zero_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exit_code, evidence, _ = _run_xdist_runner(
+        _init_repo(tmp_path),
+        monkeypatch,
+        pytest_output="no tests ran in 0.01s\n",
+        pytest_returncode=0,
+    )
+
+    assert exit_code != 0
+    assert evidence["journeys"] == []
+    assert evidence["exit_code"] != 0
+
+
+def test_runner_fails_when_results_do_not_match_pytest_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = (
+        "tests/e2e/test_core4_journey.py::test_journey PASSED [ 50%]\n"
+        "tests/e2e/test_react_spa.py::test_dashboard PASSED [100%]\n"
+        "====== 1 passed in 0.12s ======\n"
+    )
+
+    exit_code, evidence, _ = _run_xdist_runner(
+        _init_repo(tmp_path),
+        monkeypatch,
+        pytest_output=output,
+        pytest_returncode=0,
+    )
+
+    assert exit_code != 0
+    assert evidence["exit_code"] != 0
+
+
+def test_runner_fails_on_collection_error_even_with_zero_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = (
+        "ERROR collecting tests/e2e/test_react_spa.py\n"
+        "ImportError: cannot import name 'broken'\n"
+        "====== 1 error in 0.12s ======\n"
+    )
+
+    exit_code, evidence, _ = _run_xdist_runner(
+        _init_repo(tmp_path),
+        monkeypatch,
+        pytest_output=output,
+        pytest_returncode=0,
+    )
+
+    assert exit_code != 0
+    assert evidence["journeys"] == []
+    assert evidence["exit_code"] != 0
+
+
+def test_runner_fails_when_any_journey_failed_despite_zero_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = (
+        "tests/e2e/test_core4_journey.py::test_journey PASSED [ 50%]\n"
+        "tests/e2e/test_react_spa.py::test_dashboard FAILED [100%]\n"
+        "====== 1 passed, 1 failed in 0.20s ======\n"
+    )
+
+    exit_code, evidence, _ = _run_xdist_runner(
+        _init_repo(tmp_path),
+        monkeypatch,
+        pytest_output=output,
+        pytest_returncode=0,
+    )
+
+    assert exit_code != 0
+    assert evidence["exit_code"] != 0
+    assert evidence["counts"]["failed"] == 1
+
+
+def test_runner_shows_action_before_pytest_when_frontend_dependencies_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.frontend_verify import main
+
+    repo = _init_repo(tmp_path)
+    (repo / "frontend").mkdir()
+    (repo / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        cmd_list = list(cmd)
+        calls.append(cmd_list)
+        if "pytest" in cmd_list:
+            return subprocess.CompletedProcess(
+                cmd_list,
+                0,
+                stdout="tests/e2e/test_react_spa.py::test_dashboard PASSED [100%]\n",
+                stderr="",
+            )
+        return subprocess.run(  # noqa: S603 - 고정 git 인자 목록을 실행합니다
+            cmd_list, capture_output=True, text=True, check=False
+        )
+
+    monkeypatch.chdir(repo)
+    exit_code = main(
+        ["--evidence-path", str(repo / ".orca" / "evidence" / "frontend_verify.json")],
+        runner=fake_runner,
+    )
+    output = capsys.readouterr()
+
+    assert exit_code != 0
+    assert "npm --prefix frontend ci" in output.out + output.err
+    assert not any("pytest" in call for call in calls)

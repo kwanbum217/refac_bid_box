@@ -43,6 +43,15 @@ NOTICE_NO = "R26BK00000001"
 QUOTA_TEXT = "이번 달 심층 리포트 사용량을 모두 사용했습니다"
 
 
+@pytest.fixture(autouse=True)
+def _freeze_copilot_credit_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """운영 기본 시계를 NOW 로 고정해 달력 월 경계에 시험이 좌우되지 않게 합니다."""
+    from src.app.services.copilot import credits, entitlements
+
+    monkeypatch.setattr(entitlements, "utcnow", lambda: NOW)
+    monkeypatch.setattr(credits, "utcnow", lambda: NOW)
+
+
 def _pdf_path(pk: int) -> str:
     return f"/bids/{pk}/report.pdf"
 

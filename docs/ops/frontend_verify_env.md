@@ -1,8 +1,8 @@
 # 프런트 검증 환경: 시드 계정·직행 링크·증거 게이트 (frontend_verify_env)
 
 > **작성일**: 2026-12-16
-> **수정일**: 2026-12-20
-> **버전**: v1.0.0
+> **수정일**: 2026-12-25
+> **버전**: v1.1.0
 > **단일 진실 원천(SSOT)**: 본 문서는 에이전트가 사람 개입 없이 화면을 확인할 때 쓰는 검증용 시드 계정 절차, 주요 화면 직행 링크 표, 정량평가 원자료 확인 절차의 정본입니다. 실행 순서는 [`frontend-verify` 스킬](../../.agents/skills/frontend-verify/SKILL.md)을 따릅니다.
 
 ---
@@ -111,7 +111,9 @@ React Router를 쓰지 않으므로 직행 URL은 진입점 `/` 하나뿐입니�
 
 | 항목 | 정본 | 규칙 |
 | --- | --- | --- |
-| 브라우저 여정 실행기 | `scripts/frontend_verify.py` | `tests/e2e` 의 여정 전체를 한 번만 실행합니다. 새 여정 파일은 자동으로 포함됩니다. 재시도하지 않으며 결과를 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 스키마로 남깁니다. |
+| 브라우저 여정 실행기 | `scripts/frontend_verify.py` | `tests/e2e` 의 여정 전체를 한 번만 실행합니다. 새 여정 파일은 자동으로 포함됩니다. 재시도하지 않으며 결과를 `.orca/evidence/frontend_verify.json`에 `FRONTEND_VERIFY_V1` 스키마로 남깁니다. 직렬 실행과 `pytest-xdist` 병렬 실행 모두 같은 여정 목록과 결과를 기록합니다. |
+| 결과 수집 | `scripts/frontend_verify.py` | 실행기가 pytest 플러그인(`-p scripts.frontend_verify`)으로 여정별 `nodeid`·`outcome`을 임시 JSON 결과 파일에 기록하게 하고 그 파일을 정본으로 읽습니다. xdist worker 결과는 컨트롤러가 모아 기록합니다. 결과 파일이 없을 때만 `-v` 출력(직렬·`[gwN]` 병렬 줄 포함)을 보조로 읽습니다. |
+| 시작 전 점검 | `scripts/frontend_verify.py` | `frontend/package.json` 은 있는데 `frontend/node_modules` 가 없으면 pytest 를 시작하기 전에 `npm --prefix frontend ci` 를 먼저 실행하라고 안내하고 종료 코드 1로 끝냅니다. React 여정 5건이 건너뛰어진 채 병합 게이트에서 막히는 일을 막습니다. |
 | 증거 필드 | `scripts/frontend_verify.py` | `commit`, `tree`, `worktree_clean`, `executed_at`, 여정별 `nodeid`·`outcome`, `failure_screenshots`, `exit_code` |
 | 공통 증거 공유 | `scripts/frontend_verify.py --record` | `git rev-parse --git-common-dir` 기준 `.cache/frontend_verify_evidence.json`에도 같은 증거를 씁니다. 여러 워크트리의 main 병합 게이트가 같은 파일을 봅니다. |
 | 병합 게이트 | `scripts/premerge_frontend_verify_gate.py` | `main` 대상에서 `MERGE_HEAD`가 있으면 commit source가 `merge`가 아니거나 누락돼도(예: `git commit -m`으로 병합 마무리) 병합으로 보고 검사합니다. 화면 경로(`frontend/`, `src/app/templates/`, `src/app/static/`, `src/app/api/ui.py`, `src/app/main.py`)가 바뀌면 공통 증거의 `tree`가 `MERGE_HEAD`의 tree와 정확히 같고 `exit_code`가 0이며 `worktree_clean`이 `true`이고 `journeys`가 비어 있지 않으며 모든 여정 `outcome`이 `passed`일 때만 통과합니다. 증거 없음·tree 불일치·비정상 종료·dirty 트리·빈 여정·`passed`가 아닌 여정은 거부합니다. `MERGE_HEAD`가 없는 일반 커밋은 즉시 통과합니다. |
@@ -131,7 +133,8 @@ uv run python scripts/frontend_verify.py --record
 | --- | --- |
 | 스크린샷 저장 위치 | 실패한 여정마다 `test-results/{안전화한 테스트 이름}.png` 전체 페이지 스크린샷과 `test-results/{안전화한 테스트 이름}_trace.zip` 트레이스 |
 | 성공 판정 | 대상 여정이 모두 `passed`이고 `exit_code`가 0이며 `worktree_clean`이 `true` |
-| 실패 판정 | `failed` 또는 `error` 여정이 하나라도 있거나, `exit_code`가 0이 아니거나, `journeys`가 비어 있음(Chromium 부재로 실행 불가한 경우도 실패) |
+| 실패 판정 | `failed` 또는 `error` 여정이 하나라도 있거나, `exit_code`가 0이 아니거나, `journeys`가 비어 있음(pytest 종료 코드가 0이어도 0건이면 실패, Chromium 부재로 실행 불가한 경우도 실패) |
+| 결과 수 불일치 | `ERROR collecting` 같은 수집 오류가 있거나, 기록한 여정 수가 pytest 마지막 요약의 결과 수와 다르면 `exit_code`를 0이 아닌 값으로 기록 |
 | 재시도 규칙 | 실패한 여정을 다시 실행해 통과로 바꾸지 않음. 실패 `outcome`과 스크린샷 경로를 증거에 그대로 기록 |
 
 ### 3.2 빌더 완료 조건과 리뷰어 확인

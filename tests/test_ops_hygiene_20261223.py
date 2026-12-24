@@ -57,8 +57,11 @@ def test_evidence_counts_split_skipped_from_failed() -> None:
     assert evidence["counts"] == {"passed": 1, "failed": 1, "skipped": 1, "other": 1}
 
 
-def test_main_reports_skipped_separately_with_reason(tmp_path: Path, capsys) -> None:
+def test_main_reports_skipped_separately_with_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     frontend_verify = _load_frontend_verify()
+    monkeypatch.chdir(tmp_path)
     pytest_output = (
         "tests/e2e/test_react_spa.py::test_ok PASSED [ 50%]\n"
         "tests/e2e/test_react_spa.py::test_slow SKIPPED (Playwright 브라우저 없음) [100%]\n"

@@ -11,6 +11,7 @@ import contextvars
 import hashlib
 import logging
 import re
+import sys
 import threading
 import time
 import unicodedata
@@ -24,6 +25,7 @@ from sqlalchemy import Integer, Numeric, and_, case, cast, event, exists, func, 
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, aliased
 
+from src.app.core import config as app_config
 from src.app.core.cache import cache
 from src.app.core.config import settings
 from src.app.models.bids import (
@@ -73,6 +75,111 @@ _record_lock = threading.Lock()
 _reserved_segment_label: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "structured_reserved_segment_label", default=None
 )
+_execution_limit_override: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "structured_execution_limit_override", default=None
+)
+_warmup_limit_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "structured_warmup_limit_mode", default=False
+)
+QUERY_TIME_LIMIT_HINT = "질의 실행 시간 상한을 넘어 조회를 중단했습니다. 기간이나 업종 등 조건을 더 좁혀 다시 질문해 주세요."
+
+
+class QueryTimeLimitExceeded(RuntimeError):
+    """MySQL 실행 시간 상한(MAX_EXECUTION_TIME)에 걸린 조회입니다."""
+
+    def __init__(self, limit_ms: int | None = None) -> None:
+        self.limit_ms = limit_ms
+        super().__init__(f"query execution time limit exceeded ({limit_ms} ms)")
+
+
+def _configured_query_limit_ms(warmup: bool = False) -> int:
+    if warmup:
+        return int(getattr(app_config, "RAG_STATS_WARM_MAX_EXECUTION_TIME_MS", 300000))
+    return int(getattr(app_config, "RAG_STATS_QUERY_MAX_EXECUTION_TIME_MS", 5000))
+
+
+def _active_query_limit_ms() -> int:
+    override = _execution_limit_override.get()
+    if override is not None:
+        return int(override)
+    return _configured_query_limit_ms(_warmup_limit_mode.get())
+
+
+def _is_mysql_session(db: Any) -> bool:
+    try:
+        dialect = db.get_bind().dialect
+        return getattr(dialect, "name", "") == "mysql"
+    except Exception:
+        return False
+
+
+def _is_query_timeout_error(exc: BaseException) -> bool:
+    orig = getattr(exc, "orig", exc)
+    args = getattr(orig, "args", ())
+    if args and isinstance(args[0], int) and args[0] in (3024, 1317, 1969):
+        return True
+    text = str(orig).lower()
+    return (
+        "maximum statement execution time" in text
+        or "max_statement_time" in text
+        or "query execution was interrupted" in text
+    )
+
+
+def _execute_limited(db: Any, stmt: Any, *, limit_ms: int | None = None):
+    limit = _active_query_limit_ms() if limit_ms is None else int(limit_ms)
+    exec_stmt = stmt
+    if _is_mysql_session(db) and limit > 0 and hasattr(stmt, "prefix_with"):
+        exec_stmt = stmt.prefix_with(f"/*+ MAX_EXECUTION_TIME({limit}) */")
+    try:
+        return db.execute(exec_stmt)
+    except Exception as exc:
+        if _is_query_timeout_error(exc):
+            raise QueryTimeLimitExceeded(limit) from exc
+        raise
+
+
+def _scalar_limited(db: Any, stmt: Any, *, limit_ms: int | None = None):
+    if not _is_mysql_session(db):
+        try:
+            return db.scalar(stmt)
+        except Exception as exc:
+            if _is_query_timeout_error(exc):
+                raise QueryTimeLimitExceeded(limit_ms or _active_query_limit_ms()) from exc
+            raise
+    return _execute_limited(db, stmt, limit_ms=limit_ms).scalar()
+
+
+def _called_from_warmup_task() -> bool:
+    frame: Any
+    try:
+        frame = sys._getframe(1)
+    except ValueError:
+        return False
+    for _ in range(16):
+        if frame is None:
+            break
+        code = frame.f_code
+        if code.co_name in {"warm_rag_region_stats", "warm_rag_stats"} or (
+            "rag_stats_warm" in code.co_filename
+        ):
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _execution_limit_scope(warmup: bool = False, limit_ms: int | None = None):
+    @contextmanager
+    def _scope():
+        override_token = _execution_limit_override.set(limit_ms)
+        warmup_token = _warmup_limit_mode.set(warmup)
+        try:
+            yield
+        finally:
+            _execution_limit_override.reset(override_token)
+            _warmup_limit_mode.reset(warmup_token)
+
+    return _scope()
 
 
 def _latency_enabled() -> bool:
@@ -805,9 +912,21 @@ def _announcement_aggregate_scope(plan: RetrievalPlan):
     특정 차수·종류 자체를 물었으므로 범위를 걸지 않습니다. 공고 목록 표본도
     조건에 맞는 행을 그대로 보여 주는 경로라 이 범위를 쓰지 않습니다.
     """
-    if _announcement_scope_exempt(plan):
-        return _identity_statement
-    return _apply_latest_announcement_scope
+    scope = (
+        _identity_statement
+        if _announcement_scope_exempt(plan)
+        else _apply_latest_announcement_scope
+    )
+    filters = plan.filters or {}
+    if not _needs_announcement_close_index_hint(filters):
+        return scope
+
+    def _scope_with_close_index(stmt):
+        return scope(stmt).with_hint(
+            BidAnnouncement, ANNOUNCEMENT_CLOSE_INDEX_HINT, dialect_name="mysql"
+        )
+
+    return _scope_with_close_index
 
 
 def _quarter_announcement_scope(plan: RetrievalPlan):
@@ -818,9 +937,21 @@ def _quarter_announcement_scope(plan: RetrievalPlan):
     집계하므로, 행마다 집계 함수를 다시 계산하는 형태가 콜드 지연의 대부분을
     차지했습니다. 다른 집계 경로는 종전 문장을 그대로 씁니다.
     """
-    if _announcement_scope_exempt(plan):
-        return _identity_statement
-    return _apply_latest_announcement_anti_join
+    scope = (
+        _identity_statement
+        if _announcement_scope_exempt(plan)
+        else _apply_latest_announcement_anti_join
+    )
+    filters = plan.filters or {}
+    if not _needs_announcement_close_index_hint(filters):
+        return scope
+
+    def _quarter_scope_with_close_index(stmt):
+        return scope(stmt).with_hint(
+            BidAnnouncement, ANNOUNCEMENT_CLOSE_INDEX_HINT, dialect_name="mysql"
+        )
+
+    return _quarter_scope_with_close_index
 
 
 def _announcement_conditions(
@@ -883,7 +1014,10 @@ def _announcement_conditions(
         conditions.append(_announcement_award_method_condition(award_method))
     if outcome == OPENG_STATUS_FAILED:
         conditions.append(_final_round_void_condition())
-    conditions.extend(_close_conditions(filters))
+    close_conditions = _close_conditions(filters)
+    if close_conditions and not category and _needs_announcement_close_index_hint(filters):
+        conditions.append(BidAnnouncement.category.in_(tuple(CATEGORY_LABELS)))
+    conditions.extend(close_conditions)
     conditions.extend(_amount_conditions(filters, ANNOUNCEMENT_AMOUNT_COLUMNS))
     # 최댓값·최솟값 질문은 금액이 NULL 인 행을 순위에서 제외합니다. 정렬만으로는
     # NULL 이 섞일 수 있고, 값 하나를 묻는 답에 빈 금액이 1위가 되면 안 됩니다.
@@ -988,6 +1122,15 @@ def _announcement_limit(plan: RetrievalPlan) -> int:
 # 이미 좁히므로 그때는 힌트를 주지 않습니다.
 RESULT_DATE_INDEX_HINT = "FORCE INDEX (ix_bid_results_dt_cat)"
 ANNOUNCEMENT_DATE_INDEX_HINT = "FORCE INDEX (ix_bid_ann_dt_cat)"
+# 마감일 창만 있고 공고일·기관·분류 조건이 없으면 옵티마이저가 선두 열이 없는
+# 마감일 범위를 못 타고 전수 스캔한다(2026-12-25 감사: 위생관리 마감 임박
+# 기관 순위 991초, 5,663,499행). 분류 IN(기존 색인 선두 열)과 함께 이 색인을
+# 강제하면 같은 결과를 0.46초에 얻는다.
+ANNOUNCEMENT_CLOSE_INDEX_HINT = "FORCE INDEX (ix_bid_ann_cat_clse)"
+# 날짜 없이 업종어만 걸린 낙찰 집계는 공고명을 담은 기존 색인을 타야 한다.
+# 3.5M 행을 테이블 스캔하는 대신 공고명을 커버하는 색인을 훑으면 22.6초가
+# 1.47초로 줄고 결과 건수·순서는 같다.
+RESULT_TITLE_INDEX_HINT = "FORCE INDEX (ix_bid_results_repeat_hist)"
 # 축별 집계 전용 힌트입니다. 한 문장에 테이블당 힌트 하나만 붙입니다.
 # 분류별 낙찰 지표는 (category, dt, rate, amt) 커버링 인덱스로 3.37초(웜),
 # 지역별 공고 건수는 (inst, category, dt) 커버링 인덱스로 9.2초(웜)였습니다.
@@ -1010,6 +1153,58 @@ def _hint_result_date_index(stmt, plan: RetrievalPlan):
     if not _needs_result_date_index_hint(plan):
         return stmt
     return stmt.with_hint(BidResult, RESULT_DATE_INDEX_HINT, dialect_name="mysql")
+
+
+def _needs_announcement_close_index_hint(filters: dict[str, Any]) -> bool:
+    """마감일 창만 있어 공고일 색인을 못 쓰는 공고 집계인지 판정합니다."""
+    if not _close_conditions(filters):
+        return False
+    date_from, date_to = _resolve_window(filters)
+    if date_from or date_to:
+        return False
+    if _normalize_text(str(filters.get("institution_name") or "")):
+        return False
+    for key in ("institution_names", "region_names", "region_scope_names", "institution_aliases"):
+        if filters.get(key):
+            return False
+    return True
+
+
+def _hint_announcement_close_index(stmt, filters: dict[str, Any]):
+    if not _needs_announcement_close_index_hint(filters):
+        return stmt
+    return stmt.with_hint(BidAnnouncement, ANNOUNCEMENT_CLOSE_INDEX_HINT, dialect_name="mysql")
+
+
+def _needs_result_title_index_hint(filters: dict[str, Any]) -> bool:
+    """날짜 없이 업종어만 걸린 낙찰 집계인지 판정합니다."""
+    if title_keyword_condition(BidResult.bid_ntce_nm, filters) is None:
+        return False
+    date_from, date_to = _resolve_window(filters)
+    if date_from or date_to:
+        return False
+    for key in (
+        "category",
+        "institution_name",
+        "winner_name",
+        "institution_names",
+        "region_names",
+        "region_scope_names",
+        "institution_aliases",
+    ):
+        value = filters.get(key)
+        if isinstance(value, str):
+            if _normalize_text(value):
+                return False
+        elif value:
+            return False
+    return True
+
+
+def _hint_result_title_index(stmt, filters: dict[str, Any]):
+    if not _needs_result_title_index_hint(filters):
+        return stmt
+    return stmt.with_hint(BidResult, RESULT_TITLE_INDEX_HINT, dialect_name="mysql")
 
 
 # 날짜 범위 없이 기관명 부분 일치만 걸려도 옵티마이저가 같은 그룹 인덱스를 골라 339만 항목을
@@ -1294,7 +1489,7 @@ def _institution_catalog_key(column) -> str:
 
 
 def _load_institution_catalog(db: Session, column) -> list[str]:
-    return [row[0] for row in db.execute(select(column).distinct()).all() if row[0]]
+    return [row[0] for row in _execute_limited(db, select(column).distinct()).all() if row[0]]
 
 
 def _institution_name_catalog(db: Session, column) -> list[str]:
@@ -1365,7 +1560,7 @@ def _resolve_institution_names(
         with _flight_lock(key):
             cached = _timed_cache_get(key)
             if cached is None:
-                names = [row[0] for row in db.execute(stmt).all() if row[0] is not None]
+                names = [row[0] for row in _execute_limited(db, stmt).all() if row[0] is not None]
                 if len(names) > limit:
                     cached = {"overflow": True}
                     cache.set(key, cached, INSTITUTION_OVERFLOW_CACHE_TTL)
@@ -1642,7 +1837,7 @@ def _top_rows(
             rows, dropped = cached_live
             return [tuple(row) for row in rows], int(dropped)
 
-        kept, dropped = _drop_corrupted(db.execute(stmt).all(), limit)
+        kept, dropped = _drop_corrupted(_execute_limited(db, stmt).all(), limit)
         marker: int | None = None
         if not dropped:
             # 마커가 존재하면(0 포함) 그 값을 그대로 쓰고 탐침을 돌지 않습니다.
@@ -1663,7 +1858,7 @@ def _top_rows(
             # 날짜 유 501,266행 범위 스캔. 선행 와일드카드라 줄일 수 없습니다.
             probe_started = time.perf_counter()
             try:
-                dropped = int(db.execute(corrupted_probe.limit(1)).first() is not None)
+                dropped = int(_execute_limited(db, corrupted_probe.limit(1)).first() is not None)
             finally:
                 _record_segment(
                     "corrupted_probe_ms", (time.perf_counter() - probe_started) * 1000.0
@@ -1698,7 +1893,7 @@ def _cached_aggregate(db: Session, stmt, ttl: int = AGGREGATE_CACHE_TTL) -> list
         if cached is not None:
             return list(cached)
 
-        row = list(db.execute(stmt).one())
+        row = list(_execute_limited(db, stmt).one())
         # Redis 경로는 JSON 직렬화라 Decimal 이 문자열이 됩니다. 메모리 캐시와 값
         # 종류가 달라지지 않도록 여기서 미리 float 로 맞춥니다. 호출부는 어차피
         # int()/float() 로 다시 감쌉니다.
@@ -1726,7 +1921,9 @@ def _cached_rows(db: Session, stmt, ttl: int = AGGREGATE_CACHE_TTL) -> list[tupl
         if cached is not None:
             return [tuple(row) for row in cached]
 
-        rows = [tuple(_cacheable(value) for value in row) for row in db.execute(stmt).all()]
+        rows = [
+            tuple(_cacheable(value) for value in row) for row in _execute_limited(db, stmt).all()
+        ]
         cache.set(key, [[_cacheable(value) for value in row] for row in rows], ttl)
         return rows
 
@@ -2637,14 +2834,25 @@ def _run_aggregates(db: Session, tasks: list[tuple[str, Any]]) -> list[Any]:
     labels = [_next_segment_label(prefix) for prefix, _ in tasks]
     bind = db.get_bind()
     executor = _aggregate_executor()
-    futures = [
-        executor.submit(contextvars.copy_context().run, _run_in_own_session, label, func, bind)
-        for label, (_, func) in zip(labels[:-1], tasks[:-1], strict=True)
-    ]
+    futures = []
     try:
+        futures = [
+            executor.submit(contextvars.copy_context().run, _run_in_own_session, label, func, bind)
+            for label, (_, func) in zip(labels[:-1], tasks[:-1], strict=True)
+        ]
         last = _run_with_label(labels[-1], tasks[-1][1], db)
-    finally:
-        results = [future.result() for future in futures]
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        raise
+    results = []
+    try:
+        for future in futures:
+            results.append(future.result())
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        raise
     return [*results, last]
 
 
@@ -2699,11 +2907,15 @@ def _fetch_recent_results(
     if not limit:
         return []
     result_rows = (
-        db.execute(
-            select(BidResult)
-            .where(*conditions)
-            .order_by(*_result_order_by(filters or {}))
-            .limit(limit * LIVE_OVERFETCH_FACTOR)
+        _execute_limited(
+            db,
+            _hint_result_title_index(
+                select(BidResult)
+                .where(*conditions)
+                .order_by(*_result_order_by(filters or {}))
+                .limit(limit * LIVE_OVERFETCH_FACTOR),
+                filters or {},
+            ),
         )
         .scalars()
         .all()
@@ -2764,10 +2976,11 @@ def _fetch_recent_results_batch(
         .subquery()
     )
     rows = (
-        db.execute(
+        _execute_limited(
+            db,
             select(BidResult)
             .join(ranked, ranked.c.id == BidResult.id)
-            .where(ranked.c.recent_rank <= limit * LIVE_OVERFETCH_FACTOR)
+            .where(ranked.c.recent_rank <= limit * LIVE_OVERFETCH_FACTOR),
         )
         .scalars()
         .all()
@@ -2863,15 +3076,19 @@ def _fetch_sample_announcements(
                 BidAnnouncement.base_amount,
             ]
         )
-    rows = db.execute(
+    rows = _execute_limited(
+        db,
         _hint_announcement_latest_sample(
-            select(*columns)
-            .where(*conditions)
-            .order_by(*_announcement_order_by(filters or {}))
-            .limit(min(limit * LIVE_OVERFETCH_FACTOR, SAMPLE_ANNOUNCEMENT_OVERFETCH_LIMIT)),
+            _hint_announcement_close_index(
+                select(*columns)
+                .where(*conditions)
+                .order_by(*_announcement_order_by(filters or {}))
+                .limit(min(limit * LIVE_OVERFETCH_FACTOR, SAMPLE_ANNOUNCEMENT_OVERFETCH_LIMIT)),
+                filters or {},
+            ),
             filters or {},
             institution_names,
-        )
+        ),
     ).all()
     samples: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -2963,11 +3180,12 @@ def _sajeong_rate_stats(
         conditions.append(
             _institution_condition(BidPrearngPrice.dminstt_nm, institution_name, institution_names)
         )
-    average, sample_count = db.execute(
+    average, sample_count = _execute_limited(
+        db,
         select(
             func.avg(BidPrearngPrice.sajeong_rate),
             func.count(BidPrearngPrice.sajeong_rate),
-        ).where(*conditions)
+        ).where(*conditions),
     ).one()
     stats: dict[str, Any] = {
         "average": float(round(float(average), 4)) if average is not None else None,
@@ -3027,12 +3245,13 @@ def _participants_stats(
         ranked.c.median_rank * 2 >= ranked.c.sample_count,
         ranked.c.median_rank * 2 <= ranked.c.sample_count + 2,
     )
-    median, average, sample_count = db.execute(
+    median, average, sample_count = _execute_limited(
+        db,
         select(
             func.avg(case((middle_rows, ranked.c.value))),
             func.avg(ranked.c.value),
             func.max(ranked.c.sample_count),
-        ).select_from(ranked)
+        ).select_from(ranked),
     ).one()
     return {
         "median_participants": (float(round(float(median), 4)) if median is not None else None),
@@ -3233,10 +3452,11 @@ def _build_time_series(
 
     granularity = _resolve_time_series_granularity(plan)
     series_buckets: dict[str, dict[str, float]] = {}
-    rows = db.execute(
+    rows = _execute_limited(
+        db,
         select(BidResult.rl_openg_dt, BidResult.sucsf_bid_rate)
         .where(*conditions)
-        .order_by(BidResult.rl_openg_dt)
+        .order_by(BidResult.rl_openg_dt),
     ).all()
     for opened_at, bid_rate in rows:
         if not opened_at:
@@ -3531,7 +3751,8 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
 
         stats_by_name: dict[str, tuple[int, float, int]] = {}
         if all_matched_names:
-            for db_name, id_count, rate_value, rate_rows in db.execute(
+            for db_name, id_count, rate_value, rate_rows in _execute_limited(
+                db,
                 select(
                     BidResult.dminstt_nm,
                     func.count(BidResult.id),
@@ -3539,7 +3760,7 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
                     func.count(BidResult.sucsf_bid_rate),
                 )
                 .where(*common_conditions, BidResult.dminstt_nm.in_(all_matched_names))
-                .group_by(BidResult.dminstt_nm)
+                .group_by(BidResult.dminstt_nm),
             ).all():
                 if db_name is None:
                     continue
@@ -3557,7 +3778,8 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
             fallback_scope = or_(
                 *[BidResult.dminstt_nm.contains(name) for name, _ in fallback_targets]
             )
-            for db_name, id_count, rate_value, rate_rows in db.execute(
+            for db_name, id_count, rate_value, rate_rows in _execute_limited(
+                db,
                 select(
                     fallback_expr,
                     func.count(BidResult.id),
@@ -3565,7 +3787,7 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
                     func.count(BidResult.sucsf_bid_rate),
                 )
                 .where(*common_conditions, fallback_scope)
-                .group_by(fallback_expr)
+                .group_by(fallback_expr),
             ).all():
                 if db_name is None:
                     continue
@@ -3785,10 +4007,11 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
     )
     latest_available_result_at = None
     if result_limit:
-        latest_available_result_at = db.scalar(
+        latest_available_result_at = _scalar_limited(
+            db,
             select(func.max(BidResult.rl_openg_dt)).where(
                 *_result_availability_conditions(condition_plan, institution_names=result_names_arg)
-            )
+            ),
         )
 
     category_filter = _normalize_text(str((plan.filters or {}).get("category") or ""))
@@ -3832,19 +4055,22 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
     def result_amounts(session: Session) -> list[Any]:
         return _cached_aggregate(
             session,
-            _hint_result_region_resolved_cover(
-                _hint_result_institution_cover(
-                    select(
-                        func.count(BidResult.id),
-                        func.avg(BidResult.sucsf_bid_rate),
-                        func.sum(BidResult.sucsf_bid_amt),
-                    ).where(*result_conditions),
+            _hint_result_title_index(
+                _hint_result_region_resolved_cover(
+                    _hint_result_institution_cover(
+                        select(
+                            func.count(BidResult.id),
+                            func.avg(BidResult.sucsf_bid_rate),
+                            func.sum(BidResult.sucsf_bid_amt),
+                        ).where(*result_conditions),
+                        condition_plan,
+                        result_names_arg,
+                    ),
                     condition_plan,
                     result_names_arg,
+                    prefer_window_index=True,
                 ),
-                condition_plan,
-                result_names_arg,
-                prefer_window_index=True,
+                condition_plan.filters or {},
             ),
         )
 
@@ -3872,28 +4098,36 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
             dataset=DATASET_RESULT,
             dimension="bidwinnr_nm",
             category=category_filter,
-            live_stmt=_hint_result_region_resolved_cover(
-                _hint_result_institution_cover(
-                    _hint_result_winner_group_index(
-                        _hint_result_date_index(
-                            select(BidResult.bidwinnr_nm, func.count(BidResult.id))
-                            .where(exclude_corrupted(BidResult.bidwinnr_nm), *winner_conditions)
-                            .group_by(BidResult.bidwinnr_nm)
-                            # 동률 순위의 순서가 실행 계획에 따라 달라 캐시에 담긴
-                            # 목록이 요청마다 흔들리지 않도록 업체명으로 확정합니다.
-                            .order_by(func.count(BidResult.id).desc(), BidResult.bidwinnr_nm.asc()),
+            live_stmt=_hint_result_title_index(
+                _hint_result_region_resolved_cover(
+                    _hint_result_institution_cover(
+                        _hint_result_winner_group_index(
+                            _hint_result_date_index(
+                                select(BidResult.bidwinnr_nm, func.count(BidResult.id))
+                                .where(exclude_corrupted(BidResult.bidwinnr_nm), *winner_conditions)
+                                .group_by(BidResult.bidwinnr_nm)
+                                # 동률 순위의 순서가 실행 계획에 따라 달라 캐시에 담긴
+                                # 목록이 요청마다 흔들리지 않도록 업체명으로 확정합니다.
+                                .order_by(
+                                    func.count(BidResult.id).desc(), BidResult.bidwinnr_nm.asc()
+                                ),
+                                plan,
+                            ),
                             plan,
                         ),
-                        plan,
+                        condition_plan,
+                        result_names_arg,
                     ),
                     condition_plan,
                     result_names_arg,
                 ),
-                condition_plan,
-                result_names_arg,
+                condition_plan.filters or {},
             ),
-            corrupted_probe=select(BidResult.id).where(
-                BidResult.bidwinnr_nm.contains(REPLACEMENT_CHAR), *result_conditions
+            corrupted_probe=_hint_result_title_index(
+                select(BidResult.id).where(
+                    BidResult.bidwinnr_nm.contains(REPLACEMENT_CHAR), *result_conditions
+                ),
+                condition_plan.filters or {},
             ),
         )
 
@@ -4159,11 +4393,23 @@ def _retrieve_structured_data_impl(db: Session, plan: RetrievalPlan) -> dict[str
     return result
 
 
-def retrieve_structured_data(db: Session, plan: RetrievalPlan) -> dict[str, Any]:
+def retrieve_structured_data(
+    db: Session,
+    plan: RetrievalPlan,
+    *,
+    warmup: bool = False,
+    max_execution_time_ms: int | None = None,
+) -> dict[str, Any]:
     """정형 검색을 실행하고 진단용 구간 계측을 contextvar에 남깁니다."""
     record = _open_latency_record()
+    use_warmup = warmup or _called_from_warmup_task()
     try:
-        result = _retrieve_structured_data_impl(db, plan)
+        with _execution_limit_scope(warmup=use_warmup, limit_ms=max_execution_time_ms):
+            result = _retrieve_structured_data_impl(db, plan)
+    except QueryTimeLimitExceeded as exc:
+        if record is not None:
+            logger.warning("정형 검색이 실행 시간 상한에 걸려 중단했습니다: %s", exc)
+        result = _empty_result(plan, QUERY_TIME_LIMIT_HINT)
     except Exception as exc:
         if record is not None:
             logger.warning("정형 검색 계측 중 호출 경로 예외를 관찰했습니다: %s", exc)

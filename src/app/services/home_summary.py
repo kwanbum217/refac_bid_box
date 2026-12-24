@@ -565,7 +565,12 @@ def _warm_stored_matching_preferences(db: Session, now_dt: datetime) -> tuple[in
     """
     warmed = 0
     failed = 0
+    seen: set[tuple[tuple[str, ...], str]] = set()
     for prefs in stored_bid_preference_views(db):
+        condition_key = (tuple(prefs.license_codes), prefs.region_code or "")
+        if condition_key in seen:
+            continue
+        seen.add(condition_key)
         try:
             warm_open_servc_matching(db, prefs, now_dt)
         except Exception:
@@ -586,7 +591,12 @@ def warm_home_summary_cache(db: Session) -> dict[str, Any]:
     open_count = _count_open_servc(db, now_dt)
     open_deadline_buckets = _open_deadline_buckets(db, now_dt)
     matching_warmed, matching_failed = _warm_stored_matching_preferences(db, now_dt)
+    if matching_failed:
+        status_value = "partial_failure" if matching_warmed else "failed"
+    else:
+        status_value = "success"
     payload: dict[str, Any] = {
+        "status": status_value,
         "open_count": open_count,
         "open_deadline_buckets": open_deadline_buckets,
         "matching_warmed": matching_warmed,

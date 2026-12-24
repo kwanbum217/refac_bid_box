@@ -2121,6 +2121,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/meili_incremental_cost_20261225.md
+  date: '2026-12-25'
+  topic: KB·RAG
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/meili_incremental_slow_20261223.md
   date: '2026-12-23'
   topic: KB·RAG
@@ -3246,6 +3252,12 @@ documents:
   note: ''
 - path: docs/analysis/session_start_verify_20260918.md
   date: '2026-09-18'
+  topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/slow_paths_20261225.md
+  date: '2026-12-25'
   topic: 품질·CI
   status: active
   superseded_by: ''
@@ -5047,6 +5059,12 @@ documents:
 - path: docs/analysis/write_path_g3_scan_20260920.md
   date: '2026-09-20'
   topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/year_rollover_20261225.md
+  date: '2026-12-25'
+  topic: 품질·CI
   status: active
   superseded_by: ''
   note: ''
