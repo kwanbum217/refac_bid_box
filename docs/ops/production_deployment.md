@@ -28,14 +28,15 @@ dcp() { docker compose -f docker-compose.prod.yml --env-file .env.prod "$@"; }
 
 ### 1단계: 서버 사양 확인
 
-개발 서버의 데이터는 MySQL 볼륨 약 52GB와 Meilisearch 인덱스 약 24GB를 합쳐 약 76GB다. 이미지와 빌드 캐시, 7세대 백업 스냅샷, OOM 여유를 더하면 새 서버 디스크는 **최소 100GB, 권장 200GB** 이상이 필요하다. 메모리는 앱+DB+워커+Meilisearch+Redis 실측 합계 약 6.9GiB에 관측 스택과 OOM 여유를 더해 **최소 16GB, 권장 32GB** 이상이다(앱 실측 4.13GiB 등 측정값과 관측 스택 추가분의 추정치를 구분한다).
+개발 서버의 데이터는 MySQL 볼륨 약 52GB와 Meilisearch 인덱스 약 24GB를 합쳐 약 76GB다. 이미지와 빌드 캐시, 7세대 백업 스냅샷, OOM 여유를 더하면 새 서버 디스크는 **최소 100GB, 권장 200GB** 이상이 필요하다. 메모리는 앱, DB, 워커, Meilisearch, Redis를 합쳐 잴 때마다 약 7~7.5GiB였고(부하에 따라 달라진다) 관측 스택과 재학습 여유를 더해 **최소 16GB, 권장 32GB** 이상으로 잡았다.
 
 ```bash
 python3 scripts/check_prod_env.py --resources-only --cpu x86_64,aarch64
 ```
 
 - 성공: `구성 검사 통과: 문제 없음`, 종료 코드 0.
-- `.env.prod`가 아직 없으면 `환경 파일이 없습니다(건너뜀): .env.prod` 한 줄만 출력하고 디스크·메모리·CPU 점검만 계속한다(환경 파일 점검은 건너뜀).
+- `.env.prod`가 아직 없으면 `환경 파일이 없습니다(건너뜀)` 안내가 먼저 나오고 디스크·메모리·CPU만 점검한다.
+- 디스크는 저장소가 있는 파티션만 본다. Docker 데이터 폴더(보통 `/var/lib/docker`)가 다른 파티션이면 `df -h /var/lib/docker`로 따로 확인한다. DB와 검색 색인은 그쪽에 쌓인다.
 - 디스크/메모리가 기준에 미달하면 사양을 올린 뒤 다시 점검한다.
 
 ### 2단계: Docker Compose 확인
@@ -199,6 +200,8 @@ dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SELECT u
 
 ### 12단계: 모델 파일 이관과 서명
 
+모델 파일을 이미 옮겼으면(3단계에서 `data/model_files`를 복사했거나 10단계 분기 B로 복원) 묶음은 필요 없다. 이 단계 끝의 **서명 명령만** 실행한다.
+
 운영 환경은 `MODEL_MANIFEST_SIGNING_KEY`가 비어 있거나 모델 서명이 맞지 않으면 모델을 불러오지 않는다. 키는 `openssl rand -hex 32`로 만들어 `.env.prod`에만 둔다.
 
 원본 장비에서 묶음을 만든다.
@@ -207,15 +210,22 @@ dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SELECT u
 uv run python scripts/sync_model_files.py export --output dist/model_files_bundle.tar.gz
 ```
 
-새 서버의 `data/` 아래로 묶음을 복사한 뒤 확인하고 들여온다. 호스트에서 실행하면 `.env.prod`의 서명 키가 적용되지 않으므로 컨테이너에서 실행한다.
+함께 만들어지는 `model_files_bundle.tar.gz`와 `model_files_bundle.tar.gz.sha256` **두 파일을 모두** 새 서버의 `data/` 아래로 복사한 뒤 확인하고 들여온다. `.sha256`이 없으면 확인 명령이 실패한다. 호스트에서 실행하면 `.env.prod`의 서명 키가 적용되지 않으므로 컨테이너에서 실행한다.
 
 ```bash
 dcp run --rm --no-deps worker python3 scripts/sync_model_files.py verify --input data/model_files_bundle.tar.gz
-dcp run --rm --no-deps worker python3 scripts/sync_model_files.py import --input data/model_files_bundle.tar.gz
+dcp run --rm --no-deps worker python3 scripts/sync_model_files.py import --input data/model_files_bundle.tar.gz --force
+```
+
+저장소를 받으면 `data/model_files`에 설명 파일이 이미 들어 있어 `--force` 없이는 중단된다. `--force`는 묶음에 있는 파일을 같은 이름 위에 덮어쓴다. **이미 운영 중인 서버**에서는 실행하기 전에 `data/model_files`를 다른 폴더에 복사해 둔다.
+
+모델에 운영 키로 서명한다. 모든 서버에서 실행한다.
+
+```bash
 dcp run --rm --no-deps worker python3 scripts/write_model_manifests.py --model-files-dir data/model_files
 ```
 
-10단계 분기 B로 복원했으면 모델 파일도 함께 복원되므로 마지막 줄(운영 키로 다시 서명)만 실행한다. 성공 확인: 13단계 뒤 앱 로그에 모델 무결성 오류가 없고 예측 API가 503을 내지 않는다.
+성공 확인: 13단계 뒤 앱 로그에 모델 무결성 오류가 없고 예측 API가 503을 내지 않는다.
 
 ### 13단계: 전체 기동
 
@@ -251,7 +261,7 @@ dcp exec meilisearch sh -c \
 dcp run --rm --no-deps worker python3 scripts/verify_migration.py
 ```
 
-5단계(ML 가중치 체크섬, ChromaDB 컬렉션, DB 필수 테이블, DB 스키마 서명, 데이터 행 수 하한)를 전량 검증한다. 실패 시 복원 결과를 검토하고 다시 시도한다.
+여섯 가지(ML 가중치 체크섬, ChromaDB 컬렉션, DB 필수 테이블, DB 스키마 서명, 데이터 행 수 하한, 이관 기준선과의 행 수 대조)를 검증한다. 실패 시 복원 결과를 검토하고 다시 시도한다.
 
 ### 16단계: 방화벽
 

@@ -336,3 +336,12 @@ def test_웹훅을_비우고_렌더하면_점검이_채울_값을_알려준다(t
 def test_환경_예시는_웹훅을_필수로_안내한다():
     example = ENV_EXAMPLE.read_text(encoding="utf-8")
     assert "\nALERTMANAGER_SLACK_WEBHOOK_URL=\n" in example
+
+
+def test_배포_문서의_모델_이관_명령은_새로_받은_저장소에서도_통과한다():
+    """data/model_files 에 추적 파일이 있어 --force 없이는 들여오기가 중단됩니다."""
+    text = (REPO_ROOT / "docs" / "ops" / "production_deployment.md").read_text(encoding="utf-8")
+    imports = [line for line in text.splitlines() if "sync_model_files.py import" in line]
+    assert imports
+    assert all("--force" in line for line in imports)
+    assert "model_files_bundle.tar.gz.sha256" in text
