@@ -2313,6 +2313,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/notice_amount_2027_20261225.md
+  date: '2026-12-25'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/notice_amount_fix_20261017.md
   date: '2026-10-17'
   topic: 모델·예측
