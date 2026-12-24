@@ -219,6 +219,30 @@ def numeric_matrix(X: pd.DataFrame, categorical_columns) -> np.ndarray:
     return matrix
 
 
+def _needs_catboost_string_cast(series: pd.Series) -> bool:
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        return not all(isinstance(value, str) for value in series.cat.categories)
+    return True
+
+
+def prepare_catboost_frame(
+    X: pd.DataFrame, cat_features: list[str] | tuple[str, ...]
+) -> pd.DataFrame:
+    """CatBoost 입력 범주형 열을 최소 사본으로 준비합니다.
+
+    문자열 수준만 가진 범주형 열은 CatBoost 가 범주형 dtype 을 그대로 읽으므로
+    변환하지 않고 원본 프레임을 돌려줍니다. 그 밖의 cat_features 열만 얕은
+    사본에서 astype(str) 로 바꿔 호출자 프레임을 바꾸지 않습니다.
+    """
+    cast_columns = [column for column in cat_features if _needs_catboost_string_cast(X[column])]
+    if not cast_columns:
+        return X
+    frame = X.copy(deep=False)
+    for column in cast_columns:
+        frame[column] = X[column].astype(str)
+    return frame
+
+
 def restore_feature_frame(X_train: pd.DataFrame, X_valid: pd.DataFrame, overfit: bool):
     frame = X_train if overfit else pd.concat([X_train, X_valid])
     return frame.sort_index()
