@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TRIAL_WORKFLOW = ROOT / ".github" / "workflows" / "full-suite-shards.yml"
 WINDOWS_DAILY_WORKFLOW = ROOT / ".github" / "workflows" / "windows-daily.yml"
+MACOS_DAILY_WORKFLOW = ROOT / ".github" / "workflows" / "macos-daily.yml"
 
 
 def _load_shard_module():
@@ -46,7 +47,7 @@ def test_windows_and_ubuntu_311_are_split_into_verified_shards() -> None:
     combos.update((entry["os"], entry["python-version"]) for entry in matrix.get("include", []))
     assert ("windows-latest", "3.11") not in combos
     assert ("ubuntu-latest", "3.11") not in combos
-    assert ("macos-latest", "3.11") in combos
+    assert combos == {("ubuntu-latest", "3.12"), ("ubuntu-latest", "3.13")}
     assert ("ubuntu-latest", "3.12") in combos
     assert ("ubuntu-latest", "3.13") in combos
 
@@ -87,6 +88,25 @@ def test_windows_and_ubuntu_311_are_split_into_verified_shards() -> None:
     assert daily_jobs["windows-test-verify"]["needs"] == "windows-test-shards"
     assert "windows-latest" not in json.dumps(shard_job, ensure_ascii=False)
     assert "windows-latest" not in json.dumps(verify_job, ensure_ascii=False)
+
+    assert MACOS_DAILY_WORKFLOW.is_file(), ".github/workflows/macos-daily.yml 이 없습니다"
+    macos_daily = yaml.safe_load(MACOS_DAILY_WORKFLOW.read_text(encoding="utf-8"))
+    macos_trigger = macos_daily.get("on") or macos_daily.get(True)
+    assert set(macos_trigger) == {"schedule", "workflow_dispatch"}
+    macos_jobs = macos_daily["jobs"]
+    macos_matrix = macos_jobs["cross-platform-test"]["strategy"]["matrix"]
+    macos_combos = {
+        (os_name, py)
+        for os_name in macos_matrix.get("os", [])
+        for py in macos_matrix.get("python-version", [])
+    }
+    macos_combos.update(
+        (entry["os"], entry["python-version"]) for entry in macos_matrix.get("include", [])
+    )
+    assert macos_combos == {("macos-latest", "3.11")}
+    assert macos_jobs["cross-platform-test"]["runs-on"] == "${{ matrix.os }}"
+    macos_steps = json.dumps(macos_jobs["cross-platform-test"], ensure_ascii=False)
+    assert "brew install libomp" in macos_steps
 
 
 def test_shard_ci_does_not_weaken_coverage_or_file_gates() -> None:
@@ -208,6 +228,8 @@ def test_main_status_gate_reads_only_ci_workflow_not_windows_daily() -> None:
     assert all("windows-daily" not in " ".join(cmd) for cmd in commands)
     assert status_gate.CI_WORKFLOW_NAME == "ci.yml"
     assert "windows-daily.yml" in status_gate.NON_GATING_WORKFLOWS
+    assert "macos-daily.yml" in status_gate.NON_GATING_WORKFLOWS
+    assert "clock-forward-daily.yml" in status_gate.NON_GATING_WORKFLOWS
 
 
 def test_shard_verification_rejects_missing_and_duplicate_results(tmp_path: Path) -> None:

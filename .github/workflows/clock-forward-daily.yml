@@ -1,0 +1,122 @@
+# 날짜에 기대는 시험이 미래 어느 날 깨지는지 하루 1회 미리 찾는다.
+# UTC 시계를 30일 앞당긴 채 전량 시험을 돌립니다. 단조 시계는 실제 흐름을 유지합니다.
+# 병합 조건이 아닙니다.
+name: Clock Forward Daily
+
+on:
+  schedule:
+    # 매일 03:30 KST (18:30 UTC) 하루 한 번 실행합니다.
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clock-forward-daily-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clock-forward-full-suite:
+    name: Clock forward full suite (ubuntu-latest, +30d)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: 1
+      UV_NO_SYNC: 1
+      FAKETIME_DONT_FAKE_MONOTONIC: 1
+      # ubuntu 24.04 libfaketime 0.9.10 은 stat 계열 파일 시각에도 +30일을 더해
+      # os.utime/copy2 로 고정한 mtime 시험이 날짜 결함 없이 실패합니다.
+      # NO_FAKE_STAT=1 은 문서화된 스위치로 파일 시각 가짜 처리만 끄고 벽시계는 유지합니다.
+      NO_FAKE_STAT: 1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3
+
+      - name: Install dependencies
+        run: uv sync --no-group lint
+
+      - name: Install faketime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends faketime
+
+      # Ubuntu 24.04 의 libfaketime 0.9.10 은 CLOCK_MONOTONIC 을 바꾸지 않아도
+      # clock_nanosleep(TIMER_ABSTIME) 에서 음수 시각을 넘겨 time.sleep 을 EINVAL 로
+      # 실패시킵니다. 상대 대기 select 로 time.sleep 만 우회합니다.
+      - name: Install real-relative sleep shim for faketime
+        shell: bash
+        run: |
+          SHIM_DIR="${RUNNER_TEMP}/faketime-sleep-shim"
+          mkdir -p "$SHIM_DIR"
+          cat > "$SHIM_DIR/faketime_sleep_shim.py" <<'PY'
+          import select
+          import time
+
+
+          def _sleep(seconds):
+              if seconds < 0:
+                  raise ValueError("sleep length must be non-negative")
+              select.select([], [], [], seconds)
+
+
+          time.sleep = _sleep
+          PY
+          SITE_PACKAGES="$(uv run python -c 'import site; print(site.getsitepackages()[0])')"
+          printf 'import runpy; runpy.run_path("%s/faketime_sleep_shim.py")\n' "$SHIM_DIR" > "$SITE_PACKAGES/zz_faketime_sleep_shim.pth"
+
+      - name: Verify clock shift and monotonic clock
+        shell: bash
+        run: |
+          real_epoch=$(date -u +%s)
+          shifted_epoch=$(faketime -m --exclude-monotonic -f '+30d' date -u +%s)
+          delta=$((shifted_epoch - real_epoch))
+          if (( delta < 29 * 86400 || delta > 31 * 86400 )); then
+            echo "Error: wall clock shift out of range: ${delta}s" >&2
+            exit 1
+          fi
+          REAL_EPOCH="$real_epoch" faketime -m --exclude-monotonic -f '+30d' uv run python - <<'PY'
+          import os
+          import shutil
+          import tempfile
+          import time
+
+          assert os.environ["FAKETIME_DONT_FAKE_MONOTONIC"] == "1"
+          assert os.environ["NO_FAKE_STAT"] == "1"
+          wall_delta = time.time() - float(os.environ["REAL_EPOCH"])
+          assert 29 * 86400 < wall_delta < 31 * 86400, wall_delta
+          start = time.monotonic()
+          time.sleep(0.05)
+          elapsed = time.monotonic() - start
+          assert 0 <= elapsed < 5, elapsed
+          with tempfile.TemporaryDirectory() as tmp:
+              fixed_path = os.path.join(tmp, "fixed")
+              with open(fixed_path, "w", encoding="utf-8") as handle:
+                  handle.write("x")
+              fixed = 1_000_000_000
+              os.utime(fixed_path, (fixed, fixed))
+              assert int(os.stat(fixed_path).st_mtime) == fixed
+              copied = os.path.join(tmp, "copied")
+              shutil.copy2(fixed_path, copied)
+              assert int(os.stat(copied).st_mtime) == fixed
+              relative_path = os.path.join(tmp, "relative")
+              with open(relative_path, "w", encoding="utf-8") as handle:
+                  handle.write("y")
+              now = time.time()
+              os.utime(relative_path, (now - 3600, now - 3600))
+              age = now - os.stat(relative_path).st_mtime
+              assert 3500 <= age <= 3700, age
+          PY
+
+      - name: Run full pytest 30 days ahead
+        shell: bash
+        run: |
+          # 기본 libfaketime.so.1 은 pthread 동기화가 없어(README) 다중 스레드 pytest-xdist
+          # 작업자가 간헐적으로 세그폴트합니다. 동기화된 libfaketimeMT 는 -m 으로 켭니다.
+          faketime -m --exclude-monotonic -f '+30d' uv run pytest tests/ -q -m 'not data_assets' --ignore=tests/e2e --durations=25 -p no:cacheprovider
