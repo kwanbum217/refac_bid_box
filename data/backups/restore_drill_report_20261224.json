@@ -1,0 +1,1924 @@
+{
+  "schema": "RESTORE_DRILL_REPORT_V2",
+  "snapshot_dir": "data/backups/snapshots/snapshot_20261224_024015",
+  "target_dir": "/private/tmp/claude-501/s/443065931146/scratchpad/restore_drill",
+  "drill_db": {
+    "host": "localhost",
+    "port": 3306,
+    "name": "procurement_restore_drill",
+    "user": "root"
+  },
+  "snapshot_valid": true,
+  "components": [
+    "chroma_db",
+    "database",
+    "models",
+    "qualification_sources"
+  ],
+  "extracted_components": [
+    "chroma_db",
+    "models"
+  ],
+  "timings": {
+    "snapshot_verification": {
+      "started_at": "2026-12-24T02:55:01.468213+00:00",
+      "finished_at": "2026-12-24T02:55:03.918222+00:00",
+      "duration_seconds": 2.450009,
+      "status": "PASS"
+    },
+    "archive_extraction": {
+      "started_at": "2026-12-24T02:55:03.918503+00:00",
+      "finished_at": "2026-12-24T02:55:23.810694+00:00",
+      "duration_seconds": 19.892191,
+      "status": "PASS"
+    },
+    "g1_file_verification": {
+      "started_at": "2026-12-24T02:55:23.810736+00:00",
+      "finished_at": "2026-12-24T02:55:27.957517+00:00",
+      "duration_seconds": 4.146781,
+      "status": "PASS"
+    },
+    "extract_cleanup": {
+      "started_at": "2026-12-24T02:55:27.957540+00:00",
+      "finished_at": "2026-12-24T02:55:28.124742+00:00",
+      "duration_seconds": 0.167202,
+      "status": "PASS"
+    },
+    "database_import": {
+      "started_at": "2026-12-24T02:55:28.124758+00:00",
+      "finished_at": "2026-12-24T03:32:42.818486+00:00",
+      "duration_seconds": 2234.693728,
+      "status": "PASS"
+    },
+    "g1_db_verification": {
+      "started_at": "2026-12-24T03:32:42.818570+00:00",
+      "finished_at": "2026-12-24T03:32:53.453955+00:00",
+      "duration_seconds": 10.635385,
+      "status": "PASS"
+    },
+    "cleanup": {
+      "started_at": "2026-12-24T03:32:53.453982+00:00",
+      "finished_at": "2026-12-24T03:32:57.704091+00:00",
+      "duration_seconds": 4.250109,
+      "status": "PASS"
+    }
+  },
+  "database_import_breakdown": {
+    "total_seconds": 2231.868496963958,
+    "total_bytes": 32421220351,
+    "segment_count": 134,
+    "segments": [
+      {
+        "table": "bid_announcements",
+        "phase": "data",
+        "seconds": 1503.869813874997,
+        "bytes": 25896458386
+      },
+      {
+        "table": "bid_results",
+        "phase": "data",
+        "seconds": 424.2036947499946,
+        "bytes": 1518826471
+      },
+      {
+        "table": "bid_prearng_prices",
+        "phase": "data",
+        "seconds": 167.15533937500004,
+        "bytes": 2775075792
+      },
+      {
+        "table": "bid_openg_results",
+        "phase": "data",
+        "seconds": 71.6295997079942,
+        "bytes": 1092924575
+      },
+      {
+        "table": "servc_inst_verify",
+        "phase": "data",
+        "seconds": 27.401595457995427,
+        "bytes": 605450977
+      },
+      {
+        "table": "notice_method_reclassifications",
+        "phase": "data",
+        "seconds": 8.495089374999225,
+        "bytes": 115485744
+      },
+      {
+        "table": "bid_announcement_license_limits",
+        "phase": "data",
+        "seconds": 8.085968667000998,
+        "bytes": 142724429
+      },
+      {
+        "table": "g2b_demand_institutions",
+        "phase": "data",
+        "seconds": 6.042831250000745,
+        "bytes": 123458846
+      },
+      {
+        "table": "bid_announcement_participation_regions",
+        "phase": "data",
+        "seconds": 4.557744040997932,
+        "bytes": 63482199
+      },
+      {
+        "table": "chat_session_states",
+        "phase": "data",
+        "seconds": 2.963897540998005,
+        "bytes": 30721253
+      },
+      {
+        "table": "win_interval_stats",
+        "phase": "data",
+        "seconds": 2.2755280419951305,
+        "bytes": 660030
+      },
+      {
+        "table": "bid_attachment_texts",
+        "phase": "data",
+        "seconds": 2.2002612500000396,
+        "bytes": 22860303
+      },
+      {
+        "table": "retrain_logs",
+        "phase": "data",
+        "seconds": 1.1826906249989406,
+        "bytes": 4127374
+      },
+      {
+        "table": "bid_basis_amounts",
+        "phase": "data",
+        "seconds": 1.1436006669973722,
+        "bytes": 22267712
+      },
+      {
+        "table": "schedule_run_log",
+        "phase": "data",
+        "seconds": 0.328877250001824,
+        "bytes": 980876
+      },
+      {
+        "table": "institution_win_rate_stats",
+        "phase": "data",
+        "seconds": 0.3259805000052438,
+        "bytes": 4422703
+      },
+      {
+        "table": "bid_risk_findings",
+        "phase": "data",
+        "seconds": 0.0016035419976105914,
+        "bytes": 338749
+      },
+      {
+        "table": "g2b_sanctions",
+        "phase": "data",
+        "seconds": 0.0009251669980585575,
+        "bytes": 227010
+      },
+      {
+        "table": "institution_sajeong_rate_stats",
+        "phase": "data",
+        "seconds": 0.0005160000000614673,
+        "bytes": 145745
+      },
+      {
+        "table": "bid_evaluation_snapshots",
+        "phase": "data",
+        "seconds": 0.0003571660054149106,
+        "bytes": 138266
+      },
+      {
+        "table": "bid_attachment_files",
+        "phase": "data",
+        "seconds": 0.00034645899722818285,
+        "bytes": 125865
+      },
+      {
+        "table": "bid_announcement_regime",
+        "phase": "data",
+        "seconds": 0.0002958750046673231,
+        "bytes": 86051
+      },
+      {
+        "table": "pipeline_executions",
+        "phase": "data",
+        "seconds": 0.00015429199993377551,
+        "bytes": 68495
+      },
+      {
+        "table": "bid_ranking_snapshots",
+        "phase": "data",
+        "seconds": 0.00011408299906179309,
+        "bytes": 28025
+      },
+      {
+        "table": "win_interval_stats",
+        "phase": "structure",
+        "seconds": 7.883400394348428e-05,
+        "bytes": 1653
+      },
+      {
+        "table": "bid_risk_findings",
+        "phase": "structure",
+        "seconds": 5.408300057752058e-05,
+        "bytes": 1440
+      },
+      {
+        "table": "chat_session_states",
+        "phase": "structure",
+        "seconds": 5.03330011270009e-05,
+        "bytes": 2327
+      },
+      {
+        "table": "servc_inst_verify",
+        "phase": "structure",
+        "seconds": 4.512500163400546e-05,
+        "bytes": 2863
+      },
+      {
+        "table": "bid_ranking_snapshots",
+        "phase": "structure",
+        "seconds": 4.479199560591951e-05,
+        "bytes": 1271
+      },
+      {
+        "table": "copilot_usage_ledger",
+        "phase": "data",
+        "seconds": 4.4458000047598034e-05,
+        "bytes": 235
+      },
+      {
+        "table": "organization_members",
+        "phase": "structure",
+        "seconds": 4.408299719216302e-05,
+        "bytes": 929
+      },
+      {
+        "table": "bid_announcement_participation_regions",
+        "phase": "structure",
+        "seconds": 4.0291997720487416e-05,
+        "bytes": 1274
+      },
+      {
+        "table": "bid_results",
+        "phase": "structure",
+        "seconds": 3.962499613407999e-05,
+        "bytes": 2207
+      },
+      {
+        "table": "schedule_run_log",
+        "phase": "structure",
+        "seconds": 3.737500082934275e-05,
+        "bytes": 997
+      },
+      {
+        "table": "bid_announcements",
+        "phase": "structure",
+        "seconds": 3.7333004001993686e-05,
+        "bytes": 2458
+      },
+      {
+        "table": "billing_credit_ledger",
+        "phase": "structure",
+        "seconds": 3.60000049113296e-05,
+        "bytes": 1938
+      },
+      {
+        "table": "copilot_plans",
+        "phase": "structure",
+        "seconds": 3.2834002922754735e-05,
+        "bytes": 615
+      },
+      {
+        "table": "django_migrations",
+        "phase": "data",
+        "seconds": 3.2125004508998245e-05,
+        "bytes": 4326
+      },
+      {
+        "table": "bid_compare_stats_snapshots",
+        "phase": "data",
+        "seconds": 3.1666000722907484e-05,
+        "bytes": 11276
+      },
+      {
+        "table": "accounts_customuser",
+        "phase": "structure",
+        "seconds": 2.945800224551931e-05,
+        "bytes": 1358
+      },
+      {
+        "table": "retrain_logs",
+        "phase": "structure",
+        "seconds": 2.8624999686144292e-05,
+        "bytes": 971
+      },
+      {
+        "table": "notice_method_reclassifications",
+        "phase": "structure",
+        "seconds": 2.6124995201826096e-05,
+        "bytes": 1866
+      },
+      {
+        "table": "pipeline_executions",
+        "phase": "structure",
+        "seconds": 2.6084002456627786e-05,
+        "bytes": 1981
+      },
+      {
+        "table": "prediction_results",
+        "phase": "structure",
+        "seconds": 2.5082998035941273e-05,
+        "bytes": 968
+      },
+      {
+        "table": "django_admin_log",
+        "phase": "structure",
+        "seconds": 2.4583001504652202e-05,
+        "bytes": 1337
+      },
+      {
+        "table": "bid_announcement_regime",
+        "phase": "structure",
+        "seconds": 2.333400334464386e-05,
+        "bytes": 1267
+      },
+      {
+        "table": "automation_requests",
+        "phase": "structure",
+        "seconds": 2.3250002413988113e-05,
+        "bytes": 2749
+      },
+      {
+        "table": "socialaccount_socialaccount",
+        "phase": "structure",
+        "seconds": 2.308400144102052e-05,
+        "bytes": 1178
+      },
+      {
+        "table": "institution_sajeong_rate_stats",
+        "phase": "structure",
+        "seconds": 2.274999860674143e-05,
+        "bytes": 1209
+      },
+      {
+        "table": "bid_prearng_prices",
+        "phase": "structure",
+        "seconds": 2.112500078510493e-05,
+        "bytes": 1851
+      },
+      {
+        "table": "g2b_sanctions",
+        "phase": "structure",
+        "seconds": 2.099999983329326e-05,
+        "bytes": 898
+      },
+      {
+        "table": "knowledge_base_status",
+        "phase": "structure",
+        "seconds": 2.099999983329326e-05,
+        "bytes": 1052
+      },
+      {
+        "table": "automation_requests",
+        "phase": "data",
+        "seconds": 2.0125000446569175e-05,
+        "bytes": 13884
+      },
+      {
+        "table": "copilot_plan_prices",
+        "phase": "structure",
+        "seconds": 1.9874998542945832e-05,
+        "bytes": 797
+      },
+      {
+        "table": "g2b_demand_institutions",
+        "phase": "structure",
+        "seconds": 1.9790997612290084e-05,
+        "bytes": 1625
+      },
+      {
+        "table": "django_content_type",
+        "phase": "structure",
+        "seconds": 1.8290993466507643e-05,
+        "bytes": 707
+      },
+      {
+        "table": "institution_win_rate_stats",
+        "phase": "structure",
+        "seconds": 1.816699659684673e-05,
+        "bytes": 1119
+      },
+      {
+        "table": "copilot_usage_events",
+        "phase": "structure",
+        "seconds": 1.799999881768599e-05,
+        "bytes": 1075
+      },
+      {
+        "table": "django_migrations",
+        "phase": "structure",
+        "seconds": 1.720899308566004e-05,
+        "bytes": 640
+      },
+      {
+        "table": "socialaccount_socialapp_sites",
+        "phase": "structure",
+        "seconds": 1.700000575510785e-05,
+        "bytes": 996
+      },
+      {
+        "table": "copilot_usage_ledger",
+        "phase": "structure",
+        "seconds": 1.6917001630645245e-05,
+        "bytes": 1005
+      },
+      {
+        "table": "socialaccount_socialapp",
+        "phase": "structure",
+        "seconds": 1.6750003851484507e-05,
+        "bytes": 1097
+      },
+      {
+        "table": "socialaccount_socialtoken",
+        "phase": "structure",
+        "seconds": 1.6584002878516912e-05,
+        "bytes": 1167
+      },
+      {
+        "table": "bid_announcement_license_limits",
+        "phase": "structure",
+        "seconds": 1.587499718880281e-05,
+        "bytes": 1525
+      },
+      {
+        "table": "bid_evaluation_evidence",
+        "phase": "structure",
+        "seconds": 1.5124998753890395e-05,
+        "bytes": 1445
+      },
+      {
+        "table": "account_emailaddress",
+        "phase": "structure",
+        "seconds": 1.4625002222601324e-05,
+        "bytes": 898
+      },
+      {
+        "table": "bid_attachment_files",
+        "phase": "structure",
+        "seconds": 1.4333993021864444e-05,
+        "bytes": 1136
+      },
+      {
+        "table": "organizations",
+        "phase": "structure",
+        "seconds": 1.3999997463542968e-05,
+        "bytes": 738
+      },
+      {
+        "table": "auth_group_permissions",
+        "phase": "structure",
+        "seconds": 1.3875003787688911e-05,
+        "bytes": 959
+      },
+      {
+        "table": "django_content_type",
+        "phase": "data",
+        "seconds": 1.354100095340982e-05,
+        "bytes": 919
+      },
+      {
+        "table": "copilot_plans",
+        "phase": "data",
+        "seconds": 1.2625001545529813e-05,
+        "bytes": 207
+      },
+      {
+        "table": "bid_basis_amounts",
+        "phase": "structure",
+        "seconds": 1.237499964190647e-05,
+        "bytes": 1282
+      },
+      {
+        "table": "django_session",
+        "phase": "structure",
+        "seconds": 1.237499964190647e-05,
+        "bytes": 662
+      },
+      {
+        "table": "account_bid_preferences",
+        "phase": "structure",
+        "seconds": 1.2208001862745732e-05,
+        "bytes": 867
+      },
+      {
+        "table": "django_site",
+        "phase": "structure",
+        "seconds": 1.195799995912239e-05,
+        "bytes": 649
+      },
+      {
+        "table": "bid_openg_results",
+        "phase": "structure",
+        "seconds": 1.1749994882848114e-05,
+        "bytes": 1510
+      },
+      {
+        "table": "bid_evaluation_snapshots",
+        "phase": "structure",
+        "seconds": 9.958996088244021e-06,
+        "bytes": 1873
+      },
+      {
+        "table": "copilot_usage_events",
+        "phase": "data",
+        "seconds": 9.292001777794212e-06,
+        "bytes": 5572
+      },
+      {
+        "table": "knowledge_base_status",
+        "phase": "data",
+        "seconds": 9.16700082598254e-06,
+        "bytes": 553
+      },
+      {
+        "table": "billing_credit_ledger",
+        "phase": "data",
+        "seconds": 8.916998922359198e-06,
+        "bytes": 415
+      },
+      {
+        "table": "account_company_profiles",
+        "phase": "structure",
+        "seconds": 8.709001122042537e-06,
+        "bytes": 1774
+      },
+      {
+        "table": "automation_subscriptions",
+        "phase": "structure",
+        "seconds": 8.625000191386789e-06,
+        "bytes": 1392
+      },
+      {
+        "table": "organization_members",
+        "phase": "data",
+        "seconds": 8.291004633065313e-06,
+        "bytes": 235
+      },
+      {
+        "table": "bid_compare_stats_snapshots",
+        "phase": "structure",
+        "seconds": 8.167000487446785e-06,
+        "bytes": 610
+      },
+      {
+        "table": "socialaccount_socialaccount",
+        "phase": "data",
+        "seconds": 8.041999535635114e-06,
+        "bytes": 263
+      },
+      {
+        "table": "copilot_plan_prices",
+        "phase": "data",
+        "seconds": 7.999995432328433e-06,
+        "bytes": 231
+      },
+      {
+        "table": "django_site",
+        "phase": "data",
+        "seconds": 7.875001756474376e-06,
+        "bytes": 265
+      },
+      {
+        "table": "socialaccount_socialapp_sites",
+        "phase": "data",
+        "seconds": 7.665999874006957e-06,
+        "bytes": 271
+      },
+      {
+        "table": "bid_attachment_texts",
+        "phase": "structure",
+        "seconds": 7.58399983169511e-06,
+        "bytes": 863
+      },
+      {
+        "table": "prediction_results",
+        "phase": "data",
+        "seconds": 7.5830030255019665e-06,
+        "bytes": 227
+      },
+      {
+        "table": "socialaccount_socialapp",
+        "phase": "data",
+        "seconds": 7.541995728388429e-06,
+        "bytes": 247
+      },
+      {
+        "table": "organizations",
+        "phase": "data",
+        "seconds": 7.333997928071767e-06,
+        "bytes": 207
+      },
+      {
+        "table": "account_performance_records",
+        "phase": "structure",
+        "seconds": 7.33299384592101e-06,
+        "bytes": 1053
+      },
+      {
+        "table": "bid_evaluation_profiles",
+        "phase": "structure",
+        "seconds": 7.2499969974160194e-06,
+        "bytes": 1192
+      },
+      {
+        "table": "socialaccount_socialtoken",
+        "phase": "data",
+        "seconds": 7.208000170066953e-06,
+        "bytes": 255
+      },
+      {
+        "table": "account_business_identities",
+        "phase": "structure",
+        "seconds": 7.125003321561962e-06,
+        "bytes": 1024
+      },
+      {
+        "table": "bid_dataset_summaries",
+        "phase": "structure",
+        "seconds": 7.083996024448425e-06,
+        "bytes": 853
+      },
+      {
+        "table": "django_admin_log",
+        "phase": "data",
+        "seconds": 7.041002390906215e-06,
+        "bytes": 219
+      },
+      {
+        "table": "account_bid_preferences",
+        "phase": "data",
+        "seconds": 6.9160014390945435e-06,
+        "bytes": 546
+      },
+      {
+        "table": "account_qualification_facts",
+        "phase": "structure",
+        "seconds": 6.832997314631939e-06,
+        "bytes": 1089
+      },
+      {
+        "table": "django_session",
+        "phase": "data",
+        "seconds": 6.832997314631939e-06,
+        "bytes": 211
+      },
+      {
+        "table": "account_win_records",
+        "phase": "structure",
+        "seconds": 6.624999514315277e-06,
+        "bytes": 920
+      },
+      {
+        "table": "account_copilot_entitlements",
+        "phase": "structure",
+        "seconds": 6.4169944380410016e-06,
+        "bytes": 951
+      },
+      {
+        "table": "account_held_licenses",
+        "phase": "structure",
+        "seconds": 6.2499966588802636e-06,
+        "bytes": 860
+      },
+      {
+        "table": "account_emailconfirmation",
+        "phase": "structure",
+        "seconds": 6.166999810375273e-06,
+        "bytes": 902
+      },
+      {
+        "table": "account_consent_events",
+        "phase": "structure",
+        "seconds": 6.084002961870283e-06,
+        "bytes": 892
+      },
+      {
+        "table": "accounts_customuser_groups",
+        "phase": "structure",
+        "seconds": 5.917005182709545e-06,
+        "bytes": 986
+      },
+      {
+        "table": "accounts_customuser_user_permissions",
+        "phase": "structure",
+        "seconds": 5.916997906751931e-06,
+        "bytes": 1031
+      },
+      {
+        "table": "auth_permission",
+        "phase": "structure",
+        "seconds": 5.540998245123774e-06,
+        "bytes": 883
+      },
+      {
+        "table": "auth_permission",
+        "phase": "data",
+        "seconds": 5.49999822396785e-06,
+        "bytes": 4982
+      },
+      {
+        "table": "bid_evaluation_profiles",
+        "phase": "data",
+        "seconds": 5.375004548113793e-06,
+        "bytes": 247
+      },
+      {
+        "table": "accounts_customuser",
+        "phase": "data",
+        "seconds": 5.083995347376913e-06,
+        "bytes": 1993
+      },
+      {
+        "table": "bid_dataset_summaries",
+        "phase": "data",
+        "seconds": 4.959001671522856e-06,
+        "bytes": 493
+      },
+      {
+        "table": "accounts_session_generation",
+        "phase": "structure",
+        "seconds": 4.958004865329713e-06,
+        "bytes": 667
+      },
+      {
+        "table": "auth_group",
+        "phase": "structure",
+        "seconds": 4.708999767899513e-06,
+        "bytes": 517
+      },
+      {
+        "table": "alembic_version",
+        "phase": "structure",
+        "seconds": 4.084002284798771e-06,
+        "bytes": 481
+      },
+      {
+        "table": "alembic_version",
+        "phase": "data",
+        "seconds": 3.374996595084667e-06,
+        "bytes": 270
+      },
+      {
+        "table": "account_consent_events",
+        "phase": "data",
+        "seconds": 3.291999746579677e-06,
+        "bytes": 376
+      },
+      {
+        "table": "account_qualification_facts",
+        "phase": "data",
+        "seconds": 3.2079988159239292e-06,
+        "bytes": 420
+      },
+      {
+        "table": "accounts_customuser_groups",
+        "phase": "data",
+        "seconds": 3.125001967418939e-06,
+        "bytes": 259
+      },
+      {
+        "table": "auth_group",
+        "phase": "data",
+        "seconds": 3.125001967418939e-06,
+        "bytes": 195
+      },
+      {
+        "table": "account_company_profiles",
+        "phase": "data",
+        "seconds": 3.1249946914613247e-06,
+        "bytes": 251
+      },
+      {
+        "table": "account_business_identities",
+        "phase": "data",
+        "seconds": 3.082997864112258e-06,
+        "bytes": 263
+      },
+      {
+        "table": "account_copilot_entitlements",
+        "phase": "data",
+        "seconds": 3.0419978429563344e-06,
+        "bytes": 267
+      },
+      {
+        "table": "automation_subscriptions",
+        "phase": "data",
+        "seconds": 3.0419978429563344e-06,
+        "bytes": 251
+      },
+      {
+        "table": "accounts_customuser_user_permissions",
+        "phase": "data",
+        "seconds": 2.958004188258201e-06,
+        "bytes": 299
+      },
+      {
+        "table": "accounts_session_generation",
+        "phase": "data",
+        "seconds": 2.958004188258201e-06,
+        "bytes": 263
+      },
+      {
+        "table": "account_emailaddress",
+        "phase": "data",
+        "seconds": 2.8750000637955964e-06,
+        "bytes": 235
+      },
+      {
+        "table": "account_held_licenses",
+        "phase": "data",
+        "seconds": 2.8750000637955964e-06,
+        "bytes": 239
+      },
+      {
+        "table": "bid_evaluation_evidence",
+        "phase": "data",
+        "seconds": 2.8750000637955964e-06,
+        "bytes": 247
+      },
+      {
+        "table": "account_performance_records",
+        "phase": "data",
+        "seconds": 2.8340000426396728e-06,
+        "bytes": 263
+      },
+      {
+        "table": "auth_group_permissions",
+        "phase": "data",
+        "seconds": 2.8340000426396728e-06,
+        "bytes": 243
+      },
+      {
+        "table": "account_emailconfirmation",
+        "phase": "data",
+        "seconds": 2.8329959604889154e-06,
+        "bytes": 255
+      },
+      {
+        "table": "account_win_records",
+        "phase": "data",
+        "seconds": 2.749999111983925e-06,
+        "bytes": 231
+      }
+    ]
+  },
+  "started_at": "2026-12-24T02:55:01.468083+00:00",
+  "finished_at": "2026-12-24T03:32:57.704157+00:00",
+  "total_duration_seconds": 2276.236074,
+  "rpo_measurements": {
+    "snapshot_created_at": "2026-12-24T02:54:56.455408+00:00",
+    "consistency_window": {
+      "db_dump_started_at": "2026-12-24T02:40:15.111123+00:00",
+      "db_dump_finished_at": "2026-12-24T02:51:31.812619+00:00",
+      "row_counts_queried_at": "2026-12-24T02:51:32.744638+00:00",
+      "file_assets_collected_at": "2026-12-24T02:54:56.455420+00:00",
+      "timing_note": "덤프 완료 후 별도 조회한 행 수는 쓰기 중인 DB 의 덤프 시점 행 수와 다를 수 있습니다."
+    },
+    "drill_started_at": "2026-12-24T02:55:01.468083+00:00",
+    "created_at_to_drill_start_seconds": 5.012675,
+    "db_dump_finished_to_drill_start_seconds": 209.655464,
+    "file_assets_to_drill_start_seconds": 5.012663
+  },
+  "g1_verification": {
+    "success": true,
+    "message": "G1 무손실 검증 통과 (파일·DB 단계 분리)",
+    "file": {
+      "success": true,
+      "message": "G1 무손실 검증 통과",
+      "report": {
+        "generated_at": "2026-12-24T02:55:27.751747+00:00",
+        "head_commit": "3153496303c7cc46584150d3c9f8cc7bc81db470",
+        "overall_verdict": "PASS",
+        "passed_count": 2,
+        "total_count": 2,
+        "results": [
+          {
+            "name": "ML 가중치 4종 무결성",
+            "status": "PASS",
+            "message": "ML 가중치 4종 체크섬 일치"
+          },
+          {
+            "name": "ChromaDB 컬렉션 무결성",
+            "status": "PASS",
+            "message": "ChromaDB 원본 10건 보존 / 운영 472871건 확인"
+          }
+        ],
+        "step_timings": {
+          "weights": 0.020484291002503596,
+          "chroma": 2.4864708750028512
+        },
+        "segments": [
+          {
+            "path": "data/model_files/v25/model.bin",
+            "bytes": 48805,
+            "seconds": 0.00016854199930094182
+          },
+          {
+            "path": "data/model_files/v25/v25_lgbm_final.joblib",
+            "bytes": 760543,
+            "seconds": 0.0004275419996702112
+          },
+          {
+            "path": "data/model_files/v25/v25_cat_final.bin",
+            "bytes": 271752,
+            "seconds": 0.00018925000040326267
+          },
+          {
+            "path": "data/model_files/v25/metadata.json",
+            "bytes": 588,
+            "seconds": 7.891599670983851e-05
+          },
+          {
+            "path": "data/model_files/v25/preprocess.py",
+            "bytes": 3962,
+            "seconds": 8.008399890968576e-05
+          },
+          {
+            "path": "data/model_files/v25/champion_summary.json",
+            "bytes": 3492,
+            "seconds": 7.954200555104762e-05
+          },
+          {
+            "path": "data/model_files/quantum_leap_v25_pro/model.bin",
+            "bytes": 3663496,
+            "seconds": 0.0015711660016677342
+          },
+          {
+            "path": "data/model_files/quantum_leap_v25_pro/metadata.json",
+            "bytes": 1928,
+            "seconds": 8.59159990795888e-05
+          },
+          {
+            "path": "data/model_backups/quantum_leap_v25_pro/model.bin",
+            "bytes": 1835,
+            "seconds": 8.045800495892763e-05
+          },
+          {
+            "path": "data/model_backups/quantum_leap_v25_pro/metadata.json",
+            "bytes": 564,
+            "seconds": 7.666600140510127e-05
+          },
+          {
+            "path": "data/model_backups/quantum_leap_v25_pro/preprocess.py",
+            "bytes": 1036,
+            "seconds": 7.616700168000534e-05
+          },
+          {
+            "path": "data/model_backups/quantum_leap_v25_pro/champion_summary.json",
+            "bytes": 1291,
+            "seconds": 7.695899694226682e-05
+          },
+          {
+            "path": "data/model_files/ssh_hist_premium/model.bin",
+            "bytes": 4310561,
+            "seconds": 0.001784667001629714
+          },
+          {
+            "path": "data/model_files/ssh_hist_premium/metadata.json",
+            "bytes": 677,
+            "seconds": 8.387500565731898e-05
+          },
+          {
+            "path": "data/model_files/ssh_hist_premium/preprocess.py",
+            "bytes": 927,
+            "seconds": 7.479200576199219e-05
+          },
+          {
+            "path": "data/model_files/ssh_hist_premium/champion_summary.json",
+            "bytes": 794,
+            "seconds": 7.524999818997458e-05
+          },
+          {
+            "path": "data/model_files/v13_hybrid/model.bin",
+            "bytes": 37302098,
+            "seconds": 0.014851958003418986
+          },
+          {
+            "path": "data/model_files/v13_hybrid/metadata.json",
+            "bytes": 570,
+            "seconds": 0.00010141700477106497
+          },
+          {
+            "path": "data/model_files/v13_hybrid/preprocess.py",
+            "bytes": 3349,
+            "seconds": 7.974999607540667e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0004029160045320168
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/header.bin",
+            "bytes": 100,
+            "seconds": 0.00015091699606273323
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/length.bin",
+            "bytes": 400,
+            "seconds": 0.0001720829968689941
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.595900387968868e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00035766699875239283
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/header.bin",
+            "bytes": 100,
+            "seconds": 0.0001340829985565506
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/length.bin",
+            "bytes": 400,
+            "seconds": 9.945799683919176e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.116700337268412e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0002974170056404546
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/header.bin",
+            "bytes": 100,
+            "seconds": 0.00016708300245227292
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/length.bin",
+            "bytes": 400,
+            "seconds": 0.0005234999989625067
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.262500002980232e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00028287500026635826
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/header.bin",
+            "bytes": 100,
+            "seconds": 9.945800411514938e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/length.bin",
+            "bytes": 400,
+            "seconds": 0.00010191700130235404
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.841699698474258e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0003054589979001321
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/header.bin",
+            "bytes": 100,
+            "seconds": 9.875000250758603e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/length.bin",
+            "bytes": 400,
+            "seconds": 9.529200178803876e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.808399823261425e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00027720799698727205
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/header.bin",
+            "bytes": 100,
+            "seconds": 9.608399705030024e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/length.bin",
+            "bytes": 400,
+            "seconds": 0.0001005000012810342
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.862499478505924e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00030425000295508653
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/header.bin",
+            "bytes": 100,
+            "seconds": 9.625000529922545e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/length.bin",
+            "bytes": 400,
+            "seconds": 9.56250005401671e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.054199861362576e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00030095799593254924
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/header.bin",
+            "bytes": 100,
+            "seconds": 9.72500056377612e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/length.bin",
+            "bytes": 400,
+            "seconds": 9.633399895392358e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.216700371121988e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00033208300010301173
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/header.bin",
+            "bytes": 100,
+            "seconds": 0.00011491600162116811
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/length.bin",
+            "bytes": 400,
+            "seconds": 9.741699614096433e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.054099453147501e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00031070800469024107
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/header.bin",
+            "bytes": 100,
+            "seconds": 9.591599518898875e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/length.bin",
+            "bytes": 400,
+            "seconds": 0.000134832996991463
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.766699854983017e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00029916700441390276
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/header.bin",
+            "bytes": 100,
+            "seconds": 0.00015679100033594295
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/length.bin",
+            "bytes": 400,
+            "seconds": 0.00022229200112633407
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.858400203986093e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/chroma.sqlite3",
+            "bytes": 344064,
+            "seconds": 0.0004304160029278137
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0002842499961843714
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/header.bin",
+            "bytes": 100,
+            "seconds": 0.00014645799819845706
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/length.bin",
+            "bytes": 400,
+            "seconds": 0.00011770900164265186
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.633400284452364e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00032854200253495947
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/header.bin",
+            "bytes": 100,
+            "seconds": 0.00011454099876573309
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/length.bin",
+            "bytes": 400,
+            "seconds": 9.854100062511861e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.075000368990004e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0002913749995059334
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/header.bin",
+            "bytes": 100,
+            "seconds": 9.499999578110874e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/length.bin",
+            "bytes": 400,
+            "seconds": 9.483400208409876e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.025000377325341e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0003033340035472065
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/header.bin",
+            "bytes": 100,
+            "seconds": 8.95000048330985e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/length.bin",
+            "bytes": 400,
+            "seconds": 8.525000157533213e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.46669975342229e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.0003506659995764494
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/header.bin",
+            "bytes": 100,
+            "seconds": 0.00010437500168336555
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/length.bin",
+            "bytes": 400,
+            "seconds": 9.370799671160057e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.94160005170852e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00030208299722289667
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/header.bin",
+            "bytes": 100,
+            "seconds": 0.0001234579976880923
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/length.bin",
+            "bytes": 400,
+            "seconds": 0.00014054100029170513
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/link_lists.bin",
+            "bytes": 0,
+            "seconds": 7.004199869697914e-05
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/data_level0.bin",
+            "bytes": 167600,
+            "seconds": 0.00030691700521856546
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/header.bin",
+            "bytes": 100,
+            "seconds": 0.00010675000521587208
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/length.bin",
+            "bytes": 400,
+            "seconds": 0.00010154199844691902
+          },
+          {
+            "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/link_lists.bin",
+            "bytes": 0,
+            "seconds": 8.154199895216152e-05
+          },
+          {
+            "name": "chroma_source_sqlite_count",
+            "seconds": 0.0005332500004442409
+          },
+          {
+            "name": "chroma_operational_sqlite_count",
+            "seconds": 0.03920045800623484
+          },
+          {
+            "name": "chroma_query_probe",
+            "seconds": 2.4338310840030317
+          }
+        ]
+      }
+    },
+    "database": {
+      "success": true,
+      "message": "G1 무손실 검증 통과",
+      "report": {
+        "generated_at": "2026-12-24T03:32:53.390127+00:00",
+        "head_commit": "3153496303c7cc46584150d3c9f8cc7bc81db470",
+        "overall_verdict": "PASS",
+        "passed_count": 4,
+        "total_count": 4,
+        "results": [
+          {
+            "name": "DB 테이블 존재 여부",
+            "status": "PASS",
+            "message": "ORM 테이블 존재 확인 (승인된 외부 테이블 18개 포함)"
+          },
+          {
+            "name": "DB 전 테이블 스키마 서명 정합성",
+            "status": "PASS",
+            "message": "DB 스키마 서명 일치 (전 테이블 컬럼·타입·제약조건 무손실)"
+          },
+          {
+            "name": "데이터 행 수 하한 검증",
+            "status": "PASS",
+            "message": "공고 5,658,281행 / 낙찰 3,521,704행 확인"
+          },
+          {
+            "name": "G1 reconciliation: 원본/성장분 분리 대조",
+            "status": "PASS",
+            "message": "원본/성장분 대조 일치 — bid_announcements 1,660,792행 / bid_results 2,973,072행"
+          }
+        ],
+        "step_timings": {
+          "tables": 1.0494258340040687,
+          "signature": 0.31150758400326595,
+          "rowcount": 7.810096959001385,
+          "reconciliation": 1.14047358300013
+        },
+        "segments": []
+      }
+    }
+  },
+  "keep_artifacts": false,
+  "errors": [],
+  "success": true,
+  "g1_file_breakdown": {
+    "total_seconds": 2.506955166005355,
+    "total_bytes": 49748132,
+    "step_timings": {
+      "weights": 0.020484291002503596,
+      "chroma": 2.4864708750028512
+    },
+    "segments": [
+      {
+        "path": "data/model_files/v25/model.bin",
+        "bytes": 48805,
+        "seconds": 0.00016854199930094182
+      },
+      {
+        "path": "data/model_files/v25/v25_lgbm_final.joblib",
+        "bytes": 760543,
+        "seconds": 0.0004275419996702112
+      },
+      {
+        "path": "data/model_files/v25/v25_cat_final.bin",
+        "bytes": 271752,
+        "seconds": 0.00018925000040326267
+      },
+      {
+        "path": "data/model_files/v25/metadata.json",
+        "bytes": 588,
+        "seconds": 7.891599670983851e-05
+      },
+      {
+        "path": "data/model_files/v25/preprocess.py",
+        "bytes": 3962,
+        "seconds": 8.008399890968576e-05
+      },
+      {
+        "path": "data/model_files/v25/champion_summary.json",
+        "bytes": 3492,
+        "seconds": 7.954200555104762e-05
+      },
+      {
+        "path": "data/model_files/quantum_leap_v25_pro/model.bin",
+        "bytes": 3663496,
+        "seconds": 0.0015711660016677342
+      },
+      {
+        "path": "data/model_files/quantum_leap_v25_pro/metadata.json",
+        "bytes": 1928,
+        "seconds": 8.59159990795888e-05
+      },
+      {
+        "path": "data/model_backups/quantum_leap_v25_pro/model.bin",
+        "bytes": 1835,
+        "seconds": 8.045800495892763e-05
+      },
+      {
+        "path": "data/model_backups/quantum_leap_v25_pro/metadata.json",
+        "bytes": 564,
+        "seconds": 7.666600140510127e-05
+      },
+      {
+        "path": "data/model_backups/quantum_leap_v25_pro/preprocess.py",
+        "bytes": 1036,
+        "seconds": 7.616700168000534e-05
+      },
+      {
+        "path": "data/model_backups/quantum_leap_v25_pro/champion_summary.json",
+        "bytes": 1291,
+        "seconds": 7.695899694226682e-05
+      },
+      {
+        "path": "data/model_files/ssh_hist_premium/model.bin",
+        "bytes": 4310561,
+        "seconds": 0.001784667001629714
+      },
+      {
+        "path": "data/model_files/ssh_hist_premium/metadata.json",
+        "bytes": 677,
+        "seconds": 8.387500565731898e-05
+      },
+      {
+        "path": "data/model_files/ssh_hist_premium/preprocess.py",
+        "bytes": 927,
+        "seconds": 7.479200576199219e-05
+      },
+      {
+        "path": "data/model_files/ssh_hist_premium/champion_summary.json",
+        "bytes": 794,
+        "seconds": 7.524999818997458e-05
+      },
+      {
+        "path": "data/model_files/v13_hybrid/model.bin",
+        "bytes": 37302098,
+        "seconds": 0.014851958003418986
+      },
+      {
+        "path": "data/model_files/v13_hybrid/metadata.json",
+        "bytes": 570,
+        "seconds": 0.00010141700477106497
+      },
+      {
+        "path": "data/model_files/v13_hybrid/preprocess.py",
+        "bytes": 3349,
+        "seconds": 7.974999607540667e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0004029160045320168
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/header.bin",
+        "bytes": 100,
+        "seconds": 0.00015091699606273323
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/length.bin",
+        "bytes": 400,
+        "seconds": 0.0001720829968689941
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/03b021f9-7544-4517-8baa-f8f1247b411d/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.595900387968868e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00035766699875239283
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/header.bin",
+        "bytes": 100,
+        "seconds": 0.0001340829985565506
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/length.bin",
+        "bytes": 400,
+        "seconds": 9.945799683919176e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/09700aaa-acb9-47da-a704-c30fd2b01b61/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.116700337268412e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0002974170056404546
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/header.bin",
+        "bytes": 100,
+        "seconds": 0.00016708300245227292
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/length.bin",
+        "bytes": 400,
+        "seconds": 0.0005234999989625067
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/122dc8cb-90ca-4107-ac83-440929d3de35/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.262500002980232e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00028287500026635826
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/header.bin",
+        "bytes": 100,
+        "seconds": 9.945800411514938e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/length.bin",
+        "bytes": 400,
+        "seconds": 0.00010191700130235404
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/27c95858-d801-4573-9392-d339d4d3b8b6/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.841699698474258e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0003054589979001321
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/header.bin",
+        "bytes": 100,
+        "seconds": 9.875000250758603e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/length.bin",
+        "bytes": 400,
+        "seconds": 9.529200178803876e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/3c6dd57b-cc57-4cf5-9761-a5d12ec32b3d/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.808399823261425e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00027720799698727205
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/header.bin",
+        "bytes": 100,
+        "seconds": 9.608399705030024e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/length.bin",
+        "bytes": 400,
+        "seconds": 0.0001005000012810342
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/5c919aff-3abe-4074-91c2-68533ee49f80/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.862499478505924e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00030425000295508653
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/header.bin",
+        "bytes": 100,
+        "seconds": 9.625000529922545e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/length.bin",
+        "bytes": 400,
+        "seconds": 9.56250005401671e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/9725b077-5b2f-4995-9a92-e7443a188b88/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.054199861362576e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00030095799593254924
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/header.bin",
+        "bytes": 100,
+        "seconds": 9.72500056377612e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/length.bin",
+        "bytes": 400,
+        "seconds": 9.633399895392358e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/a580fdf0-feb5-4768-86f3-70d1b0ab5235/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.216700371121988e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00033208300010301173
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/header.bin",
+        "bytes": 100,
+        "seconds": 0.00011491600162116811
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/length.bin",
+        "bytes": 400,
+        "seconds": 9.741699614096433e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/aa5e255c-5fb4-4fe1-96a5-3c3cb7c27b4b/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.054099453147501e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00031070800469024107
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/header.bin",
+        "bytes": 100,
+        "seconds": 9.591599518898875e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/length.bin",
+        "bytes": 400,
+        "seconds": 0.000134832996991463
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b0e538d7-4fd4-4bf0-8a12-1a53c5747d6b/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.766699854983017e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00029916700441390276
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/header.bin",
+        "bytes": 100,
+        "seconds": 0.00015679100033594295
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/length.bin",
+        "bytes": 400,
+        "seconds": 0.00022229200112633407
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/b2e419a4-2dee-4a3e-827e-25e328bb702c/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.858400203986093e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/chroma.sqlite3",
+        "bytes": 344064,
+        "seconds": 0.0004304160029278137
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0002842499961843714
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/header.bin",
+        "bytes": 100,
+        "seconds": 0.00014645799819845706
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/length.bin",
+        "bytes": 400,
+        "seconds": 0.00011770900164265186
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/d67e5851-7e96-4f37-bfa5-ceb05d35fcf9/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.633400284452364e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00032854200253495947
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/header.bin",
+        "bytes": 100,
+        "seconds": 0.00011454099876573309
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/length.bin",
+        "bytes": 400,
+        "seconds": 9.854100062511861e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e61fed8c-32f6-41ed-a864-6e85132614a5/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.075000368990004e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0002913749995059334
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/header.bin",
+        "bytes": 100,
+        "seconds": 9.499999578110874e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/length.bin",
+        "bytes": 400,
+        "seconds": 9.483400208409876e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/e8fd1093-e37a-4904-a189-57b92ab5afee/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.025000377325341e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0003033340035472065
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/header.bin",
+        "bytes": 100,
+        "seconds": 8.95000048330985e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/length.bin",
+        "bytes": 400,
+        "seconds": 8.525000157533213e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/eb47392a-bee0-4977-8aaf-e047e46245d0/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.46669975342229e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.0003506659995764494
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/header.bin",
+        "bytes": 100,
+        "seconds": 0.00010437500168336555
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/length.bin",
+        "bytes": 400,
+        "seconds": 9.370799671160057e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f19d13a3-09d8-4407-94b7-e5fd104a4f5f/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.94160005170852e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00030208299722289667
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/header.bin",
+        "bytes": 100,
+        "seconds": 0.0001234579976880923
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/length.bin",
+        "bytes": 400,
+        "seconds": 0.00014054100029170513
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/f32bc140-90b1-47b7-b979-3215d0b0f6f3/link_lists.bin",
+        "bytes": 0,
+        "seconds": 7.004199869697914e-05
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/data_level0.bin",
+        "bytes": 167600,
+        "seconds": 0.00030691700521856546
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/header.bin",
+        "bytes": 100,
+        "seconds": 0.00010675000521587208
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/length.bin",
+        "bytes": 400,
+        "seconds": 0.00010154199844691902
+      },
+      {
+        "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/backups/chroma_source/fbea0f20-3a41-4727-9471-840cd2fa39c9/link_lists.bin",
+        "bytes": 0,
+        "seconds": 8.154199895216152e-05
+      },
+      {
+        "name": "chroma_source_sqlite_count",
+        "seconds": 0.0005332500004442409
+      },
+      {
+        "name": "chroma_operational_sqlite_count",
+        "seconds": 0.03920045800623484
+      },
+      {
+        "name": "chroma_query_probe",
+        "seconds": 2.4338310840030317
+      }
+    ]
+  }
+}
