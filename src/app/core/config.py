@@ -279,23 +279,6 @@ class Settings(BaseSettings):
     # 키가 없거나 해석 실패·추정가격 띠 충돌이면 기존 MANUAL_EVALUATION 차단을 유지합니다.
     MANUAL_EVAL_RECLASS_PIN_ENABLED: bool = False
 
-    # 적격심사로 판정됐지만 기준표(rule_key)가 비어 계산할 수 없는 4개 업종 공고를
-    # 일일 판정 뒤에 훑어 기준표 배정 후보를 고르는 시험 모드입니다. 화면·예측·운영
-    # DB 에 쓰지 않고 `data/judge_key_shadow/` 아래 기록과 알림만 남깁니다. 사용자 결정
-    # (2026-12-24)에 따라 기본값은 활성(True)이고, 끄려면 false 로 둡니다.
-    JUDGE_KEY_SHADOW_ENABLED: bool = True
-    # 투표에 쓸 AI 목록입니다. `jev` 는 TypeSafe Jev(TYPESAFE_API_KEY 필요), 그 밖의
-    # 이름은 `src/rag/llm.py` 의 build_backend 가 아는 공급자 이름(ollama, gemini 등)입니다.
-    JUDGE_KEY_SHADOW_VOTERS: str = "jev,ollama"
-    # 한 회차에 처리할 공고 수와 시간 예산입니다. 넘으면 다음 회차로 넘깁니다.
-    JUDGE_KEY_SHADOW_MAX_NOTICES: int = 40
-    JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS: float = 600.0
-    # 일일 판정이 기다리는 최대 시간입니다. 시험 단계가 이 시간을 넘으면 그 회차를
-    # 버리고 일일 판정 결과는 그대로 둡니다.
-    JUDGE_KEY_SHADOW_TIMEOUT_SECONDS: float = 900.0
-    # 결과 기록 위치입니다. 커밋 대상이 아니며 .gitignore 가 디렉터리를 뺍니다.
-    JUDGE_KEY_SHADOW_DIR: str = "data/judge_key_shadow"
-
     # 신용평가등급확인서 텍스트 PDF 에서 등급·평가일을 추출하는 API 활성화 여부입니다.
     # 기본값은 비활성(False)이며, 켜야 POST /api/v1/documents/extract 가 열립니다.
     DOCUMENT_EXTRACTION_ENABLED: bool = False

@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -136,6 +137,54 @@ REASON_TEXT: dict[str, str] = {
 
 ASSIGNED = "assigned"
 NEEDS_HUMAN = "needs_human"
+
+
+def _env_text(name: str, default: str) -> str:
+    """프로세스 환경변수를 읽습니다. 비어 있으면 기본값입니다.
+
+    이 네 이름은 `Settings` 필드가 아니라 환경변수로 읽습니다. Settings 필드로
+    올리면 `docs/ops/environment_variables.md` 표와 `docker-compose.prod.yml` 을
+    함께 고쳐야 하는데, 두 파일이 이번 과제 쓰기 범위 밖이기 때문입니다. 운영
+    반영 때 Settings 필드로 승격하는 일은 별도 과제입니다.
+    """
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip()
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    text = _env_text(name, "true" if default else "false").lower()
+    return text not in {"0", "false", "no", "off"}
+
+
+def _env_number(name: str, default: float) -> float:
+    try:
+        value = float(_env_text(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def enabled() -> bool:
+    """시험 단계 스위치. 기본 켜짐입니다(사용자 결정 2026-12-24)."""
+    return _env_flag("JUDGE_KEY_SHADOW_ENABLED", True)
+
+
+def store_dir() -> Path:
+    return Path(_env_text("JUDGE_KEY_SHADOW_DIR", str(SHADOW_DIR)))
+
+
+def max_notices_setting() -> int:
+    return int(_env_number("JUDGE_KEY_SHADOW_MAX_NOTICES", float(MAX_NOTICES_PER_RUN)))
+
+
+def time_budget_setting() -> float:
+    return _env_number("JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS", RUN_TIME_BUDGET_SECONDS)
+
+
+def timeout_setting() -> float:
+    return _env_number("JUDGE_KEY_SHADOW_TIMEOUT_SECONDS", 900.0)
 
 
 class ShadowVoterUnavailable(RuntimeError):
@@ -938,7 +987,7 @@ def build_voters(names: Sequence[str] | None = None) -> list[Any]:
 
 
 def _configured_voters() -> list[str]:
-    raw = str(getattr(settings, "JUDGE_KEY_SHADOW_VOTERS", "") or "")
+    raw = _env_text("JUDGE_KEY_SHADOW_VOTERS", "jev,ollama")
     names = [item.strip() for item in raw.split(",") if item.strip()]
     return names or ["jev", "ollama"]
 

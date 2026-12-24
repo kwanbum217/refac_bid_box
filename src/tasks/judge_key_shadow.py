@@ -24,7 +24,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.app.core.config import settings
 from src.app.services.judge import key_shadow
 from src.tasks.notifier import notify
 
@@ -46,11 +45,11 @@ class StoredSegment:
 
 
 def shadow_dir() -> Path:
-    return Path(str(getattr(settings, "JUDGE_KEY_SHADOW_DIR", "") or key_shadow.SHADOW_DIR))
+    return key_shadow.store_dir()
 
 
 def enabled() -> bool:
-    return bool(getattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False))
+    return key_shadow.enabled()
 
 
 def load_stored_segments(
@@ -114,10 +113,8 @@ def run_shadow_once(
             voters=voters,
             store_dir=target_dir,
             now=now,
-            time_budget_seconds=float(
-                getattr(settings, "JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS", 600.0)
-            ),
-            max_notices=int(getattr(settings, "JUDGE_KEY_SHADOW_MAX_NOTICES", 40)),
+            time_budget_seconds=key_shadow.time_budget_setting(),
+            max_notices=key_shadow.max_notices_setting(),
             exclude=_exclusion_numbers(),
         )
     except Exception as exc:  # 시험 단계 실패는 일일 판정을 바꾸지 않습니다.

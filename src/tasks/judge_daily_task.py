@@ -91,10 +91,12 @@ async def _run_key_shadow_step(result: dict[str, Any]) -> None:
     판정 결과(status·건수·알림)는 건드리지 않습니다. 단계가 실패·시간 초과·비활성이면
     그 사실만 `key_shadow` 에 적고 넘어갑니다.
     """
-    if not bool(getattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)):
+    from src.app.services.judge import key_shadow
+
+    if not key_shadow.enabled():
         result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "disabled"}
         return
-    timeout = float(getattr(settings, "JUDGE_KEY_SHADOW_TIMEOUT_SECONDS", 900.0))
+    timeout = key_shadow.timeout_setting()
     try:
         from src.tasks.judge_key_shadow import run_after_daily
 

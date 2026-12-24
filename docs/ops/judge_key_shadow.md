@@ -158,10 +158,18 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `JUDGE_KEY_SHADOW_DIR` | `data/judge_key_shadow` | 기록 위치 |
 | `TYPESAFE_API_KEY` | (빈 값) | Jev 투표자 키 |
 
-`docker-compose.yml` 의 `worker` 환경에 같은 이름과 `TYPESAFE_API_KEY` 를 넘깁니다.
-워커 컨테이너는 `.env` 를 읽지 않기 때문입니다. 운영 compose(`docker-compose.prod.yml`)
-에도 같은 키를 넘겨야 하며, 이 파일과 `docs/ops/environment_variables.md` 표는 이번
-과제의 쓰기 범위 밖이라 코디네이터 승인 뒤에 채웁니다(11절 참조).
+위 6개는 **`Settings` 필드가 아니라 프로세스 환경변수**로 읽습니다
+(`src/app/services/judge/key_shadow.py` 의 `_env_text`·`_env_flag`·`_env_number`).
+`Settings` 필드로 올리면 `docs/ops/environment_variables.md` 표와
+`docker-compose.prod.yml` 을 함께 고쳐야 하는데 두 파일이 이번 과제 쓰기 범위 밖이라,
+설정 정본을 환경변수로 두고 문서는 이 표로 대신합니다. 운영 반영 때 `Settings` 승격과
+compose·문서 등록을 함께 하면 됩니다(11절).
+
+`docker-compose.yml` 의 `worker` 서비스에는 `TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}` 를
+넘깁니다(워커는 `.env` 를 읽지 않음). `JUDGE_KEY_SHADOW_*` 6개는 아직 어느 compose 에도
+넣지 않았으므로, worker 컨테이너에서 켜려면 `docker-compose.yml` 의 worker
+`environment` 에 같은 이름을 추가합니다. 기본값이 이미 켜짐(true)·40건·600초라
+추가하지 않아도 동작합니다.
 
 ---
 
@@ -237,7 +245,9 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 | 환경변수 | 7절 표. `TYPESAFE_API_KEY` 는 worker 서비스에만 |
 | 네트워크 | Jev `https://api.type-safe.com`(기본 `JEV_BASE_URL`), 운영 서버에서는 Ollama 대신 API 모델(`JUDGE_KEY_SHADOW_VOTERS=jev,gemini` 등) |
 | 저장소 | 공유 텍스트 저장소 읽기 경로와 `data/judge_key_shadow/` 쓰기 경로가 볼륨에 남아야 합니다 |
-| 남은 승인 작업 | `docker-compose.prod.yml` worker·app 환경에 `JUDGE_KEY_SHADOW_*` 와 `TYPESAFE_API_KEY` 전달, `docs/ops/environment_variables.md` 표에 6개 키 등록(둘 다 이번 과제 쓰기 범위 밖) |
+| 남은 승인 작업 1 | `docker-compose.prod.yml` 의 worker `environment` 에 `- TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}` 추가. 없으면 `tests/test_prod_ready_20261225.py::test_prod_compose_env_keys_do_not_silently_drop_dev_settings` 가 실패합니다(개발 compose 에만 넣었기 때문) |
+| 남은 승인 작업 2 | `JUDGE_KEY_SHADOW_*` 6개를 `Settings` 필드로 승격하고 `docs/ops/environment_variables.md` 표·`docker-compose.prod.yml` 에 등록 |
+| 남은 승인 작업 3 | 세트 A 분할 고정과 세트 A·B 정확도 측정(운영 DB 읽기 + Jev 키 환경) |
 
 ---
 

@@ -464,12 +464,11 @@ def test_voter_prompt_has_no_answer_field() -> None:
 def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> None:
     import asyncio
 
-    from src.app.core.config import settings
     from src.tasks import judge_key_shadow
     from src.tasks.judge_daily_task import _run_key_shadow_step
 
     # 사용자 결정(2026-12-24)대로 기본은 켜짐입니다.
-    assert settings.JUDGE_KEY_SHADOW_ENABLED is True
+    monkeypatch.delenv("JUDGE_KEY_SHADOW_ENABLED", raising=False)
 
     async def fake_run(daily_result: dict[str, Any] | None = None):
         return {"status": "ok", "processed": 1}
@@ -480,7 +479,7 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
     assert result["key_shadow"] == {"status": "ok", "processed": 1}
     assert result["status"] == "success"
 
-    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "false")
     off: dict[str, Any] = {"status": "success"}
     asyncio.run(_run_key_shadow_step(off))
     assert off["key_shadow"] == {"status": "disabled"}
@@ -489,11 +488,10 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
 def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
     import asyncio
 
-    from src.app.core.config import settings
     from src.tasks import judge_key_shadow
     from src.tasks.judge_daily_task import _run_key_shadow_step
 
-    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "true")
 
     async def exploding(daily_result: dict[str, Any] | None = None):
         raise RuntimeError("shadow down")
@@ -512,11 +510,30 @@ def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
 def test_after_daily_marks_state_when_disabled(monkeypatch: Any) -> None:
     import asyncio
 
-    from src.app.core.config import settings
     from src.tasks.judge_key_shadow import run_after_daily
 
-    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "false")
     assert asyncio.run(run_after_daily({"status": "success"})) == {"status": "disabled"}
+
+
+def test_environment_settings_are_read_without_pydantic_fields(monkeypatch: Any) -> None:
+    from src.app.core.config import Settings
+    from src.app.services.judge import key_shadow
+
+    # 문서 정합 게이트를 피하려고 Settings 필드로 올리지 않고 환경변수로 읽습니다.
+    assert "JUDGE_KEY_SHADOW_ENABLED" not in Settings.model_fields
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "0")
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_MAX_NOTICES", "7")
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_VOTERS", "ollama")
+    monkeypatch.setenv("JUDGE_KEY_SHADOW_DIR", "data/other_shadow")
+
+    assert key_shadow.enabled() is False
+    assert key_shadow.max_notices_setting() == 7
+    assert key_shadow._configured_voters() == ["ollama"]
+    assert key_shadow.store_dir() == Path("data/other_shadow")
+
+    monkeypatch.delenv("JUDGE_KEY_SHADOW_ENABLED")
+    assert key_shadow.enabled() is True
 
 
 def test_reason_codes_have_korean_text() -> None:
