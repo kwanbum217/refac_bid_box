@@ -44,6 +44,14 @@ NOV_PERIOD_START = datetime(2026, 10, 31, 15, 0, 0)
 QUOTA_TEXT = "이번 달 심층 리포트 사용량을 모두 사용했습니다"
 
 
+@pytest.fixture(autouse=True)
+def _freeze_copilot_usage_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """운영 기본 시계를 NOW 로 고정해 달력 월 경계에 시험이 좌우되지 않게 합니다."""
+    from src.app.services.copilot import entitlements
+
+    monkeypatch.setattr(entitlements, "utcnow", lambda: NOW)
+
+
 @pytest.fixture
 def usage_client(isolated_db):
     """인쇄 리포트 픽스처와 같은 조건(관심 업종·지역 등록)의 로그인 클라이언트."""
