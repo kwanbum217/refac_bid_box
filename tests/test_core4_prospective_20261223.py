@@ -747,6 +747,8 @@ def test_run_predict_isolates_single_bid_failure_and_cli_reports_partial_failure
 
     from src.ml import core4_prospective as prospective
 
+    monkeypatch.setattr(prospective, "kst_now", lambda: datetime(2026, 12, 24, 8, 0, 0))
+
     class _Bid:
         def __init__(self, index: int) -> None:
             self.bid_ntce_no = f"R26BK000{index}"
