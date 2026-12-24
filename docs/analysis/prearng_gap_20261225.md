@@ -125,3 +125,18 @@ MySQL `openg_dt` 에 기존 인덱스가 없어 14일 창 조회도 테이블 �
 | `docs/analysis/prearng_gap_20261225.md` | 이 문서 |
 
 안전 한도: DB 스키마·테이블·열 변경 없음, 기존 적재 행 수정 없음(INSERT IGNORE), 외부 API 호출 없음, 비밀 키 기록 없음, 사정률 통계 재집계와 기존 3일 자료 없음 규칙 유지, 다른 예약 작업의 시각·동작 변경 없음.
+
+---
+
+## 10. 한도 초과 중단과 이어받기 보완(2026-12-25 재작업)
+
+호출 한도 초과(HTTP 429 또는 결과코드 22)를 만났을 때 두 소급 도구가 남은 묶음·창을 계속 호출하던 문제를 고쳤습니다. `scripts/backfill_prearng_by_notices.py` 는 `deferred_out`·`deferred_reasons_out` 을 넘겨 `quota_limit` 미룬 공고를 집계하고, 한도 초과를 확인하면 남은 묶음을 호출하지 않고 중단합니다. 미룬 공고는 `quota_limit` 사유로 함께 집계하며, 적재·미룬·실패 건수와 사유를 출력하고 다 마치지 못하면 종료 코드 1로 끝납니다. 한도 초과가 아닌 실패는 기존처럼 실패 공고로 남깁니다.
+
+| 도구 | 한도 초과 시 동작 |
+| --- | --- |
+| `scripts/backfill_prearng_by_notices.py` | 남은 묶음 호출 중단, 미룬 공고 `quota_limit` 집계, 적재·미룬·실패 건수와 사유 출력, 미완료 종료 코드 1 |
+| `scripts/backfill_prearng_prices.py` | 429·코드 22 응답을 만난 월 창에서 중단, 남은 창 수와 사유 안내, 통과한 창의 적재 건수 유지, 실패 월과 오류 유형 출력, 종료 코드 1 |
+
+`scripts/backfill_prearng_prices.py` 는 한도 초과가 아닌 창 실패(예: `PrearngResponseError:07`)는 해당 월만 실패로 남기고 다음 창으로 계속 진행합니다. `--max-calls` 로 건너뛴 창은 다음 실행의 `--start` 로 이어받습니다. `scripts/backfill_prearng_by_notices.py` 에는 4개 업종(파견·경비·위생관리·유료직업소개) 공고만 대상으로 하는 `--core4-only` 옵션을 추가했고 dry-run 후보와 예상 호출 수에도 적용됩니다.
+
+일일 작업에서 적재와 실패·미룬 공고가 섞인 회차는 `status=partial_failure` 를 유지하면서 `failed_count`, `deferred_count`, `deferred_time_count`, `deferred_quota_count` 를 실제 목록에서 계산해 채우고, `note` 에 실패 건수와 미룬 사유별 건수를 함께 기록합니다. 적재 비율 경보 경계(정확히 30%는 경보 없음, 실패 50%는 경보, 전부 0건·전부 실패)와 두 도구의 429·코드 22 중단, `--max-calls` 이어받기, `--core4-only` 필터 시험을 추가했습니다. DB 스키마 변경과 외부 API 호출은 없습니다.

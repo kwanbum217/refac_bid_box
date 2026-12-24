@@ -505,3 +505,373 @@ def test_judge_drift_insufficient_data_is_recorded_as_skipped(monkeypatch) -> No
     _name, recorded_outcome, success = recorded[0]
     assert success is True
     assert recorded_outcome["status"] == "skipped"
+
+
+def test_backfill_by_notices_stops_when_quota_defer_observed(monkeypatch, capsys) -> None:
+    import scripts.backfill_prearng_by_notices as bf
+
+    calls: list[list[str]] = []
+
+    async def fake_stream(chunk: list[str], sink: Any, **kwargs: Any) -> int:
+        calls.append(list(chunk))
+        if len(calls) == 1:
+            return 1
+        deferred_out = kwargs.get("deferred_out")
+        reasons = kwargs.get("deferred_reasons_out")
+        if deferred_out is not None and reasons is not None:
+            for notice in chunk:
+                deferred_out.append(notice)
+                reasons[notice] = "quota_limit"
+        return 0
+
+    async def fake_followup(saved: int) -> dict[str, Any]:
+        return {"linked": 0, "stats_rebuilt": None}
+
+    candidates = [
+        ("R26BK970001", datetime(2026, 11, 2, 10, 0)),
+        ("R26BK970002", datetime(2026, 11, 1, 10, 0)),
+        ("R26BK970003", datetime(2026, 10, 31, 10, 0)),
+    ]
+    monkeypatch.setattr(bf, "select_backfill_candidates", lambda *a, **k: list(candidates))
+    monkeypatch.setattr(bf, "stream_servc_prearng_by_notices", fake_stream)
+    monkeypatch.setattr(bf, "_run_sajeong_stats_followup", fake_followup)
+
+    code = bf.run(
+        [
+            "--since",
+            "2026-10-30",
+            "--until",
+            "2026-11-02",
+            "--chunk-size",
+            "1",
+            "--delay-seconds",
+            "0",
+            "--execute",
+        ]
+    )
+
+    assert calls == [["R26BK970001"], ["R26BK970002"]]
+    assert code != 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "적재 1건" in combined
+    assert "미룬 2건" in combined
+    assert "실패 0건" in combined
+    assert "429" in combined
+    assert "22" in combined
+
+
+@pytest.mark.parametrize("result_code", ["429", "22"])
+def test_backfill_by_notices_stops_on_quota_error_types(
+    monkeypatch, capsys, result_code: str
+) -> None:
+    import scripts.backfill_prearng_by_notices as bf
+
+    calls: list[list[str]] = []
+
+    async def fake_stream(chunk: list[str], sink: Any, **kwargs: Any) -> int:
+        calls.append(list(chunk))
+        notice = chunk[0]
+        raise RangeCollectionError(
+            "예비가격상세",
+            0,
+            [(notice, notice)],
+            failed_error_types={notice: f"PrearngResponseError:{result_code}"},
+        )
+
+    candidates = [
+        ("R26BK971001", datetime(2026, 11, 2, 10, 0)),
+        ("R26BK971002", datetime(2026, 11, 1, 10, 0)),
+    ]
+    monkeypatch.setattr(bf, "select_backfill_candidates", lambda *a, **k: list(candidates))
+    monkeypatch.setattr(bf, "stream_servc_prearng_by_notices", fake_stream)
+
+    code = bf.run(
+        [
+            "--since",
+            "2026-10-30",
+            "--until",
+            "2026-11-02",
+            "--chunk-size",
+            "1",
+            "--delay-seconds",
+            "0",
+            "--execute",
+        ]
+    )
+
+    assert calls == [["R26BK971001"]]
+    assert code != 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "한도 초과" in combined
+    assert f"PrearngResponseError:{result_code}" in combined
+    assert "실패 1건" in combined
+
+
+@pytest.mark.parametrize("result_code", ["429", "22"])
+def test_backfill_prices_stops_on_quota_and_skips_remaining_months(
+    monkeypatch, capsys, result_code: str
+) -> None:
+    import scripts.backfill_prearng_prices as bp
+
+    calls: list[str] = []
+
+    async def fake_range(month: str, _end_month: str) -> int:
+        calls.append(month)
+        raise RangeCollectionError(
+            "예비가격상세",
+            0,
+            [(f"{month}01", f"{month}31")],
+            failed_error_types={f"{month}01~{month}31": f"PrearngResponseError:{result_code}"},
+        )
+
+    monkeypatch.setattr(bp, "_estimate_calls_for_windows", lambda windows: (len(windows), True))
+    monkeypatch.setattr(bp, "_execute_range", fake_range)
+
+    code = bp.run(
+        [
+            "--start",
+            "2026-01",
+            "--end",
+            "2026-03",
+            "--delay-seconds",
+            "0",
+            "--max-calls",
+            "2000",
+            "--execute",
+        ]
+    )
+
+    assert calls == ["2026-01"]
+    assert code != 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "한도 초과" in combined
+    assert "중단" in combined
+    assert "남은 창 2개" in combined
+    assert f"PrearngResponseError:{result_code}" in combined
+
+
+def test_backfill_prices_continues_after_non_quota_failure(monkeypatch, capsys) -> None:
+    import scripts.backfill_prearng_prices as bp
+
+    calls: list[str] = []
+
+    async def fake_range(month: str, _end_month: str) -> int:
+        calls.append(month)
+        if month == "2026-01":
+            raise RangeCollectionError(
+                "예비가격상세",
+                0,
+                [("20260101", "20260131")],
+                failed_error_types={"20260101~20260131": "PrearngResponseError:07"},
+            )
+        return 5
+
+    monkeypatch.setattr(bp, "_estimate_calls_for_windows", lambda windows: (len(windows), True))
+    monkeypatch.setattr(bp, "_execute_range", fake_range)
+
+    code = bp.run(
+        [
+            "--start",
+            "2026-01",
+            "--end",
+            "2026-02",
+            "--delay-seconds",
+            "0",
+            "--max-calls",
+            "2000",
+            "--execute",
+        ]
+    )
+
+    assert calls == ["2026-01", "2026-02"]
+    assert code == 1
+    combined = capsys.readouterr()
+    text = combined.out + combined.err
+    assert "PrearngResponseError:07" in text
+    assert "계속합니다" in text
+    assert "적재 5건" in text
+
+
+def test_backfill_prices_max_calls_skips_then_resumes(monkeypatch, capsys) -> None:
+    import scripts.backfill_prearng_prices as bp
+
+    calls: list[str] = []
+
+    async def fake_range(month: str, _end_month: str) -> int:
+        calls.append(month)
+        return 2
+
+    monkeypatch.setattr(bp, "_estimate_calls_for_windows", lambda windows: (len(windows), True))
+    monkeypatch.setattr(bp, "_execute_range", fake_range)
+
+    first = bp.run(
+        [
+            "--start",
+            "2026-01",
+            "--end",
+            "2026-03",
+            "--delay-seconds",
+            "0",
+            "--max-calls",
+            "1",
+            "--execute",
+        ]
+    )
+    assert first == 0
+    assert calls == ["2026-01"]
+    first_out = capsys.readouterr()
+    assert "호출 상한" in first_out.err
+
+    calls.clear()
+    second = bp.run(
+        [
+            "--start",
+            "2026-02",
+            "--end",
+            "2026-03",
+            "--delay-seconds",
+            "0",
+            "--max-calls",
+            "1",
+            "--execute",
+        ]
+    )
+    assert second == 0
+    assert calls == ["2026-02"]
+
+
+def test_daily_mixed_deferred_and_failure_reports_both(monkeypatch) -> None:
+    from src.tasks import scheduled_tasks
+
+    recorded = _patch_schedule_recording(monkeypatch)
+    monkeypatch.setattr(
+        scheduled_tasks,
+        "_select_new_servc_notices_thread",
+        lambda: ["R26BK972001", "R26BK972002", "R26BK972003"],
+    )
+    alerts: list[str] = []
+
+    async def fake_notify(title: str, lines: list[str], level: str = "info") -> bool:
+        alerts.append(title)
+        return True
+
+    async def fake_followup(saved: int) -> dict[str, Any]:
+        return {"linked": 1, "stats_rebuilt": None}
+
+    async def fake_stream(notices: list[str], sink: Any, **kwargs: Any) -> int:
+        kwargs["deferred_out"].append("R26BK972003")
+        kwargs["deferred_reasons_out"]["R26BK972003"] = "quota_limit"
+        error = RangeCollectionError(
+            "예비가격상세",
+            1,
+            [("R26BK972002", "R26BK972002")],
+            failed_error_types={"R26BK972002": "PrearngResponseError:07"},
+        )
+        raise error
+
+    monkeypatch.setattr(scheduled_tasks, "notify", fake_notify)
+    monkeypatch.setattr(scheduled_tasks, "_run_sajeong_stats_followup", fake_followup)
+    monkeypatch.setattr(scheduled_tasks, "stream_servc_prearng_by_notices", fake_stream)
+
+    outcome = asyncio.run(scheduled_tasks.prearng_daily_task({}))
+
+    assert outcome["status"] == "partial_failure"
+    assert outcome["notice_count"] == 3
+    assert outcome["saved"] == 1
+    assert outcome["failed_count"] == 1
+    assert outcome["failed_notices"] == ["R26BK972002"]
+    assert outcome["deferred_count"] == 1
+    assert outcome["deferred_quota_count"] == 1
+    assert outcome["deferred_time_count"] == 0
+    assert "실패 1건" in outcome["note"]
+    assert "남음" in outcome["note"]
+    assert "호출 한도 1건" in outcome["note"]
+    assert recorded[0][2] is False
+    assert len(alerts) == 1
+
+
+@pytest.mark.parametrize(
+    ("notice_count", "saved", "failed_count", "expect_alert"),
+    [
+        (100, 30, 0, False),
+        (100, 29, 0, True),
+        (100, 50, 49, False),
+        (100, 50, 50, True),
+        (100, 0, 0, True),
+        (100, 0, 100, True),
+    ],
+)
+def test_coverage_alert_boundaries(
+    monkeypatch,
+    notice_count: int,
+    saved: int,
+    failed_count: int,
+    expect_alert: bool,
+) -> None:
+    from src.tasks import scheduled_tasks
+
+    alerts: list[str] = []
+
+    async def fake_notify(title: str, lines: list[str], level: str = "info") -> bool:
+        alerts.append(title)
+        return True
+
+    monkeypatch.setattr(scheduled_tasks, "notify", fake_notify)
+    asyncio.run(
+        scheduled_tasks._notify_prearng_coverage_drop(
+            notice_count, saved, failed_count=failed_count
+        )
+    )
+    assert bool(alerts) is expect_alert
+
+
+def test_backfill_core4_only_option_filters_dry_run(monkeypatch, capsys) -> None:
+    import scripts.backfill_prearng_by_notices as bf
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            BidAnnouncement.__table__,
+            BidPrearngPrice.__table__,
+            BidAnnouncementLicenseLimit.__table__,
+        ],
+    )
+    factory = sessionmaker(bind=engine)
+    db = factory()
+    try:
+        _add_announcement(db, "R26BK973001", datetime(2026, 11, 5, 10, 0))
+        _add_announcement(db, "R26BK973002", datetime(2026, 11, 1, 10, 0))
+        _add_industry(db, "R26BK973002")
+        db.commit()
+        monkeypatch.setattr(bf, "SessionLocal", lambda: db)
+
+        candidates = bf.select_backfill_candidates(
+            db,
+            since=date(2026, 10, 25),
+            until=date(2026, 11, 10),
+            limit=10,
+            core4_only=True,
+        )
+        assert [notice for notice, _ in candidates] == ["R26BK973002"]
+
+        code = bf.run(
+            [
+                "--since",
+                "2026-10-25",
+                "--until",
+                "2026-11-10",
+                "--core4-only",
+            ]
+        )
+        assert code == 0
+        output = capsys.readouterr().out
+        assert "예상 호출 1회" in output
+        assert "4개 업종만" in output
+        assert "R26BK973001" not in output
+    finally:
+        db.close()
+        engine.dispose()

@@ -4268,22 +4268,19 @@ async def prearng_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
             "status": "partial_failure",
             "notice_count": len(notices),
             "saved": exc.saved,
+            "failed_count": len(failed_notices),
             "failed_notices": failed_notices,
             "failed_types": failed_types,
             "failed_error_types": failed_error_types,
+            "deferred_count": deferred_count,
+            "deferred_time_count": time_count,
+            "deferred_quota_count": quota_count,
             **followup,
         }
         if deferred_count:
-            outcome.update(
-                {
-                    "deferred_count": deferred_count,
-                    "deferred_time_count": time_count,
-                    "deferred_quota_count": quota_count,
-                    "note": (
-                        f"시간·한도 예산으로 {deferred_count}건 남음 "
-                        f"(시간 부족 {time_count}건, 호출 한도 {quota_count}건)"
-                    ),
-                }
+            outcome["note"] = (
+                f"실패 {len(failed_notices)}건, 시간·한도 예산으로 {deferred_count}건 남음 "
+                f"(시간 부족 {time_count}건, 호출 한도 {quota_count}건)"
             )
         return outcome
     deferred_count, time_count, quota_count = _deferred_counts()

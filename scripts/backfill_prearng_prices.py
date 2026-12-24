@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import math
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
@@ -35,10 +36,24 @@ from src.app.core.db import SessionLocal  # noqa: E402
 from src.app.models.bids import BidAnnouncement  # noqa: E402
 from src.app.models.prearng_prices import BidPrearngPrice  # noqa: E402
 from src.app.services.api_collector import (  # noqa: E402
+    PrearngResponseError,
     RangeCollectionError,
     stream_servc_prearng_range,
 )
 from src.app.services.collector_service import _bulk_insert  # noqa: E402
+
+QUOTA_ERROR_TYPES = frozenset({"PrearngResponseError:429", "PrearngResponseError:22"})
+
+
+def _is_quota_error(error_types: dict[str, str]) -> bool:
+    return any(value in QUOTA_ERROR_TYPES for value in error_types.values())
+
+
+def _describe_error_types(error_types: dict[str, str]) -> str:
+    counts = Counter(error_types.values())
+    if not counts:
+        return "원인 미상"
+    return ", ".join(f"{name} {count}건" for name, count in sorted(counts.items()))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -122,7 +137,12 @@ async def _execute_range(start_month: str, end_month: str) -> int:
 async def _execute_windows(
     windows: list[tuple[str, str]], *, max_calls: int, delay_seconds: float
 ) -> tuple[int, list[str]]:
-    """창을 하나씩 순차 실행해 호출 상한과 속도 제한을 지킵니다."""
+    """창을 하나씩 순차 실행해 호출 상한과 속도 제한을 지킵니다.
+
+    한도 초과(HTTP 429 또는 결과코드 22) 응답을 만나면 남은 창을 호출하지
+    않고 중단합니다. 그 밖의 실패는 해당 창만 실패로 남기고 다음 창으로
+    넘어갑니다.
+    """
     saved_total = 0
     failed_months: list[str] = []
     spent = 0
@@ -138,11 +158,41 @@ async def _execute_windows(
             break
         if index and delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
+        remaining_windows = len(windows) - index - 1
         try:
             saved_total += await _execute_range(month, month)
         except RangeCollectionError as exc:
             saved_total += exc.saved
             failed_months.append(month)
+            if _is_quota_error(exc.failed_error_types):
+                print(
+                    f"한도 초과 응답(HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
+                    f"중단합니다(사유: {_describe_error_types(exc.failed_error_types)}). "
+                    f"남은 창 {remaining_windows}개는 다음 실행에서 "
+                    "이어서 받으십시오.",
+                    file=sys.stderr,
+                )
+                break
+            print(
+                f"{month} 창 실패({_describe_error_types(exc.failed_error_types)}): "
+                "다음 창으로 계속합니다.",
+                file=sys.stderr,
+            )
+        except PrearngResponseError as exc:
+            failed_months.append(month)
+            if exc.quota_exceeded:
+                print(
+                    f"한도 초과 응답(HTTP 429 또는 결과코드 22)으로 {month} 창에서 "
+                    f"중단합니다(사유: PrearngResponseError:{exc.result_code}). "
+                    f"남은 창 {remaining_windows}개는 다음 실행에서 "
+                    "이어서 받으십시오.",
+                    file=sys.stderr,
+                )
+                break
+            print(
+                f"{month} 창 실패(PrearngResponseError:{exc.result_code}): 다음 창으로 계속합니다.",
+                file=sys.stderr,
+            )
         spent += month_estimate
     return saved_total, failed_months
 

@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import sys
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from src.app.core.db import SessionLocal  # noqa: E402
@@ -42,6 +45,7 @@ from src.app.services.api_collector import (  # noqa: E402
     RangeCollectionError,
     stream_servc_prearng_by_notices,
 )
+from src.app.services.bid_queries import industry_code_match_clause  # noqa: E402
 from src.tasks.scheduled_tasks import (  # noqa: E402
     _persist_prearng_rows,
     _run_sajeong_stats_followup,
@@ -56,6 +60,33 @@ DEFAULT_CHUNK_SIZE = 200
 DEFAULT_DELAY_SECONDS = 2.0
 # 2026-12-24 감사에서 실측한 500건/720초(약 0.70회/초)를 dry-run 소요 예측에 씁니다.
 OBSERVED_CALLS_PER_SECOND = 500 / 720
+QUOTA_DEFER_REASON = "quota_limit"
+QUOTA_ERROR_TYPES = frozenset({"PrearngResponseError:429", "PrearngResponseError:22"})
+
+
+@dataclass
+class CollectResult:
+    saved: int
+    failed: list[str] = field(default_factory=list)
+    failed_error_types: dict[str, str] = field(default_factory=dict)
+    deferred: list[str] = field(default_factory=list)
+    deferred_reasons: dict[str, str] = field(default_factory=dict)
+    followup: dict[str, Any] = field(default_factory=dict)
+    quota_stopped: bool = False
+
+
+def _is_quota_error(error_types: dict[str, str]) -> bool:
+    return any(value in QUOTA_ERROR_TYPES for value in error_types.values())
+
+
+def _supports_deferred_kwargs(func: Any) -> bool:
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return "deferred_out" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"묶음 사이 대기 초. 기본 {DEFAULT_DELAY_SECONDS}",
     )
     parser.add_argument(
+        "--core4-only",
+        action="store_true",
+        help="4개 업종(파견·경비·위생관리·유료직업소개) 공고만 대상으로 합니다.",
+    )
+    parser.add_argument(
         "--execute",
         action="store_true",
         help="실제 API 호출과 적재를 수행합니다. 기본은 dry-run 입니다.",
@@ -101,6 +137,7 @@ def select_backfill_candidates(
     until: date,
     limit: int,
     excluded_out: list[int] | None = None,
+    core4_only: bool = False,
 ) -> list[tuple[str, datetime]]:
     """일일 증분과 같은 후보 조건에 개찰일 범위와 정렬을 더합니다.
 
@@ -127,17 +164,30 @@ def select_backfill_candidates(
             file=sys.stderr,
         )
 
+    filters = [
+        BidAnnouncement.category == "Servc",
+        BidAnnouncement.bid_ntce_no.in_(pool),
+        BidAnnouncement.openg_dt >= since_dt,
+        BidAnnouncement.openg_dt <= until_dt,
+    ]
+    if core4_only:
+        filters.append(industry_code_match_clause())
     stmt = (
         select(BidAnnouncement.bid_ntce_no, func.max(BidAnnouncement.openg_dt))
-        .where(
-            BidAnnouncement.category == "Servc",
-            BidAnnouncement.bid_ntce_no.in_(pool),
-            BidAnnouncement.openg_dt >= since_dt,
-            BidAnnouncement.openg_dt <= until_dt,
-        )
+        .where(*filters)
         .group_by(BidAnnouncement.bid_ntce_no)
     )
-    by_notice = {row[0]: row[1] for row in db.execute(stmt).all() if row[0]}
+    try:
+        rows = db.execute(stmt).all()
+    except OperationalError as exc:
+        if core4_only and "bid_announcement_license_limits" in str(exc).lower():
+            print(
+                "경고: 업종 제한 표가 없어 4개 업종만 선택할 수 없습니다.",
+                file=sys.stderr,
+            )
+            return []
+        raise
+    by_notice = {row[0]: row[1] for row in rows if row[0]}
     # pool 이 이미 4개 업종 우선, 최근 개찰 순이므로 그 순서를 유지한 채 자릅니다.
     return [(notice, by_notice[notice]) for notice in pool if notice in by_notice][:limit]
 
@@ -147,25 +197,79 @@ async def _collect(
     *,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     delay_seconds: float = DEFAULT_DELAY_SECONDS,
-) -> tuple[int, list[str], dict[str, Any]]:
+) -> CollectResult:
     """공고번호 단건 수집을 묶음으로 나눠 속도를 제한하며 수행합니다."""
-    saved_total = 0
-    failed: list[str] = []
+    result = CollectResult(saved=0)
     size = max(1, chunk_size)
     chunks = [notices[index : index + size] for index in range(0, len(notices), size)]
+    accepts_deferred = _supports_deferred_kwargs(stream_servc_prearng_by_notices)
     for index, chunk in enumerate(chunks):
         if index and delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
+        chunk_deferred: list[str] = []
+        chunk_reasons: dict[str, str] = {}
+        kwargs: dict[str, Any] = {}
+        if accepts_deferred:
+            kwargs = {
+                "deferred_out": chunk_deferred,
+                "deferred_reasons_out": chunk_reasons,
+            }
         try:
-            saved = await stream_servc_prearng_by_notices(chunk, _persist_prearng_rows)
+            saved = await stream_servc_prearng_by_notices(chunk, _persist_prearng_rows, **kwargs)
         except RangeCollectionError as exc:
-            saved_total += exc.saved
-            failed.extend(notice for notice, _ in exc.failed_ranges)
+            _merge_deferred(
+                result.deferred,
+                result.deferred_reasons,
+                chunk_deferred,
+                chunk_reasons,
+            )
+            result.saved += exc.saved
+            result.failed.extend(notice for notice, _ in exc.failed_ranges)
+            result.failed_error_types.update(exc.failed_error_types)
+            quota_seen = _is_quota_error(exc.failed_error_types) or any(
+                reason == QUOTA_DEFER_REASON for reason in chunk_reasons.values()
+            )
+            if quota_seen:
+                result.quota_stopped = True
+                _defer_remaining(chunks[index + 1 :], result)
             break
-        saved_total += saved
+        _merge_deferred(
+            result.deferred,
+            result.deferred_reasons,
+            chunk_deferred,
+            chunk_reasons,
+        )
+        result.saved += saved
+        if any(reason == QUOTA_DEFER_REASON for reason in chunk_reasons.values()):
+            result.quota_stopped = True
+            _defer_remaining(chunks[index + 1 :], result)
+            break
 
-    followup = await _run_sajeong_stats_followup(saved_total) if saved_total >= 1 else {}
-    return saved_total, failed, followup
+    if result.saved >= 1:
+        result.followup = await _run_sajeong_stats_followup(result.saved)
+    return result
+
+
+def _merge_deferred(
+    deferred: list[str],
+    reasons: dict[str, str],
+    chunk_deferred: list[str],
+    chunk_reasons: dict[str, str],
+) -> None:
+    for notice in chunk_deferred:
+        if notice not in reasons:
+            deferred.append(notice)
+        reason = chunk_reasons.get(notice)
+        if reason is not None:
+            reasons[notice] = reason
+
+
+def _defer_remaining(remaining_chunks: list[list[str]], result: CollectResult) -> None:
+    for chunk in remaining_chunks:
+        for notice in chunk:
+            if notice not in result.deferred_reasons:
+                result.deferred.append(notice)
+                result.deferred_reasons[notice] = QUOTA_DEFER_REASON
 
 
 def _print_distribution(candidates: list[tuple[str, datetime]]) -> None:
@@ -209,7 +313,12 @@ def run(argv: Sequence[str] | None = None) -> int:
     excluded: list[int] = []
     try:
         candidates = select_backfill_candidates(
-            session, since=since, until=until, limit=args.limit, excluded_out=excluded
+            session,
+            since=since,
+            until=until,
+            limit=args.limit,
+            excluded_out=excluded,
+            core4_only=args.core4_only,
         )
     finally:
         session.close()
@@ -232,8 +341,9 @@ def run(argv: Sequence[str] | None = None) -> int:
         f"예상 소요 약 {estimated_minutes}분 (실측 {OBSERVED_CALLS_PER_SECOND:.2f}회/초 기준), "
         f"묶음 {args.chunk_size}건·묶음 사이 {args.delay_seconds:g}초 대기"
     )
+    scope_label = "4개 업종만 대상" if args.core4_only else "4개 업종 우선"
     print(
-        "4개 업종 우선·최근 개찰 순으로 조회하며, 중단 뒤 다시 실행하면 "
+        f"{scope_label}·최근 개찰 순으로 조회하며, 중단 뒤 다시 실행하면 "
         "이미 적재된 공고는 후보에서 빠지고 남은 공고부터 이어서 수집합니다."
     )
 
@@ -242,20 +352,48 @@ def run(argv: Sequence[str] | None = None) -> int:
         return 0
 
     notices = [notice for notice, _ in candidates]
-    saved, failed, followup = asyncio.run(
+    result = asyncio.run(
         _collect(notices, chunk_size=args.chunk_size, delay_seconds=args.delay_seconds)
     )
-    print(f"적재 완료: {saved}건 (조회 {len(notices)}건)")
-    if saved >= 1:
+    print(f"적재 완료: {result.saved}건 (조회 {len(notices)}건)")
+    if result.saved >= 1:
         print(
             "사정률 후속 단계: "
-            f"수요기관명 연결 {followup.get('linked')}건, "
-            f"기관별 사정률 재집계 {followup.get('stats_rebuilt')}"
+            f"수요기관명 연결 {result.followup.get('linked')}건, "
+            f"기관별 사정률 재집계 {result.followup.get('stats_rebuilt')}"
         )
-    if failed:
-        print(f"실패 공고 {len(failed)}건:", file=sys.stderr)
-        for notice in failed:
-            print(f"  {notice}", file=sys.stderr)
+    deferred_count = len(result.deferred)
+    time_count = sum(1 for reason in result.deferred_reasons.values() if reason == "time_budget")
+    quota_count = sum(
+        1 for reason in result.deferred_reasons.values() if reason == QUOTA_DEFER_REASON
+    )
+    failure_reasons = Counter(result.failed_error_types.values())
+    deferred_reason_text = (
+        f"호출 한도 초과(429/22) {quota_count}건, 시간 예산 {time_count}건"
+        if deferred_count
+        else "없음"
+    )
+    failure_reason_text = (
+        ", ".join(f"{name} {count}건" for name, count in sorted(failure_reasons.items()))
+        if failure_reasons
+        else "없음"
+    )
+    print(
+        f"결과: 적재 {result.saved}건, 미룬 {deferred_count}건 (사유: {deferred_reason_text}), "
+        f"실패 {len(result.failed)}건 (사유: {failure_reason_text})"
+    )
+    if result.quota_stopped:
+        print(
+            "한도 초과 응답(HTTP 429 또는 결과코드 22)을 만나 남은 묶음을 호출하지 않고 중단했습니다.",
+            file=sys.stderr,
+        )
+    if result.failed:
+        print(f"실패 공고 {len(result.failed)}건:", file=sys.stderr)
+        for notice in result.failed:
+            error_type = result.failed_error_types.get(notice)
+            suffix = f" [{error_type}]" if error_type else ""
+            print(f"  {notice}{suffix}", file=sys.stderr)
+    if result.failed or deferred_count or result.quota_stopped:
         return 1
     return 0
 
