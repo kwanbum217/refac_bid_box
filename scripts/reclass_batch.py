@@ -279,7 +279,18 @@ def select_attachments(
         enumerate(candidates),
         key=lambda item: (_attachment_priority(item[1].name), item[0]),
     )
-    return [candidate for _, candidate in ordered[:max_files]]
+    criteria = [
+        item
+        for item in ordered
+        if _attachment_priority(item[1].name) == 2 and "적격심사" in item[1].name
+    ]
+    if not criteria:
+        return [candidate for _, candidate in ordered[:max_files]]
+    reserved = criteria[0]
+    others = [item for item in ordered if item is not reserved]
+    selected = [*others[: max_files - 1], reserved]
+    selected.sort(key=lambda item: (_attachment_priority(item[1].name), item[0]))
+    return [candidate for _, candidate in selected]
 
 
 def _order_number(order: str) -> int:
@@ -337,7 +348,18 @@ def select_notice_attachments(
     for other_order, other_raw in other_orders:
         _collect(notice_attachments(other_raw), other_order)
     ranked.sort(key=lambda item: item[0])
-    return [candidate for _, candidate in ranked[:max_files]]
+    criteria = [
+        item
+        for item in ranked
+        if _attachment_priority(item[1].name) == 2 and "적격심사" in item[1].name
+    ]
+    if not criteria:
+        return [candidate for _, candidate in ranked[:max_files]]
+    reserved = criteria[0]
+    others = [item for item in ranked if item is not reserved]
+    selected = [*others[: max_files - 1], reserved]
+    selected.sort(key=lambda item: item[0])
+    return [candidate for _, candidate in selected]
 
 
 class RateLimiter:
@@ -543,6 +565,15 @@ def _registration_method_name(target: NoticeTarget) -> str | None:
     return _raw_text(target.raw_data.get("sucsfbidMthdNm"))
 
 
+def _registration_lower_rate(target: NoticeTarget) -> str | None:
+    """공고 등록 정보의 낙찰하한율(sucsfbidLwltRate)을 줍니다."""
+    value = target.raw_data.get("sucsfbidLwltRate")
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _raw_text(value: Any) -> str | None:
     """raw_data 값이 문자열이면 공백을 정리해 주고, 그 밖의 값이면 None 입니다."""
     if not isinstance(value, str):
@@ -658,6 +689,7 @@ def process_notice(
             estimated_price=_estimated_price(target),
             registration_standard=_registration_standard(target),
             registration_method_name=_registration_method_name(target),
+            registration_lower_rate=_registration_lower_rate(target),
         )
 
     return build_record(

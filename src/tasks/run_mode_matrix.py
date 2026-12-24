@@ -6,6 +6,8 @@ src/tasks/run_mode_matrix.py
 
 from __future__ import annotations
 
+from src.app.core.config import settings
+
 RUN_MODE_STEP_ORDER: dict[str, tuple[str, ...]] = {
     "preflight_only": (),
     "collect_only": ("collect",),
@@ -21,9 +23,12 @@ RUN_MODE_STEP_ORDER: dict[str, tuple[str, ...]] = {
 
 def get_run_mode_steps(run_mode: str) -> tuple[str, ...]:
     try:
-        return RUN_MODE_STEP_ORDER[run_mode]
+        steps = RUN_MODE_STEP_ORDER[run_mode]
     except KeyError as exc:
         raise ValueError(f"Unsupported run mode: {run_mode}") from exc
+    if not settings.CHATBOT_BACKGROUND_ENABLED:
+        steps = tuple(step for step in steps if step != "rag")
+    return steps
 
 
 def should_run_step(run_mode: str, step: str) -> bool:

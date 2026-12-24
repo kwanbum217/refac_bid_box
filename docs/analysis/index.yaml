@@ -1827,6 +1827,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/key29_fix_a_20261224.md
+  date: '2026-12-24'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/koem_branch_code_gap_20261015.md
   date: '2026-10-15'
   topic: 기타
@@ -2562,6 +2568,12 @@ documents:
 - path: docs/analysis/priority_21_citation_check_20261106.md
   date: '2026-11-06'
   topic: 품질·CI
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/prod_ready_a_20261225.md
+  date: '2026-12-25'
+  topic: 인프라·데이터
   status: active
   superseded_by: ''
   note: ''
