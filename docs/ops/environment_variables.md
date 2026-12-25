@@ -148,7 +148,7 @@ CORS는 `allow_credentials=true`로 동작합니다. Starlette은 자격증명�
 | `CHATBOT_MAX_CONCURRENT_REQUESTS` | 아니오 | `2` | 챗봇 API(`/chat`, `/chat/stream`)의 프로세스 단위 동시 실행 상한. 넘치면 LLM 호출 없이 503 과 `Retry-After` 로 거절합니다. 사용자당 동시 1요청은 별도 고정이며, `WEB_CONCURRENCY` 가 1 보다 크면 전체 상한은 프로세스 수만큼 배수가 됩니다 |
 | `GEMINI_MODEL` | 아니오 | `gemini-3.1-flash-lite-preview` | Gemini 모델명 (`LLM_PROVIDER=gemini`일 때만 사용) |
 | `GEMINI_API_KEY` | 아니오 | - | Gemini API 키. `LLM_PROVIDER=gemini` 일 때만 필요 |
-| `TYPESAFE_API_KEY` | 아니오 | - | TypeSafe Jev 판정 API 키. 판정 보류 그림자 검토(`scripts/judge_llm_review.py --provider jev`, 자동 실행기 `collect_provider: jev`)에서만 필요 |
+| `TYPESAFE_API_KEY` | 아니오 | - | TypeSafe Jev 판정 API 키. 판정 보류 그림자 검토(`scripts/judge_llm_review.py --provider jev`, 자동 실행기 `collect_provider: jev`)과 기준표 시험 모드의 Jev 투표자에서만 필요. compose 는 worker 에만 넘깁니다 |
 
 다음 네 변수(`OLLAMA_KEEP_ALIVE`, `LLM_WARMUP_ON_STARTUP`, `LLM_THINKING`, `LLM_TIMEOUT_SECONDS`)는 **첫 토큰 지연을 직접 좌우합니다.** 2026-08-05 실측입니다.
 
@@ -268,6 +268,13 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `LATENCY_SEGMENT_LOGGING` | 아니오 | `false` | 구간별 지연 구조화 로그 활성화. 진단 전용이며 정식 레이턴시 게이트에서는 기본 끔 |
 | `PREDICTION_GC_MODE` | 아니오 | (없음) | 예측기의 GC 동작 모드. 정본 측정 설정은 `freeze` 이며 운영 compose 가 기본으로 전달합니다 |
 | `SKIP_MODEL_LOAD` | 아니오 | `false` | 기동 시 모델 로드를 건너뜁니다. 시험·진단 전용이며 운영에서 켜면 예측 기능이 비어 있습니다 |
+| `JUDGE_KEY_SHADOW_ENABLED` | 아니오 | `true` | 기준표 시험 모드(일일 판정 뒤 rule_key 가 빈 적격심사 공고에 AI 투표로 기준표를 골라 기록만 남김). 개발 compose 기본 `true`, 운영 compose 기본 `false` |
+| `JUDGE_KEY_SHADOW_VOTERS` | 아니오 | `jev,ollama` | 투표 AI 목록(콤마 구분). 배정 후보에는 서로 다른 AI 둘 이상의 일치가 필요합니다 |
+| `JUDGE_KEY_SHADOW_MAX_NOTICES` | 아니오 | `40` | 한 회차에 새로 묻는 공고 수 상한 |
+| `JUDGE_KEY_SHADOW_MIN_CONFIDENCE` | 아니오 | `0.90` | 배정 후보에 필요한 Jev 확신도 하한. 확신도가 없으면 미달입니다 |
+| `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | 아니오 | `600.0` | 회차 시간 예산(초) |
+| `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | 아니오 | `900.0` | 일일 판정이 시험 단계를 기다리는 상한(초) |
+| `JUDGE_KEY_SHADOW_DIR` | 아니오 | `data/judge_key_shadow` | 시험 기록 위치 |
 
 기본 Docker Compose worker는 개발 DB 최신화를 위해
 `AUTOMATION_DATA_REFRESH_SCHEDULE_ENABLED=true`로 둡니다. 이 작업은

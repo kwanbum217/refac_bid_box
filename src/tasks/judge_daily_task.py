@@ -32,6 +32,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -80,6 +81,64 @@ JUDGE_DAILY_RUNTIME_DIR = Path("data/judge_daily")
 JUDGE_DAILY_STATE_PATH = JUDGE_DAILY_RUNTIME_DIR / "state.json"
 JUDGE_DAILY_COVERAGE_HISTORY = JUDGE_DAILY_RUNTIME_DIR / "coverage_history.jsonl"
 NO_ATTACHMENT_URL_ERROR = "no_attachment_url"
+# 기준표가 빈 공고를 골라 보는 시험 단계의 결과 키입니다. 판정 결과를 바꾸지 않고
+# 실패해도 판정 실행을 실패시키지 않습니다.
+JUDGE_KEY_SHADOW_RESULT_KEY = "key_shadow"
+# 운영 경로가 판정과 커버리지 기록을 마쳤다는 표식입니다. 시험 단계가 읽고 지웁니다.
+JUDGE_KEY_SHADOW_READY_KEY = "key_shadow_ready"
+# 잡 제한 앞에 남기는 여유와, 이보다 짧으면 시험 단계를 거르는 시간(초).
+JUDGE_KEY_SHADOW_JOB_MARGIN_SECONDS = 120
+JUDGE_KEY_SHADOW_MIN_SECONDS = 180
+
+
+async def _run_key_shadow_step(result: dict[str, Any], *, started: float | None = None) -> None:
+    """일일 판정 뒤에 기준표 시험 단계를 돌려 결과에 요약만 붙입니다.
+
+    판정 결과(status·건수·알림)는 건드리지 않습니다. 단계가 실패·시간 초과·비활성이면
+    그 사실만 `key_shadow` 에 적고 넘어갑니다.
+    """
+    from src.app.services.judge import key_shadow
+
+    ready = result.pop(JUDGE_KEY_SHADOW_READY_KEY, False)
+    if not key_shadow.enabled():
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "disabled"}
+        return
+    if not ready:
+        # 판정과 커버리지 기록까지 끝난 회차에만 시험 단계를 붙입니다.
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "skipped", "reason": "daily_incomplete"}
+        return
+    timeout = key_shadow.timeout_setting()
+    if started is not None:
+        # arq 잡 제한 안에서 끝나야 합니다. 판정이 길었으면 시험 단계를 거릅니다.
+        remaining = (
+            JUDGE_DAILY_JOB_TIMEOUT_SECONDS
+            - (time.monotonic() - started)
+            - JUDGE_KEY_SHADOW_JOB_MARGIN_SECONDS
+        )
+        if remaining < JUDGE_KEY_SHADOW_MIN_SECONDS:
+            logger.info("남은 잡 시간이 모자라 기준표 시험 단계를 건너뜁니다")
+            result[JUDGE_KEY_SHADOW_RESULT_KEY] = {
+                "status": "skipped",
+                "reason": "job_time_exhausted",
+            }
+            return
+        timeout = min(timeout, remaining)
+    # 끊긴 뒤에도 스레드는 계속 돌므로 회차 예산을 제한 시간보다 짧게 둡니다.
+    budget = min(
+        key_shadow.time_budget_setting(),
+        max(0.0, timeout - JUDGE_KEY_SHADOW_JOB_MARGIN_SECONDS),
+    )
+    try:
+        from src.tasks.judge_key_shadow import run_after_daily
+
+        shadow = await asyncio.wait_for(
+            run_after_daily(result, time_budget_seconds=budget), timeout=timeout
+        )
+    except Exception as exc:
+        logger.warning("기준표 시험 단계를 건너뜁니다: %s", type(exc).__name__)
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "error", "error": type(exc).__name__}
+        return
+    result[JUDGE_KEY_SHADOW_RESULT_KEY] = shadow
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -571,7 +630,7 @@ def _run_judge_daily_thread() -> dict[str, Any]:
             extractor_version=batch.extractor_version(),
         )
         fetcher = batch.HttpAttachmentFetcher(batch.RateLimiter())
-        return _run_judge_daily(
+        result = _run_judge_daily(
             db,
             since=judge_daily_since(now),
             text_cache=text_cache,
@@ -580,6 +639,8 @@ def _run_judge_daily_thread() -> dict[str, Any]:
             download=fetcher.get,
             now=now,
         )
+        result[JUDGE_KEY_SHADOW_READY_KEY] = True
+        return result
     finally:
         db.close()
 
@@ -609,6 +670,7 @@ async def judge_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
 
     from src.tasks.worker import heavy_task_guard
 
+    started = time.monotonic()
     try:
         async with heavy_task_guard(JUDGE_DAILY_SCHEDULE_NAME):
             try:
@@ -642,7 +704,9 @@ async def judge_daily_task(ctx: dict[str, Any]) -> dict[str, Any]:
                     "alert_reason": reason,
                 },
             )
-            return result
     finally:
         if claim.acquired and claim.token:
             release_schedule_claim(key=JUDGE_DAILY_CLAIM_KEY, token=claim.token)
+    # 판정의 알림·상태 저장을 끝내고 잠금을 푼 뒤에 시험 단계를 돌립니다.
+    await _run_key_shadow_step(result, started=started)
+    return result

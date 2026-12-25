@@ -1,8 +1,8 @@
 # 4개 업종 일일 판정 고리
 
 > **작성일**: 2026-12-16
-> **수정일**: 2026-12-23
-> **버전**: v1.5.0
+> **수정일**: 2026-12-24
+> **버전**: v1.6.0
 > **근거**: `.orca/evidence/core4_prev/core4_autopath_design_20261216.md` 설계 A안 + B3 (T1·T2·T3·T6)
 > **코드**: `src/tasks/judge_daily_task.py`, `src/tasks/core4_coverage_history.py`, `scripts/report_judge_freshness.py`, `scripts/reclass_batch.py`
 
@@ -318,6 +318,17 @@ uv run python scripts/load_method_reclass.py .cache/judge_daily/retry.jsonl --ex
 uv run pytest tests/test_judge_daily_20261216.py -q
 uv run pytest tests/test_improve_test_guard_20261216.py -q
 ```
+
+## 9. 판정 뒤 기준표 시험 단계
+
+판정·적재·커버리지 기록이 끝나면 `JUDGE_KEY_SHADOW_ENABLED` 가 켜져 있을 때
+기준표 시험 단계(`_run_key_shadow_step`)가 한 회차 돕니다. 적격심사인데
+`rule_key` 가 빈 공고에 기준표 배정 후보를 골라 `data/judge_key_shadow/` 에
+기록만 남기고, 화면·예측·운영 DB 는 건드리지 않습니다. 이 단계는 일일 판정의 알림과 상태 저장을 끝내고
+`heavy_task_guard` 를 푼 뒤에 돌며, arq 잡 제한의 남은 시간이 모자라면 건너뜁니다. 이 단계의 결과는 반환값
+`key_shadow` 키에만 붙고, `status`·건수·알림은 바뀌지 않습니다. 판정과 커버리지 기록까지 끝난
+회차(운영 경로 `_run_judge_daily_thread` 가 표식을 남긴 결과)에만 돕니다. 개발 compose 는
+기본 켜짐, 운영 compose 는 기본 꺼짐이며 상세는 [`judge_key_shadow.md`](judge_key_shadow.md) 를 봅니다.
 
 낮 증분 수집 뒤 이어 실행은 `tests/test_judge_after_intraday_collect_20261221.py`
 가 고정합니다.
