@@ -292,7 +292,7 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 | 환경변수 | 7절 표. `TYPESAFE_API_KEY` 는 worker 서비스에만 |
 | 네트워크 | Jev `https://api.type-safe.com`(기본 `JEV_BASE_URL`), 운영 서버에서는 Ollama 대신 API 모델(`JUDGE_KEY_SHADOW_VOTERS=jev,gemini` 등) |
 | 저장소 | 공유 텍스트 저장소 읽기 경로와 `data/judge_key_shadow/` 쓰기 경로가 볼륨에 남아야 합니다 |
-| 남은 작업 | 세트 A·B 정확도 측정(운영 DB 읽기 + Jev 키 환경), 운영에서 켜기 전에 투표 AI 목록 결정 |
+| 남은 작업 | 2026-12-25 최종 측정 불합격(91.7%, 합격선 98%). 배정 후보는 참고 기록으로만 쓰고, 운영에서 켜기 전에 새 표본 측정과 투표 AI 목록 결정이 필요 |
 
 ---
 
