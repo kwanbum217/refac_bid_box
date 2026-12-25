@@ -98,7 +98,11 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # r24 는 조달청 시설분야 기준을 적용한다고 적은 공고에 입찰 참가자 소재지 제한 문장의
 # 시·도 단순노무 기준표가 붙던 11건을 조달청 기준표로 바로잡습니다. 판정(verdict)과
 # 통과점수는 바뀌지 않습니다(docs/analysis/pps_cited_local_20261225.md).
-RULE_VERSION = "r24-20261225"
+#
+# r25 는 기준표가 비어 있던 2025년 공고 3건에 시·도 기준표를 배정하고, 기관 자체 기준의
+# 산식이 공고일 판 조달청 규칙과 다른 4건에서 조달청 기준표를 뺍니다. 판정(verdict)과
+# 통과점수는 바뀌지 않습니다(docs/analysis/key2025_rules_20261225.md).
+RULE_VERSION = "r25-20261225"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
