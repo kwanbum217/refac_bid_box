@@ -95,8 +95,9 @@ _BAND_TERM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*억\s*원?\s*(이상|이하|초�
 _WHITESPACE_RE = re.compile(r"\s+")
 # 바이너리 HWP 는 인라인 제어문자가 다른 문자권 문자로 오검출된다.
 # 한글/Latin/CJK/일반 부호만 남겨 근거 문자열을 깨끗하게 유지한다.
+# 감점 부호(수학 빼기 기호, 세모)를 지우면 감점이 가점으로 읽히므로 함께 남긴다.
 _HWP_KEEP_RE = re.compile(
-    r"[^\t\n\u0020-\u007E\u00A1-\u00FF\u2010-\u2027\u2026\u3000-\u303F"
+    r"[^\t\n\u0020-\u007E\u00A1-\u00FF\u2010-\u2027\u2026\u2212\u25B2\u25B3\u25BC\u25BD\u3000-\u303F"
     r"\u3131-\u318E\u4E00-\u9FFF\uAC00-\uD7A3\uFF01-\uFF60]"
 )
 

@@ -448,7 +448,7 @@ def consume(
         feature=feature,
         bid_ntce_no=bid_ntce_no,
         bid_ntce_ord=bid_ntce_ord,
-        now=now,
+        now=moment,
     )
     if not decision.allowed:
         return ConsumeResult(
