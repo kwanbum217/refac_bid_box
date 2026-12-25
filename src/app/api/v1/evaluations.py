@@ -122,6 +122,15 @@ from src.app.services.evaluation_min_price_qualification import (
     min_price_qualification_message,
     min_price_qualification_rule,
 )
+
+# 앞 단계(조달청) 결과가 남긴 하한율 경고를 인쇄값으로 덮어쓸 때 함께 거릅니다.
+from src.app.services.evaluation_quant_local import (
+    QUANT_ITEM_REGION,
+    QUANT_LIMIT_KIND_FIXED,
+    LocalQuantScoreTable,
+    apply_notice_facts,
+    find_local_credit_grade,
+)
 from src.app.services.evaluation_recommendation import (
     RATE_SOURCE_MEASURED,
     RATE_SOURCE_THEORETICAL,
@@ -138,8 +147,6 @@ from src.app.services.evaluation_recommendation import (
     summarize_participant_counts,
     theoretical_rate_range,
 )
-
-# 앞 단계(조달청) 결과가 남긴 하한율 경고를 인쇄값으로 덮어쓸 때 함께 거릅니다.
 from src.app.services.evaluation_rules import (
     BLOCK_CODE_LOCAL_RULE_NOT_FOUND,
     BLOCK_CODE_MANUAL_EVALUATION,
@@ -181,6 +188,7 @@ from src.app.services.evaluation_rules import (
     find_credit_grade,
     find_reputation_item,
     is_servc_tech_qualification,
+    local_quant_score_table_for_rule,
     method_name_500m_side,
     quant_score_table_for_rule,
     resolve_evaluation_rule_from_raw_data,
@@ -276,6 +284,14 @@ QUANT_NOTICE_LOCAL_UNVERIFIED = (
 QUANT_NOTICE_TECH_UNVERIFIED = (
     "기술용역 비가격 점수는 공고별 사업수행능력평가 등으로 평가됩니다. "
     "입력한 점수는 서버가 검증하지 않습니다."
+)
+QUANT_NOTICE_LOCAL_DIRECT = "직접 입력한 정량점수는 서버가 검증하지 않습니다."
+QUANT_NOTICE_LOCAL_TABLE = "시·도 적격심사 별표의 배점한도와 신용평가등급 점수로 계산했습니다."
+LOCAL_REPUTATION_SKIPPED_WARNING = (
+    "신인도 가점·감점은 입력하지 않아 0점으로 계산했습니다(반영하지 않음)."
+)
+LOCAL_PPS_REPUTATION_WARNING = (
+    "조달청 별표 11 신인도 항목은 시·도 배점표에 없어 적용하지 않았습니다."
 )
 TECH_NON_PRICE_REQUIRED_MESSAGE = (
     "기술용역은 사업수행능력평가 등 비가격 점수를 공고마다 입력해야 통과 금액을 계산합니다."
@@ -843,6 +859,8 @@ def _quant_table_payload(
 
     화면은 이 선언으로 입력란을 그리고, 서버는 같은 선언으로 입력을 검증합니다.
     """
+    if isinstance(table, LocalQuantScoreTable):
+        return _local_quant_table_payload(table, band, band_note)
     return QuantScoreTablePayload(
         attachment=table.attachment,
         table_name=table.table_name,
@@ -892,6 +910,176 @@ def _quant_table_payload(
         ),
         reputation_max_bonus=format_decimal_plain(REPUTATION_MAX_BONUS),
         reputation_max_penalty=format_decimal_plain(REPUTATION_MAX_PENALTY),
+    )
+
+
+def _local_quant_table_payload(
+    table: LocalQuantScoreTable,
+    band: QuantScoreBand | None,
+    band_note: str | None,
+) -> QuantScoreTablePayload:
+    """시·도 배점표 응답. 신용평가등급 점수는 고른 구간의 값이고 조달청 신인도표는 싣지 않습니다."""
+    reputation = next(
+        (item for item in (band or table.bands[0]).items if item.item_key == QUANT_ITEM_REPUTATION),
+        None,
+    )
+    assert reputation is not None
+    assert reputation.limit is not None
+    assert reputation.limit_min is not None
+    grades = []
+    if band is not None:
+        for grade in table.grades:
+            score = format_decimal_plain(grade.score_for(band.band_key))
+            grades.append(
+                CreditGradePayload(
+                    grade_group=grade.grade_group,
+                    grade_codes=list(grade.grade_codes),
+                    score_at_20=score,
+                    score_at_10=score,
+                    source=table.source,
+                )
+            )
+    return QuantScoreTablePayload(
+        attachment=table.attachment,
+        table_name=table.table_name,
+        source=table.source,
+        note=table.note,
+        bands=[
+            QuantScoreBandPayload(
+                band_key=table_band.band_key,
+                band_label=table_band.band_label,
+                total_limit=format_decimal_plain(table_band.total_limit),
+                items=[_quant_item_payload(item) for item in table_band.items],
+            )
+            for table_band in table.bands
+        ],
+        active_band_key=band.band_key if band is not None else None,
+        band_note=band_note,
+        credit_grades=grades,
+        reputation_items=[],
+        reputation_max_bonus=format_decimal_plain(reputation.limit),
+        reputation_max_penalty=format_decimal_plain(reputation.limit_min),
+        local_input=True,
+    )
+
+
+def _resolve_local_quant_inputs(
+    qualification: QualificationInput,
+    table: LocalQuantScoreTable,
+    band: QuantScoreBand,
+) -> tuple[QuantInputScores | None, list[tuple[str, str]], list[str]]:
+    """시·도 배점표의 항목 입력을 검증해 합산합니다.
+
+    돌려주는 값은 (점수, 위반 목록, 비어 있는 필수 항목명)입니다. 빠진 항목은 만점이나 0점으로
+    가정하지 않습니다. 신인도 가점은 수행능력 배점한도의 남는 몫까지만 더하고 감점은 그대로 뺍니다.
+    """
+    limits = {item.item_key: item for item in band.items}
+    violations: list[tuple[str, str]] = []
+    missing: list[str] = []
+    items: dict[str, float] = dict(qualification.quant_items)
+    if QUANT_ITEM_PERFORMANCE not in items and qualification.performance_score:
+        items[QUANT_ITEM_PERFORMANCE] = qualification.performance_score
+
+    unusable = [
+        key
+        for key, value in items.items()
+        if _quant_value(value) != Decimal("0")
+        and key not in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION, QUANT_ITEM_REPUTATION)
+    ]
+    unusable += [
+        key
+        for key in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION)
+        if key in items and key not in limits
+    ]
+    for name, value in (
+        ("labor_plan_score", qualification.labor_plan_score),
+        ("management_score", qualification.management_score),
+        ("credibility_score", qualification.credibility_score),
+    ):
+        if value:
+            unusable.append(name)
+    for key in unusable:
+        _append_quant_violation(
+            violations,
+            BLOCK_CODE_QUANT_ITEM_NOT_IN_TABLE,
+            f"{key}: {band.band_label} 배점표에 없는 항목이라 입력할 수 없습니다.",
+        )
+
+    def entered(key: str) -> Decimal:
+        item = limits[key]
+        if key not in items:
+            missing.append(item.item_name)
+            return Decimal("0")
+        value = _quant_value(items[key])
+        _check_quant_item(
+            {key: replace(item, limit_kind=QUANT_LIMIT_KIND_SCORE)},
+            key,
+            value,
+            item.item_name,
+            band.band_label,
+            violations,
+        )
+        return value
+
+    performance = (
+        entered(QUANT_ITEM_PERFORMANCE) if QUANT_ITEM_PERFORMANCE in limits else Decimal("0")
+    )
+
+    management = Decimal("0")
+    grade = find_local_credit_grade(table, qualification.management_grade)
+    if grade is not None:
+        management = grade.score_for(band.band_key)
+    elif qualification.management_grade:
+        _append_quant_violation(
+            violations,
+            BLOCK_CODE_QUANT_GRADE_UNKNOWN,
+            f"신용평가등급 '{qualification.management_grade}' 를 {table.table_name} 등급표에서 "
+            "해석하지 못했습니다.",
+        )
+    else:
+        missing.append(limits[QUANT_ITEM_MANAGEMENT].item_name)
+
+    region = Decimal("0")
+    region_item = limits.get(QUANT_ITEM_REGION)
+    if region_item is not None:
+        if region_item.limit_kind == QUANT_LIMIT_KIND_FIXED:
+            assert region_item.limit is not None
+            region = region_item.limit
+        else:
+            region = entered(QUANT_ITEM_REGION)
+
+    reputation = Decimal("0")
+    if QUANT_ITEM_REPUTATION in items:
+        reputation = entered(QUANT_ITEM_REPUTATION)
+
+    if violations or missing:
+        return None, violations, missing
+
+    ability = performance + management
+    if table.ability_includes_region:
+        ability += region
+    if reputation > 0:
+        cap = sum(
+            (
+                limits[key].limit or Decimal("0")
+                for key in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_MANAGEMENT)
+                if key in limits
+            ),
+            Decimal("0"),
+        )
+        if table.ability_includes_region and region_item is not None:
+            cap += region_item.limit or Decimal("0")
+        reputation = min(reputation, max(cap - ability, Decimal("0")))
+    return (
+        QuantInputScores(
+            performance=performance + management + region,
+            management=management,
+            labor_plan=Decimal("0"),
+            reputation=reputation,
+            has_labor_item=False,
+        ),
+        [],
+        [],
     )
 
 
@@ -1955,6 +2143,8 @@ class _EvaluationInputs:
     override_fields: list[str] = field(default_factory=list)
     resolution: ScoreParamResolution | None = None
     violations: list[tuple[str, str]] = field(default_factory=list)
+    # 총점 직접 입력으로 계산할 때 화면이 함께 보여 줄 시·도 배점표입니다. 계산에는 쓰지 않습니다.
+    local_input_table: LocalQuantScoreTable | None = None
 
 
 def _blocked_inputs(
@@ -2018,6 +2208,7 @@ def _resolve_evaluation_inputs(
     method_reclass: str | None = None,
     method_reclass_rule_key: str | None = None,
     method_reclass_row: MethodReclassification | None = None,
+    manual_score_from_member: bool = False,
 ) -> _EvaluationInputs:
     """규칙 판별·정량 점수·배점표를 확정합니다. 막히면 단계와 사유를 담아 돌려줍니다.
 
@@ -2205,10 +2396,79 @@ def _resolve_evaluation_inputs(
         reputation=Decimal("0"),
         has_labor_item=False,
     )
-    if rule.quant_basis == QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED:
+    local_table = local_quant_score_table_for_rule(rule)
+    local_input_table: LocalQuantScoreTable | None = None
+    manual_score = qualification.manual_non_price_score
+    if isinstance(local_table, LocalQuantScoreTable):
+        local_table = apply_notice_facts(local_table, raw_data)
+        # 회원 프로필 총점은 기본값일 뿐이라 이 공고의 항목 입력이 있으면 항목 입력을 씁니다.
+        if manual_score_from_member and qualification.quant_items:
+            manual_score = None
+    if isinstance(local_table, LocalQuantScoreTable) and manual_score is None:
+        band, band_note = select_quant_band(local_table, estimated_price)
+        quant_table = local_table
+        if band is None and qualification.quant_items:
+            return _blocked_inputs(
+                "band",
+                BLOCK_CODE_QUANT_BAND_UNRESOLVED,
+                band_note or "추정가격 구간을 확정할 수 없습니다.",
+                rule_result,
+                rule=rule,
+                effective_lwlt=effective_lwlt,
+                pred_price=pred_price,
+                quant_table=quant_table,
+                band_note=band_note,
+            )
+        resolved, violations, missing = (
+            _resolve_local_quant_inputs(qualification, local_table, band)
+            if band is not None
+            else (None, [], ["추정가격"])
+        )
+        if violations:
+            assert band is not None
+            return _blocked_inputs(
+                "quant_violation",
+                violations[0][0],
+                " ".join(message for _, message in violations),
+                rule_result,
+                rule=rule,
+                effective_lwlt=effective_lwlt,
+                pred_price=pred_price,
+                quant_table=quant_table,
+                band=band,
+                band_note=band_note,
+                violations=violations,
+            )
+        if resolved is None:
+            return _blocked_inputs(
+                "local_quant",
+                BLOCK_CODE_LOCAL_QUANT_REQUIRED,
+                f"다음 항목을 입력해야 계산합니다: {', '.join(missing)}. "
+                "정량점수 총점(manual_non_price_score)을 직접 입력해도 됩니다.",
+                rule_result,
+                rule=rule,
+                effective_lwlt=effective_lwlt,
+                pred_price=pred_price,
+                quant_table=quant_table,
+                band=band,
+                band_note=band_note,
+            )
+        quant_scores = resolved
+        quant_source = QUANT_SOURCE_REGISTRY_TABLE
+        quant_notice = QUANT_NOTICE_LOCAL_TABLE
+        extra_warnings: list[str] = []
+        if QUANT_ITEM_REPUTATION not in qualification.quant_items:
+            extra_warnings.append(LOCAL_REPUTATION_SKIPPED_WARNING)
+        if qualification.reputation_items:
+            extra_warnings.append(LOCAL_PPS_REPUTATION_WARNING)
+        rule_result = replace(rule_result, warnings=[*rule_result.warnings, *extra_warnings])
+    elif rule.quant_basis == QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED:
         quant_source = QUANT_SOURCE_USER_INPUT_UNVERIFIED
         quant_notice = QUANT_NOTICE_LOCAL_UNVERIFIED
-        manual_score = qualification.manual_non_price_score
+        if isinstance(local_table, LocalQuantScoreTable):
+            local_input_table = local_table
+            band, band_note = select_quant_band(local_table, estimated_price)
+            quant_notice = QUANT_NOTICE_LOCAL_DIRECT
         if manual_score is None:
             return _blocked_inputs(
                 "local_quant",
@@ -2353,6 +2613,7 @@ def _resolve_evaluation_inputs(
         missing_fields=missing_fields,
         override_fields=override_fields,
         resolution=resolution,
+        local_input_table=local_input_table,
     )
 
 
@@ -2385,12 +2646,17 @@ def _blocked_inputs_response(
         "tech_non_price",
         "quant_table",
     }:
-        return _blocked_response(
+        response = _blocked_response(
             bid,
             rule_result,
             str(inputs.block_code),
             inputs.block_message or "계산 조건을 충족하지 않았습니다.",
         )
+        if isinstance(inputs.quant_table, LocalQuantScoreTable):
+            response.quant_score_table = _quant_table_payload(
+                inputs.quant_table, inputs.band, inputs.band_note
+            )
+        return response
 
     scenarios = _scenario_prices(bid, payload.price_scenarios, institution_regime)
     assert inputs.pred_price is not None
@@ -2653,6 +2919,7 @@ class _RecommendInputs:
     qualification: QualificationInput
     reputation_grade_required: list[str]
     warnings: list[str]
+    manual_score_from_member: bool = False
 
 
 def _is_tech_qualification_bid(bid: BidAnnouncement) -> bool:
@@ -2701,6 +2968,7 @@ def _build_recommend_inputs(
         management_grade = facts.credit_grade
 
     manual_score = overrides.manual_non_price_score
+    manual_score_from_member = False
     if (
         manual_score is None
         and allow_member_non_price
@@ -2708,6 +2976,7 @@ def _build_recommend_inputs(
         and facts.non_price_quant_score is not None
     ):
         manual_score = float(facts.non_price_quant_score)
+        manual_score_from_member = True
 
     return _RecommendInputs(
         qualification=QualificationInput(
@@ -2725,6 +2994,7 @@ def _build_recommend_inputs(
         ),
         reputation_grade_required=reputation_grade_required,
         warnings=warnings,
+        manual_score_from_member=manual_score_from_member,
     )
 
 
@@ -3293,8 +3563,20 @@ def _recommend_price_bounds(
     )
 
 
-def _applied_member_quant(qualification: QualificationInput) -> dict[str, Any]:
+def _applied_member_quant(
+    qualification: QualificationInput, quant_table: QuantScoreTable | None = None
+) -> dict[str, Any]:
     """화면에 되돌릴 경영상태·신인도. 계산에 쓴 회원 원자료와 공고 수정값의 합입니다."""
+    if isinstance(quant_table, LocalQuantScoreTable):
+        local_grade = find_local_credit_grade(quant_table, qualification.management_grade)
+        return {
+            "applied_management_grade": (
+                local_grade.grade_group
+                if local_grade is not None
+                else qualification.management_grade
+            ),
+            "applied_reputation_items": {},
+        }
     grade = find_credit_grade(qualification.management_grade)
     applied_items: dict[str, str] = {}
     for code, raw in (qualification.reputation_items or {}).items():
@@ -3406,8 +3688,19 @@ def recommend_evaluation(
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
         method_reclass_row=method_reclass_row,
+        manual_score_from_member=built.manual_score_from_member,
     )
     warnings = list(built.warnings)
+    reputation_grade_required = built.reputation_grade_required
+    # 시·도 배점표로 계산하는 공고는 조달청 별표 11 평점 선택을 요구하지 않습니다.
+    if isinstance(inputs.quant_table, LocalQuantScoreTable):
+        reputation_grade_required = []
+        warnings = [w for w in warnings if not w.startswith("회원 신인도 항목 중")]
+    local_input_payload = (
+        _quant_table_payload(inputs.local_input_table, inputs.band, inputs.band_note)
+        if inputs.local_input_table is not None
+        else None
+    )
     if ignored_user_price:
         warnings.append(
             "공고 추정가격이 있어 사용자 입력 추정가격은 구간 판정에 사용하지 않았습니다."
@@ -3453,7 +3746,13 @@ def recommend_evaluation(
             win_distribution=win_distribution_view,
             participant_stats=participant_stats,
             warnings=[*warnings, *(rule_result.warnings if rule_result is not None else [])],
-            **_applied_member_quant(qualification),
+            quant_score_table=(
+                _quant_table_payload(inputs.quant_table, inputs.band, inputs.band_note)
+                if isinstance(inputs.quant_table, LocalQuantScoreTable)
+                else None
+            ),
+            reputation_grade_required=reputation_grade_required,
+            **_applied_member_quant(qualification, inputs.quant_table),
         )
 
     assert inputs.rule is not None
@@ -3554,8 +3853,9 @@ def recommend_evaluation(
         pass_threshold=format_decimal_plain(inputs.table.pass_threshold),
         required_price_score=format_decimal_plain(required_price_score),
         non_price_items=_non_price_score_items(breakdown),
-        reputation_grade_required=built.reputation_grade_required,
-        **_applied_member_quant(qualification),
+        reputation_grade_required=reputation_grade_required,
+        **_applied_member_quant(qualification, inputs.quant_table),
+        local_quant_input_table=local_input_payload,
         quant_source=inputs.quant_source,
         quant_notice=inputs.quant_notice,
         score_table=_rule_score_table_payload(

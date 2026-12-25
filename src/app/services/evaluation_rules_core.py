@@ -23,6 +23,13 @@ RULE_SCOPE_VALUES = frozenset({RULE_SCOPE_ALL, RULE_SCOPE_INSTITUTION, RULE_SCOP
 QUANT_BASIS_REGISTRY = "REGISTRY"
 QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED = "AGENCY_DOCUMENT_NOT_LOADED"
 
+# 시·도 정량 배점표 식별자. 규칙 ID 와의 대응은 evaluation_rules_local 이 선언합니다.
+LOCAL_QUANT_GG_SIMPLE = "gg_simple_labor"
+LOCAL_QUANT_GG_GENERAL = "gg_general"
+LOCAL_QUANT_SEOUL = "seoul_general"
+LOCAL_QUANT_INCHEON_484 = "incheon_484"
+LOCAL_QUANT_INCHEON_488 = "incheon_488"
+
 # 입찰가격 평점 유무. 기존 규칙은 모두 FORMULA(입찰가격 산식 배점)이고, 기준표가
 # 입찰가격 항목 없이 이행실적·경영상태 등 비가격 항목만 인쇄하고 "예정가격 이하 최저가격
 # 입찰자 순"으로 심사하는 기관 기준만 NONE 입니다. NONE 규칙은 가격 배점한도·평점계수를

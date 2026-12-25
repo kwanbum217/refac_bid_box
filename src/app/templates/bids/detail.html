@@ -1186,6 +1186,23 @@ $(document).ready(function() {
         return codePrefix ? rawReason.slice(codePrefix[0].length).trim() : rawReason;
     }
 
+    // 시·도 배점표가 있는 응답인지 판정한다. 총점으로 계산한 응답은 배점표를 따로 싣는다.
+    function localQuantTableOf(data) {
+        if (!data) return null;
+        if (data.local_quant_input_table) return data.local_quant_input_table;
+        return data.quant_score_table && data.quant_score_table.local_input
+            ? data.quant_score_table
+            : null;
+    }
+
+    // 배점표가 있는 시·도는 서버가 준 필요 항목을 그대로 보여 준다.
+    function blockedReasonFor(data) {
+        const raw = String(data && data.blocked_reason || '');
+        const match = raw.match(/^LOCAL_QUANT_REQUIRED:\s*/);
+        if (match && localQuantTableOf(data)) return raw.slice(match[0].length);
+        return getBlockedReasonText(raw);
+    }
+
     function getBlockedGuidanceText(code) {
         const guidance = {
             'NOT_SERVC': '이 계산기는 일반용역 적격심사 공고만 지원합니다. 물품·공사 공고는 발주기관의 적격심사 기준을 확인하십시오.',
@@ -1318,6 +1335,11 @@ $(document).ready(function() {
                 ? 'TECH_NON_PRICE_REQUIRED'
                 : 'LOCAL_QUANT_REQUIRED';
         }
+        const hasLocalTable = Boolean(localQuantTableOf(data));
+        // 배점표가 있는 시·도는 항목 입력과 함께 총점 직접 입력란을 늘 남긴다.
+        if (hasLocalTable && (!code || code.indexOf('QUANT_') === 0)) {
+            code = 'LOCAL_QUANT_REQUIRED';
+        }
         const hasManualValue = String($('#input-manual-non-price-score').val() || '').trim() !== '';
         if (!localInputCodes[code] && lastDirectInputCode && hasManualValue) {
             code = lastDirectInputCode;
@@ -1338,14 +1360,18 @@ $(document).ready(function() {
             'MANUAL_EVALUATION': '수기심사 자체 심사기준 입력',
             'TECH_NON_PRICE_REQUIRED': '기술용역 비가격 점수 입력'
         };
-        $('#local-input-title').text(titles[code] || '지방계약 차단 해제 입력');
+        $('#local-input-title').text(
+            hasLocalTable ? '정량점수 총점 직접 입력(선택)' : (titles[code] || '지방계약 차단 해제 입력')
+        );
         $('#label-manual-non-price-score').text(
             code === 'TECH_NON_PRICE_REQUIRED'
                 ? '비가격 점수(사업수행능력 등, 0~100)'
                 : '비가격 정량점수 (0~100)'
         );
         $('#local-input-hint').text(
-            solvedByUserInput ? '입력한 점수로 계산했습니다. 값을 바꾸면 다시 계산합니다.' : (hints[code] || '')
+            solvedByUserInput
+                ? '입력한 점수로 계산했습니다. 값을 바꾸면 다시 계산합니다.'
+                : (hasLocalTable ? '총점을 넣으면 항목 입력 대신 총점을 씁니다.' : (hints[code] || ''))
         );
         $('#local-service-type-row').toggleClass('hidden', code !== 'LOCAL_SERVICE_TYPE_UNRESOLVED');
         $('#local-base-rate-row').toggleClass(
@@ -1616,6 +1642,11 @@ $(document).ready(function() {
         let inputCell;
         if (item.limit_kind === 'credit_grade') {
             inputCell = quantManagementCell(item, table);
+        } else if (item.limit_kind === 'fixed') {
+            inputCell = '<span class="text-xs font-semibold text-slate-700">'
+                + escapeHtml(String(item.limit)) + '점 자동 적용</span>';
+        } else if (item.limit_kind === 'reputation' && table.local_input) {
+            inputCell = quantScoreCell(item, drafts);
         } else if (item.limit_kind === 'reputation') {
             // 기관 배점표는 원문 신인도표가 반영되지 않아 항목표를 싣지 않는다. 이때는
             // 조달청 별표 11 선택 대신 입력할 수 없음을 표시한다.
@@ -1809,7 +1840,9 @@ $(document).ready(function() {
     }
 
     function renderQuantInputs(data) {
-        const table = data && data.quant_score_table ? data.quant_score_table : null;
+        const table = data
+            ? (data.quant_score_table || data.local_quant_input_table || null)
+            : null;
         const requiredItems = data && data.reputation_grade_required;
         const appliedReputation = data && data.applied_reputation_items ? data.applied_reputation_items : {};
         const appliedGrade = data && data.applied_management_grade ? data.applied_management_grade : '';
@@ -1903,9 +1936,11 @@ $(document).ready(function() {
 
     function collectQuantItems() {
         const items = {};
+        // 시·도 배점표는 0점 입력과 빈 칸을 구분해야 하므로 0 도 보낸다.
+        const keepZero = Boolean(quantScoreTable && quantScoreTable.local_input);
         $('#qualification-tbody').find('[data-quant-item]').each(function() {
             const value = parseFloat($(this).val());
-            if (Number.isFinite(value) && value !== 0) {
+            if (Number.isFinite(value) && (keepZero || value !== 0)) {
                 items[$(this).attr('data-quant-item')] = value;
             }
         });
@@ -2000,7 +2035,10 @@ $(document).ready(function() {
             return;
         }
         const code = blockedCodeOf(data.blocked_reason);
-        const reasonText = getBlockedReasonText(data.blocked_reason);
+        const reasonText = code === 'LOCAL_QUANT_REQUIRED'
+            && data.quant_score_table && data.quant_score_table.local_input
+            ? String(data.blocked_reason).replace(/^LOCAL_QUANT_REQUIRED:\s*/, '')
+            : getBlockedReasonText(data.blocked_reason);
         if (code === 'PRICE_BOUNDS_UNRESOLVED') {
             if (!hasMemberQuantData(data)) {
                 applyEvaluationScopeBadge('amber', '입력하면 계산 가능 · 회원 정량정보', reasonText);
@@ -3009,7 +3047,7 @@ $(document).ready(function() {
                 $('#res-lwlt-missing').addClass('hidden');
                 $('#recommend-blocked').removeClass('hidden');
                 $('#recommend-blocked-reason').text(
-                    getBlockedReasonText(data.blocked_reason)
+                    blockedReasonFor(data)
                     + (data.rule_basis ? ' (' + data.rule_basis + ')' : '')
                 );
                 $('#recommend-blocked-guidance').text($('#blocked-guidance').text());
@@ -3172,10 +3210,13 @@ $(document).ready(function() {
         $('#evaluation-blocked').addClass('hidden');
         if (data.blocked) {
             $('#blocked-reason').text(
-                getBlockedReasonText(data.blocked_reason)
+                blockedReasonFor(data)
                 + (data.rule_basis ? ' (' + data.rule_basis + ')' : '')
             );
             $('#blocked-guidance').text(getBlockedGuidanceText(data.blocked_reason));
+            if (blockedCodeOf(data.blocked_reason) === 'LOCAL_QUANT_REQUIRED' && localQuantTableOf(data)) {
+                $('#blocked-guidance').text('아래 배점표에서 항목별로 입력하거나 정량점수 총점을 직접 입력하십시오.');
+            }
         }
     }
 

@@ -7574,6 +7574,18 @@ def quant_score_table_for_rule(rule: EvaluationRule) -> QuantScoreTable | None:
     return QUANT_SCORE_TABLES.get(suffix)
 
 
+def local_quant_score_table_for_rule(rule: EvaluationRule) -> QuantScoreTable | None:
+    """시·도 일반용역·단순노무 정량 배점표. 등록하지 않은 규칙은 None 입니다.
+
+    quant_score_table_for_rule 은 LOCAL 규칙에 항상 None 이라 총점 직접 입력 경로가 그대로이고,
+    항목별 입력 경로만 이 함수를 씁니다.
+    """
+    # evaluation_quant_local 은 이 모듈의 자료형을 쓰므로 지연 임포트합니다.
+    from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES
+
+    return LOCAL_QUANT_SCORE_TABLES.get(rule.rule_id)
+
+
 def quant_band_scored_limit_total(band: QuantScoreBand) -> Decimal:
     """구간의 배점한도 합계. 신인도(가감분)와 결격사유(감점)는 산입하지 않습니다.
 
