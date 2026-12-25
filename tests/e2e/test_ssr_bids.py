@@ -26,6 +26,8 @@ from src.app.models.bid_restrictions import (
 from src.app.models.bids import BidAnnouncement
 from src.app.models.company_profiles import AccountQualificationFact
 
+pytestmark = pytest.mark.usefixtures("restore_e2e_bid_rows")
+
 
 @pytest.fixture
 def seeded_announcements(e2e_db_session: Session) -> list[BidAnnouncement]:
