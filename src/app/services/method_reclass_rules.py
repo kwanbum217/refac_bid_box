@@ -5074,9 +5074,10 @@ _REMAINING_RULE_REGIONS = frozenset(
 # 행을 가를 근거가 없습니다. 공고문이 단순노무 행 적용을 직접 밝히면 그 행을, 밝히지
 # 않으면 두 행이 동치이므로 일반용역(단순노무 외) 행을 씁니다(R-G, 2026-12-13 변경).
 _REMAINING_EQUIVALENT_RATE_REGIONS = frozenset({_SEOUL_REGION_NAME, _INCHEON_REGION_NAME})
-# 충청북도도 2억원 미만에서 일반행·단순노무행의 하한율·산식·통과점수가 같습니다. 잔여
-# 규칙이 이미 행을 고른 공고는 그대로 두고, 키를 내지 못한 문서의 동치 밴드 폴백에서만
-# 충청북도를 허용합니다.
+# 충청북도·울산광역시·전북특별자치도·부산광역시도 2억원 미만에서 일반행·단순노무행의
+# 하한율·산식·통과점수가 같습니다. 잔여 규칙이 업무 낱말로 행을 고른 공고는 그대로 두고,
+# 행을 고르지 못한 문서의 동치 폴백에서만 이 지역들을 허용합니다.
+# 울산·전북·부산은 플러그인의 `EQUIVALENT_ROW_EXTENDED_REGIONS` 를 파일 끝에서 합칩니다.
 _ROWIMPL_EQUIVALENT_RATE_REGIONS = _REMAINING_EQUIVALENT_RATE_REGIONS | {"충청북도"}
 # 두 행 동치로 일반 행 키를 낼 때 판정 근거에 남기는 표기입니다.
 _REMAINING_EQUIVALENT_BASIS = "두 행 동치"
@@ -5551,7 +5552,7 @@ def _remaining_rule_key(
     matched = [service_type for service_type, values in rates.items() if rate in values]
     if "SIMPLE_LABOR" in matched and _remaining_declares_simple_labor_row(prepared):
         return candidates["SIMPLE_LABOR"], None
-    chungbuk_without_context = (
+    fallback_without_context = (
         region_name in _ROWIMPL_EQUIVALENT_RATE_REGIONS
         and region_name not in _REMAINING_EQUIVALENT_RATE_REGIONS
         and _remaining_context_row(prepared, region_name) is None
@@ -5560,7 +5561,7 @@ def _remaining_rule_key(
         band == ("under", _REMAINING_PRICE_THRESHOLDS[0])
         and rates["GENERAL"] == rates["SIMPLE_LABOR"]
         and set(matched) == {"GENERAL", "SIMPLE_LABOR"}
-        and (region_name in _REMAINING_EQUIVALENT_RATE_REGIONS or chungbuk_without_context)
+        and (region_name in _REMAINING_EQUIVALENT_RATE_REGIONS or fallback_without_context)
     )
     if equivalent_band:
         # 두 행의 인쇄 하한율·산식·통과점수가 같아 행을 가릴 근거가 없습니다. 단순노무
@@ -6532,7 +6533,7 @@ def _equivalent_band_rule_key(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None,
 ) -> str | None:
-    """서울·인천 2억원 미만 동치 구간의 일반 행 키를 사용자 결정으로 줍니다(G11).
+    """2억원 미만 동치 구간의 일반 행 키를 사용자 결정으로 줍니다(G11).
 
     결정(2026-12-13): 서울 2024-08-12 판과 인천 484/488 판은 추정가격 2억원 미만에서
     일반 행과 단순노무 행의 입찰가격 산식(90 - 20 x |88 - 투찰률|), 통과점수 95점, 인쇄
@@ -6540,7 +6541,7 @@ def _equivalent_band_rule_key(
     않았으면 일반용역(단순노무 외) 행 키를 붙이고 판정 근거로 '두 행 동치'를 남길 수 있게
     그 키를 돌려줍니다. 단순노무 선언이 있으면 키를 내지 않아 SIMPLE_LABOR 판정을 그대로
     둡니다. 추정가격이 2억원 이상이거나 금액을 원문으로 확정할 수 없으면 키를 붙이지
-    않습니다.
+    않습니다. 대상 시·도는 `_ROWIMPL_EQUIVALENT_RATE_REGIONS` 입니다.
     """
     if notice_date is None:
         return None
@@ -6561,6 +6562,8 @@ def _equivalent_band_rule_key(
             for sentence in _local_sentences(text)
         ):
             return None
+    if _equivalent_band_other_annex_cited(prepared, region_name):
+        return None
     # 공고문이 낙찰하한율을 적은 결정 문장이 있어야 두 행 동치를 적용할 근거가 됩니다.
     if not _rowimpl_decision_present(prepared):
         return None
@@ -6583,11 +6586,61 @@ def _equivalent_band_rule_key(
     rate = _remaining_printed_rate(prepared)
     if rate is None:
         # 하한율 숫자가 없는 공고문은 두 행의 하한율이 하나로 같을 때만 키를 줍니다.
-        if len(general_rates) != 1 or _other_lower_rate_stated(prepared, general_rates):
+        if len(general_rates) != 1 or _equivalent_band_other_rate(
+            prepared, region_name, general_key, general_rates
+        ):
             return None
     elif rate not in general_rates:
         return None
     return general_key
+
+
+def _equivalent_band_other_annex_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]], region_name: str
+) -> bool:
+    """확대 지역 공고가 일반·단순노무가 아닌 별표(폐기물처리 등)를 지목했는지 봅니다."""
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    if region_name not in _method_reclass_plugin.EQUIVALENT_ROW_EXTENDED_REGIONS:
+        return False
+    other_annexes = {
+        "_".join(str(int(part)) for part in match.group(1).split("_"))
+        for rule in LOCAL_RULES
+        if rule.region_name == region_name
+        and rule.service_type not in ("GENERAL", "SIMPLE_LABOR")
+        and (match := _ANNEX_IN_RULE_ID.search(rule.rule_id)) is not None
+    }
+    return any(
+        match.group(1).replace("-", "_").replace("\u2013", "_") in other_annexes
+        for _segment, text in prepared
+        for match in _method_reclass_plugin.EQUIVALENT_ROW_CITED_ANNEX.finditer(text.compact)
+    )
+
+
+def _equivalent_band_other_rate(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    region_name: str,
+    general_key: str,
+    band_rates: Collection[Decimal],
+) -> bool:
+    """이 공고의 구간 하한율과 다른 낙찰하한율이 적혀 있는지 봅니다.
+
+    확대 지역의 공고가 시·도 기준 전문을 첨부하면 별표에 다른 금액 구간의 하한율이 함께
+    인쇄됩니다. 기준 첨부에 한해 그 시·도 일반행의 구간 하한율은 다른 하한율로 세지
+    않습니다.
+    """
+    if region_name not in _method_reclass_plugin.EQUIVALENT_ROW_EXTENDED_REGIONS:
+        return _other_lower_rate_stated(prepared, band_rates)
+    standard: list[tuple[TextSegment, _NormalizedText]] = []
+    others: list[tuple[TextSegment, _NormalizedText]] = []
+    for segment, text in prepared:
+        name = re.sub(r"\s+", "", segment.file_name)
+        target = standard if _ROWIMPL_STANDARD_DOCUMENT_NAME.search(name) else others
+        target.append((segment, text))
+    registered_rates = _remaining_row_rates(general_key, ("over", 0))
+    return _other_lower_rate_stated(others, band_rates) or _other_lower_rate_stated(
+        standard, registered_rates | frozenset(band_rates)
+    )
 
 
 def _other_lower_rate_stated(
@@ -8477,6 +8530,7 @@ R8B1_LOW_PRICE_RULE_ID = _method_reclass_plugin.R8B1_LOW_PRICE_RULE_ID
 R13_CONDITIONAL_LOW_PRICE_RULE_ID = _method_reclass_plugin.R13_CONDITIONAL_LOW_PRICE_RULE_ID
 R14_CONTRACT_ARTICLE_RULE_ID = _method_reclass_plugin.R14_CONTRACT_ARTICLE_RULE_ID
 R14_LIMITED_LOW_PRICE_RULE_ID = _method_reclass_plugin.R14_LIMITED_LOW_PRICE_RULE_ID
+_ROWIMPL_EQUIVALENT_RATE_REGIONS |= _method_reclass_plugin.EQUIVALENT_ROW_EXTENDED_REGIONS
 if hasattr(_method_reclass_plugin, "STANDARD_SPECS"):
     STANDARD_RULES = _standard_rules_from_specs()
     PATTERN_RULES = _pattern_rules_from_specs()
