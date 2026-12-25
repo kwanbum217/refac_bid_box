@@ -37,6 +37,9 @@ kilo 는 KILO_CONFIG_CONTENT 로 model·variant 를 고정한 전용 에이전�
 
     --binary kilo --model openrouter/stealth/space-bunny-alpha --variant max
 
+mini 에서 OPENCODE_CONFIG_CONTENT 의 공급자 설정과 agent.build.steps 적용은 확인했으나,
+compaction 과 tool_output 상한이 실제로 적용되는지는 확인하지 못했습니다.
+
 --auto 는 호환을 위해 인자만 남아 있고 opencode 에 전달되지 않습니다.
 """
 
