@@ -5,6 +5,39 @@
 
 ---
 
+## 배포 전 사전 점검
+
+운영 서버에 올리기 전에 서버 사양과 필수 명령을 먼저 확인합니다. 사양은 2026-12-25 개발 서버(macOS, Docker)에서 잰 값(DB 볼륨 약 52GB, 검색 인덱스 약 24GB, 앱 2.4~4.1GiB, 재학습 약 3.7GB)을 기준으로 합니다.
+
+### 서버 사양 확인
+
+```bash
+python3 scripts/check_prod_env.py --resources-only \
+  --min-disk-gb 100 --min-memory-gb 16 \
+  --cpu x86_64,aarch64
+```
+
+이 명령은 배포할 리눅스 서버에서 실행합니다(macOS는 CPU 이름이 `arm64`라 실패합니다). 성공 출력은 `구성 검사 통과: 문제 없음`이며 종료 코드는 `0`입니다. 디스크/메모리/CPU가 기준에 미달하면 사양을 올린 뒤 다시 점검합니다.
+
+### 명령 존재 확인 게이트
+
+```bash
+command -v docker
+docker compose version
+command -v uv
+command -v python3
+command -v git
+command -v curl
+```
+
+모든 도구가 PATH에 있어야 합니다(`docker compose`는 `command -v` 만으로는 플러그인 동작을 보장하지 않으므로 `docker compose version` 으로 확인한다). 이 문서의 배포 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용합니다.
+
+### 운영 서버에 띄우지 않는 항목
+
+개발 머신의 `launchd` 자동화 3개 항목(수집 따라잡기, 백업 정산, 알림 재시도)은 운영 서버에 등록하지 않습니다. 개발 머신에 그대로 두고, 운영 서버에서는 본 런북의 Docker Compose 절차와 `scripts/backup_recovery.py`만 사용합니다.
+
+---
+
 ## 네트워크 구조
 
 운영 Compose는 데이터 계층과 외부 통신 계층을 분리합니다.
