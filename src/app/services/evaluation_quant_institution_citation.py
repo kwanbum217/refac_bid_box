@@ -12,6 +12,12 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from decimal import Decimal
 
+from src.app.services.evaluation_quant_core4_rest import (
+    ANSAN_COLUMNS,
+    ANSAN_TABLE,
+    DTC_COLUMNS,
+    DTC_TABLE,
+)
 from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES
 from src.app.services.evaluation_rules import (
     LOCAL_GRADE_B,
@@ -108,9 +114,17 @@ class _Column:
     performance_note: str | None = None
     region: str | None = None
     labor: str | None = None
+    management_note: str | None = None
+    region_note: str | None = None
+    labor_note: str | None = None
 
 
-def _items(column: _Column, source: str, reputation: tuple[str, str] | None) -> QuantScoreBand:
+def _items(
+    column: _Column,
+    source: str,
+    reputation: tuple[str, str] | None,
+    reputation_note: str | None,
+) -> QuantScoreBand:
     items = []
     if column.performance is not None:
         items.append(
@@ -131,7 +145,8 @@ def _items(column: _Column, source: str, reputation: tuple[str, str] | None) -> 
             kind=QUANT_LIMIT_KIND_CREDIT_GRADE,
             source=source,
             limit_min=None,
-            note="신용평가등급 외의 방법이나 배점한도 부여 특례는 정량점수 총점을 직접 입력하십시오.",
+            note=column.management_note
+            or "신용평가등급 외의 방법이나 배점한도 부여 특례는 정량점수 총점을 직접 입력하십시오.",
         )
     )
     if column.region is not None:
@@ -143,7 +158,8 @@ def _items(column: _Column, source: str, reputation: tuple[str, str] | None) -> 
                 kind=QUANT_LIMIT_KIND_SCORE,
                 source=source,
                 section="지역업체 참여도",
-                note=(
+                note=column.region_note
+                or (
                     "참여비율 40% 이상 3점, 25% 이상 2점, 10% 이상 1점. 지역제한이 있거나 "
                     "공동수급을 허용하지 않는 입찰은 3점을 입력하십시오."
                 ),
@@ -159,7 +175,8 @@ def _items(column: _Column, source: str, reputation: tuple[str, str] | None) -> 
                 kind=QUANT_LIMIT_KIND_REPUTATION,
                 source=source,
                 limit_min=penalty,
-                note="가점·감점 합계를 직접 입력합니다. 가점은 수행능력 배점한도 안에서만 반영합니다.",
+                note=reputation_note
+                or "가점·감점 합계를 직접 입력합니다. 가점은 수행능력 배점한도 안에서만 반영합니다.",
             )
         )
     if column.labor is not None:
@@ -171,6 +188,7 @@ def _items(column: _Column, source: str, reputation: tuple[str, str] | None) -> 
                 kind=QUANT_LIMIT_KIND_SCORE,
                 source=source,
                 section=_LABOR_SECTION,
+                note=column.labor_note,
             )
         )
     items.append(
@@ -201,6 +219,8 @@ def _table(
     columns: tuple[_Column, ...],
     reputation: tuple[str, str] | None,
     lower_bound: Decimal | None = None,
+    reputation_note: str | None = None,
+    region_auto: bool = False,
 ) -> InstitutionCitationQuantScoreTable:
     keys = tuple(column.band_key for column in columns)
     grades = []
@@ -214,10 +234,10 @@ def _table(
         attachment=attachment,
         table_name=table_name,
         source=source,
-        bands=tuple(_items(column, source, reputation) for column in columns),
+        bands=tuple(_items(column, source, reputation, reputation_note) for column in columns),
         is_institution=True,
         grades=tuple(grades),
-        region_auto=False,
+        region_auto=region_auto,
         ability_includes_region=any(column.region is not None for column in columns),
         lower_bound=lower_bound,
     )
@@ -431,7 +451,13 @@ def _kaoif() -> InstitutionCitationQuantScoreTable:
     return InstitutionCitationQuantScoreTable(**values)
 
 
+_DTC = _table(columns=tuple(_Column(**column) for column in DTC_COLUMNS), **DTC_TABLE)
+_ANSAN = _table(columns=tuple(_Column(**column) for column in ANSAN_COLUMNS), **ANSAN_TABLE)
+
+
 INSTITUTION_CITATION_QUANT_SCORE_TABLES: dict[str, InstitutionCitationQuantScoreTable] = {
+    "SERVC_INST_DTC_20241025_GENERAL": _DTC,
+    "SERVC_INST_ANSAN_20240206_GENERAL": _ANSAN,
     "SERVC_INST_KAC_20260302_FACILITY": _KAC,
     "SERVC_INST_REB_20260813_CLEANING_SECURITY": _REB,
     "SERVC_INST_AERAKWON_20261126_SIMPLE_LABOR": _AERAKWON,
