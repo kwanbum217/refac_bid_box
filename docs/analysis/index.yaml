@@ -2739,6 +2739,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/quant_table_rest_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/query_latency_breakdown.md
   date: '2026-08-22'
   topic: 성능·측정
