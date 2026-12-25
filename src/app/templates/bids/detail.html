@@ -2633,7 +2633,8 @@ $(document).ready(function() {
 
     function renderEvaluationWarnings(warnings) {
         const list = (Array.isArray(warnings) ? warnings : []).filter(function(w) {
-            return !w.includes('기본값') && !w.includes('불일치') && !w.includes('다릅니다');
+            return w.includes('일치하지 않아')
+                || (!w.includes('기본값') && !w.includes('불일치') && !w.includes('다릅니다'));
         });
         $('#evaluation-warnings').toggleClass('hidden', list.length === 0);
         $('#warnings-list').html(list.map(function(w) {

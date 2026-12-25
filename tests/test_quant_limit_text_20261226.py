@@ -104,3 +104,35 @@ def test_bound_reason_omits_quant_limit_when_unknown(data: dict) -> None:
 
     assert "정량평가 " not in sentence.split("귀사의")[0]
     assert "낙찰 통과점수 85점입니다." in sentence
+
+
+def test_evaluation_warnings_keep_lower_bound_mismatch_only() -> None:
+    """공고 하한율 불일치 경고는 보이고, 기본값 적용 안내는 계속 숨긴다."""
+    template_source = TEMPLATE_PATH.read_text(encoding="utf-8")
+    mismatch = (
+        "공고 하한율(89.995%)이 별표 기본값(87.995%)과 일치하지 않아 공고 하한율을 우선 적용합니다."
+    )
+    default_notice = "공고에 낙찰하한율이 명시되지 않아 별표 기본값(87.995%)을 적용합니다."
+    sources = []
+    for name in ("escapeHtml", "renderEvaluationWarnings"):
+        start = template_source.index(f"function {name}(")
+        end = template_source.index("\n    }", start) + len("\n    }")
+        sources.append(template_source[start:end])
+    script = (
+        "let html = '';\n"
+        "const $ = () => ({ toggleClass() {}, html(value) { html = value; } });\n"
+        + "\n".join(sources)
+        + f"\nrenderEvaluationWarnings({json.dumps([mismatch, default_notice])});"
+        + "\nprocess.stdout.write(html);"
+    )
+    shown = subprocess.run(  # noqa: S603
+        [NODE, "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=30,
+    ).stdout
+
+    assert "일치하지 않아" in shown
+    assert "명시되지 않아" not in shown
