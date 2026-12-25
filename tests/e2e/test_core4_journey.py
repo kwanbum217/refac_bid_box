@@ -17,6 +17,8 @@ from playwright.async_api import Page, expect
 
 from src.app.models.bids import BidAnnouncement
 
+pytestmark = pytest.mark.usefixtures("restore_e2e_bid_rows")
+
 INDUSTRY_JOURNEYS = (
     pytest.param("dispatch", "근로자파견사업", "1172", id="dispatch"),
     pytest.param("security", "경비업", "1164", id="security"),

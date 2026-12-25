@@ -25,6 +25,8 @@ SANITATION_CODE = "1162"
 DISPATCH_CODE = "1172"
 OUTSIDE_INDUSTRY_CODE = "9999"
 
+pytestmark = pytest.mark.usefixtures("restore_e2e_bid_rows")
+
 
 @pytest.fixture
 def seeded_results(e2e_db_session: Session) -> list[BidResult]:

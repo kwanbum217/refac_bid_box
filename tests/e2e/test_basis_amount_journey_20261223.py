@@ -22,6 +22,8 @@ from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
 from src.app.models.bids import BidAnnouncement
 
 UNIT_NOTICE_FRAGMENT = "1단위 단가 기준이며 총사업비가 아닙니다"
+pytestmark = pytest.mark.usefixtures("restore_e2e_bid_rows")
+
 INTERVAL_NOTICE = "모델 예측 범위의 아래쪽을 공고 낙찰하한율 89.995%에 맞췄습니다."
 
 
