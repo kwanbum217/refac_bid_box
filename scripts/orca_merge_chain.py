@@ -1608,10 +1608,8 @@ def _attempt_batch_plan(
     infos_by_branch: dict[str, dict[str, Any]],
     branches: list[str],
     state: dict[str, Any],
-    gate_results: dict[tuple[tuple[str, str], ...], tuple[int, str, dict[str, Any] | None]]
-    | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
-    gate_results = {} if gate_results is None else gate_results
+    gate_results = state.setdefault("_gate_results", {})
     infos = [infos_by_branch[branch] for branch in branches if branch in infos_by_branch]
     attempt = _simulate_batch_attempt(repo, base, base_head, base_tree, base_ts, infos)
     dropped: list[dict[str, Any]] = list(attempt["conflicts"])
@@ -1677,7 +1675,6 @@ def _attempt_batch_plan(
             infos_by_branch,
             left_branches,
             state,
-            gate_results,
         )
         right_plan, right_dropped, _ = _attempt_batch_plan(
             repo,
@@ -1688,7 +1685,6 @@ def _attempt_batch_plan(
             infos_by_branch,
             right_branches,
             state,
-            gate_results,
         )
         dropped.extend(left_dropped)
         dropped.extend(right_dropped)
@@ -1711,7 +1707,6 @@ def _attempt_batch_plan(
                     infos_by_branch,
                     combined_branches,
                     state,
-                    gate_results,
                 )
                 dropped.extend(combined_dropped)
                 if combined_plan is not None:
@@ -2004,7 +1999,6 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     seen_dropped: set[str] = set()
     plan: dict[str, Any] | None = None
     failure_detail = ""
-    gate_results: dict[tuple[tuple[str, str], ...], tuple[int, str, dict[str, Any] | None]] = {}
     while True:
         plan, dropped, failure_detail = _attempt_batch_plan(
             repo,
@@ -2015,7 +2009,6 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             infos_by_branch,
             [info["branch"] for info in active_infos],
             state,
-            gate_results,
         )
         deduped_dropped: list[dict[str, Any]] = []
         for item in dropped:
@@ -2043,6 +2036,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                 "step": "full_suite",
                 "detail": failure_detail or "묶음 전량 시험을 통과한 조합이 없습니다.",
             }
+            state.pop("_gate_results", None)
             return state
         changed: list[dict[str, Any]] = []
         for step in plan["steps"]:
@@ -2073,8 +2067,10 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             state["ok"] = True
             state["stopped"] = None
             state["batch"] = None
+            state.pop("_gate_results", None)
             return state
 
+    state.pop("_gate_results", None)
     try:
         evidence_file = _publish_batch_evidence(repo, plan)
     except ChainError as exc:
