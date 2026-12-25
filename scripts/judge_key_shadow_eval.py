@@ -44,12 +44,10 @@ from src.app.services.judge.key_shadow import (
     NEEDS_HUMAN,
     NO_STANDARD,
     NoticeContext,
-    ShadowRequest,
-    build_options,
+    build_request,
     build_voters,
     classify_votes,
     notice_context_from_target,
-    select_paragraphs,
 )
 
 SET_A_TUNING = 50
@@ -59,12 +57,15 @@ DEFAULT_DIR = Path("data/judge_key_shadow")
 LOCK_NAME = "set_a.lock.json"
 LEDGER_NAME = "measurements.jsonl"
 
-# 정답 세트 표본을 뽑는 질의. 조건이 하나만 달라 문자열을 나눠 둡니다.
+# 정답 세트 표본을 뽑는 질의. 기관명은 판정 표에 없어 공고 표에서 읽습니다.
 KEYED_POPULATION_SQL = (
-    "SELECT bid_ntce_no, bid_ntce_ord, rule_key, institution FROM notice_method_reclassifications "
-    "WHERE rule_version = :rule_version AND verdict = 'qualification' "
-    "AND rule_key IS NOT NULL AND TRIM(rule_key) <> '' "
-    "ORDER BY bid_ntce_no DESC, bid_ntce_ord DESC LIMIT :limit"
+    "SELECT n.bid_ntce_no, n.bid_ntce_ord, n.rule_key, a.dminstt_nm AS institution "
+    "FROM notice_method_reclassifications n "
+    "JOIN bid_announcements a "
+    "ON a.bid_ntce_no = n.bid_ntce_no AND a.bid_ntce_ord = n.bid_ntce_ord "
+    "WHERE n.rule_version = :rule_version AND n.verdict = 'qualification' "
+    "AND n.rule_key IS NOT NULL AND TRIM(n.rule_key) <> '' AND a.category = 'Servc' "
+    "ORDER BY n.bid_ntce_no DESC, n.bid_ntce_ord DESC"
 )
 
 # 사람이 원문을 조사해 확정한 정답 세트 B 22건 (2026-12-24, 코디네이터 정정 반영).
@@ -159,15 +160,26 @@ def _session() -> Any:
     return SessionLocal()
 
 
-def _population_rows(session: Any, *, limit: int) -> list[dict[str, Any]]:
-    """현행 규칙 버전에서 기준표가 정해진 판정 행을 읽습니다."""
-    rows = list(
-        session.execute(
-            sql_text(KEYED_POPULATION_SQL),
-            {"rule_version": _rule_version(), "limit": int(limit)},
+def _population_rows(session: Any, *, limit: int = 0) -> list[dict[str, Any]]:
+    """현행 규칙 버전에서 기준표가 정해진 4개 업종 판정 행을 읽습니다."""
+    rows = [
+        dict(row)
+        for row in session.execute(
+            sql_text(KEYED_POPULATION_SQL), {"rule_version": _rule_version()}
         ).mappings()
-    )
-    return [dict(row) for row in rows]
+    ]
+    wanted = {(str(row["bid_ntce_no"]), str(row["bid_ntce_ord"])) for row in rows}
+    core4 = {
+        (target.bid_ntce_no, str(target.bid_ntce_ord))
+        for target in key_shadow.core4_targets(session, wanted)
+    }
+    unique = {
+        key: row
+        for row in rows
+        if (key := (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]))) in core4
+    }
+    picked = list(unique.values())
+    return picked[:limit] if limit > 0 else picked
 
 
 def _latest_order(session: Any, bid_ntce_no: str) -> str | None:
@@ -247,7 +259,13 @@ def stratified_sample(
         layers.setdefault((str(row.get("rule_key") or ""), institution), []).append(dict(row))
     picked: list[dict[str, Any]] = []
     depth = 0
-    keys = sorted(layers)
+    # 층이 표본보다 많아도 앞 글자의 기준표만 뽑히지 않게 기준표를 번갈아 놓습니다.
+    seen: dict[str, int] = {}
+    ranks: dict[tuple[str, str], int] = {}
+    for key in sorted(layers):
+        ranks[key] = seen.get(key[0], 0)
+        seen[key[0]] = ranks[key] + 1
+    keys = sorted(layers, key=lambda key: (ranks[key], key))
     while len(picked) < total:
         added = False
         for key in keys:
@@ -289,6 +307,7 @@ def evaluate_notice(
     *,
     voters: Sequence[Any],
     text_loader: Callable[[str, str], Sequence[Any]],
+    directory: key_shadow.RegionDirectory | None = None,
 ) -> dict[str, Any]:
     """공고 한 건을 투표·분류하고 정답과 비교합니다. 정답은 입력에 넣지 않습니다."""
     started = time.perf_counter()
@@ -315,8 +334,8 @@ def evaluate_notice(
         result["reasons"] = ["text_missing"]
         result["elapsed_seconds"] = round(time.perf_counter() - started, 3)
         return result
-    options, option_reasons = build_options(context)
-    request = ShadowRequest(notice=context, options=options, paragraphs=select_paragraphs(segments))
+    request, option_reasons = build_request(context, segments, directory=directory)
+    options = request.options
     result["option_count"] = len(options)
     result["option_reasons"] = list(option_reasons)
     keys = {option.rule_key for option in options}
@@ -423,7 +442,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--set", dest="which", choices=("a", "b", "both"), default="b")
     parser.add_argument("--dir", default=str(DEFAULT_DIR))
     parser.add_argument("--voters", default=None, help="쉼표로 구분한 투표자 이름")
-    parser.add_argument("--limit", type=int, default=2400)
+    parser.add_argument("--limit", type=int, default=0, help="세트 A 모집단 상한(0 은 전부)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="AI 를 부르지 않고 표본 분할(과 --lock-set-a 의 고정)만 한다",
+    )
     parser.add_argument("--lock-set-a", action="store_true", help="세트 A 분할이 없으면 고정한다")
     parser.add_argument(
         "--final",
@@ -450,7 +474,13 @@ def _measure(
     text_loader: Callable[[str, str], Sequence[Any]],
 ) -> dict[str, Any]:
     notices = load_notices(session, entries)
-    items = [evaluate_notice(notice, voters=voters, text_loader=text_loader) for notice in notices]
+    directory = key_shadow.load_region_directory(
+        session, [notice_context_from_target(notice) for notice in notices]
+    )
+    items = [
+        evaluate_notice(notice, voters=voters, text_loader=text_loader, directory=directory)
+        for notice in notices
+    ]
     report = summarize(items, label=label)
     report["items"] = items
     report["missing_notices"] = len(entries) - len(notices)
@@ -475,6 +505,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if lock is None:
             lock = {}
         prompt_changed = bool(lock) and lock.get("prompt_version") != key_shadow.PROMPT_VERSION
+        if args.dry_run:
+            print(
+                f"dry-run: 조정용 {len(lock.get('tuning') or ())}건 · "
+                f"최종 {len(lock.get('final') or ())}건 · AI 호출 없음"
+            )
+            return 0
 
         from src.tasks.judge_key_shadow import load_stored_segments
 

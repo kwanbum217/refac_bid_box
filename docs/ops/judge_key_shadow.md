@@ -62,8 +62,10 @@ flowchart LR
 - 그 최신 차수 가운데 **현행 `RULE_VERSION` 판정 행이 `qualification` 이고
   `rule_key` 가 빈** 공고만 대상입니다.
 - `config/core4_coverage_exclusions.yaml` 의 제외 공고는 뺍니다.
-- 1년치 공고를 한 번에 메모리에 올리지 않도록, 대상 공고의 공고일을 월 단위
-  창으로 묶어 기존 함수를 창마다 부릅니다(`_windows_for`).
+- 빈 키 행 전체(r23 기준 약 7,000건)에서 시작해 공고명·면허제한으로 4개 업종을
+  먼저 거른 뒤 원문 필드를 읽습니다(`core4_targets`). 판정 함수는 위 두 함수가 쓰는
+  것과 같습니다. 모집단에는 건수 상한을 두지 않고, 회차 상한은 AI 호출에만 겁니다.
+- 처리 순서는 한 번도 묻지 않은 공고(최신순) 다음에 물은 지 오래된 공고입니다.
 
 ---
 
@@ -73,11 +75,12 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 
 | 축 | 방법 |
 | --- | --- |
-| 시·도 | 발주기관명에서 시·도 약칭을 찾아 `LOCAL_RULES` 의 지역 코드와 맞춥니다. 지역을 못 찾으면 시·도 축을 열지 않고 `region_unknown` 을 남깁니다. |
+| 시·도 | 원문이 인용한 기준 이름의 시·도, 기관명·공고명의 시·도, 발주기관 소재지(`g2b_demand_institutions.rgn_nm`), 시·군 이름을 모두 모읍니다. 두 지역이 잡히면 둘 다 넣습니다. 지역을 못 찾으면 시·도 축을 열지 않고 `region_unknown` 을 남깁니다. 다만 원문이 조달청 기준만 인용하면 이 사유로 막지 않습니다. |
 | 공고일 판 | 조달청 별표는 `_rules_for_announcement_date(공고일)` 이 고른 **한 개정 판**만 씁니다. 지난 고시 별표가 같은 목록에 나란히 놓이지 않습니다. |
 | 업종 | 기술용역 축(조달청 기술용역·행안부 예규)은 공고명·업종이 기술용역 계열을 가리킬 때만 넣습니다. |
 | 계산 가능성 | `_local_rule_for_reclass_key`·`_pps_rule_for_reclass_key`·`_pps_tech_rule_for_reclass_key`·`_mois_tech_rule_for_reclass_key` 가 그 공고일·추정가격에서 실제 규칙을 돌려주는 키만 남깁니다. |
 | 상한 | 후보가 28개를 넘으면 정렬 순서대로 자르고 `options_truncated` 를 남깁니다. |
+| 길이 | 지시문까지 3,200자 이내입니다. 선택지에는 출처 전문 대신 별표 번호와 시행일만 적고, 후보 문단은 기준 이름 주변 600자 이내로 최대 8개를 담습니다. 로컬 `gemma4:e2b` 의 문맥이 4,096 토큰이라서이며 `num_ctx` 는 바꾸지 않습니다. |
 
 선택지 마지막에는 항상 **"해당 기준표 없음"**(`none`)을 넣습니다. AI 가 근거를
 찾지 못하면 이 선택지를 고르도록 프롬프트에 적습니다.
@@ -92,14 +95,18 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | 그 밖의 이름 | `src/rag/llm.py` 의 `build_backend(이름)` | Ollama 는 `generate_structured`(스키마 고정, 온도 0)로 답합니다. |
 
 투표 AI 목록은 `JUDGE_KEY_SHADOW_VOTERS` 로 바꿉니다. `build_backend` 규약을
-그대로 쓰므로 나중에 공급자를 갈아 끼울 때 이 모듈을 고치지 않습니다.
+그대로 쓰므로 나중에 공급자를 갈아 끼울 때 이 모듈을 고치지 않습니다. 요청한 이름과
+다른 백엔드가 만들어지면(지원하지 않는 이름, Ollama 중단 시 Gemini 폴백) 무응답으로
+처리하고, 실제 백엔드와 모델이 같은 표는 하나로 셉니다.
 
 **배정 후보가 되는 조건(모두 만족):**
 
 1. 응답한 AI 가 둘 이상이고 모두 같은 선택지를 골랐다.
 2. 고른 선택지가 "해당 기준표 없음" 이 아니다.
 3. 각 AI 가 든 근거 문단이 **원문에 글자 그대로** 있다.
-4. 근거 문단이 적격심사·기준표·배점표 낱말과 기관(또는 시·도) 낱말을 함께 담는다.
+4. 근거 문단이 적격심사·기준표·배점표 낱말을 담고, 시·도 기준은 시·도 이름(발주기관명
+   속 이름은 제외), 기관 기준은 기관 이름, 조달청·행정안전부 별표는 그 기준 이름이나
+   별표 번호·이름을 함께 담는다.
 5. 규칙 검사를 통과한다: 조회 함수가 규칙을 돌려주고, 공고일 판과 가격 구간이
    맞고, 공고에 적힌 낙찰하한율과 모순되지 않는다.
 
@@ -114,6 +121,7 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `no_option` | 계산 가능한 등록 기준표가 없음 |
 | `options_truncated` | 선택지 상한으로 일부를 잘랐음 |
 | `voter_unavailable` | AI 하나가 응답하지 않음(다음 회차 재시도) |
+| `input_too_long` | 입력이 AI 의 문맥 길이를 넘음 |
 | `voters_answered_lt_2` | 응답한 AI 가 둘 미만 |
 | `voter_disagreement` | AI 들의 답이 다름 |
 | `no_standard_selected` | AI 가 "해당 기준표 없음" 을 고름 |
@@ -136,7 +144,8 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `records_YYYYMMDD.jsonl` | 공고별 한 줄: 공고 정보, 선택지, 투표(확률·지연), 근거 문단, 규칙 검사, 분류, 비용 |
 | `needs_human.jsonl` | 사람 확인 필요 목록(공고·사유 코드·사유 문장) |
 | `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·공고 요약·선택지·후보 문단의 해시. 응답하지 못한 AI 가 있는 회차는 저장하지 않음 |
-| `state.json` | 마지막 회차 요약, 알림 날짜 |
+| `state.json` | 마지막 회차 요약, 알림 날짜, 알린 공고(`notified_keys`). 알리지 못한 확인 필요 공고는 다음 알림에 묶습니다 |
+| `attempts.json` | 공고별로 마지막으로 AI 에 물은 시각(처리 순서) |
 | `eval_*.json` | 정확도 측정 결과(`scripts/judge_key_shadow_eval.py`), 추정 3건 답 포함 |
 | `set_a.lock.json` | 고정한 세트 A 분할(조정 50 / 최종 100) |
 | `measurements.jsonl` | 측정 이력(프롬프트 버전, 세트 이름) |
@@ -154,7 +163,7 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `JUDGE_KEY_SHADOW_VOTERS` | `jev,ollama` | 투표자 목록 |
 | `JUDGE_KEY_SHADOW_MAX_NOTICES` | `40` | 회차당 새로 묻는 공고 수 |
 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | `600` | 회차 시간 예산 |
-| `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | `900` | 일일 판정이 기다리는 상한 |
+| `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | `900` | 시험 단계를 기다리는 상한 |
 | `JUDGE_KEY_SHADOW_DIR` | `data/judge_key_shadow` | 기록 위치 |
 | `TYPESAFE_API_KEY` | (빈 값) | Jev 투표자 키 |
 
@@ -172,6 +181,9 @@ worker 가 같은 키를 넘깁니다. `JUDGE_KEY_SHADOW_ENABLED` 기본값은 �
 # 세트 A 분할 고정(처음 한 번) 뒤 조정용 50건만 측정. 고정한 분할은 다시 뽑지 않고,
 # 최종 100건(--final)은 한 번 측정하면 다시 실행되지 않습니다(종료 코드 2).
 uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a
+
+# AI 를 부르지 않고 표본만 뽑아 고정
+uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a --dry-run
 
 # 세트 A(조정 50 / 최종 100)와 세트 B 정확도 측정
 uv run python scripts/judge_key_shadow_eval.py --set both --final
@@ -204,8 +216,9 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
   잡습니다.
 - 원문에서 기준표 문구를 못 찾는 공고는 계속 사람 확인 필요로 남습니다. 이것이
   정상 동작이며, 커버리지 개선은 첨부 추출 쪽 과제입니다.
-- 회차 시간 예산을 넘긴 공고는 다음 회차로 넘어갑니다. 처리 순서는 DB 최신순이라
-  오래된 잔량은 뒤로 밀립니다.
+- 회차 시간 예산을 넘긴 공고는 다음 회차로 넘어갑니다.
+- 시험 단계는 일일 판정의 알림·상태 저장과 잠금 해제 뒤에 돕니다. 잡 제한(3600초)의
+  남은 시간이 여유 120초를 빼고 180초 미만이면 `job_time_exhausted` 로 건너뜁니다.
 
 
 ---

@@ -30,8 +30,8 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -56,7 +56,7 @@ from src.app.services.judge.jev_review import JEV_BASE_URL, JEV_MODEL
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "judge-key-shadow-v1"
+PROMPT_VERSION = "judge-key-shadow-v2"
 # 결과 기록 위치. 커밋 대상이 아니며 `.gitignore` 가 디렉터리 전체를 뺍니다.
 SHADOW_DIR = Path("data/judge_key_shadow")
 # "해당 기준표 없음" 선택지의 값. 규칙 키와 섞이지 않게 예약어를 씁니다.
@@ -65,9 +65,14 @@ NO_STANDARD = "none"
 MAX_NOTICES_PER_RUN = 40
 # 선택지 상한. Jev choice 문항과 소형 모델이 감당하는 크기입니다.
 MAX_OPTIONS = 28
-# AI 에 넣는 후보 문단 수와 문단 길이 상한입니다.
-MAX_PARAGRAPHS = 10
-MAX_PARAGRAPH_CHARS = 1_200
+# AI 에 넣는 후보 문단 수와 문단 길이 상한입니다. 긴 조각은 기준표 문구 주변만 씁니다.
+MAX_PARAGRAPHS = 8
+MAX_PARAGRAPH_CHARS = 600
+# 지시문까지 합한 프롬프트 글자 상한입니다. 로컬 gemma4:e2b 의 문맥은 4,096 토큰이며
+# 5,328자 프롬프트가 거절됐습니다(2026-12-25 실측). num_ctx 는 상주 모델이 다시
+# 올라가므로 바꾸지 않고 프롬프트를 줄입니다.
+MAX_PROMPT_CHARS = 3_200
+_MIN_PARAGRAPH_CHARS = 200
 # 요청 하나의 응답 대기 한도입니다. 일일 판정 제한 시간을 잡아먹지 않게 짧게 둡니다.
 ASK_TIMEOUT_SECONDS = 60.0
 # 회차 시간 예산. 넘으면 남은 공고를 다음 회차로 넘깁니다.
@@ -112,6 +117,14 @@ _SIDO_SHORT_NAMES: dict[str, str] = {
     "경상북도": "경북",
     "경상남도": "경남",
     "제주특별자치도": "제주",
+    "전남광주통합특별시": "전남광주",
+    "강원도": "강원",
+    "제주도": "제주",
+}
+# 통합특별시 기준은 옛 광주·전남 발주기관에도 걸립니다. 시행일은 `_active_at` 이 거릅니다.
+_REGION_ALIASES: dict[str, tuple[str, ...]] = {
+    "광주": ("광주", "전남광주"),
+    "전남": ("전남", "전남광주"),
 }
 # 사람 확인 필요 사유 코드를 사람이 읽는 한 줄로 옮깁니다.
 REASON_TEXT: dict[str, str] = {
@@ -121,6 +134,7 @@ REASON_TEXT: dict[str, str] = {
     "options_truncated": "선택지가 상한을 넘어 일부를 잘랐습니다.",
     "voter_unavailable": "AI 하나가 응답하지 않았습니다. 다음 회차에 다시 시도합니다.",
     "voters_answered_lt_2": "응답한 AI 가 둘 미만입니다.",
+    "input_too_long": "입력이 AI 의 문맥 길이를 넘었습니다.",
     "voter_disagreement": "AI 들이 서로 다른 기준표를 골랐습니다.",
     "no_standard_selected": "AI 가 '해당 기준표 없음' 을 골랐습니다.",
     "option_out_of_range": "AI 가 선택지 밖의 답을 냈습니다. 버렸습니다.",
@@ -176,6 +190,7 @@ class NoticeContext:
     announced: date | None = None
     estimated_price: int | None = None
     lower_rate: Decimal | None = None
+    institution_code: str = ""
 
     @property
     def notice_key(self) -> str:
@@ -236,6 +251,8 @@ class Vote:
     confidence: float | None = None
     error: str | None = None
     latency_ms: int = 0
+    # 실제로 답한 백엔드와 모델. 같으면 이름이 달라도 한 표입니다.
+    model: str | None = None
 
     @property
     def answered(self) -> bool:
@@ -334,22 +351,152 @@ def notice_context_from_target(target: Any, *, industry: str = "") -> NoticeCont
         announced=_notice_date(getattr(target, "bid_ntce_dt", None)),
         estimated_price=_parse_price(raw.get("presmptPrce")),
         lower_rate=parse_lower_rate(raw.get("sucsfbidLwltRate")),
+        institution_code=_raw_text(raw.get("dminsttCd")) or "",
     )
 
 
-def detect_region(*names: str) -> str | None:
-    """기관 이름에서 시·도 2글자 약칭을 찾습니다. 없으면 None 입니다."""
+def detect_regions(*names: str) -> list[str]:
+    """이름에 적힌 시·도 약칭을 모두 찾습니다. 정식 명칭이 있으면 약칭 추측은 하지 않습니다."""
+    found: list[str] = []
     for name in names:
-        if not name:
+        rest = name or ""
+        matched = False
+        for full in sorted(_SIDO_SHORT_NAMES, key=len, reverse=True):
+            if full in rest:
+                found.append(_SIDO_SHORT_NAMES[full])
+                rest = rest.replace(full, " ")
+                matched = True
+        if not matched:
+            found.extend(short for short in _SIDO_SHORT_NAMES.values() if short in rest)
+    return list(dict.fromkeys(found))
+
+
+_STANDARD_TAIL = r"적격\s*심사\s*(?:세부\s*)?(?:심사\s*)?기준"
+_SIDO_PATTERN = "|".join(
+    sorted({*_SIDO_SHORT_NAMES, *_SIDO_SHORT_NAMES.values()}, key=len, reverse=True)
+)
+_LOCAL_STANDARD_RE = re.compile(
+    rf"(?P<sido>{_SIDO_PATTERN})(?P<gap>(?:교육청|청)?[^\n.。]{{0,24}}?){_STANDARD_TAIL}"
+)
+_PPS_STANDARD_RE = re.compile(rf"조달청[^\n.。]{{0,30}}?{_STANDARD_TAIL}")
+
+
+def cited_regions(text: str) -> list[str]:
+    """원문이 인용한 기준 이름의 시·도를 찾습니다(예: 충청남도 일반용역 적격심사 세부기준)."""
+    found: list[str] = []
+    for match in _LOCAL_STANDARD_RE.finditer(text or ""):
+        # "서울지방조달청 … 적격심사기준" 은 지역 기준이 아닙니다.
+        if "조달청" in match.group("gap"):
             continue
-        for full, short in _SIDO_SHORT_NAMES.items():
-            if full in name or short in name:
-                return short
-    return None
+        sido = match.group("sido")
+        found.append(_SIDO_SHORT_NAMES.get(sido, sido))
+    return list(dict.fromkeys(found))
+
+
+def cites_pps_standard(text: str) -> bool:
+    return _PPS_STANDARD_RE.search(text or "") is not None
+
+
+@dataclass(frozen=True)
+class RegionDirectory:
+    """발주기관 소재지(`g2b_demand_institutions.rgn_nm`)에서 만든 대응표."""
+
+    by_institution: Mapping[str, str] = field(default_factory=dict)
+    by_sigungu: Mapping[str, str] = field(default_factory=dict)
+
+
+def build_region_directory(
+    institutions: Sequence[tuple[str, str]], region_names: Sequence[str]
+) -> RegionDirectory:
+    """(기관 코드 또는 이름, 소재지) 목록과 소재지 명칭 목록에서 대응표를 만듭니다."""
+    by_institution: dict[str, str] = {}
+    for key, region_name in institutions:
+        regions = detect_regions(str(region_name or "").split(" ")[0])
+        if key and regions:
+            by_institution[str(key)] = regions[0]
+    owners: dict[str, set[str]] = {}
+    for region_name in region_names:
+        tokens = str(region_name or "").split()
+        if len(tokens) < 2 or not tokens[1].endswith(("시", "군")):
+            continue
+        regions = detect_regions(tokens[0])
+        if regions:
+            owners.setdefault(tokens[1], set()).add(regions[0])
+    # 두 시·도에 같은 이름이 있으면 어느 쪽인지 알 수 없어 버립니다.
+    by_sigungu = {name: next(iter(sidos)) for name, sidos in owners.items() if len(sidos) == 1}
+    return RegionDirectory(by_institution=by_institution, by_sigungu=by_sigungu)
+
+
+def load_region_directory(session: Any, notices: Sequence[NoticeContext]) -> RegionDirectory:
+    """대상 공고의 발주기관 소재지만 읽습니다. 못 읽으면 빈 대응표입니다."""
+    from sqlalchemy import bindparam
+    from sqlalchemy import text as sql_text
+
+    codes = sorted({item.institution_code for item in notices if item.institution_code})
+    names = sorted({item.institution for item in notices if item.institution})
+    institutions: list[tuple[str, str]] = []
+    try:
+        for column, values in (("dminstt_nm", names), ("dminstt_cd", codes)):
+            if not values:
+                continue
+            statement = sql_text(
+                f"SELECT {column} AS k, rgn_nm FROM g2b_demand_institutions "  # noqa: S608  # nosec B608
+                f"WHERE {column} IN :values"
+            ).bindparams(bindparam("values", expanding=True))
+            institutions.extend(
+                (str(row["k"]), str(row["rgn_nm"] or ""))
+                for row in session.execute(statement, {"values": values}).mappings()
+            )
+        region_names = [
+            str(row["rgn_nm"] or "")
+            for row in session.execute(
+                sql_text("SELECT DISTINCT rgn_nm FROM g2b_demand_institutions")
+            ).mappings()
+        ]
+    except Exception as exc:  # 대응표가 없어도 이름·인용 기준으로 좁힙니다.
+        logger.warning("발주기관 소재지 조회 실패: %s", type(exc).__name__)
+        return RegionDirectory()
+    return build_region_directory(institutions, region_names)
+
+
+def notice_regions(
+    notice: NoticeContext, text: str = "", directory: RegionDirectory | None = None
+) -> list[str]:
+    """인용 기준, 기관·공고명의 시·도, 기관 소재지, 시·군 이름 순으로 지역을 모읍니다."""
+    found = cited_regions(text)
+    found += detect_regions(notice.institution, notice.title)
+    if directory is not None:
+        for key in (notice.institution_code, notice.institution):
+            if key in directory.by_institution:
+                found.append(directory.by_institution[key])
+        names = f"{notice.institution} {notice.title}"
+        found += [sido for name, sido in directory.by_sigungu.items() if name in names]
+    return list(dict.fromkeys(found))
 
 
 def _paragraph_score(text: str) -> int:
-    return sum(1 for keyword in _PARAGRAPH_KEYWORDS if keyword in text)
+    score = sum(1 for keyword in _PARAGRAPH_KEYWORDS if keyword in text)
+    if cites_pps_standard(text) or cited_regions(text):
+        score += len(_PARAGRAPH_KEYWORDS)
+    return score
+
+
+def _window(text: str, size: int) -> str:
+    """긴 조각에서 기준표 문구 주변만 글자 그대로 잘라 냅니다."""
+    if len(text) <= size:
+        return text
+    anchor = 0
+    match = _PPS_STANDARD_RE.search(text) or _LOCAL_STANDARD_RE.search(text)
+    if match is not None:
+        anchor = match.start()
+    else:
+        for keyword in ("세부기준", "세부 기준", "적격심사", "적격 심사", "낙찰하한율"):
+            position = text.find(keyword)
+            if position >= 0:
+                anchor = position
+                break
+    start = max(0, min(anchor - size // 3, len(text) - size))
+    return text[start : start + size].strip()
 
 
 def select_paragraphs(
@@ -357,12 +504,13 @@ def select_paragraphs(
     *,
     max_paragraphs: int = MAX_PARAGRAPHS,
     max_chars: int = MAX_PARAGRAPH_CHARS,
+    total_chars: int | None = None,
 ) -> tuple[ShadowParagraph, ...]:
     """첨부 텍스트 조각에서 기준표 문구가 있을 만한 문단을 고릅니다.
 
-    점수(기준표 낱말 빈도) 순으로 정렬하되 같은 점수는 원래 순서를 지켜
-    같은 공고에는 늘 같은 후보가 나오게 합니다. 점수가 0 인 문단은 고르지
-    않습니다.
+    기준 이름을 인용한 조각을 먼저, 그 다음 기준표 낱말 수 순으로 정렬하고 같은
+    점수는 원래 순서를 지킵니다. 점수가 0 인 조각은 고르지 않으며, `total_chars`
+    가 있으면 (머리말 포함) 그 길이 안에 드는 만큼만 담습니다.
     """
     scored: list[tuple[int, int, str, str]] = []
     for order, segment in enumerate(segments):
@@ -375,12 +523,24 @@ def select_paragraphs(
         location = str(getattr(segment, "location", "") or "")
         file_name = str(getattr(segment, "file_name", "") or "")
         place = f"{file_name}#{location}" if file_name else location
-        scored.append((score, order, text[:max_chars], place))
+        scored.append((score, order, text, place[:60]))
     scored.sort(key=lambda item: (-item[0], item[1]))
-    return tuple(
-        ShadowParagraph(index=index, text=text, location=place)
-        for index, (_score, _order, text, place) in enumerate(scored[:max_paragraphs], start=1)
-    )
+    picked: list[ShadowParagraph] = []
+    remaining = total_chars
+    for _score, _order, text, place in scored:
+        if len(picked) >= max_paragraphs:
+            break
+        size = max_chars
+        if remaining is not None:
+            overhead = len(place) + 20
+            size = min(max_chars, remaining - overhead)
+            if size < min(_MIN_PARAGRAPH_CHARS, len(text)):
+                break
+        clipped = _window(text, size)
+        picked.append(ShadowParagraph(index=len(picked) + 1, text=clipped, location=place))
+        if remaining is not None:
+            remaining -= len(clipped) + len(place) + 20
+    return tuple(picked)
 
 
 def notice_text(segments: Sequence[Any], *, limit: int = 400_000) -> str:
@@ -424,13 +584,20 @@ def _price_band_covers(rule: EvaluationRule, price: int | None) -> bool:
     return any(band.upper_bound is None or amount < band.upper_bound for band in bands)
 
 
+def _annex_numbers(rule: EvaluationRule) -> set[str]:
+    return set(re.findall(r"별표\s*(\d+)", rule.source or ""))
+
+
 def _option_label(rule: EvaluationRule) -> str:
-    parts = [rule.table_name or rule.rule_id]
+    """선택지 한 줄. 출처 전문은 수백 자라 넣지 않고 별표 번호만 옮깁니다."""
+    parts = [(rule.table_name or rule.rule_id)[:60]]
     if rule.region_name and rule.region_name not in parts[0]:
         parts.append(rule.region_name)
     parts.append(f"하한율 {rule.lwlt_rate}" if rule.lwlt_rate is not None else "하한율 미선언")
-    if rule.source:
-        parts.append(rule.source)
+    annexes = _annex_numbers(rule)
+    if len(annexes) == 1:
+        parts.append(f"별표 {annexes.pop()}")
+    parts.append(f"시행 {rule.effective_date}")
     return " | ".join(parts)
 
 
@@ -458,6 +625,7 @@ def build_options(
     notice: NoticeContext,
     *,
     max_options: int = MAX_OPTIONS,
+    regions: Sequence[str] | None = None,
 ) -> tuple[tuple[ShadowOption, ...], tuple[str, ...]]:
     """등록된 규칙에서 이 공고에 계산 가능한 선택지를 기계로 좁힙니다.
 
@@ -465,23 +633,20 @@ def build_options(
     남겼다는 사실을 적습니다. 언제나 "해당 기준표 없음" 을 마지막에 넣습니다.
     """
     reasons: list[str] = []
-    region = detect_region(notice.institution, notice.title)
+    found = list(regions) if regions is not None else notice_regions(notice)
     candidates: dict[str, EvaluationRule] = {}
-    if region is None:
+    if not found:
         # 시·도를 모르면 전국 시·도 별표를 모두 넣게 되어 선택지가 무의미해집니다.
         # 지역이 확인될 때만 시·도 축을 열고, 모르면 사유를 남깁니다.
         reasons.append("region_unknown")
-    else:
-        region_code = _region_code(region)
-        for rule in LOCAL_RULES:
-            short = _SIDO_SHORT_NAMES.get(rule.region_name or "", rule.region_name or "")
-            if rule.region_code != region_code and short != region:
-                continue
-            if not _active_at(rule, notice.announced):
-                continue
-            resolved = _local_rule_for_reclass_key(rule.rule_id, notice.announced)
-            if resolved is not None:
-                candidates[resolved.rule_id] = resolved
+    wanted = {alias for region in found for alias in _REGION_ALIASES.get(region, (region,))}
+    for rule in LOCAL_RULES:
+        short = _SIDO_SHORT_NAMES.get(rule.region_name or "", rule.region_name or "")
+        if short not in wanted or not _active_at(rule, notice.announced):
+            continue
+        resolved = _local_rule_for_reclass_key(rule.rule_id, notice.announced)
+        if resolved is not None:
+            candidates[resolved.rule_id] = resolved
 
     for key in _pps_reclass_keys(notice.announced):
         resolved = _pps_rule_for_reclass_key(key, notice.announced, _decimal_price(notice))
@@ -517,6 +682,12 @@ def build_options(
     return tuple(options), tuple(reasons)
 
 
+def _lwlt_matches(rule: EvaluationRule, notice: NoticeContext) -> bool | None:
+    if notice.lower_rate is None or rule.lwlt_rate is None:
+        return None
+    return abs(Decimal(rule.lwlt_rate) - Decimal(notice.lower_rate)) <= Decimal("0.005")
+
+
 def _usable(rule: EvaluationRule, notice: NoticeContext) -> bool:
     """공고일 판과 추정가격 구간을 모두 통과하는 규칙만 선택지로 씁니다."""
     return _active_at(rule, notice.announced) and _price_band_covers(rule, notice.estimated_price)
@@ -525,17 +696,6 @@ def _usable(rule: EvaluationRule, notice: NoticeContext) -> bool:
 def _tech_service(notice: NoticeContext) -> bool:
     text = f"{notice.title} {notice.industry}"
     return any(keyword in text for keyword in ("기술용역", "설계", "감리", "측량", "P.Q"))
-
-
-def _region_code(short: str) -> str | None:
-    names = {value: key for key, value in _SIDO_SHORT_NAMES.items()}
-    full = names.get(short)
-    if full is None:
-        return None
-    for rule in LOCAL_RULES:
-        if rule.region_name == full:
-            return rule.region_code
-    return None
 
 
 def _decimal_price(notice: NoticeContext) -> Decimal | None:
@@ -591,11 +751,9 @@ def check_rule(rule_key: str, notice: NoticeContext) -> RuleCheck:
     price_band_ok = _price_band_covers(rule, notice.estimated_price)
     if not price_band_ok:
         reasons.append("price_out_of_band")
-    lwlt_ok: bool | None = None
-    if notice.lower_rate is not None and rule.lwlt_rate is not None:
-        lwlt_ok = abs(Decimal(rule.lwlt_rate) - Decimal(notice.lower_rate)) <= Decimal("0.005")
-        if not lwlt_ok:
-            reasons.append("lwlt_mismatch")
+    lwlt_ok = _lwlt_matches(rule, notice)
+    if lwlt_ok is False:
+        reasons.append("lwlt_mismatch")
     return RuleCheck(
         rule_key=rule_key,
         found=True,
@@ -612,11 +770,14 @@ def _normalize_for_match(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def evidence_supports(rule: EvaluationRule | None, paragraph: str) -> bool:
+def evidence_supports(
+    rule: EvaluationRule | None, paragraph: str, *, institution: str = ""
+) -> bool:
     """근거 문단이 적격심사 기준표 문구를 실제로 뒷받침하는지 봅니다.
 
-    낱말 하나를 맞히는 것으로는 부족하므로 기준표 낱말과 기관(또는 시·도)
-    낱말이 함께 있어야 참입니다. 규칙을 못 찾았으면 거짓입니다.
+    지역·기관 기준은 그 지역(기관) 이름이 있어야 합니다. 발주기관 이름 안의 시·도
+    (경기도남부경찰청)는 기준 이름이 아니므로 빼고 봅니다. 조달청·행정안전부
+    별표는 지역 낱말이 없으므로 그 기준 이름이나 별표 번호·이름이 있어야 합니다.
     """
     if rule is None:
         return False
@@ -624,14 +785,27 @@ def evidence_supports(rule: EvaluationRule | None, paragraph: str) -> bool:
     if not any(keyword in compact for keyword in ("적격심사", "적격 심사", "기준표", "배점표")):
         return False
     if rule.region_name:
+        stripped = compact.replace(institution, " ") if institution else compact
         short = _SIDO_SHORT_NAMES.get(rule.region_name, rule.region_name)
-        if short not in compact and rule.region_name not in compact:
+        if short not in stripped and rule.region_name not in stripped:
             return False
-    if rule.institution_name and rule.institution_name not in compact:
+    if rule.institution_name:
         table_head = (rule.table_name or "").split(" ")[0]
-        if table_head and table_head not in compact:
-            return False
-    return True
+        return rule.institution_name in compact or bool(table_head and table_head in compact)
+    if rule.region_name:
+        return True
+    if rule.rule_id in MOIS_TECH_RECLASS_RULE_IDS:
+        if "행정안전부" in compact or "지방자치단체 입찰시 낙찰자" in compact:
+            return True
+    elif cites_pps_standard(compact):
+        return True
+    if cited_regions(compact):
+        # 시·도 기준을 인용한 문단의 별표 번호는 조달청 별표가 아닙니다.
+        return False
+    if any(re.search(rf"별표\s*{number}(?!\d)", compact) for number in _annex_numbers(rule)):
+        return True
+    name = re.sub(r"\s*적격\s*심사.*$|\(.*?\)", "", rule.table_name or "").strip()
+    return bool(name) and re.search(rf"{re.escape(name)}\s*적격\s*심사", compact) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -693,6 +867,24 @@ def _user_prompt(request: ShadowRequest) -> str:
     )
 
 
+def build_request(
+    notice: NoticeContext,
+    segments: Sequence[Any],
+    *,
+    directory: RegionDirectory | None = None,
+) -> tuple[ShadowRequest, tuple[str, ...]]:
+    """선택지와 길이 상한 안의 후보 문단으로 요청을 만듭니다. (요청, 선택지 사유)"""
+    text = notice_text(segments)
+    options, reasons = build_options(notice, regions=notice_regions(notice, text, directory))
+    # 지역을 모르는 국가기관이 조달청 기준만 인용했으면 지역 미확인으로 막지 않습니다.
+    if "region_unknown" in reasons and cites_pps_standard(text) and not cited_regions(text):
+        reasons = tuple(reason for reason in reasons if reason != "region_unknown")
+    empty = ShadowRequest(notice=notice, options=options, paragraphs=())
+    budget = MAX_PROMPT_CHARS - len(_SYSTEM_PROMPT) - len(_user_prompt(empty))
+    paragraphs = select_paragraphs(segments, total_chars=max(0, budget))
+    return ShadowRequest(notice=notice, options=options, paragraphs=paragraphs), reasons
+
+
 class JevKeyVoter:
     """TypeSafe Jev 로 기준표를 고르는 투표자. 선택지와 확률을 돌려받습니다."""
 
@@ -750,7 +942,8 @@ class JevKeyVoter:
                 usage = payload.get("usage")
                 if isinstance(usage, Mapping) and isinstance(usage.get("input_tokens"), int):
                     self.input_tokens += int(usage["input_tokens"])
-            return vote_from_jev_payload(self.name, payload, request, started)
+            vote = vote_from_jev_payload(self.name, payload, request, started)
+            return replace(vote, model=f"jev:{self.model}")
         return _failed_vote(self.name, "retries_exhausted", started)
 
 
@@ -883,6 +1076,12 @@ class BackendKeyVoter:
         backend = self._get_backend()
         if backend is None:
             return _failed_vote(self.name, "backend_unavailable", started)
+        # `build_backend` 는 모르는 이름을 Ollama 로, Ollama 중단을 Gemini 로 바꿉니다.
+        # 요청한 AI 가 아니면 그 AI 의 표가 아닙니다.
+        if getattr(backend, "name", None) != self.provider:
+            return _failed_vote(self.name, "backend_mismatch", started)
+        if hasattr(backend, "timeout"):
+            backend.timeout = self.timeout
         messages = [{"role": "user", "content": _user_prompt(request)}]
         try:
             if hasattr(backend, "generate_structured"):
@@ -892,8 +1091,18 @@ class BackendKeyVoter:
             else:
                 raw = backend.generate(_SYSTEM_PROMPT, messages, max_tokens=200)
         except Exception as exc:  # 백엔드 예외 종류가 제공자마다 달라 이름만 남깁니다.
+            if _is_context_overflow(exc):
+                return _failed_vote(self.name, "context_overflow", started)
             return _failed_vote(self.name, f"call_failed:{type(exc).__name__}", started)
-        return vote_from_backend_text(self.name, str(raw or ""), request, started)
+        vote = vote_from_backend_text(self.name, str(raw or ""), request, started)
+        return replace(vote, model=f"{backend.name}:{getattr(backend, 'model', '')}")
+
+
+def _is_context_overflow(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) != 400:
+        return False
+    return "context length" in str(getattr(response, "text", "")).lower()
 
 
 def vote_from_backend_text(
@@ -992,16 +1201,23 @@ def classify_votes(
     """투표와 규칙 검사를 합쳐 배정 후보/사람 확인 필요를 가릅니다."""
     reasons: list[str] = list(dict.fromkeys(extra_reasons))
     answered: list[Vote] = []
+    models: set[str] = set()
     for vote in votes:
         if vote.error is not None:
             if vote.error == "option_out_of_range":
                 reasons.append("option_out_of_range")
+            elif vote.error == "context_overflow":
+                reasons.append("input_too_long")
             else:
                 reasons.append("voter_unavailable")
             continue
         if vote.option_index is None or request.option(vote.option_index) is None:
             reasons.append("option_out_of_range")
             continue
+        if vote.model is not None:
+            if vote.model in models:
+                continue
+            models.add(vote.model)
         answered.append(vote)
     if len(answered) < 2:
         reasons.append("voters_answered_lt_2")
@@ -1041,7 +1257,10 @@ def classify_votes(
         rule = resolve_shadow_rule(rule_key, request.notice)
         if not evidence_paragraphs:
             reasons.append("evidence_missing")
-        elif not any(evidence_supports(rule, text) for text in evidence_paragraphs):
+        elif not any(
+            evidence_supports(rule, text, institution=request.notice.institution)
+            for text in evidence_paragraphs
+        ):
             reasons.append("evidence_weak")
 
     deduped = tuple(dict.fromkeys(reasons))
@@ -1105,6 +1324,7 @@ def _votes_from_cache(payload: Any) -> list[Vote] | None:
                 confidence=item.get("confidence"),
                 error=item.get("error"),
                 latency_ms=int(item.get("latency_ms") or 0),
+                model=item.get("model"),
             )
         )
     return votes
@@ -1120,6 +1340,7 @@ def _votes_to_cache(votes: Sequence[Vote]) -> list[dict[str, Any]]:
             "confidence": vote.confidence,
             "error": vote.error,
             "latency_ms": vote.latency_ms,
+            "model": vote.model,
         }
         for vote in votes
     ]
@@ -1139,94 +1360,89 @@ def _rule_version() -> str:
         return _RULE_VERSION_FALLBACK
 
 
-def find_unkeyed_notices(
-    session: Any,
-    *,
-    start: datetime | None = None,
-    limit: int = 200,
-    exclude: Sequence[str] = (),
-) -> list[Any]:
-    """현행 규칙 버전에서 적격심사인데 rule_key 가 빈 4개 업종 공고를 모읍니다.
+def find_unkeyed_notices(session: Any, *, exclude: Sequence[str] = ()) -> list[Any]:
+    """현행 규칙 버전에서 적격심사인데 rule_key 가 빈 4개 업종 공고를 최신순으로 모읍니다.
 
-    모집단 정의는 `scripts/reclass_batch.py` 의 `iter_core4_candidates` 와
-    `iter_core4_extra_candidates` 그대로입니다. 판정 행이 있는 공고의 공고일을
-    월 단위 창으로 잘라 기존 함수를 창마다 부르므로, 1년치 공고를 한 번에
-    메모리에 올리지 않습니다.
+    건수 상한을 두지 않습니다. 4개 업종 판별 전에 자르면 대부분을 놓칩니다
+    (r23 빈 키 7,089건 가운데 4개 업종은 약 30건). 회차 상한은 AI 호출에만 겁니다.
     """
     from sqlalchemy import text as sql_text
 
-    rule_version = _rule_version()
-    rows = list(
-        session.execute(
-            sql_text(
-                """
-                SELECT bid_ntce_no, bid_ntce_ord
-                FROM notice_method_reclassifications
-                WHERE rule_version = :rule_version
-                  AND verdict = 'qualification'
-                  AND (rule_key IS NULL OR TRIM(rule_key) = '')
-                ORDER BY id DESC
-                LIMIT :limit
-                """
-            ),
-            {"rule_version": rule_version, "limit": int(limit)},
-        ).mappings()
-    )
+    rows = session.execute(
+        sql_text(
+            """
+            SELECT bid_ntce_no, bid_ntce_ord
+            FROM notice_method_reclassifications
+            WHERE rule_version = :rule_version
+              AND verdict = 'qualification'
+              AND (rule_key IS NULL OR TRIM(rule_key) = '')
+            """
+        ),
+        {"rule_version": _rule_version()},
+    ).mappings()
+    excluded = set(exclude)
     wanted = {
         (str(row["bid_ntce_no"]), str(row["bid_ntce_ord"]))
         for row in rows
-        if str(row["bid_ntce_no"]) not in set(exclude)
+        if str(row["bid_ntce_no"]) not in excluded
     }
-    if not wanted:
-        return []
-    windows = _windows_for(session, wanted)
-    return _targets_from_windows(session, windows, wanted)
+    targets = core4_targets(session, wanted)
+    targets.sort(
+        key=lambda item: (item.bid_ntce_dt or datetime.min, item.bid_ntce_no), reverse=True
+    )
+    return targets
 
 
-def _windows_for(session: Any, wanted: set[tuple[str, str]]) -> list[tuple[datetime, datetime]]:
-    """공고번호 묶음의 공고일을 월 단위 창으로 묶습니다."""
+def core4_targets(session: Any, wanted: set[tuple[str, str]]) -> list[Any]:
+    """(공고번호, 차수) 가운데 4개 업종 모집단에 드는 것만 대상으로 바꿉니다.
+
+    모집단 정의는 `scripts/reclass_batch.py` 의 `iter_core4_candidates` 와
+    `iter_core4_extra_candidates` 가 쓰는 판정 함수 그대로입니다. 공고명과 면허제한
+    으로 먼저 거르고 남은 공고만 원문 필드를 읽어 1년치를 메모리에 올리지 않습니다.
+    """
     from sqlalchemy import bindparam
     from sqlalchemy import text as sql_text
+
+    from scripts import reclass_batch as batch
+
+    def _rows(columns: str, numbers: Sequence[str]) -> list[Any]:
+        statement = sql_text(
+            f"SELECT {columns} FROM bid_announcements "  # noqa: S608  # nosec B608
+            "WHERE category = 'Servc' AND bid_ntce_no IN :numbers "
+            "ORDER BY bid_ntce_no, bid_ntce_ord, id"
+        ).bindparams(bindparam("numbers", expanding=True))
+        found: list[Any] = []
+        for start in range(0, len(numbers), 500):
+            chunk = list(numbers[start : start + 500])
+            found.extend(session.execute(statement, {"numbers": chunk}).mappings())
+        return found
 
     numbers = sorted({bid_no for bid_no, _order in wanted})
     if not numbers:
         return []
-    statement = sql_text(
-        "SELECT bid_ntce_no, bid_ntce_dt FROM bid_announcements WHERE bid_ntce_no IN :numbers"
-    ).bindparams(bindparam("numbers", expanding=True))
-    rows = list(session.execute(statement, {"numbers": numbers}).mappings())
-    atoms: set[datetime] = set()
-    for row in rows:
-        value = row["bid_ntce_dt"]
-        moment = value if isinstance(value, datetime) else None
-        if moment is not None:
-            atoms.add(moment.replace(tzinfo=None))
-    windows: list[tuple[datetime, datetime]] = []
-    for moment in sorted(atoms):
-        start = moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(days=2)
-        end = (start + timedelta(days=62)).replace(day=1)
-        if windows and start <= windows[-1][1]:
-            windows[-1] = (windows[-1][0], max(windows[-1][1], end))
-            continue
-        windows.append((start, end))
-    return windows
-
-
-def _targets_from_windows(
-    session: Any,
-    windows: Sequence[tuple[datetime, datetime]],
-    wanted: set[tuple[str, str]],
-) -> list[Any]:
-    from scripts.reclass_batch import iter_core4_candidates, iter_core4_extra_candidates
-
-    found: dict[tuple[str, str], Any] = {}
-    for start, end in windows:
-        for iterator in (iter_core4_candidates, iter_core4_extra_candidates):
-            for target in iterator(session, since=start, until=end):
-                key = (str(target.bid_ntce_no), str(target.bid_ntce_ord))
-                if key in wanted and key not in found:
-                    found[key] = target
-    return [found[key] for key in sorted(found)]
+    titles: dict[str, list[Any]] = {}
+    for row in _rows("id, bid_ntce_no, bid_ntce_ord, bid_ntce_nm", numbers):
+        titles.setdefault(str(row["bid_ntce_no"]), []).append(row)
+    licensed = batch._core4_license_hit_bid_nos(session, list(titles))
+    industry = [
+        bid_no
+        for bid_no, orders in titles.items()
+        if bid_no in licensed or batch._core4_title_hit(orders)
+    ]
+    by_bid: dict[str, list[Any]] = {}
+    columns = "id, bid_ntce_no, bid_ntce_ord, bid_ntce_nm, bid_ntce_dt, ntce_kind_nm, raw_data"
+    for row in _rows(columns, industry):
+        by_bid.setdefault(str(row["bid_ntce_no"]), []).append(row)
+    targets: list[Any] = []
+    for bid_no, orders in by_bid.items():
+        for eligible in (batch._core4_eligible, batch._core4_extra_eligible):
+            target = batch._core4_target_from_orders(
+                bid_no, orders, license_hit=bid_no in licensed, eligible=eligible
+            )
+            if target is not None and (bid_no, str(target.bid_ntce_ord)) in wanted:
+                targets.append(target)
+                break
+    return targets
 
 
 # ---------------------------------------------------------------------------
@@ -1319,6 +1535,7 @@ def build_record(
                 "confidence": vote.confidence,
                 "error": vote.error,
                 "latency_ms": vote.latency_ms,
+                "model": vote.model,
             }
             for vote in votes
         ],
@@ -1409,9 +1626,7 @@ def run_shadow(
         return summary
     try:
         targets = (
-            list(notices)
-            if notices is not None
-            else find_unkeyed_notices(session, exclude=exclude, limit=200)
+            list(notices) if notices is not None else find_unkeyed_notices(session, exclude=exclude)
         )
     except Exception as exc:
         logger.warning("기준표 시험 모드 모집단 조회 실패: %s", type(exc).__name__)
@@ -1435,6 +1650,16 @@ def run_shadow(
     seen_needs = _existing_needs(needs_path)
     seen_notices = {key for key, _reasons in seen_needs}
     asked = 0
+    # 한 번도 묻지 않은 공고를 먼저, 그 다음 물은 지 오래된 것부터 봅니다. Jev 무응답이
+    # 이어져도 앞 40건만 되풀이하지 않습니다.
+    attempts_path = store_dir / "attempts.json"
+    attempts = load_state(attempts_path)
+    targets.sort(key=lambda item: str(attempts.get(f"{item.bid_ntce_no}:{item.bid_ntce_ord}", "")))
+    directory = (
+        load_region_directory(session, [notice_context_from_target(target) for target in targets])
+        if session is not None
+        else None
+    )
 
     def _add_needs_human(notice: NoticeContext, decision: ShadowDecision) -> None:
         summary["needs_human"] += 1
@@ -1472,12 +1697,8 @@ def run_shadow(
             summary["processed"] += 1
             continue
 
-        options, option_reasons = build_options(notice)
-        request = ShadowRequest(
-            notice=notice,
-            options=options,
-            paragraphs=select_paragraphs(segments),
-        )
+        request, option_reasons = build_request(notice, segments, directory=directory)
+        options = request.options
         cache_key = request_cache_key(request, voters=voter_names, rule_version=rule_version)
         cached = _votes_from_cache(cache.get(cache_key))
         cache_hit = cached is not None
@@ -1496,6 +1717,7 @@ def run_shadow(
             continue
         else:
             asked += 1
+            attempts[notice.notice_key] = _iso_now()
             cost_before = _voter_cost(resolved_voters)
             votes = _ask_voters(request, resolved_voters)
             cost_usd = _voter_cost(resolved_voters) - cost_before
@@ -1532,6 +1754,11 @@ def run_shadow(
             continue
         _add_needs_human(notice, decision)
 
+    if asked:
+        try:
+            save_state(attempts_path, attempts)
+        except OSError as exc:
+            logger.warning("기준표 시험 모드 시도 기록 실패: %s", exc)
     if cache_dirty:
         try:
             save_ask_cache(cache_path, cache)

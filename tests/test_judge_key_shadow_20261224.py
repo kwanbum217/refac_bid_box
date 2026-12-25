@@ -472,7 +472,7 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
     assert Settings.model_fields["JUDGE_KEY_SHADOW_ENABLED"].default is True
     monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
 
-    async def fake_run(daily_result: dict[str, Any] | None = None):
+    async def fake_run(daily_result: dict[str, Any] | None = None, **_kwargs: Any):
         return {"status": "ok", "processed": 1}
 
     monkeypatch.setattr(judge_key_shadow, "run_after_daily", fake_run)
@@ -496,7 +496,7 @@ def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
 
-    async def exploding(daily_result: dict[str, Any] | None = None):
+    async def exploding(daily_result: dict[str, Any] | None = None, **_kwargs: Any):
         raise RuntimeError("shadow down")
 
     monkeypatch.setattr(judge_key_shadow, "run_after_daily", exploding)
@@ -520,7 +520,7 @@ def test_daily_step_needs_a_finished_judge_and_coverage_run(monkeypatch: Any) ->
     monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
     calls: list[Any] = []
 
-    async def fake_run(daily_result: dict[str, Any] | None = None):
+    async def fake_run(daily_result: dict[str, Any] | None = None, **_kwargs: Any):
         calls.append(daily_result)
         return {"status": "ok"}
 
@@ -795,6 +795,267 @@ def test_eval_option_building_ignores_gold() -> None:
     from scripts import judge_key_shadow_eval as evaluation
 
     source = inspect.getsource(evaluation.evaluate_notice)
-    call = source[source.index("build_options(") : source.index("build_options(") + 40]
+    call = source[source.index("build_request(") : source.index("build_request(") + 60]
     assert "gold" not in call
     assert "gold_rule_key" not in call
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-25 실측 지적
+# ---------------------------------------------------------------------------
+
+
+def _population_db(path: Path, *, filler: int) -> Any:
+    """4개 업종 1건 뒤에 다른 업종의 빈 키 행이 `filler` 건 쌓인 SQLite 입니다."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from src.app.services.method_reclass_rules import RULE_VERSION
+
+    engine = create_engine(f"sqlite:///{path.as_posix()}")
+    with engine.begin() as connection:
+        for statement in (
+            "CREATE TABLE notice_method_reclassifications (id INTEGER PRIMARY KEY, "
+            "bid_ntce_no TEXT, bid_ntce_ord TEXT, rule_version TEXT, verdict TEXT, rule_key TEXT)",
+            "CREATE TABLE bid_announcements (id INTEGER PRIMARY KEY, bid_ntce_no TEXT, "
+            "bid_ntce_ord TEXT, bid_ntce_nm TEXT, bid_ntce_dt TEXT, ntce_kind_nm TEXT, "
+            "category TEXT, raw_data TEXT)",
+            "CREATE TABLE bid_announcement_license_limits (bid_ntce_no TEXT, "
+            "lcns_lmt_nm TEXT, permsn_indstryty_list TEXT)",
+        ):
+            connection.execute(text(statement))
+        raw = json.dumps({"sucsfbidMthdCd": "낙030001"}, ensure_ascii=False)
+        for number in range(filler + 1):
+            bid_no = f"R26BK{number:08d}"
+            title = "시설 청소용역" if number == 0 else "도로 포장 설계"
+            connection.execute(
+                text(
+                    "INSERT INTO notice_method_reclassifications "
+                    "(bid_ntce_no, bid_ntce_ord, rule_version, verdict, rule_key) "
+                    "VALUES (:no, '000', :version, 'qualification', '')"
+                ),
+                {"no": bid_no, "version": RULE_VERSION},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO bid_announcements (bid_ntce_no, bid_ntce_ord, bid_ntce_nm, "
+                    "bid_ntce_dt, ntce_kind_nm, category, raw_data) VALUES "
+                    "(:no, '000', :title, '2026-08-01 10:00:00', '등록공고', 'Servc', :raw)"
+                ),
+                {"no": bid_no, "title": title, "raw": raw},
+            )
+    return Session(engine)
+
+
+def test_population_is_not_cut_before_industry_filter(tmp_path: Path) -> None:
+    from src.app.services.judge.key_shadow import find_unkeyed_notices
+
+    with _population_db(tmp_path / "population.db", filler=250) as session:
+        targets = find_unkeyed_notices(session)
+
+    assert [target.bid_ntce_no for target in targets] == ["R26BK00000000"]
+
+
+def test_eval_population_query_runs_on_real_schema(tmp_path: Path) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from scripts import judge_key_shadow_eval as tool
+    from src.app.models.bids import BidAnnouncement
+    from src.app.models.method_reclass import NoticeMethodReclassification
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'schema.db').as_posix()}")
+    BidAnnouncement.__table__.create(engine)
+    NoticeMethodReclassification.__table__.create(engine)
+    with Session(engine) as session:
+        assert tool._population_rows(session) == []
+
+
+def test_cited_standard_and_location_give_regions() -> None:
+    from src.app.services.judge.key_shadow import build_region_directory, notice_regions
+
+    directory = build_region_directory(
+        [("재단법인 금산문화관광축제재단", "충청남도 금산군")],
+        ["충청남도 아산시", "경기도 군포시", "서울특별시 중구", "부산광역시 중구"],
+    )
+    asan = _notice(institution="재단법인 아산시청소년재단", title="청소용역")
+    geumsan = _notice(institution="재단법인 금산문화관광축제재단", title="안전관리 용역")
+    quoted = _notice(institution="주식회사 어딘가", title="청소용역")
+
+    assert notice_regions(asan, directory=directory) == ["충남"]
+    assert notice_regions(geumsan, directory=directory) == ["충남"]
+    assert notice_regions(quoted, "충청남도 일반용역 적격심사 세부기준에 따른다") == ["충남"]
+    assert "중구" not in directory.by_sigungu
+
+
+def test_national_agency_is_not_blocked_when_only_pps_is_cited() -> None:
+    from src.app.services.judge.key_shadow import build_request
+
+    notice = _notice(institution="국토관리청", title="청사 청소용역")
+    pps = (
+        SimpleNamespace(text="조달청 일반용역 적격심사 세부기준에 따라 심사합니다.", location="p1"),
+    )
+    plain = (
+        SimpleNamespace(text="적격심사 대상이며 세부기준은 별도로 안내합니다.", location="p1"),
+    )
+
+    assert "region_unknown" not in build_request(notice, pps)[1]
+    assert "region_unknown" in build_request(notice, plain)[1]
+
+
+def test_pps_annex_needs_standard_name_or_annex() -> None:
+    from src.app.services.judge.key_shadow import evidence_supports, resolve_shadow_rule
+
+    rule = resolve_shadow_rule("SERVC_QUAL_POST_20260526_ATTACH_19", _notice(lower_rate=None))
+
+    assert (
+        evidence_supports(rule, "본 입찰은 적격심사 대상이며 문의는 담당자에게 하십시오.") is False
+    )
+    assert evidence_supports(rule, "조달청 일반용역 적격심사 세부기준을 적용합니다.") is True
+    assert evidence_supports(rule, "적격심사는 별표 9 에 따릅니다.") is True
+    assert evidence_supports(rule, "충청남도 일반용역 적격심사 세부기준 별표 9") is False
+
+
+def test_long_segments_fit_the_local_context() -> None:
+    from src.app.services.judge.key_shadow import _SYSTEM_PROMPT, _user_prompt, build_request
+
+    long_text = "가" * 4_000 + " 충청남도 일반용역 적격심사 세부기준 " + "나" * 4_000
+    segments = tuple(SimpleNamespace(text=long_text, location=f"p{n}") for n in range(30))
+    request, _reasons = build_request(_notice(), segments)
+
+    assert request.paragraphs
+    assert "적격심사 세부기준" in request.paragraphs[0].text
+    assert len(_SYSTEM_PROMPT) + len(_user_prompt(request)) <= 3_200
+
+
+def test_context_overflow_is_recorded_apart() -> None:
+    import httpx
+
+    from src.app.services.judge.key_shadow import BackendKeyVoter, classify_votes
+
+    class OverflowBackend:
+        name = "ollama"
+        model = "gemma4:e2b"
+
+        def generate_structured(self, *_args: Any, **_kwargs: Any) -> str:
+            response = httpx.Response(
+                400,
+                text="prompt is longer than the context length",
+                request=httpx.Request("POST", "http://ollama/api/chat"),
+            )
+            response.raise_for_status()
+            return ""
+
+    request = _request(_notice())
+    vote = BackendKeyVoter("ollama", backend=OverflowBackend()).ask(request)
+    decision = classify_votes(request=request, votes=[vote], segments=SEGMENTS)
+
+    assert vote.error == "context_overflow"
+    assert "input_too_long" in decision.reasons
+    assert "voter_unavailable" not in decision.reasons
+
+
+def test_same_backend_never_counts_twice() -> None:
+    from src.app.services.judge.key_shadow import BackendKeyVoter, classify_votes
+
+    request = _request(_notice())
+    index = _option_index(request.options, "SERVC_LOCAL_CHUNGNAM_20260713_ATTACH_01")
+
+    class Answering:
+        name = "ollama"
+        model = "gemma4:e2b"
+
+        def generate(self, *_args: Any, **_kwargs: Any) -> str:
+            return json.dumps({"rule_key": index, "evidence": 1})
+
+    # 미지원 이름이나 폴백은 다른 백엔드가 답합니다. 그 표는 세지 않습니다.
+    other = BackendKeyVoter("gpt", backend=Answering()).ask(request)
+    assert other.error == "backend_mismatch"
+    votes = [BackendKeyVoter("ollama", backend=Answering()).ask(request) for _ in range(2)]
+    decision = classify_votes(request=request, votes=votes, segments=SEGMENTS)
+
+    assert decision.classification == "needs_human"
+    assert "voters_answered_lt_2" in decision.reasons
+
+
+def test_pending_notice_is_bundled_on_the_next_day(tmp_path: Path, monkeypatch: Any) -> None:
+    import asyncio
+
+    from src.app.core.config import settings
+    from src.tasks import judge_key_shadow
+
+    sent: list[list[str]] = []
+
+    async def fake_notify(_title: str, lines: list[str], **_kwargs: Any) -> None:
+        sent.append(lines)
+
+    monkeypatch.setattr(judge_key_shadow, "notify", fake_notify)
+    monkeypatch.setattr(settings, "MLOPS_WEBHOOK_URL", "http://hook.invalid")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_DIR", str(tmp_path))
+    needs = tmp_path / "needs_human.jsonl"
+
+    def add(number: str) -> None:
+        with needs.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"notice_key": number, "bid_ntce_no": number}) + "\n")
+
+    state: dict[str, Any] = {}
+    add("A")
+    assert asyncio.run(judge_key_shadow._maybe_notify({}, state, "2026-12-25")) is True
+    add("B")
+    assert asyncio.run(judge_key_shadow._maybe_notify({}, state, "2026-12-25")) is False
+    assert asyncio.run(judge_key_shadow._maybe_notify({}, state, "2026-12-26")) is True
+    assert any(line.startswith("- B-") for line in sent[-1])
+    assert not any(line.startswith("- A-") for line in sent[-1])
+
+
+def test_daily_alert_and_state_survive_a_stuck_shadow_step(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from src.app.core.config import settings
+    from src.tasks import judge_daily_task, judge_key_shadow, worker
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def guard(_name: str):
+        yield
+        events.append("lock_released")
+
+    async def fake_notify(*_args: Any, **_kwargs: Any) -> None:
+        events.append("alert")
+
+    async def stuck(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        events.append("shadow")
+        await asyncio.sleep(30)
+        return {}
+
+    monkeypatch.setattr(worker, "heavy_task_guard", guard)
+    monkeypatch.setattr(judge_daily_task, "notify", fake_notify)
+    monkeypatch.setattr(judge_daily_task, "_judge_daily_enabled", lambda: True)
+    monkeypatch.setattr(
+        judge_daily_task,
+        "_acquire_judge_daily_claim",
+        lambda: SimpleNamespace(status="acquired", acquired=False, token=None),
+    )
+    monkeypatch.setattr(
+        judge_daily_task,
+        "_run_judge_daily_thread",
+        lambda: {"status": "failed", "candidates": 1, "key_shadow_ready": True},
+    )
+    monkeypatch.setattr(judge_daily_task, "JUDGE_DAILY_STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(judge_daily_task, "_alert_reason", lambda *_args: "failed")
+    monkeypatch.setattr(judge_daily_task, "_alert_lines", lambda *_args: [])
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(judge_key_shadow, "run_after_daily", stuck)
+
+    task = judge_daily_task.judge_daily_task
+    inner = getattr(task, "__wrapped__", task)
+    result = asyncio.run(getattr(inner, "__wrapped__", inner)({}))
+
+    assert events == ["alert", "lock_released", "shadow"]
+    assert (tmp_path / "state.json").exists()
+    assert result["key_shadow"]["status"] == "error"

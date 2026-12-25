@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.app.core.config import settings
 from src.app.services.judge import key_shadow
 from src.tasks.notifier import notify
 
@@ -66,7 +68,7 @@ def load_stored_segments(
         return []
     store_root = root() if callable(root) else root
     if store_root is None:
-        store_root = text_store.default_text_store_root()
+        store_root = text_store.resolve_text_store_root()
     try:
         pairs = text_store.TextStore(Path(store_root)).load_notice(bid_ntce_no, bid_ntce_ord)
     except OSError as exc:
@@ -95,6 +97,7 @@ def run_shadow_once(
     text_loader: Callable[[str, str], Sequence[Any]] | None = None,
     voters: Sequence[Any] | None = None,
     notices: Sequence[Any] | None = None,
+    time_budget_seconds: float | None = None,
 ) -> dict[str, Any]:
     """회차 하나를 돌립니다. 예외를 밖으로 내보내지 않습니다."""
     target_dir = store_dir or shadow_dir()
@@ -113,7 +116,11 @@ def run_shadow_once(
             voters=voters,
             store_dir=target_dir,
             now=now,
-            time_budget_seconds=key_shadow.time_budget_setting(),
+            time_budget_seconds=(
+                key_shadow.time_budget_setting()
+                if time_budget_seconds is None
+                else time_budget_seconds
+            ),
             max_notices=key_shadow.max_notices_setting(),
             exclude=_exclusion_numbers(),
         )
@@ -153,26 +160,55 @@ def _notify_lines(summary: dict[str, Any], items: Sequence[dict[str, Any]]) -> l
     return lines
 
 
+def _pending_needs(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """확인 필요 기록 가운데 아직 알리지 못한 공고입니다. 앞 회차 것도 남아 있습니다."""
+    sent = set(state.get("notified_keys") or [])
+    pending: dict[str, dict[str, Any]] = {}
+    try:
+        lines = (shadow_dir() / "needs_human.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        key = item.get("notice_key") if isinstance(item, dict) else None
+        if key and key not in sent:
+            pending[str(key)] = item
+    return list(pending.values())
+
+
 async def _maybe_notify(summary: dict[str, Any], state: dict[str, Any], today: str) -> bool:
-    items = list(summary.get("new_needs_human") or [])
-    if not items:
+    """하루 한 번만 알리고, 알린 공고를 state 에 남깁니다."""
+    if state.get("last_notified_date") == today or not settings.MLOPS_WEBHOOK_URL:
         return False
-    if state.get("last_notified_date") == today:
+    items = _pending_needs(state)
+    if not items:
         return False
     await notify(
         "기준표 시험 모드: 사람 확인 필요",
-        _notify_lines(summary, items),
+        [*_notify_lines(summary, items), f"아직 알리지 않은 확인 필요 {len(items):,}건"],
         level="info",
     )
+    sent = set(state.get("notified_keys") or [])
+    state["notified_keys"] = sorted(sent | {str(item["notice_key"]) for item in items})
+    state["last_notified_date"] = today
     return True
 
 
-async def run_after_daily(daily_result: dict[str, Any] | None = None) -> dict[str, Any]:
+async def run_after_daily(
+    daily_result: dict[str, Any] | None = None,
+    *,
+    time_budget_seconds: float | None = None,
+) -> dict[str, Any]:
     """일일 판정 뒤에 부르는 진입점. 실패해도 예외를 내보내지 않습니다."""
     if not enabled():
         return {"status": "disabled"}
     started = datetime.now(UTC)
-    summary = await asyncio.to_thread(run_shadow_once, now=started)
+    summary = await asyncio.to_thread(
+        run_shadow_once, now=started, time_budget_seconds=time_budget_seconds
+    )
     state_path = shadow_dir() / STATE_FILE_NAME
     state = key_shadow.load_state(state_path)
     today = started.date().isoformat()
@@ -196,8 +232,6 @@ async def run_after_daily(daily_result: dict[str, Any] | None = None) -> dict[st
             "daily_status": None if daily_result is None else daily_result.get("status"),
         }
     )
-    if notified:
-        state["last_notified_date"] = today
     try:
         key_shadow.save_state(state_path, state)
     except OSError as exc:
