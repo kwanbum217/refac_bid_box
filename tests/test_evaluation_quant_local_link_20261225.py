@@ -335,6 +335,7 @@ def test_jeonnam_predecessor_keeps_manual_total(client, isolated_db, as_user, mo
     assert payload["rule_id"] == rule_id, payload
     assert payload["non_price_score"] == "40"
     assert payload["quant_score_table"] is None
-    assert payload["local_quant_input_table"]["attachment"] == "별표 1", payload
+    table = payload.get("local_quant_input_table") or {}
+    assert table.get("attachment") == "별표 1", payload
     assert Decimal(str(payload["pass_threshold"])) == 95, payload
     assert Decimal(str(payload["lower_bound_rate"])) == Decimal("87.745"), payload
