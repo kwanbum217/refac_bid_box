@@ -2547,6 +2547,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/pps_cited_local_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/pps_tech_lwlt_rate_compare_20261015.md
   date: '2026-10-15'
   topic: 기타
