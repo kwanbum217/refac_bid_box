@@ -192,19 +192,20 @@ def _gg_table(
     price: tuple[str, str, str, str],
     grades: tuple[LocalCreditGrade, ...],
 ) -> LocalQuantScoreTable:
-    notes = tuple(
+    notes = [
         None if ladder is None else f"기준금액 대비 실적 100%/75%/50%/25%/0% 이상: {ladder}점."
         for ladder in ladders
-    )
+    ]
+    region = ["3" if limit is not None else None for limit in performance]
     return _table(
         attachment=attachment,
         table_name=table_name,
         source=_SRC_GG_748,
         performance=performance,
-        performance_notes=notes,
+        performance_notes=(notes[0], notes[1], notes[2], notes[3]),
         management=management,
         management_note="재무비율로 평가받는 경우에는 정량점수 총점을 직접 입력하십시오.",
-        region=tuple("3" if limit is not None else None for limit in performance),
+        region=(region[0], region[1], region[2], region[3]),
         region_note=_GG_REGION_NOTE,
         labor=(None, None, None, None),
         labor_note=None,
