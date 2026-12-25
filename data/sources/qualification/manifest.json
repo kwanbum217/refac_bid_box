@@ -1,8 +1,8 @@
 {
   "schema": "QUALIFICATION_SOURCES_MANIFEST_V1",
   "source_root": "EXT_SRC",
-  "file_count": 884,
-  "candidate_count": 2153,
+  "file_count": 887,
+  "candidate_count": 2156,
   "institutions": {
     "busan": "부산광역시",
     "cb": "충청북도",
@@ -24,6 +24,7 @@
     "jn_gj": "전남광주통합특별시",
     "kac": "한국공항공사",
     "kdhc": "한국지역난방공사",
+    "keco": "한국환경공단",
     "kepco": "한국전력공사",
     "kepcoec": "한국전력기술",
     "kepri": "한국전력공사 전력연구원",
@@ -5514,6 +5515,54 @@
       "derived_from": null,
       "cited_by": [],
       "first_seen": "capsules/task_cfe0a9372ae4/kdhc/kdhc_list.html"
+    },
+    {
+      "sha256": "5d27b83b4f12e2cea36a821f458f34bebcfa2879acc13915dfedc1e3e49a403f",
+      "path": "files/keco/_standards/101220_(붙임1) 적격심사 세부기준 및 소액구매방법 개선지침 폐지지침.hwpx",
+      "original_filename": "(붙임1) 적격심사 세부기준 및 소액구매방법 개선지침 폐지지침.hwpx",
+      "institution": "한국환경공단",
+      "doc_title": "일반용역 적격심사 세부기준 폐지지침",
+      "doc_number": "지침 제596호",
+      "effective_date": "2027-01-01",
+      "source_url": "https://www.keco.or.kr/web/lay1/bbs/S1T115C128/A/62/view.do?article_seq=101220",
+      "source_kind": "original",
+      "derived_from": null,
+      "cited_by": [
+        "docs/analysis/keco_standard_20261226.md"
+      ],
+      "first_seen": "files/keco/_standards/101220_(붙임1) 적격심사 세부기준 및 소액구매방법 개선지침 폐지지침.hwpx"
+    },
+    {
+      "sha256": "8ec7741a2e1d4c8114ebc8a16d3b889545fdb51bb4024bba7badf7429344b0e9",
+      "path": "files/keco/_standards/19342_붙임4. 일반용역 적격심사 세부기준 개정(전문).pdf.do?uuid=202305020225472570",
+      "original_filename": "붙임4. 일반용역 적격심사 세부기준 개정(전문).pdf.do?uuid=202305020225472570",
+      "institution": "한국환경공단",
+      "doc_title": "일반용역 적격심사 세부기준",
+      "doc_number": "지침-406호",
+      "effective_date": "2023-05-01",
+      "source_url": "https://www.keco.or.kr/web/lay1/bbs/S1T115C128/A/62/view.do?article_seq=19342",
+      "source_kind": "original",
+      "derived_from": null,
+      "cited_by": [
+        "docs/analysis/keco_standard_20261226.md"
+      ],
+      "first_seen": "files/keco/_standards/19342_붙임4. 일반용역 적격심사 세부기준 개정(전문).pdf.do?uuid=202305020225472570"
+    },
+    {
+      "sha256": "1dc3f86bcbdcb1c4088b6b527480ac575b708ce8d1c172ffa3eceab3d7eebb7a",
+      "path": "files/keco/_standards/98671_(용역) 일반용역 적격심사 세부기준(전문).hwp",
+      "original_filename": "(용역) 일반용역 적격심사 세부기준(전문).hwp",
+      "institution": "한국환경공단",
+      "doc_title": "일반용역 적격심사 세부기준",
+      "doc_number": "지침-554호",
+      "effective_date": "2026-01-01",
+      "source_url": "https://www.keco.or.kr/web/lay1/bbs/S1T115C128/A/62/view.do?article_seq=98671",
+      "source_kind": "original",
+      "derived_from": null,
+      "cited_by": [
+        "docs/analysis/keco_standard_20261226.md"
+      ],
+      "first_seen": "files/keco/_standards/98671_(용역) 일반용역 적격심사 세부기준(전문).hwp"
     },
     {
       "sha256": "fa32d39fc4f77041d6ceda07d85f451436602bbdc2d03c395ed8129fd6872175",
