@@ -2335,10 +2335,17 @@ $(document).ready(function() {
     }
 
     function quantLimitText(data) {
-        const table = data.quant_score_table;
-        const bands = table && Array.isArray(table.bands) ? table.bands : [];
-        const band = bands.find(function(row) { return row.band_key === table.active_band_key; });
-        return band && band.total_limit != null ? band.total_limit : null;
+        const band = activeQuantBand(data.quant_score_table);
+        if (!band || band.total_limit == null) return null;
+        const priceItem = (Array.isArray(band.items) ? band.items : []).find(function(item) {
+            return item.item_key === 'price' && item.limit_kind === 'price';
+        });
+        const priceLimit = [priceItem && priceItem.limit, data.max_price_score].find(function(value) {
+            return value != null && value !== '' && Number.isFinite(Number(value));
+        });
+        if (priceLimit === undefined) return null;
+        const quantLimit = Number(band.total_limit) - Number(priceLimit);
+        return quantLimit >= 0 ? scoreText(quantLimit) : null;
     }
 
     function breakdownText(data) {
