@@ -52,6 +52,11 @@ _Bands = tuple[str | None, str | None, str | None, str | None]
 _Grades = tuple[tuple[str, str, str, str], ...]
 
 
+def _four(values: list[str]) -> _Bands:
+    first, second, third, fourth = values
+    return first, second, third, fourth
+
+
 def _table(
     *,
     attachment: str,
@@ -227,20 +232,22 @@ _GN_HOUSEHOLD = _table(
     table_name="경상남도 생활폐기물 수집·운반대행용역 적격심사",
     source=_SRC_GN,
     performance=("8", "12", "15", "20"),
-    performance_notes=tuple(
-        f"최근 5년 해당용역 실적 100%/75%/50%/25% 이상/25% 미만: {scores}점."
-        for scores in (
-            "8/7.5/7/6.5/6",
-            "12/11.2/10.4/9.6/8.8",
-            "15/14/13/12/11",
-            "20/18.7/17.4/16.1/14.8",
-        )
+    performance_notes=_four(
+        [
+            f"최근 5년 해당용역 실적 100%/75%/50%/25% 이상/25% 미만: {scores}점."
+            for scores in (
+                "8/7.5/7/6.5/6",
+                "12/11.2/10.4/9.6/8.8",
+                "15/14/13/12/11",
+                "20/18.7/17.4/16.1/14.8",
+            )
+        ]
     ),
     capacity_key=QUANT_ITEM_EQUIPMENT,
     capacity_name=_EQUIPMENT_NAME,
     capacity=("12", "18", "20", "30"),
-    capacity_notes=tuple(
-        _equipment_note(scores) for scores in ("12/10.8/9.6", "18/16/14", "20/18/16", "30/28/26")
+    capacity_notes=_four(
+        [_equipment_note(scores) for scores in ("12/10.8/9.6", "18/16/14", "20/18/16", "30/28/26")]
     ),
     management=("10", "10", "15", "20"),
     management_note=_CREDIT_NOTE,
