@@ -63,6 +63,7 @@ git checkout main   # 또는 배포할 릴리스 태그
 이관 대상 데이터 목록(원본 장비에서 저장소 루트의 같은 경로로 복사):
 - `data/`, `data/text_store`, `data/model_files`, `data/model_backups`, `data/model_metrics`, `data/attachments`, `data/feature_store`, `chroma_db`, `ml_registry`
 - 컨테이너는 uid/gid 1000으로 실행된다. 복사한 뒤 소유자를 맞춘다: `sudo chown -R 1000:1000 data chroma_db ml_registry`. 소유자가 다르면 백업·재학습·복원이 권한 오류로 실패한다.
+- `chroma_db`를 빈 폴더로 두면 챗봇 문서 검색이 동작하지 않는다. `app`은 이 폴더를 읽기 전용으로 연결하므로 파일을 만들 수 없다. 이때 준비 상태는 `degraded`이고 `chromadb` 항목이 `false`이다. 폴더를 복사하거나 `worker`가 색인을 만든 뒤 정상이 된다.
 - 원본에 `data/text_store`나 `.cache/*/texts`가 있으면 [`docs/ops/text_store.md`](text_store.md)의 `scripts/migrate_text_caches.py` 이관 순서를 따른다.
 
 ### 4단계: 환경 파일 준비
@@ -146,7 +147,7 @@ dcp run --rm --no-deps app python -m alembic upgrade head
 dcp run --rm --no-deps app python -m alembic current
 ```
 
-성공 확인: `current` 출력에 `(head)`가 붙는다. 2026-12-25에 빈 MySQL 8.0에서 실제로 실행해 끝까지 성공했고 표 50개가 생겼다. 개발 서버의 표는 67개인데, 차이는 옛 Django 관리용 표와 검증 작업용 표(`servc_inst_verify`)이며 서비스는 쓰지 않는다. 빈 DB는 기존 데이터 건수를 확인하는 15단계를 통과할 수 없으므로 15단계를 건너뛴다.
+성공 확인: `current` 출력에 `(head)`가 붙는다. 2026-12-25에 빈 MySQL 8.0에서 실제로 실행해 끝까지 성공했고 표 50개가 생겼다. 개발 서버의 표는 67개인데, 차이는 옛 Django 관리용 표와 검증 작업용 표(`servc_inst_verify`)이며 서비스는 쓰지 않는다. 새 DB의 문자 정렬 기본값은 운영 compose가 `utf8mb4_unicode_ci`로 정한다. 이 값이 없으면 표 50개 가운데 16개가 다른 정렬로 만들어져 홈 화면 집계가 오류 1267로 실패한다. 빈 DB는 기존 데이터 건수를 확인하는 15단계를 통과할 수 없으므로 15단계를 건너뛴다.
 
 **분기 B. 기존 데이터를 옮기는 서버(백업 복원)**
 
@@ -289,7 +290,7 @@ dcp exec backup python3 scripts/backup_recovery.py backup --execute
 dcp exec backup python3 scripts/backup_recovery.py list
 ```
 
-성공 확인: `data/backups/snapshots/snapshot_YYYYMMDD_HHMMSS/`에 `db_dump.sql.gz`, `chroma_db.tar.gz`, `models.tar.gz`, `backup_manifest.json`이 생성되고 `list` 출력에 표시된다.
+성공 확인: `data/backups/snapshots/snapshot_YYYYMMDD_HHMMSS/`에 `db_dump.sql.gz`, `chroma_db.tar.gz`, `models.tar.gz`, `backup_manifest.json`이 생성되고 `list` 출력에 `[정상]`으로 표시된다. 2026-12-25 시험에서 3.1GB `chroma_db`를 포함해 약 3분 30초 걸렸다(빈 DB 기준이며 실제 데이터가 있으면 더 걸린다).
 
 ### 18단계: 되돌리기(rollback)
 
