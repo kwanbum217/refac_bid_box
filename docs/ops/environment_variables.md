@@ -271,6 +271,7 @@ Meilisearch는 원본 MySQL 테이블의 검색 인덱스를 바꾸지 않습니
 | `JUDGE_KEY_SHADOW_ENABLED` | 아니오 | `true` | 기준표 시험 모드(일일 판정 뒤 rule_key 가 빈 적격심사 공고에 AI 투표로 기준표를 골라 기록만 남김). 개발 compose 기본 `true`, 운영 compose 기본 `false` |
 | `JUDGE_KEY_SHADOW_VOTERS` | 아니오 | `jev,ollama` | 투표 AI 목록(콤마 구분). 배정 후보에는 서로 다른 AI 둘 이상의 일치가 필요합니다 |
 | `JUDGE_KEY_SHADOW_MAX_NOTICES` | 아니오 | `40` | 한 회차에 새로 묻는 공고 수 상한 |
+| `JUDGE_KEY_SHADOW_MIN_CONFIDENCE` | 아니오 | `0.90` | 배정 후보에 필요한 Jev 확신도 하한. 확신도가 없으면 미달입니다 |
 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | 아니오 | `600.0` | 회차 시간 예산(초) |
 | `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | 아니오 | `900.0` | 일일 판정이 시험 단계를 기다리는 상한(초) |
 | `JUDGE_KEY_SHADOW_DIR` | 아니오 | `data/judge_key_shadow` | 시험 기록 위치 |

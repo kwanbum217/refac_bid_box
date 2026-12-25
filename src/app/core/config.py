@@ -289,6 +289,8 @@ class Settings(BaseSettings):
     JUDGE_KEY_SHADOW_VOTERS: str = "jev,ollama"
     # 한 회차에 새로 물을 공고 수와 시간 예산입니다. 넘으면 다음 회차로 넘깁니다.
     JUDGE_KEY_SHADOW_MAX_NOTICES: int = 40
+    # 배정 후보에 필요한 Jev 확신도 하한.
+    JUDGE_KEY_SHADOW_MIN_CONFIDENCE: float = 0.90
     JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS: float = 600.0
     # 일일 판정이 시험 단계를 기다리는 최대 시간입니다.
     JUDGE_KEY_SHADOW_TIMEOUT_SECONDS: float = 900.0

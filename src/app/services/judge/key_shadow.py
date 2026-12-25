@@ -30,7 +30,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -41,14 +41,23 @@ import httpx
 from src.app.core.config import settings
 from src.app.services.evaluation_rules import (
     _PPS_RECLASS_RULE_SETS,
+    EXCLUDE_INSTITUTION_RULES_FOR_PPS_PROXY,
+    INSTITUTION_RULES,
     MOIS_TECH_RECLASS_RULE_IDS,
     PPS_RECLASS_RULE_KEY_PREFIXES,
     PPS_TECH_RECLASS_RULE_IDS,
+    PREDECESSOR_INSTITUTION_RULES,
+    QUALIFICATION_STANDARD_INSTITUTION_RULES,
+    _axis_matches,
+    _institution_match_score,
+    _is_pps_proxy_announcement,
     _local_rule_for_reclass_key,
     _mois_tech_rule_for_reclass_key,
     _pps_rule_for_reclass_key,
     _pps_tech_rule_for_reclass_key,
+    _rule_applies_to_announcement,
     _rules_for_announcement_date,
+    resolve_local_service_type,
 )
 from src.app.services.evaluation_rules_core import EvaluationRule
 from src.app.services.evaluation_rules_local import LOCAL_RULES
@@ -56,7 +65,7 @@ from src.app.services.judge.jev_review import JEV_BASE_URL, JEV_MODEL
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "judge-key-shadow-v2"
+PROMPT_VERSION = "judge-key-shadow-v3"
 # 결과 기록 위치. 커밋 대상이 아니며 `.gitignore` 가 디렉터리 전체를 뺍니다.
 SHADOW_DIR = Path("data/judge_key_shadow")
 # "해당 기준표 없음" 선택지의 값. 규칙 키와 섞이지 않게 예약어를 씁니다.
@@ -145,6 +154,12 @@ REASON_TEXT: dict[str, str] = {
     "price_out_of_band": "추정가격이 고른 기준표의 구간 밖입니다.",
     "regime_mismatch": "고른 기준표의 시행일과 공고일이 맞지 않습니다.",
     "lwlt_mismatch": "공고에 적힌 낙찰하한율과 고른 기준표의 하한율이 다릅니다.",
+    "low_confidence": "Jev 확신도가 하한에 못 미치거나 없습니다.",
+    "service_type_ambiguous": "같은 지역·기관 안의 별표(일반·단순노무 등)를 기계로 가르지 못했습니다.",
+    "edition_conflict": "판정 엔진의 판본 선택과 공고일 기준 판본이 다릅니다.",
+    "institution_rule_exists": "발주기관 자체 기준이 있는데 다른 기준을 골랐습니다.",
+    "institution_rule_unavailable": "발주기관 자체 기준이 있지만 선택지에 넣을 수 없습니다.",
+    "option_filtered": "고른 기준표가 현재 선택지에 없습니다(재분류).",
     "internal_error": "처리 중 오류가 났습니다.",
 }
 
@@ -159,6 +174,10 @@ def enabled() -> bool:
 
 def store_dir() -> Path:
     return Path(settings.JUDGE_KEY_SHADOW_DIR or SHADOW_DIR)
+
+
+def min_confidence_setting() -> float:
+    return float(settings.JUDGE_KEY_SHADOW_MIN_CONFIDENCE)
 
 
 def max_notices_setting() -> int:
@@ -191,6 +210,10 @@ class NoticeContext:
     estimated_price: int | None = None
     lower_rate: Decimal | None = None
     institution_code: str = ""
+    method_name: str = ""
+    procurement_class: str = ""
+    announcing_institution: str = ""
+    announcing_code: str = ""
 
     @property
     def notice_key(self) -> str:
@@ -213,6 +236,8 @@ class ShadowOption:
     index: int
     rule_key: str
     label: str
+    # 비어 있지 않으면 이 선택지를 골라도 배정하지 않는 사유 코드입니다.
+    blocked: str = ""
 
     @property
     def is_no_standard(self) -> bool:
@@ -337,6 +362,14 @@ def _notice_date(value: Any) -> date | None:
     return None
 
 
+_CLASS_KEYS = (
+    "pubPrcrmntLrgClsfcNm",
+    "pubPrcrmntMidClsfcNm",
+    "pubPrcrmntClsfcNm",
+    "pubPrcrmntDtlClsfcNm",
+)
+
+
 def notice_context_from_target(target: Any, *, industry: str = "") -> NoticeContext:
     """`NoticeTarget`(또는 같은 모양의 객체)에서 투표용 공고 정보를 만듭니다."""
     raw: Mapping[str, Any] = getattr(target, "raw_data", None) or {}
@@ -352,6 +385,12 @@ def notice_context_from_target(target: Any, *, industry: str = "") -> NoticeCont
         estimated_price=_parse_price(raw.get("presmptPrce")),
         lower_rate=parse_lower_rate(raw.get("sucsfbidLwltRate")),
         institution_code=_raw_text(raw.get("dminsttCd")) or "",
+        method_name=_raw_text(raw.get("sucsfbidMthdNm")) or "",
+        procurement_class=" ".join(
+            text for key in _CLASS_KEYS if (text := _raw_text(raw.get(key))) is not None
+        ),
+        announcing_institution=_raw_text(raw.get("ntceInsttNm")) or "",
+        announcing_code=_raw_text(raw.get("ntceInsttCd")) or "",
     )
 
 
@@ -621,11 +660,142 @@ def _pps_reclass_keys(announced: date | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(keys))
 
 
+_INSTITUTION_REGISTRY: tuple[EvaluationRule, ...] = (
+    *INSTITUTION_RULES,
+    *PREDECESSOR_INSTITUTION_RULES,
+    *QUALIFICATION_STANDARD_INSTITUTION_RULES,
+)
+_ANNEX_AFTER_STANDARD = re.compile(r"별표\s*(\d+(?:\s*[-\u2013~]\s*\d+)?)")
+
+
+def _own_institution_rules(notice: NoticeContext) -> list[EvaluationRule]:
+    """발주기관에 등록된 자체 기준 전부(판 구분 없이)입니다. 조달청 대행은 제외합니다."""
+    if not notice.institution and not notice.institution_code:
+        return []
+    if EXCLUDE_INSTITUTION_RULES_FOR_PPS_PROXY and _is_pps_proxy_announcement(
+        notice.announcing_code, notice.announcing_institution
+    ):
+        return []
+    return [
+        rule
+        for rule in _INSTITUTION_REGISTRY
+        if _axis_matches(
+            rule,
+            institution_code=notice.institution_code or None,
+            institution_name=notice.institution or None,
+            region_code=None,
+            region_name=None,
+            contract_regime=None,
+        )
+    ]
+
+
+def _institution_candidates(
+    notice: NoticeContext,
+) -> tuple[dict[str, EvaluationRule], set[str], bool]:
+    """(선택지에 넣을 자체 기준, 별표를 가르지 못한 키, 자체 기준이 있는지)."""
+    own = _own_institution_rules(notice)
+    usable = [
+        rule
+        for rule in own
+        if (notice.announced is None or _rule_applies_to_announcement(rule, notice.announced))
+        and _price_band_covers(rule, notice.estimated_price)
+    ]
+    text = f"{notice.method_name} {notice.title}"
+    scores = {rule.rule_id: _institution_match_score(rule, text) for rule in usable}
+    best = max(scores.values(), default=0)
+    if best > 0:
+        usable = [rule for rule in usable if scores[rule.rule_id] == best]
+    candidates = {rule.rule_id: rule for rule in usable}
+    ambiguous = set(candidates) if len(candidates) > 1 else set()
+    return candidates, ambiguous, bool(own)
+
+
+def _cited_annexes(text: str) -> set[str]:
+    """시·도 기준 이름 바로 뒤에 인용한 별표 번호를 모읍니다."""
+    found: set[str] = set()
+    for match in _LOCAL_STANDARD_RE.finditer(text or ""):
+        if "조달청" in match.group("gap"):
+            continue
+        tail = text[match.end() : match.end() + 60]
+        annex = _ANNEX_AFTER_STANDARD.search(tail)
+        if annex is not None:
+            number = re.sub(r"\s+", "", annex.group(1)).replace("~", "-").replace("\u2013", "-")
+            found.add("-".join(part.lstrip("0") or "0" for part in number.split("-")))
+    return found
+
+
+def _narrow_local(
+    notice: NoticeContext, candidates: dict[str, EvaluationRule], text: str
+) -> set[str]:
+    """같은 지역의 별표를 판정 엔진의 조건으로 좁힙니다. 가르지 못한 키를 돌려줍니다.
+
+    조건은 낙찰방법명 표기(`resolve_local_service_type`), 원문이 기준 이름과 함께
+    인용한 별표 번호, 조달분류 표기 순서입니다. 셋 다 없으면 엔진처럼 단순노무가
+    등록되지 않은 지역의 일반 별표만 인정합니다. `candidates` 는 제자리에서 줄입니다.
+    """
+    from src.app.services.method_reclass_rules import local_rule_annex_number
+
+    service_type, basis, _ = resolve_local_service_type(
+        {"pubPrcrmntClsfcNm": notice.procurement_class}, notice.method_name
+    )
+    annexes = _cited_annexes(text)
+    groups: dict[str, list[EvaluationRule]] = {}
+    for rule in candidates.values():
+        if rule.region_name:
+            groups.setdefault(rule.region_name, []).append(rule)
+    ambiguous: set[str] = set()
+    for rules in groups.values():
+        by_method = [rule for rule in rules if rule.service_type == service_type]
+        by_annex = [rule for rule in rules if local_rule_annex_number(rule.rule_id) in annexes]
+        if basis == "METHOD_NAME":
+            keep = by_method
+            if annexes and by_annex:
+                keep = [rule for rule in by_annex if rule in by_method]
+        elif annexes:
+            keep = by_annex if len(annexes) == 1 else []
+        elif basis == "PROCUREMENT_CLASS":
+            keep = by_method
+        else:
+            types = {rule.service_type for rule in rules}
+            keep = []
+            if "SIMPLE_LABOR" not in types:
+                general = [rule for rule in rules if rule.service_type == "GENERAL"]
+                if len(general) == 1:
+                    ambiguous.update(r.rule_id for r in rules if r is not general[0])
+                    continue
+        if len(keep) == 1:
+            for rule in rules:
+                if rule is not keep[0]:
+                    candidates.pop(rule.rule_id, None)
+        else:
+            ambiguous.update(rule.rule_id for rule in rules)
+    return ambiguous
+
+
+def _edition_conflicts(
+    notice: NoticeContext, candidates: Mapping[str, EvaluationRule], text: str
+) -> set[str]:
+    """판정 엔진이 문서 인용·공고일로 다른 판을 고를 시·도 키입니다."""
+    from src.app.services import method_reclass_rules as engine
+
+    editions = engine._local_document_editions([re.sub(r"\s+", "", text or "")], notice.announced)
+    conflicts: set[str] = set()
+    for key, rule in candidates.items():
+        if not rule.region_name:
+            continue
+        picked = engine._local_edition_rule_key(key, editions)
+        if picked is not engine._LOCAL_EDITION_UNHANDLED and picked != key:
+            conflicts.add(key)
+    return conflicts
+
+
 def build_options(
     notice: NoticeContext,
     *,
     max_options: int = MAX_OPTIONS,
     regions: Sequence[str] | None = None,
+    text: str = "",
 ) -> tuple[tuple[ShadowOption, ...], tuple[str, ...]]:
     """등록된 규칙에서 이 공고에 계산 가능한 선택지를 기계로 좁힙니다.
 
@@ -664,13 +834,30 @@ def build_options(
             if resolved is not None and _usable(resolved, notice):
                 candidates[resolved.rule_id] = resolved
 
-    keys = sorted(candidates)
+    blocked = dict.fromkeys(_narrow_local(notice, candidates, text), "service_type_ambiguous")
+    blocked.update(dict.fromkeys(_edition_conflicts(notice, candidates, text), "edition_conflict"))
+
+    own, own_ambiguous, has_own = _institution_candidates(notice)
+    if has_own:
+        if not own:
+            reasons.append("institution_rule_unavailable")
+        blocked.update(dict.fromkeys(candidates, "institution_rule_exists"))
+        candidates.update(own)
+        blocked.update(dict.fromkeys(own_ambiguous, "service_type_ambiguous"))
+
+    # 상한을 넘어도 발주기관 자체 기준은 잘리지 않게 앞에 둡니다.
+    keys = sorted(candidates, key=lambda key: (key not in own, key))
     if len(keys) > max_options:
         keys = keys[:max_options]
         reasons.append("options_truncated")
     options = [
-        ShadowOption(index=index, rule_key=key, label=_option_label(candidates[key]))
-        for index, key in enumerate(keys, start=1)
+        ShadowOption(
+            index=index,
+            rule_key=key,
+            label=_option_label(candidates[key]),
+            blocked=blocked.get(key, ""),
+        )
+        for index, key in enumerate(sorted(keys), start=1)
     ]
     options.append(
         ShadowOption(
@@ -723,6 +910,11 @@ def resolve_shadow_rule(rule_key: str, notice: NoticeContext) -> EvaluationRule 
     # 있을 때만 인정합니다.
     for rule in _rules_for_announcement_date(notice.announced):
         if rule.rule_id == key:
+            return rule
+    for rule in _INSTITUTION_REGISTRY:
+        if rule.rule_id == key and (
+            notice.announced is None or _rule_applies_to_announcement(rule, notice.announced)
+        ):
             return rule
     return None
 
@@ -867,6 +1059,17 @@ def _user_prompt(request: ShadowRequest) -> str:
     )
 
 
+def options_for_text(
+    notice: NoticeContext, text: str, regions: Sequence[str]
+) -> tuple[tuple[ShadowOption, ...], tuple[str, ...]]:
+    """원문과 지역 후보로 선택지와 선택지 사유를 만듭니다."""
+    options, reasons = build_options(notice, regions=regions, text=text)
+    # 지역을 모르는 국가기관이 조달청 기준만 인용했으면 지역 미확인으로 막지 않습니다.
+    if "region_unknown" in reasons and cites_pps_standard(text) and not cited_regions(text):
+        reasons = tuple(reason for reason in reasons if reason != "region_unknown")
+    return options, reasons
+
+
 def build_request(
     notice: NoticeContext,
     segments: Sequence[Any],
@@ -875,10 +1078,7 @@ def build_request(
 ) -> tuple[ShadowRequest, tuple[str, ...]]:
     """선택지와 길이 상한 안의 후보 문단으로 요청을 만듭니다. (요청, 선택지 사유)"""
     text = notice_text(segments)
-    options, reasons = build_options(notice, regions=notice_regions(notice, text, directory))
-    # 지역을 모르는 국가기관이 조달청 기준만 인용했으면 지역 미확인으로 막지 않습니다.
-    if "region_unknown" in reasons and cites_pps_standard(text) and not cited_regions(text):
-        reasons = tuple(reason for reason in reasons if reason != "region_unknown")
+    options, reasons = options_for_text(notice, text, notice_regions(notice, text, directory))
     empty = ShadowRequest(notice=notice, options=options, paragraphs=())
     budget = MAX_PROMPT_CHARS - len(_SYSTEM_PROMPT) - len(_user_prompt(empty))
     paragraphs = select_paragraphs(segments, total_chars=max(0, budget))
@@ -1197,6 +1397,7 @@ def classify_votes(
     votes: Sequence[Vote],
     segments: Sequence[Any],
     extra_reasons: Sequence[str] = (),
+    min_confidence: float | None = None,
 ) -> ShadowDecision:
     """투표와 규칙 검사를 합쳐 배정 후보/사람 확인 필요를 가릅니다."""
     reasons: list[str] = list(dict.fromkeys(extra_reasons))
@@ -1252,6 +1453,13 @@ def classify_votes(
     rule_check: RuleCheck | None = None
     rule_key = answered[0].rule_key if len(chosen) == 1 else None
     if rule_key and rule_key != NO_STANDARD:
+        option = request.option(answered[0].option_index)
+        if option is not None and option.blocked:
+            reasons.append(option.blocked)
+        floor = min_confidence_setting() if min_confidence is None else min_confidence
+        scores = [vote.confidence for vote in answered if vote.confidence is not None]
+        if not scores or min(scores) < floor:
+            reasons.append("low_confidence")
         rule_check = check_rule(rule_key, request.notice)
         reasons.extend(rule_check.reasons)
         rule = resolve_shadow_rule(rule_key, request.notice)
@@ -1483,6 +1691,64 @@ def needs_human_line(
     }
 
 
+def notice_to_record(notice: NoticeContext) -> dict[str, Any]:
+    record = asdict(notice)
+    record["announced"] = notice.announced.isoformat() if notice.announced else None
+    record["lower_rate"] = None if notice.lower_rate is None else str(notice.lower_rate)
+    return record
+
+
+def notice_from_record(record: Mapping[str, Any]) -> NoticeContext:
+    values = {item.name: record[item.name] for item in fields(NoticeContext) if item.name in record}
+    if values.get("announced"):
+        values["announced"] = date.fromisoformat(values["announced"])
+    values["lower_rate"] = parse_lower_rate(values.get("lower_rate"))
+    return NoticeContext(**values)
+
+
+def request_record(request: ShadowRequest) -> dict[str, Any]:
+    """선택지와 문단 번호·본문을 남깁니다. AI 를 다시 부르지 않고 분류를 재현합니다."""
+    return {
+        "options": [asdict(option) for option in request.options],
+        "paragraphs": [asdict(paragraph) for paragraph in request.paragraphs],
+    }
+
+
+def replay_classification(
+    record: Mapping[str, Any],
+    segments: Sequence[Any],
+    *,
+    min_confidence: float | None = None,
+) -> ShadowDecision:
+    """기록된 투표를 지금의 선택지·분류 규칙으로 다시 판정합니다."""
+    notice = notice_from_record(record["notice"])
+    options, reasons = options_for_text(
+        notice, notice_text(segments), list(record.get("regions") or ())
+    )
+    by_key = {option.rule_key: option.index for option in options}
+    request = ShadowRequest(
+        notice=notice,
+        options=options,
+        paragraphs=tuple(ShadowParagraph(**item) for item in record.get("paragraphs") or ()),
+    )
+    extra = list(reasons)
+    votes = []
+    for vote in _votes_from_cache(record.get("votes")) or []:
+        if vote.error is None and vote.rule_key is not None:
+            if vote.rule_key not in by_key:
+                extra.append("option_filtered")
+                continue
+            vote = replace(vote, option_index=by_key[vote.rule_key])
+        votes.append(vote)
+    return classify_votes(
+        request=request,
+        votes=votes,
+        segments=segments,
+        extra_reasons=extra,
+        min_confidence=min_confidence,
+    )
+
+
 def build_record(
     *,
     notice: NoticeContext,
@@ -1496,23 +1762,15 @@ def build_record(
     cost_usd: float,
     option_reasons: Sequence[str] = (),
     text_sha256: str = "",
+    regions: Sequence[str] = (),
 ) -> dict[str, Any]:
     """한 공고의 회차 기록 한 줄을 만듭니다. 키 값은 들어가지 않습니다."""
     check = decision.rule_check
     return {
         "recorded_at": recorded_at,
         "notice_key": notice.notice_key,
-        "notice": {
-            "bid_ntce_no": notice.bid_ntce_no,
-            "bid_ntce_ord": notice.bid_ntce_ord,
-            "title": notice.title,
-            "institution": notice.institution,
-            "industry": notice.industry,
-            "announced": notice.announced.isoformat() if notice.announced else None,
-            "estimated_price": notice.estimated_price,
-            "lower_rate": None if notice.lower_rate is None else str(notice.lower_rate),
-            "source_method_code": notice.source_method_code,
-        },
+        "notice": notice_to_record(notice),
+        "regions": list(regions),
         "rule_version": rule_version,
         "prompt_version": PROMPT_VERSION,
         "text_sha256": text_sha256,
@@ -1521,24 +1779,9 @@ def build_record(
         "cost_usd": round(cost_usd, 6),
         "option_count": len(request.options),
         "option_reasons": list(option_reasons),
-        "options": [
-            {"index": option.index, "rule_key": option.rule_key, "label": option.label}
-            for option in request.options
-        ],
+        **request_record(request),
         "paragraph_count": len(request.paragraphs),
-        "votes": [
-            {
-                "voter": vote.voter,
-                "option_index": vote.option_index,
-                "rule_key": vote.rule_key,
-                "evidence_index": vote.evidence_index,
-                "confidence": vote.confidence,
-                "error": vote.error,
-                "latency_ms": vote.latency_ms,
-                "model": vote.model,
-            }
-            for vote in votes
-        ],
+        "votes": _votes_to_cache(votes),
         "evidence": list(decision.evidence),
         "checks": {
             "found": None if check is None else check.found,
@@ -1698,6 +1941,7 @@ def run_shadow(
             continue
 
         request, option_reasons = build_request(notice, segments, directory=directory)
+        regions = notice_regions(notice, notice_text(segments), directory)
         options = request.options
         cache_key = request_cache_key(request, voters=voter_names, rule_version=rule_version)
         cached = _votes_from_cache(cache.get(cache_key))
@@ -1744,6 +1988,7 @@ def run_shadow(
             cost_usd=cost_usd,
             option_reasons=option_reasons,
             text_sha256=_text_sha256(segments),
+            regions=regions,
         )
         _append_jsonl(records_path, record)
         summary["processed"] += 1

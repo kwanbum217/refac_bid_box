@@ -1,8 +1,8 @@
 # 적격심사 기준표 시험 모드 (judge key shadow)
 
 > **작성일**: 2026-12-24
-> **수정일**: 2026-12-24
-> **버전**: v1.0.0
+> **수정일**: 2026-12-25
+> **버전**: v1.1.0
 > **코드**: `src/app/services/judge/key_shadow.py`, `src/tasks/judge_key_shadow.py`, `src/tasks/judge_daily_task.py`, `scripts/judge_key_shadow_eval.py`
 > **측정 기록**: `docs/analysis/judge_key_shadow_20261224.md`
 
@@ -82,6 +82,28 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | 상한 | 후보가 28개를 넘으면 정렬 순서대로 자르고 `options_truncated` 를 남깁니다. |
 | 길이 | 지시문까지 3,200자 이내입니다. 선택지에는 출처 전문 대신 별표 번호와 시행일만 적고, 후보 문단은 기준 이름 주변 600자 이내로 최대 8개를 담습니다. 로컬 `gemma4:e2b` 의 문맥이 4,096 토큰이라서이며 `num_ctx` 는 바꾸지 않습니다. |
 
+### 4.1 같은 지역·기관 안의 좁히기
+
+일반·단순노무처럼 같은 지역에 별표가 여럿이면 판정 엔진의 조건으로 먼저 좁힙니다.
+
+| 순서 | 조건 | 결과 |
+| --- | --- | --- |
+| 1 | 낙찰방법명 표기(`resolve_local_service_type`) | 그 세부유형 별표만 남김 |
+| 2 | 원문이 시·도 기준 이름 뒤에 인용한 별표 번호 하나 | 그 별표만 남김 |
+| 3 | 조달분류 표기 | 그 세부유형 별표만 남김 |
+| 4 | 셋 다 없고 단순노무 별표가 없는 지역 | 일반 별표만 배정 가능 |
+
+하나로 좁히지 못하면 선택지는 남기되 배정하지 않습니다(`service_type_ambiguous`).
+부산·충북처럼 별표 1 하나에 일반과 단순노무가 함께 있는 지역은 별표 번호만으로는
+가르지 못합니다.
+
+- **판본**: 엔진이 문서 인용·공고일로 다른 판을 고르는 키는 배정하지 않습니다
+  (`edition_conflict`).
+- **기관 자체 기준**: 발주기관에 등록된 `SERVC_INST_*` 는 공고일 판과 가격 구간을
+  통과하면 선택지에 넣고, 다른 기준은 배정하지 않습니다(`institution_rule_exists`).
+  넣을 판이 없으면 아무것도 배정하지 않습니다(`institution_rule_unavailable`). 조달청
+  대행 공고는 엔진과 같이 기관 기준을 뺍니다.
+
 선택지 마지막에는 항상 **"해당 기준표 없음"**(`none`)을 넣습니다. AI 가 근거를
 찾지 못하면 이 선택지를 고르도록 프롬프트에 적습니다.
 
@@ -110,6 +132,11 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 5. 규칙 검사를 통과한다: 조회 함수가 규칙을 돌려주고, 공고일 판과 가격 구간이
    맞고, 공고에 적힌 낙찰하한율과 모순되지 않는다.
 
+6. 위 4.1 의 차단 사유가 없다.
+7. Jev 확신도가 `JUDGE_KEY_SHADOW_MIN_CONFIDENCE`(0.90) 이상이다. 확신도가 없으면
+   미달입니다(`low_confidence`). 확신도를 내지 않는 투표자만 구성하면 배정 후보가
+   나오지 않습니다.
+
 하나라도 어긋나면 **사람 확인 필요**로 내려가며 이유 코드를 함께 남깁니다.
 
 ### 5.1 사유 코드
@@ -133,6 +160,12 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `price_out_of_band` | 추정가격이 규칙의 구간 밖 |
 | `regime_mismatch` | 규칙 시행일과 공고일 불일치 |
 | `lwlt_mismatch` | 공고의 낙찰하한율과 규칙의 하한율 불일치 |
+| `low_confidence` | Jev 확신도가 하한 미만이거나 없음 |
+| `service_type_ambiguous` | 같은 지역·기관 안의 별표를 가르지 못함 |
+| `edition_conflict` | 엔진의 판본 선택과 공고일 판이 다름 |
+| `institution_rule_exists` | 발주기관 자체 기준이 있는데 다른 기준을 고름 |
+| `institution_rule_unavailable` | 자체 기준이 있지만 선택지에 넣을 수 없음 |
+| `option_filtered` | 재분류(`--replay`)에서 고른 키가 선택지에 없음 |
 | `internal_error` | 처리 중 오류 |
 
 ---
@@ -141,7 +174,7 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 
 | 파일 | 내용 |
 | --- | --- |
-| `records_YYYYMMDD.jsonl` | 공고별 한 줄: 공고 정보, 선택지, 투표(확률·지연), 근거 문단, 규칙 검사, 분류, 비용 |
+| `records_YYYYMMDD.jsonl` | 공고별 한 줄: 공고 정보, 선택지, 문단 번호와 본문, 공고 하한율, 투표(확률·지연), 근거 문단, 규칙 검사, 분류, 비용 |
 | `needs_human.jsonl` | 사람 확인 필요 목록(공고·사유 코드·사유 문장) |
 | `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·공고 요약·선택지·후보 문단의 해시. 응답하지 못한 AI 가 있는 회차는 저장하지 않음 |
 | `state.json` | 마지막 회차 요약, 알림 날짜, 알린 공고(`notified_keys`). 알리지 못한 확인 필요 공고는 다음 알림에 묶습니다 |
@@ -162,12 +195,13 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | `JUDGE_KEY_SHADOW_ENABLED` | `true` | 시험 단계 활성화(끄려면 false) |
 | `JUDGE_KEY_SHADOW_VOTERS` | `jev,ollama` | 투표자 목록 |
 | `JUDGE_KEY_SHADOW_MAX_NOTICES` | `40` | 회차당 새로 묻는 공고 수 |
+| `JUDGE_KEY_SHADOW_MIN_CONFIDENCE` | `0.90` | 배정 후보에 필요한 Jev 확신도 하한 |
 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | `600` | 회차 시간 예산 |
 | `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | `900` | 시험 단계를 기다리는 상한 |
 | `JUDGE_KEY_SHADOW_DIR` | `data/judge_key_shadow` | 기록 위치 |
 | `TYPESAFE_API_KEY` | (빈 값) | Jev 투표자 키 |
 
-위 6개는 `Settings` 필드(`src/app/core/config.py`)이고 명세는
+위 `JUDGE_KEY_SHADOW_*` 7개는 `Settings` 필드(`src/app/core/config.py`)이고 명세는
 [`environment_variables.md`](environment_variables.md) 에 있습니다. 두 compose 의 app 과
 worker 가 같은 키를 넘깁니다. `JUDGE_KEY_SHADOW_ENABLED` 기본값은 개발 compose 와 코드가
 `true`, 운영 compose 가 `false` 입니다(운영에는 Ollama 가 없고 AI 목록이 정해지지 않음).
@@ -188,6 +222,9 @@ uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a --dry-run
 # 세트 A(조정 50 / 최종 100)와 세트 B 정확도 측정
 uv run python scripts/judge_key_shadow_eval.py --set both --final
 
+# 기록(eval_*.json, records_*.jsonl)을 AI 호출 없이 지금의 분류 규칙으로 다시 채점
+uv run python scripts/judge_key_shadow_eval.py --replay data/judge_key_shadow/eval_<시각>.json
+
 # 특정 투표자 구성으로만 측정
 uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 ```
@@ -196,6 +233,10 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 추정 3건은 r23 규칙이 기관·용역 종류만 보고 별표를 추정 배정했고 공고문에 별표 번호가
 없는 건이라 정답이 없습니다. 채점 분모에서 빼고 AI 답만 `estimated_answers` 에
 남깁니다(자세한 이유는 `docs/analysis/judge_key_shadow_20261224.md` 4.2).
+
+채점은 정답과 선택을 둘 다 `resolve_shadow_rule` 로 푼 `rule_id` 로 비교합니다
+(별표 19 는 고시금액 이상이면 별표 20). `assigned_accuracy` 는 배정 후보 가운데 맞은
+비율입니다.
 
 측정 도구는 **정답 키를 AI 입력에 넣지 않습니다.** 선택지는 공고 정보만 보고
 좁히고, 정답은 채점 단계에서만 씁니다. 세트 B 는 코드에 고정되어 있어 DB 가 바뀌어도

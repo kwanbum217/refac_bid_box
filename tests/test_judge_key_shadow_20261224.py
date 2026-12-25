@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from datetime import date, datetime
@@ -46,6 +47,7 @@ def _notice(**overrides: Any):
         "announced": date(2026, 8, 1),
         "estimated_price": 300_000_000,
         "lower_rate": Decimal("87.995"),
+        "method_name": "적격심사제-시설분야용역 적격심사",
     }
     values.update(overrides)
     return NoticeContext(**values)
@@ -76,7 +78,9 @@ class FakeVoter:
         evidence_index: int | None = 1,
         error: str | None = None,
         raises: Exception | None = None,
+        confidence: float | None = -1.0,
     ) -> None:
+        self.confidence = (0.97 if name == "jev" else None) if confidence == -1.0 else confidence
         self.name = name
         self.option_index = option_index
         self.evidence_index = evidence_index
@@ -97,6 +101,7 @@ class FakeVoter:
             rule_key=None if option is None else option.rule_key,
             evidence_index=self.evidence_index,
             error=self.error,
+            confidence=self.confidence,
         )
 
 
@@ -322,6 +327,7 @@ def _run(tmp_path: Path, *, voters: list[Any], segments: Any = SEGMENTS, **kwarg
             "presmptPrce": str(notice.estimated_price),
             "sucsfbidLwltRate": str(notice.lower_rate),
             "sucsfbidMthdCd": "낙030001",
+            "sucsfbidMthdNm": notice.method_name,
         },
     )
     return run_shadow(
@@ -1059,3 +1065,202 @@ def test_daily_alert_and_state_survive_a_stuck_shadow_step(
     assert events == ["alert", "lock_released", "shadow"]
     assert (tmp_path / "state.json").exists()
     assert result["key_shadow"]["status"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 오배정 차단(2026-12-25 조정용 50건 지적)
+# ---------------------------------------------------------------------------
+
+
+def _busan(**overrides: Any):
+    values: dict[str, Any] = {
+        "institution": "부산광역시 북구",
+        "title": "시설물 경비용역",
+        "announced": date(2026, 1, 10),
+        "estimated_price": 150_000_000,
+        "lower_rate": Decimal("87.745"),
+        "method_name": "적격심사제-관리규정외 수기심사(총점입력)",
+    }
+    values.update(overrides)
+    return _notice(**values)
+
+
+def _busan_segments(annex: str = "") -> tuple[Any, ...]:
+    return (
+        SimpleNamespace(
+            text=f"「부산광역시 일반용역 적격심사 세부기준」(부산광역시 공고) {annex} 에 의거 평가합니다.",
+            location="p.2",
+            file_name="공고문.pdf",
+        ),
+    )
+
+
+GB_GENERAL = "SERVC_LOCAL_GB_20260108_ATTACH_04"
+
+
+def _gb() -> Any:
+    return _busan(institution="경상북도 포항시", title="건물 청소용역", lower_rate=None)
+
+
+def _gb_segments() -> tuple[Any, ...]:
+    return (
+        SimpleNamespace(
+            text="다. 적격심사기준 : 경상북도 일반용역 적격심사 세부기준 [별표4] 를 적용합니다.",
+            location="p.2",
+            file_name="공고문.pdf",
+        ),
+    )
+
+
+def _decide(notice: Any, rule_key: str, segments: Any, *, confidence: float | None = 0.97):
+    from src.app.services.judge import key_shadow
+
+    request, reasons = key_shadow.build_request(notice, segments)
+    index = _option_index(request.options, rule_key)
+    voters = [
+        FakeVoter("jev", option_index=index, confidence=confidence),
+        FakeVoter("ollama", option_index=index),
+    ]
+    return key_shadow.classify_votes(
+        request=request,
+        votes=[voter.ask(request) for voter in voters],
+        segments=segments,
+        extra_reasons=reasons,
+    )
+
+
+BUSAN_GENERAL = "SERVC_LOCAL_BUSAN_20250626_ATTACH_01"
+BUSAN_SIMPLE = "SERVC_LOCAL_BUSAN_20250626_SIMPLE_LABOR"
+
+
+def test_general_and_simple_labor_without_mark_are_not_assigned() -> None:
+    decision = _decide(_busan(), BUSAN_SIMPLE, _busan_segments())
+
+    assert decision.assigned is False
+    assert "service_type_ambiguous" in decision.reasons
+
+
+def test_cited_annex_narrows_the_region_to_one_table() -> None:
+    from src.app.services.judge.key_shadow import build_request
+
+    request, _reasons = build_request(_gb(), _gb_segments())
+    keys = {option.rule_key for option in request.options}
+
+    assert GB_GENERAL in keys
+    assert "SERVC_LOCAL_GB_20260108_ATTACH_01" not in keys
+    assert _decide(_gb(), GB_GENERAL, _gb_segments()).assigned is True
+
+
+def test_annex_shared_by_two_service_types_stays_ambiguous() -> None:
+    decision = _decide(_busan(), BUSAN_GENERAL, _busan_segments("<별표1>"))
+
+    assert "service_type_ambiguous" in decision.reasons
+
+
+def test_method_name_narrows_to_simple_labor() -> None:
+    from src.app.services.judge.key_shadow import build_request
+
+    notice = _busan(method_name="적격심사제-단순노무용역 적격심사")
+    keys = {o.rule_key for o in build_request(notice, _busan_segments())[0].options}
+
+    assert BUSAN_SIMPLE in keys
+    assert BUSAN_GENERAL not in keys
+
+
+def test_low_or_missing_confidence_is_not_assigned() -> None:
+    for confidence in (0.89, None):
+        decision = _decide(_gb(), GB_GENERAL, _gb_segments(), confidence=confidence)
+        assert decision.assigned is False, confidence
+        assert "low_confidence" in decision.reasons
+
+
+def test_edition_disagreement_with_engine_is_not_assigned() -> None:
+    from src.app.services.judge.key_shadow import build_options
+
+    options, _reasons = build_options(_notice(announced=date(2026, 1, 15), lower_rate=None))
+    by_key = {option.rule_key: option for option in options}
+
+    assert by_key["SERVC_LOCAL_CHUNGNAM_20211201_ATTACH_01"].blocked == "edition_conflict"
+
+
+def test_institution_own_rules_are_offered_and_others_blocked() -> None:
+    from src.app.services.judge.key_shadow import build_options
+
+    notice = _notice(
+        institution="한국지역난방공사",
+        title="천안지사 시설분야 청소용역",
+        announced=date(2026, 3, 1),
+        lower_rate=None,
+    )
+    options, _reasons = build_options(notice)
+    own = [o for o in options if o.rule_key.startswith("SERVC_INST_KDHC_20260101")]
+    others = [o for o in options if o.rule_key.startswith("SERVC_QUAL_")]
+
+    assert own
+    assert others
+    assert all(o.blocked == "institution_rule_exists" for o in others)
+
+
+def test_institution_rule_not_yet_effective_blocks_everything() -> None:
+    from src.app.services.judge.key_shadow import build_options
+
+    _options, reasons = build_options(
+        _notice(institution="재단법인 대구 애락원", announced=date(2026, 3, 1))
+    )
+
+    assert "institution_rule_unavailable" in reasons
+
+
+def test_scoring_compares_resolved_rule_ids() -> None:
+    evaluator = importlib.import_module("scripts.judge_key_shadow_eval")
+    notice = _notice(estimated_price=3_000_000_000, announced=date(2026, 8, 1))
+    gold = "SERVC_QUAL_POST_20260526_ATTACH_19"
+    chosen = "SERVC_QUAL_POST_20260526_ATTACH_20"
+    item = {
+        "gold": gold,
+        "chosen": chosen,
+        "gold_rule_id": getattr(evaluator, "_rule_id", lambda key, _n: key)(gold, notice),
+        "chosen_rule_id": getattr(evaluator, "_rule_id", lambda key, _n: key)(chosen, notice),
+        "classification": "assigned",
+    }
+
+    report = evaluator.summarize([item], label="t")
+
+    assert report["false_assign"] == 0
+    assert report["correct"] == 1
+
+
+def test_replay_reclassifies_without_asking(tmp_path: Path) -> None:
+    from src.app.services.judge import key_shadow
+
+    segments = _gb_segments()
+    notice = _gb()
+    request, _reasons = key_shadow.build_request(notice, segments)
+    index = _option_index(request.options, GB_GENERAL)
+    voters = [FakeVoter("jev", option_index=index), FakeVoter("ollama", option_index=index)]
+    target = SimpleNamespace(
+        bid_ntce_no=notice.bid_ntce_no,
+        bid_ntce_ord=notice.bid_ntce_ord,
+        bid_ntce_dt=datetime(2026, 1, 10),
+        raw_data={
+            "bidNtceNm": notice.title,
+            "dminsttNm": notice.institution,
+            "presmptPrce": "150000000",
+            "sucsfbidMthdNm": notice.method_name,
+        },
+    )
+    key_shadow.run_shadow(
+        notices=[target],
+        text_loader=lambda _no, _ord: segments,
+        voters=voters,
+        store_dir=tmp_path,
+    )
+    path = next(tmp_path.glob("records_*.jsonl"))
+    record = json.loads(path.read_text("utf-8").splitlines()[0])
+    evaluator = importlib.import_module("scripts.judge_key_shadow_eval")
+
+    reports = evaluator.replay(path, text_loader=lambda _no, _ord: segments)
+
+    assert record["paragraphs"][0]["index"] == 1
+    assert reports[0]["items"][0]["classification"] == record["classification"] == "assigned"
+    assert [voter.calls for voter in voters] == [1, 1]

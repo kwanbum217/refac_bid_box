@@ -302,6 +302,19 @@ def read_lock(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _rule_id(rule_key: str | None, context: NoticeContext) -> str | None:
+    """저장 키를 계산에 쓰는 rule_id 로 풉니다(별표 19 는 고시금액 이상이면 20)."""
+    if rule_key is None:
+        return None
+    rule = key_shadow.resolve_shadow_rule(rule_key, context)
+    return rule_key if rule is None else rule.rule_id
+
+
+def _is_correct(item: Mapping[str, Any]) -> bool:
+    chosen = item.get("chosen_rule_id", item.get("chosen"))
+    return chosen is not None and chosen == item.get("gold_rule_id", item.get("gold"))
+
+
 def evaluate_notice(
     notice: Any,
     *,
@@ -329,6 +342,8 @@ def evaluate_notice(
         "elapsed_seconds": 0.0,
         "cost_usd": 0.0,
     }
+    result["notice"] = key_shadow.notice_to_record(context)
+    result["gold_rule_id"] = _rule_id(gold, context)
     if not segments:
         result["classification"] = NEEDS_HUMAN
         result["reasons"] = ["text_missing"]
@@ -338,23 +353,20 @@ def evaluate_notice(
     options = request.options
     result["option_count"] = len(options)
     result["option_reasons"] = list(option_reasons)
-    keys = {option.rule_key for option in options}
-    result["gold_in_options"] = gold in keys if gold is not None else None
+    result["regions"] = key_shadow.notice_regions(
+        context, key_shadow.notice_text(segments), directory
+    )
+    result.update(key_shadow.request_record(request))
+    ids = {_rule_id(option.rule_key, context) for option in options}
+    result["gold_in_options"] = result["gold_rule_id"] in ids if gold is not None else None
     votes = key_shadow._ask_voters(request, voters)
     decision = classify_votes(
         request=request, votes=votes, segments=segments, extra_reasons=option_reasons
     )
-    result["votes"] = [
-        {
-            "voter": vote.voter,
-            "rule_key": vote.rule_key,
-            "error": vote.error,
-            "confidence": vote.confidence,
-        }
-        for vote in votes
-    ]
+    result["votes"] = key_shadow._votes_to_cache(votes)
     result["classification"] = decision.classification
     result["chosen"] = decision.rule_key if decision.assigned else None
+    result["chosen_rule_id"] = _rule_id(result["chosen"], context)
     result["reasons"] = list(decision.reasons)
     result["elapsed_seconds"] = round(time.perf_counter() - started, 3)
     result["cost_usd"] = round(
@@ -382,7 +394,7 @@ def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
         return round(sum(values) / len(values), 4) if values else 0.0
 
     assigned = [item for item in scored if item.get("classification") == ASSIGNED]
-    wrong = [item for item in assigned if item.get("chosen") != item.get("gold")]
+    wrong = [item for item in assigned if not _is_correct(item)]
     reasons: dict[str, int] = {}
     for item in scored:
         for reason in item.get("reasons") or ():
@@ -402,10 +414,9 @@ def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
             len(unanswerable) - len([i for i in assigned if i.get("gold") == NO_STANDARD]),
             len(unanswerable),
         ),
-        "correct": sum(1 for item in scored if item.get("chosen") == item.get("gold")),
-        "accuracy": _rate(
-            sum(1 for item in scored if item.get("chosen") == item.get("gold")), len(scored)
-        ),
+        "correct": sum(1 for item in scored if _is_correct(item)),
+        "accuracy": _rate(sum(1 for item in scored if _is_correct(item)), len(scored)),
+        "assigned_accuracy": _rate(len(assigned) - len(wrong), len(assigned)),
         "false_assign": len(wrong),
         "false_assign_rate": _rate(len(wrong), len(scored)),
         "wrong_assignments": [
@@ -437,6 +448,36 @@ def summarize(items: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
     }
 
 
+def _replay_items(path: Path) -> list[tuple[str, list[dict[str, Any]]]]:
+    """측정 결과(eval_*.json) 또는 회차 기록(records_*.jsonl)에서 항목을 읽습니다."""
+    body = path.read_text(encoding="utf-8")
+    if path.suffix == ".jsonl":
+        return [("records", [json.loads(line) for line in body.splitlines() if line.strip()])]
+    return [(report["label"], report["items"]) for report in json.loads(body)["reports"]]
+
+
+def replay(path: Path, *, text_loader: Callable[[str, str], Sequence[Any]]) -> list[dict[str, Any]]:
+    """AI 를 부르지 않고 기록된 투표를 지금의 분류 규칙으로 다시 채점합니다."""
+    reports = []
+    for label, items in _replay_items(path):
+        results = []
+        for item in items:
+            result = dict(item)
+            if item.get("notice") and item.get("paragraphs") is not None:
+                context = key_shadow.notice_from_record(item["notice"])
+                segments = list(text_loader(context.bid_ntce_no, context.bid_ntce_ord))
+                decision = key_shadow.replay_classification(item, segments)
+                result["classification"] = decision.classification
+                result["reasons"] = list(decision.reasons)
+                result["chosen"] = decision.rule_key
+                result["chosen_rule_id"] = _rule_id(decision.rule_key, context)
+            results.append(result)
+        report = summarize(results, label=f"{label}-replay")
+        report["items"] = results
+        reports.append(report)
+    return reports
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="기준표 시험 모드 정확도 측정")
     parser.add_argument("--set", dest="which", choices=("a", "b", "both"), default="b")
@@ -448,6 +489,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="AI 를 부르지 않고 표본 분할(과 --lock-set-a 의 고정)만 한다",
     )
+    parser.add_argument("--replay", default=None, help="기록 파일을 AI 호출 없이 다시 분류한다")
     parser.add_argument("--lock-set-a", action="store_true", help="세트 A 분할이 없으면 고정한다")
     parser.add_argument(
         "--final",
@@ -487,10 +529,33 @@ def _measure(
     return report
 
 
+def _print_report(report: Mapping[str, Any]) -> None:
+    print(
+        f"{report['label']}: 채점 {report['scored']}건(배정 가능 {report['answerable']} · "
+        f"확인 필요 {report['needs_human']}) · 추정 {report['estimated']}건 · "
+        f"정확도 {report['accuracy']} · 배정 후보 정확도 {report['assigned_accuracy']} · 배정 비율 {report['assign_rate']} · "
+        f"오배정 {report['false_assign']}건 · 확인 필요 유지 {report['held_rate']} · "
+        f"정답이 선택지에 있음 {report['gold_in_options_rate']} · "
+        f"건당 {report['avg_seconds_per_notice']}초 ${report['avg_cost_usd']}"
+    )
+    if report["wrong_assignments"]:
+        print(f"  틀린 배정: {report['wrong_assignments']}")
+    if report["estimated_answers"]:
+        print(f"  추정 3건의 AI 답(채점 제외): {report['estimated_answers']}")
+    if report["reasons"]:
+        print(f"  사유: {report['reasons']}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     directory = Path(args.dir)
     lock_path = directory / LOCK_NAME
+    if args.replay:
+        from src.tasks.judge_key_shadow import load_stored_segments
+
+        for report in replay(Path(args.replay), text_loader=load_stored_segments):
+            _print_report(report)
+        return 0
     if args.final and args.which != "b" and _final_already_measured(directory / LEDGER_NAME):
         print("세트 A 최종 100건은 이미 측정했습니다. 다시 쓰지 않습니다.")
         return 2
@@ -585,20 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             + "\n"
         )
     for report in reports:
-        print(
-            f"{report['label']}: 채점 {report['scored']}건(배정 가능 {report['answerable']} · "
-            f"확인 필요 {report['needs_human']}) · 추정 {report['estimated']}건 · "
-            f"정확도 {report['accuracy']} · 배정 비율 {report['assign_rate']} · "
-            f"오배정 {report['false_assign']}건 · 확인 필요 유지 {report['held_rate']} · "
-            f"정답이 선택지에 있음 {report['gold_in_options_rate']} · "
-            f"건당 {report['avg_seconds_per_notice']}초 ${report['avg_cost_usd']}"
-        )
-        if report["wrong_assignments"]:
-            print(f"  틀린 배정: {report['wrong_assignments']}")
-        if report["estimated_answers"]:
-            print(f"  추정 3건의 AI 답(채점 제외): {report['estimated_answers']}")
-        if report["reasons"]:
-            print(f"  사유: {report['reasons']}")
+        _print_report(report)
     print(f"기록: {out_path}")
     return 0
 
