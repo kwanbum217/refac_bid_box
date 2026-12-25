@@ -2231,7 +2231,7 @@ def _resolve_evaluation_inputs(
         estimated_price=estimated_price,
         education_institution=is_education_institution(institution),
         attachment_regime=attachment_regime,
-        method_reclass=method_reclass,
+        method_reclass=method_reclass_row or method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
     )
     user_input_lwlt_unknown = False
@@ -2848,7 +2848,7 @@ def analyze_evaluation(
             local_service_type=payload.qualification_input.local_service_type,
             education_institution=is_education_institution(institution),
             attachment_regime=attachment_regime,
-            method_reclass=method_reclass,
+            method_reclass=method_reclass_row or method_reclass,
             method_reclass_rule_key=method_reclass_rule_key,
         )
         input_json = {
@@ -4005,9 +4005,8 @@ def list_evaluation_rules_meta(
         institution = _demand_institution_for_bid(db, bid)
         institution_regime = classify_contract_regime(institution)
         sido_code, sido_name = institution_sido(institution)
-        method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
-            lookup_method_reclassification_for_bid(db, bid)
-        )
+        method_reclass_row = lookup_method_reclassification_for_bid(db, bid)
+        method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(method_reclass_row)
         resolution = resolve_evaluation_rule_from_raw_data(
             category=bid.category,
             raw_data=raw_data,
@@ -4018,7 +4017,7 @@ def list_evaluation_rules_meta(
             region_name=sido_name,
             education_institution=is_education_institution(institution),
             attachment_regime=lookup_attachment_regime_for_bid(db, bid),
-            method_reclass=method_reclass,
+            method_reclass=method_reclass_row or method_reclass,
             method_reclass_rule_key=method_reclass_rule_key,
         )
         matched = resolution.rule

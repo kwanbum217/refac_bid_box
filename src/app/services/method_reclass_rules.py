@@ -7638,7 +7638,133 @@ def _judge_notice_texts_body(
             if split_key is not None:
                 verdict = replace(verdict, rule_key=split_key)
     verdict = _with_institution_registry_key(verdict, prepared, notice_date)
-    return _with_inferred_pps_facility_key(verdict, prepared, notice_date)
+    verdict = _with_inferred_pps_facility_key(verdict, prepared, notice_date)
+    return _with_stated_basis(verdict, prepared, notice_date)
+
+
+# 낙찰자 결정·적격심사 적용 조항이 기준을 직접 지목했는지 볼 때 버리는 조항입니다.
+# 동가 처리·임금·열람·확약 문구에 적힌 기준 이름은 지목이 아닙니다.
+_STATED_BASIS_OUTSIDE_CLAUSE = re.compile(
+    r"동일가격|동가|동점|인건비|노임|임금|근로조건|열람|계약조건|확약"
+)
+_STATED_LOCAL_TITLE = re.compile(
+    rf"(?P<region>{_LOCAL_REGION_PATTERN.pattern})[^.。]{{0,12}}?(?:일반용역|청사관리용역)"
+    r"(?:\([^()]*\))?[^.。]{0,10}?적격심사"
+)
+_STATED_TIE_BREAK = re.compile(r"동일가격|동가|동점")
+_STATED_PPS_TITLE = re.compile(r"조달청[^.。]{0,6}?일반용역적격심사(?:세부)?(?:기준|지침)")
+_STATED_INSTITUTION_TITLE = re.compile(
+    r"(?<!우리)(?P<name>[가-힣]{2,12}(?:공단|공사))[」｣』\"]?일반용역적격심사(?:세부)?(?:기준|지침)"
+)
+_STATED_ATTACHED_STANDARD = re.compile(
+    r"붙임[\"'\u201c\u2018]?적격심사세부기준|적격심사세부기준(?:\(별도첨부\)|별도첨부)"
+)
+
+
+def _stated_clause_sentences(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> list[tuple[_NormalizedText, str]]:
+    return [
+        (text, sentence)
+        for _segment, text in prepared
+        for sentence in _local_sentences(text)
+        if "적격심사" in sentence and _STATED_BASIS_OUTSIDE_CLAUSE.search(sentence) is None
+    ]
+
+
+def _attached_institution_standard_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> str | None:
+    """조항이 붙임 세부기준만 가리키는 발주기관 공고의 기관 규칙 키를 찾습니다."""
+    if notice_date is None:
+        return None
+    document = "".join(text.compact for _segment, text in prepared)
+    if _STATED_ATTACHED_STANDARD.search(document) is None:
+        return None
+    lwlt_rate = _remaining_printed_rate(prepared)
+    pass_score = _bare_citation_single(_BARE_CITATION_PASS, document)
+    if lwlt_rate is None or pass_score is None:
+        return None
+    candidates = [
+        str(getattr(rule, "rule_id", ""))
+        for rule in _institution_registry_rules()
+        if getattr(rule, "bare_citation", False)
+        and _institution_rule_applies(rule, notice_date)
+        and _bare_citation_institution_bound(document, rule)
+        and any(band.lwlt_rate == lwlt_rate for band in getattr(rule, "price_bands", ()) or ())
+        and any(
+            band.pass_threshold == pass_score for band in getattr(rule, "threshold_bands", ()) or ()
+        )
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _with_stated_basis(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> ReclassVerdict:
+    """적격심사 판정에 조항이 직접 지목한 시·도·기관을 적고, 어긋난 시·도 키를 바로잡습니다.
+
+    조항이 키의 시·도(기관)를 지목하면 standard_issuer 에 그 이름을 적습니다. 지목이 없는
+    시·도 키는 조항이 조달청이나 다른 기관의 기준을 지목했거나 붙임 기관 기준을 가리킬
+    때만 바꿉니다.
+    """
+    key = verdict.rule_key
+    if verdict.verdict != VERDICT_QUALIFICATION or key is None:
+        return verdict
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    names = {rule.region_name for rule in LOCAL_RULES if rule.rule_id == key}
+    if not names:
+        for item in _institution_registry_rules():
+            if getattr(item, "rule_id", None) == key:
+                names = {
+                    getattr(item, "institution_name", ""),
+                    *(getattr(item, "institution_aliases", None) or ()),
+                }
+    if not names:
+        return verdict
+    sentences = _stated_clause_sentences(prepared)
+    for _text, sentence in sentences:
+        for match in _STATED_LOCAL_TITLE.finditer(sentence):
+            region = _LOCAL_REGION_ALIASES[match.group("region")]
+            if region in names:
+                return replace(verdict, standard_issuer=region)
+    if not key.startswith("SERVC_LOCAL_"):
+        return verdict
+    tie_break_only = any(
+        _STATED_TIE_BREAK.search(sentence) is not None
+        and any(
+            _LOCAL_REGION_ALIASES[match.group("region")] in names
+            for match in _STATED_LOCAL_TITLE.finditer(sentence)
+        )
+        for _segment, text in prepared
+        for sentence in _local_sentences(text)
+    )
+    for text, sentence in sentences:
+        if not tie_break_only or _STATED_PPS_TITLE.search(sentence) is None:
+            continue
+        pps_key = _pps_general_rule_key(_normalize(sentence)) or _pps_general_rule_key(text)
+        if pps_key is not None:
+            return replace(
+                verdict,
+                rule_key=_pps_cited_edition_rule_key(pps_key, prepared),
+                standard_issuer="조달청",
+            )
+    for _text, sentence in sentences:
+        title = _STATED_INSTITUTION_TITLE.search(sentence)
+        if title is not None:
+            return replace(
+                verdict,
+                rule_key=_institution_registry_key(prepared, notice_date),
+                standard_issuer=title.group("name"),
+            )
+    attached_key = _attached_institution_standard_key(prepared, notice_date)
+    if attached_key is not None:
+        return replace(verdict, rule_key=attached_key)
+    return verdict
 
 
 def _institution_registry_key(

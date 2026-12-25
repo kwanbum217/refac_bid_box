@@ -5747,9 +5747,35 @@ VERIFIED_MANUAL_EVAL_PRICE_FORMULA_RULE_IDS = frozenset(
     }
 )
 
+# 공고문이 지목한 기준으로 계산할 때만 더 허용하는 기관 규칙입니다. 원문 가격 산식(배점·
+# 평점계수·기준비율·평탄구간·통과점수)이 등록 값과 같음을 확인했습니다. 수기심사 경로의
+# 허용 목록은 넓히지 않습니다.
+STATED_BASIS_INSTITUTION_RULE_IDS = VERIFIED_MANUAL_EVAL_PRICE_FORMULA_RULE_IDS | {
+    "SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR",
+    "SERVC_INST_KAC_20260302_FACILITY",
+    "SERVC_INST_KRC_20251001_FACILITY",
+}
+
 _INSTITUTION_RULES_BY_ID: dict[str, EvaluationRule] = {
     rule.rule_id: rule for rule in (*INSTITUTION_RULES, *QUALIFICATION_STANDARD_INSTITUTION_RULES)
 }
+
+
+def institution_rule_for_stated_basis(
+    rule_key: str | None, announced: date | None
+) -> EvaluationRule | None:
+    """지목 기준 계산에 허용한 기관 규칙을 공고일 유효 판일 때만 돌려줍니다."""
+    key = (rule_key or "").strip()
+    if key not in STATED_BASIS_INSTITUTION_RULE_IDS or announced is None:
+        return None
+    rule = _INSTITUTION_RULES_BY_ID.get(key)
+    if rule is None or rule.price_score_absent or not rule.price_bands:
+        return None
+    if announced < date.fromisoformat(rule.effective_date):
+        return None
+    if rule.superseded_date and announced >= date.fromisoformat(rule.superseded_date):
+        return None
+    return rule
 
 
 def institution_rule_for_verified_price_formula(rule_key: str | None) -> EvaluationRule | None:

@@ -56,6 +56,7 @@ class MethodReclassification(NamedTuple):
     rule_key: str | None = None
     quote: str | None = None
     pass_score: Decimal | None = None
+    standard_issuer: str | None = None
 
 
 def reclass_verdict_and_rule_key(
@@ -320,6 +321,7 @@ def lookup_method_reclassifications(
                     row.rule_key,
                     row.quote,
                     row.pass_score,
+                    row.standard_issuer,
                 )
     return found
 
