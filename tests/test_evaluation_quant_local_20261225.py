@@ -65,7 +65,6 @@ def _bid(
     raw: dict | None = None,
     method: str = "일반용역 적격심사",
     service_type: str = "GENERAL",
-    notice_date=None,
 ) -> BidAnnouncement:
     code, rgn_cd, name = _REGIONS[region]
     institution_code = f"INST-{code}"
@@ -92,7 +91,7 @@ def _bid(
         presmpt_prce=estimated_price,
         ntce_instt_nm=f"{name}청",
         dminstt_nm=f"{name}청",
-        bid_ntce_dt=notice_date or utcnow(),
+        bid_ntce_dt=utcnow(),
         raw_data={
             "prearngPrceDcsnMthdNm": "복수예가",
             "totPrdprcNum": "12",
@@ -257,13 +256,23 @@ def test_missing_grade_is_not_assumed(client, isolated_db, as_user):
     assert "경영상태" in payload["blocked_reason"]
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [
-        {"rgnLmtBidLocplcJdgmBssNm": "본사소재지"},
-        {"cmmnSpldmdMethdNm": "(없음)공동수급불허"},
-    ],
-)
+@pytest.mark.parametrize("basis", ["본사소재지", "전국", "지역제한 없음"])
+def test_location_basis_name_does_not_grant_region_points(client, isolated_db, as_user, basis):
+    as_user(10)
+    bid = _bid(
+        isolated_db,
+        "seoul",
+        estimated_price=300_000_000,
+        raw={"rgnLmtBidLocplcJdgmBssNm": basis},
+    )
+
+    payload = _recommend(client, bid, management_grade="BBB0", quant_items={"performance": 7})
+
+    assert payload["status"] == "blocked", payload
+    assert "지역업체 참여도" in payload["blocked_reason"]
+
+
+@pytest.mark.parametrize("raw", [{"cmmnSpldmdMethdNm": "(없음)공동수급불허"}])
 def test_region_points_are_automatic_only_when_notice_confirms(client, isolated_db, as_user, raw):
     as_user(10)
     bid = _bid(isolated_db, "seoul", estimated_price=300_000_000, raw=raw)
@@ -271,6 +280,91 @@ def test_region_points_are_automatic_only_when_notice_confirms(client, isolated_
     payload = _recommend(client, bid, management_grade="BBB0", quant_items={"performance": 7})
 
     assert payload["non_price_score"] == "30", payload
+
+
+@pytest.mark.parametrize(
+    ("region", "expected", "mentions_notice_clause"),
+    [("seoul", "30", False), ("incheon", "24.4", True)],
+)
+def test_consortium_ban_note_per_region(
+    client, isolated_db, as_user, region, expected, mentions_notice_clause
+):
+    as_user(10)
+    raw = {"cmmnSpldmdMethdNm": "(없음)공동수급불허"}
+    bid = _bid(isolated_db, region, estimated_price=300_000_000, raw=raw)
+
+    payload = _recommend(client, bid, management_grade="BBB0", quant_items={"performance": 7})
+
+    assert payload["non_price_score"] == expected, payload
+    notes = [
+        item["note"]
+        for band in payload["quant_score_table"]["bands"]
+        for item in band["items"]
+        if item["item_key"] == "regional_participation"
+    ]
+    assert notes
+    assert "공동수급 불허" in notes[0]
+    assert "지역제한 또는" not in notes[0]
+    assert ("합산한다는 명시" in notes[0]) is mentions_notice_clause
+
+
+# 인천 2억~5억 이행실적 12 + BBB0 14.4, 지역 0점, 가점 4.25 신청.
+# 484호(2025-12-24 전 공고)는 가산 한도가 지역을 포함한 30, 488호는 지역을 뺀 27입니다.
+@pytest.mark.parametrize(
+    ("notice_date", "expected"),
+    [("2025-06-01 10:00:00", "30"), ("2026-06-01 10:00:00", "27")],
+)
+def test_incheon_versions_differ_in_bonus_cap(client, isolated_db, as_user, notice_date, expected):
+    as_user(10)
+    bid = _bid(isolated_db, "incheon", estimated_price=300_000_000, raw={"bidNtceDt": notice_date})
+
+    payload = _recommend(
+        client,
+        bid,
+        management_grade="BBB0",
+        quant_items={"performance": 12, "regional_participation": 0, "reputation": 4.25},
+    )
+
+    assert Decimal(payload["non_price_score"]) == Decimal(expected), payload
+
+
+# 경기 2억~5억: 한도 27, 이행실적 10 + AAA 15 = 25 이므로 가점은 2 까지입니다.
+@pytest.mark.parametrize(("bonus", "expected"), [(1.9, "29.9"), (2, "30"), (2.1, "30")])
+def test_reputation_bonus_near_cap(client, isolated_db, as_user, bonus, expected):
+    as_user(10)
+    bid = _bid(isolated_db, "gg", estimated_price=300_000_000)
+
+    payload = _recommend(
+        client,
+        bid,
+        management_grade="AAA",
+        quant_items={"performance": 10, "regional_participation": 3, "reputation": bonus},
+    )
+
+    assert Decimal(payload["non_price_score"]) == Decimal(expected), payload
+
+
+@pytest.mark.parametrize(
+    ("region", "performance", "floor", "expected"),
+    [("gg", 12, -5, "25"), ("seoul", 7, -22, "8"), ("incheon", 12, -12, "17.4")],
+)
+def test_reputation_penalty_floor(
+    client, isolated_db, as_user, region, performance, floor, expected
+):
+    as_user(10)
+    bid = _bid(isolated_db, region, estimated_price=300_000_000)
+    items = {"performance": performance, "regional_participation": 3}
+
+    at_floor = _recommend(
+        client, bid, management_grade="BBB0", quant_items={**items, "reputation": floor}
+    )
+    below = _recommend(
+        client, bid, management_grade="BBB0", quant_items={**items, "reputation": floor - 0.1}
+    )
+
+    assert Decimal(at_floor["non_price_score"]) == Decimal(expected), at_floor
+    assert below["status"] == "blocked", below
+    assert "QUANT_" in below["blocked_reason"]
 
 
 def test_over_limit_input_is_rejected(client, isolated_db, as_user):

@@ -59,8 +59,16 @@ _SRC_SEOUL = f"{_SRC_DIR}/seoul/8cf449ed49f4_seoul_general_2024_08_12.hwp 별표
 _SRC_INCHEON_484 = f"{_SRC_DIR}/inan/c5240fea7895 별표 1, e121b4e457e7 별표 3 (예규 484호)"
 _SRC_INCHEON_488 = f"{_SRC_DIR}/inan/4ae4aff8b521 별표 1, c999ba0461f8 별표 3 (예규 488호)"
 
-_REGION_NOTE = "참여비율 40% 이상 3점, 25% 이상 2점, 10% 이상 1점, 그 미만 0점."
-_REGION_FIXED_NOTE = "지역제한 또는 공동수급 불허 공고라 3점을 자동 반영합니다."
+_REGION_NOTE = (
+    "참여비율 40% 이상 3점, 25% 이상 2점, 10% 이상 1점, 그 미만 0점. "
+    "지역제한 공고이면 공고를 확인해 3점을 입력하십시오."
+)
+_REGION_FIXED_NOTE = "공동수급 불허 공고라 3점을 자동 반영합니다."
+# 인천 별표 3 의 3.나: 배점한도를 합산한다는 내용을 입찰공고에 명시해야 합니다.
+_INCHEON_REGION_FIXED_NOTE = (
+    f"{_REGION_FIXED_NOTE} 공고에 지역업체 배점한도를 수행능력에 합산한다는 명시가 있는지 "
+    "확인하십시오."
+)
 
 LOWEST_GRADE_LABEL = "없음(미제출)"
 NO_GRADE_LABEL = "없음"
@@ -83,6 +91,7 @@ class LocalQuantScoreTable(QuantScoreTable):
     """시·도 배점표. 지역별 등급표와 신인도 가산 한도 산정 범위를 함께 갖습니다."""
 
     grades: tuple[LocalCreditGrade, ...] = ()
+    region_fixed_note: str = _REGION_FIXED_NOTE
     # True 면 지역업체 참여도가 수행능력 배점한도 안에 있어 신인도 가산 한도에 함께 들어갑니다.
     ability_includes_region: bool = False
 
@@ -172,6 +181,7 @@ def _table(
     penalty: str,
     grades: tuple[LocalCreditGrade, ...],
     ability_includes_region: bool,
+    region_fixed_note: str = _REGION_FIXED_NOTE,
 ) -> LocalQuantScoreTable:
     """구간 순서(2억 미만부터)의 값으로 배점표를 만듭니다. 2억 미만은 이행실적·지역 항목이 없습니다."""
     bands = []
@@ -252,6 +262,7 @@ def _table(
         is_institution=True,
         grades=grades,
         ability_includes_region=ability_includes_region,
+        region_fixed_note=region_fixed_note,
     )
 
 
@@ -285,6 +296,7 @@ def _incheon(source: str, *, ability_includes_region: bool) -> LocalQuantScoreTa
         penalty="-12",
         grades=_INCHEON_GRADES,
         ability_includes_region=ability_includes_region,
+        region_fixed_note=_INCHEON_REGION_FIXED_NOTE,
     )
 
 
@@ -329,10 +341,11 @@ def find_local_credit_grade(
 
 
 def region_points_automatic(raw_data: dict[str, Any]) -> bool:
-    """공고 원자료로 지역제한이나 공동수급 불허가 확인되면 True 입니다."""
-    region_basis = str(raw_data.get("rgnLmtBidLocplcJdgmBssNm") or "").strip()
-    consortium = str(raw_data.get("cmmnSpldmdMethdNm") or "")
-    return bool(region_basis) or "공동수급불허" in consortium
+    """공고 원자료로 공동수급 불허가 확인되면 True 입니다.
+
+    지역제한 여부는 원자료로 확정할 수 없어 사용자에게 묻습니다.
+    """
+    return "공동수급불허" in str(raw_data.get("cmmnSpldmdMethdNm") or "")
 
 
 def apply_notice_facts(
@@ -347,7 +360,7 @@ def apply_notice_facts(
             replace(
                 band,
                 items=tuple(
-                    replace(item, limit_kind=QUANT_LIMIT_KIND_FIXED, note=_REGION_FIXED_NOTE)
+                    replace(item, limit_kind=QUANT_LIMIT_KIND_FIXED, note=table.region_fixed_note)
                     if item.item_key == QUANT_ITEM_REGION
                     else item
                     for item in band.items
