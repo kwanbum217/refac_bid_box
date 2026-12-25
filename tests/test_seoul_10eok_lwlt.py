@@ -347,8 +347,12 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 다이제스트는 직전 값(47bec1…)과 같습니다.
 # 2026-12-12 경상남도 생활폐기물 수집·운반대행 별표 1 과 충청남도 판 E 시설분야
 # 별표 1 을 추가하며 재생성했습니다. 추가분을 뺀 다이제스트는 직전 값(faf76f…)과 같습니다.
+# 2026-12-25 SERVC_LOCAL_JEONNAM_20230302_ATTACH_1_1_4 의 통과점수와 하한율을 예규 제1075호
+# 제7조 ① 단서(시설분야는 추정가격과 무관하게 95점)대로 고쳐
+# 8969ff87… -> 4119407a… 로 갱신했습니다. 이 규칙도 뺀 다이제스트는 main 과 브랜치가
+# a3a4084f… 로 같습니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "8969ff87d206224fd74053f3b44aec784702bf8dd4afde8a85c408b02f39b108"
+    "4119407aea1ad1067f7d650187436bf83eee2e06ebf646c5abf8ac2fffa5b1fa"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"

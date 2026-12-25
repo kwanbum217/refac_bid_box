@@ -1,27 +1,49 @@
-"""경기·서울·인천 시·도 일반용역·단순노무 적격심사의 정량평가 배점표.
+"""시·도 일반용역·단순노무 적격심사의 정량평가 배점표와 공통 조회.
 
-값의 근거는 각 표의 source 에 적은 원문 파일(data/sources/qualification/files)입니다.
+경기·서울·인천 표를 직접 두고 다른 지역은 지역 모듈에서 합칩니다. 값의 근거는 각 표의 source 에 적은 원문 파일(data/sources/qualification/files)입니다.
 조달청 별표 10·11 의 등급 점수와 신인도 항목은 쓰지 않습니다.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from decimal import Decimal
+from dataclasses import replace
 from typing import Any
 
+from src.app.services.evaluation_quant_local_east import REGION_TABLES as _EAST_REGION_TABLES
+from src.app.services.evaluation_quant_local_jbgj import REGION_TABLES as _JBGJ_REGION_TABLES
+from src.app.services.evaluation_quant_local_jejucb import REGION_TABLES as _JEJUCB_REGION_TABLES
+from src.app.services.evaluation_quant_local_jnjngj import REGION_TABLES as _JNJNGJ_REGION_TABLES
+from src.app.services.evaluation_quant_local_mid import REGION_TABLES as _MID_REGION_TABLES
+from src.app.services.evaluation_quant_local_south import REGION_TABLES as _SOUTH_REGION_TABLES
+from src.app.services.evaluation_quant_local_ulsgn import REGION_TABLES as _ULSGN_REGION_TABLES
 from src.app.services.evaluation_rules import (
+    LOCAL_BAND_KEYS,
+    LOCAL_GRADE_B,
+    LOCAL_GRADE_BB,
+    LOCAL_GRADE_CCC,
+    LOCAL_GRADE_UPPER_A,
+    LOCAL_LOWEST_GRADE_LABEL,
+    LOCAL_NO_GRADE_LABEL,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
+    QUANT_ITEM_REGION,
     QUANT_ITEM_REPUTATION,
     QUANT_LIMIT_KIND_CREDIT_GRADE,
+    QUANT_LIMIT_KIND_FIXED,
     QUANT_LIMIT_KIND_PRICE,
     QUANT_LIMIT_KIND_REPUTATION,
     QUANT_LIMIT_KIND_SCORE,
-    QuantScoreBand,
+    LocalCreditGrade,
+    LocalQuantScoreTable,
     QuantScoreItem,
-    QuantScoreTable,
+    local_quant_bands,
+)
+from src.app.services.evaluation_rules import (
+    local_credit_grade as _grade,
+)
+from src.app.services.evaluation_rules import (
+    local_quant_item as _item,
 )
 from src.app.services.evaluation_rules_core import (
     LOCAL_QUANT_GG_GENERAL,
@@ -32,22 +54,6 @@ from src.app.services.evaluation_rules_core import (
 )
 from src.app.services.evaluation_rules_local import LOCAL_QUANT_TABLE_KEY_BY_RULE_ID
 
-QUANT_ITEM_REGION = "regional_participation"
-QUANT_LIMIT_KIND_FIXED = "fixed"
-
-_BAND_KEYS = ("under_200m", "200m_500m", "500m_1b", "over_1b")
-_BAND_LABELS = (
-    "추정가격 2억원 미만",
-    "추정가격 2억원 이상 5억원 미만",
-    "추정가격 5억원 이상 10억원 미만",
-    "추정가격 10억원 이상",
-)
-_BAND_UPPER: tuple[Decimal | None, ...] = (
-    Decimal("200000000"),
-    Decimal("500000000"),
-    Decimal("1000000000"),
-    None,
-)
 _PRICE_LIMITS = ("90", "70", "50", "30")
 
 _SRC_DIR = "data/sources/qualification/files"
@@ -63,7 +69,6 @@ _REGION_NOTE = (
     "참여비율 40% 이상 3점, 25% 이상 2점, 10% 이상 1점, 그 미만 0점. "
     "지역제한 공고이면 공고를 확인해 3점을 입력하십시오."
 )
-_REGION_FIXED_NOTE = "공동수급 불허 공고라 3점을 자동 반영합니다."
 # 인천 별표 3 의 3.나 는 합산 평가를 입찰공고에 명시하도록 해, 공동수급 불허만으로는
 # 합산 여부를 알 수 없습니다.
 _INCHEON_REGION_NOTE = (
@@ -71,105 +76,46 @@ _INCHEON_REGION_NOTE = (
     "40% 이상 3점, 25% 이상 2점, 10% 이상 1점, 그 미만 0점을 입력하십시오."
 )
 
-LOWEST_GRADE_LABEL = "없음(미제출)"
-NO_GRADE_LABEL = "없음"
-
-
-@dataclass(frozen=True)
-class LocalCreditGrade:
-    """신용평가등급 한 줄. 점수는 구간 순서(2억 미만부터 10억 이상)입니다."""
-
-    grade_group: str
-    grade_codes: tuple[str, ...]
-    scores: tuple[Decimal, Decimal, Decimal, Decimal]
-
-    def score_for(self, band_key: str) -> Decimal:
-        return self.scores[_BAND_KEYS.index(band_key)]
-
-
-@dataclass(frozen=True)
-class LocalQuantScoreTable(QuantScoreTable):
-    """시·도 배점표. 지역별 등급표와 신인도 가산 한도 산정 범위를 함께 갖습니다."""
-
-    grades: tuple[LocalCreditGrade, ...] = ()
-    # True 면 공동수급 불허 공고의 지역업체 3점을 자동 반영합니다.
-    region_auto: bool = True
-    # True 면 지역업체 참여도가 수행능력 배점한도 안에 있어 신인도 가산 한도에 함께 들어갑니다.
-    ability_includes_region: bool = False
-
-
-def _grade(group: str, codes: tuple[str, ...], *scores: str) -> LocalCreditGrade:
-    under_200m, to_500m, to_1b, over_1b = (Decimal(value) for value in scores)
-    return LocalCreditGrade(group, codes, (under_200m, to_500m, to_1b, over_1b))
-
-
-_UPPER_A = ("AAA", "AA+", "AA0", "AA-", "A+", "A0", "A-")
-_BB = ("BB+", "BB0", "BB")
-_B = ("B+", "B0", "B", "B-")
-_CCC = ("CCC+", "CCC", "CCC-", "CC", "C", "D")
-
 # 점수 열은 2억 미만, 2억~5억, 5억~10억, 10억 이상 순서입니다.
 # 서류를 내지 않으면 최저등급입니다(경기 지침 제6조 2항, 인천 별표 5).
 _GG_GRADES = (
-    _grade("AAA~BBB0", (*_UPPER_A, "BBB+", "BBB0", "BBB"), "10", "15", "20", "30"),
+    _grade("AAA~BBB0", (*LOCAL_GRADE_UPPER_A, "BBB+", "BBB0", "BBB"), "10", "15", "20", "30"),
     _grade("BBB-", ("BBB-",), "10", "15", "20", "29.5"),
-    _grade("BB+~BB0", _BB, "10", "14.5", "19.5", "29"),
+    _grade("BB+~BB0", LOCAL_GRADE_BB, "10", "14.5", "19.5", "29"),
     _grade("BB-", ("BB-",), "9", "14", "19", "28"),
-    _grade("B+~B-", _B, "8", "13", "18", "27"),
-    _grade("CCC+이하", _CCC, "6", "10", "15", "24"),
-    _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), "6", "10", "15", "24"),
+    _grade("B+~B-", LOCAL_GRADE_B, "8", "13", "18", "27"),
+    _grade("CCC+이하", LOCAL_GRADE_CCC, "6", "10", "15", "24"),
+    _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), "6", "10", "15", "24"),
 )
 
 # 서울은 신용평가등급이 없으면 0점입니다(별표 1 등급표 '없음' 행).
 _SEOUL_GRADES = (
-    _grade("AAA~BBB-", (*_UPPER_A, "BBB+", "BBB0", "BBB", "BBB-"), "10", "20", "30", "30"),
-    _grade("BB+~BB0", _BB, "9.8", "19.6", "29.4", "29.4"),
+    _grade(
+        "AAA~BBB-", (*LOCAL_GRADE_UPPER_A, "BBB+", "BBB0", "BBB", "BBB-"), "10", "20", "30", "30"
+    ),
+    _grade("BB+~BB0", LOCAL_GRADE_BB, "9.8", "19.6", "29.4", "29.4"),
     _grade("BB-", ("BB-",), "9.6", "19.2", "28.8", "28.8"),
-    _grade("B+~B-", _B, "9.4", "18.8", "28.2", "28.2"),
-    _grade("CCC+이하", _CCC, "6", "16", "24", "24"),
-    _grade(NO_GRADE_LABEL, (), "0", "0", "0", "0"),
+    _grade("B+~B-", LOCAL_GRADE_B, "9.4", "18.8", "28.2", "28.2"),
+    _grade("CCC+이하", LOCAL_GRADE_CCC, "6", "16", "24", "24"),
+    _grade(LOCAL_NO_GRADE_LABEL, (), "0", "0", "0", "0"),
 )
 
 _INCHEON_GRADES = (
-    _grade("AAA~A-", _UPPER_A, "10", "15", "20", "30"),
+    _grade("AAA~A-", LOCAL_GRADE_UPPER_A, "10", "15", "20", "30"),
     _grade("BBB+", ("BBB+",), "9.7", "14.7", "19.7", "29.7"),
     _grade("BBB0", ("BBB0", "BBB"), "9.4", "14.4", "19.4", "29.5"),
     _grade("BBB-", ("BBB-",), "9.1", "14.1", "19.1", "29.3"),
-    _grade("BB+~BB0", _BB, "8.8", "13.8", "18.8", "29"),
+    _grade("BB+~BB0", LOCAL_GRADE_BB, "8.8", "13.8", "18.8", "29"),
     _grade("BB-", ("BB-",), "8.5", "13.5", "18.5", "28.5"),
-    _grade("B+~B-", _B, "8.2", "13.2", "18.2", "28"),
-    _grade("CCC+이하", _CCC, "5", "10", "15", "25"),
-    _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), "5", "10", "15", "25"),
+    _grade("B+~B-", LOCAL_GRADE_B, "8.2", "13.2", "18.2", "28"),
+    _grade("CCC+이하", LOCAL_GRADE_CCC, "5", "10", "15", "25"),
+    _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), "5", "10", "15", "25"),
 )
 
 # 이행실적 비율 100% 이상, 75%, 50%, 25%, 0% 이상 순서의 점수입니다.
 _LADDER_37 = "37/33/29/25/21"
 _LADDER_27 = "27/24/21/18/15"
 _LADDER_12 = "12/11/10/9/8"
-
-
-def _item(
-    key: str,
-    name: str,
-    limit: str,
-    *,
-    kind: str,
-    source: str,
-    section: str = "해당용역 수행능력",
-    limit_min: str | None = "0",
-    note: str | None = None,
-) -> QuantScoreItem:
-    return QuantScoreItem(
-        section_no="I" if section == "해당용역 수행능력" else "II",
-        section_name=section,
-        item_key=key,
-        item_name=name,
-        limit=Decimal(limit),
-        limit_kind=kind,
-        source=source,
-        limit_min=Decimal(limit_min) if limit_min is not None else None,
-        note=note,
-    )
 
 
 def _table(
@@ -186,8 +132,8 @@ def _table(
     region_auto: bool = True,
 ) -> LocalQuantScoreTable:
     """구간 순서(2억 미만부터)의 값으로 배점표를 만듭니다. 2억 미만은 이행실적·지역 항목이 없습니다."""
-    bands = []
-    for index, band_key in enumerate(_BAND_KEYS):
+    items_by_band = []
+    for index in range(len(LOCAL_BAND_KEYS)):
         items: list[QuantScoreItem] = []
         perf = performance[index]
         if perf is not None:
@@ -247,20 +193,12 @@ def _table(
                 limit_min=None,
             )
         )
-        bands.append(
-            QuantScoreBand(
-                band_key=band_key,
-                band_label=_BAND_LABELS[index],
-                items=tuple(items),
-                total_limit=Decimal("100"),
-                upper_bound=_BAND_UPPER[index],
-            )
-        )
+        items_by_band.append(tuple(items))
     return LocalQuantScoreTable(
         attachment=attachment,
         table_name=table_name,
         source=source,
-        bands=tuple(bands),
+        bands=local_quant_bands(tuple(items_by_band)),
         is_institution=True,
         grades=grades,
         ability_includes_region=ability_includes_region,
@@ -324,9 +262,36 @@ _TABLES_BY_KEY: dict[str, LocalQuantScoreTable] = {
     LOCAL_QUANT_INCHEON_488: _incheon(_SRC_INCHEON_488, ability_includes_region=False),
 }
 
-LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = {
-    rule_id: _TABLES_BY_KEY[key] for rule_id, key in LOCAL_QUANT_TABLE_KEY_BY_RULE_ID.items()
-}
+
+def merge_region_tables(
+    *tables: dict[str, LocalQuantScoreTable],
+) -> dict[str, LocalQuantScoreTable]:
+    """지역 모듈의 배점표를 합칩니다. 같은 규칙 ID 가 두 번 나오면 오류입니다."""
+    merged: dict[str, LocalQuantScoreTable] = {}
+    for part in tables:
+        duplicated = merged.keys() & part.keys()
+        if duplicated:
+            raise ValueError(f"시·도 배점표 규칙 ID 중복: {', '.join(sorted(duplicated))}")
+        merged.update(part)
+    return merged
+
+
+# 지역 모듈을 추가할 때는 위 import 와 이 목록에 REGION_TABLES 를 더합니다. 지역 모듈은
+# 순환 임포트를 피하도록 이 모듈이 아니라 evaluation_rules 에서 자료형을 가져옵니다.
+_REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
+    _EAST_REGION_TABLES,
+    _SOUTH_REGION_TABLES,
+    _MID_REGION_TABLES,
+    _JEJUCB_REGION_TABLES,
+    _JBGJ_REGION_TABLES,
+    _ULSGN_REGION_TABLES,
+    _JNJNGJ_REGION_TABLES,
+)
+
+LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = merge_region_tables(
+    {rule_id: _TABLES_BY_KEY[key] for rule_id, key in LOCAL_QUANT_TABLE_KEY_BY_RULE_ID.items()},
+    *_REGION_TABLE_SETS,
+)
 
 
 def find_local_credit_grade(
@@ -353,7 +318,7 @@ def region_points_automatic(raw_data: dict[str, Any]) -> bool:
 def apply_notice_facts(
     table: LocalQuantScoreTable, raw_data: dict[str, Any]
 ) -> LocalQuantScoreTable:
-    """지역 3점이 자동인 공고는 지역 항목을 고정값으로 바꾼 배점표를 돌려줍니다."""
+    """지역업체 배점이 자동인 공고는 지역 항목을 고정값으로 바꾼 배점표를 돌려줍니다."""
     if not table.region_auto or not region_points_automatic(raw_data):
         return table
     return replace(
@@ -362,7 +327,11 @@ def apply_notice_facts(
             replace(
                 band,
                 items=tuple(
-                    replace(item, limit_kind=QUANT_LIMIT_KIND_FIXED, note=_REGION_FIXED_NOTE)
+                    replace(
+                        item,
+                        limit_kind=QUANT_LIMIT_KIND_FIXED,
+                        note=f"공동수급 불허 공고라 {item.limit}점을 자동 반영합니다.",
+                    )
                     if item.item_key == QUANT_ITEM_REGION
                     else item
                     for item in band.items
