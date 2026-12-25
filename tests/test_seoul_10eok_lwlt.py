@@ -351,8 +351,11 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 제7조 ① 단서(시설분야는 추정가격과 무관하게 95점)대로 고쳐
 # 8969ff87… -> 4119407a… 로 갱신했습니다. 이 규칙도 뺀 다이제스트는 main 과 브랜치가
 # a3a4084f… 로 같습니다.
+# 2026-12-26 울산 생활폐기물(ULSAN ATTACH_1_1)과 경북 1568호 일반용역·폐기물(GB_20241212
+# ATTACH_01·05)을 원문대로 고쳐 4119407a… -> 454ed355… 로 갱신했습니다. main 과 규칙별로
+# 비교해 달라진 규칙은 이 3개뿐입니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "4119407aea1ad1067f7d650187436bf83eee2e06ebf646c5abf8ac2fffa5b1fa"
+    "454ed355bca51410643af6a9724da6dff1228c031f087a418021125fb3b0ade3"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"
