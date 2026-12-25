@@ -5,7 +5,7 @@
   "rule_version": "r28-20261226",
   "base_version": "r27-20261226",
   "branch": "kwanbum217/judge-r28-1226",
-  "commit": "c7698894b0b7b4be067df6a68e81e90ea00392b8",
+  "commit": "6c19d7b8b65d04c69323547d45250061cffbf3fd",
   "baseline_snapshot_hash": "7f856a7bb4996072ae4388029d90ac3efef5db9fef16ceac4aebc384d231a57d",
   "gold_files": [
     {
@@ -70,6 +70,6 @@
       }
     }
   },
-  "candidate_tree": "b857a4fbd00ffe86393a982199e2227a15c866c8",
+  "candidate_tree": "0bae6baf5eabc230740b36de7f2068efdf8740e9",
   "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
