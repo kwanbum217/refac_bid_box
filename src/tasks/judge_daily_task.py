@@ -96,9 +96,9 @@ async def _run_key_shadow_step(result: dict[str, Any]) -> None:
     if not key_shadow.enabled():
         result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "disabled"}
         return
-    if result.get("status") == "error":
-        # 판정과 커버리지 기록이 끝나지 않은 회차에는 시험 단계를 붙이지 않습니다.
-        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "skipped", "reason": "daily_failed"}
+    if "key_coverage" not in result and "key_coverage_error" not in result:
+        # 판정과 커버리지 기록까지 끝난 회차에만 시험 단계를 붙입니다.
+        result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "skipped", "reason": "daily_incomplete"}
         return
     timeout = key_shadow.timeout_setting()
     try:

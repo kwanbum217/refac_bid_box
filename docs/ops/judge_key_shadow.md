@@ -271,7 +271,7 @@ uv run pytest tests/test_judge_key_shadow_20261224.py -q
 | `test_voter_prompt_has_no_answer_field` | 프롬프트에 정답 없음 |
 | `test_daily_step_runs_by_default_and_can_be_turned_off` | 기본 활성·끄기 스위치, 판정 결과 불변 |
 | `test_daily_step_absorbs_shadow_failure` | 시험 단계 실패가 판정을 깨지 않음 |
-| `test_daily_step_is_skipped_when_daily_run_failed` | 판정 실패 회차에는 실행하지 않음 |
+| `test_daily_step_needs_a_finished_judge_and_coverage_run` | 판정·커버리지 기록이 끝난 회차에만 실행 |
 | `test_after_daily_marks_state_when_disabled` | 비활성 시 즉시 종료 |
 | `test_shadow_switches_are_settings_fields` | 스위치가 `Settings` 필드, 중복 AI 는 한 표 |
 | `test_prod_compose_keeps_shadow_off_and_key_on_worker_only` | 운영 compose 기본 꺼짐, 키는 worker 만 |

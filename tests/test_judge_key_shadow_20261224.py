@@ -476,13 +476,13 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
         return {"status": "ok", "processed": 1}
 
     monkeypatch.setattr(judge_key_shadow, "run_after_daily", fake_run)
-    result: dict[str, Any] = {"status": "success"}
+    result: dict[str, Any] = {"status": "success", "key_coverage": {}}
     asyncio.run(_run_key_shadow_step(result))
     assert result["key_shadow"] == {"status": "ok", "processed": 1}
     assert result["status"] == "success"
 
     monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
-    off: dict[str, Any] = {"status": "success"}
+    off: dict[str, Any] = {"status": "success", "key_coverage": {}}
     asyncio.run(_run_key_shadow_step(off))
     assert off["key_shadow"] == {"status": "disabled"}
 
@@ -501,7 +501,7 @@ def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(judge_key_shadow, "run_after_daily", exploding)
 
-    result: dict[str, Any] = {"status": "success", "judged": 3}
+    result: dict[str, Any] = {"status": "success", "judged": 3, "key_coverage": {}}
     asyncio.run(_run_key_shadow_step(result))
 
     assert result["status"] == "success"
@@ -510,7 +510,7 @@ def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
     assert "shadow" not in json.dumps(result).lower().replace("key_shadow", "")
 
 
-def test_daily_step_is_skipped_when_daily_run_failed(monkeypatch: Any) -> None:
+def test_daily_step_needs_a_finished_judge_and_coverage_run(monkeypatch: Any) -> None:
     import asyncio
 
     from src.app.core.config import settings
@@ -525,11 +525,18 @@ def test_daily_step_is_skipped_when_daily_run_failed(monkeypatch: Any) -> None:
         return {"status": "ok"}
 
     monkeypatch.setattr(judge_key_shadow, "run_after_daily", fake_run)
-    result: dict[str, Any] = {"status": "error"}
-    asyncio.run(_run_key_shadow_step(result))
-
+    # 커버리지 기록이 없는 결과(실행 실패, 시험의 가짜 판정 결과)로는 들어가지 않습니다.
+    for status in ("error", "failed", "success"):
+        result: dict[str, Any] = {"status": status}
+        asyncio.run(_run_key_shadow_step(result))
+        assert result["key_shadow"] == {"status": "skipped", "reason": "daily_incomplete"}
     assert calls == []
-    assert result["key_shadow"] == {"status": "skipped", "reason": "daily_failed"}
+
+    # 커버리지 기록이 실패로 끝난 회차도 그 단계까지는 마친 것입니다.
+    finished: dict[str, Any] = {"status": "success", "key_coverage_error": {}}
+    asyncio.run(_run_key_shadow_step(finished))
+    assert finished["key_shadow"] == {"status": "ok"}
+    assert len(calls) == 1
 
 
 def test_after_daily_marks_state_when_disabled(monkeypatch: Any) -> None:
