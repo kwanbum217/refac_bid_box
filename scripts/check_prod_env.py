@@ -19,7 +19,7 @@ import os
 import platform
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -127,7 +127,11 @@ def check_dev_defaults(values: dict[str, str], findings: list[str]) -> None:
 def check_secret_files(values: dict[str, str], project_root: Path, findings: list[str]) -> None:
     tls_cert_dir = values.get("TLS_CERT_DIR")
     if tls_cert_dir:
-        if not tls_cert_dir.startswith(("/", "./", "../")):
+        is_path = (
+            tls_cert_dir.startswith(("/", "./", "../"))
+            or PureWindowsPath(tls_cert_dir).is_absolute()
+        )
+        if not is_path:
             findings.append(
                 "TLS_CERT_DIR 은 / 또는 ./ 로 시작해야 합니다(아니면 볼륨 이름으로 해석됨)"
             )

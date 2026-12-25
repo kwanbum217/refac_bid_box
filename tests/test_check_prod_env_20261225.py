@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "check_prod_env.py"
 ENV_EXAMPLE = REPO_ROOT / ".env.prod.example"
@@ -316,6 +318,18 @@ def test_인증서_폴더가_볼륨_이름처럼_보이면_실패(tmp_path: Path
     findings = _run_checks(
         tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": "deploy/certs"}, monkeypatch
     )
+    assert any("TLS_CERT_DIR" in finding and "볼륨" in finding for finding in findings)
+
+
+@pytest.mark.parametrize("cert_dir", ["C:\\certs", "C:/certs"])
+def test_윈도우_절대_경로는_볼륨_이름으로_보지_않는다(tmp_path: Path, monkeypatch, cert_dir):
+    findings = _run_checks(tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": cert_dir}, monkeypatch)
+    assert not any("볼륨" in finding for finding in findings)
+
+
+@pytest.mark.parametrize("cert_dir", ["certs", "C:certs"])
+def test_이름이나_드라이브만_있는_값은_거부한다(tmp_path: Path, monkeypatch, cert_dir):
+    findings = _run_checks(tmp_path, {**REQUIRED_DUMMY, "TLS_CERT_DIR": cert_dir}, monkeypatch)
     assert any("TLS_CERT_DIR" in finding and "볼륨" in finding for finding in findings)
 
 
