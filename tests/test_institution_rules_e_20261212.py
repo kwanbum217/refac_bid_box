@@ -191,6 +191,7 @@ def test_registered_band_values_match_investigation_table() -> None:
     assert _band_values(_rule(DTC_GENERAL)) == [
         ("70", "60", "0.88", "85", "87.745", "0.8825", "55"),
         ("60", "60", "0.88", "85", "87.745", "0.8825", "45"),
+        ("30", "1", "0.88", "85", "72.995", "0.8801", "30"),
     ]
     assert _rule(ANSAN_GENERAL).effective_date == "2024-02-06"
     assert _band_values(_rule(ANSAN_GENERAL)) == [

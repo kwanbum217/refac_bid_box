@@ -223,7 +223,7 @@ def test_formula_values_match_original_sources() -> None:
     }
     expected = {
         "SERVC_INST_ANSAN_20240206_GENERAL": ("0.88", "85", {"50", "80"}, {"2", "5"}),
-        "SERVC_INST_DTC_20241025_GENERAL": ("0.88", "85", {"60", "70"}, {"60"}),
+        "SERVC_INST_DTC_20241025_GENERAL": ("0.88", "85", {"30", "60", "70"}, {"60", "1"}),
         "SERVC_INST_IIAFM_20250901_FACILITY": ("0.91", "85", {"60", "70"}, {"5"}),
         "SERVC_INST_WOOMYEONSAN_20260113_FACILITY": ("0.88", "90", {"60"}, {"4"}),
         "SERVC_INST_SH_20260220_SECURITY": ("0.88", "95", {"50"}, {"20"}),
