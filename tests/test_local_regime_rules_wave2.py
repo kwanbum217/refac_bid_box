@@ -645,6 +645,16 @@ def test_existing_36_local_rules_unchanged() -> None:
     assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == EXISTING_RULES_DIGEST
 
 
+@pytest.mark.parametrize("price", ["999999999", "1000000000", "2999999999", "3000000000"])
+def test_jeonnam_facility_pass_score_and_lwlt_ignore_price(price: str) -> None:
+    """전남 예규 제1075호 제7조 1항 단서: 시설분야용역은 추정가격과 무관하게 95점, 87.745."""
+    rule = _rule("SERVC_LOCAL_JEONNAM_20230302_ATTACH_1_1_4")
+    result = resolve_score_params(rule, Decimal(price), None, None)
+    assert result.pass_threshold == Decimal("95")
+    assert result.price_band_index is not None
+    assert rule.price_bands[result.price_band_index].lwlt_rate == Decimal("87.745")
+
+
 # --------------------------------------------------------------------------- #
 # 6. 실제 평가 API 끝단 검증 (mock 없이 TestClient)
 # --------------------------------------------------------------------------- #

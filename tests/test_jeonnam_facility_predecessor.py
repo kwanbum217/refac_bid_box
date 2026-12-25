@@ -16,6 +16,7 @@ from src.app.services.evaluation_rules import (
     BLOCK_CODE_RULE_REGIME_MISMATCH,
     RULE_SCOPE_REGION,
     resolve_evaluation_rule_from_raw_data,
+    resolve_score_params,
 )
 
 NEW_FACILITY_ID = "SERVC_LOCAL_JEONNAM_20230302_ATTACH_1_1_4"
@@ -54,6 +55,30 @@ def test_mokpo_facility_5eok_plus_uses_jeonnam_predecessor() -> None:
     assert result.rule is not None
     assert result.rule.rule_id == NEW_FACILITY_ID
     assert result.is_blocked is False
+
+
+def test_10eok_facility_notice_requires_95_points_and_87_745() -> None:
+    """공고 R25BK01230336 의 공고문은 낙찰하한율 87.745 와 95점을 명시한다."""
+    raw = _raw(
+        "전남광주통합특별시 목포시",
+        "2026-03-20 10:00:00",
+        "적격심사제-" + FACILITY_METHOD_5EOK_PLUS,
+        "1199498182",
+    )
+    result = resolve_evaluation_rule_from_raw_data(
+        "Servc",
+        raw,
+        institution_regime="LOCAL",
+        region_code="12",
+        region_name="전남광주통합특별시",
+        estimated_price=Decimal("1199498182"),
+    )
+    assert result.rule is not None
+    assert result.rule.rule_id == NEW_FACILITY_ID
+    params = resolve_score_params(result.rule, Decimal("1199498182"), None, None)
+    assert params.pass_threshold == Decimal("95")
+    assert params.price_band_index is not None
+    assert result.rule.price_bands[params.price_band_index].lwlt_rate == Decimal("87.745")
 
 
 def test_yeosu_edu_facility_under_5eok_uses_jeonnam_predecessor() -> None:
