@@ -23,9 +23,11 @@ _BAN = {"cmmnSpldmdMethdNm": "(없음)공동수급불허"}
 _PRICES = (100_000_000, 300_000_000, 700_000_000, 1_200_000_000)
 
 _REGIONS = {
+    "12": "전남광주통합특별시",
     "26": "부산광역시",
     "29": "광주광역시",
     "30": "대전광역시",
+    "31": "울산광역시",
     "36": "세종특별자치시",
     "43": "충청북도",
     "44": "충청남도",
@@ -55,6 +57,10 @@ _CASES = {
     "SERVC_LOCAL_JEONBUK_20240118_ATTACH_01": ("52", "GENERAL", "2026-06-01"),
     "SERVC_LOCAL_JEONBUK_20240118_SIMPLE_LABOR": ("52", "SIMPLE_LABOR", "2026-06-01"),
     "SERVC_LOCAL_GWANGJU_20221115_ATTACH_1_1": ("29", "SIMPLE_LABOR", "2026-06-01"),
+    "SERVC_LOCAL_ULSAN_20220810_ATTACH_01": ("31", "GENERAL", "2026-06-01"),
+    "SERVC_LOCAL_ULSAN_20220810_SIMPLE_LABOR": ("31", "SIMPLE_LABOR", "2026-06-01"),
+    "SERVC_LOCAL_GN_20230130_ATTACH_01": ("48", "BUILDING_MANAGEMENT", "2026-06-01"),
+    "SERVC_LOCAL_JNGJ_20260716_ATTACH_01": ("12", "FACILITY", "2026-08-01"),
 }
 
 # 공동수급 불허 공고에서 자동 반영하는 지역업체 점수. 없는 규칙은 직접 입력합니다.
@@ -64,6 +70,8 @@ _AUTO_REGION = {
     "GANGWON_20230611_SIMPLE": "3",
     "CHUNGNAM": "3",
     "CB_": "5",
+    "ULSAN": "5",
+    "JNGJ": "4",
 }
 
 
@@ -282,3 +290,51 @@ def test_reputation_bonus_stays_within_ability_limit(
 
     assert payload.get("non_price_score") is not None, payload
     assert Decimal(payload["non_price_score"]) == Decimal(expected), payload
+
+
+def test_cheongsa_labor_plan_is_added_and_region_is_entered(client, isolated_db, as_user):
+    as_user(10)
+    bid = _bid(isolated_db, "SERVC_LOCAL_GN_20230130_ATTACH_01", 700_000_000, raw=_BAN)
+    entered, items, grade, expected = _full_inputs(client, bid)
+
+    assert items["regional_participation"]["limit_kind"] == "score"
+    assert items["labor_plan"]["limit"] == "2"
+    with_labor = _recommend(client, bid, quant_items=entered, management_grade=grade)
+    zero = _recommend(client, bid, quant_items={**entered, "labor_plan": 0}, management_grade=grade)
+    assert Decimal(with_labor["non_price_score"]) == Decimal(expected), with_labor
+    assert Decimal(with_labor["non_price_score"]) - Decimal(zero["non_price_score"]) == 2
+    del entered["labor_plan"]
+    blocked = _recommend(client, bid, quant_items=entered, management_grade=grade)
+    assert blocked["status"] == "blocked", blocked
+    assert items["labor_plan"]["item_name"] in blocked["blocked_reason"]
+
+
+@pytest.mark.parametrize(
+    "rule_id",
+    ["SERVC_LOCAL_ULSAN_20220810_ATTACH_01", "SERVC_LOCAL_ULSAN_20220810_SIMPLE_LABOR"],
+)
+def test_ulsan_under_200m_has_no_region_item(client, isolated_db, as_user, rule_id):
+    as_user(10)
+    bid = _bid(isolated_db, rule_id, 100_000_000, raw=_BAN)
+
+    payload = _recommend(client, bid)
+
+    assert payload.get("quant_score_table"), payload
+    assert "regional_participation" not in _active_items(payload)
+
+
+def test_jeonnam_predecessor_keeps_manual_total(client, isolated_db, as_user, monkeypatch):
+    as_user(10)
+    rule_id = "SERVC_LOCAL_JEONNAM_20230302_ATTACH_1_1_4"
+    monkeypatch.setitem(_REGIONS, "46", "전라남도")
+    monkeypatch.setitem(_CASES, rule_id, ("46", "FACILITY", "2026-06-01"))
+    bid = _bid(isolated_db, rule_id, 700_000_000)
+
+    payload = _recommend(client, bid, manual_non_price_score=40)
+
+    assert payload["rule_id"] == rule_id, payload
+    assert payload["non_price_score"] == "40"
+    assert payload["quant_score_table"] is None
+    assert payload.get("local_quant_input_table") is None
+    assert Decimal(str(payload["pass_threshold"])) == 95, payload
+    assert Decimal(str(payload["lower_bound_rate"])) == Decimal("87.745"), payload

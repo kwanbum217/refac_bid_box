@@ -11,23 +11,21 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.app.services.evaluation_quant_local import (
-    LOWEST_GRADE_LABEL,
-    NO_GRADE_LABEL,
-    QUANT_ITEM_REGION,
-    LocalCreditGrade,
-    LocalQuantScoreTable,
-)
 from src.app.services.evaluation_rules import (
+    LOCAL_LOWEST_GRADE_LABEL,
+    LOCAL_NO_GRADE_LABEL,
     QUANT_ITEM_LABOR_PLAN,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
+    QUANT_ITEM_REGION,
     QUANT_ITEM_REPUTATION,
     QUANT_LIMIT_KIND_CREDIT_GRADE,
     QUANT_LIMIT_KIND_PRICE,
     QUANT_LIMIT_KIND_REPUTATION,
     QUANT_LIMIT_KIND_SCORE,
+    LocalCreditGrade,
+    LocalQuantScoreTable,
     QuantScoreBand,
     QuantScoreItem,
 )
@@ -185,7 +183,7 @@ _GRADES = (
     _grade("BB-", ("BB-",), "5", "15", "26", "26"),
     _grade("B+~B-", ("B+", "B0", "B", "B-"), "4", "14", "25", "25"),
     _grade("CCC+이하", ("CCC+", "CCC", "CCC-", "CC", "C", "D"), "2", "11", "22", "22"),
-    _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), "2", "11", "22", "22"),
+    _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), "2", "11", "22", "22"),
 )
 
 _PERFORMANCE_OVER_500M = ("16", "16/13.9/11.8/9.6")

@@ -12,8 +12,10 @@ from typing import Any
 from src.app.services.evaluation_quant_local_east import REGION_TABLES as _EAST_REGION_TABLES
 from src.app.services.evaluation_quant_local_jbgj import REGION_TABLES as _JBGJ_REGION_TABLES
 from src.app.services.evaluation_quant_local_jejucb import REGION_TABLES as _JEJUCB_REGION_TABLES
+from src.app.services.evaluation_quant_local_jnjngj import REGION_TABLES as _JNJNGJ_REGION_TABLES
 from src.app.services.evaluation_quant_local_mid import REGION_TABLES as _MID_REGION_TABLES
 from src.app.services.evaluation_quant_local_south import REGION_TABLES as _SOUTH_REGION_TABLES
+from src.app.services.evaluation_quant_local_ulsgn import REGION_TABLES as _ULSGN_REGION_TABLES
 from src.app.services.evaluation_rules import (
     LOCAL_BAND_KEYS,
     LOCAL_GRADE_B,
@@ -282,6 +284,8 @@ _REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
     _MID_REGION_TABLES,
     _JEJUCB_REGION_TABLES,
     _JBGJ_REGION_TABLES,
+    _ULSGN_REGION_TABLES,
+    _JNJNGJ_REGION_TABLES,
 )
 
 LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = merge_region_tables(
