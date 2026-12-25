@@ -8,22 +8,20 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.app.services.evaluation_quant_local import (
-    LOWEST_GRADE_LABEL,
-    NO_GRADE_LABEL,
-    QUANT_ITEM_REGION,
-    LocalCreditGrade,
-    LocalQuantScoreTable,
-)
 from src.app.services.evaluation_rules import (
+    LOCAL_LOWEST_GRADE_LABEL,
+    LOCAL_NO_GRADE_LABEL,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
+    QUANT_ITEM_REGION,
     QUANT_ITEM_REPUTATION,
     QUANT_LIMIT_KIND_CREDIT_GRADE,
     QUANT_LIMIT_KIND_PRICE,
     QUANT_LIMIT_KIND_REPUTATION,
     QUANT_LIMIT_KIND_SCORE,
+    LocalCreditGrade,
+    LocalQuantScoreTable,
     QuantScoreBand,
     QuantScoreItem,
 )
@@ -61,7 +59,7 @@ _GN_GRADES = (
     _grade("BB-", ("BB-",), "9.6", "14.4", "18", "28"),
     _grade("B+~B-", _B, "9.4", "14", "17", "27"),
     _grade("CCC+이하", _CCC, "7", "13", "16", "26"),
-    _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), "7", "13", "16", "26"),
+    _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), "7", "13", "16", "26"),
 )
 
 _BUSAN_GRADES = (
@@ -71,7 +69,7 @@ _BUSAN_GRADES = (
     _grade("BB-", ("BB-",), "9", "14", "19", "28"),
     _grade("B+~B-", _B, "8", "13", "18", "27"),
     _grade("CCC+이하", _CCC, "6", "10", "15", "24"),
-    _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), "6", "10", "15", "24"),
+    _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), "6", "10", "15", "24"),
 )
 
 # 이행실적 배점은 2억 미만에는 없습니다. 값은 (배점한도, 실적비율별 점수)입니다.

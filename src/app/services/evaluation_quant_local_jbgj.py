@@ -8,21 +8,19 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.app.services.evaluation_quant_local import (
-    QUANT_ITEM_REGION,
-    LocalCreditGrade,
-    LocalQuantScoreTable,
-)
 from src.app.services.evaluation_rules import (
     QUANT_ITEM_LABOR_PLAN,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
+    QUANT_ITEM_REGION,
     QUANT_ITEM_REPUTATION,
     QUANT_LIMIT_KIND_CREDIT_GRADE,
     QUANT_LIMIT_KIND_PRICE,
     QUANT_LIMIT_KIND_REPUTATION,
     QUANT_LIMIT_KIND_SCORE,
+    LocalCreditGrade,
+    LocalQuantScoreTable,
     QuantScoreBand,
     QuantScoreItem,
 )

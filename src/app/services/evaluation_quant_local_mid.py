@@ -9,23 +9,21 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.app.services.evaluation_quant_local import (
-    LOWEST_GRADE_LABEL,
-    NO_GRADE_LABEL,
-    QUANT_ITEM_REGION,
-    LocalCreditGrade,
-    LocalQuantScoreTable,
-)
 from src.app.services.evaluation_rules import (
+    LOCAL_LOWEST_GRADE_LABEL,
+    LOCAL_NO_GRADE_LABEL,
     QUANT_ITEM_LABOR_PLAN,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
+    QUANT_ITEM_REGION,
     QUANT_ITEM_REPUTATION,
     QUANT_LIMIT_KIND_CREDIT_GRADE,
     QUANT_LIMIT_KIND_PRICE,
     QUANT_LIMIT_KIND_REPUTATION,
     QUANT_LIMIT_KIND_SCORE,
+    LocalCreditGrade,
+    LocalQuantScoreTable,
     QuantScoreBand,
     QuantScoreItem,
 )
@@ -73,7 +71,7 @@ def _grades(
     lowest = rows[-1][2]
     return (
         *(_grade(group, codes, *scores) for group, codes, scores in rows),
-        _grade(LOWEST_GRADE_LABEL, (NO_GRADE_LABEL,), *lowest),
+        _grade(LOCAL_LOWEST_GRADE_LABEL, (LOCAL_NO_GRADE_LABEL,), *lowest),
     )
 
 

@@ -10,6 +10,10 @@ from dataclasses import replace
 from typing import Any
 
 from src.app.services.evaluation_quant_local_east import REGION_TABLES as _EAST_REGION_TABLES
+from src.app.services.evaluation_quant_local_jbgj import REGION_TABLES as _JBGJ_REGION_TABLES
+from src.app.services.evaluation_quant_local_jejucb import REGION_TABLES as _JEJUCB_REGION_TABLES
+from src.app.services.evaluation_quant_local_mid import REGION_TABLES as _MID_REGION_TABLES
+from src.app.services.evaluation_quant_local_south import REGION_TABLES as _SOUTH_REGION_TABLES
 from src.app.services.evaluation_rules import (
     LOCAL_BAND_KEYS,
     LOCAL_GRADE_B,
@@ -272,7 +276,13 @@ def merge_region_tables(
 
 # 지역 모듈을 추가할 때는 위 import 와 이 목록에 REGION_TABLES 를 더합니다. 지역 모듈은
 # 순환 임포트를 피하도록 이 모듈이 아니라 evaluation_rules 에서 자료형을 가져옵니다.
-_REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (_EAST_REGION_TABLES,)
+_REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
+    _EAST_REGION_TABLES,
+    _SOUTH_REGION_TABLES,
+    _MID_REGION_TABLES,
+    _JEJUCB_REGION_TABLES,
+    _JBGJ_REGION_TABLES,
+)
 
 LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = merge_region_tables(
     {rule_id: _TABLES_BY_KEY[key] for rule_id, key in LOCAL_QUANT_TABLE_KEY_BY_RULE_ID.items()},
