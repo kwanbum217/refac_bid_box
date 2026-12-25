@@ -979,20 +979,29 @@ def _resolve_local_quant_inputs(
     items: dict[str, float] = dict(qualification.quant_items)
     if QUANT_ITEM_PERFORMANCE not in items and qualification.performance_score:
         items[QUANT_ITEM_PERFORMANCE] = qualification.performance_score
+    if (
+        QUANT_ITEM_LABOR_PLAN in limits
+        and QUANT_ITEM_LABOR_PLAN not in items
+        and qualification.labor_plan_score
+    ):
+        items[QUANT_ITEM_LABOR_PLAN] = qualification.labor_plan_score
 
+    accepted = [QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION, QUANT_ITEM_REPUTATION]
+    if QUANT_ITEM_LABOR_PLAN in limits:
+        accepted.append(QUANT_ITEM_LABOR_PLAN)
     unusable = [
         key
         for key, value in items.items()
-        if _quant_value(value) != Decimal("0")
-        and key not in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION, QUANT_ITEM_REPUTATION)
+        if _quant_value(value) != Decimal("0") and key not in accepted
     ]
     unusable += [
         key
         for key in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION)
         if key in items and key not in limits
     ]
+    legacy_labor = 0.0 if QUANT_ITEM_LABOR_PLAN in limits else qualification.labor_plan_score
     for name, value in (
-        ("labor_plan_score", qualification.labor_plan_score),
+        ("labor_plan_score", legacy_labor),
         ("management_score", qualification.management_score),
         ("credibility_score", qualification.credibility_score),
     ):
@@ -1052,12 +1061,17 @@ def _resolve_local_quant_inputs(
     if QUANT_ITEM_REPUTATION in items:
         reputation = entered(QUANT_ITEM_REPUTATION)
 
+    labor_item = limits.get(QUANT_ITEM_LABOR_PLAN)
+    labor_plan = entered(QUANT_ITEM_LABOR_PLAN) if labor_item is not None else Decimal("0")
+
     if violations or missing:
         return None, violations, missing
 
     ability = performance + management
     if table.ability_includes_region:
         ability += region
+    if table.ability_includes_labor:
+        ability += labor_plan
     if reputation > 0:
         cap = sum(
             (
@@ -1069,14 +1083,16 @@ def _resolve_local_quant_inputs(
         )
         if table.ability_includes_region and region_item is not None:
             cap += region_item.limit or Decimal("0")
+        if table.ability_includes_labor and labor_item is not None:
+            cap += labor_item.limit or Decimal("0")
         reputation = min(reputation, max(cap - ability, Decimal("0")))
     return (
         QuantInputScores(
             performance=performance + management + region,
             management=management,
-            labor_plan=Decimal("0"),
+            labor_plan=labor_plan,
             reputation=reputation,
-            has_labor_item=False,
+            has_labor_item=labor_item is not None,
         ),
         [],
         [],
