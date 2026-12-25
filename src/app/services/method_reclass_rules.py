@@ -102,7 +102,11 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # r25 는 기준표가 비어 있던 2025년 공고 3건에 시·도 기준표를 배정하고, 기관 자체 기준의
 # 산식이 공고일 판 조달청 규칙과 다른 4건에서 조달청 기준표를 뺍니다. 판정(verdict)과
 # 통과점수는 바뀌지 않습니다(docs/analysis/key2025_rules_20261225.md).
-RULE_VERSION = "r25-20261225"
+#
+# r26 은 추정가격 2억원 미만에서 일반과 단순노무 두 행의 값이 같은 울산, 전북, 부산 공고에
+# 기준표를 배정합니다. 기준표가 비어 있던 141건만 채워지고 판정(verdict)과 통과점수,
+# 이미 정한 기준표는 바뀌지 않습니다(docs/analysis/key_equiv_regions_20261225.md).
+RULE_VERSION = "r26-20261225"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
