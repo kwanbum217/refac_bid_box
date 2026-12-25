@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -24,7 +24,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.app.core.db import Base
-from src.app.core.timeutil import kst_now, utcnow
+from src.app.core.timeutil import utcnow
 from src.app.models.bids import BidAnnouncement
 from src.app.models.prearng_prices import BidPrearngPrice
 from src.app.services.api_collector import RangeCollectionError
@@ -330,7 +330,7 @@ def test_prearng_daily_task_registered_in_worker_cron() -> None:
 
 def test_select_new_servc_notices_skips_future_and_year_mismatch(announcement_session) -> None:
     session = announcement_session
-    now = kst_now(utcnow())
+    now = datetime(2026, 12, 10, 12, 0)
     _add_announcement(session, "R26BK970001", openg_dt=now + timedelta(hours=1))
     _add_announcement(session, "R24BK970002", openg_dt=now - timedelta(days=1))
     _add_announcement(session, "R26BK970003", openg_dt=now - timedelta(days=1))
@@ -343,3 +343,17 @@ def test_select_new_servc_notices_skips_future_and_year_mismatch(announcement_se
     assert "R24BK970002" not in selected
     assert "R26BK970003" in selected
     assert "R25BK970004" in selected
+
+
+def test_select_new_servc_notices_accepts_last_year_notice_in_january(
+    announcement_session,
+) -> None:
+    session = announcement_session
+    now = datetime(2027, 1, 10, 12, 0)
+    for notice in ("R27BK970011", "R26BK970012", "R25BK970013"):
+        _add_announcement(session, notice, openg_dt=now - timedelta(days=1))
+    session.commit()
+
+    selected = select_new_servc_notices(session, now=now, limit=10)
+
+    assert set(selected) == {"R27BK970011", "R26BK970012"}
