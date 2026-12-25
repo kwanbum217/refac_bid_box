@@ -3,7 +3,7 @@
 값은 각 기관 원문 별표의 표 셀을 옮긴 것입니다. 원문 위치와 셀은
 docs/analysis/inst_citation_quant_20261226.md 에 있습니다.
 
-총점 직접 입력 경로는 규칙의 quant_basis 를 따라 그대로이고,
+총점을 직접 넣으면 quant_basis 와 무관하게 그 총점으로 계산하고(evaluations.py),
 항목별 입력만 시·도 배점표와 같은 흐름(local_quant_score_table_for_rule)으로 계산합니다.
 """
 
