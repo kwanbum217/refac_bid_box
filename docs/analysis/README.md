@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 856건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 854 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 857건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 855 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -286,6 +286,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`drift_monitor_verify_20260918.md`](drift_monitor_verify_20260918.md) | active | 모델·예측 | 2026-09-18 | - | - |
 | [`drift_psi_sensitivity_20260926.md`](drift_psi_sensitivity_20260926.md) | active | 모델·예측 | 2026-09-26 | - | - |
 | [`drift_window_length_20260929.md`](drift_window_length_20260929.md) | active | 모델·예측 | 2026-09-29 | - | - |
+| [`dtc_over_3b_band_20261226.md`](dtc_over_3b_band_20261226.md) | active | 모델·예측 | 2026-12-26 | - | - |
 | [`e2e_core4_flaky_20261221.md`](e2e_core4_flaky_20261221.md) | active | 프론트엔드 | 2026-12-21 | - | - |
 | [`edu_basis_followup_20261017.md`](edu_basis_followup_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`edu_local_rule_basis_20261017.md`](edu_local_rule_basis_20261017.md) | active | 품질·CI | 2026-10-17 | - | - |
