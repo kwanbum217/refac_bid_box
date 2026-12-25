@@ -30,15 +30,14 @@ from src.app.services.evaluation_rules import (
 )
 
 _SRC_DIR = "data/sources/qualification/files"
-_GB_1568_BASIS = (
-    "1568호 별표 원문이 저장소에 없어 직전 1559호와 직후 1571호의 같은 별표 배점·등급표로 확인"
+_SRC_GB_1559_COMMON = (
+    f"{_SRC_DIR}/gb/2998afddfb78 별표 5·6·7 (예규 1559호, 1568호 별표 5·6·7 단독 파일 없음)"
 )
-_SRC_GB_1559 = f"{_SRC_DIR}/gb/2998afddfb78 (예규 1559호)"
 _SRC_GB_SIMPLE = (
-    f"{_SRC_GB_1559} 별표 2·5·6·7, {_SRC_DIR}/gb/66c3aa643d31 (1571호). {_GB_1568_BASIS}"
+    f"{_SRC_DIR}/gb/3d8bb6a586e4 별표 2 (예규 1568호, 개정 2020-11-30), {_SRC_GB_1559_COMMON}"
 )
 _SRC_GB_GENERAL = (
-    f"{_SRC_GB_1559} 별표 1·5·6·7, {_SRC_DIR}/gb/9e7f26893d12 (1571호). {_GB_1568_BASIS}"
+    f"{_SRC_DIR}/gb/9e7f26893d12 별표 1 (예규 1568호, 개정 2020-11-30), {_SRC_GB_1559_COMMON}"
 )
 _SRC_DAEJEON_2024 = (
     "대전광역시 공고 제2024-2호 별표 1-1·1-4·2·3·5·7·8 (공고 R25BK01214648 첨부 전문, "

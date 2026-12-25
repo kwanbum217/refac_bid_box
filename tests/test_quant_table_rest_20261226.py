@@ -99,3 +99,14 @@ def test_credit_grade_scores_match_source(rule_id: str, price: int, group: str, 
     band = _band(rule_id, price)
     grade = next(g for g in LOCAL_QUANT_SCORE_TABLES[rule_id].grades if g.grade_group == group)
     assert grade.score_for(band.band_key) == Decimal(score)
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "annex_file"),
+    [(GB_GENERAL, "gb/9e7f26893d12 별표 1"), (GB_SIMPLE, "gb/3d8bb6a586e4 별표 2")],
+)
+def test_gyeongbuk_source_points_to_1568_annex(rule_id: str, annex_file: str) -> None:
+    assert rule_id in LOCAL_QUANT_SCORE_TABLES, f"{rule_id} 배점표가 없습니다."
+    source = LOCAL_QUANT_SCORE_TABLES[rule_id].source
+    assert f"{annex_file} (예규 1568호, 개정 2020-11-30)" in source
+    assert "1571" not in source
