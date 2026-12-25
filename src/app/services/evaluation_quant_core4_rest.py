@@ -39,7 +39,7 @@ from src.app.services.evaluation_rules import (
 _DIR = "data/sources/qualification/files"
 _SRC_JEONNAM = f"{_DIR}/jn/919eaaaebf4f 별표 1, 060ac19fdd37 별표 7 (예규 제1075호)"
 _SRC_DTC = (
-    f"{_DIR}/daegu_transit/e21c14e7e04e 별표 1·6·7 "
+    f"{_DIR}/daegu_transit/e21c14e7e04e 별표 1·1의 1·6·7 "
     "(대구교통공사 일반용역 적격심사 세부기준 2024-10-25)"
 )
 _SRC_ANSAN = (
@@ -177,8 +177,11 @@ _DTC_COMMON: dict[str, Any] = {
     "labor_note": _DTC_LABOR_NOTE,
 }
 
-# 원문 별표 1 은 추정가격 30억원 미만만 다룹니다. 30억원 이상(별표 1의 1)은 가격 배점이
-# 규칙 price_bands 와 달라 등록하지 않고 총점 직접 입력을 씁니다.
+# 별표 1 은 추정가격 30억원 미만, 별표 1의 1 은 30억원 이상 열입니다.
+_DTC_REGION_NOTE = (
+    "대구 업체 참여비율 30% 이상 3점, 20% 이상 1점, 그 미만 0점. 대구 업체만 "
+    "참여하거나 지역제한·공동수급 불허이면 3점입니다."
+)
 DTC_COLUMNS: tuple[dict[str, Any], ...] = (
     {
         **_DTC_COMMON,
@@ -199,14 +202,25 @@ DTC_COLUMNS: tuple[dict[str, Any], ...] = (
             "수행한 실적만 인정합니다. 10% 미만 점수는 원문에 없습니다."
         ),
         "region": "3",
-        "region_note": (
-            "대구 업체 참여비율 30% 이상 3점, 20% 이상 1점, 그 미만 0점. 대구 업체만 "
-            "참여하거나 지역제한·공동수급 불허이면 3점입니다."
+        "region_note": _DTC_REGION_NOTE,
+    },
+    {
+        **_DTC_COMMON,
+        "band_key": "over_3b",
+        "band_label": "추정가격 30억원 이상",
+        "upper_bound": None,
+        "price": "30",
+        "performance": "37",
+        "performance_note": (
+            "최근 5년 동일용역 실적 100%/70%/40%/10% 이상: 37/35/33/31점. 10% 미만 점수는 "
+            "원문에 없습니다."
         ),
+        "region": "3",
+        "region_note": _DTC_REGION_NOTE,
     },
 )
 DTC_TABLE: dict[str, Any] = {
-    "attachment": "별표 1",
+    "attachment": "별표 1·1의 1",
     "table_name": "대구교통공사 시설분야용역 적격심사",
     "source": _SRC_DTC,
     "reputation": ("5.5", "-3"),
