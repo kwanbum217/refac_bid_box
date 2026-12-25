@@ -6610,8 +6610,10 @@ def _other_applied_standard_cited(
         PPS_BLOCK_DERIVED_STANDARD,
         PPS_BLOCK_OWN_STANDARD,
         PPS_BLOCK_REGION_STANDARD_GAP,
+        PPS_MIXED_OWN_DECLARATION,
     )
 
+    mixed = any(PPS_MIXED_OWN_DECLARATION.search(text.compact) for _segment, text in prepared)
     region_standard = re.compile(
         f"(?:{_LOCAL_REGION_PATTERN.pattern}){PPS_BLOCK_REGION_STANDARD_GAP}"
     )
@@ -6620,7 +6622,7 @@ def _other_applied_standard_cited(
             return True
         if not _rowimpl_is_notice_document(segment.file_name):
             continue
-        if PPS_BLOCK_OWN_STANDARD.search(text.compact) is not None:
+        if not mixed and PPS_BLOCK_OWN_STANDARD.search(text.compact) is not None:
             return True
         if any(
             region_standard.search(sentence) is not None

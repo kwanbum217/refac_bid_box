@@ -42,6 +42,10 @@ PPS_BLOCK_OWN_STANDARD = re.compile(
 PPS_BLOCK_REGION_STANDARD_GAP = (
     r"(?:(?!조달청|업체|적격)[^.」』]){0,20}?(?:일반용역|청사관리)[^.」』]{0,20}?적격심사"
 )
+# 조달청 기준과 자체 기준을 함께 적용한다고 병기한 선언입니다. 시설분야 키를 유지합니다.
+PPS_MIXED_OWN_DECLARATION = re.compile(
+    r"조달청「?일반용역적격심사세부기준[」』]?(?:\([^)]{0,30}\))?및(?:우리|당)(?:사무소|청)"
+)
 PPS_BLOCK_DERIVED_STANDARD = re.compile(
     r"조달청.{0,80}?을기초로.{0,100}?세부(?:평가|심사)?(?:기준|지침)"
 )
