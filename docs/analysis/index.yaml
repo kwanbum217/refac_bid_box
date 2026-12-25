@@ -1569,6 +1569,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/inst_citation_quant_20261226.md
+  date: '2026-12-26'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/inst_predecessor_attach_20261019.md
   date: '2026-10-19'
   topic: 기타

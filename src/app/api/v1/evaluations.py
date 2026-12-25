@@ -122,6 +122,9 @@ from src.app.services.evaluation_min_price_qualification import (
     min_price_qualification_message,
     min_price_qualification_rule,
 )
+from src.app.services.evaluation_quant_institution_citation import (
+    InstitutionCitationQuantScoreTable,
+)
 
 # 앞 단계(조달청) 결과가 남긴 하한율 경고를 인쇄값으로 덮어쓸 때 함께 거릅니다.
 from src.app.services.evaluation_quant_local import (
@@ -287,11 +290,15 @@ QUANT_NOTICE_TECH_UNVERIFIED = (
 )
 QUANT_NOTICE_LOCAL_DIRECT = "직접 입력한 정량점수는 서버가 검증하지 않습니다."
 QUANT_NOTICE_LOCAL_TABLE = "시·도 적격심사 별표의 배점한도와 신용평가등급 점수로 계산했습니다."
+QUANT_NOTICE_INSTITUTION_TABLE = "기관 적격심사 별표의 배점한도와 신용평가등급 점수로 계산했습니다."
 LOCAL_REPUTATION_SKIPPED_WARNING = (
     "신인도 가점·감점은 입력하지 않아 0점으로 계산했습니다(반영하지 않음)."
 )
 LOCAL_PPS_REPUTATION_WARNING = (
     "조달청 별표 11 신인도 항목은 시·도 배점표에 없어 적용하지 않았습니다."
+)
+INSTITUTION_PPS_REPUTATION_WARNING = (
+    "조달청 별표 11 신인도 항목은 기관 적격심사 별표에 적용하지 않았습니다."
 )
 TECH_NON_PRICE_REQUIRED_MESSAGE = (
     "기술용역은 사업수행능력평가 등 비가격 점수를 공고마다 입력해야 통과 금액을 계산합니다."
@@ -923,9 +930,12 @@ def _local_quant_table_payload(
         (item for item in (band or table.bands[0]).items if item.item_key == QUANT_ITEM_REPUTATION),
         None,
     )
-    assert reputation is not None
-    assert reputation.limit is not None
-    assert reputation.limit_min is not None
+    reputation_bonus = reputation_penalty = "0"
+    if reputation is not None:
+        assert reputation.limit is not None
+        assert reputation.limit_min is not None
+        reputation_bonus = format_decimal_plain(reputation.limit)
+        reputation_penalty = format_decimal_plain(reputation.limit_min)
     grades = []
     if band is not None:
         for grade in table.grades:
@@ -957,8 +967,8 @@ def _local_quant_table_payload(
         band_note=band_note,
         credit_grades=grades,
         reputation_items=[],
-        reputation_max_bonus=format_decimal_plain(reputation.limit),
-        reputation_max_penalty=format_decimal_plain(reputation.limit_min),
+        reputation_max_bonus=reputation_bonus,
+        reputation_max_penalty=reputation_penalty,
         local_input=True,
     )
 
@@ -986,7 +996,9 @@ def _resolve_local_quant_inputs(
     ):
         items[QUANT_ITEM_LABOR_PLAN] = qualification.labor_plan_score
 
-    accepted = [QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION, QUANT_ITEM_REPUTATION]
+    accepted = [QUANT_ITEM_PERFORMANCE, QUANT_ITEM_REGION]
+    if QUANT_ITEM_REPUTATION in limits:
+        accepted.append(QUANT_ITEM_REPUTATION)
     if QUANT_ITEM_LABOR_PLAN in limits:
         accepted.append(QUANT_ITEM_LABOR_PLAN)
     unusable = [
@@ -1058,7 +1070,7 @@ def _resolve_local_quant_inputs(
             region = entered(QUANT_ITEM_REGION)
 
     reputation = Decimal("0")
-    if QUANT_ITEM_REPUTATION in items:
+    if QUANT_ITEM_REPUTATION in items and QUANT_ITEM_REPUTATION in limits:
         reputation = entered(QUANT_ITEM_REPUTATION)
 
     labor_item = limits.get(QUANT_ITEM_LABOR_PLAN)
@@ -2415,6 +2427,11 @@ def _resolve_evaluation_inputs(
     local_table = local_quant_score_table_for_rule(rule)
     local_input_table: LocalQuantScoreTable | None = None
     manual_score = qualification.manual_non_price_score
+    # 기관 별표는 원문이 인쇄한 추정가격 범위 밖 공고에는 쓰지 않습니다.
+    if isinstance(local_table, InstitutionCitationQuantScoreTable) and not local_table.covers(
+        estimated_price
+    ):
+        local_table = None
     if isinstance(local_table, LocalQuantScoreTable):
         local_table = apply_notice_facts(local_table, raw_data)
         # 회원 프로필 총점은 기본값일 뿐이라 이 공고의 항목 입력이 있으면 항목 입력을 씁니다.
@@ -2471,12 +2488,23 @@ def _resolve_evaluation_inputs(
             )
         quant_scores = resolved
         quant_source = QUANT_SOURCE_REGISTRY_TABLE
-        quant_notice = QUANT_NOTICE_LOCAL_TABLE
+        is_institution_table = isinstance(local_table, InstitutionCitationQuantScoreTable)
+        quant_notice = (
+            QUANT_NOTICE_INSTITUTION_TABLE if is_institution_table else QUANT_NOTICE_LOCAL_TABLE
+        )
         extra_warnings: list[str] = []
-        if QUANT_ITEM_REPUTATION not in qualification.quant_items:
+        assert band is not None
+        if (
+            any(item.item_key == QUANT_ITEM_REPUTATION for item in band.items)
+            and QUANT_ITEM_REPUTATION not in qualification.quant_items
+        ):
             extra_warnings.append(LOCAL_REPUTATION_SKIPPED_WARNING)
         if qualification.reputation_items:
-            extra_warnings.append(LOCAL_PPS_REPUTATION_WARNING)
+            extra_warnings.append(
+                INSTITUTION_PPS_REPUTATION_WARNING
+                if is_institution_table
+                else LOCAL_PPS_REPUTATION_WARNING
+            )
         rule_result = replace(rule_result, warnings=[*rule_result.warnings, *extra_warnings])
     elif rule.quant_basis == QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED:
         quant_source = QUANT_SOURCE_USER_INPUT_UNVERIFIED
