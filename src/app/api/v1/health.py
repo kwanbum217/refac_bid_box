@@ -1,5 +1,5 @@
 import asyncio
-import contextlib
+import concurrent.futures
 import logging
 import threading
 import time
@@ -20,49 +20,51 @@ CHECK_TIMEOUT_SECONDS = 2.0
 WARMUP_TIMEOUT_SECONDS = 300.0
 # 실행 중인 확인을 추적해 타임아웃 뒤에도 끝나지 않은 확인을 같은 이름으로
 # 다시 띄우지 않습니다. 의존성 하나가 막히면 요청마다 스레드가 쌓이던 문제입니다.
-_inflight_checks: dict[tuple[str, Callable[..., Any]], threading.Thread] = {}
+# 값은 (시작 시각, 결과)이며, 동시에 들어온 요청은 같은 결과를 함께 기다립니다.
+_inflight_checks: dict[
+    tuple[str, Callable[..., Any]], tuple[float, concurrent.futures.Future[Any]]
+] = {}
 _inflight_lock = threading.Lock()
 _ORIGINAL_TO_THREAD = asyncio.to_thread
 
 
-def _start_daemon_check(name: str, check: Callable[[], Any]) -> asyncio.Future | None:
-    """같은 확인이 아직 살아 있으면 None, 아니면 데몬 스레드를 띄워 Future 를 돌려줍니다."""
+def _start_daemon_check(name: str, check: Callable[[], Any]) -> asyncio.Future[Any] | None:
+    """확인을 데몬 스레드로 띄우거나, 방금 시작된 같은 확인의 결과를 함께 기다립니다.
+
+    제한 시간을 넘기고도 끝나지 않은 확인이 있으면 None 을 돌려줍니다. 막 시작된 확인까지
+    None 으로 답하면 동시에 들어온 두 번째 요청이 정상 서버를 장애로 보게 됩니다.
+    """
     key = (name, check)
-    loop = asyncio.get_running_loop()
     with _inflight_lock:
-        previous = _inflight_checks.get(key)
-        if previous is not None and previous.is_alive():
-            return None
-        future: asyncio.Future = loop.create_future()
+        running = _inflight_checks.get(key)
+        if running is not None:
+            started_at, shared = running
+            if time.monotonic() - started_at >= CHECK_TIMEOUT_SECONDS:
+                return None
+            return asyncio.wrap_future(shared)
+
+        shared = concurrent.futures.Future()
+        # 실행 중으로 표시해, 기다리다 떠난 요청이 다른 요청의 결과를 취소하지 못하게 합니다.
+        shared.set_running_or_notify_cancel()
 
         def worker() -> None:
             outcome: Any = None
-            error: BaseException | None = None
+            error: Exception | None = None
             try:
                 outcome = check()
             except Exception as exc:
                 error = exc
-            try:
-
-                def resolve() -> None:
-                    if future.done():
-                        return
-                    if error is not None:
-                        future.set_exception(error)
-                    else:
-                        future.set_result(outcome)
-
-                with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(resolve)
             finally:
                 with _inflight_lock:
-                    if _inflight_checks.get(key) is threading.current_thread():
-                        _inflight_checks.pop(key, None)
+                    _inflight_checks.pop(key, None)
+            if error is not None:
+                shared.set_exception(error)
+            else:
+                shared.set_result(outcome)
 
-        thread = threading.Thread(target=worker, name=f"health-check-{name}", daemon=True)
-        _inflight_checks[key] = thread
-        thread.start()
-        return future
+        _inflight_checks[key] = (time.monotonic(), shared)
+        threading.Thread(target=worker, name=f"health-check-{name}", daemon=True).start()
+        return asyncio.wrap_future(shared)
 
 
 def _check_mysql() -> None:
