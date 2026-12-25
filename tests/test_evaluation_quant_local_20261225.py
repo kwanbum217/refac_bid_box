@@ -407,9 +407,17 @@ def test_registered_tables_total_100_and_match_rule_price_limits():
     assert importlib.util.find_spec("src.app.services.evaluation_quant_local") is not None
     from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES
     from src.app.services.evaluation_rules import quant_band_scored_limit_total
-    from src.app.services.evaluation_rules_local import GG_744_RULES, GG_751_RULES, LOCAL_RULES
+    from src.app.services.evaluation_rules_local import (
+        GG_744_RULES,
+        GG_751_RULES,
+        GN_HOUSEHOLD_SIMPLE_RULES,
+        LOCAL_RULES,
+    )
 
-    rules = {rule.rule_id: rule for rule in (*LOCAL_RULES, *GG_744_RULES, *GG_751_RULES)}
+    rules = {
+        rule.rule_id: rule
+        for rule in (*LOCAL_RULES, *GG_744_RULES, *GG_751_RULES, *GN_HOUSEHOLD_SIMPLE_RULES)
+    }
     for rule_id, table in LOCAL_QUANT_SCORE_TABLES.items():
         rule = rules[rule_id]
         for band in table.bands:
