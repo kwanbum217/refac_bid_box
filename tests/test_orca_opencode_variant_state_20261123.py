@@ -95,6 +95,18 @@ def test_main_with_explicit_low_records_low(mock_exec: MagicMock, tmp_path: Path
 
 
 @pytest.mark.usefixtures("_isolated_worker")
+@patch("scripts.orca_opencode_launch.os.execvpe")
+def test_main_command_and_state_carry_the_same_variant(mock_exec: MagicMock, tmp_path: Path):
+    argv = ["--model", GLM, "--preamble", str(_preamble(tmp_path)), "--variant", "max"]
+    assert main([*argv, "--no-commit-notice"]) == 0
+
+    cmd, env = mock_exec.call_args[0][1], mock_exec.call_args[0][2]
+    assert "--model" in cmd
+    assert cmd[cmd.index("--model") + 1] == f"{GLM}#max"
+    assert _model_state(Path(env[OPENCODE_STATE_HOME_ENV]))["variant"] == {GLM: "max"}
+
+
+@pytest.mark.usefixtures("_isolated_worker")
 def test_other_launch_paths_do_not_pin_state(tmp_path: Path):
     assert OPENCODE_STATE_HOME_ENV not in build_env({}, UNREGISTERED)
     assert OPENCODE_STATE_HOME_ENV not in build_env({}, UNREGISTERED, variant="high")

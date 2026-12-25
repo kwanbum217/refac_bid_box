@@ -7,10 +7,12 @@ scripts/orca_cline_launch.py 입니다. 공통 동작은 scripts/orca_worker_lau
 OpenCode CLI 와 그 포크인 Kilo CLI(--binary kilo)를 Orca 워커로 씁니다. 터미널을 런처를 명령으로 지정해 먼저 만들고,
 런처는 preamble 파일이 나타날 때까지 기다렸다가 opencode 를 기동합니다.
 
-대화형 모드는 opencode --standalone --prompt [prompt] 로 기동하며 os.execvpe 로
-제어권을 넘깁니다. opencode v2.0.32 의 최상위 TUI 에는 --model 과 --agent 가 없으므로
-모델은 OPENCODE_CONFIG_CONTENT 환경변수({"model": <provider/model>})로 주입합니다.
-같은 환경변수가 이미 있으면 덮어쓰지 않고 거부합니다. --one-shot 을 주면
+대화형 모드는 opencode mini --standalone --model [provider/model#variant] --prompt [prompt]
+로 기동하며 os.execvpe 로 제어권을 넘깁니다. mini 도 사람이 보면서 입력할 수 있는
+대화형 화면입니다. 최상위 TUI(opencode --standalone)에는 --model 이 없어 설정으로만
+모델을 넣었는데, v2.6.7 에서 화면이 뜨는 시점에 따라 다른 모델이 잡혀 mini 로
+바꿨습니다. OPENCODE_CONFIG_CONTENT 는 토큰 절약 설정과 스텝 상한을 싣고, 같은
+환경변수가 이미 있으면 덮어쓰지 않고 거부합니다. --one-shot 을 주면
 opencode run --model [provider/model#variant] [message] 단발 실행으로 바뀌며,
 subprocess.run 으로 완주시킨 뒤 대화형 셸로 이어받아 터미널 창을 유지합니다.
 
@@ -20,13 +22,13 @@ subprocess.run 으로 완주시킨 뒤 대화형 셸로 이어받아 터미널 �
 
 추론 등급(--variant)은 두 CLI 모두 모르는 값을 오류 없이 무시하므로 허용 값을 여기서
 제한합니다. opencode 단발은 run --model 의 모델 ID 뒤에 #variant 를 붙이며 --variant
-플래그를 넘기지 않습니다. opencode 대화형은 OPENCODE_CONFIG_CONTENT 의 build 에이전트에
-model·variant 를 함께 넣어 고정하며, variant 목록을 확인한 OPENCODE_MODEL_VARIANTS 의
-모델에만 허용합니다(2026-11-23 opencode v2.3.2 의 GET /api/model 과 debug agents 로 확인).
+플래그를 넘기지 않습니다. opencode 대화형도 같은 #variant 접미사를 mini 의 --model 에
+붙이며, variant 목록을 확인한 OPENCODE_MODEL_VARIANTS 의 모델에만 허용합니다(2026-11-23 opencode v2.3.2 의 GET /api/model 과 debug agents 로 확인).
 그 모델들은 --variant 를 생략하면 OPENCODE_DEFAULT_VARIANT(high)로 기동합니다.
-OPENCODE_CONFIG_CONTENT 만으로는 부족합니다. opencode TUI 는 전역 상태 파일
-~/.local/state/opencode/model.json 에 모델별로 기억한 variant 를 우선하므로, 런처는
-등록 모델 대화형 워커마다 작업 디렉터리 아래 .orca/opencode-state/<식별자>/ 를 만들어
+mini 는 OPENCODE_CONFIG_CONTENT 의 build 에이전트 variant 를 요청에 싣지 않고,
+--model 접미사가 없으면 전역 상태 파일 ~/.local/state/opencode/model.json 의 모델별
+기억값을 씁니다(2026-12-25 v2.6.7, 로컬 가짜 공급자로 요청 본문 확인). 접미사가 있어도
+화면 조작이 기억값을 바꾸지 않도록, 런처는 등록 모델 대화형 워커마다 작업 디렉터리 아래 .orca/opencode-state/<식별자>/ 를 만들어
 확정 variant 를 담은 opencode/model.json 을 두고 XDG_STATE_HOME 을 그곳으로 돌립니다.
 전역 상태와 XDG_DATA_HOME, XDG_CONFIG_HOME 은 건드리지 않습니다.
 kilo 는 KILO_CONFIG_CONTENT 로 model·variant 를 고정한 전용 에이전트를 주입하고
@@ -34,6 +36,9 @@ kilo 는 KILO_CONFIG_CONTENT 로 model·variant 를 고정한 전용 에이전�
 사용자가 왼쪽 워크트리에서 TUI 로 진행을 볼 수 있습니다.
 
     --binary kilo --model openrouter/stealth/space-bunny-alpha --variant max
+
+mini 에서 OPENCODE_CONFIG_CONTENT 의 공급자 설정과 agent.build.steps 적용은 확인했으나,
+compaction 과 tool_output 상한이 실제로 적용되는지는 확인하지 못했습니다.
 
 --auto 는 호환을 위해 인자만 남아 있고 opencode 에 전달되지 않습니다.
 """
@@ -102,11 +107,10 @@ def build_command(
 ) -> list[str]:
     """opencode 기동 명령 배열을 조립합니다.
 
-    opencode v2.0.32 기준입니다. 대화형은 opencode --standalone --prompt [prompt] 이고
-    모델은 build_env 가 OPENCODE_CONFIG_CONTENT 로 주입합니다. 최상위 TUI 에는
-    --model, --agent, --variant 가 없습니다. 단발은
-    opencode run --model [provider/model#variant] [message] 이며 --variant 플래그를
-    넘기지 않고 모델 ID 뒤에 #variant 를 붙입니다.
+    opencode v2.6.7 기준입니다. 대화형은
+    opencode mini --standalone --model [provider/model#variant] --prompt [prompt],
+    단발은 opencode run --model [provider/model#variant] [message] 입니다. 두 경로 모두
+    --variant 플래그를 넘기지 않고 모델 ID 뒤에 #variant 를 붙입니다.
 
     kilo 경로는 종전과 같습니다. 대화형 등급은 --agent [주입 에이전트] 로 고르고,
     단발 등급은 run --variant 로 넘깁니다.
@@ -126,8 +130,8 @@ def build_command(
         raise ValueError(
             "opencode 대화형 모드의 --variant 는 OPENCODE_MODEL_VARIANTS 모델에만 쓸 수 있습니다"
         )
+    model_arg = f"{model}#{variant}" if binary == "opencode" and variant is not None else model
     if one_shot:
-        model_arg = f"{model}#{variant}" if binary == "opencode" and variant is not None else model
         cmd = [binary, "run", "--model", model_arg]
         if variant is not None and binary != "opencode":
             cmd.extend(["--variant", variant])
@@ -135,7 +139,7 @@ def build_command(
         return cmd
 
     if binary == "opencode":
-        cmd = [binary, "--standalone"]
+        cmd = [binary, "mini", "--standalone", "--model", model_arg]
     elif variant is not None:
         cmd = [binary, "--agent", KILO_AGENT_NAME]
     else:
@@ -159,7 +163,7 @@ def worker_state_home(model: str, variant: str, *, cwd: Path | None = None) -> P
 def pin_variant_state(model: str, variant: str, *, cwd: Path | None = None) -> Path:
     """전역 대신 쓸 상태 디렉터리에 확정 variant 를 담은 opencode/model.json 을 씁니다.
 
-    opencode TUI 는 전역 상태의 모델별 variant 기억값을 우선하므로, 워커 전용
+    opencode 는 전역 상태의 모델별 variant 기억값을 읽으므로, 워커 전용
     디렉터리에 확정 등급만 담아 두고 XDG_STATE_HOME 으로 그곳을 가리킵니다.
     """
     state_home = worker_state_home(model, variant, cwd=cwd)
@@ -192,10 +196,10 @@ def build_env(
 ) -> dict[str, str]:
     """기동 환경에 모델 설정을 주입합니다.
 
-    opencode 대화형은 최상위 TUI 에 --model 이 없어 OPENCODE_CONFIG_CONTENT 에
-    {"model": <provider/model>} 를 넣습니다. 이미 값이 있으면 덮어쓰지 않고
-    거부합니다. 등록 모델이면 확정 variant 를 담은 워커 전용 상태 디렉터리를
-    작업 디렉터리 아래에 만들고 XDG_STATE_HOME 을 그곳으로 돌려, TUI 가 전역
+    opencode 대화형은 OPENCODE_CONFIG_CONTENT 에 모델과 워커 설정을 넣습니다. 모델
+    선택은 build_command 의 --model 이 담당하며 설정의 모델보다 우선합니다. 이미 값이
+    있으면 덮어쓰지 않고 거부합니다. 등록 모델이면 확정 variant 를 담은 워커 전용 상태 디렉터리를
+    작업 디렉터리 아래에 만들고 XDG_STATE_HOME 을 그곳으로 돌려, mini 가 전역
     model.json 의 variant 기억값을 쓰지 않게 합니다. kilo 대화형에서 등급을 쓰면
     model·variant 를 고정한 전용 에이전트를 KILO_CONFIG_CONTENT 로 주입합니다.
     단발은 모델이 명령 인자로 나가므로 환경을 바꾸지 않습니다.
@@ -409,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = "run 단발" if args.one_shot else "대화형"
     if not args.one_shot and args.binary == "opencode":
         print(
-            f"기동: opencode --standalone (모델 {args.model} 주입, variant {args.variant or '기본'}, "
+            f"기동: opencode mini --standalone (모델 {args.model}, variant {args.variant or '기본'}, "
             f"{mode}, 지시문 {len(prompt)}자)",
             flush=True,
         )
