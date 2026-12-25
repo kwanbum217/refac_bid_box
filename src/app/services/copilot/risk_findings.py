@@ -171,15 +171,7 @@ def analyze_notice(
     if contract_kind is None:
         scanned = [_without_contract_baseline(finding) for finding in scanned]
     _detach_stale_findings(session, bid_ntce_no, bid_ntce_ord)
-    session.execute(
-        delete(BidRiskFinding)
-        .where(
-            BidRiskFinding.bid_ntce_no == bid_ntce_no,
-            BidRiskFinding.bid_ntce_ord == bid_ntce_ord,
-            BidRiskFinding.rule_version == RULE_VERSION,
-        )
-        .execution_options(synchronize_session=False)
-    )
+    _delete_current_findings(session, bid_ntce_no, bid_ntce_ord)
     session.flush()
 
     created_at = now or utcnow()
@@ -366,6 +358,27 @@ def finding_text(finding: BidRiskFinding) -> str:
     if finding.clause == DEFECT_LIABILITY and baseline:
         return f"{label} {value} — 법정 기준({baseline}) 참고"
     return f"{label} {value} — {_INFO_PHRASE.get(finding.clause, '기준 없음')}"
+
+
+def _delete_current_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> None:
+    """같은 공고·규칙 버전의 기존 결과를 기본키로 지웁니다.
+
+    지울 행이 없을 때 DELETE 를 실행하면 MySQL 이 인덱스 간격을 잠가 다른 공고의
+    저장과 교착하므로, 잠금 없는 SELECT 로 먼저 확인합니다.
+    """
+    finding_ids = session.scalars(
+        select(BidRiskFinding.id).where(
+            BidRiskFinding.bid_ntce_no == bid_ntce_no,
+            BidRiskFinding.bid_ntce_ord == bid_ntce_ord,
+            BidRiskFinding.rule_version == RULE_VERSION,
+        )
+    ).all()
+    if finding_ids:
+        session.execute(
+            delete(BidRiskFinding)
+            .where(BidRiskFinding.id.in_(finding_ids))
+            .execution_options(synchronize_session=False)
+        )
 
 
 def _detach_stale_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> None:

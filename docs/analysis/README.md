@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 853건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 851 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 854건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 852 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -107,6 +107,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`at2_coldsql_cause_investigation_20260910.md`](at2_coldsql_cause_investigation_20260910.md) | active | 성능·측정 | 2026-09-10 | - | - |
 | [`at4_compare_stats_optimization_20260910.md`](at4_compare_stats_optimization_20260910.md) | active | 기타 | 2026-09-10 | - | - |
 | [`attach_decrypt_20261215.md`](attach_decrypt_20261215.md) | active | 기타 | 2026-12-15 | - | 정본 첨부 추출기가 배포용(DRM) HWP 5.0 과 빈 사용자 암호 PDF 를 거절하지 않고 본문을 추출. 복호 바이트는 기존 문단·표 셀 파서 경로를 그대로 타고, 비밀번호 걸린 HWP·PDF 는 계속 거절. 실파일 2건(R26BK01270852·R26BK01897546) 인용 7/7·6/6, 판정 키 SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR. 추출기 지문 8bfa4dae8a5b5b49→d71d56f76efa64e0, 오류 남은 첨부 32건·공고 28건 |
+| [`attachment_deadlock_20261226.md`](attachment_deadlock_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`attachment_html_extract_20261220.md`](attachment_html_extract_20261220.md) | active | 기타 | 2026-12-20 | - | - |
 | [`au1_compare_stats_exists_verification_20260910.md`](au1_compare_stats_exists_verification_20260910.md) | active | 기타 | 2026-09-10 | - | - |
 | [`au2_structured_sql_instrumentation_20260910.md`](au2_structured_sql_instrumentation_20260910.md) | active | 기타 | 2026-09-10 | - | - |

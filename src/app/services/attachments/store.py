@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,8 @@ DEFAULT_RETENTION_DAYS = 90
 MAX_TEXT_BYTES = 20 * 1024 * 1024
 DEFAULT_STORAGE_ROOT = Path(__file__).resolve().parents[4] / "data" / "attachments"
 
+_DELETE_CHUNK = 500
+
 TRUNCATED_NOTE = "추출 텍스트가 20MB 상한을 넘어 일부만 저장했습니다."
 
 _SAFE_NOTICE_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{0,39}$")
@@ -87,6 +89,24 @@ class CollectResult:
     @property
     def total(self) -> int:
         return len(self.stored) + len(self.failed) + len(self.skipped)
+
+
+@dataclass(frozen=True)
+class _Extraction:
+    """추출 결과. `extractor` 가 없으면 `error` 가 사유입니다."""
+
+    extractor: str | None = None
+    units: list[TextUnit] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _PendingWrite:
+    """아직 DB 에 반영하지 않은 첨부 1건. `extraction` 이 없으면 텍스트는 그대로 둡니다."""
+
+    row: BidAttachmentFile
+    values: dict[str, Any]
+    extraction: _Extraction | None = None
 
 
 def _safe_segment(value: str, *, label: str, pattern: re.Pattern[str]) -> str:
@@ -239,33 +259,61 @@ def _build_text_rows(
     return rows, truncated
 
 
-def _replace_texts(
-    session: Session,
-    row: BidAttachmentFile,
-    *,
-    data: bytes,
-    file_name: str,
-    format_name: str,
-    extracted_at: datetime,
-) -> str | None:
-    """기존 텍스트를 지우고 다시 추출합니다. 저장은 성공한 상태를 전제합니다."""
-    session.execute(delete(BidAttachmentText).where(BidAttachmentText.file_id == row.id))
+def _extract_units(data: bytes, file_name: str, format_name: str) -> _Extraction:
+    """저장한 파일에서 텍스트를 추출합니다. DB 에는 접근하지 않습니다."""
     extractor = _FORMAT_EXTRACTOR.get(format_name)
     if extractor is None:
-        return f"지원하지 않는 형식({format_name})이라 텍스트를 추출하지 않았습니다."
+        return _Extraction(
+            error=f"지원하지 않는 형식({format_name})이라 텍스트를 추출하지 않았습니다."
+        )
     try:
         units = extract_text(data, file_name)
     except AttachmentExtractionError as exc:
-        return f"텍스트를 추출하지 못했습니다: {exc}"
+        return _Extraction(error=f"텍스트를 추출하지 못했습니다: {exc}")
+    return _Extraction(extractor=extractor, units=units)
+
+
+def _replace_texts(
+    session: Session,
+    row: BidAttachmentFile,
+    extraction: _Extraction,
+    *,
+    extracted_at: datetime,
+) -> str | None:
+    """기존 텍스트를 지우고 추출 결과를 넣은 뒤 `error` 에 남길 문구를 돌려줍니다.
+
+    지울 행이 없을 때 DELETE 를 실행하면 MySQL 이 인덱스 간격을 잠가 다른 공고의
+    저장과 교착하므로, 잠금 없는 SELECT 로 찾은 기본키만 지웁니다.
+    """
+    text_ids = session.scalars(
+        select(BidAttachmentText.id).where(BidAttachmentText.file_id == row.id)
+    ).all()
+    for start in range(0, len(text_ids), _DELETE_CHUNK):
+        chunk = text_ids[start : start + _DELETE_CHUNK]
+        session.execute(delete(BidAttachmentText).where(BidAttachmentText.id.in_(chunk)))
+    if extraction.extractor is None:
+        return extraction.error
     rows, truncated = _build_text_rows(
-        units,
+        extraction.units,
         file_id=row.id,
-        extractor=extractor,
+        extractor=extraction.extractor,
         extracted_at=extracted_at,
     )
     if rows:
         session.add_all(rows)
     return TRUNCATED_NOTE if truncated else None
+
+
+def _apply_write(session: Session, write: _PendingWrite, *, extracted_at: datetime) -> None:
+    """준비를 마친 첨부 1건을 DB 에 반영합니다."""
+    row = write.row
+    for name, value in write.values.items():
+        setattr(row, name, value)
+    session.add(row)
+    if write.extraction is None:
+        return
+    session.flush()
+    row.error = _replace_texts(session, row, write.extraction, extracted_at=extracted_at)
 
 
 def collect_notice(
@@ -287,6 +335,9 @@ def collect_notice(
     파일이 사라진 순번은 force 없이도 다시 받습니다. 실패는 fetch 계층의
     재시도 뒤 `failed` 와 사유(500자 이내)로 남기며, `fetched_at` 에는 마지막
     시도 시각을 기록해 기간 지표가 실패도 셀 수 있게 합니다.
+
+    모든 첨부의 내려받기와 추출을 끝낸 뒤에 DB 에 반영합니다. OCR 추출 동안
+    행 잠금을 쥐지 않기 위해서입니다.
     """
     notice_no = _safe_segment(bid_ntce_no, label="공고번호", pattern=_SAFE_NOTICE_RE)
     notice_ord = _safe_segment(bid_ntce_ord, label="공고차수", pattern=_SAFE_ORD_RE)
@@ -299,6 +350,7 @@ def collect_notice(
     stored: list[int] = []
     failed: list[int] = []
     skipped: list[int] = []
+    writes: list[_PendingWrite] = []
 
     for index, link in enumerate(links, start=1):
         seq = seq_map.get(link["url"], index)
@@ -311,10 +363,9 @@ def collect_notice(
             data, _content_type, file_name = download_attachment(link["url"], client=client)
             payload, file_name, format_name = _select_payload(data, file_name)
         except AttachmentError as exc:
-            if existing is not None and row is not None:
-                row.error = str(exc)[:500]
-                failed.append(seq)
-                continue
+            failure: dict[str, Any] = {"error": str(exc)[:500]}
+            if existing is None or row is None:
+                failure |= {"status": ATTACHMENT_STATUS_FAILED, "fetched_at": fetched_at}
             if row is None:
                 row = _new_row(
                     notice_no,
@@ -323,10 +374,7 @@ def collect_notice(
                     link["name"],
                     _extension("", link["name"]),
                 )
-                session.add(row)
-            row.status = ATTACHMENT_STATUS_FAILED
-            row.error = str(exc)[:500]
-            row.fetched_at = fetched_at
+            writes.append(_PendingWrite(row, failure))
             failed.append(seq)
             continue
 
@@ -343,26 +391,21 @@ def collect_notice(
 
         if row is None:
             row = _new_row(notice_no, notice_ord, seq, file_name, ext)
-            session.add(row)
-        row.file_name = file_name[:255]
-        row.ext = ext
-        row.size = len(payload)
-        row.sha256 = digest
-        row.status = ATTACHMENT_STATUS_STORED
-        row.stored_path = target.relative_to(root).as_posix()
-        row.fetched_at = fetched_at
-        session.flush()
-
-        row.error = _replace_texts(
-            session,
-            row,
-            data=payload,
-            file_name=file_name,
-            format_name=format_name,
-            extracted_at=fetched_at,
-        )
+        values = {
+            "file_name": file_name[:255],
+            "ext": ext,
+            "size": len(payload),
+            "sha256": digest,
+            "status": ATTACHMENT_STATUS_STORED,
+            "stored_path": target.relative_to(root).as_posix(),
+            "fetched_at": fetched_at,
+        }
+        extraction = _extract_units(payload, file_name, format_name)
+        writes.append(_PendingWrite(row, values, extraction))
         stored.append(seq)
 
+    for write in writes:
+        _apply_write(session, write, extracted_at=fetched_at)
     session.commit()
     return CollectResult(
         stored=tuple(stored),
