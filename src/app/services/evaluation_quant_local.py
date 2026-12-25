@@ -64,10 +64,11 @@ _REGION_NOTE = (
     "지역제한 공고이면 공고를 확인해 3점을 입력하십시오."
 )
 _REGION_FIXED_NOTE = "공동수급 불허 공고라 3점을 자동 반영합니다."
-# 인천 별표 3 의 3.나: 배점한도를 합산한다는 내용을 입찰공고에 명시해야 합니다.
-_INCHEON_REGION_FIXED_NOTE = (
-    f"{_REGION_FIXED_NOTE} 공고에 지역업체 배점한도를 수행능력에 합산한다는 명시가 있는지 "
-    "확인하십시오."
+# 인천 별표 3 의 3.나 는 합산 평가를 입찰공고에 명시하도록 해, 공동수급 불허만으로는
+# 합산 여부를 알 수 없습니다.
+_INCHEON_REGION_NOTE = (
+    "공고에 지역업체 배점한도를 합산한다고 적혀 있으면 3점, 참여비율로 평가한다고 적혀 있으면 "
+    "40% 이상 3점, 25% 이상 2점, 10% 이상 1점, 그 미만 0점을 입력하십시오."
 )
 
 LOWEST_GRADE_LABEL = "없음(미제출)"
@@ -91,7 +92,8 @@ class LocalQuantScoreTable(QuantScoreTable):
     """시·도 배점표. 지역별 등급표와 신인도 가산 한도 산정 범위를 함께 갖습니다."""
 
     grades: tuple[LocalCreditGrade, ...] = ()
-    region_fixed_note: str = _REGION_FIXED_NOTE
+    # True 면 공동수급 불허 공고의 지역업체 3점을 자동 반영합니다.
+    region_auto: bool = True
     # True 면 지역업체 참여도가 수행능력 배점한도 안에 있어 신인도 가산 한도에 함께 들어갑니다.
     ability_includes_region: bool = False
 
@@ -181,7 +183,7 @@ def _table(
     penalty: str,
     grades: tuple[LocalCreditGrade, ...],
     ability_includes_region: bool,
-    region_fixed_note: str = _REGION_FIXED_NOTE,
+    region_auto: bool = True,
 ) -> LocalQuantScoreTable:
     """구간 순서(2억 미만부터)의 값으로 배점표를 만듭니다. 2억 미만은 이행실적·지역 항목이 없습니다."""
     bands = []
@@ -220,7 +222,7 @@ def _table(
                     kind=QUANT_LIMIT_KIND_SCORE,
                     source=source,
                     section="지역업체 참여도",
-                    note=_REGION_NOTE,
+                    note=_REGION_NOTE if region_auto else _INCHEON_REGION_NOTE,
                 )
             )
         items.append(
@@ -262,7 +264,7 @@ def _table(
         is_institution=True,
         grades=grades,
         ability_includes_region=ability_includes_region,
-        region_fixed_note=region_fixed_note,
+        region_auto=region_auto,
     )
 
 
@@ -296,7 +298,7 @@ def _incheon(source: str, *, ability_includes_region: bool) -> LocalQuantScoreTa
         penalty="-12",
         grades=_INCHEON_GRADES,
         ability_includes_region=ability_includes_region,
-        region_fixed_note=_INCHEON_REGION_FIXED_NOTE,
+        region_auto=False,
     )
 
 
@@ -352,7 +354,7 @@ def apply_notice_facts(
     table: LocalQuantScoreTable, raw_data: dict[str, Any]
 ) -> LocalQuantScoreTable:
     """지역 3점이 자동인 공고는 지역 항목을 고정값으로 바꾼 배점표를 돌려줍니다."""
-    if not region_points_automatic(raw_data):
+    if not table.region_auto or not region_points_automatic(raw_data):
         return table
     return replace(
         table,
@@ -360,7 +362,7 @@ def apply_notice_facts(
             replace(
                 band,
                 items=tuple(
-                    replace(item, limit_kind=QUANT_LIMIT_KIND_FIXED, note=table.region_fixed_note)
+                    replace(item, limit_kind=QUANT_LIMIT_KIND_FIXED, note=_REGION_FIXED_NOTE)
                     if item.item_key == QUANT_ITEM_REGION
                     else item
                     for item in band.items

@@ -124,6 +124,15 @@ def _recommend(client, bid, **overrides) -> dict:
     return response.json()
 
 
+def _region_notes(payload: dict) -> list[str]:
+    return [
+        item["note"]
+        for band in payload["quant_score_table"]["bands"]
+        for item in band["items"]
+        if item["item_key"] == "regional_participation"
+    ]
+
+
 # 손 계산: 이행실적 + 신용평가등급 점수(지역·구간표) + 지역 + 신인도
 @pytest.mark.parametrize(
     ("region", "price", "grade", "items", "expected"),
@@ -282,30 +291,42 @@ def test_region_points_are_automatic_only_when_notice_confirms(client, isolated_
     assert payload["non_price_score"] == "30", payload
 
 
-@pytest.mark.parametrize(
-    ("region", "expected", "mentions_notice_clause"),
-    [("seoul", "30", False), ("incheon", "24.4", True)],
-)
-def test_consortium_ban_note_per_region(
-    client, isolated_db, as_user, region, expected, mentions_notice_clause
-):
+@pytest.mark.parametrize("region", ["gg", "seoul"])
+def test_consortium_ban_keeps_automatic_region_points(client, isolated_db, as_user, region):
     as_user(10)
     raw = {"cmmnSpldmdMethdNm": "(없음)공동수급불허"}
     bid = _bid(isolated_db, region, estimated_price=300_000_000, raw=raw)
 
     payload = _recommend(client, bid, management_grade="BBB0", quant_items={"performance": 7})
 
-    assert payload["non_price_score"] == expected, payload
-    notes = [
-        item["note"]
-        for band in payload["quant_score_table"]["bands"]
-        for item in band["items"]
-        if item["item_key"] == "regional_participation"
-    ]
+    assert payload["status"] != "blocked", payload
+    notes = _region_notes(payload)
     assert notes
-    assert "공동수급 불허" in notes[0]
-    assert "지역제한 또는" not in notes[0]
-    assert ("합산한다는 명시" in notes[0]) is mentions_notice_clause
+    assert all("공동수급 불허" in note for note in notes)
+
+
+# 인천 2억~5억: 이행실적 7 + BBB0 14.4 + 지역 3. 2025-06 은 484호, 2026-06 은 488호입니다.
+@pytest.mark.parametrize("notice_date", ["2025-06-01 10:00:00", "2026-06-01 10:00:00"])
+def test_incheon_consortium_ban_asks_region_points(client, isolated_db, as_user, notice_date):
+    as_user(10)
+    raw = {"cmmnSpldmdMethdNm": "(없음)공동수급불허", "bidNtceDt": notice_date}
+    bid = _bid(isolated_db, "incheon", estimated_price=300_000_000, raw=raw)
+
+    missing = _recommend(client, bid, management_grade="BBB0", quant_items={"performance": 7})
+    entered = _recommend(
+        client,
+        bid,
+        management_grade="BBB0",
+        quant_items={"performance": 7, "regional_participation": 3},
+    )
+
+    assert missing["status"] == "blocked", missing
+    assert "LOCAL_QUANT_REQUIRED" in missing["blocked_reason"]
+    assert "지역업체 참여도" in missing["blocked_reason"]
+    assert entered["non_price_score"] == "24.4", entered
+    notes = _region_notes(entered)
+    assert notes
+    assert all("합산한다고" in note and "참여비율로 평가한다고" in note for note in notes)
 
 
 # 인천 2억~5억 이행실적 12 + BBB0 14.4, 지역 0점, 가점 4.25 신청.
