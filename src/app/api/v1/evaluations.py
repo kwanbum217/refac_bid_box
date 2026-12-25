@@ -1347,6 +1347,28 @@ def _resolve_institution_quant_inputs(
     )
 
 
+def _unentered_pps_quant_items(
+    qualification: QualificationInput, band: QuantScoreBand
+) -> list[QuantScoreItem]:
+    """조달청 배점표 항목 중 입력이 없어 0점으로 계산되는 항목입니다. 신인도는 제외합니다."""
+    # 구형 필드의 0.0 은 기본값이라 입력하지 않은 것으로 봅니다.
+    entered = set(qualification.quant_items)
+    if qualification.performance_score:
+        entered.add(QUANT_ITEM_PERFORMANCE)
+    if qualification.labor_plan_score:
+        entered.add(QUANT_ITEM_LABOR_PLAN)
+    if qualification.management_grade or qualification.management_score:
+        entered.add(QUANT_ITEM_MANAGEMENT)
+    return [
+        item
+        for item in band.items
+        if item.item_key not in entered
+        and (item.item_key == QUANT_ITEM_MANAGEMENT or item.limit_kind in _QUANT_INPUT_KINDS)
+        and item.limit is not None
+        and item.limit > 0
+    ]
+
+
 def _resolve_quant_inputs(
     qualification: QualificationInput,
     table: QuantScoreTable,
@@ -2173,6 +2195,7 @@ class _EvaluationInputs:
     violations: list[tuple[str, str]] = field(default_factory=list)
     # 총점 직접 입력으로 계산할 때 화면이 함께 보여 줄 시·도 배점표입니다. 계산에는 쓰지 않습니다.
     local_input_table: LocalQuantScoreTable | None = None
+    unentered_items: list[QuantScoreItem] = field(default_factory=list)
 
 
 def _blocked_inputs(
@@ -2426,6 +2449,7 @@ def _resolve_evaluation_inputs(
     )
     local_table = local_quant_score_table_for_rule(rule)
     local_input_table: LocalQuantScoreTable | None = None
+    unentered_items: list[QuantScoreItem] = []
     manual_score = qualification.manual_non_price_score
     # 기관 별표는 원문이 인쇄한 추정가격 범위 밖 공고에는 쓰지 않습니다.
     if isinstance(local_table, InstitutionCitationQuantScoreTable) and not local_table.covers(
@@ -2610,6 +2634,19 @@ def _resolve_evaluation_inputs(
                 violations=violations,
             )
         quant_scores = resolved
+        total_entered = manual_score is not None and not manual_score_from_member
+        if not quant_table.is_institution and not total_entered:
+            unentered_items = _unentered_pps_quant_items(qualification, band)
+            rule_result = replace(
+                rule_result,
+                warnings=[
+                    *rule_result.warnings,
+                    *(
+                        f"배점표 항목 '{item.item_name}': 입력하지 않아 0점으로 계산했습니다."
+                        for item in unentered_items
+                    ),
+                ],
+            )
 
     table, missing_fields, override_fields, resolution = _score_table(
         qualification,
@@ -2658,6 +2695,7 @@ def _resolve_evaluation_inputs(
         override_fields=override_fields,
         resolution=resolution,
         local_input_table=local_input_table,
+        unentered_items=unentered_items,
     )
 
 
@@ -3824,6 +3862,14 @@ def recommend_evaluation(
         rate_low, rate_high = theoretical_rate_range(theoretical.range_rate)
     price_bounds = _recommend_price_bounds(inputs, breakdown, rate_low, rate_high)
     bounds_blocked = price_bounds.status != "ok"
+    unentered_note = ""
+    shortfall = required_price_score - inputs.table.max_price_score
+    unentered_limit = sum(
+        (item.limit or Decimal("0") for item in inputs.unentered_items), Decimal("0")
+    )
+    if bounds_blocked and Decimal("0") < shortfall <= unentered_limit:
+        unentered_names = ", ".join(item.item_name for item in inputs.unentered_items)
+        unentered_note = f" (배점표 항목 {unentered_names}: 입력하지 않아 0점으로 계산했습니다.)"
     # 보완 투찰률 기반 추천가는 통과 구간 확정 여부와 별개로 계산합니다. 필요 가격점수가
     # 배점한도를 넘으면 이 결과가 impossible 로 남아 화면이 투찰 비권장을 표시합니다.
     member_plan = _member_price_plan(inputs.pred_price, measured_rate, rate_low, rate_high)
@@ -3877,7 +3923,7 @@ def recommend_evaluation(
         status="blocked" if bounds_blocked else "success",
         blocked=bounds_blocked,
         blocked_reason=(
-            "PRICE_BOUNDS_UNRESOLVED: " + "; ".join(price_bounds.reasons)
+            "PRICE_BOUNDS_UNRESOLVED: " + "; ".join(price_bounds.reasons) + unentered_note
             if bounds_blocked
             else None
         ),
