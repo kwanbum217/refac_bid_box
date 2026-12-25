@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -139,52 +138,25 @@ ASSIGNED = "assigned"
 NEEDS_HUMAN = "needs_human"
 
 
-def _env_text(name: str, default: str) -> str:
-    """프로세스 환경변수를 읽습니다. 비어 있으면 기본값입니다.
-
-    이 네 이름은 `Settings` 필드가 아니라 환경변수로 읽습니다. Settings 필드로
-    올리면 `docs/ops/environment_variables.md` 표와 `docker-compose.prod.yml` 을
-    함께 고쳐야 하는데, 두 파일이 이번 과제 쓰기 범위 밖이기 때문입니다. 운영
-    반영 때 Settings 필드로 승격하는 일은 별도 과제입니다.
-    """
-    value = os.environ.get(name)
-    if value is None or not value.strip():
-        return default
-    return value.strip()
-
-
-def _env_flag(name: str, default: bool) -> bool:
-    text = _env_text(name, "true" if default else "false").lower()
-    return text not in {"0", "false", "no", "off"}
-
-
-def _env_number(name: str, default: float) -> float:
-    try:
-        value = float(_env_text(name, str(default)))
-    except ValueError:
-        return default
-    return value if value > 0 else default
-
-
 def enabled() -> bool:
-    """시험 단계 스위치. 기본 켜짐입니다(사용자 결정 2026-12-24)."""
-    return _env_flag("JUDGE_KEY_SHADOW_ENABLED", True)
+    """시험 단계 스위치. 코드 기본은 켜짐, 운영 compose 기본은 꺼짐입니다."""
+    return bool(settings.JUDGE_KEY_SHADOW_ENABLED)
 
 
 def store_dir() -> Path:
-    return Path(_env_text("JUDGE_KEY_SHADOW_DIR", str(SHADOW_DIR)))
+    return Path(settings.JUDGE_KEY_SHADOW_DIR or SHADOW_DIR)
 
 
 def max_notices_setting() -> int:
-    return int(_env_number("JUDGE_KEY_SHADOW_MAX_NOTICES", float(MAX_NOTICES_PER_RUN)))
+    return int(settings.JUDGE_KEY_SHADOW_MAX_NOTICES)
 
 
 def time_budget_setting() -> float:
-    return _env_number("JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS", RUN_TIME_BUDGET_SECONDS)
+    return float(settings.JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS)
 
 
 def timeout_setting() -> float:
-    return _env_number("JUDGE_KEY_SHADOW_TIMEOUT_SECONDS", 900.0)
+    return float(settings.JUDGE_KEY_SHADOW_TIMEOUT_SECONDS)
 
 
 class ShadowVoterUnavailable(RuntimeError):
@@ -880,7 +852,8 @@ class BackendKeyVoter:
     """`src.rag.llm` 백엔드로 기준표를 고르는 투표자.
 
     Ollama 처럼 스키마 고정 생성을 지원하는 백엔드는 `generate_structured` 를,
-    그 밖의 백엔드는 `generate` 를 씁니다. 온도는 두 경로 모두 0 입니다.
+    그 밖의 백엔드는 `generate` 를 씁니다. 온도 0 은 `generate_structured` 경로에만
+    걸리며, `generate` 만 있는 백엔드는 `LLM_TEMPERATURE` 를 따릅니다.
     """
 
     def __init__(
@@ -972,8 +945,8 @@ def build_voters(names: Sequence[str] | None = None) -> list[Any]:
     """설정된 이름으로 투표자를 만듭니다. 키나 백엔드가 없으면 실패 투표자가 됩니다."""
     resolved = list(names) if names is not None else _configured_voters()
     voters: list[Any] = []
-    for name in resolved:
-        key = name.strip().lower()
+    # 같은 AI 를 두 번 적어도 한 표입니다. 배정에는 서로 다른 AI 둘이 필요합니다.
+    for key in dict.fromkeys(name.strip().lower() for name in resolved):
         if not key:
             continue
         if key == "jev":
@@ -987,7 +960,7 @@ def build_voters(names: Sequence[str] | None = None) -> list[Any]:
 
 
 def _configured_voters() -> list[str]:
-    raw = _env_text("JUDGE_KEY_SHADOW_VOTERS", "jev,ollama")
+    raw = str(settings.JUDGE_KEY_SHADOW_VOTERS or "")
     names = [item.strip() for item in raw.split(",") if item.strip()]
     return names or ["jev", "ollama"]
 
@@ -1088,11 +1061,12 @@ def classify_votes(
 
 
 def request_cache_key(request: ShadowRequest, *, voters: Sequence[str], rule_version: str) -> str:
-    """같은 질문인지 가리는 키. 원문·규칙 버전·프롬프트 버전·투표자 구성이 들어갑니다."""
+    """같은 질문인지 가리는 키. 공고 요약·원문·규칙 버전·프롬프트 버전·투표자 구성입니다."""
     digest = hashlib.sha256()
     digest.update(PROMPT_VERSION.encode())
     digest.update(rule_version.encode())
     digest.update(",".join(voters).encode())
+    digest.update(_notice_brief(request.notice).encode())
     for option in request.options:
         digest.update(f"|{option.index}:{option.rule_key}".encode())
     for paragraph in request.paragraphs:
@@ -1458,9 +1432,28 @@ def run_shadow(
     token = f"{recorded_at[:10]}"
     records_path = store_dir / f"records_{token}.jsonl"
     needs_path = store_dir / "needs_human.jsonl"
-    seen_needs = _existing_needs_keys(needs_path)
+    seen_needs = _existing_needs(needs_path)
+    seen_notices = {key for key, _reasons in seen_needs}
+    asked = 0
 
-    for target in targets[: max(0, int(max_notices))]:
+    def _add_needs_human(notice: NoticeContext, decision: ShadowDecision) -> None:
+        summary["needs_human"] += 1
+        entry = (notice.notice_key, decision.reasons)
+        if entry in seen_needs:
+            return
+        line = needs_human_line(
+            notice=notice,
+            decision=decision,
+            rule_version=rule_version,
+            recorded_at=recorded_at,
+        )
+        _append_jsonl(needs_path, line)
+        seen_needs.add(entry)
+        if notice.notice_key not in seen_notices:
+            summary["new_needs_human"].append(line)
+            seen_notices.add(notice.notice_key)
+
+    for target in targets:
         if clock() - started > time_budget_seconds:
             summary["status"] = "budget_exhausted"
             break
@@ -1473,18 +1466,9 @@ def run_shadow(
             summary["skipped"] += 1
             continue
         if not segments:
-            decision = ShadowDecision(classification=NEEDS_HUMAN, reasons=("text_missing",))
-            line = needs_human_line(
-                notice=notice,
-                decision=decision,
-                rule_version=rule_version,
-                recorded_at=recorded_at,
+            _add_needs_human(
+                notice, ShadowDecision(classification=NEEDS_HUMAN, reasons=("text_missing",))
             )
-            _append_jsonl(needs_path, line)
-            if notice.notice_key not in seen_needs:
-                summary["new_needs_human"].append(line)
-                seen_needs.add(notice.notice_key)
-            summary["needs_human"] += 1
             summary["processed"] += 1
             continue
 
@@ -1497,38 +1481,34 @@ def run_shadow(
         cache_key = request_cache_key(request, voters=voter_names, rule_version=rule_version)
         cached = _votes_from_cache(cache.get(cache_key))
         cache_hit = cached is not None
+        cost_usd = 0.0
         if cached is not None:
             votes = cached
             summary["cache_hits"] += 1
         elif len(options) <= 1 or not request.paragraphs:
-            decision = ShadowDecision(
-                classification=NEEDS_HUMAN,
-                reasons=("no_option",) if len(options) <= 1 else ("text_missing",),
-            )
-            line = needs_human_line(
-                notice=notice,
-                decision=decision,
-                rule_version=rule_version,
-                recorded_at=recorded_at,
-            )
-            _append_jsonl(needs_path, line)
-            if notice.notice_key not in seen_needs:
-                summary["new_needs_human"].append(line)
-                seen_needs.add(notice.notice_key)
-            summary["needs_human"] += 1
+            reason = "no_option" if len(options) <= 1 else "text_missing"
+            _add_needs_human(notice, ShadowDecision(classification=NEEDS_HUMAN, reasons=(reason,)))
             summary["processed"] += 1
             continue
+        elif asked >= max(0, int(max_notices)):
+            # 상한은 새로 묻는 공고에만 겁니다. 남은 것은 다음 회차가 묻습니다.
+            summary["skipped"] += 1
+            continue
         else:
+            asked += 1
+            cost_before = _voter_cost(resolved_voters)
             votes = _ask_voters(request, resolved_voters)
-            cache[cache_key] = _votes_to_cache(votes)
-            cache_dirty = True
+            cost_usd = _voter_cost(resolved_voters) - cost_before
+            # 응답하지 못한 AI 가 있으면 저장하지 않아 다음 회차에 다시 묻습니다.
+            if all(vote.error in (None, "option_out_of_range") for vote in votes):
+                cache[cache_key] = _votes_to_cache(votes)
+                cache_dirty = True
         decision = classify_votes(
             request=request,
             votes=votes,
             segments=segments,
             extra_reasons=option_reasons,
         )
-        cost_usd = 0.0 if cache_hit else _voter_cost(resolved_voters)
         summary["cost_usd"] += cost_usd
         record = build_record(
             notice=notice,
@@ -1550,17 +1530,7 @@ def run_shadow(
         if decision.assigned:
             summary["assigned"] += 1
             continue
-        summary["needs_human"] += 1
-        line = needs_human_line(
-            notice=notice,
-            decision=decision,
-            rule_version=rule_version,
-            recorded_at=recorded_at,
-        )
-        _append_jsonl(needs_path, line)
-        if notice.notice_key not in seen_needs:
-            summary["new_needs_human"].append(line)
-            seen_needs.add(notice.notice_key)
+        _add_needs_human(notice, decision)
 
     if cache_dirty:
         try:
@@ -1583,8 +1553,8 @@ def _close_voters(voters: Sequence[Any]) -> None:
                 logger.debug("투표자 정리 실패: %s", type(exc).__name__)
 
 
-def _existing_needs_keys(path: Path) -> set[str]:
-    keys: set[str] = set()
+def _existing_needs(path: Path) -> set[tuple[str, tuple[str, ...]]]:
+    entries: set[tuple[str, tuple[str, ...]]] = set()
     try:
         with path.open("r", encoding="utf-8") as handle:
             for line in handle:
@@ -1593,10 +1563,11 @@ def _existing_needs_keys(path: Path) -> set[str]:
                 except ValueError:
                     continue
                 if isinstance(payload, Mapping) and payload.get("notice_key"):
-                    keys.add(str(payload["notice_key"]))
+                    reasons = tuple(str(item) for item in payload.get("reasons") or ())
+                    entries.add((str(payload["notice_key"]), reasons))
     except OSError:
-        return keys
-    return keys
+        return entries
+    return entries
 
 
 def load_state(path: Path) -> dict[str, Any]:

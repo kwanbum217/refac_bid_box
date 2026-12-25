@@ -18,7 +18,7 @@
 
 사용 예:
     uv run python scripts/judge_key_shadow_eval.py --set b
-    uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a
+    uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a  # 조정용 50건만
     uv run python scripts/judge_key_shadow_eval.py --set both --final
 """
 
@@ -424,13 +424,21 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dir", default=str(DEFAULT_DIR))
     parser.add_argument("--voters", default=None, help="쉼표로 구분한 투표자 이름")
     parser.add_argument("--limit", type=int, default=2400)
-    parser.add_argument("--lock-set-a", action="store_true", help="세트 A 분할을 지금 고정한다")
+    parser.add_argument("--lock-set-a", action="store_true", help="세트 A 분할이 없으면 고정한다")
     parser.add_argument(
         "--final",
         action="store_true",
         help="세트 A 최종 측정용 100건까지 돌린다(한 번만 쓸 몫)",
     )
     return parser.parse_args(argv)
+
+
+def _final_already_measured(ledger: Path) -> bool:
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return any('"A-final"' in line for line in lines)
 
 
 def _measure(
@@ -453,16 +461,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     directory = Path(args.dir)
     lock_path = directory / LOCK_NAME
+    if args.final and args.which != "b" and _final_already_measured(directory / LEDGER_NAME):
+        print("세트 A 최종 100건은 이미 측정했습니다. 다시 쓰지 않습니다.")
+        return 2
     session = _session()
     reports: list[dict[str, Any]] = []
     try:
         lock = read_lock(lock_path)
-        if args.lock_set_a or (lock is None and args.which != "b"):
+        # 이미 고정한 분할은 다시 뽑지 않습니다. 조정용이 최종용으로 섞이면 안 됩니다.
+        if lock is None and (args.lock_set_a or args.which != "b"):
             lock = lock_set_a(_population_rows(session, limit=args.limit), path=lock_path)
             print(f"세트 A 분할 {SET_A_TOTAL}건을 {lock_path} 에 고정했습니다.")
         if lock is None:
             lock = {}
-        prompt_changed = str(lock.get("prompt_version")) != key_shadow.PROMPT_VERSION
+        prompt_changed = bool(lock) and lock.get("prompt_version") != key_shadow.PROMPT_VERSION
 
         from src.tasks.judge_key_shadow import load_stored_segments
 

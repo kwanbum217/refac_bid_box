@@ -464,11 +464,13 @@ def test_voter_prompt_has_no_answer_field() -> None:
 def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> None:
     import asyncio
 
+    # 사용자 결정(2026-12-24)대로 코드 기본은 켜짐입니다.
+    from src.app.core.config import Settings, settings
     from src.tasks import judge_key_shadow
     from src.tasks.judge_daily_task import _run_key_shadow_step
 
-    # 사용자 결정(2026-12-24)대로 기본은 켜짐입니다.
-    monkeypatch.delenv("JUDGE_KEY_SHADOW_ENABLED", raising=False)
+    assert Settings.model_fields["JUDGE_KEY_SHADOW_ENABLED"].default is True
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
 
     async def fake_run(daily_result: dict[str, Any] | None = None):
         return {"status": "ok", "processed": 1}
@@ -479,7 +481,7 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
     assert result["key_shadow"] == {"status": "ok", "processed": 1}
     assert result["status"] == "success"
 
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "false")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
     off: dict[str, Any] = {"status": "success"}
     asyncio.run(_run_key_shadow_step(off))
     assert off["key_shadow"] == {"status": "disabled"}
@@ -488,10 +490,11 @@ def test_daily_step_runs_by_default_and_can_be_turned_off(monkeypatch: Any) -> N
 def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
     import asyncio
 
+    from src.app.core.config import settings
     from src.tasks import judge_key_shadow
     from src.tasks.judge_daily_task import _run_key_shadow_step
 
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "true")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
 
     async def exploding(daily_result: dict[str, Any] | None = None):
         raise RuntimeError("shadow down")
@@ -507,33 +510,155 @@ def test_daily_step_absorbs_shadow_failure(monkeypatch: Any) -> None:
     assert "shadow" not in json.dumps(result).lower().replace("key_shadow", "")
 
 
+def test_daily_step_is_skipped_when_daily_run_failed(monkeypatch: Any) -> None:
+    import asyncio
+
+    from src.app.core.config import settings
+    from src.tasks import judge_key_shadow
+    from src.tasks.judge_daily_task import _run_key_shadow_step
+
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", True)
+    calls: list[Any] = []
+
+    async def fake_run(daily_result: dict[str, Any] | None = None):
+        calls.append(daily_result)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(judge_key_shadow, "run_after_daily", fake_run)
+    result: dict[str, Any] = {"status": "error"}
+    asyncio.run(_run_key_shadow_step(result))
+
+    assert calls == []
+    assert result["key_shadow"] == {"status": "skipped", "reason": "daily_failed"}
+
+
 def test_after_daily_marks_state_when_disabled(monkeypatch: Any) -> None:
     import asyncio
 
+    from src.app.core.config import settings
     from src.tasks.judge_key_shadow import run_after_daily
 
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "false")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
     assert asyncio.run(run_after_daily({"status": "success"})) == {"status": "disabled"}
 
 
-def test_environment_settings_are_read_without_pydantic_fields(monkeypatch: Any) -> None:
-    from src.app.core.config import Settings
+def test_shadow_switches_are_settings_fields(monkeypatch: Any) -> None:
+    from src.app.core.config import Settings, settings
+
+    assert "JUDGE_KEY_SHADOW_ENABLED" in Settings.model_fields
     from src.app.services.judge import key_shadow
 
-    # 문서 정합 게이트를 피하려고 Settings 필드로 올리지 않고 환경변수로 읽습니다.
-    assert "JUDGE_KEY_SHADOW_ENABLED" not in Settings.model_fields
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_ENABLED", "0")
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_MAX_NOTICES", "7")
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_VOTERS", "ollama")
-    monkeypatch.setenv("JUDGE_KEY_SHADOW_DIR", "data/other_shadow")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_ENABLED", False)
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_MAX_NOTICES", 7)
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_VOTERS", "ollama, ollama")
+    monkeypatch.setattr(settings, "JUDGE_KEY_SHADOW_DIR", "data/other_shadow")
 
     assert key_shadow.enabled() is False
     assert key_shadow.max_notices_setting() == 7
-    assert key_shadow._configured_voters() == ["ollama"]
+    # 같은 AI 를 두 번 적어도 한 표입니다.
+    assert [voter.name for voter in key_shadow.build_voters()] == ["ollama"]
     assert key_shadow.store_dir() == Path("data/other_shadow")
 
-    monkeypatch.delenv("JUDGE_KEY_SHADOW_ENABLED")
-    assert key_shadow.enabled() is True
+
+def test_prod_compose_keeps_shadow_off_and_key_on_worker_only() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    services = yaml.safe_load((root / "docker-compose.prod.yml").read_text(encoding="utf-8"))[
+        "services"
+    ]
+    env = {
+        name: dict(item.split("=", 1) for item in services[name]["environment"])
+        for name in ("app", "worker")
+    }
+    for name in ("app", "worker"):
+        assert env[name].get("JUDGE_KEY_SHADOW_ENABLED", "").endswith(":-false}")
+    assert "TYPESAFE_API_KEY" in env["worker"]
+    assert "TYPESAFE_API_KEY" not in env["app"]
+
+
+def _three_targets() -> list[Any]:
+    return [
+        SimpleNamespace(
+            bid_ntce_no=f"R26BK0000000{number}",
+            bid_ntce_ord="000",
+            bid_ntce_dt=datetime(2026, 8, 1),
+            raw_data={
+                "bidNtceNm": NOTICE_TITLE,
+                "dminsttNm": "충청남도 천안시",
+                "presmptPrce": "300000000",
+                "sucsfbidLwltRate": "87.995",
+            },
+        )
+        for number in (1, 2, 3)
+    ]
+
+
+def _run_many(tmp_path: Path, voters: list[Any], *, max_notices: int = 40) -> dict[str, Any]:
+    from src.app.services.judge.key_shadow import run_shadow
+
+    return run_shadow(
+        notices=_three_targets(),
+        text_loader=lambda _no, _ord: SEGMENTS,
+        voters=voters,
+        store_dir=tmp_path,
+        max_notices=max_notices,
+    )
+
+
+def test_run_cost_is_summed_once_per_notice(tmp_path: Path) -> None:
+    class PaidVoter(FakeVoter):
+        cost_usd = 0.0
+
+        def ask(self, request: Any):
+            self.cost_usd += 0.001
+            return super().ask(request)
+
+    summary = _run_many(
+        tmp_path, [PaidVoter("jev", option_index=1), FakeVoter("ollama", option_index=1)]
+    )
+
+    assert summary["processed"] == 3
+    assert summary["cost_usd"] == 0.003
+
+
+def test_silent_voter_is_asked_again_next_run(tmp_path: Path) -> None:
+    silent = FakeVoter("jev", error="http_529")
+    other = FakeVoter("ollama", option_index=1)
+
+    _run_many(tmp_path, [silent, other])
+    _run_many(tmp_path, [silent, other])
+
+    assert silent.calls == 6
+    # 같은 사유의 확인 필요 줄은 다시 쌓지 않습니다.
+    lines = (tmp_path / "needs_human.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+
+
+def test_cap_counts_only_new_questions(tmp_path: Path) -> None:
+    voters = [FakeVoter("jev", option_index=1), FakeVoter("ollama", option_index=1)]
+
+    first = _run_many(tmp_path, voters, max_notices=2)
+    second = _run_many(tmp_path, voters, max_notices=2)
+
+    assert first["processed"] == 2
+    # 이미 물은 2건은 상한을 쓰지 않아 남은 1건이 처리됩니다.
+    assert second["processed"] == 3
+    assert voters[0].calls == 3
+
+
+def test_eval_final_set_runs_only_once(tmp_path: Path, monkeypatch: Any) -> None:
+    from scripts import judge_key_shadow_eval as tool
+
+    def no_session() -> Any:
+        raise AssertionError("두 번째 최종 측정은 DB 를 열기 전에 멈춰야 합니다.")
+
+    monkeypatch.setattr(tool, "_session", no_session)
+    (tmp_path / tool.LEDGER_NAME).write_text(
+        json.dumps({"labels": ["A-tuning", "A-final"]}) + "\n", encoding="utf-8"
+    )
+
+    assert tool.main(["--set", "a", "--final", "--dir", str(tmp_path)]) == 2
 
 
 def test_reason_codes_have_korean_text() -> None:

@@ -32,6 +32,13 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      # 기준표 시험 모드 스위치입니다. 결과는 data/judge_key_shadow/ 기록뿐입니다.
+      - JUDGE_KEY_SHADOW_ENABLED=${JUDGE_KEY_SHADOW_ENABLED:-true}
+      - JUDGE_KEY_SHADOW_VOTERS=${JUDGE_KEY_SHADOW_VOTERS:-jev,ollama}
+      - JUDGE_KEY_SHADOW_MAX_NOTICES=${JUDGE_KEY_SHADOW_MAX_NOTICES:-40}
+      - JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS=${JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS:-600}
+      - JUDGE_KEY_SHADOW_TIMEOUT_SECONDS=${JUDGE_KEY_SHADOW_TIMEOUT_SECONDS:-900}
+      - JUDGE_KEY_SHADOW_DIR=${JUDGE_KEY_SHADOW_DIR:-data/judge_key_shadow}
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in .env}
       # 이미지에 .env 를 넣지 않으므로(.dockerignore) 설정은 전부 여기서 전달합니다.
@@ -131,6 +138,13 @@ services:
       dockerfile: Dockerfile
     command: ["arq", "src.tasks.worker.WorkerSettings"]
     environment:
+      # 기준표 시험 모드 스위치입니다. 결과는 data/judge_key_shadow/ 기록뿐입니다.
+      - JUDGE_KEY_SHADOW_ENABLED=${JUDGE_KEY_SHADOW_ENABLED:-true}
+      - JUDGE_KEY_SHADOW_VOTERS=${JUDGE_KEY_SHADOW_VOTERS:-jev,ollama}
+      - JUDGE_KEY_SHADOW_MAX_NOTICES=${JUDGE_KEY_SHADOW_MAX_NOTICES:-40}
+      - JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS=${JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS:-600}
+      - JUDGE_KEY_SHADOW_TIMEOUT_SECONDS=${JUDGE_KEY_SHADOW_TIMEOUT_SECONDS:-900}
+      - JUDGE_KEY_SHADOW_DIR=${JUDGE_KEY_SHADOW_DIR:-data/judge_key_shadow}
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in .env}
       # 워커는 HTTP 를 받지 않아 CORS 자체는 쓰지 않지만, Settings 검증은 프로세스
@@ -179,8 +193,6 @@ services:
       - RESULT_COVERAGE_EXCLUDE_OFFLINE_BIDS=${RESULT_COVERAGE_EXCLUDE_OFFLINE_BIDS:-false}
       - RESULT_COVERAGE_ALERT_SUPPRESS=${RESULT_COVERAGE_ALERT_SUPPRESS:-}
       # TYPESAFE_API_KEY 는 Jev 투표자에만 쓰고, 기록·로그에는 남기지 않습니다.
-      # 기준표 시험 모드 스위치(JUDGE_KEY_SHADOW_*)는 프로세스 환경변수로 읽으므로,
-      # 이 서비스에 넘기려면 아래 줄을 추가합니다(운영 compose 반영은 별도 승인 필요).
       - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}
       # 개찰결과(유찰) 정기 수집 스위치입니다. worker 는 .env 를 읽지 않으므로 여기서 전달해야 켜집니다.
       - OPENG_RESULT_COLLECTION_ENABLED=${OPENG_RESULT_COLLECTION_ENABLED:-false}
