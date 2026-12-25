@@ -7737,8 +7737,8 @@ CREDIT_GRADE_SCORES: tuple[CreditGradeScore, ...] = (
 
 
 def _normalize_grade(text: str) -> str:
-    """신용평가등급 비교용 정규화. 공백·물결·하이픈을 제거하고 대문자로 맞춥니다."""
-    return re.sub(r"[\s~\-]", "", text).upper()
+    """신용평가등급 비교용 정규화. 공백·물결을 제거하고 대문자로 맞춥니다."""
+    return re.sub(r"[\s~]", "", text).upper()
 
 
 def find_credit_grade(text: str | None) -> CreditGradeScore | None:
@@ -7746,11 +7746,14 @@ def find_credit_grade(text: str | None) -> CreditGradeScore | None:
     if not text:
         return None
     target = _normalize_grade(text)
-    for grade in CREDIT_GRADE_SCORES:
-        if target == _normalize_grade(grade.grade_group):
-            return grade
-        if any(target == _normalize_grade(code) for code in grade.grade_codes):
-            return grade
+    # 하이픈은 BBB- 와 BBB 를 가르므로 그대로 먼저 비교합니다. 일치가 없을 때만 하이픈을
+    # 지우고 비교해 A, AA, B 같은 표기를 받습니다.
+    for ignored in ("", "-"):
+        key = target.replace(ignored, "")
+        for grade in CREDIT_GRADE_SCORES:
+            names = (grade.grade_group, *grade.grade_codes)
+            if any(key == _normalize_grade(name).replace(ignored, "") for name in names):
+                return grade
     return None
 
 
