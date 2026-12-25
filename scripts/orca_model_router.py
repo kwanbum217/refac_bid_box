@@ -487,6 +487,20 @@ MODEL_POOL: dict[str, dict[str, Any]] = {
         ],
         "notes": "Gemini 3.8 Flash 공식 문서 기준 용도는 지연이 중요한 작업, 초안 작성, 빠른 데이터 분석. low 위험도 문서화·조사·계측에만 자동 선택된다. 리뷰어와 빌더에는 배정하지 않는다.",
     },
+    "gemini-hydrogen-high": {
+        "id": "gemini-4-hydrogen-high",
+        "provider": "gemini",
+        "tier": "secondary",
+        "auto_selectable": False,
+        "max_tokens": None,
+        "suitable_for": [
+            "reviewer",
+        ],
+        "notes": (
+            "agy CLI 경유 리뷰어 명시 지정 전용. 2026-12-25 실제 사용으로 모델 ID 수용을 "
+            "확인했다. 성능 수치와 토큰 상한은 미확인."
+        ),
+    },
     "gemini-3.7-flash-high": {
         "id": "gemini-3.7-flash-high",
         "provider": "gemini",

@@ -325,6 +325,7 @@ class TestModelPoolAndSelection:
             # 2026-09-10 사용자 지정 등록. Codex 워커와 OpenRouter 경유 2종은
             # 유료 키 또는 승인 대화창 특성 때문에 수동 지정 전용입니다.
             "codex-luna",
+            "gemini-hydrogen-high",
             "or-deepseek-flash",
             "or-qwen-coder-next",
             # 2026-09-28 사용자 지정. Kilo CLI 경유 리뷰어, 수동 지정 전용입니다.

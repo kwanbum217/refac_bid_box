@@ -2784,6 +2784,7 @@ def has_trust_prompt(text: str) -> bool:
 AGENT_READY_MARKERS = (
     "esc interrupt",
     "ctrl+p commands",
+    "ctrl+p menu",
     "shift+tab",
 )
 

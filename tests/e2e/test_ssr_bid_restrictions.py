@@ -22,6 +22,8 @@ from src.app.models.bid_restrictions import (
 )
 from src.app.models.bids import BidAnnouncement
 
+pytestmark = pytest.mark.usefixtures("restore_e2e_bid_rows")
+
 
 @pytest.fixture
 def seeded_restriction_bids(e2e_db_session: Session) -> dict[str, BidAnnouncement]:
