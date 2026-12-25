@@ -458,7 +458,9 @@ def test_worker_schedules_predict_and_score_without_minute_collisions() -> None:
     assert prospective.SCORING_HOUR == 7
     assert prospective.SCORING_MINUTE > prospective.PREDICTION_MINUTE
     assert prospective.DEFAULT_MODEL_ROOT.as_posix().endswith("data/core4_prospective/models")
-    assert ".cache" not in prospective.DEFAULT_MODEL_ROOT.as_posix()
+    # 병합 시험용 작업 폴더가 ~/.cache 아래에 있으므로 저장소 안 상대 경로로 봅니다.
+    repo_root = Path(__file__).resolve().parents[1]
+    assert ".cache" not in prospective.DEFAULT_MODEL_ROOT.resolve().relative_to(repo_root).parts
 
 
 def test_recorded_at_uses_clock_just_before_write_and_skips_expired(
