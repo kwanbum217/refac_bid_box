@@ -5408,6 +5408,71 @@ def _narrow_rule_scope(
     )
 
 
+def _pass_threshold_for_price(rule: EvaluationRule, estimated_price: Decimal) -> Decimal | None:
+    """추정가격 구간의 통과점수를 고르고, 구간이 없으면 규칙 대표값을 씁니다."""
+    return next(
+        (
+            band.pass_threshold
+            for band in rule.threshold_bands or ()
+            if band.upper_bound is None or estimated_price < band.upper_bound
+        ),
+        rule.pass_threshold,
+    )
+
+
+# 공고문이 지목한 조달청 별표로 바꾼 결과에 붙이는 경고입니다.
+STATED_PPS_ANNEX_WARNING = (
+    "나라장터에 등록된 낙찰방법과 공고문이 지목한 조달청 별표가 달라 공고문 기준으로 계산했습니다."
+)
+
+
+def _stated_pps_annex_pin(
+    result: RuleResolutionResult,
+    rule_key: str | None,
+    standard_issuer: str | None,
+    pass_score: Decimal | None,
+    sucsfbid_lwlt_rate: Any,
+    estimated_price: Decimal | None,
+    announced: date | None,
+) -> EvaluationRule | None:
+    """낙찰방법명이 다른 조달청 별표로 잘못 등록된 공고의 판정 별표를 고릅니다.
+
+    발행처가 조달청이고, 공고문 통과점수가 판정 별표와 같으면서 현재 별표와 다르고,
+    공고 하한율까지 판정 별표와 맞을 때만 판정 별표를 돌려줍니다. 판본은 공고일로 고릅니다.
+    """
+    if result.is_blocked or result.rule is None or announced is None or estimated_price is None:
+        return None
+    current = result.rule
+    if standard_issuer != "조달청" or pass_score is None:
+        return None
+    if not current.rule_id.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
+        return None
+    rule = _pps_rule_for_reclass_key(rule_key, announced, estimated_price)
+    if rule is None:
+        return None
+    # 5억원 이상 띠 규칙('_HIGH')은 같은 별표입니다.
+    annex, current_annex = (
+        _pps_reclass_annex_suffix(item.rule_id).removesuffix("_HIGH") for item in (rule, current)
+    )
+    if not annex or not current_annex or annex == current_annex:
+        return None
+    if announced < date.fromisoformat(rule.effective_date) or (
+        rule.superseded_date is not None and announced >= date.fromisoformat(rule.superseded_date)
+    ):
+        return None
+    if _reclass_pinned_band_conflict(rule, estimated_price, announced):
+        return None
+    if _pass_threshold_for_price(rule, estimated_price) != pass_score:
+        return None
+    if _pass_threshold_for_price(current, estimated_price) == pass_score:
+        return None
+    band_rate, _, _ = _band_lwlt_rate(rule, estimated_price)
+    expected_lwlt = band_rate if band_rate is not None else rule.lwlt_rate
+    if expected_lwlt is None or _normalized_price(sucsfbid_lwlt_rate) != expected_lwlt:
+        return None
+    return rule
+
+
 def _stated_basis_pin(
     result: RuleResolutionResult,
     rule_key: str | None,
@@ -5449,14 +5514,7 @@ def _stated_basis_pin(
     )
     if not lwlt_matches and standard_issuer not in names:
         return None, ""
-    threshold = next(
-        (
-            band.pass_threshold
-            for band in rule.threshold_bands or ()
-            if band.upper_bound is None or estimated_price < band.upper_bound
-        ),
-        rule.pass_threshold,
-    )
+    threshold = _pass_threshold_for_price(rule, estimated_price)
     if pass_score is not None and threshold is not None and pass_score != threshold:
         return None, (
             f"공고문 통과점수({pass_score.normalize():f}점)가 지목한 기준의 통과점수"
@@ -6555,6 +6613,30 @@ def resolve_evaluation_rule(
             institution_warnings = []
         elif stated_warning:
             institution_warnings = [*institution_warnings, stated_warning]
+        elif annex_rule := _stated_pps_annex_pin(
+            result,
+            method_reclass_rule_key,
+            method_reclass_standard_issuer,
+            method_reclass_pass_score,
+            sucsfbid_lwlt_rate,
+            stated_price,
+            announced,
+        ):
+            result = _apply_rule_lwlt(
+                RuleResolutionResult(
+                    is_blocked=False,
+                    warnings=[
+                        *_drop_candidate_annex_warnings(_drop_stale_lwlt_warnings(result.warnings)),
+                        STATED_PPS_ANNEX_WARNING,
+                    ],
+                ),
+                annex_rule,
+                sucsfbid_lwlt_rate,
+                stated_price,
+                announced=announced,
+            )
+            method_reclass_source = METHOD_SOURCE_RECLASS
+            scope_stage = annex_rule.institution_scope or RULE_SCOPE_ALL
     if institution_warnings:
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
     # 교차 확인 경고는 조달청 규칙으로 판정했거나 조달청 매칭에서 막힌 결과에만 붙입니다.
