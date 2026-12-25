@@ -63,6 +63,7 @@ from src.app.services.evaluation_rules_institution import (
     _InstitutionBand,  # noqa: F401
     institution_rule_for_stated_basis,
     institution_rule_for_verified_price_formula,
+    is_recreation_forest_cleaning,
     rest_area_rule_for_reclass_key,
 )
 from src.app.services.evaluation_rules_local import (
@@ -120,6 +121,7 @@ from src.app.services.evaluation_rules_local import (
     _SRC_SEOUL,  # noqa: F401
     _SRC_SEOUL_LWLT_FORMULA,  # noqa: F401
     _SRC_ULSAN,  # noqa: F401
+    GN_HOUSEHOLD_SIMPLE_RULES,
     LOCAL_RULES,
     _chungnam_notice_band_price,  # noqa: F401
     _five_band_price,  # noqa: F401
@@ -131,6 +133,8 @@ from src.app.services.evaluation_rules_local import (
     _seoul_five_band_price,  # noqa: F401
     _single_threshold,  # noqa: F401
     _threshold_30_10,  # noqa: F401
+    gg_household_waste_threshold_rule,
+    gn_household_simple_labor_rule,
     same_edition_local_rules,
 )
 from src.app.services.method_reclass_store import (
@@ -5114,6 +5118,7 @@ _DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
     PRE_20250901_RULES,
     PRE_20230501_RULES,
     LOCAL_RULES,
+    GN_HOUSEHOLD_SIMPLE_RULES,
     INSTITUTION_RULES,
     PREDECESSOR_INSTITUTION_RULES,
     QUALIFICATION_STANDARD_INSTITUTION_RULES,
@@ -5434,18 +5439,24 @@ def _stated_pps_annex_pin(
     sucsfbid_lwlt_rate: Any,
     estimated_price: Decimal | None,
     announced: date | None,
+    *,
+    recreation_forest_cleaning: bool = False,
 ) -> EvaluationRule | None:
     """낙찰방법명이 다른 조달청 별표로 잘못 등록된 공고의 판정 별표를 고릅니다.
 
     발행처가 조달청이고, 공고문 통과점수가 판정 별표와 같으면서 현재 별표와 다르고,
     공고 하한율까지 판정 별표와 맞을 때만 판정 별표를 돌려줍니다. 판본은 공고일로 고릅니다.
+    산림사업 규칙이 잡힌 국립자연휴양림 청소용역은 발행처가 비어 있어도 같은 조건을 봅니다.
     """
     if result.is_blocked or result.rule is None or announced is None or estimated_price is None:
         return None
     current = result.rule
-    if standard_issuer != "조달청" or pass_score is None:
+    issuers = ("조달청", None) if recreation_forest_cleaning else ("조달청",)
+    if standard_issuer not in issuers or pass_score is None:
         return None
-    if not current.rule_id.startswith(PPS_RECLASS_RULE_KEY_PREFIXES):
+    if not recreation_forest_cleaning and not current.rule_id.startswith(
+        PPS_RECLASS_RULE_KEY_PREFIXES
+    ):
         return None
     rule = _pps_rule_for_reclass_key(rule_key, announced, estimated_price)
     if rule is None:
@@ -5454,7 +5465,9 @@ def _stated_pps_annex_pin(
     annex, current_annex = (
         _pps_reclass_annex_suffix(item.rule_id).removesuffix("_HIGH") for item in (rule, current)
     )
-    if not annex or not current_annex or annex == current_annex:
+    if not recreation_forest_cleaning and (
+        not annex or not current_annex or annex == current_annex
+    ):
         return None
     if announced < date.fromisoformat(rule.effective_date) or (
         rule.superseded_date is not None and announced >= date.fromisoformat(rule.superseded_date)
@@ -5521,6 +5534,50 @@ def _stated_basis_pin(
             f"({threshold}점)와 달라 지목 기준을 적용하지 않았습니다. 공고문을 확인해 주십시오."
         )
     return rule, ""
+
+
+# 공고문에 단순노무라는 표현 없이 95점만 적힌 경남 생활폐기물 공고에 붙이는 경고입니다.
+GN_SIMPLE_LABOR_BY_SCORE_WARNING = (
+    "추정가격 10억원 이상에 통과점수 95점을 적어 단순노무 용역 산식으로 계산했습니다. "
+    "경남 기준에서 10억원 이상 95점은 단순노무 용역에만 있습니다. 공고문을 확인해 주십시오."
+)
+
+
+def _apply_stated_pass_score(
+    result: RuleResolutionResult,
+    *,
+    raw_data: dict[str, Any] | None,
+    estimated_price: Decimal | str | float | int | None,
+    announced: date | None,
+    method_name: str | None,
+    quote: str | None,
+    pass_score: Decimal | None,
+) -> RuleResolutionResult:
+    """통과점수 단서가 있는 시·도 규칙을 고르고, 남는 불일치는 한 번만 경고합니다."""
+    if result.is_blocked or result.rule is None:
+        return result
+    raw = raw_data if isinstance(raw_data, dict) else {}
+    price = _normalized_price(raw.get("presmptPrce")) or _normalized_price(estimated_price)
+    pass_score = _normalized_price(pass_score)
+    rule = gg_household_waste_threshold_rule(result.rule, raw.get("bidNtceNm"), price, pass_score)
+    labor_rule = gn_household_simple_labor_rule(rule, quote, pass_score, price)
+    if labor_rule is not rule and "단순노무" not in (quote or ""):
+        result = replace(result, warnings=[*result.warnings, GN_SIMPLE_LABOR_BY_SCORE_WARNING])
+    rule = labor_rule
+    result = replace(result, rule=rule)
+    # 60점 미만은 '2점' 같은 배점 문구를, 100점 초과는 잘못 읽은 값이라 경고하지 않습니다.
+    if pass_score is None or not 60 <= pass_score <= 100:
+        return result
+    if any("공고문 통과점수" in warning for warning in result.warnings):
+        return result
+    threshold = resolve_score_params(rule, price, announced, method_name).pass_threshold
+    if threshold is None or threshold == pass_score:
+        return result
+    warning = (
+        f"공고문 통과점수({pass_score.normalize():f}점)가 적용 기준의 통과점수"
+        f"({threshold}점)와 다릅니다. 공고문을 확인해 주십시오."
+    )
+    return replace(result, warnings=[*result.warnings, warning])
 
 
 def resolve_evaluation_rule(
@@ -6621,6 +6678,10 @@ def resolve_evaluation_rule(
             sucsfbid_lwlt_rate,
             stated_price,
             announced,
+            recreation_forest_cleaning=result.rule is not None
+            and is_recreation_forest_cleaning(
+                result.rule.rule_id, institution_name, (raw_data or {}).get("bidNtceNm")
+            ),
         ):
             result = _apply_rule_lwlt(
                 RuleResolutionResult(
@@ -6639,6 +6700,15 @@ def resolve_evaluation_rule(
             scope_stage = annex_rule.institution_scope or RULE_SCOPE_ALL
     if institution_warnings:
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
+    result = _apply_stated_pass_score(
+        result,
+        raw_data=raw_data,
+        estimated_price=estimated_price,
+        announced=announced,
+        method_name=method_name,
+        quote=method_reclass_quote,
+        pass_score=method_reclass_pass_score,
+    )
     # 교차 확인 경고는 조달청 규칙으로 판정했거나 조달청 매칭에서 막힌 결과에만 붙입니다.
     # 시·도 규칙(REGION)으로 확정된 공고는 교정과 무관하므로 경고도 남기지 않습니다(D21).
     correction_applied = pps_method_corrected and (

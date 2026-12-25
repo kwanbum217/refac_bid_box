@@ -127,11 +127,11 @@ def test_predecessor_waste_band_values() -> None:
     assert result.rule is not None
     assert result.rule.rule_id == PREDECESSOR_WASTE_ID
     band = next(
-        (b for b in (result.rule.price_bands or ()) if "2억원 미만" in (b.label or "")),
+        (b for b in (result.rule.price_bands or ()) if "5억원 미만" in (b.label or "")),
         None,
     )
     assert band is not None
-    assert band.max_price_score == Decimal("90")
+    assert band.max_price_score == Decimal("70")
     assert band.multiplier == Decimal("20")
     assert band.base_rate == Decimal("0.88")
     assert band.lwlt_rate == Decimal("87.745")
@@ -164,14 +164,12 @@ def test_predecessor_general_band_values() -> None:
         )
     assert band is not None
     assert band.max_price_score == Decimal("50")
-    assert band.multiplier == Decimal("2")
+    assert band.multiplier == Decimal("4")
     assert band.base_rate == Decimal("0.88")
-    assert band.lwlt_rate == Decimal("85.495")
+    assert band.lwlt_rate == Decimal("86.745")
     # threshold tiers
     thresholds = {str(b.pass_threshold) for b in (result.rule.threshold_bands or ())}
-    assert "95" in thresholds
-    assert "90" in thresholds
-    assert "85" in thresholds
+    assert thresholds == {"95"}
 
 
 def test_predecessor_superseded_date() -> None:

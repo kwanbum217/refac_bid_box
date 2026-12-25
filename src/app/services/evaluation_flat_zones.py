@@ -73,7 +73,9 @@ _SRC_GB_20241212 = (
     f"{_COLLECTION}:263-271 (4.7 경상북도 별표 1~4 평탄 문장); "
     "경상북도 예규 제1568호(시행 2024-12-12) 별표 2 단순노무용역 평점산식 "
     "data/sources/qualification/files/gb/1074fb94b60c_gb_byp001.tbl.txt:13 "
-    "(88.25% 이상 45·65점); 같은 값이 1559호 PDF 별표 2 와 1571호 별표 1 에 인쇄"
+    "(88.25% 이상 45·65점); 같은 값이 1559호 PDF 별표 2 와 1571호 별표 1 에 인쇄; "
+    "별표 1·4(일반·폐기물) 평탄은 1568호 별표 원문이 없어 1559호 PDF 별표 1·4 "
+    "(5억원 이상 89.25% 45점, 미만 88.25% 65점)로 확인"
 )
 _SRC_INCHEON_20241204 = (
     f"{_COLLECTION}:136-144 (4.2 인천광역시 별표 1 평탄 문장); "
@@ -145,6 +147,13 @@ _SRC_SEJONG_SW = (
 _SRC_SEJONG_LT = (
     f"{_COLLECTION}:225-247 (4.6 세종특별자치시 별표 2~5); "
     "EXT/sejong/byp5_2025.txt:19-34 (비대상 95.5%, 대상 91%; 점수 미인쇄 대입값)"
+)
+
+
+_SRC_GN_HOUSEHOLD_SIMPLE = (
+    "docs/analysis/notice_pass_score_20261226.md; "
+    "data/sources/qualification/files/gn_household/ 경남 공고 제2023-2207호 별표 1 "
+    "txt:60,328,600,871 (단순노무 입찰가격 평점산식)"
 )
 
 
@@ -248,6 +257,14 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
         None: _zone("0.8825", "45", _SRC_GB),
     },
     # 경상북도 구판 (예규 제1568호) — 별표 2 단순노무용역도 88.25% 상한 45/65 입니다.
+    "SERVC_LOCAL_GB_20241212_ATTACH_01": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
+        None: _zone("0.8925", "45", _SRC_GB_20241212),
+    },
+    "SERVC_LOCAL_GB_20241212_ATTACH_05": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
+        None: _zone("0.8925", "45", _SRC_GB_20241212),
+    },
     "SERVC_LOCAL_GB_20241212_ATTACH_02": {
         Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
         None: _zone("0.8825", "45", _SRC_GB_20241212),
@@ -276,8 +293,8 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     },
     "SERVC_LOCAL_ULSAN_20220810_SIMPLE_LABOR": _four_band_simple_labor(_SRC_ULSAN),
     "SERVC_LOCAL_ULSAN_20220810_ATTACH_1_1": {
-        Decimal("1000000000"): _zone("0.8825", "65", _SRC_ULSAN),
-        Decimal("3000000000"): _zone("0.8825", "45", _SRC_ULSAN),
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_ULSAN),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_ULSAN),
         None: _zone("0.8825", "20", _SRC_ULSAN),
     },
     "SERVC_LOCAL_ULSAN_20220810_ATTACH_02": {
@@ -464,13 +481,25 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
 }
 
 
+# LOCAL_RULES 에 없는 파생 규칙(공고문이 단순노무를 지목한 경남 생활폐기물)의 평탄입니다.
+# 규칙 표를 대조하는 _FLAT_ZONES 와 따로 둡니다. 평탄 비율 88.25%, 고정 평점은 B-5 입니다.
+_DERIVED_FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
+    "SERVC_LOCAL_GN_20240101_HOUSEHOLD_SIMPLE": {
+        Decimal("200000000"): _zone("0.8825", "65", _SRC_GN_HOUSEHOLD_SIMPLE),
+        Decimal("500000000"): _zone("0.8825", "55", _SRC_GN_HOUSEHOLD_SIMPLE),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_GN_HOUSEHOLD_SIMPLE),
+        None: _zone("0.8825", "25", _SRC_GN_HOUSEHOLD_SIMPLE),
+    },
+}
+
+
 def flat_zone_for(rule_id: str, upper_bound: Decimal | int | str | None) -> FlatZone | None:
     """규칙과 선택된 가격 구간(PriceBand.upper_bound)의 평탄 규정을 돌려줍니다.
 
     평탄 데이터가 없는 규칙·구간이면 None 을 돌려주며, 호출부는 이때 평탄을 적용하지
     않아 기존 동작과 완전히 같게 됩니다.
     """
-    zones = _FLAT_ZONES.get(rule_id)
+    zones = _FLAT_ZONES.get(rule_id) or _DERIVED_FLAT_ZONES.get(rule_id)
     if not zones:
         return None
     if upper_bound is None:

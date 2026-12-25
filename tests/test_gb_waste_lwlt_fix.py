@@ -120,7 +120,7 @@ def test_announcement_rate_still_wins() -> None:
 @pytest.mark.parametrize(
     ("rule_id", "rule_rate", "band_rates"),
     [
-        (GB_PREDECESSOR_WASTE_ID, "87.745", ("87.745", "86.745", "85.495", "77.995", "72.995")),
+        (GB_PREDECESSOR_WASTE_ID, "87.745", ("87.745", "86.745")),
         (JNGJ_WASTE_ID, "84.245", ("87.745", "87.745", "82.995", "77.995", "72.995")),
         (CHUNGNAM_WASTE_ID, "84.245", ("84.245", "80.495", "80.495")),
         (SEJONG_WASTE_ID, "87.745", (None, None)),

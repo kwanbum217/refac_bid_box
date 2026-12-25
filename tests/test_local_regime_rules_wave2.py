@@ -556,7 +556,9 @@ EXISTING_RULE_IDS = (
 # 재생성했습니다(서울 단순노무는 이 스냅샷 범위 밖입니다).
 # 2026-11-06: 경북 폐기물(GB ATTACH_03) 대표값을 84.245 에서 87.745 로, 구간 하한율을
 # 87.745/86.745 로 정정하며 재생성했습니다.
-EXISTING_RULES_DIGEST = "35515bec739759a9a0a1b9d868b893b54543092d68711f15ccc16c78a933ab55"
+# 2026-12-26: 울산 생활폐기물(ULSAN ATTACH_1_1)을 원문대로(10억원 이상 90점, 5억·10억원
+# 가격 구간) 고치며 재생성했습니다(c6a460417140_ulsan.txt:46,231,264,296).
+EXISTING_RULES_DIGEST = "9a0d2a9bd5cc8a367eedc440ead0f240fdb1f52020189e5446c16f3e7b1302b6"
 
 
 def _rule_signature(rule: EvaluationRule) -> dict[str, object]:

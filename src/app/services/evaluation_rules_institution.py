@@ -4683,6 +4683,23 @@ MND_TECH_QUALIFICATION_RULE = _institution_rule(
 # 수요기관은 본청과 지방산림청·국유림관리소이며 이름이 모두 "산림청 "으로 시작합니다.
 # 근거: .orca/reports/institution_mnd_forest_rules_20261207.json 3절, 5절
 FOREST_RULE_ID = "SERVC_INST_KFS_20251201_FOREST"
+
+
+def is_recreation_forest_cleaning(
+    rule_id: str, institution_name: str | None, bid_name: str | None
+) -> bool:
+    """산림사업 규칙이 잡힌 국립자연휴양림 청소용역인지 봅니다.
+
+    산림청예규 제728호는 산림사업 전용 기준이므로, 소속 기관의 청소용역이 다른 기준을
+    지목하면 판정 기록을 따릅니다. 산림사업 공고는 대상이 아닙니다.
+    """
+    return (
+        rule_id == FOREST_RULE_ID
+        and "국립자연휴양림" in (institution_name or "")
+        and "청소" in (bid_name or "")
+    )
+
+
 _FOREST_SOURCE = (
     "data/sources/qualification/files/forest/"
     "a3501201b0c2_산림청_산림사업_적격심사_세부기준_예규제728호_본문.html "
