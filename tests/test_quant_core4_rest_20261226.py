@@ -56,7 +56,7 @@ def test_price_points_match_rule_and_each_band_totals_100(rule_id):
     table = _table(rule_id)
     rule = find_rule_by_id(rule_id)
     for band in table.bands:
-        price = (band.upper_bound or Decimal("2000000000")) - 1
+        price = (band.upper_bound or Decimal("4000000000")) - 1
         row = next(r for r in rule.price_bands if r.upper_bound is None or price < r.upper_bound)
         limits = {item.item_key: item.limit for item in band.items}
         assert limits["price"] == row.max_price_score, band.band_key
@@ -166,11 +166,11 @@ def test_reputation_bonus_is_capped_by_ability_limit(rule_id, price, grade, item
     assert _total(scores) == Decimal(expected)
 
 
-def test_dtc_table_stops_below_three_billion():
+def test_dtc_table_covers_three_billion_and_above():
     table = _table(DTC)
 
     assert table.covers(2_999_999_999)
-    assert not table.covers(3_000_000_000)
+    assert table.covers(3_000_000_000)
 
 
 def test_dtc_region_points_are_automatic_under_consortium_ban():

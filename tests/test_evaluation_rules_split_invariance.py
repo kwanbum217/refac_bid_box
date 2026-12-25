@@ -87,7 +87,9 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # 전체 규칙 목록 지문은 그대로입니다.
     # 2026-12-13 같은 취지로 한국부동산원·대구 애락원·우면산인프라웨이 3종을 더해
     # 2dd41dc8b4146cd7 -> e0c25ea83057b554 로 갱신했습니다.
-    "INSTITUTION_RULES": "e0c25ea83057b554",
+    # 2026-12-26 대구교통공사 별표 1의 1(추정가격 30억원 이상) 가격 구간을 분리해
+    # e0c25ea83057b554 -> b9e591bd2acd5917 로 갱신했습니다. 다른 규칙 상수의 지문은 그대로입니다.
+    "INSTITUTION_RULES": "b9e591bd2acd5917",
 }
 
 # main 의 vars(evaluation_rules) 이름 목록. 비공개 이름(_ 로 시작)도 포함합니다.
