@@ -1034,6 +1034,23 @@ def e2e_seeded_bids(e2e_db_session: Session) -> list[BidAnnouncement]:
     return announcements
 
 
+@pytest.fixture
+def restore_e2e_bid_rows(e2e_db_session: Session) -> collections.abc.Generator[None, None, None]:
+    """시험이 새로 넣은 공고와 면허·참가지역 제한 행을 시험 종료 시 지웁니다.
+
+    격리 DB 가 세션 범위라, 남은 공고가 뒤이어 도는 화면 시험의 첫 페이지를 채웁니다.
+    """
+    models = (BidAnnouncementLicenseLimit, BidAnnouncementParticipationRegion, BidAnnouncement)
+    prior_ids = {model: {row.id for row in e2e_db_session.query(model.id)} for model in models}
+    yield
+    e2e_db_session.rollback()
+    for model in models:
+        e2e_db_session.query(model).filter(model.id.not_in(prior_ids[model])).delete(
+            synchronize_session=False
+        )
+    e2e_db_session.commit()
+
+
 CORE4_JOURNEY_INDUSTRIES: tuple[tuple[str, str, str], ...] = (
     ("dispatch", "근로자파견사업", "1172"),
     ("security", "경비업", "1164"),
