@@ -20,6 +20,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -688,6 +689,215 @@ class _SPAProxyHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(str(exc).encode())
 
 
+DEFAULT_REACT_DIST_BUILD_TIMEOUT_SECONDS = 300.0
+REACT_DIST_BUILD_TIMEOUT_ENV_VAR = "E2E_REACT_DIST_BUILD_TIMEOUT"
+_DIST_BUILD_LOCK_POLL_SECONDS = 0.05
+_DIST_BUILD_OUTPUT_TAIL_CHARS = 2000
+
+
+class ReactDistBuildError(Exception):
+    """React SPA dist 빌드 실패."""
+
+
+class ReactDistBuildTimeout(Exception):
+    """React SPA dist 빌드 잠금 획득 제한 시간 초과."""
+
+
+def _resolve_react_dist_build_timeout(timeout_seconds: float | None) -> float:
+    """호출 인자, 환경 변수, 기본값 순서로 빌드 제한 시간을 결정합니다."""
+    if timeout_seconds is not None:
+        return float(timeout_seconds)
+    raw = os.environ.get(REACT_DIST_BUILD_TIMEOUT_ENV_VAR, "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return DEFAULT_REACT_DIST_BUILD_TIMEOUT_SECONDS
+
+
+@contextlib.contextmanager
+def _react_dist_build_lock(lock_path: Path, timeout_seconds: float):
+    """하나의 프로세스만 dist 를 만들게 하는 비차단 파일 잠금(Windows/macOS/Linux 공통)."""
+
+    def _acquire(handle: Any) -> bool:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(handle.fileno(), 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return False
+            return True
+        import fcntl
+
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    last_report = 0.0
+    handle: Any = None
+    try:
+        while True:
+            try:
+                handle = lock_path.open("a+", encoding="utf-8")
+            except OSError:
+                handle = None
+            if handle is not None and _acquire(handle):
+                break
+            if handle is not None:
+                handle.close()
+                handle = None
+            now = time.monotonic()
+            if now >= deadline:
+                raise ReactDistBuildTimeout(
+                    "React SPA dist 빌드 잠금을 "
+                    f"{timeout_seconds:g}초 안에 얻지 못했습니다. "
+                    f"다른 프로세스가 이미 빌드 중이거나 잠금을 해제하지 않았습니다: {lock_path}"
+                )
+            if now - last_report >= 1.0:
+                print(
+                    f"[e2e] React SPA dist 빌드 잠금 대기 중: {lock_path} "
+                    f"(남은 {max(0.0, deadline - now):.1f}초)",
+                    flush=True,
+                )
+                last_report = now
+            time.sleep(_DIST_BUILD_LOCK_POLL_SECONDS)
+        yield
+    finally:
+        if handle is not None:
+            with contextlib.suppress(OSError):
+                handle.close()
+
+
+def _tail_build_output(text: str) -> str:
+    """빌드 출력의 끝부분만 잘라내어 오류 메시지에 담습니다."""
+    if len(text) <= _DIST_BUILD_OUTPUT_TAIL_CHARS:
+        return text
+    return "...\n" + text[-_DIST_BUILD_OUTPUT_TAIL_CHARS:]
+
+
+def _publish_react_dist(staging_dir: Path, dist_dir: Path) -> None:
+    """완성된 staging 디렉터리를 dist 로 한 번에 바꿔 끼웁니다.
+
+    dist 가 이미 있으면(부분 빌드 잔여물이나 index.html 없는 상태 포함) 먼저
+    제거한 뒤 교체하므로, 소비자는 언제나 완성된 dist 만 읽는다. staging 과 dist
+    는 같은 부모 디렉터리 아래에 있으므로 os.replace 로 원자적으로 바꿔 끼운다.
+    Windows 에서 다른 프로세스가 dist 파일을 열어 둔 상태면 제거가 일시 실패할
+    수 있으므로 제한 시간 내 재시도한다.
+    """
+
+    if dist_dir.exists():
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                shutil.rmtree(dist_dir)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+    os.replace(staging_dir, dist_dir)
+
+
+def ensure_react_dist(
+    frontend_dir: Path | str,
+    npm_bin: str | Path | None = None,
+    *,
+    timeout_seconds: float | None = None,
+) -> Path:
+    """React SPA dist 를 확보하고 dist 디렉터리 경로를 반환합니다.
+
+    이미 dist/index.html 이 있으면 그대로 반환합니다. 없으면 파일 잠금으로 한
+    프로세스만 빌드하고, 나머지는 완료를 기다린 뒤 같은 dist 를 씁니다. 빌드가
+    실패하면 ReactDistBuildError 를 일으키고(건너뛰지 않음), 잠금 상한을 넘기면
+    ReactDistBuildTimeout 를 일으킵니다.
+    """
+    frontend_dir = Path(frontend_dir)
+    dist_dir = frontend_dir / "dist"
+
+    if (dist_dir / "index.html").exists():
+        return dist_dir
+
+    resolved_npm = shutil.which(str(npm_bin)) if npm_bin else shutil.which("npm")
+    if resolved_npm is None:
+        raise ReactDistBuildError("npm 이 없어 React SPA 를 빌드할 수 없습니다.")
+    if not (frontend_dir / "node_modules").exists():
+        raise ReactDistBuildError(
+            "frontend/node_modules 가 없어 React SPA 를 빌드할 수 없습니다. "
+            "npm --prefix frontend ci 를 먼저 실행하십시오."
+        )
+
+    timeout = _resolve_react_dist_build_timeout(timeout_seconds)
+    lock_path = frontend_dir / ".cache" / "react_dist_build.lock"
+
+    # 기다리는 쪽이 만드는 쪽과 같은 시간만 기다리면, 빌드가 제한 시간 직전에
+    # 성공해도 먼저 포기합니다. 교체 시간까지 넉넉히 두 배를 기다립니다.
+    with _react_dist_build_lock(lock_path, timeout * 2):
+        if (dist_dir / "index.html").exists():
+            return dist_dir
+
+        staging_dir = (
+            frontend_dir
+            / ".cache"
+            / (f"react-dist-build-{os.getpid()}-{int(time.monotonic() * 1000)}")
+        )
+        try:
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            build = subprocess.run(  # noqa: S603 - 고정 npm 인자 목록으로 React SPA 만 빌드합니다
+                [
+                    str(resolved_npm),
+                    "run",
+                    "build",
+                    "--prefix",
+                    str(frontend_dir),
+                    "--",
+                    "--outDir",
+                    str(staging_dir),
+                    "--emptyOutDir",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            combined = (build.stdout or "") + (build.stderr or "")
+            if build.returncode != 0 or not (staging_dir / "index.html").exists():
+                raise ReactDistBuildError(
+                    "React SPA dist 빌드가 실패했습니다."
+                    f" (종료 코드 {build.returncode}). 출력 끝:\n{_tail_build_output(combined)}"
+                )
+            _publish_react_dist(staging_dir, dist_dir)
+        except ReactDistBuildError:
+            raise
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            combined = stdout + stderr
+            raise ReactDistBuildError(
+                f"React SPA dist 빌드가 제한 시간({timeout:g}초)을 넘겼습니다. 출력 끝:\n"
+                f"{_tail_build_output(combined)}"
+            ) from exc
+        except OSError as exc:
+            raise ReactDistBuildError(
+                f"React SPA dist 빌드 도중 입출력 오류가 발생했습니다: {exc}"
+            ) from exc
+        finally:
+            with contextlib.suppress(OSError):
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+    return dist_dir
+
+
 @pytest.fixture(scope="session")
 def react_spa_url(live_server_url: str) -> collections.abc.Generator[str, None, None]:
     """React SPA(frontend/dist)를 빌드 및 서빙하고 백엔드 API를 live_server_url로 프록시합니다."""
@@ -695,10 +905,6 @@ def react_spa_url(live_server_url: str) -> collections.abc.Generator[str, None, 
     dist_dir = frontend_dir / "dist"
 
     if not (dist_dir / "index.html").exists():
-        # 빌드 실패를 에러로 두면 프런트엔드 의존성이 없는 환경에서 E2E 가 skip 이
-        # 아니라 실패가 됩니다. 브라우저 부재를 skip 으로 다루는 이 파일의 나머지
-        # 정책과 어긋나고, 깨끗한 워크트리나 CI 러너에서 전량 테스트를 깨뜨립니다.
-        # 2026-09-03 에 node_modules 가 없는 워크트리에서 5건이 에러로 드러났습니다.
         npm_bin = shutil.which("npm")
         if npm_bin is None:
             pytest.skip("npm 이 없어 React SPA 를 빌드할 수 없습니다.")
@@ -707,17 +913,10 @@ def react_spa_url(live_server_url: str) -> collections.abc.Generator[str, None, 
                 "frontend/node_modules 가 없어 React SPA 를 빌드할 수 없습니다. "
                 "npm --prefix frontend ci 를 먼저 실행하십시오."
             )
-        build = subprocess.run(  # noqa: S603
-            [npm_bin, "run", "build"],
-            cwd=str(frontend_dir),
-            check=False,
-            capture_output=True,
-        )
-        if build.returncode != 0 or not (dist_dir / "index.html").exists():
-            pytest.skip(
-                "React SPA 빌드에 실패해 건너뜁니다 "
-                f"(종료 코드 {build.returncode}). 로컬에서 npm --prefix frontend run build 로 확인하십시오."
-            )
+        try:
+            dist_dir = ensure_react_dist(frontend_dir, npm_bin=npm_bin)
+        except (ReactDistBuildError, ReactDistBuildTimeout) as exc:
+            pytest.fail(str(exc), pytrace=False)
 
     spa_port = find_free_port()
 
