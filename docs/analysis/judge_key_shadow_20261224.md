@@ -34,7 +34,7 @@
 | `src/tasks/judge_daily_task.py` | 판정 뒤 `_run_key_shadow_step` 호출(예외·시간 초과 격리) |
 | `src/app/core/config.py` | `JUDGE_KEY_SHADOW_*` 설정 6개 |
 | `scripts/judge_key_shadow_eval.py` | 정답 세트 A(조정 50 / 최종 100)·B(22) 정확도 측정 |
-| `tests/test_judge_key_shadow_20261224.py` | 34개 시험 |
+| `tests/test_judge_key_shadow_20261224.py` | 35개 시험 |
 | `docker-compose.yml`, `docker-compose.prod.yml`, `.env.example`, `.gitignore` | 설정 전달(운영 기본 꺼짐, 키는 worker 만), 런타임 산출물 제외 |
 
 운영 DB·화면·예측 경로는 바꾸지 않았습니다. `key_shadow` 모듈에는 DB 쓰기 코드가
@@ -114,7 +114,7 @@
 
 | 항목 | 상태 | 비고 |
 | --- | --- | --- |
-| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 34개 통과 |
+| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 35개 통과 |
 | 세트 A 분할 고정 | **대기** | 주 저장소에서 `--set a` 1회(운영 DB 읽기) |
 | 세트 A·B 정확도 | **대기** | Jev 키(`TYPESAFE_API_KEY`)와 Ollama(`gemma4:e2b`) 필요 |
 | 일일 판정 회차 실측 | **대기** | 기본 활성이므로 다음 `judge_daily` 회차에서 자동 실행 |

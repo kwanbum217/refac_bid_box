@@ -83,6 +83,8 @@ NO_ATTACHMENT_URL_ERROR = "no_attachment_url"
 # 기준표가 빈 공고를 골라 보는 시험 단계의 결과 키입니다. 판정 결과를 바꾸지 않고
 # 실패해도 판정 실행을 실패시키지 않습니다.
 JUDGE_KEY_SHADOW_RESULT_KEY = "key_shadow"
+# 운영 경로가 판정과 커버리지 기록을 마쳤다는 표식입니다. 시험 단계가 읽고 지웁니다.
+JUDGE_KEY_SHADOW_READY_KEY = "key_shadow_ready"
 
 
 async def _run_key_shadow_step(result: dict[str, Any]) -> None:
@@ -93,10 +95,11 @@ async def _run_key_shadow_step(result: dict[str, Any]) -> None:
     """
     from src.app.services.judge import key_shadow
 
+    ready = result.pop(JUDGE_KEY_SHADOW_READY_KEY, False)
     if not key_shadow.enabled():
         result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "disabled"}
         return
-    if "key_coverage" not in result and "key_coverage_error" not in result:
+    if not ready:
         # 판정과 커버리지 기록까지 끝난 회차에만 시험 단계를 붙입니다.
         result[JUDGE_KEY_SHADOW_RESULT_KEY] = {"status": "skipped", "reason": "daily_incomplete"}
         return
@@ -601,7 +604,7 @@ def _run_judge_daily_thread() -> dict[str, Any]:
             extractor_version=batch.extractor_version(),
         )
         fetcher = batch.HttpAttachmentFetcher(batch.RateLimiter())
-        return _run_judge_daily(
+        result = _run_judge_daily(
             db,
             since=judge_daily_since(now),
             text_cache=text_cache,
@@ -610,6 +613,8 @@ def _run_judge_daily_thread() -> dict[str, Any]:
             download=fetcher.get,
             now=now,
         )
+        result[JUDGE_KEY_SHADOW_READY_KEY] = True
+        return result
     finally:
         db.close()
 

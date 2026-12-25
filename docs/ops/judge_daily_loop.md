@@ -326,7 +326,7 @@ uv run pytest tests/test_improve_test_guard_20261216.py -q
 `rule_key` 가 빈 공고에 기준표 배정 후보를 골라 `data/judge_key_shadow/` 에
 기록만 남기고, 화면·예측·운영 DB 는 건드리지 않습니다. 이 단계의 결과는 반환값
 `key_shadow` 키에만 붙고, `status`·건수·알림은 바뀌지 않습니다. 판정과 커버리지 기록까지 끝난
-회차(결과에 `key_coverage` 또는 `key_coverage_error` 가 있음)에만 돕니다. 개발 compose 는
+회차(운영 경로 `_run_judge_daily_thread` 가 표식을 남긴 결과)에만 돕니다. 개발 compose 는
 기본 켜짐, 운영 compose 는 기본 꺼짐이며 상세는 [`judge_key_shadow.md`](judge_key_shadow.md) 를 봅니다.
 
 낮 증분 수집 뒤 이어 실행은 `tests/test_judge_after_intraday_collect_20261221.py`
