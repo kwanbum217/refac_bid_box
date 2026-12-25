@@ -1,7 +1,7 @@
 # 적격심사 기준표 시험 모드 도입과 측정 계획
 
 > **작성일**: 2026-12-24
-> **수정일**: 2026-12-24
+> **수정일**: 2026-12-25
 > **버전**: v1.0.0
 > **코드**: `src/app/services/judge/key_shadow.py`, `src/tasks/judge_key_shadow.py`, `scripts/judge_key_shadow_eval.py`
 > **운영 문서**: `docs/ops/judge_key_shadow.md`
@@ -32,10 +32,10 @@
 | `src/app/services/judge/key_shadow.py` | 선택지 기계 축소, 두 AI 투표, 규칙·근거 검사, 분류, 회차 실행, 기록·캐시 |
 | `src/tasks/judge_key_shadow.py` | 텍스트 저장소 읽기, DB 세션, 일일 판정 뒤 진입점, 하루 한 번 알림, 상태 파일 |
 | `src/tasks/judge_daily_task.py` | 판정 뒤 `_run_key_shadow_step` 호출(예외·시간 초과 격리) |
-| `src/app/services/judge/key_shadow.py` 의 환경변수 6개 | `JUDGE_KEY_SHADOW_*` 설정(설정 정본은 코드, 문서는 운영 문서 7절) |
+| `src/app/core/config.py` | `JUDGE_KEY_SHADOW_*` 설정 6개 |
 | `scripts/judge_key_shadow_eval.py` | 정답 세트 A(조정 50 / 최종 100)·B(22) 정확도 측정 |
-| `tests/test_judge_key_shadow_20261224.py` | 27개 시험 |
-| `docker-compose.yml`, `.env.example`, `.gitignore` | 워커에 `TYPESAFE_API_KEY` 전달, 설정 안내, 런타임 산출물 제외 |
+| `tests/test_judge_key_shadow_20261224.py` | 34개 시험 |
+| `docker-compose.yml`, `docker-compose.prod.yml`, `.env.example`, `.gitignore` | 설정 전달(운영 기본 꺼짐, 키는 worker 만), 런타임 산출물 제외 |
 
 운영 DB·화면·예측 경로는 바꾸지 않았습니다. `key_shadow` 모듈에는 DB 쓰기 코드가
 없고, 시험이 그 사실을 고정합니다.
@@ -114,7 +114,7 @@
 
 | 항목 | 상태 | 비고 |
 | --- | --- | --- |
-| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 27개 통과 |
+| 코드·시험 | 완료 | `tests/test_judge_key_shadow_20261224.py` 34개 통과 |
 | 세트 A 분할 고정 | **대기** | 주 저장소에서 `--set a` 1회(운영 DB 읽기) |
 | 세트 A·B 정확도 | **대기** | Jev 키(`TYPESAFE_API_KEY`)와 Ollama(`gemma4:e2b`) 필요 |
 | 일일 판정 회차 실측 | **대기** | 기본 활성이므로 다음 `judge_daily` 회차에서 자동 실행 |
@@ -124,7 +124,7 @@
 끝납니다.
 
 ```bash
-uv run python scripts/judge_key_shadow_eval.py --set b
+uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a
 uv run python scripts/judge_key_shadow_eval.py --set both --final
 ```
 
@@ -155,16 +155,3 @@ uv run python scripts/judge_key_shadow_eval.py --set both --final
 2. 오배정이 0건이 아니면 선택지 축소 규칙(특히 가격 띠 별표)을 다시 봅니다.
 3. 배정 후보를 실제 `rule_key` 로 승격하려면 별도 승격 과제에서
    `key_coverage` 지표와 함께 검증합니다.
-
----
-
-## 8. 범위 밖이라 남긴 설정 등록
-
-`JUDGE_KEY_SHADOW_*` 6개를 `Settings` 필드로 두면 `docs/ops/environment_variables.md`
-표와 `docker-compose.prod.yml` 을 함께 고쳐야 합니다. 두 파일이 이번 과제 쓰기 범위
-밖이라, 설정은 `os.environ` 으로 읽고 문서는 `docs/ops/judge_key_shadow.md` 7절로
-대신했습니다. 같은 이유로 `docker-compose.yml` worker 에 넣은 `TYPESAFE_API_KEY` 는
-`docker-compose.prod.yml` 에 대응 줄이 없어
-`tests/test_prod_ready_20261225.py::test_prod_compose_env_keys_do_not_silently_drop_dev_settings`
-1건이 실패합니다. prod compose 한 줄(`- TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}`)을
-추가하면 해소되며, 그 줄을 빼면 시험은 통과하지만 워커에서 Jev 투표가 불가능해집니다.

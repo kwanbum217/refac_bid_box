@@ -44,7 +44,7 @@ flowchart LR
 | --- | --- | --- |
 | 실행 시점 | `judge_daily` 판정·적재·커버리지 기록 **뒤** | `src/tasks/judge_daily_task.py` `_run_key_shadow_step` |
 | 기본 상태 | 활성(사용자 결정 2026-12-24), 끄려면 false | `JUDGE_KEY_SHADOW_ENABLED=true` |
-| 회차 상한 | 40건 | `JUDGE_KEY_SHADOW_MAX_NOTICES` |
+| 회차 상한 | 새로 묻는 공고 40건 | `JUDGE_KEY_SHADOW_MAX_NOTICES` |
 | 회차 시간 예산 | 600초 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` |
 | 일일 판정 대기 한도 | 900초 | `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` |
 | 기록 위치 | `data/judge_key_shadow/` (커밋 제외) | `JUDGE_KEY_SHADOW_DIR` |
@@ -135,7 +135,7 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | --- | --- |
 | `records_YYYYMMDD.jsonl` | 공고별 한 줄: 공고 정보, 선택지, 투표(확률·지연), 근거 문단, 규칙 검사, 분류, 비용 |
 | `needs_human.jsonl` | 사람 확인 필요 목록(공고·사유 코드·사유 문장) |
-| `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·선택지·후보 문단의 해시 |
+| `ask_cache.json` | 같은 질문 재호출 방지 캐시. 키는 프롬프트 버전·규칙 버전·투표자·공고 요약·선택지·후보 문단의 해시. 응답하지 못한 AI 가 있는 회차는 저장하지 않음 |
 | `state.json` | 마지막 회차 요약, 알림 날짜 |
 | `eval_*.json` | 정확도 측정 결과(`scripts/judge_key_shadow_eval.py`), 추정 3건 답 포함 |
 | `set_a.lock.json` | 고정한 세트 A 분할(조정 50 / 최종 100) |
@@ -152,31 +152,25 @@ AI 에 "등록된 규칙 전체" 를 주지 않습니다. 다음 순서로 좁�
 | --- | --- | --- |
 | `JUDGE_KEY_SHADOW_ENABLED` | `true` | 시험 단계 활성화(끄려면 false) |
 | `JUDGE_KEY_SHADOW_VOTERS` | `jev,ollama` | 투표자 목록 |
-| `JUDGE_KEY_SHADOW_MAX_NOTICES` | `40` | 회차당 공고 수 |
+| `JUDGE_KEY_SHADOW_MAX_NOTICES` | `40` | 회차당 새로 묻는 공고 수 |
 | `JUDGE_KEY_SHADOW_TIME_BUDGET_SECONDS` | `600` | 회차 시간 예산 |
 | `JUDGE_KEY_SHADOW_TIMEOUT_SECONDS` | `900` | 일일 판정이 기다리는 상한 |
 | `JUDGE_KEY_SHADOW_DIR` | `data/judge_key_shadow` | 기록 위치 |
 | `TYPESAFE_API_KEY` | (빈 값) | Jev 투표자 키 |
 
-위 6개는 **`Settings` 필드가 아니라 프로세스 환경변수**로 읽습니다
-(`src/app/services/judge/key_shadow.py` 의 `_env_text`·`_env_flag`·`_env_number`).
-`Settings` 필드로 올리면 `docs/ops/environment_variables.md` 표와
-`docker-compose.prod.yml` 을 함께 고쳐야 하는데 두 파일이 이번 과제 쓰기 범위 밖이라,
-설정 정본을 환경변수로 두고 문서는 이 표로 대신합니다. 운영 반영 때 `Settings` 승격과
-compose·문서 등록을 함께 하면 됩니다(11절).
-
-`docker-compose.yml` 의 `worker` 서비스에는 `TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}` 를
-넘깁니다(워커는 `.env` 를 읽지 않음). `JUDGE_KEY_SHADOW_*` 6개는 아직 어느 compose 에도
-넣지 않았으므로, worker 컨테이너에서 켜려면 `docker-compose.yml` 의 worker
-`environment` 에 같은 이름을 추가합니다. 기본값이 이미 켜짐(true)·40건·600초라
-추가하지 않아도 동작합니다.
+위 6개는 `Settings` 필드(`src/app/core/config.py`)이고 명세는
+[`environment_variables.md`](environment_variables.md) 에 있습니다. 두 compose 의 app 과
+worker 가 같은 키를 넘깁니다. `JUDGE_KEY_SHADOW_ENABLED` 기본값은 개발 compose 와 코드가
+`true`, 운영 compose 가 `false` 입니다(운영에는 Ollama 가 없고 AI 목록이 정해지지 않음).
+`TYPESAFE_API_KEY` 는 worker 에만 넘깁니다.
 
 ---
 
 ## 8. 실행과 측정
 
 ```bash
-# 세트 A 분할 고정 (DB 읽기만, 조정 50 / 최종 100)
+# 세트 A 분할 고정(처음 한 번) 뒤 조정용 50건만 측정. 고정한 분할은 다시 뽑지 않고,
+# 최종 100건(--final)은 한 번 측정하면 다시 실행되지 않습니다(종료 코드 2).
 uv run python scripts/judge_key_shadow_eval.py --set a --lock-set-a
 
 # 세트 A(조정 50 / 최종 100)와 세트 B 정확도 측정
@@ -192,10 +186,9 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 남깁니다(자세한 이유는 `docs/analysis/judge_key_shadow_20261224.md` 4.2).
 
 측정 도구는 **정답 키를 AI 입력에 넣지 않습니다.** 선택지는 공고 정보만 보고
-좁히고, 정답은 채점 단계에서만 씁니다. 세트 B 는 처음 한 번 고정한 파일을 이후
-실행에서 그대로 읽으므로 DB 가 바뀌어도 정답이 흔들리지 않습니다. 프롬프트
-버전이 바뀌면 측정 기록에 `prompt_changed_after_lock` 을 남기고, 최종 측정에는
-`--allow-prompt-change` 를 요구합니다.
+좁히고, 정답은 채점 단계에서만 씁니다. 세트 B 는 코드에 고정되어 있어 DB 가 바뀌어도
+정답이 흔들리지 않습니다. 세트 A 를 고정한 뒤 프롬프트 버전이 바뀌면 측정 기록에
+`prompt_changed_after_lock` 을 남깁니다.
 
 네트워크·키가 없는 작업 트리에서는 실제 호출을 하지 않습니다. 측정은 주 저장소의
 워커 환경에서 돌립니다.
@@ -245,9 +238,7 @@ uv run python scripts/judge_key_shadow_eval.py --set b --voters ollama
 | 환경변수 | 7절 표. `TYPESAFE_API_KEY` 는 worker 서비스에만 |
 | 네트워크 | Jev `https://api.type-safe.com`(기본 `JEV_BASE_URL`), 운영 서버에서는 Ollama 대신 API 모델(`JUDGE_KEY_SHADOW_VOTERS=jev,gemini` 등) |
 | 저장소 | 공유 텍스트 저장소 읽기 경로와 `data/judge_key_shadow/` 쓰기 경로가 볼륨에 남아야 합니다 |
-| 남은 승인 작업 1 | `docker-compose.prod.yml` 의 worker `environment` 에 `- TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}` 추가. 없으면 `tests/test_prod_ready_20261225.py::test_prod_compose_env_keys_do_not_silently_drop_dev_settings` 가 실패합니다(개발 compose 에만 넣었기 때문) |
-| 남은 승인 작업 2 | `JUDGE_KEY_SHADOW_*` 6개를 `Settings` 필드로 승격하고 `docs/ops/environment_variables.md` 표·`docker-compose.prod.yml` 에 등록 |
-| 남은 승인 작업 3 | 세트 A 분할 고정과 세트 A·B 정확도 측정(운영 DB 읽기 + Jev 키 환경) |
+| 남은 작업 | 세트 A·B 정확도 측정(운영 DB 읽기 + Jev 키 환경), 운영에서 켜기 전에 투표 AI 목록 결정 |
 
 ---
 
@@ -280,7 +271,14 @@ uv run pytest tests/test_judge_key_shadow_20261224.py -q
 | `test_voter_prompt_has_no_answer_field` | 프롬프트에 정답 없음 |
 | `test_daily_step_runs_by_default_and_can_be_turned_off` | 기본 활성·끄기 스위치, 판정 결과 불변 |
 | `test_daily_step_absorbs_shadow_failure` | 시험 단계 실패가 판정을 깨지 않음 |
+| `test_daily_step_is_skipped_when_daily_run_failed` | 판정 실패 회차에는 실행하지 않음 |
 | `test_after_daily_marks_state_when_disabled` | 비활성 시 즉시 종료 |
+| `test_shadow_switches_are_settings_fields` | 스위치가 `Settings` 필드, 중복 AI 는 한 표 |
+| `test_prod_compose_keeps_shadow_off_and_key_on_worker_only` | 운영 compose 기본 꺼짐, 키는 worker 만 |
+| `test_run_cost_is_summed_once_per_notice` | 비용을 공고별 증분으로 합산 |
+| `test_silent_voter_is_asked_again_next_run` | 무응답은 저장하지 않고 다시 물음, 확인 필요 줄 중복 없음 |
+| `test_cap_counts_only_new_questions` | 상한은 새 질문에만 적용 |
+| `test_eval_final_set_runs_only_once` | 세트 A 최종 측정은 한 번 |
 | `test_reason_codes_have_korean_text` | 사유 코드에 한국어 문장 |
 | `test_eval_set_b_matches_hand_verified_22` | 세트 B 22건(배정 11 + 확인 필요 8 + 추정 3) 고정 |
 | `test_eval_estimated_entries_are_excluded_from_scoring` | 추정 3건 채점 제외, 답만 기록 |
