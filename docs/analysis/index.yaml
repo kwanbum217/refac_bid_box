@@ -2079,6 +2079,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/local_pass_clause_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/local_quant_a_20261225.md
   date: '2026-12-25'
   topic: 기타
