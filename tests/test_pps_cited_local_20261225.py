@@ -119,3 +119,58 @@ def test_printed_rate_outside_edition_keeps_previous_key():
     verdict = _judge([_restriction("서울특별시"), _decision("87.745", PPS)], date(2026, 1, 12))
 
     assert verdict.rule_key == SEOUL
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "본 용역은 서울특별시 일반용역 적격심사 낙찰자 결정 세부기준에 의거 심사합니다.",
+        "서울특별시 일반용역 적격심사에 관한 세부기준을 적용합니다.",
+        "서울특별시 일반용역(청소.경비) 적격심사 세부기준을 적용합니다.",
+    ],
+)
+def test_variant_local_citation_keeps_local_key(citation):
+    verdict = _judge(
+        [_restriction("서울특별시"), citation, _decision("87.995", PPS)], date(2026, 1, 12)
+    )
+
+    assert verdict.rule_key == SEOUL
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "관련 규정: 1) 지방계약법 시행령 2) 조달청 일반용역 적격심사 세부기준 "
+        "3) 일반용역계약 일반조건. 적격심사는 [별표 2] 심사기준을 적용합니다.",
+        "관련 규정: ① 지방계약법 시행령 ② 조달청 일반용역 적격심사 세부기준 "
+        "③ 일반용역계약 일반조건 ④ [별표 2] 서식 적용",
+        "관련 규정 1. 지방계약법 시행령 2. 조달청 일반용역 적격심사 세부기준. "
+        "심사는 [별표 2]를 적용합니다.",
+    ],
+)
+def test_pps_name_in_numbered_list_does_not_move_key(reference):
+    decision = (
+        "낙찰자 결정방법: 예정가격 이하로서 낙찰하한율(87.995%) 이상 최저가 입찰자 순으로 "
+        "적격심사를 하여 종합평점 85점 이상인 자를 낙찰자로 결정합니다."
+    )
+
+    verdict = _judge([_restriction("서울특별시"), decision, reference], date(2026, 1, 12))
+
+    assert verdict.rule_key == SEOUL
+
+
+def test_numbered_item_that_declares_pps_standard_moves_key():
+    declaration = f"7. {_decision('87.995', PPS)}"
+
+    verdict = _judge([_restriction("서울특별시"), declaration], date(2026, 1, 12))
+
+    expected = "SERVC_QUAL_PRE_20250901_ATTACH_01"
+    assert verdict.rule_key == expected
+
+
+def test_other_printed_pass_score_keeps_local_key():
+    decision = _decision("87.995", PPS).replace("85점 이상", "95점 이상")
+
+    verdict = _judge([_restriction("서울특별시"), decision], date(2026, 1, 12))
+
+    assert verdict.rule_key == SEOUL

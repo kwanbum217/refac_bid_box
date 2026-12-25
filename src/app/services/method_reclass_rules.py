@@ -7052,6 +7052,31 @@ def _with_inferred_pps_facility_key(
     )
 
 
+def _pps_stated_item_scope(compact: str, start: int, end: int) -> str:
+    """조달청 기준 이름 뒤에서 적용 어구를 읽는 범위를 돌려줍니다.
+
+    이름이 목록 항목이면 그 항목 끝(다음 항목 기호나 문장 끝)까지만 읽습니다.
+    """
+    from src.app.services.judge.plugins.method_reclass import (
+        PPS_STATED_LIST_MARKERS,
+        PPS_STATED_SENTENCE_END,
+    )
+
+    after = compact[end : end + _PPS_WIDE_CITATION_WINDOW]
+    before = compact[max(0, start - _PPS_DECLARATION_BEFORE_WINDOW) : start]
+    for marker, following in PPS_STATED_LIST_MARKERS:
+        if marker.search(before) is None:
+            continue
+        ends = [len(after)]
+        if (found := following.search(after)) is not None:
+            ends.append(found.start())
+        # 문장 끝 판별은 마침표 앞 글자가 필요해 이름의 마지막 글자부터 찾습니다.
+        if (found := PPS_STATED_SENTENCE_END.search(compact, end)) is not None:
+            ends.append(found.start() - end)
+        return after[: min(ends)]
+    return after
+
+
 def _pps_stated_facility_declared(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
 ) -> bool:
@@ -7069,7 +7094,7 @@ def _pps_stated_facility_declared(
         for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
             if _pps_boilerplate_citation(compact, match.start(), match.end()):
                 continue
-            after = compact[match.end() : match.end() + _PPS_WIDE_CITATION_WINDOW]
+            after = _pps_stated_item_scope(compact, match.start(), match.end())
             if after.lstrip("」』〉>)]").startswith("등"):
                 continue
             before = compact[max(0, match.start() - _PPS_DECLARATION_BEFORE_WINDOW) : match.start()]
