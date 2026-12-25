@@ -619,7 +619,13 @@ def slow_rebuild(db, pipeline_run_id="", collected_since=None, **kwargs):
             handle_file.write("started")
         with socket.create_connection(("127.0.0.1", {started_port}), timeout=5):
             pass
-        time.sleep(60)
+        if os.name == "nt":
+            time.sleep(60)
+        else:
+            # 잠들기 직전에 온 신호는 잠을 깨우지 못하므로 짧게 나눠 자야 처리기가 돕니다.
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                time.sleep(0.05)
     finally:
         with open(MARKER, "w", encoding="utf-8") as handle_file:
             handle_file.write("cleaned")
