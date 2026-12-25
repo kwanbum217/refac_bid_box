@@ -1609,6 +1609,7 @@ def _attempt_batch_plan(
     branches: list[str],
     state: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
+    gate_results = state.setdefault("_gate_results", {})
     infos = [infos_by_branch[branch] for branch in branches if branch in infos_by_branch]
     attempt = _simulate_batch_attempt(repo, base, base_head, base_tree, base_ts, infos)
     dropped: list[dict[str, Any]] = list(attempt["conflicts"])
@@ -1617,23 +1618,31 @@ def _attempt_batch_plan(
         if not steps:
             return None, dropped, "병합 가능한 브랜치가 남아 있지 않습니다."
         plan_evidence = _plan_evidence_payload(base, base_tree, steps, attempt["final_tree"])
-        (proc, evidence_tmp), _premerge_elapsed = _timed_step(
-            state,
-            "premerge",
-            _run_batch_full_suite_gate,
-            repo,
-            attempt,
-            plan_evidence,
-        )
-        if proc.returncode == 0:
+        tested_key = tuple((step["branch"], step["merge_head"]) for step in steps)
+        if tested_key not in gate_results:
+            (proc, evidence_tmp), _premerge_elapsed = _timed_step(
+                state,
+                "premerge",
+                _run_batch_full_suite_gate,
+                repo,
+                attempt,
+                plan_evidence,
+            )
             evidence_data: dict[str, Any] | None = None
-            if evidence_tmp.exists():
+            if proc.returncode == 0 and evidence_tmp.exists():
                 try:
                     parsed = json.loads(evidence_tmp.read_text(encoding="utf-8"))
                     if isinstance(parsed, dict):
                         evidence_data = parsed
                 except (OSError, json.JSONDecodeError):
                     evidence_data = None
+            gate_results[tested_key] = (
+                proc.returncode,
+                _tail((proc.stdout or "") + "\n" + (proc.stderr or "")),
+                evidence_data,
+            )
+        returncode, detail, evidence_data = gate_results[tested_key]
+        if returncode == 0:
             return (
                 {
                     "steps": steps,
@@ -1644,7 +1653,6 @@ def _attempt_batch_plan(
                 dropped,
                 "",
             )
-        detail = _tail((proc.stdout or "") + "\n" + (proc.stderr or ""))
         if len(steps) == 1:
             dropped.append(
                 {
@@ -1688,19 +1696,21 @@ def _attempt_batch_plan(
             combined_branches = [
                 step["branch"] for step in steps if step["branch"] in combined_branches
             ]
-            combined_plan, combined_dropped, combined_detail = _attempt_batch_plan(
-                repo,
-                base,
-                base_head,
-                base_tree,
-                base_ts,
-                infos_by_branch,
-                combined_branches,
-                state,
-            )
-            dropped.extend(combined_dropped)
-            if combined_plan is not None:
-                return combined_plan, dropped, detail
+            combined_detail = detail
+            if combined_branches != [step["branch"] for step in steps]:
+                combined_plan, combined_dropped, combined_detail = _attempt_batch_plan(
+                    repo,
+                    base,
+                    base_head,
+                    base_tree,
+                    base_ts,
+                    infos_by_branch,
+                    combined_branches,
+                    state,
+                )
+                dropped.extend(combined_dropped)
+                if combined_plan is not None:
+                    return combined_plan, dropped, detail
             for step in steps:
                 dropped.append(
                     {
@@ -2026,6 +2036,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
                 "step": "full_suite",
                 "detail": failure_detail or "묶음 전량 시험을 통과한 조합이 없습니다.",
             }
+            state.pop("_gate_results", None)
             return state
         changed: list[dict[str, Any]] = []
         for step in plan["steps"]:
@@ -2056,8 +2067,10 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             state["ok"] = True
             state["stopped"] = None
             state["batch"] = None
+            state.pop("_gate_results", None)
             return state
 
+    state.pop("_gate_results", None)
     try:
         evidence_file = _publish_batch_evidence(repo, plan)
     except ChainError as exc:
