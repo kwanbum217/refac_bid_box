@@ -7052,6 +7052,113 @@ def _with_inferred_pps_facility_key(
     )
 
 
+def _pps_stated_item_scope(compact: str, start: int, end: int) -> str:
+    """조달청 기준 이름 뒤에서 적용 어구를 읽는 범위를 돌려줍니다.
+
+    이름이 목록 항목이면 그 항목 끝(다음 항목 기호나 문장 끝)까지만 읽습니다.
+    """
+    from src.app.services.judge.plugins.method_reclass import (
+        PPS_STATED_LIST_MARKERS,
+        PPS_STATED_SENTENCE_END,
+    )
+
+    after = compact[end : end + _PPS_WIDE_CITATION_WINDOW]
+    before = compact[max(0, start - _PPS_DECLARATION_BEFORE_WINDOW) : start]
+    for marker, following in PPS_STATED_LIST_MARKERS:
+        if marker.search(before) is None:
+            continue
+        ends = [len(after)]
+        if (found := following.search(after)) is not None:
+            ends.append(found.start())
+        # 문장 끝 판별은 마침표 앞 글자가 필요해 이름의 마지막 글자부터 찾습니다.
+        if (found := PPS_STATED_SENTENCE_END.search(compact, end)) is not None:
+            ends.append(found.start() - end)
+        return after[: min(ends)]
+    return after
+
+
+def _pps_stated_facility_declared(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> bool:
+    """조달청 일반용역 기준의 시설분야 별표를 적용 기준으로 밝혔는지 봅니다.
+
+    관련 규정 목록·숙지 안내에 이름만 나열한 문장은 세지 않습니다.
+    """
+    from src.app.services.judge.plugins.method_reclass import (
+        PPS_STATED_FACILITY_DESIGNATION,
+        PPS_STATED_LABEL_BEFORE,
+    )
+
+    for _segment, text in prepared:
+        compact = text.compact
+        for match in _PPS_GENERAL_STANDARD_WIDE.finditer(compact):
+            if _pps_boilerplate_citation(compact, match.start(), match.end()):
+                continue
+            after = _pps_stated_item_scope(compact, match.start(), match.end())
+            if after.lstrip("」』〉>)]").startswith("등"):
+                continue
+            before = compact[max(0, match.start() - _PPS_DECLARATION_BEFORE_WINDOW) : match.start()]
+            if (
+                _PPS_WIDE_CITATION_VERB.search(after) is None
+                and PPS_STATED_LABEL_BEFORE.search(before) is None
+            ):
+                continue
+            if PPS_STATED_FACILITY_DESIGNATION.search(after) is None:
+                continue
+            window = before + compact[match.start() : match.end()] + after
+            if all(annex == "01" for annex, _high in _pps_window_markers(window)):
+                return True
+    return False
+
+
+def _pps_stated_over_local_key(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    key: str,
+) -> str:
+    """시·도 기준 인용 없이 붙은 단순노무 키를 원문이 지목한 조달청 별표로 바로잡습니다.
+
+    시·도 단순노무 키는 문서 어딘가의 시·도 이름(입찰 참가자 소재지 제한 등)으로도
+    붙을 수 있습니다. 문서가 시·도 적격심사 기준을 하나도 인용하지 않고 조달청 일반용역
+    기준의 시설분야 별표를 적용한다고 밝혔으며, 인쇄 하한율과 통과점수가 공고일 판의
+    시설분야 값과 맞을 때만 그 판의 조달청 키를 돌려줍니다.
+    """
+    from src.app.services.judge.plugins.method_reclass import (
+        LOCAL_STANDARD_CITATION,
+        MOIS_QUALIFICATION_CITATION,
+        PPS_STATED_FACILITY_EDITIONS,
+    )
+
+    if notice_date is None or not (
+        key.startswith("SERVC_LOCAL_") and key.endswith("_SIMPLE_LABOR")
+    ):
+        return key
+    editions = [
+        (rule_id, Decimal(rate))
+        for effective, rule_id, rate in PPS_STATED_FACILITY_EDITIONS
+        if date.fromisoformat(effective) <= notice_date
+    ]
+    if not editions:
+        return key
+    rule_id, edition_rate = editions[-1]
+    if _remaining_printed_rate(prepared) != edition_rate:
+        return key
+    if _rowimpl_printed_pass_scores(prepared) - {_ROWIMPL_PPS_FACILITY_PASS_SCORE}:
+        return key
+    for _segment, text in prepared:
+        compact = text.compact
+        if (
+            LOCAL_STANDARD_CITATION.search(compact) is not None
+            or MOIS_QUALIFICATION_CITATION.match(compact) is not None
+            or _PPS_TECH_STANDARD.search(compact) is not None
+        ):
+            return key
+    _technical, simple_work = _local_facility_work_evidence(prepared)
+    if not (simple_work or _rowimpl_facility_service_evidence(prepared)):
+        return key
+    return rule_id if _pps_stated_facility_declared(prepared) else key
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -7133,7 +7240,8 @@ def _document_rule_key_with_basis(
         return None, None
     key = _pps_facility_edition_by_main_rules(prepared, notice_date, key)
     refined = _local_row_by_printed_lwlt(prepared, notice_date, key)
-    return (refined if refined is not None else key), None
+    resolved = refined if refined is not None else key
+    return _pps_stated_over_local_key(prepared, notice_date, resolved), None
 
 
 def _document_rule_key(
