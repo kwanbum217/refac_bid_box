@@ -7079,6 +7079,108 @@ class QuantScoreTable:
     is_institution: bool = False
 
 
+# -----------------------------------------------------------------------------
+# 시·도 배점표 공통 자료형
+# -----------------------------------------------------------------------------
+# 지역 모듈(evaluation_quant_local*)이 서로 순환 임포트 없이 쓰도록 여기에 둡니다.
+
+QUANT_ITEM_REGION = "regional_participation"
+QUANT_LIMIT_KIND_FIXED = "fixed"
+
+LOCAL_BAND_KEYS = ("under_200m", "200m_500m", "500m_1b", "over_1b")
+LOCAL_BAND_LABELS = (
+    "추정가격 2억원 미만",
+    "추정가격 2억원 이상 5억원 미만",
+    "추정가격 5억원 이상 10억원 미만",
+    "추정가격 10억원 이상",
+)
+LOCAL_BAND_UPPER: tuple[Decimal | None, ...] = (
+    Decimal("200000000"),
+    Decimal("500000000"),
+    Decimal("1000000000"),
+    None,
+)
+
+LOCAL_GRADE_UPPER_A = ("AAA", "AA+", "AA0", "AA-", "A+", "A0", "A-")
+LOCAL_GRADE_BB = ("BB+", "BB0", "BB")
+LOCAL_GRADE_B = ("B+", "B0", "B", "B-")
+LOCAL_GRADE_CCC = ("CCC+", "CCC", "CCC-", "CC", "C", "D")
+LOCAL_LOWEST_GRADE_LABEL = "없음(미제출)"
+LOCAL_NO_GRADE_LABEL = "없음"
+
+
+@dataclass(frozen=True)
+class LocalCreditGrade:
+    """신용평가등급 한 줄. 점수는 구간 순서(2억 미만부터 10억 이상)입니다."""
+
+    grade_group: str
+    grade_codes: tuple[str, ...]
+    scores: tuple[Decimal, Decimal, Decimal, Decimal]
+
+    def score_for(self, band_key: str) -> Decimal:
+        return self.scores[LOCAL_BAND_KEYS.index(band_key)]
+
+
+@dataclass(frozen=True)
+class LocalQuantScoreTable(QuantScoreTable):
+    """시·도 배점표. 지역별 등급표와 신인도 가산 한도 산정 범위를 함께 갖습니다."""
+
+    grades: tuple[LocalCreditGrade, ...] = ()
+    # True 면 공동수급 불허 공고의 지역업체 배점한도를 자동 반영합니다.
+    region_auto: bool = True
+    # True 면 지역업체 참여도가 수행능력 배점한도 안에 있어 신인도 가산 한도에 함께 들어갑니다.
+    ability_includes_region: bool = False
+    # True 면 근로조건 이행계획이 수행능력 배점한도 안에 있어 신인도 가산 한도에 함께 들어갑니다.
+    ability_includes_labor: bool = False
+
+
+def local_credit_grade(group: str, codes: tuple[str, ...], *scores: str) -> LocalCreditGrade:
+    under_200m, to_500m, to_1b, over_1b = (Decimal(value) for value in scores)
+    return LocalCreditGrade(group, codes, (under_200m, to_500m, to_1b, over_1b))
+
+
+def local_quant_item(
+    key: str,
+    name: str,
+    limit: str,
+    *,
+    kind: str,
+    source: str,
+    section: str = "해당용역 수행능력",
+    limit_min: str | None = "0",
+    note: str | None = None,
+) -> QuantScoreItem:
+    return QuantScoreItem(
+        section_no="I" if section == "해당용역 수행능력" else "II",
+        section_name=section,
+        item_key=key,
+        item_name=name,
+        limit=Decimal(limit),
+        limit_kind=kind,
+        source=source,
+        limit_min=Decimal(limit_min) if limit_min is not None else None,
+        note=note,
+    )
+
+
+def local_quant_bands(
+    items_by_band: tuple[tuple[QuantScoreItem, ...], ...],
+) -> tuple[QuantScoreBand, ...]:
+    """구간 순서(2억 미만부터)의 항목 묶음으로 네 구간을 만듭니다."""
+    return tuple(
+        QuantScoreBand(
+            band_key=band_key,
+            band_label=label,
+            items=items,
+            total_limit=Decimal("100"),
+            upper_bound=upper,
+        )
+        for band_key, label, upper, items in zip(
+            LOCAL_BAND_KEYS, LOCAL_BAND_LABELS, LOCAL_BAND_UPPER, items_by_band, strict=True
+        )
+    )
+
+
 def _qi(
     section_no: str,
     section_name: str,
