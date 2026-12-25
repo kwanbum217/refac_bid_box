@@ -139,9 +139,12 @@ _SRC_GB_20241212 = (
     "자치법규정보시스템 https://www.elis.go.kr/allalr/selectAlrBdtOne?alrNo=47000006006048&histNo=002 "
     "(경상북도 예규 제1568호, 시행 2024-12-12, 별표 1·5); "
     ".cache/gb_1568/att001 (별표 1-7 HWP) sha256 0f60839f893e3ea8a9b23db825274f2bcdd4c85c5dff22ad5c6aaf53ade55180; "
-    "별표 5 폐기물처리(수집·운반, 처리)용역, 별표 1 일반용역 적격심사 세부기준. "
-    "낙찰하한율은 원문 미인쇄, 계산값: base_rate 88%·통과점수(10억 미만 95, 10~30억 90, 30억 이상 85)·"
-    "평점산식으로 역산 (87.745/86.745/85.495/77.995/72.995)."
+    "별표 4 폐기물처리(수집·운반, 처리)용역, 별표 1 일반용역 적격심사 세부기준; "
+    "통과점수는 1568호 본문 제10조① 전 구간 95점(정보통신 88점). "
+    "1568호 별표 원문이 저장소에 없어 산식은 직전 1559호 PDF(별표 1·4: 5억원 이상 "
+    "50-4x|88-투찰률|, 89.25% 이상 45점; 5억원 미만 70-20x|88-투찰률|, 88.25% 이상 65점)와 "
+    "직후 1571호 별표 3·4 의 같은 산식, 1568호 인용 공고의 인쇄 하한율(5억원 이상 86.745%)로 "
+    "확인했습니다. 하한율 87.745/86.745% 는 산식과 통과점수 95점으로 역산한 값입니다."
 )
 _SRC_GB_20241212_ATTACH_02 = (
     "자치법규정보시스템 https://www.elis.go.kr/allalr/selectAlrBdtOne?alrNo=47000006006048&histNo=002 "
@@ -950,6 +953,16 @@ def _gb_info_comm_price_bands(source: str) -> tuple[PriceBand, ...]:
     )
 
 
+def _gb_1568_price_bands(source: str) -> tuple[PriceBand, ...]:
+    """경북 1568호 일반용역·폐기물처리의 5억원 경계 2구간입니다."""
+    return (
+        _local_price_band(
+            "500000000", "70", "20", "추정가격 5억원 미만", source, lwlt_rate="87.745"
+        ),
+        _local_price_band(None, "50", "4", "추정가격 5억원 이상", source, lwlt_rate="86.745"),
+    )
+
+
 def _measured_lwlt_four_band_price(source: str) -> tuple[PriceBand, ...]:
     """10억원 미만 3개 구간에 공고 실측 하한율을 붙인 10억/5억/2억 4구간.
 
@@ -1522,11 +1535,8 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         superseded_date="2026-01-08",
         source=_SRC_GB_20241212,
         description="경상북도 기타 일반용역 적격심사 (별표 1, 구판)",
-        price_bands=_five_band_price(
-            _SRC_GB_20241212,
-            lwlt_rates=("87.745", "86.745", "85.495", "77.995", "72.995"),
-        ),
-        threshold_bands=_threshold_30_10(_SRC_GB_20241212),
+        price_bands=_gb_1568_price_bands(_SRC_GB_20241212),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GB_20241212),
         lwlt_rate="87.745",
     ),
     # 1568 판 원문 별표 순서는 1 일반·2 단순노무·3 정보통신·4 폐기물입니다. 이 규칙의
@@ -1544,11 +1554,8 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         source=_SRC_GB_20241212,
         cdw_exclusion="named",  # 원문: "5. '폐기물처리용역'이란 ... (단 건설폐기물의 재활용 촉진에 관한 법률에 따른 '건설폐기물'은 제외한다.)" (.cache/local_src/gb/ab55faa1b1a3_gb_body.txt, sha256 ab55faa1b1a30752252aad8fc530fcd21d9f7141f3236e9df1fcd436b063e121)
         description="경상북도 폐기물처리용역 적격심사 (별표 5, 구판)",
-        price_bands=_five_band_price(
-            _SRC_GB_20241212,
-            lwlt_rates=("87.745", "86.745", "85.495", "77.995", "72.995"),
-        ),
-        threshold_bands=_threshold_30_10(_SRC_GB_20241212),
+        price_bands=_gb_1568_price_bands(_SRC_GB_20241212),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GB_20241212),
         lwlt_rate="87.745",
     ),
     _local_rule(
@@ -1728,11 +1735,13 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         source=_SRC_ULSAN,
         description="울산광역시 생활폐기물 수집·운반 대행용역 적격심사 (별표 1-1)",
         price_bands=(
-            _local_price_band("1000000000", "70", "20", "추정가격 10억원 미만", _SRC_ULSAN),
-            _local_price_band("3000000000", "50", "20", "30억원 미만 10억원 이상", _SRC_ULSAN),
-            _local_price_band(None, "30", "40", "추정가격 30억원 이상", _SRC_ULSAN),
+            _local_price_band("500000000", "70", "20", "추정가격 5억원 미만", _SRC_ULSAN),
+            _local_price_band("1000000000", "50", "20", "10억원 미만 5억원 이상", _SRC_ULSAN),
+            _local_price_band(None, "30", "40", "추정가격 10억원 이상", _SRC_ULSAN),
         ),
-        threshold_bands=_threshold_30_10(_SRC_ULSAN),
+        # 제5조① 단서: 생활폐기물은 10억원 이상 90점, 10억원 미만 95점입니다
+        # (c6a460417140_ulsan.txt:46). 산식은 별표 1-1 의 5억·10억 경계입니다(:231,264,296).
+        threshold_bands=_gg_grade_threshold(_SRC_ULSAN),
         # 생활폐기물수집·운반대행용역 행의 낙찰하한율은 구간 구분 없이 87.745% 입니다
         # (원문 :680,692,704).
         lwlt_rate="87.745",
@@ -3557,16 +3566,9 @@ GG_751_RULES: tuple[EvaluationRule, ...] = (
         source=_SRC_GG_20260415_SIMPLE_LABOR,
         description="경기도 단순노무 용역 적격심사 (별표 1-1, 예규 제751호)",
         price_bands=_gg_simple_labor_price_bands(_SRC_GG_20260415_SIMPLE_LABOR),
-        # 제8조① 본문의 통과점수입니다. 생활폐기물 수집·운반 용역은 제3조 4호로
-        # 별표 1-1 을 적용하되 단순노무 단서(95)에서 제외되어 본문 90/95 가 적용됩니다.
-        threshold_bands=(
-            _local_threshold_band(
-                "1000000000", "95", "추정가격 10억원 미만", _SRC_GG_20260415_SIMPLE_LABOR
-            ),
-            _local_threshold_band(
-                None, "90", "추정가격 10억원 이상", _SRC_GG_20260415_SIMPLE_LABOR
-            ),
-        ),
+        # 제8조① 단서: 생활폐기물 수집·운반이 아닌 단순노무는 전 구간 95점입니다.
+        # 생활폐기물은 gg_household_waste_threshold_rule 이 본문의 90/95 로 바꿉니다.
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GG_20260415_SIMPLE_LABOR),
         lwlt_rate="87.995",
     ),
 )
@@ -3628,21 +3630,35 @@ def gg_household_waste_threshold_rule(
     return replace(rule, threshold_bands=_gg_grade_threshold(rule.source))
 
 
+_GN_NOT_SIMPLE_LABOR = re.compile(
+    r"비단순노무|단순노무(?:용역)?(?:이|가|은|는|에)?(?:해당하지않|외|아닌|아니|제외)"
+)
+
+
 def gn_household_simple_labor_rule(
     rule: EvaluationRule,
     quote: str | None,
     stated_pass_score: Decimal | None,
+    estimated_price: Decimal | None = None,
 ) -> EvaluationRule:
-    """경남 생활폐기물 공고문이 단순노무 기준(95점)을 지목하면 단순노무 행을 씁니다."""
+    """경남 생활폐기물 공고문이 단순노무 기준(95점)을 지목하면 단순노무 행을 씁니다.
+
+    10억원 이상에서 95점은 단순노무 용역에만 있으므로(제4조①), 인용문에 단순노무라고
+    적지 않아도 10억원 이상이고 95점이면 단순노무 행을 씁니다. 단순노무가 아니라고 적은
+    공고는 바꾸지 않습니다.
+    """
     compact = re.sub(r"\s+", "", quote or "")
     if (
         rule.rule_id != "SERVC_LOCAL_GN_20240101_HOUSEHOLD"
         or stated_pass_score != Decimal("95")
-        or "단순노무" not in compact
-        or re.search(r"단순노무(?:용역)?(?:이)?외", compact)
+        or _GN_NOT_SIMPLE_LABOR.search(compact)
     ):
         return rule
-    return GN_HOUSEHOLD_SIMPLE_RULES[0]
+    if "단순노무" in compact or (
+        estimated_price is not None and estimated_price >= Decimal("1000000000")
+    ):
+        return GN_HOUSEHOLD_SIMPLE_RULES[0]
+    return rule
 
 
 def same_edition_local_rules(

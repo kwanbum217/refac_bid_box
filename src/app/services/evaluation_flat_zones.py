@@ -73,7 +73,9 @@ _SRC_GB_20241212 = (
     f"{_COLLECTION}:263-271 (4.7 경상북도 별표 1~4 평탄 문장); "
     "경상북도 예규 제1568호(시행 2024-12-12) 별표 2 단순노무용역 평점산식 "
     "data/sources/qualification/files/gb/1074fb94b60c_gb_byp001.tbl.txt:13 "
-    "(88.25% 이상 45·65점); 같은 값이 1559호 PDF 별표 2 와 1571호 별표 1 에 인쇄"
+    "(88.25% 이상 45·65점); 같은 값이 1559호 PDF 별표 2 와 1571호 별표 1 에 인쇄; "
+    "별표 1·4(일반·폐기물) 평탄은 1568호 별표 원문이 없어 1559호 PDF 별표 1·4 "
+    "(5억원 이상 89.25% 45점, 미만 88.25% 65점)로 확인"
 )
 _SRC_INCHEON_20241204 = (
     f"{_COLLECTION}:136-144 (4.2 인천광역시 별표 1 평탄 문장); "
@@ -255,6 +257,14 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
         None: _zone("0.8825", "45", _SRC_GB),
     },
     # 경상북도 구판 (예규 제1568호) — 별표 2 단순노무용역도 88.25% 상한 45/65 입니다.
+    "SERVC_LOCAL_GB_20241212_ATTACH_01": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
+        None: _zone("0.8925", "45", _SRC_GB_20241212),
+    },
+    "SERVC_LOCAL_GB_20241212_ATTACH_05": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
+        None: _zone("0.8925", "45", _SRC_GB_20241212),
+    },
     "SERVC_LOCAL_GB_20241212_ATTACH_02": {
         Decimal("500000000"): _zone("0.8825", "65", _SRC_GB_20241212),
         None: _zone("0.8825", "45", _SRC_GB_20241212),
@@ -283,8 +293,8 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     },
     "SERVC_LOCAL_ULSAN_20220810_SIMPLE_LABOR": _four_band_simple_labor(_SRC_ULSAN),
     "SERVC_LOCAL_ULSAN_20220810_ATTACH_1_1": {
-        Decimal("1000000000"): _zone("0.8825", "65", _SRC_ULSAN),
-        Decimal("3000000000"): _zone("0.8825", "45", _SRC_ULSAN),
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_ULSAN),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_ULSAN),
         None: _zone("0.8825", "20", _SRC_ULSAN),
     },
     "SERVC_LOCAL_ULSAN_20220810_ATTACH_02": {

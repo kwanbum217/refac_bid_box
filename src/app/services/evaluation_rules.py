@@ -5536,6 +5536,13 @@ def _stated_basis_pin(
     return rule, ""
 
 
+# 공고문에 단순노무라는 표현 없이 95점만 적힌 경남 생활폐기물 공고에 붙이는 경고입니다.
+GN_SIMPLE_LABOR_BY_SCORE_WARNING = (
+    "추정가격 10억원 이상에 통과점수 95점을 적어 단순노무 용역 산식으로 계산했습니다. "
+    "경남 기준에서 10억원 이상 95점은 단순노무 용역에만 있습니다. 공고문을 확인해 주십시오."
+)
+
+
 def _apply_stated_pass_score(
     result: RuleResolutionResult,
     *,
@@ -5553,10 +5560,13 @@ def _apply_stated_pass_score(
     price = _normalized_price(raw.get("presmptPrce")) or _normalized_price(estimated_price)
     pass_score = _normalized_price(pass_score)
     rule = gg_household_waste_threshold_rule(result.rule, raw.get("bidNtceNm"), price, pass_score)
-    rule = gn_household_simple_labor_rule(rule, quote, pass_score)
+    labor_rule = gn_household_simple_labor_rule(rule, quote, pass_score, price)
+    if labor_rule is not rule and "단순노무" not in (quote or ""):
+        result = replace(result, warnings=[*result.warnings, GN_SIMPLE_LABOR_BY_SCORE_WARNING])
+    rule = labor_rule
     result = replace(result, rule=rule)
-    # 60점 미만은 '2점' 같은 배점 문구를 통과점수로 읽은 값이라 경고하지 않습니다.
-    if pass_score is None or pass_score < 60:
+    # 60점 미만은 '2점' 같은 배점 문구를, 100점 초과는 잘못 읽은 값이라 경고하지 않습니다.
+    if pass_score is None or not 60 <= pass_score <= 100:
         return result
     if any("공고문 통과점수" in warning for warning in result.warnings):
         return result
