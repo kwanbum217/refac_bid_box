@@ -155,8 +155,8 @@ class QualificationInput(BaseModel):
         ge=0.0,
         le=100.0,
         description=(
-            "정량평가 배점표가 기관 원문 미반영인 LOCAL 규칙에서 사용자가 직접 입력하는 "
-            "비가격 정량점수(Q)입니다. 서버가 검증하지 않습니다."
+            "LOCAL 규칙에서 사용자가 직접 입력하는 비가격 정량점수(Q)입니다. 배점표가 있는 "
+            "시·도도 총점을 입력하면 항목 입력 대신 씁니다. 서버가 검증하지 않습니다."
         ),
     )
     local_service_type: str | None = Field(
@@ -509,6 +509,12 @@ class QuantScoreTablePayload(BaseModel):
     )
     reputation_max_bonus: str = Field(..., description="신인도 가점 상한")
     reputation_max_penalty: str = Field(..., description="신인도 감점 상한")
+    local_input: bool = Field(
+        False,
+        description=(
+            "시·도 배점표 여부. True 면 0점 입력을 그대로 보내고 총점 직접 입력란을 함께 둡니다."
+        ),
+    )
 
 
 class ContractRegimeDescription(BaseModel):
@@ -1070,6 +1076,10 @@ class EvaluationRecommendResponse(BaseModel):
     score_table: RuleScoreTable | None = Field(None, description="규칙 선언 배점표(B·k·T)")
     quant_score_table: QuantScoreTablePayload | None = Field(
         None, description="적용 별표 정량평가 배점표"
+    )
+    local_quant_input_table: QuantScoreTablePayload | None = Field(
+        None,
+        description="총점 직접 입력으로 계산한 시·도 공고의 항목별 입력 배점표. 계산에는 쓰지 않음",
     )
     prediction: RecommendationPrediction | None = Field(None, description="AI 예측가와 근거 재료")
     restricted_lowest_price: RestrictedLowestPriceNotice | None = Field(

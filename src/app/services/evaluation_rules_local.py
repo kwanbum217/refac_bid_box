@@ -11,6 +11,11 @@ from dataclasses import replace
 from decimal import Decimal
 
 from src.app.services.evaluation_rules_core import (
+    LOCAL_QUANT_GG_GENERAL,
+    LOCAL_QUANT_GG_SIMPLE,
+    LOCAL_QUANT_INCHEON_484,
+    LOCAL_QUANT_INCHEON_488,
+    LOCAL_QUANT_SEOUL,
     QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED,
     RULE_SCOPE_REGION,
     EvaluationRule,
@@ -3567,3 +3572,20 @@ def same_edition_local_rules(
         and candidate.superseded_date == rule.superseded_date
         and (service_type is None or candidate.service_type == service_type)
     )
+
+
+# 정량 배점표를 등록한 시·도 일반용역·단순노무 규칙입니다. 소프트웨어·폐기물·육상운송·보험은
+# 대상이 아니며, quant_basis 는 총점 직접 입력 경로를 유지하려고 바꾸지 않습니다.
+LOCAL_QUANT_TABLE_KEY_BY_RULE_ID: dict[str, str] = {
+    "SERVC_LOCAL_GG_20250114_ATTACH_1_1": LOCAL_QUANT_GG_SIMPLE,
+    "SERVC_LOCAL_GG_20250808_ATTACH_1_1": LOCAL_QUANT_GG_SIMPLE,
+    "SERVC_LOCAL_GG_20260415_ATTACH_1_1": LOCAL_QUANT_GG_SIMPLE,
+    "SERVC_LOCAL_GG_20250114_ATTACH_1_5": LOCAL_QUANT_GG_GENERAL,
+    "SERVC_LOCAL_GG_20250808_ATTACH_1_6": LOCAL_QUANT_GG_GENERAL,
+    "SERVC_LOCAL_SEOUL_20240812_ATTACH_01": LOCAL_QUANT_SEOUL,
+    "SERVC_LOCAL_SEOUL_20240812_SIMPLE_LABOR": LOCAL_QUANT_SEOUL,
+    "SERVC_LOCAL_INCHEON_20241204_ATTACH_01": LOCAL_QUANT_INCHEON_484,
+    "SERVC_LOCAL_INCHEON_20241204_SIMPLE_LABOR": LOCAL_QUANT_INCHEON_484,
+    "SERVC_LOCAL_INCHEON_20251224_ATTACH_01": LOCAL_QUANT_INCHEON_488,
+    "SERVC_LOCAL_INCHEON_20251224_SIMPLE_LABOR": LOCAL_QUANT_INCHEON_488,
+}
