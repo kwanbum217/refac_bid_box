@@ -1857,6 +1857,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/key2025_rules_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/key29_fix_b_20261225.md
   date: '2026-12-25'
   topic: 기타

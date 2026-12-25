@@ -23,7 +23,7 @@ import contextvars
 import importlib
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -1911,7 +1911,13 @@ def _local_citation(compact: str) -> _LocalCitation | None:
         return None
     if "일반용역" not in compact and "청사관리" not in compact and "생활폐기물" not in compact:
         return None
-    if "세부기준" not in compact and "세부지침" not in compact:
+    from src.app.services.judge.plugins.method_reclass import LOCAL_QUOTED_SHORT_CITATION
+
+    if (
+        "세부기준" not in compact
+        and "세부지침" not in compact
+        and LOCAL_QUOTED_SHORT_CITATION.search(compact) is None
+    ):
         return None
     if not _has_local_citation_verb(compact):
         return None
@@ -3441,7 +3447,13 @@ def _local_citation_shape(compact: str) -> bool:
         return False
     if "일반용역" not in compact and "청사관리" not in compact:
         return False
-    if "세부기준" not in compact and "세부지침" not in compact:
+    from src.app.services.judge.plugins.method_reclass import LOCAL_QUOTED_SHORT_CITATION
+
+    if (
+        "세부기준" not in compact
+        and "세부지침" not in compact
+        and LOCAL_QUOTED_SHORT_CITATION.search(compact) is None
+    ):
         return False
     # '[별표1]4. 추정가격 5억원 미만 2억원 이상인 용역'처럼 별표 번호와 추정가격
     # 구간을 함께 밝힌 문장은 참고 목록이 아니라 적용 근거 문장입니다. 기준명·별표·
@@ -4541,6 +4553,9 @@ def _local_document_pair_rule_key(
     return found[0] if len(found) == 1 else None
 
 
+_MOIS_LOCAL_ANNEX_PREFIX = "SERVC_TECH_QUAL_MOIS_LOCAL_"
+
+
 def _document_rule_key_base(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -4570,6 +4585,7 @@ def _document_rule_key_base(
     gb_edition = _gb_document_edition(compacts, notice_date)
     local_editions = _local_document_editions(compacts, notice_date)
     keys: list[tuple[str, int, int, bool]] = []
+    notice_keys: set[str] = set()
 
     def _edition_key(key: str | None, text: _NormalizedText) -> str | None:
         if key is None:
@@ -4671,6 +4687,8 @@ def _document_rule_key_base(
             item = (key, level, _file_priority(_segment.file_name), boilerplate)
             if item not in keys:
                 keys.append(item)
+            if _document_kind(_segment.file_name) == DOC_NOTICE:
+                notice_keys.add(key)
     declared = (
         [(key, level, priority) for key, level, priority, _boilerplate in keys]
         if legacy_selection
@@ -4749,7 +4767,15 @@ def _document_rule_key_base(
             for key in best
         )
     )
-    return bases[0] if len(bases) == 1 else None
+    if len(bases) == 1:
+        return bases[0]
+    # 공고문 밖에 붙인 행정안전부 예규 전문의 별표끼리만 갈린 경우입니다. 공고문이 시·도
+    # 기준을 지목했으면 예규 전문의 충돌에 막히지 않고 시·도 문맥으로 확정합니다.
+    if all(
+        key.startswith(_MOIS_LOCAL_ANNEX_PREFIX) and key not in notice_keys for key in bases
+    ) and _remaining_rule_region(prepared):
+        return _local_context_rule_key(prepared, notice_date, gb_edition)
+    return None
 
 
 def _wide_document_rule_key(
@@ -5959,8 +5985,12 @@ def _rowimpl_pps_facility_key(
     별표를 씁니다. 89.995%는 신판 시설분야에만 있는 값이라 인쇄율만으로 판본이 정해지고,
     87.995%는 여객·소프트웨어 별표와 같은 값이므로 시설 업무 표지를 함께 요구합니다.
     인쇄율이 없는 공고는 시설분야용역 적용 범위 문장이 있을 때만 공고일로 판본을 정합니다.
-    조달청 기술용역 기준을 적용한다고 밝힌 문서는 대상이 아닙니다.
+    조달청 기술용역 기준을 적용한다고 밝힌 문서는 대상이 아닙니다. 기관 자체 기준이나
+    시·도 기준을 적용 기준으로 지목한 문서와, 산식 값이 공고일 판과 어긋나는 기관 자체
+    기준 문서도 대상이 아닙니다.
     """
+    if _other_applied_standard_cited(prepared, notice_date):
+        return None
     cited = False
     for _segment, text in prepared:
         compact = text.compact
@@ -6543,15 +6573,117 @@ def _equivalent_band_rule_key(
         band = _equivalent_band_cell_amount(prepared)
     if band != ("under", _ROWIMPL_EQUIVALENT_UPPER_BOUND):
         return None
-    rate = _remaining_printed_rate(prepared)
-    if rate is None:
-        return None
     general_rates = _remaining_row_rates(general_key, band)
     if not general_rates or general_rates != _remaining_row_rates(simple_key, band):
         return None
-    if rate not in general_rates:
+    rate = _remaining_printed_rate(prepared)
+    if rate is None:
+        # 하한율 숫자가 없는 공고문은 두 행의 하한율이 하나로 같을 때만 키를 줍니다.
+        if len(general_rates) != 1 or _other_lower_rate_stated(prepared, general_rates):
+            return None
+    elif rate not in general_rates:
         return None
     return general_key
+
+
+def _other_lower_rate_stated(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    allowed: Collection[Decimal],
+) -> bool:
+    """원문이나 등록 정보에 allowed 밖의 낙찰하한율이 적혀 있는지 봅니다."""
+    from src.app.services.judge.plugins.method_reclass import PRINTED_LOWER_RATE_TOKEN
+
+    registered = _REGISTRATION_LOWER_RATE.get()
+    if registered is not None and registered not in allowed:
+        return True
+    return any(
+        Decimal(match.group(1)) not in allowed
+        for _segment, text in prepared
+        for match in PRINTED_LOWER_RATE_TOKEN.finditer(text.compact)
+    )
+
+
+def _pps_formula_conflicts(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    annex: str,
+) -> bool:
+    """원문의 기준비율·상한 비율이 공고일 판 등록 규칙과 어긋나는지 봅니다.
+
+    공고일 판을 정할 수 없거나 원문에서 산식을 읽지 못하면 어긋남으로 보지 않습니다.
+    """
+    from src.app.services.evaluation_flat_zones import pps_flat_zone_entries
+    from src.app.services.evaluation_rules import rule_for_key
+    from src.app.services.judge.plugins.method_reclass import (
+        PPS_FORMULA_EDITIONS,
+        PRINTED_BASE_RATIO,
+        PRINTED_CAP_RATIO,
+    )
+
+    if notice_date is None:
+        return False
+    prefixes = [
+        prefix
+        for effective, prefix in PPS_FORMULA_EDITIONS
+        if date.fromisoformat(effective) <= notice_date
+    ]
+    if not prefixes:
+        return False
+    rule_id = f"{prefixes[-1]}_ATTACH_{annex}"
+    rule = rule_for_key(rule_id)
+    if rule is None:
+        return False
+    registered = (
+        (PRINTED_BASE_RATIO, {rule.base_rate} - {None}),
+        (
+            PRINTED_CAP_RATIO,
+            {zone.flat_ratio for key, _axis, zone in pps_flat_zone_entries() if key == rule_id},
+        ),
+    )
+    return any(
+        Decimal(match.group(1)) / 100 not in values
+        for pattern, values in registered
+        if values
+        for _segment, text in prepared
+        for match in pattern.finditer(text.compact)
+    )
+
+
+def _other_applied_standard_cited(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+    annex: str = "01",
+) -> bool:
+    """조달청 키를 막을 다른 기준의 적용인지 봅니다.
+
+    시·도 기준 적용은 그대로 막습니다. 기관 자체 기준과 조달청을 기초로 만든 기준은
+    산식 값이 공고일 판의 조달청 규칙과 어긋날 때만 막습니다.
+    """
+    from src.app.services.judge.plugins.method_reclass import (
+        PPS_BLOCK_DERIVED_STANDARD,
+        PPS_BLOCK_OWN_STANDARD,
+        PPS_BLOCK_REGION_STANDARD_GAP,
+    )
+
+    region_standard = re.compile(
+        f"(?:{_LOCAL_REGION_PATTERN.pattern}){PPS_BLOCK_REGION_STANDARD_GAP}"
+    )
+    own_standard = False
+    for segment, text in prepared:
+        if PPS_BLOCK_DERIVED_STANDARD.search(text.compact) is not None:
+            own_standard = True
+        if not _rowimpl_is_notice_document(segment.file_name):
+            continue
+        if PPS_BLOCK_OWN_STANDARD.search(text.compact) is not None:
+            own_standard = True
+        if any(
+            region_standard.search(sentence) is not None
+            and ("세부기준" in sentence or "세부지침" in sentence)
+            and _has_local_citation_verb(sentence)
+            for sentence in _local_sentences(text)
+        ):
+            return True
+    return own_standard and _pps_formula_conflicts(prepared, notice_date, annex)
 
 
 def _daejeon_equivalent_other_subtype_cited(
@@ -7025,7 +7157,9 @@ def _inferred_pps_facility_rule_key(
         return None
     if not _inferred_pps_general_standard_declared(prepared):
         return None
-    if _inferred_pps_other_standard_cited(prepared):
+    if _inferred_pps_other_standard_cited(prepared) or _other_applied_standard_cited(
+        prepared, notice_date
+    ):
         return None
     source = "원문" if printed is not None else "공고 등록 정보"
     score_note = "통과점수 85점 일치" if scores else "통과점수 미인쇄"
@@ -7163,6 +7297,17 @@ def _pps_stated_over_local_key(
     return rule_id if _pps_stated_facility_declared(prepared) else key
 
 
+def _pps_key_blocked(
+    key: str,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> bool:
+    """키 보충 경로의 조달청 키를 다른 기준을 적용하는 문서에서는 버립니다."""
+    return key.startswith("SERVC_QUAL_") and _other_applied_standard_cited(
+        prepared, notice_date, key.rsplit("_ATTACH_", 1)[-1]
+    )
+
+
 def _document_rule_key_with_basis(
     prepared: Sequence[tuple[TextSegment, _NormalizedText]],
     notice_date: date | None = None,
@@ -7195,7 +7340,7 @@ def _document_rule_key_with_basis(
             return rowimpl_key, None
         # 잔여 규칙·행 선택 규칙까지 키를 내지 못한 문서에만 인용 인식 확장(원인 A)을 씁니다.
         wide_key = _wide_document_rule_key(prepared)
-        if wide_key is not None:
+        if wide_key is not None and not _pps_key_blocked(wide_key, prepared, notice_date):
             return wide_key, None
         # 아래 네 규칙은 2026-12-14 K7 보완입니다. 문서 기준 키와 인용 인식 확장이 모두 키를
         # 내지 못한 문서에만 쓰므로, 이미 키가 있는 공고의 판정을 바꾸지 않습니다.
@@ -7205,11 +7350,11 @@ def _document_rule_key_with_basis(
             return pair_key, None
         # (2) 조달청 기준을 인용한 문서가 별표 번호만 다른 문서·표에서 지목한 공고입니다.
         pps_annex_key = _pps_annex_designation_rule_key(prepared, notice_date)
-        if pps_annex_key is not None:
+        if pps_annex_key is not None and not _pps_key_blocked(pps_annex_key, prepared, notice_date):
             return pps_annex_key, None
         # (3) 인쇄 하한율과 통과점수 짝이 조달청 시설분야 별표 하나만 남기는 공고입니다.
         facility_key = _pps_facility_rate_score_rule_key(prepared, notice_date)
-        if facility_key is not None:
+        if facility_key is not None and not _pps_key_blocked(facility_key, prepared, notice_date):
             return facility_key, None
         # (4) 기관명(자기 지칭)과 별표 문장이 같은 문단에 있고 인쇄 하한율이 그 별표 구간과
         # 맞는 기관 자체 기준 공고입니다.
@@ -7223,7 +7368,9 @@ def _document_rule_key_with_basis(
         # (6) 공고 등록 정보와 인쇄 하한율이 함께 맞는 조달청 시설분야 별표입니다
         # (사용자 결정 2026-12-15).
         registration_key = _registration_pps_facility_key(prepared, notice_date)
-        if registration_key is not None:
+        if registration_key is not None and not _pps_key_blocked(
+            registration_key, prepared, notice_date
+        ):
             return registration_key, _REGISTRATION_BASIS
         # (7) 첨부가 기관명 없이 기준명만 인쇄한 발췌본이고, 인쇄 배점·산식·통과점수·하한율이
         # 기관 규칙 하나의 구간 값과 모두 같은 공고입니다(bare_citation 선언 규칙만 대상).
