@@ -63,7 +63,10 @@ def test_build_env_pins_variant_on_build_agent():
 def test_build_command_allows_interactive_variant_only_for_registered_models():
     assert build_command(GLM, "지시문", variant="high") == [
         "opencode",
+        "mini",
         "--standalone",
+        "--model",
+        f"{GLM}#high",
         "--prompt",
         "지시문",
     ]

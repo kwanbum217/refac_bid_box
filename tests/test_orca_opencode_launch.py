@@ -101,14 +101,21 @@ def test_opencode_main_consumes_and_deletes_unique_preamble(
 
 
 def test_build_command_interactive_and_one_shot():
-    """대화형은 opencode --standalone --prompt, 단발은 opencode run --model 형태여야 합니다.
+    """대화형은 opencode mini --standalone --model, 단발은 opencode run --model 형태여야 합니다.
 
-    opencode v2.0.32 최상위 TUI 에는 --model 과 --agent 가 없으므로 대화형 명령에
-    모델을 싣지 않습니다. 모델은 build_env 가 OPENCODE_CONFIG_CONTENT 로 주입합니다.
+    최상위 TUI 에는 --model 이 없어 화면이 뜨는 시점에 다른 모델이 잡혔으므로
+    대화형은 --model 을 받는 mini 하위 명령을 씁니다.
     """
     interactive_cmd = build_command("openai/gpt-5.6-turbo", "지시문", one_shot=False)
-    assert interactive_cmd == ["opencode", "--standalone", "--prompt", "지시문"]
-    assert "--model" not in interactive_cmd
+    assert interactive_cmd == [
+        "opencode",
+        "mini",
+        "--standalone",
+        "--model",
+        "openai/gpt-5.6-turbo",
+        "--prompt",
+        "지시문",
+    ]
     assert "--agent" not in interactive_cmd
 
     one_shot_cmd = build_command("openai/gpt-5.6-turbo", "지시문", one_shot=True)
@@ -129,7 +136,10 @@ def test_build_command_never_forwards_auto_flag():
 
     assert build_command("openai/gpt-5.6-turbo", "지시문", auto=True) == [
         "opencode",
+        "mini",
         "--standalone",
+        "--model",
+        "openai/gpt-5.6-turbo",
         "--prompt",
         "지시문",
     ]
@@ -333,11 +343,12 @@ def test_build_command_kilo_binary_with_variant():
 
 
 def test_opencode_interactive_command_has_standalone_without_unknown_flags():
-    """opencode 대화형 명령에는 v2.0.32 가 모르는 플래그가 없어야 합니다."""
+    """opencode 대화형 명령에는 mini 가 모르는 플래그가 없어야 합니다."""
     cmd = build_command("opencode/deepseek-v4.1-flash-free", "지시문")
     assert "--standalone" in cmd
     assert "--prompt" in cmd
-    assert "--model" not in cmd
+    assert "--model" in cmd
+    assert cmd[cmd.index("--model") + 1] == "opencode/deepseek-v4.1-flash-free"
     assert "--agent" not in cmd
     assert "--variant" not in cmd
 
@@ -415,7 +426,7 @@ def test_build_env_refuses_to_overwrite_existing_kilo_config():
 def test_main_opencode_interactive_execs_tui_with_injected_model(
     mock_exec: MagicMock, tmp_path: Path, monkeypatch
 ):
-    """opencode 대화형은 --standalone 으로 TUI 를 exec 하고 모델은 환경변수로 넘깁니다."""
+    """opencode 대화형은 mini --standalone 을 exec 하고 모델은 --model 로 넘깁니다."""
     monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
     target = tmp_path / "preamble_opencode_tui.txt"
     target.write_text("지시문", encoding="utf-8")
@@ -431,7 +442,15 @@ def test_main_opencode_interactive_execs_tui_with_injected_model(
     )
     assert code == 0
     cmd, env = mock_exec.call_args[0][1], mock_exec.call_args[0][2]
-    assert cmd == ["opencode", "--standalone", "--prompt", "지시문"]
+    assert cmd == [
+        "opencode",
+        "mini",
+        "--standalone",
+        "--model",
+        "opencode/space-bunny-free",
+        "--prompt",
+        "지시문",
+    ]
     assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["model"] == "opencode/space-bunny-free"
 
 
