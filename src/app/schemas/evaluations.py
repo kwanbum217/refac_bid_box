@@ -62,7 +62,9 @@ class QualificationInput(BaseModel):
         default_factory=dict,
         description=(
             "적용 별표 배점표의 심사항목별 입력값. 키는 quant_score_table 의 item_key"
-            "(performance/technical_capacity/labor_plan/insurance_payment_ability 등), 값은 점수입니다. "
+            "(performance/equipment/technical_capacity/labor_plan/insurance_payment_ability 등), "
+            "값은 점수입니다. 시·도 배점표의 equipment(수집·운반차량 확보)와 technical_capacity 도 "
+            "표에 있을 때만 받습니다. "
             "배점표에 없는 항목 키나 배점한도 초과 값은 서버가 계산을 막습니다."
         ),
     )

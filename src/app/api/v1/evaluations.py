@@ -162,10 +162,12 @@ from src.app.services.evaluation_rules import (
     POST_20260727_RULES,
     QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED,
     QUANT_BASIS_TECH_USER_INPUT,
+    QUANT_ITEM_EQUIPMENT,
     QUANT_ITEM_LABOR_PLAN,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_REPUTATION,
+    QUANT_ITEM_TECHNICAL,
     QUANT_LIMIT_KIND_ABSENT,
     QUANT_LIMIT_KIND_RANGE,
     QUANT_LIMIT_KIND_SCORE,
@@ -973,6 +975,9 @@ def _local_quant_table_payload(
     )
 
 
+_LOCAL_CAPACITY_ITEMS = (QUANT_ITEM_EQUIPMENT, QUANT_ITEM_TECHNICAL)
+
+
 def _resolve_local_quant_inputs(
     qualification: QualificationInput,
     table: LocalQuantScoreTable,
@@ -1001,6 +1006,8 @@ def _resolve_local_quant_inputs(
         accepted.append(QUANT_ITEM_REPUTATION)
     if QUANT_ITEM_LABOR_PLAN in limits:
         accepted.append(QUANT_ITEM_LABOR_PLAN)
+    capacity_keys = [key for key in _LOCAL_CAPACITY_ITEMS if key in limits]
+    accepted += capacity_keys
     unusable = [
         key
         for key, value in items.items()
@@ -1045,6 +1052,7 @@ def _resolve_local_quant_inputs(
     performance = (
         entered(QUANT_ITEM_PERFORMANCE) if QUANT_ITEM_PERFORMANCE in limits else Decimal("0")
     )
+    capacity = sum((entered(key) for key in capacity_keys), Decimal("0"))
 
     management = Decimal("0")
     grade = find_local_credit_grade(table, qualification.management_grade)
@@ -1079,7 +1087,7 @@ def _resolve_local_quant_inputs(
     if violations or missing:
         return None, violations, missing
 
-    ability = performance + management
+    ability = performance + capacity + management
     if table.ability_includes_region:
         ability += region
     if table.ability_includes_labor:
@@ -1088,7 +1096,7 @@ def _resolve_local_quant_inputs(
         cap = sum(
             (
                 limits[key].limit or Decimal("0")
-                for key in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_MANAGEMENT)
+                for key in (QUANT_ITEM_PERFORMANCE, QUANT_ITEM_MANAGEMENT, *capacity_keys)
                 if key in limits
             ),
             Decimal("0"),
@@ -1100,7 +1108,7 @@ def _resolve_local_quant_inputs(
         reputation = min(reputation, max(cap - ability, Decimal("0")))
     return (
         QuantInputScores(
-            performance=performance + management + region,
+            performance=performance + capacity + management + region,
             management=management,
             labor_plan=labor_plan,
             reputation=reputation,

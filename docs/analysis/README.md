@@ -523,6 +523,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`qualification_badge_regime_20261109.md`](qualification_badge_regime_20261109.md) | active | 기타 | 2026-11-09 | - | - |
 | [`qualification_institution_criteria_freq_20261207.md`](qualification_institution_criteria_freq_20261207.md) | active | 기타 | 2026-12-07 | - | - |
 | [`quant_band_base_amount_fallback_20261003.md`](quant_band_base_amount_fallback_20261003.md) | active | 모델·예측 | 2026-10-03 | - | - |
+| [`quant_equipment_input_20261226.md`](quant_equipment_input_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`quant_table_rest_20261226.md`](quant_table_rest_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`query_latency_breakdown.md`](query_latency_breakdown.md) | active | 성능·측정 | 2026-08-22 | - | - |
 | [`query_rag_latency_instrumentation.md`](query_rag_latency_instrumentation.md) | active | 성능·측정 | 2026-08-22 | - | - |

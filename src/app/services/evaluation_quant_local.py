@@ -10,6 +10,9 @@ from dataclasses import replace
 from typing import Any
 
 from src.app.services.evaluation_quant_local_east import REGION_TABLES as _EAST_REGION_TABLES
+from src.app.services.evaluation_quant_local_equipment import (
+    REGION_TABLES as _EQUIPMENT_REGION_TABLES,
+)
 from src.app.services.evaluation_quant_local_jbgj import REGION_TABLES as _JBGJ_REGION_TABLES
 from src.app.services.evaluation_quant_local_jejucb import REGION_TABLES as _JEJUCB_REGION_TABLES
 from src.app.services.evaluation_quant_local_jnjngj import REGION_TABLES as _JNJNGJ_REGION_TABLES
@@ -288,6 +291,7 @@ _REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
     _ULSGN_REGION_TABLES,
     _JNJNGJ_REGION_TABLES,
     _REST_REGION_TABLES,
+    _EQUIPMENT_REGION_TABLES,
 )
 
 LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = merge_region_tables(
