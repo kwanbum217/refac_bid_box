@@ -204,10 +204,11 @@ def test_other_errors_are_not_retried(monkeypatch):
     assert opens == [DEFAULT_COLLECTION]
 
 
-def test_health_check_uses_default_collection(monkeypatch):
-    """헬스체크는 요청마다 클라이언트를 만들지 않고 접근자의 컬렉션만 봅니다."""
+def test_health_check_reuses_client_and_never_counts_documents(monkeypatch):
+    """헬스체크는 보관한 클라이언트로 컬렉션만 확인하고 문서를 세지 않습니다."""
     from src.app.api.v1 import health
 
+    opened: list[str] = []
     counted: list[int] = []
 
     class FakeCollection:
@@ -216,11 +217,43 @@ def test_health_check_uses_default_collection(monkeypatch):
             counted.append(1)
             return 3
 
-    monkeypatch.setattr(chroma_client, "get_default_collection", lambda: FakeCollection())
+    class FakeClient:
+        @staticmethod
+        def get_collection(name, **_kwargs):
+            opened.append(name)
+            return FakeCollection()
+
+    monkeypatch.setattr(chroma_client, "get_chroma_client", lambda: FakeClient())
 
     health._check_chromadb()
+    health._check_chromadb()
 
-    assert counted == [1]
+    assert counted == []
+    assert opened == [DEFAULT_COLLECTION, DEFAULT_COLLECTION]
+
+
+def test_health_check_reads_real_collection_and_fails_when_missing(monkeypatch, tmp_path):
+    """실제 색인에서 컬렉션이 있으면 통과하고, 지워지면 다음 점검이 실패합니다."""
+    import chromadb
+
+    from src.app.api.v1 import health
+    from src.app.core.config import settings
+
+    monkeypatch.setattr(settings, "CHROMA_DB_PATH", str(tmp_path / "chroma"))
+    chroma_client.reset_chroma_client()
+    try:
+        client = chroma_client.get_chroma_client()
+        assert isinstance(client, chromadb.api.ClientAPI)
+        client.create_collection(DEFAULT_COLLECTION, embedding_function=None)
+
+        health._check_chromadb()
+
+        client.delete_collection(DEFAULT_COLLECTION)
+        with pytest.raises(Exception) as caught:
+            health._check_chromadb()
+        assert chroma_client.is_missing_collection_error(caught.value)
+    finally:
+        chroma_client.reset_chroma_client()
 
 
 def _percentile(values: list[float], ratio: float) -> float:
