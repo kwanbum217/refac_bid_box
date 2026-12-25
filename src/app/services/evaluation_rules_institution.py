@@ -5257,6 +5257,96 @@ QUALIFICATION_STANDARD_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
     *CORE4_CITATION_INSTITUTION_RULES,
 )
 
+# 한국환경공단 일반용역 적격심사 세부기준 [별표 2] 시설분야용역. 지침-406호(2023-05-01
+# 시행)와 지침-554호(2026-01-01 시행)의 값이 같아 한 판으로 두며, 폐지지침 제596호에 따라
+# 2027-01-01 이후 공고에는 적용하지 않습니다. 원문 대조는
+# docs/analysis/keco_standard_20261226.md 에 있습니다.
+KECO_FACILITY_RULE_ID = "SERVC_INST_KECO_20230501_ATTACH_02"
+_SRC_INST_KECO_20230501 = (
+    "한국환경공단 일반용역 적격심사 세부기준 지침-554호(2026-01-01 시행, 전문 게시물 98671) "
+    "[별표 2] 시설분야용역, 지침-406호(2023-05-01 시행) 같은 별표; 입찰가격 배점한도 "
+    "5억원 이상 60/5억원 미만 70, '평점 = 배점한도 - 5 x |(91/100 - 입찰가격/예정가격) x 100|', "
+    "예정가격 94% 이상은 94% 점수, 통과점수 85점(제10조), 낙찰하한율 87.995%(공고문 인쇄값); "
+    "폐지지침 제596호(2027-01-01)"
+)
+
+KECO_FACILITY_RULE = _institution_rule(
+    KECO_FACILITY_RULE_ID,
+    institution_name="한국환경공단",
+    service_type="FACILITY",
+    table_name="한국환경공단 일반용역 적격심사 (시설분야용역)",
+    description="한국환경공단 별표 2 시설분야용역 2구간",
+    effective_date="2023-05-01",
+    superseded_date="2027-01-01",
+    source=_SRC_INST_KECO_20230501,
+    patterns=("시설분야용역", "시설분야"),
+    bands=(
+        _inst_band(
+            "500000000",
+            "70",
+            "5",
+            "91",
+            "85",
+            "87.995",
+            "별표 2 시설분야용역 · 5억원 미만",
+            _SRC_INST_KECO_20230501,
+            "0.94",
+            "55",
+        ),
+        _inst_band(
+            None,
+            "60",
+            "5",
+            "91",
+            "85",
+            "87.995",
+            "별표 2 시설분야용역 · 5억원 이상",
+            _SRC_INST_KECO_20230501,
+            "0.94",
+            "45",
+        ),
+    ),
+)
+
+# 같은 기관의 공고 대부분이 조달청 기준을 지목하므로, 이 벌은 공고문 지목 인용·지목 기준
+# 계산·표시에만 씁니다. 수요기관 이름과 낙찰방법명만으로 고르는 벌(INSTITUTION_RULES,
+# QUALIFICATION_STANDARD_INSTITUTION_RULES)에는 넣지 않습니다.
+KECO_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (KECO_FACILITY_RULE,)
+
+_KECO_STANDARD_TAIL = r"[」｣』\"'”’]*일반용역적격심사(?:세부)?(?:기준|지침)"  # noqa: RUF001
+_KECO_FULL_CITATION = re.compile("한국환경공단" + _KECO_STANDARD_TAIL)
+_KECO_SELF_CITATION = re.compile("우리공단" + _KECO_STANDARD_TAIL)
+# 공고문 머리의 발주기관 표기('한국환경공단 입찰공고번호 : …', '한국환경공단 입찰공고 제…호')
+_KECO_ISSUER_HEAD = re.compile(r"^\W*한국환경공단(?:입찰)?공고(?:번호|제)")
+_KECO_PPS_CITATION = re.compile(
+    r"조달청[^.。]{0,6}?일반용역적격심사(?:세부)?(?:기준|지침)"
+    r"[^.。]{0,40}?(?:별표|제\d+조)"
+)
+_KECO_ANNEX_WINDOW = 60
+
+
+def _keco_cites_own_annex(notice_compacts: Sequence[str]) -> bool:
+    """공고문이 공단 자체 기준의 [별표 2]를 적용 기준으로 지목했는지 봅니다.
+
+    "우리 공단" 지칭은 공고문 머리에 한국환경공단이 발주기관으로 적힌 때만 공단으로
+    읽습니다. 조달청 일반용역 적격심사 세부기준을 지목한 문장이 있으면 조달청을 유지하고,
+    기준명 뒤 첫 별표가 2 가 아니면(폐기물처리 별표 4 등) 배정하지 않습니다.
+    """
+    if any(_KECO_PPS_CITATION.search(compact) for compact in notice_compacts):
+        return False
+    patterns = [_KECO_FULL_CITATION]
+    if any(_KECO_ISSUER_HEAD.search(compact) for compact in notice_compacts):
+        patterns.append(_KECO_SELF_CITATION)
+    for compact in notice_compacts:
+        for pattern in patterns:
+            for match in pattern.finditer(compact):
+                window = compact[match.end() : match.end() + _KECO_ANNEX_WINDOW]
+                annex = _INSTITUTION_ANNEX_REF.search(window)
+                if annex is not None and annex.group(1).replace(" ", "") == "2":
+                    return True
+    return False
+
+
 # 국방부 대상 공고의 수요기관 코드를 명시 목록으로 붙입니다. 이름 접두("국방부 ")는
 # 본청·소속기관 이름에만 걸리고, 육군·해군·공군 부대 코드는 공통 접두가 없습니다.
 INSTITUTION_RULE_EXACT_CODES = {
@@ -5667,6 +5757,10 @@ def match_institution_registry_rule_key(
     # 실려 기관 규칙 선택에는 들어가지만, 낙찰방법명 축이 아니라 인용 문맥으로도 고를 수
     # 있게 판정 경로에서 직접 봅니다. 자격기준 벌의 다른 규칙(국토교통부 건설엔지니어링·
     # 국방부 기술용역·산림청)은 종전처럼 판정 경로에서 키를 주지 않습니다.
+    if _institution_edition_applies(KECO_FACILITY_RULE, notice_date) and _keco_cites_own_annex(
+        notice_compacts or compacts
+    ):
+        matched.append(KECO_FACILITY_RULE_ID)
     for rule in (*INSTITUTION_RULES, *CORE4_CITATION_INSTITUTION_RULES):
         if not rule.institution_name or not _institution_edition_applies(rule, notice_date):
             continue
@@ -5754,10 +5848,16 @@ STATED_BASIS_INSTITUTION_RULE_IDS = VERIFIED_MANUAL_EVAL_PRICE_FORMULA_RULE_IDS 
     "SERVC_INST_KAOIF_20261111_DAEGU223_SIMPLE_LABOR",
     "SERVC_INST_KAC_20260302_FACILITY",
     "SERVC_INST_KRC_20251001_FACILITY",
+    KECO_FACILITY_RULE_ID,
 }
 
 _INSTITUTION_RULES_BY_ID: dict[str, EvaluationRule] = {
-    rule.rule_id: rule for rule in (*INSTITUTION_RULES, *QUALIFICATION_STANDARD_INSTITUTION_RULES)
+    rule.rule_id: rule
+    for rule in (
+        *INSTITUTION_RULES,
+        *QUALIFICATION_STANDARD_INSTITUTION_RULES,
+        *KECO_CITATION_INSTITUTION_RULES,
+    )
 }
 
 
