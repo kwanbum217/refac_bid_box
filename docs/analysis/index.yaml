@@ -1841,7 +1841,7 @@ documents:
   note: ''
 - path: docs/analysis/keco_standard_20261226.md
   date: '2026-12-26'
-  topic: 모델·예측
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
@@ -1857,14 +1857,14 @@ documents:
   status: active
   superseded_by: ''
   note: ''
-- path: docs/analysis/key29_fix_a_20261224.md
-  date: '2026-12-24'
-  topic: 기타
+- path: docs/analysis/key2025_rules_20261225.md
+  date: '2026-12-25'
+  topic: 모델·예측
   status: active
   superseded_by: ''
   note: ''
-- path: docs/analysis/key2025_rules_20261225.md
-  date: '2026-12-25'
+- path: docs/analysis/key29_fix_a_20261224.md
+  date: '2026-12-24'
   topic: 기타
   status: active
   superseded_by: ''
@@ -2657,7 +2657,7 @@ documents:
   note: ''
 - path: docs/analysis/prod_ready_a_20261225.md
   date: '2026-12-25'
-  topic: 인프라·데이터
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
@@ -2940,6 +2940,12 @@ documents:
   note: ''
 - path: docs/analysis/remaining_block_codes_20261018.md
   date: '2026-10-18'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/rest_area_standard_20261226.md
+  date: '2026-12-26'
   topic: 기타
   status: active
   superseded_by: ''
@@ -3318,13 +3324,13 @@ documents:
   note: ''
 - path: docs/analysis/sigterm_flake_20261225.md
   date: '2026-12-25'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
 - path: docs/analysis/slow_paths_20261225.md
   date: '2026-12-25'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
@@ -3378,7 +3384,7 @@ documents:
   note: ''
 - path: docs/analysis/suite_stability_20261224.md
   date: '2026-12-24'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''
@@ -5130,7 +5136,7 @@ documents:
   note: ''
 - path: docs/analysis/year_rollover_20261225.md
   date: '2026-12-25'
-  topic: 품질·CI
+  topic: 기타
   status: active
   superseded_by: ''
   note: ''

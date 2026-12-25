@@ -5313,6 +5313,134 @@ KECO_FACILITY_RULE = _institution_rule(
 # QUALIFICATION_STANDARD_INSTITUTION_RULES)에는 넣지 않습니다.
 KECO_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (KECO_FACILITY_RULE,)
 
+
+# 국토관리사무소 졸음쉼터 청소용역 적격심사 세부기준. 원문이 공고 첨부로 확인된 사무소와
+# 연도만 둡니다. 두 세부기준 모두 낙찰하한율을 인쇄하지 않습니다. 순천은 대상 공고문 두 건이
+# 87.995% 를 인쇄해 그 값을 두고, 전주는 공고문에도 없어 비우고 공고 등록값을 씁니다.
+# 원문 대조는 docs/analysis/rest_area_standard_20261226.md 에 있습니다.
+_SRC_INST_JEONJU_REST_AREA_2026 = (
+    "전주국토관리사무소 '2026년 졸음쉼터 청소용역 적격심사 세부기준'(2026. 12.) [별표 1]; "
+    "입찰가격 배점한도 5억원 이상 60/5억원 미만 70, "
+    "'평점 = 배점한도 - 5 x |(91/100 - 입찰가격/예정가격) x 100|', "
+    "예정가격 94% 이상은 94% 점수, 통과점수 85점(제10조), 낙찰하한율 원문 미인쇄"
+)
+_SRC_INST_SUNCHEON_REST_AREA_2025 = (
+    "순천국토관리사무소 '시설분야(시설물청소용역) 적격심사 세부기준(안)'(2025. 1.) [별표 1]; "
+    "입찰가격 배점한도 5억원 이상 60/5억원 미만 70, "
+    "'평점 = 배점한도 - 5 x |(91/100 - 입찰가격/예정가격) x 100|', "
+    "예정가격 94% 이상은 94% 점수, 통과점수 85점(제10조), 낙찰하한율 87.995%(공고문 "
+    "제2025-55호·제2025-80호 인쇄값)"
+)
+
+
+def _rest_area_rule(
+    rule_id: str,
+    office: str,
+    effective_date: str,
+    superseded_date: str,
+    source: str,
+    lwlt_rate: str | None = None,
+) -> EvaluationRule:
+    return _institution_rule(
+        rule_id,
+        institution_name=office,
+        service_type="FACILITY",
+        table_name=f"{office} 졸음쉼터·시설물 청소용역 적격심사",
+        description=f"{office} 청소용역 적격심사 세부기준 별표 1 2구간",
+        effective_date=effective_date,
+        superseded_date=superseded_date,
+        source=source,
+        patterns=("청소용역",),
+        bands=tuple(
+            _inst_band(
+                upper,
+                b,
+                "5",
+                "91",
+                "85",
+                lwlt_rate,
+                f"별표 1 · {label}",
+                source,
+                "0.94",
+                flat,
+            )
+            for upper, b, flat, label in (
+                ("500000000", "70", "55", "5억원 미만"),
+                (None, "60", "45", "5억원 이상"),
+            )
+        ),
+    )
+
+
+JEONJU_REST_AREA_RULE = _rest_area_rule(
+    "SERVC_INST_JEONJU_REST_AREA_20261201_ATTACH_01",
+    "전주국토관리사무소",
+    "2026-12-01",
+    "2027-01-01",
+    _SRC_INST_JEONJU_REST_AREA_2026,
+)
+SUNCHEON_REST_AREA_RULE = _rest_area_rule(
+    "SERVC_INST_SUNCHEON_REST_AREA_20250101_ATTACH_01",
+    "순천국토관리사무소",
+    "2025-01-01",
+    "2026-01-01",
+    _SRC_INST_SUNCHEON_REST_AREA_2025,
+    "87.995",
+)
+# 사무소 기준을 지목한 공고에만 씁니다. 수요기관 이름과 낙찰방법명으로 고르는 벌에는
+# 넣지 않습니다.
+REST_AREA_CITATION_INSTITUTION_RULES: tuple[EvaluationRule, ...] = (
+    JEONJU_REST_AREA_RULE,
+    SUNCHEON_REST_AREA_RULE,
+)
+
+# 전주: 낙찰자 결정 문장의 기준명 + 게시 경로(전주국토). 순천: 첨부 세부기준 제1조.
+_JEONJU_REST_AREA_CITATION = re.compile(
+    r"2026년졸음쉼터청소용역적격심사세부기준[」｣』\"'”’]*"  # noqa: RUF001
+    r"\([^)]{0,40}전주국토[^)]{0,30}\)에(?:따라|의하여)"
+)
+_SUNCHEON_REST_AREA_PURPOSE = re.compile(
+    "순천국토관리사무소에서집행하는청소용역입찰의낙찰자결정에적용할적격심사세부기준"
+)
+
+
+def rest_area_rule_for_reclass_key(
+    rule_key: str | None, announced: date | None
+) -> EvaluationRule | None:
+    """지목 판정 키가 가리키는 사무소 규칙을 공고일 유효 판일 때만 돌려줍니다."""
+    if announced is None:
+        return None
+    key = (rule_key or "").strip()
+    return next(
+        (
+            rule
+            for rule in REST_AREA_CITATION_INSTITUTION_RULES
+            if rule.rule_id == key and _institution_edition_applies(rule, announced)
+        ),
+        None,
+    )
+
+
+def _rest_area_cited_rule_ids(
+    compacts: Sequence[str], notice_compacts: Sequence[str], notice_date: date
+) -> list[str]:
+    """공고문이 적용 기준으로 지목한 사무소 세부기준의 규칙 ID 를 모읍니다.
+
+    조달청 별표·조항을 지목한 공고문은 첨부에 사무소 기준이 있어도 배정하지 않습니다.
+    """
+    if any(_KECO_PPS_CITATION.search(compact) for compact in notice_compacts):
+        return []
+    return [
+        rule.rule_id
+        for rule, pattern, texts in (
+            (JEONJU_REST_AREA_RULE, _JEONJU_REST_AREA_CITATION, notice_compacts or compacts),
+            (SUNCHEON_REST_AREA_RULE, _SUNCHEON_REST_AREA_PURPOSE, compacts),
+        )
+        if _institution_edition_applies(rule, notice_date)
+        and any(pattern.search(compact) for compact in texts)
+    ]
+
+
 _KECO_STANDARD_TAIL = r"[」｣』\"'”’]*일반용역적격심사(?:세부)?(?:기준|지침)"  # noqa: RUF001
 _KECO_FULL_CITATION = re.compile("한국환경공단" + _KECO_STANDARD_TAIL)
 _KECO_SELF_CITATION = re.compile("우리공단" + _KECO_STANDARD_TAIL)
@@ -5761,6 +5889,7 @@ def match_institution_registry_rule_key(
         notice_compacts or compacts
     ):
         matched.append(KECO_FACILITY_RULE_ID)
+    matched.extend(_rest_area_cited_rule_ids(compacts, notice_compacts, notice_date))
     for rule in (*INSTITUTION_RULES, *CORE4_CITATION_INSTITUTION_RULES):
         if not rule.institution_name or not _institution_edition_applies(rule, notice_date):
             continue
