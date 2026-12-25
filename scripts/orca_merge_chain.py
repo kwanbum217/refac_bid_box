@@ -143,6 +143,7 @@ def _run(
     cwd: Path | None = None,
     timeout: int | None = GIT_TIMEOUT_SEC,
     env_extra: dict[str, str] | None = None,
+    encoding: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = normalized_subprocess_env()
     if env_extra:
@@ -153,6 +154,8 @@ def _run(
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
+            encoding=encoding,
+            errors="replace" if encoding else None,
             env=env,
             timeout=timeout,
             check=False,
@@ -1124,7 +1127,22 @@ def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -
     return True
 
 
-def dirty_worktree_entries(worktree: Path, *, archive_cache: bool = False) -> list[str]:
+def _is_duplicate_source_copy(repo: Path, worktree: Path, path: str) -> bool:
+    """주 저장소의 같은 경로에 같은 내용이 남는 data/sources 원문 사본인지 판별합니다."""
+    parts = PurePosixPath(path).parts
+    if parts[:2] != ("data", "sources") or ".." in parts:
+        return False
+    original = repo / path
+    # 주 저장소 쪽이 링크를 거쳐 워크트리를 가리키면 지우는 순간 원본이 사라집니다.
+    if original.resolve().is_relative_to(worktree.resolve()):
+        return False
+    identical, _ = _identical_regular_file(worktree / path, original)
+    return identical
+
+
+def dirty_worktree_entries(
+    worktree: Path, *, archive_cache: bool = False, repo: Path | None = None
+) -> list[str]:
     """커밋되지 않은 변경·untracked·ignored 항목 중 보존이 필요한 것을 돌려줍니다."""
     plain = _git(worktree, "status", "--porcelain", "--untracked-files=all")
     if plain.returncode != 0:
@@ -1133,25 +1151,34 @@ def dirty_worktree_entries(worktree: Path, *, archive_cache: bool = False) -> li
             f"워크트리 상태 확인 실패: {_tail(plain.stderr or plain.stdout)}",
         )
     dirty: list[str] = [line.rstrip() for line in plain.stdout.splitlines() if line.strip()]
-    ignored = _git(
-        worktree,
-        "status",
-        "--porcelain=v1",
-        "--ignored",
-        "--untracked-files=all",
+    # -z 는 한글·공백 경로를 따옴표나 8진수 표기 없이 그대로 돌려줍니다.
+    ignored = _run(
+        [
+            "git",
+            "-C",
+            str(worktree),
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored",
+            "--untracked-files=all",
+        ],
+        encoding="utf-8",
     )
     if ignored.returncode != 0:
         raise ChainError(
             "cleanup",
             f"워크트리 상태 확인 실패: {_tail(ignored.stderr or ignored.stdout)}",
         )
-    for line in ignored.stdout.splitlines():
-        if not line.strip() or not line.startswith("!! "):
+    for record in ignored.stdout.split("\0"):
+        if not record.startswith("!! "):
             continue
-        entry = line[3:].strip()
+        entry = record[3:]
         if _is_prep_tool_ignored_path(worktree, entry, archive_cache):
             continue
-        dirty.append(line.rstrip())
+        if repo is not None and _is_duplicate_source_copy(repo, worktree, entry):
+            continue
+        dirty.append(record)
     return dirty
 
 
@@ -1341,7 +1368,7 @@ def cleanup_worktree(
                 "cleanup",
                 f"미병합 커밋이 있어 워크트리 제거를 거부합니다(워크트리 보존): {sample}",
             )
-        dirty = dirty_worktree_entries(worktree, archive_cache=archive_cache)
+        dirty = dirty_worktree_entries(worktree, archive_cache=archive_cache, repo=repo)
         if dirty:
             sample = ", ".join(dirty[:5])
             hint = ""

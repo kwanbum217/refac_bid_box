@@ -212,6 +212,30 @@ def _format_section_with_budget(
     return lines, char_len(result_text)
 
 
+def _skip_to_pass_note(detail: dict[str, Any]) -> str:
+    """건수 불일치가 건너뜀 감소와 같은 수의 통과 증가뿐이면 설명 문구를 돌려줍니다."""
+    if detail.get("status") != "fail" or detail.get("actual_exit_code") != 0:
+        return ""
+    if not str(detail.get("reason", "")).startswith("건수 불일치:"):
+        return ""
+    actual = detail.get("actual_counts")
+    reported = detail.get("reported_counts")
+    if not isinstance(actual, dict) or not isinstance(reported, dict):
+        return ""
+    if "passed" not in reported or "skipped" not in reported:
+        return ""
+    added = actual.get("passed", 0) - reported["passed"]
+    if added <= 0 or reported["skipped"] - actual.get("skipped", 0) != added:
+        return ""
+    others = set(reported) - {"passed", "skipped", "warning"}
+    if any(reported[key] != actual.get(key, 0) for key in others):
+        return ""
+    return (
+        f" [건너뜀이 {added}건 줄고 통과가 같은 수만큼 늘었습니다. 보고 때 건너뛴 선택 시험이 "
+        "검증 환경에서 실행된 것으로 보입니다(예: frontend/node_modules 유무)]"
+    )
+
+
 def summarize_worker_report(
     report_path: str | Path,
     capsule_path: str | Path | None = None,
@@ -266,6 +290,13 @@ def summarize_worker_report(
                 verification=verif_data,
             )
             if not v_ok:
+                for detail in verif_details:
+                    note = _skip_to_pass_note(detail)
+                    if not note:
+                        continue
+                    reason = detail["reason"]
+                    detail["reason"] = reason + note
+                    v_violations = [v + note if v == reason else v for v in v_violations]
                 violations.extend(v_violations)
             unverified_cmds = [
                 d["command"] for d in verif_details if d.get("status") == "unverified"

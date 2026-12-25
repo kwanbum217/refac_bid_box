@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MERGE_CHAIN = REPO_ROOT / "scripts" / "orca_merge_chain.py"
 
@@ -511,3 +513,76 @@ print("1 passed in 0.10s")
     assert merge_steps
     assert merge_steps[-1]["detail"] == "branch_head_changed"
     assert _git(repo, "rev-parse", branch).stdout.strip() == advance_sha
+
+
+def _source_copy_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    (repo / ".gitignore").write_text("data/sources/\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기준 커밋")
+    worktree = tmp_path / "wt_sources"
+    _git(repo, "worktree", "add", "-b", "feat/sources", str(worktree), "main")
+    relative = "data/sources/qualification/files/적격심사 세부기준.hwp"
+    for root in (repo, worktree):
+        (root / relative).parent.mkdir(parents=True)
+        (root / relative).write_bytes(b"source-bytes")
+    fake_orca = tmp_path / "fake_orca.py"
+    _executable(
+        fake_orca,
+        f"#!{sys.executable}\n"
+        "import subprocess, sys\n"
+        "path = sys.argv[sys.argv.index('--worktree') + 1].removeprefix('path:')\n"
+        f"subprocess.run(['git', '-C', {str(repo)!r}, 'worktree', 'remove', '--force', path], check=True)\n",
+    )
+    monkeypatch.setenv("ORCA_BIN", str(fake_orca))
+    return repo, worktree, relative
+
+
+def _try_cleanup(repo: Path, worktree: Path) -> str:
+    from scripts import orca_merge_chain
+
+    try:
+        orca_merge_chain.cleanup_worktree(repo, worktree, "feat/sources")
+    except orca_merge_chain.ChainError as exc:
+        return exc.detail
+    return ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="가짜 orca 실행 파일이 shebang 에 의존합니다")
+def test_cleanup_removes_worktree_with_identical_source_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, relative = _source_copy_fixture(tmp_path, monkeypatch)
+
+    assert _try_cleanup(repo, worktree) == ""
+    assert not worktree.exists()
+    assert (repo / relative).read_bytes() == b"source-bytes"
+
+
+@pytest.mark.parametrize(
+    "case", ["different", "same_size", "missing_in_repo", "symlink", "repo_links_to_worktree"]
+)
+def test_cleanup_preserves_worktree_when_source_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    repo, worktree, relative = _source_copy_fixture(tmp_path, monkeypatch)
+    if case == "different":
+        (worktree / relative).write_bytes(b"edited source bytes")
+    elif case == "same_size":
+        (worktree / relative).write_bytes(b"SOURCE-BYTES")
+    elif case == "missing_in_repo":
+        (repo / relative).unlink()
+    else:
+        link, target = (worktree, repo) if case == "symlink" else (repo, worktree)
+        (link / relative).unlink()
+        try:
+            (link / relative).symlink_to(target / relative)
+        except OSError:
+            pytest.skip("심볼릭 링크를 만들 수 없습니다")
+
+    assert "워크트리 보존" in _try_cleanup(repo, worktree)
+    assert (worktree / relative).exists()

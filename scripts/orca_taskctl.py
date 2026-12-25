@@ -315,7 +315,7 @@ allowed_write_files:
 required_write_files:
 {required_write_files}
 
-search_scope:
+{tests_modifiable_block}search_scope:
   mode: deny_by_default
   allowed_globs:
 {allowed_globs}
@@ -1522,6 +1522,7 @@ def parse_intent(text: str) -> dict[str, Any]:
         "review_checklist": [],
         "shared_resources": [],
         "verification_commands": [],
+        "tests_modifiable": [],
     }
 
     lines = text.splitlines()
@@ -1774,6 +1775,7 @@ def parse_intent(text: str) -> dict[str, Any]:
                 "deps",
                 "target_tasks",
                 "verification_commands",
+                "tests_modifiable",
             ):
                 items: list[str] = []
                 if val and val != "[]":
@@ -1838,6 +1840,8 @@ def parse_intent(text: str) -> dict[str, Any]:
         validate_contained_path(item, field_name="read_scope")
     for item in result.get("required_write_files", []):
         validate_contained_path(item, field_name="required_write_files")
+    for item in result.get("tests_modifiable", []):
+        validate_contained_path(item, field_name="tests_modifiable")
     if result.get("report_path"):
         validate_contained_path(result["report_path"], field_name="report_path")
     if TIME_BUDGET_FIELD in result:
@@ -2206,6 +2210,18 @@ def expand_intent_to_capsule(
             f"required_write_files 는 allowed_write_files 의 부분집합이어야 합니다 (초과 항목: {', '.join(excess_req)})"
         )
 
+    # 기존 시험을 고칠 수 있다고 선언한 파일. 쓰기 범위 밖 선언은 등록 단계에서 거부합니다.
+    tests_modifiable = [
+        str(item) for item in intent.get("tests_modifiable", []) if str(item).strip()
+    ]
+    for item in tests_modifiable:
+        validate_contained_path(item, field_name="tests_modifiable")
+    excess_tests = write_scope_excess(tests_modifiable, write_files)
+    if excess_tests:
+        raise ValueError(
+            f"tests_modifiable 은 allowed_write_files 의 부분집합이어야 합니다 (초과 항목: {', '.join(excess_tests)})"
+        )
+
     # 읽기만 필요한 경로. 감사나 조사 작업은 대상 파일을 읽어야 하지만 고쳐서는
     # 안 됩니다. read_scope 가 없으면 대상을 scope 에 넣어야 하고 그러면 쓰기까지
     # 열려 범위 게이트가 무단 수정을 잡지 못합니다.
@@ -2306,6 +2322,11 @@ def expand_intent_to_capsule(
         allowed_read_files=allowed_read_formatted,
         allowed_write_files=allowed_write_formatted,
         required_write_files=required_write_formatted,
+        tests_modifiable_block=(
+            f"tests_modifiable:\n{_format_yaml_list(tests_modifiable)}\n\n"
+            if tests_modifiable
+            else ""
+        ),
         allowed_globs=allowed_globs_formatted,
         ground_truth=_format_ground_truth(extra_facts),
         exclude_common_rules_block=_format_common_rule_exclusions_block(exclusions),
