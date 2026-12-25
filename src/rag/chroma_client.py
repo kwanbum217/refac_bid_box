@@ -86,6 +86,16 @@ def get_default_collection(
         return _collection
 
 
+def verify_default_collection() -> None:
+    """기본 컬렉션이 있고 색인 파일을 읽을 수 있는지만 가볍게 확인합니다.
+
+    `count()` 는 부를 때마다 문서 색인 전체를 훑어 47만 건에서 약 50MB 를 읽습니다.
+    상태 점검은 10초마다 돌므로 디스크가 밀리면 시간 초과로 이어졌습니다. 여기서는
+    컬렉션 목록만 조회합니다. 질의에 쓰는 핸들이 아니라 임베딩 함수는 붙이지 않습니다.
+    """
+    get_chroma_client().get_collection(DEFAULT_COLLECTION, embedding_function=None)
+
+
 def reset_chroma_client() -> None:
     """보관한 클라이언트와 컬렉션 핸들을 버립니다. 다음 호출이 새로 엽니다."""
     global _client, _client_key, _collection, _collection_key

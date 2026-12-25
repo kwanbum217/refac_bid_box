@@ -115,9 +115,9 @@ def _check_model_registry() -> None:
 
 
 def _check_chromadb() -> None:
-    from src.rag.chroma_client import get_default_collection
+    from src.rag.chroma_client import verify_default_collection
 
-    get_default_collection().count()
+    verify_default_collection()
 
 
 class WarmupState:
