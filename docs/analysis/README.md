@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 846건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 844 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 851건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 849 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -327,6 +327,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`incheon_predecessor_pass_score_20261019.md`](incheon_predecessor_pass_score_20261019.md) | active | 모델·예측 | 2026-10-19 | - | - |
 | [`industry_license_code_official_check_20261204.md`](industry_license_code_official_check_20261204.md) | active | 품질·CI | 2026-12-04 | - | - |
 | [`inst_band_mismatch_13_20261107.md`](inst_band_mismatch_13_20261107.md) | active | 모델·예측 | 2026-11-07 | - | - |
+| [`inst_citation_quant_20261226.md`](inst_citation_quant_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`inst_predecessor_attach_20261019.md`](inst_predecessor_attach_20261019.md) | active | 기타 | 2026-10-19 | - | - |
 | [`inst_regime_remaining_20261020.md`](inst_regime_remaining_20261020.md) | active | 기타 | 2026-10-20 | - | - |
 | [`inst_tech_base_rate_20261115.md`](inst_tech_base_rate_20261115.md) | active | 기타 | 2026-11-15 | - | - |
@@ -372,11 +373,13 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`kdhc_krc_sources_20261107.md`](kdhc_krc_sources_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`kdhc_quant_20260818_20261107.md`](kdhc_quant_20260818_20261107.md) | active | 기타 | 2026-08-18 | - | - |
 | [`kdhc_tech_criteria_2025_version_20261116.md`](kdhc_tech_criteria_2025_version_20261116.md) | active | 기타 | 2026-11-16 | - | - |
+| [`keco_standard_20261226.md`](keco_standard_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`key2025_a_20261225.md`](key2025_a_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`key2025_b_20261225.md`](key2025_b_20261225.md) | active | 기타 | 2026-12-25 | - | - |
-| [`key2025_rules_20261225.md`](key2025_rules_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`key2025_rules_20261225.md`](key2025_rules_20261225.md) | active | 모델·예측 | 2026-12-25 | - | - |
 | [`key29_fix_a_20261224.md`](key29_fix_a_20261224.md) | active | 기타 | 2026-12-24 | - | - |
 | [`key29_fix_b_20261225.md`](key29_fix_b_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`key_equiv_regions_20261225.md`](key_equiv_regions_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`koem_branch_code_gap_20261015.md`](koem_branch_code_gap_20261015.md) | active | 기타 | 2026-10-15 | - | - |
 | [`kst_now_fix_regression_20261107.md`](kst_now_fix_regression_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`kst_utc_mixing_audit_20261107.md`](kst_utc_mixing_audit_20261107.md) | active | 품질·CI | 2026-11-07 | - | - |
@@ -462,6 +465,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`notice_amount_2027_20261225.md`](notice_amount_2027_20261225.md) | active | 모델·예측 | 2026-12-25 | - | - |
 | [`notice_amount_fix_20261017.md`](notice_amount_fix_20261017.md) | active | 모델·예측 | 2026-10-17 | - | - |
 | [`notice_amount_source_20261017.md`](notice_amount_source_20261017.md) | active | 모델·예측 | 2026-10-17 | - | - |
+| [`notice_pass_score_20261226.md`](notice_pass_score_20261226.md) | active | 모델·예측 | 2026-12-26 | - | - |
 | [`npp_message_20261107.md`](npp_message_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`number_mismatch_4_20261107.md`](number_mismatch_4_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`numeric_error_taxonomy_20260826.md`](numeric_error_taxonomy_20260826.md) | active | 기타 | 2026-08-26 | - | - |
@@ -506,7 +510,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`predict_coldstart_analysis.md`](predict_coldstart_analysis.md) | active | 모델·예측 | 2026-08-22 | - | - |
 | [`predict_coldstart_instrumentation.md`](predict_coldstart_instrumentation.md) | active | 모델·예측 | 2026-08-22 | - | - |
 | [`priority_21_citation_check_20261106.md`](priority_21_citation_check_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
-| [`prod_ready_a_20261225.md`](prod_ready_a_20261225.md) | active | 인프라·데이터 | 2026-12-25 | - | - |
+| [`prod_ready_a_20261225.md`](prod_ready_a_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`prov_start_end_invalidation_20260823.md`](prov_start_end_invalidation_20260823.md) | active | 기타 | 2026-08-23 | - | - |
 | [`psi_drift_wiring_20260902.md`](psi_drift_wiring_20260902.md) | active | 모델·예측 | 2026-09-02 | - | - |
 | [`q21_retrieval_miss_20260830.md`](q21_retrieval_miss_20260830.md) | active | KB·RAG | 2026-08-30 | - | - |
@@ -554,6 +558,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`regime_mismatch_predecessor_incheon_inst_20261019.md`](regime_mismatch_predecessor_incheon_inst_20261019.md) | active | 기타 | 2026-10-19 | - | - |
 | [`regime_mismatch_rest_20261017.md`](regime_mismatch_rest_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`remaining_block_codes_20261018.md`](remaining_block_codes_20261018.md) | active | 기타 | 2026-10-18 | - | - |
+| [`rest_area_standard_20261226.md`](rest_area_standard_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`result_collection_gap_20260926.md`](result_collection_gap_20260926.md) | active | 인프라·데이터 | 2026-09-26 | - | - |
 | [`result_coverage_20261117.md`](result_coverage_20261117.md) | active | 기타 | 2026-11-17 | - | - |
 | [`result_missing_cause_20261118.md`](result_missing_cause_20261118.md) | active | 기타 | 2026-11-18 | - | - |
@@ -616,8 +621,8 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`session_git_ci_verify_20260918.md`](session_git_ci_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_hold_items_20260918.md`](session_hold_items_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_start_verify_20260918.md`](session_start_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
-| [`sigterm_flake_20261225.md`](sigterm_flake_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
-| [`slow_paths_20261225.md`](slow_paths_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
+| [`sigterm_flake_20261225.md`](sigterm_flake_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`slow_paths_20261225.md`](slow_paths_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`source_check_11_20261115.md`](source_check_11_20261115.md) | active | 품질·CI | 2026-11-15 | - | - |
 | [`source_rescan_69_20261115.md`](source_rescan_69_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`ssr_e2e_scope_survey_20260902.md`](ssr_e2e_scope_survey_20260902.md) | active | 프론트엔드 | 2026-09-02 | - | - |
@@ -626,7 +631,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`stated_basis_routing_20261118.md`](stated_basis_routing_20261118.md) | active | 기타 | 2026-11-18 | - | - |
 | [`stated_std_region_override_20261115.md`](stated_std_region_override_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`stats_sql_latency_20261122.md`](stats_sql_latency_20261122.md) | active | 성능·측정 | 2026-11-22 | - | - |
-| [`suite_stability_20261224.md`](suite_stability_20261224.md) | active | 품질·CI | 2026-12-24 | - | - |
+| [`suite_stability_20261224.md`](suite_stability_20261224.md) | active | 기타 | 2026-12-24 | - | - |
 | [`t1.md`](t1.md) | active | 기타 | 2026-08-18 | - | - |
 | [`t2.md`](t2.md) | active | 기타 | - | - | - |
 | [`t3.md`](t3.md) | active | 기타 | 2026-08-18 | - | - |
@@ -918,5 +923,5 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`worker_done_v2_gate_survey_20260828.md`](worker_done_v2_gate_survey_20260828.md) | active | 인프라·데이터 | 2026-08-28 | - | - |
 | [`worker_done_verification_truth_20260828.md`](worker_done_verification_truth_20260828.md) | active | 인프라·데이터 | 2026-08-28 | - | - |
 | [`write_path_g3_scan_20260920.md`](write_path_g3_scan_20260920.md) | active | 기타 | 2026-09-20 | - | - |
-| [`year_rollover_20261225.md`](year_rollover_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
+| [`year_rollover_20261225.md`](year_rollover_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 <!-- ANALYSIS_INDEX_TABLE_END -->
