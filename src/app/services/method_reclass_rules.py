@@ -94,7 +94,11 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 #
 # r23 은 4개 업종 공고 29건 조사로 고친 규칙을 묶습니다. 지역 이름만 인용한 기준의
 # 기준표 배정, 제한적 최저가 공고의 적격심사 오판정, 첨부 선택 순서를 바로잡았습니다.
-RULE_VERSION = "r23-20261225"
+#
+# r24 는 조달청 시설분야 기준을 적용한다고 적은 공고에 입찰 참가자 소재지 제한 문장의
+# 시·도 단순노무 기준표가 붙던 11건을 조달청 기준표로 바로잡습니다. 판정(verdict)과
+# 통과점수는 바뀌지 않습니다(docs/analysis/pps_cited_local_20261225.md).
+RULE_VERSION = "r24-20261225"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
