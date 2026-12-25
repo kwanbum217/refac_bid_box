@@ -109,7 +109,11 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 #
 # r27 은 공고문이 적용 기준으로 지목한 시·도와 기관을 standard_issuer 에 남기고, 지목과
 # 다르게 배정됐던 기준표 3건을 바로잡습니다. 판정(verdict)은 바뀌지 않습니다.
-RULE_VERSION = "r27-20261226"
+#
+# r28 은 공고문이 한국환경공단이나 전주·순천 국토관리사무소의 자체 기준을 지목한 공고에
+# 그 기관 기준표를 붙입니다. 판정(verdict)은 바뀌지 않습니다
+# (docs/analysis/keco_standard_20261226.md, docs/analysis/rest_area_standard_20261226.md).
+RULE_VERSION = "r28-20261226"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
