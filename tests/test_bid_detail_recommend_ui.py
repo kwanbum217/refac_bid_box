@@ -352,6 +352,24 @@ def test_recommend_returns_three_amounts(client, isolated_db, as_user):
     assert float(management["score"]) > 0
 
 
+def test_rendered_reason_sentence_excludes_price_from_quant_limit(
+    auth_client, client, isolated_db, as_user
+):
+    """렌더된 화면 스크립트가 추천 응답으로 만든 문장은 정량평가 배점에서 가격을 뺀다."""
+    from tests.test_quant_limit_text_20261226 import run_bound_reason
+
+    as_user(10)
+    isolated_db.add(AccountQualificationFact(user_id=10, credit_grade="BBB+"))
+    isolated_db.commit()
+    bid = _create_pps_bid(isolated_db)
+
+    data = client.post(RECOMMEND_URL, json={"bid_id": bid.id, "overrides": {}}).json()
+    page = auth_client.get(f"/bids/{bid.id}/").text
+
+    assert float(data["max_price_score"]) == 70
+    assert "정량평가 30점, " in run_bound_reason(page, data)
+
+
 def test_recommend_reports_unresolved_bounds_without_member_data(client, isolated_db, as_user):
     """회원 원자료가 없어 정량점수가 0이면 통과 구간을 확정하지 못하고 사유를 돌려준다."""
     as_user(10)
