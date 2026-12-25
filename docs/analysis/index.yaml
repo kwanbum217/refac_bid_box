@@ -1737,6 +1737,12 @@ documents:
   status: active
   superseded_by: ''
   note: '코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열)'
+- path: docs/analysis/judge_key_shadow_20261224.md
+  date: '2026-12-24'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/judge_price_cite_p1p2_20261218.md
   date: '2026-12-18'
   topic: 모델·예측
@@ -1829,6 +1835,18 @@ documents:
   note: ''
 - path: docs/analysis/kdhc_tech_criteria_2025_version_20261116.md
   date: '2026-11-16'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/key2025_a_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/key2025_b_20261225.md
+  date: '2026-12-25'
   topic: 기타
   status: active
   superseded_by: ''
@@ -2511,6 +2529,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/pps_cited_local_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/pps_flat_zone_source_20261005.md
   date: '2026-10-05'
   topic: 기타
@@ -2543,12 +2567,6 @@ documents:
   note: ''
 - path: docs/analysis/pps_tech_lwlt_pre_20260526.md
   date: '2026-05-26'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: ''
-- path: docs/analysis/pps_cited_local_20261225.md
-  date: '2026-12-25'
   topic: 기타
   status: active
   superseded_by: ''
@@ -5077,18 +5095,6 @@ documents:
 - path: docs/analysis/year_rollover_20261225.md
   date: '2026-12-25'
   topic: 품질·CI
-  status: active
-  superseded_by: ''
-  note: ''
-- path: docs/analysis/judge_key_shadow_20261224.md
-  date: '2026-12-24'
-  topic: 기타
-  status: active
-  superseded_by: ''
-  note: ''
-- path: docs/analysis/key2025_a_20261225.md
-  date: '2026-12-25'
-  topic: 기타
   status: active
   superseded_by: ''
   note: ''
