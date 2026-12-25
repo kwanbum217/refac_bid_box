@@ -7,6 +7,7 @@ src/app/services/evaluation_rules_local.py
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from decimal import Decimal
 
@@ -909,6 +910,20 @@ def _gn_household_price_bands(source: str) -> tuple[PriceBand, ...]:
             flat_score=Decimal(flat_score),
         )
         for upper, b, k, flat_ratio, flat_score, label in specs
+    )
+
+
+# 경남 생활폐기물 별표1 의 단순노무 행. 산식은 배점한도 - 20 x |88 - 투찰률| 이고
+# 88.25% 이상은 88.25% 점수(배점한도 - 5)로 고정됩니다(원문 txt 60·328·600·871행).
+# 통과점수 95점은 금액과 관계없습니다(원문 txt 20행 제4조① 단서).
+def _gn_household_simple_labor_price_bands(source: str) -> tuple[PriceBand, ...]:
+    return tuple(
+        replace(band, multiplier=Decimal("20"), flat_ratio=Decimal("0.8825"), flat_score=score)
+        for band, score in zip(
+            _gn_household_price_bands(source),
+            (Decimal("65"), Decimal("55"), Decimal("45"), Decimal("25")),
+            strict=True,
+        )
     )
 
 
@@ -3555,6 +3570,79 @@ GG_751_RULES: tuple[EvaluationRule, ...] = (
         lwlt_rate="87.995",
     ),
 )
+
+
+# 공고문이 단순노무 기준(95점)을 지목한 경남 생활폐기물 공고에만 쓰는 파생 규칙입니다.
+# 자동 선택 대상이 아니므로 LOCAL_RULES 에 넣지 않습니다.
+GN_HOUSEHOLD_SIMPLE_RULES: tuple[EvaluationRule, ...] = (
+    _local_rule(
+        "SERVC_LOCAL_GN_20240101_HOUSEHOLD_SIMPLE",
+        sido_code="48",
+        sido_name="경상남도",
+        service_type="WASTE_HOUSEHOLD",
+        effective_date="2024-01-01",
+        source=_SRC_GN_HOUSEHOLD,
+        description="경상남도 생활폐기물 수집·운반대행 용역 적격심사 (별표 1, 단순노무)",
+        price_bands=_gn_household_simple_labor_price_bands(_SRC_GN_HOUSEHOLD),
+        threshold_bands=_single_threshold("95", "전 구간 95", _SRC_GN_HOUSEHOLD),
+        lwlt_rate="87.745",
+    ),
+)
+
+_GG_ATTACH_1_1_RULE_IDS = frozenset(
+    {
+        "SERVC_LOCAL_GG_20250114_ATTACH_1_1",
+        "SERVC_LOCAL_GG_20250808_ATTACH_1_1",
+        "SERVC_LOCAL_GG_20260415_ATTACH_1_1",
+    }
+)
+# 제8조① 단서가 95점에서 제외하는 생활폐기물 수집·운반 계열의 공고명 표지입니다.
+_GG_HOUSEHOLD_WASTE_NAME = re.compile(r"생활\s*폐기물|가로\s*청소|노면\s*청소|가로변.{0,10}청소")
+# 판정 기록에 통과점수가 없으면 더 좁게 봅니다. '가로청소'만 적은 공고 가운데 원문이
+# 단순노무 95점을 적은 사례(R26BK01502263)가 있습니다.
+_GG_HOUSEHOLD_WASTE_NAME_UNSTATED = re.compile(r"생활\s*폐기물|노면\s*청소")
+
+
+def gg_household_waste_threshold_rule(
+    rule: EvaluationRule,
+    bid_name: str | None,
+    estimated_price: Decimal | None,
+    stated_pass_score: Decimal | None,
+) -> EvaluationRule:
+    """경기 별표 1-1 의 10억원 이상 생활폐기물 수집·운반 공고는 통과점수 90점을 씁니다.
+
+    제8조① 단서가 생활폐기물 수집·운반을 단순노무 95점에서 제외하므로 본문의 10억원 이상
+    90점이 적용됩니다. 공고문이 90점이 아닌 점수를 적었으면 규칙을 바꾸지 않습니다.
+    """
+    name_marker = (
+        _GG_HOUSEHOLD_WASTE_NAME_UNSTATED if stated_pass_score is None else _GG_HOUSEHOLD_WASTE_NAME
+    )
+    if (
+        rule.rule_id not in _GG_ATTACH_1_1_RULE_IDS
+        or estimated_price is None
+        or estimated_price < Decimal("1000000000")
+        or stated_pass_score not in (None, Decimal("90"))
+        or not name_marker.search(bid_name or "")
+    ):
+        return rule
+    return replace(rule, threshold_bands=_gg_grade_threshold(rule.source))
+
+
+def gn_household_simple_labor_rule(
+    rule: EvaluationRule,
+    quote: str | None,
+    stated_pass_score: Decimal | None,
+) -> EvaluationRule:
+    """경남 생활폐기물 공고문이 단순노무 기준(95점)을 지목하면 단순노무 행을 씁니다."""
+    compact = re.sub(r"\s+", "", quote or "")
+    if (
+        rule.rule_id != "SERVC_LOCAL_GN_20240101_HOUSEHOLD"
+        or stated_pass_score != Decimal("95")
+        or "단순노무" not in compact
+        or re.search(r"단순노무(?:용역)?(?:이)?외", compact)
+    ):
+        return rule
+    return GN_HOUSEHOLD_SIMPLE_RULES[0]
 
 
 def same_edition_local_rules(

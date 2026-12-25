@@ -148,6 +148,13 @@ _SRC_SEJONG_LT = (
 )
 
 
+_SRC_GN_HOUSEHOLD_SIMPLE = (
+    "docs/analysis/notice_pass_score_20261226.md; "
+    "data/sources/qualification/files/gn_household/ 경남 공고 제2023-2207호 별표 1 "
+    "txt:60,328,600,871 (단순노무 입찰가격 평점산식)"
+)
+
+
 def _four_band_general(source: str) -> dict[Decimal | None, FlatZone]:
     """B 30/50/70/90, k 1/2/4/20 구간의 일반 산식 평탄."""
     return {
@@ -464,13 +471,25 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
 }
 
 
+# LOCAL_RULES 에 없는 파생 규칙(공고문이 단순노무를 지목한 경남 생활폐기물)의 평탄입니다.
+# 규칙 표를 대조하는 _FLAT_ZONES 와 따로 둡니다. 평탄 비율 88.25%, 고정 평점은 B-5 입니다.
+_DERIVED_FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
+    "SERVC_LOCAL_GN_20240101_HOUSEHOLD_SIMPLE": {
+        Decimal("200000000"): _zone("0.8825", "65", _SRC_GN_HOUSEHOLD_SIMPLE),
+        Decimal("500000000"): _zone("0.8825", "55", _SRC_GN_HOUSEHOLD_SIMPLE),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_GN_HOUSEHOLD_SIMPLE),
+        None: _zone("0.8825", "25", _SRC_GN_HOUSEHOLD_SIMPLE),
+    },
+}
+
+
 def flat_zone_for(rule_id: str, upper_bound: Decimal | int | str | None) -> FlatZone | None:
     """규칙과 선택된 가격 구간(PriceBand.upper_bound)의 평탄 규정을 돌려줍니다.
 
     평탄 데이터가 없는 규칙·구간이면 None 을 돌려주며, 호출부는 이때 평탄을 적용하지
     않아 기존 동작과 완전히 같게 됩니다.
     """
-    zones = _FLAT_ZONES.get(rule_id)
+    zones = _FLAT_ZONES.get(rule_id) or _DERIVED_FLAT_ZONES.get(rule_id)
     if not zones:
         return None
     if upper_bound is None:
