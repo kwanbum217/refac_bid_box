@@ -2530,7 +2530,12 @@ def _resolve_evaluation_inputs(
                 else LOCAL_PPS_REPUTATION_WARNING
             )
         rule_result = replace(rule_result, warnings=[*rule_result.warnings, *extra_warnings])
-    elif rule.quant_basis == QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED:
+    elif rule.quant_basis == QUANT_BASIS_AGENCY_DOCUMENT_NOT_LOADED or isinstance(
+        local_table, InstitutionCitationQuantScoreTable
+    ):
+        # 기관 별표가 등록된 규칙은 quant_basis 와 무관하게 총점 직접 입력을 같은 방식으로 씁니다.
+        if isinstance(local_table, InstitutionCitationQuantScoreTable):
+            quant_table = None
         quant_source = QUANT_SOURCE_USER_INPUT_UNVERIFIED
         quant_notice = QUANT_NOTICE_LOCAL_UNVERIFIED
         if isinstance(local_table, LocalQuantScoreTable):

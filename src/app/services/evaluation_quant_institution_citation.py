@@ -3,7 +3,7 @@
 값은 각 기관 원문 별표의 표 셀을 옮긴 것입니다. 원문 위치와 셀은
 docs/analysis/inst_citation_quant_20261226.md 에 있습니다.
 
-이 규칙들은 quant_basis 가 AGENCY_DOCUMENT_NOT_LOADED 라 총점 직접 입력 경로가 그대로이고,
+총점을 직접 넣으면 quant_basis 와 무관하게 그 총점으로 계산하고(evaluations.py),
 항목별 입력만 시·도 배점표와 같은 흐름(local_quant_score_table_for_rule)으로 계산합니다.
 """
 
@@ -382,6 +382,47 @@ _KRC = _table(
 )
 
 
+# 졸음쉼터 두 사무소의 별표 2 는 같은 값입니다(docs/analysis/rest_area_standard_20261226.md).
+def _rest_area(source: str, table_name: str) -> InstitutionCitationQuantScoreTable:
+    return _table(
+        attachment="별표 1",
+        table_name=table_name,
+        source=source,
+        columns=(
+            _under_500m(_500M, management="20", grades=_GRADES_20, labor="10", price="70"),
+            _over_500m(
+                management="10",
+                grades=_GRADES_10,
+                performance="20",
+                labor="10",
+                price="60",
+            ),
+        ),
+        reputation=("4.25", "-5"),
+    )
+
+
+_KECO = _table(
+    attachment="별표 2",
+    table_name="한국환경공단 시설분야용역 적격심사",
+    source=(
+        "한국환경공단 일반용역 적격심사 세부기준 별표 2·10 "
+        "(지침-406호 2023-05-01 판과 지침-554호 2026-01-01 판의 별표 10 값이 같음)"
+    ),
+    columns=(
+        _under_500m(_500M, management="20", grades=_GRADES_20, labor="10", price="70"),
+        _over_500m(
+            management="10",
+            grades=_GRADES_10,
+            performance="20",
+            labor="10",
+            price="60",
+        ),
+    ),
+    reputation=("4.25", "-5"),
+)
+
+
 def _kaoif() -> InstitutionCitationQuantScoreTable:
     """공고가 지목한 대구광역시 예규 제223호 별표 1 은 대구 단순노무 배점표와 같습니다."""
     daegu = LOCAL_QUANT_SCORE_TABLES["SERVC_LOCAL_DAEGU_20220930_ATTACH_01"]
@@ -400,4 +441,13 @@ INSTITUTION_CITATION_QUANT_SCORE_TABLES: dict[str, InstitutionCitationQuantScore
     "SERVC_INST_SH_20260220_SECURITY": _SH,
     "SERVC_INST_KRA_20220801_FACILITY": _KRA,
     "SERVC_INST_KRC_20251001_FACILITY": _KRC,
+    "SERVC_INST_KECO_20230501_ATTACH_02": _KECO,
+    "SERVC_INST_JEONJU_REST_AREA_20261201_ATTACH_01": _rest_area(
+        "전주국토관리사무소 졸음쉼터 청소용역 적격심사 세부기준 별표 1·2",
+        "전주국토관리사무소 졸음쉼터 청소용역 적격심사",
+    ),
+    "SERVC_INST_SUNCHEON_REST_AREA_20250101_ATTACH_01": _rest_area(
+        "순천국토관리사무소 시설물 청소용역 적격심사 세부기준 별표 1·2",
+        "순천국토관리사무소 시설물 청소용역 적격심사",
+    ),
 }
