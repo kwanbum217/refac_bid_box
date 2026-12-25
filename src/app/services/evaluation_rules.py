@@ -51,6 +51,7 @@ from src.app.services.evaluation_rules_institution import (
     CE_QUAL_NOTICE_BOUNDARY_LABEL,
     INSTITUTION_RULE_EXACT_CODES,
     INSTITUTION_RULES,
+    KECO_CITATION_INSTITUTION_RULES,
     PREDECESSOR_INSTITUTION_RULES,
     QUALIFICATION_STANDARD_INSTITUTION_RULES,
     QUANT_BASIS_INSTITUTION,
@@ -5114,6 +5115,7 @@ _DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
     INSTITUTION_RULES,
     PREDECESSOR_INSTITUTION_RULES,
     QUALIFICATION_STANDARD_INSTITUTION_RULES,
+    KECO_CITATION_INSTITUTION_RULES,
     MOIS_TECH_LOCAL_ANNEX_RULES,
     MOE_CDW_RULES,
     MOIS_ACADEMIC_BAND_RULES,
@@ -7753,6 +7755,89 @@ _SUPPLEMENTARY_QUANT_SCORE_TABLES: dict[str, QuantScoreTable] = {
 }
 
 
+_SRC_KECO_QUANT = (
+    "한국환경공단 일반용역 적격심사 세부기준 [별표 2] 시설분야용역 배점표. 경영상태는 "
+    "[별표 10], 신인도(+4.25 ~ -5.0)는 [별표 11]로 평가하며, 두 별표의 값은 2026-01-01 "
+    "시행판(지침-554호) 기준입니다. 2025-12-31 이전 공고에 적용되는 2023-05-01 판의 "
+    "[별표 10]·[별표 11]은 칸 대조를 하지 않았습니다."
+)
+
+
+def _keco_quant_band(
+    band_key: str,
+    band_label: str,
+    upper_bound: Decimal | None,
+    scored: tuple[tuple[str, str, str], ...],
+    price_limit: str,
+) -> QuantScoreBand:
+    rows = (
+        *((key, name, Decimal(limit), QUANT_LIMIT_KIND_SCORE) for key, name, limit in scored),
+        (QUANT_ITEM_REPUTATION, "신인도", None, QUANT_LIMIT_KIND_REPUTATION),
+        (QUANT_ITEM_PRICE, "입찰가격", Decimal(price_limit), QUANT_LIMIT_KIND_PRICE),
+        (
+            QUANT_ITEM_DISQUALIFICATION,
+            "결격사유",
+            Decimal("-20"),
+            QUANT_LIMIT_KIND_DISQUALIFICATION,
+        ),
+    )
+    return QuantScoreBand(
+        band_key=band_key,
+        band_label=band_label,
+        total_limit=QUANT_FIXED_TOTAL_LIMIT,
+        upper_bound=upper_bound,
+        items=tuple(
+            QuantScoreItem(
+                section_no="",
+                section_name=band_label,
+                item_key=key,
+                item_name=name,
+                limit=limit,
+                limit_kind=kind,
+                source=_SRC_KECO_QUANT,
+                note=None,
+            )
+            for key, name, limit, kind in rows
+        ),
+    )
+
+
+# 생성 모듈(evaluation_quant_institution, YAML 명세 대상인 INSTITUTION_RULES 전용) 밖의
+# 지목 인용 기관 규칙이 쓰는 배점표입니다.
+_CITATION_INSTITUTION_QUANT_SCORE_TABLES: dict[str, QuantScoreTable] = {
+    "SERVC_INST_KECO_20230501_ATTACH_02": QuantScoreTable(
+        attachment="별표 2",
+        table_name="한국환경공단 시설분야용역 적격심사 항목 및 배점한도",
+        source=_SRC_KECO_QUANT,
+        note=None,
+        is_institution=True,
+        bands=(
+            _keco_quant_band(
+                "under_500m",
+                "추정가격 5억원 미만",
+                Decimal("500000000"),
+                (
+                    (QUANT_ITEM_MANAGEMENT, "경영상태(신용평가등급)", "20"),
+                    (QUANT_ITEM_LABOR_PLAN, "근로조건 이행계획의 적정성", "10"),
+                ),
+                "70",
+            ),
+            _keco_quant_band(
+                "over_500m",
+                "추정가격 5억원 이상",
+                None,
+                (
+                    (QUANT_ITEM_PERFORMANCE, "이행실적", "20"),
+                    (QUANT_ITEM_MANAGEMENT, "경영상태(신용평가등급)", "10"),
+                    (QUANT_ITEM_LABOR_PLAN, "근로조건 이행계획의 적정성", "10"),
+                ),
+                "60",
+            ),
+        ),
+    ),
+}
+
+
 def quant_score_table_for_rule(rule: EvaluationRule) -> QuantScoreTable | None:
     """규칙이 어느 별표인지에 따라 정량평가 배점표를 돌려줍니다.
 
@@ -7768,7 +7853,9 @@ def quant_score_table_for_rule(rule: EvaluationRule) -> QuantScoreTable | None:
             INSTITUTION_QUANT_SCORE_TABLES,
         )
 
-        return INSTITUTION_QUANT_SCORE_TABLES.get(rule.rule_id)
+        return INSTITUTION_QUANT_SCORE_TABLES.get(
+            rule.rule_id
+        ) or _CITATION_INSTITUTION_QUANT_SCORE_TABLES.get(rule.rule_id)
     if rule.quant_basis != QUANT_BASIS_REGISTRY:
         return None
     if rule.rule_id in _SUPPLEMENTARY_QUANT_SCORE_TABLES:
