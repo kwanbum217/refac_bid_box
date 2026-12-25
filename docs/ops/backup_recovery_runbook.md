@@ -226,14 +226,14 @@ make restore-dry-run
 # 개발 머신(호스트): 특정 스냅샷 지정 점검
 uv run python scripts/backup_recovery.py restore --snapshot-dir data/backups/snapshots/snapshot_20260902_153000
 
-# 운영 서버(backup 컨테이너 안): 덮어쓸 대상을 먼저 확인
-docker compose -f docker-compose.prod.yml exec backup \
+# 운영 서버(worker 서비스): 덮어쓸 대상을 먼저 확인
+docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps worker \
   python3 scripts/backup_recovery.py restore --snapshot-dir data/backups/snapshots/snapshot_20260902_153000
 ```
 
 ### 4.2 실제 복원 실행
 
-실제 복원을 수행하려면 `--execute`와 함께 `--confirm` 플래그(또는 대화형 터미널에서 `yes` 입력)를 지정해야 합니다. 운영 복원은 `db`가 `internal` 전용이므로 `backup` 컨테이너 안에서 실행합니다.
+실제 복원을 수행하려면 `--execute`와 함께 `--confirm` 플래그(또는 대화형 터미널에서 `yes` 입력)를 지정해야 합니다. 운영 복원은 `db`가 `internal` 전용이므로 컨테이너 안에서 실행하며, 쓰기 권한이 있는 `worker` 서비스를 씁니다.
 
 ```bash
 # 개발 머신(호스트): 특정 스냅샷으로 복원 실행
@@ -242,15 +242,15 @@ uv run python scripts/backup_recovery.py restore \
   --execute \
   --confirm
 
-# 운영 서버(backup 컨테이너 안): 비대화형이므로 --confirm 을 반드시 붙입니다
-docker compose -f docker-compose.prod.yml exec backup \
+# 운영 서버(worker 서비스): 비대화형이므로 --confirm 을 반드시 붙입니다
+docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps worker \
   python3 scripts/backup_recovery.py restore \
   --snapshot-dir data/backups/snapshots/snapshot_20260902_153000 \
   --execute \
   --confirm
 ```
 
-복원은 덤프와 달리 대상 DB에 쓰기 권한이 필요합니다. `backup` 서비스의 계정은 덤프 전용 최소권한(`BACKUP_DB_USER`)이므로, 복원 전에 그 계정이 스키마 변경과 대량 INSERT 를 수행할 수 있는지 확인하십시오. 권한이 없으면 복원 권한을 가진 계정으로 백업 컨테이너의 DB 접속 환경을 맞춘 뒤 실행합니다.
+복원은 덤프와 달리 대상 DB에 쓰기 권한이 필요합니다. `backup` 서비스의 계정은 덤프 전용 최소권한(`BACKUP_DB_USER`)이고 `chroma_db`·`ml_registry`도 읽기 전용이라 복원에 쓸 수 없습니다. 복원 전에 `app`, `worker`, `backup`을 멈추고, 전체 순서는 [`production_deployment.md`](production_deployment.md) 10단계 분기 B를 따릅니다.
 
 ### 4.3 복원 후 자동 무손실 검증
 
@@ -432,3 +432,10 @@ uv run python scripts/backup_recovery.py prune --retain-count 7 --delete
 - [ ] 복원 모의 훈련 시 `restore-dry-run`으로 덮어쓸 대상 목록 확인 (운영은 `docker compose -f docker-compose.prod.yml exec backup python3 scripts/backup_recovery.py restore --snapshot-dir <스냅샷 경로>`)
 - [ ] 복원 완료 후 `scripts/verify_migration.py` 5단계 검증 전량 통과 확인
 - [ ] 복원 후 4.3.1절 재색인을 `MEILI_TIMEOUT_SECONDS=30` 으로 실행하고 `/tasks` 의 enqueued·processing 이 0 인지 확인
+
+## 8. 운영 배포 단계와의 연계
+
+새 서버에 올리거나 이전 버전으로 되돌릴 때의 순서는 [`production_deployment.md`](production_deployment.md)를 따릅니다.
+
+- **운영 복원은 `worker` 서비스로 실행합니다.** `backup` 서비스는 DB 계정이 읽기 전용이고 `chroma_db`·`ml_registry`도 읽기 전용으로 연결되어 복원할 수 없습니다. 명령은 배포 절차 10단계 분기 B에 있습니다.
+- **배포 뒤 첫 백업**은 배포 절차 17단계에서 만들고 `verify`로 무결성을 확인합니다.

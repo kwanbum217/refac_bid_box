@@ -1,268 +1,318 @@
-# 운영 환경 배포 가이드
+# 운영 배포 절차 (신규 리눅스 서버 · 데이터 이관 · 되돌리기)
 
-## 개요
-
-본 문서는 `docker-compose.prod.yml` 을 사용한 운영 환경 배포 절차와 주의사항을 설명합니다. 개발용 `docker-compose.yml` 과는 별도의 파일로, 운영에 필요한 보안·자원·관측 설정을 모두 포함합니다.
+> **작성일**: 2026-12-25
+> **상태**: 필수
+> **관련 문서**: [`docs/ops/production_compose_runbook.md`](production_compose_runbook.md), [`docs/ops/backup_recovery_runbook.md`](backup_recovery_runbook.md), [`docs/ops/backup_least_privilege.md`](backup_least_privilege.md), [`docs/ops/production_rollout_checklist_20260916.md`](production_rollout_checklist_20260916.md), [`docs/ops/text_store.md`](text_store.md)
+> **측정 근거**: 이 문서의 용량과 메모리는 2026-12-25 개발 서버(macOS, Docker)에서 잰 값이다. 리눅스 서버에서 잰 값이 아니며 원본 기록은 저장소에 없다. 배포한 뒤 `docker system df -v`와 `docker stats --no-stream`으로 다시 잰다
+> **대상**: 처음 보는 사람이 새 리눅스 서버에 서비스를 올리고, 기존 데이터를 이관하고, 필요하면 되돌릴 수 있게 쓴다.
+> **규칙**: 이 문서의 모든 명령은 저장소에 실제로 존재하는 스크립트와 옵션만 사용한다. 비밀 값(비밀번호·API 키·웹훅 URL)은 서버 관리자만 알고, 문서·로그·이메일에 기록하지 않는다. `.env.prod`는 커밋하지 않는다(`.gitignore`의 `.env.*` 패턴이 차단).
+> **4대 핵심 업종 우선**: 파견·경비·위생관리·유료직업소개 공고 수집·예측 대상. 그 밖 업종은 `industry_scope` 게이트 후 사용자 승인을 받는다.
 
 ---
 
-## 필수 환경 변수
+## 전제
 
-운영 환경에서는 다음 변수에 **기본값을 두지 않고 반드시 설정**해야 합니다. `.env` 파일이나 배포 파이프라인의 시크릿 주입 메커니즘을 통해 주입하십시오.
+- 새 리눅스 서버(x86_64 또는 arm64/aarch64)에 Docker Engine, Docker Compose 플러그인, `git`, `uv`, `python3`이 설치되어 있다.
+- 작업 디렉터리는 저장소 루트(`refac_bid_box` 클론 경로)다.
+- 아래의 모든 운영 명령은 같은 앞부분을 쓴다. 셸을 새로 열 때마다 함수를 다시 정의한다. `--env-file`을 빠뜨리면 필수 변수 오류로 실패한다.
 
-| 변수 | 설명 |
-| --- | --- |
-| `ENVIRONMENT` | `production` 고정 |
-| `SECRET_KEY` | 32자 이상 무작위 키 |
-| `CORS_ALLOWED_ORIGINS` | 허용 오리진 목록(쉼표 구분, 스킴 포함). 와일드카드 불가 |
-| `DB_USER` | 앱/워커가 쓸 전용 DB 계정명 (root 금지) |
-| `DB_PASSWORD` | 전용 DB 계정 비밀번호 |
-| `DB_NAME` | 데이터베이스명 (예: `procurement`) |
-| `MYSQL_ROOT_PASSWORD` | MySQL root 비밀번호 (초기화용, 앱은 사용 안 함) |
-| `REDIS_PASSWORD` | Redis 인증 비밀번호 (`requirepass` 에 사용) |
-| `MEILI_MASTER_KEY` | Meilisearch 마스터 키 (16자 이상) |
-| `G2B_SERVICE_KEY` | 나라장터 API 키 (필수 아님, 수집 기능 쓸 때만) |
-| `LLM_PROVIDER` | `ollama` 또는 `gemini` |
-| `OLLAMA_BASE_URL` | Ollama 엔드포인트 (기본 `http://host.docker.internal:11434`) |
-| `OLLAMA_MODEL` | 사용할 Ollama 모델 (기본 `gemma4:e2b`) |
+```bash
+dcp() { docker compose -f docker-compose.prod.yml --env-file .env.prod "$@"; }
+```
 
-### 선택 변수 (기본값 있음)
+- 운영 DB·Redis·Meilisearch는 호스트에 포트를 열지 않는다. 그래서 `make migrate-up`, `uv run python scripts/verify_migration.py`처럼 **호스트에서 DB에 붙는 명령은 실패한다.** 앱·워커 이미지에 `alembic`, `migrations/`, `scripts/`, `mysql`이 들어 있으므로 컨테이너 안에서 실행한다.
 
-| 변수 | 기본값 | 설명 |
+---
+
+## 사전 준비
+
+### 1단계: 서버 사양 확인
+
+개발 서버의 데이터는 MySQL 볼륨 약 52GB와 Meilisearch 인덱스 약 24GB를 합쳐 약 76GB다. 이미지와 빌드 캐시, 7세대 백업 스냅샷, OOM 여유를 더하면 새 서버 디스크는 **최소 100GB, 권장 200GB** 이상이 필요하다. 메모리는 앱, DB, 워커, Meilisearch, Redis를 합쳐 잴 때마다 약 7~7.5GiB였고(부하에 따라 달라진다) 관측 스택과 재학습 여유를 더해 **최소 16GB, 권장 32GB** 이상으로 잡았다.
+
+```bash
+python3 scripts/check_prod_env.py --resources-only --cpu x86_64,aarch64
+```
+
+- 성공: `구성 검사 통과: 문제 없음`, 종료 코드 0.
+- `.env.prod`가 아직 없으면 `환경 파일이 없습니다(건너뜀)` 안내가 먼저 나오고 디스크·메모리·CPU만 점검한다.
+- 디스크는 저장소가 있는 파티션만 본다. Docker 데이터 폴더(보통 `/var/lib/docker`)가 다른 파티션이면 `df -h /var/lib/docker`로 따로 확인한다. DB와 검색 색인은 그쪽에 쌓인다.
+- 디스크/메모리가 기준에 미달하면 사양을 올린 뒤 다시 점검한다.
+
+### 2단계: Docker Compose 확인
+
+`command -v docker compose`는 클라이언트 존재만 확인하므로, 플러그인 동작 여부는 `docker compose version`으로 확인한다.
+
+```bash
+docker compose version
+docker --version
+git --version
+uv --version
+python3 --version
+```
+
+### 3단계: 저장소 체크아웃
+
+운영에 쓸 브랜치 또는 릴리스 태그를 체크아웃한다(`main` 또는 배포할 릴리스 태그; 임의 작업 브랜치는 배포하지 않는다).
+
+```bash
+git fetch --tags
+git checkout main   # 또는 배포할 릴리스 태그
+```
+
+이관 대상 데이터 목록(원본 장비에서 저장소 루트의 같은 경로로 복사):
+- `data/`, `data/text_store`, `data/model_files`, `data/model_backups`, `data/model_metrics`, `data/attachments`, `data/feature_store`, `chroma_db`, `ml_registry`
+- 컨테이너는 uid/gid 1000으로 실행된다. 복사한 뒤 소유자를 맞춘다: `sudo chown -R 1000:1000 data chroma_db ml_registry`. 소유자가 다르면 백업·재학습·복원이 권한 오류로 실패한다.
+- 원본에 `data/text_store`나 `.cache/*/texts`가 있으면 [`docs/ops/text_store.md`](text_store.md)의 `scripts/migrate_text_caches.py` 이관 순서를 따른다.
+
+### 4단계: 환경 파일 준비
+
+```bash
+cp .env.prod.example .env.prod
+```
+
+`.env.prod`의 **1. 필수** 항목 전체를 운영 서버의 실제 값으로 채운다(비워 두면 compose 기동 시 실패). `DATABASE_URL`, `REDIS_URL`, `MEILI_URL`은 Compose가 직접 만들므로 적지 않는다. 기존 데이터를 옮길 때 `BIZNO_ENCRYPTION_KEY`는 원본 서버와 같은 값이어야 이미 저장된 사업자번호를 읽을 수 있다. 파일 권한은 `chmod 600 .env.prod`로 제한한다.
+
+### 5단계: TLS 인증서 준비
+
+`TLS_CERT_DIR`는 절대 경로나 `./`로 시작하는 경로로 적는다. `certs`처럼 적으면 Compose가 볼륨 이름으로 해석해 기동하지 않는다. 그 폴더 아래에 `fullchain.pem`과 `privkey.pem`을 둔다(`TLS_DOMAIN`과 일치). 인증서 발급 자체는 이 절차 범위 밖이다.
+
+### 6단계: 알림 시크릿 파일 렌더링
+
+```bash
+uv run python scripts/render_alertmanager_secret.py --env-file .env.prod
+```
+
+`.env.prod`의 `ALERTMANAGER_SLACK_WEBHOOK_URL`과 `ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL`을 읽어 `docker/secrets/alertmanager_slack_url`과 `docker/secrets/alertmanager_slack_warning_url`을 생성한다. `ALERTMANAGER_SLACK_WEBHOOK_URL`은 **반드시 채운다.** 비어 있으면 이 명령은 안내만 하고 성공으로 끝나지만 파일이 만들어지지 않아 7단계 점검에서 실패하고, Alertmanager도 정상으로 뜨지 않는다. `ALERTMANAGER_SLACK_WARNING_WEBHOOK_URL`은 비워 두면 앞의 주소를 함께 쓴다.
+
+성공 확인: `ls -l docker/secrets`에 두 파일이 보인다. 비밀 파일 내용은 화면에 출력하거나 셸 이력에 남기지 않는다.
+
+### 7단계: 구성 검사
+
+```bash
+dcp config -q
+python3 scripts/check_prod_env.py --env-file .env.prod
+uv run pytest tests/test_prod_compose_topology.py -q
+python3 scripts/validate_agent_rules.py --quiet
+```
+
+- `config -q` 실패: `.env.prod` 필수 변수와 Compose 보간 오류를 먼저 수정한 뒤 다시 점검한다.
+- `check_prod_env.py` 실패: 출력된 문제 목록을 모두 수정한 뒤 다시 점검한다(종료 코드 1).
+- `test_prod_compose_topology.py` 실패: 운영 Compose 토폴로지(네트워크·환경변수 전달)를 고친다.
+- `validate_agent_rules.py` 실패: 에이전트 규칙 위반을 수정한다.
+
+---
+
+## 배포
+
+### 8단계: 되돌리기 태그 기록과 이미지 빌드
+
+서비스별 이미지 이름은 추측하지 말고 확인한다.
+
+```bash
+dcp config --images | sort -u
+```
+
+**재배포일 때만** 빌드 **전에** 현재 이미지를 보관한다. 빌드 뒤에 붙이면 새 이미지가 직전 이미지로 기록된다. 첫 배포는 직전 이미지가 없으므로 건너뛴다.
+
+```bash
+PREV=before-$(date +%Y%m%d-%H%M)
+for image in <app-이미지> <worker-이미지> <backup-이미지>; do
+  docker tag "$image:latest" "$image:$PREV"
+done
+echo "$PREV"   # 18단계에서 쓰므로 배포 기록에 적는다
+```
+
+```bash
+dcp build
+```
+
+성공 확인: `docker images`에 새 `latest`와 보관한 태그가 함께 보인다. 빌드가 실패하면 오류를 고치고 다시 빌드한다. 실행 중인 서비스는 13단계 전까지 이전 이미지로 계속 동작한다.
+
+### 9단계: DB 기동
+
+```bash
+dcp up -d db
+```
+
+성공 확인: `dcp ps`에서 `db`가 `healthy`.
+
+### 10단계: DB 준비(둘 중 하나만)
+
+**분기 A. 데이터가 없는 새 서버(빈 DB)**
+
+```bash
+dcp run --rm --no-deps app python -m alembic upgrade head
+dcp run --rm --no-deps app python -m alembic current
+```
+
+성공 확인: `current` 출력에 `(head)`가 붙는다. 2026-12-25에 빈 MySQL 8.0에서 실제로 실행해 끝까지 성공했고 표 50개가 생겼다. 개발 서버의 표는 67개인데, 차이는 옛 Django 관리용 표와 검증 작업용 표(`servc_inst_verify`)이며 서비스는 쓰지 않는다. 빈 DB는 기존 데이터 건수를 확인하는 15단계를 통과할 수 없으므로 15단계를 건너뛴다.
+
+**분기 B. 기존 데이터를 옮기는 서버(백업 복원)**
+
+복원은 대상 DB를 덮어쓴다. 새 서버의 빈 볼륨이 아니면 담당자 확인 없이 진행하지 않는다.
+
+`backup` 서비스로는 복원할 수 없다. DB 계정이 읽기 전용이고 `chroma_db`와 `ml_registry`도 읽기 전용으로 연결된다. 쓰기가 가능한 `worker` 서비스로 실행한다.
+
+```bash
+# 1) 스냅샷을 data/backups/snapshots/ 아래에 복사하고 소유자를 맞춘 뒤 무결성 확인
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py verify \
+  --snapshot-dir data/backups/snapshots/<스냅샷>
+
+# 2) 덮어쓸 대상만 출력(쓰기 없음)
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py restore \
+  --snapshot-dir data/backups/snapshots/<스냅샷>
+
+# 3) 앱이 DB를 쓰지 않게 멈춘 뒤 복원
+dcp stop app worker backup
+dcp run --rm --no-deps worker python3 scripts/backup_recovery.py restore \
+  --snapshot-dir data/backups/snapshots/<스냅샷> --execute --confirm
+
+# 4) 스키마 버전 확인, head 가 아니면 upgrade head 실행
+dcp run --rm --no-deps app python -m alembic current
+```
+
+- **미검증**: 이 복원 명령은 권한과 연결 구성을 코드로 확인했을 뿐, 전체 데이터(약 52GB)로 실행해 보지 않았다. 본 이관 전에 새 서버에서 한 번 연습한다.
+- `docker-compose.restore.yml`은 운영 구성과 함께 쓰지 않는다. InnoDB 버퍼를 6GB로 잡는데 운영 `db`의 메모리 상한은 4GB라 강제 종료될 수 있다.
+
+**`alembic stamp`는 표를 만들지 않고 버전만 적는다.** 빈 DB에 쓰면 표가 없는데 최신으로 표시된다. Django 표만 있고 `alembic_version`이 없는 옛 DB는 `alembic stamp 0001_django_baseline` 다음에 `alembic upgrade head`를 실행한다. `make migrate-stamp`는 곧바로 head로 표시해 그사이 마이그레이션을 빠뜨리므로 쓰지 않는다.
+
+### 11단계: 백업 계정 생성
+
+`scripts/create_backup_db_user.sql`에는 자리표시자 비밀번호(`CHANGE_ME_BACKUP_PASSWORD`), 계정 이름(`bidbox_backup`), DB 이름(`procurement`)이 적혀 있다. 저장소 파일은 고치지 않고, 권한을 제한한 임시 사본에서 `.env.prod`의 `BACKUP_DB_PASSWORD`, `BACKUP_DB_USER`, `DB_NAME`과 같게 바꾼다.
+
+```bash
+umask 077
+SQL_COPY=$(mktemp)
+cp scripts/create_backup_db_user.sql "$SQL_COPY"
+"${EDITOR:-vi}" "$SQL_COPY"   # 비밀번호·계정·DB 이름 수정
+dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' < "$SQL_COPY"
+rm -f "$SQL_COPY"
+```
+
+관리자 비밀번호는 `db` 컨테이너 안의 환경변수에서 읽으므로 명령줄과 셸 이력에 남지 않는다. 권한 확인:
+
+```bash
+dcp exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SELECT user, host FROM mysql.user"'
+```
+
+최소 권한의 근거는 [`backup_least_privilege.md`](backup_least_privilege.md)를 따른다.
+
+### 12단계: 모델 파일 이관과 서명
+
+모델 파일을 이미 옮겼으면(3단계에서 `data/model_files`를 복사했거나 10단계 분기 B로 복원) 묶음은 필요 없다. 이 단계 끝의 **서명 명령만** 실행한다.
+
+운영 환경은 `MODEL_MANIFEST_SIGNING_KEY`가 비어 있거나 모델 서명이 맞지 않으면 모델을 불러오지 않는다. 키는 `openssl rand -hex 32`로 만들어 `.env.prod`에만 둔다.
+
+원본 장비에서 묶음을 만든다.
+
+```bash
+uv run python scripts/sync_model_files.py export --output dist/model_files_bundle.tar.gz
+```
+
+함께 만들어지는 `model_files_bundle.tar.gz`와 `model_files_bundle.tar.gz.sha256` **두 파일을 모두** 새 서버의 `data/` 아래로 복사한 뒤 확인하고 들여온다. `.sha256`이 없으면 확인 명령이 실패한다. 호스트에서 실행하면 `.env.prod`의 서명 키가 적용되지 않으므로 컨테이너에서 실행한다.
+
+```bash
+dcp run --rm --no-deps worker python3 scripts/sync_model_files.py verify --input data/model_files_bundle.tar.gz
+dcp run --rm --no-deps worker python3 scripts/sync_model_files.py import --input data/model_files_bundle.tar.gz --force
+```
+
+저장소를 받으면 `data/model_files`에 설명 파일이 이미 들어 있어 `--force` 없이는 중단된다. `--force`는 묶음에 있는 파일을 같은 이름 위에 덮어쓴다. **이미 운영 중인 서버**에서는 실행하기 전에 `data/model_files`, `data/model_backups`, `data/model_metrics`를 다른 폴더에 복사해 둔다(셋 다 덮어쓰기 대상이다).
+
+모델에 운영 키로 서명한다. 모든 서버에서 실행한다.
+
+```bash
+dcp run --rm --no-deps worker python3 scripts/write_model_manifests.py --model-files-dir data/model_files
+```
+
+성공 확인: 13단계 뒤 앱 로그에 모델 무결성 오류가 없고 예측 API가 503을 내지 않는다.
+
+### 13단계: 전체 기동
+
+```bash
+dcp up -d
+```
+
+성공 확인: `dcp ps`에서 모든 서비스가 `healthy`(`starting` 후 `healthy`).
+
+참고: 호스트에는 443만 게시되며(`proxy`만), 8000/7700/3306/6379는 호스트 포트가 없다. 기동 후 확인은 컨테이너 내부에서 하거나 `https://<TLS_DOMAIN>`로 수행한다(14단계 참조). 비밀 키와 웹훅 URL을 명령어나 화면에 남기지 않는다.
+
+### 14단계: 검색 재색인(Meilisearch)
+
+Meilisearch 색인은 백업 대상이 아니므로, 복원 후 MySQL 데이터에서 다시 만든다.
+
+```bash
+dcp exec app \
+  env MEILI_TIMEOUT_SECONDS=30 python3 scripts/sync_search_index.py
+```
+
+완료 확인은 스크립트 종료가 아니라 미완료 작업이 0이 될 때까지:
+
+```bash
+dcp exec meilisearch sh -c \
+  'curl -s -H "Authorization: Bearer $MEILI_MASTER_KEY" "http://localhost:7700/tasks?statuses=enqueued,processing&limit=1"'
+```
+
+`total`이 0이면 재색인 완료. `$MEILI_MASTER_KEY`는 컨테이너 환경변수에 이미 주입되어 있으므로 호스트 셸에서 `.env`를 다시 읽지 않으며, 키를 화면이나 셸 이력에 남기지 않는다.
+
+### 15단계: 무손실 확인(데이터를 옮긴 서버만)
+
+```bash
+dcp run --rm --no-deps worker python3 scripts/verify_migration.py
+```
+
+여섯 가지(ML 가중치 체크섬, ChromaDB 컬렉션, DB 필수 테이블, DB 스키마 서명, 데이터 행 수 하한, 이관 기준선과의 행 수 대조)를 검증한다. 실패 시 복원 결과를 검토하고 다시 시도한다.
+
+### 16단계: 방화벽
+
+호스트는 443만 연다. `ufw`가 있으면 SSH를 먼저 허용한 뒤 443을 열고 3306/6379/7700은 거부한다(`ufw enable`은 SSH 허용 **후**에 실행). Docker가 게시하는 포트는 `ufw`를 우회할 수 있으므로, 보안 그룹·클라우드 방화벽과 함께 확인한다.
+
+```bash
+if command -v ufw >/dev/null 2>&1; then
+  sudo ufw allow 22/tcp   # SSH 먼저(접속 끊김 방지). SSH 포트를 바꿨으면 그 번호를 쓴다
+  sudo ufw allow 443/tcp
+  sudo ufw deny 3306/tcp   # MySQL
+  sudo ufw deny 6379/tcp   # Redis
+  sudo ufw deny 7700/tcp   # Meilisearch
+  sudo ufw enable
+fi
+```
+
+확인: `sudo ufw status numbered`로 22와 443만 허용, 3306/6379/7700 거부. `ufw`가 없으면 클라우드 콘솔 보안 그룹 설정을 캡처해 보관한다. 80/tcp는 Compose가 게시하지 않으므로 허용 대상에서 뺀다.
+
+### 17단계: 백업 첫 실행 확인
+
+배포 직후 한 번만 즉시 백업을 만든다(운영 서버의 `backup` 컨테이너 안에서만 실행; 개발 머신의 `make backup`은 내부 전용 DB에 접속하지 못해 실패한다).
+
+```bash
+dcp exec backup python3 scripts/backup_recovery.py backup --execute
+dcp exec backup python3 scripts/backup_recovery.py list
+```
+
+성공 확인: `data/backups/snapshots/snapshot_YYYYMMDD_HHMMSS/`에 `db_dump.sql.gz`, `chroma_db.tar.gz`, `models.tar.gz`, `backup_manifest.json`이 생성되고 `list` 출력에 표시된다.
+
+### 18단계: 되돌리기(rollback)
+
+**앱/워커/백업 이미지 되돌리기**: 8단계에서 적어 둔 태그(`$PREV`)를 `latest`로 되돌린 뒤 빌드 없이 다시 띄운다.
+
+```bash
+for image in <app-이미지> <worker-이미지> <backup-이미지>; do
+  docker tag "$image:$PREV" "$image:latest"
+done
+dcp up -d --no-build --force-recreate app worker backup
+```
+
+새 배포에 DB 마이그레이션이 들어 있었다면 이전 코드가 새 스키마에서 동작하는지 먼저 확인한다.
+
+**DB/파일 되돌리기**: 10단계 분기 B의 직전 스냅샷을 다시 복원한다. 복원 시점 이후에 생긴 DB 행과 파일은 사라지므로, 되돌리기 전 해당 데이터를 별도로 보관할지 결정한다.
+
+성공 확인: 13~15단계와 동일하게 헬스체크와 `verify_migration.py`를 다시 통과해야 완료된다.
+
+---
+
+## 롤백 요약
+
+| 대상 | 되돌리기 명령 | 주의 |
 | --- | --- | --- |
-| `WEB_CONCURRENCY` | `1` | Uvicorn 워커 수 |
-| `CORS_DEV_ALLOW_ALL` | `false` | 개발용 전체 허용 (운영은 `false`) |
-| `PREDICTION_GC_MODE` | `freeze` | `freeze` 또는 빈 값 |
-| `LATENCY_SEGMENT_LOGGING` | `false` | 지연 세그먼트 로깅 |
-| `NGRAM_PREFILTER_ENABLED` | `false` | N-gram 프리필터 |
-| `AUTOMATION_DATA_REFRESH_SCHEDULE_ENABLED` | `true` | 데이터 일일 최신화 |
-| `AUTOMATION_NIGHTLY_SCHEDULE_ENABLED` | `false` | 야간 스케줄 |
-| `ML_WEEKLY_RETRAIN_ENABLED` | `false` | 주간 재학습 |
-| `ML_WEEKLY_RETRAIN_CATEGORIES` | 빈 값(전체) | 주간 재학습 대상 카테고리, 콤마 구분 |
-
----
-
-## [중요] TRUSTED_PROXY_IPS 설정 필수
-
-**리버스 프록시(Nginx, Traefik, ALB 등)를 앞에 둘 경우 반드시 `.env` 의 `TRUSTED_PROXY_IPS` 에 해당 프록시의 IP 또는 CIDR을 넣으십시오.**
-
-```
-TRUSTED_PROXY_IPS=10.0.0.0/8,172.16.0.0/12
-```
-
-이 값을 비워 두면 애플리케이션이 `X-Forwarded-For` 헤더를 신뢰하지 않고 TCP 피어 주소(프록시 IP)를 클라이언트 IP로 간주합니다. 결과적으로 **모든 요청이 단일 프록시 IP에서 온 것으로 보여 IP 기준 로그인 시도 제한이 전체 사용자 잠금으로 확대**됩니다. 이 동작은 커밋 `0295e3e` 에서 병합된 실제 검증 사례입니다.
-
-프록시가 없는 단일 호스트 배포라면 이 값을 비워도 무방하지만, 문서상으로는 반드시 경고를 인지하고 결정하십시오.
-
----
-
-## 아키텍처 특징
-
-### 1. 내부 전용 네트워크 (`internal: true`)
-
-- `db`, `redis`, `meilisearch` 는 호스트 포트를 **열지 않습니다**.
-- 모든 서비스 간 통신은 `internal` 브리지 네트워크를 통해 이루어집니다.
-- 외부 접근이 필요한 서비스(`app`의 8000 포트)만 호스트에 바인딩됩니다.
-
-### 2. 최소 권한 DB 계정
-
-- 앱과 워커는 `DB_USER`/`DB_PASSWORD` 로 지정된 전용 계정을 사용합니다.
-- `MYSQL_ROOT_PASSWORD` 는 컨테이너 초기화(스키마 생성, 전용 계정 생성)용으로만 쓰이며, 애플리케이션 코드에서는 절대 사용하지 않습니다.
-- MySQL 기동 시 `MYSQL_USER`/`MYSQL_PASSWORD`/`MYSQL_DATABASE` 가 자동으로 전용 계정과 DB를 생성합니다.
-
-### 3. Redis 인증 (`requirepass`)
-
-- Redis 기동 명령에 `--requirepass ${REDIS_PASSWORD}` 가 포함됩니다.
-- 앱/워커의 `REDIS_URL` 은 `redis://:<password>@redis:6379/0` 형태가 됩니다.
-- 헬스체크도 `-a <password>` 옵션으로 인증 후 `PING` 을 보냅니다.
-
-### 4. 이미지 및 Non-root 실행
-
-- `Dockerfile`은 빌드 스테이지와 런타임 스테이지를 분리합니다. 컴파일러와 `git`은 빌드 스테이지에만 존재하며 소스 코드는 런타임 이미지에 포함됩니다.
-- 런타임 이미지는 고정 UID/GID `1000:1000`의 `app` 사용자로 실행됩니다. Compose의 `user: "1000:1000"`도 같은 값을 지정해 이미지 단독 실행과 운영 실행의 권한을 일치시킵니다.
-- `app`, `worker`, `meilisearch`는 `1000:1000`, `db`는 `999:999`, `redis`는 `999:999`로 실행됩니다.
-- 베이스 이미지 `python:3.11-slim`은 digest로 고정하고, 빌드 도구 `uv`도 `ghcr.io/astral-sh/uv:0.12.5`로 고정합니다.
-
-### 5. 헬스체크
-
-- `app`: `/api/v1/health/ready` 엔드포인트 폴링 (ready/degraded 허용)
-- `worker`: Redis 연결 테스트 (`redis-cli ping` 과 동등한 Python 코드)
-- `db`: `mysqladmin ping` (전용 계정으로 인증)
-- `redis`: `redis-cli -a <password> ping`
-- `meilisearch`: `/health` 엔드포인트
-
-`depends_on` 에 `condition: service_healthy` 를 걸어 기동 순서를 보장합니다.
-
-### 6. 자원 제한 (`deploy.resources`)
-
-| 서비스 | CPU 제한 | 메모리 제한 | CPU 예약 | 메모리 예약 |
-| --- | --- | --- | --- | --- |
-| app | 2.0 | 2G | 0.5 | 512M |
-| worker | 2.0 | 2G | 0.5 | 512M |
-| db | 2.0 | 4G | 0.5 | 1G |
-| redis | 1.0 | 1G | 0.25 | 256M |
-| meilisearch | 1.0 | 2G | 0.25 | 512M |
-
-워크로드 특성에 맞춰 조정하십시오. 특히 DB 버퍼 풀(`MYSQL_BUFFER_POOL_SIZE`)과 Redis `maxmemory` 는 메모리 제한과 연동해 설정하십시오.
-
-### 7. 로그 회전 (`logging`)
-
-모든 서비스는 JSON 파일 드라이버에 다음 옵션을 적용합니다.
-
-```yaml
-logging:
-  driver: "json-file"
-  options:
-    max-size: "10m"
-    max-file: "5"
-```
-
-파일당 10MB, 최대 5개 파일(총 50MB)까지 보관 후 순환합니다. 중앙 로깅 시스템(Fluent Bit, Vector 등)을 연계할 때는 드라이버를 `fluentd` 또는 `syslog` 로 교체하십시오.
-
-### 8. 읽기 전용 루트 및 데이터 볼륨
-
-- 운영 `app`과 `worker`에는 `read_only: true`를 적용합니다. 프로세스가 임시 파일과 라이브러리 캐시를 생성할 수 있는 유일한 이미지 내부 경로는 `tmpfs`로 연 `/tmp`이며, `HOME=/tmp`도 함께 지정합니다. `tmpfs`에는 `noexec,nosuid` 제한을 적용합니다.
-- 소스 코드(`src`)는 호스트에 마운트하지 않고 빌드된 이미지에서 제공합니다. 따라서 운영 실행 중 호스트 소스가 교체되지 않습니다.
-- `ml_registry`는 모델 승격과 학습 baseline 기록이 필요하므로 `worker`에만 읽기/쓰기로 마운트하고, `app`에는 `:ro`로 제공합니다.
-- `data`는 워커의 수집·갱신 작업이 원천 데이터를 기록해야 하므로 `worker`에만 읽기/쓰기로 마운트하고, `app`에는 `:ro`로 제공합니다.
-- `chroma_db`는 워커의 지식베이스 색인 갱신이 저장소를 갱신해야 하므로 `worker`에만 읽기/쓰기로 마운트하고, `app`에는 `:ro`로 제공합니다. 앱은 운영 요청에서 기존 색인을 읽기만 합니다.
-- 위 세 경로 외에는 이미지 내부에 쓰기 가능한 경로를 열지 않습니다. 데이터 디렉터리의 호스트 소유권은 컨테이너 UID `1000`에 맞춰야 합니다.
-
----
-
-## 배포 절차
-
-### 1. 환경 변수 준비
-
-```bash
-# .env.prod 생성 (실제 값으로 채우기)
-cp .env.example .env.prod
-# 필수 변수 모두 설정, 기본값 제거
-```
-
-### 2. 설정 검증
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod config -q
-```
-
-`config -q` 가 통과하면 문법과 필수 변수 참조가 올바릅니다. 실제 기동은 하지 않습니다.
-
-### 3. 이미지 빌드
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod build
-```
-
-### 4. 데이터베이스 초기화 (최초 1회)
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d db
-# 헬스체크 통과 대기
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec db mysql -u root -p"$MYSQL_ROOT_PASSWORD" -e "CREATE USER IF NOT EXISTS '$DB_USER'@'%' IDENTIFIED BY '$DB_PASSWORD'; GRANT ALL ON $DB_NAME.* TO '$DB_USER'@'%'; FLUSH PRIVILEGES;"
-```
-
-> **참고**: `MYSQL_USER`/`MYSQL_PASSWORD`/`MYSQL_DATABASE` 환경변수로도 전용 계정이 생성되지만, root 비밀번호와 전용 계정 비밀번호를 분리해 관리하려면 위 수동 단계를 권장합니다.
-
-### 5. 전체 스택 기동
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
-```
-
-### 6. 헬스체크 확인
-
-```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod ps
-# 모든 서비스가 healthy 상태인지 확인
-```
-
----
-
-## 롤백 절차
-
-```bash
-# 이전 이미지 태그로 되돌리기
-docker compose -f docker-compose.prod.yml --env-file .env.prod down
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --force-recreate
-```
-
-데이터 볼륨(`mysql_data`, `redis_data`, `meilisearch_data`)은 유지되므로 스키마 마이그레이션이 없는 한 데이터 손실 없이 롤백됩니다.
-
----
-
-## 모니터링 체크리스트
-
-- [ ] 컨테이너 재시작 횟수 (`docker compose ps` 의 RESTARTS 컬럼)
-- [ ] 헬스체크 상태 (`healthy` 유지)
-- [ ] 로그 파일 크기 순환 확인 (`/var/lib/docker/containers/*/*.log`)
-- [ ] 메모리/CPU 사용량 (`docker stats` 또는 cAdvisor/Prometheus)
-- [ ] DB 커넥션 풀 사용률
-- [ ] Redis 메모리 사용률 (`used_memory` / `maxmemory`)
-- [ ] Meilisearch 인덱스 크기 및 검색 레이턴시
-
----
-
-## 보안 점검 사항
-
-- [ ] `.env.prod` 파일이 버전 관리에서 제외되어 있는가 (`.gitignore` 확인)
-- [ ] `SECRET_KEY` 가 32자 이상 무작위 값인가
-- [ ] `CORS_ALLOWED_ORIGINS` 에 와일드카드가 없는가
-- [ ] `DB_USER` 가 `root` 가 아닌가
-- [ ] `REDIS_PASSWORD` 가 설정되어 있는가
-- [ ] `TRUSTED_PROXY_IPS` 가 프록시 환경에서 올바르게 설정되었는가
-- [ ] 방화벽/보안 그룹에서 3306, 6379, 7700 포트가 외부 차단되어 있는가 (내부 네트워크만 허용)
-- [ ] 앱 8000 포트만 프록시를 통해 노출되는가
-
----
-
-## 참고: 개발 환경과의 차이점
-
-| 항목 | 개발용 (`docker-compose.yml`) | 운영용 (`docker-compose.prod.yml`) |
-| --- | --- | --- |
-| DB 계정 | root | 전용 계정 (`DB_USER`) |
-| DB 포트 | 3306 호스트 바인딩 | 내부 네트워크만 |
-| Redis 포트 | 6379 호스트 바인딩 | 내부 네트워크만 + 인증 |
-| Meilisearch 포트 | 7700 호스트 바인딩 | 내부 네트워크만 |
-| Non-root | 미적용 (root) | `user` 지시자 적용 |
-| Worker 헬스체크 | 없음 | 있음 (Redis ping) |
-| 자원 제한 | 없음 | `deploy.resources` 적용 |
-| 로그 회전 | 없음 | `max-size: 10m, max-file: 5` |
-| 볼륨 마운트 | 읽기/쓰기 | 읽기 전용 (`:ro`) |
-| 네트워크 | 기본 브리지 | `internal: true` 브리지 |
-| 환경 변수 기본값 | 다수 있음 | 필수 변수 기본값 없음 |
-
----
-
-## 트러블슈팅
-
-### 앱이 DB 연결 실패
-
-- `DB_USER`, `DB_PASSWORD`, `DB_NAME` 이 정확히 설정되었는지 확인
-- MySQL 컨테이너 로그에서 `Access denied` 메시지 확인
-- 전용 계정 생성 SQL 이 실행되었는지 확인
-
-### Redis 인증 실패
-
-- `REDIS_PASSWORD` 가 `.env.prod` 와 `docker-compose.prod.yml` 양쪽에서 동일한지 확인
-- `redis-cli -a "$REDIS_PASSWORD" ping` 으로 직접 테스트
-
-### 헬스체크가 계속 unhealthy
-
-- `docker compose logs <service>` 로 상세 로그 확인
-- `start_period` 가 충분한지 확인 (앱 180초, 워커 30초, DB/Redis/Meilisearch 50초 내외)
-- 네트워크 격리(`internal: true`) 로 인해 외부 의존성(Ollama 등) 접근이 차단되지 않았는지 확인 → `extra_hosts: host.docker.internal` 로 우회
-
-### 프록시 뒤인데 로그인 제한이 전체 사용자에게 걸림
-
-- `TRUSTED_PROXY_IPS` 가 비어 있지 않은지 확인
-- 프록시가 `X-Forwarded-For` 헤더를 올바르게 설정하는지 확인
-- 애플리케이션 로그에서 `client_ip` 가 프록시 IP 가 아닌 실제 클라이언트 IP로 찍히는지 확인
-
----
-
-## 변경 이력
-
-| 날짜 | 버전 | 변경 내용 |
-| --- | --- | --- |
-| 2026-09-02 | 1.0 | 초기 작성 (docker-compose.prod.yml 신설) |
+| 앱/워커/백업 이미지 | 직전 태그 → `latest` + `up -d --no-build --force-recreate` | 8단계 태그 기록이 없으면 최초 배포는 이미지 되돌릴 대상이 없음 |
+| DB/파일 | 직전 스냅샷 다시 복원(10단계 분기 B) | 복원 시점 이후 데이터는 소실 |
