@@ -7718,11 +7718,15 @@ def _with_stated_basis(
     if verdict.verdict != VERDICT_QUALIFICATION or key is None:
         return verdict
     from src.app.services.evaluation_rules import LOCAL_RULES
-    from src.app.services.evaluation_rules_institution import KECO_FACILITY_RULE
+    from src.app.services.evaluation_rules_institution import (
+        KECO_FACILITY_RULE,
+        REST_AREA_CITATION_INSTITUTION_RULES,
+    )
 
-    # 공단 키는 공고문이 공단 기준을 지목한 때만 나오므로 지목 기관을 그대로 적습니다.
-    if key == KECO_FACILITY_RULE.rule_id:
-        return replace(verdict, standard_issuer=KECO_FACILITY_RULE.institution_name)
+    # 공단·사무소 키는 공고문이 그 기준을 지목한 때만 나오므로 지목 기관을 그대로 적습니다.
+    for cited in (KECO_FACILITY_RULE, *REST_AREA_CITATION_INSTITUTION_RULES):
+        if key == cited.rule_id:
+            return replace(verdict, standard_issuer=cited.institution_name)
 
     names = {rule.region_name for rule in LOCAL_RULES if rule.rule_id == key}
     if not names:

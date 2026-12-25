@@ -55,6 +55,7 @@ from src.app.services.evaluation_rules_institution import (
     PREDECESSOR_INSTITUTION_RULES,
     QUALIFICATION_STANDARD_INSTITUTION_RULES,
     QUANT_BASIS_INSTITUTION,
+    REST_AREA_CITATION_INSTITUTION_RULES,
     _inst_band,  # noqa: F401
     _institution_band_bound,  # noqa: F401
     _institution_band_order,  # noqa: F401
@@ -62,6 +63,7 @@ from src.app.services.evaluation_rules_institution import (
     _InstitutionBand,  # noqa: F401
     institution_rule_for_stated_basis,
     institution_rule_for_verified_price_formula,
+    rest_area_rule_for_reclass_key,
 )
 from src.app.services.evaluation_rules_local import (
     _GWANGJU_ELIS_RULE,  # noqa: F401
@@ -5116,6 +5118,7 @@ _DISPLAY_RULE_COLLECTIONS: tuple[tuple[EvaluationRule, ...], ...] = (
     PREDECESSOR_INSTITUTION_RULES,
     QUALIFICATION_STANDARD_INSTITUTION_RULES,
     KECO_CITATION_INSTITUTION_RULES,
+    REST_AREA_CITATION_INSTITUTION_RULES,
     MOIS_TECH_LOCAL_ANNEX_RULES,
     MOE_CDW_RULES,
     MOIS_ACADEMIC_BAND_RULES,
@@ -5695,6 +5698,10 @@ def resolve_evaluation_rule(
                         method_reclass_quote,
                     )
                     or reclass_pinned_rule
+                )
+            if reclass_pinned_rule is None:
+                reclass_pinned_rule = rest_area_rule_for_reclass_key(
+                    method_reclass_rule_key, announced
                 )
             if reclass_pinned_rule is None and manual_eval_pin_candidate:
                 reclass_pinned_rule = institution_rule_for_verified_price_formula(
@@ -7852,10 +7859,13 @@ def quant_score_table_for_rule(rule: EvaluationRule) -> QuantScoreTable | None:
         from src.app.services.evaluation_quant_institution import (
             INSTITUTION_QUANT_SCORE_TABLES,
         )
+        from src.app.services.evaluation_quant_rest_area import REST_AREA_QUANT_SCORE_TABLES
 
-        return INSTITUTION_QUANT_SCORE_TABLES.get(
-            rule.rule_id
-        ) or _CITATION_INSTITUTION_QUANT_SCORE_TABLES.get(rule.rule_id)
+        return (
+            INSTITUTION_QUANT_SCORE_TABLES.get(rule.rule_id)
+            or _CITATION_INSTITUTION_QUANT_SCORE_TABLES.get(rule.rule_id)
+            or REST_AREA_QUANT_SCORE_TABLES.get(rule.rule_id)
+        )
     if rule.quant_basis != QUANT_BASIS_REGISTRY:
         return None
     if rule.rule_id in _SUPPLEMENTARY_QUANT_SCORE_TABLES:
