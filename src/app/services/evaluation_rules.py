@@ -5446,13 +5446,14 @@ def _stated_pps_annex_pin(
 
     발행처가 조달청이고, 공고문 통과점수가 판정 별표와 같으면서 현재 별표와 다르고,
     공고 하한율까지 판정 별표와 맞을 때만 판정 별표를 돌려줍니다. 판본은 공고일로 고릅니다.
-    산림사업 규칙이 잡힌 국립자연휴양림 청소용역은 발행처가 비어 있어도 같은 조건을 봅니다.
+    산림사업 규칙이 잡힌 국립자연휴양림 청소용역은 발행처가 비어 있어도 같은 조건을 보며,
+    공고문에 통과점수가 없으면 하한율만 맞춰 봅니다.
     """
     if result.is_blocked or result.rule is None or announced is None or estimated_price is None:
         return None
     current = result.rule
     issuers = ("조달청", None) if recreation_forest_cleaning else ("조달청",)
-    if standard_issuer not in issuers or pass_score is None:
+    if standard_issuer not in issuers or (pass_score is None and not recreation_forest_cleaning):
         return None
     if not recreation_forest_cleaning and not current.rule_id.startswith(
         PPS_RECLASS_RULE_KEY_PREFIXES
@@ -5475,9 +5476,10 @@ def _stated_pps_annex_pin(
         return None
     if _reclass_pinned_band_conflict(rule, estimated_price, announced):
         return None
-    if _pass_threshold_for_price(rule, estimated_price) != pass_score:
-        return None
-    if _pass_threshold_for_price(current, estimated_price) == pass_score:
+    if pass_score is not None and (
+        _pass_threshold_for_price(rule, estimated_price) != pass_score
+        or _pass_threshold_for_price(current, estimated_price) == pass_score
+    ):
         return None
     band_rate, _, _ = _band_lwlt_rate(rule, estimated_price)
     expected_lwlt = band_rate if band_rate is not None else rule.lwlt_rate

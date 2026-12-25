@@ -41,10 +41,11 @@ def _resolve(
     issuer: str | None = None,
     regime: str = "LOCAL",
     method_name: str = MANUAL,
+    announced: str = "2026-09-01",
 ):
     raw = {
         "bidNtceNm": name,
-        "bidNtceDt": "2026-09-01 10:00:00",
+        "bidNtceDt": f"{announced} 10:00:00",
         "sucsfbidMthdNm": method_name,
         "sucsfbidLwltRate": lwlt,
         "presmptPrce": price,
@@ -68,7 +69,7 @@ def _resolve(
         ),
     )
     assert result.rule is not None, result.block_reason_message
-    params = resolve_score_params(result.rule, Decimal(price), "2026-09-01", MANUAL)
+    params = resolve_score_params(result.rule, Decimal(price), announced, MANUAL)
     return result, params
 
 
@@ -172,17 +173,24 @@ def test_gn_household_without_simple_labor_quote_is_unchanged() -> None:
     assert params.multiplier == Decimal("1")
 
 
-def _forest(name: str, pass_score: str, lwlt: str = "89.995"):
+def _forest(
+    name: str,
+    pass_score: str | None,
+    lwlt: str = "89.995",
+    price: str = "1512117484",
+    announced: str = "2026-09-01",
+):
     return _resolve(
         key=PPS_KEY,
         name=name,
-        price="1512117484",
+        price=price,
         pass_score=pass_score,
         institution="산림청 국립자연휴양림관리소",
         sido=None,
         lwlt=lwlt,
         regime="NATIONAL",
         method_name="적격심사제-시설분야용역 적격심사 추정가격 5억원 이상",
+        announced=announced,
     )
 
 
@@ -191,6 +199,29 @@ def test_recreation_forest_cleaning_uses_stated_pps_table() -> None:
     assert result.rule.rule_id.startswith(PPS_KEY)
     assert params.pass_threshold == Decimal("85")
     assert _score_warnings(result) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "price", "announced"),
+    [
+        ("2026년 국립진부령자연휴양림 청소세탁용역", "64234545", "2026-04-21"),
+        ("2026년 국립중미산자연휴양림 청소세탁용역", "96369091", "2026-03-13"),
+    ],
+)
+def test_recreation_forest_cleaning_without_pass_score_uses_pps_table(
+    name: str, price: str, announced: str
+) -> None:
+    result, params = _forest(name, None, "87.995", price, announced)
+    assert result.rule.rule_id == "SERVC_QUAL_PRE_20250901_ATTACH_01"
+    assert params.pass_threshold == Decimal("85")
+    assert result.rule.lwlt_rate == Decimal("87.995")
+
+
+def test_forest_rule_stays_without_pass_score_when_rate_differs() -> None:
+    result, _ = _forest(
+        "2026년 국립진부령자연휴양림 청소세탁용역", None, "87.745", "64234545", "2026-04-21"
+    )
+    assert result.rule.rule_id == "SERVC_INST_KFS_20251201_FOREST"
 
 
 @pytest.mark.parametrize(
