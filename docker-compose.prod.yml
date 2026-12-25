@@ -316,6 +316,7 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       - CHROMA_DB_PATH=/app/chroma_db
       - ANONYMIZED_TELEMETRY=False
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set}
       - MLOPS_WEBHOOK_URL=${MLOPS_WEBHOOK_URL:-}
       - BACKUP_SCHEDULE_ENABLED=true
       - BACKUP_RETENTION_COUNT=${BACKUP_RETENTION_COUNT:-7}
@@ -382,6 +383,8 @@ services:
       --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL_SIZE:-2147483648}
       --tmp-table-size=134217728
       --max-heap-table-size=134217728
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set}
@@ -391,7 +394,7 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h localhost -u "$$MYSQL_USER" --silent']
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -u "$$MYSQL_USER" --silent']
       interval: 5s
       timeout: 5s
       retries: 10
