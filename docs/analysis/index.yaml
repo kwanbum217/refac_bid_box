@@ -2067,6 +2067,18 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/local_quant_a_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
+- path: docs/analysis/local_quant_b_20261225.md
+  date: '2026-12-25'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/local_region_limit_amount_20261018.md
   date: '2026-10-18'
   topic: 모델·예측

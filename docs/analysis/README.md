@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 826건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 824 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 846건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 844 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -173,6 +173,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`chat_plan_audit_20261031.md`](chat_plan_audit_20261031.md) | active | 품질·CI | 2026-10-31 | - | - |
 | [`chroma_client_singleton_20261111.md`](chroma_client_singleton_20261111.md) | active | KB·RAG | 2026-11-11 | - | - |
 | [`chromadb_1x_upgrade_plan.md`](chromadb_1x_upgrade_plan.md) | active | KB·RAG | 2026-09-13 | - | - |
+| [`ci_failure_causes_20261224.md`](ci_failure_causes_20261224.md) | active | 품질·CI | 2026-12-24 | - | - |
 | [`ci_gate_designs_20260927.md`](ci_gate_designs_20260927.md) | active | 품질·CI | 2026-09-27 | - | - |
 | [`cmd_policy_mysql_wildcard_20261018.md`](cmd_policy_mysql_wildcard_20261018.md) | active | 인프라·데이터 | 2026-10-18 | - | - |
 | [`cnstwk_model_feasibility_20260915.md`](cnstwk_model_feasibility_20260915.md) | active | 모델·예측 | 2026-09-15 | - | - |
@@ -354,6 +355,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`judge_core4_fp9_20261220.md`](judge_core4_fp9_20261220.md) | active | 기타 | 2026-12-20 | - | 명시 기준 인용이 상투 음성 문단보다 우선하게 하여 대상 9건 전이 확인. 전체 판정 비교 24,530건 전이 30건(대상 9, 대상 밖 21)과 도구별 비교 차이 기록 |
 | [`judge_hold_candidate_fallback_20261207.md`](judge_hold_candidate_fallback_20261207.md) | active | 기타 | 2026-12-07 | - | - |
 | [`judge_hold_no_signal_27_20261207.md`](judge_hold_no_signal_27_20261207.md) | active | 기타 | 2026-12-07 | - | 코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열) |
+| [`judge_key_shadow_20261224.md`](judge_key_shadow_20261224.md) | active | 기타 | 2026-12-24 | - | - |
 | [`judge_price_cite_p1p2_20261218.md`](judge_price_cite_p1p2_20261218.md) | active | 모델·예측 | 2026-12-18 | - | 적격심사 문장 안의 최저가격 오탐 9건을 가격 단독 확정에서 제외하고, 준용 문장 안의 행정안전부 기준 후보를 제외. 동일 기준일 전체 판정 비교 결과를 포함 |
 | [`jungyong_claim_audit_20261115.md`](jungyong_claim_audit_20261115.md) | active | 품질·CI | 2026-11-15 | - | - |
 | [`kac_annex_3_2_register_20261017.md`](kac_annex_3_2_register_20261017.md) | active | 기타 | 2026-10-17 | - | - |
@@ -370,6 +372,11 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`kdhc_krc_sources_20261107.md`](kdhc_krc_sources_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`kdhc_quant_20260818_20261107.md`](kdhc_quant_20260818_20261107.md) | active | 기타 | 2026-08-18 | - | - |
 | [`kdhc_tech_criteria_2025_version_20261116.md`](kdhc_tech_criteria_2025_version_20261116.md) | active | 기타 | 2026-11-16 | - | - |
+| [`key2025_a_20261225.md`](key2025_a_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`key2025_b_20261225.md`](key2025_b_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`key2025_rules_20261225.md`](key2025_rules_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`key29_fix_a_20261224.md`](key29_fix_a_20261224.md) | active | 기타 | 2026-12-24 | - | - |
+| [`key29_fix_b_20261225.md`](key29_fix_b_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`koem_branch_code_gap_20261015.md`](koem_branch_code_gap_20261015.md) | active | 기타 | 2026-10-15 | - | - |
 | [`kst_now_fix_regression_20261107.md`](kst_now_fix_regression_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`kst_utc_mixing_audit_20261107.md`](kst_utc_mixing_audit_20261107.md) | active | 품질·CI | 2026-11-07 | - | - |
@@ -402,6 +409,8 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`local_lwlt_sources_supplement_20261005.md`](local_lwlt_sources_supplement_20261005.md) | active | 기타 | 2026-10-05 | - | - |
 | [`local_mapping_gap_applicable_law_20261106.md`](local_mapping_gap_applicable_law_20261106.md) | active | 기타 | 2026-11-06 | - | - |
 | [`local_not_found_basis_20261019.md`](local_not_found_basis_20261019.md) | active | 기타 | 2026-10-19 | - | - |
+| [`local_quant_a_20261225.md`](local_quant_a_20261225.md) | active | 기타 | 2026-12-25 | - | - |
+| [`local_quant_b_20261225.md`](local_quant_b_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`local_region_limit_amount_20261018.md`](local_region_limit_amount_20261018.md) | active | 모델·예측 | 2026-10-18 | - | - |
 | [`local_rule_gap_prep_20261015.md`](local_rule_gap_prep_20261015.md) | active | 품질·CI | 2026-10-15 | - | - |
 | [`local_rule_not_found_38_source_20261106.md`](local_rule_not_found_38_source_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
@@ -416,6 +425,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`manual_eval_rule_key_precision_20261208.md`](manual_eval_rule_key_precision_20261208.md) | active | 품질·CI | 2026-12-08 | - | - |
 | [`manual_reclass_evidence_20261203.md`](manual_reclass_evidence_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`measurement_triple_20260824.md`](measurement_triple_20260824.md) | active | 성능·측정 | 2026-08-24 | - | - |
+| [`meili_incremental_cost_20261225.md`](meili_incremental_cost_20261225.md) | active | KB·RAG | 2026-12-25 | - | - |
 | [`meili_incremental_slow_20261223.md`](meili_incremental_slow_20261223.md) | active | KB·RAG | 2026-12-23 | - | - |
 | [`meili_ranking_sort_first_20261124.md`](meili_ranking_sort_first_20261124.md) | active | KB·RAG | 2026-11-24 | - | - |
 | [`meili_volume_audit_20261222.md`](meili_volume_audit_20261222.md) | active | KB·RAG | 2026-12-22 | - | 재작업: CPU 단위 정정(25%=0.25코어, 14코어 VM), API 통계(databaseSize 24.30GB·used 18.29GB·문서 8,519,257·대기 0) 반영, 소량 증분 색인 지연 원인(prefixSearch indexingTime·word prefix 후처리 91.3%) 절과 원인별 개선안 표 추가 |
@@ -449,6 +459,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`non_qual_quant_eval_survey_20261203.md`](non_qual_quant_eval_survey_20261203.md) | active | 기타 | 2026-12-03 | - | - |
 | [`nosec_audit_20261012.md`](nosec_audit_20261012.md) | active | 품질·CI | 2026-10-12 | - | - |
 | [`not_computable_9_trace_20261107.md`](not_computable_9_trace_20261107.md) | active | 기타 | 2026-11-07 | - | - |
+| [`notice_amount_2027_20261225.md`](notice_amount_2027_20261225.md) | active | 모델·예측 | 2026-12-25 | - | - |
 | [`notice_amount_fix_20261017.md`](notice_amount_fix_20261017.md) | active | 모델·예측 | 2026-10-17 | - | - |
 | [`notice_amount_source_20261017.md`](notice_amount_source_20261017.md) | active | 모델·예측 | 2026-10-17 | - | - |
 | [`npp_message_20261107.md`](npp_message_20261107.md) | active | 기타 | 2026-11-07 | - | - |
@@ -474,10 +485,12 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`past_criteria_rule_map_20261013.md`](past_criteria_rule_map_20261013.md) | active | 품질·CI | 2026-10-13 | - | - |
 | [`past_notice_method_pilot_20261013.md`](past_notice_method_pilot_20261013.md) | active | 기타 | 2026-10-13 | - | - |
 | [`past_notice_method_remeasure_20261013.md`](past_notice_method_remeasure_20261013.md) | active | 성능·측정 | 2026-10-13 | - | - |
+| [`police_split_citation_key_20261224.md`](police_split_citation_key_20261224.md) | active | 기타 | 2026-12-24 | - | - |
 | [`post_rev_old_annex_apply_20261017.md`](post_rev_old_annex_apply_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`pps_band_1e2e_check_20261106.md`](pps_band_1e2e_check_20261106.md) | active | 모델·예측 | 2026-11-06 | - | - |
 | [`pps_band_5_15_20261015.md`](pps_band_5_15_20261015.md) | active | 모델·예측 | 2026-10-15 | - | - |
 | [`pps_band_rescue_regression_20261106.md`](pps_band_rescue_regression_20261106.md) | active | 모델·예측 | 2026-11-06 | - | - |
+| [`pps_cited_local_20261225.md`](pps_cited_local_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`pps_flat_zone_source_20261005.md`](pps_flat_zone_source_20261005.md) | active | 기타 | 2026-10-05 | - | - |
 | [`pps_lwlt_basis_20261005.md`](pps_lwlt_basis_20261005.md) | active | 기타 | 2026-10-05 | - | - |
 | [`pps_pre_band_source_check_20261107.md`](pps_pre_band_source_check_20261107.md) | active | 모델·예측 | 2026-11-07 | - | - |
@@ -488,10 +501,12 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`pq_followup_link_20261107.md`](pq_followup_link_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`pq_followup_match_20261107.md`](pq_followup_match_20261107.md) | active | 기타 | 2026-11-07 | - | - |
 | [`prearng_dminstt_match_20261007.md`](prearng_dminstt_match_20261007.md) | active | 기타 | 2026-10-07 | - | - |
+| [`prearng_gap_20261225.md`](prearng_gap_20261225.md) | active | 기타 | 2026-12-25 | - | - |
 | [`prearng_price_collection_feasibility_20261006.md`](prearng_price_collection_feasibility_20261006.md) | active | 모델·예측 | 2026-10-06 | - | - |
 | [`predict_coldstart_analysis.md`](predict_coldstart_analysis.md) | active | 모델·예측 | 2026-08-22 | - | - |
 | [`predict_coldstart_instrumentation.md`](predict_coldstart_instrumentation.md) | active | 모델·예측 | 2026-08-22 | - | - |
 | [`priority_21_citation_check_20261106.md`](priority_21_citation_check_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
+| [`prod_ready_a_20261225.md`](prod_ready_a_20261225.md) | active | 인프라·데이터 | 2026-12-25 | - | - |
 | [`prov_start_end_invalidation_20260823.md`](prov_start_end_invalidation_20260823.md) | active | 기타 | 2026-08-23 | - | - |
 | [`psi_drift_wiring_20260902.md`](psi_drift_wiring_20260902.md) | active | 모델·예측 | 2026-09-02 | - | - |
 | [`q21_retrieval_miss_20260830.md`](q21_retrieval_miss_20260830.md) | active | KB·RAG | 2026-08-30 | - | - |
@@ -542,6 +557,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`result_collection_gap_20260926.md`](result_collection_gap_20260926.md) | active | 인프라·데이터 | 2026-09-26 | - | - |
 | [`result_coverage_20261117.md`](result_coverage_20261117.md) | active | 기타 | 2026-11-17 | - | - |
 | [`result_missing_cause_20261118.md`](result_missing_cause_20261118.md) | active | 기타 | 2026-11-18 | - | - |
+| [`retrain_memory_peak_20261224.md`](retrain_memory_peak_20261224.md) | active | 성능·측정 | 2026-12-24 | - | - |
 | [`retrieval_miss_investigation_20260827.md`](retrieval_miss_investigation_20260827.md) | active | KB·RAG | 2026-08-27 | - | - |
 | [`rule_not_found_32_fix_regression_20261106.md`](rule_not_found_32_fix_regression_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
 | [`rule_not_found_32_source_20261106.md`](rule_not_found_32_source_20261106.md) | active | 품질·CI | 2026-11-06 | - | - |
@@ -600,6 +616,8 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`session_git_ci_verify_20260918.md`](session_git_ci_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_hold_items_20260918.md`](session_hold_items_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
 | [`session_start_verify_20260918.md`](session_start_verify_20260918.md) | active | 품질·CI | 2026-09-18 | - | - |
+| [`sigterm_flake_20261225.md`](sigterm_flake_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
+| [`slow_paths_20261225.md`](slow_paths_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
 | [`source_check_11_20261115.md`](source_check_11_20261115.md) | active | 품질·CI | 2026-11-15 | - | - |
 | [`source_rescan_69_20261115.md`](source_rescan_69_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`ssr_e2e_scope_survey_20260902.md`](ssr_e2e_scope_survey_20260902.md) | active | 프론트엔드 | 2026-09-02 | - | - |
@@ -608,6 +626,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`stated_basis_routing_20261118.md`](stated_basis_routing_20261118.md) | active | 기타 | 2026-11-18 | - | - |
 | [`stated_std_region_override_20261115.md`](stated_std_region_override_20261115.md) | active | 기타 | 2026-11-15 | - | - |
 | [`stats_sql_latency_20261122.md`](stats_sql_latency_20261122.md) | active | 성능·측정 | 2026-11-22 | - | - |
+| [`suite_stability_20261224.md`](suite_stability_20261224.md) | active | 품질·CI | 2026-12-24 | - | - |
 | [`t1.md`](t1.md) | active | 기타 | 2026-08-18 | - | - |
 | [`t2.md`](t2.md) | active | 기타 | - | - | - |
 | [`t3.md`](t3.md) | active | 기타 | 2026-08-18 | - | - |
@@ -899,4 +918,5 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`worker_done_v2_gate_survey_20260828.md`](worker_done_v2_gate_survey_20260828.md) | active | 인프라·데이터 | 2026-08-28 | - | - |
 | [`worker_done_verification_truth_20260828.md`](worker_done_verification_truth_20260828.md) | active | 인프라·데이터 | 2026-08-28 | - | - |
 | [`write_path_g3_scan_20260920.md`](write_path_g3_scan_20260920.md) | active | 기타 | 2026-09-20 | - | - |
+| [`year_rollover_20261225.md`](year_rollover_20261225.md) | active | 품질·CI | 2026-12-25 | - | - |
 <!-- ANALYSIS_INDEX_TABLE_END -->
