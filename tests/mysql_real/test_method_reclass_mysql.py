@@ -357,6 +357,7 @@ def test_lookup_method_reclassifications_reads_mysql_numeric_and_quote(
             rule_key="servc_quant_pass_85",
             quote="정량평가 배점 합계 85점 이상이면 적격으로 본다.",
             pass_score=Decimal("85.00"),
+            standard_issuer="기획재정부",
         )
     }
     assert (

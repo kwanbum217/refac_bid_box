@@ -867,7 +867,8 @@ def qualification_rank_price_guidance(
     규칙은 판별 결과에서 먼저 찾고, 없으면 첨부 판정의 규칙 키로 찾습니다. 어느 쪽도
     순위별 점수형이 아니면 None 입니다. DB 를 조회하지 않습니다.
     """
-    method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
+    method_reclass_value = method_reclass
+    _, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
     )
     raw_data = bid.raw_data if isinstance(bid.raw_data, dict) else {}
@@ -875,7 +876,7 @@ def qualification_rank_price_guidance(
         category=bid.category,
         raw_data=raw_data,
         attachment_regime=attachment_regime,
-        method_reclass=method_reclass,
+        method_reclass=method_reclass_value,
         method_reclass_rule_key=method_reclass_rule_key,
     )
     rule = resolution.rule

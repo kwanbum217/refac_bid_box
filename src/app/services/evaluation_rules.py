@@ -59,6 +59,7 @@ from src.app.services.evaluation_rules_institution import (
     _institution_band_order,  # noqa: F401
     _institution_rule,  # noqa: F401
     _InstitutionBand,  # noqa: F401
+    institution_rule_for_stated_basis,
     institution_rule_for_verified_price_formula,
 )
 from src.app.services.evaluation_rules_local import (
@@ -5402,6 +5403,63 @@ def _narrow_rule_scope(
     )
 
 
+def _stated_basis_pin(
+    result: RuleResolutionResult,
+    rule_key: str | None,
+    standard_issuer: str | None,
+    pass_score: Decimal | None,
+    sucsfbid_lwlt_rate: Any,
+    estimated_price: Decimal | None,
+    announced: date | None,
+) -> tuple[EvaluationRule | None, str]:
+    """조달청 규칙으로 간 공고를 판정 키의 시·도·기관 규칙으로 바꿀지 정합니다.
+
+    바꿀 근거는 공고 하한율이 그 규칙과 맞거나 조항이 그 시·도(기관)를 지목한 것입니다.
+    둘째 값은 바꾸지 않고 현재 결과에 덧붙일 경고입니다.
+    """
+    key = (rule_key or "").strip()
+    if result.is_blocked or result.rule is None or announced is None or estimated_price is None:
+        return None, ""
+    current = result.rule.rule_id
+    local = _local_rule_for_reclass_key(key, announced)
+    if not current.startswith("SERVC_QUAL_") and not (
+        current in SERVC_TECH_QUAL_RULE_IDS
+        and local is not None
+        and local.service_type == "GENERAL"
+    ):
+        return None, ""
+    rule = local or institution_rule_for_stated_basis(key, announced)
+    if rule is None or standard_issuer == "조달청":
+        return None, ""
+    if _reclass_pinned_band_conflict(rule, estimated_price, announced):
+        return None, ""
+    names = (
+        {rule.region_name}
+        if local is not None
+        else {rule.institution_name, *rule.institution_aliases}
+    )
+    lwlt = str(sucsfbid_lwlt_rate or "").strip()
+    lwlt_matches = bool(lwlt) and not _pinned_rule_lwlt_conflict(
+        rule, sucsfbid_lwlt_rate, estimated_price
+    )
+    if not lwlt_matches and standard_issuer not in names:
+        return None, ""
+    threshold = next(
+        (
+            band.pass_threshold
+            for band in rule.threshold_bands or ()
+            if band.upper_bound is None or estimated_price < band.upper_bound
+        ),
+        rule.pass_threshold,
+    )
+    if pass_score is not None and threshold is not None and pass_score != threshold:
+        return None, (
+            f"공고문 통과점수({pass_score.normalize():f}점)가 지목한 기준의 통과점수"
+            f"({threshold}점)와 달라 지목 기준을 적용하지 않았습니다. 공고문을 확인해 주십시오."
+        )
+    return rule, ""
+
+
 def resolve_evaluation_rule(
     category: str | None,
     prearng_prce_dcsn_mthd_nm: str | None,
@@ -5428,6 +5486,8 @@ def resolve_evaluation_rule(
     method_reclass: str | MethodReclassification | None = None,
     method_reclass_rule_key: str | None = None,
     method_reclass_quote: str | None = None,
+    method_reclass_standard_issuer: str | None = None,
+    method_reclass_pass_score: Decimal | None = None,
 ) -> RuleResolutionResult:
     """낙찰방법 출처를 정하고 별표를 판별한 뒤 공고일과 별표 시행일을 대조합니다.
 
@@ -5532,6 +5592,12 @@ def resolve_evaluation_rule(
       그대로 씁니다. 추정가격이 없거나 0 이면 띠를 추정하지 않고 차단합니다. 조달청이
       아닌 기관 공고는 인용 키가 조달청 별표가 아니므로 다른 별표를 추정하지 않고
       MANUAL_EVALUATION(사용자 선택)으로 남깁니다.
+    - 낙찰방법명이 조달청 이름이라 조달청 규칙(또는 일반용역 시·도 키인데 기술용역 규칙)으로
+      끝났고 판정 키가 SERVC_LOCAL_·SERVC_INST_ 규칙이면, 공고 하한율이 그 규칙과 맞거나
+      method_reclass_standard_issuer 가 그 시·도(기관)일 때 판정 키 규칙으로 계산합니다.
+      이때는 sucsfbidMthdAppStd 의 조달청 명시보다 공고문 지목이 먼저입니다(사용자 결정
+      2026-12-25). 인쇄 통과점수가 그 규칙과 다르면 바꾸지 않고 경고만 붙입니다. 수기심사
+      공고와 MANUAL_EVAL_RECLASS_PIN_ENABLED 가 꺼진 환경에는 적용하지 않습니다.
     """
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
@@ -6448,6 +6514,38 @@ def resolve_evaluation_rule(
             warnings=list(result.warnings),
         )
         scope_stage = None
+    if (
+        _manual_eval_reclass_pin_enabled()
+        and method_reclass == METHOD_RECLASS_QUALIFICATION
+        and method_reclass_source is None
+        and MANUAL_EVAL_METHOD_MARKER not in (method_name or "")
+    ):
+        stated_price = _normalized_price(
+            raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
+        )
+        stated_price = stated_price or _normalized_price(estimated_price)
+        stated_rule, stated_warning = _stated_basis_pin(
+            result,
+            method_reclass_rule_key,
+            method_reclass_standard_issuer,
+            method_reclass_pass_score,
+            sucsfbid_lwlt_rate,
+            stated_price,
+            announced,
+        )
+        if stated_rule is not None:
+            result = _apply_rule_lwlt(
+                RuleResolutionResult(is_blocked=False),
+                stated_rule,
+                sucsfbid_lwlt_rate,
+                stated_price,
+                announced=announced,
+            )
+            method_reclass_source = METHOD_SOURCE_RECLASS
+            scope_stage = stated_rule.institution_scope or RULE_SCOPE_ALL
+            institution_warnings = []
+        elif stated_warning:
+            institution_warnings = [*institution_warnings, stated_warning]
     if institution_warnings:
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
     # 교차 확인 경고는 조달청 규칙으로 판정했거나 조달청 매칭에서 막힌 결과에만 붙입니다.
@@ -6798,6 +6896,8 @@ def resolve_evaluation_rule_from_raw_data(
         raw_data = {}
 
     reclass_quote = getattr(method_reclass, "quote", None)
+    reclass_issuer = getattr(method_reclass, "standard_issuer", None)
+    reclass_pass_score = getattr(method_reclass, "pass_score", None)
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
     )
@@ -6837,6 +6937,8 @@ def resolve_evaluation_rule_from_raw_data(
         method_reclass=method_reclass,
         method_reclass_rule_key=method_reclass_rule_key,
         method_reclass_quote=reclass_quote,
+        method_reclass_standard_issuer=reclass_issuer,
+        method_reclass_pass_score=reclass_pass_score,
     )
 
 
