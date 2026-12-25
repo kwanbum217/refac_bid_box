@@ -106,7 +106,10 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # r26 은 추정가격 2억원 미만에서 일반과 단순노무 두 행의 값이 같은 울산, 전북, 부산 공고에
 # 기준표를 배정합니다. 기준표가 비어 있던 141건만 채워지고 판정(verdict)과 통과점수,
 # 이미 정한 기준표는 바뀌지 않습니다(docs/analysis/key_equiv_regions_20261225.md).
-RULE_VERSION = "r26-20261225"
+#
+# r27 은 공고문이 적용 기준으로 지목한 시·도와 기관을 standard_issuer 에 남기고, 지목과
+# 다르게 배정됐던 기준표 3건을 바로잡습니다. 판정(verdict)은 바뀌지 않습니다.
+RULE_VERSION = "r27-20261226"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
