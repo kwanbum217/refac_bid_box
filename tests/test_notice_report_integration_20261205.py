@@ -170,6 +170,7 @@ def test_report_page_shows_summary_lines_and_inline_svg(
     from src.app.services.report.report_text import SummaryResult
 
     facts = _synthetic_facts()
+    facts["missing"] = {"institution_history": "최근 3년 낙찰 결과가 없습니다."}
     monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts, raising=False)
     monkeypatch.setattr(
         ui,
@@ -205,6 +206,8 @@ def test_report_page_shows_summary_lines_and_inline_svg(
     assert "경쟁 강도·사정률 분포" in body
     assert "독소조항" in body
     assert "지체상금률" in body
+    assert "기관 낙찰 이력: 최근 3년 낙찰 결과가 없습니다." in body
+    assert "institution_history:" not in body
 
 
 def test_report_page_redirects_anonymous_to_login(client, isolated_db) -> None:
