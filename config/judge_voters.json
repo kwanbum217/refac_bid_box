@@ -41,5 +41,42 @@
       "effort": "high",
       "enabled": false
     }
+  ],
+  "reserves": [
+    {
+      "name": "or-nemotron-super",
+      "family": "nvidia",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "timeout_seconds": 1800,
+      "enabled": true
+    },
+    {
+      "name": "or-intellect",
+      "family": "primeintellect",
+      "model": "prime-intellect/intellect-4:free",
+      "timeout_seconds": 1800,
+      "enabled": true
+    },
+    {
+      "name": "or-particle",
+      "family": "particle",
+      "model": "particle-ai/particle-1:free",
+      "timeout_seconds": 1800,
+      "enabled": true
+    },
+    {
+      "name": "or-glm",
+      "family": "zhipu",
+      "model": "z-ai/glm-5.3:free",
+      "timeout_seconds": 1800,
+      "enabled": false
+    },
+    {
+      "name": "or-gemma",
+      "family": "google",
+      "model": "google/gemma-4-31b-it:free",
+      "timeout_seconds": 1800,
+      "enabled": false
+    }
   ]
 }
