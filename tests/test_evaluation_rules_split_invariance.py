@@ -80,7 +80,10 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # 2026-12-26 경북 1568호 가격 규칙의 출처 문구(1568호 별표 원문 파일 명시)를 바로잡아
     # d9d7cc84f1d57974 -> 4d5ef503841368e9 로 갱신했습니다. main 과 다른 필드는 source,
     # 구간별 source, score_table_source 문자열뿐입니다.
-    "LOCAL_RULES": "4d5ef503841368e9",
+    # 2026-12-26 세종 생활폐기물(별표 4의2)의 가격 구간 경계를 원문대로 5억원에서 40억원으로
+    # 고쳐 4d5ef503841368e9 -> c345b45a6030ff86 로 갱신했습니다. main 과 다른 필드는 이 규칙의
+    # price_bands 상한과 구간 설명뿐입니다(c56401ffa014 별표 4의2).
+    "LOCAL_RULES": "c345b45a6030ff86",
     "MOIS_ACADEMIC_BAND_RULES": "e7e2960460553ba0",
     # 2026-12-12 4개 업종 기관 자체 기준(E) 대구교통공사·안산도시개발(주)·한국마사회
     # 3종 추가로 f37501c91f5cf496 -> 2dd41dc8b4146cd7 로 갱신했습니다. LOCAL_RULES 와

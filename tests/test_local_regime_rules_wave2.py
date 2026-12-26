@@ -558,7 +558,9 @@ EXISTING_RULE_IDS = (
 # 87.745/86.745 로 정정하며 재생성했습니다.
 # 2026-12-26: 울산 생활폐기물(ULSAN ATTACH_1_1)을 원문대로(10억원 이상 90점, 5억·10억원
 # 가격 구간) 고치며 재생성했습니다(c6a460417140_ulsan.txt:46,231,264,296).
-EXISTING_RULES_DIGEST = "9a0d2a9bd5cc8a367eedc440ead0f240fdb1f52020189e5446c16f3e7b1302b6"
+# 2026-12-26: 세종 생활폐기물(SEJONG ATTACH_4_2)의 가격 구간 경계를 원문대로 40억원으로
+# 고치며 재생성했습니다(c56401ffa014 별표 4의2).
+EXISTING_RULES_DIGEST = "317f597eecd9de70dc213eecec66a547d36321a3b76ecf3a9b7d86dd2922bf2f"
 
 
 def _rule_signature(rule: EvaluationRule) -> dict[str, object]:

@@ -175,9 +175,8 @@ def test_jeonbuk_has_no_reputation_item() -> None:
     assert [code for code, _ in violations] == ["QUANT_ITEM_NOT_IN_TABLE"]
 
 
-def test_sejong_household_waste_stays_unregistered() -> None:
-    _table(SEJONG)
-    assert "SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2" not in LOCAL_QUANT_SCORE_TABLES
+def test_sejong_household_waste_is_registered() -> None:
+    _table("SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2")
 
 
 def test_daegu_region_is_inside_ability_limit_and_boundary_is_explained() -> None:

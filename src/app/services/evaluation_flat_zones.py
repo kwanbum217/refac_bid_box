@@ -232,7 +232,7 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
         None: _zone("0.8825", "45", _SRC_SEJONG),
     },
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2": {
-        Decimal("500000000"): _zone("0.8825", "55", _SRC_SEJONG),
+        Decimal("4000000000"): _zone("0.8825", "55", _SRC_SEJONG),
         None: _zone("0.8825", "45", _SRC_SEJONG),
     },
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_03": {
