@@ -29,7 +29,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v4"
+RULE_VERSION = "v5"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -1041,8 +1041,26 @@ _PAID_SCALE_CHANGE = re.compile(
 _BUDGET_DEPENDENT = re.compile(r"예산\s*(?:확보|확정|심의)")
 
 
+# 예산이 확정되면 그에 맞춰 금액이나 과업을 조정한다는 안내는 독소조항으로 표시하지
+# 않습니다(2026-12-26 사용자 결정). 발주기관 사정 같은 다른 사유가 함께 있으면 기존 판정을 따릅니다.
+_BUDGET_CONFIRMATION = re.compile(
+    r"확정\s*(?:된|될)?\s*예\s*산|예\s*산\s*(?:안|액)?\s*(?:의|이|을)?\s*(?:확정|심의|의결|성립)"
+)
+_OTHER_CHANGE_CAUSE = re.compile(
+    r"삭감|철거|폐쇄|기능\s*축소|직영|정규직|정책|방침"
+    r"|(?:발주|수요|계약\s*담당|위탁|도급|사용)[^,.]{0,12}?(?:사정|필요|판단|요구|요청|지시)"
+    r"|(?:사정|필요)에\s*(?:따라|의하여|의해)"
+)
+
+
+def _is_budget_confirmation(plain: str) -> bool:
+    return bool(_BUDGET_CONFIRMATION.search(plain)) and not _OTHER_CHANGE_CAUSE.search(plain)
+
+
 def _is_excluded_change(sentence: str) -> bool:
     plain = _QUOTE_MARKS.sub("", sentence)
+    if _is_budget_confirmation(plain):
+        return True
     if _DOCUMENT_REQUEST.search(plain) and not re.search(
         r"(?:과업|업무|인원)[^.]{0,20}변경", plain
     ):

@@ -267,7 +267,7 @@ def test_warranty_date_range_is_read_as_months(sentence: str, months: int) -> No
 def test_rule_version_is_bumped() -> None:
     from src.app.services.copilot.risk_scan import RULE_VERSION
 
-    assert RULE_VERSION == "v4"
+    assert RULE_VERSION == "v5"
 
 
 # 저장 공고 전수 비교에서 확인한 과업 일방 변경 오탐 유형입니다. 표본과 다른 표현도 함께 둡니다.

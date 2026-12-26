@@ -61,7 +61,7 @@ def test_period_ignores_explicit_year_range_without_anchor() -> None:
     assert [finding for finding in findings if finding.clause == "period"] == []
 
 
-def test_unilateral_change_catches_confirmed_budget_amount_change(monkeypatch) -> None:
+def test_unilateral_change_ignores_confirmed_budget_amount_change(monkeypatch) -> None:
     from src.app.services.copilot import risk_scan
 
     monkeypatch.setattr(risk_scan, "industry_clauses_enabled", lambda: True)
@@ -69,10 +69,7 @@ def test_unilateral_change_catches_confirmed_budget_amount_change(monkeypatch) -
 
     findings = _scan(text)
 
-    change = [finding for finding in findings if finding.clause == "unilateral_change"]
-    assert len(change) == 1
-    assert change[0].level == "caution"
-    assert change[0].quote == text
+    assert [finding for finding in findings if finding.clause == "unilateral_change"] == []
 
 
 def test_unilateral_change_ignores_negotiation_adjustment_clause(monkeypatch) -> None:

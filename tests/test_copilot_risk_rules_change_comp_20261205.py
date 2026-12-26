@@ -42,11 +42,6 @@ POSITIVE_CASES = (
     ),
     (
         UNILATERAL_CHANGE,
-        "지방의회 예산심의 결과에 따라 공고의 취소, 변경, 계약금액의 변경, 낙찰취소가 될 수 있음",
-        "caution",
-    ),
-    (
-        UNILATERAL_CHANGE,
         "위탁자의 기능축소 및 예산삭감 등으로 더 이상 용역수행이 불가능한 경우",
         "caution",
     ),
