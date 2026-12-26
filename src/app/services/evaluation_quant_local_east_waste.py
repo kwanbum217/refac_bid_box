@@ -49,9 +49,12 @@ _SRC_DAEGU = (
     f"{_SRC_DIR}/daegu/7560ea7a13d3 별표 4, ed622ea10b74 별표 6, 6ffd81f56c23·2b416ab3a13f "
     "별표 7 (예규 제223호·제238호)"
 )
-_SRC_GANGWON = f"{_SRC_DIR}/gwd/37662723039f 별표 2, 3add1ab2e30f 별표 4 (예규 제832호)"
+_SRC_GANGWON = (
+    f"{_SRC_DIR}/gwd/37662723039f 별표 2, 3add1ab2e30f 별표 4, a1075e67a6bd 별표 6 (예규 제832호)"
+)
 _SRC_GANGWON_HOUSEHOLD = (
-    f"{_SRC_DIR}/gwd/76a0b1f8e227 별표 3, 3add1ab2e30f 별표 4, 773f9d827a9d 별표 5 (예규 제832호)"
+    f"{_SRC_DIR}/gwd/76a0b1f8e227 별표 3, 3add1ab2e30f 별표 4, 773f9d827a9d 별표 5, "
+    "a1075e67a6bd 별표 6 (예규 제832호)"
 )
 _SRC_JEONBUK = f"{_SRC_DIR}/jeonbuk/0238c8e43939 별표 3·4 (예규 제2024-10호)"
 _SRC_SEJONG = (

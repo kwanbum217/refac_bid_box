@@ -1,7 +1,8 @@
 """강원특별자치도 별표 3 생활폐기물 수집·운반 대행용역 규칙과 배점표를 원문 값과 대조합니다.
 
 근거: data/sources/qualification/files/gwd/76a0b1f8e227_tbl3_gwd.txt(별표 3),
-3add1ab2e30f 별표 4, 773f9d827a9d 별표 5, 본문 제6조①, 86e1aa191727 PDF 참고 산식.
+3add1ab2e30f 별표 4, 773f9d827a9d 별표 5, a1075e67a6bd 별표 6, 본문 제6조①,
+86e1aa191727 PDF 참고 산식.
 """
 
 from __future__ import annotations
@@ -153,3 +154,21 @@ def test_household_waste_method_name_selects_attachment_3() -> None:
 
     assert result.rule is not None
     assert result.rule.rule_id == RULE_ID
+
+
+@pytest.mark.parametrize("attachment", ["02", "03"])
+def test_source_names_attachment_6_for_small_business_note(attachment) -> None:
+    rule_id = f"SERVC_LOCAL_GANGWON_20230611_ATTACH_{attachment}"
+    assert rule_id in LOCAL_QUANT_SCORE_TABLES, f"{rule_id} 배점표가 없습니다."
+
+    for band in LOCAL_QUANT_SCORE_TABLES[rule_id].bands:
+        for item in band.items:
+            assert "a1075e67a6bd 별표 6" in item.source
+
+
+def test_small_business_full_score_note_only_under_200_million() -> None:
+    """별표 6 3.가 특례는 추정가격 2억원 미만에만 적용됩니다."""
+    for price, expected in ((199_999_999, True), (200_000_000, False), (499_999_999, False)):
+        items = {item.item_key: item for item in _band(price).items}
+
+        assert ("창업기업" in items["management"].note) is expected
