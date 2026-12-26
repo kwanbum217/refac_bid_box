@@ -1,9 +1,12 @@
-"""4개 업종 키 커버리지 이력.
+"""대상 업종 키 커버리지 이력.
 
 일일 판정 고리 끝에서 정본 모집단(2026-01-01 이후 4개 업종 적격심사 공고의 최신
 차수) 가운데 규칙 키를 얻은 공고 비율을 재어
 `data/judge_daily/coverage_history.jsonl` 에 한 줄씩 남깁니다.
 
+- 모집단은 시설관리(1260)를 포함합니다. 최상위 값은 이전과 같은 4개 업종
+  (MODEL_INDUSTRY_CODES 면허 코드 또는 공고명 낱말) 것이라 이력이 이어지고, 4개
+  업종에 들지 않는 시설관리 공고는 `facility` 항목에 따로 셉니다.
 - 모집단은 `scripts.reclass_batch.iter_core4_candidates` 한 곳만 씁니다. 정본
   `.orca/evidence/core4_prev/coverage.py` 와 같은 정의(최신 차수, 취소 제외,
   적격심사, 업종 코드·제목 라벨)입니다.
@@ -155,14 +158,37 @@ def compute_key_coverage(
     exclusions: Mapping[str, Mapping[str, Any]] | None = None,
     since: datetime | None = None,
 ) -> dict[str, Any]:
-    """정본 모집단의 4개 업종 키 커버리지를 계산합니다."""
+    """정본 모집단의 키 커버리지를 계산합니다. 4개 업종과 시설관리를 나눠 셉니다."""
     from scripts.reclass_batch import iter_core4_candidates
+    from src.app.services.bid_queries import MODEL_INDUSTRY_CODES
 
     moment = _naive_utc(now or utcnow())
     table = load_exclusions() if exclusions is None else _normalize_exclusions(exclusions)
     window_start = _naive_utc(since) if since is not None else COVERAGE_SINCE
-    population = iter_core4_candidates(db, since=window_start)
+    combined = iter_core4_candidates(db, since=window_start)
+    core4_bid_nos = {
+        target.bid_ntce_no
+        for target in iter_core4_candidates(
+            db, since=window_start, license_codes=MODEL_INDUSTRY_CODES
+        )
+    }
+    population = [target for target in combined if target.bid_ntce_no in core4_bid_nos]
+    facility = [target for target in combined if target.bid_ntce_no not in core4_bid_nos]
 
+    record: dict[str, Any] = {
+        "measured_at": moment.isoformat(timespec="seconds"),
+        "measured_date": moment.date().isoformat(),
+        "since": window_start.isoformat(timespec="seconds"),
+        **_summarize_population(db, population, table),
+        "facility": _summarize_population(db, facility, table),
+    }
+    return record
+
+
+def _summarize_population(
+    db: Any, population: Sequence[Any], table: Mapping[str, Mapping[str, str]]
+) -> dict[str, Any]:
+    """모집단 하나의 분모 제외·키 보유 집계를 만듭니다."""
     excluded_entries = [
         table[target.bid_ntce_no] for target in population if target.bid_ntce_no in table
     ]
@@ -177,9 +203,6 @@ def compute_key_coverage(
     coverage_pct = round(with_key / denominator * 100, 2) if denominator else None
 
     record: dict[str, Any] = {
-        "measured_at": moment.isoformat(timespec="seconds"),
-        "measured_date": moment.date().isoformat(),
-        "since": window_start.isoformat(timespec="seconds"),
         "population": len(population),
         "excluded": len(excluded_entries),
         "excluded_by_reason": dict(

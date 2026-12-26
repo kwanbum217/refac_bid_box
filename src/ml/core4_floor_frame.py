@@ -52,7 +52,7 @@ def load_core4_industry_flags(
 
     from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
     from src.app.models.bids import BidResult
-    from src.app.services.bid_queries import BID_INDUSTRY_GROUPS, license_match_clause
+    from src.app.services.bid_queries import MODEL_INDUSTRY_GROUPS, license_match_clause
     from src.ml.floor_excess_model import core4_industry_codes
 
     columns = ["bid_ntce_no", *INDUSTRY_FLAG_KEYS]
@@ -84,14 +84,14 @@ def load_core4_industry_flags(
     if effective_start >= end_at:
         return pd.DataFrame(columns=columns)
 
-    group_keys = tuple(key for key, _label, _codes in BID_INDUSTRY_GROUPS)
+    group_keys = tuple(key for key, _label, _codes in MODEL_INDUSTRY_GROUPS)
     group_clauses = {
         key: license_match_clause(
             codes,
             bid_ntce_no_column=BidResult.bid_ntce_no,
             bid_ntce_ord_column=BidResult.bid_ntce_ord,
         )
-        for key, _label, codes in BID_INDUSTRY_GROUPS
+        for key, _label, codes in MODEL_INDUSTRY_GROUPS
     }
     union_clause = license_match_clause(
         core4_industry_codes(),

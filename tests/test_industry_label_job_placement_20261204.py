@@ -23,6 +23,7 @@ def test_four_groups_use_official_labels():
         "security": "경비업",
         "sanitation": "건물위생관리업",
         "job_placement": "직업소개사업",
+        "facility": "시설관리",
     }
 
 
@@ -31,11 +32,19 @@ def test_security_group_includes_1166_and_total_is_twelve():
 
     groups = {key: codes for key, _label, codes in bid_queries.BID_INDUSTRY_GROUPS}
     assert groups["security"] == ("1164", "1167", "1165", "1168", "2775", "1166")
-    assert len(bid_queries.BID_INDUSTRY_CODES) == 12
+    # 2026-12-26 시설관리(1260)를 화면 대상에 더했고 모델 대상은 12개 그대로입니다.
+    assert len(bid_queries.MODEL_INDUSTRY_CODES) == 12
+    assert (*bid_queries.MODEL_INDUSTRY_CODES, "1260") == bid_queries.BID_INDUSTRY_CODES
     assert "1166" in bid_queries.BID_INDUSTRY_CODE_SET
 
 
 def test_templates_use_official_industry_labels():
+    from src.app.services import bid_queries
+
+    # 화면은 업종 목록에서 이름을 만듭니다. 템플릿에는 변수만 남깁니다.
+    assert "·".join(bid_queries.industry_short_names()) == (
+        "근로자파견·경비·건물위생관리·직업소개·시설관리"
+    )
     for relative in (
         "src/app/templates/index.html",
         "src/app/templates/bids/compare.html",
@@ -44,7 +53,7 @@ def test_templates_use_official_industry_labels():
         text = (ROOT / relative).read_text(encoding="utf-8")
         assert "유료직업소개" not in text, relative
         assert "위생관리용역" not in text, relative
-        assert "근로자파견·경비·건물위생관리·직업소개" in text, relative
+        assert "{{ industry_names }}" in text, relative
 
 
 def test_1166_only_announcement_matches_default_industry_scope(isolated_db):

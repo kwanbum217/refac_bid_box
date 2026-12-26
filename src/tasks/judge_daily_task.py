@@ -1,6 +1,6 @@
-"""4개 업종 새 공고 일일 판정 고리.
+"""대상 업종 새 공고 일일 판정 고리.
 
-파견·경비·위생관리·유료직업소개 4개 업종의 새 공고를 매일 골라 첨부 텍스트
+파견·경비·위생관리·유료직업소개·시설관리 업종의 새 공고를 매일 골라 첨부 텍스트
 추출(`data/text_store`)과 낙찰방법 판정을 거쳐 `notice_method_reclassifications`
 에 적재하고, 실행 기록과 알림까지 한 번에 남깁니다. `AGENTS.md` 2026-12-16 결정
 (설계 A안 + B3, T1·T2·T3·T6)의 구현입니다.
@@ -331,6 +331,13 @@ def _alert_lines(result: Mapping[str, Any], reason: str) -> list[str]:
             f"분모 {int(coverage.get('denominator') or 0):,}건 · "
             f"제외 {int(coverage.get('excluded') or 0):,}건)"
         )
+        facility = coverage.get("facility")
+        if isinstance(facility, Mapping) and facility.get("coverage_pct") is not None:
+            lines.append(
+                f"시설관리 키 커버리지 {float(facility['coverage_pct']):.2f}% "
+                f"(키 있음 {int(facility.get('with_key') or 0):,}건 · "
+                f"분모 {int(facility.get('denominator') or 0):,}건)"
+            )
         if coverage.get("coverage_dropped"):
             lines.append(
                 f"전일 커버리지 {float(coverage['previous_coverage_pct']):.2f}% 보다 떨어졌습니다."

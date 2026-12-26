@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""4개 업종 적격심사 모집단의 `rule_key` 커버리지를 측정하는 도구.
+"""대상 업종 적격심사 모집단의 `rule_key` 커버리지를 측정하는 도구.
 
 기존 작업별 임시 스크립트(`coverage.py`)를 `scripts/` 정식 도구로 옮긴 것입니다.
 모집단 정의는 `scripts/reclass_batch.py` 의 `iter_core4_candidates` 를 그대로
@@ -40,6 +40,10 @@ from scripts.text_store import TextStore, resolve_text_store_root  # noqa: E402
 from src.app.services.method_reclass_rules import ReclassVerdict, judge_notice_texts  # noqa: E402
 
 DEFAULT_SINCE = "2026-01-01"
+
+INDUSTRY_ALL = "all"
+INDUSTRY_CORE4 = "core4"
+INDUSTRY_FACILITY = "facility"
 
 # 2026-12-15 사용자 결정으로 4개 업종 적격심사 모집단 분모에서 빼는 공고번호입니다.
 # 원문이 적격심사 기준을 지목하지 않았거나(태재대·한양사이버대·울산동구보건소),
@@ -157,6 +161,7 @@ def load_population_keys(
     population_path: Path | None = None,
     since: str = DEFAULT_SINCE,
     until: str | None = None,
+    industry: str = INDUSTRY_ALL,
 ) -> list[str]:
     """모집단 키 목록을 파일 또는 DB(읽기 전용)에서 가져와 분모 제외를 적용합니다."""
     if population_path is not None:
@@ -165,6 +170,7 @@ def load_population_keys(
 
     from scripts.reclass_batch import iter_core4_candidates
     from src.app.core.db import SessionLocal
+    from src.app.services.bid_queries import MODEL_INDUSTRY_CODES
 
     session: Session = SessionLocal()
     try:
@@ -173,6 +179,18 @@ def load_population_keys(
             since=parse_since(since),
             until=parse_until(until),
         )
+        if industry != INDUSTRY_ALL:
+            core4 = {
+                target.bid_ntce_no
+                for target in iter_core4_candidates(
+                    session,
+                    since=parse_since(since),
+                    until=parse_until(until),
+                    license_codes=MODEL_INDUSTRY_CODES,
+                )
+            }
+            wanted = industry == INDUSTRY_CORE4
+            targets = [t for t in targets if (t.bid_ntce_no in core4) == wanted]
     finally:
         session.close()
     return apply_user_decided_exclusions(
@@ -289,12 +307,18 @@ def measure_targets(
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="4개 업종 적격심사 키 커버리지를 측정합니다.")
+    parser = argparse.ArgumentParser(description="대상 업종 적격심사 키 커버리지를 측정합니다.")
     parser.add_argument("--text-store", default=None, help="공고 첨부 텍스트 저장소 경로")
     parser.add_argument("--meta", default=None, help="공고 메타 JSON 경로")
     parser.add_argument("--population", default=None, help="모집단 키 목록 파일(DB 대신)")
     parser.add_argument("--since", default=DEFAULT_SINCE, help="공고일 하한 YYYY-MM-DD")
     parser.add_argument("--until", default=None, help="공고일 상한 YYYY-MM-DD(포함)")
+    parser.add_argument(
+        "--industry",
+        choices=(INDUSTRY_ALL, INDUSTRY_CORE4, INDUSTRY_FACILITY),
+        default=INDUSTRY_ALL,
+        help="DB 모집단을 4개 업종(core4)이나 그 밖의 시설관리(facility)로 좁힙니다",
+    )
     parser.add_argument("--out", default=None, help="결과 JSON 경로, 생략하면 표준출력")
     return parser.parse_args(argv)
 
@@ -307,6 +331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             population_path=Path(args.population) if args.population else None,
             since=args.since,
             until=args.until,
+            industry=args.industry,
         )
     except Exception as exc:
         print(f"모집단을 읽을 수 없습니다: {exc}", file=sys.stderr)
@@ -337,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     payload = coverage.as_dict()
     payload["since"] = args.since
     payload["until"] = args.until
+    payload["industry"] = args.industry
     payload["missing_meta_count"] = len(missing_meta_keys)
     payload["missing_meta_keys"] = missing_meta_keys
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

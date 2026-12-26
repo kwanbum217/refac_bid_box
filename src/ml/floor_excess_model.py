@@ -56,13 +56,10 @@ def visible_registry_models(items):
 
 
 def core4_industry_codes() -> tuple[str, ...]:
-    """BID_INDUSTRY_GROUPS 의 4개 업종 면허 코드를 펼칩니다."""
-    from src.app.services.bid_queries import BID_INDUSTRY_GROUPS
+    """MODEL_INDUSTRY_GROUPS 의 4개 업종 면허 코드를 펼칩니다."""
+    from src.app.services.bid_queries import MODEL_INDUSTRY_CODES
 
-    codes: list[str] = []
-    for _key, _label, group_codes in BID_INDUSTRY_GROUPS:
-        codes.extend(group_codes)
-    return tuple(codes)
+    return MODEL_INDUSTRY_CODES
 
 
 def bid_matches_core4_industry(

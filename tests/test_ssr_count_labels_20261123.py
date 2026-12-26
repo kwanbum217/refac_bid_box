@@ -1,6 +1,6 @@
 """SSR 비교 화면 건수 카드 라벨의 집계 범위 일치 회귀 테스트.
 
-2026-11-22~23 집계 정의 변경으로 비교 통계의 공고·낙찰 건수는 4대 업종
+2026-11-22~23 집계 정의 변경으로 비교 통계의 공고·낙찰 건수는 5대 업종
 (근로자파견·경비·건물위생관리·직업소개) 업종 제한 공고만 세고, 공고는 최신 차수
 한 행에서 최신 차수가 취소공고인 것을 뺀 값입니다. 카드 라벨이 '전체 기간'
 만 말해 업종 범위를 드러내지 않던 문제를 고정하고, 값 계산 코드는 그대로인지
@@ -20,8 +20,8 @@ from src.app.main import app
 from src.app.models.accounts import CustomUser
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "src/app/templates/bids/compare.html"
-ANNOUNCE_LABEL = "입찰공고 건수 (4대 업종·전체 기간)"
-RESULT_LABEL = "낙찰 건수 (4대 업종·전체 기간)"
+ANNOUNCE_LABEL = "입찰공고 건수 (5대 업종·전체 기간)"
+RESULT_LABEL = "낙찰 건수 (5대 업종·전체 기간)"
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def auth_client(isolated_db):
 
 
 def test_비교_화면_건수_카드_라벨이_4대_업종_전체_기간을_드러낸다(auth_client):
-    """렌더된 비교 화면에 4대 업종 범위를 밝힌 건수 라벨이 들어 있다."""
+    """렌더된 비교 화면에 5대 업종 범위를 밝힌 건수 라벨이 들어 있다."""
     body = auth_client.get("/bids/compare/").text
 
     assert ANNOUNCE_LABEL in body

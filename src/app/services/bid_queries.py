@@ -309,28 +309,43 @@ def normalize_license_code(lic: str | None) -> str:
     return candidate if len(candidate) == 4 and candidate.isdigit() else ""
 
 
-# 4개 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업)의 확정 면허 코드 매핑입니다.
+# 가격 예측 모델이 학습·평가·승격하는 4개 업종(근로자파견사업, 경비업,
+# 건물위생관리업, 직업소개사업)의 확정 면허 코드 매핑입니다.
 # 라벨은 조달청 '업종 및 근거법규 내역'(UI-ADOBAA-001R) 공식 표기를 따릅니다.
 # 명칭 부분 문자열로 연결하지 않고 코드 묶음으로만 판정합니다. 7740 가축방역위생관리업은
 # 별개 업종이라 포함하지 않습니다.
-BID_INDUSTRY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+MODEL_INDUSTRY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("dispatch", "근로자파견사업", ("1172",)),
     ("security", "경비업", ("1164", "1167", "1165", "1168", "2775", "1166")),
     ("sanitation", "건물위생관리업", ("1162",)),
     ("job_placement", "직업소개사업", ("5603", "5604", "5601", "5602")),
 )
+MODEL_INDUSTRY_CODES: tuple[str, ...] = tuple(
+    code for _key, _label, codes in MODEL_INDUSTRY_GROUPS for code in codes
+)
+# 화면·통계·판정 대상은 시설관리(1260, 건물(시설)관리용역)까지 다섯 업종이고, 가격 모델
+# 모집단은 MODEL_INDUSTRY_GROUPS 4개 그대로여서 두 목록을 나눕니다.
+BID_INDUSTRY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    *MODEL_INDUSTRY_GROUPS,
+    ("facility", "시설관리", ("1260",)),
+)
 BID_INDUSTRY_CODES: tuple[str, ...] = tuple(
     code for _key, _label, codes in BID_INDUSTRY_GROUPS for code in codes
 )
 BID_INDUSTRY_CODE_SET = frozenset(BID_INDUSTRY_CODES)
-# 4개 업종을 모두 고르면 합집합 전체를 넘겨야 하므로 상한은 합집합 크기 이상입니다.
+# 대상 업종을 모두 고르면 합집합 전체를 넘겨야 하므로 상한은 합집합 크기 이상입니다.
 MAX_LICENSE_FILTER_CODES = max(10, len(BID_INDUSTRY_CODES))
 
 
-def industry_filter_codes(lic: str | None) -> list[str]:
-    """업종 선택값을 4개 업종 확정 코드 안으로 좁힌 목록으로 돌려줍니다.
+def industry_short_names() -> list[str]:
+    """화면 문구에 나열할 대상 업종의 짧은 이름입니다('…사업', '…업' 접미를 뗍니다)."""
+    return [label.removesuffix("사업").removesuffix("업") for _key, label, _ in BID_INDUSTRY_GROUPS]
 
-    선택이 없거나 모두 4개 업종 밖이면 4개 업종 전체를 돌려줍니다. 이 값이 목록
+
+def industry_filter_codes(lic: str | None) -> list[str]:
+    """업종 선택값을 대상 업종 확정 코드 안으로 좁힌 목록으로 돌려줍니다.
+
+    선택이 없거나 모두 대상 업종 밖이면 대상 업종 전체를 돌려줍니다. 이 값이 목록
     질의의 기본 조건이 되어, 업종 제한 행이 없는 공고는 목록에서 빠집니다.
     """
     selected = [code for code in normalize_license_codes(lic) if code in BID_INDUSTRY_CODE_SET]
@@ -407,14 +422,14 @@ def industry_code_match_clause(
     bid_ntce_no_column: Any = BidAnnouncement.bid_ntce_no,
     bid_ntce_ord_column: Any = BidAnnouncement.bid_ntce_ord,
 ) -> Any:
-    """4개 업종 코드가 붙은 공고인지 확인하는 EXISTS 절입니다.
+    """모델 대상 4개 업종 코드가 붙은 공고인지 확인하는 EXISTS 절입니다.
 
     RAG 낱말 규칙은 제목만 보므로, 코드가 붙은 복합 계약을 잡음으로 잘못 빼지
-    않도록 잡음 제외를 면제할 때 이 절을 씁니다. 업종 코드 정의는
-    BID_INDUSTRY_GROUPS 한 곳만 읽습니다.
+    않도록 잡음 제외를 면제할 때 이 절을 씁니다. 챗봇 검색 결과와 예비가격 수집
+    우선순위가 바뀌지 않게 MODEL_INDUSTRY_GROUPS 를 읽습니다.
     """
     return license_match_clause(
-        BID_INDUSTRY_CODES,
+        MODEL_INDUSTRY_CODES,
         bid_ntce_no_column=bid_ntce_no_column,
         bid_ntce_ord_column=bid_ntce_ord_column,
     )
@@ -1352,9 +1367,9 @@ def list_results(
     page: int = 1,
     lic: str | None = None,
 ) -> OffsetPage:
-    """낙찰 결과 목록을 4개 업종(근로자파견·경비·건물위생관리·직업소개) 제한 공고로 좁혀 돌려줍니다.
+    """낙찰 결과 목록을 대상 업종(파견·경비·위생관리·직업소개·시설관리) 제한 공고로 좁혀 돌려줍니다.
 
-    업종 선택 UI 는 아직 없으므로 `lic` 를 넘기지 않으면 4개 업종 전체가 기본 조건입니다.
+    업종 선택 UI 는 아직 없으므로 `lic` 를 넘기지 않으면 대상 업종 전체가 기본 조건입니다.
     공고 탐색과 달리 업종 제한 행이 없는 결과는 두 경로 모두에서 빠집니다.
     """
     region_code = normalize_region_code(region)

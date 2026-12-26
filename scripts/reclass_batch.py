@@ -100,7 +100,7 @@ SECONDS_PER_NOTICE_ESTIMATE = 2.31
 # R-25 5절 비용 산정: 파일당 스로틀 1.05초와 내려받기 0.88초를 더한 값입니다.
 SECONDS_PER_FILE_ESTIMATE = 1.93
 
-# 4개 업종(파견·경비·위생관리·유료직업소개) 적격심사 모집단 정의. 일일 판정
+# 대상 업종(파견·경비·위생관리·유료직업소개·시설관리) 적격심사 모집단 정의. 일일 판정
 # 고리와 신선도 리포트가 같은 정의를 읽도록 정본 코드(업종 코드·제목 라벨)를
 # 그대로 부릅니다. 정의를 바꾸려면 `.orca/evidence/core4_prev/coverage.py` 와
 # `docs/analysis/core4_textgap_20261215.md` 2장도 함께 고쳐야 합니다.
@@ -109,8 +109,8 @@ CORE4_ELIGIBLE_METHOD_NAME_KEYWORD = "적격심사"
 # 첨부 원문상 적격심사인 공고가 낙찰방법 코드만 다르게 올라오는 유형입니다.
 CORE4_EXTRA_METHOD_CODES: tuple[str, ...] = ("낙030022", "낙030004")
 CORE4_CANCELLED_KIND_NAME = "취소공고"
-# `src.rag.industry_terms.INDUSTRY_TERM_KEYWORDS` 의 다섯 라벨. 시설관리 라벨은
-# 4개 업종이 아니므로 뺍니다.
+# `src.rag.industry_terms.INDUSTRY_TERM_KEYWORDS` 의 다섯 라벨. 시설관리는 면허
+# 코드(1260)로만 고르고 공고명 낱말로는 고르지 않습니다.
 CORE4_TITLE_LABELS: tuple[str, ...] = ("청소", "경비", "파견", "직업소개", "위생")
 # 공고번호 IN 절 한 번에 넣을 값 수. MySQL max_allowed_packet 과 SQLite 변수
 # 상한을 모두 넘지 않게 둡니다.
@@ -1016,21 +1016,27 @@ def _max_orders(
     return {str(row["bid_ntce_no"]): str(row["max_ord"]) for row in rows}
 
 
-def _core4_license_code_pattern() -> re.Pattern[str]:
-    """면허제한 정보에서 4개 업종 코드를 찾는 정규식입니다.
+def _core4_license_code_pattern(
+    license_codes: Sequence[str] = BID_INDUSTRY_CODES,
+) -> re.Pattern[str]:
+    """면허제한 정보에서 대상 업종 코드를 찾는 정규식입니다.
 
     정본 측정(coverage.py)과 같은 `/코드 + 숫자 아님` 모양만 업종 코드로 봅니다.
     `11721` 같은 다른 코드가 `1172` 로 잘못 걸리지 않게 합니다.
     """
-    codes = "|".join(re.escape(code) for code in BID_INDUSTRY_CODES)
+    codes = "|".join(re.escape(code) for code in license_codes)
     return re.compile(rf"/({codes})([^0-9]|$)")
 
 
-def _core4_license_hit_bid_nos(session: Session, bid_nos: Sequence[str]) -> set[str]:
-    """면허제한정보에 4개 업종 코드가 적힌 공고번호를 고릅니다."""
+def _core4_license_hit_bid_nos(
+    session: Session,
+    bid_nos: Sequence[str],
+    license_codes: Sequence[str] = BID_INDUSTRY_CODES,
+) -> set[str]:
+    """면허제한정보에 대상 업종 코드가 적힌 공고번호를 고릅니다."""
     if not bid_nos:
         return set()
-    pattern = _core4_license_code_pattern()
+    pattern = _core4_license_code_pattern(license_codes)
     hits: set[str] = set()
     for start in range(0, len(bid_nos), CORE4_QUERY_BATCH):
         chunk = list(bid_nos[start : start + CORE4_QUERY_BATCH])
@@ -1159,6 +1165,7 @@ def _iter_core4_candidates(
     since: datetime,
     until: datetime | None = None,
     eligible: Callable[[Mapping[str, Any]], bool],
+    license_codes: Sequence[str] = BID_INDUSTRY_CODES,
 ) -> list[NoticeTarget]:
     sql = """
         SELECT id, bid_ntce_no, bid_ntce_ord, bid_ntce_nm, bid_ntce_dt, ntce_kind_nm, raw_data
@@ -1177,7 +1184,7 @@ def _iter_core4_candidates(
     by_bid: dict[str, list[Any]] = {}
     for row in rows:
         by_bid.setdefault(str(row["bid_ntce_no"]), []).append(row)
-    license_hits = _core4_license_hit_bid_nos(session, list(by_bid))
+    license_hits = _core4_license_hit_bid_nos(session, list(by_bid), license_codes)
     candidates: list[NoticeTarget] = []
     for bid_no, orders in by_bid.items():
         target = _core4_target_from_orders(
@@ -1200,8 +1207,11 @@ def iter_core4_candidates(
     *,
     since: datetime,
     until: datetime | None = None,
+    license_codes: Sequence[str] = BID_INDUSTRY_CODES,
 ) -> list[NoticeTarget]:
-    """4개 업종 적격심사 모집단의 최신 차수를 최근 공고부터 모읍니다.
+    """대상 업종 적격심사 모집단의 최신 차수를 최근 공고부터 모읍니다.
+
+    `license_codes` 를 좁히면 그 업종 코드(와 공고명 낱말)에 걸리는 공고만 모읍니다.
 
     모집단 정의(최신 차수, 취소 제외, `낙030001` 또는 낙찰방법명 적격심사, 업종
     코드·제목 라벨)는 `.orca/evidence/core4_prev/coverage.py` 와 같습니다. 다만
@@ -1216,6 +1226,7 @@ def iter_core4_candidates(
         since=since,
         until=until,
         eligible=_core4_eligible,
+        license_codes=license_codes,
     )
 
 

@@ -297,6 +297,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`exact_title_lexical_channel_survey_20260828.md`](exact_title_lexical_channel_survey_20260828.md) | active | 기타 | 2026-08-28 | - | - |
 | [`exists_plan_flip_investigation_20260920.md`](exists_plan_flip_investigation_20260920.md) | active | 기타 | 2026-09-20 | - | - |
 | [`external_report_audit_20260927.md`](external_report_audit_20260927.md) | active | 품질·CI | 2026-09-27 | - | - |
+| [`facility_industry_20261226.md`](facility_industry_20261226.md) | active | 기타 | 2026-12-26 | - | 시설관리(1260) 다섯 번째 대상 업종 추가, 정본 목록 소비처별 넓힘·유지 결정, 배포 후 스냅숏 재계산 |
 | [`fail_bid_collection_design_20261031.md`](fail_bid_collection_design_20261031.md) | active | 인프라·데이터 | 2026-10-31 | - | - |
 | [`fail_bid_t5_prestudy_20261104.md`](fail_bid_t5_prestudy_20261104.md) | active | 기타 | 2026-11-04 | - | - |
 | [`feat_review_repro_20261111.md`](feat_review_repro_20261111.md) | active | 품질·CI | 2026-11-11 | - | - |

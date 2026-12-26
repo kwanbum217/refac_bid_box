@@ -29,7 +29,7 @@ from sqlalchemy import and_, select
 
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
-from src.app.services.bid_queries import BID_INDUSTRY_GROUPS, license_match_clause
+from src.app.services.bid_queries import MODEL_INDUSTRY_GROUPS, license_match_clause
 from src.app.services.method_reclass_store import lookup_method_reclassifications
 from src.app.services.prediction_applicability import prediction_not_applicable
 from src.ml import promotion
@@ -102,10 +102,10 @@ def _exclude_not_applicable_samples(
 VALID_PREDICTION_RATE_MIN = DEFAULT_RATIO_MIN * 100.0
 VALID_PREDICTION_RATE_MAX = DEFAULT_RATIO_MAX * 100.0
 
-INDUSTRY_KEYS: tuple[str, ...] = tuple(key for key, _label, _codes in BID_INDUSTRY_GROUPS)
-INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in BID_INDUSTRY_GROUPS}
+INDUSTRY_KEYS: tuple[str, ...] = tuple(key for key, _label, _codes in MODEL_INDUSTRY_GROUPS)
+INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in MODEL_INDUSTRY_GROUPS}
 INDUSTRY_CODES_BY_KEY: dict[str, tuple[str, ...]] = {
-    key: tuple(codes) for key, _label, codes in BID_INDUSTRY_GROUPS
+    key: tuple(codes) for key, _label, codes in MODEL_INDUSTRY_GROUPS
 }
 
 ROLLED_BACK_RESULTS = frozenset({"rolled_back", "rollback_failed"})
@@ -206,7 +206,7 @@ def collect_recent_won_bids(
 ) -> list[dict[str, Any]]:
     """since(KST naive) 이후 개찰된 용역 낙찰 결과를 최신순으로 모읍니다.
 
-    용역 전체를 모으고 업종 판별은 저장소의 기존 공급원(BID_INDUSTRY_GROUPS)과
+    용역 전체를 모으고 업종 판별은 저장소의 기존 공급원(MODEL_INDUSTRY_GROUPS)과
     license_match_clause(EXISTS)를 그대로 재사용합니다. 상한을 넘으면 4개 업종
     표본은 모두 남기고 나머지를 고정 시드로 추립니다.
     """

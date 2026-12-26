@@ -1388,6 +1388,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/facility_industry_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/fail_bid_collection_design_20261031.md
   date: '2026-10-31'
   topic: 인프라·데이터
