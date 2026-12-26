@@ -2173,7 +2173,12 @@ def _local_split_citation_rule_key(
                 and _local_generic_rule_counts().get(citation.region_name, 0) != 1
             ):
                 continue
-            rule_id = registry.get((citation.region_name, citation.service_type))
+            service_type = citation.service_type
+            if service_type == "WASTE_HOUSEHOLD" and _TABLE_REF.search(tail) is None:
+                # 앞 조각이 별표 번호를 직접 적었으면, 뒤 조각의 실적 설명에 나온
+                # '생활폐기물' 보다 그 번호가 가리키는 세부유형을 따릅니다.
+                service_type = _single_annex_service_type(head) or service_type
+            rule_id = registry.get((citation.region_name, service_type))
             if rule_id is None:
                 # 별표가 자기 세부유형을 직접 밝힌 경우 그 표기를 씁니다. 문장 다른 곳의
                 # 상위 표기('생활폐기물')가 별표 유형을 덮어쓰지 않게 합니다.
