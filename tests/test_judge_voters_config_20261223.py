@@ -43,13 +43,29 @@ def test_replaced_voters_are_not_enabled() -> None:
     assert {"opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free"} <= models
 
 
+def test_reserve_voters_are_configured_in_measured_order() -> None:
+    payload = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    enabled = [item["model"] for item in payload.get("reserves", []) if item.get("enabled", True)]
+
+    assert enabled == [
+        "nvidia/nemotron-3.5-super-vl:free",
+        "prime-intellect/intellect-4:free",
+        "particle-ai/particle-1:free",
+    ]
+
+
 def test_vote_stage_timeout_covers_all_voters_in_sequence() -> None:
-    """투표자는 한 명씩 차례로 돌므로 단계 제한은 제한 시간의 합보다 길어야 합니다."""
+    """투표자는 한 명씩 차례로 돌므로 단계 제한은 예비까지 더한 합보다 길어야 합니다."""
     from scripts.judge_vote_dispatch import load_voter_config
 
     voters, default_timeout = load_voter_config(CONFIG_PATH)
     config = json.loads((ROOT / "config" / "judge_autopilot.json").read_text(encoding="utf-8"))
-    total = sum(voter.timeout_seconds or default_timeout for voter in voters)
+    payload = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    reserves = [item for item in payload.get("reserves", []) if item.get("enabled", True)]
+    assert reserves
+    total = sum(voter.timeout_seconds or default_timeout for voter in voters) + sum(
+        item.get("timeout_seconds", default_timeout) for item in reserves
+    )
 
     assert int(config["timeouts"].get("gold_vote", config["timeouts"]["command"])) > total
 
