@@ -32,11 +32,6 @@ POSITIVE_CASES = (
         "할 수 없습니다.",
     ),
     (
-        "unilateral_change",
-        "명시되지 아니한 사항이라도 ‘갑’이 원활한 관리운영을 위하여 필요하다고 인정하여 "  # noqa: RUF001 - 원문 표기
-        "지시하는 사항은 이의 없이 이행하여야 한다.",
-    ),
-    (
         "unilateral_termination",
         "“발주부서”의 사정으로 시설관리 업무를 계속 수행할 필요가 없게 된 경우에는 "
         "“발주부서”는 관계규정에 따라 계약을 해지할 수 있다.",
@@ -170,10 +165,6 @@ def test_opposite_meaning_is_ignored(clause: str, sentence: str) -> None:
 
 # 3차 보정(판정 기준 3판). 뜻 묶음마다 표본에 없는 표현과 반대 뜻 문장입니다.
 ROUND3_POSITIVES = (
-    (
-        "unilateral_change",
-        "기재되지 않은 일도 필요하다고 인정하여 지시하면 이유 없이 이행하여야 한다.",
-    ),
     ("unilateral_change", "수탁자는 추가 대가 없이 부대 업무를 수행하여야 한다."),
     ("unilateral_change", "누락된 작업도 감독관 지시로 수행하며 그 경비는 수급인이 부담한다."),
     ("unilateral_change", "휴일 근무를 부여할 수 있고 수탁자는 이를 따라야 한다."),
@@ -277,3 +268,44 @@ def test_rule_version_is_bumped() -> None:
     from src.app.services.copilot.risk_scan import RULE_VERSION
 
     assert RULE_VERSION == "v4"
+
+
+# 저장 공고 전수 비교에서 확인한 과업 일방 변경 오탐 유형입니다. 표본과 다른 표현도 함께 둡니다.
+CHANGE_FALSE_POSITIVES = (
+    "기재되지 않은 일도 필요하다고 인정하여 지시하면 이유 없이 이행하여야 한다.",
+    "명시되지 아니한 사항이라도 ‘갑’이 원활한 관리운영을 위하여 필요하다고 인정하여 "  # noqa: RUF001 - 원문 표기
+    "지시하는 사항은 이의 없이 이행하여야 한다.",
+    "시방서에 기재되지 않은 사항이라도 감독관이 필요하다고 판단하여 요구하는 업무는 "
+    "이유 없이 따라야 하며, 경미한 사항의 자재는 수급인이 부담한다.",
+    "사업물량은 발주처 사정에 따라 증감될 수 있으며 용역대가는 실제 처리한 물량으로 정산 처리한다.",
+    "발주기관의 사정으로 계약기간을 조정할 경우 계약상대자는 응하여야 하며 "
+    "대가는 해당 시점을 기준으로 정산한다.",
+    "발주기관의 필요에 따라 근무인원이 변경될 수 있으며 대가는 실제 근무일수에 따라 지급한다.",
+    "인쇄 원고 수록매체의 내용을 발주기관이 변경할 필요가 있을 경우에는 이를 변경할 수 있다.",
+    "납품 전 시안 결과 수정사항이 발생하면 발주기관의 요구를 수용하여야 한다.",
+    "위탁자가 추가 청소장비 투입을 요구하면 수탁자는 이를 수용하여야 한다.",
+    "판매점은 발주기관이 지정하며 필요에 따라 증감할 수 있다.",
+    "발주기관은 수급인이 제안한 작업 계획을 예산의 범위 안에서 조정할 수 있다.",
+)
+
+
+@pytest.mark.parametrize("sentence", CHANGE_FALSE_POSITIVES)
+def test_round4_change_false_positive_is_ignored(sentence: str) -> None:
+    assert "unilateral_change" not in _clauses(sentence)
+
+
+CHANGE_STILL_DETECTED = (
+    "발주기관의 사정에 따라 근무시간 및 근무인원을 조정할 수 있다.",
+    "발주기관의 사정에 의하여 계약기간을 조정할 수 있다.",
+    "명시되지 않은 사항이라도 발주기관이 필요하다고 인정하여 근무시간을 연장 지시하면 "
+    "이의 없이 이행하여야 한다.",
+    "발주기관의 사정에 따라 물량이 증감될 수 있으며 실제 처리한 물량으로 정산하되 "
+    "계약상대자는 이의를 제기할 수 없다.",
+    "발주기관은 필요하다고 인정하는 경우 인력과 장비를 추가 확보하도록 요구할 수 있으며 "
+    "계약상대자는 이에 따라야 한다.",
+)
+
+
+@pytest.mark.parametrize("sentence", CHANGE_STILL_DETECTED)
+def test_round4_real_change_is_still_detected(sentence: str) -> None:
+    assert "unilateral_change" in _clauses(sentence)

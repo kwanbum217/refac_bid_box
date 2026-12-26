@@ -972,7 +972,37 @@ def _is_client_termination(sentence: str) -> bool:
 _UNLISTED_DIRECTION = re.compile(
     r"(?:(?:명시|기재|표기)(?:되(?:지|어\s*있지)|하지)\s*(?:않|아니)|누락)[^.]*(?:지시|요청|요구|인정)"
 )
-_DIRECTION_BURDEN = re.compile(r"비용|대가|경비|이의|이유\s*없이|부담|무상|급여|해석|의견")
+# '이의 없이 이행'만으로는 부담이 아닙니다. 경미한 사항의 재료 부담도 통상 문구입니다.
+_DIRECTION_BURDEN = re.compile(r"비용|대가|경비|부담|무상|급여|해석|의견")
+_MINOR_BURDEN = re.compile(r"경미한[^.]{0,30}?부담")
+# 지시 문구에 인원·시간·기간·과업 범위 변경이 함께 적혀 있으면 일방 변경으로 봅니다.
+_STATED_SCOPE_CHANGE = re.compile(
+    r"(?:인원|인력|근무\s*시간|(?:계약|용역|과업)\s*기간|과업\s*(?:의\s*)?(?:범위|내용))"
+    r"[^.]{0,30}?(?:변경|조정|증감|연장|추가|감축|축소)"
+)
+# 실제 수량이나 변경 시점으로 대가를 정산한다고 같은 문장에 적은 물량·기간 변경입니다.
+_ACTUAL_SETTLEMENT = re.compile(
+    r"실(?:제)?\s*(?:(?:납품|처리|근무|투입|소요)(?:한|된)?\s*)?(?:수량|물량|일수|인원|실적|처리량|시간)"
+    r"[^.]{0,40}?(?:정산|지급)"
+    r"|(?:그|해당|변경)\s*시점(?:에서|으로|을\s*기준으로)?\s*정산|일할\s*(?:계산하여\s*)?정산"
+    r"|증감\s*(?:량|분)에\s*따라[^.]{0,30}?(?:정산|계약금액을\s*변경)"
+)
+_SETTLEMENT_BURDEN = re.compile(r"이의|추가\s*(?:비용|대가)\s*없|감액\s*(?:을\s*)?(?:요구|요청)")
+# 바뀌는 대상이 산출물 내용, 검수 반영, 장비·물품, 판매소처럼 계약 범위 밖인 문구입니다.
+_NON_SCOPE_OBJECT = re.compile(
+    r"수록\s*매체|(?:검수|검사|감수|교정|시안)\s*(?:결과)?[^.]{0,10}?(?:변경|수정|보완)\s*사항"
+    r"|(?:장비|자재|기자재|물품|소모품|비품|피복)[^.]{0,40}?(?:투입|요구)"
+    r"|(?:판매소|판매점|대리점|가맹점|지정\s*업소)[^.]{0,30}?(?:지정|증감)"
+)
+_CONTRACT_SCOPE_TARGET = re.compile(
+    r"인원|인력|근로자|(?:근무|작업)\s*(?:시간|형태|장소)|(?:계약|용역|과업)\s*기간"
+    r"|계약\s*(?:금액|단가)|과업\s*(?:의\s*)?(?:범위|내용|물량)"
+)
+# 업체가 낸 공정·계획을 예산 범위 안에서 손보는 것은 추가 부담이 없는 조정입니다.
+_SUBMITTED_PLAN_ADJUSTMENT = re.compile(
+    r"(?:제출|제안|작성)한[^.]{0,30}?(?:공정|계획|일정)[^.]{0,30}?예산의?\s*범위\s*(?:내|안)에서"
+    r"[^.]{0,10}?(?:조정|변경)"
+)
 # 이견이 남으면 발주 쪽 의견·해석이 이깁니다.
 _CLIENT_PREVAILS = re.compile(
     r"(?:명시|기재)(?:되(?:지|어\s*있지)|하지)\s*(?:않|아니)[^.]{0,80}?이견[^.]{0,60}?의견(?:에|을|를)?\s*따(?:라|른|름)"
@@ -1023,7 +1053,17 @@ def _is_excluded_change(sentence: str) -> bool:
         return False
     if _PAID_SCALE_CHANGE.search(plain) and not re.search(r"이의|추가\s*비용\s*없", plain):
         return True
-    return bool(_UNLISTED_DIRECTION.search(plain) and not _DIRECTION_BURDEN.search(plain))
+    if _ACTUAL_SETTLEMENT.search(plain) and not _SETTLEMENT_BURDEN.search(plain):
+        return True
+    if _NON_SCOPE_OBJECT.search(plain) and not _CONTRACT_SCOPE_TARGET.search(plain):
+        return True
+    if _SUBMITTED_PLAN_ADJUSTMENT.search(plain) and "이의" not in plain:
+        return True
+    return bool(
+        _UNLISTED_DIRECTION.search(plain)
+        and not _STATED_SCOPE_CHANGE.search(plain)
+        and not _DIRECTION_BURDEN.search(_MINOR_BURDEN.sub(" ", plain))
+    )
 
 
 def _is_client_change(sentence: str) -> bool:
