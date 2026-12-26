@@ -60,10 +60,11 @@ class TestStaffReplacementV4:
                 "caution",
             ),
             ("인력 교체 요구에 대하여 상당한 이유가 없는 한 이에 응하여야 한다.", "info"),
-            ("결원 발생 시 지체 없이 대체인력을 투입하여야 한다.", "caution"),
+            # 2026-12-26 판정 기준: 결원 충원과 대체 투입은 교체 요구가 아닙니다.
+            ("결원 발생 시 지체 없이 대체인력을 투입하여야 한다.", None),
             (
                 "용역업체는 본 용역 투입 인원에 대하여 결원 발생 시 지시에 따라 즉시 충원하여야 한다.",
-                "caution",
+                None,
             ),
             (
                 "발주기관이 관리책임자를 부적격 이유로 변경을 요구할 때에는 용역업체는 즉각 상응하는 조치를 하여야 한다.",
@@ -239,3 +240,14 @@ class TestUnilateralTerminationExtraCompensationV4:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_plain_vacancy_refill_duty_is_not_staff_replacement(industry_flag):
+    """교체·지시 없이 결원 충원만 정한 문장은 교체 강제가 아닙니다(2026-12-26)."""
+    industry_flag(True)
+    findings = _scan(
+        _units(
+            "계약상대자는 근무 인원에 대하여 결원이 발생하였을 때에는 5일 이내에 충원하여야 한다."
+        )
+    )
+    assert "staff_replacement" not in {finding.clause for finding in findings}

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.app.core.config import settings
 from src.app.services.copilot.risk_scan import (
     EXTRA_COMPENSATION,
     LIABILITY_SHIFT,
@@ -219,3 +220,17 @@ def test_period_ignores_sanction_table_count_columns(industry_flag) -> None:
     )
 
     assert [finding for finding in found if finding.value is not None] == []
+
+
+def test_faultless_accident_duty_is_liability_shift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """'모든 안전사고에 대하여 책임'은 귀책을 묻지 않는 책임 전가입니다(2026-12-26)."""
+    monkeypatch.setattr(settings, "COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED", True)
+    units = [
+        TextUnit(
+            unit_type="paragraph",
+            index=0,
+            text="계약상대자는 작업 중 발생하는 모든 안전사고에 대하여 책임을 져야 한다.",
+        )
+    ]
+    found = scan_risks(units, contract_kind="service", contract_scope="local")
+    assert LIABILITY_SHIFT in {finding.clause for finding in found}

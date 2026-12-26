@@ -37,10 +37,15 @@ BASE_CLAUSES = {
 
 # R4 인력 교체 게이트 확장 대상 문장입니다.
 STAFF_GATE_CASES = (
-    "결원 발생 시 지체 없이 대체인력을 투입하여야 한다.",
-    "용역업체는 본 용역 투입 인원에 대하여 결원 발생 시 지시에 따라 즉시 충원하여야 한다.",
     "발주기관이 관리책임자를 부적격 이유로 변경을 요구할 때에는 용역업체는 즉각 상응하는 조치를 하여야 한다.",
     "계약상대자의 시공관리책임자, 감리원 등 작업관련 관계자의 교체를 요구할 수 있다.",
+)
+
+# 정본 docs/design/copilot_risk_industry_gold_prompt_20261203.md 5.1: 인력 교체 조항은
+# 발주기관이 교체를 요구할 때 응할 의무입니다. 교체 요구가 없는 결원 충원은 아닙니다.
+VACANCY_REFILL_CASES = (
+    "결원 발생 시 지체 없이 대체인력을 투입하여야 한다.",
+    "용역업체는 본 용역 투입 인원에 대하여 결원 발생 시 지시에 따라 즉시 충원하여야 한다.",
 )
 
 # R1~R7 적용 뒤에도 잡히면 안 되는 정상 문장 15개입니다.
@@ -190,6 +195,16 @@ def test_staff_replacement_gate_expansion(industry_flag, sentence: str) -> None:
     ]
 
     assert len(matched) == 1, [finding.clause for finding in _industry(_scan(_units(sentence)))]
+
+
+@pytest.mark.parametrize("sentence", VACANCY_REFILL_CASES)
+def test_vacancy_refill_is_not_staff_replacement(industry_flag, sentence: str) -> None:
+    """정본 5.1. 결원 충원·대체 투입은 인력 교체로 보지 않습니다."""
+    industry_flag(True)
+
+    clauses = [finding.clause for finding in _industry(_scan(_units(sentence)))]
+
+    assert "staff_replacement" not in clauses
 
 
 def test_substitute_holiday_is_not_staff_replacement(industry_flag) -> None:
