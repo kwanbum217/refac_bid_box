@@ -33,6 +33,9 @@ refac_bid_box에서 사용하는 모든 환경변수의 **단일 명세**입니�
 | `COPILOT_RISK_INDUSTRY_CLAUSES_ENABLED` | 아니오 | `false` | 서비스 4개 업종(파견·경비·위생관리·유료직업소개) 과업지시서의 불리한 조항 5개(인력 교체, 일방 해지, 대가 삭감, 책임 전가, 추가 변상)를 독소조항 스캐너 결과와 02 카드에 노출할지 여부. 정답 세트 채점 전까지 기본값은 `false` 이며, 꺼져 있으면 기존 5개 조항 결과만 나옵니다 |
 | `MANUAL_EVAL_RECLASS_PIN_ENABLED` | 아니오 | `false` | 낙찰방법명이 '적격심사제-관리규정외 수기심사'(낙030001)인 용역 공고를, 첨부 판정이 qualification 과 함께 찾은 등록 규칙 키로 계산할지 여부. 기본값은 꺼짐이며, 꺼져 있으면 기존처럼 MANUAL_EVALUATION 으로 차단합니다. 켜져 있어도 규칙 키가 없거나 등록 규칙으로 해석되지 않거나 인용 별표의 추정가격 띠가 DB 값과 어긋나면 차단을 그대로 유지합니다. |
 | `COPILOT_RISK_INDUSTRY_CLAUSES_VISIBLE` | 아니오 | `unilateral_termination,extra_compensation` | 업종 조항을 켰을 때 02 카드에 노출할 조항(쉼표 구분). 2026-12-04 사용자 검수 정답 세트에서 정밀도 0.95·재현율 0.85 를 넘은 일방 해지·추가 변상만 기본값이다. 나머지(인력 교체 정밀도 0.85, 대가 삭감 0.78, 책임 전가 재현율 0.20)는 스캔·저장하되 화면에서 숨긴다 |
+| `COPILOT_RISK_PREANALYZE_ENABLED` | 아니오 | `true` | 입찰 중인 대상 업종 공고의 독소조항을 미리 분석하는 정기 작업(08:40, 13:40) 실행 여부 |
+| `COPILOT_RISK_PREANALYZE_LIMIT` | 아니오 | `60` | 사전 분석 정기 작업 1회에 처리하는 공고 수 상한. 남은 공고는 다음 실행이 이어 갑니다 |
+| `COPILOT_RISK_PREANALYZE_INTERVAL_SECONDS` | 아니오 | `5.0` | 사전 분석에서 공고 사이에 두는 대기 시간(초) |
 | `CORS_ALLOWED_ORIGINS` | 운영·스테이징은 **예** | - | 자격증명 요청을 허용할 오리진 목록. 콤마 구분, 스킴 포함 |
 | `CORS_DEV_ALLOW_ALL` | 아니오 | `false` | `development` 에서만 임의 오리진 허용 여부. `staging`·`production` 에서는 효력이 없고 `CORS_ALLOWED_ORIGINS` 명시가 필수입니다 |
 | `TRUSTED_PROXY_IPS` | 운영 **예** | - | `X-Forwarded-For` 를 신뢰할 리버스 프록시 IP 또는 CIDR 목록 (콤마 구분). 비면 TCP 피어 주소를 클라이언트 IP 로 씁니다. 운영 compose 는 필수로 요구하며 `egress` 고정 서브넷 `172.30.0.0/24` 를 넣습니다 |
