@@ -41,6 +41,11 @@ def test_budget_confirmation_notice_is_not_unilateral_change(text, monkeypatch) 
         "예산 확정 이후에도 발주처의 사정에 따라 과업 범위를 변경할 수 있으며 "
         "계약상대자는 이의를 제기할 수 없다.",
         "발주처의 사정에 따라 근무시간은 변경될 수 있음.",
+        "확정예산 범위 내에서 계약금액을 조정할 수 있으며, 발주처의 형편에 따라 물량을 증감할 수 "
+        "있고 이의를 제기할 수 없다.",
+        "확정예산 범위 내 계약금액 조정 가능하며, 추가 비용 없이 추가 업무를 수행하여야 한다.",
+        "예산 확정 후 계약금액을 조정할 수 있으며, 명시되지 아니한 사항에 대하여 이견이 있는 경우 "
+        "발주기관의 의견에 따른다.",
     ],
 )
 def test_other_change_causes_are_still_reported(text, monkeypatch) -> None:
