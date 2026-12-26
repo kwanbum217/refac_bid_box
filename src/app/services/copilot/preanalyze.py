@@ -94,9 +94,11 @@ def find_targets(
     targets: list[PreanalyzeTarget] = []
     for deadline, notice_no, notice_ord in _open_deadlines(session, now or datetime.now(SEOUL_TZ)):
         stored = has_stored_attachments(session, notice_no, notice_ord)
-        reanalyze = stored and has_legacy_only_findings(session, notice_no, notice_ord)
-        if stored and not reanalyze:
+        # 첨부가 있는데 현재 버전 결과가 없으면 내려받기 없이 다시 분석합니다.
+        # 또 0건이면 작업 함수의 억제 표시가 반복을 막습니다.
+        if stored and any(load_findings(session, [(notice_no, notice_ord)]).values()):
             continue
+        reanalyze = stored
         if redis_client is not None and (
             redis_client.get(trigger.failed_key(notice_no, notice_ord))
             or redis_client.get(trigger.lock_key(notice_no, notice_ord))
@@ -190,9 +192,11 @@ async def run_preanalyze(
 def request_on_report_view(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
     """보고서를 연 미분석 공고의 분석을 예약합니다. 실패는 보고서에 영향을 주지 않습니다."""
     try:
-        if any(
-            load_findings(session, [(bid_ntce_no, bid_ntce_ord)]).values()
-        ) or has_stored_attachments(session, bid_ntce_no, bid_ntce_ord):
+        if any(load_findings(session, [(bid_ntce_no, bid_ntce_ord)]).values()):
+            return None
+        if has_stored_attachments(
+            session, bid_ntce_no, bid_ntce_ord
+        ) and not has_legacy_only_findings(session, bid_ntce_no, bid_ntce_ord):
             return None
         return trigger.request_collection(
             session,

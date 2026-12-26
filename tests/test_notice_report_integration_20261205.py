@@ -352,6 +352,56 @@ def test_report_page_requests_analysis_for_unanalyzed_notice(
     assert queued == [(bid.bid_ntce_no, bid.bid_ntce_ord)]
 
 
+def test_report_page_requests_reanalysis_for_legacy_only_findings(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.app.models.attachments import BidAttachmentFile, BidRiskFinding
+    from src.app.services.copilot import collect_trigger as trigger
+
+    reanalyzed: list[str] = []
+
+    def _reanalyze(number: str, order: str) -> bool:
+        reanalyzed.append(number)
+        return True
+
+    def _seed_legacy(db: Any) -> Any:
+        bid = seed(db)
+        db.add(
+            BidAttachmentFile(
+                bid_ntce_no=bid.bid_ntce_no,
+                bid_ntce_ord=bid.bid_ntce_ord,
+                seq=1,
+                file_name="a.hwp",
+                ext="hwp",
+                size=1,
+                sha256="0" * 64,
+                status="stored",
+            )
+        )
+        db.add(
+            BidRiskFinding(
+                bid_ntce_no=bid.bid_ntce_no,
+                bid_ntce_ord=bid.bid_ntce_ord,
+                clause="delay_penalty",
+                value="1",
+                level="info",
+                method="rule",
+                rule_version="v0",
+            )
+        )
+        db.commit()
+        return bid
+
+    seed = _seed_notice
+    monkeypatch.setitem(globals(), "_seed_notice", _seed_legacy)
+    monkeypatch.setattr(trigger, "_enqueue_reanalyze_job", _reanalyze)
+
+    bid, response = _open_report(isolated_db, monkeypatch, enqueue=lambda *_: True)
+
+    assert response.status_code == 200
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
 def test_report_page_survives_analysis_request_failure(
     isolated_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:

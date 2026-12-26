@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import sessionmaker
 
-from src.app.models.attachments import BidAttachmentFile
+from src.app.models.attachments import BidAttachmentFile, BidRiskFinding
 from src.app.models.bids import BidAnnouncement
 from src.app.services.copilot import collect_trigger as trigger
 from src.app.services.copilot.qualification import SEOUL_TZ
@@ -51,6 +51,37 @@ def _seed(db: Any, number: str, *, closes_in_hours: int) -> None:
             bid_ntce_dt=datetime(2026, 12, 20, 9, 0),
             bid_clse_dt=NOW.replace(tzinfo=None) + timedelta(hours=closes_in_hours),
             raw_data={"sucsfbidMthdCd": "낙030001"},
+        )
+    )
+    db.commit()
+
+
+def _attach(db: Any, number: str, *, status: str = "stored") -> None:
+    db.add(
+        BidAttachmentFile(
+            bid_ntce_no=number,
+            bid_ntce_ord="000",
+            seq=1,
+            file_name="a.hwp",
+            ext="hwp",
+            size=1,
+            sha256="0" * 64,
+            status=status,
+        )
+    )
+    db.commit()
+
+
+def _finding(db: Any, number: str, *, rule_version: str) -> None:
+    db.add(
+        BidRiskFinding(
+            bid_ntce_no=number,
+            bid_ntce_ord="000",
+            clause="delay_penalty",
+            value="1",
+            level="info",
+            method="rule",
+            rule_version=rule_version,
         )
     )
     db.commit()
@@ -100,20 +131,11 @@ def test_open_unanalyzed_notices_run_in_deadline_order_up_to_limit(isolated_db) 
 def test_closed_analyzed_suppressed_and_failed_notices_are_skipped(isolated_db) -> None:
     for number in ("CLOSED", "STORED", "SUPPRESSED", "ALLFAIL", "LOCKED", "OPEN"):
         _seed(isolated_db, number, closes_in_hours=-1 if number == "CLOSED" else 10)
-    for number, status in (("STORED", "stored"), ("ALLFAIL", "failed")):
-        isolated_db.add(
-            BidAttachmentFile(
-                bid_ntce_no=number,
-                bid_ntce_ord="000",
-                seq=1,
-                file_name="a.hwp",
-                ext="hwp",
-                size=1,
-                sha256="0" * 64,
-                status=status,
-            )
-        )
-    isolated_db.commit()
+    from src.app.services.copilot.risk_scan import RULE_VERSION
+
+    _attach(isolated_db, "STORED")
+    _attach(isolated_db, "ALLFAIL", status="failed")
+    _finding(isolated_db, "STORED", rule_version=RULE_VERSION)
     redis = FakeRedis()
     redis.data[trigger.failed_key("SUPPRESSED", "000")] = "1"
     redis.data[trigger.lock_key("LOCKED", "000")] = "1"
@@ -122,6 +144,55 @@ def test_closed_analyzed_suppressed_and_failed_notices_are_skipped(isolated_db) 
 
     assert called == ["OPEN"]
     assert summary["targets"] == 1
+
+
+def test_stored_notice_without_findings_is_reanalyzed_once_then_suppressed(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.app.services.copilot.preanalyze import run_preanalyze
+    from src.tasks import scheduled_tasks
+
+    class AsyncRedis:
+        def __init__(self, sync: FakeRedis) -> None:
+            self.sync = sync
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            self.sync.set(key, value, ex=ex)
+
+        async def delete(self, key: str) -> None:
+            self.sync.delete(key)
+
+    _seed(isolated_db, "NOFINDING", closes_in_hours=10)
+    _attach(isolated_db, "NOFINDING")
+    factory = sessionmaker(bind=isolated_db.get_bind())
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", factory)
+    redis = FakeRedis()
+    downloads: list[str] = []
+
+    async def _collect(ctx: dict[str, Any], number: str, order: str) -> dict[str, Any]:
+        downloads.append(number)
+        return {"status": "success", "stored": 1}
+
+    def _once() -> Any:
+        return asyncio.run(
+            run_preanalyze(
+                {"redis": AsyncRedis(redis)},
+                now=NOW,
+                limit=10,
+                session_factory=factory,
+                redis_client=redis,
+                interval_seconds=0,
+                collect=_collect,
+                reanalyze=scheduled_tasks.analyze_stored_notice,
+            )
+        )
+
+    first, second = _once(), _once()
+
+    assert downloads == []
+    assert first["targets"] == 1
+    assert trigger.failed_key("NOFINDING", "000") in redis.data
+    assert second["targets"] == 0
 
 
 def test_one_failure_does_not_stop_the_rest_and_counts_are_recorded(isolated_db) -> None:
