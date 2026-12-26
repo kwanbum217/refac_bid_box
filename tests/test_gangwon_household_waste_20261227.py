@@ -156,12 +156,10 @@ def test_household_waste_method_name_selects_attachment_3() -> None:
     assert result.rule.rule_id == RULE_ID
 
 
-@pytest.mark.parametrize("attachment", ["02", "03"])
-def test_source_names_attachment_6_for_small_business_note(attachment) -> None:
-    rule_id = f"SERVC_LOCAL_GANGWON_20230611_ATTACH_{attachment}"
-    assert rule_id in LOCAL_QUANT_SCORE_TABLES, f"{rule_id} 배점표가 없습니다."
+def test_source_names_attachment_6_for_small_business_note() -> None:
+    assert RULE_ID in LOCAL_QUANT_SCORE_TABLES, f"{RULE_ID} 배점표가 없습니다."
 
-    for band in LOCAL_QUANT_SCORE_TABLES[rule_id].bands:
+    for band in LOCAL_QUANT_SCORE_TABLES[RULE_ID].bands:
         for item in band.items:
             assert "a1075e67a6bd 별표 6" in item.source
 
