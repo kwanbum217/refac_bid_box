@@ -377,7 +377,16 @@ def test_repeated_merge_failure_always_notifies(tmp_path, clean_env, monkeypatch
     )
 
     first, exit1 = _run(clean_env, repo, db_path, "--notify", "term_coord", "--once")
-    second, exit2 = _run(clean_env, repo, db_path, "--notify", "term_coord", "--once")
+    second, exit2 = _run(
+        clean_env,
+        repo,
+        db_path,
+        "--notify",
+        "term_coord",
+        "--once",
+        "--retry-branch",
+        "kwanbum217/auto-fail-merge",
+    )
 
     assert exit1 == 1
     assert exit2 == 1
