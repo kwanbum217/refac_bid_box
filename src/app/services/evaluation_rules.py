@@ -142,6 +142,7 @@ from src.app.services.evaluation_unit_price import (
     UNIT_PRICE_UNRESOLVED_MESSAGE,
     UnitPriceBand,
     settle_unit_price,
+    stated_price_range,
     unit_price_band,
     unit_price_of,
 )
@@ -5690,6 +5691,35 @@ def _settle_rule_unit_price(
     )
 
 
+PINNED_LWLT_CONFLICT_MESSAGE = (
+    "첨부 문구가 지목한 별표의 하한율과 공고 낙찰하한율이 달라 세부기준을 "
+    "자동으로 고르지 않습니다. 상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
+)
+
+
+def _every_total_conflicts_lwlt(
+    rule: EvaluationRule,
+    sucsfbid_lwlt_rate: Decimal | str | float | None,
+    announced: date | datetime | str | None,
+    quote: str | None,
+) -> bool:
+    """원문이 지목한 구간의 어느 총액을 넣어도 하한율 대조에서 막히는지 확인합니다."""
+    bands = (
+        _price_bands_for_announcement(rule, _announcement_year(announced))
+        if rule.price_bands
+        else ()
+    )
+    lower, upper = stated_price_range(quote) or (Decimal("0"), None)
+    totals = [lower or UNIT_PRICE_CEILING] + [
+        band.upper_bound
+        for band in bands
+        if band.upper_bound is not None
+        and lower < band.upper_bound
+        and (upper is None or band.upper_bound < upper)
+    ]
+    return all(_pinned_rule_lwlt_conflict(rule, sucsfbid_lwlt_rate, total) for total in totals)
+
+
 def resolve_evaluation_rule(
     category: str | None,
     prearng_prce_dcsn_mthd_nm: str | None,
@@ -6729,7 +6759,14 @@ def resolve_evaluation_rule(
                 ),
                 warnings=list(result.warnings),
             )
-        elif unit_price_unresolved:
+        elif unit_price_unresolved and not (
+            _every_total_conflicts_lwlt(
+                reclass_pinned_rule, sucsfbid_lwlt_rate, announced, method_reclass_quote
+            )
+            and not _reclass_lwlt_conflict_original_evidence(
+                method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
+            )
+        ):
             # 단가만으로는 구간을 정할 수 없으면 가장 낮은 구간으로 계산하지 않습니다.
             result = RuleResolutionResult(
                 is_blocked=True,
@@ -6751,7 +6788,7 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
-        elif (
+        elif unit_price_unresolved or (
             lwlt_check_active
             and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
             and not _reclass_lwlt_conflict_original_evidence(
@@ -6764,10 +6801,7 @@ def resolve_evaluation_rule(
             result = RuleResolutionResult(
                 is_blocked=True,
                 block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
-                block_reason_message=(
-                    "첨부 문구가 지목한 별표의 하한율과 공고 낙찰하한율이 달라 세부기준을 "
-                    "자동으로 고르지 않습니다. 상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
-                ),
+                block_reason_message=PINNED_LWLT_CONFLICT_MESSAGE,
                 warnings=list(result.warnings),
             )
             scope_stage = None

@@ -216,7 +216,10 @@ from src.app.services.evaluation_scoring import (
     invert_lowest_bid_rate,
     resolve_price_compensation,
 )
-from src.app.services.evaluation_unit_price import UNIT_PRICE_CEILING
+from src.app.services.evaluation_unit_price import (
+    UNIT_PRICE_CEILING,
+    UNIT_PRICE_UNRESOLVED_MESSAGE,
+)
 from src.app.services.floor_miss_risk import build_floor_miss_risk
 from src.app.services.home_summary import load_serving_accuracy
 from src.app.services.method_reclass_store import (
@@ -2345,6 +2348,13 @@ def _resolve_evaluation_inputs(
         elif rule_result.block_reason_code == BLOCK_CODE_MANUAL_EVALUATION:
             manual_rule = _manual_user_input_rule(qualification)
             if manual_rule is None:
+                if rule_result.block_reason_message == UNIT_PRICE_UNRESOLVED_MESSAGE:
+                    return _blocked_inputs(
+                        "rule",
+                        BLOCK_CODE_MANUAL_EVALUATION,
+                        UNIT_PRICE_UNRESOLVED_MESSAGE,
+                        rule_result,
+                    )
                 labels = ", ".join(_manual_missing_labels(qualification))
                 return _blocked_inputs(
                     "rule",
