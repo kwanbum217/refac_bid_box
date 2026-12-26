@@ -5,8 +5,8 @@
 이어지는 구간에 반복합니다.
 
 원문이 정하지 않았거나 입력으로 받지 않는 값은 계산하지 않고 항목 안내에 적습니다.
-결격사유 감점은 입력 항목이 아닙니다. 세종 생활폐기물(별표 4의2)은 원문 가격 배점이 추정가격
-40억원을 경계로 갈려 5억원을 경계로 둔 가격 규칙과 달라 등록하지 않습니다.
+결격사유 감점은 입력 항목이 아닙니다. 세종 생활폐기물(별표 4의2)은 원문과 가격 규칙이 모두
+추정가격 40억원을 경계로 하므로 40억원 미만·이상의 두 구간만 둡니다.
 
 대구(별표 4)는 원문이 "지역제한 금액" 이상·미만으로 나누고 그 금액을 정의하지 않습니다. 가격
 규칙과 같이 5억원을 경계로 계산하며 항목 안내에 이를 적습니다.
@@ -14,13 +14,17 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from src.app.services.evaluation_rules import (
+    LOCAL_BAND_KEYS,
     LOCAL_GRADE_B,
     LOCAL_GRADE_BB,
     LOCAL_GRADE_CCC,
     LOCAL_GRADE_UPPER_A,
     LOCAL_LOWEST_GRADE_LABEL,
     LOCAL_NO_GRADE_LABEL,
+    QUANT_ITEM_LABOR_PLAN,
     QUANT_ITEM_MANAGEMENT,
     QUANT_ITEM_PERFORMANCE,
     QUANT_ITEM_PRICE,
@@ -33,6 +37,7 @@ from src.app.services.evaluation_rules import (
     QUANT_LIMIT_KIND_SCORE,
     LocalCreditGrade,
     LocalQuantScoreTable,
+    QuantScoreBand,
     QuantScoreItem,
     local_credit_grade,
     local_quant_bands,
@@ -48,6 +53,10 @@ _SRC_GANGWON = f"{_SRC_DIR}/gwd/37662723039f 별표 2, 3add1ab2e30f 별표 4 (�
 _SRC_JEONBUK = f"{_SRC_DIR}/jeonbuk/0238c8e43939 별표 3·4 (예규 제2024-10호)"
 _SRC_SEJONG = (
     f"{_SRC_DIR}/sejong/4e5dbb7cfbd2 별표 4, 1f26b28b4932 별표 2, 312733bfaf42 별표 6, "
+    "41f747eeda59 별표 7"
+)
+_SRC_SEJONG_HOUSEHOLD = (
+    f"{_SRC_DIR}/sejong/c56401ffa014 별표 4의2, 1f26b28b4932 별표 2, 312733bfaf42 별표 6, "
     "41f747eeda59 별표 7"
 )
 _SRC_ULSAN = f"{_SRC_DIR}/ulsan/0a4c5d79ff9d 별표 2·3·5 (공고 제2022-1100호)"
@@ -355,6 +364,141 @@ _SEJONG = _table(
 )
 
 
+_SEJONG_HOUSEHOLD_BOUNDARY = Decimal("4000000000")
+_SEJONG_HOUSEHOLD_LABOR_NOTE = (
+    "근로조건 이행확약서를 제출하면 5점, 제출하지 않으면 0점입니다. 청소용역은 고용승계 확약서도 "
+    "포함합니다."
+)
+
+
+def _sejong_household_band(
+    *,
+    band_key: str,
+    label: str,
+    upper: Decimal | None,
+    performance: str,
+    performance_steps: str,
+    management: str,
+    management_note: str,
+    price: str,
+) -> QuantScoreBand:
+    source = _SRC_SEJONG_HOUSEHOLD
+    items = (
+        local_quant_item(
+            QUANT_ITEM_PERFORMANCE,
+            "이행실적",
+            performance,
+            kind=QUANT_LIMIT_KIND_SCORE,
+            source=source,
+            note=(
+                f"기준규모 대비 실적 70%/40%/10% 이상: {performance_steps}점. 10% 미만의 점수는 "
+                "원문에 없어 공고를 확인해 입력하십시오."
+            ),
+        ),
+        local_quant_item(
+            QUANT_ITEM_MANAGEMENT,
+            "경영상태(신용평가등급)",
+            management,
+            kind=QUANT_LIMIT_KIND_CREDIT_GRADE,
+            source=source,
+            limit_min=None,
+            note=management_note,
+        ),
+        local_quant_item(
+            QUANT_ITEM_REGION,
+            "지역업체 참여도",
+            "3",
+            kind=QUANT_LIMIT_KIND_SCORE,
+            source=source,
+            section="지역업체 참여도",
+            note=_SEJONG_REGION_NOTE,
+        ),
+        local_quant_item(
+            QUANT_ITEM_REPUTATION,
+            "신인도",
+            "5.25",
+            kind=QUANT_LIMIT_KIND_REPUTATION,
+            source=source,
+            limit_min="-5",
+            note=_REPUTATION_NOTE,
+        ),
+        local_quant_item(
+            QUANT_ITEM_LABOR_PLAN,
+            "근로조건 이행계획의 적정성",
+            "5",
+            kind=QUANT_LIMIT_KIND_SCORE,
+            source=source,
+            section="근로조건 이행계획의 적정성",
+            note=_SEJONG_HOUSEHOLD_LABOR_NOTE,
+        ),
+        local_quant_item(
+            QUANT_ITEM_PRICE,
+            "입찰가격",
+            price,
+            kind=QUANT_LIMIT_KIND_PRICE,
+            source=source,
+            section="입찰가격",
+            limit_min=None,
+        ),
+    )
+    return QuantScoreBand(
+        band_key=band_key,
+        band_label=label,
+        items=items,
+        total_limit=Decimal("100"),
+        upper_bound=upper,
+    )
+
+
+# 등급 점수는 구간 키(LOCAL_BAND_KEYS)의 순번으로 찾으므로 40억원 미만은 첫 키를, 이상은
+# 마지막 키를 쓰고 점수열도 같은 순번에 둡니다(40억원 미만 12점, 이상 15점 배점).
+_SEJONG_HOUSEHOLD = LocalQuantScoreTable(
+    attachment="별표 4의2",
+    table_name="세종특별자치시 생활폐기물처리용역 적격심사",
+    source=_SRC_SEJONG_HOUSEHOLD,
+    bands=(
+        _sejong_household_band(
+            band_key=LOCAL_BAND_KEYS[0],
+            label="추정가격 40억원 미만",
+            upper=_SEJONG_HOUSEHOLD_BOUNDARY,
+            performance="10",
+            performance_steps="10/9/8",
+            management="12",
+            management_note=_SEJONG_SMALL_NOTE,
+            price="70",
+        ),
+        _sejong_household_band(
+            band_key=LOCAL_BAND_KEYS[-1],
+            label="추정가격 40억원 이상",
+            upper=None,
+            performance="17",
+            performance_steps="17/15/13",
+            management="15",
+            management_note=_RATIO_NOTE,
+            price="60",
+        ),
+    ),
+    is_institution=True,
+    grades=_grades(
+        _NOTCH_GROUPS,
+        tuple(
+            (under, under, over, over)
+            for under, over in (
+                ("12", "15"),
+                ("11.9", "14.9"),
+                ("11.8", "14.8"),
+                ("11.7", "14.7"),
+                ("11.6", "14.6"),
+                ("11.5", "14.5"),
+                ("11.4", "14.4"),
+                ("11", "12"),
+            )
+        ),
+    ),
+    region_auto=False,
+)
+
+
 _DAEGU_BOUNDARY_NOTE = (
     "원문은 지역제한 금액 이상·미만으로 나누며 여기서는 5억원으로 계산합니다. 공고의 지역제한 "
     "금액이 다르면 정량점수 총점을 직접 입력하십시오."
@@ -457,5 +601,6 @@ REGION_TABLES: dict[str, LocalQuantScoreTable] = {
     "SERVC_LOCAL_GANGWON_20230611_ATTACH_02": _GANGWON,
     "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03": _JEONBUK,
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_04": _SEJONG,
+    "SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2": _SEJONG_HOUSEHOLD,
     "SERVC_LOCAL_ULSAN_20220810_ATTACH_02": _ULSAN,
 }

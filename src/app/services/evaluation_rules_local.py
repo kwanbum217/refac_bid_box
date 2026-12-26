@@ -1488,9 +1488,11 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
         description="세종특별자치시 생활폐기물처리용역 적격심사 (별표 4의2)",
         price_bands=(
             _local_price_band(
-                "500000000", "70", "60", "추정가격 5억원 미만", _SRC_SEJONG_WASTE_HOUSEHOLD
+                "4000000000", "70", "60", "추정가격 40억원 미만", _SRC_SEJONG_WASTE_HOUSEHOLD
             ),
-            _local_price_band(None, "60", "60", "추정가격 5억원 이상", _SRC_SEJONG_WASTE_HOUSEHOLD),
+            _local_price_band(
+                None, "60", "60", "추정가격 40억원 이상", _SRC_SEJONG_WASTE_HOUSEHOLD
+            ),
         ),
         threshold_bands=_single_threshold("85", "전 구간 85", _SRC_SEJONG_WASTE_HOUSEHOLD),
         lwlt_rate="87.745",
