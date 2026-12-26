@@ -342,3 +342,24 @@ def test_repository_state_failure_is_transient(clean_env, step, detail):
 )
 def test_test_failure_and_conflict_stay_deterministic(clean_env, detail):
     assert clean_env.classify_failure("merge", detail) == "deterministic"
+
+
+@pytest.mark.parametrize("signature", ["unknown", "same-as-failure"])
+def test_uncertain_evidence_retries_until_cap(tmp_path, clean_env, monkeypatch, signature):
+    branch = "kwanbum217/uncertain"
+    repo, db = _setup(tmp_path, [(branch, {SCREEN: "a\n"})])
+    monkeypatch.setattr(
+        clean_env, "check_frontend_evidence", lambda *args: (None, signature), raising=False
+    )
+    chain = _Chain(clean_env, monkeypatch, detail="[premerge-frontend-verify] 증거 거부")
+    chain.failing.add(branch)
+
+    _run(clean_env, repo, db)
+    _run(clean_env, repo, db)
+    assert chain.calls == [branch, branch]
+
+    for _ in range(3):
+        payload, _code = _run(clean_env, repo, db)
+
+    assert chain.calls == [branch, branch, branch]
+    assert _reasons(payload) == ["repeat_failure_held"]

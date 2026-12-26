@@ -2184,7 +2184,8 @@ def failure_hold_release(
         return f"같은 커밋이 {hard_count}회 실패: 새 커밋 또는 --retry-branch"
     if kind == FAILURE_FRONTEND_EVIDENCE:
         valid, signature = check_frontend_evidence(repo, base, head)
-        if valid is not False and signature != entry.get("evidence_signature"):
+        # 불확실하면 보류하지 않고 훅이 판단하게 합니다. 끝없는 반복은 위의 상한이 막습니다.
+        if valid is None or (valid and signature != entry.get("evidence_signature")):
             return None
         return "이 브랜치 트리에 맞는 화면 증거 갱신, 새 커밋 또는 --retry-branch"
     if _branch_head_commit(repo, base) != entry.get("base_commit"):
