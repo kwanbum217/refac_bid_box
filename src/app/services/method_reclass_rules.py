@@ -1163,10 +1163,19 @@ def _local_service_type(compact: str) -> str | None:
     표기로 일반용역을 고른 문장은 그 별표가 레지스트리에서 다른 세부유형 하나로
     매핑되면 키를 내지 않습니다(_annex_contradicts_service_type).
     """
-    if "생활폐기물" in compact:
-        return "WASTE_HOUSEHOLD"
     excluded_simple = _SIMPLE_LABOR_EXCLUSION.search(compact) is not None
-    if excluded_simple and _SIMPLE_LABOR_MIXED.search(compact) is not None:
+    mixed_simple = excluded_simple and _SIMPLE_LABOR_MIXED.search(compact) is not None
+    if "생활폐기물" in compact:
+        # 생활폐기물 조항 이름을 적었어도 별표 번호와 행 이름(단순노무 외)이 함께
+        # 일반용역 별표를 가리키면 그 별표를 따릅니다.
+        if (
+            excluded_simple
+            and not mixed_simple
+            and _single_annex_service_type(compact) == "GENERAL"
+        ):
+            return "GENERAL"
+        return "WASTE_HOUSEHOLD"
+    if mixed_simple:
         return None
     # 제외 표기가 있으면 같은 문장의 다른 '단순노무' 언급은 업무 범위 열거(예:
     # '내부의 단순노무, 청소, 경비 등은 제외')일 뿐 두 번째 세부유형이 아닙니다.
