@@ -1192,6 +1192,16 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         version=RULE_VERSION,
     ),
     RuleSpec(
+        rule_id="P1_standard_capability_review",
+        stage=2,
+        scope="segment",
+        conclusion=KIND_POSITIVE,
+        reason=REASON_QUALIFICATION_DECISION,
+        priority=82,
+        match="적격심사세부기준(?:[^.]|(?<=\\d)\\.(?=[\\d)])){0,200}?(?:에따라|에서정하는바에따라)(?:[^.]){0,60}?계약이행능력을심사하여(?:낙찰자를)?결정",
+        version=RULE_VERSION,
+    ),
+    RuleSpec(
         rule_id="P1_pass_threshold",
         stage=2,
         scope="segment",
@@ -1348,7 +1358,7 @@ PATTERN_SPECS: tuple[RuleSpec, ...] = (
         conclusion=KIND_BOILERPLATE,
         reason=REASON_BOILERPLATE,
         priority=50,
-        match="적격심사결과부적격|부적격판정|적격심사탈락|적격심사미통과|적격심사[^.]{0,20}?(?:제외|면제)|입찰참가자격[^.]{0,20}?적격심사",
+        match="적격심사결과부적격|부적격판정|적격심사탈락|적격심사미통과|적격심사(?![,·ㆍ]낙찰자결정등?에서제외)[^.]{0,20}?(?:제외|면제)|입찰참가자격[^.]{0,20}?적격심사",
         version=RULE_VERSION,
     ),
     RuleSpec(
