@@ -30,6 +30,7 @@ from src.app.api.v1.evaluations import (
 )
 from src.app.api.v1.predictions import build_serving_features
 from src.app.core.timeutil import kst_now, utcnow
+from src.app.models.attachments import BidAttachmentFile, BidAttachmentText
 from src.app.models.bids import BidAnnouncement, BidResult
 from src.app.models.prearng_prices import BidPrearngPrice
 from src.app.schemas.evaluations import QualificationInput
@@ -729,14 +730,26 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
 
 
 def _risk_missing_reason(db: Session, bid: BidAnnouncement) -> str:
-    """독소조항 결과가 없는 이유를 미분석과 문구 없음으로 나눕니다."""
+    """독소조항 결과가 없는 이유를 미분석, 글자 추출 실패, 확인된 문구 없음으로 나눕니다."""
     order = bid.bid_ntce_ord or "000"
-    analyzed = has_stored_attachments(db, bid.bid_ntce_no, order) and not has_legacy_only_findings(
+    if not has_stored_attachments(db, bid.bid_ntce_no, order) or has_legacy_only_findings(
         db, bid.bid_ntce_no, order
-    )
-    if analyzed:
-        return RISK_NOT_FOUND_NOTICE
-    return "첨부 문서를 아직 분석하지 않아 독소조항을 확인하지 못했습니다."
+    ):
+        return "첨부 문서를 아직 분석하지 않아 독소조항을 확인하지 못했습니다."
+    extracted = db.execute(
+        select(BidAttachmentText.id)
+        .join(BidAttachmentFile, BidAttachmentText.file_id == BidAttachmentFile.id)
+        .where(
+            BidAttachmentFile.bid_ntce_no == bid.bid_ntce_no,
+            BidAttachmentFile.bid_ntce_ord == order,
+        )
+        .limit(1)
+    ).first()
+    if extracted is None:
+        return (
+            "첨부 문서의 글자를 읽지 못해 독소조항을 확인하지 못했습니다. 원문을 확인해 주십시오."
+        )
+    return "저장된 첨부에서 확인된 독소조항 문구가 아직 없습니다. 원문을 함께 확인해 주십시오."
 
 
 UNIT_SUFFIXES = {

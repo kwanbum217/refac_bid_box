@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.app.core.timeutil import utcnow
-from src.app.models.attachments import BidAttachmentFile, BidRiskFinding
+from src.app.models.attachments import BidAttachmentFile, BidAttachmentText, BidRiskFinding
 from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
 from src.app.models.bids import BidAnnouncement
 from src.app.models.method_reclass import NoticeMethodReclassification
@@ -107,6 +107,12 @@ def _stored_file(db: Any, no: str) -> None:
     db.commit()
 
 
+def _extracted_text(db: Any, no: str) -> None:
+    file = db.query(BidAttachmentFile).filter_by(bid_ntce_no=no).one()
+    db.add(BidAttachmentText(file_id=file.id, page_or_para=1, text="과업 내용", extractor="hwp"))
+    db.commit()
+
+
 def test_judged_rule_key_supplies_rule_and_pass_score(isolated_db, monkeypatch) -> None:
     from src.app.core.config import settings
 
@@ -142,16 +148,34 @@ def test_not_qualification_judgment_shows_no_pass_score(isolated_db) -> None:
     assert evaluation["notes"]
 
 
-def test_empty_risk_reason_distinguishes_unanalyzed_and_not_found(isolated_db) -> None:
-    unanalyzed = _seed_notice(isolated_db, "R26JD00000004")
-    analyzed = _seed_notice(isolated_db, "R26JD00000005")
-    _stored_file(isolated_db, analyzed.bid_ntce_no)
+def test_risk_reason_without_stored_attachment_says_not_analyzed(isolated_db) -> None:
+    bid = _seed_notice(isolated_db, "R26JD00000004")
 
-    first = _facts(isolated_db, unanalyzed)["missing"]["risk"]
-    second = _facts(isolated_db, analyzed)["missing"]["risk"]
+    reason = _facts(isolated_db, bid)["missing"]["risk"]
 
-    assert "아직 분석하지 않아" in first
-    assert "찾지 못했습니다" in second
+    assert "아직 분석하지 않아" in reason
+
+
+def test_risk_reason_without_extracted_text_says_text_unreadable(isolated_db) -> None:
+    bid = _seed_notice(isolated_db, "R26JD00000005")
+    _stored_file(isolated_db, bid.bid_ntce_no)
+
+    reason = _facts(isolated_db, bid)["missing"]["risk"]
+
+    assert "글자를 읽지 못해" in reason
+    assert "원문을 확인" in reason
+
+
+def test_risk_reason_with_text_and_no_rows_does_not_claim_analysis(isolated_db) -> None:
+    bid = _seed_notice(isolated_db, "R26JD00000008")
+    _stored_file(isolated_db, bid.bid_ntce_no)
+    _extracted_text(isolated_db, bid.bid_ntce_no)
+
+    reason = _facts(isolated_db, bid)["missing"]["risk"]
+
+    assert "확인된 독소조항 문구가 아직 없" in reason
+    assert "원문을 함께 확인" in reason
+    assert "분석했" not in reason
 
 
 def test_contract_terms_only_is_explained_and_pdf_matches_screen(isolated_db) -> None:
