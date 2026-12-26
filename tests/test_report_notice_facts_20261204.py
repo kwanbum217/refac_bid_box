@@ -247,6 +247,8 @@ def test_contract_shape_and_json_serializable(api_client, isolated_db) -> None:
     assert "업종제한" in labels
     assert facts["evaluation"]["lower_limit_rate_percent"] == pytest.approx(87.745)
     assert facts["risk"]["items"][0]["level"] == "high"
+    # 지체상금률은 계약 조건 정보라 독소조항 표가 빈 이유를 따로 적습니다.
+    assert "계약 조건 정보만" in facts["risk"].get("empty_notice", "")
     assert facts["prediction"]["predicted_rate_percent"] == pytest.approx(90.0)
     assert facts["prediction"]["ai_price"] == 90_000_000
     assert facts["prediction"]["model_name"] == FIXED_MODEL_NAME

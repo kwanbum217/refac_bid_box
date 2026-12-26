@@ -148,6 +148,7 @@ def test_missing_section_uses_missing_reason() -> None:
 
     texts = section_texts(facts)
     assert texts["prediction"] == [reason]
+    assert "missing" not in " ".join(texts["limits"])
 
     facts["distribution"] = None
     facts["missing"] = {

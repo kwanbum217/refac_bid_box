@@ -438,7 +438,7 @@
             </tbody>
         </table>
         {% else %}
-        <p class="detail-report-empty">{{ facts.missing.risk or "표시할 독소조항이 없습니다." }}</p>
+        <p class="detail-report-empty">{{ (facts.risk.empty_notice if facts.risk else facts.missing.risk) or "표시할 독소조항이 없습니다." }}</p>
         {% endif %}
         {% if facts.risk and facts.risk.contract_terms %}
         <h3>계약 조건 정보</h3>
@@ -463,7 +463,8 @@
     {% if texts.limits or facts.missing %}
     <ul class="detail-report-notes">
         {% for line in texts.limits %}<li>{{ line }}</li>{% endfor %}
-        {% for key, reason in facts.missing.items() %}<li>{{ key }}: {{ reason }}</li>{% endfor %}
+        {% set section_labels = {"notice": "공고내용", "evaluation": "심사방법", "prediction": "AI 예측가", "distribution": "낙찰률 분포", "institution_history": "기관 낙찰 이력", "competition": "경쟁 현황", "risk": "독소조항"} %}
+        {% for key, reason in facts.missing.items() %}<li>{{ section_labels.get(key, "기타") }}: {{ reason }}</li>{% endfor %}
     </ul>
     {% endif %}
 

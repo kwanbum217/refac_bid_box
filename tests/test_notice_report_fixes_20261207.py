@@ -157,6 +157,23 @@ def _heavy_facts() -> dict[str, Any]:
     return facts
 
 
+def test_risk_texts_list_only_displayed_findings() -> None:
+    """설명 문장은 화면·PDF 표와 같은 독소조항만 적고 계약 조건 정보는 넣지 않습니다."""
+    from src.app.services.report.report_text import section_texts
+
+    facts = _facts()
+    facts["risk"]["items"] = [
+        {"clause_label": "일방 변경", "value_text": "문구 존재", "level": "high"},
+        {"clause_label": "지체상금률", "value_text": "0.1%", "level": "high"},
+    ]
+    facts["risk"]["risk_findings"] = facts["risk"]["items"][:1]
+
+    joined = " ".join(section_texts(facts)["risk"])
+
+    assert "일방 변경" in joined
+    assert "지체상금률" not in joined
+
+
 def test_ollama_backend_structured_call_sets_json_format() -> None:
     """Ollama 백엔드가 스키마·온도 0·사고 끔으로 구조화 출력을 요청한다."""
     from src.rag.llm import OllamaBackend
