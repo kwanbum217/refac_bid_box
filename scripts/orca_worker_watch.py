@@ -186,27 +186,6 @@ BLOCK_SIGNALS: list[tuple[str, str, str, BlockKind]] = [
     ("error 503", "HTTP 503 서비스 불가", FAILURE_REDEPLOY_FIX, "failure"),
     ("status 503", "HTTP 503 서비스 불가", FAILURE_REDEPLOY_FIX, "failure"),
     ("status code 503", "HTTP 503 서비스 불가", FAILURE_REDEPLOY_FIX, "failure"),
-    # Cline(ClinePass) 정체: 2026-12-13 cline 3.0.76 패키지 문자열로 확인했습니다.
-    # 화면 문구는 node_modules/@cline/cli-darwin-arm64/bin/cline 안의 TUI 렌더 코드가
-    # 그대로 출력합니다(근거: docs/ops/orca_cline_tui_strings_20261213.md).
-    (
-        "clinepass limit reached",
-        "ClinePass 구독 한도 소진",
-        "모델을 바꾸거나 Cline 사용량 기반 과금으로 전환한 뒤 재기동하십시오. 키 입력으로 풀리지 않습니다",
-        "failure",
-    ),
-    (
-        "requires re-authentication",
-        "Cline 인증 만료 (Cline account requires re-authentication)",
-        "워커를 닫고 터미널에서 cline auth 로 재인증한 뒤 같은 Task 를 재전송하십시오",
-        "failure",
-    ),
-    (
-        "no access to clinepass subscription models yet",
-        "ClinePass 구독 없음",
-        "구독 상태를 확인하고 워커 모델을 다른 공급자로 바꿔 재기동하십시오",
-        "failure",
-    ),
     # 승인 대기: 키 입력으로 해제 가능
     (
         "Do you trust",
@@ -255,22 +234,6 @@ BLOCK_SIGNALS: list[tuple[str, str, str, BlockKind]] = [
         "Run this command?",
         "명령 실행 승인 프롬프트",
         "화면을 읽고 승인 여부를 판단",
-        "prompt",
-    ),
-    # Cline TUI 승인 대화창입니다. 렌더 코드(cline 3.0.76)가 제목 'Cline needs permission'
-    # 과 본문 'Approve tool call?', 선택지 '[y] Approve' / '[n] Deny' 를 그립니다.
-    # 근거는 위 Cline 실패 신호와 같은 evidence 파일입니다. Cline 은 --auto-approve 기본값이
-    # true 라 이 대화창이 뜨는 경우는 auto-approve 가 꺼졌거나 보류된 도구가 있을 때입니다.
-    (
-        "Cline needs permission",
-        "Cline 도구 승인 대화창",
-        "화면을 읽고 [y] 로 승인하거나 [n] 으로 거부하십시오",
-        "prompt",
-    ),
-    (
-        "Approve tool call?",
-        "Cline 도구 승인 대화창 (Approve tool call?)",
-        "화면을 읽고 [y] 로 승인하거나 [n] 으로 거부하십시오",
         "prompt",
     ),
     # Command Code(cmd) CLI 는 확인 문구 대신 본문에 실행할 명령을 문장으로 적고
