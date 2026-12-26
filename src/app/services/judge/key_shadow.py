@@ -814,7 +814,7 @@ def build_options(
         short = _SIDO_SHORT_NAMES.get(rule.region_name or "", rule.region_name or "")
         if short not in wanted or not _active_at(rule, notice.announced):
             continue
-        resolved = _local_rule_for_reclass_key(rule.rule_id, notice.announced)
+        resolved = _local_rule_for_reclass_key(rule.rule_id, notice.announced, notice.institution)
         if resolved is not None:
             candidates[resolved.rule_id] = resolved
 
@@ -894,7 +894,7 @@ def resolve_shadow_rule(rule_key: str, notice: NoticeContext) -> EvaluationRule 
     key = (rule_key or "").strip()
     if not key or key == NO_STANDARD:
         return None
-    resolved = _local_rule_for_reclass_key(key, notice.announced)
+    resolved = _local_rule_for_reclass_key(key, notice.announced, notice.institution)
     if resolved is not None:
         return resolved
     resolved = _pps_rule_for_reclass_key(key, notice.announced, _decimal_price(notice))
