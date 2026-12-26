@@ -15,6 +15,9 @@ scripts/orca_auto_merge.py
 4. 후보를 리뷰 완료 시각 순으로 하나씩 scripts/orca_merge_chain.py 로 병합합니다.
    종료 코드 0·3 은 성공으로 기록하고 다음 후보로 가며, 1 이면 그 자리에서
    멈추고 남은 후보를 처리하지 않습니다.
+5. 실패한 브랜치 커밋은 상태 파일에 남겨 되풀이하지 않고, 화면 증거가 없는 화면
+   변경 브랜치는 병합 체인을 부르기 전에 건너뜁니다.
+   상세는 docs/ops/auto_merge_repeat_failure_20261226.md 를 봅니다.
 
 사용 예:
     uv run python scripts/orca_auto_merge.py --run-id run_xxx --notify term_xxx --once
@@ -23,6 +26,7 @@ scripts/orca_auto_merge.py
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -38,6 +42,7 @@ from zoneinfo import ZoneInfo
 try:
     from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
     from scripts.orca_merge_chain import derive_merge_message
+    from scripts.premerge_frontend_verify_gate import resolve_evidence_path, verify_premerge_gate
     from scripts.validate_review_report import evaluate, parse_checklist
 except (ModuleNotFoundError, ImportError):
     _repo_root = Path(__file__).resolve().parent.parent
@@ -45,6 +50,7 @@ except (ModuleNotFoundError, ImportError):
         sys.path.insert(0, str(_repo_root))
     from scripts.orca_contract import normalized_subprocess_env, parse_capsule_scalar
     from scripts.orca_merge_chain import derive_merge_message
+    from scripts.premerge_frontend_verify_gate import resolve_evidence_path, verify_premerge_gate
     from scripts.validate_review_report import evaluate, parse_checklist
 
 EXIT_OK = 0
@@ -58,6 +64,28 @@ RESULT_DIR = Path(".cache") / "orca_auto_merge"
 LOCK_PATH = Path(".cache") / "orca_auto_merge.lock"
 NOTIFY_STATE_FILENAME = "notify_state.json"
 NOTIFY_STATE_SCHEMA = "ORCA_AUTO_MERGE_NOTIFY_STATE_V1"
+# 결과 JSON(RESULT_DIR/*.json)과 섞이지 않게 하위 디렉터리에 둡니다.
+FAILURE_STATE_RELATIVE = Path("state") / "failures.json"
+FAILURE_STATE_SCHEMA = "ORCA_AUTO_MERGE_FAILURE_STATE_V1"
+MAX_CONSECUTIVE_FAILURES = 3
+TRANSIENT_RETRY_DELAY = timedelta(minutes=30)
+TRANSIENT_SLOW_RETRY_DELAY = timedelta(hours=6)
+FAILURE_FRONTEND_EVIDENCE = "frontend_evidence"
+FAILURE_TRANSIENT = "transient"
+FAILURE_DETERMINISTIC = "deterministic"
+TRANSIENT_STEPS = frozenset({"push", "timeout"})
+TRANSIENT_DETAIL_RE = re.compile(
+    r"FullSuiteSlotTimeout|초 안에 (?:얻지|시작하지) 못했습니다|No space left on device|Errno 28"
+    r"|Could not resolve host|unable to access|Connection (?:reset|timed out)"
+    r"|Network is unreachable|timed out after|HEAD 가 바뀌어"
+    # 저장소 상태(잠금 파일, 커밋되지 않은 변경) 때문에 난 실패입니다.
+    r"|index\.lock'?: File exists|Another git process seems to be running"
+    r"|would be overwritten by merge|작업 트리가 깨끗하지 않|worktree_clean 이 참이 아닙니다"
+    r"|작업 트리가 dirty"
+)
+TEST_FAILURE_RE = re.compile(r"\b\d+ failed\b")
+# 브랜치 자체의 실패가 아니라서 기억하지 않는 병합 제외 사유입니다.
+UNRECORDED_SKIP_REASONS = frozenset({"branch_head_changed", "already_merged"})
 
 PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
 JUDGE_RULE_PATHS = (
@@ -2007,6 +2035,232 @@ def _latest_review_decisions(entries: list[dict[str, Any]]) -> dict[str, dict[st
     return decisions
 
 
+def failure_state_path(repo: Path) -> Path:
+    return repo / RESULT_DIR / FAILURE_STATE_RELATIVE
+
+
+def load_failure_state(repo: Path) -> dict[str, dict[str, Any]]:
+    """실패 기록을 읽습니다. 파일이 없거나 깨졌으면 기록이 없는 것으로 봅니다."""
+    state: dict[str, dict[str, Any]] = {"branches": {}, "notified": {}}
+    try:
+        data = json.loads(failure_state_path(repo).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict) or data.get("schema") != FAILURE_STATE_SCHEMA:
+        return state
+    branches = data.get("branches")
+    if isinstance(branches, dict):
+        state["branches"] = {
+            name: entry
+            for name, entry in branches.items()
+            if isinstance(entry, dict) and isinstance(entry.get("count"), int)
+        }
+    notified = data.get("notified")
+    if isinstance(notified, dict):
+        state["notified"] = dict(notified)
+    return state
+
+
+def save_failure_state(repo: Path, state: dict[str, dict[str, Any]]) -> None:
+    path = failure_state_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    data = {"schema": FAILURE_STATE_SCHEMA, **state}
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def classify_failure(step: str, detail: str) -> str:
+    """병합 체인 실패를 분류합니다. 분류할 수 없으면 결정적 실패입니다."""
+    if "premerge-frontend-verify" in detail:
+        return FAILURE_FRONTEND_EVIDENCE
+    if step in TRANSIENT_STEPS:
+        return FAILURE_TRANSIENT
+    if not TEST_FAILURE_RE.search(detail) and TRANSIENT_DETAIL_RE.search(detail):
+        return FAILURE_TRANSIENT
+    return FAILURE_DETERMINISTIC
+
+
+def _failure_step_and_detail(
+    proc: subprocess.CompletedProcess[str],
+    branch: str,
+    batch_plan: dict[str, Any] | None,
+) -> tuple[str, str] | None:
+    """실패 단계와 사유를 돌려줍니다. 이 브랜치 탓이 아닌 실패면 None 입니다."""
+    tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    skipped_reason = getattr(proc, "merge_skipped_reason", None)
+    if skipped_reason:
+        if skipped_reason in UNRECORDED_SKIP_REASONS:
+            return None
+        return str(skipped_reason), str(getattr(proc, "merge_skipped_detail", ""))
+    if batch_plan is not None:
+        payload = batch_plan.get("payload") or {}
+    else:
+        try:
+            payload = json.loads(proc.stdout or "{}")
+        except (json.JSONDecodeError, TypeError):
+            payload = {}
+    stopped = payload.get("stopped") if isinstance(payload, dict) else None
+    if not isinstance(stopped, dict):
+        return "", tail
+    # 묶음에서 다른 브랜치가 멈춘 것이면 이 브랜치는 시도되지 않았습니다.
+    if batch_plan is not None and stopped.get("branch") not in (None, "", branch):
+        return None
+    return str(stopped.get("step") or ""), f"{stopped.get('detail') or ''}\n{tail}"
+
+
+def _interaction_bystander(branch: str, batch_plan: dict[str, Any] | None) -> bool:
+    """묶음 상호작용 실패는 순서상 마지막 브랜치만 기억해 나머지가 먼저 병합되게 합니다."""
+    results = (batch_plan or {}).get("branch_results") or {}
+    involved = [
+        name
+        for name, result in results.items()
+        if result.get("skipped_reason") == "batch_full_suite_interaction"
+    ]
+    return branch in involved and branch != involved[-1]
+
+
+def check_frontend_evidence(repo: Path, base: str, commit: str) -> tuple[bool | None, str]:
+    """병합 전 화면 증거 훅과 같은 판정을 돌립니다.
+
+    돌려주는 값은 (판정, 증거 파일 지문) 입니다. 판정이 None 이면 불확실하다는 뜻이며
+    호출부는 건너뛰지 않고 원래 병합 경로로 보내 훅이 판단하게 합니다.
+    """
+    git_failed: list[bool] = []
+
+    def runner(cmd: Any) -> subprocess.CompletedProcess[str]:
+        proc = _git(repo, *list(cmd)[1:])
+        git_failed.append(proc.returncode != 0)
+        return proc
+
+    try:
+        # 훅은 저장소 루트에서 돌므로 상대 경로는 저장소 기준입니다.
+        evidence_path = repo / resolve_evidence_path(None, runner)
+        signature = (
+            hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+            if evidence_path.is_file()
+            else "missing"
+        )
+        code, _message = verify_premerge_gate(
+            target_branch=base,
+            evidence_path=evidence_path,
+            source_commit=commit,
+            runner=runner,
+        )
+    except Exception:
+        return None, "unknown"
+    if any(git_failed):
+        return None, signature
+    return code == 0, signature
+
+
+def failure_hold_release(
+    repo: Path,
+    base: str,
+    entry: dict[str, Any] | None,
+    head: str,
+) -> str | None:
+    """보류 중이면 풀리는 조건 설명을, 다시 시도해도 되면 None 을 돌려줍니다."""
+    if not entry or entry.get("head") != head:
+        return None
+    count = int(entry.get("count") or 0)
+    kind = entry.get("kind")
+    if kind == FAILURE_TRANSIENT:
+        delay = (
+            TRANSIENT_SLOW_RETRY_DELAY
+            if count >= MAX_CONSECUTIVE_FAILURES
+            else TRANSIENT_RETRY_DELAY
+        )
+        try:
+            failed_at = datetime.fromisoformat(str(entry.get("failed_at")))
+            retry_at = _as_aware_utc(failed_at) + delay
+        except ValueError:
+            return None
+        if _now_utc() >= retry_at:
+            return None
+        return f"{retry_at.strftime('%Y-%m-%dT%H:%M:%SZ')} 이후 재시도, 새 커밋 또는 --retry-branch"
+    hard_count = int(entry.get("hard_count", count) or 0)
+    if hard_count >= MAX_CONSECUTIVE_FAILURES:
+        return f"같은 커밋이 {hard_count}회 실패: 새 커밋 또는 --retry-branch"
+    if kind == FAILURE_FRONTEND_EVIDENCE:
+        valid, signature = check_frontend_evidence(repo, base, head)
+        # 불확실하면 보류하지 않고 훅이 판단하게 합니다. 끝없는 반복은 위의 상한이 막습니다.
+        if valid is None or (valid and signature != entry.get("evidence_signature")):
+            return None
+        return "이 브랜치 트리에 맞는 화면 증거 갱신, 새 커밋 또는 --retry-branch"
+    if _branch_head_commit(repo, base) != entry.get("base_commit"):
+        return None
+    return "기준 브랜치 커밋 변경, 새 커밋 또는 --retry-branch"
+
+
+def record_failure(
+    repo: Path,
+    base: str,
+    state: dict[str, dict[str, Any]],
+    branch: str,
+    head: str,
+    step: str,
+    detail: str,
+) -> None:
+    previous = state["branches"].get(branch) or {}
+    if previous.get("head") != head:
+        previous = {}
+    count = int(previous.get("count") or 0)
+    hard_count = int(previous.get("hard_count", count) or 0)
+    kind = classify_failure(step, detail)
+    entry: dict[str, Any] = {
+        "branch": branch,
+        "head": head,
+        "base_commit": _branch_head_commit(repo, base),
+        "kind": kind,
+        "failed_at": _now_iso(),
+        "count": count + 1,
+        # 일시 실패는 영구 보류 상한에 넣지 않습니다.
+        "hard_count": hard_count + (kind != FAILURE_TRANSIENT),
+    }
+    if kind == FAILURE_FRONTEND_EVIDENCE:
+        entry["evidence_signature"] = check_frontend_evidence(repo, base, head)[1]
+    state["branches"][branch] = entry
+    save_failure_state(repo, state)
+
+
+def _hold_candidate(
+    args: argparse.Namespace,
+    repo: Path,
+    state: dict[str, dict[str, Any]],
+    payload: dict[str, Any],
+    candidate: dict[str, Any],
+    reason: str,
+    release: str,
+) -> None:
+    """후보를 건너뛰고, 같은 브랜치 커밋의 보류는 한 번만 알립니다."""
+    branch = candidate["branch"]
+    head = candidate["branch_head"]
+    candidate["reason"] = reason
+    payload["skipped"].append(
+        {
+            "review_task_id": candidate["review_task_id"],
+            "branch": branch,
+            "reason": reason,
+            "release_condition": release,
+            "expected_head": head,
+        }
+    )
+    if args.dry_run or not args.notify or state["notified"].get(branch) == head:
+        return
+    notice = send_notification(
+        args.notify,
+        f"auto_merge 보류: {branch}",
+        f"브랜치 {branch} 병합 보류 ({reason}). 풀리는 조건: {release}",
+        args.run_id,
+    )
+    if notice:
+        payload["notifications"].append(notice)
+        if notice.get("ok", False):
+            state["notified"][branch] = head
+            save_failure_state(repo, state)
+
+
 def _result_path(repo: Path) -> Path:
     directory = repo / RESULT_DIR
     directory.mkdir(parents=True, exist_ok=True)
@@ -2188,6 +2442,13 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         attempted_merge = False
         stopped_on_failure = False
         pending_merges: list[dict[str, Any]] = []
+        failure_state = load_failure_state(repo)
+        retry_branches = list(args.retry_branch or [])
+        for name in retry_branches:
+            failure_state["branches"].pop(name, None)
+            failure_state["notified"].pop(name, None)
+        if retry_branches and not args.dry_run:
+            save_failure_state(repo, failure_state)
         for review in reviews:
             decision = review_decisions.get(review["task_id"]) or {}
             decision_status = decision.get("status")
@@ -2444,6 +2705,32 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 )
                 continue
 
+            release = failure_hold_release(
+                repo, args.base, failure_state["branches"].get(branch), head_commit
+            )
+            if release:
+                _hold_candidate(
+                    args,
+                    repo,
+                    failure_state,
+                    payload,
+                    candidate,
+                    "repeat_failure_held",
+                    release,
+                )
+                continue
+            if check_frontend_evidence(repo, args.base, head_commit)[0] is False:
+                _hold_candidate(
+                    args,
+                    repo,
+                    failure_state,
+                    payload,
+                    candidate,
+                    "frontend_evidence_missing",
+                    "이 브랜치 트리에 맞는 화면 증거 기록(scripts/frontend_verify.py --record)",
+                )
+                continue
+
             if args.dry_run:
                 candidate["decision"] = "planned_merge"
                 candidate["reason"] = "dry_run"
@@ -2534,6 +2821,20 @@ def process_once(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             candidate["merge_message"] = message
             attempted_merge = True
             skipped_reason = getattr(proc, "merge_skipped_reason", None)
+            if skipped_reason or int(proc.returncode) not in SUCCESS_EXIT_CODES:
+                failure = _failure_step_and_detail(proc, branch, batch_plan)
+                if failure and not _interaction_bystander(branch, batch_plan):
+                    record_failure(
+                        repo,
+                        args.base,
+                        failure_state,
+                        branch,
+                        candidate["branch_head"],
+                        *failure,
+                    )
+            elif failure_state["branches"].pop(branch, None):
+                failure_state["notified"].pop(branch, None)
+                save_failure_state(repo, failure_state)
             if skipped_reason:
                 candidate["decision"] = "skipped"
                 candidate["reason"] = str(skipped_reason)
@@ -2696,6 +2997,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--notify",
         default=None,
         help="병합·실패 결과를 orca orchestration send --type status 로 알릴 코디네이터 핸들",
+    )
+    parser.add_argument(
+        "--retry-branch",
+        action="append",
+        default=[],
+        help="실패 기록으로 보류된 브랜치의 기록을 지우고 다시 시도합니다(반복 지정 가능)",
     )
     return parser.parse_args(argv)
 
