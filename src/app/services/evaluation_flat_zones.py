@@ -68,6 +68,7 @@ _SRC_INCHEON = f"{_COLLECTION}:136-144 (4.2 인천광역시 별표 1 평탄 문�
 _SRC_JEJU = f"{_COLLECTION}:162-171 (4.3 제주특별자치도 별표 1 평탄 문장)"
 _SRC_GANGWON = f"{_COLLECTION}:189-198 (4.4 강원특별자치도 별표 1 평탄 문장)"
 _SRC_GANGWON_ATTACH_03 = (
+    f"{_COLLECTION}:187 (강원 생활폐기물 수집·운반 대행용역 통과점수 별도); "
     "data/sources/qualification/files/gwd/76a0b1f8e227_tbl3_gwd.txt "
     "(별표 3 1~3 입찰가격 평점산식의 88.25% 이상 평점 고정 문장)"
 )
