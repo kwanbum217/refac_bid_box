@@ -127,6 +127,18 @@ _SRC_GANGWON_ATTACH_02 = (
     "(낙찰하한율 30억원 이상 72.995·10억원 이상 77.995·5억원 미만 85.495·"
     "2억원 이상 86.745·2억원 미만 87.745 인쇄)"
 )
+# 강원 생활폐기물 수집·운반 대행용역 별표 3. 산식·배점·낙찰하한율은 별표 3 원문과 같은 판본
+# PDF 의 참고 산식 생활폐기물 행, 통과점수는 제6조① 단서가 근거입니다.
+_SRC_GANGWON_ATTACH_03 = (
+    "data/sources/qualification/files/gwd/0ab5d0ce1041_elis_gwd_main.txt "
+    "(제3조①4 생활폐기물 수집·운반 대행용역: 별표 3, 제6조① 단서 통과점수 10억원 이상 90·"
+    "10억원 미만 95); "
+    "data/sources/qualification/files/gwd/76a0b1f8e227_tbl3_gwd.txt "
+    "(1. 10억원 이상 평점 30-40x|88-투찰률|, 2. 10억원 미만 5억원 이상 50-20x, 3. 5억원 미만 "
+    "70-20x, 88.25% 이상 평점 20·45·65); "
+    "data/sources/qualification/files/gwd/86e1aa191727_강원특별자치도 일반용역 적격심사 "
+    "세부기준 예규 제832호.pdf 참고 입찰가격 평점 산식 생활폐기물 행(낙찰하한율 87.745 인쇄)"
+)
 _SRC_SEJONG = (
     f"{_LOCAL_COLLECTION}:225-247 (세종특별자치시 일반용역 적격심사 세부기준, "
     "세종특별자치시 예규 제32호, 시행 2025-12-01, 별표 2~5)"
@@ -3219,6 +3231,27 @@ LOCAL_RULES: tuple[EvaluationRule, ...] = (
             ),
         ),
         threshold_bands=_threshold_30_10(_SRC_GANGWON_ATTACH_02),
+        lwlt_rate="87.745",
+    ),
+    # 강원특별자치도 생활폐기물 수집·운반 대행용역 (별표 3) — 원문 _SRC_GANGWON_ATTACH_03
+    _local_rule(
+        "SERVC_LOCAL_GANGWON_20230611_ATTACH_03",
+        sido_code="51",
+        sido_name="강원특별자치도",
+        service_type="WASTE_HOUSEHOLD",
+        effective_date="2023-06-11",
+        source=_SRC_GANGWON_ATTACH_03,
+        description="강원특별자치도 생활폐기물 수집·운반 대행용역 적격심사 (별표 3)",
+        price_bands=(
+            _local_price_band(
+                "500000000", "70", "20", "추정가격 5억원 미만", _SRC_GANGWON_ATTACH_03
+            ),
+            _local_price_band(
+                "1000000000", "50", "20", "10억원 미만 5억원 이상", _SRC_GANGWON_ATTACH_03
+            ),
+            _local_price_band(None, "30", "40", "추정가격 10억원 이상", _SRC_GANGWON_ATTACH_03),
+        ),
+        threshold_bands=_gg_grade_threshold(_SRC_GANGWON_ATTACH_03),
         lwlt_rate="87.745",
     ),
     # 전북특별자치도 폐기물처리용역 (별표 3) — 원문 _SRC_JEONBUK_ATTACH_03

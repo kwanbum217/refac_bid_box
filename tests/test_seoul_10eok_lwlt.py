@@ -357,8 +357,10 @@ def test_seoul_simple_labor_is_87_745() -> None:
 # 2026-12-26 세종 생활폐기물(SEJONG ATTACH_4_2)의 가격 구간 경계를 원문대로 5억원에서 40억원으로
 # 고쳐 454ed355… 에서 갱신했습니다(c56401ffa014 별표 4의2). main 과 규칙별로 비교해 바뀐 규칙은
 # 이 하나뿐임을 확인했습니다.
+# 2026-12-27 강원 생활폐기물 별표 3(SERVC_LOCAL_GANGWON_20230611_ATTACH_03) 1종을 더해 갱신했습니다.
+# 이 규칙을 뺀 나머지의 지문은 직전 값과 같음을 확인했습니다.
 LOCAL_RULES_EXCLUDING_SEOUL_DIGEST = (
-    "8a7adf12c616bedca364e19c24c55e88b2a14dc3c3a37bf486421d1369665504"
+    "dd32f3c9cd39a6928484578a06308d8191b437cf411a61c1e8eba8ad10356b69"
 )
 # 2026-10-17 조달청 별표 7·8·9 6종 추가. 추가분을 뺀 다이제스트는 이전 값(3436d7f5…)과 같다.
 NATIONAL_RULES_DIGEST = "c56ccd81fe131183d3d0de1d3ed80e48e408ef7e6a0493f91fb0ba4b2291935e"
