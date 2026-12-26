@@ -51,6 +51,7 @@ from src.app.services.copilot.risk_findings import (
     has_legacy_only_findings,
     has_stored_attachments,
     highest_by_clause,
+    is_confirmed_empty_after_upgrade,
     load_findings,
 )
 from src.app.services.copilot.risk_scan import INFO_CLAUSES, displayed_risk_clauses
@@ -741,6 +742,8 @@ def _risk_missing_reason(db: Session, bid: BidAnnouncement) -> str:
         db, bid.bid_ntce_no, order
     ):
         return "첨부 문서를 아직 분석하지 않아 독소조항을 확인하지 못했습니다."
+    if is_confirmed_empty_after_upgrade(db, bid.bid_ntce_no, order):
+        return RISK_NOT_FOUND_NOTICE
     notice_files = (
         BidAttachmentFile.bid_ntce_no == bid.bid_ntce_no,
         BidAttachmentFile.bid_ntce_ord == order,

@@ -254,6 +254,8 @@ def request_collection(
     `now` 는 호출 시각을 맞추기 위한 인자이며 잠금 TTL 은 Redis 가 셉니다.
     저장된 첨부가 있고 결과가 옛 규칙 버전 행뿐이면 수집 대신 재분석 작업을
     넣습니다. 잠금·실패 억제 표시는 수집 작업과 같은 키와 TTL 을 씁니다.
+    옛 버전 행뿐이라도 현재 규칙으로 0건이 확인되면 분석이 끝난 것이므로
+    `stored` 를 돌려줍니다.
     """
     del now  # 시각은 Redis TTL 과 작업 쪽 기록이 담당합니다.
     normalized = _normalize(bid_ntce_no, bid_ntce_ord)

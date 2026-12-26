@@ -268,9 +268,11 @@ def load_cards(
     stored_attachment = has_stored_attachments(session, facts.key[0], facts.key[1])
     collect_status: str | None = None
     collect_retry_after: datetime | None = None
+    analyzed_attachment = stored_attachment
     # 현재 규칙 버전 결과가 없으면 수집을 요청합니다. 저장된 첨부가 있어도 옛
     # 버전 행뿐이면 재분석 작업을 넣고, 결과가 아예 없던 공고는 요청하지 않고
-    # 기존처럼 `stored` 상태로 둡니다.
+    # 기존처럼 `stored` 상태로 둡니다. 옛 행뿐이어도 현재 규칙으로 0건이면
+    # 재분석 대상이 아니라 분석 완료입니다.
     needs_reanalysis = stored_attachment and has_legacy_only_findings(
         session, facts.key[0], facts.key[1]
     )
@@ -296,12 +298,17 @@ def load_cards(
                 now=now,
                 redis=redis,
             )
+        if needs_reanalysis and result == RESULT_FAILED_RECENT:
+            # 재분석 결과가 나올 공고인데 예약하지 못했으므로 "확인된 조항 없음"으로
+            # 안내하지 않고 분석 전 상태로 둡니다.
+            analyzed_attachment = False
+            collect_status = None
     return cards_for_facts(
         session,
         facts,
         now=now,
         performance_count=performance_count,
-        stored_attachment=stored_attachment,
+        stored_attachment=analyzed_attachment,
         collect_status=collect_status,
         collect_retry_after=collect_retry_after,
         bizno_lookup=bizno_lookup,

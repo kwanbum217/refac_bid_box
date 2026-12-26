@@ -5,6 +5,8 @@ scripts/copilot_risk_reanalyze.py
 02 카드(독소조항) 결과가 옛 규칙 버전 행뿐인 공고를 저장된 첨부로 일괄 재분석하는
 수동 스크립트입니다. 규칙 버전을 올린 뒤에도 옛 버전 값이 화면에 남지 않도록,
 현재 버전 행이 0건이고 옛 버전 행이 1건 이상인 공고만 대상으로 삼습니다.
+`--all-stored` 를 주면 저장된 첨부 글자가 있는 공고 전부 가운데 현재 버전 결과가
+없는 공고를 고릅니다. 옛 규칙에서 0건이라 행이 없던 공고도 포함됩니다.
 
 내려받기는 하지 않습니다. 이미 저장된 첨부 텍스트로 `analyze_notice` 만 돌리고
 공고마다 새 세션과 개별 커밋을 씁니다. 옛 버전 행은 지우지 않습니다(데이터 보존).
@@ -15,6 +17,7 @@ scripts/copilot_risk_reanalyze.py
 실행:
     python3 scripts/copilot_risk_reanalyze.py
     python3 scripts/copilot_risk_reanalyze.py --open-only --limit 50
+    python3 scripts/copilot_risk_reanalyze.py --all-stored
     python3 scripts/copilot_risk_reanalyze.py --apply
 """
 
@@ -31,12 +34,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import case, func, select  # noqa: E402
+from sqlalchemy import case, exists, func, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from src.app.core.db import SessionLocal  # noqa: E402
 from src.app.core.timeutil import utcnow  # noqa: E402
-from src.app.models.attachments import BidRiskFinding  # noqa: E402
+from src.app.models.attachments import (  # noqa: E402
+    ATTACHMENT_STATUS_STORED,
+    BidAttachmentFile,
+    BidAttachmentText,
+    BidRiskFinding,
+)
 from src.app.models.bids import BidAnnouncement  # noqa: E402
 from src.app.services.copilot.risk_findings import (  # noqa: E402
     analyze_notice,
@@ -59,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--apply",
         action="store_true",
         help="실제로 재분석하고 DB 에 커밋합니다. 주지 않으면 드라이런입니다.",
+    )
+    parser.add_argument(
+        "--all-stored",
+        action="store_true",
+        help="옛 행이 없어도 저장된 글자가 있고 현재 버전 결과가 없는 공고를 모두 고릅니다.",
     )
     parser.add_argument(
         "--open-only",
@@ -94,6 +107,40 @@ def find_legacy_only_targets(
             BidAnnouncement,
             (BidAnnouncement.bid_ntce_no == BidRiskFinding.bid_ntce_no)
             & (BidAnnouncement.bid_ntce_ord == BidRiskFinding.bid_ntce_ord),
+        ).where(BidAnnouncement.bid_clse_dt > (now or utcnow()))
+    if limit is not None:
+        statement = statement.limit(limit)
+    return [
+        (str(notice_no), str(notice_ord))
+        for notice_no, notice_ord in session.execute(statement).all()
+    ]
+
+
+def find_all_stored_targets(
+    session: Session,
+    *,
+    open_only: bool = False,
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> list[tuple[str, str]]:
+    """저장된 첨부 글자가 있고 현재 규칙 버전 행이 없는 공고 목록을 돌려줍니다."""
+    has_current = exists().where(
+        BidRiskFinding.bid_ntce_no == BidAttachmentFile.bid_ntce_no,
+        BidRiskFinding.bid_ntce_ord == BidAttachmentFile.bid_ntce_ord,
+        BidRiskFinding.rule_version == RULE_VERSION,
+    )
+    statement = (
+        select(BidAttachmentFile.bid_ntce_no, BidAttachmentFile.bid_ntce_ord)
+        .join(BidAttachmentText, BidAttachmentText.file_id == BidAttachmentFile.id)
+        .where(BidAttachmentFile.status == ATTACHMENT_STATUS_STORED, ~has_current)
+        .group_by(BidAttachmentFile.bid_ntce_no, BidAttachmentFile.bid_ntce_ord)
+        .order_by(BidAttachmentFile.bid_ntce_no.asc(), BidAttachmentFile.bid_ntce_ord.asc())
+    )
+    if open_only:
+        statement = statement.join(
+            BidAnnouncement,
+            (BidAnnouncement.bid_ntce_no == BidAttachmentFile.bid_ntce_no)
+            & (BidAnnouncement.bid_ntce_ord == BidAttachmentFile.bid_ntce_ord),
         ).where(BidAnnouncement.bid_clse_dt > (now or utcnow()))
     if limit is not None:
         statement = statement.limit(limit)
@@ -177,6 +224,7 @@ def reanalyze_legacy_notices(
     session_factory: SessionFactory,
     *,
     apply: bool = False,
+    all_stored: bool = False,
     open_only: bool = False,
     limit: int | None = None,
     now: datetime | None = None,
@@ -186,7 +234,8 @@ def reanalyze_legacy_notices(
     stream = out or sys.stdout
     session = session_factory()
     try:
-        targets = find_legacy_only_targets(
+        find_targets = find_all_stored_targets if all_stored else find_legacy_only_targets
+        targets = find_targets(
             session,
             open_only=open_only,
             limit=limit,
@@ -239,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = reanalyze_legacy_notices(
         SessionLocal,
         apply=bool(args.apply),
+        all_stored=bool(args.all_stored),
         open_only=bool(args.open_only),
         limit=limit,
     )
