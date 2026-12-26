@@ -17,6 +17,9 @@ from src.app.services.evaluation_quant_local_equipment import (
 from src.app.services.evaluation_quant_local_jbgj import REGION_TABLES as _JBGJ_REGION_TABLES
 from src.app.services.evaluation_quant_local_jejucb import REGION_TABLES as _JEJUCB_REGION_TABLES
 from src.app.services.evaluation_quant_local_jnjngj import REGION_TABLES as _JNJNGJ_REGION_TABLES
+from src.app.services.evaluation_quant_local_jnjngj_waste import (
+    REGION_TABLES as _JNJNGJ_WASTE_REGION_TABLES,
+)
 from src.app.services.evaluation_quant_local_mid import REGION_TABLES as _MID_REGION_TABLES
 from src.app.services.evaluation_quant_local_rest import REGION_TABLES as _REST_REGION_TABLES
 from src.app.services.evaluation_quant_local_south import REGION_TABLES as _SOUTH_REGION_TABLES
@@ -291,6 +294,7 @@ _REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
     _JBGJ_REGION_TABLES,
     _ULSGN_REGION_TABLES,
     _JNJNGJ_REGION_TABLES,
+    _JNJNGJ_WASTE_REGION_TABLES,
     _REST_REGION_TABLES,
     _EQUIPMENT_REGION_TABLES,
     _CORE4_REGION_TABLES,

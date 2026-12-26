@@ -420,11 +420,13 @@ def test_registered_tables_total_100_and_match_rule_price_limits():
     }
     for rule_id, table in LOCAL_QUANT_SCORE_TABLES.items():
         rule = rules[rule_id]
+        lower = Decimal("0")
         for band in table.bands:
             limits = {item.item_key: item.limit for item in band.items}
             total = quant_band_scored_limit_total(band)
             assert total == Decimal("100"), (rule_id, band.band_key)
-            price = (band.upper_bound or Decimal("2000000000")) - 1
+            price = band.upper_bound - 1 if band.upper_bound is not None else lower
+            lower = band.upper_bound or lower
             price_band = next(
                 row
                 for row in rule.price_bands
