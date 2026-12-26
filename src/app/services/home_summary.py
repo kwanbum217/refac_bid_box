@@ -7,12 +7,12 @@ src/app/services/home_summary.py
 | --- | --- |
 | 정확도 | 서빙 버전과 일치하는 사이드카 실측값과 `distribution`, 없으면 `source_metrics` |
 | 정확도 그래프 | 사이드카 `distribution` 의 오차 범위별 적중 비율과 예측 대 실제 산점도 |
-| 입찰 중 | `category='Servc'` AND `bid_clse_dt >= now` AND `bid_ntce_dt >= now-90일` AND 4대 업종 AND 최신 차수 취소공고 제외 |
+| 입찰 중 | `category='Servc'` AND `bid_clse_dt >= now` AND `bid_ntce_dt >= now-90일` AND 대상 업종 AND 최신 차수 취소공고 제외 |
 | 마감 구간 | 위 입찰 중 공고를 KST 날짜 기준 오늘/1~3일/4~7일/8일 이후로 나눈 수 |
 | 내 조건 | 관심 업종·지역에 맞는 입찰 중 용역 공고 수와 마감 임박 순 목록 |
 
 입찰 중 건수와 마감 구간은 `bid_queries.BID_INDUSTRY_CODES`(근로자파견사업·경비업·
-건물위생관리업·직업소개사업)에 해당하는 공고만 셉니다. 업종 판정은 같은
+건물위생관리업·직업소개사업·시설관리)에 해당하는 공고만 셉니다. 업종 판정은 같은
 모듈의 `license_match_clause` EXISTS 절을 쓰므로 공고 탐색 목록과 정의가
 같습니다. 두 값은 같은 조건 함수를 공유해 구간 합이 항상 건수와 같습니다.
 
@@ -87,8 +87,8 @@ OPEN_DEADLINE_BUCKETS: tuple[tuple[str, str], ...] = (
 
 # 4대 업종 한정으로 셈 정의가 바뀌어 v2 로 올렸고, 최신 차수 취소공고 제외를
 # 더해 v3 입니다. v4 에서는 경비업에 1166 신변보호업무를 더해 업종 집합이
-# 달라졌습니다. 옛 키에는 다른 업종 집합으로 센 값이 남아 있습니다.
-SERVIC_COUNTS_CACHE_KEY = "home:summary:servc_counts:v4"
+# 달라졌습니다. v5 는 시설관리(1260)를 더한 셈입니다. 옛 키에는 다른 업종 집합으로 센 값이 남아 있습니다.
+SERVIC_COUNTS_CACHE_KEY = "home:summary:servc_counts:v5"
 # 예열 주기(10분)의 12배입니다. 예열이 한두 번 실패해도 화면이 비지 않습니다.
 SERVIC_COUNTS_CACHE_TTL = 2 * 60 * 60
 
@@ -440,10 +440,11 @@ def load_serving_accuracy(
 
 
 def _open_servc_filters(now_dt: datetime) -> tuple[Any, ...]:
-    """입찰 중 4대 업종 용역 공고를 고르는 공통 조건입니다.
+    """입찰 중 대상 업종 용역 공고를 고르는 공통 조건입니다.
 
     건수와 마감 구간이 같은 조건을 쓰도록 한 곳에 둡니다. 업종은
-    `BID_INDUSTRY_CODES`(근로자파견사업·경비업·건물위생관리업·직업소개사업)에 한정하며,
+    `BID_INDUSTRY_CODES`(근로자파견사업·경비업·건물위생관리업·직업소개사업·시설관리)에
+    한정하며,
     공고 탐색 목록과 같은 `license_match_clause` EXISTS 절로 판정합니다.
     최신 차수가 취소공고인 번호는 `bid_preferences.not_cancelled_clause` 로
     빼서 '내 조건 입찰 중' 과 같은 정의를 씁니다. 두 값이 서로 다른 조건으로
