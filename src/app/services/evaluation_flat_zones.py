@@ -67,6 +67,11 @@ def _zone(ratio: str, score: str, source: str) -> FlatZone:
 _SRC_INCHEON = f"{_COLLECTION}:136-144 (4.2 인천광역시 별표 1 평탄 문장)"
 _SRC_JEJU = f"{_COLLECTION}:162-171 (4.3 제주특별자치도 별표 1 평탄 문장)"
 _SRC_GANGWON = f"{_COLLECTION}:189-198 (4.4 강원특별자치도 별표 1 평탄 문장)"
+_SRC_GANGWON_ATTACH_03 = (
+    f"{_COLLECTION}:187 (강원 생활폐기물 수집·운반 대행용역 통과점수 별도); "
+    "data/sources/qualification/files/gwd/76a0b1f8e227_tbl3_gwd.txt "
+    "(별표 3 1~3 입찰가격 평점산식의 88.25% 이상 평점 고정 문장)"
+)
 _SRC_SEJONG = f"{_COLLECTION}:239-245 (4.6 세종특별자치시 별표 2·4·4의2 평탄 문장)"
 _SRC_GB = f"{_COLLECTION}:263-271 (4.7 경상북도 별표 1~4 평탄 문장)"
 _SRC_GB_20241212 = (
@@ -221,6 +226,12 @@ _FLAT_ZONES: dict[str, dict[Decimal | None, FlatZone]] = {
     # 강원특별자치도 (예규 제832호) — 인천과 동일. 추출 원문: EXT/qual_raw/1.txt:150,307,463,618.
     "SERVC_LOCAL_GANGWON_20230611_ATTACH_01": _five_band_general_under_30_only(_SRC_GANGWON),
     "SERVC_LOCAL_GANGWON_20230611_SIMPLE_LABOR": _four_band_simple_labor(_SRC_GANGWON),
+    # 강원 생활폐기물 별표 3 — 구간(5억 미만·10억 미만·10억 이상)마다 88.25% 이상 평점 고정.
+    "SERVC_LOCAL_GANGWON_20230611_ATTACH_03": {
+        Decimal("500000000"): _zone("0.8825", "65", _SRC_GANGWON_ATTACH_03),
+        Decimal("1000000000"): _zone("0.8825", "45", _SRC_GANGWON_ATTACH_03),
+        None: _zone("0.8825", "20", _SRC_GANGWON_ATTACH_03),
+    },
     # 세종특별자치시 (예규 제32호) — 시설·폐기물·생활폐기물. SW·육상운송은 점수 미인쇄라
     # 산식 대입값(비대상 95.5%, 대상 91%)을 씁니다.
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_02": {
