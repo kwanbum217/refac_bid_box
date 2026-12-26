@@ -94,6 +94,30 @@ async def _require_total(page: Page, source_bid_id: int) -> None:
     await page.route(RECOMMEND_PATTERN, _handle)
 
 
+async def _never_settles(page: Page, source_bid_id: int, band_note: str | None) -> None:
+    """어떤 금액을 넣어도 구간이 정해지지 않고 막히는 응답을 만든다.
+
+    band_note 가 없으면 서버가 배점표를 싣지 않는 차단 응답, 있으면 구간 없는 배점표입니다.
+    """
+
+    async def _handle(route: Route) -> None:
+        payload = route.request.post_data_json
+        payload["bid_id"] = source_bid_id
+        response = await route.fetch(post_data=payload)
+        body = await response.json()
+        body["blocked"] = True
+        body["blocked_reason"] = "MANUAL_EVALUATION: 구간을 정할 수 없습니다."
+        body["local_quant_input_table"] = None
+        if band_note is None:
+            body["quant_score_table"] = None
+        else:
+            body["quant_score_table"]["active_band_key"] = None
+            body["quant_score_table"]["band_note"] = band_note
+        await route.fulfill(response=response, json=body)
+
+    await page.route(RECOMMEND_PATTERN, _handle)
+
+
 async def _open(page: Page, url: str) -> None:
     async with page.expect_response(RECOMMEND_PATTERN):
         await page.goto(url)
@@ -163,6 +187,53 @@ async def test_typed_total_stays_editable(
     await _recalculate(authenticated_page)
     await expect(amount).to_be_visible()
     await expect(applied).to_be_hidden()
+    await expect(note).to_have_text(initial_note)
+
+
+@pytest.mark.parametrize(
+    ("notice_no", "price", "band_note"),
+    [
+        ("E2E-UNIT-INPUT-BLOCKED", 270_684, None),
+        ("E2E-UNIT-INPUT-BLOCKED-NOTE", 270_684, "추정가격 구간을 확정할 수 없습니다."),
+        ("E2E-UNIT-INPUT-BLOCKED-NOPRICE", None, None),
+    ],
+)
+async def test_unsettled_band_note_follows_submitted_amount(
+    authenticated_page: Page,
+    live_server_url: str,
+    e2e_db_session: Session,
+    notice_no: str,
+    price: int | None,
+    band_note: str | None,
+) -> None:
+    source_id = _seed(e2e_db_session, f"{notice_no}-SRC", 270_684)
+    bid_id = source_id if price else _seed(e2e_db_session, notice_no, None)
+    await _never_settles(authenticated_page, source_id, band_note)
+    await _open(authenticated_page, f"{live_server_url}/bids/{bid_id}/")
+
+    amount = authenticated_page.locator("#input-estimated-price")
+    note = authenticated_page.locator("#estimated-price-note")
+    initial_note = await note.inner_text()
+    prefix = "단가 공고입니다. " if price else ""
+
+    await amount.fill("5000")
+    await expect(note).to_have_text(initial_note)
+    await _recalculate(authenticated_page)
+    await expect(note).to_have_text(
+        f"{prefix}입력한 금액은 총액으로 보기에 작습니다. 총 추정가격을 입력해 주십시오."
+    )
+
+    await amount.fill("300000000")
+    await _recalculate(authenticated_page)
+    await expect(note).to_have_text(
+        f"{prefix}입력한 금액으로는 구간을 정하지 못했습니다. "
+        "공고문의 총 추정가격을 다시 확인해 주십시오."
+    )
+    await expect(amount).to_be_visible()
+    await expect(amount).to_have_value("300000000")
+
+    await amount.fill("")
+    await _recalculate(authenticated_page)
     await expect(note).to_have_text(initial_note)
 
 

@@ -1602,6 +1602,7 @@ $(document).ready(function() {
     // 서버 응답이 정본이며 화면에 30/20/10/±5 같은 값을 하드코딩하지 않는다. 배점표에 없는
     // 항목은 그리지 않고, 없는 항목 값은 서버가 계산을 막는다.
     let quantScoreTable = null;
+    let submittedEstimatedPrice = null;
 
     function activeQuantBand(table) {
         if (!table || !Array.isArray(table.bands)) return null;
@@ -1919,8 +1920,9 @@ $(document).ready(function() {
         const hasAmount = Number.isFinite(amount) && amount > 0;
         const unitPrice = hasAmount && amount < unitPriceCeiling;
         const isTotal = hasAmount && !unitPrice;
-        const typed = parseInt($input.val(), 10);
-        const entered = !isTotal && Number.isFinite(typed) && typed > 0;
+        // 계산 중에 입력란을 고쳐도 안내는 이 결과를 낸 금액을 따른다.
+        const typed = submittedEstimatedPrice;
+        const entered = !isTotal && typed !== null;
         if (band) {
             $input.toggleClass('hidden', !entered);
             $applied
@@ -1946,12 +1948,17 @@ $(document).ready(function() {
         $applied.addClass('hidden').removeClass('block').text('');
         $input.removeClass('hidden');
         $('#label-estimated-price').text('입력');
-        $('#estimated-price-note').text(
-            (table && table.band_note)
-                || (unitPrice
-                    ? '단가 공고입니다. 총 추정가격을 입력해 주십시오.'
-                    : '공고에 추정가격이 없을 때 구간 판정에 사용')
-        );
+        let note = (table && table.band_note)
+            || (unitPrice
+                ? '단가 공고입니다. 총 추정가격을 입력해 주십시오.'
+                : '공고에 추정가격이 없을 때 구간 판정에 사용');
+        if (entered) {
+            note = (unitPrice ? '단가 공고입니다. ' : '')
+                + (typed < unitPriceCeiling
+                    ? '입력한 금액은 총액으로 보기에 작습니다. 총 추정가격을 입력해 주십시오.'
+                    : '입력한 금액으로는 구간을 정하지 못했습니다. 공고문의 총 추정가격을 다시 확인해 주십시오.');
+        }
+        $('#estimated-price-note').text(note);
     }
 
     function collectQuantItems() {
@@ -1977,11 +1984,12 @@ $(document).ready(function() {
     function buildQualificationInput() {
         const reputationItems = collectReputationItems();
         const estimatedPrice = parseInt($('#input-estimated-price').val(), 10);
+        submittedEstimatedPrice = Number.isFinite(estimatedPrice) && estimatedPrice > 0 ? estimatedPrice : null;
         return {
             quant_items: collectQuantItems(),
             management_grade: collectManagementGrade(),
             reputation_items: Object.keys(reputationItems).length > 0 ? reputationItems : null,
-            estimated_price: Number.isFinite(estimatedPrice) && estimatedPrice > 0 ? estimatedPrice : null
+            estimated_price: submittedEstimatedPrice
         };
     }
 
