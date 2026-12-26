@@ -21,6 +21,7 @@ from src.app.services.evaluation_quant_local_mid import REGION_TABLES as _MID_RE
 from src.app.services.evaluation_quant_local_rest import REGION_TABLES as _REST_REGION_TABLES
 from src.app.services.evaluation_quant_local_south import REGION_TABLES as _SOUTH_REGION_TABLES
 from src.app.services.evaluation_quant_local_ulsgn import REGION_TABLES as _ULSGN_REGION_TABLES
+from src.app.services.evaluation_quant_local_waste import REGION_TABLES as _WASTE_REGION_TABLES
 from src.app.services.evaluation_rules import (
     LOCAL_BAND_KEYS,
     LOCAL_GRADE_B,
@@ -294,6 +295,7 @@ _REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
     _REST_REGION_TABLES,
     _EQUIPMENT_REGION_TABLES,
     _CORE4_REGION_TABLES,
+    _WASTE_REGION_TABLES,
 )
 
 LOCAL_QUANT_SCORE_TABLES: dict[str, LocalQuantScoreTable] = merge_region_tables(

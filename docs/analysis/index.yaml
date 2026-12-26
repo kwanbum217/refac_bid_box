@@ -2781,6 +2781,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/quant_gb_waste_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/quant_table_rest_20261226.md
   date: '2026-12-26'
   topic: 기타

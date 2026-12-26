@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 859건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 857 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 861건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 859 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -297,7 +297,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`exact_title_lexical_channel_survey_20260828.md`](exact_title_lexical_channel_survey_20260828.md) | active | 기타 | 2026-08-28 | - | - |
 | [`exists_plan_flip_investigation_20260920.md`](exists_plan_flip_investigation_20260920.md) | active | 기타 | 2026-09-20 | - | - |
 | [`external_report_audit_20260927.md`](external_report_audit_20260927.md) | active | 품질·CI | 2026-09-27 | - | - |
-| [`facility_industry_20261226.md`](facility_industry_20261226.md) | active | 기타 | 2026-12-26 | - | 시설관리(1260) 다섯 번째 대상 업종 추가, 정본 목록 소비처별 넓힘·유지 결정, 배포 후 스냅숏 재계산 |
+| [`facility_industry_20261226.md`](facility_industry_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`fail_bid_collection_design_20261031.md`](fail_bid_collection_design_20261031.md) | active | 인프라·데이터 | 2026-10-31 | - | - |
 | [`fail_bid_t5_prestudy_20261104.md`](fail_bid_t5_prestudy_20261104.md) | active | 기타 | 2026-11-04 | - | - |
 | [`feat_review_repro_20261111.md`](feat_review_repro_20261111.md) | active | 품질·CI | 2026-11-11 | - | - |
@@ -529,6 +529,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`quant_band_base_amount_fallback_20261003.md`](quant_band_base_amount_fallback_20261003.md) | active | 모델·예측 | 2026-10-03 | - | - |
 | [`quant_core4_rest_20261226.md`](quant_core4_rest_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`quant_equipment_input_20261226.md`](quant_equipment_input_20261226.md) | active | 기타 | 2026-12-26 | - | - |
+| [`quant_gb_waste_20261226.md`](quant_gb_waste_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`quant_table_rest_20261226.md`](quant_table_rest_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`query_latency_breakdown.md`](query_latency_breakdown.md) | active | 성능·측정 | 2026-08-22 | - | - |
 | [`query_rag_latency_instrumentation.md`](query_rag_latency_instrumentation.md) | active | 성능·측정 | 2026-08-22 | - | - |
