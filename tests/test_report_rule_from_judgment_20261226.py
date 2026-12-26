@@ -158,9 +158,31 @@ def test_risk_reason_without_stored_attachment_says_not_analyzed(isolated_db) ->
     assert "아직 분석하지 않아" in reason
 
 
-def test_risk_reason_without_extracted_text_says_text_unreadable(isolated_db) -> None:
+def test_risk_reason_before_extraction_only_says_not_checked_yet(isolated_db) -> None:
     bid = _seed_notice(isolated_db, "R26JD00000005")
     _stored_file(isolated_db, bid.bid_ntce_no)
+
+    reason = _facts(isolated_db, bid)["missing"]["risk"]
+
+    assert "글자를 아직 확인하지 못해" in reason
+    assert "읽지 못해" not in reason
+    assert "원문을 확인" in reason
+
+
+@pytest.mark.parametrize(
+    ("no", "error"),
+    [
+        ("R26JD00000009", "텍스트를 추출하지 못했습니다: 암호화된 문서입니다."),
+        ("R26JD00000010", "지원하지 않는 형식(zip)이라 텍스트를 추출하지 않았습니다."),
+    ],
+)
+def test_risk_reason_with_recorded_extraction_failure_says_text_unreadable(
+    isolated_db, no, error
+) -> None:
+    bid = _seed_notice(isolated_db, no)
+    _stored_file(isolated_db, no)
+    isolated_db.query(BidAttachmentFile).filter_by(bid_ntce_no=no).one().error = error
+    isolated_db.commit()
 
     reason = _facts(isolated_db, bid)["missing"]["risk"]
 

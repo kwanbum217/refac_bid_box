@@ -17,7 +17,7 @@ from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from src.app.api.v1.evaluations import (
@@ -698,6 +698,11 @@ def _not_applicable_prediction(
     return {"applicable": False, **notice.as_detail()}
 
 
+# 첨부 저장 단계(attachments/store.py)가 추출 실패 때 error 에 남기는 문구입니다.
+# 내려받기 실패나 잘림 안내도 error 에 남으므로 접두어로 구분합니다.
+EXTRACTION_FAILURE_PREFIXES = ("텍스트를 추출하지 못했습니다", "지원하지 않는 형식(")
+
+
 def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     key = (bid.bid_ntce_no, bid.bid_ntce_ord)
     stored = load_findings(db, [key]).get(key) or ()
@@ -730,25 +735,33 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
 
 
 def _risk_missing_reason(db: Session, bid: BidAnnouncement) -> str:
-    """독소조항 결과가 없는 이유를 미분석, 글자 추출 실패, 확인된 문구 없음으로 나눕니다."""
+    """독소조항 결과가 없는 이유를 미분석, 글자 추출 실패, 글자 미확인, 확인된 문구 없음으로 나눕니다."""
     order = bid.bid_ntce_ord or "000"
     if not has_stored_attachments(db, bid.bid_ntce_no, order) or has_legacy_only_findings(
         db, bid.bid_ntce_no, order
     ):
         return "첨부 문서를 아직 분석하지 않아 독소조항을 확인하지 못했습니다."
+    notice_files = (
+        BidAttachmentFile.bid_ntce_no == bid.bid_ntce_no,
+        BidAttachmentFile.bid_ntce_ord == order,
+    )
     extracted = db.execute(
         select(BidAttachmentText.id)
         .join(BidAttachmentFile, BidAttachmentText.file_id == BidAttachmentFile.id)
-        .where(
-            BidAttachmentFile.bid_ntce_no == bid.bid_ntce_no,
-            BidAttachmentFile.bid_ntce_ord == order,
-        )
+        .where(*notice_files)
         .limit(1)
     ).first()
     if extracted is None:
-        return (
-            "첨부 문서의 글자를 읽지 못해 독소조항을 확인하지 못했습니다. 원문을 확인해 주십시오."
-        )
+        failed = db.execute(
+            select(BidAttachmentFile.id)
+            .where(
+                *notice_files,
+                or_(*(BidAttachmentFile.error.startswith(p) for p in EXTRACTION_FAILURE_PREFIXES)),
+            )
+            .limit(1)
+        ).first()
+        state = "읽지 못해" if failed else "아직 확인하지 못해"
+        return f"첨부 문서의 글자를 {state} 독소조항을 확인하지 못했습니다. 원문을 확인해 주십시오."
     return "저장된 첨부에서 확인된 독소조항 문구가 아직 없습니다. 원문을 함께 확인해 주십시오."
 
 
