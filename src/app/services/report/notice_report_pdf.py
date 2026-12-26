@@ -33,7 +33,7 @@ from reportlab.platypus import (
 
 from src.app.core.config import PROJECT_ROOT
 from src.app.services.report import charts
-from src.app.services.report.report_text import section_texts
+from src.app.services.report.report_text import SECTION_LABELS, section_texts
 
 REPORT_EYEBROW = "공고분석 보고서"
 REPORT_TITLE = "공고분석 보고서"
@@ -496,7 +496,9 @@ def _risk_story(risk: Mapping[str, Any], styles: dict[str, ParagraphStyle]) -> l
     if not risk:
         return []
     story: list[Any] = []
-    findings = risk.get("risk_findings") or risk.get("items") or []
+    findings = risk.get("risk_findings", risk.get("items")) or []
+    if not findings and risk.get("empty_notice"):
+        story.append(Paragraph(_xml(risk["empty_notice"]), styles["empty"]))
     if findings:
         rows = [
             (str(item.get("clause_label") or "조항"), str(item.get("value_text") or ""))
@@ -529,7 +531,8 @@ def _notes_story(
         if str(line).strip():
             story.append(Paragraph(_xml(line), styles["small"], bulletText="·"))
     for key, reason in missing.items():
-        story.append(Paragraph(f"{_xml(key)}: {_xml(reason)}", styles["small"], bulletText="·"))
+        label = SECTION_LABELS.get(key, "기타")
+        story.append(Paragraph(f"{_xml(label)}: {_xml(reason)}", styles["small"], bulletText="·"))
     return story
 
 

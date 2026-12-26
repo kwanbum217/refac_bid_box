@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from statistics import median
@@ -19,11 +20,20 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.app.api.v1.evaluations import _announcement_lwlt_rate, _rule_basis
+from src.app.api.v1.evaluations import (
+    _announcement_lwlt_rate,
+    _demand_institution_for_bid,
+    _effective_estimated_price,
+    _resolve_evaluation_inputs,
+    _rule_basis,
+    _score_table,
+)
 from src.app.api.v1.predictions import build_serving_features
 from src.app.core.timeutil import kst_now, utcnow
 from src.app.models.bids import BidAnnouncement, BidResult
 from src.app.models.prearng_prices import BidPrearngPrice
+from src.app.schemas.evaluations import QualificationInput
+from src.app.services.band_regime_lookup import lookup_attachment_regime_for_bid
 from src.app.services.basis_amounts import (
     BaseAmountResolution,
     format_base_amount_notice,
@@ -37,14 +47,22 @@ from src.app.services.bid_queries import (
 )
 from src.app.services.copilot.risk_findings import (
     CLAUSE_LABELS,
+    has_legacy_only_findings,
+    has_stored_attachments,
     highest_by_clause,
     load_findings,
 )
 from src.app.services.copilot.risk_scan import INFO_CLAUSES, displayed_risk_clauses
+from src.app.services.demand_institutions import classify_contract_regime
+from src.app.services.evaluation_annex9_printed import resolve_annex9_values
 from src.app.services.evaluation_recommendation import extract_participant_count
-from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+from src.app.services.evaluation_rules import (
+    RuleResolutionResult,
+    resolve_evaluation_rule_from_raw_data,
+)
 from src.app.services.evaluation_scoring import generate_pred_price_scenarios
 from src.app.services.method_reclass_store import (
+    MethodReclassification,
     lookup_method_reclassification_for_bid,
     reclass_verdict_and_rule_key,
 )
@@ -92,6 +110,7 @@ SAJEONG_SAMPLE_LIMIT = 500
 QUANTILE_PERCENTILES: tuple[int, ...] = tuple(range(5, 100, 5))
 
 RISK_LEVEL_MAP = {"high": "high", "caution": "warn", "normal": "info", "info": "info"}
+RISK_NOT_FOUND_NOTICE = "첨부 문서를 분석했지만 독소조항에 해당하는 문구를 찾지 못했습니다. 원문을 함께 확인해 주십시오."
 
 
 class NoticeNotFoundError(LookupError):
@@ -214,28 +233,96 @@ def _restriction_lines(bid: BidAnnouncement, db: Session) -> tuple[list[str], li
         elif limited == "N":
             license_lines = ["업종제한 없음"]
     region_lines = [str(name) for name in restrictions.get("regions", []) if name]
-    return license_lines, region_lines
+    return list(dict.fromkeys(license_lines)), region_lines
+
+
+def _judged_rule_result(
+    db: Session,
+    bid: BidAnnouncement,
+    raw_data: dict[str, Any],
+    reclass_row: MethodReclassification,
+) -> tuple[RuleResolutionResult, float | None]:
+    """판정 행이 있는 공고를 상세 평가 화면과 같은 입력·우선순위로 해석합니다.
+
+    사용자가 아직 아무것도 입력하지 않은 화면 상태를 그대로 씁니다. 통과점수는
+    화면처럼 공고 인쇄값(별표 9), 추정가격 구간, 규칙 선언값 순으로 정해집니다.
+    """
+    institution = _demand_institution_for_bid(db, bid)
+    qualification = QualificationInput()
+    estimated_price, estimated_price_source = _effective_estimated_price(bid, qualification)
+    method_reclass, rule_key = reclass_verdict_and_rule_key(reclass_row)
+    inputs = _resolve_evaluation_inputs(
+        bid=bid,
+        qualification=qualification,
+        raw_data=raw_data,
+        institution=institution,
+        institution_regime=classify_contract_regime(institution),
+        estimated_price=estimated_price,
+        estimated_price_source=estimated_price_source,
+        attachment_regime=lookup_attachment_regime_for_bid(db, bid),
+        method_reclass=method_reclass,
+        method_reclass_rule_key=rule_key,
+        method_reclass_row=reclass_row,
+    )
+    rule_result = inputs.rule_result
+    assert rule_result is not None
+    # 화면의 정량 입력 안내는 입력란이 없는 보고서에는 옮기지 않습니다.
+    unentered = [f"배점표 항목 '{item.item_name}':" for item in inputs.unentered_items]
+    rule_result = replace(
+        rule_result,
+        warnings=[w for w in rule_result.warnings if not w.startswith(tuple(unentered))],
+    )
+    rule = rule_result.rule
+    if rule is None:
+        return rule_result, None
+    pass_threshold = rule.pass_threshold
+    if not rule.price_score_absent and not rule_result.is_blocked:
+        annex9_values = resolve_annex9_values(
+            rule.rule_id,
+            quote=reclass_row.quote,
+            printed_pass_score=reclass_row.pass_score,
+            announcement_lwlt_rate=_announcement_lwlt_rate(raw_data),
+            registry_lwlt_rate=rule.lwlt_rate,
+            registry_pass_threshold=rule.pass_threshold,
+            registry_max_price_score=rule.max_price_score,
+            registry_multiplier=rule.multiplier,
+            registry_base_rate=rule.base_rate,
+        )
+        pass_threshold = _score_table(
+            qualification,
+            rule,
+            bid,
+            estimated_price,
+            estimated_price_source,
+            annex9_values=annex9_values,
+        )[3].pass_threshold
+    return rule_result, None if pass_threshold is None else float(pass_threshold)
 
 
 def _evaluation_section(
+    db: Session,
     bid: BidAnnouncement,
     raw_data: dict[str, Any],
+    reclass_row: MethodReclassification | None,
 ) -> tuple[dict[str, Any], float | None, list[str]]:
     """적격심사 규칙·낙찰하한율 절과 계산에 쓸 하한율을 만듭니다."""
-    rule_result = resolve_evaluation_rule_from_raw_data(
-        category=bid.category,
-        raw_data=raw_data,
-        institution_name_fallback=bid.dminstt_nm,
-        cntrct_mthd_nm=bid.cntrct_mthd_nm,
-    )
+    pass_score: float | None = None
+    if reclass_row is None:
+        rule_result = resolve_evaluation_rule_from_raw_data(
+            category=bid.category,
+            raw_data=raw_data,
+            institution_name_fallback=bid.dminstt_nm,
+            cntrct_mthd_nm=bid.cntrct_mthd_nm,
+        )
+        if rule_result.rule is not None and rule_result.rule.pass_threshold is not None:
+            pass_score = float(rule_result.rule.pass_threshold)
+    else:
+        rule_result, pass_score = _judged_rule_result(db, bid, raw_data, reclass_row)
     rule = rule_result.rule
     lower_limit_rate = rule_result.effective_lwlt_rate
     if lower_limit_rate is None:
         lower_limit_rate = _announcement_lwlt_rate(raw_data)
     lower_limit_percent = _percent(lower_limit_rate)
-    pass_score = None
-    if rule is not None and rule.pass_threshold is not None:
-        pass_score = float(rule.pass_threshold)
 
     award = describe_award_method(raw_data)
     rows = [
@@ -597,14 +684,12 @@ def _prediction_section(
 
 
 def _not_applicable_prediction(
-    db: Session,
-    bid: BidAnnouncement,
     raw_data: dict[str, Any],
+    reclass_row: MethodReclassification | None,
 ) -> dict[str, Any] | None:
     """예측가를 산출하지 않는 공고는 숫자 없이 유형명과 이유만 돌려줍니다."""
     if prediction_not_applicable(raw_data) is None:
         return None
-    reclass_row = lookup_method_reclassification_for_bid(db, bid)
     method_reclass, _rule_key = reclass_verdict_and_rule_key(reclass_row)
     notice = prediction_not_applicable(raw_data, method_reclass=method_reclass)
     if notice is None:
@@ -623,6 +708,13 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
         _risk_item(finding) for finding in highest_by_clause(stored, displayed_risk_clauses())
     ]
     contract_terms = [_risk_item(finding) for finding in highest_by_clause(stored, INFO_CLAUSES)]
+    empty_notice = None
+    if not risk_findings:
+        empty_notice = (
+            "첨부 문서를 분석했으며 독소조항으로 셀 문구는 없고 계약 조건 정보만 확인했습니다."
+            if contract_terms
+            else RISK_NOT_FOUND_NOTICE
+        )
     rule_version = next(
         (finding.rule_version for finding in selected if finding.rule_version),
         "",
@@ -632,7 +724,19 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
         "items": items,
         "risk_findings": risk_findings,
         "contract_terms": contract_terms,
+        "empty_notice": empty_notice,
     }
+
+
+def _risk_missing_reason(db: Session, bid: BidAnnouncement) -> str:
+    """독소조항 결과가 없는 이유를 미분석과 문구 없음으로 나눕니다."""
+    order = bid.bid_ntce_ord or "000"
+    analyzed = has_stored_attachments(db, bid.bid_ntce_no, order) and not has_legacy_only_findings(
+        db, bid.bid_ntce_no, order
+    )
+    if analyzed:
+        return RISK_NOT_FOUND_NOTICE
+    return "첨부 문서를 아직 분석하지 않아 독소조항을 확인하지 못했습니다."
 
 
 UNIT_SUFFIXES = {
@@ -686,7 +790,8 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
     generated_at = datetime.now(SEOUL_TZ).isoformat(timespec="seconds")
     data_as_of = bid.collected_at.isoformat(timespec="seconds") if bid.collected_at else None
 
-    evaluation, lower_limit_percent, _notes = _evaluation_section(bid, raw_data)
+    reclass_row = lookup_method_reclassification_for_bid(db, bid)
+    evaluation, lower_limit_percent, _notes = _evaluation_section(db, bid, raw_data, reclass_row)
     lower_limit_price = _won(base_amount, lower_limit_percent)
     license_lines, region_lines = _restriction_lines(bid, db)
     notice = {
@@ -712,12 +817,12 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
 
     distribution = _distribution_section(db, bid, lower_limit_percent)
     if distribution is None:
-        missing["distribution"] = "낙찰하한율 또는 승리 구간 분위 통계가 없습니다."
+        missing["distribution"] = "낙찰률 분포를 만들 낙찰하한율이나 과거 낙찰 자료가 없습니다."
 
     sajeong_range, sajeong_rates = _sajeong_range(db, bid, base_amount)
     competition = _competition_section(db, bid, rows, sajeong_range, sajeong_rates)
 
-    prediction = _not_applicable_prediction(db, bid, raw_data)
+    prediction = _not_applicable_prediction(raw_data, reclass_row)
     if prediction is None:
         prediction = _prediction_section(db, bid, base_resolution, lower_limit_percent)
     if prediction is None:
@@ -725,7 +830,7 @@ def build_notice_report_facts(db: Session, bid_id: int) -> dict[str, Any]:
 
     risk = _risk_section(db, bid)
     if risk is None:
-        missing["risk"] = "저장된 독소조항 분석 결과가 없습니다."
+        missing["risk"] = _risk_missing_reason(db, bid)
 
     return {
         "schema": SCHEMA_VERSION,

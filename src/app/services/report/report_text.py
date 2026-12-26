@@ -61,6 +61,17 @@ def estimate_tokens(text: str) -> int:
     return tokens
 
 
+SECTION_LABELS = {
+    "notice": "공고내용",
+    "evaluation": "심사방법",
+    "prediction": "AI 예측가",
+    "distribution": "낙찰률 분포",
+    "institution_history": "기관 낙찰 이력",
+    "competition": "경쟁 현황",
+    "risk": "독소조항",
+}
+
+
 def section_texts(facts: Mapping[str, Any]) -> dict[str, list[str]]:
     """절별 설명 문장을 문장 틀로 만듭니다. 숫자는 facts 값만 씁니다."""
     return {
@@ -222,8 +233,8 @@ def _candidate_entries(facts: Mapping[str, Any]) -> list[tuple[str, str]]:
                 f"사정률 범위는 {_fmt(sajeong_low)}~{_fmt(sajeong_high)}%입니다.",
             )
 
-    items = risk.get("items") if risk else None
-    if isinstance(items, list) and items:
+    items = _risk_entries(risk)
+    if items:
         high_count = sum(
             1 for item in items if isinstance(item, Mapping) and _text(item.get("level")) == "high"
         )
@@ -712,13 +723,22 @@ def _competition_texts(facts: Mapping[str, Any]) -> list[str]:
     return lines[:4] or [_missing_reason(facts, "competition")]
 
 
+def _risk_entries(risk: Mapping[str, Any]) -> list[Any]:
+    """화면·PDF 표와 같은 독소조항 목록입니다. 계약 조건 정보는 세지 않습니다."""
+    entries = risk.get("risk_findings", risk.get("items"))
+    return list(entries) if isinstance(entries, list) else []
+
+
 def _risk_texts(facts: Mapping[str, Any]) -> list[str]:
     risk = _as_dict(facts.get("risk"))
     if not risk:
         return [_missing_reason(facts, "risk")]
-    items = risk.get("items")
+    items = _risk_entries(risk)
     lines: list[str] = []
-    if isinstance(items, list):
+    if not items and risk.get("empty_notice"):
+        # 빈 이유는 화면·PDF 가 표 자리에 한 번만 적습니다.
+        return lines
+    if items:
         level_label = {"info": "참고", "warn": "주의", "high": "위험"}
         for item in items[:4]:
             if not isinstance(item, Mapping):
@@ -740,7 +760,7 @@ def _limit_texts(facts: Mapping[str, Any]) -> list[str]:
     lines = ["예측값은 과거 낙찰 데이터 기반 통계 추정이므로 실제 낙찰가와 다를 수 있습니다."]
     missing = _as_dict(facts.get("missing"))
     if missing:
-        lines.append("값이 없는 절의 사유는 missing 항목에 기록했습니다.")
+        lines.append("값이 비어 있는 절은 그 이유를 함께 적었습니다.")
     prediction = _as_dict(facts.get("prediction"))
     if prediction and bool(prediction.get("fallback_used")):
         lines.append("예측 모델 대체 경로가 사용되어 신뢰도가 낮습니다.")
@@ -750,7 +770,7 @@ def _limit_texts(facts: Mapping[str, Any]) -> list[str]:
 def _missing_reason(facts: Mapping[str, Any], key: str) -> str:
     missing = _as_dict(facts.get("missing"))
     reason = _text(missing.get(key))
-    return reason or f"{key} 데이터가 없습니다."
+    return reason or f"{SECTION_LABELS.get(key, '해당 절')} 자료가 없습니다."
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
