@@ -120,7 +120,9 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 #
 # r30 은 경상북도 기준 이름과 별표 번호만 적은 공고에 판본별 기준표를 붙입니다
 # (docs/analysis/gb_annex_key_20261226.md).
-RULE_VERSION = "r30-20261226"
+#
+# r32 는 강원 별표 3(생활폐기물 수집·운반)을 지목한 공고에 그 기준표를 붙입니다. r31 은 전체 재판정에서 오배정 1건이 나와 쓰지 않았습니다.
+RULE_VERSION = "r32-20261227"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
