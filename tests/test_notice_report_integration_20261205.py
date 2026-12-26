@@ -10,6 +10,7 @@ import 하므로 기준 코드에서는 수집 오류가 아니라 단언 실패
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -316,7 +317,9 @@ class _FakeRedis:
         self.data.pop(key, None)
 
 
-def _open_report(isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue) -> Any:
+def _prepare_report(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue, redis: _FakeRedis
+) -> Any:
     from src.app.api import ui
     from src.app.services.copilot import collect_trigger as trigger
     from src.app.services.report.report_text import SummaryResult
@@ -328,12 +331,15 @@ def _open_report(isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue) -> An
         "llm_summary",
         lambda _facts, backend=None: SummaryResult(lines=["가", "나", "다"], source="template"),
     )
-    redis = _FakeRedis()
     monkeypatch.setattr(trigger, "get_collect_redis", lambda: redis)
     monkeypatch.setattr(trigger, "_redis_client", lambda _redis: redis)
     monkeypatch.setattr(trigger, "_enqueue_collect_job", enqueue)
     bid = _seed_notice(isolated_db)
-    client = _logged_in_client(isolated_db)
+    return bid, _logged_in_client(isolated_db)
+
+
+def _open_report(isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue) -> Any:
+    bid, client = _prepare_report(isolated_db, monkeypatch, enqueue=enqueue, redis=_FakeRedis())
     return bid, client.get(f"/bids/{bid.id}/report")
 
 
@@ -420,3 +426,103 @@ def test_report_page_survives_analysis_request_failure(
     assert calls == ["requested"]
     assert response.status_code == 200
     assert "공고분석 보고서" in response.text
+
+
+def _prepare_stored_without_findings(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, *, redis: _FakeRedis
+) -> Any:
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.copilot import collect_trigger as trigger
+
+    reanalyzed: list[str] = []
+
+    def _reanalyze(number: str, order: str) -> bool:
+        reanalyzed.append(number)
+        return True
+
+    monkeypatch.setattr(trigger, "_enqueue_reanalyze_job", _reanalyze)
+    bid, client = _prepare_report(isolated_db, monkeypatch, enqueue=lambda *_: True, redis=redis)
+    isolated_db.add(
+        BidAttachmentFile(
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord=bid.bid_ntce_ord,
+            seq=1,
+            file_name="a.hwp",
+            ext="hwp",
+            size=1,
+            sha256="0" * 64,
+            status="stored",
+        )
+    )
+    isolated_db.commit()
+    return bid, client, reanalyzed
+
+
+def test_report_page_queues_stored_notice_without_findings_only_once(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=_FakeRedis()
+    )
+
+    responses = [client.get(f"/bids/{bid.id}/report") for _ in range(2)]
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
+def test_report_page_does_not_requeue_after_empty_reanalysis(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.tasks import scheduled_tasks
+
+    redis = _FakeRedis()
+
+    class _AsyncRedis:
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            redis.set(key, value, ex=ex)
+
+        async def delete(self, key: str) -> None:
+            redis.delete(key)
+
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=redis
+    )
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", sessionmaker(bind=isolated_db.get_bind()))
+
+    client.get(f"/bids/{bid.id}/report")
+    result = asyncio.run(
+        scheduled_tasks.analyze_stored_notice(
+            {"redis": _AsyncRedis()}, bid.bid_ntce_no, bid.bid_ntce_ord
+        )
+    )
+    response = client.get(f"/bids/{bid.id}/report")
+
+    assert result["findings"] == 0
+    assert trigger.failed_key(bid.bid_ntce_no, bid.bid_ntce_ord) in redis.data
+    assert response.status_code == 200
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
+def test_report_page_opens_when_redis_fails_for_stored_notice(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+
+    class _BrokenRedis(_FakeRedis):
+        def get(self, key: str) -> str | None:
+            reads.append(key)
+            raise ConnectionError("redis down")
+
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=_BrokenRedis()
+    )
+
+    response = client.get(f"/bids/{bid.id}/report")
+
+    assert response.status_code == 200
+    assert reads
+    assert reanalyzed == []

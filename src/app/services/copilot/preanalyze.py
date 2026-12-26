@@ -189,6 +189,31 @@ async def run_preanalyze(
     }
 
 
+def _request_reanalysis(bid_ntce_no: str, bid_ntce_ord: str) -> str:
+    """결과 행이 하나도 없는 저장 첨부 공고의 재분석을 큐에 넣습니다.
+
+    `request_collection` 은 이 상태를 `stored` 로 두는 계약이라 여기서 같은 잠금·실패
+    억제 키와 재분석 작업 등록 함수를 씁니다. 다시 0건이면 작업 함수의 24시간 억제
+    표시가 열람마다 반복 예약되는 것을 막습니다.
+    """
+    redis = trigger.get_collect_redis()
+    client = trigger._redis_client(redis)
+    if client is None or client.get(trigger.failed_key(bid_ntce_no, bid_ntce_ord)):
+        return trigger.RESULT_FAILED_RECENT
+    lock = trigger.lock_key(bid_ntce_no, bid_ntce_ord)
+    if not client.set(lock, "1", ex=trigger.COLLECT_LOCK_TTL_SECONDS, nx=True):
+        return trigger.RESULT_IN_PROGRESS
+    try:
+        queued = trigger._enqueue_reanalyze_job(bid_ntce_no, bid_ntce_ord)
+    except Exception:
+        client.delete(lock)
+        raise
+    if not queued:
+        client.delete(lock)
+        return trigger.RESULT_FAILED_RECENT
+    return trigger.RESULT_QUEUED
+
+
 def request_on_report_view(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
     """보고서를 연 미분석 공고의 분석을 예약합니다. 실패는 보고서에 영향을 주지 않습니다."""
     try:
@@ -197,7 +222,7 @@ def request_on_report_view(session: Session, bid_ntce_no: str, bid_ntce_ord: str
         if has_stored_attachments(
             session, bid_ntce_no, bid_ntce_ord
         ) and not has_legacy_only_findings(session, bid_ntce_no, bid_ntce_ord):
-            return None
+            return _request_reanalysis(bid_ntce_no, bid_ntce_ord)
         return trigger.request_collection(
             session,
             trigger.get_collect_redis(),
