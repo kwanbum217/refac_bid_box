@@ -418,6 +418,15 @@ def test_registered_tables_total_100_and_match_rule_price_limits():
         rule.rule_id: rule
         for rule in (*LOCAL_RULES, *GG_744_RULES, *GG_751_RULES, *GN_HOUSEHOLD_SIMPLE_RULES)
     }
+    waste_rule_ids = {
+        "SERVC_LOCAL_DAEGU_20220930_ATTACH_04",
+        "SERVC_LOCAL_DAEGU_20260511_ATTACH_04",
+        "SERVC_LOCAL_GANGWON_20230611_ATTACH_02",
+        "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03",
+        "SERVC_LOCAL_SEJONG_20251201_ATTACH_04",
+        "SERVC_LOCAL_ULSAN_20220810_ATTACH_02",
+    }
+    assert waste_rule_ids <= LOCAL_QUANT_SCORE_TABLES.keys()
     for rule_id, table in LOCAL_QUANT_SCORE_TABLES.items():
         rule = rules[rule_id]
         for band in table.bands:

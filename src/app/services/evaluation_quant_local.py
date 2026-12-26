@@ -11,6 +11,9 @@ from typing import Any
 
 from src.app.services.evaluation_quant_core4_rest import REGION_TABLES as _CORE4_REGION_TABLES
 from src.app.services.evaluation_quant_local_east import REGION_TABLES as _EAST_REGION_TABLES
+from src.app.services.evaluation_quant_local_east_waste import (
+    REGION_TABLES as _EAST_WASTE_REGION_TABLES,
+)
 from src.app.services.evaluation_quant_local_equipment import (
     REGION_TABLES as _EQUIPMENT_REGION_TABLES,
 )
@@ -286,6 +289,7 @@ def merge_region_tables(
 # 순환 임포트를 피하도록 이 모듈이 아니라 evaluation_rules 에서 자료형을 가져옵니다.
 _REGION_TABLE_SETS: tuple[dict[str, LocalQuantScoreTable], ...] = (
     _EAST_REGION_TABLES,
+    _EAST_WASTE_REGION_TABLES,
     _SOUTH_REGION_TABLES,
     _MID_REGION_TABLES,
     _JEJUCB_REGION_TABLES,
