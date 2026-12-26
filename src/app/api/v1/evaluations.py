@@ -2380,6 +2380,8 @@ def _resolve_evaluation_inputs(
 
     assert rule_result.rule is not None
     rule = rule_result.rule
+    if rule_result.unit_price_band_amount is not None:
+        estimated_price = rule_result.unit_price_band_amount
     if rule.price_score_absent:
         # 낙찰방법명이 적격심사제로 풀려 이 규칙이 직접 선택된 경우에도 가격 산식이 없어
         # 투찰률을 역산하지 않습니다.

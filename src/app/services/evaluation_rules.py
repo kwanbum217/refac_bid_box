@@ -137,6 +137,7 @@ from src.app.services.evaluation_rules_local import (
     gn_household_simple_labor_rule,
     same_edition_local_rules,
 )
+from src.app.services.evaluation_unit_price import UnitPriceBand, unit_price_band
 from src.app.services.method_reclass_store import (
     MethodReclassification,
     reclass_verdict_and_rule_key,
@@ -4917,6 +4918,8 @@ class RuleResolutionResult:
     region_code: str | None = None
     region_name: str | None = None
     scope_stage: str | None = None
+    # 단가계약 공고에서 추정가격 칸의 단가 대신 구간 판정에 써야 하는 금액입니다.
+    unit_price_band_amount: Decimal | None = None
 
 
 def extract_contract_regime(
@@ -6548,12 +6551,31 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
+    unit_band: UnitPriceBand | None = None
     if reclass_pinned_rule is not None and not reclass_hard_block:
         reclass_price = _normalized_price(
             raw_data.get("presmptPrce") if isinstance(raw_data, dict) else None
         )
         if reclass_price is None:
             reclass_price = _normalized_price(estimated_price)
+        if (
+            manual_eval_pin_active
+            and reclass_price is not None
+            and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
+            and not _reclass_lwlt_conflict_original_evidence(
+                method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
+            )
+        ):
+            year = _announcement_year(announced)
+            unit_band = unit_price_band(
+                _price_bands_for_announcement(reclass_pinned_rule, year)
+                if year is not None and year >= _LEGACY_NOTICE_BOUNDARY_START_YEAR
+                else (reclass_pinned_rule.price_bands or ()),
+                sucsfbid_lwlt_rate,
+                raw_data,
+            )
+            if unit_band is not None:
+                reclass_price = unit_band.amount
         if reclass_price is None:
             result = RuleResolutionResult(
                 is_blocked=True,
@@ -6615,6 +6637,12 @@ def resolve_evaluation_rule(
                 block_reason_code=None,
                 block_reason_message=None,
             )
+            if unit_band is not None:
+                result = replace(
+                    result,
+                    unit_price_band_amount=unit_band.amount,
+                    warnings=[*result.warnings, unit_band.notice],
+                )
             scope_stage = reclass_pinned_rule.institution_scope or RULE_SCOPE_ALL
     elif (
         reclass_manual_block
@@ -6704,7 +6732,11 @@ def resolve_evaluation_rule(
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
     result = _apply_stated_pass_score(
         result,
-        raw_data=raw_data,
+        raw_data=(
+            {**(raw_data or {}), "presmptPrce": str(result.unit_price_band_amount)}
+            if result.unit_price_band_amount is not None
+            else raw_data
+        ),
         estimated_price=estimated_price,
         announced=announced,
         method_name=method_name,
