@@ -128,6 +128,47 @@ def test_list_heading_with_unspecified_reduction_is_detected() -> None:
     assert "payment_deduction" in {finding.clause for finding in found}
 
 
+# 뜻의 구성 요소(주체, 사유, 행위)마다 표본 40건에 없는 표현으로 만든 문장입니다.
+COMPONENT_POSITIVES = (
+    ("unilateral_termination", "수요처의 방침 변경이 있는 때에는 본 계약이 해제될 수 있다."),
+    ("unilateral_termination", "본원의 사업 폐지 시 위탁계약을 해지할 수 있습니다."),
+    ("unilateral_termination", "위탁기관이 직영 전환을 결정하면 계약을 해지할 수 있다."),
+    ("unilateral_change", "발주청의 사정에 따라 투입 인원을 감축할 수 있다."),
+    ("unilateral_change", "근무 수량이 증감되는 경우 수탁자는 이를 수용해야 한다."),
+    ("unilateral_change", "과업서에 기재되지 않은 사항이라도 감독관이 지시하면 따라야 한다."),
+    ("payment_deduction", "근무자가 결근한 날의 노무비는 기성에서 공제한다."),
+    ("payment_deduction", "인원이 미달된 기간의 용역비는 지급하지 아니한다."),
+    ("liability_shift", "현장에서 생긴 모든 피해는 수탁자가 일체의 책임을 진다."),
+    ("staff_replacement", "발주청이 해당 용역원의 교체를 요청하면 따라야 한다."),
+)
+
+COMPONENT_NEGATIVES = (
+    ("unilateral_termination", "수요처의 방침 변경이 있는 때에는 협의하여 계약을 해지할 수 있다."),
+    ("unilateral_termination", "수탁자의 사정으로 업무를 못 하는 경우 최고 후 해제할 수 있다."),
+    ("unilateral_change", "발주청의 사정이 있더라도 상호 합의로만 투입 인원을 변경할 수 있다."),
+    ("unilateral_change", "물가변동으로 계약금액이 조정되는 경우 수탁자는 이에 따라야 한다."),
+    (
+        "unilateral_change",
+        "착수 서류가 더 필요하다고 판단되어 추가 요구 시 용역업체는 응하여야 한다.",
+    ),
+    ("unilateral_change", "평가 일정은 센터 사정에 따라 변경될 수 있다."),
+    ("payment_deduction", "결원이 생겨도 보험료 사후정산에 따라 계약금액을 감액한다."),
+    ("liability_shift", "수탁자의 과실로 생긴 모든 피해는 수탁자가 일체의 책임을 진다."),
+    ("staff_replacement", "노후한 장비는 수탁자에게 교체를 요구할 수 있으며 즉시 따라야 한다."),
+    ("staff_replacement", "결원이 생기면 지체 없이 대체인력을 투입하여야 한다."),
+)
+
+
+@pytest.mark.parametrize(("clause", "sentence"), COMPONENT_POSITIVES)
+def test_unseen_wording_is_detected(clause: str, sentence: str) -> None:
+    assert clause in _clauses(sentence)
+
+
+@pytest.mark.parametrize(("clause", "sentence"), COMPONENT_NEGATIVES)
+def test_opposite_meaning_is_ignored(clause: str, sentence: str) -> None:
+    assert clause not in _clauses(sentence)
+
+
 def test_rule_version_is_bumped() -> None:
     from src.app.services.copilot.risk_scan import RULE_VERSION
 
