@@ -189,3 +189,44 @@ def test_script_limit_is_not_used_up_by_empty_notices(tmp_path) -> None:
 
     assert summary["targets"] == 1
     assert "R26BK00000202/000" in printed
+
+
+def _summary_risk_line(db: Any) -> str:
+    summary = importlib.import_module("src.app.services.copilot.summary")
+    key = (NOTICE_NO, NOTICE_ORD)
+    facts = summary.load_notice_facts(db, [key], user_id=0)[key]
+    lines = summary.notice_summary(facts)["lines"]
+    return next(line["text"] for line in lines if line["key"] == "risk")
+
+
+@pytest.mark.parametrize(
+    ("error", "state"),
+    [("텍스트를 추출하지 못했습니다", "읽지 못해"), (None, "아직 확인하지 못해")],
+)
+def test_textless_attachment_is_not_reported_as_analyzed(
+    isolated_db, monkeypatch, error, state
+) -> None:
+    queued: list[str] = []
+    _trigger(monkeypatch, queued)
+    bid = _seed_notice(isolated_db)
+    stored = _seed_stored_attachment(isolated_db, texts=[])
+    stored.error = error
+    isolated_db.commit()
+
+    reason = _report_reason(isolated_db, bid)
+    card = _card(isolated_db, _FakeRedis())
+
+    assert state in reason
+    assert card["items"][0]["text"] == reason
+    assert card["verdict"]["code"] == "CHECK"
+    assert not any("분석했습니다" in notice for notice in card["notices"])
+    assert "확인된 독소조항" not in _summary_risk_line(isolated_db)
+    assert "발견 0건" not in _summary_risk_line(isolated_db)
+    assert queued == []
+
+
+def test_summary_line_follows_analysis_state(isolated_db) -> None:
+    summary = importlib.import_module("src.app.services.copilot.summary")
+    _seed_legacy(isolated_db, RISKY_TEXT)
+
+    assert _summary_risk_line(isolated_db) == summary.RISK_LINE_TEMPLATE.format(count=0)

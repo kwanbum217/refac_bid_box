@@ -95,7 +95,7 @@ def _seed_stored_attachment(
     )
     db.add(stored)
     db.flush()
-    for extractor, page, text in texts or [("pdfplumber", 2, DELAY_TEXT)]:
+    for extractor, page, text in [("pdfplumber", 2, DELAY_TEXT)] if texts is None else texts:
         db.add(
             BidAttachmentText(
                 file_id=stored.id,

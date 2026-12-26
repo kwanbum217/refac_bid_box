@@ -20,7 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, select, tuple_
+from sqlalchemy import delete, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -59,6 +59,10 @@ from src.app.services.copilot.risk_scan import (
 )
 
 NoticeKey = tuple[str, str]
+
+# 첨부 저장 단계(attachments/store.py)가 추출 실패 때 error 에 남기는 문구입니다.
+# 내려받기 실패나 잘림 안내도 error 에 남으므로 접두어로 구분합니다.
+EXTRACTION_FAILURE_PREFIXES = ("텍스트를 추출하지 못했습니다", "지원하지 않는 형식(")
 
 # 공고 업종(category)을 스캐너 계약 종류로 옮깁니다. BidAnnouncement.category 의
 # 실제 값은 Thng(물품), Cnstwk(공사), Servc(용역), Frgcpt(외자)이며, 외자는
@@ -249,6 +253,47 @@ def has_stored_attachments(session: Session, bid_ntce_no: str, bid_ntce_ord: str
     """이 공고에 내려받기 완료(stored) 첨부가 있는지 확인합니다."""
     row = session.execute(
         select(BidAttachmentFile.id)
+        .where(
+            BidAttachmentFile.bid_ntce_no == bid_ntce_no,
+            BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
+            BidAttachmentFile.status == ATTACHMENT_STATUS_STORED,
+        )
+        .limit(1)
+    ).first()
+    return row is not None
+
+
+def unreadable_text_notice(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
+    """저장된 첨부에 읽을 글자가 하나도 없으면 안내 문구를, 있으면 None 을 돌려줍니다.
+
+    보고서와 02 카드가 같은 판정과 문구를 쓰도록 여기 한 곳에 둡니다.
+    """
+    if _has_stored_text(session, bid_ntce_no, bid_ntce_ord):
+        return None
+    failed = session.execute(
+        select(BidAttachmentFile.id)
+        .where(
+            BidAttachmentFile.bid_ntce_no == bid_ntce_no,
+            BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
+            or_(*(BidAttachmentFile.error.startswith(p) for p in EXTRACTION_FAILURE_PREFIXES)),
+        )
+        .limit(1)
+    ).first()
+    state = "읽지 못해" if failed else "아직 확인하지 못해"
+    return f"첨부 문서의 글자를 {state} 독소조항을 확인하지 못했습니다. 원문을 확인해 주십시오."
+
+
+def is_attachment_analyzed(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """저장된 글자가 있고 재분석이 남지 않아 분석 완료로 안내해도 되는지 확인합니다."""
+    return _has_stored_text(session, bid_ntce_no, bid_ntce_ord) and not has_legacy_only_findings(
+        session, bid_ntce_no, bid_ntce_ord
+    )
+
+
+def _has_stored_text(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    row = session.execute(
+        select(BidAttachmentText.id)
+        .join(BidAttachmentFile, BidAttachmentFile.id == BidAttachmentText.file_id)
         .where(
             BidAttachmentFile.bid_ntce_no == bid_ntce_no,
             BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
