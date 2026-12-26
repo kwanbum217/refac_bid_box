@@ -1,7 +1,8 @@
-"""강원·전북·세종·울산 폐기물처리용역 배점표를 원문 별표 값과 대조합니다.
+"""강원·전북·세종·대구·울산 폐기물처리용역 배점표를 원문 별표 값과 대조합니다.
 
 근거: 강원 gwd/37662723039f 별표 2·3add1ab2e30f 별표 4, 전북 jeonbuk/0238c8e43939 별표 3,
-세종 sejong/4e5dbb7cfbd2 별표 4·312733bfaf42 별표 6, 울산 ulsan/0a4c5d79ff9d 별표 2·3.
+세종 sejong/4e5dbb7cfbd2 별표 4·312733bfaf42 별표 6, 울산 ulsan/0a4c5d79ff9d 별표 2·3,
+대구 daegu/7560ea7a13d3 별표 4·ed622ea10b74 별표 6.
 """
 
 from __future__ import annotations
@@ -16,11 +17,13 @@ from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES
 from src.app.services.evaluation_rules import get_rule_by_id
 from src.app.services.evaluation_rules_local import LOCAL_RULES
 
+DAEGU_OLD = "SERVC_LOCAL_DAEGU_20220930_ATTACH_04"
+DAEGU = "SERVC_LOCAL_DAEGU_20260511_ATTACH_04"
 GANGWON = "SERVC_LOCAL_GANGWON_20230611_ATTACH_02"
 JEONBUK = "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03"
 SEJONG = "SERVC_LOCAL_SEJONG_20251201_ATTACH_04"
 ULSAN = "SERVC_LOCAL_ULSAN_20220810_ATTACH_02"
-RULE_IDS = (GANGWON, JEONBUK, SEJONG, ULSAN)
+RULE_IDS = (DAEGU_OLD, DAEGU, GANGWON, JEONBUK, SEJONG, ULSAN)
 BAND_PRICES = (100_000_000, 300_000_000, 700_000_000, 2_000_000_000, 4_000_000_000)
 
 
@@ -63,6 +66,9 @@ def test_price_limit_matches_rule_and_items_total_100(rule_id: str) -> None:
 @pytest.mark.parametrize(
     ("rule_id", "price", "expected"),
     [
+        (DAEGU, 300_000_000, {"performance": "10", "regional_participation": "None"}),
+        (DAEGU, 300_000_000, {"technical_capacity": "10", "price": "70", "reputation": "5.5"}),
+        (DAEGU_OLD, 700_000_000, {"performance": "17", "regional_participation": "3"}),
         (GANGWON, 100_000_000, {"management": "10", "reputation": "6.5", "price": "90"}),
         (GANGWON, 300_000_000, {"performance": "10", "management": "15"}),
         (GANGWON, 700_000_000, {"performance": "25", "regional_participation": "5"}),
@@ -87,6 +93,8 @@ def test_band_limits_match_source(rule_id: str, price: int, expected: dict[str, 
 @pytest.mark.parametrize(
     ("rule_id", "price", "group", "score"),
     [
+        (DAEGU, 100_000_000, "BBB0", "9.6"),
+        (DAEGU_OLD, 2_000_000_000, "CCC+이하", "7"),
         (GANGWON, 100_000_000, "BB-", "9"),
         (GANGWON, 700_000_000, "B+~B-", "18"),
         (GANGWON, 2_000_000_000, "BB+~BB0", "29"),
@@ -170,3 +178,21 @@ def test_jeonbuk_has_no_reputation_item() -> None:
 def test_sejong_household_waste_stays_unregistered() -> None:
     _table(SEJONG)
     assert "SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2" not in LOCAL_QUANT_SCORE_TABLES
+
+
+def test_daegu_region_is_inside_ability_limit_and_boundary_is_explained() -> None:
+    scores, violations, missing = _resolve(
+        DAEGU,
+        700_000_000,
+        performance=17,
+        technical_capacity=10,
+        regional_participation=1,
+        reputation=5.5,
+    )
+    assert (violations, missing) == ([], [])
+    assert scores is not None
+    # 수행능력 한도 40(17+10+10+3) 중 38 을 채워 가점은 2 만 반영합니다.
+    assert scores.reputation == Decimal("2")
+    for item in _band(DAEGU, 300_000_000).items:
+        if item.item_key != "price":
+            assert "5억원으로 계산" in item.note, item.item_key

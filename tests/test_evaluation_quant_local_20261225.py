@@ -419,6 +419,8 @@ def test_registered_tables_total_100_and_match_rule_price_limits():
         for rule in (*LOCAL_RULES, *GG_744_RULES, *GG_751_RULES, *GN_HOUSEHOLD_SIMPLE_RULES)
     }
     waste_rule_ids = {
+        "SERVC_LOCAL_DAEGU_20220930_ATTACH_04",
+        "SERVC_LOCAL_DAEGU_20260511_ATTACH_04",
         "SERVC_LOCAL_GANGWON_20230611_ATTACH_02",
         "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03",
         "SERVC_LOCAL_SEJONG_20251201_ATTACH_04",

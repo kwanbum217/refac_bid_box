@@ -1,4 +1,4 @@
-"""강원·전북·세종·울산 폐기물처리용역 적격심사 정량평가 배점표.
+"""강원·전북·세종·대구·울산 폐기물처리용역 적격심사 정량평가 배점표.
 
 값의 근거는 각 표의 source 에 적은 원문 파일(data/sources/qualification/files)입니다.
 구간 순서는 2억 미만, 2억~5억, 5억~10억, 10억 이상이며, 원문 구간이 더 넓으면 같은 열을
@@ -7,6 +7,9 @@
 원문이 정하지 않았거나 입력으로 받지 않는 값은 계산하지 않고 항목 안내에 적습니다.
 결격사유 감점은 입력 항목이 아닙니다. 세종 생활폐기물(별표 4의2)은 원문 가격 배점이 추정가격
 40억원을 경계로 갈려 5억원을 경계로 둔 가격 규칙과 달라 등록하지 않습니다.
+
+대구(별표 4)는 원문이 "지역제한 금액" 이상·미만으로 나누고 그 금액을 정의하지 않습니다. 가격
+규칙과 같이 5억원을 경계로 계산하며 항목 안내에 이를 적습니다.
 """
 
 from __future__ import annotations
@@ -37,6 +40,10 @@ from src.app.services.evaluation_rules import (
 )
 
 _SRC_DIR = "data/sources/qualification/files"
+_SRC_DAEGU = (
+    f"{_SRC_DIR}/daegu/7560ea7a13d3 별표 4, ed622ea10b74 별표 6, 6ffd81f56c23·2b416ab3a13f "
+    "별표 7 (예규 제223호·제238호)"
+)
 _SRC_GANGWON = f"{_SRC_DIR}/gwd/37662723039f 별표 2, 3add1ab2e30f 별표 4 (예규 제832호)"
 _SRC_JEONBUK = f"{_SRC_DIR}/jeonbuk/0238c8e43939 별표 3·4 (예규 제2024-10호)"
 _SRC_SEJONG = (
@@ -348,6 +355,67 @@ _SEJONG = _table(
 )
 
 
+_DAEGU_BOUNDARY_NOTE = (
+    "원문은 지역제한 금액 이상·미만으로 나누며 여기서는 5억원으로 계산합니다. 공고의 지역제한 "
+    "금액이 다르면 정량점수 총점을 직접 입력하십시오."
+)
+
+
+def _daegu_performance_note(steps: str) -> str:
+    return (
+        f"기준규모 대비 실적 100%/70%/40%/10% 이상: {steps}점. 10% 미만의 점수는 원문에 없어 "
+        f"공고를 확인해 입력하십시오. {_DAEGU_BOUNDARY_NOTE}"
+    )
+
+
+_DAEGU_MANAGEMENT_NOTE = (
+    "고시금액 미만 중소기업자간 경쟁입찰(경쟁제품만)에 참여하는 소기업·소상공인은 배점한도를 "
+    f"부여하므로 AAA 등급을 입력하십시오. {_DAEGU_BOUNDARY_NOTE}"
+)
+_DAEGU_REGION_NOTE = (
+    "지역업체 참여비율 30% 이상 3점, 20% 이상 1점. 20% 미만과 지역제한·공동수급 불허의 점수는 "
+    f"원문에 없어 공고를 확인해 입력하십시오. {_DAEGU_BOUNDARY_NOTE}"
+)
+_DAEGU_TECHNICAL_NOTE = (
+    "기술인력 보유 9점(기준 미달 0점)과 기술 보유상황 1점의 합계입니다. 폐기물관리법이 직접 "
+    "적용되지 않고 공고에 기준이 없으면 기술인력은 최고점이며, 운반용역은 공고에 기준이 없으면 "
+    f"기술 보유상황을 최고점으로 평가합니다. {_DAEGU_BOUNDARY_NOTE}"
+)
+_DAEGU_REPUTATION_NOTE = f"{_REPUTATION_NOTE} {_DAEGU_BOUNDARY_NOTE}"
+
+_DAEGU = _table(
+    attachment="별표 4",
+    table_name="대구광역시 폐기물처리용역 적격심사",
+    source=_SRC_DAEGU,
+    performance=("10", "10", "17", "17"),
+    performance_notes=(
+        _daegu_performance_note("10/8/6/4"),
+        _daegu_performance_note("10/8/6/4"),
+        _daegu_performance_note("17/15/13/11"),
+        _daegu_performance_note("17/15/13/11"),
+    ),
+    technical="10",
+    technical_note=_DAEGU_TECHNICAL_NOTE,
+    management=("10", "10", "10", "10"),
+    management_notes=(_DAEGU_MANAGEMENT_NOTE,) * 4,
+    region=(None, None, "3", "3"),
+    region_notes=(None, None, _DAEGU_REGION_NOTE, _DAEGU_REGION_NOTE),
+    bonus=("5.5", "5.5", "5.5", "5.5"),
+    penalty="-8",
+    reputation_notes=(_DAEGU_REPUTATION_NOTE,) * 4,
+    price=("70", "70", "60", "60"),
+    grades=_grades(
+        _NOTCH_GROUPS,
+        tuple(
+            (score, score, score, score)
+            for score in ("10", "9.8", "9.6", "9.4", "9.2", "9", "8.8", "7")
+        ),
+    ),
+    region_auto=False,
+    ability_includes_region=True,
+)
+
+
 _ULSAN_REGION_NOTE = _five_point_region_note("울산")
 
 _ULSAN = _table(
@@ -384,6 +452,8 @@ _ULSAN = _table(
 
 
 REGION_TABLES: dict[str, LocalQuantScoreTable] = {
+    "SERVC_LOCAL_DAEGU_20220930_ATTACH_04": _DAEGU,
+    "SERVC_LOCAL_DAEGU_20260511_ATTACH_04": _DAEGU,
     "SERVC_LOCAL_GANGWON_20230611_ATTACH_02": _GANGWON,
     "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03": _JEONBUK,
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_04": _SEJONG,
