@@ -1261,51 +1261,6 @@ MODEL_POOL: dict[str, dict[str, Any]] = {
             "scripts/orca_opencode_launch.py --model opencode-go/glm-5.3-flash."
         ),
     },
-    # ------------------------------------------------------------------
-    # ClinePass(Cline CLI 3.0.76) 구독 모델 (2026-12-13 사용자 결정)
-    # ------------------------------------------------------------------
-    # 실행기는 scripts/orca_cline_launch.py 이고 공급자는 cline-pass 로 고정합니다.
-    # provider 는 실행기 기준 cline 이며 독립 리뷰 판정은 family 로 가릅니다.
-    # 두 항목 모두 자동 배정하지 않고 --model 명시 지정 전용입니다.
-    "cline-pass-deepseek-v41-1017": {
-        "id": "cline-pass/deepseek-v4.1-flash-1017",
-        "provider": "cline",
-        "family": "deepseek",
-        "tier": "primary",
-        "auto_selectable": False,
-        "max_tokens": 1_000_000,
-        "variant": "capability_unknown",
-        "suitable_for": [
-            "builder",
-            "investigator",
-        ],
-        "notes": (
-            "ClinePass 경유 DeepSeek V4.1 Flash 1017. 2026-12-13 사용자 결정 빌더 기본값. "
-            "명시 지정 전용이며 자동 배정하지 않는다. family 가 deepseek 이라 리뷰어 "
-            "glm 계열과 독립 판정을 통과한다. 기동은 "
-            "scripts/orca_cline_launch.py --model cline-pass/deepseek-v4.1-flash-1017."
-        ),
-    },
-    "cline-pass-glm-flash": {
-        "id": "cline-pass/glm-5.3-flash",
-        "provider": "cline",
-        "family": "glm",
-        "tier": "primary",
-        "auto_selectable": False,
-        "max_tokens": 1_000_000,
-        "variant": "capability_unknown",
-        "suitable_for": [
-            "reviewer",
-            "investigator",
-            "builder",
-        ],
-        "notes": (
-            "ClinePass 경유 GLM-5.3 Flash. 2026-12-13 사용자 결정 리뷰어 기본값. "
-            "명시 지정 전용이며 자동 배정하지 않는다. family 가 glm 이라 빌더 "
-            "deepseek 계열과 독립 판정을 통과한다. 기동은 "
-            "scripts/orca_cline_launch.py --model cline-pass/glm-5.3-flash."
-        ),
-    },
     "or-free-north-mini": {
         "id": "or-free/north-mini",
         "provider": "kimi-openrouter",
@@ -1717,7 +1672,6 @@ def pool_for_model(model_or_pool: str) -> str | None:
 #
 MODEL_PROVIDER_PREFIXES: tuple[tuple[str, str], ...] = (
     ("gemini", "gemini"),
-    ("cline-pass/", "cline"),
     ("qwen", "qwen"),
     # 순서가 의미를 가집니다. Command Code 는 provider/model 형태라 "deepseek/" 로
     # 시작하고, Alibaba Token Plan 경유 항목은 "deepseek-v4-pro" 처럼 슬래시가
