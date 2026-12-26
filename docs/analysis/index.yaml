@@ -1442,6 +1442,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/gb_annex_key_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/gb_waste_lwlt_fix_regression_20261106.md
   date: '2026-11-06'
   topic: 기타

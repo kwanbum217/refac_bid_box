@@ -7658,7 +7658,75 @@ def _judge_notice_texts_body(
     verdict = _with_institution_registry_key(verdict, prepared, notice_date)
     verdict = _with_inferred_pps_facility_key(verdict, prepared, notice_date)
     verdict = _with_annex_item_general_key(verdict, prepared)
+    verdict = _with_gb_annex_only_key(verdict, prepared, notice_date)
     return _with_stated_basis(verdict, prepared, notice_date)
+
+
+# 별표의 뜻이 공고 내용과 맞는지 볼 때 쓰는 공고명·별표 뒤 표기의 업무 낱말입니다.
+_GB_ANNEX_WORK_MARKERS = {
+    "WASTE": re.compile(r"폐기물|폐목재|재활용|슬러지|분뇨"),
+    "SIMPLE_LABOR": re.compile(r"단순노무|청소|경비|미화|위생관리|시설물?관리|주차|파견"),
+    "SW": re.compile(r"소프트웨어|정보시스템|정보통신|전산|홈페이지"),
+}
+_GB_CITED_EFFECTIVE_DATES = (
+    (re.compile(r"2024[.\-년]0?12[.\-월]0?12"), _GB_OLD_EFFECTIVE_DATE),
+    (re.compile(r"2026[.\-년]0?1[.\-월]0?8"), _GB_CURRENT_EFFECTIVE_DATE),
+)
+
+
+def _gb_cited_edition(parenthesis: str, notice_date: date | None) -> str | None:
+    """지목 괄호의 예규 번호·시행일을 우선하고, 없으면 공고일로 판본을 정합니다."""
+    cited = {
+        _GB_CURRENT_EFFECTIVE_DATE
+        if int(match.group(1)) >= _GB_CURRENT_EDITION_NUMBER
+        else _GB_OLD_EFFECTIVE_DATE
+        for match in _GB_EDITION_CITATION.finditer(parenthesis)
+    }
+    cited.update(
+        edition for pattern, edition in _GB_CITED_EFFECTIVE_DATES if pattern.search(parenthesis)
+    )
+    if cited:
+        return next(iter(cited)) if len(cited) == 1 else None
+    return _gb_document_edition((), notice_date)
+
+
+def _with_gb_annex_only_key(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    notice_date: date | None,
+) -> ReclassVerdict:
+    """키를 내지 못한 적격 판정에 공고문이 지목한 경상북도 별표의 키를 붙입니다.
+
+    별표 번호의 뜻은 판마다 다르므로 판본을 먼저 정합니다. 지목이 둘 이상으로 갈리거나,
+    별표의 세부유형이 공고명이 밝힌 업무와 어긋나면 비워 둡니다.
+    """
+    if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+        return verdict
+    cited: set[tuple[str | None, str, str]] = set()
+    for segment, text in prepared:
+        if _document_kind(segment.file_name) != DOC_NOTICE:
+            continue
+        for match in _method_reclass_plugin.GB_ANNEX_ONLY_CITATION.finditer(text.compact):
+            edition = _gb_cited_edition(match.group("edition") or "", notice_date)
+            cited.add((edition, match.group("annex"), match.group("tail")))
+    targets = {(edition, annex) for edition, annex, _tail in cited}
+    if len(targets) != 1:
+        return verdict
+    edition, annex = next(iter(targets))
+    service_type = _GB_ANNEX_SERVICE_TYPES.get(edition or "", {}).get(annex)
+    if service_type is None:
+        return verdict
+    work = " ".join(
+        [_normalize(title).compact for title in _local_notice_titles(prepared)]
+        + [tail for _edition, _annex, tail in cited]
+    )
+    stated = {name for name, marker in _GB_ANNEX_WORK_MARKERS.items() if marker.search(work)}
+    expected = set() if service_type == "GENERAL" else {service_type}
+    if stated != expected:
+        return verdict
+    editions = _local_rule_editions().get((_GB_REGION_NAME, service_type), ())
+    chosen = next((item for item in editions if item.effective_date == edition), None)
+    return verdict if chosen is None else replace(verdict, rule_key=chosen.rule_id)
 
 
 # '○○ 일반용역 적격심사 세부기준(…) <별표 1> 3. 추정가격 5억원 미만 2억원 이상인
