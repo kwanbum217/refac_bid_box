@@ -892,6 +892,12 @@ _PRICE_ITEM_AFTER = re.compile(r"^용역기준")
 # '단순노무용역'·'단순노무용역을'처럼 용역 표기와 붙은 '단순노무'는 원가 항목이 아니라
 # 세부유형 표기이므로, 뒤 창에 노무비·보험료가 있어도 마스킹하지 않습니다.
 _SERVICE_FORM_AFTER = re.compile(r"^용역")
+# '단순노무용역의 경우에는 기초금액 산정 시 적용된 … 보험료'는 시행규칙 제23조의2 의
+# 원가 반영 조건문입니다. 2단 PDF 에서 적용 기준 문장 사이에 끼어들어도 적용 유형이
+# 아닙니다.
+_COST_REFLECTION_CONDITION_AFTER = re.compile(
+    r"^(?:용역)?의?경우(?:에는|에|는)?(?:기초금액|예정가격)(?:의)?(?:산정|작성)시(?:에)?적용"
+)
 
 
 def _mask_labor_cost_simple_labor(compact: str) -> str:
@@ -906,7 +912,8 @@ def _mask_labor_cost_simple_labor(compact: str) -> str:
         )[-1]
         right = _COST_CLAUSE_BREAK.split(compact[match.end() : match.end() + _LABOR_COST_WINDOW])[0]
         is_price_item = _PRICE_ITEM_BEFORE.search(left[-12:]) is not None
-        if not is_price_item:
+        is_cost_condition = _COST_REFLECTION_CONDITION_AFTER.match(compact[match.end() :])
+        if not is_price_item and not is_cost_condition:
             if _SERVICE_FORM_AFTER.match(right) is not None:
                 continue
             if _LABOR_COST_WORD.search(left + right) is None:
@@ -7646,7 +7653,51 @@ def _judge_notice_texts_body(
                 verdict = replace(verdict, rule_key=split_key)
     verdict = _with_institution_registry_key(verdict, prepared, notice_date)
     verdict = _with_inferred_pps_facility_key(verdict, prepared, notice_date)
+    verdict = _with_annex_item_general_key(verdict, prepared)
     return _with_stated_basis(verdict, prepared, notice_date)
+
+
+# '○○ 일반용역 적격심사 세부기준(…) <별표 1> 3. 추정가격 5억원 미만 2억원 이상인
+# 일반용역'처럼 별표의 금액 항목이 '일반용역'으로 끝나는 지목입니다. 별표 하나가
+# 일반 행과 단순노무 행을 함께 싣는 시·도가 있어, 이 표기만으로는 행을 가르지 않고
+# 인쇄된 낙찰하한율이 그 구간의 일반 행 값과 같을 때만 일반 행으로 읽습니다.
+_ANNEX_ITEM_GENERAL = re.compile(
+    rf"(?P<region>{_LOCAL_REGION_PATTERN.pattern})일반용역적격심사세부기준(?:\([^()]*\))?"
+    r"[<〈\[【(]?별표\d+[>〉\]】)]?\d+\.추정가격(?:이)?"
+    r"(?P<upper>\d+)억원미만\d+억원이상인일반용역"
+)
+_PRINTED_LOWER_LIMIT = re.compile(r"낙찰하한율\(?(\d{2}\.\d{3})%")
+
+
+def _with_annex_item_general_key(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> ReclassVerdict:
+    """키를 내지 못한 적격 판정에 별표 금액 항목이 지목한 일반 행 키를 붙입니다."""
+    if verdict.verdict != VERDICT_QUALIFICATION or verdict.rule_key is not None:
+        return verdict
+    printed = {
+        Decimal(rate)
+        for _segment, text in prepared
+        for rate in _PRINTED_LOWER_LIMIT.findall(text.compact)
+    }
+    if len(printed) != 1:
+        return verdict
+    from src.app.services.evaluation_rules import LOCAL_RULES
+
+    keys: set[str] = set()
+    for _segment, text in prepared:
+        for match in _ANNEX_ITEM_GENERAL.finditer(text.compact):
+            region = _LOCAL_REGION_ALIASES[match.group("region")]
+            rule_id = _local_representative_rules().get((region, "GENERAL"))
+            upper = Decimal(match.group("upper")) * 100_000_000
+            if rule_id and any(
+                rule.rule_id == rule_id and band.upper_bound == upper and band.lwlt_rate in printed
+                for rule in LOCAL_RULES
+                for band in rule.price_bands or ()
+            ):
+                keys.add(rule_id)
+    return replace(verdict, rule_key=keys.pop()) if len(keys) == 1 else verdict
 
 
 # 낙찰자 결정·적격심사 적용 조항이 기준을 직접 지목했는지 볼 때 버리는 조항입니다.

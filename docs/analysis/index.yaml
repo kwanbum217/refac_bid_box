@@ -1767,6 +1767,12 @@ documents:
   status: active
   superseded_by: ''
   note: 적격심사 문장 안의 최저가격 오탐 9건을 가격 단독 확정에서 제외하고, 준용 문장 안의 행정안전부 기준 후보를 제외. 동일 기준일 전체 판정 비교 결과를 포함
+- path: docs/analysis/judge_read_fix_20261226.md
+  date: '2026-12-26'
+  topic: 기타
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/jungyong_claim_audit_20261115.md
   date: '2026-11-15'
   topic: 품질·CI
