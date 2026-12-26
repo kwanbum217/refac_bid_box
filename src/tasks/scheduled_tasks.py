@@ -128,6 +128,10 @@ COPILOT_ATTACHMENT_PURGE_DAY: Literal["sun"] = "sun"
 COPILOT_ATTACHMENT_PURGE_HOUR = 4
 COPILOT_ATTACHMENT_PURGE_MINUTE = 40
 COPILOT_ATTACHMENT_PURGE_JOB_TIMEOUT_SECONDS = 3600
+
+# 입찰 중 공고 독소조항 사전 분석. 다른 정기 작업과 겹치지 않는 KST 시각입니다.
+COPILOT_RISK_PREANALYZE_CRON_KST = ((8, 40), (13, 40))
+COPILOT_RISK_PREANALYZE_JOB_TIMEOUT_SECONDS = 3600
 ATTACHMENT_RETENTION_DAYS = 90
 
 # 코파일럿 첨부 수집이 MySQL 일시 오류(1213 교착, 1205 잠금 대기 초과)로 실패하면
@@ -666,6 +670,25 @@ async def analyze_stored_notice(
         await trigger.release_collect_lock(redis, bid_ntce_no, bid_ntce_ord)
         await trigger.clear_collect_failed(redis, bid_ntce_no, bid_ntce_ord)
     return result
+
+
+@traced_worker_task
+@_record_schedule("copilot_risk_preanalyze")
+async def copilot_risk_preanalyze_task(ctx: dict[str, Any]) -> dict[str, Any]:
+    """매일 08:40, 13:40 입찰 중인 대상 업종 공고의 독소조항을 미리 분석합니다."""
+    if not settings.COPILOT_RISK_PREANALYZE_ENABLED:
+        return {"status": "skipped", "reason": "disabled"}
+
+    # 호출 시점 import 로 worker.py 와의 순환 import 를 피합니다.
+    from src.app.services.copilot.preanalyze import run_preanalyze
+
+    return await run_preanalyze(
+        ctx,
+        limit=settings.COPILOT_RISK_PREANALYZE_LIMIT,
+        interval_seconds=settings.COPILOT_RISK_PREANALYZE_INTERVAL_SECONDS,
+        collect=collect_and_analyze_notice,
+        reanalyze=analyze_stored_notice,
+    )
 
 
 @traced_worker_task

@@ -297,3 +297,76 @@ def test_detail_page_links_to_new_report(isolated_db) -> None:
     section = body[start : body.index("</section>", start)]
     assert f"/bids/{bid.id}/report" in section
     assert f"/bids/{bid.id}/report.pdf" in section
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+        if nx and key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+
+
+def _open_report(isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue) -> Any:
+    from src.app.api import ui
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.app.services.report.report_text import SummaryResult
+
+    facts = _synthetic_facts()
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
+    monkeypatch.setattr(
+        ui,
+        "llm_summary",
+        lambda _facts, backend=None: SummaryResult(lines=["가", "나", "다"], source="template"),
+    )
+    redis = _FakeRedis()
+    monkeypatch.setattr(trigger, "get_collect_redis", lambda: redis)
+    monkeypatch.setattr(trigger, "_redis_client", lambda _redis: redis)
+    monkeypatch.setattr(trigger, "_enqueue_collect_job", enqueue)
+    bid = _seed_notice(isolated_db)
+    client = _logged_in_client(isolated_db)
+    return bid, client.get(f"/bids/{bid.id}/report")
+
+
+def test_report_page_requests_analysis_for_unanalyzed_notice(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued: list[tuple[str, str]] = []
+
+    def _enqueue(number: str, order: str) -> bool:
+        queued.append((number, order))
+        return True
+
+    bid, response = _open_report(isolated_db, monkeypatch, enqueue=_enqueue)
+
+    assert response.status_code == 200
+    assert queued == [(bid.bid_ntce_no, bid.bid_ntce_ord)]
+
+
+def test_report_page_survives_analysis_request_failure(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.app.services.copilot import collect_trigger as trigger
+
+    calls: list[str] = []
+
+    def _broken(*_args: Any, **_kwargs: Any) -> str:
+        calls.append("requested")
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(trigger, "request_collection", _broken)
+
+    _, response = _open_report(isolated_db, monkeypatch, enqueue=lambda *_: True)
+
+    assert calls == ["requested"]
+    assert response.status_code == 200
+    assert "공고분석 보고서" in response.text

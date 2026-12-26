@@ -102,6 +102,8 @@ from src.tasks.scheduled_tasks import (
     COPILOT_EVENTS_PURGE_HOUR,
     COPILOT_EVENTS_PURGE_JOB_TIMEOUT_SECONDS,
     COPILOT_EVENTS_PURGE_MINUTE,
+    COPILOT_RISK_PREANALYZE_CRON_KST,
+    COPILOT_RISK_PREANALYZE_JOB_TIMEOUT_SECONDS,
     CORE4_FLOOR_RETRAIN_HOUR,
     CORE4_FLOOR_RETRAIN_JOB_TIMEOUT_SECONDS,
     CORE4_FLOOR_RETRAIN_MINUTE,
@@ -144,6 +146,7 @@ from src.tasks.scheduled_tasks import (
     collect_and_analyze_notice,
     compare_stats_snapshot_warm_task,
     copilot_events_purge_task,
+    copilot_risk_preanalyze_task,
     core4_floor_retrain_task,
     core4_prospective_predict_task,
     core4_prospective_score_task,
@@ -1106,6 +1109,17 @@ class WorkerSettings:
                 minute=_minute,
                 run_at_startup=False,
                 timeout=JUDGE_DAILY_JOB_TIMEOUT_SECONDS,
+            )
+        )
+    # 입찰 중 공고 독소조항 사전 분석. 첨부를 한 건씩 내려받아 분석합니다.
+    for _hour, _minute in COPILOT_RISK_PREANALYZE_CRON_KST:
+        cron_jobs.append(
+            cron(
+                cast(Any, copilot_risk_preanalyze_task),
+                hour=_hour,
+                minute=_minute,
+                run_at_startup=False,
+                timeout=COPILOT_RISK_PREANALYZE_JOB_TIMEOUT_SECONDS,
             )
         )
     # 첨부 원문을 외부에서 내려받는 크론이라 플래그가 켜질 때만 등록합니다.

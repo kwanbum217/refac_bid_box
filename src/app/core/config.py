@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     INTRADAY_COLLECT_ENABLED: bool = True
     # 검색 색인 반영을 묶을 KST 시각 목록(쉼표 구분 HH:MM). 비면 매 회차 색인합니다.
     INTRADAY_SEARCH_INDEX_SYNC_TIMES: str = ""
+    # 입찰 중인 대상 업종 공고의 독소조항 사전 분석 크론(매일 08:40, 13:40).
+    COPILOT_RISK_PREANALYZE_ENABLED: bool = True
+    COPILOT_RISK_PREANALYZE_LIMIT: int = 60
+    COPILOT_RISK_PREANALYZE_INTERVAL_SECONDS: float = 5.0
     # 원본 Harness 야간 트리거(매일 02:00) 대체. 전체 예측 검증·재학습을 포함하며 기본값은 비활성(False)입니다.
     AUTOMATION_NIGHTLY_SCHEDULE_ENABLED: bool = False
     # 기동 시 스케줄 따라잡기(catch-up) 활성화 여부.
