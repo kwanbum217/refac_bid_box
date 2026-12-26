@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from src.app.core.timeutil import utcnow
 from src.app.models.attachments import BidAttachmentFile, BidAttachmentText, BidRiskFinding
 from src.app.models.bid_restrictions import BidAnnouncementLicenseLimit
@@ -188,6 +190,7 @@ def test_contract_terms_only_is_explained_and_pdf_matches_screen(isolated_db) ->
 
     assert facts["risk"]["risk_findings"] == []
     assert "계약 조건 정보만" in facts["risk"]["empty_notice"]
+    assert "독소조항에 해당하는 문구는 없고" in facts["risk"]["empty_notice"]
     assert section_texts(facts)["risk"] == []
 
 
@@ -220,3 +223,57 @@ def test_duplicate_license_lines_are_shown_once(isolated_db) -> None:
 
     lines = next(row["value_lines"] for row in rows if row["label"] == "업종제한")
     assert lines == ["건물(시설)관리용역/1260"]
+
+
+def test_pass_score_is_shown_when_only_company_scores_are_missing(isolated_db, monkeypatch) -> None:
+    from src.app.api.v1 import evaluations
+    from src.app.core.config import settings
+    from src.app.services.method_reclass_store import lookup_method_reclassification_for_bid
+    from src.app.services.report import notice_facts
+
+    monkeypatch.setattr(settings, "MANUAL_EVAL_RECLASS_PIN_ENABLED", True)
+    bid = _seed_notice(isolated_db, "R26JD00000009")
+    _judge(isolated_db, bid, "qualification", RULE_KEY)
+    captured: list[Any] = []
+    original = evaluations._resolve_evaluation_inputs
+
+    def spy(**kwargs: Any) -> Any:
+        captured.append(original(**kwargs))
+        return captured[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(notice_facts, "_resolve_evaluation_inputs", spy, raising=False)
+        evaluation = _facts(isolated_db, bid)["evaluation"]
+
+    assert lookup_method_reclassification_for_bid(isolated_db, bid) is not None
+    assert evaluation["pass_score"] == 95.0
+    assert captured[0].is_blocked
+    assert captured[0].block_kind in {"local_quant", "quant_table"}
+
+
+def test_blocked_rule_does_not_recompute_pass_score(isolated_db, monkeypatch) -> None:
+    from src.app.services.report import notice_facts
+
+    bid = _seed_notice(isolated_db, "R26JD00000010")
+    _judge(isolated_db, bid, "qualification", None)
+    calls: list[Any] = []
+    monkeypatch.setattr(
+        notice_facts, "_score_table", lambda *a, **k: calls.append(a), raising=False
+    )
+
+    evaluation = _facts(isolated_db, bid)["evaluation"]
+
+    assert calls == []
+    assert evaluation["pass_score"] is None
+    assert any("계산을 차단" in note for note in evaluation["notes"])
+
+
+def test_undetermined_judgment_matches_name_based_result(isolated_db) -> None:
+    plain = _facts(isolated_db, _seed_notice(isolated_db, "R26JD00000011"))["evaluation"]
+    bid = _seed_notice(isolated_db, "R26JD00000012")
+    _judge(isolated_db, bid, "undetermined", None)
+
+    evaluation = _facts(isolated_db, bid)["evaluation"]
+
+    for key in ("rule_name", "pass_score", "lower_limit_rate_percent", "notes"):
+        assert evaluation[key] == plain[key]

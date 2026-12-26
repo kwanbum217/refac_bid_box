@@ -712,7 +712,7 @@ def _risk_section(db: Session, bid: BidAnnouncement) -> dict[str, Any] | None:
     empty_notice = None
     if not risk_findings:
         empty_notice = (
-            "첨부 문서를 분석했으며 독소조항으로 셀 문구는 없고 계약 조건 정보만 확인했습니다."
+            "첨부 문서를 분석했으며 독소조항에 해당하는 문구는 없고 계약 조건 정보만 확인했습니다."
             if contract_terms
             else RISK_NOT_FOUND_NOTICE
         )
