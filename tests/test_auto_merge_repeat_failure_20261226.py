@@ -256,3 +256,89 @@ def test_held_branch_does_not_block_later_candidate(tmp_path, clean_env, monkeyp
 
     assert calls == [good]
     assert "repeat_failure_held" in _reasons(payload)
+
+
+def test_transient_failure_is_never_held_forever(tmp_path, clean_env, monkeypatch):
+    branch = "kwanbum217/long-transient"
+    repo, db = _setup(tmp_path, [(branch, None)])
+    chain = _Chain(clean_env, monkeypatch, step="push", detail="push 실패: network")
+    chain.failing.add(branch)
+    clock = [clean_env._now_utc()]
+    monkeypatch.setattr(clean_env, "_now_utc", lambda: clock[0])
+    monkeypatch.setattr(clean_env, "_now_iso", lambda: clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def run_after(delta):
+        clock[0] += delta
+        _run(clean_env, repo, db)
+        return len(chain.calls)
+
+    assert run_after(timedelta(0)) == 1
+    assert run_after(timedelta(minutes=31)) == 2
+    assert run_after(timedelta(minutes=31)) == 3
+    assert run_after(timedelta(minutes=31)) == 3
+    assert run_after(timedelta(hours=6)) == 4
+    assert run_after(timedelta(minutes=31)) == 4
+    assert run_after(timedelta(hours=6)) == 5
+
+
+def test_transient_history_does_not_use_up_deterministic_cap(tmp_path, clean_env, monkeypatch):
+    branch = "kwanbum217/mixed"
+    repo, db = _setup(tmp_path, [(branch, None)])
+    chain = _Chain(clean_env, monkeypatch, step="push", detail="push 실패: network")
+    chain.failing.add(branch)
+    clock = [clean_env._now_utc()]
+    monkeypatch.setattr(clean_env, "_now_utc", lambda: clock[0])
+    monkeypatch.setattr(clean_env, "_now_iso", lambda: clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
+    for _ in range(3):
+        _run(clean_env, repo, db)
+        clock[0] += timedelta(minutes=31)
+
+    chain.step, chain.detail = "merge", "merge 실패: CONFLICT"
+    clock[0] += timedelta(hours=6)
+    for index in range(5):
+        _run(clean_env, repo, db)
+        _advance(repo, "main", f"src/base{index}.py", "y = 1\n")
+
+    assert len(chain.calls) == 6
+
+
+@pytest.mark.parametrize(
+    ("step", "detail"),
+    [
+        (
+            "merge",
+            "merge 실패: fatal: Unable to create '/r/.git/index.lock': File exists.\n"
+            "Another git process seems to be running in this repository",
+        ),
+        (
+            "merge_conflict",
+            "fatal: Unable to create '/r/.git/index.lock': File exists.",
+        ),
+        (
+            "merge",
+            "merge 실패: error: Your local changes to the following files would be "
+            "overwritten by merge:\n\tsrc/a.py",
+        ),
+        (
+            "merge",
+            "merge 실패: error: The following untracked working tree files would be "
+            "overwritten by merge:\n\tsrc/a.py",
+        ),
+        ("evidence", "묶음 전량 시험 작업 트리가 깨끗하지 않습니다 (worktree_clean)."),
+        ("full_suite", "exit=1; 묶음 증거의 worktree_clean 이 참이 아닙니다."),
+        ("dirty_worktree", "작업 트리가 dirty 합니다:  M src/a.py"),
+    ],
+)
+def test_repository_state_failure_is_transient(clean_env, step, detail):
+    assert clean_env.classify_failure(step, detail) == "transient"
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "exit=1; 1 failed, 9 passed\nfatal: Unable to create '/r/.git/index.lock': File exists.",
+        "merge 실패: CONFLICT (content): Merge conflict in src/a.py",
+    ],
+)
+def test_test_failure_and_conflict_stay_deterministic(clean_env, detail):
+    assert clean_env.classify_failure("merge", detail) == "deterministic"

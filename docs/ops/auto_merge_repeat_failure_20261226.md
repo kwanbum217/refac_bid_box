@@ -19,17 +19,32 @@
 
 ## 3. 실패 기억
 
-상태 파일은 `.cache/orca_auto_merge/state/failures.json` 이며 원자적으로 저장합니다. 브랜치 커밋, 기준 브랜치 커밋, 실패 종류, 시각, 연속 횟수를 남깁니다. 파일이 없거나 깨졌으면 기록이 없는 것으로 봅니다. 같은 브랜치 커밋이 보류 중이면 `repeat_failure_held` 로 건너뛰고 `release_condition` 에 풀리는 조건을 적습니다.
+상태 파일은 `.cache/orca_auto_merge/state/failures.json` 이며 원자적으로 저장합니다. 브랜치 커밋, 기준 브랜치 커밋, 실패 종류, 시각, 연속 횟수(`count`), 일시 실패를 뺀 횟수(`hard_count`)를 남깁니다. 파일이 없거나 깨졌으면 기록이 없는 것으로 봅니다. 같은 브랜치 커밋이 보류 중이면 `repeat_failure_held` 로 건너뛰고 `release_condition` 에 풀리는 조건을 적습니다.
 
 | 실패 종류 | 판별 | 풀리는 조건 |
 | --- | --- | --- |
 | `frontend_evidence` | 화면 증거 훅 거부 | 유효한 증거 파일이 새로 기록됨 |
-| `transient` | push, 시간 초과, 전량 시험 자리 대기, 디스크 부족, 네트워크 | 30분 경과 |
+| `transient` | push, 시간 초과, 전량 시험 자리 대기, 디스크 부족, 네트워크, 저장소 상태(3.1) | 연속 3회 전에는 30분, 3회부터는 6시간 경과 |
 | `deterministic` | 충돌, 시험 실패, 분류 불가 전부 | 기준 브랜치 커밋 변경 |
 
 - 브랜치 커밋이 바뀌면 항상 풀리고 횟수를 새로 셉니다.
-- 같은 브랜치 커밋의 연속 실패가 3회면 위 조건과 무관하게 보류합니다.
+- 같은 브랜치 커밋의 결정적 실패와 화면 증거 실패가 합쳐 3회(`hard_count`)면 위 조건과 무관하게 보류합니다.
+- 일시 실패는 영구 보류하지 않습니다. 3회까지는 30분 간격, 그 뒤에는 6시간마다 한 번 다시 시도합니다.
 - 병합에 성공하면 기록을 지웁니다.
+
+### 3.1 저장소 상태 실패
+
+`scripts/orca_merge_chain.py` 가 실제로 내는 step 과 detail 입니다. 줄 번호는 2026-12-26 기준입니다. 같은 사유에 `N failed` 시험 실패 문구가 있으면 결정적 실패로 둡니다.
+
+| 근거 | step | detail | 분류 문구 |
+| --- | --- | --- | --- |
+| `merge_branch` (883-885행) | `merge` | `merge 실패:` + git 출력 | `index.lock': File exists`, `Another git process seems to be running`, `would be overwritten by merge` |
+| `merge_branch` (902-905행) | `merge` | `merge 커밋 실패:` + git 출력 | 위와 같음 |
+| 묶음 시뮬레이션 (1532-1536행) | `merge`, reason `merge_conflict` | git 출력 | 위와 같음. 실제 충돌(`CONFLICT`)은 결정적 |
+| `_publish_batch_evidence` (1774-1778행) | `evidence` | `묶음 전량 시험 작업 트리가 깨끗하지 않습니다 (worktree_clean).` | `작업 트리가 깨끗하지 않` |
+| `scripts/premerge_full_suite_gate.py` (1135행) | `full_suite` | `묶음 증거의 worktree_clean 이 참이 아닙니다.` | `worktree_clean 이 참이 아닙니다` |
+
+`dirty_worktree` 는 병합 체인이 내는 문구가 아니라 `scripts/orca_auto_merge.py` 의 사전 조건 코드입니다. 사전 조건에서 걸리면 병합 체인을 부르지 않아 실패 기록도 남지 않습니다. 사전 조건의 문구(`작업 트리가 dirty`)가 실패 사유로 들어오는 경우에도 일시 실패로 분류합니다.
 
 ---
 

@@ -69,6 +69,7 @@ FAILURE_STATE_RELATIVE = Path("state") / "failures.json"
 FAILURE_STATE_SCHEMA = "ORCA_AUTO_MERGE_FAILURE_STATE_V1"
 MAX_CONSECUTIVE_FAILURES = 3
 TRANSIENT_RETRY_DELAY = timedelta(minutes=30)
+TRANSIENT_SLOW_RETRY_DELAY = timedelta(hours=6)
 FAILURE_FRONTEND_EVIDENCE = "frontend_evidence"
 FAILURE_TRANSIENT = "transient"
 FAILURE_DETERMINISTIC = "deterministic"
@@ -77,6 +78,10 @@ TRANSIENT_DETAIL_RE = re.compile(
     r"FullSuiteSlotTimeout|초 안에 (?:얻지|시작하지) 못했습니다|No space left on device|Errno 28"
     r"|Could not resolve host|unable to access|Connection (?:reset|timed out)"
     r"|Network is unreachable|timed out after|HEAD 가 바뀌어"
+    # 저장소 상태(잠금 파일, 커밋되지 않은 변경) 때문에 난 실패입니다.
+    r"|index\.lock'?: File exists|Another git process seems to be running"
+    r"|would be overwritten by merge|작업 트리가 깨끗하지 않|worktree_clean 이 참이 아닙니다"
+    r"|작업 트리가 dirty"
 )
 TEST_FAILURE_RE = re.compile(r"\b\d+ failed\b")
 # 브랜치 자체의 실패가 아니라서 기억하지 않는 병합 제외 사유입니다.
@@ -2159,18 +2164,24 @@ def failure_hold_release(
     if not entry or entry.get("head") != head:
         return None
     count = int(entry.get("count") or 0)
-    if count >= MAX_CONSECUTIVE_FAILURES:
-        return f"같은 커밋이 {count}회 연속 실패: 새 커밋 또는 --retry-branch"
     kind = entry.get("kind")
     if kind == FAILURE_TRANSIENT:
+        delay = (
+            TRANSIENT_SLOW_RETRY_DELAY
+            if count >= MAX_CONSECUTIVE_FAILURES
+            else TRANSIENT_RETRY_DELAY
+        )
         try:
             failed_at = datetime.fromisoformat(str(entry.get("failed_at")))
-            retry_at = _as_aware_utc(failed_at) + TRANSIENT_RETRY_DELAY
+            retry_at = _as_aware_utc(failed_at) + delay
         except ValueError:
             return None
         if _now_utc() >= retry_at:
             return None
         return f"{retry_at.strftime('%Y-%m-%dT%H:%M:%SZ')} 이후 재시도, 새 커밋 또는 --retry-branch"
+    hard_count = int(entry.get("hard_count", count) or 0)
+    if hard_count >= MAX_CONSECUTIVE_FAILURES:
+        return f"같은 커밋이 {hard_count}회 실패: 새 커밋 또는 --retry-branch"
     if kind == FAILURE_FRONTEND_EVIDENCE:
         valid, signature = check_frontend_evidence(repo, base, head)
         if valid is not False and signature != entry.get("evidence_signature"):
@@ -2191,7 +2202,10 @@ def record_failure(
     detail: str,
 ) -> None:
     previous = state["branches"].get(branch) or {}
-    count = int(previous.get("count") or 0) if previous.get("head") == head else 0
+    if previous.get("head") != head:
+        previous = {}
+    count = int(previous.get("count") or 0)
+    hard_count = int(previous.get("hard_count", count) or 0)
     kind = classify_failure(step, detail)
     entry: dict[str, Any] = {
         "branch": branch,
@@ -2200,6 +2214,8 @@ def record_failure(
         "kind": kind,
         "failed_at": _now_iso(),
         "count": count + 1,
+        # 일시 실패는 영구 보류 상한에 넣지 않습니다.
+        "hard_count": hard_count + (kind != FAILURE_TRANSIENT),
     }
     if kind == FAILURE_FRONTEND_EVIDENCE:
         entry["evidence_signature"] = check_frontend_evidence(repo, base, head)[1]
