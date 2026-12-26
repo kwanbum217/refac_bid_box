@@ -1120,6 +1120,7 @@ $(document).ready(function() {
     const bidCategoryLabel = {{ bid.category_label|tojson }};
     const rankPriceScores = {% if qualification_rank_guidance %}{{ qualification_rank_guidance.scores|tojson }}{% else %}[]{% endif %};
     const noticeEstimatedPrice = {{ bid.presmpt_prce if bid.presmpt_prce is not none else 'null' }};
+    const unitPriceCeiling = {{ unit_price_ceiling }};
     const noticeLwltRateRaw = '{{ (bid.raw_data.get('sucsfbidLwltRate') if bid and bid.raw_data else '')|default('', true)|escapejs }}';
     const noticeLwltRate = (function() {
         const raw = String(noticeLwltRateRaw || '').trim();
@@ -1908,29 +1909,48 @@ $(document).ready(function() {
         restoreQuantFocus(focus);
     }
 
-    // 공고에 추정가격이 있으면 구간은 이미 정해져 있으므로 입력란 대신 적용 값을 보여 준다.
+    // 공고 추정가격이 총액이면 구간은 이미 정해져 있으므로 입력란 대신 적용 값을 보여 준다.
+    // 단가만 적혔거나 추정가격이 없는 공고는 사용자가 넣은 금액을 계속 고칠 수 있게 둔다.
     function renderEstimatedPriceRow(table) {
         const band = activeQuantBand(table);
         const $input = $('#input-estimated-price');
         const $applied = $('#estimated-price-applied');
+        const amount = Number(noticeEstimatedPrice);
+        const hasAmount = Number.isFinite(amount) && amount > 0;
+        const unitPrice = hasAmount && amount < unitPriceCeiling;
+        const isTotal = hasAmount && !unitPrice;
+        const typed = parseInt($input.val(), 10);
+        const entered = !isTotal && Number.isFinite(typed) && typed > 0;
         if (band) {
-            const amount = Number(noticeEstimatedPrice);
-            const amountText = Number.isFinite(amount) && amount > 0
-                ? amount.toLocaleString('ko-KR') + '원 · '
-                : '';
-            $input.addClass('hidden');
-            $applied.text(amountText + band.band_label).removeClass('hidden');
-            $('#label-estimated-price').text('자동 적용');
-            $('#estimated-price-note').text('공고 추정가격으로 구간이 정해졌습니다.');
+            $input.toggleClass('hidden', !entered);
+            $applied
+                .text((isTotal ? amount.toLocaleString('ko-KR') + '원 · ' : '') + band.band_label)
+                .toggleClass('block', entered)
+                .removeClass('hidden');
+            $('#label-estimated-price').text(entered ? '입력' : '자동 적용');
+            let note = '공고 추정가격으로 구간이 정해졌습니다.';
+            if (unitPrice && !entered) {
+                note = '단가 공고입니다. 공고에 적힌 조건으로 적용 구간을 정했습니다.';
+            } else if (unitPrice) {
+                note = typed < unitPriceCeiling
+                    ? '단가 공고입니다. 입력한 금액은 총액으로 보기에 작아 쓰지 않았습니다.'
+                    : '단가 공고입니다. 입력한 총액으로 구간을 정했습니다.';
+            } else if (!isTotal) {
+                note = entered
+                    ? '입력한 금액으로 구간을 정했습니다.'
+                    : '공고에 적힌 조건으로 적용 구간을 정했습니다.';
+            }
+            $('#estimated-price-note').text(note);
             return;
         }
-        $applied.addClass('hidden').text('');
+        $applied.addClass('hidden').removeClass('block').text('');
         $input.removeClass('hidden');
         $('#label-estimated-price').text('입력');
         $('#estimated-price-note').text(
-            table && table.band_note
-                ? table.band_note
-                : '공고에 추정가격이 없을 때 구간 판정에 사용'
+            (table && table.band_note)
+                || (unitPrice
+                    ? '단가 공고입니다. 총 추정가격을 입력해 주십시오.'
+                    : '공고에 추정가격이 없을 때 구간 판정에 사용')
         );
     }
 
