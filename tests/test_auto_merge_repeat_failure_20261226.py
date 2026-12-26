@@ -190,9 +190,9 @@ def test_corrupt_state_file_means_no_record(tmp_path, clean_env, monkeypatch):
     chain = _Chain(clean_env, monkeypatch)
     chain.failing.add(branch)
     _run(clean_env, repo, db)
-    (repo / ".cache" / "orca_auto_merge" / "state" / "failures.json").write_text(
-        "{broken", encoding="utf-8"
-    )
+    state = repo / ".cache" / "orca_auto_merge" / "state" / "failures.json"
+    assert state.is_file()
+    state.write_text("{broken", encoding="utf-8")
 
     _run(clean_env, repo, db)
 
