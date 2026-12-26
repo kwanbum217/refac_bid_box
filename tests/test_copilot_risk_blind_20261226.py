@@ -135,7 +135,6 @@ COMPONENT_POSITIVES = (
     ("unilateral_termination", "위탁기관이 직영 전환을 결정하면 계약을 해지할 수 있다."),
     ("unilateral_change", "발주청의 사정에 따라 투입 인원을 감축할 수 있다."),
     ("unilateral_change", "근무 수량이 증감되는 경우 수탁자는 이를 수용해야 한다."),
-    ("unilateral_change", "과업서에 기재되지 않은 사항이라도 감독관이 지시하면 따라야 한다."),
     ("payment_deduction", "근무자가 결근한 날의 노무비는 기성에서 공제한다."),
     ("payment_deduction", "인원이 미달된 기간의 용역비는 지급하지 아니한다."),
     ("liability_shift", "현장에서 생긴 모든 피해는 수탁자가 일체의 책임을 진다."),
@@ -167,6 +166,111 @@ def test_unseen_wording_is_detected(clause: str, sentence: str) -> None:
 @pytest.mark.parametrize(("clause", "sentence"), COMPONENT_NEGATIVES)
 def test_opposite_meaning_is_ignored(clause: str, sentence: str) -> None:
     assert clause not in _clauses(sentence)
+
+
+# 3차 보정(판정 기준 3판). 뜻 묶음마다 표본에 없는 표현과 반대 뜻 문장입니다.
+ROUND3_POSITIVES = (
+    (
+        "unilateral_change",
+        "기재되지 않은 일도 필요하다고 인정하여 지시하면 이유 없이 이행하여야 한다.",
+    ),
+    ("unilateral_change", "수탁자는 추가 대가 없이 부대 업무를 수행하여야 한다."),
+    ("unilateral_change", "누락된 작업도 감독관 지시로 수행하며 그 경비는 수급인이 부담한다."),
+    ("unilateral_change", "휴일 근무를 부여할 수 있고 수탁자는 이를 따라야 한다."),
+    ("unilateral_change", "행사 시 발주처가 근무시간 연장을 요청하면 수탁자는 협조하여야 한다."),
+    ("unilateral_change", "본교 사정에 따라 근무시간은 조정될 수 있다."),
+    (
+        "unilateral_change",
+        "과업서에 명시되지 않은 사항은 이견이 있을 때 발주기관의 의견을 따른다.",
+    ),
+    ("unilateral_change", "현장 실정에 따라 증감할 수 있으며 수급인은 이의를 제기할 수 없다."),
+    ("unilateral_change", "직영 전환 시 발주처는 용역 범위를 변경할 수 있다."),
+    ("unilateral_termination", "발주처는 최고 없이 본 계약을 해지할 수 있다."),
+    ("unilateral_termination", "수탁자가 업무 지시에 따르지 않으면 계약을 해제할 수 있다."),
+    ("unilateral_termination", "만족도 평가에서 낮은 평가를 받으면 계약을 해지할 수 있다."),
+    ("unilateral_termination", "해운대구가 계약을 해지하고자 할 때에는 7일 전에 통보한다."),
+    ("unilateral_termination", "소속 외 근로자의 정규직으로 전환 시 계약해지 가능"),
+    ("extra_compensation", "손해액 산정이 어려우면 입찰금액의 5%를 배상한다."),
+    (
+        "extra_compensation",
+        "지체상금 부과 외에 대체 처리에 든 모든 비용을 계약상대자에게 부담시킨다.",
+    ),
+    ("liability_shift", "경비 근무 중 모든 사고의 책임은 수탁자가 진다."),
+    ("payment_deduction", "감액 요구를 받으면 수탁자는 이의 없이 이에 응하여야 한다."),
+)
+
+ROUND3_NEGATIVES = (
+    ("unilateral_termination", "업무 지시에 3회 이상 불응한 경우 계약을 해지할 수 있다."),
+    ("unilateral_change", "예산 확정에 따라 발주처 사정으로 용역 기간이 변동될 수 있다."),
+    ("unilateral_change", "계약 조항의 해석에 이견이 있으면 발주기관의 의견에 따른다."),
+    ("unilateral_change", "업무 중 변동사항은 즉시 보고하고 발주처 지시에 따라야 한다."),
+    ("unilateral_change", "과업서에 기재되지 않은 사항이라도 감독관이 지시하면 따라야 한다."),
+    (
+        "unilateral_change",
+        "투입 인원은 발주처 사정에 따라 변경할 수 있으며 금액은 월간 지급액에서 정산한다.",
+    ),
+    ("unilateral_change", "하자로 인한 재시공은 추가 비용 없이 수행하여야 한다."),
+    ("unilateral_change", "계약 해석에 이견이 있으면 법원의 해석에 따른다."),
+    ("unilateral_change", "준공 후 평가 자료 제출을 요구하면 수탁자는 이에 응하여야 한다."),
+    (
+        "unilateral_termination",
+        "계약이 중도 해지된 때에는 수탁자는 시설 현황을 성실히 인수인계하여야 한다.",
+    ),
+    (
+        "unilateral_termination",
+        "업무 지시에 따르지 않아 시정 요구를 하였음에도 고치지 않으면 계약을 해지할 수 있다.",
+    ),
+    (
+        "unilateral_termination",
+        "발주처와 수탁자 쌍방은 계약을 해지하고자 할 때에는 1개월 전에 통보한다.",
+    ),
+    ("staff_replacement", "발주처 직영이 필요하면 고용인원 감소를 요청할 수 있다."),
+    ("staff_replacement", "시설이 늘어 인원 충원이 필요하면 협의하여 설계변경을 요청할 것"),
+)
+
+
+@pytest.mark.parametrize(("clause", "sentence"), ROUND3_POSITIVES)
+def test_round3_wording_is_detected(clause: str, sentence: str) -> None:
+    assert clause in _clauses(sentence)
+
+
+@pytest.mark.parametrize(("clause", "sentence"), ROUND3_NEGATIVES)
+def test_round3_opposite_meaning_is_ignored(clause: str, sentence: str) -> None:
+    assert clause not in _clauses(sentence)
+
+
+def test_termination_reason_list_across_units_is_detected() -> None:
+    texts = (
+        "ㅇ 발주기관은 다음에 해당하는 사유가 생긴 때에는 계약을 해제 또는 해지할 수 있음",
+        "- 태만으로 본 기관의 지시사항을 따르지 않은 경우",
+    )
+    units = [TextUnit(unit_type="paragraph", index=i, text=t) for i, t in enumerate(texts)]
+    found = scan_risks(units, contract_kind="service", contract_scope="local")
+    assert "unilateral_termination" in {finding.clause for finding in found}
+
+
+def test_termination_reason_list_with_cure_step_is_ignored() -> None:
+    texts = (
+        "ㅇ 시정 요구 후에도 다음에 해당하면 계약을 해지할 수 있음",
+        "- 본 기관의 지시사항을 따르지 않은 경우",
+    )
+    units = [TextUnit(unit_type="paragraph", index=i, text=t) for i, t in enumerate(texts)]
+    found = scan_risks(units, contract_kind="service", contract_scope="local")
+    assert "unilateral_termination" not in {finding.clause for finding in found}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "months"),
+    [
+        ("하자담보책임기간은 2025년 1월 1일부터 2027년 12월 31일까지로 한다.", 36),
+        ("하자담보책임기간: 2027.1.1.~2027.12.31.", 12),
+        ("하자보수 기간은 2027-03-01 ~ 2029-02-28 이다.", 24),
+    ],
+)
+def test_warranty_date_range_is_read_as_months(sentence: str, months: int) -> None:
+    units = [TextUnit(unit_type="paragraph", index=0, text=sentence)]
+    found = scan_risks(units, contract_kind="service", contract_scope="local")
+    assert [f.value for f in found if f.clause == "defect_liability"] == [months]
 
 
 def test_rule_version_is_bumped() -> None:

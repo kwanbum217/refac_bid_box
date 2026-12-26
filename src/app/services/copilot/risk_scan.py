@@ -16,7 +16,7 @@ import importlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -241,6 +241,7 @@ def scan_risks(
     period_seen: dict[str, int] = {}
     heading = ""
     period_carry = _PeriodCarry()
+    termination_list = _TerminationList()
     for unit in units:
         text = unit.text
         if include_industry:
@@ -279,6 +280,11 @@ def scan_risks(
                     continue
                 seen.add(key)
                 findings.append(finding)
+            listed = termination_list.match(sentence) if include_industry else None
+            unit_key = (UNILATERAL_TERMINATION, str(unit.unit_type), int(unit.index))
+            if listed is not None and unit_key not in industry_seen:
+                industry_seen[unit_key] = len(findings)
+                findings.append(_caution(UNILATERAL_TERMINATION, unit, listed))
         heading = _clause_heading(unit.text) if include_industry else ""
     return findings
 
@@ -786,7 +792,7 @@ def _extended_unilateral_change(
 # 2026-12-26 눈가림 판정에서 확인한 오탐·미탐 보정입니다. 조항 함수 원문 해시를 고정한
 # stage4 시험 때문에 기존 판정은 그대로 두고 앞뒤에서 덧붙입니다.
 _JOINED_SENTENCE = re.compile(r"(?<=[.!?。]),\s+")
-_QUOTE_MARKS = re.compile(r"[\"'“”‘’「」『』󰡒󰡓]")  # noqa: RUF001 - 원문 따옴표
+_QUOTE_MARKS = re.compile(r"[\"'“”‘’「」『』｢｣󰡒󰡓]")  # noqa: RUF001 - 원문 따옴표
 
 # 계약상대자에게 임의 변경을 금지한 문구는 발주기관의 일방 변경이 아닙니다.
 _SELF_CHANGE_BAN = re.compile(
@@ -795,21 +801,21 @@ _SELF_CHANGE_BAN = re.compile(
 # 뜻의 구성 요소입니다. 조항은 '누가, 어떤 이유로, 무엇을 할 수 있는가'의 조합으로 봅니다.
 _CLIENT = (
     r"(?:발주\s*(?:처|자|청|기관|부서|부처)|수요\s*(?:기관|자|처)|위탁(?:자|기관)|도급(?:인|자\s*측)"
-    r"|공단|공사(?=[가는은의])|센터|본원|우리\s*(?:원|공단|공사|시|군|구|청|관|교|재단))"
+    r"|공단|공사(?=[가는은의])|센터|본원|기술원|진흥원|연구원|본교|학교|대학교|[가-힣]{2,6}(?:시|군|구)(?=[이가]\s*필요)|우리\s*(?:원|공단|공사|시|군|구|청|관|교|재단))"
 )
 _CLIENT_REASON = (
-    r"(?:사정|판단|필요|방침(?:의)?\s*변경|사업[^.]{0,10}(?:변경|취소|폐지|중단|축소)"
-    r"|직영|정규직(?:화)?\s*(?:전환|결정)|예산[^.]{0,8}(?:삭감|감축|부족))"
+    r"(?:사정|형편|실정|판단|필요|방침(?:의)?\s*변경|사업[^.]{0,10}(?:변경|취소|폐지|중단|축소)"
+    r"|직영|직접\s*고용|정규직(?:화)?\s*(?:전환|결정)|예산[^.]{0,8}(?:삭감|감축|부족))"
 )
 _END_CONTRACT = (
     r"(?:(?:해지|해제)(?:\s*[·‧ㆍ․,]\s*해지)?\s*(?:(?:를|을)\s*)?"  # noqa: RUF001 - 원문 구두점
-    r"(?:할\s*수|될\s*수|되며|된다|됨|(?:를\s*)?요구[^.]{0,20}(?:응|따라))"
+    r"(?:할\s*수|될\s*수|가능|되며|된다|됨|(?:를\s*)?요구[^.]{0,20}(?:응|따라))"
     r"|계약[^.]{0,15}취소(?:될|할)\s*수)"
 )
 # 발주 쪽 사정만으로 계약을 끝내는 문장은 (주체, 사유) 뒤에 종료가 오거나,
 # 정규직 전환·직영 전환처럼 사유 자체가 발주 쪽에만 속하는 경우입니다.
 _AGENCY_TERMINATION = re.compile(
-    rf"(?:{_CLIENT}[^.]{{0,40}}?{_CLIENT_REASON}|정규직(?:화)?\s*(?:전환|결정)|직영[^.]{{0,30}}위탁)"
+    rf"(?:{_CLIENT}[^.]{{0,40}}?{_CLIENT_REASON}|정규직(?:으로|화)?\s*(?:전환|결정)|직영[^.]{{0,30}}위탁)"
     rf"[^.]{{0,120}}?{_END_CONTRACT}"
 )
 # 반대 뜻: 합의·협의, 업체 귀책, 업체 쪽 사정, 쌍방에게 똑같이 열린 해지입니다.
@@ -824,28 +830,23 @@ _CONTRACTOR_FAULT = re.compile(
 # 업체 사유를 나열한 뒤 '또는 … 발주 쪽이 판단하는 경우'로 재량 갈래를 더한 문장입니다.
 _OR_CLIENT_JUDGEMENT = re.compile(rf"(?:또는|혹은)[^.]{{0,60}}?{_CLIENT}[이가은는]?\s*판단")
 
-_CHANGE_OBJECT = r"(?:과업|업무|용역|인원|인력|근로자\s*수|병실|수량|물량|기간|금액|대가|계약)"
-_CHANGE = r"(?:변경|증감|가감|조정|연장|축소|추가|감축)"
+_CHANGE_OBJECT = r"(?:과업|업무|용역|인원|인력|근로자\s*수|병실|수량|물량|기간|금액|대가|계약|근무\s*(?:시간|형태))"
+_CHANGE = r"(?:변경|변동(?!\s*사항)|증감|가감|조정|연장|축소|추가|감축)"
 _COMPEL = (
     r"(?:수용하여야|수용해야|(?<![대적상호부])응하여야|(?<![대적상호부])응해야|따라야|이의(?:를)?\s*(?:제기(?:를)?\s*)?(?:등을?\s*)?"
     r"(?:할\s*수\s*없|하지\s*못|없이))"
 )
-_CLIENT_JUDGEMENT = rf"{_CLIENT}[^.]{{0,15}}?(?:필요(?:하다고)?|판단|사정|방침)"
+_CLIENT_JUDGEMENT = rf"{_CLIENT}[^.]{{0,15}}?(?:필요(?:하다고)?|판단|사정|형편|실정|방침)"
 # 업체가 따라야 하는 변경, 또는 발주 쪽 판단만으로 되는 변경입니다.
 _COMPELLED_CHANGE = re.compile(rf"{_CHANGE_OBJECT}[^.]{{0,60}}?{_CHANGE}[^.]{{0,120}}?{_COMPEL}")
 _JUDGED_CHANGE = re.compile(
     rf"{_CLIENT_JUDGEMENT}[^.]{{0,60}}?(?:{_CHANGE_OBJECT}[^.]{{0,30}}?)?{_CHANGE}"
-    rf"(?:될|할)\s*수"
+    rf"\s*(?:될|할|시킬)\s*수"
 )
 _NOTIFIED_EXTENSION = re.compile(rf"{_CLIENT}|[가-힣]+(?:시|군|구)에서")
 _EXTEND_BY_NOTICE = re.compile(r"통보한\s*기간까지[^.]{0,30}(?:과업|용역|계약)[^.]{0,10}연장")
-# 적혀 있지 않은 일을 요청·지시만으로 시키는 문장입니다.
-_UNLISTED_WORK = re.compile(
-    r"(?:명시|기재|표기)되(?:지|어\s*있지)\s*(?:않|아니)[^.]{0,6}(?:사항|내용|업무)이?라도[^.]*(?:요청|지시|요구)[^.]*"
-    r"(?:이행|따라|응하|응해)"
-)
 _OBEY_DIRECTION = re.compile(
-    r"필요하다고\s*인정[^.]{0,20}지시[^.]{0,30}이의\s*없이\s*(?:이행|따라)"
+    r"필요하다고\s*인정[^.]{0,20}지시[^.]{0,30}(?:이의|이유)\s*없이\s*(?:이행|따라)"
 )
 # 물가변동·법령·설계변경 조정과 합의 변경은 일방 변경이 아닙니다.
 _NOT_UNILATERAL = re.compile(r"합의|협의|상호|쌍방|물가\s*변동|최저임금|법령|설계\s*변경")
@@ -866,8 +867,96 @@ def _segments(text: str) -> list[str]:
     return [part for part in _JOINED_SENTENCE.split(text) if part]
 
 
+# 업체 잘못이 사유여도 최고 없이 끝낼 수 있거나, 배상·이의를 막는 해지입니다.
+_ENDING = r"(?:해지|해제|취소)\s*(?:(?:를|을)\s*)?(?:할\s*수|될\s*수|가능|한다)"
+_NO_NOTICE_END = re.compile(
+    rf"(?:항시|예고\s*없이|최고\s*없이)[^.]{{0,80}}?{_ENDING}|{_ENDING}[^.]{{0,20}}?(?:예고|최고)\s*없이"
+    r"|항시\s*(?:해지|해제)"
+)
+_IMMUNE_END = re.compile(
+    rf"{_ENDING}[^.]{{0,100}}?(?:배상\s*(?:의\s*)?책임(?:을|은)?\s*(?:지지\s*(?:않|아니)|[^.]{{0,10}}계약\s*상대자)"
+    r"|이의(?:를)?\s*(?:등을\s*)?제기할\s*수\s*없)"
+)
+# 지시 불응, 미완벽 이행, 평가 결과만으로 끝내는 해지입니다. 시정 요구를 거치면 제외합니다.
+_DISCRETIONARY_FAULT = re.compile(
+    r"지시(?:사항)?(?:를|에|을)?[^.]{0,20}?(?:불응|불이행|따르지\s*(?:않|아니)|이행하지\s*(?:않|아니))"
+    r"|완벽(?:히|하게)\s*이행하지\s*(?:않|아니)|평가[^.]{0,30}(?:낮은|미흡)[^.]{0,10}(?:평가|결과)"
+)
+_CURE_STEP = re.compile(
+    r"시정\s*(?:요구|요청|기간|기회)|최고(?:를|한)\s|[0-9]+\s*회\s*(?:이상\s*)?(?:경고|시정|지시|불응|미이행|불이행|이행)"
+)
+# 발주 쪽에만 열린 통지 해지입니다.
+_ONE_SIDED_NOTICE = re.compile(
+    rf"(?:{_CLIENT}|[가-힣]{{1,8}}(?:시|군|구|청))[이가]\s[^.]{{0,40}}?해지하고자[^.]{{0,40}}?"
+    r"(?:일|주일|주|개월)\s*전[^.]{0,40}?(?:통보|통지)"
+)
+# 이미 해지·종료된 뒤의 정산·인수인계 절차만 적은 문장입니다.
+_AFTER_END = re.compile(r"(?:해지|해제|종료)(?:된|되는|한)\s*(?:때|경우)")
+_END_POWER = re.compile(
+    rf"(?:{_ENDING}|종료(?:\([^)]*\))?\s*할\s*수|해지를?\s*요구|이의를?\s*제기할\s*수\s*없|"
+    r"(?:해지|해제)(?:\s*[·‧ㆍ․,]\s*해지)?\s*할\s*수)"  # noqa: RUF001
+)
+_HANDOVER = re.compile(r"인수\W{0,3}인계|정산")
+
+
+def _is_procedureless_end(part: str) -> bool:
+    if any(marker in part for marker in _TERMINATION_GLOBAL_EXCLUDES) or re.search(
+        r"청렴|담합|부정당|입찰", part
+    ):
+        return False
+    if _NO_NOTICE_END.search(part) or _IMMUNE_END.search(part):
+        return not re.search(r"합의|쌍방|어느\s*일방", part)
+    if _ONE_SIDED_NOTICE.search(part):
+        return not re.search(r"합의|쌍방|일방|계약\s*상대자[^.]{0,10}중", part)
+    return bool(
+        _DISCRETIONARY_FAULT.search(part)
+        and _END_POWER.search(part)
+        and not _CURE_STEP.search(part)
+    )
+
+
+# 해지 권한을 여는 머리 문장 뒤에 사유가 줄마다 이어지는 목록입니다.
+_END_LIST_HEAD = re.compile(
+    r"(?:다음|아래)[^.]{0,80}?(?:해지|해제)(?:\s*(?:또는|[·‧ㆍ․,])\s*(?:해지|해제))?\s*(?:를\s*)?할\s*수"  # noqa: RUF001
+)
+_LIST_ENTRY = re.compile(
+    r"^\s*(?:[-•·ㅇ○◦▪❍*]|[0-9]{1,2}[.)]|[가-하][.)]|\([0-9가-하]{1,2}\)|[①-⑳])"
+)
+
+
+class _TerminationList:
+    """머리 문장과 사유 줄이 다른 단위에 있어도 절차 없는 해지 사유를 이어 봅니다."""
+
+    def __init__(self) -> None:
+        self._head = ""
+
+    def match(self, sentence: str) -> str | None:
+        plain = _QUOTE_MARKS.sub("", sentence)
+        if _END_LIST_HEAD.search(plain):
+            blocked = _MUTUAL.search(plain) or _CURE_STEP.search(plain) or "입찰" in plain
+            self._head = "" if blocked else sentence
+            return None
+        if not self._head:
+            return None
+        if not _LIST_ENTRY.match(sentence):
+            self._head = ""
+            return None
+        if _CURE_STEP.search(plain) or _MUTUAL.search(plain):
+            return None
+        if _DISCRETIONARY_FAULT.search(plain) or _AGENCY_REASON_ENTRY.search(plain):
+            return f"{self._head}, {sentence}"
+        return None
+
+
+_AGENCY_REASON_ENTRY = re.compile(
+    rf"(?:{_CLIENT}의?\s*(?:사정|방침)|정규직(?:화)?\s*(?:전환|결정)|직영\s*전환)"
+)
+
+
 def _is_client_termination(sentence: str) -> bool:
     for part in _segments(_QUOTE_MARKS.sub("", sentence)):
+        if _is_procedureless_end(part):
+            return True
         if _MUTUAL.search(part):
             continue
         if _CONTRACTOR_FAULT.search(part) and not _OR_CLIENT_JUDGEMENT.search(part):
@@ -879,18 +968,88 @@ def _is_client_termination(sentence: str) -> bool:
     return False
 
 
+# 적혀 있지 않은 일을 지시하면 따른다는 문구만으로는 일방 변경으로 보지 않습니다.
+_UNLISTED_DIRECTION = re.compile(
+    r"(?:(?:명시|기재|표기)(?:되(?:지|어\s*있지)|하지)\s*(?:않|아니)|누락)[^.]*(?:지시|요청|요구|인정)"
+)
+_DIRECTION_BURDEN = re.compile(r"비용|대가|경비|이의|이유\s*없이|부담|무상|급여|해석|의견")
+# 이견이 남으면 발주 쪽 의견·해석이 이깁니다.
+_CLIENT_PREVAILS = re.compile(
+    r"(?:명시|기재)(?:되(?:지|어\s*있지)|하지)\s*(?:않|아니)[^.]{0,80}?이견[^.]{0,60}?의견(?:에|을|를)?\s*따(?:라|른|름)"
+)
+# 추가 비용 없이 일을 더 시키는 문구입니다.
+_UNPAID_EXTRA_WORK = re.compile(
+    r"추가\s*(?:비용|대가)\s*없이[^.]{0,60}?(?:수행|이행|처리|선임|지시)[^.]{0,10}?(?:할\s*수\s*있|하여야|해야)"
+    r"|(?:초과\s*근무|추가\s*(?:업무|과업|작업))[^.]{0,80}?비용[^.]{0,10}?청구할\s*수\s*없"
+    r"|(?:명시|기재|누락)[^.]*(?:지시|요청|요구)[^.]*(?:경비|비용)[^.]{0,20}?"
+    r"(?:수주자|계약\s*상대자|용역\s*(?:업체|사)|수급인|도급자)[^.]{0,8}?부담"
+)
+# 발주 쪽이 야간·휴일 근무를 얹고 업체가 따라야 하는 문구입니다. 행사 동원·계약 연장은
+# 정답 세트가 N 인 같은 문장이 있어 규칙으로 두지 않습니다.
+_EVENT_DUTY = re.compile(r"(?:야간|휴일|추가)\s*근무를\s*부여할\s*수[^.]*(?:따라야|따른다)")
+# 직접 고용에 맞춰 계약 범위를 바꿉니다.
+_CLIENT_SIDE_CHANGE = re.compile(
+    r"(?:정규직|직접\s*고용|직영)[^.]{0,80}?(?:범위|계약\s*내용|인원)[^.]{0,20}변경\s*(?:을\s*)?할\s*수"
+)
+# 근무시간 조정은 협조 의무로 적어도 따라야 하는 변경입니다.
+_HOURS_COOPERATION = re.compile(
+    r"근무\s*시간[^.]{0,40}?(?:추가|연장|조정|변경)[^.]{0,80}?(?:협조하여야|협조해야)"
+)
+# 발주 쪽 실정에 따른 물량 증감에 이의를 막는 문구입니다.
+_UNCHALLENGEABLE_VOLUME = re.compile(
+    r"(?:실정|사정|형편)에\s*따라\s*(?:증감|변경|조정)[^.]*이의를?\s*(?:제기\s*)?할\s*수\s*없"
+)
+# 준공 자료 제출 요구는 과업 변경이 아닙니다.
+_DOCUMENT_REQUEST = re.compile(r"자료(?:의)?\s*제출[^.]{0,40}?(?:요구|요청)")
+# 인력 규모를 바꾸되 대가를 정산해 주는 문구는 일방 변경이 아닙니다.
+_PAID_SCALE_CHANGE = re.compile(
+    r"(?:인력|인원|규모)[^.]{0,80}?(?:변경|조정|증감)[^.]*(?:월\s*(?:간\s*)?지급(?:액|금액)에서\s*정산|산정[^.]{0,20}내역서|내역서[^.]{0,20}(?:급여|대가)[^.]{0,10}지급)"
+)
+
+
+# 확정 예산에 따라 달라진다는 문구는 판정 기준이 애매로 두어 새 규칙에서 잡지 않습니다.
+_BUDGET_DEPENDENT = re.compile(r"예산\s*(?:확보|확정|심의)")
+
+
+def _is_excluded_change(sentence: str) -> bool:
+    plain = _QUOTE_MARKS.sub("", sentence)
+    if _DOCUMENT_REQUEST.search(plain) and not re.search(
+        r"(?:과업|업무|인원)[^.]{0,20}변경", plain
+    ):
+        return True
+    if re.search(r"하자[^.]{0,30}(?:재시공|보수)|재시공", plain):
+        return True
+    if _UNPAID_EXTRA_WORK.search(plain) or _CLIENT_PREVAILS.search(plain):
+        return False
+    if _PAID_SCALE_CHANGE.search(plain) and not re.search(r"이의|추가\s*비용\s*없", plain):
+        return True
+    return bool(_UNLISTED_DIRECTION.search(plain) and not _DIRECTION_BURDEN.search(plain))
+
+
 def _is_client_change(sentence: str) -> bool:
     plain = _SELF_CHANGE_BAN.sub(" ", _QUOTE_MARKS.sub("", sentence))
     for part in [item for piece in _segments(plain) for item in _LIST_ITEM.split(piece)]:
+        if _CLIENT_SIDE_CHANGE.search(part) and not _MUTUAL.search(part):
+            return True
+        if (_UNPAID_EXTRA_WORK.search(part) and not re.search(r"하자|재시공|귀책|과실", part)) or (
+            _CLIENT_PREVAILS.search(part) and not re.search(r"법원|법령|입찰", part)
+        ):
+            return True
+        if _UNCHALLENGEABLE_VOLUME.search(part) or (
+            _HOURS_COOPERATION.search(part) and "협의" not in part
+        ):
+            return True
+        if _EVENT_DUTY.search(part) and "협의" not in part:
+            return True
         if _PROCEDURE.search(part):
             continue
-        if _UNLISTED_WORK.search(part) and "협의" not in part:
-            return True
         if _NOT_UNILATERAL.search(part) or ("수 없다" in part and "이의" not in part):
             continue
         if _WAGE_LEVEL.search(part) or (
             _PAPERWORK.search(part) and "요구" in part and "추가" in part
         ):
+            continue
+        if _BUDGET_DEPENDENT.search(part) and "이의" not in part:
             continue
         if any(
             pattern.search(part)
@@ -929,12 +1088,18 @@ _LIABILITY_FAULT = re.compile(
 )
 # 결원·결근·미달을 이유로 한 인건비·대가 감액과 부지급입니다.
 _SHORTFALL = re.compile(
-    r"결원|결근|미달|미투입|미배치|미확보|충원\s*시까지|해당\s*시간|계약\s*조건[을를]?\s*위반"
+    r"결원|결근|미달|미투입|미배치|미확보|충원\)?\s*시\s*까지|해당\s*시간|계약\s*조건[을를]?\s*위반"
 )
 _PAY_OBJECT = re.compile(r"인건비|대가|대금|용역비|도급금액|계약금액|노무비|기성|상응하는\s*금액")
 _PAY_CUT = re.compile(r"감액|공제|일할\s*계산하여\s*(?:조정|지급)|부지급|지급하지\s*(?:않|아니)")
 _PAY_NORMAL = re.compile(
     r"보험료|사후\s*정산|부가가치세|부가세|보증금|지체\s*상금|설계\s*변경|실제\s*지출|상계"
+)
+
+
+_EVERY_ACCIDENT = re.compile(
+    r"(?:모든|제반)\s*(?:안전\s*)?사고[^.]{0,60}?(?:책임[^.]{0,30}?(?:진다|짐|있|져|지며)|변상)"
+    r"|안전\s*사고[^.]{0,40}?모든\s*책임"
 )
 
 
@@ -957,6 +1122,10 @@ def _is_shortfall_deduction(part: str) -> bool:
 _WITHHELD_PAYMENT = re.compile(
     r"(?:부실|부당|위반|불이행|미이행)[^.]*(?:대가|대금|용역비)를?\s*지급하지\s*않을\s*수\s*있"
 )
+_ORDERED_REFUND = re.compile(
+    r"(?:감액|환수|환불)[^.]{0,30}?(?:요구|조치)[^.]{0,30}?이의\s*없이\s*(?:이에\s*)?응(?:하여야|해야)"
+    r"|이행\s*실태가?\s*불량[^.]{0,40}?(?:용역비|대금|대가)[^.]{0,10}?감액"
+)
 _UNSPECIFIED_REDUCTION = re.compile(
     r"(?:대금|용역비|도급\s*금액|계약\s*금액)[^.]{0,20}일정\s*금액을?\s*감액(?:할|\s*조치할)\s*수\s*있"
 )
@@ -964,6 +1133,39 @@ _UNSPECIFIED_REDUCTION = re.compile(
 
 # 연도(2027년)와 점검 주기(3개월 주기)는 하자담보책임기간 값이 아닙니다.
 _NOT_A_WARRANTY_TERM = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}\s*년|[0-9]+\s*개월\s*주기")
+
+
+_WARRANTY_DATE = (
+    r"(?:(?:19|20)[0-9]{2}|[’'‘`]\s*[0-9]{2})\s*(?:년|[./-])\s*[0-9]{1,2}\s*(?:월|[./-])\s*"  # noqa: RUF001
+    r"[0-9]{1,2}\s*(?:일|\.)?(?:\s*\([월화수목금토일]\))?"
+)
+_WARRANTY_RANGE = re.compile(
+    rf"(?P<start>{_WARRANTY_DATE})\s*(?:부터|[~∼～〜-])\s*(?P<end>{_WARRANTY_DATE})(?:\s*까지)?"  # noqa: RUF001
+)
+
+
+# 하자 문구 바로 뒤의 날짜 범위만 하자담보 기간으로 읽습니다.
+_WARRANTY_CONTEXT = re.compile(
+    rf"(?P<lead>하자(?:\s*(?:담보|보수|보증)(?:\s*책임)?)?(?:\s*기간)?[^.0-9]{{0,30}}?)"
+    rf"{_WARRANTY_RANGE.pattern}"
+)
+
+
+def _warranty_range_to_months(matched: re.Match[str]) -> str:
+    """하자담보 기간이 날짜 범위로 적혀 있으면 개월 수로 바꿉니다."""
+    dates = []
+    for key in ("start", "end"):
+        year, month, day = (int(n) for n in re.findall(r"[0-9]+", matched.group(key))[:3])
+        try:
+            dates.append(date(year + 2000 if year < 100 else year, month, day))
+        except ValueError:
+            return " "
+    start, last = dates
+    after = last + timedelta(days=1)
+    months = (after.year - start.year) * 12 + after.month - start.month
+    if after.day < start.day:
+        months -= 1
+    return f" {months}개월 " if months > 0 else " "
 
 
 def _blind_defect_liability(
@@ -974,8 +1176,13 @@ def _blind_defect_liability(
     baselines: Baselines,
 ) -> RiskFinding | None:
     rule = _copilot_risk._CLAUSE_PREDICATES["_defect_liability"]
+    target = sentence
+    if "하자" in sentence:
+        target = _WARRANTY_CONTEXT.sub(
+            lambda m: m.group("lead") + _warranty_range_to_months(m), sentence
+        )
     found = rule(
-        _NOT_A_WARRANTY_TERM.sub(" ", sentence), unit, contract_kind, contract_scope, baselines
+        _NOT_A_WARRANTY_TERM.sub(" ", target), unit, contract_kind, contract_scope, baselines
     )
     return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
 
@@ -991,6 +1198,8 @@ def _blind_unilateral_change(
     contract_scope: str,
     baselines: Baselines,
 ) -> RiskFinding | None:
+    if _is_excluded_change(sentence):
+        return None
     remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
     found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
     if found is not None:
@@ -1017,12 +1226,26 @@ def _blind_unilateral_termination(
     baselines: Baselines,
 ) -> RiskFinding | None:
     rule = _copilot_risk._CLAUSE_PREDICATES["_unilateral_termination"]
+    if (
+        _AFTER_END.search(sentence)
+        and _HANDOVER.search(sentence)
+        and not _END_POWER.search(sentence)
+    ):
+        return None
     found = rule(sentence, unit, contract_kind, contract_scope, baselines)
     if found is not None:
         return found
     if _is_client_termination(sentence):
         return _caution(UNILATERAL_TERMINATION, unit, sentence)
     return None
+
+
+# 금액 비율로 정한 배상 예정액과, 지체상금에 더해 물리는 비용입니다.
+_PRESET_DAMAGES = re.compile(
+    r"(?:계약|입찰)\s*금액의\s*(?:[0-9]+\s*%|100\s*분의\s*[0-9]+)(?:를|을)?\s*(?:손해\s*)?배상(?!액)"
+    r"|지\s*체\s*상\s*금[^.]{0,20}?(?:뿐\s*만\s*아\s*니\s*라|외에)[^.]{0,120}?(?:비용|손해|위약)"
+    r"[^.]{0,40}?(?:부과|부담|배상|징수)"
+)
 
 
 def _blind_extra_compensation(
@@ -1037,7 +1260,11 @@ def _blind_extra_compensation(
     if _OWN_TAX_PENALTY.search(sentence):
         target = sentence.replace("벌과금", "")
     found = rule(target, unit, contract_kind, contract_scope, baselines)
-    return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+    if found is not None:
+        return replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+    if any(_PRESET_DAMAGES.search(part) for part in _segments(sentence)):
+        return _caution(EXTRA_COMPENSATION, unit, sentence)
+    return None
 
 
 def _blind_liability_shift(
@@ -1057,8 +1284,10 @@ def _blind_liability_shift(
     if found is not None:
         return replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
     for part in kept:
-        if _is_total_liability(part) or (
-            _FAULTLESS_ACCIDENT.search(part) and not any(word in part for word in _FAULT_WORDS)
+        if (
+            _is_total_liability(part)
+            or (_EVERY_ACCIDENT.search(part) and not _LIABILITY_FAULT.search(part))
+            or (_FAULTLESS_ACCIDENT.search(part) and not any(word in part for word in _FAULT_WORDS))
         ):
             return _copilot_risk._industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
     return None
@@ -1078,6 +1307,7 @@ def _blind_payment_deduction(
     if (
         _WITHHELD_PAYMENT.search(sentence)
         or _UNSPECIFIED_REDUCTION.search(sentence)
+        or _ORDERED_REFUND.search(sentence)
         or any(_is_shortfall_deduction(part) for part in _segments(sentence))
     ):
         return _caution(PAYMENT_DEDUCTION, unit, sentence)
@@ -1115,6 +1345,9 @@ def _blind_staff_replacement(
         if "적극 검토" not in part
         and _PERSON_REPLACEMENT.search(part)
         and not _EQUIPMENT_REPLACEMENT.search(part)
+        and not (
+            "교체" not in part and re.search(r"설계\s*변경|인원(?:을)?\s*(?:감소|충원|증원)", part)
+        )
     ]
     if not kept:
         return None
