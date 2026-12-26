@@ -133,3 +133,16 @@ def test_gwangju_does_not_assume_a_grade_for_missing_certificate():
 
     assert scores is None
     assert violations
+
+
+@pytest.mark.parametrize("price", [400_000_000, 700_000_000])
+def test_chungnam_2026_performance_note_uses_five_year_period(price):
+    table = LOCAL_QUANT_SCORE_TABLES.get(_PREFIX + "CHUNGNAM_20260713_ATTACH_03")
+    assert table is not None
+    band, note = select_quant_band(table, price)
+    assert band is not None, note
+    performance = next(item for item in band.items if item.item_key == "performance")
+
+    assert "최근 5년" in performance.note
+    assert "소상공인" in performance.note
+    assert "최근 3년" not in performance.note

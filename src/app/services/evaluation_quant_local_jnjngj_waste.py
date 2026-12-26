@@ -21,9 +21,7 @@ from decimal import Decimal
 
 from src.app.services.evaluation_quant_local_equipment import (
     _CHUNGNAM_GRADES,
-    _CHUNGNAM_OVER,
     _CHUNGNAM_TECHNICAL_NOTE,
-    _CHUNGNAM_UNDER,
 )
 from src.app.services.evaluation_rules import (
     LOCAL_GRADE_B,
@@ -545,6 +543,15 @@ _CHUNGNAM_REGION = (
     "20% 미만의 점수는 원문에 없습니다.",
 )
 _CHUNGNAM_CAPACITY = ("10", _CHUNGNAM_TECHNICAL_NOTE)
+# 2026 판은 실적 인정 기간이 5년이라 구판(3년) 안내문을 재사용하지 않는다.
+_CHUNGNAM_2026_UNDER = (
+    "최근 5년(창업기업·소기업·소상공인 7년) 동등 이상 용역 100%/70%/40%/10% 이상 "
+    "10/9/8/7점, 유사용역 3/2/1/0.5점을 합산해 10점 한도."
+)
+_CHUNGNAM_2026_OVER = (
+    "최근 5년(창업기업·소기업·소상공인 7년) 동등 이상 용역 100%/70%/40%/10% 이상 "
+    "17/15/13/11점, 유사용역 6/4/2/1점을 합산해 17점 한도."
+)
 _CHUNGNAM_EXTRA = (
     " 국가기관·지방자치단체와 고시금액 미만 경쟁의 소기업·소상공인·창업기업은 경영상태에 "
     "배점한도를 적용하므로 해당하면 총점을 직접 입력하십시오." + _DISQUALIFICATION
@@ -562,7 +569,7 @@ _CHUNGNAM_TABLE = _build(
             "10",
             "4.75",
             "70",
-            performance=("10", _CHUNGNAM_UNDER),
+            performance=("10", _CHUNGNAM_2026_UNDER),
             technical=_CHUNGNAM_CAPACITY,
             reputation_extra=_CHUNGNAM_EXTRA,
         ),
@@ -573,7 +580,7 @@ _CHUNGNAM_TABLE = _build(
             "10",
             "4.75",
             "60",
-            performance=("17", _CHUNGNAM_OVER),
+            performance=("17", _CHUNGNAM_2026_OVER),
             technical=_CHUNGNAM_CAPACITY,
             region=_CHUNGNAM_REGION,
             reputation_extra=_CHUNGNAM_EXTRA,
