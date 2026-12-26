@@ -15,8 +15,8 @@
 본 문서는 `docs/analysis/` 에 축적된 분석 및 조사 보고서의 진입점입니다. 문서별 `status`(active·closed·superseded·rejected), `superseded_by`, 주제, 일자는 [`index.yaml`](index.yaml) 원장이 정본이며, 아래 상태 집계와 문서 목록 표는 원장에서 기계로 생성됩니다. 문서를 추가하거나 삭제하면 `scripts/analysis_index.py build` 로 원장을 갱신하고 `render` 로 이 문서를 다시 생성하십시오.
 
 <!-- ANALYSIS_INDEX_COUNTS_BEGIN -->
-> **대상**: `docs/analysis/` 마크다운 857건 (이 문서 포함, 기계 집계)
-> **상태 집계**: active 855 / closed 1 / superseded 1 / rejected 0
+> **대상**: `docs/analysis/` 마크다운 858건 (이 문서 포함, 기계 집계)
+> **상태 집계**: active 856 / closed 1 / superseded 1 / rejected 0
 > **갱신**: `uv run python scripts/analysis_index.py build` 로 원장을 갱신한 뒤 `render` 로 이 블록과 아래 표를 다시 생성합니다.
 <!-- ANALYSIS_INDEX_COUNTS_END -->
 
@@ -360,6 +360,7 @@ mypy 정적 검사 부채 해소, 크로스 플랫폼 CI(macOS/Windows), OpenTel
 | [`judge_hold_no_signal_27_20261207.md`](judge_hold_no_signal_27_20261207.md) | active | 기타 | 2026-12-07 | - | 코디네이터 검증 반려 사항 반영(2026-12-07): suc_code 의미 정정(낙030022=제한적최저가, 적격심사 아님), 출처 명시(raw_data JSON sucsfbidMthdCd), 분류 건수 정합(주분류 합계 27, 보조 표시 별도 열) |
 | [`judge_key_shadow_20261224.md`](judge_key_shadow_20261224.md) | active | 기타 | 2026-12-24 | - | - |
 | [`judge_price_cite_p1p2_20261218.md`](judge_price_cite_p1p2_20261218.md) | active | 모델·예측 | 2026-12-18 | - | 적격심사 문장 안의 최저가격 오탐 9건을 가격 단독 확정에서 제외하고, 준용 문장 안의 행정안전부 기준 후보를 제외. 동일 기준일 전체 판정 비교 결과를 포함 |
+| [`judge_read_fix_20261226.md`](judge_read_fix_20261226.md) | active | 기타 | 2026-12-26 | - | - |
 | [`jungyong_claim_audit_20261115.md`](jungyong_claim_audit_20261115.md) | active | 품질·CI | 2026-11-15 | - | - |
 | [`kac_annex_3_2_register_20261017.md`](kac_annex_3_2_register_20261017.md) | active | 기타 | 2026-10-17 | - | - |
 | [`kac_partial_followup_20261015.md`](kac_partial_followup_20261015.md) | active | 기타 | 2026-10-15 | - | - |
