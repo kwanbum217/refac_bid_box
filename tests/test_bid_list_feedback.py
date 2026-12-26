@@ -114,13 +114,14 @@ def _logged_in_client(isolated_db) -> TestClient:
 
 
 def test_industry_mapping_matches_confirmed_codes():
-    assert set(bid_queries.BID_INDUSTRY_CODES) == CONFIRMED_CODES
+    assert set(bid_queries.BID_INDUSTRY_CODES) == CONFIRMED_CODES | {"1260"}
     assert "7740" not in bid_queries.BID_INDUSTRY_CODE_SET
     assert {key: label for key, label, _codes in bid_queries.BID_INDUSTRY_GROUPS} == {
         "dispatch": "근로자파견사업",
         "security": "경비업",
         "sanitation": "건물위생관리업",
         "job_placement": "직업소개사업",
+        "facility": "시설관리",
     }
 
 

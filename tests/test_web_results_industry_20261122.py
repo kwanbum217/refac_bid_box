@@ -303,4 +303,4 @@ def test_results_page_states_four_industry_restriction(monkeypatch, logged_in_cl
     response = logged_in_client.get("/bids/results/")
 
     assert response.status_code == 200
-    assert "4대 업종(근로자파견·경비·건물위생관리·직업소개) 낙찰 결과" in response.text
+    assert "5대 업종(근로자파견·경비·건물위생관리·직업소개·시설관리) 낙찰 결과" in response.text
