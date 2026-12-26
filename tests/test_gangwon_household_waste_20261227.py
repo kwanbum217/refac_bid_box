@@ -12,9 +12,11 @@ from decimal import Decimal
 import pytest
 
 from src.app.services.evaluation_flat_zones import flat_zone_for
-from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES
+from src.app.services.evaluation_quant_local import LOCAL_QUANT_SCORE_TABLES, apply_notice_facts
 from src.app.services.evaluation_rules import (
     LOCAL_RULES,
+    QUANT_LIMIT_KIND_FIXED,
+    QUANT_LIMIT_KIND_SCORE,
     get_rule_by_id,
     quant_band_scored_limit_total,
     resolve_evaluation_rule_from_raw_data,
@@ -170,3 +172,19 @@ def test_small_business_full_score_note_only_under_200_million() -> None:
         items = {item.item_key: item for item in _band(price).items}
 
         assert ("창업기업" in items["management"].note) is expected
+
+
+@pytest.mark.parametrize(
+    ("method", "kind"),
+    [
+        ("(없음)공동수급불허", QUANT_LIMIT_KIND_FIXED),
+        ("공동이행방식", QUANT_LIMIT_KIND_SCORE),
+    ],
+)
+def test_region_points_fixed_only_when_consortium_banned(method, kind) -> None:
+    """별표 4 3-1 주2: 공동수급을 허용하지 않으면 배점한도 3점을 적용합니다."""
+    table = apply_notice_facts(_table(), {"cmmnSpldmdMethdNm": method})
+
+    for band in table.bands:
+        item = next(row for row in band.items if row.item_key == "regional_participation")
+        assert (item.limit_kind, item.limit) == (kind, Decimal("3"))

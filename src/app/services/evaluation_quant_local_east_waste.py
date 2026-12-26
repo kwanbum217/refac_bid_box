@@ -338,7 +338,7 @@ _GANGWON_HOUSEHOLD = _table(
             ("6", "6", "10", "15"),
         ),
     ),
-    region_auto=False,
+    region_auto=True,
 )
 
 
