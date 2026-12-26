@@ -130,3 +130,21 @@ def test_scoring_inputs_use_the_selected_band_amount() -> None:
     assert inputs.is_blocked is False
     assert inputs.estimated_price == Decimal("1095818181")
     assert str(inputs.effective_lwlt) == "77.995"
+
+
+def test_user_total_price_replaces_the_unit_price() -> None:
+    from src.app.services.evaluation_rules import resolve_evaluation_rule_from_raw_data
+
+    # 하한율 구간이 없는 단가 공고라도 총액을 주면 그 금액의 구간으로 판정합니다.
+    result = resolve_evaluation_rule_from_raw_data(
+        "Servc",
+        _raw(lwlt="85.495", budget="150000"),
+        estimated_price=Decimal("700000000"),
+        method_reclass="qualification",
+        method_reclass_rule_key=RULE_ID,
+    )
+
+    assert result.is_blocked is False
+    assert result.unit_price_band_amount is None
+    assert str(result.effective_lwlt_rate) == "85.495"
+    assert not any("1단위 단가" in warning for warning in result.warnings)

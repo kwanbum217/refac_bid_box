@@ -216,6 +216,7 @@ from src.app.services.evaluation_scoring import (
     invert_lowest_bid_rate,
     resolve_price_compensation,
 )
+from src.app.services.evaluation_unit_price import UNIT_PRICE_CEILING
 from src.app.services.floor_miss_risk import build_floor_miss_risk
 from src.app.services.home_summary import load_serving_accuracy
 from src.app.services.method_reclass_store import (
@@ -834,11 +835,15 @@ def _bid_estimated_price(bid: BidAnnouncement) -> Decimal | None:
 def _effective_estimated_price(
     bid: BidAnnouncement, qualification: QualificationInput
 ) -> tuple[Decimal | None, str]:
-    """공고 추정가격을 우선하고 없을 때만 사용자 입력을 구간 판정에 씁니다."""
+    """공고 추정가격을 우선하고 없거나 1단위 단가일 때만 사용자 입력을 구간 판정에 씁니다."""
     announced_price = _bid_estimated_price(bid)
-    if announced_price is not None:
-        return announced_price, "announcement"
     user_price = qualification.estimated_price
+    if announced_price is not None and not (
+        announced_price < UNIT_PRICE_CEILING
+        and user_price is not None
+        and user_price >= UNIT_PRICE_CEILING
+    ):
+        return announced_price, "announcement"
     if user_price is not None and user_price > 0:
         return Decimal(user_price), "user"
     return None, "none"
