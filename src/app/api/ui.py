@@ -103,13 +103,17 @@ from src.app.services.copilot.self_report import (
     recent_performance_count,
 )
 from src.app.services.evaluation_rules import (
+    BLOCK_CODE_MANUAL_EVALUATION,
     METHOD_FAMILY_BY_CODE,
     METHOD_FAMILY_QUALIFICATION,
     display_rule_name_for_key,
     find_reputation_item,
     is_qualification_method_name,
 )
-from src.app.services.evaluation_unit_price import UNIT_PRICE_CEILING
+from src.app.services.evaluation_unit_price import (
+    UNIT_PRICE_CEILING,
+    UNIT_PRICE_UNRESOLVED_MESSAGE,
+)
 from src.app.services.home_summary import get_home_summary
 from src.app.services.method_reclass_store import (
     lookup_method_reclassifications,
@@ -530,6 +534,9 @@ def bid_detail(
     _apply_reclass_display_overrides(detail)
     detail["announcement_links"] = describe_announcement_links(detail["bid"].raw_data)
     detail["unit_price_ceiling"] = int(UNIT_PRICE_CEILING)
+    detail["unit_price_unresolved_reason"] = (
+        f"{BLOCK_CODE_MANUAL_EVALUATION}: {UNIT_PRICE_UNRESOLVED_MESSAGE}"
+    )
     detail["show_followup_bids"] = bid_queries.is_non_pred_price_blocked(detail["bid"])
     # 상세 머리글도 목록과 같은 판정을 씁니다. 적격심사 공고이면 뱃지를 달고, 점수를
     # 계산할 수 없으면 그 사유를 뱃지 옆에 짧게 붙입니다.

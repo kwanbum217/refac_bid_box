@@ -16,6 +16,10 @@ from sqlalchemy.orm import Session
 from src.app.core.timeutil import utcnow
 from src.app.models.bids import BidAnnouncement
 from src.app.models.demand_institutions import G2BDemandInstitution
+from src.app.services.evaluation_unit_price import (
+    UNIT_PRICE_CEILING,
+    UNIT_PRICE_UNRESOLVED_MESSAGE,
+)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("restore_e2e_bid_rows")]
 
@@ -94,10 +98,17 @@ async def _require_total(page: Page, source_bid_id: int) -> None:
     await page.route(RECOMMEND_PATTERN, _handle)
 
 
-async def _never_settles(page: Page, source_bid_id: int, band_note: str | None) -> None:
-    """어떤 금액을 넣어도 구간이 정해지지 않고 막히는 응답을 만든다.
+async def _blocks(
+    page: Page,
+    source_bid_id: int,
+    empty_reason: str | None,
+    typed_reason: str | None,
+    band_note: str | None = None,
+) -> None:
+    """구간 없는 응답을 만든다. 총액을 넣기 전과 뒤의 차단 사유를 따로 정한다.
 
-    band_note 가 없으면 서버가 배점표를 싣지 않는 차단 응답, 있으면 구간 없는 배점표입니다.
+    reason 이 None 이면 배점표 없이 계산이 성공한 응답입니다. band_note 가 있으면
+    구간 없는 배점표를 싣습니다. 기준 금액 미만 입력은 서버처럼 넣기 전으로 봅니다.
     """
 
     async def _handle(route: Route) -> None:
@@ -105,8 +116,11 @@ async def _never_settles(page: Page, source_bid_id: int, band_note: str | None) 
         payload["bid_id"] = source_bid_id
         response = await route.fetch(post_data=payload)
         body = await response.json()
-        body["blocked"] = True
-        body["blocked_reason"] = "MANUAL_EVALUATION: 구간을 정할 수 없습니다."
+        typed = payload["overrides"].get("estimated_price")
+        reason = typed_reason if typed and typed >= UNIT_PRICE_CEILING else empty_reason
+        body["status"] = "blocked" if reason else "success"
+        body["blocked"] = reason is not None
+        body["blocked_reason"] = reason
         body["local_quant_input_table"] = None
         if band_note is None:
             body["quant_score_table"] = None
@@ -190,51 +204,88 @@ async def test_typed_total_stays_editable(
     await expect(note).to_have_text(initial_note)
 
 
+NEEDS_TOTAL = f"MANUAL_EVALUATION: {UNIT_PRICE_UNRESOLVED_MESSAGE}"
+MANUAL = "MANUAL_EVALUATION: 수기심사 공고입니다."
+NOT_QUALIFICATION = "NOT_QUALIFICATION_METHOD: 적격심사 공고가 아닙니다."
+BAND_NOTE = "추정가격 구간을 확정할 수 없습니다."
+
+ASK = "단가 공고입니다. 총 추정가격을 입력해 주십시오."
+SMALL = "단가 공고입니다. 입력한 금액은 총액으로 보기에 작습니다. 총 추정가격을 입력해 주십시오."
+REJECTED = (
+    "단가 공고입니다. 입력한 금액으로는 구간을 정하지 못했습니다. "
+    "공고문의 총 추정가격을 다시 확인해 주십시오."
+)
+NEUTRAL = "단가 공고입니다. 총 추정가격은 적용 구간을 정할 때 씁니다."
+NOPRICE = "공고에 추정가격이 없을 때 구간 판정에 사용"
+
+
 @pytest.mark.parametrize(
-    ("notice_no", "price", "band_note"),
+    ("case", "price", "empty_reason", "typed_reason", "band_note", "empty", "small", "large"),
     [
-        ("E2E-UNIT-INPUT-BLOCKED", 270_684, None),
-        ("E2E-UNIT-INPUT-BLOCKED-NOTE", 270_684, "추정가격 구간을 확정할 수 없습니다."),
-        ("E2E-UNIT-INPUT-BLOCKED-NOPRICE", None, None),
+        ("NEEDS", 270_684, NEEDS_TOTAL, MANUAL, None, ASK, SMALL, REJECTED),
+        (
+            "BAND",
+            270_684,
+            f"QUANT_BAND_UNRESOLVED: {BAND_NOTE}",
+            f"QUANT_BAND_UNRESOLVED: {BAND_NOTE}",
+            BAND_NOTE,
+            BAND_NOTE,
+            SMALL,
+            REJECTED,
+        ),
+        ("OTHER", 270_684, NOT_QUALIFICATION, NOT_QUALIFICATION, None, NEUTRAL, NEUTRAL, NEUTRAL),
+        ("LATER", 270_684, NEEDS_TOTAL, NOT_QUALIFICATION, None, ASK, SMALL, NEUTRAL),
+        ("MANUAL", 270_684, MANUAL, MANUAL, None, NEUTRAL, NEUTRAL, NEUTRAL),
+        ("SUCCESS", 270_684, None, None, None, NEUTRAL, NEUTRAL, NEUTRAL),
+        ("NOPRICE", None, NOT_QUALIFICATION, NOT_QUALIFICATION, None, NOPRICE, NOPRICE, NOPRICE),
+        (
+            "NOPRICE-AMOUNT",
+            None,
+            "LWLT_RATE_UNRESOLVED: 추정가격을 입력해 주십시오.",
+            "LWLT_RATE_UNRESOLVED: 추정가격을 입력해 주십시오.",
+            None,
+            NOPRICE,
+            SMALL.removeprefix("단가 공고입니다. "),
+            REJECTED.removeprefix("단가 공고입니다. "),
+        ),
     ],
 )
 async def test_unsettled_band_note_follows_submitted_amount(
     authenticated_page: Page,
     live_server_url: str,
     e2e_db_session: Session,
-    notice_no: str,
+    case: str,
     price: int | None,
+    empty_reason: str | None,
+    typed_reason: str | None,
     band_note: str | None,
+    empty: str,
+    small: str,
+    large: str,
 ) -> None:
-    source_id = _seed(e2e_db_session, f"{notice_no}-SRC", 270_684)
-    bid_id = source_id if price else _seed(e2e_db_session, notice_no, None)
-    await _never_settles(authenticated_page, source_id, band_note)
+    source_id = _seed(e2e_db_session, f"E2E-UNIT-INPUT-{case}-SRC", 270_684)
+    bid_id = source_id if price else _seed(e2e_db_session, f"E2E-UNIT-INPUT-{case}", None)
+    await _blocks(authenticated_page, source_id, empty_reason, typed_reason, band_note)
     await _open(authenticated_page, f"{live_server_url}/bids/{bid_id}/")
 
     amount = authenticated_page.locator("#input-estimated-price")
     note = authenticated_page.locator("#estimated-price-note")
-    initial_note = await note.inner_text()
-    prefix = "단가 공고입니다. " if price else ""
+    await expect(note).to_have_text(empty)
 
     await amount.fill("5000")
-    await expect(note).to_have_text(initial_note)
+    await expect(note).to_have_text(empty)
     await _recalculate(authenticated_page)
-    await expect(note).to_have_text(
-        f"{prefix}입력한 금액은 총액으로 보기에 작습니다. 총 추정가격을 입력해 주십시오."
-    )
+    await expect(note).to_have_text(small)
 
     await amount.fill("300000000")
     await _recalculate(authenticated_page)
-    await expect(note).to_have_text(
-        f"{prefix}입력한 금액으로는 구간을 정하지 못했습니다. "
-        "공고문의 총 추정가격을 다시 확인해 주십시오."
-    )
+    await expect(note).to_have_text(large)
     await expect(amount).to_be_visible()
     await expect(amount).to_have_value("300000000")
 
     await amount.fill("")
     await _recalculate(authenticated_page)
-    await expect(note).to_have_text(initial_note)
+    await expect(note).to_have_text(empty)
 
 
 async def test_total_price_notice_row_is_unchanged(
