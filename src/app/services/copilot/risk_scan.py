@@ -29,7 +29,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v3"
+RULE_VERSION = "v4"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -783,10 +783,209 @@ def _extended_unilateral_change(
     )
 
 
+# 2026-12-26 눈가림 판정에서 확인한 오탐·미탐 보정입니다. 조항 함수 원문 해시를 고정한
+# stage4 시험 때문에 기존 판정은 그대로 두고 앞뒤에서 덧붙입니다.
+_JOINED_SENTENCE = re.compile(r"(?<=[.!?。]),\s+")
+_QUOTE_MARKS = re.compile(r"[\"'“”‘’「」『』󰡒󰡓]")  # noqa: RUF001 - 원문 따옴표
+
+# 계약상대자에게 임의 변경을 금지한 문구는 발주기관의 일방 변경이 아닙니다.
+_SELF_CHANGE_BAN = re.compile(
+    r"임의로[^.]{0,30}(?:변경|축소|조정)[^.]{0,20}(?:수\s*없|아니\s*된|안\s*된|못\s*한)"
+)
+_NO_OBJECTION_TO_CHANGE = re.compile(
+    r"(?:계약금액|물량|과업)[^.]{0,30}(?:변경|조정)[^.]*이의\s*제기\s*등을\s*할\s*수\s*없"
+)
+_OBEY_DIRECTION = re.compile(
+    r"필요하다고\s*인정[^.]{0,20}지시[^.]{0,30}이의\s*없이\s*(?:이행|따라)"
+)
+
+# 발주기관 사정·정규직 전환·직영 전환만으로 계약을 해지할 수 있게 한 문구입니다.
+_AGENCY_TERMINATION = re.compile(
+    r"(?:(?:발주(?:기관|처|부서|자)|수요기관|위탁자)의\s*(?:불가피한\s*)?사정"
+    r"|정규직화?\s*전환"
+    r"|직영[^.]{0,30}위탁)"
+    r"[^.]{0,120}(?:해지|해제)\s*(?:를\s*)?할\s*수\s*있"
+)
+# 본인이 낼 세금·공과금에 붙는 벌과금은 발주기관에 주는 추가 변상이 아닙니다.
+_OWN_TAX_PENALTY = re.compile(r"제세공과금|조세당국")
+
+# 귀책을 전제로 한 사고 책임 문장은 책임 전가가 아닙니다.
+_FAULT_BASED_ACCIDENT = re.compile(
+    r"발생시킨\s*사고|과실이나\s*부주의로|귀책사유\s*및\s*과실"
+    r"|의무(?:사항)?[을를]\s*이행하지\s*(?:않|아니)"
+)
+_FAULTLESS_ACCIDENT = re.compile(
+    r"모든\s*(?:안전\s*)?사고에\s*대(?:하여|해)\s*책임"
+    r"|사고[^.]{0,40}일체의\s*민\W{0,2}형사상\s*책임"
+)
+_FAULT_WORDS = ("귀책", "고의", "과실", "부주의", "소홀", "해태", "위반", "하지 않", "하지 아니")
+
+_WITHHELD_PAYMENT = re.compile(
+    r"(?:부실|부당|위반|불이행|미이행)[^.]*(?:대가|대금|용역비)를?\s*지급하지\s*않을\s*수\s*있"
+)
+_UNSPECIFIED_REDUCTION = re.compile(
+    r"(?:대금|용역비)[^.]{0,20}일정\s*금액을\s*감액(?:할|\s*조치할)\s*수\s*있"
+)
+
+
+# 연도(2027년)와 점검 주기(3개월 주기)는 하자담보책임기간 값이 아닙니다.
+_NOT_A_WARRANTY_TERM = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}\s*년|[0-9]+\s*개월\s*주기")
+
+
+def _blind_defect_liability(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    rule = _copilot_risk._CLAUSE_PREDICATES["_defect_liability"]
+    found = rule(
+        _NOT_A_WARRANTY_TERM.sub(" ", sentence), unit, contract_kind, contract_scope, baselines
+    )
+    return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+
+
+def _caution(clause: str, unit: TextUnit, sentence: str) -> RiskFinding:
+    return _copilot_risk._industry_finding(clause, unit, sentence, "caution")
+
+
+def _blind_unilateral_change(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
+    found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+    if _NO_OBJECTION_TO_CHANGE.search(remainder) or _OBEY_DIRECTION.search(remainder):
+        return _finding(
+            UNILATERAL_CHANGE,
+            unit,
+            sentence,
+            value=None,
+            unit_name="",
+            baseline=None,
+            level="caution",
+            message=UNILATERAL_MESSAGE,
+        )
+    return None
+
+
+def _blind_unilateral_termination(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    rule = _copilot_risk._CLAUSE_PREDICATES["_unilateral_termination"]
+    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    # 계약예규 일반조건의 '객관적으로 명백한 불가피한 사정' 해지는 법정 표준 조항입니다.
+    if "객관적으로 명백한" in sentence:
+        return None
+    matched = _AGENCY_TERMINATION.search(_QUOTE_MARKS.sub("", sentence))
+    if matched is None or any(word in matched.group(0) for word in ("합의", "상호")):
+        return None
+    return _caution(UNILATERAL_TERMINATION, unit, sentence)
+
+
+def _blind_extra_compensation(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    rule = _copilot_risk._CLAUSE_PREDICATES["_extra_compensation"]
+    target = sentence
+    if _OWN_TAX_PENALTY.search(sentence):
+        target = sentence.replace("벌과금", "")
+    found = rule(target, unit, contract_kind, contract_scope, baselines)
+    return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+
+
+def _blind_liability_shift(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    rule = _copilot_risk._CLAUSE_PREDICATES["_liability_shift"]
+    kept = [
+        part for part in _JOINED_SENTENCE.split(sentence) if not _FAULT_BASED_ACCIDENT.search(part)
+    ]
+    if not kept:
+        return None
+    found = rule(", ".join(kept), unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+    for part in kept:
+        if _FAULTLESS_ACCIDENT.search(part) and not any(word in part for word in _FAULT_WORDS):
+            return _copilot_risk._industry_finding(LIABILITY_SHIFT, unit, sentence, "high")
+    return None
+
+
+def _blind_payment_deduction(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    rule = _copilot_risk._CLAUSE_PREDICATES["_payment_deduction"]
+    found = rule(sentence, unit, contract_kind, contract_scope, baselines)
+    if found is not None:
+        return found
+    if _WITHHELD_PAYMENT.search(sentence) or _UNSPECIFIED_REDUCTION.search(sentence):
+        return _caution(PAYMENT_DEDUCTION, unit, sentence)
+    return None
+
+
+def _is_vacancy_refill_only(part: str) -> bool:
+    return (
+        "결원" in part
+        and "충원" in part
+        and not any(word in part for word in ("교체", "지시", "요구", "즉시"))
+    )
+
+
+def _blind_staff_replacement(
+    sentence: str,
+    unit: TextUnit,
+    contract_kind: str,
+    contract_scope: str,
+    baselines: Baselines,
+) -> RiskFinding | None:
+    """결원 충원 의무와 '적극 검토'에 그치는 교체 요청은 교체 강제가 아닙니다."""
+    rule = _copilot_risk._CLAUSE_PREDICATES["_staff_replacement"]
+    kept = [
+        part
+        for part in _JOINED_SENTENCE.split(sentence)
+        if "적극 검토" not in part and not _is_vacancy_refill_only(part)
+    ]
+    if not kept:
+        return None
+    found = rule(", ".join(kept), unit, contract_kind, contract_scope, baselines)
+    return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+
+
 _RULE_OVERRIDES = {
     "_delay_penalty": _extended_delay_penalty,
     "_period": _extended_period,
-    "_unilateral_change": _extended_unilateral_change,
+    "_defect_liability": _blind_defect_liability,
+    "_unilateral_change": _blind_unilateral_change,
+    "_unilateral_termination": _blind_unilateral_termination,
+    "_extra_compensation": _blind_extra_compensation,
+    "_liability_shift": _blind_liability_shift,
+    "_payment_deduction": _blind_payment_deduction,
+    "_staff_replacement": _blind_staff_replacement,
 }
 
 

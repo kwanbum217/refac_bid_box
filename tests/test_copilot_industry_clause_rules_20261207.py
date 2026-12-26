@@ -239,3 +239,14 @@ class TestUnilateralTerminationExtraCompensationV4:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_plain_vacancy_refill_duty_is_not_staff_replacement(industry_flag):
+    """교체·지시 없이 결원 충원만 정한 문장은 교체 강제가 아닙니다(2026-12-26)."""
+    industry_flag(True)
+    findings = _scan(
+        _units(
+            "계약상대자는 근무 인원에 대하여 결원이 발생하였을 때에는 5일 이내에 충원하여야 한다."
+        )
+    )
+    assert "staff_replacement" not in {finding.clause for finding in findings}
