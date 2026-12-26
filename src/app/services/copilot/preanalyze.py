@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Connection, Engine, select
 from sqlalchemy.orm import Session
 
 from src.app.core.db import SessionLocal
@@ -214,22 +214,33 @@ def _request_reanalysis(bid_ntce_no: str, bid_ntce_ord: str) -> str:
     return trigger.RESULT_QUEUED
 
 
-def request_on_report_view(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
-    """보고서를 연 미분석 공고의 분석을 예약합니다. 실패는 보고서에 영향을 주지 않습니다."""
+def _request_for_notice(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
+    if any(load_findings(session, [(bid_ntce_no, bid_ntce_ord)]).values()):
+        return None
+    if has_stored_attachments(session, bid_ntce_no, bid_ntce_ord) and not has_legacy_only_findings(
+        session, bid_ntce_no, bid_ntce_ord
+    ):
+        return _request_reanalysis(bid_ntce_no, bid_ntce_ord)
+    return trigger.request_collection(
+        session,
+        trigger.get_collect_redis(),
+        bid_ntce_no=bid_ntce_no,
+        bid_ntce_ord=bid_ntce_ord,
+    )
+
+
+def request_on_report_view(
+    bind: Engine | Connection, bid_ntce_no: str, bid_ntce_ord: str
+) -> str | None:
+    """보고서를 연 미분석 공고의 분석을 예약합니다. 실패는 보고서에 영향을 주지 않습니다.
+
+    보고서 요청의 세션에는 이용 기록이 걸려 있어 건드리지 않고, 같은 DB 에 별도 세션을
+    열어 조회합니다. `open_thread_session` 은 get_db 재정의에서 요청 세션을 닫을 수 있어
+    쓰지 않습니다.
+    """
     try:
-        if any(load_findings(session, [(bid_ntce_no, bid_ntce_ord)]).values()):
-            return None
-        if has_stored_attachments(
-            session, bid_ntce_no, bid_ntce_ord
-        ) and not has_legacy_only_findings(session, bid_ntce_no, bid_ntce_ord):
-            return _request_reanalysis(bid_ntce_no, bid_ntce_ord)
-        return trigger.request_collection(
-            session,
-            trigger.get_collect_redis(),
-            bid_ntce_no=bid_ntce_no,
-            bid_ntce_ord=bid_ntce_ord,
-        )
+        with SessionLocal(bind=bind) as session:
+            return _request_for_notice(session, bid_ntce_no, bid_ntce_ord)
     except Exception:
         logger.warning("보고서 열람 분석 예약 실패 (%s)", bid_ntce_no, exc_info=True)
-        session.rollback()
         return None

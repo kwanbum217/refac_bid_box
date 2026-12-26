@@ -526,3 +526,67 @@ def test_report_page_opens_when_redis_fails_for_stored_notice(
     assert response.status_code == 200
     assert reads
     assert reanalyzed == []
+
+
+def _force_paid_deep_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    import dataclasses
+
+    from src.app.services.copilot import features
+
+    monkeypatch.setitem(
+        features.FEATURES,
+        "deep_report",
+        dataclasses.replace(features.FEATURES["deep_report"], tier_now=features.TIER_PAID),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["report", "report.pdf"])
+@pytest.mark.parametrize("ledger", ["quota", "credit"])
+def test_report_keeps_usage_ledger_when_analysis_request_fails(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, suffix: str, ledger: str
+) -> None:
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from src.app.api import ui
+    from src.app.core.config import settings
+    from src.app.models.copilot import BillingCreditLedger, CopilotPlan, CopilotUsageLedger
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.app.services.copilot import credits
+
+    calls: list[str] = []
+    rollbacks: list[str] = []
+
+    def _broken(*_args: Any, **_kwargs: Any) -> str:
+        calls.append("requested")
+        raise RuntimeError("queue down")
+
+    bid, client = _prepare_report(
+        isolated_db, monkeypatch, enqueue=lambda *_: True, redis=_FakeRedis()
+    )
+    _force_paid_deep_report(monkeypatch)
+    monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", True)
+    monkeypatch.setattr(ui, "resolve_font_path", lambda _path: "font.ttf")
+    monkeypatch.setattr(ui, "render_notice_report_pdf", lambda *_a, **_k: b"%PDF-1.4")
+    user_id = isolated_db.scalar(select(CustomUser.id))
+    if ledger == "quota":
+        isolated_db.add(CopilotPlan(code="free", monthly_quota=5))
+        isolated_db.commit()
+    else:
+        credits.grant(
+            isolated_db, user_id=user_id, amount=3, idempotency_key="g-1", memo="시험 지급"
+        )
+    monkeypatch.setattr(trigger, "request_collection", _broken)
+    monkeypatch.setattr(isolated_db, "rollback", lambda: rollbacks.append("rollback"))
+
+    response = client.get(f"/bids/{bid.id}/{suffix}")
+
+    assert response.status_code == 200
+    assert calls == ["requested"]
+    assert rollbacks == []
+    with Session(bind=isolated_db.get_bind()) as check:
+        if ledger == "quota":
+            assert check.scalar(select(func.count()).select_from(CopilotUsageLedger)) == 1
+        else:
+            spends = select(func.count()).where(BillingCreditLedger.kind == "spend")
+            assert check.scalar(spends) == 1
