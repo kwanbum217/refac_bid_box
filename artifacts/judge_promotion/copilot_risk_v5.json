@@ -1,0 +1,29 @@
+{
+  "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+  "version": "1.0.0",
+  "domain": "copilot_risk",
+  "rule_version": "v5",
+  "base_version": "v4",
+  "branch": "kwanbum217/judge-riskv5-1226",
+  "commit": "cb4ef66e7238a0ee799b73bed73a5a3e72695ccd",
+  "baseline_snapshot_hash": "419bc3c9215cfa4e70a87d9f86bbcce1a7bdfa8118e98b78c16b096cbec73ab5",
+  "gold_files": [],
+  "checks": [
+    {
+      "id": "risk_snapshot_unexpected",
+      "command": "scripts/copilot_risk_snapshot_diff.py diff --json --expect",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "risk_precision_recall",
+      "command": "scripts/copilot_risk_snapshot_diff.py diff --json --expect",
+      "result": "not_applicable",
+      "count": 0
+    }
+  ],
+  "result": "promoted",
+  "rejection_reasons": [],
+  "candidate_tree": "0cd88204ef4a39a37a7f0c23d97fb9bcad4f812b",
+  "expect_file_sha256": "c9f75ac0acdcfc0ebd1375499099c97856753fe93097d2e91579311302d5e6ff"
+}

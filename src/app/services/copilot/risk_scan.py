@@ -29,7 +29,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v4"
+RULE_VERSION = "v5"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -1041,6 +1041,29 @@ _PAID_SCALE_CHANGE = re.compile(
 _BUDGET_DEPENDENT = re.compile(r"예산\s*(?:확보|확정|심의)")
 
 
+# 예산이 확정되면 그에 맞춰 금액이나 과업을 조정한다는 안내는 독소조항으로 표시하지
+# 않습니다(2026-12-26 사용자 결정). 한 문장에 다른 변경 문구가 섞이면 예산 안내 절만
+# 떼어 내고 나머지를 기존 판정에 맡깁니다.
+_BUDGET_CONFIRMATION = re.compile(
+    r"확정\s*(?:된|될)?\s*예\s*산|예\s*산\s*(?:안|액)?\s*(?:의|이|을)?\s*(?:확정|심의|의결|성립)"
+)
+_CLAUSE_BREAK = re.compile(r"(?<=[고며나만]),?\s+|(?<=[.;。])\s*|\s+(?=이\s*경우)")
+_OTHER_CHANGE_CAUSE = re.compile(
+    r"삭감|철거|폐쇄|기능\s*축소|직영|정규직|정책|방침|사정|형편|지시|요구|요청|의견|판단"
+    r"|필요(?:에|시|하|한)|추가\s*(?:비용|부담|대가)\s*없이"
+)
+
+
+def _without_budget_confirmation(sentence: str) -> str:
+    """예산 확정 안내만 담은 절을 뺀 나머지 문장입니다. 다른 사유가 든 절은 남깁니다."""
+    kept = [
+        part
+        for part in _CLAUSE_BREAK.split(sentence)
+        if not _BUDGET_CONFIRMATION.search(part) or _OTHER_CHANGE_CAUSE.search(part)
+    ]
+    return " ".join(kept)
+
+
 def _is_excluded_change(sentence: str) -> bool:
     plain = _QUOTE_MARKS.sub("", sentence)
     if _DOCUMENT_REQUEST.search(plain) and not re.search(
@@ -1240,6 +1263,14 @@ def _blind_unilateral_change(
 ) -> RiskFinding | None:
     if _is_excluded_change(sentence):
         return None
+    if _BUDGET_CONFIRMATION.search(sentence):
+        rest = _without_budget_confirmation(sentence)
+        if rest != sentence and (
+            not rest.strip()
+            or _blind_unilateral_change(rest, unit, contract_kind, contract_scope, baselines)
+            is None
+        ):
+            return None
     remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
     found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
     if found is not None:
