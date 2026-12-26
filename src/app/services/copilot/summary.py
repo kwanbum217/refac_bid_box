@@ -46,8 +46,8 @@ from src.app.services.copilot.qualification import (
 )
 from src.app.services.copilot.risk_findings import (
     count_high,
-    has_stored_attachments,
     high_risk_phrase,
+    is_attachment_analyzed,
     load_findings,
 )
 from src.app.services.copilot.risk_scan import RULE_VERSION, displayed_risk_clauses
@@ -436,7 +436,7 @@ def load_notice_facts(
             user_id=user_id,
             bid_clse_dt=row.bid_clse_dt,
             stored_attachment=(
-                has_stored_attachments(session, key[0], key[1]) if include_risk_details else False
+                is_attachment_analyzed(session, key[0], key[1]) if include_risk_details else False
             ),
         )
     return result

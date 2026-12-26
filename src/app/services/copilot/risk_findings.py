@@ -20,7 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from src.app.core.timeutil import utcnow
@@ -37,6 +37,7 @@ from src.app.models.attachments import (
     BidAttachmentText,
     BidRiskFinding,
 )
+from src.app.models.bids import BidAnnouncement
 from src.app.services.attachments.extract import TextUnit
 from src.app.services.copilot.risk_scan import (
     CLAUSES,
@@ -58,6 +59,10 @@ from src.app.services.copilot.risk_scan import (
 )
 
 NoticeKey = tuple[str, str]
+
+# 첨부 저장 단계(attachments/store.py)가 추출 실패 때 error 에 남기는 문구입니다.
+# 내려받기 실패나 잘림 안내도 error 에 남으므로 접두어로 구분합니다.
+EXTRACTION_FAILURE_PREFIXES = ("텍스트를 추출하지 못했습니다", "지원하지 않는 형식(")
 
 # 공고 업종(category)을 스캐너 계약 종류로 옮깁니다. BidAnnouncement.category 의
 # 실제 값은 Thng(물품), Cnstwk(공사), Servc(용역), Frgcpt(외자)이며, 외자는
@@ -258,26 +263,116 @@ def has_stored_attachments(session: Session, bid_ntce_no: str, bid_ntce_ord: str
     return row is not None
 
 
+def unreadable_text_notice(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
+    """저장된 첨부에 읽을 글자가 하나도 없으면 안내 문구를, 있으면 None 을 돌려줍니다.
+
+    보고서와 02 카드가 같은 판정과 문구를 쓰도록 여기 한 곳에 둡니다.
+    """
+    if _has_stored_text(session, bid_ntce_no, bid_ntce_ord):
+        return None
+    failed = session.execute(
+        select(BidAttachmentFile.id)
+        .where(
+            BidAttachmentFile.bid_ntce_no == bid_ntce_no,
+            BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
+            or_(*(BidAttachmentFile.error.startswith(p) for p in EXTRACTION_FAILURE_PREFIXES)),
+        )
+        .limit(1)
+    ).first()
+    state = "읽지 못해" if failed else "아직 확인하지 못해"
+    return f"첨부 문서의 글자를 {state} 독소조항을 확인하지 못했습니다. 원문을 확인해 주십시오."
+
+
+def is_attachment_analyzed(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """저장된 글자가 있고 재분석이 남지 않아 분석 완료로 안내해도 되는지 확인합니다."""
+    return _has_stored_text(session, bid_ntce_no, bid_ntce_ord) and not has_legacy_only_findings(
+        session, bid_ntce_no, bid_ntce_ord
+    )
+
+
+def _has_stored_text(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    row = session.execute(
+        select(BidAttachmentText.id)
+        .join(BidAttachmentFile, BidAttachmentFile.id == BidAttachmentText.file_id)
+        .where(
+            BidAttachmentFile.bid_ntce_no == bid_ntce_no,
+            BidAttachmentFile.bid_ntce_ord == bid_ntce_ord,
+            BidAttachmentFile.status == ATTACHMENT_STATUS_STORED,
+        )
+        .limit(1)
+    ).first()
+    return row is not None
+
+
 def has_legacy_only_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
-    """현재 규칙 버전 결과가 없고 옛 버전 결과만 남아 있는지 확인합니다.
+    """옛 버전 결과만 남아 다시 분석해야 하는 공고인지 확인합니다.
 
     규칙 버전을 올리면 같은 공고의 옛 버전 행은 지우지 않으므로(데이터 보존),
-    화면에서 옛 버전 값이 사라지려면 저장된 첨부로 다시 분석해야 합니다. 이
-    함수는 재분석이 필요한 공고만 골라 냅니다. 결과가 하나도 없는 공고는
-    False 이므로 기존처럼 `stored` 상태로 남습니다.
+    화면에서 옛 버전 값이 사라지려면 저장된 첨부로 다시 분석해야 합니다. 다만
+    현재 규칙으로 0건이면 다시 분석해도 새 행이 생기지 않으므로 False 입니다.
+    결과가 하나도 없는 공고도 False 이므로 기존처럼 `stored` 상태로 남습니다.
     """
-    rows = session.execute(
-        select(BidRiskFinding.rule_version, func.count(BidRiskFinding.id))
-        .where(
-            BidRiskFinding.bid_ntce_no == bid_ntce_no,
-            BidRiskFinding.bid_ntce_ord == bid_ntce_ord,
-        )
-        .group_by(BidRiskFinding.rule_version)
-    ).all()
-    counts: dict[str, int] = {str(version): int(count or 0) for version, count in rows}
-    if not counts or counts.get(RULE_VERSION, 0) > 0:
+    if not _has_only_legacy_rows(session, bid_ntce_no, bid_ntce_ord):
         return False
-    return any(count > 0 for count in counts.values())
+    return not _scans_empty(session, bid_ntce_no, bid_ntce_ord)
+
+
+def is_confirmed_empty_after_upgrade(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """옛 버전 행만 있고, 저장된 글자가 현재 규칙으로는 0건인 공고인지 확인합니다."""
+    return _has_only_legacy_rows(session, bid_ntce_no, bid_ntce_ord) and _scans_empty(
+        session, bid_ntce_no, bid_ntce_ord
+    )
+
+
+def would_write_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """지금 다시 분석하면 새 결과 행이 생기는 공고인지 읽기 전용으로 확인합니다.
+
+    읽을 글자가 없거나 현재 규칙으로 0건이면 False 입니다.
+    """
+    return bool(_scan_stored_text(session, bid_ntce_no, bid_ntce_ord))
+
+
+def _has_only_legacy_rows(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    versions = set(
+        session.scalars(
+            select(BidRiskFinding.rule_version)
+            .where(
+                BidRiskFinding.bid_ntce_no == bid_ntce_no,
+                BidRiskFinding.bid_ntce_ord == bid_ntce_ord,
+            )
+            .distinct()
+        )
+    )
+    return bool(versions) and RULE_VERSION not in versions
+
+
+def _scans_empty(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """저장된 글자를 현재 규칙으로 스캔해 0건인지 확인합니다.
+
+    읽을 글자가 없으면 분석했다고 볼 수 없으므로 False 입니다.
+    """
+    return _scan_stored_text(session, bid_ntce_no, bid_ntce_ord) == []
+
+
+def _scan_stored_text(
+    session: Session, bid_ntce_no: str, bid_ntce_ord: str
+) -> list[RiskFinding] | None:
+    """저장된 글자를 현재 규칙으로 읽기 전용 스캔합니다. 읽을 글자가 없으면 None 입니다."""
+    units, _file_ids = _stored_text_units(session, bid_ntce_no, bid_ntce_ord)
+    if not units:
+        return None
+    announcement = session.execute(
+        select(BidAnnouncement.category, BidAnnouncement.dminstt_nm).where(
+            BidAnnouncement.bid_ntce_no == bid_ntce_no,
+            BidAnnouncement.bid_ntce_ord == bid_ntce_ord,
+        )
+    ).first()
+    category, institution = announcement if announcement else (None, None)
+    return scan_risks(
+        units,
+        contract_kind=contract_kind_for_category(category) or _SCANNER_FALLBACK_CONTRACT_KIND,
+        contract_scope=contract_scope_for_institution(institution),
+    )
 
 
 def count_high(findings: Iterable[BidRiskFinding]) -> int:
