@@ -83,7 +83,9 @@ EXPECTED_FINGERPRINTS: dict[str, str] = {
     # 2026-12-26 세종 생활폐기물(별표 4의2)의 가격 구간 경계를 원문대로 5억원에서 40억원으로
     # 고쳐 4d5ef503841368e9 -> c345b45a6030ff86 로 갱신했습니다. main 과 다른 필드는 이 규칙의
     # price_bands 상한과 구간 설명뿐입니다(c56401ffa014 별표 4의2).
-    "LOCAL_RULES": "c345b45a6030ff86",
+    # 2026-12-27 강원 생활폐기물 별표 3(SERVC_LOCAL_GANGWON_20230611_ATTACH_03) 1종을 더해
+    # c345b45a6030ff86 -> af41108276bf27cc 로 갱신했습니다. 이 규칙을 뺀 지문은 종전 값입니다.
+    "LOCAL_RULES": "af41108276bf27cc",
     "MOIS_ACADEMIC_BAND_RULES": "e7e2960460553ba0",
     # 2026-12-12 4개 업종 기관 자체 기준(E) 대구교통공사·안산도시개발(주)·한국마사회
     # 3종 추가로 f37501c91f5cf496 -> 2dd41dc8b4146cd7 로 갱신했습니다. LOCAL_RULES 와

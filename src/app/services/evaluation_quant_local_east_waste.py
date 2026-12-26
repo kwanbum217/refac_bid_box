@@ -1,4 +1,4 @@
-"""강원·전북·세종·대구·울산 폐기물처리용역 적격심사 정량평가 배점표.
+"""강원(폐기물·생활폐기물)·전북·세종·대구·울산 폐기물처리용역 적격심사 정량평가 배점표.
 
 값의 근거는 각 표의 source 에 적은 원문 파일(data/sources/qualification/files)입니다.
 구간 순서는 2억 미만, 2억~5억, 5억~10억, 10억 이상이며, 원문 구간이 더 넓으면 같은 열을
@@ -50,6 +50,9 @@ _SRC_DAEGU = (
     "별표 7 (예규 제223호·제238호)"
 )
 _SRC_GANGWON = f"{_SRC_DIR}/gwd/37662723039f 별표 2, 3add1ab2e30f 별표 4 (예규 제832호)"
+_SRC_GANGWON_HOUSEHOLD = (
+    f"{_SRC_DIR}/gwd/76a0b1f8e227 별표 3, 3add1ab2e30f 별표 4, 773f9d827a9d 별표 5 (예규 제832호)"
+)
 _SRC_JEONBUK = f"{_SRC_DIR}/jeonbuk/0238c8e43939 별표 3·4 (예규 제2024-10호)"
 _SRC_SEJONG = (
     f"{_SRC_DIR}/sejong/4e5dbb7cfbd2 별표 4, 1f26b28b4932 별표 2, 312733bfaf42 별표 6, "
@@ -120,8 +123,11 @@ def _table(
     price: _Four,
     grades: tuple[LocalCreditGrade, ...],
     region_auto: bool,
-    technical: str | None = None,
-    technical_note: str | None = None,
+    technical: str | _Four | None = None,
+    technical_note: str | _Bands | None = None,
+    technical_name: str = _TECHNICAL_NAME,
+    labor: str | None = None,
+    labor_note: str | None = None,
     bonus: _Four | None = None,
     penalty: str = "0",
     reputation_notes: _Bands = (None, None, None, None),
@@ -147,11 +153,13 @@ def _table(
             items.append(
                 local_quant_item(
                     QUANT_ITEM_TECHNICAL,
-                    _TECHNICAL_NAME,
-                    technical,
+                    technical_name,
+                    technical if isinstance(technical, str) else technical[index],
                     kind=QUANT_LIMIT_KIND_SCORE,
                     source=source,
-                    note=technical_note,
+                    note=technical_note
+                    if technical_note is None or isinstance(technical_note, str)
+                    else technical_note[index],
                 )
             )
         items.append(
@@ -188,6 +196,18 @@ def _table(
                     source=source,
                     limit_min=penalty,
                     note=reputation_notes[index] or _REPUTATION_NOTE,
+                )
+            )
+        if labor is not None:
+            items.append(
+                local_quant_item(
+                    QUANT_ITEM_LABOR_PLAN,
+                    "근로조건 이행계획의 적정성",
+                    labor,
+                    kind=QUANT_LIMIT_KIND_SCORE,
+                    source=source,
+                    section="근로조건 이행계획의 적정성",
+                    note=labor_note,
                 )
             )
         items.append(
@@ -262,6 +282,62 @@ _GANGWON = _table(
         ),
     ),
     region_auto=True,
+)
+
+
+def _vehicle_note(steps: str) -> str:
+    return f"업체 보유대수를 공고가 명시한 최소 필요대수로 나눈 비율 100%/80%/0% 이상: {steps}점."
+
+
+_GANGWON_HOUSEHOLD_REGION_NOTE = (
+    "지역업체 참여비율 30% 이상 3점, 20% 이상 2점, 10% 이상 1점. 10% 미만의 점수는 원문에 "
+    "없어 공고를 확인해 입력하십시오. 강원 업체 단독·지역업체 간 공동입찰이거나 지역제한, "
+    "공동수급 불허 공고이면 3점입니다."
+)
+_GANGWON_HOUSEHOLD_LABOR_NOTE = (
+    "근로조건 이행계획 확약서를 제출하면 2점, 제출하지 않으면 0점입니다."
+)
+
+# 별표 3 은 5억 미만을 한 구간으로 두므로 2억 미만·2억~5억 열에 같은 값을 둡니다.
+_GANGWON_HOUSEHOLD = _table(
+    attachment="별표 3",
+    table_name="강원특별자치도 생활폐기물 수집·운반 대행용역 적격심사",
+    source=_SRC_GANGWON_HOUSEHOLD,
+    performance=("10", "10", "20", "30"),
+    performance_notes=(
+        _ladder("10/9.5/9/8.5/8"),
+        _ladder("10/9.5/9/8.5/8"),
+        _ladder("20/19/18/17/16"),
+        _ladder("30/28.5/27/25.5/24"),
+    ),
+    technical=("5", "5", "10", "15"),
+    technical_name="수행능력(수집·운반차량 확보)",
+    technical_note=(
+        _vehicle_note("5/4.5/4"),
+        _vehicle_note("5/4.5/4"),
+        _vehicle_note("10/9/8"),
+        _vehicle_note("15/13.5/12"),
+    ),
+    management=("10", "10", "15", "20"),
+    management_notes=(_GANGWON_SMALL_NOTE, _RATIO_NOTE, _RATIO_NOTE, _RATIO_NOTE),
+    region=("3", "3", "3", "3"),
+    region_notes=(_GANGWON_HOUSEHOLD_REGION_NOTE,) * 4,
+    labor="2",
+    labor_note=_GANGWON_HOUSEHOLD_LABOR_NOTE,
+    bonus=("4.5", "4.5", "4.5", "4.5"),
+    penalty="-2",
+    price=("70", "70", "50", "30"),
+    grades=_grades(
+        _GROUPS,
+        (
+            ("10", "10", "15", "20"),
+            ("10", "10", "15", "20"),
+            ("9", "9", "14", "19"),
+            ("8", "8", "13", "18"),
+            ("6", "6", "10", "15"),
+        ),
+    ),
+    region_auto=False,
 )
 
 
@@ -599,6 +675,7 @@ REGION_TABLES: dict[str, LocalQuantScoreTable] = {
     "SERVC_LOCAL_DAEGU_20220930_ATTACH_04": _DAEGU,
     "SERVC_LOCAL_DAEGU_20260511_ATTACH_04": _DAEGU,
     "SERVC_LOCAL_GANGWON_20230611_ATTACH_02": _GANGWON,
+    "SERVC_LOCAL_GANGWON_20230611_ATTACH_03": _GANGWON_HOUSEHOLD,
     "SERVC_LOCAL_JEONBUK_20240118_ATTACH_03": _JEONBUK,
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_04": _SEJONG,
     "SERVC_LOCAL_SEJONG_20251201_ATTACH_4_2": _SEJONG_HOUSEHOLD,
