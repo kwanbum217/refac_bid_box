@@ -249,6 +249,8 @@ def _render(
         "active_nav": active_nav,
         "csrf_token": csrf_token,
         "social_login_providers": SOCIAL_LOGIN_PROVIDERS,
+        "industry_names": "·".join(bid_queries.industry_short_names()),
+        "industry_count": len(bid_queries.BID_INDUSTRY_GROUPS),
         **context,
     }
     if user is not None and db is not None:
@@ -338,7 +340,7 @@ def bid_list(
         return _login_redirect(request)
     industry_codes = bid_queries.industry_filter_codes(",".join(lic))
     normalized_lic = ",".join(industry_codes)
-    # 질의 조건은 업종을 고르지 않아도 4개 업종 전체(industry_codes)지만, 화면 체크
+    # 질의 조건은 업종을 고르지 않아도 대상 업종 전체(industry_codes)지만, 화면 체크
     # 상태는 사용자가 실제로 고른 코드만 반영합니다. 첫 화면에서는 모두 해제됩니다.
     selected_industry_codes = [
         code

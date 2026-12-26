@@ -19,7 +19,7 @@
 
 4개 서비스 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업) 정답 세트를
 만들 때는 `--industry` 로 업종을 고르고 `--industry-quota` 로 업종별 표본
-수를 지정합니다. 업종 판정은 `bid_queries.BID_INDUSTRY_GROUPS` 의 면허 코드
+수를 지정합니다. 업종 판정은 `bid_queries.MODEL_INDUSTRY_GROUPS` 의 면허 코드
 묶음과 `license_match_clause` 를 그대로 쓰며, notices.csv 에 `업종` 열이
 추가됩니다. 한 공고가 여러 업종에 걸리면 남은 할당이 적은 업종부터 배정합니다.
 업종 옵션을 주지 않으면 기존 선정·출력 형식이 그대로입니다.
@@ -78,7 +78,7 @@ from src.app.services.attachments.fetch import (  # noqa: E402
     unpack_archive,
 )
 from src.app.services.bid_queries import (  # noqa: E402
-    BID_INDUSTRY_GROUPS,
+    MODEL_INDUSTRY_GROUPS,
     license_match_clause,
 )
 from src.app.services.copilot.risk_scan import (  # noqa: E402
@@ -104,9 +104,9 @@ MIX_FORMATS = ("hwp", "pdf", "hwpx")
 
 # 업종 판정의 정본은 bid_queries 의 코드 묶음 하나입니다. 여기서 코드를 다시
 # 적거나 공고명 부분 문자열로 판정하지 않습니다.
-INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in BID_INDUSTRY_GROUPS}
+INDUSTRY_LABELS: dict[str, str] = {key: label for key, label, _codes in MODEL_INDUSTRY_GROUPS}
 INDUSTRY_CODES_BY_KEY: dict[str, tuple[str, ...]] = {
-    key: codes for key, _label, codes in BID_INDUSTRY_GROUPS
+    key: codes for key, _label, codes in MODEL_INDUSTRY_GROUPS
 }
 INDUSTRY_KEYS: tuple[str, ...] = tuple(INDUSTRY_LABELS)
 

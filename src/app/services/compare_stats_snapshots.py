@@ -17,8 +17,8 @@ snapshot_key='matched_count' 의 payload 는 기존 매칭 건수 value 와 함�
 payload 는 각각 공고/개찰결과 월별 추세 배열이며 각 항목은 month, count 두 키를
 가집니다. snapshot_key='industry_totals' 의 payload 는 전체 기간 응답 필드인
 announce_count, announce_total_base_amount, result_count, result_total_amt 를
-가집니다. 모든 수치는 4대 업종(근로자파견사업, 경비업, 건물위생관리업, 직업소개사업)
-업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 셉니다. 공고 집계는 같은
+가집니다. 모든 수치는 대상 업종(bid_queries.BID_INDUSTRY_GROUPS: 파견·경비·
+위생관리·직업소개·시설관리) 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 셉니다. 공고 집계는 같은
 공고번호·업무구분의 최신 차수 한 행만 세고, 최신 차수가 취소공고인 공고는
 뺍니다(`announcement_scope`). window_days 는 앞의 넷이 365 이고 전체 기간
 집계인 industry_totals 는 0 입니다.
@@ -55,8 +55,8 @@ logger = logging.getLogger(__name__)
 # 직업소개사업) 업종 제한이 걸린 공고와 그 공고의 낙찰 결과만 세도록 바꿨고,
 # v3 에서 공고 집계를 최신 차수 한 행으로 줄이고 최신 차수가 취소공고인 공고를
 # 제외했습니다. v4 에서 경비업 묶음에 1166 신변보호업무를 더해 집계 대상이
-# 달라졌습니다. 스냅샷 키에 버전을 넣어 옛 정의 payload 가 재사용되지 않게 합니다.
-COMPARE_STATS_DEFINITION_VERSION = 4
+# 달라졌습니다. v5 에서 시설관리(1260)를 더했습니다. 스냅샷 키에 버전을 넣어 옛 정의 payload 가 재사용되지 않게 합니다.
+COMPARE_STATS_DEFINITION_VERSION = 5
 
 SNAPSHOT_KEY_AGENCY_TOP10 = f"agency_announce_top10:v{COMPARE_STATS_DEFINITION_VERSION}"
 SNAPSHOT_KEY_MATCHED_COUNT = f"matched_count:v{COMPARE_STATS_DEFINITION_VERSION}"
@@ -66,7 +66,7 @@ SNAPSHOT_KEY_INDUSTRY_TOTALS = f"industry_totals:v{COMPARE_STATS_DEFINITION_VERS
 
 
 def industry_announcement_scope():
-    """4대 업종 업종 제한이 걸린 공고만 통과시키는 EXISTS 절입니다.
+    """대상 업종 제한이 걸린 공고만 통과시키는 EXISTS 절입니다.
 
     업종 코드 정본과 판정 규칙은 bid_queries.license_match_clause 하나를
     그대로 씁니다. 여기서 다시 적으면 코드 목록이나 LIKE 패턴이 갈라집니다.
@@ -97,7 +97,7 @@ def announcement_scope(stmt):
 
 
 def industry_result_scope():
-    """4대 업종 업종 제한이 걸린 공고의 낙찰 결과만 통과시키는 EXISTS 절입니다.
+    """대상 업종 제한이 걸린 공고의 낙찰 결과만 통과시키는 EXISTS 절입니다.
 
     낙찰 결과는 공고와 (bid_ntce_no, bid_ntce_ord) 로 잇고, 판정 규칙은
     license_match_clause 와 같게 lcns_lmt_nm, permsn_indstryty_list 의
@@ -354,7 +354,7 @@ def _compute_result_by_month_payload(db: Session, one_year_ago: datetime) -> lis
 
 
 def _compute_industry_totals_payload(db: Session) -> dict[str, int]:
-    """전체 기간 응답 필드를 4대 업종 기준으로 계산합니다.
+    """전체 기간 응답 필드를 대상 업종 기준으로 계산합니다.
 
     기존 파생 요약 테이블(bid_dataset_summaries)은 업종 무관 전체값이라 그대로
     쓰면 화면 숫자가 업종 밖 공고를 포함합니다. 요약 테이블 정의는 건드리지

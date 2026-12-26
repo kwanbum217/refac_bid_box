@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""4개 업종 판정 신선도 리포트(읽기 전용).
+"""대상 업종 판정 신선도 리포트(읽기 전용).
 
 모집단 대비 현 규칙 버전 판정률, 24시간 초과 미판정 건수, 최장 지연을 셉니다.
 `AGENTS.md` 2026-12-16 결정(설계 A안 + B3)의 지표이며, 일일 판정 고리
@@ -8,7 +8,7 @@
 
 DB 는 SELECT 만 합니다. 행을 쓰거나 고치지 않습니다.
 
-- 모집단: 4개 업종(파견·경비·위생관리·유료직업소개) 적격심사 공고의 최신 차수
+- 모집단: 대상 업종(파견·경비·위생관리·유료직업소개·시설관리) 적격심사 공고의 최신 차수
   (`scripts.reclass_batch.iter_core4_candidates`, 정본 `coverage.py` 와 같은 정의)
 - 판정: `notice_method_reclassifications` 에 현 `RULE_VERSION` 행이 있는지
 - 지연: 공고일시부터 지금까지 시간. 24시간을 넘긴 미판정을 `overdue_24h` 로 셉니다.
@@ -144,7 +144,7 @@ def _format_text(report: dict[str, Any]) -> str:
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="4개 업종 판정 신선도 리포트(읽기 전용)")
+    parser = argparse.ArgumentParser(description="대상 업종 판정 신선도 리포트(읽기 전용)")
     parser.add_argument(
         "--window-days",
         type=int,

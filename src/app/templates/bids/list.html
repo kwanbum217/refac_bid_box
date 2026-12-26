@@ -45,7 +45,7 @@
                         class="search-input w-64 bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm outline-hidden transition-colors"
                     >
                 </div>
-                <div class="flex flex-wrap items-center gap-3" title="4개 업종 안에서 좁힙니다. 모두 해제하면 전체 업종입니다.">
+                <div class="flex flex-wrap items-center gap-3" title="{{ industry_count }}개 업종 안에서 좁힙니다. 모두 해제하면 전체 업종입니다.">
                     {% for group in industry_groups %}
                     <label class="flex items-center gap-2 cursor-pointer">
                         <input

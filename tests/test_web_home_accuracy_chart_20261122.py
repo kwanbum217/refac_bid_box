@@ -305,7 +305,8 @@ def test_cached_open_counts_keep_four_industry_definition(isolated_db, monkeypat
     assert fake_cache.set_calls[-1][0] == home_summary.SERVIC_COUNTS_CACHE_KEY
     # 셈 정의가 4대 업종으로 바뀌었으므로 옛 v1 키를 쓰지 않는다.
     # 최신 차수 취소공고 제외로 v3 이므로 옛 v2 키도 쓰지 않는다.
-    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v4")
+    # 2026-12-26 시설관리(1260)를 더해 v5 다.
+    assert home_summary.SERVIC_COUNTS_CACHE_KEY.endswith(":v5")
 
 
 # --------------------------------------------------------------------------- #
