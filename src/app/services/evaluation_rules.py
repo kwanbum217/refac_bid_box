@@ -137,7 +137,11 @@ from src.app.services.evaluation_rules_local import (
     gn_household_simple_labor_rule,
     same_edition_local_rules,
 )
-from src.app.services.evaluation_unit_price import UnitPriceBand, unit_price_band
+from src.app.services.evaluation_unit_price import (
+    UNIT_PRICE_CEILING,
+    UnitPriceBand,
+    unit_price_band,
+)
 from src.app.services.method_reclass_store import (
     MethodReclassification,
     reclass_verdict_and_rule_key,
@@ -4767,6 +4771,12 @@ def _infer_local_sido_name(raw_data: Any, announced: date | None) -> str | None:
     return None
 
 
+def _demand_institution_name(raw_data: Any) -> str | None:
+    if not isinstance(raw_data, dict):
+        return None
+    return raw_data.get("dminsttNm") or raw_data.get("demandInsttNm")
+
+
 def _local_reclass_service_type_hint(raw_data: Any, quote: str | None) -> str | None:
     if not isinstance(raw_data, dict):
         raw_data = {}
@@ -4829,15 +4839,36 @@ def _local_rule_for_pps_reclass_fallback(
     return None
 
 
+def _gwangju_band_side(institution_name: str | None) -> str | None:
+    """수요기관이 광주 지역제한 금액의 어느 쪽인지 판정합니다.
+
+    "METRO" 는 시 본청·사업소(3.3억/3.5억), "DISTRICT" 는 자치구와 자치구 산하 공단(5억)
+    입니다. 시 산하 공사·공단, 교육청처럼 어느 쪽인지 알 수 없으면 None 입니다.
+    """
+    text = re.sub(r"\s+", "", str(institution_name or ""))
+    prefix = next((p for p in ("광주광역시", "전남광주통합특별시") if text.startswith(p)), None)
+    if prefix is None or "교육청" in text:
+        return None
+    rest = text[len(prefix) :]
+    if rest.startswith(("동구", "서구", "남구", "북구", "광산구")):
+        return None if "공사" in rest or "재단" in rest else "DISTRICT"
+    legacy = _legacy_merged_institution_code(text)
+    if legacy is not None and legacy[0] != "29":
+        return None
+    if rest in ("", "본청", "광주청사") or rest.endswith(("사업소", "본부", "연구원")):
+        return "METRO"
+    return None
+
+
 def _local_rule_for_reclass_key(
-    rule_key: str | None, announced: date | None
+    rule_key: str | None, announced: date | None, institution_name: str | None = None
 ) -> EvaluationRule | None:
     """재분류 판정의 시·도 별표 키를 공고일 판의 같은 시·도·세부유형 규칙으로 고정합니다.
 
     별표 번호는 판본마다 바뀌므로(예: 경북 별표1/5 -> 별표4/3) 번호가 아니라 시·도와
     세부유형으로 찾습니다. 공고일 판에 같은 시·도·세부유형 규칙이 정확히 하나면 그 규칙을,
-    여럿이면(금액 띠로 갈리는 광주 사례) 하나를 고르지 않고 None 을 돌려 수동 평가로
-    남깁니다. 규칙을 찾지 못하면 다른 별표로 근사하지 않습니다.
+    광주처럼 지역제한 금액으로 갈리는 두 규칙이면 수요기관으로 고르고, 수요기관이 어느
+    쪽인지 알 수 없으면 None 을 돌려 수동 평가로 남깁니다. 규칙을 찾지 못하면 다른 별표로 근사하지 않습니다.
     """
     key = (rule_key or "").strip()
     if not key.startswith(LOCAL_RECLASS_RULE_PREFIX):
@@ -4857,6 +4888,11 @@ def _local_rule_for_reclass_key(
     ]
     if len(active) == 1:
         return active[0]
+    metro = [rule for rule in active if "_METRO_" in rule.rule_id]
+    if pinned.region_code == "29" and len(active) == 2 and len(metro) == 1:
+        side = _gwangju_band_side(institution_name)
+        if side is not None:
+            return next(rule for rule in active if (rule in metro) == (side == "METRO"))
     # 공고일 판에 같은 시·도·세부유형 규칙이 없거나 여럿이면 다른 판으로 근사하지 않습니다.
     return None
 
@@ -5499,6 +5535,7 @@ def _stated_basis_pin(
     sucsfbid_lwlt_rate: Any,
     estimated_price: Decimal | None,
     announced: date | None,
+    institution_name: str | None = None,
 ) -> tuple[EvaluationRule | None, str]:
     """조달청 규칙으로 간 공고를 판정 키의 시·도·기관 규칙으로 바꿀지 정합니다.
 
@@ -5509,7 +5546,12 @@ def _stated_basis_pin(
     if result.is_blocked or result.rule is None or announced is None or estimated_price is None:
         return None, ""
     current = result.rule.rule_id
-    local = _local_rule_for_reclass_key(key, announced)
+    local = _local_rule_for_reclass_key(key, announced, institution_name)
+    picked_by_institution = (
+        local is not None and _local_rule_for_reclass_key(key, announced) is None
+    )
+    if picked_by_institution and estimated_price < UNIT_PRICE_CEILING:
+        return None, ""
     if not current.startswith("SERVC_QUAL_") and not (
         current in SERVC_TECH_QUAL_RULE_IDS
         and local is not None
@@ -5530,7 +5572,7 @@ def _stated_basis_pin(
     lwlt_matches = bool(lwlt) and not _pinned_rule_lwlt_conflict(
         rule, sucsfbid_lwlt_rate, estimated_price
     )
-    if not lwlt_matches and standard_issuer not in names:
+    if not lwlt_matches and (picked_by_institution or standard_issuer not in names):
         return None, ""
     threshold = _pass_threshold_for_price(rule, estimated_price)
     if pass_score is not None and threshold is not None and pass_score != threshold:
@@ -5759,6 +5801,7 @@ def resolve_evaluation_rule(
     # 기관 인용은 원래 낙030001 기관 일반용역처럼 사용자 선택(MANUAL_EVALUATION) 경로로
     # 보냅니다. 근거 없이 다른 별표를 추정하지 않습니다.
     reclass_pinned_rule: EvaluationRule | None = None
+    picked_by_institution = False
     reclass_manual_block = False
     # 재분류 기술용역은 낙찰방법명이 총칭이라 P.Q 대상 여부·금액 띠가 사라집니다. 인용
     # 규칙 키가 행안부 예규 기술용역 별표이거나, 원문 공고가 행안부 예규를 명시하고
@@ -5802,7 +5845,14 @@ def resolve_evaluation_rule(
             )
             if reclass_pinned_rule is None:
                 reclass_pinned_rule = _local_rule_for_reclass_key(
-                    method_reclass_rule_key, announced
+                    method_reclass_rule_key,
+                    announced,
+                    institution_name or _demand_institution_name(raw_data),
+                )
+                # 수요기관으로 고른 띠는 공고 하한율까지 맞아야 계산합니다.
+                picked_by_institution = (
+                    reclass_pinned_rule is not None
+                    and _local_rule_for_reclass_key(method_reclass_rule_key, announced) is None
                 )
             if reclass_pinned_rule is not None and str(
                 method_reclass_rule_key or ""
@@ -6558,8 +6608,9 @@ def resolve_evaluation_rule(
         )
         if reclass_price is None:
             reclass_price = _normalized_price(estimated_price)
+        lwlt_check_active = manual_eval_pin_active or picked_by_institution
         if (
-            manual_eval_pin_active
+            lwlt_check_active
             and reclass_price is not None
             and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
             and not _reclass_lwlt_conflict_original_evidence(
@@ -6586,6 +6637,18 @@ def resolve_evaluation_rule(
                 ),
                 warnings=list(result.warnings),
             )
+        elif picked_by_institution and reclass_price < UNIT_PRICE_CEILING:
+            # 단가만 있고 같은 하한율 구간이 둘 이상이면 가장 낮은 구간으로 계산하지 않습니다.
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+                block_reason_message=(
+                    "추정가격 칸에 1단위 단가가 적혀 있고 공고 낙찰하한율만으로는 금액 구간을 "
+                    "하나로 정할 수 없습니다. 공고문의 적용 구간을 확인해 주십시오."
+                ),
+                warnings=list(result.warnings),
+            )
+            scope_stage = None
         elif _reclass_pinned_band_conflict(reclass_pinned_rule, reclass_price, announced):
             # 원문이 지목한 고시금액 띠와 DB 추정가격이 다르면 다른 별표로 바꾸지 않습니다.
             result = RuleResolutionResult(
@@ -6600,7 +6663,7 @@ def resolve_evaluation_rule(
             )
             scope_stage = None
         elif (
-            manual_eval_pin_active
+            lwlt_check_active
             and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
             and not _reclass_lwlt_conflict_original_evidence(
                 method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
@@ -6686,6 +6749,7 @@ def resolve_evaluation_rule(
             sucsfbid_lwlt_rate,
             stated_price,
             announced,
+            institution_name or _demand_institution_name(raw_data),
         )
         if stated_rule is not None:
             result = _apply_rule_lwlt(
