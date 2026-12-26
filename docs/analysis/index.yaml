@@ -1322,6 +1322,12 @@ documents:
   status: active
   superseded_by: ''
   note: ''
+- path: docs/analysis/dtc_over_3b_band_20261226.md
+  date: '2026-12-26'
+  topic: 모델·예측
+  status: active
+  superseded_by: ''
+  note: ''
 - path: docs/analysis/e2e_core4_flaky_20261221.md
   date: '2026-12-21'
   topic: 프론트엔드
