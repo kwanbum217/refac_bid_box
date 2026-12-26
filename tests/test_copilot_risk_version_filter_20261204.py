@@ -95,7 +95,7 @@ def _seed_stored_attachment(
     )
     db.add(stored)
     db.flush()
-    for extractor, page, text in texts or [("pdfplumber", 2, DELAY_TEXT)]:
+    for extractor, page, text in [("pdfplumber", 2, DELAY_TEXT)] if texts is None else texts:
         db.add(
             BidAttachmentText(
                 file_id=stored.id,
@@ -317,6 +317,28 @@ def test_request_collection_keeps_stored_for_notice_without_findings(
         "_enqueue_reanalyze_job",
         lambda no, ord_: queued.append((no, ord_)) or True,
         raising=False,
+    )
+    redis = _FakeRedis()
+
+    result = trigger.request_collection(isolated_db, redis, bid_ntce_no=NOTICE_NO)
+
+    assert result == "stored"
+    assert queued == []
+    assert redis.values == {}
+
+
+def test_request_collection_keeps_stored_when_current_rules_find_nothing(
+    isolated_db, monkeypatch
+) -> None:
+    """v1 행만 있어도 현재 규칙으로 0건이면 재분석을 반복하지 않고 stored 입니다."""
+    trigger = _collect_trigger()
+    _seed_notice(isolated_db)
+    _seed_stored_attachment(isolated_db, texts=[("pdfplumber", 1, "청사 경비 업무이다.")])
+    _add_finding(isolated_db, rule_version="v1", value="31")
+
+    queued: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        trigger, "_enqueue_reanalyze_job", lambda no, ord_: queued.append((no, ord_)) or True
     )
     redis = _FakeRedis()
 

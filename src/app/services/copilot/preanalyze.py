@@ -29,6 +29,7 @@ from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.risk_findings import (
     has_legacy_only_findings,
     has_stored_attachments,
+    is_confirmed_empty_after_upgrade,
     load_findings,
 )
 
@@ -97,6 +98,8 @@ def find_targets(
         # 첨부가 있는데 현재 버전 결과가 없으면 내려받기 없이 다시 분석합니다.
         # 또 0건이면 작업 함수의 억제 표시가 반복을 막습니다.
         if stored and any(load_findings(session, [(notice_no, notice_ord)]).values()):
+            continue
+        if stored and is_confirmed_empty_after_upgrade(session, notice_no, notice_ord):
             continue
         reanalyze = stored
         if redis_client is not None and (
@@ -217,9 +220,10 @@ def _request_reanalysis(bid_ntce_no: str, bid_ntce_ord: str) -> str:
 def _request_for_notice(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> str | None:
     if any(load_findings(session, [(bid_ntce_no, bid_ntce_ord)]).values()):
         return None
-    if has_stored_attachments(session, bid_ntce_no, bid_ntce_ord) and not has_legacy_only_findings(
-        session, bid_ntce_no, bid_ntce_ord
-    ):
+    stored = has_stored_attachments(session, bid_ntce_no, bid_ntce_ord)
+    if stored and is_confirmed_empty_after_upgrade(session, bid_ntce_no, bid_ntce_ord):
+        return None
+    if stored and not has_legacy_only_findings(session, bid_ntce_no, bid_ntce_ord):
         return _request_reanalysis(bid_ntce_no, bid_ntce_ord)
     return trigger.request_collection(
         session,

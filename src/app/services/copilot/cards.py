@@ -66,6 +66,7 @@ from src.app.services.copilot.risk_findings import (
     has_legacy_only_findings,
     has_stored_attachments,
     highest_by_clause,
+    unreadable_text_notice,
 )
 from src.app.services.copilot.risk_scan import (
     INDUSTRY_CLAUSES,
@@ -177,6 +178,7 @@ def assemble_cards(
     stored_attachment: bool = False,
     collect_status: str | None = None,
     collect_retry_after: datetime | None = None,
+    unreadable_reason: str | None = None,
 ) -> list[dict[str, Any]]:
     """01·02·03 카드를 4.2 공통 스키마로 조립합니다."""
     return [
@@ -189,6 +191,7 @@ def assemble_cards(
             stored_attachment=stored_attachment,
             collect_status=collect_status,
             collect_retry_after=collect_retry_after,
+            unreadable_reason=unreadable_reason,
         ),
         _market_card(notice, market, computed_at),
     ]
@@ -206,6 +209,7 @@ def build_cards_response(
     stored_attachment: bool = False,
     collect_status: str | None = None,
     collect_retry_after: datetime | None = None,
+    unreadable_reason: str | None = None,
 ) -> dict[str, Any]:
     """GET cards 응답 본문(카드 3장 + 추천 질문)을 만듭니다."""
     cards = assemble_cards(
@@ -218,6 +222,7 @@ def build_cards_response(
         stored_attachment=stored_attachment,
         collect_status=collect_status,
         collect_retry_after=collect_retry_after,
+        unreadable_reason=unreadable_reason,
     )
     return {
         "notice": {**notice, "bid_ntce_nm": bid_ntce_nm},
@@ -265,14 +270,21 @@ def load_cards(
     performance_count = recent_performance_count(
         session, user_id, now=now or datetime.now(SEOUL_TZ)
     )
-    stored_attachment = has_stored_attachments(session, facts.key[0], facts.key[1])
+    # facts.stored_attachment 는 분석 완료 여부이므로 참이면 첨부도 있고 재분석도 없습니다.
+    stored_attachment = facts.stored_attachment or has_stored_attachments(
+        session, facts.key[0], facts.key[1]
+    )
     collect_status: str | None = None
     collect_retry_after: datetime | None = None
+    analyzed_attachment = stored_attachment
     # 현재 규칙 버전 결과가 없으면 수집을 요청합니다. 저장된 첨부가 있어도 옛
     # 버전 행뿐이면 재분석 작업을 넣고, 결과가 아예 없던 공고는 요청하지 않고
-    # 기존처럼 `stored` 상태로 둡니다.
-    needs_reanalysis = stored_attachment and has_legacy_only_findings(
-        session, facts.key[0], facts.key[1]
+    # 기존처럼 `stored` 상태로 둡니다. 옛 행뿐이어도 현재 규칙으로 0건이면
+    # 재분석 대상이 아니라 분석 완료입니다.
+    needs_reanalysis = (
+        stored_attachment
+        and not facts.stored_attachment
+        and has_legacy_only_findings(session, facts.key[0], facts.key[1])
     )
     if not facts.risk_findings and (not stored_attachment or needs_reanalysis):
         try:
@@ -296,12 +308,17 @@ def load_cards(
                 now=now,
                 redis=redis,
             )
+        if needs_reanalysis and result == RESULT_FAILED_RECENT:
+            # 재분석 결과가 나올 공고인데 예약하지 못했으므로 "확인된 조항 없음"으로
+            # 안내하지 않고 분석 전 상태로 둡니다.
+            analyzed_attachment = False
+            collect_status = None
     return cards_for_facts(
         session,
         facts,
         now=now,
         performance_count=performance_count,
-        stored_attachment=stored_attachment,
+        stored_attachment=analyzed_attachment,
         collect_status=collect_status,
         collect_retry_after=collect_retry_after,
         bizno_lookup=bizno_lookup,
@@ -357,6 +374,12 @@ def cards_for_facts(
         performance_count=performance_count,
         bizno_lookup=bizno_lookup,
     )
+    # 첨부는 있는데 읽은 글자가 없으면 "조항 없음" 대신 보고서와 같은 안내를 씁니다.
+    unreadable_reason = (
+        unreadable_text_notice(session, facts.key[0], facts.key[1])
+        if stored and not _visible_findings(facts.risk_findings)
+        else None
+    )
     return build_cards_response(
         notice=facts.notice,
         bid_ntce_nm=facts.bid_ntce_nm,
@@ -368,6 +391,7 @@ def cards_for_facts(
         stored_attachment=stored,
         collect_status=collect_status,
         collect_retry_after=collect_retry_after,
+        unreadable_reason=unreadable_reason,
     )
 
 
@@ -629,6 +653,7 @@ def _risk_card(
     stored_attachment: bool = False,
     collect_status: str | None = None,
     collect_retry_after: datetime | None = None,
+    unreadable_reason: str | None = None,
 ) -> dict[str, Any]:
     visible = _visible_findings(findings)
     if visible:
@@ -644,6 +669,8 @@ def _risk_card(
                 collect_status,
                 retry_after=collect_retry_after,
             )
+        if unreadable_reason:
+            return _risk_card_unreadable(notice, attachment_count, computed_at, unreadable_reason)
         return {
             "card": CARD_RISK,
             "version": CARD_VERSION,
@@ -694,6 +721,27 @@ def _risk_card(
         "contract_terms": [],
         "basis": {"user_basis": RISK_BASIS_PENDING, "computed_at": computed_at},
         "notices": [f"첨부 {attachment_count}건은 3단계 원문 분석에서 사용합니다."],
+        "tier": TIER_FREE,
+    }
+
+
+def _risk_card_unreadable(
+    notice: dict[str, str],
+    attachment_count: int,
+    computed_at: str,
+    reason: str,
+) -> dict[str, Any]:
+    """저장된 첨부에서 읽은 글자가 없는 02 카드입니다. 분석했다고 안내하지 않습니다."""
+    return {
+        "card": CARD_RISK,
+        "version": CARD_VERSION,
+        "status": RISK_CARD_READY,
+        "notice": dict(notice),
+        "verdict": dict(RISK_VERDICT_CHECK),
+        "items": [{"key": "risk_scan", "status": "warn", "text": reason, "evidence": []}],
+        "contract_terms": [],
+        "basis": {"user_basis": RISK_BASIS_ATTACHMENT, "computed_at": computed_at},
+        "notices": [f"첨부 {attachment_count}건은 원문을 직접 확인해 주십시오."],
         "tier": TIER_FREE,
     }
 
