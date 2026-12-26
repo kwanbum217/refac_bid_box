@@ -139,8 +139,12 @@ from src.app.services.evaluation_rules_local import (
 )
 from src.app.services.evaluation_unit_price import (
     UNIT_PRICE_CEILING,
+    UNIT_PRICE_UNRESOLVED_MESSAGE,
     UnitPriceBand,
+    settle_unit_price,
+    stated_price_range,
     unit_price_band,
+    unit_price_of,
 )
 from src.app.services.method_reclass_store import (
     MethodReclassification,
@@ -5627,6 +5631,95 @@ def _apply_stated_pass_score(
     return replace(result, warnings=[*result.warnings, warning])
 
 
+def _settle_rule_unit_price(
+    rule: EvaluationRule,
+    raw_data: dict[str, Any],
+    sucsfbid_lwlt_rate: Decimal | str | float | None,
+    announced: date | datetime | str | None,
+    method_name: str | None,
+    quote: str | None,
+) -> tuple[UnitPriceBand, bool] | None:
+    """규칙의 배점·통과점수·배점표 경계를 모아 단가 공고의 구간 금액을 정합니다."""
+    year = _announcement_year(announced)
+    price_bands = _price_bands_for_announcement(rule, year) if rule.price_bands else ()
+    threshold_bands = (
+        _threshold_bands_for_announcement(rule, year) if rule.price_bands is not None else ()
+    )
+    tables = [
+        table
+        for table in (quant_score_table_for_rule(rule), local_quant_score_table_for_rule(rule))
+        if table is not None
+    ]
+    breakpoints = {band.upper_bound for band in price_bands if band.upper_bound is not None}
+    breakpoints.update(b.upper_bound for b in threshold_bands if b.upper_bound is not None)
+    if rule.max_price_score_by_500m:
+        breakpoints.add(Decimal("500000000"))
+    if rule.multiplier_by_notice and year is not None:
+        breakpoints.add(Decimal(notice_amount_for_year(year)))
+    for table in tables:
+        if table.is_institution:
+            breakpoints.update(b.upper_bound for b in table.bands if b.upper_bound is not None)
+        elif len(table.bands) > 1:
+            breakpoints.add(Decimal(QUANT_ESTIMATED_PRICE_THRESHOLD))
+
+    def price_band_of(price: Decimal) -> tuple[Decimal, Decimal | None]:
+        _, index, _ = select_price_band(price_bands, price)
+        if index is None:
+            return Decimal("0"), None
+        lower = price_bands[index - 1].upper_bound if index else None
+        return lower or Decimal("0"), price_bands[index].upper_bound
+
+    def lwlt_of(price: Decimal) -> Decimal | None:
+        band, _, _ = select_price_band(price_bands, price)
+        return (band.lwlt_rate if band is not None else None) or rule.lwlt_rate
+
+    def conditions_of(price: Decimal) -> tuple[Any, ...]:
+        params = resolve_score_params(rule, price, announced, method_name)
+        quant = [select_quant_band(table, price, method_name)[0] for table in tables]
+        return (
+            params.max_price_score,
+            params.multiplier,
+            params.pass_threshold,
+            params.base_rate,
+            params.flat_ratio,
+            params.flat_score,
+            tuple((band.items, band.total_limit) if band else None for band in quant),
+        )
+
+    return settle_unit_price(
+        breakpoints, price_band_of, lwlt_of, conditions_of, sucsfbid_lwlt_rate, raw_data, quote
+    )
+
+
+PINNED_LWLT_CONFLICT_MESSAGE = (
+    "첨부 문구가 지목한 별표의 하한율과 공고 낙찰하한율이 달라 세부기준을 "
+    "자동으로 고르지 않습니다. 상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
+)
+
+
+def _every_total_conflicts_lwlt(
+    rule: EvaluationRule,
+    sucsfbid_lwlt_rate: Decimal | str | float | None,
+    announced: date | datetime | str | None,
+    quote: str | None,
+) -> bool:
+    """원문이 지목한 구간의 어느 총액을 넣어도 하한율 대조에서 막히는지 확인합니다."""
+    bands = (
+        _price_bands_for_announcement(rule, _announcement_year(announced))
+        if rule.price_bands
+        else ()
+    )
+    lower, upper = stated_price_range(quote) or (Decimal("0"), None)
+    totals = [lower or UNIT_PRICE_CEILING] + [
+        band.upper_bound
+        for band in bands
+        if band.upper_bound is not None
+        and lower < band.upper_bound
+        and (upper is None or band.upper_bound < upper)
+    ]
+    return all(_pinned_rule_lwlt_conflict(rule, sucsfbid_lwlt_rate, total) for total in totals)
+
+
 def resolve_evaluation_rule(
     category: str | None,
     prearng_prce_dcsn_mthd_nm: str | None,
@@ -5766,6 +5859,14 @@ def resolve_evaluation_rule(
       2026-12-25). 인쇄 통과점수가 그 규칙과 다르면 바꾸지 않고 경고만 붙입니다. 수기심사
       공고와 MANUAL_EVAL_RECLASS_PIN_ENABLED 가 꺼진 환경에는 적용하지 않습니다.
     """
+    total_price = _normalized_price(estimated_price)
+    if (
+        unit_price_of(raw_data) is not None
+        and total_price is not None
+        and total_price >= UNIT_PRICE_CEILING
+    ):
+        # 단가 공고에서 호출부가 총 추정가격을 주면 그 금액을 공고 추정가격으로 봅니다.
+        raw_data = {**(raw_data or {}), "presmptPrce": str(total_price)}
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key
     )
@@ -6627,6 +6728,27 @@ def resolve_evaluation_rule(
             )
             if unit_band is not None:
                 reclass_price = unit_band.amount
+        unit_price_unresolved = False
+        if (
+            lwlt_check_active
+            and unit_band is None
+            and reclass_price is not None
+            and reclass_price < UNIT_PRICE_CEILING
+            and unit_price_of(raw_data) is not None
+        ):
+            settled = _settle_rule_unit_price(
+                reclass_pinned_rule,
+                raw_data or {},
+                sucsfbid_lwlt_rate,
+                announced,
+                method_name,
+                method_reclass_quote,
+            )
+            if settled is None:
+                unit_price_unresolved = True
+            else:
+                unit_band = settled[0]
+                reclass_price = unit_band.amount
         if reclass_price is None:
             result = RuleResolutionResult(
                 is_blocked=True,
@@ -6637,15 +6759,19 @@ def resolve_evaluation_rule(
                 ),
                 warnings=list(result.warnings),
             )
-        elif picked_by_institution and reclass_price < UNIT_PRICE_CEILING:
-            # 단가만 있고 같은 하한율 구간이 둘 이상이면 가장 낮은 구간으로 계산하지 않습니다.
+        elif unit_price_unresolved and not (
+            _every_total_conflicts_lwlt(
+                reclass_pinned_rule, sucsfbid_lwlt_rate, announced, method_reclass_quote
+            )
+            and not _reclass_lwlt_conflict_original_evidence(
+                method_reclass_rule_key, sucsfbid_lwlt_rate, raw_data
+            )
+        ):
+            # 단가만으로는 구간을 정할 수 없으면 가장 낮은 구간으로 계산하지 않습니다.
             result = RuleResolutionResult(
                 is_blocked=True,
                 block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
-                block_reason_message=(
-                    "추정가격 칸에 1단위 단가가 적혀 있고 공고 낙찰하한율만으로는 금액 구간을 "
-                    "하나로 정할 수 없습니다. 공고문의 적용 구간을 확인해 주십시오."
-                ),
+                block_reason_message=UNIT_PRICE_UNRESOLVED_MESSAGE,
                 warnings=list(result.warnings),
             )
             scope_stage = None
@@ -6662,7 +6788,7 @@ def resolve_evaluation_rule(
                 warnings=list(result.warnings),
             )
             scope_stage = None
-        elif (
+        elif unit_price_unresolved or (
             lwlt_check_active
             and _pinned_rule_lwlt_conflict(reclass_pinned_rule, sucsfbid_lwlt_rate, reclass_price)
             and not _reclass_lwlt_conflict_original_evidence(
@@ -6675,10 +6801,7 @@ def resolve_evaluation_rule(
             result = RuleResolutionResult(
                 is_blocked=True,
                 block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
-                block_reason_message=(
-                    "첨부 문구가 지목한 별표의 하한율과 공고 낙찰하한율이 달라 세부기준을 "
-                    "자동으로 고르지 않습니다. 상세 화면에서 시·도 및 세부유형을 선택해 주십시오."
-                ),
+                block_reason_message=PINNED_LWLT_CONFLICT_MESSAGE,
                 warnings=list(result.warnings),
             )
             scope_stage = None
@@ -6794,6 +6917,38 @@ def resolve_evaluation_rule(
             scope_stage = annex_rule.institution_scope or RULE_SCOPE_ALL
     if institution_warnings:
         result = replace(result, warnings=[*result.warnings, *institution_warnings])
+    if (
+        unit_price_of(raw_data) is not None
+        and not result.is_blocked
+        and result.rule is not None
+        and not result.rule.price_score_absent
+        and result.unit_price_band_amount is None
+        # 시행일이 맞지 않는 별표는 아래 대조가 막으므로 그 차단 사유를 덮지 않습니다.
+        and not (announced and announced < date.fromisoformat(result.rule.effective_date))
+    ):
+        settled = _settle_rule_unit_price(
+            result.rule,
+            raw_data or {},
+            sucsfbid_lwlt_rate,
+            announced,
+            method_name,
+            method_reclass_quote,
+        )
+        if settled is None:
+            result = RuleResolutionResult(
+                is_blocked=True,
+                block_reason_code=BLOCK_CODE_MANUAL_EVALUATION,
+                block_reason_message=UNIT_PRICE_UNRESOLVED_MESSAGE,
+                warnings=list(result.warnings),
+            )
+            scope_stage = None
+        elif settled[1]:
+            unit_band = settled[0]
+            result = replace(
+                result,
+                unit_price_band_amount=unit_band.amount,
+                warnings=[*result.warnings, unit_band.notice],
+            )
     result = _apply_stated_pass_score(
         result,
         raw_data=(
