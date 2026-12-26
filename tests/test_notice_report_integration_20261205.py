@@ -10,6 +10,7 @@ import 하므로 기준 코드에서는 수집 오류가 아니라 단언 실패
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -300,3 +301,295 @@ def test_detail_page_links_to_new_report(isolated_db) -> None:
     section = body[start : body.index("</section>", start)]
     assert f"/bids/{bid.id}/report" in section
     assert f"/bids/{bid.id}/report.pdf" in section
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+        if nx and key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+
+
+def _prepare_report(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue, redis: _FakeRedis
+) -> Any:
+    from src.app.api import ui
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.app.services.report.report_text import SummaryResult
+
+    facts = _synthetic_facts()
+    monkeypatch.setattr(ui, "build_notice_report_facts", lambda _db, _pk: facts)
+    monkeypatch.setattr(
+        ui,
+        "llm_summary",
+        lambda _facts, backend=None: SummaryResult(lines=["가", "나", "다"], source="template"),
+    )
+    monkeypatch.setattr(trigger, "get_collect_redis", lambda: redis)
+    monkeypatch.setattr(trigger, "_redis_client", lambda _redis: redis)
+    monkeypatch.setattr(trigger, "_enqueue_collect_job", enqueue)
+    bid = _seed_notice(isolated_db)
+    return bid, _logged_in_client(isolated_db)
+
+
+def _open_report(isolated_db, monkeypatch: pytest.MonkeyPatch, *, enqueue) -> Any:
+    bid, client = _prepare_report(isolated_db, monkeypatch, enqueue=enqueue, redis=_FakeRedis())
+    return bid, client.get(f"/bids/{bid.id}/report")
+
+
+def test_report_page_requests_analysis_for_unanalyzed_notice(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued: list[tuple[str, str]] = []
+
+    def _enqueue(number: str, order: str) -> bool:
+        queued.append((number, order))
+        return True
+
+    bid, response = _open_report(isolated_db, monkeypatch, enqueue=_enqueue)
+
+    assert response.status_code == 200
+    assert queued == [(bid.bid_ntce_no, bid.bid_ntce_ord)]
+
+
+def test_report_page_requests_reanalysis_for_legacy_only_findings(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.app.models.attachments import BidAttachmentFile, BidRiskFinding
+    from src.app.services.copilot import collect_trigger as trigger
+
+    reanalyzed: list[str] = []
+
+    def _reanalyze(number: str, order: str) -> bool:
+        reanalyzed.append(number)
+        return True
+
+    def _seed_legacy(db: Any) -> Any:
+        bid = seed(db)
+        db.add(
+            BidAttachmentFile(
+                bid_ntce_no=bid.bid_ntce_no,
+                bid_ntce_ord=bid.bid_ntce_ord,
+                seq=1,
+                file_name="a.hwp",
+                ext="hwp",
+                size=1,
+                sha256="0" * 64,
+                status="stored",
+            )
+        )
+        db.add(
+            BidRiskFinding(
+                bid_ntce_no=bid.bid_ntce_no,
+                bid_ntce_ord=bid.bid_ntce_ord,
+                clause="delay_penalty",
+                value="1",
+                level="info",
+                method="rule",
+                rule_version="v0",
+            )
+        )
+        db.commit()
+        return bid
+
+    seed = _seed_notice
+    monkeypatch.setitem(globals(), "_seed_notice", _seed_legacy)
+    monkeypatch.setattr(trigger, "_enqueue_reanalyze_job", _reanalyze)
+
+    bid, response = _open_report(isolated_db, monkeypatch, enqueue=lambda *_: True)
+
+    assert response.status_code == 200
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
+def test_report_page_survives_analysis_request_failure(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.app.services.copilot import collect_trigger as trigger
+
+    calls: list[str] = []
+
+    def _broken(*_args: Any, **_kwargs: Any) -> str:
+        calls.append("requested")
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(trigger, "request_collection", _broken)
+
+    _, response = _open_report(isolated_db, monkeypatch, enqueue=lambda *_: True)
+
+    assert calls == ["requested"]
+    assert response.status_code == 200
+    assert "공고분석 보고서" in response.text
+
+
+def _prepare_stored_without_findings(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, *, redis: _FakeRedis
+) -> Any:
+    from src.app.models.attachments import BidAttachmentFile
+    from src.app.services.copilot import collect_trigger as trigger
+
+    reanalyzed: list[str] = []
+
+    def _reanalyze(number: str, order: str) -> bool:
+        reanalyzed.append(number)
+        return True
+
+    monkeypatch.setattr(trigger, "_enqueue_reanalyze_job", _reanalyze)
+    bid, client = _prepare_report(isolated_db, monkeypatch, enqueue=lambda *_: True, redis=redis)
+    isolated_db.add(
+        BidAttachmentFile(
+            bid_ntce_no=bid.bid_ntce_no,
+            bid_ntce_ord=bid.bid_ntce_ord,
+            seq=1,
+            file_name="a.hwp",
+            ext="hwp",
+            size=1,
+            sha256="0" * 64,
+            status="stored",
+        )
+    )
+    isolated_db.commit()
+    return bid, client, reanalyzed
+
+
+def test_report_page_queues_stored_notice_without_findings_only_once(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=_FakeRedis()
+    )
+
+    responses = [client.get(f"/bids/{bid.id}/report") for _ in range(2)]
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
+def test_report_page_does_not_requeue_after_empty_reanalysis(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.tasks import scheduled_tasks
+
+    redis = _FakeRedis()
+
+    class _AsyncRedis:
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            redis.set(key, value, ex=ex)
+
+        async def delete(self, key: str) -> None:
+            redis.delete(key)
+
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=redis
+    )
+    monkeypatch.setattr(scheduled_tasks, "SessionLocal", sessionmaker(bind=isolated_db.get_bind()))
+
+    client.get(f"/bids/{bid.id}/report")
+    result = asyncio.run(
+        scheduled_tasks.analyze_stored_notice(
+            {"redis": _AsyncRedis()}, bid.bid_ntce_no, bid.bid_ntce_ord
+        )
+    )
+    response = client.get(f"/bids/{bid.id}/report")
+
+    assert result["findings"] == 0
+    assert trigger.failed_key(bid.bid_ntce_no, bid.bid_ntce_ord) in redis.data
+    assert response.status_code == 200
+    assert reanalyzed == [bid.bid_ntce_no]
+
+
+def test_report_page_opens_when_redis_fails_for_stored_notice(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+
+    class _BrokenRedis(_FakeRedis):
+        def get(self, key: str) -> str | None:
+            reads.append(key)
+            raise ConnectionError("redis down")
+
+    bid, client, reanalyzed = _prepare_stored_without_findings(
+        isolated_db, monkeypatch, redis=_BrokenRedis()
+    )
+
+    response = client.get(f"/bids/{bid.id}/report")
+
+    assert response.status_code == 200
+    assert reads
+    assert reanalyzed == []
+
+
+def _force_paid_deep_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    import dataclasses
+
+    from src.app.services.copilot import features
+
+    monkeypatch.setitem(
+        features.FEATURES,
+        "deep_report",
+        dataclasses.replace(features.FEATURES["deep_report"], tier_now=features.TIER_PAID),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["report", "report.pdf"])
+@pytest.mark.parametrize("ledger", ["quota", "credit"])
+def test_report_keeps_usage_ledger_when_analysis_request_fails(
+    isolated_db, monkeypatch: pytest.MonkeyPatch, suffix: str, ledger: str
+) -> None:
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from src.app.api import ui
+    from src.app.core.config import settings
+    from src.app.models.copilot import BillingCreditLedger, CopilotPlan, CopilotUsageLedger
+    from src.app.services.copilot import collect_trigger as trigger
+    from src.app.services.copilot import credits
+
+    calls: list[str] = []
+    rollbacks: list[str] = []
+
+    def _broken(*_args: Any, **_kwargs: Any) -> str:
+        calls.append("requested")
+        raise RuntimeError("queue down")
+
+    bid, client = _prepare_report(
+        isolated_db, monkeypatch, enqueue=lambda *_: True, redis=_FakeRedis()
+    )
+    _force_paid_deep_report(monkeypatch)
+    monkeypatch.setattr(settings, "COPILOT_CREDITS_ENABLED", True)
+    monkeypatch.setattr(ui, "resolve_font_path", lambda _path: "font.ttf")
+    monkeypatch.setattr(ui, "render_notice_report_pdf", lambda *_a, **_k: b"%PDF-1.4")
+    user_id = isolated_db.scalar(select(CustomUser.id))
+    if ledger == "quota":
+        isolated_db.add(CopilotPlan(code="free", monthly_quota=5))
+        isolated_db.commit()
+    else:
+        credits.grant(
+            isolated_db, user_id=user_id, amount=3, idempotency_key="g-1", memo="시험 지급"
+        )
+    monkeypatch.setattr(trigger, "request_collection", _broken)
+    monkeypatch.setattr(isolated_db, "rollback", lambda: rollbacks.append("rollback"))
+
+    response = client.get(f"/bids/{bid.id}/{suffix}")
+
+    assert response.status_code == 200
+    assert calls == ["requested"]
+    assert rollbacks == []
+    with Session(bind=isolated_db.get_bind()) as check:
+        if ledger == "quota":
+            assert check.scalar(select(func.count()).select_from(CopilotUsageLedger)) == 1
+        else:
+            spends = select(func.count()).where(BillingCreditLedger.kind == "spend")
+            assert check.scalar(spends) == 1

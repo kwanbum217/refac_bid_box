@@ -88,7 +88,7 @@ from src.app.services.business.identity import (
     mask_bizno,
     register_bizno,
 )
-from src.app.services.copilot import credits, entitlements, features
+from src.app.services.copilot import credits, entitlements, features, preanalyze
 from src.app.services.copilot.qualification import SEOUL_TZ
 from src.app.services.copilot.self_report import (
     SelfReportValidationError,
@@ -743,6 +743,7 @@ def bid_notice_report(
     if not usage.allowed:
         return _report_blocked_response(request, bid, usage, user)
 
+    preanalyze.request_on_report_view(db.get_bind(), bid.bid_ntce_no, bid.bid_ntce_ord)
     context = _report_context(bid, facts, summary.lines)
     try:
         return _render(request, "bids/notice_report.html", context, user, "bids", db=db)
@@ -800,6 +801,7 @@ def bid_notice_report_pdf(
     if not usage.allowed:
         raise HTTPException(status_code=403, detail=_report_quota_message(usage))
 
+    preanalyze.request_on_report_view(db.get_bind(), bid.bid_ntce_no, bid.bid_ntce_ord)
     try:
         return Response(
             content=pdf_bytes,
