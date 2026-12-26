@@ -113,7 +113,11 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # r28 은 공고문이 한국환경공단이나 전주·순천 국토관리사무소의 자체 기준을 지목한 공고에
 # 그 기관 기준표를 붙입니다. 판정(verdict)은 바뀌지 않습니다
 # (docs/analysis/keco_standard_20261226.md, docs/analysis/rest_area_standard_20261226.md).
-RULE_VERSION = "r28-20261226"
+#
+# r29 는 첨부 공고문을 잘못 읽던 네 가지(보증금 상용구, 계약이행능력심사 문장,
+# 울산 별표 1 의 3호, 2단 PDF 보험료 조건문)를 고칩니다
+# (docs/analysis/judge_read_fix_20261226.md).
+RULE_VERSION = "r29-20261226"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"

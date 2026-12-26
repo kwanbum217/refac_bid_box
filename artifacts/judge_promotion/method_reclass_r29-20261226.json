@@ -1,0 +1,75 @@
+{
+  "schema": "JUDGE_PROMOTION_EVIDENCE_V1",
+  "version": "1.0.0",
+  "domain": "method_reclass",
+  "rule_version": "r29-20261226",
+  "base_version": "r28-20261226",
+  "branch": "kwanbum217/judge-r29-1226",
+  "commit": "75ad12da219eebf9397c3286a89b976eef824dce",
+  "baseline_snapshot_hash": "7f856a7bb4996072ae4388029d90ac3efef5db9fef16ceac4aebc384d231a57d",
+  "gold_files": [
+    {
+      "path": "/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/refac_bid_box/data/judge_autopilot/work/gate_gold/gold.json",
+      "sha256": "405a5514aa2e30588de298d140ce7441624653dabcbb01847e70aa9886d02e33"
+    }
+  ],
+  "checks": [
+    {
+      "id": "gold_regression",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "gold_fixed",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "pre_existing_gold_miss",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 4
+    },
+    {
+      "id": "snapshot_unexpected",
+      "command": "scripts/judge_snapshot_diff.py diff --json --expect",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "snapshot_data_drift",
+      "command": "scripts/judge_snapshot_diff.py diff --json",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "new_candidate_gold_regression",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    },
+    {
+      "id": "confusion_confirmed_errors",
+      "command": "scripts/eval_method_reclass_rules.py",
+      "result": "ok",
+      "count": 0
+    }
+  ],
+  "result": "promoted",
+  "rejection_reasons": [],
+  "data_variation": {
+    "new_candidate_only": {
+      "count": 0,
+      "path": "/Users/kwanbum/orca/workspaces/refac_bid_box/judge-r29-1226/.cache/judge_promote/method_reclass_r29-20261226/method_new_candidate_only.tsv",
+      "verdicts": {
+        "scope": {},
+        "rule_id": {},
+        "block_code": {}
+      }
+    }
+  },
+  "candidate_tree": "c2cc3c14877ec2d9f0298c7e53face0e9ab195f9",
+  "expect_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
