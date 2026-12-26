@@ -126,3 +126,66 @@ def test_script_all_stored_covers_notices_without_any_rows(tmp_path, open_only) 
         assert session.query(BidRiskFinding).count() >= 1
     again = script.reanalyze_legacy_notices(factory, all_stored=True, out=io.StringIO())
     assert again["targets"] == 0
+
+
+def _run_script(factory: Any, **options: Any) -> tuple[dict[str, Any], str]:
+    script = importlib.import_module("scripts.copilot_risk_reanalyze")
+    out = io.StringIO()
+    return script.reanalyze_legacy_notices(factory, out=out, **options), out.getvalue()
+
+
+def test_script_default_skips_legacy_notice_confirmed_empty(tmp_path) -> None:
+    factory = _temp_db(tmp_path)
+    with factory() as session:
+        _seed_legacy(session, CLEAN_TEXT)
+
+    summary, printed = _run_script(factory)
+
+    assert summary["targets"] == 0
+    assert summary["no_new_result"] == 1
+    assert "새로 쓸 결과가 없음 1건" in printed
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_script_all_stored_counts_empty_notices_apart_from_targets(tmp_path, legacy) -> None:
+    factory = _temp_db(tmp_path)
+    with factory() as session:
+        _seed_notice(session)
+        _seed_stored_attachment(session, texts=[("pdfplumber", 1, CLEAN_TEXT)])
+        if legacy:
+            _add_finding(session, rule_version="v1")
+
+    summary, _printed = _run_script(factory, all_stored=True)
+
+    assert summary["targets"] == 0
+    assert summary["no_new_result"] == 1
+
+
+@pytest.mark.parametrize("all_stored", [False, True])
+def test_script_second_run_has_no_targets(tmp_path, all_stored) -> None:
+    factory = _temp_db(tmp_path)
+    with factory() as session:
+        _seed_legacy(session, RISKY_TEXT)
+        _seed_notice(session, no="R26BK00000202")
+        _seed_stored_attachment(session, no="R26BK00000202", texts=[("pdfplumber", 1, CLEAN_TEXT)])
+        _add_finding(session, no="R26BK00000202", rule_version="v1")
+
+    first, _printed = _run_script(factory, apply=True, all_stored=all_stored)
+    second, _printed = _run_script(factory, apply=True, all_stored=all_stored)
+
+    assert first["targets"] == 1
+    assert second["targets"] == 0
+
+
+def test_script_limit_is_not_used_up_by_empty_notices(tmp_path) -> None:
+    factory = _temp_db(tmp_path)
+    with factory() as session:
+        _seed_legacy(session, CLEAN_TEXT)
+        _seed_notice(session, no="R26BK00000202")
+        _seed_stored_attachment(session, no="R26BK00000202", texts=[("pdfplumber", 1, RISKY_TEXT)])
+        _add_finding(session, no="R26BK00000202", rule_version="v1")
+
+    summary, printed = _run_script(factory, limit=1)
+
+    assert summary["targets"] == 1
+    assert "R26BK00000202/000" in printed

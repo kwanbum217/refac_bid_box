@@ -279,6 +279,14 @@ def is_confirmed_empty_after_upgrade(session: Session, bid_ntce_no: str, bid_ntc
     )
 
 
+def would_write_findings(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
+    """지금 다시 분석하면 새 결과 행이 생기는 공고인지 읽기 전용으로 확인합니다.
+
+    읽을 글자가 없거나 현재 규칙으로 0건이면 False 입니다.
+    """
+    return bool(_scan_stored_text(session, bid_ntce_no, bid_ntce_ord))
+
+
 def _has_only_legacy_rows(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
     versions = set(
         session.scalars(
@@ -294,13 +302,20 @@ def _has_only_legacy_rows(session: Session, bid_ntce_no: str, bid_ntce_ord: str)
 
 
 def _scans_empty(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
-    """저장된 글자를 현재 규칙으로 읽기 전용 스캔해 0건인지 확인합니다.
+    """저장된 글자를 현재 규칙으로 스캔해 0건인지 확인합니다.
 
     읽을 글자가 없으면 분석했다고 볼 수 없으므로 False 입니다.
     """
+    return _scan_stored_text(session, bid_ntce_no, bid_ntce_ord) == []
+
+
+def _scan_stored_text(
+    session: Session, bid_ntce_no: str, bid_ntce_ord: str
+) -> list[RiskFinding] | None:
+    """저장된 글자를 현재 규칙으로 읽기 전용 스캔합니다. 읽을 글자가 없으면 None 입니다."""
     units, _file_ids = _stored_text_units(session, bid_ntce_no, bid_ntce_ord)
     if not units:
-        return False
+        return None
     announcement = session.execute(
         select(BidAnnouncement.category, BidAnnouncement.dminstt_nm).where(
             BidAnnouncement.bid_ntce_no == bid_ntce_no,
@@ -308,7 +323,7 @@ def _scans_empty(session: Session, bid_ntce_no: str, bid_ntce_ord: str) -> bool:
         )
     ).first()
     category, institution = announcement if announcement else (None, None)
-    return not scan_risks(
+    return scan_risks(
         units,
         contract_kind=contract_kind_for_category(category) or _SCANNER_FALLBACK_CONTRACT_KIND,
         contract_scope=contract_scope_for_institution(institution),

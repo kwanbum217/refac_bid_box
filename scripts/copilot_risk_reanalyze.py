@@ -7,6 +7,8 @@ scripts/copilot_risk_reanalyze.py
 현재 버전 행이 0건이고 옛 버전 행이 1건 이상인 공고만 대상으로 삼습니다.
 `--all-stored` 를 주면 저장된 첨부 글자가 있는 공고 전부 가운데 현재 버전 결과가
 없는 공고를 고릅니다. 옛 규칙에서 0건이라 행이 없던 공고도 포함됩니다.
+어느 쪽이든 저장된 글자를 현재 규칙으로 미리 스캔해 새 행이 생길 공고만 대상으로
+삼고, 0건이거나 읽을 글자가 없는 공고는 요약에 따로 셉니다.
 
 내려받기는 하지 않습니다. 이미 저장된 첨부 텍스트로 `analyze_notice` 만 돌리고
 공고마다 새 세션과 개별 커밋을 씁니다. 옛 버전 행은 지우지 않습니다(데이터 보존).
@@ -50,6 +52,7 @@ from src.app.services.copilot.risk_findings import (  # noqa: E402
     analyze_notice,
     contract_kind_for_category,
     contract_scope_for_institution,
+    would_write_findings,
 )
 from src.app.services.copilot.risk_scan import RULE_VERSION  # noqa: E402
 
@@ -150,6 +153,29 @@ def find_all_stored_targets(
     ]
 
 
+def split_by_new_result(
+    session: Session,
+    candidates: list[tuple[str, str]],
+    *,
+    limit: int | None = None,
+) -> tuple[list[tuple[str, str]], int]:
+    """새 결과 행이 생길 공고와, 생기지 않아 뺀 공고 수를 돌려줍니다.
+
+    `limit` 은 뺀 공고를 제외한 대상 수에 겁니다. 그래야 0건 공고가 앞자리를 계속
+    차지해 뒤 공고가 처리되지 않는 일이 없습니다.
+    """
+    targets: list[tuple[str, str]] = []
+    skipped = 0
+    for bid_ntce_no, bid_ntce_ord in candidates:
+        if limit is not None and len(targets) >= limit:
+            break
+        if would_write_findings(session, bid_ntce_no, bid_ntce_ord):
+            targets.append((bid_ntce_no, bid_ntce_ord))
+        else:
+            skipped += 1
+    return targets, skipped
+
+
 def find_base_version_targets(session: Session, base_version: str) -> list[tuple[str, str]]:
     """직전 승격 버전 행이 있는 공고 목록을 반환합니다."""
     rows = session.execute(
@@ -235,24 +261,22 @@ def reanalyze_legacy_notices(
     session = session_factory()
     try:
         find_targets = find_all_stored_targets if all_stored else find_legacy_only_targets
-        targets = find_targets(
-            session,
-            open_only=open_only,
-            limit=limit,
-            now=now,
-        )
+        candidates = find_targets(session, open_only=open_only, now=now)
+        targets, no_new_result = split_by_new_result(session, candidates, limit=limit)
     finally:
         session.close()
 
     print(f"대상 공고 {len(targets)}건 (규칙 버전 {RULE_VERSION})", file=stream)
     for bid_ntce_no, bid_ntce_ord in targets:
         print(f"- {bid_ntce_no}/{bid_ntce_ord}", file=stream)
+    print(f"새로 쓸 결과가 없음 {no_new_result}건 (대상에서 제외)", file=stream)
 
     if not apply:
         print("드라이런입니다. DB 에 쓰지 않았습니다. 반영하려면 --apply 를 붙이세요.", file=stream)
         return {
             "apply": False,
             "targets": len(targets),
+            "no_new_result": no_new_result,
             "success": 0,
             "failed": 0,
             "results": [],
@@ -275,6 +299,7 @@ def reanalyze_legacy_notices(
     return {
         "apply": True,
         "targets": len(targets),
+        "no_new_result": no_new_result,
         "success": success,
         "failed": failed,
         "results": results,
