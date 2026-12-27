@@ -6,7 +6,59 @@
 
 - **pre-commit 훅**: `scripts/orca_scope_guard.py` 가 staged diff 를 실시간 검사
 - **수동 검사**: `scripts/test_integrity_check.py --base <ref>` 가 브랜치 전체 diff 를 검사
-- **이 검사는 CI 에 연결되어 있지 않습니다(2026-12-27 확인).** `git commit --no-verify` 로 훅을 건너뛰면 자동으로 막지 못합니다. 연결 작업은 보류 중이며 이유는 `docs/handoff/handoff_20261227_close.md` 2.3 절에 있습니다.
+- **CI 실행 기록 비교**: `scripts/test_outcome_compare.py` 가 시험별 실행 기록을 이전 main 성공 실행과 비교 (아래 "CI 실행 기록 비교" 절)
+- 앞의 두 검사는 CI 에서 실행하지 않습니다. CI 에 연결된 것은 실행 기록 비교입니다.
+
+---
+
+## CI 실행 기록 비교
+
+소스 코드를 해석해 추측하지 않고, CI 가 남긴 시험별 실행 기록(`shard-result-*.json`)끼리 비교합니다. `ci.yml` 의 `cross-platform-test-verify` 작업이 조각 대조 다음에 실행합니다.
+
+### 판정
+
+| 항목 | 규칙 |
+| --- | --- |
+| 위반 | 기준에서 `passed` 인 시험이 현재 기록에 없거나 `skipped`, `xfailed` |
+| 알림만 | `failed`, `error` (시험 단계가 이미 실패시킵니다) |
+| 이름·매개변수 변경 | 사라진 것으로 보고 승인이 필요합니다. 비슷한 이름을 짝짓지 않습니다 |
+| 불완전한 기록 | 조각 누락, `complete` 아님, 읽기 실패, 시험 0건이면 실패 |
+| 기준 | `main` push 로 성공한 `ci.yml` 실행 중 HEAD 첫 부모 이력(HEAD 제외)에서 가장 가까운 것. 작업 브랜치는 조상 중 가장 가까운 것 |
+| 실패 조건 | `main` push 만 실패. 그 밖의 브랜치와 `pull_request` 는 경고 |
+
+중간 실행이 실패하거나 취소되면 그 앞의 성공 실행과 비교하므로, 승인 없는 위반은 다음 실행에서도 계속 실패합니다.
+
+### 승인
+
+기준 커밋 다음부터 HEAD 까지 첫 부모 이력의 **병합 커밋** 메시지 끝 트레일러만 인정합니다. 일반 커밋과 작업 브랜치 커밋의 트레일러, 폴더, 와일드카드는 인정하지 않습니다.
+
+```text
+Tests-Modified: tests/test_example.py
+```
+
+Capsule 에 `tests_modifiable` 을 선언하면 Level 1 strict 증거에 함께 기록되고, `main` 병합의 `prepare-commit-msg` 단계(`scripts/premerge_tests_modified_trailer.py`)가 그중 이번 병합이 바꾸거나 지운 파일만 트레일러로 더합니다. 이 훅은 시험이 약해졌는지 판정하지 않습니다.
+
+### 기준을 받을 수 없을 때
+
+기록 보관 기간(90일)이 지났거나 받지 못하면 실패합니다. 일시 오류면 작업을 다시 실행합니다. 복구할 수 없으면 HEAD 병합 커밋 메시지 끝에 다음을 적습니다. 기준이 있으면 이 트레일러는 효과가 없습니다. 조각 구성을 바꿔 이전 기록에 새 조각이 없을 때도 같습니다.
+
+```text
+Tests-Baseline-Reset: <이유>
+```
+
+### 로컬 비교
+
+```bash
+python3 scripts/test_outcome_compare.py compare --baseline <기준 폴더> --current <현재 폴더>
+```
+
+### 한계
+
+- 시험은 통과하지만 안의 단언이 약해진 것(단언 삭제, 느슨한 비교, 함수 첫머리 `return`)은 알 수 없습니다. 커밋 훅이 맡습니다.
+- `data_assets`, `e2e` 표시 시험은 이 기록에 없습니다.
+- 같은 파일을 승인한 다른 병합이 비교 범위에 있으면 그 파일의 모든 위반이 통과합니다.
+- 통과하는 시험에 비엄격 `xfail` 만 붙이면 기록이 `passed` 로 남아, 그 시험이 실제로 실패해 `xfailed` 가 되는 시점에 드러납니다.
+- 비교 도구나 워크플로 자체를 고친 변경은 막지 못합니다. 리뷰가 맡습니다.
 
 ---
 
@@ -111,7 +163,7 @@ python3 scripts/test_integrity_check.py --base main --capsule .orca/capsules/tas
 | 셸에서 직접 파일 편집 후 커밋 | **차단** (staged diff 검사) | **차단** (전체 diff 검사) |
 | `tests_modifiable` 조작 | Capsule 파싱 검증으로 차단 | 동일 |
 
-**결론**: 훅을 우회한 커밋은 수동 검사를 실행해야 드러납니다. CI 는 이 검사를 실행하지 않습니다.
+**결론**: 훅을 우회한 커밋의 단언 약화는 수동 검사를 실행해야 드러납니다. 시험이 사라지거나 건너뛰어진 것은 CI 실행 기록 비교가 막습니다.
 
 ---
 
@@ -176,6 +228,10 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 |------|------|
 | `scripts/orca_scope_guard.py` | Pre-commit 훅 (staged diff 검사) |
 | `scripts/test_integrity_check.py` | 수동 검사 (base...HEAD diff 검사, CI 미연결) |
+| `scripts/test_outcome_compare.py` | CI 시험 실행 기록 비교 |
+| `scripts/premerge_tests_modified_trailer.py` | 병합 커밋 승인 트레일러 기록 |
+| `tests/test_test_outcome_compare_20261227.py` | 실행 기록 비교 시험 |
+| `tests/test_premerge_tests_modified_trailer_20261227.py` | 트레일러 훅 시험 |
 | `tests/test_orca_scope_guard_ignored_20261218.py` | Scope guard 시험 |
 | `tests/test_test_integrity_20261219.py` | Test integrity 시험 |
 
@@ -192,3 +248,4 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 2026-12-19 | 1.4.0 | 탐지 한계(휴리스틱 미탐 범위) 단락 추가 |
 | 2026-12-19 | 1.5.0 | 병합 중(MERGE_HEAD 존재) MERGE_HEAD 와 같은 파일을 범위 검사·시험 무결성 검사에서 제외하는 규칙 7 추가 |
 | 2026-12-19 | 1.6.0 | 규칙 7 보강: MERGE_HEAD 의 main 이력 출처 검증, 파일 모드 비교, 병합 기준 기반 삭제 판정, `.orca/` 강제 추가 검사 유지 |
+| 2026-12-27 | 2.0.0 | CI 시험 실행 기록 비교와 승인 트레일러 추가 |
