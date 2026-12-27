@@ -188,18 +188,19 @@ python3 scripts/orca_skill_receipt.py verify --json
 
 **통과 전 Dispatch 금지.**
 
-- Capsule 워크트리 안 복사(`.orca/` gitignore), `task-create --spec` Capsule 경로 실재, 지시문에 트리 경계 명시("현재 작업 디렉터리 벗어나면 계약 위반").
-- **워커에게 주는 경로=전부 워크트리 상대 경로**(절대 경로 금지). `orca_taskctl.py` 강제, `allowed_read_files`·`report_path`=작성자 책임.
+- Capsule 워크트리 안 복사(gitignore), `task-create --spec` Capsule 경로 실재, 지시문에 트리 경계 명시("현재 작업 디렉터리 벗어나면 계약 위반").
+- **워커에게 주는 경로=전부 워크트리 상대 경로**. `orca_taskctl.py` 강제, `allowed_read_files`·`report_path`=작성자 책임.
 - `review_checklist` 필수: 키 `id`·`question`·`defect_when`(`yes`/`no` 극성).
 - `.env` 워크트리 배치(10장), `escalate_when` 에 사실 불일치 조항, 검증 명령이 acceptance 실제 검사.
 - 직전 completed 워커 터미널 회수(`orca_settled_session_audit.py` 가 Dispatch 거부), 코드 수정 없는 재검증 Task 런처 `--no-commit-notice`.
-- **`industry_scope`**=4개 업종(파견·경비·위생관리·유료직업소개) 우선, `other(...)`=사용자 승인 근거 필수. `.orca/intents/` builder·investigator Intent 키 없으면 `create` 거부.
-- 빌더 브랜치에 코디네이터 커밋(main 병합·문서 수정) 금지(게이트 6 이 HEAD 에서 재현).
-- `dispatch` `terminal_not_settled`(종료 코드 3)=**오탐**, `orca terminal read` 1회 후 진행.
+- **`industry_scope`**=4개 업종 우선, `other(...)`=사용자 승인 근거 필수. `.orca/intents/` builder·investigator 키 없으면 `create` 거부.
+- builder=`counterexamples`(high 는 `design_decisions` 도) 필수, 무해당=`none(<이유>)`.
+- 빌더 브랜치에 코디네이터 커밋(main 병합·문서 수정) 금지(게이트 6).
+- `dispatch` `terminal_not_settled`(코드 3)=**오탐**, `orca terminal read` 1회 후 진행.
 
 ### 3.4 `check --ack`=메시지 ID 아니라 배치 ID
 
-`check`=배치 단위. **`--ack` 에 최상위 `deliveryId`(`delivery_...`)** 전달(`msg_...` ID 는 `stale_delivery`).
+**`--ack` 에 최상위 `deliveryId`(`delivery_...`)** 전달(`msg_...` ID 는 `stale_delivery`).
 
 ```bash
 while :; do

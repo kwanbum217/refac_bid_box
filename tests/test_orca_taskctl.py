@@ -9026,3 +9026,17 @@ def test_resolve_launcher_explicit_unknown_without_agent_fails_closed():
     )
     assert launcher == "scripts/custom_launcher.py"
     assert cli == "custom_cli"
+
+
+def test_worker_capsule_report_schema_teaches_decision_fields(tmp_path: Path):
+    """새 빌더 Capsule 의 report_schema 가 결정 필드 세 개를 가르칩니다."""
+    from scripts.orca_taskctl import expand_intent_to_capsule
+
+    capsule = expand_intent_to_capsule(
+        {"role": "builder", "objective": "o", "scope": ["src/x.py"]},
+        task_id="task_x",
+        capsule_path=tmp_path / "capsule.yaml",
+    )
+    schema = capsule[capsule.index("report_schema:") :]
+    for name in ("decisions_made", "irreversible_changes", "missing_access"):
+        assert f"  {name}:" in schema

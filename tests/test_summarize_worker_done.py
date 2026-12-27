@@ -501,3 +501,16 @@ def test_summarize_worker_reports_multi_union_and_failure(tmp_path: Path):
         # 3. CLI main() 다중 --report 지원 검증
         exit_code = main(["--report", str(r1), "--report", str(r2)])
         assert exit_code == 0
+
+
+def test_multi_report_digest_shows_irreversible_changes(tmp_path: Path):
+    """여러 보고를 합친 요약에도 되돌리기 어려운 변경이 보입니다."""
+    paths = [
+        _write_report(tmp_path / "a.json", dict(SAMPLE_VALID_REPORT)),
+        _write_report(
+            tmp_path / "b.json",
+            dict(SAMPLE_VALID_REPORT, irreversible_changes=["표 삭제, 백업에서 복원"]),
+        ),
+    ]
+    result = summarize_worker_reports(paths)
+    assert "표 삭제, 백업에서 복원" in result["digest"]

@@ -140,6 +140,24 @@ WORKER_DONE_SCHEMA_SPEC: dict[str, dict[str, Any]] = {
         "description": '"배열. 차단 사유가 없으면 빈 배열"',
         "sample": [],
     },
+    "decisions_made": {
+        "required": False,
+        "capsule_declared": True,
+        "description": '"배열. 지시에 없어 스스로 정한 것과 이유. 없으면 빈 배열"',
+        "sample": [],
+    },
+    "irreversible_changes": {
+        "required": False,
+        "capsule_declared": True,
+        "description": '"배열. 되돌리기 어려운 변경과 되돌리는 방법. 없으면 빈 배열"',
+        "sample": [],
+    },
+    "missing_access": {
+        "required": False,
+        "capsule_declared": True,
+        "description": '"배열. 더 나은 결과에 필요했지만 없던 자료나 권한. 없으면 빈 배열"',
+        "sample": [],
+    },
     "remaining_risks": {
         "required": False,
         "description": '"배열. 잔여 리스크"',
@@ -172,6 +190,12 @@ def get_worker_done_required_fields(
 
 WORKER_DONE_REQUIRED_FIELDS: tuple[str, ...] = get_worker_done_required_fields()
 
+# 옛 Capsule 의 보고를 막지 않으려고, Capsule 의 report_schema 에 적힌 경우에만
+# 누락을 위반으로 보는 필드입니다.
+WORKER_DONE_CAPSULE_DECLARED_FIELDS: tuple[str, ...] = tuple(
+    k for k, v in WORKER_DONE_SCHEMA_SPEC.items() if v.get("capsule_declared", False)
+)
+
 
 def render_worker_report_schema(
     spec: dict[str, dict[str, Any]] | None = None,
@@ -183,6 +207,17 @@ def render_worker_report_schema(
         if v.get("required", False):
             lines.append(f"  {k}: {v['description']}")
     return "\n".join(lines) + "\n"
+
+
+def render_capsule_declared_schema_lines() -> str:
+    """새 Capsule 의 report_schema 에만 덧붙이는 선언 필드 줄을 만듭니다.
+
+    전역 필수 필드가 아니라 Capsule 에 적혔을 때만 검사하므로 옛 보고를 막지 않습니다.
+    """
+    return "".join(
+        f"  {name}: {WORKER_DONE_SCHEMA_SPEC[name]['description']}\n"
+        for name in WORKER_DONE_CAPSULE_DECLARED_FIELDS
+    )
 
 
 def render_worker_done_template(
@@ -265,6 +300,24 @@ def parse_capsule_scalar(capsule_text: str, field: str) -> str | None:
     # 일반 단일값
     val = _unquote(clean_val)
     return val or None
+
+
+def parse_report_schema_fields(capsule_text: str) -> set[str]:
+    """Capsule 의 report_schema 블록에 적힌 필드 이름을 읽습니다."""
+    fields: set[str] = set()
+    inside = False
+    for line in capsule_text.splitlines():
+        if re.match(r"^report_schema:[ \t]*(?:#.*)?$", line):
+            inside = True
+            continue
+        if not inside:
+            continue
+        match = re.match(r"^  ([a-z_]+):", line)
+        if match:
+            fields.add(match.group(1))
+        elif line.strip() and not line[0].isspace():
+            break
+    return fields
 
 
 def parse_capsule_list(capsule_text: str, field: str) -> list[str]:

@@ -142,6 +142,8 @@ return_contract: ORCA_WORKER_DONE_V2 # ORCA_WORKER_DONE_V2 | ORCA_REVIEW_DONE_V2
 | `why_now` | string | 예 | 작업 착수 이유 및 상위 의존성 맥락 (1~3문장) |
 | `cause` | string | 예(빌더) | 지금 동작이 잘못된 원인. 구현 방법이 아니라 사실을 적습니다. 새 빌더 Intent 에서 비었거나 자리표시 문장뿐이면 `create` 가 종료 코드 2로 거부합니다 (2.12 절) |
 | `preserve_behavior` | list[string] | 예(빌더) | 이번 변경으로 깨지면 안 되는 기존 동작. 새 빌더 Intent 에서 비었거나 자리표시 문장뿐이면 `create` 가 거부합니다 (2.12 절) |
+| `counterexamples` | list[string] | 예(운영 빌더) | 하면 안 되는 결과나 경계 사례. 해당이 없으면 `none(<이유>)`. `.orca/intents/` 의 빌더 Intent 에서 비었거나 이유가 없으면 `create`·`expand` 가 종료 코드 2로 거부합니다 (2.12 절) |
+| `design_decisions` | list[string] | 조건부 | `risk: high` 운영 빌더 Intent 필수. 착수 전에 사용자와 정한 설계 결정, 물을 것이 없었으면 `none(<이유>)` (2.12 절) |
 | `constraints` | list[object] | 조건부 | `constraint` 와 `reason` 을 가진 제약 목록. 이유가 비었거나 자리표시 문장뿐인 제약은 `create` 가 거부합니다. 제약이 없으면 `constraints: []` 로 적습니다 (2.12 절) |
 | `suggestions` | list[string] | 선택 | 구현 방법에 대한 참고 제안. 빌더는 따르지 않아도 되며 다르게 구현하면 보고서 `notes` 에 이유를 적습니다 (2.12 절) |
 | `exclude_common_rules` | list[object] | 선택 | 작성자가 이유와 함께 뺄 공통 규칙 목록. 각 항목은 `rule`(규칙 id)과 비어 있지 않은 `reason` 을 가지며, 이유가 없거나 모르는 규칙이면 `create`·`expand` 가 종료 코드 2로 거부합니다. 명시한 규칙만 빠지고 자유 문장의 우연한 표현은 규칙을 빼지 않으며 경고만 냅니다. 빠진 규칙과 이유는 등록 출력과 Capsule 의 같은 이름 칸에 보입니다 (2.12 절) |
@@ -458,6 +460,7 @@ python3 scripts/orca_taskctl.py create --intent intent.yaml --skip-risk-tier
 빌더 지시서는 **원인(`cause`)**, **지켜야 할 동작(`preserve_behavior`)**, **합격 기준(`acceptance`)**, **이유가 붙은 제약(`constraints`)** 을 서로 구분해 전달합니다. 구현 방법은 적지 않고 빌더가 제약 안에서 스스로 고르게 둡니다. `suggestions` 는 참고 제안일 뿐이며 빌더가 따르지 않아도 되고, 다르게 구현하면 보고서 `notes` 에 이유를 적습니다.
 
 - 새 빌더 Intent 에서 `cause`, `preserve_behavior`, `acceptance` 중 하나라도 없거나 `TODO`·`작성 예정`·`테스트 통과` 같은 뜻 없는 자리표시 문장뿐이면 `create` 가 어느 칸이 문제인지 알리고 종료 코드 2로 등록을 거부합니다.
+- `.orca/intents/` 의 빌더 Intent 는 `create` 와 `expand` 가 `acceptance` 와 `counterexamples` 를 추가로 요구하며, `risk: high` 이면 `design_decisions` 도 요구합니다. 반례와 설계 결정은 해당이 없으면 `none(<이유>)` 를 적고, 이유가 비면 거부합니다. `acceptance` 에는 `none` 을 쓸 수 없습니다. 그 밖의 폴더, 리뷰어, `coordinator-capsule`, `rework` 는 이 요구를 받지 않습니다. 값이 있으면 폴더와 관계없이 Capsule 의 같은 이름 목록에 싣습니다.
 - `constraints` 항목에 이유(`reason`)가 없거나 자리표시 문장뿐이면 같은 방식으로 거부합니다. 제약이 없으면 빈 목록(`constraints: []`)을 씁니다.
 - Intent 에 적은 `escalate_when` 항목은 기본 에스컬레이션 조건과 합쳐져 빠짐없이 Capsule 에 들어갑니다.
 - 기존에 등록된 과업, 이미 만들어진 Capsule, `rework`, 리뷰어 지시서, 조사(investigator) 지시서는 이 검사 대상이 아니며 계속 등록되고 동작합니다.
@@ -500,6 +503,10 @@ preserve_behavior:
 acceptance:
   - "빠진 칸이 있는 새 빌더 Intent 는 어느 칸이 빠졌는지 알리고 종료 코드 2로 거부된다."
   - "새 빌더 Intent 가 원인, 지켜야 할 동작, 이유 있는 제약을 구분해 Capsule 에 담는다."
+counterexamples:
+  - "이미 만들어진 Capsule 이 새 규칙 때문에 거부되면 안 된다."
+design_decisions:
+  - "none(기존 양식에 목록 칸만 더하므로 사용자에게 물을 설계 선택이 없었다)"
 constraints:
   - constraint: "기존 DB 스키마는 바꾸지 않는다."
     reason: "데이터 무손실 원칙(G1) 때문이다."
@@ -567,6 +574,9 @@ verification_commands:
   },
   "verdict": "candidate",
   "blocking_issues": [],
+  "decisions_made": [],
+  "irreversible_changes": [],
+  "missing_access": [],
   "remaining_risks": [],
   "artifacts": [
     "docs/analysis/example_report.md"
@@ -576,6 +586,8 @@ verification_commands:
   ]
 }
 ```
+
+`decisions_made`(지시에 없어 스스로 정한 것과 이유), `irreversible_changes`(되돌리기 어려운 변경과 되돌리는 방법), `missing_access`(더 나은 결과에 필요했지만 없던 자료나 권한)는 문자열 배열이며 없으면 빈 배열을 적습니다. 정본은 `scripts/orca_contract.py` 의 `WORKER_DONE_SCHEMA_SPEC` 입니다. Capsule 의 `report_schema` 에 적힌 경우에만 누락을 위반으로 보므로 옛 Capsule 의 보고는 그대로 통과하며, 요약에는 비어 있지 않은 값만 보입니다.
 
 ### 3.1.1 verification 배열 항목의 선택 필드와 건수 대조 규칙
 

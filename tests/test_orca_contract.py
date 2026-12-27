@@ -750,3 +750,19 @@ def test_sync_worker_done_template_updates_disk_file(tmp_path):
     assert out_file.is_file()
     data = json.loads(out_file.read_text(encoding="utf-8"))
     assert data == render_worker_done_template()
+
+
+def test_report_schema_fields_are_read_from_capsule_block_only(tmp_path):
+    """report_schema 블록 안에 적힌 선언 필드만 누락 위반이 됩니다."""
+    from scripts.summarize_worker_done import summarize_worker_report
+
+    capsule = tmp_path / "capsule.yaml"
+    capsule.write_text(
+        'decisions_made: x\nreport_schema:\n  missing_access: "b"\nnext: 1\n', encoding="utf-8"
+    )
+    report = tmp_path / "report.json"
+    report.write_text("{}", encoding="utf-8")
+
+    violations = summarize_worker_report(report, capsule_path=capsule)["violations"]
+    assert "필수 필드 누락: missing_access" in violations
+    assert "필수 필드 누락: decisions_made" not in violations

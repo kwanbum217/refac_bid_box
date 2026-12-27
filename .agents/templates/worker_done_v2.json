@@ -31,6 +31,9 @@
   },
   "verdict": "candidate",
   "blocking_issues": [],
+  "decisions_made": [],
+  "irreversible_changes": [],
+  "missing_access": [],
   "remaining_risks": [],
   "artifacts": [
     "docs/analysis/example_report.md"
