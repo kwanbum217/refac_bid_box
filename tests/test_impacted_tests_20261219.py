@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 
@@ -74,3 +75,23 @@ def test_cli_json_reports_command(tmp_path: Path):
     result = mod.build_result(["src/app/core.py"], repo)
     assert json.dumps(result)
     assert result["impacted_tests"] == ["tests/test_service.py"]
+
+
+def test_scan_covers_only_git_known_files(tmp_path: Path):
+    repo = _sample_repo(tmp_path)
+    _write(repo, ".gitignore", "scratch/\n")
+    _write(repo, "tests/scratch/test_copy.py", "from src.app.core import value\n")
+    _write(repo, "tests/test_removed.py", "from src.app.core import value\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)  # noqa: S607
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)  # noqa: S607
+    (repo / "tests/test_removed.py").unlink()
+    _write(repo, "tests/test_untracked.py", "from src.app.core import value\n")
+    from scripts import impacted_tests as mod
+
+    modules, _ = mod.build_import_graph(repo)
+    assert "tests.scratch.test_copy" not in modules
+    assert "tests.test_removed" not in modules
+    assert mod.select_impacted_tests(["src/app/core.py"], repo) == [
+        "tests/test_service.py",
+        "tests/test_untracked.py",
+    ]

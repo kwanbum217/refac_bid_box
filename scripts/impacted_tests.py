@@ -8,6 +8,7 @@
 사용 예:
     python3 scripts/impacted_tests.py --base main
     python3 scripts/impacted_tests.py --base main --run
+    python3 scripts/impacted_tests.py --base main --near --run
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import subprocess  # nosec B404 - 고정된 git/pytest 인자만 실행합니다
 import sys
 from pathlib import Path
@@ -35,6 +37,8 @@ SKIP_DIRS = {
     "dist",
     "build",
 }
+NEAR_DISTANCE = 2
+NEAR_EXCLUDED_PREFIXES = ("tests/e2e/", "tests/mysql_real/")
 
 
 def module_name_for_path(path: Path, repo: Path) -> str:
@@ -46,14 +50,46 @@ def module_name_for_path(path: Path, repo: Path) -> str:
     return ".".join(parts)
 
 
+def _git_output(repo: Path, *args: str) -> str | None:
+    """저장소 위치를 덮어쓰는 환경 변수를 빼고 git 을 실행합니다. 실패하면 None 입니다."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+    }
+    try:
+        proc = subprocess.run(  # nosec B603 B607
+            ["git", *args], cwd=str(repo), env=env, capture_output=True, check=False
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", errors="surrogateescape")
+
+
+def _known_python_paths(repo: Path) -> list[Path] | None:
+    """repo 가 git 작업 트리의 루트이면 git 이 아는 파이썬 파일을, 아니면 None 을 돌려줍니다."""
+    top = _git_output(repo, "rev-parse", "--show-toplevel")
+    if top is None or Path(top.rstrip("\r\n")).resolve() != repo.resolve():
+        return None
+    listed = _git_output(
+        repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"
+    )
+    if listed is None:
+        return None
+    return [repo / name for name in set(listed.split("\0")) if name]
+
+
 def _iter_python_files(repo: Path) -> list[Path]:
-    files: list[Path] = []
-    for path in repo.rglob("*.py"):
-        rel_parts = path.relative_to(repo).parts
-        if any(part in SKIP_DIRS for part in rel_parts):
-            continue
-        files.append(path)
-    return sorted(files)
+    candidates = _known_python_paths(repo)
+    if candidates is None:
+        candidates = list(repo.rglob("*.py"))
+    return sorted(
+        path
+        for path in candidates
+        if not SKIP_DIRS.intersection(path.relative_to(repo).parts) and path.is_file()
+    )
 
 
 def _resolve_relative_module(
@@ -136,10 +172,18 @@ def _test_files(repo: Path, module_to_path: dict[str, Path]) -> dict[str, Path]:
     return tests
 
 
-def select_impacted_tests(changed_files: list[str], repo: Path) -> list[str]:
-    """변경 파일에서 import 관계로 영향을 받는 시험 파일 경로를 고릅니다."""
+def select_impacted_tests(
+    changed_files: list[str],
+    repo: Path,
+    max_distance: int | None = None,
+    graph: tuple[dict[str, Path], dict[str, set[str]]] | None = None,
+) -> list[str]:
+    """변경 파일에서 import 관계로 영향을 받는 시험 파일 경로를 고릅니다.
+
+    max_distance 를 주면 변경 모듈에서 그 import 단계 안에 있는 시험만 고릅니다.
+    """
     repo = Path(repo).resolve()
-    module_to_path, dependencies = build_import_graph(repo)
+    module_to_path, dependencies = graph or build_import_graph(repo)
     tests = _test_files(repo, module_to_path)
     if not changed_files:
         return []
@@ -169,18 +213,15 @@ def select_impacted_tests(changed_files: list[str], repo: Path) -> list[str]:
             for idx in range(1, len(dep_parts)):
                 reverse.setdefault(".".join(dep_parts[:idx]), set()).add(importer)
 
-    stack = list(changed_modules)
-    visited: set[str] = set()
-    impacted_modules: set[str] = set()
-    while stack:
-        current = stack.pop()
-        if current in visited:
-            continue
-        visited.add(current)
-        impacted_modules.add(current)
-        for dependent in reverse.get(current, set()):
-            if dependent not in visited:
-                stack.append(dependent)
+    impacted_modules = set(changed_modules)
+    frontier = set(changed_modules)
+    distance = 0
+    while frontier and (max_distance is None or distance < max_distance):
+        frontier = {
+            dependent for module in frontier for dependent in reverse.get(module, set())
+        } - impacted_modules
+        impacted_modules |= frontier
+        distance += 1
 
     impacted: set[str] = set()
     for module in impacted_modules | changed_test_modules:
@@ -219,15 +260,43 @@ def pytest_argv(impacted_tests: list[str]) -> list[str]:
     return list(FULL_SUITE_CMD)
 
 
-def build_result(changed_files: list[str], repo: Path) -> dict[str, Any]:
-    impacted = select_impacted_tests(changed_files, repo)
-    return {
+def _changed_paths_set(changed_files: list[str]) -> set[str]:
+    return {item.strip().replace("\\", "/") for item in changed_files}
+
+
+def select_near_tests(changed_files: list[str], repo: Path) -> tuple[list[str], int]:
+    """가까운 시험과, 기본 선택에서 뺀 시험 수를 돌려줍니다. 변경한 시험 자신은 남깁니다."""
+    graph = build_import_graph(repo.resolve())
+    everything = select_impacted_tests(changed_files, repo, graph=graph)
+    changed = _changed_paths_set(changed_files)
+    # conftest.py 는 import 거리가 없으므로 전체에서 느린 폴더만 뺍니다.
+    if any(Path(item).name == "conftest.py" for item in changed):
+        close = set(everything)
+    else:
+        close = set(select_impacted_tests(changed_files, repo, NEAR_DISTANCE, graph))
+    near = [
+        test
+        for test in everything
+        if test in changed or (test in close and not test.startswith(NEAR_EXCLUDED_PREFIXES))
+    ]
+    return near, len(everything) - len(near)
+
+
+def build_result(changed_files: list[str], repo: Path, near: bool = False) -> dict[str, Any]:
+    if near:
+        impacted, omitted = select_near_tests(changed_files, repo)
+    else:
+        impacted = select_impacted_tests(changed_files, repo)
+    result: dict[str, Any] = {
         "schema": "IMPACTED_TESTS_V1",
         "changed_files": changed_files,
         "impacted_tests": impacted,
         "fallback_full": not impacted,
         "command": pytest_argv(impacted),
     }
+    if near:
+        result["omitted_tests"] = omitted
+    return result
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -242,6 +311,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="git 대신 직접 지정할 변경 파일 경로(반복 가능)",
     )
+    parser.add_argument(
+        "--near",
+        action="store_true",
+        help="import 거리 2 이하만 고르고 tests/e2e, tests/mysql_real 은 뺌(빠른 반복용)",
+    )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력")
     parser.add_argument("--run", action="store_true", help="선택한 pytest 명령을 실제로 실행")
     return parser.parse_args(argv)
@@ -255,7 +329,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RuntimeError) as exc:
         sys.stderr.write(f"오류 [impacted_tests]: {exc}\n")
         return 2
-    result = build_result(changed, repo)
+    result = build_result(changed, repo, near=args.near)
+    if args.near:
+        notice = f"알림 [impacted_tests]: --near 로 시험 {result['omitted_tests']}개를 뺐습니다."
+        if result["fallback_full"]:
+            notice += " 고른 시험이 없어 전량 시험으로 넘어갑니다."
+        sys.stderr.write(notice + "\n")
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
