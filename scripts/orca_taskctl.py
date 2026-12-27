@@ -85,6 +85,7 @@ try:
         load_report,
         parse_capsule_list,
         parse_capsule_scalar,
+        render_capsule_declared_schema_lines,
         render_worker_report_schema,
         truncate,
         write_scope_excess,
@@ -99,6 +100,7 @@ except (ModuleNotFoundError, ImportError):
         load_report,
         parse_capsule_list,
         parse_capsule_scalar,
+        render_capsule_declared_schema_lines,
         render_worker_report_schema,
         truncate,
         write_scope_excess,
@@ -1511,6 +1513,8 @@ def parse_intent(text: str) -> dict[str, Any]:
         "read_scope": [],
         "preserve_behavior": [],
         "acceptance": [],
+        "counterexamples": [],
+        "design_decisions": [],
         "constraints": [],
         "exclude_common_rules": [],
         "suggestions": [],
@@ -1767,6 +1771,8 @@ def parse_intent(text: str) -> dict[str, Any]:
                 "read_scope",
                 "preserve_behavior",
                 "acceptance",
+                "counterexamples",
+                "design_decisions",
                 "suggestions",
                 "escalate_when",
                 "ground_truth",
@@ -1979,6 +1985,74 @@ def validate_builder_intent(intent: dict[str, Any]) -> list[str]:
     return problems
 
 
+_NONE_DECLARATION_RE = re.compile(r"^none\b\s*(?P<rest>.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _intent_items(intent: dict[str, Any], field: str) -> list[str]:
+    """Intent 목록 칸을 문자열 목록으로 읽습니다. 접은 문단(`>`)은 한 항목입니다."""
+    raw = intent.get(field) or []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def _report_contract_item_problem(item: str, *, allow_none: bool) -> str:
+    """합격 기준·반례·설계 결정 항목 하나가 뜻 있는 값인지 봅니다."""
+    text = re.sub(r"(^|\s+)#.*$", "", item).strip().strip("\"'`").strip()
+    if text.startswith("[") and text.endswith("]"):
+        return "한 줄 배열 대신 '- ' 블록 목록으로 적으십시오"
+    match = _NONE_DECLARATION_RE.match(text)
+    if match:
+        if not allow_none:
+            return "none 선언은 쓸 수 없습니다"
+        rest = match.group("rest").rstrip(" .")
+        if not (rest.startswith("(") and rest.endswith(")")) or _is_placeholder_text(rest[1:-1]):
+            return "none(<이유>) 의 이유가 비어 있습니다"
+        return ""
+    if _is_placeholder_text(text):
+        return "비어 있거나 뜻 없는 자리표시 문장입니다"
+    return ""
+
+
+def validate_report_contract_intent(intent: dict[str, Any]) -> list[str]:
+    """운영 builder Intent 의 합격 기준·반례·설계 결정 필수 칸을 검사합니다."""
+    if str(intent.get("role") or "builder").strip() != "builder":
+        return []
+    rules = [
+        (
+            "acceptance",
+            False,
+            "완료를 판정할 수 있는 기준을 '- ' 목록으로 한 줄에 하나씩 적으십시오",
+        ),
+        (
+            "counterexamples",
+            True,
+            "하면 안 되는 결과나 경계 사례를 '- ' 목록으로 한 줄에 하나씩 적고, "
+            "해당이 없으면 none(<이유>) 를 적으십시오",
+        ),
+    ]
+    if str(intent.get("risk") or "").strip().lower() == "high":
+        rules.append(
+            (
+                "design_decisions",
+                True,
+                "착수 전에 사용자와 정한 설계 결정을 '- ' 목록으로 적고, "
+                "물을 것이 없었으면 none(<이유>) 를 적으십시오",
+            )
+        )
+    problems: list[str] = []
+    for field, allow_none, guide in rules:
+        items = _intent_items(intent, field)
+        if not items:
+            problems.append(f"{field} 칸이 비어 있습니다. {guide}")
+            continue
+        for index, item in enumerate(items, 1):
+            reason = _report_contract_item_problem(item, allow_none=allow_none)
+            if reason:
+                problems.append(f"{field} {index}번째 항목: {reason}. {guide}")
+    return problems
+
+
 def resolve_intent_deps(intent: dict[str, Any]) -> str | None:
     """Intent 에서 대상/선행 Task ID 를 추출하여 JSON 배열 문자열로 반환합니다.
 
@@ -2088,6 +2162,10 @@ def _format_intent_spec_block(intent: dict[str, Any], role: str) -> str:
     ]
     if preserve_behavior:
         blocks.append("preserve_behavior:\n" + _format_yaml_list(preserve_behavior))
+    for field in ("counterexamples", "design_decisions"):
+        items = _intent_items(intent, field)
+        if items:
+            blocks.append(f"{field}:\n" + _format_yaml_list(items))
     constraints = intent.get("constraints") or []
     if isinstance(constraints, list) and constraints:
         lines = ["constraints:"]
@@ -2138,6 +2216,11 @@ def expand_intent_to_capsule(
     """Task Intent 를 규약 준수 ORCA_TASK_CAPSULE_V2 로 확장합니다."""
     if task_id is None:
         task_id = intent.get("task_id") or f"task_{uuid.uuid4().hex[:12]}"
+
+    if intent.get("_report_contract_required"):
+        contract_problems = validate_report_contract_intent(intent)
+        if contract_problems:
+            raise ValueError("; ".join(contract_problems))
 
     exclusion_problems = validate_common_rule_exclusions(intent)
     if exclusion_problems:
@@ -2275,7 +2358,11 @@ def expand_intent_to_capsule(
     # 계약 이름만 적으면 스키마를 모르는 모델이 필드명을 제 마음대로 바꿉니다.
     # 2026-08-17 측정에서 Claude 계열 워커 2대가 checklist_results 대신 checklist 를
     # 쓰고 verdict 를 객체로 냈습니다. 기계 집계가 깨지므로 필드명을 열거합니다.
-    report_schema = REVIEW_REPORT_SCHEMA if is_reviewer else WORKER_REPORT_SCHEMA
+    report_schema = (
+        REVIEW_REPORT_SCHEMA
+        if is_reviewer
+        else WORKER_REPORT_SCHEMA + render_capsule_declared_schema_lines()
+    )
 
     verification_commands = resolve_verification_commands(intent, write_files, role=role)
 
@@ -4477,6 +4564,7 @@ def cmd_expand(args: argparse.Namespace) -> int:
         return 2
     if is_operational_intent_path(intent_path):
         intent["_industry_scope_required"] = True
+        intent["_report_contract_required"] = True
 
     out_path = Path(args.out)
     diagnostics: dict[str, Any] = {}
@@ -4820,6 +4908,7 @@ def cmd_create(args: argparse.Namespace) -> int:
         return 2
     if is_operational_intent_path(intent_path):
         intent["_industry_scope_required"] = True
+        intent["_report_contract_required"] = True
     task_id = args.task_id or intent.get("task_id") or f"task_{intent_path.stem}"
 
     # 위험 등급 정책 검증 (게이트 0: 위험 등급 하한 및 Run 바인딩)
@@ -5047,6 +5136,8 @@ def cmd_create(args: argparse.Namespace) -> int:
             return 4
 
     builder_problems = validate_builder_intent(capsule_intent)
+    if capsule_intent.get("_report_contract_required"):
+        builder_problems += validate_report_contract_intent(capsule_intent)
     if builder_problems:
         message = "빌더 Intent 필수 칸이 빠졌거나 뜻 없는 자리표시 문장입니다: " + "; ".join(
             builder_problems

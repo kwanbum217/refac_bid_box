@@ -16,6 +16,10 @@ BASE = (
     "objective: 대상 과업\n"
     "scope:\n"
     "  - src/app/services/x.py\n"
+    "acceptance:\n"
+    "  - 대상 동작이 시험으로 확인된다.\n"
+    "counterexamples:\n"
+    "  - 다른 경로의 판정이 바뀌면 안 된다.\n"
 )
 
 

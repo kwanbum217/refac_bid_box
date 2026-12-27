@@ -27,6 +27,17 @@ cause: >
 preserve_behavior:
   - "이번 변경으로 깨지면 안 되는 기존 동작을 적습니다."
 
+# .orca/intents/ 의 builder Intent 는 acceptance 와 counterexamples 가 비면 create 와
+# expand 가 거부합니다. 반례는 하면 안 되는 결과나 경계 사례를 한 줄에 하나씩 적고,
+# 해당이 없으면 "none(<이유>)" 한 줄을 적습니다. 이유가 비면 거부합니다.
+counterexamples:
+  - "하면 안 되는 결과나 경계 사례를 적습니다."
+
+# risk: high 인 builder Intent 에서 필수입니다. 착수 전에 사용자와 정한 설계 결정을
+# 적고, 물을 것이 없었으면 "none(<이유>)" 를 적습니다.
+design_decisions:
+  - "착수 전에 정한 설계 결정을 적습니다."
+
 # 제약은 반드시 이유(reason)를 붙입니다. 이유 없는 제약은 등록이 거부됩니다.
 # 제약이 없으면 constraints: [] 로 적습니다.
 constraints:

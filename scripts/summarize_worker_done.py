@@ -28,12 +28,14 @@ from typing import Any
 
 try:
     from scripts.orca_contract import (
+        WORKER_DONE_CAPSULE_DECLARED_FIELDS,
         WORKER_DONE_REQUIRED_FIELDS,
         ContractError,
         char_len,
         load_capsule,
         load_report,
         parse_capsule_list,
+        parse_report_schema_fields,
         scope_excess,
         string_list,
         truncate,
@@ -48,12 +50,14 @@ except ImportError:
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
     from scripts.orca_contract import (
+        WORKER_DONE_CAPSULE_DECLARED_FIELDS,
         WORKER_DONE_REQUIRED_FIELDS,
         ContractError,
         char_len,
         load_capsule,
         load_report,
         parse_capsule_list,
+        parse_report_schema_fields,
         scope_excess,
         string_list,
         truncate,
@@ -212,6 +216,19 @@ def _format_section_with_budget(
     return lines, char_len(result_text)
 
 
+DECLARED_DIGEST_LABELS = (
+    ("irreversible_changes", "Irreversible changes"),
+    ("decisions_made", "Decisions made"),
+    ("missing_access", "Missing access"),
+)
+
+
+def _declared_items(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 def _skip_to_pass_note(detail: dict[str, Any]) -> str:
     """건수 불일치가 건너뜀 감소와 같은 수의 통과 증가뿐이면 설명 문구를 돌려줍니다."""
     if detail.get("status") != "fail" or detail.get("actual_exit_code") != 0:
@@ -310,6 +327,17 @@ def summarize_worker_report(
         capsule_text = load_capsule(capsule_path)
         allowed_read = parse_capsule_list(capsule_text, "allowed_read_files")
         allowed_write = parse_capsule_list(capsule_text, "allowed_write_files")
+
+        declared = parse_report_schema_fields(capsule_text)
+        for field_name in WORKER_DONE_CAPSULE_DECLARED_FIELDS:
+            if field_name not in declared:
+                continue
+            if field_name not in report_data:
+                violations.append(f"필수 필드 누락: {field_name}")
+                continue
+            value = report_data[field_name]
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                violations.append(f"타입 위반: {field_name} 은 문자열 배열이어야 함")
 
     violations.extend(check_field_types(report_data))
 
@@ -421,6 +449,24 @@ def summarize_worker_report(
         else:
             digest_parts.append(f"- Blocking issues ({len(blocking_items)}건): (생략)")
 
+    # 워커가 스스로 정한 것과 되돌리기 어려운 변경은 비어 있지 않을 때만 보여 줍니다.
+    declared_values = {
+        field_name: _declared_items(report_data.get(field_name))
+        for field_name in WORKER_DONE_CAPSULE_DECLARED_FIELDS
+    }
+    for field_name, label in DECLARED_DIGEST_LABELS:
+        items = declared_values.get(field_name, [])
+        if not items:
+            continue
+        current_len = char_len("\n".join(digest_parts)) + 1
+        header = f"- {label} ({len(items)}건):"
+        lines, _ = _format_section_with_budget(
+            header,
+            [f"  * {truncate(item, 80)}" for item in items],
+            max_chars - current_len,
+        )
+        digest_parts.extend(lines or [f"- {label} ({len(items)}건): (생략)"])
+
     # 4) Scope excess (우선순위 3: 스코프 초과 요약)
     scope_str = (
         f"- Scope excess: write {len(write_excess)}개{write_scope_info}, "
@@ -514,6 +560,7 @@ def summarize_worker_report(
         "verification_details": verif_details,
         "unverified_commands": unverified_cmds,
         "blocking_issues_count": len(blocking_items),
+        **declared_values,
         "violations": violations,
         "violations_count": len(violations),
         "digest": digest,
@@ -610,6 +657,16 @@ def summarize_worker_reports(
     else:
         digest_parts.append("- Violations: 0건 (전체 보고 계약 준수)")
 
+    declared_values = {
+        field_name: [item for s in summaries for item in s.get(field_name, [])]
+        for field_name in WORKER_DONE_CAPSULE_DECLARED_FIELDS
+    }
+    for field_name, label in DECLARED_DIGEST_LABELS:
+        items = declared_values.get(field_name, [])
+        if items:
+            digest_parts.append(f"- {label} ({len(items)}건):")
+            digest_parts.extend(f"  * {truncate(item, 80)}" for item in items[:5])
+
     raw_digest = "\n".join(digest_parts)
     digest = truncate(raw_digest, max_chars)
 
@@ -631,6 +688,7 @@ def summarize_worker_reports(
         "verification_details": all_verification_details,
         "unverified_commands": union_unverified,
         "blocking_issues_count": all_blocking_issues_count,
+        **declared_values,
         "violations": combined_violations,
         "violations_count": len(combined_violations),
         "digest": digest,
