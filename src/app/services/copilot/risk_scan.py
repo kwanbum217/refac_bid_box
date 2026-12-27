@@ -29,7 +29,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v5"
+RULE_VERSION = "v6"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -1064,6 +1064,18 @@ def _without_budget_confirmation(sentence: str) -> str:
     return " ".join(kept)
 
 
+# 계약에서 이미 정한 업무를 하느라 업체가 초과근무를 해도 비용을 더 청구할 수 없다는
+# 문구는 과업을 바꾸지 않으므로 표시하지 않습니다(2026-12-27 사용자 결정). 발주 쪽이
+# 초과근무나 추가 업무를 시키는 문구는 그대로 둡니다. 문단이 줄 중간에서 끊긴 공고는
+# "초과근무를 할 경우"부터 시작하므로 문장 첫머리만 함께 봅니다.
+_AGREED_WORK_OVERTIME = re.compile(
+    r"(?:정한\s*(?:도급\s*범위(?:의|내의?)?\s*)?업무\s*(?:의\s*)?수행을\s*위하여\s*|^\W*)"
+    r"초과\s*근무를\s*할\s*경우(?:에는|에도|에)?"
+    r"(?:(?!지시|요구|요청|추가\s*(?:업무|과업|작업))[^.]){0,60}?"
+    r"비용[^.]{0,10}?청구할\s*수\s*없(?:다|음|으며|고|습니다)?"
+)
+
+
 def _is_excluded_change(sentence: str) -> bool:
     plain = _QUOTE_MARKS.sub("", sentence)
     if _DOCUMENT_REQUEST.search(plain) and not re.search(
@@ -1271,6 +1283,10 @@ def _blind_unilateral_change(
             is None
         ):
             return None
+    rest = _AGREED_WORK_OVERTIME.sub(" ", _QUOTE_MARKS.sub("", sentence))
+    if rest != _QUOTE_MARKS.sub("", sentence):
+        found = _blind_unilateral_change(rest, unit, contract_kind, contract_scope, baselines)
+        return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
     remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
     found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
     if found is not None:

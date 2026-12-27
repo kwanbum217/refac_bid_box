@@ -69,14 +69,16 @@ def test_probe_that_gives_up_does_not_cancel_the_others(monkeypatch):
 
 
 def test_stuck_check_is_reported_without_waiting_again(monkeypatch):
-    monkeypatch.setattr(health, "CHECK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(health, "CHECK_TIMEOUT_SECONDS", 0.5)
     release = threading.Event()
 
     def check() -> None:
-        release.wait(2)
+        release.wait(5)
 
     async def scenario():
         _, first = await health._run_check("stuck", check)
+        # Windows 시계는 약 16ms 단위라 제한 시간 직후에는 아직 지나지 않은 것으로 읽힐 수 있습니다.
+        await asyncio.sleep(0.1)
         started = time.perf_counter()
         _, second = await health._run_check("stuck", check)
         return first, second, time.perf_counter() - started
@@ -88,4 +90,4 @@ def test_stuck_check_is_reported_without_waiting_again(monkeypatch):
 
     assert not first["ok"]
     assert not second["ok"]
-    assert waited < 0.04
+    assert waited < 0.4
