@@ -29,7 +29,7 @@ from src.app.services.attachments.extract import TextUnit
 from src.app.services.judge.types import Finding as JudgeFinding
 from src.app.services.judge.types import Verdict as JudgeVerdict
 
-RULE_VERSION = "v5"
+RULE_VERSION = "v6"
 METHOD = "rule"
 
 DELAY_PENALTY = "delay_penalty"
@@ -1064,6 +1064,25 @@ def _without_budget_confirmation(sentence: str) -> str:
     return " ".join(kept)
 
 
+# 계약에서 이미 정한 업무를 하느라 업체가 초과근무를 해도 비용을 더 청구할 수 없다는
+# 문구는 과업을 바꾸지 않으므로 표시하지 않습니다(2026-12-27 사용자 결정). 문장 전체가
+# 이 문구일 때만 빼고, 다른 말이 섞이면 기존 판정에 맡깁니다. 문단이 줄 중간에서 끊긴
+# 공고는 "초과근무를 할 경우"부터 시작합니다.
+_AGREED_WORK_OVERTIME = re.compile(
+    r"[\s\-*※○❍ㅇ·•]*(?:(?:[가-힣]|\d{1,2})[.)]\s*|\(\d{1,2}\)\s*|[①-⑳]\s*)?(?:(?:단|다만)\s*,?\s*)?"
+    r"(?:(?:(?:계약\s*상대자|(?:용역|경비|도급)\s*업체|수급인|수급자|을)\s*(?:이|가|은|는)\s*)?"
+    r"(?:본\s*)?(?:계약서|시방서|과업\s*(?:지시|내용|설명)서)에서\s*"
+    r"정한\s*(?:도급\s*범위(?:의|내의?)?\s*)?업무\s*(?:의\s*)?수행을\s*위하여\s*)?"
+    r"초과\s*근무를\s*할\s*경우(?:에는|에도|에)?\s*,?\s*"
+    r"(?:(?:발주\s*(?:기관|처|자)|수요\s*기관|갑)에게?\s*)?(?:어떠한\s*명목으로도\s*)?"
+    r"(?:추가\s*)?비용을?\s*(?:추가로\s*)?청구할\s*수\s*없(?:다|음|습니다)[\s.]*"
+)
+
+
+def _is_agreed_work_overtime(sentence: str) -> bool:
+    return bool(_AGREED_WORK_OVERTIME.fullmatch(_QUOTE_MARKS.sub("", sentence)))
+
+
 def _is_excluded_change(sentence: str) -> bool:
     plain = _QUOTE_MARKS.sub("", sentence)
     if _DOCUMENT_REQUEST.search(plain) and not re.search(
@@ -1271,6 +1290,8 @@ def _blind_unilateral_change(
             is None
         ):
             return None
+    if _is_agreed_work_overtime(sentence):
+        return None
     remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
     found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
     if found is not None:
