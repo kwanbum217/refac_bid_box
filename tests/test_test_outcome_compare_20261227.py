@@ -272,6 +272,7 @@ def test_only_main_push_is_enforced(environ: dict, enforced: bool) -> None:
 def test_ci_workflow_runs_comparison_with_narrow_permissions() -> None:
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     job = text.split("  cross-platform-test-verify:\n", 1)[1]
+    assert "test_outcome_compare.py ci" in job
     assert job.index("ci_shard_tests.py verify") < job.index("test_outcome_compare.py ci")
     assert "actions: read\n      contents: read\n" in job
     assert "fetch-depth: 0" in job
