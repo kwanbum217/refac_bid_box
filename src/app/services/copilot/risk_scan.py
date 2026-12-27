@@ -1076,6 +1076,17 @@ _AGREED_WORK_OVERTIME = re.compile(
 )
 
 
+_OTHER_WORK_CHANGE = re.compile(
+    _CHANGE + r"|지시|요구|요청|증원|감원|증가|감소|바꾸|바꿀|늘리|늘릴|줄이|줄일"
+)
+
+
+def _is_agreed_work_overtime(sentence: str) -> bool:
+    """초과근무 문구를 뺀 나머지에 변경이나 지시가 남으면 기존 판정에 맡깁니다."""
+    rest, count = _AGREED_WORK_OVERTIME.subn(" ", _QUOTE_MARKS.sub("", sentence))
+    return count > 0 and not _OTHER_WORK_CHANGE.search(rest)
+
+
 def _is_excluded_change(sentence: str) -> bool:
     plain = _QUOTE_MARKS.sub("", sentence)
     if _DOCUMENT_REQUEST.search(plain) and not re.search(
@@ -1283,10 +1294,8 @@ def _blind_unilateral_change(
             is None
         ):
             return None
-    rest = _AGREED_WORK_OVERTIME.sub(" ", _QUOTE_MARKS.sub("", sentence))
-    if rest != _QUOTE_MARKS.sub("", sentence):
-        found = _blind_unilateral_change(rest, unit, contract_kind, contract_scope, baselines)
-        return None if found is None else replace(found, quote=sentence[:MAX_QUOTE_LENGTH])
+    if _is_agreed_work_overtime(sentence):
+        return None
     remainder = _SELF_CHANGE_BAN.sub(" ", sentence)
     found = _extended_unilateral_change(remainder, unit, contract_kind, contract_scope, baselines)
     if found is not None:
