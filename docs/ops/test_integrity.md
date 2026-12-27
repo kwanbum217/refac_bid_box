@@ -5,8 +5,8 @@
 본 문서는 refac_bid_box 프로젝트에서 **기존 시험(test) 코드의 무결성을 보호**하기 위한 기계적 검사 체계를 설명합니다.
 
 - **pre-commit 훅**: `scripts/orca_scope_guard.py` 가 staged diff 를 실시간 검사
-- **CI 검사**: `scripts/test_integrity_check.py --base <ref>` 가 브랜치 전체 diff 를 검사
-- **셸 편집으로 pre-commit 훅을 우회해도 CI 단계에서 잡습니다.**
+- **수동 검사**: `scripts/test_integrity_check.py --base <ref>` 가 브랜치 전체 diff 를 검사
+- **이 검사는 CI 에 연결되어 있지 않습니다(2026-12-27 확인).** `git commit --no-verify` 로 훅을 건너뛰면 자동으로 막지 못합니다. 연결 작업은 보류 중이며 이유는 `docs/handoff/handoff_20261227_close.md` 2.3 절에 있습니다.
 
 ---
 
@@ -74,7 +74,7 @@ tests_modifiable:
 - `.orca/` gitignore 강제 추가 검사는 병합 예외 파일에도 그대로 적용합니다.
 - 병합이 아닌 일반 커밋에서는 규칙 7 이 적용되지 않아 기존 동작과 같습니다.
 
-### 2. CI 검사 (수동/파이프라인)
+### 2. 브랜치 전체 검사 (수동)
 
 ```bash
 # main 브랜치 대비 변경 사항 검사
@@ -104,14 +104,14 @@ python3 scripts/test_integrity_check.py --base main --capsule .orca/capsules/tas
 
 ## 우회 시도와 대응
 
-| 우회 시도 | pre-commit 훅 | CI 검사 |
+| 우회 시도 | pre-commit 훅 | 수동 검사를 실행한 경우 |
 |-----------|---------------|---------|
 | `git commit --no-verify` | 우회 가능 | **차단** |
 | `git add -f` 로 강제 추가 | **차단** (`.orca/` gitignored) | **차단** |
 | 셸에서 직접 파일 편집 후 커밋 | **차단** (staged diff 검사) | **차단** (전체 diff 검사) |
 | `tests_modifiable` 조작 | Capsule 파싱 검증으로 차단 | 동일 |
 
-**결론**: pre-commit 훅을 우회해도 `git push` 시 CI(`test_integrity_check.py`)가 최종 방어선 역할을 합니다.
+**결론**: 훅을 우회한 커밋은 수동 검사를 실행해야 드러납니다. CI 는 이 검사를 실행하지 않습니다.
 
 ---
 
@@ -175,7 +175,7 @@ tests/test_example.py: 시험 함수 'test_edge_case' 삭제 감지
 | 파일 | 역할 |
 |------|------|
 | `scripts/orca_scope_guard.py` | Pre-commit 훅 (staged diff 검사) |
-| `scripts/test_integrity_check.py` | CI 검사 (base...HEAD diff 검사) |
+| `scripts/test_integrity_check.py` | 수동 검사 (base...HEAD diff 검사, CI 미연결) |
 | `tests/test_orca_scope_guard_ignored_20261218.py` | Scope guard 시험 |
 | `tests/test_test_integrity_20261219.py` | Test integrity 시험 |
 
