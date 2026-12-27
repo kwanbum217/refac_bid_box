@@ -1988,6 +1988,28 @@ def validate_builder_intent(intent: dict[str, Any]) -> list[str]:
 _NONE_DECLARATION_RE = re.compile(r"^none\b\s*(?P<rest>.*)$", re.IGNORECASE | re.DOTALL)
 
 
+_CONTENTLESS_REPORT_TEXTS = frozenset(
+    {
+        "없음",
+        "없다",
+        "해당없음",
+        "해당사항없음",
+        "사유",
+        "이유",
+        "reason",
+    }
+)
+
+
+def _is_contentless_report_text(value: str) -> bool:
+    """자리표시이거나 양식 문구·"해당 없음"처럼 내용이 없는 값인지 봅니다."""
+    remainder = value
+    while (stripped := re.sub(r"<[^<>]*>", "", remainder)) != remainder:
+        remainder = stripped
+    key = re.sub(r"[\W_]+", "", remainder).lower()
+    return not key or key in _CONTENTLESS_REPORT_TEXTS or _is_placeholder_text(value)
+
+
 def _intent_items(intent: dict[str, Any], field: str) -> list[str]:
     """Intent 목록 칸을 문자열 목록으로 읽습니다. 접은 문단(`>`)은 한 항목입니다."""
     raw = intent.get(field) or []
@@ -2006,11 +2028,16 @@ def _report_contract_item_problem(item: str, *, allow_none: bool) -> str:
         if not allow_none:
             return "none 선언은 쓸 수 없습니다"
         rest = match.group("rest").rstrip(" .")
-        if not (rest.startswith("(") and rest.endswith(")")) or _is_placeholder_text(rest[1:-1]):
-            return "none(<이유>) 의 이유가 비어 있습니다"
+        if not (rest.startswith("(") and rest.endswith(")")) or _is_contentless_report_text(
+            rest[1:-1]
+        ):
+            return "none(<이유>) 의 이유가 비어 있습니다. none(<이유>) 에 실제 이유를 적으십시오"
         return ""
-    if _is_placeholder_text(text):
-        return "비어 있거나 뜻 없는 자리표시 문장입니다"
+    if _is_contentless_report_text(text):
+        problem = "비어 있거나 뜻 없는 자리표시 문장입니다"
+        if allow_none:
+            problem += ". 해당이 없으면 none(<이유>) 에 실제 이유를 적으십시오"
+        return problem
     return ""
 
 

@@ -72,6 +72,59 @@ def test_none_is_not_an_acceptance_criterion(tmp_path):
     assert code == 2
 
 
+CONTENTLESS = (
+    "<이유>",
+    "<reason>",
+    "<이유> <항목>",
+    "`<이유>`.",
+    "없음",
+    "없음.",
+    "해당 없음",
+    "해당없음",
+    "해당  없음!",
+    "해당 사항 없음",
+    '"해당 없음"',
+    "'없음'。",
+    "사유",
+    "이유:",
+    "REASON",
+)
+
+
+@pytest.mark.parametrize("template", ["{}", "none({})", "None ( {} )."])
+@pytest.mark.parametrize("word", CONTENTLESS)
+def test_contentless_counterexample_values_are_rejected(tmp_path, capsys, word, template):
+    value = template.format(word)
+    code, out = _expand(tmp_path, f"{ACCEPTANCE}counterexamples:\n  - {value}\n")
+    assert code == 2
+    assert "none(<이유>) 에 실제 이유를 적" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("word", ["<합격 기준>", "해당 없음", "사유"])
+def test_contentless_acceptance_and_design_values_are_rejected(tmp_path, word):
+    code, _ = _expand(tmp_path, f"acceptance:\n  - {word}\n{COUNTER}")
+    assert code == 2
+    body = f"risk: high\n{ACCEPTANCE}{COUNTER}design_decisions:\n  - none({word})\n"
+    code, _ = _expand(tmp_path, body)
+    assert code == 2
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "승인 기록이 없는 병합은 통과하면 안 된다",
+        "none(문서만 고쳐 동작 변화가 없음)",
+        "해당 없음 표시가 사라지면 안 된다",
+        "<br> 태그가 본문에서 지워지면 안 된다",
+        "none(이유 칸은 바꾸지 않는다)",
+    ],
+)
+def test_meaningful_sentences_with_none_words_are_accepted(tmp_path, value):
+    code, _ = _expand(tmp_path, f"{ACCEPTANCE}counterexamples:\n  - {value}\n")
+    assert code == 0
+
+
 @pytest.mark.parametrize("folder", [".orca/intents", "fixtures"])
 def test_values_are_carried_into_capsule(tmp_path, folder):
     long_case = "경계 사례 " + "가" * 700 + " 끝표시"
