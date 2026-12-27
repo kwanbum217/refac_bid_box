@@ -119,6 +119,12 @@ repos:
         pass_filenames: false
         stages: [prepare-commit-msg]
 
+      - id: premerge-tests-modified-trailer
+        name: Pre-merge Tests-Modified Trailer
+        entry: python3 scripts/premerge_tests_modified_trailer.py
+        language: system
+        stages: [prepare-commit-msg]
+
       - id: premerge-judge-promotion-gate
         name: Pre-merge Judge Promotion Evidence Gate
         entry: python3 scripts/premerge_judge_promotion_gate.py

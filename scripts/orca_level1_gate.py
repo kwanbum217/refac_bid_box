@@ -39,6 +39,7 @@ try:
     from scripts.orca_forbidden_artifacts import FORBIDDEN_PACKAGE_MANAGER_ARTIFACTS
     from scripts.orca_process_tree import run_process_tree
     from scripts.summarize_worker_done import summarize_worker_report
+    from scripts.test_integrity_check import get_capsule_tests_modifiable
     from scripts.validate_commit_message import validate_commit_subject
     from scripts.validate_review_report import evaluate, parse_checklist
 except ModuleNotFoundError:
@@ -60,6 +61,7 @@ except ModuleNotFoundError:
     from scripts.orca_forbidden_artifacts import FORBIDDEN_PACKAGE_MANAGER_ARTIFACTS
     from scripts.orca_process_tree import run_process_tree
     from scripts.summarize_worker_done import summarize_worker_report
+    from scripts.test_integrity_check import get_capsule_tests_modifiable
     from scripts.validate_commit_message import validate_commit_subject
     from scripts.validate_review_report import evaluate, parse_checklist
 
@@ -3261,6 +3263,9 @@ def record_strict_evidence(
         "branch": branch,
         "base": base,
         "capsule": str(capsule) if capsule is not None else None,
+        "tests_modifiable": (
+            get_capsule_tests_modifiable(capsule, repo) if capsule is not None else []
+        ),
         "strict": True,
         "verdict": "pass",
         "recorded_at": datetime.datetime.now(UTC_TZ).isoformat(),

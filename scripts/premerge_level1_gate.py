@@ -159,6 +159,84 @@ def load_evidence(evidence_path: Path) -> tuple[dict[str, Any] | None, list[str]
     return data, []
 
 
+def load_commit_evidence(
+    merge_sha: str,
+    evidence_path: Path | None = None,
+    runner: Runner = run_process,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """병합 대상 커밋에 묶인 Level 1 strict 통과 증거를 읽고 검증합니다."""
+    # 5. 증거 경로 해소 및 로드
+    #    커밋별 증거가 있으면 그것만 검사합니다(fail-closed). 없을 때만 기존 단일 파일로 내려갑니다.
+    resolved_path = resolve_evidence_path(evidence_path, runner=runner)
+    commit_path = resolve_commit_evidence_path(resolved_path, merge_sha)
+    if commit_path.exists():
+        resolved_path = commit_path
+    evidence, errors = load_evidence(resolved_path)
+    if errors:
+        return None, ["Level 1 strict 게이트 검증 실패:\n" + "\n".join(errors)]
+
+    if evidence is None:
+        return None, ["Level 1 strict 증거가 없습니다."]
+
+    # 6. 증거 스키마 검증
+    if evidence.get("schema") != EVIDENCE_SCHEMA:
+        return None, [
+            (
+                f"Level 1 strict 증거의 schema 가 '{EVIDENCE_SCHEMA}' 가 아닙니다 "
+                f"(schema: {evidence.get('schema')!r}).\n" + record_hint()
+            )
+        ]
+
+    # 7. 증거 필드 검증: strict == true
+    if evidence.get("strict") is not True:
+        return None, [
+            (
+                f"Level 1 strict 증거의 strict 속성이 true 가 아닙니다 (strict: {evidence.get('strict')!r}).\n"
+                + record_hint()
+            )
+        ]
+
+    # 8. 증거 필드 검증: verdict == "pass"
+    if evidence.get("verdict") != "pass":
+        return None, [
+            (
+                f"Level 1 strict 증거의 판정이 pass 가 아닙니다 (verdict: {evidence.get('verdict')!r}).\n"
+                + record_hint()
+            )
+        ]
+
+    # 9. 증거 필드 검증: commit 일치 여부
+    ev_commit = str(evidence.get("commit", "")).strip()
+    if not ev_commit:
+        return None, [
+            (
+                "Level 1 strict 증거에 커밋 해시(commit)가 누락되었거나 비어 있습니다.\n"
+                + record_hint()
+            )
+        ]
+
+    ev_commit_proc = runner(["git", "rev-parse", "--verify", f"{ev_commit}^{{commit}}"])
+    if ev_commit_proc.returncode != 0 or not ev_commit_proc.stdout.strip():
+        if ev_commit != merge_sha:
+            return None, [
+                (
+                    f"Level 1 strict 증거의 커밋({ev_commit})이 "
+                    f"병합 대상 커밋({merge_sha})과 일치하지 않습니다.\n" + record_hint()
+                )
+            ]
+    else:
+        resolved_ev_commit = ev_commit_proc.stdout.strip()
+        if resolved_ev_commit != merge_sha:
+            return None, [
+                (
+                    f"Level 1 strict 증거의 커밋({resolved_ev_commit})이 "
+                    f"병합 대상 커밋({merge_sha})과 일치하지 않습니다.\n" + record_hint()
+                )
+            ]
+
+    return evidence, []
+
+
 def verify_premerge_gate(
     *,
     target_branch: str = "main",
@@ -211,62 +289,9 @@ def verify_premerge_gate(
             )
         merge_sha = sha_proc.stdout.strip()
 
-    # 5. 증거 경로 해소 및 로드
-    #    커밋별 증거가 있으면 그것만 검사합니다(fail-closed). 없을 때만 기존 단일 파일로 내려갑니다.
-    resolved_path = resolve_evidence_path(evidence_path, runner=runner)
-    commit_path = resolve_commit_evidence_path(resolved_path, merge_sha)
-    if commit_path.exists():
-        resolved_path = commit_path
-    evidence, errors = load_evidence(resolved_path)
+    _, errors = load_commit_evidence(merge_sha, evidence_path, runner=runner)
     if errors:
-        return 1, "Level 1 strict 게이트 검증 실패:\n" + "\n".join(errors)
-
-    if evidence is None:
-        return 1, "Level 1 strict 증거가 없습니다."
-
-    # 6. 증거 스키마 검증
-    if evidence.get("schema") != EVIDENCE_SCHEMA:
-        return 1, (
-            f"Level 1 strict 증거의 schema 가 '{EVIDENCE_SCHEMA}' 가 아닙니다 "
-            f"(schema: {evidence.get('schema')!r}).\n" + record_hint()
-        )
-
-    # 7. 증거 필드 검증: strict == true
-    if evidence.get("strict") is not True:
-        return 1, (
-            f"Level 1 strict 증거의 strict 속성이 true 가 아닙니다 (strict: {evidence.get('strict')!r}).\n"
-            + record_hint()
-        )
-
-    # 8. 증거 필드 검증: verdict == "pass"
-    if evidence.get("verdict") != "pass":
-        return 1, (
-            f"Level 1 strict 증거의 판정이 pass 가 아닙니다 (verdict: {evidence.get('verdict')!r}).\n"
-            + record_hint()
-        )
-
-    # 9. 증거 필드 검증: commit 일치 여부
-    ev_commit = str(evidence.get("commit", "")).strip()
-    if not ev_commit:
-        return 1, (
-            "Level 1 strict 증거에 커밋 해시(commit)가 누락되었거나 비어 있습니다.\n"
-            + record_hint()
-        )
-
-    ev_commit_proc = runner(["git", "rev-parse", "--verify", f"{ev_commit}^{{commit}}"])
-    if ev_commit_proc.returncode != 0 or not ev_commit_proc.stdout.strip():
-        if ev_commit != merge_sha:
-            return 1, (
-                f"Level 1 strict 증거의 커밋({ev_commit})이 "
-                f"병합 대상 커밋({merge_sha})과 일치하지 않습니다.\n" + record_hint()
-            )
-    else:
-        resolved_ev_commit = ev_commit_proc.stdout.strip()
-        if resolved_ev_commit != merge_sha:
-            return 1, (
-                f"Level 1 strict 증거의 커밋({resolved_ev_commit})이 "
-                f"병합 대상 커밋({merge_sha})과 일치하지 않습니다.\n" + record_hint()
-            )
+        return 1, errors[0]
 
     return 0, f"[premerge-level1] Level 1 strict 증거 검증 통과 (commit: {merge_sha[:8]})"
 
