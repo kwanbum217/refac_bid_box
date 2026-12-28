@@ -316,10 +316,19 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   파일은 읽지 않습니다. 관련 파일이 추적되지 않았거나 `.env` 계열 이름이거나 심볼릭
   링크이면 입력 오류로 거부합니다. 프롬프트는 작업 폴더 밖 파일과 환경 변수를 읽지
   않는다고 명시합니다.
+- 다음 ADR 번호는 실행기가 `docs/adr/` 의 네 자리 번호 파일 중 가장 큰 번호에 1 을 더해
+  정하고(채택되지 않은 ADR 번호도 셈), 요청문에 그 번호와 `docs/adr/0000-template.md`
+  양식 내용을 넣습니다. 응답 제목 줄의 번호가 자리표시(`ADR-XXXX` 등)이거나 다르면
+  실행기가 정한 번호로 제목 줄만 바꿔 받습니다. 본문에 나오는 다른 ADR 번호는 바꾸지
+  않습니다.
 - 출력은 `docs/adr/0000-template.md` 형식의 `**상태**: 제안` ADR 초안이며 `--out` 으로
   받은 경로에 씁니다. 자동으로 채택하거나 ADR 색인을 고치거나 커밋하지 않습니다.
   기존 채택 ADR 이나 설계 원칙과 충돌한다고 판정하면 결과를 출력하고 종료 코드 30 을
   돌려줍니다.
+- ADR 제목 줄이 없거나 상태가 제안이 아니거나 1~9 절이 빠진 답은 지금처럼 오류로
+  거부합니다. 형식 검사에 실패한 받은 답은 `--out` 이름 뒤에 `.rejected.md` 를 붙인
+  파일에 첫 줄에 판정이 아님을 밝혀 남기고 그 경로와 이유를 출력합니다. 이미 같은
+  파일이 있으면 덮어쓰지 않으며 종료 코드는 오류인 2 그대로입니다.
 - 호출 뒤 원장에 `role`, `task_id`, `field`, `model`, `effort`, `tokens`, `start`, `end`,
   `duration_seconds`, `attempt`, `verdict`, `block_count`, `recommendation_count` 를
   자동으로 남깁니다. `start`·`end`·`tokens` 는 이번 실행이 만든 새 세션 기록 파일에서만
