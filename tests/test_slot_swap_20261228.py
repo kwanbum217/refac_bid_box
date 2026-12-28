@@ -843,7 +843,10 @@ def test_published_stage_with_pointer_at_previous_finishes_rollback(
     record = _record(env)
     assert record["stage"] == "rolled_back"
     assert active_generation_id(env.slot) == "A"
-    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+    if operation == "resume":
+        assert env.infos["B"]["content_checksum"] not in record["rolled_back_checksums"]
+    else:
+        assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
     assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
 
 
@@ -1053,18 +1056,26 @@ class _Handle:
         self._probe = probe
 
     def write(self, data: str) -> int:
-        self._probe.point("write")
-        return self._handle.write(data)
+        self._probe.point("write_before")
+        written = self._handle.write(data)
+        self._probe.point("write_after")
+        return written
 
     def flush(self) -> None:
-        self._probe.point("flush")
-        return self._handle.flush()
+        self._probe.point("flush_before")
+        self._handle.flush()
+        self._probe.point("flush_after")
 
     def __enter__(self) -> _Handle:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
-        return self._handle.__exit__(exc_type, exc, tb)
+        if exc_type is None:
+            self._probe.point("close_before")
+        result = self._handle.__exit__(exc_type, exc, tb)
+        if exc_type is None:
+            self._probe.point("close_after")
+        return result
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._handle, name)
@@ -1077,28 +1088,35 @@ def _install_probe(monkeypatch: pytest.MonkeyPatch, probe: Probe) -> None:
     orig_replace = os.replace
     orig_publish = slot_swap.publish_live
     orig_verify = slot_swap.verify_generation
+    orig_active = slot_swap.active_generation_id
+    orig_pointer_path = slot_swap.live_pointer_write_path
+    orig_written = slot_swap._written_pointer_name
 
     def patched_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         mode = str(args[0] if args else kwargs.get("mode", "r"))
-        name = self.name
         handle = orig_open(self, *args, **kwargs)
-        if probe.active and "w" in mode and name.endswith(".tmp") and not name.startswith(".LIVE_"):
-            probe.point("temp_open")
+        if probe.active and any(flag in mode for flag in "wax+"):
+            try:
+                probe.point("file_open")
+            except BaseException:
+                handle.close()
+                raise
             return _Handle(handle, probe)
         return handle
 
     def patched_fsync(fd: int) -> None:
         if probe.active:
-            probe.point("fsync")
+            probe.point("fsync_before")
         orig_fsync(fd)
+        if probe.active:
+            probe.point("fsync_after")
 
     def patched_replace(src: Any, dst: Any) -> None:
-        if probe.active and Path(dst).name == RECORD_NAME:
+        if probe.active:
             probe.point("replace_before")
-            orig_replace(src, dst)
-            probe.point("replace_after")
-            return
         orig_replace(src, dst)
+        if probe.active:
+            probe.point("replace_after")
 
     def patched_publish(slot: Any, generation: str) -> None:
         if probe.active:
@@ -1112,15 +1130,38 @@ def _install_probe(monkeypatch: pytest.MonkeyPatch, probe: Probe) -> None:
             probe.point("verify")
         return orig_verify(*args, **kwargs)
 
+    def patched_active(slot: Any) -> str:
+        if probe.active:
+            probe.point("active_generation_id")
+        return orig_active(slot)
+
+    def patched_pointer_path(slot: Any) -> Any:
+        if probe.active:
+            probe.point("live_pointer_write_path")
+        return orig_pointer_path(slot)
+
+    def patched_written(slot: Any) -> str:
+        if probe.active:
+            probe.point("written_pointer")
+        return orig_written(slot)
+
     monkeypatch.setattr(Path, "open", patched_open)
     monkeypatch.setattr(slot_swap.os, "fsync", patched_fsync)
     monkeypatch.setattr(slot_swap.os, "replace", patched_replace)
     monkeypatch.setattr(slot_swap, "publish_live", patched_publish)
     monkeypatch.setattr(slot_swap, "verify_generation", patched_verify)
+    monkeypatch.setattr(slot_swap, "active_generation_id", patched_active)
+    monkeypatch.setattr(slot_swap, "live_pointer_write_path", patched_pointer_path)
+    monkeypatch.setattr(slot_swap, "_written_pointer_name", patched_written)
 
 
 def _swap_with_probe(
-    env: SimpleNamespace, recorder: Recorder, probe: Probe, *, fail_load: bool = False
+    env: SimpleNamespace,
+    recorder: Recorder,
+    probe: Probe,
+    *,
+    fail_load: bool = False,
+    corrupt_candidate: bool = False,
 ) -> dict[str, Any]:
     slot_swap = _ss()
 
@@ -1130,6 +1171,9 @@ def _swap_with_probe(
         current = active_generation_id(slot)
         if fail_load and current == "B":
             return "A"
+        if corrupt_candidate and current == "B":
+            with suppress(OSError):
+                (slot / "generations" / "B" / "metadata.json").unlink()
         return current
 
     def audit(event: dict[str, Any]) -> None:
@@ -1221,11 +1265,24 @@ def test_crash_at_every_interruption_point_success_scenario(tmp_path, monkeypatc
         with pytest.raises(_Crash):
             _swap_with_probe(env, rec, probe)
         probe.active = False
+        before = _record(env)["stage"]
         _resume_with_probe(env, rec, probe)
-        first = (_record(env)["stage"], active_generation_id(env.slot), rec.call_count)
+        first = (
+            _record(env)["stage"],
+            active_generation_id(env.slot),
+            rec.call_count,
+            (env.slot / RECORD_NAME).read_text(encoding="utf-8"),
+        )
         _resume_with_probe(env, rec, probe)
-        second = (_record(env)["stage"], active_generation_id(env.slot), rec.call_count)
+        second = (
+            _record(env)["stage"],
+            active_generation_id(env.slot),
+            rec.call_count,
+            (env.slot / RECORD_NAME).read_text(encoding="utf-8"),
+        )
         assert first == second
+        if before != "promoted":
+            assert _record(env)["stage"] != "promoted"
         _assert_terminal_consistent(env, rec, {"promoted", "aborted", "rolled_back", "idle"})
         if rec.duplicate_calls > 0:
             saw_duplicate = True
@@ -1250,11 +1307,24 @@ def test_crash_at_every_interruption_point_rollback_scenario(tmp_path, monkeypat
         with pytest.raises(_Crash):
             _swap_with_probe(env, rec, probe, fail_load=True)
         probe.active = False
+        before = _record(env)["stage"]
         result = _resume_with_probe(env, rec, probe, fail_load=True)
-        first = (_record(env)["stage"], active_generation_id(env.slot), rec.call_count)
+        first = (
+            _record(env)["stage"],
+            active_generation_id(env.slot),
+            rec.call_count,
+            (env.slot / RECORD_NAME).read_text(encoding="utf-8"),
+        )
         _resume_with_probe(env, rec, probe, fail_load=True)
-        second = (_record(env)["stage"], active_generation_id(env.slot), rec.call_count)
+        second = (
+            _record(env)["stage"],
+            active_generation_id(env.slot),
+            rec.call_count,
+            (env.slot / RECORD_NAME).read_text(encoding="utf-8"),
+        )
         assert first == second
+        if before != "promoted":
+            assert _record(env)["stage"] != "promoted"
         assert result["stage"] in {"aborted", "rolled_back", "idle"}
         assert active_generation_id(env.slot) == "A"
         _assert_terminal_consistent(env, rec, {"aborted", "rolled_back", "idle"})
@@ -1720,3 +1790,438 @@ def test_crash_with_audit_outage_after_start_manual_rollback_scenario(tmp_path, 
         assert _record(env)["audit_pending"] == []
         _assert_terminal_consistent(env, rec, {"promoted", "rolled_back"})
         _assert_audit_order(rec)
+
+
+def _snapshot(env: SimpleNamespace, rec: Recorder) -> tuple[Any, ...]:
+    return (
+        _record(env)["stage"],
+        active_generation_id(env.slot),
+        rec.call_count,
+        (env.slot / RECORD_NAME).read_text(encoding="utf-8"),
+    )
+
+
+def _resume_with_failing_load(env: SimpleNamespace, rec: Recorder) -> str:
+    slot_swap = _ss()
+
+    def failing_load(slot: Path, model_name: str) -> str:
+        del slot, model_name
+        raise RuntimeError("load unavailable")
+
+    with suppress(slot_swap.RollbackFailedError):
+        slot_swap.resume_swap(
+            env.slot,
+            model_name=MODEL_NAME,
+            required_files=REQUIRED,
+            load_check=failing_load,
+            record_audit=rec,
+            clock=lambda: TS,
+        )
+    return _record(env)["stage"]
+
+
+def _interrupted_published_env(root: Path, probe: Probe) -> tuple[SimpleNamespace, Recorder]:
+    env = _setup(root)
+    rec = Recorder()
+    probe.begin(crash_label="load")
+    with pytest.raises(_Crash):
+        _swap_with_probe(env, rec, probe)
+    probe.active = False
+    assert _record(env)["stage"] == "published"
+    assert active_generation_id(env.slot) == "B"
+    return env, rec
+
+
+def _rollback_failed_env(root: Path, probe: Probe) -> tuple[SimpleNamespace, Recorder]:
+    slot_swap = _ss()
+    env = _setup(root)
+    rec = Recorder()
+    _swap(env, rec)
+    generations = env.slot / "generations"
+    backup = env.slot / "A.backup"
+    (generations / "A").rename(backup)
+    try:
+        with pytest.raises(slot_swap.RollbackFailedError):
+            _rollback(env, rec)
+    finally:
+        backup.rename(generations / "A")
+    assert _record(env)["stage"] == "rollback_failed"
+    assert active_generation_id(env.slot) == "B"
+    return env, rec
+
+
+def test_crash_at_every_interruption_point_corrupt_candidate_scenario(tmp_path, monkeypatch):
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    probe.begin()
+    result = _swap_with_probe(baseline, Recorder(), probe, corrupt_candidate=True)
+    assert result["stage"] == "rolled_back"
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder()
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _swap_with_probe(env, rec, probe, corrupt_candidate=True)
+        probe.active = False
+        before = _record(env)["stage"]
+        _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        if before != "promoted":
+            assert _record(env)["stage"] != "promoted"
+        assert active_generation_id(env.slot) == "A"
+        _assert_terminal_consistent(env, rec, {"rolled_back", "aborted", "idle"})
+
+
+def test_crash_at_every_interruption_point_resume_itself_scenario(tmp_path, monkeypatch):
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    base_env, base_rec = _interrupted_published_env(tmp_path / "baseline", probe)
+    probe.begin()
+    result = _resume_with_probe(base_env, base_rec, probe)
+    assert result["stage"] == "rolled_back"
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env, rec = _interrupted_published_env(tmp_path / f"case{index}", probe)
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _resume_with_probe(env, rec, probe)
+        probe.active = False
+        before = _record(env)["stage"]
+        _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        if before != "promoted":
+            assert _record(env)["stage"] != "promoted"
+        assert active_generation_id(env.slot) == "A"
+        _assert_terminal_consistent(env, rec, {"rolled_back", "aborted"})
+
+
+def test_crash_at_every_interruption_point_after_rollback_failure_scenario(tmp_path, monkeypatch):
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    base_env, base_rec = _rollback_failed_env(tmp_path / "baseline", probe)
+    probe.begin()
+    result = _resume_with_probe(base_env, base_rec, probe)
+    assert result["stage"] == "rolled_back"
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env, rec = _rollback_failed_env(tmp_path / f"case{index}", probe)
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _resume_with_probe(env, rec, probe)
+        probe.active = False
+        before = _record(env)["stage"]
+        _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        if before != "promoted":
+            assert _record(env)["stage"] != "promoted"
+        assert active_generation_id(env.slot) == "A"
+        _assert_terminal_consistent(env, rec, {"rolled_back"})
+
+
+def test_crash_at_every_interruption_point_resume_load_failure_then_recovery(tmp_path, monkeypatch):
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    probe.begin()
+    assert _swap_with_probe(baseline, Recorder(), probe, fail_load=True)["stage"] == ("rolled_back")
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder()
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _swap_with_probe(env, rec, probe, fail_load=True)
+        probe.active = False
+        first_stage = _resume_with_failing_load(env, rec)
+        assert first_stage in {"rolled_back", "rollback_failed", "aborted", "idle"}
+        _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        assert active_generation_id(env.slot) == "A"
+        _assert_terminal_consistent(env, rec, {"rolled_back", "aborted", "idle"})
+
+
+def test_resume_never_promotes_interrupted_swap_and_keeps_history_clean(tmp_path, monkeypatch):
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    env = _setup(tmp_path / "intent")
+    rec = Recorder()
+    probe.begin(crash_label="pointer_after")
+    with pytest.raises(_Crash):
+        _swap_with_probe(env, rec, probe)
+    probe.active = False
+    assert _record(env)["stage"] == "intent"
+    assert active_generation_id(env.slot) == "B"
+    result = _resume_with_probe(env, rec, probe)
+    assert result["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] not in _record(env)["rolled_back_checksums"]
+    env2, rec2 = _interrupted_published_env(tmp_path / "published", probe)
+    result2 = _resume_with_probe(env2, rec2, probe)
+    assert result2["stage"] == "rolled_back"
+    assert active_generation_id(env2.slot) == "A"
+    assert env2.infos["B"]["content_checksum"] not in _record(env2)["rolled_back_checksums"]
+
+
+def test_rollback_rechecks_previous_after_load_and_after_record(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path / "load")
+    rec = Recorder()
+    assert _swap(env, rec)["stage"] == "promoted"
+
+    def corrupting_load(slot: Path, model_name: str) -> str:
+        del slot, model_name
+        with suppress(OSError):
+            (env.dirs["A"] / "metadata.json").unlink()
+        return "A"
+
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env, rec, load=corrupting_load)
+    assert _record(env)["stage"] == "rollback_failed"
+
+    env2 = _setup(tmp_path / "record")
+    rec2 = Recorder()
+    assert _swap(env2, rec2)["stage"] == "promoted"
+    orig_verify = slot_swap.verify_generation
+    calls = {"n": 0}
+
+    def failing_last(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] >= 4:
+            raise slot_swap.GenerationVerificationError("late failure")
+        return orig_verify(*args, **kwargs)
+
+    monkeypatch.setattr(slot_swap, "verify_generation", failing_last)
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env2, rec2)
+    assert _record(env2)["stage"] == "rollback_failed"
+
+
+def test_generation_name_regex_and_directory_entry_match(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path / "base")
+    for bad in ("B.", " B", "B "):
+        _make_generation(env.slot, bad)
+        with pytest.raises(slot_swap.GenerationVerificationError):
+            slot_swap.verify_generation(env.slot, bad, REQUIRED)
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, "b", REQUIRED)
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, "B\n", REQUIRED)
+
+
+def test_record_rejects_generation_names_outside_pattern(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _prepare_published(env)
+    _resume(env, Recorder())
+    base = _record(env)
+    assert base["stage"] == "promoted"
+    assert base["audit_pending"] == []
+    for bad in ("B.", " B", "B ", "B\n", "한글B"):
+        record = json.loads(json.dumps(base))
+        record["candidate_generation"] = bad
+        _reseal(record)
+        _write_raw_record(env, record)
+        with pytest.raises(slot_swap.SwapRecordError):
+            _record(env)
+
+
+def test_case_only_generation_names_rejected_as_pair(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    accepted = {
+        "generation_id": "A",
+        "content_checksum": env.infos["A"]["content_checksum"],
+        "files": list(REQUIRED),
+    }
+    monkeypatch.setattr(slot_swap, "verify_generation", lambda *args, **kwargs: accepted)
+    evidence = _evidence(
+        env,
+        prev="A",
+        cand="a",
+        challenger_checksum=env.infos["A"]["content_checksum"],
+    )
+    with pytest.raises(slot_swap.EvidenceError):
+        _swap(env, Recorder(), evidence=evidence)
+    assert _record(env)["stage"] == "idle"
+
+
+def test_load_check_result_must_be_exact_str(tmp_path):
+    slot_swap = _ss()
+
+    class StrSub(str):
+        pass
+
+    env = _setup(tmp_path / "swap")
+
+    def subclass_candidate_load(slot: Path, name: str) -> str:
+        del name
+        current = active_generation_id(slot)
+        return StrSub(current) if current == "B" else current
+
+    result = _swap(env, Recorder(), load=subclass_candidate_load)
+    assert result["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in _record(env)["rolled_back_checksums"]
+    env2 = _setup(tmp_path / "rollback")
+    _swap(env2, Recorder())
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env2, Recorder(), load=lambda slot, name: StrSub("A"))
+    assert _record(env2)["stage"] == "rollback_failed"
+
+
+def test_record_rejects_audit_event_stage_and_seq_checks(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path / "chain")
+    _prepare_published(env)
+    record = _record(env)
+    assert [event["stage"] for event in record["audit_pending"]] == [
+        "published",
+        "promoted",
+    ]
+    record["audit_pending"][0]["stage"] = "promoted"
+    _reseal(record)
+    _write_raw_record(env, record)
+    with pytest.raises(slot_swap.SwapRecordError):
+        _record(env)
+
+    env2 = _setup(tmp_path / "gap")
+    _prepare_published(env2)
+    record2 = _record(env2)
+    record2["audit_seq"] = 4
+    second = record2["audit_pending"][1]
+    second["seq"] = 4
+    second["audit_key"] = f"slot-swap:{record2['slot_id']}:{record2['attempt']}:4"
+    _reseal(record2)
+    _write_raw_record(env2, record2)
+    with pytest.raises(slot_swap.SwapRecordError):
+        _record(env2)
+
+    env3 = _setup(tmp_path / "last_seq")
+    _prepare_published(env3)
+    record3 = _record(env3)
+    record3["audit_seq"] = 9
+    _reseal(record3)
+    _write_raw_record(env3, record3)
+    with pytest.raises(slot_swap.SwapRecordError):
+        _record(env3)
+
+
+def test_transition_rejects_edges_outside_single_table(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _prepare_published(env)
+    record = _record(env)
+    before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
+    ctx = slot_swap._Ctx(env.slot, MODEL_NAME, REQUIRED, _default_load, Recorder(), lambda: TS)
+    with pytest.raises(slot_swap.SwapRecordError):
+        slot_swap._transition(ctx, record, "aborted")
+    assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == before
+
+
+def test_rollback_skips_pointer_write_when_pointer_already_previous(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    env, rec = _interrupted_published_env(tmp_path / "published", probe)
+    publish_live(env.slot, "A")
+    calls: list[str] = []
+    installed_publish = slot_swap.publish_live
+
+    def counting_publish(slot: Any, generation: str) -> None:
+        calls.append(generation)
+        installed_publish(slot, generation)
+
+    monkeypatch.setattr(slot_swap, "publish_live", counting_publish)
+    result = _resume_with_probe(env, rec, probe)
+    assert result["stage"] == "rolled_back"
+    assert calls == []
+    assert active_generation_id(env.slot) == "A"
+
+    env2 = _setup(tmp_path / "rollback_failed")
+    rec2 = Recorder()
+    _swap(env2, rec2)
+
+    def failing_load(slot: Path, model_name: str) -> str:
+        del slot, model_name
+        raise RuntimeError("load failed")
+
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env2, rec2, load=failing_load)
+    assert _record(env2)["stage"] == "rollback_failed"
+    assert active_generation_id(env2.slot) == "A"
+    calls.clear()
+    result2 = _resume(env2, rec2)
+    assert result2["stage"] == "rolled_back"
+    assert calls == []
+
+
+def test_missing_signing_key_rejects_verification_initialize_and_swap(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path / "verify")
+    fresh = tmp_path / "fresh" / "slot"
+    fresh.mkdir(parents=True)
+    _make_generation(fresh, "A")
+    publish_live(fresh, "A")
+    env2 = _setup(tmp_path / "swap")
+    monkeypatch.setattr(settings, "MODEL_MANIFEST_SIGNING_KEY", "")
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, "A", REQUIRED)
+    with pytest.raises(slot_swap.SlotSwapError):
+        slot_swap.initialize_slot(fresh, required_files=REQUIRED, clock=lambda: TS)
+    assert not (fresh / RECORD_NAME).exists()
+    with pytest.raises(slot_swap.EvidenceError):
+        _swap(env2, Recorder(), evidence=_evidence(env2))
+    assert active_generation_id(env2.slot) == "A"
+
+
+def test_development_unsigned_manifest_rejected(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    slot = tmp_path / "slot"
+    slot.mkdir(parents=True)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "MODEL_MANIFEST_SIGNING_KEY", "")
+    _make_generation(slot, "A")
+    publish_live(slot, "A")
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(slot, "A", REQUIRED)
+    with pytest.raises(slot_swap.SlotSwapError):
+        slot_swap.initialize_slot(slot, required_files=REQUIRED, clock=lambda: TS)
+    assert not (slot / RECORD_NAME).exists()
+
+
+def test_serving_usability_rejects_corrupted_live_local_with_healthy_live(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _swap(env, Recorder())
+    (env.slot / "LIVE").write_text("B\n", encoding="utf-8")
+    (env.slot / "LIVE.local").write_text("Ghost\n", encoding="utf-8")
+    assert active_generation_id(env.slot) == "B"
+    assert slot_swap._written_pointer_name(env.slot) == "Ghost"
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED) == {
+        "usable": False,
+        "reason": "pointer_mismatch",
+        "generation": "B",
+    }

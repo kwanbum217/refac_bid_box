@@ -1,9 +1,6 @@
 """모델 슬롯 하나의 불변 세대 교체와 복구를 처리하는 공용 엔진입니다.
 
-감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서
-빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다.
-승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다.
-"""
+감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서 빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다. 승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다."""
 
 # ruff: noqa: SIM905
 
@@ -21,7 +18,6 @@ from src.app.core.config import settings
 from src.app.core.timeutil import utcnow
 from src.ml.model_integrity import (
     MANIFEST_FILENAME,
-    MANIFEST_REQUIRED_ENVIRONMENTS,
     SIGNATURE_FIELD,
     ModelIntegrityError,
     load_manifest,
@@ -36,20 +32,27 @@ LOCK_FILENAME = ".slot_swap.lock"
 STAGE_IDLE, STAGE_INTENT, STAGE_PUBLISHED = "idle", "intent", "published"
 STAGE_PROMOTED, STAGE_ROLLING_BACK, STAGE_ROLLED_BACK = "promoted", "rolling_back", "rolled_back"
 STAGE_ABORTED, STAGE_ROLLBACK_FAILED = "aborted", "rollback_failed"
-STAGES = frozenset(
-    "idle intent published promoted rolling_back rolled_back aborted rollback_failed".split()
-)
+# fmt: off
+STAGES = frozenset("idle intent published promoted rolling_back rolled_back aborted rollback_failed".split())
 FINAL_STAGES = frozenset(("promoted", "rolled_back", "aborted"))
 BLOCKING_STAGES = frozenset(("rolling_back", "rollback_failed"))
 SWAP_START_STAGES = frozenset(("idle", "promoted", "rolled_back", "aborted"))
 APPROVED_VERDICT = "approved"
+TRANSITIONS: dict[str, frozenset[str]] = {
+    STAGE_IDLE: frozenset((STAGE_INTENT,)),
+    STAGE_INTENT: frozenset((STAGE_ABORTED, STAGE_PUBLISHED, STAGE_ROLLING_BACK)),
+    STAGE_PUBLISHED: frozenset((STAGE_PROMOTED, STAGE_ROLLING_BACK)),
+    STAGE_PROMOTED: frozenset((STAGE_ROLLING_BACK,)),
+    STAGE_ROLLING_BACK: frozenset((STAGE_ROLLED_BACK, STAGE_ROLLBACK_FAILED)),
+    STAGE_ROLLED_BACK: frozenset((STAGE_ROLLBACK_FAILED,)),
+    STAGE_ROLLBACK_FAILED: frozenset((STAGE_ROLLING_BACK,)),
+    STAGE_ABORTED: frozenset(),
+}
+GEN_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 EVIDENCE_FIELDS = "champion_generation champion_checksum challenger_generation challenger_checksum sample_hash code_commit decided_at verdict stats_summary".split()
-RECORD_KEYS = frozenset(
-    "slot_id attempt previous_generation previous_checksum candidate_generation candidate_checksum evidence_hash stage audit_seq audit_pending usage_blocked updated_at rolled_back_checksums record_hash".split()
-)
-EVENT_KEYS = frozenset(
-    "audit_key attempt seq model_name stage previous_generation candidate_generation previous_checksum candidate_checksum evidence_hash timestamp".split()
-)
+RECORD_KEYS = frozenset("slot_id attempt previous_generation previous_checksum candidate_generation candidate_checksum evidence_hash stage audit_seq audit_pending usage_blocked updated_at rolled_back_checksums record_hash".split())
+EVENT_KEYS = frozenset("audit_key attempt seq model_name stage previous_generation candidate_generation previous_checksum candidate_checksum evidence_hash timestamp".split())
+# fmt: on
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 SLOT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 EVENT_COPY = "previous_generation candidate_generation previous_checksum candidate_checksum evidence_hash".split()
@@ -136,8 +139,7 @@ def _require_files(required_files: Sequence[str]) -> tuple[str, ...]:
     names: list[str] = []
     for name in required_files:
         bad = not isinstance(name, str) or not name or name in {".", ".."}
-        bad = bad or Path(name).name != name or "/" in name or "\\" in name
-        if bad:
+        if bad or Path(name).name != name or "/" in name or "\\" in name:
             raise SlotSwapError(f"필수 파일 이름이 올바르지 않습니다: {name!r}")
         names.append(name)
     return tuple(names)
@@ -148,9 +150,7 @@ def _is_hex64(value: object) -> bool:
 
 
 def _is_generation_name(value: object) -> bool:
-    if not isinstance(value, str) or not value or value in {".", ".."}:
-        return False
-    return Path(value).name == value and "/" not in value and "\\" not in value
+    return isinstance(value, str) and GEN_NAME_RE.fullmatch(value) is not None
 
 
 def _canonical_hash(payload: dict[str, Any]) -> str:
@@ -193,7 +193,7 @@ def _validate_record(data: object) -> dict[str, Any]:
     hist_ok = hist_ok and len(set(map(str, hist))) == len(hist)
     empty_cand = pending == [] and cand_g == "" and cand_c == "" and ev == "" and hist == []
     idle_ok = stage != STAGE_IDLE or (att == 0 and seq == 0 and empty_cand)
-    cand_ok = _is_generation_name(cand_g) and cand_g != prev_g
+    cand_ok = _is_generation_name(cand_g) and cand_g.casefold() != prev_g.casefold()
     active_ok = stage == STAGE_IDLE or (ints_ok and att > 0 and seq > 0 and cand_ok)
     active_ok = active_ok and (stage == STAGE_IDLE or (_is_hex64(cand_c) and _is_hex64(ev)))
     ub = r["usage_blocked"]
@@ -210,11 +210,18 @@ def _validate_record(data: object) -> dict[str, Any]:
     if not base_ok:
         raise SwapRecordError("교체 기록 칸이 올바르지 않습니다")
     seen: set[str] = set()
-    for event in pending:
+    for idx, event in enumerate(pending):
         _validate_event(event, record=r)
         if event["audit_key"] in seen:
             raise SwapRecordError("감사 목록에 중복 사건이 있습니다")
         seen.add(event["audit_key"])
+        if idx:
+            if event["seq"] != pending[idx - 1]["seq"] + 1:
+                raise SwapRecordError("감사 사건 번호가 이어지지 않습니다")
+            if event["stage"] not in TRANSITIONS.get(pending[idx - 1]["stage"], frozenset()):
+                raise SwapRecordError("감사 사건 단계가 전이표에 없습니다")
+    if pending and (pending[-1]["seq"], pending[-1]["stage"]) != (seq, stage):
+        raise SwapRecordError("마지막 감사 사건이 기록과 다릅니다")
     if not _is_hex64(r["record_hash"]) or r["record_hash"] != _canonical_hash(
         {k: v for k, v in r.items() if k != "record_hash"}
     ):
@@ -304,8 +311,13 @@ def verify_generation(
     required = _require_files(required_files)
     if not _is_generation_name(generation_id):
         raise GenerationVerificationError(f"세대 ID 오류: {generation_id!r}")
+    gen_root = Path(slot) / GENERATIONS_DIRNAME
     try:
-        gen_dir = resolve_artifact_path(Path(slot) / GENERATIONS_DIRNAME, generation_id)
+        if generation_id not in {entry.name for entry in gen_root.iterdir()}:
+            raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}")
+        gen_dir = resolve_artifact_path(gen_root, generation_id)
+    except OSError as exc:
+        raise GenerationVerificationError(f"세대 폴더 읽기 실패: {gen_root}: {exc}") from exc
     except ModelIntegrityError as exc:
         raise GenerationVerificationError(str(exc)) from exc
     if not gen_dir.is_dir():
@@ -317,10 +329,9 @@ def verify_generation(
     if manifest is None:
         raise GenerationVerificationError(f"매니페스트 없음: {generation_id}")
     key = settings.MODEL_MANIFEST_SIGNING_KEY
-    env_required = settings.ENVIRONMENT in MANIFEST_REQUIRED_ENVIRONMENTS
-    if (env_required and not key) or (
-        (key or env_required) and not isinstance(manifest.get(SIGNATURE_FIELD), dict)
-    ):
+    if not isinstance(key, str) or not key:
+        raise GenerationVerificationError(f"매니페스트 서명 키 없음: {generation_id}")
+    if not isinstance(manifest.get(SIGNATURE_FIELD), dict):
         raise GenerationVerificationError(f"매니페스트 서명 없음: {generation_id}")
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
@@ -384,7 +395,15 @@ def _load_matches(ctx: _Ctx, expected: str) -> bool:
         loaded = ctx.load(ctx.slot, ctx.model_name)
     except Exception:
         return False
-    return str(loaded) == expected
+    return type(loaded) is str and loaded == expected
+
+
+def _verified_load(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
+    return (
+        _generation_info(ctx, generation_id, checksum)
+        and _load_matches(ctx, generation_id)
+        and _generation_info(ctx, generation_id, checksum)
+    )
 
 
 def _generation_info(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
@@ -396,6 +415,8 @@ def _generation_info(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
 
 
 def _transition(ctx: _Ctx, record: dict[str, Any], stage: str) -> None:
+    if stage not in TRANSITIONS.get(str(record["stage"]), frozenset()):
+        raise SwapRecordError(f"허용되지 않은 단계 전이입니다: {record['stage']} -> {stage}")
     now = ctx.clock()
     record["stage"], record["usage_blocked"], record["updated_at"] = (
         stage,
@@ -485,16 +506,20 @@ def _fail_rollback(ctx: _Ctx, record: dict[str, Any], reason: str) -> NoReturn:
 
 
 def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
-    previous = record["previous_generation"]
-    if not _generation_info(ctx, previous, record["previous_checksum"]):
+    previous, checksum = record["previous_generation"], record["previous_checksum"]
+    if not _generation_info(ctx, previous, checksum):
         _fail_rollback(ctx, record, "직전 세대 확인에 실패했습니다")
-    try:
-        _change_pointer(ctx.slot, record, previous)
-    except Exception as exc:
-        _fail_rollback(ctx, record, f"직전 세대 포인터 변경에 실패했습니다: {exc}")
-    if not _load_matches(ctx, previous):
+    written = _written_pointer_name(ctx.slot)
+    if written != previous or active_generation_id(ctx.slot) != previous:
+        try:
+            _change_pointer(ctx.slot, record, previous)
+        except Exception as exc:
+            _fail_rollback(ctx, record, f"직전 세대 포인터 변경에 실패했습니다: {exc}")
+    if not _verified_load(ctx, previous, checksum):
         _fail_rollback(ctx, record, "직전 세대 적재 확인에 실패했습니다")
     _transition(ctx, record, STAGE_ROLLED_BACK)
+    if not _generation_info(ctx, previous, checksum):
+        _fail_rollback(ctx, record, "되돌리기 기록 뒤 직전 세대 확인에 실패했습니다")
     _flush_audit(ctx, record)
 
 
@@ -558,7 +583,7 @@ def swap_generation(
         cand_id = str(evidence["challenger_generation"])
         previous_checksum = str(evidence["champion_checksum"])
         candidate_checksum = str(evidence["challenger_checksum"])
-        if prev_id == cand_id:
+        if prev_id.casefold() == cand_id.casefold():
             raise EvidenceError("기준 세대와 후보 세대가 같습니다")
         if (
             _written_pointer_name(slot_path) != prev_id
@@ -592,9 +617,7 @@ def swap_generation(
             published = _written_pointer_name(slot_path) == cand_id
             return _rollback_result(ctx, new_record, add_history=published)
         _transition(ctx, new_record, STAGE_PUBLISHED)
-        if not _load_matches(ctx, cand_id) or not _generation_info(
-            ctx, cand_id, candidate_checksum
-        ):
+        if not _verified_load(ctx, cand_id, candidate_checksum):
             return _rollback_result(ctx, new_record)
         _transition(ctx, new_record, STAGE_PROMOTED)
         if not _generation_info(ctx, cand_id, candidate_checksum):
@@ -637,31 +660,13 @@ def resume_swap(
                 raise GenerationVerificationError("완료된 기록의 서빙 세대 확인에 실패했습니다")
             _flush_audit(ctx, record)
             return record
-        if stage == STAGE_ROLLBACK_FAILED:
-            _transition(ctx, record, STAGE_ROLLING_BACK)
-            _perform_rollback(ctx, record)
+        if stage in (STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
+            return _rollback_result(ctx, record, add_history=False)
+        if stage == STAGE_INTENT and pointer == record["previous_generation"]:
+            _transition(ctx, record, STAGE_ABORTED)
+            _flush_audit(ctx, record)
             return record
-        if stage == STAGE_ROLLING_BACK:
-            _perform_rollback(ctx, record)
-            return record
-        if stage == STAGE_INTENT:
-            if pointer == record["previous_generation"]:
-                _transition(ctx, record, STAGE_ABORTED)
-                _flush_audit(ctx, record)
-                return record
-            return _rollback_result(ctx, record)
-        if stage == STAGE_PUBLISHED and pointer == record["previous_generation"]:
-            return _rollback_result(ctx, record)
-        candidate, checksum = record["candidate_generation"], record["candidate_checksum"]
-        if not _generation_info(ctx, candidate, checksum) or not _load_matches(ctx, candidate):
-            return _rollback_result(ctx, record)
-        if not _generation_info(ctx, candidate, checksum):
-            return _rollback_result(ctx, record)
-        _transition(ctx, record, STAGE_PROMOTED)
-        if not _generation_info(ctx, candidate, checksum):
-            return _rollback_result(ctx, record)
-        _flush_audit(ctx, record)
-        return record
+        return _rollback_result(ctx, record, add_history=False)
 
 
 def rollback_to_previous(
@@ -691,13 +696,7 @@ def rollback_to_previous(
             _transition(ctx, record, STAGE_ABORTED)
             _flush_audit(ctx, record)
             return record
-        if stage in (STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
-            if stage == STAGE_ROLLBACK_FAILED:
-                _transition(ctx, record, STAGE_ROLLING_BACK)
-        else:
-            _start_rollback(ctx, record)
-        _perform_rollback(ctx, record)
-        return record
+        return _rollback_result(ctx, record)
 
 
 def serving_usability(
@@ -722,7 +721,7 @@ def serving_usability(
     promoted = stage == STAGE_PROMOTED
     expected = record["candidate_generation"] if promoted else record["previous_generation"]
     checksum = record["candidate_checksum"] if promoted else record["previous_checksum"]
-    if not generation or generation != expected:
+    if not generation or generation != expected or _written_pointer_name(slot_path) != expected:
         return {"usable": False, "reason": "pointer_mismatch", "generation": generation}
     try:
         info = verify_generation(slot_path, expected, required)
