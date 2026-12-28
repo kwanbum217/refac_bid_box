@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ASTRA_AUDIT_MODEL_OUTPUT_V1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["files_reviewed", "not_reviewed", "findings"],
+  "properties": {
+    "files_reviewed": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "not_reviewed": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "line", "claim", "evidence", "reproduction", "confidence"],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "major", "minor"]
+          },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "claim": { "type": "string" },
+          "evidence": { "type": "string" },
+          "reproduction": { "type": "string" },
+          "confidence": {
+            "type": "string",
+            "enum": ["confirmed_by_code", "suspected"]
+          },
+          "location_valid": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

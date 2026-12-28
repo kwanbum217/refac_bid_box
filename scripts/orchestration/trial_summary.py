@@ -167,7 +167,16 @@ def summarize(
     block_values: list[int] = []
     recommendation_values: list[int] = []
     confirmed_defects: list[bool] = []
-    for entry in entries:
+    audit_entries = [entry for entry in entries if entry.get("role") == "audit"]
+    judgement_entries = [entry for entry in entries if entry.get("role") != "audit"]
+    audit_finding_values: list[int] = []
+    for entry in audit_entries:
+        finding_count = entry.get("finding_count")
+        if not _is_non_negative_int(finding_count):
+            finding_count = entry.get("recommendation_count")
+        if _is_non_negative_int(finding_count):
+            audit_finding_values.append(finding_count)
+    for entry in judgement_entries:
         verdict_raw = entry.get("verdict")
         verdict = (
             verdict_raw.strip() if isinstance(verdict_raw, str) and verdict_raw.strip() else "미상"
@@ -190,6 +199,9 @@ def summarize(
     return {
         "record_count": len(entries),
         "invalid_line_count": invalid_lines,
+        "audit_call_count": len(audit_entries),
+        "audit_finding_count_total": (sum(audit_finding_values) if audit_finding_values else None),
+        "audit_finding_count_records": len(audit_finding_values),
         "verdict_counts": dict(verdict_counter),
         "block_count_total": sum(block_values) if block_values else None,
         "block_count_records": len(block_values),
@@ -238,6 +250,7 @@ def format_human(summary: dict[str, Any]) -> str:
     lines = [f"Astra 체험 요약 (기록 {summary['record_count']}건)"]
     if summary["record_count"] == 0:
         labels = (
+            "감사 호출 수",
             "판정별 건수",
             "차단 수 합계",
             "권고 수 합계",
@@ -257,6 +270,10 @@ def format_human(summary: dict[str, Any]) -> str:
     else:
         verdict_text = NO_DATA
     lines.append(f"판정별 건수: {verdict_text}")
+    audit_line = f"감사 호출 수: {summary['audit_call_count']}건"
+    if summary["audit_finding_count_total"] is not None:
+        audit_line += f" (지적 {summary['audit_finding_count_total']}건)"
+    lines.append(audit_line)
     lines.append(
         "차단 수 합계: "
         + _format_count(summary["block_count_total"], summary["block_count_records"])

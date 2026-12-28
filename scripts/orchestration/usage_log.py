@@ -30,7 +30,7 @@ try:
 except ImportError:
     from common import DEFAULT_LEDGER_PATH, iso_utc, parse_timestamp  # type: ignore[no-redef]
 
-ROLES = ("design", "gate")
+ROLES = ("design", "gate", "audit")
 TOKEN_FIELDS = (
     "input_tokens",
     "cached_input_tokens",
@@ -219,6 +219,19 @@ def _normalize_blocking_checks(raw: Any) -> list[dict[str, Any]] | None:
     return checks
 
 
+def _optional_text_list(value: Any, label: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{label} 는 배열이어야 합니다.")
+    items: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise ValueError(f"{label}[{index}] 는 문자열이어야 합니다.")
+        items.append(item)
+    return items
+
+
 def make_entry(
     *,
     role: str,
@@ -238,9 +251,12 @@ def make_entry(
     block_was_actual_defect: bool | None = None,
     blocking_checks: list[dict[str, Any]] | None = None,
     merged: bool | None = None,
+    finding_count: int | None = None,
+    files_reviewed: list[str] | None = None,
+    not_reviewed: list[str] | None = None,
 ) -> dict[str, Any]:
     if role not in ROLES:
-        raise ValueError("role 은 design 또는 gate 여야 합니다.")
+        raise ValueError("role 은 design, gate 또는 audit 여야 합니다.")
     if block_was_actual_defect is not None and not isinstance(block_was_actual_defect, bool):
         raise ValueError("block_was_actual_defect 는 true, false 또는 null 이어야 합니다.")
     if merged is not None and not isinstance(merged, bool):
@@ -248,7 +264,7 @@ def make_entry(
     normalized_recorded_at = _optional_timestamp(recorded_at, "recorded_at")
     if normalized_recorded_at is None:
         normalized_recorded_at = iso_utc(datetime.now(UTC))
-    return {
+    entry = {
         "recorded_at": normalized_recorded_at,
         "task_id": _optional_text(task_id),
         "role": role,
@@ -269,6 +285,16 @@ def make_entry(
         "blocking_checks": _normalize_blocking_checks(blocking_checks),
         "merged": merged,
     }
+    if (
+        role == "audit"
+        or finding_count is not None
+        or files_reviewed is not None
+        or not_reviewed is not None
+    ):
+        entry["finding_count"] = _optional_int(finding_count, "finding_count", minimum=0)
+        entry["files_reviewed"] = _optional_text_list(files_reviewed, "files_reviewed")
+        entry["not_reviewed"] = _optional_text_list(not_reviewed, "not_reviewed")
+    return entry
 
 
 def record_call(ledger_path: Path | str, *, role: str, **kwargs: Any) -> dict[str, Any]:
