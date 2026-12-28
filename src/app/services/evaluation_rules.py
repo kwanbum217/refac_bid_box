@@ -143,8 +143,10 @@ from src.app.services.evaluation_unit_price import (
     UnitPriceBand,
     settle_unit_price,
     stated_price_range,
+    stated_range_contains,
     unit_price_band,
     unit_price_of,
+    unit_price_out_of_band_message,
 )
 from src.app.services.method_reclass_store import (
     MethodReclassification,
@@ -4072,6 +4074,7 @@ BLOCK_CODE_TECH_SERVICE_MISSING_LWLT = "TECH_SERVICE_MISSING_LWLT"
 BLOCK_CODE_NOT_QUALIFICATION_METHOD = "NOT_QUALIFICATION_METHOD"
 BLOCK_CODE_RULE_REGIME_MISMATCH = "RULE_REGIME_MISMATCH"
 BLOCK_CODE_RULE_SCOPE_AMBIGUOUS = "RULE_SCOPE_AMBIGUOUS"
+BLOCK_CODE_ESTIMATED_PRICE_OUT_OF_STATED_BAND = "ESTIMATED_PRICE_OUT_OF_STATED_BAND"
 # 지방계약(LOCAL) 전용 차단 코드
 BLOCK_CODE_LOCAL_RULE_NOT_FOUND = "LOCAL_RULE_NOT_FOUND"
 BLOCK_CODE_LOCAL_SERVICE_TYPE_UNRESOLVED = "LOCAL_SERVICE_TYPE_UNRESOLVED"
@@ -5720,7 +5723,95 @@ def _every_total_conflicts_lwlt(
     return all(_pinned_rule_lwlt_conflict(rule, sucsfbid_lwlt_rate, total) for total in totals)
 
 
+def _stated_band_total_block(
+    raw_data: dict[str, Any] | None,
+    estimated_price: Decimal | str | float | int | None,
+    quote: str | None,
+) -> tuple[tuple[Decimal, Decimal | None], Decimal] | None:
+    if unit_price_of(raw_data) is None:
+        return None
+    total = _normalized_price(estimated_price)
+    if total is None or total < UNIT_PRICE_CEILING:
+        return None
+    stated = stated_price_range(quote)
+    if stated is None or stated_range_contains(stated, total):
+        return None
+    return stated, total
+
+
 def resolve_evaluation_rule(
+    category: str | None,
+    prearng_prce_dcsn_mthd_nm: str | None,
+    sucsfbid_mthd_nm: str | None,
+    sucsfbid_lwlt_rate: Decimal | str | float | None = None,
+    tech_ablt_evl_rt: Decimal | str | float | None = None,
+    bid_prce_evl_rt: Decimal | str | float | None = None,
+    rules: Sequence[EvaluationRule] | None = None,
+    srvce_div_nm: str | None = None,
+    sucsfbid_mthd_cd: str | None = None,
+    bid_ntce_dt: date | str | None = None,
+    contract_regime: str | None = None,
+    institution_code: str | None = None,
+    institution_name: str | None = None,
+    region_code: str | None = None,
+    region_name: str | None = None,
+    raw_data: dict[str, Any] | None = None,
+    local_service_type: str | None = None,
+    estimated_price: Decimal | str | float | int | None = None,
+    announcement_institution_code: str | None = None,
+    announcement_institution_name: str | None = None,
+    education_institution: bool = False,
+    attachment_regime: str | None = None,
+    method_reclass: str | MethodReclassification | None = None,
+    method_reclass_rule_key: str | None = None,
+    method_reclass_quote: str | None = None,
+    method_reclass_standard_issuer: str | None = None,
+    method_reclass_pass_score: Decimal | None = None,
+) -> RuleResolutionResult:
+    pending_block = _stated_band_total_block(raw_data, estimated_price, method_reclass_quote)
+    result = _resolve_evaluation_rule_core(
+        category,
+        prearng_prce_dcsn_mthd_nm,
+        sucsfbid_mthd_nm,
+        sucsfbid_lwlt_rate,
+        tech_ablt_evl_rt,
+        bid_prce_evl_rt,
+        rules,
+        srvce_div_nm,
+        sucsfbid_mthd_cd,
+        bid_ntce_dt,
+        contract_regime,
+        institution_code,
+        institution_name,
+        region_code,
+        region_name,
+        raw_data,
+        local_service_type,
+        estimated_price,
+        announcement_institution_code,
+        announcement_institution_name,
+        education_institution,
+        attachment_regime,
+        method_reclass,
+        method_reclass_rule_key,
+        method_reclass_quote,
+        method_reclass_standard_issuer,
+        method_reclass_pass_score,
+    )
+    if pending_block is not None and not result.is_blocked and result.rule is not None:
+        stated, entered = pending_block
+        return replace(
+            result,
+            is_blocked=True,
+            block_reason_code=BLOCK_CODE_ESTIMATED_PRICE_OUT_OF_STATED_BAND,
+            block_reason_message=unit_price_out_of_band_message(stated, entered),
+            effective_lwlt_rate=None,
+            rate_source=None,
+        )
+    return result
+
+
+def _resolve_evaluation_rule_core(
     category: str | None,
     prearng_prce_dcsn_mthd_nm: str | None,
     sucsfbid_mthd_nm: str | None,
@@ -5866,6 +5957,7 @@ def resolve_evaluation_rule(
         and total_price >= UNIT_PRICE_CEILING
     ):
         # 단가 공고에서 호출부가 총 추정가격을 주면 그 금액을 공고 추정가격으로 봅니다.
+        # 구간 밖 차단은 다른 사유로 막히지 않고 실제 계산까지 가는 경우에만 wrapper 가 겁니다.
         raw_data = {**(raw_data or {}), "presmptPrce": str(total_price)}
     method_reclass, method_reclass_rule_key = reclass_verdict_and_rule_key(
         method_reclass, method_reclass_rule_key

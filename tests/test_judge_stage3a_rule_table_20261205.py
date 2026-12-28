@@ -87,6 +87,23 @@ def test_local_seoul_waste_rules_stay_out_of_judge_tables() -> None:
     assert "SERVC_LOCAL_SEOUL_20210106_ATTACH_01_HOUSEHOLD" not in table_ids
 
 
+def test_stated_basis_context_patterns_stay_out_of_rule_specs() -> None:
+    """인용 문장 문맥과 금액 구간 표시는 판정 규칙 표에 새 규칙으로 넣지 않습니다."""
+    from src.app.services.judge.plugins import method_reclass
+    from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS, STANDARD_SPECS
+
+    assert hasattr(method_reclass, "LOCAL_STANDARD_DECISION_CONTEXT")
+    spec_patterns = {spec.match for spec in (*STANDARD_SPECS, *PATTERN_SPECS) if spec.match}
+    for name in (
+        "LOCAL_STANDARD_DECISION_CONTEXT",
+        "STATED_PRICE_BAND_PRIMARY",
+        "STATED_PRICE_BAND_FALLBACK",
+    ):
+        pattern = getattr(method_reclass, name, None)
+        assert pattern is not None
+        assert pattern.pattern not in spec_patterns
+
+
 def test_rule_spec_tables_are_complete_and_valid() -> None:
     from src.app.services.judge.plugins.method_reclass import PATTERN_SPECS, STANDARD_SPECS
     from src.app.services.judge.types import RuleSpec

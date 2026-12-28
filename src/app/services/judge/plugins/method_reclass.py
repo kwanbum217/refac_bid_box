@@ -85,6 +85,17 @@ LOCAL_STANDARD_CITATION = re.compile(
     r"|경상|경[남북]|제주)(?:\((?:(?!조달청)[^()]){0,20}\)|(?!조달청)[^.。]){0,30}?"
     r"적격심사(?:에(?:관한|대한)|낙찰자(?:의)?결정(?:에(?:관한|대한))?)?(?:세부)?(?:기준|지침)"
 )
+# 시·도 기준 문구가 낙찰자 결정에 쓰인 문장인지 봅니다. 임금 지급 서약처럼 적용·심사와
+# 무관한 문장에 적힌 시·도 기준 이름은 조달청 기준 지목을 막지 않습니다.
+LOCAL_STANDARD_DECISION_CONTEXT = re.compile(
+    r"낙찰자.{0,10}결정|종합평점|하한율|적격심사[^.。]{0,24}(?:적용|의거)"
+)
+LOCAL_STANDARD_NON_AWARD_CONTEXT = re.compile(r"인건비|노임|임금|근로조건|확약|열람|계약조건")
+# 단가 공고 본문에서 금액 구간을 적은 문장을 고를 때 씁니다.
+STATED_PRICE_BAND_PRIMARY = re.compile(r"추정가격")
+STATED_PRICE_BAND_FALLBACK = re.compile(r"사업예산|용역예정금액")
+STATED_PRICE_BAND_DECISION = re.compile(r"낙찰자.{0,10}결정|종합평점|하한율|적용|의거|따라")
+STATED_PRICE_BAND_ATTACHMENT_FILE = re.compile(r"적격심사|세부기준|평가기준|지침|별표")
 # 행안부 낙찰자 결정기준을 적격심사에 적용한다고 적은 문장입니다. 법령 목록이나 노무비
 # 정산 조항의 '입찰 및 계약 집행기준'·'행정안전부 예규'는 적용 기준 인용이 아닙니다.
 MOIS_QUALIFICATION_CITATION = re.compile(r"(?=.*적격심사).*지방자치단체입찰시낙찰자결정기준")
