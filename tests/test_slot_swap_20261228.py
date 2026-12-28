@@ -30,8 +30,10 @@ def _signed_manifest_settings(monkeypatch):
 
 
 def _ss() -> Any:
-    import src.ml.slot_swap as slot_swap
-
+    try:
+        import src.ml.slot_swap as slot_swap
+    except ImportError as exc:
+        raise AssertionError("src/ml/slot_swap.py 구현이 필요합니다") from exc
     return slot_swap
 
 
