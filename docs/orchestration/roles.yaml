@@ -49,6 +49,7 @@ astra:
         - "src/ml/core4_floor_retrain.py"
         - "src/ml/conformal.py"
         - "src/ml/promotion.py"
+        - "src/ml/slot_swap.py"
         - "src/ml/auto_promotion.py"
         - "src/ml/validate_model.py"
         - "src/ml/model_integrity.py"
