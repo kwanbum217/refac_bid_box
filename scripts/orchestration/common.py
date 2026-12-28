@@ -7,6 +7,7 @@ YAML 읽기는 scripts/orca_risk_tier.py 와 같은 yaml.safe_load 방식을 쓰
 from __future__ import annotations
 
 import math
+import subprocess  # nosec B404 - 주 저장소 경로를 확인하는 git 호출용
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,33 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ROLES_PATH = REPO_ROOT / "docs" / "orchestration" / "roles.yaml"
-DEFAULT_LEDGER_PATH = REPO_ROOT / "docs" / "orchestration" / "ledger.jsonl"
 DEFAULT_SESSIONS_ROOT = Path.home() / ".codex" / "sessions"
+
+
+def main_repo_root(repo: Path | None = None) -> Path:
+    """git worktree 안에서도 주 저장소 루트를 돌려줍니다."""
+    base = (repo or REPO_ROOT).resolve()
+    try:
+        completed = subprocess.run(  # nosec B603 B607 - 고정 인자 목록으로 git 을 shell 없이 실행한다
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=base,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return base
+    raw = completed.stdout.strip()
+    if completed.returncode != 0 or not raw:
+        return base
+    common = Path(raw)
+    common = (base / common).resolve() if not common.is_absolute() else common.resolve()
+    return common.parent if common.name == ".git" else common
+
+
+DEFAULT_LEDGER_PATH = main_repo_root(REPO_ROOT) / "data" / "orchestration" / "ledger.jsonl"
 
 
 class ConfigError(ValueError):

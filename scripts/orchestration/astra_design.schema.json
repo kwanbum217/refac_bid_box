@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ASTRA_DESIGN_MODEL_OUTPUT_V1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["adr_markdown", "conflicts_with_existing", "conflict_details"],
+  "properties": {
+    "adr_markdown": { "type": "string" },
+    "conflicts_with_existing": { "type": "boolean" },
+    "conflict_details": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

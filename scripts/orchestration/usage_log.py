@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Astra 호출 결과를 docs/orchestration/ledger.jsonl 에 한 줄씩 남긴다.
+"""Astra 호출 결과를 data/orchestration/ledger.jsonl 에 한 줄씩 남긴다.
 
 모르는 값은 추측하지 않고 null 로 둔다. 동시에 기록해도 줄이 깨지지 않도록
 별도 잠금 파일로 직렬화하고, Windows 에서도 동작하는 방식만 쓴다.
@@ -184,6 +184,41 @@ def _normalize_side(raw: Any, side: str) -> dict[str, dict[str, float | str | No
     return result
 
 
+def _optional_bool(value: Any, label: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} 는 true, false 또는 null 이어야 합니다.")
+    return value
+
+
+def _normalize_blocking_checks(raw: Any) -> list[dict[str, Any]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("blocking_checks 는 배열이어야 합니다.")
+    checks: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"blocking_checks[{index}] 는 객체여야 합니다.")
+        line = _optional_int(item.get("line"), f"blocking_checks[{index}].line", minimum=1)
+        checks.append(
+            {
+                "file": _optional_text(item.get("file")),
+                "line": line,
+                "claim": _optional_text(item.get("claim")),
+                "test_added": _optional_bool(
+                    item.get("test_added"), f"blocking_checks[{index}].test_added"
+                ),
+                "failed_without_fix": _optional_bool(
+                    item.get("failed_without_fix"),
+                    f"blocking_checks[{index}].failed_without_fix",
+                ),
+            }
+        )
+    return checks
+
+
 def make_entry(
     *,
     role: str,
@@ -201,6 +236,7 @@ def make_entry(
     block_count: int | None = None,
     recommendation_count: int | None = None,
     block_was_actual_defect: bool | None = None,
+    blocking_checks: list[dict[str, Any]] | None = None,
     merged: bool | None = None,
 ) -> dict[str, Any]:
     if role not in ROLES:
@@ -230,6 +266,7 @@ def make_entry(
             recommendation_count, "recommendation_count", minimum=0
         ),
         "block_was_actual_defect": block_was_actual_defect,
+        "blocking_checks": _normalize_blocking_checks(blocking_checks),
         "merged": merged,
     }
 
@@ -323,6 +360,80 @@ def update_defect(
     return updated
 
 
+def update_blocking_proof(
+    ledger_path: Path | str,
+    *,
+    index: int,
+    test_added: bool | None = None,
+    failed_without_fix: bool | None = None,
+    recorded_at: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    target = Path(ledger_path)
+    if recorded_at is None and task_id is None:
+        raise ValueError("--recorded-at 또는 --task-id 중 하나는 필요합니다.")
+    normalized_at = _optional_timestamp(recorded_at, "recorded_at")
+    normalized_task = _optional_text(task_id)
+    if not target.is_file():
+        raise ValueError("원장 파일이 없습니다.")
+    with ledger_lock(target):
+        raw_lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
+        matches: list[tuple[int, dict[str, Any], str]] = []
+        for line_index, raw in enumerate(raw_lines):
+            if not raw.strip():
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if normalized_at is not None and obj.get("recorded_at") != normalized_at:
+                continue
+            if normalized_task is not None and obj.get("task_id") != normalized_task:
+                continue
+            matches.append((line_index, obj, raw))
+        if not matches:
+            raise ValueError("일치하는 원장 기록이 없습니다.")
+        if len(matches) > 1:
+            raise ValueError(
+                "일치하는 원장 기록이 여러 건입니다. --recorded-at 으로 한 건을 지정하세요."
+            )
+        line_index, obj, raw = matches[0]
+        checks = obj.get("blocking_checks")
+        if not isinstance(checks, list) or not 0 <= index < len(checks):
+            raise ValueError("해당 차단 결함 항목이 없습니다.")
+        updated_checks = [dict(item) if isinstance(item, dict) else {} for item in checks]
+        item = updated_checks[index]
+        if test_added is not None:
+            item["test_added"] = test_added
+        if failed_without_fix is not None:
+            item["failed_without_fix"] = failed_without_fix
+        updated = dict(obj)
+        updated["blocking_checks"] = updated_checks
+        ending = ""
+        if raw.endswith("\r\n"):
+            ending = "\r\n"
+        elif raw.endswith("\n"):
+            ending = "\n"
+        else:
+            ending = "\n"
+        raw_lines[line_index] = (
+            json.dumps(updated, ensure_ascii=False, separators=(",", ":")) + ending
+        )
+        temp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            with temp_path.open("w", encoding="utf-8", newline="") as handle:
+                handle.write("".join(raw_lines))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, target)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+    return updated
+
+
 def _arg_percent(value: str) -> float:
     try:
         number = float(value)
@@ -382,7 +493,7 @@ def _add_window_arguments(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Astra 호출 결과를 docs/orchestration/ledger.jsonl 에 기록한다."
+        description="Astra 호출 결과를 data/orchestration/ledger.jsonl 에 기록한다."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -412,6 +523,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="확인 전이면 unset (null)",
     )
     add.add_argument(
+        "--blocking-checks-file",
+        type=Path,
+        default=None,
+        help="차단 결함별 추가 검사 기록 JSON 배열 파일",
+    )
+    add.add_argument(
         "--merged", choices=("yes", "no", "unset"), default="unset", help="미상이면 unset (null)"
     )
 
@@ -420,6 +537,16 @@ def build_parser() -> argparse.ArgumentParser:
     defect.add_argument("--recorded-at", type=_arg_timestamp, default=None)
     defect.add_argument("--task-id", default=None)
     defect.add_argument("--actual-defect", choices=("yes", "no"), required=True)
+
+    proof = subparsers.add_parser(
+        "proof", help="차단 결함별 추가 검사와 수정 없이 실패함을 나중에 적는다"
+    )
+    proof.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH)
+    proof.add_argument("--recorded-at", type=_arg_timestamp, default=None)
+    proof.add_argument("--task-id", default=None)
+    proof.add_argument("--index", type=_arg_non_negative_int, required=True)
+    proof.add_argument("--test-added", choices=("yes", "no", "unset"), default="unset")
+    proof.add_argument("--failed-without-fix", choices=("yes", "no", "unset"), default="unset")
     return parser
 
 
@@ -453,6 +580,12 @@ def _entry_from_add_args(args: argparse.Namespace) -> dict[str, Any]:
         }
         for name in WINDOW_NAMES
     }
+    blocking_checks = None
+    if args.blocking_checks_file is not None:
+        try:
+            blocking_checks = json.loads(args.blocking_checks_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"차단 결함 검사 파일을 읽지 못했습니다: {exc}") from exc
     return make_entry(
         role=args.role,
         task_id=args.task_id,
@@ -469,6 +602,7 @@ def _entry_from_add_args(args: argparse.Namespace) -> dict[str, Any]:
         block_count=args.block_count,
         recommendation_count=args.recommendation_count,
         block_was_actual_defect=_bool_from_choice(args.block_was_actual_defect),
+        blocking_checks=blocking_checks,
         merged=_bool_from_choice(args.merged),
     )
 
@@ -479,10 +613,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "add":
             entry = _entry_from_add_args(args)
             append_entry(args.ledger, entry)
-        else:
+        elif args.command == "defect":
             entry = update_defect(
                 args.ledger,
                 actual_defect=args.actual_defect == "yes",
+                recorded_at=args.recorded_at,
+                task_id=args.task_id,
+            )
+        else:
+            entry = update_blocking_proof(
+                args.ledger,
+                index=args.index,
+                test_added=_bool_from_choice(args.test_added),
+                failed_without_fix=_bool_from_choice(args.failed_without_fix),
                 recorded_at=args.recorded_at,
                 task_id=args.task_id,
             )
