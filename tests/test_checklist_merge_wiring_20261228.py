@@ -200,6 +200,44 @@ def test_merge_checklist_runs_only_command_and_defers_http_manual(tmp_path: Path
     assert all(line.startswith("WARN") for line in warning_lines)
 
 
+def _slow_runner_project(tmp_path: Path, sleep_seconds: float) -> Path:
+    project = _temp_checklist_project(tmp_path, [sys.executable, "-c", "print('ok')"])
+    (project / "scripts" / "system_checklist.py").write_text(
+        "import json, time\n"
+        f"time.sleep({sleep_seconds})\n"
+        "print(json.dumps({'results': [{'id': 'cmd-pass', 'status': 'undetermined',"
+        " 'reason': '전체 시간 제한 초과'}]}))\n",
+        encoding="utf-8",
+    )
+    return project
+
+
+def test_merge_checklist_keeps_results_printed_after_deadline(tmp_path: Path) -> None:
+    project = _slow_runner_project(tmp_path, 1.5)
+    module = _load_merge_module()
+    module.SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS = 0.5
+    result = module.run_system_checklist_warning(
+        project, project, "main", "feat/check", "merge_tree"
+    )
+    assert [(item["id"], item["status"]) for item in result["items"]] == [
+        ("cmd-pass", "undetermined")
+    ]
+
+
+def test_merge_checklist_kills_runner_after_grace(tmp_path: Path) -> None:
+    project = _slow_runner_project(tmp_path, 60)
+    module = _load_merge_module()
+    assert hasattr(module, "SYSTEM_CHECKLIST_KILL_GRACE_SECONDS")
+    module.SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS = 0.5
+    module.SYSTEM_CHECKLIST_KILL_GRACE_SECONDS = 0.5
+    result = module.run_system_checklist_warning(
+        project, project, "main", "feat/check", "merge_tree"
+    )
+    assert result["items"] == []
+    assert any("결과 정리" in warning for warning in result["warnings"])
+    assert result["elapsed_seconds"] < 30
+
+
 def test_merge_checklist_missing_runner_warns_and_records(tmp_path: Path) -> None:
     project = _temp_checklist_project(tmp_path, [sys.executable, "-c", "print('ok')"])
     (project / "scripts" / "system_checklist.py").unlink()

@@ -90,6 +90,8 @@ EXIT_FAILURE = 1
 EXIT_CLEANUP_PENDING = 3
 SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS = 120
 SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS = 120
+# 실행기가 스스로 멈춘 뒤 결과를 내보낼 시간입니다. 지나면 강제 종료합니다.
+SYSTEM_CHECKLIST_KILL_GRACE_SECONDS = 15
 SYSTEM_CHECKLIST_MERGE_RECORD_REL = Path(".cache") / "system_checklist" / "merge_warnings.jsonl"
 PROTECTED_REMOTE_BRANCHES = frozenset({"main", "master"})
 PROMOTION_SOURCE_HINT = (
@@ -971,24 +973,24 @@ def run_system_checklist_warning(
                 ]
                 proc: subprocess.CompletedProcess[str] | None = None
                 total_budget = float(SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS)
-                runner_budget = total_budget - 1.0 if total_budget > 10 else total_budget * 0.9
                 try:
                     proc = _run(
                         argv,
                         cwd=run_cwd,
-                        timeout=total_budget,
+                        timeout=total_budget + SYSTEM_CHECKLIST_KILL_GRACE_SECONDS,
                         env_extra={
                             "SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS": str(
                                 SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS
                             ),
-                            "SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS": str(max(runner_budget, 0.01)),
+                            "SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS": str(total_budget),
                         },
                         encoding="utf-8",
                     )
                 except ChainError as exc:
                     if exc.step == "timeout":
                         fatal(
-                            f"전체 시간 제한 {SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS}초를 초과했습니다"
+                            f"전체 시간 제한 {SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS}초와 "
+                            f"결과 정리 {SYSTEM_CHECKLIST_KILL_GRACE_SECONDS}초를 초과했습니다"
                         )
                     else:
                         fatal(f"실행기 호출 실패: {exc.detail}")
