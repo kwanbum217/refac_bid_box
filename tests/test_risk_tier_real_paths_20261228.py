@@ -6,11 +6,14 @@ tests/test_risk_tier_real_paths_20261228.py
 - DB 스키마, 인증과 보안, 공개 API 의 실제 경로와 폴더 형태가 core 로 판정되는지 본다.
 - 정책의 모든 패턴이 git 추적 파일과 하나 이상 대응하는지 보고, 대응하지 않는 패턴은
   사유가 적힌 예외만 허용한다. 예외에 남은 패턴이 실제로 대응하면 실패한다.
+- git 저장소가 아닌 트리(게이트 11 의 git archive 기준 트리)에서는 파일 시스템을
+  훑어 경로 목록을 만들고, 죽은 패턴 검출 시험은 고정 경로 목록으로 돈다.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import os
 import subprocess
 from pathlib import Path
 
@@ -28,6 +31,14 @@ DEAD_PATTERN_EXCEPTIONS = {
     "src/api/**": "기존 공개 API 경로 패턴이다. 실제 공개 API 는 src/app/api/v1/ 을 쓴다.",
     ".orca/**": "Orca 캡슐과 보고서는 .gitignore 로 제외된 런타임 산출물이라 추적 파일이 없다.",
 }
+
+# 죽은 패턴 검출 시험 전용 고정 경로 목록. git 저장소 밖에서도 돌아야 한다.
+FIXED_TRACKED_FILES = [
+    "src/app/models/bids.py",
+    "src/app/core/db.py",
+    "src/app/api/v1/bids.py",
+    "docs/README.md",
+]
 
 CORE_REAL_PATHS = [
     "migrations/versions/abc.py",
@@ -76,7 +87,35 @@ def _policy() -> dict:
         return yaml.safe_load(f)
 
 
+# git 사본을 파일 시스템으로 훑을 때 제외할 런타임·도구 폴더
+EXCLUDED_WALK_DIRS = {
+    ".git",
+    ".venv",
+    ".orca",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".cache",
+}
+
+
+def _walk_repo_files() -> list[str]:
+    paths = []
+    for root, dirnames, filenames in os.walk(REPO_ROOT, followlinks=False):
+        root_path = Path(root)
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name not in EXCLUDED_WALK_DIRS and not (root_path / name).is_symlink()
+        ]
+        for name in filenames:
+            paths.append((root_path / name).relative_to(REPO_ROOT).as_posix())
+    return paths
+
+
 def _tracked_files() -> list[str]:
+    if not (REPO_ROOT / ".git").exists():
+        return _walk_repo_files()
     result = subprocess.run(
         ["git", "ls-files", "-z"],  # noqa: S607 - PATH 의 git 을 호출합니다
         cwd=REPO_ROOT,
@@ -136,26 +175,23 @@ def test_policy_patterns_match_tracked_files_or_documented_exception():
 
 
 def test_dead_pattern_detection_rejects_new_nonexistent_pattern():
-    tracked = _tracked_files()
-    errors = _pattern_errors(["src/app/does_not_exist/**"], tracked, {})
+    errors = _pattern_errors(["src/app/does_not_exist/**"], FIXED_TRACKED_FILES, {})
     assert any("does_not_exist" in error for error in errors)
 
 
 def test_dead_pattern_detection_rejects_matched_pattern_in_exceptions():
-    tracked = _tracked_files()
     errors = _pattern_errors(
         ["src/app/models/bids.py"],
-        tracked,
+        FIXED_TRACKED_FILES,
         {"src/app/models/bids.py": "reason"},
     )
     assert any("예외 목록" in error for error in errors)
 
 
 def test_dead_pattern_detection_requires_exception_reason():
-    tracked = _tracked_files()
     errors = _pattern_errors(
         ["missing/path/**"],
-        tracked,
+        FIXED_TRACKED_FILES,
         {"missing/path/**": "   "},
     )
     assert any("사유" in error for error in errors)
