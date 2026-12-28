@@ -246,6 +246,16 @@ uv run python scripts/orchestration/astra_run.py design \
 - 실행 중 예산 차단 20, 같은 커밋 blocked 재실행 거부 22, 재검토 상한·승인 사유 거부 23,
   실행 뒤 게이트 approved 0, blocked 24, undetermined 3, 설계 proposed 0, 충돌 30,
   입력·도구 오류 2 로 끝납니다. 예산 차단과 게이트 판정 blocked 는 서로 다른 종료 코드입니다.
+- `--watch` 는 `gate` 와 `design` 공통 선택지이며 기본은 꺼짐입니다. 켜면 시작(역할, 모델,
+  effort, 커밋 또는 요청 번호), 실행 명령, 생각 요약, 메시지, 토큰 사용량, 끝(판정과 종료 코드)을
+  시각과 함께 stderr 로 실시간 출력합니다. 각 줄은 길이를 제한하고 명령의 출력 본문과 제어
+  문자(ANSI 이스케이프 포함)는 표시하지 않으며, 화면 쓰기가 실패해도 실행과 판정은 계속합니다.
+  stdout 요약 출력, 판정 파일, 원장, 종료 코드, codex 인자, 예산 검사와 잠금은 그대로입니다.
+- Orca 창에서 진행 상황을 보려면 터미널을 따로 열고 `--watch` 를 붙입니다.
+
+```bash
+orca terminal create --title "Astra" --command "uv run python scripts/orchestration/astra_run.py gate --commit <커밋 SHA> --capsule .orca/capsules/<task_id>/capsule.yaml --verification .orca/capsules/<task_id>/worker_done.json --watch"
+```
 
 ### 6.2 실행 격리와 비밀값 보호
 
