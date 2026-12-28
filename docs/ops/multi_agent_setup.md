@@ -203,6 +203,8 @@
 | `scripts/sync_skill_mirrors.py` | 정본을 두 미러로 복제 (`make sync-skills`) |
 | `.agents/skills/orca-section-coordination/` | Orca 기반 다중 섹션 조율 스킬 정본 |
 | `scripts/validate_agent_rules.py` | 정합성 자동 검증 스크립트 (pre-commit 연동) |
+| `docs/ops/system_checklist.md` | 기능 점검표의 세 시점 실행, 병합 전 경고 연동, 기록 위치와 차단 전환 판단 숫자 |
+| `ops/launchd/com.refacbidbox.system-checklist.plist` | 매주 월요일 10:00 주간 전체 기능 점검 LaunchAgent 템플릿 |
 
 
 ### 7.1 스킬 미러는 손으로 맞추지 않습니다
@@ -226,6 +228,30 @@ make sync-skills                               # 같은 동작
 권한이 갖춰지지 않으면 링크를 텍스트 파일로 체크아웃하므로, 그 환경에서 각 CLI 의 스킬
 탐색이 오류 없이 조용히 깨집니다. 저장소에 추적되는 심볼릭 링크를 두지 않는 것이 현재
 방침이며, 중복 비용(추적 파일 30개, 약 363K)보다 크로스 플랫폼 동일성을 우선합니다.
+
+---
+
+## 7.2 주간 기능 점검표 자동 실행
+
+주간 전체 기능 점검은 `ops/launchd/com.refacbidbox.system-checklist.plist` 템플릿을 등록해 매주 월요일 10:00 에 `uv run python scripts/system_checklist.py run --stage weekly --all --json` 을 한 번 실행하고 결과 기록과 로그를 `.cache/system_checklist/` 에 남깁니다. 서버를 켜지 않으며 서버가 필요한 항목은 꺼져 있으면 판정 불가(`undetermined`)로 남습니다.
+
+```sh
+# 등록 (저장소 루트에서 실행)
+uv run python scripts/install_system_checklist_launchd.py --dry-run
+uv run python scripts/install_system_checklist_launchd.py
+
+# 해제
+launchctl bootout gui/$(id -u)/com.refacbidbox.system-checklist
+rm -f ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+
+# 수동 실행
+launchctl kickstart -k gui/$(id -u)/com.refacbidbox.system-checklist
+uv run python scripts/system_checklist.py run --stage weekly --all --json
+```
+
+`scripts/install_system_checklist_launchd.py` 는 `uv` 절대 경로와 저장소 절대 경로로 plist 의 `__UV__`·`__REPO_ROOT__`·`WorkingDirectory` 를 채우고 `.cache/system_checklist` 로그 폴더를 만든 뒤 `launchctl bootout`·`launchctl bootstrap` 으로 등록합니다. `--dry-run` 은 `launchctl` 을 부르지 않고 채운 plist 만 출력합니다.
+
+병합 전 점검은 `scripts/orca_merge_chain.py` 가 병합 결과 트리에서 `pre_merge` `command` 항목만 경고 전용으로 실행하고 결과를 JSON `system_checklist` 칸, `WARN` 줄, `.cache/system_checklist/merge_warnings.jsonl` 에 남깁니다. 상세 절차와 차단 전환 판단 숫자는 [`docs/ops/system_checklist.md`](system_checklist.md) 를 따릅니다.
 
 ---
 

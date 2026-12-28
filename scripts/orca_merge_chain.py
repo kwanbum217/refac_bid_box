@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
@@ -37,6 +38,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+import yaml
 
 try:
     from scripts.orca_contract import (
@@ -85,6 +88,9 @@ PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_CLEANUP_PENDING = 3
+SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS = 120
+SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS = 120
+SYSTEM_CHECKLIST_MERGE_RECORD_REL = Path(".cache") / "system_checklist" / "merge_warnings.jsonl"
 PROTECTED_REMOTE_BRANCHES = frozenset({"main", "master"})
 PROMOTION_SOURCE_HINT = (
     "승격 브랜치 병합 커밋에서는 CURRENT_STATE 를 갱신하지 않습니다. "
@@ -753,12 +759,431 @@ def _prepare_merge_result_worktree(repo: Path, base: str, branch: str) -> Path:
     return target
 
 
+def _checklist_normalize_rel(path: str) -> str:
+    text = str(path).strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _checklist_pattern_matches(path: str, pattern: str) -> bool:
+    rel = _checklist_normalize_rel(path)
+    pat = _checklist_normalize_rel(pattern)
+    if not pat:
+        return False
+    if fnmatch.fnmatchcase(rel, pat):
+        return True
+    if "/**/" in pat and fnmatch.fnmatchcase(rel, pat.replace("/**/", "/")):
+        return True
+    if pat.endswith("/"):
+        return rel.startswith(pat)
+    return pat.endswith("/**") and rel == pat[:-3]
+
+
+def _checklist_command_text(item: Mapping[str, Any]) -> str:
+    kind = str(item.get("kind") or "")
+    if kind == "command":
+        command = item.get("command")
+        if isinstance(command, list):
+            return " ".join(str(token) for token in command)
+        return str(command or "")
+    if kind == "http":
+        method = str(item.get("method") or "GET").upper()
+        return f"{method} {item.get('url') or ''}".strip()
+    return str(item.get("command") or item.get("check") or "사람 확인")
+
+
+def _checklist_deferred_items(items: list[Any], files: list[str]) -> list[dict[str, Any]]:
+    deferred: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if "pre_merge" not in list(item.get("stages") or []):
+            continue
+        if item.get("slow"):
+            continue
+        kind = item.get("kind")
+        if kind not in ("http", "manual"):
+            continue
+        paths = list(item.get("paths") or [])
+        if not any(
+            _checklist_pattern_matches(file, str(pattern)) for file in files for pattern in paths
+        ):
+            continue
+        title = item.get("title")
+        deferred.append(
+            {
+                "id": item.get("id"),
+                "area": item.get("area"),
+                "name": title,
+                "title": title,
+                "kind": kind,
+                "command": _checklist_command_text(item),
+                "reason": "배포 직후 확인",
+            }
+        )
+    return deferred
+
+
+def _checklist_changed_files(repo: Path, base: str, branch: str) -> tuple[list[str], str]:
+    proc = _git(repo, "diff", "--name-only", f"{base}...{branch}")
+    if proc.returncode != 0:
+        proc = _git(repo, "diff", "--name-only", base, branch)
+    if proc.returncode != 0:
+        return [], f"고친 파일 목록을 구하지 못했습니다: {_tail(proc.stderr or proc.stdout)}"
+    return sorted({line.strip() for line in proc.stdout.splitlines() if line.strip()}), ""
+
+
+def _checklist_tree_and_commit(repo: Path, run_cwd: Path, branch: str) -> tuple[str, str]:
+    branch_commit = ""
+    if branch:
+        proc = _git(repo, "rev-parse", branch)
+        if proc.returncode == 0:
+            branch_commit = proc.stdout.strip()
+    tree_id = ""
+    proc = _git(run_cwd, "write-tree")
+    if proc.returncode == 0:
+        tree_id = proc.stdout.strip()
+    if not tree_id and branch:
+        proc = _git(repo, "rev-parse", f"{branch}^{{tree}}")
+        if proc.returncode == 0:
+            tree_id = proc.stdout.strip()
+    return tree_id, branch_commit
+
+
+def _checklist_normalize_result(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    item_id = raw.get("id")
+    title = raw.get("title") or raw.get("name")
+    status = raw.get("status") or raw.get("result") or "unknown"
+    reason = raw.get("reason") or raw.get("detail") or ""
+    entry: dict[str, Any] = {
+        "id": item_id,
+        "title": title,
+        "kind": raw.get("kind") or "command",
+        "status": str(status),
+        "reason": str(reason),
+    }
+    if raw.get("duration_ms") is not None:
+        entry["duration_ms"] = raw.get("duration_ms")
+    return entry
+
+
+def run_system_checklist_warning(
+    repo: Path,
+    run_cwd: Path,
+    base: str,
+    branch: str,
+    tree_label: str,
+    *,
+    branches: list[str] | None = None,
+    files: list[str] | None = None,
+    branch_commits: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+    tree_id, branch_commit = _checklist_tree_and_commit(repo, run_cwd, branch)
+    if branches is None:
+        branch_field: dict[str, Any] = {"branch": branch}
+        branch_commit_field: Any = branch_commit or None
+    else:
+        branch_field = {"branches": list(branches)}
+        resolved: dict[str, str | None] = {}
+        for name in branches:
+            commit = (branch_commits or {}).get(name)
+            if not commit:
+                proc = _git(repo, "rev-parse", name)
+                if proc.returncode == 0:
+                    commit = proc.stdout.strip()
+            resolved[name] = commit or None
+        branch_commit_field = resolved
+    record_path = repo / SYSTEM_CHECKLIST_MERGE_RECORD_REL
+    result: dict[str, Any] = {
+        "checked_at": checked_at,
+        **branch_field,
+        "base": base,
+        "branch_commit": branch_commit_field,
+        "merge_tree": tree_id or None,
+        "status": "ok",
+        "reason": "",
+        "items": [],
+        "post_deploy": [],
+        "warnings": [],
+        "elapsed_seconds": 0.0,
+    }
+    warnings: list[str] = result["warnings"]
+
+    script_path = run_cwd / "scripts" / "system_checklist.py"
+    if not script_path.is_file():
+        script_path = repo / "scripts" / "system_checklist.py"
+    config_path = run_cwd / "config" / "system_checklist.yaml"
+    if not config_path.is_file():
+        config_path = repo / "config" / "system_checklist.yaml"
+
+    def fatal(reason: str) -> None:
+        result["reason"] = reason
+        warnings.append(reason)
+
+    items: list[Any] = []
+    if not script_path.is_file():
+        fatal("실행기 없음: scripts/system_checklist.py")
+    elif not config_path.is_file():
+        fatal("목록 파일 없음: config/system_checklist.yaml")
+    else:
+        try:
+            config_data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            fatal(f"목록 파일을 읽지 못했습니다: {type(exc).__name__}: {exc}")
+        else:
+            if not isinstance(config_data, dict) or not isinstance(config_data.get("items"), list):
+                fatal("목록 파일에 items 배열이 없습니다.")
+            else:
+                items = list(config_data.get("items") or [])
+
+    if not warnings:
+        if files is not None:
+            changed_files = list(files)
+            files_error = ""
+        else:
+            changed_files, files_error = _checklist_changed_files(repo, base, branch)
+        if files_error:
+            fatal(files_error)
+        else:
+            deferred = _checklist_deferred_items(items, changed_files)
+            result["post_deploy"] = deferred
+            if changed_files:
+                argv = [
+                    sys.executable,
+                    str(script_path),
+                    "run",
+                    "--config",
+                    str(config_path),
+                    "--record-root",
+                    str(repo),
+                    "--stage",
+                    "pre_merge",
+                    "--files",
+                    *changed_files,
+                    "--kinds",
+                    "command",
+                    "--json",
+                ]
+                proc: subprocess.CompletedProcess[str] | None = None
+                total_budget = float(SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS)
+                runner_budget = total_budget - 1.0 if total_budget > 10 else total_budget * 0.9
+                try:
+                    proc = _run(
+                        argv,
+                        cwd=run_cwd,
+                        timeout=total_budget,
+                        env_extra={
+                            "SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS": str(
+                                SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS
+                            ),
+                            "SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS": str(max(runner_budget, 0.01)),
+                        },
+                        encoding="utf-8",
+                    )
+                except ChainError as exc:
+                    if exc.step == "timeout":
+                        fatal(
+                            f"전체 시간 제한 {SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS}초를 초과했습니다"
+                        )
+                    else:
+                        fatal(f"실행기 호출 실패: {exc.detail}")
+                if proc is not None:
+                    if proc.returncode == 2:
+                        detail = _tail((proc.stderr or proc.stdout or "").strip())
+                        fatal(
+                            "목록·입력 오류로 점검하지 못했습니다(종료 코드 2)"
+                            + (f": {detail}" if detail else "")
+                        )
+                    elif not (proc.stdout or "").strip():
+                        detail = _tail((proc.stderr or proc.stdout or "").strip())
+                        fatal(
+                            f"실행 결과 JSON 이 없습니다(종료 코드 {proc.returncode})"
+                            + (f": {detail}" if detail else "")
+                        )
+                    else:
+                        try:
+                            parsed = json.loads(proc.stdout)
+                        except json.JSONDecodeError as exc:
+                            fatal(f"실행 결과 JSON 해석 실패: {exc}")
+                        else:
+                            parsed_dict: dict[str, Any] = {}
+                            if isinstance(parsed, list):
+                                raw_results: Any = parsed
+                            elif isinstance(parsed, dict):
+                                parsed_dict = parsed
+                                raw_results = parsed.get("results")
+                                if raw_results is None:
+                                    raw_results = parsed.get("items")
+                            else:
+                                raw_results = None
+                            if not isinstance(raw_results, list):
+                                fatal("실행 결과에서 항목 결과 목록을 찾지 못했습니다.")
+                            else:
+                                normalized = [
+                                    entry
+                                    for entry in (
+                                        _checklist_normalize_result(raw) for raw in raw_results
+                                    )
+                                    if entry is not None
+                                ]
+                                result["items"] = normalized
+                                for entry in normalized:
+                                    if entry["status"] == "pass":
+                                        continue
+                                    label = entry.get("id") or entry.get("title") or "?"
+                                    warnings.append(
+                                        f"{label} {entry['status']}: {entry.get('reason') or ''}".strip()
+                                    )
+                                unmapped = parsed_dict.get("unmapped")
+                                if isinstance(unmapped, list) and unmapped:
+                                    warnings.append(
+                                        "매핑되지 않은 파일: "
+                                        + ", ".join(str(item) for item in unmapped)
+                                    )
+                                if proc.returncode not in (0, 1, 3):
+                                    detail = _tail((proc.stderr or proc.stdout or "").strip())
+                                    warnings.append(
+                                        f"실행기 종료 코드 {proc.returncode}"
+                                        + (f": {detail}" if detail else "")
+                                    )
+            for entry in deferred:
+                label = entry.get("id") or entry.get("title") or "?"
+                title = entry.get("title") or ""
+                shown = f"{label} ({title})" if title and title != label else label
+                warnings.append(
+                    f"배포 직후 확인할 항목 {shown}: {entry.get('command') or '(명령 없음)'}"
+                )
+            if not result["items"] and not deferred:
+                warnings.append("고친 파일과 이어진 항목 없음")
+            elif not result["items"] and deferred:
+                warnings.append("고친 파일과 이어진 pre_merge command 항목 없음")
+
+    elapsed = time.monotonic() - started
+    result["elapsed_seconds"] = round(elapsed, 3)
+    result["status"] = "ok" if not warnings else "warn"
+    if not result["reason"] and warnings:
+        result["reason"] = warnings[0]
+
+    record_line = json.loads(json.dumps(result, ensure_ascii=False))
+    try:
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        with record_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record_line, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        warnings.append(f"점검 기록 저장 실패: {type(exc).__name__}: {exc}")
+        result["status"] = "warn"
+        if not result["reason"]:
+            result["reason"] = warnings[-1]
+        result["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    return result
+
+
+def _checklist_exception_result(
+    repo: Path,
+    run_cwd: Path,
+    base: str,
+    branch: str,
+    tree_label: str,
+    exc: Exception,
+) -> dict[str, Any]:
+    checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+    tree_id, branch_commit = _checklist_tree_and_commit(repo, run_cwd, branch)
+    reason = f"기능 점검표 실행 예외: {type(exc).__name__}: {exc}"
+    result: dict[str, Any] = {
+        "checked_at": checked_at,
+        "branch": branch,
+        "base": base,
+        "branch_commit": branch_commit or None,
+        "merge_tree": tree_id or None,
+        "status": "warn",
+        "reason": reason,
+        "items": [],
+        "post_deploy": [],
+        "warnings": [reason],
+        "elapsed_seconds": 0.0,
+    }
+    try:
+        record_path = repo / SYSTEM_CHECKLIST_MERGE_RECORD_REL
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        with record_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(result, ensure_ascii=False) + "\n")
+    except OSError as write_exc:
+        result["warnings"].append(f"점검 기록 저장 실패: {type(write_exc).__name__}: {write_exc}")
+    return result
+
+
+def _batch_system_checklist_warning(
+    repo: Path,
+    base: str,
+    base_head: str,
+    base_tree: str,
+    base_ts: int,
+    plan_steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    branches = [str(step["branch"]) for step in plan_steps]
+    branch_infos = [
+        {
+            "branch": str(step["branch"]),
+            "message": str(step.get("message") or f"merge: {step['branch']}"),
+        }
+        for step in plan_steps
+    ]
+    changed: set[str] = set()
+    for step in plan_steps:
+        files, error = _checklist_changed_files(repo, base, str(step["branch"]))
+        if not error:
+            changed.update(files)
+    try:
+        attempt = _simulate_batch_attempt(repo, base, base_head, base_tree, base_ts, branch_infos)
+    except Exception as exc:
+        return _checklist_exception_result(repo, repo, base, "", "merge_tree", exc)
+    try:
+        return run_system_checklist_warning(
+            repo,
+            attempt["worktree"],
+            base,
+            "",
+            "merge_tree",
+            branches=branches,
+            files=sorted(changed),
+        )
+    except Exception as exc:
+        return _checklist_exception_result(repo, attempt["worktree"], base, "", "merge_tree", exc)
+    finally:
+        _cleanup_batch_attempt(repo, attempt)
+
+
+def system_checklist_warning_lines(info: Any) -> list[str]:
+    if isinstance(info, list):
+        entries = info
+    elif isinstance(info, Mapping):
+        entries = [info]
+    else:
+        entries = []
+    lines: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        warnings = list(entry.get("warnings") or [])
+        for warning in warnings:
+            lines.append(f"WARN 기능 점검표: {warning}")
+        if not warnings and entry.get("reason"):
+            lines.append(f"WARN 기능 점검표: {entry.get('reason')}")
+    return lines
+
+
 def run_full_suite_gate(
     repo: Path,
     worktree: Path,
     base: str = "main",
     branch: str = "",
     reuse_info: dict[str, Any] | None = None,
+    checklist_info: dict[str, Any] | None = None,
 ) -> str:
     script = repo / "scripts" / "premerge_full_suite_gate.py"
     if not script.exists():
@@ -784,6 +1209,14 @@ def run_full_suite_gate(
             command.append("--merge-result-tree")
     try:
         proc = _run(command, cwd=run_cwd)
+        if checklist_info is not None:
+            try:
+                checklist_result = run_system_checklist_warning(repo, run_cwd, base, branch, tree)
+            except Exception as exc:
+                checklist_result = _checklist_exception_result(
+                    repo, run_cwd, base, branch, tree, exc
+                )
+            checklist_info.update(checklist_result)
     finally:
         if temp_worktree is not None:
             _remove_temp_merge_worktree(repo, temp_worktree)
@@ -1887,6 +2320,7 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
         "stopped": None,
         "steps": [],
         "skipped": [],
+        "system_checklist": None,
         "timings": {
             "level1_gate": 0.0,
             "premerge": 0.0,
@@ -2129,6 +2563,17 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             "tree": plan["final_tree"],
             "branches": [step["branch"] for step in plan_steps],
         }
+    )
+    state["system_checklist"], _ = _timed_step(
+        state,
+        "premerge",
+        _batch_system_checklist_warning,
+        repo,
+        args.base,
+        base_head,
+        base_tree,
+        base_ts,
+        plan_steps,
     )
     check_on_base(repo, args.base)
     current_base_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
@@ -2499,6 +2944,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 continue
 
             premerge_reuse: dict[str, Any] = {"reused": False}
+            checklist_info: dict[str, Any] = {}
             full_suite_summary, premerge_elapsed = _timed_step(
                 state,
                 "premerge",
@@ -2508,7 +2954,16 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 args.base,
                 branch,
                 reuse_info=premerge_reuse,
+                checklist_info=checklist_info,
             )
+            if checklist_info:
+                previous = state.get("system_checklist")
+                if previous is None:
+                    state["system_checklist"] = checklist_info
+                elif isinstance(previous, list):
+                    previous.append(checklist_info)
+                else:
+                    state["system_checklist"] = [previous, checklist_info]
             if premerge_reuse.get("reused"):
                 state["reused"]["premerge"] = True
             premerge_tree = premerge_reuse.get("tree")
@@ -2879,6 +3334,7 @@ def main(argv: list[str] | None = None) -> int:
             "merged": [],
             "cleanup_pending": [],
             "remote_branch_cleanup": [],
+            "system_checklist": None,
             "stopped": _stopped_payload(exc),
             "steps": [],
         }
@@ -2889,6 +3345,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_FAILURE
     attach_container_code_check(Path(args.repo).expanduser().resolve(), payload)
     warning_lines = container_code_warning_lines(payload.get("container_code_check") or {})
+    warning_lines.extend(system_checklist_warning_lines(payload.get("system_checklist")))
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
         for line in warning_lines:
