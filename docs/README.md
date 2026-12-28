@@ -2,8 +2,8 @@
 
 > **작성일**: 2026-07-31
 > **정정일**: 2026-09-02
-> **수정일**: 2026-12-23
-> **버전**: v1.5.0
+> **수정일**: 2026-12-28
+> **버전**: v1.6.0
 > **상태**: Phase 0~6 완료 / Phase 7 컷오버 보류
 > **적용 범위**: `bid_box` (Django) → `refac_bid_box` (FastAPI + SSR/HTMX) 전환
 
@@ -17,6 +17,10 @@
 | **리팩토링 설계서** | [`design/REFACTORING_DESIGN.md`](design/REFACTORING_DESIGN.md) | 전체 리팩토링 청사진 (설계 기준선) |
 | **프론트엔드 결정** | [`design/FRONTEND_DECISION.md`](design/FRONTEND_DECISION.md) | SSR+HTMX 확정, React SPA 중단 |
 | **공고 검색 전환** | [`handoff/2026-08-09_bid_search_meilisearch_handoff.md`](archive/handoff/2026-08/2026-08-09_bid_search_meilisearch_handoff.md) | Meilisearch 읽기 모델 구현 및 초기 색인 검증 절차 |
+| **설계 원칙** | [`design-principles.md`](design-principles.md) | 저장소 근거가 있는 설계 원칙 표와 적용 순서 |
+| **인터페이스 계약** | [`contracts.md`](contracts.md) | 병렬 작업 전에 고정하는 접점 색인과 변경 절차 |
+| **ADR 색인** | [`adr/README.md`](adr/README.md) | 설계 판정 기록 규칙과 ADR 색인 |
+| **Astra 판정·리뷰 양식** | [`orchestration/reviews/README.md`](orchestration/reviews/README.md) | 설계 판정과 고위험 리뷰의 요청·판정 양식 |
 
 ---
 
@@ -25,11 +29,15 @@
 ```
 docs/
 ├── README.md
+├── design-principles.md
+├── contracts.md
 ├── servc_model_status.md
+├── adr/
 ├── context/
 ├── design/
 ├── migration/
 ├── ops/
+├── orchestration/
 ├── analysis/
 ├── handoff/
 ├── archive/
@@ -262,7 +270,7 @@ docs/
 
 1. [`AGENTS.md`](../AGENTS.md)
 2. [`context/CURRENT_STATE.md`](context/CURRENT_STATE.md) (현재 프로젝트 운영 상태 단일 진실 원천)
-3. 관련 프로토콜 및 ADR ([`ops/latency_gate_protocol.md`](ops/latency_gate_protocol.md), [`design/FRONTEND_DECISION.md`](design/FRONTEND_DECISION.md), [`design/REFACTORING_DESIGN.md`](design/REFACTORING_DESIGN.md))
+3. 관련 프로토콜 및 ADR ([`ops/latency_gate_protocol.md`](ops/latency_gate_protocol.md), [`design/FRONTEND_DECISION.md`](design/FRONTEND_DECISION.md), [`design/REFACTORING_DESIGN.md`](design/REFACTORING_DESIGN.md), [`design-principles.md`](design-principles.md), [`contracts.md`](contracts.md), [`adr/README.md`](adr/README.md))
 4. 최신 실측 증거 ([`analysis/`](analysis/), [`ops/`](ops/) 최신 보고서)
 5. 과거 인수인계 및 작업 이력 ([`handoff/`](handoff/), [`archive/`](archive/))
 
