@@ -632,3 +632,140 @@ def test_gate14_cli_waiver_option_and_help_mentions_user_approval(capsys: Any):
     help_text = capsys.readouterr().out
     assert "--astra-waiver" in help_text
     assert "사용자 승인" in help_text
+
+
+def test_gate14_roles_show_failure_fails_closed(tmp_path: Path, monkeypatch: Any):
+    from scripts.orchestration import astra_gate_check
+
+    repo = _init_repo(tmp_path)
+    _write_change(repo, "migrations/0002_change.py")
+    original = astra_gate_check._run_git
+
+    def failing_show(repo_arg: Path, args: list[str]) -> tuple[int, str, str, bool]:
+        if args and args[0] == "show" and "roles.yaml" in args[-1]:
+            return 128, "", "fatal: unable to read roles.yaml", False
+        return original(repo_arg, args)
+
+    monkeypatch.setattr(astra_gate_check, "_run_git", failing_show)
+
+    result = _evaluate(repo, ["migrations/0002_change.py"])
+
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert "roles.yaml" in result["raw_data"]["reason"]
+
+
+def test_gate14_roles_presence_check_failure_fails_closed(tmp_path: Path, monkeypatch: Any):
+    from scripts.orchestration import astra_gate_check
+
+    repo = _init_repo(tmp_path)
+    _write_change(repo, "migrations/0002_change.py")
+    original = astra_gate_check._run_git
+
+    def failing_ls_tree(repo_arg: Path, args: list[str]) -> tuple[int, str, str, bool]:
+        if args and args[0] == "ls-tree":
+            return 128, "", "fatal: bad commit", False
+        return original(repo_arg, args)
+
+    monkeypatch.setattr(astra_gate_check, "_run_git", failing_ls_tree)
+
+    result = _evaluate(repo, ["migrations/0002_change.py"])
+
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert "roles.yaml" in result["raw_data"]["reason"]
+
+
+def test_gate14_self_exempt_when_roles_present_without_any_patterns(tmp_path: Path):
+    repo = _init_repo(tmp_path, "astra:\n  review:\n    enabled: true\n")
+    _write_change(repo, "migrations/0002_change.py")
+
+    result = _evaluate(repo, ["migrations/0002_change.py"])
+
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert result["raw_data"].get("self_exempt") is True
+
+
+def test_gate14_self_exempt_when_branch_deletes_roles_without_base_patterns(tmp_path: Path):
+    repo = _init_repo(tmp_path, "astra:\n  review:\n    enabled: true\n")
+    (repo / "docs" / "orchestration" / "roles.yaml").unlink()
+    _commit(repo, "test: 역할 설정 삭제")
+    _write_change(repo, "migrations/0002_change.py")
+
+    result = _evaluate(repo, ["migrations/0002_change.py"])
+
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert result["raw_data"].get("self_exempt") is True
+
+
+def test_gate14_branch_new_disabled_roles_without_base_roles_is_skipped(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    (repo / "README.md").write_text("# 기준\n", encoding="utf-8")
+    _commit(repo, "chore: 기준 커밋")
+    _git(repo, "checkout", "-b", "feature")
+    roles_path = repo / "docs" / "orchestration" / "roles.yaml"
+    roles_path.parent.mkdir(parents=True, exist_ok=True)
+    roles_path.write_text(
+        "astra:\n  review:\n    enabled: false\n    path_patterns:\n"
+        '      db_schema_data:\n        - "migrations/**"\n',
+        encoding="utf-8",
+    )
+    _commit(repo, "test: 비활성 역할 설정 추가")
+    _write_change(repo, "migrations/0002_change.py")
+
+    result = _evaluate(
+        repo,
+        ["migrations/0002_change.py", "docs/orchestration/roles.yaml"],
+    )
+
+    assert result["status"] == "skipped"
+    assert result["required"] is False
+
+
+def test_gate14_no_roles_in_either_commit_is_skipped(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    (repo / "README.md").write_text("# 기준\n", encoding="utf-8")
+    _commit(repo, "chore: 기준 커밋")
+    _git(repo, "checkout", "-b", "feature")
+    _write_change(repo, "migrations/0002_change.py")
+
+    result = _evaluate(repo, ["migrations/0002_change.py"])
+
+    assert result["status"] == "skipped"
+    assert result["required"] is False
+
+
+def test_gate14_strict_without_capsule_fails_without_recording_evidence(
+    tmp_path: Path, monkeypatch: Any
+):
+    import scripts.orca_level1_gate as gate
+
+    repo = _init_repo(tmp_path)
+    _write_change(repo, "migrations/0002_change.py")
+    _stub_other_gates(monkeypatch)
+
+    code, output = gate.run_level1_gate(
+        base="main",
+        branch="feature",
+        repo=repo,
+        capsule=None,
+        strict=True,
+        record_evidence=True,
+        as_json=True,
+    )
+
+    data = json.loads(output)
+    assert code == 1
+    assert data["verdict"] == "fail"
+    assert data["evidence"]["recorded"] is False
+    assert not (repo / ".cache" / "level1_strict_evidence.json").exists()

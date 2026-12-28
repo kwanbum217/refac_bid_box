@@ -175,13 +175,31 @@ def _parse_roles_text(text: str, label: str) -> dict[str, Any]:
 
 
 def _read_roles_at_commit(repo: Path, commit: str, label: str) -> dict[str, Any]:
-    code, stdout, _stderr, timed_out = _run_git(repo, ["show", f"{commit}:{ROLES_YAML_RELPATH}"])
+    code, stdout, stderr, timed_out = _run_git(
+        repo, ["ls-tree", "--name-only", commit, "--", ROLES_YAML_RELPATH]
+    )
+    if timed_out:
+        raise AstraConfigError(f"{label} roles.yaml 존재 확인 시간 초과")
+    if code != 0:
+        detail = stderr.strip()
+        raise AstraConfigError(f"{label} roles.yaml 존재 확인 실패 (종료 코드 {code}): {detail}")
+    if not stdout.strip():
+        return {
+            "exists": False,
+            "enabled": None,
+            "has_path_patterns": False,
+            "patterns": [],
+        }
+
+    code, stdout, stderr, timed_out = _run_git(repo, ["show", f"{commit}:{ROLES_YAML_RELPATH}"])
     if timed_out:
         raise AstraConfigError(f"{label} roles.yaml 읽기 시간 초과")
     if code != 0:
-        # 파일이 해당 커밋에 없으면 설정 없음으로 본다. ref 는 이미 검증됐다.
-        return {"enabled": None, "has_path_patterns": False, "patterns": []}
-    return _parse_roles_text(stdout, label)
+        detail = stderr.strip()
+        raise AstraConfigError(f"{label} roles.yaml 읽기 실패 (종료 코드 {code}): {detail}")
+    parsed = _parse_roles_text(stdout, label)
+    parsed["exists"] = True
+    return parsed
 
 
 def load_roles_settings(
@@ -194,8 +212,16 @@ def load_roles_settings(
     base_cfg = _read_roles_at_commit(repo_path, base_commit, "기준")
     branch_cfg = _read_roles_at_commit(repo_path, branch_commit, "브랜치")
 
+    base_exists = bool(base_cfg.get("exists"))
+    branch_exists = bool(branch_cfg.get("exists"))
     base_enabled = base_cfg.get("enabled")
-    enabled = base_enabled if base_enabled is not None else True
+    branch_enabled = branch_cfg.get("enabled")
+    if base_exists:
+        enabled = base_enabled if base_enabled is not None else True
+    elif branch_exists and branch_enabled is False:
+        enabled = False
+    else:
+        enabled = True
 
     if base_cfg.get("has_path_patterns"):
         patterns = list(base_cfg.get("patterns", [])) + list(branch_cfg.get("patterns", []))
@@ -206,7 +232,11 @@ def load_roles_settings(
     for pattern in patterns:
         if pattern not in deduped:
             deduped.append(pattern)
-    return {"enabled": enabled, "patterns": deduped}
+    return {
+        "enabled": enabled,
+        "patterns": deduped,
+        "roles_present": base_exists or branch_exists,
+    }
 
 
 def path_matches_pattern(path: str, pattern: str) -> bool:
@@ -404,6 +434,15 @@ def evaluate_astra_merge_gate(
         )
 
     patterns = settings["patterns"]
+    if not patterns and settings.get("roles_present"):
+        return _failure_result(
+            summary="Astra 리뷰 설정이 비어 병합할 수 없음 (self_exempt)",
+            reason=(
+                "roles.yaml 은 있으나 기준·브랜치 합집합 path_patterns 가 비어 있음 (self_exempt)"
+            ),
+            matched_files=[],
+            raw_extra={"self_exempt": True, "roles_path": ROLES_YAML_RELPATH},
+        )
     matched_files = match_target_files(candidate_files, patterns) if patterns else []
     if not matched_files:
         return _skipped_result(
