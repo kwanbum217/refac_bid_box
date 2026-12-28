@@ -16,6 +16,7 @@ src/app/api/v1/accounts.py
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
@@ -24,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.app.core.config import settings
@@ -65,6 +67,8 @@ from src.app.services.evaluation_rules import (
     find_reputation_item,
 )
 from src.app.services.evaluation_scoring import format_decimal_plain
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
@@ -164,17 +168,26 @@ class QualificationFactsRequest(BaseModel):
             return None
         if isinstance(value, str):
             value = [value]
+        max_items = len(REPUTATION_ITEMS_BY_CODE)
         if isinstance(value, Mapping):
+            if len(value) > max_items:
+                raise ValueError("신인도 항목 수가 등록된 항목 수를 넘습니다.")
             cleaned: dict[str, Any] = {}
             for raw_code, raw_score in value.items():
                 code = str(raw_code).strip() if raw_code is not None else ""
                 if code and code not in cleaned:
                     cleaned[code] = raw_score
             return cleaned or None
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("신인도 항목은 목록이나 사전이어야 합니다.")
+        if len(value) > max_items:
+            raise ValueError("신인도 항목 수가 등록된 항목 수를 넘습니다.")
         cleaned_codes: list[str] = []
-        for entry in list(value):
+        seen: set[str] = set()
+        for entry in value:
             code = str(entry).strip() if entry is not None else ""
-            if code and code not in cleaned_codes:
+            if code and code not in seen:
+                seen.add(code)
                 cleaned_codes.append(code)
         return cleaned_codes or None
 
@@ -473,6 +486,21 @@ def _persist_signup_relations(db: Session, user_id: int, payload: SignUpRequest)
     )
 
 
+def _is_duplicate_username_integrity_error(db: Session, username: str, exc: IntegrityError) -> bool:
+    """IntegrityError 가 아이디 중복 제약 위반인지 판별합니다."""
+    original = getattr(exc, "orig", exc)
+    message = str(original).lower()
+    if "username" in message and ("unique" in message or "duplicate" in message):
+        return True
+    try:
+        exists = db.execute(
+            select(CustomUser.id).where(CustomUser.username == username)
+        ).scalar_one_or_none()
+    except Exception:
+        return False
+    return exists is not None
+
+
 def register_user(payload: SignUpRequest, response: Response, db: Session) -> UserResponse:
     if payload.password1 != payload.password2:
         raise HTTPException(status_code=400, detail="비밀번호가 일치하지 않습니다.")
@@ -501,13 +529,26 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
         db.flush()
         _persist_signup_relations(db, user.id, payload)
         db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_duplicate_username_integrity_error(db, payload.username, exc):
+            raise HTTPException(status_code=409, detail="이미 사용 중인 아이디입니다.") from exc
+        raise
     except Exception:
         db.rollback()
         raise
     db.refresh(user)
 
-    # 원본 SignUpView 는 가입 직후 자동 로그인합니다.
-    _issue_session(response, user)
+    # 원본 SignUpView 는 가입 직후 자동 로그인합니다. 세션 발급이 실패해도
+    # 계정은 이미 커밋되었으므로 가입 성공으로 응답하고 미로그인 상태로 둡니다.
+    try:
+        _issue_session(response, user)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        logger.warning("가입 후 세션 발급 실패: user_id=%s", user.id)
+    except SessionStoreUnavailable:
+        logger.warning("가입 후 세션 저장소 사용 불가: user_id=%s", user.id)
     return _serialize(user)
 
 

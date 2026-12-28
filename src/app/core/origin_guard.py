@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from fastapi.responses import JSONResponse
 
-from src.app.core.config import settings
+from src.app.core.config import Settings, settings
 from src.app.core.security import SESSION_COOKIE_NAME
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,26 @@ logger = logging.getLogger(__name__)
 API_PREFIX = "/api/v1/"
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ORIGIN_REJECTED_DETAIL = "허용되지 않은 출처의 요청입니다."
+
+# development 기본값으로 쓰는 로컬 개발 오리진 목록입니다. app(8000)과
+# frontend/vite 개발 서버(5173)를 커버합니다. CORS_ALLOWED_ORIGINS 가 비고
+# CORS_DEV_ALLOW_ALL 이 False 인 경우에 이 목록을 씁니다.
+LOCAL_DEV_ORIGINS: list[str] = [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def effective_cors_origins(app_settings: Settings) -> list[str]:
+    """CORS 와 OriginGuard 가 함께 쓰는 유효 오리진 목록을 계산합니다."""
+    origins = list(app_settings.cors_allowed_origins)
+    if not origins and app_settings.ENVIRONMENT == "development":
+        if app_settings.CORS_DEV_ALLOW_ALL:
+            return ["*"]
+        return list(LOCAL_DEV_ORIGINS)
+    return origins
 
 
 def has_session_cookie(cookie_header: str) -> bool:
@@ -43,7 +63,10 @@ def has_session_cookie(cookie_header: str) -> bool:
 
 def origin_of(url: str) -> str | None:
     """URL 에서 출처(scheme://host[:port]) 를 뽑습니다. 해석 불가면 None 입니다."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
     if not parts.scheme or not parts.netloc:
         return None
     return f"{parts.scheme}://{parts.netloc}".lower()
@@ -73,25 +96,30 @@ def is_origin_allowed(origin: str, host: str, allowed_origins: list[str]) -> boo
     normalized = origin.strip().rstrip("/").lower()
     if not normalized:
         return False
-    if normalized in {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}:
+    allowed = {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}
+    if "*" in allowed or normalized in allowed:
         return True
     request_host = host.strip().lower()
     if not request_host:
         return False
-    origin_netloc = urlsplit(normalized).netloc
+    try:
+        origin_netloc = urlsplit(normalized).netloc
+    except ValueError:
+        return False
     return bool(origin_netloc) and origin_netloc == request_host
 
 
-def _dev_skip_enabled() -> bool:
+def _dev_skip_enabled(app_settings: Settings | None = None) -> bool:
     """개발 모드에서 임의 출처를 허용할지 판정합니다.
 
     config.py 의 CORS 정책과 같은 의미입니다. development 이고
     CORS_DEV_ALLOW_ALL 이 참이며 명시 목록이 비어 있을 때만 검사를 건너뜁니다.
     """
+    active = app_settings or settings
     return (
-        settings.ENVIRONMENT == "development"
-        and bool(settings.CORS_DEV_ALLOW_ALL)
-        and not settings.cors_allowed_origins
+        active.ENVIRONMENT == "development"
+        and bool(active.CORS_DEV_ALLOW_ALL)
+        and not active.cors_allowed_origins
     )
 
 
@@ -102,8 +130,9 @@ class OriginGuardMiddleware:
     설정은 요청 시점에 읽어 테스트에서 monkeypatch 할 수 있습니다.
     """
 
-    def __init__(self, app):
+    def __init__(self, app, app_settings: Settings | None = None):
         self.app = app
+        self._settings = app_settings
 
     @staticmethod
     def _header(scope, name: bytes) -> str:
@@ -119,7 +148,7 @@ class OriginGuardMiddleware:
             return False
         if not has_session_cookie(self._header(scope, b"cookie")):
             return False
-        return not _dev_skip_enabled()
+        return not _dev_skip_enabled(self._settings)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not self._should_check(scope):
@@ -132,9 +161,11 @@ class OriginGuardMiddleware:
         if origin is None:
             await self.app(scope, receive, send)
             return
+        active_settings = self._settings or settings
+        allowed_origins = effective_cors_origins(active_settings)
 
         host = self._header(scope, b"host")
-        if is_origin_allowed(origin, host, settings.cors_allowed_origins):
+        if is_origin_allowed(origin, host, allowed_origins):
             await self.app(scope, receive, send)
             return
 

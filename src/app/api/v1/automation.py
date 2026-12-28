@@ -53,8 +53,14 @@ def _require_request(db: Session, job_id: str, user: CustomUser | None = None) -
     if request_obj is None:
         raise HTTPException(status_code=404, detail="자동화 요청을 찾을 수 없습니다.")
     # 원본은 user=request.user 로 조회 범위를 제한한다.
-    if user is not None and request_obj.user_id not in (None, user.id):
-        raise HTTPException(status_code=404, detail="자동화 요청을 찾을 수 없습니다.")
+    # 주인이 없는 작업은 관리자만 조회할 수 있다.
+    if user is not None:
+        is_admin = bool(user.is_staff or user.is_superuser)
+        if request_obj.user_id is None:
+            if not is_admin:
+                raise HTTPException(status_code=404, detail="자동화 요청을 찾을 수 없습니다.")
+        elif request_obj.user_id != user.id:
+            raise HTTPException(status_code=404, detail="자동화 요청을 찾을 수 없습니다.")
     return request_obj
 
 

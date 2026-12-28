@@ -46,6 +46,7 @@ from src.app.core.security import (
     csrf_tokens_match,
     destroy_session,
     invalidate_all_sessions,
+    is_csrf_token_usable,
     login_rate_limiter,
     make_csrf_token,
     needs_rehash,
@@ -239,6 +240,14 @@ def _closing_soon_notice_context(db: Session, user_id: int) -> dict[str, Any] | 
         return None
 
 
+def _csrf_token_for_request(request: Request) -> tuple[str, bool]:
+    """써도 되는 CSRF 토큰을 돌려주고, 새로 발급했으면 True 를 돌려줍니다."""
+    cookie_token = request.cookies.get(CSRF_COOKIE_NAME)
+    if is_csrf_token_usable(cookie_token):
+        return str(cookie_token), False
+    return make_csrf_token(), True
+
+
 def _render(
     request: Request,
     name: str,
@@ -248,7 +257,7 @@ def _render(
     *,
     db: Session | None = None,
 ):
-    csrf_token = request.cookies.get(CSRF_COOKIE_NAME) or make_csrf_token()
+    csrf_token, issued_csrf = _csrf_token_for_request(request)
     payload = {
         "user": user,
         "active_nav": active_nav,
@@ -263,7 +272,7 @@ def _render(
         if notice is not None:
             payload["closing_soon_notice"] = notice
     response = templates.TemplateResponse(request, name, payload)
-    if not request.cookies.get(CSRF_COOKIE_NAME):
+    if issued_csrf:
         response.set_cookie(
             CSRF_COOKIE_NAME,
             csrf_token,
@@ -689,7 +698,7 @@ def _report_blocked_response(
     user: CustomUser,
 ):
     """웹 보고서 한도 초과 안내를 403 HTML 로 그립니다. 정산은 하지 않습니다."""
-    csrf_token = request.cookies.get(CSRF_COOKIE_NAME) or make_csrf_token()
+    csrf_token, issued_csrf = _csrf_token_for_request(request)
     payload = {
         "user": user,
         "active_nav": "bids",
@@ -703,12 +712,21 @@ def _report_blocked_response(
         "credit_required": usage.credit_required,
         "pdf_available": resolve_font_path(settings.COPILOT_PDF_FONT_PATH) is not None,
     }
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         request,
         "bids/notice_report_blocked.html",
         payload,
         status_code=403,
     )
+    if issued_csrf:
+        response.set_cookie(
+            CSRF_COOKIE_NAME,
+            csrf_token,
+            httponly=False,
+            samesite="lax",
+            secure=settings.ENVIRONMENT != "development",
+        )
+    return response
 
 
 @router.get("/bids/{pk}/report", include_in_schema=False)
@@ -1562,6 +1580,8 @@ async def signup_submit(request: Request):
         response = RedirectResponse(url="/", status_code=303)
         # register_user 는 동기 DB 트랜잭션과 PBKDF2 해싱을 함께 수행합니다.
         await asyncio.to_thread(_register_user_sync, signup_payload, response)
+        if not response.headers.get("set-cookie"):
+            return RedirectResponse(url="/accounts/login/", status_code=303)
         return response
     except ValidationError as exc:
         errors: dict[str, list[str]] = {}
@@ -1586,7 +1606,9 @@ async def signup_submit(request: Request):
     company_input = payload["company"]
     qualification_input = payload["qualification"]
     render_form_data: dict[str, Any] = {
-        key: val for key, val in payload.items() if key not in ("company", "qualification")
+        key: val
+        for key, val in payload.items()
+        if key not in ("company", "qualification", "password1", "password2")
     }
     render_form_data.update(company_input)
     render_form_data["company_email"] = company_input["email"]

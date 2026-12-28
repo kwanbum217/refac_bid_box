@@ -8,6 +8,7 @@ from typing import TypedDict
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,7 +31,10 @@ from src.app.api.v1.reports import router as reports_router
 from src.app.core.config import Settings, get_app_version, settings
 from src.app.core.csp import ContentSecurityPolicyMiddleware
 from src.app.core.logging_config import DEFAULT_DATE_FORMAT, DEFAULT_LOG_FORMAT, configure_logging
-from src.app.core.origin_guard import OriginGuardMiddleware
+from src.app.core.origin_guard import (
+    LOCAL_DEV_ORIGINS as LOCAL_DEV_ORIGINS,
+)
+from src.app.core.origin_guard import OriginGuardMiddleware, effective_cors_origins
 from src.app.core.templating import STATIC_VERSION_QUERY
 
 APP_DIR = Path(__file__).resolve().parent
@@ -335,17 +339,6 @@ def _docs_kwargs(app_settings: Settings) -> dict[str, str | None]:
     return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
 
 
-# development 기본값으로 쓰는 로컬 개발 오리진 목록입니다. app(8000)과
-# frontend/vite 개발 서버(5173)를 커버합니다. CORS_ALLOWED_ORIGINS 가 비고
-# CORS_DEV_ALLOW_ALL 이 False 인 경우에 이 목록을 씁니다.
-LOCAL_DEV_ORIGINS: list[str] = [
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-
-
 def _cors_kwargs(app_settings: Settings) -> _CorsKwargs:
     """자격증명 허용 CORS 의 오리진 범위를 환경에 따라 좁힙니다.
 
@@ -359,13 +352,7 @@ def _cors_kwargs(app_settings: Settings) -> _CorsKwargs:
     CORS_ALLOWED_ORIGINS 명시가 기동 시 필수이며, 여기서는 그 목록을 그대로
     씁니다.
     """
-    origins = app_settings.cors_allowed_origins
-    development = app_settings.ENVIRONMENT == "development"
-    if not origins and development:
-        # 명시적으로 켠 경우에만 기존 와일드카드 동작을 유지합니다.
-        # 쿠키가 실린 교차 출처 요청에 임의 Origin 을 반사하므로
-        # (allow_origins=["*"] + allow_credentials=True) 보안 위험이 있습니다.
-        origins = ["*"] if app_settings.CORS_DEV_ALLOW_ALL else list(LOCAL_DEV_ORIGINS)
+    origins = effective_cors_origins(app_settings)
 
     return {
         "allow_origins": origins,
@@ -499,6 +486,26 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         openapi_url=docs_kwargs["openapi_url"],
     )
 
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """422 응답에서 입력 원문(input)과 컨텍스트(ctx)를 제거합니다."""
+        detail = [
+            {
+                "type": error.get("type"),
+                "loc": list(error.get("loc", [])),
+                "msg": error.get("msg"),
+            }
+            for error in exc.errors()
+        ]
+        logger.warning(
+            "요청 검증 실패: path=%s errors=%s",
+            request.url.path,
+            [(item["type"], item["loc"]) for item in detail],
+        )
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_kwargs["allow_origins"],
@@ -510,7 +517,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         LimitRequestBodySizeMiddleware,
         max_body_size=app_settings.MAX_REQUEST_BODY_SIZE,
     )
-    app.add_middleware(OriginGuardMiddleware)
+    app.add_middleware(OriginGuardMiddleware, app_settings=app_settings)
     app.add_middleware(ContentSecurityPolicyMiddleware)
     app.middleware("http")(collapse_bids_double_slash)
     app.middleware("http")(mark_prediction_dispatch)
