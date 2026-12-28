@@ -64,7 +64,7 @@
 ### ML 특징과 모델
 
 - 특징 생성은 [`src/ml/features.py`](../src/ml/features.py)만 사용합니다. 학습 쪽과 추론 쪽에서 같은 특징을 다시 정의하지 않습니다.
-- 템플릿 모델 승격은 증거 필드를 비울 수 없고 `--force`로 우회하지 않습니다. 상세는 [`docs/ops/model_promotion_evidence.md`](ops/model_promotion_evidence.md)를 따릅니다.
+- 모델 승격은 `paired_verdict.json`의 `verdict`가 `approved`일 때 `champion_checksum`, `challenger_checksum`, `sample_hash`, `code_commit`, `decided_at` 다섯 필드가 모두 비어 있지 않아야 합니다. `rejected` 판정과 `approved` 증거 결속 실패는 `--force`로 우회할 수 없습니다. 상세는 [`docs/ops/model_promotion_evidence.md`](ops/model_promotion_evidence.md)를 따릅니다.
 - ML 변경의 리뷰 요청은 [리뷰 요청 양식](orchestration/reviews/gate_request_template.md)의 ML 변경 확인 절을 채웁니다.
 
 ### 캐시·세션·보안
