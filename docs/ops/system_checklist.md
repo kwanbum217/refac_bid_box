@@ -48,7 +48,7 @@ python3 scripts/system_checklist.py run --stage weekly --all --json
 - 실행기 `scripts/system_checklist.py` 와 목록 `config/system_checklist.yaml` 은 병합 결과 트리에서 먼저 찾고, 없으면 주 저장소의 것을 씁니다. 둘 중 하나가 없거나 목록이 깨져 있으면 이유를 `WARN` 으로 남기고 병합은 계속합니다.
 - 고친 파일은 주 저장소에서 `git diff --name-only <base>...<branch>` 로 구한 뒤 `--stage pre_merge --files ... --kinds command --json` 으로 넘깁니다. `--batch` 병합은 포함된 모든 브랜치의 고친 파일을 합쳐 한 번만 실행하고 `branches` 에 포함된 브랜치 이름을 모두 적습니다.
 - `http` 와 `manual` 항목은 실행하지 않고 `배포 직후 확인할 항목`으로 이름과 실행 명령을 경고 줄과 결과에 남깁니다.
-- 명령 항목은 항목별 120초, 합쳐서 120초를 넘기면 남은 항목을 판정 불가로 남기고 병합을 막지 않습니다.
+- 명령 항목은 항목별 120초, 합쳐서 120초를 넘기면 남은 항목을 판정 불가로 남기고 병합을 막지 않습니다. 결과를 정리할 시간 15초를 더 주고, 그 뒤에도 끝나지 않으면 강제 종료합니다.
 - 결과는 병합 결과 JSON 의 `system_checklist` 칸, 사람이 읽는 출력의 `WARN 기능 점검표: ...` 줄, 주 저장소 `.cache/system_checklist/merge_warnings.jsonl` 한 줄에 남습니다. 세 곳의 칸 이름은 `checked_at`, `branch`(묶음은 `branches`), `base`, `branch_commit`, `merge_tree`, `status`, `reason`, `items`, `post_deploy`, `warnings`, `elapsed_seconds` 로 같습니다. 점검 시점에는 병합 커밋이 없으므로 `merge_commit` 대신 브랜치 커밋 `branch_commit` 과 병합 결과 트리 `merge_tree` 를 씁니다.
 - 점검 기록은 주 저장소에 저장하고 병합 결과 임시 작업 트리에는 남기지 않습니다. 기록 저장이 실패해도 경고만 남기고 병합을 막지 않습니다. 전량 시험과 병합 증거 기록은 기능 점검표 점검 때문에 바뀌지 않습니다.
 
