@@ -29,6 +29,7 @@ from src.app.core.security import (
 )
 from src.app.main import app, create_app
 from src.app.models.accounts import CustomUser
+from tests.conftest import InMemoryRedis
 from tests.test_csrf import csrf_form
 
 VALID_USER_DATA = {
@@ -112,57 +113,10 @@ def test_inactive_user_cannot_login_ssr(client, isolated_db):
 # ===========================================================================
 
 
-class MockRedisStore:
-    """테스트용 인메모리 Redis 모의 객체."""
-
-    def __init__(self):
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int] = {}
-
-    def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    def set(self, key: str, value: str, ex: int | None = None) -> None:
-        self.store[key] = str(value)
-        if ex:
-            self.ttls[key] = ex
-
-    def delete(self, key: str) -> None:
-        self.store.pop(key, None)
-        self.ttls.pop(key, None)
-
-    def pipeline(self):
-        class MockPipeline:
-            def __init__(self, outer):
-                self.outer = outer
-                self.ops = []
-
-            def incr(self, key):
-                self.ops.append(("incr", key))
-                return self
-
-            def expire(self, key, ttl):
-                self.ops.append(("expire", key, ttl))
-                return self
-
-            def execute(self):
-                for op in self.ops:
-                    if op[0] == "incr":
-                        key = op[1]
-                        current = int(self.outer.store.get(key, "0"))
-                        self.outer.store[key] = str(current + 1)
-                    elif op[0] == "expire":
-                        key, ttl = op[1], op[2]
-                        self.outer.ttls[key] = ttl
-                return True
-
-        return MockPipeline(self)
-
-
 @pytest.fixture
 def mock_redis_for_rate_limit(monkeypatch):
     """LoginRateLimiter 가 테스트용 모의 Redis 를 사용하도록 패치."""
-    fake_redis = MockRedisStore()
+    fake_redis = InMemoryRedis()
     monkeypatch.setattr(login_rate_limiter._conn, "client", lambda: fake_redis)
     return fake_redis
 

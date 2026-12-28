@@ -153,9 +153,15 @@ def test_chips_bulk_thirty_notices_within_three_queries(
 
     assert response.status_code == 200
     assert len(response.json()["notices"]) == 30
-    chip_statements = [
-        statement for statement in statements if "accounts_customuser" not in statement
+    generation_statements = [
+        statement for statement in statements if "accounts_session_generation" in statement
     ]
+    chip_statements = [
+        statement
+        for statement in statements
+        if "accounts_customuser" not in statement and "accounts_session_generation" not in statement
+    ]
+    assert len(generation_statements) == 1, generation_statements
     assert len(chip_statements) <= 3, (
         f"설계 5.5 는 3회 이하인데 {len(chip_statements)}회 실행했다: {chip_statements}"
     )

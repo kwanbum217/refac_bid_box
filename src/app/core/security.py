@@ -22,17 +22,17 @@ import ipaddress
 import json
 import logging
 import secrets
-import threading
 import time
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.dml import Insert
 
+from src.app.core import db as core_db
 from src.app.core.cache import RedisConnection
 from src.app.core.config import settings
 from src.app.core.db import SessionLocal
@@ -40,6 +40,20 @@ from src.app.core.timeutil import utcnow
 from src.app.models.accounts import SessionGeneration
 
 logger = logging.getLogger(__name__)
+
+_ORIGINAL_SESSION_LOCAL = SessionLocal
+
+
+def _session_factory() -> Any:
+    """요청 세션 팩터리를 해석합니다.
+
+    테스트·E2E 가 core_db.SessionLocal 또는 이 모듈의 SessionLocal 을 바꿔 끼우는
+    방식을 모두 존중합니다.
+    """
+    if SessionLocal is not _ORIGINAL_SESSION_LOCAL:
+        return SessionLocal
+    return core_db.SessionLocal
+
 
 ALGORITHM = "pbkdf2_sha256"
 DEFAULT_ITERATIONS = 600_000
@@ -51,19 +65,11 @@ SESSION_ACTIVITY_REFRESH_SECONDS = 300
 SESSION_ACTIVITY_KEY = "last_activity"
 SESSION_COOKIE_NAME = "bidbox_session"
 SESSION_CACHE_PREFIX = "auth:session:"
-# 사용자별 세대 번호. 세션을 만들 때 그 시점의 세대를 함께 저장하고, 읽을 때
-# 저장된 세대가 현재보다 작으면 그 세션을 파기합니다. 세대를 1 올리면 그
-# 사용자의 모든 세션이 한 번에 무효가 되며, 이것이 전체 로그아웃입니다.
-# 정본은 accounts_session_generation 테이블이고 Redis 는 캐시입니다. 운영 Redis 는
-# volatile-lru 라 TTL 없는 키는 축출되지 않고 쌓이므로 캐시에는 만료를 둡니다.
-# 만료는 세션 절대 수명(14일)보다 길게 잡아 캐시가 살아 있는 동안 세대가 유지되게 합니다.
-SESSION_GENERATION_PREFIX = "auth:user_epoch:"
-SESSION_GENERATION_TTL_SECONDS = 60 * 60 * 24 * 30
+# 세션을 만들 때 그 시점의 세대를 함께 저장하고, 읽을 때 DB 정본의 현재 세대와
+# 비교합니다. DB 세대를 1 올리면 그 사용자의 모든 세션이 한 번에 무효가 되며,
+# 이것이 전체 로그아웃입니다. 세대 복사본은 Redis 에 두지 않습니다.
 SESSION_GENERATION_FIELD = "generation"
-_SESSION_GENERATION_UNCHECKED_FIELD = "generation_unchecked"
-SESSION_GENERATION_MARKER_PREFIX = "auth:user_epoch_marker:"
-SESSION_GENERATION_MARKER_TTL_SECONDS = 30
-SESSION_GENERATION_DIRTY_PREFIX = "dirty:"
+_LEGACY_SESSION_GENERATION_UNCHECKED_FIELD = "generation_unchecked"
 CSRF_COOKIE_NAME = "bidbox_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_FORM_FIELD = "csrf_token"
@@ -249,207 +255,30 @@ class SessionStore:
             return None
         return self._public_payload(payload)
 
-    @staticmethod
-    def _generation_key(user_id: int) -> str:
-        return f"{SESSION_GENERATION_PREFIX}{user_id}"
-
-    @staticmethod
-    def _generation_marker_key(user_id: int) -> str:
-        return f"{SESSION_GENERATION_MARKER_PREFIX}{user_id}"
-
-    @staticmethod
-    def _decode_redis_text(raw: Any) -> str | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bytes):
-            return raw.decode("utf-8", errors="replace")
-        return str(raw)
-
-    def _read_generation_marker(self, client: Any, user_id: int) -> str | None:
-        return self._decode_redis_text(client.get(self._generation_marker_key(user_id)))
-
-    def _set_generation_marker(self, client: Any, user_id: int, value: str) -> None:
-        key = self._generation_marker_key(user_id)
-        try:
-            client.set(key, value, ex=SESSION_GENERATION_MARKER_TTL_SECONDS)
-        except (AttributeError, TypeError):
-            client.setex(key, SESSION_GENERATION_MARKER_TTL_SECONDS, value)
-
-    def _clear_generation_marker(self, client: Any, user_id: int, expected: str) -> None:
-        key = self._generation_marker_key(user_id)
-        eval_fn = getattr(client, "eval", None)
-        if callable(eval_fn):
-            try:
-                result = eval_fn(
-                    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
-                    "return redis.call('DEL', KEYS[1]) else return 0 end",
-                    1,
-                    key,
-                    expected,
-                )
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("세대 갱신 표시 정리 중 Redis 오류 발생: %s", exc)
-                return
-            if isinstance(result, int) and not isinstance(result, bool):
-                return
-        try:
-            if self._decode_redis_text(client.get(key)) == expected:
-                client.delete(key)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("세대 갱신 표시 정리 중 Redis 오류 발생: %s", exc)
-
     def current_generation(self, user_id: int) -> int:
-        """사용자의 현재 세대 번호. 정본은 DB 이고 Redis 는 캐시입니다.
-
-        캐시에 값이 있으면 요청 경로에서 DB 를 조회하지 않습니다. 캐시가 비어
-        있을 때만 DB(정본)에서 읽어 같은 TTL 로 다시 채우므로, Redis 데이터가
-        지워져도 다음 요청에서 세대가 복원되고 이미 무효화한 세션이 되살아나지
-        않습니다. 행이 없는 사용자는 세대 0 이며 그 0 도 캐시합니다.
-
-        캐시를 채울 때는 키가 없을 때만 씁니다. DB 를 읽은 직후 전체 로그아웃이
-        새 세대를 캐시했을 수 있는데, 그때 덮어쓰면 옛 값이 남아 무효화한 세션이
-        되살아납니다. 키가 이미 있으면 그 값을 다시 읽어 최신 세대를 돌려줍니다.
-
-        기존 세션(세대 필드 없음)은 세대 0 으로 보므로, 배포 직후에는 현재
-        세대도 0 이라 종전 세션이 일괄 로그아웃되지 않습니다. Redis 를 쓸 수
-        없으면 종전과 같이 fail-closed(개발 환경 로컬 대체)로 0 을 돌려줍니다.
-        DB 조회가 실패하면 경고 로그 후 0 을 돌려주되 캐시에 채우지 않습니다.
-        """
-        return self._current_generation_value(user_id, strict=False)
+        """사용자의 현재 세대 번호를 DB 정본 행에서 읽습니다."""
+        return self._read_persisted_generation(user_id)
 
     def current_generation_strict(self, user_id: int) -> int:
-        """세션 판정용 세대 조회. DB 조회 실패를 0 이 아니라 저장소 장애로 알립니다."""
-        return self._current_generation_value(user_id, strict=True)
-
-    def _current_generation_value(self, user_id: int, *, strict: bool) -> int:
-        client = self._conn.client()
-        if client is None:
-            self._fallback("Redis 연결 없음")
-            return 0
-        self._degraded_logged = False
-        try:
-            marker = self._read_generation_marker(client, user_id)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            self._fallback(f"세대 조회 실패: {exc}")
-            return 0
-        if marker is not None:
-            return self._resolve_generation_with_marker(client, user_id, marker, strict=strict)
-        key = self._generation_key(user_id)
-        try:
-            raw = client.get(key)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            self._fallback(f"세대 조회 실패: {exc}")
-            return 0
-        if raw is not None:
-            try:
-                cached_generation = int(raw)
-            except (TypeError, ValueError):
-                logger.warning("세대 캐시 값을 해석할 수 없어 DB 정본을 읽습니다")
-                try:
-                    client.delete(key)
-                except Exception as exc:
-                    self._conn.invalidate(exc)
-            else:
-                try:
-                    marker_after = self._read_generation_marker(client, user_id)
-                except Exception as exc:
-                    self._conn.invalidate(exc)
-                    self._fallback(f"세대 조회 실패: {exc}")
-                    return 0
-                if marker_after is None:
-                    return cached_generation
-                return self._resolve_generation_with_marker(
-                    client, user_id, marker_after, strict=strict
-                )
-        generation = self._read_persisted_generation(user_id)
-        if generation is None:
-            if strict:
-                raise SessionStoreUnavailable("세대 DB 조회 실패")
-            return 0
-        cached = self._cache_generation(client, user_id, generation)
-        return generation if cached is None else cached
-
-    def _resolve_generation_with_marker(
-        self, client: Any, user_id: int, marker: str, *, strict: bool
-    ) -> int:
-        generation = self._read_persisted_generation(user_id)
-        if generation is None:
-            if strict:
-                raise SessionStoreUnavailable("세대 DB 조회 실패")
-            return 0
-        if not marker.startswith(SESSION_GENERATION_DIRTY_PREFIX):
-            # 갱신이 진행 중인 동안에는 캐시를 신뢰하지 않고 DB 정본만 본다.
-            return generation
-        cached = self._cache_generation(client, user_id, generation)
-        if cached is not None and cached >= generation:
-            self._clear_generation_marker(client, user_id, marker)
-            return cached
-        return generation
+        """세션 판정용 세대 조회. DB 조회 실패를 세션 저장소 장애로 알립니다."""
+        return self._read_persisted_generation(user_id)
 
     def bump_generation(self, user_id: int) -> int:
-        """세대를 1 올리고 새 값을 돌려줍니다. 전체 로그아웃이 이 값을 씁니다.
-
-        순서가 중요합니다. 먼저 세대 캐시 키를 지우고(삭제 실패는 Redis 장애로
-        처리하며 DB 를 올리지 않습니다), 다음으로 DB 정본에서 그 사용자의 행을
-        원자적으로 1 올려 커밋하고(행이 없으면 1 로 생성), 마지막으로 새 값을
-        TTL 과 함께 캐시에 씁니다. 캐시 기록이 실패해도 키가 이미 지워져 있어
-        옛 값이 남지 않으므로 다음 읽기가 DB 정본에서 복원합니다. DB 저장에
-        실패하면 무효화를 기록하지 못한 것이므로 SessionStoreUnavailable 로
-        실패시킵니다. Redis 장애 처리는 다른 세션 연산과 같게 맞춥니다
-        (fail-closed, 개발 환경에서만 프로세스 로컬 대체). 유휴·절대 만료
-        동작은 건드리지 않습니다.
-        """
-        client = self._conn.client()
-        if client is None:
-            self._fallback("Redis 연결 없음")
-            return self._discard_local_sessions(user_id)
-        self._degraded_logged = False
-        token = secrets.token_hex(8)
-        progress = f"progress:{token}"
-        try:
-            self._set_generation_marker(client, user_id, progress)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            self._fallback(f"세대 갱신 표시 실패: {exc}")
-            return self._discard_local_sessions(user_id)
-        try:
-            client.delete(self._generation_key(user_id))
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            self._fallback(f"세대 캐시 삭제 실패: {exc}")
-            return self._discard_local_sessions(user_id)
-        value = self._bump_persisted_generation(user_id)
-        if self._write_generation_cache(client, user_id, value):
-            self._clear_generation_marker(client, user_id, progress)
-            return value
-        try:
-            self._set_generation_marker(
-                client, user_id, f"{SESSION_GENERATION_DIRTY_PREFIX}{token}"
-            )
-        except Exception as exc:
-            logger.warning("세대 캐시 불신 표시를 남기지 못했습니다: %s", exc)
-        return value
+        """세대를 1 올리고 새 값을 돌려줍니다. 전체 로그아웃은 이 커밋이 완료입니다."""
+        return self._bump_persisted_generation(user_id)
 
     @staticmethod
-    def _read_persisted_generation(user_id: int) -> int | None:
-        """DB 정본에서 세대를 읽습니다. 행이 없으면 0, 조회 실패면 None 입니다.
-
-        None 은 값을 모른다는 뜻이라 호출부가 캐시를 채우지 않습니다. 0(행 없음)은
-        정상 값이므로 캐시에 채웁니다.
-        """
+    def _read_persisted_generation(user_id: int) -> int:
+        """DB 정본에서 세대를 읽습니다. 행이 없으면 0, 조회 실패는 장애입니다."""
         try:
-            with SessionLocal() as db:
+            with _session_factory()() as db:
                 generation = db.execute(
                     select(SessionGeneration.generation).where(SessionGeneration.user_id == user_id)
                 ).scalar_one_or_none()
         except SQLAlchemyError as exc:
-            logger.warning("세션 세대 DB 조회 실패, 0 으로 처리합니다: %s", exc)
-            return None
-        return 0 if generation is None else int(generation)
+            logger.error("세션 세대 DB 조회 실패: %s", exc)
+            raise SessionStoreUnavailable(f"세대 조회 실패: {exc}") from exc
+        return max(0, int(generation)) if generation is not None else 0
 
     @staticmethod
     def _bump_persisted_generation(user_id: int) -> int:
@@ -459,24 +288,32 @@ class SessionStore:
         ON CONFLICT DO UPDATE 를 써서 동시 요청에도 증가가 유실되지 않습니다.
         """
         try:
-            with SessionLocal() as db:
+            with _session_factory()() as db:
                 now = utcnow()
                 statement: Insert
                 if db.get_bind().dialect.name in ("mysql", "mariadb"):
                     statement = mysql_insert(SessionGeneration).values(
                         user_id=user_id, generation=1, updated_at=now
                     )
+                    next_generation = case(
+                        (SessionGeneration.generation < 0, 1),
+                        else_=SessionGeneration.generation + 1,
+                    )
                     statement = statement.on_duplicate_key_update(
-                        generation=SessionGeneration.generation + 1, updated_at=now
+                        generation=next_generation, updated_at=now
                     )
                 else:
                     statement = sqlite_insert(SessionGeneration).values(
                         user_id=user_id, generation=1, updated_at=now
                     )
+                    next_generation = case(
+                        (SessionGeneration.generation < 0, 1),
+                        else_=SessionGeneration.generation + 1,
+                    )
                     statement = statement.on_conflict_do_update(
                         index_elements=[SessionGeneration.user_id],
                         set_={
-                            "generation": SessionGeneration.generation + 1,
+                            "generation": next_generation,
                             "updated_at": now,
                         },
                     )
@@ -489,130 +326,6 @@ class SessionStore:
             logger.error("세션 세대를 DB 에 저장하지 못했습니다: %s", exc)
             raise SessionStoreUnavailable(f"세대 저장 실패: {exc}") from exc
         return int(generation)
-
-    def _cache_generation(self, client: Any, user_id: int, generation: int) -> int | None:
-        """DB 정본에서 읽은 세대를 캐시에 채우고 캐시에 있는 값을 돌려줍니다.
-
-        키가 없을 때만 씁니다(nx). 캐시 미스로 DB 를 읽은 사이에 전체 로그아웃이
-        세대를 올리고 새 값을 캐시했을 수 있는데, 그때 덮어쓰면 옛 값이 TTL 동안
-        캐시에 남아 이미 무효화한 세션이 되살아납니다. 키가 이미 있으면 그 값을
-        다시 읽어 돌려주므로 경쟁 중인 요청도 최신 세대를 봅니다.
-
-        캐시 기록·재조회 실패는 삼키고 None 을 돌려줍니다. 호출부는 DB 에서 읽은
-        값을 그대로 쓰고, 다음 요청이 다시 DB 에서 읽어 캐시를 채웁니다.
-        """
-        key = self._generation_key(user_id)
-        eval_fn = getattr(client, "eval", None)
-        if callable(eval_fn):
-            try:
-                result = eval_fn(
-                    "local current = redis.call('GET', KEYS[1]) "
-                    "if current then local n = tonumber(current) "
-                    "if n and n >= tonumber(ARGV[1]) then return n end end "
-                    "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) "
-                    "return tonumber(ARGV[1])",
-                    1,
-                    key,
-                    str(generation),
-                    str(SESSION_GENERATION_TTL_SECONDS),
-                )
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("세대 캐시 기록 중 Redis 오류 발생: %s", exc)
-                return None
-            if isinstance(result, int) and not isinstance(result, bool):
-                return result
-        try:
-            raw = client.get(key)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("세대 캐시 조회 중 Redis 오류 발생: %s", exc)
-            return None
-        if raw is not None:
-            try:
-                existing = int(raw)
-            except (TypeError, ValueError):
-                existing = None
-            if existing is not None and existing >= generation:
-                return existing
-        try:
-            written = client.set(key, str(generation), ex=SESSION_GENERATION_TTL_SECONDS)
-        except AttributeError:
-            try:
-                client.setex(key, SESSION_GENERATION_TTL_SECONDS, str(generation))
-                return generation
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("세대 캐시 기록 중 Redis 오류 발생: %s", exc)
-                return None
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("세대 캐시 기록 중 Redis 오류 발생: %s", exc)
-            return None
-        return generation if written else None
-
-    def _write_generation_cache(self, client: Any, user_id: int, generation: int) -> bool:
-        """bump 로 올린 새 세대를 캐시에 씁니다. 성공 여부를 돌려줍니다."""
-        key = self._generation_key(user_id)
-        eval_fn = getattr(client, "eval", None)
-        if callable(eval_fn):
-            try:
-                result = eval_fn(
-                    "local current = redis.call('GET', KEYS[1]) "
-                    "if current then local n = tonumber(current) "
-                    "if n and n >= tonumber(ARGV[1]) then return 1 end end "
-                    "redis.call('SETEX', KEYS[1], ARGV[2], ARGV[1]) return 1",
-                    1,
-                    key,
-                    str(generation),
-                    str(SESSION_GENERATION_TTL_SECONDS),
-                )
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning(
-                    "세대 캐시 기록 중 Redis 오류 발생, 다음 읽기가 DB 에서 복원합니다: %s",
-                    exc,
-                )
-                return False
-            if isinstance(result, int) and not isinstance(result, bool):
-                return True
-        try:
-            raw = client.get(key)
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning(
-                "세대 캐시 조회 중 Redis 오류 발생, 다음 읽기가 DB 에서 복원합니다: %s", exc
-            )
-            return False
-        if raw is not None:
-            try:
-                existing = int(raw)
-            except (TypeError, ValueError):
-                existing = None
-            if existing is not None and existing >= generation:
-                return True
-        try:
-            client.setex(key, SESSION_GENERATION_TTL_SECONDS, str(generation))
-            return True
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning(
-                "세대 캐시 기록 중 Redis 오류 발생, 다음 읽기가 DB 에서 복원합니다: %s", exc
-            )
-            return False
-
-    def _discard_local_sessions(self, user_id: int) -> int:
-        """로컬 대체 저장소에서 그 사용자의 세션을 모두 지웁니다.
-
-        Redis 를 쓸 수 없는 개발 환경에서는 세대 키 대신 직접 삭제로 같은
-        효과를 냅니다. 돌려주는 값은 세대가 아니라 삭제 결과 표시인 1 입니다.
-        """
-        victims = [
-            key for key, (_, payload) in self._local.items() if payload.get("user_id") == user_id
-        ]
-        for key in victims:
-            self._local.pop(key, None)
-        return 1
 
     def _check_activity(self, payload: dict[str, Any], token: str, client: Any) -> bool:
         """유휴 만료를 검사하고, 필요하면 마지막 활동 시각을 갱신합니다.
@@ -633,53 +346,18 @@ class SessionStore:
         return True
 
     def _refresh_activity(self, client: Any, token: str, payload: dict[str, Any]) -> None:
-        """절대 만료(남은 TTL)를 유지한 채 활동 시각만 다시 씁니다.
+        """키가 있을 때만 활동 시각을 원자적으로 다시 씁니다(TTL 유지).
 
-        갱신은 쓰기 부담을 줄이려 일정 간격이 지났을 때만 부르며, 실패해도 이미
-        유효성이 확인된 세션을 로그아웃시키지 않도록 삼킵니다.
+        SET XX KEEPTTL 한 번만 사용하며, 실패하면 요청을 실패시킵니다.
         """
         key = self._key(token)
         serialized = json.dumps(payload, ensure_ascii=False)
-        set_fn = getattr(client, "set", None)
-        if callable(set_fn):
-            try:
-                set_fn(key, serialized, xx=True, keepttl=True)
-                return
-            except TypeError:
-                pass
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("세션 활동 시각 갱신 중 Redis 오류 발생: %s", exc)
-                return
-        eval_fn = getattr(client, "eval", None)
-        if callable(eval_fn):
-            try:
-                result = eval_fn(
-                    "if redis.call('EXISTS', KEYS[1]) == 1 then "
-                    "redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL') return 1 end return 0",
-                    1,
-                    key,
-                    serialized,
-                )
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("세션 활동 시각 갱신 중 Redis 오류 발생: %s", exc)
-                return
-            if isinstance(result, int) and not isinstance(result, bool):
-                return
         try:
-            ttl = client.ttl(key)
-            if ttl is None or int(ttl) <= 0:
-                return
-            if client.get(key) is None:
-                return
-            ttl = client.ttl(key)
-            if ttl is None or int(ttl) <= 0:
-                return
-            client.setex(key, int(ttl), serialized)
+            client.set(key, serialized, xx=True, keepttl=True)
         except Exception as exc:
             self._conn.invalidate(exc)
-            logger.warning("세션 활동 시각 갱신 중 Redis 오류 발생: %s", exc)
+            logger.error("세션 활동 시각 갱신 중 Redis 오류 발생: %s", exc)
+            raise SessionStoreUnavailable(f"세션 활동 시각 갱신 실패: {exc}") from exc
 
     @staticmethod
     def _public_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -729,19 +407,16 @@ session_store = SessionStore()
 def create_session(user_id: int, username: str) -> str:
     """세션을 만들고 그 시점의 사용자 세대를 payload 에 기록합니다.
 
-    세대를 세션 값에 남겨 두면 전체 로그아웃 뒤 이전 세션을 읽을 때 현재
-    세대와 대조해 파기할 수 있습니다. 현재 세대는 Redis 캐시를 먼저 보고
-    캐시 미스일 때만 DB 정본을 읽습니다. 세션 저장소 호출은 create 한 번뿐이라
-    저장소 연산별 장애 처리 계약(invalidate 1회)이 그대로 유지됩니다.
+    세대는 DB 정본에서 읽습니다. 읽지 못하면 세션을 만들지 않고 503 으로
+    실패합니다. DB 의 0 이하 값은 0 으로 정규화합니다.
     """
     token = secrets.token_urlsafe(32)
-    payload: dict[str, Any] = {"user_id": int(user_id), "username": username}
-    try:
-        payload[SESSION_GENERATION_FIELD] = session_store.current_generation_strict(int(user_id))
-    except SessionStoreUnavailable:
-        # 세대를 확인하지 못한 채 세션을 만들면 알 수 없음 표시를 남깁니다.
-        payload[_SESSION_GENERATION_UNCHECKED_FIELD] = True
-        logger.warning("세션 생성 시 세대를 확인하지 못해 세대 필드 없이 만듭니다")
+    generation = max(0, session_store.current_generation_strict(int(user_id)))
+    payload: dict[str, Any] = {
+        "user_id": int(user_id),
+        "username": username,
+        SESSION_GENERATION_FIELD: generation,
+    }
     session_store.create(
         token,
         payload,
@@ -760,31 +435,24 @@ def read_session(token: str | None) -> dict[str, Any] | None:
 
 
 def _apply_generation(payload: dict[str, Any], token: str) -> dict[str, Any] | None:
-    """저장된 세대가 현재 세대보다 작으면 세션을 파기하고 None 을 돌려줍니다.
+    """저장된 세대가 DB 현재 세대보다 작으면 세션을 파기하고 None 을 돌려줍니다.
 
-    세대 필드가 없는 배포 이전 세션은 세대 0 으로 봅니다. 최종 반환값에서는
-    세대 필드를 제거해 세션 payload 계약을 바꾸지 않습니다.
+    세대 필드가 없는 배포 이전 세션은 세대 0 으로 봅니다. 매번 DB 정본을
+    기본 키로 한 번 읽으며, 조회 실패는 세션을 지우지 않고 503 으로 전파합니다.
     """
     user_id = payload.get("user_id")
-    has_generation = SESSION_GENERATION_FIELD in payload
     stored = payload.get(SESSION_GENERATION_FIELD, 0)
-    if isinstance(user_id, int) and isinstance(stored, int):
-        if has_generation:
-            current: int | None = session_store.current_generation_strict(user_id)
-        else:
-            try:
-                current = session_store.current_generation_strict(user_id)
-            except SessionStoreUnavailable:
-                if not payload.get(_SESSION_GENERATION_UNCHECKED_FIELD):
-                    raise
-                current = None
-        if isinstance(current, int) and stored < current:
+    if isinstance(stored, bool) or not isinstance(stored, int):
+        stored = 0
+    if isinstance(user_id, int) and not isinstance(user_id, bool):
+        current = session_store.current_generation_strict(user_id)
+        if stored < current:
             session_store.destroy(token)
             return None
     return {
         key: value
         for key, value in payload.items()
-        if key not in (SESSION_GENERATION_FIELD, _SESSION_GENERATION_UNCHECKED_FIELD)
+        if key not in (SESSION_GENERATION_FIELD, _LEGACY_SESSION_GENERATION_UNCHECKED_FIELD)
     }
 
 
@@ -796,10 +464,9 @@ def destroy_session(token: str | None) -> None:
 def invalidate_all_sessions(user_id: int) -> int:
     """그 사용자의 모든 세션(현재 세션 포함)을 무효로 만듭니다.
 
-    DB 정본에서 세대 번호를 1 올려 커밋하고 그 값을 Redis 캐시에 TTL 과 함께
-    씁니다. 이전 세대로 만들어진 세션은 읽을 때 파기되므로 Redis 캐시가
-    사라져도 무효화는 유지됩니다. Redis 를 쓸 수 없는 개발 환경에서는 그
-    사용자의 로컬 세션을 직접 지웁니다. 돌려주는 값은 새 세대 번호입니다.
+    DB 정본에서 세대 번호를 1 올려 커밋하는 것이 곧 완료입니다. Redis 세대
+    복사본이 없으므로 이후 세션 판정에서 즉시 거부됩니다. 돌려주는 값은 새 세대
+    번호입니다.
     """
     return session_store.bump_generation(int(user_id))
 
@@ -845,7 +512,7 @@ end
 local result = {1}
 for i = 1, #KEYS do
   local updated = redis.call('INCR', KEYS[i])
-  if updated == 1 then
+  if updated == 1 or redis.call('TTL', KEYS[i]) < 0 then
     redis.call('EXPIRE', KEYS[i], tonumber(ARGV[#KEYS + 1]))
   end
   table.insert(result, updated)
@@ -853,86 +520,59 @@ end
 return result
 """
 
-_RATE_LIMIT_PENDING_LOCK = threading.RLock()
-_FALLBACK_RATE_LIMIT_LOCK = threading.RLock()
+_LOGIN_FAILURE_SCRIPT = """
+local window = tonumber(ARGV[1])
+for i = 1, #KEYS do
+  if redis.call('EXISTS', KEYS[i]) == 1 then
+    redis.call('EXPIRE', KEYS[i], window)
+  else
+    redis.call('SET', KEYS[i], '1', 'EX', window)
+  end
+end
+return 1
+"""
 
-
-def _quota_eval_result(client: Any, entries: list[tuple[str, int]], window: int) -> Any:
-    """Lua 로 한도 검사·증가를 원자적으로 수행합니다. 지원 안 하면 None 입니다."""
-    eval_fn = getattr(client, "eval", None)
-    if not callable(eval_fn):
-        return None
-    keys = [key for key, _ in entries]
-    args = [str(limit) for _, limit in entries] + [str(window)]
-    result = eval_fn(_QUOTA_ACQUIRE_SCRIPT, len(keys), *keys, *args)
-    if (
-        isinstance(result, (list, tuple))
-        and result
-        and all(isinstance(value, int) and not isinstance(value, bool) for value in result)
-    ):
-        if int(result[0]) == 1:
-            return ("allowed", [int(value) for value in result[1:]])
-        if int(result[0]) == 0 and len(result) >= 2:
-            return ("blocked", int(result[1]) - 1)
-    return None
+_LOGIN_SUCCESS_SCRIPT = """
+local account_index = tonumber(ARGV[1])
+local account_subtract = tonumber(ARGV[2])
+for i = 1, #KEYS do
+  local current = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if i == account_index then
+    if account_subtract < 0 or current <= account_subtract then
+      redis.call('DEL', KEYS[i])
+    else
+      redis.call('DECRBY', KEYS[i], account_subtract)
+    end
+  else
+    if current <= 1 then
+      redis.call('DEL', KEYS[i])
+    else
+      redis.call('DECR', KEYS[i])
+    end
+  end
+end
+return 1
+"""
 
 
 def _acquire_quota(
     client: Any, entries: list[tuple[str, int]], window: int
-) -> tuple[tuple[str, Any], bool]:
-    """한도 검사와 증가를 수행합니다.
+) -> tuple[bool, int | None, list[int]]:
+    """한도 검사와 증가를 Lua 한 번으로 처리합니다.
 
-    반환값은 ((결과, 상세), 기록완료여부) 입니다. 기록완료여부가 False 이면
-    종전 get 검사 경로(시험용 Mock 등)이므로 record_* 가 직접 기록합니다.
+    반환값은 (허용 여부, 막은 키 인덱스, 허용 시 새 카운터 목록)입니다.
     """
-    evaluated = _quota_eval_result(client, entries, window)
-    if evaluated is not None:
-        return evaluated, True
-    if callable(getattr(client, "eval", None)):
-        for index, (key, limit) in enumerate(entries):
-            raw = client.get(key)
-            if raw is not None and int(raw) >= limit:
-                return ("blocked", index), False
-        return ("allowed", None), False
-    with _FALLBACK_RATE_LIMIT_LOCK:
-        priors: list[int] = []
-        for index, (key, limit) in enumerate(entries):
-            raw = client.get(key)
-            current = 0 if raw is None else int(raw)
-            if current >= limit:
-                return ("blocked", index), False
-            priors.append(current)
-        pipe = client.pipeline()
-        for (key, _limit), current in zip(entries, priors, strict=True):
-            pipe.incr(key)
-            if current == 0:
-                pipe.expire(key, window)
-        pipe.execute()
-    return ("allowed", None), True
-
-
-def _remember_rate_limit_reservation(limiter: Any, signature: tuple[Any, ...]) -> None:
-    with _RATE_LIMIT_PENDING_LOCK:
-        pending = getattr(limiter, "_reservations", None)
-        if pending is None:
-            pending = {}
-            limiter._reservations = pending
-        queue = pending.setdefault(signature, [])
-        queue.append(True)
-
-
-def _consume_rate_limit_reservation(limiter: Any, signature: tuple[Any, ...]) -> bool:
-    with _RATE_LIMIT_PENDING_LOCK:
-        pending = getattr(limiter, "_reservations", None)
-        if not pending:
-            return False
-        queue = pending.get(signature)
-        if not queue:
-            return False
-        queue.pop(0)
-        if not queue:
-            pending.pop(signature, None)
-        return True
+    keys = [key for key, _ in entries]
+    args = [str(limit) for _, limit in entries] + [str(window)]
+    result = client.eval(_QUOTA_ACQUIRE_SCRIPT, len(keys), *keys, *args)
+    if not isinstance(result, (list, tuple)) or not result:
+        raise RuntimeError("요청 제한 Lua 결과를 해석할 수 없습니다")
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in result):
+        if int(result[0]) == 0 and len(result) == 3:
+            return False, max(0, int(result[1]) - 1), []
+        if int(result[0]) == 1 and len(result) == len(entries) + 1:
+            return True, None, [int(value) for value in result[1:]]
+    raise RuntimeError("요청 제한 Lua 결과를 해석할 수 없습니다")
 
 
 class LoginRateLimiter:
@@ -964,37 +604,18 @@ class LoginRateLimiter:
     def _account_key(self, username: str) -> str:
         return f"{RATE_LIMIT_ACCOUNT_PREFIX}{username.strip().lower()}"
 
-    def _signature(self, ip: str | None, username: str | None) -> tuple[Any, ...]:
-        return (
-            self._ip_key(ip) if ip else None,
-            self._account_key(username) if username else None,
-        )
-
-    def check_rate_limit(self, ip: str | None, username: str | None) -> None:
-        """시도 제한 초과 여부를 검사하고 시도 슬롯을 원자적으로 예약합니다.
-
-        비밀번호를 시험하기 전에 이 슬롯을 예약하므로 동시 요청도 실패 허용
-        횟수를 넘길 수 없습니다. 초과 시 429, Redis 미가용·기록 실패 시 503 입니다.
-        """
+    def _client_or_503(self) -> Any:
         client = self._conn.client()
         if client is None:
             raise HTTPException(
                 status_code=503,
                 detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
             )
-        entries: list[tuple[str, int]] = []
-        labels: list[tuple[str, str]] = []
-        if ip:
-            entries.append((self._ip_key(ip), self.ip_max_attempts))
-            labels.append(("ip", ip))
-        if username:
-            entries.append((self._account_key(username), self.account_max_attempts))
-            labels.append(("account", username))
-        if not entries:
-            return
+        return client
 
+    def _eval_or_503(self, client: Any, script: str, keys: list[str], *args: Any) -> Any:
         try:
-            (outcome, detail), recorded = _acquire_quota(client, entries, self.lockout_seconds)
+            return client.eval(script, len(keys), *keys, *args)
         except HTTPException:
             raise
         except Exception as exc:
@@ -1004,105 +625,92 @@ class LoginRateLimiter:
                 status_code=503,
                 detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
             ) from exc
-        if outcome == "blocked":
-            kind, ident = labels[int(detail)]
-            if kind == "ip":
-                logger.warning("IP 로그인 시도 제한 초과: %s", ident)
-            else:
-                logger.warning("계정 로그인 시도 제한 초과: %s", ident)
+
+    def check_rate_limit(self, ip: str | None, username: str | None) -> int | None:
+        """IP 와 계정 횟수를 한 번의 Lua 로 검사하고 시도 슬롯을 올립니다.
+
+        이 증가가 곧 실패 기록입니다. 반환값은 성공 시 되돌릴 계정 예약 횟수이며,
+        계정 축이 없으면 None 입니다. 초과 시 429, Redis 미가용·오류 시 503 입니다.
+        """
+        client = self._client_or_503()
+        entries: list[tuple[str, int]] = []
+        labels: list[tuple[str, str]] = []
+        if ip:
+            entries.append((self._ip_key(ip), self.ip_max_attempts))
+            labels.append(("ip", ip))
+        if username:
+            entries.append((self._account_key(username), self.account_max_attempts))
+            labels.append(("account", username))
+        if not entries:
+            return None
+
+        try:
+            allowed, blocked_index, counts = _acquire_quota(client, entries, self.lockout_seconds)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            self._conn.invalidate(exc)
+            logger.warning("로그인 시도 제한 처리 중 Redis 오류 발생: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
+            ) from exc
+        if not allowed:
+            if blocked_index is not None and 0 <= blocked_index < len(labels):
+                kind, ident = labels[blocked_index]
+                if kind == "ip":
+                    logger.warning("IP 로그인 시도 제한 초과: %s", ident)
+                else:
+                    logger.warning("계정 로그인 시도 제한 초과: %s", ident)
             raise HTTPException(
                 status_code=429,
                 detail=RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if recorded:
-            _remember_rate_limit_reservation(self, self._signature(ip, username))
+        if username and len(counts) == len(entries):
+            for index, (kind, _ident) in enumerate(labels):
+                if kind == "account":
+                    return counts[index]
+        return None
+
+    def _keys_for(self, ip: str | None, username: str | None) -> list[str]:
+        keys: list[str] = []
+        if ip:
+            keys.append(self._ip_key(ip))
+        if username:
+            keys.append(self._account_key(username))
+        return keys
 
     def record_failure(self, ip: str | None, username: str | None) -> None:
-        """로그인 실패 시 잠금 시간을 갱신합니다.
+        """로그인 실패 시 만료만 연장합니다. 키가 사라졌으면 1 로 다시 만듭니다."""
+        client = self._client_or_503()
+        keys = self._keys_for(ip, username)
+        if not keys:
+            return
+        self._eval_or_503(client, _LOGIN_FAILURE_SCRIPT, keys, self.lockout_seconds)
 
-        check_rate_limit 이 이미 슬롯을 예약했다면 그 예약을 소비하고 만료만
-        연장합니다. 예약 없이 직접 불린 경우의 종전 동작은 유지합니다.
-        """
-        client = self._conn.client()
-        if client is None:
+    def record_success(
+        self,
+        ip: str | None,
+        username: str | None,
+        account_reservation: int | None = None,
+    ) -> None:
+        """로그인 성공 시 IP 는 자기 슬롯 1, 계정은 예약 시점까지 되돌립니다."""
+        client = self._client_or_503()
+        keys = self._keys_for(ip, username)
+        if not keys:
             return
-        signature = self._signature(ip, username)
-        reserved = _consume_rate_limit_reservation(self, signature)
-        lockout = self.lockout_seconds
-        if reserved:
-            try:
-                pipe = client.pipeline()
-                if ip:
-                    pipe.expire(self._ip_key(ip), lockout)
-                if username:
-                    pipe.expire(self._account_key(username), lockout)
-                pipe.execute()
-            except Exception as exc:
-                self._conn.invalidate(exc)
-                logger.warning("로그인 실패 카운터 만료 연장 중 Redis 오류 발생: %s", exc)
-                raise HTTPException(
-                    status_code=503,
-                    detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
-                ) from exc
-            return
-
-        try:
-            pipe = client.pipeline()
-            if ip:
-                key_ip = self._ip_key(ip)
-                pipe.incr(key_ip)
-                pipe.expire(key_ip, lockout)
-            if username:
-                key_acc = self._account_key(username)
-                pipe.incr(key_acc)
-                pipe.expire(key_acc, lockout)
-            pipe.execute()
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("로그인 실패 카운터 기록 중 Redis 오류 발생: %s", exc)
-
-    @staticmethod
-    def _revert_reserved_counter(client: Any, key: str) -> None:
-        raw = client.get(key)
-        if raw is None:
-            return
-        current = int(raw)
-        if current <= 1:
-            client.delete(key)
-            return
-        try:
-            pipe = client.pipeline()
-            pipe.incr(key, -1)
-            pipe.execute()
-            return
-        except TypeError:
-            pass
-        set_fn = getattr(client, "set", None)
-        if callable(set_fn):
-            set_fn(key, str(current - 1))
-            return
-        client.delete(key)
-
-    def record_success(self, ip: str | None, username: str | None) -> None:
-        """로그인 성공 시 계정 카운터를 지우고 예약한 IP 슬롯을 되돌립니다."""
-        client = self._conn.client()
-        if client is None:
-            return
-        signature = self._signature(ip, username)
-        reserved = _consume_rate_limit_reservation(self, signature)
-        try:
-            if reserved and ip:
-                self._revert_reserved_counter(client, self._ip_key(ip))
-            if username:
-                client.delete(self._account_key(username))
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("로그인 카운터 초기화 중 Redis 오류 발생: %s", exc)
-            if reserved:
-                raise HTTPException(
-                    status_code=503,
-                    detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
-                ) from exc
+        account_index = 0
+        account_subtract = 0
+        if username:
+            account_index = len(keys)
+            account_subtract = int(account_reservation) if account_reservation is not None else -1
+        self._eval_or_503(
+            client,
+            _LOGIN_SUCCESS_SCRIPT,
+            keys,
+            account_index,
+            account_subtract,
+        )
 
 
 login_rate_limiter = LoginRateLimiter()
@@ -1131,45 +739,27 @@ class AnonymousAPIRateLimiter:
         return f"{ANONYMOUS_API_RATE_LIMIT_PREFIX}{ip}"
 
     def check_rate_limit(self, ip: str | None) -> None:
-        """현재 익명 요청 수를 검사하고 같은 동작으로 증가시킵니다."""
+        """현재 익명 요청 수를 검사하고 같은 Lua 로 증가시킵니다."""
         client = self._conn.client()
         if client is None or not ip:
             return
         try:
-            (outcome, _detail), recorded = _acquire_quota(
+            allowed, _blocked, _counts = _acquire_quota(
                 client, [(self._key(ip), self.max_requests)], self.window_seconds
             )
-        except HTTPException:
-            raise
         except Exception as exc:
             self._conn.invalidate(exc)
             logger.warning("익명 API 요청 제한 조회 중 Redis 오류 발생, 제한을 건너뜁니다: %s", exc)
             return
-        if outcome == "blocked":
+        if not allowed:
             logger.warning("익명 API 요청 제한 초과: %s", ip)
             raise HTTPException(
                 status_code=429,
                 detail=ANONYMOUS_API_RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if recorded:
-            _remember_rate_limit_reservation(self, (self._key(ip),))
 
     def record_request(self, ip: str | None) -> None:
-        """익명 요청을 현재 윈도우에 기록합니다."""
-        client = self._conn.client()
-        if client is None or not ip:
-            return
-        if _consume_rate_limit_reservation(self, (self._key(ip),)):
-            return
-        try:
-            pipe = client.pipeline()
-            key = self._key(ip)
-            pipe.incr(key)
-            pipe.expire(key, self.window_seconds)
-            pipe.execute()
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("익명 API 요청 제한 기록 중 Redis 오류 발생, 제한을 건너뜁니다: %s", exc)
+        """검사가 이미 증가시켰으므로 추가 기록이 없습니다."""
 
 
 anonymous_api_rate_limiter = AnonymousAPIRateLimiter()
@@ -1199,49 +789,29 @@ class AuthenticatedAPIRateLimiter:
         return f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{user_id}"
 
     def check_rate_limit(self, user_id: int | None) -> None:
-        """현재 로그인 요청 수를 검사하고 같은 동작으로 증가시킵니다."""
+        """현재 로그인 요청 수를 검사하고 같은 Lua 로 증가시킵니다."""
         client = self._conn.client()
         if client is None or user_id is None:
             return
         try:
-            (outcome, _detail), recorded = _acquire_quota(
+            allowed, _blocked, _counts = _acquire_quota(
                 client, [(self._key(user_id), self.max_requests)], self.window_seconds
             )
-        except HTTPException:
-            raise
         except Exception as exc:
             self._conn.invalidate(exc)
             logger.warning(
                 "로그인 API 요청 제한 조회 중 Redis 오류 발생, 제한을 건너뜁니다: %s", exc
             )
             return
-        if outcome == "blocked":
+        if not allowed:
             logger.warning("로그인 API 요청 제한 초과: %s", user_id)
             raise HTTPException(
                 status_code=429,
                 detail=AUTHENTICATED_API_RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if recorded:
-            _remember_rate_limit_reservation(self, (self._key(user_id),))
 
     def record_request(self, user_id: int | None) -> None:
-        """로그인 요청을 현재 윈도우에 기록합니다."""
-        client = self._conn.client()
-        if client is None or user_id is None:
-            return
-        if _consume_rate_limit_reservation(self, (self._key(user_id),)):
-            return
-        try:
-            pipe = client.pipeline()
-            key = self._key(user_id)
-            pipe.incr(key)
-            pipe.expire(key, self.window_seconds)
-            pipe.execute()
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning(
-                "로그인 API 요청 제한 기록 중 Redis 오류 발생, 제한을 건너뜁니다: %s", exc
-            )
+        """검사가 이미 증가시켰으므로 추가 기록이 없습니다."""
 
 
 authenticated_api_rate_limiter = AuthenticatedAPIRateLimiter()
@@ -1294,7 +864,7 @@ class DocumentExtractionRateLimiter:
         if not entries:
             return
         try:
-            (outcome, detail), recorded = _acquire_quota(
+            allowed, blocked_index, _counts = _acquire_quota(
                 client, entries, DOCUMENT_EXTRACTION_RATE_LIMIT_WINDOW_SECONDS
             )
         except HTTPException:
@@ -1306,45 +876,17 @@ class DocumentExtractionRateLimiter:
                 status_code=503,
                 detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
             ) from exc
-        if outcome == "blocked":
-            kind, ident = labels[int(detail)]
-            logger.warning("문서 추출 요청 제한 초과(%s): %s", kind, ident)
+        if not allowed:
+            if blocked_index is not None and 0 <= blocked_index < len(labels):
+                kind, ident = labels[blocked_index]
+                logger.warning("문서 추출 요청 제한 초과(%s): %s", kind, ident)
             raise HTTPException(
                 status_code=429,
                 detail=DOCUMENT_EXTRACTION_RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if recorded:
-            _remember_rate_limit_reservation(self, self._signature(user_id, ip))
-
-    def _signature(self, user_id: int | None, ip: str | None) -> tuple[Any, ...]:
-        return (
-            self._user_key(user_id) if user_id is not None else None,
-            self._ip_key(ip) if ip else None,
-        )
 
     def record_request(self, user_id: int | None, ip: str | None) -> None:
-        """요청을 사용자·IP 축 카운터에 기록합니다. 두 키 모두 TTL 을 겁니다."""
-        client = self._conn.client()
-        if client is None:
-            return
-        if _consume_rate_limit_reservation(self, self._signature(user_id, ip)):
-            return
-        try:
-            pipe = client.pipeline()
-            if user_id is not None:
-                key = self._user_key(user_id)
-                pipe.incr(key)
-                pipe.expire(key, DOCUMENT_EXTRACTION_RATE_LIMIT_WINDOW_SECONDS)
-            if ip:
-                key = self._ip_key(ip)
-                pipe.incr(key)
-                pipe.expire(key, DOCUMENT_EXTRACTION_RATE_LIMIT_WINDOW_SECONDS)
-            pipe.execute()
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning(
-                "문서 추출 요청 제한 기록 중 Redis 오류 발생, 제한을 건너뜁니다: %s", exc
-            )
+        """검사가 이미 증가시켰으므로 추가 기록이 없습니다."""
 
 
 document_extraction_rate_limiter = DocumentExtractionRateLimiter()
@@ -1436,9 +978,8 @@ class SignupRateLimiter:
             )
         if not ip:
             return
-
         try:
-            (outcome, _detail), recorded = _acquire_quota(
+            allowed, _blocked, _counts = _acquire_quota(
                 client, [(self._key(ip), self.max_attempts)], self.window_seconds
             )
         except HTTPException:
@@ -1450,41 +991,15 @@ class SignupRateLimiter:
                 status_code=503,
                 detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
             ) from exc
-        if outcome == "blocked":
+        if not allowed:
             logger.warning("IP 회원가입 시도 제한 초과: %s", ip)
             raise HTTPException(
                 status_code=429,
                 detail=SIGNUP_RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if recorded:
-            _remember_rate_limit_reservation(self, (self._key(ip),))
 
     def record_attempt(self, ip: str | None) -> None:
-        """회원가입 시도를 기록합니다.
-
-        check_rate_limit 이 이미 원자적으로 기록했으면 중복 증가하지 않고,
-        예약 없이 직접 불린 경우에는 종전처럼 1회 기록합니다.
-        """
-        client = self._conn.client()
-        if client is None or not ip:
-            return
-        if _consume_rate_limit_reservation(self, (self._key(ip),)):
-            return
-
-        key = self._key(ip)
-        window = self.window_seconds
-        try:
-            pipe = client.pipeline()
-            pipe.incr(key)
-            pipe.expire(key, window)
-            pipe.execute()
-        except Exception as exc:
-            self._conn.invalidate(exc)
-            logger.warning("회원가입 시도 카운터 기록 중 Redis 오류 발생: %s", exc)
-            raise HTTPException(
-                status_code=503,
-                detail=AUTH_SERVICE_UNAVAILABLE_DETAIL,
-            ) from exc
+        """검사가 이미 증가시켰으므로 추가 기록이 없습니다."""
 
 
 signup_rate_limiter = SignupRateLimiter()

@@ -15,16 +15,13 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.app.core import security
 from src.app.core.config import Settings
 from src.app.core.origin_guard import is_origin_allowed, origin_of
 from src.app.core.security import (
-    SESSION_ACTIVITY_REFRESH_SECONDS,
     SESSION_CACHE_PREFIX,
-    SESSION_GENERATION_PREFIX,
-    SESSION_GENERATION_TTL_SECONDS,
     SESSION_TTL_SECONDS,
     SessionStoreUnavailable,
     create_session,
@@ -41,474 +38,399 @@ from src.app.services.automation_tokens import (
     resolve_confirmation_token,
     verify_callback_token,
 )
+from tests.conftest import FailingRedis, InMemoryRedis, StubRedisConnection
 from tests.test_csrf import csrf_form
 
-# --------------------------------------------------------------------------- #
-# 공용 대역
-# --------------------------------------------------------------------------- #
 
-
-class _SessionFakeRedis:
-    """세션·세대 시험용 인메모리 Redis 대역. xx/keepttl/SET NX EX 계약을 지킨다."""
-
-    def __init__(self, now: float | None = None) -> None:
-        self.store: dict[str, str] = {}
-        self.deadlines: dict[str, float] = {}
-        self.fail_setex = False
-        self.now = lambda: now if now is not None else time.time()
-        self.before_write: Any = None
-
-    def _purge(self, *keys: str) -> None:
-        current = self.now()
-        for key in keys:
-            deadline = self.deadlines.get(key)
-            if deadline is not None and deadline <= current:
-                self.store.pop(key, None)
-                self.deadlines.pop(key, None)
-
-    def get(self, key: str) -> str | None:
-        self._purge(key)
-        return self.store.get(key)
-
-    def set(
-        self,
-        key: str,
-        value: Any,
-        ex: int | None = None,
-        nx: bool = False,
-        xx: bool = False,
-        keepttl: bool = False,
-    ) -> bool | None:
-        self._purge(key)
-        if self.before_write is not None:
-            self.before_write(key)
-            self._purge(key)
-        if nx and key in self.store:
-            return None
-        if xx and key not in self.store:
-            return None
-        self.store[key] = str(value)
-        if not keepttl:
-            if ex is None:
-                self.deadlines.pop(key, None)
-            else:
-                self.deadlines[key] = self.now() + int(ex)
-        return True
-
-    def setex(self, key: str, ttl: int, value: Any) -> bool:
-        if self.fail_setex:
-            raise RuntimeError("setex 실패 모사")
-        self._purge(key)
-        if self.before_write is not None:
-            self.before_write(key)
-        self.store[key] = str(value)
-        self.deadlines[key] = self.now() + int(ttl)
-        return True
-
-    def delete(self, *keys: str) -> int:
-        removed = 0
-        for key in keys:
-            if key in self.store:
-                removed += 1
-            self.store.pop(key, None)
-            self.deadlines.pop(key, None)
-        return removed
-
-    def ttl(self, key: str) -> int:
-        self._purge(key)
-        if key not in self.store:
-            return -2
-        deadline = self.deadlines.get(key)
-        if deadline is None:
-            return -1
-        return max(0, int(deadline - self.now()))
-
-
-class _StubConnection:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-        self.invalidations: list[BaseException] = []
-
-    def client(self) -> Any:
-        return self._client
-
-    def invalidate(self, exc: BaseException) -> None:
-        self.invalidations.append(exc)
-
-
-class _RatePipeline:
-    def __init__(self, outer: _RateFakeRedis) -> None:
-        self.outer = outer
-        self.ops: list[tuple[str, Any]] = []
-
-    def incr(self, key: str, amount: int = 1) -> _RatePipeline:
-        self.ops.append(("incr", (key, amount)))
-        return self
-
-    def expire(self, key: str, ttl: int) -> _RatePipeline:
-        self.ops.append(("expire", (key, ttl)))
-        return self
-
-    def execute(self) -> list[int]:
-        results: list[int] = []
-        with self.outer.lock:
-            for kind, args in self.ops:
-                if kind == "incr":
-                    key, amount = args
-                    self.outer._purge(key)
-                    current = int(self.outer.store.get(key, "0")) + int(amount)
-                    if current <= 0:
-                        self.outer.store.pop(key, None)
-                        self.outer.deadlines.pop(key, None)
-                        current = 0
-                    else:
-                        self.outer.store[key] = str(current)
-                    results.append(current)
-                else:
-                    key, ttl = args
-                    self.outer._purge(key)
-                    if key in self.outer.store:
-                        self.outer.deadlines[key] = self.outer.now() + int(ttl)
-                    results.append(1)
-        return results
-
-
-class _RateFakeRedis:
-    """한도 시험용 인메모리 Redis 대역. Lua 대신 같은 계약을 원자적으로 흉내 낸다."""
-
-    def __init__(self, now_func: Any | None = None) -> None:
-        self.store: dict[str, str] = {}
-        self.deadlines: dict[str, float] = {}
-        self.lock = threading.RLock()
-        self.fail_pipeline = False
-        self.now = now_func or time.time
-        self.get_barrier: threading.Barrier | None = None
-        self.barrier_key: str | None = None
-
-    def _purge(self, key: str) -> None:
-        deadline = self.deadlines.get(key)
-        if deadline is not None and deadline <= self.now():
-            self.store.pop(key, None)
-            self.deadlines.pop(key, None)
-
-    def get(self, key: str) -> str | None:
-        self._purge(key)
-        value = self.store.get(key)
-        if self.get_barrier is not None and (self.barrier_key is None or self.barrier_key == key):
-            self.get_barrier.wait(timeout=5)
-        return value
-
-    def set(self, key: str, value: Any, ex: int | None = None, nx: bool = False) -> bool | None:
-        with self.lock:
-            self._purge(key)
-            if nx and key in self.store:
-                return None
-            self.store[key] = str(value)
-            if ex is None:
-                self.deadlines.pop(key, None)
-            else:
-                self.deadlines[key] = self.now() + int(ex)
-            return True
-
-    def setex(self, key: str, ttl: int, value: Any) -> bool:
-        with self.lock:
-            self.store[key] = str(value)
-            self.deadlines[key] = self.now() + int(ttl)
-            return True
-
-    def delete(self, *keys: str) -> int:
-        with self.lock:
-            removed = 0
-            for key in keys:
-                if key in self.store:
-                    removed += 1
-                self.store.pop(key, None)
-                self.deadlines.pop(key, None)
-            return removed
-
-    def ttl(self, key: str) -> int:
-        self._purge(key)
-        if key not in self.store:
-            return -2
-        deadline = self.deadlines.get(key)
-        if deadline is None:
-            return -1
-        return max(0, int(deadline - self.now()))
-
-    def pipeline(self) -> _RatePipeline:
-        return _RatePipeline(self)
-
-    def eval(self, script: str, numkeys: int, *args: Any) -> list[int]:
-        keys = list(args[:numkeys])
-        rest = args[numkeys:]
-        limits = [int(value) for value in rest[:numkeys]]
-        window = int(rest[numkeys])
-        with self.lock:
-            for index, key in enumerate(keys):
-                self._purge(key)
-                current = int(self.store.get(key, "0"))
-                if current >= limits[index]:
-                    return [0, index + 1, current]
-            result = [1]
-            for key in keys:
-                self._purge(key)
-                updated = int(self.store.get(key, "0")) + 1
-                self.store[key] = str(updated)
-                if updated == 1:
-                    self.deadlines[key] = self.now() + window
-                result.append(updated)
-            return result
-
-
-class _WriteFailPipeline:
-    def incr(self, key: str, amount: int = 1) -> _WriteFailPipeline:
-        return self
-
-    def expire(self, key: str, ttl: int) -> _WriteFailPipeline:
-        return self
-
-    def execute(self) -> list[int]:
-        raise RuntimeError("쓰기 실패 모사")
-
-
-class _WriteFailClient:
-    """조회는 되고 쓰기만 실패하는 Redis 대역."""
-
-    def get(self, key: str) -> str | None:
-        return None
-
-    def pipeline(self) -> _WriteFailPipeline:
-        return _WriteFailPipeline()
-
-
-def _isolated_session_store(monkeypatch: pytest.MonkeyPatch, fake: Any) -> None:
-    monkeypatch.setattr(session_store, "_conn", _StubConnection(fake))
+@pytest.fixture(autouse=True)
+def _reset_local_sessions(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(session_store, "_local", {})
-    monkeypatch.setattr(session_store, "_degraded_logged", False)
+
+
+def _isolated_session_store(monkeypatch: pytest.MonkeyPatch, fake: Any) -> StubRedisConnection:
+    connection = StubRedisConnection(fake)
+    monkeypatch.setattr(session_store, "_conn", connection)
+    return connection
 
 
 def _session_key(token: str) -> str:
     return f"{SESSION_CACHE_PREFIX}{token}"
 
 
-def _generation_key(user_id: int) -> str:
-    return f"{SESSION_GENERATION_PREFIX}{user_id}"
+def _has_generation_cache_key(fake: InMemoryRedis) -> bool:
+    return any("user_epoch" in key for key in fake.store)
+
+
+class _Clock:
+    def __init__(self, now: float = 1_700_000_000.0) -> None:
+        self.now = now
+
+    def time(self) -> float:
+        return self.now
+
+
+def _create_user_row(db: Any, username: str) -> Any:
+    from src.app.models.accounts import CustomUser
+
+    user = CustomUser(
+        username=username,
+        password=security.make_password("StrongPass123!!"),
+        nickname=username,
+        email=f"{username}@example.com",
+        is_active=True,
+        is_staff=False,
+        is_superuser=False,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
 
 
 # --------------------------------------------------------------------------- #
-# (1) 활동 시각 갱신은 키가 있을 때만, 원자적으로
+# (1) 세션 세대는 DB 정본만 읽고, Redis 세대 복사본을 두지 않는다
 # --------------------------------------------------------------------------- #
 
 
-def test_activity_refresh_does_not_revive_session_deleted_by_logout(
-    monkeypatch: pytest.MonkeyPatch,
+def test_session_validation_reads_db_every_time_without_generation_cache(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
 ):
-    class _Clock:
-        now = 1_700_000_000.0
-
-        def time(self) -> float:
-            return self.now
-
-    clock = _Clock()
-    monkeypatch.setattr(security, "time", clock)
-    fake = _SessionFakeRedis()
-    fake.now = clock.time
+    fake = InMemoryRedis()
     _isolated_session_store(monkeypatch, fake)
-    monkeypatch.setattr(
-        security.SessionStore,
-        "_read_persisted_generation",
-        lambda self, user_id: 0,
-    )
-    token = create_session(1, "activity-user")
-    key = _session_key(token)
-    clock.now += SESSION_ACTIVITY_REFRESH_SECONDS + 1
+    user = _create_user_row(isolated_db, "session-db-read")
+    token = create_session(user.id, user.username)
+    assert not _has_generation_cache_key(fake)
 
-    def logout_just_before_write(write_key: str) -> None:
-        if write_key == key:
-            fake.store.pop(key, None)
-            fake.deadlines.pop(key, None)
+    import src.app.core.security as security_module
 
-    fake.before_write = logout_just_before_write
-    read_session(token)
+    original_session_local = security_module.SessionLocal
+    opened = {"count": 0}
 
-    assert key not in fake.store
+    def counting_session_local():
+        opened["count"] += 1
+        return original_session_local()
 
-
-# --------------------------------------------------------------------------- #
-# (2) 세대를 모를 때는 세션을 인정하지 않는다 (지우지도 않는다)
-# --------------------------------------------------------------------------- #
+    monkeypatch.setattr(security_module, "SessionLocal", counting_session_local)
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert opened["count"] == 2
+    assert not _has_generation_cache_key(fake)
 
 
-def test_unknown_generation_rejects_session_without_deleting_it(
-    monkeypatch: pytest.MonkeyPatch,
+def test_create_session_db_failure_does_not_create_session(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
 ):
-    fake = _SessionFakeRedis()
+    fake = InMemoryRedis()
     _isolated_session_store(monkeypatch, fake)
-    monkeypatch.setattr(
-        security.SessionStore,
-        "_read_persisted_generation",
-        lambda self, user_id: None,
-    )
-    token = "session-with-generation"  # noqa: S105
-    key = _session_key(token)
-    fake.store[key] = json.dumps(
-        {
-            "user_id": 1,
-            "username": "u",
-            "generation": 0,
-            "last_activity": time.time(),
-        }
-    )
-    fake.deadlines[key] = time.time() + SESSION_TTL_SECONDS
 
-    raised = False
-    try:
+    def unavailable_session() -> Any:
+        raise OperationalError("SELECT generation", {}, Exception("DB 사용 불가"))
+
+    monkeypatch.setattr(security, "SessionLocal", unavailable_session)
+    with pytest.raises(SessionStoreUnavailable):
+        create_session(91, "db-fail-issue")
+    assert fake.store == {}
+
+
+def test_read_session_db_failure_keeps_session_and_raises(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "session-db-fail-read")
+    token = create_session(user.id, user.username)
+    assert not _has_generation_cache_key(fake)
+    key = _session_key(token)
+
+    def unavailable_session() -> Any:
+        raise OperationalError("SELECT generation", {}, Exception("DB 사용 불가"))
+
+    monkeypatch.setattr(security, "SessionLocal", unavailable_session)
+    with pytest.raises(SessionStoreUnavailable):
         read_session(token)
-    except SessionStoreUnavailable:
-        raised = True
-    except Exception:
-        raised = False
-
-    assert raised is True
     assert key in fake.store
 
 
-# --------------------------------------------------------------------------- #
-# (3) Redis 에 해석할 수 없는 세대 값이 있으면 DB 정본을 읽는다
-# --------------------------------------------------------------------------- #
-
-
-def test_unparseable_cached_generation_reads_database_canonical(
-    monkeypatch: pytest.MonkeyPatch,
+def test_invalidate_all_sessions_bumps_db_without_touching_redis(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
 ):
-    fake = _SessionFakeRedis()
+    fake = InMemoryRedis()
     _isolated_session_store(monkeypatch, fake)
-    monkeypatch.setattr(
-        security.SessionStore,
-        "_read_persisted_generation",
-        lambda self, user_id: 4,
+    user = _create_user_row(isolated_db, "session-bump-db-only")
+    token = create_session(user.id, user.username)
+
+    fake_client = MagicMock()
+    monkeypatch.setattr(session_store, "_conn", StubRedisConnection(fake_client))
+    assert invalidate_all_sessions(user.id) == 1
+    assert fake_client.mock_calls == []
+
+    _isolated_session_store(monkeypatch, fake)
+    assert read_session(token) is None
+    fresh = create_session(user.id, user.username)
+    assert read_session(fresh) == {"user_id": user.id, "username": user.username}
+
+
+def test_negative_generation_is_normalized_to_zero_on_issue(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.models.accounts import SessionGeneration
+
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "session-negative-gen")
+    isolated_db.add(SessionGeneration(user_id=user.id, generation=-5))
+    isolated_db.commit()
+
+    token = create_session(user.id, user.username)
+    payload = json.loads(fake.store[_session_key(token)])
+    assert payload["generation"] == 0
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+
+
+def test_old_session_without_generation_is_zero_and_invalidated_by_logout_all(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "session-legacy-gen")
+    token = "legacy-session-token"  # noqa: S105
+    session_store.create(
+        token, {"user_id": user.id, "username": user.username}, SESSION_TTL_SECONDS
     )
-    key = _generation_key(9)
-    fake.store[key] = "not-a-number"
-    fake.deadlines[key] = time.time() + SESSION_GENERATION_TTL_SECONDS
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
 
-    assert session_store.current_generation(9) == 4
+    invalidate_all_sessions(user.id)
+    assert read_session(token) is None
+    assert not _has_generation_cache_key(fake)
 
 
 # --------------------------------------------------------------------------- #
-# (4) 세대 캐시는 증가 방향으로만 쓴다
+# (2) 활동 시각 갱신은 SET XX KEEPTTL 한 번만, 실패하면 요청 실패
 # --------------------------------------------------------------------------- #
 
 
-def test_generation_cache_never_regresses_under_interleaved_bumps(
-    monkeypatch: pytest.MonkeyPatch,
+def test_activity_refresh_uses_single_xx_keepttl_and_keeps_deadline(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
 ):
-    fake = _SessionFakeRedis()
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    monkeypatch.setattr(security, "SESSION_ACTIVITY_REFRESH_SECONDS", 30)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
     _isolated_session_store(monkeypatch, fake)
-    values = iter([1, 2])
+    user = _create_user_row(isolated_db, "activity-refresh-ttl")
+    token = create_session(user.id, user.username)
+    key = _session_key(token)
+    original_deadline = fake.deadlines[key]
+    clock.now += 31
 
-    def racing_persisted_bump(self: Any, user_id: int) -> int:
-        value = next(values)
-        if value == 1:
-            invalidate_all_sessions(user_id)
-        return value
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert fake.deadlines[key] == original_deadline
+    assert not _has_generation_cache_key(fake)
+    assert invalidate_all_sessions(user.id) == 1
+    assert not _has_generation_cache_key(fake)
 
-    monkeypatch.setattr(security.SessionStore, "_bump_persisted_generation", racing_persisted_bump)
-    invalidate_all_sessions(3)
 
-    assert fake.store[_generation_key(3)] == "2"
+def test_activity_refresh_does_not_revive_session_deleted_by_logout(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    monkeypatch.setattr(security, "SESSION_ACTIVITY_REFRESH_SECONDS", 30)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "activity-logout-race")
+    token = create_session(user.id, user.username)
+    key = _session_key(token)
+    clock.now += 31
+
+    def logout_just_before_write(write_key: str) -> None:
+        if write_key == key:
+            session_store.destroy(token)
+
+    fake.before_set = logout_just_before_write
+    read_session(token)
+    assert key not in fake.store
+    assert not _has_generation_cache_key(fake)
+    clock.now += 31
+    assert read_session(token) is None
+    clock.now += 86400
+    assert read_session(token) is None
+    assert invalidate_all_sessions(user.id) == 1
+    assert not _has_generation_cache_key(fake)
+
+
+def test_activity_refresh_failure_fails_request_without_ttl_fallback(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    monkeypatch.setattr(security, "SESSION_ACTIVITY_REFRESH_SECONDS", 30)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "activity-refresh-fail")
+    token = create_session(user.id, user.username)
+    clock.now += 31
+
+    def failing_set(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("set 실패")
+
+    monkeypatch.setattr(fake, "set", failing_set)
+    with pytest.raises(SessionStoreUnavailable):
+        read_session(token)
 
 
 # --------------------------------------------------------------------------- #
-# (5) 세대 증가가 진행 중이면 캐시를 신뢰하지 않고 DB 정본을 본다
+# (3) 세션 연산 도중 다른 요청이 끼어드는 네 경합 시험 + 31초/하루 뒤 무효 확인
 # --------------------------------------------------------------------------- #
 
 
 def test_read_during_bump_uses_database_not_stale_cache(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "read-logout-all-race")
+    token = create_session(user.id, user.username)
+    original = security.SessionStore._read_persisted_generation
+    interleaved = {"done": False}
+
+    def racing_read(self: Any, user_id: int) -> int:
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            invalidate_all_sessions(user_id)
+        return original(user_id)
+
+    monkeypatch.setattr(security.SessionStore, "_read_persisted_generation", racing_read)
+    assert read_session(token) is None
+    assert not _has_generation_cache_key(fake)
+    clock.now += 31
+    assert read_session(token) is None
+    clock.now += 86400
+    assert read_session(token) is None
+
+
+def test_generation_cache_never_regresses_under_interleaved_bumps(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "create-logout-all-race")
+    original = security.SessionStore._read_persisted_generation
+    interleaved = {"done": False}
+
+    def racing_read(self: Any, user_id: int) -> int:
+        value = original(user_id)
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            invalidate_all_sessions(user_id)
+        return value
+
+    monkeypatch.setattr(security.SessionStore, "_read_persisted_generation", racing_read)
+    token = create_session(user.id, user.username)
+    assert not _has_generation_cache_key(fake)
+    assert read_session(token) is None
+    clock.now += 31
+    assert read_session(token) is None
+    clock.now += 86400
+    assert read_session(token) is None
+
+
+def test_legacy_session_interleaved_with_logout_all_rejects_session(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "legacy-logout-all-race")
+    token = "legacy-race-token"  # noqa: S105
+    session_store.create(
+        token, {"user_id": user.id, "username": user.username}, SESSION_TTL_SECONDS
+    )
+    original = security.SessionStore._read_persisted_generation
+    interleaved = {"done": False}
+
+    def racing_read(self: Any, user_id: int) -> int:
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            invalidate_all_sessions(user_id)
+        return original(user_id)
+
+    monkeypatch.setattr(security.SessionStore, "_read_persisted_generation", racing_read)
+    assert read_session(token) is None
+    assert not _has_generation_cache_key(fake)
+    clock.now += 31
+    assert read_session(token) is None
+    clock.now += 86400
+    assert read_session(token) is None
+
+
+def test_activity_refresh_interleaved_with_logout_all_rejects_old_session(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _Clock()
+    monkeypatch.setattr(security, "time", clock)
+    monkeypatch.setattr(security, "SESSION_ACTIVITY_REFRESH_SECONDS", 30)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "refresh-logout-all-race")
+    token = create_session(user.id, user.username)
+    clock.now += 31
+
+    def logout_all_before_write(write_key: str) -> None:
+        if write_key == _session_key(token):
+            invalidate_all_sessions(user.id)
+
+    fake.before_set = logout_all_before_write
+    read_session(token)
+    assert not _has_generation_cache_key(fake)
+    clock.now += 31
+    assert read_session(token) is None
+    clock.now += 86400
+    assert read_session(token) is None
+
+
+# --------------------------------------------------------------------------- #
+# (4) 요청 제한 검사와 증가는 원자적이며, 기록 함수는 검사 증가를 되풀이하지 않는다
+# --------------------------------------------------------------------------- #
+
+
+def test_anonymous_limiter_check_increments_atomically_and_record_is_noop(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    fake = _SessionFakeRedis()
-    _isolated_session_store(monkeypatch, fake)
-    db_generation = {"value": 0}
-    monkeypatch.setattr(
-        security.SessionStore,
-        "_read_persisted_generation",
-        lambda self, user_id: db_generation["value"],
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.AnonymousAPIRateLimiter(connection=StubRedisConnection(fake))
+    key = limiter._key("203.0.113.30")
+    limiter.check_rate_limit("203.0.113.30")
+    assert fake.store[key] == "1"
+    assert not hasattr(limiter, "_reservations")
+    limiter.record_request("203.0.113.30")
+    assert fake.store[key] == "1"
+    assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
+
+    fallback_client = MagicMock()
+    fallback_client.eval.return_value = None
+    fallback_client.get.return_value = None
+    fallback_limiter = security.AnonymousAPIRateLimiter(
+        connection=StubRedisConnection(fallback_client)
     )
-    token = "session-during-bump"  # noqa: S105
-    session_key = _session_key(token)
-    fake.store[session_key] = json.dumps(
-        {
-            "user_id": 1,
-            "username": "bump-user",
-            "generation": 0,
-            "last_activity": time.time(),
-        }
-    )
-    fake.deadlines[session_key] = time.time() + SESSION_TTL_SECONDS
-    gen_key = _generation_key(1)
-    fake.store[gen_key] = "0"
-    fake.deadlines[gen_key] = time.time() + SESSION_GENERATION_TTL_SECONDS
-    observed: dict[str, Any] = {}
-
-    def persisted_bump_with_reader(self: Any, user_id: int) -> int:
-        db_generation["value"] = 1
-        fake.store[gen_key] = "0"
-        observed["payload"] = read_session(token)
-        return 1
-
-    monkeypatch.setattr(
-        security.SessionStore, "_bump_persisted_generation", persisted_bump_with_reader
-    )
-    invalidate_all_sessions(1)
-
-    assert observed["payload"] is None
-
-
-# --------------------------------------------------------------------------- #
-# (6) 캐시 기록이 실패한 동안에는 읽는 쪽이 DB 정본을 본다
-# --------------------------------------------------------------------------- #
-
-
-def test_failed_cache_write_keeps_dirty_marker_and_reads_database(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    fake = _SessionFakeRedis()
-    _isolated_session_store(monkeypatch, fake)
-    db_generation = {"value": 0}
-    monkeypatch.setattr(
-        security.SessionStore,
-        "_read_persisted_generation",
-        lambda self, user_id: db_generation["value"],
-    )
-
-    def bump_to_one(self: Any, user_id: int) -> int:
-        db_generation["value"] = 1
-        return 1
-
-    monkeypatch.setattr(security.SessionStore, "_bump_persisted_generation", bump_to_one)
-    fake.fail_setex = True
-    invalidate_all_sessions(2)
-    # 동시에 읽던 요청이 옛 값을 캐시에 남긴 경쟁 상황을 모사한다.
-    gen_key = _generation_key(2)
-    fake.store[gen_key] = "0"
-    fake.deadlines[gen_key] = time.time() + SESSION_GENERATION_TTL_SECONDS
-
-    assert session_store.current_generation(2) == 1
-
-
-# --------------------------------------------------------------------------- #
-# (7) 만료는 창이 시작될 때만 걸어 2초 간격 사용자도 121번째에 막히지 않는다
-# --------------------------------------------------------------------------- #
+    fallback_limiter.check_rate_limit("203.0.113.30")
+    fallback_client.get.assert_not_called()
+    fallback_client.pipeline.assert_not_called()
 
 
 def test_authenticated_limiter_expires_only_at_window_start():
-    clock = {"now": 1_700_000_000.0}
-    fake = _RateFakeRedis(now_func=lambda: clock["now"])
-    limiter = security.AuthenticatedAPIRateLimiter(connection=_StubConnection(fake))
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.AuthenticatedAPIRateLimiter(connection=StubRedisConnection(fake))
     blocked: list[int] = []
     for index in range(121):
-        clock["now"] = 1_700_000_000.0 + index * 2
+        clock.now = 1_700_000_000.0 + index * 2
         try:
             limiter.check_rate_limit(77)
             limiter.record_request(77)
@@ -518,21 +440,19 @@ def test_authenticated_limiter_expires_only_at_window_start():
     assert blocked == []
 
 
-# --------------------------------------------------------------------------- #
-# (8) 동시 요청이 한도를 넘지 못한다 (검사와 증가가 원자적)
-# --------------------------------------------------------------------------- #
-
-
 def test_concurrent_anonymous_quota_requests_cannot_exceed_limit(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(security.settings, "ANONYMOUS_API_RATE_LIMIT_MAX_REQUESTS", 3)
-    fake = _RateFakeRedis()
+    fake = InMemoryRedis()
     barrier = threading.Barrier(10, timeout=5)
-    fake.get_barrier = barrier
-    ip_key = security.AnonymousAPIRateLimiter._key("203.0.113.10")
-    fake.barrier_key = ip_key
-    limiter = security.AnonymousAPIRateLimiter(connection=_StubConnection(fake))
+
+    def wait_for_quota(script: str, numkeys: int) -> None:
+        if script == security._QUOTA_ACQUIRE_SCRIPT:
+            barrier.wait(timeout=5)
+
+    fake.before_eval = wait_for_quota
+    limiter = security.AnonymousAPIRateLimiter(connection=StubRedisConnection(fake))
     allowed: list[int] = []
     errors: list[BaseException] = []
 
@@ -556,20 +476,19 @@ def test_concurrent_anonymous_quota_requests_cannot_exceed_limit(
     assert len(allowed) == 3
 
 
-# --------------------------------------------------------------------------- #
-# (9) 로그인 제한: 동시 실패 한도 보장과 실패 시 503
-# --------------------------------------------------------------------------- #
-
-
 def test_concurrent_login_attempts_cannot_exceed_failure_limit(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 3)
-    fake = _RateFakeRedis()
+    fake = InMemoryRedis()
     barrier = threading.Barrier(8, timeout=5)
-    fake.get_barrier = barrier
-    fake.barrier_key = security.RATE_LIMIT_IP_PREFIX + "198.51.100.7"
-    limiter = security.LoginRateLimiter(connection=_StubConnection(fake))
+
+    def wait_for_quota(script: str, numkeys: int) -> None:
+        if script == security._QUOTA_ACQUIRE_SCRIPT:
+            barrier.wait(timeout=5)
+
+    fake.before_eval = wait_for_quota
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
     passed: list[int] = []
     errors: list[BaseException] = []
 
@@ -591,10 +510,73 @@ def test_concurrent_login_attempts_cannot_exceed_failure_limit(
 
     assert errors == []
     assert len(passed) == 3
+    assert int(fake.store[security.RATE_LIMIT_IP_PREFIX + "198.51.100.7"]) == 3
+
+
+def test_login_check_counts_attempt_and_failure_only_extends_lockout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 300)
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip_key = security.RATE_LIMIT_IP_PREFIX + "198.51.100.11"
+    account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + "attempt-user"
+
+    limiter.check_rate_limit("198.51.100.11", "attempt-user")
+    assert fake.store[ip_key] == "1"
+    assert fake.store[account_key] == "1"
+    assert not hasattr(limiter, "_reservations")
+    assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
+    deadline = fake.deadlines[ip_key]
+    clock.now += 10
+    limiter.record_failure("198.51.100.11", "attempt-user")
+    assert fake.store[ip_key] == "1"
+    assert fake.store[account_key] == "1"
+    assert fake.deadlines[ip_key] == deadline + 10
+
+
+def test_login_success_subtracts_reservation_leaving_later_failures(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 10)
+    fake = InMemoryRedis()
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.12"
+    username = "reservation-user"
+    ip_key = security.RATE_LIMIT_IP_PREFIX + ip
+    account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
+    import inspect
+
+    assert "account_reservation" in inspect.signature(limiter.record_success).parameters
+
+    limiter.check_rate_limit(ip, username)
+    limiter.record_failure(ip, username)
+    limiter.check_rate_limit(ip, username)
+    limiter.record_failure(ip, username)
+
+    reservation = limiter.check_rate_limit(ip, username)
+    assert reservation == 3
+    limiter.check_rate_limit(ip, username)  # 다른 요청이 뒤에 끼어든 실패
+    limiter.record_success(ip, username, reservation)
+    assert fake.store[account_key] == "1"
+    assert fake.store[ip_key] == "3"
+
+
+def test_login_record_failure_and_success_return_503_when_redis_unavailable():
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(None))
+    for call in (
+        lambda: limiter.record_failure("198.51.100.13", "down-user"),
+        lambda: limiter.record_success("198.51.100.13", "down-user", 1),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            call()
+        assert exc_info.value.status_code == 503
 
 
 def test_login_limiter_write_failure_returns_503():
-    limiter = security.LoginRateLimiter(connection=_StubConnection(_WriteFailClient()))
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(FailingRedis()))
 
     status_code = None
     try:
@@ -611,9 +593,9 @@ def test_login_failure_extends_lockout_and_success_clears_account(
     monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 5)
     monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 3)
     monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 300)
-    clock = {"now": 1_700_000_000.0}
-    fake = _RateFakeRedis(now_func=lambda: clock["now"])
-    limiter = security.LoginRateLimiter(connection=_StubConnection(fake))
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
     ip = "198.51.100.9"
     username = "lockout-user"
     ip_key = security.RATE_LIMIT_IP_PREFIX + ip
@@ -622,24 +604,39 @@ def test_login_failure_extends_lockout_and_success_clears_account(
     limiter.check_rate_limit(ip, username)
     limiter.record_failure(ip, username)
     first_deadline = fake.deadlines[ip_key]
-    clock["now"] += 10
+    clock.now += 10
     limiter.check_rate_limit(ip, username)
     limiter.record_failure(ip, username)
     assert fake.deadlines[ip_key] == first_deadline + 10
 
-    limiter.check_rate_limit(ip, username)
-    limiter.record_success(ip, username)
+    import inspect
+
+    assert "account_reservation" in inspect.signature(limiter.record_success).parameters
+    reservation = limiter.check_rate_limit(ip, username)
+    limiter.record_success(ip, username, reservation)
     assert account_key not in fake.store
     assert int(fake.store[ip_key]) == 2
 
 
 # --------------------------------------------------------------------------- #
-# (10) 문서 추출·회원가입 기록 실패는 503
+# (5) 문서 추출·회원가입 제한은 검사가 곧 기록이고 실패는 503
 # --------------------------------------------------------------------------- #
 
 
+def test_document_extraction_check_increments_and_record_is_noop():
+    fake = InMemoryRedis()
+    limiter = security.DocumentExtractionRateLimiter(connection=StubRedisConnection(fake))
+    limiter.check_rate_limit(7, "203.0.113.40")
+    user_key = limiter._user_key(7)
+    assert fake.store[user_key] == "1"
+    assert not hasattr(limiter, "_reservations")
+    limiter.record_request(7, "203.0.113.40")
+    assert fake.store[user_key] == "1"
+    assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
+
+
 def test_document_extraction_limiter_write_failure_is_503():
-    limiter = security.DocumentExtractionRateLimiter(connection=_StubConnection(_WriteFailClient()))
+    limiter = security.DocumentExtractionRateLimiter(connection=StubRedisConnection(FailingRedis()))
     status_code = None
     try:
         limiter.check_rate_limit(1, "203.0.113.20")
@@ -648,14 +645,57 @@ def test_document_extraction_limiter_write_failure_is_503():
     assert status_code == 503
 
 
+def test_signup_check_increments_and_record_attempt_is_noop():
+    fake = InMemoryRedis()
+    limiter = security.SignupRateLimiter(connection=StubRedisConnection(fake))
+    limiter.check_rate_limit("203.0.113.41")
+    assert fake.store[security.SIGNUP_RATE_LIMIT_PREFIX + "203.0.113.41"] == "1"
+    assert not hasattr(limiter, "_reservations")
+    limiter.record_attempt("203.0.113.41")
+    assert fake.store[security.SIGNUP_RATE_LIMIT_PREFIX + "203.0.113.41"] == "1"
+    assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
+
+
 def test_signup_limiter_write_failure_is_503():
-    limiter = security.SignupRateLimiter(connection=_StubConnection(_WriteFailClient()))
+    limiter = security.SignupRateLimiter(connection=StubRedisConnection(FailingRedis()))
     status_code = None
     try:
         limiter.check_rate_limit("203.0.113.21")
     except HTTPException as exc:
         status_code = exc.status_code
     assert status_code == 503
+
+
+# --------------------------------------------------------------------------- #
+# (6) Origin 와인드카드 분기 제거, 설정 정규화
+# --------------------------------------------------------------------------- #
+
+
+def test_origin_guard_does_not_treat_wildcard_entry_as_match():
+    assert is_origin_allowed("https://evil.example", "app.example.com", ["*"]) is False
+
+
+def test_production_rejects_trailing_slash_wildcard_and_normalizes_config():
+    with pytest.raises(ValidationError, match="와일드카드"):
+        Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            SECRET_KEY="test-only-secret-key-at-least-32-characters",
+            DATABASE_URL="mysql+pymysql://app:strong-password@db:3306/procurement",
+            DB_PASSWORD="strong-password",
+            CORS_ALLOWED_ORIGINS="*/",
+            _env_file=None,
+        )
+    development = Settings(
+        ENVIRONMENT="development",
+        SECRET_KEY="test-only-secret-key-at-least-32-characters",
+        CORS_ALLOWED_ORIGINS=" https://app.example.com/ , http://localhost:5173/ ",
+        _env_file=None,
+    )
+    assert development.cors_allowed_origins == [
+        "https://app.example.com",
+        "http://localhost:5173",
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -1142,3 +1182,144 @@ def test_automation_token_non_ascii_signature_is_rejected():
     except Exception:
         raised = False
     assert raised is True
+
+
+def test_duplicate_username_integrity_shapes_return_409_without_requery(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    messages = [
+        "(1062, \"Duplicate entry 'dup-shape' for key 'accounts_customuser.username'\")",
+        "UNIQUE constraint failed: accounts_customuser.username",
+    ]
+    for index, message in enumerate(messages):
+        execute_calls = {"count": 0}
+        original_execute = isolated_db.__class__.execute
+
+        def counting_execute(
+            statement: Any,
+            *args: Any,
+            _counts: dict[str, int] = execute_calls,
+            _execute: Any = original_execute,
+            **kwargs: Any,
+        ) -> Any:
+            _counts["count"] += 1
+            return _execute(isolated_db, statement, *args, **kwargs)
+
+        def raising_flush(_message: str = message) -> None:
+            raise IntegrityError("INSERT", {}, Exception(_message))
+
+        monkeypatch.setattr(isolated_db, "execute", counting_execute)
+        monkeypatch.setattr(isolated_db, "flush", raising_flush)
+        payload = SignUpRequest.model_validate(
+            _signup_payload(
+                username=f"dup-shape-{index}",
+                email=f"dup-shape-{index}@example.com",
+            )
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            register_user(payload, MagicMock(), isolated_db)
+        assert exc_info.value.status_code == 409
+        assert execute_calls["count"] == 1
+
+
+def test_non_username_integrity_error_is_not_mapped_to_409(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    def raising_flush() -> None:
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception("Duplicate entry 'x' for key 'accounts_customuser.email_username'"),
+        )
+
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="other-shape", email="other-shape@example.com")
+    )
+    with pytest.raises(IntegrityError):
+        register_user(payload, MagicMock(), isolated_db)
+
+
+def test_reputation_validation_messages_use_index_and_never_echo_user_value():
+    from src.app.api.v1.accounts import QualificationFactsRequest
+    from src.app.services.evaluation_rules import REPUTATION_ITEMS_BY_CODE
+
+    valid_code = next(iter(REPUTATION_ITEMS_BY_CODE))
+    cases = [
+        {"reputation_items": {"SECRET_CODE_LEAK": 5}},
+        {"reputation_items": ["SECRET_CODE_LEAK"]},
+        {"reputation_items": {valid_code: "SECRET_SCORE_LEAK"}},
+        {"credit_grade": "SECRET_GRADE_LEAK"},
+    ]
+    for case in cases:
+        with pytest.raises(ValidationError) as exc_info:
+            QualificationFactsRequest.model_validate(case)
+        message = exc_info.value.errors()[0]["msg"]
+        assert "SECRET_CODE_LEAK" not in message
+        assert "SECRET_SCORE_LEAK" not in message
+        assert "SECRET_GRADE_LEAK" not in message
+    with pytest.raises(ValidationError) as exc_info:
+        QualificationFactsRequest.model_validate({"reputation_items": {"SECRET_CODE_LEAK": 5}})
+    assert "1번째" in exc_info.value.errors()[0]["msg"]
+
+
+def test_unknown_generation_rejects_session_without_deleting_it(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "unknown-generation-session")
+    token = "unknown-generation-token"  # noqa: S105
+    session_store.create(
+        token,
+        {"user_id": user.id, "username": user.username, "generation": "not-an-int"},
+        SESSION_TTL_SECONDS,
+    )
+    key = _session_key(token)
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert key in fake.store
+
+    invalidate_all_sessions(user.id)
+    assert read_session(token) is None
+    assert key not in fake.store
+    assert not _has_generation_cache_key(fake)
+
+
+def test_unparseable_cached_generation_reads_database_canonical(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "unparseable-cache-gen")
+    legacy_key = f"auth:user_epoch:{user.id}"
+    fake.store[legacy_key] = "not-an-int"
+    token = create_session(user.id, user.username)
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert fake.store[legacy_key] == "not-an-int"
+
+    assert invalidate_all_sessions(user.id) == 1
+    assert fake.store[legacy_key] == "not-an-int"
+    assert read_session(token) is None
+
+
+def test_failed_cache_write_keeps_dirty_marker_and_reads_database(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "failed-cache-write")
+    token = create_session(user.id, user.username)
+
+    failing_client = MagicMock()
+    failing_client.set.side_effect = RuntimeError("generation cache write fail")
+    failing_client.delete.side_effect = RuntimeError("generation cache delete fail")
+    monkeypatch.setattr(session_store, "_conn", StubRedisConnection(failing_client))
+    assert invalidate_all_sessions(user.id) == 1
+
+    _isolated_session_store(monkeypatch, fake)
+    assert read_session(token) is None
+    assert not _has_generation_cache_key(fake)

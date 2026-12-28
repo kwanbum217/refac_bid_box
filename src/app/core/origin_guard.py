@@ -97,7 +97,7 @@ def is_origin_allowed(origin: str, host: str, allowed_origins: list[str]) -> boo
     if not normalized:
         return False
     allowed = {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}
-    if "*" in allowed or normalized in allowed:
+    if normalized in allowed:
         return True
     request_host = host.strip().lower()
     if not request_host:

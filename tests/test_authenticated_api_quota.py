@@ -18,38 +18,17 @@ from src.app.core.security import (
     authenticated_api_rate_limiter,
     enforce_anonymous_api_quota,
 )
+from tests.conftest import InMemoryRedis
 from tests.test_automation_rbac import _login, _signup
 
 _QUOTA_PATH = "/api/v1/chatbot/session/new"
-
-
-class _FakeRedisOverLimit:
-    """한도 초과 상태를 흉내내는 최소 대역 (get/pipeline)."""
-
-    def get(self, _key: str) -> str:
-        return "999"
-
-    def pipeline(self):
-        outer = self
-
-        class Pipe:
-            def incr(self, _key: str):
-                return self
-
-            def expire(self, _key: str, _ttl: int):
-                return self
-
-            def execute(self):
-                return outer.get("")
-
-        return Pipe()
 
 
 def test_authenticated_api_quota_returns_429(client, isolated_db, monkeypatch):
     _signup(client)
     _login(client)
     monkeypatch.setattr(
-        authenticated_api_rate_limiter._conn, "client", lambda: _FakeRedisOverLimit()
+        authenticated_api_rate_limiter._conn, "client", lambda: InMemoryRedis(default="999")
     )
     monkeypatch.setattr(
         type(authenticated_api_rate_limiter),

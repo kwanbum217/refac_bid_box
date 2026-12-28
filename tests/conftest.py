@@ -28,7 +28,9 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import uuid
+from typing import Any
 
 os.environ.setdefault("SKIP_MODEL_LOAD", "true")
 os.environ.setdefault("EMBEDDING_PROVIDER", "default")
@@ -615,13 +617,20 @@ def isolated_db():
 
     previous_override = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = override_get_db
-    yield session
-    if previous_override is None:
-        app.dependency_overrides.pop(get_db, None)
-    else:
-        app.dependency_overrides[get_db] = previous_override
-    session.close()
-    Base.metadata.drop_all(engine)
+    from src.app.core import security as security_module
+
+    previous_security_session_local = security_module.SessionLocal
+    security_module.SessionLocal = session_factory
+    try:
+        yield session
+    finally:
+        security_module.SessionLocal = previous_security_session_local
+        if previous_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = previous_override
+        session.close()
+        Base.metadata.drop_all(engine)
 
 
 @pytest.fixture
@@ -768,7 +777,7 @@ def _disable_orca_auto_approve(monkeypatch):
 
 
 class _InMemoryRateLimitPipeline:
-    def __init__(self, outer: "_InMemoryRateLimitClient") -> None:
+    def __init__(self, outer: "InMemoryRedis") -> None:
         self.outer = outer
         self.ops: list[tuple[str, tuple]] = []
 
@@ -785,27 +794,115 @@ class _InMemoryRateLimitPipeline:
         for op, args in self.ops:
             if op == "incr":
                 key, amount = args
-                current = int(self.outer.store.get(key, "0"))
-                new_val = current + amount
-                self.outer.store[key] = str(new_val)
-                results.append(new_val)
+                results.append(self.outer.incr(key, amount))
             elif op == "expire":
                 key, ttl = args
-                self.outer.ttls[key] = ttl
+                self.outer.expire(key, ttl)
                 results.append(1)
         self.ops.clear()
         return results
 
 
-class _InMemoryRateLimitClient:
-    """LoginRateLimiter 운영 계약(get, delete, pipeline)을 지원하는 인메모리 Redis 대역."""
+class InMemoryRedis:
+    """세션 명령과 제한기 Lua 스크립트를 따르는 공용 인메모리 Redis 대역."""
 
-    def __init__(self) -> None:
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int] = {}
+    def __init__(
+        self,
+        store: dict[str, str] | None = None,
+        ttls: dict[str, int] | None = None,
+        now_fn=None,
+        default: str | None = None,
+    ) -> None:
+        self.store: dict[str, str] = dict(store or {})
+        self.default = default
+        self.now_fn = now_fn
+        self.ttls: dict[str, int] = (
+            {} if now_fn is not None else {key: int(value) for key, value in (ttls or {}).items()}
+        )
+        self.deadlines: dict[str, float] = {}
+        if now_fn is not None:
+            for key, value in (ttls or {}).items():
+                self.deadlines[key] = float(now_fn()) + float(value)
+        self.before_set: Any = None
+        self.before_eval: Any = None
+        self._lock = threading.RLock()
+
+    def _now(self) -> float:
+        return float(self.now_fn()) if self.now_fn is not None else 0.0
+
+    def _expired(self, key: str) -> bool:
+        if self.now_fn is None:
+            return False
+        deadline = self.deadlines.get(key)
+        return deadline is not None and deadline <= self._now()
+
+    def _purge_if_expired(self, key: str) -> bool:
+        if self._expired(key):
+            self.delete(key)
+            return True
+        return False
 
     def get(self, key: str) -> str | None:
-        return self.store.get(key)
+        if self._purge_if_expired(key):
+            return None
+        if key in self.store:
+            return self.store[key]
+        return self.default
+
+    def exists(self, key: str) -> int:
+        if self._purge_if_expired(key):
+            return 0
+        if key in self.store:
+            return 1
+        return 1 if self.default is not None else 0
+
+    def ttl(self, key: str) -> int:
+        if self._purge_if_expired(key):
+            return -2
+        if key not in self.store:
+            return -2 if self.default is None else -1
+        if self.now_fn is not None:
+            deadline = self.deadlines.get(key)
+            if deadline is None:
+                return -1
+            return int(deadline - self._now())
+        return int(self.ttls.get(key, -1))
+
+    def set(
+        self,
+        key: str,
+        value: Any,
+        ex: int | None = None,
+        nx: bool = False,
+        xx: bool = False,
+        keepttl: bool = False,
+    ) -> bool:
+        if self.before_set is not None:
+            self.before_set(key)
+        if self._purge_if_expired(key):
+            pass
+        if xx and key not in self.store:
+            return False
+        if nx and key in self.store:
+            return False
+        self.store[key] = str(value)
+        if ex is not None:
+            if self.now_fn is not None:
+                self.deadlines[key] = self._now() + int(ex)
+            else:
+                self.ttls[key] = int(ex)
+        elif not keepttl:
+            self.ttls.pop(key, None)
+            self.deadlines.pop(key, None)
+        return True
+
+    def setex(self, key: str, time: int, value: Any) -> bool:
+        self.store[key] = str(value)
+        if self.now_fn is not None:
+            self.deadlines[key] = self._now() + int(time)
+        else:
+            self.ttls[key] = int(time)
+        return True
 
     def delete(self, *keys: str) -> int:
         deleted = 0
@@ -813,10 +910,137 @@ class _InMemoryRateLimitClient:
             if self.store.pop(key, None) is not None:
                 deleted += 1
             self.ttls.pop(key, None)
+            self.deadlines.pop(key, None)
         return deleted
+
+    def incr(self, key: str, amount: int = 1) -> int:
+        self._purge_if_expired(key)
+        current = int(self.store.get(key, "0"))
+        new_value = current + amount
+        self.store[key] = str(new_value)
+        return new_value
+
+    def decr(self, key: str, amount: int = 1) -> int:
+        return self.incr(key, -amount)
+
+    def expire(self, key: str, time: int) -> bool:
+        if self._purge_if_expired(key):
+            return False
+        if key not in self.store:
+            return False
+        if self.now_fn is not None:
+            self.deadlines[key] = self._now() + int(time)
+        else:
+            self.ttls[key] = int(time)
+        return True
 
     def pipeline(self) -> _InMemoryRateLimitPipeline:
         return _InMemoryRateLimitPipeline(self)
+
+    def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
+        if self.before_eval is not None:
+            self.before_eval(script, numkeys)
+        keys = [str(key) for key in keys_and_args[:numkeys]]
+        args = [str(arg) for arg in keys_and_args[numkeys:]]
+        with self._lock:
+            return self._eval_locked(script, numkeys, keys, args)
+
+    def _eval_locked(self, script: str, numkeys: int, keys: list[str], args: list[str]) -> Any:
+        from src.app.core import security
+
+        quota_script = getattr(security, "_QUOTA_ACQUIRE_SCRIPT", None)
+        failure_script = getattr(security, "_LOGIN_FAILURE_SCRIPT", None)
+        success_script = getattr(security, "_LOGIN_SUCCESS_SCRIPT", None)
+        if quota_script is not None and script == quota_script:
+            limits = [int(arg) for arg in args[:numkeys]]
+            window = int(args[numkeys])
+            for index, (key, limit) in enumerate(zip(keys, limits, strict=True), start=1):
+                current = int(self.get(key) or "0")
+                if current >= limit:
+                    return [0, index, current]
+            result = [1]
+            for key in keys:
+                updated = self.incr(key)
+                if updated == 1 or self.ttl(key) < 0:
+                    self.expire(key, window)
+                result.append(updated)
+            return result
+        if failure_script is not None and script == failure_script:
+            window = int(args[0])
+            for key in keys:
+                if self.exists(key) == 1:
+                    self.expire(key, window)
+                else:
+                    self.store[key] = "1"
+                    if self.now_fn is not None:
+                        self.deadlines[key] = self._now() + window
+                    else:
+                        self.ttls[key] = window
+            return 1
+        if success_script is not None and script == success_script:
+            account_index = int(args[0])
+            account_subtract = int(args[1])
+            for index, key in enumerate(keys, start=1):
+                current = int(self.get(key) or "0")
+                if index == account_index:
+                    if account_subtract < 0 or current <= account_subtract:
+                        self.delete(key)
+                    else:
+                        self.decr(key, account_subtract)
+                elif current <= 1:
+                    self.delete(key)
+                else:
+                    self.decr(key, 1)
+            return 1
+        if "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])" in script:
+            key = keys[0]
+            generation = int(args[0])
+            ttl = int(args[1])
+            raw = self.get(key)
+            if raw is not None:
+                try:
+                    if int(raw) >= generation:
+                        return int(raw)
+                except ValueError:
+                    pass
+            self.set(key, str(generation), ex=ttl)
+            return generation
+        if "redis.call('SETEX', KEYS[1]" in script:
+            key = keys[0]
+            generation = int(args[0])
+            ttl = int(args[1])
+            raw = self.get(key)
+            if raw is not None:
+                try:
+                    if int(raw) >= generation:
+                        return 1
+                except ValueError:
+                    pass
+            self.setex(key, ttl, str(generation))
+            return 1
+        raise NotImplementedError("공용 인메모리 Redis 대역이 모르는 Lua 스크립트입니다.")
+
+
+class StubRedisConnection:
+    """RedisConnection 계약(client/invalidate)을 만족하는 공용 시험 대역."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self.invalidations: list[BaseException] = []
+
+    def client(self) -> Any:
+        return self._client
+
+    def invalidate(self, exc: BaseException | None = None) -> None:
+        if exc is not None:
+            self.invalidations.append(exc)
+
+
+class FailingRedis(InMemoryRedis):
+    """모든 eval 호출을 Redis 장애로 실패시키는 공용 대역."""
+
+    def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
+        raise RuntimeError("redis 장애 대역")
 
 
 def _empty_process_rows() -> list[dict[str, object]]:
@@ -858,7 +1082,7 @@ def _reset_login_rate_limit(monkeypatch):
     """
     from src.app.core.security import login_rate_limiter
 
-    fake_client = _InMemoryRateLimitClient()
+    fake_client = InMemoryRedis()
     monkeypatch.setattr(login_rate_limiter._conn, "client", lambda: fake_client)
     return fake_client
 

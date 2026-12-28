@@ -430,8 +430,13 @@ class Settings(BaseSettings):
 
     @property
     def cors_allowed_origins(self) -> list[str]:
-        """CORS_ALLOWED_ORIGINS 를 오리진 목록으로 변환합니다."""
-        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+        """CORS_ALLOWED_ORIGINS 를 공백·끝 슬래시를 정리한 오리진 목록으로 변환합니다."""
+        origins: list[str] = []
+        for raw in self.CORS_ALLOWED_ORIGINS.split(","):
+            normalized = raw.strip().rstrip("/")
+            if normalized:
+                origins.append(normalized)
+        return origins
 
     @property
     def intraday_search_index_sync_times(self) -> list[time]:

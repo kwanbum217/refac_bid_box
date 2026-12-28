@@ -208,15 +208,15 @@ class QualificationFactsRequest(BaseModel):
         if not value:
             return value
         if isinstance(value, dict):
-            for code, score in value.items():
+            for index, (code, score) in enumerate(value.items(), start=1):
                 item = find_reputation_item(code)
                 if item is None:
-                    raise ValueError(f"신인도 항목 코드를 확인해 주세요: {code}")
+                    raise ValueError(f"신인도 항목 {index}번째 코드를 확인해 주세요.")
                 _validate_reputation_score(item, score)
             return value
-        unknown = sorted(code for code in value if code not in REPUTATION_ITEMS_BY_CODE)
-        if unknown:
-            raise ValueError(f"신인도 항목 코드를 확인해 주세요: {', '.join(unknown)}")
+        for index, code in enumerate(value, start=1):
+            if code not in REPUTATION_ITEMS_BY_CODE:
+                raise ValueError(f"신인도 항목 {index}번째 코드를 확인해 주세요.")
         return value
 
 
@@ -486,19 +486,19 @@ def _persist_signup_relations(db: Session, user_id: int, payload: SignUpRequest)
     )
 
 
-def _is_duplicate_username_integrity_error(db: Session, username: str, exc: IntegrityError) -> bool:
-    """IntegrityError 가 아이디 중복 제약 위반인지 판별합니다."""
+def _is_duplicate_username_integrity_error(exc: IntegrityError) -> bool:
+    """IntegrityError 가 아이디 고유 제약 위반인지 오류 메시지 모양으로만 판정합니다."""
     original = getattr(exc, "orig", exc)
     message = str(original).lower()
-    if "username" in message and ("unique" in message or "duplicate" in message):
-        return True
-    try:
-        exists = db.execute(
-            select(CustomUser.id).where(CustomUser.username == username)
-        ).scalar_one_or_none()
-    except Exception:
-        return False
-    return exists is not None
+    if "duplicate entry" in message and "for key" in message:
+        key = message.split("for key", 1)[1].split(")", 1)[0]
+        if "'accounts_customuser.username'" in key or "'username'" in key:
+            return True
+    if "unique constraint failed:" in message:
+        columns = message.split("unique constraint failed:", 1)[1]
+        if any(part.strip() == "accounts_customuser.username" for part in columns.split(",")):
+            return True
+    return False
 
 
 def register_user(payload: SignUpRequest, response: Response, db: Session) -> UserResponse:
@@ -531,7 +531,7 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if _is_duplicate_username_integrity_error(db, payload.username, exc):
+        if _is_duplicate_username_integrity_error(exc):
             raise HTTPException(status_code=409, detail="이미 사용 중인 아이디입니다.") from exc
         raise
     except Exception:
@@ -602,7 +602,7 @@ def login(
     db: Session = Depends(get_db),
 ):
     ip = _client_ip(request)
-    login_rate_limiter.check_rate_limit(ip, payload.username)
+    login_reservation = login_rate_limiter.check_rate_limit(ip, payload.username)
 
     user = db.execute(
         select(CustomUser).where(CustomUser.username == payload.username)
@@ -616,7 +616,7 @@ def login(
         login_rate_limiter.record_failure(ip, payload.username)
         raise HTTPException(status_code=403, detail="비활성화된 계정입니다.")
 
-    login_rate_limiter.record_success(ip, payload.username)
+    login_rate_limiter.record_success(ip, payload.username, login_reservation)
     if needs_rehash(user.password):
         user.password = rehash_password(payload.password)
     user.last_login = utcnow()

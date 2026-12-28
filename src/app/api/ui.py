@@ -1706,7 +1706,9 @@ async def login_submit(
 
     try:
         # 로그인 제한기는 Redis 를 동기 호출하므로 이벤트 루프 밖으로 넘깁니다.
-        await asyncio.to_thread(login_rate_limiter.check_rate_limit, ip, username)
+        login_reservation = await asyncio.to_thread(
+            login_rate_limiter.check_rate_limit, ip, username
+        )
     except HTTPException as exc:
         context = {
             "hide_sidebar": True,
@@ -1752,7 +1754,7 @@ async def login_submit(
         response.status_code = 403
         return response
 
-    await asyncio.to_thread(login_rate_limiter.record_success, ip, username)
+    await asyncio.to_thread(login_rate_limiter.record_success, ip, username, login_reservation)
 
     try:
         token = await asyncio.to_thread(

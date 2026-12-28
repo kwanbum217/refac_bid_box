@@ -22,26 +22,7 @@ from src.app.core.security import (
     enforce_anonymous_api_quota,
 )
 from src.app.schemas.chatbot import ChatResponse
-
-
-class _FakeRedisExceeded:
-    """쿼터 초과 상태를 시뮬레이션하는 Fake Redis."""
-
-    def get(self, _key: str) -> str:
-        return "999"
-
-    def pipeline(self) -> Any:
-        class Pipe:
-            def incr(self, _key: str) -> Pipe:
-                return self
-
-            def expire(self, _key: str, _ttl: int) -> Pipe:
-                return self
-
-            def execute(self) -> bool:
-                return True
-
-        return Pipe()
+from tests.conftest import InMemoryRedis
 
 
 def test_chat_api_quota_offloaded_to_thread(client, monkeypatch):
@@ -121,7 +102,7 @@ def test_chat_stream_api_quota_offloaded_to_thread(client, monkeypatch):
 
 def test_chat_api_quota_exceeded_returns_429(client, monkeypatch):
     """POST /chat 비인증 요청 시 쿼터가 초과되면 429 상태 코드와 에러 세부정보를 반환합니다."""
-    fake_redis = _FakeRedisExceeded()
+    fake_redis = InMemoryRedis(default="999")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake_redis)
 
     response = client.post("/api/v1/chatbot/chat", json={"message": "쿼터 초과 테스트"})
@@ -132,7 +113,7 @@ def test_chat_api_quota_exceeded_returns_429(client, monkeypatch):
 
 def test_chat_stream_api_quota_exceeded_returns_429_before_stream(client, monkeypatch):
     """POST /chat/stream 비인증 요청 시 쿼터가 초과되면 스트림 진입 전 즉시 429 로 거절됩니다."""
-    fake_redis = _FakeRedisExceeded()
+    fake_redis = InMemoryRedis(default="999")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake_redis)
 
     response = client.post("/api/v1/chatbot/chat/stream", json={"message": "쿼터 초과 스트림"})

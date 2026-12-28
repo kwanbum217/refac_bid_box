@@ -145,7 +145,7 @@ def test_legacy_session_without_generation_field_stays_valid(isolated_db):
     assert _is_logged_in(client)
 
 
-def test_invalidate_all_sessions_discards_old_and_accepts_new():
+def test_invalidate_all_sessions_discards_old_and_accepts_new(isolated_db):
     """저장소 수준에서 이전 세대 세션은 파기되고 새 세대 세션은 유효하다."""
     user_id = 424242
     token = create_session(user_id, "epoch-user")
