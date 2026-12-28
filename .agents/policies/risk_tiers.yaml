@@ -185,6 +185,51 @@ scope_tier_floor:
     tier: "core"
     reason: "마이그레이션 파일 변경 (데이터 무손실 원칙)"
 
+  # 실제 경로 기준 핵심 등급 (사용자 승인 2026-12-28)
+  - pattern: "migrations"
+    tier: "core"
+    reason: "DB 마이그레이션 폴더 자체 변경 (데이터 무손실 원칙)"
+
+  - pattern: "migrations/**"
+    tier: "core"
+    reason: "DB 스키마 마이그레이션 변경 (데이터 무손실 원칙)"
+
+  - pattern: "src/app/models"
+    tier: "core"
+    reason: "DB 모델 폴더 자체 변경 (스키마 영향)"
+
+  - pattern: "src/app/models/**"
+    tier: "core"
+    reason: "DB 모델 코드 변경 (스키마 영향)"
+
+  - pattern: "src/app/core/db.py"
+    tier: "core"
+    reason: "DB 연결·세션 핵심 코드 변경 (데이터 무손실 원칙)"
+
+  - pattern: "src/app/core/security.py"
+    tier: "core"
+    reason: "인증·보안 핵심 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/core/origin_guard.py"
+    tier: "core"
+    reason: "출처 검증 보안 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/services/automation_tokens.py"
+    tier: "core"
+    reason: "자동화 토큰 인증 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/services/auth_forms.py"
+    tier: "core"
+    reason: "인증 폼 코드 변경 (보안 영향)"
+
+  - pattern: "src/app/api/v1"
+    tier: "core"
+    reason: "공개 API v1 폴더 자체 변경 (계약 영향)"
+
+  - pattern: "src/app/api/v1/**"
+    tier: "core"
+    reason: "공개 API v1 인터페이스 변경 (계약 영향)"
+
   - pattern: "src/api/**"
     tier: "core"
     reason: "공개 API 인터페이스 변경 (계약 영향)"

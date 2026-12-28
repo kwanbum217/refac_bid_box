@@ -305,3 +305,4 @@ data/model_files/*/.work/
 # 매일 실행으로 갱신되는 런타임 산출물이라 커밋하지 않고, 규칙·측정 결과는
 # docs/ops/judge_key_shadow.md 와 docs/analysis/judge_key_shadow_20261224.md 에 남깁니다.
 data/judge_key_shadow/
+AGENTS.override.md
