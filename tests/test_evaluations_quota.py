@@ -33,6 +33,48 @@ RECOMMEND_URL = "/api/v1/evaluations/recommend"
 SNAPSHOTS_URL = "/api/v1/evaluations/snapshots"
 USER_ID = 7
 
+_QUOTA_ACQUIRE_SCRIPT = """
+for i = 1, #KEYS do
+  local current = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if current >= tonumber(ARGV[i]) then
+    return {0, i, current}
+  end
+end
+local result = {1}
+for i = 1, #KEYS do
+  local updated = redis.call('INCR', KEYS[i])
+  if updated == 1 or redis.call('TTL', KEYS[i]) < 0 then
+    redis.call('EXPIRE', KEYS[i], tonumber(ARGV[#KEYS + 1]))
+  end
+  table.insert(result, updated)
+end
+return result
+"""
+
+
+class _RecordingRedis(InMemoryRedis):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.eval_calls = []
+
+    def eval(self, script, numkeys, *args):
+        self.eval_calls.append((script, numkeys, args))
+        return super().eval(script, numkeys, *args)
+
+
+def _assert_quota_bucket_eval(fake: _RecordingRedis, user_key: str) -> None:
+    assert len(fake.eval_calls) == 1
+    script, numkeys, args = fake.eval_calls[0]
+    assert script == _QUOTA_ACQUIRE_SCRIPT
+    assert numkeys == 1
+    keys = args[:numkeys]
+    arguments = args[numkeys:]
+    assert keys == (user_key,)
+    assert arguments == (
+        str(authenticated_api_rate_limiter.max_requests),
+        str(authenticated_api_rate_limiter.window_seconds),
+    )
+
 
 @pytest.fixture
 def as_user():
@@ -121,7 +163,7 @@ def test_over_limit_evaluation_route_returns_429(
     """한도를 넘으면 비용이 큰 작업 전에 429 로 막고 인증 버킷을 쓴다."""
     as_user(USER_ID)
     user_key = f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{USER_ID}"
-    fake = InMemoryRedis(store={user_key: "999"})
+    fake = _RecordingRedis(store={user_key: "999"})
     monkeypatch.setattr(authenticated_api_rate_limiter._conn, "client", lambda: fake)
 
     # 공고가 없는 bid_id 를 써서 쿼터가 조회보다 먼저 실행되는지도 함께 본다.
@@ -130,6 +172,7 @@ def test_over_limit_evaluation_route_returns_429(
     assert response.status_code == 429, response.text
     assert response.json()["detail"] == AUTHENTICATED_API_RATE_LIMIT_EXCEEDED_DETAIL
     assert fake.store[user_key] == "999"
+    _assert_quota_bucket_eval(fake, user_key)
 
 
 def test_over_limit_recommend_returns_429(client, isolated_db, as_user, monkeypatch):
@@ -137,7 +180,7 @@ def test_over_limit_recommend_returns_429(client, isolated_db, as_user, monkeypa
     as_user(USER_ID)
     bid = _create_bid(isolated_db)
     user_key = f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{USER_ID}"
-    fake = InMemoryRedis(store={user_key: "999"})
+    fake = _RecordingRedis(store={user_key: "999"})
     monkeypatch.setattr(authenticated_api_rate_limiter._conn, "client", lambda: fake)
 
     response = client.post(RECOMMEND_URL, json=_recommend_payload(bid.id))
@@ -145,6 +188,7 @@ def test_over_limit_recommend_returns_429(client, isolated_db, as_user, monkeypa
     assert response.status_code == 429, response.text
     assert response.json()["detail"] == AUTHENTICATED_API_RATE_LIMIT_EXCEEDED_DETAIL
     assert fake.store[user_key] == "999"
+    _assert_quota_bucket_eval(fake, user_key)
 
 
 def test_recommend_increments_authenticated_bucket_once(client, isolated_db, as_user, monkeypatch):
@@ -152,7 +196,7 @@ def test_recommend_increments_authenticated_bucket_once(client, isolated_db, as_
     as_user(USER_ID)
     bid = _create_bid(isolated_db)
     user_key = f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{USER_ID}"
-    fake = InMemoryRedis()
+    fake = _RecordingRedis()
     monkeypatch.setattr(authenticated_api_rate_limiter._conn, "client", lambda: fake)
 
     response = client.post(RECOMMEND_URL, json=_recommend_payload(bid.id))
@@ -160,13 +204,14 @@ def test_recommend_increments_authenticated_bucket_once(client, isolated_db, as_
     assert response.status_code == 200, response.text
     assert list(fake.store) == [user_key]
     assert fake.store[user_key] == "1"
+    _assert_quota_bucket_eval(fake, user_key)
 
 
 def test_predict_price_increments_authenticated_bucket_once(client, as_predict_user, monkeypatch):
     """/predict-price 1회도 같은 인증 사용자 버킷을 정확히 1 증가시킨다."""
     as_predict_user(USER_ID)
     user_key = f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{USER_ID}"
-    fake = InMemoryRedis()
+    fake = _RecordingRedis()
     monkeypatch.setattr(authenticated_api_rate_limiter._conn, "client", lambda: fake)
 
     # 공고가 없어도 쿼터 차감은 조회보다 먼저 일어나므로 증가 횟수를 볼 수 있다.
@@ -178,6 +223,7 @@ def test_predict_price_increments_authenticated_bucket_once(client, as_predict_u
     assert response.status_code == 404, response.text
     assert list(fake.store) == [user_key]
     assert fake.store[user_key] == "1"
+    _assert_quota_bucket_eval(fake, user_key)
 
 
 def _comparable(payload: dict) -> dict:
@@ -200,7 +246,7 @@ def test_allowed_requests_keep_previous_response(client, isolated_db, as_user, m
         baseline = client.post(url, json=payload)
 
         user_key = f"{AUTHENTICATED_API_RATE_LIMIT_PREFIX}{USER_ID}"
-        fake = InMemoryRedis()
+        fake = _RecordingRedis()
         monkeypatch.setattr(authenticated_api_rate_limiter._conn, "client", lambda fake=fake: fake)
         allowed = client.post(url, json=payload)
 
@@ -208,3 +254,4 @@ def test_allowed_requests_keep_previous_response(client, isolated_db, as_user, m
         assert _comparable(allowed.json()) == _comparable(baseline.json()), url
         assert list(fake.store) == [user_key]
         assert fake.store[user_key] == "1"
+        _assert_quota_bucket_eval(fake, user_key)

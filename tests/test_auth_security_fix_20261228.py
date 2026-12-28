@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.app.core import security
@@ -228,6 +228,47 @@ def test_activity_refresh_uses_single_xx_keepttl_and_keeps_deadline(
     assert not _has_generation_cache_key(fake)
     assert invalidate_all_sessions(user.id) == 1
     assert not _has_generation_cache_key(fake)
+
+
+def test_session_generation_must_match_db_exactly(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    from sqlalchemy import delete, select
+
+    from src.app.models.accounts import SessionGeneration
+
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "session-generation-exact")
+    token = create_session(user.id, user.username)
+    key = _session_key(token)
+    payload = json.loads(fake.store[key])
+    assert payload["generation"] == 0
+
+    # 세대를 올리지 않고 Redis 세대만 높이면(저장 세대 > DB 세대) 거부하고 파기합니다.
+    payload["generation"] = 2
+    fake.store[key] = json.dumps(payload)
+    assert read_session(token) is None
+    assert key not in fake.store
+
+    # DB 세대와 저장 세대가 정확히 같을 때만 통과합니다.
+    isolated_db.add(SessionGeneration(user_id=user.id, generation=2))
+    isolated_db.commit()
+    matched = create_session(user.id, user.username)
+    matched_payload = json.loads(fake.store[_session_key(matched)])
+    assert matched_payload["generation"] == 2
+    assert read_session(matched) == {"user_id": user.id, "username": user.username}
+
+    # DB 세대가 다시 낮아지면 저장 세대가 더 높아도 거부하고 파기합니다.
+    isolated_db.execute(delete(SessionGeneration).where(SessionGeneration.user_id == user.id))
+    isolated_db.commit()
+    assert (
+        isolated_db.execute(
+            select(SessionGeneration).where(SessionGeneration.user_id == user.id)
+        ).scalar_one_or_none()
+        is None
+    )
+    matched_key = _session_key(matched)
+    assert read_session(matched) is None
+    assert matched_key not in fake.store
 
 
 def test_activity_refresh_does_not_revive_session_deleted_by_logout(
@@ -896,6 +937,81 @@ return 1
     )
 
 
+_QUOTA_ACQUIRE_SCRIPT_COPY = """
+for i = 1, #KEYS do
+  local current = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if current >= tonumber(ARGV[i]) then
+    return {0, i, current}
+  end
+end
+local result = {1}
+for i = 1, #KEYS do
+  local updated = redis.call('INCR', KEYS[i])
+  if updated == 1 or redis.call('TTL', KEYS[i]) < 0 then
+    redis.call('EXPIRE', KEYS[i], tonumber(ARGV[#KEYS + 1]))
+  end
+  table.insert(result, updated)
+end
+return result
+"""
+
+
+def test_quota_lua_script_constant_is_stable():
+    assert security._QUOTA_ACQUIRE_SCRIPT == _QUOTA_ACQUIRE_SCRIPT_COPY
+
+
+class _EvalSpyConnection:
+    def __init__(self, inner: InMemoryRedis) -> None:
+        self.inner = inner
+        self.calls: list[tuple[str, int, tuple[Any, ...]]] = []
+        self.started = 0
+        self.finished = 0
+
+    def client(self) -> _EvalSpyConnection:
+        return self
+
+    def invalidate(self, exc: Exception) -> None:
+        return None
+
+    def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        self.started += 1
+        self.calls.append((script, numkeys, args))
+        try:
+            return self.inner.eval(script, numkeys, *args)
+        finally:
+            self.finished += 1
+
+
+def test_login_limiter_runs_one_complete_eval_per_phase(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 7)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 5)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 900)
+    fake = InMemoryRedis()
+    spy = _EvalSpyConnection(fake)
+    limiter = security.LoginRateLimiter(spy)
+
+    reservation = limiter.check_rate_limit("203.0.113.9", "spy-user")
+    assert reservation is not None
+    assert spy.started == 1
+    assert spy.finished == 1
+    script, numkeys, args = spy.calls[0]
+    assert script == security._LOGIN_CHECK_SCRIPT
+    assert numkeys == 2
+    assert args[:numkeys] == (
+        "auth:login:attempts:ip:203.0.113.9",
+        "auth:login:attempts:account:spy-user",
+    )
+    assert args[numkeys:] == (reservation.attempt_id, "900", "7", "5")
+
+    limiter.record_success("203.0.113.9", "spy-user", reservation)
+    assert spy.started == 2
+    assert spy.finished == 2
+    success_script, success_numkeys, success_args = spy.calls[1]
+    assert success_script == security._LOGIN_SUCCESS_SCRIPT
+    assert success_numkeys == 2
+    assert success_args[success_numkeys:] == (reservation.attempt_id,)
+
+
 def test_inmemory_redis_matches_login_scripts_by_constant_equality():
     fake = InMemoryRedis()
     with pytest.raises(NotImplementedError):
@@ -1079,7 +1195,9 @@ def test_api_signup_succeeds_without_session_when_store_unavailable(
 
     assert response.status_code == 200
     assert response.json()["username"] == "session-fail-api"
-    assert security.SESSION_COOKIE_NAME not in response.cookies
+    set_cookie = response.headers.get("set-cookie", "").lower()
+    assert security.SESSION_COOKIE_NAME in set_cookie
+    assert "max-age=0" in set_cookie
 
 
 def test_ssr_signup_redirects_to_login_when_session_issue_fails(
@@ -1112,6 +1230,121 @@ def test_ssr_signup_redirects_to_login_when_session_issue_fails(
 
     assert response.status_code == 303
     assert response.headers["location"] == "/accounts/login/"
+    set_cookie = response.headers.get("set-cookie", "").lower()
+    assert security.SESSION_COOKIE_NAME in set_cookie
+    assert "max-age=0" in set_cookie
+
+
+def test_signup_session_failure_clears_existing_login_cookie(
+    client, isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1 import accounts as accounts_module
+
+    _disable_signup_rate_limit(monkeypatch)
+    client.cookies.set(security.SESSION_COOKIE_NAME, "stale-session-value")
+
+    def failing_create_session(*args: Any, **kwargs: Any) -> str:
+        raise SessionStoreUnavailable("세션 저장소 장애")
+
+    monkeypatch.setattr(accounts_module, "create_session", failing_create_session)
+    form = csrf_form(
+        client,
+        "/accounts/signup/",
+        {
+            "username": "session-fail-stale",
+            "password1": "StrongPass123!!",
+            "password2": "StrongPass123!!",
+            "nickname": "테스터",
+            "email": "sf-stale@example.com",
+            "birth_date": "1999-05-17",
+            "gender": "F",
+            "agree_terms": "on",
+            "agree_privacy": "on",
+        },
+    )
+    response = client.post("/accounts/signup/", data=form, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/accounts/login/"
+    set_cookie = response.headers.get("set-cookie", "").lower()
+    assert security.SESSION_COOKIE_NAME in set_cookie
+    assert "max-age=0" in set_cookie
+
+
+def test_signup_session_failure_does_not_leave_user_a_logged_in(
+    client, isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1 import accounts as accounts_module
+
+    _disable_signup_rate_limit(monkeypatch)
+    _create_user_row(isolated_db, "session-owner-a")
+    login = client.post(
+        "/api/v1/accounts/login",
+        json={"username": "session-owner-a", "password": "StrongPass123!!"},
+    )
+    assert login.status_code == 200, login.text
+    me_before = client.get("/api/v1/accounts/me")
+    assert me_before.status_code == 200
+    assert me_before.json()["username"] == "session-owner-a"
+
+    original_create_session = accounts_module.create_session
+
+    def failing_create_session(*args: Any, **kwargs: Any) -> str:
+        raise SessionStoreUnavailable("세션 저장소 장애")
+
+    monkeypatch.setattr(accounts_module, "create_session", failing_create_session)
+    api_response = client.post(
+        "/api/v1/accounts/signup",
+        json=_signup_payload(username="session-new-b", email="session-new-b@example.com"),
+    )
+    assert api_response.status_code == 200
+    assert api_response.json()["username"] == "session-new-b"
+    me_after_api = client.get("/api/v1/accounts/me")
+    assert (
+        me_after_api.status_code != 200 or me_after_api.json().get("username") != "session-owner-a"
+    )
+
+    # 화면 회원가입 경로도 새 사용자로 로그인되지 않고 A 세션을 지웁니다.
+    monkeypatch.setattr(accounts_module, "create_session", original_create_session)
+    relogin = client.post(
+        "/api/v1/accounts/login",
+        json={"username": "session-owner-a", "password": "StrongPass123!!"},
+    )
+    assert relogin.status_code == 200, relogin.text
+    form = csrf_form(
+        client,
+        "/accounts/signup/",
+        {
+            "username": "session-new-c",
+            "password1": "StrongPass123!!",
+            "password2": "StrongPass123!!",
+            "nickname": "테스터",
+            "email": "session-new-c@example.com",
+            "birth_date": "1999-05-17",
+            "gender": "F",
+            "agree_terms": "on",
+            "agree_privacy": "on",
+        },
+    )
+    monkeypatch.setattr(accounts_module, "create_session", failing_create_session)
+    ssr_response = client.post("/accounts/signup/", data=form, follow_redirects=False)
+    assert ssr_response.status_code == 303
+    assert ssr_response.headers["location"] == "/accounts/login/"
+    me_after_ssr = client.get("/api/v1/accounts/me")
+    assert (
+        me_after_ssr.status_code != 200 or me_after_ssr.json().get("username") != "session-owner-a"
+    )
+
+    # 발급이 성공하면 새 사용자 B 로 로그인됩니다.
+    monkeypatch.setattr(accounts_module, "create_session", original_create_session)
+    api_success = client.post(
+        "/api/v1/accounts/signup",
+        json=_signup_payload(username="session-new-d", email="session-new-d@example.com"),
+    )
+    assert api_success.status_code == 200
+    me_after_success = client.get("/api/v1/accounts/me")
+    assert me_after_success.status_code == 200
+    assert me_after_success.json()["username"] == "session-new-d"
 
 
 # --------------------------------------------------------------------------- #
@@ -1298,6 +1531,35 @@ def test_422_response_sanitizes_request_dict_keys_and_extra_field_names(
     assert "<key>" in response.text
 
 
+@pytest.mark.parametrize("leaked_key", ["email", "username", "company", "body", "12345"])
+def test_422_response_hides_all_reputation_dict_keys(
+    client, caplog: pytest.LogCaptureFixture, leaked_key: str
+):
+    payload = _signup_payload(
+        username=f"validation-key-{leaked_key}",
+        email=f"key-{leaked_key}@example.com",
+        qualification={"reputation_items": {leaked_key: "not-a-number"}},
+    )
+    with caplog.at_level("WARNING"):
+        response = client.post("/api/v1/accounts/signup", json=payload)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    matching = [
+        item["loc"]
+        for item in detail
+        if item["loc"][:3] == ["body", "qualification", "reputation_items"]
+    ]
+    assert matching
+    for loc in matching:
+        assert loc == ["body", "qualification", "reputation_items", "<key>"]
+    for item in detail:
+        if item["loc"][:3] == ["body", "qualification", "reputation_items"]:
+            assert leaked_key not in item["msg"]
+    if leaked_key != "body":
+        assert leaked_key not in caplog.text
+        assert leaked_key not in response.text
+
+
 def test_422_response_keeps_declared_field_locations_and_hides_extra_fields(
     client, caplog: pytest.LogCaptureFixture
 ):
@@ -1317,6 +1579,126 @@ def test_422_response_keeps_declared_field_locations_and_hides_extra_fields(
     for name in ("SECRET_EXTRA_FIELD", "SECRET_COMPANY_FIELD"):
         assert name not in response.text
         assert name not in caplog.text
+
+
+def test_422_log_uses_route_template_instead_of_raw_path(client, caplog: pytest.LogCaptureFixture):
+    secret_path = "SecretPathLeak123"  # noqa: S105
+    secret_query = "SecretQueryLeak456"  # noqa: S105
+    with caplog.at_level("WARNING"):
+        response = client.get(f"/api/v1/bids/{secret_path}/?page={secret_query}")
+    assert response.status_code == 422
+    assert secret_path not in response.text
+    assert secret_path not in caplog.text
+    assert secret_query not in response.text
+    assert secret_query not in caplog.text
+    assert "/bids/{pk}" in caplog.text
+    assert "GET" in caplog.text
+
+
+class _ValidationLeaf(BaseModel):
+    name: str
+    mapping: dict[str, float] | None = None
+    items: list[_ValidationLeaf] | None = None
+    pair: tuple[int, str] | None = None
+    alias_field: str = ""
+
+
+class _ValidationEnvelope(BaseModel):
+    leaf: _ValidationLeaf | None = None
+    leaves: list[_ValidationLeaf] | None = None
+
+
+def test_validation_sanitizer_follows_nested_structure_union_and_sequences():
+    from fastapi import Body
+    from fastapi.routing import APIRoute
+
+    from src.app.main import _sanitize_validation_error, _validation_roots_from_dependant
+
+    def direct_endpoint(payload: _ValidationEnvelope):
+        return payload
+
+    def multi_endpoint(first: _ValidationEnvelope, reason: str = Body("", embed=True)):
+        return first, reason
+
+    single_route = APIRoute("/synthetic-single", direct_endpoint, methods=["POST"])
+    multi_route = APIRoute("/synthetic-multi", multi_endpoint, methods=["POST"])
+    roots = _validation_roots_from_dependant(single_route.dependant)
+    multi_roots = _validation_roots_from_dependant(multi_route.dependant)
+
+    def sanitize(
+        loc: list[Any],
+        msg: str = "bad value",
+        active_roots: dict[str, tuple[str, Any]] = roots,
+    ) -> dict[str, Any]:
+        return _sanitize_validation_error(
+            {"type": "value_error", "loc": loc, "msg": msg}, active_roots
+        )
+
+    assert sanitize(["body", "leaf", "name"])["loc"] == ["body", "leaf", "name"]
+    # 본문 파라미터가 여러 개면 파라미터 이름을 거쳐 모델로 들어간다.
+    assert sanitize(["body", "first", "leaf", "name"], active_roots=multi_roots)["loc"] == [
+        "body",
+        "first",
+        "leaf",
+        "name",
+    ]
+    assert sanitize(["body", "reason"], active_roots=multi_roots)["loc"] == [
+        "body",
+        "reason",
+    ]
+    # 선언되지 않은 중간 칸을 만나면 그 지점에서 멈추고 뒤 칸도 버린다.
+    assert sanitize(["body", "leaf", "SECRET_MID", "name"])["loc"] == [
+        "body",
+        "leaf",
+        "<key>",
+    ]
+    # 사전 타입 아래의 키는 가리고 뒤 칸을 버리며 msg 안의 원문도 바꾼다.
+    dict_error = sanitize(
+        ["body", "leaf", "mapping", "SECRET_KEY", "value"],
+        msg="input SECRET_KEY is not a number",
+    )
+    assert dict_error["loc"] == ["body", "leaf", "mapping", "<key>"]
+    assert "SECRET_KEY" not in dict_error["msg"]
+    assert "<key>" in dict_error["msg"]
+    # 목록/tuple 은 정수만 남기고 요소 타입으로 내려간다.
+    assert sanitize(["body", "leaf", "items", 0, "name"])["loc"] == [
+        "body",
+        "leaf",
+        "items",
+        0,
+        "name",
+    ]
+    assert sanitize(["body", "leaves", 0, "items", 1, "alias_field"])["loc"] == [
+        "body",
+        "leaves",
+        0,
+        "items",
+        1,
+        "alias_field",
+    ]
+    assert sanitize(["body", "leaf", "items", 0, "SECRET_IN_LIST"])["loc"] == [
+        "body",
+        "leaf",
+        "items",
+        0,
+        "<key>",
+    ]
+    assert sanitize(["body", "leaf", "pair", 1])["loc"] == [
+        "body",
+        "leaf",
+        "pair",
+        1,
+    ]
+    assert sanitize(["body", "leaf", "pair", "SECRET_INDEX"])["loc"] == [
+        "body",
+        "leaf",
+        "pair",
+        "<key>",
+    ]
+    # 선언되지 않은 최상위 칸은 고정 문구로 가리고 뒤를 버린다.
+    assert sanitize(["body", "SECRET_FIELD"])["loc"] == ["body", "<key>"]
+    # 쿼리 파라미터는 공개 이름을 유지하고 없는 이름은 가린다.
+    assert sanitize(["query", "SECRET_QUERY"])["loc"] == ["query", "<key>"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1606,39 +1988,116 @@ def test_duplicate_username_integrity_shapes_return_409_without_requery(
 ):
     from src.app.api.v1.accounts import SignUpRequest, register_user
 
-    messages = [
-        "(1062, \"Duplicate entry 'dup-shape' for key 'accounts_customuser.username'\")",
-        "UNIQUE constraint failed: accounts_customuser.username",
-    ]
-    for index, message in enumerate(messages):
-        execute_calls = {"count": 0}
-        original_execute = isolated_db.__class__.execute
+    execute_calls = {"count": 0, "statements": []}
+    original_execute = isolated_db.__class__.execute
 
-        def counting_execute(
-            statement: Any,
-            *args: Any,
-            _counts: dict[str, int] = execute_calls,
-            _execute: Any = original_execute,
-            **kwargs: Any,
-        ) -> Any:
-            _counts["count"] += 1
-            return _execute(isolated_db, statement, *args, **kwargs)
+    def counting_execute(
+        statement: Any,
+        *args: Any,
+        _calls: dict[str, Any] = execute_calls,
+        _execute: Any = original_execute,
+        **kwargs: Any,
+    ) -> Any:
+        _calls["count"] += 1
+        _calls["statements"].append(str(statement).lower())
+        return _execute(isolated_db, statement, *args, **kwargs)
 
-        def raising_flush(_message: str = message) -> None:
-            raise IntegrityError("INSERT", {}, Exception(_message))
-
-        monkeypatch.setattr(isolated_db, "execute", counting_execute)
-        monkeypatch.setattr(isolated_db, "flush", raising_flush)
-        payload = SignUpRequest.model_validate(
-            _signup_payload(
-                username=f"dup-shape-{index}",
-                email=f"dup-shape-{index}@example.com",
-            )
+    def raising_flush() -> None:
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception(
+                "(1062, \"Duplicate entry 'dup-shape' for key 'accounts_customuser.username'\")"
+            ),
         )
-        with pytest.raises(HTTPException) as exc_info:
-            register_user(payload, MagicMock(), isolated_db)
-        assert exc_info.value.status_code == 409
-        assert execute_calls["count"] == 1
+
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="dup-shape-no-row", email="dup-shape-no-row@example.com")
+    )
+    with pytest.raises(IntegrityError):
+        register_user(payload, MagicMock(), isolated_db)
+    assert execute_calls["count"] == 2
+    assert any("username" in text for text in execute_calls["statements"][1:])
+
+
+def test_integrity_error_maps_to_409_when_username_exists_after_rollback(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    existing_payload = SignUpRequest.model_validate(
+        _signup_payload(username="dup-shape-row", email="dup-shape-row@example.com")
+    )
+    result, issued = register_user(existing_payload, MagicMock(), isolated_db)
+    assert result.username == "dup-shape-row"
+    assert issued is True
+
+    initial_checks = {"remaining": 1}
+    original_execute = isolated_db.__class__.execute
+
+    def hiding_initial_check(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        text = str(statement).lower()
+        if initial_checks["remaining"] and "customuser" in text and "username" in text:
+            initial_checks["remaining"] -= 1
+
+            class _EmptyResult:
+                def scalar_one_or_none(self) -> None:
+                    return None
+
+            return _EmptyResult()
+        return original_execute(isolated_db, statement, *args, **kwargs)
+
+    def raising_flush() -> None:
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception("FOREIGN KEY constraint failed"),
+        )
+
+    monkeypatch.setattr(isolated_db, "execute", hiding_initial_check)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    duplicate_payload = SignUpRequest.model_validate(
+        _signup_payload(username="dup-shape-row", email="dup-shape-row2@example.com")
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        register_user(duplicate_payload, MagicMock(), isolated_db)
+    assert exc_info.value.status_code == 409
+
+
+def test_integrity_error_requery_failure_propagates_original(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    checks = {"remaining": 1}
+    original_execute = isolated_db.__class__.execute
+
+    def failing_requery(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        text = str(statement).lower()
+        if "customuser" in text and "username" in text:
+            if checks["remaining"]:
+                checks["remaining"] -= 1
+
+                class _EmptyResult:
+                    def scalar_one_or_none(self) -> None:
+                        return None
+
+                return _EmptyResult()
+            raise RuntimeError("재조회 실패")
+        return original_execute(isolated_db, statement, *args, **kwargs)
+
+    def raising_flush() -> None:
+        raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+
+    monkeypatch.setattr(isolated_db, "execute", failing_requery)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="requery-fail", email="requery-fail@example.com")
+    )
+    with pytest.raises(IntegrityError):
+        register_user(payload, MagicMock(), isolated_db)
 
 
 def test_non_username_integrity_error_is_not_mapped_to_409(

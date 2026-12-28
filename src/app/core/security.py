@@ -439,7 +439,7 @@ def read_session(token: str | None) -> dict[str, Any] | None:
 
 
 def _apply_generation(payload: dict[str, Any], token: str) -> dict[str, Any] | None:
-    """저장된 세대가 DB 현재 세대보다 작으면 세션을 파기하고 None 을 돌려줍니다.
+    """저장된 세대가 DB 현재 세대와 다르면 세션을 파기하고 None 을 돌려줍니다.
 
     세대 필드가 없는 배포 이전 세션은 세대 0 으로 봅니다. 매번 DB 정본을
     기본 키로 한 번 읽으며, 조회 실패는 세션을 지우지 않고 503 으로 전파합니다.
@@ -455,7 +455,7 @@ def _apply_generation(payload: dict[str, Any], token: str) -> dict[str, Any] | N
         stored = 0
     # 세대는 요청마다 DB 에서 한 번 읽어 판단하므로 로그아웃 커밋 전에 세대를 읽은 요청 한 건은 허용되고 다음 요청부터 막힌다.
     current = session_store.current_generation_strict(user_id)
-    if stored < current:
+    if stored != current:
         session_store.destroy(token)
         return None
     return {

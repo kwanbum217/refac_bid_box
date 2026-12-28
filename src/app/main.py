@@ -1,9 +1,9 @@
 import asyncio
-import inspect
 import logging
 import sys
 import time
 import types
+from collections.abc import Mapping, Sequence, Set
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, TypedDict, Union, get_args, get_origin
@@ -50,94 +50,207 @@ STATIC_REVALIDATE_CACHE = "no-cache"
 
 _VALIDATION_LOC_REDACTED = "<key>"
 _VALIDATION_LOC_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
+_VALIDATION_UNKNOWN_PATH = "<unknown>"
 
 
-def _collect_annotation_names(annotation: Any, names: set[str], seen_models: set[int]) -> None:
-    if annotation is None:
-        return
-    origin = get_origin(annotation)
-    args = get_args(annotation)
-    if origin is Annotated:
-        if args:
-            _collect_annotation_names(args[0], names, seen_models)
-        return
-    if origin is Union or origin is types.UnionType:
-        for arg in args:
-            _collect_annotation_names(arg, names, seen_models)
-        return
-    if origin is not None:
-        for arg in args:
-            _collect_annotation_names(arg, names, seen_models)
-        return
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        if id(annotation) in seen_models:
-            return
-        seen_models.add(id(annotation))
-        for field_name, field in annotation.model_fields.items():
-            names.add(field_name)
-            alias = getattr(field, "alias", None)
-            if isinstance(alias, str):
-                names.add(alias)
-            _collect_annotation_names(getattr(field, "annotation", None), names, seen_models)
-
-
-def _collect_model_field_names(field: Any, names: set[str], seen_models: set[int]) -> None:
-    for attr in ("name", "alias"):
-        value = getattr(field, attr, None)
-        if isinstance(value, str):
-            names.add(value)
+def _field_annotation(field: Any) -> Any:
     field_info = getattr(field, "field_info", None)
     annotation = getattr(field_info, "annotation", None) if field_info is not None else None
     if annotation is None:
         annotation = getattr(field, "annotation", None)
-    _collect_annotation_names(annotation, names, seen_models)
+    if annotation is None:
+        annotation = getattr(field, "type_", None)
+    return annotation
 
 
-def _collect_dependant_names(
-    dependant: Any, names: set[str], seen: set[int], seen_models: set[int]
-) -> None:
-    if dependant is None or id(dependant) in seen:
-        return
-    seen.add(id(dependant))
-    for attr in ("path_params", "query_params", "header_params", "cookie_params", "body_params"):
-        for field in getattr(dependant, attr, None) or []:
-            _collect_model_field_names(field, names, seen_models)
-    for dependency in getattr(dependant, "dependencies", None) or []:
-        _collect_dependant_names(
-            getattr(dependency, "dependant", dependency), names, seen, seen_models
-        )
+def _model_fields_for_validation(model: type[BaseModel]) -> dict[str, list[Any]]:
+    fields: dict[str, list[Any]] = {}
+    for field_name, field in model.model_fields.items():
+        annotation = getattr(field, "annotation", None)
+        keys = {field_name}
+        alias = getattr(field, "alias", None)
+        if isinstance(alias, str):
+            keys.add(alias)
+        validation_alias = getattr(field, "validation_alias", None)
+        if isinstance(validation_alias, str):
+            keys.add(validation_alias)
+        for choice in getattr(validation_alias, "choices", ()) or ():
+            if isinstance(choice, str):
+                keys.add(choice)
+        for key in keys:
+            fields.setdefault(key, []).append(annotation)
+    return fields
 
 
-def _declared_loc_names(request: Request) -> set[str]:
-    names = set(_VALIDATION_LOC_SOURCES)
-    seen_models: set[int] = set()
+def _add_named_field(fields: dict[str, list[Any]], field: Any, annotation: Any) -> None:
+    for attr in ("name", "alias"):
+        value = getattr(field, attr, None)
+        if isinstance(value, str):
+            fields.setdefault(value, []).append(annotation)
+
+
+def _validation_roots_from_dependant(dependant: Any) -> dict[str, tuple[str, Any]]:
+    by_source: dict[str, dict[str, list[Any]]] = {source: {} for source in _VALIDATION_LOC_SOURCES}
+    body_params: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+
+    def walk(current: Any) -> None:
+        if current is None or id(current) in seen:
+            return
+        seen.add(id(current))
+        for attr, source in (
+            ("path_params", "path"),
+            ("query_params", "query"),
+            ("header_params", "header"),
+            ("cookie_params", "cookie"),
+            ("body_params", "body"),
+        ):
+            for field in getattr(current, attr, None) or []:
+                annotation = _field_annotation(field)
+                if source == "body":
+                    body_params.append((field, annotation))
+                else:
+                    _add_named_field(by_source[source], field, annotation)
+        for dependency in getattr(current, "dependencies", None) or []:
+            walk(getattr(dependency, "dependant", dependency))
+
+    walk(dependant)
+    roots: dict[str, tuple[str, Any]] = {}
+    for source in ("query", "path", "header", "cookie"):
+        roots[source] = ("fields", by_source[source])
+    if len(body_params) == 1:
+        field, annotation = body_params[0]
+        field_info = getattr(field, "field_info", None)
+        embedded = bool(getattr(field_info, "embed", False))
+        if not embedded:
+            roots["body"] = ("types", [annotation])
+        else:
+            single_body_fields: dict[str, list[Any]] = {}
+            _add_named_field(single_body_fields, field, annotation)
+            roots["body"] = ("fields", single_body_fields)
+    elif body_params:
+        multi_body_fields: dict[str, list[Any]] = {}
+        for field, annotation in body_params:
+            _add_named_field(multi_body_fields, field, annotation)
+        roots["body"] = ("fields", multi_body_fields)
+    else:
+        roots["body"] = ("fields", {})
+    return roots
+
+
+def _build_validation_roots(request: Request) -> dict[str, tuple[str, Any]]:
     dependant = getattr(request.scope.get("route"), "dependant", None)
-    if dependant is not None:
-        _collect_dependant_names(dependant, names, set(), seen_models)
-        return names
-    endpoint = request.scope.get("endpoint")
-    if endpoint is not None:
-        for name, parameter in inspect.signature(endpoint).parameters.items():
-            names.add(name)
-            _collect_annotation_names(parameter.annotation, names, seen_models)
-    return names
+    if dependant is None:
+        return {source: ("fields", {}) for source in _VALIDATION_LOC_SOURCES}
+    return _validation_roots_from_dependant(dependant)
 
 
-def _sanitize_validation_error(error: Any, declared: set[str]) -> dict[str, Any]:
+def _expand_validation_annotations(annotations: list[Any]) -> list[Any]:
+    expanded: list[Any] = []
+    stack = list(reversed(annotations))
+    seen: set[int] = set()
+    while stack:
+        annotation = stack.pop()
+        marker = id(annotation)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        origin = get_origin(annotation)
+        args = get_args(annotation)
+        if origin is Annotated:
+            if args:
+                stack.append(args[0])
+            continue
+        if origin is Union or origin is types.UnionType:
+            stack.extend(reversed(args))
+            continue
+        expanded.append(annotation)
+    return expanded
+
+
+def _is_mapping_annotation(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    candidate = origin if origin is not None else annotation
+    return isinstance(candidate, type) and issubclass(candidate, Mapping)
+
+
+def _is_sequence_annotation(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    candidate = origin if origin is not None else annotation
+    if not isinstance(candidate, type):
+        return False
+    if issubclass(candidate, (str, bytes, bytearray, memoryview, Mapping)):
+        return False
+    return issubclass(candidate, (Sequence, Set))
+
+
+def _sequence_element_annotations(annotation: Any) -> list[Any]:
+    args = get_args(annotation)
+    elements = [arg for arg in args if arg is not Ellipsis]
+    if not elements:
+        return [Any]
+    return elements
+
+
+def _advance_validation_node(
+    node: tuple[str, Any], segment: Any
+) -> tuple[bool, tuple[str, Any] | None]:
+    kind, payload = node
+    if kind == "fields":
+        if isinstance(segment, str) and segment in payload:
+            return True, ("types", list(payload[segment]))
+        return False, None
+    kept: list[Any] = []
+    for annotation in _expand_validation_annotations(payload):
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            fields = _model_fields_for_validation(annotation)
+            if isinstance(segment, str) and segment in fields:
+                kept.extend(fields[segment])
+            continue
+        if _is_mapping_annotation(annotation):
+            continue
+        if (
+            _is_sequence_annotation(annotation)
+            and isinstance(segment, int)
+            and not isinstance(segment, bool)
+        ):
+            kept.extend(_sequence_element_annotations(annotation))
+    if kept:
+        return True, ("types", kept)
+    return False, None
+
+
+def _sanitize_validation_error(error: Any, roots: dict[str, tuple[str, Any]]) -> dict[str, Any]:
     raw_loc = list(error.get("loc", []))
-    blocked = {
-        segment for segment in raw_loc if isinstance(segment, str) and segment not in declared
-    }
-    loc = [
-        segment
-        if (isinstance(segment, int) and not isinstance(segment, bool))
-        or (isinstance(segment, str) and segment in declared)
-        else _VALIDATION_LOC_REDACTED
-        for segment in raw_loc
-    ]
+    loc: list[Any] = []
+    discarded: list[str] = []
+    if raw_loc:
+        source = raw_loc[0]
+        if isinstance(source, str) and source in _VALIDATION_LOC_SOURCES:
+            loc.append(source)
+            node: tuple[str, Any] | None = roots.get(source, ("fields", {}))
+            index = 1
+            while index < len(raw_loc):
+                segment = raw_loc[index]
+                kept, next_node = (
+                    _advance_validation_node(node, segment) if node is not None else (False, None)
+                )
+                if kept and next_node is not None:
+                    loc.append(segment)
+                    node = next_node
+                    index += 1
+                    continue
+                loc.append(_VALIDATION_LOC_REDACTED)
+                discarded.extend(
+                    value for value in raw_loc[index:] if isinstance(value, str) and value
+                )
+                break
+        else:
+            loc.append(_VALIDATION_LOC_REDACTED)
+            discarded.extend(value for value in raw_loc[1:] if isinstance(value, str) and value)
     msg = str(error.get("msg") or "")
-    for name in sorted(blocked, key=len, reverse=True):
-        msg = msg.replace(name, _VALIDATION_LOC_REDACTED)
+    for value in sorted(set(discarded), key=len, reverse=True):
+        msg = msg.replace(value, _VALIDATION_LOC_REDACTED)
     return {"type": error.get("type"), "loc": loc, "msg": msg}
 
 
@@ -587,11 +700,15 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         """422 응답에서 입력 원문(input)·컨텍스트(ctx)·요청이 만든 이름을 제거합니다."""
-        declared = _declared_loc_names(request)
-        detail = [_sanitize_validation_error(error, declared) for error in exc.errors()]
+        roots = _build_validation_roots(request)
+        detail = [_sanitize_validation_error(error, roots) for error in exc.errors()]
+        path_template = getattr(request.scope.get("route"), "path", None)
+        if not isinstance(path_template, str) or not path_template:
+            path_template = _VALIDATION_UNKNOWN_PATH
         logger.warning(
-            "요청 검증 실패: path=%s errors=%s",
-            request.url.path,
+            "요청 검증 실패: method=%s path=%s errors=%s",
+            request.method,
+            path_template,
             [(item["type"], item["loc"]) for item in detail],
         )
         return JSONResponse(status_code=422, content={"detail": detail})

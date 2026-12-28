@@ -1470,10 +1470,11 @@ async def mypage_edit_submit(
     return RedirectResponse(url="/accounts/mypage/", status_code=303)
 
 
-def _register_user_sync(payload: SignUpRequest, response: Response) -> None:
+def _register_user_sync(payload: SignUpRequest, response: Response) -> bool:
     db, should_close = open_thread_session()
     try:
-        register_user(payload, response, db)
+        _user, session_issued = register_user(payload, response, db)
+        return session_issued
     finally:
         if should_close:
             db.close()
@@ -1579,9 +1580,12 @@ async def signup_submit(request: Request):
         signup_payload = SignUpRequest.model_validate(payload)
         response = RedirectResponse(url="/", status_code=303)
         # register_user 는 동기 DB 트랜잭션과 PBKDF2 해싱을 함께 수행합니다.
-        await asyncio.to_thread(_register_user_sync, signup_payload, response)
-        if not response.headers.get("set-cookie"):
-            return RedirectResponse(url="/accounts/login/", status_code=303)
+        session_issued = await asyncio.to_thread(_register_user_sync, signup_payload, response)
+        if not session_issued:
+            redirect = RedirectResponse(url="/accounts/login/", status_code=303)
+            for cookie_header in response.headers.getlist("set-cookie"):
+                redirect.headers.append("set-cookie", cookie_header)
+            return redirect
         return response
     except ValidationError as exc:
         errors: dict[str, list[str]] = {}

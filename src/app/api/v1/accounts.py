@@ -417,6 +417,18 @@ def _issue_session(response: Response, user: CustomUser) -> None:
     )
 
 
+def _clear_session_cookie(response: Response) -> None:
+    """세션 쿠키를 발급과 같은 속성으로 지웁니다."""
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        domain=None,
+        secure=settings.ENVIRONMENT != "development",
+        httponly=True,
+        samesite="lax",
+    )
+
+
 def _upsert_company_profile(db: Session, user_id: int, company: CompanyProfileRequest) -> None:
     """회사·담당자 정보를 user_id 기준 1행으로 맞춥니다.
 
@@ -486,22 +498,9 @@ def _persist_signup_relations(db: Session, user_id: int, payload: SignUpRequest)
     )
 
 
-def _is_duplicate_username_integrity_error(exc: IntegrityError) -> bool:
-    """IntegrityError 가 아이디 고유 제약 위반인지 오류 메시지 모양으로만 판정합니다."""
-    original = getattr(exc, "orig", exc)
-    message = str(original).lower()
-    if "duplicate entry" in message and "for key" in message:
-        key = message.split("for key", 1)[1].split(")", 1)[0]
-        if "'accounts_customuser.username'" in key or "'username'" in key:
-            return True
-    if "unique constraint failed:" in message:
-        columns = message.split("unique constraint failed:", 1)[1]
-        if any(part.strip() == "accounts_customuser.username" for part in columns.split(",")):
-            return True
-    return False
-
-
-def register_user(payload: SignUpRequest, response: Response, db: Session) -> UserResponse:
+def register_user(
+    payload: SignUpRequest, response: Response, db: Session
+) -> tuple[UserResponse, bool]:
     if payload.password1 != payload.password2:
         raise HTTPException(status_code=400, detail="비밀번호가 일치하지 않습니다.")
 
@@ -531,7 +530,16 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if _is_duplicate_username_integrity_error(exc):
+        try:
+            duplicate_exists = (
+                db.execute(
+                    select(CustomUser.id).where(CustomUser.username == payload.username)
+                ).scalar_one_or_none()
+                is not None
+            )
+        except Exception as requery_exc:
+            raise exc from requery_exc
+        if duplicate_exists:
             raise HTTPException(status_code=409, detail="이미 사용 중인 아이디입니다.") from exc
         raise
     except Exception:
@@ -540,16 +548,21 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
     db.refresh(user)
 
     # 원본 SignUpView 는 가입 직후 자동 로그인합니다. 세션 발급이 실패해도
-    # 계정은 이미 커밋되었으므로 가입 성공으로 응답하고 미로그인 상태로 둡니다.
+    # 계정은 이미 커밋되었으므로 가입 성공으로 응답하고, 이전에 남은 로그인
+    # 쿠키가 성공으로 오인되지 않도록 같은 응답에서 쿠키를 지웁니다.
+    session_issued = False
     try:
         _issue_session(response, user)
+        session_issued = True
     except HTTPException as exc:
         if exc.status_code != 503:
             raise
+        _clear_session_cookie(response)
         logger.warning("가입 후 세션 발급 실패: user_id=%s", user.id)
     except SessionStoreUnavailable:
+        _clear_session_cookie(response)
         logger.warning("가입 후 세션 저장소 사용 불가: user_id=%s", user.id)
-    return _serialize(user)
+    return _serialize(user), session_issued
 
 
 def update_mypage_profile(
@@ -586,7 +599,8 @@ def signup(
     ip = _client_ip(request)
     signup_rate_limiter.check_rate_limit(ip)
     signup_rate_limiter.record_attempt(ip)
-    return register_user(payload, response, db)
+    user_response, _session_issued = register_user(payload, response, db)
+    return user_response
 
 
 @router.post(
@@ -638,7 +652,7 @@ def logout(
         destroy_session(bidbox_session)
     except SessionStoreUnavailable as exc:
         raise _session_store_unavailable() from exc
-    response.delete_cookie(SESSION_COOKIE_NAME)
+    _clear_session_cookie(response)
     return {"status": "success"}
 
 
