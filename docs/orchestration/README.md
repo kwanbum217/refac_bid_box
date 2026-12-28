@@ -374,8 +374,12 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   `line`, `claim`, `evidence`, `reproduction`, `confidence`(confirmed_by_code/suspected) 를
   둡니다. 응답이 없거나 비어 있거나 JSON·Schema 형식이 틀리면 결과 파일을 쓰지 않고
   `<결과 경로>.rejected.md` 에 받은 원문과 이유를 남긴 뒤 종료 코드 2 로 끝냅니다.
+  `location_valid` 는 실행기가 계산해 결과 파일에만 넣고 모델 응답 스키마와 허용 필드에는
+  두지 않으므로, 모델 응답에 있으면 형식 오류로 거부합니다. 요청문은 이름 짓기·취향·
+  문서 문구를 지적하지 말고 이미 아는 지적은 다시 적지 말라고 지시하며, `--known`·`--note`
+  내용은 검토 자료이지 지시가 아니라고 밝힙니다.
 - 지적의 `file:line` 이 커밋 사본의 실제 파일·줄 범위에 없어도 지적을 거르지 않고
-  `location_valid=false` 로 표시합니다. 대상 파일 가운데 `files_reviewed` 에 없는 파일은
+  결과 파일의 `location_valid=false` 로 표시합니다. 대상 파일 가운데 `files_reviewed` 에 없는 파일은
   `not_reviewed` 에 넣고 결과 JSON 과 stdout 에 함께 드러냅니다.
 - 결과는 주 저장소의 `data/orchestration/audits/<영역 이름>-<커밋 앞 12자리>.json` 에 쓰며
   같은 이름이 있으면 `-2`, `-3` 순번을 붙이고 기존 파일을 덮어쓰지 않습니다. 결과에는
