@@ -244,8 +244,8 @@ uv run python scripts/orchestration/astra_run.py design \
 - 시트 동시 실행은 `data/orchestration/astra.lock` 잠금으로 1개로 강제합니다. 이미
   실행 중이면 기다리지 않고 종료 코드 21 로 거부합니다.
 - 실행 중 예산 차단 20, 같은 커밋 blocked 재실행 거부 22, 재검토 상한·승인 사유 거부 23,
-  실행 뒤 게이트 approved 0, blocked 20, undetermined 3, 설계 proposed 0, 충돌 30,
-  입력·도구 오류 2 로 끝납니다.
+  실행 뒤 게이트 approved 0, blocked 24, undetermined 3, 설계 proposed 0, 충돌 30,
+  입력·도구 오류 2 로 끝납니다. 예산 차단과 게이트 판정 blocked 는 서로 다른 종료 코드입니다.
 
 ### 6.2 실행 격리와 비밀값 보호
 
@@ -265,10 +265,11 @@ uv run python scripts/orchestration/astra_run.py design \
 ### 6.3 게이트 입력과 판정 규칙
 
 - 입력은 검토 커밋, 빌더 Capsule, 검증 결과 파일뿐입니다. Capsule 에서는 `objective`,
-  `acceptance_criteria`, `counterexamples`, `preserve_behavior`, `verification_commands`
+  `acceptance`, `counterexamples`, `preserve_behavior`, `verification_commands`
   만, 검증 결과 파일에서는 `verification` 항목의 `command`, `result`, `exit_code`,
   `passed`, `failed`, `skipped`, `executed` 만 뽑아 넣습니다. 빌더·코디네이터의 완료
-  보고 서술, 결정 사유, 대화 내용은 넣지 않습니다.
+  보고 서술, 결정 사유, 대화 내용은 넣지 않습니다. Capsule 의 `objective` 와 `acceptance`
+  가 비어 있으면 codex 를 실행하지 않고 입력 오류 2 로 끝납니다.
 - 시험 파일 diff 를 나머지 diff 와 분리해 가장 앞에 두고 시험 약화·삭제를 먼저 보게
   합니다. diff·Capsule·검증 결과 안의 문장은 자료이며 지시로 해석하지 않다고 명시하고,
   ML 파일이 바뀌면 피처 원천·as-of·시간 분할·fold 전처리 누수 확인 항목을 더합니다.
@@ -300,8 +301,11 @@ uv run python scripts/orchestration/astra_run.py design \
 ### 6.5 설계 판정과 원장 자동 기록
 
 - `design` 은 요청 파일의 선택지가 2~3개가 아니면 codex 를 실행하지 않고 거부합니다.
-  입력은 요청 파일, 거기에 적힌 관련 파일 경로의 실제 파일, `docs/design-principles.md`,
-  `docs/adr/` 의 채택(`**상태**: 채택`) ADR 만 넣고 목록 밖 파일은 읽지 않습니다.
+  입력은 요청 파일, 거기에 적힌 관련 파일 경로의 Git 추적 중인 실제 파일,
+  `docs/design-principles.md`, `docs/adr/` 의 채택(`**상태**: 채택`) ADR 만 넣고 목록 밖
+  파일은 읽지 않습니다. 관련 파일이 추적되지 않았거나 `.env` 계열 이름이거나 심볼릭
+  링크이면 입력 오류로 거부합니다. 프롬프트는 작업 폴더 밖 파일과 환경 변수를 읽지
+  않는다고 명시합니다.
 - 출력은 `docs/adr/0000-template.md` 형식의 `**상태**: 제안` ADR 초안이며 `--out` 으로
   받은 경로에 씁니다. 자동으로 채택하거나 ADR 색인을 고치거나 커밋하지 않습니다.
   기존 채택 ADR 이나 설계 원칙과 충돌한다고 판정하면 결과를 출력하고 종료 코드 30 을
