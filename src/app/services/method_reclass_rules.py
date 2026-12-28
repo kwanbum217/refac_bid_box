@@ -122,7 +122,10 @@ from src.app.services.judge.types import Verdict as JudgeVerdict
 # (docs/analysis/gb_annex_key_20261226.md).
 #
 # r32 는 강원 별표 3(생활폐기물 수집·운반)을 지목한 공고에 그 기준표를 붙입니다. r31 은 전체 재판정에서 오배정 1건이 나와 쓰지 않았습니다.
-RULE_VERSION = "r32-20261227"
+#
+# r33 은 낙찰자 결정 문장의 시·도 기준만 조달청 기준 지목보다 앞세우고, 단가 공고 인용문에
+# 공고문이 적은 추정가격 구간 문장을 덧붙입니다.
+RULE_VERSION = "r33-20261228"
 
 VERDICT_QUALIFICATION = "qualification"
 VERDICT_NOT_QUALIFICATION = "not_qualification"
