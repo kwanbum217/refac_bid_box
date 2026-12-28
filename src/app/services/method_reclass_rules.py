@@ -26,7 +26,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from itertools import pairwise
 from typing import Any, Protocol
@@ -7361,6 +7361,8 @@ def _pps_stated_over_local_key(
     """
     from src.app.services.judge.plugins.method_reclass import (
         LOCAL_STANDARD_CITATION,
+        LOCAL_STANDARD_DECISION_CONTEXT,
+        LOCAL_STANDARD_NON_AWARD_CONTEXT,
         MOIS_QUALIFICATION_CITATION,
         PPS_STATED_FACILITY_EDITIONS,
     )
@@ -7383,8 +7385,14 @@ def _pps_stated_over_local_key(
         return key
     for _segment, text in prepared:
         compact = text.compact
+        local_decision = any(
+            LOCAL_STANDARD_CITATION.search(sentence) is not None
+            and LOCAL_STANDARD_DECISION_CONTEXT.search(sentence) is not None
+            and LOCAL_STANDARD_NON_AWARD_CONTEXT.search(sentence) is None
+            for sentence in _local_sentences(text)
+        )
         if (
-            LOCAL_STANDARD_CITATION.search(compact) is not None
+            local_decision
             or MOIS_QUALIFICATION_CITATION.match(compact) is not None
             or _PPS_TECH_STANDARD.search(compact) is not None
         ):
@@ -7604,6 +7612,94 @@ def _construction_standard_rule() -> StandardRule:
     )
 
 
+def _display_sentence_units(text: _NormalizedText) -> list[tuple[str, str]]:
+    return [
+        (sentence.strip(), _normalize(sentence).compact)
+        for sentence in _split_sentences(text.display)
+        if sentence.strip()
+    ]
+
+
+def _stated_band_sentence_candidates(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    *,
+    fallback: bool,
+) -> list[tuple[str, str]]:
+    from src.app.services.evaluation_unit_price import stated_price_range
+    from src.app.services.judge.plugins.method_reclass import (
+        LOCAL_STANDARD_CITATION,
+        LOCAL_STANDARD_NON_AWARD_CONTEXT,
+        STATED_PRICE_BAND_ATTACHMENT_FILE,
+        STATED_PRICE_BAND_DECISION,
+        STATED_PRICE_BAND_FALLBACK,
+        STATED_PRICE_BAND_PRIMARY,
+    )
+
+    marker = STATED_PRICE_BAND_FALLBACK if fallback else STATED_PRICE_BAND_PRIMARY
+    found: list[tuple[str, str]] = []
+    for segment, text in prepared:
+        if STATED_PRICE_BAND_ATTACHMENT_FILE.search(segment.file_name) is not None:
+            continue
+        for display, compact in _display_sentence_units(text):
+            if marker.search(compact) is None:
+                continue
+            if STATED_PRICE_BAND_DECISION.search(compact) is None:
+                continue
+            if LOCAL_STANDARD_NON_AWARD_CONTEXT.search(compact) is not None:
+                continue
+            if not (
+                _STATED_PPS_TITLE.search(compact)
+                or _STATED_LOCAL_TITLE.search(compact)
+                or _STATED_INSTITUTION_TITLE.search(compact)
+                or LOCAL_STANDARD_CITATION.search(compact)
+            ):
+                continue
+            if stated_price_range(display) is None:
+                continue
+            found.append((display, compact))
+    return found
+
+
+def _stated_price_band_sentence(
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+) -> str | None:
+    from src.app.services.evaluation_unit_price import stated_price_range
+
+    candidates = _stated_band_sentence_candidates(prepared, fallback=False)
+    if not candidates:
+        candidates = _stated_band_sentence_candidates(prepared, fallback=True)
+    if not candidates:
+        return None
+    if len({stated_price_range(display) for display, _compact in candidates}) != 1:
+        return None
+    return candidates[0][0]
+
+
+def _with_stated_price_band_quote(
+    verdict: ReclassVerdict,
+    prepared: Sequence[tuple[TextSegment, _NormalizedText]],
+    estimated_price: int | None,
+) -> ReclassVerdict:
+    from src.app.services.evaluation_unit_price import UNIT_PRICE_CEILING
+
+    if estimated_price is None:
+        return verdict
+    try:
+        price = Decimal(str(estimated_price))
+    except InvalidOperation:
+        return verdict
+    if not (Decimal("0") < price < UNIT_PRICE_CEILING):
+        return verdict
+    sentence = _stated_price_band_sentence(prepared)
+    if sentence is None:
+        return verdict
+    if verdict.quote:
+        if _normalize(sentence).compact in _normalize(verdict.quote).compact:
+            return verdict
+        return replace(verdict, quote=f"{verdict.quote}\n{sentence}")
+    return replace(verdict, quote=sentence)
+
+
 def judge_notice_texts(
     segments: Sequence[TextSegment],
     *,
@@ -7636,7 +7732,7 @@ def judge_notice_texts(
     method_token = _REGISTRATION_METHOD_NAME.set(registration_method_name)
     lower_rate_token = _REGISTRATION_LOWER_RATE.set(_parse_lower_rate(registration_lower_rate))
     try:
-        return _judge_notice_texts_body(segments, notice_date)
+        return _judge_notice_texts_body(segments, notice_date, estimated_price)
     finally:
         _REGISTRATION_LOWER_RATE.reset(lower_rate_token)
         _REGISTRATION_METHOD_NAME.reset(method_token)
@@ -7647,6 +7743,7 @@ def judge_notice_texts(
 def _judge_notice_texts_body(
     segments: Sequence[TextSegment],
     notice_date: date | None,
+    estimated_price: int | None = None,
 ) -> ReclassVerdict:
     prepared = _dedupe_segments(segments)
     verdict = _gg_744_verdict(_judge_document(prepared, notice_date), prepared)
@@ -7678,7 +7775,8 @@ def _judge_notice_texts_body(
     verdict = _with_inferred_pps_facility_key(verdict, prepared, notice_date)
     verdict = _with_annex_item_general_key(verdict, prepared)
     verdict = _with_gb_annex_only_key(verdict, prepared, notice_date)
-    return _with_stated_basis(verdict, prepared, notice_date)
+    verdict = _with_stated_basis(verdict, prepared, notice_date)
+    return _with_stated_price_band_quote(verdict, prepared, estimated_price)
 
 
 # 별표의 뜻이 공고 내용과 맞는지 볼 때 쓰는 공고명·별표 뒤 표기의 업무 낱말입니다.
