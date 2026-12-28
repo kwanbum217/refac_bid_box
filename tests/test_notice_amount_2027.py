@@ -19,7 +19,8 @@ def test_rule_table_has_2027_and_2028_notice_amount() -> None:
     assert notice_amount_for_year(2028) == 250_000_000
     assert RULE_NOTICE_AMOUNT_BY_YEAR[2027] == 250_000_000
     assert RULE_NOTICE_AMOUNT_BY_YEAR[2028] == 250_000_000
-    assert 2027 not in NOTICE_AMOUNT_BY_YEAR
+    assert NOTICE_AMOUNT_BY_YEAR[2027] == 250_000_000
+    assert NOTICE_AMOUNT_BY_YEAR[2028] == 250_000_000
     assert NOTICE_AMOUNT_BY_YEAR[2026] == 230_000_000
 
 
