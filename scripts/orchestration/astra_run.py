@@ -1637,9 +1637,18 @@ def _read_design_inputs(repo: Path, request_path: Path) -> dict[str, Any]:
     principles = principles_path.read_text(encoding="utf-8")
     adopted_adrs: list[tuple[str, str]] = []
     adr_dir = repo_root / "docs" / "adr"
+    adr_number = 1
+    adr_template = ""
     if adr_dir.is_dir():
         for path in sorted(adr_dir.glob("*.md")):
-            if path.name in ("README.md", "0000-template.md"):
+            number_match = re.match(r"^(\d{4})-", path.name)
+            if number_match:
+                adr_number = max(adr_number, int(number_match.group(1)) + 1)
+            if path.name == "0000-template.md":
+                if not path.is_symlink():
+                    adr_template = path.read_text(encoding="utf-8")
+                continue
+            if path.name == "README.md":
                 continue
             content = path.read_text(encoding="utf-8")
             status = re.search(r"\*\*상태\*\*\s*:\s*([^\n]+)", content)
@@ -1652,6 +1661,8 @@ def _read_design_inputs(repo: Path, request_path: Path) -> dict[str, Any]:
         "related": related,
         "principles": principles,
         "adopted_adrs": adopted_adrs,
+        "adr_number": adr_number,
+        "adr_template": adr_template,
         "task_id": _request_id(request_text),
     }
 
@@ -1667,6 +1678,8 @@ def _build_design_prompt(inputs: dict[str, Any], field: str | None) -> str:
     )
     if not adr_text:
         adr_text = "(채택된 ADR 없음)"
+    template_text = inputs.get("adr_template") or "(양식 파일 없음)"
+    adr_number = int(inputs["adr_number"])
     return (
         "당신은 설계 판정자다. 아래 요청 파일, 요청에 적힌 관련 파일, 설계 원칙, "
         "채택된 ADR 만 근거로 사실을 audit 하고 결정 초안을 작성한다.\n"
@@ -1680,6 +1693,8 @@ def _build_design_prompt(inputs: dict[str, Any], field: str | None) -> str:
         "conflicts_with_existing 을 true 로 하고 conflict_details 에 근거를 적는다.\n"
         "adr_markdown 은 docs/adr/0000-template.md 형식으로 # ADR- 제목, 메타데이터 블록, "
         "1~9 절을 모두 포함하고 상태 줄은 '**상태**: 제안' 이어야 한다. 선택지는 2~3개다.\n"
+        f"이 문서의 ADR 번호는 실행기가 정한 ADR-{adr_number:04d} 이며 제목 줄을 "
+        f"'# ADR-{adr_number:04d} 제목' 형식으로 쓴다.\n"
         "응답은 지정된 JSON Schema 에 맞는 JSON 객체만 출력한다.\n"
         "\n## 요청 파일\n"
         f"{inputs['request']}\n"
@@ -1689,10 +1704,12 @@ def _build_design_prompt(inputs: dict[str, Any], field: str | None) -> str:
         f"{inputs['principles']}\n"
         "\n## 채택된 ADR\n"
         f"{adr_text}\n"
+        "\n## ADR 양식 (docs/adr/0000-template.md)\n"
+        f"{template_text}\n"
     )
 
 
-def _validate_design_model_output(obj: Any) -> tuple[dict[str, Any] | None, str]:
+def _validate_design_model_output(obj: Any, adr_number: int) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(obj, dict):
         return None, "응답이 JSON 객체가 아니다."
     if set(obj.keys()) != set(DESIGN_MODEL_FIELDS):
@@ -1707,8 +1724,18 @@ def _validate_design_model_output(obj: Any) -> tuple[dict[str, Any] | None, str]
     if not isinstance(details, list) or not all(isinstance(item, str) for item in details):
         return None, "conflict_details 는 문자열 배열이어야 한다."
     lines = markdown.splitlines()
-    if not any(re.match(r"^#\s+ADR-\d+", line) for line in lines):
+    title_pattern = re.compile(r"^#\s+ADR-(\S+)(.*)$")
+    title_index = next(
+        (index for index, line in enumerate(lines) if title_pattern.match(line)),
+        None,
+    )
+    if title_index is None:
         return None, "ADR 제목 형식이 없다."
+    expected_number = f"{adr_number:04d}"
+    title_match = title_pattern.match(lines[title_index])
+    if title_match is not None and title_match.group(1) != expected_number:
+        lines[title_index] = f"# ADR-{expected_number}{title_match.group(2)}"
+        markdown = "\n".join(lines)
     status_values = [
         match.group(1).strip()
         for line in lines
@@ -1725,6 +1752,25 @@ def _validate_design_model_output(obj: Any) -> tuple[dict[str, Any] | None, str]
         "conflicts_with_existing": conflicts,
         "conflict_details": details,
     }, ""
+
+
+def _write_rejected_response(out_path: Path, reason: str, text: str) -> tuple[Path, bool]:
+    path = out_path.with_name(out_path.name + ".rejected.md")
+    if path.exists():
+        return path, False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trailing = text if text.endswith("\n") else text + "\n"
+    body = (
+        "이 파일은 판정이 아니다. 형식 검사를 통과하지 못한 응답 원문이다.\n"
+        f"\n거부 이유: {reason}\n"
+        f"\n{trailing}"
+    )
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(body)
+    except FileExistsError:
+        return path, False
+    return path, True
 
 
 def _write_design_output(path: Path, text: str) -> None:
@@ -1807,6 +1853,7 @@ def _run_design(args: argparse.Namespace) -> int:
                 watch=watcher,
             )
             failure = ""
+            raw_text = ""
             model_output: dict[str, Any] | None = None
             if run["error"]:
                 failure = run["error"]
@@ -1823,6 +1870,8 @@ def _run_design(args: argparse.Namespace) -> int:
                     except OSError as exc:
                         text = ""
                         failure = f"결과 파일을 읽지 못했다: {exc}"
+                    else:
+                        raw_text = text
                     if not failure and not text:
                         failure = "codex 응답이 비어 있다."
                     if not failure:
@@ -1831,13 +1880,21 @@ def _run_design(args: argparse.Namespace) -> int:
                         except json.JSONDecodeError:
                             failure = "codex 응답이 JSON 이 아니다."
                         else:
-                            validated, validation_error = _validate_design_model_output(parsed)
+                            validated, validation_error = _validate_design_model_output(
+                                parsed, inputs["adr_number"]
+                            )
                             if validated is None:
                                 failure = validation_error
                             else:
                                 model_output = validated
 
             if model_output is None:
+                rejected_path: Path | None = None
+                rejected_written = False
+                if raw_text.strip():
+                    rejected_path, rejected_written = _write_rejected_response(
+                        out_path, failure or "응답을 확인하지 못했다.", raw_text
+                    )
                 usage_log.record_call(
                     ledger_path,
                     role="design",
@@ -1856,6 +1913,9 @@ def _run_design(args: argparse.Namespace) -> int:
                     recommendation_count=None,
                 )
                 print(f"설계 판정 실패: {failure or '응답을 확인하지 못했다.'}")
+                if rejected_path is not None:
+                    suffix = "" if rejected_written else " (기존 파일 유지)"
+                    print(f"거부된 응답 파일: {rejected_path}{suffix}")
                 if watcher is not None:
                     watcher.end("undetermined", EXIT_ERROR)
                 return EXIT_ERROR
