@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from src.app.core import security
+from tests.conftest import InMemoryRedis
 
 DAY = 60 * 60 * 24
 
@@ -32,38 +33,9 @@ class _Clock:
         self.now += seconds
 
 
-class _FakeRedis:
-    """SessionStore 가 쓰는 setex/get/delete/ttl 만 구현한 Redis 대역.
-
-    TTL 을 절대 만료 시각으로 들고 가짜 시계로 감소시킵니다. 그래야 남은 TTL 을
-    다시 쓰는 갱신이 절대 만료를 연장하지 않는지 검증할 수 있습니다.
-    """
-
-    def __init__(self, now_fn) -> None:
-        self._now = now_fn
-        self.store: dict[str, str] = {}
-        self.deadlines: dict[str, float] = {}
-
-    def setex(self, key: str, ttl: int, value: str) -> None:
-        self.store[key] = value
-        self.deadlines[key] = self._now() + int(ttl)
-
-    def get(self, key: str) -> str | None:
-        deadline = self.deadlines.get(key)
-        if deadline is not None and deadline <= self._now():
-            self.delete(key)
-            return None
-        return self.store.get(key)
-
-    def delete(self, key: str) -> None:
-        self.store.pop(key, None)
-        self.deadlines.pop(key, None)
-
-    def ttl(self, key: str) -> int:
-        deadline = self.deadlines.get(key)
-        if deadline is None:
-            return -2
-        return int(deadline - self._now())
+@pytest.fixture(autouse=True)
+def _use_isolated_session_db(isolated_db):
+    return isolated_db
 
 
 @pytest.fixture
@@ -84,7 +56,7 @@ def local_session_store(monkeypatch):
 
 @pytest.fixture
 def redis_session_store(monkeypatch, clock):
-    fake = _FakeRedis(lambda: clock.now)
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
     store = security.session_store
     monkeypatch.setattr(store, "_local", {})
     monkeypatch.setattr(store._conn, "client", lambda: fake)

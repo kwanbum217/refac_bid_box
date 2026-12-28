@@ -19,32 +19,7 @@ from src.app.main import app
 from src.app.models.accounts import CustomUser
 from src.app.models.bids import BidAnnouncement
 from src.ml.model_registry import PredictionOutcome
-
-
-class FakeRedis:
-    """익명 쿼터 검증용 인메모리 Redis 시뮬레이터."""
-
-    def __init__(self, count: int = 0):
-        self.count = count
-
-    def get(self, _key):
-        return str(self.count)
-
-    def pipeline(self):
-        outer = self
-
-        class Pipe:
-            def incr(self, _key):
-                outer.count += 1
-                return self
-
-            def expire(self, _key, _ttl):
-                return self
-
-            def execute(self):
-                return True
-
-        return Pipe()
+from tests.conftest import InMemoryRedis
 
 
 def _create_bid(db, **overrides):
@@ -83,7 +58,7 @@ def _outcome(rate: float = 0.95, model_id: str = "quantum_leap_v25_pro"):
 
 def test_anonymous_quota_exceeded_returns_429_on_predict_price(client, isolated_db, monkeypatch):
     """익명 쿼터 한도 초과 시 POST /api/v1/predictions/predict-price 가 429 를 반환한다."""
-    fake = FakeRedis(count=2)
+    fake = InMemoryRedis(default="2")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),
@@ -105,7 +80,7 @@ def test_anonymous_quota_exceeded_returns_429_on_predict_price(client, isolated_
 @patch("src.app.api.v1.predictions.predictor.predict")
 def test_anonymous_quota_exceeded_returns_429_on_predict(mock_predict, client, monkeypatch):
     """익명 쿼터 한도 초과 시 POST /api/v1/predictions/predict 가 429 를 반환한다."""
-    fake = FakeRedis(count=2)
+    fake = InMemoryRedis(default="2")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),
@@ -138,7 +113,7 @@ def test_authenticated_user_bypasses_quota_on_both_routes(
     monkeypatch,
 ):
     """인증 사용자는 익명 쿼터 한도 초과 상태에서도 제한 없이 통과한다."""
-    fake = FakeRedis(count=100)
+    fake = InMemoryRedis(default="100")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),
@@ -192,7 +167,7 @@ def test_authenticated_user_bypasses_quota_on_both_routes(
 
 def test_list_models_is_not_rate_limited(client, monkeypatch):
     """GET /api/v1/predictions/list-models 는 쿼터 제한 없이 공개 호출이 가능하다."""
-    fake = FakeRedis(count=100)
+    fake = InMemoryRedis(default="100")
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),

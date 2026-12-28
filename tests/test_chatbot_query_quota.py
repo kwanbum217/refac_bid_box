@@ -8,32 +8,7 @@ from src.app.api.v1.accounts import get_current_user
 from src.app.core.security import anonymous_api_rate_limiter
 from src.app.main import app
 from src.app.models.accounts import CustomUser
-
-
-class FakeRedis:
-    """익명 쿼터 검증용 인메모리 Redis 시뮬레이터."""
-
-    def __init__(self, count: int = 0):
-        self.count = count
-
-    def get(self, _key):
-        return str(self.count)
-
-    def pipeline(self):
-        outer = self
-
-        class Pipe:
-            def incr(self, _key):
-                outer.count += 1
-                return self
-
-            def expire(self, _key, _ttl):
-                return self
-
-            def execute(self):
-                return True
-
-        return Pipe()
+from tests.conftest import InMemoryRedis
 
 
 def _fake_bundle() -> SimpleNamespace:
@@ -58,7 +33,7 @@ def _patch_get_answer(monkeypatch, calls: list | None = None):
 
 
 def _shrink_quota(monkeypatch, count: int = 0):
-    fake = FakeRedis(count=count)
+    fake = InMemoryRedis(default=str(count))
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),

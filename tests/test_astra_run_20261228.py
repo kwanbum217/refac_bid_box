@@ -1110,7 +1110,7 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
     second = _run_astra(_gate_args(repo_data, tmp_path, fake, sessions), repo_dir)
     assert second.returncode == 23
     assert _call_count(fake) == 1
-    for approved_round in range(2, 5):
+    for approved_round in range(2, 6):
         approved = _run_astra(
             _gate_args(
                 repo_data,
@@ -1140,7 +1140,7 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
         repo_dir,
     )
     assert over_cap.returncode == 23
-    assert _call_count(fake) == 4
+    assert _call_count(fake) == 5
 
 
 def test_gate_undetermined_does_not_consume_quota_and_preserves_previous_file(

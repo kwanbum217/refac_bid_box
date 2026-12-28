@@ -2,15 +2,19 @@ import asyncio
 import logging
 import sys
 import time
+import types
+from collections.abc import Mapping, Sequence, Set
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import TypedDict
+from typing import Annotated, Any, TypedDict, Union, get_args, get_origin
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.responses import Response
 from starlette.types import Scope
 
@@ -30,7 +34,10 @@ from src.app.api.v1.reports import router as reports_router
 from src.app.core.config import Settings, get_app_version, settings
 from src.app.core.csp import ContentSecurityPolicyMiddleware
 from src.app.core.logging_config import DEFAULT_DATE_FORMAT, DEFAULT_LOG_FORMAT, configure_logging
-from src.app.core.origin_guard import OriginGuardMiddleware
+from src.app.core.origin_guard import (
+    LOCAL_DEV_ORIGINS as LOCAL_DEV_ORIGINS,
+)
+from src.app.core.origin_guard import OriginGuardMiddleware, effective_cors_origins
 from src.app.core.templating import STATIC_VERSION_QUERY
 
 APP_DIR = Path(__file__).resolve().parent
@@ -40,6 +47,211 @@ logger = logging.getLogger(__name__)
 
 STATIC_IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 STATIC_REVALIDATE_CACHE = "no-cache"
+
+_VALIDATION_LOC_REDACTED = "<key>"
+_VALIDATION_LOC_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
+_VALIDATION_UNKNOWN_PATH = "<unknown>"
+
+
+def _field_annotation(field: Any) -> Any:
+    field_info = getattr(field, "field_info", None)
+    annotation = getattr(field_info, "annotation", None) if field_info is not None else None
+    if annotation is None:
+        annotation = getattr(field, "annotation", None)
+    if annotation is None:
+        annotation = getattr(field, "type_", None)
+    return annotation
+
+
+def _model_fields_for_validation(model: type[BaseModel]) -> dict[str, list[Any]]:
+    fields: dict[str, list[Any]] = {}
+    for field_name, field in model.model_fields.items():
+        annotation = getattr(field, "annotation", None)
+        keys = {field_name}
+        alias = getattr(field, "alias", None)
+        if isinstance(alias, str):
+            keys.add(alias)
+        validation_alias = getattr(field, "validation_alias", None)
+        if isinstance(validation_alias, str):
+            keys.add(validation_alias)
+        for choice in getattr(validation_alias, "choices", ()) or ():
+            if isinstance(choice, str):
+                keys.add(choice)
+        for key in keys:
+            fields.setdefault(key, []).append(annotation)
+    return fields
+
+
+def _add_named_field(fields: dict[str, list[Any]], field: Any, annotation: Any) -> None:
+    for attr in ("name", "alias"):
+        value = getattr(field, attr, None)
+        if isinstance(value, str):
+            fields.setdefault(value, []).append(annotation)
+
+
+def _validation_roots_from_dependant(dependant: Any) -> dict[str, tuple[str, Any]]:
+    by_source: dict[str, dict[str, list[Any]]] = {source: {} for source in _VALIDATION_LOC_SOURCES}
+    body_params: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+
+    def walk(current: Any) -> None:
+        if current is None or id(current) in seen:
+            return
+        seen.add(id(current))
+        for attr, source in (
+            ("path_params", "path"),
+            ("query_params", "query"),
+            ("header_params", "header"),
+            ("cookie_params", "cookie"),
+            ("body_params", "body"),
+        ):
+            for field in getattr(current, attr, None) or []:
+                annotation = _field_annotation(field)
+                if source == "body":
+                    body_params.append((field, annotation))
+                else:
+                    _add_named_field(by_source[source], field, annotation)
+        for dependency in getattr(current, "dependencies", None) or []:
+            walk(getattr(dependency, "dependant", dependency))
+
+    walk(dependant)
+    roots: dict[str, tuple[str, Any]] = {}
+    for source in ("query", "path", "header", "cookie"):
+        roots[source] = ("fields", by_source[source])
+    if len(body_params) == 1:
+        field, annotation = body_params[0]
+        field_info = getattr(field, "field_info", None)
+        embedded = bool(getattr(field_info, "embed", False))
+        if not embedded:
+            roots["body"] = ("types", [annotation])
+        else:
+            single_body_fields: dict[str, list[Any]] = {}
+            _add_named_field(single_body_fields, field, annotation)
+            roots["body"] = ("fields", single_body_fields)
+    elif body_params:
+        multi_body_fields: dict[str, list[Any]] = {}
+        for field, annotation in body_params:
+            _add_named_field(multi_body_fields, field, annotation)
+        roots["body"] = ("fields", multi_body_fields)
+    else:
+        roots["body"] = ("fields", {})
+    return roots
+
+
+def _build_validation_roots(request: Request) -> dict[str, tuple[str, Any]]:
+    dependant = getattr(request.scope.get("route"), "dependant", None)
+    if dependant is None:
+        return {source: ("fields", {}) for source in _VALIDATION_LOC_SOURCES}
+    return _validation_roots_from_dependant(dependant)
+
+
+def _expand_validation_annotations(annotations: list[Any]) -> list[Any]:
+    expanded: list[Any] = []
+    stack = list(reversed(annotations))
+    seen: set[int] = set()
+    while stack:
+        annotation = stack.pop()
+        marker = id(annotation)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        origin = get_origin(annotation)
+        args = get_args(annotation)
+        if origin is Annotated:
+            if args:
+                stack.append(args[0])
+            continue
+        if origin is Union or origin is types.UnionType:
+            stack.extend(reversed(args))
+            continue
+        expanded.append(annotation)
+    return expanded
+
+
+def _is_mapping_annotation(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    candidate = origin if origin is not None else annotation
+    return isinstance(candidate, type) and issubclass(candidate, Mapping)
+
+
+def _is_sequence_annotation(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    candidate = origin if origin is not None else annotation
+    if not isinstance(candidate, type):
+        return False
+    if issubclass(candidate, (str, bytes, bytearray, memoryview, Mapping)):
+        return False
+    return issubclass(candidate, (Sequence, Set))
+
+
+def _sequence_element_annotations(annotation: Any) -> list[Any]:
+    args = get_args(annotation)
+    elements = [arg for arg in args if arg is not Ellipsis]
+    if not elements:
+        return [Any]
+    return elements
+
+
+def _advance_validation_node(
+    node: tuple[str, Any], segment: Any
+) -> tuple[bool, tuple[str, Any] | None]:
+    kind, payload = node
+    if kind == "fields":
+        if isinstance(segment, str) and segment in payload:
+            return True, ("types", list(payload[segment]))
+        return False, None
+    kept: list[Any] = []
+    for annotation in _expand_validation_annotations(payload):
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            fields = _model_fields_for_validation(annotation)
+            if isinstance(segment, str) and segment in fields:
+                kept.extend(fields[segment])
+            continue
+        if _is_mapping_annotation(annotation):
+            continue
+        if (
+            _is_sequence_annotation(annotation)
+            and isinstance(segment, int)
+            and not isinstance(segment, bool)
+        ):
+            kept.extend(_sequence_element_annotations(annotation))
+    if kept:
+        return True, ("types", kept)
+    return False, None
+
+
+def _sanitize_validation_error(error: Any, roots: dict[str, tuple[str, Any]]) -> dict[str, Any]:
+    raw_loc = list(error.get("loc", []))
+    loc: list[Any] = []
+    discarded: list[str] = []
+    if raw_loc:
+        source = raw_loc[0]
+        if isinstance(source, str) and source in _VALIDATION_LOC_SOURCES:
+            loc.append(source)
+            node: tuple[str, Any] | None = roots.get(source, ("fields", {}))
+            index = 1
+            while index < len(raw_loc):
+                segment = raw_loc[index]
+                kept, next_node = (
+                    _advance_validation_node(node, segment) if node is not None else (False, None)
+                )
+                if kept and next_node is not None:
+                    loc.append(segment)
+                    node = next_node
+                    index += 1
+                    continue
+                loc.append(_VALIDATION_LOC_REDACTED)
+                discarded.extend(
+                    value for value in raw_loc[index:] if isinstance(value, str) and value
+                )
+                break
+        else:
+            loc.append(_VALIDATION_LOC_REDACTED)
+            discarded.extend(value for value in raw_loc[1:] if isinstance(value, str) and value)
+    msg = str(error.get("msg") or "")
+    for value in sorted(set(discarded), key=len, reverse=True):
+        msg = msg.replace(value, _VALIDATION_LOC_REDACTED)
+    return {"type": error.get("type"), "loc": loc, "msg": msg}
 
 
 class VersionedStaticFiles(StaticFiles):
@@ -335,17 +547,6 @@ def _docs_kwargs(app_settings: Settings) -> dict[str, str | None]:
     return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
 
 
-# development 기본값으로 쓰는 로컬 개발 오리진 목록입니다. app(8000)과
-# frontend/vite 개발 서버(5173)를 커버합니다. CORS_ALLOWED_ORIGINS 가 비고
-# CORS_DEV_ALLOW_ALL 이 False 인 경우에 이 목록을 씁니다.
-LOCAL_DEV_ORIGINS: list[str] = [
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-
-
 def _cors_kwargs(app_settings: Settings) -> _CorsKwargs:
     """자격증명 허용 CORS 의 오리진 범위를 환경에 따라 좁힙니다.
 
@@ -359,13 +560,7 @@ def _cors_kwargs(app_settings: Settings) -> _CorsKwargs:
     CORS_ALLOWED_ORIGINS 명시가 기동 시 필수이며, 여기서는 그 목록을 그대로
     씁니다.
     """
-    origins = app_settings.cors_allowed_origins
-    development = app_settings.ENVIRONMENT == "development"
-    if not origins and development:
-        # 명시적으로 켠 경우에만 기존 와일드카드 동작을 유지합니다.
-        # 쿠키가 실린 교차 출처 요청에 임의 Origin 을 반사하므로
-        # (allow_origins=["*"] + allow_credentials=True) 보안 위험이 있습니다.
-        origins = ["*"] if app_settings.CORS_DEV_ALLOW_ALL else list(LOCAL_DEV_ORIGINS)
+    origins = effective_cors_origins(app_settings)
 
     return {
         "allow_origins": origins,
@@ -485,6 +680,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     모듈을 다시 임포트해야 하고, 그러면 같은 세션의 다른 테스트가 잡은
     앱 객체와 어긋납니다.
     """
+    explicit_settings = app_settings
     app_settings = app_settings or settings
     docs_kwargs = _docs_kwargs(app_settings)
     cors_kwargs = _cors_kwargs(app_settings)
@@ -499,6 +695,24 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         openapi_url=docs_kwargs["openapi_url"],
     )
 
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """422 응답에서 입력 원문(input)·컨텍스트(ctx)·요청이 만든 이름을 제거합니다."""
+        roots = _build_validation_roots(request)
+        detail = [_sanitize_validation_error(error, roots) for error in exc.errors()]
+        path_template = getattr(request.scope.get("route"), "path", None)
+        if not isinstance(path_template, str) or not path_template:
+            path_template = _VALIDATION_UNKNOWN_PATH
+        logger.warning(
+            "요청 검증 실패: method=%s path=%s errors=%s",
+            request.method,
+            path_template,
+            [(item["type"], item["loc"]) for item in detail],
+        )
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_kwargs["allow_origins"],
@@ -510,7 +724,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         LimitRequestBodySizeMiddleware,
         max_body_size=app_settings.MAX_REQUEST_BODY_SIZE,
     )
-    app.add_middleware(OriginGuardMiddleware)
+    app.add_middleware(OriginGuardMiddleware, app_settings=explicit_settings)
     app.add_middleware(ContentSecurityPolicyMiddleware)
     app.middleware("http")(collapse_bids_double_slash)
     app.middleware("http")(mark_prediction_dispatch)

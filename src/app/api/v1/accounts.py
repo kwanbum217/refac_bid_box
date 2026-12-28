@@ -16,6 +16,7 @@ src/app/api/v1/accounts.py
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
@@ -24,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.app.core.config import settings
@@ -65,6 +67,8 @@ from src.app.services.evaluation_rules import (
     find_reputation_item,
 )
 from src.app.services.evaluation_scoring import format_decimal_plain
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
@@ -164,17 +168,26 @@ class QualificationFactsRequest(BaseModel):
             return None
         if isinstance(value, str):
             value = [value]
+        max_items = len(REPUTATION_ITEMS_BY_CODE)
         if isinstance(value, Mapping):
+            if len(value) > max_items:
+                raise ValueError("신인도 항목 수가 등록된 항목 수를 넘습니다.")
             cleaned: dict[str, Any] = {}
             for raw_code, raw_score in value.items():
                 code = str(raw_code).strip() if raw_code is not None else ""
                 if code and code not in cleaned:
                     cleaned[code] = raw_score
             return cleaned or None
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("신인도 항목은 목록이나 사전이어야 합니다.")
+        if len(value) > max_items:
+            raise ValueError("신인도 항목 수가 등록된 항목 수를 넘습니다.")
         cleaned_codes: list[str] = []
-        for entry in list(value):
+        seen: set[str] = set()
+        for entry in value:
             code = str(entry).strip() if entry is not None else ""
-            if code and code not in cleaned_codes:
+            if code and code not in seen:
+                seen.add(code)
                 cleaned_codes.append(code)
         return cleaned_codes or None
 
@@ -195,15 +208,15 @@ class QualificationFactsRequest(BaseModel):
         if not value:
             return value
         if isinstance(value, dict):
-            for code, score in value.items():
+            for index, (code, score) in enumerate(value.items(), start=1):
                 item = find_reputation_item(code)
                 if item is None:
-                    raise ValueError(f"신인도 항목 코드를 확인해 주세요: {code}")
+                    raise ValueError(f"신인도 항목 {index}번째 코드를 확인해 주세요.")
                 _validate_reputation_score(item, score)
             return value
-        unknown = sorted(code for code in value if code not in REPUTATION_ITEMS_BY_CODE)
-        if unknown:
-            raise ValueError(f"신인도 항목 코드를 확인해 주세요: {', '.join(unknown)}")
+        for index, code in enumerate(value, start=1):
+            if code not in REPUTATION_ITEMS_BY_CODE:
+                raise ValueError(f"신인도 항목 {index}번째 코드를 확인해 주세요.")
         return value
 
 
@@ -404,6 +417,18 @@ def _issue_session(response: Response, user: CustomUser) -> None:
     )
 
 
+def _clear_session_cookie(response: Response) -> None:
+    """세션 쿠키를 발급과 같은 속성으로 지웁니다."""
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        domain=None,
+        secure=settings.ENVIRONMENT != "development",
+        httponly=True,
+        samesite="lax",
+    )
+
+
 def _upsert_company_profile(db: Session, user_id: int, company: CompanyProfileRequest) -> None:
     """회사·담당자 정보를 user_id 기준 1행으로 맞춥니다.
 
@@ -473,7 +498,18 @@ def _persist_signup_relations(db: Session, user_id: int, payload: SignUpRequest)
     )
 
 
-def register_user(payload: SignUpRequest, response: Response, db: Session) -> UserResponse:
+def _is_username_unique_violation(exc: IntegrityError) -> bool:
+    """드라이버 오류 번호가 아이디 고유 제약 위반인지 판별합니다."""
+    orig = exc.orig
+    args = getattr(orig, "args", ())
+    if args and type(args[0]) is int and args[0] == 1062:
+        return True
+    return getattr(orig, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_UNIQUE"
+
+
+def register_user(
+    payload: SignUpRequest, response: Response, db: Session
+) -> tuple[UserResponse, bool]:
     if payload.password1 != payload.password2:
         raise HTTPException(status_code=400, detail="비밀번호가 일치하지 않습니다.")
 
@@ -495,10 +531,31 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
         date_joined=utcnow(),
     )
     # 계정·회사·원자료·동의를 한 커밋으로 저장합니다. 중간 실패 시 롤백해
-    # 계정만 남는 상태를 만들지 않습니다.
+    # 계정만 남는 상태를 만들지 않습니다. 아이디 중복 판정은 계정 행을 넣는 첫
+    # flush 의 고유 제약 위반에만 적용하고, 연관 저장·커밋 오류는 그대로 올립니다.
     db.add(user)
     try:
         db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        if not _is_username_unique_violation(exc):
+            raise
+        try:
+            duplicate_exists = (
+                db.execute(
+                    select(CustomUser.id).where(CustomUser.username == payload.username)
+                ).scalar_one_or_none()
+                is not None
+            )
+        except Exception as requery_exc:
+            raise exc from requery_exc
+        if duplicate_exists:
+            raise HTTPException(status_code=409, detail="이미 사용 중인 아이디입니다.") from exc
+        raise
+    except Exception:
+        db.rollback()
+        raise
+    try:
         _persist_signup_relations(db, user.id, payload)
         db.commit()
     except Exception:
@@ -506,9 +563,22 @@ def register_user(payload: SignUpRequest, response: Response, db: Session) -> Us
         raise
     db.refresh(user)
 
-    # 원본 SignUpView 는 가입 직후 자동 로그인합니다.
-    _issue_session(response, user)
-    return _serialize(user)
+    # 원본 SignUpView 는 가입 직후 자동 로그인합니다. 세션 발급이 실패해도
+    # 계정은 이미 커밋되었으므로 가입 성공으로 응답하고, 이전에 남은 로그인
+    # 쿠키가 성공으로 오인되지 않도록 같은 응답에서 쿠키를 지웁니다.
+    session_issued = False
+    try:
+        _issue_session(response, user)
+        session_issued = True
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        _clear_session_cookie(response)
+        logger.warning("가입 후 세션 발급 실패: user_id=%s", user.id)
+    except SessionStoreUnavailable:
+        _clear_session_cookie(response)
+        logger.warning("가입 후 세션 저장소 사용 불가: user_id=%s", user.id)
+    return _serialize(user), session_issued
 
 
 def update_mypage_profile(
@@ -545,7 +615,8 @@ def signup(
     ip = _client_ip(request)
     signup_rate_limiter.check_rate_limit(ip)
     signup_rate_limiter.record_attempt(ip)
-    return register_user(payload, response, db)
+    user_response, _session_issued = register_user(payload, response, db)
+    return user_response
 
 
 @router.post(
@@ -561,7 +632,7 @@ def login(
     db: Session = Depends(get_db),
 ):
     ip = _client_ip(request)
-    login_rate_limiter.check_rate_limit(ip, payload.username)
+    login_reservation = login_rate_limiter.check_rate_limit(ip, payload.username)
 
     user = db.execute(
         select(CustomUser).where(CustomUser.username == payload.username)
@@ -569,13 +640,13 @@ def login(
     stored_password = user.password if user is not None else _DUMMY_PASSWORD_HASH
     password_matches = check_password(payload.password, stored_password)
     if user is None or not password_matches:
-        login_rate_limiter.record_failure(ip, payload.username)
+        login_rate_limiter.record_failure(ip, payload.username, login_reservation)
         raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 올바르지 않습니다.")
     if not user.is_active:
-        login_rate_limiter.record_failure(ip, payload.username)
+        login_rate_limiter.record_failure(ip, payload.username, login_reservation)
         raise HTTPException(status_code=403, detail="비활성화된 계정입니다.")
 
-    login_rate_limiter.record_success(ip, payload.username)
+    login_rate_limiter.record_success(ip, payload.username, login_reservation)
     if needs_rehash(user.password):
         user.password = rehash_password(payload.password)
     user.last_login = utcnow()
@@ -597,7 +668,7 @@ def logout(
         destroy_session(bidbox_session)
     except SessionStoreUnavailable as exc:
         raise _session_store_unavailable() from exc
-    response.delete_cookie(SESSION_COOKIE_NAME)
+    _clear_session_cookie(response)
     return {"status": "success"}
 
 

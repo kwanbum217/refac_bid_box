@@ -46,7 +46,7 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | 리뷰 effort | high |
 | 리뷰 대상 3분야 | DB 스키마와 데이터 변환, ML 피처와 모델 교체, 인증과 보안 |
 | 리뷰 대기 상한 | 3 |
-| 재검토 | 기본 1, 사용자 승인 시 최대 4(첫 검토 포함 총 5회) |
+| 재검토 | 기본 1, 사용자 승인 시 최대 5(첫 검토 포함 총 6회) |
 | 설계 판정 effort | medium (특히 비싼 결정만 high) |
 | 설계 판정 분야 8가지 | DB 스키마와 저장 구조, ML 피처와 학습·서빙 구조, 공개 API 와 모듈 사이 계약, 인증과 권한 구조, 캐시·큐·검색·동시성 구조, 외부 서비스와 새 의존성 도입, 배포 구조, 판정 엔진 구조 |
 | 설계 판정 호출 조건 | 실제 선택지가 2개 이상이고 되돌리기 비싼 경우, 사용자가 직접 요청한 경우 |
@@ -323,7 +323,7 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   비교는 `hmac.compare_digest` 를 씁니다. 읽는 쪽은 `create=False` 이고 키가 없으면
   통과시키지 않습니다. `_record_signature` 는 쓰지 않습니다.
 - 같은 커밋에 `blocked` 판정이 있으면 다시 돌리지 않습니다(22). 한 `task_id` 의 재검토는
-  기본 1회, 2~4회째는 매번 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
+  기본 1회, 2~5회째는 매번 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
   거부합니다(23). `undetermined` 는 재검토 횟수에 세지 않되 원장에는 남깁니다.
 - 검토, 설계 판정, 점검의 입력 맨 앞에는 코디네이터와 공유하는
   [`shared_context.md`](shared_context.md)(사용자 결정, 금지 사항, 함정)를 넣습니다. 검토 대상 브랜치가

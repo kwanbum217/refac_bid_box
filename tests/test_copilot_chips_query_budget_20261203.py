@@ -92,7 +92,15 @@ def test_chips_thirty_notices_stay_within_three_queries(
         event.remove(engine, "before_cursor_execute", _before_cursor_execute)
 
     assert response.status_code == 200
-    counted = [statement for statement in statements if "accounts_customuser" not in statement]
+    generation_statements = [
+        statement for statement in statements if "accounts_session_generation" in statement
+    ]
+    counted = [
+        statement
+        for statement in statements
+        if "accounts_customuser" not in statement and "accounts_session_generation" not in statement
+    ]
+    assert len(generation_statements) == 1, generation_statements
     assert len(counted) <= QUERY_BUDGET
 
 

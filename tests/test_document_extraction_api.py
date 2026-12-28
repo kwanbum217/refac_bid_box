@@ -23,6 +23,7 @@ from src.app.core.config import settings
 from src.app.main import app
 from src.app.services.auth_forms import CREDIT_GRADE_CHOICES
 from src.app.services.document_extraction import credit_certificate
+from tests.conftest import InMemoryRedis
 
 EXTRACT_URL = "/api/v1/documents/extract"
 PDF_HEADERS = {"Content-Type": "application/pdf"}
@@ -118,49 +119,6 @@ def _build_pdf(pages: list[str], *, encrypted: bool = False) -> bytes:
     return bytes(out)
 
 
-class _FakePipeline:
-    """문서 추출 제한기가 쓰는 incr·expire 만 지원하는 인메모리 pipeline 대역."""
-
-    def __init__(self, client: _FakeRedisClient) -> None:
-        self._client = client
-        self._ops: list[tuple[str, str, int]] = []
-
-    def incr(self, key: str, amount: int = 1) -> _FakePipeline:
-        self._ops.append(("incr", key, amount))
-        return self
-
-    def expire(self, key: str, seconds: int) -> _FakePipeline:
-        self._ops.append(("expire", key, seconds))
-        return self
-
-    def execute(self) -> list[int]:
-        results: list[int] = []
-        for op, key, value in self._ops:
-            if op == "incr":
-                current = int(self._client.store.get(key, "0")) + value
-                self._client.store[key] = str(current)
-                results.append(current)
-            else:
-                self._client.ttls[key] = value
-                results.append(1)
-        self._ops.clear()
-        return results
-
-
-class _FakeRedisClient:
-    """제한기 운영 계약(get, pipeline)을 지원하는 인메모리 Redis 대역."""
-
-    def __init__(self, counts: dict[str, int] | None = None) -> None:
-        self.store: dict[str, str] = {key: str(value) for key, value in (counts or {}).items()}
-        self.ttls: dict[str, int] = {}
-
-    def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    def pipeline(self) -> _FakePipeline:
-        return _FakePipeline(self)
-
-
 @pytest.fixture
 def extraction_enabled(monkeypatch):
     monkeypatch.setattr(settings, "DOCUMENT_EXTRACTION_ENABLED", True)
@@ -175,7 +133,7 @@ def authenticated():
 
 @pytest.fixture
 def rate_limit_store(monkeypatch):
-    fake = _FakeRedisClient()
+    fake = InMemoryRedis()
     monkeypatch.setattr(security.document_extraction_rate_limiter._conn, "client", lambda: fake)
     return fake
 

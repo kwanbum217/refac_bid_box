@@ -5,35 +5,13 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from src.app.core.security import anonymous_api_rate_limiter, enforce_anonymous_api_quota
+from tests.conftest import InMemoryRedis
 
 
 def test_anonymous_api_quota_returns_429_without_remaining_time(client, monkeypatch):
     """익명 세션 생성 API가 임계 초과를 429로 반환하고 시간을 노출하지 않는지 검증합니다."""
 
-    class FakeRedis:
-        def __init__(self):
-            self.count = 0
-
-        def get(self, _key):
-            return str(self.count)
-
-        def pipeline(self):
-            outer = self
-
-            class Pipe:
-                def incr(self, _key):
-                    outer.count += 1
-                    return self
-
-                def expire(self, _key, _ttl):
-                    return self
-
-                def execute(self):
-                    return True
-
-            return Pipe()
-
-    fake = FakeRedis()
+    fake = InMemoryRedis()
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),
