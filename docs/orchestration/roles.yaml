@@ -1,0 +1,66 @@
+# ChatGPT Business Standard 시트 한도와 Astra 체험 설정의 정본.
+# 워커 모델 배정은 scripts/orca_model_router.py, 위험 등급은
+# .agents/policies/risk_tiers.yaml 이 정본이다. 이 파일은 시트와 Astra 값만 가진다.
+# 2026-12-27 체험 시작 시점의 초기값이며 실측으로 조정한다.
+
+trial:
+  name: "Astra 체험"
+  started_on: "2026-12-27"
+  status: "체험용 초기값"
+
+sheet:
+  model: "gpt-6.3-astra"
+  plan_type: "team"
+  limit_id: "codex"
+  concurrent_sessions: 1
+  five_hour:
+    window_minutes: 300
+    warn_percent: 50
+    block_percent: 70
+  weekly:
+    window_minutes: 10080
+    block_percent: 80
+
+astra:
+  review:
+    effort: high
+    targets:
+      - "DB 스키마와 데이터 변환"
+      - "ML 피처와 모델 교체"
+      - "인증과 보안"
+    wait_cap: 3
+    rereview:
+      default: 1
+      max: 2
+      max_requires_user_approval: true
+  design_decision:
+    effort: medium
+    high_effort_condition: "특히 비싼 결정만 high"
+    domains:
+      - "DB 스키마와 저장 구조"
+      - "ML 피처와 학습·서빙 구조"
+      - "공개 API 와 모듈 사이 계약"
+      - "인증과 권한 구조"
+      - "캐시·큐·검색·동시성 구조"
+      - "외부 서비스와 새 의존성 도입"
+      - "배포 구조"
+      - "판정 엔진 구조"
+    call_conditions:
+      - "실제 선택지가 2개 이상이고 되돌리기 비싼 경우"
+      - "사용자가 직접 요청한 경우"
+    excluded:
+      - "이름 짓기"
+      - "한 모듈 안의 리팩터링"
+      - "이미 채택된 ADR 이 답하는 문제"
+    inputs:
+      - "쟁점"
+      - "선택지 2~3개"
+      - "제약"
+      - "관련 파일 경로"
+      - "기존 ADR"
+    outputs:
+      - "결정"
+      - "기각한 대안과 이유"
+      - "번복 조건"
+    no_implementation_instruction: true
+    separate_session_from_review: true
