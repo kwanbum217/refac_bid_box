@@ -472,6 +472,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     모듈을 다시 임포트해야 하고, 그러면 같은 세션의 다른 테스트가 잡은
     앱 객체와 어긋납니다.
     """
+    explicit_settings = app_settings
     app_settings = app_settings or settings
     docs_kwargs = _docs_kwargs(app_settings)
     cors_kwargs = _cors_kwargs(app_settings)
@@ -517,7 +518,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         LimitRequestBodySizeMiddleware,
         max_body_size=app_settings.MAX_REQUEST_BODY_SIZE,
     )
-    app.add_middleware(OriginGuardMiddleware, app_settings=app_settings)
+    app.add_middleware(OriginGuardMiddleware, app_settings=explicit_settings)
     app.add_middleware(ContentSecurityPolicyMiddleware)
     app.middleware("http")(collapse_bids_double_slash)
     app.middleware("http")(mark_prediction_dispatch)
