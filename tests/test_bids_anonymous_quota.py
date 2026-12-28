@@ -6,36 +6,11 @@ from unittest.mock import MagicMock
 
 from src.app.api.v1 import bids as bids_mod
 from src.app.core.security import anonymous_api_rate_limiter
-
-
-class _FakeRedis:
-    """쿼터 카운터만 흉내 내는 Redis 대역."""
-
-    def __init__(self) -> None:
-        self.count = 0
-
-    def get(self, _key):
-        return str(self.count)
-
-    def pipeline(self):
-        outer = self
-
-        class Pipe:
-            def incr(self, _key, _amount=1):
-                outer.count += 1
-                return self
-
-            def expire(self, _key, _ttl):
-                return self
-
-            def execute(self):
-                return True
-
-        return Pipe()
+from tests.conftest import InMemoryRedis
 
 
 def test_bids_route_returns_429_over_anonymous_quota(client, monkeypatch):
-    fake = _FakeRedis()
+    fake = InMemoryRedis()
     monkeypatch.setattr(anonymous_api_rate_limiter._conn, "client", lambda: fake)
     monkeypatch.setattr(
         type(anonymous_api_rate_limiter),

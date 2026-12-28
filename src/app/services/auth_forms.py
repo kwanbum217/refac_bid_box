@@ -69,6 +69,11 @@ class BoundField:
     hidden: bool = False
     choices: tuple[tuple[str, str], ...] = ()
 
+    def __post_init__(self) -> None:
+        # 비밀번호는 어떤 형태로도 다시 그리지 않는다.
+        if self.input_type == "password":
+            self.value = ""
+
     @property
     def id_for_label(self) -> str:
         return f"id_{self.name}"
@@ -91,6 +96,16 @@ class BoundField:
         """{{ form.birth_y }} 처럼 필드를 직접 출력할 때의 위젯 렌더링."""
         # value 는 제출된 폼 데이터입니다. 오류 재렌더 시 그대로 돌아오므로
         # escape 없이 Markup 에 넣으면 반사형 XSS 가 됩니다.
+        if self.input_type == "password":
+            if self.hidden:
+                return Markup(  # nosec B704 - escape 를 거친 값만 Markup 으로 감쌉니다
+                    f'<input type="hidden" name="{escape(self.name)}" '
+                    f'id="{escape(self.id_for_label)}">'
+                )
+            return Markup(  # nosec B704 - escape 를 거친 값만 Markup 으로 감쌉니다
+                f'<input type="password" name="{escape(self.name)}" '
+                f'id="{escape(self.id_for_label)}">'
+            )
         if self.hidden:
             value = "" if self.value is None else self.value
             return Markup(  # nosec B704 - escape 를 거친 값만 Markup 으로 감쌉니다

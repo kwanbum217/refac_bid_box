@@ -32,6 +32,7 @@ from src.app.core.security import (
     read_session,
     resolve_client_ip,
 )
+from tests.conftest import FailingRedis, InMemoryRedis
 
 # ==============================================================================
 # 1. CSRF 토큰 발급 및 검증 (make_csrf_token, csrf_tokens_match)
@@ -253,6 +254,7 @@ def test_session_convenience_functions(monkeypatch):
     fake_store.create = MagicMock()
     fake_store.read = MagicMock(return_value={"user_id": 10})
     fake_store.destroy = MagicMock()
+    fake_store.current_generation_strict = MagicMock(return_value=0)
 
     monkeypatch.setattr(sec, "session_store", fake_store)
 
@@ -279,26 +281,30 @@ def test_session_convenience_functions(monkeypatch):
 
 
 def test_login_rate_limiter_fail_closed_when_redis_unavailable():
-    """Redis 가 없거나 조회 중 예외가 발생할 때 503 을 발생시키고, 기록 함수는 정상 통과해야 한다 (fail-closed)."""
+    """Redis 가 없거나 조회·기록 중 예외가 발생할 때 모든 단계가 503 을 발생시킨다."""
     mock_conn = MagicMock()
     mock_conn.client.return_value = None
     limiter = LoginRateLimiter(connection=mock_conn)
 
-    # client is None: check_rate_limit 는 503 발생
+    # client is None: 검사와 실패·성공 기록 모두 503 발생
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("1.2.3.4", "testuser")
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
 
-    # 기록 함수는 에러 없이 조용히 통과
-    limiter.record_failure("1.2.3.4", "testuser")
-    limiter.record_success("1.2.3.4", "testuser")
+    with pytest.raises(HTTPException) as failure_exc:
+        limiter.record_failure("1.2.3.4", "testuser")
+    assert failure_exc.value.status_code == 503
+    assert failure_exc.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
 
-    # 예외 발생 시: check_rate_limit 는 503 발생, 기록 함수는 조용히 통과
+    with pytest.raises(HTTPException) as success_exc:
+        limiter.record_success("1.2.3.4", "testuser")
+    assert success_exc.value.status_code == 503
+    assert success_exc.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
+
+    # 예외 발생 시: 검사와 실패·성공 기록 모두 503 발생
     failing_client = MagicMock()
-    failing_client.get.side_effect = RuntimeError("Redis read fail")
-    failing_client.pipeline.side_effect = RuntimeError("Redis pipe fail")
-    failing_client.delete.side_effect = RuntimeError("Redis delete fail")
+    failing_client.eval.side_effect = RuntimeError("Redis eval fail")
     mock_conn.client.return_value = failing_client
 
     with pytest.raises(HTTPException) as exc_info2:
@@ -307,43 +313,45 @@ def test_login_rate_limiter_fail_closed_when_redis_unavailable():
     assert exc_info2.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
     assert mock_conn.invalidate.call_count == 1
 
-    limiter.record_failure("1.2.3.4", "testuser")
+    with pytest.raises(HTTPException) as failure_exc2:
+        limiter.record_failure("1.2.3.4", "testuser")
+    assert failure_exc2.value.status_code == 503
+    assert failure_exc2.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
     assert mock_conn.invalidate.call_count == 2
 
-    limiter.record_success("1.2.3.4", "testuser")
+    with pytest.raises(HTTPException) as success_exc2:
+        limiter.record_success("1.2.3.4", "testuser")
+    assert success_exc2.value.status_code == 503
+    assert success_exc2.value.detail == sec.AUTH_SERVICE_UNAVAILABLE_DETAIL
     assert mock_conn.invalidate.call_count == 3
 
 
 def test_login_rate_limiter_ip_and_account_limits():
     """IP 또는 계정 실패 수가 임계치에 도달하면 429 HTTPException 이 발생해야 한다."""
     mock_conn = MagicMock()
-    mock_client = MagicMock()
-    mock_conn.client.return_value = mock_client
+    fake = InMemoryRedis()
+    mock_conn.client.return_value = fake
     limiter = LoginRateLimiter(connection=mock_conn)
 
-    # 1. 미만일 때 통과
-    mock_client.get.side_effect = lambda key: "2"
+    # 1. 미만일 때 통과하고 시도 집합 원소가 하나 늘어난다
+    ip_key = limiter._ip_key("1.2.3.4")
+    fake.sets[ip_key] = {f"old-{index}" for index in range(1, limiter.ip_max_attempts)}
     limiter.check_rate_limit("1.2.3.4", "normal_user")
+    assert fake.scard(ip_key) == limiter.ip_max_attempts
 
-    # 2. IP 초과 시 429
-    def get_ip_blocked(key):
-        if "ip:1.2.3.4" in key:
-            return str(limiter.ip_max_attempts)
-        return "0"
-
-    mock_client.get.side_effect = get_ip_blocked
+    # 2. IP 초과 시 429 (다른 축은 증가하지 않는다)
+    fake.sets[ip_key] = {f"full-{index}" for index in range(1, limiter.ip_max_attempts + 1)}
+    account_key = limiter._account_key("user1")
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("1.2.3.4", "user1")
     assert exc_info.value.status_code == 429
     assert exc_info.value.detail == sec.RATE_LIMIT_EXCEEDED_DETAIL
+    assert account_key not in fake.sets
 
     # 3. 계정 초과 시 429
-    def get_acc_blocked(key):
-        if "account:blocked_user" in key:
-            return str(limiter.account_max_attempts)
-        return "0"
-
-    mock_client.get.side_effect = get_acc_blocked
+    fake.sets[limiter._account_key("blocked_user")] = {
+        f"full-{index}" for index in range(1, limiter.account_max_attempts + 1)
+    }
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("10.0.0.1", "blocked_user")
     assert exc_info.value.status_code == 429
@@ -351,70 +359,73 @@ def test_login_rate_limiter_ip_and_account_limits():
 
 
 def test_login_rate_limiter_record_failure_and_success_pipeline():
-    """record_failure 는 IP/계정 키를 pipeline 으로 incr/expire 하고, record_success 는 delete 한다."""
+    """record_failure 는 만료를 연장하고, record_success 는 자기 슬롯만 되돌린다."""
     mock_conn = MagicMock()
-    mock_client = MagicMock()
-    mock_pipe = MagicMock()
-    mock_client.pipeline.return_value = mock_pipe
-    mock_conn.client.return_value = mock_client
+    fake = InMemoryRedis()
+    mock_conn.client.return_value = fake
     limiter = LoginRateLimiter(connection=mock_conn)
 
-    limiter.record_failure("192.168.1.1", "Alice")
-    assert mock_pipe.incr.call_count == 2
-    assert mock_pipe.expire.call_count == 2
-    mock_pipe.execute.assert_called_once()
+    reservation = limiter.check_rate_limit("192.168.1.1", "Alice")
+    limiter.record_failure("192.168.1.1", "Alice", reservation)
+    ip_key = limiter._ip_key("192.168.1.1")
+    account_key = limiter._account_key("Alice")
+    assert fake.scard(ip_key) == 1
+    assert fake.scard(account_key) == 1
+    assert fake.sismember(ip_key, reservation.attempt_id) == 1
+    assert fake.sismember(account_key, reservation.attempt_id) == 1
+    assert fake.ttl(ip_key) == limiter.lockout_seconds
+    assert fake.ttl(account_key) == limiter.lockout_seconds
 
-    limiter.record_success("192.168.1.1", "Alice")
-    mock_client.delete.assert_called_once_with(f"{sec.RATE_LIMIT_ACCOUNT_PREFIX}alice")
+    fake.ttls[ip_key] = 1
+    fake.ttls[account_key] = 1
+    limiter.record_failure("192.168.1.1", "Alice", reservation)
+    assert fake.scard(ip_key) == 1
+    assert fake.scard(account_key) == 1
+    assert fake.ttl(ip_key) == limiter.lockout_seconds
+    assert fake.ttl(account_key) == limiter.lockout_seconds
 
-
-# ==============================================================================
-# 5. 익명 API 요청 제한기 (AnonymousAPIRateLimiter, enforce_anonymous_api_quota)
-# ==============================================================================
+    limiter.record_success("192.168.1.1", "Alice", reservation)
+    assert fake.scard(ip_key) == 0
+    assert fake.scard(account_key) == 0
 
 
 def test_anonymous_api_rate_limiter_checks_and_exceptions():
-    """AnonymousAPIRateLimiter 의 임계치 초과(429), fail-open, 파이프라인 기록 검증."""
+    """AnonymousAPIRateLimiter 의 임계치 초과(429), fail-open, 원자적 검사 증가 검증."""
     mock_conn = MagicMock()
-    mock_client = MagicMock()
-    mock_pipe = MagicMock()
-    mock_client.pipeline.return_value = mock_pipe
-    mock_conn.client.return_value = mock_client
+    fake = InMemoryRedis()
+    mock_conn.client.return_value = fake
     limiter = AnonymousAPIRateLimiter(connection=mock_conn)
 
-    # 1. IP 누락 또는 client None 시 조용히 통과
+    # 1. IP 누락 시 조용히 통과
     limiter.check_rate_limit(None)
     limiter.record_request(None)
-    mock_client.get.assert_not_called()
+    assert fake.store == {}
 
-    # 2. 임계치 미만
-    mock_client.get.return_value = "5"
+    # 2. 임계치 미만이면 한 번의 검사로 카운터가 오른다
+    key = limiter._key("127.0.0.1")
+    fake.store[key] = "5"
     limiter.check_rate_limit("127.0.0.1")
+    assert fake.store[key] == "6"
+    assert fake.ttls[key] == limiter.window_seconds
 
     # 3. 임계치 초과 시 429
-    mock_client.get.return_value = str(limiter.max_requests)
+    fake.store[key] = str(limiter.max_requests)
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("127.0.0.1")
     assert exc_info.value.status_code == 429
     assert exc_info.value.detail == sec.ANONYMOUS_API_RATE_LIMIT_EXCEEDED_DETAIL
+    assert fake.store[key] == str(limiter.max_requests)
 
     # 4. Redis 조회 예외 시 fail-open
-    mock_client.get.side_effect = RuntimeError("Redis error")
+    mock_conn.client.return_value = FailingRedis()
     limiter.check_rate_limit("127.0.0.1")
     assert mock_conn.invalidate.call_count == 1
 
-    # 5. 정상 기록
+    # 5. record_request 는 검사 이후 추가 기록을 하지 않는다
+    mock_conn.client.return_value = fake
+    before = dict(fake.store)
     limiter.record_request("127.0.0.1")
-    mock_pipe.incr.assert_called_once_with(f"{sec.ANONYMOUS_API_RATE_LIMIT_PREFIX}127.0.0.1")
-    mock_pipe.expire.assert_called_once_with(
-        f"{sec.ANONYMOUS_API_RATE_LIMIT_PREFIX}127.0.0.1", limiter.window_seconds
-    )
-    mock_pipe.execute.assert_called_once()
-
-    # 6. 기록 시 Redis 예외 fail-open
-    mock_client.pipeline.side_effect = RuntimeError("Pipe error")
-    limiter.record_request("127.0.0.1")
-    assert mock_conn.invalidate.call_count == 2
+    assert fake.store == before
 
 
 def test_enforce_anonymous_api_quota_authenticated_vs_anonymous(monkeypatch):

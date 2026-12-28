@@ -25,62 +25,13 @@ from src.app.core.security import (
     SIGNUP_RATE_LIMIT_PREFIX,
     signup_rate_limiter,
 )
+from tests.conftest import InMemoryRedis
 from tests.test_csrf import csrf_form
-
-
-class FakeRedisPipeline:
-    def __init__(self, outer: FakeRedisClient):
-        self.outer = outer
-        self.ops: list[tuple[str, tuple]] = []
-
-    def incr(self, key: str) -> FakeRedisPipeline:
-        self.ops.append(("incr", (key, 1)))
-        return self
-
-    def expire(self, key: str, seconds: int) -> FakeRedisPipeline:
-        self.ops.append(("expire", (key, seconds)))
-        return self
-
-    def execute(self) -> list[int]:
-        results = []
-        for op, args in self.ops:
-            if op == "incr":
-                key, amount = args
-                current = int(self.outer.store.get(key, "0"))
-                new_val = current + amount
-                self.outer.store[key] = str(new_val)
-                results.append(new_val)
-            elif op == "expire":
-                key, ttl = args
-                self.outer.ttls[key] = ttl
-                results.append(1)
-        self.ops.clear()
-        return results
-
-
-class FakeRedisClient:
-    def __init__(self) -> None:
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int] = {}
-
-    def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    def delete(self, *keys: str) -> int:
-        deleted = 0
-        for key in keys:
-            if self.store.pop(key, None) is not None:
-                deleted += 1
-            self.ttls.pop(key, None)
-        return deleted
-
-    def pipeline(self) -> FakeRedisPipeline:
-        return FakeRedisPipeline(self)
 
 
 @pytest.fixture
 def fake_redis(monkeypatch):
-    client = FakeRedisClient()
+    client = InMemoryRedis()
     monkeypatch.setattr(signup_rate_limiter._conn, "client", lambda: client)
     return client
 
@@ -95,7 +46,7 @@ def test_signup_rate_limiter_key_prefix_isolation():
 
 
 def test_api_signup_rate_limit_within_limit_and_exceeded(
-    client: TestClient, fake_redis: FakeRedisClient, monkeypatch
+    client: TestClient, fake_redis: InMemoryRedis, monkeypatch
 ):
     """API 회원가입 경로에서 한도 안에서는 정상 가입되고 초과 시 429 를 돌려주어야 합니다."""
     monkeypatch.setattr(settings, "SIGNUP_RATE_LIMIT_MAX", 2, raising=False)
@@ -137,7 +88,7 @@ def test_api_signup_rate_limit_within_limit_and_exceeded(
 
 
 def test_ssr_signup_rate_limit_within_limit_and_exceeded(
-    client: TestClient, fake_redis: FakeRedisClient, monkeypatch
+    client: TestClient, fake_redis: InMemoryRedis, monkeypatch
 ):
     """SSR 회원가입 경로에서 한도 초과 시 429 와 함께 오류 문구가 렌더링되어야 합니다."""
     monkeypatch.setattr(settings, "SIGNUP_RATE_LIMIT_MAX", 1, raising=False)
@@ -221,7 +172,7 @@ def test_signup_rate_limiter_fail_closed_when_redis_unavailable(client: TestClie
 
 
 def test_signup_attempt_recorded_regardless_of_success_or_failure(
-    client: TestClient, fake_redis: FakeRedisClient
+    client: TestClient, fake_redis: InMemoryRedis
 ):
     """가입 처리 결과(실패/성공)와 무관하게 시도마다 카운터가 증가해야 합니다."""
     expected_key = f"{SIGNUP_RATE_LIMIT_PREFIX}testclient"

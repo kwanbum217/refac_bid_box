@@ -1,21 +1,18 @@
-"""전체 로그아웃 세대의 DB 정본·Redis 캐시 시험.
+"""전체 로그아웃 세대의 DB 정본 시험.
 
-정본: .orca/capsules/task_8d27e79d61e4/capsule.yaml,
-      .orca/capsules/task_8d27e79d61e4_rework/capsule.yaml.
- - 세대의 정본은 accounts_session_generation 이고 Redis 키
-   auth:user_epoch:<user_id> 는 TTL 을 가진 캐시다.
- - Redis 세대 키를 지워도(FLUSH 모사) 이미 무효화한 세션은 되살아나지 않는다.
- - 캐시 적중 시 요청 경로는 DB 를 치지 않는다.
- - 행 없는 사용자는 0 이고 그 0 도 캐시한다.
+정본: .orca/capsules/task_b99779b7e7fc/capsule.yaml.
+ - 세대의 정본은 accounts_session_generation 이고 Redis 에 세대 복사본을 두지 않는다.
+ - 세션 판정은 매번 DB 정본 행을 기본 키로 한 번 읽어 비교한다.
+ - Redis 를 비워도 이미 무효화한 세션은 되살아나지 않는다.
+ - 행 없는 사용자는 0 이고 캐시하지 않는다.
  - 연속 전체 로그아웃은 세대를 1, 2 로 올린다.
  - 사용자가 삭제되면 세대 행도 CASCADE 로 사라진다.
- - 캐시 미스로 DB 를 읽은 사이에 bump 가 끼어들어도 캐시는 새 세대를 유지한다.
- - bump 는 캐시 키를 먼저 지우므로 setex 가 실패해도 옛 값이 남지 않는다.
+ - DB 조회·저장 실패는 0 이나 값 모름으로 바꾸지 않고 저장소 장애로 알린다.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import json
 
 import pytest
 from sqlalchemy import create_engine, event, select
@@ -26,8 +23,8 @@ from sqlalchemy.pool import StaticPool
 from src.app.core import security
 from src.app.core.db import Base
 from src.app.core.security import (
-    SESSION_GENERATION_PREFIX,
-    SESSION_GENERATION_TTL_SECONDS,
+    SESSION_CACHE_PREFIX,
+    SESSION_TTL_SECONDS,
     SessionStoreUnavailable,
     create_session,
     invalidate_all_sessions,
@@ -35,77 +32,7 @@ from src.app.core.security import (
 )
 from src.app.core.timeutil import utcnow
 from src.app.models.accounts import CustomUser, SessionGeneration
-
-
-def _generation_key(user_id: int) -> str:
-    return f"{SESSION_GENERATION_PREFIX}{user_id}"
-
-
-class _FakeRedisError(RuntimeError):
-    """가짜 Redis 에 장애를 주입할 때 쓰는 예외."""
-
-
-class _FakeRedis:
-    """세션·세대 시험이 쓰는 인메모리 Redis 대역. TTL 과 nx 를 지원합니다."""
-
-    def __init__(self) -> None:
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int] = {}
-        self.fail_setex = False
-        self.fail_delete = False
-
-    def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    def set(self, key: str, value: Any, ex: int | None = None, nx: bool = False) -> bool | None:
-        """redis-py 의 SET(ex=, nx=) 계약. nx 는 키가 없을 때만 쓰고 아니면 None."""
-        if nx and key in self.store:
-            return None
-        self.store[key] = str(value)
-        if ex is None:
-            self.ttls.pop(key, None)
-        else:
-            self.ttls[key] = int(ex)
-        return True
-
-    def setex(self, key: str, ttl: int, value: Any) -> bool:
-        if self.fail_setex:
-            raise _FakeRedisError("setex 실패 모사")
-        self.store[key] = str(value)
-        self.ttls[key] = int(ttl)
-        return True
-
-    def delete(self, *keys: str) -> int:
-        if self.fail_delete:
-            raise _FakeRedisError("delete 실패 모사")
-        deleted = 0
-        for key in keys:
-            if self.store.pop(key, None) is not None:
-                deleted += 1
-            self.ttls.pop(key, None)
-        return deleted
-
-    def ttl(self, key: str) -> int:
-        return self.ttls.get(key, -2)
-
-    def flush_generation(self, user_id: int) -> None:
-        """Redis FLUSH 로 세대 키만 사라진 상황을 모사합니다."""
-        key = _generation_key(user_id)
-        self.store.pop(key, None)
-        self.ttls.pop(key, None)
-
-
-class _StubConnection:
-    """session_store 가 쓰는 RedisConnection 계약(client/invalidate) 대역."""
-
-    def __init__(self, client: _FakeRedis) -> None:
-        self._client = client
-
-    def client(self) -> _FakeRedis:
-        return self._client
-
-    def invalidate(self, exc: BaseException | None = None) -> None:
-        return None
+from tests.conftest import InMemoryRedis, StubRedisConnection
 
 
 class _GenerationEnv:
@@ -122,9 +49,9 @@ def _reset_local_sessions(monkeypatch):
 
 @pytest.fixture
 def fake_redis(monkeypatch):
-    """session_store 의 Redis 연결을 인메모리 대역으로 바꿉니다."""
-    client = _FakeRedis()
-    monkeypatch.setattr(security.session_store, "_conn", _StubConnection(client))
+    """session_store 의 Redis 연결을 공용 인메모리 대역으로 바꿉니다."""
+    client = InMemoryRedis()
+    monkeypatch.setattr(security.session_store, "_conn", StubRedisConnection(client))
     return client
 
 
@@ -134,7 +61,7 @@ def generation_env(monkeypatch):
 
     운영 코드는 src/app/core/security.py 안에서 SessionLocal 로 세션을 직접
     열므로, 같은 엔진을 내주는 팩터로 바꾸고 호출 횟수를 세어 요청 경로가
-    DB 를 치는지 확인합니다.
+    매번 DB 를 치는지 확인합니다.
     """
     engine = create_engine(
         "sqlite:///:memory:",
@@ -187,56 +114,67 @@ def _stored_generation(db: Session, user_id: int) -> int | None:
     ).scalar_one_or_none()
 
 
+def _has_generation_cache_key(fake_redis: InMemoryRedis) -> bool:
+    return any("user_epoch" in key for key in fake_redis.store)
+
+
 def test_flushed_generation_key_does_not_revive_invalidated_session(generation_env, fake_redis):
-    """Redis 세대 키를 지워도 DB 정본에서 복원되어 옛 세션은 파기된다."""
+    """Redis 세대 캐시가 없어도 DB 정본 기준으로 옛 세션은 파기된다."""
     user = _create_user(generation_env.session, "gen_flush")
     token = create_session(user.id, user.username)
+    assert not _has_generation_cache_key(fake_redis)
 
     assert invalidate_all_sessions(user.id) == 1
-    fake_redis.flush_generation(user.id)
+    session_key = f"{SESSION_CACHE_PREFIX}{token}"
+    for key in list(fake_redis.store):
+        if key != session_key:
+            fake_redis.store.pop(key, None)
+    assert session_key in fake_redis.store
 
     assert read_session(token) is None
-    assert fake_redis.store[_generation_key(user.id)] == "1"
+    assert session_key not in fake_redis.store
+    assert not _has_generation_cache_key(fake_redis)
 
     fresh_token = create_session(user.id, user.username)
     assert read_session(fresh_token) == {"user_id": user.id, "username": user.username}
 
 
-def test_generation_key_is_cached_with_ttl(generation_env, fake_redis):
-    """전체 로그아웃과 캐시 복원이 세대 키에 TTL 을 건다."""
-    user = _create_user(generation_env.session, "gen_ttl")
+def test_each_session_validation_reads_database_once_without_redis_cache(
+    generation_env, fake_redis
+):
+    """세션 판정은 매번 DB 정본 행을 기본 키로 한 번만 읽는다."""
+    user = _create_user(generation_env.session, "gen_read")
+    token = create_session(user.id, user.username)
+    before = generation_env.session_open_count["count"]
 
-    invalidate_all_sessions(user.id)
-    key = _generation_key(user.id)
-    assert fake_redis.ttls[key] == SESSION_GENERATION_TTL_SECONDS
-
-    fake_redis.flush_generation(user.id)
-    assert security.session_store.current_generation(user.id) == 1
-    assert fake_redis.ttls[key] == SESSION_GENERATION_TTL_SECONDS
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert generation_env.session_open_count["count"] == before + 1
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
+    assert generation_env.session_open_count["count"] == before + 2
+    assert not _has_generation_cache_key(fake_redis)
 
 
-def test_missing_row_reads_zero_and_is_cached_without_db(generation_env, fake_redis):
-    """행 없는 사용자는 0 이고, 그 0 이 캐시되어 두 번째 조회는 DB 를 치지 않는다."""
+def test_missing_row_reads_zero_every_time_and_is_not_cached(generation_env, fake_redis):
+    """행 없는 사용자는 매번 0 이고 캐시하지 않는다."""
     user = _create_user(generation_env.session, "gen_zero")
     opened = generation_env.session_open_count["count"]
 
     assert security.session_store.current_generation(user.id) == 0
     assert generation_env.session_open_count["count"] == opened + 1
-    assert fake_redis.store[_generation_key(user.id)] == "0"
-
     assert security.session_store.current_generation(user.id) == 0
-    assert generation_env.session_open_count["count"] == opened + 1
+    assert generation_env.session_open_count["count"] == opened + 2
+    assert not _has_generation_cache_key(fake_redis)
 
 
-def test_consecutive_bumps_increment_db_and_cache(generation_env, fake_redis):
-    """연속 전체 로그아웃은 세대를 1, 2 로 올리고 캐시에도 같은 값을 쓴다."""
+def test_consecutive_bumps_increment_db_without_redis_generation_key(generation_env, fake_redis):
+    """연속 전체 로그아웃은 세대를 1, 2 로 올리고 Redis 캐시를 쓰지 않는다."""
     user = _create_user(generation_env.session, "gen_bump")
 
     assert invalidate_all_sessions(user.id) == 1
     assert invalidate_all_sessions(user.id) == 2
 
     assert _stored_generation(generation_env.session, user.id) == 2
-    assert fake_redis.store[_generation_key(user.id)] == "2"
+    assert not _has_generation_cache_key(fake_redis)
 
 
 def test_deleting_user_cascades_generation_row(generation_env, fake_redis):
@@ -252,16 +190,26 @@ def test_deleting_user_cascades_generation_row(generation_env, fake_redis):
     assert _stored_generation(db, user.id) is None
 
 
-def test_db_read_failure_returns_zero_without_caching(monkeypatch, fake_redis):
-    """DB 조회 실패는 경고 후 0 이며, 그 0 을 캐시에 남기지 않는다."""
+def test_db_read_failure_is_fail_closed_and_keeps_session(generation_env, fake_redis, monkeypatch):
+    """DB 조회 실패를 0 이나 값 모름으로 바꾸지 않고 503 장애로 알리며 세션을 지우지 않는다."""
+    user = _create_user(generation_env.session, "gen_db_read_fail")
+    token = create_session(user.id, user.username)
+    session_key = f"{SESSION_CACHE_PREFIX}{token}"
 
     def unavailable_session() -> Session:
         raise OperationalError("SELECT generation", {}, Exception("DB 사용 불가"))
 
     monkeypatch.setattr(security, "SessionLocal", unavailable_session)
 
-    assert security.session_store.current_generation(777001) == 0
-    assert _generation_key(777001) not in fake_redis.store
+    with pytest.raises(SessionStoreUnavailable):
+        security.session_store.current_generation(777001)
+    with pytest.raises(SessionStoreUnavailable):
+        security.session_store.current_generation_strict(777001)
+    with pytest.raises(SessionStoreUnavailable):
+        create_session(777001, "cannot-issue")
+    with pytest.raises(SessionStoreUnavailable):
+        read_session(token)
+    assert session_key in fake_redis.store
 
 
 def test_db_write_failure_is_fail_closed(monkeypatch, fake_redis):
@@ -276,62 +224,25 @@ def test_db_write_failure_is_fail_closed(monkeypatch, fake_redis):
         invalidate_all_sessions(777002)
 
 
-def test_cache_miss_race_with_bump_keeps_new_generation(generation_env, fake_redis, monkeypatch):
-    """미스 경로가 DB 를 읽은 직후 전체 로그아웃이 끼어들어도 새 세대가 유지된다.
-
-    반려된 구현은 미스 경로가 옛 값(0)을 setex 로 덮어써 TTL 30일 동안 이미
-    무효화한 세션을 되살렸습니다. 지금은 키가 없을 때만 채우고(nx), 키가 이미
-    있으면 그 값을 다시 읽어 경쟁 중인 요청도 새 세대를 봅니다.
-    """
-    user = _create_user(generation_env.session, "gen_race")
-    token = create_session(user.id, user.username)
-    fake_redis.flush_generation(user.id)
-
-    original = security.SessionStore._read_persisted_generation
-    interleaved = {"done": False}
-
-    def racing_read(self, user_id: int) -> int | None:
-        value = original(user_id)
-        if not interleaved["done"]:
-            interleaved["done"] = True
-            security.invalidate_all_sessions(user_id)
-        return value
-
-    monkeypatch.setattr(security.SessionStore, "_read_persisted_generation", racing_read)
-
-    assert read_session(token) is None
-    assert fake_redis.store[_generation_key(user.id)] == "1"
-    assert security.session_store.current_generation(user.id) == 1
-    assert _stored_generation(generation_env.session, user.id) == 1
-
-
-def test_bump_setex_failure_leaves_no_stale_cache(generation_env, fake_redis):
-    """bump 의 setex 가 실패해도 옛 세대가 캐시에 남지 않고 다음 읽기가 DB 에서 복원한다."""
-    user = _create_user(generation_env.session, "gen_setex_fail")
-    assert security.session_store.current_generation(user.id) == 0
-    assert fake_redis.store[_generation_key(user.id)] == "0"
-
-    fake_redis.fail_setex = True
-    assert invalidate_all_sessions(user.id) == 1
-
-    assert _stored_generation(generation_env.session, user.id) == 1
-    assert _generation_key(user.id) not in fake_redis.store
-    assert security.session_store.current_generation(user.id) == 1
-    assert fake_redis.store[_generation_key(user.id)] == "1"
-
-
-def test_bump_delete_failure_is_fail_closed_without_db_write(
-    generation_env, fake_redis, monkeypatch
+def test_negative_generation_is_normalized_to_zero_and_legacy_session_is_zero(
+    generation_env, fake_redis
 ):
-    """세대 캐시 삭제가 실패하면 Redis 장애로 실패시키고 DB 는 올리지 않는다."""
-    user = _create_user(generation_env.session, "gen_delete_fail")
-    assert security.session_store.current_generation(user.id) == 0
+    """0 이하 세대는 발급 시 0 으로 정규화하고 세대 필드 없는 옛 세션은 세대 0 이다."""
+    user = _create_user(generation_env.session, "gen_negative")
+    generation_env.session.add(SessionGeneration(user_id=user.id, generation=-5))
+    generation_env.session.commit()
 
-    monkeypatch.setattr(security.session_store, "_allow_local_fallback", False)
-    fake_redis.fail_delete = True
+    token = create_session(user.id, user.username)
+    payload = json.loads(fake_redis.store[f"{SESSION_CACHE_PREFIX}{token}"])
+    assert payload["generation"] == 0
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
 
-    with pytest.raises(SessionStoreUnavailable):
-        invalidate_all_sessions(user.id)
-
-    assert _stored_generation(generation_env.session, user.id) is None
-    assert fake_redis.store[_generation_key(user.id)] == "0"
+    legacy_token = "legacy-token"  # noqa: S105
+    security.session_store.create(
+        legacy_token,
+        {"user_id": user.id, "username": user.username},
+        SESSION_TTL_SECONDS,
+    )
+    assert read_session(legacy_token) == {"user_id": user.id, "username": user.username}
+    assert invalidate_all_sessions(user.id) == 1
+    assert read_session(legacy_token) is None

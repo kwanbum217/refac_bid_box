@@ -103,10 +103,20 @@ def _unsign(token: str, salt: str, max_age: int | None = None) -> str:
         hashlib.sha256,
     ).digest()
     expected_signature = base64.urlsafe_b64encode(expected).decode().rstrip("=")
-    if not hmac.compare_digest(signature, expected_signature):
+    try:
+        signature_matches = hmac.compare_digest(
+            signature.encode("utf-8"), expected_signature.encode("utf-8")
+        )
+    except (AttributeError, UnicodeEncodeError):
+        signature_matches = False
+    if not signature_matches:
         raise AutomationError("서명이 일치하지 않습니다.")
 
-    if max_age is not None and (time.time() - int(timestamp)) > max_age:
+    try:
+        issued_at = int(timestamp)
+    except ValueError as exc:
+        raise AutomationError("서명 형식이 올바르지 않습니다.") from exc
+    if max_age is not None and (time.time() - issued_at) > max_age:
         raise AutomationError("토큰이 만료되었습니다.")
     return value
 

@@ -25,6 +25,7 @@ from src.app.core import security
 from src.app.core.config import settings
 from src.app.main import app
 from src.app.services.document_extraction import credit_certificate
+from tests.conftest import FailingRedis, InMemoryRedis
 
 EXTRACT_URL = "/api/v1/documents/extract"
 PDF_HEADERS = {"Content-Type": "application/pdf"}
@@ -107,49 +108,6 @@ def _build_pdf(pages: list[str]) -> bytes:
 PDF_BODY = _build_pdf([KOREAN_CERTIFICATE])
 
 
-class _FakePipeline:
-    """문서 추출 제한기가 쓰는 incr·expire 만 지원하는 인메모리 pipeline 대역."""
-
-    def __init__(self, client: _FakeRedisClient) -> None:
-        self._client = client
-        self._ops: list[tuple[str, str, int]] = []
-
-    def incr(self, key: str, amount: int = 1) -> _FakePipeline:
-        self._ops.append(("incr", key, amount))
-        return self
-
-    def expire(self, key: str, seconds: int) -> _FakePipeline:
-        self._ops.append(("expire", key, seconds))
-        return self
-
-    def execute(self) -> list[int]:
-        results: list[int] = []
-        for op, key, value in self._ops:
-            if op == "incr":
-                current = int(self._client.store.get(key, "0")) + value
-                self._client.store[key] = str(current)
-                results.append(current)
-            else:
-                self._client.ttls[key] = value
-                results.append(1)
-        self._ops.clear()
-        return results
-
-
-class _FakeRedisClient:
-    """제한기 운영 계약(get, pipeline)을 지원하는 인메모리 Redis 대역."""
-
-    def __init__(self, counts: dict[str, int] | None = None) -> None:
-        self.store: dict[str, str] = {key: str(value) for key, value in (counts or {}).items()}
-        self.ttls: dict[str, int] = {}
-
-    def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    def pipeline(self) -> _FakePipeline:
-        return _FakePipeline(self)
-
-
 @pytest.fixture(autouse=True)
 def _await_free_extraction_slots():
     """이전 시험의 느린 추출 스레드가 자리를 반납할 때까지 기다립니다.
@@ -189,7 +147,7 @@ def authenticated():
 
 @pytest.fixture
 def rate_limit_store(monkeypatch):
-    fake = _FakeRedisClient()
+    fake = InMemoryRedis()
     monkeypatch.setattr(security.document_extraction_rate_limiter._conn, "client", lambda: fake)
     return fake
 
@@ -305,29 +263,6 @@ def test_failed_extraction_releases_slot(api, monkeypatch) -> None:
         assert response.json()["status"] == "extracted"
 
 
-class _RedisErrorClient:
-    """get 이 Redis 장애를 흉내내는 대역."""
-
-    def get(self, key: str) -> str | None:
-        raise RuntimeError("redis 장애 대역")
-
-
-class _RedisErrorPipeline:
-    def incr(self, key: str, amount: int = 1) -> _RedisErrorPipeline:
-        return self
-
-    def expire(self, key: str, seconds: int) -> _RedisErrorPipeline:
-        return self
-
-    def execute(self) -> list[int]:
-        raise RuntimeError("redis 장애 대역")
-
-
-class _RedisErrorPipelineClient:
-    def pipeline(self) -> _RedisErrorPipeline:
-        return _RedisErrorPipeline()
-
-
 def test_document_extraction_rate_limit_is_503_when_client_missing(monkeypatch) -> None:
     """Redis 연결이 없으면 fail-open 하지 않고 503 으로 막습니다."""
     monkeypatch.setattr(security.document_extraction_rate_limiter._conn, "client", lambda: None)
@@ -342,7 +277,7 @@ def test_document_extraction_rate_limit_is_503_when_client_missing(monkeypatch) 
 def test_document_extraction_rate_limit_is_503_on_redis_error(monkeypatch) -> None:
     """Redis 조회가 예외를 던지면 fail-open 하지 않고 503 으로 막습니다."""
     monkeypatch.setattr(
-        security.document_extraction_rate_limiter._conn, "client", lambda: _RedisErrorClient()
+        security.document_extraction_rate_limiter._conn, "client", lambda: FailingRedis()
     )
 
     with pytest.raises(HTTPException) as excinfo:
@@ -357,7 +292,7 @@ def test_record_request_ignores_redis_error(monkeypatch) -> None:
     monkeypatch.setattr(
         security.document_extraction_rate_limiter._conn,
         "client",
-        lambda: _RedisErrorPipelineClient(),
+        lambda: FailingRedis(),
     )
 
     security.document_extraction_rate_limiter.record_request(7, "203.0.113.7")
