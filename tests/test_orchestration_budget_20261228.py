@@ -108,7 +108,7 @@ def test_roles_yaml_holds_sheet_and_astra_initial_values() -> None:
     assert sheet["five_hour"] == {
         "window_minutes": 300,
         "warn_percent": 50,
-        "block_percent": 70,
+        "block_percent": 85,
     }
     assert sheet["weekly"]["window_minutes"] == 10080
     assert sheet["weekly"]["block_percent"] == 80
@@ -120,7 +120,7 @@ def test_roles_yaml_holds_sheet_and_astra_initial_values() -> None:
     assert review["wait_cap"] == 3
     assert review["rereview"] == {
         "default": 1,
-        "max": 2,
+        "max": 4,
         "max_requires_user_approval": True,
     }
     design = astra["design_decision"]
@@ -137,8 +137,8 @@ def test_roles_yaml_holds_sheet_and_astra_initial_values() -> None:
     [
         (49.9, 0.0, "allow", 0),
         (50.0, 0.0, "warn", 10),
-        (69.9, 0.0, "warn", 10),
-        (70.0, 0.0, "block", 20),
+        (84.9, 0.0, "warn", 10),
+        (85.0, 0.0, "block", 20),
         (0.0, 79.9, "allow", 0),
         (0.0, 80.0, "block", 20),
     ],

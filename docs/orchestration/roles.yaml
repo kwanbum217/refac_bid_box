@@ -16,7 +16,7 @@ sheet:
   five_hour:
     window_minutes: 300
     warn_percent: 50
-    block_percent: 70
+    block_percent: 85
   weekly:
     window_minutes: 10080
     block_percent: 80
@@ -68,7 +68,7 @@ astra:
     wait_cap: 3
     rereview:
       default: 1
-      max: 2
+      max: 4
       max_requires_user_approval: true
   design_decision:
     effort: medium

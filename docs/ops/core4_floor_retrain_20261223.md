@@ -2,7 +2,7 @@
 
 > **작성일**: 2026-12-23
 > **대상 모델**: `servc_core4_floor_v1`
-> **스위치**: `ML_CORE4_FLOOR_MODEL_ENABLED`
+> **스위치**: `ML_CORE4_FLOOR_MODEL_ENABLED`, `ML_CORE4_FLOOR_RETRAIN_ENABLED` (기본 `false`)
 
 ---
 
@@ -11,7 +11,10 @@
 - `servc_core4_floor_v1` 세대를 정기적으로 다시 학습하고, 학습에 쓰지 않은 개찰 완료
   공고에서 짝 비교를 통과한 새 세대만 자동으로 서빙합니다.
 - 기존 `servc_institution_v1` 주간 재학습, 자동 승격 기준·시각·원장은 바꾸지 않습니다.
-- 스위치가 꺼져 있으면 정기 재학습도 비교도 돌지 않습니다.
+- `ML_CORE4_FLOOR_MODEL_ENABLED` 는 예측(서빙) 스위치이고, 정기 재학습 작업만 따로 끄는 스위치는 `ML_CORE4_FLOOR_RETRAIN_ENABLED`(기본 `false`)입니다.
+- 정기 재학습 스위치는 교체 구조가 바뀔 때까지 꺼 둡니다. 꺼져 있으면 `core4_floor_retrain_task` 첫머리에서 선점 획득·엔진 실행·알림 없이 `disabled` 로 끝나므로 재학습과 후보 평가가 함께 멈춥니다. 예측·적중률 감시·비교 실험 작업은 이 스위치의 영향을 받지 않습니다.
+- 두 compose 파일은 이 값을 worker 로 전달하지 않으므로 컨테이너에서는 항상 꺼져 있습니다. 다시 켜는 작업에서 compose 전달을 추가합니다.
+- 서빙 스위치가 꺼져 있으면 정기 재학습도 비교도 돌지 않습니다.
 - 학습 특징은 `src/ml/features.py` 단일 경로를 쓰는 기존
   `scripts/train_servc_core4_floor_model.py` 학습 함수를 그대로 호출합니다. 목표
   변환(하한율 초과분 로그), 0.9 분위, 아래 끝 하한율, 위 끝 한쪽 등각 보정도 기존
