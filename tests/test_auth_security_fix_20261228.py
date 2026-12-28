@@ -1983,87 +1983,360 @@ def test_automation_token_non_ascii_signature_is_rejected():
     assert raised is True
 
 
-def test_duplicate_username_integrity_shapes_return_409_without_requery(
-    isolated_db, monkeypatch: pytest.MonkeyPatch
-):
-    from src.app.api.v1.accounts import SignUpRequest, register_user
+def _signup_table_counts(db: Any) -> tuple[int, int]:
+    from sqlalchemy import func, select
 
-    execute_calls = {"count": 0, "statements": []}
-    original_execute = isolated_db.__class__.execute
+    from src.app.models.accounts import CustomUser
+    from src.app.models.company_profiles import AccountConsentEvent
 
-    def counting_execute(
-        statement: Any,
-        *args: Any,
-        _calls: dict[str, Any] = execute_calls,
-        _execute: Any = original_execute,
-        **kwargs: Any,
-    ) -> Any:
-        _calls["count"] += 1
-        _calls["statements"].append(str(statement).lower())
-        return _execute(isolated_db, statement, *args, **kwargs)
-
-    def raising_flush() -> None:
-        raise IntegrityError(
-            "INSERT",
-            {},
-            Exception(
-                "(1062, \"Duplicate entry 'dup-shape' for key 'accounts_customuser.username'\")"
-            ),
-        )
-
-    monkeypatch.setattr(isolated_db, "execute", counting_execute)
-    monkeypatch.setattr(isolated_db, "flush", raising_flush)
-    payload = SignUpRequest.model_validate(
-        _signup_payload(username="dup-shape-no-row", email="dup-shape-no-row@example.com")
-    )
-    with pytest.raises(IntegrityError):
-        register_user(payload, MagicMock(), isolated_db)
-    assert execute_calls["count"] == 2
-    assert any("username" in text for text in execute_calls["statements"][1:])
+    users = db.execute(select(func.count()).select_from(CustomUser)).scalar_one()
+    consents = db.execute(select(func.count()).select_from(AccountConsentEvent)).scalar_one()
+    return users, consents
 
 
-def test_integrity_error_maps_to_409_when_username_exists_after_rollback(
-    isolated_db, monkeypatch: pytest.MonkeyPatch
-):
-    from src.app.api.v1.accounts import SignUpRequest, register_user
+def _counting_username_execute(db: Any) -> tuple[Any, dict[str, Any]]:
+    original_execute = db.__class__.execute
+    state: dict[str, Any] = {"count": 0, "hidden": False}
 
-    existing_payload = SignUpRequest.model_validate(
-        _signup_payload(username="dup-shape-row", email="dup-shape-row@example.com")
-    )
-    result, issued = register_user(existing_payload, MagicMock(), isolated_db)
-    assert result.username == "dup-shape-row"
-    assert issued is True
-
-    initial_checks = {"remaining": 1}
-    original_execute = isolated_db.__class__.execute
-
-    def hiding_initial_check(statement: Any, *args: Any, **kwargs: Any) -> Any:
+    def counting_execute(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        state["count"] += 1
         text = str(statement).lower()
-        if initial_checks["remaining"] and "customuser" in text and "username" in text:
-            initial_checks["remaining"] -= 1
+        if not state["hidden"] and "customuser" in text and "username" in text:
+            state["hidden"] = True
 
             class _EmptyResult:
                 def scalar_one_or_none(self) -> None:
                     return None
 
             return _EmptyResult()
-        return original_execute(isolated_db, statement, *args, **kwargs)
+        return original_execute(db, statement, *args, **kwargs)
+
+    return counting_execute, state
+
+
+def test_message_only_unique_error_is_not_mapped_to_409_without_requery(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    _create_user_row(isolated_db, "msg-only-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
 
     def raising_flush() -> None:
         raise IntegrityError(
             "INSERT",
             {},
-            Exception("FOREIGN KEY constraint failed"),
+            Exception("Duplicate entry 'msg-only-existing' for key 'accounts_customuser.username'"),
         )
 
-    monkeypatch.setattr(isolated_db, "execute", hiding_initial_check)
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
     monkeypatch.setattr(isolated_db, "flush", raising_flush)
-    duplicate_payload = SignUpRequest.model_validate(
-        _signup_payload(username="dup-shape-row", email="dup-shape-row2@example.com")
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="msg-only-existing", email="msg-only2@example.com")
+    )
+    outcome: Any = None
+    try:
+        register_user(payload, MagicMock(), isolated_db)
+    except IntegrityError:
+        outcome = "integrity"
+    except HTTPException as exc:
+        outcome = exc.status_code
+    observed_calls = state["count"]
+    assert outcome == "integrity"
+    assert observed_calls == 1
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+def test_duplicate_username_integrity_shapes_return_409_without_requery(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    test_message_only_unique_error_is_not_mapped_to_409_without_requery(isolated_db, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "error_message",
+    ["FOREIGN KEY constraint failed", "NOT NULL constraint failed"],
+)
+def test_first_flush_constraint_error_is_not_mapped_to_409(
+    error_message: str,
+    isolated_db,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    _create_user_row(isolated_db, "flush-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
+
+    def raising_flush() -> None:
+        raise IntegrityError("INSERT", {}, Exception(error_message))
+
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="flush-existing", email="flush-existing@example.com")
+    )
+    outcome: Any = None
+    try:
+        register_user(payload, MagicMock(), isolated_db)
+    except IntegrityError:
+        outcome = "integrity"
+    except HTTPException as exc:
+        outcome = exc.status_code
+    observed_calls = state["count"]
+    assert outcome == "integrity"
+    assert observed_calls == 1
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "error_message",
+    ["FOREIGN KEY constraint failed", "NOT NULL constraint failed"],
+)
+def test_integrity_error_maps_to_409_when_username_exists_after_rollback(
+    error_message: str,
+    isolated_db,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    test_first_flush_constraint_error_is_not_mapped_to_409(error_message, isolated_db, monkeypatch)
+
+
+def test_relation_persistence_integrity_error_is_not_mapped_to_409(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1 import accounts as accounts_module
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+    from src.app.core.timeutil import utcnow
+    from src.app.models.company_profiles import AccountConsentEvent
+
+    existing = _create_user_row(isolated_db, "relation-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
+
+    def noop_flush() -> None:
+        return None
+
+    def failing_relations(db: Any, user_id: int, payload: Any) -> None:
+        db.add(
+            AccountConsentEvent(
+                user_id=existing.id,
+                consent_kind="terms",
+                terms_version="v1",
+                consented_at=utcnow(),
+            )
+        )
+        raise IntegrityError("INSERT", {}, Exception("FOREIGN KEY constraint failed"))
+
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    monkeypatch.setattr(isolated_db, "flush", noop_flush)
+    monkeypatch.setattr(accounts_module, "_persist_signup_relations", failing_relations)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="relation-existing", email="relation-existing2@example.com")
+    )
+    outcome: Any = None
+    try:
+        register_user(payload, MagicMock(), isolated_db)
+    except IntegrityError:
+        outcome = "integrity"
+    except HTTPException as exc:
+        outcome = exc.status_code
+    observed_calls = state["count"]
+    assert outcome == "integrity"
+    assert observed_calls == 1
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+def test_commit_integrity_error_is_not_mapped_to_409(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    from src.app.api.v1 import accounts as accounts_module
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+    from src.app.core.timeutil import utcnow
+    from src.app.models.company_profiles import AccountConsentEvent
+
+    existing = _create_user_row(isolated_db, "commit-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
+
+    def noop_flush() -> None:
+        return None
+
+    def adding_relations(db: Any, user_id: int, payload: Any) -> None:
+        db.add(
+            AccountConsentEvent(
+                user_id=existing.id,
+                consent_kind="terms",
+                terms_version="v1",
+                consented_at=utcnow(),
+            )
+        )
+
+    def failing_commit() -> None:
+        raise IntegrityError("INSERT", {}, Exception("FOREIGN KEY constraint failed"))
+
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    monkeypatch.setattr(isolated_db, "flush", noop_flush)
+    monkeypatch.setattr(accounts_module, "_persist_signup_relations", adding_relations)
+    monkeypatch.setattr(isolated_db, "commit", failing_commit)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="commit-existing", email="commit-existing2@example.com")
+    )
+    outcome: Any = None
+    try:
+        register_user(payload, MagicMock(), isolated_db)
+    except IntegrityError:
+        outcome = "integrity"
+    except HTTPException as exc:
+        outcome = exc.status_code
+    observed_calls = state["count"]
+    assert outcome == "integrity"
+    assert observed_calls == 1
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+def test_relation_failure_rolls_back_account_and_relations(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1 import accounts as accounts_module
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+    from src.app.core.timeutil import utcnow
+    from src.app.models.company_profiles import AccountConsentEvent
+
+    def failing_relations(db: Any, user_id: int, payload: Any) -> None:
+        db.add(
+            AccountConsentEvent(
+                user_id=user_id,
+                consent_kind="terms",
+                terms_version="v1",
+                consented_at=utcnow(),
+            )
+        )
+        raise IntegrityError("INSERT", {}, Exception("FOREIGN KEY constraint failed"))
+
+    monkeypatch.setattr(accounts_module, "_persist_signup_relations", failing_relations)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="relation-rollback", email="relation-rollback@example.com")
+    )
+    with pytest.raises(IntegrityError):
+        register_user(payload, MagicMock(), isolated_db)
+    assert _signup_table_counts(isolated_db) == (0, 0)
+
+
+def test_commit_failure_rolls_back_account_and_relations(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    def failing_commit() -> None:
+        raise IntegrityError("INSERT", {}, Exception("FOREIGN KEY constraint failed"))
+
+    monkeypatch.setattr(isolated_db, "commit", failing_commit)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="commit-rollback", email="commit-rollback@example.com")
+    )
+    with pytest.raises(IntegrityError):
+        register_user(payload, MagicMock(), isolated_db)
+    assert _signup_table_counts(isolated_db) == (0, 0)
+
+
+def test_mysql_1062_unique_violation_maps_to_409_when_username_exists(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    _create_user_row(isolated_db, "mysql-1062-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
+
+    def raising_flush() -> None:
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception(
+                1062,
+                "Duplicate entry 'mysql-1062-existing' for key 'accounts_customuser.username'",
+            ),
+        )
+
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="mysql-1062-existing", email="mysql-1062b@example.com")
     )
     with pytest.raises(HTTPException) as exc_info:
-        register_user(duplicate_payload, MagicMock(), isolated_db)
+        register_user(payload, MagicMock(), isolated_db)
+    observed_calls = state["count"]
     assert exc_info.value.status_code == 409
+    assert observed_calls == 2
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+def test_real_sqlite_unique_violation_maps_to_409_when_username_exists(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    _create_user_row(isolated_db, "sqlite-real-existing")
+    counting_execute, state = _counting_username_execute(isolated_db)
+    monkeypatch.setattr(isolated_db, "execute", counting_execute)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="sqlite-real-existing", email="sqlite-real2@example.com")
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        register_user(payload, MagicMock(), isolated_db)
+    observed_calls = state["count"]
+    assert exc_info.value.status_code == 409
+    assert observed_calls == 2
+    assert _signup_table_counts(isolated_db) == (1, 0)
+
+
+def test_mysql_1062_without_existing_username_propagates_original(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    def raising_flush() -> None:
+        raise IntegrityError("INSERT", {}, Exception(1062, "Duplicate entry"))
+
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="mysql-1062-missing", email="mysql-1062-missing@example.com")
+    )
+    with pytest.raises(IntegrityError) as exc_info:
+        register_user(payload, MagicMock(), isolated_db)
+    assert exc_info.value.orig.args[0] == 1062
+    assert _signup_table_counts(isolated_db) == (0, 0)
+
+
+def test_mysql_1062_requery_failure_propagates_original(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    from src.app.api.v1.accounts import SignUpRequest, register_user
+
+    state = {"count": 0}
+    original_execute = isolated_db.__class__.execute
+
+    def failing_requery(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        state["count"] += 1
+        text = str(statement).lower()
+        if "customuser" in text and "username" in text:
+            if state["count"] == 1:
+
+                class _EmptyResult:
+                    def scalar_one_or_none(self) -> None:
+                        return None
+
+                return _EmptyResult()
+            raise RuntimeError("재조회 실패")
+        return original_execute(isolated_db, statement, *args, **kwargs)
+
+    def raising_flush() -> None:
+        raise IntegrityError("INSERT", {}, Exception(1062, "Duplicate entry"))
+
+    monkeypatch.setattr(isolated_db, "execute", failing_requery)
+    monkeypatch.setattr(isolated_db, "flush", raising_flush)
+    payload = SignUpRequest.model_validate(
+        _signup_payload(username="mysql-1062-requery-fail", email="mysql-1062-rf@example.com")
+    )
+    with pytest.raises(IntegrityError) as exc_info:
+        register_user(payload, MagicMock(), isolated_db)
+    assert state["count"] == 2
+    assert exc_info.value.orig.args[0] == 1062
+    assert _signup_table_counts(isolated_db) == (0, 0)
 
 
 def test_integrity_error_requery_failure_propagates_original(

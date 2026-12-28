@@ -498,6 +498,15 @@ def _persist_signup_relations(db: Session, user_id: int, payload: SignUpRequest)
     )
 
 
+def _is_username_unique_violation(exc: IntegrityError) -> bool:
+    """드라이버 오류 번호가 아이디 고유 제약 위반인지 판별합니다."""
+    orig = exc.orig
+    args = getattr(orig, "args", ())
+    if args and type(args[0]) is int and args[0] == 1062:
+        return True
+    return getattr(orig, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_UNIQUE"
+
+
 def register_user(
     payload: SignUpRequest, response: Response, db: Session
 ) -> tuple[UserResponse, bool]:
@@ -522,14 +531,15 @@ def register_user(
         date_joined=utcnow(),
     )
     # 계정·회사·원자료·동의를 한 커밋으로 저장합니다. 중간 실패 시 롤백해
-    # 계정만 남는 상태를 만들지 않습니다.
+    # 계정만 남는 상태를 만들지 않습니다. 아이디 중복 판정은 계정 행을 넣는 첫
+    # flush 의 고유 제약 위반에만 적용하고, 연관 저장·커밋 오류는 그대로 올립니다.
     db.add(user)
     try:
         db.flush()
-        _persist_signup_relations(db, user.id, payload)
-        db.commit()
     except IntegrityError as exc:
         db.rollback()
+        if not _is_username_unique_violation(exc):
+            raise
         try:
             duplicate_exists = (
                 db.execute(
@@ -542,6 +552,12 @@ def register_user(
         if duplicate_exists:
             raise HTTPException(status_code=409, detail="이미 사용 중인 아이디입니다.") from exc
         raise
+    except Exception:
+        db.rollback()
+        raise
+    try:
+        _persist_signup_relations(db, user.id, payload)
+        db.commit()
     except Exception:
         db.rollback()
         raise
