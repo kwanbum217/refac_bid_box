@@ -430,13 +430,8 @@ class Settings(BaseSettings):
 
     @property
     def cors_allowed_origins(self) -> list[str]:
-        """CORS_ALLOWED_ORIGINS 를 공백·끝 슬래시를 정리한 오리진 목록으로 변환합니다."""
-        origins: list[str] = []
-        for raw in self.CORS_ALLOWED_ORIGINS.split(","):
-            normalized = raw.strip().rstrip("/")
-            if normalized:
-                origins.append(normalized)
-        return origins
+        """CORS_ALLOWED_ORIGINS 를 오리진 목록으로 변환합니다."""
+        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     @property
     def intraday_search_index_sync_times(self) -> list[time]:
@@ -549,7 +544,7 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"{label} 환경에서는 CORS_ALLOWED_ORIGINS 에 허용 오리진을 명시해야 합니다."
             )
-        if "*" in origins:
+        if "*" in [origin.rstrip("/") for origin in origins]:
             raise ValueError(
                 f"{label} 환경에서는 CORS_ALLOWED_ORIGINS 에 와일드카드를 사용할 수 없습니다."
             )

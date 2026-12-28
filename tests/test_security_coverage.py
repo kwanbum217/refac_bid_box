@@ -333,22 +333,29 @@ def test_login_rate_limiter_ip_and_account_limits():
     mock_conn.client.return_value = fake
     limiter = LoginRateLimiter(connection=mock_conn)
 
-    # 1. 미만일 때 통과하고 카운터가 오른다
-    fake.store[limiter._ip_key("1.2.3.4")] = str(limiter.ip_max_attempts - 1)
+    # 1. 미만일 때 통과하고 정렬 집합 원소가 하나 늘어난다
+    ip_key = limiter._ip_key("1.2.3.4")
+    fake.zsets[ip_key] = {
+        f"old-{index}": float(index) for index in range(1, limiter.ip_max_attempts)
+    }
     limiter.check_rate_limit("1.2.3.4", "normal_user")
-    assert fake.store[limiter._ip_key("1.2.3.4")] == str(limiter.ip_max_attempts)
+    assert fake.zcard(ip_key) == limiter.ip_max_attempts
 
     # 2. IP 초과 시 429 (다른 축은 증가하지 않는다)
-    fake.store[limiter._ip_key("1.2.3.4")] = str(limiter.ip_max_attempts)
+    fake.zsets[ip_key] = {
+        f"full-{index}": float(index) for index in range(1, limiter.ip_max_attempts + 1)
+    }
     account_key = limiter._account_key("user1")
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("1.2.3.4", "user1")
     assert exc_info.value.status_code == 429
     assert exc_info.value.detail == sec.RATE_LIMIT_EXCEEDED_DETAIL
-    assert account_key not in fake.store
+    assert account_key not in fake.zsets
 
     # 3. 계정 초과 시 429
-    fake.store[limiter._account_key("blocked_user")] = str(limiter.account_max_attempts)
+    fake.zsets[limiter._account_key("blocked_user")] = {
+        f"full-{index}": float(index) for index in range(1, limiter.account_max_attempts + 1)
+    }
     with pytest.raises(HTTPException) as exc_info:
         limiter.check_rate_limit("10.0.0.1", "blocked_user")
     assert exc_info.value.status_code == 429
@@ -362,25 +369,26 @@ def test_login_rate_limiter_record_failure_and_success_pipeline():
     mock_conn.client.return_value = fake
     limiter = LoginRateLimiter(connection=mock_conn)
 
-    limiter.record_failure("192.168.1.1", "Alice")
+    reservation = limiter.check_rate_limit("192.168.1.1", "Alice")
+    limiter.record_failure("192.168.1.1", "Alice", reservation)
     ip_key = limiter._ip_key("192.168.1.1")
     account_key = limiter._account_key("Alice")
-    assert fake.store[ip_key] == "1"
-    assert fake.store[account_key] == "1"
-    assert fake.ttls[ip_key] == limiter.lockout_seconds
-    assert fake.ttls[account_key] == limiter.lockout_seconds
+    assert fake.zcard(ip_key) == 1
+    assert fake.zcard(account_key) == 1
+    assert fake.ttl(ip_key) == limiter.lockout_seconds
+    assert fake.ttl(account_key) == limiter.lockout_seconds
 
     fake.ttls[ip_key] = 1
     fake.ttls[account_key] = 1
-    limiter.record_failure("192.168.1.1", "Alice")
-    assert fake.store[ip_key] == "1"
-    assert fake.store[account_key] == "1"
-    assert fake.ttls[ip_key] == limiter.lockout_seconds
-    assert fake.ttls[account_key] == limiter.lockout_seconds
+    limiter.record_failure("192.168.1.1", "Alice", reservation)
+    assert fake.zcard(ip_key) == 1
+    assert fake.zcard(account_key) == 1
+    assert fake.ttl(ip_key) == limiter.lockout_seconds
+    assert fake.ttl(account_key) == limiter.lockout_seconds
 
-    limiter.record_success("192.168.1.1", "Alice")
-    assert ip_key not in fake.store
-    assert account_key not in fake.store
+    limiter.record_success("192.168.1.1", "Alice", reservation)
+    assert fake.zcard(ip_key) == 0
+    assert fake.zcard(account_key) == 0
 
 
 def test_anonymous_api_rate_limiter_checks_and_exceptions():

@@ -1727,7 +1727,7 @@ async def login_submit(
     auth_result = await asyncio.to_thread(_authenticate_and_update_login, username, password)
 
     if auth_result["status"] in ("not_found", "invalid_password"):
-        await asyncio.to_thread(login_rate_limiter.record_failure, ip, username)
+        await asyncio.to_thread(login_rate_limiter.record_failure, ip, username, login_reservation)
         context = {
             "hide_sidebar": True,
             "form": login_form(
@@ -1741,7 +1741,7 @@ async def login_submit(
         return response
 
     if auth_result["status"] == "inactive":
-        await asyncio.to_thread(login_rate_limiter.record_failure, ip, username)
+        await asyncio.to_thread(login_rate_limiter.record_failure, ip, username, login_reservation)
         context = {
             "hide_sidebar": True,
             "form": login_form(

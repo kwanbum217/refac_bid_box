@@ -610,10 +610,10 @@ def login(
     stored_password = user.password if user is not None else _DUMMY_PASSWORD_HASH
     password_matches = check_password(payload.password, stored_password)
     if user is None or not password_matches:
-        login_rate_limiter.record_failure(ip, payload.username)
+        login_rate_limiter.record_failure(ip, payload.username, login_reservation)
         raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 올바르지 않습니다.")
     if not user.is_active:
-        login_rate_limiter.record_failure(ip, payload.username)
+        login_rate_limiter.record_failure(ip, payload.username, login_reservation)
         raise HTTPException(status_code=403, detail="비활성화된 계정입니다.")
 
     login_rate_limiter.record_success(ip, payload.username, login_reservation)

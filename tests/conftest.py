@@ -812,6 +812,7 @@ class InMemoryRedis:
         default: str | None = None,
     ) -> None:
         self.store: dict[str, str] = dict(store or {})
+        self.zsets: dict[str, dict[str, float]] = {}
         self.default = default
         self.now_fn = now_fn
         self.ttls: dict[str, int] = (
@@ -850,14 +851,14 @@ class InMemoryRedis:
     def exists(self, key: str) -> int:
         if self._purge_if_expired(key):
             return 0
-        if key in self.store:
+        if key in self.store or key in self.zsets:
             return 1
         return 1 if self.default is not None else 0
 
     def ttl(self, key: str) -> int:
         if self._purge_if_expired(key):
             return -2
-        if key not in self.store:
+        if key not in self.store and key not in self.zsets:
             return -2 if self.default is None else -1
         if self.now_fn is not None:
             deadline = self.deadlines.get(key)
@@ -865,6 +866,57 @@ class InMemoryRedis:
                 return -1
             return int(deadline - self._now())
         return int(self.ttls.get(key, -1))
+
+    def zadd(self, key: str, score: float, member: str) -> int:
+        self._purge_if_expired(key)
+        zset = self.zsets.setdefault(key, {})
+        zset[str(member)] = float(score)
+        return 1
+
+    def zcard(self, key: str) -> int:
+        self._purge_if_expired(key)
+        return len(self.zsets.get(key, {}))
+
+    def zscore(self, key: str, member: str) -> float | None:
+        self._purge_if_expired(key)
+        zset = self.zsets.get(key)
+        if zset is None:
+            return None
+        return zset.get(str(member))
+
+    def zrem(self, key: str, *members: str) -> int:
+        self._purge_if_expired(key)
+        zset = self.zsets.get(key)
+        if zset is None:
+            return 0
+        removed = 0
+        for member in members:
+            if str(member) in zset:
+                del zset[str(member)]
+                removed += 1
+        if not zset:
+            self.zsets.pop(key, None)
+            self.ttls.pop(key, None)
+            self.deadlines.pop(key, None)
+        return removed
+
+    def zremrangebyscore(self, key: str, min_score: float, max_score: float) -> int:
+        self._purge_if_expired(key)
+        zset = self.zsets.get(key)
+        if zset is None:
+            return 0
+        doomed = [
+            member
+            for member, score in zset.items()
+            if (min_score == float("-inf") or score >= min_score) and score <= max_score
+        ]
+        for member in doomed:
+            del zset[member]
+        if not zset:
+            self.zsets.pop(key, None)
+            self.ttls.pop(key, None)
+            self.deadlines.pop(key, None)
+        return len(doomed)
 
     def set(
         self,
@@ -883,6 +935,7 @@ class InMemoryRedis:
             return False
         if nx and key in self.store:
             return False
+        self.zsets.pop(key, None)
         self.store[key] = str(value)
         if ex is not None:
             if self.now_fn is not None:
@@ -895,6 +948,7 @@ class InMemoryRedis:
         return True
 
     def setex(self, key: str, time: int, value: Any) -> bool:
+        self.zsets.pop(key, None)
         self.store[key] = str(value)
         if self.now_fn is not None:
             self.deadlines[key] = self._now() + int(time)
@@ -905,7 +959,9 @@ class InMemoryRedis:
     def delete(self, *keys: str) -> int:
         deleted = 0
         for key in keys:
-            if self.store.pop(key, None) is not None:
+            removed_store = self.store.pop(key, None) is not None
+            removed_zset = self.zsets.pop(key, None) is not None
+            if removed_store or removed_zset:
                 deleted += 1
             self.ttls.pop(key, None)
             self.deadlines.pop(key, None)
@@ -924,7 +980,7 @@ class InMemoryRedis:
     def expire(self, key: str, time: int) -> bool:
         if self._purge_if_expired(key):
             return False
-        if key not in self.store:
+        if key not in self.store and key not in self.zsets:
             return False
         if self.now_fn is not None:
             self.deadlines[key] = self._now() + int(time)
@@ -949,6 +1005,59 @@ class InMemoryRedis:
         quota_script = getattr(security, "_QUOTA_ACQUIRE_SCRIPT", None)
         failure_script = getattr(security, "_LOGIN_FAILURE_SCRIPT", None)
         success_script = getattr(security, "_LOGIN_SUCCESS_SCRIPT", None)
+        if "ZCARD" in script and "ZADD" in script:
+            attempt_id = args[0]
+            window = int(args[1])
+            limits = [int(arg) for arg in args[2:]]
+            axes = numkeys // 2
+            for axis in range(axes):
+                zkey = keys[axis * 2]
+                count = self.zcard(zkey)
+                if count >= limits[axis]:
+                    return [0, axis + 1, count]
+            result = [1]
+            for axis in range(axes):
+                zkey = keys[axis * 2]
+                seqkey = keys[axis * 2 + 1]
+                count = self.zcard(zkey)
+                score = self.incr(seqkey)
+                self.zadd(zkey, score, attempt_id)
+                if count == 0 or self.ttl(zkey) < 0:
+                    self.expire(zkey, window)
+                    self.expire(seqkey, window)
+                else:
+                    z_ttl = self.ttl(zkey)
+                    seq_ttl = self.ttl(seqkey)
+                    if seq_ttl < 0 or (z_ttl >= 0 and seq_ttl < z_ttl):
+                        self.expire(seqkey, z_ttl)
+                result.append(score)
+            return result
+        if "ZSCORE" in script and "ZADD" in script:
+            attempt_id = args[0]
+            window = int(args[1])
+            for index in range(0, len(keys), 2):
+                zkey = keys[index]
+                seqkey = keys[index + 1]
+                if self.zscore(zkey, attempt_id) is not None:
+                    self.expire(zkey, window)
+                    self.expire(seqkey, window)
+                else:
+                    score = self.incr(seqkey)
+                    self.zadd(zkey, score, attempt_id)
+                    self.expire(zkey, window)
+                    self.expire(seqkey, window)
+            return 1
+        if "ZREMRANGEBYSCORE" in script:
+            attempt_id = args[0]
+            account_index = int(args[1])
+            account_score = int(args[2])
+            for index, zkey in enumerate(keys, start=1):
+                if index == account_index and account_score >= 0:
+                    if self.zscore(zkey, attempt_id) is not None:
+                        self.zremrangebyscore(zkey, float("-inf"), account_score)
+                else:
+                    self.zrem(zkey, attempt_id)
+            return 1
         if quota_script is not None and script == quota_script:
             limits = [int(arg) for arg in args[:numkeys]]
             window = int(args[numkeys])

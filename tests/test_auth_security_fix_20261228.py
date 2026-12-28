@@ -248,7 +248,7 @@ def test_activity_refresh_does_not_revive_session_deleted_by_logout(
             session_store.destroy(token)
 
     fake.before_set = logout_just_before_write
-    read_session(token)
+    assert read_session(token) is None
     assert key not in fake.store
     assert not _has_generation_cache_key(fake)
     clock.now += 31
@@ -308,6 +308,30 @@ def test_read_during_bump_uses_database_not_stale_cache(
     clock.now += 31
     assert read_session(token) is None
     clock.now += 86400
+    assert read_session(token) is None
+
+
+def test_request_reading_generation_before_logout_commit_is_allowed_once(
+    isolated_db, monkeypatch: pytest.MonkeyPatch
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    user = _create_user_row(isolated_db, "read-before-logout-commit")
+    token = create_session(user.id, user.username)
+    original = security.SessionStore._read_persisted_generation
+    raced = {"done": False}
+
+    def read_then_commit_logout(self: Any, user_id: int) -> int:
+        generation = original(user_id)
+        if not raced["done"]:
+            raced["done"] = True
+            invalidate_all_sessions(user_id)
+        return generation
+
+    monkeypatch.setattr(
+        security.SessionStore, "_read_persisted_generation", read_then_commit_logout
+    )
+    assert read_session(token) == {"user_id": user.id, "username": user.username}
     assert read_session(token) is None
 
 
@@ -484,7 +508,7 @@ def test_concurrent_login_attempts_cannot_exceed_failure_limit(
     barrier = threading.Barrier(8, timeout=5)
 
     def wait_for_quota(script: str, numkeys: int) -> None:
-        if script == security._QUOTA_ACQUIRE_SCRIPT:
+        if script == security._LOGIN_CHECK_SCRIPT:
             barrier.wait(timeout=5)
 
     fake.before_eval = wait_for_quota
@@ -494,8 +518,8 @@ def test_concurrent_login_attempts_cannot_exceed_failure_limit(
 
     def worker(index: int) -> None:
         try:
-            limiter.check_rate_limit("198.51.100.7", f"user-{index}")
-            limiter.record_failure("198.51.100.7", f"user-{index}")
+            reservation = limiter.check_rate_limit("198.51.100.7", f"user-{index}")
+            limiter.record_failure("198.51.100.7", f"user-{index}", reservation)
             passed.append(index)
         except HTTPException:
             pass
@@ -510,7 +534,7 @@ def test_concurrent_login_attempts_cannot_exceed_failure_limit(
 
     assert errors == []
     assert len(passed) == 3
-    assert int(fake.store[security.RATE_LIMIT_IP_PREFIX + "198.51.100.7"]) == 3
+    assert fake.zcard(security.RATE_LIMIT_IP_PREFIX + "198.51.100.7") == 3
 
 
 def test_login_check_counts_attempt_and_failure_only_extends_lockout(
@@ -523,16 +547,17 @@ def test_login_check_counts_attempt_and_failure_only_extends_lockout(
     ip_key = security.RATE_LIMIT_IP_PREFIX + "198.51.100.11"
     account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + "attempt-user"
 
-    limiter.check_rate_limit("198.51.100.11", "attempt-user")
-    assert fake.store[ip_key] == "1"
-    assert fake.store[account_key] == "1"
+    reservation = limiter.check_rate_limit("198.51.100.11", "attempt-user")
+    assert getattr(reservation, "attempt_id", None) is not None
+    assert fake.zcard(ip_key) == 1
+    assert fake.zcard(account_key) == 1
     assert not hasattr(limiter, "_reservations")
     assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
     deadline = fake.deadlines[ip_key]
     clock.now += 10
-    limiter.record_failure("198.51.100.11", "attempt-user")
-    assert fake.store[ip_key] == "1"
-    assert fake.store[account_key] == "1"
+    limiter.record_failure("198.51.100.11", "attempt-user", reservation)
+    assert fake.zcard(ip_key) == 1
+    assert fake.zcard(account_key) == 1
     assert fake.deadlines[ip_key] == deadline + 10
 
 
@@ -551,24 +576,138 @@ def test_login_success_subtracts_reservation_leaving_later_failures(
 
     assert "account_reservation" in inspect.signature(limiter.record_success).parameters
 
-    limiter.check_rate_limit(ip, username)
-    limiter.record_failure(ip, username)
-    limiter.check_rate_limit(ip, username)
-    limiter.record_failure(ip, username)
+    first = limiter.check_rate_limit(ip, username)
+    assert getattr(first, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, first)
+    second = limiter.check_rate_limit(ip, username)
+    assert getattr(second, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, second)
 
     reservation = limiter.check_rate_limit(ip, username)
-    assert reservation == 3
+    assert getattr(reservation, "account_score", None) == 3
+    assert getattr(reservation, "attempt_id", None)
     limiter.check_rate_limit(ip, username)  # 다른 요청이 뒤에 끼어든 실패
     limiter.record_success(ip, username, reservation)
-    assert fake.store[account_key] == "1"
-    assert fake.store[ip_key] == "3"
+    assert fake.zcard(account_key) == 1
+    assert fake.zcard(ip_key) == 3
+
+
+def test_login_overlapping_successes_keep_later_failure(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 300)
+    fake = InMemoryRedis()
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.21"
+    username = "overlap-user"
+    ip_key = limiter._ip_key(ip)
+    account_key = limiter._account_key(username)
+
+    first = limiter.check_rate_limit(ip, username)
+    second = limiter.check_rate_limit(ip, username)
+    later_failure = limiter.check_rate_limit(ip, username)
+    assert getattr(first, "attempt_id", None) is not None
+    assert getattr(second, "attempt_id", None) is not None
+    assert getattr(later_failure, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, later_failure)
+    limiter.record_success(ip, username, second)
+    limiter.record_success(ip, username, first)
+
+    assert ip_key.startswith("auth:login:attempt:ip:")
+    assert account_key.startswith("auth:login:attempt:account:")
+    assert fake.zcard(ip_key) == 1
+    assert fake.zcard(account_key) == 1
+    assert fake.zscore(ip_key, later_failure.attempt_id) is not None
+    assert fake.zscore(account_key, later_failure.attempt_id) is not None
+
+
+def test_login_expiry_boundary_keeps_new_epoch_failures_after_stale_success(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 10)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 300)
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.22"
+    username = "expiry-boundary-user"
+    ip_key = limiter._ip_key(ip)
+    account_key = limiter._account_key(username)
+
+    stale = limiter.check_rate_limit(ip, username)
+    assert getattr(stale, "account_score", None) == 1
+    clock.now += 301
+    first = limiter.check_rate_limit(ip, username)
+    assert getattr(first, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, first)
+    second = limiter.check_rate_limit(ip, username)
+    assert getattr(second, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, second)
+    assert getattr(first, "account_score", None) == 1
+    assert getattr(second, "account_score", None) == 2
+
+    limiter.record_success(ip, username, stale)
+    assert fake.zcard(ip_key) == 2
+    assert fake.zcard(account_key) == 2
+    assert fake.zscore(ip_key, first.attempt_id) is not None
+    assert fake.zscore(account_key, second.attempt_id) is not None
+    touched = set(fake.store) | set(fake.zsets)
+    assert touched
+    assert all(fake.ttl(key) > 0 for key in touched)
+    assert all(key in fake.deadlines for key in touched)
+
+
+def test_login_concurrent_40_requests_preserve_limit_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 7)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 100)
+    fake = InMemoryRedis()
+    barrier = threading.Barrier(40, timeout=10)
+
+    def wait_for_check(script: str, numkeys: int) -> None:
+        if script == security._LOGIN_CHECK_SCRIPT:
+            barrier.wait(timeout=10)
+
+    fake.before_eval = wait_for_check
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.23"
+    allowed: list[int] = []
+    errors: list[BaseException] = []
+
+    def worker(index: int) -> None:
+        try:
+            reservation = limiter.check_rate_limit(ip, f"user-{index}")
+            assert getattr(reservation, "attempt_id", None) is not None
+            limiter.record_failure(ip, f"user-{index}", reservation)
+            allowed.append(index)
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                errors.append(exc)
+        except BaseException as exc:  # pragma: no cover - 진단용
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(index,)) for index in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    assert errors == []
+    assert len(allowed) == 7
+    assert fake.zcard(limiter._ip_key(ip)) == 7
+    touched = set(fake.store) | set(fake.zsets)
+    assert all(fake.ttl(key) > 0 for key in touched)
 
 
 def test_login_record_failure_and_success_return_503_when_redis_unavailable():
     limiter = security.LoginRateLimiter(connection=StubRedisConnection(None))
     for call in (
         lambda: limiter.record_failure("198.51.100.13", "down-user"),
-        lambda: limiter.record_success("198.51.100.13", "down-user", 1),
+        lambda: limiter.record_success("198.51.100.13", "down-user", None),
     ):
         with pytest.raises(HTTPException) as exc_info:
             call()
@@ -601,12 +740,14 @@ def test_login_failure_extends_lockout_and_success_clears_account(
     ip_key = security.RATE_LIMIT_IP_PREFIX + ip
     account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
 
-    limiter.check_rate_limit(ip, username)
-    limiter.record_failure(ip, username)
+    first = limiter.check_rate_limit(ip, username)
+    assert getattr(first, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, first)
     first_deadline = fake.deadlines[ip_key]
     clock.now += 10
-    limiter.check_rate_limit(ip, username)
-    limiter.record_failure(ip, username)
+    second = limiter.check_rate_limit(ip, username)
+    assert getattr(second, "attempt_id", None) is not None
+    limiter.record_failure(ip, username, second)
     assert fake.deadlines[ip_key] == first_deadline + 10
 
     import inspect
@@ -614,8 +755,8 @@ def test_login_failure_extends_lockout_and_success_clears_account(
     assert "account_reservation" in inspect.signature(limiter.record_success).parameters
     reservation = limiter.check_rate_limit(ip, username)
     limiter.record_success(ip, username, reservation)
-    assert account_key not in fake.store
-    assert int(fake.store[ip_key]) == 2
+    assert fake.zcard(account_key) == 0
+    assert fake.zcard(ip_key) == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -693,8 +834,8 @@ def test_production_rejects_trailing_slash_wildcard_and_normalizes_config():
         _env_file=None,
     )
     assert development.cors_allowed_origins == [
-        "https://app.example.com",
-        "http://localhost:5173",
+        "https://app.example.com/",
+        "http://localhost:5173/",
     ]
 
 
@@ -990,6 +1131,89 @@ def test_422_response_drops_input_and_ctx_and_preserves_shape(
 # --------------------------------------------------------------------------- #
 
 
+def test_origin_guard_and_cors_never_allow_more_than_main():
+    from urllib.parse import urlsplit
+
+    def main_allowed(origin: str, host: str, allowed_origins: list[str]) -> bool:
+        normalized = origin.strip().rstrip("/").lower()
+        if not normalized:
+            return False
+        allowed = {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}
+        if normalized in allowed:
+            return True
+        request_host = host.strip().lower()
+        if not request_host:
+            return False
+        try:
+            origin_netloc = urlsplit(normalized).netloc
+        except ValueError:
+            return False
+        return bool(origin_netloc) and origin_netloc == request_host
+
+    common = {
+        "SECRET_KEY": "test-only-secret-key-at-least-32-characters",
+        "DEBUG": False,
+        "DATABASE_URL": "mysql+pymysql://app:strong-password@db:3306/procurement",
+        "DB_PASSWORD": "strong-password",
+        "_env_file": None,
+    }
+    settings_cases = [
+        Settings(
+            ENVIRONMENT="development",
+            CORS_ALLOWED_ORIGINS="",
+            CORS_DEV_ALLOW_ALL=False,
+            **common,
+        ),
+        Settings(
+            ENVIRONMENT="development",
+            CORS_ALLOWED_ORIGINS="",
+            CORS_DEV_ALLOW_ALL=True,
+            **common,
+        ),
+        Settings(
+            ENVIRONMENT="development",
+            CORS_ALLOWED_ORIGINS=" https://app.example.com/ , http://localhost:5173/ ",
+            **common,
+        ),
+        Settings(
+            ENVIRONMENT="production",
+            CORS_ALLOWED_ORIGINS="https://app.example.com,https://app.example.com/",
+            **common,
+        ),
+        Settings(
+            ENVIRONMENT="staging",
+            CORS_ALLOWED_ORIGINS="https://staging.example.com/",
+            **common,
+        ),
+    ]
+    origins = [
+        "http://localhost:5173",
+        "http://localhost:8000",
+        "https://app.example.com",
+        "https://app.example.com/",
+        "https://staging.example.com",
+        "https://evil.example",
+        "null",
+        "",
+    ]
+    hosts = ["app.example.com", "localhost:8000", "evil.example", ""]
+    from src.app.core.origin_guard import effective_cors_origins
+
+    for case in settings_cases:
+        main_origins = [
+            origin.strip() for origin in case.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()
+        ]
+        assert case.cors_allowed_origins == main_origins
+        if case.ENVIRONMENT != "development" or main_origins:
+            assert effective_cors_origins(case) == main_origins
+        for origin in origins:
+            for host in hosts:
+                assert not (
+                    is_origin_allowed(origin, host, case.cors_allowed_origins)
+                    and not main_allowed(origin, host, main_origins)
+                ), (case.ENVIRONMENT, case.CORS_ALLOWED_ORIGINS, origin, host)
+
+
 def test_malformed_origin_and_referer_do_not_raise():
     parsed: Any = None
     try:
@@ -1274,16 +1498,26 @@ def test_unknown_generation_rejects_session_without_deleting_it(
     _isolated_session_store(monkeypatch, fake)
     user = _create_user_row(isolated_db, "unknown-generation-session")
     token = "unknown-generation-token"  # noqa: S105
-    session_store.create(
-        token,
-        {"user_id": user.id, "username": user.username, "generation": "not-an-int"},
-        SESSION_TTL_SECONDS,
-    )
     key = _session_key(token)
-    assert read_session(token) == {"user_id": user.id, "username": user.username}
-    assert key in fake.store
+    for bad_generation in ("not-an-int", -1, True, 1.5):
+        session_store.create(
+            token,
+            {
+                "user_id": user.id,
+                "username": user.username,
+                "generation": bad_generation,
+            },
+            SESSION_TTL_SECONDS,
+        )
+        assert read_session(token) is None
+        assert key in fake.store
 
     invalidate_all_sessions(user.id)
+    session_store.create(
+        token,
+        {"user_id": user.id, "username": user.username, "generation": 0},
+        SESSION_TTL_SECONDS,
+    )
     assert read_session(token) is None
     assert key not in fake.store
     assert not _has_generation_cache_key(fake)

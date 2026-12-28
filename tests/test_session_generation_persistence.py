@@ -125,9 +125,14 @@ def test_flushed_generation_key_does_not_revive_invalidated_session(generation_e
     assert not _has_generation_cache_key(fake_redis)
 
     assert invalidate_all_sessions(user.id) == 1
-    fake_redis.store.clear()
+    session_key = f"{SESSION_CACHE_PREFIX}{token}"
+    for key in list(fake_redis.store):
+        if key != session_key:
+            fake_redis.store.pop(key, None)
+    assert session_key in fake_redis.store
 
     assert read_session(token) is None
+    assert session_key not in fake_redis.store
     assert not _has_generation_cache_key(fake_redis)
 
     fresh_token = create_session(user.id, user.username)
