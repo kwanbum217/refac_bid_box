@@ -466,3 +466,201 @@ def test_exit_code_priorities():
     assert sc._exit_code([{"status": "undetermined"}], []) == 3
     assert sc._exit_code([{"status": "pass"}], ["src/app/unmapped.py"]) == 3
     assert sc._exit_code([{"status": "fail"}, {"status": "manual"}], []) == 1
+
+
+def test_all_real_http_items_reach_fake_server_with_encoded_query(monkeypatch):
+    from scripts import system_checklist as sc
+
+    items = sc._read_yaml(sc.DEFAULT_CONFIG)["items"]
+    http_items = [item for item in items if item["kind"] == "http"]
+    seen_paths = []
+    lock = threading.Lock()
+
+    def handler(req, method):
+        with lock:
+            seen_paths.append(req.path)
+        if req.path.startswith("/api/v1/bids/results"):
+            _json_response(
+                req,
+                200,
+                {"results": [{"id": 2, "bid_result_id": 2}]},
+            )
+            return
+        if req.path.startswith("/api/v1/bids"):
+            _json_response(
+                req,
+                200,
+                {
+                    "bids": [
+                        {
+                            "id": 1,
+                            "bid_ntce_no": "R26BK01500001",
+                            "bid_ntce_ord": "000",
+                        }
+                    ]
+                },
+            )
+            return
+        if req.path.startswith("/api/"):
+            _json_response(req, 200, {"ok": True})
+            return
+        _text_response(req, 200, "<html><body>ok</body></html>")
+
+    server, base_url = _start_server(handler)
+    try:
+        monkeypatch.setenv("SYSTEM_CHECKLIST_SESSION_COOKIE", "test-session-cookie")
+        results = sc._run_items(http_items, base_url, root=sc.PROJECT_ROOT)
+        assert len(results) == len(http_items)
+        assert all(result.get("status") in {"pass", "fail", "undetermined"} for result in results)
+        assert all(
+            not str(result.get("reason", "")).startswith("항목 처리 예외") for result in results
+        )
+        assert len(seen_paths) >= len(http_items)
+        assert any("%EC%9A%A9%EC%97%AD" in path for path in seen_paths)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unexpected_item_exception_is_undetermined_and_record_written(monkeypatch, capsys):
+    from scripts import system_checklist as sc
+
+    def handler(req, method):
+        if req.path == "/api/v1/health":
+            _json_response(req, 200, {"status": "healthy"})
+            return
+        if req.path == "/api/v1/health/ready":
+            _json_response(
+                req,
+                200,
+                {
+                    "checks": {
+                        "mysql": {"ok": True},
+                        "redis": {"ok": True},
+                        "meilisearch": {"ok": True},
+                        "model_registry": {"ok": True},
+                        "chromadb": {"ok": True},
+                    }
+                },
+            )
+            return
+        if req.path == "/api/v1/health/served-version":
+            _json_response(req, 200, {"status": "ok", "models": [{"name": "servc"}]})
+            return
+        if req.path == "/api/v1/health/worker":
+            _json_response(
+                req,
+                200,
+                {
+                    "worker": {"alive": True},
+                    "queue": {"pending": 0},
+                    "schedules": {
+                        "nightly_schedule": {"success": True},
+                        "weekly_retrain": {"success": True},
+                        "drift_monitor": {"success": True},
+                        "result_coverage_monitor": {"success": True},
+                        "judge_daily": {"success": True},
+                    },
+                },
+            )
+            return
+        _json_response(req, 404, {"detail": "not found"})
+
+    real_http = sc._run_http_item
+
+    def flaky_http(item, ctx):
+        if item["id"] == "base-002":
+            raise RuntimeError("boom")
+        return real_http(item, ctx)
+
+    server, base_url = _start_server(handler)
+    created = []
+    try:
+        monkeypatch.setattr(sc, "_run_http_item", flaky_http)
+        code = sc.main(
+            [
+                "run",
+                "--stage",
+                "pre_merge",
+                "--files",
+                "src/app/api/v1/health.py",
+                "--base-url",
+                base_url,
+                "--json",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        created.append(Path(payload["record_path"]))
+        assert code == 3
+        bad = next(result for result in payload["results"] if result["id"] == "base-002")
+        assert bad["status"] == "undetermined"
+        assert "항목 처리 예외" in bad["reason"]
+        assert "RuntimeError" in bad["reason"]
+        others = [result for result in payload["results"] if result["id"] != "base-002"]
+        assert others
+        assert all(result["status"] == "pass" for result in others)
+        assert created[0].exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        for record in created:
+            if record.exists():
+                record.unlink()
+
+
+def test_post_deploy_runs_without_scope_arguments(tmp_path, capsys):
+    from scripts import system_checklist as sc
+
+    config = {
+        "items": [
+            {
+                "id": "post-001",
+                "area": "테스트",
+                "title": "배포 뒤 단독 점검",
+                "stages": ["post_deploy", "weekly"],
+                "paths": ["scripts/system_checklist.py"],
+                "needs": ["server"],
+                "kind": "http",
+                "method": "GET",
+                "url": "/ping",
+                "auth": False,
+                "accept_status": [200],
+                "timeout": 2,
+                "json_equals": {"ok": True},
+                "check": "가짜 서버 핑",
+                "criteria": "HTTP 200 과 ok true",
+                "slow": False,
+            }
+        ]
+    }
+    config_path = tmp_path / "checklist.yaml"
+    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    def handler(req, method):
+        _json_response(req, 200, {"ok": True})
+
+    server, base_url = _start_server(handler)
+    created = []
+    try:
+        code = sc.main(
+            [
+                "run",
+                "--stage",
+                "post_deploy",
+                "--config",
+                str(config_path),
+                "--base-url",
+                base_url,
+                "--json",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        created.append(Path(payload["record_path"]))
+        assert code == 0
+        assert [result["status"] for result in payload["results"]] == ["pass"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        for record in created:
+            if record.exists():
+                record.unlink()

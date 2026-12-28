@@ -28,6 +28,8 @@ items:
       - src/app/api/v1/health.py
       - src/app/main.py
       - src/app/core/config.py
+      - src/app/core/**/*.py
+      - src/app/api/v1/__init__.py
     needs: [server]
     kind: http
     method: GET
@@ -98,6 +100,11 @@ items:
       - src/app/api/v1/bids.py
       - src/app/schemas/bids.py
       - src/app/services/bid_queries.py
+      - src/app/services/api_collector.py
+      - src/app/services/collector_service.py
+      - src/app/services/home_*.py
+      - src/app/services/demand_institutions.py
+      - src/app/services/bid_preferences.py
     needs: [server, db]
     kind: http
     method: GET
@@ -176,6 +183,12 @@ items:
       - src/app/api/v1/bids.py
       - src/app/schemas/bids.py
       - src/app/services/bid_queries.py
+      - src/app/services/basis_amounts.py
+      - src/app/services/prearng_dminstt_link.py
+      - src/app/services/announcement_attachments.py
+      - src/app/services/attachments/**/*.py
+      - src/app/services/document_extraction/**/*.py
+      - src/app/api/v1/documents.py
     needs: [server, db]
     kind: http
     method: GET
@@ -195,6 +208,8 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/bids/detail.html
+      - src/app/services/report/**/*.py
+      - src/app/api/v1/reports.py
     needs: [server, db]
     kind: http
     method: GET
@@ -258,9 +273,7 @@ items:
     paths:
       - src/app/api/v1/predictions.py
       - src/app/schemas/predictions.py
-      - src/ml/predictor.py
-      - src/ml/features.py
-      - src/ml/prediction_api.py
+      - src/ml/**/*.py
       - src/app/services/prediction_applicability.py
     needs: [server, db]
     kind: http
@@ -361,6 +374,11 @@ items:
       - src/app/api/v1/bids.py
       - src/app/schemas/bids.py
       - src/app/services/bid_queries.py
+      - src/app/services/result_*.py
+      - src/app/services/negotiation_stats.py
+      - src/app/services/sajeong_rate_stats.py
+      - src/app/services/win_interval_stats.py
+      - src/app/services/result_coverage.py
     needs: [server, db]
     kind: http
     method: GET
@@ -399,6 +417,9 @@ items:
       - src/app/api/v1/bids.py
       - src/app/schemas/bids.py
       - src/app/services/bid_queries.py
+      - src/app/services/result_presenter.py
+      - src/app/services/result_method_rates.py
+      - src/app/services/negotiation_stats.py
     needs: [server, db]
     kind: http
     method: GET
@@ -437,6 +458,11 @@ items:
     paths:
       - src/app/api/v1/bids.py
       - src/app/services/dashboard.py
+      - src/app/services/home_*.py
+      - src/app/services/mysql_stats_freshness.py
+      - src/app/services/sajeong_rate_stats.py
+      - src/app/services/win_interval_stats.py
+      - src/app/services/negotiation_stats.py
     needs: [server, db]
     kind: http
     method: GET
@@ -474,6 +500,7 @@ items:
     paths:
       - src/app/api/v1/bids.py
       - src/app/services/compare_stats_snapshots.py
+      - src/app/services/ranking_snapshots.py
     needs: [server, db]
     kind: http
     method: GET
@@ -510,6 +537,8 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/chatbot/chat.html
+      - src/app/api/v1/chatbot*.py
+      - src/app/schemas/chat*.py
     needs: [server, db]
     kind: http
     method: GET
@@ -569,6 +598,17 @@ items:
       - scripts/measure_llm_quality.py
       - data/eval/llm_quality_fixture_v2.json
       - data/eval/llm_quality_evidence_manifest_v2.json
+      - src/rag/**/*.py
+      - src/app/services/planner*.py
+      - src/app/services/plan_executor.py
+      - src/app/services/conversation_state.py
+      - src/app/services/chat_concurrency.py
+      - src/app/services/action_catalog.py
+      - src/app/services/advisory_engine.py
+      - src/app/services/capability_registry.py
+      - src/app/services/metric_interpreter.py
+      - src/app/services/kb_*.py
+      - src/app/services/tools/**/*.py
     needs: [server, db]
     kind: manual
     check: "measure_llm_quality.py --fixture data/eval/llm_quality_fixture_v2.json --model-label <모델 라벨> --expected-model <OLLAMA_MODEL 값> --output <결과 JSON 경로> 를 실행한다."
@@ -582,8 +622,8 @@ items:
     stages: [pre_merge, post_deploy, weekly]
     paths:
       - src/app/api/v1/health.py
-      - src/tasks/worker.py
-      - src/tasks/scheduled_tasks.py
+      - src/tasks/**/*.py
+      - src/app/services/result_coverage.py
     needs: [server, worker]
     kind: http
     method: GET
@@ -603,6 +643,7 @@ items:
     paths:
       - src/tasks/scheduled_tasks.py
       - src/tasks/worker.py
+      - src/app/services/band_regime_*.py
     needs: [server, worker]
     kind: manual
     check: "health/worker 응답의 schedules.band_regime_daily 와 worker 로그를 BAND_REGIME_SCHEDULE_ENABLED 설정과 함께 확인한다."
@@ -616,6 +657,8 @@ items:
       - scripts/promote_model.py
       - src/ml/promotion.py
       - src/ml/model_registry.py
+      - src/ml/auto_promotion.py
+      - src/ml/validate_model.py
     needs: [none]
     kind: command
     command: ["uv", "run", "python", "scripts/promote_model.py", "status"]
@@ -630,7 +673,10 @@ items:
     paths:
       - scripts/retrain_servc_from_parquet.py
       - src/app/api/v1/automation.py
-      - src/ml/trainer.py
+      - src/ml/**/*.py
+      - src/app/services/automation_*.py
+      - src/tasks/automation_*.py
+      - src/tasks/retrain_task.py
     needs: [server, db, worker]
     kind: manual
     check: "uv run python scripts/retrain_servc_from_parquet.py 또는 POST /api/v1/automation/run/retrain 으로 재학습을 실행한다."
@@ -646,6 +692,9 @@ items:
       - src/app/services/evaluation_rules_core.py
       - src/app/services/evaluation_rules_local.py
       - src/app/services/evaluation_rules_institution.py
+      - src/app/services/evaluation_rules_history.py
+      - src/tasks/coverage_tasks.py
+      - src/tasks/core4_coverage_history.py
     needs: [db]
     kind: command
     command: ["uv", "run", "python", "scripts/report_rule_coverage.py", "--check"]
@@ -679,9 +728,7 @@ items:
     paths:
       - src/app/api/v1/evaluations.py
       - src/app/schemas/evaluations.py
-      - src/app/services/evaluation_rules.py
-      - src/app/services/evaluation_rules_core.py
-      - src/app/services/evaluation_scoring.py
+      - src/app/services/evaluation_*.py
     needs: [server]
     kind: http
     method: GET
@@ -701,11 +748,10 @@ items:
     paths:
       - src/app/api/v1/evaluations.py
       - src/app/schemas/evaluations.py
-      - src/app/services/evaluation_recommendation.py
-      - src/app/services/evaluation_scoring.py
-      - src/app/services/evaluation_unit_price.py
+      - src/app/services/evaluation_*.py
       - src/app/services/price_score_verification.py
-      - src/app/services/evaluation_min_price_qualification.py
+      - src/app/services/floor_miss_risk.py
+      - src/app/services/document_extraction/**/*.py
     needs: [server, db]
     kind: http
     method: POST
@@ -814,6 +860,8 @@ items:
       - src/app/api/v1/accounts.py
       - src/app/models/company_profiles.py
       - src/app/api/ui.py
+      - src/app/services/business/**/*.py
+      - src/app/services/bid_preferences.py
     needs: [server, db]
     kind: http
     method: GET
@@ -878,8 +926,8 @@ items:
     stages: [pre_merge, post_deploy, weekly]
     paths:
       - src/app/api/v1/copilot.py
-      - src/app/services/copilot/summary.py
-      - src/app/services/copilot/qualification.py
+      - src/app/services/copilot/**/*.py
+      - src/app/services/business/**/*.py
     needs: [server, db]
     kind: http
     method: GET
@@ -898,9 +946,11 @@ items:
     stages: [pre_merge, post_deploy, weekly]
     paths:
       - src/app/api/v1/copilot.py
-      - src/app/services/copilot/cards.py
-      - src/app/services/copilot/risk_scan.py
-      - src/app/services/copilot/market.py
+      - src/app/services/copilot/**/*.py
+      - src/app/services/attachments/**/*.py
+      - src/app/services/document_extraction/**/*.py
+      - src/app/services/announcement_attachments.py
+      - src/app/api/v1/documents.py
     needs: [server, db]
     kind: http
     method: GET
@@ -940,8 +990,7 @@ items:
     stages: [post_deploy, weekly]
     paths:
       - src/app/api/v1/copilot.py
-      - src/app/services/copilot/metrics.py
-      - src/app/services/copilot/preanalyze.py
+      - src/app/services/copilot/**/*.py
     needs: [server, db]
     kind: manual
     check: "POST /api/v1/copilot/chips 와 /events 는 Redis 지표를 바꾸므로 자동 점검에서 제외하고 수동으로만 호출한다."
@@ -955,6 +1004,7 @@ items:
     stages: [pre_merge, post_deploy, weekly]
     paths:
       - src/tasks/judge_daily_task.py
+      - src/tasks/judge_key_shadow.py
       - src/tasks/worker.py
       - src/tasks/scheduled_tasks.py
       - src/app/services/method_reclass_rules.py
@@ -1016,6 +1066,7 @@ items:
       - scripts/judge_verify.py
       - scripts/report_judge_freshness.py
       - docs/ops/judge_daily_loop.md
+      - src/tasks/judge_key_shadow.py
     needs: [db]
     kind: manual
     check: "기준표 시험 문항으로 judge_key_shadow_eval.py 와 judge_verify.py 를 실행해 판정 차이를 기록한다."
@@ -1162,6 +1213,7 @@ items:
       - Makefile
       - scripts/verify_migration.py
       - src/app/models/**
+      - migrations/**
     needs: [db]
     kind: command
     command: ["make", "migrate-verify"]
@@ -1193,6 +1245,7 @@ items:
       - Makefile
       - scripts/backup_recovery.py
       - src/ml/model_integrity.py
+      - src/app/services/restore_drill_freshness.py
     needs: [none]
     kind: command
     command: ["make", "backup-verify"]

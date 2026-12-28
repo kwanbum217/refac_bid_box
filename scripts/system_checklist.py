@@ -108,6 +108,8 @@ def _pattern_matches(path: str, pattern: str) -> bool:
         return False
     if fnmatch.fnmatchcase(rel, pat):
         return True
+    if "/**/" in pat and fnmatch.fnmatchcase(rel, pat.replace("/**/", "/")):
+        return True
     if pat.endswith("/"):
         return rel.startswith(pat)
     return pat.endswith("/**") and rel == pat[:-3]
@@ -414,7 +416,13 @@ def _http_request(
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    parsed = urllib.parse.urlsplit(url)
+    encoded_path = urllib.parse.quote(parsed.path, safe="/:@!$&'()*+,;=-._~%")
+    encoded_query = urllib.parse.quote(parsed.query, safe="=&?/:@!$'()*+,;%-._~")
+    encoded_url = urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, encoded_path, encoded_query, parsed.fragment)
+    )
+    request = urllib.request.Request(encoded_url, data=data, headers=headers, method=method)
     handler = urllib.request.HTTPRedirectHandler() if follow_redirects else _NoRedirect()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), handler)
     try:
@@ -891,25 +899,43 @@ def _run_manual_item(item: dict[str, Any]) -> dict[str, Any]:
     return _make_result(item, "manual", "사람 확인 필요", 0)
 
 
+def _run_one_item(item: dict[str, Any], ctx: _RunContext) -> dict[str, Any]:
+    started = time.perf_counter()
+    try:
+        kind = item.get("kind")
+        if kind == "manual":
+            return _run_manual_item(item)
+        if kind == "command":
+            return _run_command_item(item, ctx)
+        return _run_http_item(item, ctx)
+    except Exception as exc:
+        reason = f"항목 처리 예외: {type(exc).__name__}: {exc}"
+        if ctx.cookie:
+            reason = reason.replace(ctx.cookie, "[REDACTED]")
+        duration = int((time.perf_counter() - started) * 1000)
+        return _make_result(item, "undetermined", reason, duration)
+
+
 def _run_items(
     items: list[dict[str, Any]], base_url: str, root: Path = PROJECT_ROOT
 ) -> list[dict[str, Any]]:
     ctx = _RunContext(base_url, root)
-    ctx.prepare_bootstrap([item for item in items if item.get("kind") == "http"])
+    try:
+        ctx.prepare_bootstrap([item for item in items if item.get("kind") == "http"])
+    except Exception as exc:
+        ctx.bootstrap_error = f"표본 조회 예외: {type(exc).__name__}: {exc}"
     results_by_index: dict[int, dict[str, Any]] = {}
     http_indices = []
     for index, item in enumerate(items):
         kind = item.get("kind")
-        if kind == "manual":
-            results_by_index[index] = _run_manual_item(item)
-        elif kind == "command":
-            results_by_index[index] = _run_command_item(item, ctx)
-        else:
+        if kind == "http":
             http_indices.append(index)
+        else:
+            results_by_index[index] = _run_one_item(item, ctx)
     if http_indices:
         with ThreadPoolExecutor(max_workers=4) as pool:
             future_map = {
-                index: pool.submit(_run_http_item, items[index], ctx) for index in http_indices
+                index: pool.submit(_run_one_item, items[index], ctx) for index in http_indices
             }
             for index in http_indices:
                 results_by_index[index] = future_map[index].result()
@@ -1040,15 +1066,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"목록 오류: {exc}", file=sys.stderr)
         return 2
-    if not args.files and not args.base and not args.all:
-        print("입력 오류: --files, --base, --all 중 하나가 필요합니다.", file=sys.stderr)
-        return 2
     stage = args.stage
     files: list[str] = []
     unmapped: list[str] = []
-    if args.all:
+    if args.all or (not args.files and not args.base and stage in ("post_deploy", "weekly")):
         selected = _stage_items(items, stage)
     else:
+        if not args.files and not args.base:
+            print("입력 오류: --files, --base, --all 중 하나가 필요합니다.", file=sys.stderr)
+            return 2
         try:
             files = (
                 _normalize_cli_files(args.files)
