@@ -445,18 +445,19 @@ def _apply_generation(payload: dict[str, Any], token: str) -> dict[str, Any] | N
     기본 키로 한 번 읽으며, 조회 실패는 세션을 지우지 않고 503 으로 전파합니다.
     """
     user_id = payload.get("user_id")
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        return None
     if SESSION_GENERATION_FIELD in payload:
         stored = payload[SESSION_GENERATION_FIELD]
         if isinstance(stored, bool) or not isinstance(stored, int) or stored < 0:
             return None
     else:
         stored = 0
-    if isinstance(user_id, int) and not isinstance(user_id, bool):
-        # 세대는 요청마다 DB 에서 한 번 읽어 판단하므로 로그아웃 커밋 전에 세대를 읽은 요청 한 건은 허용되고 다음 요청부터 막힌다.
-        current = session_store.current_generation_strict(user_id)
-        if stored < current:
-            session_store.destroy(token)
-            return None
+    # 세대는 요청마다 DB 에서 한 번 읽어 판단하므로 로그아웃 커밋 전에 세대를 읽은 요청 한 건은 허용되고 다음 요청부터 막힌다.
+    current = session_store.current_generation_strict(user_id)
+    if stored < current:
+        session_store.destroy(token)
+        return None
     return {
         key: value
         for key, value in payload.items()
@@ -479,10 +480,8 @@ def invalidate_all_sessions(user_id: int) -> int:
     return session_store.bump_generation(int(user_id))
 
 
-RATE_LIMIT_IP_PREFIX = "auth:login:attempt:ip:"
-RATE_LIMIT_ACCOUNT_PREFIX = "auth:login:attempt:account:"
-RATE_LIMIT_IP_SEQUENCE_PREFIX = "auth:login:attempt:sequence:ip:"
-RATE_LIMIT_ACCOUNT_SEQUENCE_PREFIX = "auth:login:attempt:sequence:account:"
+RATE_LIMIT_IP_PREFIX = "auth:login:attempts:ip:"
+RATE_LIMIT_ACCOUNT_PREFIX = "auth:login:attempts:account:"
 RATE_LIMIT_EXCEEDED_DETAIL = "너무 많은 로그인 시도가 발생했습니다. 잠시 후 다시 시도해 주십시오."
 ANONYMOUS_API_RATE_LIMIT_PREFIX = "api:ratelimit:anonymous:"
 ANONYMOUS_API_RATE_LIMIT_EXCEEDED_DETAIL = "요청이 너무 많습니다. 잠시 후 다시 시도해 주십시오."
@@ -530,79 +529,51 @@ end
 return result
 """
 
-# 로그인 시도마다 고유 번호를 만들어 IP·계정 축의 정렬 집합에 넣습니다.
-# KEYS 는 축마다 [정렬 집합 키, 순번 키] 쌍이고 ARGV 는 [시도 번호, 윈도우, 축별 한도...] 입니다.
-# 반환은 허용 시 {1, 축별 순번...}, 차단 시 {0, 막은 축 인덱스, 현재 개수} 입니다.
+# 로그인 시도마다 고유 번호를 만들어 IP·계정 축의 시도 집합에 넣습니다.
+# KEYS 는 축마다 시도 번호 집합 키 하나이고 ARGV 는 [시도 번호, 윈도우, 축별 한도...] 입니다.
+# 반환은 허용 시 {1}, 차단 시 {0, 막은 축 인덱스, 현재 개수} 입니다.
 _LOGIN_CHECK_SCRIPT = """
 local attempt_id = ARGV[1]
 local window = tonumber(ARGV[2])
-local axes = #KEYS / 2
+local axes = #KEYS
 for i = 1, axes do
-  local zkey = KEYS[(i - 1) * 2 + 1]
-  local limit = tonumber(ARGV[i + 2])
-  local count = redis.call('ZCARD', zkey)
-  if count >= limit then
+  local count = redis.call('SCARD', KEYS[i])
+  if count >= tonumber(ARGV[i + 2]) then
     return {0, i, count}
   end
 end
-local result = {1}
 for i = 1, axes do
-  local zkey = KEYS[(i - 1) * 2 + 1]
-  local seqkey = KEYS[(i - 1) * 2 + 2]
-  local count = redis.call('ZCARD', zkey)
-  local score = redis.call('INCR', seqkey)
-  redis.call('ZADD', zkey, score, attempt_id)
-  if count == 0 or redis.call('TTL', zkey) < 0 then
-    redis.call('EXPIRE', zkey, window)
-    redis.call('EXPIRE', seqkey, window)
-  else
-    local z_ttl = redis.call('TTL', zkey)
-    local seq_ttl = redis.call('TTL', seqkey)
-    if seq_ttl < 0 or (z_ttl >= 0 and seq_ttl < z_ttl) then
-      redis.call('EXPIRE', seqkey, z_ttl)
-    end
+  local key = KEYS[i]
+  local count = redis.call('SCARD', key)
+  redis.call('SADD', key, attempt_id)
+  if count == 0 or redis.call('TTL', key) < 0 then
+    redis.call('EXPIRE', key, window)
   end
-  table.insert(result, score)
 end
-return result
+return {1}
 """
 
-# 실패 처리는 자기 번호가 정렬 집합에 없으면 새 순번으로 다시 넣고 만료를 연장합니다.
-# KEYS 는 축마다 [정렬 집합 키, 순번 키] 쌍이고 ARGV 는 [시도 번호, 윈도우] 입니다.
+# 실패 처리는 자기 번호가 시도 집합에 없으면 다시 넣고 만료를 연장합니다.
+# KEYS 는 축별 시도 번호 집합 키이고 ARGV 는 [시도 번호, 윈도우] 입니다.
 _LOGIN_FAILURE_SCRIPT = """
 local attempt_id = ARGV[1]
 local window = tonumber(ARGV[2])
-for i = 1, #KEYS, 2 do
-  local zkey = KEYS[i]
-  local seqkey = KEYS[i + 1]
-  if redis.call('ZSCORE', zkey, attempt_id) then
-    redis.call('EXPIRE', zkey, window)
-    redis.call('EXPIRE', seqkey, window)
-  else
-    local score = redis.call('INCR', seqkey)
-    redis.call('ZADD', zkey, score, attempt_id)
-    redis.call('EXPIRE', zkey, window)
-    redis.call('EXPIRE', seqkey, window)
+for i = 1, #KEYS do
+  local key = KEYS[i]
+  if redis.call('SISMEMBER', key, attempt_id) == 0 then
+    redis.call('SADD', key, attempt_id)
   end
+  redis.call('EXPIRE', key, window)
 end
 return 1
 """
 
-# 성공 처리는 IP 축에서 자기 번호만 빼고, 계정 축에서는 같은 세대의 자기 순번 이하를 뺍니다.
-# KEYS 는 축 순서의 정렬 집합 키, ARGV 는 [시도 번호, 계정 축 인덱스, 계정 순번] 입니다.
+# 성공 처리는 IP·계정 양쪽에서 자기 시도 번호 하나만 뺍니다.
+# KEYS 는 축별 시도 번호 집합 키이고 ARGV 는 [시도 번호] 입니다.
 _LOGIN_SUCCESS_SCRIPT = """
 local attempt_id = ARGV[1]
-local account_index = tonumber(ARGV[2])
-local account_score = tonumber(ARGV[3])
 for i = 1, #KEYS do
-  local zkey = KEYS[i]
-  if i == account_index and account_score >= 0 then
-    if redis.call('ZSCORE', zkey, attempt_id) then
-      redis.call('ZREMRANGEBYSCORE', zkey, '-inf', account_score)
-    end
-  else
-    redis.call('ZREM', zkey, attempt_id)
-  end
+  redis.call('SREM', KEYS[i], attempt_id)
 end
 return 1
 """
@@ -610,11 +581,9 @@ return 1
 
 @dataclass(frozen=True)
 class LoginAttemptReservation:
-    """로그인 시도 슬롯의 고유 번호와 축별 순번입니다."""
+    """로그인 시도 슬롯의 고유 번호입니다."""
 
     attempt_id: str
-    ip_score: int | None = None
-    account_score: int | None = None
 
 
 def _acquire_quota(
@@ -666,12 +635,6 @@ class LoginRateLimiter:
     def _account_key(self, username: str) -> str:
         return f"{RATE_LIMIT_ACCOUNT_PREFIX}{username.strip().lower()}"
 
-    def _ip_sequence_key(self, ip: str) -> str:
-        return f"{RATE_LIMIT_IP_SEQUENCE_PREFIX}{ip}"
-
-    def _account_sequence_key(self, username: str) -> str:
-        return f"{RATE_LIMIT_ACCOUNT_SEQUENCE_PREFIX}{username.strip().lower()}"
-
     def _client_or_503(self) -> Any:
         client = self._conn.client()
         if client is None:
@@ -697,30 +660,21 @@ class LoginRateLimiter:
     def check_rate_limit(
         self, ip: str | None, username: str | None
     ) -> LoginAttemptReservation | None:
-        """IP 와 계정 정렬 집합을 한 번의 Lua 로 검사하고 자기 시도 슬롯을 넣습니다.
+        """IP 와 계정 시도 집합을 한 번의 Lua 로 검사하고 자기 시도 번호를 넣습니다.
 
-        이 슬롯이 곧 실패 기록입니다. 반환값은 성공·실패 처리에서 쓸 예약 정보이며
+        이 번호가 곧 실패 기록입니다. 반환값은 성공·실패 처리에서 쓸 예약 정보이며
         두 축이 모두 비면 None 입니다. 초과 시 429, Redis 미가용·오류 시 503 입니다.
         """
         client = self._client_or_503()
-        axes: list[tuple[str, str, str, str, int]] = []
+        axes: list[tuple[str, str, str, int]] = []
         if ip:
-            axes.append(
-                (
-                    "ip",
-                    ip,
-                    self._ip_key(ip),
-                    self._ip_sequence_key(ip),
-                    self.ip_max_attempts,
-                )
-            )
+            axes.append(("ip", ip, self._ip_key(ip), self.ip_max_attempts))
         if username:
             axes.append(
                 (
                     "account",
                     username,
                     self._account_key(username),
-                    self._account_sequence_key(username),
                     self.account_max_attempts,
                 )
             )
@@ -728,10 +682,8 @@ class LoginRateLimiter:
             return None
 
         attempt_id = secrets.token_hex(16)
-        keys: list[str] = []
-        for _kind, _ident, zkey, seqkey, _limit in axes:
-            keys.extend([zkey, seqkey])
-        args = [attempt_id, str(self.lockout_seconds)] + [str(limit) for *_, limit in axes]
+        keys = [axis[2] for axis in axes]
+        args = [attempt_id, str(self.lockout_seconds)] + [str(axis[3]) for axis in axes]
         result = self._eval_or_503(client, _LOGIN_CHECK_SCRIPT, keys, *args)
         if not isinstance(result, (list, tuple)) or not result:
             raise HTTPException(status_code=503, detail=AUTH_SERVICE_UNAVAILABLE_DETAIL)
@@ -749,32 +701,17 @@ class LoginRateLimiter:
                 status_code=429,
                 detail=RATE_LIMIT_EXCEEDED_DETAIL,
             )
-        if int(result[0]) != 1 or len(result) != len(axes) + 1:
+        if int(result[0]) != 1 or len(result) != 1:
             raise HTTPException(status_code=503, detail=AUTH_SERVICE_UNAVAILABLE_DETAIL)
-        ip_score: int | None = None
-        account_score: int | None = None
-        for index, axis in enumerate(axes):
-            score = int(result[index + 1])
-            if axis[0] == "ip":
-                ip_score = score
-            else:
-                account_score = score
-        return LoginAttemptReservation(
-            attempt_id=attempt_id,
-            ip_score=ip_score,
-            account_score=account_score,
-        )
+        return LoginAttemptReservation(attempt_id=attempt_id)
 
-    def _axis_keys(self, ip: str | None, username: str | None) -> tuple[list[str], list[str]]:
+    def _axis_keys(self, ip: str | None, username: str | None) -> list[str]:
         keys: list[str] = []
-        labels: list[str] = []
         if ip:
-            keys.extend([self._ip_key(ip), self._ip_sequence_key(ip)])
-            labels.append("ip")
+            keys.append(self._ip_key(ip))
         if username:
-            keys.extend([self._account_key(username), self._account_sequence_key(username)])
-            labels.append("account")
-        return keys, labels
+            keys.append(self._account_key(username))
+        return keys
 
     def record_failure(
         self,
@@ -784,7 +721,7 @@ class LoginRateLimiter:
     ) -> None:
         """로그인 실패 시 만료를 연장하고, 자기 번호가 사라졌으면 다시 넣습니다."""
         client = self._client_or_503()
-        keys, _labels = self._axis_keys(ip, username)
+        keys = self._axis_keys(ip, username)
         if not keys:
             return
         attempt_id = reservation.attempt_id if reservation else secrets.token_hex(16)
@@ -800,31 +737,15 @@ class LoginRateLimiter:
         self,
         ip: str | None,
         username: str | None,
-        account_reservation: LoginAttemptReservation | None = None,
+        reservation: LoginAttemptReservation | None = None,
     ) -> None:
-        """로그인 성공 시 IP 는 자기 번호만, 계정은 자기 순번 이하의 실패만 뺍니다."""
+        """로그인 성공 시 IP·계정 양쪽에서 자기 시도 번호 하나만 뺍니다."""
         client = self._client_or_503()
-        zkeys: list[str] = []
-        account_index = 0
-        if ip:
-            zkeys.append(self._ip_key(ip))
-        if username:
-            zkeys.append(self._account_key(username))
-            account_index = len(zkeys)
-        if not zkeys:
+        keys = self._axis_keys(ip, username)
+        if not keys:
             return
-        attempt_id = account_reservation.attempt_id if account_reservation else ""
-        account_score = -1
-        if account_reservation is not None and account_reservation.account_score is not None:
-            account_score = int(account_reservation.account_score)
-        self._eval_or_503(
-            client,
-            _LOGIN_SUCCESS_SCRIPT,
-            zkeys,
-            attempt_id,
-            account_index,
-            account_score,
-        )
+        attempt_id = reservation.attempt_id if reservation else ""
+        self._eval_or_503(client, _LOGIN_SUCCESS_SCRIPT, keys, attempt_id)
 
 
 login_rate_limiter = LoginRateLimiter()

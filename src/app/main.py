@@ -1,10 +1,12 @@
 import asyncio
+import inspect
 import logging
 import sys
 import time
+import types
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import TypedDict
+from typing import Annotated, Any, TypedDict, Union, get_args, get_origin
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -12,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.responses import Response
 from starlette.types import Scope
 
@@ -44,6 +47,98 @@ logger = logging.getLogger(__name__)
 
 STATIC_IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 STATIC_REVALIDATE_CACHE = "no-cache"
+
+_VALIDATION_LOC_REDACTED = "<key>"
+_VALIDATION_LOC_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
+
+
+def _collect_annotation_names(annotation: Any, names: set[str], seen_models: set[int]) -> None:
+    if annotation is None:
+        return
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Annotated:
+        if args:
+            _collect_annotation_names(args[0], names, seen_models)
+        return
+    if origin is Union or origin is types.UnionType:
+        for arg in args:
+            _collect_annotation_names(arg, names, seen_models)
+        return
+    if origin is not None:
+        for arg in args:
+            _collect_annotation_names(arg, names, seen_models)
+        return
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if id(annotation) in seen_models:
+            return
+        seen_models.add(id(annotation))
+        for field_name, field in annotation.model_fields.items():
+            names.add(field_name)
+            alias = getattr(field, "alias", None)
+            if isinstance(alias, str):
+                names.add(alias)
+            _collect_annotation_names(getattr(field, "annotation", None), names, seen_models)
+
+
+def _collect_model_field_names(field: Any, names: set[str], seen_models: set[int]) -> None:
+    for attr in ("name", "alias"):
+        value = getattr(field, attr, None)
+        if isinstance(value, str):
+            names.add(value)
+    field_info = getattr(field, "field_info", None)
+    annotation = getattr(field_info, "annotation", None) if field_info is not None else None
+    if annotation is None:
+        annotation = getattr(field, "annotation", None)
+    _collect_annotation_names(annotation, names, seen_models)
+
+
+def _collect_dependant_names(
+    dependant: Any, names: set[str], seen: set[int], seen_models: set[int]
+) -> None:
+    if dependant is None or id(dependant) in seen:
+        return
+    seen.add(id(dependant))
+    for attr in ("path_params", "query_params", "header_params", "cookie_params", "body_params"):
+        for field in getattr(dependant, attr, None) or []:
+            _collect_model_field_names(field, names, seen_models)
+    for dependency in getattr(dependant, "dependencies", None) or []:
+        _collect_dependant_names(
+            getattr(dependency, "dependant", dependency), names, seen, seen_models
+        )
+
+
+def _declared_loc_names(request: Request) -> set[str]:
+    names = set(_VALIDATION_LOC_SOURCES)
+    seen_models: set[int] = set()
+    dependant = getattr(request.scope.get("route"), "dependant", None)
+    if dependant is not None:
+        _collect_dependant_names(dependant, names, set(), seen_models)
+        return names
+    endpoint = request.scope.get("endpoint")
+    if endpoint is not None:
+        for name, parameter in inspect.signature(endpoint).parameters.items():
+            names.add(name)
+            _collect_annotation_names(parameter.annotation, names, seen_models)
+    return names
+
+
+def _sanitize_validation_error(error: Any, declared: set[str]) -> dict[str, Any]:
+    raw_loc = list(error.get("loc", []))
+    blocked = {
+        segment for segment in raw_loc if isinstance(segment, str) and segment not in declared
+    }
+    loc = [
+        segment
+        if (isinstance(segment, int) and not isinstance(segment, bool))
+        or (isinstance(segment, str) and segment in declared)
+        else _VALIDATION_LOC_REDACTED
+        for segment in raw_loc
+    ]
+    msg = str(error.get("msg") or "")
+    for name in sorted(blocked, key=len, reverse=True):
+        msg = msg.replace(name, _VALIDATION_LOC_REDACTED)
+    return {"type": error.get("type"), "loc": loc, "msg": msg}
 
 
 class VersionedStaticFiles(StaticFiles):
@@ -491,15 +586,9 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     async def sanitized_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        """422 응답에서 입력 원문(input)과 컨텍스트(ctx)를 제거합니다."""
-        detail = [
-            {
-                "type": error.get("type"),
-                "loc": list(error.get("loc", [])),
-                "msg": error.get("msg"),
-            }
-            for error in exc.errors()
-        ]
+        """422 응답에서 입력 원문(input)·컨텍스트(ctx)·요청이 만든 이름을 제거합니다."""
+        declared = _declared_loc_names(request)
+        detail = [_sanitize_validation_error(error, declared) for error in exc.errors()]
         logger.warning(
             "요청 검증 실패: path=%s errors=%s",
             request.url.path,

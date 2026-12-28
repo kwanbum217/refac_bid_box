@@ -534,7 +534,7 @@ def test_concurrent_login_attempts_cannot_exceed_failure_limit(
 
     assert errors == []
     assert len(passed) == 3
-    assert fake.zcard(security.RATE_LIMIT_IP_PREFIX + "198.51.100.7") == 3
+    assert fake.scard(security.RATE_LIMIT_IP_PREFIX + "198.51.100.7") == 3
 
 
 def test_login_check_counts_attempt_and_failure_only_extends_lockout(
@@ -549,15 +549,17 @@ def test_login_check_counts_attempt_and_failure_only_extends_lockout(
 
     reservation = limiter.check_rate_limit("198.51.100.11", "attempt-user")
     assert getattr(reservation, "attempt_id", None) is not None
-    assert fake.zcard(ip_key) == 1
-    assert fake.zcard(account_key) == 1
+    assert fake.scard(ip_key) == 1
+    assert fake.scard(account_key) == 1
+    assert fake.sismember(ip_key, reservation.attempt_id) == 1
+    assert fake.sismember(account_key, reservation.attempt_id) == 1
     assert not hasattr(limiter, "_reservations")
     assert not hasattr(security, "_RATE_LIMIT_PENDING_LOCK")
     deadline = fake.deadlines[ip_key]
     clock.now += 10
     limiter.record_failure("198.51.100.11", "attempt-user", reservation)
-    assert fake.zcard(ip_key) == 1
-    assert fake.zcard(account_key) == 1
+    assert fake.scard(ip_key) == 1
+    assert fake.scard(account_key) == 1
     assert fake.deadlines[ip_key] == deadline + 10
 
 
@@ -572,10 +574,6 @@ def test_login_success_subtracts_reservation_leaving_later_failures(
     username = "reservation-user"
     ip_key = security.RATE_LIMIT_IP_PREFIX + ip
     account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
-    import inspect
-
-    assert "account_reservation" in inspect.signature(limiter.record_success).parameters
-
     first = limiter.check_rate_limit(ip, username)
     assert getattr(first, "attempt_id", None) is not None
     limiter.record_failure(ip, username, first)
@@ -584,12 +582,15 @@ def test_login_success_subtracts_reservation_leaving_later_failures(
     limiter.record_failure(ip, username, second)
 
     reservation = limiter.check_rate_limit(ip, username)
-    assert getattr(reservation, "account_score", None) == 3
     assert getattr(reservation, "attempt_id", None)
-    limiter.check_rate_limit(ip, username)  # 다른 요청이 뒤에 끼어든 실패
+    later_failure = limiter.check_rate_limit(ip, username)  # 다른 요청이 뒤에 끼어든 실패
     limiter.record_success(ip, username, reservation)
-    assert fake.zcard(account_key) == 1
-    assert fake.zcard(ip_key) == 3
+    assert reservation.attempt_id not in fake.sets[account_key]
+    assert reservation.attempt_id not in fake.sets[ip_key]
+    assert fake.scard(account_key) == 3
+    assert fake.scard(ip_key) == 3
+    assert later_failure.attempt_id in fake.sets[account_key]
+    assert later_failure.attempt_id in fake.sets[ip_key]
 
 
 def test_login_overlapping_successes_keep_later_failure(
@@ -615,12 +616,12 @@ def test_login_overlapping_successes_keep_later_failure(
     limiter.record_success(ip, username, second)
     limiter.record_success(ip, username, first)
 
-    assert ip_key.startswith("auth:login:attempt:ip:")
-    assert account_key.startswith("auth:login:attempt:account:")
-    assert fake.zcard(ip_key) == 1
-    assert fake.zcard(account_key) == 1
-    assert fake.zscore(ip_key, later_failure.attempt_id) is not None
-    assert fake.zscore(account_key, later_failure.attempt_id) is not None
+    assert ip_key.startswith("auth:login:attempts:ip:")
+    assert account_key.startswith("auth:login:attempts:account:")
+    assert fake.scard(ip_key) == 1
+    assert fake.scard(account_key) == 1
+    assert fake.sismember(ip_key, later_failure.attempt_id) == 1
+    assert fake.sismember(account_key, later_failure.attempt_id) == 1
 
 
 def test_login_expiry_boundary_keeps_new_epoch_failures_after_stale_success(
@@ -638,7 +639,7 @@ def test_login_expiry_boundary_keeps_new_epoch_failures_after_stale_success(
     account_key = limiter._account_key(username)
 
     stale = limiter.check_rate_limit(ip, username)
-    assert getattr(stale, "account_score", None) == 1
+    assert getattr(stale, "attempt_id", None) is not None
     clock.now += 301
     first = limiter.check_rate_limit(ip, username)
     assert getattr(first, "attempt_id", None) is not None
@@ -646,15 +647,16 @@ def test_login_expiry_boundary_keeps_new_epoch_failures_after_stale_success(
     second = limiter.check_rate_limit(ip, username)
     assert getattr(second, "attempt_id", None) is not None
     limiter.record_failure(ip, username, second)
-    assert getattr(first, "account_score", None) == 1
-    assert getattr(second, "account_score", None) == 2
 
     limiter.record_success(ip, username, stale)
-    assert fake.zcard(ip_key) == 2
-    assert fake.zcard(account_key) == 2
-    assert fake.zscore(ip_key, first.attempt_id) is not None
-    assert fake.zscore(account_key, second.attempt_id) is not None
-    touched = set(fake.store) | set(fake.zsets)
+    assert fake.scard(ip_key) == 2
+    assert fake.scard(account_key) == 2
+    assert fake.sismember(ip_key, first.attempt_id) == 1
+    assert fake.sismember(ip_key, second.attempt_id) == 1
+    assert fake.sismember(account_key, first.attempt_id) == 1
+    assert fake.sismember(account_key, second.attempt_id) == 1
+    assert fake.sismember(ip_key, stale.attempt_id) == 0
+    touched = set(fake.store) | set(fake.zsets) | set(fake.sets)
     assert touched
     assert all(fake.ttl(key) > 0 for key in touched)
     assert all(key in fake.deadlines for key in touched)
@@ -698,8 +700,8 @@ def test_login_concurrent_40_requests_preserve_limit_exactly(
 
     assert errors == []
     assert len(allowed) == 7
-    assert fake.zcard(limiter._ip_key(ip)) == 7
-    touched = set(fake.store) | set(fake.zsets)
+    assert fake.scard(limiter._ip_key(ip)) == 7
+    touched = set(fake.store) | set(fake.zsets) | set(fake.sets)
     assert all(fake.ttl(key) > 0 for key in touched)
 
 
@@ -726,7 +728,7 @@ def test_login_limiter_write_failure_returns_503():
     assert status_code == 503
 
 
-def test_login_failure_extends_lockout_and_success_clears_account(
+def test_login_failure_extends_lockout_and_success_removes_only_own_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 5)
@@ -752,11 +754,160 @@ def test_login_failure_extends_lockout_and_success_clears_account(
 
     import inspect
 
-    assert "account_reservation" in inspect.signature(limiter.record_success).parameters
+    assert "account_reservation" not in inspect.signature(limiter.record_success).parameters
     reservation = limiter.check_rate_limit(ip, username)
     limiter.record_success(ip, username, reservation)
-    assert fake.zcard(account_key) == 0
-    assert fake.zcard(ip_key) == 2
+    assert reservation.attempt_id not in fake.sets[account_key]
+    assert reservation.attempt_id not in fake.sets[ip_key]
+    assert fake.scard(account_key) == 2
+    assert fake.scard(ip_key) == 2
+    assert first.attempt_id in fake.sets[account_key]
+    assert second.attempt_id in fake.sets[account_key]
+
+
+def test_login_failure_extends_lockout_and_success_clears_account(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """이전 이름 호환용이며 새 동작 시험을 그대로 호출한다."""
+    test_login_failure_extends_lockout_and_success_removes_only_own_attempt(monkeypatch)
+
+
+def test_login_account_limit_allows_one_attempt_after_only_e_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 100)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 5)
+    fake = InMemoryRedis()
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.30"
+    username = "five-attempt-user"
+    account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
+
+    reservations = [limiter.check_rate_limit(ip, username) for _ in range(5)]
+    limiter.record_success(ip, username, reservations[-1])
+    assert fake.scard(account_key) == 4
+
+    first_new = limiter.check_rate_limit(ip, username)
+    assert getattr(first_new, "attempt_id", None) is not None
+    assert fake.scard(account_key) == 5
+    with pytest.raises(HTTPException) as exc_info:
+        limiter.check_rate_limit(ip, username)
+    assert exc_info.value.status_code == 429
+
+
+def test_login_expired_reservations_reenter_on_failure_as_two_entries(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 100)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 100)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_LOCKOUT_SECONDS", 300)
+    clock = _Clock()
+    fake = InMemoryRedis(now_fn=lambda: clock.now)
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.31"
+    username = "expired-pair-user"
+    ip_key = security.RATE_LIMIT_IP_PREFIX + ip
+    account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
+
+    first = limiter.check_rate_limit(ip, username)
+    second = limiter.check_rate_limit(ip, username)
+    clock.now += 301
+    assert fake.scard(ip_key) == 0
+    assert fake.scard(account_key) == 0
+
+    limiter.record_failure(ip, username, first)
+    limiter.record_failure(ip, username, second)
+    assert fake.scard(ip_key) == 2
+    assert fake.scard(account_key) == 2
+    assert fake.sismember(ip_key, first.attempt_id) == 1
+    assert fake.sismember(ip_key, second.attempt_id) == 1
+    assert fake.ttl(ip_key) > 0
+    assert fake.ttl(account_key) > 0
+
+
+def test_login_repeated_successes_never_lock_out(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 5)
+    monkeypatch.setattr(security.settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 3)
+    fake = InMemoryRedis()
+    limiter = security.LoginRateLimiter(connection=StubRedisConnection(fake))
+    ip = "198.51.100.32"
+    username = "repeated-login-user"
+    ip_key = security.RATE_LIMIT_IP_PREFIX + ip
+    account_key = security.RATE_LIMIT_ACCOUNT_PREFIX + username
+
+    for _ in range(10):
+        reservation = limiter.check_rate_limit(ip, username)
+        assert getattr(reservation, "attempt_id", None) is not None
+        limiter.record_success(ip, username, reservation)
+        assert fake.scard(ip_key) == 0
+        assert fake.scard(account_key) == 0
+
+
+def test_login_lua_script_constants_are_stable():
+    assert (
+        security._LOGIN_CHECK_SCRIPT
+        == """
+local attempt_id = ARGV[1]
+local window = tonumber(ARGV[2])
+local axes = #KEYS
+for i = 1, axes do
+  local count = redis.call('SCARD', KEYS[i])
+  if count >= tonumber(ARGV[i + 2]) then
+    return {0, i, count}
+  end
+end
+for i = 1, axes do
+  local key = KEYS[i]
+  local count = redis.call('SCARD', key)
+  redis.call('SADD', key, attempt_id)
+  if count == 0 or redis.call('TTL', key) < 0 then
+    redis.call('EXPIRE', key, window)
+  end
+end
+return {1}
+"""
+    )
+    assert (
+        security._LOGIN_FAILURE_SCRIPT
+        == """
+local attempt_id = ARGV[1]
+local window = tonumber(ARGV[2])
+for i = 1, #KEYS do
+  local key = KEYS[i]
+  if redis.call('SISMEMBER', key, attempt_id) == 0 then
+    redis.call('SADD', key, attempt_id)
+  end
+  redis.call('EXPIRE', key, window)
+end
+return 1
+"""
+    )
+    assert (
+        security._LOGIN_SUCCESS_SCRIPT
+        == """
+local attempt_id = ARGV[1]
+for i = 1, #KEYS do
+  redis.call('SREM', KEYS[i], attempt_id)
+end
+return 1
+"""
+    )
+
+
+def test_inmemory_redis_matches_login_scripts_by_constant_equality():
+    fake = InMemoryRedis()
+    with pytest.raises(NotImplementedError):
+        fake.eval(
+            security._LOGIN_CHECK_SCRIPT + "\n-- ZCARD ZADD ZSCORE ZREMRANGEBYSCORE",
+            1,
+            "lookalike-key",
+            "attempt",
+            300,
+            5,
+        )
+    assert fake.eval(security._LOGIN_CHECK_SCRIPT, 1, "exact-key", "attempt", 300, 5) == [1]
 
 
 # --------------------------------------------------------------------------- #
@@ -1124,6 +1275,48 @@ def test_422_response_drops_input_and_ctx_and_preserves_shape(
         assert "ctx" not in item
     assert secret not in response.text
     assert secret not in caplog.text
+
+
+def test_422_response_sanitizes_request_dict_keys_and_extra_field_names(
+    client, caplog: pytest.LogCaptureFixture
+):
+    payload = _signup_payload(
+        username="validation-dict-key",
+        email="dict-key@example.com",
+        qualification={"reputation_items": {"SECRET_CODE_LEAK": "not-a-number"}},
+    )
+    with caplog.at_level("WARNING"):
+        response = client.post("/api/v1/accounts/signup", json=payload)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    locs = [item["loc"] for item in detail]
+    assert any(loc[:3] == ["body", "qualification", "reputation_items"] for loc in locs)
+    assert "SECRET_CODE_LEAK" not in response.text
+    assert "SECRET_CODE_LEAK" not in caplog.text
+    assert "dict[str,float]" not in response.text
+    assert "dict[str,float]" not in caplog.text
+    assert "<key>" in response.text
+
+
+def test_422_response_keeps_declared_field_locations_and_hides_extra_fields(
+    client, caplog: pytest.LogCaptureFixture
+):
+    payload = _signup_payload(
+        username="validation-extra-field",
+        email="not-an-email",
+        SECRET_EXTRA_FIELD="x",
+        company={"email": "also-not-an-email", "SECRET_COMPANY_FIELD": "y"},
+    )
+    with caplog.at_level("WARNING"):
+        response = client.post("/api/v1/accounts/signup", json=payload)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    locs = [item["loc"] for item in detail]
+    assert ["body", "email"] in locs
+    assert ["body", "company", "email"] in locs
+    for name in ("SECRET_EXTRA_FIELD", "SECRET_COMPANY_FIELD"):
+        assert name not in response.text
+        assert name not in caplog.text
 
 
 # --------------------------------------------------------------------------- #
@@ -1521,6 +1714,29 @@ def test_unknown_generation_rejects_session_without_deleting_it(
     assert read_session(token) is None
     assert key not in fake.store
     assert not _has_generation_cache_key(fake)
+
+
+@pytest.mark.parametrize("bad_user_id", ["1", True, False, None, 0, -5])
+def test_invalid_user_id_session_is_rejected_without_generation_dependency(
+    bad_user_id: Any,
+    isolated_db,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fake = InMemoryRedis()
+    _isolated_session_store(monkeypatch, fake)
+    suffix = hashlib.sha256(repr(bad_user_id).encode()).hexdigest()[:8]
+    user = _create_user_row(isolated_db, f"invalid-user-id-{suffix}")
+    token = f"invalid-user-id-token-{suffix}"
+    session_store.create(
+        token,
+        {
+            "user_id": bad_user_id,
+            "username": user.username,
+            "generation": 0,
+        },
+        SESSION_TTL_SECONDS,
+    )
+    assert read_session(token) is None
 
 
 def test_unparseable_cached_generation_reads_database_canonical(

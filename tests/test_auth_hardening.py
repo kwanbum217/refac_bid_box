@@ -169,10 +169,10 @@ def test_login_rate_limit_account_axis(client, isolated_db, mock_redis_for_rate_
     assert "너무 많은 로그인 시도가 발생했습니다" in res4.json()["detail"]
 
 
-def test_login_rate_limit_resets_on_success(
+def test_login_rate_limit_success_removes_only_own_attempt_not_failures(
     client, isolated_db, mock_redis_for_rate_limit, monkeypatch
 ):
-    """로그인 성공 시 계정의 실패 카운터가 리셋된다."""
+    """로그인 성공 시 자기 시도만 빼고 이전 실패는 잠금 시간까지 남는다."""
     monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_IP_MAX_ATTEMPTS", 10)
     monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_ACCOUNT_MAX_ATTEMPTS", 3)
     _create_user(isolated_db, username="success_user")
@@ -185,20 +185,24 @@ def test_login_rate_limit_resets_on_success(
         )
         assert res.status_code == 401
 
-    # 1회 성공 -> 카운터 리셋
+    # 1회 성공 -> 자기 시도 번호만 빠지고 이전 실패 2건은 남는다
     res_ok = client.post(
         "/api/v1/accounts/login",
         json={"username": "success_user", "password": "StrongPass1234!"},
     )
     assert res_ok.status_code == 200
 
-    # 이후 다시 2회 실패해도 아직 429가 발생하지 않음
-    for _ in range(2):
-        res = client.post(
-            "/api/v1/accounts/login",
-            json={"username": "success_user", "password": "WrongPassword!"},
-        )
-        assert res.status_code == 401
+    # 남은 2건 때문에 다음 실패 1건까지만 401 이고 그 다음부터 429 다
+    res = client.post(
+        "/api/v1/accounts/login",
+        json={"username": "success_user", "password": "WrongPassword!"},
+    )
+    assert res.status_code == 401
+    res = client.post(
+        "/api/v1/accounts/login",
+        json={"username": "success_user", "password": "StrongPass1234!"},
+    )
+    assert res.status_code == 429
 
 
 def test_login_rate_limit_fail_closed_when_redis_unavailable(client, isolated_db, monkeypatch):
