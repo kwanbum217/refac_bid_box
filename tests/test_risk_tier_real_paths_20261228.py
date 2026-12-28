@@ -58,17 +58,17 @@ CORE_REAL_PATHS = [
     "src/app/models/",
     "src/app/api/v1",
     "src/app/api/v1/",
+    "src/app/services",
+    "src/app/services/",
+    "src/app/api/",
 ]
 
 UNCHANGED_ROUTINE_PATHS = [
-    "src/app/services",
-    "src/app/services/",
     "src/app/services/other_service.py",
     "src/app/templates",
     "src/app/templates/",
     "src/app/templates/example.html",
     "src/app/core/config.py",
-    "src/app/api/",
     "src/app/api/ui.py",
     "src/utils/helpers.py",
     "unknown/file.xyz",
