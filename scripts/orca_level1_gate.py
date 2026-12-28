@@ -1537,6 +1537,7 @@ REWORK_SUFFIX = "_rework"
 GATE12_GATE_NAME = "게이트 12 리뷰 회차 상한"
 GATE13_GATE_NAME = "게이트 13 훅 우회 재검사"
 GATE13_TIMEOUT_SECONDS = 300
+GATE14_GATE_NAME = "게이트 14 Astra 리뷰"
 REWORK_ROUND_EXCEED_HINT = (
     "접근을 재검토하십시오. 같은 반려를 되풀이하면 회차만 늘어납니다. "
     "설계를 바꾸거나 범위를 나눠 새 Task 로 시작하고, 그래도 같은 Task 를 "
@@ -3115,6 +3116,7 @@ def build_json_output(
         "게이트 11 실패→통과 증명": "gate11_fail_pass",
         GATE12_GATE_NAME: "gate12_rework_round_cap",
         GATE13_GATE_NAME: "gate13_hook_recheck",
+        GATE14_GATE_NAME: "gate14_astra_review",
     }
     gates_dict: dict[str, Any] = {}
     fallback_idx = 0
@@ -3244,6 +3246,7 @@ def record_strict_evidence(
     base: str,
     capsule: Path | None,
     gate11: GateResult | None = None,
+    gate14: GateResult | None = None,
 ) -> tuple[int, str]:
     """--strict 판정 pass 의 증거를 주 저장소 공통 .cache/ 에 기록합니다.
 
@@ -3270,6 +3273,17 @@ def record_strict_evidence(
         "verdict": "pass",
         "recorded_at": datetime.datetime.now(UTC_TZ).isoformat(),
     }
+    if gate14 is not None:
+        evidence_data["astra_review"] = {
+            "status": gate14.status,
+            "required": gate14.required,
+            "summary": gate14.summary,
+            "details": gate14.details,
+            "raw_data": gate14.raw_data,
+        }
+        waiver = gate14.raw_data.get("waiver")
+        if waiver:
+            evidence_data["astra_waiver"] = waiver
     payload = json.dumps(evidence_data, indent=2, ensure_ascii=False) + "\n"
 
     try:
@@ -3785,6 +3799,58 @@ def run_gate13_precommit_recheck(
     )
 
 
+def run_gate14_astra_review(
+    repo: Path,
+    base: str,
+    branch: str,
+    changed_files: list[str],
+    rename_sources: list[str] | None = None,
+    waiver: str | None = None,
+) -> GateResult:
+    """게이트 14: DB·ML·인증 대상 경로 변경에 Astra 승인 판정을 요구합니다."""
+    try:
+        try:
+            from scripts.orchestration import astra_gate_check
+        except ModuleNotFoundError:
+            _repo_root = Path(__file__).resolve().parent.parent
+            if str(_repo_root) not in sys.path:
+                sys.path.insert(0, str(_repo_root))
+            from scripts.orchestration import astra_gate_check
+        outcome = astra_gate_check.evaluate_astra_merge_gate(
+            repo=repo,
+            base=base,
+            branch=branch,
+            changed_files=changed_files,
+            rename_sources=rename_sources,
+            waiver=waiver,
+        )
+    except Exception as exc:
+        return GateResult(
+            name=GATE14_GATE_NAME,
+            status="fail",
+            summary="Astra 리뷰 게이트 도구 오류로 병합할 수 없음",
+            details=[
+                f"사유: {exc}",
+                "다음 명령: uv run python scripts/orchestration/astra_run.py gate",
+            ],
+            raw_data={
+                "reason": str(exc),
+                "targets": [],
+                "matched_files": [],
+                "next_command": "uv run python scripts/orchestration/astra_run.py gate",
+            },
+            required=True,
+        )
+    return GateResult(
+        name=GATE14_GATE_NAME,
+        status=str(outcome.get("status", "fail")),
+        summary=str(outcome.get("summary", "")),
+        details=[str(item) for item in outcome.get("details", [])],
+        raw_data=dict(outcome.get("raw_data", {})),
+        required=bool(outcome.get("required", True)),
+    )
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """CLI 인자를 파싱합니다."""
     parser = argparse.ArgumentParser(
@@ -3833,6 +3899,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--astra-waiver",
+        default=None,
+        help=(
+            "게이트 14 Astra 리뷰를 우회할 사유 (사용자 승인을 받은 경우에만 사용하며 "
+            "사유는 결과와 통과 증거에 기록)"
+        ),
+    )
+    parser.add_argument(
         "--max-chars",
         type=int,
         default=DEFAULT_MAX_CHARS,
@@ -3871,6 +3945,7 @@ def run_level1_gate(
     report: str | Path | list[str | Path] | None = None,
     allow_missing_report: bool = False,
     allow_rework_round_exceed: bool = False,
+    astra_waiver: str | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
     as_json: bool = False,
     strict: bool = False,
@@ -4039,6 +4114,18 @@ def run_level1_gate(
             )
             gates.append(g13)
 
+            # 게이트 14: DB 스키마·데이터 변환, ML 피처·모델 교체, 인증·보안
+            # 대상 경로를 바꾼 브랜치는 Astra 승인 판정이 있어야 병합합니다.
+            # 삭제와 이름 바꾸기도 대상이므로 rename 원본까지 넘깁니다.
+            g14 = run_gate14_astra_review(
+                repo_path,
+                base,
+                branch,
+                list(changed_files) + list(rename_sources),
+                waiver=astra_waiver,
+            )
+            gates.append(g14)
+
     except GateToolError as exc:
         error_msg = str(exc)
         passed_count = sum(1 for g in gates if g.status == "pass")
@@ -4088,6 +4175,10 @@ def run_level1_gate(
                 capsule=capsule_path,
                 gate11=next(
                     (g for g in gates if g.name == GATE11_GATE_NAME),
+                    None,
+                ),
+                gate14=next(
+                    (g for g in gates if g.name == GATE14_GATE_NAME),
                     None,
                 ),
             )
@@ -4154,6 +4245,7 @@ def main(argv: list[str] | None = None) -> int:
         report=all_reports or None,
         allow_missing_report=args.allow_missing_report,
         allow_rework_round_exceed=args.allow_rework_round_exceed,
+        astra_waiver=args.astra_waiver,
         max_chars=args.max_chars,
         as_json=args.json,
         strict=args.strict,

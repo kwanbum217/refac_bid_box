@@ -24,10 +24,47 @@ sheet:
 astra:
   review:
     effort: high
+    enabled: true
     targets:
       - "DB 스키마와 데이터 변환"
       - "ML 피처와 모델 교체"
       - "인증과 보안"
+    # 병합 전 Astra 승인 판정이 필요한 경로다. 분야별로 묶고 glob 패턴을 쓴다.
+    path_patterns:
+      db_schema_data:
+        - "migrations/**"
+        - "src/app/models/**"
+        - "src/app/core/db.py"
+      ml_feature_model:
+        - "src/ml/features.py"
+        - "src/ml/institution_history.py"
+        - "src/ml/repeat_history.py"
+        - "src/ml/notice_amount.py"
+        - "src/ml/dataset.py"
+        - "src/ml/training_frames.py"
+        - "src/ml/core4_floor_frame.py"
+        - "src/ml/splitters.py"
+        - "src/ml/trainer.py"
+        - "src/ml/training_config.py"
+        - "src/ml/core4_floor_retrain.py"
+        - "src/ml/conformal.py"
+        - "src/ml/promotion.py"
+        - "src/ml/auto_promotion.py"
+        - "src/ml/validate_model.py"
+        - "src/ml/model_integrity.py"
+        - "src/ml/serving_tree.py"
+        - "src/ml/floor_excess_model.py"
+        - "src/ml/model_registry.py"
+        - "src/ml/model_wrappers.py"
+        - "src/ml/predictor.py"
+        - "src/ml/predictor_v25_helper.py"
+        - "src/ml/prediction_api.py"
+        - "data/model_files/**"
+      auth_security:
+        - "src/app/core/security.py"
+        - "src/app/core/origin_guard.py"
+        - "src/app/services/automation_tokens.py"
+        - "src/app/services/auth_forms.py"
     wait_cap: 3
     rereview:
       default: 1
