@@ -114,6 +114,16 @@ def _setup(
     return SimpleNamespace(slot=slot, dirs=dirs, infos=infos, root=root)
 
 
+def _setup_pointer_layout(root: Path, layout: str) -> SimpleNamespace:
+    if layout == "local_only":
+        return _setup(root, git_marker=True)
+    if layout == "live_only":
+        return _setup(root, git_marker=False)
+    env = _setup(root, git_marker=True)
+    (env.slot / "LIVE").write_text("A\n", encoding="utf-8")
+    return env
+
+
 def _evidence(
     env: SimpleNamespace, prev: str = "A", cand: str = "B", **overrides: Any
 ) -> dict[str, Any]:
@@ -665,7 +675,7 @@ def _break_generation(
         orig_hash = slot_swap.sha256_file
 
         def broken_hash(path: Path, *args: Any, **kwargs: Any) -> str:
-            if Path(path).name == resource:
+            if Path(path).parent == gen_dir and Path(path).name == resource:
                 raise PermissionError("unreadable")
             return orig_hash(path, *args, **kwargs)
 
@@ -737,18 +747,10 @@ def test_missing_changed_unreadable_resources_prevent_success(
                 _resume(env, rec)
             assert active_generation_id(env.slot) == "B"
         else:
-            try:
-                result = _resume(env, rec)
-            except slot_swap.SlotSwapError:
-                assert _record(env)["stage"] != "promoted" or active_generation_id(env.slot) == ""
-                assert (
-                    slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"]
-                    is False
-                )
-            else:
-                assert result["stage"] == "rolled_back"
-                assert active_generation_id(env.slot) == "A"
-                assert _record(env)["stage"] != "promoted"
+            result = _resume(env, rec)
+            assert result["stage"] == "rolled_back"
+            assert active_generation_id(env.slot) == "A"
+            assert _record(env)["stage"] == "rolled_back"
         if resource == "record" and mode == "changed":
             assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == raw_after
         if gen_resource and resource in {"model.bin", "model_q05.bin", "metadata.json"}:
@@ -773,6 +775,90 @@ def test_missing_changed_unreadable_resources_prevent_success(
             assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == raw_after
         if gen_resource and resource in {"model.bin", "model_q05.bin", "metadata.json"}:
             assert manifest_path.read_bytes() == manifest_before
+
+
+@pytest.mark.parametrize("layout", ["local_only", "live_only", "both"])
+@pytest.mark.parametrize("resource", ["model.bin", "model_q05.bin", "metadata.json", "manifest"])
+@pytest.mark.parametrize("mode", ["missing", "changed", "unreadable"])
+@pytest.mark.parametrize("operation", ["resume", "rollback"])
+def test_corrupted_candidate_rolls_back_in_all_pointer_layouts(
+    tmp_path, monkeypatch, layout: str, resource: str, mode: str, operation: str
+):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path / f"{layout}_{operation}_{resource}_{mode}", layout)
+    if operation == "resume":
+        _prepare_published(env)
+    else:
+        _swap(env, Recorder())
+    assert active_generation_id(env.slot) == "B"
+    _break_generation(env.dirs["B"], resource, mode, monkeypatch)
+    rec = Recorder()
+    result = _resume(env, rec) if operation == "resume" else _rollback(env, rec)
+    assert result["stage"] == "rolled_back"
+    record = _record(env)
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+def test_candidate_metadata_vanishing_after_publish_rolls_back(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    original_publish = slot_swap.publish_live
+
+    def publish_then_break(slot: Path, generation: str) -> None:
+        original_publish(slot, generation)
+        if generation == "B":
+            (env.dirs["B"] / "metadata.json").unlink()
+
+    monkeypatch.setattr(slot_swap, "publish_live", publish_then_break)
+    result = _swap(env, Recorder())
+    assert result["stage"] == "rolled_back"
+    record = _record(env)
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+@pytest.mark.parametrize("operation", ["resume", "rollback"])
+def test_published_stage_with_pointer_at_previous_finishes_rollback(
+    tmp_path, monkeypatch, operation: str
+):
+    slot_swap = _ss()
+    env = _setup(tmp_path / operation)
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    rec = Recorder()
+    probe.begin(crash_label="load")
+    with pytest.raises(_Crash):
+        _swap_with_probe(env, rec, probe)
+    probe.active = False
+    assert _record(env)["stage"] == "published"
+    assert active_generation_id(env.slot) == "B"
+    publish_live(env.slot, "A")
+    assert active_generation_id(env.slot) == "A"
+    result = _resume(env, rec) if operation == "resume" else _rollback(env, rec)
+    assert result["stage"] == "rolled_back"
+    record = _record(env)
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+def test_swap_start_rejects_when_written_pointer_differs_from_resolved(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path, gens=("A", "B", "C"), git_marker=True)
+    (env.slot / "LIVE").write_text("A\n", encoding="utf-8")
+    (env.slot / "LIVE.local").write_text("B\n", encoding="utf-8")
+    (env.dirs["B"] / "metadata.json").unlink()
+    assert active_generation_id(env.slot) == "A"
+    with pytest.raises(slot_swap.EvidenceError):
+        _swap(env, Recorder(), evidence=_evidence(env, "A", "C"))
+    assert _record(env)["stage"] == "idle"
+    assert (env.slot / "LIVE.local").read_text(encoding="utf-8") == "B\n"
+    assert active_generation_id(env.slot) == "A"
 
 
 def test_record_missing_and_corrupt_distinguished(tmp_path):

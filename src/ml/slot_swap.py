@@ -1,4 +1,9 @@
-"""모델 슬롯 하나의 불변 세대 교체와 복구를 처리하는 공용 엔진입니다."""
+"""모델 슬롯 하나의 불변 세대 교체와 복구를 처리하는 공용 엔진입니다.
+
+감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서
+빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다.
+승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다.
+"""
 
 # ruff: noqa: SIM905
 
@@ -24,7 +29,7 @@ from src.ml.model_integrity import (
     sha256_file,
 )
 from src.ml.promotion import active_generation_id, live_pointer_write_path, publish_live
-from src.ml.serving_tree import GENERATIONS_DIRNAME, LOCAL_LIVE_FILENAME
+from src.ml.serving_tree import GENERATIONS_DIRNAME, LIVE_FILENAME, LOCAL_LIVE_FILENAME
 
 SWAP_RECORD_FILENAME = "slot_swap_record.json"
 LOCK_FILENAME = ".slot_swap.lock"
@@ -105,6 +110,7 @@ def _lock_call(fd: int, acquire: bool) -> None:
 
 @contextmanager
 def slot_lock(slot: Path | str) -> Iterator[Path]:
+    """슬롯 잠금을 잡은 채 슬롯 경로를 넘겨줍니다."""
     slot_path = Path(slot)
     try:
         slot_path.mkdir(parents=True, exist_ok=True)
@@ -216,7 +222,15 @@ def _validate_record(data: object) -> dict[str, Any]:
     return r
 
 
-def _new_record(slot_id, attempt, previous, candidate, evidence_hash, history, now):
+def _new_record(
+    slot_id: str,
+    attempt: int,
+    previous: tuple[str, str],
+    candidate: tuple[str, str],
+    evidence_hash: str,
+    history: list[str],
+    now: str,
+) -> dict[str, Any]:
     return {
         "slot_id": slot_id,
         "attempt": attempt,
@@ -286,6 +300,7 @@ def _content_checksum(gen_dir: Path, files: list[Path]) -> str:
 def verify_generation(
     slot: Path | str, generation_id: str, required_files: Sequence[str]
 ) -> dict[str, Any]:
+    """세대 폴더의 매니페스트와 필수 파일 무결성을 확인합니다."""
     required = _require_files(required_files)
     if not _is_generation_name(generation_id):
         raise GenerationVerificationError(f"세대 ID 오류: {generation_id!r}")
@@ -414,6 +429,15 @@ def _flush_audit(ctx: _Ctx, record: dict[str, Any]) -> None:
         _write_record(ctx.slot, record)
 
 
+def _written_pointer_name(slot_path: Path) -> str:
+    local = slot_path / LOCAL_LIVE_FILENAME
+    pointer = local if os.path.lexists(local) else slot_path / LIVE_FILENAME
+    try:
+        return pointer.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def _check_pointer_write_path(slot_path: Path) -> None:
     local = slot_path / LOCAL_LIVE_FILENAME
     write_path = live_pointer_write_path(slot_path)
@@ -424,23 +448,26 @@ def _check_pointer_write_path(slot_path: Path) -> None:
 def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> None:
     _check_pointer_write_path(slot_path)
     allowed = {record["previous_generation"], record["candidate_generation"]}
-    current = active_generation_id(slot_path)
+    current = _written_pointer_name(slot_path)
     if current not in allowed:
         raise UnexpectedPointerError(f"현재 포인터가 이 시도의 세대 밖입니다: {current!r}")
     if target not in allowed:
         raise UnexpectedPointerError(f"목표 세대가 이 시도의 세대 밖입니다: {target!r}")
     publish_live(slot_path, target)
+    written = _written_pointer_name(slot_path)
     resolved = active_generation_id(slot_path)
-    if resolved != target:
-        raise UnexpectedPointerError(f"포인터 변경 뒤 해석 결과가 목표와 다릅니다: {resolved!r}")
+    if written != target or resolved != target:
+        raise UnexpectedPointerError(
+            f"포인터 변경 뒤 적힌 이름과 해석 결과가 목표와 다릅니다: {written!r}, {resolved!r}"
+        )
 
 
 def _pointer_allowed(record: dict[str, Any], pointer: str) -> bool:
     stage = record["stage"]
     prev, cand = record["previous_generation"], record["candidate_generation"]
-    if stage in (STAGE_INTENT, STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
+    if stage in (STAGE_INTENT, STAGE_PUBLISHED, STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
         return pointer in (prev, cand)
-    return pointer == (cand if stage in (STAGE_PUBLISHED, STAGE_PROMOTED) else prev)
+    return pointer == (cand if stage == STAGE_PROMOTED else prev)
 
 
 def _start_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
@@ -471,7 +498,9 @@ def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
     _flush_audit(ctx, record)
 
 
-def _rollback_result(ctx, record, *, add_history=True):
+def _rollback_result(
+    ctx: _Ctx, record: dict[str, Any], *, add_history: bool = True
+) -> dict[str, Any]:
     if record["stage"] != STAGE_ROLLING_BACK:
         if add_history:
             _start_rollback(ctx, record)
@@ -484,6 +513,7 @@ def _rollback_result(ctx, record, *, add_history=True):
 def initialize_slot(
     slot: Path | str, *, required_files: Sequence[str], clock: Callable[[], str] = _default_clock
 ) -> dict[str, Any]:
+    """교체 기록이 없는 슬롯에 현재 서빙 세대 기준의 idle 기록을 만듭니다."""
     required = _require_files(required_files)
     slot_path = Path(slot)
     with slot_lock(slot_path):
@@ -512,6 +542,7 @@ def swap_generation(
     record_audit: Callable[[dict[str, Any]], object],
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
+    """검증된 후보 세대를 불변 세대 교체 절차로 공개하고 승격합니다."""
     required = _require_files(required_files)
     slot_path = Path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
@@ -529,7 +560,10 @@ def swap_generation(
         candidate_checksum = str(evidence["challenger_checksum"])
         if prev_id == cand_id:
             raise EvidenceError("기준 세대와 후보 세대가 같습니다")
-        if active_generation_id(slot_path) != prev_id:
+        if (
+            _written_pointer_name(slot_path) != prev_id
+            or active_generation_id(slot_path) != prev_id
+        ):
             raise EvidenceError("현재 포인터가 증거의 기준 세대와 다릅니다")
         if not _generation_info(ctx, prev_id, previous_checksum):
             raise EvidenceError("기준 세대 확인에 실패했거나 체크섬이 증거와 다릅니다")
@@ -555,10 +589,7 @@ def swap_generation(
         try:
             _change_pointer(slot_path, new_record, cand_id)
         except Exception:
-            try:
-                published = active_generation_id(slot_path) == cand_id
-            except Exception:
-                published = False
+            published = _written_pointer_name(slot_path) == cand_id
             return _rollback_result(ctx, new_record, add_history=published)
         _transition(ctx, new_record, STAGE_PUBLISHED)
         if not _load_matches(ctx, cand_id) or not _generation_info(
@@ -581,13 +612,14 @@ def resume_swap(
     record_audit: Callable[[dict[str, Any]], object],
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
+    """중단된 교체를 기록과 실제 포인터에 맞춰 재개합니다."""
     required = _require_files(required_files)
     slot_path = Path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
         stage = record["stage"]
-        pointer = active_generation_id(slot_path)
+        pointer = _written_pointer_name(slot_path)
         if not _pointer_allowed(record, pointer):
             raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {pointer!r}")
         if stage == STAGE_IDLE:
@@ -618,6 +650,8 @@ def resume_swap(
                 _flush_audit(ctx, record)
                 return record
             return _rollback_result(ctx, record)
+        if stage == STAGE_PUBLISHED and pointer == record["previous_generation"]:
+            return _rollback_result(ctx, record)
         candidate, checksum = record["candidate_generation"], record["candidate_checksum"]
         if not _generation_info(ctx, candidate, checksum) or not _load_matches(ctx, candidate):
             return _rollback_result(ctx, record)
@@ -639,13 +673,14 @@ def rollback_to_previous(
     record_audit: Callable[[dict[str, Any]], object],
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
+    """현재 교체 시도를 직전 세대로 되돌립니다."""
     required = _require_files(required_files)
     slot_path = Path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
         stage = record["stage"]
-        pointer = active_generation_id(slot_path)
+        pointer = _written_pointer_name(slot_path)
         if not _pointer_allowed(record, pointer):
             raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {pointer!r}")
         if stage == STAGE_IDLE:
@@ -668,6 +703,7 @@ def rollback_to_previous(
 def serving_usability(
     slot: Path | str, *, required_files: Sequence[str], model_name: str = ""
 ) -> dict[str, Any]:
+    """기록과 실제 포인터·세대 상태를 보고 서빙 사용 가능 여부를 판단합니다."""
     del model_name
     required = _require_files(required_files)
     slot_path = Path(slot)
