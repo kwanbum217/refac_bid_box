@@ -17,7 +17,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts" / "orchestration"
 ROLES_PATH = REPO_ROOT / "docs" / "orchestration" / "roles.yaml"
-LEDGER_PATH = REPO_ROOT / "docs" / "orchestration" / "ledger.jsonl"
+LEDGER_PATH = REPO_ROOT / "data" / "orchestration" / "ledger.jsonl"
 
 NOW = "2026-12-27T05:00:00Z"
 FUTURE_5H = "2026-12-27T09:00:00Z"
@@ -629,8 +629,17 @@ def _summary_entry(
 
 
 def test_trial_summary_metrics_and_empty_ledger(tmp_path: Path) -> None:
+    from scripts.orchestration import common as orchestration_common
+
     assert ROLES_PATH.is_file(), "roles.yaml 이 없습니다."
-    assert LEDGER_PATH.is_file(), "ledger.jsonl 이 없습니다."
+    default_ledger = getattr(orchestration_common, "DEFAULT_LEDGER_PATH", None)
+    assert default_ledger is not None, "기본 원장 경로가 없습니다."
+    main_root = getattr(orchestration_common, "main_repo_root", lambda path: path)(REPO_ROOT)
+    assert default_ledger == main_root / "data" / "orchestration" / "ledger.jsonl"
+    assert LEDGER_PATH.name == "ledger.jsonl"
+    assert not (REPO_ROOT / "docs" / "orchestration" / "ledger.jsonl").exists(), (
+        "추적 원장 파일이 남아 있습니다."
+    )
     ledger = tmp_path / "ledger.jsonl"
     entries = [
         _summary_entry(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docs/orchestration/ledger.jsonl 의 Astra 체험 요약을 출력한다.
+"""data/orchestration/ledger.jsonl 의 Astra 체험 요약을 출력한다.
 
 자료가 없거나 분모가 0 이면 비율 대신 "자료 없음"을 적는다. 창이 중간에
 리셋된 호출은 사용률 변화 계산에서 빼고 뺀 건수를 함께 적는다.

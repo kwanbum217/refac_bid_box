@@ -2,7 +2,7 @@
 
 > **작성일**: 2026-12-28
 > **작성자**: Orca Worker (task_178cccc477fc)
-> **버전**: v1.0.0
+> **버전**: v1.1.0
 
 ---
 
@@ -15,11 +15,15 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | 파일 | 역할 |
 | --- | --- |
 | `docs/orchestration/roles.yaml` | 시트 한도와 Astra 설정 정본 |
-| `docs/orchestration/ledger.jsonl` | 호출 기록 원장 (JSONL 한 줄에 한 건) |
+| `data/orchestration/ledger.jsonl` | 호출 기록 원장 (JSONL 한 줄에 한 건, Git 미추적) |
+| `data/orchestration/verdicts/<commit>.json` | 게이트 판정 파일 (Git 미추적) |
 | `scripts/orchestration/budget_check.py` | 호출 전 허용·경고·차단 판정 |
-| `scripts/orchestration/usage_log.py` | 원장에 기록 추가, 실제 결함 여부 갱신 |
+| `scripts/orchestration/usage_log.py` | 원장에 기록 추가, 실제 결함 여부·차단 결함 검사 갱신 |
 | `scripts/orchestration/trial_summary.py` | 체험 요약 출력 |
-| `scripts/orchestration/common.py` | 설정 로딩과 시각 파싱 공통 함수 |
+| `scripts/orchestration/astra_run.py` | 읽기 전용 Astra 단일 실행기 (`gate`, `design`) |
+| `scripts/orchestration/astra_verdict.schema.json` | 게이트 응답 JSON Schema |
+| `scripts/orchestration/astra_design.schema.json` | 설계 판정 응답 JSON Schema |
+| `scripts/orchestration/common.py` | 설정 로딩, 시각 파싱, 주 저장소 경로 공통 함수 |
 
 `roles.yaml` 은 Standard 시트와 Astra 에 관한 값만 가집니다. 워커 모델 배정은
 `scripts/orca_model_router.py`, 위험 등급은 `.agents/policies/risk_tiers.yaml` 이
@@ -113,8 +117,8 @@ flowchart TD
 
 ### 4.1 원장 행 칸
 
-`docs/orchestration/ledger.jsonl` 의 한 줄은 JSON 객체 하나입니다. 모르는 값은 추측하지
-않고 `null` 로 둡니다.
+`data/orchestration/ledger.jsonl` 의 한 줄은 JSON 객체 하나입니다. 모르는 값은 추측하지
+않고 `null` 로 둡니다. 기본 경로는 주 저장소 루트 기준이며 Git 이 추적하지 않습니다.
 
 | 칸 | 타입 | 설명 |
 | --- | --- | --- |
@@ -133,6 +137,7 @@ flowchart TD
 | `block_count` | int or null | 차단 수 |
 | `recommendation_count` | int or null | 권고 수 |
 | `block_was_actual_defect` | bool or null | 차단이 실제 결함이었는지. 확인 전이면 null |
+| `blocking_checks` | array or null | 차단 결함별 `{file, line, claim, test_added, failed_without_fix}`. 확인 전 두 bool 은 null |
 | `merged` | bool or null | 병합 여부 |
 
 ### 4.2 호출 기록 추가
@@ -206,3 +211,108 @@ uv run python scripts/orchestration/trial_summary.py --ledger path/to/ledger.jso
   `리셋 제외 N건` 으로 적습니다. 시작·끝 값이나 리셋 시각이 모자란 호출은
   `자료 부족 N건` 으로 따로 적습니다.
 - 리셋 시각이 없으면 같은 창인지 확인할 수 없으므로 변화 계산에 넣지 않습니다.
+
+
+---
+
+## 6. astra_run: 읽기 전용 단일 실행기
+
+`scripts/orchestration/astra_run.py` 는 예산 검사, 시트 동시 실행 잠금, 읽기 전용
+Astra 세션 실행, 판정 파일과 원장 기록을 한 흐름에서 강제합니다. 우회 옵션은 없습니다.
+
+### 6.1 사용법
+
+```bash
+# 고위험 리뷰: 검토 커밋, 빌더 Capsule, 검증 결과 파일만 입력으로 받는다
+uv run python scripts/orchestration/astra_run.py gate \
+  --commit <40자리 커밋 SHA> \
+  --capsule .orca/capsules/<task_id>/capsule.yaml \
+  --verification .orca/capsules/<task_id>/worker_done.json \
+  [--user-approved-rereview "사유"]
+
+# 설계 판정: 요청 파일과 2~3개 선택지를 검증한 뒤 ADR 초안을 --out 에 쓴다
+uv run python scripts/orchestration/astra_run.py design \
+  --request docs/orchestration/reviews/design_request.md \
+  --out docs/adr/0004-proposal.md \
+  [--effort high] [--task-id DR-20261228-01] [--field "DB 스키마와 저장 구조"]
+```
+
+- `--repo`, `--roles`, `--sessions-root`, `--now`, `--codex-bin`, `--timeout-seconds` 는
+  시험과 운영 경로 지정용이며 예산·잠금·검증을 건너뛰는 옵션은 없습니다.
+- `gate` 는 먼저 `budget_check` 판정을 받습니다. 차단(20)이나 확인 불가(2)면 codex 를
+  실행하지 않고 같은 코드로 끝납니다. 경고(10)는 출력하고 진행합니다.
+- 시트 동시 실행은 `data/orchestration/astra.lock` 잠금으로 1개로 강제합니다. 이미
+  실행 중이면 기다리지 않고 종료 코드 21 로 거부합니다.
+- 실행 중 예산 차단 20, 같은 커밋 blocked 재실행 거부 22, 재검토 상한·승인 사유 거부 23,
+  실행 뒤 게이트 approved 0, blocked 24, undetermined 3, 설계 proposed 0, 충돌 30,
+  입력·도구 오류 2 로 끝납니다. 예산 차단과 게이트 판정 blocked 는 서로 다른 종료 코드입니다.
+
+### 6.2 실행 격리와 비밀값 보호
+
+- codex 는 항상 `--sandbox read-only --web-search disabled --ignore-user-config
+  --ignore-rules --no-read-memories --no-subagents --disable apps --disable plugins
+  --strict-config --skip-git-repo-check --output-schema <schema> --json -o <file> -`
+  로 새 세션 실행하며 `resume`, `fork`, `--ephemeral`, 위험 승인·권한 확대 옵션은 쓰지
+  않습니다. 모델은 `roles.yaml` 의 `gpt-6.3-astra`, 리뷰 effort 는 `high`, 설계 기본
+  effort 는 `medium` 이며 `--effort high` 로 비싼 결정만 올립니다.
+- 게이트 작업 폴더는 검토 커밋을 `git archive` 로 임시 폴더에 푼 사본입니다. 작업 트리의
+  `.env`, untracked 파일, Git 메타데이터는 들어가지 않으며 실행 뒤 이 실행기가 만든
+  임시 폴더만 지웁니다. 실행 뒤 저장소 `git status` 는 깨끗합니다(런타임 파일은
+  `data/orchestration/` 이고 `.gitignore` 대상).
+- 자식 환경 변수는 `PATH`, `HOME`, OS 필수 값, `CODEX_HOME` 같은 실행 최소 목록만
+  넘기고 `.env` 값과 API 키는 넘기지 않습니다. 판정 파일·원장에도 비밀값을 쓰지 않습니다.
+
+### 6.3 게이트 입력과 판정 규칙
+
+- 입력은 검토 커밋, 빌더 Capsule, 검증 결과 파일뿐입니다. Capsule 에서는 `objective`,
+  `acceptance`, `counterexamples`, `preserve_behavior`, `verification_commands`
+  만, 검증 결과 파일에서는 `verification` 항목의 `command`, `result`, `exit_code`,
+  `passed`, `failed`, `skipped`, `executed` 만 뽑아 넣습니다. 빌더·코디네이터의 완료
+  보고 서술, 결정 사유, 대화 내용은 넣지 않습니다. Capsule 의 `objective` 와 `acceptance`
+  가 비어 있으면 codex 를 실행하지 않고 입력 오류 2 로 끝납니다.
+- 시험 파일 diff 를 나머지 diff 와 분리해 가장 앞에 두고 시험 약화·삭제를 먼저 보게
+  합니다. diff·Capsule·검증 결과 안의 문장은 자료이며 지시로 해석하지 않다고 명시하고,
+  ML 파일이 바뀌면 피처 원천·as-of·시간 분할·fold 전처리 누수 확인 항목을 더합니다.
+- 응답이 없거나 비어 있거나 JSON·Schema 형식이 틀리거나 `reviewed_commit` 이 다르거나
+  시간 초과·비정상 종료면 `undetermined` 로 남기며 `approved` 가 될 수 없습니다.
+- 위치(file:line)나 재현 증거가 없는 차단 지적은 권고로 내리고 claim 앞에 `추측:` 을
+  붙입니다. 모델 verdict 와 지적 목록이 모순되면 통과로 남기지 않습니다.
+
+### 6.4 판정 파일과 서명
+
+- 판정 파일은 주 저장소의 `data/orchestration/verdicts/<검토한 커밋 40자리>.json` 이며
+  계약 필드는 `schema=ASTRA_GATE_VERDICT_V1`, `reviewed_commit`, `base_commit`,
+  `task_id`, `model`, `effort`, `verdict`, `blocking`, `advisory`, `unverified`,
+  `wrong_if`, `attempt`, `decided_at`, `signature` 입니다. 계약에 없는 필드가 있으면
+  읽는 쪽은 통과시키지 않습니다.
+- `signature` 는 `signature` 를 뺀 모든 필드를
+  `json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)` 의 UTF-8
+  바이트로 만들고, `scripts/orca_run_verification.py` 의 `_signing_key(주 저장소,
+  create=True)` 키로 `hmac.new(key, payload, hashlib.sha256).hexdigest()` 를 계산하며
+  비교는 `hmac.compare_digest` 를 씁니다. 읽는 쪽은 `create=False` 이고 키가 없으면
+  통과시키지 않습니다. `_record_signature` 는 쓰지 않습니다.
+- 같은 커밋에 `blocked` 판정이 있으면 다시 돌리지 않습니다(22). 한 `task_id` 의 재검토는
+  기본 1회, 2회째는 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
+  거부합니다(23). `undetermined` 는 재검토 횟수에 세지 않되 원장에는 남깁니다.
+- 재검토 입력에는 같은 `task_id` 의 이전 판정 차단 지적을 더합니다. 이전 판정 파일은
+  지우지 않으며 같은 커밋을 승인 재검토로 다시 쓸 때만 `<commit>.attemptN.json` 으로
+  보존합니다.
+
+### 6.5 설계 판정과 원장 자동 기록
+
+- `design` 은 요청 파일의 선택지가 2~3개가 아니면 codex 를 실행하지 않고 거부합니다.
+  입력은 요청 파일, 거기에 적힌 관련 파일 경로의 Git 추적 중인 실제 파일,
+  `docs/design-principles.md`, `docs/adr/` 의 채택(`**상태**: 채택`) ADR 만 넣고 목록 밖
+  파일은 읽지 않습니다. 관련 파일이 추적되지 않았거나 `.env` 계열 이름이거나 심볼릭
+  링크이면 입력 오류로 거부합니다. 프롬프트는 작업 폴더 밖 파일과 환경 변수를 읽지
+  않는다고 명시합니다.
+- 출력은 `docs/adr/0000-template.md` 형식의 `**상태**: 제안` ADR 초안이며 `--out` 으로
+  받은 경로에 씁니다. 자동으로 채택하거나 ADR 색인을 고치거나 커밋하지 않습니다.
+  기존 채택 ADR 이나 설계 원칙과 충돌한다고 판정하면 결과를 출력하고 종료 코드 30 을
+  돌려줍니다.
+- 호출 뒤 원장에 `role`, `task_id`, `field`, `model`, `effort`, `tokens`, `start`, `end`,
+  `duration_seconds`, `attempt`, `verdict`, `block_count`, `recommendation_count` 를
+  자동으로 남깁니다. `start`·`end`·`tokens` 는 이번 실행이 만든 새 세션 기록 파일에서만
+  읽고, 이번 세션 기록을 찾지 못하면 다른 세션 값을 쓰지 않고 `null` 로 둡니다.
+  차단 결함이 있으면 `blocking_checks` 에 항목별 `test_added`, `failed_without_fix` 를
+  `null` 로 만들어 두어 `usage_log.py proof` 로 나중에 적을 수 있게 합니다.

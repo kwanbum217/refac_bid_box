@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ASTRA_GATE_MODEL_OUTPUT_V1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reviewed_commit",
+    "verdict",
+    "blocking",
+    "advisory",
+    "unverified",
+    "wrong_if"
+  ],
+  "properties": {
+    "reviewed_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["approved", "blocked", "undetermined"]
+    },
+    "blocking": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "claim", "evidence"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "claim": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "advisory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "claim", "evidence"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "claim": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "unverified": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "wrong_if": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
