@@ -1,0 +1,1217 @@
+version: 1
+title: refac_bid_box 기능 점검표
+updated: "2026-12-28"
+sources:
+  - .agents/skills/platform-health-checklist/SKILL.md
+  - docs/context/CURRENT_STATE.md
+items:
+  # 2.1 서비스 기반
+  - id: base-001
+    area: 서비스 기반
+    title: 컨테이너 기동
+    stages: [post_deploy, weekly]
+    paths:
+      - Makefile
+      - docker-compose.yml
+      - docker-compose.prod.yml
+      - docker-compose.restore.yml
+    needs: [server, db, worker]
+    kind: manual
+    check: "make up 후 docker compose ps 로 컨테이너 상태를 확인한다."
+    criteria: "app·db·redis·meilisearch 가 healthy 이고 worker 가 실행 중이다."
+    slow: false
+  - id: base-002
+    area: 서비스 기반
+    title: 헬스
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/health.py
+      - src/app/main.py
+      - src/app/core/config.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /api/v1/health
+    auth: false
+    accept_status: [200]
+    timeout: 5
+    json_equals:
+      status: healthy
+    check: "GET /api/v1/health 에 응답한다."
+    criteria: "HTTP 200, status 가 healthy 이다."
+    slow: false
+  - id: base-003
+    area: 서비스 기반
+    title: 레디니스
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/health.py
+      - src/app/core/db.py
+      - src/app/core/cache.py
+      - src/ml/model_registry.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/health/ready
+    auth: false
+    accept_status: [200]
+    timeout: 5
+    json_equals:
+      checks.mysql.ok: true
+      checks.redis.ok: true
+      checks.meilisearch.ok: true
+      checks.model_registry.ok: true
+      checks.chromadb.ok: true
+    check: "GET /api/v1/health/ready 로 의존성 상태를 확인한다."
+    criteria: "HTTP 200, checks 의 mysql·redis·meilisearch·model_registry·chromadb 가 모두 ok 이다."
+    slow: false
+  - id: base-004
+    area: 서비스 기반
+    title: 서빙 모델 버전
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/health.py
+      - src/ml/model_registry.py
+      - src/ml/promotion.py
+      - src/ml/serving_tree.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /api/v1/health/served-version
+    auth: false
+    accept_status: [200]
+    timeout: 5
+    json_equals:
+      status: ok
+    json_min_length:
+      models: 1
+    check: "GET /api/v1/health/served-version 으로 서빙 버전을 확인한다."
+    criteria: "status 가 ok 이고 인메모리와 디스크 승격본 버전이 일치한다."
+    slow: false
+
+  # 2.2 공고 탐색
+  - id: browse-001
+    area: 공고 탐색
+    title: 공고 목록 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/schemas/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids?page=1&page_size=10
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_min_length:
+      bids: 1
+    check: "GET /api/v1/bids 의 첫 페이지를 확인한다."
+    criteria: "HTTP 200, 첫 페이지에 공고가 표시된다."
+    slow: false
+  - id: browse-002
+    area: 공고 탐색
+    title: 공고 목록 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/list.html
+      - src/app/templates/base.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["</html>"]
+    check: "화면 /bids/ 를 확인한다."
+    criteria: "HTTP 200, 첫 페이지에 공고가 표시된다."
+    slow: false
+  - id: browse-003
+    area: 공고 탐색
+    title: 공고 검색 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/services/search_index.py
+      - src/app/services/search_index_parity.py
+      - scripts/sync_search_index.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids?q=용역&page=1&page_size=10
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_min_length:
+      bids: 0
+    check: "GET /api/v1/bids?q=용역 으로 검색 응답을 확인한다."
+    criteria: "HTTP 200, 검색 인덱스 불가(503)가 아니다. 0건이면 sync_search_index.py 로 색인 상태를 확인한다."
+    slow: false
+  - id: browse-004
+    area: 공고 탐색
+    title: 공고 검색 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/list.html
+      - src/app/api/ui.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/?q=용역
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["</html>"]
+    check: "화면 /bids/?q=용역 을 확인한다."
+    criteria: "HTTP 200, 검색 인덱스 불가(503)가 아니다."
+    slow: false
+  - id: browse-005
+    area: 공고 탐색
+    title: 공고 상세 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/schemas/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids/{bid_pk}
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    json_required_nonnull: ["id"]
+    check: "샘플 공고의 GET /api/v1/bids/{pk} 를 확인한다."
+    criteria: "HTTP 200, 상세 본문과 분석 영역 데이터가 반환된다."
+    slow: false
+  - id: browse-006
+    area: 공고 탐색
+    title: 공고 상세 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/detail.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["AI 투찰 금액 분석기"]
+    check: "샘플 공고의 화면 /bids/{pk}/ 를 확인한다."
+    criteria: "HTTP 200, 상세 본문과 분석 영역이 렌더된다."
+    slow: false
+
+  # 2.3 공고 상세 분석
+  - id: analysis-001
+    area: 공고 상세 분석
+    title: 분석 모델 카드 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/predictions.py
+      - src/app/schemas/predictions.py
+      - src/ml/model_registry.py
+      - src/ml/predictor.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /api/v1/predictions/list-models
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_equals:
+      status: success
+    json_min_length:
+      models: 1
+    check: "GET /api/v1/predictions/list-models 를 확인한다."
+    criteria: "모델명과 설명이 표시되고 모델 목록이 HTTP 200 이다."
+    slow: false
+  - id: analysis-002
+    area: 공고 상세 분석
+    title: 분석 모델 카드 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/ui.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["AI 투찰 금액 분석기"]
+    check: "화면 /bids/{pk}/ 의 AI 투찰 금액 분석기 영역을 확인한다."
+    criteria: "모델명과 설명이 표시되고 모델 목록이 HTTP 200 이다."
+    slow: false
+  - id: analysis-003
+    area: 공고 상세 분석
+    title: 투찰가 추천
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/predictions.py
+      - src/app/schemas/predictions.py
+      - src/ml/predictor.py
+      - src/ml/features.py
+      - src/ml/prediction_api.py
+      - src/app/services/prediction_applicability.py
+    needs: [server, db]
+    kind: http
+    method: POST
+    url: /api/v1/predictions/predict-price
+    bootstrap: bid
+    payload:
+      bid_id: "{bid_pk}"
+    auth: false
+    accept_status: [200, 422]
+    timeout: 20
+    json_any_of:
+      - ["optimal_price", "prediction_rate"]
+      - ["detail"]
+    json_not_error_body: true
+    check: "저장하지 않는 POST /api/v1/predictions/predict-price 를 호출한다."
+    criteria: "추천 금액과 예측 낙찰률이 표시되거나 계산 불가 사유가 안내된다. 5xx 가 아니다."
+    slow: false
+  - id: analysis-004
+    area: 공고 상세 분석
+    title: 투찰가 추천 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/ui.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["투찰가 추천 계산"]
+    check: "화면 /bids/{pk}/ 의 투찰가 추천 계산 영역을 확인한다."
+    criteria: "추천 금액과 예측 낙찰률이 표시되거나 계산 불가 사유가 안내된다."
+    slow: false
+  - id: analysis-005
+    area: 공고 상세 분석
+    title: 비슷한 진행 중 공고
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/v1/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["비슷한 진행 중 공고"]
+    check: "화면 /bids/{pk}/ 의 비슷한 진행 중 공고 목록을 확인한다."
+    criteria: "목록 또는 0건 안내가 표시되고 각 링크가 HTTP 200 이다."
+    slow: false
+  - id: analysis-006
+    area: 공고 상세 분석
+    title: 과거 사례
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/v1/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["과거 사례"]
+    check: "화면 /bids/{pk}/ 의 과거 사례 목록을 확인한다."
+    criteria: "목록 또는 0건 안내가 표시되고 각 링크가 HTTP 200 이다."
+    slow: false
+  - id: analysis-007
+    area: 공고 상세 분석
+    title: 비예가 안내
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/v1/predictions.py
+      - src/app/services/prediction_applicability.py
+    needs: [server, db]
+    kind: manual
+    check: "비예가 공고 상세 화면에서 비예가라 예정가격이 없음 안내를 확인한다."
+    criteria: "비예가라 예정가격이 없음 안내가 표시된다. 빈 카드나 5xx 가 아니다."
+    slow: false
+
+  # 2.4 결과·대시보드·챗봇
+  - id: result-001
+    area: 결과·대시보드·챗봇
+    title: 낙찰 결과 목록 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/schemas/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids/results?page=1&page_size=10
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_min_length:
+      results: 1
+    check: "GET /api/v1/bids/results 첫 페이지를 확인한다."
+    criteria: "HTTP 200, 결과가 표시된다."
+    slow: false
+  - id: result-002
+    area: 결과·대시보드·챗봇
+    title: 낙찰 결과 목록 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/results.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/results/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["</html>"]
+    check: "화면 /bids/results/ 를 확인한다."
+    criteria: "HTTP 200, 결과가 표시된다."
+    slow: false
+  - id: result-003
+    area: 결과·대시보드·챗봇
+    title: 낙찰 결과 상세 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/schemas/bids.py
+      - src/app/services/bid_queries.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids/results/{result_pk}
+    bootstrap: result
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_nonempty_object: true
+    check: "샘플 낙찰 결과의 상세 API를 확인한다."
+    criteria: "HTTP 200, 공고 연결과 상세 값이 표시된다."
+    slow: false
+  - id: result-004
+    area: 결과·대시보드·챗봇
+    title: 낙찰 결과 상세 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/result_detail.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/result/{result_pk}/
+    bootstrap: result
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["</html>"]
+    check: "샘플 낙찰 결과의 상세 화면을 확인한다."
+    criteria: "HTTP 200, 공고 연결과 상세 값이 표시된다."
+    slow: false
+  - id: result-005
+    area: 결과·대시보드·챗봇
+    title: 대시보드 통계 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/services/dashboard.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids/stats
+    auth: false
+    accept_status: [200]
+    timeout: 15
+    json_required_nonnull: ["total_count", "total_amount", "avg_rate"]
+    check: "GET /api/v1/bids/stats 집계를 확인한다."
+    criteria: "HTTP 200, 집계 값이 표시된다(0 포함)."
+    slow: false
+  - id: result-006
+    area: 결과·대시보드·챗봇
+    title: 대시보드 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/index.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/dashboard/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    follow_redirects: true
+    body_contains: ["</html>"]
+    check: "/bids/dashboard/ 화면을 확인한다."
+    criteria: "HTTP 200, 집계 값이 표시된다(0 포함)."
+    slow: false
+  - id: result-007
+    area: 결과·대시보드·챗봇
+    title: 공고 대비 비교 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/bids.py
+      - src/app/services/compare_stats_snapshots.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/bids/compare-stats
+    auth: false
+    accept_status: [200]
+    timeout: 15
+    json_nonempty_object: true
+    check: "GET /api/v1/bids/compare-stats 비교 집계를 확인한다."
+    criteria: "HTTP 200, 비교 집계가 표시된다(0 포함)."
+    slow: false
+  - id: result-008
+    area: 결과·대시보드·챗봇
+    title: 공고 대비 비교 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/compare.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/compare/
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["</html>"]
+    check: "/bids/compare/ 화면을 확인한다."
+    criteria: "HTTP 200, 비교 집계가 표시된다(0 포함)."
+    slow: false
+  - id: result-009
+    area: 결과·대시보드·챗봇
+    title: 챗봇 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/chatbot/chat.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /chatbot/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["chat-sessions-panel", "chat-input"]
+    check: "/chatbot/ 화면을 확인한다."
+    criteria: "HTTP 200, 세션 사이드바와 입력창이 렌더된다."
+    slow: false
+
+  # 2.5 챗봇 점검 세트
+  - id: chat-001
+    area: 챗봇 점검 세트
+    title: fixture 형식·근거 실재성
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/validate_llm_quality_fixture.py
+      - data/eval/llm_quality_fixture_v2.json
+    needs: [none]
+    kind: command
+    command: ["uv", "run", "python", "scripts/validate_llm_quality_fixture.py", "data/eval/llm_quality_fixture_v2.json", "--quiet"]
+    timeout: 120
+    check: "fixture 형식과 근거 실재성을 검증한다."
+    criteria: "종료 코드 0."
+    slow: false
+  - id: chat-002
+    area: 챗봇 점검 세트
+    title: 질문 세트 스키마
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/measure_chat_user_questions.py
+    needs: [none]
+    kind: command
+    command: ["uv", "run", "python", "scripts/measure_chat_user_questions.py", "--dry-run"]
+    timeout: 120
+    check: "질문 세트 스키마를 dry-run 으로 검증한다."
+    criteria: "종료 코드 0, HTTP·DB 미호출."
+    slow: false
+  - id: chat-003
+    area: 챗봇 점검 세트
+    title: 질문 세트 실측
+    stages: [post_deploy, weekly]
+    paths:
+      - scripts/measure_chat_user_questions.py
+    needs: [server, db]
+    kind: manual
+    check: "uv run python scripts/measure_chat_user_questions.py --limit 5 를 실행해 결과를 읽는다."
+    criteria: "종료 코드 0, 실패 문항 0건. heuristic: true 문항은 답변을 직접 읽어 확정한다."
+    slow: true
+  - id: chat-004
+    area: 챗봇 점검 세트
+    title: 품질 정본 측정
+    stages: [post_deploy, weekly]
+    paths:
+      - scripts/measure_llm_quality.py
+      - data/eval/llm_quality_fixture_v2.json
+      - data/eval/llm_quality_evidence_manifest_v2.json
+    needs: [server, db]
+    kind: manual
+    check: "measure_llm_quality.py --fixture data/eval/llm_quality_fixture_v2.json --model-label <모델 라벨> --expected-model <OLLAMA_MODEL 값> --output <결과 JSON 경로> 를 실행한다."
+    criteria: "종료 코드 0, canonical 이 true. 시작·종료 모델이 expected-model 과 일치하고 작업 트리가 dirty 가 아니다."
+    slow: true
+
+  # 2.6 크론·재학습·원장
+  - id: ops-001
+    area: 크론·재학습·원장
+    title: 워커·스케줄 관측
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/health.py
+      - src/tasks/worker.py
+      - src/tasks/scheduled_tasks.py
+    needs: [server, worker]
+    kind: http
+    method: GET
+    url: /api/v1/health/worker
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    null_undetermined_paths: ["worker", "queue"]
+    schedules_required: ["nightly_schedule", "weekly_retrain", "drift_monitor", "result_coverage_monitor"]
+    check: "GET /api/v1/health/worker 와 worker 로그를 확인한다."
+    criteria: "worker 와 queue 가 null 이 아니고, schedules 에 nightly_schedule·weekly_retrain·drift_monitor·result_coverage_monitor 가 있으며 각 success 가 true 이다."
+    slow: false
+  - id: ops-002
+    area: 크론·재학습·원장
+    title: 첨부 판별 크론
+    stages: [post_deploy, weekly]
+    paths:
+      - src/tasks/scheduled_tasks.py
+      - src/tasks/worker.py
+    needs: [server, worker]
+    kind: manual
+    check: "health/worker 응답의 schedules.band_regime_daily 와 worker 로그를 BAND_REGIME_SCHEDULE_ENABLED 설정과 함께 확인한다."
+    criteria: "BAND_REGIME_SCHEDULE_ENABLED 가 켜진 환경은 success 가 true, 꺼진 환경은 해당 없음으로 기록한다."
+    slow: false
+  - id: ops-003
+    area: 크론·재학습·원장
+    title: 모델 레지스트리 상태
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/promote_model.py
+      - src/ml/promotion.py
+      - src/ml/model_registry.py
+    needs: [none]
+    kind: command
+    command: ["uv", "run", "python", "scripts/promote_model.py", "status"]
+    timeout: 120
+    check: "promote_model.py status 로 레지스트리 최신본과 서빙본을 비교한다."
+    criteria: "레지스트리 최신본과 서빙본을 비교한 결과가 출력되고 종료 코드 0 이다."
+    slow: false
+  - id: ops-004
+    area: 크론·재학습·원장
+    title: 재학습 실행
+    stages: [post_deploy, weekly]
+    paths:
+      - scripts/retrain_servc_from_parquet.py
+      - src/app/api/v1/automation.py
+      - src/ml/trainer.py
+    needs: [server, db, worker]
+    kind: manual
+    check: "uv run python scripts/retrain_servc_from_parquet.py 또는 POST /api/v1/automation/run/retrain 으로 재학습을 실행한다."
+    criteria: "스크립트는 종료 코드 0 과 학습 지표 출력, API 는 작업 상태 succeeded. 승격은 쌍대 검증 뒤에만 수행한다."
+    slow: true
+  - id: ops-005
+    area: 크론·재학습·원장
+    title: 규칙 커버리지 원장
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/report_rule_coverage.py
+      - src/app/services/evaluation_rules.py
+      - src/app/services/evaluation_rules_core.py
+      - src/app/services/evaluation_rules_local.py
+      - src/app/services/evaluation_rules_institution.py
+    needs: [db]
+    kind: command
+    command: ["uv", "run", "python", "scripts/report_rule_coverage.py", "--check"]
+    timeout: 600
+    stdout_contains: ["차이 0건"]
+    check: "report_rule_coverage.py --check 로 규칙 커버리지 원장을 대조한다."
+    criteria: "출력의 차이 0건. 이 스크립트는 차이가 있어도 종료 코드 0 이므로 출력으로 판정한다."
+    slow: true
+  - id: ops-006
+    area: 크론·재학습·원장
+    title: 낙찰하한율 불일치 지표
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/report_lwlt_mismatch.py
+      - src/app/services/evaluation_rules.py
+      - src/app/services/evaluation_min_price_qualification.py
+    needs: [db]
+    kind: command
+    command: ["uv", "run", "python", "scripts/report_lwlt_mismatch.py", "--check"]
+    timeout: 600
+    stdout_contains: ["차이 0건"]
+    check: "report_lwlt_mismatch.py --check 로 낙찰하한율 불일치 지표를 대조한다."
+    criteria: "종료 코드 0, 출력의 차이 0건."
+    slow: true
+
+  # 누락 보완 1: 적격심사 점수 계산
+  - id: score-001
+    area: 적격심사 점수 계산
+    title: 적격심사 별표 규칙 메타
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/evaluations.py
+      - src/app/schemas/evaluations.py
+      - src/app/services/evaluation_rules.py
+      - src/app/services/evaluation_rules_core.py
+      - src/app/services/evaluation_scoring.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /api/v1/evaluations/rules
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    json_min_length:
+      rules: 1
+    check: "GET /api/v1/evaluations/rules 로 일반용역 적격심사 별표 규칙 메타를 확인한다."
+    criteria: "HTTP 200, 적용 가능한 규칙 메타 목록이 비어 있지 않다."
+    slow: false
+  - id: score-002
+    area: 적격심사 점수 계산
+    title: 적격심사 무상태 추천 계산
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/evaluations.py
+      - src/app/schemas/evaluations.py
+      - src/app/services/evaluation_recommendation.py
+      - src/app/services/evaluation_scoring.py
+      - src/app/services/evaluation_unit_price.py
+      - src/app/services/price_score_verification.py
+      - src/app/services/evaluation_min_price_qualification.py
+    needs: [server, db]
+    kind: http
+    method: POST
+    url: /api/v1/evaluations/recommend
+    bootstrap: bid
+    payload:
+      bid_id: "{bid_pk}"
+      with_prediction: true
+    auth: true
+    accept_status: [200, 422]
+    timeout: 20
+    json_any_of:
+      - ["status"]
+      - ["detail"]
+    check: "저장하지 않는 POST /api/v1/evaluations/recommend 를 호출해 점수 계산 근거를 확인한다."
+    criteria: "점수 계산 근거·적용 규칙·회원 정산 입력이 표시되거나 계산 불가 사유가 안내된다. 저장하지 않는다."
+    slow: false
+  - id: score-003
+    area: 적격심사 점수 계산
+    title: 적격심사 점수 화면
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/ui.py
+    needs: [server, db]
+    kind: manual
+    check: 상세 화면의 적격심사 정량평가·점수 판정 표시를 실제 공고로 확인한다.
+    criteria: "점수 계산 근거와 계산 불가 사유가 구분해 표시되고, 산식 검증 결과가 함께 보인다."
+    slow: false
+  - id: score-004
+    area: 적격심사 점수 계산
+    title: 적격심사 분석 저장 동작
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/services/evaluation_scoring.py
+      - src/app/services/price_score_verification.py
+      - src/app/api/v1/evaluations.py
+    needs: [server, db]
+    kind: manual
+    check: "POST /api/v1/evaluations/analyze 저장 경로는 데이터를 쓰므로 자동 점검에서 제외하고, 수동 확인 뒤 원상복구 가능한 환경에서만 호출한다."
+    criteria: "점수 산식과 배점표 검증이 일치하고, 저장된 분석 스냅샷이 원본 행 수를 훼손하지 않는다."
+    slow: false
+
+  # 누락 보완 2: 로그인과 회원
+  - id: account-001
+    area: 로그인과 회원
+    title: 로그인 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/login.html
+      - src/app/services/auth_forms.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /accounts/login/
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["계정에 로그인하세요", "name=\"username\"", "name=\"password\""]
+    check: "GET /accounts/login/ 화면과 입력 항목을 확인한다."
+    criteria: "HTTP 200, 로그인 안내 문구와 아이디·비밀번호 입력 항목이 렌더된다."
+    slow: false
+  - id: account-002
+    area: 로그인과 회원
+    title: 회원가입 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/signup.html
+      - src/app/services/auth_forms.py
+    needs: [server]
+    kind: http
+    method: GET
+    url: /accounts/signup/
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["새로운 계정 만들기", "name=\"username\""]
+    check: "GET /accounts/signup/ 화면과 필수 입력 항목을 확인한다."
+    criteria: "HTTP 200, 회원가입 안내와 필수 입력·동의 항목이 렌더된다."
+    slow: false
+  - id: account-003
+    area: 로그인과 회원
+    title: 내 정보 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/accounts.py
+      - src/app/core/security.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/accounts/me
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    json_required_nonnull: ["id", "username"]
+    check: "세션 쿠키로 GET /api/v1/accounts/me 를 호출한다."
+    criteria: "HTTP 200, 로그인 사용자의 식별자와 아이디가 반환된다."
+    slow: false
+  - id: account-004
+    area: 로그인과 회원
+    title: 정량 원자료 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/accounts.py
+      - src/app/models/company_profiles.py
+      - src/app/api/ui.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/accounts/me/profile
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    json_nonempty_object: true
+    check: "세션 쿠키로 GET /api/v1/accounts/me/profile 을 호출한다."
+    criteria: "HTTP 200, 회사·정량 원자료 JSON 이 비어 있지 않다."
+    slow: false
+  - id: account-005
+    area: 로그인과 회원
+    title: 마이페이지 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/mypage.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /accounts/mypage/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["마이페이지", "정량평가 원자료"]
+    check: "세션 쿠키로 /accounts/mypage/ 화면을 확인한다."
+    criteria: "HTTP 200, 회원 정보와 정량평가 원자료 영역이 렌더된다."
+    slow: false
+  - id: account-006
+    area: 로그인과 회원
+    title: 로그인 제출·세션 발급
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/api/v1/accounts.py
+      - src/app/api/ui.py
+      - src/app/services/auth_forms.py
+      - src/app/core/security.py
+    needs: [server, db]
+    kind: manual
+    check: "POST /accounts/login/ 제출은 세션과 last_login 을 갱신하므로 자동 점검에서 제외하고 시드 계정으로만 수동 확인한다."
+    criteria: "성공 시 세션 쿠키가 발급되고 /accounts/mypage/ 로 이동하며, 실패 시 오류 문구가 표시된다."
+    slow: false
+  - id: account-007
+    area: 로그인과 회원
+    title: 회원가입 제출
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/api/v1/accounts.py
+      - src/app/api/ui.py
+      - src/app/services/auth_forms.py
+    needs: [server, db]
+    kind: manual
+    check: "POST /accounts/signup/ 와 회원정보 수정 제출은 DB 행을 만들거나 바꾸므로 자동 점검에서 제외한다."
+    criteria: "유효 입력은 계정을 만들고 중복·형식 오류는 입력값을 보존한 채 항목별 오류를 표시한다."
+    slow: false
+
+  # 누락 보완 3: 입찰 코파일럿
+  - id: copilot-001
+    area: 입찰 코파일럿
+    title: 코파일럿 요약 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/copilot.py
+      - src/app/services/copilot/summary.py
+      - src/app/services/copilot/qualification.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/copilot/notices/{bid_ntce_no}/summary?ord={bid_ntce_ord}
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    json_nonempty_object: true
+    check: "세션 쿠키로 샘플 공고의 코파일럿 요약 API를 확인한다."
+    criteria: "HTTP 200, 공고 요약과 판정 근거 JSON 이 비어 있지 않다."
+    slow: false
+  - id: copilot-002
+    area: 입찰 코파일럿
+    title: 코파일럿 카드 API
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/v1/copilot.py
+      - src/app/services/copilot/cards.py
+      - src/app/services/copilot/risk_scan.py
+      - src/app/services/copilot/market.py
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /api/v1/copilot/notices/{bid_ntce_no}/cards?ord={bid_ntce_ord}
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    json_nonempty_object: true
+    json_required_nonnull: ["verdict_summary"]
+    check: "세션 쿠키로 샘플 공고의 코파일럿 1단계 카드 API를 확인한다."
+    criteria: "HTTP 200, 판정 요약과 자격·위험·시장 카드 데이터가 반환된다."
+    slow: false
+  - id: copilot-003
+    area: 입찰 코파일럿
+    title: 코파일럿 화면 전략 탭
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/templates/bids/detail.html
+      - src/app/api/ui.py
+      - frontend/src/**
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /bids/{bid_pk}/
+    bootstrap: bid
+    auth: true
+    accept_status: [200]
+    timeout: 15
+    body_contains: ["AI 입찰 전략", "data-copilot-strategy"]
+    check: "화면 /bids/{pk}/ 의 AI 입찰 전략 탭과 코파일럿 카드 영역을 확인한다."
+    criteria: "HTTP 200, AI 입찰 전략 탭과 전략·질문·면책 영역이 렌더된다."
+    slow: false
+  - id: copilot-004
+    area: 입찰 코파일럿
+    title: 코파일럿 칩·판정 POST
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/api/v1/copilot.py
+      - src/app/services/copilot/metrics.py
+      - src/app/services/copilot/preanalyze.py
+    needs: [server, db]
+    kind: manual
+    check: "POST /api/v1/copilot/chips 와 /events 는 Redis 지표를 바꾸므로 자동 점검에서 제외하고 수동으로만 호출한다."
+    criteria: "고정 판정 칩과 위험·새 공고 칩이 공고별로 반환되고, 판정 근거가 없는 항목은 0건·준비 중으로 표시된다."
+    slow: false
+
+  # 누락 보완 4: 매일 도는 기준 판정
+  - id: judge-001
+    area: 매일 도는 기준 판정
+    title: 일일 판정 스케줄 관측
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/tasks/judge_daily_task.py
+      - src/tasks/worker.py
+      - src/tasks/scheduled_tasks.py
+      - src/app/services/method_reclass_rules.py
+    needs: [server, worker]
+    kind: http
+    method: GET
+    url: /api/v1/health/worker
+    auth: false
+    accept_status: [200]
+    timeout: 10
+    null_undetermined_paths: ["worker", "queue"]
+    schedules_required: ["judge_daily"]
+    check: "GET /api/v1/health/worker 의 schedules.judge_daily 관측값을 확인한다."
+    criteria: "worker·queue 가 null 이 아니고 schedules.judge_daily.success 가 true 이다."
+    slow: false
+  - id: judge-002
+    area: 매일 도는 기준 판정
+    title: 일일 판정 신선도
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/services/method_reclass_rules.py
+      - src/app/services/method_reclass_store.py
+      - src/tasks/judge_daily_task.py
+      - scripts/report_judge_freshness.py
+    needs: [db]
+    kind: command
+    command: ["uv", "run", "python", "scripts/report_judge_freshness.py", "--json"]
+    timeout: 300
+    stdout_json_require: ["population", "judged", "overdue_24h", "max_delay_hours"]
+    stdout_json_equals:
+      overdue_24h: 0
+    check: "읽기 전용 report_judge_freshness.py --json 으로 현 규칙 버전 판정률과 지연을 확인한다."
+    criteria: "종료 코드 0, 24시간 초과 미판정(overdue_24h)이 0건이고 판정 지표가 출력된다."
+    slow: false
+  - id: judge-003
+    area: 매일 도는 기준 판정
+    title: 판정 규칙 승격 전 게이트
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/services/method_reclass_rules.py
+      - src/app/services/copilot/risk_scan.py
+      - scripts/premerge_judge_promotion_gate.py
+      - config/judge_voters.json
+      - config/judge_autopilot.json
+    needs: [none]
+    kind: command
+    command: ["uv", "run", "python", "scripts/premerge_judge_promotion_gate.py"]
+    timeout: 120
+    check: "판정 규칙 버전 변경 시 승격 증거를 확인하는 premerge 게이트를 실행한다."
+    criteria: "MERGE_HEAD 가 없으면 건너뛰고, 규칙 버전이 바뀐 병합은 승격 증거 검증을 통과해 종료 코드 0 이다."
+    slow: false
+  - id: judge-004
+    area: 매일 도는 기준 판정
+    title: 기준표·키 섀도 대조
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/services/judge/**
+      - scripts/judge_key_shadow_eval.py
+      - scripts/judge_verify.py
+      - scripts/report_judge_freshness.py
+      - docs/ops/judge_daily_loop.md
+    needs: [db]
+    kind: manual
+    check: "기준표 시험 문항으로 judge_key_shadow_eval.py 와 judge_verify.py 를 실행해 판정 차이를 기록한다."
+    criteria: "기준표 대조 결과와 키 섀도 차이가 기록되고, 규칙 버전 승격은 premerge 게이트 통과 뒤에만 한다."
+    slow: true
+
+  # 3. 성능 점검 표 (모두 느린 항목, weekly 에서만 실행)
+  - id: perf-001
+    area: 성능
+    title: 예측 API c10 P95
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_latency.py
+      - src/ml/prediction_api.py
+      - src/ml/predictor.py
+      - src/ml/features.py
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
+    timeout: 900
+    check: "표본 600 이상, 3회 반복 최악값, warmup 제외로 예측 API c10 P95 를 측정한다. PREDICTION_GC_MODE=freeze 확인."
+    criteria: "c10 P95 가 100ms 이하이다. 정본 기록값 c10 48.14ms."
+    slow: true
+  - id: perf-002
+    area: 성능
+    title: 예측 API 100ms 초과율
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_latency.py
+      - src/ml/prediction_api.py
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
+    timeout: 900
+    check: "predict_keepalive(연결 재사용) 표본 600 이상으로 100ms 초과율과 Wilson 상한을 측정하고 새 연결 초과율도 보조 기록한다."
+    criteria: "연결 재사용 초과율이 0.5% 이하이다. 표본 600 미만은 판정 불가이다."
+    slow: true
+  - id: perf-003
+    area: 성능
+    title: 예측 API c1·c2·c4 P95
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_latency.py
+      - src/ml/prediction_api.py
+      - docs/ops/latency_gate_protocol.md
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
+    timeout: 900
+    check: "같은 벤치마크에서 c1·c2·c4 P95 를 측정해 정본 기록값과 비교한다."
+    criteria: "기준 미정. 정본 기록값 c1 15.03ms·c2 19.66ms·c4 32.77ms 와 비교해 기록한다."
+    slow: true
+  - id: perf-004
+    area: 성능
+    title: RAG SSE 첫 토큰 P95
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_sse_gate.py
+      - docs/ops/latency_gate_protocol.md
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "-m", "scripts.benchmark_sse_gate", "--concurrency", "1", "--rounds", "60", "--round-num", "1"]
+    timeout: 900
+    check: "python -m scripts.benchmark_sse_gate 로 순차(c1) SSE 첫 토큰 P95 를 60표본 이상 측정한다."
+    criteria: "SSE 첫 토큰 P95 가 3초 이하이다. 정본 기록값 2664.19ms."
+    slow: true
+  - id: perf-005
+    area: 성능
+    title: RAG SSE 전체 P95
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_sse_gate.py
+      - docs/ops/latency_gate_protocol.md
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "-m", "scripts.benchmark_sse_gate", "--concurrency", "1", "--rounds", "60", "--round-num", "1"]
+    timeout: 900
+    check: "같은 순차(c1) SSE 벤치마크에서 전체 P95 를 측정한다."
+    criteria: "SSE 전체 P95 가 20초 이하이다. 정본 기록값 3353.98ms."
+    slow: true
+  - id: perf-006
+    area: 성능
+    title: RAG 품질
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/measure_llm_quality.py
+      - data/eval/llm_quality_fixture_v2.json
+      - data/eval/llm_quality_evidence_manifest_v2.json
+    needs: [server, db]
+    kind: manual
+    check: "measure_llm_quality.py 에 fixture v2 와 --model-label, --expected-model, --output 을 지정해 정본 측정을 실행한다."
+    criteria: "정본 기록값은 blind_fixture_v2 96요청 numeric 144/144, evidence recall 1.0000, citation 72/72, refusal 24/24, 과잉응답 0 이다."
+    slow: true
+  - id: perf-007
+    area: 성능
+    title: 웜 비교 통계
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_compare_stats.py
+      - src/app/services/compare_stats_snapshots.py
+    needs: [server]
+    kind: command
+    command: ["uv", "run", "python", "scripts/benchmark_compare_stats.py", "--base-url", "{base_url}"]
+    timeout: 900
+    check: "웜 상태에서 compare-stats 종단과 stats 지연을 측정하고 버퍼풀 크기·DB 가동 시간을 기록한다."
+    criteria: "기준 미정. 정본 기록값 /api/v1/bids/stats 3.34ms(P95 3.80ms), compare-stats 종단 4.9ms 와 비교한다."
+    slow: true
+  - id: perf-008
+    area: 성능
+    title: Servc Champion OOS MAE
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/eval_servc_oos_champion.py
+      - src/ml/features.py
+      - src/ml/predictor.py
+    needs: [db]
+    kind: command
+    command: ["uv", "run", "python", "scripts/eval_servc_oos_champion.py"]
+    timeout: 900
+    check: "고정 표본 수·컷오프로 Servc Champion OOS MAE 를 측정한다."
+    criteria: "기준 미정. 정본 기록값 3,589건 MAE 1.1825 와 비교한다."
+    slow: true
+  - id: perf-009
+    area: 성능
+    title: 콜드 SQL 총량
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - scripts/benchmark_rag_segments.py
+      - scripts/measure_coldsql_attribution.py
+    needs: [server, db]
+    kind: command
+    command: ["uv", "run", "python", "scripts/benchmark_rag_segments.py"]
+    timeout: 900
+    check: "버퍼풀 크기와 DB 연속 가동 시간을 명시하고 콜드 SQL 총량을 관찰 지표로 기록한다."
+    criteria: "게이트 아님. 관찰 지표로만 기록한다."
+    slow: true
+
+  # 4. 데이터 무손실 점검 (느린 항목, weekly 에서만 실행)
+  - id: data-001
+    area: 데이터 무손실
+    title: DB 스키마·행 수
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - Makefile
+      - scripts/verify_migration.py
+      - src/app/models/**
+    needs: [db]
+    kind: command
+    command: ["make", "migrate-verify"]
+    timeout: 600
+    check: "make migrate-verify 로 스키마와 행 수를 기준선과 대조한다."
+    criteria: "종료 코드 0, 스키마와 행 수가 100% 보존된다(G1)."
+    slow: true
+  - id: data-002
+    area: 데이터 무손실
+    title: 모델·서빙 특징 호환
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - Makefile
+      - scripts/verify_model_compatibility.py
+      - src/ml/features.py
+      - src/ml/model_registry.py
+    needs: [none]
+    kind: command
+    command: ["make", "model-verify"]
+    timeout: 300
+    check: "make model-verify 로 모델 직렬화 버전과 서빙 특징 호환을 확인한다."
+    criteria: "종료 코드 0, 직렬화 버전과 서빙 특징이 호환된다."
+    slow: true
+  - id: data-003
+    area: 데이터 무손실
+    title: 가중치 체크섬·백업
+    stages: [post_deploy, weekly]
+    paths:
+      - Makefile
+      - scripts/backup_recovery.py
+      - src/ml/model_integrity.py
+    needs: [none]
+    kind: command
+    command: ["make", "backup-verify"]
+    timeout: 600
+    check: "make backup-verify 로 백업 스냅샷과 체크섬을 확인한다."
+    criteria: "종료 코드 0, 백업 아카이브 판독과 매니페스트 체크섬이 일치한다. 기존 가중치와 ChromaDB 를 보존한다."
+    slow: true
+  - id: data-004
+    area: 데이터 무손실
+    title: 자산 무손실 시험
+    stages: [post_deploy, weekly]
+    paths:
+      - Makefile
+      - tests/test_data_preservation.py
+      - tests/conftest.py
+    needs: [none]
+    kind: command
+    command: ["make", "test-data-assets"]
+    timeout: 900
+    check: "make test-data-assets 로 데이터 자산 무손실 시험을 실행한다."
+    criteria: "종료 코드 0, 행 수·스키마·체크섬 시험이 모두 통과한다."
+    slow: true

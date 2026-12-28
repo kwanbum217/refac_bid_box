@@ -6,7 +6,8 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 # platform-health-checklist (기능·성능 점검표)
 
 > **작성일**: 2026-11-07
-> **성격**: 통과 기준 정본. 실행 절차는 기존 스킬과 `scripts/` 를 가리킵니다.
+> **수정일**: 2026-12-28
+> **성격**: 통과 기준 정본. 기계 판독 목록과 실행기는 `config/system_checklist.yaml`·`scripts/system_checklist.py` 이며, 목록 파일과 이 문서의 값이 겹치면 목록 파일을 정본으로 삼습니다.
 > **기준값 출처**: [`docs/context/CURRENT_STATE.md`](../../../docs/context/CURRENT_STATE.md), [`docs/context/current_state_facts.yaml`](../../../docs/context/current_state_facts.yaml)
 > **측정 규약**: [`docs/ops/latency_gate_protocol.md`](../../../docs/ops/latency_gate_protocol.md)
 
@@ -149,6 +150,28 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 - 상세 절차와 자산 체크섬 기준은 [data-preservation](../data-preservation/SKILL.md) 과 `docs/migration/db_migration_runbook.md` 를 따릅니다.
 - 격리 워크트리에서는 `data/model_files` 와 `chroma_db` 가 없어 `tests/test_data_preservation.py` 의 `test_model_bin_files_exist`·`test_chroma_db_exists` 2건이 실패할 수 있습니다. 이 실패는 정상이며, 주 저장소 자산을 복사하거나 심볼릭 링크로 끌어오지 않습니다.
 
+## 4.5 기계 판독 목록과 실행기
+
+- 목록 정본은 `config/system_checklist.yaml` 이다. 항목마다 id, area, title, stages, paths, needs, kind, 확인 내용, 통과 기준, slow 를 둔다.
+- 값이 이 문서와 목록 파일에 함께 있으면 목록 파일을 정본으로 갱신한다. 기준값 자체는 계속 `CURRENT_STATE.md` 와 `current_state_facts.yaml` 에서만 가져온다.
+- 추가한 영역은 적격심사 점수 계산, 로그인과 회원, 입찰 코파일럿, 매일 도는 기준 판정이다.
+
+| 할 일 | 명령 |
+| --- | --- |
+| 목록 보기 | `python3 scripts/system_checklist.py list` |
+| 목록 자체 검사 | `python3 scripts/system_checklist.py check` |
+| 고친 파일과 이어진 항목 선택 | `python3 scripts/system_checklist.py select --base main` 또는 `--files src/...` |
+| 병합 전 점검 | `python3 scripts/system_checklist.py run --stage pre_merge --base main --base-url http://localhost:8000 --json` |
+| 배포 뒤 핵심 화면·API | `python3 scripts/system_checklist.py run --stage post_deploy --all --json` |
+| 주간 전체(느린 항목 포함) | `python3 scripts/system_checklist.py run --stage weekly --all --json` |
+
+- 결과는 pass, fail, undetermined, manual 이다. 서버·worker 꺼짐, 시간 초과, 로그인 세션 없음은 undetermined 로 남기고 pass 로 세지 않는다.
+- 로그인이 필요한 항목은 환경변수 `SYSTEM_CHECKLIST_SESSION_COOKIE` 의 세션 쿠키를 쓴다. 값이 없으면 undetermined 이며, 세션 값은 출력하거나 기록하지 않는다.
+- 고친 서비스 코드(`src/`, `frontend/src/`, `migrations/`)가 어떤 항목과도 이어지지 않으면 unmapped 로 표시하고 종료 코드를 3 으로 둔다.
+- 점검은 서비스 데이터를 바꾸지 않는다. GET 과 저장하지 않는 POST(`/api/v1/evaluations/recommend`, `/api/v1/predictions/predict-price`)만 자동으로 부르고, 느린 항목은 weekly 에서만 실행한다.
+- 실행 기록은 `.cache/system_checklist/<시각>-<단계>.json` 에 커밋·작업 트리 상태·항목별 결과·걸린 시간과 함께 남긴다.
+- 종료 코드는 전부 통과 0, fail 있음 1, 입력·목록 오류 2, fail 없이 undetermined·manual·unmapped 가 남으면 3 이다.
+
 ## 5. 결과 기록 양식
 
 ### 5.1 점검 요약
@@ -180,3 +203,4 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 - 이 스킬은 기준값을 새로 만들지 않습니다. 기준의 정본은 `CURRENT_STATE.md` 와 `current_state_facts.yaml` 입니다.
 - 명령이나 화면 경로가 바뀌면 `Makefile`, `scripts/` 의 argparse, `src/app/api/ui.py` 를 먼저 확인한 뒤 이 문서를 고칩니다.
 - 스킬 정본을 고친 뒤 `python3 scripts/sync_skill_mirrors.py` 로 미러를 갱신하고 `--check` 로 일치를 확인합니다.
+- 점검 항목의 기계 판독 정본은 `config/system_checklist.yaml` 이며, 스킬 문서의 표와 어긋나면 목록 파일을 먼저 고칩니다.
