@@ -57,7 +57,7 @@ def _total_budgets(raw: dict[str, Any]) -> tuple[Decimal, ...]:
     return ((budget / _VAT_DIVISOR).to_integral_value(ROUND_DOWN), budget)
 
 
-_STATED_PHRASE = re.compile(r"추정\s*가격[^.」\]>』)]{0,30}")
+_STATED_PHRASE = re.compile(r"(?:추정\s*가격|사업\s*예산|용역\s*예정\s*금액)[^.」\]>』)]{0,30}")
 _STATED_LIMIT = re.compile(r"(\d+(?:\.\d+)?)\s*억\s*원?\s*(미만|이상)")
 # '추정가격' 말이 없어도 "5억원 미만 2억원 이상" 처럼 위아래가 함께 적히면 구간 지목입니다.
 _STATED_PAIR = re.compile(
@@ -78,6 +78,19 @@ def stated_price_range(quote: str | None) -> tuple[Decimal, Decimal | None] | No
     lower = max((value for value, side in limits if side == "이상"), default=Decimal("0"))
     upper = min((value for value, side in limits if side == "미만"), default=None)
     return (lower, upper) if upper is None or lower < upper else None
+
+
+def stated_range_contains(stated: tuple[Decimal, Decimal | None], amount: Decimal) -> bool:
+    """금액이 인용문이 지목한 추정가격 구간 안에 있는지 봅니다."""
+    lower, upper = stated
+    return amount >= lower and (upper is None or amount < upper)
+
+
+def unit_price_out_of_band_message(stated: tuple[Decimal, Decimal | None], entered: Decimal) -> str:
+    return (
+        f"입력한 총액 {entered:,.0f}원은 공고문이 적은 추정가격 구간 "
+        f"{_won_range(*stated)} 밖입니다. 공고문이 지목한 구간 안의 총액을 입력해 주십시오."
+    )
 
 
 def _won_range(lower: Decimal, upper: Decimal | None) -> str:
