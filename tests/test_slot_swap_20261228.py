@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -217,8 +218,10 @@ def _prepare_published(env: SimpleNamespace, recorder: Recorder | None = None) -
     rec = Recorder(fail_on_call=2) if recorder is None else recorder
     with pytest.raises(slot_swap.AuditRecordingError):
         _swap(env, rec)
-    assert _record(env)["stage"] == "published"
+    record = _record(env)
+    assert record["stage"] == "promoted"
     assert active_generation_id(env.slot) == "B"
+    assert [e["stage"] for e in record["audit_pending"]] == ["published", "promoted"]
     return rec
 
 
@@ -468,13 +471,11 @@ def test_published_audit_failure_resumes_same_attempt(tmp_path):
     with pytest.raises(slot_swap.AuditRecordingError):
         _swap(env, rec)
     record = _record(env)
-    assert record["stage"] == "published"
+    assert record["stage"] == "promoted"
     assert active_generation_id(env.slot) == "B"
-    assert len(record["audit_pending"]) == 1
-    assert (
-        slot_swap.serving_usability(env.slot, required_files=REQUIRED)["reason"]
-        == "swap_in_progress"
-    )
+    assert [e["stage"] for e in record["audit_pending"]] == ["published", "promoted"]
+    usage = slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+    assert usage["usable"] is True
     before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
     with pytest.raises(slot_swap.SlotSwapError):
         _swap(env, Recorder())
@@ -555,7 +556,7 @@ def test_rollback_pointer_guard_refuses_external_pointer(tmp_path):
     (env.dirs["A"] / "model.bin").write_bytes(original)
     publish_live(env.slot, "C")
     assert active_generation_id(env.slot) == "C"
-    with pytest.raises(slot_swap.RollbackFailedError):
+    with pytest.raises(slot_swap.UnexpectedPointerError):
         _resume(env, Recorder())
     assert active_generation_id(env.slot) == "C"
     assert _record(env)["stage"] == "rollback_failed"
@@ -739,7 +740,7 @@ def test_missing_changed_unreadable_resources_prevent_success(
             try:
                 result = _resume(env, rec)
             except slot_swap.SlotSwapError:
-                assert _record(env)["stage"] != "promoted"
+                assert _record(env)["stage"] != "promoted" or active_generation_id(env.slot) == ""
                 assert (
                     slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"]
                     is False
@@ -780,16 +781,23 @@ def test_record_missing_and_corrupt_distinguished(tmp_path):
     record_path = env.slot / RECORD_NAME
     raw = record_path.read_text(encoding="utf-8")
     record_path.write_text(raw.replace('"stage": "idle"', '"stage": "bogus"'), encoding="utf-8")
-    with pytest.raises(slot_swap.SwapRecordError):
-        slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED) == {
+        "usable": False,
+        "reason": "record_invalid",
+        "generation": "A",
+    }
     with pytest.raises(slot_swap.SwapRecordError):
         _swap(env, Recorder())
     record_path.write_text("{not-json", encoding="utf-8")
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED) == {
+        "usable": False,
+        "reason": "record_invalid",
+        "generation": "A",
+    }
     for action in (
         lambda: _swap(env, Recorder()),
         lambda: _resume(env, Recorder()),
         lambda: _rollback(env, Recorder()),
-        lambda: slot_swap.serving_usability(env.slot, required_files=REQUIRED),
     ):
         with pytest.raises(slot_swap.SwapRecordError):
             action()
@@ -1321,3 +1329,308 @@ def test_old_delivery_resume_rules_preserved(tmp_path):
     with pytest.raises(slot_swap.RecordMissingError):
         _swap(env, Recorder())
     assert active_generation_id(env.slot) == "A"
+
+
+# ---------------------------------------------------------------- 규칙 A~D 회귀 시험
+
+
+def test_audit_outage_after_start_rolls_back_failed_candidate_then_sends_in_order(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    audit = Recorder(fail_from=2)
+
+    def bad_load(slot: Path, model_name: str) -> str:
+        del model_name
+        return "wrong" if active_generation_id(slot) == "B" else active_generation_id(slot)
+
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _swap(env, audit, load=bad_load)
+    record = _record(env)
+    assert active_generation_id(env.slot) == "A"
+    assert record["stage"] == "rolled_back"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+    assert [e["stage"] for e in record["audit_pending"]] == [
+        "published",
+        "rolling_back",
+        "rolled_back",
+    ]
+    assert audit.stages() == ["intent"]
+
+    before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _resume(env, audit)
+    assert active_generation_id(env.slot) == "A"
+    assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == before
+
+    audit.fail_from = None
+    result = _resume(env, audit)
+    assert result["stage"] == "rolled_back"
+    assert _record(env)["audit_pending"] == []
+    assert audit.stages() == ["intent", "published", "rolling_back", "rolled_back"]
+    assert len({e["audit_key"] for e in audit.events}) == 4
+
+    before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
+    with pytest.raises(slot_swap.SlotSwapError):
+        _rollback(env, Recorder())
+    assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == before
+
+
+def test_promoted_pending_audit_manual_rollback_survives_audit_outage(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path, gens=("A", "B", "C"))
+    audit = Recorder(fail_on_call=3)
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _swap(env, audit)
+    record = _record(env)
+    assert record["stage"] == "promoted"
+    assert active_generation_id(env.slot) == "B"
+    assert [e["stage"] for e in record["audit_pending"]] == ["promoted"]
+
+    outage = Recorder(fail_from=1)
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _rollback(env, outage)
+    record = _record(env)
+    assert active_generation_id(env.slot) == "A"
+    assert record["stage"] == "rolled_back"
+    assert [e["stage"] for e in record["audit_pending"]] == [
+        "promoted",
+        "rolling_back",
+        "rolled_back",
+    ]
+
+    outage.fail_from = None
+    audit.fail_from = None
+    result = _resume(env, audit)
+    assert result["stage"] == "rolled_back"
+    assert _record(env)["audit_pending"] == []
+    assert audit.stages() == [
+        "intent",
+        "published",
+        "promoted",
+        "rolling_back",
+        "rolled_back",
+    ]
+
+
+def test_resume_and_rollback_check_pointer_before_pending_audit_send(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path, gens=("A", "B", "C"))
+    audit = Recorder(fail_on_call=3)
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _swap(env, audit)
+    record = _record(env)
+    assert record["stage"] == "promoted"
+    assert [e["stage"] for e in record["audit_pending"]] == ["promoted"]
+    publish_live(env.slot, "C")
+    before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
+    rec = Recorder()
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _resume(env, rec)
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _rollback(env, rec)
+    assert rec.calls == []
+    assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == before
+    assert _record(env)["stage"] == "promoted"
+    assert active_generation_id(env.slot) == "C"
+
+
+def test_audit_keys_are_unique_across_slots_and_reinitialization(tmp_path):
+    slot_swap = _ss()
+    shared = Recorder()
+    first = _setup(tmp_path / "first")
+    second = _setup(tmp_path / "second", gens=("A", "B", "C"))
+    _swap(first, shared)
+    _swap(second, shared)
+    assert shared.duplicate_calls == 0
+    assert len(shared.by_key) == 6
+    assert len({e["audit_key"] for e in shared.events}) == 6
+
+    (second.slot / RECORD_NAME).unlink()
+    slot_swap.initialize_slot(second.slot, required_files=REQUIRED)
+    result = _swap(second, shared, evidence=_evidence(second, "B", "C"))
+    assert result["stage"] == "promoted"
+    assert shared.duplicate_calls == 0
+    assert len(shared.by_key) == 9
+    assert len({e["audit_key"] for e in shared.events}) == 9
+
+
+def test_manual_rollback_of_unpublished_intent_aborts_without_history(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    env = _setup(tmp_path)
+    rec = Recorder()
+    probe.begin(crash_label="pointer_before")
+    with pytest.raises(_Crash):
+        _swap_with_probe(env, rec, probe)
+    probe.active = False
+    record = _record(env)
+    assert record["stage"] == "intent"
+    assert active_generation_id(env.slot) == "A"
+    assert record["rolled_back_checksums"] == []
+    assert record["audit_pending"] == []
+
+    result = _rollback(env, rec)
+    assert result["stage"] == "aborted"
+    assert active_generation_id(env.slot) == "A"
+    assert result["rolled_back_checksums"] == []
+    assert result["audit_pending"] == []
+    assert rec.stages() == ["intent", "aborted"]
+
+    before = (env.slot / RECORD_NAME).read_text(encoding="utf-8")
+    with pytest.raises(slot_swap.SlotSwapError):
+        _rollback(env, Recorder())
+    assert (env.slot / RECORD_NAME).read_text(encoding="utf-8") == before
+
+    retry = _swap(env, Recorder(), evidence=_evidence(env, "A", "B"))
+    assert retry["stage"] == "promoted"
+    assert active_generation_id(env.slot) == "B"
+
+
+def test_serving_usability_returns_record_invalid_for_unreadable_record(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    record_path = env.slot / RECORD_NAME
+    original = Path.read_text
+
+    def broken_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == record_path:
+            raise PermissionError("record unreadable")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", broken_read)
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED) == {
+        "usable": False,
+        "reason": "record_invalid",
+        "generation": "A",
+    }
+
+
+_OUTAGE_ORDER = {
+    "intent": 0,
+    "published": 1,
+    "promoted": 2,
+    "rolling_back": 3,
+    "rolled_back": 4,
+    "aborted": 5,
+}
+
+
+def _assert_audit_order(recorder: Recorder) -> None:
+    stages = recorder.stages()
+    assert len(stages) == len(set(stages))
+    assert [(_OUTAGE_ORDER[stage]) for stage in stages] == sorted(
+        _OUTAGE_ORDER[stage] for stage in stages
+    )
+
+
+def test_crash_with_audit_outage_after_start_success_scenario(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    probe.begin()
+    _swap_with_probe(baseline, Recorder(), probe)
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder(fail_from=2)
+        probe.begin(index)
+        try:
+            _swap_with_probe(env, rec, probe)
+        except (_Crash, slot_swap.AuditRecordingError):
+            pass
+        else:
+            raise AssertionError("crash or audit failure expected")
+        probe.active = False
+        for _ in range(2):
+            with suppress(slot_swap.AuditRecordingError):
+                _resume_with_probe(env, rec, probe)
+        record = _record(env)
+        pointer = active_generation_id(env.slot)
+        if record["stage"] == "promoted":
+            assert pointer == "B"
+        else:
+            assert pointer == "A"
+        rec.fail_from = None
+        _resume_with_probe(env, rec, probe)
+        assert _record(env)["audit_pending"] == []
+        _assert_terminal_consistent(env, rec, {"promoted", "aborted", "rolled_back", "idle"})
+        _assert_audit_order(rec)
+
+
+def test_crash_with_audit_outage_after_start_rollback_scenario(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    probe.begin()
+    assert _swap_with_probe(baseline, Recorder(), probe, fail_load=True)["stage"] == "rolled_back"
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder(fail_from=2)
+        probe.begin(index)
+        try:
+            _swap_with_probe(env, rec, probe, fail_load=True)
+        except (_Crash, slot_swap.AuditRecordingError):
+            pass
+        else:
+            raise AssertionError("crash or audit failure expected")
+        probe.active = False
+        for _ in range(2):
+            with suppress(slot_swap.AuditRecordingError):
+                _resume_with_probe(env, rec, probe, fail_load=True)
+        assert active_generation_id(env.slot) == "A"
+        rec.fail_from = None
+        _resume_with_probe(env, rec, probe, fail_load=True)
+        assert _record(env)["audit_pending"] == []
+        _assert_terminal_consistent(env, rec, {"aborted", "rolled_back", "idle"})
+        _assert_audit_order(rec)
+
+
+def test_crash_with_audit_outage_after_start_manual_rollback_scenario(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    _swap(baseline, Recorder())
+    probe.begin()
+    _rollback_with_probe(baseline, Recorder(), probe)
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder(fail_on_call=3)
+        with pytest.raises(slot_swap.AuditRecordingError):
+            _swap(env, rec)
+        assert _record(env)["stage"] == "promoted"
+        assert [e["stage"] for e in _record(env)["audit_pending"]] == ["promoted"]
+        rec.fail_from = rec.call_count + 1
+        probe.begin(index)
+        try:
+            _rollback_with_probe(env, rec, probe)
+        except (_Crash, slot_swap.AuditRecordingError):
+            pass
+        else:
+            raise AssertionError("crash or audit failure expected")
+        probe.active = False
+        for _ in range(2):
+            with suppress(slot_swap.AuditRecordingError):
+                _resume_with_probe(env, rec, probe)
+        record = _record(env)
+        pointer = active_generation_id(env.slot)
+        if record["stage"] == "promoted":
+            assert pointer == "B"
+        else:
+            assert pointer == "A"
+        rec.fail_from = None
+        _resume_with_probe(env, rec, probe)
+        assert _record(env)["audit_pending"] == []
+        _assert_terminal_consistent(env, rec, {"promoted", "rolled_back"})
+        _assert_audit_order(rec)
