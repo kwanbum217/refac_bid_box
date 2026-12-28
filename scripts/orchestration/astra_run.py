@@ -20,6 +20,7 @@ import subprocess  # nosec B404 - 고정 인자 목록으로만 외부 도구를
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -431,6 +432,243 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
             proc.wait(timeout=5)
 
 
+WATCH_LINE_LIMIT = 200
+_ANSI_SEQUENCE_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[@-_]"
+    r"|\x9d[^\x07\x9c]*(?:\x07|\x9c)?"
+    r"|\x9b[0-?]*[ -/]*[@-~]"
+)
+_TOKEN_USAGE_LABELS = (
+    ("input_tokens", "입력"),
+    ("cached_input_tokens", "캐시 입력"),
+    ("output_tokens", "출력"),
+    ("reasoning_output_tokens", "추론 출력"),
+    ("total_tokens", "합계"),
+)
+
+
+def _sanitize_watch_text(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+    cleaned = _ANSI_SEQUENCE_RE.sub("", text)
+    chars: list[str] = []
+    for ch in cleaned:
+        code = ord(ch)
+        if ch in "\r\n\t":
+            chars.append(" ")
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            continue
+        elif ch in "\u2028\u2029":
+            chars.append(" ")
+        elif 0x200B <= code <= 0x200F or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
+            continue
+        else:
+            chars.append(ch)
+    return re.sub(r" {2,}", " ", "".join(chars)).strip()
+
+
+class _WatchDisplay:
+    """codex 진행 이벤트를 stderr 에 사람이 읽을 한국어 줄로 실시간 표시한다."""
+
+    def __init__(self, stream: Any | None = None) -> None:
+        self._stream = stream if stream is not None else sys.stderr
+
+    def _emit(self, label: str, detail: str = "") -> None:
+        try:
+            stamp = datetime.now().strftime("%H:%M:%S")
+            prefix = f"[{stamp}] {label}"
+            text = f"{prefix}: {_sanitize_watch_text(detail)}" if detail else prefix
+            if len(text) > WATCH_LINE_LIMIT:
+                text = text[: WATCH_LINE_LIMIT - 1] + "…"
+            self._stream.write(text + "\n")
+            self._stream.flush()
+        except Exception:
+            return
+
+    def start(
+        self,
+        *,
+        role: str,
+        model: str,
+        effort: str,
+        target_label: str,
+        target_value: str,
+    ) -> None:
+        self._emit(
+            "시작",
+            f"역할={role}, 모델={model}, effort={effort}, {target_label}={target_value}",
+        )
+
+    def end(self, outcome: str, exit_code: int) -> None:
+        self._emit("끝", f"판정={outcome}, 종료 코드={exit_code}")
+
+    def _emit_tokens(self, usage: dict[str, Any]) -> None:
+        source = usage
+        for key in ("total_token_usage", "last_token_usage"):
+            nested = usage.get(key)
+            if isinstance(nested, dict):
+                source = nested
+                break
+        parts: list[str] = []
+        seen: set[str] = set()
+        for key, label in _TOKEN_USAGE_LABELS:
+            value = source.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                parts.append(f"{label}={value}")
+                seen.add(key)
+        for key, value in source.items():
+            if key in seen:
+                continue
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                parts.append(f"{_sanitize_watch_text(str(key))}={value}")
+        if parts:
+            self._emit("토큰 사용량", ", ".join(parts))
+
+    def handle_stdout_line(self, line: str) -> None:
+        text = line.strip()
+        if not text.startswith("{"):
+            return
+        try:
+            event = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return
+        if not isinstance(event, dict):
+            return
+        try:
+            self._handle_event(event)
+        except Exception:
+            return
+
+    def _handle_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind in ("item.started", "item.completed"):
+            item = event.get("item")
+            if not isinstance(item, dict):
+                return
+            item_type = item.get("type")
+            if item_type == "command_execution":
+                if kind == "item.started":
+                    command = item.get("command")
+                    if isinstance(command, list):
+                        command = " ".join(str(part) for part in command)
+                    if isinstance(command, str) and command.strip():
+                        self._emit("실행 명령", command)
+                else:
+                    exit_code = item.get("exit_code")
+                    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                        self._emit("명령 완료", f"종료 코드={exit_code}")
+            elif kind == "item.completed" and item_type in ("reasoning", "agent_message"):
+                text = item.get("text")
+                if not isinstance(text, str):
+                    summary = item.get("summary")
+                    if isinstance(summary, list):
+                        text = " ".join(str(part) for part in summary)
+                if isinstance(text, str) and text.strip():
+                    label = "생각 요약" if item_type == "reasoning" else "메시지"
+                    self._emit(label, text)
+            return
+        if kind == "turn.completed":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                self._emit_tokens(usage)
+            else:
+                info = event.get("info")
+                if isinstance(info, dict):
+                    self._emit_tokens(info)
+            return
+        if kind in ("error", "turn.failed"):
+            message = event.get("message")
+            error = event.get("error")
+            if not isinstance(message, str) or not message.strip():
+                if isinstance(error, dict):
+                    message = error.get("message")
+                elif isinstance(error, str):
+                    message = error
+            if isinstance(message, str) and message.strip():
+                self._emit("오류", message)
+
+
+def _run_codex_process_watched(
+    proc: subprocess.Popen[str],
+    *,
+    prompt: str,
+    timeout_seconds: float,
+    started: float,
+    watch: _WatchDisplay,
+) -> dict[str, Any]:
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+
+    def read_stdout() -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                stdout_chunks.append(line)
+                watch.handle_stdout_line(line)
+        except (OSError, ValueError):
+            return
+        finally:
+            with suppress(Exception):
+                stream.close()
+
+    def read_stderr() -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                stderr_chunks.append(line)
+        except (OSError, ValueError):
+            return
+        finally:
+            with suppress(Exception):
+                stream.close()
+
+    def write_stdin() -> None:
+        stream = proc.stdin
+        if stream is None:
+            return
+        try:
+            stream.write(prompt)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with suppress(OSError, ValueError):
+                stream.close()
+
+    threads = [
+        threading.Thread(target=read_stdout, daemon=True),
+        threading.Thread(target=read_stderr, daemon=True),
+        threading.Thread(target=write_stdin, daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        proc.wait(timeout=timeout_seconds)
+        timed_out = False
+        error = ""
+        returncode = proc.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_process_tree(proc)
+        error = f"시간 초과({timeout_seconds}초)"
+        returncode = 124
+    for thread in threads:
+        thread.join(timeout=5)
+    return {
+        "returncode": returncode,
+        "stdout": "".join(stdout_chunks),
+        "stderr": "".join(stderr_chunks),
+        "timed_out": timed_out,
+        "error": error,
+        "elapsed": time.monotonic() - started,
+    }
+
+
 def _run_codex_process(
     argv: list[str],
     *,
@@ -438,6 +676,7 @@ def _run_codex_process(
     env: dict[str, str],
     prompt: str,
     timeout_seconds: float,
+    watch: _WatchDisplay | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     kwargs: dict[str, Any] = {
@@ -465,6 +704,14 @@ def _run_codex_process(
             "error": f"codex 실행 실패: {exc}",
             "elapsed": time.monotonic() - started,
         }
+    if watch is not None:
+        return _run_codex_process_watched(
+            proc,
+            prompt=prompt,
+            timeout_seconds=timeout_seconds,
+            started=started,
+            watch=watch,
+        )
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=timeout_seconds)
         timed_out = False
@@ -641,6 +888,7 @@ def _invoke_codex(
     timeout_seconds: float,
     sessions_root: Path,
     sheet: dict[str, Any],
+    watch: _WatchDisplay | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     before = _session_files(sessions_root)
     argv = codex_exec_argv(
@@ -657,6 +905,7 @@ def _invoke_codex(
         env=minimal_codex_env(),
         prompt=prompt,
         timeout_seconds=timeout_seconds,
+        watch=watch,
     )
     session_file = _select_session_file(before, sessions_root, run["stdout"])
     metrics = _session_metrics(session_file, sheet)
@@ -1141,12 +1390,21 @@ def _run_gate(args: argparse.Namespace) -> int:
             print("판정 서명 키를 준비하지 못했다.")
             return EXIT_ERROR
 
+        watcher = _WatchDisplay() if getattr(args, "watch", False) else None
         temp_root = Path(tempfile.mkdtemp(prefix="astra_gate_"))
         try:
             workdir = temp_root / "work"
             workdir.mkdir()
             output_path = temp_root / "response.json"
             _extract_commit_tree(repo, evidence["commit"], workdir)
+            if watcher is not None:
+                watcher.start(
+                    role="gate",
+                    model=config["model"],
+                    effort=config["review_effort"],
+                    target_label="커밋",
+                    target_value=evidence["commit"],
+                )
             run, metrics = _invoke_codex(
                 codex_bin=args.codex_bin,
                 model=config["model"],
@@ -1158,6 +1416,7 @@ def _run_gate(args: argparse.Namespace) -> int:
                 timeout_seconds=args.timeout_seconds,
                 sessions_root=args.sessions_root,
                 sheet=context["sheet"],
+                watch=watcher,
             )
             failure = ""
             model_output: dict[str, Any] | None = None
@@ -1257,10 +1516,14 @@ def _run_gate(args: argparse.Namespace) -> int:
             print(f"판정 파일: {active_path}")
             print(f"차단 {len(blocking)}건, 권고 {len(advisory)}건")
             if verdict == "approved":
-                return EXIT_OK
-            if verdict == "blocked":
-                return EXIT_VERDICT_BLOCKED
-            return EXIT_UNDETERMINED
+                exit_code = EXIT_OK
+            elif verdict == "blocked":
+                exit_code = EXIT_VERDICT_BLOCKED
+            else:
+                exit_code = EXIT_UNDETERMINED
+            if watcher is not None:
+                watcher.end(verdict, exit_code)
+            return exit_code
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -1516,6 +1779,15 @@ def _run_design(args: argparse.Namespace) -> int:
         else:
             attempt = None
         prompt = _build_design_prompt(inputs, args.field)
+        watcher = _WatchDisplay() if getattr(args, "watch", False) else None
+        if watcher is not None:
+            watcher.start(
+                role="design",
+                model=config["model"],
+                effort=effort,
+                target_label="요청",
+                target_value=task_id or args.request.name,
+            )
         temp_root = Path(tempfile.mkdtemp(prefix="astra_design_"))
         try:
             workdir = temp_root / "work"
@@ -1532,6 +1804,7 @@ def _run_design(args: argparse.Namespace) -> int:
                 timeout_seconds=args.timeout_seconds,
                 sessions_root=args.sessions_root,
                 sheet=context["sheet"],
+                watch=watcher,
             )
             failure = ""
             model_output: dict[str, Any] | None = None
@@ -1583,6 +1856,8 @@ def _run_design(args: argparse.Namespace) -> int:
                     recommendation_count=None,
                 )
                 print(f"설계 판정 실패: {failure or '응답을 확인하지 못했다.'}")
+                if watcher is not None:
+                    watcher.end("undetermined", EXIT_ERROR)
                 return EXIT_ERROR
             conflict = bool(model_output["conflicts_with_existing"]) or bool(
                 model_output["conflict_details"]
@@ -1609,9 +1884,14 @@ def _run_design(args: argparse.Namespace) -> int:
             print(f"충돌 여부: {'예' if conflict else '아니오'}")
             for detail in model_output["conflict_details"]:
                 print(f"충돌 근거: {detail}")
-            return EXIT_CONFLICT if conflict else EXIT_OK
+            exit_code = EXIT_CONFLICT if conflict else EXIT_OK
+            if watcher is not None:
+                watcher.end("conflict" if conflict else "proposed", exit_code)
+            return exit_code
         except InputError as exc:
             print(f"출력 오류: {exc}")
+            if watcher is not None:
+                watcher.end("undetermined", EXIT_ERROR)
             return EXIT_ERROR
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
@@ -1631,6 +1911,11 @@ def build_parser() -> argparse.ArgumentParser:
     common_args.add_argument("--codex-bin", default="codex")
     common_args.add_argument("--timeout-seconds", type=float, default=1800.0)
     common_args.add_argument("--field", default=None)
+    common_args.add_argument(
+        "--watch",
+        action="store_true",
+        help="codex 진행 이벤트를 사람이 읽을 한국어 줄로 stderr 에 실시간 표시한다.",
+    )
 
     gate = subparsers.add_parser("gate", parents=[common_args], help="고위험 변경 검토")
     gate.add_argument("--commit", required=True)
