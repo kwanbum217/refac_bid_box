@@ -120,7 +120,7 @@ def test_roles_yaml_holds_sheet_and_astra_initial_values() -> None:
     assert review["wait_cap"] == 3
     assert review["rereview"] == {
         "default": 1,
-        "max": 2,
+        "max": 4,
         "max_requires_user_approval": True,
     }
     design = astra["design_decision"]

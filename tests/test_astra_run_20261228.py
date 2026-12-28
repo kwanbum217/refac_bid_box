@@ -1110,22 +1110,26 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
     second = _run_astra(_gate_args(repo_data, tmp_path, fake, sessions), repo_dir)
     assert second.returncode == 23
     assert _call_count(fake) == 1
-    third = _run_astra(
-        _gate_args(
-            repo_data,
-            tmp_path,
-            fake,
-            sessions,
-            extra=["--user-approved-rereview", "사용자 예외 승인"],
-        ),
-        repo_dir,
-    )
-    assert third.returncode == 0, third.stdout + third.stderr
-    assert _call_count(fake) == 2
+    for approved_round in range(2, 5):
+        approved = _run_astra(
+            _gate_args(
+                repo_data,
+                tmp_path,
+                fake,
+                sessions,
+                extra=["--user-approved-rereview", "사용자 예외 승인"],
+            ),
+            repo_dir,
+        )
+        assert approved.returncode == 0, approved.stdout + approved.stderr
+        assert _call_count(fake) == approved_round
+        without_reason = _run_astra(_gate_args(repo_data, tmp_path, fake, sessions), repo_dir)
+        assert without_reason.returncode == 23
+        assert _call_count(fake) == approved_round
     archived = list((runtime / "verdicts").glob(f"{commit}.attempt2*.json"))
     assert archived
     assert archived[0].is_file()
-    fourth = _run_astra(
+    over_cap = _run_astra(
         _gate_args(
             repo_data,
             tmp_path,
@@ -1135,8 +1139,8 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
         ),
         repo_dir,
     )
-    assert fourth.returncode == 23
-    assert _call_count(fake) == 2
+    assert over_cap.returncode == 23
+    assert _call_count(fake) == 4
 
 
 def test_gate_undetermined_does_not_consume_quota_and_preserves_previous_file(
