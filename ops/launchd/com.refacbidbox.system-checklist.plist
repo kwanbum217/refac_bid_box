@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  주간 기능 점검표 LaunchAgent (매주 월요일 10:00, 기기 현지 시간)
+  등록 전에 __REPO_ROOT__ 를 실제 저장소 절대 경로로 바꾸고, 결과·로그 폴더를 만듭니다.
+
+    sed "s#__REPO_ROOT__#$(pwd)#g" ops/launchd/com.refacbidbox.system-checklist.plist > ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+    mkdir -p .cache/system_checklist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+
+  해제:
+    launchctl bootout gui/$(id -u)/com.refacbidbox.system-checklist
+
+  수동 실행:
+    launchctl kickstart -k gui/$(id -u)/com.refacbidbox.system-checklist
+    uv run python scripts/system_checklist.py run (weekly 단계 전체, 자세한 인자는 docs/ops/system_checklist.md)
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.refacbidbox.system-checklist</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>python</string>
+    <string>scripts/system_checklist.py</string>
+    <string>run</string>
+    <string>--stage</string>
+    <string>weekly</string>
+    <string>--all</string>
+    <string>--json</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key><integer>1</integer>
+    <key>Hour</key><integer>10</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>.</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/Users/kwanbum/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LANG</key><string>ko_KR.UTF-8</string>
+  </dict>
+  <key>StandardOutPath</key><string>__REPO_ROOT__/.cache/system_checklist/weekly.out.log</string>
+  <key>StandardErrorPath</key><string>__REPO_ROOT__/.cache/system_checklist/weekly.err.log</string>
+</dict>
+</plist>

@@ -513,6 +513,7 @@ class _RunContext:
         self.cookie_name, self.cookie = _session_cookie()
         self.bootstrap: dict[str, str] = {}
         self.bootstrap_error: str | None = None
+        self.deadline: float | None = None
 
     def _bootstrap_request(self, path: str) -> Any:
         url = self.base_url + path
@@ -829,6 +830,27 @@ def _run_command_item(item: dict[str, Any], ctx: _RunContext) -> dict[str, Any]:
             int((time.perf_counter() - started) * 1000),
         )
     timeout = float(item.get("timeout", 60))
+    cap_text = os.environ.get("SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS")
+    if cap_text:
+        try:
+            cap = float(cap_text)
+        except ValueError:
+            cap = 0.0
+        if cap > 0:
+            timeout = min(timeout, cap)
+    total_timed_out = False
+    if ctx.deadline is not None:
+        remaining = ctx.deadline - time.monotonic()
+        if remaining <= 0:
+            return _make_result(
+                item,
+                "undetermined",
+                "전체 시간 제한 초과",
+                int((time.perf_counter() - started) * 1000),
+            )
+        if remaining < timeout:
+            timeout = remaining
+            total_timed_out = True
     try:
         completed = subprocess.run(  # nosec B603 - 설정된 인자 목록을 shell 없이 호출합니다
             command,
@@ -842,7 +864,7 @@ def _run_command_item(item: dict[str, Any], ctx: _RunContext) -> dict[str, Any]:
         return _make_result(
             item,
             "undetermined",
-            "명령 시간 초과",
+            "전체 시간 제한 초과" if total_timed_out else "명령 시간 초과",
             int((time.perf_counter() - started) * 1000),
         )
     except FileNotFoundError:
@@ -947,6 +969,14 @@ def _run_items(
     items: list[dict[str, Any]], base_url: str, root: Path = PROJECT_ROOT
 ) -> list[dict[str, Any]]:
     ctx = _RunContext(base_url, root)
+    total_text = os.environ.get("SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS")
+    if total_text:
+        try:
+            total_budget = float(total_text)
+        except ValueError:
+            total_budget = 0.0
+        if total_budget > 0:
+            ctx.deadline = time.monotonic() + total_budget
     try:
         ctx.prepare_bootstrap([item for item in items if item.get("kind") == "http"])
     except Exception as exc:
@@ -954,6 +984,9 @@ def _run_items(
     results_by_index: dict[int, dict[str, Any]] = {}
     http_indices = []
     for index, item in enumerate(items):
+        if ctx.deadline is not None and time.monotonic() >= ctx.deadline:
+            results_by_index[index] = _make_result(item, "undetermined", "전체 시간 제한 초과", 0)
+            continue
         kind = item.get("kind")
         if kind == "http":
             http_indices.append(index)
@@ -1113,6 +1146,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 2
         selected = _select_items(items, files, stage=stage)
         unmapped = _unmapped_files(items, files)
+    raw_kinds = getattr(args, "kinds", None)
+    if raw_kinds:
+        kinds: list[str] = []
+        for raw in raw_kinds:
+            for part in str(raw).split(","):
+                kind = part.strip()
+                if not kind:
+                    continue
+                if kind not in ALLOWED_KINDS:
+                    print(f"입력 오류: 알 수 없는 kind 값 {kind!r}", file=sys.stderr)
+                    return 2
+                if kind not in kinds:
+                    kinds.append(kind)
+        selected = [item for item in selected if item.get("kind") in kinds]
     results = _run_items(selected, args.base_url)
     total_duration = int((time.perf_counter() - started) * 1000)
     metadata = _repo_metadata(PROJECT_ROOT)
@@ -1221,6 +1268,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--base", default=None)
     p_run.add_argument("--files", nargs="+", action="extend", default=None)
     p_run.add_argument("--all", action="store_true")
+    p_run.add_argument(
+        "--kinds",
+        "--kind",
+        dest="kinds",
+        nargs="+",
+        action="extend",
+        default=None,
+        help="실행할 항목 종류 제한 (http, command, manual; 쉼표 구분 가능)",
+    )
     p_run.add_argument("--base-url", default="http://localhost:8000")
     p_run.add_argument("--json", action="store_true")
     p_run.set_defaults(func=_cmd_run)
