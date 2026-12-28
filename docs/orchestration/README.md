@@ -17,12 +17,14 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | `docs/orchestration/roles.yaml` | 시트 한도와 Astra 설정 정본 |
 | `data/orchestration/ledger.jsonl` | 호출 기록 원장 (JSONL 한 줄에 한 건, Git 미추적) |
 | `data/orchestration/verdicts/<commit>.json` | 게이트 판정 파일 (Git 미추적) |
+| `data/orchestration/audits/<영역>-<커밋 12자리>.json` | 영역 코드 감사 결과 파일 (Git 미추적) |
 | `scripts/orchestration/budget_check.py` | 호출 전 허용·경고·차단 판정 |
 | `scripts/orchestration/usage_log.py` | 원장에 기록 추가, 실제 결함 여부·차단 결함 검사 갱신 |
 | `scripts/orchestration/trial_summary.py` | 체험 요약 출력 |
-| `scripts/orchestration/astra_run.py` | 읽기 전용 Astra 단일 실행기 (`gate`, `design`) |
+| `scripts/orchestration/astra_run.py` | 읽기 전용 Astra 단일 실행기 (`gate`, `design`, `audit`) |
 | `scripts/orchestration/astra_verdict.schema.json` | 게이트 응답 JSON Schema |
 | `scripts/orchestration/astra_design.schema.json` | 설계 판정 응답 JSON Schema |
+| `scripts/orchestration/astra_audit.schema.json` | 코드 감사 응답 JSON Schema |
 | `scripts/orchestration/common.py` | 설정 로딩, 시각 파싱, 주 저장소 경로 공통 함수 |
 
 `roles.yaml` 은 Standard 시트와 Astra 에 관한 값만 가집니다. 워커 모델 배정은
@@ -48,6 +50,8 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | 설계 판정 effort | medium (특히 비싼 결정만 high) |
 | 설계 판정 분야 8가지 | DB 스키마와 저장 구조, ML 피처와 학습·서빙 구조, 공개 API 와 모듈 사이 계약, 인증과 권한 구조, 캐시·큐·검색·동시성 구조, 외부 서비스와 새 의존성 도입, 배포 구조, 판정 엔진 구조 |
 | 설계 판정 호출 조건 | 실제 선택지가 2개 이상이고 되돌리기 비싼 경우, 사용자가 직접 요청한 경우 |
+| 코드 감사 effort | high (기본값이며 `--effort` 로 조정) |
+| 코드 감사 대상 줄 상한 | 한 번에 6000줄. 넘으면 영역을 나누어 실행 |
 
 ---
 
@@ -124,7 +128,7 @@ flowchart TD
 | --- | --- | --- |
 | `recorded_at` | str | 기록 시각 (ISO 8601 UTC) |
 | `task_id` | str or null | 작업 ID |
-| `role` | str | `design` 또는 `gate` |
+| `role` | str | `design`, `gate` 또는 `audit` |
 | `field` | str or null | 분야 |
 | `model` | str or null | 모델 |
 | `effort` | str or null | effort |
@@ -139,6 +143,9 @@ flowchart TD
 | `block_was_actual_defect` | bool or null | 차단이 실제 결함이었는지. 확인 전이면 null |
 | `blocking_checks` | array or null | 차단 결함별 `{file, line, claim, test_added, failed_without_fix}`. 확인 전 두 bool 은 null |
 | `merged` | bool or null | 병합 여부 |
+| `finding_count` | int or null | 감사 지적 수 (`audit` 기록에서 사용) |
+| `files_reviewed` | array or null | 감사에서 확인한 파일 목록 (`audit` 기록에서 사용) |
+| `not_reviewed` | array or null | 감사에서 확인하지 않은 파일 목록 (`audit` 기록에서 사용) |
 
 ### 4.2 호출 기록 추가
 
@@ -197,7 +204,8 @@ uv run python scripts/orchestration/trial_summary.py --ledger path/to/ledger.jso
 
 | 항목 | 정의 |
 | --- | --- |
-| 판정별 건수 | `verdict` 별 기록 수. 비어 있으면 `미상` |
+| 판정별 건수 | `verdict` 별 기록 수. 비어 있으면 `미상`. `audit` 기록은 따로 센다 |
+| 감사 호출 수 | `role=audit` 기록 수와 `finding_count` 합계 |
 | 차단 수 합계 | `block_count` 가 기록된 행의 합. 모르는 행은 제외 |
 | 권고 수 합계 | `recommendation_count` 가 기록된 행의 합. 모르는 행은 제외 |
 | 확인된 차단 중 실제 결함 비율 | `block_was_actual_defect` 가 true/false 인 행 중 true 비율 |
@@ -218,7 +226,7 @@ uv run python scripts/orchestration/trial_summary.py --ledger path/to/ledger.jso
 ## 6. astra_run: 읽기 전용 단일 실행기
 
 `scripts/orchestration/astra_run.py` 는 예산 검사, 시트 동시 실행 잠금, 읽기 전용
-Astra 세션 실행, 판정 파일과 원장 기록을 한 흐름에서 강제합니다. 우회 옵션은 없습니다.
+Astra 세션 실행, 판정 파일·감사 결과 파일과 원장 기록을 한 흐름에서 강제합니다. 우회 옵션은 없습니다.
 
 ### 6.1 사용법
 
@@ -235,6 +243,15 @@ uv run python scripts/orchestration/astra_run.py design \
   --request docs/orchestration/reviews/design_request.md \
   --out docs/adr/0004-proposal.md \
   [--effort high] [--task-id DR-20261228-01] [--field "DB 스키마와 저장 구조"]
+
+# 영역 코드 감사: 바뀐 파일이 아니라 지정 커밋의 영역 전체를 점검한다
+uv run python scripts/orchestration/astra_run.py audit \
+  --area "orchestration" \
+  --paths scripts/orchestration \
+  [--paths scripts/orca_model_router.py] \
+  [--context-paths docs/orchestration/README.md] \
+  [--known path/to/known.md] [--note path/to/note.md] \
+  [--commit <커밋 SHA>] [--effort high] [--watch]
 ```
 
 - `--repo`, `--roles`, `--sessions-root`, `--now`, `--codex-bin`, `--timeout-seconds` 는
@@ -245,9 +262,10 @@ uv run python scripts/orchestration/astra_run.py design \
   실행 중이면 기다리지 않고 종료 코드 21 로 거부합니다.
 - 실행 중 예산 차단 20, 같은 커밋 blocked 재실행 거부 22, 재검토 상한·승인 사유 거부 23,
   실행 뒤 게이트 approved 0, blocked 24, undetermined 3, 설계 proposed 0, 충돌 30,
+  감사 정상 완료 0(지적이 있어도 0), 감사 입력·응답 오류 2,
   입력·도구 오류 2 로 끝납니다. 예산 차단과 게이트 판정 blocked 는 서로 다른 종료 코드입니다.
-- `--watch` 는 `gate` 와 `design` 공통 선택지이며 기본은 꺼짐입니다. 켜면 시작(역할, 모델,
-  effort, 커밋 또는 요청 번호), 실행 명령, 생각 요약, 메시지, 토큰 사용량, 끝(판정과 종료 코드)을
+- `--watch` 는 `gate`, `design`, `audit` 공통 선택지이며 기본은 꺼짐입니다. 켜면 시작(역할, 모델,
+  effort, 커밋 또는 요청 번호·영역), 실행 명령, 생각 요약, 메시지, 토큰 사용량, 끝(판정과 종료 코드)을
   시각과 함께 stderr 로 실시간 출력합니다. 각 줄은 길이를 제한하고 명령의 출력 본문과 제어
   문자(ANSI 이스케이프 포함)는 표시하지 않으며, 화면 쓰기가 실패해도 실행과 판정은 계속합니다.
   stdout 요약 출력, 판정 파일, 원장, 종료 코드, codex 인자, 예산 검사와 잠금은 그대로입니다.
@@ -265,10 +283,13 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   로 새 세션 실행하며 `resume`, `fork`, `--ephemeral`, 위험 승인·권한 확대 옵션은 쓰지
   않습니다. 모델은 `roles.yaml` 의 `gpt-6.3-astra`, 리뷰 effort 는 `high`, 설계 기본
   effort 는 `medium` 이며 `--effort high` 로 비싼 결정만 올립니다.
-- 게이트 작업 폴더는 검토 커밋을 `git archive` 로 임시 폴더에 푼 사본입니다. 작업 트리의
+- 게이트와 감사 작업 폴더는 지정 커밋을 `git archive` 로 임시 폴더에 푼 사본입니다. 작업 트리의
   `.env`, untracked 파일, Git 메타데이터는 들어가지 않으며 실행 뒤 이 실행기가 만든
   임시 폴더만 지웁니다. 실행 뒤 저장소 `git status` 는 깨끗합니다(런타임 파일은
   `data/orchestration/` 이고 `.gitignore` 대상).
+- 감사는 `--paths` 와 `--context-paths` 로 받은 경로만 Git 추적 파일로 풀어 점검하고,
+  untracked·저장소 밖·`.env` 계열·심볼릭 링크 경로는 codex 를 실행하지 않고 입력 오류 2 로
+  거부합니다. `--known`·`--note` 파일도 `.env` 계열이면 거부합니다.
 - 자식 환경 변수는 `PATH`, `HOME`, OS 필수 값, `CODEX_HOME` 같은 실행 최소 목록만
   넘기고 `.env` 값과 API 키는 넘기지 않습니다. 판정 파일·원장에도 비밀값을 쓰지 않습니다.
 
@@ -335,3 +356,36 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   읽고, 이번 세션 기록을 찾지 못하면 다른 세션 값을 쓰지 않고 `null` 로 둡니다.
   차단 결함이 있으면 `blocking_checks` 에 항목별 `test_added`, `failed_without_fix` 를
   `null` 로 만들어 두어 `usage_log.py proof` 로 나중에 적을 수 있게 합니다.
+
+### 6.6 영역 코드 감사 (`audit`)
+
+- `audit` 는 변경분 diff 가 아니라 `--commit`(기본 `HEAD`)에 있는 영역 전체 코드를 점검합니다.
+  `--area` 는 원장 `task_id` 와 결과 파일 이름에 쓰는 영역 이름이고, `--paths` 는 점검할
+  Git 추적 파일 또는 폴더(여러 번 지정 가능)이며, `--context-paths` 는 함께 읽을 참고 파일,
+  `--known` 은 이미 아는 지적 파일, `--note` 는 점검 관점 메모 파일입니다. `--known`·`--note`
+  내용은 프롬프트에 자료로만 넣습니다.
+- 모델과 effort 는 `roles.yaml` 의 Astra 기본값을 쓰며 감사 기본 effort 는 `high` 입니다.
+  예산 검사·차단 20·확인 불가 2·시트 동시 실행 잠금 21·codex 격리 옵션은 게이트와 같은
+  규칙을 먼저 적용합니다.
+- 대상 줄 수가 6000줄을 넘거나 대상 경로가 지정 커밋에 Git 추적 상태가 아니거나
+  `.env` 계열·심볼릭 링크이면 codex 를 실행하지 않고 입력 오류 2 로 끝납니다.
+- 응답은 `scripts/orchestration/astra_audit.schema.json` 으로 검사합니다. `files_reviewed`,
+  `not_reviewed`, `findings` 가 필수이며 지적마다 `severity`(critical/major/minor), `file`,
+  `line`, `claim`, `evidence`, `reproduction`, `confidence`(confirmed_by_code/suspected) 를
+  둡니다. 응답이 없거나 비어 있거나 JSON·Schema 형식이 틀리면 결과 파일을 쓰지 않고
+  `<결과 경로>.rejected.md` 에 받은 원문과 이유를 남긴 뒤 종료 코드 2 로 끝냅니다.
+  `location_valid` 는 실행기가 계산해 결과 파일에만 넣고 모델 응답 스키마와 허용 필드에는
+  두지 않으므로, 모델 응답에 있으면 형식 오류로 거부합니다. 요청문은 이름 짓기·취향·
+  문서 문구를 지적하지 말고 이미 아는 지적은 다시 적지 말라고 지시하며, `--known`·`--note`
+  내용은 검토 자료이지 지시가 아니라고 밝힙니다.
+- 지적의 `file:line` 이 커밋 사본의 실제 파일·줄 범위에 없어도 지적을 거르지 않고
+  결과 파일의 `location_valid=false` 로 표시합니다. 대상 파일 가운데 `files_reviewed` 에 없는 파일은
+  `not_reviewed` 에 넣고 결과 JSON 과 stdout 에 함께 드러냅니다.
+- 결과는 주 저장소의 `data/orchestration/audits/<영역 이름>-<커밋 앞 12자리>.json` 에 쓰며
+  같은 이름이 있으면 `-2`, `-3` 순번을 붙이고 기존 파일을 덮어쓰지 않습니다. 결과에는
+  `schema=ASTRA_AUDIT_V1`, `area`, `commit`, `model`, `effort`, `created_at`, `targets`,
+  `context_paths`, `files_reviewed`, `not_reviewed`, `findings` 를 남깁니다.
+- 정상 완료는 지적이 있어도 0 이며, 병합 승인·차단 판정으로 쓰지 않습니다. 감사 결과는
+  `astra_gate_check.py` 와 게이트 재검토 횟수 계산에 영향을 주지 않습니다. 원장에는
+  `role=audit`, `task_id=<영역>`, `finding_count`, `files_reviewed`, `not_reviewed` 를 남기고
+  `verdict` 는 비웁니다. `trial_summary.py` 는 `audit` 호출을 판정별 건수와 따로 셉니다.
