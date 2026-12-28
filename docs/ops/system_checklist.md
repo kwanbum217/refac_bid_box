@@ -21,6 +21,7 @@
 | `config/system_checklist.yaml` | 항목 목록 정본. `id`, `area`, `title`, `stages`, `paths`, `needs`, `kind`, `command`·`method`·`url`, `slow` 를 정의합니다. |
 | `scripts/system_checklist.py` | 목록 검증, 고친 파일과 이어진 항목 선택, 단계별 실행과 기록을 담당합니다. |
 | `scripts/orca_merge_chain.py` | 병합 결과 트리에서 `pre_merge` `command` 항목을 경고 전용으로 실행합니다. |
+| `scripts/install_system_checklist_launchd.py` | plist 템플릿의 `__UV__`·`__REPO_ROOT__` 를 절대 경로로 채우고 로그 폴더를 만든 뒤 LaunchAgent 를 등록합니다. `--dry-run` 은 `launchctl` 을 부르지 않고 채운 plist 만 출력합니다. |
 | `ops/launchd/com.refacbidbox.system-checklist.plist` | 매주 월요일 10:00 주간 전체 점검 LaunchAgent 템플릿입니다. |
 
 ## 2. 실행기 사용법
@@ -45,11 +46,11 @@ python3 scripts/system_checklist.py run --stage weekly --all --json
 `scripts/orca_merge_chain.py` 는 병합 결과 트리에서 전량 시험을 실행하는 단계 옆에서 기능 점검표를 경고 전용으로 확인합니다.
 
 - 실행기 `scripts/system_checklist.py` 와 목록 `config/system_checklist.yaml` 은 병합 결과 트리에서 먼저 찾고, 없으면 주 저장소의 것을 씁니다. 둘 중 하나가 없거나 목록이 깨져 있으면 이유를 `WARN` 으로 남기고 병합은 계속합니다.
-- 고친 파일은 주 저장소에서 `git diff --name-only <base>...<branch>` 로 구한 뒤 `--stage pre_merge --files ... --kinds command --json` 으로 넘깁니다.
+- 고친 파일은 주 저장소에서 `git diff --name-only <base>...<branch>` 로 구한 뒤 `--stage pre_merge --files ... --kinds command --json` 으로 넘깁니다. `--batch` 병합은 포함된 모든 브랜치의 고친 파일을 합쳐 한 번만 실행하고 `branches` 에 포함된 브랜치 이름을 모두 적습니다.
 - `http` 와 `manual` 항목은 실행하지 않고 `배포 직후 확인할 항목`으로 이름과 실행 명령을 경고 줄과 결과에 남깁니다.
-- 명령 항목은 항목별 120초, 합쳐서 120초를 넘기면 경고로 남기고 병합을 막지 않습니다.
-- 결과는 병합 결과 JSON 의 `system_checklist` 칸, 사람이 읽는 출력의 `WARN 기능 점검표: ...` 줄, 주 저장소 `.cache/system_checklist/merge_warnings.jsonl` 한 줄에 남습니다. 한 줄에는 확인 시각, 브랜치, 기준 브랜치, 병합 결과 트리·커밋, 항목별 상태와 이유, 배포 직후 확인 항목, 걸린 시간, 경고 목록이 들어갑니다.
-- 점검 기록 저장이 실패해도 경고만 남기고 병합을 막지 않습니다. 전량 시험과 병합 증거 기록은 기능 점검표 점검 때문에 바뀌지 않습니다.
+- 명령 항목은 항목별 120초, 합쳐서 120초를 넘기면 남은 항목을 판정 불가로 남기고 병합을 막지 않습니다.
+- 결과는 병합 결과 JSON 의 `system_checklist` 칸, 사람이 읽는 출력의 `WARN 기능 점검표: ...` 줄, 주 저장소 `.cache/system_checklist/merge_warnings.jsonl` 한 줄에 남습니다. 세 곳의 칸 이름은 `checked_at`, `branch`(묶음은 `branches`), `base`, `branch_commit`, `merge_tree`, `status`, `reason`, `items`, `post_deploy`, `warnings`, `elapsed_seconds` 로 같습니다. 점검 시점에는 병합 커밋이 없으므로 `merge_commit` 대신 브랜치 커밋 `branch_commit` 과 병합 결과 트리 `merge_tree` 를 씁니다.
+- 점검 기록은 주 저장소에 저장하고 병합 결과 임시 작업 트리에는 남기지 않습니다. 기록 저장이 실패해도 경고만 남기고 병합을 막지 않습니다. 전량 시험과 병합 증거 기록은 기능 점검표 점검 때문에 바뀌지 않습니다.
 
 ## 4. 주간 자동 실행
 
@@ -58,12 +59,11 @@ python3 scripts/system_checklist.py run --stage weekly --all --json
 ### 4.1 등록
 
 ```sh
-sed "s#__REPO_ROOT__#$(pwd)#g" ops/launchd/com.refacbidbox.system-checklist.plist > ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
-mkdir -p .cache/system_checklist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+uv run python scripts/install_system_checklist_launchd.py --dry-run
+uv run python scripts/install_system_checklist_launchd.py
 ```
 
-`StandardOutPath`·`StandardErrorPath` 는 `__REPO_ROOT__/.cache/system_checklist/weekly.out.log`·`weekly.err.log` 이며 등록 명령이 실제 저장소 절대 경로로 치환합니다. 결과 기록은 실행기가 `.cache/system_checklist/<시각>-weekly.json` 에 남깁니다.
+설치 스크립트는 `uv` 절대 경로와 저장소 절대 경로로 `__UV__`·`__REPO_ROOT__` 를 채우고 `.cache/system_checklist` 로그 폴더를 만든 뒤 `launchctl bootout` 과 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist` 를 실행합니다. `--dry-run` 은 `launchctl` 을 부르거나 LaunchAgents 에 쓰지 않고 채운 plist 만 출력합니다. `WorkingDirectory` 와 `StandardOutPath`·`StandardErrorPath` 도 실제 저장소 절대 경로로 채워집니다. 결과 기록은 실행기가 `.cache/system_checklist/<시각>-weekly.json` 에 남깁니다.
 
 ### 4.2 해제
 

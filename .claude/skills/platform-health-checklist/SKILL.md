@@ -183,10 +183,10 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 
 - `scripts/orca_merge_chain.py` 는 병합 결과 트리에서 전량 시험을 실행하는 단계 옆에서 기능 점검표를 경고 전용으로 확인한다. 병합을 막지 않는다.
 - 실행기와 목록은 병합 결과 트리에서 먼저 찾고, 없으면 주 저장소의 것을 쓴다. 실행기나 목록이 없거나 목록이 깨져 있으면 이유를 `WARN` 으로 남기고 병합은 계속한다.
-- 고친 파일은 `git diff --name-only <base>...<branch>` 로 구한 뒤 `--stage pre_merge --files ... --kinds command --json` 으로 넘긴다. 항목별 120초, 합쳐서 120초를 넘기면 경고로 남긴다.
+- 고친 파일은 `git diff --name-only <base>...<branch>` 로 구한 뒤 `--stage pre_merge --files ... --kinds command --json` 으로 넘긴다. `--batch` 병합은 포함된 모든 브랜치의 고친 파일을 합쳐 한 번만 실행하고 포함된 브랜치 이름을 모두 남긴다. 항목별 120초, 합쳐서 120초를 넘기면 남은 항목을 판정 불가로 남긴다.
 - `http` 와 `manual` 항목은 병합 전에 실행하지 않고 `배포 직후 확인할 항목`으로 이름과 실행 명령을 남긴다.
-- 결과는 병합 결과 JSON 의 `system_checklist` 칸, 사람이 읽는 출력의 `WARN` 줄, 주 저장소 `.cache/system_checklist/merge_warnings.jsonl` 한 줄에 시각, 브랜치, 병합 결과 트리·커밋, 항목별 상태와 이유, 배포 직후 확인 항목, 걸린 시간을 남긴다. 기록 저장 실패도 경고만 한다.
-- 매주 월요일 10:00 주간 전체 점검은 `ops/launchd/com.refacbidbox.system-checklist.plist` 가 `uv run python scripts/system_checklist.py run --stage weekly --all --json` 을 한 번 실행하고 결과·로그를 `.cache/system_checklist/` 에 남긴다.
+- 결과는 병합 결과 JSON 의 `system_checklist` 칸, 사람이 읽는 출력의 `WARN` 줄, 주 저장소 `.cache/system_checklist/merge_warnings.jsonl` 한 줄에 `checked_at`, `branch`(묶음은 `branches`), `base`, `branch_commit`, `merge_tree`, `status`, `reason`, `items`, `post_deploy`, `warnings`, `elapsed_seconds` 를 같은 칸 이름으로 남긴다. 기록 저장 실패도 경고만 한다.
+- 매주 월요일 10:00 주간 전체 점검은 `ops/launchd/com.refacbidbox.system-checklist.plist` 가 `uv run python scripts/system_checklist.py run --stage weekly --all --json` 을 한 번 실행하고 결과·로그를 `.cache/system_checklist/` 에 남긴다. 등록은 `scripts/install_system_checklist_launchd.py` 가 절대 경로와 로그 폴더를 채우고 `launchctl` 로 등록한다.
 - 등록·해제·수동 실행 명령과 기록 형식은 `docs/ops/system_checklist.md` 에 있다. 서버가 필요한 `http`·`manual` 항목은 `web-platform-launch` 로 서버를 띄운 뒤 실행한다.
 
 ## 5. 결과 기록 양식

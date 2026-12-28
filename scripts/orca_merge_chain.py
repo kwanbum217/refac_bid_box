@@ -876,29 +876,41 @@ def run_system_checklist_warning(
     base: str,
     branch: str,
     tree_label: str,
+    *,
+    branches: list[str] | None = None,
+    files: list[str] | None = None,
+    branch_commits: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     checked_at = datetime.now(UTC).isoformat(timespec="seconds")
     tree_id, branch_commit = _checklist_tree_and_commit(repo, run_cwd, branch)
+    if branches is None:
+        branch_field: dict[str, Any] = {"branch": branch}
+        branch_commit_field: Any = branch_commit or None
+    else:
+        branch_field = {"branches": list(branches)}
+        resolved: dict[str, str | None] = {}
+        for name in branches:
+            commit = (branch_commits or {}).get(name)
+            if not commit:
+                proc = _git(repo, "rev-parse", name)
+                if proc.returncode == 0:
+                    commit = proc.stdout.strip()
+            resolved[name] = commit or None
+        branch_commit_field = resolved
     record_path = repo / SYSTEM_CHECKLIST_MERGE_RECORD_REL
     result: dict[str, Any] = {
         "checked_at": checked_at,
-        "timestamp": checked_at,
-        "branch": branch,
+        **branch_field,
         "base": base,
-        "tree": tree_label,
-        "merge_commit": branch_commit or None,
+        "branch_commit": branch_commit_field,
         "merge_tree": tree_id or None,
         "status": "ok",
         "reason": "",
         "items": [],
-        "results": [],
         "post_deploy": [],
-        "post_deploy_items": [],
         "warnings": [],
         "elapsed_seconds": 0.0,
-        "elapsed_ms": 0,
-        "record_path": str(record_path),
     }
     warnings: list[str] = result["warnings"]
 
@@ -914,7 +926,6 @@ def run_system_checklist_warning(
         warnings.append(reason)
 
     items: list[Any] = []
-    files: list[str] = []
     if not script_path.is_file():
         fatal("실행기 없음: scripts/system_checklist.py")
     elif not config_path.is_file():
@@ -931,24 +942,29 @@ def run_system_checklist_warning(
                 items = list(config_data.get("items") or [])
 
     if not warnings:
-        files, files_error = _checklist_changed_files(repo, base, branch)
+        if files is not None:
+            changed_files = list(files)
+            files_error = ""
+        else:
+            changed_files, files_error = _checklist_changed_files(repo, base, branch)
         if files_error:
             fatal(files_error)
         else:
-            deferred = _checklist_deferred_items(items, files)
+            deferred = _checklist_deferred_items(items, changed_files)
             result["post_deploy"] = deferred
-            result["post_deploy_items"] = deferred
-            if files:
+            if changed_files:
                 argv = [
                     sys.executable,
                     str(script_path),
                     "run",
                     "--config",
                     str(config_path),
+                    "--record-root",
+                    str(repo),
                     "--stage",
                     "pre_merge",
                     "--files",
-                    *files,
+                    *changed_files,
                     "--kinds",
                     "command",
                     "--json",
@@ -1016,7 +1032,6 @@ def run_system_checklist_warning(
                                     if entry is not None
                                 ]
                                 result["items"] = normalized
-                                result["results"] = normalized
                                 for entry in normalized:
                                     if entry["status"] == "pass":
                                         continue
@@ -1050,31 +1065,11 @@ def run_system_checklist_warning(
 
     elapsed = time.monotonic() - started
     result["elapsed_seconds"] = round(elapsed, 3)
-    result["elapsed_ms"] = int(elapsed * 1000)
     result["status"] = "ok" if not warnings else "warn"
     if not result["reason"] and warnings:
         result["reason"] = warnings[0]
 
-    record_line = {
-        "time": checked_at,
-        "timestamp": checked_at,
-        "checked_at": checked_at,
-        "branch": branch,
-        "base": base,
-        "commit": branch_commit or None,
-        "merge_commit": branch_commit or None,
-        "merge_tree": tree_id or None,
-        "tree": tree_label,
-        "status": result["status"],
-        "reason": result["reason"],
-        "items": result["items"],
-        "results": result["results"],
-        "post_deploy": result["post_deploy"],
-        "post_deploy_items": result["post_deploy_items"],
-        "warnings": list(warnings),
-        "elapsed_seconds": result["elapsed_seconds"],
-        "elapsed_ms": result["elapsed_ms"],
-    }
+    record_line = json.loads(json.dumps(result, ensure_ascii=False))
     try:
         record_path.parent.mkdir(parents=True, exist_ok=True)
         with record_path.open("a", encoding="utf-8") as handle:
@@ -1085,8 +1080,82 @@ def run_system_checklist_warning(
         if not result["reason"]:
             result["reason"] = warnings[-1]
         result["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        result["elapsed_ms"] = int(result["elapsed_seconds"] * 1000)
     return result
+
+
+def _checklist_exception_result(
+    repo: Path,
+    run_cwd: Path,
+    base: str,
+    branch: str,
+    tree_label: str,
+    exc: Exception,
+) -> dict[str, Any]:
+    checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+    tree_id, branch_commit = _checklist_tree_and_commit(repo, run_cwd, branch)
+    reason = f"기능 점검표 실행 예외: {type(exc).__name__}: {exc}"
+    result: dict[str, Any] = {
+        "checked_at": checked_at,
+        "branch": branch,
+        "base": base,
+        "branch_commit": branch_commit or None,
+        "merge_tree": tree_id or None,
+        "status": "warn",
+        "reason": reason,
+        "items": [],
+        "post_deploy": [],
+        "warnings": [reason],
+        "elapsed_seconds": 0.0,
+    }
+    try:
+        record_path = repo / SYSTEM_CHECKLIST_MERGE_RECORD_REL
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        with record_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(result, ensure_ascii=False) + "\n")
+    except OSError as write_exc:
+        result["warnings"].append(f"점검 기록 저장 실패: {type(write_exc).__name__}: {write_exc}")
+    return result
+
+
+def _batch_system_checklist_warning(
+    repo: Path,
+    base: str,
+    base_head: str,
+    base_tree: str,
+    base_ts: int,
+    plan_steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    branches = [str(step["branch"]) for step in plan_steps]
+    branch_infos = [
+        {
+            "branch": str(step["branch"]),
+            "message": str(step.get("message") or f"merge: {step['branch']}"),
+        }
+        for step in plan_steps
+    ]
+    changed: set[str] = set()
+    for step in plan_steps:
+        files, error = _checklist_changed_files(repo, base, str(step["branch"]))
+        if not error:
+            changed.update(files)
+    try:
+        attempt = _simulate_batch_attempt(repo, base, base_head, base_tree, base_ts, branch_infos)
+    except Exception as exc:
+        return _checklist_exception_result(repo, repo, base, "", "merge_tree", exc)
+    try:
+        return run_system_checklist_warning(
+            repo,
+            attempt["worktree"],
+            base,
+            "",
+            "merge_tree",
+            branches=branches,
+            files=sorted(changed),
+        )
+    except Exception as exc:
+        return _checklist_exception_result(repo, attempt["worktree"], base, "", "merge_tree", exc)
+    finally:
+        _cleanup_batch_attempt(repo, attempt)
 
 
 def system_checklist_warning_lines(info: Any) -> list[str]:
@@ -1144,22 +1213,9 @@ def run_full_suite_gate(
             try:
                 checklist_result = run_system_checklist_warning(repo, run_cwd, base, branch, tree)
             except Exception as exc:
-                reason = f"기능 점검표 실행 예외: {type(exc).__name__}: {exc}"
-                checklist_result = {
-                    "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "branch": branch,
-                    "base": base,
-                    "tree": tree,
-                    "status": "warn",
-                    "reason": reason,
-                    "items": [],
-                    "results": [],
-                    "post_deploy": [],
-                    "post_deploy_items": [],
-                    "warnings": [reason],
-                    "elapsed_seconds": 0.0,
-                    "elapsed_ms": 0,
-                }
+                checklist_result = _checklist_exception_result(
+                    repo, run_cwd, base, branch, tree, exc
+                )
             checklist_info.update(checklist_result)
     finally:
         if temp_worktree is not None:
@@ -2507,6 +2563,17 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
             "tree": plan["final_tree"],
             "branches": [step["branch"] for step in plan_steps],
         }
+    )
+    state["system_checklist"], _ = _timed_step(
+        state,
+        "premerge",
+        _batch_system_checklist_warning,
+        repo,
+        args.base,
+        base_head,
+        base_tree,
+        base_ts,
+        plan_steps,
     )
     check_on_base(repo, args.base)
     current_base_head = _git(repo, "rev-parse", "HEAD").stdout.strip()

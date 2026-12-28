@@ -1179,12 +1179,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "summary": _summary(results, unmapped),
         "exit_code": code,
     }
+    record_root = (
+        Path(args.record_root).expanduser().resolve()
+        if getattr(args, "record_root", None)
+        else PROJECT_ROOT
+    )
     try:
-        record_path = _write_record(payload, stage)
+        record_path = _write_record(payload, stage, record_root)
     except OSError as exc:
         print(f"기록 오류: {exc}", file=sys.stderr)
         return 2
-    payload["record_path"] = str(record_path.relative_to(PROJECT_ROOT))
+    payload["record_path"] = str(record_path.relative_to(record_root))
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -1278,6 +1283,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="실행할 항목 종류 제한 (http, command, manual; 쉼표 구분 가능)",
     )
     p_run.add_argument("--base-url", default="http://localhost:8000")
+    p_run.add_argument(
+        "--record-root",
+        default=None,
+        help="점검 기록을 저장할 기준 디렉터리 (기본: 실행기 프로젝트 루트)",
+    )
     p_run.add_argument("--json", action="store_true")
     p_run.set_defaults(func=_cmd_run)
 

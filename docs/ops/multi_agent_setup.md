@@ -237,9 +237,8 @@ make sync-skills                               # 같은 동작
 
 ```sh
 # 등록 (저장소 루트에서 실행)
-sed "s#__REPO_ROOT__#$(pwd)#g" ops/launchd/com.refacbidbox.system-checklist.plist > ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
-mkdir -p .cache/system_checklist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+uv run python scripts/install_system_checklist_launchd.py --dry-run
+uv run python scripts/install_system_checklist_launchd.py
 
 # 해제
 launchctl bootout gui/$(id -u)/com.refacbidbox.system-checklist
@@ -249,6 +248,8 @@ rm -f ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
 launchctl kickstart -k gui/$(id -u)/com.refacbidbox.system-checklist
 uv run python scripts/system_checklist.py run --stage weekly --all --json
 ```
+
+`scripts/install_system_checklist_launchd.py` 는 `uv` 절대 경로와 저장소 절대 경로로 plist 의 `__UV__`·`__REPO_ROOT__`·`WorkingDirectory` 를 채우고 `.cache/system_checklist` 로그 폴더를 만든 뒤 `launchctl bootout`·`launchctl bootstrap` 으로 등록합니다. `--dry-run` 은 `launchctl` 을 부르지 않고 채운 plist 만 출력합니다.
 
 병합 전 점검은 `scripts/orca_merge_chain.py` 가 병합 결과 트리에서 `pre_merge` `command` 항목만 경고 전용으로 실행하고 결과를 JSON `system_checklist` 칸, `WARN` 줄, `.cache/system_checklist/merge_warnings.jsonl` 에 남깁니다. 상세 절차와 차단 전환 판단 숫자는 [`docs/ops/system_checklist.md`](system_checklist.md) 를 따릅니다.
 

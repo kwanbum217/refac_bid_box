@@ -2,11 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   주간 기능 점검표 LaunchAgent (매주 월요일 10:00, 기기 현지 시간)
-  등록 전에 __REPO_ROOT__ 를 실제 저장소 절대 경로로 바꾸고, 결과·로그 폴더를 만듭니다.
+  설치 스크립트가 __UV__ 와 __REPO_ROOT__ 를 절대 경로로 채우고 로그 폴더를 만든 뒤 등록합니다.
 
-    sed "s#__REPO_ROOT__#$(pwd)#g" ops/launchd/com.refacbidbox.system-checklist.plist > ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
-    mkdir -p .cache/system_checklist
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.refacbidbox.system-checklist.plist
+    uv run python scripts/install_system_checklist_launchd.py  # dry-run 인자로 채운 plist 미리보기
+    uv run python scripts/install_system_checklist_launchd.py
+
+  설치 스크립트는 launchctl bootout 과 launchctl bootstrap gui/$(id -u) 를 실행합니다.
 
   해제:
     launchctl bootout gui/$(id -u)/com.refacbidbox.system-checklist
@@ -38,7 +39,7 @@
     <key>Minute</key><integer>0</integer>
   </dict>
   <key>WorkingDirectory</key>
-  <string>.</string>
+  <string>__REPO_ROOT__</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

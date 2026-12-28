@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import plistlib
 import shutil
 import stat
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -268,3 +270,354 @@ def test_weekly_plist_and_docs_have_schedule_and_commands() -> None:
     if plutil:
         lint = _run([plutil, "-lint", str(plist_path)], ROOT)
         assert lint.returncode == 0, lint.stderr or lint.stdout
+
+
+FULL_SUITE_OK_STUB = """\
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+if "--batch-plan" in argv and "--evidence-path" in argv:
+    plan_path = Path(argv[argv.index("--batch-plan") + 1])
+    evidence_path = Path(argv[argv.index("--evidence-path") + 1])
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    evidence = {
+        "kind": "batch",
+        "suite": "full",
+        "target": "tests/",
+        "command": "uv run pytest tests/ -q -m not data_assets",
+        "base": plan.get("base", "main"),
+        "base_tree": plan["base_tree"],
+        "branches": plan["branches"],
+        "steps": plan["steps"],
+        "final_tree": plan["final_tree"],
+        "tree": plan["final_tree"],
+        "commit": head,
+        "branch": "main",
+        "worktree_clean": True,
+        "exit_code": 0,
+        "summary": "1 passed in 0.10s",
+    }
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+print("1 passed in 0.10s")
+"""
+
+LEVEL1_OK_STUB = """\
+#!/usr/bin/env python3
+import json
+
+print(json.dumps({"verdict": "pass", "gates": {}}))
+"""
+
+VALIDATE_OK_STUB = """\
+#!/usr/bin/env python3
+print("통과")
+"""
+
+ORCA_REMOVE_STUB = """\
+#!/usr/bin/env python3
+import subprocess
+import sys
+
+args = sys.argv[1:]
+target = ""
+for index, value in enumerate(args):
+    if value == "--worktree" and index + 1 < len(args):
+        target = args[index + 1]
+if target.startswith("path:"):
+    target = target[len("path:") :]
+proc = subprocess.run(
+    ["git", "-C", "REPO_PLACEHOLDER", "worktree", "remove", "--force", target],
+    capture_output=True,
+    text=True,
+)
+if proc.returncode != 0:
+    sys.stderr.write(proc.stderr or proc.stdout)
+    sys.exit(proc.returncode)
+print('{"removed": true}')
+"""
+
+
+def _merge_checklist_fixture(
+    tmp_path: Path,
+    branches: list[tuple[str, str]],
+    *,
+    mode: str = "ok",
+) -> dict[str, Any]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    _executable(repo / "scripts" / "orca_level1_gate.py", LEVEL1_OK_STUB)
+    _executable(repo / "scripts" / "premerge_full_suite_gate.py", FULL_SUITE_OK_STUB)
+    _executable(repo / "scripts" / "validate_agent_rules.py", VALIDATE_OK_STUB)
+    (repo / ".gitignore").write_text(".cache/\n.orca/\n__pycache__/\n.venv/\n", encoding="utf-8")
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    (repo / "notes").mkdir()
+    (repo / "notes" / "base.md").write_text("base\n", encoding="utf-8")
+    if mode not in ("none", "missing_runner"):
+        shutil.copy2(CHECKLIST, repo / "scripts" / "system_checklist.py")
+    if mode not in ("none", "missing_config"):
+        items: list[dict[str, Any]] = []
+        if mode == "timeout":
+            first_rel = branches[0][1]
+            for index in range(250):
+                items.append(
+                    {
+                        "id": f"cmd-timeout-{index}",
+                        "area": "시험",
+                        "title": f"명령 timeout {index}",
+                        "stages": ["pre_merge"],
+                        "paths": [first_rel],
+                        "needs": ["none"],
+                        "kind": "command",
+                        "command": [sys.executable, "-c", "pass"],
+                        "check": "명령이 통과한다.",
+                        "criteria": "종료 코드 0.",
+                        "slow": False,
+                    }
+                )
+        else:
+            for _branch, changed_rel in branches:
+                stem = changed_rel.replace("/", "-")
+                for index in (1, 2):
+                    if mode == "fail":
+                        command = [sys.executable, "-c", "import sys; sys.exit(1)"]
+                    elif mode == "undetermined":
+                        command = [sys.executable, "-c", "import sys; sys.exit(42)"]
+                    else:
+                        command = [
+                            sys.executable,
+                            "-c",
+                            (
+                                "import pathlib, sys; "
+                                f"sys.exit(0 if pathlib.Path({changed_rel!r}).exists() else 1)"
+                            ),
+                        ]
+                    item: dict[str, Any] = {
+                        "id": f"cmd-{stem}-{index}",
+                        "area": "시험",
+                        "title": f"명령 {stem} {index}",
+                        "stages": ["pre_merge"],
+                        "paths": [changed_rel],
+                        "needs": ["none"],
+                        "kind": "command",
+                        "command": command,
+                        "check": "명령이 통과한다.",
+                        "criteria": "종료 코드 0.",
+                        "slow": False,
+                    }
+                    if mode == "undetermined":
+                        item["undetermined_exit_codes"] = [42]
+                    items.append(item)
+        config = {"version": 1, "items": items}
+        (repo / "config").mkdir()
+        (repo / "config" / "system_checklist.yaml").write_text(
+            yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
+        )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: 기준 커밋")
+
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-u", "origin", "main")
+
+    branch_names: list[str] = []
+    for index, (branch, changed_rel) in enumerate(branches):
+        worktree = tmp_path / f"wt{index}"
+        _git(repo, "worktree", "add", "-b", branch, str(worktree), "main")
+        changed = worktree / changed_rel
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text(f"changed {branch}\n", encoding="utf-8")
+        _git(worktree, "add", changed_rel)
+        _git(worktree, "commit", "-m", f"feat: {branch} 변경")
+        _git(repo, "push", "origin", branch)
+        branch_names.append(branch)
+
+    capsule = tmp_path / "capsules" / "task_x" / "capsule.yaml"
+    capsule.parent.mkdir(parents=True)
+    allowed = "\n".join(f'  - "{rel}"' for _, rel in branches)
+    capsule.write_text(
+        f"schema: ORCA_TASK_CAPSULE_V2\nallowed_write_files:\n{allowed}\n",
+        encoding="utf-8",
+    )
+    orca_body = ORCA_REMOVE_STUB.replace("REPO_PLACEHOLDER", str(repo).replace("\\", "\\\\"))
+    orca_bin = _executable(tmp_path / "bin" / "orca", orca_body)
+    return {
+        "repo": repo,
+        "remote": remote,
+        "branches": branch_names,
+        "capsule": capsule,
+        "orca_bin": orca_bin,
+    }
+
+
+def _run_merge_cli(
+    monkeypatch: Any,
+    capsys: Any,
+    fixture: dict[str, Any],
+    *,
+    batch: bool,
+    timeout_budget: float | None = None,
+) -> tuple[int, dict[str, Any], str]:
+    import scripts.orca_merge_chain as chain
+
+    monkeypatch.setenv("ORCA_BIN", str(fixture["orca_bin"]))
+    if timeout_budget is not None:
+        monkeypatch.setattr(chain, "SYSTEM_CHECKLIST_TOTAL_TIMEOUT_SECONDS", timeout_budget)
+        monkeypatch.setattr(chain, "SYSTEM_CHECKLIST_ITEM_TIMEOUT_SECONDS", timeout_budget)
+    argv = [
+        "--repo",
+        str(fixture["repo"]),
+        "--base",
+        "main",
+        "--remote",
+        "origin",
+        "--capsule",
+        str(fixture["capsule"]),
+        "--json",
+    ]
+    if batch:
+        argv.append("--batch")
+    argv.extend(fixture["branches"])
+    code = chain.main(argv)
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out) if captured.out.strip() else {}
+    return code, payload, captured.err
+
+
+@pytest.mark.parametrize("path_kind", ["single", "batch"])
+@pytest.mark.parametrize(
+    "mode", ["none", "ok", "fail", "undetermined", "timeout", "missing_runner", "missing_config"]
+)
+def test_merge_paths_checklist_warns_without_blocking(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    path_kind: str,
+    mode: str,
+) -> None:
+    if path_kind == "single":
+        branches = [("feat/check", "notes/change.md")]
+        batch = False
+    else:
+        branches = [("feat/a", "notes/a.md"), ("feat/b", "notes/b.md")]
+        batch = True
+    fixture = _merge_checklist_fixture(tmp_path, branches, mode=mode)
+    budget = 2.0 if mode == "timeout" else None
+    code, payload, stderr = _run_merge_cli(
+        monkeypatch, capsys, fixture, batch=batch, timeout_budget=budget
+    )
+
+    assert code == 0
+    assert payload["ok"] is True
+    info = payload["system_checklist"]
+    assert isinstance(info, dict)
+    assert "WARN 기능 점검표:" not in stderr or info["warnings"]
+    if batch:
+        assert info["branches"] == [branch for branch, _ in branches]
+    else:
+        assert info["branch"] == "feat/check"
+
+    record = fixture["repo"] / ".cache" / "system_checklist" / "merge_warnings.jsonl"
+    lines = [line for line in record.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    saved = json.loads(lines[0])
+    assert set(saved) == set(info)
+    for legacy in (
+        "time",
+        "timestamp",
+        "results",
+        "post_deploy_items",
+        "elapsed_ms",
+        "commit",
+        "merge_commit",
+        "tree",
+        "record_path",
+    ):
+        assert legacy not in info
+        assert legacy not in saved
+
+    if mode == "ok":
+        assert info["status"] == "ok"
+        assert info["items"]
+        assert all(item["status"] == "pass" for item in info["items"])
+        if batch:
+            assert len(info["items"]) == 4
+            assert "notes/a.md" not in info["warnings"]
+            assert "WARN 기능 점검표:" not in stderr
+    elif mode in ("fail", "undetermined", "timeout"):
+        assert info["status"] == "warn"
+        assert "WARN 기능 점검표:" in stderr
+    if mode == "timeout":
+        assert info["items"]
+        statuses = [item["status"] for item in info["items"]]
+        assert "undetermined" in statuses
+        first_undetermined = statuses.index("undetermined")
+        assert all(status == "undetermined" for status in statuses[first_undetermined:])
+        assert any("전체 시간 제한 초과" in item.get("reason", "") for item in info["items"])
+        assert any("undetermined" in line for line in stderr.splitlines())
+        assert [item["status"] for item in saved["items"]] == statuses
+        assert [item.get("reason", "") for item in saved["items"]] == [
+            item.get("reason", "") for item in info["items"]
+        ]
+
+
+def test_merge_checklist_record_uses_branch_commit_and_merge_tree(tmp_path: Path) -> None:
+    project = _temp_checklist_project(tmp_path, [sys.executable, "-c", "print('ok')"])
+    module = _load_merge_module()
+    result = module.run_system_checklist_warning(
+        project, project, "main", "feat/check", "merge_tree"
+    )
+    branch_commit = _git(project, "rev-parse", "feat/check").stdout.strip()
+    merge_tree = _git(project, "write-tree").stdout.strip()
+    assert result["branch_commit"] == branch_commit
+    assert result["merge_tree"] == merge_tree
+    record = project / ".cache" / "system_checklist" / "merge_warnings.jsonl"
+    saved = json.loads(record.read_text(encoding="utf-8").splitlines()[-1])
+    assert set(saved) == set(result)
+    assert saved["branch_commit"] == branch_commit
+    assert saved["merge_tree"] == merge_tree
+
+
+def test_install_system_checklist_launchd_dry_run_fills_absolute_paths(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uv = _executable(fake_bin / "uv", "#!/usr/bin/env python3\n")
+    marker = tmp_path / "launchctl.called"
+    _executable(
+        fake_bin / "launchctl",
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('called', encoding='utf-8')\n",
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+    script = ROOT / "scripts" / "install_system_checklist_launchd.py"
+    proc = _run(
+        [sys.executable, str(script), "--repo", str(project), "--dry-run"],
+        ROOT,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    data = plistlib.loads(proc.stdout.encode())
+    assert data["ProgramArguments"][0] == str(fake_uv)
+    assert data["WorkingDirectory"] == str(project.resolve())
+    assert data["StandardOutPath"].startswith(str(project.resolve()) + "/")
+    assert data["StandardErrorPath"].startswith(str(project.resolve()) + "/")
+    assert "__UV__" not in proc.stdout
+    assert "__REPO_ROOT__" not in proc.stdout
+    assert (project / ".cache" / "system_checklist").is_dir()
+    assert not marker.exists()
