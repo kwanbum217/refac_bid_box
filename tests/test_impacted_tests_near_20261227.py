@@ -73,3 +73,23 @@ def test_near_without_selection_falls_back_to_full_suite(tmp_path: Path, capsys)
     assert result["fallback_full"] is True
     assert "tests/" in result["command"]
     assert "전량 시험" in err
+
+
+def test_near_when_all_selected_tests_are_omitted_falls_back_to_full_suite(tmp_path: Path, capsys):
+    repo = tmp_path
+    files = {
+        "src/app/screen.py": "def draw():\n    return 1\n",
+        "tests/e2e/test_screen.py": "from src.app.screen import draw\n",
+    }
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    result, err = _run(repo, capsys, "src/app/screen.py")
+
+    assert result["impacted_tests"] == []
+    assert result["omitted_tests"] == 1
+    assert result["fallback_full"] is True
+    assert "tests/" in result["command"]
+    assert "전량 시험" in err

@@ -174,7 +174,6 @@ EXTERNAL_ENV_EXACT = {
 }
 EXTERNAL_ENV_PREFIXES = (
     "ORCA_",
-    "CLINE_",
     "HARNESS_",
     "GITHUB_",
     "GIT_",
