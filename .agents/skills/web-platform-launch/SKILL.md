@@ -119,6 +119,19 @@ docker compose logs -f app
 - 챗봇 확인에는 호스트 Ollama 가 필요합니다(`ollama list`). 주소는 `host.docker.internal:11434` 입니다.
 - 관측성 스택은 `docker compose --profile observability up -d` 로 띄우며 기본 기동에서 제외됩니다. Grafana 는 `http://localhost:3000` 입니다.
 
+## 6.5 주간 기능 점검표 실행
+
+서버를 띄운 뒤 `http`·`manual` 항목까지 확인할 때는 기능 점검표 실행기를 씁니다.
+
+```sh
+uv run python scripts/system_checklist.py run --stage weekly --all --json
+uv run python scripts/system_checklist.py run --stage post_deploy --all --json
+```
+
+- 주간 전체 점검은 매주 월요일 10:00 `ops/launchd/com.refacbidbox.system-checklist.plist` 가 한 번 실행하고 결과 기록과 로그를 `.cache/system_checklist/` 에 남깁니다. 등록은 `scripts/install_system_checklist_launchd.py` 가 uv·저장소 절대 경로와 로그 폴더를 채워 등록하고, 해제·수동 실행 명령은 `docs/ops/system_checklist.md` 를 따릅니다.
+- 병합 전 점검은 `scripts/orca_merge_chain.py` 가 병합 결과 트리에서 `pre_merge` `command` 항목만 경고 전용으로 실행하고 `http`·`manual` 항목은 `배포 직후 확인할 항목`으로 남깁니다. 병합을 막지 않습니다.
+- 판정 기준과 항목 목록은 `.agents/skills/platform-health-checklist/SKILL.md` 와 `config/system_checklist.yaml` 을 정본으로 삼습니다.
+
 ## 7. 종료
 
 | 목적 | 명령 | 데이터 |
