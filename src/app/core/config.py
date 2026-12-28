@@ -596,3 +596,16 @@ class _Core4FloorModelFlag(BaseSettings):
 
 # 기본값은 꺼짐이며, 꺼져 있으면 예측 응답과 질의 횟수가 이전과 완전히 같습니다.
 ML_CORE4_FLOOR_MODEL_ENABLED = bool(_Core4FloorModelFlag().ML_CORE4_FLOOR_MODEL_ENABLED)
+
+
+class _Core4FloorRetrainFlag(BaseSettings):
+    """하한율 초과분 모델 정기 재학습 스위치. 서빙 스위치와 분리한 운영 조정값입니다."""
+
+    ML_CORE4_FLOOR_RETRAIN_ENABLED: bool = False
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+
+# 기본값은 꺼짐이며, 꺼져 있으면 정기 재학습 작업이 아무것도 하지 않습니다.
+ML_CORE4_FLOOR_RETRAIN_ENABLED = bool(_Core4FloorRetrainFlag().ML_CORE4_FLOOR_RETRAIN_ENABLED)

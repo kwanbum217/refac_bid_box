@@ -5104,6 +5104,10 @@ async def core4_floor_retrain_task(ctx: dict[str, Any]) -> dict[str, Any]:
         logger.info("코어4 하한율 모델 스위치가 꺼져 있어 정기 재학습을 건너뜁니다.")
         return {"status": "disabled", "reason": "ML_CORE4_FLOOR_MODEL_ENABLED=false"}
 
+    if not bool(getattr(app_config, "ML_CORE4_FLOOR_RETRAIN_ENABLED", False)):
+        logger.info("코어4 하한율 정기 재학습 스위치가 꺼져 있어 작업을 건너뜁니다.")
+        return {"status": "disabled", "reason": "ML_CORE4_FLOOR_RETRAIN_ENABLED=false"}
+
     # worker.py 가 이 모듈을 import 하므로 순환 import 를 피해 호출 시점에 가져옵니다.
     from src.tasks.worker import heavy_task_guard
 
