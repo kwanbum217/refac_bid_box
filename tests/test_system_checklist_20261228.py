@@ -664,3 +664,139 @@ def test_post_deploy_runs_without_scope_arguments(tmp_path, capsys):
         for record in created:
             if record.exists():
                 record.unlink()
+
+
+def test_quiet_guard_exit_code_is_undetermined_only_when_declared(tmp_path):
+    import sys
+
+    from scripts import system_checklist as sc
+
+    base_item = {
+        "id": "quiet-test",
+        "area": "성능",
+        "title": "조용한 호스트 측정",
+        "stages": ["weekly"],
+        "paths": ["config/system_checklist.yaml"],
+        "needs": ["none"],
+        "kind": "command",
+        "command": [sys.executable, "-c", "import sys; print('busy'); sys.exit(3)"],
+        "timeout": 30,
+        "check": "가짜 측정",
+        "criteria": "선언한 종료 코드는 보류",
+        "slow": True,
+    }
+    ctx = sc._RunContext("http://127.0.0.1:9", sc.PROJECT_ROOT)
+
+    declared = dict(base_item, undetermined_exit_codes=[3])
+    result = sc._run_command_item(declared, ctx)
+    assert result["status"] == "undetermined"
+    assert result["exit_code"] == 3
+    assert "측정 보류" in result["reason"]
+
+    undeclared = dict(base_item)
+    result = sc._run_command_item(undeclared, ctx)
+    assert result["status"] == "fail"
+    assert result["exit_code"] == 3
+    assert "측정 보류" not in result["reason"]
+
+
+def test_quiet_measurement_items_declare_exit_code_and_validate(tmp_path):
+    import copy
+
+    from scripts import system_checklist as sc
+
+    _, items = sc._load_items(sc.DEFAULT_CONFIG)
+    by_id = {item["id"]: item for item in items}
+    for item_id in (
+        "chat-002",
+        "perf-001",
+        "perf-002",
+        "perf-003",
+        "perf-004",
+        "perf-005",
+        "perf-007",
+        "perf-009",
+    ):
+        assert by_id[item_id]["undetermined_exit_codes"] == [3], item_id
+    assert "undetermined_exit_codes" not in by_id["judge-001"]
+
+    bad = copy.deepcopy(by_id["perf-001"])
+    bad["id"] = "bad-codes"
+    bad["undetermined_exit_codes"] = [0]
+    errors = sc.validate_config(
+        {"items": [bad]},
+        root=sc.PROJECT_ROOT,
+    )
+    assert any("undetermined_exit_codes" in error for error in errors)
+
+
+def test_react_spa_items_cover_frontend_src_and_expected_elements(capsys):
+    from scripts import system_checklist as sc
+
+    items = sc._load_items(sc.DEFAULT_CONFIG)[1]
+    selected = sc._select_items(items, ["frontend/src/App.tsx"])
+    selected_ids = {item["id"] for item in selected}
+    assert "copilot-003" not in selected_ids
+    assert selected_ids, "frontend/src 파일이 어떤 항목에도 매핑되지 않았습니다."
+    assert all(item["kind"] == "manual" for item in selected)
+    copilot = next(item for item in items if item["id"] == "copilot-003")
+    assert "frontend/src/**" not in copilot["paths"]
+
+    text = " ".join(f"{item['check']} {item['criteria']}" for item in selected)
+    for needle in (
+        "FastAPI·DB:",
+        "수집된 입찰 공고",
+        "낙찰 결과",
+        "평균 낙찰률",
+        "공고 대비 낙찰 매칭",
+        "공고명 또는 수요기관명 검색...",
+        "AI 낙찰가 예측 시뮬레이터",
+        "AI 최적 사투가 예측 시뮬레이터",
+        "AI 최적 사투가 산출 결과",
+        "하이브리드 RAG 챗봇 (SSE 실시간)",
+        "하이브리드 RAG 챗봇 (Ollama gemma4:e4b + ChromaDB)",
+        "정량점수가 1점 모자라면",
+    ):
+        assert needle in text, needle
+    assert sc._unmapped_files(items, ["frontend/src/App.tsx"]) == []
+    assert sc.main(["select", "--files", "frontend/src/App.tsx", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {item["area"] for item in payload["items"]} >= {"React SPA 화면"}
+
+
+def test_ssr_templates_and_static_assets_are_mapped_and_counted():
+    from scripts import system_checklist as sc
+
+    items = sc._load_items(sc.DEFAULT_CONFIG)[1]
+    files = [
+        "src/app/templates/base.html",
+        "src/app/templates/accounts/terms_content.html",
+        "src/app/templates/accounts/held_licenses.html",
+        "src/app/templates/accounts/business_identity.html",
+        "src/app/templates/accounts/mypage_edit.html",
+        "src/app/templates/bids/_attachments.html",
+        "src/app/templates/bids/notice_report.html",
+        "src/app/templates/bids/notice_report_blocked.html",
+        "src/app/static/js/bid-list.js",
+        "src/app/static/js/bid-quantile-curve.js",
+        "src/app/static/js/chat.js",
+        "src/app/static/js/copilot-chips.js",
+        "src/app/static/js/copilot-events.js",
+        "src/app/static/js/copilot-strategy.js",
+        "src/app/static/js/copilot-tabs.js",
+        "src/app/static/js/doc-autofill.js",
+        "src/app/static/js/home-accuracy-chart.js",
+        "src/app/static/js/mobile-nav.js",
+        "src/app/static/js/result-detail.js",
+        "src/app/static/css/tailwind.css",
+        "src/app/static/images/favicon-32x32.png",
+        "src/app/static/vendor/jquery/3.7.1/jquery.min.js",
+    ]
+    assert sc._unmapped_files(items, files) == []
+    assert sc._unmapped_files([], files) == files
+    assert sc._unmapped_files(items, ["src/app/templates/never_seen.html"]) == [
+        "src/app/templates/never_seen.html"
+    ]
+    assert sc._unmapped_files(items, ["src/app/static/js/never_seen.js"]) == [
+        "src/app/static/js/never_seen.js"
+    ]

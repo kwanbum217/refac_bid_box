@@ -83,6 +83,9 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 | 대시보드 | 화면 `/bids/dashboard/`, API `GET /api/v1/bids/stats` | HTTP 200, 집계 값이 표시됨(0 포함) |
 | 공고 대비 비교 | 화면 `/bids/compare/`, API `GET /api/v1/bids/compare-stats` | HTTP 200, 비교 집계가 표시됨(0 포함) |
 | 챗봇 화면 | 화면 `/chatbot/` | HTTP 200, 세션 사이드바와 입력창이 렌더됨 |
+| React SPA 대시보드 | 별도 정적 서버 `/` 의 `입찰 공고 대시보드` 탭, 항목 `frontend-001` | `header` 의 `FastAPI·DB:`, `수집된 입찰 공고`·`낙찰 결과`·`평균 낙찰률`·`공고 대비 낙찰 매칭`, `placeholder="공고명 또는 수요기관명 검색..."` 입력창과 공고 목록 표가 렌더됨 |
+| React SPA 예측 시뮬레이터 | 같은 `/` 에서 버튼 `AI 낙찰가 예측 시뮬레이터` 클릭, 항목 `frontend-002` | `AI 최적 사투가 예측 시뮬레이터` 제목과 `AI 최적 사투가 산출 결과` 영역이 렌더됨 |
+| React SPA RAG 챗봇 | 같은 `/` 에서 버튼 `하이브리드 RAG 챗봇 (SSE 실시간)` 클릭, 항목 `frontend-003` | `하이브리드 RAG 챗봇 (Ollama gemma4:e4b + ChromaDB)` 제목과 `placeholder="예: 정량점수가 1점 모자라면 투찰률을 얼마나 올려야 하나요?"` 입력창이 렌더됨 |
 
 ### 2.5 챗봇 점검 세트
 
@@ -165,9 +168,11 @@ description: 배포 전, 큰 병합 뒤, 주간 점검에서 프로젝트 기능
 | 배포 뒤 핵심 화면·API | `python3 scripts/system_checklist.py run --stage post_deploy --all --json` |
 | 주간 전체(느린 항목 포함) | `python3 scripts/system_checklist.py run --stage weekly --all --json` |
 
-- 결과는 pass, fail, undetermined, manual 이다. 서버·worker 꺼짐, 시간 초과, 로그인 세션 없음은 undetermined 로 남기고 pass 로 세지 않는다.
+- 결과는 pass, fail, undetermined, manual 이다. 서버·worker 꺼짐, 시간 초과, 로그인 세션 없음, 측정 보류 종료 코드는 undetermined 로 남기고 pass 로 세지 않는다.
+- 측정 보류를 뜻하는 종료 코드는 해당 command 항목의 `undetermined_exit_codes` 에 선언한다. `scripts/measurement_quiet_guard.py` 가 조용하지 않은 호스트를 이유로 측정을 거부하는 종료 코드 3 은 측정 명령 항목에만 선언하며, 선언이 없는 다른 명령의 종료 코드 3 은 fail 이다.
 - 로그인이 필요한 항목은 환경변수 `SYSTEM_CHECKLIST_SESSION_COOKIE` 의 세션 쿠키를 쓴다. 값이 없으면 undetermined 이며, 세션 값은 출력하거나 기록하지 않는다.
-- 고친 서비스 코드(`src/`, `frontend/src/`, `migrations/`)가 어떤 항목과도 이어지지 않으면 unmapped 로 표시하고 종료 코드를 3 으로 둔다.
+- 고친 서비스 코드(`src/`, `frontend/src/`, `migrations/`)가 어떤 항목과도 이어지지 않으면 unmapped 로 표시하고 종료 코드를 3 으로 둔다. SSR 템플릿과 `src/app/static/` 의 HTML·JS·CSS 자산도 unmapped 집계 대상이며 각 화면 항목이나 `base-005` 에 연결한다.
+- `frontend/src/**` 는 `copilot-003` 이 아니라 React SPA 화면 항목 `frontend-001`~`frontend-003` 에 연결한다.
 - 점검은 서비스 데이터를 바꾸지 않는다. GET 과 저장하지 않는 POST(`/api/v1/evaluations/recommend`, `/api/v1/predictions/predict-price`)만 자동으로 부르고, 느린 항목은 weekly 에서만 실행한다.
 - 실행 기록은 `.cache/system_checklist/<시각>-<단계>.json` 에 커밋·작업 트리 상태·항목별 결과·걸린 시간과 함께 남긴다.
 - 종료 코드는 전부 통과 0, fail 있음 1, 입력·목록 오류 2, fail 없이 undetermined·manual·unmapped 가 남으면 3 이다.

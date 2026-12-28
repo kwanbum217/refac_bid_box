@@ -91,6 +91,22 @@ items:
     criteria: "status 가 ok 이고 인메모리와 디스크 승격본 버전이 일치한다."
     slow: false
 
+  - id: base-005
+    area: 서비스 기반
+    title: 공통 레이아웃·정적 자산
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/templates/base.html
+      - src/app/static/css/**
+      - src/app/static/images/**
+      - src/app/static/vendor/**
+      - src/app/static/js/mobile-nav.js
+    needs: [server]
+    kind: manual
+    check: "브라우저에서 주요 SSR 화면을 열어 공통 레이아웃의 CSS·폰트·아이콘·이미지가 로드되고 모바일 내비게이션이 동작하는지 확인한다."
+    criteria: "base.html 이 참조하는 정적 CSS·vendor 자산이 모두 200 이고 깨진 스타일·폰트·아이콘이 없으며 모바일 폭에서 내비게이션이 열린다."
+    slow: false
+
   # 2.2 공고 탐색
   - id: browse-001
     area: 공고 탐색
@@ -125,6 +141,9 @@ items:
       - src/app/api/ui.py
       - src/app/templates/bids/list.html
       - src/app/templates/base.html
+      - src/app/static/js/bid-list.js
+      - src/app/static/js/copilot-chips.js
+      - src/app/static/js/copilot-events.js
     needs: [server, db]
     kind: http
     method: GET
@@ -208,6 +227,7 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/bids/detail.html
+      - src/app/templates/bids/_attachments.html
       - src/app/services/report/**/*.py
       - src/app/api/v1/reports.py
     needs: [server, db]
@@ -299,6 +319,7 @@ items:
     paths:
       - src/app/templates/bids/detail.html
       - src/app/api/ui.py
+      - src/app/static/js/bid-quantile-curve.js
     needs: [server, db]
     kind: http
     method: GET
@@ -439,6 +460,7 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/bids/result_detail.html
+      - src/app/static/js/result-detail.js
     needs: [server, db]
     kind: http
     method: GET
@@ -481,6 +503,7 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/index.html
+      - src/app/static/js/home-accuracy-chart.js
     needs: [server, db]
     kind: http
     method: GET
@@ -537,6 +560,7 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/chatbot/chat.html
+      - src/app/static/js/chat.js
       - src/app/api/v1/chatbot*.py
       - src/app/schemas/chat*.py
     needs: [server, db]
@@ -576,6 +600,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/measure_chat_user_questions.py", "--dry-run"]
     timeout: 120
+    undetermined_exit_codes: [3]
     check: "질문 세트 스키마를 dry-run 으로 검증한다."
     criteria: "종료 코드 0, HTTP·DB 미호출."
     slow: false
@@ -822,6 +847,7 @@ items:
     paths:
       - src/app/api/ui.py
       - src/app/templates/accounts/signup.html
+      - src/app/templates/accounts/terms_content.html
       - src/app/services/auth_forms.py
     needs: [server]
     kind: http
@@ -890,6 +916,61 @@ items:
     body_contains: ["마이페이지", "정량평가 원자료"]
     check: "세션 쿠키로 /accounts/mypage/ 화면을 확인한다."
     criteria: "HTTP 200, 회원 정보와 정량평가 원자료 영역이 렌더된다."
+    slow: false
+  - id: account-008
+    area: 로그인과 회원
+    title: 보유 면허·공공 실적 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/held_licenses.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /accounts/mypage/licenses/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["보유 면허·공공 실적"]
+    check: "세션 쿠키로 /accounts/mypage/licenses/ 화면을 확인한다."
+    criteria: "HTTP 200, 보유 면허와 공공 실적 입력 영역이 렌더된다."
+    slow: false
+  - id: account-009
+    area: 로그인과 회원
+    title: 사업자등록번호 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/business_identity.html
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /accounts/mypage/business/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["사업자등록번호"]
+    check: "세션 쿠키로 /accounts/mypage/business/ 화면을 확인한다."
+    criteria: "HTTP 200, 사업자등록번호 조회·등록 영역이 렌더된다."
+    slow: false
+  - id: account-010
+    area: 로그인과 회원
+    title: 회원정보 수정 화면
+    stages: [pre_merge, post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/accounts/mypage_edit.html
+      - src/app/static/js/doc-autofill.js
+    needs: [server, db]
+    kind: http
+    method: GET
+    url: /accounts/mypage/edit/
+    auth: true
+    accept_status: [200]
+    timeout: 10
+    body_contains: ["회원정보 수정", "정량평가 원자료"]
+    check: "세션 쿠키로 /accounts/mypage/edit/ 화면을 확인한다."
+    criteria: "HTTP 200, 회원정보 수정 폼과 정량평가 원자료 입력 영역이 렌더된다."
     slow: false
   - id: account-006
     area: 로그인과 회원
@@ -971,7 +1052,9 @@ items:
     paths:
       - src/app/templates/bids/detail.html
       - src/app/api/ui.py
-      - frontend/src/**
+      - src/app/static/js/copilot-tabs.js
+      - src/app/static/js/copilot-strategy.js
+      - src/app/static/js/copilot-events.js
     needs: [server, db]
     kind: http
     method: GET
@@ -995,6 +1078,20 @@ items:
     kind: manual
     check: "POST /api/v1/copilot/chips 와 /events 는 Redis 지표를 바꾸므로 자동 점검에서 제외하고 수동으로만 호출한다."
     criteria: "고정 판정 칩과 위험·새 공고 칩이 공고별로 반환되고, 판정 근거가 없는 항목은 0건·준비 중으로 표시된다."
+    slow: false
+
+  - id: copilot-005
+    area: 입찰 코파일럿
+    title: 공고분석 보고서 화면
+    stages: [post_deploy, weekly]
+    paths:
+      - src/app/api/ui.py
+      - src/app/templates/bids/notice_report.html
+      - src/app/templates/bids/notice_report_blocked.html
+    needs: [server, db]
+    kind: manual
+    check: "시드 계정으로 샘플 공고의 /bids/{pk}/report 를 열어 공고분석 보고서 화면을 확인한다. GET 이 deep_report 사용량을 차감하므로 자동 점검에서 제외한다."
+    criteria: "3줄 요약과 공고내용·심사방법·AI 예측가·AI 추천근거·독소조항 절, 그래프 4종이 렌더된다. 한도 초과 시 이용 한도 안내 화면이 403 으로 표시된다."
     slow: false
 
   # 누락 보완 4: 매일 도는 기준 판정
@@ -1087,6 +1184,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "표본 600 이상, 3회 반복 최악값, warmup 제외로 예측 API c10 P95 를 측정한다. PREDICTION_GC_MODE=freeze 확인."
     criteria: "c10 P95 가 100ms 이하이다. 정본 기록값 c10 48.14ms."
     slow: true
@@ -1101,6 +1199,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "predict_keepalive(연결 재사용) 표본 600 이상으로 100ms 초과율과 Wilson 상한을 측정하고 새 연결 초과율도 보조 기록한다."
     criteria: "연결 재사용 초과율이 0.5% 이하이다. 표본 600 미만은 판정 불가이다."
     slow: true
@@ -1116,6 +1215,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/benchmark_latency.py", "--base-url", "{base_url}"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "같은 벤치마크에서 c1·c2·c4 P95 를 측정해 정본 기록값과 비교한다."
     criteria: "기준 미정. 정본 기록값 c1 15.03ms·c2 19.66ms·c4 32.77ms 와 비교해 기록한다."
     slow: true
@@ -1130,6 +1230,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "-m", "scripts.benchmark_sse_gate", "--concurrency", "1", "--rounds", "60", "--round-num", "1"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "python -m scripts.benchmark_sse_gate 로 순차(c1) SSE 첫 토큰 P95 를 60표본 이상 측정한다."
     criteria: "SSE 첫 토큰 P95 가 3초 이하이다. 정본 기록값 2664.19ms."
     slow: true
@@ -1144,6 +1245,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "-m", "scripts.benchmark_sse_gate", "--concurrency", "1", "--rounds", "60", "--round-num", "1"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "같은 순차(c1) SSE 벤치마크에서 전체 P95 를 측정한다."
     criteria: "SSE 전체 P95 가 20초 이하이다. 정본 기록값 3353.98ms."
     slow: true
@@ -1171,6 +1273,7 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/benchmark_compare_stats.py", "--base-url", "{base_url}"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "웜 상태에서 compare-stats 종단과 stats 지연을 측정하고 버퍼풀 크기·DB 가동 시간을 기록한다."
     criteria: "기준 미정. 정본 기록값 /api/v1/bids/stats 3.34ms(P95 3.80ms), compare-stats 종단 4.9ms 와 비교한다."
     slow: true
@@ -1200,9 +1303,45 @@ items:
     kind: command
     command: ["uv", "run", "python", "scripts/benchmark_rag_segments.py"]
     timeout: 900
+    undetermined_exit_codes: [3]
     check: "버퍼풀 크기와 DB 연속 가동 시간을 명시하고 콜드 SQL 총량을 관찰 지표로 기록한다."
     criteria: "게이트 아님. 관찰 지표로만 기록한다."
     slow: true
+
+  # 3.1 React SPA 화면 (별도 정적 서버에서 브라우저로 확인)
+  - id: frontend-001
+    area: React SPA 화면
+    title: SPA 진입·대시보드 탭
+    stages: [post_deploy, weekly]
+    paths:
+      - frontend/src/**
+    needs: [server]
+    kind: manual
+    check: 'frontend/dist 또는 Vite 정적 서버의 / 를 열고 입찰 공고 대시보드 탭에서 header 의 FastAPI·DB: 문구, text=수집된 입찰 공고, text=낙찰 결과, text=평균 낙찰률, text=공고 대비 낙찰 매칭, placeholder="공고명 또는 수요기관명 검색..." 검색 입력창, 공고 목록 table 을 확인한다.'
+    criteria: 'SPA 가 오류 없이 렌더되고 표의 행을 누르면 분석 탭으로 이동하며 검색 입력창과 업종 선택이 보인다.'
+    slow: false
+  - id: frontend-002
+    area: React SPA 화면
+    title: 예측 시뮬레이터 탭
+    stages: [post_deploy, weekly]
+    paths:
+      - frontend/src/**
+    needs: [server]
+    kind: manual
+    check: 'SPA / 에서 버튼 AI 낙찰가 예측 시뮬레이터 를 눌러 h2 AI 최적 사투가 예측 시뮬레이터 와 h3 AI 최적 사투가 산출 결과 가 렌더되는지 확인한다.'
+    criteria: '탭 전환 뒤 예측 입력과 결과 영역이 오류 없이 표시되고 API 실패 시 안내 문구가 보인다.'
+    slow: false
+  - id: frontend-003
+    area: React SPA 화면
+    title: RAG 챗봇 탭
+    stages: [post_deploy, weekly]
+    paths:
+      - frontend/src/**
+    needs: [server]
+    kind: manual
+    check: 'SPA / 에서 버튼 하이브리드 RAG 챗봇 (SSE 실시간) 를 눌러 h2 하이브리드 RAG 챗봇 (Ollama gemma4:e4b + ChromaDB) 와 placeholder="예: 정량점수가 1점 모자라면 투찰률을 얼마나 올려야 하나요?" 입력창이 렌더되는지 확인한다.'
+    criteria: '챗봇 입력창과 전송 버튼이 표시되고 메시지 전송 시 SSE 스트리밍 영역이 깨지지 않는다.'
+    slow: false
 
   # 4. 데이터 무손실 점검 (느린 항목, weekly 에서만 실행)
   - id: data-001

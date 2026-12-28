@@ -221,6 +221,21 @@ def validate_config(config: dict[str, Any], root: Path = PROJECT_ROOT) -> list[s
                             errors.append(f"{label}: command 모듈 파일이 없습니다: {token}")
                 if command[0] == "make" and not (root / "Makefile").is_file():
                     errors.append(f"{label}: Makefile 이 없습니다.")
+            if "undetermined_exit_codes" in item:
+                codes = item["undetermined_exit_codes"]
+                if (
+                    not isinstance(codes, list)
+                    or not codes
+                    or not all(
+                        isinstance(code, int) and not isinstance(code, bool) and code > 0
+                        for code in codes
+                    )
+                ):
+                    errors.append(
+                        f"{label}: undetermined_exit_codes 는 1 이상 정수 배열이어야 합니다."
+                    )
+        elif "undetermined_exit_codes" in item:
+            errors.append(f"{label}: undetermined_exit_codes 는 command 항목에만 쓸 수 있습니다.")
     return errors
 
 
@@ -309,7 +324,7 @@ def _unmapped_files(items: list[dict[str, Any]], files: list[str]) -> list[str]:
 
 
 def _item_brief(item: dict[str, Any]) -> dict[str, Any]:
-    return {
+    brief = {
         "id": item.get("id"),
         "area": item.get("area"),
         "title": item.get("title"),
@@ -321,6 +336,9 @@ def _item_brief(item: dict[str, Any]) -> dict[str, Any]:
         "check": item.get("check"),
         "criteria": item.get("criteria"),
     }
+    if item.get("undetermined_exit_codes"):
+        brief["undetermined_exit_codes"] = list(item["undetermined_exit_codes"])
+    return brief
 
 
 def _select_items(
@@ -845,6 +863,15 @@ def _run_command_item(item: dict[str, Any], ctx: _RunContext) -> dict[str, Any]:
     combined = (completed.stdout or "") + (completed.stderr or "")
     if completed.returncode != 0:
         tail = combined.strip()[-400:]
+        undetermined_codes = item.get("undetermined_exit_codes") or []
+        if completed.returncode in undetermined_codes:
+            return _make_result(
+                item,
+                "undetermined",
+                f"종료 코드 {completed.returncode}: 측정 보류" + (f": {tail}" if tail else ""),
+                duration,
+                exit_code=completed.returncode,
+            )
         return _make_result(
             item,
             "fail",
