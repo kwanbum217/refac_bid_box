@@ -30,6 +30,33 @@ def load_policy() -> dict[str, Any]:
         return yaml.safe_load(f)
 
 
+def _normalize_scope_folder(path_item: str) -> str | None:
+    """scope 항목이 가리키는 폴더를 정규화합니다. 빈 항목이면 None."""
+    text = path_item.strip()
+    if not text:
+        return None
+    while text.startswith("./"):
+        text = text[2:]
+    if text in (".", ""):
+        return ""
+    if text.endswith("/**"):
+        text = text[:-3]
+    elif text.endswith("/*"):
+        text = text[:-2]
+    text = text.rstrip("/")
+    if text in (".", ""):
+        return ""
+    return text
+
+
+def _pattern_fixed_prefix(pattern: str) -> str:
+    """패턴에서 첫 glob 문자 앞까지의 고정 부분을 돌려줍니다."""
+    positions = [pattern.find(ch) for ch in "*?[" if ch in pattern]
+    if not positions:
+        return pattern
+    return pattern[: min(positions)]
+
+
 def tier_floor_from_scope(scope: list[str]) -> str:
     """
     Intent 의 쓰기 범위(scope) 리스트로부터 최소 위험 등급(floor)을 판정합니다.
@@ -74,6 +101,23 @@ def tier_floor_from_scope(scope: list[str]) -> str:
                     max_tier_value = tier_value
                     max_tier_name = tier
                 break  # 정책 순서상 첫 매칭 패턴을 적용 (구체적 패턴 우선)
+
+        scope_folder = _normalize_scope_folder(path_item)
+        if scope_folder is None:
+            continue
+        for entry in scope_tier_floor:
+            pattern = entry.get("pattern", "")
+            tier = entry.get("tier", "core")
+            if not pattern:
+                continue
+            fixed_prefix = _pattern_fixed_prefix(pattern)
+            if not fixed_prefix:
+                continue
+            if scope_folder == "" or fixed_prefix.startswith(f"{scope_folder}/"):
+                tier_value = tier_order.get(tier, 3)
+                if tier_value > max_tier_value:
+                    max_tier_value = tier_value
+                    max_tier_name = tier
 
     return max_tier_name
 
