@@ -325,6 +325,9 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
 - 같은 커밋에 `blocked` 판정이 있으면 다시 돌리지 않습니다(22). 한 `task_id` 의 재검토는
   기본 1회, 2~4회째는 매번 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
   거부합니다(23). `undetermined` 는 재검토 횟수에 세지 않되 원장에는 남깁니다.
+- 검토, 설계 판정, 점검의 입력 맨 앞에는 코디네이터와 공유하는
+  [`shared_context.md`](shared_context.md)(사용자 결정, 금지 사항, 함정)를 넣습니다. 검토 대상 브랜치가
+  기준을 바꾸지 못하도록 `main` 의 내용만 읽고, 파일이 없으면 그 사실을 출력하고 진행합니다.
 - 재검토 입력에는 같은 `task_id` 의 이전 판정 차단 지적을 더합니다. 이전 판정 파일은
   지우지 않으며 같은 커밋을 승인 재검토로 다시 쓸 때만 `<commit>.attemptN.json` 으로
   보존합니다.

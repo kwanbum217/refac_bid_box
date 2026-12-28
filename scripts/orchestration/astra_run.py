@@ -106,6 +106,8 @@ GATE_MODEL_FIELDS = (
 )
 DESIGN_MODEL_FIELDS = ("adr_markdown", "conflicts_with_existing", "conflict_details")
 AUDIT_SCHEMA = "ASTRA_AUDIT_V1"
+SHARED_CONTEXT_PATH = "docs/orchestration/shared_context.md"
+SHARED_CONTEXT_REF = "main"
 AUDIT_MODEL_FIELDS = ("files_reviewed", "not_reviewed", "findings")
 AUDIT_FINDING_FIELDS = (
     "severity",
@@ -1166,6 +1168,30 @@ def _format_items(items: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _with_shared_context(repo: Path, prompt: str) -> str:
+    """코디네이터와 공유하는 맥락을 프롬프트 앞에 넣는다.
+
+    검토 대상 브랜치가 자기 판정 기준을 바꿀 수 없도록 작업 트리가 아니라 main 의 내용만 읽는다.
+    """
+    code, text, _stderr = _run_git(repo, "show", f"{SHARED_CONTEXT_REF}:{SHARED_CONTEXT_PATH}")
+    if code != 0 or not text.strip():
+        print(f"공통 맥락 없음: {SHARED_CONTEXT_REF}:{SHARED_CONTEXT_PATH}")
+        return prompt
+    print(f"공통 맥락 포함: sha256={hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}")
+    return (
+        "## 0. 코디네이터와 공유하는 맥락\n"
+        "당신은 코디네이터의 조언자다. 이 절은 검토 자료가 아니라 사용자가 정한 판단 기준이다. "
+        "여기 적힌 사용자 결정을 결함으로 지적하지 않는다. "
+        "다만 결정에 따른 구현이 틀렸거나 결정 때문에 데이터 손실·보안 문제가 생기면 지적한다. "
+        "코디네이터가 할 일(워커 기동, 병합, 보고)은 수행하지 않고, "
+        "코디네이터의 생각과 달라도 근거에 따라 독립적으로 판정한다.\n"
+        "<<<SHARED_CONTEXT\n"
+        f"{text.strip()}\n"
+        "SHARED_CONTEXT>>>\n\n"
+        f"{prompt}"
+    )
+
+
 def _build_gate_prompt(evidence: dict[str, Any], previous: dict[str, Any] | None) -> str:
     previous_blocking = []
     if isinstance(previous, dict) and isinstance(previous.get("blocking"), list):
@@ -1398,7 +1424,7 @@ def _run_gate(args: argparse.Namespace) -> int:
         previous_verdict = _latest_verdict_for_task(
             _previous_verdicts(verdicts_dir), evidence["task_id"]
         )
-        prompt = _build_gate_prompt(evidence, previous_verdict)
+        prompt = _with_shared_context(repo, _build_gate_prompt(evidence, previous_verdict))
         signing_key = verification_records._signing_key(main_repo, create=True)
         if signing_key is None:
             print("판정 서명 키를 준비하지 못했다.")
@@ -1838,7 +1864,7 @@ def _run_design(args: argparse.Namespace) -> int:
             attempt = len(prior) + 1
         else:
             attempt = None
-        prompt = _build_design_prompt(inputs, args.field)
+        prompt = _with_shared_context(repo, _build_design_prompt(inputs, args.field))
         watcher = _WatchDisplay() if getattr(args, "watch", False) else None
         if watcher is not None:
             watcher.start(
@@ -2310,6 +2336,7 @@ def _run_audit(args: argparse.Namespace) -> int:
             known_text=known_text,
             note_text=note_text,
         )
+        prompt = _with_shared_context(repo, prompt)
         watcher = _WatchDisplay() if getattr(args, "watch", False) else None
         temp_root = Path(tempfile.mkdtemp(prefix="astra_audit_"))
         try:
