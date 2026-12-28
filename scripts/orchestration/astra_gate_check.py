@@ -215,13 +215,7 @@ def load_roles_settings(
     base_exists = bool(base_cfg.get("exists"))
     branch_exists = bool(branch_cfg.get("exists"))
     base_enabled = base_cfg.get("enabled")
-    branch_enabled = branch_cfg.get("enabled")
-    if base_exists:
-        enabled = base_enabled if base_enabled is not None else True
-    elif branch_exists and branch_enabled is False:
-        enabled = False
-    else:
-        enabled = True
+    enabled = base_enabled if base_enabled is not None else True
 
     if base_cfg.get("has_path_patterns"):
         patterns = list(base_cfg.get("patterns", [])) + list(branch_cfg.get("patterns", []))

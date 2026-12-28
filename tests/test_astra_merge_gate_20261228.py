@@ -724,8 +724,39 @@ def test_gate14_branch_new_disabled_roles_without_base_roles_is_skipped(tmp_path
         ["migrations/0002_change.py", "docs/orchestration/roles.yaml"],
     )
 
-    assert result["status"] == "skipped"
-    assert result["required"] is False
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert "migrations/0002_change.py" in result["raw_data"]["matched_files"]
+
+
+def test_gate14_branch_new_disabled_roles_without_patterns_is_self_exempt_fail(
+    tmp_path: Path,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "worker@example.com")
+    _git(repo, "config", "user.name", "worker")
+    (repo / "README.md").write_text("# 기준\n", encoding="utf-8")
+    _commit(repo, "chore: 기준 커밋")
+    _git(repo, "checkout", "-b", "feature")
+    roles_path = repo / "docs" / "orchestration" / "roles.yaml"
+    roles_path.parent.mkdir(parents=True, exist_ok=True)
+    roles_path.write_text(
+        "astra:\n  review:\n    enabled: false\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "test: 비활성 역할 설정 추가")
+    _write_change(repo, "migrations/0002_change.py")
+
+    result = _evaluate(
+        repo,
+        ["migrations/0002_change.py", "docs/orchestration/roles.yaml"],
+    )
+
+    assert result["status"] == "fail"
+    assert result["required"] is True
+    assert result["raw_data"].get("self_exempt") is True
 
 
 def test_gate14_no_roles_in_either_commit_is_skipped(tmp_path: Path):
