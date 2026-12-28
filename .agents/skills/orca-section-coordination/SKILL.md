@@ -193,7 +193,7 @@ python3 scripts/orca_skill_receipt.py verify --json
 - `review_checklist` 필수: 키 `id`·`question`·`defect_when`(`yes`/`no` 극성).
 - `.env` 워크트리 배치(10장), `escalate_when` 에 사실 불일치 조항, 검증 명령이 acceptance 실제 검사.
 - 직전 completed 워커 터미널 회수(`orca_settled_session_audit.py` 가 Dispatch 거부), 코드 수정 없는 재검증 Task 런처 `--no-commit-notice`.
-- **`industry_scope`**=4개 업종 우선, `other(...)`=사용자 승인 근거 필수. `.orca/intents/` builder·investigator 키 없으면 `create` 거부.
+- **`industry_scope`**=5개 업종 우선, `other(...)`=사용자 승인 근거 필수. `.orca/intents/` builder·investigator 키 없으면 `create` 거부.
 - builder=`counterexamples`(high 는 `design_decisions` 도) 필수, 무해당=`none(<이유>)`.
 - 빌더 브랜치에 코디네이터 커밋(main 병합·문서 수정) 금지(게이트 6).
 - `dispatch` `terminal_not_settled`(코드 3)=**오탐**, `orca terminal read` 1회 후 진행.
