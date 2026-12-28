@@ -598,7 +598,7 @@ def relaxed_extraction_timeout(monkeypatch):
 
 
 @pytest.fixture
-def isolated_db():
+def isolated_db(monkeypatch):
     """SQLite 인메모리 DB 세션. accounts 등 DB 쓰기 테스트를 격리합니다."""
     engine = create_engine(
         "sqlite:///:memory:",
@@ -619,12 +619,10 @@ def isolated_db():
     app.dependency_overrides[get_db] = override_get_db
     from src.app.core import security as security_module
 
-    previous_security_session_local = security_module.SessionLocal
-    security_module.SessionLocal = session_factory
+    monkeypatch.setattr(security_module, "SessionLocal", session_factory)
     try:
         yield session
     finally:
-        security_module.SessionLocal = previous_security_session_local
         if previous_override is None:
             app.dependency_overrides.pop(get_db, None)
         else:
