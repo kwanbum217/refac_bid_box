@@ -4940,3 +4940,124 @@ def test_final_metadata_stat_error(tmp_path, monkeypatch, generation, error):
         stages.extend(["rollback_failed", "rolling_back"])
     assert rec.stages() == [*stages, "rolled_back"]
     _assert_failed_candidate_preserved(env, rec)
+
+
+def _inject_slot_io_once(monkeypatch, env, boundary, target, error):
+    """실제 공개·해석 함수 내부에서 지정한 파일 접근만 한 번 실패시킵니다."""
+    slot_swap = _ss()
+    original = getattr(slot_swap, boundary)
+    slot = env.slot.resolve()
+    temporary = target == ".LIVE_*.tmp"
+    operation = "write_text" if temporary else "stat"
+    access = getattr(Path, operation)
+    hits = []
+
+    def fail_once(path, *args, **kwargs):
+        matches = path.parent == slot and path.match(target) if temporary else path == slot / target
+        if not hits and matches:
+            hits.append(path)
+            raise OSError(error, "슬롯 파일 접근 실패", os.fspath(path))
+        return access(path, *args, **kwargs)
+
+    def invoke(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, operation, fail_once)
+            return original(*args, **kwargs)
+
+    monkeypatch.setattr(slot_swap, boundary, invoke)
+    return hits
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize("temporary", [False, True])
+def test_publish_live_io_failure_before_replace(tmp_path, monkeypatch, temporary, error):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, "both")
+    rec = Recorder()
+    target = ".LIVE_*.tmp" if temporary else Path("generations", "B", "metadata.json")
+    hits = _inject_slot_io_once(monkeypatch, env, "publish_live", target, error)
+    result = _swap(env, rec)
+    assert len(hits) == 1
+    assert result == _record(env)
+    assert result["stage"] == "aborted"
+    assert result["rolled_back_checksums"] == (
+        [] if temporary else [env.infos["B"]["content_checksum"]]
+    )
+    assert slot_swap._written_pointer_name(env.slot) == active_generation_id(env.slot) == "A"
+    assert rec.stages() == ["intent", "aborted"]
+    _assert_terminal_consistent(env, rec, {"aborted"})
+    before = _snapshot(env, rec)
+    assert _resume(env, rec) == _resume(env, rec) == result
+    assert _snapshot(env, rec) == before
+    if temporary:
+        assert _swap(env, rec)["stage"] == "promoted"
+        _assert_terminal_consistent(env, rec, {"promoted"})
+    else:
+        with pytest.raises(slot_swap.EvidenceError):
+            _swap(env, rec)
+        assert _snapshot(env, rec) == before
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize(
+    "target", ["LIVE", "LIVE.local", Path("generations", "B", "metadata.json")]
+)
+@pytest.mark.parametrize("pending", [False, True])
+def test_promoted_resume_resolver_io_failure(tmp_path, monkeypatch, pending, target, error):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, "live_only" if target == "LIVE" else "both")
+    rec = Recorder(fail_on_call=2 if pending else None)
+    if pending:
+        with pytest.raises(slot_swap.AuditRecordingError):
+            _swap(env, rec)
+    else:
+        assert _swap(env, rec)["stage"] == "promoted"
+    assert bool(_record(env)["audit_pending"]) == pending
+    before = _snapshot(env, rec)
+    hits = _inject_slot_io_once(monkeypatch, env, "active_generation_id", target, error)
+    if target in ("LIVE", "LIVE.local"):
+        with pytest.raises(slot_swap.UnexpectedPointerError):
+            _resume(env, rec)
+        assert len(hits) == 1
+        assert _snapshot(env, rec) == before
+        assert _record(env)["rolled_back_checksums"] == []
+        assert _resume(env, rec)["stage"] == "promoted"
+        after = _snapshot(env, rec)
+        assert _resume(env, rec) == _record(env)
+        assert _snapshot(env, rec) == after
+        assert rec.stages() == ["intent", "published", "promoted"]
+        _assert_terminal_consistent(env, rec, {"promoted"})
+    else:
+        assert _resume(env, rec)["stage"] == "rolled_back"
+        assert len(hits) == 1
+        assert rec.stages() == ["intent", "published", "promoted", "rolling_back", "rolled_back"]
+        _assert_failed_candidate_preserved(env, rec)
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize("target", ["LIVE", "LIVE.local", RECORD_NAME, "explicit"])
+def test_load_check_slot_io_failure(tmp_path, target, error):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, "both")
+    rec = Recorder()
+
+    def load(slot, model_name):
+        current = _default_load(slot, model_name)
+        if current == "B":
+            if target == "explicit":
+                raise slot_swap.UnexpectedPointerError("포인터 접근 실패")
+            raise OSError(error, "슬롯 접근 실패", os.fspath(slot / target))
+        return current
+
+    expected = (
+        slot_swap.SwapRecordError if target == RECORD_NAME else slot_swap.UnexpectedPointerError
+    )
+    with pytest.raises(expected):
+        _swap(env, rec, load=load)
+    assert _record(env)["stage"] == "published"
+    assert _resume(env, rec)["stage"] == "rolled_back"
+    before = _snapshot(env, rec)
+    assert _resume(env, rec)["rolled_back_checksums"] == []
+    assert _snapshot(env, rec) == before
+    assert _swap(env, rec)["stage"] == "promoted"
+    _assert_terminal_consistent(env, rec, {"promoted"})

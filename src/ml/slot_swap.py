@@ -524,9 +524,10 @@ def _forecast_swap_records(
     aborted = apply(intent, STAGE_ABORTED, history)
     flushed_intent = dict(intent)
     flushed_intent["audit_pending"] = []
+    candidate_aborted = apply(flushed_intent, STAGE_ABORTED, history_added)
     published = apply(flushed_intent, STAGE_PUBLISHED, history)
     promoted = apply(published, STAGE_PROMOTED, history)
-    states = [intent, aborted, published, promoted]
+    states = [intent, aborted, candidate_aborted, published, promoted]
     for base in (flushed_intent, published, promoted):
         rolling = apply(base, STAGE_ROLLING_BACK, history_added)
         rolled = apply(rolling, STAGE_ROLLED_BACK, history_added)
@@ -782,6 +783,11 @@ def _validate_evidence(evidence: object) -> str:
 def _load_matches(ctx: _Ctx, expected: str) -> bool:
     try:
         loaded = ctx.load(ctx.slot, ctx.model_name)
+    except (UnexpectedPointerError, SwapRecordError):
+        raise
+    except OSError as exc:
+        _raise_slot_access_error(ctx.slot, exc)
+        return False
     except Exception:
         return False
     return type(loaded) is str and loaded == expected
@@ -811,6 +817,15 @@ def _same_path(left: Any, right: Path) -> bool:
     )
 
 
+def _raise_slot_access_error(slot_path: Path, cause: OSError) -> None:
+    """포인터·교체 기록의 접근 오류를 세대 검증 실패와 분리합니다."""
+    for name in (LIVE_FILENAME, LOCAL_LIVE_FILENAME):
+        if _same_path(cause.filename, slot_path / name):
+            raise UnexpectedPointerError(f"포인터에 접근할 수 없습니다: {cause}") from cause
+    if _same_path(cause.filename, slot_path / SWAP_RECORD_FILENAME):
+        raise SwapRecordError(f"교체 기록에 접근할 수 없습니다: {cause}") from cause
+
+
 def _generation_metadata_unreadable(
     slot_path: Path, generation_id: str, cause: OSError | None = None
 ) -> bool:
@@ -818,13 +833,14 @@ def _generation_metadata_unreadable(
     if cause is not None and cause.filename is not None:
         return _same_path(cause.filename, metadata_path)
     try:
-        metadata_path.stat()
+        return not stat.S_ISREG(metadata_path.stat().st_mode)
     except OSError:
         return True
-    return False
 
 
-def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
+def _assert_verified_pointer(
+    slot_path: Path, generation_id: str, *, resuming: bool = False
+) -> bool:
     """적힌 포인터 변경과 예상 세대 메타데이터 접근 실패를 구분해 검증 결과를 돌려준다."""
     written = _written_pointer_name(slot_path)
     if written != generation_id:
@@ -834,10 +850,16 @@ def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
     try:
         resolved = active_generation_id(slot_path)
     except OSError as exc:
+        _raise_slot_access_error(slot_path, exc)
+        # 경로 정보가 없는 해석기 오류는 승격 재개 시 기존 복구 규칙을 유지합니다.
+        if resuming and exc.filename is None:
+            return False
         if _generation_metadata_unreadable(slot_path, generation_id, exc):
             return False
         raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
     except (ValueError, RecursionError) as exc:
+        if resuming:
+            return False
         raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
     if resolved != generation_id:
         # LIVE.local 의 메타데이터가 사라지면 해석기가 LIVE 로 넘어갈 수 있습니다.
@@ -1008,6 +1030,10 @@ def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> Non
     try:
         publish_live(slot_path, target)
     except Exception as exc:
+        if isinstance(exc, OSError) and _generation_metadata_unreadable(slot_path, target, exc):
+            raise GenerationVerificationError(
+                f"공개할 세대의 메타데이터를 확인할 수 없습니다: {target}"
+            ) from exc
         raise _PointerWriteError(f"포인터 쓰기에 실패했습니다: {target}: {exc}") from exc
     try:
         after = _pointer_snapshot(slot_path)
@@ -1038,12 +1064,11 @@ def _pointer_state_allowed(record: dict[str, Any], pointer_name: str) -> bool:
     return pointer_name == prev
 
 
-def _start_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
+def _record_candidate_failure(record: dict[str, Any]) -> None:
     checksum = record["candidate_checksum"]
     history = record["rolled_back_checksums"]
     if checksum and checksum not in history:
         record["rolled_back_checksums"] = [*history, checksum]
-    _recovery_transition(ctx, record, STAGE_ROLLING_BACK)
 
 
 def _fail_rollback(ctx: _Ctx, record: dict[str, Any], reason: str) -> NoReturn:
@@ -1086,9 +1111,8 @@ def _rollback_result(
     _confirm_recovery_state(ctx, record)
     if record["stage"] != STAGE_ROLLING_BACK:
         if record_failure:
-            _start_rollback(ctx, record)
-        else:
-            _recovery_transition(ctx, record, STAGE_ROLLING_BACK)
+            _record_candidate_failure(record)
+        _recovery_transition(ctx, record, STAGE_ROLLING_BACK)
     _perform_rollback(ctx, record)
     return record
 
@@ -1197,18 +1221,21 @@ def swap_generation(
             raise
         try:
             _change_pointer(slot_path, new_record, cand_id)
-        except GenerationVerificationError:
-            return _rollback_result(ctx, new_record, record_failure=True)
-        except _PointerWriteError as exc:
-            after = _pointer_snapshot(slot_path)
-            if after.written == prev_id and after.resolved == prev_id:
+        except (GenerationVerificationError, _PointerWriteError) as exc:
+            candidate_failed = isinstance(exc, GenerationVerificationError)
+            written = _written_pointer_name(slot_path)
+            if written == prev_id and _assert_verified_pointer(slot_path, prev_id):
+                if candidate_failed:
+                    _record_candidate_failure(new_record)
                 _transition(ctx, new_record, STAGE_ABORTED)
                 _flush_audit(ctx, new_record)
                 return new_record
-            if after.written == cand_id and after.resolved == cand_id:
-                return _rollback_result(ctx, new_record, record_failure=False)
+            if written == cand_id and (
+                candidate_failed or _assert_verified_pointer(slot_path, cand_id)
+            ):
+                return _rollback_result(ctx, new_record, record_failure=candidate_failed)
             raise UnexpectedPointerError(
-                f"포인터 쓰기 실패 뒤 상태가 예상 밖입니다: {after.written!r}, {after.resolved!r}"
+                f"포인터 쓰기 실패 뒤 상태가 예상 밖입니다: {written!r}"
             ) from exc
         _transition(ctx, new_record, STAGE_PUBLISHED)
         if not _verified_load(ctx, cand_id, candidate_checksum):
@@ -1260,16 +1287,8 @@ def resume_swap(
             candidate, checksum = record["candidate_generation"], record["candidate_checksum"]
             if not _generation_info(ctx, candidate, checksum):
                 return _rollback_result(ctx, record, record_failure=True)
-            if _written_pointer_name(slot_path) != candidate:
-                raise UnexpectedPointerError("완료된 승격의 포인터가 후보 세대와 다릅니다")
-            try:
-                resolved = active_generation_id(slot_path)
-            except (OSError, ValueError, RecursionError):
+            if not _assert_verified_pointer(slot_path, candidate, resuming=True):
                 return _rollback_result(ctx, record, record_failure=True)
-            if resolved != candidate:
-                raise UnexpectedPointerError(
-                    f"완료된 승격의 포인터가 후보 세대와 다릅니다: {candidate!r}, {resolved!r}"
-                )
             _flush_audit(ctx, record)
             return record
         if stage in FINAL_STAGES:
