@@ -34,6 +34,20 @@ def _signed_manifest_settings(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "development")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_slot_git_markers(tmp_path, monkeypatch):
+    """작업 트리 안의 임시 슬롯도 시험이 만든 Git 표시만 보도록 합니다."""
+    if not tmp_path.is_relative_to(Path(__file__).resolve().parents[1]):
+        return
+    markers = {parent / name for parent in tmp_path.parents for name in (".git", ".gitignore")}
+    exists = Path.exists
+
+    def isolated_exists(path, *args, **kwargs):
+        return path not in markers and exists(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", isolated_exists)
+
+
 def _ss() -> Any:
     try:
         import src.ml.slot_swap as slot_swap
@@ -4832,3 +4846,97 @@ def test_previous_metadata_io_error_marks_rollback_failed(
     assert active_generation_id(env.slot) == "A"
     assert _record(env)["audit_pending"] == []
     assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+def _assert_failed_candidate_preserved(env: SimpleNamespace, rec: Recorder) -> None:
+    slot_swap = _ss()
+    _assert_terminal_consistent(env, rec, {"rolled_back"})
+    assert _record(env)["rolled_back_checksums"] == [env.infos["B"]["content_checksum"]]
+    assert slot_swap._written_pointer_name(env.slot) == "A"
+    assert active_generation_id(env.slot) == "A"
+    _assert_event_sequence_ordered(rec)
+    before = _snapshot(env, rec)
+    with pytest.raises(slot_swap.EvidenceError):
+        _swap(env, rec)
+    assert _resume(env, rec) == _resume(env, rec) == _record(env)
+    assert _snapshot(env, rec) == before
+
+
+def test_metadata_loss_with_both_pointers_after_load(tmp_path):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, "both")
+    rec = Recorder()
+    metadata = env.dirs["B"] / "metadata.json"
+    original = metadata.read_bytes()
+    observed = []
+
+    def load(slot: Path, model_name: str) -> str:
+        current = _default_load(slot, model_name)
+        if current == "B":
+            metadata.unlink()
+            observed.append((slot_swap._written_pointer_name(slot), active_generation_id(slot)))
+        return current
+
+    try:
+        result = _swap(env, rec, load=load)
+    except slot_swap.UnexpectedPointerError as exc:
+        raise AssertionError("후보 메타데이터 소실을 포인터 변경으로 처리했습니다") from exc
+    assert observed == [("B", "A")]
+    assert result["stage"] == "rolled_back"
+    assert rec.stages() == ["intent", "published", "rolling_back", "rolled_back"]
+    metadata.write_bytes(original)
+    _assert_failed_candidate_preserved(env, rec)
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize("generation", ["A", "B"])
+def test_final_metadata_stat_error(tmp_path, monkeypatch, generation, error):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, "both")
+    rec = Recorder()
+    rollback = generation == "A"
+    if rollback:
+        assert _swap(env, rec)["stage"] == "promoted"
+    stage = "rolling_back" if rollback else "promoted"
+    check_name = "_verified_load" if rollback else "_generation_info"
+    original_check = getattr(slot_swap, check_name)
+    original_stat = Path.stat
+    metadata = (env.dirs[generation] / "metadata.json").resolve()
+    armed = False
+    hits = []
+
+    def arm_after_check(ctx, generation_id, checksum):
+        nonlocal armed
+        ok = original_check(ctx, generation_id, checksum)
+        if ok and generation_id == generation and _record(env)["stage"] == stage:
+            armed = True
+        return ok
+
+    def fail_once(path: Path, *args: Any, **kwargs: Any):
+        if armed and not hits and path == metadata:
+            hits.append(path)
+            raise OSError(error, "최종 확인 장애", os.fspath(path))
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(slot_swap, check_name, arm_after_check)
+    monkeypatch.setattr(Path, "stat", fail_once)
+    try:
+        if rollback:
+            with pytest.raises(slot_swap.RollbackFailedError):
+                _rollback(env, rec)
+        else:
+            assert _swap(env, rec)["stage"] == "rolled_back"
+    except slot_swap.UnexpectedPointerError as exc:
+        raise AssertionError("최종 메타데이터 접근 오류를 포인터 변경으로 처리했습니다") from exc
+    assert hits == [metadata]
+    stages = ["intent", "published", "promoted", "rolling_back"]
+    if rollback:
+        failed = _record(env)
+        assert failed["stage"] == "rollback_failed"
+        assert failed["audit_pending"] == []
+        assert rec.stages() == [*stages, "rollback_failed"]
+        assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is False
+        assert _resume(env, rec)["stage"] == "rolled_back"
+        stages.extend(["rollback_failed", "rolling_back"])
+    assert rec.stages() == [*stages, "rolled_back"]
+    _assert_failed_candidate_preserved(env, rec)

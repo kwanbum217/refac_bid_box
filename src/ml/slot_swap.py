@@ -815,17 +815,10 @@ def _generation_metadata_unreadable(
     slot_path: Path, generation_id: str, cause: OSError | None = None
 ) -> bool:
     metadata_path = slot_path / GENERATIONS_DIRNAME / generation_id / "metadata.json"
-    if (
-        cause is not None
-        and not isinstance(cause, FileNotFoundError)
-        and cause.filename is not None
-        and _same_path(cause.filename, metadata_path)
-    ):
-        return True
+    if cause is not None and cause.filename is not None:
+        return _same_path(cause.filename, metadata_path)
     try:
         metadata_path.stat()
-    except FileNotFoundError:
-        return False
     except OSError:
         return True
     return False
@@ -846,9 +839,10 @@ def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
         raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
     except (ValueError, RecursionError) as exc:
         raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
-    if resolved == "":
-        return False
     if resolved != generation_id:
+        # LIVE.local 의 메타데이터가 사라지면 해석기가 LIVE 로 넘어갈 수 있습니다.
+        if _generation_metadata_unreadable(slot_path, generation_id):
+            return False
         raise UnexpectedPointerError(
             f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {written!r}, {resolved!r}"
         )
@@ -858,17 +852,12 @@ def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
 def _verified_load(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
     if not _assert_verified_pointer(ctx.slot, generation_id):
         return False
-    first = _generation_info(ctx, generation_id, checksum)
-    loaded = False
-    second = False
-    if first:
-        loaded = _load_matches(ctx, generation_id)
-        if loaded:
-            second = _generation_info(ctx, generation_id, checksum)
-    if not (first and loaded and second):
-        _assert_verified_pointer(ctx.slot, generation_id)
-        return False
-    return _assert_verified_pointer(ctx.slot, generation_id)
+    verified = (
+        _generation_info(ctx, generation_id, checksum)
+        and _load_matches(ctx, generation_id)
+        and _generation_info(ctx, generation_id, checksum)
+    )
+    return _assert_verified_pointer(ctx.slot, generation_id) and verified
 
 
 def _generation_info(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
@@ -1083,11 +1072,8 @@ def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
             _fail_rollback(ctx, record, f"직전 세대 포인터 변경에 실패했습니다: {exc}")
     if not _verified_load(ctx, previous, checksum):
         _fail_rollback(ctx, record, "직전 세대 적재 확인에 실패했습니다")
-    final_state = _pointer_snapshot(ctx.slot)
-    if final_state.written != previous or final_state.resolved != previous:
-        raise UnexpectedPointerError(
-            f"되돌리기 중 포인터가 직전 세대와 달라졌습니다: {final_state.written!r}, {final_state.resolved!r}"
-        )
+    if not _assert_verified_pointer(ctx.slot, previous):
+        _fail_rollback(ctx, record, "복구 확정 전에 직전 세대 메타데이터를 확인할 수 없습니다")
     _recovery_transition(ctx, record, STAGE_ROLLED_BACK)
     if not _generation_info(ctx, previous, checksum):
         _fail_rollback(ctx, record, "되돌리기 기록 뒤 직전 세대 확인에 실패했습니다")
@@ -1232,11 +1218,8 @@ def swap_generation(
         _transition(ctx, new_record, STAGE_PROMOTED)
         if not _generation_info(ctx, cand_id, candidate_checksum):
             return _rollback_result(ctx, new_record, record_failure=True)
-        final_state = _pointer_snapshot(slot_path)
-        if final_state.written != cand_id or final_state.resolved != cand_id:
-            raise UnexpectedPointerError(
-                f"승격 중 포인터가 후보 세대와 달라졌습니다: {final_state.written!r}, {final_state.resolved!r}"
-            )
+        if not _assert_verified_pointer(slot_path, cand_id):
+            return _rollback_result(ctx, new_record, record_failure=True)
         _flush_audit(ctx, new_record)
         return new_record
 
