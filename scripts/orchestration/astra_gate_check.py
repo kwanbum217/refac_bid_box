@@ -297,8 +297,28 @@ def _failure_result(
     }
 
 
+def _is_valid_issue_item(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    required = ("file", "line", "claim", "evidence")
+    optional = ("remedy", "resolved_when")
+    if not set(required).issubset(item) or not set(item).issubset(set(required) | set(optional)):
+        return False
+    if not isinstance(item["file"], str):
+        return False
+    line = item["line"]
+    if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+        return False
+    for field in ("claim", "evidence"):
+        if not isinstance(item[field], str):
+            return False
+    return all(isinstance(item[field], str) for field in optional if field in item)
+
+
 def is_valid_issue_list(value: Any) -> bool:
-    return isinstance(value, list)
+    if not isinstance(value, list):
+        return False
+    return all(_is_valid_issue_item(item) for item in value)
 
 
 def validate_verdict_shape(verdict: Any) -> tuple[bool, str]:
@@ -325,8 +345,12 @@ def validate_verdict_shape(verdict: Any) -> tuple[bool, str]:
     verdict_value = verdict.get("verdict")
     if not isinstance(verdict_value, str) or verdict_value not in ASTRA_VERDICT_VALUES:
         return False, f"verdict 값이 허용 목록 밖임: {verdict_value!r}"
-    for field in ("blocking", "advisory", "unverified", "wrong_if"):
+    for field in ("blocking", "advisory"):
         if not is_valid_issue_list(verdict.get(field)):
+            return False, f"{field} 가 목록이 아님"
+    for field in ("unverified", "wrong_if"):
+        value = verdict.get(field)
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             return False, f"{field} 가 목록이 아님"
     attempt = verdict.get("attempt")
     if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:

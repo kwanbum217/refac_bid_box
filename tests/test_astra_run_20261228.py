@@ -1065,6 +1065,8 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
                 "line": 7,
                 "claim": "PREV_BLOCK_CLAIM",
                 "evidence": "PREV_BLOCK_EVIDENCE",
+                "remedy": "PREV_REMEDY_SHOULD_NOT_BE_SENT",
+                "resolved_when": "PREV_RESOLVED_WHEN_SENT",
             }
         ],
         "advisory": [],
@@ -1101,6 +1103,8 @@ def test_gate_rereview_cap_and_previous_blocking_input(tmp_path: Path) -> None:
     prompt = Path(str(fake["prompt_file"])).read_text(encoding="utf-8")
     assert "PREV_BLOCK_CLAIM" in prompt
     assert "PREV_BLOCK_EVIDENCE" in prompt
+    assert "PREV_RESOLVED_WHEN_SENT" in prompt
+    assert "PREV_REMEDY_SHOULD_NOT_BE_SENT" not in prompt
     assert "이전 판정의 차단 지적" in prompt
     entries = _ledger_entries(repo_data)
     assert len(entries) == 2
