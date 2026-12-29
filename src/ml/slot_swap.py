@@ -5,6 +5,7 @@
 # ruff: noqa: SIM905
 
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -79,12 +80,15 @@ STAGE_MIN_SEQ = {
 EVENT_COPY = "previous_generation candidate_generation previous_checksum candidate_checksum evidence_hash".split()
 
 
+AuditReceiver = Callable[[dict[str, Any]], bool | None]
+
+
 class _Ctx(NamedTuple):
     slot: Path
     model_name: str
     required_files: tuple[str, ...]
     load: Callable[[Path, str], object]
-    audit: Callable[[dict[str, Any]], object]
+    audit: AuditReceiver
     clock: Callable[[], str]
 
 
@@ -140,10 +144,17 @@ def _lock_call(fd: int, acquire: bool) -> None:
     fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if acquire else fcntl.LOCK_UN)
 
 
+def _canonical_slot_path(slot: Path | str) -> Path:
+    try:
+        return Path(slot).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise SlotSwapError(f"슬롯 경로를 확정할 수 없습니다: {slot}: {exc}") from exc
+
+
 @contextmanager
 def slot_lock(slot: Path | str) -> Iterator[Path]:
     """슬롯 잠금을 잡은 채 슬롯 경로를 넘겨줍니다."""
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     try:
         slot_path.mkdir(parents=True, exist_ok=True)
         handle = (slot_path / LOCK_FILENAME).open("a+", encoding="utf-8")
@@ -505,6 +516,23 @@ def _forecast_swap_records(
         failed = apply(rolling, STAGE_ROLLBACK_FAILED, history_added)
         failed_after_rolled = apply(rolled, STAGE_ROLLBACK_FAILED, history_added)
         states.extend((rolling, rolled, failed, failed_after_rolled))
+        for failed_state in (failed, failed_after_rolled):
+            flushed_failed = dict(failed_state)
+            flushed_failed["audit_pending"] = []
+            recover_rolling = apply(flushed_failed, STAGE_ROLLING_BACK, history_added)
+            recover_rolled = apply(recover_rolling, STAGE_ROLLED_BACK, history_added)
+            recover_failed = apply(recover_rolling, STAGE_ROLLBACK_FAILED, history_added)
+            recover_failed_after_rolled = apply(
+                recover_rolled, STAGE_ROLLBACK_FAILED, history_added
+            )
+            states.extend(
+                (
+                    recover_rolling,
+                    recover_rolled,
+                    recover_failed,
+                    recover_failed_after_rolled,
+                )
+            )
     return states
 
 
@@ -533,7 +561,7 @@ def verify_generation(
     if not _is_generation_name(generation_id):
         raise GenerationVerificationError(f"세대 ID 오류: {generation_id!r}")
     try:
-        return _verify_generation(Path(slot), generation_id, required)
+        return _verify_generation(_canonical_slot_path(slot), generation_id, required)
     except GenerationVerificationError:
         raise
     except (OSError, ValueError, RuntimeError) as exc:
@@ -790,39 +818,86 @@ def _generation_info(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
     return info["content_checksum"] == checksum
 
 
-def _transition(ctx: _Ctx, record: dict[str, Any], stage: str) -> None:
+def _next_transition_record(
+    record: dict[str, Any], stage: str, *, model_name: str, now: str
+) -> dict[str, Any]:
     if stage not in TRANSITIONS.get(str(record["stage"]), frozenset()):
         raise SwapRecordError(f"허용되지 않은 단계 전이입니다: {record['stage']} -> {stage}")
-    now = ctx.clock()
-    record["stage"], record["usage_blocked"], record["updated_at"] = (
-        stage,
-        stage in BLOCKING_STAGES,
-        now,
-    )
+    nxt = dict(record)
+    nxt["stage"] = stage
+    nxt["usage_blocked"] = stage in BLOCKING_STAGES
+    nxt["updated_at"] = now
+    nxt["audit_pending"] = [dict(event) for event in record["audit_pending"]]
+    nxt["rolled_back_checksums"] = list(record["rolled_back_checksums"])
     if stage != STAGE_IDLE:
         seq = int(record["audit_seq"]) + 1
-        record["audit_seq"] = seq
+        nxt["audit_seq"] = seq
         event = {key: record[key] for key in EVENT_COPY}
         event |= {
             "audit_key": f"slot-swap:{record['slot_id']}:{record['attempt']}:{seq}",
             "attempt": record["attempt"],
             "seq": seq,
-            "model_name": ctx.model_name,
+            "model_name": model_name,
             "stage": stage,
             "timestamp": now,
         }
-        record["audit_pending"] = [*record["audit_pending"], event]
-    _write_record(ctx.slot, record)
+        nxt["audit_pending"] = [*nxt["audit_pending"], event]
+    return nxt
+
+
+def _write_transition(ctx: _Ctx, record: dict[str, Any], next_record: dict[str, Any]) -> None:
+    _write_record(ctx.slot, next_record)
+    record.clear()
+    record.update(next_record)
+
+
+def _transition(ctx: _Ctx, record: dict[str, Any], stage: str) -> None:
+    next_record = _next_transition_record(record, stage, model_name=ctx.model_name, now=ctx.clock())
+    _write_transition(ctx, record, next_record)
+
+
+def _record_fits(record: dict[str, Any]) -> bool:
+    try:
+        _sealed_record(record)
+    except SwapRecordError as exc:
+        if "크기 상한" not in str(exc):
+            raise
+        return False
+    return True
+
+
+def _confirm_recovery_state(ctx: _Ctx, record: dict[str, Any]) -> None:
+    written = _written_pointer_name(ctx.slot)
+    if not _pointer_state_allowed(record, written):
+        raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {written!r}")
+    current = _read_record(ctx.slot)
+    if current["record_hash"] != record["record_hash"]:
+        raise SwapRecordError("교체 기록이 디스크 내용과 달라 복구를 계속할 수 없습니다")
+
+
+def _recovery_transition(ctx: _Ctx, record: dict[str, Any], stage: str) -> None:
+    now = ctx.clock()
+    next_record = _next_transition_record(record, stage, model_name=ctx.model_name, now=now)
+    if not _record_fits(next_record):
+        _confirm_recovery_state(ctx, record)
+        _flush_audit(ctx, record)
+        next_record = _next_transition_record(record, stage, model_name=ctx.model_name, now=now)
+    _write_transition(ctx, record, next_record)
 
 
 def _flush_audit(ctx: _Ctx, record: dict[str, Any]) -> None:
-    """대기 감사 사건을 보낸다. false 를 포함한 실패 반환은 AuditRecordingError 로 처리한다."""
+    """대기 감사 사건을 동기 수신자에게 보낸다. false 반환과 awaitable 반환은 AuditRecordingError 로 처리한다."""
     while record["audit_pending"]:
         event = dict(record["audit_pending"][0])
         try:
-            accepted = ctx.audit(dict(event))
+            accepted: object = ctx.audit(dict(event))
         except Exception as exc:
             raise AuditRecordingError(f"감사 기록에 실패했습니다: {exc}") from exc
+        if inspect.isawaitable(accepted):
+            if inspect.iscoroutine(accepted):
+                with suppress(Exception):
+                    accepted.close()
+            raise AuditRecordingError("감사 수신자는 비동기 함수가 아니라 동기 함수여야 합니다")
         if accepted is False:
             raise AuditRecordingError("감사 수신자가 실패를 반환했습니다")
         record["audit_pending"].pop(0)
@@ -896,11 +971,14 @@ def _start_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
     history = record["rolled_back_checksums"]
     if checksum and checksum not in history:
         record["rolled_back_checksums"] = [*history, checksum]
-    _transition(ctx, record, STAGE_ROLLING_BACK)
+    _recovery_transition(ctx, record, STAGE_ROLLING_BACK)
 
 
 def _fail_rollback(ctx: _Ctx, record: dict[str, Any], reason: str) -> NoReturn:
-    _transition(ctx, record, STAGE_ROLLBACK_FAILED)
+    try:
+        _recovery_transition(ctx, record, STAGE_ROLLBACK_FAILED)
+    except AuditRecordingError as exc:
+        raise RollbackFailedError(f"{reason} (감사 기록 실패: {exc})") from exc
     try:
         _flush_audit(ctx, record)
     except AuditRecordingError as exc:
@@ -927,7 +1005,7 @@ def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
         raise UnexpectedPointerError(
             f"되돌리기 중 포인터가 직전 세대와 달라졌습니다: {final_state.written!r}, {final_state.resolved!r}"
         )
-    _transition(ctx, record, STAGE_ROLLED_BACK)
+    _recovery_transition(ctx, record, STAGE_ROLLED_BACK)
     if not _generation_info(ctx, previous, checksum):
         _fail_rollback(ctx, record, "되돌리기 기록 뒤 직전 세대 확인에 실패했습니다")
     _flush_audit(ctx, record)
@@ -936,11 +1014,12 @@ def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
 def _rollback_result(
     ctx: _Ctx, record: dict[str, Any], *, record_failure: bool = False
 ) -> dict[str, Any]:
+    _confirm_recovery_state(ctx, record)
     if record["stage"] != STAGE_ROLLING_BACK:
         if record_failure:
             _start_rollback(ctx, record)
         else:
-            _transition(ctx, record, STAGE_ROLLING_BACK)
+            _recovery_transition(ctx, record, STAGE_ROLLING_BACK)
     _perform_rollback(ctx, record)
     return record
 
@@ -953,7 +1032,7 @@ def initialize_slot(
     교체 기록 부재만으로 첫 설치와 기록 유실을 구분할 수 없으므로 자동화는 이 함수를 부르지 않고 사람의 명시적 초기화 절차에서만 사용합니다.
     """
     required = _require_files(required_files)
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     with slot_lock(slot_path):
         if os.path.lexists(slot_path / SWAP_RECORD_FILENAME):
             raise SlotSwapError("교체 기록이 이미 있습니다")
@@ -980,7 +1059,7 @@ def swap_generation(
     evidence: dict[str, Any],
     required_files: Sequence[str],
     load_check: Callable[[Path, str], object],
-    record_audit: Callable[[dict[str, Any]], object],
+    record_audit: AuditReceiver,
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
     """검증된 후보 세대를 불변 세대 교체 절차로 공개하고 승격합니다.
@@ -988,7 +1067,7 @@ def swap_generation(
     감사 사건의 promoted 와 rolled_back 은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 감사 수신자의 예외와 False 반환은 실패로 다룹니다.
     """
     required = _require_files(required_files)
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
@@ -1083,7 +1162,7 @@ def resume_swap(
     model_name: str,
     required_files: Sequence[str],
     load_check: Callable[[Path, str], object],
-    record_audit: Callable[[dict[str, Any]], object],
+    record_audit: AuditReceiver,
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
     """중단된 교체를 기록과 실제 포인터에 맞춰 재개합니다.
@@ -1091,7 +1170,7 @@ def resume_swap(
     감사 재전송은 같은 audit_key 를 다시 보낼 수 있으며, 완료 사건은 그 시각의 확인 사실입니다.
     """
     required = _require_files(required_files)
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
@@ -1152,7 +1231,7 @@ def rollback_to_previous(
     model_name: str,
     required_files: Sequence[str],
     load_check: Callable[[Path, str], object],
-    record_audit: Callable[[dict[str, Any]], object],
+    record_audit: AuditReceiver,
     clock: Callable[[], str] = _default_clock,
 ) -> dict[str, Any]:
     """현재 교체 시도를 직전 세대로 되돌립니다.
@@ -1160,7 +1239,7 @@ def rollback_to_previous(
     rolled_back 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 복구 실패와 감사 실패가 겹치면 RollbackFailedError 를 원인과 함께 냅니다.
     """
     required = _require_files(required_files)
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
@@ -1196,7 +1275,7 @@ def serving_usability(
     """기록과 실제 포인터·세대 상태를 보고 서빙 사용 가능 여부를 판단합니다."""
     del model_name
     required = _require_files(required_files)
-    slot_path = Path(slot)
+    slot_path = _canonical_slot_path(slot)
     try:
         record = _read_record(slot_path)
     except RecordMissingError:
