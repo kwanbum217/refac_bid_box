@@ -25,12 +25,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["file", "line", "claim", "evidence"],
+        "required": ["file", "line", "claim", "evidence", "remedy", "resolved_when"],
         "properties": {
           "file": { "type": "string" },
           "line": { "type": "integer", "minimum": 1 },
           "claim": { "type": "string" },
-          "evidence": { "type": "string" }
+          "evidence": { "type": "string" },
+          "remedy": { "type": "string" },
+          "resolved_when": { "type": "string" }
         }
       }
     },
@@ -39,12 +41,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["file", "line", "claim", "evidence"],
+        "required": ["file", "line", "claim", "evidence", "remedy", "resolved_when"],
         "properties": {
           "file": { "type": "string" },
           "line": { "type": "integer", "minimum": 1 },
           "claim": { "type": "string" },
-          "evidence": { "type": "string" }
+          "evidence": { "type": "string" },
+          "remedy": { "type": "string" },
+          "resolved_when": { "type": "string" }
         }
       }
     },

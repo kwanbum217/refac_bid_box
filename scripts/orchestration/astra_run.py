@@ -62,6 +62,7 @@ except ImportError:
     )
 
 from scripts import orca_run_verification as verification_records  # noqa: E402
+from scripts.orchestration import astra_gate_check  # noqa: E402
 
 try:
     import fcntl
@@ -117,7 +118,10 @@ AUDIT_FINDING_FIELDS = (
     "evidence",
     "reproduction",
     "confidence",
+    "remedy",
+    "resolved_when",
 )
+AUDIT_FINDING_REQUIRED_FIELDS = AUDIT_FINDING_FIELDS[:7]
 AUDIT_SEVERITIES = ("critical", "major", "minor")
 AUDIT_CONFIDENCES = ("confirmed_by_code", "suspected")
 AUDIT_TARGET_LINE_LIMIT = 6000
@@ -1161,9 +1165,12 @@ def _format_items(items: list[dict[str, Any]]) -> str:
         return "없음"
     lines = []
     for item in items:
+        resolved_when = item.get("resolved_when")
+        if not isinstance(resolved_when, str) or not resolved_when.strip():
+            resolved_when = "(없음)"
         lines.append(
-            f"- {item.get('file')}:{item.get('line')} / {item.get('claim')} / "
-            f"증거: {item.get('evidence')}"
+            f"- {item.get('file')}:{item.get('line')} / 문제: {item.get('claim')} / "
+            f"근거: {item.get('evidence')} / 해소 조건: {resolved_when}"
         )
     return "\n".join(lines)
 
@@ -1209,7 +1216,9 @@ def _build_gate_prompt(evidence: dict[str, Any], previous: dict[str, Any] | None
     if previous_blocking:
         previous_section = (
             "\n## 7. 이전 판정의 차단 지적\n"
-            "아래 지적이 이번 변경에서 실제로 해소되었는지 확인한다.\n"
+            "아래 지적이 이번 변경에서 실제로 해소되었는지 확인한다. "
+            "제안된 수정 방법을 따랐는지보다 문제가 실제로 사라졌는지 판단한다. "
+            "다른 방법으로 고쳐도 문제가 사라졌으면 해소로 본다.\n"
             + _format_items(previous_blocking)
             + "\n"
         )
@@ -1224,6 +1233,11 @@ def _build_gate_prompt(evidence: dict[str, Any], previous: dict[str, Any] | None
         "응답의 reviewed_commit 은 반드시 검토 대상 커밋과 같아야 한다.\n"
         "차단(blocking)은 위치(file, line)와 재현 증거(evidence)가 모두 있는 지적만 적는다. "
         "증거가 없거나 추정이면 advisory 에 적고 claim 앞에 '추측:' 을 붙인다.\n"
+        "지적마다 remedy 와 resolved_when 도 함께 적는다. "
+        "remedy 는 고칠 파일과 함수, 바꿀 조건과 순서, 함께 고칠 호출자, 쓰지 말아야 할 방법을 적는다. "
+        "여러 방법이 있으면 추천하는 하나를 적고 그 이유를 밝힌다. "
+        "코드 전체를 대신 써 주지 않으며 확실하지 않은 부분은 추측이라고 적는다. "
+        "resolved_when 은 고치기 전에는 실패하고 고친 뒤에는 통과해야 하는 입력과 기대 결과로 적는다.\n"
         "모델 판정은 approved, blocked, undetermined 중 하나다. 근거 있는 차단 지적이 있으면 "
         "blocked, 없고 위험한 미확인 항목이 없으면 approved 로 판정한다.\n"
         "응답은 지정된 JSON Schema 에 맞는 JSON 객체만 출력한다.\n"
@@ -1267,17 +1281,19 @@ def _validate_gate_model_output(
         value = obj.get(name)
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             return None, f"{name} 은 문자열 배열이어야 한다."
+    required_issue_fields = {"file", "line", "claim", "evidence"}
+    allowed_issue_fields = required_issue_fields | {"remedy", "resolved_when"}
+    normalized_items: dict[str, list[dict[str, Any]]] = {}
     for name in ("blocking", "advisory"):
         value = obj.get(name)
         if not isinstance(value, list):
             return None, f"{name} 은 배열이어야 한다."
+        items: list[dict[str, Any]] = []
         for index, item in enumerate(value):
-            if not isinstance(item, dict) or set(item.keys()) != {
-                "file",
-                "line",
-                "claim",
-                "evidence",
-            }:
+            if not isinstance(item, dict):
+                return None, f"{name}[{index}] 형식이 잘못됐다."
+            keys = set(item.keys())
+            if not required_issue_fields.issubset(keys) or not keys.issubset(allowed_issue_fields):
                 return None, f"{name}[{index}] 형식이 잘못됐다."
             if not isinstance(item.get("file"), str):
                 return None, f"{name}[{index}].file 형식이 잘못됐다."
@@ -1286,11 +1302,24 @@ def _validate_gate_model_output(
                 return None, f"{name}[{index}].line 형식이 잘못됐다."
             if not isinstance(item.get("claim"), str) or not isinstance(item.get("evidence"), str):
                 return None, f"{name}[{index}] 문장 형식이 잘못됐다."
+            normalized = {
+                "file": item["file"],
+                "line": line,
+                "claim": item["claim"],
+                "evidence": item["evidence"],
+            }
+            for field in ("remedy", "resolved_when"):
+                if field in item and not isinstance(item[field], str):
+                    return None, f"{name}[{index}].{field} 형식이 잘못됐다."
+                raw = item.get(field, "")
+                normalized[field] = raw if raw.strip() else ""
+            items.append(normalized)
+        normalized_items[name] = items
     return {
         "reviewed_commit": reviewed,
         "verdict": verdict,
-        "blocking": [dict(item) for item in obj["blocking"]],
-        "advisory": [dict(item) for item in obj["advisory"]],
+        "blocking": normalized_items["blocking"],
+        "advisory": normalized_items["advisory"],
         "unverified": list(obj["unverified"]),
         "wrong_if": list(obj["wrong_if"]),
     }, ""
@@ -1555,6 +1584,18 @@ def _run_gate(args: argparse.Namespace) -> int:
             print(f"Astra 리뷰 판정: {verdict}")
             print(f"판정 파일: {active_path}")
             print(f"차단 {len(blocking)}건, 권고 {len(advisory)}건")
+            missing_remedy = [
+                str(number)
+                for number, item in enumerate(blocking + advisory, 1)
+                if not item.get("remedy", "").strip()
+            ]
+            if missing_remedy:
+                print("수정 방법 없음: " + ", ".join(missing_remedy))
+            if blocking or advisory:
+                print(
+                    "수정 방법 보기: uv run python scripts/orchestration/astra_run.py remedies "
+                    f"--commit {evidence['commit']}"
+                )
             if verdict == "approved":
                 exit_code = EXIT_OK
             elif verdict == "blocked":
@@ -2138,8 +2179,12 @@ def _build_audit_prompt(
         "읽은 파일은 files_reviewed 에, 읽지 못한 파일은 not_reviewed 에 적는다. "
         "files_reviewed 를 비우거나 일부만 적으면 점검 완료가 아니다.\n"
         "지적마다 severity(critical/major/minor), file, line, claim, evidence, reproduction, "
-        "confidence(confirmed_by_code/suspected) 를 적는다. 실제 코드에서 확인한 위치와 증거만 "
+        "confidence(confirmed_by_code/suspected), remedy, resolved_when 을 적는다. 실제 코드에서 확인한 위치와 증거만 "
         "confirmed_by_code 로 둔다. 확인하지 못한 추측은 suspected 로 둔다.\n"
+        "remedy 는 고칠 파일과 함수, 바꿀 조건과 순서, 함께 고칠 호출자, 쓰지 말아야 할 방법을 적는다. "
+        "여러 방법이 있으면 추천하는 하나를 적고 그 이유를 밝힌다. "
+        "코드 전체를 대신 써 주지 않으며 확실하지 않은 부분은 추측이라고 적는다. "
+        "resolved_when 은 고치기 전에는 실패하고 고친 뒤에는 통과해야 하는 입력과 기대 결과로 적는다.\n"
         "응답은 지정된 JSON Schema 에 맞는 JSON 객체만 출력한다.\n"
         f"커밋={commit}\n영역={area}\n"
         "\n## 1. 대상 파일\n"
@@ -2170,12 +2215,13 @@ def _validate_audit_model_output(parsed: Any) -> tuple[dict[str, Any] | None, st
     if not isinstance(findings, list):
         return None, "findings 는 배열이어야 한다."
     allowed = set(AUDIT_FINDING_FIELDS)
+    required = set(AUDIT_FINDING_REQUIRED_FIELDS)
     normalized: list[dict[str, Any]] = []
     for index, item in enumerate(findings):
         if not isinstance(item, dict):
             return None, f"findings[{index}] 가 객체가 아니다."
         keys = set(item.keys())
-        if not set(AUDIT_FINDING_FIELDS).issubset(keys) or not keys <= allowed:
+        if not required.issubset(keys) or not keys <= allowed:
             return None, f"findings[{index}] 필드가 형식과 다르다."
         if item["severity"] not in AUDIT_SEVERITIES:
             return None, f"findings[{index}].severity 가 올바르지 않다."
@@ -2189,7 +2235,13 @@ def _validate_audit_model_output(parsed: Any) -> tuple[dict[str, Any] | None, st
         for text_field in ("claim", "evidence", "reproduction"):
             if not isinstance(item[text_field], str):
                 return None, f"findings[{index}].{text_field} 이 문자열이 아니다."
-        normalized.append({name: item[name] for name in AUDIT_FINDING_FIELDS})
+        normalized_item = {name: item[name] for name in AUDIT_FINDING_REQUIRED_FIELDS}
+        for field in ("remedy", "resolved_when"):
+            if field in item and not isinstance(item[field], str):
+                return None, f"findings[{index}].{field} 이 문자열이 아니다."
+            raw = item.get(field, "")
+            normalized_item[field] = raw if raw.strip() else ""
+        normalized.append(normalized_item)
     return {
         "files_reviewed": list(parsed["files_reviewed"]),
         "not_reviewed": list(parsed["not_reviewed"]),
@@ -2503,6 +2555,11 @@ def _run_audit(args: argparse.Namespace) -> int:
                     f"- [{item['severity']}] {item['file']}:{item['line']} "
                     f"(위치 {location_text}, {item['confidence']}) {item['claim']}"
                 )
+            missing_remedy = [
+                str(number) for number, item in enumerate(findings, 1) if not item["remedy"].strip()
+            ]
+            if missing_remedy:
+                print("수정 방법 없음: " + ", ".join(missing_remedy))
             if watcher is not None:
                 watcher.end("완료", EXIT_OK)
             return EXIT_OK
@@ -2513,6 +2570,68 @@ def _run_audit(args: argparse.Namespace) -> int:
             return EXIT_ERROR
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
+
+
+def _remedies_output(verdict: dict[str, Any], single_line: bool) -> str:
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for kind, field in (("차단", "blocking"), ("권고", "advisory")):
+        value = verdict.get(field)
+        if isinstance(value, list):
+            entries.extend((kind, item) for item in value if isinstance(item, dict))
+    lines: list[str] = []
+    if not entries:
+        lines.append("지적 없음")
+    for number, (kind, item) in enumerate(entries, 1):
+        remedy = item.get("remedy")
+        resolved_when = item.get("resolved_when")
+        remedy_text = remedy if isinstance(remedy, str) and remedy.strip() else "수정 방법 없음"
+        resolved_text = (
+            resolved_when
+            if isinstance(resolved_when, str) and resolved_when.strip()
+            else "해소 조건 없음"
+        )
+        lines.extend(
+            [
+                f"[지적 {number}] {kind}",
+                f"위치: {item.get('file')}:{item.get('line')}",
+                f"문제: {item.get('claim')}",
+                f"근거: {item.get('evidence')}",
+                f"수정 방법: {remedy_text}",
+                f"해소 조건: {resolved_text}",
+            ]
+        )
+    output = "\n".join(lines)
+    if single_line:
+        output = output.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return output
+
+
+def _run_remedies(args: argparse.Namespace) -> int:
+    repo = args.repo.resolve()
+    main_repo = main_repo_root(repo)
+    commit = (args.commit or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        print("입력 오류: --commit 은 40자리 커밋 해시여야 한다.")
+        return EXIT_ERROR
+    verdict_path = main_repo / astra_gate_check.ASTRA_VERDICT_DIR / f"{commit}.json"
+    if not verdict_path.is_file():
+        print(f"입력 오류: 판정 파일이 없다: {verdict_path}")
+        return EXIT_ERROR
+    try:
+        verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"입력 오류: 판정 파일을 읽지 못했다: {exc}")
+        return EXIT_ERROR
+    valid, reason = astra_gate_check.validate_verdict_shape(verdict)
+    if not valid:
+        print(f"입력 오류: 판정 파일 형식이 잘못됐다: {reason}")
+        return EXIT_ERROR
+    verified, reason = astra_gate_check.verify_verdict_signature(main_repo, verdict)
+    if not verified:
+        print(f"입력 오류: 판정 파일 서명을 확인하지 못했다: {reason}")
+        return EXIT_ERROR
+    print(_remedies_output(verdict, bool(args.single_line)))
+    return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2563,12 +2682,20 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--commit", default="HEAD")
     audit.add_argument("--effort", choices=("low", "medium", "high"), default=None)
     audit.set_defaults(handler=_run_audit)
+
+    remedies = subparsers.add_parser(
+        "remedies", help="저장된 판정의 지적과 수정 방법을 원문 그대로 출력"
+    )
+    remedies.add_argument("--commit", required=True)
+    remedies.add_argument("--repo", type=Path, default=_REPO_ROOT)
+    remedies.add_argument("--single-line", action="store_true")
+    remedies.set_defaults(handler=_run_remedies)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.timeout_seconds <= 0:
+    if hasattr(args, "timeout_seconds") and args.timeout_seconds <= 0:
         print("--timeout-seconds 는 양수여야 한다.")
         return EXIT_ERROR
     return int(args.handler(args))
