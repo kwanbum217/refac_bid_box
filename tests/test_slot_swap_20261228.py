@@ -917,6 +917,8 @@ def test_record_missing_and_corrupt_distinguished(tmp_path):
         lambda r: r.update({"usage_blocked": not r["usage_blocked"]}),
         lambda r: r.update({"updated_at": ""}),
         lambda r: r.update({"previous_generation": "../A"}),
+        lambda r: r.update({"previous_generation": 123}),
+        lambda r: r.update({"rolled_back_checksums": 5}),
         lambda r: r.update({"previous_checksum": "xyz"}),
         lambda r: r.update({"candidate_generation": "B/../C"}),
         lambda r: r.update({"candidate_generation": r["previous_generation"]}),
@@ -953,6 +955,7 @@ def test_record_field_validation_rejects_tampering(tmp_path, mutator):
         lambda e, r: e.update({"stage": "idle"}),
         lambda e, r: e.update({"candidate_checksum": "0" * 64}),
         lambda e, r: e.update({"attempt": 99}),
+        lambda e, r: e.update({"seq": 1, "stage": "published"}),
     ],
 )
 def test_pending_event_validation_rejects_tampering(tmp_path, mutator):
@@ -1202,6 +1205,7 @@ def _resume_with_probe(
 
     def load(slot: Path, model_name: str) -> str:
         del model_name
+        probe.point("load")
         current = active_generation_id(slot)
         if fail_load and current == "B":
             raise RuntimeError("load failed")
@@ -1209,6 +1213,11 @@ def _resume_with_probe(
 
     def audit(event: dict[str, Any]) -> None:
         recorder(event)
+        probe.point("audit")
+
+    def clock() -> str:
+        probe.point("clock")
+        return TS
 
     return slot_swap.resume_swap(
         env.slot,
@@ -1216,7 +1225,7 @@ def _resume_with_probe(
         required_files=REQUIRED,
         load_check=load,
         record_audit=audit,
-        clock=lambda: TS,
+        clock=clock,
     )
 
 
@@ -1330,13 +1339,22 @@ def test_crash_at_every_interruption_point_rollback_scenario(tmp_path, monkeypat
         _assert_terminal_consistent(env, rec, {"aborted", "rolled_back", "idle"})
 
 
-def _rollback_with_probe(env: SimpleNamespace, recorder: Recorder, probe: Probe) -> dict[str, Any]:
+def _rollback_with_probe(
+    env: SimpleNamespace,
+    recorder: Recorder,
+    probe: Probe,
+    *,
+    fail_load_previous: bool = False,
+) -> dict[str, Any]:
     slot_swap = _ss()
 
     def load(slot: Path, model_name: str) -> str:
         del model_name
         probe.point("load")
-        return active_generation_id(slot)
+        current = active_generation_id(slot)
+        if fail_load_previous and current == "A":
+            raise RuntimeError("load failed")
+        return current
 
     def audit(event: dict[str, Any]) -> None:
         recorder(event)
@@ -2225,3 +2243,448 @@ def test_serving_usability_rejects_corrupted_live_local_with_healthy_live(tmp_pa
         "reason": "pointer_mismatch",
         "generation": "B",
     }
+
+
+# ---------------------------------------------------------------- 20261229 재작업 검증
+
+
+def _pointer_load_switching_to(pointer_name: str, value: str) -> Any:
+    def load(slot: Path, model_name: str) -> str:
+        del model_name
+        current = active_generation_id(slot)
+        (slot / pointer_name).write_text(f"{value}\n", encoding="utf-8")
+        return current
+
+    return load
+
+
+@pytest.mark.parametrize(
+    ("layout", "pointer_name"),
+    [("live_only", "LIVE"), ("local_only", "LIVE.local")],
+)
+def test_pointer_change_during_promotion_load_stops(tmp_path, layout, pointer_name):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, layout)
+    rec = Recorder()
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _swap(env, rec, load=_pointer_load_switching_to(pointer_name, "A"))
+    record = _record(env)
+    assert record["stage"] == "published"
+    assert active_generation_id(env.slot) == "A"
+    assert slot_swap._written_pointer_name(env.slot) == "A"
+    assert rec.stages() == ["intent"]
+
+
+@pytest.mark.parametrize(
+    ("layout", "pointer_name"),
+    [("live_only", "LIVE"), ("local_only", "LIVE.local")],
+)
+def test_pointer_change_during_rollback_load_stops(tmp_path, layout, pointer_name):
+    slot_swap = _ss()
+    env = _setup_pointer_layout(tmp_path, layout)
+    assert _swap(env, Recorder())["stage"] == "promoted"
+    rec = Recorder()
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _rollback(env, rec, load=_pointer_load_switching_to(pointer_name, "B"))
+    record = _record(env)
+    assert record["stage"] == "rolling_back"
+    assert active_generation_id(env.slot) == "B"
+    assert rec.stages() == []
+
+
+@pytest.mark.parametrize(
+    ("layout", "pointer_name"),
+    [("live_only", "LIVE"), ("local_only", "LIVE.local")],
+)
+def test_pointer_change_during_resume_load_stops(tmp_path, monkeypatch, layout, pointer_name):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    env = _setup_pointer_layout(tmp_path, layout)
+    rec = Recorder()
+    probe.begin(crash_label="load")
+    with pytest.raises(_Crash):
+        _swap_with_probe(env, rec, probe)
+    probe.active = False
+    assert _record(env)["stage"] == "published"
+    before_events = len(rec.events)
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _resume(env, rec, load=_pointer_load_switching_to(pointer_name, "B"))
+    record = _record(env)
+    assert record["stage"] == "rolling_back"
+    assert active_generation_id(env.slot) == "B"
+    assert len(rec.events) == before_events
+
+
+def _tamper_payload(env: SimpleNamespace, mode: str) -> str | None:
+    if mode == "missing":
+        return None
+    if mode == "invalid_json":
+        return "{not-json"
+    base = _record(env)
+    other = json.loads(json.dumps(base))
+    other["updated_at"] = "2020-01-01T00:00:00+00:00"
+    _reseal(other)
+    return json.dumps(other, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def _record_tamper_scenario(kind: str, root: Path) -> tuple[SimpleNamespace, Any]:
+    slot_swap = _ss()
+    env = _setup(root)
+    if kind == "swap_success":
+        rec = Recorder()
+        return env, lambda: _swap(env, rec)
+    if kind == "swap_rollback":
+        rec = Recorder()
+        return env, lambda: _swap(env, rec, load=lambda slot, name: "A")
+    if kind == "audit_abort":
+        rec = Recorder(fail_on_call=2)
+        return env, lambda: _swap(env, rec)
+    if kind == "rollback_success":
+        _swap(env, Recorder())
+        rec = Recorder()
+        return env, lambda: _rollback(env, rec)
+    if kind == "rollback_failure":
+        _swap(env, Recorder())
+        rec = Recorder()
+        (env.slot / "generations" / "A").rename(env.slot / "A.backup")
+        return env, lambda: _rollback(env, rec)
+    _swap(env, Recorder())
+
+    def failing_load(slot: Path, name: str) -> str:
+        del slot, name
+        raise RuntimeError("load failed")
+
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env, Recorder(), load=failing_load)
+    assert _record(env)["stage"] == "rollback_failed"
+    rec = Recorder()
+    return env, lambda: _resume(env, rec)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "swap_success",
+        "swap_rollback",
+        "audit_abort",
+        "rollback_success",
+        "rollback_failure",
+        "resume_rollback_failed",
+    ],
+)
+def test_record_write_guard_detects_tampering_before_every_write(tmp_path, kind):
+    slot_swap = _ss()
+    original = slot_swap._write_record
+    counts = {"n": 0}
+
+    def counting(slot_path: Path, record: dict[str, Any]) -> None:
+        counts["n"] += 1
+        original(slot_path, record)
+
+    _, baseline_run = _record_tamper_scenario(kind, tmp_path / "baseline")
+    slot_swap._write_record = counting
+    try:
+        with suppress(Exception):
+            baseline_run()
+    finally:
+        slot_swap._write_record = original
+    total = counts["n"]
+    assert total >= 3
+    expected = {
+        "missing": slot_swap.RecordMissingError,
+        "invalid_json": slot_swap.SwapRecordError,
+        "other": slot_swap.SwapRecordError,
+    }
+    for mode in ("missing", "invalid_json", "other"):
+        for index in range(1, total + 1):
+            env, run = _record_tamper_scenario(kind, tmp_path / f"{kind}-{mode}-{index}")
+            payload = _tamper_payload(env, mode)
+            calls = {"n": 0}
+
+            def tampered(
+                slot_path: Path,
+                record: dict[str, Any],
+                _index: int = index,
+                _payload: str | None = payload,
+                _calls: dict[str, int] = calls,
+            ) -> None:
+                _calls["n"] += 1
+                if _calls["n"] == _index:
+                    path = Path(slot_path) / RECORD_NAME
+                    if _payload is None:
+                        path.unlink()
+                    else:
+                        path.write_text(_payload, encoding="utf-8")
+                original(slot_path, record)
+
+            slot_swap._write_record = tampered
+            try:
+                with pytest.raises(expected[mode]):
+                    run()
+            finally:
+                slot_swap._write_record = original
+            path = env.slot / RECORD_NAME
+            if payload is None:
+                assert not path.exists()
+            else:
+                assert path.read_text(encoding="utf-8") == payload
+
+
+def _patch_generation_permission_error(
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    gen_dir: Path,
+    *,
+    armed: Any = None,
+) -> None:
+    targets = {
+        "stat": gen_dir / MANIFEST_FILENAME,
+        "iterdir": gen_dir,
+        "open": gen_dir / "model.bin",
+        "read": gen_dir / MANIFEST_FILENAME,
+    }
+    target = targets[op]
+    target_paths = {Path(str(target)), target.resolve()}
+
+    def hit(path: Path) -> bool:
+        if armed is not None and not armed():
+            return False
+        return Path(str(path)) in target_paths or path in target_paths
+
+    if op == "stat":
+        original_stat = Path.stat
+
+        def patched_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if hit(self):
+                raise PermissionError(str(self))
+            return original_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", patched_stat)
+        return
+    if op == "iterdir":
+        original_iterdir = Path.iterdir
+
+        def patched_iterdir(self: Path) -> Any:
+            if hit(self):
+                raise PermissionError(str(self))
+            return original_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", patched_iterdir)
+        return
+    if op == "open":
+        original_open = Path.open
+
+        def patched_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if hit(self):
+                raise PermissionError(str(self))
+            return original_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", patched_open)
+        return
+    original_read_text = Path.read_text
+
+    def patched_read_text(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if hit(self):
+            raise PermissionError(str(self))
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", patched_read_text)
+
+
+@pytest.mark.parametrize("op", ["stat", "iterdir", "open", "read"])
+@pytest.mark.parametrize("gen", ["A", "B"])
+def test_verify_generation_converts_permission_error(tmp_path, monkeypatch, op, gen):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _patch_generation_permission_error(monkeypatch, op, env.dirs[gen])
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, gen, REQUIRED)
+
+
+@pytest.mark.parametrize("op", ["stat", "iterdir", "open", "read"])
+def test_candidate_permission_error_after_publish_rolls_back(tmp_path, monkeypatch, op):
+    env = _setup(tmp_path)
+    armed = {"value": False}
+
+    def load(slot: Path, name: str) -> str:
+        del name
+        current = active_generation_id(slot)
+        if current == "B":
+            armed["value"] = True
+        return current
+
+    _patch_generation_permission_error(monkeypatch, op, env.dirs["B"], armed=lambda: armed["value"])
+    result = _swap(env, Recorder(), load=load)
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+
+
+@pytest.mark.parametrize("op", ["stat", "iterdir", "open", "read"])
+def test_previous_permission_error_during_rollback_fails(tmp_path, monkeypatch, op):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    assert _swap(env, Recorder())["stage"] == "promoted"
+    _patch_generation_permission_error(monkeypatch, op, env.dirs["A"])
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env, Recorder())
+    record = _record(env)
+    assert record["stage"] == "rollback_failed"
+    assert active_generation_id(env.slot) == "B"
+
+
+@pytest.mark.parametrize(
+    ("stage", "seq"),
+    [
+        ("intent", 2),
+        ("published", 1),
+        ("promoted", 2),
+        ("aborted", 1),
+        ("rolling_back", 1),
+        ("rolled_back", 2),
+        ("rollback_failed", 2),
+    ],
+)
+def test_record_rejects_impossible_stage_seq_combos(tmp_path, stage, seq):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _swap(env, Recorder())
+    record = _record(env)
+    record["stage"] = stage
+    record["audit_seq"] = seq
+    record["audit_pending"] = []
+    record["usage_blocked"] = stage in slot_swap.BLOCKING_STAGES
+    _reseal(record)
+    _write_raw_record(env, record)
+    with pytest.raises(slot_swap.SwapRecordError):
+        _record(env)
+
+
+@pytest.mark.parametrize(
+    ("stage", "seq"),
+    [
+        ("intent", 1),
+        ("published", 2),
+        ("promoted", 3),
+        ("aborted", 2),
+        ("rolling_back", 2),
+        ("rolled_back", 3),
+        ("rollback_failed", 3),
+    ],
+)
+def test_record_accepts_minimal_stage_seq_combos(tmp_path, stage, seq):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _swap(env, Recorder())
+    base = _record(env)
+    record = json.loads(json.dumps(base))
+    record["stage"] = stage
+    record["audit_seq"] = seq
+    record["audit_pending"] = []
+    record["usage_blocked"] = stage in slot_swap.BLOCKING_STAGES
+    _reseal(record)
+    _write_raw_record(env, record)
+    assert _record(env)["stage"] == stage
+
+
+def test_pending_first_event_rejects_impossible_stage_seq(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    _prepare_published(env)
+    record = _record(env)
+    template = record["audit_pending"][0]
+    slot_id = record["slot_id"]
+    attempt = record["attempt"]
+    first = dict(template)
+    first.update(
+        {
+            "stage": "intent",
+            "seq": 2,
+            "audit_key": f"slot-swap:{slot_id}:{attempt}:2",
+        }
+    )
+    second = dict(template)
+    second.update(
+        {
+            "stage": "published",
+            "seq": 3,
+            "audit_key": f"slot-swap:{slot_id}:{attempt}:3",
+        }
+    )
+    record["audit_pending"] = [first, second]
+    record["stage"] = "published"
+    record["audit_seq"] = 3
+    record["usage_blocked"] = False
+    _reseal(record)
+    _write_raw_record(env, record)
+    with pytest.raises(slot_swap.SwapRecordError):
+        _record(env)
+
+
+def test_initialize_requires_written_pointer_matches_resolved(tmp_path):
+    slot_swap = _ss()
+    slot = tmp_path / "slot"
+    slot.mkdir(parents=True)
+    _make_generation(slot, "A")
+    (slot / "LIVE.local").write_text("Ghost\n", encoding="utf-8")
+    (slot / "LIVE").write_text("A\n", encoding="utf-8")
+    assert active_generation_id(slot) == "A"
+    assert slot_swap._written_pointer_name(slot) == "Ghost"
+    with pytest.raises(slot_swap.SlotSwapError):
+        slot_swap.initialize_slot(slot, required_files=REQUIRED, clock=lambda: TS)
+    assert not (slot / RECORD_NAME).exists()
+
+
+def test_pointer_write_failure_rolls_back_without_history(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    installed_publish = slot_swap.publish_live
+
+    def failing_publish(slot: Path, generation: str) -> None:
+        installed_publish(slot, generation)
+        if generation == "B":
+            raise OSError("pointer write failed")
+
+    monkeypatch.setattr(slot_swap, "publish_live", failing_publish)
+    result = _swap(env, Recorder())
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] not in record["rolled_back_checksums"]
+
+
+def test_crash_at_every_interruption_point_rollback_failure_recording_scenario(
+    tmp_path, monkeypatch
+):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    baseline_rec = Recorder()
+    _swap(baseline, baseline_rec)
+    probe.begin()
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback_with_probe(baseline, baseline_rec, probe, fail_load_previous=True)
+    total = probe.count
+    probe.active = False
+    assert total > 10
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder()
+        _swap(env, rec)
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _rollback_with_probe(env, rec, probe, fail_load_previous=True)
+        probe.active = False
+        result = _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        assert result["stage"] in {"promoted", "rolled_back"}
+        assert active_generation_id(env.slot) in {"A", "B"}
+        _assert_terminal_consistent(env, rec, {"promoted", "rolled_back"})

@@ -94,6 +94,9 @@ class RollbackFailedError(SlotSwapError): ...
 class AuditRecordingError(SlotSwapError): ...
 
 
+class _PointerWriteError(UnexpectedPointerError): ...
+
+
 def _default_clock() -> str:
     return utcnow().isoformat()
 
@@ -153,6 +156,24 @@ def _is_generation_name(value: object) -> bool:
     return isinstance(value, str) and GEN_NAME_RE.fullmatch(value) is not None
 
 
+STAGE_MIN_SEQ = {
+    STAGE_INTENT: 1,
+    STAGE_PUBLISHED: 2,
+    STAGE_PROMOTED: 3,
+    STAGE_ABORTED: 2,
+    STAGE_ROLLING_BACK: 2,
+    STAGE_ROLLED_BACK: 3,
+    STAGE_ROLLBACK_FAILED: 3,
+}
+
+
+def _stage_seq_allowed(stage: str, seq: int) -> bool:
+    if stage == STAGE_INTENT:
+        return seq == 1
+    minimum = STAGE_MIN_SEQ.get(stage)
+    return minimum is not None and seq >= minimum
+
+
 def _canonical_hash(payload: dict[str, Any]) -> str:
     text = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
@@ -173,6 +194,8 @@ def _validate_event(event: object, record: dict[str, Any]) -> None:
     stage = event["stage"]
     if not isinstance(stage, str) or stage not in STAGES or stage == STAGE_IDLE:
         raise SwapRecordError("감사 사건의 단계가 올바르지 않습니다")
+    if not _stage_seq_allowed(stage, seq):
+        raise SwapRecordError("감사 사건의 단계와 순번이 맞지 않습니다")
     if not all(isinstance(event[k], str) and event[k].strip() for k in ("model_name", "timestamp")):
         raise SwapRecordError("감사 사건의 문자열 칸이 올바르지 않습니다")
     if any(event[key] != record[key] for key in EVENT_COPY):
@@ -189,21 +212,33 @@ def _validate_record(data: object) -> dict[str, Any]:
     cand_g, cand_c, ev = r["candidate_generation"], r["candidate_checksum"], r["evidence_hash"]
     hist, pending = r["rolled_back_checksums"], r["audit_pending"]
     ints_ok = type(att) is int and type(seq) is int and att >= 0 and seq >= 0
-    hist_ok = isinstance(hist, list) and all(_is_hex64(x) for x in hist)
-    hist_ok = hist_ok and len(set(map(str, hist))) == len(hist)
+    hist_ok = (
+        isinstance(hist, list)
+        and all(_is_hex64(x) for x in hist)
+        and len(set(map(str, hist))) == len(hist)
+    )
     empty_cand = pending == [] and cand_g == "" and cand_c == "" and ev == "" and hist == []
     idle_ok = stage != STAGE_IDLE or (att == 0 and seq == 0 and empty_cand)
-    cand_ok = _is_generation_name(cand_g) and cand_g.casefold() != prev_g.casefold()
+    prev_ok = _is_generation_name(prev_g)
+    cand_ok = prev_ok and _is_generation_name(cand_g) and cand_g.casefold() != prev_g.casefold()
     active_ok = stage == STAGE_IDLE or (ints_ok and att > 0 and seq > 0 and cand_ok)
     active_ok = active_ok and (stage == STAGE_IDLE or (_is_hex64(cand_c) and _is_hex64(ev)))
+    seq_ok = (
+        isinstance(stage, str)
+        and ints_ok
+        and (
+            (stage == STAGE_IDLE and seq == 0)
+            or (stage != STAGE_IDLE and _stage_seq_allowed(stage, seq))
+        )
+    )
     ub = r["usage_blocked"]
     blocked_ok = (
         isinstance(ub, bool) and isinstance(stage, str) and ub == (stage in BLOCKING_STAGES)
     )
-    base_ok = isinstance(stage, str) and stage in STAGES and ints_ok
+    base_ok = isinstance(stage, str) and stage in STAGES and ints_ok and seq_ok
     slot_ok = isinstance(r["slot_id"], str) and SLOT_ID_RE.fullmatch(r["slot_id"]) is not None
     base_ok = base_ok and slot_ok
-    base_ok = base_ok and _is_generation_name(prev_g)
+    base_ok = base_ok and prev_ok
     base_ok = base_ok and _is_hex64(prev_c) and hist_ok and isinstance(pending, list)
     base_ok = base_ok and idle_ok and active_ok and blocked_ok
     base_ok = base_ok and isinstance(r["updated_at"], str) and bool(r["updated_at"].strip())
@@ -272,6 +307,11 @@ def _read_record(slot_path: Path) -> dict[str, Any]:
 
 
 def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
+    prior_hash = record["record_hash"]
+    if prior_hash:
+        current = _read_record(slot_path)
+        if current["record_hash"] != prior_hash:
+            raise SwapRecordError("교체 기록이 디스크 내용과 달라 덮어쓰지 않습니다")
     sealed = dict(record)
     sealed["record_hash"] = _canonical_hash({k: v for k, v in sealed.items() if k != "record_hash"})
     _validate_record(sealed)
@@ -311,13 +351,20 @@ def verify_generation(
     required = _require_files(required_files)
     if not _is_generation_name(generation_id):
         raise GenerationVerificationError(f"세대 ID 오류: {generation_id!r}")
-    gen_root = Path(slot) / GENERATIONS_DIRNAME
     try:
-        if generation_id not in {entry.name for entry in gen_root.iterdir()}:
-            raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}")
+        return _verify_generation(Path(slot), generation_id, required)
+    except GenerationVerificationError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise GenerationVerificationError(f"세대 확인 실패: {generation_id}: {exc}") from exc
+
+
+def _verify_generation(slot: Path, generation_id: str, required: tuple[str, ...]) -> dict[str, Any]:
+    gen_root = slot / GENERATIONS_DIRNAME
+    if generation_id not in {entry.name for entry in gen_root.iterdir()}:
+        raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}")
+    try:
         gen_dir = resolve_artifact_path(gen_root, generation_id)
-    except OSError as exc:
-        raise GenerationVerificationError(f"세대 폴더 읽기 실패: {gen_root}: {exc}") from exc
     except ModelIntegrityError as exc:
         raise GenerationVerificationError(str(exc)) from exc
     if not gen_dir.is_dir():
@@ -328,6 +375,8 @@ def verify_generation(
         raise GenerationVerificationError(f"매니페스트 검증 실패: {exc}") from exc
     if manifest is None:
         raise GenerationVerificationError(f"매니페스트 없음: {generation_id}")
+    if not isinstance(manifest, dict):
+        raise GenerationVerificationError(f"매니페스트 형식 오류: {generation_id}")
     key = settings.MODEL_MANIFEST_SIGNING_KEY
     if not isinstance(key, str) or not key:
         raise GenerationVerificationError(f"매니페스트 서명 키 없음: {generation_id}")
@@ -339,15 +388,9 @@ def verify_generation(
     missing = [name for name in required if name not in files]
     if missing:
         raise GenerationVerificationError(f"매니페스트에 필수 파일 없음: {missing}")
-    try:
-        actual_files = sorted(path for path in gen_dir.rglob("*") if path.is_file())
-    except OSError as exc:
-        raise GenerationVerificationError(f"세대 폴더 읽기 실패: {gen_dir}: {exc}") from exc
-    actual_names = {
-        rel
-        for path in actual_files
-        if (rel := path.relative_to(gen_dir).as_posix()) != MANIFEST_FILENAME
-    }
+    entries = sorted(gen_dir.iterdir())
+    actual_files = [entry for entry in entries if entry.name != MANIFEST_FILENAME]
+    actual_names = {entry.name for entry in actual_files}
     if actual_names != set(files):
         raise GenerationVerificationError(
             f"세대 파일 집합 불일치: {sorted(set(files) - actual_names)} {sorted(actual_names - set(files))}"
@@ -399,10 +442,20 @@ def _load_matches(ctx: _Ctx, expected: str) -> bool:
 
 
 def _verified_load(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
-    return (
+    verified = (
         _generation_info(ctx, generation_id, checksum)
         and _load_matches(ctx, generation_id)
         and _generation_info(ctx, generation_id, checksum)
+    )
+    if not verified:
+        return False
+    with suppress(OSError, ValueError):
+        written = _written_pointer_name(ctx.slot)
+        resolved = active_generation_id(ctx.slot)
+        if written == generation_id and resolved == generation_id:
+            return True
+    raise UnexpectedPointerError(
+        f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id}"
     )
 
 
@@ -474,7 +527,10 @@ def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> Non
         raise UnexpectedPointerError(f"현재 포인터가 이 시도의 세대 밖입니다: {current!r}")
     if target not in allowed:
         raise UnexpectedPointerError(f"목표 세대가 이 시도의 세대 밖입니다: {target!r}")
-    publish_live(slot_path, target)
+    try:
+        publish_live(slot_path, target)
+    except Exception as exc:
+        raise _PointerWriteError(f"포인터 쓰기에 실패했습니다: {target}: {exc}") from exc
     written = _written_pointer_name(slot_path)
     resolved = active_generation_id(slot_path)
     if written != target or resolved != target:
@@ -547,6 +603,8 @@ def initialize_slot(
         generation = active_generation_id(slot_path)
         if not generation:
             raise SlotSwapError("현재 포인터가 가리키는 세대가 없습니다")
+        if _written_pointer_name(slot_path) != generation:
+            raise SlotSwapError("적힌 포인터와 해석 결과가 달라 기록을 만들지 않습니다")
         try:
             info = verify_generation(slot_path, generation, required)
         except GenerationVerificationError as exc:
@@ -605,6 +663,7 @@ def swap_generation(
             list(record["rolled_back_checksums"]),
             clock(),
         )
+        new_record["record_hash"] = record["record_hash"]
         _transition(ctx, new_record, STAGE_INTENT)
         try:
             _flush_audit(ctx, new_record)
@@ -613,8 +672,10 @@ def swap_generation(
             raise
         try:
             _change_pointer(slot_path, new_record, cand_id)
-        except Exception:
-            published = _written_pointer_name(slot_path) == cand_id
+        except Exception as exc:
+            published = _written_pointer_name(slot_path) == cand_id and not isinstance(
+                exc, _PointerWriteError
+            )
             return _rollback_result(ctx, new_record, add_history=published)
         _transition(ctx, new_record, STAGE_PUBLISHED)
         if not _verified_load(ctx, cand_id, candidate_checksum):
@@ -706,7 +767,10 @@ def serving_usability(
     del model_name
     required = _require_files(required_files)
     slot_path = Path(slot)
-    generation = active_generation_id(slot_path)
+    try:
+        generation = active_generation_id(slot_path)
+    except (OSError, ValueError):
+        generation = ""
     try:
         record = _read_record(slot_path)
     except RecordMissingError:
