@@ -3346,3 +3346,92 @@ def test_initialize_docstring_requires_manual_human_procedure():
     assert "사람" in doc
     assert "첫 설치" in doc
     assert "기록 유실" in doc
+
+
+def _run_pointer_matrix_lifecycle(env: SimpleNamespace) -> str:
+    slot_swap = _ss()
+    recorder = Recorder()
+    try:
+        initialized = slot_swap.initialize_slot(env.slot, required_files=REQUIRED, clock=lambda: TS)
+        assert initialized["stage"] == "idle"
+        usage = slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+        assert usage == {"usable": True, "reason": "", "generation": "A"}
+        swapped = _swap(env, recorder)
+        assert swapped["stage"] == "promoted"
+        usage = slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+        assert usage == {"usable": True, "reason": "", "generation": "B"}
+        resumed = _resume(env, recorder)
+        assert resumed["stage"] == "promoted"
+        rolled_back = _rollback(env, recorder)
+        assert rolled_back["stage"] == "rolled_back"
+        usage = slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+        assert usage == {"usable": True, "reason": "", "generation": "A"}
+        assert active_generation_id(env.slot) == "A"
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return "ok"
+
+
+@pytest.mark.parametrize(
+    ("git_managed", "pointer_layout", "path_mode"),
+    [
+        (git_managed, pointer_layout, path_mode)
+        for git_managed in (True, False)
+        for pointer_layout in ("live_only", "local_only", "both")
+        for path_mode in ("absolute", "relative", "parent_symlink")
+    ],
+)
+def test_pointer_layout_git_and_path_matrix_lifecycle(
+    tmp_path,
+    monkeypatch,
+    git_managed,
+    pointer_layout,
+    path_mode,
+):
+    slot_swap = _ss()
+    root = tmp_path.resolve()
+    real_slot = root / "real" / "slot"
+    real_slot.mkdir(parents=True)
+    if git_managed:
+        (real_slot / ".gitignore").write_text("LIVE.local\n", encoding="utf-8")
+    for gid in ("A", "B"):
+        _make_generation(real_slot, gid)
+    infos = {gid: slot_swap.verify_generation(real_slot, gid, REQUIRED) for gid in ("A", "B")}
+    if pointer_layout in ("live_only", "both"):
+        (real_slot / "LIVE").write_text("A\n", encoding="utf-8")
+    if pointer_layout in ("local_only", "both"):
+        (real_slot / "LIVE.local").write_text("A\n", encoding="utf-8")
+
+    if path_mode == "absolute":
+        slot_arg = real_slot
+    elif path_mode == "relative":
+        monkeypatch.chdir(root)
+        slot_arg = Path("real/slot")
+    else:
+        if os.name == "nt":
+            pytest.skip("symlink creation is not guaranteed on Windows")
+        alias = root / "alias"
+        alias.symlink_to(real_slot.parent, target_is_directory=True)
+        slot_arg = alias / "slot"
+
+    env = SimpleNamespace(slot=slot_arg, infos=infos, dirs={}, root=root)
+    if not git_managed and pointer_layout in ("local_only", "both"):
+        initialized = slot_swap.initialize_slot(slot_arg, required_files=REQUIRED, clock=lambda: TS)
+        assert initialized["stage"] == "idle"
+        assert slot_swap.serving_usability(slot_arg, required_files=REQUIRED) == {
+            "usable": True,
+            "reason": "",
+            "generation": "A",
+        }
+        with pytest.raises(slot_swap.UnexpectedPointerError):
+            _swap(env, Recorder())
+        assert _record(env)["stage"] == "idle"
+        assert slot_swap.serving_usability(slot_arg, required_files=REQUIRED) == {
+            "usable": True,
+            "reason": "",
+            "generation": "A",
+        }
+        return
+
+    outcome = _run_pointer_matrix_lifecycle(env)
+    assert outcome == "ok", outcome

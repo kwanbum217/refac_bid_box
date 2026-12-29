@@ -544,14 +544,16 @@ def _verify_generation(slot: Path, generation_id: str, required: tuple[str, ...]
         ) from exc
     if generation_id not in {entry.name for entry in root_entries}:
         raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}")
+    entry = gen_root / generation_id
     try:
         gen_dir = resolve_artifact_path(gen_root, generation_id)
+        expected_dir = entry.resolve()
     except (ModelIntegrityError, OSError, ValueError) as exc:
         raise GenerationVerificationError(str(exc)) from exc
-    if gen_dir != gen_root / generation_id:
+    if gen_dir != expected_dir:
         raise GenerationVerificationError(f"세대 폴더 경로가 다릅니다: {generation_id}")
     try:
-        gen_st = gen_dir.lstat()
+        gen_st = entry.lstat()
     except OSError as exc:
         raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}: {exc}") from exc
     if not stat.S_ISDIR(gen_st.st_mode):
@@ -785,7 +787,7 @@ def _check_pointer_write_path(slot_path: Path) -> None:
         if write_path != local:
             raise UnexpectedPointerError(f"LIVE.local 과 포인터 쓰기 경로가 다릅니다: {write_path}")
     elif os.path.lexists(live):
-        if write_path != live:
+        if write_path not in (live, local):
             raise UnexpectedPointerError(f"LIVE 와 포인터 쓰기 경로가 다릅니다: {write_path}")
     else:
         raise UnexpectedPointerError("포인터 파일이 없습니다")
