@@ -1,6 +1,6 @@
 """모델 슬롯 하나의 불변 세대 교체와 복구를 처리하는 공용 엔진입니다.
 
-감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서 빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다. 승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다. `promoted` 와 `rolled_back` 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다."""
+감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서 빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 AuditRecordingError 로 처리합니다. 승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다. `promoted` 와 `rolled_back` 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다."""
 
 # ruff: noqa: SIM905
 
@@ -779,17 +779,37 @@ def _pointer_snapshot(slot_path: Path) -> _PointerState:
     return _PointerState(written, resolved)
 
 
-def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
-    state = _pointer_snapshot(slot_path)
-    if state.written != generation_id:
-        raise UnexpectedPointerError(
-            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {state.written!r}, {state.resolved!r}"
-        )
-    if state.resolved == "":
+def _generation_metadata_unreadable(slot_path: Path, generation_id: str) -> bool:
+    metadata_path = slot_path / GENERATIONS_DIRNAME / generation_id / "metadata.json"
+    try:
+        metadata_path.stat()
+    except PermissionError:
+        return True
+    except OSError:
         return False
-    if state.resolved != generation_id:
+    return False
+
+
+def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
+    """적힌 포인터 변경과 예상 세대 메타데이터 접근 실패를 구분해 검증 결과를 돌려준다."""
+    written = _written_pointer_name(slot_path)
+    if written != generation_id:
         raise UnexpectedPointerError(
-            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {state.written!r}, {state.resolved!r}"
+            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {written!r}"
+        )
+    try:
+        resolved = active_generation_id(slot_path)
+    except OSError as exc:
+        if _generation_metadata_unreadable(slot_path, generation_id):
+            return False
+        raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
+    if resolved == "":
+        return False
+    if resolved != generation_id:
+        raise UnexpectedPointerError(
+            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {written!r}, {resolved!r}"
         )
     return True
 
@@ -886,7 +906,7 @@ def _recovery_transition(ctx: _Ctx, record: dict[str, Any], stage: str) -> None:
 
 
 def _flush_audit(ctx: _Ctx, record: dict[str, Any]) -> None:
-    """대기 감사 사건을 동기 수신자에게 보낸다. false 반환과 awaitable 반환은 AuditRecordingError 로 처리한다."""
+    """대기 감사 사건을 동기 수신자에게 보낸다. None 또는 정확히 True 만 성공으로 본다."""
     while record["audit_pending"]:
         event = dict(record["audit_pending"][0])
         try:
@@ -898,8 +918,8 @@ def _flush_audit(ctx: _Ctx, record: dict[str, Any]) -> None:
                 with suppress(Exception):
                     accepted.close()
             raise AuditRecordingError("감사 수신자는 비동기 함수가 아니라 동기 함수여야 합니다")
-        if accepted is False:
-            raise AuditRecordingError("감사 수신자가 실패를 반환했습니다")
+        if accepted is not None and accepted is not True:
+            raise AuditRecordingError("감사 수신자는 None 또는 True만 반환해야 합니다")
         record["audit_pending"].pop(0)
         _write_record(ctx.slot, record)
 
@@ -1064,7 +1084,7 @@ def swap_generation(
 ) -> dict[str, Any]:
     """검증된 후보 세대를 불변 세대 교체 절차로 공개하고 승격합니다.
 
-    감사 사건의 promoted 와 rolled_back 은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 감사 수신자의 예외와 False 반환은 실패로 다룹니다.
+    감사 사건의 promoted 와 rolled_back 은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 실패로 다룹니다.
     """
     required = _require_files(required_files)
     slot_path = _canonical_slot_path(slot)
@@ -1167,7 +1187,7 @@ def resume_swap(
 ) -> dict[str, Any]:
     """중단된 교체를 기록과 실제 포인터에 맞춰 재개합니다.
 
-    감사 재전송은 같은 audit_key 를 다시 보낼 수 있으며, 완료 사건은 그 시각의 확인 사실입니다.
+    감사 재전송은 같은 audit_key 를 다시 보낼 수 있으며, 완료 사건은 그 시각의 확인 사실입니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 AuditRecordingError 로 처리합니다.
     """
     required = _require_files(required_files)
     slot_path = _canonical_slot_path(slot)
@@ -1236,7 +1256,7 @@ def rollback_to_previous(
 ) -> dict[str, Any]:
     """현재 교체 시도를 직전 세대로 되돌립니다.
 
-    rolled_back 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 복구 실패와 감사 실패가 겹치면 RollbackFailedError 를 원인과 함께 냅니다.
+    rolled_back 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다. 복구 실패와 감사 실패가 겹치면 RollbackFailedError 를 원인과 함께 냅니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 AuditRecordingError 로 처리합니다.
     """
     required = _require_files(required_files)
     slot_path = _canonical_slot_path(slot)
