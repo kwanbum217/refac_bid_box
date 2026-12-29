@@ -1,8 +1,9 @@
 # 멀티에이전트 예산·원장 도구
 
 > **작성일**: 2026-12-28
+> **수정일**: 2026-12-29
 > **작성자**: Orca Worker (task_178cccc477fc)
-> **버전**: v1.1.0
+> **버전**: v1.2.0
 
 ---
 
@@ -21,7 +22,7 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | `scripts/orchestration/budget_check.py` | 호출 전 허용·경고·차단 판정 |
 | `scripts/orchestration/usage_log.py` | 원장에 기록 추가, 실제 결함 여부·차단 결함 검사 갱신 |
 | `scripts/orchestration/trial_summary.py` | 체험 요약 출력 |
-| `scripts/orchestration/astra_run.py` | 읽기 전용 Astra 단일 실행기 (`gate`, `design`, `audit`) |
+| `scripts/orchestration/astra_run.py` | 읽기 전용 Astra 단일 실행기 (`gate`, `design`, `audit`, `remedies`) |
 | `scripts/orchestration/astra_verdict.schema.json` | 게이트 응답 JSON Schema |
 | `scripts/orchestration/astra_design.schema.json` | 설계 판정 응답 JSON Schema |
 | `scripts/orchestration/astra_audit.schema.json` | 코드 감사 응답 JSON Schema |
@@ -46,7 +47,7 @@ Astra 호출 전에 허용, 경고, 차단을 판정하고, 호출 결과를 JSO
 | 리뷰 effort | high |
 | 리뷰 대상 3분야 | DB 스키마와 데이터 변환, ML 피처와 모델 교체, 인증과 보안 |
 | 리뷰 대기 상한 | 3 |
-| 재검토 | 기본 1, 사용자 승인 시 최대 5(첫 검토 포함 총 6회) |
+| 재검토 | 기본 1, 사용자 승인 시 최대 6(첫 검토 포함 총 7회) |
 | 설계 판정 effort | medium (특히 비싼 결정만 high) |
 | 설계 판정 분야 8가지 | DB 스키마와 저장 구조, ML 피처와 학습·서빙 구조, 공개 API 와 모듈 사이 계약, 인증과 권한 구조, 캐시·큐·검색·동시성 구조, 외부 서비스와 새 의존성 도입, 배포 구조, 판정 엔진 구조 |
 | 설계 판정 호출 조건 | 실제 선택지가 2개 이상이고 되돌리기 비싼 경우, 사용자가 직접 요청한 경우 |
@@ -252,6 +253,10 @@ uv run python scripts/orchestration/astra_run.py audit \
   [--context-paths docs/orchestration/README.md] \
   [--known path/to/known.md] [--note path/to/note.md] \
   [--commit <커밋 SHA>] [--effort high] [--watch]
+
+# 저장된 판정의 지적과 수정 방법을 빌더 지시에 옮길 원문 그대로 출력한다
+uv run python scripts/orchestration/astra_run.py remedies \
+  --commit <40자리 커밋 SHA> [--single-line]
 ```
 
 - `--repo`, `--roles`, `--sessions-root`, `--now`, `--codex-bin`, `--timeout-seconds` 는
@@ -269,6 +274,8 @@ uv run python scripts/orchestration/astra_run.py audit \
   시각과 함께 stderr 로 실시간 출력합니다. 각 줄은 길이를 제한하고 명령의 출력 본문과 제어
   문자(ANSI 이스케이프 포함)는 표시하지 않으며, 화면 쓰기가 실패해도 실행과 판정은 계속합니다.
   stdout 요약 출력, 판정 파일, 원장, 종료 코드, codex 인자, 예산 검사와 잠금은 그대로입니다.
+- `remedies` 는 저장소의 판정 파일만 읽으며 codex, 예산 검사, 시트 잠금, 원장 기록, 재검토 횟수에 관여하지 않습니다. 지적마다 번호, 차단 또는 권고, 위치, 문제, 근거, 수정 방법, 해소 조건을 붙여 원문 그대로 출력합니다. 새 칸이 없는 옛 판정은 수정 방법이 없으면 `수정 방법 없음` 으로 적고, `--single-line` 은 값 안의 줄바꿈만 공백으로 바꿉니다. 판정 파일이 없거나 형식·서명이 틀리면 종료 코드 2 입니다.
+- 빌더 재작업 지시에는 `remedies` 출력을 요약하거나 고쳐 쓰지 않고 원문 그대로 넣으며, 코디네이터의 보충 설명은 `remedies` 원문과 구분해 따로 적습니다.
 - Orca 창에서 진행 상황을 보려면 터미널을 따로 열고 `--watch` 를 붙입니다.
 
 ```bash
@@ -308,6 +315,13 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   시간 초과·비정상 종료면 `undetermined` 로 남기며 `approved` 가 될 수 없습니다.
 - 위치(file:line)나 재현 증거가 없는 차단 지적은 권고로 내리고 claim 앞에 `추측:` 을
   붙입니다. 모델 verdict 와 지적 목록이 모순되면 통과로 남기지 않습니다.
+- 지적마다 `remedy` 와 `resolved_when` 을 함께 요구합니다. `remedy` 는 고칠 파일과 함수,
+  바꿀 조건과 순서, 함께 고칠 호출자, 쓰지 말아야 할 방법을 적고, 여러 방법이면 추천하는
+  하나와 이유를 밝히며, 코드 전체를 대신 써 주지 않고 확실하지 않으면 추측이라고 적습니다.
+  `resolved_when` 은 고치기 전에는 실패하고 고친 뒤에는 통과해야 하는 입력과 기대 결과입니다.
+  응답에 두 칸이 없거나 비어 있어도 지적을 버리거나 차단을 권고로 내리거나 형식 오류로
+  만들지 않고 빈 문자열로 저장합니다. 수정 방법이 빈 지적의 번호를 화면에 알리고, 차단이나
+  권고가 있으면 마지막 출력 줄에 `remedies` 명령을 쓰는 방법을 알립니다.
 
 ### 6.4 판정 파일과 서명
 
@@ -321,14 +335,18 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   바이트로 만들고, `scripts/orca_run_verification.py` 의 `_signing_key(주 저장소,
   create=True)` 키로 `hmac.new(key, payload, hashlib.sha256).hexdigest()` 를 계산하며
   비교는 `hmac.compare_digest` 를 씁니다. 읽는 쪽은 `create=False` 이고 키가 없으면
-  통과시키지 않습니다. `_record_signature` 는 쓰지 않습니다.
+  통과시키지 않습니다. `_record_signature` 는 쓰지 않습니다. `remedy`, `resolved_when`
+  같은 지적 안의 새 칸도 서명 대상이며, 읽는 쪽은 새 칸이 있는 판정과 없는 옛 판정을
+  모두 유효하게 봅니다.
 - 같은 커밋에 `blocked` 판정이 있으면 다시 돌리지 않습니다(22). 한 `task_id` 의 재검토는
-  기본 1회, 2~5회째는 매번 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
+  기본 1회, 2~6회째는 매번 `--user-approved-rereview <사유>` 가 있어야 하며 그 이상은
   거부합니다(23). `undetermined` 는 재검토 횟수에 세지 않되 원장에는 남깁니다.
 - 검토, 설계 판정, 점검의 입력 맨 앞에는 코디네이터와 공유하는
   [`shared_context.md`](shared_context.md)(사용자 결정, 금지 사항, 함정)를 넣습니다. 검토 대상 브랜치가
   기준을 바꾸지 못하도록 `main` 의 내용만 읽고, 파일이 없으면 그 사실을 출력하고 진행합니다.
-- 재검토 입력에는 같은 `task_id` 의 이전 판정 차단 지적을 더합니다. 이전 판정 파일은
+- 재검토 입력에는 같은 `task_id` 의 이전 판정 차단 지적을 더합니다. 이전 차단 지적에는
+  문제, 근거, `resolved_when` 만 넣고 `remedy` 는 넣지 않으며, 제안된 수정 방법을 따랐는지보다
+  문제가 실제로 사라졌는지로 해소를 판단하라고 지시합니다. 이전 판정 파일은
   지우지 않으며 같은 커밋을 승인 재검토로 다시 쓸 때만 `<commit>.attemptN.json` 으로
   보존합니다.
 
@@ -374,8 +392,10 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   `.env` 계열·심볼릭 링크이면 codex 를 실행하지 않고 입력 오류 2 로 끝납니다.
 - 응답은 `scripts/orchestration/astra_audit.schema.json` 으로 검사합니다. `files_reviewed`,
   `not_reviewed`, `findings` 가 필수이며 지적마다 `severity`(critical/major/minor), `file`,
-  `line`, `claim`, `evidence`, `reproduction`, `confidence`(confirmed_by_code/suspected) 를
-  둡니다. 응답이 없거나 비어 있거나 JSON·Schema 형식이 틀리면 결과 파일을 쓰지 않고
+  `line`, `claim`, `evidence`, `reproduction`, `confidence`(confirmed_by_code/suspected),
+  `remedy`, `resolved_when` 을 둡니다. 지적의 `remedy` 와 `resolved_when` 은 게이트와 같은
+  기준으로 요구하며, 응답에 없거나 비어 있어도 지적을 버리거나 형식 오류로 만들지 않고
+  빈 문자열로 저장하고 화면에 수정 방법이 없는 지적의 번호를 알립니다. 응답이 없거나 비어 있거나 JSON·Schema 형식이 틀리면 결과 파일을 쓰지 않고
   `<결과 경로>.rejected.md` 에 받은 원문과 이유를 남긴 뒤 종료 코드 2 로 끝냅니다.
   `location_valid` 는 실행기가 계산해 결과 파일에만 넣고 모델 응답 스키마와 허용 필드에는
   두지 않으므로, 모델 응답에 있으면 형식 오류로 거부합니다. 요청문은 이름 짓기·취향·
@@ -392,3 +412,12 @@ orca terminal create --title "Astra" --command "uv run python scripts/orchestrat
   `astra_gate_check.py` 와 게이트 재검토 횟수 계산에 영향을 주지 않습니다. 원장에는
   `role=audit`, `task_id=<영역>`, `finding_count`, `files_reviewed`, `not_reviewed` 를 남기고
   `verdict` 는 비웁니다. `trial_summary.py` 는 `audit` 호출을 판정별 건수와 따로 셉니다.
+
+---
+
+## 변경 이력
+
+| 버전 | 날짜 | 변경 |
+| --- | --- | --- |
+| v1.2.0 | 2026-12-29 | 지적의 `remedy`·`resolved_when` 필드, `remedies` 명령, 빌더 재작업 지시 전달 규칙 추가 |
+| v1.1.0 | 2026-12-28 | 설계 판정·영역 감사·게이트 14·재검토 규칙 문서화 |

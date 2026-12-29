@@ -70,7 +70,7 @@ astra:
     wait_cap: 3
     rereview:
       default: 1
-      max: 5
+      max: 6
       max_requires_user_approval: true
   design_decision:
     effort: medium

@@ -240,6 +240,8 @@ def _finding(**overrides: object) -> dict[str, object]:
         "evidence": "src/app.py:2",
         "reproduction": "value() 호출",
         "confidence": "confirmed_by_code",
+        "remedy": "src/app.py 의 value() 를 고치고 호출자를 함께 고친다",
+        "resolved_when": "value() 가 기대값을 반환하면 통과한다",
     }
     finding.update(overrides)
     return finding
