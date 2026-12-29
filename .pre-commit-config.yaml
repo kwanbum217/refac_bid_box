@@ -133,6 +133,32 @@ repos:
         stages: [prepare-commit-msg]
 
   # ==========================================
+  # 확정 정답 라벨(data/gold) 변경 차단 (로컬 훅)
+  # data/gold 는 .gitignore 대상이라 staged 파일 목록에 잡히지 않습니다.
+  # 최상위 exclude 와 무관하게 매 커밋 돌도록 hook 자체 exclude 와 always_run 을 둡니다.
+  # 병합 커밋은 pre-commit 단계를 거치지 않으므로 prepare-commit-msg 에서도 돌립니다.
+  # ==========================================
+  - repo: local
+    hooks:
+      - id: gold-labels-guard
+        name: Gold Labels Guard (commit)
+        entry: python3 scripts/check_gold_labels.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        exclude: '^$'
+        stages: [pre-commit]
+
+      - id: gold-labels-guard-merge
+        name: Gold Labels Guard (merge commit)
+        entry: python3 scripts/check_gold_labels.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        exclude: '^$'
+        stages: [prepare-commit-msg]
+
+  # ==========================================
   # 커밋 메시지 규약 검증 게이트 (로컬 훅)
   # ==========================================
   - repo: local
