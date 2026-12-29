@@ -3435,3 +3435,304 @@ def test_pointer_layout_git_and_path_matrix_lifecycle(
 
     outcome = _run_pointer_matrix_lifecycle(env)
     assert outcome == "ok", outcome
+
+
+# ---------------------------------------------------------------- DR-20261228-02 보강
+
+
+@pytest.mark.parametrize("when", ["before_load", "after_load", "before_promotion"])
+def test_load_checks_require_candidate_pointer_resolution(tmp_path, monkeypatch, when):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    original_active = slot_swap.active_generation_id
+    original_publish = slot_swap.publish_live
+    state = {"flipped": False, "after_load_calls": 0}
+
+    def fake_active(slot: Path) -> str:
+        if when in ("before_load", "after_load"):
+            if state["flipped"]:
+                return "A"
+            return original_active(slot)
+        if state["flipped"]:
+            state["after_load_calls"] += 1
+            if state["after_load_calls"] >= 2:
+                return "A"
+        return original_active(slot)
+
+    def fake_publish(slot: Path, generation: str) -> None:
+        original_publish(slot, generation)
+        if generation == "B" and when == "before_load":
+            state["flipped"] = True
+
+    def load(slot: Path, model_name: str) -> str:
+        del model_name
+        current = active_generation_id(slot)
+        if when in ("after_load", "before_promotion") and current == "B":
+            state["flipped"] = True
+        return current
+
+    monkeypatch.setattr(slot_swap, "active_generation_id", fake_active)
+    monkeypatch.setattr(slot_swap, "publish_live", fake_publish)
+    rec = Recorder()
+    with pytest.raises(slot_swap.UnexpectedPointerError):
+        _swap(env, rec, load=load)
+    record = _record(env)
+    assert record["stage"] == "published"
+    assert record["candidate_generation"] == "B"
+    assert rec.stages() == ["intent"]
+    assert slot_swap._written_pointer_name(env.slot) == "B"
+
+
+def _candidate_resolver_permission_error(
+    monkeypatch: pytest.MonkeyPatch, slot_swap: Any, candidate: str = "B"
+) -> None:
+    original = slot_swap.active_generation_id
+
+    def failing(slot: Path) -> str:
+        if slot_swap._written_pointer_name(slot) == candidate:
+            raise PermissionError("candidate generation unreadable")
+        return original(slot)
+
+    monkeypatch.setattr(slot_swap, "active_generation_id", failing)
+
+
+@pytest.mark.parametrize("operation", ["resume", "rollback"])
+def test_candidate_resolution_permission_error_rolls_back(tmp_path, monkeypatch, operation):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    rec = Recorder()
+    assert _swap(env, rec)["stage"] == "promoted"
+    _candidate_resolver_permission_error(monkeypatch, slot_swap)
+    result = _resume(env, rec) if operation == "resume" else _rollback(env, rec)
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+@pytest.mark.parametrize("operation", ["resume", "rollback"])
+def test_candidate_metadata_stat_permission_error_rolls_back(tmp_path, monkeypatch, operation):
+    env = _setup(tmp_path)
+    rec = Recorder()
+    assert _swap(env, rec)["stage"] == "promoted"
+    target = env.dirs["B"] / "metadata.json"
+    target_paths = {Path(str(target)), target.resolve()}
+    original_stat = Path.stat
+
+    def patched_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if Path(str(self)) in target_paths or self in target_paths:
+            raise PermissionError(str(self))
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", patched_stat)
+    result = _resume(env, rec) if operation == "resume" else _rollback(env, rec)
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+
+
+def test_published_resume_with_candidate_resolution_error_rolls_back(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    env, rec = _interrupted_published_env(tmp_path, probe)
+    _candidate_resolver_permission_error(monkeypatch, slot_swap)
+    result = _resume(env, rec)
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] not in record["rolled_back_checksums"]
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, OSError])
+def test_generation_resolution_errors_become_verification_error(tmp_path, monkeypatch, exc_type):
+    slot_swap = _ss()
+    env = _setup(tmp_path)
+    original_resolve = Path.resolve
+
+    def patched_resolve(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if Path(self).name == "B" and Path(self).parent.name == "generations":
+            raise exc_type("Symlink loop")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", patched_resolve)
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, "B", REQUIRED)
+
+
+def test_generation_symlink_loop_rejected_before_resolve(tmp_path, monkeypatch):
+    slot_swap = _ss()
+    if sys.platform == "win32":
+        pytest.skip("symlink creation is not guaranteed on Windows")
+    env = _setup(tmp_path)
+    target = env.dirs["B"]
+    for child in target.iterdir():
+        child.unlink()
+    target.rmdir()
+    target.symlink_to(target)
+    original_resolve = Path.resolve
+    calls: list[Path] = []
+
+    def patched_resolve(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if Path(self).name == "B" and Path(self).parent.name == "generations":
+            calls.append(Path(self))
+            raise RuntimeError("Symlink loop")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", patched_resolve)
+    with pytest.raises(slot_swap.GenerationVerificationError):
+        slot_swap.verify_generation(env.slot, "B", REQUIRED)
+    assert calls == []
+
+
+def test_resume_rolls_back_when_candidate_resolve_raises_runtime_error(tmp_path, monkeypatch):
+    env = _setup(tmp_path)
+    rec = Recorder()
+    assert _swap(env, rec)["stage"] == "promoted"
+    original_resolve = Path.resolve
+
+    def patched_resolve(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if Path(self).name == "B" and Path(self).parent.name == "generations":
+            raise RuntimeError("Symlink loop")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", patched_resolve)
+    result = _resume(env, rec)
+    record = _record(env)
+    assert result["stage"] == "rolled_back"
+    assert record["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert env.infos["B"]["content_checksum"] in record["rolled_back_checksums"]
+
+
+def test_swap_rejects_record_capacity_overflow_before_pointer_change(tmp_path):
+    slot_swap = _ss()
+    env = _setup(tmp_path, gens=("A", "B", "C"))
+    rec = Recorder()
+    assert _swap(env, rec)["stage"] == "promoted"
+    assert _rollback(env, rec)["stage"] == "rolled_back"
+    base_record = _record(env)
+    candidate_checksum = env.infos["C"]["content_checksum"]
+    target_size = slot_swap.RECORD_MAX_BYTES - 1600
+
+    def serialized_size(count: int) -> int:
+        history = [f"1{i:063x}" for i in range(1, count + 1)]
+        trial = dict(base_record)
+        trial["rolled_back_checksums"] = history
+        _reseal(trial)
+        raw = json.dumps(trial, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        return len(raw.encode("utf-8"))
+
+    low, high = 0, 30000
+    while low < high:
+        mid = (low + high + 1) // 2
+        if serialized_size(mid) <= target_size:
+            low = mid
+        else:
+            high = mid - 1
+    assert candidate_checksum not in {f"1{i:063x}" for i in range(1, low + 1)}
+    record = dict(base_record)
+    record["rolled_back_checksums"] = [f"1{i:063x}" for i in range(1, low + 1)]
+    _reseal(record)
+    _write_raw_record(env, record)
+    before = (env.slot / RECORD_NAME).read_bytes()
+    assert len(before) <= slot_swap.RECORD_MAX_BYTES
+    swap_rec = Recorder()
+    with pytest.raises(slot_swap.SwapRecordError):
+        _swap(env, swap_rec, evidence=_evidence(env, "A", "C"))
+    assert (env.slot / RECORD_NAME).read_bytes() == before
+    assert active_generation_id(env.slot) == "A"
+    assert slot_swap._written_pointer_name(env.slot) == "A"
+    assert _record(env)["stage"] == "rolled_back"
+    assert swap_rec.calls == []
+
+
+def test_crash_at_every_interruption_point_first_audit_failure_aborted_record(
+    tmp_path, monkeypatch
+):
+    slot_swap = _ss()
+    probe = Probe()
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    baseline_rec = Recorder(fail_from=1)
+    probe.begin()
+    with pytest.raises(slot_swap.AuditRecordingError):
+        _swap_with_probe(baseline, baseline_rec, probe)
+    total = probe.count
+    baseline_labels = list(probe.labels)
+    probe.active = False
+    assert total > 10
+    assert _record(baseline)["stage"] == "aborted"
+    assert [event["stage"] for event in _record(baseline)["audit_pending"]] == [
+        "intent",
+        "aborted",
+    ]
+    assert baseline_labels.count("replace_after") >= 2
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        recovering = Recorder()
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _swap_with_probe(env, Recorder(fail_from=1), probe)
+        probe.active = False
+        _resume_with_probe(env, recovering, probe)
+        first = _snapshot(env, recovering)
+        _resume_with_probe(env, recovering, probe)
+        second = _snapshot(env, recovering)
+        assert first == second
+        _assert_terminal_consistent(env, recovering, {"idle", "aborted"})
+        if _record(env)["stage"] == "aborted":
+            assert recovering.stages() == ["intent", "aborted"]
+            _assert_audit_order(recovering)
+
+
+def test_crash_at_every_interruption_point_pointer_write_failure_unpublished_exit(
+    tmp_path, monkeypatch
+):
+    slot_swap = _ss()
+    probe = Probe()
+    real_publish = publish_live
+
+    def failing_publish(slot: Path, generation: str) -> None:
+        if generation == "B":
+            raise OSError("pointer write failed before replace")
+        real_publish(slot, generation)
+
+    monkeypatch.setattr(slot_swap, "publish_live", failing_publish)
+    _install_probe(monkeypatch, probe)
+    baseline = _setup(tmp_path / "baseline")
+    baseline_rec = Recorder()
+    probe.begin()
+    result = _swap_with_probe(baseline, baseline_rec, probe)
+    total = probe.count
+    baseline_labels = list(probe.labels)
+    probe.active = False
+    assert result["stage"] == "aborted"
+    assert _record(baseline)["stage"] == "aborted"
+    assert baseline_rec.stages() == ["intent", "aborted"]
+    assert total > 10
+    pointer_at = baseline_labels.index("pointer_before")
+    assert baseline_labels[pointer_at - 1] == "written_pointer"
+    assert "write_before" in baseline_labels[pointer_at:]
+    assert "audit" in baseline_labels[pointer_at:]
+    for index in range(1, total + 1):
+        env = _setup(tmp_path / f"case{index}")
+        rec = Recorder()
+        probe.begin(index)
+        with pytest.raises(_Crash):
+            _swap_with_probe(env, rec, probe)
+        probe.active = False
+        _resume_with_probe(env, rec, probe)
+        first = _snapshot(env, rec)
+        _resume_with_probe(env, rec, probe)
+        second = _snapshot(env, rec)
+        assert first == second
+        _assert_terminal_consistent(env, rec, {"idle", "aborted"})
+        if _record(env)["stage"] == "aborted":
+            assert rec.stages() == ["intent", "aborted"]
+            _assert_audit_order(rec)

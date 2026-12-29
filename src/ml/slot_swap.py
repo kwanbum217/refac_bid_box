@@ -417,12 +417,7 @@ def _read_record(slot_path: Path) -> dict[str, Any]:
         raise SwapRecordError(f"교체 기록 내용이 올바르지 않습니다: {exc}") from exc
 
 
-def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
-    prior_hash = record["record_hash"]
-    if prior_hash:
-        current = _read_record(slot_path)
-        if current["record_hash"] != prior_hash:
-            raise SwapRecordError("교체 기록이 디스크 내용과 달라 덮어쓰지 않습니다")
+def _sealed_record(record: dict[str, Any]) -> tuple[dict[str, Any], str]:
     sealed = dict(record)
     sealed["record_hash"] = _record_hash({k: v for k, v in sealed.items() if k != "record_hash"})
     _validate_record(sealed)
@@ -430,11 +425,21 @@ def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
         serialized = (
             json.dumps(sealed, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
         )
-        encoded = serialized.encode("utf-8")
+        size = len(serialized.encode("utf-8"))
     except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
         raise SwapRecordError(f"교체 기록을 직렬화할 수 없습니다: {exc}") from exc
-    if len(encoded) > RECORD_MAX_BYTES:
-        raise SwapRecordError(f"교체 기록이 크기 상한을 넘습니다: {len(encoded)} 바이트")
+    if size > RECORD_MAX_BYTES:
+        raise SwapRecordError(f"교체 기록이 크기 상한을 넘습니다: {size} 바이트")
+    return sealed, serialized
+
+
+def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
+    prior_hash = record["record_hash"]
+    if prior_hash:
+        current = _read_record(slot_path)
+        if current["record_hash"] != prior_hash:
+            raise SwapRecordError("교체 기록이 디스크 내용과 달라 덮어쓰지 않습니다")
+    sealed, serialized = _sealed_record(record)
     record.clear()
     record.update(sealed)
     path = slot_path / SWAP_RECORD_FILENAME
@@ -453,6 +458,63 @@ def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
         with suppress(OSError):
             tmp.unlink()
         raise
+
+
+def _forecast_swap_records(
+    record: dict[str, Any], *, model_name: str, now: str, candidate_checksum: str
+) -> list[dict[str, Any]]:
+    history = list(record["rolled_back_checksums"])
+    history_added = (
+        [*history, candidate_checksum]
+        if candidate_checksum and candidate_checksum not in history
+        else history
+    )
+
+    def apply(prev: dict[str, Any], stage: str, hist: list[str]) -> dict[str, Any]:
+        nxt = dict(prev)
+        nxt["audit_pending"] = [dict(event) for event in prev["audit_pending"]]
+        nxt["rolled_back_checksums"] = list(hist)
+        nxt["stage"] = stage
+        nxt["usage_blocked"] = stage in BLOCKING_STAGES
+        nxt["updated_at"] = now
+        if stage != STAGE_IDLE:
+            seq = int(nxt["audit_seq"]) + 1
+            nxt["audit_seq"] = seq
+            event = {key: nxt[key] for key in EVENT_COPY}
+            event |= {
+                "audit_key": f"slot-swap:{nxt['slot_id']}:{nxt['attempt']}:{seq}",
+                "attempt": nxt["attempt"],
+                "seq": seq,
+                "model_name": model_name,
+                "stage": stage,
+                "timestamp": now,
+            }
+            nxt["audit_pending"] = [*nxt["audit_pending"], event]
+        return nxt
+
+    intent = apply(record, STAGE_INTENT, history)
+    aborted = apply(intent, STAGE_ABORTED, history)
+    flushed_intent = dict(intent)
+    flushed_intent["audit_pending"] = []
+    published = apply(flushed_intent, STAGE_PUBLISHED, history)
+    promoted = apply(published, STAGE_PROMOTED, history)
+    states = [intent, aborted, published, promoted]
+    for base in (flushed_intent, published, promoted):
+        rolling = apply(base, STAGE_ROLLING_BACK, history_added)
+        rolled = apply(rolling, STAGE_ROLLED_BACK, history_added)
+        failed = apply(rolling, STAGE_ROLLBACK_FAILED, history_added)
+        failed_after_rolled = apply(rolled, STAGE_ROLLBACK_FAILED, history_added)
+        states.extend((rolling, rolled, failed, failed_after_rolled))
+    return states
+
+
+def _ensure_swap_records_fit(
+    record: dict[str, Any], *, model_name: str, now: str, candidate_checksum: str
+) -> None:
+    for state in _forecast_swap_records(
+        record, model_name=model_name, now=now, candidate_checksum=candidate_checksum
+    ):
+        _sealed_record(state)
 
 
 def _content_checksum(hashes: list[tuple[str, str]]) -> str:
@@ -474,7 +536,7 @@ def verify_generation(
         return _verify_generation(Path(slot), generation_id, required)
     except GenerationVerificationError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         raise GenerationVerificationError(f"세대 확인 실패: {generation_id}: {exc}") from exc
 
 
@@ -546,13 +608,6 @@ def _verify_generation(slot: Path, generation_id: str, required: tuple[str, ...]
         raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}")
     entry = gen_root / generation_id
     try:
-        gen_dir = resolve_artifact_path(gen_root, generation_id)
-        expected_dir = entry.resolve()
-    except (ModelIntegrityError, OSError, ValueError) as exc:
-        raise GenerationVerificationError(str(exc)) from exc
-    if gen_dir != expected_dir:
-        raise GenerationVerificationError(f"세대 폴더 경로가 다릅니다: {generation_id}")
-    try:
         gen_st = entry.lstat()
     except OSError as exc:
         raise GenerationVerificationError(f"세대 폴더 없음: {generation_id}: {exc}") from exc
@@ -560,6 +615,13 @@ def _verify_generation(slot: Path, generation_id: str, required: tuple[str, ...]
         raise GenerationVerificationError(
             f"세대 폴더가 심볼릭 링크 또는 비폴더입니다: {generation_id}"
         )
+    try:
+        gen_dir = resolve_artifact_path(gen_root, generation_id)
+        expected_dir = entry.resolve()
+    except (ModelIntegrityError, OSError, ValueError, RuntimeError) as exc:
+        raise GenerationVerificationError(str(exc)) from exc
+    if gen_dir != expected_dir:
+        raise GenerationVerificationError(f"세대 폴더 경로가 다릅니다: {generation_id}")
     first_manifest = _read_manifest_payload(gen_dir, generation_id)
     key = settings.MODEL_MANIFEST_SIGNING_KEY
     if not isinstance(key, str) or not key:
@@ -689,16 +751,24 @@ def _pointer_snapshot(slot_path: Path) -> _PointerState:
     return _PointerState(written, resolved)
 
 
-def _assert_verified_pointer(slot_path: Path, generation_id: str) -> None:
+def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
     state = _pointer_snapshot(slot_path)
     if state.written != generation_id:
         raise UnexpectedPointerError(
-            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id}"
+            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {state.written!r}, {state.resolved!r}"
         )
+    if state.resolved == "":
+        return False
+    if state.resolved != generation_id:
+        raise UnexpectedPointerError(
+            f"적재 확인 중 포인터가 확인한 세대와 달라졌습니다: {generation_id!r}, {state.written!r}, {state.resolved!r}"
+        )
+    return True
 
 
 def _verified_load(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
-    _assert_verified_pointer(ctx.slot, generation_id)
+    if not _assert_verified_pointer(ctx.slot, generation_id):
+        return False
     first = _generation_info(ctx, generation_id, checksum)
     loaded = False
     second = False
@@ -709,8 +779,7 @@ def _verified_load(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
     if not (first and loaded and second):
         _assert_verified_pointer(ctx.slot, generation_id)
         return False
-    _assert_verified_pointer(ctx.slot, generation_id)
-    return True
+    return _assert_verified_pointer(ctx.slot, generation_id)
 
 
 def _generation_info(ctx: _Ctx, generation_id: str, checksum: str) -> bool:
@@ -796,9 +865,9 @@ def _check_pointer_write_path(slot_path: Path) -> None:
 def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> None:
     _check_pointer_write_path(slot_path)
     allowed = {record["previous_generation"], record["candidate_generation"]}
-    state = _pointer_snapshot(slot_path)
-    if state.written not in allowed:
-        raise UnexpectedPointerError(f"현재 포인터가 이 시도의 세대 밖입니다: {state.written!r}")
+    written = _written_pointer_name(slot_path)
+    if written not in allowed:
+        raise UnexpectedPointerError(f"현재 포인터가 이 시도의 세대 밖입니다: {written!r}")
     if target not in allowed:
         raise UnexpectedPointerError(f"목표 세대가 이 시도의 세대 밖입니다: {target!r}")
     try:
@@ -812,14 +881,14 @@ def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> Non
         )
 
 
-def _pointer_state_allowed(record: dict[str, Any], state: _PointerState) -> bool:
+def _pointer_state_allowed(record: dict[str, Any], pointer_name: str) -> bool:
     stage = record["stage"]
     prev, cand = record["previous_generation"], record["candidate_generation"]
     if stage in (STAGE_INTENT, STAGE_PUBLISHED, STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
-        return state.written in (prev, cand)
+        return pointer_name in (prev, cand)
     if stage == STAGE_PROMOTED:
-        return state.written == cand
-    return state.written == prev and state.resolved == prev
+        return pointer_name == cand
+    return pointer_name == prev
 
 
 def _start_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
@@ -841,14 +910,12 @@ def _fail_rollback(ctx: _Ctx, record: dict[str, Any], reason: str) -> NoReturn:
 
 def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
     previous, checksum = record["previous_generation"], record["previous_checksum"]
-    state = _pointer_snapshot(ctx.slot)
-    if not _pointer_state_allowed(record, state):
-        raise UnexpectedPointerError(
-            f"현재 포인터가 기록 단계와 맞지 않습니다: {state.written!r}, {state.resolved!r}"
-        )
+    written = _written_pointer_name(ctx.slot)
+    if not _pointer_state_allowed(record, written):
+        raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {written!r}")
     if not _generation_info(ctx, previous, checksum):
         _fail_rollback(ctx, record, "직전 세대 확인에 실패했습니다")
-    if state.written != previous:
+    if written != previous:
         try:
             _change_pointer(ctx.slot, record, previous)
         except _PointerWriteError as exc:
@@ -968,6 +1035,12 @@ def swap_generation(
             clock(),
         )
         new_record["record_hash"] = record["record_hash"]
+        _ensure_swap_records_fit(
+            new_record,
+            model_name=ctx.model_name,
+            now=str(new_record["updated_at"]),
+            candidate_checksum=candidate_checksum,
+        )
         _transition(ctx, new_record, STAGE_INTENT)
         try:
             _flush_audit(ctx, new_record)
@@ -989,6 +1062,8 @@ def swap_generation(
             ) from exc
         _transition(ctx, new_record, STAGE_PUBLISHED)
         if not _verified_load(ctx, cand_id, candidate_checksum):
+            return _rollback_result(ctx, new_record, record_failure=True)
+        if not _assert_verified_pointer(slot_path, cand_id):
             return _rollback_result(ctx, new_record, record_failure=True)
         _transition(ctx, new_record, STAGE_PROMOTED)
         if not _generation_info(ctx, cand_id, candidate_checksum):
@@ -1020,41 +1095,50 @@ def resume_swap(
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
-        state = _pointer_snapshot(slot_path)
-        if not _pointer_state_allowed(record, state):
-            raise UnexpectedPointerError(
-                f"현재 포인터가 기록 단계와 맞지 않습니다: {state.written!r}, {state.resolved!r}"
-            )
+        written = _written_pointer_name(slot_path)
+        if not _pointer_state_allowed(record, written):
+            raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {written!r}")
         stage = record["stage"]
+        previous = record["previous_generation"]
         if stage == STAGE_IDLE:
-            if not _generation_info(
-                ctx, record["previous_generation"], record["previous_checksum"]
-            ):
+            state = _pointer_snapshot(slot_path)
+            if state.written != previous or state.resolved != previous:
+                raise UnexpectedPointerError(
+                    f"초기 기록의 포인터가 서빙 세대와 다릅니다: {state.written!r}, {state.resolved!r}"
+                )
+            if not _generation_info(ctx, previous, record["previous_checksum"]):
                 raise GenerationVerificationError("초기 기록의 서빙 세대 확인에 실패했습니다")
             return record
         if stage == STAGE_PROMOTED:
             candidate, checksum = record["candidate_generation"], record["candidate_checksum"]
             if not _generation_info(ctx, candidate, checksum):
                 return _rollback_result(ctx, record, record_failure=True)
-            if state.written != candidate or state.resolved != candidate:
+            if _written_pointer_name(slot_path) != candidate:
+                raise UnexpectedPointerError("완료된 승격의 포인터가 후보 세대와 다릅니다")
+            try:
+                resolved = active_generation_id(slot_path)
+            except (OSError, ValueError, RecursionError):
+                return _rollback_result(ctx, record, record_failure=True)
+            if resolved != candidate:
                 raise UnexpectedPointerError(
-                    f"완료된 승격의 포인터가 후보 세대와 다릅니다: {state.written!r}, {state.resolved!r}"
+                    f"완료된 승격의 포인터가 후보 세대와 다릅니다: {candidate!r}, {resolved!r}"
                 )
             _flush_audit(ctx, record)
             return record
         if stage in FINAL_STAGES:
-            if not _generation_info(
-                ctx, record["previous_generation"], record["previous_checksum"]
-            ):
+            state = _pointer_snapshot(slot_path)
+            if state.written != previous or state.resolved != previous:
+                raise UnexpectedPointerError(
+                    f"완료된 기록의 포인터가 서빙 세대와 다릅니다: {state.written!r}, {state.resolved!r}"
+                )
+            if not _generation_info(ctx, previous, record["previous_checksum"]):
                 raise GenerationVerificationError("완료된 기록의 서빙 세대 확인에 실패했습니다")
             _flush_audit(ctx, record)
             return record
         if stage in (STAGE_ROLLING_BACK, STAGE_ROLLBACK_FAILED):
             return _rollback_result(ctx, record, record_failure=False)
-        if stage == STAGE_INTENT and state.written == record["previous_generation"]:
-            if not _generation_info(
-                ctx, record["previous_generation"], record["previous_checksum"]
-            ):
+        if stage == STAGE_INTENT and written == previous:
+            if not _generation_info(ctx, previous, record["previous_checksum"]):
                 raise GenerationVerificationError("중단된 의도의 직전 세대 확인에 실패했습니다")
             _transition(ctx, record, STAGE_ABORTED)
             _flush_audit(ctx, record)
@@ -1080,17 +1164,15 @@ def rollback_to_previous(
     ctx = _Ctx(slot_path, model_name, required, load_check, record_audit, clock)
     with slot_lock(slot_path):
         record = _read_record(slot_path)
-        state = _pointer_snapshot(slot_path)
-        if not _pointer_state_allowed(record, state):
-            raise UnexpectedPointerError(
-                f"현재 포인터가 기록 단계와 맞지 않습니다: {state.written!r}, {state.resolved!r}"
-            )
+        written = _written_pointer_name(slot_path)
+        if not _pointer_state_allowed(record, written):
+            raise UnexpectedPointerError(f"현재 포인터가 기록 단계와 맞지 않습니다: {written!r}")
         stage = record["stage"]
         if stage == STAGE_IDLE:
             raise SlotSwapError("교체 시도 기록이 없어 되돌릴 수 없습니다")
         if stage in (STAGE_ABORTED, STAGE_ROLLED_BACK):
             raise SlotSwapError("이미 끝난 교체 시도는 되돌릴 수 없습니다")
-        if stage == STAGE_INTENT and state.written == record["previous_generation"]:
+        if stage == STAGE_INTENT and written == record["previous_generation"]:
             if not _generation_info(
                 ctx, record["previous_generation"], record["previous_checksum"]
             ):
