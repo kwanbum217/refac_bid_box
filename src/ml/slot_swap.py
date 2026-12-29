@@ -1,6 +1,8 @@
 """모델 슬롯 하나의 불변 세대 교체와 복구를 처리하는 공용 엔진입니다.
 
-감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서 빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 AuditRecordingError 로 처리합니다. 승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다. `promoted` 와 `rolled_back` 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다."""
+감사 수신자는 같은 audit_key 의 첫 기록만 남겨야 합니다. 감사를 보낸 뒤 기록에서 빼기 전에 중단되면 같은 사건을 다시 보내므로 수신자는 중복을 버려야 합니다. 감사 수신자는 None 또는 정확히 True 만 성공으로 반환해야 하며 그 밖의 반환값과 예외는 AuditRecordingError 로 처리합니다. 승격이나 되돌리기가 끝났는데 감사만 보내지 못한 경우 AuditRecordingError 를 냅니다. `promoted` 와 `rolled_back` 감사 사건은 그 시각의 확인 사실이며 이후 사건이 있으면 최종 상태를 뜻하지 않습니다.
+
+포인터 파일(LIVE, LIVE.local)이나 교체 기록 파일의 읽기·쓰기 오류 때문에 직전 세대로 돌아간 경우는 후보 실패 이력에 넣지 않아 같은 후보를 다시 시도할 수 있습니다. 후보 세대 폴더 안의 파일을 읽지 못한 경우는 후보 실패로 기록합니다."""
 
 # ruff: noqa: SIM905
 
@@ -444,9 +446,24 @@ def _sealed_record(record: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return sealed, serialized
 
 
-def _write_record(slot_path: Path, record: dict[str, Any]) -> None:
+def _record_exists(slot_path: Path) -> bool:
+    try:
+        os.lstat(slot_path / SWAP_RECORD_FILENAME)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise SwapRecordError(f"교체 기록 상태를 확인할 수 없습니다: {exc}") from exc
+    return True
+
+
+def _write_record(slot_path: Path, record: dict[str, Any], *, initial: bool = False) -> None:
     prior_hash = record["record_hash"]
-    if prior_hash:
+    if initial:
+        if _record_exists(slot_path):
+            raise SwapRecordError("교체 기록이 이미 있어 새로 만들지 않습니다")
+    elif not prior_hash:
+        raise SwapRecordError("교체 기록 해시 없이 기존 기록을 덮어쓸 수 없습니다")
+    else:
         current = _read_record(slot_path)
         if current["record_hash"] != prior_hash:
             raise SwapRecordError("교체 기록이 디스크 내용과 달라 덮어쓰지 않습니다")
@@ -779,14 +796,38 @@ def _pointer_snapshot(slot_path: Path) -> _PointerState:
     return _PointerState(written, resolved)
 
 
-def _generation_metadata_unreadable(slot_path: Path, generation_id: str) -> bool:
+def _same_path(left: Any, right: Path) -> bool:
+    try:
+        left_text = os.fspath(left)
+    except TypeError:
+        return False
+    if isinstance(left_text, bytes):
+        try:
+            left_text = os.fsdecode(left_text)
+        except UnicodeError:
+            return False
+    return os.path.normcase(os.path.abspath(left_text)) == os.path.normcase(
+        os.path.abspath(os.fspath(right))
+    )
+
+
+def _generation_metadata_unreadable(
+    slot_path: Path, generation_id: str, cause: OSError | None = None
+) -> bool:
     metadata_path = slot_path / GENERATIONS_DIRNAME / generation_id / "metadata.json"
+    if (
+        cause is not None
+        and not isinstance(cause, FileNotFoundError)
+        and cause.filename is not None
+        and _same_path(cause.filename, metadata_path)
+    ):
+        return True
     try:
         metadata_path.stat()
-    except PermissionError:
-        return True
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return True
     return False
 
 
@@ -800,7 +841,7 @@ def _assert_verified_pointer(slot_path: Path, generation_id: str) -> bool:
     try:
         resolved = active_generation_id(slot_path)
     except OSError as exc:
-        if _generation_metadata_unreadable(slot_path, generation_id):
+        if _generation_metadata_unreadable(slot_path, generation_id, exc):
             return False
         raise UnexpectedPointerError(f"포인터를 해석할 수 없습니다: {exc}") from exc
     except (ValueError, RecursionError) as exc:
@@ -924,9 +965,19 @@ def _flush_audit(ctx: _Ctx, record: dict[str, Any]) -> None:
         _write_record(ctx.slot, record)
 
 
+def _pointer_path_exists(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise UnexpectedPointerError(f"포인터 상태를 확인할 수 없습니다: {path}: {exc}") from exc
+    return True
+
+
 def _written_pointer_name(slot_path: Path) -> str:
     local = slot_path / LOCAL_LIVE_FILENAME
-    pointer = local if os.path.lexists(local) else slot_path / LIVE_FILENAME
+    pointer = local if _pointer_path_exists(local) else slot_path / LIVE_FILENAME
     data = _read_bounded_file(
         pointer,
         POINTER_MAX_BYTES,
@@ -947,10 +998,10 @@ def _check_pointer_write_path(slot_path: Path) -> None:
     local = slot_path / LOCAL_LIVE_FILENAME
     live = slot_path / LIVE_FILENAME
     write_path = live_pointer_write_path(slot_path)
-    if os.path.lexists(local):
+    if _pointer_path_exists(local):
         if write_path != local:
             raise UnexpectedPointerError(f"LIVE.local 과 포인터 쓰기 경로가 다릅니다: {write_path}")
-    elif os.path.lexists(live):
+    elif _pointer_path_exists(live):
         if write_path not in (live, local):
             raise UnexpectedPointerError(f"LIVE 와 포인터 쓰기 경로가 다릅니다: {write_path}")
     else:
@@ -969,7 +1020,19 @@ def _change_pointer(slot_path: Path, record: dict[str, Any], target: str) -> Non
         publish_live(slot_path, target)
     except Exception as exc:
         raise _PointerWriteError(f"포인터 쓰기에 실패했습니다: {target}: {exc}") from exc
-    after = _pointer_snapshot(slot_path)
+    try:
+        after = _pointer_snapshot(slot_path)
+    except UnexpectedPointerError as exc:
+        cause = exc.__cause__
+        if (
+            isinstance(cause, OSError)
+            and _generation_metadata_unreadable(slot_path, target, cause)
+            and _written_pointer_name(slot_path) == target
+        ):
+            raise GenerationVerificationError(
+                f"포인터 변경 뒤 대상 세대 메타데이터를 확인할 수 없습니다: {target}"
+            ) from exc
+        raise
     if after.written != target:
         raise UnexpectedPointerError(
             f"포인터 변경 뒤 적힌 이름이 목표와 다릅니다: {after.written!r}, {after.resolved!r}"
@@ -1016,7 +1079,7 @@ def _perform_rollback(ctx: _Ctx, record: dict[str, Any]) -> None:
     if written != previous:
         try:
             _change_pointer(ctx.slot, record, previous)
-        except _PointerWriteError as exc:
+        except (GenerationVerificationError, _PointerWriteError) as exc:
             _fail_rollback(ctx, record, f"직전 세대 포인터 변경에 실패했습니다: {exc}")
     if not _verified_load(ctx, previous, checksum):
         _fail_rollback(ctx, record, "직전 세대 적재 확인에 실패했습니다")
@@ -1054,7 +1117,7 @@ def initialize_slot(
     required = _require_files(required_files)
     slot_path = _canonical_slot_path(slot)
     with slot_lock(slot_path):
-        if os.path.lexists(slot_path / SWAP_RECORD_FILENAME):
+        if _record_exists(slot_path):
             raise SlotSwapError("교체 기록이 이미 있습니다")
         state = _pointer_snapshot(slot_path)
         if not state.resolved:
@@ -1068,7 +1131,7 @@ def initialize_slot(
             raise SlotSwapError(f"현재 세대 확인에 실패했습니다: {exc}") from exc
         prev = (generation, info["content_checksum"])
         record = _new_record(uuid.uuid4().hex, 0, prev, ("", ""), "", [], clock())
-        _write_record(slot_path, record)
+        _write_record(slot_path, record, initial=True)
         return record
 
 
@@ -1148,6 +1211,8 @@ def swap_generation(
             raise
         try:
             _change_pointer(slot_path, new_record, cand_id)
+        except GenerationVerificationError:
+            return _rollback_result(ctx, new_record, record_failure=True)
         except _PointerWriteError as exc:
             after = _pointer_snapshot(slot_path)
             if after.written == prev_id and after.resolved == prev_id:

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import builtins
+import errno
+import io
 import json
 import os
 import shutil
@@ -4368,3 +4371,464 @@ def test_crash_at_every_interruption_point_rollback_failed_after_rolled_back(tmp
         assert usage["generation"] == "A"
         _assert_event_sequence_ordered(rec)
         _assert_terminal_consistent(env, rec, {"rolled_back"})
+
+
+# ---------------------------------------------------------------- 전수 주입 시험
+
+
+def _fault_path_key(path: object) -> str | None:
+    if isinstance(path, int):
+        return None
+    try:
+        raw = os.fspath(path)
+    except TypeError:
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = os.fsdecode(raw)
+        except UnicodeDecodeError:
+            return None
+    return os.path.normcase(os.path.abspath(raw))
+
+
+class _SlotFaultInjector:
+    """슬롯 안 파일 접근을 한 지점씩 실패시키는 시험용 주입기입니다."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._state: dict[str, Any] = {
+            "on": False,
+            "n": 0,
+            "at": -1,
+            "slot": "",
+            "hit": None,
+            "bad": None,
+            "mode": "once",
+            "errno": errno.EIO,
+        }
+        originals = {
+            name: getattr(os, name)
+            for name in ("stat", "lstat", "open", "listdir", "scandir", "replace")
+        }
+        original_io_open = io.open
+        for name, original in originals.items():
+            monkeypatch.setattr(os, name, self._os_wrapper(name, original))
+
+        def wrapped_open(path: object = ".", *args: Any, **kwargs: Any) -> Any:
+            self._maybe_fail("open", path)
+            return original_io_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(io, "open", wrapped_open)
+        monkeypatch.setattr(builtins, "open", wrapped_open)
+
+    def _os_wrapper(self, name: str, original: Any) -> Any:
+        def wrapper(path: object = ".", *args: Any, **kwargs: Any) -> Any:
+            self._maybe_fail(name, path)
+            return original(path, *args, **kwargs)
+
+        return wrapper
+
+    def _maybe_fail(self, kind: str, path: object) -> None:
+        state = self._state
+        if not state["on"]:
+            return
+        key = _fault_path_key(path)
+        if key is None or not key.startswith(state["slot"] + os.sep):
+            return
+        if state["bad"] == key:
+            raise OSError(state["errno"], "주입", key)
+        index = state["n"]
+        state["n"] += 1
+        if index != state["at"]:
+            return
+        frame = sys._getframe(2)
+        location = "?"
+        while frame is not None:
+            parts = Path(frame.f_code.co_filename).parts
+            if len(parts) >= 3 and parts[-3:-1] == ("src", "ml"):
+                location = f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno}"
+                break
+            frame = frame.f_back
+        state["hit"] = (kind, key, location)
+        if state["mode"] == "path":
+            state["bad"] = key
+        raise OSError(state["errno"], "주입", key)
+
+    def arm(self, slot: Path, *, index: int, mode: str, error: int) -> None:
+        self._state.update(
+            on=True,
+            n=0,
+            at=index,
+            slot=os.path.normcase(os.path.abspath(str(slot))),
+            hit=None,
+            bad=None,
+            mode=mode,
+            errno=error,
+        )
+
+    def disarm(self) -> None:
+        self._state.update(on=False, bad=None)
+
+    @property
+    def hit(self) -> tuple[str, str, str] | None:
+        return self._state["hit"]
+
+
+class _PathErrorPatch:
+    """지정한 파일에 대한 os 함수 호출만 장애로 바꿉니다."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        target: Path,
+        *,
+        error: int = errno.EIO,
+    ) -> None:
+        self.calls = 0
+        self.enabled = True
+        self._original = getattr(os, name)
+        self._target = _fault_path_key(target)
+        self._error = error
+
+        def wrapper(path: object = ".", *args: Any, **kwargs: Any) -> Any:
+            if self.enabled and _fault_path_key(path) == self._target:
+                self.calls += 1
+                raw = os.fspath(path) if not isinstance(path, int) else str(path)
+                raise OSError(error, "주입", raw)
+            return self._original(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, wrapper)
+
+    def disable(self) -> None:
+        self.enabled = False
+
+
+def _fault_relative_parts(slot: Path, hit_path: str) -> tuple[str, ...]:
+    slot_text = os.path.normcase(os.path.abspath(str(slot)))
+    relative = os.path.relpath(hit_path, slot_text)
+    return Path(relative).parts
+
+
+def _is_pointer_or_record_fault(slot: Path, hit_path: str) -> bool:
+    parts = _fault_relative_parts(slot, hit_path)
+    if len(parts) != 1:
+        return False
+    name = parts[0]
+    if name in ("LIVE", "LIVE.local", RECORD_NAME):
+        return True
+    if name.startswith(".LIVE") and name.endswith(".tmp"):
+        return True
+    return name.startswith(f".{RECORD_NAME}.") and name.endswith(".tmp")
+
+
+def _is_generation_folder_fault(slot: Path, hit_path: str, generation: str) -> bool:
+    parts = _fault_relative_parts(slot, hit_path)
+    return len(parts) >= 3 and parts[0] == "generations" and parts[1] == generation
+
+
+def _prepare_fault_work_env(template: SimpleNamespace, work_root: Path) -> SimpleNamespace:
+    work_root.mkdir(parents=True, exist_ok=True)
+    slot = work_root / "slot"
+    shutil.copytree(template.slot, slot)
+    return SimpleNamespace(
+        slot=slot,
+        dirs={gid: slot / "generations" / gid for gid in template.dirs},
+        infos=template.infos,
+        root=work_root,
+    )
+
+
+def _reset_fault_slot(template: SimpleNamespace, env: SimpleNamespace) -> None:
+    for entry in list(env.slot.iterdir()):
+        if entry.name == "generations":
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    for entry in template.slot.iterdir():
+        if entry.name == "generations":
+            continue
+        destination = env.slot / entry.name
+        if entry.is_dir():
+            shutil.copytree(entry, destination)
+        else:
+            shutil.copyfile(entry, destination)
+
+
+def _template_mid_crash(template: SimpleNamespace) -> None:
+    slot_swap = _ss()
+    original_change = slot_swap._change_pointer
+
+    def crash_after_change(*args: Any, **kwargs: Any) -> None:
+        original_change(*args, **kwargs)
+        raise _Crash
+
+    template_slot_swap = slot_swap
+    template_slot_swap._change_pointer = crash_after_change
+    try:
+        with pytest.raises(_Crash):
+            _swap(template, Recorder())
+    finally:
+        template_slot_swap._change_pointer = original_change
+    record = _record(template)
+    assert record["stage"] == "intent"
+    assert active_generation_id(template.slot) == "B"
+
+
+@pytest.mark.parametrize("scenario", ["swap", "rollback", "resume", "init"])
+@pytest.mark.parametrize("git_marker", [False, True], ids=["plain", "git"])
+@pytest.mark.parametrize("mode", ["once", "path"])
+@pytest.mark.parametrize("error_name", ["EIO", "EACCES"])
+def test_fault_injection_every_file_access_point(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    git_marker: bool,
+    mode: str,
+    error_name: str,
+) -> None:
+    slot_swap = _ss()
+    error = getattr(errno, error_name)
+    base = tmp_path.resolve()
+    injector = _SlotFaultInjector(monkeypatch)
+
+    template = _setup(base / "template", git_marker=git_marker)
+    if scenario == "rollback":
+        _swap(template, Recorder())
+        assert _record(template)["stage"] == "promoted"
+    elif scenario == "resume":
+        _template_mid_crash(template)
+    elif scenario == "init":
+        _swap(template, Recorder())
+        _rollback(template, Recorder())
+        assert _record(template)["stage"] == "rolled_back"
+
+    def run_operation(env: SimpleNamespace, recorder: Recorder) -> None:
+        if scenario == "swap":
+            _swap(env, recorder)
+        elif scenario == "rollback":
+            _rollback(env, recorder)
+        elif scenario == "resume":
+            _resume(env, recorder)
+        else:
+            slot_swap.initialize_slot(env.slot, required_files=REQUIRED, clock=lambda: TS)
+
+    env = _prepare_fault_work_env(template, base / "work")
+    record_path = env.slot / RECORD_NAME
+    index = 0
+    points = 0
+    while True:
+        assert index < 5000, "주입 지점 탐색이 끝나지 않았습니다"
+        _reset_fault_slot(template, env)
+        before_bytes = record_path.read_bytes()
+        before_record = json.loads(before_bytes)
+        history_before = len(before_record["rolled_back_checksums"])
+        recorder = Recorder()
+        injector.arm(env.slot, index=index, mode=mode, error=error)
+        try:
+            with suppress(Exception):
+                run_operation(env, recorder)
+        finally:
+            injector.disarm()
+        hit = injector.hit
+        if hit is None:
+            break
+        points += 1
+        index += 1
+
+        if scenario == "init":
+            assert record_path.read_bytes() == before_bytes, (
+                f"초기화가 기존 기록을 바꿨습니다: {hit}"
+            )
+            with pytest.raises(slot_swap.SlotSwapError):
+                slot_swap.initialize_slot(env.slot, required_files=REQUIRED, clock=lambda: TS)
+            assert record_path.read_bytes() == before_bytes
+        else:
+            first = _resume(env, recorder)
+            second = _resume(env, recorder)
+            record = _record(env)
+            assert first == second, f"두 번째 재개 결과가 다릅니다: {hit}"
+            assert record["audit_pending"] == [], f"대기 감사가 남았습니다: {hit}"
+            usage = slot_swap.serving_usability(env.slot, required_files=REQUIRED)
+            assert usage["usable"] is True, f"장애 제거 뒤 서빙이 막혔습니다: {hit} {usage}"
+            expected_generation = "B" if record["stage"] == "promoted" else "A"
+            assert active_generation_id(env.slot) == expected_generation, (
+                f"기록 단계와 실제 세대가 다릅니다: {hit} {record['stage']}"
+            )
+            if (
+                record["stage"] == "rolled_back"
+                and len(record["rolled_back_checksums"]) == history_before
+            ):
+                if _is_generation_folder_fault(
+                    env.slot, hit[1], str(record["candidate_generation"])
+                ):
+                    pytest.fail(f"후보 세대 파일 실패가 이력 없이 복귀했습니다: {hit}")
+                if scenario != "resume":
+                    assert _is_pointer_or_record_fault(env.slot, hit[1]), (
+                        f"이력 없이 이전 세대로 돌아간 실패 파일이 포인터나 기록이 아닙니다: {hit}"
+                    )
+
+    assert points > 0, "주입된 지점이 없습니다"
+    assert injector.hit is None
+    if scenario == "init":
+        fresh = _setup(base / "fresh", git_marker=git_marker, initialize=False)
+        created = slot_swap.initialize_slot(fresh.slot, required_files=REQUIRED, clock=lambda: TS)
+        assert created["stage"] == "idle"
+
+
+def test_pointer_lstat_io_error_is_not_treated_as_missing_pointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot_swap = _ss()
+    env = _setup(tmp_path, git_marker=True)
+    recorder = Recorder()
+    original_change = slot_swap._change_pointer
+
+    def crash_after_change(*args: Any, **kwargs: Any) -> None:
+        original_change(*args, **kwargs)
+        raise _Crash
+
+    monkeypatch.setattr(slot_swap, "_change_pointer", crash_after_change)
+    with pytest.raises(_Crash):
+        _swap(env, recorder)
+    monkeypatch.setattr(slot_swap, "_change_pointer", original_change)
+    assert _record(env)["stage"] == "intent"
+    assert active_generation_id(env.slot) == "B"
+    (env.slot / "LIVE").write_text("A\n", encoding="utf-8")
+
+    patch = _PathErrorPatch(monkeypatch, "lstat", env.slot / "LIVE.local")
+    before = (env.slot / RECORD_NAME).read_bytes()
+    for operation in (_resume, _rollback):
+        with pytest.raises(slot_swap.UnexpectedPointerError):
+            operation(env, recorder)
+        assert patch.calls >= 1
+        assert (env.slot / RECORD_NAME).read_bytes() == before
+        assert _record(env)["stage"] == "intent"
+        assert active_generation_id(env.slot) == "B"
+        patch.disable()  # 첫 번째 시도 뒤 장애를 없애 두 번째 함수 확인
+        patch.enabled = True
+    patch.disable()
+    result = _resume(env, recorder)
+    assert result["stage"] == "rolled_back"
+    assert active_generation_id(env.slot) == "A"
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+
+
+@pytest.mark.parametrize("state", ["rolled_back", "published_with_pending_audit"])
+def test_initialize_slot_record_lstat_io_error_keeps_existing_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    slot_swap = _ss()
+    env = _setup(tmp_path / "slot", git_marker=True)
+    if state == "rolled_back":
+        _swap(env, Recorder())
+        _rollback(env, Recorder())
+    else:
+        _prepare_published(env)
+    record_path = env.slot / RECORD_NAME
+    before_bytes = record_path.read_bytes()
+    before = json.loads(before_bytes)
+    assert before["attempt"] >= 0
+
+    patch = _PathErrorPatch(monkeypatch, "lstat", record_path)
+    with pytest.raises(slot_swap.SwapRecordError):
+        slot_swap.initialize_slot(env.slot, required_files=REQUIRED, clock=lambda: TS)
+    patch.disable()
+    assert patch.calls >= 1
+    assert record_path.read_bytes() == before_bytes
+    after = json.loads(record_path.read_bytes())
+    assert after["slot_id"] == before["slot_id"]
+    assert after["attempt"] == before["attempt"]
+    assert after["rolled_back_checksums"] == before["rolled_back_checksums"]
+    assert after["audit_pending"] == before["audit_pending"]
+    with pytest.raises(slot_swap.SlotSwapError):
+        slot_swap.initialize_slot(env.slot, required_files=REQUIRED, clock=lambda: TS)
+    assert record_path.read_bytes() == before_bytes
+
+    fresh = _setup(tmp_path / "fresh", git_marker=True, initialize=False)
+    created = slot_swap.initialize_slot(fresh.slot, required_files=REQUIRED, clock=lambda: TS)
+    assert created["stage"] == "idle"
+    empty_hash = dict(before)
+    empty_hash["attempt"] = before["attempt"] + 1
+    empty_hash["record_hash"] = ""
+    with pytest.raises(slot_swap.SwapRecordError):
+        slot_swap._write_record(env.slot, empty_hash)
+    assert record_path.read_bytes() == before_bytes
+
+
+def test_candidate_metadata_io_error_records_failure_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot_swap = _ss()
+    env = _setup(tmp_path, git_marker=True)
+    metadata_path = env.dirs["B"] / "metadata.json"
+    original_stat = os.stat
+    state = {"on": False}
+
+    def failing_stat(path: object = ".", *args: Any, **kwargs: Any) -> Any:
+        if state["on"] and _fault_path_key(path) == _fault_path_key(metadata_path):
+            raw = os.fspath(path) if not isinstance(path, int) else str(path)
+            raise OSError(errno.EIO, "주입", raw)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+
+    def load_after_arming(slot: Path, model_name: str) -> str:
+        resolved = _default_load(slot, model_name)
+        if resolved == "B":
+            state["on"] = True
+        return resolved
+
+    recorder = Recorder()
+    result = _swap(env, recorder, load=load_after_arming)
+    assert result["stage"] == "rolled_back"
+    candidate_checksum = env.infos["B"]["content_checksum"]
+    assert candidate_checksum in result["rolled_back_checksums"]
+    assert "rolled_back" in recorder.stages()
+    assert active_generation_id(env.slot) == "A"
+    assert _record(env)["audit_pending"] == []
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
+    state["on"] = False
+    with pytest.raises(slot_swap.EvidenceError):
+        _swap(env, recorder, load=_default_load)
+
+
+def test_previous_metadata_io_error_marks_rollback_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot_swap = _ss()
+    env = _setup(tmp_path, git_marker=True)
+    _swap(env, Recorder())
+    metadata_path = env.dirs["A"] / "metadata.json"
+    original_stat = os.stat
+    state = {"on": False}
+
+    def failing_stat(path: object = ".", *args: Any, **kwargs: Any) -> Any:
+        if state["on"] and _fault_path_key(path) == _fault_path_key(metadata_path):
+            raw = os.fspath(path) if not isinstance(path, int) else str(path)
+            raise OSError(errno.EIO, "주입", raw)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+
+    def load_after_arming(slot: Path, model_name: str) -> str:
+        resolved = _default_load(slot, model_name)
+        if resolved == "A":
+            state["on"] = True
+        return resolved
+
+    recorder = Recorder()
+    with pytest.raises(slot_swap.RollbackFailedError):
+        _rollback(env, recorder, load=load_after_arming)
+    failed_record = _record(env)
+    assert failed_record["stage"] == "rollback_failed"
+    assert "rollback_failed" in recorder.stages()
+    assert "rolled_back" not in recorder.stages()
+    state["on"] = False
+    resumed = _resume(env, recorder)
+    assert resumed["stage"] == "rolled_back"
+    assert env.infos["B"]["content_checksum"] in resumed["rolled_back_checksums"]
+    assert active_generation_id(env.slot) == "A"
+    assert _record(env)["audit_pending"] == []
+    assert slot_swap.serving_usability(env.slot, required_files=REQUIRED)["usable"] is True
