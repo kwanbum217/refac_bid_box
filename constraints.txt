@@ -343,7 +343,7 @@ protobuf==7.35.1
     #   googleapis-common-protos
     #   onnxruntime
     #   opentelemetry-proto
-pyarrow==25.0.0
+pyarrow==26.0.1
     # via refac-bid-box
 pyasn1==0.6.5
     # via pyasn1-modules
