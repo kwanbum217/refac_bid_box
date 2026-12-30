@@ -49,6 +49,8 @@ astra:
         - "src/ml/core4_floor_retrain.py"
         - "src/ml/conformal.py"
         - "src/ml/promotion.py"
+        # 공용 슬롯 교체 엔진은 DR-20261229-02 경계 계약과 함께 검토한다.
+        - "src/ml/slot_swap.py"
         - "src/ml/auto_promotion.py"
         - "src/ml/validate_model.py"
         - "src/ml/model_integrity.py"
