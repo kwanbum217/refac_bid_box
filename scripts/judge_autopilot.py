@@ -3123,7 +3123,7 @@ def _read_schedule_record(path: Path) -> tuple[dict[str, Any] | None, str]:
         return {}, ""
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return None, str(exc)
     if not isinstance(loaded, dict):
         return None, "일정 기록 최상위가 JSON 객체가 아닙니다."
@@ -3140,9 +3140,26 @@ def _parse_datetime_utc(value: Any) -> datetime | None:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
     return parsed.astimezone(UTC)
+
+
+def _recovery_timestamp(
+    raw: Any,
+    *,
+    label: str,
+    slot: datetime,
+    current: datetime,
+) -> tuple[datetime | None, str | None]:
+    parsed = _parse_datetime_utc(raw)
+    if parsed is None:
+        return None, f"{label}이 손상되었거나 없습니다."
+    if parsed < slot.astimezone(UTC):
+        return None, f"{label}이 현재 주기 시작보다 이전입니다."
+    if parsed > current.astimezone(UTC):
+        return None, f"{label}이 현재 시각보다 미래입니다."
+    return parsed, None
 
 
 def _recovery_attempts(record: Mapping[str, Any]) -> int | None:
@@ -3199,6 +3216,7 @@ def _collect_interruption_problem(
     autopilot: Autopilot,
     record: Mapping[str, Any],
     slot: datetime,
+    current: datetime,
 ) -> str | None:
     trigger = record.get("trigger")
     if trigger not in (None, "", "schedule"):
@@ -3216,7 +3234,7 @@ def _collect_interruption_problem(
         payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "상태 파일이 없습니다."
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return f"상태 파일이 손상되었습니다: {exc}"
     if not isinstance(payload, dict):
         return "상태 파일이 JSON 객체가 아닙니다."
@@ -3256,26 +3274,63 @@ def _collect_interruption_problem(
         ]
         if progressed:
             return f"수집 결과가 이미 기록되었습니다({', '.join(sorted(progressed))})"
-    state_started_raw = payload.get("started_at")
-    state_started = _parse_datetime_utc(state_started_raw)
-    if state_started_raw is not None and state_started is None:
-        return "상태 시작 시각이 손상되었습니다."
-    if state_started is not None and state_started < slot.astimezone(UTC):
-        return "다른 주기의 상태입니다."
-    record_run_id = record.get("run_id")
-    if record_run_id and str(record_run_id) != str(payload.get("run_id") or ""):
-        return "일정 기록과 상태의 실행 식별자가 다릅니다."
-    collect_started_raw = collect_state.get("started_at")
-    collect_started = _parse_datetime_utc(collect_started_raw)
-    if collect_started_raw is not None and collect_started is None:
-        return "수집 시작 시각이 손상되었습니다."
-    attempt_start = (
-        collect_started
-        or _parse_datetime_utc(payload.get("updated_at"))
-        or state_started
-        or _parse_datetime_utc(record.get("attempted_at"))
+    raw_run_id = payload.get("run_id")
+    if not isinstance(raw_run_id, str) or not raw_run_id.strip():
+        return "상태 실행 식별자가 없거나 손상되었습니다."
+    if "run_id" in record:
+        record_run_id = record.get("run_id")
+        if (
+            not isinstance(record_run_id, str)
+            or not record_run_id.strip()
+            or record_run_id != raw_run_id
+        ):
+            return "일정 기록과 상태의 실행 식별자가 다릅니다."
+    state_started, problem = _recovery_timestamp(
+        payload.get("started_at"),
+        label="상태 시작 시각",
+        slot=slot,
+        current=current,
     )
-    return _collect_effect_progress_problem(autopilot, attempt_start)
+    if problem:
+        return problem
+    collect_started, problem = _recovery_timestamp(
+        collect_state.get("started_at"),
+        label="수집 시작 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    updated_at, problem = _recovery_timestamp(
+        payload.get("updated_at"),
+        label="상태 갱신 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    attempted_at, problem = _recovery_timestamp(
+        record.get("attempted_at"),
+        label="일정 시도 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    if (
+        state_started is None
+        or collect_started is None
+        or updated_at is None
+        or attempted_at is None
+    ):
+        return "복구 시각을 확인할 수 없습니다."
+    if attempted_at > state_started:
+        return "일정 시도 시각이 상태 시작 시각보다 늦습니다."
+    if state_started > collect_started:
+        return "상태 시작 시각이 수집 시작 시각보다 늦습니다."
+    if collect_started > updated_at:
+        return "수집 시작 시각이 상태 갱신 시각보다 늦습니다."
+    return _collect_effect_progress_problem(autopilot, collect_started)
 
 
 def _pending_drift(autopilot: Autopilot, record: Mapping[str, Any]) -> str | None:
@@ -3288,13 +3343,14 @@ def _due_action(
     autopilot: Autopilot,
     record: Mapping[str, Any],
     slot: datetime,
+    current: datetime,
     drift_window: str | None,
 ) -> tuple[str, str]:
     attempted = str(record.get("slot") or "")
     if drift_window or not attempted or attempted < slot.isoformat():
         return "run", ""
     if attempted == slot.isoformat() and record.get("result") == "running":
-        problem = _collect_interruption_problem(autopilot, record, slot)
+        problem = _collect_interruption_problem(autopilot, record, slot, current)
         if problem is None:
             return "recovery", ""
         return "skip", f"자동 복구 불가: {problem}"
@@ -3324,7 +3380,7 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
         print(f"[if-due] 일정 기록을 읽을 수 없어 기존 파일을 보존합니다: {schedule_error}")
         return 0
     drift_window = _pending_drift(autopilot, record)
-    action, reason = _due_action(autopilot, record, slot, drift_window)
+    action, reason = _due_action(autopilot, record, slot, current, drift_window)
     if action == "skip":
         _print_due_skip(slot, record, reason)
         return 0
@@ -3361,7 +3417,7 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
             print(f"[if-due] 일정 기록을 읽을 수 없어 기존 파일을 보존합니다: {schedule_error}")
             return 0
         drift_window = _pending_drift(autopilot, record)
-        action, reason = _due_action(autopilot, record, slot, drift_window)
+        action, reason = _due_action(autopilot, record, slot, current, drift_window)
         if action == "skip":
             _print_due_skip(slot, record, reason)
             return 0
