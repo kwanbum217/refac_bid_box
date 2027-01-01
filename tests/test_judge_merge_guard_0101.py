@@ -305,7 +305,7 @@ def test_judge_stops_before_local_merge_when_remote_base_diverges(tmp_path: Path
     hook = (
         "import subprocess, tempfile, pathlib\n"
         "with tempfile.TemporaryDirectory() as tmp:\n"
-        f"    subprocess.run(['git', 'clone', {str(remote)!r}, tmp], check=True, capture_output=True)\n"
+        f"    subprocess.run(['git', 'clone', '-b', 'main', {str(remote)!r}, tmp], check=True, capture_output=True)\n"
         "    subprocess.run(['git', '-C', tmp, 'config', 'user.email', 'r@example.com'], check=True)\n"
         "    subprocess.run(['git', '-C', tmp, 'config', 'user.name', 'r'], check=True)\n"
         "    pathlib.Path(tmp, 'remote.txt').write_text('remote\\n', encoding='utf-8')\n"
@@ -318,6 +318,9 @@ def test_judge_stops_before_local_merge_when_remote_base_diverges(tmp_path: Path
     assert proc.returncode != 0, proc.stderr
     assert payload.get("ok") is False
     assert payload.get("stopped", {}).get("step") == "merge"
+    assert _git(fixture["remote"], "rev-parse", "refs/heads/main") != fixture["base_sha"]
+    assert _git(fixture["remote"], "rev-parse", "refs/heads/main^") == fixture["base_sha"]
+    assert _git(fixture["remote"], "show", "refs/heads/main:remote.txt") == "remote"
     assert _git(fixture["repo"], "rev-parse", "refs/heads/main") == fixture["base_sha"]
     assert fixture["worktree"].exists()
 
