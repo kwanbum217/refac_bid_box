@@ -867,7 +867,9 @@ class Autopilot:
             raise AutopilotError(
                 "우회 환경변수가 설정되어 실행을 중단합니다: " + ", ".join(bypass_variables)
             )
-        self._acquire_lock()
+        lock_reserved = bool(getattr(self, "_lock_reserved", False))
+        if not lock_reserved:
+            self._acquire_lock()
         try:
             state = self._read_state()
             if self.approved_core_run is not None:
@@ -982,7 +984,8 @@ class Autopilot:
             return state
         finally:
             self._close_orca_sender()
-            self._release_lock()
+            if not lock_reserved:
+                self._release_lock()
 
     def _require_approved_run(self, state: Mapping[str, Any] | None) -> None:
         """사용자 승인은 후보를 보고 내린 실행 하나에만 적용한다."""
@@ -3115,31 +3118,271 @@ def _notify_failure(
     _persist_notification_context(autopilot)
 
 
+def _read_schedule_record(path: Path) -> tuple[dict[str, Any] | None, str]:
+    if not path.is_file():
+        return {}, ""
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, str(exc)
+    if not isinstance(loaded, dict):
+        return None, "일정 기록 최상위가 JSON 객체가 아닙니다."
+    return loaded, ""
+
+
+def _parse_datetime_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _recovery_timestamp(
+    raw: Any,
+    *,
+    label: str,
+    slot: datetime,
+    current: datetime,
+) -> tuple[datetime | None, str | None]:
+    parsed = _parse_datetime_utc(raw)
+    if parsed is None:
+        return None, f"{label}이 손상되었거나 없습니다."
+    if parsed < slot.astimezone(UTC):
+        return None, f"{label}이 현재 주기 시작보다 이전입니다."
+    if parsed > current.astimezone(UTC):
+        return None, f"{label}이 현재 시각보다 미래입니다."
+    return parsed, None
+
+
+def _recovery_attempts(record: Mapping[str, Any]) -> int | None:
+    if "recovery_attempts" not in record:
+        return 0
+    raw = record.get("recovery_attempts")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return None
+    return raw
+
+
+def _collect_effect_paths(autopilot: Autopilot) -> tuple[list[Path], str]:
+    paths = getattr(autopilot, "paths", {}) or {}
+    effect_paths: list[Path] = []
+    for key in ("judge_results", "candidates"):
+        raw = paths.get(key)
+        if raw is not None:
+            path = Path(raw)
+            if path.exists():
+                effect_paths.append(path)
+    work_dir = paths.get("work_dir")
+    if work_dir is not None:
+        collect_dir = Path(work_dir) / "collect"
+        if collect_dir.is_dir():
+            try:
+                effect_paths.extend(path for path in collect_dir.rglob("*") if path.is_file())
+            except OSError as exc:
+                return [], str(exc)
+    return effect_paths, ""
+
+
+def _collect_effect_progress_problem(
+    autopilot: Autopilot,
+    attempt_start: datetime | None,
+) -> str | None:
+    effect_paths, error = _collect_effect_paths(autopilot)
+    if error:
+        return f"수집 산출물을 확인할 수 없습니다: {error}"
+    if not effect_paths:
+        return None
+    if attempt_start is None:
+        return "수집 시작 시각을 확인할 수 없어 기존 수집 산출물을 보존합니다."
+    for path in effect_paths:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError as exc:
+            return f"수집 산출물 시각을 확인할 수 없습니다: {path.name}: {exc}"
+        if datetime.fromtimestamp(mtime, UTC) >= attempt_start:
+            return f"수집 산출물이 이미 갱신되었습니다: {path.name}"
+    return None
+
+
+def _collect_interruption_problem(
+    autopilot: Autopilot,
+    record: Mapping[str, Any],
+    slot: datetime,
+    current: datetime,
+) -> str | None:
+    trigger = record.get("trigger")
+    if trigger not in (None, "", "schedule"):
+        return f"정기 실행이 아닙니다({trigger})"
+    recovery_attempts = _recovery_attempts(record)
+    if recovery_attempts is None:
+        return "복구 횟수 기록이 손상되었습니다."
+    if recovery_attempts >= 1:
+        return "이번 주기 자동 복구를 이미 시도했습니다."
+    paths = getattr(autopilot, "paths", {}) or {}
+    state_path = paths.get("state")
+    if state_path is None:
+        return "상태 파일 경로가 없습니다."
+    try:
+        payload = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "상태 파일이 없습니다."
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return f"상태 파일이 손상되었습니다: {exc}"
+    if not isinstance(payload, dict):
+        return "상태 파일이 JSON 객체가 아닙니다."
+    if payload.get("schema_version") != SCHEMA_VERSION:
+        return "상태 파일 버전이 다릅니다."
+    if payload.get("status") != "running":
+        return f"상태가 실행 중이 아닙니다({payload.get('status')})"
+    if payload.get("current_stage") != "collect":
+        return f"중단 단계가 수집이 아닙니다({payload.get('current_stage')})"
+    stages = payload.get("stages")
+    if not isinstance(stages, dict):
+        return "단계 기록이 손상되었습니다."
+    collect_state = stages.get("collect")
+    if not isinstance(collect_state, dict):
+        return "수집 단계 기록이 없습니다."
+    if collect_state.get("status") != "running":
+        return f"수집 단계가 실행 중이 아닙니다({collect_state.get('status')})"
+    if collect_state.get("finished_at") is not None or collect_state.get("result") is not None:
+        return "수집 단계 결과가 이미 기록되었습니다."
+    for stage, stage_state in stages.items():
+        if stage == "collect":
+            continue
+        if isinstance(stage_state, Mapping):
+            status = stage_state.get("status")
+            if status not in (None, "", "pending"):
+                return f"다른 단계가 이미 진행되었습니다({stage}:{status})"
+        elif stage_state is not None:
+            return f"단계 기록이 손상되었습니다({stage})"
+    context = payload.get("context")
+    if context is not None:
+        if not isinstance(context, Mapping):
+            return "상태 context가 손상되었습니다."
+        progressed = [
+            str(key)
+            for key in context
+            if key not in (ORCA_SENDER_CONTEXT_KEY, ORCA_RUN_CONTEXT_KEY)
+        ]
+        if progressed:
+            return f"수집 결과가 이미 기록되었습니다({', '.join(sorted(progressed))})"
+    raw_run_id = payload.get("run_id")
+    if not isinstance(raw_run_id, str) or not raw_run_id.strip():
+        return "상태 실행 식별자가 없거나 손상되었습니다."
+    if "run_id" in record:
+        record_run_id = record.get("run_id")
+        if (
+            not isinstance(record_run_id, str)
+            or not record_run_id.strip()
+            or record_run_id != raw_run_id
+        ):
+            return "일정 기록과 상태의 실행 식별자가 다릅니다."
+    state_started, problem = _recovery_timestamp(
+        payload.get("started_at"),
+        label="상태 시작 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    collect_started, problem = _recovery_timestamp(
+        collect_state.get("started_at"),
+        label="수집 시작 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    updated_at, problem = _recovery_timestamp(
+        payload.get("updated_at"),
+        label="상태 갱신 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    attempted_at, problem = _recovery_timestamp(
+        record.get("attempted_at"),
+        label="일정 시도 시각",
+        slot=slot,
+        current=current,
+    )
+    if problem:
+        return problem
+    if (
+        state_started is None
+        or collect_started is None
+        or updated_at is None
+        or attempted_at is None
+    ):
+        return "복구 시각을 확인할 수 없습니다."
+    if attempted_at > state_started:
+        return "일정 시도 시각이 상태 시작 시각보다 늦습니다."
+    if state_started > collect_started:
+        return "상태 시작 시각이 수집 시작 시각보다 늦습니다."
+    if collect_started > updated_at:
+        return "수집 시작 시각이 상태 갱신 시각보다 늦습니다."
+    return _collect_effect_progress_problem(autopilot, collect_started)
+
+
+def _pending_drift(autopilot: Autopilot, record: Mapping[str, Any]) -> str | None:
+    if not _drift_investigation_enabled(autopilot):
+        return None
+    return _pending_drift_window(autopilot, record)
+
+
+def _due_action(
+    autopilot: Autopilot,
+    record: Mapping[str, Any],
+    slot: datetime,
+    current: datetime,
+    drift_window: str | None,
+) -> tuple[str, str]:
+    attempted = str(record.get("slot") or "")
+    if drift_window or not attempted or attempted < slot.isoformat():
+        return "run", ""
+    if attempted == slot.isoformat() and record.get("result") == "running":
+        problem = _collect_interruption_problem(autopilot, record, slot, current)
+        if problem is None:
+            return "recovery", ""
+        return "skip", f"자동 복구 불가: {problem}"
+    return "skip", ""
+
+
+def _print_due_skip(slot: datetime, record: Mapping[str, Any], reason: str) -> None:
+    suffix = f" ({reason})" if reason else ""
+    print(
+        f"[if-due] 이번 주기({slot.isoformat()})는 이미 시도했습니다: "
+        f"{record.get('result')}{suffix}"
+    )
+
+
 def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
     """정기 시각 또는 미처리 드리프트 신호가 있으면 한 번 실행한다.
 
     launchd 가 짧은 주기로 부른다. 이번 주기(가장 최근 수요일 05:00 이후)를 이미
-    시도했거나 준비가 안 됐으면 아무것도 하지 않고 0 으로 끝난다. 일시 원인 실패는
-    같은 주기 안에서 정해진 횟수만큼 간격을 두고 다시 시도하며, 게이트 탈락은
-    재시도하지 않는다.
+    시도했으면 중단된 수집 상태가 확인될 때 같은 주기에 한 번만 자동 복구한다.
+    준비가 안 됐거나 다른 실행이 잠금을 보유하면 시도를 소비하지 않고 0 으로 끝난다.
     """
     current = now or datetime.now(UTC)
     slot = latest_slot(current)
     schedule_path = autopilot.paths["state"].parent / SCHEDULE_FILE
-    record: dict[str, Any] = {}
-    if schedule_path.is_file():
-        with suppress(OSError, json.JSONDecodeError):
-            loaded = json.loads(schedule_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                record = loaded
-    drift_window = (
-        _pending_drift_window(autopilot, record)
-        if _drift_investigation_enabled(autopilot)
-        else None
-    )
-    attempted = str(record.get("slot") or "")
-    if not drift_window and attempted and attempted >= slot.isoformat():
-        print(f"[if-due] 이번 주기({slot.isoformat()})는 이미 시도했습니다: {record.get('result')}")
+    record, schedule_error = _read_schedule_record(schedule_path)
+    if record is None:
+        print(f"[if-due] 일정 기록을 읽을 수 없어 기존 파일을 보존합니다: {schedule_error}")
+        return 0
+    drift_window = _pending_drift(autopilot, record)
+    action, reason = _due_action(autopilot, record, slot, current, drift_window)
+    if action == "skip":
+        _print_due_skip(slot, record, reason)
         return 0
     max_retries, interval_seconds = _retry_settings(autopilot)
     sleeper = getattr(autopilot, "_sleeper", None)
@@ -3154,6 +3397,62 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
     if missing:
         print(f"[if-due] 대기: {', '.join(missing)} 준비 안 됨 (주기 {slot.isoformat()})")
         return 0
+    lock_method = getattr(autopilot, "_acquire_lock", None)
+    release_method = getattr(autopilot, "_release_lock", None)
+    lock_reserved = False
+    if callable(lock_method):
+        if getattr(autopilot, "_lock_file", None) is not None:
+            print("[if-due] 다른 실행기가 잠금을 보유하고 있어 이번 호출은 건너뜁니다.")
+            return 0
+        try:
+            lock_method()
+        except LockError:
+            print("[if-due] 다른 실행기가 잠금을 보유하고 있어 이번 호출은 건너뜁니다.")
+            return 0
+        autopilot._lock_reserved = True
+        lock_reserved = True
+    try:
+        record, schedule_error = _read_schedule_record(schedule_path)
+        if record is None:
+            print(f"[if-due] 일정 기록을 읽을 수 없어 기존 파일을 보존합니다: {schedule_error}")
+            return 0
+        drift_window = _pending_drift(autopilot, record)
+        action, reason = _due_action(autopilot, record, slot, current, drift_window)
+        if action == "skip":
+            _print_due_skip(slot, record, reason)
+            return 0
+        return _run_due_attempt(
+            autopilot,
+            current=current,
+            slot=slot,
+            schedule_path=schedule_path,
+            record=record,
+            drift_window=drift_window,
+            action=action,
+            max_retries=max_retries,
+            interval_seconds=interval_seconds,
+            sleeper=sleeper,
+        )
+    finally:
+        if lock_reserved:
+            autopilot._lock_reserved = False
+            if callable(release_method):
+                release_method()
+
+
+def _run_due_attempt(
+    autopilot: Autopilot,
+    *,
+    current: datetime,
+    slot: datetime,
+    schedule_path: Path,
+    record: dict[str, Any],
+    drift_window: str | None,
+    action: str,
+    max_retries: int,
+    interval_seconds: float,
+    sleeper: Callable[[float], None] | None,
+) -> int:
     previous = dict(record)
     handled_raw = record.get("drift_windows_handled")
     handled = [str(item) for item in handled_raw] if isinstance(handled_raw, list) else []
@@ -3178,6 +3477,31 @@ def run_if_due(autopilot: Autopilot, now: datetime | None = None) -> int:
             "error",
             "error_type",
             "failure",
+        ):
+            record.pop(stale_key, None)
+    elif action == "recovery":
+        record = {
+            **previous,
+            "slot": slot.isoformat(),
+            "trigger": "schedule",
+            "drift_windows_handled": handled,
+            "result": "running",
+            "recovery_attempts": 1,
+            "recovery_started_at": current.astimezone(SCHEDULE_TZ).isoformat(),
+            "interrupted_attempt": previous,
+        }
+        if not record.get("attempted_at"):
+            record["attempted_at"] = slot.astimezone(SCHEDULE_TZ).isoformat()
+        for stale_key in (
+            "finished_at",
+            "failed_stage",
+            "failure_stage",
+            "stage",
+            "reason",
+            "error",
+            "error_type",
+            "failure",
+            "attempts",
         ):
             record.pop(stale_key, None)
     else:
