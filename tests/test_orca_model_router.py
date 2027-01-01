@@ -376,6 +376,9 @@ class TestModelPoolAndSelection:
             # 2026-11-22 등록. OpenCode Go 유료 모델 두 개, 명시 지정 전용입니다.
             "opencode-go-deepseek-v41",
             "opencode-go-glm-flash",
+            # 2027-01-01 등록. OpenDesign Go 유료 모델 두 개, 명시 지정 전용입니다.
+            "opendesign-deepseek-flash",
+            "opendesign-kimi-flash",
         }
 
 

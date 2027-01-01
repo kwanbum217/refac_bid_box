@@ -1,7 +1,7 @@
 # Orca 워커 모델 풀 정본
 
 > **작성일**: 2026-08-30
-> **수정일**: 2026-12-04
+> **수정일**: 2027-01-01
 > **버전**: v1.0.0
 > **배정표 정본**: [`scripts/orca_model_router.py`](../../scripts/orca_model_router.py) 의 `TIER_POLICY`
 > 본 문서는 배정 근거와 가용성 실측을 기록합니다. 실제 배정은 코드가 결정하며, 문서와
@@ -63,6 +63,8 @@
 | `cmd-beam-free` | `reflection/beam:free` | Command Code | X (`False`) | 2026-10-18 등록. 명시 지정 전용 무료 리뷰어. `--effort` 는 `default`/`low`/`medium`/`high`/`xhigh`/`max` |
 | `cmd-minimax-flash-free` | `minimax/minimax-m3.1-flash:free` | Command Code | X (`False`) | 2026-10-20 등록. 명시 지정 전용 무료 빌더/조사. `--effort` 는 `default`/`low`/`medium`/`high`/`xhigh`/`max` |
 | `cmd-glyph-free` | `stealth/glyph-cluster:free` | Command Code | X (`False`) | 2026-10-18 등록. 명시 지정 전용 무료 빌더/조사 보조. `--effort` 는 `default`/`low`/`medium`/`high`/`xhigh` (max 없음) |
+| `opendesign-deepseek-flash` | `opendesign/deepseek-v4.1-flash` | OpenDesign | X (`False`) | 2027-01-01 사용자 지정 빌더. pi 로 실행하며 명세는 14장 |
+| `opendesign-kimi-flash` | `opendesign/kimi-k3.2-flash` | OpenDesign | X (`False`) | 2027-01-01 사용자 지정 리뷰어. pi 로 실행하며 명세는 14장 |
 
 `gemini-3.7-flash-*`, `deepseek-pro`, `glm`, `qwen-max`, `grok-4.6`, `grok-4.5`, `cmd-glm-flash`, `cmd-hy4-preview`, `qwen-nemotron-ultra-free` 모델은 `auto_selectable=False`로 설정되어 자동 배정되지 않으며, `--model` 명시 지정과 `WORKER_MODEL_NOTICE`를 거쳐야 사용됩니다.
 
@@ -490,3 +492,135 @@ Dispatch 마다 같은 자로 재려면 `scripts/opencode_session_stats.py` 를 
 
 표의 `variant` 열이 런처 `--variant` 지정이 실제로 적용됐는지 판정하는 근거입니다. 화면 상태줄이나
 `OPENCODE_CONFIG_CONTENT` 값이 아니라 세션 기록의 `model.variant` 만 신뢰합니다.
+
+## 14. OpenDesign 워커 명세 (2027-01-01)
+
+OpenDesign Go 요금제의 두 모델을 pi 로 실행합니다. 2027-01-01 사용자 지정이며, 자동 배정하지 않고
+`--model` 로 명시할 때만 씁니다. 실행 정본은 `MODEL_POOL` 의 두 항목입니다.
+
+### 14.1 모델과 역할
+
+| 항목 | 빌더 | 리뷰어 |
+| --- | --- | --- |
+| 풀 키 | `opendesign-deepseek-flash` | `opendesign-kimi-flash` |
+| 모델 ID | `opendesign/deepseek-v4.1-flash` | `opendesign/kimi-k3.2-flash` |
+| 맡기는 일 | 구현, 조사 | 독립 리뷰, 조사 |
+| 계열(`family`) | `deepseek` | `kimi` |
+| 추론 등급 | `low`, `medium`, `high`, `max` | `high` 하나 |
+| 위험도별 등급 | low·medium 은 `high`, high 는 `max` | 모두 `high` |
+| pi 문맥 / 출력 설정 | 328,000 / 128,000 토큰 | 232,000 / 32,000 토큰 |
+
+- 두 모델은 제공자가 같으므로 독립 리뷰 여부는 계열로 가립니다. 빌더와 리뷰어에 모두 DeepSeek 을
+  지정하면 라우터가 거부합니다.
+- 문맥과 출력 값은 2027-01-01 `GET /v1/models` 의 `context_budget` 과 `output_budget` 입니다.
+  모델 자체의 최대 문맥은 두 모델 모두 약 105만 토큰입니다.
+- Kimi 에 `max` 를 지정해도 pi 는 오류를 내지 않습니다. 실제로 어떤 등급이 적용됐는지 응답만으로는
+  알 수 없으므로 호출하는 쪽에서 `high` 로 지정합니다.
+
+### 14.2 접속 설정
+
+| 항목 | 값 |
+| --- | --- |
+| 설정 파일 | `~/.pi/agent/models.json` 의 `providers.opendesign` (저장소 밖, Git 미추적) |
+| 주소 | `https://amr-link.open-design.ai/v1` |
+| 형식 | `openai-completions`, 추론 등급은 최상위 `reasoning_effort` 로 전달 |
+| 키 | 환경변수 `OPENDESIGN_API_KEY` 참조. 값을 설정 파일·저장소·로그·메모에 적지 않음 |
+
+```json
+"opendesign": {
+  "baseUrl": "https://amr-link.open-design.ai/v1",
+  "api": "openai-completions",
+  "apiKey": "$OPENDESIGN_API_KEY",
+  "compat": {
+    "thinkingFormat": "openai",
+    "supportsReasoningEffort": true,
+    "maxTokensField": "max_tokens"
+  },
+  "models": [
+    {
+      "id": "deepseek-v4.1-flash",
+      "contextWindow": 328000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinkingLevelMap": {
+        "off": null, "minimal": null, "low": "low", "medium": "medium",
+        "high": "high", "xhigh": null, "max": "max"
+      }
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "contextWindow": 232000,
+      "maxTokens": 32000,
+      "reasoning": true,
+      "thinkingLevelMap": {
+        "off": null, "minimal": null, "low": null, "medium": null,
+        "high": "high", "xhigh": null, "max": null
+      }
+    }
+  ]
+}
+```
+
+키를 등록하기 전에 열린 셸에는 환경변수가 없습니다. 그 셸에서는 pi 가 `No API key found for opendesign`
+으로 끝나므로 모델 장애로 읽지 말고 새 로그인 셸에서 다시 확인합니다.
+
+### 14.3 기동
+
+`scripts/orca_taskctl.py dispatch` 에는 pi 런처가 없어 이 모델의 런처를 자동으로 고르지 못합니다.
+Task 를 만든 뒤 `worker-start` 로 띄웁니다.
+
+```bash
+# 빌더
+orca orchestration worker-start --task <task_id> --agent pi \
+  --model opendesign/deepseek-v4.1-flash --effort max --worktree path:<워크트리> --run <run_id> --json
+
+# 리뷰어
+orca orchestration worker-start --task <task_id> --agent pi \
+  --model opendesign/kimi-k3.2-flash --effort high --worktree path:<워크트리> --run <run_id> --json
+```
+
+1. 기동 전 가용성은 `zsh -lic "pi --list-models opendesign"` 과 라우터의 `probe_model` 로 확인합니다.
+2. 기동 뒤 터미널 상태줄에 `(opendesign) deepseek-v4.1-flash • max` 처럼 제공자, 모델, 등급이
+   맞게 나오는지 확인합니다.
+3. 멈춘 작업은 새 Task 를 만들지 않고 `worker-stop` 뒤 `worker-start --task <같은 task> --retry-of <dispatch>`
+   로 이어갑니다.
+
+### 14.4 한도와 비용
+
+공식 문서의 2027-01-01 기준 값입니다.
+
+| 항목 | Go 요금제 |
+| --- | --- |
+| 동시 실행 | 작업 공간 전체 10개. 앱과 모든 키가 함께 씀 |
+| DeepSeek V4.1 Flash | 5시간 $10, 7일 $30, 차감 배수 0.5 |
+| Kimi K3.2 Flash | 월 최대 $100. 5시간·7일 한도와 배수는 문서에 없음 |
+| 차감 순서 | Coding Plan, 회원 보너스, API 지갑 순 |
+
+- **한도를 다 쓰면 API 지갑 잔액에서 자동으로 빠집니다.** 이때는 오류가 나지 않아 워커가 알 수
+  없습니다. 추가 결제를 막으려면 콘솔에서 지갑 잔액과 Auto top-up 을 확인합니다.
+- `429` 는 동시 실행 초과, 한도 소진, 짧은 시간의 과다 호출 중 하나입니다. 2027-01-01 에 요청 16건을
+  한꺼번에 보내자 `tier_limit_exceeded`(`limit_kind: concurrency`, `limit: 10`)가 났습니다.
+- `503` 은 상위 제공자 혼잡이므로 잠시 뒤 다시 시도합니다.
+
+### 14.5 운영 규칙
+
+1. 쓰기 워커는 다른 풀과 합쳐 3대까지입니다.
+2. 한도 오류나 `429` 가 반복되면 워커는 커밋하고 멈춥니다. 다른 모델로 바꾸는 일은 사용자가 정합니다.
+3. 키가 노출되면 콘솔의 API keys 에서 폐기하고 새로 발급합니다. 실행 중인 워커는 기동할 때의 키를 계속
+   쓰므로 키를 바꾼 뒤 14.3 의 3번 절차로 다시 띄웁니다.
+4. 모델이나 등급을 바꾸기 전에 공식 문서와 `GET /v1/models` 를 먼저 확인합니다.
+
+### 14.6 확인 기록 (2027-01-01, pi 1.12.0)
+
+| 확인 항목 | 결과 |
+| --- | --- |
+| `probe_model` | 두 모델 모두 정상 응답 |
+| pi 파일 읽기 도구 | 두 모델 모두 정상 |
+| DeepSeek `max` 기동 | Orca 워커 2대의 상태줄에서 확인 |
+| Kimi 리뷰 실적 | 아직 없음. 첫 리뷰는 판정과 근거를 코디네이터가 함께 대조 |
+
+공식 문서: [빠른 시작](https://router.open-design.ai/docs/md/en/quickstart.md),
+[추론 설정](https://router.open-design.ai/docs/md/en/text-models.md),
+[요금과 한도](https://router.open-design.ai/docs/md/en/billing.md),
+[오류 대응](https://router.open-design.ai/docs/md/en/troubleshooting.md),
+[FAQ](https://open-design.ai/help/faq/)
