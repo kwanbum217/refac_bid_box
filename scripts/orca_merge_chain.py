@@ -1385,7 +1385,30 @@ def _merge_guard_error(detail: str, reason: str) -> ChainError:
     return exc
 
 
-def _abort_merge_attempt(repo: Path, pre_merge_head: str) -> None:
+def _abort_merge_attempt(
+    repo: Path,
+    pre_merge_head: str,
+    *,
+    expected_merge_tree: str | None = None,
+    expected_unstaged: str | None = None,
+    expected_untracked: str | None = None,
+) -> bool:
+    head = _git(repo, "rev-parse", "--verify", "HEAD")
+    current = head.stdout.strip().lower() if head.returncode == 0 else ""
+    if current != pre_merge_head:
+        return False
+    if expected_merge_tree is not None:
+        index_tree = _git(repo, "write-tree")
+        if index_tree.returncode != 0 or index_tree.stdout.strip().lower() != expected_merge_tree:
+            return False
+    if expected_unstaged is not None:
+        unstaged = _git(repo, "diff", "--binary")
+        if unstaged.returncode != 0 or unstaged.stdout != expected_unstaged:
+            return False
+    if expected_untracked is not None:
+        untracked = _git(repo, "ls-files", "--others", "--exclude-standard")
+        if untracked.returncode != 0 or untracked.stdout != expected_untracked:
+            return False
     _git(repo, "merge", "--abort")
     head = _git(repo, "rev-parse", "--verify", "HEAD")
     current = head.stdout.strip().lower() if head.returncode == 0 else ""
@@ -1396,6 +1419,7 @@ def _abort_merge_attempt(repo: Path, pre_merge_head: str) -> None:
     if abort_head.exists():
         with contextlib.suppress(OSError):
             abort_head.unlink()
+    return True
 
 
 def merge_branch(
@@ -1472,6 +1496,14 @@ def merge_branch(
                 f"검증 트리 SHA 가 고정값과 다릅니다: expected={expected_tree_ref} actual={expected_tree_sha}",
                 "invalid_expected_tree",
             )
+    pre_merge_unstaged_proc = _git(repo, "diff", "--binary")
+    pre_merge_unstaged = (
+        pre_merge_unstaged_proc.stdout if pre_merge_unstaged_proc.returncode == 0 else None
+    )
+    pre_merge_untracked_proc = _git(repo, "ls-files", "--others", "--exclude-standard")
+    pre_merge_untracked = (
+        pre_merge_untracked_proc.stdout if pre_merge_untracked_proc.returncode == 0 else None
+    )
     proc = _git(repo, "merge", "--no-ff", "--no-commit", candidate_sha_full)
     if proc.returncode != 0:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
@@ -1512,7 +1544,13 @@ def merge_branch(
         )
     staged_tree = staged.stdout.strip().lower()
     if expected_tree_sha is not None and staged_tree != expected_tree_sha:
-        _abort_merge_attempt(repo, pre_merge_head)
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
         raise _merge_guard_error(
             f"병합 결과 트리가 검증 트리와 다릅니다: expected={expected_tree_sha} actual={staged_tree}",
             "merge_tree_mismatch",
@@ -1523,16 +1561,34 @@ def merge_branch(
     commit = _git(repo, "commit", "-m", message, env_extra=commit_env)
     if commit.returncode != 0:
         combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
-        _abort_merge_attempt(repo, pre_merge_head)
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
         raise _merge_guard_error(f"merge 커밋 실패: {_tail(combined)}", "commit_failed")
     merge_head = _resolve_git_path(repo, "MERGE_HEAD")
     if merge_head.exists():
-        _abort_merge_attempt(repo, pre_merge_head)
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
         raise _merge_guard_error(f"MERGE_HEAD 가 남아 있습니다: {merge_head}", "merge_head_left")
     new_head = _resolve_commit_sha(repo, "HEAD")
     parents = _commit_parents(repo, new_head)
     if parents != [pre_merge_head, candidate_sha_full]:
-        _abort_merge_attempt(repo, pre_merge_head)
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
         raise _merge_guard_error(
             f"병합 커밋 부모가 기대와 다릅니다: expected={[pre_merge_head, candidate_sha_full]} actual={parents}",
             "merge_parents_mismatch",
@@ -1541,7 +1597,13 @@ def merge_branch(
     if final_tree != staged_tree or (
         expected_tree_sha is not None and final_tree != expected_tree_sha
     ):
-        _abort_merge_attempt(repo, pre_merge_head)
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
         raise _merge_guard_error(
             f"병합 커밋 결과가 검증 트리와 다릅니다: expected={expected_tree_sha or staged_tree} actual={final_tree}",
             "merge_result_mismatch",

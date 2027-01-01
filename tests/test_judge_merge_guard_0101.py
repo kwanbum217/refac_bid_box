@@ -450,3 +450,236 @@ def test_push_base_preserves_local_merge_when_remote_has_different_sha_after_los
     assert excinfo.value.step == "push"
     assert _git(fixture["repo"], "rev-parse", "refs/heads/main") == merge_sha
     assert _git(fixture["remote"], "rev-parse", "refs/heads/main") == base
+
+
+def _install_post_commit_tree_hook(repo: Path) -> Path:
+    hook = repo / ".git" / "hooks" / "post-commit"
+    body = """import subprocess
+from pathlib import Path
+
+repo = Path.cwd()
+marker = repo / ".git" / "post_commit_tree_hook_done"
+if marker.exists():
+    raise SystemExit(0)
+marker.write_text("done", encoding="utf-8")
+Path("hook_commit.txt").write_text("hook\\n", encoding="utf-8")
+subprocess.run(["git", "add", "hook_commit.txt"], check=True, capture_output=True)
+subprocess.run(
+    ["git", "commit", "--amend", "--no-edit"], check=True, capture_output=True
+)
+Path("staged_after_hook.txt").write_text("staged by hook\\n", encoding="utf-8")
+subprocess.run(
+    ["git", "add", "staged_after_hook.txt"], check=True, capture_output=True
+)
+Path("shared.txt").write_text("user pending\\n", encoding="utf-8")
+"""
+    return _executable(hook, _hook_script(body))
+
+
+def _git_wrapper_lookup_unavailable_after_push(tmp_path: Path, *, log: Path, marker: Path) -> Path:
+    wrapper = tmp_path / "bin_lookup_lost" / "git"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'REAL_GIT="{REAL_GIT}"\n'
+        "IS_PUSH=0\n"
+        "IS_LS_REMOTE=0\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "push" ]; then IS_PUSH=1; fi\n'
+        '  if [ "$arg" = "ls-remote" ]; then IS_LS_REMOTE=1; fi\n'
+        "done\n"
+        'if [ "$IS_PUSH" = "1" ]; then\n'
+        f'  echo "$@" >> {str(log)!r}\n'
+        '  "$REAL_GIT" "$@"\n'
+        "  rc=$?\n"
+        '  if [ "$rc" = "0" ]; then\n'
+        f"    : > {str(marker)!r}\n"
+        '    echo "fatal: the remote end hung up unexpectedly" >&2\n'
+        "    exit 128\n"
+        "  fi\n"
+        '  exit "$rc"\n'
+        "fi\n"
+        f'if [ "$IS_LS_REMOTE" = "1" ] && [ -f {str(marker)!r} ]; then\n'
+        '  echo "fatal: unable to access remote" >&2\n'
+        "  exit 128\n"
+        "fi\n"
+        'exec "$REAL_GIT" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return wrapper
+
+
+def test_merge_branch_preserves_unexpected_post_commit_tree_and_worktree(
+    tmp_path: Path,
+) -> None:
+    from scripts import orca_merge_chain as chain
+
+    fixture = _make_fixture(tmp_path)
+    repo = fixture["repo"]
+    _install_post_commit_tree_hook(repo)
+
+    with pytest.raises(chain.ChainError) as excinfo:
+        chain.merge_branch(
+            repo,
+            fixture["branch"],
+            "merge: 판정 후보",
+            expected_base=fixture["base_sha"],
+            expected_head=fixture["candidate_sha"],
+            expected_tree=fixture["merge_tree"],
+            judge=True,
+        )
+
+    assert excinfo.value.step == "merge"
+    assert excinfo.value.meta.get("reason") == "merge_result_mismatch"
+    head = _git(repo, "rev-parse", "HEAD")
+    assert head != fixture["base_sha"]
+    assert _git(repo, "show", f"{head}:hook_commit.txt") == "hook"
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "user pending\n"
+    assert _git(repo, "diff", "--cached", "--name-only").splitlines() == ["staged_after_hook.txt"]
+    assert (repo / "staged_after_hook.txt").read_text(encoding="utf-8") == "staged by hook\n"
+
+
+def test_judge_preserves_unexpected_merge_state_and_stops_push_and_cleanup(
+    tmp_path: Path,
+) -> None:
+    fixture = _make_fixture(tmp_path)
+    repo = fixture["repo"]
+    _install_post_commit_tree_hook(repo)
+
+    proc, payload = _run_cli(fixture, _judge_argv(fixture))
+
+    assert proc.returncode != 0
+    assert payload.get("ok") is False
+    assert payload.get("status") == "preserved_stop"
+    assert payload.get("preserved_stop") is True
+    assert payload.get("merged") == []
+    step_names = [step.get("step") for step in payload.get("steps", [])]
+    assert "merge" in step_names
+    assert "push" not in step_names
+    assert "cleanup" not in step_names
+    assert payload.get("cleanup_pending") == []
+    assert _git(fixture["remote"], "rev-parse", "refs/heads/main") == fixture["base_sha"]
+    head = _git(repo, "rev-parse", "refs/heads/main")
+    assert head != fixture["base_sha"]
+    assert _git(repo, "show", f"{head}:hook_commit.txt") == "hook"
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "user pending\n"
+    assert "staged_after_hook.txt" in _git(repo, "diff", "--cached", "--name-only").splitlines()
+    assert fixture["worktree"].exists()
+    branch_lines = _git(repo, "branch", "--list", fixture["branch"]).splitlines()
+    assert any(line.strip().lstrip("+* ") == fixture["branch"] for line in branch_lines)
+
+
+def test_merge_branch_normal_merge_and_clean_verification_failure_contract(
+    tmp_path: Path,
+) -> None:
+    from scripts import orca_merge_chain as chain
+
+    fixture = _make_fixture(tmp_path)
+    repo = fixture["repo"]
+    short = chain.merge_branch(
+        repo,
+        fixture["branch"],
+        "merge: 정상 계약",
+        expected_base=fixture["base_sha"],
+        expected_head=fixture["candidate_sha"],
+        expected_tree=fixture["merge_tree"],
+        judge=True,
+    )
+    merge_sha = _git(repo, "rev-parse", "HEAD")
+    assert merge_sha.startswith(short)
+    assert _git(repo, "show", "-s", "--format=%P", merge_sha).split() == [
+        fixture["base_sha"],
+        fixture["candidate_sha"],
+    ]
+    assert _git(repo, "rev-parse", f"{merge_sha}^{{tree}}") == fixture["merge_tree"]
+    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+    clean_tmp = tmp_path / "clean_failure"
+    clean_tmp.mkdir()
+    clean_fixture = _make_fixture(clean_tmp)
+    clean_repo = clean_fixture["repo"]
+    wrong_tree = _git(clean_repo, "rev-parse", "refs/heads/main^{tree}")
+    with pytest.raises(chain.ChainError) as excinfo:
+        chain.merge_branch(
+            clean_repo,
+            clean_fixture["branch"],
+            "merge: 검증 실패",
+            expected_base=clean_fixture["base_sha"],
+            expected_head=clean_fixture["candidate_sha"],
+            expected_tree=wrong_tree,
+            judge=True,
+        )
+    assert excinfo.value.meta.get("reason") == "merge_tree_mismatch"
+    assert _git(clean_repo, "rev-parse", "HEAD") == clean_fixture["base_sha"]
+    assert _git(clean_repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert not (clean_repo / ".git" / "MERGE_HEAD").exists()
+
+
+def test_push_base_preserves_local_merge_when_remote_lookup_unavailable_after_loss(
+    tmp_path: Path,
+) -> None:
+    from scripts import orca_merge_chain as chain
+
+    fixture = _make_fixture(tmp_path)
+    repo = fixture["repo"]
+    _git(repo, "merge", "--no-ff", "-m", "merge: 판정 후보", fixture["candidate_sha"])
+    merge_sha = _git(repo, "rev-parse", "refs/heads/main")
+    marker = tmp_path / "pushed.marker"
+    log = tmp_path / "git_calls.log"
+    wrapper = _git_wrapper_lookup_unavailable_after_push(tmp_path, log=log, marker=marker)
+    old_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{wrapper.parent}{os.pathsep}{old_path}"
+    try:
+        with pytest.raises(chain.ChainError) as excinfo:
+            chain.push_base(
+                repo,
+                "origin",
+                "main",
+                expected_sha=merge_sha,
+                expected_remote=fixture["base_sha"],
+            )
+    finally:
+        os.environ["PATH"] = old_path
+    assert excinfo.value.step == "push"
+    assert "확인할 수 없습니다" in excinfo.value.detail
+    assert marker.exists()
+    assert _git(repo, "rev-parse", "refs/heads/main") == merge_sha
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "candidate\n"
+    assert _git(fixture["remote"], "rev-parse", "refs/heads/main") == merge_sha
+
+
+def test_judge_preserves_local_merge_and_exit_state_when_remote_lookup_unavailable_after_loss(
+    tmp_path: Path,
+) -> None:
+    fixture = _make_fixture(tmp_path)
+    marker = tmp_path / "pushed.marker"
+    log = tmp_path / "git_calls.log"
+    wrapper = _git_wrapper_lookup_unavailable_after_push(tmp_path, log=log, marker=marker)
+    env = dict(os.environ)
+    env["PATH"] = f"{wrapper.parent}{os.pathsep}{env.get('PATH', '')}"
+
+    proc, payload = _run_cli(fixture, _judge_argv(fixture), env=env)
+
+    assert proc.returncode != 0
+    assert payload.get("ok") is False
+    assert payload.get("status") == "local_merge_only"
+    assert payload.get("stopped", {}).get("step") == "push"
+    assert payload.get("merged") == []
+    assert marker.exists()
+    repo = fixture["repo"]
+    merge_sha = _git(repo, "rev-parse", "refs/heads/main")
+    assert merge_sha != fixture["base_sha"]
+    assert _git(fixture["remote"], "rev-parse", "refs/heads/main") == merge_sha
+    assert _git(repo, "show", "-s", "--format=%P", merge_sha).split() == [
+        fixture["base_sha"],
+        fixture["candidate_sha"],
+    ]
+    assert _git(repo, "rev-parse", f"{merge_sha}^{{tree}}") == fixture["merge_tree"]
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "candidate\n"
+    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert fixture["worktree"].exists()
+    branch_lines = _git(repo, "branch", "--list", fixture["branch"]).splitlines()
+    assert any(line.strip().lstrip("+* ") == fixture["branch"] for line in branch_lines)
+    assert not any(step.get("step") == "cleanup" for step in payload.get("steps", []))
