@@ -1,7 +1,7 @@
 # 다중 에이전트 셋업 가이드
 
 > **작성일**: 2026-07-31
-> **수정일**: 2026-12-04
+> **수정일**: 2027-01-01
 > **버전**: v1.2
 > **목적**: opencode, Cursor, Codex, Claude Code, Antigravity 등 서로 다른 AI 코딩 에이전트를 돌아가며 사용해도, 세션 시작 시 동일한 프로젝트 규칙이 자동으로 로드되고 Orca로 섹션 협업을 조율하도록 하는 아키텍처를 설명합니다.
 
@@ -171,6 +171,7 @@
 - **모든 워커는 대화형 TUI 로 실행합니다(2026-10-13 사용자 결정).** 빌더·리뷰어 모두 Orca 터미널(사용자가 왼쪽 하위 세션에서 보는 창) 안에서 대화형 화면으로 진행해야 하며, 화면 없이 끝나는 단발 실행(`hermes -z`, `qwen` 위치 인자·`-p`, `cmd -p` 등)이나 배경 프로세스로 워커를 돌리지 않습니다. 런처가 없거나 런처가 모델을 거부하는 CLI 는 그 터미널에서 대화형 플래그로 직접 실행합니다(예: `qwen -m <모델> --yolo -i "$(cat .orca/preamble_*.txt)"`). 런처의 허용 모델 목록에 없는 모델은 런처가 "등록되지 않은 ID" 로 기동을 거부하고 아무 일도 하지 않으므로, Dispatch 직후 터미널 화면에서 실제 기동을 확인합니다.
 - 워커 모델 배정의 실행 정본은 [`scripts/orca_model_router.py`](../../scripts/orca_model_router.py)의 `TIER_POLICY`이며, 문서는 그 사본을 두지 않습니다. 리뷰어는 빌더와 다른 계열을 배정해야 한다는 불변조건을 준수하고, 모델은 풀 등록 전에 해당 CLI로 직접 probe합니다. 기본값을 벗어나면 `WORKER_MODEL_NOTICE`를 남깁니다. 상세 근거와 가용성 실측은 [`docs/ops/orca_worker_model_pool.md`](orca_worker_model_pool.md)를 참조하십시오.
 - **OpenCode Go 명시 지정 전용 두 모델(2026-11-22 사용자 지정).** `opencode-go/deepseek-v4.1-flash`(빌더·조사용)와 `opencode-go/glm-5.3-flash`(리뷰어·조사용)를 `MODEL_POOL` 에 등록했습니다. 둘 다 `auto_selectable=False` 이며 `TIER_POLICY` 와 무료 후보 순서에 넣지 않습니다. `provider` 는 실행기 기준 `opencode` 로 두어 [`scripts/orca_opencode_launch.py`](../../scripts/orca_opencode_launch.py) 가 잡히게 하고, 독립 리뷰 판정은 `family`(deepseek 대 glm)로 가릅니다. 빌더·리뷰어 조합은 `dispatch --model` 과 `WORKER_MODEL_NOTICE` 를 거쳐 명시 지정하며, `opencode-go` 는 유료 과금 경로이므로 무료 풀 대체재로 쓰지 않습니다.
+- **OpenDesign 명시 지정 전용 두 모델(2027-01-01 사용자 지정).** 빌더는 `opendesign/deepseek-v4.1-flash`, 리뷰어는 `opendesign/kimi-k3.2-flash` 이며 둘 다 pi 로 실행합니다. 접속 설정, 기동 명령, 한도와 비용, 운영 규칙은 [`docs/ops/orca_worker_model_pool.md`](orca_worker_model_pool.md) 14장을 따릅니다.
 
 ---
 

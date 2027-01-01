@@ -228,6 +228,12 @@ PROBE_CONFIG: dict[str, dict[str, Any]] = {
         "probe_cmd": ["kilo", "run", "-m", "{model}", "ping"],
         "timeout": 90,
     },
+    "pi": {
+        # pi CLI 단발 실행. 제공자(opendesign)와 실행기가 달라 풀 항목의
+        # probe_transport 로 이 키를 고릅니다. --no-session 으로 기록을 남기지 않습니다.
+        "probe_cmd": ["pi", "--no-session", "--model", "{model}", "-p", "ping"],
+        "timeout": 60,
+    },
     "grok": {
         # SuperGrok 로컬 Grok CLI 전용 probe 설정.
         # grok -p ping --model {model} --output-format plain
@@ -1261,6 +1267,54 @@ MODEL_POOL: dict[str, dict[str, Any]] = {
             "scripts/orca_opencode_launch.py --model opencode-go/glm-5.3-flash."
         ),
     },
+    # ------------------------------------------------------------------
+    # OpenDesign Go 유료 모델 (2027-01-01 사용자 지정)
+    # ------------------------------------------------------------------
+    # 실행기는 pi 이고 과금 경로는 OpenDesign Go 요금제입니다. 두 모델의 제공자가
+    # 같으므로 독립 리뷰 판정은 family 로 가릅니다. 명시 지정 전용입니다.
+    # 명세 정본은 docs/ops/orca_worker_model_pool.md 14장입니다.
+    "opendesign-deepseek-flash": {
+        "id": "opendesign/deepseek-v4.1-flash",
+        "provider": "opendesign",
+        "family": "deepseek",
+        "probe_transport": "pi",
+        "tier": "primary",
+        "auto_selectable": False,
+        "max_tokens": 328_000,
+        "effort_levels": ("low", "medium", "high", "max"),
+        "effort_by_risk": {"low": "high", "medium": "high", "high": "max"},
+        "suitable_for": [
+            "builder",
+            "investigator",
+        ],
+        "notes": (
+            "OpenDesign Go 경유 DeepSeek V4.1 Flash. 2027-01-01 사용자 지정 빌더. "
+            "추론 등급은 low, medium, high, max 이다. 키는 환경변수 "
+            "OPENDESIGN_API_KEY 참조만 쓴다. 기동은 orca orchestration worker-start "
+            "--agent pi --model opendesign/deepseek-v4.1-flash --effort max."
+        ),
+    },
+    "opendesign-kimi-flash": {
+        "id": "opendesign/kimi-k3.2-flash",
+        "provider": "opendesign",
+        "family": "kimi",
+        "probe_transport": "pi",
+        "tier": "primary",
+        "auto_selectable": False,
+        "max_tokens": 232_000,
+        "effort_levels": ("high",),
+        "effort_by_risk": {"low": "high", "medium": "high", "high": "high"},
+        "suitable_for": [
+            "reviewer",
+            "investigator",
+        ],
+        "notes": (
+            "OpenDesign Go 경유 Kimi K3.2 Flash. 2027-01-01 사용자 지정 리뷰어. "
+            "공식 문서의 추론 등급은 high 하나뿐이다. 키는 환경변수 "
+            "OPENDESIGN_API_KEY 참조만 쓴다. 기동은 orca orchestration worker-start "
+            "--agent pi --model opendesign/kimi-k3.2-flash --effort high."
+        ),
+    },
     "or-free-north-mini": {
         "id": "or-free/north-mini",
         "provider": "kimi-openrouter",
@@ -1688,6 +1742,7 @@ MODEL_PROVIDER_PREFIXES: tuple[tuple[str, str], ...] = (
     ("cerebras", "cerebras"),
     ("exaone/", "exaone"),
     ("coarena/", "coarena"),
+    ("opendesign/", "opendesign"),
     ("openrouter/", "openrouter"),
     ("or-free", "kimi-openrouter"),
     ("kimi", "kimi-openrouter"),
