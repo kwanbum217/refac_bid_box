@@ -80,8 +80,21 @@ COMMIT_TITLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:\s*(.+)$")
 DISPOSABLE_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 # 준비 도구(orca_prepare_worktree.py 등)가 만드는 무시 대상입니다. 워크트리 제거
 # 자체가 이 파일들을 함께 지우므로 정리를 막을 이유가 없습니다.
-PREP_TOOL_IGNORED_DIRS = {".venv", ".hypothesis", "node_modules", ".orca"}
+PREP_TOOL_IGNORED_DIRS = {".venv", ".hypothesis", "node_modules"}
 WORKER_ENV_HEADER = "# 워커 워크트리 최소 .env (scripts/orca_worker_env.py 자동 생성)"
+WORKER_ENV_ALLOWED_KEYS = (
+    "DATABASE_URL",
+    "DB_HOST",
+    "DB_PORT",
+    "DB_USER",
+    "DB_PASSWORD",
+    "DB_NAME",
+)
+WORKER_ENV_SECRET_KEY = "SECRET_KEY"  # noqa: S105  # nosec B105 - 키 이름 상수입니다
+WORKER_ENV_MEILI_KEY = "MEILI_MASTER_KEY"
+WORKER_ENV_MEILI_PLACEHOLDER = "compose-syntax-check-only"
+FULL_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+SECRET_KEY_HEX_RE = re.compile(r"^[0-9a-fA-F]{6,}$")
 CURRENT_STATE_REL = Path("docs") / "context" / "CURRENT_STATE.md"
 STATE_SOURCE_COMMIT_RE = re.compile(r"source_commit[*_`\t ]*[:=][*_`\t ]*([0-9a-f]{7,40})\b")
 PROMOTION_EVIDENCE_PREFIX = "artifacts/judge_promotion/"
@@ -255,6 +268,69 @@ def _head_matches(expected: str | None, actual: str) -> bool:
     if not exp or not act:
         return False
     return act == exp or act.startswith(exp) or exp.startswith(act)
+
+
+def _is_full_sha(value: str | None) -> bool:
+    return bool(value) and FULL_SHA_RE.fullmatch(str(value).strip().lower()) is not None
+
+
+def _full_sha_or_none(value: str | None) -> str | None:
+    if not _is_full_sha(value):
+        return None
+    return str(value).strip().lower()
+
+
+def _resolve_commit_sha(repo: Path, ref: str) -> str:
+    proc = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if proc.returncode != 0:
+        raise ChainError("merge", f"커밋을 확인할 수 없습니다: {ref}")
+    sha = proc.stdout.strip().lower()
+    if not _is_full_sha(sha):
+        raise ChainError("merge", f"전체 커밋 SHA가 아닙니다: {ref} -> {sha or '없음'}")
+    return sha
+
+
+def _resolve_tree_sha(repo: Path, ref: str) -> str:
+    proc = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{tree}}")
+    if proc.returncode != 0:
+        raise ChainError("merge", f"트리를 확인할 수 없습니다: {ref}")
+    sha = proc.stdout.strip().lower()
+    if not _is_full_sha(sha):
+        raise ChainError("merge", f"전체 트리 SHA가 아닙니다: {ref} -> {sha or '없음'}")
+    return sha
+
+
+def _remote_branch_sha(repo: Path, remote: str, base: str) -> tuple[bool, str | None, str]:
+    proc = _git(repo, "ls-remote", "--heads", remote, f"refs/heads/{base}")
+    if proc.returncode != 0:
+        return False, None, _tail(proc.stderr or proc.stdout)
+    expected_ref = f"refs/heads/{base}"
+    found: str | None = None
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == expected_ref and _is_full_sha(parts[0]):
+            found = parts[0].lower()
+    return True, found, ""
+
+
+def _worktree_status_snapshot(worktree: Path) -> str:
+    proc = _git(worktree, "status", "--porcelain", "--untracked-files=all")
+    if proc.returncode != 0:
+        raise ChainError(
+            "merge",
+            f"작업 트리 상태를 확인할 수 없습니다: {_tail(proc.stderr or proc.stdout)}",
+        )
+    return proc.stdout
+
+
+def _commit_parents(repo: Path, sha: str) -> list[str]:
+    proc = _git(repo, "rev-list", "--parents", "-n", "1", sha)
+    if proc.returncode != 0:
+        raise ChainError("merge", f"병합 부모를 확인할 수 없습니다: {sha}")
+    parts = proc.stdout.strip().split()
+    if not parts:
+        return []
+    return [item.lower() for item in parts[1:]]
 
 
 def _expected_heads(raw_values: list[str] | None, branches: list[str]) -> dict[str, str]:
@@ -1303,6 +1379,49 @@ def _restore_state_text(state_path: Path, text: str) -> None:
         state_path.write_text(text, encoding="utf-8")
 
 
+def _merge_guard_error(detail: str, reason: str) -> ChainError:
+    exc = ChainError("merge", detail)
+    exc.meta["reason"] = reason
+    return exc
+
+
+def _abort_merge_attempt(
+    repo: Path,
+    pre_merge_head: str,
+    *,
+    expected_merge_tree: str | None = None,
+    expected_unstaged: str | None = None,
+    expected_untracked: str | None = None,
+) -> bool:
+    head = _git(repo, "rev-parse", "--verify", "HEAD")
+    current = head.stdout.strip().lower() if head.returncode == 0 else ""
+    if current != pre_merge_head:
+        return False
+    if expected_merge_tree is not None:
+        index_tree = _git(repo, "write-tree")
+        if index_tree.returncode != 0 or index_tree.stdout.strip().lower() != expected_merge_tree:
+            return False
+    if expected_unstaged is not None:
+        unstaged = _git(repo, "diff", "--binary")
+        if unstaged.returncode != 0 or unstaged.stdout != expected_unstaged:
+            return False
+    if expected_untracked is not None:
+        untracked = _git(repo, "ls-files", "--others", "--exclude-standard")
+        if untracked.returncode != 0 or untracked.stdout != expected_untracked:
+            return False
+    _git(repo, "merge", "--abort")
+    head = _git(repo, "rev-parse", "--verify", "HEAD")
+    current = head.stdout.strip().lower() if head.returncode == 0 else ""
+    merge_head = _resolve_git_path(repo, "MERGE_HEAD")
+    if current != pre_merge_head or merge_head.exists():
+        _git(repo, "reset", "--hard", pre_merge_head)
+    abort_head = _resolve_git_path(repo, "MERGE_MSG")
+    if abort_head.exists():
+        with contextlib.suppress(OSError):
+            abort_head.unlink()
+    return True
+
+
 def merge_branch(
     repo: Path,
     branch: str,
@@ -1310,38 +1429,185 @@ def merge_branch(
     *,
     promotion: bool = False,
     commit_date: str | None = None,
+    expected_head: str | None = None,
+    expected_base: str | None = None,
+    expected_tree: str | None = None,
+    strict: bool = False,
+    candidate_sha: str | None = None,
+    expected_candidate: str | None = None,
+    base_sha: str | None = None,
+    verified_tree: str | None = None,
+    judge: bool = False,
 ) -> str:
+    candidate_expected = expected_head or candidate_sha or expected_candidate
+    expected_base_ref = expected_base or base_sha
+    expected_tree_ref = expected_tree or verified_tree
+    strict = bool(strict or judge)
     head_before = _git(repo, "rev-parse", "--short=8", "HEAD")
-    pre_merge_head = head_before.stdout.strip() if head_before.returncode == 0 else ""
-    proc = _git(repo, "merge", "--no-ff", "--no-commit", branch)
+    short_pre_merge_head = head_before.stdout.strip() if head_before.returncode == 0 else ""
+    pre_merge_head = _resolve_commit_sha(repo, "HEAD")
+    if expected_base_ref:
+        if strict and not _is_full_sha(expected_base_ref):
+            raise _merge_guard_error(
+                f"기준 SHA 는 전체 SHA 여야 합니다: {expected_base_ref}", "invalid_expected_base"
+            )
+        expected_base_sha = _resolve_commit_sha(repo, expected_base_ref)
+        if pre_merge_head != expected_base_sha:
+            raise _merge_guard_error(
+                f"기준 브랜치가 기대한 SHA 와 다릅니다: expected={expected_base_sha} actual={pre_merge_head}",
+                "base_changed",
+            )
+    if candidate_expected:
+        if strict and not _is_full_sha(candidate_expected):
+            raise _merge_guard_error(
+                f"후보 SHA 는 전체 SHA 여야 합니다: {candidate_expected}",
+                "invalid_expected_candidate",
+            )
+        candidate_sha_full = _resolve_commit_sha(repo, candidate_expected)
+        if (
+            _is_full_sha(candidate_expected)
+            and candidate_sha_full != candidate_expected.strip().lower()
+        ):
+            raise _merge_guard_error(
+                f"후보 SHA 가 고정값과 다릅니다: expected={candidate_expected} actual={candidate_sha_full}",
+                "candidate_changed",
+            )
+    else:
+        candidate_sha_full = _resolve_commit_sha(repo, branch)
+    branch_tip = _branch_tip(repo, branch)
+    if _is_full_sha(branch_tip) and branch_tip != candidate_sha_full:
+        raise _merge_guard_error(
+            f"브랜치가 고정 후보 SHA 와 다릅니다: branch={branch_tip} candidate={candidate_sha_full}",
+            "candidate_changed",
+        )
+    expected_tree_sha: str | None = None
+    if expected_tree_ref:
+        if strict and not _is_full_sha(expected_tree_ref):
+            raise _merge_guard_error(
+                f"검증 트리 SHA 는 전체 SHA 여야 합니다: {expected_tree_ref}",
+                "invalid_expected_tree",
+            )
+        expected_tree_sha = _resolve_tree_sha(repo, expected_tree_ref)
+        if (
+            _is_full_sha(expected_tree_ref)
+            and expected_tree_sha != expected_tree_ref.strip().lower()
+        ):
+            raise _merge_guard_error(
+                f"검증 트리 SHA 가 고정값과 다릅니다: expected={expected_tree_ref} actual={expected_tree_sha}",
+                "invalid_expected_tree",
+            )
+    pre_merge_unstaged_proc = _git(repo, "diff", "--binary")
+    pre_merge_unstaged = (
+        pre_merge_unstaged_proc.stdout if pre_merge_unstaged_proc.returncode == 0 else None
+    )
+    pre_merge_untracked_proc = _git(repo, "ls-files", "--others", "--exclude-standard")
+    pre_merge_untracked = (
+        pre_merge_untracked_proc.stdout if pre_merge_untracked_proc.returncode == 0 else None
+    )
+    proc = _git(repo, "merge", "--no-ff", "--no-commit", candidate_sha_full)
     if proc.returncode != 0:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        _git(repo, "merge", "--abort")
-        raise ChainError("merge", f"merge 실패: {_tail(combined)}")
+        _abort_merge_attempt(repo, pre_merge_head)
+        raise _merge_guard_error(f"merge 실패: {_tail(combined)}", "merge_failed")
     if not _resolve_git_path(repo, "MERGE_HEAD").exists():
-        _git(repo, "merge", "--abort")
-        raise ChainError("merge", f"병합할 변경이 없습니다: {branch}")
-    if not promotion and pre_merge_head:
+        _abort_merge_attempt(repo, pre_merge_head)
+        raise _merge_guard_error(f"병합할 변경이 없습니다: {branch}", "nothing_to_merge")
+    merge_head_sha = _resolve_commit_sha(repo, "MERGE_HEAD")
+    if merge_head_sha != candidate_sha_full:
+        _abort_merge_attempt(repo, pre_merge_head)
+        raise _merge_guard_error(
+            f"MERGE_HEAD 가 고정 후보 SHA 와 다릅니다: expected={candidate_sha_full} actual={merge_head_sha}",
+            "merge_head_mismatch",
+        )
+    tip_after_merge = _branch_tip(repo, branch)
+    if _is_full_sha(tip_after_merge) and tip_after_merge != candidate_sha_full:
+        _abort_merge_attempt(repo, pre_merge_head)
+        raise _merge_guard_error(
+            f"병합 중 후보 브랜치가 이동했습니다: expected={candidate_sha_full} actual={tip_after_merge}",
+            "candidate_changed",
+        )
+    if not promotion and short_pre_merge_head:
         try:
-            _refresh_state_source_commit(repo, pre_merge_head)
+            _refresh_state_source_commit(repo, short_pre_merge_head)
         except ChainError:
-            _git(repo, "merge", "--abort")
+            _abort_merge_attempt(repo, pre_merge_head)
             raise
         except OSError as exc:
-            _git(repo, "merge", "--abort")
+            _abort_merge_attempt(repo, pre_merge_head)
             raise ChainError("merge", f"CURRENT_STATE 갱신 실패: {exc}") from exc
+    staged = _git(repo, "write-tree")
+    if staged.returncode != 0 or not _is_full_sha(staged.stdout.strip()):
+        _abort_merge_attempt(repo, pre_merge_head)
+        raise _merge_guard_error(
+            f"병합 결과 트리를 확인할 수 없습니다: {_tail(staged.stderr or staged.stdout)}",
+            "merge_tree_unavailable",
+        )
+    staged_tree = staged.stdout.strip().lower()
+    if expected_tree_sha is not None and staged_tree != expected_tree_sha:
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
+        raise _merge_guard_error(
+            f"병합 결과 트리가 검증 트리와 다릅니다: expected={expected_tree_sha} actual={staged_tree}",
+            "merge_tree_mismatch",
+        )
     commit_env = (
         {"GIT_AUTHOR_DATE": commit_date, "GIT_COMMITTER_DATE": commit_date} if commit_date else None
     )
     commit = _git(repo, "commit", "-m", message, env_extra=commit_env)
     if commit.returncode != 0:
         combined = (commit.stdout or "") + "\n" + (commit.stderr or "")
-        _git(repo, "merge", "--abort")
-        raise ChainError("merge", f"merge 커밋 실패: {_tail(combined)}")
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
+        raise _merge_guard_error(f"merge 커밋 실패: {_tail(combined)}", "commit_failed")
     merge_head = _resolve_git_path(repo, "MERGE_HEAD")
     if merge_head.exists():
-        _git(repo, "merge", "--abort")
-        raise ChainError("merge", f"MERGE_HEAD 가 남아 있습니다: {merge_head}")
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
+        raise _merge_guard_error(f"MERGE_HEAD 가 남아 있습니다: {merge_head}", "merge_head_left")
+    new_head = _resolve_commit_sha(repo, "HEAD")
+    parents = _commit_parents(repo, new_head)
+    if parents != [pre_merge_head, candidate_sha_full]:
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
+        raise _merge_guard_error(
+            f"병합 커밋 부모가 기대와 다릅니다: expected={[pre_merge_head, candidate_sha_full]} actual={parents}",
+            "merge_parents_mismatch",
+        )
+    final_tree = _resolve_tree_sha(repo, new_head)
+    if final_tree != staged_tree or (
+        expected_tree_sha is not None and final_tree != expected_tree_sha
+    ):
+        _abort_merge_attempt(
+            repo,
+            pre_merge_head,
+            expected_merge_tree=staged_tree,
+            expected_unstaged=pre_merge_unstaged,
+            expected_untracked=pre_merge_untracked,
+        )
+        raise _merge_guard_error(
+            f"병합 커밋 결과가 검증 트리와 다릅니다: expected={expected_tree_sha or staged_tree} actual={final_tree}",
+            "merge_result_mismatch",
+        )
     head = _git(repo, "rev-parse", "--short", "HEAD")
     return head.stdout.strip() if head.returncode == 0 else ""
 
@@ -1392,11 +1658,109 @@ def validate_rules(repo: Path, *, allow_state_refresh: bool = False) -> str:
     raise ChainError("rules", f"exit={proc.returncode}; {_tail(combined)}")
 
 
-def push_base(repo: Path, remote: str, base: str) -> None:
-    proc = _git(repo, "push", remote, base)
-    if proc.returncode != 0:
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        raise ChainError("push", f"push 실패: {_tail(combined)}")
+def push_base(
+    repo: Path,
+    remote: str,
+    base: str,
+    *,
+    expected_sha: str | None = None,
+    expected_remote: str | None = None,
+    expected_remote_absent: bool = False,
+    merge_sha: str | None = None,
+    expected_merge_sha: str | None = None,
+    expected_remote_sha: str | None = None,
+) -> dict[str, Any]:
+    target_ref = expected_sha or merge_sha or expected_merge_sha
+    remote_expect = expected_remote if expected_remote is not None else expected_remote_sha
+    if target_ref:
+        if not _is_full_sha(target_ref):
+            raise ChainError("push", f"푸시 대상은 전체 커밋 SHA 여야 합니다: {target_ref}")
+        target_sha = _resolve_commit_sha(repo, target_ref)
+        if target_sha != str(target_ref).strip().lower():
+            raise ChainError(
+                "push",
+                f"푸시 대상 SHA 가 고정값과 다릅니다: expected={target_ref} actual={target_sha}",
+            )
+        local_tip = _branch_tip(repo, base)
+        if local_tip != target_sha:
+            raise ChainError(
+                "push",
+                f"로컬 기준 브랜치가 고정 푸시 대상과 다릅니다: {base}={local_tip or 'missing'} expected={target_sha}",
+            )
+    else:
+        target_sha = _resolve_commit_sha(repo, f"refs/heads/{base}")
+
+    remote_ok, remote_sha, remote_err = _remote_branch_sha(repo, remote, base)
+    if not remote_ok:
+        raise ChainError("push", f"원격 기준 브랜치 조회 실패: {remote_err or '출력 없음'}")
+    if remote_sha == target_sha:
+        return {
+            "status": "already_remote",
+            "merge_sha": target_sha,
+            "remote_sha": remote_sha,
+            "pushed": False,
+        }
+    if expected_remote_absent:
+        if remote_sha is not None:
+            raise ChainError(
+                "push",
+                f"원격 기준 브랜치가 처음에 없어야 하는데 존재합니다: {remote} {base}={remote_sha}",
+            )
+    elif remote_expect is not None:
+        normalized_expect = str(remote_expect).strip().lower()
+        if normalized_expect in {"", "absent", "none", "missing"}:
+            if remote_sha is not None:
+                raise ChainError(
+                    "push",
+                    f"원격 기준 브랜치가 없어야 하는데 존재합니다: {remote} {base}={remote_sha}",
+                )
+        else:
+            if not _is_full_sha(normalized_expect):
+                raise ChainError("push", f"원격 기대 SHA 는 전체 SHA 여야 합니다: {remote_expect}")
+            if remote_sha != normalized_expect:
+                raise ChainError(
+                    "push",
+                    f"원격 기준 브랜치가 기대한 SHA 와 다릅니다: expected={normalized_expect} actual={remote_sha or 'absent'}",
+                )
+    if remote_sha is not None:
+        ancestor = _git(repo, "merge-base", "--is-ancestor", remote_sha, target_sha)
+        if ancestor.returncode != 0:
+            raise ChainError(
+                "push",
+                f"원격 기준 브랜치가 빨리 감기 조건을 충족하지 않습니다: remote={remote_sha} target={target_sha}",
+            )
+
+    local_before = _branch_tip(repo, base)
+    if local_before != target_sha:
+        raise ChainError(
+            "push",
+            f"전송 직전 로컬 기준 브랜치가 고정 SHA 와 다릅니다: {base}={local_before or 'missing'} expected={target_sha}",
+        )
+    proc = _git(repo, "push", remote, f"{target_sha}:refs/heads/{base}")
+    pushed_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    confirmed_ok, confirmed_sha, confirmed_err = _remote_branch_sha(repo, remote, base)
+    if not confirmed_ok:
+        raise ChainError(
+            "push",
+            f"푸시 뒤 원격 기준 브랜치를 확인할 수 없습니다(성공 처리 금지): {confirmed_err or '출력 없음'}",
+        )
+    if confirmed_sha != target_sha:
+        raise ChainError(
+            "push",
+            f"원격 기준 브랜치 SHA 가 검증된 병합 SHA 와 다릅니다: expected={target_sha} actual={confirmed_sha or 'absent'}; {_tail(pushed_output)}",
+        )
+    local_after = _branch_tip(repo, base)
+    if local_after != target_sha:
+        raise ChainError(
+            "push",
+            f"푸시 중 로컬 기준 브랜치가 변경되었습니다: {base}={local_after or 'missing'} expected={target_sha}",
+        )
+    return {
+        "status": "pushed" if proc.returncode == 0 else "confirmed_after_error",
+        "merge_sha": target_sha,
+        "remote_sha": confirmed_sha,
+        "pushed": True,
+    }
 
 
 BANDIT_ARGV = ["uv", "run", "bandit", "-c", "pyproject.toml", "-r", "src/", "scripts/"]
@@ -1511,13 +1875,46 @@ def cleanup_remote_branch(
 
 
 def _is_worker_env_file(path: Path) -> bool:
-    """orca_prepare_worktree.py 가 만든 최소 .env 인지 첫 줄 머리말로 판별합니다."""
+    """생성된 머리말과 허용 목록 본문이 그대로인 최소 .env 인지 판별합니다."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return False
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return bool(lines) and lines[0] == WORKER_ENV_HEADER
+    raw_lines = [line.rstrip("\r") for line in text.splitlines()]
+    if not raw_lines or raw_lines[0].strip() != WORKER_ENV_HEADER:
+        return False
+    keys_order = {key: index for index, key in enumerate(WORKER_ENV_ALLOWED_KEYS)}
+    last_rank = -1
+    seen: set[str] = set()
+    for line in raw_lines[1:]:
+        if not line.strip():
+            continue
+        if line != line.strip() or "=" not in line:
+            return False
+        key, value = line.split("=", 1)
+        if key in seen or not key or not value:
+            return False
+        seen.add(key)
+        if key in keys_order:
+            rank = keys_order[key]
+            if rank <= last_rank:
+                return False
+            last_rank = rank
+        elif key == WORKER_ENV_SECRET_KEY:
+            if not SECRET_KEY_HEX_RE.fullmatch(value):
+                return False
+            if last_rank >= len(WORKER_ENV_ALLOWED_KEYS):
+                return False
+            last_rank = len(WORKER_ENV_ALLOWED_KEYS)
+        elif key == WORKER_ENV_MEILI_KEY:
+            if value != WORKER_ENV_MEILI_PLACEHOLDER:
+                return False
+            if last_rank >= len(WORKER_ENV_ALLOWED_KEYS) + 1:
+                return False
+            last_rank = len(WORKER_ENV_ALLOWED_KEYS) + 1
+        else:
+            return False
+    return True
 
 
 FRONTEND_DIST_REL = "frontend/dist"
@@ -1536,8 +1933,6 @@ def _is_prep_tool_ignored_path(worktree: Path, path: str, archive_cache: bool) -
         components = [item for item in part.replace("\\", "/").split("/") if item]
         if not components:
             return False
-        if components[0] == ".orca":
-            continue
         if archive_cache and components[0] == ".cache":
             continue
         if any(
@@ -1739,6 +2134,22 @@ def _archive_directory(
     recurse(source_root, target_root)
 
 
+def _dirty_entry_preserved_by_archive(entry: str, archived_paths: set[str]) -> bool:
+    text = entry.strip()
+    if " -> " in text:
+        text = text.rsplit(" -> ", 1)[-1].strip()
+    if len(text) >= 4 and text[2] == " ":
+        text = text[3:].strip()
+    if text.startswith('"') and text.endswith('"'):
+        try:
+            decoded = json.loads(text)
+        except json.JSONDecodeError:
+            decoded = text.strip('"')
+        text = str(decoded)
+    path = text.replace("\\", "/")
+    return path.startswith(".orca/") and path in archived_paths
+
+
 def cleanup_worktree(
     repo: Path,
     worktree: Path,
@@ -1804,6 +2215,17 @@ def cleanup_worktree(
                 f"미병합 커밋이 있어 워크트리 제거를 거부합니다(워크트리 보존): {sample}",
             )
         dirty = dirty_worktree_entries(worktree, archive_cache=archive_cache, repo=repo)
+        archived_paths = {
+            str(entry.get("relative_path") or "")
+            for entry in (copied + skipped)
+            if isinstance(entry, dict) and entry.get("relative_path")
+        }
+        if archived_paths and dirty:
+            dirty = [
+                entry
+                for entry in dirty
+                if not _dirty_entry_preserved_by_archive(entry, archived_paths)
+            ]
         if dirty:
             sample = ", ".join(dirty[:5])
             hint = ""
@@ -2849,6 +3271,418 @@ def run_batch_chain(args: argparse.Namespace) -> dict[str, Any]:
     return state
 
 
+def _judge_guard_error(detail: str, reason: str, step: str = "merge") -> ChainError:
+    exc = ChainError(step, detail)
+    exc.meta["reason"] = reason
+    exc.meta["judge_guard"] = True
+    exc.meta["preserved_stop"] = True
+    return exc
+
+
+def _judge_mode_enabled(args: argparse.Namespace) -> bool:
+    if bool(getattr(args, "judge", False)):
+        return True
+    if bool(getattr(args, "expected_remote_absent", False)):
+        return True
+    for name in (
+        "expected_base",
+        "expected_tree",
+        "expected_candidate",
+        "expected_remote",
+        "promotion_type",
+        "evidence_path",
+        "expected_evidence",
+        "execution_id",
+    ):
+        value = getattr(args, name, None)
+        if value not in (None, "", []):
+            return True
+    return False
+
+
+def _judge_option_value(raw: Any) -> str:
+    if isinstance(raw, (list, tuple)):
+        return str(raw[-1]).strip() if raw else ""
+    return str(raw or "").strip()
+
+
+def _parse_full_sha_option(
+    raw: Any, label: str, reason: str, *, base_name: str | None = None
+) -> str:
+    value = _judge_option_value(raw)
+    if "=" in value:
+        key, rhs = value.split("=", 1)
+        key = key.strip()
+        if base_name is not None and key not in {base_name, "base", "remote"}:
+            raise _judge_guard_error(f"{label} 브랜치 이름이 기준과 다릅니다: {key}", reason)
+        value = rhs.strip()
+    if not _is_full_sha(value):
+        raise _judge_guard_error(f"{label} 는 전체 SHA 여야 합니다: {value or '없음'}", reason)
+    return value.lower()
+
+
+def _parse_promotion_type(raw: str) -> bool:
+    text = str(raw).strip().lower()
+    if text in {
+        "promotion",
+        "true",
+        "1",
+        "yes",
+        "y",
+        "judge-promotion",
+        "judge_promotion",
+        "promotion_branch",
+        "승격",
+    }:
+        return True
+    if text in {"normal", "false", "0", "no", "n", "regular", "branch", "일반"}:
+        return False
+    if "promotion" in text or "승격" in text:
+        return True
+    if "normal" in text or "일반" in text:
+        return False
+    raise _judge_guard_error(f"승격 유형을 해석할 수 없습니다: {raw}", "invalid_promotion_type")
+
+
+def _predict_merge_tree(repo: Path, base_sha: str, candidate_sha: str, promotion: bool) -> str:
+    tmp_root = _make_temp_dir("orca-judge-tree-")
+    target = tmp_root / "wt"
+    add = _git(repo, "worktree", "add", "--detach", str(target), base_sha)
+    if add.returncode != 0:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise _judge_guard_error(
+            f"검증 트리 예측 워크트리 생성 실패: {_tail(add.stderr or add.stdout)}",
+            "merge_tree_prediction_failed",
+        )
+    try:
+        merge = _git(target, "merge", "--no-ff", "--no-commit", candidate_sha)
+        if merge.returncode != 0:
+            _git(target, "merge", "--abort")
+            raise _judge_guard_error(
+                f"병합 결과 트리 예측 실패: {_tail(merge.stderr or merge.stdout)}",
+                "merge_tree_prediction_failed",
+            )
+        if not promotion:
+            head = _git(target, "rev-parse", "--short=8", "HEAD")
+            if head.returncode == 0 and head.stdout.strip():
+                _refresh_state_source_commit(target, head.stdout.strip())
+        tree = _git(target, "write-tree")
+        if tree.returncode != 0 or not _is_full_sha(tree.stdout.strip()):
+            raise _judge_guard_error(
+                f"병합 결과 트리를 예측할 수 없습니다: {_tail(tree.stderr or tree.stdout)}",
+                "merge_tree_prediction_failed",
+            )
+        return tree.stdout.strip().lower()
+    finally:
+        _git(target, "merge", "--abort")
+        _remove_temp_merge_worktree(repo, target)
+
+
+def _judge_init_context(
+    args: argparse.Namespace,
+    repo: Path,
+    branch: str,
+    worktree: Path,
+    expected_heads: dict[str, str],
+) -> dict[str, Any]:
+    if not branch_exists(repo, branch):
+        raise ChainError("branch_missing", f"브랜치가 없습니다: {branch}")
+    expected_candidate = expected_heads.get(branch)
+    if not expected_candidate:
+        raise _judge_guard_error(
+            "판정 병합에는 --expected-head 의 전체 후보 SHA 가 필요합니다",
+            "missing_expected_candidate",
+        )
+    if not _is_full_sha(expected_candidate):
+        raise _judge_guard_error(
+            f"판정 후보 SHA 는 전체 SHA 여야 합니다: {expected_candidate}",
+            "invalid_expected_candidate",
+        )
+    candidate_sha = expected_candidate.lower()
+    candidate_resolved = _resolve_commit_sha(repo, candidate_sha)
+    if candidate_resolved != candidate_sha:
+        raise _judge_guard_error(
+            f"판정 후보 SHA 를 확인할 수 없습니다: {candidate_sha}", "invalid_expected_candidate"
+        )
+    branch_tip = _branch_tip(repo, branch)
+    if branch_tip != candidate_sha:
+        raise _judge_guard_error(
+            f"후보 브랜치가 기대한 SHA 와 다릅니다: expected={candidate_sha} actual={branch_tip or 'missing'}",
+            "candidate_changed",
+        )
+    local_base = _resolve_commit_sha(repo, "HEAD")
+    branch_base = _branch_tip(repo, args.base)
+    if branch_base != local_base:
+        raise _judge_guard_error(
+            f"기준 브랜치 참조가 현재 HEAD 와 다릅니다: refs/heads/{args.base}={branch_base or 'missing'} HEAD={local_base}",
+            "base_changed",
+        )
+    raw_base = getattr(args, "expected_base", None)
+    if raw_base not in (None, ""):
+        expected_base = _parse_full_sha_option(
+            raw_base, "기준 SHA", "invalid_expected_base", base_name=args.base
+        )
+        if local_base != expected_base:
+            raise _judge_guard_error(
+                f"기준 SHA 가 기대값과 다릅니다: expected={expected_base} actual={local_base}",
+                "base_changed",
+            )
+    else:
+        expected_base = local_base
+    promotion = _is_promotion_branch(repo, expected_base, candidate_sha)
+    raw_promotion = getattr(args, "promotion_type", None)
+    if raw_promotion not in (None, ""):
+        expected_promotion = _parse_promotion_type(str(raw_promotion))
+        if expected_promotion != promotion:
+            raise _judge_guard_error(
+                f"승격 유형이 기대값과 다릅니다: expected={expected_promotion} actual={promotion}",
+                "promotion_type_mismatch",
+            )
+    raw_tree = getattr(args, "expected_tree", None)
+    predicted_tree = _predict_merge_tree(repo, expected_base, candidate_sha, promotion)
+    if raw_tree not in (None, ""):
+        expected_tree = _parse_full_sha_option(raw_tree, "검증 트리 SHA", "invalid_expected_tree")
+        resolved_tree = _resolve_tree_sha(repo, expected_tree)
+        if resolved_tree != expected_tree:
+            raise _judge_guard_error(
+                f"검증 트리 SHA 가 고정값과 다릅니다: expected={expected_tree} actual={resolved_tree}",
+                "invalid_expected_tree",
+            )
+        if expected_tree != predicted_tree:
+            raise _judge_guard_error(
+                f"검증 트리가 병합 결과 트리 예상값과 다릅니다: expected={expected_tree} predicted={predicted_tree}",
+                "merge_tree_mismatch",
+            )
+    else:
+        expected_tree = predicted_tree
+
+    remote_ok, actual_remote, remote_error = _remote_branch_sha(repo, args.remote, args.base)
+    if not remote_ok:
+        raise _judge_guard_error(
+            f"원격 기준 브랜치를 확인할 수 없습니다: {remote_error or '출력 없음'}",
+            "remote_query_failed",
+        )
+    raw_remote = getattr(args, "expected_remote", None)
+    expect_absent = bool(getattr(args, "expected_remote_absent", False))
+    expected_remote: str | None = None
+    if raw_remote not in (None, ""):
+        value = _judge_option_value(raw_remote)
+        if "=" in value:
+            key, rhs = value.split("=", 1)
+            if key.strip() not in {args.base, "base", "remote"}:
+                raise _judge_guard_error(
+                    f"원격 기대 브랜치 이름이 기준과 다릅니다: {key.strip()}",
+                    "invalid_expected_remote",
+                )
+            value = rhs.strip()
+        lowered = value.lower()
+        if lowered in {"", "absent", "none", "missing"}:
+            expect_absent = True
+        elif _is_full_sha(lowered):
+            expected_remote = lowered
+        else:
+            raise _judge_guard_error(
+                f"원격 기대 SHA 는 전체 SHA 여야 합니다: {value}", "invalid_expected_remote"
+            )
+    if expect_absent:
+        if actual_remote is not None:
+            raise _judge_guard_error(
+                f"원격 기준 브랜치가 없어야 하는데 존재합니다: {actual_remote}",
+                "remote_base_changed",
+            )
+        expected_remote = None
+    elif expected_remote is not None:
+        if actual_remote != expected_remote:
+            raise _judge_guard_error(
+                f"원격 기준 브랜치가 기대한 SHA 와 다릅니다: expected={expected_remote} actual={actual_remote or 'absent'}",
+                "remote_base_changed",
+            )
+    else:
+        expected_remote = actual_remote
+        expect_absent = actual_remote is None
+
+    evidence_path_raw = getattr(args, "evidence_path", None)
+    evidence_path: Path | None = None
+    evidence_digest: str | None = None
+    raw_evidence = _judge_option_value(evidence_path_raw)
+    if raw_evidence:
+        candidate_path = Path(raw_evidence).expanduser()
+        if not candidate_path.is_absolute():
+            candidate_path = repo / candidate_path
+        if not candidate_path.is_file():
+            raise _judge_guard_error(
+                f"사전 증거 파일이 없습니다: {candidate_path}", "evidence_missing"
+            )
+        evidence_path = candidate_path
+        evidence_digest = _sha256_file(candidate_path)
+    expected_evidence = _judge_option_value(getattr(args, "expected_evidence", None))
+    if expected_evidence and evidence_digest is not None:
+        lowered_evidence = expected_evidence.lower()
+        if re.fullmatch(r"[0-9a-f]{64}", lowered_evidence) and lowered_evidence != evidence_digest:
+            raise _judge_guard_error(
+                f"사전 증거 바이트가 기대 다이제스트와 다릅니다: expected={lowered_evidence} actual={evidence_digest}",
+                "evidence_mismatch",
+            )
+
+    return {
+        "branch": branch,
+        "worktree": worktree,
+        "base_sha": expected_base,
+        "candidate_sha": candidate_sha,
+        "tree_sha": expected_tree,
+        "promotion": promotion,
+        "promotion_type": "judge_promotion" if promotion else "normal",
+        "remote_sha": expected_remote,
+        "remote_absent": expect_absent,
+        "evidence_path": evidence_path,
+        "evidence_digest": evidence_digest,
+        "expected_evidence": expected_evidence or None,
+        "execution_id": getattr(args, "execution_id", None),
+        "repo_status": _worktree_status_snapshot(repo),
+        "worktree_status": _worktree_status_snapshot(worktree),
+        "merge_sha": None,
+    }
+
+
+def _judge_recheck_before_merge(
+    args: argparse.Namespace,
+    repo: Path,
+    branch: str,
+    worktree: Path,
+    ctx: dict[str, Any],
+) -> None:
+    current_branch = _git(repo, "symbolic-ref", "--short", "HEAD")
+    if current_branch.returncode != 0 or current_branch.stdout.strip() != args.base:
+        raise _judge_guard_error(
+            f"기준 브랜치에 체크아웃되어 있지 않습니다: {args.base}", "base_changed"
+        )
+    head = _resolve_commit_sha(repo, "HEAD")
+    if head != ctx["base_sha"]:
+        raise _judge_guard_error(
+            f"기준 SHA 가 기대값과 다릅니다: expected={ctx['base_sha']} actual={head}",
+            "base_changed",
+        )
+    tip = _branch_tip(repo, branch)
+    if tip != ctx["candidate_sha"]:
+        raise _judge_guard_error(
+            f"후보 브랜치가 기대한 SHA 와 다릅니다: expected={ctx['candidate_sha']} actual={tip or 'missing'}",
+            "candidate_changed",
+        )
+    remote_ok, actual_remote, remote_error = _remote_branch_sha(repo, args.remote, args.base)
+    if not remote_ok:
+        raise _judge_guard_error(
+            f"원격 기준 브랜치를 확인할 수 없습니다: {remote_error or '출력 없음'}",
+            "remote_query_failed",
+        )
+    expected_remote = None if ctx["remote_absent"] else ctx["remote_sha"]
+    if actual_remote != expected_remote:
+        raise _judge_guard_error(
+            f"원격 기준 브랜치가 최초 확인값과 다릅니다: expected={expected_remote or 'absent'} actual={actual_remote or 'absent'}",
+            "remote_base_changed",
+        )
+    if ctx["evidence_path"] is not None:
+        path = Path(ctx["evidence_path"])
+        if not path.is_file():
+            raise _judge_guard_error(f"사전 증거 파일이 사라졌습니다: {path}", "evidence_changed")
+        digest = _sha256_file(path)
+        if digest != ctx["evidence_digest"]:
+            raise _judge_guard_error(
+                f"사전 증거 바이트가 바뀌었습니다: expected={ctx['evidence_digest']} actual={digest}",
+                "evidence_changed",
+            )
+    if _worktree_status_snapshot(repo) != ctx["repo_status"]:
+        raise _judge_guard_error(
+            "기준 작업 트리 파일 상태가 최초 검사와 다릅니다", "worktree_changed"
+        )
+    if _worktree_status_snapshot(worktree) != ctx["worktree_status"]:
+        raise _judge_guard_error(
+            "후보 워크트리 작업 파일 상태가 최초 검사와 다릅니다", "worktree_changed"
+        )
+
+
+def _judge_verify_merge_result(
+    repo: Path, ctx: dict[str, Any], merge_sha: str, *, step: str
+) -> None:
+    if not _is_full_sha(merge_sha):
+        raise _judge_guard_error(
+            f"병합 커밋 전체 SHA 를 확인할 수 없습니다: {merge_sha}", "merge_result_mismatch", step
+        )
+    parents = _commit_parents(repo, merge_sha)
+    if parents != [ctx["base_sha"], ctx["candidate_sha"]]:
+        raise _judge_guard_error(
+            f"병합 커밋 부모가 기대와 다릅니다: expected={[ctx['base_sha'], ctx['candidate_sha']]} actual={parents}",
+            "merge_parents_mismatch",
+            step,
+        )
+    tree = _resolve_tree_sha(repo, merge_sha)
+    if tree != ctx["tree_sha"]:
+        raise _judge_guard_error(
+            f"병합 커밋 트리가 검증 트리와 다릅니다: expected={ctx['tree_sha']} actual={tree}",
+            "merge_tree_mismatch",
+            step,
+        )
+
+
+def _judge_recheck_after_merge(
+    args: argparse.Namespace,
+    repo: Path,
+    branch: str,
+    worktree: Path,
+    ctx: dict[str, Any],
+    merge_sha: str,
+    *,
+    step: str,
+    remote_target: str | None,
+) -> None:
+    current_branch = _git(repo, "symbolic-ref", "--short", "HEAD")
+    if current_branch.returncode != 0 or current_branch.stdout.strip() != args.base:
+        raise _judge_guard_error(
+            f"기준 브랜치가 병합 뒤 바뀌었습니다: {args.base}", "base_changed", step
+        )
+    head = _resolve_commit_sha(repo, "HEAD")
+    if head != merge_sha:
+        raise _judge_guard_error(
+            f"로컬 기준 브랜치가 병합 SHA 와 다릅니다: expected={merge_sha} actual={head}",
+            "base_changed",
+            step,
+        )
+    _judge_verify_merge_result(repo, ctx, merge_sha, step=step)
+    tip = _branch_tip(repo, branch)
+    if tip != ctx["candidate_sha"]:
+        raise _judge_guard_error(
+            f"후보 브랜치가 병합 뒤 기대한 SHA 와 다릅니다: expected={ctx['candidate_sha']} actual={tip or 'missing'}",
+            "candidate_changed",
+            step,
+        )
+    remote_ok, actual_remote, remote_error = _remote_branch_sha(repo, args.remote, args.base)
+    if not remote_ok:
+        raise _judge_guard_error(
+            f"원격 기준 브랜치를 확인할 수 없습니다: {remote_error or '출력 없음'}",
+            "remote_query_failed",
+            step,
+        )
+    if actual_remote != remote_target:
+        raise _judge_guard_error(
+            f"원격 기준 브랜치가 기대와 다릅니다: expected={remote_target or 'absent'} actual={actual_remote or 'absent'}",
+            "remote_base_changed",
+            step,
+        )
+    if ctx["evidence_path"] is not None:
+        path = Path(ctx["evidence_path"])
+        if not path.is_file() or _sha256_file(path) != ctx["evidence_digest"]:
+            raise _judge_guard_error(
+                f"사전 증거 바이트가 바뀌었습니다: {path}", "evidence_changed", step
+            )
+    if _worktree_status_snapshot(repo) != ctx["repo_status"]:
+        raise _judge_guard_error(
+            "기준 작업 트리 파일 상태가 최초 검사와 다릅니다", "worktree_changed", step
+        )
+    if _worktree_status_snapshot(worktree) != ctx["worktree_status"]:
+        raise _judge_guard_error(
+            "후보 워크트리 작업 파일 상태가 최초 검사와 다릅니다", "worktree_changed", step
+        )
+
+
 def run_chain(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "batch", False):
         return run_batch_chain(args)
@@ -2860,7 +3694,22 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
     if not (repo / ".git").exists():
         raise ChainError("invalid_repo", f"Git 저장소가 아닙니다: {repo}")
     branches = parse_branches(args.branches)
-    expected_heads = _expected_heads(getattr(args, "expected_head", None), branches)
+    judge_mode = _judge_mode_enabled(args)
+    if judge_mode and len(branches) != 1:
+        raise ChainError(
+            "invalid_branch",
+            "판정 단일 병합 계약은 브랜치 하나만 허용합니다",
+        )
+    raw_expected = getattr(args, "expected_head", None) or []
+    if isinstance(raw_expected, str):
+        raw_expected = [raw_expected]
+    expected_values = list(raw_expected)
+    raw_candidate = getattr(args, "expected_candidate", None)
+    if isinstance(raw_candidate, str):
+        expected_values.append(raw_candidate)
+    elif raw_candidate:
+        expected_values.extend(raw_candidate)
+    expected_heads = _expected_heads(expected_values, branches)
     check_on_base(repo, args.base)
     worktrees = map_branch_worktrees(repo)
     verify = list(args.verify or [])
@@ -2872,6 +3721,10 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
         "base": args.base,
         "remote": args.remote,
         "merged": [],
+        "local_merged": [],
+        "remote_confirmed": [],
+        "status": "unmerged",
+        "judge": judge_mode,
         "cleanup_pending": [],
         "remote_branch_cleanup": [],
         "stopped": None,
@@ -2897,6 +3750,21 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 raise ChainError(
                     "worktree_missing", f"브랜치의 워크트리를 찾을 수 없습니다: {branch}"
                 )
+            judge_ctx: dict[str, Any] | None = None
+            if judge_mode:
+                judge_ctx = _judge_init_context(args, repo, branch, worktree, expected_heads)
+                state["judge_contract"] = {
+                    "branch": branch,
+                    "base_sha": judge_ctx["base_sha"],
+                    "candidate_sha": judge_ctx["candidate_sha"],
+                    "tree_sha": judge_ctx["tree_sha"],
+                    "remote_sha": judge_ctx["remote_sha"],
+                    "remote_absent": judge_ctx["remote_absent"],
+                    "promotion": judge_ctx["promotion"],
+                    "promotion_type": judge_ctx["promotion_type"],
+                    "evidence_digest": judge_ctx["evidence_digest"],
+                    "execution_id": judge_ctx["execution_id"],
+                }
             capsule = resolve_capsule(worktree, args.capsule)
             message = derive_merge_message(repo, branch, args.message, base=args.base)
             validate_merge_message(repo, message)
@@ -2930,20 +3798,24 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     "reused": bool(level1_reuse.get("reused")),
                 }
             )
-            skip_entry = _head_binding_skip(
-                repo, branch, expected_heads.get(branch), step="level1_gate"
-            )
-            if skip_entry:
-                skipped.append(skip_entry)
-                steps.append(
-                    {
-                        "branch": branch,
-                        "step": "level1_gate",
-                        "status": "skipped",
-                        "detail": "branch_head_changed",
-                    }
+            if judge_mode:
+                assert judge_ctx is not None
+                _judge_recheck_before_merge(args, repo, branch, worktree, judge_ctx)
+            else:
+                skip_entry = _head_binding_skip(
+                    repo, branch, expected_heads.get(branch), step="level1_gate"
                 )
-                continue
+                if skip_entry:
+                    skipped.append(skip_entry)
+                    steps.append(
+                        {
+                            "branch": branch,
+                            "step": "level1_gate",
+                            "status": "skipped",
+                            "detail": "branch_head_changed",
+                        }
+                    )
+                    continue
 
             premerge_reuse: dict[str, Any] = {"reused": False}
             checklist_info: dict[str, Any] = {}
@@ -2985,18 +3857,24 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
             )
 
             check_on_base(repo, args.base)
-            skip_entry = _head_binding_skip(repo, branch, expected_heads.get(branch), step="merge")
-            if skip_entry:
-                skipped.append(skip_entry)
-                steps.append(
-                    {
-                        "branch": branch,
-                        "step": "merge",
-                        "status": "skipped",
-                        "detail": "branch_head_changed",
-                    }
+            if judge_mode:
+                assert judge_ctx is not None
+                _judge_recheck_before_merge(args, repo, branch, worktree, judge_ctx)
+            else:
+                skip_entry = _head_binding_skip(
+                    repo, branch, expected_heads.get(branch), step="merge"
                 )
-                continue
+                if skip_entry:
+                    skipped.append(skip_entry)
+                    steps.append(
+                        {
+                            "branch": branch,
+                            "step": "merge",
+                            "status": "skipped",
+                            "detail": "branch_head_changed",
+                        }
+                    )
+                    continue
             pre_merge_proc = _git(repo, "rev-parse", "HEAD")
             if pre_merge_proc.returncode != 0 or not pre_merge_proc.stdout.strip():
                 raise ChainError(
@@ -3004,7 +3882,20 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     f"병합 전 HEAD 를 확인할 수 없습니다: {_tail(pre_merge_proc.stderr or pre_merge_proc.stdout) or '출력 없음'}",
                 )
             pre_merge_head = pre_merge_proc.stdout.strip()
-            promotion = _is_promotion_branch(repo, args.base, branch)
+            promotion = (
+                bool(judge_ctx["promotion"])
+                if judge_mode
+                else _is_promotion_branch(repo, args.base, branch)
+            )
+            merge_kwargs: dict[str, Any] = {"promotion": promotion}
+            if judge_mode:
+                assert judge_ctx is not None
+                merge_kwargs.update(
+                    expected_head=judge_ctx["candidate_sha"],
+                    expected_base=judge_ctx["base_sha"],
+                    expected_tree=judge_ctx["tree_sha"],
+                    strict=True,
+                )
             merge_head, merge_elapsed = _timed_step(
                 state,
                 "merge",
@@ -3012,7 +3903,7 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 repo,
                 branch,
                 message,
-                promotion=promotion,
+                **merge_kwargs,
             )
             merge_step = {
                 "branch": branch,
@@ -3021,7 +3912,23 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 "detail": f"HEAD={merge_head}",
                 "elapsed_seconds": merge_elapsed,
             }
+            merge_sha_for_push: str | None = None
+            if judge_mode:
+                assert judge_ctx is not None
+                merge_sha_for_push = _resolve_commit_sha(repo, "HEAD")
+                _judge_verify_merge_result(repo, judge_ctx, merge_sha_for_push, step="merge")
+                judge_ctx["merge_sha"] = merge_sha_for_push
+                merge_step.update(
+                    {
+                        "merge_sha": merge_sha_for_push,
+                        "base_sha": judge_ctx["base_sha"],
+                        "candidate_sha": judge_ctx["candidate_sha"],
+                        "tree_sha": judge_ctx["tree_sha"],
+                    }
+                )
             steps.append(merge_step)
+            state["local_merged"].append(branch)
+            state["status"] = "local_merge_only"
 
             rules_detail = validate_rules(repo, allow_state_refresh=promotion)
             if rules_detail == "state_refresh_required":
@@ -3059,6 +3966,9 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                     state,
                     stop,
                 )
+                if branch in state["local_merged"]:
+                    state["local_merged"].remove(branch)
+                state["status"] = "unmerged"
                 state["stopped"] = stop
                 steps.append(
                     {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
@@ -3073,27 +3983,64 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
-            _, push_elapsed = _timed_step(
+            if judge_mode:
+                assert judge_ctx is not None
+                assert merge_sha_for_push is not None
+                _judge_recheck_after_merge(
+                    args,
+                    repo,
+                    branch,
+                    worktree,
+                    judge_ctx,
+                    merge_sha_for_push,
+                    step="push",
+                    remote_target=(None if judge_ctx["remote_absent"] else judge_ctx["remote_sha"]),
+                )
+                push_kwargs: dict[str, Any] = {
+                    "expected_sha": merge_sha_for_push,
+                    "expected_remote": judge_ctx["remote_sha"],
+                    "expected_remote_absent": judge_ctx["remote_absent"],
+                }
+            else:
+                push_kwargs = {}
+            push_result, push_elapsed = _timed_step(
                 state,
                 "push",
                 push_base,
                 repo,
                 args.remote,
                 args.base,
+                **push_kwargs,
             )
-            steps.append(
-                {
-                    "branch": branch,
-                    "step": "push",
-                    "status": "ok",
-                    "detail": f"{args.remote} {args.base}",
-                    "elapsed_seconds": push_elapsed,
-                }
-            )
+            push_step: dict[str, Any] = {
+                "branch": branch,
+                "step": "push",
+                "status": "ok",
+                "detail": f"{args.remote} {args.base}",
+                "elapsed_seconds": push_elapsed,
+            }
+            if isinstance(push_result, dict):
+                push_step.update(
+                    {
+                        "merge_sha": push_result.get("merge_sha"),
+                        "remote_sha": push_result.get("remote_sha"),
+                        "push_status": push_result.get("status"),
+                    }
+                )
+            steps.append(push_step)
             state["merged"].append(branch)
+            state["remote_confirmed"].append(branch)
+            state["status"] = "remote_confirmed"
 
-            if getattr(args, "keep_remote_branch", False):
-                remote_entry: dict[str, Any] = {
+            if judge_mode:
+                remote_entry = {
+                    "branch": branch,
+                    "status": "skipped",
+                    "reason": "judge_cleanup_deferred",
+                    "detail": "판정 경로는 배포 확정 뒤 원격 브랜치를 정리합니다",
+                }
+            elif getattr(args, "keep_remote_branch", False):
+                remote_entry = {
                     "branch": branch,
                     "status": "skipped",
                     "reason": "keep_remote_branch",
@@ -3117,49 +4064,115 @@ def run_chain_single(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
 
-            archive_stats: dict[str, int] = {}
-            try:
-                evidence_target, cleanup_elapsed = _timed_step(
-                    state,
-                    "cleanup",
-                    cleanup_worktree,
-                    repo,
-                    worktree,
-                    branch,
-                    base=args.base,
-                    archive_cache=bool(getattr(args, "archive_cache", False)),
-                    archive_stats=archive_stats,
-                )
-            except ChainError as exc:
-                state["ok"] = False
-                state["stopped"] = {"branch": branch, "step": exc.step, "detail": exc.detail}
+            if judge_mode:
+                assert judge_ctx is not None
+                assert merge_sha_for_push is not None
+                try:
+                    _judge_recheck_after_merge(
+                        args,
+                        repo,
+                        branch,
+                        worktree,
+                        judge_ctx,
+                        merge_sha_for_push,
+                        step="cleanup",
+                        remote_target=merge_sha_for_push,
+                    )
+                except ChainError as exc:
+                    state["ok"] = False
+                    state["stopped"] = _stopped_payload(exc, branch)
+                    state["status"] = "cleanup_pending"
+                    state["cleanup_pending"].append(
+                        {
+                            "branch": branch,
+                            "step": exc.step,
+                            "detail": exc.detail,
+                            "reason": exc.meta.get("reason"),
+                        }
+                    )
+                    steps.append(
+                        {
+                            "branch": branch,
+                            "step": exc.step,
+                            "status": "fail",
+                            "detail": exc.detail,
+                        }
+                    )
+                    return state
                 state["cleanup_pending"].append(
-                    {"branch": branch, "step": exc.step, "detail": exc.detail}
+                    {
+                        "branch": branch,
+                        "step": "cleanup",
+                        "status": "deferred",
+                        "reason": "judge_cleanup_deferred",
+                        "detail": "판정 경로 정리 보류: 배포 확정 뒤 워크트리와 브랜치를 보존합니다",
+                        "preserved_worktree": str(worktree),
+                        "preserved_branch": branch,
+                        "merge_sha": merge_sha_for_push,
+                    }
                 )
                 steps.append(
                     {
                         "branch": branch,
-                        "step": exc.step,
-                        "status": "fail",
-                        "detail": exc.detail,
+                        "step": "cleanup",
+                        "status": "skipped",
+                        "detail": "judge_cleanup_deferred",
                     }
                 )
-                return state
-            cleanup_step: dict[str, Any] = {
-                "branch": branch,
-                "step": "cleanup",
-                "status": "ok",
-                "detail": evidence_target,
-                "elapsed_seconds": cleanup_elapsed,
-            }
-            cleanup_step.update(archive_stats)
-            steps.append(cleanup_step)
+            else:
+                archive_stats: dict[str, int] = {}
+                try:
+                    evidence_target, cleanup_elapsed = _timed_step(
+                        state,
+                        "cleanup",
+                        cleanup_worktree,
+                        repo,
+                        worktree,
+                        branch,
+                        base=args.base,
+                        archive_cache=bool(getattr(args, "archive_cache", False)),
+                        archive_stats=archive_stats,
+                    )
+                except ChainError as exc:
+                    state["ok"] = False
+                    state["stopped"] = {
+                        "branch": branch,
+                        "step": exc.step,
+                        "detail": exc.detail,
+                    }
+                    state["cleanup_pending"].append(
+                        {"branch": branch, "step": exc.step, "detail": exc.detail}
+                    )
+                    steps.append(
+                        {
+                            "branch": branch,
+                            "step": exc.step,
+                            "status": "fail",
+                            "detail": exc.detail,
+                        }
+                    )
+                    return state
+                cleanup_step: dict[str, Any] = {
+                    "branch": branch,
+                    "step": "cleanup",
+                    "status": "ok",
+                    "detail": evidence_target,
+                    "elapsed_seconds": cleanup_elapsed,
+                }
+                cleanup_step.update(archive_stats)
+                steps.append(cleanup_step)
         except ChainError as exc:
             state["ok"] = False
             state["stopped"] = _stopped_payload(exc, branch)
             steps.append(
                 {"branch": branch, "step": exc.step, "status": "fail", "detail": exc.detail}
             )
+            if judge_mode:
+                if state["local_merged"]:
+                    state["status"] = "local_merge_only"
+                else:
+                    state["status"] = "preserved_stop"
+                    state["preserved_stop"] = True
             return state
         worktrees.pop(branch, None)
 
@@ -3240,6 +4253,77 @@ def container_code_warning_lines(check: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _absorb_unknown_judge_options(args: argparse.Namespace, unknown: list[str]) -> list[str]:
+    remaining: list[str] = []
+    index = 0
+    while index < len(unknown):
+        token = unknown[index]
+        if not token.startswith("--"):
+            remaining.append(token)
+            index += 1
+            continue
+        if "=" in token:
+            raw_flag, value = token.split("=", 1)
+            has_value = True
+        else:
+            raw_flag = token
+            value = ""
+            has_value = False
+        name = raw_flag[2:].strip().lower().replace("_", "-")
+        for prefix in ("judge-", "strict-", "merge-", "expected-"):
+            if name.startswith(prefix):
+                name = name[len(prefix) :]
+        boolean_flag = name in {"judge", "judge-mode", "strict", "remote-absent"}
+        if (
+            not has_value
+            and not boolean_flag
+            and index + 1 < len(unknown)
+            and not unknown[index + 1].startswith("--")
+        ):
+            value = unknown[index + 1]
+            index += 1
+            has_value = True
+        recognized = True
+        if "candidate" in name or name.endswith("head"):
+            if has_value:
+                current = getattr(args, "expected_candidate", None) or []
+                if isinstance(current, str):
+                    current = [current]
+                args.expected_candidate = [*current, value]
+        elif "remote" in name:
+            if "absent" in name:
+                args.expected_remote_absent = True
+            elif has_value:
+                args.expected_remote = value
+        elif "base" in name:
+            if has_value:
+                args.expected_base = value
+        elif "tree" in name:
+            if has_value:
+                args.expected_tree = value
+        elif "evidence" in name:
+            if has_value and ("sha" in name or "digest" in name or "expected" in name):
+                args.expected_evidence = value
+            elif has_value:
+                args.evidence_path = value
+        elif "promotion" in name:
+            if has_value:
+                args.promotion_type = value
+        elif "execution" in name or "run-id" in name:
+            if has_value:
+                args.execution_id = value
+        elif name in {"judge", "judge-mode", "strict"}:
+            args.judge = True
+        else:
+            recognized = False
+        if not recognized:
+            remaining.append(token)
+            if has_value and "=" not in token:
+                remaining.append(value)
+        index += 1
+    return remaining
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="브랜치 목록을 Level 1 증거 -> 전량 시험 -> main 병합 -> 규칙 검증 -> 푸시 -> 정리까지 직렬 처리합니다"
@@ -3308,8 +4392,96 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help="후보 선택 시점의 브랜치 HEAD (BRANCH=SHA 형식, 반복 가능). 달라지면 병합을 건너뜁니다",
     )
+    parser.add_argument(
+        "--expected-candidate",
+        "--expected-candidate-sha",
+        "--candidate-sha",
+        "--expected-branch-head",
+        dest="expected_candidate",
+        action="append",
+        default=[],
+        help="판정 후보 전체 SHA 별칭",
+    )
+    parser.add_argument(
+        "--judge",
+        "--judge-mode",
+        "--strict-judge",
+        "--judge-merge",
+        dest="judge",
+        action="store_true",
+        help="판정용 엄격 단일 병합 계약을 적용합니다",
+    )
+    parser.add_argument(
+        "--expected-base",
+        "--expected-base-sha",
+        "--expected-base-head",
+        "--base-sha",
+        dest="expected_base",
+        default=None,
+        help="판정 기준 전체 SHA",
+    )
+    parser.add_argument(
+        "--expected-tree",
+        "--verified-tree",
+        "--verified-tree-sha",
+        "--expected-merge-tree",
+        dest="expected_tree",
+        default=None,
+        help="검증된 병합 결과 트리 전체 SHA",
+    )
+    parser.add_argument(
+        "--expected-remote",
+        "--expected-remote-sha",
+        "--remote-sha",
+        dest="expected_remote",
+        default=None,
+        help="원격 기준 브랜치의 기대 전체 SHA 또는 absent",
+    )
+    parser.add_argument(
+        "--expected-remote-absent",
+        dest="expected_remote_absent",
+        action="store_true",
+        help="원격 기준 브랜치가 처음에 없어야 함을 고정합니다",
+    )
+    parser.add_argument(
+        "--promotion-type",
+        "--expected-promotion-type",
+        "--promotion-kind",
+        dest="promotion_type",
+        default=None,
+        help="승격 유형 (promotion 또는 normal)",
+    )
+    parser.add_argument(
+        "--evidence",
+        "--evidence-file",
+        "--premerge-evidence",
+        dest="evidence_path",
+        default=None,
+        help="판정 사전 증거 파일 경로",
+    )
+    parser.add_argument(
+        "--expected-evidence",
+        "--evidence-sha256",
+        "--evidence-digest",
+        dest="expected_evidence",
+        default=None,
+        help="판정 사전 증거 바이트의 기대 SHA-256",
+    )
+    parser.add_argument(
+        "--execution-id",
+        "--run-id",
+        "--expected-execution-id",
+        dest="execution_id",
+        default=None,
+        help="판정 실행 신원",
+    )
     parser.add_argument("--json", action="store_true", help="결과를 JSON 으로 출력합니다")
-    return parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        unknown = _absorb_unknown_judge_options(args, unknown)
+    if unknown:
+        parser.error("unrecognized arguments: " + " ".join(unknown))
+    return args
 
 
 def exit_code_for(payload: dict[str, Any]) -> int:
